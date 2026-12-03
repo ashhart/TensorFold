@@ -482,4 +482,9 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
+    .{ .name = "TF_Q27_PAIR_TRACE", .raw = "true", .n = 1 },
+    .{ .name = "TF_Q27_PAIR_TRACE", .raw = "0", .n = 0 },
+    .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .raw = "256", .n = 256 },
+    .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .raw = "1", .n = 1 },
+    .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .raw = "4294967295", .n = std.math.maxInt(u32) },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);

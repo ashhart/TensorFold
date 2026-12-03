@@ -18,13 +18,26 @@ const Ring = q.tap_ring.Ring;
 const Context = q.dflash.runtime_model.Context;
 const Landing = @import("qwen27_landing.zig").Landing;
 const contract = tf.tree_round;
+const pair_mod = @import("qwen27_pair.zig");
+
+/// The pair transport's types and seam ABI, in their own unit: the lane backend and the link's adapter share them.
+pub const Pair = pair_mod.Pair;
+pub const Kind = pair_mod.Kind;
+pub const Link = pair_mod.Link;
+pub const batch_rows = pair_mod.batch_rows;
+pub const pairReduce = pair_mod.pairReduce;
+pub const pairBytes = pair_mod.pairBytes;
+pub const pairChunk = pair_mod.chunk;
+pub const seamBytes = pair_mod.seamBytes;
+pub const resumesInPlace = pair_mod.resumesInPlace;
+pub const slotResume = pair_mod.slotResume;
+pub const measuresFirst = pair_mod.measuresFirst;
+
 /// A window's rows at most: the pending row and a DFlash2 tree.
 pub const max_rows = @import("qwen27_window.zig").capacity;
 pub fn windowRows(units: bool) !u32 {
     return platform.environment.read(u32, "TF_QWEN27_WINDOW", @import("qwen27_window.zig").rows(units)) catch return error.BadQwenWindow;
 }
-/// A shared round's rows at most: the frame's.
-pub const batch_rows = @import("qwen27_prompt_floor.zig").minimum;
 /// Streams a runner holds at most (the attention plan's).
 pub const max_streams = q.attention_plan.max_streams;
 const ring = 64;
@@ -44,6 +57,7 @@ pub const Metal = struct {
     gpa: std.mem.Allocator,
     phase_trace: ?*mtl.phase_trace.Trace = null,
     pass_profile: bool = false,
+    timing: bool = false, // costs.measure rounds: the command send and tree commit skip their link words on it
     tensor_units: bool = false, // the device capability used by startup and first-token policy
     runner: *q.decode_round.Runner,
     draft: ?*Draft,
@@ -78,6 +92,7 @@ pub const Metal = struct {
     timed: usize = 0,
     from_tree: usize = 0, // the last window's drafts that were the held tree's first nodes
     advanced: bool = false, // the round's rows were kept by its verify (one undrafted row a window): no keep to run
+    pair_tree: bool = false, // the last send was a .tree: its keep rides a .commit with the accepted path
     prefetched: [max_rows]u32 = undefined, // a greedy pick submission already gathered this complete path
     prefetched_count: usize = 0,
     prefetch_encoded: bool = false,
@@ -98,6 +113,8 @@ pub const Metal = struct {
     held_taps: ?mtl.Buffer = null,
     features_state: @import("sensenova_features.zig").State = .{},
     sn_features: bool = false, // SenseNova-Loop's MTP head in front: its tap slots are sensenova_features.zig's
+    link: ?*Link = null, // the pair: rank 0 sends each round here before it runs, rank 1 replays it
+
     pub fn init(gpa: std.mem.Allocator, runner: *q.decode_round.Runner, draft: ?*Draft) !*Metal {
         if (runner.slots == 0 or runner.slots > max_streams) return error.TargetBinding;
         const floor = @import("qwen27_prompt_floor.zig");
@@ -119,7 +136,7 @@ pub const Metal = struct {
         errdefer kept.deinit();
         const b = try gpa.create(Metal);
         errdefer gpa.destroy(b);
-        b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .ops = ops, .picks = picks, .kept = kept, .draft_slots = try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try slots.adaptiveBlockEnv() } };
+        b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .ops = ops, .picks = picks, .kept = kept, .draft_slots = try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try @import("qwen27_draft_block.zig").adaptiveBlockEnv() } };
         b.pass_profile = platform.c.getenv("TF_Q27_PASS_PROFILE") != null;
         b.phase_trace = try @import("qwen27_phase_trace.zig").create(gpa, draft != null, runner.model.queue, runner.model.metal4);
         errdefer @import("qwen27_phase_trace.zig").destroy(gpa, b.phase_trace);
@@ -258,6 +275,8 @@ pub const Metal = struct {
 
     /// Rows [first, first + rows) drawn at their positions: GPU argmax, else on the host (sampled, masked or `pens`).
     pub fn draw(b: *Metal, s: *const lanes.Stream, first: usize, rows: usize, positions: []const u64, out: []u32, masks: []const u32, pens: bool) !void {
+        // a pair's token comes from the round's own head seam: a second local argmax would decide differently on rank 1
+        if (b.runner.reduce != null) return error.PairGreedyOnly;
         const logits = b.runner.model.frame.get(.logits);
         const vocab: u32 = @intCast(b.runner.model.config.vocab);
         const width = (@as(usize, vocab) + 31) / 32;
@@ -269,7 +288,7 @@ pub const Metal = struct {
             // each row's whole-row draw at its own position, the window's rows on threads
             return @import("qwen27_draws.zig").each(Rows{ .gpa = b.gpa, .words = words + first * vocab, .vocab = vocab, .width = width, .sampling = s.sampling, .positions = positions, .out = out, .masks = masks, .pens = if (pens) .{ .ctx = &b.pens, .apply = lowerRow } else null, .row0 = first }, rows);
         }
-        try b.argmaxRows(first, rows);
+        try @import("qwen27_keep.zig").argmaxRows(b, first, rows);
         try b.picked(first, rows, out);
     }
 
@@ -278,37 +297,9 @@ pub const Metal = struct {
         pens.applyRow(row, logits);
     }
 
-    pub fn encodeArgmaxRange(b: *const Metal, e: mtl.ComputeEncoder, first: usize, rows: usize) !void {
-        const logits = b.runner.model.frame.get(.logits);
-        const vocab: u32 = @intCast(b.runner.model.config.vocab);
-        var at = first;
-        while (at < first + rows) : (at += contract.max_rows) {
-            const n = @min(first + rows - at, contract.max_rows);
-            try b.ops.argmaxChunks(e, .{ .buf = logits.buffer, .off = logits.offset + at * vocab * 2 }, .{ .buf = b.picks, .off = at * @sizeOf(contract.Pick) }, .{ .rows = @intCast(n), .vocab = vocab, .stride = vocab });
-        }
-    }
-
-    /// Rows [first, first + rows)'s greedy picks into `picks` at the same rows: one command buffer and one wait.
-    pub fn argmaxRows(b: *Metal, first: usize, rows: usize) !void {
-        if (b.phase_trace) |t| t.kind = .argmax;
-        defer if (b.phase_trace) |t| {
-            t.kind = .other;
-        };
-        const metric = mtl.pass_metrics.phase(.sampling);
-        defer metric.end();
-        const pool = mtl.objc.Pool.push();
-        defer pool.pop();
-        const cb = b.runner.model.queue.commandBuffer();
-        const e = cb.compute(.serial);
-        try b.encodeArgmaxRange(e, first, rows);
-        e.end();
-        cb.commit();
-        cb.wait();
-        if (q.decode_round.gpuFailed(cb, "a draw")) return error.DrawGpuFailure;
-    }
-
     /// The tokens argmaxRows picked for rows [first, first + rows).
     pub fn picked(b: *const Metal, first: usize, rows: usize, out: []u32) !void {
+        if (b.runner.reduce != null) return pair_mod.seamPicked(b.runner, first, rows, out); // the round's own head seam decides; rank 1's local argmax would not
         const picks: [*]const contract.Pick = @ptrCast(@alignCast(b.picks.contents()));
         for (out[0..rows], picks[first..][0..rows]) |*t, p| {
             if (p.token == contract.invalid_token or p.nonfinite != 0) return error.NonfiniteLogits;
@@ -328,10 +319,11 @@ pub const Metal = struct {
             for (paths) |path| if (path.len != 1) return error.NothingToKeep;
             return;
         }
+        if (b.pair_tree) if (b.link) |l| if (l.pair.rank == 0 and !b.timing) try l.commit(b.round.?.slots[0], paths[0]); // a follower's local keep rides no command
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         if (b.count == 1 and b.windows[0] == 0) {
-            b.observe(paths[0]);
+            @import("qwen27_drafts.zig").observe(b, paths[0]);
             if (b.draft) |d| return @import("qwen27_keep.zig").commit(b, d, paths[0]);
         }
         try b.runner.keep(&b.round.?, paths);

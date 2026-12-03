@@ -9,20 +9,18 @@ const lb = @import("qwen27_lanes.zig");
 const Metal = lb.Metal;
 const self = Metal.self;
 const slots = @import("qwen27_slots.zig");
+const pair_mod = @import("qwen27_pair.zig");
 const Round = q.round_plan.Round;
 const Tree = q.dflash.selector.Tree;
 const max_streams = lb.max_streams;
 const batch_rows = lb.batch_rows;
 const max_rows = lb.max_rows;
 
-fn encodeArgmaxTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
-    try self(ptr).encodeArgmaxRange(e, 0, self(ptr).rows);
-}
-
 // -- the vtable ---------------------------------------------------------------------------------------------
 
 pub fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
     const b = self(ptr);
+    try pair_mod.refuseRequest(b.link, s); // before settle, dropRound, promoteDue and bind: nothing moved yet
     b.settle() catch {};
     b.dropRound();
     slots.promoteDue(b);
@@ -37,6 +35,11 @@ pub fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
     const b = self(ptr);
     _ = try b.slotFor(s);
     var token: [1]u32 = undefined;
+    if (b.runner.reduce != null) {
+        // the prompt's last chunk (head = .last) picked on both ranks: no second round, no unannounced exchange
+        try b.picked(0, 1, &token);
+        return b.push(token[0]);
+    }
     try b.draw(s, 0, 1, &.{position}, &token, &.{}, false); // a reply's first token: no count yet
     return b.push(token[0]);
 }
@@ -109,33 +112,51 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     if (windows.len > 1) b.dropTree();
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    b.round = try Round.init(b.gpa, inputs[0..windows.len], @intCast(r.model.config.conv_kernel), r.slots, @intCast(r.model.config.vocab));
+    // Ids are global on every rank (only the head's rows are split), so the round validates the whole vocabulary.
+    b.round = try Round.init(b.gpa, inputs[0..windows.len], @intCast(r.model.config.conv_kernel), r.slots, @intCast(r.model.shard.global.vocab));
     b.count = windows.len;
     errdefer b.dropRound();
     b.rows = total;
     if (b.pass_profile and windows.len == 1) std.log.info("q27_offer width={d} rows={d} tree_nodes={d} copy_rows={d}", .{ b.window, total, b.from_tree, total - 1 - b.from_tree });
     b.pens.clear(); // each penalized window's rows: the reply, its pending token, then the row's own path
     for (windows, b.round.?.firsts) |w, first| try b.pens.stageWindow(b.gpa, w, b.ids[first + 1 ..][0 .. w.rows() - 1], first);
-    const fused = windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
+    // A pair's keep rides .commit with the accepted path, so its runner takes no fused tail (TailOnRank).
+    const fused = b.link == null and windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
     // every greedy window's rows from one argmax over the round; a sampled window draws on the host
     var greedy = false;
     for (windows) |w| greedy = greedy or (w.stream.sampling == null and w.masks.len == 0 and !w.stream.penalties.active());
     const tail_argmax = r.model.config.looped and !fused and greedy and r.reduce == null;
     std.debug.assert(r.tail == null);
-    if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_argmax) r.tail = .{ .ptr = b, .encode = encodeArgmaxTail };
+    if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_argmax) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeArgmaxTail };
     defer r.tail = null;
     if (b.phase_trace) |t| @import("qwen27_phase_trace.zig").begin(t, windows, r.owned.items.len);
     var trace_complete = false;
     defer if (b.phase_trace) |t| t.end(trace_complete);
     if (b.phase_trace) |t| t.kind = .target;
     const before = r.gpu_seconds;
+    if (b.runner.reduce != null) {
+        // one greedy row a round; a draft round's parents ride .tree, its accepted path rides .commit
+        if (windows.len != 1) return error.CommandOutOfStep;
+        // A follower's local round (measure's timing windows) mirrors rank 0's on the seams alone.
+        if (b.link) |l| if (l.pair.rank == 0 and !b.timing) {
+            // A plain round advances (no tree): it rides .step. A drafted round rides .tree with its parents.
+            if (plain) {
+                if (total != 1) return error.CommandOutOfStep;
+                try l.step(inputs[0].slot, b.ids[0]);
+                b.pair_tree = false;
+            } else {
+                try l.tree(inputs[0].slot, inputs[0].ids, inputs[0].parents.?);
+                b.pair_tree = true;
+            }
+        };
+    }
     if (plain) try r.advance(&b.round.?, .all) else try r.verifyHead(&b.round.?, .all);
     if (b.phase_trace) |t| t.kind = .other;
     try @import("sensenova_features.zig").recordVerify(b, windows, inputs[0..windows.len]);
     for (windows) |w| slots.charge(b, w.stream, before); // a shared round counts whole in each reply
     b.advanced = plain;
     b.rows = total;
-    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (greedy and !tail_argmax) try b.argmaxRows(0, total);
+    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (greedy and !tail_argmax and b.runner.reduce == null) try @import("qwen27_keep.zig").argmaxRows(b, 0, total);
     for (windows, out, b.round.?.firsts) |w, o, first| {
         const rows = w.rows();
         const pens = w.stream.penalties.active();
@@ -215,5 +236,6 @@ pub fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
     const b = self(ptr);
     if (b.slotOf(s)) |slot| b.features_state.clearSlot(slot);
     slots.endFill(b, s);
+    if (b.link) |l| if (b.slotOf(s)) |slot| l.end(slot);
     b.unbind(s);
 }
