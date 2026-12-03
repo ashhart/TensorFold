@@ -394,7 +394,7 @@ pub const fields = [_][]const u8{
     "mlp_conv",   "logits_all", "route_scores",  "gate_norm", "gate_zeta",  "expert_group", "conv_src",      "tree_paths",    "tree_tail_o", "tree_tail_ml",
     "conv_stage", "conv_segs",  "conv_dyn_segs",
     // Bit-exact GPU sampling scratch follows the fused-convolution fields.
-    "picks",     "sample_ck",  "sample_ci",    "rel_bias",
+    "picks",     "sample_ck",  "sample_ci",    "rel_bias",      "exact",
 };
 
 fn sizes(rows: usize) [fields.len]usize {
@@ -416,6 +416,7 @@ fn sizes(rows: usize) [fields.len]usize {
         r * 128 * fp,                  r * 2 * h * bf,                                   r * 64 * fp,                                          experts_plan.groupBytes(r, experts_per_token),                tr * 4 * 4,  tr * window_rows * 4, tr * 2 * 24 * ap.head_dim * fp,
         tr * 24 * 16,                  (3 + r) * h * bf,                                 visit_slots * 3 * max_segments * @sizeOf(InkConvSeg), visit_slots * 2 * max_segments * @sizeOf(glue.InkConvDynSeg), tr * 4,      sc,                   sc,
         r * rb.heads * rb.extent * bf,
+        tr * @import("lanes").exact_topk.row_bytes, // a verify row's exact top-k candidates
     };
 }
 
@@ -484,6 +485,7 @@ pub const Scratch = struct {
     sample_ck: mtl.Buffer,
     sample_ci: mtl.Buffer,
     rel_bias: mtl.Buffer,
+    exact: mtl.Buffer,
     /// Opt-in DSpark features [row][tap][H], allocated by prepare_features.
     taps: ?mtl.Buffer = null,
     rows: usize,

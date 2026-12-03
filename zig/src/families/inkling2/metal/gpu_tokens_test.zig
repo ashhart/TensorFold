@@ -9,6 +9,7 @@ const backend = @import("backend.zig");
 
 test {
     if (builtin.os.tag.isDarwin()) _ = @import("gpu_tokens_gpu_test.zig");
+    if (builtin.os.tag.isDarwin()) _ = @import("exact_topk_gpu_test.zig");
 }
 
 test "drawMode splits greedy, two-pass top-k (1..64), rule_1024 (65..1024), and full-vocabulary draws" {

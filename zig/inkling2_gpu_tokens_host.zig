@@ -365,3 +365,102 @@ test "Inkling GPU default: served window width and shared multi-row draws preser
 test {
     _ = @import("src/families/inkling2/metal/gpu_tokens_test.zig");
 }
+
+/// Rows the recording device ranked as core/exact_topk.metal would, by its reference.
+fn exactRows(r: *const m.Record) usize {
+    var n: usize = 0;
+    for (r.commands.items) |c| for (c.ops[0..c.len]) |op| {
+        n += @intFromBool(op == .exact);
+    };
+    return n;
+}
+
+const exact_sampling: lanes.Sampling = .{ .seed = 0x5eed_1422, .temperature = 0.8, .top_k = 20, .top_p = 0.9, .min_p = 0.05 };
+
+test "Inkling GPU default: exact candidates draw DSpark and DFlash2 sampled verify rows, tokens as the host's" {
+    var plain: Fixture = .{};
+    try plain.init(false);
+    defer plain.deinit();
+    plain.be.options.exact_draws = false;
+    const reference = try scenario(&plain, .{ .sampling = exact_sampling });
+    defer reference.deinit();
+    const wrong = try t.allocator.alloc(u32, reference.tokens[0].len); // every draft rejected at its first token
+    defer t.allocator.free(wrong);
+    for (wrong, reference.tokens[0]) |*w, x| w.* = (x + 7) % 32;
+    for ([_][]const u8{ "DSpark", "DFlash2" }) |kind| for ([_][]const u32{ reference.tokens[0], wrong }) |oracle| {
+        var tokens: [2][]u32 = undefined;
+        var rows: [2]usize = undefined;
+        var scans: [2]usize = undefined;
+        for ([_]bool{ false, true }, 0..) |on, j| {
+            var f: Fixture = .{};
+            try f.init(null);
+            defer f.deinit();
+            f.be.options.exact_draws = on;
+            var d: @import("inkling2_gpu_tokens_draft.zig").CopyDrafter = .{ .kind = kind, .oracle = oracle, .prompt_len = 3 };
+            defer d.deinit();
+            var wrapped = try lanes.drafted.Drafted.init(t.allocator, f.be.backend(), d.drafter());
+            defer wrapped.deinit();
+            var facts = wrapped.facts(f.be.facts());
+            facts.exact_width = 8;
+            var costs: [8]lanes.config.Cost = undefined;
+            for (&costs, 1..) |*c, i| c.* = .{ .width = @intCast(i), .ms = @floatFromInt(i) };
+            facts.window_costs = &costs;
+            var cfg = try lanes.Config.init(t.allocator, facts, 8, 8);
+            defer cfg.deinit(t.allocator);
+            var clock: lanes.fake.FixedClock = .{};
+            var e = lanes.Engine.init(t.allocator, &cfg, wrapped.backend(), clock.clock());
+            defer e.deinit();
+            var stream = try lanes.Stream.init(t.allocator, .{ .id = kind, .prompt = &.{ 1, 2, 3 }, .max_new = 8, .sampling = exact_sampling });
+            defer stream.deinit(t.allocator);
+            try e.addStream(&stream);
+            while (e.activeCount() > 0) try e.step();
+            tokens[j] = try t.allocator.dupe(u32, stream.emitted());
+            rows[j] = exactRows(&f.record);
+            scans[j] = f.record.host_scans;
+        }
+        defer for (tokens) |x| t.allocator.free(x);
+        try t.expectEqualSlices(u32, reference.tokens[0], tokens[0]);
+        try t.expectEqualSlices(u32, tokens[0], tokens[1]);
+        try t.expectEqual(@as(usize, 0), rows[0]);
+        try t.expect(rows[1] > 0 and scans[1] < scans[0]);
+    };
+}
+
+test "Inkling GPU default: exact candidates keep interleaved sampled streams at every window width" {
+    for ([_]u32{ 1, 2, 4, 8 }) |width| for ([_]usize{ 1, 2 }) |streams| {
+        var results: [2]Result = undefined;
+        for ([_]bool{ false, true }, 0..) |on, j| {
+            var f: Fixture = .{};
+            try f.init(false);
+            defer f.deinit();
+            f.be.options.exact_draws = on;
+            results[j] = try scenario(&f, .{ .width = width, .streams = streams, .sampling = exact_sampling });
+            try t.expectEqual(on, exactRows(&f.record) > 0);
+        }
+        defer for (results) |x| x.deinit();
+        for (results[0].tokens, results[1].tokens) |a, b| try t.expectEqualSlices(u32, a, b);
+    };
+}
+
+test "Inkling GPU default: a masked, logprob or penalized row keeps the host draw; others take exact candidates" {
+    const policy = @import("src/families/inkling2/metal/gpu_tokens_policy.zig");
+    var s = try lanes.Stream.init(t.allocator, .{ .id = "policy", .prompt = &.{1}, .max_new = 1, .sampling = exact_sampling });
+    defer s.deinit(t.allocator);
+    try t.expect(policy.exact(true, &s, false));
+    try t.expect(!policy.exact(false, &s, false) and !policy.exact(true, &s, true));
+    s.logprobs = 1;
+    try t.expect(!policy.exact(true, &s, false));
+    s.logprobs = null;
+    s.penalties = .{ .presence = 0.5 };
+    try t.expect(!policy.exact(true, &s, false));
+    s.penalties = .{};
+    for ([_]u32{ 0, 129 }) |k| {
+        s.sampling.?.top_k = k;
+        try t.expect(!policy.exact(true, &s, false));
+    }
+    s.sampling.?.top_k = 128;
+    s.sampling.?.temperature = 0;
+    try t.expect(!policy.exact(true, &s, false));
+    s.sampling = null;
+    try t.expect(!policy.exact(true, &s, false));
+}

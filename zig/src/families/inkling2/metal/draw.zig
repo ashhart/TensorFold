@@ -120,6 +120,12 @@ fn fastTopKDraw(logits: []const f32, s: lanes.Sampling, position: u32) ?u32 {
         if (std.math.isNan(v)) return null;
         consider(&selected, &filled, k, lanes.gpu_rule.key(v), v, @intCast(id));
     }
+    return finish(selected[0..filled], r, s, position);
+}
+
+/// The keyed draw over an ordered selection: top_p and min_p cuts, then the largest keyed score.
+fn finish(selected: []const Entry, r: lanes.gpu_rule.Rule, s: lanes.Sampling, position: u32) u32 {
+    const filled = selected.len;
     const m = selected[0].v;
     var norm: f32 = 0.0;
     for (selected[0..filled]) |c| norm += @exp(c.v - m);
@@ -150,6 +156,24 @@ fn fastTopKDraw(logits: []const f32, s: lanes.Sampling, position: u32) ?u32 {
         }
     }
     return selected[best].i;
+}
+
+/// `draw` over the GPU's exact candidates (lanes.exact_topk's row) of an unmasked row; null: the host draws it.
+pub fn drawCandidates(logits: []const f32, row: []const u32, s: lanes.Sampling, position: u64) ?u32 {
+    if (s.temperature <= 0 or s.top_k == 0 or s.top_k > topk_capacity or logits.len == 0) return null;
+    const r = lanes.gpu_rule.rule(s);
+    const k: usize = @min(logits.len, r.top_k);
+    if (row.len < 2 + k or row[1] != 0 or row[0] != k) return null;
+    var selected: [topk_capacity]Entry = undefined;
+    for (selected[0..k], row[2..][0..k], 0..) |*out, id, j| {
+        if (id >= logits.len) return null;
+        const v = logits[id] * r.inv_t;
+        if (std.math.isNan(v)) return null;
+        const rank = lanes.gpu_rule.key(v); // the GPU's order must be the selection's: larger keys first, ties by id
+        if (j > 0 and (rank > selected[j - 1].key or (rank == selected[j - 1].key and id <= selected[j - 1].i))) return null;
+        out.* = .{ .key = rank, .v = v, .i = id };
+    }
+    return finish(selected[0..k], r, s, @intCast(position));
 }
 
 /// Host draw matching greedyArgmax or lanes.gpu_full.draw over finite, masked, and nonfinite rows.

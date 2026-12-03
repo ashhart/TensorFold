@@ -7,12 +7,23 @@ const glue = @import("glue.zig");
 const state = @import("state.zig");
 
 pub const Ref = state.Ref;
+const exact = lanes.exact_topk;
+
+comptime { // the kernel's own constants, or the source does not compile in
+    for (.{ .{ "threads", exact.threads }, .{ "max_k", exact.max_k }, .{ "row_words", exact.row_words } }) |c| {
+        var upper: [c[0].len]u8 = undefined;
+        _ = std.ascii.upperString(&upper, c[0]);
+        if (std.mem.indexOf(u8, sources.core_exact_topk, std.fmt.comptimePrint("#define TF_EXACT_{s} {d}\n", .{ upper, c[1] })) == null)
+            @compileError("core/exact_topk.metal's constants differ from lanes.exact_topk");
+    }
+}
 
 pub const SamplePipelines = struct {
     full: mtl.Pipeline,
     slices: mtl.Pipeline,
     topk_rule: mtl.Pipeline,
     rule_1024: mtl.Pipeline,
+    exact: mtl.Pipeline, // the exact top-k candidates of verify rows the host's keyed draw finishes
 
     pub fn load(device: mtl.Device) !SamplePipelines {
         const lib_full = try mtl.Library.fromSource(device, sources.nemotron_sample, mtl.CompileOptions.mlx());
@@ -27,13 +38,20 @@ pub const SamplePipelines = struct {
         errdefer topk_rule.deinit();
         const rule_1024 = try mtl.Pipeline.init(device, lib_ink, "tf_ink2_rule_1024_f32", false);
         errdefer rule_1024.deinit();
+        errdefer rule_1024.deinit();
+        const lib_exact = try mtl.Library.fromSource(device, sources.core_exact_topk, mtl.CompileOptions.mlx());
+        defer lib_exact.deinit();
+        const exact_p = try mtl.Pipeline.init(device, lib_exact, "tf_exact_topk_f32", false);
+        errdefer exact_p.deinit();
         if (full.maxThreads() < 1024 or slices.maxThreads() < 512 or topk_rule.maxThreads() < 64 or rule_1024.maxThreads() < 1024) {
             return error.Inkling2Threads;
         }
-        return .{ .full = full, .slices = slices, .topk_rule = topk_rule, .rule_1024 = rule_1024 };
+        if (exact_p.maxThreads() < exact.threads or exact_p.simdWidth() != 32) return error.Inkling2Threads;
+        return .{ .full = full, .slices = slices, .topk_rule = topk_rule, .rule_1024 = rule_1024, .exact = exact_p };
     }
 
     pub fn deinit(s: *SamplePipelines) void {
+        s.exact.deinit();
         s.rule_1024.deinit();
         s.topk_rule.deinit();
         s.slices.deinit();
@@ -42,15 +60,20 @@ pub const SamplePipelines = struct {
 };
 
 pub const Draw = struct {
-    how: union(enum) { greedy, sampled: struct { sampling: lanes.Sampling, position: u64 } },
+    how: union(enum) {
+        greedy,
+        sampled: struct { sampling: lanes.Sampling, position: u64 },
+        exact: lanes.Sampling, // the row's exact candidates into `out`'s row; the host's keyed draw finishes it
+    },
     out: Ref,
 };
 
-pub const DrawMode = enum { greedy, full, topk, rule_1024 };
+pub const DrawMode = enum { greedy, full, topk, rule_1024, exact };
 
 pub fn drawMode(d: Draw, vocab: u32) DrawMode {
     return switch (d.how) {
         .greedy => .greedy,
+        .exact => .exact,
         .sampled => |sd| if (lanes.gpu_full.fullVocabulary(sd.sampling))
             .full
         else if (sd.sampling.top_k <= state.sample_kmax and vocab >= state.sample_slices and vocab <= state.sample_slices * 512 * 16)
@@ -84,15 +107,28 @@ pub fn drawRows(
             continue;
         };
         const mode = drawMode(first, vocab);
+        const stride: usize = if (mode == .exact) exact.row_bytes else 4;
         var n: usize = 1;
         while (row_at + n < draws.len and n < state.batch_rows) {
             const next = draws[row_at + n] orelse break;
             if (drawMode(next, vocab) != mode) break;
-            if (next.out.buf.id != first.out.buf.id or next.out.off != first.out.off + n * 4) break;
+            if (next.out.buf.id != first.out.buf.id or next.out.off != first.out.off + n * stride) break;
             n += 1;
         }
         const row_logits = Ref{ .buf = logits.buf, .off = logits.off + row_at * row_bytes };
-        if (mode == .greedy) {
+        if (mode == .exact) {
+            var rules: [state.batch_rows][2]u32 = undefined;
+            for (draws[row_at..][0..n], rules[0..n]) |d, *r| {
+                const rule = lanes.gpu_rule.rule(d.?.how.exact); // fastTopKDraw's own top_k and 1 / T
+                r.* = .{ rule.top_k, @bitCast(rule.inv_t) };
+            }
+            e.setPipeline(sample_p.exact);
+            e.setBuffer(row_logits.buf, row_logits.off, 0);
+            e.setBytes(std.mem.sliceAsBytes(rules[0..n]), 1);
+            e.setBuffer(first.out.buf, first.out.off, 2);
+            e.setValue(vocab, 3);
+            e.dispatchGroups(mtl.Size.of(n, 1, 1), mtl.Size.of(exact.threads, 1, 1));
+        } else if (mode == .greedy) {
             glue.argmax(glue_p, e, row_logits, first.out, @intCast(n), vocab);
         } else {
             var launch: lanes.gpu_rule.Launch(state.batch_rows) = .{};
@@ -122,7 +158,7 @@ pub fn drawRows(
                 .topk => sample_p.topk_rule,
                 .rule_1024 => sample_p.rule_1024,
                 .full => sample_p.full,
-                .greedy => unreachable,
+                .greedy, .exact => unreachable,
             });
             e.setBytes(std.mem.sliceAsBytes(launch.seeds[0 .. 2 * padded]), 1);
             e.setBytes(std.mem.sliceAsBytes(launch.positions[0..padded]), 2);

@@ -6,6 +6,7 @@ pub const Ref = struct { buf: m.Buffer, off: usize = 0 };
 pub const Op = union(enum) {
     forward: struct { source: ?Ref, token: u32, position: usize, out: Ref },
     sample: struct { logits: Ref, output: Ref, sampling: ?lanes.Sampling, position: u32 },
+    exact: struct { logits: Ref, output: Ref, top_k: u32, inv_t: f32 }, // the reference for core/exact_topk.metal
 };
 pub const Command = struct {
     ops: [128]Op = undefined,
@@ -40,6 +41,15 @@ pub const Command = struct {
         }
     }
     pub fn draw(c: *Command, rows: usize) void {
+        if (std.mem.eql(u8, c.pipeline, "tf_exact_topk_f32")) { // slot 1's rules read as seeds: top_k, then 1 / T
+            for (0..rows) |i| c.add(.{ .exact = .{
+                .logits = .{ .buf = c.buffers[0].buf, .off = c.buffers[0].off + i * 128 },
+                .output = .{ .buf = c.buffers[2].buf, .off = c.buffers[2].off + i * lanes.exact_topk.row_bytes },
+                .top_k = @truncate(c.seeds[i]),
+                .inv_t = @bitCast(@as(u32, @truncate(c.seeds[i] >> 32))),
+            } });
+            return;
+        }
         if (!std.mem.eql(u8, c.pipeline, "tf_ink2_argmax") and
             !std.mem.eql(u8, c.pipeline, "tf_ink2_topk_rule_f32") and
             !std.mem.eql(u8, c.pipeline, "tf_ink2_rule_1024_f32") and
@@ -79,6 +89,13 @@ pub fn execute(op: Op) !void {
             const values = x.logits.buf.slice(f32, x.logits.off / 4 + 32)[x.logits.off / 4 ..][0..32];
             const token = try lanes.gpu_full.draw(std.testing.allocator, values, x.sampling, x.position, null);
             x.output.buf.slice(u32, x.output.off / 4 + 1)[x.output.off / 4] = token;
+        },
+        .exact => |x| {
+            std.debug.assert(x.logits.buf.id.alive and x.output.buf.id.alive);
+            const values = x.logits.buf.slice(f32, x.logits.off / 4 + 32)[x.logits.off / 4 ..][0..32];
+            const words = lanes.exact_topk.row_words;
+            const out = x.output.buf.slice(u32, x.output.off / 4 + words)[x.output.off / 4 ..][0..words];
+            lanes.exact_topk.reference(f32, values, x.top_k, x.inv_t, out);
         },
     }
 }

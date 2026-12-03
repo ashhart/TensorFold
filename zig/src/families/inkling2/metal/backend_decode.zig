@@ -8,6 +8,7 @@ const flight = @import("flight.zig");
 const be = lanes.backend;
 const mtl = @import("metal");
 const draws = @import("draw.zig");
+const exact_rows = @import("lanes").exact_topk;
 const prof = @import("profile.zig");
 const policy = @import("gpu_tokens_policy.zig");
 
@@ -99,6 +100,7 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
     var ids: [st.batch_rows]u32 = undefined;
     var depths: [st.batch_rows]u32 = undefined;
     var draw_ops: [st.batch_rows]?sample.Draw = @splat(null);
+    var exact: [st.batch_rows]bool = @splat(false); // the window's rows get exact GPU candidates
     var any_gpu_draw = false;
     var total: usize = 0;
     var begun: usize = 0;
@@ -121,6 +123,11 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
                 draw_ops[total + r] = .{ .how = sample.drawHow(w.stream.sampling, p), .out = .{ .buf = self.scratch.picks, .off = (total + r) * 4 } };
             }
             any_gpu_draw = true;
+        } else if (policy.exact(self.options.exact_draws, w.stream, w.masks.len != 0)) {
+            const s = w.stream.sampling.?;
+            for (0..rows) |r| draw_ops[total + r] = .{ .how = .{ .exact = s }, .out = .{ .buf = self.scratch.exact, .off = (total + r) * exact_rows.row_bytes } };
+            exact[i] = true;
+            any_gpu_draw = true;
         }
         segments[i] = .{ .cache = cache, .rows = rows, .parents = w.parents };
         ids[total] = w.pending;
@@ -141,10 +148,11 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
     const read_start = started(self);
     const picks = self.scratch.picks.slice(u32, total);
     const all = self.scratch.logits_all.slice(f32, total * self.vocab());
+    const candidates = self.scratch.exact.slice(u32, total * exact_rows.row_words);
     host(self, .read, read_start);
     if (self.profile != null) for (0..total) |_| noteRead(self);
     var base: usize = 0;
-    for (windows, out, segments[0..windows.len]) |w, o, seg| {
+    for (windows, out, segments[0..windows.len], exact[0..windows.len]) |w, o, seg, gpu_exact| {
         if (self.prepared) seg.cache.tap = .{ .buf = self.scratch.taps, .off = base * st.feature_row_bytes, .start = @intCast(seg.cache.len), .rows = seg.rows, .gen = generation };
         seg.cache.logits_base = base;
         seg.cache.logits_gen = verify_gen;
@@ -158,6 +166,17 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
                 o.rows[r] = draws.logprobRow(all[(base + r) * self.vocab() ..][0..self.vocab()], o.sampled[r], w.stream.logprobs orelse 0);
             };
             host(self, .sampling, sample_start);
+        } else if (gpu_exact) {
+            for (0..seg.rows) |r| {
+                const sample_start = started(self);
+                const l = all[(base + r) * self.vocab() ..][0..self.vocab()];
+                const row = candidates[(base + r) * exact_rows.row_words ..][0..exact_rows.row_words];
+                // a row the GPU flagged (or got wrong) is drawn on the host as before
+                o.sampled[r] = draws.drawCandidates(l, row, w.stream.sampling.?, w.positions[r]) orelse
+                    try self.draw(l, w.stream.sampling, w.positions[r], &.{});
+                if (o.rows.len == seg.rows) o.rows[r] = draws.logprobRow(l, o.sampled[r], w.stream.logprobs orelse 0);
+                host(self, .sampling, sample_start);
+            }
         } else for (0..seg.rows) |r| {
             const sample_start = started(self);
             const l = all[(base + r) * self.vocab() ..][0..self.vocab()];
