@@ -451,10 +451,18 @@ pub const ModelWeights = struct {
             if (es_opt != null and eb_opt != null) {
                 const es = es_opt.?;
                 const eb = eb_opt.?;
+                if (es.rank == 0) return error.InvalidCheckpoint;
                 const e_groups = es.shape[es.rank - 1];
-                const e_gs: u16 = @intCast(c.hidden_size / e_groups);
+                if (e_groups == 0 or e_groups > c.hidden_size) return error.InvalidCheckpoint;
+                const e_gs_raw = c.hidden_size / e_groups;
+                if (e_gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
+                const e_gs: u16 = @intCast(e_gs_raw);
                 const e_words = ew.bytes.len / (c.vocab_size * 4);
-                const e_bits: u8 = @intCast((e_words * 32) / c.hidden_size);
+                const e_bits_raw = (e_words * 32) / c.hidden_size;
+                if (e_bits_raw == 0 or e_bits_raw > 31) return error.InvalidCheckpoint;
+                const e_bits: u8 = @intCast(e_bits_raw);
+                const e_need = std.math.mul(usize, c.vocab_size, e_groups) catch return error.InvalidCheckpoint;
+                if (es.elemCount() < e_need or eb.elemCount() < e_need) return error.InvalidCheckpoint;
                 const e_sbd = SbDType.fromSt(es.dtype);
                 const total = align64(ew.bytes.len) + align64(es.bytes.len) + align64(eb.bytes.len);
                 const buf = try allocTracked(&w, ctx, total);
@@ -984,18 +992,11 @@ const TensorSpec = union(enum) {
 fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
     if (rq.tfq5 != null) return .tfq5;
     if (rq.tfq3 != null) return .tfq3;
-    if (rq.s != null and rq.b != null) {
-        const w_t = rq.w.?;
-        const s = rq.s.?;
-        const groups = s.shape[s.rank - 1];
-        const gs: u16 = @intCast(k / groups);
-        const w_words = w_t.bytes.len / (rq.n * 4);
-        const bits: u8 = @intCast((w_words * 32) / k);
-        const sbd = SbDType.fromSt(s.dtype);
-        if (bits == 4 and gs == 64 and sbd == .bf16 and k % qk_gs == 0) {
+    if (affineSpecOf(rq, k)) |as| {
+        if (as.bits == 4 and as.gs == 64 and as.sb_dtype == .bf16 and k % qk_gs == 0) {
             return .qk4;
         }
-        return .{ .affine = .{ .bits = bits, .gs = gs, .sb_dtype = sbd } };
+        return .{ .affine = as };
     }
     if (keep_bf16 or k % qk_gs != 0) return .bf16;
     return .qk4;
@@ -1005,11 +1006,17 @@ fn affineSpecOf(rq: RawQuant, k: usize) ?AffineSpec {
     if (rq.tfq5 != null or rq.tfq3 != null or rq.s == null or rq.b == null) return null;
     const w_t = rq.w.?;
     const s = rq.s.?;
+    if (s.rank == 0) return null;
     const groups = s.shape[s.rank - 1];
-    const gs: u16 = @intCast(k / groups);
+    if (groups == 0 or groups > k) return null;
+    const gs_raw = k / groups;
+    if (gs_raw > std.math.maxInt(u16)) return null;
     const w_words = w_t.bytes.len / (rq.n * 4);
-    const bits: u8 = @intCast((w_words * 32) / k);
-    return .{ .bits = bits, .gs = gs, .sb_dtype = SbDType.fromSt(s.dtype) };
+    const bits_raw = (w_words * 32) / k;
+    if (bits_raw == 0 or bits_raw > 31) return null;
+    const need_sb = std.math.mul(usize, rq.n, groups) catch return null;
+    if (s.elemCount() < need_sb or rq.b.?.elemCount() < need_sb) return null;
+    return .{ .bits = @intCast(bits_raw), .gs = @intCast(gs_raw), .sb_dtype = SbDType.fromSt(s.dtype) };
 }
 
 fn affineByteSize(n: usize, k: usize, spec: AffineSpec) usize {
@@ -1437,10 +1444,18 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
         if (es_opt != null and eb_opt != null) {
             const es = es_opt.?;
             const eb = eb_opt.?;
+            if (es.rank == 0) return error.InvalidCheckpoint;
             const e_groups = es.shape[es.rank - 1];
-            const e_gs: u16 = @intCast(c.hidden_size / e_groups);
+            if (e_groups == 0 or e_groups > c.hidden_size) return error.InvalidCheckpoint;
+            const e_gs_raw = c.hidden_size / e_groups;
+            if (e_gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
+            const e_gs: u16 = @intCast(e_gs_raw);
             const e_words = ew.bytes.len / (c.vocab_size * 4);
-            const e_bits: u8 = @intCast((e_words * 32) / c.hidden_size);
+            const e_bits_raw = (e_words * 32) / c.hidden_size;
+            if (e_bits_raw == 0 or e_bits_raw > 31) return error.InvalidCheckpoint;
+            const e_bits: u8 = @intCast(e_bits_raw);
+            const e_need = std.math.mul(usize, c.vocab_size, e_groups) catch return error.InvalidCheckpoint;
+            if (es.elemCount() < e_need or eb.elemCount() < e_need) return error.InvalidCheckpoint;
             const e_sbd = SbDType.fromSt(es.dtype);
             const total = align64(ew.bytes.len) + align64(es.bytes.len) + align64(eb.bytes.len);
             const buf = try allocTracked(w, ctx, total);
@@ -1753,10 +1768,16 @@ fn loadSwigluMoeLayer(
 
         if (sw_gs != null and sw_gb != null and sw_us != null and sw_ub != null and sw_ds != null and sw_db != null) {
             const gs_t = sw_gs.?;
+            if (gs_t.rank == 0) return error.InvalidCheckpoint;
             const groups = gs_t.shape[gs_t.rank - 1];
-            const gs_u16: u16 = @intCast(H / groups);
+            if (groups == 0 or groups > H) return error.InvalidCheckpoint;
+            const e_gs_raw = H / groups;
+            if (e_gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
+            const gs_u16: u16 = @intCast(e_gs_raw);
             const words_per_row = sw_gw.bytes.len / (E * I * 4);
-            const bits_u8: u8 = @intCast((words_per_row * 32) / H);
+            const e_bits_raw = (words_per_row * 32) / H;
+            if (e_bits_raw == 0 or e_bits_raw > 31) return error.InvalidCheckpoint;
+            const bits_u8: u8 = @intCast(e_bits_raw);
             const sbd = SbDType.fromSt(gs_t.dtype);
 
             if (bits_u8 == 4 and gs_u16 == 64 and sbd == .bf16 and I % qk_nt == 0 and H % qk_gs == 0 and H % qk_nt == 0 and I % qk_gs == 0) {
@@ -1889,10 +1910,16 @@ fn loadSwigluMoeLayer(
 
     if (e0_g_s != null and e0_g_b != null and e0_d_s != null) {
         const gs_t = e0_g_s.?;
+        if (gs_t.rank == 0) return error.InvalidCheckpoint;
         const groups = gs_t.shape[gs_t.rank - 1];
-        const gs_u16: u16 = @intCast(H / groups);
+        if (groups == 0 or groups > H) return error.InvalidCheckpoint;
+        const e_gs_raw = H / groups;
+        if (e_gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
+        const gs_u16: u16 = @intCast(e_gs_raw);
         const words_per_row = e0_g_w.bytes.len / (I * 4);
-        const bits_u8: u8 = @intCast((words_per_row * 32) / H);
+        const e_bits_raw = (words_per_row * 32) / H;
+        if (e_bits_raw == 0 or e_bits_raw > 31) return error.InvalidCheckpoint;
+        const bits_u8: u8 = @intCast(e_bits_raw);
         const sbd = SbDType.fromSt(gs_t.dtype);
 
         if (bits_u8 == 4 and gs_u16 == 64 and sbd == .bf16 and I % qk_nt == 0 and H % qk_gs == 0 and H % qk_nt == 0 and I % qk_gs == 0) {
