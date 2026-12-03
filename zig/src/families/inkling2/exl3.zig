@@ -1,5 +1,4 @@
-//! Inkling 2's EXL3 tensors: a whole exllamav3 1.x pack on mul1 (an inkling2 architecture added to it), or a
-//! checkpoint whose routed experts alone are EXL3 on mcg beside BF16 dense weights. Rank cuts, grouped experts.
+//! Inkling 2's EXL3 tensors (a whole mul1 pack, or mcg routed experts beside BF16): rank cuts, grouped experts.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -25,9 +24,7 @@ pub const Sink = struct {
     stream: cuda.Stream,
 };
 
-/// config.json's quantization_config, before a tensor is read: EXL3 from exllamav3 1.x on mul1 (a whole pack), or on
-/// mcg (routed experts only, every other tensor the source's; pack_weights checks that the dense tensors are BF16).
-/// Each tensor's width and codebook marker are checked as it loads.
+/// quantization_config before a tensor is read: exllamav3 1.x on mul1, or mcg experts (pack_weights checks BF16 dense).
 pub fn admit(gpa: std.mem.Allocator, config_json: []const u8) !Codebook {
     const doc = try std.json.parseFromSlice(std.json.Value, gpa, config_json, .{});
     defer doc.deinit();
@@ -45,8 +42,7 @@ pub fn admit(gpa: std.mem.Allocator, config_json: []const u8) !Codebook {
     return .mul1;
 }
 
-/// One stored projection's tensors, checked: trellis [k/16][n/16][16 * bits] i16, the mul1 or mcg marker, fp16 suh
-/// and svh.
+/// One stored projection's tensors, checked: trellis [k/16][n/16][16 * bits] i16, its codebook marker, fp16 suh, svh.
 pub const Group = struct {
     trellis: Tensor,
     suh: Tensor,
@@ -138,8 +134,7 @@ pub fn linear(gpa: std.mem.Allocator, ck: *core.Checkpoint, sink: Sink, base: []
 /// A layer's routed experts on the device and the least and most half-bit widths among their tensors.
 pub const Experts = struct { layer: cuda.exl3_experts.Layer, bits: experts_run.Bits };
 
-/// Layer `i`'s routed experts as one grouped EXL3 layer: gate and up by the rank's columns, down by its rows. Every
-/// expert tensor of the layer must be on the same codebook (mul1 or mcg), the one the grouped kernel launches.
+/// Layer `i`'s routed experts as one grouped EXL3 layer on one codebook: gate and up by rank columns, down by rows.
 pub fn experts(gpa: std.mem.Allocator, ck: *core.Checkpoint, sink: Sink, prefix: []const u8, i: u32, count: usize, d: usize, inter: usize, span: shard.Span) !Experts {
     const mods = [3][]const u8{ "gate_proj", "up_proj", "down_proj" };
     var ptrs: [3]u64 = undefined;

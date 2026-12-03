@@ -8,49 +8,11 @@ const experts = @import("experts.zig");
 const weights = @import("pack_weights.zig");
 const vision = @import("vision.zig");
 const prompt_dense = @import("prompt_dense.zig");
+const bf16_prompt = @import("bf16_prompt.zig");
 
 const Buf = cuda.DeviceBuffer;
 
-/// cuBLASLt BF16 prompt projections: D[rows, n] = X[rows, k] . W[n, k]^T with fp32 accumulate.
-pub const Bf16Prompt = struct {
-    const workspace_bytes = 32 << 20;
-    const GemmPlan = struct { m: usize, n: usize, k: usize, out: cuda.cublaslt.DataType, lin: cuda.cublaslt.Linear };
-
-    gpa: std.mem.Allocator,
-    lt: cuda.cublaslt.Library,
-    ws: Buf,
-    plans: std.ArrayList(GemmPlan) = .empty,
-
-    pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver) !Bf16Prompt {
-        var lt = try cuda.cublaslt.Library.open();
-        errdefer lt.close();
-        const ws = try Buf.alloc(d, workspace_bytes);
-        return .{ .gpa = gpa, .lt = lt, .ws = ws };
-    }
-
-    pub fn deinit(p: *Bf16Prompt) void {
-        for (p.plans.items) |*x| x.lin.deinit();
-        p.plans.deinit(p.gpa);
-        p.ws.free();
-        p.lt.close();
-    }
-
-    fn plan(p: *Bf16Prompt, m: usize, n: usize, k: usize, out: cuda.cublaslt.DataType) !*const cuda.cublaslt.Linear {
-        for (p.plans.items) |*x| if (x.m == m and x.n == n and x.k == k and x.out == out) return &x.lin;
-        var lin = try cuda.cublaslt.Linear.init(&p.lt, m, n, k, out, workspace_bytes);
-        errdefer lin.deinit();
-        try p.plans.append(p.gpa, .{ .m = m, .n = n, .k = k, .out = out, .lin = lin });
-        return &p.plans.items[p.plans.items.len - 1].lin;
-    }
-
-    pub fn run(p: *Bf16Prompt, s: cuda.Stream, w: weights.Bf16Linear, x: u64, rows: usize, y: u64, out_f32: bool) !void {
-        const dt: cuda.cublaslt.DataType = if (out_f32) .f32 else .bf16;
-        const lin = try p.plan(rows, w.n, w.k, dt);
-        try lin.run(x, w.ptr, y, p.ws.ptr, p.ws.len, s.handle);
-    }
-};
-
-/// The kernels a forward launches: dense and grouped EXL3 or ModelOpt, the family's attention and glue.
+/// The kernels a forward launches: EXL3 or BF16 dense, grouped EXL3 experts, the family's attention and glue.
 pub const Modules = struct {
     dense: cuda.exl3.Dense,
     experts: experts.Kernels,
@@ -58,7 +20,7 @@ pub const Modules = struct {
     ops: ops.Kernels,
     side: Side,
     prompt: ?prompt_dense.Prompt = null, // prompt rows' EXL3 dense projections (Engine.init sets it once the weights load)
-    bf16_gemm: ?Bf16Prompt = null, // prompt rows' BF16 dense projections via cuBLASLt
+    bf16_gemm: ?bf16_prompt.Bf16Prompt = null, // prompt rows' BF16 dense projections via cuBLASLt
 
     pub fn load(d: *const cuda.Driver) !Modules {
         var dense = try cuda.exl3.Dense.load(d);
@@ -392,7 +354,7 @@ pub const Forward = struct {
                 try de.decode(s, ew, x, .bf16, rows, y, dt);
             },
             .bf16 => |bw| {
-                if (rows >= 16) if (f.m.bf16_gemm) |*g| return g.run(s, bw, x, rows, y, dt == .f32);
+                if (rows >= bf16_prompt.min_rows) if (f.m.bf16_gemm) |*g| return g.run(s, bw, x, rows, y, dt == .f32);
                 try ops.rowdot(&f.m.ops, s, x, bw.ptr, y, rows, bw.n, bw.k, dt == .bf16, false);
             },
         }
@@ -485,7 +447,7 @@ pub const Forward = struct {
             const a = &l.attn;
             const sd = &f.m.side;
             // prompt rows run the narrow projections on the main stream: one GEMM scratch, and they fill the GPU alone
-            const ss = if ((f.m.prompt != null and n >= prompt_dense.min_rows) or (f.m.bf16_gemm != null and n >= 16)) s else sd.stream;
+            const ss = if ((f.m.prompt != null or f.m.bf16_gemm != null) and n >= prompt_dense.min_rows) s else sd.stream;
             try sd.fork.record(s);
             try ss.wait(sd.fork);
             try f.proj(ss, &sd.dense, a.r, xq, n, b.r, .bf16);
