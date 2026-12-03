@@ -102,13 +102,10 @@ pub const Memo = struct {
             m.tick += 1;
             e.used = m.tick;
             m.hits += 1;
-            return .{
-                .ids = try a.dupe(u32, e.ids),
-                .history_len = e.history_len,
-                .rewind_len = e.rewind_len,
-                .user_end = e.user_end,
-                .message_starts = try a.dupe(u32, e.starts),
-            };
+            const ids = try a.dupe(u32, e.ids);
+            errdefer a.free(ids);
+            const starts = try a.dupe(u32, e.starts);
+            return .{ .ids = ids, .history_len = e.history_len, .rewind_len = e.rewind_len, .user_end = e.user_end, .message_starts = starts };
         }
         return null;
     }
