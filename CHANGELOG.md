@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: a performance receipt committed after the commit it measured passes when only `docs/receipts/` changed since.
+
 - CI: compile-only CUDA/DeepSeek checks use debug mode, host shards deduplicate aggregate children, and `server_tests` runs across 4 parallel shards without 90s idle stalls (#6198).
 
 - Inkling 2 on CUDA reports no structured-output support and refuses a named or `required` `tool_choice` with a 400 before any prompt work, instead of a late 500 (#6132).
