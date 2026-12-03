@@ -337,10 +337,17 @@ test "Ergo sigmoid + router_bias top-8 router math" {
     for (1..8) |k| {
         try std.testing.expectEqual(@as(u32, @intCast(18 - k)), ids[k]);
     }
-    // Weights must use UN-BIASED sigmoid probabilities renormalized to sum == 2*sqrt(2)
+    // Weights use UN-BIASED sigmoid probabilities renormalized to 2*sqrt(2), then each is rounded to bf16 as the
+    // reference does (modeling_ergo.py:405), so each is a bf16 value and the eight sum to 2*sqrt(2) only to within
+    // their eight roundings: half a bf16 step (2^-8 relative) at most each, at the largest weight.
     var w_sum: f32 = 0.0;
-    for (wts) |w| w_sum += w;
-    try std.testing.expectApproxEqAbs(default_routed_scaling_factor, w_sum, 1e-5);
+    var w_max: f32 = 0.0;
+    for (wts) |w| {
+        try std.testing.expectEqual(bf16Round(w), w);
+        w_sum += w;
+        w_max = @max(w_max, w);
+    }
+    try std.testing.expectApproxEqAbs(default_routed_scaling_factor, w_sum, 8.0 * std.math.ldexp(w_max, -8));
     // Expert 200 has un-biased prob 0.5, which is smaller than expert 17's prob sig(2.75) ~= 0.9399!
     try std.testing.expect(wts[0] < wts[1]);
 }
