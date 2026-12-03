@@ -165,7 +165,8 @@ pub fn modelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
     defer parsed.deinit();
     if (parsed.value != .object) return "unknown";
     const t = parsed.value.object.get("model_type") orelse return "unknown";
-    return if (t == .string) a.dupe(u8, t.string) catch "unknown" else "unknown";
+    if (t != .string) return "unknown";
+    return a.dupe(u8, @import("checkpoint_config").canonicalModelType(t.string)) catch "unknown";
 }
 
 const ConfigDetails = struct { is_bolt: bool, modelopt_formats: ?[]const []const u8 = null };
@@ -307,6 +308,19 @@ test "family detection matches the registry and refuses unknown types" {
     for (engines.families) |f| try std.testing.expect(family(f.model_type) != null);
     try std.testing.expect(family("gemma3n") == null);
     try std.testing.expect(family("unknown") == null);
+}
+
+test "qwen4_moe: the official model_type reads as qwen4_exp and resolves to Flash Next" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\": \"qwen4_moe\"}" });
+    try std.testing.expectEqualStrings("qwen4_exp", modelType(a, io, dir));
+    try std.testing.expectEqualStrings("Qwen3.8 Flash Next", family(modelType(a, io, dir)).?.title);
 }
 
 test "cache layout helpers read a synthetic cache" {
