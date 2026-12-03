@@ -238,6 +238,8 @@ pub fn loadPerExpertStacked(
             const ew = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
             const es = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
             const eb = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
+            if (ew.bytes.len != e0_w.bytes.len) return error.ShapeMismatch;
+            if (es.elemCount() < s_ecount or eb.elemCount() < s_ecount) return error.ShapeMismatch;
             const w_u32 = ew.asSlice(u32);
             for (0..n) |r| {
                 for (0..k) |col| {
@@ -260,6 +262,7 @@ pub fn loadPerExpertStacked(
         const ew = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
         const bf = try loadAsBf16Bytes(arena.a, ew);
         defer if (bf.owned) |ow| arena.a.free(ow);
+        if (bf.bytes.len != n * k * 2) return error.ShapeMismatch;
         @memcpy(std.mem.sliceAsBytes(out_bf[e * n * k ..][0 .. n * k]), bf.bytes);
     }
     return .{
