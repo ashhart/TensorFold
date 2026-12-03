@@ -297,8 +297,9 @@ fn tables(l: Layer, c: Caches) !struct { latent.Table, latent.Table } {
     const rb = l.row() * 2;
     if (c.ps % rb != 0) return error.LatentShape; // pages whole latent rows apart (the token lists' unit)
     if (c.pkt != 0 and c.pks == 0) return error.LatentShape; // a region of pooled keys has its own stride
-    const t: latent.Table = .{ .pt = c.pt, .ps = c.ps, .page_rows = c.ps / rb };
-    return .{ t, .{ .pt = if (c.pkt != 0) c.pkt else c.pt, .ps = if (c.pks != 0) c.pks else c.ps, .page_rows = t.page_rows } };
+    // an E4M3 cache's sparse lists stay positions (its chunks take each key through the table); BF16's are page rows
+    const t: latent.Table = .{ .pt = c.pt, .ps = c.ps, .page_rows = c.ps / rb, .logical = c.ls != 0 };
+    return .{ t, .{ .pt = if (c.pkt != 0) c.pkt else c.pt, .ps = if (c.pks != 0) c.pks else c.ps, .page_rows = t.page_rows, .logical = t.logical } };
 }
 
 fn writeKeys(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, rows: usize, pos: u64) !void {
