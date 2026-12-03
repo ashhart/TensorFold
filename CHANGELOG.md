@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on Metal: `TF_INKLING2_PREFILL_CHUNKS=1` (opt-in) skips logits for prompt chunks no token is drawn from and drops host waits the host does not need, about 1% less prompt time on long prompts with identical output text; default off.
+
 - GLM load: `TF_LOAD_PREFETCH`'s readers take only a rank's contiguous part of an EXL3 checkpoint — its tile rows of each expert's `down_proj` trellis and its half of the scales — instead of every tensor whole; gate and up stay whole because their 8 KiB strided rows read 7.4x slower per byte than whole rows on the Spark's NVMe (#5455, refs #5256).
 
 - GLM on CUDA: when every verification window in a step is sampled, the vocabulary is gathered once and every row is sampled together, with the same tokens (#4698).
