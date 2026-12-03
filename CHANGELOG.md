@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Request limits in `/v1/models` (`capabilities.limits`), the startup banner, and `serve --check-request FILE`, a dry run that answers with the server's exact refusal.
+
 - Inkling 2 Small EXL3 on Metal: native serving with the lane engine, prompt-cache snapshots and multi-stream batching, with refusals before load. Thanks @trozzelle.
 
 - Safetensors shards with malformed headers or tensor entries now return InvalidCheckpoint instead of crashing in the mlx and Vulkan loaders (#6101).
