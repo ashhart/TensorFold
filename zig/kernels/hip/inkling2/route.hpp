@@ -55,7 +55,7 @@ __device__ __forceinline__ T pick(const T (&a)[kPer], int j) {
     return v;
 }
 
-// One wave a row: its k picks under HIP-ROUTE-ID's rank, then stored in ascending id with (score / den) * scale.
+// One full wave (32 lanes, kThreads = 256, kRows = 8) per row; hip_conv.zig enforces topk <= experts at launch.
 template <int P>
 __device__ __forceinline__ void route(const float* dots, const float* bias, int* ids, float* weights, int rows, int experts,
                                       int topk, float scale) {
@@ -86,8 +86,9 @@ __device__ __forceinline__ void route(const float* dots, const float* bias, int*
             if (!((taken >> j) & 1u)) keep<P>(bv, bi, key[j], lane + kWave * j < experts ? lane + kWave * j : kNone);
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) keep<P>(bv, bi, __shfl_xor(bv, o), __shfl_xor(bi, o));
+        if (bi == kNone) break;  // wave-uniform guard if invoked with topk > experts
         const int owner = bi % kWave, slot = bi / kWave;
-        if (bi != kNone && owner == lane) taken |= 1u << slot;
+        if (owner == lane) taken |= 1u << slot;
         const float s = __shfl(pick(score, slot), owner);
         den_sel = den_sel + s;
         if (lane == r) id = bi, sc = s;
@@ -101,7 +102,7 @@ __device__ __forceinline__ void route(const float* dots, const float* bias, int*
         for (int j = 0; j < kPer; ++j) {
             const unsigned long long m = __ballot((taken >> j) & 1u);
             const int n = __popcll(m), q = lane - below;
-            int src = 0;
+            int src = 0;  // route blocks run full 32-lane waves (kThreads = 256, kRows = 8); excess waves exit whole
             if (q >= 0 && q < n) {
                 unsigned long long left = m;
                 for (int i = 0; i < q; ++i) left &= left - 1;
