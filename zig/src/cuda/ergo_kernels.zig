@@ -109,8 +109,54 @@ pub fn validateKernelSource(src: []const u8) SourceError!void {
     }
 }
 
+const block_open = [_]u8{ '/', '*' };
+const block_close = [_]u8{ '*', '/' };
+
+/// `text`'s code as nvcc reads it: comments and trailing spaces dropped, blank lines left out.
+fn code(a: std.mem.Allocator, text: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var block = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        var line: std.ArrayList(u8) = .empty;
+        defer line.deinit(a);
+        var i: usize = 0;
+        while (i < raw.len) {
+            if (block) {
+                if (std.mem.startsWith(u8, raw[i..], &block_close)) {
+                    block = false;
+                    i += 2;
+                } else i += 1;
+            } else if (std.mem.startsWith(u8, raw[i..], &block_open)) {
+                block = true;
+                i += 2;
+            } else if (std.mem.startsWith(u8, raw[i..], "//")) break else {
+                try line.append(a, raw[i]);
+                i += 1;
+            }
+        }
+        const kept = std.mem.trimEnd(u8, line.items, " \t\r");
+        if (std.mem.trim(u8, kept, " \t").len == 0) continue;
+        try out.appendSlice(a, kept);
+        try out.append(a, '\n');
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// The glue copy is the code nvcc compiles into the ergo image (no host compiler); the MoE copy needs a CUDA compile.
+pub fn sameAsCompiled(a: std.mem.Allocator, glue: []const u8, ergo_cu: []const u8) (error{GlueDiffersFromCompiled} || std.mem.Allocator.Error)!void {
+    const g = try code(a, glue);
+    defer a.free(g);
+    const cu = try code(a, ergo_cu);
+    defer a.free(cu);
+    if (!std.mem.eql(u8, g, cu)) return error.GlueDiffersFromCompiled;
+}
+
 /// Complete self-contained CUDA C source for all 8 Amazon-FMR/Ergo serving & 2-projection TFQ5 MoE kernels.
-pub const cuda_source: [:0]const u8 = @import("ergo_glue_source.zig").text ++ "\n" ++ @import("ergo_moe_source.zig").text;
+pub const glue_source = @import("ergo_glue_source.zig").text;
+pub const moe_source = @import("ergo_moe_source.zig").text;
+pub const cuda_source: [:0]const u8 = glue_source ++ "\n" ++ moe_source;
 
 test "CUDA Ergo: embedded CUDA C kernel source defines all 8 symbols with balanced syntax" {
     try validateKernelSource(cuda_source);

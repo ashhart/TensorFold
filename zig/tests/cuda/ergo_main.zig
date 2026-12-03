@@ -52,7 +52,10 @@ fn usage(a: std.mem.Allocator, ergo: []const u8, tfq: []const u8) !u8 {
             }
         }
     }
-    if (cells != 40 or caught != 40) return error.IncompleteUsageCoverage;
+    var kernels: usize = 0;
+    for (registry.all_cuda) |r| kernels += @intFromBool(std.mem.startsWith(u8, r.launch.name, "ergo "));
+    const want = kernels * limits.sms.len; // every Ergo kernel the registry records, at every SM it records
+    if (cells != want or caught != want) return error.IncompleteUsageCoverage;
     std.debug.print("SUMMARY ergo_usage cells={d} controls_caught={d} problems={d}\n", .{ cells, caught, problems });
     return if (problems == 0) 0 else 1;
 }

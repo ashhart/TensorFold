@@ -108,9 +108,10 @@ test "Ergo launch ABI: all eight real wrappers retain C widths, shape geometry, 
     try e.qkNormInterleavedRope(stream, 1, 2, 3, 4, 5, 17, 64, 8, 128, 8192, 1024, 1e-12, 1e6, true, false);
     try geometry(1, .{ 72, 17, 1 }, 32);
     try std.testing.expectEqual(@as(u64, 1), fake.last.args[12]);
-    try e.qkNormNope(stream, 1, 2, 3, 4, 17, 64, 8, 128, 8192, 1024, 1e-12, false, true);
+    try e.qkNormNope(stream, 1, 2, 3, 4, 17, 64, 8, 128, 8192, 1024, 1e-12, 0.5, false, true);
     try geometry(2, .{ 72, 17, 1 }, 32);
-    try std.testing.expectEqual(@as(u64, 2), fake.last.args[10]);
+    try std.testing.expectEqual(@as(u64, @as(u32, @bitCast(@as(f32, 0.5)))), fake.last.args[10]); // qk_scale's f32 bits
+    try std.testing.expectEqual(@as(u64, 2), fake.last.args[11]);
     try e.sigmoidTopkRouter(stream, 1, 2, 3, 4, 17, 256, 8, 256, 8, 2);
     try geometry(3, .{ 17, 1, 1 }, 32);
     try std.testing.expectEqual(@as(u64, @as(u32, @bitCast(@as(f32, 2)))), fake.last.args[9]);
@@ -162,4 +163,15 @@ test "Ergo routing reference: the CUDA NaN rule differs from serial top-k select
     try std.testing.expectEqual(@as(i32, 1), serial[1]);
     try std.testing.expectEqual(@as(i32, 2), warp[1]);
     try std.testing.expect(!std.mem.eql(i32, &serial, &warp));
+}
+
+test "Ergo sources: the embedded glue copy is the code nvcc compiles into the ergo image" {
+    const k = cuda.ergo_kernels;
+    const files = @import("ergo_compiled_sources");
+    const a = std.testing.allocator;
+    try k.sameAsCompiled(a, k.glue_source, files.ergo_cu);
+    // a one-token change the compiled file does not have is refused
+    const glue = try std.mem.replaceOwned(u8, a, k.glue_source, "__fdiv_rn(p_lane, denom)", "__fdiv_rn(p_lane, denom + 1)");
+    defer a.free(glue);
+    try std.testing.expectError(error.GlueDiffersFromCompiled, k.sameAsCompiled(a, glue, files.ergo_cu));
 }

@@ -2,6 +2,16 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const registry = @import("core").contract.registry;
+
+/// The registry's Ergo kernels, in its order: one function handle each.
+pub const ergo_kernels = blk: {
+    @setEvalBranchQuota(100_000);
+    var n: usize = 0;
+    for (registry.all_cuda) |r| {
+        if (std.mem.startsWith(u8, r.launch.name, "ergo ")) n += 1;
+    }
+    break :blk n;
+};
 const abi = cuda.abi;
 const Params = ?[*]?*anyopaque;
 
@@ -82,9 +92,11 @@ fn function(out: *abi.Function, _: abi.Module, name: [*:0]const u8) callconv(.c)
 fn launch(f: abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, shared: c_uint, _: abi.Stream, params: Params, _: Params) callconv(.c) abi.Result {
     const i = @intFromPtr(f) - 1;
     last = .{ .symbol = i, .grid = .{ gx, gy, gz }, .block = .{ bx, by, bz }, .shared = shared };
-    if (i >= 8) return 1;
-    const counts = [_]usize{ 16, 13, 11, 10, 3, 14, 15, 19 };
+    if (i >= ergo_kernels) return 1;
+    // each kernel's arguments and how many lead as pointers, in the registry's order (the global QK takes qk_scale)
+    const counts = [_]usize{ 16, 13, 12, 10, 3, 14, 15, 19 };
     const pointers = [_]usize{ 9, 5, 4, 4, 3, 5, 8, 10 };
+    comptime if (counts.len != ergo_kernels or pointers.len != ergo_kernels) @compileError("an Ergo kernel's argument layout is missing");
     for (0..counts[i]) |j| {
         const p: [*]const u8 = @ptrCast(params.?[j].?);
         last.args[j] = if (j < pointers[i]) std.mem.readInt(u64, p[0..8], .little) else std.mem.readInt(u32, p[0..4], .little);
