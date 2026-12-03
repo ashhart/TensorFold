@@ -177,3 +177,36 @@ test "borrowed spill: a nontransient family still defers an eviction-only save" 
     try x.settle();
     try t.expectEqual(@as(u64, 1), x.r.counts.writes);
 }
+
+test "borrowed spill: a same-name keep waits for the older write instead of losing its save" {
+    var hold: fixture.Gate = .{ .mode = .first_fails };
+    const x = try fixture.Fixture.open("borrowed-same-name", .off, false, 1 << 20);
+    defer x.close();
+    defer hold.release.store(true, .release);
+    var image = x.r.img.*;
+    image.transient = transient;
+    x.r.img = &image;
+    x.r.file_io = hold.io();
+    const tokens = fixture.prompt(77);
+    try x.keep(&tokens, 1000); // A stages a whole image and holds in its first append
+    try fixture.Gate.wait(&hold.entered);
+    x.s.remove(0); // A leaves RAM; its write in flight will fail after release
+    var keep: Keep = .{ .x = x, .tokens = &tokens };
+    const thread = try std.Thread.spawn(.{}, Keep.run, .{&keep});
+    const started = fixture.Gate.wait(&keep.started);
+    const until = rows.write.nowNs() + 100 * std.time.ns_per_ms;
+    while (!keep.done.load(.acquire) and rows.write.nowNs() < until) rows.write.io.nap();
+    const premature = keep.done.load(.acquire);
+    hold.release.store(true, .release);
+    thread.join();
+    try started;
+    if (keep.err) |err| return err;
+    try t.expectEqual(false, premature); // before the fix the keep returned without waiting or writing
+    // The older write fails; the retry is refused by the brake it armed, and the refusal is recorded.
+    try t.expectEqual(@as(u64, 1), x.r.counts.failed);
+    try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
+    try t.expectEqual(error.NoSpaceLeft, x.r.failures.records[0].?.err);
+    try t.expectEqual(error.UnderFreeDiskFloor, x.r.failures.records[1].?.err);
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    try t.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
+}

@@ -42,6 +42,7 @@ pub const Job = struct {
     done: std.atomic.Value(bool) = .init(false),
     taken: bool = false,
     failure: ?anyerror = null,
+    io_failure: bool = false, // a write, seal or verify error ended this job: the disk, not a cancel
 
     /// The block files it writes: every file but the last, which is the state's own.
     pub fn blocks(j: *const Job) []File {
@@ -242,10 +243,12 @@ pub const Worker = struct {
         return !j.taken;
     }
 
+    /// Whether a current-generation job that can still publish `name` is in flight.
     pub fn names(w: *Worker, name: chain.Name) bool {
         w.lock();
         defer w.mutex.unlock();
-        for (w.slots) |s| if (s) |j| if (!lost(j) and std.mem.eql(u8, &j.name, &name)) return true;
+        const generation = w.generation.load(.acquire);
+        for (w.slots) |s| if (s) |j| if (j.generation == generation and !lost(j) and std.mem.eql(u8, &j.name, &name)) return true;
         return false;
     }
 
@@ -366,6 +369,12 @@ pub const Worker = struct {
         };
     }
 
+    /// A real write, seal or verify error: remembered so a later cancel cannot excuse the brake.
+    fn ioFailure(j: *Job, err: anyerror) anyerror {
+        j.io_failure = true;
+        return err;
+    }
+
     fn freeFile(w: *Worker, j: *Job, f: *File) void {
         if (f.payload.len > 0) {
             j.payload_alloc.free(f.payload);
@@ -396,7 +405,7 @@ pub const Worker = struct {
             w.in_io.store(true, .release);
             defer w.in_io.store(false, .release);
             const ext: []const u8 = if (f.trailer.kind == @backingInt(file.Kind.state)) ".st" else ".blk";
-            f.writer = try file.Writer.openUnique(w.dir, &chain.hex(f.trailer.name), ext, j.id);
+            f.writer = file.Writer.openUnique(w.dir, &chain.hex(f.trailer.name), ext, j.id) catch |err| return ioFailure(j, err);
             const out = &f.writer.?;
             out.io = w.io;
             var off: usize = 0;
@@ -404,13 +413,13 @@ pub const Worker = struct {
                 if (!w.valid(j)) return error.Cancelled;
                 if (j.abandoned.load(.acquire)) return j.abandon_err orelse error.Cancelled;
                 const end = @min(f.payload.len, off + (4 << 20));
-                try out.append(f.payload[off..end]);
+                out.append(f.payload[off..end]) catch |err| return ioFailure(j, err);
                 off = end;
             }
             if (!w.valid(j)) return error.Cancelled;
             if (j.abandoned.load(.acquire)) return j.abandon_err orelse error.Cancelled;
-            f.bytes = try out.seal(f.trailer, f.meta, true);
-            if (j.verify) try verifyFile(f);
+            f.bytes = out.seal(f.trailer, f.meta, true) catch |err| return ioFailure(j, err);
+            if (j.verify) verifyFile(f) catch |err| return ioFailure(j, err);
             if (j.sliced) w.freeFile(j, f);
         }
         if (!w.valid(j)) return error.Cancelled;

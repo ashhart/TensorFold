@@ -50,12 +50,14 @@ pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
 
 /// Eviction removes a queued save and abandons an active sliced gather (PR 1); a waited save counts as skipped.
 pub fn dropped(r: *Rows, e: *pc.Entry) void {
+    const named = if (r.sliced.waiting_name) |wn| wn.entry == e else false;
     slice.onEntryDropped(r, e);
     if (r.waiting == e) r.waiting = null;
     for (r.queue.items) |q| if (q.entry == e) {
         if (q.waited and !r.stopped) {
             r.next_job +%= 1; // the id a save staged now would take, so no job in flight shares it
-            skip(r, chain.state(r.keying, e.tokens, e.decode_spans, q.starts, e.at), e.at, error.StagingFull);
+            const why = if (named) error.AlreadyWriting else error.StagingFull;
+            skip(r, chain.state(r.keying, e.tokens, e.decode_spans, q.starts, e.at), e.at, why);
         }
         break;
     };
@@ -75,11 +77,12 @@ pub fn ready(r: *const Rows) bool {
     return r.spill != .evicted and r.queue.items.len > 0 and !blocked(r);
 }
 
-/// Whether the newest queued save was refused room by the jobs in flight and neither slots nor sliced bytes freed.
+/// Whether the newest queued save waits on jobs in flight for room, a slot or a same-name write.
 fn blocked(r: *const Rows) bool {
     const e = r.waiting orelse return false;
     if (r.queue.items.len == 0 or r.queue.items[r.queue.items.len - 1].entry != e) return false;
     if (r.worker) |w| {
+        if (r.sliced.waiting_name) |wn| return w.names(wn.name);
         if (r.sliced.waiting_slot) return !w.hasSlot();
         return w.slicedUsed() >= r.sliced.waiting_used;
     }
@@ -173,7 +176,7 @@ pub fn stop(r: *Rows, deadline: i128) void {
         for (jobs) |job| if (job) |j| {
             const err = if (j.done.load(.acquire)) j.failure orelse error.Cancelled else error.Cancelled;
             if (err == error.Cancelled) r.failures.add(.{ .id = j.id, .generation = j.generation, .name = j.name, .at = j.at, .err = err }) else failed(r, j, err);
-            r.admission.finish(r.dir, j.bytes, err == error.Cancelled);
+            if (j.io_failure) r.admission.finish(r.dir, j.bytes, false) else r.admission.release(j.bytes);
         };
         r.worker = null;
         w.close(deadline);
@@ -234,16 +237,20 @@ pub fn reap(r: *Rows) void {
         const err: ?anyerror = j.failure orelse if (j.abandoned.load(.acquire)) j.abandon_err orelse error.Cancelled else if (j.generation != w.generation.load(.acquire)) error.Cancelled else null;
         if (err) |e| {
             failed(r, j, e);
-            // A job abandoned before publication wrote no file: a cancel, not a full disk, so no brake.
-            const disk_ok = e == error.MissingBlock or e == error.Cancelled or j.abandoned.load(.acquire);
-            r.admission.finish(r.dir, j.bytes, disk_ok);
+            if (j.io_failure) {
+                // A real write, seal or verify failure arms the free-disk brake even if a drop or fence followed it.
+                r.admission.finish(r.dir, j.bytes, false);
+            } else {
+                // A cancel, abandon or fence published nothing: release without arming or clearing the brake.
+                r.admission.release(j.bytes);
+            }
             r.collect();
             continue;
         }
         publish(r, j) catch |e| {
             failed(r, j, e);
-            // The job that owed the block already backed admission off.
-            r.admission.finish(r.dir, j.bytes, e == error.MissingBlock);
+            // A missing dependency left the brake to the job that owed the block; other publish failures are the disk.
+            if (e == error.MissingBlock) r.admission.release(j.bytes) else r.admission.finish(r.dir, j.bytes, false);
             r.collect();
             continue;
         };
@@ -318,9 +325,14 @@ fn stageSliced(r: *Rows, q: Queued) Stage {
         r.gpa.destroy(j);
     }
     slice.start(r, j) catch |err| {
-        if (err == error.StagingBusy) {
+        if (err == error.StagingBusy or err == error.AlreadyWriting) {
             queued_again = true;
             r.waiting = q.entry;
+            if (err == error.AlreadyWriting) {
+                r.sliced.waiting_name = .{ .entry = q.entry, .name = j.name };
+                r.sliced.waiting_slot = false;
+                r.sliced.waiting_used = 0;
+            }
             r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = true });
             return .waiting;
         }
@@ -349,7 +361,17 @@ fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
         r.gpa.destroy(j);
     }
     stageJob(r, j, may_wait) catch |err| {
+        if (err == error.AlreadyWriting and may_wait) {
+            queued_again = true;
+            r.waiting = q.entry;
+            r.sliced.waiting_name = .{ .entry = q.entry, .name = j.name };
+            r.sliced.waiting_slot = false;
+            r.sliced.waiting_used = 0;
+            r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = true });
+            return .waiting;
+        }
         if (err == error.StagingBusy or (borrowed and err == error.StagingFull)) {
+            r.sliced.waiting_name = null;
             if (borrowed and (!q.waited or err == error.StagingFull)) pc.note("imprint: {d} borrowed tokens: {s}; {s}", .{
                 at,
                 @errorName(err),
@@ -360,6 +382,7 @@ fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
             r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = err == error.StagingBusy });
             return if (err == error.StagingBusy) .waiting else .oversized;
         }
+        // An eviction cannot wait: a same-name write already in flight is an explicit refusal, nothing charged.
         skip(r, j.name, at, err);
         if (err == error.GatherFailed or err == error.SnapshotGpuFailure) r.counts.failed += 1;
         return .done;
@@ -376,8 +399,9 @@ fn skip(r: *Rows, name: chain.Name, at: u32, err: anyerror) void {
 
 fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {
     const w = try slice.ensureWorker(r);
-    if (w.names(prepared.name)) return;
     const e = prepared.entry;
+    // A fully gathered write is live until it publishes or fails; it holds a same-name save, never absorbs it.
+    if (w.names(prepared.name)) return error.AlreadyWriting;
     const metadata = 4 * (3 + e.tokens.len + 2 * e.decode_spans.len + prepared.starts.len);
     var promised: io.Promised = .empty;
     defer promised.deinit(r.gpa);
@@ -399,7 +423,8 @@ fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {
         count = again_count;
     }
     if (r.admission.reserve(r.dir, bytes) != .ready) return error.UnderFreeDiskFloor;
-    errdefer r.admission.finish(r.dir, bytes, true);
+    // Nothing is written if building the job fails, so the reservation returns without moving the brake.
+    errdefer r.admission.release(bytes);
     const j = try io.allocator.create(io.Job);
     errdefer io.allocator.destroy(j);
     var arena = std.heap.ArenaAllocator.init(io.allocator);

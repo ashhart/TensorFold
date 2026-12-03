@@ -307,6 +307,33 @@ test "rows stage: losing the older of two waiting saves counts it as skipped" {
     try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
 }
 
+test "rows stage: an eviction refused by a same-name write records it and charges nothing" {
+    var hold: Hold = .{};
+    const x = try Fixture.open("stage-same-name-evict", .finish, false, 1 << 20);
+    defer x.close();
+    defer hold.release.store(true, .release);
+    x.r.file_io = hold.io();
+    const tokens = fixture.prompt(61);
+    try x.keep(&tokens, 1000); // its sliced job starts and gathers every file while the worker is held
+    try Hold.wait(&hold.entered);
+    while (x.r.sliced.active != null) _ = rows.write.step(x.r);
+    try t.expectEqual(@as(usize, 1), x.r.worker.?.pending());
+    x.s.remove(0); // the entry leaves RAM; its fully gathered job is still writing
+    x.f.prompt = &tokens;
+    x.f.at = 1000;
+    try t.expect(x.s.keep(&tokens, 1000, null, x.f.starts, x.f.spans)); // a new entry with the same state name
+    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+    x.s.remove(0); // an eviction cannot wait: the refusal is recorded, not silent
+    try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
+    try t.expectEqual(error.AlreadyWriting, x.r.failures.records[0].?.err);
+    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
+    hold.release.store(true, .release);
+    try x.settle();
+    try t.expectEqual(@as(usize, 1), x.r.states.items.len); // the older job still publishes its state
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    try t.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
+}
+
 test "rows stage: a save that waited and loses its entry after a reap still counts, under an id no job holds" {
     const x = try Fixture.open("stage-lost-after-reap", .off, false, 1 << 20);
     defer x.close();
@@ -340,4 +367,84 @@ test "rows stage: a save that waited and loses its entry after a reap still coun
     try t.expect(x.r.failures.records[0].?.id != staged_as);
     try x.settle();
     try t.expectEqual(@as(usize, 2), x.r.states.items.len);
+}
+
+/// A monotonic admission clock and a free-space answer, so a brake is visible as one fixed tick.
+const ReviewDisk = struct {
+    fn tick() ?u64 {
+        return 100;
+    }
+    fn free(_: [:0]const u8) ?u64 {
+        return 1 << 30;
+    }
+    fn use(x: *Fixture) void {
+        x.r.admission.clock = tick;
+        x.r.admission.free = free;
+    }
+};
+
+test "rows stage: a same-name re-keep survives the older job failing" {
+    var hold: Hold = .{ .mode = .first_fails };
+    const x = try Fixture.open("stage-same-name", .off, false, 1 << 20);
+    defer x.close();
+    defer hold.release.store(true, .release);
+    ReviewDisk.use(x);
+    x.r.file_io = hold.io();
+    const tokens = fixture.prompt(217);
+    x.f.prompt = &tokens;
+    x.f.at = 1000;
+    try t.expect(x.s.keep(&tokens, 1000, null, x.f.starts, x.f.spans));
+    try t.expect(rows.write.stepBudget(x.r, 0));
+    try Hold.wait(&hold.entered);
+    while (x.r.sliced.active != null) try t.expect(rows.write.stepBudget(x.r, 0));
+    try t.expectEqual(@as(usize, 1), x.r.worker.?.pending());
+    x.s.remove(0);
+    try t.expect(x.s.keep(&tokens, 1000, null, x.f.starts, x.f.spans));
+    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+    try t.expect(!rows.write.stepBudget(x.r, 0));
+    // The re-keep waits on the older job instead of being consumed by its name.
+    try t.expect(x.r.sliced.waiting_name != null);
+    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+    try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+    hold.release.store(true, .release);
+    try x.settle();
+    try t.expectEqual(error.NoSpaceLeft, x.r.failures.records[0].?.err);
+    // The brake cleared, the kept save is still pending and publishes without a second charge.
+    x.r.admission.retry_at = 0;
+    try x.idle(1);
+    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
+    try t.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
+    try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+}
+
+test "rows stage: a same-name re-keep coalesces only after the older job publishes" {
+    var hold: Hold = .{};
+    const x = try Fixture.open("stage-same-ok", .off, false, 1 << 20);
+    defer x.close();
+    defer hold.release.store(true, .release);
+    x.r.file_io = hold.io();
+    const tokens = fixture.prompt(220);
+    x.f.prompt = &tokens;
+    x.f.at = 1000;
+    try t.expect(x.s.keep(&tokens, 1000, null, x.f.starts, x.f.spans));
+    try t.expect(rows.write.stepBudget(x.r, 0));
+    try Hold.wait(&hold.entered);
+    while (x.r.sliced.active != null) try t.expect(rows.write.stepBudget(x.r, 0));
+    x.s.remove(0);
+    try t.expect(x.s.keep(&tokens, 1000, null, x.f.starts, x.f.spans));
+    try t.expect(!rows.write.stepBudget(x.r, 0));
+    try t.expect(x.r.sliced.waiting_name != null);
+    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+    hold.release.store(true, .release);
+    try x.settle();
+    // The published state satisfies the held save; the retry touches it instead of writing again.
+    try t.expect(rows.write.step(x.r));
+    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
+    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+    try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+    try t.expectEqual(@as(u64, 0), x.r.counts.failed);
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    try t.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
 }
