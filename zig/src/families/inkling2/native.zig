@@ -128,7 +128,12 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     _ = kernels;
     try @import("sys").environment.checkScope(.inkling2, @import("sys").environment.Process{});
     const p = try admission.place();
-    try admission.check(ctx, p.world);
+    admission.check(ctx, p.world) catch |err| {
+        var buf: [128]u8 = undefined;
+        if (err == error.Inkling2RequiresSm121)
+            std.log.err("this device is {s} (sm_{d})", .{ ctx.name(&buf) catch "unnamed", ctx.capability() catch 0 });
+        return err;
+    };
     if (std.c.getenv("NCCL_COMM_ID") == null) return error.NoCommId;
     try cuda.tp_watch.start(io, p.rank, p.world);
     return openRank(gpa, io, ctx, dir, o, p) catch |err| {
