@@ -72,12 +72,18 @@ comptime {
     std.debug.assert(most_rows * 2 <= E.most_verify * 64 * 4);
 }
 
-/// Whether this chunk takes the cooperative path: the switch, an e4m3 cache, the 27B's heads and a quicker shape.
-pub fn admits(e: *const E.Engine, rows: usize) bool {
+/// Whether this chunk takes the cooperative path: the switch, head rows in the cache, and a shape from `pick`.
+pub fn admits(e: *const E.Engine, sg: Seg, rows: usize) bool {
     const g = e.g;
-    if (mode() == 1 or !e.kv8 or rows < fewest_rows or rows > most_rows or g.kv_heads == 0) return false;
-    if (g.q_heads != group * g.kv_heads or !g.heads) return false;
-    return choose(rows, e.prompt_attn.coop.sms, g.kv_heads) != null;
+    if (mode() == 1 or !g.heads) return false;
+    return pick(rows, @intCast(sg.len), e.prompt_attn.coop.sms, g.kv_heads, g.q_heads, e.kv8) != null;
+}
+
+/// The rule: a chunk's shape from its rows, the cached keys, the card's SMs, the heads and the cache type, else null.
+pub fn pick(rows: usize, cached: usize, sms: usize, kv_heads: usize, q_heads: usize, fp8: bool) ?usize {
+    _ = cached; // a shape's block and the tile kernel's scan the same keys, so the cache's length moves neither's waves
+    if (!fp8 or kv_heads == 0 or q_heads != group * kv_heads or rows < fewest_rows or rows > most_rows) return null;
+    return choose(rows, sms, kv_heads);
 }
 
 /// The shape for a chunk: the fewest predicted waves times block time; null when the tile kernel is as quick.
@@ -103,7 +109,7 @@ pub fn choose(rows: usize, sms: usize, kv_heads: usize) ?usize {
 /// The chunk's rows from byte `at` of e.qn into `out`, one launch of the chosen shape.
 pub fn run(e: *E.Engine, sg: Seg, layer: usize, rows: usize, at: u64, out: u64) !void {
     const g = e.g;
-    const i = choose(rows, e.prompt_attn.coop.sms, g.kv_heads).?;
+    const i = pick(rows, @intCast(sg.len), e.prompt_attn.coop.sms, g.kv_heads, g.q_heads, e.kv8).?;
     const c = shapes[i];
     const paged = sg.pt != 0;
     var a: cuda.Args = .{};
@@ -126,6 +132,21 @@ test "Qwen prompt coop: the block shape per chunk size on 170 SMs and four key h
     for ([_][2]usize{ .{ 49, 0 }, .{ 100, 0 }, .{ 224, 0 }, .{ 256, 1 }, .{ 320, 1 }, .{ 352, 2 }, .{ 448, 2 }, .{ 480, 3 }, .{ 640, 3 }, .{ 960, 1 }, .{ 1024, 3 }, .{ 1344, 3 } }) |c|
         try t.expectEqual(@as(?usize, c[1]), choose(c[0], 170, 4));
     for ([_]usize{ 704, 896, 1408, 1536 }) |rows| try t.expectEqual(@as(?usize, null), choose(rows, 170, 4));
+}
+
+test "Qwen prompt coop: 47 and 48 rows keep the split passes' rows, 49 rows take a shape, at any cache length" {
+    const t = std.testing;
+    try t.expect(fewest_rows - 1 <= split.most_rows);
+    for ([_]usize{ 0, 4096, 32768, 140000, 262095 }) |cached| {
+        for ([_]usize{ 1, 16, 47, 48 }) |rows| try t.expectEqual(@as(?usize, null), pick(rows, cached, 170, 4, 24, true));
+        try t.expectEqual(@as(?usize, 0), pick(49, cached, 170, 4, 24, true));
+        try t.expectEqual(@as(?usize, 3), pick(1344, cached, 170, 4, 24, true));
+        try t.expectEqual(@as(?usize, null), pick(1537, cached, 170, 4, 24, true));
+        // a bf16 cache and other head layouts keep the tile kernel
+        try t.expectEqual(@as(?usize, null), pick(49, cached, 170, 4, 24, false));
+        try t.expectEqual(@as(?usize, null), pick(49, cached, 170, 4, 16, true));
+        try t.expectEqual(@as(?usize, null), pick(49, cached, 170, 0, 0, true));
+    }
 }
 
 test "Qwen prompt coop: the shared memory each shape asks for stays within one block's 99 KiB" {
