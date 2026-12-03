@@ -148,3 +148,21 @@ test "remote standing: the same pass on slot 0's own rows keeps its mark exact, 
     _ = try runKeep(&peer, &.{ .prompt = &six, .max_tokens = 2, .history_len = 5 }, null, &store, .{});
     try t.expectEqual(@as(?Found, .{ .at = 5, .remote = false }), found(&store, &six));
 }
+
+test "remote warm keep restores provenance before a following native warm keep" {
+    var store = cache();
+    defer store.deinit();
+    store.keep_remote = true;
+    try t.expect(store.keep(&six, 4, null, &.{}, &.{}));
+    store.keep_remote = false;
+    var peer: Peer = .{ .at = 0 };
+    defer peer.kept.deinit(t.allocator);
+    _ = try runKeep(&peer, &.{ .prompt = &six, .max_tokens = 0, .background = true, .history_len = 6 }, null, &store, .{ .keep = true, .warm = true });
+    try t.expect(!store.keep_remote);
+    try t.expectEqual(@as(?Found, .{ .at = 6, .remote = true }), found(&store, &eight));
+    const native = [_]u32{ 101, 102, 103, 104, 105, 106 };
+    _ = try runKeep(&peer, &.{ .prompt = &native, .max_tokens = 0, .background = true, .history_len = 6 }, null, &store, .{ .keep = true, .warm = true });
+    try t.expect(!store.keep_remote);
+    try t.expectEqual(@as(?Found, .{ .at = 6, .remote = false }), found(&store, &.{ 101, 102, 103, 104, 105, 106, 107 }));
+    try unborrowed(&store);
+}
