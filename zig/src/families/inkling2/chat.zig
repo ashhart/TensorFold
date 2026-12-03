@@ -125,6 +125,13 @@ test "inkling2 chat: the markers' ids, the image token and the stop id from the 
     try t.expectError(error.Inkling2StopMismatch, stops(&other, &tok));
 }
 
+test "inkling2 chat: the tokenizer's model_max_length is the config's window" {
+    const tok = try std.json.parseFromSlice(struct { model_max_length: u32 }, t.allocator, fixture, .{ .ignore_unknown_fields = true });
+    defer tok.deinit();
+    const c = try cfg.parse(t.allocator, @embedFile("fixtures/config.json"));
+    try t.expectEqual(c.context, tok.value.model_max_length);
+}
+
 test "inkling2 chat: a missing or non-special marker is refused" {
     const gone = try std.mem.replaceOwned(u8, t.allocator, fixture, "<|content_thinking|>", "<|content_think|>");
     defer t.allocator.free(gone);
