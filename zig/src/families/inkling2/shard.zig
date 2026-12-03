@@ -33,6 +33,11 @@ pub const Share = struct {
 
     /// The rank's share; key heads must split evenly (each rank holds whole query groups and the same cache shape).
     pub fn of(c: *const cfg.Config, padded_vocab: usize, rank: usize, world: usize) !Share {
+        return ofUnits(c, padded_vocab, 128, 128, rank, world);
+    }
+
+    /// The rank's share with explicit block alignment units for expert intermediate and vocabulary rows.
+    pub fn ofUnits(c: *const cfg.Config, padded_vocab: usize, inter_unit: usize, vocab_unit: usize, rank: usize, world: usize) !Share {
         if (c.kv_heads % world != 0) return error.BadSplit;
         const kv = try Span.part(c.kv_heads, 1, rank, world);
         const g = c.group();
@@ -41,8 +46,8 @@ pub const Share = struct {
             .world = world,
             .kv = kv,
             .heads = .{ .lo = kv.lo * g, .hi = kv.hi * g },
-            .inter = try Span.part(c.intermediate, 128, rank, world),
-            .vocab = try Span.part(padded_vocab, 128, rank, world),
+            .inter = try Span.part(c.intermediate, inter_unit, rank, world),
+            .vocab = try Span.part(padded_vocab, vocab_unit, rank, world),
         };
     }
 
