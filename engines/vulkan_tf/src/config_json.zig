@@ -342,6 +342,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
     // Per-layer sliding vs global attention schedule
     const k_eq_v_global = if (tc.get("attention_k_eq_v")) |v| (v == .bool and v.bool) else false;
     const sw_pattern = getUsizeOr(tc, "sliding_window_pattern", if (is_gemma2) 2 else 6);
+    if (sw_pattern == 0) return error.InvalidConfig;
     for (0..num_layers) |li| {
         cfg.layer_head_dim[li] = head_dim;
         cfg.layer_kv_heads[li] = num_kv_h;
