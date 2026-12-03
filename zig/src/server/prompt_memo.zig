@@ -48,8 +48,29 @@ pub const Memo = struct {
     hash: *const fn ([]const u8) u64 = wyhash,
     hits: usize = 0,
     stores: usize = 0,
+    /// Every template the text renders with, length-prefixed, kept once per model (`describe`); null: none is cached.
+    template: ?[]const u8 = null,
+    /// The text whose templates `template` describes: a key from any other text is not cached.
+    owner: ?*anyopaque = null,
+
+    /// Keeps `owner`'s complete template set; one that can't be told, can't be copied or reads the clock caches none.
+    pub fn describe(m: *Memo, owner: *anyopaque, parts: ?[2][]const u8) void {
+        const all = parts orelse return;
+        for (all) |part| if (std.mem.indexOf(u8, part, "strftime_now") != null) return;
+        var k: Key = .{ .a = m.gpa };
+        for (all) |part| k.bytes('t', part) catch {
+            k.out.deinit(m.gpa);
+            return;
+        };
+        m.template = k.out.toOwnedSlice(m.gpa) catch {
+            k.out.deinit(m.gpa);
+            return;
+        };
+        m.owner = owner;
+    }
 
     pub fn deinit(m: *Memo) void {
+        if (m.template) |t| m.gpa.free(t);
         if (m.entries.capacity == 0) return; // never kept anything (a disabled memo has no allocator)
         for (m.entries.items) |e| free(m.gpa, e);
         m.entries.deinit(m.gpa);

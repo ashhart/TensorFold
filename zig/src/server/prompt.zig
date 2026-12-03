@@ -236,10 +236,10 @@ fn memoKey(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]
         },
         .ids => return null,
     };
-    // a template reading the clock renders differently over time; a native format renders outside the template
-    const source = srv.text.templateSource();
-    if (srv.text.vtable.format != .template or std.mem.indexOf(u8, source, "strftime_now") != null) return null;
-    try k.bytes('T', source);
+    // the text's whole template set, told once per model; none (unknown, uncopied or clock-reading) caches nothing
+    const templates = srv.prompt_memo.template orelse return null;
+    if (srv.text.vtable.format != .template or srv.prompt_memo.owner != srv.text.ctx) return null;
+    try k.bytes('T', templates);
     try k.flag('1', srv.text.native_inkling2);
     try k.flag('2', srv.text.native_deepseek);
     try k.flag('3', srv.text.deferred_native);
