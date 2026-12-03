@@ -10,6 +10,7 @@ const g = core.contract.gates;
 test {
     _ = @import("contract_ergo_relu.zig");
     _ = @import("contract_ergo_router.zig");
+    _ = @import("contract_ergo_qk.zig");
     _ = @import("contract_ergo_tfq_ref.zig");
 }
 

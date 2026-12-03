@@ -10,6 +10,14 @@ const kv_heads = 8;
 const eps: f64 = @as(f32, 1e-12);
 const theta: f64 = 1e6;
 
+/// cos and sin at the reference's points (docs/models/ergo.md rotary rows 1, 2); `i` is the pair's even element.
+fn rotary(pos: i32, i: usize, dim: usize) [2]f64 {
+    const expo: f32 = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(dim));
+    const inv_freq: f32 = 1.0 / @as(f32, @floatCast(std.math.pow(f64, theta, expo)));
+    const angle = @as(f64, @floatFromInt(pos)) * @as(f64, inv_freq);
+    return .{ @as(f32, @floatCast(@cos(angle))), @as(f32, @floatCast(@sin(angle))) };
+}
+
 fn depth(s: c.Shape) usize {
     return 2 * ((s.k + 31) / 32) + 5;
 }
@@ -163,9 +171,7 @@ pub const Qk = struct {
             if (self.rope) {
                 for (0..dim / 2) |pair| {
                     const i = 2 * pair;
-                    const angle = @as(f64, @floatFromInt(self.pos[r])) * @exp(-@log(theta) * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(dim)));
-                    const co = @cos(angle);
-                    const si = @sin(angle);
+                    const co, const si = rotary(self.pos[r], i, dim);
                     const x0 = want[base + i];
                     const x1 = want[base + i + 1];
                     want[base + i] = x0 * co - x1 * si;
@@ -220,3 +226,28 @@ pub const Qk = struct {
         return null;
     }
 };
+
+test "Ergo QK reference: the kernel's own rotary steps meet the reference's bound at every position" {
+    const dim = 128;
+    var prng = std.Random.DefaultPrng.init(0x6037);
+    const r = prng.random();
+    for ([_]i32{ 0, 1, 7919, 65535, 1048569, 1048575 }) |pos| for (0..dim / 2) |pair| {
+        const i = 2 * pair;
+        // a bf16 normed pair, then ergo.cu's steps: fp32 frequency, fp64 phase, trig kept in fp32, rotate, bf16 store
+        const x0 = c.fromBf16(c.toBf16(@floatCast(r.floatNorm(f64))));
+        const x1 = c.fromBf16(c.toBf16(@floatCast(r.floatNorm(f64))));
+        const expo: f32 = @as(f32, @floatFromInt(i)) / @as(f32, dim);
+        const inv_freq: f32 = 1.0 / @as(f32, @floatCast(std.math.pow(f64, theta, expo)));
+        const angle = @as(f64, @floatFromInt(pos)) * @as(f64, inv_freq);
+        const kc: f32 = @floatCast(@cos(angle));
+        const ks: f32 = @floatCast(@sin(angle));
+        const got = [2]f64{ c.fromBf16(c.toBf16(x0 * kc - x1 * ks)), c.fromBf16(c.toBf16(x0 * ks + x1 * kc)) };
+        const co, const si = rotary(pos, i, dim);
+        const want = [2]f64{ x0 * co - x1 * si, x0 * si + x1 * co };
+        const mag = [2]f64{ @abs(x0 * co) + @abs(x1 * si), @abs(x0 * si) + @abs(x1 * co) };
+        for (got, want, mag) |v, w, m| { // the bound's rotate and store terms (`bounds`, without the norm's)
+            const prior = (6 * c.unit(.f32) + 0x1p-29) * m;
+            try std.testing.expect(@abs(v - w) <= prior + c.unit(.bf16) * (@abs(w) + prior) + 0x1p-133);
+        }
+    };
+}
