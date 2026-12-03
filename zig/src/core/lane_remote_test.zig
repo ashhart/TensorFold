@@ -138,7 +138,7 @@ pub fn runWith(peer: *Peer, request: *const api.Request, exp: ?*Exp, cache: ?*pc
 }
 
 /// A run's host beyond the remote source: TF_PREFILL_KEEP, the server's warm passes, slot 0's own resume point.
-pub const Host = struct { keep: bool = false, warm: bool = false, peek: ?remote.ResumePeek = null, refuse: bool = false, inherit: bool = false };
+pub const Host = struct { scope: u64 = 0, scope_at: u32 = 0, keep: bool = false, warm: bool = false, peek: ?remote.ResumePeek = null, refuse: bool = false, inherit: bool = false };
 
 pub fn runKeep(peer: *Peer, request: *const api.Request, exp: ?*Exp, cache: ?*pc.Store, o: Host) !Seen {
     var cfg = try lanes.Config.init(t.allocator, .{}, 1, 0);
@@ -152,6 +152,10 @@ pub fn runKeep(peer: *Peer, request: *const api.Request, exp: ?*Exp, cache: ?*pc
     var host = api.LaneHost.init(t.allocator, t.io, &core, .{ .lanes = 1, .warm_turns = o.warm });
     host.handoff.remote = .{ .ptr = peer, .wants = Peer.wants, .fill = Peer.fill, .drop = Peer.drop, .running = &peer.running };
     if (cache) |store| host.cache = store;
+    if (o.scope != 0) {
+        const slot = try host.scoped.open(t.allocator, cache.?, o.scope);
+        if (o.scope_at > 0) try t.expect(slot.store.keep(request.prompt, o.scope_at, null, &.{}, &.{}));
+    }
     host.handoff.keep_remote = o.keep;
     host.handoff.resume_peek = o.peek;
     if (exp) |e| {
