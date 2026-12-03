@@ -348,17 +348,17 @@ pub fn loadSwigluMoeLayer(
                 const gw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
                 const gs = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
                 const gb = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
-                packQkConcat(ebuf.ptr + g_base + e * gu_stride, &.{.{ .w = gw, .s = gs, .b = gb, .n = I }}, I, H);
+                try packQkConcat(ebuf.ptr + g_base + e * gu_stride, &.{.{ .w = gw, .s = gs, .b = gb, .n = I }}, I, H);
 
                 const uw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
                 const us = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
                 const ub = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
-                packQkConcat(ebuf.ptr + u_base + e * gu_stride, &.{.{ .w = uw, .s = us, .b = ub, .n = I }}, I, H);
+                try packQkConcat(ebuf.ptr + u_base + e * gu_stride, &.{.{ .w = uw, .s = us, .b = ub, .n = I }}, I, H);
 
                 const dw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
                 const ds = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
                 const db = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
-                packQkConcat(ebuf.ptr + d_base + e * dn_stride, &.{.{ .w = dw, .s = ds, .b = db, .n = H }}, H, I);
+                try packQkConcat(ebuf.ptr + d_base + e * dn_stride, &.{.{ .w = dw, .s = ds, .b = db, .n = H }}, H, I);
             }
             out.storage = .qk4;
             out.gu_code_stride = gu_stride;
@@ -445,11 +445,11 @@ pub fn loadSwigluMoeLayer(
         const d_base: usize = u_base + E * gu_stride;
         for (0..E) |e| {
             const gw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
-            packQkConcat(ebuf.ptr + g_base + e * gu_stride, &.{.{ .w = gw, .s = null, .b = null, .n = I }}, I, H);
+            try packQkConcat(ebuf.ptr + g_base + e * gu_stride, &.{.{ .w = gw, .s = null, .b = null, .n = I }}, I, H);
             const uw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
-            packQkConcat(ebuf.ptr + u_base + e * gu_stride, &.{.{ .w = uw, .s = null, .b = null, .n = I }}, I, H);
+            try packQkConcat(ebuf.ptr + u_base + e * gu_stride, &.{.{ .w = uw, .s = null, .b = null, .n = I }}, I, H);
             const dw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
-            packQkConcat(ebuf.ptr + d_base + e * dn_stride, &.{.{ .w = dw, .s = null, .b = null, .n = H }}, H, I);
+            try packQkConcat(ebuf.ptr + d_base + e * dn_stride, &.{.{ .w = dw, .s = null, .b = null, .n = H }}, H, I);
         }
         out.storage = .qk4;
         out.gu_code_stride = gu_stride;
