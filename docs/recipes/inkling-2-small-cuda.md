@@ -3,7 +3,8 @@
 The `inkling2` family serves a standard exllamav3 EXL3 pack of Thinking Machines' Inkling 2 Small on the native CUDA
 server, on two DGX Sparks (GB10, sm_121) as tensor-parallel ranks. Package: `zig/src/families/inkling2/`, kernels in
 `zig/kernels/cuda/inkling2/`. It reads the pack exllamav3 writes (`config.json` with `quantization_config`, an index
-and shards), so any exllamav3 1.x pack of the model on the `mul1` codebook loads.
+and shards), so any exllamav3 1.x pack of the model on the `mul1` codebook loads, and so does a pack that quantized
+its routed experts alone on the `mcg` codebook beside the source's BF16 weights.
 
 ## The model
 
@@ -19,6 +20,7 @@ and shards), so any exllamav3 1.x pack of the model on the `mul1` codebook loads
 | | Repository | Revision |
 |---|---|---|
 | Pack (EXL3 mul1, 2.2 bpw, head 8 bits) | `ajensenwaud/inkspark-2dgx` | `aa29f3a011b011896826416f03b8ac55d7ec7c6f` |
+| Pack (EXL3 `mcg` experts, 2.55 bpw; BF16 dense weights and head) | `Mia-AiLab/Inkling-2-Small-EXL3-2.55bpw` | `d67aa2509538c010f19961d9caffa2a25d532ac5` |
 | Source | `thinkingmachines/Inkling-2-Small` | `aac974122acd33ddb0d3e1f54433a9c5dd2249ce` |
 
 ## Files
@@ -48,5 +50,7 @@ TF_INKLING2_RANK=$RANK TF_INKLING2_WORLD=2 NCCL_COMM_ID=<head address>:<port> TF
 `--context 131072 --parallel 4` gives four streams of 128K. The KV cache is bf16. The bundled DSpark drafter
 (`mtp.safetensors`) is not read yet, so every stream decodes one token a step.
 
-The family refuses any other setup by name: one rank, a GPU other than GB10, another codebook or exllamav3 version,
-and a pack whose tensors differ from what the reader expects.
+A BF16 pack's prompt rows run their projections on cuBLASLt, each (n, k) on one algorithm chosen at a full chunk and
+never splitting K, and decode rows on the row-dot kernels, so a row's bits keep the same independence. The family
+refuses any other setup by name: one rank, a GPU other than GB10, another codebook or exllamav3 version, an `mcg` pack
+with EXL3 dense weights, and a pack whose tensors differ from what the reader expects.

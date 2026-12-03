@@ -11,8 +11,7 @@ pub const Caps = struct { gate: f32, up: f32 };
 /// The least and most half-bit widths (k2) among a layer's expert tensors, as the loader read them.
 pub const Bits = struct { lo: u32, hi: u32 };
 
-/// Calls of at least this many rows take 32-member items on core's wide kernel (64 columns a block, mul1 only; mcg
-/// layers keep 16-member items on the 128-column grouped kernel at every row count).
+/// Rows from which a mul1 call takes 32-member items on core's wide kernel; mcg keeps 16-member items at every count.
 pub const wide_from = 512;
 
 /// Core's experts module and the plan kernels of the shared experts image.

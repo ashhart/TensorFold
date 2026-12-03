@@ -9,6 +9,7 @@ pub const proj_group = @import("proj_group.zig");
 pub const shard = @import("shard.zig");
 pub const exl3 = @import("exl3.zig");
 pub const pack_weights = @import("pack_weights.zig");
+pub const bf16_prompt = @import("bf16_prompt.zig");
 pub const experts = @import("experts.zig");
 pub const modelopt = @import("modelopt.zig");
 pub const loop = @import("loop.zig");
@@ -46,6 +47,7 @@ test {
     _ = shard;
     _ = exl3;
     _ = pack_weights;
+    _ = bf16_prompt;
     _ = experts;
     _ = modelopt;
     _ = native;
