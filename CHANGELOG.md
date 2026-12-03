@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA: the prompt gate's down step computes each row's norms once instead of once per rank pair, with the same bytes; prompt processing is about 16% faster on a GB10 with the same tokens (#5929).
+
 - Inkling 2 Mini EXL3 on Metal: faster prefill and decode with identical tokens (on-the-fly loop messages and relative bias, coalesced FP8 decode, wider SLC batching) and about 2 GB less scratch memory. Thanks @grantoverton.
 
 - Inkling 2 Mini on CUDA: the prompt gate's down step computes each row's norms once instead of once per rank pair, with the same bytes; prompt processing is about 16% faster on a GB10 with the same tokens (#5929).
