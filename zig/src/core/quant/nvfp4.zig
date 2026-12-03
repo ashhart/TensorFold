@@ -33,9 +33,13 @@ fn refuse(key: []const u8, what: []const u8) error{UnexpectedTensor} {
 pub fn unfit(w: Tensor, s: Tensor, g: Tensor) ?[]const u8 {
     if (w.dtype != .u8 or w.rank != 2) return "an NVFP4 weight is U8 [N, K/2]";
     const n = w.shape[0];
-    const k = 2 * w.shape[1];
+    // checked before any product: an empty tensor's header passes with any width ([0, 2^63] holds no bytes)
+    const k = std.math.mul(usize, w.shape[1], 2) catch return "an NVFP4 weight's K is past 2^64";
+    if (n > std.math.maxInt(u32) or k > std.math.maxInt(u32)) return "an NVFP4 weight's N and K are each below 2^32";
     if (k % 32 != 0) return "an NVFP4 weight's K is a multiple of 32 (eights of codes, groups of 16)";
-    if (s.rank != 2 or s.shape[0] != n or s.shape[1] * group != k) return "NVFP4 scales are [N, K/16]";
+    if (s.rank != 2 or s.shape[0] != n) return "NVFP4 scales are [N, K/16]";
+    const sk = std.math.mul(usize, s.shape[1], group) catch return "NVFP4 scales are [N, K/16]";
+    if (sk != k) return "NVFP4 scales are [N, K/16]";
     if (g.numel() != 1 or g.dtype != .f32) return "NVFP4's second scale is one F32";
     const global = convert.load(.f32, g.bytes, 0);
     if (!std.math.isFinite(global) or global == 0) return "NVFP4's second scale is zero, infinite or nan";
@@ -138,10 +142,12 @@ fn tableKind(dtype: types.DType) error{UnsupportedTables}!types.Tables {
 /// The projection's (N, K) and addresses; a stack is refused: its experts carry a global scale each.
 pub fn view(d: Device, stacked: bool) error{UnsupportedTables}!View {
     if (stacked or d.weight.dtype != .u8 or d.weight.rank != 2) return error.UnsupportedTables;
-    if (d.scale.rank != 2 or d.scale.shape[0] != d.weight.shape[0] or d.scale.shape[1] * group != 2 * d.weight.shape[1]) return error.UnsupportedTables;
+    const k = std.math.mul(usize, d.weight.shape[1], 2) catch return error.UnsupportedTables;
+    const sk = std.math.mul(usize, d.scale.shape[1], group) catch return error.UnsupportedTables;
+    if (d.scale.rank != 2 or d.scale.shape[0] != d.weight.shape[0] or sk != k) return error.UnsupportedTables;
     return .{
-        .n = @intCast(d.weight.shape[0]),
-        .k = @intCast(2 * d.weight.shape[1]),
+        .n = std.math.cast(u32, d.weight.shape[0]) orelse return error.UnsupportedTables,
+        .k = std.math.cast(u32, k) orelse return error.UnsupportedTables,
         .matrix = .{ .codes = d.weight.ptr, .scale = d.scale.ptr, .tables = try tableKind(d.scale.dtype), .global = d.global },
     };
 }
