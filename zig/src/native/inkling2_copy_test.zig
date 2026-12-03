@@ -47,6 +47,8 @@ test "Inkling2 SuffixLookup copy drafting fires on repeated 8-gram, saves verify
 }
 
 test "Inkling2 SuffixLookup rejects short coincidental matches under default copy_match and honors stricter min_match" {
+    // Verify min_match=4 rejects 3-token matches directly; Metal defaults copy_match=8 above min_match=4.
+    const match3 = [_]u32{ 1, 30, 31, 32, 33, 34, 35, 9, 30, 31, 32 };
     const match4 = [_]u32{ 1, 30, 31, 32, 33, 34, 35, 36, 37, 9, 30, 31, 32, 33 };
     const match7 = [_]u32{ 1, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 9, 30, 31, 32, 33, 34, 35, 36 };
     const match8 = [_]u32{ 1, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 9, 30, 31, 32, 33, 34, 35, 36, 37 };
@@ -61,6 +63,16 @@ test "Inkling2 SuffixLookup rejects short coincidental matches under default cop
     var h_strict: Harness = undefined;
     try h_strict.open(.{ .drafts = true, .min_match = 10 });
     defer h_strict.deinit();
+
+    var direct = try lanes.SuffixLookup.init(gpa, .{ .min_match = 4 });
+    defer direct.deinit();
+    try std.testing.expectEqual(@as(usize, 0), (try direct.proposer().propose(&match3, 8)).len);
+    const hit4 = try direct.proposer().propose(&match4, 8);
+    try std.testing.expect(hit4.len >= 4);
+
+    var r3 = try runOne(&h_default, 8, &.{ .prompt = &match3, .max_tokens = 3, .sampling = .{ .seed = 0, .temperature = 0 } });
+    defer r3.deinit();
+    try std.testing.expectEqual(@as(u64, 0), r3.drafted);
 
     var r4 = try runOne(&h_default, 1, &.{ .prompt = &match4, .max_tokens = 3, .sampling = .{ .seed = 0, .temperature = 0 } });
     defer r4.deinit();
