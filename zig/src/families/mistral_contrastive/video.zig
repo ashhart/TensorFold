@@ -1,4 +1,4 @@
-//! Video frame sampling and preprocessing for mistral_contrastive (16 frames, linspace.round, keep_ratio 224).
+//! Video frame sampling and preprocessing for mistral_contrastive (default 16 frames, linspace.round, keep_ratio 224).
 const std = @import("std");
 const api = @import("engine_api");
 const image = @import("image.zig");
@@ -8,6 +8,7 @@ pub const num_frames: u32 = 16;
 /// Sample `count` indices matching np.linspace(0, total - 1, count).round().
 pub fn sampleIndices(a: std.mem.Allocator, total_frames: u64, count: u32) ![]u32 {
     if (total_frames == 0 or count == 0) return error.VideoTooShort;
+    if (total_frames - 1 > std.math.maxInt(u32)) return error.InvalidVideoFrame;
     const out = try a.alloc(u32, count);
     if (count == 1 or total_frames == 1) {
         @memset(out, 0);
@@ -17,14 +18,21 @@ pub fn sampleIndices(a: std.mem.Allocator, total_frames: u64, count: u32) ![]u32
     const denom: f64 = @floatFromInt(count - 1);
     for (out, 0..) |*slot, i| {
         const raw = @round(@as(f64, @floatFromInt(i)) * last / denom);
-        const capped = @min(@as(u64, @intFromFloat(raw)), total_frames - 1);
+        const clamped = if (!std.math.isFinite(raw)) last else std.math.clamp(raw, 0.0, last);
+        const capped = @min(@as(u64, @intFromFloat(clamped)), total_frames - 1);
         slot.* = @intCast(capped);
     }
     return out;
 }
 
-pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddingVideo {
-    const slots = try sampleIndices(a, src.frames, num_frames);
+pub fn prepareWith(
+    a: std.mem.Allocator,
+    src: api.VideoSource,
+    frame_count: u32,
+    target_size: u32,
+    transform: image.Transform,
+) !api.PreparedEmbeddingVideo {
+    const slots = try sampleIndices(a, src.frames, frame_count);
     defer a.free(slots);
 
     // Deduplicate sorted frame indices for a single FFmpeg pass over unique frames.
@@ -50,6 +58,8 @@ pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddin
     const State = struct {
         a: std.mem.Allocator,
         decoded: [][]f32,
+        target_size: u32,
+        transform: image.Transform,
         gh: u32 = 0,
         gw: u32 = 0,
         tokens: u32 = 0,
@@ -62,7 +72,7 @@ pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddin
                 st.err = error.InvalidVideoFrame;
                 return error.InvalidVideoFrame;
             }
-            const prep = image.prepareRgbSlice(st.a, rgb, w, h, stride, image.video_target) catch |e| {
+            const prep = image.prepareRgbSliceWith(st.a, rgb, w, h, stride, st.target_size, st.transform) catch |e| {
                 st.err = e;
                 return e;
             };
@@ -80,7 +90,7 @@ pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddin
         }
     };
 
-    var st = State{ .a = a, .decoded = decoded };
+    var st = State{ .a = a, .decoded = decoded, .target_size = target_size, .transform = transform };
     try src.decode(src.ctx, unique.items, .{ .ctx = &st, .take = State.take });
     if (st.err) |e| return e;
     if (!st.has_dims or st.gh == 0 or st.gw == 0) return error.InvalidVideoFrameSize;
@@ -103,6 +113,10 @@ pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddin
     };
 }
 
+pub fn prepare(a: std.mem.Allocator, src: api.VideoSource) !api.PreparedEmbeddingVideo {
+    return prepareWith(a, src, num_frames, image.video_target, .keep_ratio);
+}
+
 test "video frame sampling matches numpy linspace.round" {
     const a = std.testing.allocator;
     const s24 = try sampleIndices(a, 24, 16);
@@ -112,6 +126,12 @@ test "video frame sampling matches numpy linspace.round" {
     const s1 = try sampleIndices(a, 1, 16);
     defer a.free(s1);
     for (s1) |v| try std.testing.expectEqual(@as(u32, 0), v);
+
+    const max_idx = try sampleIndices(a, @as(u64, std.math.maxInt(u32)) + 1, 4);
+    defer a.free(max_idx);
+    try std.testing.expectEqual(@as(u32, 0), max_idx[0]);
+    try std.testing.expectEqual(std.math.maxInt(u32), max_idx[3]);
+    try std.testing.expectError(error.InvalidVideoFrame, sampleIndices(a, @as(u64, std.math.maxInt(u32)) + 2, 4));
 }
 
 test "video prepare validates unique frame completeness and uniform dimensions" {
@@ -146,6 +166,13 @@ test "video prepare validates unique frame completeness and uniform dimensions" 
     try t.expectEqual(@as(u32, 16), prep.gw);
     try t.expectEqual(num_frames * 64, prep.tokens);
     try t.expectEqual(@as(usize, num_frames * 16 * 16 * 3 * 14 * 14), prep.pixels.len);
+
+    const custom = try prepareWith(a, ok_m.source(), 8, 224, .squash);
+    defer a.free(custom.pixels);
+    try t.expectEqual(@as(u32, 8), custom.frames);
+    try t.expectEqual(@as(u32, 16), custom.gh);
+    try t.expectEqual(@as(u32, 16), custom.gw);
+    try t.expectEqual(@as(u32, 8 * 64), custom.tokens);
 
     var skip_m = Mock{ .mode = .skip_second };
     try t.expectError(error.InvalidVideoFrameSize, prepare(a, skip_m.source()));

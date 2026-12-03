@@ -44,7 +44,7 @@ pub fn gemmSource(device: mtl.Device, a: std.mem.Allocator) ![]u8 {
     return frags.source(device, a, ks.mistral_contrastive_gemm);
 }
 
-pub fn attnSource(device: mtl.Device, a: std.mem.Allocator, causal: bool) ![]u8 {
+pub fn attnSourceFor(device: mtl.Device, a: std.mem.Allocator, causal: bool, heads: u32) ![]u8 {
     const body = try frags.source(device, a, ks.mistral_contrastive_attn);
     defer a.free(body);
     const scale: f32 = 1.0 / @sqrt(@as(f32, head_dim));
@@ -53,11 +53,15 @@ pub fn attnSource(device: mtl.Device, a: std.mem.Allocator, causal: bool) ![]u8 
         "#define MC_ATTN_NAME {s}\n#define MC_NQ {d}\n#define MC_CAUSAL {d}\n#define MC_DH {d}\n#define MC_SCALE {e}f\n{s}",
         .{
             if (causal) attn_causal_name else attn_bidir_name,
-            if (causal) text_heads else vision_heads,
+            heads,
             @intFromBool(causal),
             head_dim,
             scale,
             body,
         },
     );
+}
+
+pub fn attnSource(device: mtl.Device, a: std.mem.Allocator, causal: bool) ![]u8 {
+    return attnSourceFor(device, a, causal, if (causal) text_heads else vision_heads);
 }

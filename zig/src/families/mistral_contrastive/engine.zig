@@ -36,7 +36,7 @@ pub const Engine = struct {
         errdefer queue.deinit();
         var weights = try wts.Weights.load(gpa, io, device, dir, &spec);
         errdefer weights.deinit(gpa);
-        var kernels = try kl.Kernels.load(gpa, device, queue);
+        var kernels = try kl.Kernels.load(gpa, device, queue, spec.text_heads, spec.vision_heads);
         errdefer kernels.deinit();
         const e = try gpa.create(Engine);
         e.* = .{
@@ -179,13 +179,13 @@ pub const Engine = struct {
 
     pub fn prepareImage(ctx: *anyopaque, a: std.mem.Allocator, bytes: []const u8) anyerror!api.PreparedImage {
         const e: *Engine = @ptrCast(@alignCast(ctx));
-        return img_mod.prepare(e.io, a, bytes);
+        return img_mod.prepareWith(e.io, a, bytes, e.spec.processor.image_size, e.spec.processor.image_transform);
     }
 
     pub fn prepareVideo(ctx: *anyopaque, a: std.mem.Allocator, src: api.VideoSource) anyerror!api.PreparedEmbeddingVideo {
         const e: *Engine = @ptrCast(@alignCast(ctx));
         if (e.weights.temporal_blocks.len == 0) return error.UnsupportedVideo;
-        return vid_mod.prepare(a, src);
+        return vid_mod.prepareWith(a, src, e.spec.processor.video_num_frames, e.spec.processor.video_size, e.spec.processor.video_transform);
     }
 
     pub fn deinit(e: *Engine) void {

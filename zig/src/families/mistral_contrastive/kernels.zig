@@ -34,7 +34,7 @@ pub const Kernels = struct {
     attn_causal: mtl.Pipeline,
     attn_bidir: mtl.Pipeline,
 
-    pub fn load(gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue) !Kernels {
+    pub fn load(gpa: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, text_heads: u32, vision_heads: u32) !Kernels {
         if (!contracts.available(device)) return error.UnsupportedGpu;
         try frags.check(device, queue, gpa);
 
@@ -49,12 +49,12 @@ pub const Kernels = struct {
         const gemm_lib = try mtl.Library.fromSource(device, gemm_src, mtl.CompileOptions.mlx());
         defer gemm_lib.deinit();
 
-        const causal_src = try contracts.attnSource(device, gpa, true);
+        const causal_src = try contracts.attnSourceFor(device, gpa, true, text_heads);
         defer gpa.free(causal_src);
         const causal_lib = try mtl.Library.fromSource(device, causal_src, mtl.CompileOptions.mlx());
         defer causal_lib.deinit();
 
-        const bidir_src = try contracts.attnSource(device, gpa, false);
+        const bidir_src = try contracts.attnSourceFor(device, gpa, false, vision_heads);
         defer gpa.free(bidir_src);
         const bidir_lib = try mtl.Library.fromSource(device, bidir_src, mtl.CompileOptions.mlx());
         defer bidir_lib.deinit();

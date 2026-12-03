@@ -32,7 +32,7 @@ pub fn reply(srv: *Server, cx: *errors.Cx, body: json.Value, gone: anytype) Fail
     const output = try cx.a.alloc(f32, count);
     @memset(output, std.math.nan(f32));
     const tokens_out = try cx.a.alloc(u32, n);
-    @memset(tokens_out, 0);
+    @memset(tokens_out, response.unset_tokens);
     const ask: api.Request = .{
         .prompt = parsed.tokens,
         .max_tokens = 0,

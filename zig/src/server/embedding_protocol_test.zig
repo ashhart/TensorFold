@@ -246,8 +246,16 @@ test "embeddings protocol: media URLs enforce vision fetch limits and multimodal
     try t.expectEqualStrings("12", from_engine.object.get("usage").?.object.get("prompt_tokens").?.int);
     try t.expectEqualStrings("12", from_engine.object.get("usage").?.object.get("total_tokens").?.int);
 
-    const zeros_fallback = try response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ 0, 0 });
-    try t.expectEqualStrings("99", zeros_fallback.object.get("usage").?.object.get("prompt_tokens").?.int);
+    const unset_fallback = try response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ response.unset_tokens, response.unset_tokens });
+    try t.expectEqualStrings("99", unset_fallback.object.get("usage").?.object.get("prompt_tokens").?.int);
+
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ 0, 0 }));
+    try t.expectEqual(errors.Kind.server, cx.kind);
+    try t.expectEqualStrings("embedding engine returned partial token usage at index 0", cx.message);
+
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ 5, response.unset_tokens }));
+    try t.expectEqual(errors.Kind.server, cx.kind);
+    try t.expectEqualStrings("embedding engine returned partial token usage at index 1", cx.message);
 
     try t.expectError(error.Refused, response.encodeWithTokens(&cx, "m", two_parsed, &two_vecs, &.{ 5, 0 }));
     try t.expectEqual(errors.Kind.server, cx.kind);

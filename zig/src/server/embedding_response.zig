@@ -17,21 +17,30 @@ fn itemIsEmpty(parsed: Parsed, idx: usize) bool {
     return false;
 }
 
+pub const unset_tokens: u32 = std.math.maxInt(u32);
+
 fn resolveUsageTokens(cx: *errors.Cx, parsed: Parsed, n: usize, engine_tokens: ?[]const u32) errors.Refused!usize {
     if (engine_tokens) |et| {
         if (et.len != n) return cx.fail(.server, "invalid embedding token usage shape", .{});
-        var any_nonzero = false;
+        var any_written = false;
+        var first_unset: ?usize = null;
         var first_zero: ?usize = null;
         var total: usize = 0;
         for (et, 0..) |c, idx| {
-            if (c == 0) {
+            if (c == unset_tokens) {
+                if (first_unset == null) first_unset = idx;
+            } else if (c == 0) {
+                any_written = true;
                 if (first_zero == null) first_zero = idx;
             } else {
-                any_nonzero = true;
+                any_written = true;
                 total = std.math.add(usize, total, c) catch return cx.refuse("embedding token usage overflows");
             }
         }
-        if (any_nonzero) {
+        if (any_written) {
+            if (first_unset) |u| {
+                return cx.fail(.server, "embedding engine returned partial token usage at index {d}", .{u});
+            }
             if (first_zero) |z| {
                 if (itemIsEmpty(parsed, z))
                     return cx.fail(.request, "embedding input at index {d} has zero tokens", .{z});
