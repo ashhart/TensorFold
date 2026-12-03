@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: the Inkling 2 Metal host tests build on Zig 0.17 again.
+
 - Inkling 2 Mini on Metal: the prompt kernel reads its key tiles from the cache on M5 (a round at 96K context 28.6 to 21.5 ms, a 45K prompt 1,892 to 2,078 tok/s) (#4645). Thanks to @sethforprivacy.
 
 - Contributing: the pull request template asks speedup PRs for a tools/perf_receipt.py receipt.
