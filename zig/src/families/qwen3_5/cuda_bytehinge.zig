@@ -16,6 +16,12 @@ const Descriptor = extern struct { offset16: u32, info: u32 };
 pub const directory_bytes = vocab * @sizeOf(Descriptor);
 const Choice = struct { tag: u2, exceptions: u32, bytes: usize };
 
+fn staging(stage_bytes: usize) !struct { rows: usize, restore_offset: usize } {
+    const rows: usize = @min(4096, stage_bytes / (2 * row_bytes));
+    if (rows == 0) return error.RowShape;
+    return .{ .rows = rows, .restore_offset = rows * row_bytes };
+}
+
 pub fn supported(g: geometry.Geometry) bool {
     return g.whole == 0 and g.arith == .qwen and g.loop == null and g.embeds and !g.tied and geometry.dense27(g) and
         g.vocab == vocab and g.bits.embed == 16 and g.kinds.modelopt and !g.kinds.ct and modelopt.hasNvfp4(g);
@@ -59,8 +65,8 @@ pub const Plan = struct {
         plan.* = null;
     }
 
-    pub fn init(gpa: std.mem.Allocator, g: geometry.Geometry, ck: *core.Checkpoint, host: bool) !?Plan {
-        if (!try @import("sys").environment.read(bool, "TF_QWEN_BYTEHINGE_EMBED", false)) return null;
+    pub fn init(gpa: std.mem.Allocator, g: geometry.Geometry, ck: *core.Checkpoint, host: bool, enabled: bool) !?Plan {
+        if (!enabled) return null;
         if (!supported(g)) return error.ByteHingeNeedsUntiedQwen27ModelOptNvfp4;
         if (host) return error.ByteHingeNeedsDeviceEmbedding;
         const table = try ck.expect(modelopt.prefix ++ "embed_tokens.weight", .bf16, &.{ vocab, width });
@@ -83,8 +89,8 @@ pub const Plan = struct {
 
     /// Pack and check every row on the GPU before the first lookup; use the loader's existing device staging buffer.
     pub fn upload(p: Plan, e: anytype, raw: []const u8, stage: cuda.DeviceBuffer) !Storage {
-        const span: usize = @min(4096, stage.len / (2 * row_bytes));
-        if (span == 0 or raw.len != raw_bytes) return error.RowShape;
+        const scratch = try staging(stage.len);
+        if (raw.len != raw_bytes) return error.RowShape;
         const heap = try e.alloc(p.bytes());
         const index = heap + p.heap_bytes;
         try e.arena.upload(index - e.arena.ptr, std.mem.sliceAsBytes(p.directory));
@@ -97,9 +103,9 @@ pub const Plan = struct {
         try mismatches.fill32(0, e.stream.handle);
         var first: usize = 0;
         while (first < vocab) {
-            const n: usize = @min(span, vocab - first);
+            const n: usize = @min(scratch.rows, vocab - first);
             const size = n * row_bytes;
-            const restored = stage.ptr + span * row_bytes;
+            const restored = stage.ptr + scratch.restore_offset;
             const start: u32 = @intCast(first);
             try stage.upload(0, raw[first * row_bytes ..][0..size]);
             try e.run(pack, .{ n, 1, 1 }, .{ 256, 1, 1 }, .{ stage.ptr, heap, index, start, mismatches.ptr });
@@ -150,6 +156,37 @@ test "format coexistence: ByteHinge releases a pending directory once across loa
     Plan.release(gpa, &pending);
 }
 
+test "format coexistence: ByteHinge staging fits disjoint raw and restored halves down to one row each" {
+    const t = std.testing;
+    for ([_]usize{ 0, row_bytes, 2 * row_bytes - 1 }) |capacity|
+        try t.expectError(error.RowShape, staging(capacity));
+    const cases = [_][2]usize{
+        .{ 2 * row_bytes, 1 },           .{ 4 * row_bytes - 1, 1 },         .{ 4 * row_bytes, 2 },
+        .{ 4096 * 2 * row_bytes, 4096 }, .{ std.math.maxInt(usize), 4096 },
+    };
+    for (cases) |c| {
+        const scratch = try staging(c[0]);
+        try t.expectEqual(c[1], scratch.rows);
+        for ([_]usize{ scratch.rows, 1 }) |n| {
+            try t.expect(n * row_bytes <= scratch.restore_offset);
+            try t.expect(scratch.restore_offset + n * row_bytes <= c[0]);
+        }
+    }
+}
+
+test "format coexistence: an invalid ByteHinge upload stops before allocating table bytes" {
+    const plan: Plan = .{ .directory = &.{}, .heap_bytes = 0 };
+    var e: @import("cuda_engine.zig").Engine = undefined;
+    e.arena_at = 0;
+    e.arena.len = 0;
+    var stage: cuda.DeviceBuffer = undefined;
+    for ([_]usize{ row_bytes, 2 * row_bytes }) |capacity| {
+        stage.len = capacity;
+        try std.testing.expectError(error.RowShape, plan.upload(&e, &.{}, stage));
+        try std.testing.expectEqual(@as(usize, 0), e.arena_at);
+    }
+}
+
 test "format coexistence: ByteHinge refuses a tied head, a staged model and a different stored format" {
     var g: geometry.Geometry = .{
         .hidden = width,
@@ -168,8 +205,13 @@ test "format coexistence: ByteHinge refuses a tied head, a staged model and a di
         .kinds = .{ .modelopt = true, .head = .nvfp4 },
     };
     try std.testing.expect(supported(g));
+    const t = std.testing;
+    var ck: core.Checkpoint = .{ .gpa = t.allocator, .io = t.io };
+    try t.expectError(error.ByteHingeNeedsDeviceEmbedding, Plan.init(t.allocator, g, &ck, true, true));
     g.tied = true;
     try std.testing.expect(!supported(g));
+    try t.expectError(error.ByteHingeNeedsUntiedQwen27ModelOptNvfp4, Plan.init(t.allocator, g, &ck, false, true));
+    try t.expect((try Plan.init(t.allocator, g, &ck, true, false)) == null);
     g.tied = false;
     g.whole = 64;
     try std.testing.expect(!supported(g));

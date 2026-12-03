@@ -62,7 +62,8 @@ pub fn arena(e: anytype, io: std.Io, ctx: *const cuda.Context, ck: anytype, fit:
     e.host_embed = null;
     errdefer if (e.host_embed) |*h| h.free();
     const bytehinge = @import("cuda_bytehinge.zig");
-    e.embed_plan = try bytehinge.Plan.init(e.gpa, e.g, ck, if (fit) |f| f.residency == .host else false);
+    const enabled = try @import("sys").environment.read(bool, "TF_QWEN_BYTEHINGE_EMBED", false);
+    e.embed_plan = try bytehinge.Plan.init(e.gpa, e.g, ck, if (fit) |f| f.residency == .host else false, enabled);
     errdefer bytehinge.Plan.release(e.gpa, &e.embed_plan);
     const saved = if (e.embed_plan) |p| bytehinge.raw_bytes - p.bytes() else 0;
     const bytes = try measure(e, io, ctx, ck, fit, saved);
