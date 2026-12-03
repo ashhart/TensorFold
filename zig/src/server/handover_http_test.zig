@@ -78,19 +78,27 @@ const Node = struct {
     srv: *server.Server,
 
     fn init(root: []const u8, identity: u64, handover: bool) !*Node {
+        // a refused server (Windows refuses --handover) stops its lane host and frees all made before it
         const n = try gpa.create(Node);
+        errdefer gpa.destroy(n);
         n.cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+        errdefer n.cfg.deinit(gpa);
         n.target = .{ .gpa = gpa };
+        errdefer n.target.deinit();
         n.clock = .{};
         n.core = lanes.Engine.init(gpa, &n.cfg, n.target.backend(), n.clock.clock());
+        errdefer n.core.deinit();
         n.snaps = .{ .f = &n.target };
         n.disk = try pc.rows.Rows.open(gpa, n.snaps.family(), .{ .root = root, .identity = identity, .cap = 1 << 30, .floor = 0, .daily = 1 << 30 });
+        errdefer n.disk.deinit();
         n.store = pc.Store.init(gpa, n.snaps.family(), .{ .min_prompt = 0, .min_gap = 1 }, 1 << 20);
+        errdefer n.store.deinit();
         n.store.most = 64;
         n.store.disk = n.disk;
         n.host = api.LaneHost.init(gpa, io, &n.core, .{ .lanes = 1, .prompt_cache = true });
         n.host.cache = &n.store;
         try n.host.start();
+        errdefer n.host.stop();
         n.text = .{};
         const config: server.Config = .{ .served_name = "m", .model_ids = &.{"m"}, .enable_thinking = false, .use_drafts = false, .saved_conversations = true, .handover = handover };
         n.srv = try server.Server.init(gpa, io, n.host.engine(), n.text.text(), config, null);
@@ -171,6 +179,7 @@ const x_messages = "[{\"role\":\"user\",\"content\":\"tell me about the sea\"},{
 const x2_messages = "[{\"role\":\"user\",\"content\":\"tell me about the sea\"},{\"role\":\"assistant\",\"content\":\"it is wide\"},{\"role\":\"user\",\"content\":\"and deep?\"},{\"role\":\"assistant\",\"content\":\"very\"},{\"role\":\"user\",\"content\":\"how deep?\"}]";
 
 test "handover over HTTP: three sessions in a row, each a new server; each resumes exactly the state's length" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover (handover.platform)
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -311,6 +320,7 @@ fn corrupt(a: Allocator, tmp: *std.testing.TmpDir, id: []const u8) !void {
 }
 
 test "handover over HTTP: each planted fault answers its own code, and no shorter state stands in" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover (handover.platform)
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -386,6 +396,7 @@ test "handover over HTTP: each planted fault answers its own code, and no shorte
 }
 
 test "handover over HTTP: with --handover on and no handover named, replies and cached tokens equal the flag off" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover (handover.platform)
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
