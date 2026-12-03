@@ -37,6 +37,8 @@ pub fn steps(b: *std.Build) void {
     b.step("test-glm-pair-uneven-host", "GLM-5.3 uneven 2-Mac TP canonical reduction and draft/loop policy, without a GPU").dependOn(&glm_pair_run.step);
     peers.dependOn(&glm_pair_run.step);
     const handoff = b.step("test-fabric-handoff-host", "A KV handoff's manifest and frames from the other node, without a GPU");
+    const prefill = b.createModule(.{ .root_source_file = b.path("zig/tests/fabric_handoff.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "fabric", .module = fabric }} });
+    b.step("test-prefill-roundtrip-host", "Remote-prefix producer/decoder round trips and accounting without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = prefill })).step);
     const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = host, .link_libc = true });
     const fuzz = b.createModule(.{ .root_source_file = b.path("zig/src/link_fuzz_test.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "sys", .module = sys }, .{ .name = "canon", .module = canon_mod } } });
     b.step("test-link-fuzz-host", "Every peer-frame decoder on mutants of a valid frame, under an allocation cap").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz })).step);
