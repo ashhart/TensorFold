@@ -43,5 +43,5 @@ static inline ushort8 st8(float8 x) {
 static inline float sq8(float8 x) {
   return ((x.s0 * x.s0 + x.s1 * x.s1) + (x.s2 * x.s2 + x.s3 * x.s3)) + ((x.s4 * x.s4 + x.s5 * x.s5) + (x.s6 * x.s6 + x.s7 * x.s7));
 }
-// L2 clip factor of a head vector (fmin drops a NaN norm, as fminf): scaled down to `thr` when longer.
+// L2 clip factor, scaled down to `thr` when the head is longer; fmin(NaN, 1) = 1 as fminf: a NaN norm is no clip.
 static inline float clipf(float ss, float thr) { return fmin(thr / (sqrt(ss) + 1e-6f), 1.0f); }
