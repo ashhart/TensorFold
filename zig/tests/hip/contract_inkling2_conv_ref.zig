@@ -229,7 +229,7 @@ pub fn bias(e: usize) f32 {
 /// Dots where gfx1151's expf (ROCm's ocml) and zexp give different sigmoids.
 pub const expf_dots = [_]u32{ 0x3ea5f266, 0x3ea5f389, 0x3ea5f6f2, 0x3ea9b28c, 0x3ea9b656, 0x3e904e69, 0x3e942181, 0x3e942305 };
 
-/// Cell row r's dots: 0 ties, 1 two NaNs, 2 a 1 at the last id over tiny ones, 3 all 3.87e-21, 4 the expf dots.
+/// Cell row r's dots: 0 ties, 1 NaNs, 2 last-id 1, 3 eps-scale, 4 expf dots, 5 non-contiguous multi-slot picks.
 pub fn cellRow(row: usize, d: []f32) void {
     const n = d.len;
     switch (row) {
@@ -247,11 +247,16 @@ pub fn cellRow(row: usize, d: []f32) void {
             @memset(d, -30);
             for (expf_dots, 0..) |v, e| d[e] = @bitCast(v);
         },
+        5 => {
+            @memset(d, -30);
+            const picks: []const usize = if (n >= 128) &.{ 0, 17, 33, 50, 65, 82, 98, 115 } else &.{ 0, 5, 11, 14 };
+            for (picks, 0..) |e, i| d[e] = @floatFromInt(i + 1);
+        },
         else => {},
     }
 }
 
-pub const cell_rows = 5;
+pub const cell_rows = 6;
 
 const t = std.testing;
 
@@ -511,6 +516,17 @@ test "the expf row's dots are picked at both geometries, so each weight carries 
         var w: [K.max_topk]f32 = undefined;
         routeRow(.served, g, 4, &ids, &w);
         for (ids[0..g.topk]) |e| try t.expect(e < expf_dots.len);
+    }
+}
+
+test "row 5 picks non-contiguous experts across all register slots and distinct lanes in ascending id" {
+    for (geometries) |g| {
+        var ids: [K.max_topk]i32 = undefined;
+        var w: [K.max_topk]f32 = undefined;
+        routeRow(.served, g, 5, &ids, &w);
+        const want: []const i32 = if (g.experts == 128) &.{ 0, 17, 33, 50, 65, 82, 98, 115 } else &.{ 0, 5, 11, 14 };
+        try t.expectEqualSlices(i32, want, ids[0..g.topk]);
+        for (w[1..g.topk], w[0 .. g.topk - 1]) |hi, lo| try t.expect(hi > lo);
     }
 }
 

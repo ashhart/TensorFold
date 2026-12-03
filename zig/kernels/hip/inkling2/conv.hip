@@ -133,7 +133,7 @@ struct RewindSite {
     int c, pad;
 };
 
-// Grid (channels / 256, sites): each state becomes the last three of (its backup's three, its first kept hist rows).
+// Grid (channels / 256, sites): backup always holds 3 inputs per site (read via 3 + i even when kept = 0).
 template <int P>
 __device__ __forceinline__ void rewind(const RewindSite* sites, const char* backup, const char* hist, int kept) {
     const RewindSite s = sites[blockIdx.y];
