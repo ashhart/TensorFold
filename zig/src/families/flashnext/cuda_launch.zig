@@ -494,6 +494,13 @@ test {
     _ = @import("cuda_batch_kernels.zig");
     _ = @import("cuda_thor_select.zig");
     _ = @import("cuda_thor_touch.zig");
+    _ = @import("cuda_thor_lane.zig");
+    _ = @import("cuda_thor_gdn.zig");
+    _ = @import("cuda_thor_hc.zig");
+    _ = @import("cuda_thor_attn.zig");
+    _ = @import("cuda_thor_scores.zig");
+    _ = @import("cuda_fa4_union.zig");
+    _ = @import("cuda_thor_pass.zig");
     _ = @import("cuda_mtp_draft.zig");
     _ = fn_back;
     _ = pocket;

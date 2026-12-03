@@ -1,0 +1,113 @@
+//! AGX Thor (sm_110) prompt-pass dispatch helpers: keeps cuda_batch.zig concise while gating all Thor kernels on
+//! compute capability 11.0, full head geometry, unpaged caches, standard 11 MoE slots, and TF_THOR_* kill switches.
+const std = @import("std");
+const cuda = @import("cuda");
+const wt = @import("cuda_prompt_wt.zig");
+const parts = @import("cuda_batch_state.zig");
+const thor_hc = @import("cuda_thor_hc.zig");
+const thor_scores = @import("cuda_thor_scores.zig");
+const Heads = @import("cuda_heads.zig").Heads;
+
+const dims = wt.dims;
+const streams = wt.streams;
+const wide = wt.wide;
+
+/// Whether Thor's hyper-connection writebacks and/or readouts own this call (suppresses v1.3.8 hc.fuses).
+pub fn hcActive(pass: anytype, n: usize) bool {
+    if (!@hasField(@TypeOf(pass.k.*), "thor_hc")) return false;
+    return pass.k.thor_hc != null and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
+}
+
+/// Pending MoE output writeback via thor_hc when active; returns true if handled.
+pub fn writebackMoe(pass: anytype, r0: usize, n: usize, h: u64, pss: u64, inj: u64, y: u64, wts: u64) !bool {
+    const th = pass.k.thor_hc orelse return false;
+    if (n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
+    const shared: u64 = if (pass.shared_direct) pass.s.shared_out + r0 * dims * 4 else 0;
+    const y16 = pass.y16;
+    pass.shared_direct = false;
+    pass.y16 = false;
+    try th.writebackMoe(pass.stream, h, pss, inj, y, wts, shared, n, y16);
+    return true;
+}
+
+/// Post-GDN/attn slices writeback via thor_hc when active; returns true if handled.
+pub fn writebackSlices(pass: anytype, stride: usize, n: usize, count: usize, zero: bool) !bool {
+    const th = pass.k.thor_hc orelse return false;
+    if (n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
+    const s = pass.s;
+    try th.writebackSlices(pass.stream, s.h, s.pss, s.part, s.inj, stride, n, count, zero);
+    return true;
+}
+
+/// Widen routed slots from bf16 to fp32 in place when another reader of `s.y` precedes thor_hc.writebackMoe.
+pub fn settleY16(pass: anytype, r0: usize, n: usize) !void {
+    if (!pass.y16) return;
+    pass.y16 = false;
+    const th = pass.k.thor_hc orelse return error.NativeGlueRequired;
+    try th.widenY16(pass.stream, pass.s.y + r0 * pass.s.slots * dims * 4, n);
+}
+
+/// Scatter shared_out into `s.y`'s last slot when another reader of `s.y` precedes thor_hc.writebackMoe.
+pub fn settleShared(pass: anytype, r0: usize, n: usize) !void {
+    if (!pass.shared_direct) return;
+    pass.shared_direct = false;
+    const glue = pass.tri.own orelse return error.NativeGlueRequired;
+    try glue.sharedScatter(pass.stream, pass.s.shared_out + r0 * dims * 4, pass.s.y + r0 * pass.s.slots * dims * 4, n, dims, pass.s.slots);
+}
+
+/// Prompt HC read-out via thor_hc when active; returns true if handled.
+pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.HcKeep) !bool {
+    const th = pass.k.thor_hc orelse return false;
+    const down = hc_w.down.native orelse return false;
+    const up = hc_w.up.native orelse return false;
+    if (!std.meta.eql(keep, parts.HcKeep{}) or pass.s.slots != wt.slots) return false;
+    const s = pass.s;
+    if (!thor_hc.ThorHc.takes(n, s.cap * wide * 2)) return false;
+    const h = s.h + r0 * wide * 2;
+    const pss = s.pss + r0 * @import("cuda_batch.zig").pss_n * 4;
+    const inj = if (hc_w.has_inj == 1) s.inj + r0 * streams * 2 else s.dummy;
+    try th.run(pass.stream, h, pss, hc_w.scale.ptr, down.codes, up.codes, hc_w.n_down, inj, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, s.hc_up);
+    return true;
+}
+
+/// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for thor_hc.writebackMoe.
+pub fn wantsY16(pass: anytype, world: usize, n: usize, pt: usize, l: cuda.experts.Layer) bool {
+    const th = pass.k.thor_hc orelse return false;
+    const t = pass.k.thor orelse return false;
+    return th.slots == .bf16 and t.y16 != null and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots and pt == 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
+}
+
+/// Whether shared expert down skips scatter so thor_hc.writebackMoe reads s.shared_out directly.
+pub fn wantsSharedDirect(pass: anytype, st: cuda.Stream, world: usize, n: usize) bool {
+    const th = pass.k.thor_hc orelse return false;
+    return th.lean and st.handle == pass.stream.handle and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
+}
+
+/// Prompt indexer block scores via thor_scores on tcgen05 when eligible; returns true if handled.
+pub fn scores(pass: anytype, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, m: usize, blocks: usize, n: usize, h: Heads, pg: anytype) !bool {
+    const ts = pass.k.thor_scores orelse return false;
+    if (n < thor_scores.min_rows or pg.pt != 0 or !h.eql(.full)) return false;
+    try ts.run(pass.stream, iq, pooled, pos, sc, nb, m, blocks);
+    return true;
+}
+
+/// Prompt fused attention dispatch: FA4 union (opt-in TF_THOR_FA4_UNION=1), else thor_attn (cc 11.0 default), else portable.
+pub fn attnFused(pass: anytype, ai: usize, q0: u64, kc: u64, vc: u64, p0: u64, o0: u64, g0: usize, gm: usize, h: Heads, pg: anytype) !void {
+    const s = pass.s;
+    if (pass.k.attn_prof) |pf| try pf.begin(pass.stream);
+    var path: []const u8 = "fused";
+    var fu_ok = false;
+    if (pass.k.fa4_union) |*fu| {
+        const keys = pass.pos0 + g0 + gm;
+        const why: ?[]const u8 = if (pg.pt != 0) "paged cache" else if (!h.eql(.full)) "split heads" else fu.refusal(gm, keys, pass.seq.cap);
+        if (why) |r| std.debug.print("FA4U-FALLBACK ai={d} pos={d} rows={d} keys={d} cap={d} reason={s}\n", .{ ai, pass.pos0 + g0, gm, keys, pass.seq.cap, r }) else fu_ok = true;
+    }
+    if (fu_ok) {
+        try pass.k.fa4_union.?.run(pass.stream, q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h.kv, pass.seq.cap);
+        path = "fa4u";
+    } else if (pass.k.thor_attn != null and pg.pt == 0 and h.eql(.full)) {
+        try pass.k.thor_attn.?.run(pass.stream, q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h.kv);
+        path = "thor";
+    } else try pass.tri.attnFused(q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h, pg);
+    if (pass.k.attn_prof) |pf| try pf.end(pass.stream, ai, pass.pos0 + g0, gm, path);
+}

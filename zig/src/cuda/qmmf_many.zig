@@ -144,6 +144,7 @@ test "qmmf many: compatible members launch once and incompatible members call ma
     var lane: q.Lane = undefined;
     lane.clusters = false;
     lane.half_below = 0;
+    lane.thor = null;
     for (&lane.fns) |*set| set.* = @splat(old);
     for (&lane.many, 0..) |*function, i| function.* = .{ .d = &driver, .handle = @ptrFromInt(100 + i) };
     const w: q.Weight = .{ .mode = .fp4, .codes = 1, .scales = 2, .n = 129, .k = 512, .npad = 256, .sk = 1 };

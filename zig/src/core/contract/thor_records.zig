@@ -5,21 +5,103 @@ const limits = @import("limits.zig");
 const registry = @import("registry.zig");
 const CudaRecord = registry.CudaRecord;
 
-/// A prompt QSA selection config (cuda_thor_select.zig): threads, no dynamic shared bytes.
+fn experts(comptime symbol: []const u8, dynamic: u32) CudaRecord {
+    return .{ .launch = .{ .name = "thor_experts " ++ symbol, .symbol = symbol, .image = "thor_experts", .threads = 896, .dynamic = dynamic, .opt_in = true, .only_sm = 110 }, .usage = registry.none };
+}
+
+fn lane(comptime symbol: []const u8) CudaRecord {
+    return .{ .launch = .{ .name = "thor_lane " ++ symbol, .symbol = symbol, .image = "thor_lane", .threads = 256, .only_sm = 110 }, .usage = registry.none };
+}
+
+fn gdn(comptime symbol: []const u8) CudaRecord {
+    return .{ .launch = .{ .name = "thor_gdn " ++ symbol, .symbol = symbol, .image = "thor_gdn", .threads = 384, .dynamic = 222320, .opt_in = true, .only_sm = 110 }, .usage = registry.none };
+}
+
+fn gdnPre(comptime symbol: []const u8) CudaRecord {
+    return .{ .launch = .{ .name = "thor_gdn " ++ symbol, .symbol = symbol, .image = "thor_gdn", .threads = 128, .only_sm = 110 }, .usage = registry.none };
+}
+
+fn hc(comptime symbol: []const u8, threads: u32, dynamic: u32) CudaRecord {
+    return .{ .launch = .{ .name = "thor_hc " ++ symbol, .symbol = symbol, .image = "thor_hc", .threads = threads, .dynamic = dynamic, .opt_in = dynamic > 48 * 1024, .only_sm = 110 }, .usage = registry.none };
+}
+
 fn sel(comptime symbol: []const u8, threads: u32) CudaRecord {
-    return .{
-        .launch = .{ .name = "thor_select " ++ symbol, .symbol = symbol, .image = "thor_select", .threads = threads, .only_sm = 110 },
-        .usage = registry.none,
-    };
+    return .{ .launch = .{ .name = "thor_select " ++ symbol, .symbol = symbol, .image = "thor_select", .threads = threads, .only_sm = 110 }, .usage = registry.none };
+}
+
+fn attn(comptime symbol: []const u8, threads: u32, dynamic: u32) CudaRecord {
+    return .{ .launch = .{ .name = "thor_attn " ++ symbol, .symbol = symbol, .image = "thor_attn", .threads = threads, .dynamic = dynamic, .opt_in = true, .only_sm = 110 }, .usage = registry.none };
+}
+
+fn scores(comptime symbol: []const u8, dynamic: u32) CudaRecord {
+    return .{ .launch = .{ .name = "thor_scores " ++ symbol, .symbol = symbol, .image = "thor_scores", .threads = 320, .dynamic = dynamic, .opt_in = true, .only_sm = 110 }, .usage = registry.none };
+}
+
+fn unionPre(comptime symbol: []const u8) CudaRecord {
+    return .{ .launch = .{ .name = "thor_union " ++ symbol, .symbol = symbol, .image = "thor_union", .threads = 512, .only_sm = 110 }, .usage = registry.none };
 }
 
 pub const cuda = [_]CudaRecord{
+    experts("tf_thor_up16_p1", 133120),
+    experts("tf_thor_down16_p1", 133120),
+    experts("tf_thor_up16_p2", 133120),
+    experts("tf_thor_down16_p2", 133120),
+    experts("tf_thor_up16_p1_x", 133120),
+    experts("tf_thor_down16_p1_x", 133120),
+    experts("tf_thor_up16_p1_g", 212992),
+    experts("tf_thor_down16_p1_g", 212992),
+    experts("tf_thor_up16_p1_m", 133120),
+    experts("tf_thor_down16_p1_m", 133120),
+    experts("tf_thor_up16_p1_gm", 212992),
+    experts("tf_thor_down16_p1_gm", 212992),
+    experts("tf_thor_up16_p1_e", 133120),
+    experts("tf_thor_down16_p1_e", 133120),
+    experts("tf_thor_up16_p1_ge", 212992),
+    experts("tf_thor_down16_p1_ge", 212992),
+    experts("tf_thor_up16_p1_me", 133120),
+    experts("tf_thor_down16_p1_me", 133120),
+    experts("tf_thor_up16_p1_gme", 212992),
+    experts("tf_thor_down16_p1_gme", 212992),
+    experts("tf_thor_up64_p1", 179200),
+    experts("tf_thor_down64_p1", 179200),
+    experts("tf_thor_up64_p2", 179200),
+    experts("tf_thor_down64_p2", 179200),
+    experts("tf_thor_up64_p1_x", 179200),
+    experts("tf_thor_down64_p1_x", 179200),
+    experts("tf_thor_up64_p1_e", 179200),
+    experts("tf_thor_down64_p1_e", 179200),
+    experts("tf_thor_up64_p1_ea", 179200),
+    experts("tf_thor_down64_p1_ea", 179200),
+    experts("tf_thor_up64_p1_eb", 208896),
+    experts("tf_thor_down64_p1_eb", 208896),
+    experts("tf_thor_up64_p1_ek", 208896),
+    experts("tf_thor_up64_p1_ekp", 208896),
+    experts("tf_thor_down64_p1_ea16", 179200),
+    experts("tf_thor_down64_p1_eb16", 208896),
+    experts("tf_thor_down64_p1_ea16p", 179200),
+    experts("tf_thor_down64_p1_eb16p", 208896),
+    lane("tf_thor_lane_unpack_mxfp8"),
+    lane("tf_thor_lane_unpack_bf16"),
+    gdn("tf_thor_gdn"),
+    gdnPre("tf_thor_gdn_qk"),
+    gdn("tf_thor_gdn_trace"),
+    gdn("tf_thor_gdn_chain"),
+    hc("tf_thor_hc_tile", 256, 0),
+    hc("tf_thor_hc_down", 448, 4 * 55296 + 4 * 256 + 16 * 8 + 8),
+    hc("tf_thor_hc_upmix", 320, 2 * 49152 + 5 * 8 + 8),
+    hc("tf_thor_hc_wb_slices", 256, 0),
+    hc("tf_thor_hc_wb_moe", 256, 0),
+    hc("tf_thor_hc_wb_moe16", 256, 0),
+    hc("tf_thor_hc_y16_widen", 256, 0),
     sel("tf_thor_select_128_8", 128),
     sel("tf_thor_select_128_16", 128),
     sel("tf_thor_select_256_16", 256),
     sel("tf_thor_select_256_32", 256),
     sel("tf_thor_select_512_32", 512),
     sel("tf_thor_select_512_64", 512),
+    attn("tf_thor_attn", 128, 4 * (16 * 528 + 64 * 144) + 16 * 72 * 2 + 4 * 64 * 4),
+    scores("tf_thor_scores", 2 * 256 * 128 + 4 * 2 * 128 * 128 + 13 * 8 + 8),
+    unionPre("tf_thor_union"),
 };
 
 test "Thor launches count on sm_110 alone and are not launched on release SMs" {
@@ -27,7 +109,7 @@ test "Thor launches count on sm_110 alone and are not launched on release SMs" {
         for (limits.sms, r.usage) |t, u| {
             try std.testing.expectEqual(registry.TargetDecision.not_launched, registry.targetDecision(r, t, u));
         }
-        try std.testing.expectEqual(registry.TargetDecision.applicable, registry.targetDecision(r, limits.thor, .{ .regs = 64, .static = 8248, .bound = r.launch.threads }));
+        try std.testing.expectEqual(registry.TargetDecision.applicable, registry.targetDecision(r, limits.thor, .{ .regs = 64, .static = 1024, .bound = r.launch.threads }));
     }
     try std.testing.expectEqual(@as(usize, 0), try registry.checkCuda(std.testing.allocator, &cuda, true));
 }

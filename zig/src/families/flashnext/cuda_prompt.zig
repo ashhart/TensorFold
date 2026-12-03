@@ -140,9 +140,8 @@ pub const Engine = struct {
     pub fn initRank(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8, world: usize, rank: usize) !*Engine {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
-        // refused before anything loads: a bad TF_FLASHNEXT_CHUNK leaves no module or buffer behind
         const busy = try chunkRows();
-        const chunk = try chunks.soloRows(busy, false);
+        const chunk = try chunks.soloRowsDefault(busy, if (world == 1) @import("cuda_thor_lane.zig").defaultChunk(@intCast(try driver.capability(0))) else null);
         const fuse_split_n = @import("fused_split.zig").columns(try @import("fused_split.zig").on());
         if (fuse_split_n != 0) std.log.info("flashnext: TF_FLASHNEXT_FUSED_SPLIT=1: split-K lane calls of {d} columns or more run on the fused form", .{fuse_split_n});
         const e = try gpa.create(Engine);
@@ -229,6 +228,7 @@ pub const Engine = struct {
         errdefer e.ngram.deinit();
         e.batch_k = try batch.Kernels.load(driver);
         errdefer e.batch_k.deinit();
+        try @import("cuda_thor_lane.zig").attach(gpa, io, &e.batch_k.native_lane, driver, stream.*, e.layers[0..e.n_layers], &e.mixer);
         if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
         e.batch_k.native_lane.fuse_split_n = fuse_split_n;
         e.batch_s = null;

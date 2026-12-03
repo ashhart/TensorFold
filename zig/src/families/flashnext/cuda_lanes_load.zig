@@ -21,8 +21,10 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     if (o.segments != 1) return error.UnsupportedOption;
     if (o.tp != 1 and o.tp != 2) return error.FlashNextRanksOverTwo;
     if (o.rank >= o.tp) return error.BadRank;
-    // refused before the stream, the glue or a captured set loads: the largest pass, wider at --parallel 1 on one rank
-    const chunk = try @import("cuda_chunk.zig").soloRows(try prompt.chunkRows(), o.one_stream and o.tp == 1);
+    // refused before the stream, the glue or a captured set loads: the largest pass, wider at --parallel 1 or cc 11.0 on one rank
+    const thor_default = if (o.tp == 1) @import("cuda_thor_lane.zig").defaultChunk(@intCast(try ctx.capability())) else null;
+    const solo_default: ?usize = thor_default orelse if (o.one_stream and o.tp == 1) @import("cuda_chunk.zig").lone_rows else null;
+    const chunk = try @import("cuda_chunk.zig").soloRowsDefault(try prompt.chunkRows(), solo_default);
     _ = try @import("cuda_modelopt_threads.zig").configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
     const checked = try config.read(gpa, io, dir);
     const mode = checked.mode;

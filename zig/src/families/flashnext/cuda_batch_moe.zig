@@ -12,7 +12,11 @@ pub fn moeAdds(self: anytype, layer: usize, keep: LayerKeep) !void {
     const s = self.s;
     const n = self.rows;
     // a prompt pass's rank exchange (cuda_moe_exchange.zig) already left the sum in moe_f32
-    if (!self.pending_f32) try sumSlots(self, 0, n);
+    if (!self.pending_f32) {
+        try @import("cuda_thor_pass.zig").settleY16(self, 0, n);
+        try @import("cuda_thor_pass.zig").settleShared(self, 0, n);
+        try sumSlots(self, 0, n);
+    }
     if (add) |m| try m.add(m.ctx, layer, s.mixed, s.picks, s.wts, s.moe_f32, n);
     if (keep.moe_branch != 0) try self.sumSlices(s.moe_f32, keep.moe_branch, true, n * dims, 1);
     self.pending_f32 = true;

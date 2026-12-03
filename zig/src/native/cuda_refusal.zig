@@ -30,9 +30,16 @@ pub fn sm110Startup(
     return sm110Product(a, io, o, moss_image, problem);
 }
 
-/// The first Thor product serves Qwen3.8-27B text with DFlash2 on one GPU.
+/// Thor product admission: Qwen3.8-27B (DFlash2) and Qwen3.8-Flash-Next (qwen4_exp) on one GPU.
 pub fn sm110Product(a: std.mem.Allocator, io: std.Io, o: api.Open, moss_image: bool, problem: *[]const u8) !bool {
     const model = if (moss_image) "MOSS-Image" else o.model_type;
+    if (std.mem.eql(u8, model, @import("flashnext").native.model_type)) {
+        if (o.tp != 1 or o.rank != 0) {
+            problem.* = "sm_110 product: --tp and --rank must select one GPU";
+            return true;
+        }
+        return false;
+    }
     if (!std.mem.eql(u8, model, qwen35.native.model_type)) {
         problem.* = try std.fmt.allocPrint(a, "sm_110 product: {s} is not qualified; serve Qwen3.8-27B", .{model});
         return true;

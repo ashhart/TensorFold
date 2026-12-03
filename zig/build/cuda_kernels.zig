@@ -122,7 +122,14 @@ pub const kernels = [_]Kernel{
     .{ .name = "nemotron_latent", .flags = glue }, // ours: a latent MoE's wide picks, share sums and shared add
     .{ .name = "ck_lane", .flags = &.{"-O3"} }, // nvfp4/lane4.cu's A8: FP8 rows times FP8 weights (checkpoint math)
     .{ .name = "ck_experts", .flags = &.{"-O3"}, .arch_specific = true }, // ours: NVFP4 x NVFP4 experts (sm_121a)
+    .{ .name = "thor_experts", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 110 }, // ours: W4A16 NVFP4 experts on tcgen05 (sm_110a)
+    .{ .name = "thor_lane", .flags = &.{"-O3"}, .min_sm = 110 }, // ours: MXFP8/BF16 lane weight unpack for Thor prompt GEMMs
+    .{ .name = "thor_gdn", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 110 }, // ours: prompt DeltaNet chunked delta rule on tcgen05 (sm_110a)
+    .{ .name = "thor_hc", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 110 }, // ours: prompt hyper-connection read-out on tcgen05 (sm_110a)
     .{ .name = "thor_select", .flags = &.{"-O3"}, .min_sm = 110 }, // ours: prompt QSA block selection radix select (bit-exact)
+    .{ .name = "thor_attn", .flags = &.{"-O3"}, .min_sm = 110 }, // ours: prompt attention rows in _row_attn order
+    .{ .name = "thor_union", .flags = &.{"-O3"}, .min_sm = 110 }, // ours: FA4 union forward pre-pass (10-row groups)
+    .{ .name = "thor_scores", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 110 }, // ours: prompt indexer block scores on tcgen05 (sm_110a)
     .{ .name = "norms", .flags = &.{"-O3"} }, // ours: RMS norm rows for every family (cuda/norms.zig)
     .{ .name = "embed_rows", .flags = &.{"-O3"} }, // ours: MLX affine and bf16 token rows (cuda/embed_rows.zig)
     .{ .name = "lfm2", .flags = glue }, // ours: LFM2's short convolution, QK norm and rotary, gates and label rows

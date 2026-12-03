@@ -1,0 +1,67 @@
+// Thor (sm_110a) routed NVFP4 experts on tcgen05 (W4A16): active serving and kill-switch entries.
+#include "thor_experts_ops.cuh"
+#include "thor_experts_body.cuh"
+
+using namespace tf_thor;
+
+#define TF_THOR_ENTRY_V(NAME, GATED, NMAX, S, PARTS, VAR) \
+  extern "C" __global__ void __launch_bounds__(THREADS, 1) \
+      NAME(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W, \
+           const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items, \
+           const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N, \
+           float limit, int skip, int n_items) { \
+    body<GATED, NMAX, S, PARTS, VAR>(X, x_stride, slots, W, scale, KG, NB, items, counts, members, out, N, \
+                                     limit, skip, n_items); \
+  }
+#define TF_THOR_ENTRY(NAME, GATED, NMAX, S, PARTS) TF_THOR_ENTRY_V(NAME, GATED, NMAX, S, PARTS, 0)
+#define TF_THOR_ENTRY_A(NAME, GATED, NMAX, S, PARTS, VAR) \
+  extern "C" __global__ void __launch_bounds__(THREADS, 1) \
+      NAME(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W, \
+           const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items, \
+           const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N, \
+           float limit, int skip, int n_items, const __grid_constant__ CUtensorMap tmx) { \
+    body<GATED, NMAX, S, PARTS, VAR>(X, x_stride, slots, W, scale, KG, NB, items, counts, members, out, N, \
+                                     limit, skip, n_items, &tmx); \
+  }
+
+// Base p1/p2 decode (16-pair) and prompt (64-pair) entries
+TF_THOR_ENTRY(tf_thor_up16_p1, true, 16, 10, 1)
+TF_THOR_ENTRY(tf_thor_down16_p1, false, 16, 10, 1)
+TF_THOR_ENTRY(tf_thor_up64_p1, true, 64, 7, 1)
+TF_THOR_ENTRY(tf_thor_down64_p1, false, 64, 7, 1)
+TF_THOR_ENTRY(tf_thor_up16_p2, true, 16, 10, 2)
+TF_THOR_ENTRY(tf_thor_down16_p2, false, 16, 10, 2)
+TF_THOR_ENTRY(tf_thor_up64_p2, true, 64, 7, 2)
+TF_THOR_ENTRY(tf_thor_down64_p2, false, 64, 7, 2)
+// K6 hardware-cvt / early-epi / G8 / M2 / elect.sync decode & prompt variants
+TF_THOR_ENTRY_V(tf_thor_up16_p1_x, true, 16, 10, 1, V_CVT | V_EPI)
+TF_THOR_ENTRY_V(tf_thor_down16_p1_x, false, 16, 10, 1, V_CVT | V_EPI)
+TF_THOR_ENTRY_V(tf_thor_up64_p1_x, true, 64, 7, 1, V_CVT | V_EPI)
+TF_THOR_ENTRY_V(tf_thor_down64_p1_x, false, 64, 7, 1, V_CVT | V_EPI)
+TF_THOR_ENTRY_V(tf_thor_up16_p1_g, true, 16, 8, 2, V_CVT | V_EPI | V_G8)
+TF_THOR_ENTRY_V(tf_thor_down16_p1_g, false, 16, 8, 2, V_CVT | V_EPI | V_G8)
+TF_THOR_ENTRY_V(tf_thor_up16_p1_m, true, 16, 10, 1, V_CVT | V_EPI | V_M2)
+TF_THOR_ENTRY_V(tf_thor_down16_p1_m, false, 16, 10, 1, V_CVT | V_EPI | V_M2)
+TF_THOR_ENTRY_V(tf_thor_up16_p1_gm, true, 16, 8, 2, V_CVT | V_EPI | V_G8 | V_M2)
+TF_THOR_ENTRY_V(tf_thor_down16_p1_gm, false, 16, 8, 2, V_CVT | V_EPI | V_G8 | V_M2)
+TF_THOR_ENTRY_V(tf_thor_up16_p1_e, true, 16, 10, 1, V_CVT | V_EPI | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_down16_p1_e, false, 16, 10, 1, V_CVT | V_EPI | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_up64_p1_e, true, 64, 7, 1, V_CVT | V_EPI | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_down64_p1_e, false, 64, 7, 1, V_CVT | V_EPI | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_up16_p1_ge, true, 16, 8, 2, V_CVT | V_EPI | V_G8 | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_down16_p1_ge, false, 16, 8, 2, V_CVT | V_EPI | V_G8 | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_up16_p1_me, true, 16, 10, 1, V_CVT | V_EPI | V_M2 | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_down16_p1_me, false, 16, 10, 1, V_CVT | V_EPI | V_M2 | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_up16_p1_gme, true, 16, 8, 2, V_CVT | V_EPI | V_G8 | V_M2 | V_ELECT)
+TF_THOR_ENTRY_V(tf_thor_down16_p1_gme, false, 16, 8, 2, V_CVT | V_EPI | V_G8 | V_M2 | V_ELECT)
+// TMA gather4 prompt variants (mea, meb, mek, Y16 bf16 slots, paired epilogue stores)
+TF_THOR_ENTRY_A(tf_thor_up64_p1_ea, true, 64, 7, 1, V_CVT | V_EPI | V_ELECT | V_TMA)
+TF_THOR_ENTRY_A(tf_thor_down64_p1_ea, false, 64, 7, 1, V_CVT | V_EPI | V_ELECT | V_TMA)
+TF_THOR_ENTRY_A(tf_thor_up64_p1_eb, true, 64, 6, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_T2)
+TF_THOR_ENTRY_A(tf_thor_down64_p1_eb, false, 64, 6, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_T2)
+TF_THOR_ENTRY_A(tf_thor_up64_p1_ek, true, 64, 6, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_T2 | V_KA)
+TF_THOR_ENTRY_A(tf_thor_down64_p1_ea16, false, 64, 7, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_Y16)
+TF_THOR_ENTRY_A(tf_thor_down64_p1_eb16, false, 64, 6, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_T2 | V_Y16)
+TF_THOR_ENTRY_A(tf_thor_down64_p1_ea16p, false, 64, 7, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_Y16 | V_P2)
+TF_THOR_ENTRY_A(tf_thor_down64_p1_eb16p, false, 64, 6, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_T2 | V_Y16 | V_P2)
+TF_THOR_ENTRY_A(tf_thor_up64_p1_ekp, true, 64, 6, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_T2 | V_KA | V_P2)

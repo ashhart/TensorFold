@@ -114,6 +114,7 @@ pub const Store = struct {
     parsed: std.json.Parsed(std.json.Value),
     rel: []u8 = &.{},
     file: ?Shard = null,
+    overlay: ?Shard = null,
     held: std.ArrayList(Held) = .empty, // as many shards as one layer's borrowed planes span (no fixed cap)
     /// Pinned upload staging for this store's loaders, grown on demand; freed by dropStaging or deinit.
     staging: ?cuda.HostBuffer = null,
@@ -161,16 +162,21 @@ pub const Store = struct {
         return values;
     }
 
+    pub fn setOverlay(self: *Store, path: []const u8) !void {
+        if (self.overlay) |*o| o.close();
+        self.overlay = try Shard.load(self.gpa, self.io, path);
+    }
     pub fn deinit(self: *Store) void {
         self.dropStaging();
         self.release();
         self.held.deinit(self.gpa);
         self.closeReleased();
         self.released.deinit(self.gpa);
+        if (self.overlay) |*o| o.close();
+        self.overlay = null;
         self.closeFile();
         self.parsed.deinit();
     }
-
     /// `len` bytes of the store's pinned staging, grown (reallocated) when a larger request comes.
     pub fn pinned(self: *Store, d: *const cuda.Driver, len: usize) ![]align(16) u8 {
         if (self.staging) |p| if (p.d == d and p.bytes.len >= len) return p.bytes[0..len];
@@ -178,18 +184,18 @@ pub const Store = struct {
         self.staging = try cuda.HostBuffer.alloc(d, len);
         return self.staging.?.bytes[0..len];
     }
-
     /// Frees the pinned staging, if any (a loader calls it once its layers are on the device).
     pub fn dropStaging(self: *Store) void {
         if (self.staging) |*p| p.free();
         self.staging = null;
     }
-
     /// A finished load: the pinned staging freed, borrowed planes released, every open shard closed.
     pub fn loaded(self: *Store) void {
         self.dropStaging();
         self.release();
         self.closeReleased();
+        if (self.overlay) |*o| o.close();
+        self.overlay = null;
         self.closeFile();
     }
 
@@ -230,6 +236,7 @@ pub const Store = struct {
     }
 
     pub fn hold(self: *Store, requested: []const u8) !Tensor {
+        if (self.overlay) |*o| if (o.get(requested)) |t| return t;
         var mapped: [512]u8 = undefined;
         const key = try self.resolveKey(requested, &mapped);
         const file = try self.shard(key);
@@ -311,6 +318,7 @@ pub const Store = struct {
     }
 
     pub fn tensor(self: *Store, requested: []const u8) !Tensor {
+        if (self.overlay) |*o| if (o.get(requested)) |t| return t;
         var mapped: [512]u8 = undefined;
         const key = try self.resolveKey(requested, &mapped);
         try self.use(key);
@@ -319,9 +327,9 @@ pub const Store = struct {
             return error.MissingTensor;
         };
     }
-
     /// Check the exact or compatibility name without mapping its shard.
     pub fn has(self: *const Store, requested: []const u8) bool {
+        if (self.overlay) |*o| if (o.get(requested) != null) return true;
         var mapped: [512]u8 = undefined;
         _ = self.resolveKey(requested, &mapped) catch return false;
         return true;
@@ -368,21 +376,16 @@ pub const HcW = struct {
 pub fn linearLayer(layer: usize) bool {
     return layer % 4 != 3;
 }
-
 pub fn linearIndex(layer: usize) usize {
     return layer - layer / 4;
 }
-
 pub fn attnIndex(layer: usize) usize {
     return layer / 4;
 }
-
 pub const toBf16 = core.bf16_round.bits;
-
 pub fn promote(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
-
 pub fn cint(v: usize) c_int {
     return @intCast(v);
 }

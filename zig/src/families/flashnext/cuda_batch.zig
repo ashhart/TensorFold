@@ -18,6 +18,7 @@ const moe_native = @import("cuda_moe_native.zig");
 const zs = @import("cuda_zero_slice.zig");
 const ops = @import("cuda_batch_ops.zig");
 const split_lane = @import("cuda_split_lane.zig");
+const thor_pass = @import("cuda_thor_pass.zig");
 
 const layers_n = wt.layers_n;
 const linear_n = wt.linear_n;
@@ -116,13 +117,10 @@ pub fn Pass(comptime Tri: type) type {
         pending_f32: bool = false,
         /// This layer's out projection leaves part's other slices alone; its writeback adds the zero slice once.
         zero_slices: bool = false,
-        /// stageWindow queued the pass's uploads (ids, positions, n-gram rows): it launches kernels alone (graphs).
         staged: bool = false,
-        /// This round's lanes take their attention in one launch a kernel (batch_lanes, TF_FLASHNEXT_ATTN_LANES).
         lanes_attn: bool = false,
-
-        // ---- launches ----------------------------------------------------------------------------------------
-
+        shared_direct: bool = false,
+        y16: bool = false,
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
             if (try zs.lane(self.k, self.stream, self.s, self.zero_slices, x, w, part, m, sk)) |one| return one;
@@ -178,15 +176,14 @@ pub fn Pass(comptime Tri: type) type {
             }
             const y = s.y + r0 * s.slots * dims * 4;
             const wts = s.wts + r0 * s.slots * 4;
+            if (try thor_pass.writebackMoe(self, r0, n, h, pss, inj, y, wts)) return;
+            try thor_pass.settleY16(self, r0, n);
+            try thor_pass.settleShared(self, r0, n);
             try self.tri.hcWriteback(h, h, pss, dummy, "*bf16", inj, y, "*fp32", wts, "*fp32", rs, n, dims, streams, 2, s.slots - 1, s.slots, 1);
         }
-
-        /// A read-out over rows [r0, r0 + n) of the streams: mixed and its group sums, and the inject gates.
         pub fn readout(self: *Self, hc_w: HcW, r0: usize, n: usize) !void {
             return self.readoutKeep(hc_w, r0, n, .{});
         }
-
-        /// readout, keeping what its backward reads (rows r0 = 0 on): the streams, normed rows, v, up rows, gates.
         pub fn readoutKeep(self: *Self, hc_w: HcW, r0: usize, n: usize, keep: HcKeep) !void {
             const s = self.s;
             const h = s.h + r0 * wide * 2;
@@ -196,6 +193,7 @@ pub fn Pass(comptime Tri: type) type {
             const act = s.act + r0 * low * 2;
             const xs_act = s.xs_act + r0 * (low / 32) * 4;
             if (hc_w.down.native != null) {
+                if (try thor_pass.readoutHc(self, hc_w, r0, n, keep)) return;
                 if (std.meta.eql(keep, HcKeep{}) and hc.promptFused(self, hc_w, n)) return tiles.readoutFused(self.tri, self.k, self.stream, self.s, hc_w, r0, n);
                 try self.tri.hcNormalize(h, pss, hc_w.scale.ptr, norm, eps, n, dims, streams);
                 return hc.readoutNative(self, hc_w, r0, n);
@@ -262,7 +260,7 @@ pub fn Pass(comptime Tri: type) type {
                 // the three in one kernel a value head: the same per-row op sequences, no fp32 rows through memory
                 const st = self.seq.state[li].ptr;
                 const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = if (keep.state_out != 0) keep.state_out else st, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
-                try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
+                if (self.k.thor_gdn != null and h.eql(.full) and cuts[0].row == 0 and cuts[1].row == 0) try self.k.thor_gdn.?.launch(self.stream, in, n, s.gout, s.gxs, s.gq) else try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
             } else if (self.lanes.len == 0 and keep.log != 0) {
                 // pending rows (one GPU, whole heads: --tp refuses them): the window goes into the log after them
                 try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
@@ -412,8 +410,10 @@ pub fn Pass(comptime Tri: type) type {
                     const pos = at.pos + (r0 / att_rows) * 16;
                     const iq = at.iq + r0 * index_heads * index_dim * 2;
                     const sel = r0 - g0; // this block's rows in the selection buffers
-                    // rows past `top` complete blocks score theirs; _scores leaves the rest, so skip it when none is
-                    if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);
+                    if (ends / ratio > top) {
+                        const blocks = @min(nb, cdiv(ends, ratio));
+                        if (!try thor_pass.scores(self, iq, pooled, pos, self.seq.scores, nb, m, blocks, n, h, pg)) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, blocks, pg);
+                    }
                     var a: cuda.Args = .{};
                     a.add(self.seq.scores);
                     a.add(pos);
@@ -431,20 +431,18 @@ pub fn Pass(comptime Tri: type) type {
                         try self.tri.attnMerge(s.po, s.pm, s.pl, pos, at.ao + r0 * qr, s.qnk, s.qspr, m, h, true);
                     }
                 }
-                if (fused) try self.tri.attnFused(at.q + g0 * qr, kc, vc, at.pos + (g0 / att_rows) * 16, at.ao + g0 * qr, s.qids, s.qnk, s.qspr, gm, h, pg);
+                if (fused) try thor_pass.attnFused(self, ai, at.q + g0 * qr, kc, vc, at.pos + (g0 / att_rows) * 16, at.ao + g0 * qr, g0, gm, h, pg);
             }
         }
-
-        /// Router, each row's ten experts and the shared one, the grouped expert launches: y [rows, 11, dims] fp32.
         pub fn moeBlock(self: *Self, lw: *const Layer) !void {
             return self.moeBlockKeep(lw, .{});
         }
-
-        /// moeBlock, keeping its input, experts and weights.
         pub fn moeBlockKeep(self: *Self, lw: *const Layer, keep: LayerKeep) !void {
             const s = self.s;
             const n = self.rows;
             const pairs = n * s.slots;
+            self.shared_direct = false;
+            self.y16 = false;
             try self.copy(keep.moe_x, s.mixed, n * dims * 2);
             try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
             try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
@@ -507,7 +505,8 @@ pub fn Pass(comptime Tri: type) type {
             self.pos0 = pos0;
             self.pending = null;
             self.pending_f32 = false;
-            // the gather writes the scratch's pinned rows, so the last pass's uploads must have read them first
+            self.shared_direct = false;
+            self.y16 = false;
             if (!self.prepared and !self.staged) try s.ready();
             const emb = s.hostEmb(n);
             const xs = s.hostXs(n);
@@ -550,14 +549,15 @@ pub fn Pass(comptime Tri: type) type {
                     try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
                 }
                 if (keep.mix_branch != 0) try self.sumSlices(s.part, keep.mix_branch, true, n * dims, self.out_slices);
-                const sl = zs.slices(self.zero_slices, s.cap, n, self.out_slices);
+                const zero = self.zero_slices;
+                const sl = zs.slices(zero, s.cap, n, self.out_slices);
                 self.zero_slices = false;
-                if (layer + 1 == self.m.layers.len and self.unreadTail()) break; // head(.none) reads none of these rows
+                if (layer + 1 == self.m.layers.len and self.unreadTail()) break;
                 if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
                     try self.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, lw.mlp_hc.scale.ptr, s.norm, eps, sl.stride, n, dims, streams, 4, 1, 1, sl.count);
                     try hc.readoutNative(self, lw.mlp_hc, 0, n);
                 } else {
-                    try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+                    if (!try thor_pass.writebackSlices(self, sl.stride, n, sl.count, zero)) try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
                     try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);
                 }
                 try self.moeBlockKeep(lw, keep);

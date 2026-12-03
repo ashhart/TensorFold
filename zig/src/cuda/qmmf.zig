@@ -197,6 +197,7 @@ pub const Lane = struct {
     prompt_sms: usize = 0, // the device's SMs: the tile runs when its blocks fill more than half of them
     clusters: bool, // sm_90 on: slices meet in a cluster's shared memory
     pdl: bool = false, // decode launches dependent (qmmf_kernel waits after its weight loads); weights fixed after load
+    thor: ?*@import("thor_lane.zig").Thor = null, // cc 11.0 prompt GEMMs on cuBLASLt (TF_THOR_LANE=0 off)
 
     pub fn load(d: *const Driver, capability_major: u32) !Lane {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -263,37 +264,33 @@ pub const Lane = struct {
     }
 
     pub fn unload(l: *Lane) void {
+        if (l.thor) |t| t.unload();
         l.mod.unload();
     }
-
     /// Slice partials a call needs (fp32 [sk][m][n]) when it reduces them, else 0.
     pub fn partBytes(l: Lane, m: usize, w: Weight) usize {
         const p = planFor(m, w, l.clusters);
         return @import("qmmf_part_bytes.zig").required(m, w.n, p.sk, p.reduce);
     }
-
     /// y [m, n] bf16 = x [m, k] bf16 (rows `ldx` apart) times the weight, fp32 sums; `part` holds partBytes.
     pub fn matmul(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, part: u64) !void {
         return l.matmulOut(s, x, ldx, m, w, y, .bf16, part);
     }
-
     /// Preserve FP32 outputs for a later residual or tensor-rank sum.
     pub fn matmulF32(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, part: u64) !void {
         return l.matmulOut(s, x, ldx, m, w, y, .f32, part);
     }
-
     pub const matmulMany = @import("qmmf_many.zig").matmulMany;
     pub const matmulF32Strided = @import("qmmf_shared.zig").matmulF32Strided;
-
     /// The actual prompt selection: loaded tiles, the pinned slice plan, and blocks over half the SMs.
     pub fn usesPrompt(l: Lane, m: usize, w: Weight) bool {
         const p = planFor(m, w, l.clusters);
         return promptEligible(m, w) and !p.cluster and !p.reduce and l.prompt != null and
             2 * promptBlocks(m, w.n) > l.prompt_sms;
     }
-
     /// matmul() writing y as `out` says: bf16, or fp32.
     pub fn matmulOut(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, out: Out, part: u64) !void {
+        if (m >= 64 and (w.mode == .mxfp8 or w.mode == .bf16)) if (l.thor) |t| if (t.takes(s, m, w, if (m == 1) w.k else ldx)) return t.run(s, x, if (m == 1) w.k else ldx, m, w, y, out);
         const p = planFor(m, w, l.clusters);
         if (p.reduce and part == 0) return error.MissingLanePart;
         const set = (if (out == .f32) l.f32_fns else l.fns)[modeIndex(w.mode)];

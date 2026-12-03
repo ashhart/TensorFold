@@ -8,7 +8,13 @@ const qmm_smem = state.qmm_smem;
 const chain_tpr_smem = state.chain_tpr_smem;
 const gdn_fused_smem = state.gdn_fused_smem;
 const Heads = @import("cuda_heads.zig").Heads;
+const wt = @import("cuda_prompt_wt.zig");
+const thor_gdn = @import("cuda_thor_gdn.zig");
+const thor_hc = @import("cuda_thor_hc.zig");
 const thor_select = @import("cuda_thor_select.zig");
+const thor_attn = @import("cuda_thor_attn.zig");
+const fa4_union = @import("cuda_fa4_union.zig");
+const thor_scores = @import("cuda_thor_scores.zig");
 
 /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
 pub const Gdn = struct {
@@ -111,6 +117,14 @@ pub const Kernels = struct {
     select_lanes: cuda.Function,
     /// AGX Thor (default on cc 11.0; TF_THOR_SELECT=0 keeps fn_qsa_select): bit-exact radix select.
     thor_select: ?thor_select.ThorSelect = null,
+    /// AGX Thor (cc 11.0; TF_THOR_*=0 kill switches): tcgen05 routed experts, DeltaNet, HC, attn, scores, opt-in FA4 union.
+    thor: ?cuda.thor_experts.Thor = null,
+    thor_gdn: ?thor_gdn.ThorGdn = null,
+    thor_hc: ?thor_hc.ThorHc = null,
+    thor_attn: ?thor_attn.ThorAttn = null,
+    fa4_union: ?fa4_union.Fa4Union = null,
+    attn_prof: ?fa4_union.Prof = null,
+    thor_scores: ?thor_scores.ThorScores = null,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -122,6 +136,13 @@ pub const Kernels = struct {
         k.tfq5 = null;
         k.expert_tile = null;
         k.thor_select = null;
+        k.thor = null;
+        k.thor_gdn = null;
+        k.thor_hc = null;
+        k.thor_attn = null;
+        k.fa4_union = null;
+        k.attn_prof = null;
+        k.thor_scores = null;
         k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
         errdefer k.qmm.unload();
         k.experts = try cuda.Module.load(d, cuda.kernels.experts);
@@ -164,7 +185,41 @@ pub const Kernels = struct {
         k.lanes_shift = try k.batch.function("fn_gdn_lanes_shift");
         k.late_roll = try k.batch.function("fn_late_roll");
         k.thor_select = try thor_select.ThorSelect.load(d);
+        errdefer if (k.thor_select) |*t| t.unload();
         if (k.thor_select != null) std.log.info("prompt QSA selection: thor radix select from {d} rows (cc 11.0 default; {s}=0 keeps fn_qsa_select)", .{ thor_select.min_rows, thor_select.env });
+        k.thor = try cuda.thor_experts.Thor.load(d, @intCast(sms));
+        errdefer if (k.thor) |*t| t.unload();
+        if (k.thor) |*t| {
+            const two_rows = try t.twoFrom(wt.slots, wt.experts_n + 1);
+            std.log.info("routed NVFP4 experts: thor tcgen05 W4A16, {d} D parts, variant {s} ({s}=0 keeps portable)", .{ t.parts, @tagName(t.variant), cuda.thor_experts.Thor.env });
+            if (t.one != null) std.log.info("thor experts: two tiles/unit from {d} rows, one below ({s})", .{ two_rows, cuda.thor_experts.Thor.two_rows_env });
+            if (t.ek_store) |es| std.log.info("thor experts: gate-up SwiGLU store {s} ({s}=cols kill switch)", .{ @tagName(es), cuda.thor_experts.Thor.ek_store_env });
+        }
+        k.thor_gdn = try thor_gdn.ThorGdn.load(d);
+        errdefer if (k.thor_gdn) |*t| t.unload();
+        if (k.thor_gdn != null) std.log.info("prompt DeltaNet: thor tcgen05 chunked delta rule (cc 11.0 default; {s}=0 keeps fn_gdn_fused)", .{thor_gdn.env});
+        k.thor_hc = try thor_hc.ThorHc.load(d);
+        errdefer if (k.thor_hc) |*t| t.unload();
+        if (k.thor_hc != null) std.log.info("prompt hyper-connection read-out: thor tcgen05 from {d} rows (cc 11.0 default; {s}=0 keeps lane)", .{ thor_hc.min_rows, thor_hc.env });
+        if (k.thor_hc) |*h| {
+            if (h.slots == .bf16) {
+                const y16 = if (k.thor) |*t| try t.useY16() else false;
+                if (y16) {
+                    std.log.info("prompt MoE combine: bf16 routed slots ({s}=fp32 kill switch; store {s})", .{ thor_hc.slots_env, @tagName(k.thor.?.y16_store) });
+                } else h.slots = .fp32;
+            }
+        }
+        k.thor_attn = try thor_attn.ThorAttn.load(d);
+        errdefer if (k.thor_attn) |*t| t.unload();
+        if (k.thor_attn != null) std.log.info("prompt attention rows: thor row attention {s} (cc 11.0 default; {s}=0 keeps fn_attn_fused)", .{ thor_attn.symbol, thor_attn.env });
+        k.fa4_union = try fa4_union.Fa4Union.load(d);
+        errdefer if (k.fa4_union) |*t| t.unload();
+        if (k.fa4_union) |fu| std.log.info("prompt attention rows: FA4 union forward ({s}=1; warm {d:.1} ms)", .{ fa4_union.env, fu.warm_ms });
+        k.attn_prof = try fa4_union.Prof.init(d);
+        errdefer if (k.attn_prof) |*p| p.deinit();
+        if (k.attn_prof != null) std.log.info("{s}=1: per-launch attention events", .{fa4_union.prof_env});
+        k.thor_scores = try thor_scores.ThorScores.load(d);
+        if (k.thor_scores != null) std.log.info("prompt indexer scores: thor tcgen05 {s} from {d} rows (cc 11.0 default; {s}=0 keeps qsa_tile)", .{ thor_scores.symbol, thor_scores.min_rows, thor_scores.env });
         return k;
     }
 
@@ -202,6 +257,13 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.thor_scores) |*t| t.unload();
+        if (k.attn_prof) |*p| p.deinit();
+        if (k.fa4_union) |*t| t.unload();
+        if (k.thor_attn) |*t| t.unload();
+        if (k.thor_hc) |*t| t.unload();
+        if (k.thor_gdn) |*t| t.unload();
+        if (k.thor) |*t| t.unload();
         if (k.thor_select) |*t| t.unload();
         if (k.tfq5) |*t| t.unload();
         if (k.tfq3) |*t| t.unload();

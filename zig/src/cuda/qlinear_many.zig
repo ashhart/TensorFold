@@ -36,6 +36,7 @@ test "qmmf many: members the lane cannot group decode as separate calls do, each
     var lane: @import("qmmf.zig").Lane = undefined;
     lane.clusters = false;
     lane.half_below = 0;
+    lane.thor = null;
     for (&lane.fns) |*set| set.* = @splat(f);
     var narrow = @import("nvfp4.zig").weight(1, 2, 1, 129, 512);
     narrow.sk = 1;

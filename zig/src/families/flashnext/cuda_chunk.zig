@@ -17,8 +17,13 @@ pub const lone_rows: usize = 8192;
 
 /// TF_FLASHNEXT_CHUNK_SOLO's rows: unset or blank, `lone_rows` when `lone`, else `busy` (off); below `busy`, refused.
 pub fn parseSolo(v: ?[]const u8, busy: usize, lone: bool) !usize {
+    return parseSoloDefault(v, busy, if (lone) lone_rows else null);
+}
+
+/// parseSolo with an optional architecture default (e.g., Thor's 7680 solo rows) when TF_FLASHNEXT_CHUNK_SOLO is unset.
+pub fn parseSoloDefault(v: ?[]const u8, busy: usize, default_solo: ?usize) !usize {
     const set = @import("sys").environment.parse("TF_FLASHNEXT_CHUNK_SOLO", v) catch return error.BadChunk;
-    if (set == null) return if (lone) @max(busy, lone_rows) else busy;
+    if (set == null) return if (default_solo) |d| @max(busy, d) else busy;
     return solo_chunk.parse(v, .{ .busy = busy, .most = batch.max_chunk }) catch {
         // a value below the busy chunk is the usual mistake, so it is named before the plain refusal
         if (!@import("builtin").is_test and set.? < busy) std.log.err("TF_FLASHNEXT_CHUNK_SOLO=\"{s}\": expected at least TF_FLASHNEXT_CHUNK ({d})", .{ v.?, busy });
@@ -28,6 +33,10 @@ pub fn parseSolo(v: ?[]const u8, busy: usize, lone: bool) !usize {
 
 pub fn soloRows(busy: usize, lone: bool) !usize {
     return parseSolo(@import("sys").environment.rawText("TF_FLASHNEXT_CHUNK_SOLO"), busy, lone);
+}
+
+pub fn soloRowsDefault(busy: usize, default_solo: ?usize) !usize {
+    return parseSoloDefault(@import("sys").environment.rawText("TF_FLASHNEXT_CHUNK_SOLO"), busy, default_solo);
 }
 
 /// The rows the pass of stream `own` takes when it starts: lanes.solo_chunk's rule on the lanes' `filled`.

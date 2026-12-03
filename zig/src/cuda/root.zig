@@ -77,6 +77,8 @@ pub const startup_log = @import("startup_log.zig");
 pub const startup_watch = @import("startup_watch.zig");
 pub const p2p_report = @import("p2p_report.zig");
 pub const ck = @import("ck.zig");
+pub const thor_experts = @import("thor_experts.zig");
+pub const thor_lane = @import("thor_lane.zig");
 pub const modelopt = @import("modelopt.zig");
 pub const tree_attention = @import("tree_attention.zig");
 pub const block_attention = @import("block_attention.zig");
@@ -167,6 +169,8 @@ test {
     _ = tfq5;
     _ = @import("modelopt.zig");
     _ = @import("ck.zig");
+    _ = thor_experts;
+    _ = thor_lane;
     _ = @import("tp_watch.zig");
     _ = @import("rendezvous.zig");
     _ = @import("tp_line.zig");

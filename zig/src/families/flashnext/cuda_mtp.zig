@@ -291,6 +291,13 @@ pub const Head = struct {
         var store = try wt.Store.open(gpa, io, dir);
         defer store.deinit();
         try store.detectNorms();
+        if (std.c.getenv("TENSORFOLD_MTP_HEAD")) |raw| {
+            const path = std.mem.span(raw);
+            if (path.len > 0) {
+                try store.setOverlay(path);
+                std.log.info("flashnext: MTP head overlay loaded from {s}", .{path});
+            }
+        }
         var buf: [120]u8 = undefined;
         const ne = try store.normScale(gpa, try store.tensor("language_model.mtp.pre_fc_norm_embedding.weight"));
         defer gpa.free(ne);
