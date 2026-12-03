@@ -325,6 +325,31 @@ def sign_receipt(receipt, key_path, signer):
     return out
 
 
+RECEIPT_DIR = "docs/receipts/"
+
+
+def receipt_only_after(measured_sha, pr_head, repo="."):
+    """True when the PR head is the measured commit plus commits that only touch docs/receipts/.
+
+    A receipt names the commit it measured; committing the receipt itself moves the PR head, so the head can never
+    equal the measured commit. This accepts exactly that case: the measured commit is an ancestor of the head and every
+    file changed after it is under docs/receipts/. Any code change after the measurement still fails.
+    """
+    import subprocess
+    if not SHA40.fullmatch(str(measured_sha)) or not SHA40.fullmatch(str(pr_head)):
+        return False
+    git = ["git", "-C", repo]
+    try:
+        if subprocess.run(git + ["merge-base", "--is-ancestor", measured_sha, pr_head],
+                          capture_output=True).returncode != 0:
+            return False
+        out = subprocess.run(git + ["diff", "--name-only", measured_sha, pr_head],
+                             capture_output=True, text=True, check=True).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return all(f.startswith(RECEIPT_DIR) for f in out)
+
+
 def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_head=None,
                    golden=None, require_golden=False, min_gain_pct=0.5, require_speedup=True,
                    pubkey_path=None, require_signed=False):
@@ -346,8 +371,9 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
         errors.append("git.base_sha and git.head_sha must be 40-char lowercase hex SHAs")
     if expect_base and base_sha != expect_base:
         errors.append(f"stale base_sha {base_sha[:12]} != expected merge-base {expect_base[:12]}")
-    if expect_head and head_sha != expect_head:
-        errors.append(f"stale head_sha {head_sha[:12]} != expected PR head {expect_head[:12]}")
+    if expect_head and head_sha != expect_head and not receipt_only_after(head_sha, expect_head):
+        errors.append(f"stale head_sha {head_sha[:12]} != expected PR head {expect_head[:12]}, and the commits "
+                      "after it change more than docs/receipts/")
     ctrl = receipt.get("control") or {}
     ca, cb = str(ctrl.get("base_token_sha256", "")), str(ctrl.get("alt_token_sha256", ""))
     if not (ctrl.get("diverged") is True and SHA64.fullmatch(ca) and SHA64.fullmatch(cb) and ca != cb):

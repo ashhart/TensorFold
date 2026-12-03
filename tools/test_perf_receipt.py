@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import os
 import unittest
 import perf_receipt as pr
 
@@ -74,6 +75,23 @@ class PerfReceiptTests(unittest.TestCase):
         rec = make_valid_receipt()
         errors, _ = pr.verify_receipt(rec, expect_base=BASE_SHA, expect_head="f" * 40)
         self.assertTrue(any("stale head_sha" in e for e in errors))
+
+    def test_receipt_committed_after_its_measured_head_passes(self):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            g = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(["git", "init", "-q", d], check=True)
+            def commit(path, text, msg):
+                full = os.path.join(d, path); os.makedirs(os.path.dirname(full), exist_ok=True)
+                open(full, "w").write(text)
+                subprocess.run(g + ["add", "-A"], check=True); subprocess.run(g + ["commit", "-qm", msg], check=True)
+                return subprocess.run(g + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+            measured = commit("src/a.zig", "a", "code")
+            head = commit("docs/receipts/x/perf-receipt.json", "{}", "receipt")
+            self.assertTrue(pr.receipt_only_after(measured, head, d))
+            later = commit("src/a.zig", "b", "more code")
+            self.assertFalse(pr.receipt_only_after(measured, later, d))
+            self.assertFalse(pr.receipt_only_after(head, measured, d))
 
     def test_vacuous_negative_control_fails(self):
         rec = make_valid_receipt()
