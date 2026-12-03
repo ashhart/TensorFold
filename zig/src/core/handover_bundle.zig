@@ -124,7 +124,7 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
         const got = try hashAt(io, a, d, e.name, max_bytes -| total);
         total += got.bytes;
         const h = got.digest;
-        try syncPath(a, p);
+        try syncPath(a, p, .file);
         const name = try a.dupe(u8, e.name);
         errdefer a.free(name);
         const sum = try a.dupe(u8, &std.fmt.bytesToHex(h, .lower));
@@ -142,14 +142,14 @@ pub fn seal(io: Io, a: Allocator, root: []const u8, part: []const u8, m: Manifes
     defer a.free(mpath);
     try cwd.writeFile(io, .{ .sub_path = mpath, .data = text });
     try ownerOnly(a, mpath, 0o600);
-    try syncPath(a, mpath);
+    try syncPath(a, mpath, .file);
     try ownerOnly(a, store_dir, 0o700);
     try ownerOnly(a, part, 0o700);
-    try syncPath(a, store_dir);
-    try syncPath(a, part);
+    try syncPath(a, store_dir, .dir);
+    try syncPath(a, part, .dir);
     try ownerOnly(a, root, 0o700);
     try cwd.rename(part, cwd, final, io);
-    try syncPath(a, root); // the rename itself, durable
+    try syncPath(a, root, .dir); // the rename itself, durable
 }
 
 const Hashed = struct { digest: [32]u8, bytes: u64 };
@@ -213,15 +213,22 @@ fn slurp(io: Io, a: Allocator, dir: Io.Dir, name: []const u8, most: usize) ![]u8
     return out.toOwnedSlice(a);
 }
 
+pub const Synced = enum { file, dir };
+
 /// `path` synced to stable storage: a file's data, or a directory's entries (a rename into it).
-fn syncPath(a: Allocator, path: []const u8) !void {
+fn syncPath(a: Allocator, path: []const u8, kind: Synced) !void {
     const z = try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0);
     defer a.free(z);
     const c = @import("sys").c; // std.c on POSIX; Windows' shim, whose std.c has no open flags
-    const fd = c.open(z, .{ .ACCMODE = .RDONLY });
+    const fd = c.open(z, .{ .ACCMODE = syncAccess(@import("builtin").os.tag, kind) });
     if (fd < 0) return error.HandoverSync;
     defer _ = c.close(fd);
     if (c.fsync(fd) != 0) return error.HandoverSync;
+}
+
+/// Windows flushes a file only through a handle that may write (FlushFileBuffers); POSIX fsyncs a read-only one.
+pub fn syncAccess(os: std.Target.Os.Tag, kind: Synced) @FieldType(@import("sys").c.O, "ACCMODE") {
+    return if (os == .windows and kind == .file) .RDWR else .RDONLY;
 }
 
 /// Owner-only: `mode` on `path` (0700 a directory, 0600 a file).
