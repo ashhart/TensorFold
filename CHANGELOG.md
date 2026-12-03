@@ -4,11 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Keyboard users can now Tab to an overflowing conversation transcript in Studio and scroll it with the keyboard, with a visible focus outline; transcripts that (#6057).
+
 - Contributing: the pull request template asks speedup PRs for a tools/perf_receipt.py receipt.
 
 - CI: three host checks that pass on main run in the Linux test shards again, after sitting on an old exclusion list (#6017). Thanks to @joshuaswarren.
-
-
 
 - Repository: the Ergo model's license text is no longer kept with the Vulkan engine's source; it travels with the checkpoint.
 
@@ -21,8 +21,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Two-Mac pair mode: a lost or stopped peer fails by name within seconds on both Macs (an idle loss in about 5 s), /health and /metrics report it, and the survivor stops cleanly; tokens unchanged.
 
 - Handoff manifest: a zero dimension empties a layer's row wherever it is listed, so the same dimensions are accepted or refused independently of their order; a row that really wraps is still refused (#5979, refs #5844).
-
-
 
 - CI: performance PRs can carry a receipt (mirrored A/B plus a greedy token hash with a planted control); a check verifies it, and a trusted follow-up compares the hashes with maintainer-held golden values.
 
@@ -58,8 +56,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Desktop app: terminal, artifact, skill and provider-status reads need the operator role, terminal scrollback is read only within the session's own project, workspace listings no longer follow links out of the workspace or list blocked paths like `.git` and `.env`, the local TTS URL is checked when settings are saved, and refused window links are logged.
 
-- Desktop: keyboard users can tab to an overflowing Studio transcript and scroll it with Page Down. Transcripts that fit add no tab stop (#6057, refs #4717).
-
 - Two-Mac pair mode with `TF_TP_HOST_SYNC=1`: short host waits poll briefly before they sleep, so paired decode is about 7% faster plain and 3% faster drafted on two M5 Ultras, with the same tokens; `TF_TP_STATS` prints where each exchange spends its time.
 
 - CUDA GLM vision: glm_vis_qkv sums through the shared warp_sum, with identical machine code. Thanks @lxman.
@@ -86,8 +82,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Lanes: a stream count whose shared rounds run over twice the load-time table takes its plain-price trial in its next two rounds instead of waiting for rounds 64 and 128, and a drafted point no drafted round has refreshed for a while stops pricing rows; drafting choices only, tokens unchanged (#4993). Thanks to @AbrahamCete.
 
 - Lanes: a backend may say before a verify that a stream's next rows find no memory (`Backend.grow`); that stream ends with `length` and a message, and the round's other streams run on instead of the whole round failing. Qwen3.8-27B on Metal with `TF_QWEN27_METAL_KV_PAGES=1` says so when a slot's next rows find no KV page (#3378, part of #1293).
-
-
 
 - Metal tensor parallel: opt-in `TF_TP_HOST_SYNC=1` exchanges through the CPU and shared events instead of GPU kernels spinning on peer-written flags, for macOS releases where those writes are not seen (#5943).
 
