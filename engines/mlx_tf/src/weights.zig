@@ -457,7 +457,9 @@ pub const ModelWeights = struct {
                 const e_gs_raw = c.hidden_size / e_groups;
                 if (e_gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
                 const e_gs: u16 = @intCast(e_gs_raw);
+                if (ew.bytes.len % (c.vocab_size * 4) != 0) return error.InvalidCheckpoint;
                 const e_words = ew.bytes.len / (c.vocab_size * 4);
+                if ((e_words * 32) % c.hidden_size != 0) return error.InvalidCheckpoint;
                 const e_bits_raw = (e_words * 32) / c.hidden_size;
                 if (e_bits_raw == 0 or e_bits_raw > 31) return error.InvalidCheckpoint;
                 const e_bits: u8 = @intCast(e_bits_raw);
@@ -1450,7 +1452,9 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
             const e_gs_raw = c.hidden_size / e_groups;
             if (e_gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
             const e_gs: u16 = @intCast(e_gs_raw);
+            if (ew.bytes.len % (c.vocab_size * 4) != 0) return error.InvalidCheckpoint;
             const e_words = ew.bytes.len / (c.vocab_size * 4);
+            if ((e_words * 32) % c.hidden_size != 0) return error.InvalidCheckpoint;
             const e_bits_raw = (e_words * 32) / c.hidden_size;
             if (e_bits_raw == 0 or e_bits_raw > 31) return error.InvalidCheckpoint;
             const e_bits: u8 = @intCast(e_bits_raw);
@@ -1511,7 +1515,7 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
         const hb_opt = if (tied_head) eb_opt else ckpt.getOptional("lm_head.biases");
         const h_srcs = [1]RawQuant{.{ .w = hw, .s = hs_opt, .b = hb_opt, .n = c.vocab_size }};
         const head_bytes = try measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
-        const head_buf = try allocTracked(w, ctx, head_bytes);
+        const head_buf = if (head_bytes > 0) try allocTracked(w, ctx, head_bytes) else null;
         var h_off: usize = 0;
         w.lm_head = try packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
     }
