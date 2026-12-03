@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: a performance receipt committed after the commit it measured passes when only `docs/receipts/` changed since.
+
 - CI: compile-only CUDA/DeepSeek checks use debug mode, host shards deduplicate aggregate children, and `server_tests` runs across 4 parallel shards without 90s idle stalls (#6198).
 
 - Ergo on Metal follows its reference's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
