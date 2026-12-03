@@ -16,7 +16,19 @@ const hold_streams = 4;
 const max_block = 16;
 
 /// A stream's context: its layers' key and value rings over positions [begin, end), and the chain it holds.
-pub const Ctx = struct { ring: cuda.DeviceBuffer, id: i32 = 0, begin: u64 = 0, end: u64 = 0, held: [max_block]u32 = undefined, held_n: usize = 0 };
+pub const Ctx = struct {
+    ring: cuda.DeviceBuffer,
+    id: i32 = 0,
+    begin: u64 = 0,
+    end: u64 = 0,
+    held: [max_block]u32 = undefined,
+    held_n: usize = 0,
+
+    /// The context emptied for a new stream; it keeps its ring and the id rank 1 knows it by.
+    fn fresh(x: Ctx) Ctx {
+        return .{ .ring = x.ring, .id = x.id };
+    }
+};
 
 const Bufs = struct { taps: u64, th: u64, thn: u64, ka: u64, va: u64, h: u64, h2: u64, x: u64, xin: u64, dyn: u64, q: u64, kr: u64, vr: u64, qb: u64, kb: u64, vb: u64, att: u64, o: u64, gate: u64, up: u64, act: u64, fin: u64, fin16: u64, logits: u64, hp: u64, tk: u64, pm: u64, pl: u64, po: u64, ids: u64, segs: u64 };
 
@@ -409,7 +421,7 @@ pub const Draft = struct {
         if (d.streams.contains(s)) return error.StreamOpen;
         const x = d.pool.pop() orelse try d.create();
         errdefer d.pool.append(d.gpa, x) catch d.drop(x);
-        x.* = .{ .ring = x.ring };
+        x.* = x.fresh();
         try d.streams.put(d.gpa, s, x);
     }
 
@@ -497,4 +509,16 @@ test "the drafter's paths compile on the host" {
     _ = &Draft.reserve;
     _ = &Draft.deinit;
     _ = &@import("tp2_native.zig").openDrafter;
+}
+
+test "two reopened drafter contexts keep their own ids, so rank 1 keeps their rings apart" {
+    var a: Ctx = .{ .ring = undefined, .id = 1, .begin = 3, .end = 9, .held_n = 2 };
+    var b: Ctx = .{ .ring = undefined, .id = 2, .end = 5 };
+    a = a.fresh();
+    b = b.fresh();
+    try std.testing.expectEqual(@as(i32, 1), a.id);
+    try std.testing.expectEqual(@as(i32, 2), b.id);
+    try std.testing.expectEqual(@as(u64, 0), a.end);
+    try std.testing.expectEqual(@as(u64, 0), a.begin);
+    try std.testing.expectEqual(@as(usize, 0), a.held_n);
 }
