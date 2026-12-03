@@ -69,7 +69,7 @@ const Run = struct {
         return start.command(&ctx, &.{ "--startup-timeout", "2" });
     }
 
-    fn fakePull(ctx: *anyopaque, spec: []const u8) !u8 {
+    fn fakePull(ctx: *anyopaque, spec: []const u8, _: *std.Io.Writer, _: *registry.pull.Progress) !u8 {
         const r: *Run = @ptrCast(@alignCast(ctx));
         try r.pulls.append(r.a, spec);
         return 1;

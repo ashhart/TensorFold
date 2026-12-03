@@ -25,6 +25,7 @@ pub const Run = struct {
     stdin: std.Io.Reader = .fixed(""),
     input: []const u8 = "",
     interactive: bool = false,
+    output_tty: bool = false,
     self_exe: ?[]const u8 = null,
     machine: machine_mod.Machine = .{ .backend = .metal, .memory = 96 * gib, .gpu_limit = 64 * gib },
     pull_code: u8 = 0,
@@ -59,6 +60,7 @@ pub const Run = struct {
             .err = &r.err.writer,
             .input = &r.stdin,
             .interactive = r.interactive,
+            .output_tty = r.output_tty,
             .self_exe = r.self_exe,
             .signals = r.cancel_in_pull,
             .given = r.machine,
@@ -69,11 +71,12 @@ pub const Run = struct {
         return start.command(&ctx, argv);
     }
 
-    fn fakePull(ctx: *anyopaque, spec: []const u8) !u8 {
+    fn fakePull(ctx: *anyopaque, spec: []const u8, sink: *std.Io.Writer, progress: *registry.pull.Progress) !u8 {
         const r: *Run = @ptrCast(@alignCast(ctx));
         if (r.cancel_in_pull) _ = platform.c.raise(.INT);
         try r.pulls.append(r.a, spec);
-        try r.out.writer.print("stored {s} at {s}/private-snapshot\n", .{ spec, r.root });
+        try sink.print("stored {s} at {s}/private-snapshot\n", .{ spec, r.root });
+        progress.update(2 * gib, 4 * gib, 10 * std.time.ns_per_s);
         const model = std.mem.eql(u8, spec, "Org/Model@" ++ revision);
         const repo = if (model) "models--Org--Model" else "models--Org--Draft";
         const rev = if (model) revision else draft_revision;
@@ -202,12 +205,50 @@ test "start CLI: explicit consent shows sizes and pulls both pinned specs before
     }
     for ([_][]const u8{ r.out.written(), r.err.written() }) |text|
         try std.testing.expect(std.mem.indexOf(u8, text, r.root) == null);
+    try std.testing.expect(std.mem.indexOf(u8, r.out.written(), "[##########----------]  50%") != null);
+    try std.testing.expect(std.mem.indexOf(u8, r.out.written(), "ETA 10s\n") != null);
 
     r.pulls.clearRetainingCapacity();
     r.interactive = true;
+    r.output_tty = true;
     r.input = "yes\n";
     try std.testing.expectEqual(@as(u8, 1), try r.command(&.{}));
     try std.testing.expectEqual(@as(usize, 2), r.pulls.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, r.out.written(), "\r\x1b[K  [##########----------]") != null);
+}
+
+test "start CLI: managed pull writes progress through a streaming file writer" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var r = try Run.init(a, &tmp);
+    r.pull_code = 1;
+    try r.env.put("TENSORFOLD_API_KEY", "fixture-progress-key");
+    const path = try r.path("progress.log");
+    const file = try std.Io.Dir.cwd().createFile(std.testing.io, path, .{});
+    defer file.close(std.testing.io);
+    var buffer: [4096]u8 = undefined;
+    var out = file.writerStreaming(std.testing.io, &buffer);
+    const ctx: start.Context = .{
+        .a = a,
+        .io = std.testing.io,
+        .environ = &r.env,
+        .out = &out.interface,
+        .err = &r.err.writer,
+        .input = &r.stdin,
+        .interactive = false,
+        .given = r.machine,
+        .registry = r.catalog,
+        .override = r.root,
+        .pull = .{ .ctx = &r, .run = Run.fakePull },
+    };
+    try std.testing.expectEqual(@as(u8, 1), try start.command(&ctx, &.{"--yes"}));
+    try out.interface.flush();
+    const written = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(4096));
+    try std.testing.expect(std.mem.indexOf(u8, written, "[##########----------]  50%") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written, r.root) == null);
 }
 const DownloadInterrupt = struct {
     var run: *Run = undefined;
