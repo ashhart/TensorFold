@@ -16,8 +16,12 @@ const Q4 = wt.Q4;
 const HcW = wt.HcW;
 const Kernels = parts.Kernels;
 const Scratch = parts.Scratch;
-/// qmm.cu's 16 x 64 lane tile's shared bytes.
+/// qmm.cu's 16/32/48 x 64 lane tiles' shared bytes (bit-identical; avoids 2-3x DRAM passes on head2 at M=17..48).
 const qmm_smem: u32 = 9472;
+pub const cubin_qmm32: [:0]const u8 = "_ZN6tf_qmm10qmm_kernelILi32ELi32ELi64ELi1ELi4ELi4ELb0ELb0ELb0EEEvPK13__nv_bfloat16PKfPKjS3_S3_PvPfiiiiiii";
+pub const cubin_qmm48: [:0]const u8 = "_ZN6tf_qmm10qmm_kernelILi32ELi48ELi64ELi1ELi4ELi4ELb0ELb0ELb0EEEvPK13__nv_bfloat16PKfPKjS3_S3_PvPfiiiiiii";
+pub const qmm32_smem: u32 = 13824;
+pub const qmm48_smem: u32 = 18176;
 
 fn cint(v: usize) c_int {
     return @intCast(v);
@@ -45,16 +49,19 @@ pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, ou
         try stream.d.check(stream.d.api.cuMemsetD8Async(part + bytes, 0, bytes, stream.handle), "cuMemsetD8Async");
         return 2;
     }
-    // from 64 rows the prompt tile (flashnext_fact.cu), bit for bit the 16-row lane tile
-    const big = m >= 64;
-    const bm: usize = if (big) 64 else 16;
+    // from 64 rows (or 49..63 when wide decode tiles are on) the prompt tile (flashnext_fact.cu), bit-exact to qmm.cu
+    const wide_dec = sk == 1 and k.lane32 != null and k.lane48 != null;
+    const big = m >= 64 or (wide_dec and m > 48);
+    const use48 = !big and wide_dec and m > 32;
+    const use32 = !big and wide_dec and !use48 and m > 16;
+    const bm: usize = if (big) 64 else if (use48) 48 else if (use32) 32 else 16;
     const bn: usize = if (big) 128 else 64;
     var a: cuda.Args = .{};
     for ([_]u64{ x, xs, w.w.ptr, w.s.ptr, w.b.ptr, out, part }) |v| a.add(v);
     for ([_]usize{ m, w.n, w.k, sk, (w.n + 127) / 128 * 128, w.k, sweepOf(m, bm, w.k) }) |v| a.add(cint(v));
     const fold = big and sk > 1;
-    const f = if (fold) k.tiles.fact_fold else if (big) k.tiles.fact else k.lane;
-    const shared: u32 = if (big) tk.fact_smem else qmm_smem;
+    const f = if (fold) k.tiles.fact_fold else if (big) k.tiles.fact else if (use48) k.lane48.? else if (use32) k.lane32.? else k.lane;
+    const shared: u32 = if (big) tk.fact_smem else if (use48) qmm48_smem else if (use32) qmm32_smem else qmm_smem;
     const z: usize = if (fold) 1 else sk;
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(cdiv(m, bm) * cdiv(w.n, bn)), .z = @intCast(z) }, .block = .{ .x = if (big) 256 else 128 }, .shared = shared }, stream, &a);
     return z;

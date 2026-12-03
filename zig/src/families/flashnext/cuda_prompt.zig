@@ -142,7 +142,7 @@ pub const Engine = struct {
         if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
         const busy = try chunkRows();
         const chunk = try chunks.soloRowsDefault(busy, if (world == 1) @import("cuda_thor_lane.zig").defaultChunk(@intCast(try driver.capability(0))) else null);
-        const fuse_split_n = @import("fused_split.zig").columns(try @import("fused_split.zig").on());
+        const fuse_split_n = @import("fused_split.zig").columns(try @import("fused_split.zig").onFor(@intCast(try driver.capability(0))));
         if (fuse_split_n != 0) std.log.info("flashnext: TF_FLASHNEXT_FUSED_SPLIT=1: split-K lane calls of {d} columns or more run on the fused form", .{fuse_split_n});
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);

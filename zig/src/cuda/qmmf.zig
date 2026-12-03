@@ -186,6 +186,7 @@ pub const Lane = struct {
     reduce: [2]Function, // by Out
     half: [2][2][2]Function, // by halfModeIndex, Out, then plain / cluster
     half_n: ?@import("qmmf_half.zig").Set = null, // TF_QMMF_HALF_BN: FP4, FP8 and FP8G half tiles too
+    bm48: ?@import("qmmf_bm48.zig").Set = null, // TF_THOR_QMMF_BM48: 48-row MXFP8/BF16 decode tile (M in 33..48)
     half_below: usize = half_below_default,
     shared_down: [4]Function = undefined,
     /// Output columns from which this lane fuses a split-K cluster call; 0 keeps its original schedule.
@@ -236,6 +237,7 @@ pub const Lane = struct {
         }
         l.half_below = try halfBelow();
         try @import("qmmf_half.zig").apply(&l, d);
+        @import("qmmf_bm48.zig").apply(&l);
         return l;
     }
 
@@ -297,14 +299,14 @@ pub const Lane = struct {
         const ti: usize = if (p.bm == 16) 0 else if (p.bm == 32) 1 else 2;
         const prompt = l.usesPrompt(m, w);
         const k32 = prompt and p.sk == 1 and l.prompt_k32 != null;
-        const bm: usize = if (prompt) 128 else p.bm;
-        const rows_t = (m + bm - 1) / bm;
         const hm = halfModeIndex(w.mode);
-        // fuse_split_n: a cluster call this wide on the fused form (row tile 64: the fused instance), one block a tile
+        const use48 = m > 32 and m <= 48 and !p.fused and !prompt and hm != null and l.bm48 != null;
+        const bm: usize = if (prompt) 128 else if (use48) 48 else p.bm;
+        const rows_t = (m + bm - 1) / bm;
         const fs = l.fuse_split_n != 0 and p.cluster and w.n >= l.fuse_split_n and hm != null;
         const hn = if (l.half_n != null) @import("qmmf_half.zig").index(w.mode) else null;
         const half = (hm != null or hn != null) and p.bm == 16 and !p.fused and !fs and rows_t * ((w.n + bn - 1) / bn) * p.sk < l.half_below;
-        const f = if (k32) l.prompt_k32.?[@backingInt(out)] else if (prompt) l.prompt.?[@backingInt(out)][@intFromBool(p.fused)] else if (half) (if (hm) |i| l.half[i] else l.half_n.?[hn.?])[@backingInt(out)][@intFromBool(p.cluster)] else if (fs) (if (p.bm == 64) set[6] else l.fuse_s[hm.?][@backingInt(out)][@intFromBool(p.bm == 32)]) else if (p.fused) set[6] else set[ti * 2 + @intFromBool(p.cluster)];
+        const f = if (k32) l.prompt_k32.?[@backingInt(out)] else if (prompt) l.prompt.?[@backingInt(out)][@intFromBool(p.fused)] else if (use48) @import("qmmf_bm48.zig").pick(l.bm48.?, hm.?, out, p.cluster, fs) else if (half) (if (hm) |i| l.half[i] else l.half_n.?[hn.?])[@backingInt(out)][@intFromBool(p.cluster)] else if (fs) (if (p.bm == 64) set[6] else l.fuse_s[hm.?][@backingInt(out)][@intFromBool(p.bm == 32)]) else if (p.fused) set[6] else set[ti * 2 + @intFromBool(p.cluster)];
         const cols: usize = if (prompt) 128 else if (half) 32 else bn;
         const band = @max(1, @min(rows_t, (12 << 20) / (bm * w.k * 2)));
         var args: launch_.Args = .{};
@@ -324,7 +326,7 @@ pub const Lane = struct {
         try launch_.launch(f, .{
             .grid = .{ .x = @intCast(rows_t * ((w.n + cols - 1) / cols)), .y = 1, .z = if (p.fused or fs) 1 else p.sk },
             .block = .{ .x = if (prompt) 256 else threads, .y = 1, .z = 1 },
-            .shared = if (k32) prompt_k32_shared else if (prompt) prompt_shared else if (half) halfShared(w.mode) else sharedBytes(w.mode, p.bm),
+            .shared = if (k32) prompt_k32_shared else if (prompt) prompt_shared else if (half) halfShared(w.mode) else sharedBytes(w.mode, @intCast(bm)),
             .cluster = if (p.cluster and !fs) .{ .x = 1, .y = 1, .z = p.sk } else null,
             .pdl = l.pdl and !prompt, // the prompt entries do not wait
         }, s, &args);

@@ -276,6 +276,18 @@ FUSE_DECODE(BF16, 16, true)
 FUSE_DECODE(BF16, 32, false)
 FUSE_DECODE(BF16, 32, true)
 #undef FUSE_DECODE
+// 48-row decode tile (M in 33..48): identical m16n8k16 chains and slice order as BM=64, 25% less padded work.
+#define BM48_INST(MODE, F32, CLUSTER, FUSE) \
+    template __global__ void qmmf_kernel<MODE, 48, 64, 1, 4, 4, F32, CLUSTER, FUSE>( \
+        const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
+        void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+#define BM48_MODE(MODE) \
+    BM48_INST(MODE, false, false, false) BM48_INST(MODE, false, true, false) BM48_INST(MODE, false, false, true) \
+    BM48_INST(MODE, true, false, false) BM48_INST(MODE, true, true, false) BM48_INST(MODE, true, false, true)
+BM48_MODE(MXFP8)
+BM48_MODE(BF16)
+#undef BM48_MODE
+#undef BM48_INST
 // Prompt tiles retain the same m16n8k16 chains and fused slice boundaries as the 64x64 instances.
 #define BF16_PROMPT(F32, FUSE) \
     template __global__ void qmmf_kernel<BF16, 128, 128, 2, 4, 3, F32, false, FUSE>( \

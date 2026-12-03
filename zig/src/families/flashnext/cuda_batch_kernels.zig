@@ -82,6 +82,8 @@ pub const Kernels = struct {
     router: cuda.grouped.Router,
     moe: cuda.experts.RowsExperts,
     lane: cuda.Function,
+    lane32: ?cuda.Function = null,
+    lane48: ?cuda.Function = null,
     /// The prompt tiles that keep #952's bits (cuda_tile_kernels.zig).
     tiles: tk.TileKernels,
     /// qmmf's lane, BF16 projections from qmmf.prompt_rows rows on its 128-row tile (TF_FLASHNEXT_PROMPT_BF16=0: off).
@@ -153,6 +155,20 @@ pub const Kernels = struct {
         errdefer k.batch.unload();
         k.lane = try k.qmm.function(cubin_qmm);
         try k.lane.allowDynamicShared(qmm_smem);
+        k.lane32 = null;
+        k.lane48 = null;
+        const head2_tile = if (std.c.getenv("TF_THOR_HEAD2_TILE")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        if (head2_tile) {
+            const ct = @import("cuda_tiles.zig");
+            if (k.qmm.function(ct.cubin_qmm32)) |fn32| {
+                if (k.qmm.function(ct.cubin_qmm48)) |fn48| {
+                    fn32.allowDynamicShared(ct.qmm32_smem) catch {};
+                    fn48.allowDynamicShared(ct.qmm48_smem) catch {};
+                    k.lane32 = fn32;
+                    k.lane48 = fn48;
+                } else |_| {}
+            } else |_| {}
+        }
         k.tiles = try tk.TileKernels.load(d);
         errdefer k.tiles.unload();
         k.router = try cuda.grouped.Router.resolve(k.experts);

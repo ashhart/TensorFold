@@ -224,7 +224,7 @@ pub fn Ops(comptime Tri: type) type {
         pub fn draft(o: Self, d: *Draft, next: []const u32, rows: u64, position: u64, count: usize, sm: ?Sampling, confidence: f64, out: *Chain) !void {
             out.n = 0;
             try o.absorb(d, next, rows, count > 0);
-            var stop: mtp.Stop = .{ .c = confidence };
+            var stop: mtp.Stop = .{ .c = confidence, .draft_min = mtp.draftMin() };
             var j: usize = 0;
             while (j < @min(count, max_chain)) : (j += 1) {
                 const got = try o.pick(d, position + j, sm);
@@ -537,7 +537,7 @@ pub fn draftMany(o: anytype, ds: []const *Draft, nexts: []const []const u32, row
         n_act += 1;
     };
     var stops: [max_lanes]mtp.Stop = undefined;
-    for (stops[0..ds.len], confidences) |*st, c| st.* = .{ .c = c };
+    for (stops[0..ds.len], confidences) |*st, c| st.* = .{ .c = c, .draft_min = mtp.draftMin() };
     var j: usize = 0;
     var best_host: [max_lanes * 4]f32 = undefined;
     var step_ds: [max_lanes]*Draft = undefined;

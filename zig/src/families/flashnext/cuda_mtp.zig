@@ -28,17 +28,10 @@ const Q4 = wt.Q4;
 const HcW = wt.HcW;
 
 pub const Sampling = lanes.sampling.Sampling;
-
-/// Drafts an MTP chain holds at most beside its pending token.
 pub const max_chain: usize = 15;
-/// Preserve the existing recipe unless an explicit depth is selected.
 pub const default_depth: usize = 6;
-/// A greedy stream's chain at most (TF_FLASHNEXT_DRAFTS_GREEDY): greedy drafts land more often, so a deeper chain pays.
 pub const default_depth_greedy: usize = 8;
-
-/// A drafted stream's first token is sent before its first drafts are asked (core/lanes/open_first.zig).
 pub fn firstEarly() bool {
-    // the startup check refused every malformed value already, so a plain default stands here
     return @import("sys").environment.read(bool, "TF_FLASHNEXT_FIRST_EARLY", true) catch true;
 }
 
@@ -49,13 +42,17 @@ pub fn depthFor(sm: ?Sampling, depth: usize, greedy: usize) usize {
 /// The chain's stop rule (Stop): the running product of the drafts' probabilities at 0.4; 0.6 per draft before it.
 pub const default_confidence: f64 = -0.4;
 
-/// TF_FLASHNEXT_CONFIDENCE c > 0: a later draft only at or above c; c < 0: while p1 * ... * pj >= -c; 0: every draft.
+/// Optional per-draft minimum probability (TF_THOR_MTP_DRAFT_MIN, default 0 = off) paired with running product.
+pub fn draftMin() f64 {
+    const raw = std.c.getenv("TF_THOR_MTP_DRAFT_MIN") orelse return 0.0;
+    return std.fmt.parseFloat(f64, std.mem.span(raw)) catch 0.0;
+}
 pub const Stop = struct {
     c: f64,
+    draft_min: f64 = 0.0,
     product: f64 = 1.0,
-
-    /// Whether draft j (0-based) with probability `p` is proposed, and whether the chain may go on.
     pub fn take(s: *Stop, j: usize, p: f64) struct { propose: bool, more: bool } {
+        if (s.draft_min > 0 and p < s.draft_min) return .{ .propose = j == 0, .more = false };
         if (s.c > 0) {
             const low = p < s.c;
             if (low and j > 0) return .{ .propose = false, .more = false };
@@ -63,7 +60,6 @@ pub const Stop = struct {
         }
         if (s.c < 0) {
             s.product *= p;
-            // below the line it ends the chain: no later product can reach it again
             if (s.product < -s.c) return .{ .propose = j == 0, .more = false };
         }
         return .{ .propose = true, .more = true };

@@ -264,7 +264,8 @@ pub fn Cache(comptime K: type) type {
                 c.updates += 1;
                 return h.exec.launchOn(stream);
             }
-            if (c.map.count() >= max_graphs or c.seen.count() >= 4 * max_graphs) c.clear(gpa);
+            const limit: usize = if (K == HeadManyKey) 512 else max_graphs;
+            if (c.map.count() >= limit) c.clear(gpa) else if (c.seen.count() >= 4 * limit) c.seen.clearRetainingCapacity();
             if (!c.seen.contains(slot)) {
                 try c.seen.put(gpa, slot, {});
                 return pass.run();
