@@ -36,7 +36,7 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
     const table: ex.Ref = .{ .buf = w.table };
     if (sh.plan) |pp| {
         // the gate's logits, route and plan in one launch beside the shared FP8 w1 and w3 and act_quant(x)
-        if (sh.plan_256 != null and sh.experts <= 512 and R <= 96) {
+        if (sh.plan_256 != null and sh.experts <= 512 and R <= 64) {
             g.gatePlan256(sh.plan_256.?, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
         } else {
             g.gatePlan(pp, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
