@@ -1,0 +1,297 @@
+
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const BASE = location.pathname.replace(/\/myelin\/?$/, "");
+const nf = new Intl.NumberFormat();
+let lastStatus = null;
+let eventList = [];
+let lastSeq = 0;
+let currentSource = "";
+let shootoutRunning = false;
+let feedFilter = "all";
+let fuelCtl = null;
+let orgNodes = [];
+let orgFx = [];
+let orgFxSeq = 0;
+let orgHover = null;
+const ROLE_ORDER = ["gdn_qkv","gdn_zba","gdn_out","attn_q","attn_kv","attn_out","mlp_gate_up","mlp_down","lm_head","linear"];
+const roleRank = r => { const i = ROLE_ORDER.indexOf(r); return i >= 0 ? i : 99; };
+
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+}
+
+function fmtTime(ms) { return new Date(ms).toTimeString().slice(0, 8); }
+
+function renderGenes(dna, evolved) {
+  return '<span class="genes">' + dna.split("·").map(tok => {
+    let cls = "gene";
+    if (evolved) {
+      if (tok === "M1" || tok === "IXS" || tok === "MTG" || tok === "PF0" || tok === "PF2" || tok.startsWith("U")) cls = "gene hot";
+      else if (tok === "TN2" || tok.startsWith("RM") && tok !== "RM1" || tok.startsWith("SGM") || tok.startsWith("SWZ") || tok === "LONG") cls = "gene tile";
+      else if (tok.startsWith("SK")) cls = "gene sk";
+    }
+    return `<span class="${cls}">${esc(tok)}</span>`;
+  }).join("") + "</span>";
+}
+
+async function fetchStatus() {
+  try {
+    const r = await fetch(BASE + "/v1/myelin/status", { cache: "no-store" });
+    if (!r.ok) return;
+    render(await r.json());
+  } catch (_) {}
+}
+
+function render(d) {
+  lastStatus = d;
+  const banner = el("banner");
+  if (!d.enabled) {
+    el("dot").className = "beacon";
+    el("hw").textContent = "Myelin inactive";
+    el("pulseTag").textContent = "OFF";
+    el("pulseMsg").textContent = "Restart the server with --myelin to start Myelin.";
+    banner.style.display = "block";
+    banner.innerHTML = "Myelin is off on this server. Launch with <code>tensorfold-native serve MODEL --myelin</code>. A variant is installed only if its output bytes equal the served kernel's on the test inputs at every row it serves; installing source needs API keys and an admin key.";
+    return;
+  }
+  banner.style.display = "none";
+  const isMyelin = d.mode === "myelin";
+  el("dot").className = "beacon " + (isMyelin ? "myelin" : "base");
+  el("btnMyelin").className = isMyelin ? "active myelin" : "";
+  el("btnBase").className = !isMyelin ? "active base" : "";
+  el("hw").textContent = `${d.chip} · ${Math.round(d.chip_gbs)} GB/s · ${d.model}`;
+
+  const s = d.summary;
+  const isCont = d.continuous !== false;
+  const btnCont = el("btnCont");
+  btnCont.className = "btn" + (isCont ? " cont-on" : "");
+  btnCont.textContent = isCont ? "Continuous: ON" : "Continuous: OFF";
+  el("pulseTag").textContent = isMyelin ? `GEN ${s.max_gen || 1}` : "A/B BASE";
+  el("pulseMsg").textContent = d.activity || "Watching live weight reads…";
+  const dnaPct = s.space_total > 0 ? Math.min(100, Math.round((s.explored || 0) / s.space_total * 100)) : 0;
+  el("pDna").textContent = s.space_total > 0 ? `${nf.format(s.explored || 0)}/${nf.format(s.space_total)} (${dnaPct}%)` : nf.format(s.compiled || 0);
+  el("pExact").textContent = `${s.exact_passes}/${s.exact_checks}`;
+  el("pTrans").textContent = nf.format(s.transfers || 0);
+  el("pBreed").textContent = nf.format(s.breeds || 0);
+  el("pForage").textContent = nf.format(s.forage_wins || 0);
+  el("pPolicy").textContent = d.commit_every === 0 ? "1 CB" : `CB=${d.commit_every}`;
+
+  // Hero 1: Decode Velocity
+  el("hDec").className = "hero" + (isMyelin ? "" : " base-mode");
+  el("dDecNum").textContent = s.latest_decode_tps > 0 ? s.latest_decode_tps.toFixed(1) : "—";
+  el("dDecPeak").textContent = s.peak_decode_tps > 0 ? s.peak_decode_tps.toFixed(1) + " tok/s" : "—";
+  el("dDecBase").textContent = s.baseline_decode_tps > 0 ? s.baseline_decode_tps.toFixed(1) + " tok/s" : "—";
+  el("dDecMode").textContent = isMyelin ? "MYELIN LIVE" : "BASELINE A/B";
+  if (s.baseline_decode_tps > 0 && s.latest_decode_tps > 0) {
+    const pct = (s.latest_decode_tps - s.baseline_decode_tps) / s.baseline_decode_tps * 100;
+    el("dDecDelta").textContent = (pct >= 0 ? "+" : "") + pct.toFixed(1) + "% vs start";
+    el("dDecDelta").className = "delta" + (pct >= 0.5 ? " up" : "");
+  }
+
+  // Hero 2: Prefill Velocity
+  el("hPre").className = "hero cyan" + (isMyelin ? "" : " base-mode");
+  el("dPreNum").textContent = s.latest_prefill_tps > 0 ? nf.format(Math.round(s.latest_prefill_tps)) : "—";
+  el("dPrePeak").textContent = s.peak_prefill_tps > 0 ? nf.format(Math.round(s.peak_prefill_tps)) + " tok/s" : "—";
+  el("dPreBase").textContent = s.baseline_prefill_tps > 0 ? nf.format(Math.round(s.baseline_prefill_tps)) + " tok/s" : "—";
+  if (s.baseline_prefill_tps > 0 && s.latest_prefill_tps > 0) {
+    const pct = (s.latest_prefill_tps - s.baseline_prefill_tps) / s.baseline_prefill_tps * 100;
+    el("dPreDelta").textContent = (pct >= 0 ? "+" : "") + pct.toFixed(1) + "% vs start";
+    el("dPreDelta").className = "delta" + (pct >= 0.5 ? " cyan" : "");
+  }
+
+  // Hero 3: Myelinated Silicon
+  const g = s.overall_gain_pct || 0;
+  el("dGainNum").textContent = (g >= 0 ? "+" : "") + g.toFixed(1) + "%";
+  el("dPathCnt").textContent = `${s.evolved} / ${s.shapes} pathways`;
+  el("dExactBadge").textContent = `EQUAL BYTES · GEN ${s.max_gen || 1}`;
+  const pbw = d.peak_gbs || 0;
+  const bwPct = d.chip_gbs > 0 ? Math.min(100, pbw / d.chip_gbs * 100) : 0;
+  el("dPeakBw").textContent = pbw > 0 ? `${Math.round(pbw)} GB/s (${Math.round(bwPct)}%)` : "—";
+  el("dSwaps").textContent = nf.format(s.promoted);
+  el("dCache").textContent = `${s.proven || 0}/${s.shapes} proven`;
+  el("kProg").style.width = (s.shapes > 0 ? Math.min(100, (s.evolved / s.shapes) * 100) : 0) + "%";
+
+  if (Array.isArray(d.events) && d.events.length > 0) {
+    let added = false;
+    for (const ev of d.events) {
+      if (ev.seq > lastSeq) { eventList.push(ev); lastSeq = ev.seq; added = true; }
+    }
+    if (eventList.length > 140) eventList = eventList.slice(-140);
+    if (added) renderFeed();
+  }
+  renderShapes(d.shapes || [], d.chip_gbs || 614);
+  drawRoofline(d);
+  renderOpenAndProfile(d);
+  const pts = d.speed || [];
+  const ppts = Array.isArray(d.prefill_speed) ? d.prefill_speed : pts.filter(p => p.prefill_tps > 0);
+  drawSeries("decCurve", "decMeta", pts.filter(p => p.decode_tps > 0), p => p.decode_tps, "rounds", "--accent", "rgba(46,242,162,", "Send a chat request to watch Decode tok/s climb live…", s.baseline_decode_tps);
+  drawSeries("preCurve", "preMeta", ppts.filter(p => p.prefill_tps > 0), p => p.prefill_tps, "chunks", "--cyan", "rgba(56,214,255,", "Send a longer prompt to watch Prefill tok/s climb live…", s.baseline_prefill_tps);
+}
+
+function drawSeries(canvasId, metaId, pts, getVal, unitLbl, cssCol, rgbaPrefix, emptyMsg, baseRef) {
+  const cv = el(canvasId);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = cv.clientWidth || 560, h = cv.clientHeight || 224;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext("2d");
+  g.scale(dpr, dpr);
+  g.clearRect(0, 0, w, h);
+  el(metaId).textContent = `${pts.length} ${unitLbl}`;
+
+  const cs = getComputedStyle(document.documentElement);
+  const colLine = cs.getPropertyValue("--line").trim();
+  const colMuted = cs.getPropertyValue("--muted").trim();
+  const colMain = cs.getPropertyValue(cssCol).trim();
+  const colWarm = cs.getPropertyValue("--warm").trim();
+
+  const pad = { l: 48, r: 16, t: 18, b: 22 };
+  const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+
+  let maxV = baseRef > 0 ? baseRef * 1.25 : 40;
+  let minV = Infinity;
+  for (const p of pts) {
+    const v = getVal(p);
+    if (v > maxV) maxV = v * 1.15;
+    if (v < minV) minV = v;
+  }
+  const loV = pts.length >= 2 && Number.isFinite(minV) ? Math.max(0, Math.min(minV, baseRef || minV) * 0.78) : 0;
+  const span = Math.max(1, maxV - loV);
+
+  g.strokeStyle = colLine; g.lineWidth = 1;
+  g.fillStyle = colMuted; g.font = "11px ui-monospace, monospace";
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + ph * (1 - i / 4);
+    g.beginPath(); g.moveTo(pad.l, y); g.lineTo(w - pad.r, y); g.stroke();
+    const val = loV + span * i / 4;
+    g.fillText(val >= 100 ? Math.round(val).toString() : val.toFixed(1), 6, y + 4);
+  }
+  if (!pts.length) {
+    g.fillStyle = colMuted; g.font = "12.5px system-ui, sans-serif";
+    g.fillText(emptyMsg, pad.l + 14, pad.t + ph / 2);
+    return;
+  }
+  const yAt = v => pad.t + ph * (1 - Math.max(0, Math.min(1, (v - loV) / span)));
+  const xAt = i => pts.length === 1 ? pad.l + pw * 0.5 : pad.l + (i / (pts.length - 1)) * pw;
+
+  // Dashed start baseline reference line
+  if (baseRef > 0) {
+    const yb = yAt(baseRef);
+    g.save();
+    g.strokeStyle = "rgba(255, 190, 70, .42)"; g.lineWidth = 1; g.setLineDash([4, 4]);
+    g.beginPath(); g.moveTo(pad.l, yb); g.lineTo(w - pad.r, yb); g.stroke();
+    g.restore();
+  }
+
+  // Soft bioluminescent area fill
+  if (pts.length >= 2) {
+    const grad = g.createLinearGradient(0, pad.t, 0, pad.t + ph);
+    grad.addColorStop(0, rgbaPrefix + "0.26)");
+    grad.addColorStop(1, rgbaPrefix + "0.0)");
+    g.fillStyle = grad;
+    g.beginPath();
+    g.moveTo(xAt(0), pad.t + ph);
+    pts.forEach((p, i) => g.lineTo(xAt(i), yAt(getVal(p))));
+    g.lineTo(xAt(pts.length - 1), pad.t + ph);
+    g.closePath();
+    g.fill();
+  }
+
+  // Segments + hot-swap milestone pins
+  let prevEvo = pts[0].evolved;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if (b.evolved > prevEvo) {
+      const x = xAt(i);
+      g.strokeStyle = rgbaPrefix + "0.45)"; g.lineWidth = 1.2;
+      g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ph); g.stroke();
+      g.fillStyle = colMain; g.font = "700 9.5px ui-monospace, monospace";
+      g.fillText("SWAP", x + 3, pad.t + 10);
+      prevEvo = b.evolved;
+    }
+    g.strokeStyle = b.mode === "myelin" ? colMain : colWarm;
+    g.lineWidth = 2.6;
+    g.beginPath();
+    g.moveTo(xAt(i - 1), yAt(getVal(a)));
+    g.lineTo(xAt(i), yAt(getVal(b)));
+    g.stroke();
+  }
+
+  // Glowing latest point dot + value label
+  const last = pts[pts.length - 1];
+  const lx = xAt(pts.length - 1), ly = yAt(getVal(last));
+  const lc = last.mode === "myelin" ? colMain : colWarm;
+  g.fillStyle = lc;
+  g.shadowColor = lc; g.shadowBlur = 12;
+  g.beginPath(); g.arc(lx, ly, 4.2, 0, Math.PI * 2); g.fill();
+  g.shadowBlur = 0;
+  g.font = "700 11px ui-monospace, monospace";
+  const lbl = getVal(last) >= 100 ? Math.round(getVal(last)) + " tok/s" : getVal(last).toFixed(1) + " tok/s";
+  g.fillText(lbl, Math.min(w - pad.r - 68, Math.max(pad.l + 4, lx - 24)), Math.max(pad.t + 12, ly - 9));
+}
+
+function renderShapes(shapes, chipGbs) {
+  el("radarMeta").textContent = `${shapes.length} pathway${shapes.length === 1 ? "" : "s"} tracked`;
+  const tbody = el("rows");
+  if (!shapes.length) return;
+  const sorted = shapes.slice().sort((a, b) => (b.calls * b.weight_mb) - (a.calls * a.weight_mb));
+  tbody.innerHTML = sorted.map(s => {
+    const bwPct = Math.max(0, Math.min(100, s.bw_pct || 0));
+    const bwCls = bwPct >= 75 ? "" : bwPct >= 50 ? "warm" : "hot";
+    const gain = s.gain_pct || 0;
+    const gainStr = s.active_us > 0 ? ((gain >= 0 ? "+" : "") + gain.toFixed(1) + "%") : "—";
+    const latStr = s.active_us > 0 ? `${s.baseline_us.toFixed(1)} → ${s.active_us.toFixed(1)} µs` : `roof ${s.roofline_us.toFixed(1)} µs`;
+    const stCls = s.state === "proven" ? "proven" : s.state === "foraging" ? "forage" : (s.state === "evolved" || s.state === "optimal" ? "ok" : (s.state === "compiling" || s.state === "benchmarking" ? "busy" : ""));
+    const stLbl = s.state === "proven" ? "PROVEN OPTIMAL" : s.state === "foraging" ? "FORAGING" : (s.state === "evolved" ? (s.bit_exact ? "MYELIN · 0-ULP" : "MYELIN · SK") : s.state.toUpperCase());
+    return `<tr>
+      <td><span class="role">${esc(s.role)}</span><span class="phase ${esc(s.phase)}">${esc(s.phase)}</span></td>
+      <td style="font-family:var(--mono);font-size:12px">${s.n}×${s.k} <span style="color:var(--muted)">q${s.bits}g${s.group} · ${s.weight_mb.toFixed(1)} MB</span></td>
+      <td style="font-family:var(--mono);font-size:12px">${nf.format(s.calls)} <span style="color:var(--muted)">r=${s.last_rows}</span></td>
+      <td>${renderGenes(s.active_dna, s.promotions > 0)}</td>
+      <td class="bwcell">
+        <div style="font:11.5px/1 var(--mono)">${s.achieved_gbs > 0 ? s.achieved_gbs.toFixed(0) : "—"} / ${Math.round(chipGbs)} GB/s <span style="color:var(--muted)">(${bwPct.toFixed(0)}%)</span></div>
+        <div class="bwbar"><i class="${bwCls}" style="width:${bwPct}%"></i></div>
+      </td>
+      <td style="font-family:var(--mono);font-size:12px"><div>${latStr}</div>${s.active_tgem > 0 ? `<span class="genmeta">TGEM ${s.active_tgem} B · ${s.active_occ} th</span>` : ""}</td>
+      <td><span class="gain ${gain >= 1 ? "pos" : ""}">${gainStr}</span></td>
+      <td><span class="pill ${stCls}">${stLbl}</span><span class="genmeta">G${s.gen || 1} · ${s.explored || s.tested}/${s.space || "?"} DNA</span></td>
+      <td><button class="inspect" onclick="inspectSource(${s.id})">${s.has_source ? "Metal 4" : "Baseline"}</button></td>
+    </tr>`;
+  }).join("");
+}
+
+function setFilter(f) {
+  feedFilter = f;
+  renderFeed();
+}
+
+function renderFeed() {
+  const box = el("feed");
+  const counts = {
+    all: eventList.length,
+    wins: eventList.filter(e => ["promoted","cached","transfer","breed","forage"].includes(e.kind)).length,
+    genetics: eventList.filter(e => e.kind === "transfer" || e.kind === "breed").length,
+    forage: eventList.filter(e => e.kind === "forage").length,
+  };
+  el("ftabs").innerHTML = [
+    ["all", `All (${counts.all})`],
+    ["wins", `Breakthroughs (${counts.wins})`],
+    ["genetics", `Transfer & Breed (${counts.genetics})`],
+    ["forage", `Forage (${counts.forage})`],
+  ].map(([id, lbl]) => `<button class="ftab ${feedFilter === id ? "on" : ""}" onclick="setFilter('${id}')">${lbl}</button>`).join("");
+  const shown = eventList.filter(e =>
+    feedFilter === "all" ? true
+      : feedFilter === "wins" ? ["promoted","cached","transfer","breed","forage"].includes(e.kind)
+        : feedFilter === "genetics" ? (e.kind === "transfer" || e.kind === "breed")
+          : e.kind === "forage"
+  );
+  if (!shown.length) {
+    box.innerHTML = `<div class="empty">${eventList.length ? "No matching events in this filter yet." : "Send a prompt or hit <b>Fuel Evolution</b> to watch Metal 4 kernels synthesize, cross-breed, and hot-swap live."}</div>`;
+    return;
+  }
+  box.innerHTML = shown.slice().reverse().map(e => {
+    const label = e.kind === "promoted" ? "HOT-SWAP" : e.kind === "mode_change" ? "A/B" : e.kind.toUpperCase();
+    return `<div class="ev"><span class="t">${fmtTime(e.ts)}</span><span class="tag ${esc(e.kind)}">${esc(label)}</span><span class="m">${esc(e.message)}</span></div>`;
+  }).join("");
+}
