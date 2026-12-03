@@ -3,6 +3,7 @@ const weights = @import("weights.zig");
 const dispatch_apply_f = weights.dispatch_apply_f;
 const dispatch_get_global_queue = weights.dispatch_get_global_queue;
 const st = @import("safetensors.zig");
+const pack_validate = @import("pack_validate.zig");
 const std = @import("std");
 const tfq3_mod = @import("tfq3.zig");
 const AffineMatrix = weights.AffineMatrix;
@@ -56,10 +57,10 @@ pub fn quantizeEmbedBf16(ew: st.Tensor, vocab: usize, hidden: usize, dst_codes: 
     dispatch_apply_f(vocab, q, &job, embedQuantWorker);
 }
 
-pub fn packInto(buf: Buffer, off: *usize, srcs: []const RawQuant, n: usize, k: usize) QkMatrix {
+pub fn packInto(buf: Buffer, off: *usize, srcs: []const RawQuant, n: usize, k: usize) !QkMatrix {
     const start = off.*;
     const size = QkMatrix.byteSize(n, k);
-    packQkConcat(buf.ptr + start, srcs, n, k);
+    try packQkConcat(buf.ptr + start, srcs, n, k);
     off.* += align64(size);
     return .{ .ref = buf.view(start), .n = @intCast(n), .k = @intCast(k) };
 }
@@ -268,7 +269,7 @@ pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, tot
         }
     }
 
-    if (all_qk4) return .{ .qk4 = packInto(buf_opt.?, off, srcs, total_n, k) };
+    if (all_qk4) return .{ .qk4 = try packInto(buf_opt.?, off, srcs, total_n, k) };
     if (all_affine and common_aff != null) return .{ .affine = packAffineConcat(buf_opt.?, off, srcs, total_n, k, common_aff.?) };
     if (all_bf16) return .{ .bf16 = try packBf16Concat(buf_opt.?, off, srcs, total_n, k) };
 
@@ -352,9 +353,13 @@ pub fn packTileWorker(raw_ctx: ?*anyopaque, tile_idx: usize) callconv(.c) void {
 }
 
 /// Pack vertically concatenated MLX 4-bit matrices into qk tile layout in parallel via GCD.
-pub fn packQkConcat(dst: [*]u8, srcs: []const RawQuant, total_n: usize, k: usize) void {
+pub fn packQkConcat(dst: [*]u8, srcs: []const RawQuant, total_n: usize, k: usize) !void {
     const tiles = total_n / qk_nt;
     const groups = k / qk_gs;
+    var vsrcs: [8]pack_validate.Src = undefined;
+    if (srcs.len > vsrcs.len) return error.InvalidCheckpoint;
+    for (srcs, 0..) |r, i| vsrcs[i] = .{ .w = r.w, .s = r.s, .b = r.b, .n = r.n };
+    try pack_validate.validate(vsrcs[0..srcs.len], tiles * qk_nt, groups, k);
     var job = PackJob{
         .dst = dst,
         .srcs = srcs,
