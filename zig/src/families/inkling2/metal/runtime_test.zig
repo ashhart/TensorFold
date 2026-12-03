@@ -483,4 +483,7 @@ test "a pass with a segment wider than a window takes no other segment, since th
     const ids: [2 * wide]u32 = @splat(1);
     try std.testing.expectError(error.Inkling2StagedSegments, fwd.runShared(&m, &s, &.{ .{ .cache = &c0, .rows = wide }, .{ .cache = &c1, .rows = wide } }, &ids, .{ .all = true }));
     try std.testing.expectError(error.Inkling2StagedSegments, fwd.runShared(&m, &s, &.{ .{ .cache = &c0, .rows = wide }, .{ .cache = &c1, .rows = 1 } }, ids[0 .. wide + 1], .{ .all = true }));
+    // A scratch of a window's rows holds no stage, and a wider segment is refused before anything reads one.
+    s.rows = state.window_rows;
+    try std.testing.expectError(error.Inkling2RowsExceeded, fwd.runShared(&m, &s, &.{.{ .cache = &c0, .rows = wide }}, ids[0..wide], .{ .all = true }));
 }
