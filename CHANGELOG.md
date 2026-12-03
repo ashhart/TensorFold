@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2 cuda: Mini's prompt experts stage their inputs once a block, same bits (stacked on #5929 and #5912) (#5975). Thanks to @jschmied.
+
 - Request limits in `/v1/models` (`capabilities.limits`), the startup banner, and `serve --check-request FILE`, a dry run that answers with the server's exact refusal.
 
 - Fixed the server's open-call detection to pick the last unclosed <tool_call> opener, so a stray unclosed opener earlier in a reply no longer hides a genuinely (#6124).
