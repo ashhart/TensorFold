@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: speed up `tools/zig/env_names.py` environment-variable scanning (60s -> 9s, bit-identical output) (#6100).
+
 - CUDA: Qwen 3.5, Gemma 4, Nemotron and Flash Next keep their saved prompt states through the shared state walk instead of a loop of their own; the copies and tokens are the same (#2392, part of #1293).
 
 - Inkling 2 Mini on Metal: `TF_INKLING2_PREFILL_CHUNKS=1` (opt-in) skips logits for prompt chunks no token is drawn from and drops host waits the host does not need, about 1% less prompt time on long prompts with identical output text; default off.
