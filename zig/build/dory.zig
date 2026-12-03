@@ -14,3 +14,17 @@ pub fn host(b: *std.Build, m: *std.Build.Module, all: *std.Build.Step) void {
     const upload = b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Dory queued upload:"} }));
     b.step("test-dory-upload-host", "Queued Dory inputs outlive caller mutation without GPU work").dependOn(&upload.step);
 }
+
+pub fn metalParity(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, engine: *std.Build.Module) void {
+    const t = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dory_metal_parity.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } },
+    }) });
+    const run = b.addRunArtifact(t);
+    run.has_side_effects = true;
+    b.step("build-dory-metal-parity", "Build Dory Metal parity test binary without running").dependOn(&t.step);
+    b.step("test-dory-metal-parity", "Dory Metal GPU parity against ref.zig (BF16, EXL3+FP8, and 2DSD-DFlash)").dependOn(&run.step);
+}
