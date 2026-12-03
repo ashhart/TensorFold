@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const fwd = @import("forward.zig");
+const pool_row = @import("pool.zig").row_bytes;
 const Blob = @import("core").kv_prompts.Blob;
 
 /// A kept state: full layers' keys [from, at), then each sliding layer's window; [0, from) is the store's pages.
@@ -35,12 +36,12 @@ pub fn bytes(m: *const fwd.Model, at: usize, from: usize) u64 {
     return n * rowBytes(m) + poolBytes(m, at);
 }
 
-/// A pool's state at `at` per key owner: the open block's ring rows and every closed block's summary (128 bf16 each).
+/// A pool's state at `at` per key owner: the open block's ring rows, then each closed summary (`pool_row` bytes each).
 fn poolBytes(m: *const fwd.Model, at: usize) usize {
     const p = (m.ix orelse return 0).pool orelse return 0;
     var n: usize = 0;
     for (p.owned) |o| n += @intFromBool(o);
-    return n * (at % p.block + at / p.block) * 256;
+    return n * (at % p.block + at / p.block) * pool_row;
 }
 
 /// Each layer's cache, K then V, and positions [first, at) of `slot` (full: from `from`), one copy a run, in order.
@@ -77,11 +78,11 @@ fn each(m: *const fwd.Model, slot: usize, at: usize, from: usize, ctx: anytype, 
     const pool = (m.ix orelse return).pool orelse return;
     for (pool.owned, 0..) |own, o| if (own) { // the open block's keys as written, then the closed blocks' summaries
         const open = at % pool.block;
-        if (open > 0) try f(ctx, pool.ring[o] + (slot * pool.ring_rows + (at - open) % pool.ring_rows) * 256, off, open * 256);
-        off += open * 256;
+        if (open > 0) try f(ctx, pool.ring[o] + (slot * pool.ring_rows + (at - open) % pool.ring_rows) * pool_row, off, open * pool_row);
+        off += open * pool_row;
         const closed = at / pool.block;
-        if (closed > 0) try f(ctx, pool.sums[o] + slot * pool.blocks_a_slot * 256, off, closed * 256);
-        off += closed * 256;
+        if (closed > 0) try f(ctx, pool.sums[o] + slot * pool.blocks_a_slot * pool_row, off, closed * pool_row);
+        off += closed * pool_row;
     };
 }
 
