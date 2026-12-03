@@ -62,6 +62,29 @@ pub fn cacheDir(a: Allocator, env: ?*const std.process.Environ.Map, override: ?[
     return std.fs.path.join(a, &.{ homeDir(env) orelse "", ".cache", "huggingface", "hub" });
 }
 
+/// The setting that chose cacheDir's folder, in cacheDir's order, for a message naming a folder that cannot be made.
+pub fn cacheSource(env: ?*const std.process.Environ.Map, override: ?[]const u8) []const u8 {
+    if (override != null) return "the cache folder given to this command";
+    if (envValue(env, "HF_HUB_CACHE") != null) return "HF_HUB_CACHE";
+    if (envValue(env, "HF_HOME") != null) return "HF_HOME";
+    return "HOME (the default ~/.cache/huggingface/hub)";
+}
+
+/// The first leading part of `path` that exists but is not a folder: why a folder under it fails with NotDir.
+pub fn blockedBy(a: Allocator, io: std.Io, path: []const u8) !?[]const u8 {
+    var end: usize = 0;
+    while (end < path.len) {
+        end += 1;
+        while (end < path.len and !std.fs.path.isSep(path[end])) end += 1;
+        const stat = std.Io.Dir.cwd().statFile(io, path[0..end], .{}) catch |e| switch (e) {
+            error.FileNotFound => return null,
+            else => continue,
+        };
+        if (stat.kind != .directory) return try a.dupe(u8, path[0..end]);
+    }
+    return null;
+}
+
 /// The repo's cache folder name: models--org--name.
 pub fn repoDirName(a: Allocator, repo: []const u8) ![]const u8 {
     const slash = std.mem.indexOfScalar(u8, repo, '/') orelse return error.BadRepoId;
