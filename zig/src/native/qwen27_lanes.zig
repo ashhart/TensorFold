@@ -73,6 +73,7 @@ pub const Metal = struct {
     ops: tf.tree_round_gpu.Ops,
     picks: mtl.Buffer,
     kept: mtl.Buffer, // a keep's gathered rows, by round row
+    exact: q.exact_draw.Exact, // sampled rows' exact BF16 top-k candidates, the host's keyed draw finishing each
     gathered_taps: ?mtl.Buffer = null, // and their taps, in path order (with a drafter)
     costs: [max_rows]lanes.config.Cost = undefined, // a window's ms by rows, timed by measure()
     timed: usize = 0,
@@ -117,9 +118,11 @@ pub const Metal = struct {
         errdefer picks.deinit();
         const kept = try device.buffer(batch_rows * 4, opts);
         errdefer kept.deinit();
+        var exact = try q.exact_draw.Exact.init(device, batch_rows, opts);
+        errdefer exact.deinit();
         const b = try gpa.create(Metal);
         errdefer gpa.destroy(b);
-        b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .ops = ops, .picks = picks, .kept = kept, .draft_slots = try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try slots.adaptiveBlockEnv() } };
+        b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .ops = ops, .picks = picks, .exact = exact, .kept = kept, .draft_slots = try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try slots.adaptiveBlockEnv() } };
         b.pass_profile = platform.c.getenv("TF_Q27_PASS_PROFILE") != null;
         b.phase_trace = try @import("qwen27_phase_trace.zig").create(gpa, draft != null, runner.model.queue, runner.model.metal4);
         errdefer @import("qwen27_phase_trace.zig").destroy(gpa, b.phase_trace);
@@ -161,6 +164,7 @@ pub const Metal = struct {
         b.fills.deinit(b.gpa);
         b.pens.deinit(b.gpa);
         b.kept.deinit();
+        b.exact.deinit();
         b.picks.deinit();
         b.ops.deinit();
         b.gpa.destroy(b);
@@ -265,6 +269,7 @@ pub const Metal = struct {
         if (s.sampling != null or masks.len > 0 or pens) {
             const metric = mtl.pass_metrics.phase(.sampling);
             defer metric.end();
+            if (masks.len == 0 and !pens and try b.exactRows(s, first, rows, positions, out)) return;
             const words: [*]const u16 = @ptrCast(@alignCast(logits.buffer.contents() + logits.offset));
             // each row's whole-row draw at its own position, the window's rows on threads
             return @import("qwen27_draws.zig").each(Rows{ .gpa = b.gpa, .words = words + first * vocab, .vocab = vocab, .width = width, .sampling = s.sampling, .positions = positions, .out = out, .masks = masks, .pens = if (pens) .{ .ctx = &b.pens, .apply = lowerRow } else null, .row0 = first }, rows);
@@ -305,6 +310,38 @@ pub const Metal = struct {
         cb.commit();
         cb.wait();
         if (q.decode_round.gpuFailed(cb, "a draw")) return error.DrawGpuFailure;
+    }
+
+    /// Sampled rows' exact GPU candidates, each finished by the host keyed draw (a flagged row by the whole-row draw).
+    fn exactRows(b: *Metal, s: *const lanes.Stream, first: usize, rows: usize, positions: []const u64, out: []u32) !bool {
+        const sampling = s.sampling orelse return false;
+        if (s.grammar != null or s.logprobs != null or sampling.temperature <= 0 or sampling.top_k == 0 or sampling.top_k > q.exact_draw.max_k) return false;
+        if (rows == 0 or rows > b.exact.capacity) return false;
+        const logits = b.runner.model.frame.get(.logits);
+        const vocab: u32 = @intCast(b.runner.model.config.vocab);
+        var ks: [64]u32 = undefined;
+        var done: usize = 0;
+        while (done < rows) {
+            const n = @min(rows - done, ks.len);
+            @memset(ks[0..n], sampling.top_k);
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = b.runner.model.queue.commandBuffer();
+            const e = cb.compute(.serial);
+            b.exact.encode(e, logits.buffer, logits.offset + (first + done) * vocab * 2, ks[0..n], vocab);
+            e.end();
+            cb.commit();
+            cb.wait();
+            if (q.decode_round.gpuFailed(cb, "an exact draw")) return error.DrawGpuFailure;
+            const words: [*]const u16 = @ptrCast(@alignCast(logits.buffer.contents() + logits.offset));
+            for (0..n) |i| {
+                const row = words[(first + done + i) * vocab ..][0..vocab];
+                out[done + i] = try lanes.sampling_row.drawIds(row, b.exact.row(i), sampling, positions[done + i]) orelse
+                    try @import("qwen27_masks.zig").draw(tf.qwen35.backend.draw, b.gpa, row, sampling, positions[done + i], &.{});
+            }
+            done += n;
+        }
+        return true;
     }
 
     /// The tokens argmaxRows picked for rows [first, first + rows).

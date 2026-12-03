@@ -37,6 +37,7 @@ pub const gpu_frame = @import("gpu_frame.zig");
 pub const model = @import("model.zig");
 /// The routed block's kernels (the kernel contract builds its row kernel's source as the engine does).
 pub const moe_gpu = @import("moe_gpu.zig");
+pub const exact_draw = @import("exact_draw.zig"); // exact BF16 top-k candidates for the host keyed draw
 pub const projection = @import("projection.zig");
 pub const prompt_memory = @import("prompt_memory.zig");
 pub const kv_grow = @import("kv_grow.zig");
