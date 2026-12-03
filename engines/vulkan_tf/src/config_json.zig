@@ -155,6 +155,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         getUsizeOr(tc, "num_experts_per_tok", 2)
     else
         0;
+    if (n_routed > 0 and (top_k == 0 or top_k > n_routed)) return error.InvalidConfig;
     const moe_inter: usize = if (is_ergo)
         published.?.moe_intermediate_size
     else if (is_nemotron)
