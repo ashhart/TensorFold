@@ -140,7 +140,7 @@ test "tap48 captures every final-norm row but last-row-only logits keep their ex
     try std.testing.expectEqual(@as(usize, 0), all.logits_row);
 }
 
-test "no-draft defaults retain KIM2's single last-row final norm and no capture" {
+test "no-draft defaults retain the single last-row final norm and no capture" {
     const options: fwd.Options = .{};
     try std.testing.expect(options.taps == null);
     const plain = fwd.finalPlan(7, false, options.taps != null);

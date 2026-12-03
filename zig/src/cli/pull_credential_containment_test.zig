@@ -1,7 +1,7 @@
-//! KP50 redirect, tree-path, marker and model-family credential containment regressions.
+//! Credential redirect, tree-path, marker and model-family credential containment regressions.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const old = @import("pull_kp50_test.zig");
+const old = @import("pull_path_security_test.zig");
 const pull = @import("pull.zig");
 const auth_mod = @import("pull_auth.zig");
 const Auth = auth_mod.Auth;
@@ -34,7 +34,7 @@ fn headRedirectFixture(fake: *FakeHub, conn: std.Io.net.Stream, head: []const u8
     return true;
 }
 
-test "security KP50-4: EXLR8 HEAD redirects refuse credentials in every absolute URI component" {
+test "security: EXLR8 HEAD redirects refuse credentials in every absolute URI component" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -166,7 +166,7 @@ fn treeAttack(a: Allocator, io: std.Io, fake: *FakeHub, root: []const u8, attack
     try std.testing.expectEqual(@as(u8, 1), status);
 }
 
-test "security KP50-5: literal-percent and nested-encoded tokens are contained in redirects" {
+test "security: literal-percent and nested-encoded tokens are contained in redirects" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -204,7 +204,7 @@ test "security KP50-5: literal-percent and nested-encoded tokens are contained i
     }
 }
 
-test "security KP50-5: literal-percent and nested-encoded tokens are contained in tree paths" {
+test "security: literal-percent and nested-encoded tokens are contained in tree paths" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -235,13 +235,13 @@ test "security KP50-5: literal-percent and nested-encoded tokens are contained i
         .{ .secret = literal_token, .payload = literal[3], .variants = literal },
     };
     for (attacks, 0..) |attack, i| {
-        const root = try std.fmt.allocPrint(a, ".tf-pull-kp50-tree-{d}-{d}", .{ std.Io.Clock.awake.now(io).toNanoseconds(), i });
+        const root = try std.fmt.allocPrint(a, ".tf-pull-credential-tree-{d}-{d}", .{ std.Io.Clock.awake.now(io).toNanoseconds(), i });
         defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
         try treeAttack(a, io, &fake, root, attack);
     }
 }
 
-test "security KP50-6: percent-encoded credentials are redacted from model_type" {
+test "security: percent-encoded credentials are redacted from model_type" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -252,7 +252,7 @@ test "security KP50-6: percent-encoded credentials are redacted from model_type"
     const once = try encoded(a, plain_token);
     const twice = try encoded(a, once);
     const thrice = try encoded(a, twice);
-    const root = try std.fmt.allocPrint(a, ".tf-pull-kp50-model-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    const root = try std.fmt.allocPrint(a, ".tf-pull-credential-model-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
     defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
     const env = try envWithToken(a, &fake, plain_token);
     for ([_][]const u8{ once, twice, thrice }) |model_type| {
@@ -279,8 +279,8 @@ test "security KP50-6: percent-encoded credentials are redacted from model_type"
     try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "[redacted]") != null);
 }
 
-// KR66 finding 2: independent character depths must not defeat containment.
-test "security KR66-2: mixed-depth hub credentials are refused in automatic redirects" {
+// Independent character depths must not defeat containment.
+test "security: mixed-depth hub credentials are refused in automatic redirects" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -294,7 +294,7 @@ test "security KR66-2: mixed-depth hub credentials are refused in automatic redi
     try redirectAttack(a, &client, hub, mixedDepthAttack());
 }
 
-test "security KR66-2: mixed-depth hub credentials are refused in tree paths" {
+test "security: mixed-depth hub credentials are refused in tree paths" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -303,12 +303,12 @@ test "security KR66-2: mixed-depth hub credentials are refused in tree paths" {
     fake.route = reflectedTreeFixture;
     fake.start();
     defer fake.stopServer();
-    const root = try std.fmt.allocPrint(a, ".tf-pull-kr66-mixed-tree-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    const root = try std.fmt.allocPrint(a, ".tf-pull-mixed-encoding-mixed-tree-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
     defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
     try treeAttack(a, io, &fake, root, mixedDepthAttack());
 }
 
-test "security KR66-2: mixed-depth hub credentials are refused in EXLR8 HEAD redirects" {
+test "security: mixed-depth hub credentials are refused in EXLR8 HEAD redirects" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -334,7 +334,7 @@ test "security KR66-2: mixed-depth hub credentials are refused in EXLR8 HEAD red
     try expectAttackAbsent(attack, "", "");
 }
 
-test "security KR66-2: mixed-depth hub credentials are redacted from model_type" {
+test "security: mixed-depth hub credentials are redacted from model_type" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -344,7 +344,7 @@ test "security KR66-2: mixed-depth hub credentials are redacted from model_type"
     defer fake.stopServer();
     const attack = mixedDepthAttack();
     resetAttack(attack.payload);
-    const root = try std.fmt.allocPrint(a, ".tf-pull-kr66-mixed-model-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    const root = try std.fmt.allocPrint(a, ".tf-pull-mixed-encoding-mixed-model-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
     defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
     const env = try envWithToken(a, &fake, literal_token);
     fake.config = try std.fmt.allocPrint(a, "{{\"model_type\":\"{s}\"}}", .{attack.payload});
@@ -357,7 +357,7 @@ test "security KR66-2: mixed-depth hub credentials are redacted from model_type"
     try std.testing.expect(std.mem.indexOf(u8, err_out.written(), "[redacted]") != null);
 }
 
-test "security KR67-2: exact redaction-marker HF_TOKEN cannot survive model_type output" {
+test "security: exact redaction-marker HF_TOKEN cannot survive model_type output" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -365,12 +365,12 @@ test "security KR67-2: exact redaction-marker HF_TOKEN cannot survive model_type
     var fake = FakeHub.open() catch return error.SkipZigTest;
     fake.start();
     defer fake.stopServer();
-    const root = try std.fmt.allocPrint(a, ".tf-pull-kr67-marker-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    const root = try std.fmt.allocPrint(a, ".tf-pull-redaction-marker-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
     defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
     try markerModelType(a, io, &fake, root, redaction_marker, redaction_marker);
 }
 
-test "security KR67-2: redaction-marker substring HF_TOKEN cannot survive model_type output" {
+test "security: redaction-marker substring HF_TOKEN cannot survive model_type output" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -378,12 +378,12 @@ test "security KR67-2: redaction-marker substring HF_TOKEN cannot survive model_
     var fake = FakeHub.open() catch return error.SkipZigTest;
     fake.start();
     defer fake.stopServer();
-    const root = try std.fmt.allocPrint(a, ".tf-pull-kr67-substring-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    const root = try std.fmt.allocPrint(a, ".tf-pull-redaction-substring-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
     defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
     try markerModelType(a, io, &fake, root, "redacted", redaction_marker);
 }
 
-test "security KR67-2: raw percent and nested-encoded redaction markers are contained in model_type output" {
+test "security: raw percent and nested-encoded redaction markers are contained in model_type output" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -391,7 +391,7 @@ test "security KR67-2: raw percent and nested-encoded redaction markers are cont
     var fake = FakeHub.open() catch return error.SkipZigTest;
     fake.start();
     defer fake.stopServer();
-    const root = try std.fmt.allocPrint(a, ".tf-pull-kr67-encoded-marker-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    const root = try std.fmt.allocPrint(a, ".tf-pull-redaction-encoded-marker-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
     defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
     const once = try encoded(a, redaction_marker);
     const twice = try encoded(a, once);
@@ -400,7 +400,7 @@ test "security KR67-2: raw percent and nested-encoded redaction markers are cont
     }
 }
 
-test "security KR69-4: credential-bearing model types are contained and their config artifact is refused" {
+test "security: credential-bearing model types are contained and their config artifact is refused" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -408,7 +408,7 @@ test "security KR69-4: credential-bearing model types are contained and their co
     var fake = FakeHub.open() catch return error.SkipZigTest;
     fake.start();
     defer fake.stopServer();
-    const root = try std.fmt.allocPrint(a, ".tf-pull-kr69-family-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
+    const root = try std.fmt.allocPrint(a, ".tf-pull-family-family-{d}", .{std.Io.Clock.awake.now(io).toNanoseconds()});
     defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
     const secret = "qwen4_exp";
     const env = try envWithToken(a, &fake, secret);
@@ -425,7 +425,7 @@ test "security KR69-4: credential-bearing model types are contained and their co
     }
 }
 
-test "security KR71: exact two-thirds prefixes fail closed at every hub boundary" {
+test "security: exact two-thirds prefixes fail closed at every hub boundary" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -453,7 +453,7 @@ test "security KR71: exact two-thirds prefixes fail closed at every hub boundary
         try std.testing.expectError(error.HubCredentialRedirect, result);
         try std.testing.expectEqual(@as(u32, 0), attack_requests.load(.monotonic));
         try expectAttackAbsent(attack, request_log[0..request_log_len], "");
-        const root = try std.fmt.allocPrint(a, ".tf-pull-kr71-{d}", .{index});
+        const root = try std.fmt.allocPrint(a, ".tf-pull-prefix-{d}", .{index});
         defer std.Io.Dir.cwd().deleteTree(io, root) catch {};
         fake.route = reflectedTreeFixture;
         try treeAttack(a, io, &fake, root, attack);
@@ -471,8 +471,8 @@ test "security KR71: exact two-thirds prefixes fail closed at every hub boundary
     const env = try envWithToken(a, &fake, "qwen4_expX");
     var out: std.Io.Writer.Allocating = .init(a);
     var err_out: std.Io.Writer.Allocating = .init(a);
-    try std.testing.expectEqual(@as(u8, 0), try pull.run(a, io, &out.writer, &err_out.writer, &env, ".tf-pull-kr71-registered", "Org/Flash"));
-    defer std.Io.Dir.cwd().deleteTree(io, ".tf-pull-kr71-registered") catch {};
+    try std.testing.expectEqual(@as(u8, 0), try pull.run(a, io, &out.writer, &err_out.writer, &env, ".tf-pull-prefix-registered", "Org/Flash"));
+    defer std.Io.Dir.cwd().deleteTree(io, ".tf-pull-prefix-registered") catch {};
     for ([_][]const u8{ out.written(), err_out.written() }) |text| try expectAbsent(text, "qwen4_exp");
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "Qwen3.8 Flash Next ([withheld])") != null);
 }

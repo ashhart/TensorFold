@@ -1,4 +1,4 @@
-//! KS51's four Inkling 2 release-path findings through the route, whole and streamed at strides 1, 2, 3 and 256.
+//! Inkling 2 UTF-8 release-path regressions through the route, whole and streamed at strides 1, 2, 3 and 256.
 const std = @import("std");
 const h = @import("inkling2_chat_test.zig");
 const t = std.testing;
@@ -32,7 +32,7 @@ fn text(a: std.mem.Allocator, bytes: []const u8) ![]const u32 {
     return h.fixture(a, "<|content_text|>", ids);
 }
 
-test "Inkling 2 reply: KS51 1, a replacement-character stop cuts where the generation found it" {
+test "Inkling 2 reply: a replacement-character stop cuts where the generation found it" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -49,7 +49,7 @@ test "Inkling 2 reply: KS51 1, a replacement-character stop cuts where the gener
     try t.expectEqualStrings("\u{fffd}", beside.content);
 }
 
-test "Inkling 2 reply: KS51 2, every invalid UTF-8 form reads as the tokenizer's replacements, valid boundaries as text" {
+test "Inkling 2 reply: every invalid UTF-8 form reads as the tokenizer's replacements, valid boundaries as text" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -73,7 +73,7 @@ test "Inkling 2 reply: KS51 2, every invalid UTF-8 form reads as the tokenizer's
     for (cases) |case| try t.expectEqualStrings(case.want, (try h.probeIds(a, "release", try text(a, case.bytes), "")).content);
 }
 
-test "Inkling 2 reply: KS51 3, finished bare calls before a cut one all return, and the reply keeps length" {
+test "Inkling 2 reply: finished bare calls before a cut one all return, and the reply keeps length" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -93,7 +93,7 @@ test "Inkling 2 reply: KS51 3, finished bare calls before a cut one all return, 
     try t.expectEqualStrings("length", prose.finish);
 }
 
-test "Inkling 2 reply: KS51 4, under one call a bare call cut by the cap is no call and no text" {
+test "Inkling 2 reply: under one call a bare call cut by the cap is no call and no text" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();

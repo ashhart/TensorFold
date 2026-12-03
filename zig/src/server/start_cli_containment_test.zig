@@ -1,4 +1,4 @@
-//! KR67 managed-log containment through the start command's local fake server and child.
+//! Managed-log containment through the start command's local fake server and child.
 const std = @import("std");
 const start = @import("start_cli.zig");
 const registry = @import("checkpoint_cli").start;
@@ -143,7 +143,7 @@ fn controlMaterials(a: Allocator) !struct { key: []u8, raw: []const u8 } {
     return .{ .key = key, .raw = try std.mem.concat(a, u8, &.{ printable, key[0..128], "\x01", key[128..] }) };
 }
 
-test "start CLI: KR67 managed logs contain neither control-split keys nor their 255-byte prefixes" {
+test "start CLI: managed logs contain neither control-split keys nor their 255-byte prefixes" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -155,7 +155,7 @@ test "start CLI: KR67 managed logs contain neither control-split keys nor their 
     try managedRun(a, &tmp, keys, "AB", log, &.{ "AB", control.key, control.key[0..255] });
 }
 
-test "start CLI: KR67 managed logs contain no exact marker, substring or encoded marker credentials" {
+test "start CLI: managed logs contain no exact marker, substring or encoded marker credentials" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -164,7 +164,7 @@ test "start CLI: KR67 managed logs contain no exact marker, substring or encoded
     try managedRun(a, &tmp, "[redacted],redacted", "[redacted]", marker_input, &marker_secrets);
 }
 
-test "start CLI: KR69 managed logs contain raw and nested already-truncated credentials" {
+test "start CLI: managed logs contain raw and nested already-truncated credentials" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -177,7 +177,7 @@ test "start CLI: KR69 managed logs contain raw and nested already-truncated cred
     try managedRun(a, &tmp, keys, key, log, &.{ key[0..255], "fixture-secre", "%66ixture-secre" });
 }
 
-test "start CLI: KR71 managed logs contain raw and decoded exact two-thirds prefixes" {
+test "start CLI: managed logs contain raw and decoded exact two-thirds prefixes" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -187,7 +187,7 @@ test "start CLI: KR71 managed logs contain raw and decoded exact two-thirds pref
     try managedRun(a, &tmp, "abcdefghi", "abcdefghi", hostile, &.{ "abcdef", "%61%62%63%64%65%66", "%2561%2562%2563%2564%2565%2566" });
 }
 
-test "start CLI: KR71 a short readiness credential prevents every first-reply POST" {
+test "start CLI: a short readiness credential prevents every first-reply POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

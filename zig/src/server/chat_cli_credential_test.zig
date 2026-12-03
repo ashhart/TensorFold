@@ -1,4 +1,4 @@
-//! KP50 host regressions for truncation, streamed hold-back and encoded credentials.
+//! Credential host regressions for truncation, streamed hold-back and encoded credentials.
 const std = @import("std");
 const fake = @import("benchmark_fake.zig");
 const fixtures = @import("chat_cli_test.zig");
@@ -79,7 +79,7 @@ fn timedError(a: Allocator, body: []const u8, kept: usize) ![]const fake.Write {
     return writes;
 }
 
-test "chat CLI: KP50 fixed-length plain and JSON-message bodies expose no truncated key prefix" {
+test "chat CLI: fixed-length plain and JSON-message bodies expose no truncated key prefix" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -107,7 +107,7 @@ test "chat CLI: KP50 fixed-length plain and JSON-message bodies expose no trunca
     try absent(shown.items, &.{ key[0..255], key[0..128] });
 }
 
-test "chat CLI: KP50 genuinely timed plain and JSON-message bodies expose no retained key prefix" {
+test "chat CLI: genuinely timed plain and JSON-message bodies expose no retained key prefix" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -134,7 +134,7 @@ test "chat CLI: KP50 genuinely timed plain and JSON-message bodies expose no ret
     try absent(shown.items, &.{key[0..128]});
 }
 
-test "chat CLI: KP50 a successful final ambiguous SSE prefix stays out of output and history" {
+test "chat CLI: a successful final ambiguous SSE prefix stays out of output and history" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -156,7 +156,7 @@ test "chat CLI: KP50 a successful final ambiguous SSE prefix stays out of output
     try absent(try postBody(f, 1), &.{prefix});
 }
 
-test "chat CLI: KP50 error-event and truncated-EOF replies never flush an ambiguous prefix" {
+test "chat CLI: error-event and truncated-EOF replies never flush an ambiguous prefix" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -183,7 +183,7 @@ test "chat CLI: KP50 error-event and truncated-EOF replies never flush an ambigu
     try absent(shown.items, &.{prefix});
 }
 
-test "chat CLI: KP50 a shorter key never releases a longer key suffix across deltas or history" {
+test "chat CLI: a shorter key never releases a longer key suffix across deltas or history" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -207,7 +207,7 @@ test "chat CLI: KP50 a shorter key never releases a longer key suffix across del
     try absent(try postBody(f, 1), &.{ "-secret", "[redacted]-secret" });
 }
 
-test "chat CLI: KP50 literal-percent keys consume their full encoded span in content and history" {
+test "chat CLI: literal-percent keys consume their full encoded span in content and history" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -226,7 +226,7 @@ test "chat CLI: KP50 literal-percent keys consume their full encoded span in con
     try absent(try postBody(f, 2), &.{ "%2525", "a%25%62", "%62", "[redacted]25" });
 }
 
-test "chat CLI: KP50 percent-encoded credentials are absent from HTTP and SSE errors" {
+test "chat CLI: percent-encoded credentials are absent from HTTP and SSE errors" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -255,7 +255,7 @@ test "chat CLI: KP50 percent-encoded credentials are absent from HTTP and SSE er
     try absent(shown.items, &.{ ascii_encoded, latin_encoded, "%2525", "a%25%62", "%62", "[redacted]25" });
 }
 
-test "chat CLI: KP50 discovered encoded IDs leave neither the banner nor the follow-up POST" {
+test "chat CLI: discovered encoded IDs leave neither the banner nor the follow-up POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -282,7 +282,7 @@ test "chat CLI: KP50 discovered encoded IDs leave neither the banner nor the fol
     try absent(try postBody(f, 0), &.{ ascii_encoded, latin_encoded, "%2525", "a%25%62", "%62", "[redacted]25" });
 }
 
-test "chat CLI: KR66 encoded overlapping keys retain the suffix across deltas and history" {
+test "chat CLI: encoded overlapping keys retain the suffix across deltas and history" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -305,7 +305,7 @@ test "chat CLI: KR66 encoded overlapping keys retain the suffix across deltas an
         try absent(text, &.{ "%43%44", "[redacted]%43%44" });
 }
 
-test "chat CLI: KR66 encoded overlapping keys retain the suffix in HTTP and SSE errors" {
+test "chat CLI: encoded overlapping keys retain the suffix in HTTP and SSE errors" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -329,7 +329,7 @@ test "chat CLI: KR66 encoded overlapping keys retain the suffix in HTTP and SSE 
         try absent(text, &.{ "%43%44", "[redacted]%43%44" });
 }
 
-test "chat CLI: KR66 repeatedly encoded credentials leave neither content nor history" {
+test "chat CLI: repeatedly encoded credentials leave neither content nor history" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -360,7 +360,7 @@ test "chat CLI: KR66 repeatedly encoded credentials leave neither content nor hi
         try absent(text, &repeated_leaks);
 }
 
-test "chat CLI: KR66 repeatedly encoded credentials are absent from HTTP and SSE errors" {
+test "chat CLI: repeatedly encoded credentials are absent from HTTP and SSE errors" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -383,7 +383,7 @@ test "chat CLI: KR66 repeatedly encoded credentials are absent from HTTP and SSE
     try absent(shown.items, &repeated_leaks);
 }
 
-test "chat CLI: KR66 repeatedly encoded IDs leave neither banner nor follow-up POST" {
+test "chat CLI: repeatedly encoded IDs leave neither banner nor follow-up POST" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

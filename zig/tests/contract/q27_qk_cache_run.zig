@@ -1,4 +1,4 @@
-//! Direct cache and packed-Q writes against T625, including padded slots and all unchanged fallbacks.
+//! Direct cache and packed-Q writes against the frozen two-launch path, with padded slots and unchanged fallbacks.
 const std = @import("std");
 const mtl = @import("metal");
 const tf = @import("tensorfold");

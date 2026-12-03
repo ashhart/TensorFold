@@ -1,4 +1,4 @@
-//! REV26: TF_QWEN_PDL changes only the launch attribute; the SASS rule covers the glue kernels' waits.
+//! TF_QWEN_PDL changes only the launch attribute; the SASS rule covers the glue kernels' waits.
 const std = @import("std");
 const pdl = @import("cuda_pdl.zig");
 

@@ -9,7 +9,7 @@ const Rig = rig_.Rig;
 const Heads = lay.Heads;
 const Part = lay.Part;
 
-/// Token rows: every KR15 short-row cell, the TPR seam's either side, and the default chunk.
+/// Token rows: every short-row cell, the TPR seam's either side, and the default chunk.
 const counts = [_]usize{ 1, 4, 8, 16, 32, 63, 64, 1536 };
 
 /// A pass's inputs, host bytes in one layout: projection rows, conv window and taps, gates, norm weight, state.

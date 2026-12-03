@@ -155,14 +155,14 @@ test "tfq3: the loader checks every file on the dry path and refuses a wrong lay
     try testing.expect(nm.find("missing") == null);
     try testing.expect((try tfq3.loadLayer(gpa, undefined, &bufs, &maps, &total, dir, want.at(3), tb, true)).has_5b);
     try testing.expect(!(try tfq3.loadLayer(gpa, undefined, &bufs, &maps, &total, dir, want.at(9), tb, true)).has_5b);
-    // E326: layer_07.tffpw holding layer 3's header is refused, not loaded as layer 7
+    // Regression: layer_07.tffpw holding layer 3's header is refused, not loaded as layer 7
     try testing.expectError(error.Tfq3Layer, tfq3.loadLayer(gpa, undefined, &bufs, &maps, &total, dir, want.at(7), tb, true));
     try testing.expectError(error.UnsupportedQuantization, tfq3.loadLayer(gpa, undefined, &bufs, &maps, &total, dir, want.at(3), null, true));
     try testing.expectEqual(@as(usize, 0), maps.items.len + bufs.items.len); // the dry path keeps no mapping
     const counted = total;
 
     var short = nm_bytes;
-    std.mem.writeInt(u64, short[16..24], 16384, .little); // off_meta: E326's record past a 64-byte file
+    std.mem.writeInt(u64, short[16..24], 16384, .little); // off_meta: the record past a 64-byte file
     try tmp.dir.writeFile(io, .{ .sub_path = "nonmoe.tffpw", .data = short[0..64] });
     try testing.expectError(error.Tfq3Truncated, tfq3.loadNonMoe(gpa, arena_st.allocator(), undefined, &bufs, &maps, &total, dir, tb, true));
     std.mem.writeInt(u32, tbl[0..4], 0xDEADBEEF, .little);
@@ -182,7 +182,7 @@ const FakeWidths = struct {
     }
 };
 
-test "tfq3: with no TFQ3 files every stack plans main's bytes (E326's per-stack witnesses)" {
+test "tfq3: with no TFQ3 files every stack plans main's bytes (per-stack witnesses)" {
     const plan = tf.glm.load_plan;
     const wts = tf.glm.weights;
     const L = struct { widths: FakeWidths, tfq3_ctx: tfq3.LoadCtx = .{} };

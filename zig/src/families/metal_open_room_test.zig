@@ -12,7 +12,7 @@ const cases = [_]Case{
     .{ .name = "minimax_m3", .src = @embedFile("minimax_m3/prompt_pass.zig"), .undo = "self.held -= need;", .refit = "r.fit(r.ctx, self.options.budget - self.held, null, &.{});" },
 };
 
-test "Metal open room: a pass failing after its room fit gives the room back with the bytes, in every family (D1073)" {
+test "Metal open room: a pass failing after its room fit gives the room back with the bytes, in every family" {
     for (cases) |c| {
         // the errdefer that undoes the stream's charge, up to its block's end
         const at = std.mem.indexOf(u8, c.src, "errdefer {") orelse {

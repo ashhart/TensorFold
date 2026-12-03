@@ -230,7 +230,7 @@ fn contentDelta(a: Allocator, content: []const u8) ![]const u8 {
 const finishing_events = "data: {\"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\n" ++
     "data: [DONE]\n\n";
 
-test "chat CLI: KR69 source prefixes stay out of terminal and history across SSE events" {
+test "chat CLI: source prefixes stay out of terminal and history across SSE events" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -271,7 +271,7 @@ test "chat CLI: an invalidated percent escape releases its complete safe text ac
     try std.testing.expect(r.complete());
 }
 
-test "chat CLI: KR69 transformed prefixes stay out of terminal and history across SSE events" {
+test "chat CLI: transformed prefixes stay out of terminal and history across SSE events" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -288,7 +288,7 @@ test "chat CLI: KR69 transformed prefixes stay out of terminal and history acros
     try std.testing.expect(r.complete());
 }
 
-test "chat CLI: KR69 bytewise JSON reads cannot release a prefix and safe replies commit" {
+test "chat CLI: bytewise JSON reads cannot release a prefix and safe replies commit" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
