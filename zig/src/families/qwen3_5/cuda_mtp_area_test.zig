@@ -33,6 +33,7 @@ test "MTP on a pool lane borrows its run's area: ring, then 256-aligned states, 
     d.e = &e;
     d.streams = .empty;
     d.pool = .empty;
+    d.ring_of = null;
     d.ring_of = .{ .ctx = &runs, .area = Runs.area };
     d.capacity = 32768;
     try d.initializeMemorySizes();
