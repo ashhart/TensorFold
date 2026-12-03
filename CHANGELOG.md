@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: Qwen 3.5, Gemma 4, Nemotron and Flash Next keep their saved prompt states through the shared state walk instead of a loop of their own; the copies and tokens are the same (#2392, part of #1293).
+
 - GLM load: `TF_LOAD_PREFETCH`'s readers take only a rank's contiguous part of an EXL3 checkpoint — its tile rows of each expert's `down_proj` trellis and its half of the scales — instead of every tensor whole; gate and up stay whole because their 8 KiB strided rows read 7.4x slower per byte than whole rows on the Spark's NVMe (#5455, refs #5256).
 
 - GLM on CUDA: when every verification window in a step is sampled, the vocabulary is gathered once and every row is sampled together, with the same tokens (#4698).
