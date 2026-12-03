@@ -97,14 +97,16 @@ struct Ring {
 };
 #else
 #define TF_RING_STORAGE __shared__
-// A warp's ring of D shared k32 stages, filled by cp.async: the next D - 1 groups load while one group sums.
-template <int M, int WARPS, typename Word>
-struct Ring {
+// A warp's ring of D shared k32 stages, filled by cp.async (D=2 on sm_120: 17 KiB smem vs 34 KiB at D=4).
+template <int M, int WARPS, typename Word> struct Ring {
+#if __CUDA_ARCH__ >= 1200 && __CUDA_ARCH__ < 1210
+  static constexpr int D = 2;
+#else
   static constexpr int D = 4;
+#endif
   Word w[WARPS][D][M][32];   // a lane's words
   uint4 s[WARPS][D][M][4];   // the group's scales, read by t
   uint2 x[WARPS][D][4][32];  // a lane's x0 then x1 inputs, h = 0 and 1
-
   // Group g into stage g % D: words (half jh of each lane's uint4 when Word is uint2), scales, the rows' inputs.
   __device__ __forceinline__ void issue(int g, int wi, int lane, int t, int jh, const uint4* blk,
                                         const __nv_bfloat16* x0, const __nv_bfloat16* x1, bool v0, bool v1) {
