@@ -114,7 +114,12 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
             .cs = cv(attn.Ref, table),
             .o = cv(attn.Ref, px.row(s.o, c.heads * D * 2)),
         };
-        try attn.encodeDecode(&x.p.attn, e, b, .{ .rows = px.rows, .heads = c.heads, .out = .bf16 });
+        const call: attn.Call = .{ .rows = px.rows, .heads = c.heads, .out = .bf16 };
+        if (ratio == 0) {
+            try attn.encodeDecodeSwa(&x.p.attn, e, b, call);
+        } else {
+            try attn.encodeDecodeComp(&x.p.attn, e, b, call, px.keys(ratio));
+        }
     }
     e.barrier();
     try output(x, e, w);
