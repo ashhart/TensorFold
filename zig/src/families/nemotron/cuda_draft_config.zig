@@ -82,9 +82,7 @@ pub const Config = struct {
             .head_dim = try int(o, "head_dim"),
             // the reference reads dflash_config's block_size, else the top-level one
             .block = try int(if (d.object.get("block_size")) |_| d.object else o, "block_size"),
-            .mask = @intCast(try whole(d.object, "mask_token_id")),
-            .parallel = @intCast(if (d.object.get("parallel_drafting_token_id")) |v| (if (v == .integer) v.integer else 0) else 0),
-            .parallel_declared = d.object.get("parallel_drafting_token_id") != null,
+            .mask = 0, // checked below, once the vocabulary is read
             .window = try int(o, "sliding_window"),
             .group = try int(d.object, "conv_group_size"),
             .rank = 0,
@@ -94,6 +92,11 @@ pub const Config = struct {
             .taps = @splat(0),
             .n_taps = 0,
         };
+        c.mask = try token(d.object.get("mask_token_id") orelse return error.BadDraftConfig, c.vocab, .mask);
+        if (d.object.get("parallel_drafting_token_id")) |v| {
+            c.parallel = try token(v, c.vocab, .parallel);
+            c.parallel_declared = true;
+        }
         // dflash_config.causal: the vendored default decides the block's mask; only the
 
         // declared-false shape (the NVIDIA drafter's) is accepted, a true one refuses.
@@ -226,7 +229,26 @@ fn int(o: std.json.ObjectMap, key: []const u8) !usize {
     return v;
 }
 
-/// A token id: any whole number.
+/// The token-id fields, each with its own refusal.
+const TokenField = enum { mask, parallel };
+
+/// A token id the drafter writes into its frames: a JSON integer read wide, in u32 and below the vocabulary.
+fn token(v: std.json.Value, vocab: usize, field: TokenField) !u32 {
+    const out_of_range = switch (field) {
+        .mask => error.DraftMaskTokenOutOfRange,
+        .parallel => error.DraftParallelTokenOutOfRange,
+    };
+    const wide: i128 = switch (v) {
+        .integer => |i| i,
+        // past i64, std.json keeps the digits: a whole number that big is out of range, else malformed
+        .number_string => |digits| std.fmt.parseInt(i128, digits, 10) catch |e| return if (e == error.Overflow) out_of_range else error.BadDraftConfig,
+        else => return error.BadDraftConfig,
+    };
+    if (wide < 0 or wide > std.math.maxInt(u32) or wide >= vocab) return out_of_range;
+    return @intCast(wide);
+}
+
+/// A size, count or divisor's whole number.
 fn whole(o: std.json.ObjectMap, key: []const u8) !usize {
     const v = o.get(key) orelse return error.BadDraftConfig;
     if (v != .integer or v.integer < 0) return error.BadDraftConfig;
@@ -387,4 +409,31 @@ test "the LiLiCorr config with a DFlash2 selector becomes the dflash2 kind and t
         defer a.free(scaled);
         break :blk (try Config.parse(a, scaled, bolt_target)).embed_scale;
     });
+}
+
+test "the LiLiCorr config's token ids are refused by field when past u32 or the vocabulary of 131072" {
+    const a = std.testing.allocator;
+    const cases = [_]struct { from: []const u8, to: []const u8, want: anyerror }{
+        .{ .from = "\"mask_token_id\":990", .to = "\"mask_token_id\":131072", .want = error.DraftMaskTokenOutOfRange },
+        .{ .from = "\"mask_token_id\":990", .to = "\"mask_token_id\":4294967296", .want = error.DraftMaskTokenOutOfRange },
+        .{ .from = "\"mask_token_id\":990", .to = "\"mask_token_id\":99999999999999999999999", .want = error.DraftMaskTokenOutOfRange },
+        .{ .from = "\"mask_token_id\":990", .to = "\"mask_token_id\":990.0", .want = error.BadDraftConfig },
+        .{ .from = "\"mask_token_id\":990,", .to = "\"mask_token_id\":990,\"parallel_drafting_token_id\":131072,", .want = error.DraftParallelTokenOutOfRange },
+        .{ .from = "\"mask_token_id\":990,", .to = "\"mask_token_id\":990,\"parallel_drafting_token_id\":4294967296,", .want = error.DraftParallelTokenOutOfRange },
+        .{ .from = "\"mask_token_id\":990,", .to = "\"mask_token_id\":990,\"parallel_drafting_token_id\":-1,", .want = error.DraftParallelTokenOutOfRange },
+        .{ .from = "\"mask_token_id\":990,", .to = "\"mask_token_id\":990,\"parallel_drafting_token_id\":\"7\",", .want = error.BadDraftConfig },
+    };
+    for (cases) |k| {
+        const text = try std.mem.replaceOwned(u8, a, lilicorr_config, k.from, k.to);
+        defer a.free(text);
+        try std.testing.expect(!std.mem.eql(u8, text, lilicorr_config));
+        try std.testing.expectError(k.want, Config.parse(a, text, bolt_target));
+    }
+    // the last ids the vocabulary holds still parse, and a declared parallel token is kept
+    const edge = try std.mem.replaceOwned(u8, a, lilicorr_config, "\"mask_token_id\":990,", "\"mask_token_id\":131071,\"parallel_drafting_token_id\":131071,");
+    defer a.free(edge);
+    const c = try Config.parse(a, edge, bolt_target);
+    try std.testing.expectEqual(@as(u32, 131071), c.mask);
+    try std.testing.expect(c.parallel_declared);
+    try std.testing.expectEqual(@as(u32, 131071), c.parallel);
 }
