@@ -428,13 +428,14 @@ pub fn parseTfpnV4Bytes(bytes: []const u8) Error!ParsedShard {
     const sc_off: usize = @intCast(hdr.off_scales);
     const bi_off: usize = @intCast(hdr.off_biases);
     const wt_off: usize = @intCast(hdr.off_weights);
+
+    if (meta_off > sc_off or meta_bytes > sc_off - meta_off) return error.Tfq3BadBounds;
+    if (sc_off > bi_off or hdr.total_scale_halfs > (bi_off - sc_off) / @sizeOf(u16)) return error.Tfq3BadBounds;
+    if (bi_off > wt_off or hdr.total_scale_halfs > (wt_off - bi_off) / @sizeOf(u16)) return error.Tfq3BadBounds;
+    if (wt_off > bytes.len or hdr.total_weight_words > (bytes.len - wt_off) / @sizeOf(u32)) return error.Tfq3BadBounds;
+
     const sc_bytes = @as(usize, @intCast(hdr.total_scale_halfs)) * @sizeOf(u16);
     const wt_bytes = @as(usize, @intCast(hdr.total_weight_words)) * @sizeOf(u32);
-
-    if (meta_off + meta_bytes > sc_off) return error.Tfq3BadBounds;
-    if (sc_off + sc_bytes > bi_off) return error.Tfq3BadBounds;
-    if (bi_off + sc_bytes > wt_off) return error.Tfq3BadBounds;
-    if (wt_off + wt_bytes > bytes.len) return error.Tfq3BadBounds;
 
     const metas = std.mem.bytesAsSlice(TfpnTensorMeta, bytes[meta_off .. meta_off + meta_bytes]);
     for (metas) |*m| {
@@ -447,7 +448,7 @@ pub fn parseTfpnV4Bytes(bytes: []const u8) Error!ParsedShard {
         const exp_wd: u64 = @intCast(expectedWordCount(m.R, m.C, m.b_bits));
         if (m.word_count != exp_wd) return error.Tfq3BadTensorMeta;
         if (@as(u64, m.sc_off) + exp_sc > hdr.total_scale_halfs) return error.Tfq3BadBounds;
-        if (m.word_off + m.word_count > hdr.total_weight_words) return error.Tfq3BadBounds;
+        if (m.word_off > hdr.total_weight_words or m.word_count > hdr.total_weight_words - m.word_off) return error.Tfq3BadBounds;
     }
 
     return .{
@@ -670,4 +671,58 @@ test "tfq3 tffpw v4 shard write, parse, and profile checks" {
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(scales), std.mem.sliceAsBytes(parsed.scales));
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(biases), std.mem.sliceAsBytes(parsed.biases));
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(weights), std.mem.sliceAsBytes(parsed.weights));
+}
+
+test "tfq3 TFPN v4 header: bounds checks refuse offsets whose sums wrap u64" {
+    const a = std.testing.allocator;
+    const buf = try a.alloc(u8, 4 * page_size);
+    defer a.free(buf);
+    @memset(buf, 0);
+
+    const good = TfpnHeader{
+        .off_meta = @sizeOf(TfpnHeader),
+        .off_scales = page_size,
+        .off_biases = 2 * page_size,
+        .off_weights = 3 * page_size,
+        .total_weight_words = page_size / @sizeOf(u32),
+    };
+    @memcpy(buf[0..@sizeOf(TfpnHeader)], std.mem.asBytes(&good));
+    _ = try parseTfpnV4Bytes(buf);
+
+    const bad_headers = [_]TfpnHeader{
+        // meta table end wraps u64 back below off_scales
+        .{ .num_tensors = 1, .off_meta = std.math.maxInt(u64) - @sizeOf(TfpnTensorMeta) + 1, .off_scales = page_size, .off_biases = 2 * page_size, .off_weights = 3 * page_size, .total_weight_words = page_size / @sizeOf(u32) },
+        // total_scale_halfs * 2 wraps to zero
+        .{ .off_meta = @sizeOf(TfpnHeader), .off_scales = page_size, .off_biases = 2 * page_size, .off_weights = 3 * page_size, .total_scale_halfs = @as(u64, 1) << 63, .total_weight_words = page_size / @sizeOf(u32) },
+        // total_weight_words * 4 wraps to zero
+        .{ .off_meta = @sizeOf(TfpnHeader), .off_scales = page_size, .off_biases = 2 * page_size, .off_weights = 3 * page_size, .total_weight_words = @as(u64, 1) << 62 },
+        // off_weights + wt_bytes wraps to an in-file offset
+        .{ .off_meta = @sizeOf(TfpnHeader), .off_scales = page_size, .off_biases = 2 * page_size, .off_weights = std.math.maxInt(u64) - page_size + 1, .total_weight_words = page_size / @sizeOf(u32) },
+    };
+    for (bad_headers) |h| {
+        @memcpy(buf[0..@sizeOf(TfpnHeader)], std.mem.asBytes(&h));
+        try std.testing.expectError(error.Tfq3BadBounds, parseTfpnV4Bytes(buf));
+    }
+
+    // a tensor's word_off + word_count wraps below total_weight_words
+    const hw = TfpnHeader{
+        .num_tensors = 1,
+        .off_meta = @sizeOf(TfpnHeader),
+        .off_scales = page_size,
+        .off_biases = 2 * page_size,
+        .off_weights = 3 * page_size,
+        .total_scale_halfs = expectedScaleCount(128, 128),
+        .total_weight_words = page_size / @sizeOf(u32),
+    };
+    @memcpy(buf[0..@sizeOf(TfpnHeader)], std.mem.asBytes(&hw));
+    const wc: u64 = @intCast(expectedWordCount(128, 128, 4));
+    const meta = TfpnTensorMeta{
+        .R = 128,
+        .C = 128,
+        .b_bits = 4,
+        .word_off = std.math.maxInt(u64) - wc + 1,
+        .word_count = wc,
+    };
+    @memcpy(buf[@sizeOf(TfpnHeader)..][0..@sizeOf(TfpnTensorMeta)], std.mem.asBytes(&meta));
+    try std.testing.expectError(error.Tfq3BadBounds, parseTfpnV4Bytes(buf));
 }
