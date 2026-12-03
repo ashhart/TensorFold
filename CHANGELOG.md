@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 on CUDA reports no structured-output support and refuses a named or `required` `tool_choice` with a 400 before any prompt work, instead of a late 500 (#6132).
+
 - Build: share one compiled test binary across filtered host test steps on the same unfiltered root module, removing 297 redundant compiles (#6184)
 
 - qwen3_5 cuda: exact prompt attention for 49-1,536-row chunks that fills the card (TF_QWEN_PROMPT_COOP, default off) (#6095). Thanks to @jojomondag.
