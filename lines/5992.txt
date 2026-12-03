@@ -1,0 +1,1 @@
+- ERNIE 5.5 on CUDA: the decode round on the lane core at one rank, on a cut-down synthetic folder with dense feed-forwards: greedy and sampled draws, four streams equal to each alone, prefill steps and a kept state drawing the same, and two virtual ranks byte-identical to the unsplit run. Nothing serves it yet (#5992, refs #4926).
