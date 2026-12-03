@@ -10,15 +10,18 @@ pub const alone_rows = 16;
 /// The inner cuts a merged forward holds at most: each chunk it joins has more than alone_rows rows.
 pub const most = @import("cuda_round.zig").max_rows / (alone_rows + 1) + 1;
 
-var flag: ?bool = null;
-var logged = false;
+var state: std.atomic.Value(u8) = .init(0); // 0 unread, 1 off, 2 on
+var logged: std.atomic.Value(bool) = .init(false);
 
 pub fn on() bool {
-    if (flag == null) {
+    var v = state.load(.monotonic);
+    if (v == 0) {
         const env = @import("sys").environment;
-        flag = env.value(bool, "TF_QWEN_STARTS_MERGE", @import("profile").lookup("TF_QWEN_STARTS_MERGE"), false) catch false;
+        const set = env.value(bool, "TF_QWEN_STARTS_MERGE", @import("profile").lookup("TF_QWEN_STARTS_MERGE"), false) catch false;
+        v = if (set) 2 else 1;
+        state.store(v, .monotonic);
     }
-    return flag.?;
+    return v == 2;
 }
 
 /// Whether `f`'s pass may merge: request starts cut it, no images, no MTP suffix cut, and `keeps` does not hold.
@@ -58,8 +61,7 @@ pub fn end(len: usize, chunks: []const u32, f: *Fill, max_rows: u32, most_rows: 
 
 /// Logged once, when the first forward merges.
 pub fn note(f: *const Fill, most_rows: usize) void {
-    if (f.n_pieces == 0 or logged) return;
-    logged = true;
+    if (f.n_pieces == 0 or logged.swap(true, .monotonic)) return;
     std.log.info("qwen3_5: TF_QWEN_STARTS_MERGE: request-start chunks run merged, up to {d} rows a forward", .{most_rows});
 }
 
