@@ -109,7 +109,7 @@ const Tally = struct {
             std.debug.print("  {s}: a quantized router, which the loader refuses\n", .{module});
             return;
         }
-        const g = ling.weights.proj.Reader.exl3Group(k.ck, module, nk[0], nk[1]) catch |err| {
+        const g = ling.weights.proj.Reader.exl3Group(k.ck, module, nk[0], nk[1], k.c.codebook) catch |err| {
             k.wrong += 1;
             if (k.wrong <= 10) std.debug.print("  {s}: {t}, not an EXL3 linear the loader takes\n", .{ module, err });
             return;

@@ -1,8 +1,9 @@
-//! Reader.exl3Group's codebook markers: one picks the codebook, two make the group ambiguous and refused.
+//! Reader.exl3Group's codebook markers: one picks the codebook, two are refused, and a declared one must match.
 const std = @import("std");
 const t = std.testing;
 const core = @import("core");
 const proj = @import("weights_proj.zig");
+const config = @import("config.zig");
 
 const fixture = core.checkpoint_fixture;
 const Codebook = @FieldType(proj.Reader.Group, "codebook");
@@ -11,6 +12,11 @@ const mul1 = std.mem.toBytes(@as(u32, 0x83DCD12D));
 
 /// Group `m` [128, 128] at 2 bits (trellis [8, 8, 32] int16, fp16 scales) with the markers named, read back.
 fn group(markers: []const []const u8) !proj.Reader.Group {
+    return declared(markers, null);
+}
+
+/// group, read against the codebook a config declares.
+fn declared(markers: []const []const u8, want: ?config.Codebook) !proj.Reader.Group {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -33,7 +39,7 @@ fn group(markers: []const []const u8) !proj.Reader.Group {
     try fixture.write(a, t.io, tmp.dir, "model.safetensors", entries.items);
     var ck = try core.Checkpoint.openModel(t.allocator, t.io, try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}));
     defer ck.close();
-    return proj.Reader.exl3Group(&ck, "m", 128, 128);
+    return proj.Reader.exl3Group(&ck, "m", 128, 128, want);
 }
 
 test "an EXL3 group takes its codebook from its one marker" {
@@ -44,4 +50,11 @@ test "an EXL3 group takes its codebook from its one marker" {
 
 test "an EXL3 group carrying both the mcg and the mul1 marker is refused" {
     try t.expectError(error.TwoCodebookMarkers, group(&.{ "mcg", "mul1" }));
+}
+
+test "a codebook the config declares must match the group's markers" {
+    try t.expectEqual(Codebook.mul1, (try declared(&.{"mul1"}, .mul1)).codebook);
+    try t.expectEqual(Codebook.inst3, (try declared(&.{}, .inst3)).codebook);
+    try t.expectError(error.CodebookDiffers, declared(&.{}, .mcg));
+    try t.expectError(error.CodebookDiffers, declared(&.{"mul1"}, .mcg));
 }
