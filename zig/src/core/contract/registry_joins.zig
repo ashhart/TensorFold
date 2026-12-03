@@ -154,7 +154,8 @@ pub const all_metal = @import("penalties_records.zig").records ++
     @import("uocr_records.zig").records ++
     @import("bolt_records.zig").records ++
     @import("steer_records.zig").metal ++
-    @import("ricursive_records.zig").records;
+    @import("ricursive_records.zig").records ++
+    @import("dory_metal_records.zig").records;
 pub const landed_cuda = registry.cuda ++ @import("muse_cuda_records.zig").cuda ++
     @import("dory_cuda_records.zig").cuda ++
     registry.gradient_pending ++
@@ -219,4 +220,5 @@ test {
     _ = @import("hy4_engram_fp8_records.zig");
     _ = @import("hy4_mla_paged_records.zig");
     _ = @import("hy4_index_paged_records.zig");
+    _ = @import("dory_metal_records.zig");
 }

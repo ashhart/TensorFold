@@ -65,6 +65,7 @@ pub const Engine = struct {
                 .gpa = gpa,
                 .k = cfg.k,
                 .prior = cfg.depth_prior,
+                .lone_prior = cfg.lone_depth_prior,
                 .most_drafts = cfg.most_drafts,
                 .shared_cap = cfg.shared_mtp_cap,
                 .family_costs = &cfg.family_costs,
@@ -302,7 +303,7 @@ pub const Engine = struct {
                     const chain = if (p.branch_from > 0) ds[0..p.branch_from] else ds[0..own_end];
                     var chain_kept: usize = 0;
                     for (path[1..]) |r| chain_kept += @intFromBool((p.branch_from == 0 or r < p.branch_from) and r < own_end);
-                    try e.rule.observeDepth(win.who(s), std.mem.max(u32, chain), @intCast(chain_kept));
+                    try e.rule.observeDepthFor(win.who(s), std.mem.max(u32, chain), @intCast(chain_kept), e.alone);
                 }
                 var kept_branch: u64 = 0; // the context's graft rows kept, then Recall's
                 var kept_recall: u64 = 0;
