@@ -31,6 +31,8 @@ pub fn main(init: std.process.Init) !void {
         "var log_err_count: usize = 0;\n" ++
             "var tf_filters: std.ArrayList([]const u8) = .empty;\n" ++
             "var tf_selected: std.ArrayList(usize) = .empty;\n" ++
+            "var tf_shard_index: usize = 0;\n" ++
+            "var tf_shard_count: usize = 1;\n" ++
             "fn tfIsUnnamed(name: []const u8) bool {\n" ++
             "    const idx = std.mem.lastIndexOf(u8, name, \".test_\") orelse return false;\n" ++
             "    const suffix = name[idx + \".test_\".len ..];\n" ++
@@ -44,6 +46,10 @@ pub fn main(init: std.process.Init) !void {
             "        if (std.mem.indexOf(u8, name, flt) != null) return true;\n" ++
             "    }\n" ++
             "    return false;\n" ++
+            "}\n" ++
+            "fn tfSelected(name: []const u8, index: usize) bool {\n" ++
+            "    if (tf_shard_count > 1 and (index % tf_shard_count) != tf_shard_index) return false;\n" ++
+            "    return tfMatches(name);\n" ++
             "}",
         1,
     );
@@ -57,7 +63,13 @@ pub fn main(init: std.process.Init) !void {
         "        } else if (std.mem.startsWith(u8, arg, \"--cache-dir\")) {\n" ++
             "            opt_cache_dir = arg[\"--cache-dir=\".len..];\n" ++
             "        } else if (std.mem.startsWith(u8, arg, \"--tf-filter=\")) {\n" ++
-            "            tf_filters.append(std.heap.page_allocator, arg[\"--tf-filter=\".len..]) catch @panic(\"OOM\");",
+            "            tf_filters.append(std.heap.page_allocator, arg[\"--tf-filter=\".len..]) catch @panic(\"OOM\");\n" ++
+            "        } else if (std.mem.startsWith(u8, arg, \"--tf-shard=\")) {\n" ++
+            "            const spec = arg[\"--tf-shard=\".len..];\n" ++
+            "            const slash = std.mem.indexOfScalar(u8, spec, '/') orelse @panic(\"bad --tf-shard\");\n" ++
+            "            tf_shard_index = std.fmt.parseInt(usize, spec[0..slash], 10) catch @panic(\"bad --tf-shard\");\n" ++
+            "            tf_shard_count = std.fmt.parseInt(usize, spec[slash + 1 ..], 10) catch @panic(\"bad --tf-shard\");\n" ++
+            "            if (tf_shard_count == 0 or tf_shard_index >= tf_shard_count) @panic(\"bad --tf-shard\");",
         1,
     );
 
@@ -81,7 +93,7 @@ pub fn main(init: std.process.Init) !void {
         "                const test_fns = builtin.test_functions;\n" ++
             "                tf_selected.clearRetainingCapacity();\n" ++
             "                for (test_fns, 0..) |test_fn, orig_i| {\n" ++
-            "                    if (tfMatches(test_fn.name)) try tf_selected.append(std.heap.page_allocator, orig_i);\n" ++
+            "                    if (tfSelected(test_fn.name, orig_i)) try tf_selected.append(std.heap.page_allocator, orig_i);\n" ++
             "                }\n" ++
             "                const names = try gpa.alloc(u32, tf_selected.items.len);\n" ++
             "                defer gpa.free(names);\n" ++
@@ -114,7 +126,7 @@ pub fn main(init: std.process.Init) !void {
         out,
         "    for (test_fn_list, 0..) |test_fn, i| {",
         "    for (test_fn_list, 0..) |test_fn, i| {\n" ++
-            "        if (!tfMatches(test_fn.name)) continue;",
+            "        if (!tfSelected(test_fn.name, i)) continue;",
         1,
     );
 
