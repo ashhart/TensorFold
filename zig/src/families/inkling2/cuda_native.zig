@@ -140,6 +140,7 @@ pub const OpenedDrafter = struct {
     ctx: *anyopaque,
     close: *const fn (*anyopaque) void,
     reserve: *const fn (*anyopaque, u32) anyerror!void,
+    first_rows: bool = true, // DSpark's drafts are verified on the target backend, so its logprob rows stand
 };
 
 fn closeDrafter(ptr: *anyopaque) void {
