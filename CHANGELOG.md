@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `engines/vulkan_tf`: `server.zig` split into modules under 600 lines (moves only).
+
 - CUDA: opt-in lossless ByteHinge embedding storage for Qwen3.8-27B NVFP4 (#6086). Thanks to @Maharajahu.
 
 - DFlash: a drafter config that omits `num_target_layers` takes the admitted target's layer count instead of being refused.
