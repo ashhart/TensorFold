@@ -70,3 +70,13 @@ test "shard: two ranks take whole key heads with their query groups, 128-wide ex
     try std.testing.expect(one.whole() and one.heads.len() == 48 and one.inter.len() == 2304);
     try std.testing.expectError(error.BadSplit, Share.of(&c, 201088, 0, 3));
 }
+
+test "shard: a BF16 head's 201,024 rows split in 16-row units, the experts still in 128-column blocks" {
+    const c: cfg.Config = .{};
+    const r0 = try Share.ofUnits(&c, 201024, 128, 16, 0, 2);
+    const r1 = try Share.ofUnits(&c, 201024, 128, 16, 1, 2);
+    try std.testing.expectEqual(Span{ .lo = 0, .hi = 100512 }, r0.vocab);
+    try std.testing.expectEqual(Span{ .lo = 100512, .hi = 201024 }, r1.vocab);
+    try std.testing.expectEqual(Span{ .lo = 1152, .hi = 2304 }, r1.inter);
+    try std.testing.expectError(error.BadSplit, Share.ofUnits(&c, 201024, 128, 128, 0, 2));
+}
