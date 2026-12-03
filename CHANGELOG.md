@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Team Drift step 1: hand a kept prompt state to another session of the same model (#2349) (#5729). Thanks to @ThinkOffApp.
+
 - Inkling 2 Mini on Metal: the prompt kernel reads its key tiles from the cache on M5 (a round at 96K context 28.6 to 21.5 ms, a 45K prompt 1,892 to 2,078 tok/s) (#4645). Thanks to @sethforprivacy.
 
 - Build: the host grammar checks reuse the target grammar library only when the CPU model and features match, so an AVX-512 build no longer crashes the checks on a host without it.
