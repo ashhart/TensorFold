@@ -383,6 +383,7 @@ pub const Worker = struct {
     fn write(w: *Worker, j: *Job) !void {
         for (j.files) |*f| {
             if (j.sliced) {
+                // Blocks per check and holds no lock, so the engine's charges and gathers keep running.
                 while (!f.ready.load(.acquire)) {
                     if (!w.valid(j)) return error.Cancelled;
                     if (j.abandoned.load(.acquire)) return j.abandon_err orelse error.Cancelled;
@@ -558,4 +559,11 @@ test "rows io: an eviction's promises leave out the job it cannot trust" {
     try testing.expect(set.contains(chain.stem(named(3))));
     try w.promisedExcept(testing.allocator, &set, null);
     try testing.expectEqual(@as(u32, 3), set.count());
+}
+
+test "rows io: the idle nap blocks instead of spinning a core" {
+    const began = nowNs();
+    for (0..5) |_| nap();
+    // Five 1 ms sleeps cannot finish this fast unless nap yields instead of sleeping.
+    try testing.expect(nowNs() - began >= 2 * std.time.ns_per_ms);
 }
