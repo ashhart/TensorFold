@@ -183,7 +183,25 @@ const CacheProbe = struct {
     }
 };
 
-test "Flash Next constraint: empty and populated driver caches remain untouched" {
+/// The constrained store's snapshots over the fake backend a reply runs on (`Cache.on`).
+const Constrained = struct {
+    var fake: ?*lanes.fake.Fake = null; // the drops after a reply (deinit) find the fake here
+    var saves: usize = 0;
+    const vtable: api.prompt_cache.Snapshots.VTable = .{ .bytes = CacheProbe.bytes, .save = save, .restore = restore, .drop = drop };
+    fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
+        const target: *lanes.fake.Fake = @ptrCast(@alignCast(run.Cache.of(ptr).on orelse return error.NoConstrainedReply));
+        saves += 1;
+        return target.save(@ptrCast(@alignCast(owner.?)), at);
+    }
+    fn restore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) !void {
+        return error.BackendRestores;
+    }
+    fn drop(_: *anyopaque, saved: api.prompt_cache.Saved) void {
+        fake.?.drop(saved);
+    }
+};
+
+test "Flash Next constraint: an own store (image prompts) keeps and resumes its states, and the driver's stays untouched" {
     const old = lanes.grammar_fake.install();
     defer _ = lanes.grammar.swapLibrary(old);
     var compiler = lanes.grammar_fake.compiler();
@@ -191,41 +209,200 @@ test "Flash Next constraint: empty and populated driver caches remain untouched"
     for ([_]bool{ false, true }) |populated| {
         var target: lanes.fake.Fake = .{ .gpa = a };
         defer target.deinit();
+        Constrained.fake = &target;
+        Constrained.saves = 0;
         var probe: CacheProbe = .{ .target = &target };
-        const Driver = struct { cache: ?api.prompt_cache.Store };
-        var driver: Driver = .{ .cache = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .min_gap = 1, .min_prompt = 0, .chunk = 4 }, 1 << 20) };
-        defer driver.cache.?.deinit();
-        const store = &driver.cache.?;
+        var driver = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .min_gap = 1, .min_prompt = 0, .chunk = 4 }, 1 << 20);
+        defer driver.deinit();
         if (populated) {
             var early = try lanes.Stream.init(a, .{ .id = "driver", .prompt = prompt[0..4], .max_new = 1 });
             defer early.deinit(a);
             try target.backend().prefill(&early);
             defer target.backend().release(&early);
-            try std.testing.expect(store.keep(&prompt, 4, &early, &.{}, &.{}));
+            try std.testing.expect(driver.keep(&prompt, 4, &early, &.{}, &.{}));
         }
-        const before = store.*;
-        const saved = if (populated) store.entries.items[0].* else null;
-        const image: []const u32 = if (saved) |s| try a.dupe(u32, @as(*std.ArrayList(u32), @ptrCast(@alignCast(s.saved))).items) else &.{};
-        defer a.free(image);
+        const before = driver;
+        const saved = if (populated) driver.entries.items[0].* else null;
         const callbacks = .{ probe.saves, probe.restores, probe.drops };
-        var box: Box = .{};
-        defer box.tokens.deinit(a);
+        var slot: ?*run.Cache = null;
+        defer if (slot) |c| c.deinit();
         const request: api.Request = .{ .prompt = &prompt, .chunks = &.{ 0, 4, 8, 12 }, .history_len = 8, .max_tokens = 24, .structure = .{ .kind = .json, .compiler = &compiler } };
-        const f = try run.run(a, io, target.backend(), facts, .{ .lanes = 1, .structures = true }, run.isolatedCache(&driver), 1, &request, box.hooks());
-        try std.testing.expectEqual(api.Reason.length, f.reason);
-        try std.testing.expectEqual(@as(usize, 24), box.tokens.items.len);
-        try std.testing.expectEqual(@as(u32, 0), box.cached);
-        try std.testing.expectEqualDeep(before.rules, store.rules);
-        try std.testing.expectEqualDeep(before.counts, store.counts);
-        try std.testing.expectEqual(before.held, store.held);
-        try std.testing.expectEqual(before.clock, store.clock);
-        try std.testing.expectEqual(before.entries.items.len, store.entries.items.len);
-        try std.testing.expectEqual(before.shared_keys.items.len, store.shared_keys.items.len);
-        try std.testing.expectEqualDeep(callbacks, .{ probe.saves, probe.restores, probe.drops });
-        if (saved) |s| {
-            try std.testing.expectEqualDeep(s, store.entries.items[0].*);
-            try std.testing.expectEqualSlices(u32, image, @as(*std.ArrayList(u32), @ptrCast(@alignCast(s.saved))).items);
+        var cached: [2]u32 = undefined;
+        var tokens: [2][]u32 = undefined;
+        for (&cached, &tokens, 1..) |*c, *t, id| {
+            const cache = (try run.Cache.open(a, &slot, &driver, &Constrained.vtable)).?;
+            var box: Box = .{};
+            defer box.tokens.deinit(a);
+            const f = try run.run(a, io, target.backend(), facts, .{ .lanes = 1, .structures = true }, cache.begin(&driver, &target), id, &request, box.hooks());
+            cache.end(&driver);
+            try std.testing.expectEqual(api.Reason.length, f.reason);
+            c.* = box.cached;
+            t.* = try a.dupe(u32, box.tokens.items);
         }
+        defer for (tokens) |t| a.free(t);
+        try std.testing.expectEqual(@as(u32, 0), cached[0]);
+        try std.testing.expectEqual(@as(u32, 8), cached[1]); // the history mark: the prefix every next turn shares
+        try std.testing.expectEqualSlices(u32, tokens[0], tokens[1]);
+        try std.testing.expect(Constrained.saves > 0 and slot.?.store.entries.items.len > 0);
+        // The driver's store: same rules, counts, entries and callbacks; its budget leaves the constrained states room.
+        try std.testing.expectEqualDeep(before.rules, driver.rules);
+        try std.testing.expectEqualDeep(before.counts, driver.counts);
+        try std.testing.expectEqual(before.held, driver.held);
+        try std.testing.expectEqual(before.entries.items.len, driver.entries.items.len);
+        try std.testing.expectEqualDeep(callbacks, .{ probe.saves, probe.restores, probe.drops });
+        if (saved) |e| try std.testing.expectEqualDeep(e, driver.entries.items[0].*);
+        try std.testing.expectEqual((1 << 20) - slot.?.store.held, driver.budget);
         try std.testing.expectEqual(@as(usize, 0), target.lanes.count());
     }
+}
+
+/// The fake's prompt calls: four rows at a time, as a backend with a four-row step cuts them.
+fn fourRows(_: void, at: u32, end: u32) u32 {
+    return @min(4, end - at);
+}
+
+test "Flash Next constraint: an own store resumes a request with no chunk starts, as the server sends it, at the backend's cuts" {
+    const old = lanes.grammar_fake.install();
+    defer _ = lanes.grammar.swapLibrary(old);
+    var compiler = lanes.grammar_fake.compiler();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    // server.zig plans chunk starts only for an engine with a prefill step; Flash Next's host advertises none
+    const sent: api.Request = .{ .prompt = &prompt, .history_len = 8, .max_tokens = 24, .structure = .{ .kind = .json, .compiler = &compiler } };
+    for ([_]bool{ false, true }) |plan| {
+        var target: lanes.fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        Constrained.fake = &target;
+        var probe: CacheProbe = .{ .target = &target };
+        var driver = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .min_gap = 1, .min_prompt = 0, .chunk = 4 }, 1 << 20);
+        defer driver.deinit();
+        var slot: ?*run.Cache = null;
+        defer if (slot) |c| c.deinit();
+        var cached: [2]u32 = undefined;
+        var tokens: [2][]u32 = undefined;
+        for (&cached, &tokens, 1..) |*c, *t, id| {
+            const cache = (try run.Cache.open(a, &slot, &driver, &Constrained.vtable)).?;
+            const store = cache.begin(&driver, &target);
+            // the reply's request: unchanged as sent (#5982 alone), or with the backend's cuts as its chunk starts
+            const strict = if (plan) try run.planned(a, &sent, store, {}, fourRows) else sent;
+            defer run.unplanned(a, &strict, &sent);
+            if (plan) try std.testing.expectEqualSlices(u32, &.{ 0, 4, 8, 12 }, strict.chunks);
+            var box: Box = .{};
+            defer box.tokens.deinit(a);
+            const f = try run.run(a, io, target.backend(), facts, .{ .lanes = 1, .structures = true }, store, id, &strict, box.hooks());
+            cache.end(&driver);
+            try std.testing.expectEqual(api.Reason.length, f.reason);
+            c.* = box.cached;
+            t.* = try a.dupe(u32, box.tokens.items);
+        }
+        defer for (tokens) |t| a.free(t);
+        try std.testing.expectEqual(@as(u32, 0), cached[0]);
+        // the device run's 0 without the cuts: a planned store keeps only at chunk starts, and the request names none
+        try std.testing.expectEqual(@as(u32, if (plan) 8 else 0), cached[1]);
+        try std.testing.expectEqualSlices(u32, tokens[0], tokens[1]);
+    }
+}
+
+/// Rows of a Metal prompt call (prefill_metal.rows) at positions under the step's halving: the staggered split.
+fn metalRows(_: void, at: u32, end: u32) u32 {
+    return @intCast(@import("stagger").next(end - at, 8192, 4096).rows);
+}
+
+/// A backend whose call to a start differs from its call to the end: half the rows left, two or fewer whole.
+fn halves(_: void, at: u32, end: u32) u32 {
+    return if (end - at > 2) (end - at + 1) / 2 else end - at;
+}
+
+test "Flash Next constraint: strict replies' chunk starts are where an uncached pass cuts, and a start that moves a call is left out" {
+    for ([_]struct { u32, []const u32 }{ .{ 4821, &.{0} }, .{ 16384, &.{0} }, .{ 20000, &.{ 0, 10000 } }, .{ 40001, &.{ 0, 13334, 26668 } } }) |c| {
+        const got = try run.cuts(a, c[0], {}, metalRows);
+        defer a.free(got);
+        try std.testing.expectEqualSlices(u32, c[1], got); // 4821, the reporter's prompt: one call, so no state to keep
+        for (got, 0..) |at, k| try std.testing.expectEqual(if (k + 1 < got.len) got[k + 1] - at else c[0] - at, metalRows({}, at, c[0]));
+    }
+    const got = try run.cuts(a, 16, {}, halves); // the calls 0, 8, 12, 14 cut; a pass told 8 would call 4 rows first
+    defer a.free(got);
+    try std.testing.expectEqualSlices(u32, &.{0}, got);
+    var store = api.prompt_cache.Store.init(a, .{ .ptr = undefined, .vtable = &Constrained.vtable }, .{ .planned = true }, 0);
+    defer store.deinit();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    const named: api.Request = .{ .prompt = &prompt, .chunks = &.{ 0, 4 }, .max_tokens = 1 };
+    // one start: the request as sent
+    const whole = try run.planned(a, &.{ .prompt = &prompt, .max_tokens = 1 }, &store, {}, halves);
+    try std.testing.expectEqual(@as(usize, 0), whole.chunks.len);
+    try std.testing.expectEqual(named.chunks.ptr, (try run.planned(a, &named, &store, {}, fourRows)).chunks.ptr);
+    try std.testing.expectEqual(@as(usize, 0), (try run.planned(a, &.{ .prompt = &prompt, .max_tokens = 1 }, null, {}, fourRows)).chunks.len);
+}
+
+test "Flash Next constraint: strict text replies keep and resume in the ordinary store, and a plain reply's state serves them" {
+    const old = lanes.grammar_fake.install();
+    defer _ = lanes.grammar.swapLibrary(old);
+    var compiler = lanes.grammar_fake.compiler();
+    const prompt = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    // the request as the server sends it: no chunk starts; the history ends before the generation prompt
+    const sent: api.Request = .{ .prompt = &prompt, .history_len = 8, .max_tokens = 24, .structure = .{ .kind = .json, .compiler = &compiler } };
+    for ([_]bool{ false, true }) |plain_first| {
+        var target: lanes.fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        Constrained.fake = &target;
+        var probe: CacheProbe = .{ .target = &target };
+        // the ordinary store's rules (flashnext_host.zig): any row, warm passes kept
+        var ordinary = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .lookahead = 1, .chunk = 1, .warm = .on }, 1 << 20);
+        defer ordinary.deinit();
+        if (plain_first) { // a plain reply's pass kept its state at 4
+            var early = try lanes.Stream.init(a, .{ .id = "plain", .prompt = prompt[0..4], .max_new = 1 });
+            defer early.deinit(a);
+            try target.backend().prefill(&early);
+            defer target.backend().release(&early);
+            try std.testing.expect(ordinary.keep(&prompt, 4, &early, &.{}, &.{}));
+        }
+        var slot: ?*run.Cache = null;
+        defer if (slot) |c| c.deinit();
+        var cached: [2]u32 = undefined;
+        var tokens: [2][]u32 = undefined;
+        for (&cached, &tokens, 1..) |*c, *t, id| {
+            const picked = try run.pick(a, &slot, &ordinary, &sent, &Constrained.vtable, &target);
+            defer run.done(picked, &ordinary);
+            try std.testing.expect(picked.shared and picked.store == &ordinary);
+            var box: Box = .{};
+            defer box.tokens.deinit(a);
+            const f = try run.run(a, io, target.backend(), facts, .{ .lanes = 1, .structures = true }, picked.store, id, &sent, box.hooks());
+            try std.testing.expectEqual(api.Reason.length, f.reason);
+            c.* = box.cached;
+            t.* = try a.dupe(u32, box.tokens.items);
+        }
+        defer for (tokens) |t| a.free(t);
+        try std.testing.expectEqual(@as(u32, if (plain_first) 4 else 0), cached[0]);
+        try std.testing.expectEqual(@as(u64, 1 << 20), ordinary.budget); // its states hold none of the ordinary room
+        try std.testing.expectEqualSlices(u32, tokens[0], tokens[1]);
+        try std.testing.expect(slot == null); // no store of its own
+        try std.testing.expect(ordinary.counts.hits >= 1 and ordinary.counts.kept >= 1); // strict lookups and keeps
+    }
+}
+
+test "Flash Next constraint: an image prompt's strict reply keeps its own store, and none without the ordinary one" {
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    Constrained.fake = &target;
+    var probe: CacheProbe = .{ .target = &target };
+    var ordinary = api.prompt_cache.Store.init(a, .{ .ptr = &probe, .vtable = &.{ .bytes = CacheProbe.bytes, .save = CacheProbe.save, .restore = CacheProbe.restore, .drop = CacheProbe.drop } }, .{ .lookahead = 1, .chunk = 1, .warm = .on }, 1 << 20);
+    defer ordinary.deinit();
+    var slot: ?*run.Cache = null;
+    defer if (slot) |c| c.deinit();
+    const pixels = [_]f32{0};
+    const image: api.Image = .{ .pixels = &pixels, .gh = 1, .gw = 1, .at = 1, .tokens = 1 };
+    const prompt = [_]u32{ 1, 2, 3, 4 };
+    const pictured: api.Request = .{ .prompt = &prompt, .images = &.{image}, .max_tokens = 1 };
+    const picked = try run.pick(a, &slot, &ordinary, &pictured, &Constrained.vtable, &target);
+    try std.testing.expect(!picked.shared and picked.own == slot.? and picked.store == &slot.?.store);
+    run.done(picked, &ordinary);
+    try std.testing.expectEqual(ordinary.budget, @as(u64, 1 << 20)); // its states leave the ordinary store all the room
+    const text: api.Request = .{ .prompt = &prompt, .max_tokens = 1 };
+    const none = try run.pick(a, &slot, null, &text, &Constrained.vtable, &target);
+    try std.testing.expect(none.store == null and !none.shared);
+}
+
+test "Flash Next constraint: a host that keeps no prompt states gives strict replies none" {
+    var slot: ?*run.Cache = null;
+    try std.testing.expect((try run.Cache.open(a, &slot, null, &Constrained.vtable)) == null);
+    try std.testing.expect(slot == null);
 }

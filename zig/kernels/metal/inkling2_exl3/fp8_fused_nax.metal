@@ -1,4 +1,4 @@
-// Fused native 128x128 OCP E4M3FN Block-FP8 NAX proj6 and wo_conv_partial (0-ULP exact).
+// Fused native 128x128 OCP E4M3FN Block-FP8 NAX proj6 and 32-col wo_conv_partial (0-ULP exact).
 
 struct InkFp8Proj6Args {
   uint rows, k, kb, nq;
@@ -100,7 +100,7 @@ inline void ink_fp8_sink_exact_ks(const device bfloat* Xr, const device bfloat* 
   }
 }
 
-// Per-band 0-B-TG 0-ULP BF16 sink for 4-SG prefill pf64.
+// Per-band 0-B-TG 0-ULP BF16 sink for 4-SG and prefill proj6.
 inline void ink_fp8_sink_exact_band(const device bfloat* Xr, const device bfloat* Wc, device bfloat* Yr,
                                     uint rows_rem, uint n_rem, uint k, uint ldy, uint bb, short2 home) {
   const uint steps = k / 128u;
@@ -122,7 +122,6 @@ inline void ink_fp8_sink_exact_band(const device bfloat* Xr, const device bfloat
   ink_fp8_store_one_band16(acc_lo, acc_hi, Yr, ldy, bb, rows_rem, n_rem, home);
 }
 
-// Unified proj6 tile selector (col_tile = 32 for decode, 64 for pf64).
 struct InkFp8Proj6Sel {
   const device bfloat* px;
   const device uchar* pw;
@@ -166,8 +165,8 @@ inline InkFp8Proj6Sel ink_fp8_proj6_select(
   return s;
 }
 
-template <uint BANDS, uint NSG, bool ROWS8>
-inline void ink_fp8_proj6_ks(
+template <uint NSG_K, bool ROWS8, bool PREFETCH>
+inline void ink_fp8_proj6_u4(
     const device bfloat* xq, const device bfloat* xk, const device bfloat* xv,
     const device uchar* wq, const device uchar* wk, const device uchar* wv,
     const device uchar* wr, const device uchar* wg, const device bfloat* ws,
@@ -176,7 +175,7 @@ inline void ink_fp8_proj6_ks(
     device bfloat* yq, device bfloat* yk, device bfloat* yv,
     device bfloat* yr, device bfloat* yg, device bfloat* ys,
     constant InkFp8Proj6Args& a, uint2 tg, uint sg, uint lane, threadgroup float* tg_part) {
-  constexpr uint TG_ROWS = ROWS8 ? 8u : (16u * BANDS);
+  constexpr uint TG_ROWS = ROWS8 ? 8u : 16u;
   const uint row0 = tg.y * TG_ROWS;
   if (row0 >= a.rows) return;
   const uint rows_rem = min(a.rows - row0, TG_ROWS);
@@ -184,19 +183,19 @@ inline void ink_fp8_proj6_ks(
   const InkFp8Proj6Sel s = ink_fp8_proj6_select<32u>(xq, xk, xv, wq, wk, wv, wr, wg, sq, sk, sv, sr, sg_s, yq, yk, yv, yr, yg, a, tg.x);
   if (!s.valid || s.o_sg >= s.pn) return;
   if (s.is_sink) {
-    ink_fp8_sink_exact_ks<BANDS, NSG, ROWS8>(
+    ink_fp8_sink_exact_ks<1u, NSG_K, ROWS8>(
         xq + ulong(row0) * a.k, ws + ulong(s.o_sg) * a.k, ys + ulong(row0) * a.ns + s.o_sg,
         rows_rem, min(a.ns - s.o_sg, 32u), a.k, a.ns, sg, lane, home, tg_part);
     return;
   }
   const uint n_rem = min(s.pn - s.o_sg, 32u);
-  tfp::frag<float> tot_lo[BANDS], tot_hi[BANDS];
-  ink_fp8_nax_accum_ks<BANDS, NSG, ROWS8>(
+  tfp::frag<float> tot_lo[1], tot_hi[1];
+  ink_fp8_nax_accum_u4<1u, 1u, NSG_K, ROWS8, PREFETCH>(
       s.px + ulong(row0) * a.k, s.pw, s.ps, rows_rem, s.pn, a.k, a.kb, s.prb, s.pdt, a.k, s.o_sg, sg, lane, home, tg_part, tot_lo, tot_hi);
-  if (sg == 0u) ink_fp8_store_bands<BANDS, ROWS8>(tot_lo, tot_hi, s.py + ulong(row0) * s.pn + s.o_sg, s.pn, rows_rem, n_rem, home);
+  if (sg == 0u) ink_fp8_store_bands<1u, ROWS8>(tot_lo, tot_hi, s.py + ulong(row0) * s.pn + s.o_sg, s.pn, rows_rem, n_rem, home);
 }
 
-[[kernel, max_total_threads_per_threadgroup(192)]] void tf_ink2_fp8_proj6_nax_r8(
+[[kernel, max_total_threads_per_threadgroup(96)]] void tf_ink2_fp8_proj6_nax_r8(
     const device bfloat* xq [[buffer(0)]], const device bfloat* xk [[buffer(1)]], const device bfloat* xv [[buffer(2)]],
     const device uchar* wq [[buffer(3)]], const device uchar* wk [[buffer(4)]], const device uchar* wv [[buffer(5)]],
     const device uchar* wr [[buffer(6)]], const device uchar* wg [[buffer(7)]], const device bfloat* ws [[buffer(8)]],
@@ -206,11 +205,11 @@ inline void ink_fp8_proj6_ks(
     device bfloat* yr [[buffer(17)]], device bfloat* yg [[buffer(18)]], device bfloat* ys [[buffer(19)]],
     constant InkFp8Proj6Args& a [[buffer(20)]], uint2 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tg_part[5 * 256];
-  ink_fp8_proj6_ks<1u, 6u, true>(xq, xk, xv, wq, wk, wv, wr, wg, ws, sq, sk, sv, sr, sg_s, yq, yk, yv, yr, yg, ys, a, tg, sg, lane, tg_part);
+  threadgroup float tg_part[2 * 256];
+  ink_fp8_proj6_u4<3u, true, true>(xq, xk, xv, wq, wk, wv, wr, wg, ws, sq, sk, sv, sr, sg_s, yq, yk, yv, yr, yg, ys, a, tg, sg, lane, tg_part);
 }
 
-[[kernel, max_total_threads_per_threadgroup(192)]] void tf_ink2_fp8_proj6_nax_r16(
+[[kernel, max_total_threads_per_threadgroup(96)]] void tf_ink2_fp8_proj6_nax_r16(
     const device bfloat* xq [[buffer(0)]], const device bfloat* xk [[buffer(1)]], const device bfloat* xv [[buffer(2)]],
     const device uchar* wq [[buffer(3)]], const device uchar* wk [[buffer(4)]], const device uchar* wv [[buffer(5)]],
     const device uchar* wr [[buffer(6)]], const device uchar* wg [[buffer(7)]], const device bfloat* ws [[buffer(8)]],
@@ -220,8 +219,8 @@ inline void ink_fp8_proj6_ks(
     device bfloat* yr [[buffer(17)]], device bfloat* yg [[buffer(18)]], device bfloat* ys [[buffer(19)]],
     constant InkFp8Proj6Args& a [[buffer(20)]], uint2 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tg_part[5 * 512];
-  ink_fp8_proj6_ks<1u, 6u, false>(xq, xk, xv, wq, wk, wv, wr, wg, ws, sq, sk, sv, sr, sg_s, yq, yk, yv, yr, yg, ys, a, tg, sg, lane, tg_part);
+  threadgroup float tg_part[2 * 512];
+  ink_fp8_proj6_u4<3u, false, true>(xq, xk, xv, wq, wk, wv, wr, wg, ws, sq, sk, sv, sr, sg_s, yq, yk, yv, yr, yg, ys, a, tg, sg, lane, tg_part);
 }
 
 [[kernel, max_total_threads_per_threadgroup(96)]] void tf_ink2_fp8_proj6_nax_r32(
@@ -235,7 +234,7 @@ inline void ink_fp8_proj6_ks(
     constant InkFp8Proj6Args& a [[buffer(20)]], uint2 tg [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float tg_part[2 * 512];
-  ink_fp8_proj6_ks<1u, 3u, false>(xq, xk, xv, wq, wk, wv, wr, wg, ws, sq, sk, sv, sr, sg_s, yq, yk, yv, yr, yg, ys, a, tg, sg, lane, tg_part);
+  ink_fp8_proj6_u4<3u, false, true>(xq, xk, xv, wq, wk, wv, wr, wg, ws, sq, sk, sv, sr, sg_s, yq, yk, yv, yr, yg, ys, a, tg, sg, lane, tg_part);
 }
 
 [[kernel, max_total_threads_per_threadgroup(128)]] void tf_ink2_fp8_proj6_nax_r64(
@@ -321,48 +320,56 @@ inline void ink_fp8_proj6_ks(
   ink_fp8_store_coop(tot, s.py + ulong(row0) * s.pn + s.o_sg, s.pn, rows_rem, n_rem);
 }
 
-// 16-col 2D-SG (NSG_M x NSG_K) FP8 wo + linear/tree static conv + attention_partial (0-ULP exact).
+// 16-col coalesced uint4 + shuffle transpose + LUT NAX wo + linear/tree conv + partial (144 TGs).
 template <uint NSG_M, uint NSG_K, bool ROWS8>
-inline void ink_fp8_wo_conv_partial_n16(
+inline void ink_fp8_wo_conv_n16_u4(
     const device bfloat* X, const device uchar* W, const device uchar* S,
     const device InkFp8ConvSeg* segs, const device InkFp8TreeSeg* tsegs,
     const device bfloat* conv_w, const device bfloat* p_in,
     device bfloat* blocks, device float* partial,
     constant InkFp8WoConvArgs& a, uint tg_x, uint sg, uint lane, threadgroup float* tg_part) {
-  constexpr short E_CNT = ROWS8 ? 4 : 8;
-  constexpr uint E_SLOTS = uint(E_CNT);
   constexpr uint NSG = NSG_M * NSG_K;
+  constexpr short E_CNT = ROWS8 ? 4 : 8;
+  constexpr uint E_SLOTS = ROWS8 ? 4u : 8u;
   const uint o_sg = tg_x * 16u;
   if (o_sg >= a.n) return;
-  const uint sg_m = sg / NSG_K, sg_k = sg % NSG_K;
-  const uint r_off = sg_m * 16u;
+  const uint sg_m = (NSG_M == 1u) ? 0u : (sg / NSG_K);
+  const uint sg_k = (NSG_M == 1u) ? sg : (sg % NSG_K);
+  const uint r_off = sg_m * (ROWS8 ? 8u : 16u);
   const bool band_live = (r_off < a.rows);
-  const bool full_band = !ROWS8 && (r_off + 16u <= a.rows);
+  const uint rows_rem = band_live ? min(a.rows - r_off, ROWS8 ? 8u : 16u) : 0u;
   const short2 home = tfp::frag_home(ushort(lane));
   const uint hy = uint(home.y), hx = uint(home.x);
+  const bool p0 = (lane & 1u) != 0u, p1 = (lane & 8u) != 0u;
   const bool full_n = (o_sg + 16u <= a.n);
-  const bool v0 = full_n || (o_sg + hy < a.n);
-  const bool v1 = full_n || (o_sg + hy + 8u < a.n);
-  const device uint* w0 = v0 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy) * a.k + hx) : nullptr;
-  const device uint* w1 = v1 ? reinterpret_cast<const device uint*>(W + ulong(o_sg + hy + 8u) * a.k + hx) : nullptr;
+  const bool v0 = full_n || (o_sg + hy < a.n), v1 = full_n || (o_sg + hy + 8u < a.n);
+  const device uchar* w0 = v0 ? (W + ulong(o_sg + hy) * a.k + hx * 4u) : nullptr;
+  const device uchar* w1 = v1 ? (W + ulong(o_sg + hy + 8u) * a.k + hx * 4u) : nullptr;
   const bool block128 = (a.row_block == 128u);
   const ulong rb128 = ulong(o_sg >> 7);
-  const uint m_stride = (NSG_K - 1u) * 32u * E_SLOTS;
-
+  const uint m_stride = (NSG_K - 1u) * (32u * E_SLOTS);
+  const device bfloat* Xm = X + ulong(r_off) * a.k;
+  const bool full_band = ROWS8 ? (rows_rem >= 8u) : (rows_rem >= 16u);
   tfp::frag<float> acc_lo(0.0f);
+
   for (uint cb0 = 0u; cb0 < a.kb; cb0 += NSG_K) {
     const uint cb = cb0 + sg_k;
-    tfp::frag<float> plo(0.0f), dummy(0.0f);
+    tfp::frag<float> plo(0.0f);
     if (band_live && cb < a.kb) {
-      const uint k_base = cb * 128u, off_cb = cb * 32u;
-      for (uint kk = 0u; kk < 8u; ++kk) {
-        const uint off4 = off_cb + kk * 4u;
-        const tfp::frag<bfloat> b0(
-            (full_n || v0) ? ink_fp8_unpack4(w0[off4]) : bfloat4(bfloat(0.0f)),
-            (full_n || v1) ? ink_fp8_unpack4(w1[off4]) : bfloat4(bfloat(0.0f)));
-        tfp::frag<bfloat> fa;
-        ink_fp8_x_frag<ROWS8>(fa, X, a.k, r_off, k_base + kk * 16u, home, a.rows, full_band);
-        ink2_mma(plo, dummy, fa, b0, b0);
+      const uint k_base = cb * 128u;
+      for (uint seg = 0u; seg < 2u; ++seg) {
+        const uint boff = k_base + seg * 64u;
+        const uint4 q0 = (full_n || v0) ? uint4(*reinterpret_cast<const device packed_uint4*>(w0 + boff)) : uint4(0u);
+        const uint4 q1 = (full_n || v1) ? uint4(*reinterpret_cast<const device packed_uint4*>(w1 + boff)) : uint4(0u);
+        const uint4 t0 = ink_fp8_xpose4(q0, p0, p1);
+        const uint4 t1 = ink_fp8_xpose4(q1, p0, p1);
+        TF_UNROLL for (uint kk = 0u; kk < 4u; ++kk) {
+          const tfp::frag<bfloat> b0(ink_fp8_unpack4(t0[kk]), ink_fp8_unpack4(t1[kk]));
+          tfp::frag<bfloat> fa;
+          ink_fp8_x_frag<ROWS8>(fa, Xm, a.k, 0u, boff + kk * 16u, home, rows_rem, full_band);
+          tfp::frag<float> dummy(0.0f);
+          ink2_mma(plo, dummy, fa, b0, b0);
+        }
       }
       if (sg_k > 0u) {
         threadgroup float* dst = tg_part + sg_m * m_stride + (sg_k - 1u) * (32u * E_SLOTS) + lane * E_SLOTS;
@@ -414,13 +421,13 @@ inline void ink_fp8_wo_conv_partial_n16(
   const uint c = o_sg + lane;
   if (c >= a.n) return;
   const size_t w = a.n;
-  const float4 ww = float4(*(const device bfloat4*)(conv_w + c * 4u));
+  const float4 ww = float4(*reinterpret_cast<const device bfloat4*>(conv_w + c * 4u));
   const float norm = precise::sqrt(5.0f);
 
   for (uint si = sg; si < a.n_segs; si += NSG) {
     const device InkFp8ConvSeg& seg = segs[si];
-    device bfloat* hist = (device bfloat*)seg.hist0;
-    device bfloat* staged = (device bfloat*)seg.staged0;
+    device bfloat* hist = reinterpret_cast<device bfloat*>(seg.hist0);
+    device bfloat* staged = reinterpret_cast<device bfloat*>(seg.staged0);
     const size_t seg_row0 = size_t((seg.raw0 - a.raw_base) >> 1u) / w;
     const bfloat h0 = hist[c], h1 = hist[w + c], h2 = hist[2u * w + c];
     staged[c] = h0;
@@ -488,18 +495,18 @@ inline void ink_fp8_wo_conv_partial_n16(
     constant InkFp8WoConvArgs& a [[buffer(9)]], uint tg_x [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float tg_part[11 * 128];
-  ink_fp8_wo_conv_partial_n16<1u, 12u, true>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
+  ink_fp8_wo_conv_n16_u4<1u, 12u, true>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
 }
 
-[[kernel, max_total_threads_per_threadgroup(384)]] void tf_ink2_fp8_wo_conv_partial_nax_r16(
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_ink2_fp8_wo_conv_partial_nax_r16(
     const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]], const device uchar* S [[buffer(2)]],
     const device InkFp8ConvSeg* segs [[buffer(3)]], const device InkFp8TreeSeg* tsegs [[buffer(4)]],
     const device bfloat* conv_w [[buffer(5)]], const device bfloat* p_in [[buffer(6)]],
     device bfloat* blocks [[buffer(7)]], device float* partial [[buffer(8)]],
     constant InkFp8WoConvArgs& a [[buffer(9)]], uint tg_x [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup float tg_part[11 * 256];
-  ink_fp8_wo_conv_partial_n16<1u, 12u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
+  threadgroup float tg_part[7 * 256];
+  ink_fp8_wo_conv_n16_u4<1u, 8u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
 }
 
 [[kernel, max_total_threads_per_threadgroup(384)]] void tf_ink2_fp8_wo_conv_partial_nax_r32(
@@ -510,7 +517,7 @@ inline void ink_fp8_wo_conv_partial_n16(
     constant InkFp8WoConvArgs& a [[buffer(9)]], uint tg_x [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float tg_part[2 * 5 * 256];
-  ink_fp8_wo_conv_partial_n16<2u, 6u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
+  ink_fp8_wo_conv_n16_u4<2u, 6u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
 }
 
 [[kernel, max_total_threads_per_threadgroup(512)]] void tf_ink2_fp8_wo_conv_partial_nax_r64(
@@ -521,5 +528,5 @@ inline void ink_fp8_wo_conv_partial_n16(
     constant InkFp8WoConvArgs& a [[buffer(9)]], uint tg_x [[threadgroup_position_in_grid]],
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   threadgroup float tg_part[4 * 3 * 256];
-  ink_fp8_wo_conv_partial_n16<4u, 4u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
+  ink_fp8_wo_conv_n16_u4<4u, 4u, false>(X, W, S, segs, tsegs, conv_w, p_in, blocks, partial, a, tg_x, sg, lane, tg_part);
 }

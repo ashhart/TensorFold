@@ -1,0 +1,112 @@
+//! One forward: embeddings, the layer stack, the LM head and the GPU argmax in one command buffer.
+const model = @import("model.zig");
+const kops = @import("kernels_ops.zig");
+const std = @import("std");
+const Model = model.Model;
+const ceilDiv = model.ceilDiv;
+const transferToComputeBarrier = model.transferToComputeBarrier;
+
+pub fn forwardInternal(self: *Model, tokens: []const u32, want_logits: bool, all_row_logits: bool, advance_pos: bool) !u32 {
+    if (tokens.len == 0) return error.EmptyPrompt;
+    if (tokens.len > self.max_rows) return error.BatchTooLarge;
+    const rows: u32 = @intCast(tokens.len);
+    if (@as(usize, self.pos) + rows > self.max_context) return error.ContextLengthExceeded;
+
+    try self.ctx.upload(self.tokens_buf, 0, std.mem.sliceAsBytes(tokens));
+
+    const c = self.c;
+    const h: u32 = @intCast(c.hidden_size);
+
+    // Record entire forward pass (optional verify snapshot + all layers + LM head + argmax) into ONE CommandBuffer.
+    const cb = self.ctx.beginCommandBuffer();
+    if (!advance_pos) {
+        var did_snap = false;
+        if (self.gdn_conv_buf.len > 0 and self.verify_snap_gdn_conv != null) {
+            cb.copyBuffer(self.verify_snap_gdn_conv.?, 0, self.gdn_conv_buf, 0, self.gdn_conv_buf.len);
+            did_snap = true;
+        }
+        if (self.gdn_state_buf.len > 0 and self.verify_snap_gdn_state != null) {
+            cb.copyBuffer(self.verify_snap_gdn_state.?, 0, self.gdn_state_buf, 0, self.gdn_state_buf.len);
+            did_snap = true;
+        }
+        if (self.mamba_conv_state_buf.len > 0 and self.verify_snap_mamba_conv != null) {
+            cb.copyBuffer(self.verify_snap_mamba_conv.?, 0, self.mamba_conv_state_buf, 0, self.mamba_conv_state_buf.len);
+            did_snap = true;
+        }
+        if (self.mamba_ssm_state_buf.len > 0 and self.verify_snap_mamba_ssm != null) {
+            cb.copyBuffer(self.verify_snap_mamba_ssm.?, 0, self.mamba_ssm_state_buf, 0, self.mamba_ssm_state_buf.len);
+            did_snap = true;
+        }
+        if (self.short_conv_state_buf.len > 0 and self.verify_snap_sc != null) {
+            cb.copyBuffer(self.verify_snap_sc.?, 0, self.short_conv_state_buf, 0, self.short_conv_state_buf.len);
+            did_snap = true;
+        }
+        if (did_snap) transferToComputeBarrier(self.ctx, cb.handle);
+    }
+    var enc = cb.beginCompute();
+
+    // 1. Embedding lookup -> h_buf (+ optional VLM vision embedding splice).
+    enc.setPipeline(self.p.embed);
+    enc.setBuffer(self.tokens_buf, 0, 0);
+    enc.setRef(self.w.embed.codes, 1);
+    enc.setRef(self.w.embed.scales, 2);
+    enc.setRef(self.w.embed.biases, 3);
+    enc.setBuffer(self.h_buf, 0, 4);
+    enc.setU32Pair(h, rows, 5);
+    enc.setF32U32(c.embed_scale, 0, 6);
+    enc.dispatchGroups(ceilDiv(h, kops.vec_wg_size), rows, 1);
+    enc.barrier();
+
+    if (self.splice_embs_ref) |vref| {
+        enc.setPipeline(self.p.splice_embs_f32.?);
+        enc.setBuffer(self.h_buf, 0, 0);
+        enc.setRef(vref, 1);
+        enc.setBuffer(self.splice_idx_buf.?, 0, 2);
+        enc.setU32Pair(h, rows, 3);
+        enc.dispatchGroups(ceilDiv(h, kops.vec_wg_size), rows, 1);
+        enc.barrier();
+    }
+
+    // 2. Layer 0..L-1 transformer stack (dedicated Ergo path or standard transformer stack).
+    if (c.arch == .ergo) {
+        self.forwardErgoLayers(&enc, rows, want_logits, all_row_logits);
+    } else {
+        self.forwardStackLayers(&enc, rows, want_logits, all_row_logits, advance_pos);
+    }
+
+    // 3. LM head + optional softcap + GPU argmax on final token (or all rows for verify).
+    if (want_logits) {
+        const logit_rows: u32 = if (all_row_logits) rows else 1;
+        const out_logits = if (all_row_logits) self.verify_logits_buf.? else self.logits_buf;
+        _ = self.dispatchLinear(&enc, self.normed_buf.view(0), self.w.lm_head, out_logits.view(0), logit_rows, false);
+        enc.barrier();
+
+        const vocab: u32 = @intCast(c.vocab_size);
+        if (c.final_logit_softcap > 0.0) {
+            const total_l = logit_rows * vocab;
+            enc.setPipeline(self.p.logit_softcap.?);
+            enc.setBuffer(out_logits, 0, 0);
+            enc.setU32Pair(total_l, 0, 1);
+            enc.setF32U32(c.final_logit_softcap, 0, 2);
+            enc.dispatchGroups(ceilDiv(total_l, kops.vec_wg_size), 1, 1);
+            enc.barrier();
+        }
+
+        enc.setPipeline(self.p.argmax_f32);
+        enc.setBuffer(out_logits, 0, 0);
+        enc.setBuffer(self.out_tok_buf, 0, 1);
+        enc.setU32Pair(vocab, logit_rows, 2);
+        enc.dispatchGroups(1, logit_rows, 1);
+    }
+
+    enc.end();
+    try cb.commit();
+    try self.ctx.waitIdle();
+
+    if (advance_pos) self.pos += rows;
+    if (!want_logits or all_row_logits) return 0;
+
+    var out_tok: u32 = 0;
+    try self.ctx.download(self.out_tok_buf, 0, std.mem.asBytes(&out_tok));
+    return out_tok;
+}

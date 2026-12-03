@@ -52,12 +52,14 @@ def masked(text: str) -> str:
     """`text` with comments, multi-line strings, and string contents but import paths blanked, offsets kept."""
     out = []
     for line in text.split("\n"):
-        if LINE_STRING.match(line):
+        if "\\\\" in line and LINE_STRING.match(line):
             out.append(" " * len(line))
             continue
-        line = STRING.sub(lambda m: m.group(0) if line[:m.start()].endswith("@import(") else
-                          '"' + " " * (len(m.group(0)) - 2) + '"', line)
-        line = CHAR.sub(lambda m: "'" + " " * (len(m.group(0)) - 2) + "'", line)
+        if '"' in line:
+            line = STRING.sub(lambda m: m.group(0) if line[:m.start()].endswith("@import(") else
+                              '"' + " " * (len(m.group(0)) - 2) + '"', line)
+        if "'" in line:
+            line = CHAR.sub(lambda m: "'" + " " * (len(m.group(0)) - 2) + "'", line)
         cut = line.find("//")
         out.append(line if cut < 0 else line[:cut] + " " * (len(line) - cut))
     return "\n".join(out)
@@ -96,10 +98,15 @@ def arguments(code: str, text: str, open_at: int) -> tuple[list[str], int]:
 
 def map_names(code: str) -> set[str]:
     """The identifiers in one file that hold an environment map or Process: declared with its type, or unwrapped."""
-    held = set(MAP_DECL.findall(code)) | {"environ_map"}
-    held |= set(re.findall(r"\b(\w+)\s*:\s*(?:@import\(\"sys\"\)\.|[\w.]*\.)?environment\.Process\b", code))
-    for alias in MAP_TYPE.findall(code):
-        held |= set(re.findall(rf"\b(\w+)\s*:\s*[?*\s]*(?:const\s+)?{alias}\b", code))
+    held = {"environ_map"}
+    if "Environ.Map" in code:
+        held |= set(MAP_DECL.findall(code))
+        for alias in MAP_TYPE.findall(code):
+            held |= set(re.findall(rf"\b(\w+)\s*:\s*[?*\s]*(?:const\s+)?{alias}\b", code))
+    if "environment.Process" in code:
+        held |= set(re.findall(r"\b(\w+)\s*:\s*(?:@import\(\"sys\"\)\.|[\w.]*\.)?environment\.Process\b", code))
+    if not any(name in code for name in held):
+        return held
     while True:
         more = {m["new"] for pattern in MAP_ALIAS for m in pattern.finditer(code) if m["old"] in held} - held
         if not more:
@@ -181,22 +188,29 @@ def calls(src: Source, pattern: re.Pattern, index: int, consts: dict, test: bool
 
 def base(src: Source, fields: set[str], consts: dict) -> list[Read]:
     """getenv under any receiver, the test runner's environment, getter parameters and gets on environment maps."""
-    found = calls(src, GETENV, 0, consts)
-    testing = "|".join(["testing"] + sorted(src.aliases.get("testing", set())))
-    for method, index in TEST_ENV:
-        rx = re.compile(rf"(?<![\w])(?:[\w.]*\.)?(?:{testing})\.environ\.{method}\(")
-        found += calls(src, rx, index, consts, test=True)
-    held = map_names(src.code)
-    types = "|".join([GETTER_TYPE] + [rf"{a}\b" for a in GETTER_ALIAS.findall(src.code)])
-    for getter in sorted(set(re.findall(rf"\b(\w+)\s*:\s*(?:comptime\s+)?(?:{types})", src.code))):
-        found += calls(src, re.compile(rf"(?<![\w.]){getter}\("), 0, consts)
-    on_map = lambda m: (m.group(2) in held and not m.group(1)) or (m.group(1) and m.group(2) in fields)
-    return found + calls(src, MAP_GET, 0, consts, keep=on_map)
+    code = src.code
+    found = calls(src, GETENV, 0, consts) if "getenv(" in code else []
+    if ".environ." in code:
+        testing = "|".join(["testing"] + sorted(src.aliases.get("testing", set())))
+        for method, index in TEST_ENV:
+            if f".environ.{method}(" in code:
+                rx = re.compile(rf"(?<![\w])(?:[\w.]*\.)?(?:{testing})\.environ\.{method}\(")
+                found += calls(src, rx, index, consts, test=True)
+    if "*const" in code:
+        types = "|".join([GETTER_TYPE] + [rf"{a}\b" for a in GETTER_ALIAS.findall(code)])
+        for getter in sorted(set(re.findall(rf"\b(\w+)\s*:\s*(?:comptime\s+)?(?:{types})", code))):
+            if f"{getter}(" in code:
+                found += calls(src, re.compile(rf"(?<![\w.]){getter}\("), 0, consts)
+    if ".get(" in code or ".getPtr(" in code:
+        held = map_names(code)
+        on_map = lambda m: (m.group(2) in held and not m.group(1)) or (m.group(1) and m.group(2) in fields)
+        found += calls(src, MAP_GET, 0, consts, keep=on_map)
+    return found
 
 
 def map_fields(sources: list[Source]) -> set[str]:
     """Every identifier declared with the environment map's type anywhere, for `x.field.get(` receivers."""
-    return {n for s in sources for n in MAP_DECL.findall(s.code)} | {"environ_map"}
+    return {n for s in sources if "Environ.Map" in s.code for n in MAP_DECL.findall(s.code)} | {"environ_map"}
 
 
 def file_consts(sources: list[Source]) -> dict[str, dict[str, str]]:

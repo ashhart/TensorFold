@@ -16,6 +16,8 @@ test {
     _ = @import("weights/projection.zig");
     _ = @import("weights/checkpoint_test.zig");
     _ = @import("weights/checkpoint_hf_test.zig");
+    _ = @import("weights/nvfp4_shape_test.zig");
+    _ = @import("weights/mtp_source_test.zig");
     _ = @import("weights/real_test.zig");
     @import("std").testing.refAllDecls(slicing);
     _ = @import("config.zig");

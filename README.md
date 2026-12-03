@@ -35,7 +35,7 @@ lists the archive's requirements.
 
 ```sh
 sh -c 'set -e
-V=1.3.7
+V=1.3.8
 case "$(uname -m)" in
   aarch64|arm64) PLATFORM=linux-aarch64 ;;
   x86_64) PLATFORM=linux-x86_64 ;;

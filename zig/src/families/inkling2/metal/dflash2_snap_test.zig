@@ -162,6 +162,7 @@ const SyntheticEnv = struct {
             .weights = undefined,
             .weight_plan = undefined,
             .attention = undefined,
+            .relbias_min = 0,
             .glue = undefined,
             .experts = undefined,
             .loop = undefined,

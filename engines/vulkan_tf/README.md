@@ -99,3 +99,12 @@ The default is `2048`.
 | `Inkling-2-Mini` Prefill (`4K` / `8K` / `16K` / `32K`) | 415.1 tok/s (`pp613`) | 457.3 tok/s (`pp613`) | **2,235.7 / 2,211.0 / 1,980.7 / 1,719.3 tok/s** | **5.39x / 4.89x faster** |
 | `Inkling-2-Mini` Standalone Decode (`tg`) | 30.5-31.8 tok/s | 36.2-36.9 tok/s | **59.0 tok/s** (lossless QK4) | **+86% / +60% faster** |
 | `Inkling-2-Mini-Prime` Lossless Speculative Decode (`--dflash2`) | N/A | N/A | **104.4 tok/s** greedy (**85.1** code / **97.8** reason / **130.3** math), **93.1 tok/s** at `T=1.0`, **50.7 tok/s** at `128K` | **3.3x-4.2x ROCm / 2.8x-3.5x Vulkan** |
+
+## Ergo configuration
+
+Ergo reads the published `local_attention_window`, `global_attention_every_n_layers`,
+`moe_routed_scaling_factor`, `first_dense_intermediate_size` and `num_dense_blocks` fields.
+The first dense width is separate from the routed expert width. Missing or malformed required
+geometry and policy fields are refused with the field name. The implemented routing policy is
+`sigmoid_topk` with `moe_expert_output_rms_norm` enabled. Other policies are refused.
+Supported Ergo geometry allows at most 256 experts and 128 layers; larger counts are refused by field name.

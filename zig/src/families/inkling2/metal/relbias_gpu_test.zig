@@ -133,22 +133,22 @@ const Recorder = struct {
     count: usize = 0,
     current: RecordedLaunch = undefined,
 
-    fn setPipeline(r: *Recorder, pipe: mtl.Pipeline) void {
+    pub fn setPipeline(r: *Recorder, pipe: mtl.Pipeline) void {
         r.current = .{ .pipe = pipe };
     }
-    fn setBuffer(r: *Recorder, _: mtl.Buffer, _: usize, slot: usize) void {
+    pub fn setBuffer(r: *Recorder, _: mtl.Buffer, _: usize, slot: usize) void {
         r.current.buffers |= @as(u16, 1) << @intCast(slot);
     }
-    fn setValue(r: *Recorder, value: anytype, slot: usize) void {
+    pub fn setValue(r: *Recorder, value: anytype, slot: usize) void {
         r.current.arg_slot = slot;
         r.current.arg_bytes = @sizeOf(@TypeOf(value));
     }
-    fn dispatchGroups(r: *Recorder, grid: mtl.Size, _: mtl.Size) void {
+    pub fn dispatchGroups(r: *Recorder, grid: mtl.Size, _: mtl.Size) void {
         r.current.grid = grid;
         r.launches[r.count] = r.current;
         r.count += 1;
     }
-    fn barrier(_: *Recorder) void {}
+    pub fn barrier(_: *Recorder) void {}
 };
 
 fn dummyPipeline(tag: usize) mtl.Pipeline {

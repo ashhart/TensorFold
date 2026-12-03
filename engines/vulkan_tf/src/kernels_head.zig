@@ -1,0 +1,185 @@
+//! The logits head as SPIR-V: argmax, softcap, and the f32/f16 conversions.
+const kernels_ops = @import("kernels_ops.zig");
+const std = @import("std");
+const Builder = kernels_ops.Builder;
+
+pub fn buildArgmaxF32(a: std.mem.Allocator) ![]u32 {
+    var b = Builder.init(a, 256, 1, 1);
+    defer b.deinit();
+
+    const tu32 = b.typeU32();
+    const tf32 = b.typeF32();
+    const shared_v = b.declareWorkgroupArray(tf32, 256);
+    const shared_i = b.declareWorkgroupArray(tu32, 256);
+
+    const logits = b.loadSlot(0);
+    const out_u32 = b.loadSlot(1);
+    const vocab_size = b.loadSlotU32Lo(2);
+    const rows_opt = b.loadSlotU32Hi(2);
+
+    const lid = b.localIdX();
+    const row = b.workgroupIdY();
+    const oob = b.ifBegin(b.logicalAnd(b.iNotEqual(rows_opt, b.constU32(0)), b.uGe(row, rows_opt)));
+    b.ret();
+    b.ifEnd(oob);
+
+    const row_base = b.addU64(logits, b.shlU64(b.mulU64(b.u32ToU64(row), b.u32ToU64(vocab_size)), 2));
+    const neg_max = b.constF32(-3.4028234e38);
+    const exp_mask = b.constU32(0x7F800000);
+    const sentinel = b.constU32(0xFFFFFFFF);
+
+    const best_v = b.declVarInit(tf32, neg_max);
+    const best_i = b.declVarInit(tu32, sentinel);
+    const idx_v = b.declVarInit(tu32, lid);
+
+    const lp = b.loopBegin();
+    const idx = b.loadVar(idx_v, tu32);
+    b.loopCond(lp, b.uLt(idx, vocab_size));
+    const v = b.loadF32(b.addrF32(row_base, idx));
+    const is_fin = b.iNotEqual(b.and32(b.bitcast(tu32, v), exp_mask), exp_mask);
+    const cur_v = b.loadVar(best_v, tf32);
+    const cur_i = b.loadVar(best_i, tu32);
+    const is_empty = b.iEqual(cur_i, sentinel);
+    const better = b.logicalOr(is_empty, b.logicalOr(b.fGt(v, cur_v), b.logicalAnd(b.fEq(v, cur_v), b.uLt(idx, cur_i))));
+    const wins = b.logicalAnd(is_fin, better);
+    b.storeVar(best_v, b.select(tf32, wins, v, cur_v));
+    b.storeVar(best_i, b.select(tu32, wins, idx, cur_i));
+    b.loopContinue(lp);
+    b.storeVar(idx_v, b.uadd(b.loadVar(idx_v, tu32), b.constU32(256)));
+    b.loopEnd(lp);
+
+    b.storeWorkgroup(shared_v, lid, b.loadVar(best_v, tf32));
+    b.storeWorkgroup(shared_i, lid, b.loadVar(best_i, tu32));
+    b.workgroupBarrier();
+
+    inline for (.{ 128, 64, 32, 16, 8, 4, 2, 1 }) |stride| {
+        const if_red = b.ifBegin(b.uLt(lid, b.constU32(stride)));
+        const other = b.uadd(lid, b.constU32(stride));
+        const av = b.loadWorkgroup(shared_v, lid);
+        const ai = b.loadWorkgroup(shared_i, lid);
+        const bv = b.loadWorkgroup(shared_v, other);
+        const bi = b.loadWorkgroup(shared_i, other);
+        const b_valid = b.iNotEqual(bi, sentinel);
+        const a_empty = b.iEqual(ai, sentinel);
+        const b_better = b.logicalOr(a_empty, b.logicalOr(b.fGt(bv, av), b.logicalAnd(b.fEq(bv, av), b.uLt(bi, ai))));
+        const b_wins = b.logicalAnd(b_valid, b_better);
+        b.storeWorkgroup(shared_v, lid, b.select(tf32, b_wins, bv, av));
+        b.storeWorkgroup(shared_i, lid, b.select(tu32, b_wins, bi, ai));
+        b.ifEnd(if_red);
+        b.workgroupBarrier();
+    }
+
+    const if_t0 = b.ifBegin(b.iEqual(lid, b.constU32(0)));
+    const winner = b.loadWorkgroup(shared_i, b.constU32(0));
+    const final_id = b.select(tu32, b.iEqual(winner, sentinel), b.constU32(0), winner);
+    b.storeU32(b.addrU32(out_u32, row), final_id);
+    b.ifEnd(if_t0);
+
+    return try b.finish();
+}
+
+pub fn buildF32ToF16(a: std.mem.Allocator) ![]u32 {
+    var b = Builder.init(a, 256, 1, 1);
+    defer b.deinit();
+
+    const tu32 = b.typeU32();
+    const tf32 = b.typeF32();
+    const tv2f32 = b.typeV2F32();
+    const tv2u32 = b.typeV2U32();
+
+    const src = b.loadSlot(0);
+    const dst = b.loadSlot(1);
+    const n_elems = b.loadSlotU32Lo(2);
+
+    const base = b.shl32(b.globalIdX(), b.constU32(2));
+    const oob = b.ifBegin(b.uGe(base, n_elems));
+    b.ret();
+    b.ifEnd(oob);
+
+    var if_vec = b.ifBegin(b.uLe(b.uadd(base, b.constU32(4)), n_elems));
+    const v4 = b.loadV4F32A(b.addU64(src, b.shlU64(b.u32ToU64(base), 2)), 4);
+    const x0 = b.compositeExtract(tf32, v4, 0);
+    const x1 = b.compositeExtract(tf32, v4, 1);
+    const x2 = b.compositeExtract(tf32, v4, 2);
+    const x3 = b.compositeExtract(tf32, v4, 3);
+    const p0 = b.packF16Pair(b.compositeConstruct(tv2f32, &.{ x0, x1 }));
+    const p1 = b.packF16Pair(b.compositeConstruct(tv2f32, &.{ x2, x3 }));
+    const dst_addr = b.addU64(dst, b.shlU64(b.u32ToU64(base), 1));
+    b.storePsb(tv2u32, dst_addr, b.compositeConstruct(tv2u32, &.{ p0, p1 }), 4);
+    b.elseBegin(&if_vec);
+    const i_v = b.declVarInit(tu32, base);
+    const lp = b.loopBegin();
+    const i = b.loadVar(i_v, tu32);
+    b.loopCond(lp, b.uLt(i, n_elems));
+    b.storeF32AsF16(b.addrF16(dst, i), b.loadF32(b.addrF32(src, i)));
+    b.loopContinue(lp);
+    b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(1)));
+    b.loopEnd(lp);
+    b.ifEnd(if_vec);
+
+    return try b.finish();
+}
+
+pub fn buildF16ToF32(a: std.mem.Allocator) ![]u32 {
+    var b = Builder.init(a, 256, 1, 1);
+    defer b.deinit();
+
+    const tu32 = b.typeU32();
+    const tf32 = b.typeF32();
+    const tv2u32 = b.typeV2U32();
+    const tv4f32 = b.typeV4F32();
+
+    const src = b.loadSlot(0);
+    const dst = b.loadSlot(1);
+    const n_elems = b.loadSlotU32Lo(2);
+
+    const base = b.shl32(b.globalIdX(), b.constU32(2));
+    const oob = b.ifBegin(b.uGe(base, n_elems));
+    b.ret();
+    b.ifEnd(oob);
+
+    var if_vec = b.ifBegin(b.uLe(b.uadd(base, b.constU32(4)), n_elems));
+    const src_addr = b.addU64(src, b.shlU64(b.u32ToU64(base), 1));
+    const pair = b.loadPsb(tv2u32, src_addr, 4);
+    const lo = b.unpackF16Pair(b.compositeExtract(tu32, pair, 0));
+    const hi = b.unpackF16Pair(b.compositeExtract(tu32, pair, 1));
+    const v4 = b.compositeConstruct(tv4f32, &.{
+        b.compositeExtract(tf32, lo, 0),
+        b.compositeExtract(tf32, lo, 1),
+        b.compositeExtract(tf32, hi, 0),
+        b.compositeExtract(tf32, hi, 1),
+    });
+    b.storeV4F32A(b.addU64(dst, b.shlU64(b.u32ToU64(base), 2)), v4, 4);
+    b.elseBegin(&if_vec);
+    const i_v = b.declVarInit(tu32, base);
+    const lp = b.loopBegin();
+    const i = b.loadVar(i_v, tu32);
+    b.loopCond(lp, b.uLt(i, n_elems));
+    b.storeF32(b.addrF32(dst, i), b.loadF16AsF32(b.addrF16(src, i)));
+    b.loopContinue(lp);
+    b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(1)));
+    b.loopEnd(lp);
+    b.ifEnd(if_vec);
+
+    return try b.finish();
+}
+
+pub fn buildLogitSoftcap(a: std.mem.Allocator) ![]u32 {
+    var b = Builder.init(a, 256, 1, 1);
+    defer b.deinit();
+
+    const logits = b.loadSlot(0);
+    const n_elems = b.loadSlotU32Lo(1);
+    const cap = b.loadSlotF32Lo(2);
+
+    const idx = b.globalIdX();
+    const oob = b.ifBegin(b.logicalOr(b.uGe(idx, n_elems), b.fLe(cap, b.constF32(0.0))));
+    b.ret();
+    b.ifEnd(oob);
+
+    const addr = b.addrF32(logits, idx);
+    const v = b.loadF32(addr);
+    const clamped = b.fClamp(b.fdiv(v, cap), b.constF32(-15.0), b.constF32(15.0));
+    b.storeF32(addr, b.fmul(cap, b.tanh(clamped)));
+    return try b.finish();
+}

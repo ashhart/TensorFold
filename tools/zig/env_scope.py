@@ -57,32 +57,41 @@ def scope_of(kind: str, name: str, dist: bool) -> str:
 class Imports:
     """Each source's @import targets, read once; a test block's imports count only for tests."""
 
-    def __init__(self, root: Path):
-        self.root, self.cache = root, {}
+    def __init__(self, root: Path, preloaded: dict | None = None):
+        self.root, self.preloaded, self.cache = root, preloaded or {}, {}
 
     def of(self, rel: str, tests: bool) -> list[str]:
         if rel not in self.cache:
-            path = self.root / rel
-            text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-            code, inside = masked_imports(text), test_lines(text)
-            found = [(code.count("\n", 0, m.start()) + 1, m.group(1)) for m in IMPORT.finditer(code)]
-            self.cache[rel] = ([t for _, t in found], [t for line, t in found if line not in inside])
+            src = self.preloaded.get(rel)
+            if src is not None:
+                text, masked_code, inside = src.text, src.code, src.tests
+            else:
+                path = self.root / rel
+                text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+                masked_code, inside = None, None
+            if "@import(" not in text:
+                self.cache[rel] = ([], [])
+            else:
+                code = masked_imports(text, masked_code)
+                inside = test_lines(text) if inside is None else inside
+                found = [(code.count("\n", 0, m.start()) + 1, m.group(1)) for m in IMPORT.finditer(code)]
+                self.cache[rel] = ([t for _, t in found], [t for line, t in found if line not in inside])
         return self.cache[rel][0 if tests else 1]
 
 
-def masked_imports(text: str) -> str:
+def masked_imports(text: str, code_text: str | None = None) -> str:
     """`text` without comments and multi-line strings, keeping string contents so import paths stay readable."""
     out = []
-    for line, code in zip(text.split("\n"), masked(text).split("\n")):
+    for line, code in zip(text.split("\n"), (masked(text) if code_text is None else code_text).split("\n")):
         cut = len(code.rstrip()) if "//" in line else len(line)
-        out.append("" if LINE_STRING.match(line) else line[:cut])
+        out.append("" if "\\\\" in line and LINE_STRING.match(line) else line[:cut])
     return "\n".join(out)
 
 
-def reach(root: Path, text: str) -> dict[str, set[str]]:
+def reach(root: Path, text: str, preloaded: dict | None = None) -> dict[str, set[str]]:
     """Each source under `root` that a compile step reaches, with the scopes of the steps that reach it."""
     found: dict[str, set[str]] = {}
-    files = Imports(root)
+    files = Imports(root, preloaded)
     sections = text.split(f"\n{SECTION}\n")
     for i, section in enumerate(sections):
         # an opt-in graph's release archive is not the one shipped, so it adds only tool and test scopes

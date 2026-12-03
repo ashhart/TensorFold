@@ -384,7 +384,10 @@ pub const Draft = struct {
     }
 
     pub fn selectHold(d: *Draft, ctx: *Ctx, it: dr.Hold) !void {
-        const rows = d.c.block - 1;
+        return d.selectHoldRows(ctx, it, d.c.block - 1);
+    }
+
+    pub fn selectHoldRows(d: *Draft, ctx: *Ctx, it: dr.Hold, rows: usize) !void {
         ctx.grown = 0;
         // a sampled hold's candidates ranked as its target draw ranks them (its seed, each draft's position)
         d.drawn = .{ .sampling = it.sampling, .position = it.position };
@@ -516,4 +519,7 @@ pub const timing = support.timing;
 
 test {
     _ = @import("cuda_draft_support.zig");
+    _ = @import("cuda_draft_head_test.zig");
+    _ = frame;
+    _ = graphs;
 }

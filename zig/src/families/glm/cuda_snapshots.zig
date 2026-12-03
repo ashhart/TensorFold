@@ -73,7 +73,7 @@ pub fn blankAs(e: anytype, id: u64, at: usize) !void {
     errdefer pool.give(&lease);
     const cur = try e.gpa.alloc(u1, e.cur.st.cur.len);
     @memset(cur, 0);
-    e.snaps.putAssumeCapacityNoClobber(id, .{ .lease = lease, .len = 0, .pos = at, .mtp_len = 0, .cur = cur, .bases = .{ 0, 0 } });
+    e.snaps.putAssumeCapacityNoClobber(id, .{ .lease = lease, .len = 0, .pos = at, .mtp_len = 0, .cur = cur, .bases = .{ 0, 0 }, .shared = heldPages(e, at) });
 }
 
 /// Whether an index ring of `rows` rows based at `base` holds every row up to `len`, as the image's ring bytes do.

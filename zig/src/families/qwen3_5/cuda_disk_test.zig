@@ -31,6 +31,7 @@ const HostFake = struct {
 fn testGeometry() geometry.Geometry {
     var g: geometry.Geometry = undefined;
     g.loop = null;
+    g.arith = .qwen;
     g.hidden = 256;
     g.k_heads = 2;
     g.v_heads = 4;

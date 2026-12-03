@@ -49,13 +49,13 @@ inline void ink_pnax_global_fold(
 }
 
 // 4-SG 13.7KB-TG global prompt attention: FINISH=true fuses sink+gate, FINISH=false emits part_o/part_ml (0-ULP).
-template <bool FINISH>
+template <bool FINISH, bool OTF>
 inline void ink_pnax_global_impl(
     const device bfloat* q, const device bfloat* kc, const device bfloat* vc,
-    const device bfloat* tab, const device InkPromptSegNax* segs,
-    device float* part_o, device float2* part_ml,
+    const device bfloat* tab, const device bfloat* rel_prep, const device bfloat* rel_proj,
+    const device InkPromptSegNax* segs, device float* part_o, device float2* part_ml,
     const device bfloat* sink, const device bfloat* gate, device bfloat* att_out,
-    threadgroup bfloat* q_tg, threadgroup bfloat* p_tg,
+    threadgroup bfloat* q_tg, threadgroup bfloat* p_tg, threadgroup bfloat* sr_tg,
     threadgroup float* tg_max, threadgroup float* tg_sum,
     threadgroup float* tg_keep, threadgroup float* tg_fa, threadgroup float* tg_fb,
     threadgroup float* tg_top, threadgroup float* tg_mass, threadgroup uchar* tg_has,
@@ -79,6 +79,14 @@ inline void ink_pnax_global_impl(
         ? *(const device bfloat4*)(q + ink_pnax_rh(s, a.heads, group, kvh, pair) * PNAX_D + lane * 4u)
         : zb;
     *(threadgroup bfloat4*)(q_tg + r * PNAX_D + lane * 4u) = v;
+  }
+  if (OTF) {
+    const uint t = sg * 32u + lane;
+    const uint sr_r = t >> 2, sr_c = (t & 3u) * 4u;
+    const uint sr_pair = m0 + sr_r;
+    *(threadgroup bfloat4*)(sr_tg + sr_r * PNAX_REL + sr_c) = (sr_pair < total)
+        ? *(const device bfloat4*)(rel_prep + ink_pnax_rh(s, a.heads, group, kvh, sr_pair) * PNAX_REL + sr_c)
+        : zb;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -115,7 +123,7 @@ inline void ink_pnax_global_impl(
     row_live[h] = (pair < total);
     const uint cp = min(pair, total - 1u);
     pos_h[h] = uint(s.p0) + cp / group;
-    tab_h[h] = tab + ink_pnax_rh(s, a.heads, group, kvh, cp) * PNAX_EXTENT;
+    tab_h[h] = OTF ? nullptr : (tab + ink_pnax_rh(s, a.heads, group, kvh, cp) * PNAX_EXTENT);
   }
 
   float top[2] = { -INFINITY, -INFINITY }, mass[2] = { 0.0f, 0.0f };
@@ -181,8 +189,13 @@ inline void ink_pnax_global_impl(
           score[b1 + 2u] = (score[b1 + 2u] * a.scale) * PNAX_LOG2E;
           score[b1 + 3u] = (score[b1 + 3u] * a.scale) * PNAX_LOG2E;
         } else if (pos < kt + PNAX_EXTENT) {
-          const bfloat4 tv0 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f0 + hx));
-          const bfloat4 tv1 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f1 + hx));
+          bfloat4 tv0, tv1;
+          if (OTF) {
+            ink_pnax_eval_rel4_pair(sr_tg + loc_r[h] * PNAX_REL, rel_proj, pos - (kt + 16u * f0 + hx), pos - (kt + 16u * f1 + hx), tv0, tv1);
+          } else {
+            tv0 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f0 + hx));
+            tv1 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f1 + hx));
+          }
           score[b0 + 0u] = (score[b0 + 0u] * a.scale + float(tv0[0])) * PNAX_LOG2E;
           score[b0 + 1u] = (score[b0 + 1u] * a.scale + float(tv0[1])) * PNAX_LOG2E;
           score[b0 + 2u] = (score[b0 + 2u] * a.scale + float(tv0[2])) * PNAX_LOG2E;
@@ -196,7 +209,9 @@ inline void ink_pnax_global_impl(
           PNAX_UNROLL for (uint bi = 0u; bi < 2u; ++bi) {
             PNAX_UNROLL for (uint c4 = 0u; c4 < 4u; ++c4) {
               const uint dist = pos - (kt + 16u * fs[bi] + hx + c4);
-              const float bias = dist < PNAX_EXTENT ? float(tab_row[dist]) : 0.0f;
+              const float bias = dist < PNAX_EXTENT
+                  ? (OTF ? ink_pnax_eval_rel1(sr_tg + loc_r[h] * PNAX_REL, rel_proj, dist) : float(tab_row[dist]))
+                  : 0.0f;
               const uint si = 8u * bi + 4u * h + c4;
               score[si] = (score[si] * a.scale + bias) * PNAX_LOG2E;
             }
@@ -209,7 +224,9 @@ inline void ink_pnax_global_impl(
             const uint kp = kt + 16u * fs[bi] + hx + c4;
             const bool live = r_ok && kp <= pos;
             const uint dist = live ? pos - kp : 0u;
-            const float bias = live && dist < PNAX_EXTENT ? float(tab_row[dist]) : 0.0f;
+            const float bias = live && dist < PNAX_EXTENT
+                ? (OTF ? ink_pnax_eval_rel1(sr_tg + loc_r[h] * PNAX_REL, rel_proj, dist) : float(tab_row[dist]))
+                : 0.0f;
             const uint si = 8u * bi + 4u * h + c4;
             score[si] = live ? (score[si] * a.scale + bias) * PNAX_LOG2E : -INFINITY;
           }
@@ -317,9 +334,31 @@ kernel void tf_ink2_attn_prompt_global_direct_nax(
   threadgroup float tg_keep[PNAX_PAIRS], tg_fa[PNAX_PAIRS], tg_fb[PNAX_PAIRS];
   threadgroup float tg_top[PNAX_PAIRS], tg_mass[PNAX_PAIRS];
   threadgroup uchar tg_has[PNAX_PAIRS];
-  ink_pnax_global_impl<true>(
-      q, kc, vc, tab, segs, part_o, nullptr, sink, gate, att_out,
-      q_tg, p_tg, tg_max, tg_sum, tg_keep, tg_fa, tg_fb, tg_top, tg_mass, tg_has, a, tg, sg, lane);
+  ink_pnax_global_impl<true, false>(
+      q, kc, vc, tab, nullptr, nullptr, segs, part_o, nullptr, sink, gate, att_out,
+      q_tg, p_tg, nullptr, tg_max, tg_sum, tg_keep, tg_fa, tg_fb, tg_top, tg_mass, tg_has, a, tg, sg, lane);
+}
+
+[[max_total_threads_per_threadgroup(128)]]
+kernel void tf_ink2_attn_prompt_global_direct_nax_otf(
+    const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
+    const device bfloat* vc [[buffer(2)]], const device bfloat* rel_prep [[buffer(3)]],
+    const device bfloat* rel_proj [[buffer(4)]], const device InkPromptSegNax* segs [[buffer(5)]],
+    const device bfloat* sink [[buffer(6)]], const device bfloat* gate [[buffer(7)]],
+    device bfloat* att_out [[buffer(8)]], device float* part_o [[buffer(9)]],
+    constant InkPromptArgsNax& a [[buffer(10)]], uint3 tg [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  alignas(16) threadgroup bfloat q_tg[PNAX_PAIRS * PNAX_D];
+  alignas(16) threadgroup bfloat p_tg[PNAX_PAIRS * PNAX_KEYS];
+  alignas(16) threadgroup bfloat sr_tg[PNAX_PAIRS * PNAX_REL];
+  alignas(16) threadgroup float tg_max[PNAX_PAIRS * 2u];
+  alignas(16) threadgroup float tg_sum[PNAX_PAIRS * 4u];
+  threadgroup float tg_keep[PNAX_PAIRS], tg_fa[PNAX_PAIRS], tg_fb[PNAX_PAIRS];
+  threadgroup float tg_top[PNAX_PAIRS], tg_mass[PNAX_PAIRS];
+  threadgroup uchar tg_has[PNAX_PAIRS];
+  ink_pnax_global_impl<true, true>(
+      q, kc, vc, nullptr, rel_prep, rel_proj, segs, part_o, nullptr, sink, gate, att_out,
+      q_tg, p_tg, sr_tg, tg_max, tg_sum, tg_keep, tg_fa, tg_fb, tg_top, tg_mass, tg_has, a, tg, sg, lane);
 }
 
 [[max_total_threads_per_threadgroup(128)]]
@@ -337,7 +376,28 @@ kernel void tf_ink2_attn_prompt_global_chunk_nax(
   threadgroup float tg_keep[PNAX_PAIRS], tg_fa[PNAX_PAIRS], tg_fb[PNAX_PAIRS];
   threadgroup float tg_top[PNAX_PAIRS], tg_mass[PNAX_PAIRS];
   threadgroup uchar tg_has[PNAX_PAIRS];
-  ink_pnax_global_impl<false>(
-      q, kc, vc, tab, segs, part_o, part_ml, nullptr, nullptr, nullptr,
-      q_tg, p_tg, tg_max, tg_sum, tg_keep, tg_fa, tg_fb, tg_top, tg_mass, tg_has, a, tg, sg, lane);
+  ink_pnax_global_impl<false, false>(
+      q, kc, vc, tab, nullptr, nullptr, segs, part_o, part_ml, nullptr, nullptr, nullptr,
+      q_tg, p_tg, nullptr, tg_max, tg_sum, tg_keep, tg_fa, tg_fb, tg_top, tg_mass, tg_has, a, tg, sg, lane);
+}
+
+[[max_total_threads_per_threadgroup(128)]]
+kernel void tf_ink2_attn_prompt_global_chunk_nax_otf(
+    const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
+    const device bfloat* vc [[buffer(2)]], const device bfloat* rel_prep [[buffer(3)]],
+    const device bfloat* rel_proj [[buffer(4)]], const device InkPromptSegNax* segs [[buffer(5)]],
+    device float* part_o [[buffer(6)]], device float2* part_ml [[buffer(7)]],
+    constant InkPromptArgsNax& a [[buffer(8)]], uint3 tg [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  alignas(16) threadgroup bfloat q_tg[PNAX_PAIRS * PNAX_D];
+  alignas(16) threadgroup bfloat p_tg[PNAX_PAIRS * PNAX_KEYS];
+  alignas(16) threadgroup bfloat sr_tg[PNAX_PAIRS * PNAX_REL];
+  alignas(16) threadgroup float tg_max[PNAX_PAIRS * 2u];
+  alignas(16) threadgroup float tg_sum[PNAX_PAIRS * 4u];
+  threadgroup float tg_keep[PNAX_PAIRS], tg_fa[PNAX_PAIRS], tg_fb[PNAX_PAIRS];
+  threadgroup float tg_top[PNAX_PAIRS], tg_mass[PNAX_PAIRS];
+  threadgroup uchar tg_has[PNAX_PAIRS];
+  ink_pnax_global_impl<false, true>(
+      q, kc, vc, nullptr, rel_prep, rel_proj, segs, part_o, part_ml, nullptr, nullptr, nullptr,
+      q_tg, p_tg, sr_tg, tg_max, tg_sum, tg_keep, tg_fa, tg_fb, tg_top, tg_mass, tg_has, a, tg, sg, lane);
 }

@@ -23,6 +23,7 @@ export function useXterm(sessionKey: string) {
     return route.kind === 'orchestrator' ? `orchestrator:${route.hostId}` : route.kind
   })()
   const sessionId = session?.id ?? ''
+  const projectId = session?.projectId ?? ''
   const remoteHostId = routeKey.startsWith('orchestrator:') ? routeKey.slice('orchestrator:'.length) : null
   const localSession = routeKey === 'local'
   const controllable = localSession || !!remoteHostId
@@ -69,7 +70,7 @@ export function useXterm(sessionKey: string) {
       else queued.push(safe)
     })
     const flushQueue = () => { for (const c of queued) term.write(c); queued.length = 0; restored = true }
-    const backlogPromise = localSession ? api.terminalBacklog(sessionId) : Promise.resolve('')
+    const backlogPromise = localSession ? api.terminalBacklog(sessionId, projectId) : Promise.resolve('')
     void backlogPromise.then((backlog) => {
       if (disposed) return
       if (backlog) term.write(sanitizeBacklog(backlog))
@@ -95,7 +96,7 @@ export function useXterm(sessionKey: string) {
     const t2 = setTimeout(pushSize, 300)
 
     return () => { disposed = true; cancelAnimationFrame(raf); clearTimeout(t1); clearTimeout(t2); clearTimeout(focusSoon); el.removeEventListener('pointerdown', onPointerDown); offData(); offInput.dispose(); ro.disconnect(); term.dispose() }
-  }, [controllable, localSession, remoteHostId, sessionId])
+  }, [controllable, localSession, projectId, remoteHostId, sessionId])
 
   return containerRef
 }

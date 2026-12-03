@@ -121,6 +121,7 @@ pub const Error = error{
     InvalidTfq5Geometry,
     Tfq5ChecksumMismatch,
     Tfq5Overflow,
+    Tfq5SharedTable, // two mixed-rate tensors' row-block tables share bytes, other than as one exact copy
 };
 
 pub const RateParams = struct {
@@ -315,7 +316,7 @@ pub fn validateTfp5Shard(bytes: []const u8) Error!Tfp5Shard {
             return error.Tfq5ChecksumMismatch;
         }
     }
-
+    try mixed.checkBlockMetaTablesDisjoint(metas);
     return .{
         .bytes = bytes,
         .header = h,

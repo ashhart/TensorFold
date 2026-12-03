@@ -10,6 +10,7 @@ const tool_params = @import("tool_params.zig");
 const tool_specs = @import("tool_specs.zig");
 const tool_streaming = @import("tool_streaming.zig");
 const tool_json_close = @import("tool_json_close.zig");
+const bounds = @import("tool_parse_bounds.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 pub const putBack = @import("tool_string_marks.zig").putBack;
@@ -75,12 +76,19 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
             }
             if (!no_tc and std.ascii.startsWithIgnoreCase(text[s..], "<tool_call>")) {
                 if (tool_json_close.find(text, s + 11)) |e| {
+                    // the closer a nearer opener claims belongs to it: this one never closed (#6031)
+                    if (bounds.openedBefore(text, s + 11, e, "<tool_call>", true, &code)) |n| {
+                        break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
+                    }
                     break :blk .{ .start = s, .end = e + 12, .payload = strip(text[s + 11 .. e]) };
                 }
                 no_tc = true;
             }
             if (!no_gemma and std.mem.startsWith(u8, text[s..], "<|tool_call>")) {
                 if (find(text, "<tool_call|>", s + 12)) |e| {
+                    if (bounds.openedBefore(text, s + 12, e, "<|tool_call>", false, &code)) |n| {
+                        break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
+                    }
                     break :blk .{ .start = s, .end = e + 12, .payload = strip(text[s + 12 .. e]) };
                 }
                 no_gemma = true;
@@ -91,6 +99,9 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
             while (j < text.len and tool_closers.nameByte(text[j])) j += 1;
             if (!std.ascii.startsWithIgnoreCase(text[j..], ":tool_call>")) break :blk null;
             const e = (try closers.next(a, text[s + 1 .. j], j + 11)) orelse break :blk null;
+            if (bounds.nsOpenedBefore(text, j + 11, e, &code)) |n| {
+                break :blk .{ .start = s, .end = n, .payload = "", .complete = false };
+            }
             break :blk .{ .start = s, .end = e + j - s + 12, .payload = strip(text[j + 11 .. e]) };
         };
         if (env) |item| {
@@ -226,7 +237,14 @@ pub fn openCall(text: []const u8) ?usize {
             pos = code.skip_end;
             continue;
         }
-        pos = (tool_json_close.find(text, s + 11) orelse break s) + 12;
+        const e = tool_json_close.find(text, s + 11);
+        // a nearer opener claims the closer (or the tail when none): this opener is its text (#6031)
+        if (bounds.openedBefore(text, s + 11, e orelse text.len, "<tool_call>", true, &code)) |n| {
+            pos = n;
+            code.jumpTo(pos);
+            continue;
+        }
+        pos = (e orelse break s) + 12;
         code.jumpTo(pos);
     } else null;
 }
@@ -576,5 +594,6 @@ fn gemmaCall(a: Allocator, block: []const u8) Error!?Call {
 
 test {
     _ = @import("tool_protocol_security_test.zig");
+    _ = @import("tool_parse_bounds_test.zig");
     _ = @import("tool_json_close.zig");
 }

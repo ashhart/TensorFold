@@ -6,6 +6,7 @@ test {
     _ = @import("convert.zig");
     _ = @import("dflash2_ink2.zig");
     _ = @import("drafter.zig");
+    _ = @import("drafter_test.zig");
     _ = @import("dspark.zig");
     _ = @import("gguf.zig");
     _ = @import("gpu.zig");
@@ -18,9 +19,11 @@ test {
     _ = @import("kernels_math.zig");
     _ = @import("kernels_moe.zig");
     _ = @import("kernels_ops.zig");
+    _ = @import("kernels_ops_test.zig");
     _ = @import("kernels_pack.zig");
     _ = @import("main.zig");
     _ = @import("model.zig");
+    _ = @import("model_test.zig");
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");
@@ -33,5 +36,6 @@ test {
     _ = @import("vision.zig");
     _ = @import("vk.zig");
     _ = @import("weights.zig");
+    _ = @import("weights_test.zig");
     _ = @import("xdna_npu.zig");
 }

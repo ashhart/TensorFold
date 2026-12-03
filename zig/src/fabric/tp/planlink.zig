@@ -22,6 +22,8 @@ pub const batch_words: usize = 2 * hold_words + 2;
 
 /// Largest plan either side accepts: 64M words (512 MiB), so a garbled length cannot become a 4 GiB allocation.
 pub const max_frame_words: usize = 64 << 20;
+/// A growable receive asks for at most this many words before they arrive (its list may round up to ~1.5x a request).
+const grow_words: usize = 64 << 10;
 
 comptime {
     std.debug.assert(builtin.cpu.arch.endian() == .little); // the ints go out as they are in memory
@@ -148,8 +150,15 @@ pub const PlanLink = struct {
             try p.drop(n);
             return error.TooLarge;
         }
-        try buf.resize(gpa, n);
-        const got = try p.body(buf.items);
+        // grown as the words arrive, not to rank 0's stated length: a frame that stops short costs what it sent
+        buf.clearRetainingCapacity();
+        while (buf.items.len < n) {
+            const at = buf.items.len;
+            try buf.resize(gpa, at + @min(n - at, grow_words));
+            sock.recvExact(p.fds[0], std.mem.sliceAsBytes(buf.items[at..]), null) catch return error.PeerClosed;
+        }
+        p.received += 1;
+        const got = buf.items;
         if (got.len > 0 and got[0] == batch) {
             try p.unpack(got);
             return p.recvGrow(gpa, buf);
@@ -359,6 +368,30 @@ test "an admission-sized plan (1.2M words) arrives whole through the growable pa
     try std.testing.expectEqualSlices(i64, &.{ 0x504C414E, 3, 21 }, try follow.recvGrow(gpa, &buf));
     t.join();
     try std.testing.expect(buf.capacity >= prompt.len); // kept for the next admission
+}
+
+test "a frame stated at the most words but stopping short allocates what arrived, not what it stated" {
+    const bootstrap = @import("bootstrap.zig");
+    const l = try bootstrap.testListener();
+    defer sock.close(l.fd);
+    const deadline = sock.nowNs() + 5 * std.time.ns_per_s;
+    const a = try sock.connect("localhost", l.port, deadline);
+    const b = try sock.accept(l.fd, deadline);
+    var f1: [max_ranks]sock.Fd = @splat(-1);
+    f1[0] = a;
+    var follow = PlanLink.init(1, 2, f1);
+    defer follow.close();
+    const len: u32 = @intCast(max_frame_words * 8);
+    try sock.sendBefore(b, std.mem.asBytes(&len), deadline);
+    const words: [16]u8 = @splat(7);
+    try sock.sendBefore(b, &words, deadline);
+    sock.close(b);
+    // 4 MiB for a frame that states 512 MiB: the old resize asked for all of it before a word arrived
+    var cap: @import("alloc_cap.zig").Cap = .{ .left = 4 << 20 };
+    var buf: std.ArrayList(i64) = .empty;
+    defer buf.deinit(cap.allocator());
+    try std.testing.expectError(error.PeerClosed, follow.recvGrow(cap.allocator(), &buf));
+    try std.testing.expect(!cap.over);
 }
 
 test "TF_TP_PLAN_LINK=rdma: a spinning follower gets every plan, late or early; TF_TP_PLAN_PIN pins the thread" {

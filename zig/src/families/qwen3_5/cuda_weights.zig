@@ -84,7 +84,7 @@ pub fn total(g: Geometry) usize {
             t += if (mo) modelopt.packedBytes(nk[0], nk[1], g.kinds.of(i, slot)) else packedBytes(nk[0], nk[1], g.bits.of(i, slot));
         }
         if (g.linear[i]) {
-            t += aligned(g.convWidth() * geometry.taps * 2) + aligned(geometry.dk * 2) + aligned(g.v_heads * 4) + aligned(g.v_heads * @as(usize, if (g.loop != null) 4 else 2));
+            t += aligned(g.convWidth() * geometry.taps * 2) + aligned(geometry.dk * 2) + aligned(g.v_heads * 4) + aligned(g.v_heads * @as(usize, if (g.arith == .sensenova) 4 else 2));
         } else {
             t += 2 * aligned(head_dim * 2);
         }
@@ -362,12 +362,24 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
     const m = if (mo) modelopt.prefix else "language_model.model.";
     if (g.whole != 0) try loadStage(e, ck, stage, m) else if (mo) {
         e.embed_bits = 16; // bf16 rows as stored
-        e.embed_w = if (e.host_embed) |host| blk: {
-            var buf: [160]u8 = undefined;
-            const name = try std.fmt.bufPrint(&buf, "{s}embed_tokens.weight", .{m});
-            const t = try ck.expect(name, .bf16, &.{ g.vocab, g.hidden });
-            break :blk try @import("cuda_host_embed.zig").rows(host, t.bytes);
-        } else try tensor(e, ck, "{s}embed_tokens.weight", .{m}, .bf16, &.{ g.vocab, g.hidden });
+        const t = try ck.expect(modelopt.prefix ++ "embed_tokens.weight", .bf16, &.{ g.vocab, g.hidden });
+        const start = aligned(e.arena_at);
+        defer @import("cuda_bytehinge.zig").Plan.release(e.gpa, &e.embed_plan);
+        if (e.host_embed) |host| {
+            e.embed_w = try @import("cuda_host_embed.zig").rows(host, t.bytes);
+        } else if (e.embed_plan) |p| {
+            e.mo.?.bytehinge = try p.upload(e, t.bytes, stage.*);
+            e.embed_w = 0; // No raw table: all ModelOpt token lookups share the directory.
+        } else e.embed_w = try put(e, t);
+        if (@import("cuda_bytehinge.zig").supported(g)) {
+            const packed_table = e.mo.?.bytehinge != null;
+            const storage: []const u8 = if (packed_table) "bytehinge" else if (e.host_embed != null) "host" else "bf16";
+            std.log.info("Qwen CUDA embedding storage={s} table_device_bytes={d} directory_bytes={d} verified_rows={d} arena_device_bytes={d}", .{
+                storage,                                                                            if (e.host_embed == null) e.arena_at - start else 0,
+                if (packed_table) @as(usize, @import("cuda_bytehinge.zig").directory_bytes) else 0, if (packed_table) g.vocab else 0,
+                e.arena.len,
+            });
+        }
         e.embed_s = 0;
         e.embed_b = 0;
         // a tied plain BF16 head is the embedding's rows, packed again into the lane's layout
@@ -422,7 +434,7 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
                 .conv = try tensor(e, ck, "{s}linear_attn.conv1d.weight", .{p}, .bf16, taps_shape),
                 .norm = try tensor(e, ck, "{s}linear_attn.norm.weight", .{p}, .bf16, &.{geometry.dk}),
                 .a_log = try f32vec(e, ck, "{s}linear_attn.A_log", .{p}, g.v_heads),
-                .dt_bias = if (g.loop != null) try dtBias(e, ck, p, g.v_heads) else try tensor(e, ck, "{s}linear_attn.dt_bias", .{p}, .bf16, &.{g.v_heads}),
+                .dt_bias = if (g.arith == .sensenova) try dtBias(e, ck, p, g.v_heads) else try tensor(e, ck, "{s}linear_attn.dt_bias", .{p}, .bf16, &.{g.v_heads}),
             } };
         } else {
             l.mixer = .{ .attention = .{
