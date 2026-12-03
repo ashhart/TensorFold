@@ -143,6 +143,30 @@ test "assembleMlaKvBFromMlx refuses malformed scale and weight shapes" {
         try std.testing.expectError(error.ShapeMismatch, mla.assembleMlaKvBFromMlx(&arena, &ckpt, "", 0, c));
     }
 
+    // Non-divisible group count: scale slice has enough elements, but
+    // qk_nope % groups != 0 must still refuse before the truncated gs is used.
+    {
+        var ckpt: st.Checkpoint = .{ .a = a };
+        defer ckpt.tensors.deinit(a);
+        const eq_w: st.Tensor = .{ .bytes = eq_bytes, .dtype = .u32, .shape = .{ 2, 4, 8 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const eq_s: st.Tensor = .{ .bytes = eq_bytes, .dtype = .bf16, .shape = .{ 2, 4, 3 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const eq_b: st.Tensor = .{ .bytes = eq_bytes, .dtype = .bf16, .shape = .{ 2, 4, 3 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const uo_w: st.Tensor = .{ .bytes = uo_bytes, .dtype = .bf16, .shape = .{ 2, 8, 4 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const k1 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.weight", .{});
+        const k2 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.scales", .{});
+        const k3 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.biases", .{});
+        const k4 = try std.fmt.allocPrint(a, "layers.0.self_attn.unembed_out.weight", .{});
+        defer a.free(k1);
+        defer a.free(k2);
+        defer a.free(k3);
+        defer a.free(k4);
+        try ckpt.tensors.put(a, k1, eq_w);
+        try ckpt.tensors.put(a, k2, eq_s);
+        try ckpt.tensors.put(a, k3, eq_b);
+        try ckpt.tensors.put(a, k4, uo_w);
+        try std.testing.expectError(error.ShapeMismatch, mla.assembleMlaKvBFromMlx(&arena, &ckpt, "", 0, c));
+    }
+
     // Dense fallback: weight tensor shorter than H * kv_lora * qk_nope elements.
     var ckpt: st.Checkpoint = .{ .a = a };
     defer ckpt.tensors.deinit(a);
