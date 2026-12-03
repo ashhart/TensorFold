@@ -47,5 +47,33 @@ class CiScopeTests(unittest.TestCase):
         self.assertTrue(all(ci_scope.classify([".github/workflows/no-gpu.yml"]).values()))
 
 
+    def test_non_zig_workflows_and_standalone_tools_skip_zig_not_pytest(self):
+        paths = (
+            ".github/workflows/pr-fast.yml",
+            ".github/workflows/verify-perf-golden.yml",
+            ".github/workflows/verify-perf-receipt.yml",
+            "tools/ci_local.py",
+            "tools/perf_receipt.py",
+            "tools/pr_check.py",
+            "tools/receipt_prompts.json",
+            "tools/test_ci_local.py",
+            "tools/test_ci_scope.py",
+            "tools/test_ci_workflow_conditions.py",
+            "tools/test_perf_receipt.py",
+            "tools/test_pr_check.py",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                scopes = ci_scope.classify([path])
+                self.assertFalse(scopes["zig"])
+                self.assertTrue(scopes["pytest"])
+
+    def test_zig_helper_and_unknown_tools_still_fail_open(self):
+        for path in ("tools/zig/env_names.py", "tools/unlisted_helper.py"):
+            with self.subTest(path=path):
+                scopes = ci_scope.classify([path])
+                self.assertTrue(scopes["zig"])
+                self.assertTrue(scopes["pytest"])
+
 if __name__ == "__main__":
     unittest.main()
