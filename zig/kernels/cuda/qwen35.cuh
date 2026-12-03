@@ -90,14 +90,19 @@ __device__ __forceinline__ LogRow log_row(const Geo& geo, const Seg& sg, int lay
     return l;
 }
 
-__device__ __forceinline__ LogRow log_row(const Geo& geo, const unsigned long long* t, int layer, int row) {
-    char* base = reinterpret_cast<char*>(__ldg(t + 4 * geo.nl + row)) + (size_t)layer * geo.log_bytes();
+// A window row's record from its log entry (a state table's `4 * nl + row`), already loaded.
+__device__ __forceinline__ LogRow log_row_at(const Geo& geo, unsigned long long entry, int layer) {
+    char* base = reinterpret_cast<char*>(entry) + (size_t)layer * geo.log_bytes();
     LogRow l;
     l.g = reinterpret_cast<float*>(base);
     l.delta = l.g + geo.nv;
     l.k = reinterpret_cast<__nv_bfloat16*>(l.delta + (size_t)geo.nv * DK);
     l.conv = l.k + (size_t)geo.nk * DK;
     return l;
+}
+
+__device__ __forceinline__ LogRow log_row(const Geo& geo, const unsigned long long* t, int layer, int row) {
+    return log_row_at(geo, __ldg(t + 4 * geo.nl + row), layer);
 }
 
 // A state kernel's source, included twice: TF_Q35_TABLE 0 is main's kernel, 1 its name_table copy (state table).

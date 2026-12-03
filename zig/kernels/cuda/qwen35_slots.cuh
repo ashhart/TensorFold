@@ -128,18 +128,30 @@ __device__ __forceinline__ void TF_Q35_K(q35_slots)(Geo geo, const __nv_bfloat16
         for (int i = 0; i < PT; ++i) state[r][i] = root[r][i];
     In next;
     SlotStep step_next;
+#if TF_Q35_TABLE
+    unsigned long long log_next = 0;  // the next row's log entry, loaded with its inputs (not before each store)
+#endif
     if (sg.rows > 0) {
         step_next = steps[sg.row0];
         load(step_next.row, next);
+#if TF_Q35_TABLE
+        if (record) log_next = __ldg(T + 4 * geo.nl + (step_next.row - sg.row0));
+#endif
     }
     for (int item = 0; item < sg.rows; ++item) {
         const SlotStep step = step_next;
         const In in = next;
+#if TF_Q35_TABLE
+        const unsigned long long log_at = log_next;
+#endif
         if (item + 1 < sg.rows) {
             step_next = steps[sg.row0 + item + 1];
             load(step_next.row, next);
+#if TF_Q35_TABLE
+            if (record) log_next = __ldg(T + 4 * geo.nl + (step_next.row - sg.row0));
+#endif
         }
-        const int row = step.row, rr = row - sg.row0;
+        const int row = step.row;
 #pragma unroll
         for (int r = 0; r < R; ++r) {
             if (step.read_slot >= 0) {
@@ -192,9 +204,9 @@ __device__ __forceinline__ void TF_Q35_K(q35_slots)(Geo geo, const __nv_bfloat16
         pend_row = row;
         if (record) {
 #if TF_Q35_TABLE
-            const LogRow l = log_row(geo, T, layer, rr);
+            const LogRow l = log_row_at(geo, log_at, layer);
 #else
-            const LogRow l = log_row(geo, sg, layer, rr);
+            const LogRow l = log_row(geo, sg, layer, row - sg.row0);
 #endif
             if (dk == 0) {
 #pragma unroll
