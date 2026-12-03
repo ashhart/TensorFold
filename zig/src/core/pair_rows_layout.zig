@@ -54,6 +54,7 @@ pub const CMD_FLAG = 128; // u64, at rank 1: the last command rank 0 has written
 pub const CMD_ACK = 192; // u64, at rank 0: the last command rank 1 has copied out
 pub const READY = 256; // u64: the peer has loaded its model
 pub const FINGERPRINT = 320; // a u64 per `Fingerprint` fact: version, chip, checkpoint, format, command protocol
+pub const FACT_WORDS = 5; // the fact count's words at `FINGERPRINT`; `pair_rows` pins it to the struct's fields, and they must end before BEAT
 pub const BEAT = 384; // u64: the peer's watchdog ran; a rank idle in no round still sees a dead peer through this
 
 // The sync page's words shared with pair_rows.metal: POSTED last released exchange, FAILED give-ups, OBSERVED refusals.
@@ -161,6 +162,7 @@ test "the window's regions do not overlap and its words sit on their pages" {
     try std.testing.expect(l.send(1) >= l.recv(1) + l.slot and l.send(0) >= 2 * l.slot + PAGE and l.send(0) + l.slot <= l.send(1));
     try std.testing.expect(l.cmdIn() >= l.send(1) + l.slot and l.cmdOut() >= l.cmdIn() + CMD_BYTES + 64);
     try std.testing.expect(l.flags() >= l.cmdOut() + 8 + 4 * command_words and BEAT + 8 <= PAGE and l.window() % PAGE == 0);
+    try std.testing.expect(FINGERPRINT + 8 * FACT_WORDS <= BEAT); // a grown fact count reaches the beat word only by breaking this pin
     try std.testing.expect(reached(1, 0xFFFFFFFF) and !reached(5, 6));
 }
 
