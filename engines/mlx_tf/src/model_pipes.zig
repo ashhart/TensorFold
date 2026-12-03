@@ -86,6 +86,9 @@ pub const Tfq5Pipes = struct {
     moe_down_rmsnorm_sum_bf16: Pipeline,
     moe_gate_up_silu_bf16: Pipeline,
     moe_down_sum_bf16: Pipeline,
+    moe_bucket_tokens: Pipeline,
+    moe_up_relu2_batched_bf16: Pipeline,
+    moe_down_batched_f32: Pipeline,
 
     pub fn compile(ctx: *mtl.Context) !Tfq5Pipes {
         const lib = try ctx.compileSource(shaders.tfq5, .fast);
@@ -101,6 +104,9 @@ pub const Tfq5Pipes = struct {
             .moe_down_rmsnorm_sum_bf16 = try ctx.makePipeline(lib, "tfq5_moe_down_rmsnorm_sum_bf16"),
             .moe_gate_up_silu_bf16 = try ctx.makePipeline(lib, "tfq5_moe_gate_up_silu_bf16"),
             .moe_down_sum_bf16 = try ctx.makePipeline(lib, "tfq5_moe_down_sum_bf16"),
+            .moe_bucket_tokens = try ctx.makePipeline(lib, "tfq5_moe_bucket_tokens"),
+            .moe_up_relu2_batched_bf16 = try ctx.makePipeline(lib, "tfq5_moe_up_relu2_batched_bf16"),
+            .moe_down_batched_f32 = try ctx.makePipeline(lib, "tfq5_moe_down_batched_f32"),
         };
     }
 
@@ -115,6 +121,9 @@ pub const Tfq5Pipes = struct {
         self.moe_down_rmsnorm_sum_bf16.deinit();
         self.moe_gate_up_silu_bf16.deinit();
         self.moe_down_sum_bf16.deinit();
+        self.moe_bucket_tokens.deinit();
+        self.moe_up_relu2_batched_bf16.deinit();
+        self.moe_down_batched_f32.deinit();
         self.lib.deinit();
     }
 };

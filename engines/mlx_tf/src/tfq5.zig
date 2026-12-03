@@ -149,10 +149,42 @@ pub const ExpertDesc = extern struct {
     pad0: u32 = 0,
 };
 
+/// Max tokens per expert work-tile in `tfq5_moe_{bucket_tokens,up_relu2_batched_bf16,down_batched_f32}`.
+pub const moe_tile_bm: u32 = 20;
+
+/// GPU-side parameter block matching `struct Tfq5MoeBucketParams` in `kernels/tfq5.metal`.
+pub const MoeBucketParams = extern struct {
+    rows: u32,
+    top_k: u32,
+    n_experts: u32,
+    pad0: u32 = 0,
+};
+
+/// GPU-side flat work-tile descriptor matching `struct Tfq5MoeTile` in `kernels/tfq5.metal`.
+pub const MoeTile = extern struct {
+    expert: u32 = 0,
+    off: u32 = 0,
+    nb: u32 = 0,
+    pad0: u32 = 0,
+};
+
+/// Upper bound on flat expert work-tiles emitted by `tfq5_moe_bucket_tokens`.
+pub inline fn moeMaxTiles(rows: u32, top_k: u32, n_experts: u32) u32 {
+    const total: u32 = rows * top_k;
+    return (total + moe_tile_bm - 1) / moe_tile_bm + n_experts;
+}
+
+pub inline fn moeMaxTilesUsize(rows: usize, top_k: usize, n_experts: usize) usize {
+    const total: usize = rows * top_k;
+    return (total + moe_tile_bm - 1) / moe_tile_bm + n_experts;
+}
+
 comptime {
     if (@sizeOf(PwV5TablesFile) != 16384) @compileError("PwV5TablesFile must be 16384 bytes");
     if (@offsetOf(PwV5TablesFile, "lut_fp16") != lut_fp16_byte_offset) @compileError("lut_fp16 offset mismatch");
     if (@sizeOf(Tfp5Header) != 64) @compileError("Tfp5Header must be 64 bytes");
+    if (@sizeOf(MoeBucketParams) != 16) @compileError("MoeBucketParams must be 16 bytes");
+    if (@sizeOf(MoeTile) != 16) @compileError("MoeTile must be 16 bytes");
     if (@sizeOf(Tfp5TensorMeta) != 128) @compileError("Tfp5TensorMeta must be 128 bytes");
     if (@sizeOf(ExpertDesc) != 40) @compileError("ExpertDesc must be 40 bytes");
 }
@@ -336,4 +368,8 @@ pub fn allocOrCopySlice(ctx: *mtl.Context, comptime T: type, items: []const T) !
 test {
     _ = @import("tfq5_test.zig");
     _ = @import("tfq5_gpu_test.zig");
+}
+
+test {
+    _ = @import("tfq5_batched_test.zig");
 }
