@@ -10,7 +10,7 @@ import { ReadableExportDialog } from './reading/ReadableExportDialog'
 import { requestConversationSearch } from './search/search-events'
 import { useConversationSearchTarget } from './search/useConversationSearchTarget'
 import { SentUserMessage, EarlierMessageRevisions } from './SentUserMessage'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { threadPendingApproval } from '../lib/thread-approval'
 import { useStore } from '../lib/store'
 import { api } from '../lib/ipc'
@@ -101,7 +101,7 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
     revealWork: key => setRevealedTurns(previous => ({ ...previous, [key]: (previous[key] ?? 0) + 1 })) })
   const transcriptWindow = useTranscriptWindow(threadId, turnRows, searchTarget.itemId, scrollRef)
   const hasThread = Boolean(thread)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scroller = scrollRef.current
     const content = transcriptContentRef.current
     if (!scroller || !content) return
