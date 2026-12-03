@@ -233,3 +233,10 @@ test "a world-writable handovers root is refused" {
     (try bundle.verify(io, a, dir, 7, digest_hex, 5, &detail)).deinit();
     try testing.expectEqual(@as(usize, 0), try copy.leftovers(io, root));
 }
+
+test "handover sync: a Windows file opens to write so its flush can succeed; directories and POSIX stay read-only" {
+    try testing.expect(bundle.syncAccess(.windows, .file) == .RDWR);
+    try testing.expect(bundle.syncAccess(.windows, .dir) == .RDONLY); // the shim's own directory handle, as before
+    for ([_]std.Target.Os.Tag{ .linux, .macos }) |os| for ([_]bundle.Synced{ .file, .dir }) |kind|
+        try testing.expect(bundle.syncAccess(os, kind) == .RDONLY);
+}
