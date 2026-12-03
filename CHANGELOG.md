@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 (day 0):** released Qwen4 dense checkpoints are admitted: no lexical layers, the vision tower and MTP layers left unread, multi-axis RoPE keys accepted for text (plain RoPE exactly) (#6262).
+
 - CI: compile fast CUDA family/living host test modules in debug, fix a test use-after-free in `cuda_prefix_fault_test.zig`, and deflake `message_starts_proof_test.zig` (#6236).
 
 - hip tests: the inert lane fixtures hold the draft KV that facts() now reads (#6018). Thanks to @joshuaswarren.
