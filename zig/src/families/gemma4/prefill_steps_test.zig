@@ -339,3 +339,27 @@ test "Gemma Metal steps: every E-series window ends where the prompt cache resum
         }
     };
 }
+
+test "Gemma Metal steps: a planned start or mark at the prompt's last rows leaves every window end a resume point" {
+    const window = 128;
+    for ([_]usize{ 3, 129, 130, 256, 257, 300 }) |len| for ([_]usize{ 1, 2 }) |back| for ([_]bool{ false, true }) |as_mark| {
+        const x: u32 = @intCast(len - back); // a start or a mark at len-1, then at len-2
+        const at_x: []const u32 = &.{x};
+        const starts = if (as_mark) &[_]u32{} else at_x;
+        const marks = if (as_mark) at_x else &[_]u32{};
+        var at: usize = 0;
+        var last_rows: usize = 0;
+        while (at < len) {
+            const end = steps.chunkEnd(len, at, window, starts, marks, &[_]Span{}, true);
+            try t.expect(end > at and end - at <= window);
+            last_rows = end - at;
+            // a window short of the prompt's end stops on the start or mark, on the grid, or at the alone cut (len-1)
+            if (end < len) try t.expect(end == x or end % window == 0 or end == len - 1);
+            // a 1-row window short of the end is the alone cut only where no start or mark sits at len-1
+            if (end < len and end - at == 1) try t.expect(end == x or end % window == 0 or (end == len - 1 and x != len - 1));
+            at = end;
+        }
+        try t.expect(last_rows >= 1); // the pass reaches the prompt's end with a final window
+        try t.expectEqual(len, at);
+    };
+}
