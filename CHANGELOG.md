@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan config loaders now reject routed-expert models whose per-token expert count is zero or exceeds the number of routed experts (#6138).
+
 - GLM-5.3-Flash on CUDA: `TF_GLM_GRAPHS=1` (opt-in, set on every rank) replays verify windows, one stream's and several streams' shared ones, as CUDA graphs keyed on every host value their launches take, with the same replies as eager; windows under `TF_GLM_PROF`, with image rows or DFlash2's taps, and prompt chunks stay eager, and with it unset every pass runs eagerly as before (#2279, part of #1490). Thanks to @atakann.
 
 - Fixed a server panic when request JSON numbers (top_k, max_tokens) exceed u32 range; out-of-range values are now clamped or skipped (#6117).
