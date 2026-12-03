@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed the server's open-call detection to pick the last unclosed <tool_call> opener, so a stray unclosed opener earlier in a reply no longer hides a genuinely (#6124).
+
 - Inkling 2 Mini on Metal: the prompt kernel keeps one set of sums in registers and skips the bias on far tiles (prefill 2,215 to 2,376 tok/s at 45K, same bits) (#4666). Thanks to @sethforprivacy.
 
 - Inkling 2 Mini on CUDA: the prompt gate's down step computes each row's norms once instead of once per rank pair, with the same bytes; prompt processing is about 16% faster on a GB10 with the same tokens (#5929).
