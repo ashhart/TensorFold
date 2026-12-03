@@ -29,8 +29,8 @@ fn imageOf(name: []const u8) ?rig_.Image {
 }
 
 /// The arguments the launcher sets for a symbol, as the source's parameter list holds them.
-fn argsOf(image: []const u8, symbol: []const u8) u32 {
-    const frozen = std.mem.eql(u8, image, "contract_inkling2_upstream");
+fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
+    const frozen = image == .inkling2_upstream;
     const table = [_]struct { []const u8, u32 }{
         .{ "ink2_prep", 20 },
         .{ "ink2_rel_table", 3 },
@@ -131,7 +131,7 @@ pub fn live(a: std.mem.Allocator, dev: *rig_.Dev) !usize {
             .spill = kp.spillMemSize,
             .args = kp.numKernelArgs,
         };
-        const problems = try limits.liveKernel(rec.launch, u, loaded, argsOf(rec.launch.image, rec.launch.symbol), t, &out, a);
+        const problems = try limits.liveKernel(rec.launch, u, loaded, argsOf(img, rec.launch.symbol), t, &out, a);
         const fits = try limits.fits(rec.launch, t, &out, a);
         if (control and (problems != 0 or fits == 0)) n += 1;
         if (!control) n += problems + fits;
