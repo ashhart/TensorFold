@@ -131,6 +131,7 @@ pub fn main(init: std.process.Init) !void {
                 e.setPipeline(pp);
                 e.setBuffer(xb, 0, 0);
                 e.setValue(Args{ .k = @intCast(kk), .n = @intCast(n), .r = @intCast(m) }, 4);
+                e.setBuffer(flb, 0, 6);
                 e.setBuffer(xsb, 0, 7);
                 e.dispatchGroups(mtl.Size.of(g, (m + 31) / 32, 1), mtl.Size.of(32, 1, 1));
             }
