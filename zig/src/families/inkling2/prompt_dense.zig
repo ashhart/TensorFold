@@ -55,7 +55,7 @@ pub const Prompt = struct {
     pub fn of(gpa: std.mem.Allocator, d: *const cuda.Driver, tail: cuda.Function, rows: usize, layers: anytype) !Prompt {
         var k: usize = 0;
         var n: usize = 0;
-        for (layers) |l| for ([_]cuda.exl3.Weight{ l.attn.q, l.attn.k, l.attn.v, l.attn.r, l.attn.gate, l.attn.o }) |x| {
+        for (layers) |l| for ([_]cuda.exl3.Weight{ l.attn.q.exl3, l.attn.k.exl3, l.attn.v.exl3, l.attn.r.exl3, l.attn.gate.exl3, l.attn.o.exl3 }) |x| {
             k = @max(k, x.k);
             n = @max(n, x.n);
         };

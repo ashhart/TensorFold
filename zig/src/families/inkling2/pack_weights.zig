@@ -1,4 +1,4 @@
-//! One TP rank's Inkling 2 weights from an EXL3 pack: EXL3 projections and experts, the rest as stored.
+//! One TP rank's Inkling 2 weights from an EXL3 pack or a ModelOpt NVFP4/MXFP8 checkpoint.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -8,7 +8,17 @@ const exl3 = @import("exl3.zig");
 const experts = @import("experts.zig");
 
 const Tensor = core.checkpoint.Tensor;
-pub const Linear = cuda.exl3.Weight;
+
+pub const Bf16Linear = struct {
+    ptr: u64, // row-major bf16 [n, k]
+    n: u32,
+    k: u32,
+};
+
+pub const Linear = union(enum) {
+    exl3: cuda.exl3.Weight,
+    bf16: Bf16Linear,
+};
 
 /// The text decoder's tensors sit under this prefix; the vision tower and the drafter ship beside the pack.
 pub const prefix = "model.llm.";
@@ -52,12 +62,13 @@ pub const Weights = struct {
     d: *const cuda.Driver,
     config: cfg.Config,
     share: shard.Share,
+    is_modelopt: bool = false,
     padded_vocab: usize = 0,
     embed: u64 = 0, // bf16 [vocab][hidden], whole on every rank
     embed_norm: u64 = 0,
     norm: u64 = 0,
     out_query: u64 = 0, // fp32 [hidden]
-    head: Linear = undefined, // the rank's vocabulary rows of the 8-bit head
+    head: Linear = undefined, // the rank's vocabulary rows of the head
     layers: []Layer = &.{},
     buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
     bytes: u64 = 0,
@@ -81,6 +92,17 @@ pub const Weights = struct {
         return b.ptr;
     }
 };
+
+fn isModeloptConfig(gpa: std.mem.Allocator, bytes: []const u8) bool {
+    var doc = std.json.parseFromSlice(std.json.Value, gpa, bytes, .{}) catch return false;
+    defer doc.deinit();
+    if (doc.value != .object) return false;
+    const qc = doc.value.object.get("quantization_config") orelse return false;
+    if (qc != .object) return false;
+    const qm = qc.object.get("quant_method") orelse return false;
+    if (qm != .string) return false;
+    return std.ascii.eqlIgnoreCase(qm.string, "modelopt");
+}
 
 const Loader = struct {
     gpa: std.mem.Allocator,
@@ -124,8 +146,16 @@ const Loader = struct {
     }
 
     fn lin(L: *Loader, i: u32, name: []const u8, n: usize, k: usize, c: exl3.Cut) !Linear {
-        var b: [128]u8 = undefined;
-        return exl3.linear(L.gpa, L.ck, L.sink, try std.fmt.bufPrint(&b, prefix ++ "layers.{d}.attn.{s}", .{ i, name }), n, k, c);
+        if (!L.w.is_modelopt) {
+            var b: [128]u8 = undefined;
+            return .{ .exl3 = try exl3.linear(L.gpa, L.ck, L.sink, try std.fmt.bufPrint(&b, prefix ++ "layers.{d}.attn.{s}", .{ i, name }), n, k, c) };
+        }
+        const t = try L.expect("layers.{d}.attn.{s}.weight", .{ i, name }, .bf16, &.{ n, k });
+        return switch (c) {
+            .whole => .{ .bf16 = .{ .ptr = try L.put(t.bytes), .n = @intCast(n), .k = @intCast(k) } },
+            .cols => |sp| .{ .bf16 = .{ .ptr = try L.rows(t, sp.lo, sp.hi), .n = @intCast(sp.len()), .k = @intCast(k) } },
+            .rows => |sp| .{ .bf16 = .{ .ptr = try L.cols(t, sp.lo, sp.hi), .n = @intCast(n), .k = @intCast(sp.len()) } },
+        };
     }
 
     fn attention(L: *Loader, i: u32) !Attention {
@@ -203,19 +233,28 @@ const Loader = struct {
 
 /// The rank's weights of `layers` (a prefix for a truncated pack), the embedding whole, its vocabulary's head rows.
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dense: *cuda.exl3.Dense, stream: cuda.Stream, dir: []const u8, c: cfg.Config, rank: usize, world: usize) !Weights {
-    {
+    const is_modelopt = blk: {
         const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(path);
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
         defer gpa.free(bytes);
+        if (isModeloptConfig(gpa, bytes)) break :blk true;
         try exl3.admit(gpa, bytes); // exllamav3 1.x on mul1, before a tensor is read
-    }
+        break :blk false;
+    };
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer core.checkpoint.cache.close(&ck);
-    const head_svh = try ck.get(prefix ++ "unembed.svh");
-    const padded = head_svh.dim(0);
-    if (padded < c.vocab or padded % 128 != 0) return error.UnexpectedInkling2Tensor;
-    var w: Weights = .{ .gpa = gpa, .d = d, .config = c, .share = try shard.Share.of(&c, padded, rank, world), .padded_vocab = padded };
+    const padded: usize = if (is_modelopt) c.vocab else blk: {
+        const head_svh = try ck.get(prefix ++ "unembed.svh");
+        const p = head_svh.dim(0);
+        if (p < c.vocab or p % 128 != 0) return error.UnexpectedInkling2Tensor;
+        break :blk p;
+    };
+    const share = if (is_modelopt)
+        try shard.Share.ofUnits(&c, padded, 32, 16, rank, world)
+    else
+        try shard.Share.of(&c, padded, rank, world);
+    var w: Weights = .{ .gpa = gpa, .d = d, .config = c, .share = share, .is_modelopt = is_modelopt, .padded_vocab = padded };
     errdefer w.deinit();
     var L: Loader = .{ .gpa = gpa, .w = &w, .ck = &ck, .sink = .{ .ctx = &w, .put = Weights.put, .dense = dense, .stream = stream } };
     w.layers = try gpa.alloc(Layer, c.layers);
@@ -228,7 +267,12 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dense: *c
     w.norm = try L.vector("norm.weight", .{}, .bf16, c.hidden);
     w.out_query = try L.vector("attn_res.output_query", .{}, .f32, c.hidden);
     const v = w.share.vocab;
-    w.head = try exl3.linear(gpa, &ck, L.sink, prefix ++ "unembed", padded, c.hidden, if (w.share.whole()) .whole else .{ .cols = v });
+    if (is_modelopt) {
+        const head_t = try L.expect("unembed.weight", .{}, .bf16, &.{ padded, c.hidden });
+        w.head = .{ .bf16 = .{ .ptr = try L.rows(head_t, v.lo, v.hi), .n = @intCast(v.len()), .k = c.hidden } };
+    } else {
+        w.head = .{ .exl3 = try exl3.linear(gpa, &ck, L.sink, prefix ++ "unembed", padded, c.hidden, if (w.share.whole()) .whole else .{ .cols = v }) };
+    }
     try stream.synchronize();
     return w;
 }
