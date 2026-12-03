@@ -2,9 +2,12 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
+const config = @import("config.zig");
 const cfg = @import("exl3_config.zig");
+const pack = @import("exl3_pack.zig");
 const Tensor = core.checkpoint.Tensor;
 const File = core.safetensors.File;
+const experts_per_shard = 8;
 
 pub const Linear = struct { ptr: u64, k: usize, n: usize };
 pub const Matrix = struct { ptrs: u64, suh: u64, svh: u64, bits: u64, k: usize, n: usize };
@@ -209,6 +212,27 @@ fn loadLayer(w: *Weights, io: std.Io, dir: []const u8, i: usize, globals: *const
     };
 }
 
+fn expertShardPath(buf: []u8, layer: usize, first: usize) ![]const u8 {
+    return std.fmt.bufPrint(buf, "layers/{d:0>2}/experts-{d:0>3}-{d:0>3}.safetensors", .{ layer, first, first + experts_per_shard - 1 });
+}
+
+/// The CUDA rank cuts use the published eight-expert shard layout.
+pub fn validateExpertShards(gpa: std.mem.Allocator, json: []const u8, text: *const config.Text) !void {
+    var why: config.Why = .{};
+    var manifest = try pack.parseManifest(gpa, json, text, &why);
+    defer manifest.deinit();
+
+    var name: [128]u8 = undefined;
+    for (manifest.layers) |layer| {
+        for (layer.batches) |batch| {
+            if (batch.start % experts_per_shard != 0 or batch.end - batch.start != experts_per_shard)
+                return error.InklingExpertShardLayout;
+            const expected = try expertShardPath(&name, layer.layer, batch.start);
+            if (!std.mem.eql(u8, batch.file, expected)) return error.InklingExpertShardLayout;
+        }
+    }
+}
+
 fn loadExperts(w: *Weights, io: std.Io, dir: []const u8, layer: usize, comptime proj: []const u8, k: usize, n: usize) !Matrix {
     var ptrs: std.ArrayList(u64) = .empty;
     defer ptrs.deinit(w.gpa);
@@ -222,11 +246,11 @@ fn loadExperts(w: *Weights, io: std.Io, dir: []const u8, layer: usize, comptime 
     const start = w.share.expertStart();
     const end = start + w.share.expertCount();
     var first = start;
-    while (first < end) : (first += 8) {
-        const path = try std.fmt.bufPrint(&name, "layers/{d:0>2}/experts-{d:0>3}-{d:0>3}.safetensors", .{ layer, first, first + 7 });
+    while (first < end) : (first += experts_per_shard) {
+        const path = try expertShardPath(&name, layer, first);
         var f = try open(w.gpa, io, dir, path);
         defer f.closeCopied(io);
-        for (first..first + 8) |e| {
+        for (first..first + experts_per_shard) |e| {
             const key = try std.fmt.bufPrint(&name, "experts.{d}." ++ proj ++ ".trellis", .{e});
             const t = f.get(key) orelse return error.InklingMissingTensor;
             if (t.dtype != .i16 or t.rank != 3 or t.dim(0) != k / 16 or t.dim(1) != n / 16 or
@@ -260,6 +284,7 @@ pub fn loadProfile(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, di
     const source_bytes = try std.Io.Dir.cwd().readFileAlloc(io, source_path, gpa, .limited(1 << 24));
     defer gpa.free(source_bytes);
     const source_config = try cfg.admitSource(gpa, text, source_bytes);
+    try validateExpertShards(gpa, text, &source_config.text);
     var w: Weights = .{ .gpa = gpa, .d = d, .share = share, .source_config = source_config, .layout = try cfg.layerPlan(&source_config) };
     errdefer w.deinit();
     var globals = try open(gpa, io, dir, "dense/global.safetensors");
