@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Serial comparison summaries in the concurrent benchmark now count each level's own distinct reference pairs, so one-stream rows no longer inherit another seed's (#6209).
+
 - CI: cache stat-validated running-binary SHA-256 in file_identity, deduplicate test-host shards, and speed up dsv41/glm host gates (#6189)
 
 - Tests: chat templates keep earlier turns' bytes when a turn is added, apart from each template's declared history edit (Qwen3.8, LFM2, Dory, GLM and others).
@@ -68,8 +70,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - GLM on CUDA: when every verification window in a step is sampled, the vocabulary is gathered once and every row is sampled together, with the same tokens (#4698).
 
-
-
 - Qwen on CUDA with DFlash2: a bounded draft tree scores only the head rows it reads, about 8% faster on an RTX 5090 with tokens unchanged.
 
 - Qwen 3.5: the looped Qwen3.8-27B adapter's sidecar and tensor headers are checked on load, including a scale that narrows to zero (#5876). Thanks to @philip-pentatonic.
@@ -82,13 +82,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: random GLM replies agree whole and streamed, and clean calls stay calls (#6058). Thanks to @joshuaswarren.
 
-
-
 - tests: the create-defaults guard walks zig/src for unlisted create sites (refs #5874) (#6032). Thanks to @joshuaswarren.
 
 - Tests: the Inkling 2 Metal host tests build on Zig 0.17 again.
-
-
 
 - Keyboard users can now Tab to an overflowing conversation transcript in Studio and scroll it with the keyboard, with a visible focus outline; transcripts that (#6057).
 
@@ -158,8 +154,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 Mini on CUDA: the row-dot prompt kernel stages its next tile during the sums; same bytes, prompt processing about 2.5% faster on GB10.
 
 - Prompt-cache restores queued together reuse prefix blocks another restore has already read and checked, instead of reading the file again; output is unchanged.
-
-- `tools/bench_concurrent.py --serial` now counts token comparisons and draft statistics once per distinct prompt and seed at each concurrency level. A mismatch seen only at a higher level no longer appears in lower-level results (#6209).
 
 - `tools/bench_concurrent.py --mixed` reports a steady concurrent decode rate only when every requested stream was measured and all of them share an output window, and says how long that window was (`steady_overlap_s`).
 
