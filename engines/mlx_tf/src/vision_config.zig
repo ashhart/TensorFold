@@ -181,6 +181,8 @@ test "vision config out-of-range numeric fields fall back instead of panicking" 
         // Numeric fields carrying out-of-range floats keep their defaults.
         "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":1e300}}",
         "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"hidden_size\":1e300}",
+        // Integers beyond usize on narrower targets fall back too.
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":5000000000}}",
     };
     for (wide) |body| {
         try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
