@@ -72,26 +72,12 @@ pub const Chain = struct {
     fold: Fold = .{},
 
     /// How a row's keys are folded: P.V tiles in a block, sub-chunk folds, keys a global chunk; a sliding row's.
-    pub const Fold = struct {
-        global_tiles: f64 = 16,
-        global_subs: f64 = 16,
-        global_chunk: usize = 16384,
-        sliding_tiles: f64 = 4,
-        sliding_chunks: f64 = 5,
-    };
+    pub const Fold = struct { global_tiles: f64 = 16, global_subs: f64 = 16, global_chunk: usize = 16384, sliding_tiles: f64 = 4, sliding_chunks: f64 = 5 };
 
     /// 8 chained mma (k16) a dot, 4 a tile and its rescale; a tensor-core add may truncate (2^-23).
     pub const cuda: Chain = .{ .dot = 8 * 17, .tile = 4 * 17 + 1, .unit = 0x1p-23 };
     /// HIP's scalar IEEE adds: 128 a dot from 0, a tile's 64 keys after its rescale.
     pub const hip: Chain = .{ .dot = 128, .tile = 64 + 1, .unit = u };
-    /// Xe2's DPAS counted as CUDA's mma, over the baseline's chunks: 256 keys global, 128 sliding, folded in order.
-    pub const xpu: Chain = .{ .dot = 8 * 17, .tile = 4 * 17 + 1, .unit = 0x1p-23, .fold = .{
-        .global_tiles = 4,
-        .global_subs = 0,
-        .global_chunk = 256,
-        .sliding_tiles = 2,
-        .sliding_chunks = 9,
-    } };
 };
 
 /// One attention call's host inputs as the device holds them (bf16 bits) and where its rows sit.
@@ -265,10 +251,6 @@ test "rn rounds once to nearest even and keeps bf16 values" {
     try std.testing.expectEqual(@as(u16, 0x3f80), bits(1.001));
     try std.testing.expect(std.math.isNan(minNum(std.math.nan(f64), std.math.nan(f64))));
     try std.testing.expectEqual(@as(f64, 1), minNum(std.math.nan(f64), 1));
-    // the prep model's f32 clip is `@min(thr / norm, 1)`: a NaN norm gives 1 there too, as OpenCL's fmin does
-    var nan_norm: f32 = std.math.nan(f32);
-    nan_norm = 0.5 / nan_norm;
-    try std.testing.expectEqual(@as(f32, 1), @min(nan_norm, 1.0));
     try std.testing.expectEqual(@as(f64, 1), tau(8190));
 }
 
@@ -282,7 +264,6 @@ test "a call carries its rank's heads, key heads and chains; tau takes the model
     try std.testing.expectEqual(Chain.cuda, call.chain);
     try std.testing.expect(Chain.hip.unit < Chain.cuda.unit and Chain.hip.tile < Chain.cuda.tile);
     try std.testing.expectEqual(Chain.cuda.fold, Chain.hip.fold);
-    try std.testing.expectEqual(@as(usize, 256), Chain.xpu.fold.global_chunk);
 }
 
 fn pinned(i: usize, m: usize) u16 {
