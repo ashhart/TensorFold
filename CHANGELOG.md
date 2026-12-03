@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on Metal: the prompt kernel reads its key tiles from the cache on M5 (a round at 96K context 28.6 to 21.5 ms, a 45K prompt 1,892 to 2,078 tok/s) (#4645). Thanks to @sethforprivacy.
+
 - Repository: the Ergo model's license text is no longer kept with the Vulkan engine's source; it travels with the checkpoint.
 
 - Build: `zig build native` for CUDA fails with a clear message when it would embed no kernel images, instead of building a server that refuses every model (#6011). Thanks to @joshuaswarren.
