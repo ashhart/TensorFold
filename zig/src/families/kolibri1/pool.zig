@@ -7,6 +7,9 @@ const config = @import("config.zig");
 
 const sp = cuda.sparse_pool;
 const sr = cuda.sparse_rows;
+
+/// A ring row's or a summary's bytes: sparse_pool's dim in bf16, the width the kernels and kept states use.
+pub const row_bytes = sp.dim * 2;
 const Entry = core.sparse_topology.Entry;
 
 /// Ring rows a stream keeps of a key owner's newest keys as written (a test may keep every position).
@@ -51,8 +54,8 @@ pub const Pool = struct {
             const o = e.index_key_owner orelse return error.UnsettledKeyOwner;
             if (!x.owned[o]) {
                 x.owned[o] = true;
-                x.ring[o] = try m.alloc(slots * x.ring_rows * sp.dim * 2);
-                x.sums[o] = try m.alloc(slots * x.blocks_a_slot * sp.dim * 2);
+                x.ring[o] = try m.alloc(slots * x.ring_rows * row_bytes);
+                x.sums[o] = try m.alloc(slots * x.blocks_a_slot * row_bytes);
             }
             x.picks[i] = try m.alloc(m.max_rows * x.kb * 4);
             x.counts[i] = try m.alloc(m.max_rows * 4);
