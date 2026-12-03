@@ -45,7 +45,7 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
         const eq_u32 = eq_w.asSlice(u32);
         if (eq_s.?.rank == 0) return error.InvalidCheckpoint;
         const eq_groups = eq_s.?.shape[eq_s.?.rank - 1];
-        if (eq_groups == 0 or eq_groups > qk_nope) return error.InvalidCheckpoint;
+        if (eq_groups == 0 or eq_groups > qk_nope or qk_nope % eq_groups != 0) return error.InvalidCheckpoint;
         const eq_gs = qk_nope / eq_groups;
         const eq_words = eq_w.bytes.len / (H * kv_lora * 4);
         const eq_bits = (eq_words * 32) / qk_nope;
@@ -78,7 +78,7 @@ pub fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li:
         const uo_u32 = uo_w.asSlice(u32);
         if (uo_s.?.rank == 0) return error.InvalidCheckpoint;
         const uo_groups = uo_s.?.shape[uo_s.?.rank - 1];
-        if (uo_groups == 0 or uo_groups > kv_lora) return error.InvalidCheckpoint;
+        if (uo_groups == 0 or uo_groups > kv_lora or kv_lora % uo_groups != 0) return error.InvalidCheckpoint;
         const uo_gs = kv_lora / uo_groups;
         const uo_words = uo_w.bytes.len / (H * v_dim * 4);
         const uo_bits = (uo_words * 32) / kv_lora;
