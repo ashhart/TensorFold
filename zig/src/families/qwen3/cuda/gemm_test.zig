@@ -340,3 +340,32 @@ test "qwen3 gemm probeSame: a refused second candidate launch drains the context
     try t.expectError(error.Invalid, got);
     try expectSyncBeforeFree();
 }
+
+test "qwen3 gemm check mode control: a planted split-K 1-row algorithm's rows count as differing; the taken one's don't" {
+    var dev: Device = undefined;
+    try dev.open();
+    defer dev.close();
+    var g = try gemm.Gemms.init(gpa, &dev.d);
+    defer g.deinit();
+    const n = 1024;
+    const k = 3072;
+    const p = try g.plan(n, k);
+    const o = &(p.one orelse return error.NoOneRowAlgorithm);
+    var one = try cublaslt.Linear.initEpilogue(&g.lt, 1, n, k, .bf16, gemm.workspace_bytes, .none);
+    defer one.deinit();
+    const planted = try plantSplitK(&g.lt, &one, 4) orelse return error.NoSplitKCandidate;
+    var pr = try one_row.Probe.init(gpa, &dev.d, n, k);
+    defer pr.deinit(gpa);
+    var green: one_row.Tally = .{};
+    g.tally = &green;
+    try t.expect(try rowsAgree(&g, &dev, &pr, n, k));
+    try t.expectEqual(one_row.Tally{ .rows = 2 * one_row.rows, .differ = 0 }, green);
+    // red: the planted algorithm installed past the probe, as a wrong 1-row result would be
+    o.algo = planted.algo;
+    o.workspace_need = planted.workspace_size;
+    var red: one_row.Tally = .{};
+    g.tally = &red;
+    try t.expect(!try rowsAgree(&g, &dev, &pr, n, k));
+    try t.expectEqual(2 * one_row.rows, red.rows);
+    try t.expect(red.differ > 0);
+}

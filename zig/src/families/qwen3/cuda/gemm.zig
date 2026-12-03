@@ -101,7 +101,7 @@ pub const Gemms = struct {
         try p.linear.run(x, w, y, g.workspace.ptr, workspace_bytes, s);
     }
 
-    /// The check mode's comparison of `y` [rows, n]: the plan's algorithm at 1 row, or each row alone on the 1-row one.
+    /// Check mode: `y` bit for bit against the plan's algorithm (the reference) at 1 row, or each row on the 1-row one.
     fn compare(g: *Gemms, s: cuda.Stream, p: *Plan, x: u64, w: u64, y: u64, rows: usize, n: usize, k: usize, t: *one_row.Tally) !void {
         var other = try cuda.DeviceBuffer.alloc(g.d, 2 * rows * n);
         defer other.free();
