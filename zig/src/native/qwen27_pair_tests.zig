@@ -74,9 +74,9 @@ test "qwen27 pair: a pair never resumes a slot in place, and one Mac keeps the s
 
 test "qwen27 pair: --vision is refused on a pair, by name" {
     var why: []const u8 = "";
-    try std.testing.expectError(error.PairNoVision, pair_flags.refuse(false, false, false, true, &why));
+    try std.testing.expectError(error.PairNoVision, pair_flags.refuse(false, false, true, &why));
     try std.testing.expect(std.mem.startsWith(u8, why, "--vision does not run on a pair"));
-    try pair_flags.refuse(false, false, false, false, &why); // a single Mac sets none of the flags this refuses
+    try pair_flags.refuse(false, false, false, &why); // a single Mac sets none of the flags this refuses
 }
 
 test "qwen27 pair: --drafter runs on a pair: rank 0 drafts, rank 1 replays the tree rounds" {
@@ -360,7 +360,7 @@ test "qwen27 pair: a pair serves one stream and refuses --learn, by name" {
     try std.testing.expectEqualStrings("--speed-up serves one greedy stream: pass --parallel 1", why);
     try pair_flags.refuseStreams(true, 1, &why);
     try pair_flags.refuseStreams(false, 8, &why); // one Mac serves its streams
-    try std.testing.expectError(error.PairNoLearn, pair_flags.refuse(false, false, true, false, &why));
+    try std.testing.expectError(error.PairNoLearn, pair_flags.refuse(false, true, false, &why));
     try std.testing.expect(std.mem.startsWith(u8, why, "--learn does not run on a pair"));
     var learn = served.Options{ .context = 4096, .streams = 1, .pair = "rank0.json", .learn = .{ .root = "learned", .dir = "model", .drafter = null, .cap = 1 << 30, .floor = 0, .daily = 0 } };
     try std.testing.expectError(error.PairNoLearn, pair_flags.refuseOptions(true, learn, false, &why));
