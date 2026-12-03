@@ -20,5 +20,5 @@ pub const ergo_max_router_topk = 16;
 pub const ergo = std.fmt.comptimePrint("#define ERGO_MAX_ROUTER_EXPERTS {d}\n#define ERGO_MAX_ROUTER_TOPK {d}\n", .{
     ergo_max_router_experts,
     ergo_max_router_topk,
-}) ++ @embedFile("ergo.metal");
+}) ++ @embedFile("ergo.metal") ++ @embedFile("ergo_moe.metal");
 pub const vision = @embedFile("vision.metal");
