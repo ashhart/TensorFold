@@ -57,7 +57,7 @@ fn none(_: c.Shape) usize {
     return 0;
 }
 
-/// One route registration: a geometry's experts and picks, rows 0 to 4 the cells, the rest dots of N(0, 2).
+/// One route registration: a geometry's experts and picks, rows 0 to 5 the cells, the rest dots of N(0, 2).
 pub const Route = struct {
     rig: Rig,
     k: *const K.Kernels,

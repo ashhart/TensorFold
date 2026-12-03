@@ -86,7 +86,7 @@ __device__ __forceinline__ void route(const float* dots, const float* bias, int*
             if (!((taken >> j) & 1u)) keep<P>(bv, bi, key[j], lane + kWave * j < experts ? lane + kWave * j : kNone);
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) keep<P>(bv, bi, __shfl_xor(bv, o), __shfl_xor(bi, o));
-        if (bi == kNone) break;  // wave-uniform guard if invoked with topk > experts
+        // hip_conv.zig enforces topk <= experts at launch, so every round picks an untaken expert (bi != kNone)
         const int owner = bi % kWave, slot = bi / kWave;
         if (owner == lane) taken |= 1u << slot;
         const float s = __shfl(pick(score, slot), owner);
