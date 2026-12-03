@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: evaluates the Looped v3 WorkspaceEntry, core-exit mixers and pass-gated LoRA in FP32 on the host, with independent numerical fixtures; device execution is not wired yet (refs #6159).
+
 - Flash Next on CUDA: prices Looped sequence and prompt-snapshot storage by execution count, preserving the stock `T=1` byte layout exactly and adding only the extra core state (refs #6159).
 
 - Flash Next on CUDA: constructs the Looped execution schedule with independent per-pass GDN/QSA state slots and an exact stock `T=1` identity; the schedule is not called by serving yet (refs #6159).
