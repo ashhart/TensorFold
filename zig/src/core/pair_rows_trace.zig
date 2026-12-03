@@ -8,10 +8,8 @@ var ticks_cache: u64 = 0;
 fn ticksPerMs() u64 {
     if (ticks_cache == 0) {
         var info: platform.c.mach_timebase_info_data = .{ .numer = 0, .denom = 0 };
-        if (platform.c.mach_timebase_info(&info) != 0 or info.numer == 0 or info.denom == 0) {
-            ticks_cache = 24_000; // Apple silicon's documented counter rate: the trace's fallback, not its assumption
-            return ticks_cache;
-        }
+        // transient: the fallback rides uncached, so a later call retries the real timebase
+        if (platform.c.mach_timebase_info(&info) != 0 or info.numer == 0 or info.denom == 0) return 24_000;
         ticks_cache = @max(1, @as(u64, @intCast(@as(u128, info.denom) * 1_000_000 / info.numer)));
     }
     return ticks_cache;
