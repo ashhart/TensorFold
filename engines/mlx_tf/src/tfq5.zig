@@ -220,6 +220,11 @@ pub inline fn align16K(n: usize) usize {
     return (n + page_size - 1) & ~(page_size - 1);
 }
 
+fn align16KChecked(n: usize) !usize {
+    if (n > std.math.maxInt(usize) - (page_size - 1)) return error.Tfq5BadBounds;
+    return align16K(n);
+}
+
 pub inline fn validRateX2(r: u32) bool {
     return r >= 3 and r <= 10;
 }
@@ -353,12 +358,12 @@ pub fn validateTfp5Header(bytes: []const u8) !Tfp5Header {
         return error.Tfq5Unaligned;
     }
     const meta_bytes = @as(u64, hdr.num_tensors) * @sizeOf(Tfp5TensorMeta);
-    if (hdr.off_meta + meta_bytes > hdr.off_scales) return error.Tfq5BadBounds;
+    if (hdr.off_meta > hdr.off_scales or meta_bytes > hdr.off_scales - hdr.off_meta) return error.Tfq5BadBounds;
     if (hdr.off_scales > hdr.off_su_sv or hdr.off_su_sv > hdr.off_weights) return error.Tfq5BadBounds;
-    const sc_bytes = hdr.total_scale_halfs * 2;
-    const wt_bytes = hdr.total_weight_words * 4;
-    if (hdr.off_scales + sc_bytes > hdr.off_su_sv) return error.Tfq5BadBounds;
-    if (hdr.off_weights + wt_bytes > bytes.len) return error.Tfq5BadBounds;
+    const sc_bytes = std.math.mul(u64, hdr.total_scale_halfs, 2) catch return error.Tfq5BadBounds;
+    const wt_bytes = std.math.mul(u64, hdr.total_weight_words, 4) catch return error.Tfq5BadBounds;
+    if (sc_bytes > hdr.off_su_sv - hdr.off_scales) return error.Tfq5BadBounds;
+    if (hdr.off_weights > bytes.len or wt_bytes > bytes.len - hdr.off_weights) return error.Tfq5BadBounds;
     return hdr;
 }
 
@@ -996,12 +1001,13 @@ pub const Store = struct {
             @memcpy(std.mem.sliceAsBytes(metas), mf.bytes[@intCast(hdr.off_meta)..][0..meta_bytes]);
 
             const sc_off: usize = @intCast(hdr.off_scales);
-            const sc_len = align16K(@max(@as(usize, @intCast(hdr.total_scale_halfs)) * 2, page_size));
+            const sc_len = try align16KChecked(@max(std.math.mul(usize, @as(usize, @intCast(hdr.total_scale_halfs)), 2) catch return error.Tfq5BadBounds, page_size));
             const su_sv_off: usize = @intCast(hdr.off_su_sv);
             const su_sv_raw_len: usize = @intCast(hdr.off_weights - hdr.off_su_sv);
             const wt_off: usize = @intCast(hdr.off_weights);
-            const wt_len = align16K(@max(@as(usize, @intCast(hdr.total_weight_words)) * 4, page_size));
-            if (sc_off + sc_len > mf.bytes.len or wt_off + wt_len > mf.bytes.len) return error.Tfq5BadBounds;
+            const wt_len = try align16KChecked(@max(std.math.mul(usize, @as(usize, @intCast(hdr.total_weight_words)), 4) catch return error.Tfq5BadBounds, page_size));
+            if (sc_off > mf.bytes.len or sc_len > mf.bytes.len - sc_off or
+                wt_off > mf.bytes.len or wt_len > mf.bytes.len - wt_off) return error.Tfq5BadBounds;
 
             const sc_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + sc_off, sc_len);
             errdefer sc_buf.deinit();

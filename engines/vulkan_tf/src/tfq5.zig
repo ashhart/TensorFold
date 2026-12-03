@@ -286,6 +286,11 @@ pub inline fn alignUp16K(x: u64) u64 {
     return (x + @as(u64, page_size) - 1) & ~(@as(u64, page_size) - 1);
 }
 
+fn alignUp16KChecked(x: u64) Error!u64 {
+    if (x > std.math.maxInt(u64) - (page_size - 1)) return error.Tfq5BadBounds;
+    return alignUp16K(x);
+}
+
 pub inline fn validRateX2(r: u32) bool {
     return r >= 3 and r <= 10;
 }
@@ -697,16 +702,16 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
     const off_meta: usize = @intCast(hdr.off_meta);
     const meta_bytes: usize = @as(usize, hdr.num_tensors) * @sizeOf(Tfp5TensorMeta);
     const off_scales: usize = @intCast(hdr.off_scales);
-    const sc_bytes: usize = @as(usize, @intCast(hdr.total_scale_halfs)) * @sizeOf(u16);
+    const sc_bytes: usize = std.math.mul(usize, @as(usize, @intCast(hdr.total_scale_halfs)), @sizeOf(u16)) catch return error.Tfq5BadBounds;
     const off_su_sv: usize = @intCast(hdr.off_su_sv);
     const off_weights: usize = @intCast(hdr.off_weights);
-    const w_bytes: usize = @as(usize, @intCast(hdr.total_weight_words)) * @sizeOf(u32);
+    const w_bytes: usize = std.math.mul(usize, @as(usize, @intCast(hdr.total_weight_words)), @sizeOf(u32)) catch return error.Tfq5BadBounds;
 
     if (off_meta < @sizeOf(Tfp5Header)) return error.Tfq5BadBounds;
-    if (off_meta + meta_bytes > off_scales) return error.Tfq5BadBounds;
-    if (off_scales + sc_bytes > off_su_sv) return error.Tfq5BadBounds;
+    if (off_meta > off_scales or meta_bytes > off_scales - off_meta) return error.Tfq5BadBounds;
+    if (off_scales > off_su_sv or sc_bytes > off_su_sv - off_scales) return error.Tfq5BadBounds;
     if (off_su_sv > off_weights) return error.Tfq5BadBounds;
-    if (off_weights + w_bytes > bytes.len) return error.Tfq5BadBounds;
+    if (off_weights > bytes.len or w_bytes > bytes.len - off_weights) return error.Tfq5BadBounds;
 
     const metas = std.mem.bytesAsSlice(Tfp5TensorMeta, bytes[off_meta .. off_meta + meta_bytes]);
     const scales = std.mem.bytesAsSlice(u16, bytes[off_scales .. off_scales + sc_bytes]);
@@ -749,7 +754,7 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
             if (m.block_meta_off < hdr.off_su_sv or m.block_meta_off >= hdr.off_weights) return error.Tfq5BadRowblkMeta;
             const bm_off: usize = @intCast(m.block_meta_off);
             const bm_need: usize = @intCast(rowblkMetaBytes(nbr));
-            if (bm_off + bm_need > off_weights) return error.Tfq5BadRowblkMeta;
+            if (bm_off > off_weights or bm_need > off_weights - bm_off) return error.Tfq5BadRowblkMeta;
             try validateRowblkMeta(bytes[bm_off..off_weights], nbr, nbc, m.word_count, null, null);
             if (bm_off < min_bmeta_off) min_bmeta_off = bm_off;
         } else {
@@ -766,7 +771,8 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
         }
     }
 
-    if (off_su_sv + max_susv_halfs * @sizeOf(u16) > min_bmeta_off) return error.Tfq5BadBounds;
+    const susv_need = std.math.mul(usize, max_susv_halfs, @sizeOf(u16)) catch return error.Tfq5BadBounds;
+    if (off_su_sv > min_bmeta_off or susv_need > min_bmeta_off - off_su_sv) return error.Tfq5BadBounds;
     const susv_bytes = min_bmeta_off - off_su_sv;
     const su_sv = std.mem.bytesAsSlice(u16, bytes[off_su_sv .. off_su_sv + (susv_bytes & ~@as(usize, 1))]);
 
@@ -1401,10 +1407,10 @@ pub const Tfq5MoeLayer = struct {
         const susv_off: usize = @intCast(hdr.off_su_sv);
         const wt_off: usize = @intCast(hdr.off_weights);
 
-        const sc_len: usize = @intCast(alignUp16K(@max(hdr.total_scale_halfs * @sizeOf(u16), 4096)));
+        const sc_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_scale_halfs, @sizeOf(u16)) catch return error.Tfq5BadBounds, 4096)));
         const susv_raw_len = wt_off - susv_off;
-        const wt_len: usize = @intCast(alignUp16K(@max(hdr.total_weight_words * @sizeOf(u32), 4096)));
-        if (sc_off + sc_len > susv_off or wt_off + wt_len > mapped.len) {
+        const wt_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_weight_words, @sizeOf(u32)) catch return error.Tfq5BadBounds, 4096)));
+        if (sc_off > susv_off or sc_len > susv_off - sc_off or wt_off > mapped.len or wt_len > mapped.len - wt_off) {
             keep_map = false;
             return error.Tfq5BadBounds;
         }
@@ -1419,7 +1425,7 @@ pub const Tfq5MoeLayer = struct {
         errdefer if (su_sv_buf) |b| ctx.freeBuffer(b);
         if (susv_raw_len > 0) {
             const susv_len: usize = @intCast(alignUp16K(@max(susv_raw_len, 4096)));
-            if (susv_off + susv_len > mapped.len) {
+            if (susv_off > mapped.len or susv_len > mapped.len - susv_off) {
                 keep_map = false;
                 return error.Tfq5BadBounds;
             }
@@ -1644,9 +1650,9 @@ pub const Store = struct {
             const sc_off: usize = @intCast(hdr.off_scales);
             const susv_off: usize = @intCast(hdr.off_su_sv);
             const wt_off: usize = @intCast(hdr.off_weights);
-            const sc_len: usize = @intCast(alignUp16K(@max(hdr.total_scale_halfs * @sizeOf(u16), 4096)));
-            const wt_len: usize = @intCast(alignUp16K(@max(hdr.total_weight_words * @sizeOf(u32), 4096)));
-            if (sc_off + sc_len > susv_off or wt_off + wt_len > mapped.len) {
+            const sc_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_scale_halfs, @sizeOf(u16)) catch return error.Tfq5BadBounds, 4096)));
+            const wt_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_weight_words, @sizeOf(u32)) catch return error.Tfq5BadBounds, 4096)));
+            if (sc_off > susv_off or sc_len > susv_off - sc_off or wt_off > mapped.len or wt_len > mapped.len - wt_off) {
                 keep_map = false;
                 return error.Tfq5BadBounds;
             }
@@ -1659,7 +1665,7 @@ pub const Store = struct {
             errdefer if (su_sv_buf) |b| ctx.freeBuffer(b);
             if (wt_off > susv_off) {
                 const susv_len: usize = @intCast(alignUp16K(@max(wt_off - susv_off, 4096)));
-                if (susv_off + susv_len > mapped.len) {
+                if (susv_off > mapped.len or susv_len > mapped.len - susv_off) {
                     keep_map = false;
                     return error.Tfq5BadBounds;
                 }
@@ -2064,4 +2070,35 @@ test "tfq5 2-projection Ergo MoE and 3-projection gated MoE metadata layout" {
     try std.testing.expectEqual(@as(u32, 1), g_moe.num_experts);
     try std.testing.expectEqual(@as(u32, 5), g_moe.metas[0].gate_rate_x2);
     try std.testing.expectEqual(expert_flag_has_gate, g_moe.metas[0].flags);
+}
+
+test "TFP5 shard bounds refuse wrapped offsets and counts" {
+    var storage: [65536]u8 align(@alignOf(Tfp5Header)) = @splat(0);
+    const buf = storage[0..];
+    const hdr: *Tfp5Header = @ptrCast(buf.ptr);
+    hdr.* = .{};
+    hdr.num_tensors = 0;
+    hdr.off_meta = @sizeOf(Tfp5Header);
+    hdr.off_scales = 16384;
+    hdr.off_su_sv = 32768;
+    hdr.off_weights = 49152;
+    hdr.total_scale_halfs = 256;
+    hdr.total_weight_words = 512;
+
+    // Sane header parses.
+    _ = try parseTfp5Bytes(buf, false);
+
+    // A scale count whose byte size wraps usize must not read as empty.
+    hdr.total_scale_halfs = @as(u64, 1) << 63;
+    try std.testing.expectError(error.Tfq5BadBounds, parseTfp5Bytes(buf, false));
+
+    // A weights count whose byte size wraps usize must not read as empty.
+    hdr.total_scale_halfs = 256;
+    hdr.total_weight_words = @as(u64, 1) << 62;
+    try std.testing.expectError(error.Tfq5BadBounds, parseTfp5Bytes(buf, false));
+
+    // A meta offset beyond the scales section is refused without wrapping.
+    hdr.total_weight_words = 512;
+    hdr.off_meta = std.math.maxInt(u64) - 8;
+    try std.testing.expectError(error.Tfq5BadBounds, parseTfp5Bytes(buf, false));
 }

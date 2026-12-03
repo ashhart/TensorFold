@@ -187,6 +187,7 @@ pub fn residualNormCpu(
 // ============================================================================
 test {
     _ = @import("ergo_bounds_test.zig");
+    _ = @import("tfq3.zig");
 }
 
 test "Ergo config.json parsing verifies all ErgoForCausalLM geometry and constants" {
