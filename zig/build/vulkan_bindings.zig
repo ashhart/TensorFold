@@ -2,17 +2,35 @@ const std = @import("std");
 
 /// Byte width of each `values[]` binding in order; ACT_TYPE is f32 when act_f32 else u16; panics on unreadable shapes.
 pub fn widths(b: *std.Build, a: std.mem.Allocator, path: []const u8, count: usize, act_f32: bool) []const u8 {
-    const src = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, a, .limited(1 << 20)) catch @panic("bindingWidths: unreadable shader");
+    b.dependOnFileContents(b.path(path));
+    const rel = if (b.root.sub_path.len == 0) path else b.pathJoin(&.{ b.root.sub_path, path });
+    const src = b.root.root_dir.handle.readFileAlloc(b.graph.io, rel, a, .limited(1 << 20)) catch @panic("bindingWidths: unreadable shader");
+    return widthsFromSource(a, src, count, act_f32);
+}
+
+fn widthsFromSource(a: std.mem.Allocator, src: []const u8, count: usize, act_f32: bool) []const u8 {
     var w: [16]u32 = @splat(0);
     var binding: ?usize = null;
     var it = std.mem.splitScalar(u8, src, '\n');
     while (it.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
-        if (std.mem.indexOf(u8, line, "binding = ")) |at| {
-            binding = std.fmt.parseInt(usize, line[at + "binding = ".len ..][0..1], 10) catch null;
-            continue;
+        if (std.mem.indexOf(u8, line, "binding")) |at| {
+            const after = at + "binding".len;
+            const bounded = (at == 0 or (!std.ascii.isAlphanumeric(line[at - 1]) and line[at - 1] != '_')) and
+                (after == line.len or line[after] == ' ' or line[after] == '\t' or line[after] == '=');
+            if (bounded) {
+                var rest = std.mem.trimStart(u8, line[after..], " \t");
+                if (rest.len != 0 and rest[0] == '=') {
+                    rest = std.mem.trimStart(u8, rest[1..], " \t");
+                    var end: usize = 0;
+                    while (end < rest.len and std.ascii.isDigit(rest[end])) end += 1;
+                    binding = if (end == 0) null else std.fmt.parseInt(usize, rest[0..end], 10) catch null;
+                    continue;
+                }
+            }
         }
         const idx = binding orelse continue;
+        if (idx >= w.len) continue;
         if (std.mem.indexOf(u8, line, "values[]") == null) continue;
         const ty = std.mem.trim(u8, line[0 .. std.mem.indexOf(u8, line, " ") orelse line.len], " ");
         w[idx] = if (std.mem.eql(u8, ty, "ACT_TYPE"))
@@ -28,6 +46,36 @@ pub fn widths(b: *std.Build, a: std.mem.Allocator, path: []const u8, count: usiz
     return out.items;
 }
 
+test "binding parse: multi-digit and spacing variants map widths to the right slot" {
+    const a = std.heap.page_allocator;
+    const src =
+        \\layout(local_size_x = 64) in;
+        \\layout(set = 0, binding = 0) readonly buffer In {
+        \\  uint16_t values[];
+        \\};
+        \\layout(set = 0, binding = 1) writeonly buffer Out {
+        \\  float values[];
+        \\};
+        \\layout(set = 0, binding = 2) buffer Mask {
+        \\  int8_t values[];
+        \\};
+        \\layout(set = 0, binding = 10) buffer Weights {
+        \\  uint8_t values[];
+        \\};
+        \\layout(set = 0, binding=3) buffer Scales {
+        \\  ACT_TYPE values[];
+        \\};
+        \\layout(set = 0, binding  =  4) buffer Biases {
+        \\  float values[];
+        \\};
+    ;
+    // Binding 10 is beyond the queried range but must not corrupt slot 1 the way a single-digit parse did.
+    const got = widthsFromSource(a, src, 5, false);
+    try std.testing.expectEqualStrings("2, 4, 1, 2, 4", got);
+    const got_f32 = widthsFromSource(a, src, 5, true);
+    try std.testing.expectEqualStrings("2, 4, 1, 4, 4", got_f32);
+}
+
 /// Compiles the probe's qmm.comp at act_f32 into files and returns a module exposing qmm (SPIR-V) and binding_bytes.
 pub fn probeQmm(b: *std.Build, glslang: []const u8, files: *std.Build.Step.WriteFile, act_f32: bool) *std.Build.Module {
     const spirv = b.addSystemCommand(&.{ glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp" });
@@ -39,3 +87,4 @@ pub fn probeQmm(b: *std.Build, glslang: []const u8, files: *std.Build.Step.Write
     const src = b.fmt("pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\npub const binding_bytes = [_]u32{{ {s} }};\n", .{widths(b, b.allocator, "zig/kernels/vulkan/qmm.comp", 5, act_f32)});
     return b.createModule(.{ .root_source_file = files.add("shaders.zig", src) });
 }
+
