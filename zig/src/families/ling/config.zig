@@ -18,6 +18,8 @@ pub const RopeStyle = enum { gptj, neox };
 
 /// A linear's format: bf16, FP8 128x128 blocks, ModelOpt NVFP4, or EXL3 (exllamav3's trellis, main's shared kernels).
 pub const Quant = enum { bf16, fp8_block128, nvfp4, exl3 };
+/// An EXL3 pack's codebook, as its quantization_config names it (cuda.exl3.Codebook's tags).
+pub const Codebook = enum { mul1, mcg, inst3 };
 
 /// Why parse refused the config, one sentence for the caller's log line (tests read it too).
 pub const Why = struct {
@@ -73,6 +75,7 @@ pub const Config = struct {
     eos_n: u32,
     bos: ?u32,
     quant: Quant,
+    codebook: ?Codebook = null, // an EXL3 pack's declared codebook, which each marker must match; null: markers decide
     plain_text: [8192]u8, // modules_to_not_convert (FP8) or ignore / exclude_modules (ModelOpt), packed
     plain_ends: [512]u16, // plain_ends[i] ends entry i
     plain_n: u32,
@@ -303,6 +306,7 @@ fn modelopt(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
 
 fn quantization(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
     c.quant = .bf16;
+    c.codebook = null;
     c.plain_n = 0;
     const qv = o.get("quantization_config") orelse return;
     if (qv == .null) return;
@@ -321,10 +325,15 @@ fn quantization(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
 
 /// exllamav3's packs: a quantized linear holds `.trellis` (bits in its shape); the loader tells which by the tensors.
 fn exl3(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
-    const book = text(q, "codebook") orelse "mcg";
-    if (!std.mem.eql(u8, book, "mul1") and !std.mem.eql(u8, book, "mcg") and !std.mem.eql(u8, book, "3inst")) {
-        why.set("EXL3 codebook {s}: the shared EXL3 kernels take mul1, mcg or 3inst", .{book});
-        return error.Exl3;
+    if (text(q, "codebook")) |book| {
+        const books = [_]struct { []const u8, Codebook }{ .{ "mul1", .mul1 }, .{ "mcg", .mcg }, .{ "3inst", .inst3 } };
+        for (books) |x| (if (std.mem.eql(u8, book, x[0])) {
+            c.codebook = x[1];
+        });
+        if (c.codebook == null) {
+            why.set("EXL3 codebook {s}: the shared EXL3 kernels take mul1, mcg or 3inst", .{book});
+            return error.Exl3;
+        }
     }
     c.quant = .exl3;
 }
