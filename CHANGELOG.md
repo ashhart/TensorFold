@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: the Inkling 2 Metal host tests build on Zig 0.17 again.
+
 - Keyboard users can now Tab to an overflowing conversation transcript in Studio and scroll it with the keyboard, with a visible focus outline; transcripts that (#6057).
 
 - Contributing: the pull request template asks speedup PRs for a tools/perf_receipt.py receipt.
