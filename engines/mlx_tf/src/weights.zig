@@ -524,10 +524,10 @@ pub const ModelWeights = struct {
                 const hs_opt = if (tied_head) es_opt else getPrefixedOpt(&ckpt, head_prefix, "lm_head.scales");
                 const hb_opt = if (tied_head) eb_opt else getPrefixedOpt(&ckpt, head_prefix, "lm_head.biases");
                 const h_srcs = [1]RawQuant{.{ .w = hw, .s = hs_opt, .b = hb_opt, .n = c.vocab_size }};
-                const head_bytes = measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
+                const head_bytes = try measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
                 const head_buf = if (head_bytes > 0) try allocTracked(&w, ctx, head_bytes) else null;
                 var h_off: usize = 0;
-                w.lm_head = packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
+                w.lm_head = try packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
             }
         }
 
@@ -727,8 +727,8 @@ pub const ModelWeights = struct {
                     gu_srcs_len = 2;
                     d_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "mlp.down_proj", c.hidden_size, c.intermediate_size);
                 }
-                gu_bytes = measureLinear(gu_srcs_buf[0..gu_srcs_len], 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                down_bytes = measureLinear(&d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                gu_bytes = try measureLinear(gu_srcs_buf[0..gu_srcs_len], 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                down_bytes = try measureLinear(&d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
             }
             const gu_srcs = gu_srcs_buf[0..gu_srcs_len];
 
@@ -741,32 +741,32 @@ pub const ModelWeights = struct {
                 const out_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "linear_attn.out_proj", c.hidden_size, c.gdnValDim());
                 const out_srcs = [1]RawQuant{out_q};
 
-                const in_bytes = measureLinear(&in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
-                const out_bytes = measureLinear(&out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
+                const in_bytes = try measureLinear(&in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
+                const out_bytes = try measureLinear(&out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
                 const total = in_bytes + out_bytes + gu_bytes + down_bytes;
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;
 
-                w.layers[li].linear.in_proj_all = packLinearInto(lbuf, &off, &in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
-                w.layers[li].linear.out_proj = packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
+                w.layers[li].linear.in_proj_all = try packLinearInto(lbuf, &off, &in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
+                w.layers[li].linear.out_proj = try packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
                 if (!is_moe_layer) {
-                    w.layers[li].gate_up = packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                    w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                    w.layers[li].gate_up = try packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                    w.layers[li].down_proj = try packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             } else if (c.layer_kinds[li] == .short_conv) {
                 const in_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size)};
                 const out_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "conv.out_proj", c.hidden_size, c.hidden_size)};
-                const in_bytes = measureLinear(&in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
-                const out_bytes = measureLinear(&out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
+                const in_bytes = try measureLinear(&in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
+                const out_bytes = try measureLinear(&out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
                 const total = in_bytes + out_bytes + gu_bytes + down_bytes;
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;
 
-                w.layers[li].short_conv.in_proj = packLinearInto(lbuf, &off, &in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
-                w.layers[li].short_conv.out_proj = packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
+                w.layers[li].short_conv.in_proj = try packLinearInto(lbuf, &off, &in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
+                w.layers[li].short_conv.out_proj = try packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
                 if (!is_moe_layer) {
-                    w.layers[li].gate_up = packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                    w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                    w.layers[li].gate_up = try packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                    w.layers[li].down_proj = try packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             } else if (c.use_mla) {
                 const q_out = c.num_heads * c.mlaQHeadDim();
@@ -782,16 +782,16 @@ pub const ModelWeights = struct {
                 if (c.q_lora_rank > 0) {
                     qa_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_a_proj", c.q_lora_rank, c.hidden_size);
                     qb_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_b_proj", q_out, c.q_lora_rank);
-                    q_bytes = measureLinear(&qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
-                    qb_bytes = measureLinear(&qb_srcs, q_out, c.q_lora_rank, keep_bf16);
+                    q_bytes = try measureLinear(&qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
+                    qb_bytes = try measureLinear(&qb_srcs, q_out, c.q_lora_rank, keep_bf16);
                 } else {
                     q_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_proj", q_out, c.hidden_size);
-                    q_bytes = measureLinear(&q_srcs, q_out, c.hidden_size, keep_bf16);
+                    q_bytes = try measureLinear(&q_srcs, q_out, c.hidden_size, keep_bf16);
                 }
                 const kva_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.kv_a_proj_with_mqa", kv_a_out, c.hidden_size)};
-                const kva_bytes = measureLinear(&kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
+                const kva_bytes = try measureLinear(&kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
                 const o_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.o_proj", c.hidden_size, o_k)};
-                const o_bytes = measureLinear(&o_srcs, c.hidden_size, o_k, keep_bf16);
+                const o_bytes = try measureLinear(&o_srcs, c.hidden_size, o_k, keep_bf16);
 
                 const has_kv_b = (getLayerOpt(&ckpt, &name_buf, prefix, li, "self_attn.kv_b_proj.weight") != null) or
                     (if (ts_ptr) |ts| blk: {
@@ -803,7 +803,7 @@ pub const ModelWeights = struct {
                 var kvb_bytes: usize = 0;
                 if (has_kv_b) {
                     kvb_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.kv_b_proj", kv_b_out, c.kv_lora_rank);
-                    kvb_bytes = measureLinear(&kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
+                    kvb_bytes = try measureLinear(&kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
                 } else {
                     // MLX-Community split format: embed_q + unembed_out -> assemble BF16 kv_b_proj
                     kvb_bytes = align64(kv_b_out * c.kv_lora_rank * 2);
@@ -814,14 +814,14 @@ pub const ModelWeights = struct {
                 var off: usize = 0;
 
                 if (c.q_lora_rank > 0) {
-                    w.layers[li].mla.q_a_proj = packLinearInto(lbuf, &off, &qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
-                    w.layers[li].mla.q_b_proj = packLinearInto(lbuf, &off, &qb_srcs, q_out, c.q_lora_rank, keep_bf16);
+                    w.layers[li].mla.q_a_proj = try packLinearInto(lbuf, &off, &qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
+                    w.layers[li].mla.q_b_proj = try packLinearInto(lbuf, &off, &qb_srcs, q_out, c.q_lora_rank, keep_bf16);
                 } else {
-                    w.layers[li].mla.q_proj = packLinearInto(lbuf, &off, &q_srcs, q_out, c.hidden_size, keep_bf16);
+                    w.layers[li].mla.q_proj = try packLinearInto(lbuf, &off, &q_srcs, q_out, c.hidden_size, keep_bf16);
                 }
-                w.layers[li].mla.kv_a_proj = packLinearInto(lbuf, &off, &kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
+                w.layers[li].mla.kv_a_proj = try packLinearInto(lbuf, &off, &kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
                 if (has_kv_b) {
-                    w.layers[li].mla.kv_b_proj = packLinearInto(lbuf, &off, &kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
+                    w.layers[li].mla.kv_b_proj = try packLinearInto(lbuf, &off, &kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
                 } else {
                     const start = off;
                     const dst_bf16: [*]u16 = @ptrCast(@alignCast(lbuf.?.ptr + start));
@@ -829,10 +829,10 @@ pub const ModelWeights = struct {
                     off += align64(kv_b_out * c.kv_lora_rank * 2);
                     w.layers[li].mla.kv_b_proj = .{ .bf16 = .{ .ref = lbuf.?.view(start), .n = @intCast(kv_b_out), .k = @intCast(c.kv_lora_rank) } };
                 }
-                w.layers[li].mla.o_proj = packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, o_k, keep_bf16);
+                w.layers[li].mla.o_proj = try packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, o_k, keep_bf16);
                 if (!is_moe_layer) {
-                    w.layers[li].gate_up = packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                    w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                    w.layers[li].gate_up = try packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                    w.layers[li].down_proj = try packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             } else {
                 const l_q_out = c.layerQProjOut(li);
@@ -859,17 +859,17 @@ pub const ModelWeights = struct {
                 const o_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, o_sub, c.hidden_size, l_o_k);
                 const o_srcs = [1]RawQuant{o_q};
 
-                const qkv_bytes = measureLinear(qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
-                const o_bytes = measureLinear(&o_srcs, c.hidden_size, l_o_k, keep_bf16);
+                const qkv_bytes = try measureLinear(qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
+                const o_bytes = try measureLinear(&o_srcs, c.hidden_size, l_o_k, keep_bf16);
                 const total = qkv_bytes + o_bytes + gu_bytes + down_bytes;
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;
 
-                w.layers[li].full.qkv_proj = packLinearInto(lbuf, &off, qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
-                w.layers[li].full.o_proj = packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, l_o_k, keep_bf16);
+                w.layers[li].full.qkv_proj = try packLinearInto(lbuf, &off, qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
+                w.layers[li].full.o_proj = try packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, l_o_k, keep_bf16);
                 if (!is_moe_layer) {
-                    w.layers[li].gate_up = packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                    w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                    w.layers[li].gate_up = try packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                    w.layers[li].down_proj = try packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             }
 
@@ -989,10 +989,10 @@ const TensorSpec = union(enum) {
     tfq5: void,
 };
 
-fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
+fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) !TensorSpec {
     if (rq.tfq5 != null) return .tfq5;
     if (rq.tfq3 != null) return .tfq3;
-    if (affineSpecOf(rq, k)) |as| {
+    if (try affineSpecOf(rq, k)) |as| {
         if (as.bits == 4 and as.gs == 64 and as.sb_dtype == .bf16 and k % qk_gs == 0) {
             return .qk4;
         }
@@ -1002,20 +1002,20 @@ fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
     return .qk4;
 }
 
-fn affineSpecOf(rq: RawQuant, k: usize) ?AffineSpec {
+fn affineSpecOf(rq: RawQuant, k: usize) !?AffineSpec {
     if (rq.tfq5 != null or rq.tfq3 != null or rq.s == null or rq.b == null) return null;
     const w_t = rq.w.?;
     const s = rq.s.?;
-    if (s.rank == 0) return null;
+    if (s.rank == 0) return error.InvalidCheckpoint;
     const groups = s.shape[s.rank - 1];
-    if (groups == 0 or groups > k) return null;
+    if (groups == 0 or groups > k) return error.InvalidCheckpoint;
     const gs_raw = k / groups;
-    if (gs_raw > std.math.maxInt(u16)) return null;
+    if (gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
     const w_words = w_t.bytes.len / (rq.n * 4);
     const bits_raw = (w_words * 32) / k;
-    if (bits_raw == 0 or bits_raw > 31) return null;
-    const need_sb = std.math.mul(usize, rq.n, groups) catch return null;
-    if (s.elemCount() < need_sb or rq.b.?.elemCount() < need_sb) return null;
+    if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
+    const need_sb = std.math.mul(usize, rq.n, groups) catch return error.InvalidCheckpoint;
+    if (s.elemCount() < need_sb or rq.b.?.elemCount() < need_sb) return error.InvalidCheckpoint;
     return .{ .bits = @intCast(bits_raw), .gs = @intCast(gs_raw), .sb_dtype = SbDType.fromSt(s.dtype) };
 }
 
@@ -1046,17 +1046,17 @@ fn copyRawAsBf16(dst_ptr: [*]u8, t: st.Tensor) void {
     }
 }
 
-fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) usize {
+fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) !usize {
     var all_qk4 = (total_n % qk_nt == 0 and k % qk_gs == 0);
     var all_bf16 = true;
     var all_affine = true;
     var common_aff: ?AffineSpec = null;
 
     for (srcs) |rq| {
-        const sp = detectTensorSpec(rq, k, keep_bf16);
+        const sp = try detectTensorSpec(rq, k, keep_bf16);
         if (sp != .qk4) all_qk4 = false;
         if (sp != .bf16) all_bf16 = false;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             if (common_aff) |ca| {
                 if (!ca.eql(as)) all_affine = false;
             } else {
@@ -1074,7 +1074,7 @@ fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bo
     var total: usize = 0;
     for (srcs) |rq| {
         if (rq.tfq5 != null or rq.tfq3 != null) continue;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             total += affineByteSize(rq.n, k, as);
         } else {
             total += align64(rq.n * k * 2);
@@ -1136,7 +1136,7 @@ fn packBf16Concat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_n: usi
     return .{ .ref = buf.view(start), .n = @intCast(total_n), .k = @intCast(k) };
 }
 
-fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) LinearWeight {
+fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) !LinearWeight {
     // Fast zero-copy TFQ5 / TFQ3 single or pair-fused dispatch!
     if (srcs.len == 1 and srcs[0].tfq5 != null) {
         return .{ .tfq5 = srcs[0].tfq5.? };
@@ -1154,10 +1154,10 @@ fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n
     var common_aff: ?AffineSpec = null;
 
     for (srcs) |rq| {
-        const sp = detectTensorSpec(rq, k, keep_bf16);
+        const sp = try detectTensorSpec(rq, k, keep_bf16);
         if (sp != .qk4) all_qk4 = false;
         if (sp != .bf16) all_bf16 = false;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             if (common_aff) |ca| {
                 if (!ca.eql(as)) all_affine = false;
             } else {
@@ -1192,7 +1192,7 @@ fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n
             cat.parts[cat.count] = .{ .tfq5 = f5 };
         } else if (rq.tfq3) |ft| {
             cat.parts[cat.count] = .{ .tfq3 = ft.tfq3 };
-        } else if (affineSpecOf(rq, k)) |as| {
+        } else if (try affineSpecOf(rq, k)) |as| {
             cat.parts[cat.count] = .{ .affine = packAffineConcat(buf_opt.?, off, &.{rq}, rq.n, k, as) };
         } else {
             cat.parts[cat.count] = .{ .bf16 = packBf16Concat(buf_opt.?, off, &.{rq}, rq.n, k) };
@@ -1510,10 +1510,10 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
         const hs_opt = if (tied_head) es_opt else ckpt.getOptional("lm_head.scales");
         const hb_opt = if (tied_head) eb_opt else ckpt.getOptional("lm_head.biases");
         const h_srcs = [1]RawQuant{.{ .w = hw, .s = hs_opt, .b = hb_opt, .n = c.vocab_size }};
-        const head_bytes = measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
+        const head_bytes = try measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
         const head_buf = try allocTracked(w, ctx, head_bytes);
         var h_off: usize = 0;
-        w.lm_head = packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
+        w.lm_head = try packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
     }
 
     // 2. Small non-quantized weights (norms, Mamba-2 params, MoE routers)
@@ -1597,28 +1597,28 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
                 const out_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.out_proj", c.hidden_size, mamba_inter);
                 const in_srcs = [1]RawQuant{in_q};
                 const out_srcs = [1]RawQuant{out_q};
-                const in_bytes = measureLinear(&in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
-                const out_bytes = measureLinear(&out_srcs, c.hidden_size, mamba_inter, keep_bf16);
+                const in_bytes = try measureLinear(&in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
+                const out_bytes = try measureLinear(&out_srcs, c.hidden_size, mamba_inter, keep_bf16);
                 const lbuf: ?Buffer = if (in_bytes + out_bytes > 0) try allocTracked(w, ctx, in_bytes + out_bytes) else null;
                 var off: usize = 0;
 
-                w.layers[li].mamba.in_proj = packLinearInto(lbuf, &off, &in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
-                w.layers[li].mamba.out_proj = packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, mamba_inter, keep_bf16);
+                w.layers[li].mamba.in_proj = try packLinearInto(lbuf, &off, &in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
+                w.layers[li].mamba.out_proj = try packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, mamba_inter, keep_bf16);
             },
             .moe => {
                 const su_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.shared_experts.up_proj", c.moe_shared_intermediate_size, c.hidden_size);
                 const sd_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.shared_experts.down_proj", c.hidden_size, c.moe_shared_intermediate_size);
                 const su_srcs = [1]RawQuant{su_q};
                 const sd_srcs = [1]RawQuant{sd_q};
-                const su_bytes = measureLinear(&su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
-                const sd_bytes = measureLinear(&sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
+                const su_bytes = try measureLinear(&su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
+                const sd_bytes = try measureLinear(&sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
                 const fc1_total = c.n_routed_experts * fc1_stride;
                 const fc2_total = c.n_routed_experts * fc2_stride;
                 const lbuf = try allocTracked(w, ctx, su_bytes + sd_bytes + fc1_total + fc2_total);
                 var off: usize = 0;
 
-                w.layers[li].moe.shared_up = packLinearInto(lbuf, &off, &su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
-                w.layers[li].moe.shared_down = packLinearInto(lbuf, &off, &sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
+                w.layers[li].moe.shared_up = try packLinearInto(lbuf, &off, &su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
+                w.layers[li].moe.shared_down = try packLinearInto(lbuf, &off, &sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
 
                 const fc1_w = try ckpt.get(std.fmt.bufPrint(&nb, "{s}layers.{d}.mixer.switch_mlp.fc1.weight", .{ prefix, li }) catch return error.NameTooLong);
                 const fc1_s = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.mixer.switch_mlp.fc1.scales", .{ prefix, li }) catch return error.NameTooLong);
@@ -1645,13 +1645,13 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
                 const qkv_srcs = [3]RawQuant{ q_q, k_q, v_q };
                 const o_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.o_proj", c.hidden_size, attn_o_k);
                 const o_srcs = [1]RawQuant{o_q};
-                const qkv_bytes = measureLinear(&qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
-                const o_bytes = measureLinear(&o_srcs, c.hidden_size, attn_o_k, keep_bf16);
+                const qkv_bytes = try measureLinear(&qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
+                const o_bytes = try measureLinear(&o_srcs, c.hidden_size, attn_o_k, keep_bf16);
                 const lbuf: ?Buffer = if (qkv_bytes + o_bytes > 0) try allocTracked(w, ctx, qkv_bytes + o_bytes) else null;
                 var off: usize = 0;
 
-                w.layers[li].full.qkv_proj = packLinearInto(lbuf, &off, &qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
-                w.layers[li].full.o_proj = packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, attn_o_k, keep_bf16);
+                w.layers[li].full.qkv_proj = try packLinearInto(lbuf, &off, &qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
+                w.layers[li].full.o_proj = try packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, attn_o_k, keep_bf16);
             },
             .linear, .short_conv => unreachable,
         }
@@ -1728,8 +1728,8 @@ fn loadSwigluMoeLayer(
         sh_gu_srcs[1] = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, u_sub, sh_inter, H);
         const d_sub = std.fmt.bufPrint(&b1, "{s}.down_proj", .{sm}) catch return error.NameTooLong;
         sh_dn_srcs[0] = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, d_sub, H, sh_inter);
-        sh_gu_bytes = measureLinear(&sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
-        sh_dn_bytes = measureLinear(&sh_dn_srcs, H, sh_inter, keep_bf16);
+        sh_gu_bytes = try measureLinear(&sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
+        sh_dn_bytes = try measureLinear(&sh_dn_srcs, H, sh_inter, keep_bf16);
     }
 
     const meta_buf = try allocTracked(w, ctx, meta_bytes + sh_gu_bytes + sh_dn_bytes);
@@ -1750,8 +1750,8 @@ fn loadSwigluMoeLayer(
         .shared_gate_vec = if (sh_gate_t) |sgt| copyTensorAsBf16Into(meta_buf, &moff, sgt) else null,
     };
     if (sh_mod != null) {
-        out.shared_gate_up = packLinearInto(meta_buf, &moff, &sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
-        out.shared_down = packLinearInto(meta_buf, &moff, &sh_dn_srcs, H, sh_inter, keep_bf16);
+        out.shared_gate_up = try packLinearInto(meta_buf, &moff, &sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
+        out.shared_down = try packLinearInto(meta_buf, &moff, &sh_dn_srcs, H, sh_inter, keep_bf16);
     }
 
     // 2. Routed experts — detect Layout A (3D switch_mlp), Layout B (3D fused gate_up_proj), or Layout C (per-expert)
@@ -2367,5 +2367,55 @@ fn loadErgo(
                 }
             }
         }
+    }
+}
+
+test "affineSpecOf distinguishes absent from invalid present metadata" {
+    const a = std.testing.allocator;
+    const w_bytes = try a.alloc(u8, 2 * 4 * 32);
+    defer a.free(w_bytes);
+    const sb_bytes = try a.alloc(u8, 64);
+    defer a.free(sb_bytes);
+    const short_sb = try a.alloc(u8, 4);
+    defer a.free(short_sb);
+
+    const w: st.Tensor = .{ .bytes = w_bytes, .dtype = .u32, .shape = .{ 2, 32 } ++ @as([4]usize, @splat(0)), .rank = 2 };
+
+    // Absent metadata: no scales/biases at all -> null (bf16/qk4 fallback).
+    {
+        const rq: RawQuant = .{ .w = w, .n = 2 };
+        try std.testing.expectEqual(@as(?AffineSpec, null), try affineSpecOf(rq, 64));
+    }
+
+    // Invalid present metadata: scales/biases present but too short ->
+    // InvalidCheckpoint, not a silent qk4/bf16 fallback.
+    {
+        const s_bad: st.Tensor = .{ .bytes = short_sb, .dtype = .bf16, .shape = .{ 2, 2 } ++ @as([4]usize, @splat(0)), .rank = 2 };
+        const rq: RawQuant = .{ .w = w, .s = s_bad, .b = s_bad, .n = 2 };
+        try std.testing.expectError(error.InvalidCheckpoint, affineSpecOf(rq, 64));
+    }
+
+    // Rank-0 scales are present-but-invalid too.
+    {
+        const s_bad: st.Tensor = .{ .bytes = sb_bytes, .dtype = .bf16, .shape = @splat(0), .rank = 0 };
+        const b_ok: st.Tensor = .{ .bytes = sb_bytes, .dtype = .bf16, .shape = .{ 2, 2 } ++ @as([4]usize, @splat(0)), .rank = 2 };
+        const rq: RawQuant = .{ .w = w, .s = s_bad, .b = b_ok, .n = 2 };
+        try std.testing.expectError(error.InvalidCheckpoint, affineSpecOf(rq, 64));
+    }
+
+    // Valid affine metadata -> spec, and detectTensorSpec picks .affine.
+    {
+        const s_ok: st.Tensor = .{ .bytes = sb_bytes, .dtype = .bf16, .shape = .{ 2, 2 } ++ @as([4]usize, @splat(0)), .rank = 2 };
+        const rq: RawQuant = .{ .w = w, .s = s_ok, .b = s_ok, .n = 2 };
+        const spec = (try affineSpecOf(rq, 64)).?;
+        try std.testing.expectEqual(@as(@TypeOf(spec.bits), 16), spec.bits);
+        try std.testing.expectEqual(@as(@TypeOf(spec.gs), 32), spec.gs);
+        try std.testing.expectEqual(TensorSpec{ .affine = spec }, try detectTensorSpec(rq, 64, false));
+    }
+
+    // Valid raw control: no metadata at all -> bf16/qk4 selection unaffected.
+    {
+        const rq: RawQuant = .{ .w = w, .n = 2 };
+        try std.testing.expectEqual(TensorSpec.bf16, try detectTensorSpec(rq, 32, true));
     }
 }
