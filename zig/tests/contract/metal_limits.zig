@@ -79,6 +79,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
             if (!assemble) return undefined;
             return .{ .decl = d, .function = fun, .here = sources.dory_fp8_pre_m5, .pre_m5 = sources.dory_fp8_pre_m5 };
         }
+        if (std.mem.startsWith(u8, d.name, "dory nvfp4_m3 ")) {
+            if (!assemble) return undefined;
+            return .{ .decl = d, .function = fun, .here = sources.dory_nvfp4_pre_m5, .pre_m5 = sources.dory_nvfp4_pre_m5 };
+        }
         if (std.mem.startsWith(u8, d.name, "dory prompt_m3 ")) {
             if (!assemble) return undefined;
             return .{ .decl = d, .function = fun, .here = sources.dory_prompt_attention_pre_m5, .pre_m5 = sources.dory_prompt_attention_pre_m5 };
@@ -91,6 +95,11 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (std.mem.startsWith(u8, d.name, "dory nax exl3 ")) {
             if (!assemble) return undefined;
             const body = try tf.dory_metal.model.exl3NaxSource(a);
+            return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
+        }
+        if (std.mem.startsWith(u8, d.name, "dory nax nvfp4 ")) {
+            if (!assemble) return undefined;
+            const body = try tf.dory_metal.model.nvfp4NaxSource(a);
             return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
         }
         return error.UnknownLaunch;
@@ -260,6 +269,11 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (std.mem.startsWith(u8, d.name, "metal dory exl3_nax ")) {
             if (!assemble) return undefined;
             const body = try std.fmt.allocPrint(a, "{s}\n{s}", .{ sources.nax, sources.dory_exl3_nax });
+            return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
+        }
+        if (std.mem.startsWith(u8, d.name, "metal dory nvfp4_nax ")) {
+            if (!assemble) return undefined;
+            const body = try std.fmt.allocPrint(a, "{s}\n{s}", .{ sources.nax, sources.dory_nvfp4_nax });
             return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
         }
         if (std.mem.startsWith(u8, d.name, "metal dory fp8_head_nax ")) {

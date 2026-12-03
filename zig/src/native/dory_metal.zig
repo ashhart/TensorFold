@@ -1,4 +1,4 @@
-//! Dory 1.0 on Metal behind the lane host: elastic loops, per_loop KV caches, native prefix cache.
+//! Dory 1.0 on Metal behind the lane host: elastic loops, per_loop KV, optional 2DSD-DFlash drafter.
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
@@ -14,6 +14,8 @@ const Host = struct {
     io: std.Io,
     model: *dory.Model,
     metal: *dory.backend.Metal,
+    draft: ?*dory.dflash2.Drafter = null,
+    wrap: ?lanes.drafted.Drafted = null,
     resident: ?mtl.resident.Resident = null,
     warm: mtl.keepalive.Target = undefined,
     cfg: lanes.Config,
@@ -29,10 +31,13 @@ const Host = struct {
         h.host.stop();
         if (h.cache) |*store| store.deinit();
         h.metal.setResident(null);
+        if (h.draft) |d| d.setResident(null);
         if (h.resident) |*r| r.deinit();
         h.resident = null;
         h.core.deinit();
         h.cfg.deinit(h.gpa);
+        if (h.wrap) |*w| w.deinit();
+        if (h.draft) |d| d.deinit();
         h.metal.deinit();
         h.model.deinit();
         h.gpa.free(h.startup);
@@ -80,6 +85,19 @@ fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const
     _ = store.giveBack(restoring, prompt, Left{ .s = store });
 }
 
+fn loadDrafter(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, model: *dory.Model, capacity: usize, problem: *[]const u8) !?*dory.dflash2.Drafter {
+    if (!o.drafts) return null;
+    const dir = o.drafter orelse return null;
+    const dc = dory.dflash2.Drafter.readConfig(gpa, io, dir, &model.config) catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "--drafter: Dory 2DSD-DFlash cannot read {s}/config.json ({s})", .{ dir, @errorName(err) });
+        return null;
+    };
+    return dory.dflash2.Drafter.initForCapacity(gpa, io, model, dir, dc, capacity) catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "--drafter: Dory 2DSD-DFlash cannot load {s} ({s})", .{ dir, @errorName(err) });
+        return null;
+    };
+}
+
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     if (try refusal(a, o)) |why| {
         problem.* = why;
@@ -112,10 +130,18 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     } else default_ctx;
     const capacity: usize = window + dory.state.window_rows;
 
+    const want_draft = o.drafts and o.drafter != null;
+    const draft = try loadDrafter(a, gpa, io, o, model, capacity, problem);
+    if (want_draft and draft == null) {
+        model.deinit();
+        return null;
+    }
+    errdefer if (draft) |d| d.deinit();
+
     const cap = try cache_fit.ceiling(cache_fit.ram() orelse 0, model.device.maxWorkingSet(), null);
     const fused_exl3 = dory.run.allFusedExl3(model);
     const cap_blocks = @max(dory.state.neededBlocks(model.config, capacity), dory.state.blocksFor(capacity));
-    const scratch_bytes = dory.state.Scratch.bytesWith(
+    var scratch_bytes = dory.state.Scratch.bytesWith(
         model.config,
         model.batch_rows,
         model.batch_rows,
@@ -134,13 +160,19 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         model.exl3ScratchBytesFor(model.prompt_rows, 1),
         .{ .skip_decode_parts = model.prompt_attn_m3 and model.prompt_attn != null, .fused_exl3 = fused_exl3, .max_blocks = cap_blocks, .multi_stream = false, .lazy_logits = true },
     );
+    const draft_lane_bytes: u64 = if (draft) |d| blk: {
+        scratch_bytes += d.fixedBytes() + @as(u64, model.batch_rows + model.prompt_rows) * d.config.tap_count * model.config.hidden * 2;
+        break :blk dory.dflash2.Drafter.laneBytesFor(&d.config, capacity);
+    } else 0;
 
     const held = @max(model.residentBytes(), cache_fit.footprint() orelse 0) + scratch_bytes;
     const budget = cap.bytes -| held -| cache_fit.MARGIN;
-    const per_stream = dory.state.cacheBytesWithR1(model.config, model.sched, capacity, model.sliding_ring, false);
-    const fit_cap: u64 = model.batch_rows;
+    const want_r1_cascade = draft != null and model.config.loops >= 2;
+    const per_stream = dory.state.cacheBytesWithR1(model.config, model.sched, capacity, model.sliding_ring, want_r1_cascade) + draft_lane_bytes;
+    const fit_cap: u64 = if (draft) |d| d.stream_cap else model.batch_rows;
     const served: u32 = dory.memory.poolCappedLanes(o.lanes, budget, per_stream, fit_cap);
     if (served == 0) {
+        if (draft) |d| d.deinit();
         model.deinit();
         problem.* = try std.fmt.allocPrint(a, "the Metal memory budget ({d:.2} GiB free) fits no Dory stream at --context {d} and --loops {d}", .{ @as(f64, @floatFromInt(budget)) / (1 << 30), window, model.config.loops });
         return null;
@@ -154,18 +186,32 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     h.gpa = gpa;
     h.io = io;
     h.model = model;
+    h.draft = draft;
+    h.wrap = null;
     h.resident = null;
     h.warm = .{ .queue = model.queue };
     h.metal = try dory.backend.Metal.init(gpa, model, .{
         .capacity = capacity,
         .streams = served,
         .budget = budget,
-        .r1_cascade = false,
+        .r1_cascade = want_r1_cascade,
+        .draft_lane_bytes = draft_lane_bytes,
     });
     errdefer h.metal.deinit();
 
-    const facts = h.metal.facts();
-    const be_iface = h.metal.backend();
+    var facts = h.metal.facts();
+    var be_iface = h.metal.backend();
+    if (draft) |d| {
+        d.attachTarget(h.metal);
+        h.metal.drafter_snap = d.snapHook();
+        h.wrap = try dory.dflash2_config.wrap(gpa, h.metal.backend(), d.drafter());
+        try h.metal.warm();
+        try d.retime();
+        facts = h.wrap.?.facts(h.metal.facts());
+        if (d.cascade_enabled) facts.shared_step_ms = d.step_ms;
+        be_iface = h.wrap.?.backend();
+    }
+    errdefer if (h.wrap) |*w| w.deinit();
 
     h.cfg = try lanes.Config.init(gpa, facts, dory.state.window_rows, dory.state.window_rows - 1);
     errdefer h.cfg.deinit(gpa);
@@ -175,10 +221,11 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
 
     h.startup = try std.fmt.allocPrint(
         gpa,
-        "Metal: dory ({s}), loops={d}, per_loop caches={d}, streams={d}, context={d}",
+        "Metal: dory ({s}), loops={d}{s}, per_loop caches={d}, streams={d}, context={d}",
         .{
             @tagName(model.config.quant),
             model.config.loops,
+            if (draft != null) ", 2DSD-DFlash NVFP4" else "",
             model.sched.caches,
             served,
             window,
@@ -194,6 +241,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .structures = true,
         .logprobs = true,
         .startup = h.startup,
+        .draft_sources = .{ .drafter = if (draft != null) .{ .kind = "2DSD-DFlash", .name = o.drafter_name orelse o.drafter.? } else null },
     });
     h.cache = null;
     {
@@ -226,14 +274,19 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         try list.appendSlice(gpa, &model.inv);
         if (model.exl3_m3) |em| try list.append(gpa, em.lut);
         try list.append(gpa, h.metal.tokens);
+        if (draft) |d| {
+            for (d.checkpoint.shards.items) |sh| try list.append(gpa, sh.buffer);
+        }
         h.resident = try mtl.resident.Resident.hold(gpa, io, model.device, model.queue, list.items, "dory");
         if (h.resident) |*r| {
             h.metal.setResident(r.follow());
+            if (draft) |d| d.setResident(r.follow());
             h.warm = r.target();
         }
     }
     errdefer {
         h.metal.setResident(null);
+        if (draft) |d| d.setResident(null);
         if (h.resident) |*r| r.deinit();
         h.resident = null;
     }

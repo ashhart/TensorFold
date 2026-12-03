@@ -80,10 +80,13 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     };
     const dory_ring = dory_st.slidingRing(dory_cfg.window, dory_st.prompt_rows);
     try s.addFrom("dory", "glue", &.{ks.dory_glue}, try dm.glueSource(s.a, 256), precise);
+    try s.addFrom("dory", "dflash2", &.{ks.dory_dflash2}, try dm.dflash2Source(s.a, 256), precise);
     for ([_]bool{ false, true }) |sliding| try s.rawFrom("dory", if (sliding) "attention-sliding" else "attention-full", if (device.tensorUnits()) &.{ ks.dory_attention_gqa_nax, ks.dory_attention_nax, ks.nax } else &.{ks.dory_prompt_attention_pre_m5}, try dm.attentionSource(device, s.a, dory_cfg, dory_ring, sliding));
     if (device.tensorUnits()) try s.rawFrom("dory", "exl3-nax", &.{ ks.dory_exl3_nax, ks.nax }, try dm.exl3NaxSource(s.a));
+    if (device.tensorUnits()) try s.rawFrom("dory", "nvfp4-nax", &.{ ks.dory_nvfp4_nax, ks.nax }, try dm.nvfp4NaxSource(s.a));
     if (device.tensorUnits()) try s.rawFrom("dory", "fp8-head-nax", &.{ ks.dory_fp8_head_nax, ks.nax }, dm.Fp8HeadPipes.naxSource());
     try s.rawFrom("dory", "exl3-pre-m5-4sg", &.{ks.dory_exl3_pre_m5}, try dm.exl3M3Source(s.a, false));
     try s.rawFrom("dory", "exl3-pre-m5-8sg", &.{ks.dory_exl3_pre_m5}, try dm.exl3M3Source(s.a, true));
+    try s.raw("dory", "nvfp4-pre-m5", ks.dory_nvfp4_pre_m5);
     try s.raw("dory", "fp8-pre-m5", ks.dory_fp8_pre_m5);
 }

@@ -403,11 +403,17 @@ pub const dory_attention_nax = "#define TF_PROMPT_ATTENTION dory_prompt_attentio
 pub const dory_attention_gqa_nax = "#define TF_PROMPT_ATTENTION dory_prompt_attention\n" ++ dory_src.prompt_attention_nax;
 /// Dory 1.0 compact <= 8 KB TG-memory Metal 3 prompt attention for pre-M5 Apple GPUs.
 pub const dory_prompt_attention_pre_m5 = dory_src.prompt_attention_pre_m5;
+/// Dory 1.0 2DSD-DFlash NVFP4 speculative drafter glue (precise math).
+pub const dory_dflash2 = dory_src.dflash2;
 /// Dory 1.0 dense EXL3-K4 (mcg) Metal 4 NAX projections and fused qkvg/gu rotations (nax.h prepended at load).
 pub const dory_exl3_nax = dory_src.exl3_nax;
+/// Dory 1.0 2DSD-DFlash NVFP4 Metal 4 NAX projections and fused qkv/pair (nax.h prepended at load).
+pub const dory_nvfp4_nax = dory_src.nvfp4_nax;
 /// Dory 1.0 fused Block-FP8 NAX LM head with logit_eff scaling and argmax (nax.h prepended at load).
 pub const dory_fp8_head_nax = dory_src.fp8_head_nax;
 /// Dory 1.0 dense EXL3 (K=3/4/5 + generic) Metal 3 simdgroup_matrix projections for pre-M5 Apple GPUs.
 pub const dory_exl3_pre_m5 = dory_src.exl3_pre_m5;
+/// Dory 1.0 2DSD-DFlash NVFP4 Metal 3 simdgroup_matrix projections for pre-M5 Apple GPUs.
+pub const dory_nvfp4_pre_m5 = dory_src.nvfp4_pre_m5;
 /// Dory 1.0 128x128 OCP E4M3FN Block-FP8 LM head Metal 3 simdgroup_matrix kernels for pre-M5 Apple GPUs.
 pub const dory_fp8_pre_m5 = dory_src.fp8_pre_m5;

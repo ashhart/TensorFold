@@ -96,6 +96,10 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
                 }
             } else {
                 p.held = q.count;
+                if (e.backend.vtable.held_count) |hc| {
+                    const actual = hc(e.backend.ptr, s);
+                    if (actual < p.held) p.held = actual;
+                }
                 if (s.lanes) |*l| {
                     // a held tree is a lone stream's (shared rounds verify chains); a chain's lanes are observed too
                     if (q.parents) |parents| {

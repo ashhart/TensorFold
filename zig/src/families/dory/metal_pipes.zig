@@ -454,11 +454,21 @@ pub fn exl3NaxSource(a: std.mem.Allocator) ![]u8 {
     return std.fmt.allocPrint(a, "{s}\n{s}", .{ ks.nax, ks.dory_exl3_nax });
 }
 
+/// Dory 2DSD-DFlash NVFP4 Metal 4 NAX source (nax.h prepended, M5 tensor units only).
+pub fn nvfp4NaxSource(a: std.mem.Allocator) ![]u8 {
+    return std.fmt.allocPrint(a, "{s}\n{s}", .{ ks.nax, ks.dory_nvfp4_nax });
+}
+
 /// Dory glue source specialized for `head_dim` (`DORY_DH`), compiled with precise math.
 pub const max_taps: usize = 5;
 
 pub fn glueSource(a: std.mem.Allocator, head_dim: usize) ![]u8 {
     return std.fmt.allocPrint(a, "#define DORY_DH {d}\n{s}", .{ head_dim, ks.dory_glue });
+}
+
+/// Dory 2DSD-DFlash drafter glue source specialized for `head_dim` (`DORY_DF_DH`), compiled with precise math.
+pub fn dflash2Source(a: std.mem.Allocator, head_dim: usize) ![]u8 {
+    return std.fmt.allocPrint(a, "#define DORY_DF_DH {d}\n{s}", .{ head_dim, ks.dory_dflash2 });
 }
 
 /// Sliding (`sliding == true`) or full prompt attention source (NAX on M5, compact <= 8 KB Metal 3 on pre-M5).
