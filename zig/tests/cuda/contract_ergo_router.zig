@@ -20,10 +20,17 @@ pub fn spec(control: bool) c.Spec {
         .depth = depth,
         .ops = 10,
         .out = .f32,
-        .nan = .{ .stated = "selection follows the warp comparator even for NaN; nonpositive or NaN probability sum sets scale zero" },
+        .store = .bf16, // the reference's weight: w / (sum + 1e-20) * routed_scaling_factor, then bf16
+        .sums = .{ .f16 = 0, .bf16 = 0, .why = "the reference's bf16 weight store masks the probability sum's precision" },
+        .nan = .{ .stated = "selection follows the warp comparator even for NaN; a NaN probability sum gives NaN weights, as w / (sum + 1e-20) does" },
         .tiles = .{ .{ .size = 16 }, .{}, .{ .size = 32, .min = top } },
         .served = &.{ .{ .rows = 1, .n = top, .k = 256 }, .{ .rows = 128, .n = top, .k = 256 } },
     };
+}
+
+/// The reference's weight in its order (docs/models/ergo.md, router row): the bf16 store is the spec's `store`.
+fn weight(p: f64, sum: f64) f64 {
+    return p / (sum + @as(f64, @as(f32, 1e-20))) * @as(f64, scale); // the kernel adds fp32 1e-20
 }
 
 const Pick = struct { id: i32 = -1, score: f64 = -std.math.inf(f64), p: f64 = 0 };
@@ -132,10 +139,10 @@ pub const Router = struct {
             var probs: [top]f64 = undefined;
             select(self.x[r * self.shape.k ..][0..self.shape.k], self.bias, &ids, &probs);
             const sum = rows.sumIn(acc, order, &probs);
-            const factor: f64 = if (sum > 0) @as(f64, scale) / sum else 0;
             for (probs, 0..) |p, j| {
-                want[r * top + j] = p * factor;
-                if (mag) |m| m[r * top + j] = @abs(p * factor);
+                const w = weight(p, sum);
+                want[r * top + j] = w;
+                if (mag) |m| m[r * top + j] = @abs(w);
             }
         }
     }
@@ -154,11 +161,10 @@ pub const Router = struct {
             var probs: [top]f64 = undefined;
             select(self.x[r * self.shape.k ..][0..self.shape.k], self.bias, &ids, &probs);
             const sum = rows.sumIn(.none, .sequential, &probs);
-            const factor: f64 = if (sum > 0) @as(f64, scale) / sum else 0;
             for (probs, ids, 0..) |p, id, j| {
                 const at = r * top + j;
                 if (std.mem.readInt(i32, id_bytes[4 * at ..][0..4], .little) != id) return "router selected a different expert";
-                const want = p * factor;
+                const want = weight(p, sum);
                 const got = c.read(.f32, out, at);
                 if (gate == .nonfinite) {
                     if (c.classOf(got) != c.classOf(want)) return "router violates its stated nonfinite rule";
@@ -186,4 +192,30 @@ test "Ergo router: equal scores pick lower ids and bias selects without changing
     select(&logits, &bias, &ids, &p);
     try std.testing.expectEqual(@as(i32, 200), ids[0]);
     try std.testing.expectEqual(@as(f64, 0.5), p[0]);
+}
+
+test "Ergo router reference: the kernel's fp32 weight and bf16 store meet the reference's bound" {
+    var prng = std.Random.DefaultPrng.init(0x6037);
+    const r = prng.random();
+    const bias: [256]f32 = @splat(0);
+    for (0..64) |_| {
+        var logits: [256]f32 = undefined;
+        for (&logits) |*l| l.* = @floatCast(r.floatNorm(f64) * 4);
+        var ids: [top]i32 = undefined;
+        var probs: [top]f64 = undefined;
+        select(&logits, &bias, &ids, &probs);
+        // ergo.cu: each pick's fp32 sigmoid, their fp32 sum, then w / (sum + 1e-20f) * scale in fp32 and its bf16
+        var p32: [top]f32 = undefined;
+        var sum32: f32 = 0;
+        for (&p32, ids) |*p, id| {
+            p.* = 1.0 / (1.0 + @exp(-logits[@intCast(id)]));
+            sum32 += p.*;
+        }
+        const sum = rows.sumIn(.none, .sequential, &probs);
+        for (p32, probs) |p, p64| {
+            const got: f64 = c.fromBf16(c.toBf16(p / (sum32 + 1e-20) * scale));
+            const want = weight(p64, sum);
+            try std.testing.expect(@abs(got - want) <= c.bound(spec(false), .{ .rows = 1, .n = top, .k = 256 }, want, @abs(want)));
+        }
+    }
 }
