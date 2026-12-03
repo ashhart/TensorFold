@@ -1,6 +1,7 @@
 //! A Hugging Face config.json as a ModelConfig: every family's fields, defaults and checks.
 const config = @import("config.zig");
 const std = @import("std");
+const shaders = @import("shaders");
 const Arch = config.Arch;
 const ModelConfig = config.ModelConfig;
 const MoeStyle = config.MoeStyle;
