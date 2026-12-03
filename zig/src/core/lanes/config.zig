@@ -34,6 +34,7 @@ pub const Model = struct {
     speculate: bool = false, // the head can draft from a verify's rows
     speculate_early: bool = true, // draft every row's first draft behind the verify
     draft_prior: []const f64 = &.{}, // the head's acceptance by depth until a stream has its own
+    lone_draft_prior: []const f64 = &.{}, // optional separate acceptance prior for lone rounds only
     depth_rate: f64 = 0, // the newest round's weight in a depth's acceptance estimate (0: the core's)
     plain_guard: bool = false, // plain rounds compete with drafted depths
     copy_guard: bool = false, // a lone stream's copies compete with its own plain rounds (a family opts in)
@@ -113,6 +114,7 @@ pub const Config = struct {
     own_prices: bool = true, // the planner prices each pick from the stream's own measured rounds (seeded from the table)
     timed: bool = true, // false: rounds priced from the cost tables alone, no wall clock (a request drafts the same whatever the load or the requests before it)
     depth_prior: []f64,
+    lone_depth_prior: []f64 = &.{},
     family_costs: Table,
     shared_costs: Table,
     lane_costs: Table, // window ms by rows to 64 (lanes/plan_lanes.zig)
@@ -159,6 +161,8 @@ pub const Config = struct {
         }
         const depth_prior = try gpa.dupe(f64, prior);
         errdefer gpa.free(depth_prior);
+        const lone_depth_prior: []f64 = if (m.lone_draft_prior.len > 0) try gpa.dupe(f64, m.lone_draft_prior) else &.{};
+        errdefer if (lone_depth_prior.len > 0) gpa.free(lone_depth_prior);
         return .{
             .draft_kv = m.draft_kv,
             .allocate_shared_drafts = m.allocate_shared_drafts,
@@ -193,6 +197,7 @@ pub const Config = struct {
             .join_drafts = m.join_drafts,
             .replay_runs = m.replay_runs,
             .depth_prior = depth_prior,
+            .lone_depth_prior = lone_depth_prior,
             .family_costs = family_costs,
             .shared_costs = try alloc.extendCosts(gpa, timed.items, batch_rows),
             .lane_costs = try alloc.extendCosts(gpa, m.lane_costs, 64),
@@ -217,6 +222,7 @@ pub const Config = struct {
 
     pub fn deinit(c: *Config, gpa: Allocator) void {
         gpa.free(c.depth_prior);
+        if (c.lone_depth_prior.len > 0) gpa.free(c.lone_depth_prior);
         c.family_costs.deinit(gpa);
         c.shared_costs.deinit(gpa);
         c.lane_costs.deinit(gpa);

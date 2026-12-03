@@ -14,6 +14,7 @@ pub const Facts = struct {
     depth: u32, // drafts a round at most
     step_ms: f64, // one more draft's cost (timed at load); the rule prices a round as forward(rows) + step_ms x drafts
     prior: []const f64 = &.{}, // acceptance by depth until a stream has its own
+    lone_prior: []const f64 = &.{}, // optional separate acceptance prior for lone rounds (does not leak into shared rounds)
     plain_guard: bool = true, // plain rounds compete with drafted depths (the rule may choose no drafts)
     batched: bool = false, // hold() runs a shared round's streams as one batch
     stream_bytes: usize = 0, // device bytes each opened stream holds (its caches), for memory admission
@@ -65,6 +66,8 @@ pub const Drafter = struct {
         clear_proposals: ?*const fn (*anyopaque, *Stream) void = null,
         /// out[i] gets streams[i]'s first out[i].len held drafts (error if fewer); a hold holds exactly its depth.
         held: *const fn (ptr: *anyopaque, streams: []const *Stream, out: []const []u32) anyerror!void,
+        /// Actual held draft count when a drafter trims below the requested depth (null: always the requested depth).
+        held_len: ?*const fn (ptr: *anyopaque, s: *Stream) u32 = null,
         /// The stream left the rounds (only called for an opened stream).
         release: *const fn (ptr: *anyopaque, s: *Stream) void,
         /// A grown tree's drafts and parents (gpa-owned; -1: under the pending token); null: no tree held.
