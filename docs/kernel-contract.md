@@ -1088,6 +1088,26 @@ it; the work before each launch stays as the guard. The plan refuses a checkpoin
 width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2), and the engine
 is not wired: drafted tokens equal to the undrafted stream is the engine-level bar and waits for the engine.
 
+Inkling 2's image tower has XPU kernels, one image `inkling2_vision` (`zig/kernels/xpu/inkling2/vision*.h`, launch plan
+`families/inkling2/xpu_vision.zig`, which reads every width, head count and depth from `vision_config`; registrations
+`contract_inkling2_vision*.zig`, records `xpu_records_inkling2_vision.zig`). Each torch op's output is rounded once to
+bf16 and its sums are fp32, as in `metal/vision.zig`, which is the structure reference only. Five baselines, each checked
+at tolerance 0 against a host model of the card's own arithmetic, and each run on Mini's shapes and Mini-tiny's.
+XPU-VIT-GEMM-DPAS16 is one chain of k16 DPAS calls over the whole K from +0 (patch rows K 1200, the projections, the
+MLP and the merger), fp32 sums or bf16 by round to nearest even; it is not `ink2_proj_p`, which needs K a multiple of
+256 and splits it in eight slices. XPU-VIT-LN is 256 strided partials a row, each sub-group reduced by the hardware's
+halves butterfly and the 16 partials added in order, `rsqrt` the card's. XPU-VIT-ROPE is the bias, bf16, and the 2D axial
+rotation of each adjacent pair (`v c + sign partner s`, products rounded to fp32 first). XPU-VIT-ATT is the fp32 fma
+chain over the head dimension in #5119's form, scale, softmax with the card's `exp` and one reciprocal, and the value
+chain in key order, in chunks of queries. XPU-VIT-MERGE's activation is the card's `erf` between the two bias-free
+projector products. The expected bits of `exp`, `erf` and `rsqrt` come from probe kernels in a separate image, not from
+a formula. Gates 1 to 4 and the planted inputs hold with the rows launched together and each row (or chunk) apart. Seven
+controls, one image each, go red: K blocks chained last to first, bf16 by truncation (the GEMM and the norm), a norm's
+last partial read as the first, a score dot walked down the head dimension, the rotary's partner sign, the merger's
+activation left unrounded and the position taps left unrounded. `tf-xpu-vision-run REFDIR PICTURE...` runs the whole
+tower and prints each layer's differences against the HF rows and the SHA-256 of each picture's projector rows; the
+engine and its `--vision` admission are not wired.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the

@@ -71,6 +71,15 @@ fn imageOf(name: []const u8) ?rig_.Image {
         const full = if (std.mem.eql(u8, t, "experts")) "inkling2_experts" else "contract_inkling2_" ++ t;
         if (std.mem.eql(u8, name, full)) return @field(rig_.Image, t);
     }
+    if (std.mem.eql(u8, name, "inkling2_vision")) return .vit;
+    if (std.mem.eql(u8, name, "contract_inkling2_vision_c_kblock")) return .vit_kblock;
+    if (std.mem.eql(u8, name, "contract_inkling2_vision_c_round")) return .vit_round;
+    if (std.mem.eql(u8, name, "contract_inkling2_vision_c_sum")) return .vit_sum;
+    if (std.mem.eql(u8, name, "contract_inkling2_vision_c_score")) return .vit_score;
+    if (std.mem.eql(u8, name, "contract_inkling2_vision_c_sign")) return .vit_sign;
+    if (std.mem.eql(u8, name, "contract_inkling2_vision_c_merge")) return .vit_merge;
+    if (std.mem.eql(u8, name, "contract_inkling2_vision_c_pos")) return .vit_pos;
+    if (std.mem.eql(u8, name, "contract_probe_vision")) return .vit_probe;
     return null;
 }
 
@@ -208,6 +217,18 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "fn_ultra_hc_down", 5 },
         .{ "fn_ultra_hc_upmix", 4 },
         .{ "probe_softcap", 4 },
+        .{ "probe_erf", 3 },
+        .{ "vit_pack", 3 },
+        .{ "vit_gemm", 9 },
+        .{ "vit_embed", 9 },
+        .{ "vit_ln", 6 },
+        .{ "vit_qkv", 14 },
+        .{ "vit_score", 10 },
+        .{ "vit_softmax", 2 },
+        .{ "vit_pv", 9 },
+        .{ "vit_bias_gelu", 5 },
+        .{ "vit_gelu_rows", 2 },
+        .{ "vit_residual", 6 },
         .{ "add_rmsnorm", 14 },
         .{ "add_rmsnorm_dec", 14 },
         .{ "gated_norm", 12 },
