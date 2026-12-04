@@ -93,6 +93,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## 1.3.9
 
+- Build: `zig build compile-kernels-all` compiles the registered CUDA images and assembled Metal libraries for every shipped GPU target without opening a GPU; per-entry compiler options and planted rejection controls are retained.
+
 - Vulkan: split TFQ5 shader and weight-format modules while preserving the emitted shaders and public entry points (#6301).
 
 - Qwen3.6-35B-A3B on M1 to M4 Macs: `--mtp-drafts N` drafts with the checkpoint's own MTP head; drafted replies equal plain ones, token for token. Thanks to @jd-psgi.
