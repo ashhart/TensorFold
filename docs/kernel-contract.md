@@ -1034,6 +1034,36 @@ input its first tile names, so the plan launches once only when every input's ru
 is one tile, so there each run launches alone (`xpu_proj.runs`). Six planted controls go red, three against each of
 the two references: four K slices, bf16 by truncation and bf16 denormals flushed.
 
+XPU checks Inkling 2's loop on the same card as three named baselines (kernels in `zig/kernels/xpu/inkling2/loop.cl`;
+launch plan in `families/inkling2/xpu_loop.zig`; registrations in `contract_inkling2_loop{,_case,_gates,_msg}.zig`;
+records in `xpu_records_inkling2_loop.zig`). XPU-GATE-DOWN (`ink2_gate_down`): the 2 * hidden inputs are the layer's
+mixed row and the message, each multiplied by its 1 / rms in fp32 and rounded to bf16 by the hardware's round to
+nearest even; sub-group p of the 12 chains the 32-input steps k = 32 p, 32 p + 384, ... as k16 DPAS calls from +0, the
+12 chains are added in order in fp32 and the sum is rounded once to bf16. XPU-GATE-UP-R64 (`ink2_gate_out` for decode
+rows, `ink2_gate_out_p` from 33 rows): forget and gain are each four k16 DPAS calls in input order from +0, then
+`(1 - tanh(f)) * h + tanh(g) * m` with no fused multiply-add, `tanh` the card's own (the prompt kernel's four lanes
+at a time, which gives the same bits). XPU-MSG (`ink2_message`): per state, the squares and the query products of the
+row add per work-item in column order (items i, i + 256, ...), then `sub_group_reduce_add`, then the 16 sub-group
+partials in order; the norm is `rsqrt(sum / C + 1e-6)`, the score `(dot * r) * rsqrt(C)`, the softmax the max, the sum
+of `exp(score - max)` in state order and each `exp / sum`; a message is the states added in order of
+`w * (x * r)` from +0, and its 1 / rms is `rsqrt(sum of squares / C + 1e-6)` by the same work-group sum. The images are
+built with `-cl-fp32-correctly-rounded-divide-sqrt`; `exp`, `rsqrt` and `tanh` come from `contract_probe_loop.cl`, built
+in the loop's own module on the exact fp32 argument the host model reaches. Each op has a registration against its host
+model (DPAS model of `xe2_dpas.zig`, fp32 chains), one against the kernels frozen from the `ink-xpu-baseline` engine
+(`contract_inkling2_loop_upstream.cl`), and its other path: each row alone, the decode gate output against the prompt
+one, a message layer by layer. All are byte comparisons with no tolerance, and NaN and infinity panels hold the same.
+The models equal the card here; no claim is made about `loop_model.zig`. The planted controls (19, all red at `shapes`)
+are the first and last gate-down chains swapped, the down projection cut to bf16, the four gate-up blocks chained last
+to first, the norm's last sub-group partial read as the first, the score's scale folded first, the states added last
+to first, a term scaled after its weight, the divides as multiplies by the inverse, and one build with `exp`, `rsqrt`
+and `tanh` a few ulp off, each against the host model and a part of them against the frozen kernels. Every launch of a
+case is preceded by an `ink2_gate_out` on scratch memory (and a one-row launch likewise): the gate down once gave a
+result that depended on the launch before it, because an integer divide of a stride compiled to a float emulation that
+left the rounding mode in a state the DPAS conversion then inherited. A planted control builds that old form
+(`FAULT_CR0`): it is red with the work before each launch, and the same registration with nothing before it passes,
+which is why the work stays. The plan refuses a width that is not a multiple of 64 or is over 2304, a loop config with
+another gate rank, more than 9 states, a message without rows or layers.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the
