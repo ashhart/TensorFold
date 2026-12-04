@@ -54,6 +54,7 @@ pub fn draft(L: anytype, head_ck: *core.Checkpoint) !@import("cuda_tfq3.zig").Dr
         .exl3 => r: {
             if (comptime !@hasDecl(@TypeOf(L.*), "rows")) return error.UnreadableFormat;
             const t = try head_ck.get("lm_head.weight");
+            errdefer L.host.clearRetainingCapacity();
             try L.rows(t, L.w.share.vocab.lo, L.w.share.vocab.hi, t.dim(0), .bf16);
             wide = try cuda.DeviceBuffer.fromHost(L.d, L.host.items);
             L.host.clearRetainingCapacity();

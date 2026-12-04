@@ -530,7 +530,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     var L: Loader = .{ .gpa = gpa, .d = d, .stream = stream, .pack_dense = tools.pack_dense, .tools = tools, .w = &w, .ck = &ck, .prefix = prefix };
     defer L.host.deinit(gpa);
     defer L.staging.deinit();
-    var dense_pack = if (c.exl3) try dense_exl3.Pack.openFromEnv(gpa, io) else null;
+    var dense_pack = try dense_exl3.Pack.openFromEnv(gpa, io, c.exl3);
     defer if (dense_pack) |*p| p.deinit(io);
     if (dense_pack) |*p| L.dense_pack = p;
     var recipes = try formats.readRecipes(gpa, io, dir);
