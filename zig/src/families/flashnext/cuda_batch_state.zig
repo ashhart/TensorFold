@@ -1,5 +1,4 @@
 //! The batched pass's kernels, scratch, a sequence's view, and the hooks a verify window or the MTP head passes.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const gdn = @import("cuda_gdn.zig");
@@ -539,7 +538,6 @@ pub const SeqState = struct {
 
 pub const scoreStride = sizes.scoreStride;
 pub const scoreBytes = sizes.scoreBytes;
-
 /// One stream's rows in a shared pass from `pos` on its own caches, and its window's rollback, hidden rows and scores.
 pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0 };
 
@@ -556,6 +554,8 @@ pub const Model = struct {
     ngram: *const ple.Ngram,
     /// The engine's own adds to the MoE outputs: a taught folder's pockets (null: none).
     pocket: ?MoeAdd = null,
+    /// --loop-adapter's overlay, folded for its passes (null: the stock layer order).
+    loop: ?*@import("cuda_loop_state.zig").Loop = null,
 };
 
 /// The rows' n-gram embeddings, gathered on a host thread while the GPU embeds and runs layer 0.
