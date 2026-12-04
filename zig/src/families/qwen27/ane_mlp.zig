@@ -1,6 +1,4 @@
-//! The Neural Engine's share of each layer's MLP for prompt chunks: a column slice in fp16, run by a worker.
-//! Programs, requests, surfaces and the GPU<->worker event dance live in metal/ane_share.zig; this file owns
-//! the 27B's checkpoint dequant and its gate/up/down MIL.
+//! The prompt chunk's Neural Engine MLP share; metal/ane_share.zig owns the dance, this file 27B dequant and MIL.
 const std = @import("std");
 const mtl = @import("metal");
 const ane = mtl.ane;
