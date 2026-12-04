@@ -912,7 +912,7 @@ a NaN score never wins a pick, and a row with no valid score picks id 0. The pla
 log over 16 rows a stream, a rewind past 16 rows, a key and value pair whose second buffers lie 2^32 elements or more
 after the first, before it, or an odd number of bytes from it (`launch.dispatch` sets integers as 32 bits), an embed
 epsilon other than 1e-6 (the mix has it written in), a mix over 9 states or 3 queries, a projection of more than 32
-rows (the prompt's nGEN kernel is not ported: that path is not checked), a head of more than 64 rows or whose tiles are
+rows on the decode kernel (a prompt runs `ink2_proj_p`), a head of more than 64 rows or whose tiles are
 not the vocabulary's. The embed does not bound its ids: the engine's open does. The engine is not wired: the XPU open
 still refuses Inkling 2.
 
@@ -1015,6 +1015,18 @@ On BF16 HIP builds (`gfx1100`, `gfx1151`, `gfx1201`), HIP also checks the wave32
 records in `hip_records_qwen3.zig`). Each replaces `dense_gemm_block<DotBF16, 8>` byte for byte on identical GPU buffers
 across served decode shapes and column/K tile edges, with one planted control (`tf_ctl_dense_dec1_fold64`, folding every
 64 K elements instead of every 128-element group) going red through `replaces` at gate 3 (`shapes`).
+
+XPU-DENSE-DPAS16 has a prompt form, `ink2_proj_p`, an nGEN kernel (`zig/tools/xpu/ink_proj_prompt.hpp`, built with
+`-Dngen-include`, one image for Mini and Mini-tiny) that takes any number of rows in one launch: 64 rows by 16 tiles of
+16 weight rows a work-group, K in steps of 16 with the same eight contiguous K slices as `ink2_proj`, each a chain of
+k16 DPAS calls from +0, the slices added in order in fp32 from -0, bf16 by round to nearest even with subnormals kept
+(bit 30 of cr0). It is checked three ways at tolerance 0: against the DPAS model of the slices, against the frozen
+baseline's `ink2_proj` run in windows of 32 rows, and against ours in the same windows, on 33 to 300 rows of the
+global and sliding layers' joined weights, the output projection and the head (Mini), and the same three layers'
+shapes on Mini-tiny, NaN, infinity and subnormal-only outputs among the inputs. A sub-group runs two tiles on the one
+input its first tile names, so the plan launches once only when every input's run of tiles is even; Mini-tiny's sink
+is one tile, so there each run launches alone (`xpu_proj.runs`). Six planted controls go red, three against each of
+the two references: four K slices, bf16 by truncation and bf16 denormals flushed.
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
