@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 33 of 36: mlx_tf: Qwen4 standalone root over the native Metal engine (#6368).
+
 - Qwen4 Ultra, part 32 of 36: qwen4/tfq6: fixes from the independent review (Metal 4 fallback, CUDA alignment and padding refusals, OOM, tokenizer) (#6367).
 
 - Qwen4 Ultra, part 31 of 36: vulkan_tf: opt-in Qwen4 Ultra standalone build (#6366).
