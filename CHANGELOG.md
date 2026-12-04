@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 26 of 36: vulkan: model-free TFQ v6 A8 device probe (#6361).
+
 - Qwen4 Ultra, part 25 of 36: vulkan: TFQ v6 A8 and Qwen4 dense operators (#6360).
 
 - Qwen4 Ultra, part 24 of 36: vulkan: Qwen4 indexed attention shaders (#6359).
