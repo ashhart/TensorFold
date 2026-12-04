@@ -88,8 +88,7 @@ pub const Sampler = struct {
         errdefer meta.free();
         var tok = try cuda.DeviceBuffer.alloc(d, rows * 4);
         errdefer tok.free();
-        const prob = try cuda.DeviceBuffer.alloc(d, rows * 4);
-        return .{ .d = d, .module = m, .draws = draws, .tf_logprob_rows = lp, .tf_grammar_mask = gm, .vocab = vocab, .rows = rows, .full = full, .stage = stage, .rule = r, .meta = meta, .tok = tok, .prob = prob };
+        return .{ .d = d, .module = m, .draws = draws, .tf_logprob_rows = lp, .tf_grammar_mask = gm, .vocab = vocab, .rows = rows, .full = full, .stage = stage, .rule = r, .meta = meta, .tok = tok };
     }
 
     pub fn deinit(s: *Sampler) void {
@@ -135,7 +134,7 @@ pub const Sampler = struct {
             args.add(s.meta.ptr);
             args.add(@as(i32, 0));
             args.add(s.tok.ptr);
-            args.add(s.prob.ptr);
+            args.add(@as(u64, 0));
         }
         args.add(p.bits);
         args.add(p.words);
