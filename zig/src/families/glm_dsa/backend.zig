@@ -44,7 +44,7 @@ pub const Backend = struct {
         return .{ .ptr = b, .vtable = &.{ .prefill = prefill, .first = firstFn, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .probabilities = probabilities, .release = release, .reports_fill = true } };
     }
 
-    /// Windows of up to 16 rows (each row's bits whatever shares its forward), MTP/DFlash2 chains, streams in one forward.
+    /// Windows of up to 16 rows, MTP/DFlash2 chains, and multiple streams in one forward pass.
     pub fn facts(b: *const Backend) lanes.Model {
         const is_df = b.e.dflash != null;
         return .{

@@ -189,8 +189,7 @@ struct Df2Top16Args {
   for (uint c = lane; c < a.dim; c += 32u) vd[c] = bfloat(vr[c]);
 }
 
-// 6a. DFlash2 GQA attention partials: 8 simdgroups = 8 Q heads per KV head, 128 keys per chunk.
-// Context keys [ctx_begin, ctx_end) (subject to sliding window) + all `block` own keys (bidirectional).
+// 6a. DFlash2 GQA attention partials: 8 Q heads per KV head over sliding-window context + bidirectional block keys.
 [[kernel, max_total_threads_per_threadgroup(256)]] void glm_df2_attend(
     const device bfloat* Q_bf [[buffer(0)]], const device bfloat* K_ring [[buffer(1)]],
     const device bfloat* V_ring [[buffer(2)]], const device bfloat* K_own [[buffer(3)]],

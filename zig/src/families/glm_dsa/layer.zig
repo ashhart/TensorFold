@@ -152,7 +152,7 @@ fn rowsOf(s: *const gpu.Scratch) Ref {
     return .{ .buf = s.rows, .off = s.rows_off };
 }
 
-/// Dispatch dense projection via M5 NAX split-K when available (and not overridden by GLM_DENSE_LEGACY), else EXLR8 dense.
+/// Dispatch dense projection via M5 NAX split-K when available (unless GLM_DENSE_LEGACY is set), else EXLR8 dense.
 pub fn projectDense(K: *const Kernels, e: mtl.ComputeEncoder, x: Ref, k: *const gpu.Packed, g: gpu.Groups, y: Ref, rows: u32, x_stride: usize, y_stride: usize, y_f32: bool) !void {
     if (K.k.dense_m5_1 != null and rows <= 16 and @import("sys").c.getenv("GLM_DENSE_LEGACY") == null) {
         kn.denseM5(&K.k, e, x, k.dense(g), y, rows, x_stride, y_stride, y_f32);
