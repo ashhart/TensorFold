@@ -1,12 +1,34 @@
 """Offline compiler-glue controls and Metal manifest compilation; no GPU is opened."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
 
+def output_path(command: list[str]) -> str | None:
+    """The path a compiler command writes to: the argument after -o, or the rest of a -oPATH argument."""
+    for i, arg in enumerate(command):
+        if arg == "-o":
+            return command[i + 1] if i + 1 < len(command) else ""
+        if arg.startswith("-o") and len(arg) > 2:
+            return arg[2:]
+    return None
+
+
+def reached(source: str, output: str) -> bool:
+    """Whether the output holds an error located in the planted file: name:LINE (clang, metal) or name(LINE) (nvcc)."""
+    located = re.compile(re.escape(Path(source).name) + r"(?::\d+|\(\d+\))[^\n]*\berror\b")
+    return located.search(output) is not None
+
+
 def expect_failure(source: str, target: str, command: list[str]) -> int:
-    """A planted bad kernel must be rejected; report its source and target either way."""
+    """A planted bad kernel must be rejected by the compiler itself; any setup failure fails the control."""
+    out = output_path(command)
+    if out is not None and (not out or not Path(out).parent.is_dir()):
+        print(f"FAIL planted control setup: no output directory for {out!r}: {source} target {target}",
+              file=sys.stderr)
+        return 1
     try:
         done = subprocess.run(command, capture_output=True, text=True, check=False)
     except OSError as error:
@@ -17,6 +39,14 @@ def expect_failure(source: str, target: str, command: list[str]) -> int:
         print(output, end="" if output.endswith("\n") else "\n", file=sys.stderr)
     if done.returncode == 0:
         print(f"FAIL planted control was accepted: {source} target {target}", file=sys.stderr)
+        return 1
+    if done.returncode < 0:
+        print(f"FAIL compiler ended by signal {-done.returncode} on planted control {source} target {target}",
+              file=sys.stderr)
+        return 1
+    if not reached(source, output):
+        print(f"FAIL compiler exited {done.returncode} with no error in the planted source: {source} target {target}",
+              file=sys.stderr)
         return 1
     print(f"PASS planted control rejected: {source} target {target}")
     return 0

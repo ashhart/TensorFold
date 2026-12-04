@@ -161,7 +161,8 @@ fn offlineSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Modu
             b.fmt("-std={s}", .{version}), "-fmetal-math-mode=safe",   "-fmetal-math-fp32-functions=fast", "-c",
         });
         control.addFileArg(b.path("zig/tests/gpu_compile_control.metal"));
-        control.addArgs(&.{ "-o", b.pathJoin(&.{ "zig-out/compile-kernels", b.fmt("planted-{s}.air", .{gpu.name}) }) });
+        control.addArg("-o");
+        _ = control.addOutputFileArg(b.fmt("planted-{s}.air", .{gpu.name})); // its directory made by the build
         control.has_side_effects = true;
         all.dependOn(&control.step);
     }
