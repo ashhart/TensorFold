@@ -1,273 +1,279 @@
-//! Flash Next CUDA module ownership and optional expert staging are kept together.
-const std = @import("std");
-const cuda = @import("cuda");
-const tk = @import("cuda_tile_kernels.zig");
-const state = @import("cuda_batch_state.zig");
-const cubin_qmm = state.cubin_qmm;
-const qmm_smem = state.qmm_smem;
-const chain_tpr_smem = state.chain_tpr_smem;
-const gdn_fused_smem = state.gdn_fused_smem;
-const Heads = @import("cuda_heads.zig").Heads;
+const flashnext_geom = @import("cuda_shape.zig");
 
-/// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
-pub const Gdn = struct {
-    front: cuda.Function,
-    chain: cuda.Function,
-    chain_to: cuda.Function,
-    chain_tpr: cuda.Function,
-    /// front + chain + gated norm in one kernel a value head (prompt passes of 64 rows or more).
-    fused: cuda.Function,
-    norm: cuda.Function,
+pub fn NS(comptime S: flashnext_geom.Shape) type {
+    return struct {
+        //! Flash Next CUDA module ownership and optional expert staging are kept together.
+        const std = @import("std");
+        const cuda = @import("cuda");
+        const tk = @import("cuda_tile_kernels.zig");
+        const state = @import("cuda_batch_state.zig").NS(S);
+        const cubin_qmm = state.cubin_qmm;
+        const qmm_smem = state.qmm_smem;
+        const chain_tpr_smem = state.chain_tpr_smem;
+        const gdn_fused_smem = state.gdn_fused_smem;
+        const Heads = @import("cuda_heads.zig").NS(S).Heads;
 
-    /// The entry point of `field` for the full heads (suffix "") or a twin set (suffix "_h8").
-    pub fn symbol(comptime field: []const u8, comptime suffix: [:0]const u8) [:0]const u8 {
-        const names = .{ .front = "fn_gdn_front", .chain = "fn_gdn_rows", .chain_to = "fn_gdn_rows_to", .chain_tpr = "fn_gdn_chain_tpr", .fused = "fn_gdn_fused", .norm = "fn_gdn_norm" };
-        return @field(names, field) ++ suffix;
-    }
+        /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins'.
+        pub const Gdn = struct {
+            front: cuda.Function,
+            chain: cuda.Function,
+            chain_to: cuda.Function,
+            chain_tpr: cuda.Function,
+            /// front + chain + gated norm in one kernel a value head (prompt passes of 64 rows or more).
+            fused: cuda.Function,
+            norm: cuda.Function,
 
-    fn load(m: cuda.Module, comptime suffix: [:0]const u8) !Gdn {
-        var g: Gdn = undefined;
-        inline for (@typeInfo(Gdn).@"struct".field_names) |name| @field(g, name) = try m.function(symbol(name, suffix));
-        try g.chain_tpr.allowDynamicShared(chain_tpr_smem);
-        try g.fused.allowDynamicShared(gdn_fused_smem);
-        return g;
-    }
-};
+            /// The entry point of `field` for the full heads (suffix "") or a twin set (suffix "_h8").
+            pub fn symbol(comptime field: []const u8, comptime suffix: [:0]const u8) [:0]const u8 {
+                const names = .{ .front = "fn_gdn_front", .chain = "fn_gdn_rows", .chain_to = "fn_gdn_rows_to", .chain_tpr = "fn_gdn_chain_tpr", .fused = "fn_gdn_fused", .norm = "fn_gdn_norm" };
+                return @field(names, field) ++ suffix;
+            }
 
-/// The prompt pass's kernel forms, each switch read once at load: the pass and the disk key read these.
-pub const Forms = struct {
-    gdn_fused: bool = true, // TF_FLASHNEXT_GDN_FUSED
-    gdn_chain_tpr: bool = false, // TF_FLASHNEXT_GDN_CHAIN_TPR
-    hc_fuse: bool = true, // TF_FLASHNEXT_HC_FUSE
-    in_pass: bool = true, // TF_FLASHNEXT_KEEP_INPASS
-    readout_rows: usize = 64, // TF_FLASHNEXT_READOUT_ROWS (maxInt: never)
-    fact_rows: usize = 64, // TF_FLASHNEXT_FACT_ROWS (maxInt: never)
-    readout_fused: bool = true, // TF_FLASHNEXT_READOUT_FUSED
-
-    pub fn resolve() Forms {
-        return .{
-            .gdn_fused = @import("cuda_gdn_fused.zig").on(),
-            .gdn_chain_tpr = @import("cuda_gdn.zig").chainTpr(),
-            .hc_fuse = @import("cuda_batch_hc.zig").on(),
-            .in_pass = @import("cuda_lanes_snap.zig").keepInPass(),
-            .readout_rows = @import("cuda_chunk.zig").readoutTileRows(),
-            .fact_rows = @import("cuda_nvfp4_tile.zig").factRows(),
-            .readout_fused = @import("readout_fused.zig").on(),
+            fn load(m: cuda.Module, comptime suffix: [:0]const u8) !Gdn {
+                var g: Gdn = undefined;
+                inline for (@typeInfo(Gdn).@"struct".field_names) |name| @field(g, name) = try m.function(symbol(name, suffix));
+                try g.chain_tpr.allowDynamicShared(chain_tpr_smem);
+                try g.fused.allowDynamicShared(gdn_fused_smem);
+                return g;
+            }
         };
-    }
-};
 
-fn currentSmCount(d: *const cuda.Driver) !c_int {
-    var device: cuda.abi.Device = 0;
-    try d.check(d.api.cuCtxGetDevice(&device), "cuCtxGetDevice");
-    var sms: c_int = 0;
-    try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, device), "cuDeviceGetAttribute");
-    return sms;
-}
+        /// The prompt pass's kernel forms, each switch read once at load: the pass and the disk key read these.
+        pub const Forms = struct {
+            gdn_fused: bool = true, // TF_FLASHNEXT_GDN_FUSED
+            gdn_chain_tpr: bool = false, // TF_FLASHNEXT_GDN_CHAIN_TPR
+            hc_fuse: bool = true, // TF_FLASHNEXT_HC_FUSE
+            in_pass: bool = true, // TF_FLASHNEXT_KEEP_INPASS
+            readout_rows: usize = 64, // TF_FLASHNEXT_READOUT_ROWS (maxInt: never)
+            fact_rows: usize = 64, // TF_FLASHNEXT_FACT_ROWS (maxInt: never)
+            readout_fused: bool = true, // TF_FLASHNEXT_READOUT_FUSED
 
-pub const Kernels = struct {
-    forms: Forms = .{},
-    qmm: cuda.Module,
-    experts: cuda.Module,
-    rows: cuda.Module,
-    batch: cuda.Module,
-    /// The core's expert plan and its rows kernels.
-    router: cuda.grouped.Router,
-    moe: cuda.experts.RowsExperts,
-    lane: cuda.Function,
-    /// The prompt tiles that keep #952's bits (cuda_tile_kernels.zig).
-    tiles: tk.TileKernels,
-    /// qmmf's lane, BF16 projections from qmmf.prompt_rows rows on its 128-row tile (TF_FLASHNEXT_PROMPT_BF16=0: off).
-    native_lane: cuda.qmmf.Lane,
-    nvfp4: cuda.experts.Nvfp4Experts,
-    /// Block-FP8 routed experts (the MTP head of NVIDIA's NVFP4 checkpoint; cuda_moe_native.zig).
-    fp8: cuda.experts.Fp8Experts,
-    /// TFQ3 routed experts (3/4/5-bit 2D-FWHT) when serving a TFQ3 checkpoint.
-    tfq3: ?cuda.tfq3.Kernels = null,
-    /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
-    tfq5: ?cuda.tfq5.Kernels = null,
-    expert_tile: ?cuda.experts_tile.Tile = null,
-    /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
-    gdn: Gdn,
-    gdn_h8: Gdn,
-    /// TF_FLASHNEXT_KEEP_LATE (whole heads only): the front into a stream's pending-row log, the chain with them.
-    front_log: cuda.Function,
-    chain_late: cuda.Function,
-    /// A shared pass's lanes in one launch a DeltaNet step (TF_FLASHNEXT_GDN_LANES).
-    lanes_keep: cuda.Function,
-    lanes_front: cuda.Function,
-    lanes_chain: cuda.Function,
-    lanes_shift: cuda.Function,
-    /// A rolled-back lane's conv windows and n-gram tail in one launch (pending rows).
-    late_roll: cuda.Function,
-    sum: cuda.Function,
-    moe_sum: cuda.Function,
-    copy_cols: cuda.Function,
-    ep_picks: cuda.Function,
-    shift: cuda.Function,
-    /// Each sparse row's top blocks (attention._select / _select_tiles), native.
-    select: cuda.Function,
-    select_lanes: cuda.Function,
+            pub fn resolve() Forms {
+                return .{
+                    .gdn_fused = @import("cuda_gdn_fused.zig").NS(S).on(),
+                    .gdn_chain_tpr = @import("cuda_gdn.zig").NS(S).chainTpr(),
+                    .hc_fuse = @import("cuda_batch_hc.zig").NS(S).on(),
+                    .in_pass = @import("cuda_lanes_snap.zig").NS(S).keepInPass(),
+                    .readout_rows = @import("cuda_chunk.zig").NS(S).readoutTileRows(),
+                    .fact_rows = @import("cuda_nvfp4_tile.zig").factRows(),
+                    .readout_fused = @import("readout_fused.zig").on(),
+                };
+            }
+        };
 
-    pub fn load(d: *const cuda.Driver) !Kernels {
-        if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        // the setting's words 0, 1 and 2 are Mode's off, up and both, in order
-        const tile_mode: cuda.experts_tile.Mode = @fromBackingInt(@intCast(try @import("sys").environment.read(u32, "TF_FLASHNEXT_PROMPT_EXPERT_TILE", 0)));
-        var k: Kernels = undefined;
-        k.forms = Forms.resolve();
-        k.tfq3 = null;
-        k.tfq5 = null;
-        k.expert_tile = null;
-        k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
-        errdefer k.qmm.unload();
-        k.experts = try cuda.Module.load(d, cuda.kernels.experts);
-        errdefer k.experts.unload();
-        k.rows = try cuda.Module.load(d, cuda.kernels.experts_rows);
-        errdefer k.rows.unload();
-        k.batch = try cuda.Module.load(d, cuda.kernels.flashnext_batch);
-        errdefer k.batch.unload();
-        k.lane = try k.qmm.function(cubin_qmm);
-        try k.lane.allowDynamicShared(qmm_smem);
-        k.tiles = try tk.TileKernels.load(d);
-        errdefer k.tiles.unload();
-        k.router = try cuda.grouped.Router.resolve(k.experts);
-        k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
-        k.native_lane = try cuda.qmmf.Lane.load(d, (try d.currentCapability()) / 10); // the current device: its tiles
-        errdefer k.native_lane.unload();
-        const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
-        if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times
-        const sms = try currentSmCount(d);
-        k.nvfp4 = try cuda.experts.Nvfp4Experts.load(d, @intCast(sms));
-        errdefer k.nvfp4.unload();
-        k.fp8 = try cuda.experts.Fp8Experts.load(d, @intCast(sms));
-        errdefer k.fp8.unload();
-        if (tile_mode != .off) k.expert_tile = try cuda.experts_tile.Tile.load(d, @intCast(sms), tile_mode);
-        errdefer if (k.expert_tile) |*tile| tile.unload();
-        k.sum = try k.batch.function("fn_sum_slices");
-        k.moe_sum = try k.batch.function("fn_moe_sum");
-        k.copy_cols = try k.batch.function("fn_copy_cols");
-        k.ep_picks = try k.batch.function("fn_ep_picks");
-        k.shift = try k.batch.function("fn_shift_window");
-        k.select = try k.batch.function("fn_qsa_select");
-        k.select_lanes = try k.batch.function("fn_qsa_select_lanes");
-        k.gdn = try Gdn.load(k.batch, "");
-        k.gdn_h8 = try Gdn.load(k.batch, "_h8");
-        k.front_log = try k.batch.function("fn_gdn_front_log");
-        k.chain_late = try k.batch.function("fn_gdn_rows_late");
-        k.lanes_keep = try k.batch.function("fn_gdn_lanes_keep");
-        k.lanes_front = try k.batch.function("fn_gdn_lanes_front");
-        k.lanes_chain = try k.batch.function("fn_gdn_lanes_chain");
-        k.lanes_shift = try k.batch.function("fn_gdn_lanes_shift");
-        k.late_roll = try k.batch.function("fn_late_roll");
-        return k;
-    }
-
-    /// A native projection over m rows on the lane (its 128-row tile for BF16 from qmmf.prompt_rows rows).
-    pub fn nativeMatmul(k: *const Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: cuda.qmmf.Weight, y: u64, part: u64, out: cuda.qmmf.Out) !void {
-        return k.native_lane.matmulOut(s, x, ldx, m, w, y, out, part);
-    }
-
-    /// TF_FLASHNEXT_PROFILE=1: each chunk's wall time (synchronized) and its host n-gram gather on stderr.
-    pub fn profile() bool {
-        // the startup check refused every malformed value already, so a plain default stands here
-        return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false) catch false;
-    }
-
-    /// The DeltaNet kernels for a layer's heads `h`: the full set, or the `_h8` twins for half; any other is refused.
-    pub fn gdnSet(k: *const Kernels, h: Heads) error{RowShape}!*const Gdn {
-        if (h.eql(.full)) return &k.gdn;
-        if (h.eql(.half)) return &k.gdn_h8;
-        return error.RowShape;
-    }
-
-    pub fn loadTfq3(k: *Kernels, d: *const cuda.Driver) !void {
-        if (k.tfq3 == null) {
-            var tk_mod = try cuda.tfq3.Kernels.load(d);
-            errdefer tk_mod.unload();
-            try tk_mod.reserve(512 * 2560, 0, 64 * 10 * 640);
-            k.tfq3 = tk_mod;
+        fn currentSmCount(d: *const cuda.Driver) !c_int {
+            var device: cuda.abi.Device = 0;
+            try d.check(d.api.cuCtxGetDevice(&device), "cuCtxGetDevice");
+            var sms: c_int = 0;
+            try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, device), "cuDeviceGetAttribute");
+            return sms;
         }
-        if (k.tfq5 == null) {
-            var tk5 = try cuda.tfq5.Kernels.load(d);
-            errdefer tk5.unload();
-            try tk5.reserveMoe(64 * 10 * 640);
-            k.tfq5 = tk5;
+
+        pub const Kernels = struct {
+            forms: Forms = .{},
+            qmm: cuda.Module,
+            experts: cuda.Module,
+            rows: cuda.Module,
+            batch: cuda.Module,
+            /// The core's expert plan and its rows kernels.
+            router: cuda.grouped.Router,
+            moe: cuda.experts.RowsExperts,
+            lane: cuda.Function,
+            /// The prompt tiles that keep #952's bits (cuda_tile_kernels.zig).
+            tiles: tk.TileKernels,
+            /// qmmf's lane, BF16 projections from qmmf.prompt_rows rows on its 128-row tile.
+            native_lane: cuda.qmmf.Lane,
+            nvfp4: cuda.experts.Nvfp4Experts,
+            /// Block-FP8 routed experts (the MTP head of NVIDIA's NVFP4 checkpoint; cuda_moe_native.zig).
+            fp8: cuda.experts.Fp8Experts,
+            /// TFQ3 routed experts (3/4/5-bit 2D-FWHT) when serving a TFQ3 checkpoint.
+            tfq3: ?cuda.tfq3.Kernels = null,
+            /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
+            tfq5: ?cuda.tfq5.Kernels = null,
+            expert_tile: ?cuda.experts_tile.Tile = null,
+            /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
+            gdn: Gdn,
+            gdn_h8: Gdn,
+            /// TF_FLASHNEXT_KEEP_LATE (whole heads only): the front into a pending-row log.
+            front_log: cuda.Function,
+            chain_late: cuda.Function,
+            /// A shared pass's lanes in one launch a DeltaNet step (TF_FLASHNEXT_GDN_LANES).
+            lanes_keep: cuda.Function,
+            lanes_front: cuda.Function,
+            lanes_chain: cuda.Function,
+            lanes_shift: cuda.Function,
+            /// A rolled-back lane's conv windows and n-gram tail in one launch (pending rows).
+            late_roll: cuda.Function,
+            sum: cuda.Function,
+            moe_sum: cuda.Function,
+            copy_cols: cuda.Function,
+            ep_picks: cuda.Function,
+            shift: cuda.Function,
+            /// Each sparse row's top blocks (attention._select / _select_tiles), native.
+            select: cuda.Function,
+            select_lanes: cuda.Function,
+
+            pub fn load(d: *const cuda.Driver) !Kernels {
+                if (!cuda.kernels.available) return error.BuiltWithoutKernels;
+                // the setting's words 0, 1 and 2 are Mode's off, up and both, in order
+                const tile_mode: cuda.experts_tile.Mode = @fromBackingInt(@intCast(try @import("sys").environment.read(u32, "TF_FLASHNEXT_PROMPT_EXPERT_TILE", 0)));
+                var k: Kernels = undefined;
+                k.forms = Forms.resolve();
+                k.tfq3 = null;
+                k.tfq5 = null;
+                k.expert_tile = null;
+                k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
+                errdefer k.qmm.unload();
+                k.experts = try cuda.Module.load(d, cuda.kernels.experts);
+                errdefer k.experts.unload();
+                k.rows = try cuda.Module.load(d, cuda.kernels.experts_rows);
+                errdefer k.rows.unload();
+                k.batch = try cuda.Module.load(d, cuda.kernels.flashnext_batch);
+                errdefer k.batch.unload();
+                k.lane = try k.qmm.function(cubin_qmm);
+                try k.lane.allowDynamicShared(qmm_smem);
+                k.tiles = try tk.TileKernels.load(d);
+                errdefer k.tiles.unload();
+                k.router = try cuda.grouped.Router.resolve(k.experts);
+                k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
+                k.native_lane = try cuda.qmmf.Lane.load(d, (try d.currentCapability()) / 10); // the current device: its tiles
+                errdefer k.native_lane.unload();
+                const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
+                if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times
+                const sms = try currentSmCount(d);
+                k.nvfp4 = try cuda.experts.Nvfp4Experts.load(d, @intCast(sms));
+                errdefer k.nvfp4.unload();
+                k.fp8 = try cuda.experts.Fp8Experts.load(d, @intCast(sms));
+                errdefer k.fp8.unload();
+                if (tile_mode != .off) k.expert_tile = try cuda.experts_tile.Tile.load(d, @intCast(sms), tile_mode);
+                errdefer if (k.expert_tile) |*tile| tile.unload();
+                k.sum = try k.batch.function("fn_sum_slices");
+                k.moe_sum = try k.batch.function("fn_moe_sum");
+                k.copy_cols = try k.batch.function("fn_copy_cols");
+                k.ep_picks = try k.batch.function("fn_ep_picks");
+                k.shift = try k.batch.function("fn_shift_window");
+                k.select = try k.batch.function("fn_qsa_select");
+                k.select_lanes = try k.batch.function("fn_qsa_select_lanes");
+                k.gdn = try Gdn.load(k.batch, "");
+                k.gdn_h8 = try Gdn.load(k.batch, "_h8");
+                k.front_log = try k.batch.function("fn_gdn_front_log");
+                k.chain_late = try k.batch.function("fn_gdn_rows_late");
+                k.lanes_keep = try k.batch.function("fn_gdn_lanes_keep");
+                k.lanes_front = try k.batch.function("fn_gdn_lanes_front");
+                k.lanes_chain = try k.batch.function("fn_gdn_lanes_chain");
+                k.lanes_shift = try k.batch.function("fn_gdn_lanes_shift");
+                k.late_roll = try k.batch.function("fn_late_roll");
+                return k;
+            }
+
+            /// A native projection over m rows on the lane (its 128-row tile for BF16 from qmmf.prompt_rows rows).
+            pub fn nativeMatmul(k: *const Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: cuda.qmmf.Weight, y: u64, part: u64, out: cuda.qmmf.Out) !void {
+                return k.native_lane.matmulOut(s, x, ldx, m, w, y, out, part);
+            }
+
+            /// TF_FLASHNEXT_PROFILE=1: each chunk's wall time (synchronized) and its host n-gram gather on stderr.
+            pub fn profile() bool {
+                // the startup check refused every malformed value already, so a plain default stands here
+                return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false) catch false;
+            }
+
+            /// The DeltaNet kernels for a layer's heads `h`: full, or the `_h8` twins for half.
+            pub fn gdnSet(k: *const Kernels, h: Heads) error{RowShape}!*const Gdn {
+                if (h.eql(.full)) return &k.gdn;
+                if (h.eql(.half)) return &k.gdn_h8;
+                return error.RowShape;
+            }
+
+            pub fn loadTfq3(k: *Kernels, d: *const cuda.Driver) !void {
+                if (k.tfq3 == null) {
+                    var tk_mod = try cuda.tfq3.Kernels.load(d);
+                    errdefer tk_mod.unload();
+                    try tk_mod.reserve(512 * 2560, 0, 64 * 10 * 640);
+                    k.tfq3 = tk_mod;
+                }
+                if (k.tfq5 == null) {
+                    var tk5 = try cuda.tfq5.Kernels.load(d);
+                    errdefer tk5.unload();
+                    try tk5.reserveMoe(64 * 10 * 640);
+                    k.tfq5 = tk5;
+                }
+            }
+
+            pub fn deinit(k: *Kernels) void {
+                if (k.tfq5) |*t| t.unload();
+                if (k.tfq3) |*t| t.unload();
+                if (k.expert_tile) |*tile| tile.unload();
+                k.fp8.unload();
+                k.nvfp4.unload();
+                k.native_lane.unload();
+                k.batch.unload();
+                k.rows.unload();
+                k.experts.unload();
+                k.tiles.unload();
+                k.qmm.unload();
+            }
+        };
+
+        test "a split layer's DeltaNet launches, the rollback replay's front and chain too, take the _h8 twins; a whole one today's" {
+            const want = [_][:0]const u8{ "fn_gdn_front_h8", "fn_gdn_rows_h8", "fn_gdn_rows_to_h8", "fn_gdn_chain_tpr_h8", "fn_gdn_fused_h8", "fn_gdn_norm_h8" };
+            const names = @typeInfo(Gdn).@"struct".field_names;
+            inline for (names, want) |field, name| {
+                try std.testing.expectEqualStrings(name, Gdn.symbol(field, "_h8"));
+                try std.testing.expectEqualStrings(name[0 .. name.len - 3], Gdn.symbol(field, ""));
+            }
+            var driver: cuda.Driver = undefined;
+            var k: Kernels = undefined;
+            inline for (names, 0..) |field, i| {
+                @field(k.gdn, field) = .{ .d = &driver, .handle = @ptrFromInt(0x100 + i) };
+                @field(k.gdn_h8, field) = .{ .d = &driver, .handle = @ptrFromInt(0x200 + i) };
+            }
+            const half = try k.gdnSet(.half);
+            const full = try k.gdnSet(.full);
+            try std.testing.expectEqual(k.gdn_h8.front.handle, half.front.handle);
+            try std.testing.expectEqual(k.gdn_h8.chain.handle, half.chain.handle);
+            try std.testing.expectEqual(k.gdn.front.handle, full.front.handle);
+            try std.testing.expectEqual(k.gdn.chain.handle, full.chain.handle);
+            inline for (names) |field| try std.testing.expect(@field(half, field).handle != @field(full, field).handle);
+            try std.testing.expectError(error.RowShape, k.gdnSet(.{ .nk = 4, .nv = 12, .q = 6, .kv = 1 }));
         }
-    }
 
-    pub fn deinit(k: *Kernels) void {
-        if (k.tfq5) |*t| t.unload();
-        if (k.tfq3) |*t| t.unload();
-        if (k.expert_tile) |*tile| tile.unload();
-        k.fp8.unload();
-        k.nvfp4.unload();
-        k.native_lane.unload();
-        k.batch.unload();
-        k.rows.unload();
-        k.experts.unload();
-        k.tiles.unload();
-        k.qmm.unload();
-    }
-};
+        var caps_attribute_device: ?cuda.abi.Device = null;
+        var caps_ordinal_zero_queries: usize = 0;
 
-test "a split layer's DeltaNet launches, the rollback replay's front and chain too, take the _h8 twins; a whole one today's" {
-    const want = [_][:0]const u8{ "fn_gdn_front_h8", "fn_gdn_rows_h8", "fn_gdn_rows_to_h8", "fn_gdn_chain_tpr_h8", "fn_gdn_fused_h8", "fn_gdn_norm_h8" };
-    const names = @typeInfo(Gdn).@"struct".field_names;
-    inline for (names, want) |field, name| {
-        try std.testing.expectEqualStrings(name, Gdn.symbol(field, "_h8"));
-        try std.testing.expectEqualStrings(name[0 .. name.len - 3], Gdn.symbol(field, ""));
-    }
-    var driver: cuda.Driver = undefined;
-    var k: Kernels = undefined;
-    inline for (names, 0..) |field, i| {
-        @field(k.gdn, field) = .{ .d = &driver, .handle = @ptrFromInt(0x100 + i) };
-        @field(k.gdn_h8, field) = .{ .d = &driver, .handle = @ptrFromInt(0x200 + i) };
-    }
-    const half = try k.gdnSet(.half);
-    const full = try k.gdnSet(.full);
-    try std.testing.expectEqual(k.gdn_h8.front.handle, half.front.handle);
-    try std.testing.expectEqual(k.gdn_h8.chain.handle, half.chain.handle);
-    try std.testing.expectEqual(k.gdn.front.handle, full.front.handle);
-    try std.testing.expectEqual(k.gdn.chain.handle, full.chain.handle);
-    inline for (names) |field| try std.testing.expect(@field(half, field).handle != @field(full, field).handle);
-    try std.testing.expectError(error.RowShape, k.gdnSet(.{ .nk = 4, .nv = 12, .q = 6, .kv = 1 }));
-}
+        fn capsCurrentDevice(out: *cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            out.* = 7;
+            return 0;
+        }
 
-var caps_attribute_device: ?cuda.abi.Device = null;
-var caps_ordinal_zero_queries: usize = 0;
+        fn capsOrdinalDevice(out: *cuda.abi.Device, ordinal: c_int) callconv(.c) cuda.abi.Result {
+            std.debug.assert(ordinal == 0);
+            caps_ordinal_zero_queries += 1;
+            out.* = 0;
+            return 0;
+        }
 
-fn capsCurrentDevice(out: *cuda.abi.Device) callconv(.c) cuda.abi.Result {
-    out.* = 7;
-    return 0;
-}
+        fn capsAttribute(out: *c_int, attribute: cuda.abi.DeviceAttribute, device: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            std.debug.assert(attribute == .multiprocessor_count);
+            caps_attribute_device = device;
+            out.* = switch (device) {
+                0 => 11,
+                7 => 73,
+                else => 0,
+            };
+            return 0;
+        }
 
-fn capsOrdinalDevice(out: *cuda.abi.Device, ordinal: c_int) callconv(.c) cuda.abi.Result {
-    std.debug.assert(ordinal == 0);
-    caps_ordinal_zero_queries += 1;
-    out.* = 0;
-    return 0;
-}
-
-fn capsAttribute(out: *c_int, attribute: cuda.abi.DeviceAttribute, device: cuda.abi.Device) callconv(.c) cuda.abi.Result {
-    std.debug.assert(attribute == .multiprocessor_count);
-    caps_attribute_device = device;
-    out.* = switch (device) {
-        0 => 11,
-        7 => 73,
-        else => 0,
+        test "Flash Next expert caps: SM count follows the current context" {
+            var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
+            d.api.cuCtxGetDevice = capsCurrentDevice;
+            d.api.cuDeviceGet = capsOrdinalDevice;
+            d.api.cuDeviceGetAttribute = capsAttribute;
+            caps_attribute_device = null;
+            caps_ordinal_zero_queries = 0;
+            const sms = try currentSmCount(&d);
+            try std.testing.expectEqual(@as(c_int, 73), sms);
+            try std.testing.expectEqual(@as(cuda.abi.Device, 7), caps_attribute_device.?);
+            try std.testing.expectEqual(@as(usize, 0), caps_ordinal_zero_queries);
+        }
     };
-    return 0;
-}
-
-test "Flash Next expert caps: SM count follows the current context" {
-    var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
-    d.api.cuCtxGetDevice = capsCurrentDevice;
-    d.api.cuDeviceGet = capsOrdinalDevice;
-    d.api.cuDeviceGetAttribute = capsAttribute;
-    caps_attribute_device = null;
-    caps_ordinal_zero_queries = 0;
-    const sms = try currentSmCount(&d);
-    try std.testing.expectEqual(@as(c_int, 73), sms);
-    try std.testing.expectEqual(@as(cuda.abi.Device, 7), caps_attribute_device.?);
-    try std.testing.expectEqual(@as(usize, 0), caps_ordinal_zero_queries);
 }
