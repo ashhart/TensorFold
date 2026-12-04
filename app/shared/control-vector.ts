@@ -42,6 +42,6 @@ export function mergeControlVector(current: EngineControlVector, input: { enable
     throw new Error('Control vector setting must be on or off.')
   }
   const enabled = input?.enabled === undefined ? current.enabled : input.enabled
-  const alpha = input?.alpha === undefined || input?.alpha === null ? current.alpha : checkedAlpha(input.alpha)
+  const alpha = input?.alpha === undefined ? current.alpha : checkedAlpha(input.alpha)
   return { enabled, alpha }
 }
