@@ -166,6 +166,7 @@ const linux_host = [_][]const u8{
     "test-flashnext-load-context-host",
     "test-flashnext-loader-host",
     "test-flashnext-memory-host",
+    "test-flashnext-message-starts-host",
     "test-flashnext-nonfinite-host",
     "test-flashnext-penalties-host",
     "test-flashnext-precise-host",
