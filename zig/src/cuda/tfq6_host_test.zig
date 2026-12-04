@@ -396,3 +396,19 @@ test "CUDA TFQ v6: launches refuse a padded fused norm and chunk strides that mi
     const act: @import("tfq6_moe_launch.zig").ActivationWorkspace = .{ .ptr = 0x900000, .elements = 2 * 128, .fp32 = false }; // one row of top 2
     try std.testing.expectError(error.Tfq6UnalignedChunkStride, moe.launchMoe(&k, undefined, l, 0x600000, 130, 0xA00000, 2, 0xB00000, 2, 2, 2, .swiglu_plain, 0, 0, false, false, act));
 }
+
+test "CUDA TFQ v6: MoE metadata refuses padded projections, which the MoE kernels do not bound" {
+    const gpa = std.testing.allocator;
+    const raw = try buildTestMoeShard(gpa, 2, 128, 128, true, true, 0xA807);
+    defer gpa.free(raw);
+    const parsed = try tfq6.validateTfp6Shard(raw);
+    gpa.free(try moe.buildMoeMetas(gpa, parsed, 2, 128, 128, 0, 2));
+    const start: usize = @intCast(parsed.header.off_meta);
+    const metas = std.mem.bytesAsSlice(tfq6.Tfp6TensorMeta, raw[start..][0 .. parsed.metas.len * @sizeOf(tfq6.Tfp6TensorMeta)]);
+    for (metas) |*m| for ([_]bool{ true, false }) |rows| {
+        if (rows) m.orig_r = m.r - 1 else m.orig_c = m.c - 1;
+        try std.testing.expectError(error.InvalidTfq6Geometry, moe.buildMoeMetas(gpa, parsed, 2, 128, 128, 0, 2));
+        m.orig_r = m.r;
+        m.orig_c = m.c;
+    };
+}
