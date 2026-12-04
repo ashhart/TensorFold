@@ -11,9 +11,7 @@ typedef half float16_t;
   Y[k * 128 + m] = (k < H && r < bound) ? float16_t(float(X[r * H + k])) : float16_t(0.0h);
 }
 
-// s.act[r][i] = silu(gate)*up: columns [0, C) read the ANE's raw gate/up fp16 plane [2C][128] (gate in
-// rows [0, C), up in [C, 2C)), columns [C, I) the GPU's packed [rows][I-C] slices. The product always
-// runs in fp32 here so no fp16 overflow can reach s.act.
+// s.act[r][i] = silu(gate)*up in fp32: [0,C) from the ANE's [2C][128] gate/up plane, [C,I) the GPU's packed slices.
 [[kernel]] void qwen35_ane_merge(const device float16_t* PLANES [[buffer(0)]], const device bfloat16_t* GATE [[buffer(1)]], const device bfloat16_t* UP [[buffer(2)]], device bfloat16_t* ACT [[buffer(3)]], constant int& C [[buffer(4)]], constant int& I [[buffer(5)]], uint2 pos [[thread_position_in_grid]]) {
   const uint i = pos.x, m = pos.y;
   const uint n = uint(I), c = uint(C);
