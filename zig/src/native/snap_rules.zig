@@ -10,6 +10,8 @@ pub fn cacheRules(comptime F: type) api.prompt_cache.Rules {
     if (@hasDecl(F, "warm_usable")) rules.warm_usable = F.warm_usable;
     if (@hasDecl(F, "snap_fork")) rules.fork = F.snap_fork; // opt-in, a family at a time after its device check
     if (@hasDecl(F, "snap_tail")) rules.tail = if (@import("core").profile.lookup(F.snap_tail)) |v| std.mem.eql(u8, v, "1") else false;
+    // A family whose pass keeps a state at any row keeps the request's proven message starts by default.
+    if (@hasDecl(F, "snap_message_starts")) rules.message_starts = F.snap_message_starts;
     if (@hasDecl(F, "snap_intermediate")) { // a chunk-invariant family's opt-in ladder of intermediate checkpoints
         rules.intermediate = F.snap_intermediate.tokens;
         rules.intermediate_most = F.snap_intermediate.most;
