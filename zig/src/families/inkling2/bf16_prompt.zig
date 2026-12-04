@@ -76,7 +76,7 @@ pub const Bf16Prompt = struct {
 
     /// The algorithm checked at `rows` rows, its workspace counted; a count already checked is not asked again.
     fn check(p: *Bf16Prompt, pl: *Plan, n: u32, k: u32, rows: usize) !void {
-        var got: cublaslt.Heuristic = undefined;
+        var got = std.mem.zeroes(cublaslt.Heuristic); // read only when the check returned success
         const l = &pl.lin;
         if (p.lt.api.cublasLtMatmulAlgoCheck(l.handle, l.desc, l.a, l.b, l.c, l.c, &l.algo, &got) != 0 or got.state != 0) {
             std.log.err("inkling2: the bf16 (n {d}, k {d}) algorithm does not run {d} rows' product", .{ n, k, rows });
