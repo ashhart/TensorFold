@@ -25,3 +25,6 @@ pub const vision = @import("inkling2/vision_sources.zig").vision;
 pub const inkling2_dflash2 = @import("inkling2/dflash2_sources.zig").dflash2;
 pub const sample = @import("inkling2/sample_sources.zig").sample;
 pub const inkling2_semiar = @import("inkling2/semiar_sources.zig").semiar;
+
+pub const inkling2_dflash2_fast = @import("inkling2/dflash2_sources.zig").dflash2_fast;
+pub const inkling2_dflash2_fast_pre_m5 = @import("inkling2/dflash2_sources.zig").dflash2_fast_pre_m5;
