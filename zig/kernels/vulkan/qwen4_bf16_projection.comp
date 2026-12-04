@@ -1,0 +1,68 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+// Qwen4's weight-only contract: 32 lanes per output, two FP32 FMAs in each
+// 64-input slice, reductions 16..1, then slices accumulated in their order.
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Input { uint16_t values[]; } input_data;
+layout(set = 0, binding = 1, std430) readonly buffer Weight { uint16_t values[]; } weight_data;
+layout(set = 0, binding = 2, std430) writeonly buffer Output { uint16_t values[]; } output_data;
+
+layout(push_constant, std430) uniform Params {
+    uint rows;
+    uint n;
+    uint k;
+    uint input_offset;
+    uint weight_offset;
+    uint output_offset;
+} p;
+
+shared float sums[128];
+
+float widen(uint16_t value) {
+    return uintBitsToFloat(uint(value) << 16u);
+}
+
+uint16_t narrow(float value) {
+    uint bits = floatBitsToUint(value);
+    if (isnan(value)) return uint16_t((bits >> 16u) | 0x0040u);
+    return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x % 32u;
+    uint lid = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.y;
+    uint col = gl_WorkGroupID.x * 4u + lid / 32u;
+    if (row >= p.rows || p.k == 0u) return;
+    const bool valid_column = col < p.n;
+    precise float total = 0.0;
+    for (uint start = 0u; start < p.k; start += 64u) {
+        precise float part = 0.0;
+        uint end = min(p.k, start + 64u);
+        if (valid_column) {
+            for (uint k = start + lane; k < end; k += 32u) {
+#ifdef QWEN4_CONTROL_SKIP_TAIL
+                if (k + 1u == p.k) continue;
+#endif
+                float a = widen(input_data.values[p.input_offset + row * p.k + k]);
+                float w = widen(weight_data.values[p.weight_offset + col * p.k + k]);
+                part = fma(a, w, part);
+            }
+        }
+        sums[lid] = part;
+        barrier();
+        for (uint stride = 16u; stride > 0u; stride >>= 1u) {
+            if (lane < stride) {
+                precise float lower = sums[lid];
+                precise float upper = sums[lid + stride];
+                sums[lid] = lower + upper;
+            }
+            barrier();
+        }
+        if (lane == 0u) total += sums[lid];
+        barrier();
+    }
+    if (valid_column && lane == 0u) output_data.values[p.output_offset + row * p.n + col] = narrow(total);
+}
