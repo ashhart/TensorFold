@@ -18,6 +18,11 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     const loop_cfg_run = b.addRunArtifact(b.addTest(.{ .root_module = loop_cfg, .filters = &.{"SenseNova loop config table:"} }));
     test_step.dependOn(&loop_cfg_run.step);
     b.step("test-sensenova-loop-config-host", "SenseNova loop config table through config reader and Metal admission without a GPU").dependOn(&loop_cfg_run.step);
+    const draft_cfg = b.createModule(.{ .root_source_file = b.path("zig/qwen27_dflash_config_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    draft_cfg.addImport("core", draft_cfg);
+    const draft_cfg_run = b.addRunArtifact(b.addTest(.{ .root_module = draft_cfg }));
+    test_step.dependOn(&draft_cfg_run.step);
+    b.step("test-qwen27-dflash-config-host", "DFlash drafter configs read alone and against the admitted parent, from config.json").dependOn(&draft_cfg_run.step);
     const tree_contract = b.createModule(.{ .root_source_file = b.path("zig/src/core/tree_round.zig"), .target = b.graph.host, .optimize = .debug });
     const recording_metal = b.createModule(.{ .root_source_file = b.path("zig/qwen27_dflash_argmax_metal.zig"), .target = b.graph.host });
     const recording_tree = b.createModule(.{ .root_source_file = b.path("zig/src/core/tree_round_gpu.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{ .{ .name = "metal", .module = recording_metal }, .{ .name = "tree_round", .module = tree_contract }, .{ .name = "tree_round_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/tree_round_sources.zig") }) } } });

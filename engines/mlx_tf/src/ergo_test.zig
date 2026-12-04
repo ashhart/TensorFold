@@ -1,0 +1,486 @@
+//! Ergo config, numerical and live Metal tests.
+const ergo = @import("ergo.zig");
+const std = @import("std");
+const cfg_mod = @import("config.zig");
+const st = @import("safetensors.zig");
+const tfq5_mod = @import("tfq5.zig");
+const bf16ToF32 = ergo.bf16ToF32;
+const f32ToBf16 = ergo.f32ToBf16;
+const bf16Round = ergo.bf16Round;
+const qkScale = ergo.qkScale;
+const qkScaled = ergo.qkScaled;
+const sigmoidTopkRouterCpu = ergo.sigmoidTopkRouterCpu;
+const interleavedRopeCpu = ergo.interleavedRopeCpu;
+const ropeTable = ergo.ropeTable;
+const invFreq = ergo.invFreq;
+const default_rms_norm_eps = ergo.default_rms_norm_eps;
+const default_rope_theta = ergo.default_rope_theta;
+const default_routed_scaling_factor = ergo.default_routed_scaling_factor;
+const default_local_window = ergo.default_local_window;
+const default_global_every_n = ergo.default_global_every_n;
+const dspark_target_layers = ergo.dspark_target_layers;
+const isLocalLayer = ergo.isLocalLayer;
+const isMoeLayer = ergo.isMoeLayer;
+const localRingSlot = ergo.localRingSlot;
+const SphericalCoefs = ergo.SphericalCoefs;
+const sphericalCoefs = ergo.sphericalCoefs;
+const roundBf16 = ergo.roundBf16;
+const relu2Bf16 = ergo.relu2Bf16;
+const transposeTensorToBf16 = ergo.transposeTensorToBf16;
+const rmsNormF32 = ergo.rmsNormF32;
+const residualNormCpu = ergo.residualNormCpu;
+
+test {
+    _ = @import("ergo_bounds_test.zig");
+}
+
+test "Ergo config.json parsing verifies all ErgoForCausalLM geometry and constants" {
+    const alloc = std.testing.allocator;
+    const json =
+        \\{
+        \\  "architectures": ["ErgoForCausalLM"],
+        \\  "model_type": "ergo",
+        \\  "hidden_size": 8192,
+        \\  "num_hidden_layers": 64,
+        \\  "vocab_size": 262144,
+        \\  "max_position_embeddings": 1048576,
+        \\  "num_attention_heads": 64,
+        \\  "num_key_value_heads": 8,
+        \\  "head_dim": 128,
+        \\  "first_dense_intermediate_size": 32768,
+        \\  "global_attention_every_n_layers": 4,
+        \\  "local_attention_window": 512,
+        \\  "num_routed_experts": 256,
+        \\  "num_experts_per_tok": 8,
+        \\  "moe_intermediate_size": 4096,
+        \\  "shared_intermediate_size": 8192,
+        \\  "moe_routed_scaling_factor": 2.8284271247461903,
+        \\  "moe_expert_output_rms_norm": true,
+        \\  "num_dense_blocks": 1,
+        \\  "rms_norm_eps": 1e-12,
+        \\  "rope_theta": 1000000.0,
+        \\  "bos_token_id": 2,
+        \\  "eos_token_id": [1, 248],
+        \\  "quantization": { "mode": "tfq5", "bits": 3 }
+        \\}
+    ;
+    const c = try cfg_mod.ModelConfig.parseJson(alloc, json);
+    try std.testing.expectEqual(cfg_mod.Arch.ergo, c.arch);
+    try std.testing.expectEqual(cfg_mod.QuantFormat.tfq5, c.quant_format);
+    try std.testing.expectEqual(@as(usize, 8192), c.hidden_size);
+    try std.testing.expectEqual(@as(usize, 64), c.num_layers);
+    try std.testing.expectEqual(@as(usize, 262144), c.vocab_size);
+    try std.testing.expectEqual(@as(usize, 1048576), c.max_position);
+    try std.testing.expectEqual(@as(usize, 64), c.num_heads);
+    try std.testing.expectEqual(@as(usize, 8), c.num_kv_heads);
+    try std.testing.expectEqual(@as(usize, 128), c.head_dim);
+    try std.testing.expectEqual(@as(usize, 32768), c.first_dense_intermediate_size);
+    try std.testing.expectEqual(@as(usize, 4), c.global_attention_every_n_layers);
+    try std.testing.expectEqual(@as(usize, 512), c.local_attention_window);
+    try std.testing.expectEqual(@as(usize, 256), c.n_routed_experts);
+    try std.testing.expectEqual(@as(usize, 8), c.num_experts_per_tok);
+    try std.testing.expectEqual(@as(usize, 4096), c.moe_intermediate_size);
+    try std.testing.expectEqual(@as(usize, 8192), c.moe_shared_intermediate_size);
+    try std.testing.expect(c.moe_expert_output_rms_norm);
+    try std.testing.expectEqual(@as(usize, 1), c.num_dense_blocks);
+    try std.testing.expectApproxEqAbs(@as(f32, 1e-12), c.rms_eps, 1e-18);
+    try std.testing.expectApproxEqAbs(@as(f64, 1_000_000.0), c.rope_theta, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 2.8284271247461903), c.routed_scaling_factor, 1e-6);
+    try std.testing.expect(c.rope_interleaved);
+    try std.testing.expect(c.has_qk_norm);
+    try std.testing.expectEqual(@as(usize, 48), c.numErgoLocalLayers());
+    try std.testing.expectEqual(@as(usize, 16), c.numErgoGlobalLayers());
+    try std.testing.expect(!c.layer_is_moe[0]);
+    try std.testing.expect(c.layer_is_moe[1]);
+    try std.testing.expect(c.layer_is_moe[63]);
+    try std.testing.expect(c.isEos(1));
+    try std.testing.expect(c.isEos(248));
+    try std.testing.expectEqual(@as(?u32, 2), c.bos_token_id);
+}
+
+test "ErgoResidual spherical gate numerical stability across s < 1 and s >= 1" {
+    // Continuity at boundary s = 1.0
+    const c_below = sphericalCoefs(0.99999);
+    const c_at = sphericalCoefs(1.0);
+    const c_above = sphericalCoefs(1.00001);
+    try std.testing.expectApproxEqAbs(c_below.branch_coef, c_at.branch_coef, 1e-5);
+    try std.testing.expectApproxEqAbs(c_below.res_coef, c_at.res_coef, 1e-5);
+    try std.testing.expectApproxEqAbs(c_at.res_coef, c_above.res_coef, 1e-5);
+
+    // Unit sphere norm alpha^2 + beta^2 == 1 across wide range of s
+    const test_vals = [_]f32{ -100.0, -20.0, -5.0, -1.0, 0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0 };
+    for (test_vals) |s| {
+        const c = sphericalCoefs(s);
+        try std.testing.expect(!std.math.isNan(c.branch_coef));
+        try std.testing.expect(!std.math.isNan(c.res_coef));
+        try std.testing.expect(!std.math.isInf(c.branch_coef));
+        try std.testing.expect(!std.math.isInf(c.res_coef));
+        const norm2 = c.branch_coef * c.branch_coef + c.res_coef * c.res_coef;
+        try std.testing.expectApproxEqAbs(@as(f32, 1.0), norm2, 1e-5);
+    }
+
+    // Critical large-scale stability check: at s = 20.0, naive sqrt(1 - sig^2) collapses to 0 in fp32,
+    // whereas exact s >= 1 formula preserves res_coef ~= sqrt(2 * e^-20) ~= 6.42052e-5!
+    const c20 = sphericalCoefs(20.0);
+    const expected_res20: f64 = (1.0 / (1.0 + @exp(-20.0))) * @sqrt(2.0 * @exp(-20.0) + @exp(-40.0));
+    try std.testing.expect(c20.res_coef > 6.0e-5);
+    try std.testing.expectApproxEqRel(@as(f32, @floatCast(expected_res20)), c20.res_coef, 1e-5);
+
+    // At s = -100.0 / -200.0: branch_coef underflows smoothly to ~0, res_coef == 1 (identity residual)
+    const cm100 = sphericalCoefs(-100.0);
+    try std.testing.expect(cm100.branch_coef < 1e-30);
+    try std.testing.expectEqual(@as(f32, 1.0), cm100.res_coef);
+    const cm200 = sphericalCoefs(-200.0);
+    try std.testing.expectEqual(@as(f32, 0.0), cm200.branch_coef);
+    try std.testing.expectEqual(@as(f32, 1.0), cm200.res_coef);
+}
+
+test "Ergo isLocalLayer 3:1 schedule across all 64 layers (0,1,2 local; 3 global; ... 63 global)" {
+    var local_cnt: usize = 0;
+    var global_cnt: usize = 0;
+    for (0..64) |l| {
+        const loc = isLocalLayer(l, 4);
+        const expect_global = (l == 3 or l == 7 or l == 11 or l == 15 or l == 19 or l == 23 or
+            l == 27 or l == 31 or l == 35 or l == 39 or l == 43 or l == 47 or
+            l == 51 or l == 55 or l == 59 or l == 63);
+        try std.testing.expectEqual(!expect_global, loc);
+        if (loc) local_cnt += 1 else global_cnt += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 48), local_cnt);
+    try std.testing.expectEqual(@as(usize, 16), global_cnt);
+    try std.testing.expect(isLocalLayer(0, 4));
+    try std.testing.expect(isLocalLayer(1, 4));
+    try std.testing.expect(isLocalLayer(2, 4));
+    try std.testing.expect(!isLocalLayer(3, 4));
+    try std.testing.expect(!isLocalLayer(63, 4));
+
+    // Dense vs MoE schedule (L00 dense, L01..L63 MoE)
+    try std.testing.expect(!isMoeLayer(0, 1));
+    try std.testing.expect(isMoeLayer(1, 1));
+    try std.testing.expect(isMoeLayer(63, 1));
+}
+
+test "Ergo sigmoid + router_bias top-8 router math" {
+    var logits: [256]f32 = @splat(-5.0);
+    var bias: [256]f32 = @splat(0.0);
+
+    // Experts 10..17 get strong positive logits; expert 200 gets lower logit (0.0 -> sig=0.5)
+    // but large router_bias (+0.9 -> sel_score=1.4), so it MUST displace the weakest of 10..17!
+    for (0..8) |j| {
+        logits[10 + j] = 1.0 + 0.25 * @as(f32, @floatFromInt(j)); // 1.0 .. 2.75
+    }
+    logits[200] = 0.0;
+    bias[200] = 0.9;
+
+    var ids: [8]u32 = undefined;
+    var wts: [8]f32 = undefined;
+    sigmoidTopkRouterCpu(&logits, &bias, 8, default_routed_scaling_factor, &ids, &wts);
+
+    // Top-1 selected by sel_score must be expert 200 (0.5 + 0.9 = 1.4 > sig(2.75) ~= 0.94)
+    try std.testing.expectEqual(@as(u32, 200), ids[0]);
+    // Expert 10 (lowest logit 1.0) must be excluded; experts 17..11 must be ids[1..7]
+    for (1..8) |k| {
+        try std.testing.expectEqual(@as(u32, @intCast(18 - k)), ids[k]);
+    }
+    // Weights use UN-BIASED sigmoid probabilities renormalized to 2*sqrt(2), then each is rounded to bf16 as the
+    // reference does (modeling_ergo.py:405), so each is a bf16 value and the eight sum to 2*sqrt(2) only to within
+    // their eight roundings: half a bf16 step (2^-8 relative) at most each, at the largest weight.
+    var w_sum: f32 = 0.0;
+    var w_max: f32 = 0.0;
+    for (wts) |w| {
+        try std.testing.expectEqual(bf16Round(w), w);
+        w_sum += w;
+        w_max = @max(w_max, w);
+    }
+    try std.testing.expectApproxEqAbs(default_routed_scaling_factor, w_sum, 8.0 * std.math.ldexp(w_max, -8));
+    // Expert 200 has un-biased prob 0.5, which is smaller than expert 17's prob sig(2.75) ~= 0.9399!
+    try std.testing.expect(wts[0] < wts[1]);
+}
+
+test "Ergo checkpoint transpose helper and TFQ5 binary ABI sanity" {
+    // Verify [H=4, E=3] BF16 transpose -> [E=3, H=4] BF16
+    var src_vals: [12]u16 = undefined;
+    for (0..4) |h| {
+        for (0..3) |e| {
+            src_vals[h * 3 + e] = f32ToBf16(@as(f32, @floatFromInt(h * 10 + e)));
+        }
+    }
+    const t = st.Tensor{
+        .bytes = std.mem.sliceAsBytes(&src_vals),
+        .dtype = .bf16,
+        .shape = .{ 4, 3, 0, 0, 0, 0 },
+        .rank = 2,
+    };
+    var dst: [12]u16 = undefined;
+    transposeTensorToBf16(t, &dst, 4, 3);
+    for (0..3) |e| {
+        for (0..4) |h| {
+            try std.testing.expectEqual(src_vals[h * 3 + e], dst[e * 4 + h]);
+        }
+    }
+
+    // Verify TFQ5 canonical ABI structs match specification
+    try std.testing.expectEqual(@as(usize, 16384), @sizeOf(tfq5_mod.PwV5TablesFile));
+    try std.testing.expectEqual(@as(usize, 64), @sizeOf(tfq5_mod.Tfp5Header));
+    try std.testing.expectEqual(@as(usize, 128), @sizeOf(tfq5_mod.Tfp5TensorMeta));
+    try std.testing.expectEqual(@as(usize, 40), @sizeOf(tfq5_mod.ExpertDesc));
+}
+
+test "Metal GPU live verification: ergo_residual_norm, ergo_qk_norm_interleaved_rope, ergo_sigmoid_topk_router, ergo_relu2, ergo_expert_rmsnorm" {
+    const mtl = @import("metal4.zig");
+    const shaders = @import("shaders");
+    var ctx = mtl.Context.init(64) catch return;
+    defer ctx.deinit();
+
+    const lib = try ctx.compileSource(shaders.ergo, .precise);
+    defer lib.deinit();
+
+    const p_res = try ctx.makePipeline(lib, "ergo_residual_norm_f32_bf16");
+    defer p_res.deinit();
+    const p_qk = try ctx.makePipeline(lib, "ergo_qk_norm_interleaved_rope");
+    defer p_qk.deinit();
+    const p_router = try ctx.makePipeline(lib, "ergo_sigmoid_topk_router");
+    defer p_router.deinit();
+    const p_relu2 = try ctx.makePipeline(lib, "ergo_relu2_bf16");
+    defer p_relu2.deinit();
+    const p_comb = try ctx.makePipeline(lib, "ergo_expert_rmsnorm_weighted_sum");
+    defer p_comb.deinit();
+
+    // 1. Live GPU test of ergo_residual_norm_f32_bf16 (with shared expert + large s = 20.0 & negative s = -10.0)
+    const H: usize = 256;
+    var br_bf16: [H]u16 = undefined;
+    var sh_bf16: [H]u16 = undefined;
+    var sh_scale: [H]f32 = undefined;
+    var post_w: [H]f32 = undefined;
+    var res_scale: [H]f32 = undefined;
+    var next_w: [H]f32 = undefined;
+    var res_cpu: [H]f32 = undefined;
+    var next_cpu: [H]u16 = undefined;
+
+    for (0..H) |i| {
+        const fi: f32 = @floatFromInt(i);
+        br_bf16[i] = f32ToBf16(@sin(fi * 0.13) * 0.8);
+        sh_bf16[i] = f32ToBf16(@cos(fi * 0.19) * 0.6);
+        sh_scale[i] = 0.9 + 0.001 * fi;
+        post_w[i] = 1.1 - 0.001 * fi;
+        res_scale[i] = if (i < 64) 20.0 else if (i < 128) -10.0 else if (i < 192) 0.5 else 1.5;
+        next_w[i] = 0.85 + 0.002 * fi;
+        res_cpu[i] = @sin(fi * 0.07) * 2.5;
+    }
+
+    var res_gpu_init = res_cpu;
+    residualNormCpu(&br_bf16, &sh_bf16, &sh_scale, &post_w, &res_scale, &next_w, &res_cpu, &next_cpu, default_rms_norm_eps);
+
+    const b_br = try ctx.allocBuffer(H * 2);
+    defer b_br.deinit();
+    @memcpy(b_br.ptr[0 .. H * 2], std.mem.sliceAsBytes(&br_bf16));
+    const b_sh = try ctx.allocBuffer(H * 2);
+    defer b_sh.deinit();
+    @memcpy(b_sh.ptr[0 .. H * 2], std.mem.sliceAsBytes(&sh_bf16));
+    const b_shs = try ctx.allocBuffer(H * 4);
+    defer b_shs.deinit();
+    @memcpy(b_shs.ptr[0 .. H * 4], std.mem.sliceAsBytes(&sh_scale));
+    const b_pw = try ctx.allocBuffer(H * 4);
+    defer b_pw.deinit();
+    @memcpy(b_pw.ptr[0 .. H * 4], std.mem.sliceAsBytes(&post_w));
+    const b_rs = try ctx.allocBuffer(H * 4);
+    defer b_rs.deinit();
+    @memcpy(b_rs.ptr[0 .. H * 4], std.mem.sliceAsBytes(&res_scale));
+    const b_nw = try ctx.allocBuffer(H * 4);
+    defer b_nw.deinit();
+    @memcpy(b_nw.ptr[0 .. H * 4], std.mem.sliceAsBytes(&next_w));
+    const b_res = try ctx.allocBuffer(H * 4);
+    defer b_res.deinit();
+    @memcpy(b_res.ptr[0 .. H * 4], std.mem.sliceAsBytes(&res_gpu_init));
+    const b_nxt = try ctx.allocBuffer(H * 2);
+    defer b_nxt.deinit();
+
+    // 2. Live GPU test of ergo_sigmoid_topk_router (E = 256, H = 256, top_k = 8)
+    const E: usize = 256;
+    var gk_t: [E * H]u16 = undefined;
+    var rbias: [E]f32 = @splat(0.0);
+    var rlogits_cpu: [E]f32 = undefined;
+    for (0..E) |e| {
+        var dot_v: f32 = 0.0;
+        for (0..H) |c| {
+            const wv = f32ToBf16(@sin(@as(f32, @floatFromInt(e * 17 + c * 3)) * 0.01) * 0.15);
+            gk_t[e * H + c] = wv;
+            dot_v += bf16ToF32(br_bf16[c]) * bf16ToF32(wv);
+        }
+        rlogits_cpu[e] = dot_v;
+        rbias[e] = if (e == 77) 1.25 else (@as(f32, @floatFromInt(e)) * 0.0005);
+    }
+    var cpu_ids: [8]u32 = undefined;
+    var cpu_wts: [8]f32 = undefined;
+    sigmoidTopkRouterCpu(&rlogits_cpu, &rbias, 8, default_routed_scaling_factor, &cpu_ids, &cpu_wts);
+
+    const b_gkt = try ctx.allocBuffer(E * H * 2);
+    defer b_gkt.deinit();
+    @memcpy(b_gkt.ptr[0 .. E * H * 2], std.mem.sliceAsBytes(&gk_t));
+    const b_rbias = try ctx.allocBuffer(E * 4);
+    defer b_rbias.deinit();
+    @memcpy(b_rbias.ptr[0 .. E * 4], std.mem.sliceAsBytes(&rbias));
+    const b_ids = try ctx.allocBuffer(8 * 4);
+    defer b_ids.deinit();
+    const b_wts = try ctx.allocBuffer(8 * 4);
+    defer b_wts.deinit();
+
+    // 3. Live GPU test of ergo_relu2_bf16
+    const b_r2 = try ctx.allocBuffer(H * 2);
+    defer b_r2.deinit();
+
+    // 4. Live GPU test of ergo_qk_norm_interleaved_rope (2 Q heads, 1 KV head, hd=128, pos=37)
+    const hd: usize = 128;
+    const qkv_len: usize = (2 + 2 * 1) * hd;
+    var qkv_in: [qkv_len]u16 = undefined;
+    var qn: [hd]f32 = undefined;
+    var kn: [hd]f32 = undefined;
+    for (0..qkv_len) |i| qkv_in[i] = f32ToBf16(@sin(@as(f32, @floatFromInt(i)) * 0.11));
+    for (0..hd) |i| {
+        qn[i] = 1.0 + 0.005 * @as(f32, @floatFromInt(i));
+        kn[i] = 0.9 - 0.002 * @as(f32, @floatFromInt(i));
+    }
+    var pos_arr = [1]u32{37};
+    var slot_arr = [1]u32{549}; // 549 % 512 == 37
+
+    const b_qkv = try ctx.allocBuffer(qkv_len * 2);
+    defer b_qkv.deinit();
+    @memcpy(b_qkv.ptr[0 .. qkv_len * 2], std.mem.sliceAsBytes(&qkv_in));
+    const b_qn = try ctx.allocBuffer(hd * 4);
+    defer b_qn.deinit();
+    @memcpy(b_qn.ptr[0 .. hd * 4], std.mem.sliceAsBytes(&qn));
+    const b_kn = try ctx.allocBuffer(hd * 4);
+    defer b_kn.deinit();
+    @memcpy(b_kn.ptr[0 .. hd * 4], std.mem.sliceAsBytes(&kn));
+    var rope_cs: [hd / 2][2]f32 = undefined; // the forward's per-row fp32 cos/sin table, for the one row at 37
+    ropeTable(&rope_cs, &pos_arr, hd, default_rope_theta);
+    const b_invf = try ctx.allocBuffer((hd / 2) * 8);
+    defer b_invf.deinit();
+    @memcpy(b_invf.ptr[0 .. (hd / 2) * 8], std.mem.sliceAsBytes(&rope_cs));
+    const b_pos = try ctx.allocBuffer(4);
+    defer b_pos.deinit();
+    @memcpy(b_pos.ptr[0..4], std.mem.sliceAsBytes(&pos_arr));
+    const b_slot = try ctx.allocBuffer(4);
+    defer b_slot.deinit();
+    @memcpy(b_slot.ptr[0..4], std.mem.sliceAsBytes(&slot_arr));
+    const b_qout = try ctx.allocBuffer(2 * hd * 2);
+    defer b_qout.deinit();
+    const b_kcache = try ctx.allocBuffer(512 * hd * 2);
+    defer b_kcache.deinit();
+    const b_vcache = try ctx.allocBuffer(512 * hd * 2);
+    defer b_vcache.deinit();
+
+    ctx.commitResidency();
+
+    const ResP = extern struct { rows: u32, hidden: u32, has_shared: u32, has_next_norm: u32, eps: f32, pad0: u32 = 0 };
+    const RtrP = extern struct { rows: u32, hidden: u32, n_experts: u32, top_k: u32, has_bias: u32, routed_scaling_factor: f32 };
+    const QkP = extern struct { rows: u32, num_heads: u32, num_kv_heads: u32, head_dim: u32, qkv_stride: u32, use_rope: u32, ring_size: u32, eps: f32, qk_scale: f32 };
+
+    var cb = ctx.beginCommandBuffer();
+    var enc = cb.beginCompute();
+
+    enc.setPipeline(p_res);
+    enc.setBuffer(b_br, 0, 0);
+    enc.setBuffer(b_sh, 0, 1);
+    enc.setBuffer(b_shs, 0, 2);
+    enc.setBuffer(b_pw, 0, 3);
+    enc.setBuffer(b_rs, 0, 4);
+    enc.setBuffer(b_nw, 0, 5);
+    enc.setBuffer(b_res, 0, 6);
+    enc.setBuffer(b_nxt, 0, 7);
+    enc.setValue(ResP{ .rows = 1, .hidden = H, .has_shared = 1, .has_next_norm = 1, .eps = default_rms_norm_eps }, 8);
+    enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+
+    enc.setPipeline(p_router);
+    enc.setBuffer(b_br, 0, 0);
+    enc.setBuffer(b_gkt, 0, 1);
+    enc.setBuffer(b_rbias, 0, 2);
+    enc.setBuffer(b_ids, 0, 3);
+    enc.setBuffer(b_wts, 0, 4);
+    enc.setValue(RtrP{ .rows = 1, .hidden = H, .n_experts = E, .top_k = 8, .has_bias = 1, .routed_scaling_factor = default_routed_scaling_factor }, 5);
+    enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+
+    enc.setPipeline(p_relu2);
+    enc.setBuffer(b_br, 0, 0);
+    enc.setBuffer(b_r2, 0, 1);
+    enc.setValue(@as(u32, H), 2);
+    enc.dispatchThreads(.{ .width = H, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+
+    enc.setPipeline(p_qk);
+    enc.setBuffer(b_qkv, 0, 0);
+    enc.setBuffer(b_qn, 0, 1);
+    enc.setBuffer(b_kn, 0, 2);
+    enc.setBuffer(b_invf, 0, 3);
+    enc.setBuffer(b_pos, 0, 4);
+    enc.setBuffer(b_slot, 0, 5);
+    enc.setBuffer(b_qout, 0, 6);
+    enc.setBuffer(b_kcache, 0, 7);
+    enc.setBuffer(b_vcache, 0, 8);
+    enc.setValue(QkP{ .rows = 1, .num_heads = 2, .num_kv_heads = 1, .head_dim = hd, .qkv_stride = qkv_len, .use_rope = 1, .ring_size = 512, .eps = default_rms_norm_eps, .qk_scale = 0 }, 9);
+    enc.dispatchGroups(.{ .width = 3, .height = 1, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+
+    enc.end();
+    cb.commit();
+    try ctx.waitIdle();
+
+    // Verify ergo_residual_norm_f32_bf16 GPU == CPU
+    const got_res = b_res.slice(f32, H);
+    const got_nxt = b_nxt.slice(u16, H);
+    for (0..H) |i| {
+        try std.testing.expectApproxEqAbs(res_cpu[i], got_res[i], 1e-4);
+        try std.testing.expectApproxEqAbs(bf16ToF32(next_cpu[i]), bf16ToF32(got_nxt[i]), 0.02);
+    }
+
+    // Verify ergo_sigmoid_topk_router GPU == CPU
+    const got_ids = b_ids.slice(u32, 8);
+    const got_wts = b_wts.slice(f32, 8);
+    try std.testing.expectEqual(@as(u32, 77), got_ids[0]);
+    for (0..8) |k| {
+        try std.testing.expectEqual(cpu_ids[k], got_ids[k]);
+        try std.testing.expectApproxEqAbs(cpu_wts[k], got_wts[k], 1e-4);
+    }
+
+    // Verify ergo_relu2_bf16 GPU == CPU
+    const got_r2 = b_r2.slice(u16, H);
+    for (0..H) |i| {
+        try std.testing.expectEqual(relu2Bf16(bf16ToF32(br_bf16[i])), got_r2[i]);
+    }
+
+    // Verify ergo_qk_norm_interleaved_rope GPU == CPU for Q head 0 and ring-slot K head 0
+    var q0_cpu: [hd]f32 = undefined;
+    for (0..hd) |d| q0_cpu[d] = bf16ToF32(qkv_in[d]);
+    rmsNormF32(&q0_cpu, &qn, default_rms_norm_eps, &q0_cpu);
+    for (&q0_cpu) |*v| v.* = roundBf16(v.*);
+    interleavedRopeCpu(&q0_cpu, 37, default_rope_theta);
+    const got_q0 = b_qout.slice(u16, 2 * hd)[0..hd];
+    for (0..hd) |d| {
+        try std.testing.expectApproxEqAbs(q0_cpu[d], bf16ToF32(got_q0[d]), 0.02);
+    }
+
+    var k0_cpu: [hd]f32 = undefined;
+    for (0..hd) |d| k0_cpu[d] = bf16ToF32(qkv_in[2 * hd + d]);
+    rmsNormF32(&k0_cpu, &kn, default_rms_norm_eps, &k0_cpu);
+    for (&k0_cpu) |*v| v.* = roundBf16(v.*);
+    interleavedRopeCpu(&k0_cpu, 37, default_rope_theta);
+    const got_k0 = b_kcache.slice(u16, 512 * hd)[37 * hd ..][0..hd];
+    for (0..hd) |d| {
+        try std.testing.expectApproxEqAbs(k0_cpu[d], bf16ToF32(got_k0[d]), 0.02);
+    }
+
+    // Global layers: no rope; Q and K each times qk_scale (bf16 of sqrt(2) here), the product in bf16 (:247-249)
+    const qs = qkScale(2.0);
+    var cb2 = ctx.beginCommandBuffer();
+    var enc2 = cb2.beginCompute();
+    enc2.setPipeline(p_qk);
+    for ([_]mtl.Buffer{ b_qkv, b_qn, b_kn, b_invf, b_pos, b_slot, b_qout, b_kcache, b_vcache }, 0..) |buf, i| enc2.setBuffer(buf, 0, @intCast(i));
+    enc2.setValue(QkP{ .rows = 1, .num_heads = 2, .num_kv_heads = 1, .head_dim = hd, .qkv_stride = qkv_len, .use_rope = 0, .ring_size = 512, .eps = default_rms_norm_eps, .qk_scale = qs }, 9);
+    enc2.dispatchGroups(.{ .width = 3, .height = 1, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+    enc2.end();
+    cb2.commit();
+    try ctx.waitIdle();
+    var qg: [hd]f32 = undefined;
+    for (0..hd) |d| qg[d] = bf16ToF32(qkv_in[d]);
+    rmsNormF32(&qg, &qn, default_rms_norm_eps, &qg);
+    const got_qg = b_qout.slice(u16, 2 * hd)[0..hd];
+    for (0..hd) |d| try std.testing.expectApproxEqAbs(qkScaled(roundBf16(qg[d]), qs), bf16ToF32(got_qg[d]), 0.02);
+}

@@ -17,7 +17,7 @@ pub const records = [_]M{
     .{ .name = "metal inkling2 exl3_units tf_exl3_slc_down_bf16_m64", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 exl3_units tf_exl3_slc_gate_m64", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 exl3_units tf_exl3_slc_gather_batch", .threads = 256, .tg_memory = 0, .reserved = 256, .offline = false },
-    .{ .name = "metal inkling2 exl3_units tf_exl3_slc_plan_batches", .threads = 128, .tg_memory = 1024, .reserved = 128, .offline = false },
+    .{ .name = "metal inkling2 exl3_units tf_exl3_slc_plan_batches", .threads = 128, .tg_memory = 3104, .reserved = 128, .offline = false },
     .{ .name = "metal inkling2 exl3_units tf_exl3_slc_up_swiglu_m64", .threads = 256, .tg_memory = 32768, .reserved = 256, .offline = false },
     .{ .name = "metal inkling2 exl3_units tf_exl3_units_combine", .threads = 256, .tg_memory = 4096, .reserved = 256 },
     .{ .name = "metal inkling2 exl3_units tf_exl3_units_combine_pfast", .threads = 128, .tg_memory = 0, .reserved = 128, .offline = false },

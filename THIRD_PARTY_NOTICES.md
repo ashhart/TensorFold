@@ -1,5 +1,11 @@
 # Third-party notices
 
+## ByteHinge Qwen embedding codec
+
+Copyright 2026 Maharajahu. The CUDA row codec is adapted from
+[ByteHinge v1.1.0](https://github.com/Maharajahu/ByteHinge/tree/96fe21b8a8fe41d867b4045c5bfa9a59ac96b2ac/integrations/qwen-embedding)
+under the [Apache License, Version 2.0](LICENSES/Apache-2.0.txt).
+
 ## Kimi K3 and K3.1-Pro release fixtures and native text adapter
 
 The configuration fixtures in `zig/src/families/kimi_k3/fixtures/` are Moonshot AI's release files, Copyright (c) 2026

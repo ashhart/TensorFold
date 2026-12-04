@@ -86,6 +86,7 @@ test {
     _ = @import("tool_grammar_lfm2.zig");
     _ = @import("tool_grammar_lfm2_test.zig");
     _ = @import("tool_required_test.zig");
+    _ = @import("tool_choice_early_test.zig");
     _ = @import("tool_think_test.zig");
     _ = @import("structure_field_test.zig");
     _ = @import("grammar.zig");
@@ -103,6 +104,8 @@ test {
     _ = @import("cli_gpu_flags.zig");
     _ = @import("cli_profile_test.zig");
     _ = @import("compact_at_cli_test.zig");
+    _ = @import("handover_cli_test.zig");
+    _ = @import("handover_http_test.zig");
     _ = @import("toml_flat_test.zig");
     _ = @import("cli_config_test.zig");
     _ = @import("cli_backend_test.zig");
@@ -116,6 +119,8 @@ test {
     _ = @import("status_routes.zig");
     _ = @import("models_input_types_test.zig");
     _ = @import("models_id_test.zig");
+    _ = @import("request_limits.zig");
+    _ = @import("request_limits_test.zig");
     _ = @import("speech.zig");
     _ = @import("images_generations.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_batch_test.zig"); // uses a socketpair test
@@ -385,6 +390,7 @@ test {
 
 test {
     _ = @import("models_idle_audit_test.zig");
+    _ = @import("stop_bytes_test.zig");
     _ = @import("penalty_request_test.zig");
     _ = @import("choices_test.zig");
     _ = @import("cors_test.zig");

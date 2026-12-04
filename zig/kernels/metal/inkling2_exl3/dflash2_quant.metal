@@ -56,27 +56,24 @@ inline float df_cb_load(const device uchar* buf, const device uchar* sc, uint ro
 }
 
 struct df_embed_quant_args { uint rows, width; float eps; uint mode, halves, codebook; float global; uint pad; };
+struct df_embed_quant_norm_args { uint rows, width; float eps_emb, eps_norm; uint mode, halves, codebook; float global; };
 
-// Target normed NVFP4 (mode=0) or row-local EXL3 (mode=1) embedding rows into drafter float residual.
-[[kernel, max_total_threads_per_threadgroup(256)]]
-void df_embed_quant(const device uint* ids [[buffer(0)]], const device uchar* E [[buffer(1)]],
-    const device uchar* aux0 [[buffer(2)]], const device uchar* aux1 [[buffer(3)]],
-    const device bfloat* W [[buffer(4)]], constant df_embed_quant_args& a [[buffer(5)]],
-    device float* R [[buffer(6)]], uint row [[threadgroup_position_in_grid]],
-    uint t [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  if (row >= a.rows) return;
+inline void df_embed_quant_row(const device uint* ids, const device uchar* E,
+    const device uchar* aux0, const device uchar* aux1, const device bfloat* W,
+    uint width, float eps, uint mode, uint halves, uint codebook, float global,
+    device float* R, uint row, uint t, uint lane, threadgroup float* part) {
   const uint tok = ids[row], sg = t >> 5u;
   float vals[12];
   float sum = 0.0f;
-  if (a.mode == 0u) {
-    const device uchar* codes = E + (size_t)tok * (a.width >> 1u);
-    const device uchar* scales = aux0 + (size_t)tok * (a.width >> 4u);
+  if (mode == 0u) {
+    const device uchar* codes = E + (size_t)tok * (width >> 1u);
+    const device uchar* scales = aux0 + (size_t)tok * (width >> 4u);
     for (uint j = 0u; j < 9u; ++j) {
       const uint d = t + j * 256u;
-      if (d >= a.width) break;
+      if (d >= width) break;
       const uint byte = codes[d >> 1u];
       const uint nib = (d & 1u) ? (byte >> 4u) : (byte & 0xFu);
-      const float v = (df_q_e2m1(nib) * df_e4m3(scales[d >> 4u])) * a.global;
+      const float v = (df_q_e2m1(nib) * df_e4m3(scales[d >> 4u])) * global;
       vals[j] = v;
       sum = fma(v, v, sum);
     }
@@ -84,7 +81,7 @@ void df_embed_quant(const device uint* ids [[buffer(0)]], const device uchar* E 
     const device ushort* trellis = (const device ushort*)E;
     const device half* svh = (const device half*)aux0;
     const device half* suh = (const device half*)aux1;
-    const uint n_blocks = a.width >> 7u, tc_total = a.width >> 4u, tr = tok >> 4u, r = tok & 15u, tw = a.halves * 8u;
+    const uint n_blocks = width >> 7u, tc_total = width >> 4u, tr = tok >> 4u, r = tok & 15u, tw = halves * 8u;
     const float su_tok = float(suh[tok]);
     for (uint bi = 0u; bi < 3u; ++bi) {
       const uint b = sg + bi * 8u;
@@ -96,7 +93,7 @@ void df_embed_quant(const device uint* ids [[buffer(0)]], const device uchar* E 
         const uint l = ((c & 7u) << 2u) | ((r >> 1u) & 3u);
         const uint e = ((c >> 3u) << 2u) | ((r >> 3u) << 1u) | (r & 1u);
         const device ushort* tile = trellis + ((size_t)tr * tc_total + tc) * tw;
-        v[j] = df_q_exl3_val(df_q_exl3_state(tile, (l << 3u) | e, a.halves), a.codebook);
+        v[j] = df_q_exl3_val(df_q_exl3_state(tile, (l << 3u) | e, halves), codebook);
       }
       df_q_hadamard128(v, lane);
       for (uint j = 0u; j < 4u; ++j) {
@@ -108,29 +105,55 @@ void df_embed_quant(const device uint* ids [[buffer(0)]], const device uchar* E 
     }
   }
   sum = simd_sum(sum);
-  threadgroup float part[32];
   if (lane == 0u) part[sg] = sum;
   threadgroup_barrier(mem_flags::mem_threadgroup);
   float total = 0.0f;
   for (uint s = 0u; s < 8u; ++s) total += part[s];
-  const float inv = precise::rsqrt(total / float(a.width) + a.eps);
-  if (a.mode == 0u) {
+  const float inv = precise::rsqrt(total / float(width) + eps);
+  if (mode == 0u) {
     for (uint j = 0u; j < 9u; ++j) {
       const uint d = t + j * 256u;
-      if (d >= a.width) break;
-      R[(size_t)row * a.width + d] = float(bfloat(float(W[d]) * (vals[j] * inv)));
+      if (d >= width) break;
+      R[(size_t)row * width + d] = float(bfloat(float(W[d]) * (vals[j] * inv)));
     }
   } else {
-    const uint n_blocks = a.width >> 7u;
+    const uint n_blocks = width >> 7u;
     for (uint bi = 0u; bi < 3u; ++bi) {
       const uint b = sg + bi * 8u;
       if (b >= n_blocks) break;
       for (uint j = 0u; j < 4u; ++j) {
         const uint d = b * 128u + lane + j * 32u;
-        R[(size_t)row * a.width + d] = float(bfloat(float(W[d]) * (vals[bi * 4u + j] * inv)));
+        R[(size_t)row * width + d] = float(bfloat(float(W[d]) * (vals[bi * 4u + j] * inv)));
       }
     }
   }
+}
+
+// Target normed NVFP4 (mode=0) or row-local EXL3 (mode=1) embedding rows into drafter float residual.
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void df_embed_quant(const device uint* ids [[buffer(0)]], const device uchar* E [[buffer(1)]],
+    const device uchar* aux0 [[buffer(2)]], const device uchar* aux1 [[buffer(3)]],
+    const device bfloat* W [[buffer(4)]], constant df_embed_quant_args& a [[buffer(5)]],
+    device float* R [[buffer(6)]], uint row [[threadgroup_position_in_grid]],
+    uint t [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  if (row >= a.rows) return;
+  threadgroup float part[32];
+  df_embed_quant_row(ids, E, aux0, aux1, W, a.width, a.eps, a.mode, a.halves, a.codebook, a.global, R, row, t, lane, part);
+}
+
+// Fused quantized target embedding + layer-0 RMSNorm (0-ULP identical to df_embed_quant + df_norm).
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void df_embed_quant_norm(const device uint* ids [[buffer(0)]], const device uchar* E [[buffer(1)]],
+    const device uchar* aux0 [[buffer(2)]], const device uchar* aux1 [[buffer(3)]],
+    const device bfloat* W [[buffer(4)]], const device bfloat* W_norm [[buffer(5)]],
+    constant df_embed_quant_norm_args& a [[buffer(6)]], device float* R [[buffer(7)]],
+    device bfloat* out [[buffer(8)]], uint row [[threadgroup_position_in_grid]],
+    uint t [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  if (row >= a.rows) return;
+  threadgroup float part[32];
+  df_embed_quant_row(ids, E, aux0, aux1, W, a.width, a.eps_emb, a.mode, a.halves, a.codebook, a.global, R, row, t, lane, part);
+  threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+  df_norm_row(R + (size_t)row * a.width, W_norm, a.width, a.eps_norm, out + (size_t)row * a.width, t, 256u, part);
 }
 
 struct df_walk_quant_slot {

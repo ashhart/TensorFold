@@ -32,13 +32,49 @@ inline bfloat pfc_tap(const device bfloat* hist, const device bfloat* raw, uint 
   return idx < 3u ? hist[size_t(idx) * channels + c] : raw[size_t(idx - 3u) * channels + c];
 }
 
-// Direct zero-copy 2D static conv + mlp_partial over (channels, rows): eliminates serial stageConv and conv_stage.
+inline bfloat4 pfc_tap4(const device bfloat* hist, const device bfloat* raw, uint idx, uint channels, uint c0) {
+  const device bfloat* src = idx < 3u ? (hist + size_t(idx) * channels + c0) : (raw + size_t(idx - 3u) * channels + c0);
+  return *reinterpret_cast<const device bfloat4*>(src);
+}
+
+// Direct zero-copy 2D static conv + mlp_partial: vectorized 4-ch x pad-row sliding window (0 B TG, 0-ULP).
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tf_ink2_conv_direct_mlp_partial(
     const device bfloat* hist [[buffer(0)]], const device bfloat* raw [[buffer(1)]],
     const device bfloat* weight [[buffer(2)]], const device float* partial [[buffer(3)]],
     device bfloat* p_out [[buffer(4)]], constant PfcDirectConvArgs& a [[buffer(5)]],
     uint2 at [[thread_position_in_grid]]) {
+  if (a.pad != 0u) {
+    const uint c0 = at.x * 4u, r0 = at.y * a.pad;
+    if (c0 >= a.channels || r0 >= a.rows) return;
+    float4 w0, w1, w2, w3;
+    for (uint j = 0u; j < 4u; ++j) {
+      const bfloat4 wc = *reinterpret_cast<const device bfloat4*>(weight + (c0 + j) * 4u);
+      w0[j] = float(wc[0]); w1[j] = float(wc[1]); w2[j] = float(wc[2]); w3[j] = float(wc[3]);
+    }
+    bfloat4 t0 = pfc_tap4(hist, raw, r0 + 0u, a.channels, c0);
+    bfloat4 t1 = pfc_tap4(hist, raw, r0 + 1u, a.channels, c0);
+    bfloat4 t2 = pfc_tap4(hist, raw, r0 + 2u, a.channels, c0);
+    const uint r_end = min(r0 + a.pad, a.rows);
+    const float s5 = precise::sqrt(5.0f);
+    for (uint r = r0; r < r_end; ++r) {
+      const size_t idx = size_t(r) * a.channels + c0;
+      const bfloat4 t3 = *reinterpret_cast<const device bfloat4*>(raw + idx);
+      const float4 pv = *reinterpret_cast<const device float4*>(partial + idx);
+      bfloat4 o;
+      for (uint j = 0u; j < 4u; ++j) {
+        float sum = float(t3[j]);
+        sum += w0[j] * float(t0[j]);
+        sum += w1[j] * float(t1[j]);
+        sum += w2[j] * float(t2[j]);
+        sum += w3[j] * float(t3[j]);
+        o[j] = bfloat(pv[j] + float(bfloat(precise::divide(sum, s5))));
+      }
+      *reinterpret_cast<device bfloat4*>(p_out + idx) = o;
+      t0 = t1; t1 = t2; t2 = t3;
+    }
+    return;
+  }
   const uint c = at.x, r = at.y;
   if (c >= a.channels || r >= a.rows) return;
   const bfloat t0 = pfc_tap(hist, raw, r + 0u, a.channels, c);

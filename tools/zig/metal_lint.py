@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import metal_lint_preprocess as preprocess
@@ -40,6 +42,12 @@ IDENT = re.compile(r"[A-Za-z_]\w*\Z")
 TYPE = re.compile(r"(?:packed_)?(?:bool|u?char|u?short|u?int|u?long|half|bfloat|float|double)(?:[234](?:x[234])?)?\Z|u?int(?:8|16|32|64)_t\Z")
 TOKEN = re.compile(r"[A-Za-z_]\w*|(?:\d[\w.']*)|::|->|<<|>>|<=|>=|\S")
 COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\])*\"|(?<!\w)(?:u8|[uUL])?'(?:\\.|[^'\\\n])*'", re.S)
+_RE_STRUCT = re.compile(r"\b(?:struct|class|typename)\s+(\w+)")
+_RE_USING = re.compile(r"\busing\s+(\w+)\s*=")
+_RE_TYPEDEF = re.compile(r"\btypedef\b[^;{}]*\b(\w+)\s*;")
+_RE_LAMBDA = re.compile(r"\bauto\s+(\w+)\s*=\s*\[[^]]*\]\s*\(")
+_RE_ALIAS_USING = re.compile(r"\busing\s+(\w+)\s*=\s*(\w+)\s*;")
+_RE_ALIAS_TYPEDEF = re.compile(r"\btypedef\s+(\w+)\s+(\w+)\s*;")
 
 @dataclass(frozen=True)
 class Finding:
@@ -47,9 +55,15 @@ class Finding:
     rule: str
     name: str
 
+def _blank_keep_newlines(match):
+    s = match[0]
+    if "\n" not in s:
+        return " " * len(s)
+    return "\n".join(" " * len(part) for part in s.split("\n"))
+
 def mask(text):
     """Blank comments, strings and directives without moving any source character or newline."""
-    masked = COMMENTS.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
+    masked = COMMENTS.sub(_blank_keep_newlines, text)
     return preprocess.scan(masked)[0]
 
 def pairs(tokens, opening, closing):
@@ -72,12 +86,19 @@ def angle(tokens, start):
             return i
     return start
 
-def declarations(tokens, types):
+def declarations(tokens, types, type_hits=None):
     """Names introduced by typed declarations, including pointers, templates and comma-separated arrays."""
     out = set()
+    if type_hits is None:
+        type_hits = {}
     for i, word in enumerate(tokens[:-1]):
-        if not (word in types or TYPE.fullmatch(word)):
-            continue
+        if word not in types:
+            hit = type_hits.get(word)
+            if hit is None:
+                hit = bool(TYPE.fullmatch(word))
+                type_hits[word] = hit
+            if not hit:
+                continue
         j = i + 1
         if tokens[j] == "<":
             j = angle(tokens, j) + 1
@@ -119,16 +140,20 @@ def input_widths(parameter, structures, aliases):
     return fields
 
 def lint(text, metal_version=400):
-    clean, macro_values = preprocess.scan(COMMENTS.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text), metal_version)
+    clean, macro_values = preprocess.scan(COMMENTS.sub(_blank_keep_newlines, text), metal_version)
     matches = list(TOKEN.finditer(clean))
     tokens, origins = preprocess.expand([m[0] for m in matches], [m.start() for m in matches], macro_values, TOKEN)
     clean = " ".join(tokens)
     parens, braces = pairs(tokens, "(", ")"), pairs(tokens, "{", "}")
     attributes = set()
-    for i in range(len(tokens) - 1):
-        if tokens[i:i + 2] == ["[", "["]:
-            end = next((j + 2 for j in range(i + 2, len(tokens) - 1) if tokens[j:j + 2] == ["]", "]"]), i)
-            attributes.update(range(i, end))
+    n_tok = len(tokens)
+    for i in range(n_tok - 1):
+        if tokens[i] == "[" and tokens[i + 1] == "[":
+            j = i + 2
+            while j < n_tok - 1 and not (tokens[j] == "]" and tokens[j + 1] == "]"):
+                j += 1
+            if j < n_tok - 1:
+                attributes.update(range(i, j + 2))
     functions, declared_functions = [], set()
     for start, end in parens.items():
         name_at = start - 1
@@ -151,28 +176,33 @@ def lint(text, metal_version=400):
         kernel = "kernel" in tokens[header:start]
         functions.append((tokens[name_at], start, end, after, braces[after], kernel))
         declared_functions.add(name_at)
-    types = SCALARS | STANDARD_TYPES | set(re.findall(r"\b(?:struct|class|typename)\s+(\w+)", clean))
-    types |= set(re.findall(r"\busing\s+(\w+)\s*=", clean))
-    types |= set(re.findall(r"\btypedef\b[^;{}]*\b(\w+)\s*;", clean))
-    definitions = {f[0] for f in functions} | set(re.findall(r"\bauto\s+(\w+)\s*=\s*\[[^]]*\]\s*\(", clean))
+    types = SCALARS | STANDARD_TYPES | set(_RE_STRUCT.findall(clean))
+    types |= set(_RE_USING.findall(clean))
+    types |= set(_RE_TYPEDEF.findall(clean))
+    definitions = {f[0] for f in functions} | set(_RE_LAMBDA.findall(clean))
     owners = [None] * len(tokens)
     hidden = set()
     for f in functions:
         hidden.update(range(f[1], f[4] + 1))
         owners[f[3] + 1:f[4]] = [f] * (f[4] - f[3] - 1)
+    type_hits = {}
     global_tokens = [word for i, word in enumerate(tokens) if i not in hidden]
-    globals_ = declarations(global_tokens, types)
+    globals_ = declarations(global_tokens, types, type_hits)
     symbols = {}
     for f in functions:
-        symbols[f[3]] = declarations(tokens[f[3]:f[4]], types) | set(tokens[f[1] + 1:f[2]]) | globals_
-    newlines = [m.start() for m in re.finditer("\n", text)]
+        symbols[f[3]] = declarations(tokens[f[3]:f[4]], types, type_hits) | set(tokens[f[1] + 1:f[2]]) | globals_
+    newlines = []
+    pos = text.find("\n")
+    while pos != -1:
+        newlines.append(pos)
+        pos = text.find("\n", pos + 1)
     found = set()
     def note(i, rule, name):
         found.add(Finding(bisect_right(newlines, origins[i]) + 1, rule, name))
     structures = {tokens[i + 1]: tokens[i + 3:braces[i + 2]] for i, v in enumerate(tokens[:-2])
                   if v == "struct" and i + 2 in braces}
-    aliases = dict(re.findall(r"\busing\s+(\w+)\s*=\s*(\w+)\s*;", clean))
-    aliases.update((name, kind) for kind, name in re.findall(r"\btypedef\s+(\w+)\s+(\w+)\s*;", clean))
+    aliases = dict(_RE_ALIAS_USING.findall(clean))
+    aliases.update((name, kind) for kind, name in _RE_ALIAS_TYPEDEF.findall(clean))
     for f in functions:
         if not f[5]:
             continue
@@ -189,32 +219,47 @@ def lint(text, metal_version=400):
         if len({width for _, width in widths}) > 1:
             for i, _ in widths:
                 note(i, "input-width", tokens[i])
+    known_calls = definitions | STANDARD | KEYWORDS | QUALIFIERS | types
+    known_index = {k: v | types for k, v in symbols.items()}
+    ident_hits = {}
+    def is_ident(w):
+        hit = ident_hits.get(w)
+        if hit is None:
+            hit = bool(IDENT.fullmatch(w))
+            ident_hits[w] = hit
+        return hit
+    def is_type(w):
+        hit = type_hits.get(w)
+        if hit is None:
+            hit = bool(TYPE.fullmatch(w))
+            type_hits[w] = hit
+        return hit
     for i, word in enumerate(tokens):
         if i in attributes:
             continue
         owner = owners[i]
         if word == "threadgroup":
-            end = next((j for j in range(i + 1, len(tokens)) if tokens[j] in (";", "=")), len(tokens))
+            end = next((j for j in range(i + 1, n_tok) if tokens[j] in (";", "=")), n_tok)
             declaration = tokens[i + 1:end]
             if (owner is None or not owner[5]) and not any(v in declaration for v in ("*", "&")):
                 # Address-space parameters and aliases do not allocate threadgroup storage.
                 if owner is not None or not any(f[1] < i < f[2] for f in functions):
                     note(i, "threadgroup-scope", "threadgroup")
-        if not IDENT.fullmatch(word) or i + 1 >= len(tokens):
+        if i + 1 >= n_tok or not is_ident(word):
             continue
         call_at = i + 1
         if tokens[call_at] == "<" and not (owner and word in symbols[owner[3]]):
             closing = angle(tokens, call_at)
             if closing > call_at:
                 call_at = closing + 1
-        if call_at < len(tokens) and tokens[call_at] == "(" and i not in declared_functions:
-            if word not in definitions | STANDARD | KEYWORDS | QUALIFIERS | types and not (i > 0 and tokens[i - 1] in (".", "->") and word in MEMBERS) and not TYPE.fullmatch(word):
-                declaration = i > 0 and (tokens[i - 1] in types or TYPE.fullmatch(tokens[i - 1]))
+        if call_at < n_tok and tokens[call_at] == "(" and i not in declared_functions:
+            if word not in known_calls and not (i > 0 and tokens[i - 1] in (".", "->") and word in MEMBERS) and not is_type(word):
+                declaration = i > 0 and (tokens[i - 1] in types or is_type(tokens[i - 1]))
                 constructor = owner and word in symbols[owner[3]] and i > 0 and tokens[i - 1] in (">", ">>", ",")
                 if not declaration and not constructor:
                     note(i, "unknown-call", word)
         if owner and tokens[i + 1] == "[" and i + 1 not in attributes:
-            if word not in symbols[owner[3]] | types and not TYPE.fullmatch(word):
+            if word not in known_index[owner[3]] and not is_type(word):
                 if i == 0 or tokens[i - 1] not in (".", "->", "::"):
                     note(i, "unknown-index", word)
     return sorted(found, key=lambda f: (f.line, f.rule, f.name))
@@ -232,24 +277,45 @@ def sources(path):
         if len(fields) != 5 or Path(fields[0]).name != fields[0]: raise ValueError("invalid assembled-source manifest")
         yield "/".join(fields[1:3]), path / fields[0], version
 
+def _lint_batch(batch):
+    return [(key, lint(path.read_bytes().decode("utf-8"), key[1])) for key, path in batch]
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("sources", nargs="+", type=Path)
     p.add_argument("--report", type=Path)
     args = p.parse_args(argv)
-    entries, cache = [], {}
+    items, unique = [], {}
     for directory in args.sources:
         for label, path, version in sources(directory):
-            data = path.read_bytes()
-            digest = hashlib.sha256(data).hexdigest()
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
             key = (digest, version)
+            items.append((label, digest, version, key))
+            if key not in unique:
+                unique[key] = path
+    cache = {}
+    unique_items = list(unique.items())
+    workers = min(os.cpu_count() or 1, 8)
+    if workers > 1 and len(unique_items) >= 32:
+        chunk = max(16, (len(unique_items) + workers * 4 - 1) // (workers * 4))
+        batches = [unique_items[i:i + chunk] for i in range(0, len(unique_items), chunk)]
+        try:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                for result in pool.map(_lint_batch, batches):
+                    cache.update(result)
+        except (OSError, PermissionError):
+            cache.clear()
+    if len(cache) != len(unique_items):
+        for key, path in unique_items:
             if key not in cache:
-                cache[key] = lint(data.decode("utf-8"), version)
-            findings = cache[key]
-            entries.append({"library": label, "sha256": digest, "metal_version": version,
-                            "findings": [f.__dict__ for f in findings]})
-            for f in findings:
-                print(f"{label}:program_source:{f.line}: {f.rule}: {f.name}")
+                cache[key] = lint(path.read_bytes().decode("utf-8"), key[1])
+    entries = []
+    for label, digest, version, key in items:
+        findings = cache[key]
+        entries.append({"library": label, "sha256": digest, "metal_version": version,
+                        "findings": [f.__dict__ for f in findings]})
+        for f in findings:
+            print(f"{label}:program_source:{f.line}: {f.rule}: {f.name}")
     total = sum(len(e["findings"]) for e in entries)
     report = {"libraries": len(entries), "unique_sources": len({key[0] for key in cache}), "findings": total, "entries": entries}
     if args.report:

@@ -44,3 +44,8 @@ test {
     _ = @import("lane_wait_reason_test.zig");
     _ = @import("wait_reason.zig");
 }
+
+test {
+    _ = @import("lane_host_scope_test.zig");
+    _ = @import("lane_host_scope_read_test.zig");
+}

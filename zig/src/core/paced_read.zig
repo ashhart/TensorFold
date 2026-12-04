@@ -105,10 +105,14 @@ const Mac = struct {
 
 /// `dest.len` bytes at `at` of `fd` (F_NOCACHE) through page-aligned reads into `buf`, each once there is room for it.
 pub fn read(fd: platform.c.fd_t, dest: []u8, at: u64, buf: Stage, short: *Memory) !void {
-    const want = floor();
+    return readOn(Mac{}, floor(), fd, dest, at, buf, short);
+}
+
+/// `read` paced on `gauge`'s room against `want`.
+fn readOn(gauge: anytype, want: u64, fd: platform.c.fd_t, dest: []u8, at: u64, buf: Stage, short: *Memory) !void {
     var done: usize = 0;
     while (done < dest.len) {
-        try waitFor(Mac{}, want, wait_ms, short);
+        try waitFor(gauge, want, wait_ms, short);
         const pos = at + done;
         const lo = std.mem.alignBackward(u64, pos, alignment);
         const skip: usize = @intCast(pos - lo);
@@ -170,7 +174,7 @@ test "this Mac's counters: free and reclaimable pages within its RAM" {
     try std.testing.expectEqual(floorFor(ram), floor());
 }
 
-test "aligned spans copy the bytes asked for, at any offset and length" {
+test "aligned spans copy the bytes asked for, at any offset and length, whatever memory the host has" {
     const gpa = std.testing.allocator;
     var name_buf: [64]u8 = undefined;
     const name = try std.fmt.bufPrintSentinel(&name_buf, "/tmp/tf-paced-read-{d}", .{platform.c.getpid()}, 0);
@@ -187,10 +191,17 @@ test "aligned spans copy the bytes asked for, at any offset and length" {
     const buf = try stage(gpa, 2 * alignment);
     defer gpa.free(buf);
     var short: Memory = undefined;
+    const want: u64 = 8 << 30;
+    var room: Played = .{ .readings = &.{.{ .free = 2 * want, .reclaimable = 0 }} };
     for ([_][2]usize{ .{ 0, 1 }, .{ 5, 100 }, .{ alignment - 3, 10 }, .{ 1, 2 * alignment + 50 }, .{ 3 * alignment, 777 }, .{ 9, data.len - 9 } }) |c| {
         const out = try gpa.alloc(u8, c[1]);
         defer gpa.free(out);
-        try read(fd, out, c[0], buf, &short);
+        try readOn(&room, want, fd, out, c[0], buf, &short);
         try std.testing.expectEqualSlices(u8, data[c[0]..][0..c[1]], out);
     }
+    try std.testing.expectEqual(@as(u64, 0), room.slept_ms);
+    var full: Played = .{ .readings = &.{.{ .free = 1 << 30, .reclaimable = 0 }} };
+    var out: [100]u8 = undefined;
+    try std.testing.expectError(error.MemoryShort, readOn(&full, want, fd, &out, 5, buf, &short));
+    try std.testing.expectEqual(Memory{ .free = 1 << 30, .reclaimable = 0 }, short);
 }

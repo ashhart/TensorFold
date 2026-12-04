@@ -185,6 +185,15 @@ test "page disk GLM: registered switch defaults off and enables only the approve
     try t.expect(!codec.wanted(glm.native, true, missing));
 }
 
+/// A same-size rewrite a second later: a coarse clock can give both writes one mtime, so the stamps would match.
+fn rewrite(dir: std.Io.Dir, path: []const u8, data: []const u8) !void {
+    const was = (try dir.statFile(t.io, path, .{})).mtime;
+    try dir.writeFile(t.io, .{ .sub_path = path, .data = data });
+    // through an open handle: Zig 0.17's Dir.setTimestamps panics on Windows, File.setTimestamps does not
+    const f = try dir.openFile(t.io, path, .{ .mode = .read_write });
+    defer f.close(t.io);
+    try f.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = was.addDuration(.fromSeconds(1)) } });
+}
 test "page disk GLM: TFQ record and table content changes isolate equal-shape checkpoints, orphan tables stay inactive" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
@@ -192,16 +201,16 @@ test "page disk GLM: TFQ record and table content changes isolate equal-shape ch
     defer t.allocator.free(root);
     try tmp.dir.writeFile(t.io, .{ .sub_path = "pw_v3_tables.bin", .data = "table-A" });
     const inactive = try raw.identity.files(t.allocator, t.io, root, false);
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "pw_v3_tables.bin", .data = "table-B" });
+    try rewrite(tmp.dir, "pw_v3_tables.bin", "table-B");
     try t.expectEqual(inactive, try raw.identity.files(t.allocator, t.io, root, false));
     try tmp.dir.writeFile(t.io, .{ .sub_path = "layer_00.tffpw", .data = "header-and-payload-A" });
     const stamp = try raw.identity.stamps(t.allocator, t.io, root);
     const initial = try raw.identity.checked(t.allocator, t.io, root, stamp);
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "layer_00.tffpw", .data = "header-and-payload-B" });
+    try rewrite(tmp.dir, "layer_00.tffpw", "header-and-payload-B");
     try t.expectError(error.PageDiskTfqSourcesChanged, raw.identity.checked(t.allocator, t.io, root, stamp));
     const changed_record = try raw.identity.files(t.allocator, t.io, root, true);
     try t.expect(!std.mem.eql(u8, &initial, &changed_record));
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "pw_v3_tables.bin", .data = "table-C" });
+    try rewrite(tmp.dir, "pw_v3_tables.bin", "table-C");
     try t.expect(!std.mem.eql(u8, &changed_record, &(try raw.identity.files(t.allocator, t.io, root, true))));
 }
 

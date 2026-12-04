@@ -73,10 +73,13 @@ const q4_names = [_][:0]const u8{
     "tf_df2_q4_head_r8",
     "tf_df2_q4_sk4_pf_r16",
     "tf_df2_q4_sk4_pf_r32",
+    "tf_df2_q4_sk4_pf_r64",
     "tf_df2_q4_sk8_8kb_pf_r16",
     "tf_df2_q4_sk8_8kb_pf_r32",
+    "tf_df2_q4_sk8_8kb_pf_r64",
     "tf_df2_q4_head_pf_r16",
     "tf_df2_q4_head_pf_r32",
+    "tf_df2_q4_head_pf_r64",
 };
 
 const Q4Fast = enum {
@@ -85,10 +88,13 @@ const Q4Fast = enum {
     head_r8,
     sk4_pf_r16,
     sk4_pf_r32,
+    sk4_pf_r64,
     sk8_8kb_pf_r16,
     sk8_8kb_pf_r32,
+    sk8_8kb_pf_r64,
     head_pf_r16,
     head_pf_r32,
+    head_pf_r64,
 };
 
 const attn_names = [_][:0]const u8{
@@ -123,7 +129,7 @@ pub const HeadChoice = struct {
     threads: u32,
 };
 
-/// Chooses the fast Q4 linear kernel for `rows <= 64`, or null to fall back to non-prefetched r64.
+/// Chooses the software-prefetched fast Q4 linear kernel for `rows <= 64`.
 pub fn selectLinear(n: u32, sk: u32, rows: u32) ?LinearChoice {
     if (rows == 0 or rows > fuse_plan.max_batch_rows or n == 0 or n % fuse_plan.tile_cols != 0) return null;
     const tiles = n / fuse_plan.tile_cols;
@@ -131,25 +137,26 @@ pub fn selectLinear(n: u32, sk: u32, rows: u32) ?LinearChoice {
         if (rows <= 8) return .{ .kind = .sk4_r8_4kb, .grid_x = tiles, .grid_y = 1, .threads = 128 };
         if (rows <= 16) return .{ .kind = .sk4_pf_r16, .grid_x = tiles, .grid_y = 1, .threads = 128 };
         if (rows <= 32 or n < 4096) return .{ .kind = .sk4_pf_r32, .grid_x = tiles, .grid_y = (rows + 31) / 32, .threads = 128 };
-        return null;
+        return .{ .kind = .sk4_pf_r64, .grid_x = tiles, .grid_y = 1, .threads = 128 };
     }
     if (sk == 8) {
         if (rows <= 8) return .{ .kind = .sk8_r8_4kb, .grid_x = tiles, .grid_y = 1, .threads = 256 };
         if (rows <= 16) return .{ .kind = .sk8_8kb_pf_r16, .grid_x = tiles, .grid_y = 1, .threads = 256 };
         if (rows <= 32) return .{ .kind = .sk8_8kb_pf_r32, .grid_x = tiles, .grid_y = 1, .threads = 256 };
-        return null;
+        return .{ .kind = .sk8_8kb_pf_r64, .grid_x = tiles, .grid_y = 1, .threads = 256 };
     }
     return null;
 }
 
-/// Chooses the fast zero-TG Q4 draft head kernel for `rows <= 32`, or null for shipped r64.
+/// Chooses the software-prefetched zero-TG Q4 draft head kernel for `rows <= 64`.
 pub fn selectHead(n_pad: u32, rows: u32) ?HeadChoice {
-    if (rows == 0 or rows > 32 or n_pad == 0 or n_pad % fuse_plan.tile_cols != 0) return null;
+    if (rows == 0 or rows > fuse_plan.max_batch_rows or n_pad == 0 or n_pad % fuse_plan.tile_cols != 0) return null;
     const tiles = n_pad / fuse_plan.tile_cols;
     const groups = (tiles + fuse_plan.head_nsg - 1) / fuse_plan.head_nsg;
     if (rows <= 8) return .{ .kind = .head_r8, .grid_x = groups, .grid_y = 1, .threads = 128 };
     if (rows <= 16) return .{ .kind = .head_pf_r16, .grid_x = groups, .grid_y = 1, .threads = 128 };
-    return .{ .kind = .head_pf_r32, .grid_x = groups, .grid_y = 1, .threads = 128 };
+    if (rows <= 32) return .{ .kind = .head_pf_r32, .grid_x = groups, .grid_y = 1, .threads = 128 };
+    return .{ .kind = .head_pf_r64, .grid_x = groups, .grid_y = 1, .threads = 128 };
 }
 
 pub const State = struct {
@@ -284,6 +291,7 @@ pub const State = struct {
         e.setBuffer(l.k[i], 0, 5);
         e.setBuffer(l.v[i], 0, 6);
         e.dispatchGroups(mtl.Size.of(c.heads + c.kv_heads, n, 1), mtl.Size.of(32, 1, 1));
+        e.barrier();
         if (blocks == 1) {
             e.setPipeline(s.ap(.draft_direct1_xsum));
             e.setBuffer(d.scratchBuf("q"), q_off, 0);
@@ -330,6 +338,7 @@ pub const State = struct {
         e.setBuffer(d.scratchBuf("pl"), 0, 5);
         e.setBuffer(d.scratchBuf("po"), 0, 6);
         e.dispatchGroups(mtl.Size.of(c.kv_heads, (n + 1) / 2, blocks), mtl.Size.of(32, c.heads / c.kv_heads, 1));
+        e.barrier();
         e.setPipeline(merge_pipe);
         e.setBuffer(d.scratchBuf("pm"), 0, 0);
         e.setBuffer(d.scratchBuf("pl"), 0, 1);
@@ -433,6 +442,7 @@ pub const State = struct {
         e.setBuffer(d.scratchBuf("pl"), 0, 4);
         e.setBuffer(d.scratchBuf("po"), 0, 5);
         e.dispatchGroups(mtl.Size.of(c.kv_heads, (n + 1) / 2, @as(usize, max_blocks) * blocks.len), mtl.Size.of(32, c.heads / c.kv_heads, 1));
+        e.barrier();
         e.setPipeline(merge_pipe);
         e.setBuffer(d.scratchBuf("pm"), 0, 0);
         e.setBuffer(d.scratchBuf("pl"), 0, 1);

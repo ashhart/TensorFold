@@ -240,6 +240,45 @@ test "/v1/imprint: disabled routes name both disk-cache spellings; enabled route
     }
 }
 
+test "/v1/imprint/handover: disk cache on, handover flag absent: routes are unknown; chat is unchanged" {
+    var text: DropLate = .{};
+    var backend: Capture = .{};
+    defer std.testing.allocator.free(backend.prompt);
+    var srv = try server.Server.init(std.testing.allocator, std.testing.io, backend.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .saved_conversations = true,
+    }, null);
+    defer srv.deinit();
+    try std.testing.expect(srv.config.saved_conversations);
+    try std.testing.expect(!srv.config.handover);
+    const go = "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"go\"}]}";
+    const hv = go[0 .. go.len - 1] ++ ",\"handover\":{\"id\":\"00000000000000000000000000000000\",\"token\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}";
+    const paths = [_][2][]const u8{
+        .{ "POST", "/v1/imprint/handover" },
+        .{ "POST", "/v1/imprint/export" },
+        .{ "POST", "/v1/imprint/import" },
+        .{ "DELETE", "/v1/imprint/handover" },
+    };
+    for (paths) |r| {
+        const got = try exchangeAs(srv, r[0], r[1], go);
+        defer std.testing.allocator.free(got.body);
+        try std.testing.expectEqual(@as(u16, 404), got.status);
+        try std.testing.expect(std.mem.indexOf(u8, got.body, "unknown path") != null);
+        try std.testing.expect(std.mem.indexOf(u8, got.body, "handover_unsupported") == null);
+    }
+    const chat = try exchange(srv, "/v1/chat/completions", go);
+    defer std.testing.allocator.free(chat.body);
+    try std.testing.expectEqual(@as(u16, 200), chat.status);
+    const ids = try std.testing.allocator.dupe(u32, backend.prompt);
+    defer std.testing.allocator.free(ids);
+    const scoped = try exchange(srv, "/v1/chat/completions", hv);
+    defer std.testing.allocator.free(scoped.body);
+    try std.testing.expectEqual(@as(u16, 200), scoped.status);
+    try std.testing.expectEqualSlices(u32, ids, backend.prompt);
+}
+
 test "a mid-conversation system message renders the same prompt on Messages and on chat" {
     var text: DropLate = .{};
     var backend: Capture = .{};

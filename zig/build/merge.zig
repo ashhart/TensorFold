@@ -10,12 +10,18 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .optimize = optimize,
         .link_libc = true,
     });
-    const merge_tests = b.addRunArtifact(b.addTest(.{ .root_module = merge_mod }));
+    const merge_test_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/lora_merge_dir.zig"),
+        .target = target,
+        .optimize = .debug,
+        .link_libc = true,
+    });
+    const merge_tests = b.addRunArtifact(b.addTest(.{ .root_module = merge_test_mod }));
     b.step("test-merge", "tensorfold merge: synthetic-tensor and folder tests (no model, no GPU)").dependOn(&merge_tests.step);
     const runtime_mod = b.createModule(.{
         .root_source_file = b.path("zig/src/core/runtime_lora.zig"),
         .target = target,
-        .optimize = optimize,
+        .optimize = .debug,
         .link_libc = true,
     });
     const runtime_tests = b.addRunArtifact(b.addTest(.{ .root_module = runtime_mod }));

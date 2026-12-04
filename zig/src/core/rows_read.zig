@@ -177,7 +177,8 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     return e;
 }
 
-fn ready(s: *const pc.Store, at: u32, bytes: u64) bool {
+/// Room in `s` for a read state of `bytes` at `at` without evicting (a handover import makes room the same way).
+pub fn ready(s: *const pc.Store, at: u32, bytes: u64) bool {
     if (s.held > s.budget or s.entries.items.len >= s.most) return false;
     const f = s.family.vtable;
     // a pool without trim reads into spare storage that takes the state, as a keep would

@@ -341,8 +341,10 @@ pub fn attend(d: *const Drafter, e: mtl.ComputeEncoder, k: Blk, i: usize, row: u
     const pa = PArgs{ .rows = @intCast(n), .heads = c.heads, .kv_heads = c.kv_heads, .pos0 = @intCast(k.anchor), .stride = @intCast(qw + 2 * kvw), .q_off = 0, .k_off = @intCast(qw), .v_off = @intCast(qw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
     const q = bo(d.buf("q"), row * qw * 2);
     glue(e, d.pipe(.prep), pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
+    e.barrier();
     const va = VArgs{ .rows = @intCast(n), .pos0 = @intCast(k.anchor), .heads = c.heads, .groups = c.kv_heads, .blocks = @intCast(blocks), .first = @intCast(first), .hi = @intCast(hi), .window = c.window, .ring = c.ring(), .scale = 1.0 / @sqrt(128.0), .from = if (d.from_clamp) @intCast(l.from) else 0 };
     glue(e, d.pipe(.draft_vec), va, &.{ q, b(l.k[i]), b(l.v[i]), A, b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")) }, .{ c.kv_heads, n, blocks }, .{ 32, c.heads / c.kv_heads, 1 });
+    e.barrier();
     const ma = MArgs{ .rows = @intCast(n), .pos = 0, .heads = c.heads, .groups = c.kv_heads, .topk = @intCast(blocks), .scale = 0, .sel = 0, .all = 0 };
     glue(e, d.pipe(.merge_vec), ma, &.{ b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")), A, bo(d.buf("attn"), row * qw * 2) }, .{ c.heads, n, 1 }, .{ 32, 1, 1 });
 }
@@ -361,8 +363,10 @@ pub fn attendWithMerge(d: *const Drafter, e: mtl.ComputeEncoder, k: Blk, i: usiz
     const pa = PArgs{ .rows = @intCast(n), .heads = c.heads, .kv_heads = c.kv_heads, .pos0 = @intCast(k.anchor), .stride = @intCast(qw + 2 * kvw), .q_off = 0, .k_off = @intCast(qw), .v_off = @intCast(qw + kvw), .ring = c.ring(), .eps = c.eps, .theta = c.theta };
     const q = bo(d.buf("q"), row * qw * 2);
     glue(e, d.pipe(.prep), pa, &.{ bo(d.buf("qkv"), row * (qw + 2 * kvw) * 2), t(L.q_norm), t(L.k_norm), A, q, b(l.k[i]), b(l.v[i]) }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 });
+    e.barrier();
     const va = VArgs{ .rows = @intCast(n), .pos0 = @intCast(k.anchor), .heads = c.heads, .groups = c.kv_heads, .blocks = @intCast(blocks), .first = @intCast(first), .hi = @intCast(hi), .window = c.window, .ring = c.ring(), .scale = 1.0 / @sqrt(128.0), .from = if (d.from_clamp) @intCast(l.from) else 0 };
     glue(e, d.pipe(.draft_vec), va, &.{ q, b(l.k[i]), b(l.v[i]), A, b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")) }, .{ c.kv_heads, n, blocks }, .{ 32, c.heads / c.kv_heads, 1 });
+    e.barrier();
     const ma = df2_fuse.plan.MvecXsumArgs{ .rows = @intCast(n), .heads = c.heads, .topk = @intCast(blocks), .xs_stride = xs_stride, .xs_row0 = @intCast(row) };
     glue(e, merge_pipe, ma, &.{ b(d.buf("pm")), b(d.buf("pl")), b(d.buf("po")), A, bo(d.buf("attn"), row * qw * 2), b(xs_buf) }, .{ c.heads, n, 1 }, .{ 32, 1, 1 });
 }
@@ -406,6 +410,7 @@ pub fn attendBatch(d: *const Drafter, e: mtl.ComputeEncoder, blocks: []const Blk
     e.setBuffer(d.buf("pl"), 0, 4);
     e.setBuffer(d.buf("po"), 0, 5);
     e.dispatchGroups(mtl.Size.of(c.kv_heads, n, @as(usize, max_blocks) * blocks.len), mtl.Size.of(32, c.heads / c.kv_heads, 1));
+    e.barrier();
     const ma = plan.MvecBatchArgs{ .rows = @intCast(n), .heads = c.heads, .max_blocks = max_blocks, .n_blocks = @intCast(blocks.len) };
     e.setPipeline(d.pipe(.merge_vec_batch));
     e.setBuffer(d.buf("pm"), 0, 0);
@@ -455,6 +460,7 @@ pub fn attendBatchWithMerge(d: *const Drafter, e: mtl.ComputeEncoder, blocks: []
     e.setBuffer(d.buf("pl"), 0, 4);
     e.setBuffer(d.buf("po"), 0, 5);
     e.dispatchGroups(mtl.Size.of(c.kv_heads, n, @as(usize, max_blocks) * blocks.len), mtl.Size.of(32, c.heads / c.kv_heads, 1));
+    e.barrier();
     const ma = df2_fuse.plan.MvecBatchXsumArgs{ .rows = @intCast(n), .heads = c.heads, .max_blocks = max_blocks, .n_blocks = @intCast(blocks.len), .xs_stride = xs_stride };
     e.setPipeline(merge_pipe);
     e.setBuffer(d.buf("pm"), 0, 0);
@@ -465,6 +471,12 @@ pub fn attendBatchWithMerge(d: *const Drafter, e: mtl.ComputeEncoder, blocks: []
     e.setBuffer(d.buf("attn"), 0, 5);
     e.setBuffer(xs_buf, 0, 6);
     e.dispatchGroups(mtl.Size.of(c.heads, n, blocks.len), mtl.Size.of(32, 1, 1));
+}
+
+fn useConcurrentHold(d: *const Drafter) bool {
+    if (d.fuse_ops == null) return false;
+    if (d.q8) |*q| if (q.tensor_units and q.bits != 4) return false;
+    return true;
 }
 
 /// Each stream's `depth` drafts after `pending` at `position`: stacked blocks; TF_INK_DF2_FUSE_CB returns async.
@@ -489,7 +501,7 @@ pub fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = d.target.commandBuffer();
-        const e = cb.compute(.serial);
+        const e = cb.compute(if (useConcurrentHold(d)) .concurrent else .serial);
         var next: usize = 0;
         while (next < items.len) {
             const count = batch.take(items.len - next);
@@ -507,6 +519,7 @@ pub fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
                 l.tree_len = 0;
             }
             d.encodeBlocks(e, blocks[0..count], next);
+            if (next + count < items.len) e.barrier();
             next += count;
         }
         e.end();
@@ -540,7 +553,7 @@ pub fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = d.target.commandBuffer();
-        const e = cb.compute(.serial);
+        const e = cb.compute(if (useConcurrentHold(d)) .concurrent else .serial);
         d.encodeBlocks(e, blocks[0..count], 0);
         e.end();
         cb.commit();

@@ -262,6 +262,45 @@ __device__ void gateDown(const float* __restrict__ h, const float* __restrict__ 
     }
 }
 
+// A prompt gate reuses one normalized BF16 row across rank groups while keeping the 256-thread sums.
+__device__ __forceinline__ void gateDownPrompt(const float* __restrict__ h, const float* __restrict__ m,
+                                               const uint16_t* __restrict__ down, uint16_t* __restrict__ zeta,
+                                               int c, float eps) {
+    constexpr int kMaxC = 2304, kGroup = 8;
+    __shared__ uint16_t normalized[2 * kMaxC];
+    __shared__ float sh[kGroup * 32], inv_h, inv_m;
+    const size_t row = blockIdx.x;
+    const float *hr = h + row * c, *mr = m + row * c;
+    float ss[2] = {0.0f, 0.0f};
+    for (int i = threadIdx.x; i < c; i += blockDim.x) {
+        ss[0] = __fmaf_rn(hr[i], hr[i], ss[0]);
+        ss[1] = __fmaf_rn(mr[i], mr[i], ss[1]);
+    }
+    blockSums<2>(ss, sh);
+    if (threadIdx.x == 0) {
+        inv_h = rsqrtf(__fadd_rn(__fdiv_rn(ss[0], static_cast<float>(c)), eps));
+        inv_m = rsqrtf(__fadd_rn(__fdiv_rn(ss[1], static_cast<float>(c)), eps));
+    }
+    __syncthreads();
+    for (int i = threadIdx.x; i < c; i += blockDim.x) {
+        normalized[i] = tobf(__fmul_rn(hr[i], inv_h));
+        normalized[c + i] = tobf(__fmul_rn(mr[i], inv_m));
+    }
+    __syncthreads();
+    for (int r = 0; r < kRank; r += kGroup) {
+        float acc[kGroup] = {};
+        const uint16_t* d = down + static_cast<size_t>(r) * (2 * c);
+        for (int i = threadIdx.x; i < 2 * c; i += blockDim.x) {
+            const float n = bf(normalized[i]);
+#pragma unroll
+            for (int j = 0; j < kGroup; ++j) acc[j] = __fmaf_rn(bf(d[j * (2 * c) + i]), n, acc[j]);
+        }
+        blockSums<kGroup>(acc, sh);
+        if (threadIdx.x == 0)
+            for (int j = 0; j < kGroup; ++j) zeta[row * kRank + r + j] = tobf(acc[j]);
+    }
+}
+
 // A gate's up half: a thread an output column, forget/gain FP32 through tanh (A7(a)), the same ascending rank chains.
 __device__ void gateUp(const float* h, const float* __restrict__ m, const uint16_t* __restrict__ zeta,
                        const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain, float* out, int c) {
@@ -319,6 +358,12 @@ extern "C" __global__ void __launch_bounds__(256)
     ink2l::gateDown(h, m, down, zeta, c, eps);
 }
 
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ink2_loop_gate_down_prompt(const float* __restrict__ h, const float* __restrict__ m,
+                                  const uint16_t* __restrict__ down, uint16_t* __restrict__ zeta, int c, float eps) {
+    ink2l::gateDownPrompt(h, m, down, zeta, c, eps);
+}
+
 extern "C" __global__ void __launch_bounds__(64)
     tf_ink2_loop_gate_up(const float* h, const float* __restrict__ m, const uint16_t* __restrict__ zeta,
                          const uint16_t* __restrict__ forget, const uint16_t* __restrict__ gain, float* out, int c) {
@@ -341,6 +386,10 @@ struct GateRoles {
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_loop_gate_down_roles(const GateRoles r) {
     const int z = blockIdx.z;
     ink2l::gateDown(r.h[z], r.m[z], r.down[z], r.zeta[z], r.c, r.eps);
+}
+
+extern "C" __global__ void __launch_bounds__(256) tf_ink2_loop_gate_down_prompt_roles(const GateRoles r) {
+    ink2l::gateDownPrompt(r.h[blockIdx.z], r.m[blockIdx.z], r.down[blockIdx.z], r.zeta[blockIdx.z], r.c, r.eps);
 }
 
 extern "C" __global__ void __launch_bounds__(64) tf_ink2_loop_gate_up_roles(const GateRoles r) {

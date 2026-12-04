@@ -23,6 +23,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("lane_fused_records.zig").cuda ++
     @import("pocket_records.zig").cuda ++
     @import("minimax_cuda_records.zig").cuda ++
+    @import("bytehinge_cuda_records.zig").cuda ++
     @import("inkling2_cuda_records.zig").cuda ++
     @import("inkling2_dflash2_cuda_records.zig").cuda ++
     @import("ernie5_5_records.zig").cuda ++
@@ -69,6 +70,7 @@ pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_de
     @import("qwen_whole_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
     @import("qwen_prompt_split_records.zig").records ++
+    @import("qwen_prompt_coop_records.zig").records ++
     @import("flashnext_tile_records.zig").pending ++
     @import("int4_records.zig").records ++
     @import("exl3_prompt_pending.zig").records ++
@@ -105,6 +107,7 @@ pub const all_metal = @import("penalties_records.zig").records ++
     @import("glm_tap_records.zig").records ++
     @import("core_blocks_records.zig").records ++
     @import("glm_dflash_records.zig").records ++
+    @import("glm_mtp_records.zig").records ++
     @import("row_wide_records.zig").records ++
     @import("weight_only_records.zig").metal ++
     @import("grouped_records.zig").metal ++

@@ -24,6 +24,7 @@ const slide = @import("slide.zig");
 const recall = @import("recall_routes.zig");
 const imprint = @import("imprint_routes.zig");
 const flush = @import("cache_flush.zig");
+const handover_routes = @import("handover_routes.zig");
 const slide_forget = @import("slide_forget.zig");
 const voice_routes = @import("drama_voice_routes.zig");
 const Server = @import("server.zig").Server;
@@ -59,6 +60,10 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
         if (std.mem.eql(u8, route, recall.path)) return recall.empty(srv, conn, a);
         if (std.mem.eql(u8, route, "/v1/imprint")) return imprint.forget(srv, conn, a);
         if (srv.config.voice.manage and std.mem.startsWith(u8, route, voice_path)) return voice_routes.delete(srv, conn, a, route[voice_path.len..]);
+        if (std.mem.eql(u8, route, handover_routes.delete_path)) {
+            if (srv.config.handover) return handover_routes.delete(srv, conn, a);
+            return unknown(conn, a);
+        }
         return responses.delete(srv, conn, a, responses.route(route));
     }
     const message = std.fmt.allocPrint(a, "Unsupported method ({s})", .{http_conn.pyRepr(a, m) catch m}) catch return;
@@ -160,13 +165,14 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_pin = std.mem.startsWith(u8, route, @import("slide_pin.zig").prefix) and std.mem.endsWith(u8, route, "/pin");
     const imprint_op: ?api.ImprintOp = if (std.mem.eql(u8, route, "/v1/imprint/resume")) .where else if (std.mem.eql(u8, route, "/v1/imprint/load")) .load else null;
     const is_chat = std.mem.endsWith(u8, route, "/chat/completions");
+    const handover_post = if (srv.config.handover) handover_routes.postRoute(route) else null;
     const is_rerank = @import("score_routes.zig").route(route);
     const is_ocr = std.mem.eql(u8, route, "/ocr") or std.mem.eql(u8, route, "/v1/ocr");
     const is_ollama_chat = std.mem.eql(u8, route, "/api/chat");
     const is_ollama_generate = std.mem.eql(u8, route, "/api/generate");
     const is_ollama_embed = std.mem.eql(u8, route, "/api/embed");
     const is_ollama_show = std.mem.eql(u8, route, "/api/show");
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
@@ -190,6 +196,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (is_slide_consolidate) return @import("slide_memory.zig").consolidate(srv, conn, a);
     if (is_pin) return @import("slide_pin.zig").route(srv, conn, a, route);
     if (imprint_op) |op| return imprint.post(srv, conn, a, op);
+    if (handover_post) |h| return handover_routes.post(srv, conn, a, h);
     if (is_rerank) return @import("score_routes.zig").post(srv, conn, a);
     if (is_decisions) return decisions.post(srv, conn, a);
     if (is_systemone) return systemone.post(srv, conn, a);
