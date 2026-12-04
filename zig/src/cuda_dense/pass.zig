@@ -134,6 +134,7 @@ pub fn Pass(comptime R: type) type {
             const qw = p.g.qWidth();
             if (useFastAttn(m, p.prompt)) {
                 const nz = decodeZ(m, p.chains, p.rows);
+                std.debug.assert(nz <= m.partialSlots());
                 var row0: usize = 0;
                 var at: usize = 0;
                 while (at < p.chains.len) : (at += kern.dense_max_segs) {
@@ -219,6 +220,11 @@ pub fn keyDecode(c: *GraphCache, gpa: std.mem.Allocator, m: *const Model, chains
     try c.word(m.table);
     try c.word(m.s.ids);
     try c.word(m.s.logits);
+    try c.word(m.s.part);
+    try c.word(@intCast(m.part_bytes));
+    try c.word(m.s.po);
+    try c.word(m.s.pm);
+    try c.word(m.s.pl);
     try c.word(@intCast(m.chunks()));
     try c.word(@intCast(z));
     try c.word(@intCast(chains.len));
@@ -226,6 +232,13 @@ pub fn keyDecode(c: *GraphCache, gpa: std.mem.Allocator, m: *const Model, chains
         try c.word(@intCast(ch.slot));
         try c.word(@intCast(ch.tokens.len));
     }
+}
+
+/// Append feature-tap buffer pointer and exact tapped layer indices to the step-graph key.
+pub fn keyFeatureTaps(c: *GraphCache, taps: ?FeatureTaps) !void {
+    try c.word(if (taps) |ft| ft.buf else 0);
+    try c.word(if (taps) |ft| @as(u64, ft.layers.len) else 0);
+    if (taps) |ft| for (ft.layers) |layer_idx| try c.word(layer_idx);
 }
 
 fn runBody(comptime R: type, e: Engine(R), chains: []const Chain, rows: usize, prompt: bool, head0: usize, heads: usize) !void {
@@ -253,8 +266,7 @@ pub fn forward(comptime R: type, e: Engine(R), chains: []const Chain, prompt: bo
     if (!prompt and e.taps == null and rows <= 64 and graphOn()) {
         if (e.graphs) |gc| {
             try keyDecode(gc, m.gpa, m, chains, rows, head0, heads, decodeZ(m, chains, rows));
-            try gc.word(if (e.feature_taps) |ft| ft.buf else 0);
-            try gc.word(if (e.feature_taps) |ft| @as(u64, ft.layers.len) else 0);
+            try keyFeatureTaps(gc, e.feature_taps);
             const Step = struct {
                 e: Engine(R),
                 chains: []const Chain,
@@ -319,4 +331,14 @@ test "decode step-graph key distinguishes slot, row counts, heads and z while ig
     try t.expect(!std.mem.eql(u64, k0, gc.words.items));
     try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 512, .tokens = &tok_b }}, 1, 0, 1, 32);
     try t.expect(!std.mem.eql(u64, k0, gc.words.items));
+    // Reallocated part scratch or different tapped layers must produce a distinct key
+    m.s.part = 0x9000;
+    try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 512, .tokens = &tok_b }}, 1, 0, 1, 16);
+    try t.expect(!std.mem.eql(u64, k0, gc.words.items));
+    try keyFeatureTaps(&gc, .{ .layers = &.{ 1, 4 }, .buf = 0x5000 });
+    const kf0 = try t.allocator.dupe(u64, gc.words.items);
+    defer t.allocator.free(kf0);
+    try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 512, .tokens = &tok_b }}, 1, 0, 1, 16);
+    try keyFeatureTaps(&gc, .{ .layers = &.{ 2, 4 }, .buf = 0x5000 });
+    try t.expect(!std.mem.eql(u64, kf0, gc.words.items));
 }
