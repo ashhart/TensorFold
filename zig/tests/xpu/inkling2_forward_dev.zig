@@ -25,6 +25,9 @@ pub fn put(s: Stream, dst: ?*anyopaque, bytes: []const u8) !void {
 
 /// The weights loader's card (xpu_weights.zig): Level Zero allocations and uploads, addresses as numbers.
 pub const Card = struct {
+    /// The experts go into the XPU kernels' tile order at load (xpu_experts_load.zig).
+    pub const pack_experts = true;
+
     pub const Context = xpu.Context;
     pub const Stream = xpu.Stream;
     pub const Memory = xpu.DeviceBuffer;

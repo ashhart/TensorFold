@@ -6,6 +6,8 @@ const plan_ = @import("plan.zig");
 const names = @import("names.zig");
 const weights = @import("weights.zig");
 const proj = @import("xpu_proj.zig");
+const modelopt = @import("modelopt.zig");
+const experts_load = @import("xpu_experts_load.zig");
 
 /// A layer's joined projection weight (rows of xpu_proj.rows, K = hidden) and the tile table of its kind.
 pub const Joined = struct { w: u64, tiles: u64, n_tiles: u32 };
@@ -109,7 +111,15 @@ pub fn Xpu(comptime Dev: type) type {
             }
 
             pub fn experts(l: *Loader, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, i: u32, out: *weights.Layer) !void {
-                return l.base.experts(ck, c, p, i, out);
+                if (comptime !(@hasDecl(Dev, "pack_experts") and Dev.pack_experts)) return l.base.experts(ck, c, p, i, out);
+                const format: modelopt.Format = switch (p.layers[i].precision) {
+                    .nvfp4 => .nvfp4,
+                    .mxfp8 => .mxfp8,
+                    else => return error.UnsupportedExpertFormat,
+                };
+                var prefix: [96]u8 = undefined;
+                const name = try std.fmt.bufPrint(&prefix, "model.llm.layers.{d}.mlp.experts.", .{i});
+                out.experts = try experts_load.load(l, l.w.gpa, ck, name, format, c.text.experts, c.text.hidden, c.text.expert_inter);
             }
 
             pub fn tensor(l: *Loader, ck: *core.Checkpoint, comptime fmt: []const u8, args: anytype, dtype: core.safetensors.DType, dims: []const usize) !u64 {
