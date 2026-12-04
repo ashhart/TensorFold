@@ -352,3 +352,8 @@ extern "C" __global__ __launch_bounds__(256) void tf_ctl_tfq6_moe_down_omit_sv(
     tf::rocm::tfq6_moe_down_impl<true, true>(words, scales, su_sv, metas, act_in, items, members, y_out, dims, inter,
                                              experts, flags);
 }
+
+// Gate 3: wave32 BF16 decode folding every 64 K elements instead of every 128-element group (breaks replaces bytes).
+extern "C" __global__ void __launch_bounds__(32) tf_ctl_dense_dec1_fold64(tf::rocm::Affine a) {
+    tf::rocm::dense_decode_wave_impl<tf::rocm::DotBF16, 1, true>(a);
+}
