@@ -10,7 +10,7 @@ const DeviceBuffer = cuda.DeviceBuffer;
 const Geometry = recipe.Geometry;
 
 /// Rows a prompt chunk takes.
-pub const prompt_rows = 1024;
+pub const prompt_rows = 2048;
 /// Rows a round of windows takes over every stream.
 pub const round_rows = 128;
 /// Key chunks one decode attention launch walks in parallel at most.
@@ -94,6 +94,23 @@ pub const Model = struct {
         return @min(m.chunks(), chunk_blocks);
     }
 
+    /// Partial-slot count allocated per (row, head) in PO/PM/PL: enough for both legacy chunks and fast splits.
+    pub fn partialSlots(m: *const Model) usize {
+        return @max(m.chunks(), chunk_blocks);
+    }
+
+    /// Power-of-2 bucketed split count for vectorized paged decode attention (stable across graph replays).
+    pub fn fastSplitZ(m: *const Model, rows: usize, max_limit: usize) usize {
+        const kvh = @max(m.g.kv_heads, 1);
+        const base = @max(rows * kvh, 1);
+        var cap: usize = chunk_blocks;
+        while (cap > 1 and base * cap > 512) cap >>= 1;
+        const want = (max_limit + 127) / 128;
+        var z: usize = 1;
+        while (z < want and z < cap) z <<= 1;
+        return @min(z, m.partialSlots());
+    }
+
     fn alloc(m: *Model, bytes: usize) !u64 {
         if (m.planned) |*p| {
             p.* += (@max(bytes, 256) + 255) / 256 * 256;
@@ -144,7 +161,7 @@ pub const Model = struct {
     fn build(m: *Model, s: cuda.Stream) !void {
         const g = m.g;
         const r = prompt_rows;
-        const parts = round_rows * m.chunks() * g.heads;
+        const parts = round_rows * m.partialSlots() * g.heads;
         m.s = .{
             .ids = try m.alloc(r * 4),
             .pos = try m.alloc(r * 4),
@@ -249,3 +266,13 @@ pub const Model = struct {
         return m.table + slot * m.perSlot() * 4;
     }
 };
+
+test "fastSplitZ power-of-2 buckets saturate 1u without oversplitting 8u/16u" {
+    const m: Model = .{ .gpa = std.testing.allocator, .d = undefined, .g = .{ .hidden = 7168, .layers = 52, .heads = 56, .kv_heads = 8, .head_dim = 128, .vocab = 166912, .eps = 1e-5, .context = 131072, .acc = 9216, .wide = 44032, .mid = 22016 }, .context = 131072, .acc_width = 44032, .part_bytes = 0 };
+    try std.testing.expectEqual(@as(usize, 16), m.fastSplitZ(1, 2048));
+    try std.testing.expectEqual(@as(usize, 32), m.fastSplitZ(1, 2049));
+    try std.testing.expectEqual(@as(usize, 32), m.fastSplitZ(1, 4096));
+    try std.testing.expectEqual(@as(usize, 8), m.fastSplitZ(8, 2048));
+    try std.testing.expectEqual(@as(usize, 4), m.fastSplitZ(16, 2048));
+    try std.testing.expectEqual(@as(usize, 1), m.fastSplitZ(1, 64));
+}
