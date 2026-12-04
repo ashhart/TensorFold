@@ -58,7 +58,8 @@ pub fn Engine(comptime G: type) type {
             e.reader = try @import("reader.zig").Reader.open(a, io, dir, &e.c, p);
             e.stage = .reader;
             const bytes = try Placed.measure(a, &e.reader, &e.c, p);
-            e.plan = try admission.Plan.make(&e.c, G.kind, bytes, o, p);
+            const expert_bytes = try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            e.plan = try admission.Plan.make(&e.c, G.kind, try std.math.add(usize, bytes, expert_bytes), o, p);
             e.weights = try Placed.open(a, b, &e.reader, &e.c, e.plan.weights, p);
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
@@ -66,6 +67,9 @@ pub fn Engine(comptime G: type) type {
             if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
+            if (e.c.experts > 0) {
+                if (@hasDecl(G, "loadExperts")) try e.gpu.loadExperts(a, io, dir, e.plan.rows, p) else return error.Qwen4RoutedLayer;
+            }
             e.scratch = try Scratch.open(b, e.plan.scratch, e.plan.scratch);
             e.stage = .scratch;
             e.slots = try a.alloc(Slot, o.streams);

@@ -9,6 +9,7 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     if (c.key_dim != 128) return p.reject("linear_key_head_dim");
     if (c.value_dim != 128) return p.reject("linear_value_head_dim");
     if (c.conv != 4) return p.reject("linear_conv_kernel_dim");
+    if (c.experts != 0) try @import("moe_quant.zig").geometry(c);
     const g = try qsa.Geometry.of(c, p);
     if (backend == .metal and g.top > 512) return p.reject("indexer_budget");
     if (g.top > std.math.maxInt(i32) / (2 * 1024)) return p.reject("indexer_budget");
@@ -38,6 +39,17 @@ pub const Plan = struct {
         for ([_]usize{ c.intermediate, c.lowrank, c.ple_dim, c.valueWidth(), c.convWidth(), g.projectionWidth() }) |n| columns = try std.math.add(usize, columns, try std.math.mul(usize, n, 8));
         columns = try std.math.add(usize, columns, c.vocab);
         var scratch = try std.math.mul(usize, try std.math.mul(usize, rows, columns), 2);
+        if (c.experts > 0) {
+            const slots = try std.math.mul(usize, rows, c.top_k);
+            const expert_width = try std.math.add(usize, c.hidden, c.intermediate);
+            // Each slot has an i32 ID, BF16 weight, BF16 SwiGLU intermediate and BF16 expert output.
+            const slot_bytes = try std.math.add(usize, 6, try std.math.mul(usize, expert_width, 2));
+            // Dense FFN storage covers the shared expert. Add router logits, shared gate and mixed output y.
+            const route_columns = try std.math.add(usize, c.experts + 1, c.hidden);
+            const route_bytes = try std.math.mul(usize, rows, try std.math.mul(usize, route_columns, 2));
+            scratch = try std.math.add(usize, scratch, try std.math.mul(usize, slots, slot_bytes));
+            scratch = try std.math.add(usize, scratch, try std.math.add(usize, route_bytes, 7 * 15));
+        }
         if (c.ple_count > 0) {
             const tail = try std.math.mul(usize, c.ple_conv - 1, c.ngram);
             const count = try std.math.mul(usize, try std.math.mul(usize, @min(o.streams, rows), tail), c.wide());
@@ -90,6 +102,31 @@ test "Qwen4 native admission: named geometry refusals and the complete device pa
     try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .metal, 12345, short, &p));
     short.budget = plan.device;
     try t.expectEqual(plan, try Plan.make(&c, .metal, 12345, short, &p));
+    for ([_]Backend{ .metal, .cuda }) |backend| {
+        const dense = try Plan.make(&c, backend, 0, options, &p);
+        c.experts = 256;
+        c.top_k = 8;
+        const routed = try Plan.make(&c, backend, 0, options, &p);
+        const Mock = struct {
+            pub const Buffer = void;
+        };
+        var mock: Mock = .{};
+        const charged = routed.scratch - dense.scratch;
+        var arena: @import("arena.zig").Arena(Mock) = .{ .backend = &mock, .buffer = {}, .capacity = charged };
+        _ = try arena.take(routed.rows, c.experts, .bf16); // logits
+        _ = try arena.take(routed.rows, 1, .bf16); // shared gate
+        _ = try arena.take(routed.rows, c.hidden, .bf16); // mixed output y
+        _ = try arena.take(routed.rows, c.top_k, .i32); // picks
+        _ = try arena.take(routed.rows, c.top_k, .bf16); // weights
+        _ = try arena.take(routed.rows, c.top_k * c.hidden, .bf16); // expert output
+        _ = try arena.take(routed.rows, c.top_k * c.intermediate, .bf16); // expert activations
+        try t.expect(charged - arena.used <= 7 * 15);
+        try t.expectEqual(dense.auxiliary, routed.auxiliary);
+        c.top_k = 9;
+        try t.expectError(error.Qwen4RouterGeometry, Plan.make(&c, backend, 0, options, &p));
+        c.experts = 0;
+        c.top_k = 0;
+    }
     short.window = 17;
     try t.expectError(error.UnsupportedQwen4, Plan.make(&c, .metal, 0, short, &p));
     try t.expectEqualStrings("--window", p.name());

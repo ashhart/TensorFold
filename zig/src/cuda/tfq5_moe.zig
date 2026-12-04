@@ -302,17 +302,51 @@ pub fn launchMoe(
     in_f32: bool,
     out_f32: bool,
 ) !void {
+    const act = k.moe_act orelse return error.Tfq5ScratchNotReserved;
+    return launchMoeWithScratch(k, stream, l, x, x_stride, picks, pick_stride, ey, out_slot_stride, rows, top_k, mode, param0, param1, in_f32, out_f32, .{ .ptr = act.ptr, .elements = k.moe_act_floats, .fp32 = true });
+}
+
+/// Caller-owned activation storage, in elements of the declared staging precision.
+pub const ActScratch = struct {
+    ptr: u64,
+    elements: usize,
+    fp32: bool,
+    pub fn rowCapacity(s: ActScratch, top: u32, intermediate: usize) !usize {
+        if (top == 0 or intermediate == 0) return error.InvalidTfq5Geometry;
+        const per_row = try std.math.mul(usize, top, intermediate);
+        const capacity = s.elements / per_row;
+        if (capacity == 0) return error.Tfq5ScratchNotReserved;
+        return capacity;
+    }
+};
+
+pub fn launchMoeWithScratch(
+    k: *const base.Kernels,
+    stream: Stream,
+    l: MoeLayer,
+    x: u64,
+    x_stride: usize,
+    picks: u64,
+    pick_stride: u32,
+    ey: u64,
+    out_slot_stride: u32,
+    rows: usize,
+    top_k: u32,
+    mode: tfq5.MoeActMode,
+    param0: f32,
+    param1: f32,
+    in_f32: bool,
+    out_f32: bool,
+    scratch: ActScratch,
+) !void {
     if (rows == 0 or top_k == 0 or l.dims == 0 or l.inter == 0 or (l.dims % 128) != 0 or (l.inter % 128) != 0 or x_stride < l.dims) {
         return error.InvalidTfq5Geometry;
     }
-    const act = k.moe_act orelse return error.Tfq5ScratchNotReserved;
-    const per_row_floats = try std.math.mul(usize, top_k, l.inter);
-    const cap_rows = k.moe_act_floats / per_row_floats;
-    if (cap_rows == 0) return error.Tfq5ScratchNotReserved;
+    const cap_rows = try scratch.rowCapacity(top_k, l.inter);
 
     const in_elem: usize = if (in_f32) 4 else 2;
     const out_elem: usize = if (out_f32) 4 else 2;
-    const flags: u32 = @as(u32, @intFromBool(in_f32)) | (@as(u32, @intFromBool(out_f32)) << 1) | 4;
+    const flags: u32 = @as(u32, @intFromBool(in_f32)) | (@as(u32, @intFromBool(out_f32)) << 1) | (@as(u32, @intFromBool(scratch.fp32)) << 2);
 
     var done: usize = 0;
     while (done < rows) {
@@ -330,7 +364,7 @@ pub fn launchMoe(
             a.add(l.lut_fp16);
             a.add(x_off);
             a.add(p_off);
-            a.add(act.ptr);
+            a.add(scratch.ptr);
             a.add(l.dims);
             a.add(l.inter);
             a.add(l.experts);
@@ -350,7 +384,7 @@ pub fn launchMoe(
             a.add(l.su_sv);
             a.add(l.metas);
             a.add(l.lut_fp16);
-            a.add(act.ptr);
+            a.add(scratch.ptr);
             a.add(p_off);
             a.add(ey_off);
             a.add(l.dims);
