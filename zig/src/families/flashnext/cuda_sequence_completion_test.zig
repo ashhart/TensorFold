@@ -99,6 +99,9 @@ test "Flash Next completion: allocation refusals drain fills before every constr
         e.eos = 1;
         e.round_graph = .{};
         e.heads = .full;
+    e.loop = null;
+        e.loop = null;
+        e.loop = null;
         e.carve = null;
         try t.expectError(error.OutOfDeviceMemory, e.newSeq(4));
         _ = try cuda.memory.setAllocationLimit(null);
