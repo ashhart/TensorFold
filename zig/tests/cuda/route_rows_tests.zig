@@ -141,5 +141,36 @@ pub fn run(gpu: check.Gpu) !void {
     try logits(&r, &g, 1040, 37); // a K tail past the staged 256s, and experts past a block
     try topk(&r, &g, 512, 10, true);
     try topk(&r, &g, 128, 8, false);
-    check.pass("route rows: logits and top-k within float64 tolerance (worst {d:.3}), the fp64 rule's picks, every row count's bits equal", .{r.worst});
+    try fusedParity(&r, &g, 2560, 513, 512, 10, true);
+    try fusedParity(&r, &g, 1040, 37, 36, 6, true);
+    check.pass("route rows: logits, top-k and fused decode v2 within float64 tolerance (worst {d:.3}), bits equal", .{r.worst});
+}
+
+fn fusedParity(r: *Rig, g: *const cuda.route_rows.RouteRows, d: usize, e: usize, experts: usize, k: usize, shared: bool) !void {
+    const slots = k + @intFromBool(shared);
+    const ld = d + 64;
+    const x = r.bfs(16 * ld, 1);
+    const w = r.bfs(e * d, 0.05);
+    const dx = try r.dev(std.mem.sliceAsBytes(x));
+    const dw = try r.dev(std.mem.sliceAsBytes(w));
+    const arr = try cuda.DeviceBuffer.alloc(r.gpu.d, cuda.route_rows.arrive_bytes);
+    try r.bufs.append(r.gpu.gpa, arr);
+    try arr.fill8(0, r.s.handle);
+    for ([_]usize{ 1, 3, 8, 16 }) |m| {
+        const lref = try r.out(m * e * 4);
+        const pref = try r.out(m * slots * 4);
+        const wref = try r.out(m * slots * 4);
+        const epref = try r.out(m * slots * 4);
+        try g.logits(r.s, dx, ld, dw, lref, m, d, e);
+        try g.topkEp(r.s, lref, e, experts, k, pref, wref, slots, m, shared, epref, 1, 2, experts / 2);
+        const l2 = try r.out(m * e * 4);
+        const p2 = try r.out(m * slots * 4);
+        const w2 = try r.out(m * slots * 4);
+        const ep2 = try r.out(m * slots * 4);
+        try g.fusedDecode(r.s, dx, ld, dw, l2, m, d, e, experts, k, p2, w2, slots, shared, ep2, 1, 2, experts / 2, arr.ptr);
+        try check.sameBytes("fused v2 logits", std.mem.sliceAsBytes(try r.back(f32, l2, m * e)), std.mem.sliceAsBytes(try r.back(f32, lref, m * e)));
+        try check.sameBytes("fused v2 picks", std.mem.sliceAsBytes(try r.back(i32, p2, m * slots)), std.mem.sliceAsBytes(try r.back(i32, pref, m * slots)));
+        try check.sameBytes("fused v2 wts", std.mem.sliceAsBytes(try r.back(f32, w2, m * slots)), std.mem.sliceAsBytes(try r.back(f32, wref, m * slots)));
+        try check.sameBytes("fused v2 ep", std.mem.sliceAsBytes(try r.back(i32, ep2, m * slots)), std.mem.sliceAsBytes(try r.back(i32, epref, m * slots)));
+    }
 }
