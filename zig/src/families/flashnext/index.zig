@@ -1,7 +1,7 @@
 //! Public index admission proves required tensor names and safe shard names before any payload header is read.
 const std = @import("std");
 const Config = @import("config.zig").Config;
-const shape_mod = @import("shape.zig");
+const shape_mod = @import("flashnext_memory").shape;
 const tfq3_files = @import("flashnext_memory").tfq3_files;
 
 /// A weight map's shard, as core's `shardName` takes it: plain names joined by `/`, none hidden, `.safetensors`.

@@ -2,7 +2,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 const index = @import("index.zig");
-const shape_mod = @import("shape.zig");
+const shape_mod = @import("flashnext_memory").shape;
 const widths = @import("widths.zig");
 const tfq3_files = @import("flashnext_memory").tfq3_files;
 
