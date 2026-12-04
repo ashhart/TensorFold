@@ -2,12 +2,25 @@ const std = @import("std");
 const moe_quant = @import("moe_quant.zig");
 const arena = @import("arena.zig");
 
-const Binding = struct { addr: u64, elements: u32 };
+pub const Binding = struct { addr: u64, elements: u32 };
 
-fn bind(t: anytype, rows: usize, width: usize, kind: arena.Kind) !Binding {
+pub fn bind(t: anytype, rows: usize, width: usize, kind: arena.Kind) !Binding {
     try moe_quant.shape(t, rows, width, kind);
     const elements = try t.allocatedElements(t.buffer.len);
     return .{ .addr = try t.buffer.at(t.offset), .elements = elements };
+}
+
+pub fn dispatchRoute(comptime C: type, f: C.Function, stream: C.Stream, scores: Binding, ids: Binding, weights: Binding, rows: usize) !void {
+    var args: C.Args = .{};
+    inline for (.{ scores, ids, weights }) |t| args.add(t.addr);
+    try C.launch.launch(f, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 1 } }, stream, &args);
+}
+
+pub fn dispatchMix(comptime C: type, f: C.Function, stream: C.Stream, experts: Binding, weights: Binding, shared: Binding, gate: Binding, out: Binding, rows: usize, width: usize) !void {
+    var args: C.Args = .{};
+    inline for (.{ experts, weights, shared, gate, out }) |t| args.add(t.addr);
+    args.add(@as(u32, @intCast(width)));
+    try C.launch.launch(f, .{ .grid = .{ .x = @intCast((width + 127) / 128), .y = @intCast(rows) }, .block = .{ .x = 128 } }, stream, &args);
 }
 
 pub fn Experts(comptime C: type) type {
@@ -60,15 +73,10 @@ pub fn Experts(comptime C: type) type {
             const experts = try bind(expert_out, rows, try std.math.mul(usize, top, width), .bf16);
             const out = try bind(y, rows, width, .bf16);
             const stream = g.backend.stream;
-            var args: C.Args = .{};
-            inline for (.{ scores, ids, w }) |t| args.add(t.addr);
-            try C.launch.launch(s.route, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 1 } }, stream, &args);
+            try dispatchRoute(C, s.route, stream, scores, ids, w, rows);
             // The shared TFQ5 launcher chunks work to the validated BF16 activation allocation.
             try T.moe_rt.launchMoeWithScratch(&s.kernels, stream, s.layers.items[layer].layer, in.addr, width, ids.addr, top, experts.addr, top, rows, top, .swiglu_plain, 0, 0, false, false, .{ .ptr = scratch.addr, .elements = scratch.elements, .fp32 = false });
-            var mix: C.Args = .{};
-            inline for (.{ experts, w, residual, gate, out }) |t| mix.add(t.addr);
-            mix.add(@as(u32, @intCast(x.width)));
-            try C.launch.launch(s.mix, .{ .grid = .{ .x = @intCast((x.width + 127) / 128), .y = @intCast(x.rows) }, .block = .{ .x = 128 } }, stream, &mix);
+            try dispatchMix(C, s.mix, stream, experts, w, residual, gate, out, rows, width);
         }
     };
 }

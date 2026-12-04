@@ -18,6 +18,7 @@ pub const cuda_draw = @import("cuda_draw.zig");
 pub const metal_draw = @import("metal_draw.zig");
 pub const metal_experts = @import("metal_experts.zig");
 pub const metal_gpu = @import("metal_gpu.zig");
+pub const cuda_tfq6_pack = @import("cuda_tfq6_pack.zig");
 pub const cuda_gpu = @import("cuda_gpu.zig");
 pub const reader = @import("reader.zig");
 pub const node_gate = @import("node_gate.zig");
@@ -56,6 +57,7 @@ pub const Problem = config.Problem;
 test {
     _ = @import("moe_quant.zig");
     _ = serve_context;
+    _ = cuda_tfq6_pack;
     _ = qsa_backward;
     _ = metal_control;
     _ = @import("rotary_table.zig");
