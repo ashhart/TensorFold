@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: `--loop-adapter` keeps prompt-cache states with each extra pass's DeltaNet and attention slots; at two passes or more `--learn-conversations` is still refused (no disk image for them) (#6324).
+
 - Flash Next on CUDA: `--loop-adapter` at two passes or more keeps MTP drafts; each extra pass's DeltaNet slots roll back a rejected draft beside the model's own (#6324).
 
 - Flash Next on CUDA: `--loop-adapter FILE --loop-passes T` serves a Looped Qwen3.8-Flash-Next overlay, the core layers repeated T times with each extra pass on its own states; `--loop-passes 1` leaves the stock model untouched (#6324).
