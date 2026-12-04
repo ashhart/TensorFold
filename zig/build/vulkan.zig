@@ -28,6 +28,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     };
     vulkan_stages.hostAdmission(&ctx);
     test_step.dependOn(ctx.host);
+    const tfq6_host = b.addTest(.{ .root_module = module(b, b.graph.host, .debug, o) });
+    b.step("vulkan-tfq6-host-test", "Compile and test native Vulkan operator ABIs without shader or GPU dependencies").dependOn(&b.addRunArtifact(tfq6_host).step);
     vulkan_stages.probeSteps(&ctx);
     vulkan_stages.stage1(&ctx);
     vulkan_stages.stage2(&ctx);

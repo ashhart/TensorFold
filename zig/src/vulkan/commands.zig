@@ -283,6 +283,34 @@ pub fn updateInBatch(cmds: *Commands, dst: Buffer, offset: u64, bytes: []const u
     barrier(cmds.dev, cmd, transfer, transfer_write, gpu_stages, gpu_access);
 }
 
+fn deviceCopySpan(dst: Buffer, dst_offset: u64, src: Buffer, src_offset: u64, len: u64) Error!void {
+    if (len == 0) return error.Invalid;
+    try memory.span(dst.len, dst_offset, len);
+    try memory.span(src.len, src_offset, len);
+    if (dst.handle == src.handle and dst_offset < src_offset + len and src_offset < dst_offset + len)
+        return error.Invalid;
+}
+
+/// Same-stream copies, including disjoint spans of the shared Qwen4 state buffer.
+pub fn copyInBatch(cmds: *Commands, dst: Buffer, dst_offset: u64, src: Buffer, src_offset: u64, len: u64) Error!void {
+    if (dst.dev != cmds.dev or src.dev != cmds.dev or dst.kind != .device or src.kind != .device)
+        return error.Invalid;
+    try deviceCopySpan(dst, dst_offset, src, src_offset, len);
+    const cmd = try cmds.begin();
+    barrier(cmds.dev, cmd, gpu_stages, gpu_writes, transfer, transfer_read | transfer_write);
+    cmds.hazards.clear();
+    const region: c.VkBufferCopy = .{ .srcOffset = src_offset, .dstOffset = dst_offset, .size = len };
+    cmds.dev.api.vkCmdCopyBuffer(cmd, src.handle, dst.handle, 1, &region);
+    barrier(cmds.dev, cmd, transfer, transfer_write, gpu_stages, gpu_access);
+}
+
+test "native Vulkan state copying accepts disjoint byte spans and refuses overlap and overrun" {
+    const b: Buffer = .{ .dev = undefined, .handle = null, .memory = null, .len = 64, .kind = .device, .mapped = null, .coherent = false };
+    try deviceCopySpan(b, 2, b, 16, 2);
+    try std.testing.expectError(error.Invalid, deviceCopySpan(b, 8, b, 10, 8));
+    try std.testing.expectError(error.OutOfRange, deviceCopySpan(b, 62, b, 10, 4));
+}
+
 /// Zeroes every device buffer in `buffers` on-GPU in a single submission.
 pub fn zeroBuffers(cmds: *Commands, buffers: []const *Buffer, timeout_ns: u64) Error!void {
     for (buffers) |ptr| {
