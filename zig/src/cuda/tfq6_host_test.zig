@@ -417,3 +417,14 @@ test "CUDA TFQ v6: the dense shard store is compiled with the host checks" {
     // nothing else references it yet, and Zig compiles only what is referenced
     std.testing.refAllDecls(@import("tfq6_store.zig").Tfp6Store);
 }
+
+test "CUDA TFQ v6: a Col-TP slice keeps a padded last block's checkpoint rows, and no rows take no Split-K" {
+    const w: base.DenseWeight = .{ .words = 0x100000, .scales = 0x200000, .n = 512, .k = 256, .orig_n = 500, .rate_x2 = 9 };
+    try std.testing.expectEqual(@as(u32, 128), (try w.sliceRows(256, 128)).effN());
+    try std.testing.expectEqual(@as(u32, 116), (try w.sliceRows(384, 128)).effN());
+    try std.testing.expectEqual(@as(u32, 244), (try w.sliceRows(256, 256)).effN());
+    var full = w;
+    full.orig_n = 0;
+    try std.testing.expectEqual(@as(u32, 128), (try full.sliceRows(384, 128)).effN());
+    try std.testing.expectEqual(@as(u32, 1), base.pickSplitK(4096, 14336, 0));
+}
