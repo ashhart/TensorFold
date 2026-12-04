@@ -202,6 +202,9 @@ fn admit(r: *Rows, j: *Job) !void {
     };
     j.bytes += image.total(j.own) + 4 * (3 + e.tokens.len + 2 * e.decode_spans.len + j.starts.len) + @sizeOf(file.Trailer);
     if (!r.budget(j.bytes)) return error.DailyBudgetSpent;
+    // the free-disk floor first: a write the floor refuses anyway must not evict states to make room for it
+    if (r.admission.waiting(r.dir)) return error.UnderFreeDiskFloor;
+    if (r.admission.shortfall(r.dir, j.bytes)) |short| if (short > r.overCap(j.bytes)) return error.UnderFreeDiskFloor;
     if (!r.room(j.bytes)) return error.OverCap;
     switch (r.admission.reserve(r.dir, j.bytes)) {
         .ready => j.reserved = true,
@@ -263,7 +266,7 @@ fn unit(r: *Rows, j: *Job) !void {
     const bytes = try j.writer.?.finish(.{ .kind = @backingInt(file.Kind.state), .payload = 0, .payload_hash = 0, .name = j.name, .at = e.at, .block = r.keying.block, .flags = @intFromBool(e.shared) }, &meta, true);
     j.writer = null;
     r.spent(bytes);
-    var s: rows_store.State = .{ .name = j.name, .at = e.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = bytes, .rows = 0, .used = 0, .shared = e.shared };
+    var s: rows_store.State = .{ .name = j.name, .at = e.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = bytes, .rows = 0, .used = 0, .shared = e.shared, .written_s = rows_store.wallSeconds() };
     s.tokens = try r.gpa.dupe(u32, e.tokens);
     s.spans = r.gpa.dupe(Span, e.decode_spans) catch |err| {
         r.gpa.free(s.tokens);

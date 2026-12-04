@@ -50,6 +50,7 @@ pub const Args = struct {
     learn_conversations: bool = false, // every kept state on disk, not only shared cuts (implies --learn)
     handover: bool = false, // --handover: the four routes; needs --prompt-cache-disk
     learn_daily_gib: f64 = 32, // what learned states may write a day, every model together
+    spill_max_age_days: f64 = 7, // --spill-max-age: days a conversation state stays on disk (0: no limit)
     recall: bool = false, // draft copies from Recall's record of earlier requests (its other flags imply it)
     recall_dir: ?[]const u8 = null, // its directory (null: the tokenizer's own under ~/.cache/tensorfold/recall)
     recall_gib: f64 = 1.0 / 16.0, // the record's disk; its RAM is about twice as much once full
