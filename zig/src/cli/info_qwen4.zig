@@ -55,7 +55,13 @@ pub fn report(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, path: []con
     }
     const shards = try checkpoint.shardFiles(a, io, path);
     defer checkpoint.freeShardFiles(a, shards);
-    for (shards) |shard| total = try std.math.add(u64, total, (try std.Io.Dir.cwd().statFile(io, shard, .{})).size);
+    for (shards) |shard| {
+        const stat = std.Io.Dir.cwd().statFile(io, shard, .{}) catch |err| {
+            try out.print("{s}: {s}\n", .{ std.fs.path.basename(shard), @errorName(err) });
+            return 1;
+        };
+        total = try std.math.add(u64, total, stat.size);
+    }
     try out.print("family: Qwen4 MoE (qwen4_moe)\nformat: TFQ5 ({d} TFP5 routed-expert shards)\n", .{text.num_hidden_layers});
     if (text.max_position_embeddings) |context| try out.print("context: {d}\n", .{context});
     try out.print("weights: {d:.2} GiB ({d} bytes)\n", .{ @as(f64, @floatFromInt(total)) / (1 << 30), total });
