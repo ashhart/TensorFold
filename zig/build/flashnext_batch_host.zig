@@ -26,6 +26,10 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     all.dependOn(&fused_split.step);
     const memory = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/load_memory.zig"), .target = b.graph.host });
     b.step("test-flashnext-memory-host", "Flash Next allocation floor and working-set refusal without shaders").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory })).step);
+    const shape_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/shape.zig"), .target = b.graph.host });
+    const shape_run = b.addRunArtifact(b.addTest(.{ .root_module = shape_mod }));
+    b.step("test-flashnext-shape-host", "Explicit Flash Next 125B and Qwen4-35B-A3B geometry tables and matchers").dependOn(&shape_run.step);
+    all.dependOn(&shape_run.step);
     const bounded = b.createModule(.{ .root_source_file = b.path("zig/flashnext_ssd_budget_test.zig"), .target = b.graph.host, .link_libc = true });
     const bounded_run = b.addRunArtifact(b.addTest(.{ .root_module = bounded }));
     b.step("test-flashnext-ssd-budget-host", "Refused SSD pools fit the unchanged ceiling with whole-layer capacity").dependOn(&bounded_run.step);

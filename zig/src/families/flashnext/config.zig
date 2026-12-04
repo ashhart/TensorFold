@@ -15,6 +15,7 @@ pub const Config = struct {
     quant: std.json.ObjectMap,
     hidden: usize,
     vocab: usize,
+    max_pos: usize,
     layers: usize,
     kinds: [max_layers]Kind = undefined,
     eps: f32,
@@ -224,6 +225,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
         .hidden = hidden,
         .heads = heads,
         .vocab = try required(text, "vocab_size"),
+        .max_pos = try optional(text, "max_position_embeddings", 262_144),
         .layers = try required(text, "num_hidden_layers"),
         .eps = @floatCast(try number(text.get("rms_norm_eps") orelse return error.MissingFlashField)),
         .kv_heads = try required(text, "num_key_value_heads"),
@@ -260,6 +262,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
         .mrope_section = .{ 11, 11, 10 },
         .global_affine = try spec(quant, null),
     };
+    if (c.max_pos == 0) return error.InvalidFlashShape;
     if (c.layers > max_layers or c.heads % c.kv_heads != 0 or c.value_heads % c.key_heads != 0 or c.topk > c.experts) return error.InvalidFlashShape;
     if (c.conv < 2 or c.hc_count == 0 or c.hc_lowrank == 0 or c.index_ratio == 0 or c.index_heads == 0 or c.index_kv_heads == 0 or c.index_heads % c.index_kv_heads != 0 or c.index_dim == 0 or c.index_budget == 0 or c.index_budget % c.index_ratio != 0) return error.InvalidFlashShape;
     if (c.mtp.source_layer) |i| if (i >= c.layers) return error.InvalidFlashMtp;

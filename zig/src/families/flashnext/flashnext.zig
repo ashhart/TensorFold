@@ -4,3 +4,4 @@ pub const config = @import("config.zig");
 pub const affine = @import("affine.zig");
 pub const weights = @import("weights.zig");
 pub const index = @import("index.zig");
+pub const shape = @import("shape.zig");
