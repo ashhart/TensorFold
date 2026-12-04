@@ -80,6 +80,9 @@ fn check(prefill: bool, head: bool, rows: usize) !void {
     mods.dsel = false;
     mods.dscore = null;
     mods.mla = null;
+    mods.tfq3 = null;
+    mods.tfq5 = null;
+    mods.exl3_dense = null;
     var one: [1]fw.Rank = .{.{ .w = &w, .st = &st, .b = &b }};
     const f: fw.Forward = .{ .d = &d, .m = &mods, .stream = .{ .d = &d, .handle = null }, .ranks = &one, .exchange = .local };
     try f.finish(rows, head);

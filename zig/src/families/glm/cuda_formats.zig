@@ -196,8 +196,9 @@ pub fn cutProj(L: anytype, prefix: []const u8, i: u32, parts: []const Part, want
     return cut(L, L.ck, mods[0..parts.len], parts, wants, name, .{i});
 }
 
-/// Modules `mods` of `ck` cut as `parts`, stacked as `name`: bf16, or FP8 kinds packed for the lane; else refused.
+/// Modules `mods` of `ck` cut as `parts`, stacked as `name`: bf16, EXL3 dense pack, or FP8; else refused.
 pub fn cut(L: anytype, ck: *core.Checkpoint, mods: []const []const u8, parts: []const Part, wants: []const Format, comptime name: []const u8, args: anytype) !projection.Proj {
+    if (try @import("cuda_dense_exl3.zig").tryCut(L, mods, parts, name, args)) |p| return p;
     var got: ?Format = null;
     for (mods) |m| {
         const f = try L.formatOne(ck, m, wants);
