@@ -179,11 +179,14 @@ pub const Case = struct {
     pub const reduce16 = probe.reduce16;
 
     /// What the card's `f` makes of each input, built in the DSpark module as the kernels are.
-    pub fn card(self: *Case, f: enum { exp, rsqrt, tanh }, in: []const f32, out: []f32) !void {
+    pub fn card(self: *Case, f: enum { exp, exp2, cos, sin, rsqrt, tanh }, in: []const f32, out: []f32) !void {
         std.debug.assert(in.len == out.len);
         if (in.len == 0) return;
         const name: [:0]const u8 = switch (f) {
             .exp => "probe_exp",
+            .exp2 => "probe_exp2",
+            .cos => "probe_cos",
+            .sin => "probe_sin",
             .rsqrt => "probe_rsqrt",
             .tanh => "probe_tanh",
         };

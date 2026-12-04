@@ -42,6 +42,22 @@ test "inkling2 xpu dspark: the geometry is the config's draft head, and what the
     try t.expectError(error.Inkling2Drafter, k.Geometry.fromConfig(&tm));
 }
 
+test "inkling2 xpu dspark: the taps sit before a block's last visit and the window keeps 1024 context keys" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var c = try parse(arena.allocator(), fixtures.mini);
+    const g = try k.Geometry.fromConfig(&c);
+    // OPEN-1's structure: a tap at visit i is the state before visit i; i = block - 1 mod block is never a block start
+    for (g.tap_ids[0..3]) |v| try t.expectEqual(c.text.block - 1, v % c.text.block);
+    try t.expectEqual(c.text.visitCount(), g.tap_ids[3]);
+    // OPEN-3: a local block at p reads min(p, 1024) context keys, then its 8 own: 1024 and not 1025
+    for ([_]u32{ 1022, 1023, 1024, 1025, 1026, 5000 }) |pos| {
+        try t.expectEqual(@min(pos, 1024), pos - g.lowKey(0, pos));
+        try t.expectEqual(pos, pos - g.lowKey(1, pos));
+        try t.expect(pos - g.lowKey(0, pos) + 8 <= g.localRing());
+    }
+}
+
 test "inkling2 xpu dspark: rings, splits and bytes follow the geometry and the context" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

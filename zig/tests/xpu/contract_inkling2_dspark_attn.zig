@@ -6,6 +6,7 @@ const Ptr = k_.Ptr;
 const D = k_.D;
 const c = k_.c;
 const Xd = @import("inkling2_xpu").dspark;
+const model = @import("contract_inkling2_dspark_model.zig");
 
 const hd = 128;
 
@@ -19,10 +20,11 @@ const variants = [_]Variant{
     .{ .nq = 0, .ring = 1088, .pos0 = 0, .keep_from = 0 }, // a context pass: K and V only
     .{ .nq = 0, .ring = 256, .pos0 = 250, .keep_from = 253 }, // the first rows are older than a local ring keeps
     .{ .nq = 24, .ring = 512, .pos0 = 70000, .keep_from = 0 }, // far positions: the rope's largest angles
+    .{ .nq = 24, .ring = 1088, .pos0 = 0, .keep_from = k_.geometry.keepFrom(0, 1060) }, // the plan's keep rule
 };
 
 pub const prep = struct {
-    const shapes = [_]c.Shape{ shp(1, 0), shp(8, 0), shp(32, 1), shp(5, 2), shp(8, 2), shp(8, 3), shp(32, 3) };
+    const shapes = [_]c.Shape{ shp(1, 0), shp(8, 0), shp(32, 1), shp(5, 2), shp(8, 2), shp(8, 3), shp(32, 3), shp(8, 4), shp(1, 4) };
 
     pub fn served() []const c.Shape {
         return &shapes;
@@ -117,13 +119,30 @@ pub const prep = struct {
         try s.cat.appendSlice(s.rig.a, try s.rig.bytes(vc1, s.len[2]));
     }
 
-    pub fn refCheck(_: *Case, _: c.Gate) !?[]const u8 {
-        return error.NotServed;
+    pub fn refCheck(s: *Case, _: c.Gate) !?[]const u8 {
+        const w = v(s);
+        const R = s.shape.rows;
+        const a = s.rig.a;
+        const wq = try a.alloc(f64, R * w.nq * hd);
+        defer a.free(wq);
+        @memset(wq, 0);
+        const wk = try a.alloc(f64, 8 * w.ring * hd);
+        defer a.free(wk);
+        const wv = try a.alloc(f64, 8 * w.ring * hd);
+        defer a.free(wv);
+        for (wk, wv, 0..) |*o, *p, i| {
+            o.* = Case.bf(std.mem.readInt(u16, s.init_bytes[1][2 * i ..][0..2], .little));
+            p.* = Case.bf(std.mem.readInt(u16, s.init_bytes[2][2 * i ..][0..2], .little));
+        }
+        try model.prep(s, .{ .nq = w.nq, .ring = w.ring, .pos0 = w.pos0, .keep_from = w.keep_from }, R, wq, wk, wv);
+        const out = try s.rig.outputBytes();
+        return s.exact(out, 0, wq, "q rows") orelse s.exact(out, 1, wk, "k cache") orelse s.exact(out, 2, wv, "v cache");
     }
 };
 
 pub const attn = struct {
-    const Span = struct { ring: u32, lo: u32, hi: u32 };
+    const Span = model.Span;
+    const G = k_.geometry;
     const spans = [_]Span{
         .{ .ring = 1088, .lo = 0, .hi = 300 },
         .{ .ring = 1088, .lo = 76, .hi = 1100 }, // a full local window over a ring that wraps
@@ -131,8 +150,13 @@ pub const attn = struct {
         .{ .ring = 1088, .lo = 0, .hi = 9 }, // a block over almost no context
         .{ .ring = 4096, .lo = 3000, .hi = 3300 },
         .{ .ring = 1088, .lo = 0, .hi = 1032 }, // keys to the ring's edge: five chunks, the last nearly empty
+        // a local block at p = 1023..1026: the plan's window (1024 context keys, 8 block keys) around its edge
+        .{ .ring = 1088, .lo = G.lowKey(0, 1023), .hi = 1023 + 8 },
+        .{ .ring = 1088, .lo = G.lowKey(0, 1024), .hi = 1024 + 8 },
+        .{ .ring = 1088, .lo = G.lowKey(0, 1025), .hi = 1025 + 8 },
+        .{ .ring = 1088, .lo = G.lowKey(0, 1026), .hi = 1026 + 8 },
     };
-    const shapes = [_]c.Shape{ shp(8, 0), shp(8, 1), shp(8, 2), shp(8, 3), shp(8, 4), shp(8, 5) };
+    const shapes = [_]c.Shape{ shp(8, 0), shp(8, 1), shp(8, 2), shp(8, 3), shp(8, 4), shp(8, 5), shp(8, 6), shp(8, 7), shp(8, 8), shp(8, 9) };
 
     pub fn served() []const c.Shape {
         return &shapes;
@@ -183,7 +207,10 @@ pub const attn = struct {
         return error.NotServed;
     }
 
-    pub fn refCheck(_: *Case, _: c.Gate) !?[]const u8 {
-        return error.NotServed;
+    pub fn refCheck(s: *Case, _: c.Gate) !?[]const u8 {
+        const want = try s.rig.a.alloc(f64, 8 * 24 * hd);
+        defer s.rig.a.free(want);
+        try model.attn(s, sp(s), want);
+        return s.exact(try s.rig.outputBytes(), 0, want, "attention");
     }
 };

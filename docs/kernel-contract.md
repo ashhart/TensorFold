@@ -1070,10 +1070,16 @@ XPU-DSPARK-SILU (`bf16(bf16(x / (1 + exp(-x))) * up)`), XPU-DSPARK-RNN-IN (a cop
 and the candidate each rounded to bf16, `exp` and `tanh` the card's, the state `bf16(kept + blend)`) and XPU-DSPARK-STEP
 (`dsp_step_a` and `dsp_step_b`: the soft cap `30 * tanh(x / 30)` per column, each chunk's best with ties to the lowest id
 and padding never winning, the sum of `exp(v - best)` as a work-group sum, then the pick over the chunks and its chance
-`1 / z`). XPU-DSPARK-PREP (`dsp_prep`, per-head norms, rope and the cache stores) and XPU-DSPARK-ATTN (`dsp_attn` with
-`dsp_merge`) have no host model: they run against the baseline's frozen bytes (`contract_inkling2_dspark_upstream.cl`)
-and, for prep, each row alone. `exp`, `rsqrt` and `tanh` come from `contract_probe_dspark.cl`, built in the drafter's
-module. The planted controls (19 registrations, all red at `shapes`) are a work-group's partials added last to first,
+`1 / z`). XPU-DSPARK-PREP (`dsp_prep`: the head's sum of squares as a work-group of 64 adds it, the card's rsqrt, `(x * inv) * w`
+rounded to bf16, the rope angle `pos * exp2(-(t / 64) * log2(1e6))` with the card's exp2, cos and sin, the stores at
+`pos % ring` from `keep_from` on) and XPU-DSPARK-ATTN (`dsp_attn` with `dsp_merge`: each key's eight-dim lane chains and
+the butterfly, the running maximum over four keys, the card's exp, then the chunks' maximum and fold in order) also have
+host models, and run against the baseline's frozen bytes (`contract_inkling2_dspark_upstream.cl`) and, for prep, each row
+alone. The plan's own rules are rows too: attention at `lowKey` for a local block at p = 1023..1026 (1024 context keys
+plus the 8 block keys, never 1025), prep at the plan's `keepFrom`. The tap mapping is a host test: each tap is the state
+before the last visit of an attention-residual block, and the last is the final norm; whether that equals SGLang's
+`partial` is the numeric comparison no row here can make. `exp`, `rsqrt` and `tanh` come from `contract_probe_dspark.cl` (with `exp2`, `cos` and `sin` for the rope), built in the drafter's
+module. The planted controls (23 registrations, all red at `shapes`) are a work-group's partials added last to first,
 the residual sum cut instead of rounded, silu's rounding dropped, the gate complement unrounded, a tie going to the
 highest id, the attention chunks folded last to first, and one build with `exp`, `rsqrt` and `tanh` a ten-thousandth
 off. Every launch is preceded by a `dsp_addnorm` on scratch memory. No planted control builds the gate-down's old form

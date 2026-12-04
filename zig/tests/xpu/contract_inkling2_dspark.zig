@@ -12,12 +12,26 @@ pub const registrations = blk: {
     var list: [64]Options = undefined;
     var n: usize = 0;
     const plain = [_]Options{
-        .{ .op = .mix },                   .{ .op = .mix, .mode = .frozen },     .{ .op = .mix, .mode = .rows },
-        .{ .op = .addnorm },               .{ .op = .addnorm, .mode = .frozen }, .{ .op = .addnorm, .mode = .rows },
-        .{ .op = .embed },                 .{ .op = .embed, .mode = .frozen },   .{ .op = .prep, .mode = .frozen },
-        .{ .op = .prep, .mode = .rows },   .{ .op = .attn, .mode = .frozen },    .{ .op = .silu },
-        .{ .op = .silu, .mode = .frozen }, .{ .op = .rnn },                      .{ .op = .rnn, .mode = .frozen },
-        .{ .op = .gates },                 .{ .op = .gates, .mode = .frozen },   .{ .op = .step },
+        .{ .op = .prep },
+        .{ .op = .attn },
+        .{ .op = .mix },
+        .{ .op = .mix, .mode = .frozen },
+        .{ .op = .mix, .mode = .rows },
+        .{ .op = .addnorm },
+        .{ .op = .addnorm, .mode = .frozen },
+        .{ .op = .addnorm, .mode = .rows },
+        .{ .op = .embed },
+        .{ .op = .embed, .mode = .frozen },
+        .{ .op = .prep, .mode = .frozen },
+        .{ .op = .prep, .mode = .rows },
+        .{ .op = .attn, .mode = .frozen },
+        .{ .op = .silu },
+        .{ .op = .silu, .mode = .frozen },
+        .{ .op = .rnn },
+        .{ .op = .rnn, .mode = .frozen },
+        .{ .op = .gates },
+        .{ .op = .gates, .mode = .frozen },
+        .{ .op = .step },
         .{ .op = .step, .mode = .frozen },
     };
     const planted = [_]Options{
@@ -40,6 +54,10 @@ pub const registrations = blk: {
         .{ .op = .gates, .plant = .math },
         .{ .op = .step, .plant = .math },
         .{ .op = .attn, .mode = .frozen, .plant = .math },
+        .{ .op = .prep, .plant = .sum },
+        .{ .op = .prep, .plant = .math },
+        .{ .op = .attn, .plant = .merge },
+        .{ .op = .attn, .plant = .math },
     };
     for (plain ++ planted) |o| {
         list[n] = o;
