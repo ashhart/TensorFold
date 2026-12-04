@@ -181,7 +181,10 @@ pub const Fixture = struct {
 
 fn poisoned(a: std.mem.Allocator, comptime T: type, base: usize, len: usize) ![]T {
     const buf = try a.alloc(T, base + len + tail);
-    @memset(buf, if (T == u32) 0xffff_ffff else if (T == u16) @as(u16, @truncate(poison >> 16)) else @bitCast(poison));
+    // The u16 lanes get an explicit bf16-quiet-NaN sentinel (0x7fc0) rather
+    // than the truncated f32 poison, so the canary is a distinct value that
+    // stays poisoned when read as bf16.
+    @memset(buf, if (T == u32) 0xffff_ffff else if (T == u16) @as(u16, 0x7fc0) else @bitCast(poison));
     return buf;
 }
 
