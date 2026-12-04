@@ -13,7 +13,7 @@ const Id = objc.Id;
 
 extern "c" fn MTLCreateSystemDefaultDevice() ?Id;
 
-pub const Error = error{ NoDevice, NoQueue, NoBuffer, NoEvent, NoResidencySet, Unsupported };
+pub const Error = error{ NoDevice, NoQueue, NoBuffer, NoEvent, NoFence, NoResidencySet, Unsupported };
 
 pub const Buffer = struct {
     id: Id,
@@ -138,6 +138,10 @@ pub const Device = struct {
 
     pub fn event(self: Device) Error!sync.Event {
         return .{ .id = objc.msg(?Id, self.id, "newEvent", .{}) orelse return error.NoEvent };
+    }
+
+    pub fn fence(self: Device) Error!sync.Fence {
+        return .{ .id = objc.msg(?Id, self.id, "newFence", .{}) orelse return error.NoFence };
     }
 
     /// A residency set (macOS 15+), or error.Unsupported.
