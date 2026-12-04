@@ -80,7 +80,7 @@ pub const Ctx = struct {
     /// `proj` over a batch of same-shape launches in one dispatch; the kernel by row count, a row's bits the same.
     pub fn projBatch(x: *const Ctx, e: mtl.ComputeEncoder, in: Ref, w: weights.Fp8, out: Ref, f32_out: bool, b: fp8.Batch) !void {
         // an EXL3 layer's FP8 fields are empty: a launch that reaches one is refused, never run on them
-        if (w.n == 0) return error.UnwiredExl3Projection;
+        if (w.n == 0 or w.k == 0) return error.UnwiredExl3Projection;
         const t = pipelines.fp8_tile;
         const tc: t.Call = .{ .k = w.k, .n = w.n, .rows = x.rows, .out = if (f32_out) .f32 else .bf16 };
         if (t.takes(tc, b.n)) return t.encode(&x.p.tile, e, cv(t.Ref, in), cv(t.Ref, w.w), cv(t.Ref, w.s), cv(t.Ref, out), tc, .{ .n = b.n, .xs = b.xs, .ws = b.ws, .ss = b.ss, .ys = b.ys });
