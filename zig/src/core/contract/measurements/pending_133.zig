@@ -107,4 +107,4 @@ pub const records = [_]Override{
     .{ .name = "exl3_linear tf_exl3_group5_12_2_4", .usage = .{ .{ .regs = 194, .static = 128, .bound = 128 }, .{ .regs = 196, .static = 128, .bound = 128 }, .{ .regs = 196, .static = 128, .bound = 128 }, .{ .regs = 162, .static = 128, .bound = 128 }, .{ .regs = 162, .static = 128, .bound = 128 } } },
     .{ .name = "exl3_linear tf_exl3_group5_12_2_8", .usage = .{ .{ .regs = 187, .static = 128, .bound = 256 }, .{ .regs = 187, .static = 128, .bound = 256 }, .{ .regs = 187, .static = 128, .bound = 256 }, .{ .regs = 155, .static = 128, .bound = 256 }, .{ .regs = 155, .static = 128, .bound = 256 } } },
     .{ .name = "exl3_linear tf_exl3_rot_group5", .usage = .{ .{ .regs = 24, .static = 0, .bound = 128 }, .{ .regs = 24, .static = 0, .bound = 128 }, .{ .regs = 24, .static = 0, .bound = 128 }, .{ .regs = 22, .static = 0, .bound = 128 }, .{ .regs = 22, .static = 0, .bound = 128 } } },
-};
+} ++ @import("../affine4_part_records.zig").nvcc_133;

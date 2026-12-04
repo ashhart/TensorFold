@@ -243,6 +243,7 @@ pub const symbols = struct {
     pub const gemv_seg = "tf_lane_gemv_seg";
     pub const pack_words = "tf_pack_dense";
     pub const pack_scales = "tf_transpose_pad16";
+    pub const pack_scales_part = "tf_transpose_part16";
 };
 
 /// qmm_group.cu's Part and Parts, passed by value: four projections at most, one used here.
