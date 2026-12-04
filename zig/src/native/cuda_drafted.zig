@@ -64,8 +64,12 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
         problem.* = try std.fmt.allocPrint(a, "--drafter: {s} checkpoints load no draft model on CUDA", .{F.model_type});
         return null;
     }
+    if (comptime @hasDecl(F, "memoryReceipt")) F.memoryReceipt(loaded.ctx, .drafter_load_begin, true);
     const opened = F.openDrafter(gpa, io, loaded.ctx, dir, o.drafter_bits) catch |e| {
-        if (e == error.MtpDepthZero) return s;
+        if (e == error.MtpDepthZero) {
+            if (comptime @hasDecl(F, "memoryReceipt")) F.memoryReceipt(loaded.ctx, .drafter_loaded, false);
+            return s;
+        }
         if (@hasDecl(F, "explain")) if (F.explain(loaded.ctx, e)) |why| {
             problem.* = why;
             return null;
@@ -103,6 +107,7 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
         const maybe: ?(if (@typeInfo(P) == .optional) @typeInfo(P).optional.child else P) = opened.prepare;
         if (maybe) |p| s.prepare = .{ .ctx = p.ctx, .run = p.run, .bytes = if (@hasField(@TypeOf(p), "bytes")) p.bytes else 0 };
     }
+    if (comptime @hasDecl(F, "memoryReceipt")) F.memoryReceipt(loaded.ctx, .drafter_loaded, false);
     return s;
 }
 

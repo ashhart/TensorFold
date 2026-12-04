@@ -119,6 +119,26 @@ pub fn scratchBytes(e: *const Engine) usize {
     return if (recurrent.enabled(e)) recurrent.bound(e) else overlay(e).bytes;
 }
 
+pub const StartupPlan = struct { temporary_cache: usize, recurrent_resident: usize };
+
+/// Device bytes created by the fixed startup warm-up, separate from the later context-sized serving plan.
+pub fn startupPlan(g: geometry.Geometry, kv8: bool, page_tokens: usize, keep_late: bool) !StartupPlan {
+    const profile = @import("cuda_startup_profile.zig");
+    const capacity = profile.cache_capacity;
+    const rows = try cacheRows(capacity, page_tokens);
+    const page_count = if (page_tokens == 0) 0 else rows / page_tokens;
+    const table_bytes = try std.math.mul(usize, page_count, 4);
+    const state = g.stateBytes();
+    const adaptive = recurrent.enabledGeometry(g);
+    const block = if (adaptive) 0 else @import("core").recurrent_workspace.Overlay.init(state, g.logBytes(1), engine.most_window).bytes;
+    const deferred = if (keep_late) pendBytes(g) else 0;
+    const recurrent_resident = if (adaptive) state + g.logBytes(1) + g.logBytes(try @import("core").recurrent_workspace.rowClass(profile.tree_rows, engine.most_window)) else 0;
+    return .{
+        .temporary_cache = state + block + g.kvBytes(rows, kv8) + table_bytes + deferred,
+        .recurrent_resident = recurrent_resident,
+    };
+}
+
 fn logView(e: *const Engine, at: u64) DeviceBuffer {
     return .{ .d = e.d, .ptr = at, .len = e.g.logBytes(engine.most_window), .borrowed = true };
 }
@@ -441,6 +461,39 @@ test "KV page dimensions: diagnostic admission includes its padded rows and devi
     for ([_]bool{ false, true }) |fp8| try std.testing.expectEqual(31 * g.kvBytes(1, fp8) + 8, try pageExtra(g, 65, 48, fp8));
     try std.testing.expectError(error.BadQwenPageTest, cacheRows(2147483647, 48));
     try std.testing.expectError(error.BadQwenPageTest, cacheRows(std.math.maxInt(usize), 48));
+}
+
+test "startup cache plan models adaptive warmup scratch and stays independent of requested context" {
+    const profile = @import("cuda_startup_profile.zig");
+    var g: geometry.Geometry = .{ .hidden = 5120, .intermediate = 17408, .layers = 64, .vocab = 248320, .k_heads = 16, .v_heads = 48, .q_heads = 24, .kv_heads = 4, .eps = 1e-6, .tied = false, .context = 262144, .linear = @splat(false) };
+    @memset(g.linear[0..48], true);
+    try std.testing.expect(recurrent.enabledGeometry(g));
+    const state = g.stateBytes();
+    const plan = try startupPlan(g, false, 0, false);
+    const expected_resident = state + g.logBytes(1) + g.logBytes(try @import("core").recurrent_workspace.rowClass(profile.tree_rows, engine.most_window));
+    try std.testing.expectEqual(state + g.kvBytes(profile.cache_capacity, false), plan.temporary_cache);
+    try std.testing.expectEqual(expected_resident, plan.recurrent_resident);
+
+    g.context = 32;
+    try std.testing.expectEqual(plan, try startupPlan(g, false, 0, false));
+}
+
+test "startup cache plan includes nonadaptive overlay, padded page rows and deferred keeps" {
+    const profile = @import("cuda_startup_profile.zig");
+    const g: geometry.Geometry = .{ .hidden = 256, .intermediate = 256, .layers = 2, .vocab = 8, .k_heads = 1, .v_heads = 1, .q_heads = 1, .kv_heads = 1, .eps = 1e-6, .tied = true, .context = 64, .linear = .{true} ++ @as([geometry.max_layers - 1]bool, @splat(false)) };
+    try std.testing.expect(!recurrent.enabledGeometry(g));
+    const rows = try cacheRows(profile.cache_capacity, 24);
+    const state = g.stateBytes();
+    const overlay_bytes = @import("core").recurrent_workspace.Overlay.init(state, g.logBytes(1), engine.most_window).bytes;
+    const paged = try startupPlan(g, true, 24, false);
+    const page_table_bytes = rows / 24 * 4;
+    const expected = state + overlay_bytes + g.kvBytes(rows, true) + page_table_bytes;
+    try std.testing.expectEqual(expected, paged.temporary_cache);
+    try std.testing.expectEqual(@as(usize, 0), paged.recurrent_resident);
+
+    const deferred = try startupPlan(g, true, 24, true);
+    try std.testing.expectEqual(paged.temporary_cache + pendBytes(g), deferred.temporary_cache);
+    try std.testing.expectEqual(@as(usize, 0), deferred.recurrent_resident);
 }
 
 test "Qwen share faults: a forward joins only when two parts' paged caches start on one page" {

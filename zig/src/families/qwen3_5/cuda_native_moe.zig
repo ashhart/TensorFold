@@ -12,6 +12,9 @@ pub const prompt_rows = native.prompt_rows;
 pub const takes_drafter = true;
 pub const Options = native.Options;
 pub const open = native.open;
+pub const weightPlacement = native.weightPlacement;
+pub const futureHostCommitment = native.futureHostCommitment;
+pub const memoryReceipt = native.memoryReceipt;
 pub const attach = native.attach;
 pub const kvHostRoom = native.kvHostRoom;
 pub const kvHostRefusal = native.kvHostRefusal;
@@ -49,4 +52,10 @@ test "the MoE family's capabilities name the ModelOpt formats it reads beside ML
         for (formats) |f| found = found or std.mem.eql(u8, f, want);
         try std.testing.expect(found);
     }
+}
+
+test "the Qwen MoE wrapper exports the shared pre-open placement hook" {
+    const std = @import("std");
+    try std.testing.expect(@hasDecl(@This(), "weightPlacement"));
+    try std.testing.expect(@hasDecl(@This(), "futureHostCommitment"));
 }

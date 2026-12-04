@@ -36,6 +36,7 @@ pub const warm_usable = native.warm_usable;
 pub const request_starts = native.request_starts;
 pub const request_starts_switch = native.request_starts_switch;
 pub const explain = native.explain;
+pub const memoryReceipt = native.memoryReceipt;
 
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, options: Options) !native.Loaded {
     if (options.loops) |count| if (count < 1 or count > 4) return error.BadLoops;

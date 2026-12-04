@@ -26,6 +26,23 @@ pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32,
     if (rank != 0) return 0;
     const g = geometry.Geometry.read(a, io, dir) catch return 0;
     if (!g.bf16 or g.arith == .sensenova or @import("cuda_decide.zig").present(a, io, dir)) return 0;
+    return towerBytes(a, io, dir);
+}
+
+/// A supported affine text model can still load the same Qwen image tower after its text weights.
+pub const VisionPlan = struct { weights: u64 = 0, scratch: u64 = 0 };
+
+pub fn affineVisionPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32) !VisionPlan {
+    if (rank != 0) return .{};
+    const g = geometry.Geometry.read(a, io, dir) catch return .{};
+    if (g.arith == .sensenova or @import("cuda_decide.zig").present(a, io, dir)) return .{};
+    const v = @import("qwen_vision");
+    const read = v.Settings.read(a, io, dir) catch |err| return if (err == error.OutOfMemory) err else .{};
+    const c = (read orelse return .{}).tower;
+    return .{ .weights = v.Tower.weightBytes(c), .scratch = v.Tower.scratchBytes(c, v.max_patches) };
+}
+
+fn towerBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
     const v = @import("qwen_vision");
     // a tower the CUDA tower cannot read counts nothing here: cuda_decide refuses it by name in the family's open
     const read = v.Settings.read(a, io, dir) catch |err| return if (err == error.OutOfMemory) err else 0;
@@ -125,6 +142,15 @@ test "BF16 chat preflight: the tower's weights and scratch, none for a decision 
     defer a.free(patch14);
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = patch14 });
     try std.testing.expectEqual(@as(u64, 0), try visionBytes(a, io, dir, 0, 1));
+    const affine = try std.mem.replaceOwned(u8, a, lighton, "  \"transformers_version\": \"5.5.4\",", "  \"quantization\": {\"group_size\": 64, \"bits\": 4},\n  \"transformers_version\": \"5.5.4\",");
+    defer a.free(affine);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = affine });
+    try std.testing.expect(!(try geometry.Geometry.read(a, io, dir)).bf16);
+    try std.testing.expectEqual(@as(u64, 0), try visionBytes(a, io, dir, 0, 1)); // the legacy helper still only specializes BF16 text
+    const affine_plan = try affineVisionPlan(a, io, dir, 0);
+    try std.testing.expectEqual(@as(u64, v.Tower.weightBytes(c)), affine_plan.weights);
+    try std.testing.expectEqual(@as(u64, v.Tower.scratchBytes(c, v.max_patches)), affine_plan.scratch);
+    try std.testing.expectEqual(VisionPlan{}, try affineVisionPlan(a, io, dir, 1));
     // an MLX checkpoint's files count its tower already
     const mlx = try std.mem.replaceOwned(u8, a, config_text, "\"tie_word_embeddings\":false,", "\"tie_word_embeddings\":false,\"quantization\":{\"group_size\":64,\"bits\":4},");
     defer a.free(mlx);

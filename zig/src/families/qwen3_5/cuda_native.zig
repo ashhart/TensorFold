@@ -39,6 +39,8 @@ pub const default_context: i64 = 32768;
 /// A plain BF16 checkpoint's preflight counts its text tensors, not the tower and MTP in its shards.
 pub const textWeightBytes = @import("cuda_bf16_bytes.zig").textWeightBytes;
 pub const visionBytes = @import("cuda_bf16_bytes.zig").visionBytes;
+pub const weightPlacement = @import("cuda_host_placement.zig").weightPlacement;
+pub const futureHostCommitment = @import("cuda_host_placement.zig").futureHostCommitment;
 /// BF16 serves decisions with a joint head, chat with a tower and no head (cuda_decide.chat); text-only is refused.
 pub const decision_formats: []const []const u8 = &.{"bf16"};
 const decide = @import("cuda_decide.zig");
@@ -145,8 +147,8 @@ pub fn attach(p: *anyopaque, streams: u32, pages: usize) !void {
 
 pub const kvHostRefusal = kv_host_mod.refusal;
 /// Host bytes are absent before any geometry or cap read when the switch is unset.
-pub fn kvHostRoom(p: *anyopaque) !u64 {
-    return kv_host_mod.room(@as(*Lanes, @ptrCast(@alignCast(p))));
+pub fn kvHostRoom(p: *anyopaque, future_commitment: u64) !u64 {
+    return kv_host_mod.room(@as(*Lanes, @ptrCast(@alignCast(p))), future_commitment);
 }
 
 /// The lane host's admission: the first stream's window is free, or a lane and the request's pages are.
@@ -194,7 +196,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     // shared save marks are page edges and become cold-pass cuts independent of the compute chunk grid
     if (share_snaps > 0 and page_tokens == 0) return error.QwenShareNeedsPages;
     if (kv_host_mod.onHost() and share_snaps == 0) std.log.warn("TF_QWEN_KV_HOST pins the KV pages in host memory; the prompt cache would pin more beside them: set --prompt-cache-gib to bound it", .{});
-    const e = try E.Engine.init(gpa, io, ctx, dir, o.kv8, fitOf(o), o.context, o.loops);
+    const e = try E.Engine.init(gpa, io, ctx, dir, o.kv8, @import("cuda_host_placement.zig").fitOf(o), o.context, o.loops);
     e.rollback_capable = o.slide;
     errdefer e.deinit();
     if (o.rope_yarn) |f| { // --rope-yarn over the downloaded config: its table, and the window it allows
@@ -211,7 +213,9 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     if (e.g.vocab != c.vocab) return error.UnsupportedQwenVocab; // draw.zig's masks are sized by the 2B's vocabulary
     if (o.slide) _ = try @import("cuda_learn_shape.zig").from(e.g);
     // --vision: the checkpoint's tower, its weights and one call's scratch loaded beside the model's
+    if (o.vision != null) e.memoryReceipt(.vision_load_begin, true);
     const v: ?*vision.Vision = if (o.vision) |lim| try vision.Vision.open(gpa, io, ctx.d, e.stream, dir, e.g.hidden, lim) else null;
+    if (v != null) e.memoryReceipt(.vision_loaded, false);
     errdefer if (v) |x| x.deinit();
     const timing_on = round_timing.Trace.enabled();
     const trace = try round_timing.Trace.create(gpa, timing_on and e.g.hidden == 5120 and e.g.layers == 64 and e.g.experts == 0);
@@ -241,9 +245,9 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     };
 }
 
-/// What the embedding planner knows before loading: current room, speculative mode, and requested residency.
-fn fitOf(o: Options) @import("cuda_host_embed.zig").Fit {
-    return @import("cuda_host_embed.zig").fromRoom(o.room, o.context, o.drafts, o.drafter, o.mtp_drafts, o.embedding_residency, o.embedding_residency_explicit, o.prompt_int8);
+pub fn memoryReceipt(p: *anyopaque, phase: cuda.memory_receipt.Phase, reset: bool) void {
+    const l: *Lanes = @ptrCast(@alignCast(p));
+    l.e.memoryReceipt(phase, reset);
 }
 pub fn learnModel(p: *anyopaque, dir: []const u8) slide.Model {
     const l: *Lanes = @ptrCast(@alignCast(p));
@@ -315,6 +319,8 @@ pub const Lanes = struct {
     readout: readout.Side = .{},
 
     fn deinit(self: *Lanes) void {
+        const receipt_rank = self.e.receipt_rank;
+        cuda.memory_receipt.emit(receipt_rank, .cleanup_begin, true);
         self.readout.deinit(self.gpa, self.e); // drained and closed before any cache a pending piece writes goes
         var it = self.caches.valueIterator();
         while (it.next()) |cache| self.give(cache.*); // a pool lane's pages back, a window to the reserve
@@ -332,11 +338,11 @@ pub const Lanes = struct {
         if (self.vision) |v| v.deinit();
         self.target.spares.deinit(); // after the host closed the prompt cache, the last to give buffers back
         self.e.deinit();
+        cuda.memory_receipt.emit(receipt_rank, .cleanup_end, false);
         @import("cuda_prefill_trace.zig").close();
         if (self.trace) |x| self.gpa.destroy(x);
         self.gpa.destroy(self);
     }
-
     fn drop(self: *Lanes, cache: *E.Cache) void {
         keep.vacate(self.e, cache, 0); // the states whose rows are only in this cache reach the host first
         if (cache.owner != null) {
@@ -346,7 +352,6 @@ pub const Lanes = struct {
         cache.deinit(self.gpa);
         self.gpa.destroy(cache);
     }
-
     /// A cache for a new stream: a pooled one reset, a pool lane with its pages, else one more window.
     pub fn take(self: *Lanes, prompt: usize, max_new: usize) !*E.Cache {
         if (!self.paged_only) if (self.pool.pop()) |cache| {
@@ -369,7 +374,6 @@ pub const Lanes = struct {
         }
         self.pool.append(self.gpa, cache) catch self.drop(cache);
     }
-
     /// Each width timed on a reset cache after its captured launch shape is warm.
     pub fn timeWindows(self: *Lanes, d: anytype, reserved: ?*E.Cache) !void {
         self.startup.add(try cost_adapter.measure(self, d, reserved));
@@ -401,7 +405,6 @@ pub const Lanes = struct {
     fn readoutFinishFn(ptr: *anyopaque, stream: *lanes.Stream, logits: []u16) !void {
         return readout.finish(cast(ptr), stream, logits);
     }
-
     /// A drafter's bytes in each lane's run: DFlash2's ring, or MTP's ring and state (0: no drafter).
     pub fn ringBytes(self: *const Lanes) usize {
         if (self.draft) |d| return d.c.ringBytes();
@@ -418,7 +421,6 @@ pub const Lanes = struct {
     fn cast(ptr: *anyopaque) *Lanes {
         return @ptrCast(@alignCast(ptr));
     }
-
     pub fn cacheOf(self: *Lanes, stream: *lanes.Stream) !*E.Cache {
         return self.caches.get(stream) orelse error.UnknownQwenStream;
     }

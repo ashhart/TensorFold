@@ -3,13 +3,17 @@ const cuda = @import("cuda");
 const common = @import("core").recurrent_workspace;
 const Engine = @import("cuda_engine.zig").Engine;
 const Cache = @import("cuda_cache.zig").Cache;
+const Geometry = @import("cuda_geometry.zig").Geometry;
 pub const Pool = common.Workspace(cuda.DeviceBuffer);
 pub const Lease = Pool.Lease;
 
 /// The whole model's shape decides, so a pipeline stage keeps the scratch path one engine takes.
 pub fn enabled(e: *const Engine) bool {
-    const g = e.g.model();
-    return @import("cuda_geometry.zig").dense27(g) and
+    return enabledGeometry(e.g);
+}
+
+pub fn enabledGeometry(g: Geometry) bool {
+    return @import("cuda_geometry.zig").dense27(g.model()) and
         g.v_heads == 48 and g.k_heads == 16 and g.deltas() == 48;
 }
 

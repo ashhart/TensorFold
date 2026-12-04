@@ -38,7 +38,47 @@ def proc_sample(pid):
 
 def native_receipts(text, rank, pid=None):
     rows, errors = [], []
-    phases = {"load_begin", "load_end", "cleanup_begin", "cleanup_end", "reset"}
+    detail_order = [
+        "embedding_begin", "embedding_allocated",
+        "kernel_init_begin", "kernels_initialized",
+        "weight_load_begin", "weights_loaded",
+        "warmup_begin", "warmup_complete",
+        "int8_init_begin", "int8_initialized",
+        "vision_load_begin", "vision_loaded",
+        "drafter_load_begin", "drafter_loaded",
+        "host_kv_alloc_begin", "host_kv_allocated",
+        "serving_admission_begin", "serving_admitted",
+        "trainer_init_begin", "trainer_initialized",
+    ]
+    details = set(detail_order)
+    phases = {"load_begin", "load_end", "cleanup_begin", "cleanup_end", "reset"} | details
+    reset_flags = {
+        "load_begin": True,
+        "load_end": False,
+        "cleanup_begin": None,  # Older non-Qwen lifecycle receipts do not reset at this boundary.
+        "cleanup_end": False,
+        "embedding_begin": True,
+        "embedding_allocated": False,
+        "kernel_init_begin": True,
+        "kernels_initialized": False,
+        "weight_load_begin": True,
+        "weights_loaded": False,
+        "warmup_begin": True,
+        "warmup_complete": False,
+        "int8_init_begin": True,
+        "int8_initialized": False,
+        "vision_load_begin": True,
+        "vision_loaded": False,
+        "drafter_load_begin": True,
+        "drafter_loaded": False,
+        "host_kv_alloc_begin": True,
+        "host_kv_allocated": True,
+        "serving_admission_begin": True,
+        "serving_admitted": False,
+        "trainer_init_begin": True,
+        "trainer_initialized": False,
+        "reset": True,
+    }
     for line in text.splitlines():
         if not line.startswith("TF_MEMORY "):
             continue
@@ -50,6 +90,9 @@ def native_receipts(text, rank, pid=None):
                 raise ValueError("unexpected process")
             if row["phase"] == "reset" and not row["reset"]:
                 raise ValueError("reset marker without reset")
+            expected_reset = reset_flags[row["phase"]]
+            if expected_reset is not None and row["reset"] != expected_reset:
+                raise ValueError("unexpected phase peak reset")
             if row["scope"] != "process_owned_cuda_buffers" or type(row["reset"]) is not bool:
                 raise ValueError("scope or reset")
             for key in ["device", "host", "peak", "host_peak"]:
@@ -64,11 +107,70 @@ def native_receipts(text, rank, pid=None):
             rows.append(row)
         except (KeyError, TypeError, ValueError):
             errors.append("invalid native receipt")
-    lifecycle = [row["phase"] for row in rows if row["phase"] != "reset"]
+    lifecycle = [row["phase"] for row in rows if row["phase"] not in details | {"reset"}]
     complete = lifecycle == ["load_begin", "load_end", "cleanup_begin", "cleanup_end"]
     complete = complete and rows[0]["reset"] and not errors if rows else False
+    detail_rows = [row for row in rows if row["phase"] in details]
+    detail_positions = [
+        detail_order.index(row["phase"])
+        for row in detail_rows
+        if row["phase"] not in {"trainer_init_begin", "trainer_initialized"}
+    ]
+    ordered_details = detail_positions == sorted(detail_positions)
+    begin_phases = {
+        "embedding_begin": "embedding_allocated",
+        "kernel_init_begin": "kernels_initialized",
+        "weight_load_begin": "weights_loaded",
+        "warmup_begin": "warmup_complete",
+        "int8_init_begin": "int8_initialized",
+        "vision_load_begin": "vision_loaded",
+        "drafter_load_begin": "drafter_loaded",
+        "host_kv_alloc_begin": "host_kv_allocated",
+        "serving_admission_begin": "serving_admitted",
+    }
+    seen_details = [row["phase"] for row in detail_rows]
+    paired_details = all(
+        (begin not in seen_details and end not in seen_details)
+        or (seen_details.count(begin) == 1 and seen_details.count(end) == 1 and seen_details.index(begin) < seen_details.index(end))
+        for begin, end in begin_phases.items()
+    )
+    trainer_events = [row["phase"] for row in detail_rows if row["phase"] in {"trainer_init_begin", "trainer_initialized"}]
+    trainer_complete = all(
+        trainer_events[index] == "trainer_init_begin" and trainer_events[index + 1] == "trainer_initialized"
+        for index in range(0, len(trainer_events), 2)
+        if index + 1 < len(trainer_events)
+    ) and len(trainer_events) % 2 == 0
+    detail_inside_lifecycle = True
+    if detail_rows and lifecycle == ["load_begin", "load_end", "cleanup_begin", "cleanup_end"]:
+        load_begin_ns = next(row["monotonic_ns"] for row in rows if row["phase"] == "load_begin")
+        load_end_ns = next(row["monotonic_ns"] for row in rows if row["phase"] == "load_end")
+        cleanup_begin_ns = next(row["monotonic_ns"] for row in rows if row["phase"] == "cleanup_begin")
+        startup_details = [row for row in detail_rows if row["phase"] not in {"trainer_init_begin", "trainer_initialized"}]
+        trainer_details = [row for row in detail_rows if row["phase"] in {"trainer_init_begin", "trainer_initialized"}]
+        detail_inside_lifecycle = (
+            all(load_begin_ns <= row["monotonic_ns"] <= load_end_ns for row in startup_details)
+            and all(load_end_ns <= row["monotonic_ns"] <= cleanup_begin_ns for row in trainer_details)
+        )
+    complete = complete and ordered_details and paired_details and trainer_complete and detail_inside_lifecycle
+    startup_peak = None
+    load_begins = [row for row in rows if row["phase"] == "load_begin"]
+    load_ends = [row for row in rows if row["phase"] == "load_end"]
+    if complete and len(load_begins) == 1 and len(load_ends) == 1:
+        start_ns, end_ns = load_begins[0]["monotonic_ns"], load_ends[0]["monotonic_ns"]
+        if start_ns <= end_ns:
+            intervals = [
+                row for row in rows
+                if start_ns <= row["monotonic_ns"] <= end_ns
+                and row["phase"] not in {"trainer_init_begin", "trainer_initialized", "cleanup_begin", "cleanup_end"}
+            ]
+            startup_peak = {
+                "device_bytes": max(row["usage"]["peak"] for row in intervals),
+                "host_bytes": max(row["usage"]["host_peak"] for row in intervals),
+                "scope": "process_owned_cuda_buffers",
+            }
     return {"status": "recorded" if complete else "unmeasured", "rows": rows, "errors": errors,
-            "reason": None if complete else "requires one complete load/cleanup lifecycle and valid clock/rank",
+            "startup_peak": startup_peak,
+            "reason": None if complete else "requires one complete load/cleanup lifecycle, ordered phase receipts and valid clock/rank",
             "scope": "owned buffers only; excludes driver, library and other untracked allocations"}
 
 
@@ -123,6 +225,7 @@ def capture(command, rank, context_tokens, output, interval):
               "native": native_receipts((output / "process.log").read_text(errors="replace"), rank, child.pid)}
     if child.returncode != 0:
         report["native"]["status"] = "unmeasured"
+        report["native"]["startup_peak"] = None
         report["native"]["reason"] = "child did not exit successfully; inspect partial lifecycle"
     (output / "receipt.json").write_text(json.dumps(report, indent=2) + "\n")
     return child.returncode
