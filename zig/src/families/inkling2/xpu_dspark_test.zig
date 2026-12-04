@@ -74,7 +74,7 @@ test "inkling2 xpu dspark: rings, splits and bytes follow the geometry and the c
             return 2 * 8 * ring * 128 * 2;
         }
     }.of;
-    try t.expectEqual(2304 * 2 + 4 * 16 * 2304 * 2 + kv(1088) + kv(8192) + kv(1088), g.slotBytes(8192));
+    try t.expectEqual(2304 * 2 + 4 * 64 * 2304 * 2 + kv(1088) + kv(8192) + kv(1088), g.slotBytes(8192));
     try t.expectEqual(@as(u64, 8 * 34 * 8 * 3 * (128 * 4 + 8)), k.Geometry.contextBytes(8192));
     // a prompt chunk keeps what a local ring can still be read for; a global layer keeps everything
     try t.expectEqual(@as(u32, 0), g.keepFrom(0, 1056));
