@@ -295,8 +295,7 @@ const LaneFence = struct {
 
 fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, index: usize, total: usize) !void {
     var e = enc.e;
-    // The Neural Engine owns gate/up columns [0, columns) for every prompt row and returns them raw;
-    // the GPU computes silu(gate)*up in fp32 for every column and keeps the whole down projection.
+    // The ANE owns raw gate/up columns [0,columns); the GPU does silu(gate)*up in fp32 and keeps the down projection.
     var columns: usize = 0;
     var pair: [2]u64 = .{ 0, 0 };
     if (enc.m.ane) |sh| {
@@ -309,8 +308,7 @@ fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, 
             e.setValue(@as(i32, @intCast(total)), 3);
             e.setValue(@as(u32, c.hidden), 4);
             enc.run(.{ 128, c.hidden, 1 }, .{ 128, 1, 1 });
-            // Metal 4 defers events to a commit and lets encoders overlap: the handoff commits the buffer and
-            // the next encoder waits on the fence for the pack and every dispatch before it.
+            // Metal 4 defers events and overlaps encoders: the handoff commits; the next encoder waits on the fence.
             var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
             try sh.signal(&lane, pair[0]);
             cb.* = lane.cb;
@@ -346,8 +344,7 @@ fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, 
     enc.sync();
     if (columns > 0) {
         const sh = enc.m.ane.?;
-        // The merge needs the program's output: end the encoder, record the wait on this buffer's commit,
-        // and reopen behind the fence so the tail's writes stay ordered ahead of it.
+        // The merge needs the program's output: end, record the wait on this buffer's commit, reopen behind the fence.
         var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
         sh.wait(&lane, pair[1]);
         cb.* = lane.cb;
