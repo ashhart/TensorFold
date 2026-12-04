@@ -246,4 +246,6 @@ test "a state of the whole layer restores into no sequence of half the heads, an
 
 test {
     _ = @import("cuda_paging_snap_test.zig");
+    _ = @import("cuda_penalties.zig");
+    _ = @import("cuda_lanes_verify.zig");
 }
