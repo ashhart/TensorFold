@@ -11,6 +11,7 @@ const glue = @import("xpu_glue.zig");
 const config = @import("config.zig");
 const experts_run = @import("xpu_experts_run.zig");
 const xcfg = @import("xpu_experts_config.zig");
+const vision_tower = @import("xpu_vision_tower.zig");
 pub const dev = @import("xpu_dev.zig");
 
 pub const F = forward.Forward(dev);
@@ -72,15 +73,17 @@ pub const Opened = struct {
     slots: u32,
     streams: u32, // the slots live streams may take; the others keep prompt states
     spare: u32, // the slots kept for prompt states: slots = streams + spare + 1 (one slot stays free for scoring)
+    tower: ?*vision_tower.Tower = null, // the image tower, when the open asked for it
     made: u8 = 0,
     stream_ok: bool = false,
 
-    /// Opens `dir`: `wanted` stream slots, room for kept prompt states in `cache_bytes`, scratch for `rows`-row calls.
-    pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, context: u32, wanted: u32, rows: u32, cache_bytes: u64) !*Opened {
+    /// Opens `dir`: `wanted` stream slots, `cache_bytes` of kept states, `rows`-row scratch, the tower if `vision`.
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, context: u32, wanted: u32, rows: u32, cache_bytes: u64, vision: bool) !*Opened {
         const o = try gpa.create(Opened);
         o.gpa = gpa;
         o.stream_ok = false;
         o.made = 0;
+        o.tower = null;
         errdefer o.deinit();
         o.drv = try xpu.Driver.open();
         o.made = 1;
@@ -89,8 +92,10 @@ pub const Opened = struct {
         o.stream = try xpu.Stream.init(&o.ctx);
         o.stream_ok = true;
         o.c = try weights.readConfig(gpa, io, dir);
-        o.ck = try weights.open(gpa, io, dir, .{});
+        o.ck = try weights.open(gpa, io, dir, .{ .vision = vision });
         o.made = 3;
+        // the tower reads its tensors before the text loader checks that none is left over
+        if (vision) o.tower = try vision_tower.Tower.load(gpa, &o.ctx, o.stream, &o.ck, o.c.vision);
         const p = try weights.planOf(gpa, &o.ck, &o.c);
         o.loaded = try X.load(gpa, .{ .ctx = &o.ctx, .stream = o.stream }, &o.ck, &o.c, p);
         o.made = 4;
@@ -148,6 +153,7 @@ pub const Opened = struct {
             return;
         }
         const n = o.made;
+        if (o.tower) |t| t.deinit();
         if (n >= 9) o.view.deinit();
         if (n >= 8) o.pool.deinit();
         if (n >= 7) o.exr.deinit();
