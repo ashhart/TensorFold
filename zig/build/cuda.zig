@@ -92,12 +92,12 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         const run = b.addSystemCommand(&.{ tool, "--version" });
         run.has_side_effects = true;
         break :blk run.captureStdOut(.{});
-    }, .{ .name = "h3", .flags = &.{"-O3"} }, sms) else null;
+    }, catalog.standalone[0], sms) else null;
     @import("h3_host.zig").library(b, target, optimize, h3_image);
     // MiniMax-H3-Image's decoder and prompt kernel images, built to the served flags, for the contract
     const h3_image_fatbins: [2]?std.Build.LazyPath = if (nvcc) |tool| .{
-        fatbin(b, tool, version.?, .{ .name = "h3_image_decoder", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 }, sms),
-        fatbin(b, tool, version.?, .{ .name = "h3_image_prompt", .flags = &.{"-O3"}, .min_sm = 80 }, sms),
+        fatbin(b, tool, version.?, catalog.standalone[1], sms),
+        fatbin(b, tool, version.?, catalog.standalone[2], sms),
     } else .{ null, null };
     const cuda = @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, if (nvcc != null or prebuilt != null) &images else &.{}, null, if (nvcc != null and prebuilt == null) sms else "");
     const mods = family(b, target, optimize, cuda, draft_ids);
