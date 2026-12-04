@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 36 of 36: Package Windows Vulkan and macOS mlx_tf Qwen4 release artifacts (#6371).
+
 - Qwen4 Ultra, part 35 of 36: release: qualifier for the standalone vulkan_tf and mlx_tf archives (#6370).
 
 - Qwen4 Ultra, part 34 of 36: mlx_tf: serve Qwen4 on the native Metal engine (#6369).
