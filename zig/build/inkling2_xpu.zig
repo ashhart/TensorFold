@@ -26,4 +26,48 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const loop = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_loop.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
     b.step("test-inkling2-xpu-loop-host", "Inkling 2 XPU loop plan: geometry, gate and message launches and their refusals, without devices").dependOn(&loop.step);
     step.dependOn(&loop.step);
+    const weights = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/xpu_weights.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = fullCore(b, b.graph.host) }},
+    }) }));
+    b.step("test-inkling2-xpu-weights-host", "Inkling 2 XPU text weights: one arena, joined projections, refusals, over a recording device").dependOn(&weights.step);
+    step.dependOn(&weights.step);
+}
+
+/// The tree's `core` (checkpoint readers and all), as the other XPU runners build it.
+pub fn fullCore(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
+    core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
+    return core;
+}
+
+/// `tf-inkling2-weights-xpu`: loads Mini's text weights on a card and reports the device memory they take.
+pub fn smoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const core = fullCore(b, target);
+    const ze = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/ze.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    const options = b.addOptions();
+    options.addOption(bool, "with_kernels", false);
+    options.addOption(bool, "dpas", true);
+    const xpu = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    xpu.addOptions("kernel_options", options);
+    xpu.addImport("ze", ze);
+    xpu.addImport("core", core);
+    const weights = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/xpu_weights.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = core }},
+    });
+    const exe = b.addExecutable(.{ .name = "tf-inkling2-weights-xpu", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/inkling2_weights_smoke.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "xpu", .module = xpu }, .{ .name = "inkling2_weights", .module = weights } },
+    }) });
+    b.step("tf-inkling2-weights-xpu", "Build the Inkling 2 Mini text-weights load check for a card").dependOn(&b.addInstallArtifact(exe, .{}).step);
 }
