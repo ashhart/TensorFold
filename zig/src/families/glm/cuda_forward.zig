@@ -58,6 +58,7 @@ pub const Modules = struct {
     q4: q4.Kernels,
     mla: ?cuda.mla.Mla, // `roped` (Config.rope: full GLM-5.3's 576-wide latent rows): the roped MLA image
     tfq3: ?cuda.tfq3.Kernels = null,
+    tfq3_prompt: ?cuda.tfq3.Prompt.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
     tfq5_prefill: cuda.tfq5.PrefillKind = .fp16,
 
@@ -93,6 +94,7 @@ pub const Modules = struct {
         m.mla = if (roped) try cuda.mla.Mla.load(d) else null;
         errdefer if (m.mla) |*x| x.unload();
         m.tfq3 = null;
+        m.tfq3_prompt = null;
         m.tfq5 = null;
         m.tfq5_prefill = if ((try ctx.capability()) >= 89) .fp8 else .fp16;
         errdefer if (m.tfq3) |*x| x.unload();
@@ -100,7 +102,8 @@ pub const Modules = struct {
         if (with_tfq3) {
             var tk = try cuda.tfq3.Kernels.load(d);
             errdefer tk.unload();
-            try tk.reserve(512 * 16384, 64 * 34816 * 8, 64 * 8 * 2048);
+            try tk.reserve(512 * 16384, 64 * 34816 * 8, prefill_rows * 8 * 2048);
+            m.tfq3_prompt = try cuda.tfq3.Prompt.Kernels.resolve(tk.mod_moe);
             m.tfq3 = tk;
             var tk5 = try cuda.tfq5.Kernels.load(d);
             errdefer tk5.unload();
@@ -305,7 +308,7 @@ pub const Forward = struct {
     }
 
     pub fn moeKernels(f: *const Forward) moe.Kernels {
-        return .{ .set = f.set(), .experts = &f.m.experts, .exl3 = &f.m.exl3, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq5 = if (f.m.tfq5) |*x| x else null, .put_slot = f.m.put_slot, .prof = f.prof, .direct = f.m.moe_direct };
+        return .{ .set = f.set(), .experts = &f.m.experts, .exl3 = &f.m.exl3, .tfq3 = if (f.m.tfq3) |*x| x else null, .tfq3_prompt = f.m.tfq3_prompt, .tfq5 = if (f.m.tfq5) |*x| x else null, .put_slot = f.m.put_slot, .prof = f.prof, .direct = f.m.moe_direct };
     }
 
     pub const Site = enum { mixer, ffn };

@@ -7,6 +7,7 @@ const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 const memory = @import("memory.zig");
+pub const Prompt = @import("tfq3_prompt.zig");
 
 const Driver = driver.Driver;
 const Module = module.Module;
@@ -50,6 +51,7 @@ pub const MoeLayer = struct {
     dims: u32,
     inter: u32,
     expert_first: u32 = 0,
+    uniform_bits: u32 = 0,
 };
 
 pub const OwnedMoeLayer = struct {

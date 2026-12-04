@@ -218,3 +218,5 @@ __global__ void tf_tfq3_moe_own_picks(
 }
 
 } // extern "C"
+
+#include "tfq3_moe_prompt.cuh"
