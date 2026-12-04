@@ -9,6 +9,7 @@ const lanes_k = @import("contract_flashnext_lanes.zig");
 const wbnorm_k = @import("contract_flashnext_wbnorm.zig");
 const topk_k = @import("contract_flashnext_topk.zig");
 const hcn_k = @import("contract_flashnext_hcn.zig");
+const loop_k = @import("contract_flashnext_loop.zig");
 const flash = @import("flashnext");
 
 const g = core.contract.gates;
@@ -28,6 +29,7 @@ pub const Set = struct {
     mtp: cuda.Module,
     hcn: *hcn_k.Set,
     topk: topk_k.TopK,
+    loop: *loop_k.Set,
 
     pub fn init(gpu: tc.Gpu, s: cuda.Stream, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel)) !*Set {
         const self = try a.create(Set);
@@ -55,6 +57,7 @@ pub const Set = struct {
         errdefer self.mtp.unload();
         self.topk = .{ .rig = .{ .gpu = gpu, .s = s }, .f = try self.mtp.function("fn_row_topk") };
         try kernels.append(a, self.topk.kernel());
+        self.loop = try loop_k.Set.init(gpu, s, a, kernels);
         return self;
     }
 
@@ -65,6 +68,7 @@ pub const Set = struct {
         for (&self.wbnorm) |*x| x.deinit();
         self.hcn.deinit();
         self.topk.deinit();
+        self.loop.deinit();
         self.mtp.unload();
         self.glue.deinit();
         self.batch.unload();
