@@ -137,6 +137,7 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
                 c.kind_replays[kind] += 1;
                 return true;
             }
+            if (en.exec != null) c.judge(en);
             // captured before the host side moves on: a failed capture leaves the step to run plain
             const nodes = capture(stream, en, step) catch |err| {
                 c.broken = true;
