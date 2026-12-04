@@ -23,7 +23,8 @@ pub fn Snaps(comptime Cuda: type) type {
         pub fn cut(self: *Cuda, s: *lanes.Stream, l: anytype, ids: []const u32, at: usize, stop0: usize, marks: *[parts.max_marks]parts.Mark) struct { stop: usize, kept: usize } {
             var n: usize = 0;
             const forms = self.engine.batch_k.forms; // TF_FLASHNEXT_KEEP_INPASS and _GDN_FUSED as the load read them
-            const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused;
+            // --loop-adapter: in-pass marks hold the model's own slots only (snap.layout): its passes stop at each
+            const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and self.engine.loop == null;
             for (s.reuse.marks) |m| if (m > at and m < stop0) {
                 if (inpass and n < parts.max_marks) {
                     if (snap.prepare(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), l.draft != null, l.seq.heads)) |p| {
@@ -58,14 +59,14 @@ pub fn Snaps(comptime Cuda: type) type {
         }
 
         pub fn bytes(ptr: *anyopaque, at: u32) u64 {
-            return snap.bytes(at, of(ptr).head != null, of(ptr).engine.heads);
+            const self = of(ptr);
+            return snap.bytesOf(at, self.head != null, self.engine.heads, @import("cuda_loop_state.zig").slotsOf(self.engine.loop));
         }
 
         /// The owner stream's state, its prompt pass standing at `at` (a drafting stream's with the head's rows).
         pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
             const self = of(ptr);
             const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
-            if (self.engine.loop != null) return error.LoopAdapterKeepsNoPrompts; // its extra passes' states are no snapshot's
             const l = try self.lane(s);
             // a state its chunk kept on the way (TF_FLASHNEXT_KEEP_INPASS): the cache takes it as it is
             for (&l.prepared) |*p| if (p.*) |x| if (x.at == at) {
