@@ -59,6 +59,10 @@ test {
 }
 
 test {
+    _ = @import("src/families/flashnext/shape_sources_test.zig");
+}
+
+test {
     _ = @import("src/families/flashnext/vis_prompt.zig");
 }
 
