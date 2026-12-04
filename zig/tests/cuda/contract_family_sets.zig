@@ -261,6 +261,7 @@ pub const Sets = struct {
         const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
         errdefer exl3_mul1_prompt.deinit();
         const ling = try @import("contract_ling.zig").Set.init(gpu, s, a, list);
+        errdefer ling.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
