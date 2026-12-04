@@ -327,4 +327,6 @@ test "bf16 tail dispatch guards narrow8 non-reducing, narrow48 N=41/48, large-N/
     try std.testing.expect(planFor(1, w_red, false).reduce);
     try std.testing.expectError(error.MissingReduceCols, l.matmulCols(s, 0x100, w_red.k, 1, w_red, 0x200, 2560, 0x300));
     try std.testing.expectEqual(false, try l.matmulCols(s, 0x100, w_big.k, 256, w_big, 0x200, w_big.n, 0));
+    l.reduce_cols = Fake.fun(&d, 24);
+    try std.testing.expectError(error.InvalidLdy, l.matmulCols(s, 0x100, w_red.k, 1, w_red, 0x200, w_red.n - 1, 0x300));
 }

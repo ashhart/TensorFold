@@ -340,7 +340,7 @@ pub const Lane = struct {
         const p = planFor(m, w, l.clusters);
         if (!p.reduce or l.usesPrompt(m, w)) return false;
         const f = l.reduce_cols orelse return error.MissingReduceCols;
-        std.debug.assert(ldy >= w.n);
+        if (ldy < w.n) return error.InvalidLdy;
         if (part == 0) return error.MissingLanePart;
         try l.tile(s, x, ldx, m, w, y, .bf16, part, p);
         var r: launch_.Args = .{};
@@ -384,7 +384,7 @@ pub const Lane = struct {
         const prompt = l.usesPrompt(m, w);
         const ldx_eff: usize = if (m == 1) w.k else ldx;
         if (w.mode == .bf16 and !p.cluster and w.k % group == 0 and (w.k / group) % p.sk == 0 and x % 16 == 0 and ldx_eff % 8 == 0) {
-            if (w.n > 0 and w.n <= 8 and w.npad >= 64 and out == .f32 and !p.fused and p.bm == 64 and (p.sk == 1 or (p.reduce and part != 0))) if (l.bf16_narrow8) |fn8| {
+            if (w.n > 0 and w.n <= 8 and w.npad >= 64 and out == .f32 and !p.fused and p.bm == 64 and ((!p.reduce and p.sk == 1) or (p.reduce and part != 0))) if (l.bf16_narrow8) |fn8| {
                 var a: launch_.Args = .{};
                 a.add(x);
                 a.add(w.codes);

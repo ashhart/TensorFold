@@ -253,14 +253,15 @@ __device__ __forceinline__ void qmmf_bf16_narrow48_wk_body(
             for (int j = 0; j < T::NT; ++j)
                 *reinterpret_cast<float4*>(dst + j * 4) = make_float4(acc[j][0], acc[j][1], acc[j][2], acc[j][3]);
             __syncthreads();
-            if (wk != 0) return;
+            if (wk == 0) {
 #pragma unroll
-            for (int p = 1; p < WK; ++p) {
-                const float* src = red + (p * SUB_THREADS + sub_tid) * 8;
+                for (int p = 1; p < WK; ++p) {
+                    const float* src = red + (p * SUB_THREADS + sub_tid) * 8;
 #pragma unroll
-                for (int j = 0; j < T::NT; ++j) {
-                    const float4 v = *reinterpret_cast<const float4*>(src + j * 4);
-                    acc[j][0] += v.x; acc[j][1] += v.y; acc[j][2] += v.z; acc[j][3] += v.w;
+                    for (int j = 0; j < T::NT; ++j) {
+                        const float4 v = *reinterpret_cast<const float4*>(src + j * 4);
+                        acc[j][0] += v.x; acc[j][1] += v.y; acc[j][2] += v.z; acc[j][3] += v.w;
+                    }
                 }
             }
         } else {
@@ -275,19 +276,23 @@ __device__ __forceinline__ void qmmf_bf16_narrow48_wk_body(
                 }
             }
             __syncthreads();
-            if (wk != 0) return;
-            const float* s2 = red + (0 * SUB_THREADS + sub_tid) * 8;
-            const float* s3 = red + (1 * SUB_THREADS + sub_tid) * 8;
+            if (wk == 0) {
+                const float* s2 = red + (0 * SUB_THREADS + sub_tid) * 8;
+                const float* s3 = red + (1 * SUB_THREADS + sub_tid) * 8;
 #pragma unroll
-            for (int j = 0; j < T::NT; ++j) {
-                const float4 v2 = *reinterpret_cast<const float4*>(s2 + j * 4);
-                const float4 v3 = *reinterpret_cast<const float4*>(s3 + j * 4);
-                acc[j][0] = ((tot[j][0] + acc[j][0]) + v2.x) + v3.x;
-                acc[j][1] = ((tot[j][1] + acc[j][1]) + v2.y) + v3.y;
-                acc[j][2] = ((tot[j][2] + acc[j][2]) + v2.z) + v3.z;
-                acc[j][3] = ((tot[j][3] + acc[j][3]) + v2.w) + v3.w;
+                for (int j = 0; j < T::NT; ++j) {
+                    const float4 v2 = *reinterpret_cast<const float4*>(s2 + j * 4);
+                    const float4 v3 = *reinterpret_cast<const float4*>(s3 + j * 4);
+                    acc[j][0] = ((tot[j][0] + acc[j][0]) + v2.x) + v3.x;
+                    acc[j][1] = ((tot[j][1] + acc[j][1]) + v2.y) + v3.y;
+                    acc[j][2] = ((tot[j][2] + acc[j][2]) + v2.z) + v3.z;
+                    acc[j][3] = ((tot[j][3] + acc[j][3]) + v2.w) + v3.w;
+                }
             }
         }
+    }
+    if constexpr (WK > 1) {
+        if (wk != 0) return;  // Safe post-barrier exit: no __syncthreads() follows in epilogue.
     }
     if (plant_fault && blockIdx.x == 0 && tid == 0) acc[0][0] += 1.0f;
 
