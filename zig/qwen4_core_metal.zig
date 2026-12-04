@@ -15,3 +15,8 @@ pub const hc_pointwise_metal_adapter = owner.hc_pointwise_metal_adapter;
 pub const contract = @import("contract");
 pub const attention_ref = owner.attention_ref;
 pub const rope_freq = owner.rope_freq;
+pub const tfq5_metal = owner.tfq5_metal;
+pub const tfq5_store = owner.tfq5_metal_store;
+
+pub const tfq6_format = owner.tfq6_format;
+pub const tfq6_moe_layout = owner.tfq6_moe_layout;

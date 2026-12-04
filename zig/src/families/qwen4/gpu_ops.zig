@@ -111,7 +111,7 @@ pub fn Ops(comptime G: type) type {
             return h;
         }
         pub fn denseProject(o: *Self, layer: usize, p: graph.Projection, x: Tensor) !Tensor {
-            const d = o.model.layers[layer].dense;
+            const d = o.model.layers[layer].dense orelse return error.Qwen4ProjectionRole;
             const out = try o.project(switch (p) {
                 .gate => d.gate,
                 .value => d.up,
@@ -248,8 +248,35 @@ pub fn Ops(comptime G: type) type {
             try o.note(null, "", "head", y);
             return y;
         }
-        pub fn routed(_: *Self, _: usize, _: Tensor) !Tensor {
-            return error.Qwen4RoutedLayer;
+        pub fn routed(o: *Self, layer: usize, x: Tensor) !Tensor {
+            if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
+            const l = o.model.layers[layer];
+            const logits = try o.project(l.router orelse return error.Qwen4RoutedLayer, x);
+            const shared_gate = try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
+            const shared = if (l.dense) |dense| blk: {
+                const gu = try o.swiglu(try o.project(dense.gate, x), try o.project(dense.up, x));
+                break :blk try o.project(dense.down, gu);
+            } else blk: {
+                if (!@hasDecl(G, "sharedExpertForward")) return error.Qwen4RoutedLayer;
+                const out = try o.take(x.rows, x.width);
+                const act = try o.take(x.rows, o.model.c.intermediate);
+                try o.gpu.sharedExpertForward(layer, x, act, out);
+                break :blk out;
+            };
+            const y = try o.take(x.rows, x.width);
+            const top = o.model.c.top_k;
+            const picks = try o.scratch.take(x.rows, top, .i32);
+            const weights = try o.take(x.rows, top);
+            const expert_out = try o.take(x.rows, top * x.width);
+            const acts = try o.take(x.rows, top * o.model.c.intermediate);
+            const moe = @import("moe_quant.zig");
+            try moe.geometry(o.model.c);
+            try moe.shape(x, x.rows, o.model.c.hidden, .bf16);
+            try moe.shape(logits, x.rows, moe.experts, .bf16);
+            try moe.shape(shared_gate, x.rows, 1, .bf16);
+            try moe.shape(shared, x.rows, x.width, .bf16);
+            try o.gpu.expertsForward(layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            return y;
         }
         /// Every boundary writes the persistent residual in place before temporary ranges can be reused.
         pub fn finishLayer(o: *Self, h: Tensor) !void {

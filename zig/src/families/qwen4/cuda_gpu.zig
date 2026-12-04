@@ -7,6 +7,8 @@ pub fn Gpu(comptime C: type) type {
     const Model = @import("model.zig").Model(B);
     const Scratch = @import("arena.zig").Arena(B);
     const Tensor = Scratch.Tensor;
+    const Routed = if (@hasDecl(C, "tfq5")) @import("cuda_experts.zig").Experts(C) else void;
+    const Tfp6 = if (@hasDecl(C, "tfq6")) @import("cuda_tfq6_experts.zig").Experts(C) else void;
     const Projection = core.weight_only_cuda_adapter(core.weight_only, C);
     const Activation = core.hc_activation_cuda_adapter(core.hc_activation, C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
@@ -19,6 +21,8 @@ pub fn Gpu(comptime C: type) type {
         pub const Storage = B;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
         pub const Images = struct { projection: []const u8, hc_scalar: []const u8, hc: []const u8, gdn: []const u8, attention: []const u8, batch: []const u8, ple: []const u8 };
+        experts: ?Routed = null,
+        tfp6: ?Tfp6 = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -60,7 +64,35 @@ pub fn Gpu(comptime C: type) type {
             if (c.ple_count > 0) out.lexical = try Ple.load(b.driver, images.ple, c);
             return out;
         }
+        pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
+            if (Routed == void) return error.Qwen4RoutedLayer;
+            g.experts = try Routed.load(a, io, dir, g, rows, p);
+        }
+        pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+            return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
+        }
+        pub fn tfp6Bytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
+            if (Tfp6 == void) return error.Qwen4RoutedLayer;
+            return Tfp6.bytes(a, io, dir, c, rows, p);
+        }
+        pub fn loadTfp6(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, budget: usize, p: *cfg.Problem) !void {
+            if (Tfp6 == void) return error.Qwen4RoutedLayer;
+            g.tfp6 = try Tfp6.load(a, io, dir, g, rows, budget, p);
+        }
+        pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
+            if (Tfp6 == void) return error.Qwen4RoutedLayer;
+            const packed_experts = if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer;
+            try packed_experts.shared(g, layer, x, acts, out);
+        }
+        pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            if (Tfp6 != void) if (g.tfp6) |*v|
+                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Routed == void) return error.Qwen4RoutedLayer;
+            try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+        }
         fn drop(g: *Self) void {
+            if (Routed != void) if (g.experts) |*e| e.deinit();
+            if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
             inline for (.{ "lexical", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.module.unload();
             if (g.attention) |*k| {
                 k.batch.unload();

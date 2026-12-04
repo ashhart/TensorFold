@@ -189,3 +189,33 @@ test "Qwen4 admission: malformed sections and flat vision refuse by name" {
     try releasedChanged("mrope_section", .{ .array = two }, "rope_parameters.mrope_section");
     try releasedChanged("flat", .{ .object = .empty }, "vision_config");
 }
+
+test "Qwen4 packed experts select the routed graph and refuse different router semantics" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, mem, tiny, .{});
+    var object = doc.object;
+    try object.put(mem, "model_type", .{ .string = "qwen4_moe" });
+    _ = object.swapRemove("intermediate_size");
+    const fields = [_][]const u8{ "num_experts", "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size" };
+    for (fields, [_]i64{ 256, 8, 512, 512 }) |key, value| try object.put(mem, key, .{ .integer = value });
+    var problem: cfg.Problem = .{};
+    const json = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = object }, .{});
+    var c = try cfg.parse(a, json, &problem);
+    defer c.deinit();
+    const graph = @import("graph.zig");
+    var layout: [2]graph.Layer = undefined;
+    for (try graph.layers(&c, &layout)) |l| try std.testing.expect(l.feed_forward == .routed);
+    _ = try graph.geometry(&c, &layout);
+    try std.testing.expectEqual(@as(usize, 512), c.intermediate);
+    try object.put(mem, "shared_expert_intermediate_size", .{ .integer = 1024 });
+    const unequal = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = object }, .{});
+    try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, unequal, &problem));
+    try std.testing.expectEqualStrings("shared_expert_intermediate_size", problem.name());
+    try object.put(mem, "shared_expert_intermediate_size", .{ .integer = 512 });
+    try object.put(mem, "norm_topk_prob", .{ .bool = false });
+    const altered = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = object }, .{});
+    try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, altered, &problem));
+    try std.testing.expectEqualStrings("norm_topk_prob", problem.name());
+}

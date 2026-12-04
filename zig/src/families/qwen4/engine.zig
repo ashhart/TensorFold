@@ -55,10 +55,21 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
-            e.reader = try @import("reader.zig").Reader.open(a, io, dir, &e.c, p);
+            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
+            // A named packed shard must fail before opening the dense checkpoint.
+            const packed_expert_bytes: ?usize = if (use_tfp6) blk: {
+                if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.tfp6Bytes(a, io, dir, &e.c, try admission.maxBatchRows(o), p);
+            } else null;
+            e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
             e.stage = .reader;
             const bytes = try Placed.measure(a, &e.reader, &e.c, p);
-            e.plan = try admission.Plan.make(&e.c, G.kind, bytes, o, p);
+            const expert_bytes = packed_expert_bytes orelse try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            const total = try std.math.add(usize, bytes, expert_bytes);
+            e.plan = if (@hasDecl(G, "planFor"))
+                try G.planFor(b, &e.c, total, o, p)
+            else
+                try admission.Plan.make(&e.c, G.kind, total, o, p);
             e.weights = try Placed.open(a, b, &e.reader, &e.c, e.plan.weights, p);
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
@@ -66,6 +77,14 @@ pub fn Engine(comptime G: type) type {
             if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
+            if (e.c.experts > 0) {
+                if (use_tfp6) {
+                    if (!@hasDecl(G, "loadTfp6")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadTfp6(a, io, dir, e.plan.rows, expert_bytes, p);
+                } else if (@hasDecl(G, "loadExperts")) {
+                    try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
+                } else return error.Qwen4RoutedLayer;
+            }
             e.scratch = try Scratch.open(b, e.plan.scratch, e.plan.scratch);
             e.stage = .scratch;
             e.slots = try a.alloc(Slot, o.streams);

@@ -11,7 +11,11 @@ pub const Answer = union(enum) { not_mine, opened: ?api.Opened };
 pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !Answer {
     if (std.mem.eql(u8, o.model_type, "fish_omni")) return .{ .opened = try @import("drama_open.zig").open(a, gpa, io, o, problem) };
     if (std.mem.eql(u8, o.model_type, "zonos3")) return .{ .opened = try @import("zonos_open.zig").open(a, gpa, io, o, problem) };
-    if (std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text")) return .{ .opened = try @import("qwen4_cuda.zig").open(a, gpa, io, o, problem) };
+    const qwen4 = @import("qwen4").family;
+    const tfp6 = std.mem.eql(u8, o.model_type, "qwen4_exp") and qwen4.cuda_tfq6_pack.marked(io, o.dir);
+    if (std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
+        tfp6 or qwen4.moe_quant.matches(gpa, io, o.dir, o.model_type))
+        return .{ .opened = try @import("qwen4_cuda.zig").open(a, gpa, io, o, problem) };
     const lfm2 = @import("lfm2.zig");
     if (!std.mem.eql(u8, o.model_type, lfm2.family.model_type)) return .not_mine;
     if (refusals.lfm2(o)) |why| {

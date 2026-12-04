@@ -85,6 +85,7 @@ pub const Setup = struct {
     served: []const u8,
     /// The checkpoint's folder (structured output reads its tokenizer.json and config.json, /slide shows its shards).
     model_dir: []const u8 = "",
+    release_tokenizer_json: ?[]const u8 = null,
     /// The checkpoint's model_type, as `engines.open` read at startup; the idle reload opens with it.
     model_type: []const u8 = "",
     /// How the idle unload reopens the engine and its text; null keeps the manager off even with --idle-unload.
@@ -211,6 +212,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .redraw = args.redraw,
         .served_name = s.served,
         .model_dir = s.model_dir,
+        .release_tokenizer_json = s.release_tokenizer_json,
         .voice = .{ .dir = args.voices, .default = args.default_voice, .inline_voices = args.voice.inline_voices, .manage = args.voice.manage },
         .model_ids = ids.items,
         .background_ids = backgrounds,

@@ -5,6 +5,8 @@ const format = @import("tfq3_format");
 pub const row_signs = format.row_signs;
 pub const tfq4 = format.tfq4;
 pub const tfq5 = format.tfq5;
+pub const tfq6 = format.tfq6;
+pub const tfq6_moe_layout = format.tfq6_moe_layout;
 pub const tfq_tp = format.tfq_tp;
 
 pub const magic_tables = format.magic_tables;
