@@ -375,3 +375,24 @@ test "CUDA TFQ v6: shared-input load validation accepts uniform A8 and A16" {
     metas[1].flags &= ~tfq6.flag_a8_hadamard;
     try std.testing.expectError(error.Tfq6MixedA8Group, policy.validateDenseMetas("dense_L07.tffp6", &metas));
 }
+
+test "CUDA TFQ v6: launches refuse a padded fused norm and chunk strides that misalign later chunks" {
+    const scratch: @import("memory.zig").DeviceBuffer = .{ .d = undefined, .ptr = 0x100000, .len = 1 << 12 };
+    // the refusals come before any launch, so no module or stream is read
+    var k: base.Kernels = undefined;
+    k.x_i8 = scratch;
+    k.x_i8_elems = 256; // one row of k = 256 per chunk
+    k.x_sc = scratch;
+    k.x_sc_floats = 2;
+    k.moe_batch = null;
+    const w: base.DenseWeight = .{ .words = 0x200000, .scales = 0x300000, .su = 0x400000, .n = 128, .k = 256, .orig_k = 250, .rate_x2 = 9, .flags = tfq6.flag_a8_hadamard };
+    var one = [_]base.GroupProj{.{ .w = w, .out = 0x500000, .ldo = 128 }};
+    try std.testing.expectError(error.Tfq6PaddedNormUnsupported, k.runGroupA8(undefined, &one, 0x600000, 256, 1, 0x700000, 1e-6, false, true, false));
+    try std.testing.expectError(error.Tfq6UnalignedChunkStride, k.runGroupA8(undefined, &one, 0x600000, 250, 2, 0, 0, false, false, false));
+    one[0].ldo = 130;
+    try std.testing.expectError(error.Tfq6UnalignedChunkStride, k.runGroupA8(undefined, &one, 0x600000, 256, 2, 0, 0, false, false, false));
+
+    const l: moe.MoeLayer = .{ .words = 0x200000, .scales = 0x300000, .su_sv = 0x400000, .metas = 0x800000, .dims = 128, .inter = 128, .experts = 4 };
+    const act: @import("tfq6_moe_launch.zig").ActivationWorkspace = .{ .ptr = 0x900000, .elements = 2 * 128, .fp32 = false }; // one row of top 2
+    try std.testing.expectError(error.Tfq6UnalignedChunkStride, moe.launchMoe(&k, undefined, l, 0x600000, 130, 0xA00000, 2, 0xB00000, 2, 2, 2, .swiglu_plain, 0, 0, false, false, act));
+}
