@@ -19,6 +19,9 @@ const think = @import("think.zig");
 const sample = @import("sample.zig");
 pub const Think = think.Think;
 pub const quantizationProblem = load_admission.problemFor;
+pub const checkAdmitted = load_admission.checkAdmitted;
+pub const openRefusal = load_admission.openRefusal;
+pub const Admitted = load_admission.Admitted;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 

@@ -388,17 +388,28 @@ pub fn openFlashNext(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, prob
     }
     if (fsr_options.refuse(o, problem)) return null;
     const dump: ?[]const u8 = if (platform.c.getenv("TF_FLASHNEXT_DUMP")) |d| std.mem.span(d) else null;
-    const native = modelContext(a, io, o.dir);
-    const window: i64 = o.context orelse native;
-    const fz = tf.flashnext_replay;
-    const margin: i64 = tf.flashnext_engine.MARGIN;
-    // past the trained window (up to four times it) the engine rotates with static YaRN x4, every prompt alike
-    if (window < 0 or (native > 0 and window > 4 * native)) {
-        problem.* = try std.fmt.allocPrint(a, "--context {d} exceeds this model's {d}-token window and its YaRN x4 reach ({d})", .{ window, native, 4 * native });
+    const admitted = tf.flashnext_engine.checkAdmitted(a, io, o.dir) catch |err| {
+        problem.* = tf.flashnext_engine.quantizationProblem(err) orelse try std.fmt.allocPrint(a, "the native Flash Next engine cannot admit {s} ({s})", .{ o.dir, @errorName(err) });
+        return null;
+    };
+    const paired = o.speed_up != null or std.c.getenv("TF_FLASHNEXT_TP") != null;
+    if (tf.flashnext_engine.openRefusal(admitted, o.vision != null, paired, o.learn != null or o.learn_conversations, o.mtp_drafts, o.mtp_confidence)) |text| {
+        problem.* = text;
         return null;
     }
-    const paired = o.speed_up != null or std.c.getenv("TF_FLASHNEXT_TP") != null;
-    const choice = fsr_options.apply(o, try fz.window_config.plan(window, native, margin, paired));
+    const s = admitted.shape;
+    const fz = tf.flashnext_replay;
+    const margin: i64 = tf.flashnext_engine.MARGIN;
+    const window: i64 = o.context orelse @intCast(s.defaultCapacity());
+    const max_window: i64 = @intCast(s.trained * s.yarn_factor);
+    if (window < 0 or window > max_window) {
+        problem.* = if (s.allowsYarn())
+            try std.fmt.allocPrint(a, "--context {d} exceeds this model's {d}-token window and its YaRN x{d} reach ({d})", .{ window, s.trained, s.yarn_factor, max_window })
+        else
+            try std.fmt.allocPrint(a, "--context {d} exceeds {s}'s {d}-token window", .{ window, s.name, s.trained });
+        return null;
+    }
+    const choice = fsr_options.apply(o, try fz.window_config.planForShape(s, window, margin, paired));
     if (choice.refusal) |text| {
         problem.* = text;
         return null;

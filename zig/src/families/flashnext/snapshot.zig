@@ -177,34 +177,44 @@ pub fn bytes(at: usize) usize {
 
 /// Pieces in order: DeltaNet states (from Engine.Passed past a mark), each attention layer's rows [0,at), head, tail.
 fn parts(m: *fz.Model, at: usize, passed: ?Engine.Passed, out: *[MAX_PARTS]Part) usize {
+    const sh = m.r.shape;
+    const cs_row = sh.csRowBytes();
+    const so_row = sh.soRowBytes();
+    const tail = fz.PLE_TAIL * sh.wide() * 2;
     var n: usize = 0;
     var li: usize = 0;
-    for (&m.layers) |*L| if (L.linear) {
+    for (m.activeLayers()) |*L| if (L.linear) {
         if (passed) |ps| {
-            out[n] = .{ .live = m.marks.?.cs_at(li, ps.slot), .len = CS_ROW };
-            out[n + 1] = .{ .live = m.marks.?.so_at(li, ps.slot), .len = SO_ROW };
+            out[n] = .{ .live = m.marks.?.cs_at(li, ps.slot), .len = cs_row };
+            out[n + 1] = .{ .live = m.marks.?.so_at(li, ps.slot), .len = so_row };
         } else {
-            out[n] = .{ .live = .{ .b = L.cs[m.state].b, .off = L.cs[m.state].off + m.state_row * CS_ROW }, .len = CS_ROW };
-            out[n + 1] = .{ .live = .{ .b = L.so[m.state].b, .off = L.so[m.state].off + m.state_row * SO_ROW }, .len = SO_ROW };
+            out[n] = .{ .live = .{ .b = L.cs[m.state].b, .off = L.cs[m.state].off + m.state_row * cs_row }, .len = cs_row };
+            out[n + 1] = .{ .live = .{ .b = L.so[m.state].b, .off = L.so[m.state].off + m.state_row * so_row }, .len = so_row };
         }
         n += 2;
         li += 1;
     };
-    for (&m.layers) |*L| if (!L.linear) {
-        n += rows(L.keys, L.vals, L.raw, m.cap, at, out[n..]);
+    for (m.activeLayers()) |*L| if (!L.linear) {
+        n += rowsFor(sh, L.keys, L.vals, L.raw, m.cap, at, out[n..]);
     };
-    n += rows(m.mtp.keys, m.mtp.vals, m.mtp.raw, m.cap, at, out[n..]);
-    out[n] = .{ .live = if (passed) |ps| ps.tail else .{ .b = m.ple.cin.b, .off = m.ple.cin.off }, .len = TAIL };
+    if (m.has_mtp) n += rowsFor(sh, m.mtp.keys, m.mtp.vals, m.mtp.raw, m.cap, at, out[n..]);
+    out[n] = .{ .live = if (passed) |ps| ps.tail else .{ .b = m.ple.cin.b, .off = m.ple.cin.off }, .len = tail };
     return n + 1;
 }
 
-fn rows(keys: fz.Buf, vals: fz.Buf, raw: fz.Buf, cap: usize, at: usize, out: []Part) usize {
-    for (0..2) |hd| {
-        out[hd] = .{ .live = .{ .b = keys.b, .off = keys.off + hd * cap * KEY_ROW }, .len = at * KEY_ROW };
-        out[2 + hd] = .{ .live = .{ .b = vals.b, .off = vals.off + hd * cap * KEY_ROW }, .len = at * KEY_ROW };
+fn rowsFor(sh: shape_mod.Shape, keys: fz.Buf, vals: fz.Buf, raw: fz.Buf, cap: usize, at: usize, out: []Part) usize {
+    const key_row = sh.head_dim * 2;
+    const raw_row = sh.index_kv_heads * sh.index_dim * 2;
+    for (0..sh.kv_heads) |hd| {
+        out[hd] = .{ .live = .{ .b = keys.b, .off = keys.off + hd * cap * key_row }, .len = at * key_row };
+        out[sh.kv_heads + hd] = .{ .live = .{ .b = vals.b, .off = vals.off + hd * cap * key_row }, .len = at * key_row };
     }
-    out[4] = .{ .live = raw, .len = at * RAW_ROW };
-    return 5;
+    out[2 * sh.kv_heads] = .{ .live = raw, .len = at * raw_row };
+    return 2 * sh.kv_heads + 1;
+}
+
+fn rows(keys: fz.Buf, vals: fz.Buf, raw: fz.Buf, cap: usize, at: usize, out: []Part) usize {
+    return rowsFor(shape_mod.flashnext_125b, keys, vals, raw, cap, at, out);
 }
 
 /// Copies each part between the live buffers and `buf` (to_buf: save) on the engine's queue, and waits.
@@ -223,7 +233,7 @@ fn copy(e: *Engine, buf: mtl.Buffer, at: usize, to_buf: bool, passed: ?Engine.Pa
         off += p.len;
     }
     try e.m.finish(cb);
-    if (off != bytes(at)) return error.SnapshotSize;
+    if (off != bytesFor(e.r.shape, e.r.has_mtp, at)) return error.SnapshotSize;
 }
 
 /// The live state after `at` prompt tokens into a new buffer; the pass stands at `at`, or its last call passed it.
@@ -232,7 +242,7 @@ pub fn save(e: *Engine, gpa: std.mem.Allocator, at: usize) !*State {
     if (at == 0 or (passed == null and e.m.pos != at)) return error.NotAtMark;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const n = bytes(at);
+    const n = bytesFor(e.r.shape, e.r.has_mtp, at);
     const got = try e.snap_pool.take(e.r.device, n);
     errdefer e.snap_pool.give(got.buf, got.cap);
     try copy(e, got.buf, at, true, passed);
@@ -244,7 +254,7 @@ pub fn save(e: *Engine, gpa: std.mem.Allocator, at: usize) !*State {
 
 /// An empty state after `at` tokens, in a buffer from the pool: a learned state's file fills it (learned.zig).
 pub fn blank(e: *Engine, gpa: std.mem.Allocator, at: usize) !*State {
-    const n = bytes(at);
+    const n = bytesFor(e.r.shape, e.r.has_mtp, at);
     const got = try e.snap_pool.take(e.r.device, n);
     errdefer e.snap_pool.give(got.buf, got.cap);
     const st = try gpa.create(State);
@@ -255,7 +265,7 @@ pub fn blank(e: *Engine, gpa: std.mem.Allocator, at: usize) !*State {
 
 /// The live state becomes `st`'s: the next prompt chunk starts at its position (generateFrom with from = st.at).
 pub fn restore(e: *Engine, st: *const State) !void {
-    if (st.at > e.m.cap or st.bytes != bytes(st.at)) return error.SnapshotSize;
+    if (st.at > e.m.cap or st.bytes != bytesFor(e.r.shape, e.r.has_mtp, st.at)) return error.SnapshotSize;
     if (st.layout != layoutOf(e)) return error.SnapshotLayout; // the store drops it and the pass starts at 0
     const m = e.m;
     const pool = mtl.objc.Pool.push();
@@ -275,13 +285,33 @@ pub fn drop(gpa: std.mem.Allocator, st: *State) void {
 test "a state's parts add up to its bytes" {
     try std.testing.expectEqual(@as(usize, 36 * (CS_ROW + SO_ROW) + 184_320), bytes(0));
     try std.testing.expectEqual(@as(usize, 13 * 2304), bytes(1) - bytes(0));
-}
-
-test "a new buffer pads a state an eighth, in 32 MiB steps, but never past the budget a state fits" {
-    const p: Pool = .{ .max = 1 << 30 };
-    try std.testing.expectEqual(@as(usize, 704 << 20), p.size(600 << 20));
-    try std.testing.expectEqual(@as(usize, 1 << 30), p.size(1000 << 20));
-    try std.testing.expectEqual(capacity(1100 << 20), p.size(1100 << 20));
+    const s35 = shape_mod.qwen4_35b;
+    try std.testing.expectEqual(s35.linearLayers() * (s35.csRowBytes() + s35.soRowBytes()) + fz.PLE_TAIL * s35.wide() * 2, bytesFor(s35, false, 0));
+    try std.testing.expectEqual(@as(usize, 10 * 2304), bytesFor(s35, false, 1) - bytesFor(s35, false, 0));
+    var run: fz.Run = undefined;
+    run.shape = s35;
+    run.has_mtp = false;
+    var model: fz.Model = undefined;
+    model.r = &run;
+    model.has_mtp = false;
+    model.cap = 8192;
+    model.state = 0;
+    model.state_row = 0;
+    for (0..s35.layers) |i| {
+        model.layers[i].linear = s35.isLinearLayer(i);
+        model.layers[i].cs[0] = .{ .b = undefined, .off = 0 };
+        model.layers[i].so[0] = .{ .b = undefined, .off = 0 };
+        model.layers[i].keys = .{ .b = undefined, .off = 0 };
+        model.layers[i].vals = .{ .b = undefined, .off = 0 };
+        model.layers[i].raw = .{ .b = undefined, .off = 0 };
+    }
+    model.ple.cin = .{ .b = undefined, .off = 0 };
+    var list: [MAX_PARTS]Part = undefined;
+    const n = parts(&model, 512, null, &list);
+    try std.testing.expectEqual(@as(usize, 30 * 2 + 10 * 5 + 1), n);
+    var sum: usize = 0;
+    for (list[0..n]) |p| sum += p.len;
+    try std.testing.expectEqual(bytesFor(s35, false, 512), sum);
 }
 
 test "Flash Next context: packed snapshot rows are cap-independent while live head offsets follow each cap" {

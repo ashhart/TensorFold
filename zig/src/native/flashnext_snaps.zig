@@ -13,7 +13,7 @@ const Host = @import("flashnext_host.zig").Host;
 pub const Snaps = struct {
     pub fn bytes(ptr: *anyopaque, at: u32) u64 {
         const h: *Host = @ptrCast(@alignCast(ptr));
-        return h.eng.snap_pool.size(snap.bytes(at)); // a new buffer's size; a free one in the pool may take the state instead
+        return h.eng.snap_pool.size(snap.bytesFor(h.eng.r.shape, h.eng.m.has_mtp, at)); // a new buffer's size; a free one in the pool may take the state instead
     }
     pub fn charged(_: *anyopaque, saved: pc.Saved) u64 {
         const k: *Kept = @ptrCast(@alignCast(saved));
@@ -29,7 +29,7 @@ pub const Snaps = struct {
     }
     pub fn reuses(ptr: *anyopaque, at: u32) bool {
         const h: *Host = @ptrCast(@alignCast(ptr));
-        return h.eng.snap_pool.fits(snap.bytes(at));
+        return h.eng.snap_pool.fits(snap.bytesFor(h.eng.r.shape, h.eng.m.has_mtp, at));
     }
     /// A kept state and its name on both Macs (speed-up mode's rank 1 keeps its own under the same name).
     const Kept = disk.Kept;
