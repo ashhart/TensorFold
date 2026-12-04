@@ -6,9 +6,31 @@ const ink = @import("inkling2");
 const usage = "usage: tf-inkling2-engine graphs|greedy <model dir> <ids.json> <out dir> [context] [new]\n" ++
     "  graphs: decode rows eager in some slots and graphed in others on the same rows; logits must match bit for bit\n" ++
     "  greedy: each text's prompt pass then greedy decode rows, eager (writes greedy.json: name -> tokens)\n" ++
-    "  two ranks: TF_INKLING2_RANK, TF_INKLING2_WORLD and NCCL_COMM_ID on both\n";
+    "  two ranks: TF_INKLING2_RANK, TF_INKLING2_WORLD, NCCL_COMM_ID and TF_RANK_SECRET_FILE on both\n";
 
 const Text = struct { name: []const u8, ids: []u32 };
+
+/// ids.json's texts: an object of at least one name, each to a non-empty array of token ids that fit a u32.
+fn texts(a: std.mem.Allocator, json: []const u8) error{ BadIds, OutOfMemory }![]Text {
+    const doc = std.json.parseFromSliceLeaky(std.json.Value, a, json, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.BadIds,
+    };
+    if (doc != .object or doc.object.count() == 0) return error.BadIds;
+    var list: std.ArrayList(Text) = .empty;
+    var it = doc.object.iterator();
+    while (it.next()) |e| {
+        if (e.value_ptr.* != .array or e.value_ptr.array.items.len == 0) return error.BadIds;
+        const v = e.value_ptr.array.items;
+        const ids = try a.alloc(u32, v.len);
+        for (v, ids) |x, *id| {
+            if (x != .integer) return error.BadIds;
+            id.* = std.math.cast(u32, x.integer) orelse return error.BadIds;
+        }
+        try list.append(a, .{ .name = e.key_ptr.*, .ids = ids });
+    }
+    return list.items;
+}
 
 pub fn main(init: std.process.Init) !u8 {
     const a = init.arena.allocator();
@@ -25,16 +47,11 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     }
     const text = try std.Io.Dir.cwd().readFileAlloc(io, args[3], a, .limited(1 << 26));
-    var doc = try std.json.parseFromSlice(std.json.Value, a, text, .{});
-    defer doc.deinit();
-    var list: std.ArrayList(Text) = .empty;
-    var it = doc.value.object.iterator();
-    while (it.next()) |e| {
-        const v = e.value_ptr.array.items;
-        const ids = try a.alloc(u32, v.len);
-        for (v, ids) |x, *id| id.* = @intCast(x.integer);
-        try list.append(a, .{ .name = e.key_ptr.*, .ids = ids });
-    }
+    const list = texts(a, text) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        std.debug.print("{s}: not an object of names to non-empty arrays of token ids\n{s}", .{ args[3], usage });
+        return 2;
+    };
     const context = if (args.len > 5) try std.fmt.parseInt(usize, args[5], 10) else 32768;
     const new = if (args.len > 6) try std.fmt.parseInt(usize, args[6], 10) else 64;
 
@@ -49,6 +66,8 @@ pub fn main(init: std.process.Init) !u8 {
     const e = try ink.engine.Engine.init(gpa, io, &driver, args[2], place.rank, place.world, .{ .capacity = ink.native_exl3.capacity(context) });
     defer e.deinit();
     if (place.world > 1) {
+        try cuda.tp_watch.start(io, place.rank, place.world); // TF_RANK_SECRET_FILE's key proven before NCCL
+        cuda.tp_watch.ended(); // a check run: a rank that finishes first and closes its line stops no other
         group = try cuda.tp_group.Group.open(&driver, place.rank, place.world);
         try group.?.openRoce(gpa, io, &driver, e.stream, e.roceBytes());
         e.exchange = .{ .nccl = .{ .lib = &group.?.lib, .comm = group.?.comm, .group = &group.? } };
@@ -62,7 +81,7 @@ pub fn main(init: std.process.Init) !u8 {
         e.graphs.settings.on = false;
         var json: std.ArrayList(u8) = .empty;
         try json.appendSlice(a, "{");
-        for (list.items, 0..) |t, i| {
+        for (list, 0..) |t, i| {
             const toks = try greedy(e, a, t.ids, new);
             try json.print(a, "{s}\"{s}\": [", .{ if (i > 0) ", " else "", t.name });
             for (toks, 0..) |x, j| try json.print(a, "{s}{d}", .{ if (j > 0) ", " else "", x });
@@ -77,7 +96,7 @@ pub fn main(init: std.process.Init) !u8 {
     const Case = struct { k: usize, steps: usize, at: usize };
     var cases: std.ArrayList(Case) = .empty;
     for ([_]usize{ 1, 2, 3, 4, 8 }) |k| try cases.append(a, .{ .k = k, .steps = 6, .at = 0 });
-    for (list.items) |t| if (t.ids.len >= 16390) {
+    for (list) |t| if (t.ids.len >= 16390) {
         try cases.append(a, .{ .k = 1, .steps = 8, .at = 16380 });
         try cases.append(a, .{ .k = 2, .steps = 8, .at = 16380 });
         break;
@@ -85,7 +104,7 @@ pub fn main(init: std.process.Init) !u8 {
     var pass: usize = 0;
     var total: usize = 0;
     for (cases.items) |cs| {
-        const diff = try graphCase(e, a, list.items, cs.k, cs.steps, cs.at);
+        const diff = try graphCase(e, a, list, cs.k, cs.steps, cs.at);
         total += cs.steps;
         pass += cs.steps - diff;
         if (r0) std.debug.print("case {d} streams from {s}: {d}/{d} steps equal\n", .{ cs.k, if (cs.at > 0) "16380" else "prompt end", cs.steps - diff, cs.steps });
