@@ -43,6 +43,16 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "contract_inkling2_loop_c_term")) return .l_term;
     if (std.mem.eql(u8, name, "contract_inkling2_loop_c_math")) return .l_math;
     if (std.mem.eql(u8, name, "contract_inkling2_loop_c_cr0")) return .l_cr0;
+    if (std.mem.eql(u8, name, "inkling2_dspark")) return .dsp;
+    if (std.mem.eql(u8, name, "contract_inkling2_dspark_upstream")) return .dsp_up;
+    if (std.mem.eql(u8, name, "contract_probe_dspark")) return .probe_dsp;
+    if (std.mem.eql(u8, name, "contract_inkling2_dspark_c_sum")) return .ds_sum;
+    if (std.mem.eql(u8, name, "contract_inkling2_dspark_c_add")) return .ds_add;
+    if (std.mem.eql(u8, name, "contract_inkling2_dspark_c_silu")) return .ds_silu;
+    if (std.mem.eql(u8, name, "contract_inkling2_dspark_c_gate")) return .ds_gate;
+    if (std.mem.eql(u8, name, "contract_inkling2_dspark_c_tie")) return .ds_tie;
+    if (std.mem.eql(u8, name, "contract_inkling2_dspark_c_merge")) return .ds_merge;
+    if (std.mem.eql(u8, name, "contract_inkling2_dspark_c_math")) return .ds_math;
     if (std.mem.eql(u8, name, "inkling2_glue")) return .glue2;
     if (std.mem.eql(u8, name, "inkling2_glue_tiny")) return .glue2_tiny;
     if (std.mem.eql(u8, name, "contract_inkling2_glue_upstream")) return .glue2_up;
@@ -112,6 +122,17 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "ink2_message", 11 },
         .{ "probe_tanh", 3 },
         .{ "probe_tanh4", 3 },
+        .{ "dsp_mix", 6 },
+        .{ "dsp_addnorm", 6 },
+        .{ "dsp_embed", 6 },
+        .{ "dsp_prep", 13 },
+        .{ "dsp_attn", 9 },
+        .{ "dsp_merge", 4 },
+        .{ "dsp_silu", 4 },
+        .{ "dsp_rnn_in", 6 },
+        .{ "dsp_gates", 4 },
+        .{ "dsp_step_a", 6 },
+        .{ "dsp_step_b", 6 },
         .{ "ink2_embed", 6 },
         .{ "ink2_mix", 17 },
         .{ "ink2_mix_norm", 16 },

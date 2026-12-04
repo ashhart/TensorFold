@@ -41,6 +41,9 @@ nGEN, and is embedded in the executables. Inkling 2 Mini's attention kernels and
 | [`zig/tests/xpu/contract_inkling2_loop{,_case,_gates,_msg}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_loop_{upstream,controls}.cl` | The loop's kernel contract on the card: host models, the frozen baseline kernels, each op's other path, the planted faults. |
 | [`zig/src/families/inkling2/xpu_state.zig`](../../zig/src/families/inkling2/xpu_state.zig), `xpu_state_shape.zig`, `xpu_snapshot.zig`, `xpu_state_test.zig` | Inkling 2 Mini's stream state (not served yet): the pool of slots (KV rings of every visit from `loop.CacheLayout`, the four bf16 conv states, the conv log), the per-key-head snapshot copy, and their host tests on Mini and Mini-tiny with a stand-in device. |
 | [`zig/tests/xpu/inkling2_state_check.zig`](../../zig/tests/xpu/inkling2_state_check.zig) | `tf-inkling2-state-check`: Mini's state on a card, a snapshot restored byte for byte with a planted fault the check must find. |
+| [`zig/kernels/xpu/inkling2/dspark.cl`](../../zig/kernels/xpu/inkling2/dspark.cl) | Inkling 2 Mini's DSpark drafter (not served yet): the eleven small kernels around ink2_proj's GEMMs (`dsp_mix`, `dsp_addnorm`, `dsp_embed`, `dsp_prep`, `dsp_attn`, `dsp_merge`, `dsp_silu`, `dsp_rnn_in`, `dsp_gates`, `dsp_step_a`, `dsp_step_b`). |
+| [`zig/src/families/inkling2/xpu_dspark.zig`](../../zig/src/families/inkling2/xpu_dspark.zig), `xpu_dspark_test.zig` | The drafter's geometry from the config's draft head, slot and context sizes, the launch order of an absorb and a draft, the launch plan of the kernels and its host tests with a stand-in launcher. |
+| [`zig/tests/xpu/contract_inkling2_dspark{,_case,_norms,_attn,_head}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_dspark_{upstream,controls}.cl` | The drafter kernels' contract on the card: host models, the frozen baseline kernels, rows apart, the planted faults. |
 | [`zig/src/core/contract/xe2_dpas.zig`](../../zig/src/core/contract/xe2_dpas.zig), `xe2_dpas_cases.zig`, [`zig/tests/xpu/xe2_dpas_check.zig`](../../zig/tests/xpu/xe2_dpas_check.zig), `zig/kernels/xpu/xe2_dpas.cl` | The Xe2 DPAS arithmetic as a host model, its corpus, and the checker that runs the card's DPAS against it. |
 | [`zig/kernels/xpu/qwen27/*.cl`](../../zig/kernels/xpu/qwen27) | OpenCL C kernels (section 5); `glue.cl` includes `glue_attn.cl` and `glue_quant.cl`. |
 | [`zig/tools/xpu/w4_ngen.cpp`](../../zig/tools/xpu/w4_ngen.cpp), `w4_prompt.hpp`, `w4a8_prompt.hpp` | nGEN generator of the prompt GEMMs (section 8). |
@@ -51,7 +54,7 @@ nGEN, and is embedded in the executables. Inkling 2 Mini's attention kernels and
 
 The serving path modifies no core file: it plugs into the core's lane host and its lone driver (`Lone.resumes`) as they
 are. The Inkling 2 kernel contract does touch the core's contract code (`core/contract.zig`, `inkling2_attn_ref.zig`,
-`xpu_records.zig` and `xpu_records_inkling2_{glue,loop}.zig`, the `xe2_dpas*` files), and `build.zig` and `zig/build/` add the XPU and contract steps.
+`xpu_records.zig` and `xpu_records_inkling2_{glue,loop,dspark}.zig`, the `xe2_dpas*` files), and `build.zig` and `zig/build/` add the XPU and contract steps.
 
 ## 2. Building
 
