@@ -344,11 +344,12 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
     defer parsed_index.deinit();
     const weight_map = try st.index.weightMap(parsed_index.value);
     const spelling = index_mod.ngramSpelling(weight_map);
+    const has_mtp = cfg.mtp.layers > 0 and index_mod.hasMtp(weight_map);
     const mtp_root = index_mod.mtpRoot(weight_map); // oMLX keeps the head outside language_model.
-    var ck_mtp = if (std.mem.eql(u8, mtp_root, "mtp")) try ckpt.Checkpoint.openModelPrefix(gpa, io, model_dir, "mtp.") else null;
+    var ck_mtp = if (has_mtp and std.mem.eql(u8, mtp_root, "mtp")) try ckpt.Checkpoint.openModelPrefix(gpa, io, model_dir, "mtp.") else null;
     defer if (ck_mtp) |*m| m.close();
     const ckm = if (ck_mtp) |*m| m else &ck;
-    try @import("pack_raw.zig").checkAll(&ck, ckm, &strict, &cfg, mtp_root, spelling); // the directly read tensors
+    try @import("pack_raw.zig").checkAll(&ck, ckm, &strict, &cfg, mtp_root, spelling, has_mtp); // the directly read tensors
     var buf: [256]u8 = undefined;
     var ple_layer: ?usize = null;
     for (0..cfg.layers) |i| {
@@ -427,12 +428,12 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
             const starts = try pleStarts(gpa, &ck, &cfg, pl, spelling);
             try decode.put("ple.starts", "U32", &.{8}, starts);
         }
-        if (draft_vocab) |vocab_path| {
+        if (has_mtp) if (draft_vocab) |vocab_path| {
             const ids = try draftIdList(gpa, io, vocab_path, cfg.vocab);
             report.draft_ids = ids.len;
             try putMtp(&decode, gpa, a, ckm, &ck, mtp_root, &cfg, ids, &report, wide);
             try decode.put("mtp.draft_ids", "U32", &.{ids.len}, ids);
-        }
+        };
         report.decode_tensors = decode.names.items.len;
         try decode.write(gpa, io, try std.fs.path.join(a, &.{ out_dir, "pack.safetensors" }), identity);
     }
@@ -458,7 +459,7 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
         try mlx.write(gpa, io, try std.fs.path.join(a, &.{ out_dir, "pack_mlx.safetensors" }), identity);
     }
     // pack_mtp_mlx.safetensors: the MTP head's prompt projections, independent of the draft vocabulary.
-    if (cfg.mtp.layers > 0) {
+    if (has_mtp) {
         var mtp_mlx = Out.init(gpa);
         defer mtp_mlx.deinit();
         const mtp_stem = try std.fmt.allocPrint(a, "{s}.layers.0", .{mtp_root});
@@ -545,4 +546,5 @@ pub const compareFile = pio.compareFile;
 test {
     _ = @import("pack_test.zig");
     _ = @import("pack_hc_test.zig");
+    _ = @import("pack_text_only_test.zig");
 }
