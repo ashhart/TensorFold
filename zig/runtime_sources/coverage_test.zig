@@ -269,3 +269,7 @@ test "Metal runtime source coverage: simulated macOS 26 and 27 gate tensor-unit 
         try std.testing.expectEqual(@as(usize, @intFromBool(case.eligible)), origins);
     }
 }
+
+test "Metal runtime source emitter argument contracts" {
+    _ = inventory.emit_args;
+}

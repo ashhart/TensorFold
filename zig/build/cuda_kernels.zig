@@ -252,6 +252,13 @@ pub const kernels = [_]Kernel{
     .{ .name = "fn_int4", .flags = &.{"-O3"} }, // GPTQ int4 g128 routed experts and lm_head (fn_int4.cu)
 };
 
+/// Production CUDA images constructed beside the main catalog by cuda.zig.
+pub const standalone = [_]Kernel{
+    .{ .name = "h3", .flags = &.{"-O3"} },
+    .{ .name = "h3_image_decoder", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
+    .{ .name = "h3_image_prompt", .flags = &.{"-O3"}, .min_sm = 80 },
+};
+
 /// torch.utils.cpp_extension's own nvcc flags (torch 2.13): C++20 and which half/bf16 operators the headers define.
 pub const torch_flags = [_][]const u8{
     "-D__CUDA_NO_HALF_OPERATORS__",

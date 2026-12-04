@@ -31,6 +31,7 @@ pub fn main(init: std.process.Init) !void {
         "var log_err_count: usize = 0;\n" ++
             "var tf_filters: std.ArrayList([]const u8) = .empty;\n" ++
             "var tf_selected: std.ArrayList(usize) = .empty;\n" ++
+            "var tf_selected_ready: bool = false;\n" ++
             "var tf_shard_index: usize = 0;\n" ++
             "var tf_shard_count: usize = 1;\n" ++
             "fn tfIsUnnamed(name: []const u8) bool {\n" ++
@@ -50,6 +51,14 @@ pub fn main(init: std.process.Init) !void {
             "fn tfSelected(name: []const u8, index: usize) bool {\n" ++
             "    if (tf_shard_count > 1 and (index % tf_shard_count) != tf_shard_index) return false;\n" ++
             "    return tfMatches(name);\n" ++
+            "}\n" ++
+            "fn tfEnsureSelected() !void {\n" ++
+            "    if (tf_selected_ready) return;\n" ++
+            "    tf_selected.clearRetainingCapacity();\n" ++
+            "    for (builtin.test_functions, 0..) |test_fn, orig_i| {\n" ++
+            "        if (tfSelected(test_fn.name, orig_i)) try tf_selected.append(std.heap.page_allocator, orig_i);\n" ++
+            "    }\n" ++
+            "    tf_selected_ready = true;\n" ++
             "}",
         1,
     );
@@ -91,10 +100,7 @@ pub fn main(init: std.process.Init) !void {
             "                    expected_panic_msg.* = 0;\n" ++
             "                }",
         "                const test_fns = builtin.test_functions;\n" ++
-            "                tf_selected.clearRetainingCapacity();\n" ++
-            "                for (test_fns, 0..) |test_fn, orig_i| {\n" ++
-            "                    if (tfSelected(test_fn.name, orig_i)) try tf_selected.append(std.heap.page_allocator, orig_i);\n" ++
-            "                }\n" ++
+            "                try tfEnsureSelected();\n" ++
             "                const names = try gpa.alloc(u32, tf_selected.items.len);\n" ++
             "                defer gpa.free(names);\n" ++
             "                const expected_panic_msgs = try gpa.alloc(u32, tf_selected.items.len);\n" ++
@@ -116,7 +122,8 @@ pub fn main(init: std.process.Init) !void {
         a,
         out,
         "                const test_fn = builtin.test_functions[index];",
-        "                const test_fn = builtin.test_functions[tf_selected.items[index]];",
+        "                try tfEnsureSelected();\n" ++
+            "                const test_fn = builtin.test_functions[tf_selected.items[index]];",
         1,
     );
 
