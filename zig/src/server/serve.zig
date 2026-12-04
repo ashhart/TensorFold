@@ -259,7 +259,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .slide_forget_fail = s.forget_fail,
         .cortheon = args.cortheon,
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
-        .saved_conversations = args.learn_conversations,
+        .saved_conversations = args.learn_conversations or (args.spill_gib orelse 0) > 0, // --spill-gib keeps conversations on disk too: /v1/imprint (its forget) answers for them
         .confidential = args.confidential,
         .handover = args.handover,
         .identity = s.identity,

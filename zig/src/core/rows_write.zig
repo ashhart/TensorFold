@@ -143,6 +143,7 @@ pub fn step(r: *Rows) bool {
 
 /// Reconcile finished jobs and advance sliced gather for at least one file and at most `budget_ns`.
 pub fn stepBudget(r: *Rows, budget_ns: i128) bool {
+    r.expire(false);
     if (r.sync_writes) return sync.step(r);
     reap(r);
     if (r.stopped) return false;
@@ -263,7 +264,7 @@ pub fn reap(r: *Rows) void {
 fn publish(r: *Rows, j: *io.Job) !void {
     if (r.find(j.name)) |_| return;
     if (!complete(r, j)) return error.MissingBlock;
-    var s: store.State = .{ .name = j.name, .at = j.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = j.files[j.files.len - 1].bytes, .rows = 0, .used = 0, .shared = j.shared };
+    var s: store.State = .{ .name = j.name, .at = j.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = j.files[j.files.len - 1].bytes, .rows = 0, .used = 0, .shared = j.shared, .written_s = store.wallSeconds() };
     s.tokens = try r.gpa.dupe(u32, j.tokens);
     errdefer r.gpa.free(s.tokens);
     s.spans = try r.gpa.dupe(@import("cache_modes.zig").Span, j.spans);
@@ -417,6 +418,9 @@ fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {
         if (!w.fitsEviction(charge)) return if (may_wait and w.busyEviction(charge)) error.StagingBusy else error.StagingFull;
         const reserved = w.reserved();
         if (!r.budget(bytes + reserved)) return error.DailyBudgetSpent;
+        // the free-disk floor first: a write the floor refuses anyway must not evict states to make room for it
+        if (r.admission.waiting(r.dir)) return error.UnderFreeDiskFloor;
+        if (r.admission.shortfall(r.dir, bytes)) |short| if (short > r.overCap(bytes + reserved)) return error.UnderFreeDiskFloor;
         if (!r.room(bytes + reserved)) return error.OverCap;
         try slice.promisedForEviction(r, w, r.gpa, &promised); // a fence inside room frees the blocks cancelled jobs promised
         var again_count: usize = 0;
