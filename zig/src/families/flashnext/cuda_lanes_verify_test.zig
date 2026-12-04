@@ -12,9 +12,19 @@ const Log = struct {
     calls: [16]usize = undefined,
     n: usize = 0,
     draw_groups: usize = 0,
+    /// Each penalize call: its windows, then 1000 if shared (the order against passes and draws in `order`).
+    pens: [8]usize = undefined,
+    pens_n: usize = 0,
+    order: [32]u8 = undefined, // 'v' a pass, 'p' penalties, 'd' a draw group or a lone draw
+    order_n: usize = 0,
+    fn mark(l: *Log, c: u8) void {
+        l.order[l.order_n] = c;
+        l.order_n += 1;
+    }
     fn add(l: *Log, v: usize) void {
         l.calls[l.n] = v;
         l.n += 1;
+        l.mark('v');
     }
 };
 
@@ -37,8 +47,11 @@ const Owner = struct {
         }
         pub fn drawsMany(o: Ops, _: u64, _: []const *mtp.Draft, _: []const ?mtp.Sampling, _: []const []const u32, _: []const []u32) !void {
             o.log.draw_groups += 1;
+            o.log.mark('d');
         }
-        pub fn draws(_: Ops, _: *mtp.Draft, _: anytype, _: []const u32, _: []u32) !void {}
+        pub fn draws(o: Ops, _: *mtp.Draft, _: anytype, _: []const u32, _: []u32) !void {
+            o.log.mark('d');
+        }
     };
     log: Log = .{},
     lanes_: [4]Lane = .{ .{}, .{}, .{}, .{} },
@@ -50,6 +63,12 @@ const Owner = struct {
         for (&o.streams, 0..) |*x, i| if (x == s) return &o.lanes_[i];
         return error.UnknownStream;
     }
+    pub fn penalize(o: *Owner, _: []const be.Window, which: []const usize, ds: []const *mtp.Draft, shared: bool) !void {
+        try t.expectEqual(which.len, ds.len);
+        o.log.pens[o.log.pens_n] = which.len + @as(usize, if (shared) 1000 else 0);
+        o.log.pens_n += 1;
+        o.log.mark('p');
+    }
     pub fn tri(_: *Owner) u8 {
         return 0;
     }
@@ -59,6 +78,11 @@ const Owner = struct {
 };
 
 fn run(o: *Owner, rows: []const usize, cap: usize) !void {
+    return runPenalized(o, rows, cap, &.{});
+}
+
+/// `penalized`: the windows whose streams have presence or frequency penalties.
+fn runPenalized(o: *Owner, rows: []const usize, cap: usize, penalized: []const usize) !void {
     var wins: [4]be.Window = undefined;
     var out: [4]be.Verified = undefined;
     var sampled: [4][mtp.max_rows]u32 = undefined;
@@ -66,6 +90,7 @@ fn run(o: *Owner, rows: []const usize, cap: usize) !void {
     var row_ids: [4][mtp.max_rows]u32 = undefined;
     for (rows, 0..) |r, i| {
         o.streams[i].sampling = null;
+        o.streams[i].penalties = if (std.mem.indexOfScalar(usize, penalized, i) != null) .{ .presence = 1.5 } else .{};
         wins[i] = .{ .stream = &o.streams[i], .pending = 0, .held = @intCast(r - 1), .tokens = &.{}, .parents = null, .positions = &.{} };
         out[i] = .{ .sampled = &sampled[i], .drafts = &.{} };
         drafted[i] = i;
@@ -98,4 +123,21 @@ test "shared verify dispatch: at TP=2 a group goes to the ranks, a lone window a
     try run(&o, &.{ 2, 3, 2 }, 64);
     try t.expectEqualSlices(usize, &.{3}, o.log.calls[0..o.log.n]);
     try t.expectEqual(@as(usize, 1), o.log.draw_groups);
+}
+
+test "shared verify dispatch: penalized windows are lowered after their pass and before any draw; none: no call" {
+    var o: Owner = .{};
+    try run(&o, &.{ 2, 3, 2 }, 64);
+    try t.expectEqual(@as(usize, 0), o.log.pens_n);
+    // a shared pass: one call over the group, shared, between the pass and the group's draws
+    try runPenalized(&o, &.{ 2, 3, 2 }, 64, &.{1});
+    try t.expectEqualSlices(usize, &.{1003}, o.log.pens[0..o.log.pens_n]);
+    try t.expectEqualStrings("vpd", o.log.order[0..o.log.order_n]);
+    // a split group: each lone pass, then its penalties, then its lone draw
+    try runPenalized(&o, &.{ 3, 3 }, 4, &.{ 0, 1 });
+    try t.expectEqualSlices(usize, &.{ 1, 1 }, o.log.pens[0..o.log.pens_n]);
+    try t.expectEqualStrings("vpdvpd", o.log.order[0..o.log.order_n]);
+    // a group with no penalized window in it makes no call
+    try runPenalized(&o, &.{ 3, 3 }, 4, &.{1});
+    try t.expectEqualStrings("vdvpd", o.log.order[0..o.log.order_n]);
 }

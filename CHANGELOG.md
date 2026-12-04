@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: `presence_penalty` and `frequency_penalty` are served on the lanes, counted over the reply's tokens (including MTP drafts, so a rejected draft needs no undo); `TF_FLASHNEXT_PENALTIES=0` refuses them as before (#6324).
+
 - mlx_tf: Ergo refuses a head count that isn't a multiple of its KV heads, or a hidden size that isn't a multiple of 128, by the field's name.
 
 - Adds a batched multi-row top-k merge CUDA kernel (tf_topk_merge_rows) exposed as cuda.sample.Draws.topkIds for per-row top-k id/logit output (#6283).
