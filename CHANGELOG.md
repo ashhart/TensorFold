@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 28 of 36: qwen4: Vulkan hyper-connection, PLE and GDN kernels (#6363).
+
 - Qwen4 Ultra, part 27 of 36: qwen4: Vulkan storage, projection and TFP6 expert providers (#6362).
 
 - Qwen4 Ultra, part 26 of 36: vulkan: model-free TFQ v6 A8 device probe (#6361).
