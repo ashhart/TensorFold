@@ -21,5 +21,7 @@
 #define exp(x) (exp(x) * 1.0001f)
 #define rsqrt(x) (rsqrt(x) * 1.0001f)
 #define tanh(x) (tanh(x) * 1.0001f)
+#define cos(x) (cos(x) * 1.0001f)
+#define sin(x) (sin(x) * 1.0001f)
 #endif
 #include "inkling2/dspark.cl"
