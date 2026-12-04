@@ -113,29 +113,12 @@ pub const Sampler = struct {
         args.add(@as(u64, 0));
     }
 
-    /// Active shared windows can exceed the original sampled window; identity retains the original allocation.
-    pub fn prepareProcessor(s: *Sampler, stream: cuda.Stream, rows: usize) !void {
-        if (rows > @import("cuda_repetition.zig").max_rows) return error.WindowTooWide;
-        if (s.repetition_draw == null) {
-            const draw_kernel = try s.module.function("tf_draw_repetition");
-            const greedy_kernel = try s.module.function("tf_greedy_repetition");
-            s.repetition_draw = draw_kernel;
-            s.repetition_greedy = greedy_kernel;
-        }
-        if (rows <= s.rows) return;
-        try stream.synchronize();
-        var full = try cuda.DeviceBuffer.alloc(s.d, rows * s.vocab * 2);
-        errdefer full.free();
-        var tok = try cuda.DeviceBuffer.alloc(s.d, rows * 4);
-        errdefer tok.free();
-        const prob = try cuda.DeviceBuffer.alloc(s.d, rows * 4);
-        s.full.free();
-        s.tok.free();
-        s.prob.free();
-        s.full = full;
-        s.tok = tok;
-        s.prob = prob;
-        s.rows = rows;
+    /// Loads the active entry points once; the identity path keeps the original allocation untouched.
+    pub fn prepareProcessor(s: *Sampler, rows: usize) !void {
+        if (rows > s.rows or rows > @import("cuda_repetition.zig").max_rows) return error.WindowTooWide;
+        if (s.repetition_draw != null) return;
+        s.repetition_draw = try s.module.function("tf_draw_repetition");
+        s.repetition_greedy = try s.module.function("tf_greedy_repetition");
     }
 
     /// The transform stays F32 inside the selected kernel; the whole BF16 input rows remain unchanged.
