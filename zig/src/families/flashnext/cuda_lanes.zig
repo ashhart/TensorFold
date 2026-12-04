@@ -33,6 +33,8 @@ pub fn Namespace(comptime Tri: type) type {
         /// The prompt cache's copies of a stream's state (cuda_snap.zig), called with `Loaded.target`.
         pub const snap_bytes = snaps.bytes;
         pub const snap_repeat_min: u32 = 16;
+        /// Any row's state is exact (cuda_lanes_snap.zig), so the proven message starts keep states by default.
+        pub const snap_message_starts: u8 = 4;
         pub const snap_intermediate = snap.ladder;
         pub const snap_save = snaps.save;
         pub const snap_restore = snaps.restore;
