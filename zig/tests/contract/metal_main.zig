@@ -527,6 +527,9 @@ pub fn main(init: std.process.Init) !u8 {
     defer idol_dino.destroy();
     const idol_birefnet = try @import("metal_idol_birefnet.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer idol_birefnet.destroy();
+    var dory_suite: @import("metal_dory.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer dory_suite.deinit();
+    try dory_suite.collect(o.only);
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
