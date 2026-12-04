@@ -24,15 +24,22 @@ pub const Geometry = struct {
 };
 
 /// Refusals of a config the kernels cannot serve, each named for what it lacks.
-pub const Refusal = error{UnsupportedNormsHidden};
+pub const Refusal = error{ UnsupportedNormsHidden, UnsupportedNormsSources };
 
-/// A checkpoint's geometry from its parsed text config, refusing by name, `why` set, a width the kernels lack.
+/// A checkpoint's geometry from its text config, refusing by name (`why` set) a width or block count the kernels lack.
 pub fn geometry(t: *const config.Text, why: *config.Why) Refusal!Geometry {
     if (t.hidden % width_step != 0) {
         why.set("hidden_size {d} is not a multiple of {d}: HIP-RMS-W32 gives each of 32 lanes whole chunks of 8", .{ t.hidden, width_step });
         return error.UnsupportedNormsHidden;
     }
-    const blocks = std.math.divCeil(u32, t.layers, t.block) catch unreachable; // config.zig refuses a block of 0
+    const blocks = std.math.divCeil(u32, t.layers, t.block) catch {
+        why.set("block size {d} must be at least 1 to bound residual sources", .{t.block});
+        return error.UnsupportedNormsSources;
+    };
+    if (blocks > max_blocks) {
+        why.set("{d} completed blocks exceed the {d} blocks HIP-AR-SHARES holds", .{ blocks, max_blocks });
+        return error.UnsupportedNormsSources;
+    }
     return .{ .hidden = t.hidden, .eps = t.eps, .sources = blocks + 1 };
 }
 

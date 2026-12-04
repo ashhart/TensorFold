@@ -105,6 +105,17 @@ test "inkling2 norms hip: a hidden size that is not a multiple of 256 is refused
     try has(&why, "HIP-RMS-W32");
 }
 
+test "inkling2 norms hip: a zero block size or more than eight completed blocks is refused by name" {
+    var text = try parsed("fixtures/mini_config.json");
+    var why: config.Why = .{};
+    text.block = 0;
+    try t.expectError(error.UnsupportedNormsSources, k.geometry(&text, &why));
+    try has(&why, "block size 0");
+    text.block = 2; // 24 layers in blocks of 2: twelve completed blocks, past max_blocks (8)
+    try t.expectError(error.UnsupportedNormsSources, k.geometry(&text, &why));
+    try has(&why, "12 completed blocks");
+}
+
 test "inkling2 norms hip: HIP-RETRIEVE-W32's scale is binary32(1 / sqrt(hidden)): 1/48 for Mini, 1/16 for tiny-inkling2-mini" {
     try t.expectEqual(@as(f32, @floatCast(@as(f64, 1.0) / 48.0)), k.queryScale(2304));
     try t.expectEqual(@as(f32, 1.0 / 16.0), k.queryScale(256));
