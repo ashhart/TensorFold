@@ -15,7 +15,7 @@ pub const ar_symbol = "tf_ink2_mlp_partial_ar_steer";
 pub const norm_symbol = "tf_ink2_mlp_partial_ar_norm_steer";
 
 /// The steer kernels' arguments: the elements and the strength.
-pub const Args = extern struct { count: u32, alpha: f32 };
+pub const Args = extern struct { count: u32, hidden: u32, alpha: f32 };
 /// The fused launch's arguments: main's rows, sources and queries, then the strength.
 pub const ArArgs = extern struct { rows: u32, sources: u32, queries: u32, alpha: f32 };
 pub const NormArgs = extern struct { rows: u32, sources: u32, alpha: f32 };
@@ -67,7 +67,7 @@ pub const Plan = struct {
         std.debug.assert(count > 0 and count % hidden == 0);
         e.setPipeline(p.pipe);
         inline for (.{ t, x, out, d }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        e.setValue(Args{ .count = @intCast(count), .alpha = p.alpha }, 4);
+        e.setValue(Args{ .count = @intCast(count), .hidden = hidden, .alpha = p.alpha }, 4);
         e.dispatchThreads(mtl.Size.of(count, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
