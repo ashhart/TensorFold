@@ -35,7 +35,7 @@ pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, threa
     // a drafted window's rollback alone: pass 0 keeps in the window's Keep, each extra pass in its Keep.loop
     if (self.hooks.keep) |kp| if (!batch_lanes.rollbackOnly(kp)) return error.LoopAdapterUnsupportedPass;
     for (self.lanes) |l| if (l.keep) |kp| if (!batch_lanes.rollbackOnly(kp)) return error.LoopAdapterUnsupportedPass;
-    try lp.scratch.ensure(lp.driver, s.cap, if (sharedWidth(lp)) |w| w else 32);
+    try ready(lp, s.cap);
     const base_seq = self.seq;
     const base_lanes = self.lanes;
     const Lane = std.meta.Child(@TypeOf(self.lanes));
@@ -106,6 +106,11 @@ pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, threa
         try self.moeAdds(layer, keep);
         self.pending = layer;
     }
+}
+
+/// The adapter's scratch at a pass scratch of `cap` rows, before a graph's key reads it (no allocation in a capture).
+pub fn ready(lp: *Loop, cap: usize) !void {
+    try lp.scratch.ensure(lp.driver, cap, if (sharedWidth(lp)) |w| w else 32);
 }
 
 fn sharedWidth(lp: *const Loop) ?usize {

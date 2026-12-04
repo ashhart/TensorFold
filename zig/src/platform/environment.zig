@@ -288,6 +288,8 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_SHARD_HEAD", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_FLASHNEXT_FUSED_SPLIT", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_FLASHNEXT_PENALTIES", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1; CUDA lanes: presence_penalty and frequency_penalty served; 0 refuses them as before)" },
+    .{ .name = "TF_FLASHNEXT_LOOP_GRAPHS", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1; --loop-adapter at two passes or more: verify, shared-window and rollback graphs)" },
+    .{ .name = "TF_FLASHNEXT_LOOP_LATE", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1; --loop-adapter at two passes or more: pending DeltaNet rows a slot, TF_FLASHNEXT_KEEP_LATE)" },
     .{ .name = "TF_FLASHNEXT_ATTN_LANES", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_FLASHNEXT_WARM_AHEAD", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_FLASHNEXT_WARM_ASYNC", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (1 runs TF_FLASHNEXT_WARM_AHEAD file hints on a scoped helper thread; default 0)" },
