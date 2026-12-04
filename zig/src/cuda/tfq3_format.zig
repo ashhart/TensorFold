@@ -39,6 +39,13 @@ pub const TfpnTensorMeta = extern struct {
 pub const TfpwHeader = format.LayerHeader;
 pub const TfpwExpertMeta = format.ExpertMeta;
 
+/// Returns four when every validated expert uses the four-bit format.
+pub fn uniformBits(metas: []align(1) const TfpwExpertMeta) u32 {
+    if (metas.len == 0) return 0;
+    for (metas) |m| if (m.b_bits != 4) return 0;
+    return 4;
+}
+
 comptime {
     if (@sizeOf(TfpnTensorMeta) != 128) @compileError("TfpnTensorMeta must be 128 bytes");
 }
