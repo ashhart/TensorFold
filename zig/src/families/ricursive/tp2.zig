@@ -12,7 +12,7 @@ pub const stop = @import("tp2_stop.zig");
 pub fn placementWeightBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
     _ = drafts;
     const total = try shardBytes(a, io, dir);
-    try forward.admit(121, world, rank);
+    try forward.admit(null, world, rank); // the device's SM is checked when the rank opens it
     const path = try std.fs.path.join(a, &.{ dir, "config.json" });
     defer a.free(path);
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 22));
@@ -47,6 +47,8 @@ test "ricursive two-rank admission: sm_121 at exactly two ranks" {
     for ([_]u32{ 80, 86, 89, 90, 100, 120 }) |sm| try std.testing.expectError(error.RicursiveRequiresSm121, forward.admit(sm, 2, 0));
     for ([_]usize{ 0, 1, 3, 4, 8 }) |w| try std.testing.expectError(error.RicursiveNeedsTwoRanks, forward.admit(121, w, 0));
     try std.testing.expectError(error.RicursiveRankPastWorld, forward.admit(121, 2, 2));
+    try forward.admit(null, 2, 1); // placement, before any device is open
+    try std.testing.expectError(error.RicursiveNeedsTwoRanks, forward.admit(null, 1, 0));
 }
 
 test "ricursive hello: both ranks refuse unless each sent a hello with the same slots and context" {

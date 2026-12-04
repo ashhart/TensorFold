@@ -29,8 +29,8 @@ pub const Cache = struct { kv: cuda.DeviceBuffer, ring: usize };
 pub const Place = struct { rank: usize = 0, world: usize = 2 };
 
 /// What has been validated: sm_121 (GB10) at exactly two ranks; every other SM or rank count is refused by name.
-pub fn admit(sm: u32, world: usize, rank: usize) !void {
-    if (sm != 121) return error.RicursiveRequiresSm121;
+pub fn admit(sm: ?u32, world: usize, rank: usize) !void {
+    if (sm != null and sm.? != 121) return error.RicursiveRequiresSm121; // null: no device open yet (placement)
     if (world != 2) return error.RicursiveNeedsTwoRanks;
     if (rank >= world) return error.RicursiveRankPastWorld;
 }
