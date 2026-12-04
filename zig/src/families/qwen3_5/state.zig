@@ -110,6 +110,7 @@ pub const Cache = struct {
         for (&self.blocks, scratch.snapshots) |*b, snapshot| {
             if (b.* == .delta) {
                 const d = b.delta;
+                // a recurrence a row only when recorded, else just the last at slot 0; a conv window every row
                 const saved = if (record) base + rows - 1 else 0;
                 bl.copy(snapshot.?.recurrence, saved * delta_bytes, d.recurrence, 0, delta_bytes);
                 bl.copy(snapshot.?.conv, (base + rows - 1) * conv_bytes, d.conv, 0, conv_bytes);
