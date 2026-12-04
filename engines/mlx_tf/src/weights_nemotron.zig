@@ -35,7 +35,10 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
         if (es_opt != null and eb_opt != null) {
             const es = es_opt.?;
             const eb = eb_opt.?;
+            if (es.rank == 0) return error.InvalidCheckpoint;
             const e_groups = es.shape[es.rank - 1];
+            if (e_groups == 0 or e_groups > c.hidden_size) return error.InvalidCheckpoint;
+            if (c.hidden_size / e_groups > std.math.maxInt(u16)) return error.InvalidCheckpoint;
             const e_gs: u16 = @intCast(c.hidden_size / e_groups);
             if (ew.bytes.len % (c.vocab_size * 4) != 0) return error.InvalidCheckpoint;
             const e_words = ew.bytes.len / (c.vocab_size * 4);

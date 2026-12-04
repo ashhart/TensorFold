@@ -190,7 +190,7 @@ pub fn loadPerExpertStacked(
             if (es.elemCount() < s_ecount or eb.elemCount() < s_ecount) return error.ShapeMismatch;
         }
 
-        if (bits == 4 and (gs == 32 or gs == 64 or gs == 128)) {        if (bits == 4 and (gs == 32 or gs == 64 or gs == 128)) {
+        if (bits == 4 and (gs == 32 or gs == 64 or gs == 128)) {
             const w_esize = e0_w.bytes.len;
             const is_bf16 = (s0.dtype != .f16);
 
