@@ -338,10 +338,11 @@ test "an identity under /tmp takes its lock once: a second hold is busy until th
     again.release();
 }
 
-/// A non-empty lock file in `dir`, as Windows keeps an identity's lock (POSIX locks the folder itself).
+/// A non-empty lock file in `dir`, as Windows keeps an identity's lock (POSIX locks the folder itself); none held now.
 fn putLock(dir: []const u8) !void {
     var buf: [600]u8 = undefined;
-    const fd = platform.c.open(try std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, platform.folder_lock.lock_file }, 0), .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(platform.c.mode_t, 0o600));
+    // opened, never re-created: Windows refuses CREATE_ALWAYS over the hidden lock file the lease made (access denied)
+    const fd = platform.c.open(try std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, platform.folder_lock.lock_file }, 0), .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(platform.c.mode_t, 0o600));
     if (fd < 0) return error.TestFile;
     defer _ = platform.c.close(fd);
     if (platform.c.write(fd, "lock", 4) != 4) return error.TestFile;
@@ -384,10 +385,12 @@ test "a sweep past the cap keeps a held identity's lock file and removes an unhe
     for (&others, &ob, [_]u64{ 2, 3 }) |*o, *b, id| {
         o.* = try identityDir(b, root, id);
         const tokens = [_]u32{ 3, 1, 4, @intCast(id) };
-        var m = try Imprint.open(a, root, id, cap);
-        defer m.deinit();
-        try m.add(Imprint.keyOf(&tokens), 3, &tokens, &.{}, 64);
-        try putLock(o.*);
+        {
+            var m = try Imprint.open(a, root, id, cap);
+            defer m.deinit();
+            try m.add(Imprint.keyOf(&tokens), 3, &tokens, &.{}, 64);
+        }
+        try putLock(o.*); // after the lease: a Windows byte-range lock refuses another handle's write under it
     }
     const held = (try @import("lanes").learned_dirs.lockIdentity(others[0], false)).?;
     {
