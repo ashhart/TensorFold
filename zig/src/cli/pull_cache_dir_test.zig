@@ -65,7 +65,8 @@ test "pull names the default hub folder when it is a plain file, and says HOME c
     var c = try Case.init(arena.allocator(), client_io.io(), &tmp);
     try tmp.dir.createDirPath(c.io, ".cache/huggingface");
     try tmp.dir.writeFile(c.io, .{ .sub_path = ".cache/huggingface/hub", .data = "" });
-    const hub_path = try c.path(".cache/huggingface/hub");
+    // spelled as hub.cacheDir joins it: one separator throughout, as the diagnostic prints it on every system
+    const hub_path = try std.fs.path.join(c.a, &.{ c.root, ".cache", "huggingface", "hub" });
     const text = try c.refused();
     try expectHas(text, try std.fmt.allocPrint(c.a, "the model cache folder {s} cannot be made: {s} is a file, not a folder", .{ hub_path, hub_path }));
     try expectHas(text, "the cache comes from HOME");
@@ -100,7 +101,9 @@ test "pull names HF_HOME when it is a plain file, from the token path it reads f
     try c.env.put("HF_HOME", try c.path("hf-home"));
     const text = try c.refused();
     try expectHas(text, try std.fmt.allocPrint(c.a, "{s} is a file, not a folder", .{try c.path("hf-home")}));
-    try expectHas(text, "the path comes from HF_HOME");
+    // Windows opens a path through a file as not found, which the token read takes as no token: the cache refuses next
+    const origin = if (@import("builtin").os.tag == .windows) "the cache comes from HF_HOME" else "the path comes from HF_HOME";
+    try expectHas(text, origin);
 }
 
 test "blockedBy finds the first plain file on a path, and nothing on a clear or missing one" {
