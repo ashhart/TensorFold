@@ -44,6 +44,8 @@ pub const Fake = struct {
     live: usize = 0,
     spare_bytes: u64 = 0,
     peer: ?*Peer = null, // speed-up mode's rank 1: it keeps the same states and drops them only when a request names them
+    after_write: ?*const fn (ctx: *anyopaque) void = null, // a test's step once a learned payload is on disk
+    after_ctx: *anyopaque = undefined,
 
     pub const State = struct { at: u32, sum: u64 };
 
@@ -112,6 +114,7 @@ pub const Fake = struct {
         if (fd < 0) return error.WriteFailed;
         defer _ = platform.c.close(fd);
         try imprint.writeAll(fd, std.mem.asBytes(@as(*State, @ptrCast(@alignCast(saved)))));
+        if (f.after_write) |step| step(f.after_ctx);
     }
     fn readFn(ptr: *anyopaque, dir: [:0]const u8, key: u64, at: u32) anyerror!Saved {
         const f = of(ptr);
