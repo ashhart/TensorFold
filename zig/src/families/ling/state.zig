@@ -50,6 +50,8 @@ pub const Att = struct {
 };
 /// MLA's cache row: the 512-wide latent, then the 64 roped key columns.
 pub const cache_width = 512 + graph.ops.rope_width;
+/// b.ol's bytes a row and head: bf16 [512], which the expanded prompt form reuses for its fp32 carry.
+pub const ol_head_bytes = 512 * 2;
 /// kv_a's output row: the cache width, or the 640 an EXL3 pack pads it to.
 pub const kv_rows = 640;
 
@@ -188,7 +190,7 @@ pub const Buffers = struct {
             rows * n * 2,                                    rows * n * 2,                 rows * n * 2,                                                                            rows * n * 4,
             rows * n * 2,                                    rows * n * 4,                 rows * H * 4,                                                                            rows * n * 4,
             rows * n * 2,                                    rows * ql * 2,                rows * ql * 2,                                                                           rows * HM * c.qkDim() * 2,
-            rows * kv_rows * 2,                              rows * cache_width * 2,       rows * HM * cache_width * 2,                                                             rows * HM * 512 * 2,
+            rows * kv_rows * 2,                              rows * cache_width * 2,       rows * HM * cache_width * 2,                                                             rows * HM * ol_head_bytes,
             rows * HM * c.v_dim * 2,                         rows * HM * 2,                pb[0],                                                                                   pb[1],
             pb[2],                                           4,                            8,                                                                                       rows * 2 * width * 2,
             rows * width * 2,                                rows * (width / 64 + 1) * 4,  rows * E * 4,                                                                            glue_router_ks * rows * E * 4,

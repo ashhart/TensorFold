@@ -19,7 +19,7 @@ pub const block_rows = 128;
 pub const carry_bytes = 128 * 4 + 2 * 4;
 
 comptime {
-    std.debug.assert(carry_bytes <= 512 * 2); // within b.ol's bf16 [512] a row and head (state.zig)
+    std.debug.assert(carry_bytes <= state.ol_head_bytes); // the carry fits b.ol's share of a row and head
 }
 
 /// Whether the fp32 carry of `rows` x `heads` at `ol` overlaps the bf16 output rows at `vn`.
