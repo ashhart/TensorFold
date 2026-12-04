@@ -213,6 +213,7 @@ test "Flash Next MTP lean prefill: d.out and dlogits poison survives with identi
     var engine: PieceEngine = .{ .table = .{}, .stream = &stream };
     var head: mtp.Head = undefined;
     head.draft.native = null;
+    head.draft.affine8 = null;
     const owner: PieceOwner = .{ .e = &engine, .tri = .{}, .h = &head };
     var scratch: PieceScratch = .{};
     var kernels: PieceKernels = undefined;
