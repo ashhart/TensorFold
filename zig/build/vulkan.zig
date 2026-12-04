@@ -30,6 +30,18 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     test_step.dependOn(ctx.host);
     const tfq6_host = b.addTest(.{ .root_module = module(b, b.graph.host, .debug, o) });
     b.step("vulkan-tfq6-host-test", "Compile and test native Vulkan operator ABIs without shader or GPU dependencies").dependOn(&b.addRunArtifact(tfq6_host).step);
+    const tfq6_probe = b.addExecutable(.{ .name = "tf-vulkan-tfq6-probe", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/vulkan/tfq6_a8_probe.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "vulkan", .module = ctx.vulkan },
+            .{ .name = "tfq6_format", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq6_format.zig"), .target = target, .optimize = optimize }) },
+        },
+    }) });
+    b.step("vulkan-tfq6-probe-build", "Build the model-free device probe for validated TFP6 SPIR-V assets").dependOn(&b.addInstallArtifact(tfq6_probe, .{}).step);
+
     vulkan_stages.probeSteps(&ctx);
     vulkan_stages.stage1(&ctx);
     vulkan_stages.stage2(&ctx);
