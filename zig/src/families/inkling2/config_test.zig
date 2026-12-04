@@ -236,6 +236,10 @@ test "a standard EXL3 quantization_config parses with an mcg or a 1.x mul1 codeb
     const bad = [_][]const u8{
         \\  "quantization_config": {"quant_method": "exl3", "version": "0.0.18", "codebook": "mul1"}
         ,
+        \\  "quantization_config": {"quant_method": "exl3", "version": "1.0.0-rc1", "codebook": "mul1"}
+        ,
+        \\  "quantization_config": {"quant_method": "exl3", "version": "1.x", "codebook": "mul1"}
+        ,
         \\  "quantization_config": {"quant_method": "exl3", "version": "1.6.6", "codebook": "3inst"}
         ,
         \\  "quantization_config": {"quant_method": "exl3", "version": "1.6.6"}
