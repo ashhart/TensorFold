@@ -213,6 +213,11 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .moe_down = try d.allocZero(chunk_cap * model.topk * model.hidden * 4),
         .sh_act = try d.allocZero(chunk_cap * @max(shp.sh_w, 16) * 2),
         .sh_out = try d.allocZero(chunk_cap * model.hidden * 4),
+        .sh_out_second = if (shp.pairedPartials()) try d.allocZero(chunk_cap * model.hidden * 4) else null,
+        .split_columns = if (shp.pairedPartials())
+            try d.allocZero(chunk_cap * @max(shp.gdn_vdim, shp.attn_odim, shp.sh_w) * 2)
+        else
+            null,
         .shard_logits = try d.allocZero(max_verify_rows * shp.vocab_per * 2),
     };
     if (has_mtp) {

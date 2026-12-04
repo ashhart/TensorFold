@@ -118,6 +118,10 @@ pub const TpShape = struct {
         return experts + embedding_and_head;
     }
 
+    pub fn pairedPartials(self: TpShape) bool {
+        return self.model.fp8 and self.tp == 2;
+    }
+
     pub fn draftSlice(self: TpShape, rk: usize, total: usize) struct { lo: usize, len: usize } {
         const per = (total + self.tp - 1) / self.tp;
         const lo = @min(total, rk * per);
