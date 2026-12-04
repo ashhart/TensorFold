@@ -5,7 +5,6 @@ const ple = @import("xpu_ple.zig");
 const host_pool = @import("host_pool.zig");
 const proposal_table = @import("proposal_table.zig");
 const st = @import("xpu_store.zig");
-const weights = @import("xpu_weights.zig");
 pub const geometry = st.geometry;
 
 pub const layers_n = st.layers_n;
