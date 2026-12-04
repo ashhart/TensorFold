@@ -1,8 +1,9 @@
 //! The Neural Engine's share of a prompt pass's MLP: intermediate columns in fp16, run by a worker thread.
-//! The ANE owns gate/up columns [0, columns) end to end and returns silu(gate)*up activations; the GPU
-//! computes the remaining columns and the whole down projection in fp32, so the share never holds a long
-//! reduction. Programs, requests, surfaces and the GPU<->worker event dance live in metal/ane_share.zig;
-//! this file owns the checkpoint dequant and MIL choice.
+//! The ANE owns gate/up columns [0, columns) and returns them raw (gate in plane rows [0, C), up in
+//! [C, 2C)); the GPU computes the remaining columns, every silu(gate)*up product in fp32, and the whole
+//! down projection, so the share never holds a fp16 product or a long reduction. Programs, requests,
+//! surfaces and the GPU<->worker event dance live in metal/ane_share.zig; this file owns the checkpoint
+//! dequant and MIL choice.
 const std = @import("std");
 const mtl = @import("metal");
 const ane = mtl.ane;
@@ -37,7 +38,7 @@ pub fn cacheBytes(s: *const Share) !u64 {
 }
 
 fn shape(columns: u32) share_mod.Shape {
-    return .{ .input = @intCast(c.hidden), .output = columns, .layers = @intCast(c.layers), .weights = 2 * @as(u64, columns) * c.hidden };
+    return .{ .input = @intCast(c.hidden), .output = 2 * columns, .layers = @intCast(c.layers), .weights = 2 * @as(u64, columns) * c.hidden };
 }
 
 /// Every layer's program from the affine rows, then the worker that runs them.
@@ -53,7 +54,7 @@ const Ctx = struct {
     columns: u32,
 };
 
-/// One layer's program: dequant the gate and up rows the share owns, then compile the activation slice.
+/// One layer's program: dequant the gate and up rows the share owns, then compile the projection slice.
 fn layer(ctx_any: *anyopaque, thread: usize, layer_index: usize) !ane.Program {
     _ = thread;
     const ctx: *Ctx = @ptrCast(@alignCast(ctx_any));
@@ -61,7 +62,7 @@ fn layer(ctx_any: *anyopaque, thread: usize, layer_index: usize) !ane.Program {
     const cols = ctx.columns;
     const weights = try ane.Blob.init(ctx.a, &.{ 2 * cols * h });
     defer weights.deinit(ctx.a);
-    const mil = try ane.actSlice(ctx.a, h, cols, width, weights.offsets[0]);
+    const mil = try ane.gateUpSlice(ctx.a, h, cols, width, weights.offsets[0]);
     defer ctx.a.free(mil);
     const w1 = weights.values(0, 2 * cols * h);
     var rows = Rows{ .a = ctx.a };
