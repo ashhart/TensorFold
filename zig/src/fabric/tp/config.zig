@@ -19,6 +19,9 @@ pub const Fallback = enum { nccl, @"error" };
 
 pub const Error = error{BadSetting};
 
+/// Where mailbox inboxes live (TF_TP_INBOX): host pinned region, IPC device memory, or auto with fallback.
+pub const Inbox = enum { host, device, auto };
+
 /// RoCE's per-write cap (roce_guard.max_write): on the roce backend a slot past it fails boot, never clamped.
 pub const max_rdma_write: usize = @import("roce_guard.zig").max_write;
 
@@ -42,10 +45,18 @@ pub const Config = struct {
     device: u32 = 0,
     backend: Backend = .nccl,
     mailbox_max_bytes: usize = 256 * 1024,
+    /// Most ranks `Session.open` gives the mailbox (2..mailbox.max_world); larger worlds use NCCL.
+    mailbox_ranks: u32 = 2,
     /// TF_TP_ROCE_CHUNKED_KB: `allGatherV` strides up to this go RoCE in ops of at most a slot (0: off).
     roce_chunked_bytes: usize = 0,
     /// A mailbox wait for the peer gives up after this long and poisons the transport (fail-stop).
     mailbox_timeout_ns: u64 = 120 * std.time.ns_per_s,
+    /// TF_TP_INBOX (Inbox): host keeps every existing family's region.
+    mailbox_inbox: Inbox = .host,
+    /// TF_TP_MAILBOX_LL_KB: two-rank calls up to this many bytes per rank use the LL kernel (0: off).
+    mailbox_ll_bytes: usize = 0,
+    /// TF_TP_MAILBOX_CE_KB: two-rank calls at or above this size per rank use the copy-engine path (0: off).
+    mailbox_ce_bytes: usize = 1024 * 1024,
     failfast: bool = true,
     /// After a failure: time for the HTTP threads to answer before exit 70.
     grace_ns: u64 = std.time.ns_per_s,
@@ -120,6 +131,12 @@ pub const Config = struct {
         }
         c.roce_chunked_bytes = 1024 * try int(usize, get, "TF_TP_ROCE_CHUNKED_KB", 0, 0, 64 * 1024);
         c.mailbox_timeout_ns = try seconds(get, "TF_TP_MAILBOX_TIMEOUT_S", 120, 0.001, 86400);
+        if (get("TF_TP_INBOX")) |v| c.mailbox_inbox = std.meta.stringToEnum(Inbox, std.mem.trim(u8, v, " ")) orelse {
+            log.warn("TF_TP_INBOX={s}: expected host, device or auto", .{v});
+            return error.BadSetting;
+        };
+        c.mailbox_ll_bytes = 1024 * try int(usize, get, "TF_TP_MAILBOX_LL_KB", 0, 0, 1024);
+        c.mailbox_ce_bytes = 1024 * try int(usize, get, "TF_TP_MAILBOX_CE_KB", 1024, 0, 1 << 20);
         if (get("TF_TP_FAILFAST")) |v| c.failfast = !(std.mem.eql(u8, v, "0") or std.mem.eql(u8, v, "off"));
         c.grace_ns = try seconds(get, "TF_TP_FAILFAST_GRACE_S", 1.0, 0, 60);
         c.report_ns = try seconds(get, "TF_TP_PEER_MEM_S", 0.5, 0.01, 60);
@@ -203,6 +220,10 @@ pub const Config = struct {
         h.update(std.mem.asBytes(&c.world));
         h.update(std.mem.asBytes(&c.backend));
         h.update(std.mem.asBytes(&c.mailbox_max_bytes));
+        if (c.mailbox_ranks != 2) {
+            h.update("mailbox-ranks");
+            h.update(std.mem.asBytes(&c.mailbox_ranks));
+        }
         h.update(std.mem.asBytes(&c.roce_chunked_bytes));
         h.update(std.mem.asBytes(&c.failfast));
         h.update(std.mem.asBytes(&c.roce_wire));
