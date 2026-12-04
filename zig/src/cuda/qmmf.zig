@@ -340,6 +340,7 @@ pub const Lane = struct {
         const p = planFor(m, w, l.clusters);
         if (!p.reduce or l.usesPrompt(m, w)) return false;
         const f = l.reduce_cols orelse return error.MissingReduceCols;
+        std.debug.assert(ldy >= w.n);
         if (part == 0) return error.MissingLanePart;
         try l.tile(s, x, ldx, m, w, y, .bf16, part, p);
         var r: launch_.Args = .{};
