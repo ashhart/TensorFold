@@ -23,6 +23,7 @@ pub const Host = struct {
         return .{ .pos = pos, .slot = slot, .at = at, .ctab = try gpa.alloc(i32, rows * per_slot) };
     }
 
+    /// Frees the four buffers; call it once, on the one Host that init returned.
     pub fn deinit(h: Host, gpa: std.mem.Allocator) void {
         gpa.free(h.ctab);
         gpa.free(h.at);
@@ -48,7 +49,7 @@ test "ricursive cuda host rows: a failed EXL3 open or any failed allocation leav
     const w: wts.Weights = .{ .gpa = testing.allocator, .config = c, .head = .{ .exl3 = none } };
     const Case = struct {
         fn run(gpa: std.mem.Allocator, weights: *const wts.Weights) !void {
-            const d: cuda.Driver = undefined;
+            const d: cuda.Driver = undefined; // never read: exl3.Linear.load returns BuiltWithoutKernels before it
             const out = hostAndDense(gpa, &d, undefined, weights, 8, 3) catch |e| switch (e) {
                 error.BuiltWithoutKernels => return, // the EXL3 open failed after the four host buffers
                 else => return e,
@@ -64,7 +65,7 @@ test "ricursive cuda host rows: a bf16 or NVFP4 model holds its rows and no EXL3
     var c = try cfg.parse(testing.allocator, @embedFile("fixtures/config.json"));
     c.exl3 = false;
     const w: wts.Weights = .{ .gpa = testing.allocator, .config = c };
-    const d: cuda.Driver = undefined;
+    const d: cuda.Driver = undefined; // never read: a model without EXL3 opens no kernels
     const out = try hostAndDense(testing.allocator, &d, undefined, &w, 8, 3);
     defer out.host.deinit(testing.allocator);
     try testing.expect(out.dense == null);
