@@ -8,6 +8,7 @@ pub const operators = @import("operators.zig");
 pub const execution = @import("execution.zig");
 pub const session = @import("session.zig");
 pub const selector = @import("selector.zig");
+pub const runtime_head = @import("runtime_head.zig");
 test {
     _ = @import("runtime_target.zig");
     _ = config;
@@ -16,7 +17,7 @@ test {
     _ = execution;
     _ = session;
     _ = selector;
-    _ = @import("runtime_head.zig");
+    _ = runtime_head;
     _ = @import("runtime_context.zig");
     _ = @import("fixtures.zig");
     _ = @import("execution_test.zig");

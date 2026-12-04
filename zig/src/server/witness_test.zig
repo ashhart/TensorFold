@@ -65,6 +65,15 @@ test "execution witness: each flag outside the first path names itself, and the 
         try t.expectEqualStrings(c[0], witness.excluded(c[1]).?);
     try t.expectEqualStrings("--embedding-residency", witness.excluded(.{ .embedding_residency = .host }).?);
     try t.expectEqual(@as(?[]const u8, null), witness.excluded(.{ .mtp_drafts = 0, .spill_gib = 0 }));
+    const drafted = try parse(a, &.{ "m", "--execution-witness", "--drafter", "/tmp/drafter" });
+    try t.expectEqualStrings("--drafter", witness.excludedFor(drafted, false).?);
+    try t.expectEqual(@as(?[]const u8, null), witness.excludedFor(drafted, true));
+    const drafted_mtp: cli.Args = .{ .drafter = "/tmp/drafter", .mtp_drafts = 2 };
+    try t.expectEqualStrings("--mtp-drafts", witness.excludedFor(drafted_mtp, true).?);
+    const drafted_glp: cli.Args = .{ .drafter = "/tmp/drafter", .glp = .{ .path = "v.glp" } };
+    const drafted_slide = try parse(a, &.{ "m", "--execution-witness", "--drafter", "/tmp/drafter", "--slide" });
+    try t.expectEqualStrings("--slide", witness.excludedFor(drafted_slide, true).?);
+    try t.expectEqualStrings("--glp", witness.excludedFor(drafted_glp, true).?);
 }
 
 test "execution witness: a changed template or tokenizer file changes the text part, a change after loading is unknown" {

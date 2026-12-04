@@ -18,6 +18,7 @@ const Facts = api.execution_witness.Facts;
 /// A fake engine: one token a reply; its hook (when `hooked`) attests `facts`.
 pub const Engine = struct {
     hooked: bool = true,
+    drafter: bool = false,
     facts: Facts = .{ .known = .{ .path = "test/fake", .digest = @splat(7) } },
     calls: std.atomic.Value(u32) = .init(0),
     /// A witness whose epoch moves inside submit, as a reload between admission and the end would move it.
@@ -35,7 +36,7 @@ pub const Engine = struct {
     }
     fn info(ptr: *anyopaque) api.Info {
         const e = cast(ptr);
-        return .{ .context_window = 4096, .witness = if (e.hooked) .{ .ctx = e, .read = read, .begin = begin } else null };
+        return .{ .context_window = 4096, .witness = if (e.hooked) .{ .ctx = e, .read = read, .begin = begin, .drafter = e.drafter } else null };
     }
     fn begin(ptr: *anyopaque) void {
         _ = cast(ptr).begins.fetchAdd(1, .monotonic);

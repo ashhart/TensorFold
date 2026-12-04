@@ -155,10 +155,12 @@ pub const Pipeline = struct {
             objc.msg(void, desc, "setLabel:", .{label});
         }
         const id = objc.msg(?Id, device.id, "newComputePipelineStateWithDescriptor:options:reflection:error:", .{ desc, @as(usize, 0), @as(?*anyopaque, null), &err });
-        return .{ .id = id orelse {
+        const resolved = id orelse {
             if (optional) std.log.info("pipeline {s}: {s}", .{ name, objc.errorText(err) }) else std.log.err("pipeline {s}: {s}", .{ name, objc.errorText(err) });
             return error.PipelineBuild;
-        } };
+        };
+        built.reportPipeline(name, indirect);
+        return .{ .id = resolved };
     }
 
     pub fn maxThreads(self: Pipeline) usize {
