@@ -1,0 +1,129 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+const uint TOP = 8u;
+
+float widen(uint16_t bits) {
+    return uintBitsToFloat(uint(bits) << 16u);
+}
+
+uint16_t narrow(float value) {
+    if (isnan(value)) return uint16_t(0x7fc0);
+    uint kept = floatBitsToUint(value);
+    return uint16_t((kept + 0x7fffu + ((kept >> 16u) & 1u)) >> 16u);
+}
+
+float bf16(float value) {
+    return widen(narrow(value));
+}
+
+#if defined(QWEN4_ROUTE)
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, std430) readonly buffer Logits { uint16_t values[]; } logits;
+layout(set = 0, binding = 1, std430) writeonly buffer Picks { int values[]; } picks;
+layout(set = 0, binding = 2, std430) writeonly buffer Weights { uint16_t values[]; } probabilities;
+
+layout(push_constant, std430) uniform Params {
+    uint rows;
+    uint experts;
+    uint logits_offset;
+    uint picks_offset;
+    uint weights_offset;
+} p;
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= p.rows || p.experts < TOP || p.experts > 0x7fffffffu) return;
+    float selected[TOP];
+    int ids[TOP];
+    for (uint j = 0u; j < TOP; ++j) {
+        selected[j] = uintBitsToFloat(0xff800000u);
+        ids[j] = -1;
+    }
+    for (uint i = 0u; i < p.experts; ++i) {
+        float next = widen(logits.values[p.logits_offset + row * p.experts + i]);
+        for (uint j = 0u; j < TOP; ++j) {
+            if (ids[j] >= 0 && !(next > selected[j]) && !(isnan(next) && !isnan(selected[j]))) continue;
+            for (uint k = TOP - 1u; k > j; --k) {
+                selected[k] = selected[k - 1u];
+                ids[k] = ids[k - 1u];
+            }
+            selected[j] = next;
+            ids[j] = int(i);
+            break;
+        }
+    }
+    float high = selected[0];
+    precise float sum = 0.0;
+    for (uint j = 0u; j < TOP; ++j) {
+        selected[j] = exp(selected[j] - high);
+        sum += selected[j];
+    }
+    uint pick_row = p.picks_offset + row * TOP;
+    uint weight_row = p.weights_offset + row * TOP;
+    for (uint j = 0u; j < TOP; ++j) {
+        picks.values[pick_row + j] = ids[j];
+        probabilities.values[weight_row + j] = narrow(selected[j] / sum);
+    }
+}
+#elif defined(QWEN4_MIX)
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Down { uint16_t values[]; } down;
+layout(set = 0, binding = 1, std430) readonly buffer Weights { uint16_t values[]; } probabilities;
+layout(set = 0, binding = 2, std430) readonly buffer SharedExpert { uint16_t values[]; } shared_expert;
+layout(set = 0, binding = 3, std430) readonly buffer SharedGate { uint16_t values[]; } shared_gate;
+layout(set = 0, binding = 4, std430) writeonly buffer Output { uint16_t values[]; } output_data;
+
+layout(push_constant, std430) uniform Params {
+    uint rows;
+    uint width;
+    uint down_offset;
+    uint weights_offset;
+    uint shared_offset;
+    uint shared_gate_offset;
+    uint output_offset;
+} p;
+
+void main() {
+    uint row = gl_WorkGroupID.y;
+    uint col = gl_GlobalInvocationID.x;
+    if (row >= p.rows || col >= p.width) return;
+    uint base = p.down_offset + row * TOP * p.width + col;
+    uint weight_row = p.weights_offset + row * TOP;
+    precise float sum = 0.0;
+    for (uint j = 0u; j < TOP; ++j) {
+        precise float product = widen(down.values[base + j * p.width]) * widen(probabilities.values[weight_row + j]);
+#ifdef QWEN4_CONTROL_SKIP_ROUND
+        sum += product;
+#else
+        sum += bf16(product);
+#endif
+    }
+    float shared_out = widen(shared_expert.values[p.shared_offset + row * p.width + col]);
+    float gate = widen(shared_gate.values[p.shared_gate_offset + row]);
+    precise float gate_bf16 = bf16(1.0 / (1.0 + exp(-gate)));
+    precise float combined = bf16(sum) + bf16(shared_out * gate_bf16);
+    output_data.values[p.output_offset + row * p.width + col] = narrow(combined);
+}
+#elif defined(QWEN4_TFQ6_SWIGLU)
+layout(local_size_x = 128) in;
+layout(set = 0, binding = 0, std430) readonly buffer Gate { float values[]; } gate;
+layout(set = 0, binding = 1, std430) readonly buffer Up { float values[]; } up;
+layout(set = 0, binding = 2, std430) writeonly buffer Output { uint16_t values[]; } output_data;
+layout(push_constant, std430) uniform Params {
+    uint count;
+    uint gate_offset;
+    uint up_offset;
+    uint output_offset;
+} p;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.count) return;
+    float g = gate.values[p.gate_offset + i];
+    precise float y = (g / (1.0 + exp(-g))) * up.values[p.up_offset + i];
+    output_data.values[p.output_offset + i] = narrow(y);
+}
+#else
+#error Qwen4 operator mode required
+#endif
