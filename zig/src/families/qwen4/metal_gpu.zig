@@ -7,6 +7,7 @@ pub fn Gpu(comptime M: type) type {
     const Model = @import("model.zig").Model(B);
     const Scratch = @import("arena.zig").Arena(B);
     const Tensor = Scratch.Tensor;
+    const Routed = if (@hasDecl(core, "tfq5_store")) @import("metal_experts.zig").Experts(M, core.tfq5_metal, core.tfq5_store) else void;
     const Projection = core.weight_only_metal_adapter(core.weight_only, M);
     const Activation = core.hc_activation_metal_adapter(core.hc_activation, M);
     const Pointwise = core.hc_pointwise_metal_adapter(core.hc_pointwise, M);
@@ -18,6 +19,7 @@ pub fn Gpu(comptime M: type) type {
         const Self = @This();
         pub const Storage = B;
         pub const kind: @import("native_admission.zig").Backend = .metal;
+        experts: ?Routed = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -68,7 +70,16 @@ pub fn Gpu(comptime M: type) type {
             if (c.ple_count > 0) out.lexical = try Ple.load(a, b.device, c);
             return out;
         }
+        pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
+            if (Routed == void) return error.Qwen4RoutedLayer;
+            g.experts = try Routed.load(a, io, dir, g, rows, p);
+        }
+        pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            if (Routed == void) return error.Qwen4RoutedLayer;
+            try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+        }
         fn drop(g: *Self) void {
+            if (Routed != void) if (g.experts) |*e| e.deinit();
             inline for (.{ "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (g.rope) |b| g.backend.release(b);
             g.* = undefined;
