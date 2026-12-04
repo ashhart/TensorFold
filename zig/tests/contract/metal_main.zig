@@ -326,6 +326,15 @@ pub fn main(init: std.process.Init) !u8 {
     var qwen3_heads: @import("metal_qwen3_heads.zig").Suite = .{};
     defer qwen3_heads.deinit();
     try qwen3_heads.collect(a, device, queue, &kernels, o.only);
+    var ane35_list: std.ArrayList(*@import("metal_qwen35_ane.zig").Probe) = .empty;
+    defer {
+        for (ane35_list.items) |p| {
+            p.deinit();
+            a.destroy(p);
+        }
+        ane35_list.deinit(a);
+    }
+    try @import("metal_qwen35_ane.zig").collect(a, device, queue, o.only, &kernels, &ane35_list);
     var llama_set = llama_k.Set{};
     defer llama_set.deinit(a);
     try llama_set.collect(a, device, queue, tensor, &kernels, o.only);

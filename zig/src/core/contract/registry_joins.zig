@@ -116,6 +116,7 @@ pub const all_metal = @import("penalties_records.zig").records ++
     @import("prompt_index_records.zig").metal ++
     @import("hc_activation_records.zig").metal ++
     @import("qwen4_records.zig").metal ++
+    @import("qwen35_ane_records.zig").records ++
     @import("tree_round_metal_records.zig").records ++
     @import("q27_stack_records.zig").records ++
     @import("lfm2_records.zig").records ++
@@ -220,6 +221,7 @@ test {
     _ = @import("inkling2_dflash2_metal_records.zig");
     _ = @import("inkling2_small_metal_records.zig");
     _ = @import("zonos3_cuda_records.zig");
+    _ = @import("qwen35_ane_records.zig");
     _ = @import("hy4_ihc_hc_records.zig");
     _ = @import("qmmf_many_records.zig");
     _ = @import("hy4_route_rows_records.zig");
