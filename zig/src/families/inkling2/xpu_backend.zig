@@ -1,0 +1,357 @@
+//! Inkling 2 on the Intel GPU as a lane backend: a state slot a stream, prompt chunks and verify windows.
+const std = @import("std");
+const lanes = @import("lanes");
+const fwd = @import("xpu_forward.zig");
+const glue = @import("xpu_glue.zig");
+const attention = @import("xpu_attention.zig");
+const state = @import("xpu_state.zig");
+
+const be = lanes.backend;
+/// Tokens a handle can still name.
+const token_ring = 1024;
+/// The widest window whose bits are one-token steps' (the conv log's rows) and a shared forward's rows at most.
+pub const window_rows = glue.log_window;
+pub const round_rows = attention.decode_rows;
+
+/// The saved state a prompt cache holds: a state slot at `snap.at` tokens.
+pub const Saved = struct { snap: state.Snap };
+
+/// The candidates of the top_k largest logits (all if 0, ties to the lower id), a keyed draw among them.
+fn drawHost(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, position: u64) !u32 {
+    const k: usize = if (s.top_k == 0) logits.len else @min(logits.len, s.top_k);
+    const values = try gpa.alloc(f64, k);
+    defer gpa.free(values);
+    const ids = try gpa.alloc(u64, k);
+    defer gpa.free(ids);
+    var filled: usize = 0;
+    for (logits, 0..) |word, id| {
+        const x: f64 = word;
+        if (!std.math.isFinite(x)) return error.NonfiniteLogits;
+        if (filled == k and x <= values[k - 1]) continue;
+        var at = @min(filled, k - 1);
+        while (at > 0 and x > values[at - 1]) : (at -= 1) {
+            values[at] = values[at - 1];
+            ids[at] = ids[at - 1];
+        }
+        values[at] = x;
+        ids[at] = id;
+        filled = @min(filled + 1, k);
+    }
+    return @intCast(try lanes.sampling.choose(gpa, values, ids, position, s));
+}
+
+/// Dev as the forward takes it (with its `Pool`); `Loaded` the weights `xpu_weights` made.
+pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
+    const F = fwd.Forward(Dev);
+    const Pool = state.State(Dev.Pool);
+    return struct {
+        const Self = @This();
+
+        /// What a backend runs on: the forward's kernels, weights, scratch and experts, and the stream state.
+        pub const Parts = struct {
+            stream: Dev.Stream,
+            k: *const F.Kernels,
+            loaded: *const Loaded,
+            x: *const fwd.Scratch,
+            ex: fwd.Experts,
+            pool: *Pool,
+            state: *const fwd.State,
+            context: u32,
+            vocab: u32, // the logits row's stride
+            unpadded: u32, // the tokens a row can draw
+        };
+
+        /// A stream's place: its position, where its prompt fill stands, its window and the token the prompt drew.
+        const Lane = struct {
+            len: u32 = 0,
+            fill: ?u32 = null,
+            base: u32 = 0,
+            first: u32 = 0,
+            rows: std.ArrayList(u32) = .empty,
+        };
+
+        gpa: std.mem.Allocator,
+        p: Parts,
+        lane: [state.max_slots]?Lane = @splat(null),
+        streams: [state.max_slots]?*lanes.Stream = @splat(null),
+        drawn: [token_ring]u32 = undefined,
+        next: u64 = 0,
+
+        pub fn init(gpa: std.mem.Allocator, parts: Parts) Self {
+            return .{ .gpa = gpa, .p = parts };
+        }
+
+        pub fn deinit(b: *Self) void {
+            for (&b.lane) |*l| if (l.*) |*x| x.rows.deinit(b.gpa);
+        }
+
+        pub fn backend(b: *Self) be.Backend {
+            return .{ .ptr = b, .chunk_invariant = true, .vtable = &vtable };
+        }
+
+        /// What the round loop reads at setup: windows of up to 16 rows, several streams in one forward.
+        pub fn facts(b: *const Self) lanes.Model {
+            return .{ .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = @min(b.p.pool.nslots, 16), .streams_exact = true };
+        }
+
+        /// Rows of one prompt chunk: the scratch's.
+        pub fn promptRows(b: *const Self) u32 {
+            return b.p.x.rows;
+        }
+
+        /// Whether a stream of `prompt` tokens and `max_new` more has a free state slot and fits the context.
+        pub fn admits(b: *const Self, prompt: usize, max_new: usize) bool {
+            for (b.p.pool.used[0..b.p.pool.nslots]) |u| if (!u) return prompt <= b.p.context and max_new <= b.p.context - prompt;
+            return false;
+        }
+
+        fn self(ptr: *anyopaque) *Self {
+            return @ptrCast(@alignCast(ptr));
+        }
+
+        fn slotOf(b: *const Self, s: *const lanes.Stream) ?u32 {
+            for (b.streams, 0..) |x, i| if (x == s) return @intCast(i);
+            return null;
+        }
+
+        fn laneOf(b: *Self, s: *const lanes.Stream) !*Lane {
+            const i = b.slotOf(s) orelse return error.UnknownStream;
+            return if (b.lane[i]) |*l| l else error.UnknownStream;
+        }
+
+        fn run(b: *Self, chains: []const fwd.Chain, head: fwd.Head) !void {
+            try F.run(b.p.k, b.p.stream, b.p.loaded.*, b.p.state, b.p.x, b.p.ex, chains, head);
+        }
+
+        /// The device's best ids of the first `out.len` logits rows of the last call.
+        fn tops(b: *Self, out: []u32) !void {
+            try b.p.stream.synchronize();
+            try Dev.copy(b.p.stream, out.ptr, b.p.x.top_id, 4 * out.len);
+            try b.p.stream.synchronize();
+        }
+
+        /// The row's draw: the device's best id when greedy, else the keyed draw over the row's logits.
+        fn draw(b: *Self, s: *const lanes.Stream, row: u32, best: u32, position: u64) !u32 {
+            const sampling = s.sampling orelse return best;
+            if (sampling.temperature <= 0) return best;
+            const raw = try b.gpa.alloc(u16, b.p.unpadded);
+            defer b.gpa.free(raw);
+            const logits = try b.gpa.alloc(f32, b.p.unpadded);
+            defer b.gpa.free(logits);
+            try Dev.copy(b.p.stream, raw.ptr, glue.at(b.p.x.logits, @as(usize, row) * b.p.vocab * 2), 2 * raw.len);
+            try b.p.stream.synchronize();
+            for (logits, raw) |*o, w| o.* = @bitCast(@as(u32, w) << 16);
+            return drawHost(b.gpa, logits, sampling, position);
+        }
+
+        fn handle(b: *Self, token: u32) u64 {
+            const h = b.next;
+            b.drawn[h % token_ring] = token;
+            b.next += 1;
+            return h;
+        }
+
+        fn resumeSaved(b: *Self, s: *lanes.Stream, slot: u32) u32 {
+            const saved = s.reuse.saved orelse return 0;
+            const k: *const Saved = @ptrCast(@alignCast(saved));
+            if (k.snap.at != s.reuse.at or k.snap.at == 0 or k.snap.at >= s.prompt().len) {
+                s.reuse_failed = true;
+                return 0;
+            }
+            b.p.pool.restore(k.snap, slot) catch {
+                s.reuse_failed = true;
+                return 0;
+            };
+            s.cached = k.snap.at;
+            return k.snap.at;
+        }
+
+        fn opening(b: *Self, s: *lanes.Stream) !*Lane {
+            const prompt = s.prompt();
+            if (prompt.len == 0) return error.EmptyPrompt;
+            if (prompt.len > b.p.context or s.max_new > b.p.context - prompt.len) return error.PastContext;
+            if (b.slotOf(s) == null) {
+                const slot = (try b.p.pool.acquire()) orelse return error.NoFreeSlot;
+                b.lane[slot] = .{};
+                b.streams[slot] = s;
+            }
+            const slot = b.slotOf(s).?;
+            const l = &b.lane[slot].?;
+            try b.p.pool.reset(slot);
+            const at = b.resumeSaved(s, slot);
+            l.len = at;
+            l.fill = at;
+            s.fill_at.store(at, .monotonic);
+            return l;
+        }
+
+        fn chunk(b: *Self, s: *lanes.Stream, l: *Lane) !bool {
+            const prompt = s.prompt();
+            const at = l.fill.?;
+            if (s.isCancelled()) return error.Cancelled;
+            const rows = b.promptRows();
+            var end: usize = @min(prompt.len, (at / rows + 1) * rows);
+            for (s.reuse.marks) |mark| {
+                if (mark > at and mark < end) end = mark;
+            }
+            const done = end == prompt.len;
+            const n: u32 = @intCast(end - at);
+            const slot = b.slotOf(s).?;
+            try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, if (done) .{ .head0 = n - 1, .heads = 1 } else .{});
+            if (done) {
+                var best: [1]u32 = undefined;
+                try b.tops(&best);
+                l.first = try b.draw(s, 0, best[0], prompt.len);
+            }
+            l.len = @intCast(end);
+            b.p.pool.pos[slot] = l.len;
+            l.fill = if (done) null else l.len;
+            s.fill_at.store(l.len, .monotonic);
+            if (s.reuse.hook) |hook| if (std.mem.indexOfScalar(u32, s.reuse.marks, l.len) != null) hook.at(hook.ptr, s, l.len);
+            return done;
+        }
+
+        fn prefill(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
+            const b = self(ptr);
+            const l = try b.opening(s);
+            errdefer release(ptr, s);
+            while (!try b.chunk(s, l)) {}
+        }
+
+        fn prefillStep(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
+            const b = self(ptr);
+            const going = if (b.slotOf(s)) |i| b.lane[i].?.fill != null else false;
+            const l = if (going) try b.laneOf(s) else try b.opening(s);
+            errdefer release(ptr, s);
+            return b.chunk(s, l);
+        }
+
+        fn first(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
+            const b = self(ptr);
+            const l = try b.laneOf(s);
+            if (position != l.len or l.fill != null) return error.PositionMismatch;
+            return b.handle(l.first);
+        }
+
+        fn read(ptr: *anyopaque, h: u64) anyerror!u32 {
+            const b = self(ptr);
+            if (h >= b.next or b.next - h > token_ring) return error.NoSuchToken;
+            return b.drawn[h % token_ring];
+        }
+
+        fn queue(ptr: *anyopaque, s: *lanes.Stream, value: be.Feed, position: u64) anyerror!u64 {
+            const b = self(ptr);
+            const l = try b.laneOf(s);
+            const token = switch (value) {
+                .value => |v| v,
+                .handle => |h| try read(ptr, h),
+            };
+            if (position != l.len + 1) return error.PositionMismatch;
+            const slot = b.slotOf(s).?;
+            try b.run(&.{.{ .slot = slot, .p0 = l.len, .tokens = &.{token} }}, .{ .heads = 1 });
+            l.len += 1;
+            b.p.pool.pos[slot] = l.len;
+            var best: [1]u32 = undefined;
+            try b.tops(&best);
+            return b.handle(try b.draw(s, 0, best[0], position));
+        }
+
+        /// Every window in one forward: each stream's rows on its own slot, its bits its solo window's.
+        fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
+            const b = self(ptr);
+            if (windows.len == 0 or windows.len != out.len or windows.len > 16) return error.BadWindows;
+            var chains: [16]fwd.Chain = undefined;
+            var total: u32 = 0;
+            for (windows, 0..) |w, i| {
+                if (w.held != 0) return error.NoHeldDrafts;
+                if (w.parents != null) return error.ChainsOnly;
+                if (w.masks.len != 0) return error.StructuresUnsupported;
+                if (w.stream.logprobs != null) return error.LogprobsUnsupported;
+                const l = try b.laneOf(w.stream);
+                const n = w.rows();
+                if (n == 0 or n > window_rows) return error.WindowTooWide;
+                l.base = l.len;
+                l.rows.clearRetainingCapacity();
+                try l.rows.append(b.gpa, w.pending);
+                try l.rows.appendSlice(b.gpa, w.tokens);
+                for (w.positions, 0..) |position, r| if (position != l.base + r + 1) return error.PositionMismatch;
+                chains[i] = .{ .slot = b.slotOf(w.stream).?, .p0 = l.base, .tokens = l.rows.items };
+                total += @intCast(n);
+            }
+            if (total > round_rows) return error.RoundTooWide;
+            try b.run(chains[0..windows.len], .{ .heads = total, .record = true });
+            var best: [round_rows]u32 = undefined;
+            try b.tops(best[0..total]);
+            var at: u32 = 0;
+            for (windows, out) |w, *o| {
+                const l = try b.laneOf(w.stream);
+                const n: u32 = @intCast(l.rows.items.len);
+                for (0..n) |r| o.sampled[r] = try b.draw(w.stream, at + @as(u32, @intCast(r)), best[at + r], w.positions[r]);
+                @memcpy(o.drafts[0 .. n - 1], l.rows.items[1..n]);
+                l.len = l.base + n;
+                b.p.pool.pos[b.slotOf(w.stream).?] = l.len;
+                at += n;
+            }
+        }
+
+        fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
+            const b = self(ptr);
+            if (windows.len != paths.len) return error.BadWindows;
+            const pool = b.p.pool;
+            for (windows, paths) |w, path| {
+                const l = try b.laneOf(w.stream);
+                if (path.len == 0 or path.len > l.rows.items.len) return error.EmptyPath;
+                for (path, 0..) |row, i| if (row != i) return error.ChainsOnly;
+                const slot = b.slotOf(w.stream).?;
+                if (path.len < l.rows.items.len) {
+                    const bases: [4]fwd.Ptr = .{ @ptrFromInt(pool.convBase(0)), @ptrFromInt(pool.convBase(1)), @ptrFromInt(pool.convBase(2)), @ptrFromInt(pool.convBase(3)) };
+                    try F.G.convKeep(&b.p.k.glue, b.p.stream, @ptrFromInt(pool.log()), bases, slot, pool.nslots, pool.shape.n, @intCast(path.len));
+                }
+                l.len = l.base + @as(u32, @intCast(path.len));
+                pool.pos[slot] = l.len;
+            }
+        }
+
+        fn draft(_: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
+            for (requests) |r| if (r.depth != 0 or r.lanes != null) return error.NoDraftHead;
+        }
+
+        fn release(ptr: *anyopaque, s: *lanes.Stream) void {
+            const b = self(ptr);
+            const slot = b.slotOf(s) orelse return;
+            if (b.lane[slot]) |*l| l.rows.deinit(b.gpa);
+            b.lane[slot] = null;
+            b.streams[slot] = null;
+            b.p.pool.release(slot);
+        }
+
+        const vtable: be.Backend.VTable = .{
+            .prefill = prefill,
+            .prefill_step = prefillStep,
+            .first = first,
+            .queue = queue,
+            .read = read,
+            .verify = verify,
+            .keep = keep,
+            .draft = draft,
+            .release = release,
+            .reports_fill = true,
+        };
+
+        /// The stream's slot at `at` tokens, kept in a free slot for a later prompt.
+        pub fn saveState(b: *Self, owner: ?*anyopaque, at: u32) !*Saved {
+            const s: *const lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
+            const l = try b.laneOf(s);
+            if ((l.fill orelse l.len) != at) return error.NotAtMark;
+            const saved = try b.gpa.create(Saved);
+            errdefer b.gpa.destroy(saved);
+            saved.* = .{ .snap = try b.p.pool.save(b.slotOf(s).?, at) };
+            return saved;
+        }
+
+        pub fn dropState(b: *Self, saved: *Saved) void {
+            b.p.pool.drop(saved.snap);
+            b.gpa.destroy(saved);
+        }
+    };
+}
