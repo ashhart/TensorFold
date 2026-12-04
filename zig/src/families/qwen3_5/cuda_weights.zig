@@ -47,9 +47,19 @@ fn slots(g: Geometry, i: usize) []const Slot {
     return if (g.linear[i]) &.{ .gate, .up, .down, .qkv, .z, .a, .b, .out } else &.{ .gate, .up, .down, .q, .k, .v, .o };
 }
 
-/// The token embedding as the embed kernels read it: MLX rows at the width it is served (4 or 8 bits).
-fn embedBytes(g: Geometry) usize {
-    return aligned(g.vocab * g.hidden * rowBits(g.bits.embed) / 8) + 2 * aligned(g.vocab * g.hidden / 64 * 2);
+/// The token embedding's separate mapped/device regions, including each arena's alignment padding.
+pub const EmbedLayout = @import("cuda_embed_layout.zig").EmbedLayout;
+
+pub fn embedLayout(g: Geometry) EmbedLayout {
+    const word_bytes = g.vocab * g.hidden * rowBits(g.bits.embed) / 8;
+    const param_bytes = g.vocab * g.hidden / 64 * 2;
+    const scale_at = aligned(word_bytes);
+    const bias_at = scale_at + aligned(param_bytes);
+    return .{ .word_bytes = word_bytes, .param_bytes = param_bytes, .scale_at = scale_at, .bias_at = bias_at, .bytes = bias_at + aligned(param_bytes) };
+}
+
+pub fn embedBytes(g: Geometry) usize {
+    return embedLayout(g).bytes;
 }
 
 /// A layer's routed experts' device bytes: pair table, down table, router rows (3-bit: the shared tables apart).
@@ -366,7 +376,8 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
         const start = aligned(e.arena_at);
         defer @import("cuda_bytehinge.zig").Plan.release(e.gpa, &e.embed_plan);
         if (e.host_embed) |host| {
-            e.embed_w = try @import("cuda_host_embed.zig").rows(host, t.bytes);
+            const device = e.host_embed_device orelse return error.EmbeddingHostMappingFailed;
+            e.embed_w = try @import("cuda_host_embed.zig").rowsAt(host, device, t.bytes);
         } else if (e.embed_plan) |p| {
             e.mo.?.bytehinge = try p.upload(e, t.bytes, stage.*);
             e.embed_w = 0; // No raw table: all ModelOpt token lookups share the directory.
@@ -386,9 +397,17 @@ pub fn load(e: *Engine, ck: *core.Checkpoint, stage: *DeviceBuffer) !void {
         e.head = if (g.bf16 and g.tied) try modelopt.linear(e, ck, stage, m, "embed_tokens", g.vocab, g.hidden, g.kinds.head) else try modelopt.linear(e, ck, stage, "", "lm_head", g.vocab, g.hidden, g.kinds.head);
     } else {
         e.embed_bits = rowBits(g.bits.embed);
-        e.embed_w = try embedWords(e, ck, stage, m);
-        e.embed_s = try tensor(e, ck, "{s}embed_tokens.scales", .{m}, .bf16, &.{ g.vocab, g.hidden / 64 });
-        e.embed_b = try tensor(e, ck, "{s}embed_tokens.biases", .{m}, .bf16, &.{ g.vocab, g.hidden / 64 });
+        if (e.host_embed) |host| {
+            const device = e.host_embed_device orelse return error.EmbeddingHostMappingFailed;
+            const mapped = try @import("cuda_host_embed.zig").loadAffine(host, device, ck, g, m);
+            e.embed_w = mapped.words;
+            e.embed_s = mapped.scales;
+            e.embed_b = mapped.biases;
+        } else {
+            e.embed_w = try embedWords(e, ck, stage, m);
+            e.embed_s = try tensor(e, ck, "{s}embed_tokens.scales", .{m}, .bf16, &.{ g.vocab, g.hidden / 64 });
+            e.embed_b = try tensor(e, ck, "{s}embed_tokens.biases", .{m}, .bf16, &.{ g.vocab, g.hidden / 64 });
+        }
         e.head = if (g.tied) try linear(e, e, ck, stage, m, "embed_tokens", g.vocab, g.hidden, g.bits.head) else try linear(e, e, ck, stage, "language_model.", "lm_head", g.vocab, g.hidden, g.bits.head);
     }
     // a plain BF16 checkpoint keeps HF's raw w: its norm kernels (the _shift ones) scale by 1 + w in FP32

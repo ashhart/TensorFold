@@ -3,7 +3,33 @@ const std = @import("std");
 const platform = @import("sys");
 const memory = @import("memory.zig");
 
-pub const Phase = enum { load_begin, load_end, cleanup_begin, cleanup_end, reset };
+pub const Phase = enum {
+    load_begin,
+    embedding_begin,
+    embedding_allocated,
+    kernel_init_begin,
+    kernels_initialized,
+    weight_load_begin,
+    weights_loaded,
+    warmup_begin,
+    warmup_complete,
+    int8_init_begin,
+    int8_initialized,
+    vision_load_begin,
+    vision_loaded,
+    drafter_load_begin,
+    drafter_loaded,
+    host_kv_alloc_begin,
+    host_kv_allocated,
+    serving_admission_begin,
+    serving_admitted,
+    load_end,
+    trainer_init_begin,
+    trainer_initialized,
+    cleanup_begin,
+    cleanup_end,
+    reset,
+};
 
 pub fn enabled() bool {
     if (@import("builtin").is_test) return false;
@@ -13,7 +39,13 @@ pub fn enabled() bool {
 
 pub fn emit(rank: u32, phase: Phase, reset: bool) void {
     if (!enabled()) return;
-    emitUsage(rank, phase, reset, memory.usage(reset));
+    emitUsage(rank, phase, reset, sample(phase, reset));
+}
+
+/// load_begin starts a fresh lifecycle baseline; every later reset receipt closes and preserves its interval.
+fn sample(phase: Phase, reset: bool) memory.Usage {
+    if (!reset) return memory.usage(false);
+    return if (phase == .load_begin) memory.usage(true) else memory.takeUsage();
 }
 
 pub fn emitUsage(rank: u32, phase: Phase, reset: bool, usage: memory.Usage) void {
@@ -28,7 +60,7 @@ pub fn emitUsage(rank: u32, phase: Phase, reset: bool, usage: memory.Usage) void
 }
 
 pub fn snapshot(rank: u32, phase: Phase, reset: bool, monotonic_ns: ?u64) Receipt {
-    return .{ .pid = platform.c.getpid(), .rank = rank, .phase = phase, .reset = reset, .monotonic_ns = monotonic_ns, .usage = memory.usage(reset) };
+    return .{ .pid = platform.c.getpid(), .rank = rank, .phase = phase, .reset = reset, .monotonic_ns = monotonic_ns, .usage = sample(phase, reset) };
 }
 
 pub const Receipt = struct {

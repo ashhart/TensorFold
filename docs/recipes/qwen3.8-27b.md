@@ -18,7 +18,15 @@ ModelOpt workspace, and selected DFlash2 or MTP drafter memory fits, and maps it
 device room is short. This is a residency heuristic, not a guarantee that the full startup, optional features, or
 concurrent streams will fit. `device` forces GPU residency; `host` forces mapped host residency on a discrete GPU,
 useful when maximizing context or parallel streams. Explicit `host` requires pinned system RAM and is unavailable on
-integrated GPUs. Explicitly setting any residency mode is rejected for other checkpoint formats.
+integrated GPUs. For whole-model execution on discrete GPUs, non-ModelOpt MLX affine embeddings at 4 or 8 bits
+also accept `host`, which maps the original packed words, BF16 scales and biases to pinned host RAM; pipeline stages
+are not supported. `auto` and `device` keep those rows on the GPU. This affine host path is opt-in pending prompt
+and decode measurements. Its pre-load device estimate keeps the independently packed LM head resident and checks
+the loader's temporary staging separately. Explicit host placement checks adjusted physical-memory availability with
+reserved headroom, including the Qwen forward tables, host logits and any enabled drafter staging. This pre-open
+estimate covers known minimum allocations; family initialization checks configured startup workspaces, and the
+server's existing planner later admits serving streams, host KV and prompt-cache commitments against the updated
+availability reading. Explicit residency requests are rejected for other checkpoint formats.
 
 The Metal dense loader reads aligned hidden, intermediate, layer and head counts from `config.json`.
 It retains the existing attention/DeltaNet head layouts and layer schedule. The untied 9B geometry

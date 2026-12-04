@@ -30,7 +30,7 @@ test "kv safety: Qwen host KV unset preserves dense, MoE and Loop plans with pag
     defer _ = env.unsetenv("TF_QWEN_KV_HOST_GIB");
     const l: kv.Layout = .{ .fixed_bytes = 32, .token_bytes = 2, .page_tokens = 16, .snap_bytes = 0, .run_bytes = 64 };
     inline for (.{ Dense, Moe, Loop }) |F| {
-        try t.expectEqual(@as(u64, 0), try F.kvHostRoom(@ptrFromInt(0x1000)));
+        try t.expectEqual(@as(u64, 0), try F.kvHostRoom(@ptrFromInt(0x1000), 0));
         for ([_]u32{ 1, 8 }) |lanes| for ([_]bool{ false, true }) |on_pages| {
             var problem: []const u8 = "";
             const o: api.Open = .{ .dir = "", .model_type = "qwen3_5", .lanes = lanes, .lanes_fixed = true };
@@ -69,7 +69,7 @@ test "kv safety: Loop host KV validates its cap before reading lane geometry" {
     _ = env.setenv("TF_QWEN_KV_HOST_GIB", "bad", 1);
     defer _ = env.unsetenv("TF_QWEN_KV_HOST");
     defer _ = env.unsetenv("TF_QWEN_KV_HOST_GIB");
-    try t.expectError(error.InvalidEnvironment, qwen.native_loop.kvHostRoom(@ptrFromInt(0x1000)));
+    try t.expectError(error.InvalidEnvironment, qwen.native_loop.kvHostRoom(@ptrFromInt(0x1000), 0));
 }
 
 test "kv safety: Qwen host KV charges one device run and table before the host prompt cache" {
