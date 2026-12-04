@@ -115,7 +115,6 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
             }
             if (!c.sighted(hash, c.need[kind])) return .{};
             const en = c.victim();
-            if (en.exec != null) c.judge(en);
             return .{ .op = .capture, .slot = @intCast((@intFromPtr(en) - @intFromPtr(&c.entries[0])) / @sizeOf(Entry)) };
         }
 
@@ -137,7 +136,8 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
                 c.kind_replays[kind] += 1;
                 return true;
             }
-            if (en.exec != null) c.judge(en);
+            const same_key = en.exec != null and en.hash == hash and std.mem.eql(u64, en.words, key);
+            if (en.exec != null and !same_key) c.judge(en);
             // captured before the host side moves on: a failed capture leaves the step to run plain
             const nodes = capture(stream, en, step) catch |err| {
                 c.broken = true;
@@ -245,4 +245,120 @@ test "step graph cache: a key runs plain until its sighting, sightings and need 
         }
     };
     try t.expect(!try c.run(.{ .d = undefined, .handle = null }, Never{}));
+}
+
+test "step graph cache: body failure exits capture mode cleanly and judge skips same-key update" {
+    const t = std.testing;
+    const abi = @import("abi.zig");
+    const Driver = @import("driver.zig").Driver;
+    const Fake = struct {
+        var begins: usize = 0;
+        var ends: usize = 0;
+        var destroys: usize = 0;
+        var updates: usize = 0;
+        var uploads: usize = 0;
+        var launches: usize = 0;
+        var capturing: bool = false;
+        fn begin(_: abi.Stream, _: abi.CaptureMode) callconv(.c) abi.Result {
+            begins += 1;
+            capturing = true;
+            return abi.success;
+        }
+        fn end(_: abi.Stream, out: *abi.Graph) callconv(.c) abi.Result {
+            ends += 1;
+            capturing = false;
+            out.* = @ptrFromInt(0x100);
+            return abi.success;
+        }
+        fn isCap(_: abi.Stream, out: *abi.CaptureStatus) callconv(.c) abi.Result {
+            out.* = if (capturing) .active else .none;
+            return abi.success;
+        }
+        fn destroy(_: abi.Graph) callconv(.c) abi.Result {
+            destroys += 1;
+            return abi.success;
+        }
+        fn getNodes(_: abi.Graph, _: ?[*]abi.GraphNode, n: *usize) callconv(.c) abi.Result {
+            n.* = 4;
+            return abi.success;
+        }
+        fn execUpdate(_: abi.GraphExec, _: abi.Graph, info: *abi.ExecUpdateResultInfo) callconv(.c) abi.Result {
+            updates += 1;
+            info.result = .success;
+            return abi.success;
+        }
+        fn execUpload(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+            uploads += 1;
+            return abi.success;
+        }
+        fn execLaunch(_: abi.GraphExec, _: abi.Stream) callconv(.c) abi.Result {
+            launches += 1;
+            return abi.success;
+        }
+        fn execDestroy(_: abi.GraphExec) callconv(.c) abi.Result {
+            return abi.success;
+        }
+    };
+    var d: Driver = .{ .lib = undefined, .api = undefined };
+    d.api.cuStreamBeginCapture_v2 = Fake.begin;
+    d.api.cuStreamEndCapture = Fake.end;
+    d.api.cuStreamIsCapturing = Fake.isCap;
+    d.api.cuGraphDestroy = Fake.destroy;
+    d.api.cuGraphGetNodes = Fake.getNodes;
+    d.api.cuGraphExecUpdate_v2 = Fake.execUpdate;
+    d.api.cuGraphUpload = Fake.execUpload;
+    d.api.cuGraphLaunch = Fake.execLaunch;
+    d.api.cuGraphExecDestroy = Fake.execDestroy;
+    const s: Stream = .{ .d = &d, .handle = @ptrFromInt(0x200) };
+
+    // 1. Mid-capture body error calls endCapture, discards graph, marks broken, and lets later steps run plain.
+    Fake.begins = 0;
+    Fake.ends = 0;
+    Fake.destroys = 0;
+    Fake.capturing = false;
+    var c1: Cache(TestKind, "test") = .{};
+    defer c1.clear();
+    const FailStep = struct {
+        pub fn prepare(_: @This()) !void {}
+        pub fn body(_: @This()) !void {
+            return error.SimulatedBodyFailure;
+        }
+    };
+    try c1.begin(t.allocator, .one);
+    try c1.word(7);
+    try t.expect(!try c1.run(s, FailStep{})); // sighting 1: plain
+    try t.expectEqual(@as(usize, 0), Fake.begins);
+    try t.expect(!try c1.run(s, FailStep{})); // sighting 2: capture attempted, body fails -> returns false
+    try t.expect(c1.broken);
+    try t.expect(!Fake.capturing);
+    try t.expectEqual(@as(usize, 1), Fake.begins);
+    try t.expectEqual(@as(usize, 1), Fake.ends);
+    try t.expectEqual(@as(usize, 1), Fake.destroys);
+    try t.expect(!try c1.run(s, FailStep{})); // subsequent step stays plain, no recapture
+    try t.expectEqual(@as(usize, 1), Fake.begins);
+
+    // 2. Same-key update does not judge/inflate need; replacing with a different key judges once.
+    Fake.begins = 0;
+    Fake.ends = 0;
+    Fake.updates = 0;
+    Fake.uploads = 0;
+    Fake.launches = 0;
+    var c2: Cache(TestKind, "test") = .{};
+    defer c2.clear();
+    const OkStep = struct {
+        pub fn prepare(_: @This()) !void {}
+        pub fn body(_: @This()) !void {}
+    };
+    try c2.begin(t.allocator, .one);
+    try c2.word(11);
+    const k1 = try t.allocator.dupe(u64, c2.words.items);
+    defer t.allocator.free(k1);
+    const h1 = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(k1));
+    c2.entries[0] = .{ .exec = .{ .d = &d, .handle = @ptrFromInt(0x300) }, .words = try t.allocator.dupe(u64, k1), .hash = h1, .kind = 1, .replays = 0 };
+    try t.expect(try c2.apply(.{ .op = .update, .slot = 0 }, s, OkStep{}));
+    try t.expectEqual(least_need, c2.need[1]); // same-key update must not inflate need
+    try c2.begin(t.allocator, .one);
+    try c2.word(22);
+    try t.expect(try c2.apply(.{ .op = .capture, .slot = 0 }, s, OkStep{}));
+    try t.expectEqual(least_need + 1, c2.need[1]); // distinct-key eviction judges exactly once
 }
