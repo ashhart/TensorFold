@@ -118,7 +118,9 @@ pub const Tfp6Store = struct {
                 .name = m.name,
             };
             const gop = try store.tensors.getOrPut(store.gpa, key);
-            if (gop.found_existing) store.gpa.free(key) else gop.key_ptr.* = key;
+            // a later shard must not silently replace an earlier shard's tensor
+            if (gop.found_existing) return error.DuplicateTfq6Tensor;
+            gop.key_ptr.* = key;
             gop.value_ptr.* = dw;
         }
     }
