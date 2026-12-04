@@ -40,6 +40,8 @@ pub const Share = struct {
     /// A family-owned fp32 scratch (qwen27's down-projection partials); null when the family merges on surfaces.
     partial: ?mtl.Buffer,
     event: mtl.SharedEvent,
+    /// Orders the encoders a handoff ends and reopens: untracked buffers let a Metal 4 buffer's encoders overlap.
+    fence: mtl.objc.Id,
     queue: mtl.Queue,
     /// Command buffers committed at handoffs during the current prompt chunk; drain() checks them.
     committed: std.ArrayList(mtl.CommandBuffer) = .empty,
@@ -99,6 +101,8 @@ pub const Share = struct {
         errdefer if (part) |p| p.deinit();
         const event = try device.sharedEvent();
         errdefer event.deinit();
+        const fence = mtl.objc.msg(?mtl.objc.Id, device.id, "newFence", .{}) orelse return error.NoFence;
+        errdefer mtl.objc.release(fence);
         const inputs = try a.alloc(ane.Surface, slices);
         errdefer a.free(inputs);
         const outputs = try a.alloc(ane.Surface, slices);
@@ -115,7 +119,7 @@ pub const Share = struct {
                 return err;
             };
         }
-        s.* = .{ .allocator = a, .columns = columns, .shape = shape, .programs = programs, .requests = requests, .slices = slices, .inputs = inputs, .outputs = outputs, .partial = part, .event = event, .queue = queue };
+        s.* = .{ .allocator = a, .columns = columns, .shape = shape, .programs = programs, .requests = requests, .slices = slices, .inputs = inputs, .outputs = outputs, .partial = part, .event = event, .fence = fence, .queue = queue };
         var b = Build{ .a = a, .s = s, .ctx = ctx, .make = make, .ready = try a.alloc(bool, shape.layers) };
         defer a.free(b.ready);
         @memset(b.ready, false);
@@ -155,6 +159,7 @@ pub const Share = struct {
         s.allocator.free(s.outputs);
         if (s.partial) |p| p.deinit();
         s.event.deinit();
+        mtl.objc.release(s.fence);
         for (s.committed.items) |cb| mtl.objc.release(cb.id);
         s.committed.deinit(s.allocator);
         s.allocator.destroy(s);
