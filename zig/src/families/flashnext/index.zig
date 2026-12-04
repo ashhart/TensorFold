@@ -387,4 +387,10 @@ test "top-level model.*/lm_head.* checkpoints with plain shards admit while stri
     const dual = try std.mem.replaceOwned(u8, a, bytes, "\"weight_map\":{", "\"weight_map\":{\"model.embed_tokens.weight\":\"model-00001-of-00030.safetensors\",");
     defer a.free(dual);
     try std.testing.expectError(error.MissingFlashTensor, admit(a, dual, &c));
+    // admitHip refuses unquantized PLE n-gram tables that HIP's MLX loader cannot read
+    const unquant1 = try std.mem.replaceOwned(u8, a, plain_ngram, "ngram_embedding.0.scales", "ngram_embedding.0.other_s");
+    defer a.free(unquant1);
+    const unquant2 = try std.mem.replaceOwned(u8, a, unquant1, "ngram_embedding.0.biases", "ngram_embedding.0.other_b");
+    defer a.free(unquant2);
+    try std.testing.expectError(error.IncompleteFlashAffine, admitHip(a, unquant2, &c));
 }
