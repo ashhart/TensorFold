@@ -519,6 +519,7 @@ pub const Ngram = struct {
     };
 
     pub const warmAhead = @import("cuda_ple_ahead.zig").warm;
+    /// Borrows immutable Ngram readers and tokens on a helper thread; callers must defer join() before return.
     pub fn warmAsync(g: *const Ngram, tokens: []const u32, from: usize, to: usize) @import("cuda_ple_ahead.zig").Ahead {
         return @import("cuda_ple_ahead.zig").warmAsync(g, tokens, from, to);
     }

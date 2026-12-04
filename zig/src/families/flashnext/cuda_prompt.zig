@@ -398,6 +398,7 @@ pub const Engine = struct {
         while (at < ids.len) {
             const n = @min(s.cap, ids.len - at);
             const last = at + n == ids.len;
+            // Borrows immutable ids and post-init ngram readers until defer ahead.join() runs each iteration.
             var ahead = e.ngram.warmAsync(ids, at + n, @min(ids.len, at + n + s.cap));
             defer ahead.join();
             p.hooks.logits = if (last) hooks.logits else .none;

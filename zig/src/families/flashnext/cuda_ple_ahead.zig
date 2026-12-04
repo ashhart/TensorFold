@@ -2,7 +2,7 @@
 const std = @import("std");
 const ple = @import("cuda_ple.zig");
 
-/// Scoped read-ahead worker; callers defer join() so no thread outlives the borrowed tokens or shards.
+/// Scoped read-ahead worker; borrows immutable g and tokens until join() (callers must defer join()).
 pub const Ahead = struct {
     thread: ?std.Thread = null,
 
@@ -33,8 +33,9 @@ pub fn warm(g: anytype, tokens: []const u32, from: usize, to: usize) void {
     }
 }
 
-/// Runs warm on a scoped helper thread when warm_async is enabled, falling back synchronously on failure or when off.
+/// Runs warm on a scoped helper thread; g and tokens must stay immutable and live until Ahead.join().
 pub fn warmAsync(g: anytype, tokens: []const u32, from: usize, to: usize) Ahead {
+    comptime std.debug.assert(@typeInfo(@TypeOf(g)) == .pointer);
     if (!eligible(g, tokens, from, to)) return .{};
     if (!g.warm_async) {
         warm(g, tokens, from, to);
