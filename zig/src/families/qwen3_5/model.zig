@@ -7,6 +7,8 @@ const shards = @import("../../core/checkpoint.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
 const twin = @import("twin.zig");
+const ane_share = @import("ane_share.zig");
+const ane_policy = @import("ane_policy.zig");
 
 /// The language model's tensors pack into their own buffer, not the file span between them that holds the vision tower.
 fn never(_: []const u8, _: usize) bool {
@@ -22,6 +24,8 @@ pub const Model = struct {
     weights: weights.Weights,
     kernels: kernels.Kernels,
     twins: ?twin.Twins = null, // 1-2 row projections where core's scalar twin gives the tiles' bits
+    /// The Neural Engine's prompt-row share, when TF_ANE_COLUMNS selects it and the chip answers.
+    ane: ?*ane_share.Share,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         const config = try cfg.Config.read(gpa, io, dir);
@@ -42,11 +46,27 @@ pub const Model = struct {
         m.kernels = try kernels.load(m.device);
         errdefer m.kernels.deinit();
         m.twins = try twin.load(m.device, &m.kernels, &m.weights);
+        m.ane = null;
+        const ane_rows = try ane_policy.rows((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"));
+        if (ane_policy.requested(ane_rows) and mtl.ane.available()) {
+            m.ane = ane_share.init(gpa, m.device, m.queue, &m.checkpoint, ane_rows) catch |err| blk: {
+                std.log.warn("qwen35: the Neural Engine's prompt share did not load ({s}); prompts run on the GPU alone", .{@errorName(err)});
+                break :blk null;
+            };
+        }
+        const loaded_rows = if (m.ane) |sh| sh.columns else 0;
+        std.log.info("qwen35: Neural Engine prompt share requested_rows={d} loaded_rows={d} program_weight_bytes={d} loaded={any} exact_output_qualified={any}", .{ ane_rows, loaded_rows, if (m.ane != null) ane_share.bytes() else 0, m.ane != null, ane_policy.exact_output_qualified });
         return m;
+    }
+
+    /// The loaded share's price still absent from the process footprint; no loaded share reserves nothing.
+    pub fn shareCacheBytes(m: *const Model) !u64 {
+        return if (m.ane) |share| ane_share.cacheBytes(share) else 0;
     }
 
     pub fn deinit(m: *Model) void {
         if (m.twins) |*t| t.deinit();
+        if (m.ane) |share| share.deinit();
         m.kernels.deinit();
         m.checkpoint.deinit();
         m.queue.deinit();
