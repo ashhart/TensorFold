@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 5 of 36: cuda: TFQ v6 common device helpers (#6340).
+
 - Qwen4 Ultra, part 4 of 36: core: TFQ v6 MoE layout, exported to the family cores (#6339).
 
 - Qwen4 Ultra, part 3 of 36: core: TFQ v6 format reader and its host checks (#6382).
