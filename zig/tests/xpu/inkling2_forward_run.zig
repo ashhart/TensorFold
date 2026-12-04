@@ -79,6 +79,14 @@ pub fn main(init: std.process.Init) !void {
     defer bump.deinit();
     var exr = try ER.init(gpa, &ctx, stream, &images.experts, t, loaded, &bump);
     defer exr.deinit();
+    var names: [6][]const u8 = undefined;
+    for (&names, [_][]const u8{ "gu_p", "dn_p", "gu_s", "dn_s", "gu_m", "dn_m" }) |*nm, kind| nm.* = try std.fmt.allocPrint(gpa, "inkling2_exp_p_{s}_{s}", .{ if (t.hidden == 2304) "mini" else "ckpt", kind });
+    defer for (names) |nm| gpa.free(nm);
+    var blobs: [6][]const u8 = undefined;
+    for (&blobs, names) |*b, nm| b.* = for (images.ngen_names, images.ngen_blobs) |n, blob| {
+        if (std.mem.eql(u8, n, nm)) break blob;
+    } else return error.NoPromptImage;
+    try exr.openPrompt(&ctx, blobs, 64, &bump);
     const ex = exr.experts();
 
     var ids: []i32 = &.{};
