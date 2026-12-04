@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 24 of 36: vulkan: Qwen4 indexed attention shaders (#6359).
+
 - Qwen4 Ultra, part 23 of 36: vulkan: Qwen4 hyper-connection, PLE and GDN shaders (#6358).
 
 - Qwen4 Ultra, part 22 of 36: vulkan: TFQ v6 A8 and Qwen4 projection and MoE shaders (#6357).
