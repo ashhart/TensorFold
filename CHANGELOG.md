@@ -53,6 +53,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - qmmf cuda: FP4/MXFP8 128x128 prompt tiles, FP4 fused-split/shared-down, and grouped shared gate/up (#6555). Thanks to @forlayo.
 
 - qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
+- Flash Next on CUDA keeps exact prompt states at a chat request's proven message starts by default, so a turn edited in place resumes at its own start instead of re-reading the whole prompt, within the existing prompt-cache budget and slots (#3617).
 
 - DeepSeek V4.1 on Metal uses FP8 block f for one row and extends decode tile coverage from six rows (#3406).
 
