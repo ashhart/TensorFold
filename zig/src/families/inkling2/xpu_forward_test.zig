@@ -166,7 +166,10 @@ fn fakeLoaded(a: std.mem.Allocator, bump: *Bump, json: []const u8) !Loaded {
         l.router = bump.addr(1 << 12);
         l.router_bias = bump.addr(256);
         l.experts = undefined;
-        for (&l.controllers) |*g| g.* = .{ .down = bump.addr(1 << 20), .forget = bump.addr(1 << 20), .gain = bump.addr(1 << 20) };
+        const lg = try loop.Geometry.fromText(c.text);
+        const down = bump.addr(4 * (lg.downBytes() / loop.per_layer));
+        const up = [2]u64{ bump.addr(lg.upBytes()), bump.addr(lg.upBytes()) };
+        for (&l.controllers, 0..) |*g, r| g.* = .{ .down = down + r * (lg.downBytes() / loop.per_layer), .forget = up[0] + r * (lg.upBytes() / loop.per_layer), .gain = up[1] + r * (lg.upBytes() / loop.per_layer) };
         var buf: [8]proj.Seg = undefined;
         const segs = proj.attention(c.text.local.q, c.text.local.kv, config.isGlobal(@intCast(i)), &buf);
         joined[i] = .{ .w = bump.addr(1 << 12), .tiles = bump.addr(1 << 12), .n_tiles = @intCast(proj.rows(segs) / 16) };
@@ -254,8 +257,8 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     try t.expectEqual(@as(usize, 2 * visits + 1), count("ink2_proj")); // joined weight, output projection, head
     try t.expectEqual(@as(usize, 0), count("ink2_proj_p"));
     const messaged = (lp.passes - 1) * (lp.core_end - lp.core_start);
-    try t.expectEqual(@as(usize, 4 * messaged), count("ink2_gate_down"));
-    try t.expectEqual(@as(usize, 4 * messaged), count("ink2_gate_out"));
+    try t.expectEqual(@as(usize, 2 * messaged), count("ink2_gate_down")); // attention, key and value in one, then mlp
+    try t.expectEqual(@as(usize, 2 * messaged), count("ink2_gate_out"));
     try t.expectEqual(@as(usize, 1), count("ink2_softcap"));
     try t.expectEqual(@as(usize, 1), count("ink2_top1"));
     // a plain visit is mix, projection, conv, attention, output projection, conv, mix, router, top-k, experts, conv
@@ -269,10 +272,8 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     try t.expectEqualStrings(L[L.len - 1].name, "ink2_top1");
     // the first message visit: messages, mix, three gates, the norm of their outputs, then a plain visit's work
     const want = [_][]const u8{
-        "ink2_message",  "ink2_mix",      "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out", "ink2_gate_down", "ink2_gate_out",  "ink2_gate_down",
-        "ink2_gate_out", "ink2_mix_norm", "ink2_proj",     "ink2_conv",      "ink2_conv",     "ink2_prep",      "ink2_rel_table", "ink2_attn",
-        "ink2_merge",    "ink2_proj",     "ink2_conv",     "ink2_mix",       "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out",  "ink2_mix_norm",
-        "ink2_dense",    "ink2_topk",     "experts",       "ink2_conv",
+        "ink2_message", "ink2_mix",  "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out", "ink2_mix_norm",  "ink2_proj",     "ink2_conv",     "ink2_conv",  "ink2_prep", "ink2_rel_table", "ink2_attn",
+        "ink2_merge",   "ink2_proj", "ink2_conv",     "ink2_mix",       "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out", "ink2_mix_norm", "ink2_dense", "ink2_topk", "experts",        "ink2_conv",
     };
     const at = for (L, 0..) |l, i| {
         if (std.mem.eql(u8, l.name, "ink2_message")) break i;
@@ -522,4 +523,19 @@ test "inkling2 xpu forward: a decode step is recorded once, then replayed while 
     const long = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &wide }};
     try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &long, head);
     try t.expect(Dev.replay.key == null);
+}
+
+test "inkling2 xpu forward: gates whose weights are apart take a launch pair each" {
+    const f = try Fixture.init(4, 4096);
+    defer f.deinit();
+    defer Dev.launches.clearAndFree(t.allocator);
+    defer Dev.puts.clearAndFree(t.allocator);
+    for (f.loaded.text.layers) |*l| l.controllers[1].down += 256;
+    const ex: fwd.Experts = .{ .ctx = f, .run = noExperts };
+    const lp = f.loaded.text.c.text.loop.?;
+    const chains = [_]fwd.Chain{.{ .slot = 0, .p0 = 7, .tokens = &.{5} }};
+    try F.run(&f.k, 0, f.loaded, &f.st, &f.x, ex, &chains, .{ .head0 = 0, .heads = 1 });
+    const messaged = (lp.passes - 1) * (lp.core_end - lp.core_start);
+    try t.expectEqual(@as(usize, 4 * messaged), count("ink2_gate_down"));
+    try t.expectEqual(@as(usize, 4 * messaged), count("ink2_gate_out"));
 }
