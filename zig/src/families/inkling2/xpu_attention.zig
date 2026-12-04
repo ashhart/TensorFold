@@ -48,6 +48,10 @@ pub const Tile = extern struct { seg: i32, row: i32 };
 /// Mini's geometry, the one the single image is compiled for (attention_common.h's defaults, no -D is passed to ocloc).
 pub const compiled: Geometry = .{ .heads = 24, .kv_heads = 8, .extent = 1024 };
 
+/// Mini-tiny's images: -DHEADS=4 -DKVH=2 with -DEXTENT=128 (sliding layers) and -DEXTENT=256 (global layers).
+pub const compiled_tiny_sliding: Geometry = .{ .heads = 4, .kv_heads = 2, .extent = 128 };
+pub const compiled_tiny_global: Geometry = .{ .heads = 4, .kv_heads = 2, .extent = 256 };
+
 /// What the image is built for: attention_common.h's HEADS, KVH and EXTENT (the head and rel widths are fixed).
 pub const Geometry = struct {
     heads: u32,
@@ -64,10 +68,22 @@ pub const Geometry = struct {
         return g;
     }
 
-    /// Refuses a geometry other than the compiled one, or a group wider than a decode tile's pairs.
+    /// The geometry of a config's global or sliding layers (their relative-bias extents may differ, as Mini-tiny's do).
+    pub fn fromKind(t: config.Text, global: bool) error{Inkling2Geometry}!Geometry {
+        const l = if (global) t.global else t.local;
+        if (l.dim != head_dim or t.d_rel != d_rel or l.kv == 0 or l.q % l.kv != 0) return error.Inkling2Geometry;
+        const g: Geometry = .{ .heads = l.q, .kv_heads = l.kv, .extent = if (global) t.rel_extent else t.window };
+        try g.check();
+        return g;
+    }
+
+    /// Refuses a geometry other than a compiled one, or a group wider than a decode tile's pairs.
     pub fn check(g: Geometry) error{Inkling2Geometry}!void {
         if (g.kv_heads == 0 or g.heads % g.kv_heads != 0 or g.group() > decode_pairs) return error.Inkling2Geometry;
-        if (g.heads != compiled.heads or g.kv_heads != compiled.kv_heads or g.extent != compiled.extent) return error.Inkling2Geometry;
+        for ([_]Geometry{ compiled, compiled_tiny_sliding, compiled_tiny_global }) |c| {
+            if (g.heads == c.heads and g.kv_heads == c.kv_heads and g.extent == c.extent) return;
+        }
+        return error.Inkling2Geometry;
     }
 
     /// Query heads a key head.

@@ -34,7 +34,7 @@ pub const Experts = struct {
 };
 
 /// The rows whose logits are wanted: `heads` rows from row `head0`; none runs the final mix alone.
-pub const Head = struct { head0: u32 = 0, heads: u32 = 0 };
+pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false };
 
 fn p(a: u64) Ptr {
     return @ptrFromInt(a);
@@ -55,7 +55,7 @@ pub fn Forward(comptime Dev: type) type {
         pub const Kernels = struct {
             glue: G.Kernels,
             loop: L.Kernels,
-            attn: A.Kernels,
+            attn: [2]A.Kernels, // global and sliding layers: their bias extents may differ
             prompt: ?P = null,
         };
 
@@ -119,12 +119,15 @@ pub fn Forward(comptime Dev: type) type {
         }
 
         /// The 48 visits and the final mix over the chains' rows (`loaded`: `Xpu.Loaded`); `head` asks for logits.
-        pub fn run(k: *const Kernels, s: Dev.Stream, loaded: anytype, st: *const State, x: *const Scratch, ex: Experts, chains: []const Chain, head: Head) !void {
+        pub fn run(k: *const Kernels, s: Dev.Stream, loaded: anytype, state: *const State, x: *const Scratch, ex: Experts, chains: []const Chain, head: Head) !void {
+            var recorded = state.*;
+            if (!head.record) recorded.log = null;
+            const st = &recorded;
             const w = &loaded.text;
             const c = w.c.text;
             const g = k.glue.geometry;
             const lp = c.loop orelse return error.Inkling2LoopRequired;
-            const f = try stage(s, c, k.attn.geometry, st, x, chains);
+            const f = try stage(s, c, k.attn[1].geometry, st, x, chains);
             const rows = f.rows;
             const h: usize = g.hidden;
             const rb = @as(usize, rows) * h * 2;
@@ -160,8 +163,7 @@ pub fn Forward(comptime Dev: type) type {
                 const kind: usize = @intFromBool(!global);
                 const msg = at(x.msg, core_j * loop.per_layer * fb);
                 const mrinv = at(x.mrinv, core_j * loop.per_layer * @as(usize, rows) * 4);
-                const norms = lw.attn.norms;
-                if (global and (norms[1] != norms[0] + h * 2 or norms[2] != norms[1] + h * 2)) return error.Inkling2NormsNotAdjacent;
+                const norms = [1]u64{if (global) @intFromPtr(x.norm3[visit.layer]) else lw.attn.norms[0]};
                 const norm_stride: i64 = if (global) @intCast(h) else 0;
                 const query = p(w.attn_queries[visit.layer]);
                 // the attention input
@@ -197,16 +199,18 @@ pub fn Forward(comptime Dev: type) type {
                 // key and value convs
                 const cs = st.conv[visit.cache_slot];
                 const dyn: [2]Ptr = if (global) .{ at(x.pj, sl.dynk), at(x.pj, sl.dynv) } else .{ null, null };
-                try G.convKV(&k.glue, s, .{
-                    .x = .{ at(x.pj, sl.k), at(x.pj, sl.v) },
-                    .w = .{ p(lw.attn.k_conv), p(lw.attn.v_conv) },
-                    .dyn = dyn,
-                    .state = .{ cs[0], cs[1] },
-                    .out = .{ x.k_conv, x.v_conv },
-                    .log = .{ convLog(st, g, visit.cache_slot, 0), convLog(st, g, visit.cache_slot, 1) },
+                for (0..2) |side| try G.conv(&k.glue, s, .{
+                    .mode = .kv,
+                    .width = g.kvWidth(),
+                    .x = at(x.pj, if (side == 0) sl.k else sl.v),
+                    .w = p(if (side == 0) lw.attn.k_conv else lw.attn.v_conv),
+                    .dyn = dyn[side],
+                    .state = cs[side],
+                    .out = if (side == 0) x.k_conv else x.v_conv,
                     .segs = x.csegs,
                     .n_segs = f.streams,
                     .max_rows = f.max_rows,
+                    .log = convLog(st, g, visit.cache_slot, @intCast(side)),
                 });
                 // attention
                 const al = if (global) st.global else st.sliding;
@@ -223,9 +227,9 @@ pub fn Forward(comptime Dev: type) type {
                 };
                 const cache: attention.Cache = .{ .k = st.k[visit.cache_slot], .v = st.v[visit.cache_slot] };
                 const stride = attention.slotsFor(al, @as(usize, f.last_pos) + 1);
-                try A.prep(&k.attn, s, r, al, attention.Prep.fromText(c), .{ at(x.pj, sl.q), x.k_conv, x.v_conv, at(x.pj, sl.rel) }, .{ p(lw.attn.q_scale), p(lw.attn.rel_scale) }, x.q, x.rel, cache);
-                try A.relTable(&k.attn, s, r, x.rel, p(lw.attn.rel_proj), x.tab);
-                try A.attend(&k.attn, s, r, al, .{ .o = x.part_o, .ml = x.part_ml, .stride = stride, .entries = x.entries }, x.q, cache, x.tab, at(x.pj, sl.sink), at(x.pj, sl.gate), x.aout);
+                try A.prep(&k.attn[kind], s, r, al, attention.Prep.fromText(c), .{ at(x.pj, sl.q), x.k_conv, x.v_conv, at(x.pj, sl.rel) }, .{ p(lw.attn.q_scale), p(lw.attn.rel_scale) }, x.q, x.rel, cache);
+                try A.relTable(&k.attn[kind], s, r, x.rel, p(lw.attn.rel_proj), x.tab);
+                try A.attend(&k.attn[kind], s, r, al, .{ .o = x.part_o, .ml = x.part_ml, .stride = stride, .entries = x.entries }, x.q, cache, x.tab, at(x.pj, sl.sink), at(x.pj, sl.gate), x.aout);
                 var wbuf: [8]proj.Run = undefined;
                 const wo: glue.Weight = .{ .w = p(lw.attn.wo), .tiles = p(loaded.wo_tiles), .n_tiles = g.hidden / 16 };
                 try project(k, s, wo, .{ x.aout, x.aout, x.aout }, x.oout, g.queryWidth(), rows, proj.whole(wo.n_tiles, &wbuf));
@@ -308,6 +312,18 @@ pub fn Forward(comptime Dev: type) type {
             }, c.logit_cap);
         }
 
+        /// Copies each global layer's q, k and v input norms side by side, as the mix reads them: `x.norm3`.
+        pub fn stackNorms(s: Dev.Stream, loaded: anytype, x: *Scratch, a: anytype) !void {
+            const w = &loaded.text;
+            const bytes: usize = w.c.text.hidden * 2;
+            for (0..w.c.text.layers) |i| {
+                if (!config.isGlobal(@intCast(i))) continue;
+                const dst = try a.alloc(3 * bytes);
+                for (w.layers[i].attn.norms, 0..) |n, j| try Dev.copy(s, at(dst, j * bytes), p(n), bytes);
+                x.norm3[i] = dst;
+            }
+        }
+
         /// The conv log of conv `kind` of a visit when the state keeps them, else null.
         fn convLog(st: *const State, g: glue.Geometry, visit: u32, kind: u32) Ptr {
             if (st.log == null) return null;
@@ -359,19 +375,21 @@ pub fn Forward(comptime Dev: type) type {
             errdefer gk.unload();
             var lk = try L.Kernels.load(ctx, images.loop, try loop.Geometry.fromText(c));
             errdefer lk.unload();
-            var ak = try A.Kernels.load(ctx, images.attention, try attention.Geometry.fromText(c));
-            errdefer ak.unload();
+            var ag = try A.Kernels.load(ctx, images.attention[0], try attention.Geometry.fromKind(c, true));
+            errdefer ag.unload();
+            var al = try A.Kernels.load(ctx, images.attention[1], try attention.Geometry.fromKind(c, false));
+            errdefer al.unload();
             const pk: ?P = if (prompt) try P.load(ctx, images.proj_p) else null;
-            return .{ .glue = gk, .loop = lk, .attn = ak, .prompt = pk };
+            return .{ .glue = gk, .loop = lk, .attn = .{ ag, al }, .prompt = pk };
         }
 
         pub fn unload(k: *Kernels) void {
             if (k.prompt) |*pp| pp.unload();
-            k.attn.unload();
+            for (&k.attn) |*a| a.unload();
             k.loop.unload();
             k.glue.unload();
         }
 
-        pub const Images = struct { glue: []const u8, loop: []const u8, attention: []const u8, proj_p: []const u8 };
+        pub const Images = struct { glue: []const u8, loop: []const u8, attention: [2][]const u8, proj_p: []const u8 };
     };
 }

@@ -9,6 +9,8 @@ const glue = @import("xpu_glue.zig");
 const loop = @import("xpu_loop.zig");
 const attention = @import("xpu_attention.zig");
 const proj = @import("xpu_proj.zig");
+const st_ = @import("xpu_state.zig");
+const fstate = @import("xpu_forward_state.zig");
 const t = std.testing;
 
 const Launch = struct { name: []const u8, grid: [3]u32 };
@@ -145,7 +147,7 @@ const Fixture = struct {
         const c = f.loaded.text.c.text;
         Dev.reset();
         const ctx: u8 = 0;
-        f.k = try F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = "a", .proj_p = "p" }, c, true);
+        f.k = try F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "a" }, .proj_p = "p" }, c, true);
         const visits = c.visitCount();
         const ks = try a.alloc(fwd.Ptr, visits);
         const vs = try a.alloc(fwd.Ptr, visits);
@@ -164,6 +166,7 @@ const Fixture = struct {
             .slot_elems = .{ 1 << 18, 1 << 18 },
         };
         f.x = try fwd.Scratch.init(&f.bump, c, .{ .rows = rows, .entries = 1 << 16 });
+        try F.stackNorms(0, f.loaded, &f.x, &f.bump);
         Dev.reset();
         return f;
     }
@@ -203,7 +206,7 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     try t.expectEqual(@as(usize, visits), count("ink2_attn"));
     try t.expectEqual(@as(usize, visits), count("ink2_merge"));
     try t.expectEqual(@as(usize, visits), count("ink2_prep"));
-    try t.expectEqual(@as(usize, 3 * visits), count("ink2_conv")); // key and value in one launch, attention, mlp
+    try t.expectEqual(@as(usize, 4 * visits), count("ink2_conv")); // key, value, attention, mlp
     try t.expectEqual(@as(usize, 2 * visits + 1), count("ink2_proj")); // joined weight, output projection, head
     try t.expectEqual(@as(usize, 0), count("ink2_proj_p"));
     const messaged = (lp.passes - 1) * (lp.core_end - lp.core_start);
@@ -217,14 +220,15 @@ test "inkling2 xpu forward: Mini's 48 visits in the engine's order, one decode r
     try t.expectEqualStrings("ink2_mix_norm", L[1].name); // layer 0 has no query: the norm alone
     try t.expectEqualStrings("ink2_proj", L[2].name);
     try t.expectEqualStrings("ink2_conv", L[3].name);
-    try t.expectEqualStrings("ink2_prep", L[4].name);
+    try t.expectEqualStrings("ink2_conv", L[4].name);
+    try t.expectEqualStrings("ink2_prep", L[5].name);
     try t.expectEqualStrings(L[L.len - 1].name, "ink2_top1");
     // the first message visit: messages, mix, three gates, the norm of their outputs, then a plain visit's work
     const want = [_][]const u8{
-        "ink2_message",  "ink2_mix",      "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out",  "ink2_gate_down", "ink2_gate_out", "ink2_gate_down",
-        "ink2_gate_out", "ink2_mix_norm", "ink2_proj",     "ink2_conv",      "ink2_prep",      "ink2_rel_table", "ink2_attn",     "ink2_merge",
-        "ink2_proj",     "ink2_conv",     "ink2_mix",      "ink2_mix_norm",  "ink2_gate_down", "ink2_gate_out",  "ink2_mix_norm", "ink2_dense",
-        "ink2_topk",     "experts",       "ink2_conv",
+        "ink2_message",  "ink2_mix",      "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out", "ink2_gate_down", "ink2_gate_out",  "ink2_gate_down",
+        "ink2_gate_out", "ink2_mix_norm", "ink2_proj",     "ink2_conv",      "ink2_conv",     "ink2_prep",      "ink2_rel_table", "ink2_attn",
+        "ink2_merge",    "ink2_proj",     "ink2_conv",     "ink2_mix",       "ink2_mix_norm", "ink2_gate_down", "ink2_gate_out",  "ink2_mix_norm",
+        "ink2_dense",    "ink2_topk",     "experts",       "ink2_conv",
     };
     const at = for (L, 0..) |l, i| {
         if (std.mem.eql(u8, l.name, "ink2_message")) break i;
@@ -263,7 +267,13 @@ test "inkling2 xpu forward: refusals" {
     var why: config.Why = .{};
     const tiny = try config.parse(t.allocator, fixtures.tiny_mini, &why);
     const ctx: u8 = 0;
-    try t.expectError(error.Inkling2Geometry, F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = "a", .proj_p = "p" }, tiny.text, false));
+    var odd = tiny.text;
+    odd.local.q = 48;
+    odd.global.q = 48;
+    try t.expectError(error.Inkling2Geometry, F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "a" }, .proj_p = "p" }, odd, false));
+    // tiny has two extents, so two attention images
+    var ok = try F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "b" }, .proj_p = "p" }, tiny.text, false);
+    F.unload(&ok);
     try t.expectEqual(@as(usize, 0), count("ink2_message"));
 }
 
@@ -272,4 +282,46 @@ const c_vocab: u32 = 201024;
 test {
     _ = loop;
     _ = glue;
+}
+
+/// Host memory as the state's device.
+const Host = struct {
+    pub const Context = u8;
+    pub const Stream = u8;
+    pub const Memory = struct { bytes: []u8 };
+    pub fn alloc(_: *const Context, len: usize) !Memory {
+        return .{ .bytes = try t.allocator.alloc(u8, len) };
+    }
+    pub fn addr(m: Memory) u64 {
+        return @intFromPtr(m.bytes.ptr);
+    }
+    pub fn free(_: *const Context, m: *Memory) void {
+        t.allocator.free(m.bytes);
+    }
+    pub fn copy(_: *const Context, _: Stream, _: u64, _: u64, _: u64) !void {}
+    pub fn zero(_: *const Context, _: Stream, _: u64, _: u64) !void {}
+    pub fn sync(_: *const Context, _: Stream) !void {}
+};
+
+test "inkling2 xpu forward: the state's view gives each visit its rings and conv states, and the log only when recording" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var why: config.Why = .{};
+    const c = (try config.parse(arena.allocator(), fixtures.mini, &why)).text;
+    var prec: [config.max_layers]plan_.Precision = @splat(.nvfp4);
+    const p = try plan_.build(&c, prec[0..c.layers]);
+    const shape = try st_.Shape.init(&c, &p, 4096);
+    const ctx: u8 = 0;
+    var s = try st_.State(Host).init(t.allocator, .{ .ctx = &ctx, .stream = 0 }, shape, 2);
+    defer s.deinit();
+    var o = try fstate.view(t.allocator, &s);
+    defer o.deinit();
+    try t.expectEqual(@as(usize, 48), o.state.k.len);
+    try t.expectEqual(@as(u64, @intFromPtr(o.state.v[7])), s.ring(7, 1, 0));
+    try t.expectEqual(@as(u64, @intFromPtr(o.state.conv[9][2])), s.conv(2, 9, 0));
+    try t.expectEqual(@as(u32, 0), o.state.global.window);
+    try t.expectEqual(c.window, o.state.sliding.window);
+    try t.expectEqual(@as(usize, shape.ringBytes(0) / 2), o.state.slot_elems[1]);
+    try t.expectEqual(@as(u32, 2), o.state.slots);
+    try t.expect(o.state.log != null);
 }
