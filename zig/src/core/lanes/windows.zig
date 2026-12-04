@@ -7,6 +7,7 @@ const lone_copy = @import("lone_copy.zig");
 const alloc = @import("allocate.zig");
 const be = @import("backend.zig");
 const depth = @import("depth.zig");
+const ctx = @import("ctx_bucket.zig");
 const trim = @import("trim.zig");
 const fill = @import("fill.zig");
 const shape = @import("shape.zig");
@@ -243,7 +244,8 @@ pub fn probe(e: *Engine) depth.Probe {
 }
 
 pub fn who(s: *Stream) depth.Who {
-    return .{ .state = &s.depth, .draft_room = s.draftRoom(), .finished = s.finished, .forced = s.force.items.len > 0, .granted = s.granted, .grant_short = s.grant_short, .gain = s.grant_gain, .stream = s, .sampled = s.sampling != null };
+    const pos = ctx.streamPos(s);
+    return .{ .state = &s.depth, .draft_room = s.draftRoom(), .finished = s.finished, .forced = s.force.items.len > 0, .granted = s.granted, .grant_short = s.grant_short, .gain = s.grant_gain, .stream = s, .sampled = s.sampling != null, .ctx_bucket = ctx.of(pos), .ctx_pos = pos };
 }
 
 /// cfg.plain_streams: a shared round this wide drafts none, its copies included (each window its pending row).
@@ -264,11 +266,13 @@ pub fn anySampled(plans: []const Plan) bool {
 fn sharedCounts(e: *Engine, a: std.mem.Allocator, plans: []Plan, fixed: []const u32, probs: []const []const f64, explicit: bool) ![]u32 {
     const untimed: @import("table.zig").Table = .{};
     const costs = if (explicit) &untimed else &e.cfg.shared_costs;
-    const overhead = if (explicit) 0 else e.rule.overheadMs(plans.len, anySampled(plans));
-    const paired = if (explicit) null else e.rule.verifyPrice(plans.len, anySampled(plans));
+    const bucket = ctx.ofPlans(plans);
+    const sampled = anySampled(plans);
+    const overhead = if (explicit) 0 else e.rule.overheadMsAt(plans.len, bucket, sampled);
+    const paired = if (explicit) null else e.rule.verifyPriceAt(plans.len, bucket, sampled);
     if (paired) |p|
-        return alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, e.rule.row_cost.capRows(plans.len, anySampled(plans), @max(plans.len, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRows(plans.len, anySampled(plans)) });
-    return alloc.allocateDrafts(a, fixed, probs, costs, overhead, if (explicit) @max(plans.len, e.cfg.batch_rows) else e.rule.row_cost.capRows(plans.len, anySampled(plans), @max(plans.len, e.cfg.batch_rows)), .{ .row_ms = if (explicit) 0 else e.rule.row_cost.extraMs(plans.len, anySampled(plans)), .least_rows = if (explicit) 0 else e.rule.row_cost.leastRows(plans.len, anySampled(plans)) });
+        return alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) });
+    return alloc.allocateDrafts(a, fixed, probs, costs, overhead, if (explicit) @max(plans.len, e.cfg.batch_rows) else e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .row_ms = if (explicit) 0 else e.rule.row_cost.extraMsAt(plans.len, bucket, sampled), .least_rows = if (explicit) 0 else e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) });
 }
 
 /// Trim draft prefixes by landing probability to the shared width with the most expected tokens a ms.
