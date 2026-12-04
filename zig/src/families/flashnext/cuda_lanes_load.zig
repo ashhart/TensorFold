@@ -40,8 +40,8 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     if (page_tokens > 0 and (o.tp != 1 or o.slide or captured != null)) return error.FlashNextPagesUnsupported;
     // pending DeltaNet rows run on one GPU only: TF_FLASHNEXT_KEEP_LATE=1 with tensor parallel is refused
     const Draft = @import("cuda_mtp_draft.zig").Draft;
-    // --loop-adapter at two passes or more: its extra passes' slots replay a partial keep, no pending-row log
-    const late_fits = o.tp == 1 and (o.loop_adapter == null or o.loop_passes <= 1);
+    // --loop-adapter: each extra slot keeps its own log (TF_FLASHNEXT_LOOP_LATE=0: a partial keep instead)
+    const late_fits = @import("cuda_loop_graphs.zig").lateFits(o.tp, o.loop_adapter != null, o.loop_passes, @import("cuda_loop_graphs.zig").lateOn());
     if (Draft.lateWanted() == true and !late_fits) return error.FlashNextKeepLateUnsupported;
     Draft.late_on = (Draft.lateWanted() orelse true) and late_fits;
     const driver: *cuda.Driver = @constCast(ctx.d);
@@ -130,7 +130,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     var stream_bytes = own_seq_bytes + @import("cuda_loop.zig").streamBytes(own.engine.loop, window, own.engine.heads);
     if (own.head) |h| {
         stream_bytes += mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads);
-        stream_bytes += @import("cuda_loop_draft.zig").Extra.bytes(own.engine.loop, mtp.Draft.Layout.of(own.engine.heads));
+        stream_bytes += @import("cuda_loop_draft.zig").Extra.bytes(own.engine.loop, mtp.Draft.Layout.of(own.engine.heads), mtp.Draft.late());
     } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytes(window, 1, own.engine.chunk, own.engine.heads);
     if (o.vision) |v| stream_bytes += @as(usize, v.image_tokens) * @import("cuda_prompt_wt.zig").dims * 2 + 16 * o.context;
     if (page_tokens > 0) {
