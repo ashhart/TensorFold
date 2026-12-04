@@ -14,6 +14,7 @@ fn inventoryModule(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     }
     inventory.addImport("metal", assembly);
     inventory.addImport("core", inventory);
+    if (inventory.import_table.contains("exl3_proj")) inventory.addImport("exl3_proj", inventory);
     inline for (.{ "bf16_topk_gpu", "tree_round_gpu", "tree_commit_gpu", "draft_ops" }, .{ "bf16_topk_sources", "tree_round_sources", "tree_commit_sources", "draft_ops_sources" }) |owner, name| {
         inventory.addImport(name, engine.import_table.get(owner).?.import_table.get(name).?);
     }
