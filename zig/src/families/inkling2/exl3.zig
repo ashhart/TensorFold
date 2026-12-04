@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const shard = @import("shard.zig");
 const experts_run = @import("experts.zig");
+const config = @import("config.zig");
 
 const Tensor = core.checkpoint.Tensor;
 
@@ -33,13 +34,10 @@ pub fn admit(gpa: std.mem.Allocator, config_json: []const u8) !Codebook {
     if (q != .object) return error.NotExl3;
     const method = q.object.get("quant_method") orelse return error.NotExl3;
     if (method != .string or !std.mem.eql(u8, method.string, "exl3")) return error.NotExl3;
-    const book = q.object.get("codebook") orelse return error.UnsupportedExl3;
-    if (book != .string) return error.UnsupportedExl3;
-    if (std.mem.eql(u8, book.string, "mcg")) return .mcg;
-    if (!std.mem.eql(u8, book.string, "mul1")) return error.UnsupportedExl3;
-    const version = q.object.get("version") orelse return error.UnsupportedExl3;
-    if (version != .string or !std.mem.startsWith(u8, version.string, "1.")) return error.UnsupportedExl3;
-    return .mul1;
+    return switch (config.exl3Book(q.object) orelse return error.UnsupportedExl3) {
+        .mul1 => .mul1,
+        .mcg => .mcg,
+    };
 }
 
 /// One stored projection's tensors, checked: trellis [k/16][n/16][16 * bits] i16, its codebook marker, fp16 suh, svh.
