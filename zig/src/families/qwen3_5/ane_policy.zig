@@ -6,8 +6,7 @@ pub const exact_output_qualified = false;
 /// 32 MiB is the 27B's measured bound; these programs hold less and it stays a safe price.
 pub const build_runtime_overhead: ?u64 = 32 << 20;
 
-/// The intermediate columns a share may own: the GPU's rest must land on a compiled qmm pipeline
-/// (intermediate 6144, so the rest is 4096, 2048 or 512).
+/// The intermediate columns a share may own; the GPU's rest must land on a compiled qmm pipeline (6144-C).
 pub const splits = [_]u32{ 2048, 4096, 5632 };
 
 pub fn columns(value: ?[]const u8) !u32 {
