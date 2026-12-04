@@ -71,6 +71,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4 Ultra, part 4 of 36: core: TFQ v6 MoE layout, exported to the family cores (#6339).
 
 - Qwen4 Ultra, part 3 of 36: core: TFQ v6 format reader and its host checks (#6338).
+- mlx_tf serves Qwen4-35B-A3B through the native Qwen4 Metal engine when built with `zig build mlx-qwen4-build`: `mlx_tf serve` and `mlx_tf generate`, greedy text, one request at a time.
 
 - cuda w4a8: smaller tiles of the int8 prompt GEMM where the 128x128 grid leaves SMs idle (TF_QWEN_INT8_TILES, default off) (#6098). Thanks to @jojomondag.
 
