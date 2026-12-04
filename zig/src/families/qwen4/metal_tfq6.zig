@@ -86,23 +86,18 @@ pub fn Experts(comptime M: type) type {
             var remaining = budget - scratch;
             const device = g.backend.device;
             const options = M.CompileOptions.mlx();
-            const tfq6 = blk: {
-                if (device.hasMetal4()) {
-                    if (M.Library.fromSourceNoLog(device, source, options)) |lib| break :blk lib else |_| {}
-                }
-                break :blk try M.Library.fromSource(device, source, .{ .language = M.types.languageVersion(3, 1) });
-            };
-            defer tfq6.deinit();
+            var pipes: [names.len]M.Pipeline = undefined;
+            // NAX only with tensor units (M5+), as every NAX caller; any Metal 4 failure falls back to Metal 3.1
+            if (!device.tensorUnits() or !naxPipes(device, options, pipes[0..4])) {
+                const lib = try M.Library.fromSource(device, source, .{ .language = M.types.languageVersion(3, 1) });
+                defer lib.deinit();
+                try build(device, lib, 0, pipes[0..4], false);
+            }
+            errdefer for (pipes[0..4]) |pipe| pipe.deinit();
             const route = try M.Library.fromSource(device, @import("limits_sources.zig").moe_source, options);
             defer route.deinit();
-            var pipes: [names.len]M.Pipeline = undefined;
-            var made: usize = 0;
-            errdefer for (pipes[0..made]) |pipe| pipe.deinit();
-            for (names, [_]usize{ 256, 64, 256, 256, 1, 128 }, 0..) |name, threads, i| {
-                pipes[i] = try M.Pipeline.init(device, if (i < 4) tfq6 else route, name, false);
-                made += 1;
-                if (pipes[i].maxThreads() < threads or pipes[i].simdWidth() != 32) return error.Qwen4Tfq6ThreadLimit;
-            }
+            try build(device, route, 4, pipes[4..], false);
+            errdefer for (pipes[4..]) |pipe| pipe.deinit();
             const tiles = try g.backend.allocate(routedTiles(rows) * @sizeOf(Tile));
             errdefer tiles.deinit();
             const slots = try g.backend.allocate(rows * moe.top * @sizeOf(u32));
@@ -117,6 +112,26 @@ pub fn Experts(comptime M: type) type {
                 remaining -= layer.residentBytes();
             }
             return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = rows };
+        }
+
+        /// The Metal 4 library's TFP6 pipelines, or false with none left alive when its compile or a pipeline fails.
+        fn naxPipes(device: M.Device, options: M.CompileOptions, out: []M.Pipeline) bool {
+            const lib = M.Library.fromSourceNoLog(device, source, options) catch return false;
+            defer lib.deinit();
+            build(device, lib, 0, out, true) catch return false;
+            return true;
+        }
+
+        /// Pipelines `names[first..][0..out.len]` from `lib`; on an error none of them is left alive.
+        fn build(device: M.Device, lib: M.Library, first: usize, out: []M.Pipeline, optional: bool) !void {
+            const threads = [names.len]usize{ 256, 64, 256, 256, 1, 128 };
+            var made: usize = 0;
+            errdefer for (out[0..made]) |pipe| pipe.deinit();
+            for (out, first..) |*pipe, i| {
+                pipe.* = if (optional) try M.Pipeline.initOptional(device, lib, names[i], false) else try M.Pipeline.init(device, lib, names[i], false);
+                made += 1;
+                if (pipe.maxThreads() < threads[i] or pipe.simdWidth() != 32) return error.Qwen4Tfq6ThreadLimit;
+            }
         }
 
         pub fn deinit(self: *Self) void {
