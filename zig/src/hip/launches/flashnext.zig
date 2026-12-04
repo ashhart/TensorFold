@@ -32,8 +32,8 @@ pub const Fns = struct {
     idx_pool: Function,
     idx_scores: Function,
     idx_select: Function,
-    sparse_parts: [2]Function, // groups of up to 6 and up to 12 query heads
-    sparse_lanes: [2][2]Function, // the same sums from fp16 and bf16 caches, a lane a key and several heads
+    sparse_parts: [3]Function, // groups of up to 6, up to 8, and up to 12 query heads
+    sparse_lanes: [3][2]Function, // the same sums from fp16 and bf16 caches, a lane a key and several heads
     sparse_merge: Function,
 
     pub fn load(m: Module) Error!Fns {
@@ -50,9 +50,10 @@ pub const Fns = struct {
             .idx_pool = try m.function("tf_fn_idx_pool"),
             .idx_scores = try m.function("tf_fn_idx_scores"),
             .idx_select = try m.function("tf_fn_idx_select"),
-            .sparse_parts = .{ try m.function("tf_fn_sparse_parts6"), try m.function("tf_fn_sparse_parts12") },
+            .sparse_parts = .{ try m.function("tf_fn_sparse_parts6"), try m.function("tf_fn_sparse_parts8"), try m.function("tf_fn_sparse_parts12") },
             .sparse_lanes = .{
                 .{ try m.function("tf_fn_sparse_lanes6_f16"), try m.function("tf_fn_sparse_lanes6_bf16") },
+                .{ try m.function("tf_fn_sparse_lanes8_f16"), try m.function("tf_fn_sparse_lanes8_bf16") },
                 .{ try m.function("tf_fn_sparse_lanes12_f16"), try m.function("tf_fn_sparse_lanes12_bf16") },
             },
             .sparse_merge = try m.function("tf_fn_sparse_merge"),
@@ -511,6 +512,12 @@ pub fn sparseAttentionScalar(
     );
 }
 
+/// Selects the sparse-attention specialization bucket: 0 (<=6), 1 (<=8), or 2 (<=12 query heads per kv head).
+fn sparseBucket(heads: c_int, kv_heads: c_int) usize {
+    const group = @divExact(heads, kv_heads);
+    return if (group <= 6) 0 else if (group <= 8) 1 else 2;
+}
+
 fn sparseWith(
     kernel: enum { auto, scalar },
     l: *const Launcher,
@@ -555,7 +562,7 @@ fn sparseWith(
         scale,
         parts,
     }) |x| try a.add(x);
-    const wide: usize = if (@divExact(heads, kv_heads) <= 6) 0 else 1;
+    const wide = sparseBucket(heads, kv_heads);
     if (kernel == .auto and (cache_kind == 1 or cache_kind == 2) and @rem(dims, 8) == 0) {
         var c: Args = .{};
         inline for (.{
@@ -581,4 +588,12 @@ fn sparseWith(
     var b: Args = .{};
     inline for (.{ ad(parts_o), ad(parts_ms), ad(out), heads, dims, parts }) |x| try b.add(x);
     try l.go(l.fnx.sparse_merge, dim(heads, rows, 1), dim(256, 1, 1), 0, s, &b);
+}
+
+test "sparseBucket selects group-6, group-8, and group-12 specializations" {
+    try std.testing.expectEqual(@as(usize, 0), sparseBucket(4, 1));
+    try std.testing.expectEqual(@as(usize, 0), sparseBucket(6, 1));
+    try std.testing.expectEqual(@as(usize, 1), sparseBucket(7, 1));
+    try std.testing.expectEqual(@as(usize, 1), sparseBucket(16, 2));
+    try std.testing.expectEqual(@as(usize, 2), sparseBucket(24, 2));
 }

@@ -554,7 +554,11 @@ weights and writing gate and beta to each other's outputs.
 
 HIP also checks Flash Next's indexer block score kernel (`tf_fn_idx_scores`, `contract_idx_scores.zig`, record in
 `hip_records_sparse.zig`): staging each tile's rows of `q` in LDS when `heads * dims <= 512`, checked against the
-fp64 relu-summed head dots with one control leaving out each row's last head (`shapes`).
+fp64 relu-summed head dots with one control leaving out each row's last head (`shapes`), and Flash Next's group-8
+lanes sparse attention (`tf_fn_sparse_lanes8_{f16,bf16}`, `contract_sparse_lanes.zig`, records in
+`hip_records_sparse.zig`): 1 wave per query head across groups of up to 8 query heads per kv head (Qwen4-35B's
+`16/2`, plus `8/1` and the non-full `7/1` edge), bit-equal to `tf_fn_sparse_parts8` and checked against float64 with
+one control halving the attention scale (`shapes`).
 
 HIP also checks EXL3's projections for decode rows (`exl3/exl3.hip`, CUDA's `exl3_block/linear.cu`): `tf_exl3_rot_in`
 (bf16 rows times suh, rotated by 128 and rounded to fp16) and `tf_exl3_linear` at 2, 3, 4, 5, 6 and 8 bits (mul1) on 4
