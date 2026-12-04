@@ -17,17 +17,53 @@ const Rig = struct {
 };
 const B = r.backend.Backend(open.dev, open.X.Loaded);
 
+fn encodeRows(ctx: *anyopaque, image: lanes.stream.Image) anyerror!r.backend.Picture {
+    const o: *open.Opened = @ptrCast(@alignCast(ctx));
+    const rows = try o.tower.?.encode(image.pixels, image.gh, image.gw);
+    return .{ .ptr = rows.buf.ptr, .handle = rows.buf.len };
+}
+
+fn freeRows(ctx: *anyopaque, p: r.backend.Picture) void {
+    const o: *open.Opened = @ptrCast(@alignCast(ctx));
+    var buf: @import("xpu").DeviceBuffer = .{ .ctx = &o.ctx, .ptr = p.ptr, .len = p.handle };
+    buf.free();
+}
+
 /// The forward driven directly: the prompt in 64-row windows, then one row a step, each greedy.
 fn reference(rg: *const Rig, prompt: []const u32, out: []u32) !void {
+    return referenceRows(rg, prompt, out, &.{}, null);
+}
+
+/// A picture's tower rows on the card at prompt position `at`.
+const Pic = struct { at: u32, rows: u32, ptr: ?*anyopaque };
+
+/// `reference` with the pictures' rows fed straight to the forward, each window taking the rows inside it.
+fn referenceRows(rg: *const Rig, prompt: []const u32, out: []u32, pics: []const Pic, first_top: ?*f32) !void {
     const o = rg.o;
+    const hidden: usize = o.c.text.hidden;
     const slot = (try o.pool.acquire()) orelse return error.NoFreeSlot;
     defer o.pool.release(slot);
     var at: usize = 0;
     while (at < prompt.len) {
         const end = @min(prompt.len, at + prompt_rows);
-        const head: r.forward.Head = if (end == prompt.len) .{ .head0 = @intCast(end - at - 1), .heads = 1 } else .{};
+        var head: r.forward.Head = if (end == prompt.len) .{ .head0 = @intCast(end - at - 1), .heads = 1 } else .{};
+        var win: [4]r.forward.ImageRows = undefined;
+        var nwin: usize = 0;
+        for (pics) |pic| {
+            const from = @max(at, pic.at);
+            const to = @min(end, pic.at + pic.rows);
+            if (from >= to) continue;
+            win[nwin] = .{ .row = @intCast(from - at), .rows = @intCast(to - from), .ptr = @ptrFromInt(@intFromPtr(pic.ptr) + (from - pic.at) * hidden * 2) };
+            nwin += 1;
+        }
+        head.images = win[0..nwin];
         try open.F.run(&o.kern, o.stream, o.loaded, &o.view.state, &o.x, o.experts(), &.{.{ .slot = slot, .p0 = @intCast(at), .tokens = prompt[at..end] }}, head);
         at = end;
+    }
+    if (first_top) |v| {
+        try o.stream.synchronize();
+        try o.stream.copy(v, o.x.top_v, 4);
+        try o.stream.synchronize();
     }
     for (out, 0..) |*t, i| {
         if (i > 0) try open.F.run(&o.kern, o.stream, o.loaded, &o.view.state, &o.x, o.experts(), &.{.{ .slot = slot, .p0 = @intCast(prompt.len + i - 1), .tokens = &.{out[i - 1]} }}, .{ .heads = 1 });
@@ -47,7 +83,11 @@ fn config(rg: *const Rig) !lanes.Config {
 
 /// One stream alone through the lanes: its emitted tokens.
 fn serve(rg: *const Rig, prompt: []const u32, n: u32, sampling: ?lanes.Sampling, reuse: lanes.stream.Reuse, proposer: ?lanes.proposer.Proposer) ![]u32 {
-    var s = try lanes.Stream.init(rg.gpa, .{ .id = "serving", .prompt = prompt, .max_new = n, .sampling = sampling, .reuse = reuse, .drafts = proposer != null });
+    return serveImages(rg, prompt, n, sampling, reuse, proposer, &.{});
+}
+
+fn serveImages(rg: *const Rig, prompt: []const u32, n: u32, sampling: ?lanes.Sampling, reuse: lanes.stream.Reuse, proposer: ?lanes.proposer.Proposer, images: []const lanes.stream.Image) ![]u32 {
+    var s = try lanes.Stream.init(rg.gpa, .{ .id = "serving", .prompt = prompt, .max_new = n, .sampling = sampling, .reuse = reuse, .drafts = proposer != null, .images = images });
     defer s.deinit(rg.gpa);
     if (proposer) |p| s.proposer = p;
     var cfg = try config(rg);
@@ -209,6 +249,87 @@ fn restored(rg: *const Rig, prompt: []const u32) !void {
     pass("restoreState partway through a prompt = fresh");
 }
 
+/// The tower's host input for a generated picture, and the prompt around its placeholders.
+const Generated = struct { pixels: []f32, gh: u32, gw: u32, prompt: []u32 };
+
+fn generated(rg: *const Rig, ids: []const u32) !Generated {
+    const w = 90;
+    const h = 70;
+    var rgb: [w * h * 3]u8 = undefined;
+    for (0..h) |y| for (0..w) |x| for (0..3) |c| {
+        rgb[(y * w + x) * 3 + c] = @truncate((x * 5 + y * 3 + c * 61) ^ (x * y >> 2));
+    };
+    const pixels = try r.vision_host.vision_image.patchify(rg.gpa, &rgb, w, h);
+    const gh: u32 = (h + 39) / 40;
+    const gw: u32 = (w + 39) / 40;
+    const tokens = gh * gw;
+    const prompt = try rg.gpa.alloc(u32, 20 + tokens + 30);
+    @memcpy(prompt[0..20], ids[0..20]);
+    @memset(prompt[20..][0..tokens], rg.o.c.image_token);
+    @memcpy(prompt[20 + tokens ..], ids[20..50]);
+    return .{ .pixels = pixels, .gh = gh, .gw = gw, .prompt = prompt };
+}
+
+/// The tower's rows on a reference picture equal what the X7 runner saved for it (device_proj_out.bf16), bit for bit.
+fn towerMatchesRunner(rg: *const Rig, io: std.Io, dir: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    const rgb_path = try std.fmt.allocPrint(rg.gpa, "{s}/rgb.npy", .{dir});
+    defer rg.gpa.free(rgb_path);
+    const npy = try cwd.readFileAlloc(io, rgb_path, rg.gpa, .limited(1 << 28));
+    defer rg.gpa.free(npy);
+    const head = npy[10 .. 10 + std.mem.readInt(u16, npy[8..10], .little)];
+    const at = std.mem.indexOf(u8, head, "'shape': (").? + 10;
+    var it = std.mem.tokenizeAny(u8, head[at..std.mem.indexOfScalarPos(u8, head, at, ')').?], ", ");
+    const h = try std.fmt.parseInt(usize, it.next().?, 10);
+    const w = try std.fmt.parseInt(usize, it.next().?, 10);
+    const pixels = try r.vision_host.vision_image.patchify(rg.gpa, npy[10 + head.len ..], w, h);
+    defer rg.gpa.free(pixels);
+    const gh: u32 = @intCast((h + 39) / 40);
+    const gw: u32 = @intCast((w + 39) / 40);
+    var rows = try rg.o.tower.?.encode(pixels, gh, gw);
+    defer rows.free();
+    const bytes = try rg.gpa.alloc(u8, rows.buf.len);
+    defer rg.gpa.free(bytes);
+    try rows.buf.download(rg.o.stream, 0, bytes);
+    const want_path = try std.fmt.allocPrint(rg.gpa, "{s}/device_proj_out.bf16", .{dir});
+    defer rg.gpa.free(want_path);
+    const want = try cwd.readFileAlloc(io, want_path, rg.gpa, .limited(1 << 28));
+    defer rg.gpa.free(want);
+    if (!std.mem.eql(u8, want, bytes[0..want.len]) or want.len != @as(usize, gh * gw) * rg.o.c.text.hidden * 2) return error.TowerRowsDiffer;
+    pass("tower rows on the reference picture = the runner's, bit for bit");
+}
+
+/// A served picture prompt (the backend's tower, the lanes) equals the forward fed the tower's rows directly.
+fn pictured(rg: *const Rig, ids: []const u32) !void {
+    const g = try generated(rg, ids);
+    defer rg.gpa.free(g.pixels);
+    defer rg.gpa.free(g.prompt);
+    const tokens = g.gh * g.gw;
+    const image: lanes.stream.Image = .{ .pixels = g.pixels, .gh = g.gh, .gw = g.gw, .at = 20, .tokens = tokens, .hash = 0x5eed };
+    var rows = try rg.o.tower.?.encode(g.pixels, g.gh, g.gw);
+    defer rows.free();
+    const want = try rg.gpa.alloc(u32, 12);
+    defer rg.gpa.free(want);
+    var with_v: f32 = 0;
+    try referenceRows(rg, g.prompt, want, &.{.{ .at = 20, .rows = tokens, .ptr = rows.buf.ptr }}, &with_v);
+    const got = try serveImages(rg, g.prompt, 12, null, .{}, null, &.{image});
+    defer rg.gpa.free(got);
+    try same("served picture = driver on the tower rows", want, got);
+    const bare = try rg.gpa.alloc(u32, 12);
+    defer rg.gpa.free(bare);
+    var bare_v: f32 = 0;
+    try referenceRows(rg, g.prompt, bare, &.{}, &bare_v);
+    // the first logit moved
+    if (@as(u32, @bitCast(with_v)) == @as(u32, @bitCast(bare_v))) return error.PictureRowsNotSpliced;
+    pass("served picture = driver on the tower rows (its first top logit differs from the bare placeholders)");
+    const sampled_got = try serveImages(rg, g.prompt, 12, sampled, .{}, null, &.{image});
+    defer rg.gpa.free(sampled_got);
+    const again = try serveImages(rg, g.prompt, 12, sampled, .{}, null, &.{image});
+    defer rg.gpa.free(again);
+    try same("seeded picture twice", sampled_got, again);
+    pass("served picture, seeded, repeatable");
+}
+
 /// Priced copies that alternate whole matches, a first-row rejection and a prefix match.
 const Copier = struct {
     prompt_len: usize,
@@ -269,17 +390,19 @@ pub fn main(init: std.process.Init) !void {
     const ref = args.next() orelse return error.Usage;
     const prompt = args.next() orelse return error.Usage;
     const ordinal: ?u32 = if (args.next()) |o| try std.fmt.parseInt(u32, o, 10) else null;
-    const gen: ?u32 = if (args.next()) |n| try std.fmt.parseInt(u32, n, 10) else null; // only print the driven tokens
+    const gen_arg: u32 = if (args.next()) |n| try std.fmt.parseInt(u32, n, 10) else 0;
+    const gen: ?u32 = if (gen_arg > 0) gen_arg else null; // only print the driven tokens
+    const pic_dir = args.next(); // a reference picture's folder: the tower against the X7 runner's saved rows
     const raw = try bar.readIds(gpa, io, ref, prompt);
     defer gpa.free(raw);
     const ids = try gpa.alloc(u32, raw.len);
     defer gpa.free(ids);
     for (ids, raw) |*x, v| x.* = @intCast(v);
     const context: u32 = @intCast(std.mem.alignForward(usize, ids.len + 64, 256));
-    const o = try open.open(gpa, io, dir, ordinal, context, lane_slots + spare_slots, prompt_rows);
+    const o = try open.Opened.open(gpa, io, dir, ordinal, context, lane_slots + spare_slots, prompt_rows, 0, true);
     defer o.deinit();
     const g = try r.glue.Geometry.fromText(o.c.text);
-    var b = B.init(gpa, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = o.experts(), .pool = &o.pool, .state = &o.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab });
+    var b = B.init(gpa, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = o.experts(), .pool = &o.pool, .state = &o.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .encoder = .{ .ctx = o, .encode = encodeRows, .free = freeRows } });
     defer b.deinit();
     const rg: Rig = .{ .gpa = gpa, .o = o, .b = &b };
     if (gen) |n| {
@@ -291,6 +414,8 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     try servedIsDriven(&rg, ids);
+    try pictured(&rg, ids);
+    if (pic_dir) |d| try towerMatchesRunner(&rg, io, d);
     try concurrent(&rg, ids);
     for ([_]u32{ 17, 64, 300 }) |cut| try resumed(&rg, ids[0..@min(ids.len, 600)], cut, null);
     pass("resumed = fresh (greedy, cuts 17, 64, 300)");

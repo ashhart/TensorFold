@@ -33,8 +33,11 @@ pub const Experts = struct {
     run: *const fn (ctx: *anyopaque, layer: u32, x: Ptr, pick: Ptr, rows: u32, eo: Ptr) anyerror!void,
 };
 
+/// A picture's rows (BF16 on the card) that replace the call's embedded rows from `row`.
+pub const ImageRows = struct { row: u32, rows: u32, ptr: Ptr };
+
 /// Logits of `heads` rows from `head0` (none: the final mix alone); `stop` > 0 leaves the stream before visit stop - 1.
-pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false, stop: u32 = 0 };
+pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false, stop: u32 = 0, images: []const ImageRows = &.{} };
 
 fn p(a: u64) Ptr {
     return @ptrFromInt(a);
@@ -133,6 +136,13 @@ pub fn Forward(comptime Dev: type) type {
             const rb = @as(usize, rows) * h * 2;
             const fb = @as(usize, rows) * h * 4;
             try G.embed(&k.glue, s, rows, x.ids, p(w.embed), p(w.embed_norm), x.partial[0], c.eps);
+            if (head.images.len > 0) {
+                if (chains.len != 1) return error.Inkling2ImageRows;
+                for (head.images) |im| {
+                    if (im.rows == 0 or im.row + im.rows > rows) return error.Inkling2ImageRows;
+                    try Dev.copy(s, @ptrFromInt(@intFromPtr(x.partial[0]) + @as(usize, im.row) * h * 2), im.ptr, @as(usize, im.rows) * h * 2);
+                }
+            }
             var cur: usize = 0;
             var n_blocks: u32 = 0;
             var core_bounds: u32 = 0;
