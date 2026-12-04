@@ -5,6 +5,7 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     for ([_][]const u8{ "bad_nan", "bad_repeat", "bad_tail", "bad_sums" }, 1..) |word, i| {
         if (std.mem.indexOf(u8, label, word) != null) control = @fromBackingInt(@intCast(i));
     }
+    if (std.mem.startsWith(u8, label, "qwen4-native moe ")) return moe(a, @backingInt(control));
     const text = try production(a, label);
     defer a.free(text);
     if (std.mem.startsWith(u8, label, "qwen4-native hc ")) return @import("hc_control_source.zig").source(a, text, @fromBackingInt(@intCast(@backingInt(control))));
@@ -29,4 +30,9 @@ fn production(a: std.mem.Allocator, label: []const u8) ![]u8 {
         return @import("metal_ple.zig").source(a, &c);
     }
     return error.UnknownQwen4Launch;
+}
+
+pub const moe_source = std.fmt.comptimePrint("#define Q4_MOE_TOP {d}\n", .{@import("moe_geometry.zig").top}) ++ @embedFile("moe_route.metal");
+pub fn moe(a: std.mem.Allocator, fault: usize) ![]u8 {
+    return std.fmt.allocPrint(a, "#define Q4_MOE_FAULT {d}\n{s}", .{ fault, moe_source });
 }

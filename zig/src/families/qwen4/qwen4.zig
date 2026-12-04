@@ -15,6 +15,7 @@ pub const lanes_adapter = @import("lanes_adapter.zig");
 pub const engine = @import("engine.zig");
 pub const cuda_draw = @import("cuda_draw.zig");
 pub const metal_draw = @import("metal_draw.zig");
+pub const metal_experts = @import("metal_experts.zig");
 pub const metal_gpu = @import("metal_gpu.zig");
 pub const cuda_gpu = @import("cuda_gpu.zig");
 pub const reader = @import("reader.zig");
