@@ -47,7 +47,7 @@ pub const State = struct {
     rows: u64,
     used: u64,
     shared: bool,
-    written_s: i64 = 0,
+    written_s: ?i64 = null,
 };
 
 /// A block file's bytes, and how many states name it.
@@ -128,6 +128,7 @@ pub const Rows = struct {
     fetch: ?*@import("rows_prefetch.zig").Prefetch = null,
     max_age_s: u64 = 0,
     next_expiry: i64 = 0,
+    expiry_clock_warned: bool = false,
     second_sight: @import("rows_second_sight.zig").SecondSight = .{},
     read_cache: @import("rows_read_cache.zig").Cache = .{},
 
