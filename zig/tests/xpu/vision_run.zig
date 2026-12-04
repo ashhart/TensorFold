@@ -404,7 +404,9 @@ pub fn main(init: std.process.Init) !u8 {
                 try upBits(&mem, nrm, hf_ln2);
                 try V.gemm(&k, s, nrm.ptr, l.fc1_w, acc.ptr, S, g.ff, H, H, g.ff, false);
                 try V.biasGelu(&k, s, acc.ptr, l.fc1_b, mid.ptr, S, g.ff);
-                try stepDiff(out, tag, "fc1+gelu", try grab(&mem, mid, ff, hb), hf_act);
+                const dev_act = try grab(&mem, mid, ff, hb);
+                try stepDiff(out, tag, "fc1+gelu", dev_act, hf_act);
+                if (li + 1 == layers.len) try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/ops/{s}_dev_act.bf16", .{ dir, tag }), .data = std.mem.sliceAsBytes(dev_act) });
                 try upBits(&mem, mid, hf_act);
                 try V.gemm(&k, s, mid.ptr, l.fc2_w, acc.ptr, S, H, g.ff, g.ff, H, false);
                 try V.residual(&k, s, acc.ptr, l.fc2_b, l.ls2, res.ptr, S, H);
@@ -456,6 +458,7 @@ pub fn main(init: std.process.Init) !u8 {
         var sha: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(rows), &sha, .{});
         try out.print("  sha256 of the {d} bf16 rows: {x}\n", .{ tokens, &sha });
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/device_proj_out.bf16", .{dir}), .data = std.mem.sliceAsBytes(rows) });
         try out.flush();
         // free this picture's scratch, keep the weights
         while (mem.bufs.items.len > weight_bufs) {
