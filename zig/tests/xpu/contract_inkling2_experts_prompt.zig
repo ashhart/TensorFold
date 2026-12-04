@@ -26,7 +26,7 @@ pub const Geo = enum {
 /// What the rows are checked against: the host model of the card's arithmetic, or the decode path row by row.
 pub const Mode = enum { reference, decode };
 /// A planted build of one GEMM (zig/tools/xpu/ink2_exp_prompt.hpp's ctl): its kernel slot in the images and its fault.
-pub const Plant = enum { none, gu_p_c1, gu_p_c2, gu_p_c3, gu_s_c1, gu_s_c2 };
+pub const Plant = enum { none, gu_p_c1, gu_p_c2, gu_p_c3, gu_s_c1, gu_s_c2, dn_p_c2, gu_m_c1, dn_m_c1 };
 pub const Options = struct { fmt: Fmt, geo: Geo, mode: Mode, plant: Plant = .none };
 
 pub const registrations = [_]Options{
@@ -43,6 +43,9 @@ pub const registrations = [_]Options{
     .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .gu_p_c3 },
     .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .gu_s_c1 },
     .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .gu_s_c2 },
+    .{ .fmt = .nvfp4, .geo = .tiny, .mode = .reference, .plant = .dn_p_c2 },
+    .{ .fmt = .mxfp8, .geo = .tiny, .mode = .reference, .plant = .gu_m_c1 },
+    .{ .fmt = .mxfp8, .geo = .tiny, .mode = .reference, .plant = .dn_m_c1 },
 };
 
 fn sh(rows: usize, geo: Geo) c.Shape {
@@ -68,6 +71,9 @@ fn plantName(p: Plant) []const u8 {
         .gu_p_c3 => "the private gate_up GEMM with gate and up unrounded",
         .gu_s_c1 => "the shared gate_up GEMM storing past its expert's last row",
         .gu_s_c2 => "the shared gate_up GEMM cutting its bf16 results by truncation",
+        .dn_p_c2 => "the private down GEMM cutting its bf16 results by truncation",
+        .gu_m_c1 => "the MXFP8 gate_up GEMM storing past its expert's last row",
+        .dn_m_c1 => "the MXFP8 down GEMM storing past its expert's last row",
     };
 }
 
@@ -78,6 +84,9 @@ fn imageName(buf: []u8, o: Options, slot: usize) []const u8 {
         .none => null,
         .gu_p_c1, .gu_p_c2, .gu_p_c3 => @as(usize, 0),
         .gu_s_c1, .gu_s_c2 => 2,
+        .dn_p_c2 => 1,
+        .gu_m_c1 => 4,
+        .dn_m_c1 => 5,
     };
     if (planted != null and planted.? == slot) {
         const ctl = @tagName(o.plant)[@tagName(o.plant).len - 1];

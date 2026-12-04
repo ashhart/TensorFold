@@ -53,7 +53,7 @@ const gemms = [_]Gemm{
     .{ .short = "gu_m", .symbol = "ink2_pm_gate_up_s", .threads = 256, .slm = 32768 },
     .{ .short = "dn_m", .symbol = "ink2_pm_down_s", .threads = 256, .slm = 32768 },
 };
-const planted = [_]struct { u8, u8 }{ .{ 0, '1' }, .{ 0, '2' }, .{ 0, '3' }, .{ 2, '1' }, .{ 2, '2' } };
+const planted = [_]struct { u8, u8 }{ .{ 0, '1' }, .{ 0, '2' }, .{ 0, '3' }, .{ 2, '1' }, .{ 2, '2' }, .{ 1, '2' }, .{ 4, '1' }, .{ 5, '1' } };
 
 fn gemmRec(comptime name: []const u8, comptime gm: Gemm, comptime image: []const u8) Record {
     return .{
