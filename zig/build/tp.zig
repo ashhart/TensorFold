@@ -38,12 +38,14 @@ pub fn moduleWith(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     return m;
 }
 
-/// mailbox.cu as a fatbin: sm_120 (RTX PRO 6000), sm_121 (GB10), and compute_90 PTX for anything else.
+/// mailbox.cu as a fatbin: sm_80/86/89/120/121 and compute_90 PTX.
 fn mailboxFatbin(b: *std.Build, nvcc: []const u8) std.Build.LazyPath {
-    const run = b.addSystemCommand(&.{ nvcc, "-fatbin", "-O3", "-std=c++17", "-gencode=arch=compute_120,code=sm_120", "-gencode=arch=compute_121,code=sm_121", "-gencode=arch=compute_90,code=compute_90", "-o" });
+    const run = b.addSystemCommand(&.{ nvcc, "-fatbin", "-O3", "-std=c++17", "-gencode=arch=compute_80,code=sm_80", "-gencode=arch=compute_86,code=sm_86", "-gencode=arch=compute_89,code=sm_89", "-gencode=arch=compute_120,code=sm_120", "-gencode=arch=compute_121,code=sm_121", "-gencode=arch=compute_90,code=compute_90", "-o" });
     const out = run.addOutputFileArg("tp_mailbox.fatbin");
     run.addFileArg(b.path("zig/src/fabric/tp/mailbox.cu"));
-    _ = run.addFileInput(b.path("zig/src/fabric/tp/roce_device.cuh"));
+    for ([_][]const u8{ "mailbox_common.cuh", "mailbox_ep32.cuh", "mailbox_moe_wb.cuh", "mailbox_ce.cuh", "mailbox_n.cuh", "tp_wait.cuh", "roce_device.cuh" }) |hdr| {
+        _ = run.addFileInput(b.path(b.fmt("zig/src/fabric/tp/{s}", .{hdr})));
+    }
     return out;
 }
 
@@ -61,9 +63,12 @@ fn kernelModule(b: *std.Build, image: ?std.Build.LazyPath) *std.Build.Module {
 var mailbox_image: ?std.Build.LazyPath = null;
 var mailbox_module: ?*std.Build.Module = null;
 
-/// The mailbox fatbin (-Dtp-nvcc / -Dtp-fatbin), built once for every runner that embeds it; null without either.
+/// The mailbox fatbin (-Dtp-fatbin / -Dtp-nvcc / -Dnvcc), built once for every runner that embeds it; null without any.
 fn mailboxImage(b: *std.Build, opts: @import("options.zig").Tp) ?std.Build.LazyPath {
-    if (mailbox_image == null) mailbox_image = if (opts.fatbin) |p| b.graph.cwdRelativePath(p) else if (opts.nvcc) |tool| mailboxFatbin(b, tool) else null;
+    if (mailbox_image == null) {
+        const nvcc = opts.nvcc orelse @import("options.zig").cuda(b).nvcc;
+        mailbox_image = if (opts.fatbin) |p| b.graph.cwdRelativePath(p) else if (nvcc) |tool| mailboxFatbin(b, tool) else null;
+    }
     return mailbox_image;
 }
 
@@ -105,6 +110,10 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     test_step.dependOn(&rank_auth_tests.step);
     tp_step.dependOn(cli_step);
     tp_step.dependOn(&suite_host.step);
+    const mail = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/tp/mailbox_emulate_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "cuda", .module = runtime(b, host, .debug) }} });
+    const mail_run = b.addRunArtifact(b.addTest(.{ .root_module = mail }));
+    b.step("test-tp-mailbox-host", "Mailbox layout, rank-order sums and flag/epoch protocol for 2 to 8 CPU ranks").dependOn(&mail_run.step);
+    if (host.result.os.tag != .linux) tp_step.dependOn(&mail_run.step);
     const multi_root = module(b, host, .debug, runtime(b, host, .debug));
     multi_root.root_source_file = b.path("zig/src/fabric/tp/roce_multi_host.zig");
     const multi = b.addRunArtifact(b.addTest(.{ .root_module = multi_root }));
