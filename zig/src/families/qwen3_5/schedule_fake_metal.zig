@@ -88,6 +88,9 @@ pub const Recorder = struct {
     drop_barrier: ?usize = null,
     bad_event: ?usize = null,
     bad_previous: usize = 0,
+    fenced: bool = false, // the last compute encoder updated the fence
+    waited: bool = false, // the open blit waits on it
+    drop_fence: bool = false,
     fn event(r: *Recorder, name: []const u8, is_barrier: bool) void {
         std.debug.assert(r.n < r.events.len);
         r.events[r.n] = .{ .name = name, .barrier = is_barrier };
@@ -148,12 +151,35 @@ pub const ComputeEncoder = struct {
     pub fn barrier(e: ComputeEncoder) void {
         e.recorder.barrier();
     }
+    pub fn updateFence(e: ComputeEncoder, _: usize) void {
+        e.recorder.fenced = !e.recorder.drop_fence;
+    }
     pub fn end(_: ComputeEncoder) void {}
+};
+pub const Fence = struct { id: usize = 0 };
+/// Copies at once: a copy whose blit did not wait on the kernels' fence counts as a hazard.
+pub const BlitEncoder = struct {
+    recorder: *Recorder,
+    pub fn waitForFence(b: BlitEncoder, _: usize) void {
+        b.recorder.waited = b.recorder.fenced;
+    }
+    pub fn copy(b: BlitEncoder, from: Buffer, from_offset: usize, to: Buffer, to_offset: usize, size: usize) void {
+        b.recorder.event("blit_copy", false);
+        if (!b.recorder.waited) b.recorder.unsafe += 1;
+        @memcpy(to.data[to_offset..][0..size], from.data[from_offset..][0..size]);
+    }
+    pub fn end(b: BlitEncoder) void {
+        b.recorder.fenced = false;
+        b.recorder.waited = false;
+    }
 };
 pub const CommandBuffer = struct {
     recorder: *Recorder,
     pub fn compute(cb: CommandBuffer, kind: enum { serial, concurrent }) ComputeEncoder {
         cb.recorder.concurrent = kind == .concurrent;
+        return .{ .recorder = cb.recorder };
+    }
+    pub fn blit(cb: CommandBuffer) BlitEncoder {
         return .{ .recorder = cb.recorder };
     }
     pub fn commit(_: CommandBuffer) void {}

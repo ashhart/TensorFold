@@ -16,6 +16,7 @@ pub const Model = struct {
     gpa: std.mem.Allocator,
     device: mtl.Device,
     queue: mtl.Queue,
+    fence: mtl.Fence, // a pass's kernels to its state copies: the buffers are untracked
     config: cfg.Config,
     checkpoint: ckpt.Checkpoint,
     weights: weights.Weights,
@@ -31,6 +32,8 @@ pub const Model = struct {
         errdefer m.device.deinit();
         m.queue = try m.device.queue();
         errdefer m.queue.deinit();
+        m.fence = try m.device.fence();
+        errdefer m.fence.deinit();
         m.checkpoint = ckpt.Checkpoint.init(gpa);
         errdefer m.checkpoint.deinit();
         const files = try shards.shardFiles(gpa, io, dir);
@@ -44,6 +47,7 @@ pub const Model = struct {
     pub fn deinit(m: *Model) void {
         m.kernels.deinit();
         m.checkpoint.deinit();
+        m.fence.deinit();
         m.queue.deinit();
         m.device.deinit();
         m.gpa.destroy(m);
