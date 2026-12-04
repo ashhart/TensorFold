@@ -33,3 +33,12 @@ pub const Event = struct {
         objc.release(self.id);
     }
 };
+
+/// MTLFence: an encoder that waits on it starts after the encoder that last updated it, for untracked buffers.
+pub const Fence = struct {
+    id: Id,
+
+    pub fn deinit(self: Fence) void {
+        objc.release(self.id);
+    }
+};
