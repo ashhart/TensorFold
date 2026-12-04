@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 9 of 36: metal: TFQ v6 kernel prelude and fused A8 input kernel (#6344).
+
 - Qwen4 Ultra, part 8 of 36: cuda: build the tfq6 kernel image (#6343).
 
 - Qwen4 Ultra, part 7 of 36: cuda: TFQ v6 routed and shared expert kernels (#6342).
