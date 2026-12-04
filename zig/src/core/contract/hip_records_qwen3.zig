@@ -6,7 +6,7 @@ const hip_records = @import("hip_records.zig");
 const Record = hip_records.Record;
 const check = hip_records.check;
 
-pub const records = [7]Record{
+pub const records = [9]Record{
     .{
         .launch = .{ .name = "attention tf_heads_rows", .symbol = "tf_heads_rows", .image = "ops", .threads = 256 },
         .usage = .{
@@ -23,6 +23,24 @@ pub const records = [7]Record{
             .{ .vgprs = 254, .sgprs = 34, .lds = 42496, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 254, .sgprs = 34, .lds = 42496, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 254, .sgprs = 34, .lds = 42496, .private = 0, .bound = 256, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{ .name = "dense decode dense_decode_wave<DotBF16, 1>", .symbol = "_ZN2tf4rocm17dense_decode_waveINS0_7DotBF16ELi1EEEvNS0_6AffineE", .image = "affine_tiles", .threads = 32 },
+        .usage = .{
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 64, .sgprs = 22, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 64, .sgprs = 22, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 64, .sgprs = 22, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{ .name = "dense decode dense_decode_wave<DotBF16, 4>", .symbol = "_ZN2tf4rocm17dense_decode_waveINS0_7DotBF16ELi4EEEvNS0_6AffineE", .image = "affine_tiles", .threads = 32 },
+        .usage = .{
+            .{ .vgprs = 0, .served = false },
+            .{ .vgprs = 112, .sgprs = 32, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 112, .sgprs = 32, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 112, .sgprs = 38, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
         },
     },
     .{
