@@ -353,6 +353,7 @@ pub const Ngram = struct {
     warm_async: bool = false,
     pool: ?*ple_pool.Pool = null, // the gather's parked workers (null: every row on the caller's thread)
     warmer: ?std.Thread = null, // warm's read-ahead thread until joined (waitWarm, deinit)
+    ahead: ?std.Thread = null, // warmAsync's scoped read-ahead thread until joined (Ahead.join, deinit)
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8) !Ngram {
         const cfg = try readSpec(gpa, io, model_dir);
@@ -440,6 +441,7 @@ pub const Ngram = struct {
 
     pub fn deinit(g: *Ngram) void {
         g.waitWarm();
+        @import("cuda_ple_ahead.zig").wait(g);
         if (g.pool) |p| p.destroy();
         for (g.files.items) |*o| o.close(g.gpa);
         g.files.deinit(g.gpa);
@@ -520,7 +522,7 @@ pub const Ngram = struct {
 
     pub const warmAhead = @import("cuda_ple_ahead.zig").warm;
     /// Borrows immutable Ngram readers and tokens on a helper thread; callers must defer join() before return.
-    pub fn warmAsync(g: *const Ngram, tokens: []const u32, from: usize, to: usize) @import("cuda_ple_ahead.zig").Ahead {
+    pub fn warmAsync(g: *Ngram, tokens: []const u32, from: usize, to: usize) @import("cuda_ple_ahead.zig").Ahead {
         return @import("cuda_ple_ahead.zig").warmAsync(g, tokens, from, to);
     }
 
