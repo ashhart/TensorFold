@@ -82,8 +82,8 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const cb = m.queue.commandBuffer();
-    const enc = Encoder{ .e = cb.compute(if (fast) .concurrent else .serial), .m = m, .fast = fast };
-    const e = enc.e;
+    var enc = Encoder{ .e = cb.compute(if (fast) .concurrent else .serial), .m = m, .fast = fast };
+    var e = enc.e;
     enc.pipe("qwen35_embed");
     e.setBuffer(s.ids, 0, 0);
     enc.tensor(m.weights.embedding.weight, 1);
@@ -101,8 +101,9 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         }
         enc.norm(s.h, s.r, block.post_norm, s.x, total);
         enc.sync();
-        mlp(enc, s, block, total);
+        mlp(&enc, cb, s, block, i, total);
     }
+    e = enc.e; // an ANE handoff may have ended and reopened the encoder inside mlp
     enc.norm(s.h, s.r, m.weights.norm, s.x, total);
     explain.reportHead(head == .all, total);
     enc.sync();
@@ -128,6 +129,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         std.debug.print("Qwen forward: {s}\n", .{msg});
         return error.GpuFailed;
     }
+    if (m.ane) |sh| try sh.drain();
     base = 0;
     for (segments, 0..) |seg, i| {
         const logit_row = if (head == .all) base + seg.rows - 1 else 0;
@@ -198,7 +200,7 @@ pub fn runPartial(
         }
         enc.norm(s.h, s.r, block.post_norm, s.x, total);
         enc.sync();
-        mlp(enc, s, block, total);
+        mlp(&enc, cb, s, block, i, total);
     }
     enc.e.end();
     cb.commit();
@@ -207,6 +209,7 @@ pub fn runPartial(
         std.debug.print("Qwen partial forward: {s}\n", .{msg});
         return error.GpuFailed;
     }
+    if (m.ane) |sh| try sh.drain();
     cache.commit(s, 0, total, false);
 }
 
@@ -253,31 +256,70 @@ fn headNorms(enc: Encoder, s: *st.Scratch, a: wts.Attention, total: usize) void 
     enc.run(.{ 64 * total * (c.query_heads + c.kv_heads), 1, 1 }, .{ 64, 1, 1 });
 }
 
-fn mlp(enc: Encoder, s: *st.Scratch, block: wts.Layer, total: usize) void {
-    const e = enc.e;
+fn mlp(enc: *Encoder, cb: mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, index: usize, total: usize) void {
+    var e = enc.e;
+    // The Neural Engine takes prompt rows [0, ane_rows) through the whole MLP; the GPU owns the rest.
+    var ane_rows: usize = 0;
+    var pair: [2]u64 = .{ 0, 0 };
+    if (enc.m.ane) |sh| {
+        const rows = @min(@as(usize, sh.columns), total -| 1);
+        if (total > 1 and rows > 0) {
+            pair = sh.next(index, 1);
+            enc.pipe("qwen35_ane_pack");
+            e.setBuffer(s.x, 0, 0);
+            e.setBuffer(sh.inputs[0].buffer, 0, 1);
+            e.setValue(@as(i32, 0), 2);
+            e.setValue(@as(i32, @intCast(rows)), 3);
+            e.setValue(@as(u32, c.hidden), 4);
+            enc.run(.{ 128, c.hidden, 1 }, .{ 128, 1, 1 });
+            e.end();
+            cb.signal(sh.event, pair[0]);
+            enc.e = cb.compute(if (enc.fast) .concurrent else .serial);
+            e = enc.e;
+            ane_rows = rows;
+        }
+    }
+    const rest = total - ane_rows;
+    const x_off = ane_rows * c.hidden * 2;
+    const i_off = ane_rows * c.intermediate * 2;
     if (enc.fast) {
         enc.pipe("qwen35_gate_up_act");
-        e.setBuffer(s.x, 0, 0);
-        e.setValue([2]i32{ @intCast(total), c.hidden }, 1);
+        e.setBuffer(s.x, x_off, 0);
+        e.setValue([2]i32{ @intCast(rest), c.hidden }, 1);
         for ([_]wts.Linear{ block.gate, block.up }, 0..) |linear, i| {
             enc.tensor(linear.weight, 2 + i * 4);
             enc.tensor(linear.scales, 3 + i * 4);
             enc.tensor(linear.biases, 4 + i * 4);
         }
         e.setValue([1]f32{1}, 5);
-        for ([_]Buffer{ s.gate, s.up, s.act }, [3]usize{ 9, 10, 11 }) |out, slot| e.setBuffer(out, 0, slot);
-        enc.run(.{ 256 * 192, (total + 7) / 8, 1 }, .{ 256, 1, 1 });
+        for ([_]Buffer{ s.gate, s.up, s.act }, [3]usize{ 9, 10, 11 }) |out, slot| e.setBuffer(out, i_off, slot);
+        enc.run(.{ 256 * 192, (rest + 7) / 8, 1 }, .{ 256, 1, 1 });
     } else {
-        enc.projection(block.gate, s.x, 0, s.gate, 0, total);
-        enc.projection(block.up, s.x, 0, s.up, 0, total);
+        enc.projection(block.gate, s.x, x_off, s.gate, i_off, rest);
+        enc.projection(block.up, s.x, x_off, s.up, i_off, rest);
         enc.pipe("mlp_act");
-        e.setBuffer(s.gate, 0, 0);
-        e.setBuffer(s.up, 0, 1);
-        e.setBuffer(s.act, 0, 2);
-        enc.run(.{ c.intermediate, total, 1 }, .{ 256, 1, 1 });
+        e.setBuffer(s.gate, i_off, 0);
+        e.setBuffer(s.up, i_off, 1);
+        e.setBuffer(s.act, i_off, 2);
+        enc.run(.{ c.intermediate, rest, 1 }, .{ 256, 1, 1 });
     }
     enc.sync();
-    enc.projection(block.down, s.act, 0, s.r, 0, total);
+    enc.projection(block.down, s.act, i_off, s.r, x_off, rest);
+    if (enc.m.ane) |sh| {
+        if (ane_rows > 0) {
+            e.end();
+            cb.waitFor(sh.event, pair[1]);
+            enc.e = cb.compute(if (enc.fast) .concurrent else .serial);
+            e = enc.e;
+            enc.pipe("qwen35_ane_merge");
+            e.setBuffer(sh.outputs[0].buffer, 0, 0);
+            e.setBuffer(s.r, 0, 1);
+            e.setValue(@as(i32, 0), 2);
+            e.setValue(@as(i32, @intCast(ane_rows)), 3);
+            e.setValue(@as(u32, c.hidden), 4);
+            enc.run(.{ c.hidden, 128, 1 }, .{ 256, 1, 1 });
+        }
+    }
     enc.sync();
 }
 
