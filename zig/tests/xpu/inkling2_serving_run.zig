@@ -269,6 +269,7 @@ pub fn main(init: std.process.Init) !void {
     const ref = args.next() orelse return error.Usage;
     const prompt = args.next() orelse return error.Usage;
     const ordinal: ?u32 = if (args.next()) |o| try std.fmt.parseInt(u32, o, 10) else null;
+    const gen: ?u32 = if (args.next()) |n| try std.fmt.parseInt(u32, n, 10) else null; // only print the driven tokens
     const raw = try bar.readIds(gpa, io, ref, prompt);
     defer gpa.free(raw);
     const ids = try gpa.alloc(u32, raw.len);
@@ -281,6 +282,14 @@ pub fn main(init: std.process.Init) !void {
     var b = B.init(gpa, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = o.experts(), .pool = &o.pool, .state = &o.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab });
     defer b.deinit();
     const rg: Rig = .{ .gpa = gpa, .o = o, .b = &b };
+    if (gen) |n| {
+        const out = try gpa.alloc(u32, n);
+        defer gpa.free(out);
+        try reference(&rg, ids, out);
+        for (out) |t| std.debug.print("{d} ", .{t});
+        std.debug.print("\n", .{});
+        return;
+    }
     try servedIsDriven(&rg, ids);
     try concurrent(&rg, ids);
     for ([_]u32{ 17, 64, 300 }) |cut| try resumed(&rg, ids[0..@min(ids.len, 600)], cut, null);
