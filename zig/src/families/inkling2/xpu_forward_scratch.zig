@@ -59,6 +59,7 @@ pub const Scratch = struct {
     best_id: Ptr,
     top_v: Ptr,
     top_id: Ptr,
+    norm3: [config.max_layers]Ptr = @splat(null), // each global layer's three input norms in a row, set by stackNorms
 
     pub fn init(a: anytype, c: config.Text, s: Sizes) !Scratch {
         const lp = c.loop orelse return error.Inkling2LoopRequired;
@@ -94,7 +95,7 @@ pub const Scratch = struct {
         o.v_conv = try a.alloc(r * g.kvWidth() * 2);
         o.q = try a.alloc(r * g.queryWidth() * 2);
         o.rel = try a.alloc(r * g.heads * config.d_rel * 2);
-        o.tab = try a.alloc(r * g.heads * c.window * 2);
+        o.tab = try a.alloc(r * g.heads * @max(c.window, c.rel_extent) * 2);
         o.part_o = try a.alloc(s.entries * config.head_dim * 4);
         o.part_ml = try a.alloc(s.entries * 8);
         o.aout = try a.alloc(r * g.queryWidth() * 2);
