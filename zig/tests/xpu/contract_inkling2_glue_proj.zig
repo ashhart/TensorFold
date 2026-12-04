@@ -10,7 +10,7 @@ const Xg = @import("inkling2_xpu").glue;
 const dpas = core.xe2_dpas;
 
 /// The weight a shape's k names: a global layer's eight fused projections, a sliding layer's six, or wo.
-const Which = enum(usize) { global, sliding, wo };
+pub const Which = enum(usize) { global, sliding, wo, head };
 
 fn shp(rows: usize, n: usize, w: Which) c.Shape {
     return .{ .rows = rows, .n = n, .k = @backingInt(w) };
@@ -39,34 +39,39 @@ pub const proj = struct {
         return if (tiny) &proj_tiny else &proj_mini;
     }
 
-    const Dims = struct { which: Which, K: usize, cols: usize };
+    pub const Dims = struct { which: Which, K: usize, cols: usize };
 
-    fn segsOf(s: *const Case, buf: *[8]Xg.proj.Seg) []const Xg.proj.Seg {
+    pub fn segsOf(s: *const Case, buf: *[8]Xg.proj.Seg) []const Xg.proj.Seg {
         const g = s.geo;
         return switch (@as(Which, @fromBackingInt(@intCast(s.shape.k)))) {
             .global => Xg.proj.attention(g.heads, g.kv_heads, true, buf),
             .sliding => Xg.proj.attention(g.heads, g.kv_heads, false, buf),
-            .wo => blk: {
-                buf[0] = .{ .xi = 0, .j = g.hidden, .oc = 0 };
+            .wo, .head => blk: {
+                buf[0] = .{ .xi = 0, .j = @intCast(s.shape.n), .oc = 0 };
                 break :blk buf[0..1];
             },
         };
     }
 
-    fn dims(s: *const Case) Dims {
+    pub fn dims(s: *const Case) Dims {
         const w: Which = @fromBackingInt(@intCast(s.shape.k));
         return .{ .which = w, .K = if (w == .wo) s.geo.queryWidth() else s.geo.hidden, .cols = s.shape.n };
     }
 
     // host slots: 0 weight bf16 [rows][K], 1 tiles, 2 x0, 3 x1, 4 x2; device slots the same
     pub fn prepare(s: *Case) !bool {
+        return prepareUpTo(s, Xg.proj_rows);
+    }
+
+    /// The prompt path takes any number of rows: `max` is the decode kernel's 32, or the caller's own bound.
+    pub fn prepareUpTo(s: *Case, max: usize) !bool {
         const d = dims(s);
         const R = s.shape.rows;
         var buf: [8]Xg.proj.Seg = undefined;
         const segs = segsOf(s, &buf);
         var cols: usize = 0;
         for (segs) |g| cols += g.j;
-        if (R == 0 or R > Xg.proj_rows or cols != d.cols) return false;
+        if (R == 0 or R > max or cols != d.cols) return false;
         const rng = s.rand();
         const nrows = Xg.proj.rows(segs);
         const w = try s.keep(u16, nrows * d.K);
@@ -77,6 +82,8 @@ pub const proj = struct {
         for (segs, 0..) |g, i| for (0..g.j) |r| for (0..d.K) |q| {
             w[(off[i] + r) * d.K + q] = Case.bits(0.05 * rng.floatNorm(f64));
         };
+        // a last output of bf16 subnormals only: its sums are subnormal, so a flush of them shows
+        for (0..d.K) |q| w[(off[0] + segs[0].j - 1) * d.K + q] = @intCast(1 + rng.uintLessThan(u32, 127));
         for (xs) |x| for (x) |*v| {
             v.* = Case.bits(rng.floatNorm(f64));
         };
@@ -97,7 +104,7 @@ pub const proj = struct {
             if (R > 2) xs[0][2 * d.K + 9] = c.toBf16(-std.math.inf(f32));
             xs[1][5] = c.toBf16(std.math.inf(f32));
         }
-        if (d.which == .wo) try Xg.proj.uniform(s.geo.hidden, tl) else try Xg.proj.tiles(segs, tl);
+        if (d.which == .wo or d.which == .head) try Xg.proj.uniform(@intCast(d.cols), tl) else try Xg.proj.tiles(segs, tl);
         try s.upload(0, w);
         try s.upload(1, tl);
         for (xs, 0..) |x, i| try s.upload(2 + i, x);
@@ -106,7 +113,7 @@ pub const proj = struct {
         return true;
     }
 
-    fn weight(s: *const Case) Xg.Weight {
+    pub fn weight(s: *const Case) Xg.Weight {
         return .{ .w = s.in[0], .tiles = s.in[1], .n_tiles = @intCast(s.extra[0]) };
     }
 
