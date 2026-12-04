@@ -120,8 +120,7 @@ fn frames(client: *mailbox.Client, handoff: [16]u8, m: manifest.Manifest, expect
             if (l.index == h.layer) break j;
         } else return error.Protocol;
         const layer = &m.layers[at];
-        if (h.row_start != next[at] or h.rows == 0 or h.row_start + h.rows > layer.rows()) return error.Protocol;
-        if (h.nbytes != h.rows * layer.rowBytes()) return error.Protocol;
+        if (!frameFits(layer, next[at], h)) return error.Protocol;
         const payload = wire.body(reply, h);
         if (expect.checksum and (h.flags & wire.checked == 0 or wire.crc32(payload) != h.crc)) return error.Corrupt;
         sink.put_fn(sink.ptr, layer, h.row_start, h.rows, payload) catch return error.Protocol;
@@ -132,7 +131,29 @@ fn frames(client: *mailbox.Client, handoff: [16]u8, m: manifest.Manifest, expect
     return .{ .manifest = m, .frames = m.frames, .bytes = bytes };
 }
 
+/// `h` is `layer`'s next frame: it starts at `next`, its rows stay inside the layer and its bytes are exactly theirs.
+pub fn frameFits(layer: *const manifest.Layer, next: u64, h: wire.Header) bool {
+    if (h.row_start != next or h.row_start > layer.rows() or h.rows == 0 or h.rows > layer.rows() - h.row_start) return false;
+    return h.nbytes == h.rows * layer.rowBytes(); // at most the layer's bytes, which manifest.parse checked fit u64
+}
+
 fn close(client: *mailbox.Client, handoff: [16]u8) Error!void {
     const h = try request(client, .close, handoff, 0, "");
     if (h.kind != .ack) return error.Protocol;
+}
+
+test "handoff frames: rows past the layer or bytes not theirs are refused, and no sum can wrap" {
+    const layer: manifest.Layer = .{ .index = 0, .kind = .attention, .shape = &.{ 4, 8 }, .dims = &.{ .block, .head_dim }, .dtype = .bfloat16 };
+    const ok: wire.Header = .{ .kind = .data, .handoff = @splat(0), .frame = 0, .frames = 2, .layer = 0, .flags = 0, .row_start = 2, .rows = 2, .nbytes = 32, .crc = 0 };
+    try std.testing.expect(frameFits(&layer, 2, ok));
+    var h = ok;
+    h.rows = std.math.maxInt(u64) - 1; // row_start + rows wraps past 2^64
+    try std.testing.expect(!frameFits(&layer, 2, h));
+    h = ok;
+    h.rows = 3;
+    try std.testing.expect(!frameFits(&layer, 2, h));
+    h = ok;
+    h.nbytes = 31;
+    try std.testing.expect(!frameFits(&layer, 2, h));
+    try std.testing.expect(!frameFits(&layer, 1, ok));
 }

@@ -1,0 +1,36 @@
+const std = @import("std");
+
+const flags = &.{ "-std=c11", "-O3", "-fno-fast-math", "-ffp-contract=off", "-fno-vectorize", "-fno-slp-vectorize", "-Wall", "-Wextra", "-Werror" };
+
+pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
+    const host = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
+    host.addIncludePath(b.path("zig/kernels/hexagon"));
+    host.addCSourceFiles(.{
+        .files = &.{ "zig/kernels/hexagon/scale_kernel.c", "zig/tests/hexagon/test_scale_kernel.c" },
+        .flags = flags,
+    });
+    const tests = b.addExecutable(.{ .name = "tf-hexagon-scale-host", .root_module = host });
+    const host_step = b.step("test-hexagon-scale-host", "Run FP32 scale fixtures and contract controls on the CPU without the Hexagon SDK");
+    host_step.dependOn(&b.addRunArtifact(tests).step);
+
+    const host_contract = contractModule(b, b.graph.host);
+    host_contract.addIncludePath(b.path("zig/kernels/hexagon"));
+    host_contract.addCSourceFiles(.{
+        .files = &.{ "zig/kernels/hexagon/scale_kernel.c", "zig/tests/hexagon/sdk/contract_call.c" },
+        .flags = flags,
+    });
+    host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_contract })).step);
+    const runner = b.addExecutable(.{ .name = "tf-hexagon-contract", .root_module = contractModule(b, target) });
+    b.step("hexagon-kernel-contract", "Build the Hexagon contract runner without a board or SDK").dependOn(&b.addInstallArtifact(runner, .{}).step);
+}
+
+fn contractModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .ReleaseSafe });
+    return b.createModule(.{
+        .root_source_file = b.path("zig/tests/hexagon/contract_main.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = core }},
+    });
+}

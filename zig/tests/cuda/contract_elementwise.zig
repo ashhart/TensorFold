@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const check = @import("check.zig");
 const embed_k = @import("contract_embed.zig");
+const bytehinge = @import("contract_bytehinge.zig");
 const penalize_k = @import("contract_penalize.zig");
 const lfm2m_k = @import("contract_lfm2_moe.zig");
 const paged_k = @import("contract_paged_attn.zig");
@@ -12,6 +13,8 @@ const mhc_sums_k = @import("contract_mhc_sums.zig");
 const mhc_k = @import("contract_mhc.zig");
 const vision_k = @import("contract_dots_vision.zig");
 const lfm3_k = @import("contract_lfm3.zig");
+const glm_shared_k = @import("contract_glm_shared.zig");
+const glm_post_k = @import("contract_glm_gather_post.zig");
 
 const g = core.contract.gates;
 
@@ -20,6 +23,7 @@ pub const Set = struct {
     affine4_pack: ?cuda.Module = null, // the tile entries' packers
     embeds: [embed_k.entries.len]embed_k.Embed = undefined,
     n_embeds: usize = 0,
+    bytehinge_cases: [2]?bytehinge.Case = .{ null, null },
     sample: ?cuda.Module = null,
     draws: cuda.sample.Draws = undefined,
     penalize: ?penalize_k.Penalize = null,
@@ -29,6 +33,8 @@ pub const Set = struct {
     mhc: mhc_k.Set = .{},
     mhc_sums: mhc_sums_k.Set = .{},
     vision: vision_k.Set = .{}, // dots.mocr's vision rotary and patch bias
+    glm_shared: glm_shared_k.Set = .{},
+    glm_post: glm_post_k.Set = .{},
     lfm3: lfm3_k.Set = .{}, // LFM3's 7-tap conv and commit
 
     /// Every registration onto `kernels`; the embed controls' symbols come from the contract_controls image `ctl_mod`.
@@ -44,6 +50,10 @@ pub const Set = struct {
             self.n_embeds += 1;
         }
         for (&self.embeds) |*x| try kernels.append(a, x.kernel());
+        for (&self.bytehinge_cases, 0..) |*entry, i| {
+            entry.* = .{ .rig = .{ .gpu = gpu, .s = s }, .embed = &self.embed_rows.?, .control = i != 0 };
+            try kernels.append(a, entry.*.?.kernel());
+        }
         self.sample = try cuda.Module.load(gpu.d, cuda.kernels.sample);
         self.draws = try cuda.sample.Draws.resolve(self.sample.?);
         self.penalize = .{ .rig = .{ .gpu = gpu, .s = s }, .draws = &self.draws };
@@ -55,9 +65,13 @@ pub const Set = struct {
         try self.lfm3.add(gpu, s, ctl_mod, kernels);
         try self.mhc.add(gpu, s, ctl_mod, kernels);
         try self.mhc_sums.add(gpu, s, kernels);
+        try self.glm_shared.add(gpu, s, ctl_mod, kernels);
+        try self.glm_post.add(gpu, s, ctl_mod, kernels);
     }
 
     pub fn deinit(self: *Set) void {
+        self.glm_shared.deinit();
+        self.glm_post.deinit();
         self.mhc_sums.deinit();
         self.mhc.deinit();
         self.lfm3.deinit();
@@ -68,6 +82,7 @@ pub const Set = struct {
         if (self.penalize) |*p| p.deinit();
         if (self.sample) |*m| m.unload();
         for (self.embeds[0..self.n_embeds]) |*x| x.deinit();
+        for (&self.bytehinge_cases) |*entry| if (entry.*) |*x| x.deinit();
         if (self.affine4_pack) |*m| m.unload();
         if (self.embed_rows) |*e| e.unload();
     }

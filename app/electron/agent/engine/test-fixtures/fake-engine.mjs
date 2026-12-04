@@ -166,7 +166,7 @@ async function serveCommand(args) {
   if (graphFile && existsSync(graphFile)) graph = { ...graph, ...JSON.parse(readFileSync(graphFile, 'utf8')) }
   const saveGraph = () => { if (graphFile) writeFileSync(graphFile, JSON.stringify(graph), { mode: 0o600 }) }
   let learning = false
-  record({ kind: 'serve', args, pid: process.pid, hasKey: keys.length > 0, noUpdateCheck: env.TENSORFOLD_NO_UPDATE_CHECK ?? null, hubCache: env.HF_HUB_CACHE ?? null, advancedEnv: Object.fromEntries(['GLM_LOAD_LIMIT_GB', 'FLASHNEXT_LOAD_LIMIT_GB'].filter((k) => k in env).map((k) => [k, env[k]])), secretEnv: Object.keys(env).filter((k) => /API_KEY|TOKEN|SECRET/.test(k) && k !== 'TENSORFOLD_API_KEY') })
+  record({ kind: 'serve', args, pid: process.pid, hasKey: keys.length > 0, noUpdateCheck: env.TENSORFOLD_NO_UPDATE_CHECK ?? null, hubCache: env.HF_HUB_CACHE ?? null, advancedEnv: Object.fromEntries(['GLM_LOAD_LIMIT_GB', 'FLASHNEXT_LOAD_LIMIT_GB'].filter((k) => k in env).map((k) => [k, env[k]])), requestLog: env.TENSORFOLD_REQUEST_LOG ?? null, secretEnv: Object.keys(env).filter((k) => /API_KEY|TOKEN|SECRET/.test(k) && k !== 'TENSORFOLD_API_KEY') })
   console.error(`[tensorfold] loading ${model}`)
   await sleep(Number(env.FAKE_SERVE_LOAD_MS ?? 50))
   if (env.FAKE_SERVE_FAIL || env.FAKE_SERVE_FAIL_MODEL === name) { console.error(`tensorfold: ${env.FAKE_SERVE_FAIL}`); process.exit(1) }
@@ -218,6 +218,17 @@ async function serveCommand(args) {
     }
     if (req.method === 'POST' && req.url === '/tokenize') {
       record({ kind: 'tokenize' })
+      // Deterministic /tokenize fates for the startup probes, fired on the request itself.
+      if (env.FAKE_TOKENIZE_PARTIAL) {
+        // Put the headers and a partial body on the wire first (write callback = flushed), then
+        // drop the socket: the client sees an incomplete response, not a bare connection reset.
+        res.flushHeaders()
+        res.write('{"count":1,"max_model_l', () => {
+          setTimeout(() => { res.socket?.destroy(); process.exit(1) }, 25)
+        })
+        return
+      }
+      if (env.FAKE_TOKENIZE_STALL) return // never answer: the request must time out or abort
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ count: 1, max_model_len: context, tokens: [1] }))
       return

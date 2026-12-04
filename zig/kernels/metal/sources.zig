@@ -29,6 +29,7 @@ pub const qwen27_paged = @import("qwen27/paged.zig");
 
 pub const qwen35 = @import("qwen3_5/kernels.zig");
 pub const qwen35_layout = @embedFile("qwen3_5/layout.metal");
+pub const qwen35_fused = @embedFile("qwen3_5/fused.metal");
 /// The core KV pool's page address (core/metal_kv_pages.zig checks its page size).
 pub const kv_pages = @embedFile("core/kv_pages.h");
 /// Qwen3.5-2B's KV in pages of the core pool: its layout kernels' helpers, the page address, the paged kernels.
@@ -88,6 +89,8 @@ pub const core_exlr8_projection = @embedFile("core/exlr8_projection.metal");
 pub const core_exlr8_dense = @embedFile("core/exlr8_dense.metal");
 pub const core_exlr8_prompt = @embedFile("core/exlr8_prompt.metal");
 pub const core_exlr8_dense_prompt = @embedFile("core/exlr8_dense_prompt.metal");
+pub const core_tfq5 = @embedFile("core/tfq5.metal");
+pub const core_tfq5_moe = @embedFile("core/tfq5_moe.metal");
 pub const core_pair = @embedFile("core/pair.metal");
 /// The row-split seam's kernels (see `pair_rows.zig`): `pair.metal` above stays as it is for glm_dsa.
 pub const core_pair_rows = @embedFile("core/pair_rows.metal");
@@ -188,6 +191,8 @@ pub const flashnext_gx_mb2 = @embedFile("decode/fn_gx_mb2.metal");
 pub const glm = @import("glm/kernels.zig");
 /// GLM-5.3-Flash's glue: MLX's arithmetic where the Python family calls MLX ops; selection, argmax, small steps.
 pub const glm_glue = core_copy_u32 ++ @embedFile("glm_glue.metal");
+/// Fused MTP embedding+enorm+hnorm prep and fused 4-bit/64 greedy LM head+top1 kernels.
+pub const glm_mtp_opt = @embedFile("glm_mtp_opt.metal");
 /// Its products at the widths the generated kernels do not read, after core_row_projection (glm/wide.zig).
 pub const glm_rows = @embedFile("glm_rows.metal");
 pub const glm_gather = @embedFile("glm_gather.metal");
@@ -261,6 +266,12 @@ pub const core_lane_order = @embedFile("core/lane_order.metal");
 pub const core_qk = @embedFile("core/qk.metal");
 /// Lane rows attending a shared context through an explicit mask (core/shared_attention.zig).
 pub const core_shared_attention = @embedFile("core/shared_attention.metal");
+/// Products over 128-column blocks, block-FP8 or bf16 weights: dense rows and expert pairs (core/block_rows.zig).
+pub const core_block_rows = @embedFile("core/block_rows.metal");
+/// A sigmoid + bias MoE route at any expert count: picks, groups and the ordered combine (core/moe_sigmoid.zig).
+pub const core_moe_sigmoid = @embedFile("core/moe_sigmoid.metal");
+/// Embedding widen, RMS norms and the sandwich add, q/k norms with RoPE into a cache (core/row_glue.zig).
+pub const core_row_glue = @embedFile("core/row_glue.metal");
 /// The core DeltaNet kernels (core/deltanet_kernels.zig).
 pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFile("core/deltanet_slots.metal") ++ "\n" ++ @embedFile("core/deltanet_sums.metal");
 /// SenseNova-Loop two-stream mHC routing, stream enter/leave collapse, and norm kernels.

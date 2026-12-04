@@ -36,7 +36,9 @@ pub const picture = @import("core/picture/picture.zig");
 pub const audio = @import("core/audio.zig");
 pub const ids_json = @import("core/ids_json.zig");
 pub const lanes = @import("lanes");
+pub const explain = @import("core/explain.zig");
 pub const inkling2_native = @import("inkling2_native.zig");
+pub const inkling2_small_native = @import("inkling2_small_native.zig");
 pub const inkling2_metal_host = @import("families/inkling2/metal/metal.zig");
 pub const inkling2_draft_head_q4 = @import("families/inkling2/metal/draft_head_q4.zig");
 pub const inkling2_dspark_host = @import("families/inkling2/metal/dspark_kernels.zig");
@@ -51,6 +53,7 @@ pub const moe_route = @import("core/moe_route.zig");
 /// The checkpoint formats (MLX affine and its fp64 reader for the device checks, exact widen).
 pub const quant = @import("core/quant/quant.zig");
 pub const exl3_format = @import("core/exl3_format.zig");
+pub const exl3_load = @import("core/exl3_load.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
 pub const exlr8 = @import("core/exlr8.zig");
 pub const exlr8_projection = @import("core/exlr8_projection.zig");
@@ -154,6 +157,8 @@ test {
     _ = @import("families/deepseek_v41/metal/vision.zig"); // its config refusals; no other test root reaches it
     _ = @import("families/inkling2/metal/small_forward_test.zig");
     _ = @import("families/inkling2/metal/small_oracle_test.zig");
+    _ = @import("families/inkling2/metal/small_backend_test.zig");
+    _ = @import("native/inkling2_small.zig");
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");
@@ -167,6 +172,10 @@ pub const kv_pool = @import("core/kv_pool.zig");
 pub const rope_freq = @import("core/rope_freq.zig");
 
 pub const shared_attention = @import("core/shared_attention.zig");
+/// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue.
+pub const block_rows = @import("core/block_rows.zig");
+pub const moe_sigmoid = @import("core/moe_sigmoid.zig");
+pub const row_glue = @import("core/row_glue.zig");
 
 pub const tile_qmm = @import("core/tile_qmm.zig");
 

@@ -258,14 +258,17 @@ pub const Ops = struct {
 
 const testing = std.testing;
 
-test "deinit destroys every pipeline init builds" {
+test "deinit destroys every pipeline init builds exactly once" {
     const src = @embedFile("ops.zig");
     const start = std.mem.indexOf(u8, src, "pub fn deinit(").?;
     const body = src[start..std.mem.indexOfPos(u8, src, start, "\n    }\n").?];
     const info = @typeInfo(Ops).@"struct";
     inline for (info.field_names, info.field_types) |name, ty| {
         if (ty == dispatch.Pipeline) {
-            try testing.expect(std.mem.indexOf(u8, body, "o." ++ name ++ ".deinit();") != null);
+            const call = "o." ++ name ++ ".deinit();";
+            const first = std.mem.indexOf(u8, body, call) orelse
+                return testing.expect(false);
+            try testing.expect(std.mem.indexOf(u8, body[first + call.len ..], call) == null);
         }
     }
 }

@@ -8,7 +8,9 @@ struct Tfq3Tables {
     uint32_t magic;
     uint32_t version;
     float    a3, b3, a4, b4, a5, b5;
-    uint32_t pad[8];
+    uint32_t row_sign_magic; // TRS1 at byte 32
+    uint32_t row_sign_encoding; // 1: absolute per tensor; GLM nonmoe requires it when rows > 16384
+    uint32_t pad[6];
     uint32_t lut3_u32[256];
     uint32_t lut4_u32[1024];
     uint32_t lut5_u32[1024];

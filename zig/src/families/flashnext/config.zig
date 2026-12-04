@@ -2,6 +2,7 @@
 const std = @import("std");
 const affine = @import("spec.zig");
 const rope_config = @import("rope_config");
+const checkpoint_config = @import("checkpoint_config");
 
 pub const Kind = enum { linear_attention, sparse_attention };
 pub const Gate = enum { sigmoid, silu };
@@ -198,7 +199,9 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Config {
     const root = try object(parsed.value);
     const text = if (root.get("text_config")) |v| if (v == .object and v.object.count() > 0) v.object else root else root;
     const tag = root.get("model_type") orelse text.get("model_type") orelse return error.MissingFlashField;
-    if (tag != .string or !std.mem.eql(u8, tag.string, "qwen4_exp")) return error.NotFlashNext;
+    if (tag != .string) return error.NotFlashNext;
+    // transformers' qwen4_moe is qwen4_exp renamed: the same classes and weight names
+    if (!std.mem.eql(u8, checkpoint_config.canonicalModelType(tag.string), "qwen4_exp")) return error.NotFlashNext;
     const quant = try quantBlock(root, text);
     if (quant.get("quant_method")) |v| if (v != .null and (v != .string or (!std.mem.eql(u8, v.string, "mlx") and !std.mem.eql(u8, v.string, "affine")))) return error.UnsupportedAffineMode;
     const rope = (rope_config.params(text) catch return error.InvalidFlashConfig) orelse std.json.ObjectMap.empty;
@@ -366,4 +369,30 @@ pub fn pleRef(c: *const Config) !PleRef {
         break :blk 0;
     };
     return .{ .eos = eos, .multipliers = multipliers, .sizes = sizes, .offsets = offsets };
+}
+
+test "qwen4_moe: transformers' official name for qwen4_exp parses to the same Config; other names stay refused" {
+    const a = std.testing.allocator;
+    const fixture = @embedFile("fixtures/config.json");
+    // qwen4_exp -> qwen4_moe also turns text_config's qwen4_exp_text into qwen4_moe_text
+    const renamed = try std.mem.replaceOwned(u8, a, fixture, "qwen4_exp", "qwen4_moe");
+    defer a.free(renamed);
+    try std.testing.expect(std.mem.indexOf(u8, renamed, "\"model_type\": \"qwen4_moe_text\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, renamed, "qwen4_exp") == null);
+    var want = try parse(a, fixture);
+    defer want.deinit();
+    var got = try parse(a, renamed);
+    defer got.deinit();
+    inline for (@typeInfo(Config).@"struct".field_names) |name| {
+        // the JSON handles and the reader-set widths pointer are not values; kinds is compared up to layers below
+        comptime var skip = false;
+        inline for (.{ "parsed", "text", "quant", "kinds", "widths" }) |n| {
+            skip = skip or comptime std.mem.eql(u8, name, n);
+        }
+        if (!skip) try std.testing.expectEqualDeep(@field(want, name), @field(got, name));
+    }
+    try std.testing.expectEqualSlices(Kind, want.kinds[0..want.layers], got.kinds[0..got.layers]);
+    const other = try std.mem.replaceOwned(u8, a, fixture, "\"qwen4_exp\"", "\"qwen4_moe_draft\"");
+    defer a.free(other);
+    try std.testing.expectError(error.NotFlashNext, parse(a, other));
 }

@@ -1,4 +1,5 @@
 import { createMcpServer, McpHost, normalizeServerConfig, mcpSpawnFingerprint } from '../../../agent/mcp-client'
+import { mcpHttpUrl } from '../../../agent/mcp-http-config'
 import type { McpServerConfig } from '../../../agent/types'
 import { auditPreview, mergeMcpServerSecrets } from '../../../agent/security'
 import { store } from '../../state'
@@ -52,7 +53,8 @@ handle('mcp:saveServer', async (_e, input: Partial<McpServerConfig>) => {
   const normalized = existing
     ? normalizeServerConfig({ ...existing, ...input, updatedAt: Date.now() })
     : createMcpServer(input)
-  const next = mergeMcpServerSecrets(normalized, existing)
+  const next = mergeMcpServerSecrets(normalized, existing, input)
+  if (next.transport === 'streamable_http') next.url = mcpHttpUrl(next.url, next.allowPrivateNetwork === true)
   store.mcpServers = existing
     ? store.mcpServers.map((server) => server.id === next.id ? next : server)
     : [next, ...store.mcpServers]
@@ -107,6 +109,12 @@ handle('mcp:testTool', async (_e, { callName, args }: { callName: string; args?:
 }
 
 function launchDetails(config: McpServerConfig): string {
+  if (config.transport === 'streamable_http') return [
+    `Endpoint: ${config.url}`,
+    `Private network access: ${config.allowPrivateNetwork === true ? 'enabled' : 'disabled'}`,
+    `Header names: ${Object.keys(config.headers ?? {}).sort().join(', ') || '(none)'}`,
+    'Tool arguments and results pass between TensorFold and this endpoint.',
+  ].join('\n')
   const details = [
     `Command: ${JSON.stringify(config.command)}`,
     `Arguments: ${JSON.stringify(config.args)}`,

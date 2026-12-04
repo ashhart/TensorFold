@@ -3,6 +3,7 @@
 #include <cuda_bf16.h>
 #include <stdint.h>
 #include "glm_pdl.cuh"
+#include "common/reduce.cuh"
 
 #include "glm_vis_qk.cuh"
 
@@ -95,7 +96,7 @@ extern "C" __global__ void glm_vis_qkv(const __nv_bfloat16* __restrict__ qkv, co
         const __nv_bfloat16* wn = which ? kn : qn;
         float a = bf(src[lane]), b = bf(src[lane + 32]);
         float ss = a * a + b * b;
-        for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+        ss = tf_common::warp_sum(ss);
         const float inv = rsqrtf(ss / 64.f + eps);
         a = bf(tobf(a * inv * bf(wn[lane])));
         b = bf(tobf(b * inv * bf(wn[lane + 32])));

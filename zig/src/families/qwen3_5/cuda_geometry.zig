@@ -83,6 +83,7 @@ pub const Geometry = struct {
     loop: ?@import("loop_config.zig").Config = null,
     loop_deltas: usize = 0,
     loop_attentions: usize = 0,
+    arith: @import("loop_arith.zig").Arith = .qwen,
     bits: Widths = .{},
     kinds: Kinds = .{},
     /// Routed experts (qwen3_5_moe): their count and the picks a row makes; 0: a dense MLP of `intermediate`.
@@ -94,6 +95,8 @@ pub const Geometry = struct {
     exl3: bool = false,
     /// A TFQ3 checkpoint (pw_v3_tables.bin + .tffpw shards): 3/4/5-bit 2D-FWHT projections, bf16 or MLX residuals.
     tfq3: bool = false,
+    /// A TFQ5 checkpoint (pw_v5_tables.bin + .tffp5 shards): 1.5..5.0 bpw Gaussian Trellis projections.
+    tfq5: bool = false,
     /// A plain BF16 checkpoint (no quantization at all, HF tensor names): every projection bf16, decisions only.
     bf16: bool = false,
     /// A pipeline stage's layers: `layers` of them from global layer `first`, of a model of `whole` (0: this one).
@@ -113,7 +116,11 @@ pub const Geometry = struct {
             return e;
         };
         if (g.kinds.ct) g.kinds = try @import("cuda_modelopt.zig").ctKinds(gpa, io, dir, g);
-        if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq3_format.hasDense(gpa, io, dir)) {
+        if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq5.hasDense(gpa, io, dir)) {
+            g.tfq5 = true;
+            g.bf16 = false;
+            g.kinds = .{};
+        } else if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq3_format.hasDense(gpa, io, dir)) {
             g.tfq3 = true;
             g.bf16 = false;
             g.kinds = .{};
@@ -129,7 +136,7 @@ pub const Geometry = struct {
             return false;
         for (g.linear[0..g.layers], 0..) |linear, i|
             if (linear != !layer_pattern.every(layer_pattern.default_interval, i)) return false;
-        if (g.exl3 or g.tfq3 or g.bf16 or g.kinds.ct) return false;
+        if (g.exl3 or g.tfq3 or g.tfq5 or g.bf16 or g.kinds.ct) return false;
         if (!g.kinds.modelopt) return !g.bits.mixed(g.layers);
         if (g.kinds.head != .nvfp4) return false;
         for (0..g.layers) |i| {
@@ -422,6 +429,7 @@ pub fn parseWhy(gpa: std.mem.Allocator, bytes: []const u8, p: *fields.Problem) !
         if (t.get("mtp_num_hidden_layers")) |v| if (v != .integer or v.integer != 0) return error.SenseNovaMtp;
         if (g.pocket != 0) return error.UnsupportedLearningFormat;
         g.loop = try @import("loop_config.zig").parse(root, g.layers);
+        g.arith = .sensenova;
         if (g.loop.?.mhc) |m| if (m.streams != 2 or m.fixed_identity or m.iterations > max_mhc_iterations or !std.math.isFinite(@as(f32, @floatCast(m.pre_scale))) or @as(f32, @floatCast(m.pre_scale)) == 0) return error.UnsupportedSenseNovaMhc;
         if (g.tied) return error.UnsupportedQwenConfig;
         const plan = try @import("loop_schedule.zig").build(g.linear[0..g.layers], g.loop);

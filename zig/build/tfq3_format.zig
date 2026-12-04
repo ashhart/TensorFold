@@ -9,6 +9,16 @@ pub fn wire(b: *std.Build, parent: ?*std.Build.Step) void {
         const step = b.step("test-tfq3-format", "TFQ3 records: field offsets, sizes and bytes against the copies they replaced");
         step.dependOn(&b.addRunArtifact(tests).step);
         p.dependOn(step);
+
+        const tests5 = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq5_format.zig"), .target = b.graph.host }) });
+        const step5 = b.step("test-tfq5-format", "TFQ5 PWV5/TFP5 format, frozen vectors, matvec ref, and corruption checks");
+        step5.dependOn(&b.addRunArtifact(tests5).step);
+        p.dependOn(step5);
+
+        const tests_tp = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq_tp.zig"), .target = b.graph.host }) });
+        const step_tp = b.step("test-tfq-tp", "TFQ3/TFQ4/TFQ5 128-aligned Tensor Parallel sharding reconstruction checks");
+        step_tp.dependOn(&b.addRunArtifact(tests_tp).step);
+        p.dependOn(step_tp);
     }
     var seen_steps: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var seen_mods: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;

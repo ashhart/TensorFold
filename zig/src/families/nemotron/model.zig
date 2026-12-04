@@ -36,6 +36,7 @@ pub const Model = struct {
         const started = mtl.clock.seconds();
         const m = try allocator.create(Model);
         errdefer allocator.destroy(m);
+        m.* = .{ .allocator = undefined, .device = undefined, .queue = undefined, .config = undefined, .checkpoint = undefined, .weights = undefined, .kernels = undefined, .prefill = undefined, .dir = undefined }; // its defaults: create applies none
         m.allocator = allocator;
         m.dir = try allocator.dupeSentinel(u8, dir, 0);
         errdefer allocator.free(m.dir);

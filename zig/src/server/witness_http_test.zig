@@ -130,6 +130,7 @@ test "execution witness HTTP: an engine without a hook is unsupported_path; an e
         .{ .engine = .{ .hooked = false }, .args = .{ .execution_witness = true }, .reason = "unsupported_path" },
         .{ .engine = .{}, .args = .{ .execution_witness = true, .slide = true }, .reason = "feature_excluded", .feature = "--slide" },
         .{ .engine = .{}, .args = .{ .execution_witness = true, .cortheon = true }, .reason = "feature_excluded", .feature = "--cortheon" },
+        .{ .engine = .{}, .args = .{ .execution_witness = true, .glp = .{ .path = "steering.glp" } }, .reason = "feature_excluded", .feature = "--glp" },
         .{ .engine = .{ .facts = .pending }, .args = .{ .execution_witness = true }, .reason = "pending" },
         .{ .engine = .{ .facts = .{ .unknown = .files_changed } }, .args = .{ .execution_witness = true }, .reason = "files_changed" },
     };
@@ -154,6 +155,7 @@ test "execution witness HTTP: the engine's hashing begins at ready and at each r
     for ([_]struct { args: @import("cli.zig").Args, begins: [2]u32 }{
         .{ .args = .{ .execution_witness = true, .unix_socket = "test" }, .begins = .{ 1, 2 } },
         .{ .args = .{ .execution_witness = true, .unix_socket = "test", .cortheon = true }, .begins = .{ 0, 0 } },
+        .{ .args = .{ .execution_witness = true, .unix_socket = "test", .glp = .{ .path = "steering.glp" } }, .begins = .{ 0, 0 } },
     }) |case| {
         var engine: fixture.Engine = .{};
         var h: fixture.Harness = .{};

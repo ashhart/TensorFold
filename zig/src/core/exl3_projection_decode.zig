@@ -1,6 +1,6 @@
 //! CPU mirror of the Metal two-word circular decoder, tested against the deliberately scalar format oracle.
 const std = @import("std");
-const fmt = @import("exl3_format.zig");
+const fmt = @import("core").exl3_format;
 
 fn word(tile: []const i16, i: usize) u32 {
     return @as(u32, @as(u16, @bitCast(tile[2 * i]))) | (@as(u32, @as(u16, @bitCast(tile[2 * i + 1]))) << 16);

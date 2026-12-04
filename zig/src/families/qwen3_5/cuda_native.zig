@@ -13,6 +13,7 @@ const pick = @import("cuda_pick.zig").pick;
 const Draft = @import("cuda_draft.zig").Draft;
 const cuda_rope = @import("cuda_rope.zig");
 const prefill = @import("cuda_prefill.zig");
+const keep = @import("cuda_keep.zig");
 const readout = @import("cuda_readout.zig");
 pub const Readout = readout.Readout;
 pub const readout_piece_rows = readout.piece_rows;
@@ -33,7 +34,7 @@ pub const slide = @import("cuda_slide.zig");
 pub const linked = slide.linked;
 pub const model_type = "qwen3_5";
 /// MLX's 4-bit tables, EXL3, TFQ3; ModelOpt's MIXED_PRECISION (nvidia/Qwen3.8-27B-NVFP4) and single-format NVFP4.
-pub const formats: []const []const u8 = &.{ "mlx-q4g64", "exl3", "tfq3", "modelopt-mixed", "modelopt-nvfp4" };
+pub const formats: []const []const u8 = &.{ "mlx-q4g64", "exl3", "tfq3", "tfq5", "modelopt-mixed", "modelopt-nvfp4" };
 pub const default_context: i64 = 32768;
 /// A plain BF16 checkpoint's preflight counts its text tensors, not the tower and MTP in its shards.
 pub const textWeightBytes = @import("cuda_bf16_bytes.zig").textWeightBytes;
@@ -337,6 +338,7 @@ pub const Lanes = struct {
     }
 
     fn drop(self: *Lanes, cache: *E.Cache) void {
+        keep.vacate(self.e, cache, 0); // the states whose rows are only in this cache reach the host first
         if (cache.owner != null) {
             cuda.completion.drain(self.e.d, self.e.stream, "recurrent cache disposal did not drain");
             E.recurrent.completed(self.e);

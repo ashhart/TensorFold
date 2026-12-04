@@ -375,3 +375,30 @@ test "inkling2 hip weights: CUDA-only expert formats refuse before allocation" {
         try t.expectEqual(@as(usize, 0), Device.copies.items.len);
     }
 }
+
+test "inkling2 hip weights: EXL3 Mini v1 and v2 checkpoints refuse before allocation" {
+    defer Device.reset();
+    var rel: Release = undefined;
+    try rel.open();
+    defer rel.close();
+    var r = Device.runtime();
+    const mini_json = @import("config_test.zig").mini;
+    const from =
+        \\  "quantization_config": {
+        \\    "quant_method": "modelopt",
+        \\    "quant_algo": "NVFP4"
+        \\  }
+    ;
+    for ([_][]const u8{ "inkling2-mini-exl3-v1", "inkling2-mini-exl3-v2" }) |fmt| {
+        const to = try std.fmt.allocPrint(t.allocator, "  \"quantization_config\": {{\n    \"quant_method\": \"exl3\",\n    \"format\": \"{s}\"\n  }}", .{fmt});
+        defer t.allocator.free(to);
+        const edited = try std.mem.replaceOwned(u8, t.allocator, mini_json, from, to);
+        defer t.allocator.free(edited);
+        var why: config.Why = .{};
+        const c = try config.parse(t.allocator, edited, &why);
+        try t.expectEqual(config.Quant.exl3_mini_v1, c.quant);
+        try t.expectError(error.UnsupportedQuant, hw.load(t.allocator, &r, &rel.ck, &c, rel.p));
+        try t.expectEqual(@as(usize, 0), Device.sizes.items.len);
+        try t.expectEqual(@as(usize, 0), Device.copies.items.len);
+    }
+}

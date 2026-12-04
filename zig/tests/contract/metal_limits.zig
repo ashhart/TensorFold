@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const tf = @import("tensorfold");
 const contract = @import("contract");
 const sources = @import("kernel_sources");
+const limit_sources = @import("metal_limits_sources.zig");
 const topk_text = tf.bf16_topk_gpu.source;
 
 const limits = contract.limits;
@@ -188,8 +189,9 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "flashnext penalties ")) {
         if (!assemble) return undefined;
-        text = tf.metal_penalties.source;
-    } else if (std.mem.startsWith(u8, d.name, "flashnext FSR ")) {
+        return .{ .decl = d, .function = fun, .here = tf.metal_penalties.source, .pre_m5 = tf.metal_penalties.source };
+    }
+    if (std.mem.startsWith(u8, d.name, "flashnext FSR ")) {
         if (!assemble) return undefined;
         const fsr = try tf.flashnext_fsr_contract.source(a, fun);
         const pre = if (fsr.fragments) try preM5(a, "", fsr.text) else fsr.text;
@@ -219,6 +221,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const t = try @import("metal_flint.zig").limitsText(a, device, d.name);
         return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
     }
+    if (@import("metal_limits_inkling2_exl3.zig").tryResolve(Launch, d, fun, assemble)) |r| return r;
     if (try @import("metal_family_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (std.mem.startsWith(u8, fun, "tf_ctl_")) {
         if (!assemble) return undefined;
@@ -241,6 +244,9 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (std.mem.startsWith(u8, d.name, "h3 ")) {
         if (!assemble) return undefined;
         text = @import("h3_kernels").source;
+    } else if (std.mem.startsWith(u8, d.name, "glm mtp ")) {
+        if (!assemble) return undefined;
+        text = sources.glm_mtp_opt;
     } else if (std.mem.startsWith(u8, d.name, "glm gather ") or std.mem.startsWith(u8, d.name, "glm rows ") or std.mem.startsWith(u8, d.name, "glm moe rows ")) {
         if (!assemble) return undefined;
         text = tf.glm.wide.gather_source;
@@ -268,12 +274,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (std.mem.startsWith(u8, d.name, "glm tap ")) {
         if (!assemble) return undefined;
         text = sources.glm_glue;
-    } else if (std.mem.startsWith(u8, d.name, "glm ")) {
-        if (!assemble) return undefined;
-        const key = d.name[4..std.mem.indexOfScalarPos(u8, d.name, 4, ' ').?];
-        text = for (sources.glm.all) |k| {
-            if (std.mem.eql(u8, k.key, key)) break k.source;
-        } else return error.UnknownLaunch;
+    } else if (try limit_sources.core(a, d, assemble)) |t| {
+        text = if (assemble) t else return undefined;
+    } else if (try limit_sources.glm(d, assemble)) |t| {
+        text = if (assemble) t else return undefined;
     } else if (std.mem.startsWith(u8, d.name, "qwen vision ")) {
         if (!assemble) return undefined;
         text = sources.core_qwen_vision;

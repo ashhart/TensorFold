@@ -71,6 +71,7 @@ pub const Config = struct {
     compact_memory: ?[]const u8 = null,
     /// --slide-graph: the file holding the Sliding Weights fact graph; null keeps the graph in memory.
     slide_graph: ?[]const u8 = null,
+    slide_forget: bool = false,
     slide_drift_gate: bool = false,
     slide_take_out_check: bool = false, // TF_SLIDE_TAKE_OUT_CHECK=1 with --slide, read once at start
     slide_forget_fail: u32 = 0, // a fact a delete fails to check, to test its put-back (0: none; test-hook builds)
@@ -80,6 +81,8 @@ pub const Config = struct {
     cortheon_search_key: ?[]const u8 = null,
     /// --learn-conversations: /v1/imprint answers; without it each of its routes refuses and names the flag.
     saved_conversations: bool = false,
+    /// --handover (#2349): the four handover routes exist; refused at startup without the disk cache.
+    handover: bool = false,
     confidential: bool = false, // --confidential: Responses are stateless, nothing kept for a later read
     timeouts: http_conn.Timeouts = .{},
     max_connections: u32 = @import("http_admission.zig").default_limit,

@@ -21,10 +21,9 @@ pub const Facts = struct {
     window_costs: []const Cost = &.{}, // the target's window ms by rows (timed at load), for the depth rule
     lane_costs: []const Cost = &.{}, // the same for the lane planner (Model.lane_costs)
     copy_match: i64 = 0, // matching tokens a copy needs beside this drafter's proposals (0: the target's copy_match)
-    // hold() without lanes grows its own tree of up to `depth` nodes, at most this many (tree, chances)
-    tree_nodes: u32 = 0,
-    // chances() gives each held chain draft's chance: verify rows go by them (Model.granted_depth)
-    chances: bool = false,
+    tree_nodes: u32 = 0, // hold() without lanes grows its own tree of up to `depth` nodes, at most this many (tree, chances)
+    shared_cap: u32 = 0, // optional shared-round depth cap when tree_nodes exceeds a chain's depth (0: off)
+    chances: bool = false, // chances() gives each held chain draft's chance: verify rows go by them (Model.granted_depth)
     confidence_floor: ?f64 = null, // with chances: every round drafts the deepest chain and verifies drafts this likely
     slack: u32 = 0, // with chances: drafts a hold offers past the stream's last grant (0: the depth rule's own)
     copy_first: bool = false, // a hold costs a pass of its own: none is asked for a stream with a copy ahead
@@ -33,6 +32,7 @@ pub const Facts = struct {
     // rows one hold pass holds at most, blocks at deepest pass depth; larger holds run in order (0: unbounded)
     hold_rows: u32 = 0,
     hold_block_rows: u32 = 0, // minimum query rows per block, independent of the returned proposal depth
+    prefill_warm_last_row: bool = false, // true: prefill take() absorbs prompt_len - 1 directly (no follow needed)
 };
 
 /// Target rows [start, start + features.rows) and the token after each; `rows`, when given, picks which to absorb.

@@ -14,8 +14,9 @@ pub const Config = struct {
     layers: u32 = 45,
     run: u32 = 45, // backbone layers loaded and run: all, or the first few for a check that must fit (GLM_LAYERS)
     vocab: u32 = 154880,
-    head_unit: u32 = 64, // the vocabulary's TP cut in whole units: 128 for EXL3, whose matrices split at 128 columns
+    head_unit: u32 = 64, // the vocabulary's TP cut in whole units: 128 for EXL3/TFQ, whose matrices split at 128 columns
     exl3: bool = false, // routed experts in EXL3 (quant_method "exl3", Mia-AiLab's checkpoint), the rest bf16
+    tfq_align: bool = false, // 128-aligned TP splits on dense/moe/shared/vocab for TFQ3/TFQ4/TFQ5 checkpoints
     eps: f32 = 1e-5,
     dense_layers: u32 = 3,
     dense_inter: u32 = 12288, // this Mac's dense MLP rows: all, or its half in TP2
@@ -122,6 +123,12 @@ pub const Config = struct {
         var n: u32 = 0;
         for (0..c.layers) |i| n += @intFromBool(c.kind(@intCast(i)) == k);
         return n;
+    }
+
+    /// Enables 128-block TP alignment across dense/MoE/shared/vocab axes for TFQ3/TFQ4/TFQ5 checkpoints.
+    pub fn enableTfqAlign(c: *Config) void {
+        c.tfq_align = true;
+        c.head_unit = 128;
     }
 
     /// Dense index of layer i among the layers of its kind (state arenas are per kind).

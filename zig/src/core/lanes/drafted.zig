@@ -16,6 +16,7 @@ const Lane = struct {
     offered: u32 = 0, // the grown tree's nodes the last verify carried, told to the drafter with its kept rows
     stepped: ?u64 = null, // a prompt pass going a step at a time: the prompt rows the drafter has been given
     head_held: bool = false, // a real hold, not restored-prompt fillers, supplied the current head
+    warmed_last: bool = false, // true when prefill take() already absorbed prompt_len - 1
 };
 
 pub const Drafted = struct {
@@ -36,7 +37,8 @@ pub const Drafted = struct {
     /// The target reads held drafts from the drafter itself (Window.held), so windows without fillers pass as they are.
     held_on_target: bool = false,
     first_rows: bool = false,
-    prepares: bool = false, // the drafter owns context; facts() sets it before backend() picks the prepared tables
+    prepares: bool = false,
+    warmed_first: bool = false, // the drafter owns context; facts() sets it before backend() picks the prepared tables
 
     /// The wrapper, with the target told the drafter's taps before any forward.
     pub fn init(gpa: Allocator, target: be.Backend, drafter: dr.Drafter) !Drafted {
@@ -56,63 +58,39 @@ pub const Drafted = struct {
     }
 
     const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .probabilities = probabilities, .tree = tree, .observe_head = observeHead, .release = release };
-    const planned_vtable: be.Backend.VTable = blk: {
-        var v = legacy_vtable;
-        v.proposal_draft = draft;
-        v.clear_proposals = clearProposals;
-        break :blk v;
-    };
-    /// The same over a target that steps its prompt passes and reports their fill: the host interleaves them.
-    const stepped_legacy: be.Backend.VTable = blk: {
-        var v = legacy_vtable;
-        v.prefill_step = prefillStep;
-        v.reports_fill = true;
-        break :blk v;
-    };
-    const stepped_planned: be.Backend.VTable = blk: {
-        var v = planned_vtable;
-        v.prefill_step = prefillStep;
-        v.reports_fill = true;
-        break :blk v;
-    };
-    /// The target's policy through the wrapper; it never calls the drafter, which a target-only test may leave inert.
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .draft_timing = x.drafter.hold_timing, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.prepares, x.first_rows) };
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .draft_timing = x.drafter.hold_timing, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.prepares, x.first_rows, x.target.vtable.first_masked != null) };
     }
 
-    const cancellable: [4]be.Backend.VTable = blk: {
-        var tables = [_]be.Backend.VTable{ legacy_vtable, planned_vtable, stepped_legacy, stepped_planned };
-        for (&tables) |*v| v.cancel_prefill = cancelPrefill;
-        break :blk tables;
+    /// One target shape's vtable; first_masked only where the target has one (null stays null: no false grammar offer).
+    fn table(comptime planned: bool, comptime steps: bool, comptime cancels: bool, comptime prepares: bool, comptime rows: bool, comptime masks: bool) be.Backend.VTable {
+        var v = legacy_vtable;
+        if (planned) {
+            v.proposal_draft = draft;
+            v.clear_proposals = clearProposals;
+        }
+        if (steps) {
+            v.prefill_step = prefillStep;
+            v.reports_fill = true;
+        }
+        if (cancels) v.cancel_prefill = cancelPrefill;
+        if (prepares) v.prepare_draft = prepareDraft;
+        if (rows) v.first_row = firstRow;
+        if (!masks) v.first_masked = null;
+        return v;
+    }
+
+    const tables: [64]be.Backend.VTable = blk: {
+        var out: [64]be.Backend.VTable = undefined;
+        for (&out, 0..) |*v, i| v.* = table(i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0, i & 16 != 0, i & 32 != 0);
+        break :blk out;
     };
 
-    const prepared: [8]be.Backend.VTable = blk: {
-        var tables = [_]be.Backend.VTable{ legacy_vtable, planned_vtable, stepped_legacy, stepped_planned } ++ cancellable;
-        for (&tables) |*v| v.prepare_draft = prepareDraft;
-        break :blk tables;
-    };
-
-    const row_tables: [8]be.Backend.VTable = blk: {
-        var tables = [_]be.Backend.VTable{ legacy_vtable, planned_vtable, stepped_legacy, stepped_planned } ++ cancellable;
-        for (&tables) |*v| v.first_row = firstRow;
-        break :blk tables;
-    };
-
-    const row_prepared: [8]be.Backend.VTable = blk: {
-        var tables = prepared;
-        for (&tables) |*v| v.first_row = firstRow;
-        break :blk tables;
-    };
-
-    fn vtableFor(planned: bool, steps: bool, cancels: bool, prepares: bool, rows: bool) *const be.Backend.VTable {
-        const at = @as(usize, @intFromBool(cancels)) * 4 +
-            @as(usize, @intFromBool(steps)) * 2 + @intFromBool(planned);
-        if (prepares) return if (rows) &row_prepared[at] else &prepared[at];
-        if (rows) return &row_tables[at];
-        if (cancels) return &cancellable[@as(usize, @intFromBool(steps)) * 2 + @intFromBool(planned)];
-        if (steps) return if (planned) &stepped_planned else &stepped_legacy;
-        return if (planned) &planned_vtable else &legacy_vtable;
+    fn vtableFor(planned: bool, steps: bool, cancels: bool, prepares: bool, rows: bool, masks: bool) *const be.Backend.VTable {
+        const i = @as(usize, @intFromBool(planned)) | @as(usize, @intFromBool(steps)) << 1 | @as(usize, @intFromBool(cancels)) << 2 |
+            @as(usize, @intFromBool(prepares)) << 3 | @as(usize, @intFromBool(rows)) << 4 | @as(usize, @intFromBool(masks)) << 5;
+        return &tables[i];
     }
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) anyerror!void {
@@ -154,6 +132,7 @@ pub const Drafted = struct {
         if (d.tree_nodes > 0) {
             // the drafter grows its own trees, best first, and prices their nodes
             m.drafts = @min(d.tree_nodes, if (target.exact_width > 1) target.exact_width - 1 else 0);
+            if (d.shared_cap > 0) m.shared_mtp_cap = if (m.shared_mtp_cap > 0) @min(m.shared_mtp_cap, d.shared_cap) else d.shared_cap;
             m.draft_probabilities = x.drafter.vtable.chances != null;
             m.head_trees = false;
         }
@@ -256,15 +235,22 @@ pub const Drafted = struct {
         return done;
     }
 
-    /// A prompt chunk's rows but the prompt's last (absorbed with the first token, as `prefill` leaves it).
+    /// A prompt chunk's rows (including the final prompt row when the drafter sets prefill_warm_last_row).
     fn take(ptr: *anyopaque, s: *Stream, f: be.Features, start: u64) anyerror!void {
         const x = self(ptr);
         const ids = s.prompt();
-        const last = ids.len - 1;
-        if (start >= last) return;
+        const warm_last = x.drafter.facts().prefill_warm_last_row;
+        const limit: u64 = if (warm_last) ids.len else ids.len - 1;
+        if (start >= limit) return;
         var rows = f;
-        rows.rows = @intCast(@min(f.rows, last - start));
-        try x.drafter.absorb(&.{.{ .stream = s, .features = rows, .start = start, .follow = ids[@intCast(start + 1)..][0..rows.rows] }});
+        rows.rows = @intCast(@min(@as(u64, f.rows), limit - start));
+        const follow_start: usize = @min(@as(usize, @intCast(start + 1)), ids.len);
+        const follow_len: usize = @min(@as(usize, rows.rows), ids.len - follow_start);
+        try x.drafter.absorb(&.{.{ .stream = s, .features = rows, .start = start, .follow = ids[follow_start..][0..follow_len] }});
+        if (warm_last and start + rows.rows == ids.len) if (x.lanes.getPtr(s)) |lane| {
+            lane.warmed_last = true;
+            lane.rows = true;
+        };
     }
 
     fn first(ptr: *anyopaque, s: *Stream, position: u64) anyerror!u64 {
@@ -364,6 +350,7 @@ pub const Drafted = struct {
     fn stage(x: *Drafted, requests: []const be.DraftRequest) !void {
         x.absorbs.clearRetainingCapacity();
         try x.firsts.resize(x.gpa, requests.len);
+        var warmed_first = false;
         for (requests, x.firsts.items) |r, *tok| {
             if (r.prepared) {
                 if (r.rows) |rows| tok.* = r.follow[rows.len - 1];
@@ -391,8 +378,11 @@ pub const Drafted = struct {
                 };
                 pending = tok.*;
                 const last = r.stream.prompt_len - 1;
-                if (r.stream.cached <= last) { // the pass computed the prompt's last row (not restored whole)
-                    // right after this stream's own prompt pass: a target keeping one pass's taps refuses another's
+                if (lane.warmed_last) {
+                    lane.warmed_last = false;
+                    lane.rows = true;
+                    warmed_first = true;
+                } else if (r.stream.cached <= last) {
                     const f = try x.target.features(r.stream, x.drafter.taps(), last, 1);
                     try x.absorbs.append(x.gpa, .{ .stream = r.stream, .features = f, .start = last, .follow = @as(*const [1]u32, tok), .propose = r.depth > 0 });
                     lane.rows = true;
@@ -400,12 +390,15 @@ pub const Drafted = struct {
             }
             tok.* = pending;
         }
+        if (warmed_first) x.warmed_first = true;
     }
 
     /// Prepared requests staged before funding; others stage, then absorb and hold (fused if the drafter can).
     fn draft(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
         const x = self(ptr);
         try x.stage(requests);
+        const warmed_first = x.warmed_first;
+        x.warmed_first = false;
         x.holds.clearRetainingCapacity();
         for (requests, x.firsts.items) |r, pending| {
             if (r.lanes != null and !x.drafter.facts().trees) return error.TreesNotBuilt;
@@ -418,8 +411,12 @@ pub const Drafted = struct {
             }
             try x.holds.append(x.gpa, .{ .stream = r.stream, .pending = pending, .position = r.position, .depth = r.depth, .plan = r.plan, .lanes = r.lanes, .tokens = r.stream.context.items, .sampling = r.stream.sampling });
         }
-        const fused = x.drafter.vtable.draft_round != null and (x.drafter.proposal_head == null or x.drafter.proposal_head.?.mode == .legacy);
-        if (fused and (x.absorbs.items.len > 0 or x.holds.items.len > 0)) {
+        if (warmed_first and x.absorbs.items.len == 0 and x.holds.items.len > 0) {
+            try x.drafter.hold(x.holds.items);
+        } else if (x.drafter.vtable.draft_round != null and
+            (x.drafter.proposal_head == null or x.drafter.proposal_head.?.mode == .legacy) and
+            (x.absorbs.items.len > 0 or x.holds.items.len > 0))
+        {
             try x.drafter.vtable.draft_round.?(x.drafter.ptr, x.absorbs.items, x.holds.items);
         } else {
             if (x.absorbs.items.len > 0) try x.drafter.absorb(x.absorbs.items);

@@ -16,6 +16,8 @@ pub const Stop = struct {
 
 /// A reply to decode. The request and every slice in it stay valid until its ``finished`` event.
 pub const Request = struct {
+    /// Accounts for an external request when usage collection is enabled.
+    usage: ?lanes.pocket_usage.Observer = null,
     prompt: []const u32,
     embedding: ?lanes.embedding.Batch = null,
     readout: ?*const lanes.readout.Spec = null, // an answer from the prompt's rows (Info.readouts engines only)
@@ -81,6 +83,8 @@ pub const Request = struct {
     return_progress: bool = false,
     /// The full salt id that produced `cache_key`, compared separately from its non-injective masked words.
     cache_salt: u64 = 0,
+    /// #2349: a handover scope's private prompt store (0: the shared cache). Never falls back to the shared one.
+    scope: u64 = 0,
     /// Folded Memory Weights v3: latest user-turn token ids for the neural gate (empty: skip memory gating).
     memory_query: []const u32 = &.{},
     /// Leading prompt tokens to strip when memory fires (e.g. an empty template system header).

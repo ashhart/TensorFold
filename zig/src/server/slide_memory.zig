@@ -88,6 +88,9 @@ fn learnCore(
     sse_out: ?*slide.Out,
     gone: anytype,
 ) !CoreResult {
+    if (opts.replace_id) |old_id| {
+        if (srv.slide.find(old_id)) |old| if (old.pinned) return error.FactPinned;
+    }
     const trimmed = std.mem.trim(u8, text, " \t\r\n");
     if (trimmed.len == 0) return error.EmptyText;
 
@@ -173,7 +176,8 @@ fn learnCore(
                 if (cres.err == null and cres.conflict_count > 0) {
                     const candidate_old = cres.conflict_ids[0];
                     if (candidate_old != 0 and candidate_old != id) {
-                        if (opts.is_update or verifyContradictionWithMemory(srv, &cx, trimmed, gone)) {
+                        const pinned = if (srv.slide.find(candidate_old)) |old| old.pinned else false;
+                        if (!pinned and (opts.is_update or verifyContradictionWithMemory(srv, &cx, trimmed, gone))) {
                             superseded_pid = candidate_old;
                         }
                     }
@@ -365,6 +369,7 @@ pub fn consolidate(srv: *Server, conn: *Conn, a: Allocator) void {
             var merged_txt: std.ArrayList(u8) = .empty;
             for (facts) |f| {
                 if (f.state != .learned) continue;
+                if (f.pinned) continue;
                 if (std.mem.eql(u8, f.source, "policy") or std.mem.eql(u8, f.source, "standing")) continue;
                 if (f.text.len == 0 or f.text.len > 256) continue;
                 small_ids.append(a, f.id) catch break;
@@ -464,10 +469,14 @@ pub fn forgetOne(srv: *Server, conn: *Conn, a: Allocator, id: u32, reason: []con
     var out: slide.Out = .{ .conn = conn, .a = a };
     if (found_fact) |f| {
         out.event("fact", .{ .id = id, .text = f.text, .state = @tagName(f.state) });
+        if (f.pinned) {
+            out.event("forgot", .{ .id = id, .deleted = false, .state = @tagName(f.state), .message = "fact is pinned: unpin it before forgetting it" });
+            sse.done(conn) catch {};
+            return;
+        }
     } else {
         out.event("fact", .{ .id = id, .text = "", .state = "unknown" });
     }
-
     const res = srv.engine.memoryOp(&.{ .forget_parent = id });
     if (res.err) |msg| {
         out.event("forgot", .{ .id = id, .deleted = false, .state = if (found_fact) |f| @tagName(f.state) else "unknown", .message = msg });
@@ -491,6 +500,12 @@ pub fn forgetMany(srv: *Server, conn: *Conn, a: Allocator, ids: []const u32, rea
 
     sse.open(conn) catch return;
     var out: slide.Out = .{ .conn = conn, .a = a };
+    const facts = srv.slide.snapshot(a) catch return slide.refuse(conn, a, 500, "out of memory");
+    for (ids) |id| for (facts) |f| if (f.id == id and f.pinned) {
+        out.event("forgot", .{ .id = id, .deleted = false, .state = @tagName(f.state), .message = "fact is pinned: unpin it before forgetting it" });
+        sse.done(conn) catch {};
+        return;
+    };
     var total_removed: u32 = 0;
     for (ids) |id| {
         const res = srv.engine.memoryOp(&.{ .forget_parent = id });

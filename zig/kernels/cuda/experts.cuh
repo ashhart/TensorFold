@@ -3,6 +3,7 @@
 
 #include <cuda_bf16.h>
 #include <stdint.h>
+#include "common/act.cuh"
 #include "common/cp_async.cuh"
 #include "common/qmm_frag.cuh"
 
@@ -91,12 +92,10 @@ __device__ __forceinline__ void epilogue(const float (&acc)[M][RT][NTW][4], int 
   }
 }
 
-// SiTU (ERNIE 5.5, Kimi K3): beta tanh(g / beta) sigmoid(g) times lin tanh(u / lin), on the bf16-rounded g and u.
+// SiTU (common/act.cuh's body) on the bf16-rounded g and u.
 __device__ __forceinline__ float situ(float g, float u, float beta, float lin) {
   const float gv = bf(g), uv = bf(u);
-  const float sig = __fdiv_rn(1.f, __fadd_rn(1.f, expf(-gv)));
-  const float gate = __fmul_rn(__fmul_rn(beta, tanhf(__fdiv_rn(gv, beta))), sig);
-  return __fmul_rn(gate, __fmul_rn(lin, tanhf(__fdiv_rn(uv, lin))));
+  return tf_common::situ(gv, uv, beta, lin);
 }
 
 // The gated pair's SiTU into bf16 rows: acc[0] the gate's sums, acc[1] the up's.

@@ -450,8 +450,8 @@ __global__ void __launch_bounds__(WR * WC * 32)
 
 // A pass takes 1 or 2 16-row tiles, and the bits are the same either way.
 #define TF_INT4(GS, NT, MT, MATS, EPI) template __global__ void tf_fn_int4::int4_kernel<GS, NT, MT, MATS, EPI, 4>( \
-    const __nv_bfloat16*, int, int, const uint32_t*, const __half*, int, int, const int*, const int*, const int*, int, \
-    void*, int, float, int);
+    const __nv_bfloat16* __restrict__, int, int, const uint32_t* __restrict__, const __half* __restrict__, int, int, \
+    const int* __restrict__, const int* __restrict__, const int* __restrict__, int, void* __restrict__, int, float, int);
 #define TF_INT4_NT(GS, MATS, EPI) TF_INT4(GS, 1, 1, MATS, EPI) TF_INT4(GS, 2, 1, MATS, EPI) TF_INT4(GS, 4, 1, MATS, EPI) \
     TF_INT4(GS, 1, 2, MATS, EPI) TF_INT4(GS, 2, 2, MATS, EPI) TF_INT4(GS, 4, 2, MATS, EPI)
 TF_INT4_NT(128, 2, 2)
@@ -462,8 +462,8 @@ TF_INT4_NT(128, 1, 3)
 
 // Items of up to 64 pairs, fp32 / bf16 out, groups of 128, 2 stages.
 #define TF_INT4_PROMPT(GS, EPI, ST) template __global__ void tf_fn_int4::int4_prompt_kernel<GS, 1, EPI, 2, 4, 2, 4, ST>( \
-    const __nv_bfloat16*, int, int, const uint32_t*, const __half*, int, int, const int*, const int*, const int*, void*, \
-    int, float, int);
+    const __nv_bfloat16* __restrict__, int, int, const uint32_t* __restrict__, const __half* __restrict__, int, int, \
+    const int* __restrict__, const int* __restrict__, const int* __restrict__, void* __restrict__, int, float, int);
 TF_INT4_PROMPT(128, 0, 2)
 TF_INT4_PROMPT(128, 3, 2)
 // TF: prompt calls of the routed gate/up on the same kernel (2 matrices, SwiGLU, groups of 128), items of up to 64
@@ -472,6 +472,6 @@ TF_INT4_PROMPT(128, 3, 2)
 
 // tiles a warp (64 rows x 128 columns a block), 3 stages (cuda/int4.zig prompt_gu), the same per-output arithmetic.
 #define TF_INT4_PROMPT_GU(WR, WC, RT, WN, ST) template __global__ void tf_fn_int4::int4_prompt_kernel<128, 2, 2, WR, WC, \
-    RT, WN, ST>(const __nv_bfloat16*, int, int, const uint32_t*, const __half*, int, int, const int*, const int*, \
-    const int*, void*, int, float, int);
+    RT, WN, ST>(const __nv_bfloat16* __restrict__, int, int, const uint32_t* __restrict__, const __half* __restrict__, \
+    int, int, const int* __restrict__, const int* __restrict__, const int* __restrict__, void* __restrict__, int, float, int);
 TF_INT4_PROMPT_GU(2, 4, 2, 4, 3)

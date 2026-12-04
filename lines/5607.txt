@@ -1,0 +1,1 @@
+- Hexagon: adds a native Gemma 4 embedding-scale kernel for V75. The DSP contract compares it with the serial baseline. Model serving still uses its existing backends (#5607, refs #5275).

@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "चैट और कोड कार्यों में टूल उपलब्ध कराने के लिए स्थानीय या HTTP MCP सर्वर जोड़ें।",
+  "Add header": "हेडर जोड़ें",
+  "Allow private network access": "निजी नेटवर्क तक पहुँच की अनुमति दें",
+  "Connect a local process or a Streamable HTTP endpoint.": "स्थानीय प्रक्रिया या Streamable HTTP एंडपॉइंट से कनेक्ट करें।",
+  "Header name": "हेडर का नाम",
+  "Header value": "हेडर का मान",
+  "Local process (stdio)": "स्थानीय प्रक्रिया (stdio)",
+  "MCP endpoint URL": "MCP एंडपॉइंट URL",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "सार्वजनिक एंडपॉइंट के लिए HTTPS आवश्यक है। स्थानीय या LAN सर्वर के लिए निजी पहुँच सक्षम करें।",
+  "Request headers": "अनुरोध के हेडर",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "सहेजे गए हेडर मान छिपे रहते हैं। एंडपॉइंट बदलने के बाद उन्हें फिर से दर्ज करें।"
+}

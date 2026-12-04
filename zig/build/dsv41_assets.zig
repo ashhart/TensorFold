@@ -14,5 +14,11 @@ pub fn steps(b: *std.Build) void {
     }) });
     step.dependOn(&b.addInstallArtifact(token_map, .{}).step);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = @import("dsv41_cuda.zig").module(b, b.graph.host, "asset_main.zig", false) }));
-    b.step("test-dsv41-assets-host", "DeepSeek asset commands refuse GPU operations and malformed arguments").dependOn(&tests.step);
+    const host = b.step("test-dsv41-assets-host", "DeepSeek asset commands refuse GPU operations and malformed arguments");
+    host.dependOn(&tests.step);
+    const loop_module = @import("dsv41_cuda.zig").moduleAt(b, b.graph.host, .ReleaseSafe, "loop_asset_tool.zig", false);
+    const loop = b.addExecutable(.{ .name = "tf-dsv41-loop-check", .root_module = loop_module });
+    step.dependOn(&b.addInstallArtifact(loop, .{}).step);
+    const loop_tests = @import("dsv41_cuda.zig").module(b, b.graph.host, "loop_asset_tool.zig", false);
+    host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = loop_tests })).step);
 }

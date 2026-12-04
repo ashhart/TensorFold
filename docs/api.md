@@ -142,6 +142,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
+| `/v1/imprint/handover`, `/export`, `/import` | Hand a conversation's prompt state to another server ([handover](handover.md)) |
 
 On MLX, a completions body containing a nonempty `messages` list uses chat handling. CUDA completions
 take a string `prompt` (`add_special_tokens`, default false) or a list of token IDs, run as given.
@@ -178,10 +179,10 @@ Each native GET /v1/models entry, including every configured alias, includes a c
 It reports the loaded engine's boolean Info flags: text_generation, context_fitted, call_gates, loop_guard,
 thinking_budget, reasoning, reasoning_optional, answer_limit, structures, logprobs, penalties, prompt_logprobs,
 prompt_cache, cache_salt ([salts](#prompt-cache-salts)), warm_turns, plain_only, decides, pictures, greedy_only,
-slide_conversations and folded_memory. folded_memory is true when `--slide` has attached the engine's folded memory
-weights (living weights), and false when learning is off. The vision, speech, embeddings, readouts and rerank fields
-report whether that user feature is present. The last two fields, thinking_switch and thinking_applicable, are the
-loaded chat template's and tokenizer's thinking facts (see
+slide_conversations, folded_memory and pocket_usage. folded_memory is true when `--slide` has attached the engine's folded
+memory weights (living weights), and false when learning is off. The vision, speech, embeddings, readouts and rerank fields
+report whether that user feature is present. The last two fields, thinking_switch and thinking_applicable, are the loaded
+chat template's and tokenizer's thinking facts (see
 [Reasoning](#reasoning)), set once at startup on the same Info flags. Every field is a JSON boolean, including false,
 and no callback details or addresses are exposed.
 
@@ -622,6 +623,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `execution_witness` | Boolean, default false. True binds the reply to the execution witness; see [Reply binding](#reply-binding). A server without `--execution-witness` answers 400, a key with `inference` but not `read` 403 | Both |
 | `echo` | `/v1/completions` only: the prompt's text, and with `logprobs` its tokens' entries, ahead of the reply's, described below | Native |
 | `return_progress` | Boolean, default false. A streamed reply first sends its prompt pass's progress; see [Prompt progress](#prompt-progress) | Native |
+| `suffix` | `/v1/completions` only: the text after the cursor; the reply is the middle, written with the tokenizer's fill-in-the-middle tokens (see [Fill in the middle](#fill-in-the-middle)) | Native |
 
 `n` takes 1 through 16 choices: each is its own engine request on the one prompt, and later choices resume the
 prompt the first fills (their `tensorfold.cached_tokens` show it). Choice 0 keeps the request's seed (a request that
@@ -743,6 +745,21 @@ reply's first text. A client that reads behind the prompt pass gets the newest c
 in one engine call sends none, as do engines that fill a prompt whole or do not report its rows, a family round
 planner's prompts, replies that are not streamed, the Messages route and requests Cortheon runs. The counts change no
 token: without the field, or with it false, the stream is byte for byte what it was.
+
+### Fill in the middle
+
+`/v1/completions` takes OpenAI's `suffix` for code completion: `prompt` is the text before the cursor and `suffix`
+the text after it, and the reply is what goes between them, streamed or not. The server writes the model's prompt in
+prefix-suffix-middle order from the tokenizer's own tokens: what the tokenizer puts before any prompt (a
+beginning-of-text token, if it has one), `<|fim_prefix|>`, the prompt, `<|fim_suffix|>`, the suffix, then
+`<|fim_middle|>`. Those are the Qwen spellings, which the Qwen3.5 and Qwen3.8 tokenizers hold as added tokens; a
+tokenizer that holds all three whole serves `suffix`, and these are the only spellings read. The prompt and suffix
+encode as plain text, so an added token spelled in the code stays text rather than becoming a marker. The reply ends
+at the model's own end tokens and at `<|fim_pad|>` and `<|endoftext|>` where the vocabulary has them, which the
+reply's text leaves out like any end token; `ignore_eos: true` turns these off too. An absent, null or empty
+`suffix` leaves the request as it was. A `suffix` that is not a string, a prompt of token ids or a list, a body with
+`messages`, `echo: true` (it would return the fill-in-the-middle prompt) and a model whose tokenizer has no
+fill-in-the-middle tokens return HTTP 400 naming `suffix`. Chat routes ignore the field.
 
 ### Exact incremental token IDs
 
@@ -902,8 +919,7 @@ prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a short foreground request 0.3 s into
 a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s without the priority and 0.04 s alone
 (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving one request at a time, finish a
-background prompt's prefill once it has started. Two-rank engines serving one request at a time
-only order the queue.
+background prompt's prefill once it has started. Two-rank engines serving one request at a time only order the queue.
 
 ## Messages and tools
 
@@ -1819,7 +1835,7 @@ are ignored. The separate `/memory` route also reports memory without resetting 
 `object: "model"`, `created` (the current unix time), `owned_by: "tensorfold"`, and, when the engine reports a
 context window, `context_length` and `max_model_len`, both that window. A model the engine reports as reasoning
 adds `reasoning`: `default_enabled`, `default_effort` when the template consumes `reasoning_effort`, and
-`supported_efforts`, the template's levels plus `none` when the template has a thinking switch.
+`supported_efforts`, the template's levels plus `none` when the template has a thinking switch. `capabilities.limits` lists the per-request limits the server refuses past; see [request-limits.md](request-limits.md).
 
 Every native entry ends with `input_types`, the content part types the model takes: `["text"]`, plus `"image"` when
 it was started with `--vision` (`image_url` parts), plus `"video"` when its checkpoint reads video and this server
@@ -1867,7 +1883,7 @@ Otherwise the body is `{"schema": 1, "state": "unknown", "reason", "instance", "
 `reason` is `pending` (still hashing), `unsupported_path` (the engine attests no supported path: every engine but the
 ones below), `feature_excluded` (with `feature` naming the flag: `--slide`, `--learn`, `--learn-conversations`,
 `--spill-gib`, `--compact-at`, `--compact-memory`, `--cortheon`, `--recall`, `--drafter`, `--mtp-drafts`, `--record`,
-`--vision`, `--tp` above 1, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16,
+`--glp`, `--vision`, `--tp` above 1, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16,
 `--embedding-residency` when set or `--rope-yarn`), `parked` or `reloading` (an idle-unloaded engine), `files_changed` (a
 text file or the executable, or a checkpoint file the engine stamped, changed after it was opened or stamped) or
 `hash_failed` (a file could not be read; when the binary cannot be opened or the text files cannot be stamped at
@@ -1989,7 +2005,7 @@ request loads it).
 Who may flush is decided as for [cancelling a request](#cancel-a-request). With API keys it is an admin route: a full
 or `[admin]` key may flush from any address, a scoped key gets 403 `insufficient_scope` and a missing key 401. Without
 keys only a caller whose socket is on the loopback address (127.0.0.0/8 or ::1) may flush, and only when the request
-carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`.
+carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`. Without keys the routes that wipe or rewrite stored state follow the same rule: DELETE `/v1/imprint`, DELETE `/v1/slide/graph`, `/v1/slide/facts` and `/v1/slide/fact/ID`, POST `/v1/slide/consolidate`, DELETE `/v1/recall`, and DELETE `/v1/voices/NAME` under `--manage-voices`; with keys they keep their scope rules. DELETE `/v1/responses/ID` deletes a client's own stored response and is not one of them.
 
 ## The Responses API
 

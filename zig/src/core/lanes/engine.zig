@@ -156,7 +156,7 @@ pub const Engine = struct {
         } else {
             for (live.items) |s| {
                 const r = if (e.windowed(s)) try e.familyRound(s, null) else try pipelined.round(e, s);
-                s.min_rows = if (s.min_rows == 0) r.rows else @min(s.min_rows, r.rows);
+                if (r.rows > 0) s.min_rows = if (s.min_rows == 0) r.rows else @min(s.min_rows, r.rows);
             }
         }
         try trail.resolve(e);
@@ -225,7 +225,7 @@ pub const Engine = struct {
         var out = [_]be.Verified{.{ .sampled = try a.alloc(u32, rows), .drafts = try a.alloc(u32, rows - 1), .rows = if (s.logprobs != null) try a.alloc(LogRow, rows) else &.{} }};
         s.verify_host_ms = 0;
         defer s.verify_host_ms = 0; // failed or unpriced rounds must never leave a span for a later round
-        try e.backend.verify(&windows, &out);
+        if (!try @import("outgrown.zig").one(e.backend, s, &windows, &out)) return .{ .rows = 0, .keep = 0, .got = &.{} };
         const tokens = try win.tokens(e, windows[0], out[0]);
         const parents = try win.rowParents(e, windows[0]);
         const o = try e.conclude(s, plan, out[0].sampled, out[0].rows, tokens, parents, windows[0].positions);
@@ -401,6 +401,7 @@ pub const Engine = struct {
             f("path", .{ .u32s = path }),                             f("got", .{ .u32s = got }),
             f("cut", if (cut) |c| int(c) else .null),
         });
+        @import("round_receipt.zig").emit(s.id, @tagName(p.kind), tokens, sampled, path, got);
         return .{ .got = got, .path = path, .cut = cut, .follow = committed.items[0..keep] };
     }
 

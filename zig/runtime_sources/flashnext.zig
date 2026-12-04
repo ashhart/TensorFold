@@ -44,6 +44,7 @@ pub fn add(s: *Set) !void {
     try s.raw("flashnext", "ple-scale", @import("../src/families/flashnext/ple_scale.zig").source);
     try s.raw("flashnext", "grammar", @import("../src/families/flashnext/grammar.zig").source);
     try s.raw("flashnext", "tp", @import("../src/families/flashnext/tp_source.zig").source);
+    try s.raw("flashnext", "tp-host-sync", @import("../src/families/flashnext/tp_source.zig").host_source);
     const gx_indexed = try @import("../src/families/flashnext/experts4.zig").indexedGrouped(s.a, ks.flashnext_gx);
     try s.raw("flashnext", "gx", ks.flashnext_gx);
     try s.rawFrom("flashnext", "gx-indexed", &.{ks.flashnext_gx}, gx_indexed);

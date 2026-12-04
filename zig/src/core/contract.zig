@@ -12,6 +12,7 @@ pub const reference_threads = @import("contract/reference_threads.zig");
 pub const affine = @import("contract/affine.zig");
 pub const steer = @import("contract/steer.zig");
 pub const dense = @import("contract/dense.zig");
+pub const norms_ref = @import("norms_ref.zig");
 pub const bf16_round = @import("bf16_round");
 pub const attention_range = @import("attention_range.zig");
 pub const limits = @import("contract/limits.zig");
@@ -32,6 +33,7 @@ pub const hip_records = @import("contract/hip_records.zig");
 pub const vulkan_records = @import("contract/vulkan_records.zig");
 pub const xpu_limits = @import("contract/xpu_limits.zig");
 pub const xpu_records = @import("contract/xpu_records.zig");
+pub const qwen3_asr_xpu_records = @import("contract/qwen3_asr_xpu_records.zig");
 pub const xpu_ref = @import("contract/xpu_ref.zig");
 pub const zebin = @import("contract/zebin.zig");
 pub const zeinfo = @import("contract/zeinfo.zig");
@@ -41,6 +43,7 @@ test {
 }
 test {
     _ = xpu_records;
+    _ = qwen3_asr_xpu_records;
 }
 test {
     _ = xpu_ref;
@@ -58,6 +61,7 @@ test {
     _ = @import("contract/simd_half_records.zig");
     _ = @import("contract/glm_rows_records.zig");
     _ = @import("contract/glm_tap_records.zig");
+    _ = @import("contract/core_blocks_records.zig");
     _ = @import("contract/glm_dflash_records.zig");
     _ = @import("contract/row_wide_records.zig");
     _ = @import("contract/nemotron_experts_records.zig");

@@ -30,7 +30,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
         std.log.err("flashnext: config.json's num_experts_per_tok is {d}; a captured kernel set routes top-10 only", .{checked.widths.top_k});
         return error.FlashNextWidthsOnCapturedGlue;
     }
-    if (o.tp != 1 and mode != .modelopt) return error.FlashNextRanksNeedModelopt;
+    if (o.tp != 1 and mode != .modelopt and mode != .tfq3) return error.FlashNextRanksNeedModelopt;
     if (o.tp != 1 and captured != null) return error.FlashNextRanksOnCapturedGlue;
     // the decode graph captures each layer's collectives; the dense split adds its own until a later stage qualifies it
     if (@import("cuda_round_graph.zig").enabled() and try @import("cuda_dense_split.zig").appliesDir(gpa, io, dir, o.tp)) return error.DecodeGraphWithDenseSplit;

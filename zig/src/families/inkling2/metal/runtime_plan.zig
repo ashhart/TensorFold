@@ -12,6 +12,8 @@ pub const conv_states = 4;
 pub const conv_widths = [conv_states]usize{ 1024, 1024, 2304, 2304 };
 pub const conv_row_values = 1024 + 1024 + 2304 + 2304;
 pub const threads: u32 = 256;
+const reset = @import("inkling2_glue_plan").reset_batch;
+pub const CopyRowsArgs = reset.CopyArgs;
 pub const RuntimeArgs = extern struct { count: u32, boundary: u32 };
 pub const StageConvArgs = extern struct { rows: u32, width: u32, commit: u32, pairs: u32 };
 pub const InkConvSeg = extern struct {
@@ -40,6 +42,7 @@ pub const Kind = enum {
     stage_conv_segs,
     stage_conv_static,
     commit_histories,
+    copy_bf16_rows,
 
     pub fn symbol(k: Kind) []const u8 {
         return switch (k) {
@@ -53,6 +56,7 @@ pub const Kind = enum {
             .stage_conv_segs => "tf_ink2_stage_conv_segs",
             .stage_conv_static => "tf_ink2_stage_conv_static",
             .commit_histories => "tf_ink2_commit_histories",
+            .copy_bf16_rows => "tf_ink2_copy_bf16_rows",
         };
     }
     pub fn label(k: Kind) []const u8 {
@@ -67,6 +71,7 @@ pub const Kind = enum {
             .stage_conv_segs => "metal inkling2 runtime stage_conv_segs tf_ink2_stage_conv_segs",
             .stage_conv_static => "metal inkling2 runtime stage_conv_static tf_ink2_stage_conv_static",
             .commit_histories => "metal inkling2 runtime commit_histories tf_ink2_commit_histories",
+            .copy_bf16_rows => "metal inkling2 runtime copy_bf16_rows tf_ink2_copy_bf16_rows",
         };
     }
 };
@@ -100,6 +105,7 @@ pub fn valid(kind: Kind, c: Call) bool {
             if (c.rows > max_rows or c.rows > std.math.maxInt(u32) / c.n) break :blk false;
             break :blk switch (kind) {
                 .copy_bf16, .copy_f32 => c.k == 1,
+                .copy_bf16_rows => c.k == 1 and c.n == hidden,
                 .capture_tap => c.n == hidden and c.k < tap_channels,
                 .widen, .attention_partial, .mlp_partial => c.n == hidden and switch (kind) {
                     .attention_partial => c.k <= block_slots,
@@ -138,6 +144,11 @@ pub fn outputCount(kind: Kind, c: Call) usize {
 pub fn args(kind: Kind, c: Call) RuntimeArgs {
     std.debug.assert(valid(kind, c));
     return .{ .count = @intCast(c.rows * c.n), .boundary = if (kind == .attention_partial or kind == .capture_tap) @intCast(c.k) else 0 };
+}
+
+pub fn copyRowsArgs(c: Call) CopyRowsArgs {
+    std.debug.assert(valid(.copy_bf16_rows, c));
+    return reset.copyArgs(c.rows);
 }
 
 pub fn stageConvArgs(c: Call) StageConvArgs {

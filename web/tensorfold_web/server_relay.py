@@ -11,10 +11,12 @@ from .proxy import RELAYED
 from .server_http import (
     relay_refuses,
 )
+from .server_security import probes
 
 
 def install(app, proxy) -> None:
     @app.api_route("/engine/{path:path}", methods=["GET", "POST", "DELETE"])
+    @probes
     async def relay(request: Request, path: str):
         # Learner routes need Web's token; decode paths as the engine does, including query delimiters.
         if request.headers.get(RELAYED):            # the engine's address is this relay itself: answering would loop

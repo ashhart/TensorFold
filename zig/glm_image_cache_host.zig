@@ -84,6 +84,8 @@ const Cache = struct {
         errdefer c.leases[0].ids.deinit(a);
         c.e.gpa = a;
         c.e.pages = &c.pages;
+        c.e.group = null;
+        c.e.settings = .{};
         c.store = (try prompt_pages.Adapter.open(Family, a, c, 512, 8)).?;
     }
     fn deinit(c: *Cache) void {
@@ -491,6 +493,38 @@ fn checkInterruptedPrefix(planned: []const u32) !void {
     defer retry.deinit(a);
     try t.expectEqual(@as(u32, 2048), try c.begin(&retry));
     try t.expectEqual([2]u64{ 31, 47 }, c.model.words);
+}
+
+test "GLM exchange: no group skips settings and installed groups keep the gather-post choice" {
+    var e: glm.engine.Engine = undefined;
+    var lib: cuda.nccl.Library = undefined;
+    var backend: @TypeOf(e.backend.*) = undefined;
+    e.local = &.{};
+    e.group = null;
+    e.lib = &lib;
+    e.comm = null;
+    e.collective = backend.collective();
+    const raw = e.exchange().nccl;
+    try t.expect(raw.gather_post == null);
+    try t.expect(raw.lib == &lib);
+    try t.expect(raw.comm == null);
+    try t.expect(raw.collective.?.ptr == e.collective.ptr);
+    try t.expect(raw.collective.?.vtable == e.collective.vtable);
+    var gather: cuda.roce.Gather = undefined;
+    var group: cuda.tp_group.Group = .{ .lib = lib, .comm = null, .rank = 0, .world = 2, .fast = &gather };
+    e.group = &group;
+    e.settings = .{};
+    try t.expect(e.exchange().nccl.gather_post == &gather);
+    e.settings.gather_post = false;
+    try t.expect(e.exchange().nccl.gather_post == null);
+    e.settings.gather_post = true;
+    group.fast = null;
+    try t.expect(e.exchange().nccl.gather_post == null);
+    var held: [1]@TypeOf(e.local[0]) = undefined;
+    e.local = &held;
+    e.group = undefined;
+    e.settings = undefined;
+    try t.expect(e.exchange() == .local);
 }
 
 test "GLM shared cache: cancellation before a scheduled mark preserves the completed prefix for retry" {

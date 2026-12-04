@@ -281,6 +281,12 @@ topology. The suite prints the reason, the two reference types and the number of
 gathers, remaining graph nodes and timing sweeps still run. Other topologies keep the complete suite.
 
 
+### Qwen device embedding storage
+
+For Qwen3.8-27B ModelOpt NVFP4 on CUDA, `TF_QWEN_BYTEHINGE_EMBED=1` packs the device-resident BF16 input
+embedding at load and reconstructs requested rows on the GPU. Set `--embedding-residency device` to compare
+both modes on the same GPU. With the switch unset or set to `0`, the loader uses its usual embedding storage.
+
 ### Qwen host KV placement
 
 `TF_QWEN_KV_HOST=1` is an opt-in identical-output placement switch for the dense and MoE CUDA Qwen hybrids (#2637).

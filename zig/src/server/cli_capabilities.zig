@@ -74,6 +74,8 @@ pub fn capabilitiesFor(w: *std.Io.Writer, e: Engines, steers: bool) !void {
     }
     try w.writeAll(", \"token_stream_versions\": ");
     try std.json.Stringify.value(@import("token_stream.zig").versions, .{}, w);
+    try w.writeAll(", \"tfq3_row_signs\": ");
+    try std.json.Stringify.value(.{ .magic = "TRS1", .offset = 32, .absolute = 1, .unmarked = 0, .glm_nonmoe_unmarked_max_rows = 16384, .refusal_scope = "glm.nonmoe.tffpw" }, .{}, w);
     if (e.p2p) |p| try w.print(", \"p2p\": {s}", .{p});
     try w.writeAll("}\n");
 }
@@ -179,4 +181,17 @@ test "capability audit: a flag a build only refuses is not advertised" {
     defer real.deinit();
     try capabilities(&real.writer, .{ .version = "test" });
     try std.testing.expectEqual(steers, std.mem.indexOf(u8, real.written(), "\"--glp\":") != null);
+}
+
+test "TFQ3 row signs: capabilities describe ABSOLUTE and the unmarked row limit" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try capabilities(&out.writer, .{ .version = "test" });
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, out.written(), .{});
+    defer parsed.deinit();
+    const decl = parsed.value.object.get("tfq3_row_signs") orelse return error.MissingRowSignCapabilities;
+    try std.testing.expectEqualStrings("TRS1", decl.object.get("magic").?.string);
+    try std.testing.expectEqualStrings("glm.nonmoe.tffpw", decl.object.get("refusal_scope").?.string);
+    try std.testing.expectEqual(@as(i64, 1), decl.object.get("absolute").?.integer);
+    try std.testing.expectEqual(@as(i64, 16384), decl.object.get("glm_nonmoe_unmarked_max_rows").?.integer);
 }

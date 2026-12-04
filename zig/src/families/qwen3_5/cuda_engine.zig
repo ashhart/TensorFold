@@ -14,6 +14,7 @@ const profile = @import("cuda_startup_profile.zig");
 const modelopt = @import("cuda_modelopt.zig");
 const x3w = @import("cuda_exl3_weights.zig");
 const tfq3w = @import("cuda_tfq3_weights.zig");
+const tfq5w = @import("cuda_tfq5_weights.zig");
 const hosted = @import("cuda_host_embed.zig");
 const MtpPromptModule = @import("cuda_mtp_prompt.zig");
 pub const PromptTapMode = MtpPromptModule.Mode;
@@ -104,11 +105,13 @@ pub const Engine = struct {
     // weights
     embed_w: u64,
     embed_s: u64,
+    embed_plan: ?@import("cuda_bytehinge.zig").Plan = null, // host directory until the embedding has loaded
     embed_b: u64,
     embed_bits: u8, // 4, 8, or 16 (bf16 rows: EXL3/ModelOpt/TFQ3)
     host_embed: ?cuda.HostBuffer = null, // BF16 rows in mapped host memory when selected or explicitly requested
     kit: ?*x3w.Kit = null, // EXL3 checkpoint kernels (g.exl3)
     tfq3: ?*tfq3w.Kit = null, // TFQ3 checkpoint kernels and shards (g.tfq3)
+    tfq5: ?*tfq5w.Kit = null, // TFQ5 checkpoint kernels and shards (g.tfq5)
     head: Proj,
     final_norm: u64,
     mhc: @import("cuda_mhc.zig").Runtime,
@@ -196,6 +199,7 @@ pub const Engine = struct {
         e.taught = 0;
         e.kit = null;
         e.tfq3 = null;
+        e.tfq5 = null;
         e.d = d;
         e.g = g;
         e.mhc = .{};
@@ -268,7 +272,7 @@ pub const Engine = struct {
         // bf16 tiles' two buffers
         for ([_]cuda.Function{ e.fns.attn_partial, e.fns.attn_rows, e.fns.attn_rows_join, e.fns.attn_partial_whole, e.fns.attn_rows_whole }) |f| try f.allowDynamicShared(@import("cuda_forward.zig").attn_tiles);
         inline for (@typeInfo(Keeps).@"struct".field_names) |name| @field(e.keeps, name) = try e.mods[6].function("tf_q35k_" ++ name);
-        e.prompt_attn = try @import("cuda_prompt.zig").resolve(e.mods[16], e.mods[17]);
+        e.prompt_attn = try @import("cuda_prompt.zig").resolve(e.mods[16], e.mods[17], sms);
         try e.int8.resolve(e.mods[18]);
         e.fp8 = .{ .rope = try e.mods[9].function("tf_q35_rope8"), .attn_partial = try e.mods[9].function("tf_q35_attn_partial8"), .attn_rows = try e.mods[9].function("tf_q35_attn_rows8"), .attn_rows_join = try e.mods[9].function("tf_q35_attn_rows8_join"), .attn_partial8_whole = try e.mods[9].function("tf_q35_attn_partial8_whole"), .attn_rows8_whole = try e.mods[9].function("tf_q35_attn_rows8_whole"), .compact = try e.mods[9].function("tf_q35k_compact8") };
         try @import("cuda_pdl.zig").bind(ctx);
@@ -279,14 +283,8 @@ pub const Engine = struct {
         errdefer gpa.free(e.steps);
         e.layers = try gpa.alloc(Layer, g.layers);
         errdefer gpa.free(e.layers);
-        if (g.exl3) {
-            e.kit = try x3w.Kit.init(gpa, d, g, S.passRows(e));
-            errdefer e.kit.?.deinit(gpa);
-            try x3w.load(e, &ck);
-        } else if (g.tfq3) {
-            e.tfq3 = try tfq3w.Kit.init(gpa, io, d, dir, g);
-            errdefer e.tfq3.?.deinit(gpa);
-            try tfq3w.load(e, &ck);
+        if (g.exl3 or g.tfq3 or g.tfq5) {
+            try tfq5w.loadQuantized(e, gpa, io, d, dir, g, &ck, @intCast(10 * major + minor), S.passRows(e));
         } else {
             // each projection as stored, packed from here; freed before the server counts what streams can use
             var stage = try DeviceBuffer.alloc(d, weights.stageBytes(g));
@@ -328,6 +326,7 @@ pub const Engine = struct {
         @import("cuda_rope_table.zig").free(e);
         if (e.kit) |k| k.deinit(e.gpa);
         if (e.g.tfq3) if (e.tfq3) |t| t.deinit(e.gpa);
+        if (e.g.tfq5) if (e.tfq5) |t| t.deinit(e.gpa);
         e.pockets.deinit();
         var it = e.graphs.valueIterator();
         while (it.next()) |x| x.deinit();
@@ -376,41 +375,13 @@ pub const Engine = struct {
         @memcpy(e.taps[0..taps.len], taps);
         e.n_taps = taps.len;
     }
-    /// The next `bytes` of the arena, 256-byte aligned.
-    pub fn alloc(e: *Engine, bytes: usize) !u64 {
-        const at = aligned(e.arena_at);
-        if (at + bytes > e.arena.len) return error.ArenaExhausted;
-        e.arena_at = at + bytes;
-        return e.arena.ptr + at;
-    }
-    pub fn scratch(e: *Engine, rows: usize, mode: scratch_memory.Mode) !usize {
-        return scratch_memory.scratch(e, rows, mode);
-    }
-    pub fn ensureScratch(e: *Engine, rows: usize) !void {
-        return scratch_memory.ensureScratch(e, rows);
-    }
-    pub fn run(e: *Engine, f: cuda.Function, grid: [3]usize, block: [3]usize, args: anytype) !void {
-        if (@import("cuda_launch_trace.zig").active) |t| return t.note(.{ .launch = if (f.handle) |h| @intFromPtr(h) else 0 });
-        var a: cuda.Args = .{};
-        inline for (args) |v| a.add(v);
-        const cfg: cuda.Config = .{ .grid = .{ .x = @intCast(grid[0]), .y = @intCast(grid[1]), .z = @intCast(grid[2]) }, .block = .{ .x = @intCast(block[0]), .y = @intCast(block[1]), .z = @intCast(block[2]) } };
-        try cuda.launch.launch(f, cfg, e.stream, &a);
-    }
-
-    /// Glue with a qwen_pdl::enter() prologue runs dependent; FP8 RoPE has no prologue and stays plain.
-    pub fn runPdl(e: *Engine, f: cuda.Function, grid: [3]usize, block: [3]usize, args: anytype) !void {
-        if (@import("cuda_launch_trace.zig").active) |t| return t.note(.{ .launch = if (f.handle) |h| @intFromPtr(h) else 0 });
-        var a: cuda.Args = .{};
-        inline for (args) |v| a.add(v);
-        const base: cuda.Config = .{ .grid = .{ .x = @intCast(grid[0]), .y = @intCast(grid[1]), .z = @intCast(grid[2]) }, .block = .{ .x = @intCast(block[0]), .y = @intCast(block[1]), .z = @intCast(block[2]) } };
-        const unsafe_rope8 = !@import("cuda_pdl.zig").rope8Safe(e.kv8, f, e.fp8.rope);
-        const cfg = @import("cuda_pdl.zig").config(base, @import("cuda_pdl.zig").on() and !unsafe_rope8);
-        try cuda.launch.launch(f, cfg, e.stream, &a);
-    }
-    pub fn promptAttention(e: *Engine, layer: usize, from: usize, end: usize) !void {
-        if (@import("cuda_launch_trace.zig").active) |t| return t.note(.attn);
-        return @import("cuda_prompt.zig").runFrom(e, layer, from, end);
-    }
+    /// The engine's launch wrappers, in their own file beside the projections.
+    pub const alloc = @import("cuda_engine_launch.zig").alloc;
+    pub const scratch = @import("cuda_engine_launch.zig").scratch;
+    pub const ensureScratch = @import("cuda_engine_launch.zig").ensureScratch;
+    pub const run = @import("cuda_engine_launch.zig").run;
+    pub const runPdl = @import("cuda_engine_launch.zig").runPdl;
+    pub const promptAttention = @import("cuda_engine_launch.zig").promptAttention;
     /// The projections: the row tiles, the prompt GEMM and the grouped form, in their own file.
     pub const proj = @import("cuda_projection.zig").proj;
     pub const projSums = @import("cuda_projection.zig").projSums;
@@ -421,27 +392,9 @@ pub const Engine = struct {
     pub const projectMany = @import("cuda_projection.zig").projectMany;
     pub const project = @import("cuda_projection.zig").project;
 
-    /// Token rows of the embedding into `out` (rows, hidden) bf16, at the width its words are served.
-    pub fn embed(e: *Engine, ids: u64, out: u64, rows: usize, params: u64) !void {
-        if (e.kit) |kit| return kit.b16.embedRows(e.stream, ids, e.embed_w, out, rows, e.g.hidden, params);
-        if (e.g.tfq3 and e.embed_bits == 16) return e.tfq3.?.b16.embedRows(e.stream, ids, e.embed_w, out, rows, e.g.hidden, params);
-        if (e.embed_bits == 16) return modelopt.embed(e, ids, out, rows); // bf16 rows; padding rows' ids are zeroed
-        const f = if (e.embed_bits == 8) e.fns.embed8 else e.fns.embed;
-        try e.run(f, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ ids, e.embed_w, e.embed_s, e.embed_b, out, @as(c_int, @intCast(e.g.hidden)), params });
-    }
-    /// Logits rows first..first + n's greedy tokens into toks: the highest logit, ties to the lower id.
-    fn argmax(e: *Engine, first: usize, n: usize, toks: u64) !void {
-        if (n == 0) return;
-        const slices = argmaxSlices(e.g.vocab);
-        const pv = e.amax;
-        const pi = e.amax + n * slices * 4;
-        try e.run(e.fns.argmax_slices, .{ slices, n, 1 }, .{ 256, 1, 1 }, .{ e.logits + first * e.g.vocab * 2, @as(c_int, @intCast(e.g.vocab)), pv, pi });
-        try e.run(e.fns.argmax_merge, .{ n, 1, 1 }, .{ 32, 1, 1 }, .{ pv, pi, @as(c_int, @intCast(slices)), toks + first * 4 });
-    }
-    pub fn norm(e: *Engine, residual: bool, w: u64, rows: usize) !void {
-        if (@import("cuda_launch_trace.zig").active) |t| return t.note(.norm);
-        try e.runPdl(if (e.g.bf16) e.fns.norm_shift else e.fns.norm, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ e.h, if (residual) e.r else @as(u64, 0), w, e.x, e.g.eps, @as(c_int, @intCast(e.g.hidden)), e.tables.ptr + params_at, e.xs });
-    }
+    pub const embed = @import("cuda_engine_launch.zig").embed;
+    const argmax = @import("cuda_engine_launch.zig").argmax;
+    pub const norm = @import("cuda_engine_launch.zig").norm;
     /// Refuse the whole frame before settling any prior window or launching work.
     pub fn admit(e: *const Engine, parts: []const Part, ids: []const u32, keep: Keep) !void {
         const g = e.g;
@@ -534,7 +487,7 @@ pub const Engine = struct {
         shape.unread = keep == .none;
         shape.paged = @import("cuda_attention.zig").hasPages(segs);
         shape.join = shape.paged and caches.anyShares(parts);
-        shape.mt2 = @import("cuda_shapes.zig").useMt2(e.mt2.enabled, e.kv8, !record, total, parts.len, parts[0].cache.len);
+        @import("cuda_shapes.zig").useTiles(&shape, e.mt2, e.kv8, !record, total, parts.len, parts[0].cache.len);
         if (e.learning != null or e.pockets.any()) {
             shape.total = @intCast(total);
             shape.nseg = @intCast(parts.len); // the exact path: uncaptured at the live counts

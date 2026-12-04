@@ -1,0 +1,76 @@
+//! model: compileTreeSteps in their own module.
+const owner_mod = @import("model.zig");
+pub fn compileTreeSteps(parents: []const i32, steps_out: []u32) u32 {
+    const n = parents.len;
+    var first_child: [128]i32 = @splat(-1);
+    var next_sibling: [128]i32 = @splat(-1);
+    var child_count: [128]u32 = @splat(0);
+
+    // Build adjacency lists (reverse iteration preserves ascending child order)
+    var i: usize = n;
+    while (i > 1) {
+        i -= 1;
+        const p: usize = @intCast(parents[i]);
+        next_sibling[i] = first_child[p];
+        first_child[p] = @intCast(i);
+        child_count[p] += 1;
+    }
+
+    const Frame = struct { node: u32, restore_slot: u32, free_after_restore: bool };
+    var stack: [128]Frame = undefined;
+    var sp: usize = 0;
+    stack[sp] = .{ .node = 0, .restore_slot = 0, .free_after_restore = false };
+    sp += 1;
+
+    var slot_used: [8]bool = @splat(false);
+    var max_slots: u32 = 0;
+    var out_i: usize = 0;
+
+    while (sp > 0) {
+        sp -= 1;
+        const f = stack[sp];
+        if (f.free_after_restore and f.restore_slot > 0) {
+            slot_used[f.restore_slot - 1] = false;
+        }
+
+        var save_slot: u32 = 0;
+        if (child_count[f.node] > 1) {
+            // Allocate a free TG slot to save state for non-first children
+            for (0..8) |s| {
+                if (!slot_used[s]) {
+                    slot_used[s] = true;
+                    save_slot = @intCast(s + 1);
+                    if (save_slot > max_slots) max_slots = save_slot;
+                    break;
+                }
+            }
+        }
+
+        steps_out[out_i] = f.node | (f.restore_slot << 16) | (save_slot << 24);
+        out_i += 1;
+
+        // Gather children in order, then push onto DFS stack in reverse so child 0 runs immediately
+        var kids: [128]u32 = undefined;
+        var k_cnt: usize = 0;
+        var ch = first_child[f.node];
+        while (ch >= 0) {
+            kids[k_cnt] = @intCast(ch);
+            k_cnt += 1;
+            ch = next_sibling[@intCast(ch)];
+        }
+        var ki: usize = k_cnt;
+        while (ki > 0) {
+            ki -= 1;
+            const is_first = (ki == 0);
+            const is_last = (ki + 1 == k_cnt);
+            stack[sp] = .{
+                .node = kids[ki],
+                .restore_slot = if (is_first) 0 else save_slot,
+                .free_after_restore = (!is_first and is_last),
+            };
+            sp += 1;
+        }
+    }
+
+    return max_slots;
+}

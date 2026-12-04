@@ -6,9 +6,11 @@ const Set = @import("set.zig").Set;
 const lane = @import("../src/core/lane_projection.zig");
 const affine = @import("../src/core/affine_mm.zig");
 pub fn add(s: *Set, device: mtl.Device) !void {
-    inline for (.{ "core_row_projection", "core_exl3_projection", "core_exlr8_projection", "core_exlr8_dense", "core_pair", "core_pair_rows", "core_lane_order", "core_deltanet", "core_simd_qmm", "core_simd_qmm_bits", "core_grammar_mask" }) |name|
+    inline for (.{ "core_row_projection", "core_exl3_projection", "core_exlr8_projection", "core_exlr8_dense", "core_tfq5_moe", "core_pair", "core_pair_rows", "core_lane_order", "core_deltanet", "core_block_rows", "core_moe_sigmoid", "core_row_glue", "core_simd_qmm", "core_simd_qmm_bits", "core_grammar_mask" }) |name|
         try s.raw("core", name, @field(ks, name));
+    try s.fragments("core", "tfq5", ks.core_tfq5);
     try s.fragments("core", "binned-projection", ks.core_binned_projection);
+    try s.fragments("core", "tfq5", ks.core_tfq5);
     const weight_only = @import("../src/core/weight_only_metal_impl.zig").Adapter(@import("../src/core/weight_only.zig"), mtl);
     try s.rawFrom("core", "weight-only", &.{ ks.core_weight_only_body, ks.core_weight_only }, try weight_only.source(s.a, ks.core_weight_only_body, ks.core_weight_only, false));
     const hc_activation = @import("../src/core/hc_activation_metal_impl.zig").Adapter(@import("../src/core/hc_activation.zig"), mtl);

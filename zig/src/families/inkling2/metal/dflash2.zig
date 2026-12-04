@@ -9,6 +9,7 @@ const fwd = @import("forward.zig");
 const w = @import("dflash2_weights.zig");
 const k = @import("dflash2_kernels.zig");
 const state = @import("dflash2_state.zig");
+const probs = @import("dflash2_probs.zig");
 const st = @import("state.zig");
 
 const dr = lanes.drafter;
@@ -92,7 +93,7 @@ pub const Drafter = struct {
     }
 
     pub fn drafter(d: *Drafter) dr.Drafter {
-        return .{ .kind = "DFlash2", .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn } };
+        return .{ .kind = "DFlash2", .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .clear_proposals = clearProposalsFn, .held = heldFn, .chances = chancesFn, .release = releaseFn } };
     }
 
     pub fn saveSnap(d: *Drafter, stream: *Stream, at_pos: u32, tap: st.Tap, tap_gen: u64) !?state.Snap {
@@ -109,6 +110,8 @@ pub const Drafter = struct {
         if (expected_end != at_pos or expected_end > state.max_context) return error.DFlash2SnapshotGeometry;
         try d.settle();
         try state.Snap.restore(lane, d.target.queue, s);
+        lane.probs_valid = false;
+        lane.sampled = false;
         if (s.tail_off) |tail_off| {
             errdefer state.clearLane(lane);
             const buf = s.buf orelse return error.DFlash2SnapshotGeometry;
@@ -140,7 +143,39 @@ pub const Drafter = struct {
 
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const d = cast(ptr);
-        return .{ .fixed_block = true, .depth = w.block_size - 1, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .stream_bytes = @intCast(streamBytes()) };
+        return .{
+            .fixed_block = true,
+            .depth = w.block_size - 1,
+            .step_ms = d.step_ms,
+            .prior = &draft_prior,
+            .plain_guard = false,
+            .chances = true,
+            .slack = w.block_size - 1,
+            .copy_first = true,
+            .stream_bytes = @intCast(streamBytes()),
+        };
+    }
+
+    fn clearProposalsFn(ptr: *anyopaque, stream: *Stream) void {
+        const d = cast(ptr);
+        d.settle() catch {};
+        if (d.contexts.getPtr(stream)) |lane| {
+            lane.held_len = 0;
+            lane.probs_valid = false;
+            lane.sampled = false;
+        }
+    }
+
+    fn chancesFn(ptr: *anyopaque, stream: *Stream, out: []f64) anyerror!bool {
+        const d = cast(ptr);
+        const lane = d.contexts.getPtr(stream) orelse return false;
+        if (lane.held_len == 0 or !lane.probs_valid or lane.sampled or out.len > lane.held_len) return false;
+        var reach: f64 = 1.0;
+        for (out, lane.probs[0..out.len]) |*o, p| {
+            reach *= @as(f64, p);
+            o.* = reach;
+        }
+        return true;
     }
 
     pub fn settle(d: *Drafter) !void {
@@ -239,6 +274,8 @@ pub const Drafter = struct {
             }
             lane.end = end;
             lane.held_len = 0;
+            lane.probs_valid = false;
+            lane.sampled = false;
         }
         e.end();
         cb.commit();
@@ -307,12 +344,17 @@ pub const Drafter = struct {
     fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
         const d = cast(ptr);
         try d.settle();
+        const pred_raw = d.loaded.weights.pred_cb.buffer.contents();
+        const succ_raw = d.loaded.weights.succ_cb.buffer.contents();
+        const have_cb = @intFromPtr(pred_raw) != 0 and @intFromPtr(succ_raw) != 0;
+        const slots = w.block_size - 1;
+        const c = &d.loaded.config;
         for (items) |item| {
             const lane = d.contexts.getPtr(item.stream) orelse return error.DraftStreamUnknown;
             if (item.depth == 0 or item.position == 0) return error.DraftDepth;
             const anchor = item.position - 1;
             if (lane.end != anchor) return error.DraftContextGap;
-            const depth: usize = @min(item.depth, w.block_size - 1);
+            const depth: usize = @min(item.depth, slots);
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = d.target.queue.commandBuffer();
@@ -326,6 +368,28 @@ pub const Drafter = struct {
                 if (tok >= w.valid_vocab) return error.DraftNonfinite;
                 dst.* = tok;
             }
+            const sampled = if (item.sampling) |sp| sp.temperature > 0 else false;
+            lane.sampled = sampled;
+            lane.probs_valid = false;
+            if (!sampled and have_cb) {
+                const pred_cb: [*]align(1) const u16 = @ptrCast(pred_raw + d.loaded.weights.pred_cb.offset);
+                const succ_cb: [*]align(1) const u16 = @ptrCast(succ_raw + d.loaded.weights.succ_cb.offset);
+                probs.computeSlotProbs(
+                    d.scratch.tval.slice(f32, slots * w.top_k),
+                    d.scratch.tid.slice(u32, slots * w.top_k),
+                    d.scratch.hid.slice(u16, slots * w.rank),
+                    pred_cb,
+                    succ_cb,
+                    seq,
+                    depth,
+                    c.rank,
+                    c.top_k,
+                    w.valid_vocab,
+                    c.softcap,
+                    lane.probs[0..depth],
+                );
+                lane.probs_valid = true;
+            }
             lane.held_len = @intCast(depth);
         }
     }
@@ -333,7 +397,7 @@ pub const Drafter = struct {
     fn warm(d: *Drafter) !void {
         var lane = try state.Lane.init(d.target.device);
         defer lane.deinit();
-        var ms: f64 = 0;
+        var best: f64 = std.math.inf(f64);
         for (0..3) |run| {
             const t0 = now();
             const pool = mtl.objc.Pool.push();
@@ -344,8 +408,37 @@ pub const Drafter = struct {
             e.end();
             cb.commit();
             try failed(cb, "warm");
-            if (run == 2) ms = now() - t0;
+            const elapsed = now() - t0;
+            if (run > 0 and elapsed < best) best = elapsed;
         }
-        d.step_ms = ms / @as(f64, @floatFromInt(w.block_size - 1));
+        d.step_ms = best / @as(f64, @floatFromInt(w.block_size - 1));
     }
 };
+
+test "DFlash2 facts and chancesFn expose fixed-block chances and fall back on sampled or cleared lanes" {
+    const t = std.testing;
+    var d: Drafter = .{ .gpa = t.allocator, .target = undefined, .loaded = undefined, .pipelines = undefined, .scratch = undefined, .step_ms = 0.75 };
+    defer d.contexts.deinit(t.allocator);
+    const iface = d.drafter();
+    const f = iface.facts();
+    try t.expect(f.fixed_block and f.chances and f.copy_first and !f.batched and !f.plain_guard);
+    try t.expectEqual(@as(u32, w.block_size - 1), f.slack);
+    try t.expect(iface.vtable.chances != null and iface.vtable.clear_proposals != null);
+    var stream = try Stream.init(t.allocator, .{ .id = "s", .prompt = &.{ 1, 2 }, .max_new = 16 });
+    defer stream.deinit(t.allocator);
+    var lane: state.Lane = .{ .k = undefined, .v = undefined, .held_len = 3, .probs_valid = true, .sampled = false };
+    lane.probs[0] = 0.8;
+    lane.probs[1] = 0.5;
+    lane.probs[2] = 0.5;
+    try d.contexts.put(t.allocator, &stream, lane);
+    var got: [3]f64 = undefined;
+    try t.expect(try iface.chances(&stream, &got));
+    try t.expectApproxEqAbs(@as(f64, 0.8), got[0], 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 0.4), got[1], 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 0.2), got[2], 1e-6);
+    d.contexts.getPtr(&stream).?.sampled = true;
+    try t.expect(!try iface.chances(&stream, &got));
+    d.contexts.getPtr(&stream).?.sampled = false;
+    iface.vtable.clear_proposals.?(&d, &stream);
+    try t.expect(!try iface.chances(&stream, &got));
+}

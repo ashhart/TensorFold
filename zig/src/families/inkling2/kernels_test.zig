@@ -156,3 +156,60 @@ test "inkling2 kernels: sliding stores stay in their own slots for windows that 
     };
     for ([_]usize{ 0, 2048, 4096 }) |at| _ = try slidingStores(a, at, 2048);
 }
+
+test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape before any launch" {
+    const lm = @import("loop_math_cuda.zig");
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Fake.launch;
+    const f = struct {
+        fn of(drv: *const cuda.Driver, i: usize) cuda.Function {
+            return .{ .d = drv, .handle = @ptrFromInt(i) };
+        }
+    };
+    const none = f.of(&d, 8);
+    const kern: lm.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .ar_fn = none, .messages_fn = none, .gate_down_fn = none, .gate_down_prompt_fn = f.of(&d, 4), .gate_up_fn = none, .gate_down_roles_fn = f.of(&d, 1), .gate_down_prompt_roles_fn = f.of(&d, 3), .gate_up_roles_fn = f.of(&d, 2), .project_qkv_fn = none, .qkv_prompt_fn = none, .qkv_rows_fns = @splat(none), .round_bf16_fn = none };
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    const r: lm.GateRole = .{ .state_f32 = 1, .message_f32 = 2, .down_bf16 = 3, .forget_bf16 = 4, .gain_bf16 = 5, .zeta_bf16 = 6, .out_f32 = 7 };
+    const four = [_]lm.GateRole{ r, r, r, r };
+    const pairs = lm.rank / 2;
+    Fake.count = 0;
+    const bad = error.Inkling2LoopGateShape;
+    try t.expectError(bad, lm.gateRoles(&kern, s, four[0..0], 1, pairs, 64, 1e-6)); // no role
+    try t.expectError(bad, lm.gateRoles(&kern, s, &four, 1, pairs, 64, 1e-6)); // four roles
+    try t.expectError(bad, lm.gateRoles(&kern, s, four[0..3], 0, pairs, 64, 1e-6)); // no rows
+    try t.expectError(bad, lm.gateRoles(&kern, s, four[0..3], 1, 0, 64, 1e-6)); // no pairs
+    try t.expectError(bad, lm.gateRoles(&kern, s, four[0..3], 1, pairs + 1, 64, 1e-6)); // pairs over rank / 2
+    try t.expectError(bad, lm.gateRoles(&kern, s, four[0..3], 1, pairs, 0, 1e-6)); // no columns
+    try t.expectEqual(@as(usize, 0), Fake.count); // nothing launched before any refusal
+    // the accepted shape: one down and one up launch, blockIdx.z the role
+    try lm.gateRoles(&kern, s, four[0..3], 5, pairs, 2304, 1e-6);
+    try t.expectEqual(@as(usize, 2), Fake.count);
+    try t.expectEqual([3]u32{ 5, pairs, 3 }, Fake.grids[0]);
+    try t.expectEqual([3]u32{ 5, 36, 3 }, Fake.grids[1]);
+    try t.expectEqual([2]u32{ 256, 64 }, Fake.blocks[0..2].*);
+    const wide: lm.GateRole = .{
+        .state_f32 = 16,
+        .message_f32 = 32,
+        .down_bf16 = 48,
+        .forget_bf16 = 64,
+        .gain_bf16 = 80,
+        .zeta_bf16 = 96,
+        .out_f32 = 112,
+    };
+    Fake.count = 0;
+    try lm.gateRoles(&kern, s, &.{ wide, wide, wide }, 129, pairs, 2304, 1e-6);
+    try t.expectEqual(@as(usize, 2), Fake.count);
+    try t.expectEqual([3]u32{ 129, 1, 3 }, Fake.grids[2]);
+    Fake.count = 0;
+    try lm.gateRoles(&kern, s, &.{ wide, r, wide }, 129, pairs, 2304, 1e-6);
+    try t.expectEqual(@as(usize, 2), Fake.count);
+    try t.expectEqual([3]u32{ 129, pairs, 3 }, Fake.grids[0]);
+    Fake.count = 0;
+    try lm.gateDown(&kern, s, 16, 32, 48, 96, 129, pairs, 2304, 1e-6);
+    try t.expectEqual(@as(usize, 1), Fake.count);
+    try t.expectEqual([3]u32{ 129, 1, 1 }, Fake.grids[3]);
+    Fake.count = 0;
+    try lm.gateDown(&kern, s, 20, 32, 48, 96, 129, pairs, 2304, 1e-6);
+    try t.expectEqual(@as(usize, 1), Fake.count);
+    try t.expectEqual([3]u32{ 129, pairs, 1 }, Fake.grids[7]);
+}

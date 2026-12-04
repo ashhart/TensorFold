@@ -5,11 +5,13 @@ const reuse = @import("cuda_reuse.zig");
 
 /// Freed pinned buffers, oldest first; one comes back only once no copy into or out of it can still be queued.
 pub const Spares = struct {
-    bufs: [cap]cuda.HostBuffer = undefined,
+    bufs: [most]cuda.HostBuffer = undefined,
     n: usize = 0,
+    limit: usize = cap, // the buffers this list keeps (cuda_keep.zig keeps more, of one size)
 
     /// The most buffers kept; the prompt cache's budget trims them further (`trim`).
     pub const cap = 2;
+    pub const most = 64;
 
     /// The newest spare of exactly `len` bytes.
     fn find(s: *const Spares, len: usize) ?usize {
@@ -33,6 +35,15 @@ pub const Spares = struct {
         return s.find(len) != null;
     }
 
+    /// The smallest spare of at least `len` bytes, taken; null when none is that long.
+    pub fn takeAtLeast(s: *Spares, len: usize) ?cuda.HostBuffer {
+        var best: ?usize = null;
+        for (s.bufs[0..s.n], 0..) |b, i| if (b.bytes.len >= len and (best == null or b.bytes.len < s.bufs[best.?].bytes.len)) {
+            best = i;
+        };
+        return s.remove(best orelse return null);
+    }
+
     /// A buffer of `len` bytes: a spare of that size, else newly pinned memory.
     pub fn take(s: *Spares, d: *const cuda.Driver, len: usize) !cuda.HostBuffer {
         const i = s.find(len) orelse return cuda.HostBuffer.alloc(d, len);
@@ -41,7 +52,7 @@ pub const Spares = struct {
 
     /// A drained buffer back (no copy queued into or out of it); a full list frees its oldest.
     pub fn give(s: *Spares, host: cuda.HostBuffer) void {
-        if (s.n == cap) {
+        if (s.n == s.limit) {
             var old = s.remove(0);
             old.free();
         }
@@ -90,14 +101,17 @@ fn targetOf(ptr: *anyopaque) *reuse.Target {
     return @ptrCast(@alignCast(ptr));
 }
 
-/// The prompt cache's spare bytes (cuda_snaps.zig): counted inside its budget.
+/// The prompt cache's spare bytes (cuda_snaps.zig): counted inside its budget, cuda_keep.zig's free slots too.
 pub fn spare(ptr: *anyopaque) u64 {
-    return targetOf(ptr).spares.bytes();
+    return targetOf(ptr).spares.bytes() + @import("cuda_keep.zig").slots.bytes();
 }
 
-/// The prompt cache's trim: spares freed until at most `room` bytes stay.
+/// The prompt cache's trim: spares freed until at most `room` bytes stay, cuda_keep.zig's free slots first.
 pub fn trim(ptr: *anyopaque, room: u64) void {
-    targetOf(ptr).spares.trim(room);
+    const s = &targetOf(ptr).spares;
+    const slots = &@import("cuda_keep.zig").slots;
+    slots.trim(room -| s.bytes());
+    s.trim(room -| slots.bytes());
 }
 
 /// Whether a save at `at` takes a spare: a host save, with a spare of its exact size.
