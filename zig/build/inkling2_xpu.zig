@@ -35,6 +35,15 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     }) }));
     b.step("test-inkling2-xpu-weights-host", "Inkling 2 XPU text weights: one arena, joined projections, refusals, over a recording device").dependOn(&weights.step);
     step.dependOn(&weights.step);
+    const forward = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/xpu_forward_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = fullCore(b, b.graph.host) }},
+    }) }));
+    b.step("test-inkling2-xpu-forward-host", "Inkling 2 XPU forward: the 48 visits in the engine order over a recording device").dependOn(&forward.step);
+    step.dependOn(&forward.step);
     const state = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_state_test.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
     b.step("test-inkling2-xpu-state-host", "Inkling 2 XPU stream state: slot sizes on Mini and Mini-tiny, per-head snapshot copies, without devices").dependOn(&state.step);
     step.dependOn(&state.step);
