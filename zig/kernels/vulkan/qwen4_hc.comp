@@ -1,0 +1,160 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+layout(local_size_x = 256) in;
+layout(push_constant, std430) uniform Params {
+    uint rows;
+    uint width;
+    uint streams;
+    uint mode;
+    float eps;
+    uint at[4];
+} p;
+
+float widen(uint16_t bits) {
+    return uintBitsToFloat(uint(bits) << 16u);
+}
+
+uint16_t narrow(float value) {
+    if (isnan(value)) return uint16_t(0x7fc0);
+    uint bits = floatBitsToUint(value);
+    return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+}
+
+float rounded(float value) {
+    return widen(narrow(value));
+}
+
+float sigmoid(float value) {
+    precise float e = exp(-abs(value));
+    return (value < 0.0 ? e : 1.0) / (1.0 + e);
+}
+
+float silu(float value) {
+    precise float e = exp(-abs(value));
+    return (value < 0.0 ? value * e : value) / (1.0 + e);
+}
+
+#if defined(Q4_HC_SUM)
+layout(set = 0, binding = 0, std430) readonly buffer Residual { uint16_t v[]; } h;
+layout(set = 0, binding = 1, std430) writeonly buffer Sums { float v[]; } sums;
+shared float partial[256];
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.y;
+    uint chunk = gl_WorkGroupID.x;
+    uint stream = gl_WorkGroupID.z;
+    float x = widen(h.v[p.at[0] + (row * p.streams + stream) * p.width + chunk * 256u + t]);
+    partial[t] = x * x;
+    barrier();
+    // Reproduce the eight logical 32-wide butterfly roots on wave32 and wave64 devices.
+    for (uint span = 16u; span > 0u; span >>= 1u) {
+        if ((t & 31u) < span) {
+            precise float pair = partial[t] + partial[t + span];
+            partial[t] = pair;
+        }
+        barrier();
+    }
+    if (t == 0u) {
+        precise float total = 0.0;
+        for (uint group = 0u; group < 8u; ++group) total += partial[group * 32u];
+        sums.v[p.at[1] + (row * (p.width / 256u) + chunk) * p.streams + stream] = total;
+    }
+}
+#elif defined(Q4_HC_NORM)
+layout(set = 0, binding = 0, std430) readonly buffer Residual { uint16_t v[]; } h;
+layout(set = 0, binding = 1, std430) readonly buffer Sums { float v[]; } sums;
+layout(set = 0, binding = 2, std430) readonly buffer Gain { float v[]; } gain;
+layout(set = 0, binding = 3, std430) writeonly buffer Normalized { uint16_t v[]; } normalized;
+shared float rinv;
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.y;
+    uint stream = gl_WorkGroupID.z;
+    uint chunks = p.width / 256u;
+    if (t == 0u) {
+        precise float total = 0.0;
+        for (uint chunk = 0u; chunk < chunks; ++chunk) {
+            total += sums.v[p.at[1] + (row * chunks + chunk) * p.streams + stream];
+        }
+        precise float mean = total / float(p.width) + p.eps;
+        rinv = 1.0 / sqrt(mean);
+    }
+    barrier();
+    uint col = stream * p.width + gl_GlobalInvocationID.x;
+    uint i = row * p.streams * p.width + col;
+    precise float value = (widen(h.v[p.at[0] + i]) * rinv) * gain.v[p.at[2] + col];
+    normalized.v[p.at[3] + i] = narrow(value);
+}
+#elif defined(Q4_HC_MIX)
+layout(set = 0, binding = 0, std430) readonly buffer Up { uint16_t v[]; } up;
+layout(set = 0, binding = 1, std430) readonly buffer Normalized { uint16_t v[]; } normalized;
+layout(set = 0, binding = 2, std430) writeonly buffer Mixed { uint16_t v[]; } mixed;
+layout(set = 0, binding = 3, std430) writeonly buffer Sums { float v[]; } sums;
+shared float values[256];
+
+void main() {
+    uint row = gl_WorkGroupID.y;
+    uint col = gl_GlobalInvocationID.x;
+    uint t = gl_LocalInvocationID.x;
+    precise float total = 0.0;
+    for (uint stream = 0u; stream < p.streams; ++stream) {
+        uint i = (row * p.streams + stream) * p.width + col;
+        total += rounded(rounded(sigmoid(widen(up.v[p.at[0] + i]))) * widen(normalized.v[p.at[1] + i]));
+    }
+    uint16_t result = narrow(total / float(p.streams));
+    mixed.v[p.at[2] + row * p.width + col] = result;
+    values[t] = widen(result);
+    barrier();
+    if ((t & 31u) == 0u) {
+        precise float sum = 0.0;
+        for (uint lane = 0u; lane < 32u; ++lane) sum += values[t + lane];
+        sums.v[p.at[3] + row * (p.width / 32u) + col / 32u] = sum;
+    }
+}
+#elif defined(Q4_HC_ACTIVATION)
+layout(set = 0, binding = 0, std430) readonly buffer Input { uint16_t v[]; } input_data;
+layout(set = 0, binding = 1, std430) writeonly buffer Output { uint16_t v[]; } output_data;
+
+void main() {
+    uint col = gl_GlobalInvocationID.x;
+    if (col >= p.width) return;
+    uint i = gl_WorkGroupID.y * p.width + col;
+    float divided = rounded(widen(input_data.v[p.at[0] + i]) / float(p.streams));
+    float value = p.mode != 0u ? 2.0 * rounded(sigmoid(divided)) : silu(divided);
+    output_data.v[p.at[1] + i] = narrow(value);
+}
+#elif defined(Q4_HC_WRITEBACK)
+layout(set = 0, binding = 0, std430) buffer Residual { uint16_t v[]; } residual;
+layout(set = 0, binding = 1, std430) readonly buffer Branch { uint16_t v[]; } branch;
+layout(set = 0, binding = 2, std430) readonly buffer Injection { uint16_t v[]; } injection;
+
+void main() {
+    uint col = gl_GlobalInvocationID.x;
+    uint row = gl_WorkGroupID.y;
+    uint stream = gl_WorkGroupID.z;
+    uint i = (row * p.streams + stream) * p.width + col;
+    float x = widen(branch.v[p.at[1] + row * p.width + col]);
+    float g = widen(injection.v[p.at[2] + row * p.streams + stream]);
+    float h = widen(residual.v[p.at[0] + i]);
+    precise float value = p.mode != 0u ? h + rounded(x * g) : fma(x, g, h);
+    residual.v[p.at[0] + i] = narrow(value);
+}
+#elif defined(Q4_HC_SWIGLU)
+layout(set = 0, binding = 0, std430) readonly buffer Gate { uint16_t v[]; } gate;
+layout(set = 0, binding = 1, std430) readonly buffer Up { uint16_t v[]; } up;
+layout(set = 0, binding = 2, std430) writeonly buffer Output { uint16_t v[]; } output_data;
+
+void main() {
+    uint col = gl_GlobalInvocationID.x;
+    if (col >= p.width) return;
+    uint i = gl_WorkGroupID.y * p.width + col;
+    float activation = rounded(silu(widen(gate.v[p.at[0] + i])));
+    output_data.v[p.at[2] + i] = narrow(activation * widen(up.v[p.at[1] + i]));
+}
+#else
+#error A Qwen4 hyperconnection kernel must be selected
+#endif
