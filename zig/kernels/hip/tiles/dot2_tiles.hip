@@ -386,6 +386,8 @@ TF_TILES(8)
 
 // The BF16 dense GEMM on every build (its body traps where there is no BF16 dot2), so every image has the symbol.
 template __global__ void dense_gemm_block<DotBF16, GemmShape<DotBF16>::rt>(Affine);
+template __global__ void dense_decode_wave<DotBF16, 1>(Affine);
+template __global__ void dense_decode_wave<DotBF16, 4>(Affine);
 // gfx12's WMMA dense tile on every build too (its body traps without gfx12 WMMA).
 template __global__ void dense_wmma12_gemm<DotBF16, W12Small>(Affine);
 template __global__ void dense_wmma12_gemm<DotBF16, W12Big>(Affine);

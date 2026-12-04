@@ -298,13 +298,14 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     var heads_rows = heads_rows_k.HeadsRows.init(a, &r, s, &l);
     defer heads_rows.deinit();
     try kernels.append(a, heads_rows.kernel());
-    var dense: [2]dense_k.DenseGemm = undefined;
-    for (&dense, [_]bool{ true, false }) |*d, fp32_out| d.* = .init(a, &r, s, &l, fp32_out);
+    var dense: [std.enums.values(dense_k.Mode).len]dense_k.DenseGemm = undefined;
+    for (&dense, std.enums.values(dense_k.Mode)) |*d, mode| d.* = .init(a, &r, s, &l, mode);
     defer for (&dense) |*d| d.deinit();
     // the BF16 dense GEMM runs on BF16 builds only; an FP16 build keeps its trap body and serves no shape of it
     if (l.dense.bf16) {
+        dense[@backingInt(dense_k.Mode.ctl_dec1_fold64)].planted = try ctl.function("tf_ctl_dense_dec1_fold64");
         for (&dense) |*d| try kernels.append(a, d.kernel());
-    } else std.debug.print("N/A  hip dense_gemm_block: not served on this FP16 build\n", .{});
+    } else std.debug.print("N/A  hip dense_gemm_block / dense_decode_wave: not served on this FP16 build\n", .{});
     // 0-1 small, 2-3 big (fp32 then BF16 out), 4 the BF16-sum control (small), 5-6 the big block's controls (fp32 out)
     var dense12: [7]dense12_k.DenseWmma12 = undefined;
     const geos = [_]hip.launches.dense.Shape{ .w12_small, .w12_small, .w12_big, .w12_big, .w12_small, .w12_big, .w12_big };

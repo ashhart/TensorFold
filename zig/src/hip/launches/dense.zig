@@ -16,8 +16,18 @@ pub const group: c_int = 128;
 /// The tiles: dot2 on every BF16 build, gfx12's WMMA on gfx12 only.
 pub const Tile = enum { dot2, wmma12 };
 
-/// The launched kernels: dot2, and the WMMA tile's two block geometries (W12Small, W12Big), with equal bytes.
-pub const Shape = enum { dot2, w12_small, w12_big };
+/// The launched kernels: dot2 (block and 1/4-row wave32 decode), and the WMMA tile's two block geometries.
+pub const Shape = enum {
+    dot2,
+    dot2_dec1,
+    dot2_dec4,
+    w12_small,
+    w12_big,
+
+    pub fn isDot2(s: Shape) bool {
+        return s == .dot2 or s == .dot2_dec1 or s == .dot2_dec4;
+    }
+};
 
 /// Rows the small WMMA block takes (hip-dense-tune, R9700): any product; weights the cache holds; narrow outputs.
 pub const small_rows = 64;
@@ -27,20 +37,31 @@ pub const narrow_cols = 1152; // nine big-block columns: 2,048 columns already t
 /// Weight bytes past which re-reading them from DRAM costs the small block more than the big block's emptier grid.
 pub const cache_bytes = 64 << 20;
 
-/// The kernel `tile` runs an `m` x `n` x `k` product on: few rows or narrow outputs fill the GPU with the small block.
+/// Maximum output columns for 1-col-per-wave decode (launch validation requires grid.x * 32 <= UINT32_MAX).
+pub const decode_max_cols: c_int = std.math.maxInt(u32) / 32;
+
+/// The kernel `tile` runs an `m` x `n` x `k` product on: wave32 decode for 1..4 dot2 rows, small WMMA for few rows.
 pub fn shapeOf(tile: Tile, m: c_int, n: c_int, kk: c_int) Shape {
-    if (tile == .dot2) return .dot2;
+    if (tile == .dot2) {
+        if (n <= decode_max_cols) {
+            if (m == 1) return .dot2_dec1;
+            if (m >= 2 and m <= 4) return .dot2_dec4;
+        }
+        return .dot2;
+    }
     if (m <= small_rows) return .w12_small;
     if (n <= narrow_cols) return if (m <= narrow_rows) .w12_small else .w12_big;
     const weights = @as(i64, n) * kk * 2; // signed: a bad k is refused later, never trapped here
     return if (weights <= cache_bytes and m <= cached_rows) .w12_small else .w12_big;
 }
 
-/// Each kernel's rows and columns a block and threads a block (tiles/gemm.hpp, tiles/wmma12_gemm.hpp).
+/// Each kernel's rows, cols, and threads per block (gemm.hpp, dense_tiles.hpp, wmma12_gemm.hpp).
 const Geometry = struct { rows: c_int, cols: c_int, threads: c_uint };
 fn geometry(shape: Shape) Geometry {
     return switch (shape) {
         .dot2 => .{ .rows = 128, .cols = 128, .threads = 256 },
+        .dot2_dec1 => .{ .rows = 1, .cols = 1, .threads = 32 },
+        .dot2_dec4 => .{ .rows = 4, .cols = 1, .threads = 32 },
         .w12_small => .{ .rows = 16, .cols = 64, .threads = 128 },
         .w12_big => .{ .rows = 128, .cols = 128, .threads = 256 },
     };
@@ -68,6 +89,8 @@ const silu_symbols = [_][:0]const u8{
 
 const symbols = [_][:0]const u8{
     "_ZN2tf4rocm16dense_gemm_blockINS0_7DotBF16ELi8EEEvNS0_6AffineE",
+    "_ZN2tf4rocm17dense_decode_waveINS0_7DotBF16ELi1EEEvNS0_6AffineE",
+    "_ZN2tf4rocm17dense_decode_waveINS0_7DotBF16ELi4EEEvNS0_6AffineE",
     "_ZN2tf4rocm17dense_wmma12_gemmINS0_7DotBF16ENS0_6W12GeoILi16ELi64ELi64ELi1ELi4EEEEEvNS0_6AffineE",
     "_ZN2tf4rocm17dense_wmma12_gemmINS0_7DotBF16ENS0_6W12GeoILi128ELi128ELi64ELi2ELi4EEEEEvNS0_6AffineE",
 };
@@ -146,13 +169,13 @@ pub const Kernels = struct {
 
     /// `gemm` on one named kernel of `tile` (hip-dense-tune times each geometry); the shape must belong to the tile.
     pub fn gemmOn(k: *const Kernels, r: *const runtime.Runtime, tile: Tile, shape: Shape, x: u64, w: u64, out: u64, out16: u64, m: c_int, n: c_int, kk: c_int, s: abi.Stream) Error!void {
-        if ((tile == .dot2) != (shape == .dot2)) return error.Invalid;
+        if ((tile == .dot2) != shape.isDot2()) return error.Invalid;
         return k.gemmWith(r, k.fns[@backingInt(shape)], shape, x, w, out, out16, m, n, kk, s);
     }
 
     /// `gemmOn` through `f`, a kernel of `shape`'s geometry and arguments (the contract's planted control is one).
     pub fn gemmWith(k: *const Kernels, r: *const runtime.Runtime, f: Function, shape: Shape, x: u64, w: u64, out: u64, out16: u64, m: c_int, n: c_int, kk: c_int, s: abi.Stream) Error!void {
-        const tile: Tile = if (shape == .dot2) .dot2 else .wmma12;
+        const tile: Tile = if (shape.isDot2()) .dot2 else .wmma12;
         if (k.refusal(tile, x, w, m, n, kk)) |why| {
             std.log.err("dense gemm ({t}): {s} (m {d}, n {d}, k {d})", .{ tile, why, m, n, kk });
             return error.Invalid;
@@ -225,10 +248,18 @@ test "the packed silu product takes the pair block for few rows and refuses a wi
     try std.testing.expect(k.siluRefusal(16, 16, 16, 1, 32, 100) != null); // K not whole groups of 128
 }
 
-test "WMMA products take their geometry by size; dot2 has one" {
+test "WMMA products take their geometry by size; dot2 picks wave32 decode for 1..4 rows" {
     const small = Shape.w12_small;
     const big = Shape.w12_big;
-    try std.testing.expectEqual(Shape.dot2, shapeOf(.dot2, 1, 4096, 4096));
+    try std.testing.expectEqual(Shape.dot2_dec1, shapeOf(.dot2, 1, 4096, 4096));
+    try std.testing.expectEqual(Shape.dot2_dec4, shapeOf(.dot2, 2, 4096, 4096));
+    try std.testing.expectEqual(Shape.dot2_dec4, shapeOf(.dot2, 4, 4096, 4096));
+    try std.testing.expectEqual(Shape.dot2_dec1, shapeOf(.dot2, 1, decode_max_cols, 128));
+    try std.testing.expectEqual(Shape.dot2_dec4, shapeOf(.dot2, 4, decode_max_cols, 128));
+    try std.testing.expectEqual(Shape.dot2, shapeOf(.dot2, 1, decode_max_cols + 1, 128));
+    try std.testing.expectEqual(Shape.dot2, shapeOf(.dot2, 4, decode_max_cols + 1, 128));
+    try std.testing.expectEqual(Shape.dot2, shapeOf(.dot2, 5, 4096, 4096));
+    try std.testing.expectEqual(Shape.dot2, shapeOf(.dot2, 0, 4096, 4096));
     // any product up to small_rows: gate/up's 96 MiB of weights too
     try std.testing.expectEqual(small, shapeOf(.wmma12, 1, 12288, 4096));
     try std.testing.expectEqual(small, shapeOf(.wmma12, small_rows, 12288, 4096));
