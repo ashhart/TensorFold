@@ -65,6 +65,7 @@ pub fn Snaps(comptime Cuda: type) type {
         pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
             const self = of(ptr);
             const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
+            if (self.engine.loop != null) return error.LoopAdapterKeepsNoPrompts; // its extra passes' states are no snapshot's
             const l = try self.lane(s);
             // a state its chunk kept on the way (TF_FLASHNEXT_KEEP_INPASS): the cache takes it as it is
             for (&l.prepared) |*p| if (p.*) |x| if (x.at == at) {
