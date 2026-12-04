@@ -43,28 +43,35 @@ const Replay = struct {
 
     pub fn run(r: @This()) !void {
         const k = &r.e.batch_k;
-        const rs = r.s;
         try copyAsync(r.st, r.seq.tail.ptr, r.d.saved.ptr + r.d.layout.tail_at, wt.ple_tail_n * wt.wide * 2);
         try shift(k, r.st, r.seq.tail.ptr, r.d.saved.ptr + r.d.layout.nrow_at, wt.wide, r.keep, wt.ple_tail_n, wt.wide);
         var li: usize = 0;
         for (r.e.layers[0..r.e.n_layers], 0..) |*lw, layer| {
             if (!lw.linear) continue;
             defer li += 1;
-            // the sequence's state is still the window's start (the pass wrote its end state to the spare)
-            const lk = r.d.keep.layers[layer];
-            const h = lw.heads;
-            const g = try k.gdnSet(h);
-            try copyAsync(r.st, r.seq.conv[li].ptr, lk.hist, r.d.layout.conv);
-            var f: cuda.Args = .{};
-            for ([_]u64{ lk.proj, r.seq.conv[li].ptr, lw.cw.ptr, lw.a_log.ptr, lw.dt.ptr, rs.gq, rs.gk, rs.gv, rs.ggb }) |v| f.add(v);
-            try cuda.launch.launch(g.front, .{ .grid = .{ .x = @intCast(r.keep), .y = h.nk + h.nv }, .block = .{ .x = 256 } }, r.st, &f);
-            var a: cuda.Args = .{};
-            for ([_]u64{ rs.gq, rs.gk, rs.gv, rs.ggb, r.seq.state[li].ptr }) |v| a.add(v);
-            a.add(cint(r.keep));
-            a.add(rs.ys);
-            try cuda.launch.launch(g.chain, .{ .grid = .{ .x = h.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, r.st, &a);
-            try shift(k, r.st, r.seq.conv[li].ptr, lk.proj, h.projWidth(), r.keep, gdn.taps - 1, h.convDim());
+            try r.slot(lw, li, r.d.keep.layers[layer]);
         }
+        // --loop-adapter: each extra pass's DeltaNet slots past linear_n, on their base layer's weights
+        if (r.d.loop) |*x| for (x.slots, 0..) |sl, j| try r.slot(&r.e.layers[sl.layer], wt.linear_n + j, x.keeps[sl.pass - 1].layers[sl.layer]);
+    }
+
+    /// One DeltaNet slot `li`: its conv window back from `lk`, the kept rows fronted and chained on its state.
+    fn slot(r: @This(), lw: anytype, li: usize, lk: parts.LayerKeep) !void {
+        const k = &r.e.batch_k;
+        const rs = r.s;
+        // the sequence's state is still the window's start (the pass wrote its end state to the spare)
+        const h = lw.heads;
+        const g = try k.gdnSet(h);
+        try copyAsync(r.st, r.seq.conv[li].ptr, lk.hist, r.d.layout.conv);
+        var f: cuda.Args = .{};
+        for ([_]u64{ lk.proj, r.seq.conv[li].ptr, lw.cw.ptr, lw.a_log.ptr, lw.dt.ptr, rs.gq, rs.gk, rs.gv, rs.ggb }) |v| f.add(v);
+        try cuda.launch.launch(g.front, .{ .grid = .{ .x = @intCast(r.keep), .y = h.nk + h.nv }, .block = .{ .x = 256 } }, r.st, &f);
+        var a: cuda.Args = .{};
+        for ([_]u64{ rs.gq, rs.gk, rs.gv, rs.ggb, r.seq.state[li].ptr }) |v| a.add(v);
+        a.add(cint(r.keep));
+        a.add(rs.ys);
+        try cuda.launch.launch(g.chain, .{ .grid = .{ .x = h.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, r.st, &a);
+        try shift(k, r.st, r.seq.conv[li].ptr, lk.proj, h.projWidth(), r.keep, gdn.taps - 1, h.convDim());
     }
 };
 
@@ -75,9 +82,15 @@ pub fn replay(e: *prompt.Engine, s: *parts.Scratch, seq: *prompt.Seq, d: *Draft,
 
 /// `r` (no collective runs in it) as the engine's rollback graph for these buffers and rows, or eagerly when off.
 pub fn graphed(e: anytype, s: *const parts.Scratch, seq: anytype, d: anytype, keep: usize, r: anytype) !void {
-    if (!window_graph.enabled()) return r.run();
+    // --loop-adapter: the key holds the base slots only, so its extra slots' replays run eagerly
+    if (!window_graph.enabled() or looped(d)) return r.run();
     const key: window_graph.RollbackKey = .init(seq, d, keep, s);
     try e.graphs.rollback.run(e.gpa, e.stream.*, key, r);
+}
+
+fn looped(d: anytype) bool {
+    const D = @TypeOf(d.*);
+    return @hasField(D, "loop") and d.loop != null;
 }
 
 fn copyAsync(stream: cuda.Stream, dst: u64, src: u64, n: usize) !void {
