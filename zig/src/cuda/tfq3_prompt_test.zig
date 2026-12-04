@@ -17,6 +17,7 @@ const Trace = struct {
     var count: usize = 0;
     var fail_at: usize = 0;
     var symbols: usize = 0;
+    var unlaunchable: usize = 0;
 
     fn resolve(out: *abi.Function, _: abi.Module, name: [*:0]const u8) callconv(.c) abi.Result {
         const names = [_][]const u8{ "tf_tfq3_moe_prompt_gu", "tf_tfq3_moe_prompt_down", "tf_tfq3_moe_prompt_gu_4b", "tf_tfq3_moe_prompt_down_4b" };
@@ -26,6 +27,12 @@ const Trace = struct {
             return 0;
         };
         return 500;
+    }
+
+    fn attribute(out: *c_int, attr: abi.FunctionAttribute, f: abi.Function) callconv(.c) abi.Result {
+        std.debug.assert(attr == .max_threads_per_block);
+        out.* = if (@intFromPtr(f) == unlaunchable) 128 else 256;
+        return abi.success;
     }
 
     fn launch(f: abi.Function, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, shared: u32, stream: abi.Stream, params: ?[*]?*anyopaque, extra: ?[*]?*anyopaque) callconv(.c) abi.Result {
@@ -61,10 +68,11 @@ fn run(rows: usize, failure: usize, bits: u32) !void {
     var d: Driver = undefined;
     d.api.cuLaunchKernel = Trace.launch;
     d.api.cuModuleGetFunction = Trace.resolve;
+    d.api.cuFuncGetAttribute = Trace.attribute;
     Trace.count = 0;
     Trace.fail_at = failure;
     Trace.symbols = 0;
-    const kernels = try prompt.Kernels.resolve(.{ .d = &d, .handle = null });
+    const kernels = (try prompt.Kernels.resolve(.{ .d = &d, .handle = null })).?;
     try std.testing.expectEqual(@as(usize, 4), Trace.symbols);
     const router: grouped.Router = .{
         .plan_small = function(&d, 1),
@@ -78,7 +86,7 @@ fn run(rows: usize, failure: usize, bits: u32) !void {
     const layer = .{ .weights = @as(u64, 0x100000001), .scales = @as(u64, 0x200000002), .metas = @as(u64, 0x300000003), .tables = @as(u64, 0x400000004), .experts = @as(u32, 256), .dims = @as(u32, 4096), .inter = @as(u32, 512), .uniform_bits = bits };
     const plan: grouped.Plan = .{ .members = 0x500000005, .items = 0x600000006, .counts = 0x700000007, .rank = 0x800000008, .hist = 0x900000009 };
     const sc: prompt.Scratch = .{ .xrot = 0xa0000000a, .xrot_elems = 2048 * 4096, .act_rot = 0xb0000000b, .act_rot_elems = 2048 * 8 * 512 };
-    const call: prompt.Call = .{ .x = 0xc0000000c, .x_stride = 4112, .picks = 0xd0000000d, .pick_stride = 9, .out = 0xe0000000e, .out_slot_stride = 10, .rows = rows, .top_k = 8, .limit = 7, .act_mode = 0, .out_f32 = true };
+    const call: prompt.Call = .{ .x_bf16 = 0xc0000000c, .x_stride_bf16 = 4112, .picks = 0xd0000000d, .pick_stride = 9, .out = 0xe0000000e, .out_slot_stride = 10, .rows = rows, .top_k = 8, .limit = 7, .act_mode = 0, .out_f32 = true };
     const outcome = kernels.run(function(&d, 5), router, .{ .d = &d, .handle = @ptrFromInt(0x1234) }, layer, plan, sc, call);
     if (failure != 0) {
         try std.testing.expectError(error.NotReady, outcome);
@@ -100,7 +108,7 @@ fn run(rows: usize, failure: usize, bits: u32) !void {
     const rot = Trace.calls[prefix.len];
     try std.testing.expectEqual(@as(usize, 5), rot.tag);
     try std.testing.expectEqual([3]u32{ 32, @intCast(take), 1 }, rot.grid);
-    try std.testing.expectEqualSlices(u64, &.{ call.x, sc.xrot, 4096, 4112 }, rot.args[0..4]);
+    try std.testing.expectEqualSlices(u64, &.{ call.x_bf16, sc.xrot, 4096, 4112 }, rot.args[0..4]);
     const gu = Trace.calls[prefix.len + 1];
     try std.testing.expectEqual(@as(usize, if (bits == 4) 8 else 6), gu.tag);
     try std.testing.expectEqual([3]u32{ 4, 4, @intCast(g.items) }, gu.grid);
@@ -115,7 +123,7 @@ fn run(rows: usize, failure: usize, bits: u32) !void {
         const next = Trace.calls[prefix.len + 3 ..][0..4];
         try std.testing.expectEqual(@as(usize, 1), next[0].tag);
         try std.testing.expectEqual(@as(u64, call.picks + take * 9 * 4), next[0].args[0]);
-        try std.testing.expectEqual(@as(u64, call.x + take * call.x_stride * 2), next[1].args[0]);
+        try std.testing.expectEqual(@as(u64, call.x_bf16 + take * call.x_stride_bf16 * @sizeOf(u16)), next[1].args[0]);
         try std.testing.expectEqual([3]u32{ 32, 1, 1 }, next[1].grid);
         try std.testing.expectEqual(@as(u64, call.out + take * @as(usize, call.out_slot_stride) * 4096 * 4), next[3].args[8]);
     }
@@ -133,6 +141,15 @@ test "CUDA TFQ3: prompt native encoder keeps borrowed buffers, complete C ABI an
 test "CUDA TFQ3: prompt native encoder propagates every failed launch before sending later work" {
     for (1..7) |failure| try run(2048, failure, 0);
     for (1..7) |failure| try run(2048, failure, 4);
+}
+
+test "CUDA TFQ3: prompt kernels fall back if a live image cannot run the configured block" {
+    var d: Driver = undefined;
+    d.api.cuModuleGetFunction = Trace.resolve;
+    d.api.cuFuncGetAttribute = Trace.attribute;
+    Trace.unlaunchable = 8;
+    defer Trace.unlaunchable = 0;
+    try std.testing.expect((try prompt.Kernels.resolve(.{ .d = &d, .handle = null })) == null);
 }
 
 test "CUDA TFQ3: prompt uniform-width guard rejects missing, invalid and mixed expert descriptors" {
