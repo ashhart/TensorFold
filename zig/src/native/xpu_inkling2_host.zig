@@ -99,11 +99,11 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.cfg, h.b.backend(), h.clock.clock());
     const kept = opened.slots - opened.streams;
-    h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(xpu.rt.alloc_now)) / 1e9, window, opened.streams, kept });
+    h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(opened.loaded.arena)) / 1e9, window, opened.streams, kept });
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows });
     h.cache = null;
     if (kept > 0) {
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = &h.b, .vtable = &snapshots }, .{ .lookahead = 1, .planned = true }, @as(u64, kept) * opened.pool.shape.slotBytes());
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = &h.b, .vtable = &snapshots }, .{ .lookahead = 0, .min_prompt = 512, .chunk = 1, .repeat_min = 256 }, @as(u64, kept) * opened.pool.shape.slotBytes());
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
     }
