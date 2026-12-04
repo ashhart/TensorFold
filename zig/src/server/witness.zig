@@ -34,8 +34,8 @@ pub fn keysNamed(a: Allocator, args: cli.Args, env_keys: []const u8) bool {
     return keys.enabled() or args.api_key_file != null;
 }
 
-/// First excluded flag: learning, drafting, steering, imprint, Cortheon, compaction or kept disk state.
-pub fn excluded(args: cli.Args) ?[]const u8 {
+/// First excluded flag for an engine that either admits or rejects `--drafter`.
+pub fn excludedFor(args: cli.Args, admits_drafter: bool) ?[]const u8 {
     const checks = [_]struct { []const u8, bool }{
         .{ "--slide", args.slide },
         .{ "--learn-conversations", args.learn_conversations },
@@ -46,7 +46,7 @@ pub fn excluded(args: cli.Args) ?[]const u8 {
         .{ "--compact-memory", args.compact_memory != null },
         .{ "--cortheon", args.cortheon },
         .{ "--recall", args.recall },
-        .{ "--drafter", args.drafter != null },
+        .{ "--drafter", args.drafter != null and !admits_drafter },
         .{ "--mtp-drafts", (args.mtp_drafts orelse 0) > 0 },
         .{ "--record", args.record != null },
         .{ "--glp", args.glp != null },
@@ -59,6 +59,11 @@ pub fn excluded(args: cli.Args) ?[]const u8 {
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;
+}
+
+/// First excluded flag: learning, drafting, steering, imprint, Cortheon, compaction or kept disk state.
+pub fn excluded(args: cli.Args) ?[]const u8 {
+    return excludedFor(args, false);
 }
 
 /// A known snapshot: `content` over the engine's path and the components, `witness` over content, instance and epoch.
@@ -125,6 +130,7 @@ pub const State = struct {
     io: Io,
     instance: [16]u8,
     excluded: ?[]const u8,
+    has_drafter: bool = false,
     confidential: bool,
     preparation: [32]u8,
     environment: [32]u8,
@@ -145,8 +151,9 @@ pub const State = struct {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
+        const admits_drafter = if (srv.info.witness) |w| w.drafter else false;
         const s = try gpa.create(State);
-        s.* = .{ .gpa = gpa, .io = io, .instance = instance, .excluded = excluded(args), .confidential = args.confidential, .preparation = undefined, .environment = undefined, .binary = binary, .text = text };
+        s.* = .{ .gpa = gpa, .io = io, .instance = instance, .excluded = excludedFor(args, admits_drafter), .has_drafter = args.drafter != null, .confidential = args.confidential, .preparation = undefined, .environment = undefined, .binary = binary, .text = text };
         errdefer gpa.destroy(s);
         s.preparation = try parts.preparation(a, srv.config, srv.text);
         s.environment = try parts.environment(a, srv.config.environ);
@@ -165,12 +172,18 @@ pub const State = struct {
 
     fn startEngine(s: *State, srv: *Server) void {
         const m = srv.idle_manager orelse {
-            if (srv.info.witness) |w| w.start();
+            if (s.allowsEngine(srv.info)) if (srv.info.witness) |w| w.start();
             return;
         };
         m.mutex.lockUncancelable(s.io);
         defer m.mutex.unlock(s.io);
-        if (!m.parked) if (srv.info.witness) |w| w.start();
+        if (!m.parked and s.allowsEngine(srv.info)) if (srv.info.witness) |w| w.start();
+    }
+
+    fn allowsEngine(s: *const State, info: api.Info) bool {
+        if (!s.has_drafter) return true;
+        const source = info.witness orelse return false;
+        return source.drafter;
     }
 
     /// Stops a hash in progress at its next block, so a stop right after ready does not wait for it.
@@ -183,7 +196,7 @@ pub const State = struct {
     /// A new engine is published; the caller holds the lock its readers take (the idle manager's).
     pub fn bump(s: *State, info: api.Info) void {
         _ = s.epoch.fetchAdd(1, .acq_rel);
-        if (s.excluded == null and s.started.load(.acquire)) if (info.witness) |w| w.start(); // a reloaded engine hashes again
+        if (s.excluded == null and s.allowsEngine(info) and s.started.load(.acquire)) if (info.witness) |w| w.start();
     }
 
     fn work(s: *State) void {
@@ -224,18 +237,19 @@ pub const State = struct {
     fn engineFacts(s: *State, srv: *Server, epoch: *u64) Facts {
         const m = srv.idle_manager orelse {
             epoch.* = s.epoch.load(.acquire);
-            return factsOf(srv.info);
+            return factsOf(srv.info, s.has_drafter);
         };
         m.mutex.lockUncancelable(s.io);
         defer m.mutex.unlock(s.io);
         epoch.* = s.epoch.load(.acquire);
         if (m.parked) return .{ .unknown = if (m.state == .loading) .reloading else .parked };
-        return factsOf(srv.info);
+        return factsOf(srv.info, s.has_drafter);
     }
 };
 
-fn factsOf(info: api.Info) Facts {
+fn factsOf(info: api.Info, has_drafter: bool) Facts {
     const source = info.witness orelse return .{ .unknown = .unsupported_path };
+    if (has_drafter and !source.drafter) return .{ .unknown = .unsupported_path };
     return source.facts();
 }
 

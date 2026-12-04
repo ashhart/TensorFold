@@ -1909,9 +1909,9 @@ startup, a startup line says why). The engine's facts and the epoch are read und
 snapshot never mixes two engines. The snapshot alone does not qualify a response cache.
 
 The supported paths so far are `qwen3_5-2b/cuda/tp1/mlx-q4g64/text`, `qwen3_5-2b/metal/tp1/mlx-q4g64/text`,
-`qwen3_5-9b/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text` and
-`glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more than one rank reads `unsupported_path` unless its path
-names its world. The first is native Qwen3.5-2B
+`qwen3_5-9b/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text`,
+`qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` and `glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more
+than one rank reads `unsupported_path` unless its path names its world. The first is native Qwen3.5-2B
 on a CUDA build at one rank,
 every module MLX affine 4-bit, text only, with none of the excluded flags. Any other checkpoint, format, backend or
 rank reads `unsupported_path`. Before the weights load, the engine stamps `config.json`, the index, every shard the
@@ -1945,7 +1945,15 @@ watched at the same time takes the engine off the path. A specialization
 built later on demand is made from source text in the binary (`components.binary`). It also binds the OS build, the
 chip, whether it has tensor units and the resolved profile values, then the context window, the stream count, a
 pass's prompt rows, the verify window, whether K/V is paged, the K/V growth step, whether lane copies are on and
-whether the lone path serves a single request.
+whether the lone path serves a single request, plus every compiled pipeline selection (`name` and indirect flag).
+
+The drafted `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` path admits Qwen3.8-27B on Metal with an attached stock
+`DFlash2` `--drafter` (`--drafter-bits 0` BF16 or `--drafter-bits 4` Q4), while `--drafter` remains `feature_excluded`
+on every other path and engine. Before loading, the engine stamps and later hashes every file in both the target and
+drafter checkpoints (`config.json`, index and shards, rejecting unindexed extra drafter shards). `components.engine`
+additionally binds the resolved DFlash2 config, preparation mode and verification digest, prepared matrix count and
+layout, trimmed vocabulary head shape and spans, tree block size, `TF_Q27_DFLASH_ABSORB_BATCH`, `TF_Q27_DRAFT_SLOTS`,
+`TF_Q27_DFLASH_ADAPTIVE_BLOCK`, `TF_QWEN27_SLOT_RESUME`, `TF_Q27_COPY_ROWS` and suffix copy match policy.
 
 The GLM path is native GLM-5.3-Flash on a CUDA build at 2, 4 or 8 ranks, every rank a process on rank 0's host
 reading rank 0's checkpoint folder, the routed experts EXL3 at 4 whole bits (codebook `mcg`, no `avg_bits`) and the
