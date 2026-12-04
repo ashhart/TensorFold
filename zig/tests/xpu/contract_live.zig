@@ -42,7 +42,7 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "contract_inkling2_proj_p_slices")) return .pp_slices;
     if (std.mem.eql(u8, name, "contract_inkling2_proj_p_trunc")) return .pp_trunc;
     if (std.mem.eql(u8, name, "contract_inkling2_proj_p_denorm")) return .pp_denorm;
-    inline for (.{ "experts", "experts_upstream", "experts_controls", "experts_probe", "experts_act_round", "experts_act_trunc", "experts_act_mid", "experts_combine" }) |t| {
+    inline for (.{ "experts", "experts_upstream", "experts_controls", "experts_probe", "experts_act_round", "experts_act_trunc", "experts_act_mid", "experts_scatter", "experts_combine" }) |t| {
         const full = if (std.mem.eql(u8, t, "experts")) "inkling2_experts" else "contract_inkling2_" ++ t;
         if (std.mem.eql(u8, name, full)) return @field(rig_.Image, t);
     }
