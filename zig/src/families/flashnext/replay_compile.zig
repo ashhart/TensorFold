@@ -4,6 +4,8 @@ const std = @import("std");
 const mtl = @import("metal");
 const ks = @import("kernel_sources");
 const roles_gen = @import("roles_gen.zig");
+const shape_sources = @import("shape_sources.zig");
+const shape_roles = @import("shape_roles.zig");
 const verdict_kernels = @import("verdict.zig");
 const variants = fz.variants;
 const D = fz.D;
@@ -23,7 +25,9 @@ const callAs = Run.callAs;
 pub fn compileChecked(r: *Run) !void {
     @import("rotary_cache.zig").start(r);
     const lanes = !r.device.tensorUnits();
-    for (&roles_gen.entries) |*e| {
+    for (&roles_gen.entries) |*raw_e| {
+        if (!r.has_mtp and std.mem.startsWith(u8, raw_e.site, "mtp:")) continue;
+        const e = shape_roles.entryFor(r.shape, raw_e.*);
         const gop = try r.roles.getOrPut(r.arena, e.site);
         if (gop.found_existing) return error.DuplicateSite;
         const v = r.variants.get(e.function) orelse blk: {
@@ -35,7 +39,8 @@ pub fn compileChecked(r: *Run) !void {
             const src: []const u8 = for (ks.flashnext_gen.sources) |s| {
                 if (std.mem.eql(u8, s.name, name)) break s.text;
             } else return error.NoSource;
-            const compiled = @import("rotary_cache.zig").forRun(r, src);
+            const adapted = try shape_sources.decodeRole(r.arena, r.shape, name, src);
+            const compiled = @import("rotary_cache.zig").forRun(r, adapted);
             const lib = try r.ownResource(try mtl.Library.fromSource(r.device, compiled, mtl.CompileOptions.mlx()));
             const nv = try r.arena.create(Variant);
             nv.* = .{ .inputs = try r.arena.dupe([]const u8, e.inputs), .outputs = try r.arena.dupe([]const u8, e.outputs), .meta = try r.arena.dupe([]const u8, e.meta), .pipe = try r.ownResource(try mtl.Pipeline.init(r.device, lib, e.function, false)), .file = name, .name = e.function, .text = compiled };
@@ -45,17 +50,24 @@ pub fn compileChecked(r: *Run) !void {
         gop.value_ptr.* = .{ .v = v, .grid = mtl.Size.of(e.grid[0], e.grid[1], e.grid[2]), .tg = mtl.Size.of(e.tg[0], e.tg[1], e.tg[2]) };
     }
     try r.compileGlue();
-    if (r.xnew) { // the checked-in gate/up kernel's header (simd_topk, bsilu) with the full-width expert kernels after it
-        var text: ?[]const u8 = null;
-        for (&roles_gen.entries) |*e| if (std.mem.indexOf(u8, e.file, "qa_expert_gateup") != null) {
-            text = (r.variants.get(e.function) orelse return error.NoGateup).text;
-        };
-        try r.compileXnew(text orelse return error.NoGateup);
-    }
-    if (r.hc_up) r.compileHc() catch |err| { // the checked-in row kernels then
-        std.log.warn("fz_hc_up off: {s}", .{@errorName(err)});
-        r.hc_up = false;
+    var gateup_text: ?[]const u8 = null;
+    for (&roles_gen.entries) |*e| if (std.mem.indexOf(u8, e.file, "qa_expert_gateup") != null) {
+        if (r.variants.get(e.function)) |v| gateup_text = v.text;
     };
+    if (r.shape.id != .flashnext_125b) {
+        // 6/32-only fast-path expert and HC kernels stay off on non-125B shapes; keep shared header for GDN/prompt.
+        const text = gateup_text orelse return error.NoGateup;
+        const cut = std.mem.indexOf(u8, text, "[[kernel]]") orelse return error.NoKernel;
+        r.xnew_header = try std.mem.concat(r.arena, u8, &.{ "#define FZ_PACKED 0\n", text[0..cut] });
+        r.xnew = false;
+        r.hc_up = false;
+    } else {
+        if (r.xnew) try r.compileXnew(gateup_text orelse return error.NoGateup);
+        if (r.hc_up) r.compileHc() catch |err| { // the checked-in row kernels then
+            std.log.warn("fz_hc_up off: {s}", .{@errorName(err)});
+            r.hc_up = false;
+        };
+    }
 }
 
 pub fn compile(r: *Run, dir: []const u8) !void {
@@ -97,7 +109,8 @@ pub fn compile(r: *Run, dir: []const u8) !void {
 }
 
 pub fn compileGlue(r: *Run) !void {
-    const glue = try r.ownResource(try mtl.Library.fromSource(r.device, glue_source, mtl.CompileOptions.mlx()));
+    const glue_text = try shape_sources.glue(r.arena, r.shape, glue_source);
+    const glue = try r.ownResource(try mtl.Library.fromSource(r.device, glue_text, mtl.CompileOptions.mlx()));
     r.kv_pipe = try r.ownResource(try mtl.Pipeline.init(r.device, glue, "fz_kv_write", false));
     r.argmax_pipe = try r.ownResource(try mtl.Pipeline.init(r.device, glue, "fz_argmax", false));
     r.add_pipe = try r.ownResource(try mtl.Pipeline.init(r.device, glue, "fz_bcast_add", false));

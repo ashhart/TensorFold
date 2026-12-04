@@ -91,11 +91,14 @@ pub fn prep(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const u32, 
 pub fn segPre(s: *Seg, m: *Model, i: usize) !void {
     const p = s.p;
     const r = p.r;
+    const sh = r.shape;
+    const d = sh.hidden;
+    const wide = sh.wide();
     const b = &p.b;
     const t = &m.t;
     const rows = s.rows;
     const L = &m.layers[i];
-    if (i == 1) {
+    if (i == sh.ple_layer) {
         if (s.pending) try r.callRows("q4_hc_norm_grouped#[10240]", rows, &.{ b.h[s.cur], b.inj_m, b.ydown, b.wts, b.lg }, &.{ b.h[1 - s.cur], b.ssp }, null);
         if (s.pending) s.cur = 1 - s.cur;
         s.pending = false;
@@ -109,9 +112,9 @@ pub fn segPre(s: *Seg, m: *Model, i: usize) !void {
         };
         var cp: [2]variants.Const = undefined;
         try r.callRows("qa_ple_lookup@ple", rows, &tabs, &.{b.emb}, try variants.oneRow(r, "qa_ple_lookup@ple", variants.width(&cp, "BITS", "GS", pp.w)));
-        if (pp.scale) |sc| sc.apply(r.enc, b.emb, rows * D, r.serial);
-        p.qmm(b.emb, p.ple_kv, D, 12800, rows, b.kvp, 0);
-        try r.callRows("q4_ple_gate@ple", rows, &.{ b.kvp, b.h[s.cur], pp.ks, pp.qs, pp.cs, t.eps }, &.{ b.gated, .{ .b = b.cin.b, .off = PLE_TAIL * WIDE * 2 } }, null);
+        if (pp.scale) |sc| sc.apply(r.enc, b.emb, rows * d, r.serial);
+        p.qmm(b.emb, p.ple_kv, d, sh.pleKvpWidth(), rows, b.kvp, 0);
+        try r.callRows("q4_ple_gate@ple", rows, &.{ b.kvp, b.h[s.cur], pp.ks, pp.qs, pp.cs, t.eps }, &.{ b.gated, .{ .b = b.cin.b, .off = PLE_TAIL * wide * 2 } }, null);
         try r.callRows("q4_ple_conv@ple", rows, &.{ b.cin, pp.conv, b.gated, b.h[s.cur] }, &.{b.hout}, null);
         try r.callRows("q4_hc_norm_none#[10240]", rows, &.{b.hout}, &.{ b.h[1 - s.cur], b.ssp }, null);
     } else if (!s.pending) {
@@ -126,22 +129,28 @@ pub fn segPre(s: *Seg, m: *Model, i: usize) !void {
 pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
     const p = s.p;
     const r = p.r;
+    const sh = r.shape;
+    const d = sh.hidden;
+    const cs_row = sh.csRowBytes();
+    const so_row = sh.soRowBytes();
     const b = &p.b;
     const t = &m.t;
     const rows = s.rows;
     const L = &m.layers[i];
     if (L.linear) {
-        p.qmm(b.mixed, p.proj[i], D, 16480, rows, b.p, 0);
-        const cs_in: Buf = .{ .b = L.cs[s.ra].b, .off = L.cs[s.ra].off + s.rr * CS_ROW };
-        const so_in: Buf = .{ .b = L.so[s.ra].b, .off = L.so[s.ra].off + s.rr * SO_ROW };
+        p.qmm(b.mixed, p.proj[i], d, sh.gdnProjWidth(), rows, b.p, 0);
+        const cs_in: Buf = .{ .b = L.cs[s.ra].b, .off = L.cs[s.ra].off + s.rr * cs_row };
+        const so_in: Buf = .{ .b = L.so[s.ra].b, .off = L.so[s.ra].off + s.rr * so_row };
         if (p.skip & 2 == 0) {
             const ri: i32 = @intCast(rows);
             const li = linearIndex(m, i);
+            const pre_heads = 2 * sh.key_heads + sh.value_heads;
+            const nv = sh.value_heads;
             p.bind(p.pl[11], &.{ b.p, cs_in, L.conv, L.alog, L.dt });
             r.enc.setBytes(std.mem.asBytes(&ri), 5);
             for ([_]Buf{ b.qn, b.kn, b.v, b.gg, b.beta, L.cs[s.wa] }, 6..) |bb, j| r.enc.setBuffer(bb.b, bb.off, j);
             p.bindMarks(m, s.mk, li, 12, 13, false);
-            r.enc.dispatchThreads(mtl.Size.of(80 * 128, rows, 1), mtl.Size.of(128, 1, 1));
+            r.enc.dispatchThreads(mtl.Size.of(pre_heads * 128, rows, 1), mtl.Size.of(128, 1, 1));
             p.barrier();
             const scan: usize = if (p.scan4 and p.scan8) 15 else if (p.scan4) 14 else 12;
             p.bind(p.pl[scan], &.{ b.qn, b.kn, b.v, b.gg, b.beta, so_in });
@@ -150,22 +159,22 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
             r.enc.setBuffer(L.so[s.wa].b, L.so[s.wa].off, 8);
             p.bindMarks(m, s.mk, li, 9, 10, true);
             switch (scan) {
-                15 => r.enc.dispatchThreads(mtl.Size.of(48 * 2 * 256, 1, 1), mtl.Size.of(256, 1, 1)),
-                14 => r.enc.dispatchThreads(mtl.Size.of(48 * 4 * 256, 1, 1), mtl.Size.of(256, 1, 1)),
-                else => r.enc.dispatchThreads(mtl.Size.of(48 * 4 * 1024, 1, 1), mtl.Size.of(1024, 1, 1)),
+                15 => r.enc.dispatchThreads(mtl.Size.of(nv * 2 * 256, 1, 1), mtl.Size.of(256, 1, 1)),
+                14 => r.enc.dispatchThreads(mtl.Size.of(nv * 4 * 256, 1, 1), mtl.Size.of(256, 1, 1)),
+                else => r.enc.dispatchThreads(mtl.Size.of(nv * 4 * 1024, 1, 1), mtl.Size.of(1024, 1, 1)),
             }
             p.barrier();
             p.bind(p.pl[13], &.{ b.ys, b.p, L.norm, t.eps, b.gout });
-            r.enc.dispatchThreads(mtl.Size.of(48 * 128, rows, 1), mtl.Size.of(128, 1, 1));
+            r.enc.dispatchThreads(mtl.Size.of(nv * 128, rows, 1), mtl.Size.of(128, 1, 1));
             p.barrier();
         }
-        p.qmm(b.gout, p.out[i], 6144, D, rows, b.branch, 0);
+        p.qmm(b.gout, p.out[i], sh.valueWidth(), d, rows, b.branch, 0);
     } else {
-        p.qmm(b.mixed, p.proj[i], D, 13952, rows, b.p, 0);
+        p.qmm(b.mixed, p.proj[i], d, sh.attnProjWidth(), rows, b.p, 0);
         if (m.vis != null and s.pos < m.vis.?.frame_end) { // rows up to the last image's end: three positions a row
             r.enc.setPipeline(m.vis.?.prep);
             for ([_]Buf{ b.p, b.pos3, L.qn, L.kn, L.iqn, t.eps, t.log2base, b.q, b.kout, b.iq }, 0..) |bb, j| r.enc.setBuffer(bb.b, bb.off, j);
-            r.enc.dispatchThreads(mtl.Size.of(256, 30, rows), mtl.Size.of(256, 1, 1));
+            r.enc.dispatchThreads(mtl.Size.of(256, sh.heads + sh.kv_heads + sh.index_heads, rows), mtl.Size.of(256, 1, 1));
             if (!r.serial) r.enc.barrier();
         } else try r.callRows("q4_attn_prep@att", rows, &.{ b.p, b.pos, L.qn, L.kn, L.iqn, t.eps, t.log2base }, &.{ b.q, b.kout, b.iq }, null);
         p.bind(r.kv_pipe, &.{ b.kout, b.p, L.keys, L.vals, L.raw, b.kvmeta });
@@ -185,7 +194,7 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
             const cap: i32 = @intCast(m.cap);
             r.enc.setBytes(std.mem.asBytes(&cap), 8);
             r.enc.setBuffer(b.aout.b, b.aout.off, 9);
-            r.enc.dispatchThreads(mtl.Size.of(rows * 128, 2, 1), mtl.Size.of(128, 1, 1));
+            r.enc.dispatchThreads(mtl.Size.of(rows * 128, sh.kv_heads, 1), mtl.Size.of(128, 1, 1));
             p.barrier();
         } else if (sparse) {
             var sl = &p.sel.?;
@@ -202,10 +211,10 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
             r.enc.setBytes(std.mem.asBytes(&ap), 4);
             r.enc.setBuffer(t.scale.b, t.scale.off, 5);
             r.enc.setBuffer(b.aout.b, b.aout.off, 6);
-            r.enc.dispatchThreads(mtl.Size.of(((rows + 63) / 64) * 128, 24, 1), mtl.Size.of(128, 1, 1));
+            r.enc.dispatchThreads(mtl.Size.of(((rows + 63) / 64) * 128, sh.heads, 1), mtl.Size.of(128, 1, 1));
             p.barrier();
         }
-        p.qmm(b.aout, p.out[i], 6144, D, rows, b.branch, 0);
+        p.qmm(b.aout, p.out[i], sh.attnWidth(), d, rows, b.branch, 0);
     }
 }
 
@@ -300,7 +309,7 @@ pub const Hooks = struct {
         const ev = try variants.oneRow(s.p.r, "qa_embed_rows@embed", variants.width(&ce, "BITS", "GS", m.embed_w));
         try s.p.r.callRows("qa_embed_rows@embed", s.rows, &.{ b.ids, m.embed[0], m.embed[1], m.embed[2] }, &.{b.h[0]}, ev);
         if (m.vis) |v| for (v.spans) |sp| if (vis_prompt.VisPrompt.overlap(sp, s.pos, s.rows)) |o| { // the image rows
-            const row = WIDE * 2; // the embedding's row: a copy for each of the four streams
+            const row = s.p.r.shape.wide() * 2; // the embedding's row: a copy for each of the four streams
             s.p.copyWords(.{ .b = v.rows, .off = o[1] * row }, b.h[0].at(o[0] * row), o[2] * row / 4);
         };
     }
@@ -311,7 +320,8 @@ pub const Hooks = struct {
         if (i != 1) return;
         const s = h.at(l);
         const prev = &h.segs[l.k - 1];
-        s.p.copyWords(.{ .b = prev.p.b.cin.b, .off = prev.p.b.cin.off + prev.rows * WIDE * 2 }, s.p.b.cin, PLE_TAIL * WIDE * 2 / 4);
+        const wide = s.p.r.shape.wide();
+        s.p.copyWords(.{ .b = prev.p.b.cin.b, .off = prev.p.b.cin.off + prev.rows * wide * 2 }, s.p.b.cin, PLE_TAIL * wide * 2 / 4);
     }
     pub fn pre(h: *Hooks, l: *segments.Lane, i: usize) !void {
         const s = h.at(l);
@@ -342,9 +352,10 @@ pub const Hooks = struct {
         if (h.pair) |pr| if (pr.k == 0) return; // the peer's segment ends the chunk: it runs the head
         m.last = p.last;
         p.hc(m, b.h[s.cur], m.mix, s.rows, b.inj_a);
+        const d = r.shape.hidden;
         r.rows = 1;
         t.mdims.b.slice(i32, 2)[0] = 1;
-        try m.lane(.{ .b = b.mixed.b, .off = b.mixed.off + (s.rows - 1) * D * 2 }, D, m.head, "lane_qmm_bytes_grouped@head", t.logits);
+        try m.lane(.{ .b = b.mixed.b, .off = b.mixed.off + (s.rows - 1) * d * 2 }, d, m.head, "lane_qmm_bytes_grouped@head", t.logits);
         r.enc.setPipeline(r.argmax_pipe);
         r.enc.setBuffer(t.logits.b, 0, 0);
         r.enc.setBuffer(t.picks.b, 0, 1);

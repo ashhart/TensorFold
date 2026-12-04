@@ -31,8 +31,12 @@ pub fn problemFor(err: anyerror) ?[]const u8 {
 }
 
 pub fn check(gpa: std.mem.Allocator, io: std.Io, directory: []const u8) !void {
+    _ = try checkAdmitted(gpa, io, directory);
+}
+
+pub fn checkAdmitted(gpa: std.mem.Allocator, io: std.Io, directory: []const u8) !Admitted {
     var refusal: index.Refusal = .{};
-    checkWith(gpa, io, directory, &refusal) catch |err| {
+    return checkWithAdmitted(gpa, io, directory, &refusal) catch |err| {
         if (refusal.width) |w| std.log.warn("{s}: {d}-bit group {d} has no Flash Next device kernel", .{ refusal.name(), w.bits, w.group });
         if (refusal.len > 0 and refusal.width == null) std.log.warn("{s}: stored affine but declared unquantized", .{refusal.name()});
         return err;
@@ -68,8 +72,13 @@ pub fn inspect(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusa
 
 /// Admits the metadata, then refuses any shape but the 125B, the only one that executes on Metal.
 pub fn checkWith(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusal: *index.Refusal) !void {
+    _ = try checkWithAdmitted(gpa, io, directory, refusal);
+}
+
+pub fn checkWithAdmitted(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusal: *index.Refusal) !Admitted {
     const admitted = try inspect(gpa, io, directory, refusal);
     if (admitted.shape.id != .flashnext_125b) return error.UnsupportedFlashShapeRuntime;
+    return admitted;
 }
 
 test {
