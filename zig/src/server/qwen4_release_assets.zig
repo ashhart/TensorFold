@@ -1,0 +1,97 @@
+//! Signed release text assets for the exact published Qwen4 Ultra snapshot with only tiktoken ranks.
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Sha256 = std.crypto.hash.sha2.Sha256;
+const config_sha = "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba";
+const tokenizer_config_sha = "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15";
+const ranks_sha = "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315";
+const tokenizer_sha = "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e";
+const template_sha = "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0";
+
+pub const Bundle = struct {
+    json: []const u8,
+    jinja: []const u8,
+};
+
+pub fn family(probe: std.json.Value) bool {
+    if (probe != .object) return false;
+    const kind = probe.object.get("model_type") orelse return false;
+    return kind == .string and std.mem.eql(u8, kind.string, "qwen4_moe");
+}
+
+const Paths = struct {
+    tokenizer_config: []const u8,
+    ranks: []const u8,
+    json: []const u8,
+    jinja: []const u8,
+};
+
+fn present(io: std.Io, path: []const u8) !bool {
+    std.Io.Dir.cwd().access(io, path, .{}) catch |e| return if (e == error.FileNotFound) false else e;
+    return true;
+}
+
+fn matches(bytes: []const u8, hex: []const u8) bool {
+    var digest: [Sha256.digest_length]u8 = undefined;
+    Sha256.hash(bytes, &digest, .{});
+    return std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), hex);
+}
+
+fn checked(a: Allocator, io: std.Io, path: []const u8, expected: []const u8, limit: usize) ![]u8 {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(limit));
+    errdefer a.free(bytes);
+    if (!matches(bytes, expected)) return error.Qwen4TokenizerDigest;
+    return bytes;
+}
+
+/// Return paths only for the pinned model config and when neither ordinary tokenizer file exists.
+fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8) !?Paths {
+    const config = try std.fs.path.join(a, &.{ model_dir, "config.json" });
+    defer a.free(config);
+    const raw_config = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(64 << 10)) catch |e| switch (e) {
+        error.FileNotFound, error.StreamTooLong => return null,
+        else => return e,
+    };
+    defer a.free(raw_config);
+    if (!matches(raw_config, config_sha)) return null;
+    for ([_][]const u8{ "tokenizer.json", "tokenizer/tokenizer.json" }) |candidate| {
+        const path = try std.fs.path.join(a, &.{ model_dir, candidate });
+        defer a.free(path);
+        if (try present(io, path)) return null;
+    }
+    const executable = exe orelse try std.process.executablePathAlloc(io, a);
+    defer if (exe == null) a.free(executable);
+    const bin = std.fs.path.dirname(executable) orelse return error.MissingReleaseLocation;
+    const root = std.fs.path.dirname(bin) orelse return error.MissingReleaseLocation;
+    return .{
+        .tokenizer_config = try std.fs.path.join(a, &.{ model_dir, "tokenizer_config.json" }),
+        .ranks = try std.fs.path.join(a, &.{ model_dir, "tiktoken.model" }),
+        .json = try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" }),
+        .jinja = try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "chat_template.jinja" }),
+    };
+}
+
+/// The allocator is the caller's text arena. The executable path is injectable in the asset tests.
+pub fn loadAt(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8) !?Bundle {
+    const p = (try paths(a, io, model_dir, exe)) orelse return null;
+    a.free(try checked(a, io, p.tokenizer_config, tokenizer_config_sha, 64 << 10));
+    a.free(try checked(a, io, p.ranks, ranks_sha, 8 << 20));
+    return .{
+        .json = try checked(a, io, p.json, tokenizer_sha, 24 << 20),
+        .jinja = try checked(a, io, p.jinja, template_sha, 64 << 10),
+    };
+}
+
+pub fn load(a: Allocator, io: std.Io, model_dir: []const u8) !?Bundle {
+    return loadAt(a, io, model_dir, null);
+}
+
+pub const WitnessFiles = struct {
+    labels: [3][]const u8 = .{ "tiktoken.model", "release-qwen4-tokenizer.json", "release-qwen4-chat-template.jinja" },
+    paths: [3][]const u8,
+};
+
+pub fn witnessFiles(a: Allocator, io: std.Io, model_dir: []const u8) !?WitnessFiles {
+    const p = (try paths(a, io, model_dir, null)) orelse return null;
+    return .{ .paths = .{ p.ranks, p.json, p.jinja } };
+}
