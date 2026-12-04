@@ -1,5 +1,10 @@
 //! Host-only Inkling 2 family package: config, weight map, layer plan, chat template and tokenizer. No GPU.
 test {
+    _ = @import("attn.zig");
+    _ = @import("attn_bound_test.zig");
+    _ = @import("attn_order.zig");
+    _ = @import("attn_order_hand_test.zig");
+    _ = @import("attn_test.zig");
     _ = @import("config.zig");
     _ = @import("config_test.zig");
     _ = @import("exl3_config.zig");
@@ -9,9 +14,36 @@ test {
     _ = @import("names_test.zig");
     _ = @import("plan.zig");
     _ = @import("loop.zig");
+    _ = @import("kept_state.zig");
+    _ = @import("dspark_lanes.zig");
+    _ = @import("dspark_lanes_test.zig");
     _ = @import("loop_model.zig");
     _ = @import("loop_model_test.zig");
+    _ = @import("metal/reset_batch_test.zig");
     _ = @import("prompt.zig");
+    _ = @import("metal/prefill_chunks_test.zig");
     _ = @import("template_test.zig");
     _ = @import("tokenizer_test.zig");
+    _ = @import("fp8_dense_test.zig");
+    _ = @import("nvfp4_dense_test.zig");
+    _ = @import("v2_contract_test.zig");
+    _ = @import("dflash2_tree_test.zig");
+    _ = @import("small_fuse_test.zig");
+    _ = @import("decode_wave2_test.zig");
+    _ = @import("decode_wave3_test.zig");
+    _ = @import("decode_wave4_test.zig");
+    _ = @import("decode_wave6_test.zig");
+    _ = @import("decode_wave7_test.zig");
+    _ = @import("decode_wave8_test.zig");
+    _ = @import("decode_wave9_test.zig");
+    _ = @import("decode_wave10_test.zig");
+    _ = @import("prefill_wave3_test.zig");
+    _ = @import("prefill_wave4b_test.zig");
+    _ = @import("prefill_wave6_test.zig");
+    _ = @import("prefill_wave7_test.zig");
+    _ = @import("exl3_v3_test.zig");
+    _ = @import("exl3_swiglu_rot_test.zig");
+    _ = @import("attention_prep_fuse_test.zig");
+    _ = @import("decode_600_test.zig");
+    _ = @import("prefill_chunks_test.zig");
 }

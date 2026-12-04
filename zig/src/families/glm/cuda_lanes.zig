@@ -5,6 +5,8 @@ const engine = @import("cuda_engine.zig");
 const follow = @import("cuda_follow.zig");
 const fw = @import("cuda_forward.zig");
 const dflash = @import("dflash.zig");
+const draw = @import("dflash_draw.zig");
+const sampler = @import("cuda_sampler.zig");
 const prompt_lp = @import("cuda_prompt_logprobs.zig");
 const share_mod = @import("cuda_share.zig");
 const cuda = @import("cuda");
@@ -551,19 +553,16 @@ pub const Lanes = struct {
                 n = rows.len;
                 break :a r.follow[rows.len - 1];
             } else self.value(r.first orelse return error.NoFirstToken);
-            reqs[i] = .{ .slot = l.slot, .pos = 0, .n = n, .anchor = anchor, .propose = r.depth > 0, .out = &l.held, .probs = &l.chances };
+            reqs[i] = .{ .slot = l.slot, .pos = 0, .n = n, .anchor = anchor, .propose = r.depth > 0, .out = &l.held, .probs = &l.chances, .sampling = sampler.check(r.stream.sampling) };
             held[i] = l;
         }
         try self.x.block(reqs[0..requests.len]);
-        const cut = try dflash.confidence();
+        var drafting: usize = 0; // the streams this pass drafts for (the block's S): the chain cut is chosen by their count
+        for (requests) |r| drafting += @intFromBool(r.depth > 0);
+        const cut = self.x.e.drafter.?.knobs.cutFor(drafting, try dflash.confidence());
         for (requests, held[0..requests.len]) |r, l| {
             l.held_n = @min(r.depth, max_held);
-            var chain: f64 = 1; // glm_cuda's rule: past the first, a chain stops where its product falls under the cut
-            for (l.chances[0..l.held_n], 0..) |*c, j| {
-                chain *= c.*;
-                if (j > 0 and chain < cut) c.* = 0; // held with chance 0: the window sizing leaves it out
-                if (c.* == 0) chain = 0;
-            }
+            draw.holdChain(l.chances[0..l.held_n], cut); // past the first, a chain stops where its chance product falls under the cut
         }
     }
 

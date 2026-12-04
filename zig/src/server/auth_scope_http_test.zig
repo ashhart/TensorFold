@@ -79,6 +79,7 @@ const Harness = struct {
     stop: std.atomic.Value(bool) = .init(false),
     unix_path: ?[:0]const u8 = null,
     cors_origins: []const []const u8 = &.{},
+    confidential: bool = false,
 
     fn start(h: *Harness, engine: *Engine, keys: *auth.Store) !void {
         h.srv = try server.Server.init(t.allocator, t.io, engine.engine(), Text.model(), .{
@@ -89,6 +90,7 @@ const Harness = struct {
             .keep_warm_s = 0,
             .dashboard = true,
             .browser = .{ .cors_origins = h.cors_origins },
+            .confidential = h.confidential,
         }, keys);
         errdefer h.srv.deinit();
         h.listener = if (h.unix_path) |path| try listener.Listener.openUnix(path) else try listener.Listener.open(.{ .ip4 = .loopback(0) });
@@ -336,6 +338,36 @@ test "auth scopes HTTP: restricted Responses cannot read, keep or continue the s
     try expectStatus(try h.ask(a, "DELETE", path, "admin-secret", ""), 200);
 }
 
+test "auth scopes HTTP: under --confidential every key's Responses are stateless and nothing is read back" {
+    var file = try KeyFile.init(key_text);
+    defer file.deinit();
+    var keys: auth.Store = undefined;
+    var engine: Engine = .{};
+    var h: Harness = .{ .confidential = true };
+    try start(&file, &keys, &engine, &h);
+    defer keys.deinit();
+    defer h.deinit();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "{\"input\":\"x\"}", "{\"input\":\"x\",\"store\":true}", "{\"input\":\"x\",\"background\":true}" }) |body| {
+        const denied = try h.ask(a, "POST", "/v1/responses", "admin-secret", body);
+        try expectStatus(denied, 403);
+        try t.expectEqualStrings("confidential", (try payload(a, denied)).get("error").?.strField("code").?);
+    }
+    const parent = try h.ask(a, "POST", "/v1/responses", "admin-secret", "{\"input\":\"x\",\"store\":false,\"previous_response_id\":\"resp_1\"}");
+    try expectStatus(parent, 403);
+    try t.expectEqualStrings("previous_response_id", (try payload(a, parent)).get("error").?.strField("param").?);
+    const made = try h.ask(a, "POST", "/v1/responses", "admin-secret", "{\"input\":\"private\",\"store\":false,\"max_output_tokens\":1}");
+    try expectStatus(made, 200);
+    const path = try std.fmt.allocPrint(a, "/v1/responses/{s}", .{(try payload(a, made)).strField("id").?});
+    try expectStatus(try h.ask(a, "GET", path, "admin-secret", ""), 404);
+    for ([_][]const u8{ "/v1/recall", "/v1/imprint", "/v1/slide/fact/1" }) |route|
+        try expectStatus(try h.ask(a, "GET", route, "admin-secret", ""), 404);
+    // --slide is refused, so its graph is always empty
+    try t.expectEqual(@as(usize, 0), (try payload(a, try h.ask(a, "GET", "/v1/slide/graph", "admin-secret", ""))).get("facts").?.array.len);
+}
+
 test "auth scopes HTTP: a keep-alive request does not inherit the previous request's full key" {
     var file = try KeyFile.init(key_text);
     defer file.deinit();
@@ -503,4 +535,62 @@ test "apply-template: both routes need an inference key and render without engin
         try expectStatus(try h.ask(a, "POST", path, "infer-secret", "{\"prompt\":\"hello\"}"), 400);
     }
     try t.expectEqual(@as(u32, 0), engine.calls.load(.acquire));
+}
+
+test "auth scopes HTTP: a --confidential WebSocket caches no turn and refuses every continuation, cached or not" {
+    var file = try KeyFile.init(key_text);
+    defer file.deinit();
+    var keys: auth.Store = undefined;
+    var engine: Engine = .{};
+    var h: Harness = .{ .confidential = true };
+    try start(&file, &keys, &engine, &h);
+    defer keys.deinit();
+    defer h.deinit();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ws = @import("responses_ws_client_test.zig");
+    var c: ws.Client = undefined;
+    try c.open(a, t.io, h.listener.port(), "admin-secret");
+    defer c.close();
+    const done = try c.turn(a, "{\"type\":\"response.create\",\"input\":\"private\",\"store\":false}");
+    try t.expectEqualStrings("response.completed", ws.last(done).strField("type").?);
+    try t.expectEqual(@as(usize, 0), h.srv.ws_cache_bytes.load(.acquire)); // nothing cached by the finished turn
+    const rid = ws.final(done).strField("id").?;
+    const next = try std.fmt.allocPrint(a, "{{\"type\":\"response.create\",\"input\":\"more\",\"store\":false,\"previous_response_id\":\"{s}\"}}", .{rid});
+    const refused = ws.last(try c.turn(a, next));
+    try t.expectEqualStrings("error", refused.strField("type").?);
+    try t.expectEqual(@as(i64, 403), refused.get("status").?.int64().?);
+    try t.expectEqualStrings("confidential", refused.get("error").?.strField("code").?);
+}
+
+test "auth scopes HTTP: a --confidential refusal keeps code confidential through the output rule, HTTP and socket" {
+    var file = try KeyFile.init(key_text);
+    defer file.deinit();
+    var keys: auth.Store = undefined;
+    var engine: Engine = .{};
+    var h: Harness = .{ .confidential = true };
+    try start(&file, &keys, &engine, &h);
+    defer keys.deinit();
+    defer h.deinit();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const output = @import("confidential_output.zig");
+    output.confine(); // the fixed-parts rule a confidential start turns on: only allowed codes come through
+    defer output.release();
+    for ([_][]const u8{ "{\"input\":\"x\"}", "{\"input\":\"x\",\"store\":true}", "{\"input\":\"x\",\"store\":false,\"previous_response_id\":\"resp_1\"}" }) |body| {
+        const denied = try h.ask(a, "POST", "/v1/responses", "admin-secret", body);
+        try expectStatus(denied, 403);
+        try t.expectEqualStrings("confidential", (try payload(a, denied)).get("error").?.strField("code").?);
+    }
+    const ws = @import("responses_ws_client_test.zig");
+    var c: ws.Client = undefined;
+    try c.open(a, t.io, h.listener.port(), "admin-secret");
+    defer c.close();
+    for ([_][]const u8{ "\"input\":\"x\"", "\"input\":\"x\",\"store\":true", "\"input\":\"x\",\"store\":false,\"previous_response_id\":\"resp_1\"" }) |fields| {
+        const e = ws.last(try c.turn(a, try std.fmt.allocPrint(a, "{{\"type\":\"response.create\",{s}}}", .{fields})));
+        try t.expectEqual(@as(i64, 403), e.get("status").?.int64().?);
+        try t.expectEqualStrings("confidential", e.get("error").?.strField("code").?);
+    }
 }

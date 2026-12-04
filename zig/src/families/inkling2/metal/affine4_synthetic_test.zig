@@ -72,6 +72,18 @@ pub fn build(gpa: std.mem.Allocator) !*model_.Model {
     errdefer m.queue.deinit();
     m.checkpoint = ck.Checkpoint.init(gpa);
     errdefer m.checkpoint.deinit();
+    m.batch_reset = false;
+    m.relbias_min = 0;
+    m.tfq3_tables = null;
+    m.tfq4_tables = null;
+    m.tfq3_maps = .empty;
+    m.tfq3_bufs = .empty;
+    m.tfq3_pipes = null;
+    m.tfq3_bytes = 0;
+    m.tfq5_tables = null;
+    m.tfq5_layers = .empty;
+    m.tfq5_pipes = null;
+    m.tfq5_bytes = 0;
     var precisions: [24]layer_plan.Precision = undefined;
     for (&precisions, 0..) |*p, i| p.* = if (i < 20) .nvfp4 else .mxfp8;
     m.weight_plan = try layer_plan.build(&m.config.text, &precisions);

@@ -77,6 +77,13 @@ pub const Library = struct {
 
     /// Metal source compiled now with `options`.
     pub fn fromSource(device: Device, source: []const u8, options: CompileOptions) Error!Library {
+        return fromSourceImpl(device, source, options, true);
+    }
+    /// The same compile, for callers whose expected failure must not log an error.
+    pub fn fromSourceNoLog(device: Device, source: []const u8, options: CompileOptions) Error!Library {
+        return fromSourceImpl(device, source, options, false);
+    }
+    fn fromSourceImpl(device: Device, source: []const u8, options: CompileOptions, comptime log_errors: bool) Error!Library {
         const timing = @import("profile").startup_receipt.span(.metal_source_build);
         defer timing.end();
         built.report(source, .{ @intCast(@backingInt(options.math_mode)), @intCast(@backingInt(options.math_functions)), options.language });
@@ -89,7 +96,9 @@ pub const Library = struct {
         objc.msg(void, opts, "setLanguageVersion:", .{options.language});
         var err: ?Id = null;
         const id = objc.msg(?Id, device.id, "newLibraryWithSource:options:error:", .{ str, opts, &err });
-        return .{ .id = id orelse return fail("source ({d} bytes): {s}", source.len, err) };
+        if (id) |value| return .{ .id = value };
+        if (log_errors) return fail("source ({d} bytes): {s}", source.len, err);
+        return error.LibraryLoad;
     }
 
     pub fn function(self: Library, name: []const u8) Error!Id {

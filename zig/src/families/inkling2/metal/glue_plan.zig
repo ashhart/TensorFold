@@ -1,5 +1,6 @@
 //! Pure Inkling 2 Mini glue launch shapes and independent FP64 arithmetic.
 const std = @import("std");
+pub const reset_batch = @import("reset_batch.zig");
 
 pub const hidden = 2304;
 pub const expert_count = 128;

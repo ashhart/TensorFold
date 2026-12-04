@@ -160,6 +160,7 @@ fn layer(c: *const ck.Checkpoint, i: usize) !Layer {
 }
 
 pub fn load(gpa: std.mem.Allocator, target: *const Model, dir: []const u8) !Loaded {
+    if (target.config.quant != .modelopt_nvfp4) return error.UnsupportedDSparkTargetQuant;
     _ = try q4.enabled();
     try admit(&target.config);
     var checkpoint = ck.Checkpoint.init(gpa);

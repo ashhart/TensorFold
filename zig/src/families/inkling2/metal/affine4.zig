@@ -26,7 +26,7 @@ pub const DenseWeight = union(enum) {
     affine4: Affine4Tensor,
 };
 
-pub const EmbedArgs = extern struct { rows: u32 };
+pub const EmbedArgs = extern struct { rows: u32, vocab: u32 };
 pub const DenseArgs = extern struct { rows: u32, n: u32, k: u32, ldy: u32 };
 pub const LogitsArgs = extern struct { rows: u32, vocab: u32 };
 
@@ -180,11 +180,11 @@ fn refOf(t: ck.Tensor) Ref {
     return .{ .buf = t.buffer, .off = t.offset };
 }
 
-pub fn encodeEmbedNorm(comptime Encoder: type, p: anytype, e: Encoder, ids: Ref, weight: Ref, scales: Ref, biases: Ref, norm_w: Ref, out: Ref, rows: u32) void {
+pub fn encodeEmbedNorm(comptime Encoder: type, p: anytype, e: Encoder, ids: Ref, weight: Ref, scales: Ref, biases: Ref, norm_w: Ref, out: Ref, rows: u32, vocab: u32) void {
     if (rows == 0) return;
     e.setPipeline(p.embed_norm);
     for ([_]Ref{ ids, weight, scales, biases, norm_w, out }, 0..) |b, i| e.setBuffer(b.buf, b.off, i);
-    e.setValue(EmbedArgs{ .rows = rows }, 6);
+    e.setValue(EmbedArgs{ .rows = rows, .vocab = vocab }, 6);
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
@@ -205,8 +205,8 @@ pub fn encodeLogits(comptime Encoder: type, p: anytype, e: Encoder, h: Ref, weig
     e.dispatchGroups(mtl.Size.of((vocab + 7) / 8, (rows + 3) / 4, 1), mtl.Size.of(256, 1, 1));
 }
 
-pub fn embedNormRefs(p: *const Pipelines, e: mtl.ComputeEncoder, ids: Ref, weight: Ref, scales: Ref, biases: Ref, norm_w: Ref, out: Ref, rows: u32) void {
-    encodeEmbedNorm(mtl.ComputeEncoder, p, e, ids, weight, scales, biases, norm_w, out, rows);
+pub fn embedNormRefs(p: *const Pipelines, e: mtl.ComputeEncoder, ids: Ref, weight: Ref, scales: Ref, biases: Ref, norm_w: Ref, out: Ref, rows: u32, vocab: u32) void {
+    encodeEmbedNorm(mtl.ComputeEncoder, p, e, ids, weight, scales, biases, norm_w, out, rows, vocab);
 }
 
 pub fn denseRefs(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, weight: Ref, scales: Ref, biases: Ref, out: Ref, args: DenseArgs) void {
@@ -219,7 +219,7 @@ pub fn logitsRefs(p: *const Pipelines, e: mtl.ComputeEncoder, h: Ref, weight: Re
 
 pub fn embedNorm(p: *const Pipelines, e: mtl.ComputeEncoder, ids: Ref, w: Affine4Tensor, norm_w: Ref, out: Ref, rows: u32) void {
     std.debug.assert(w.cols == hidden);
-    embedNormRefs(p, e, ids, refOf(w.weight), refOf(w.scales), refOf(w.biases), norm_w, out, rows);
+    embedNormRefs(p, e, ids, refOf(w.weight), refOf(w.scales), refOf(w.biases), norm_w, out, rows, w.rows);
 }
 
 pub fn dense(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Affine4Tensor, out: Ref, rows: u32) void {

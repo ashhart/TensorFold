@@ -178,12 +178,17 @@ pub const Form = enum { nfc, nfd, nfkc, nfkd };
 pub fn normalize(a: std.mem.Allocator, text: []const u8, form: Form) ![]u8 {
     // Below U+0300 every character is NFC-stable and never the second half of a composition.
     const limit: u8 = if (form == .nfc) 0xCC else 0x80;
-    for (text) |b| {
-        if (b >= limit) break;
+    var suffix = for (text, 0..) |b, offset| {
+        if (b >= limit) break offset;
     } else return a.dupe(u8, text);
+    // Keep the preceding starter: a combining mark can change its normalized bytes.
+    if (suffix > 0) {
+        suffix -= 1;
+        while (text[suffix] & 0xc0 == 0x80) suffix -= 1;
+    }
     var marks: std.ArrayList(Mark) = .empty;
     defer marks.deinit(a);
-    var i: usize = 0;
+    var i = suffix;
     while (i < text.len) {
         const at = decodeAt(text, i);
         try decompose(at.cp, form == .nfkc or form == .nfkd, &marks, a);
@@ -221,6 +226,7 @@ pub fn normalize(a: std.mem.Allocator, text: []const u8, form: Form) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
     try out.ensureTotalCapacity(a, text.len + 8);
+    out.appendSliceAssumeCapacity(text[0..suffix]);
     for (items[0..len]) |item| try appendCodepoint(&out, a, item.cp);
     return out.toOwnedSlice(a);
 }
@@ -308,6 +314,18 @@ test "canonical normalization" {
         const d = try normalize(a, case[0], .nfd);
         defer a.free(d);
         try std.testing.expectEqualStrings(case[2], d);
+    }
+}
+
+test "stable prefix needs no per-codepoint scratch before a composing suffix" {
+    const prefix: [8192]u8 = @splat('x');
+    var storage: [2 * prefix.len]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&storage);
+    for ([_]Form{ .nfc, .nfd, .nfkc, .nfkd }) |form| {
+        const result = try normalize(fixed.allocator(), prefix ++ "e\u{301}", form);
+        try std.testing.expectEqualStrings(&prefix, result[0..prefix.len]);
+        try std.testing.expectEqualStrings(if (form == .nfc or form == .nfkc) "é" else "e\u{301}", result[prefix.len..]);
+        fixed.reset();
     }
 }
 

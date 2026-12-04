@@ -90,12 +90,13 @@ pub const Share = struct {
 pub const Decls = struct { kda: shard.Decl, mla: shard.Decl, dense: shard.Decl, moe: shard.Decl, shared: shard.Decl, vocab: shard.Decl };
 
 pub fn decls(c: *const Config) Decls {
+    const u: usize = if (c.tfq_align) 128 else unit;
     return .{
         .kda = .{ .kind = .column, .unit = 1 },
         .mla = .{ .kind = .column, .unit = 1 },
-        .dense = .{ .kind = .column, .unit = unit },
-        .moe = .{ .kind = .column, .unit = if (c.exl3) 128 else unit }, // EXL3 tiles and rotations: 128
-        .shared = .{ .kind = .column, .unit = unit },
+        .dense = .{ .kind = .column, .unit = u },
+        .moe = .{ .kind = .column, .unit = if (c.exl3 or c.tfq_align) 128 else unit },
+        .shared = .{ .kind = .column, .unit = u },
         .vocab = .{ .kind = .vocab, .unit = c.head_unit },
     };
 }

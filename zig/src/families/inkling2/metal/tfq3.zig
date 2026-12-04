@@ -67,7 +67,10 @@ pub const Error = error{
     Tfq3Bits,
     Tfq3LayerMismatch,
     Tfq3ChecksumMismatch,
-};
+    UnevenTpExperts,
+    BadTpRank,
+    Tfq3SharedRange, // two experts on the same words or scales, other than one exact copy (a dedup)
+} || format.row_signs.Error;
 
 pub const Span = struct { off: usize, len: usize };
 
@@ -76,6 +79,12 @@ pub const LayerWant = struct {
     experts: u32,
     hidden: u32,
     inter: u32,
+};
+
+pub const LayerRankLayout = struct {
+    layout: LayerLayout,
+    first: u32,
+    count: u32,
 };
 
 pub const LayerLayout = struct {
@@ -111,6 +120,7 @@ fn unmapBytes(bytes: []align(std.heap.page_size_min) u8) void {
 pub const Layer = struct {
     layer_idx: u32,
     num_experts: u32,
+    expert_first: u32 = 0,
     hidden: u32,
     inter: u32,
     tables: ?mtl.Buffer = null,
@@ -174,6 +184,7 @@ pub fn validateTables(bytes: []const u8) Error!void {
     const magic = std.mem.readInt(u32, bytes[0..4], .little);
     const version = std.mem.readInt(u32, bytes[4..8], .little);
     if (magic != magic_tables or version != format_version) return error.InvalidTfq3Tables;
+    _ = try format.row_signs.fromTables(bytes);
     for (0..6) |i| {
         const v: f32 = @bitCast(std.mem.readInt(u32, bytes[8 + i * 4 ..][0..4], .little));
         if (!std.math.isFinite(v)) return error.InvalidTfq3Tables;
@@ -248,6 +259,8 @@ pub fn validateLayer(bytes: []const u8, want: LayerWant) Error!LayerLayout {
             if (try add(so, sl) > halfs) return error.Tfq3Truncated;
         }
     }
+    const experts: Experts = .{ .meta = bytes[meta.off..][0..meta.len], .hidden = h.hidden_size, .inter = h.moe_inter };
+    if (format.ranges.firstShared(h.num_experts, experts, 6, expertRanges) != null) return error.Tfq3SharedRange;
     return .{
         .header = h,
         .meta = meta,
@@ -258,6 +271,31 @@ pub fn validateLayer(bytes: []const u8, want: LayerWant) Error!LayerLayout {
         .has_tfq4 = has_tfq4,
         .needs_e8p1024 = needs_e8p1024,
     };
+}
+
+const Experts = struct { meta: []const u8, hidden: usize, inter: usize };
+
+/// A bounded expert's gate, up and down words (section 0) and scales (section 1), at its own 2/225/3/4/5-bit width.
+fn expertRanges(e: Experts, i: usize) [6]format.ranges.Range {
+    const m = std.mem.bytesToValue(ExpertMeta, e.meta[i * @sizeOf(ExpertMeta) ..][0..@sizeOf(ExpertMeta)]);
+    const gu = matWords(e.inter, e.hidden, m.b_bits) catch 0;
+    const dn = matWords(e.hidden, e.inter, m.b_bits) catch 0;
+    const s = (e.inter / 128) * (e.hidden / 128);
+    return .{
+        .{ .section = 0, .off = m.gate_word_off, .len = gu }, .{ .section = 0, .off = m.up_word_off, .len = gu }, .{ .section = 0, .off = m.down_word_off, .len = dn },
+        .{ .section = 1, .off = m.gate_sc_off, .len = s },    .{ .section = 1, .off = m.up_sc_off, .len = s },    .{ .section = 1, .off = m.down_sc_off, .len = s },
+    };
+}
+
+/// Validates a `TFPW` layer file for TP rank `rank` of `world`, enforcing 128-aligned dims and even expert division.
+pub fn validateLayerRank(bytes: []const u8, want: LayerWant, world: u32, rank: u32) Error!LayerRankLayout {
+    const range = format.tfq_tp.computeExpertRange(want.experts, world, rank) catch |err| switch (err) {
+        error.UnalignedTpShard => return error.UnevenTpExperts,
+        error.InvalidTpConfig => return error.BadTpRank,
+        error.InvalidMatrixGeometry, error.InvalidTfqBits => return error.Tfq3Geometry,
+    };
+    const layout = try validateLayer(bytes, want);
+    return .{ .layout = layout, .first = range.start, .count = range.count };
 }
 
 fn readPrefix(path: [:0]const u8, out: []u8) bool {
@@ -407,11 +445,29 @@ pub fn loadLayer(
     tables: ?mtl.Buffer,
     tables4: ?LoadedTables4,
 ) !Layer {
+    return loadLayerRank(gpa, device, buffers, maps, total_bytes, dir, want, tables, tables4, 1, 0);
+}
+
+/// Maps `dir/layer_{want.layer:0>2}.tffpw` for TP rank `rank` of `world`, slicing `meta` to `[first, first+count)`.
+pub fn loadLayerRank(
+    gpa: std.mem.Allocator,
+    device: mtl.Device,
+    buffers: *std.ArrayList(mtl.Buffer),
+    maps: *std.ArrayList(MappedShard),
+    total_bytes: *usize,
+    dir: []const u8,
+    want: LayerWant,
+    tables: ?mtl.Buffer,
+    tables4: ?LoadedTables4,
+    world: u32,
+    rank: u32,
+) !Layer {
     var name: [32]u8 = undefined;
     const file = try std.fmt.bufPrint(&name, "layer_{d:0>2}.tffpw", .{want.layer});
     const m = (try mapFile(dir, file, @sizeOf(LayerHeader))) orelse return error.OpenFailed;
     errdefer unmapBytes(m.bytes);
-    const at = try validateLayer(m.file(), want);
+    const ranked = try validateLayerRank(m.file(), want, world, rank);
+    const at = ranked.layout;
     if (at.has_tfq3 and tables == null) return error.MissingTfq3Tables;
     if (at.has_tfq4) {
         const t4 = tables4 orelse return error.MissingTfq4Tables;
@@ -419,10 +475,12 @@ pub fn loadLayer(
     }
     try buffers.ensureUnusedCapacity(gpa, 3);
     try maps.ensureUnusedCapacity(gpa, 1);
-    const meta_copied = at.meta.off % section_align != 0;
+    const meta_slice_off = at.meta.off + @as(usize, ranked.first) * @sizeOf(ExpertMeta);
+    const meta_slice_len = @as(usize, ranked.count) * @sizeOf(ExpertMeta);
+    const meta_copied = world > 1 or (meta_slice_off % section_align != 0);
     const b_meta = if (!meta_copied) try view(device, m, at.meta) else blk: {
-        const buf = try device.buffer(@max(at.meta.len, 16), mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
-        @memcpy(buf.contents()[0..at.meta.len], m.file()[at.meta.off..][0..at.meta.len]);
+        const buf = try device.buffer(@max(meta_slice_len, 16), mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+        @memcpy(buf.contents()[0..meta_slice_len], m.file()[meta_slice_off..][0..meta_slice_len]);
         break :blk buf;
     };
     errdefer b_meta.deinit();
@@ -430,11 +488,12 @@ pub fn loadLayer(
     errdefer b_sc.deinit();
     const b_wt = try view(device, m, at.weights);
     keep(buffers, maps, m, &.{ b_meta, b_sc, b_wt });
-    const extra_meta: usize = if (meta_copied) @max(at.meta.len, 16) else 0;
+    const extra_meta: usize = if (meta_copied) @max(meta_slice_len, 16) else 0;
     total_bytes.* += m.len + extra_meta;
     return .{
         .layer_idx = want.layer,
-        .num_experts = at.header.num_experts,
+        .num_experts = ranked.count,
+        .expert_first = ranked.first,
         .hidden = at.header.hidden_size,
         .inter = at.header.moe_inter,
         .tables = tables,

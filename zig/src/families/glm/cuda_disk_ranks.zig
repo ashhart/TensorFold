@@ -213,6 +213,7 @@ fn gather(l: *follow.Link, e: *const Engine, mine: u64, out: []u64) !void {
 
 /// A rank other than 0: rank 0's disk step on this rank's copy of its state.
 pub fn step(e: *Engine, l: *follow.Link, h: follow.Header, ids: []const u32) !void {
+    if (h.flags >= @import("cuda_page_disk.zig").first_op) return @import("cuda_page_disk.zig").step(e, l, h);
     if (h.flags < @backingInt(Op.blank) or h.flags > @backingInt(Op.prefixes)) return error.BadStep;
     const op: Op = @fromBackingInt(h.flags);
     const rank: u32 = @intCast(e.share.rank);

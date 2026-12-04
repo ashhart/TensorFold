@@ -1,8 +1,11 @@
-//! FP8 n-gram rows: every E4M3 code against an f64 reference, refusals, and a synthetic FP8 checkpoint through Ngram.
+//! FP8 n-gram rows: scalar and f64 oracles, alias refusals, and a synthetic FP8 checkpoint through Ngram.
 const std = @import("std");
 const core = @import("core");
 const ple = @import("cuda_ple.zig");
-const Table = @import("cuda_ple_fp8.zig").Table;
+const fp8 = @import("cuda_ple_fp8.zig");
+const Lut = fp8.Lut;
+const Table = fp8.Table;
+const quant = core.quant;
 const a = std.testing.allocator;
 const io = std.testing.io;
 const base = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding";
@@ -33,12 +36,65 @@ fn expectValue(code: u8, scale: f32, actual: u16) !void {
     } else try std.testing.expectEqual(rounded(e4m3(code) * scale), actual);
 }
 
+test "FP8 LUT: all 256 codes match the old scalar BF16 bits at finite scales" {
+    var codes: [256]u8 = undefined;
+    for (&codes, 0..) |*code, i| code.* = @intCast(i);
+    const scales = [_]f32{
+        1.0,
+        -1.0,
+        0.0,
+        @bitCast(@as(u32, 0x8000_0000)), // negative zero
+        @bitCast(@as(u32, 0xBE53_0000)), // negative BF16
+        0.37123456,
+        @bitCast(@as(u32, 0x3F80_8000)), // BF16 midpoint for code 0x38 (1.0)
+        @bitCast(@as(u32, 1)), // smallest f32 subnormal
+        std.math.floatMax(f32),
+    };
+    for (scales) |scale| {
+        const lut = try Lut.init(scale);
+        const table = try Table.init(tensor(.f8_e4m3, 1, codes.len, &codes), &lut);
+        var got: [codes.len]u16 = undefined;
+        var want: [codes.len]u16 = undefined;
+        try table.gather(&.{0}, &got);
+        for (codes, &want) |code, *bits| {
+            bits.* = quant.convert.bf16(@as(f32, @floatCast(quant.fp8.e4m3(code))) * scale);
+        }
+        try std.testing.expectEqualSlices(u16, &want, &lut.values);
+        try std.testing.expectEqualSlices(u16, &want, &got);
+    }
+}
+
+test "FP8 LUT: non-finite scales are refused" {
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) }) |scale| {
+        try std.testing.expectError(error.BadFp8Table, Lut.init(scale));
+    }
+}
+
+test "FP8 LUT: tables with distinct scales can gather the same codes independently" {
+    const codes = [_]u8{ 0x38, 0xb8, 0x01, 0x7f };
+    const scales = [_]f32{ 1.0, -0.37123456 };
+    const first = try Lut.init(scales[0]);
+    const second = try Lut.init(scales[1]);
+    const weight = tensor(.f8_e4m3, 1, codes.len, &codes);
+    const tables = [_]Table{ try Table.init(weight, &first), try Table.init(weight, &second) };
+    var out: [2][codes.len]u16 = undefined;
+    for (tables, scales, &out) |table, scale, *row| {
+        try table.gather(&.{0}, row);
+        for (codes, row) |code, bits| {
+            const want = quant.convert.bf16(@as(f32, @floatCast(quant.fp8.e4m3(code))) * scale);
+            try std.testing.expectEqual(want, bits);
+        }
+    }
+    try std.testing.expect(out[0][0] != out[1][0]);
+}
+
 test "FP8 rows: every E4M3 code times a BF16 scale rounds once to BF16 in reordered repeated gathers" {
     var codes: [256]u8 = undefined;
     for (&codes, 0..) |*c, i| c.* = @intCast(i);
     for ([_]u32{ 0xBE53, 0x3B8D, 0x4241 }) |bits| {
         const scale: f32 = @bitCast(bits << 16);
-        const t = try Table.init(tensor(.f8_e4m3, 16, 16, &codes), scale);
+        const lut = try Lut.init(scale);
+        const t = try Table.init(tensor(.f8_e4m3, 16, 16, &codes), &lut);
         var ids: [18]usize = undefined;
         for (0..16) |i| ids[i] = 15 - i;
         ids[16] = 3;
@@ -51,24 +107,29 @@ test "FP8 rows: every E4M3 code times a BF16 scale rounds once to BF16 in reorde
 
 test "FP8 rows: a bad row or destination refuses before writing and maps are never aliased" {
     var storage: [64]u8 align(8) = @splat(0x38);
-    const t = try Table.init(tensor(.f8_e4m3, 2, 8, storage[0..16]), 0.5);
+    var lut = try Lut.init(0.5);
+    const t = try Table.init(tensor(.f8_e4m3, 2, 8, storage[0..16]), &lut);
     var out: [16]u16 = @splat(0xbeef);
     try std.testing.expectError(error.BadFp8Rows, t.gather(&.{ 0, 2 }, &out));
     for (out) |v| try std.testing.expectEqual(@as(u16, 0xbeef), v);
     try std.testing.expectError(error.BadFp8Rows, t.gather(&.{0}, &out));
     try std.testing.expectError(error.AliasedFp8Rows, t.gather(&.{0}, std.mem.bytesAsSlice(u16, storage[0..16])));
-    var ids: [2]usize = .{ 0, 0 };
-    try std.testing.expectError(error.AliasedFp8Rows, t.gather(ids[0..1], std.mem.bytesAsSlice(u16, std.mem.sliceAsBytes(&ids))));
+    var ids: [8]usize = @splat(0);
+    const ids_out = std.mem.bytesAsSlice(u16, std.mem.sliceAsBytes(&ids))[0..8];
+    try std.testing.expectError(error.AliasedFp8Rows, t.gather(ids[0..1], ids_out));
+    const before = lut.values;
+    try std.testing.expectError(error.AliasedFp8Rows, t.gather(&.{0}, lut.values[248..]));
+    try std.testing.expectEqualSlices(u16, &before, &lut.values);
     try t.gather(&.{}, &.{});
 }
 
-test "FP8 rows: invalid dtype shape extent and scale cannot create a borrowed view" {
+test "FP8 rows: invalid dtype shape and extent cannot create a borrowed view" {
     const codes: [16]u8 = @splat(0);
-    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.u8, 2, 8, &codes), 1));
-    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.f8_e4m3, 2, 7, &codes), 1));
-    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.f8_e4m3, 0, 16, codes[0..0]), 1));
-    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.f8_e4m3, 2, 8, &codes), std.math.nan(f32)));
-    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.f8_e4m3, std.math.maxInt(usize), 8, &codes), 1));
+    const lut = try Lut.init(1);
+    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.u8, 2, 8, &codes), &lut));
+    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.f8_e4m3, 2, 7, &codes), &lut));
+    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.f8_e4m3, 0, 16, codes[0..0]), &lut));
+    try std.testing.expectError(error.BadFp8Table, Table.init(tensor(.f8_e4m3, std.math.maxInt(usize), 8, &codes), &lut));
 }
 
 const scale_bits: u16 = 0xBE53;
@@ -85,46 +146,43 @@ fn fixture(dir: std.Io.Dir, include_scale: bool) !void {
     ;
     try dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
     const h = try ple.Hash.init(.{ .vocab = 100, .ngram = 2, .per = 2, .base = 13, .divisor = 2, .shards = 2, .seed = 1234, .eos = 99, .ple_dim = 32, .ple_index = 0 });
-    var header: std.Io.Writer.Allocating = .init(a);
-    defer header.deinit();
     var index: std.Io.Writer.Allocating = .init(a);
     defer index.deinit();
-    var data: std.ArrayList(u8) = .empty;
-    defer data.deinit(a);
-    try header.writer.writeByte('{');
     try index.writer.writeAll("{\"weight_map\":{");
     for (0..2) |shard| {
+        var name_buf: [32]u8 = undefined;
+        const name = try std.fmt.bufPrint(&name_buf, "table-{d}.safetensors", .{shard});
+        var header: std.Io.Writer.Allocating = .init(a);
+        defer header.deinit();
+        var data: std.ArrayList(u8) = .empty;
+        defer data.deinit(a);
         const rows: usize = @intCast(h.starts[shard + 1] - h.starts[shard]);
-        const begin = data.items.len;
         for (0..rows) |row| {
             const id: usize = @intCast(h.starts[shard] + @as(i64, @intCast(row)));
             for (0..16) |col| try data.append(a, codeAt(id, col));
         }
-        if (shard > 0) {
-            try header.writer.writeByte(',');
-            try index.writer.writeByte(',');
+        if (shard > 0) try index.writer.writeByte(',');
+        try header.writer.print("{{\"{s}.shard_{d}.weight\":{{\"dtype\":\"F8_E4M3\",\"shape\":[{d},16],\"data_offsets\":[0,{d}]}}", .{ base, shard, rows, data.items.len });
+        try index.writer.print("\"{s}.shard_{d}.weight\":\"{s}\"", .{ base, shard, name });
+        if (include_scale and shard == 0) {
+            const begin = data.items.len;
+            try data.appendSlice(a, &std.mem.toBytes(std.mem.nativeToLittle(u16, scale_bits)));
+            try header.writer.print(",\"{s}.weight_scale\":{{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[{d},{d}]}}", .{ base, begin, data.items.len });
+            try index.writer.print(",\"{s}.weight_scale\":\"{s}\"", .{ base, name });
         }
-        try header.writer.print("\"{s}.shard_{d}.weight\":{{\"dtype\":\"F8_E4M3\",\"shape\":[{d},16],\"data_offsets\":[{d},{d}]}}", .{ base, shard, rows, begin, data.items.len });
-        try index.writer.print("\"{s}.shard_{d}.weight\":\"table.safetensors\"", .{ base, shard });
+        try header.writer.writeByte('}');
+        var image: std.Io.Writer.Allocating = .init(a);
+        defer image.deinit();
+        try image.writer.writeAll(&std.mem.toBytes(std.mem.nativeToLittle(u64, header.written().len)));
+        try image.writer.writeAll(header.written());
+        try image.writer.writeAll(data.items);
+        try dir.writeFile(io, .{ .sub_path = name, .data = image.written() });
     }
-    if (include_scale) {
-        const begin = data.items.len;
-        try data.appendSlice(a, &std.mem.toBytes(std.mem.nativeToLittle(u16, scale_bits)));
-        try header.writer.print(",\"{s}.weight_scale\":{{\"dtype\":\"BF16\",\"shape\":[1],\"data_offsets\":[{d},{d}]}}", .{ base, begin, data.items.len });
-        try index.writer.print(",\"{s}.weight_scale\":\"table.safetensors\"", .{base});
-    }
-    try header.writer.writeByte('}');
     try index.writer.writeAll("}}");
-    var image: std.Io.Writer.Allocating = .init(a);
-    defer image.deinit();
-    try image.writer.writeAll(&std.mem.toBytes(std.mem.nativeToLittle(u64, header.written().len)));
-    try image.writer.writeAll(header.written());
-    try image.writer.writeAll(data.items);
-    try dir.writeFile(io, .{ .sub_path = "table.safetensors", .data = image.written() });
     try dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = index.written() });
 }
 
-test "FP8 PLE rows: mapped and positional reads equal the reference dequantization" {
+test "FP8 PLE rows: value-returned Ngram shares one LUT across mapped and positional shards" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try fixture(tmp.dir, true);
@@ -133,8 +191,25 @@ test "FP8 PLE rows: mapped and positional reads equal the reference dequantizati
     var g = try ple.Ngram.init(a, io, path);
     defer g.deinit();
     try std.testing.expectEqual(ple.Format.fp8, g.format);
+    try std.testing.expectEqual(@as(usize, 2), g.files.items.len);
+    const lut = g.tables8[0].lut;
+    for (g.tables8[0..2], g.readers[0..2]) |table, reader| {
+        try std.testing.expectEqual(lut, table.lut);
+        try std.testing.expectEqual(lut, reader.table.fp8.lut);
+    }
     const scale: f32 = @bitCast(@as(u32, scale_bits) << 16);
     try std.testing.expectEqual(scale, g.scale);
+    const boundary = [_]i64{ g.hash.starts[1] - 1, g.hash.starts[1] };
+    for ([_]@TypeOf(g.read_mode){ .mmap, .pread }) |read_mode| {
+        g.read_mode = read_mode;
+        var rows: [2 * 16]u16 = undefined;
+        try g.fill(&boundary, &rows, 0, boundary.len);
+        for (boundary, 0..) |id, row| for (0..16) |col| {
+            const code = codeAt(@intCast(id), col);
+            const want = quant.convert.bf16(@as(f32, @floatCast(quant.fp8.e4m3(code))) * scale);
+            try std.testing.expectEqual(want, rows[row * 16 + col]);
+        };
+    }
     const tokens = [_]u32{ 7, 7, 12, 7, 3, 9, 12, 7, 1, 44, 63, 98 };
     var mapped: [tokens.len * 32]u16 = undefined;
     var positional: [tokens.len * 32]u16 = undefined;

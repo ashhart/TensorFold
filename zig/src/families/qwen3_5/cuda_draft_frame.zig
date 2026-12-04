@@ -2,7 +2,9 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const dr = @import("lanes").drafter;
+const lanes = @import("lanes");
 const draft = @import("cuda_draft.zig");
+const engine = @import("cuda_engine.zig");
 const tree = @import("cuda_draft_tree.zig");
 const layers = @import("cuda_layers.zig");
 const sig = @import("cuda_signatures.zig");
@@ -71,12 +73,80 @@ pub fn attention(d: anytype, rows: usize, layer: usize) !void {
     try launch(d, d.fns.attn_merge, sig.draft_merge, .{ rows, c.heads, 1 }, .{ 32, 1, 1 }, merge);
 }
 pub fn publish(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
+    return publishRows(d, items, contexts, d.c.block - 1);
+}
+
+fn publishRows(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx, per_stream: usize) !void {
     defer d.selection_base = 0;
     for (items, contexts, 0..) |it, ctx, i| {
-        d.selection_base = i * (d.c.block - 1);
-        try d.selectHold(ctx, it);
+        d.selection_base = i * per_stream;
+        try d.selectHoldRows(ctx, it, per_stream);
     }
 }
+
+/// Whether pruning keeps bit-identical proposal logits: TFQ5 switches matvec vs Tensor Core at 8 rows.
+pub fn headSupportsPruning(h: layers.Proj) bool {
+    return h != .tfq5;
+}
+
+/// An N-node tree cannot reach past draft row N; explicit lanes retain their full candidate rows.
+pub fn selectionRows(block: usize, nodes: usize, items: []const dr.Hold) usize {
+    if (block != 16 or nodes == 0) return block - 1;
+    for (items) |it| if (it.lanes != null) return block - 1;
+    return @min(block - 1, nodes);
+}
+
+/// Exact-only frame row count: keeps full rows when tracing, outside `.proposal`, or on row-dependent heads.
+pub fn selectionRowsFor(d: anytype, items: []const dr.Hold) usize {
+    if (d.projection_role != .proposal or d.trace != null or !headSupportsPruning(d.e.head)) return d.c.block - 1;
+    return selectionRows(d.c.block, d.tree_nodes, items);
+}
+
+/// Whether the head's projections refuse a frame at the fused tile's rows: the ModelOpt lane, not the affine-4 one.
+pub fn rowLimited(projection: layers.Proj) bool {
+    return projection == .ql;
+}
+
+/// Streams one row-limited frame takes: the most whose (block - 1) rows stay under the fused tile, at least one.
+pub fn headStreams(block: usize) usize {
+    return if (block < 2) 1 else (cuda.qmmf.fused_rows - 1) / (block - 1);
+}
+
+/// Items a frame takes from `total` at `at`: the capacity, a fused tile's worth when row-limited, else what is left.
+pub fn frameLen(total: usize, at: usize, block: usize, capacity: usize, row_limited: bool) usize {
+    const most = if (row_limited) @min(capacity, headStreams(block)) else capacity;
+    return @min(most, total - at);
+}
+
+/// Clears every context's drafts: a hold that failed leaves none behind.
+pub fn clearDrafts(contexts: []const *draft.Ctx) void {
+    for (contexts) |ctx| {
+        ctx.held_n = 0;
+        ctx.grown = 0;
+    }
+}
+
+/// One frame's trace slots: its indexes restart at zero, as its staged rows do.
+pub fn traceStart(t: anytype, contexts: []const *draft.Ctx, block: usize) void {
+    for (contexts, 0..) |ctx, i| {
+        ctx.trace_base = i * (block - 1);
+        t.captures[i] = .{ .nodes = t.steps[i * (engine.most_window + 1) * lanes.draft_tree.branch ..][0 .. (engine.most_window + 1) * lanes.draft_tree.branch] };
+    }
+}
+
+/// The frame's grown trees, saved after its projection rolls.
+pub fn traceSave(d: anytype, t: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) void {
+    for (items, contexts, 0..) |it, ctx, i| {
+        ctx.trace_active = !t.broken and it.lanes == null and it.depth > 0 and ctx.grown > 0;
+        if (ctx.trace_active) {
+            ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx), &t.captures[i], it.position, it.pending, it.sampling) catch {
+                ctx.trace_active = false;
+                t.recordDrop();
+            };
+        }
+    }
+}
+
 pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
     const c = d.c;
     const e = d.e;
@@ -90,24 +160,25 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
     errdefer cuda.completion.drain(e.d, e.stream, "a failed DFlash frame did not drain before its pinned staging was reused");
     try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(d.ids, st.ptr, B * 4, e.stream.handle), "cuMemcpyHtoDAsync");
     try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(d.segments, st.ptr + segments_at, items.len * @sizeOf(Segment), e.stream.handle), "cuMemcpyHtoDAsync");
-    const rows = items.len * (c.block - 1);
+    const per_stream = selectionRowsFor(d, items);
+    const rows = items.len * per_stream;
     const mixed = mixedHeadPath(d, contexts);
-    const spanned = try draft.graphs.hold(d, items.len, contexts, narrow(contexts), kernels);
+    const spanned = try draft.graphs.holdRows(d, items.len, contexts, narrow(contexts), per_stream, kernels);
     if (!mixed) try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + words_at, d.words, rows * lp_words * 4, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + hp_at, d.hp, rows * c.rank * 2, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.stream.synchronize();
     if (spanned != null or mixed) for (contexts, 0..) |ctx, i| if (spanned != null or !ctx.wide) {
-        for (0..c.block - 1) |r| {
-            const row = i * (c.block - 1) + r;
+        for (0..per_stream) |r| {
+            const row = i * per_stream + r;
             const w = std.mem.bytesAsSlice(u32, st[words_at + row * lp_words * 4 ..][0 .. lp_words * 4]);
             for (w[2..][0..c.topk]) |*id| id.* = columnId(id.*);
         }
     };
-    try publish(d, items, contexts);
+    try publishRows(d, items, contexts, per_stream);
 }
 
 /// A hold frame's kernels, from the embedding to the selector rows; the packed logits when spanned.
-fn kernels(d: anytype, streams: usize, contexts: []const *draft.Ctx) !?u64 {
+pub fn kernels(d: anytype, streams: usize, contexts: []const *draft.Ctx, per_stream: usize) !?u64 {
     const c = d.c;
     const e = d.e;
     const B = streams * c.block;
@@ -130,16 +201,29 @@ fn kernels(d: anytype, streams: usize, contexts: []const *draft.Ctx) !?u64 {
         try d.projAgain(l.down, d.act, d.o, B);
         try conv(d, d.o, l.mlp_base, d.h2, d.h, B, 1);
     }
-    const rows = streams * (c.block - 1);
+    const rows = streams * per_stream;
     var masked = d.h + c.hidden * 2;
     if (streams > 1) {
-        try e.run(d.fns.mask_rows, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ d.h, d.h2, @as(c_int, @intCast(c.hidden)), @as(c_int, @intCast(c.block)) });
+        if (per_stream < c.block - 1) {
+            // Pack only the useful prefix after each pending row, on the existing CUDA stream.
+            var copy: cuda.abi.Memcpy2D = .{
+                .src = masked,
+                .src_pitch = c.block * c.hidden * 2,
+                .dst = d.h2,
+                .dst_pitch = per_stream * c.hidden * 2,
+                .width = per_stream * c.hidden * 2,
+                .height = streams,
+            };
+            try e.d.check(e.d.api.cuMemcpy2DAsync_v2(&copy, e.stream.handle), "cuMemcpy2DAsync");
+        } else {
+            try e.run(d.fns.mask_rows, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ d.h, d.h2, @as(c_int, @intCast(c.hidden)), @as(c_int, @intCast(c.block)) });
+        }
         masked = d.h2;
     }
     try d.norm(masked, d.w.final_norm, d.x, rows);
     const mixed = mixedHeadPath(d, contexts);
     const spanned = if (mixed) blk: {
-        try mixedHead(d, contexts, d.staged.bytes);
+        try mixedHeadRows(d, contexts, d.staged.bytes, per_stream);
         break :blk null;
     } else try logitsOf(d, contexts, d.x, d.logits, rows);
     if (!mixed) try e.draws.topkRows(e.stream, spanned orelse d.logits, if (spanned != null) span_width else c.vocab, @intCast(c.topk), d.parts, d.words, rows);
@@ -147,7 +231,7 @@ fn kernels(d: anytype, streams: usize, contexts: []const *draft.Ctx) !?u64 {
     return spanned;
 }
 
-/// The opt-in pre-b250 route sends any mixed hold through one full head; all-narrow holds never split.
+/// Mixed holds default to one full head; TF_QWEN_DRAFT_FULL_HEAD=0 restores splitting; all-narrow holds never split.
 pub fn mixedHeadPath(d: anytype, contexts: []const *draft.Ctx) bool {
     return mixedHeadEligible(d.e.head, contexts) and !d.full_head;
 }
@@ -157,7 +241,7 @@ pub fn mixedHeadEligible(h: layers.Proj, contexts: []const *draft.Ctx) bool {
     const supported = switch (h) {
         .a4 => |q| q.n == spans[1][1] and q.k % 64 == 0,
         .x3 => |q| q.n == spans[1][1] and q.k % 128 == 0,
-        .an, .ql, .tfq3, .bf => false,
+        .an, .ql, .tfq3, .tfq5, .bf => false,
     };
     if (!supported) return false;
     var wide = false;
@@ -192,9 +276,13 @@ pub fn rebuildProjectionSums(d: anytype, x: u64, rows: usize) !void {
 
 /// Project and pick each width class separately, returning words to their original staging rows.
 pub fn mixedHead(d: anytype, contexts: []const *draft.Ctx, st: []u8) !void {
+    return mixedHeadRows(d, contexts, st, d.c.block - 1);
+}
+
+/// Project and pick each width class for `per` rows per stream, returning words to their staging rows.
+pub fn mixedHeadRows(d: anytype, contexts: []const *draft.Ctx, st: []u8, per: usize) !void {
     const e = d.e;
     const c = d.c;
-    const per = c.block - 1;
     const input_bytes = per * c.hidden * 2;
     const word_bytes = per * lp_words * 4;
     for ([_]bool{ false, true }) |wide| {
@@ -411,6 +499,13 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
             const first_w = q.sliceRows(0, @intCast(spans[0][1])) catch return full(d, x, logits, rows);
             const tail_w = q.sliceRows(tfq3_tail_at, @intCast(spans[1][1] - tfq3_tail_at)) catch return full(d, x, logits, rows);
             break :blk .{ .{ .tfq3 = first_w }, .{ .tfq3 = tail_w }, tfq3_tail_at };
+        },
+        .tfq5 => |q| blk: {
+            if (q.n != spans[1][1] or q.k % 128 != 0) return full(d, x, logits, rows);
+            const tfq5_tail_at: u32 = @intCast(spans[1][0] / 128 * 128);
+            const first_w = q.sliceRows(0, @intCast(spans[0][1])) catch return full(d, x, logits, rows);
+            const tail_w = q.sliceRows(tfq5_tail_at, @intCast(spans[1][1] - tfq5_tail_at)) catch return full(d, x, logits, rows);
+            break :blk .{ .{ .tfq5 = first_w }, .{ .tfq5 = tail_w }, tfq5_tail_at };
         },
         .an, .bf => return full(d, x, logits, rows),
     };

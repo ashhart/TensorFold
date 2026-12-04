@@ -294,6 +294,28 @@ test "packed sign planes the scan admits load as the parts" {
     try std.testing.expectEqual(@as(usize, 8), p.svh.numel());
 }
 
+test "a group holding both codebooks' markers is refused" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // an otherwise full group plus both markers: admit refuses before reading any tensor bytes
+    const header = "{\"a.trellis\":{\"dtype\":\"I16\",\"shape\":[8,8,32],\"data_offsets\":[0,4096]},\"a.suh\":{\"dtype\":\"F16\",\"shape\":[128],\"data_offsets\":[4096,4352]},\"a.svh\":{\"dtype\":\"F16\",\"shape\":[128],\"data_offsets\":[4352,4608]},\"a.mcg\":{\"dtype\":\"I32\",\"shape\":[],\"data_offsets\":[4608,4612]},\"a.mul1\":{\"dtype\":\"I32\",\"shape\":[],\"data_offsets\":[4612,4616]}}";
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(a);
+    try bytes.appendNTimes(a, 0, 8);
+    std.mem.writeInt(u64, bytes.items[0..8], header.len, .little);
+    try bytes.appendSlice(a, header);
+    try bytes.appendNTimes(a, 0, 4616);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = bytes.items });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    var s = try scan(a, io, dir);
+    defer s.deinit();
+    try std.testing.expectEqual(@as(usize, 0), s.groups.len);
+    try std.testing.expectEqual(@as(usize, 1), s.bad);
+}
+
 fn scanFault(a: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
     var s = try scan(a, io, dir);
     defer s.deinit();
@@ -347,4 +369,57 @@ fn scanWrapped() !void {
 // In a child: if admit's `e.shape[0] * 16` is unchecked, a safe build panics and only this test fails
 test "a trellis whose K wraps past 2^64 is refused, not admitted at the wrapped size" {
     try std.testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(scanWrapped, .{}));
+}
+
+/// The bytes an EXL3 loader takes of one tensor, by name, given the rank's cut of [lo, hi) elements.
+pub fn keptRanges(lo: usize, hi: usize, name: []const u8, entry: st.Entry, at: u64, gpa: std.mem.Allocator, out: *std.ArrayList([2]u64)) !void {
+    if (hi <= lo or lo % 16 != 0 or hi % 16 != 0) return;
+    const first: u64 = lo / 16;
+    const nt: u64 = hi / 16 - first; // the rank's tiles across the axis the cut takes
+    if (std.mem.endsWith(u8, name, ".trellis")) {
+        if (entry.dtype != .i16 or entry.rank != 3) return;
+        // checked: an empty tensor's header passes with any width ([0, 0, 2^63] at offsets [0, 0] is 0 bytes)
+        const tile = std.math.mul(u64, entry.dim(2), 2) catch return error.Exl3ShapeOverflow; // a 16 x 16 tile's bytes
+        // gate and up keep 8 KiB of every 16 KiB row: 7.4x slower per byte on NVMe (#5455), so they stay whole
+        if (!std.mem.endsWith(u8, name, ".down_proj.trellis")) return;
+        if (hi / 16 > entry.dim(0)) return; // past its rows: leave the tensor whole
+        const other: u64 = entry.dim(1); // the tiles across the axis the cut leaves whole
+        const row = std.math.mul(u64, other, tile) catch return error.Exl3ShapeOverflow; // one tile row's bytes
+        const skip = std.math.mul(u64, first, row) catch return error.Exl3ShapeOverflow;
+        const keep = std.math.mul(u64, nt, row) catch return error.Exl3ShapeOverflow;
+        const start = std.math.add(u64, at, skip) catch return error.Exl3ShapeOverflow;
+        return out.append(gpa, .{ start, std.math.add(u64, start, keep) catch return error.Exl3ShapeOverflow });
+    }
+    if (entry.dtype != .f16 or entry.rank != 1) return;
+    // suh: the input's scales (gate and up need every input, down the rank's half); svh: the output's, the other way
+    const down_suh = std.mem.endsWith(u8, name, ".down_proj.suh");
+    const gu_svh = std.mem.endsWith(u8, name, ".gate_proj.svh") or std.mem.endsWith(u8, name, ".up_proj.svh");
+    if ((!down_suh and !gu_svh) or hi > entry.dim(0)) return;
+    try out.append(gpa, .{ at + lo * 2, at + hi * 2 });
+}
+
+test "EXL3 kept ranges: gate and up stay whole, down keeps its block of tile rows, and each scale its half" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList([2]u64) = .empty;
+    defer out.deinit(a);
+    const trellis: st.Entry = .{ .dtype = .i16, .rank = 3, .shape = .{ 16, 16, 64, 1, 1 }, .begin = 0, .end = 0 };
+    // gate and up stay whole: their rank cut is 8 KiB of every 16 KiB row, which reads slower per byte than the row
+    try keptRanges(64, 128, "layers.3.mlp.experts.7.gate_proj.trellis", trellis, 4096, a, &out);
+    try std.testing.expectEqual(@as(usize, 0), out.items.len);
+    // down: its tile rows 4 to 8 (shape [inter/16, dims/16, 16h]), one contiguous run
+    out.clearRetainingCapacity();
+    try keptRanges(64, 128, "layers.3.mlp.experts.7.down_proj.trellis", trellis, 0, a, &out);
+    try std.testing.expectEqualSlices([2]u64, &.{.{ 4 * 2048, 8 * 2048 }}, out.items);
+    // the scales: down's suh and gate's svh follow the cut; gate's suh, down's svh and every other name stay whole
+    const f16_scale: st.Entry = .{ .dtype = .f16, .rank = 1, .shape = .{ 256, 1, 1, 1, 1 }, .begin = 0, .end = 0 };
+    for ([_][]const u8{ "layers.3.mlp.experts.7.down_proj.suh", "layers.3.mlp.experts.7.gate_proj.svh" }) |name| {
+        out.clearRetainingCapacity();
+        try keptRanges(64, 128, name, f16_scale, 100, a, &out);
+        try std.testing.expectEqualSlices([2]u64, &.{.{ 228, 356 }}, out.items);
+    }
+    for ([_][]const u8{ "layers.3.mlp.experts.7.gate_proj.suh", "layers.3.mlp.experts.7.down_proj.svh", "layers.3.mlp.experts.7.gate_proj.mcg", "layers.3.moe.shared.gu" }) |name| {
+        out.clearRetainingCapacity();
+        try keptRanges(64, 128, name, f16_scale, 100, a, &out);
+        try std.testing.expectEqual(@as(usize, 0), out.items.len);
+    }
 }

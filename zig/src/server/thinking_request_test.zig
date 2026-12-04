@@ -436,3 +436,51 @@ test "thinking off on a channel model: the model's own unclosed block keeps its 
     const message = response.whole.?.get("choices").?.array[0].get("message").?;
     try t.expectEqualStrings("", json.strOr(message.get("content")));
 }
+
+test "Inkling 2 thinking budget: a channel grammar waits for its own close without a budget" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try fixture.Fixture.init(t.allocator, t.io, null);
+    defer f.deinit();
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data =
+        \\{"model":{"type":"BPE","vocab":{"H":0,"O":1,"K":2,"<|channel>thought":302,"<channel|>":303,"<|im_end|>":127906},"merges":[]},"decoder":{"type":"Fuse"},
+        \\ "added_tokens":[{"id":302,"content":"<|channel>thought","special":true},{"id":303,"content":"<channel|>","special":true},{"id":127906,"content":"<|im_end|>","special":true}]}
+    });
+    try f.tmp.dir.writeFile(t.io, .{ .sub_path = "chat_template.jinja", .data = unclosed_switch });
+    var problem: []const u8 = "";
+    const text = try HfText.load(t.allocator, t.io, f.path, null, a, &problem);
+    defer text.deinit();
+    var script: Script = .{};
+    const srv = try Server.init(t.allocator, t.io, script.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = true,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+    srv.info.structures = true;
+    const old_grammar = @import("lanes").grammar_fake.install();
+    defer _ = @import("lanes").grammar.swapLibrary(old_grammar);
+    var compiler = @import("lanes").grammar_fake.compiler();
+    srv.grammars = &compiler;
+    defer srv.grammars = null;
+    var cx: @import("errors.zig").Cx = .{ .a = a };
+    const st = try srv.compiledStructure(&cx, .choice, "[\"O\"]", "guided_choice", true);
+    defer st.free();
+    try t.expectEqual(@as(?u32, 303), st.after);
+    const constraint = try compiler.constrained(t.allocator, st.compiled.?, st.after);
+    defer constraint.deinit(t.allocator);
+    const before = try constraint.next(t.allocator);
+    if (before) |bits| t.allocator.free(bits);
+    try t.expect(before == null);
+    try t.expect(try constraint.follow(0));
+    const reasoning = try constraint.next(t.allocator);
+    if (reasoning) |bits| t.allocator.free(bits);
+    try t.expect(reasoning == null);
+    try t.expect(try constraint.follow(303));
+    const answer = try constraint.next(t.allocator);
+    if (answer) |bits| t.allocator.free(bits);
+    try t.expect(answer != null);
+}

@@ -126,8 +126,8 @@ pub const Vision = struct {
     eps: f32, // layer_norm_eps
 };
 
-/// Checkpoint quantization declared by config.json: official ModelOpt NVFP4, kortexa EXL3, or MLX 4-bit affine g64.
-pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, mlx_affine4 };
+/// Checkpoint quantization declared by config.json: ModelOpt NVFP4, EXL3 pack, or MLX 4-bit affine g64.
+pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, mlx_affine4 };
 
 pub const Config = struct {
     text: Text,
@@ -423,40 +423,65 @@ fn parseMlxAffine4(q: std.json.ObjectMap, key: []const u8, small: bool, why: *Wh
     return .mlx_affine4;
 }
 
-/// Quantization in config.json: official ModelOpt NVFP4, Small's EXL3 pack, or Mini's MLX 4-bit affine g64 pack.
+fn hasAnyMlxField(q: std.json.ObjectMap) bool {
+    return q.get("mode") != null or q.get("bits") != null or q.get("group_size") != null;
+}
+
+/// Quantization in config.json: official ModelOpt NVFP4, EXL3 pack, or Mini's MLX 4-bit affine g64 pack.
 fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
     if (o.get("quantization")) |qv| {
         if (qv != .object) {
             why.set("quantization is not an object", .{});
             return error.Quant;
         }
-        _ = try parseMlxAffine4(qv.object, "quantization", small, why);
+        if (qv.object.get("quant_method") != null or !hasAnyMlxField(qv.object)) {
+            why.set("quantization: expected MLX affine fields (mode, bits, group_size) without quant_method", .{});
+            return error.Quant;
+        }
         if (o.get("quantization_config")) |qcv| {
             if (qcv != .object) {
                 why.set("quantization_config is not an object", .{});
                 return error.Quant;
             }
+            if (qcv.object.get("quant_method") != null) {
+                why.set("quantization_config: quant_method cannot be mixed with MLX quantization", .{});
+                return error.Quant;
+            }
             _ = try parseMlxAffine4(qcv.object, "quantization_config", small, why);
         }
-        return .mlx_affine4;
+        return try parseMlxAffine4(qv.object, "quantization", small, why);
     }
     const v = o.get("quantization_config") orelse return .modelopt_nvfp4;
     const q = if (v == .object) v.object else {
         why.set("quantization_config is not an object", .{});
         return error.Quant;
     };
-    if (q.get("quant_method") == null) return parseMlxAffine4(q, "quantization_config", small, why);
+    if (q.get("quant_method") == null) {
+        if (!hasAnyMlxField(q)) {
+            why.set("quantization_config: missing quant_method or MLX affine fields", .{});
+            return error.Quant;
+        }
+        return parseMlxAffine4(q, "quantization_config", small, why);
+    }
     const method = text(q, "quant_method") orelse "";
     if (std.ascii.eqlIgnoreCase(method, "exl3")) {
+        const fmt = text(q, "format") orelse "";
+        if (std.mem.eql(u8, fmt, "kortexa-inkling2-exl3-v1")) {
+            if (!small) {
+                why.set("quantization_config: kortexa-inkling2-exl3-v1 is admitted for Inkling 2 Small only", .{});
+                return error.Quant;
+            }
+            return .exl3_kortexa_v1;
+        }
+        if (!small and (fmt.len == 0 or std.mem.eql(u8, fmt, "inkling2-mini-exl3-v1") or std.mem.eql(u8, fmt, "inkling2-mini-exl3-v2"))) {
+            return .exl3_mini_v1;
+        }
         if (!small) {
-            why.set("quantization_config: kortexa-inkling2-exl3-v1 is admitted for Inkling 2 Small only", .{});
+            why.set("quantization_config: Inkling 2 Mini EXL3 format must be inkling2-mini-exl3-v1 or inkling2-mini-exl3-v2", .{});
             return error.Quant;
         }
-        if (!std.mem.eql(u8, text(q, "format") orelse "", "kortexa-inkling2-exl3-v1")) {
-            why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
-            return error.Quant;
-        }
-        return .exl3_kortexa_v1;
+        why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
+        return error.Quant;
     }
     const ok = std.ascii.eqlIgnoreCase(method, "modelopt") and
         std.ascii.eqlIgnoreCase(text(q, "quant_algo") orelse "", "NVFP4");

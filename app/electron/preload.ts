@@ -5,6 +5,7 @@ import { workspaceBackupPreload } from './preload/workspace-backup'
 import { readableExportPreload } from './preload/readable-export'
 import { conversationSearchPreload } from './preload/conversation-search'
 import { documentLibraryPreload } from './preload/document-library'
+import { requestLogViewPreload } from './preload/request-log-view'
 import { googleWorkspacePreload } from './preload/google-workspace'
 import { modelBenchmarkPreload } from './preload/model-benchmark'
 import type { TelegramRemoteConfigInput } from '../shared/telegram-remote'
@@ -49,6 +50,7 @@ const api = {
   ...readableExportPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...conversationSearchPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...documentLibraryPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
+  ...requestLogViewPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...modelBenchmarkPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   verifyTelegram: () => ipcRenderer.invoke('bot:verifyTelegram'),
   configureTelegramRemote: (input: TelegramRemoteConfigInput) => ipcRenderer.invoke('bot:configureTelegramRemote', input),
@@ -585,9 +587,9 @@ const api = {
   listTerminals: (projectId: string): Promise<CliSession[]> => ipcRenderer.invoke('terminal:list', projectId),
   restorableTerminals: (projectId: string): Promise<CliSession[]> => ipcRenderer.invoke('terminal:restorable', projectId),
   restoreTerminal: (sessionId: string): Promise<CliSession> => ipcRenderer.invoke('terminal:restore', { sessionId }),
-  terminalBacklog: (sessionId: string): Promise<string> => ipcRenderer.invoke('terminal:backlog', sessionId),
+  terminalBacklog: (sessionId: string, projectId: string): Promise<string> => ipcRenderer.invoke('terminal:backlog', { sessionId, projectId }),
   // Sequenced gap-fill (VST-039): reconnect/paired clients resume output from a cursor.
-  terminalSince: (sessionId: string, since?: number): Promise<{ chunks: { seq: number; data: string }[]; gap: boolean; head: number }> => ipcRenderer.invoke('terminal:since', { sessionId, since }),
+  terminalSince: (sessionId: string, projectId: string, since?: number): Promise<{ chunks: { seq: number; data: string }[]; gap: boolean; head: number }> => ipcRenderer.invoke('terminal:since', { sessionId, projectId, since }),
   onTerminalData: (cb: (p: { sessionId: string; chunk: string; orchestratorHostId?: string | null }) => void) => { const h = (_e: unknown, p: { sessionId: string; chunk: string; orchestratorHostId?: string | null }) => cb(p); ipcRenderer.on('terminal:data', h); return () => ipcRenderer.removeListener('terminal:data', h) },
   onTerminalStatus: (cb: (p: { sessionId: string; status: CliSession['status']; orchestratorHostId?: string | null }) => void) => { const h = (_e: unknown, p: { sessionId: string; status: CliSession['status']; orchestratorHostId?: string | null }) => cb(p); ipcRenderer.on('terminal:status', h); return () => ipcRenderer.removeListener('terminal:status', h) },
   onTerminalSessions: (cb: (p: { projectId: string; sessions: CliSession[]; orchestratorHostId?: string | null }) => void) => { const h = (_e: unknown, p: { projectId: string; sessions: CliSession[]; orchestratorHostId?: string | null }) => cb(p); ipcRenderer.on('terminal:sessions', h); return () => ipcRenderer.removeListener('terminal:sessions', h) },

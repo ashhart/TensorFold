@@ -3,6 +3,7 @@
 
 #include "glm_pdl.cuh"
 
+#include "common/reduce.cuh"
 #include "glm_triton.cuh"
 #include "glm_index_rope.cuh"
 
@@ -22,7 +23,7 @@ extern "C" __global__ void __launch_bounds__(32)
   float s = x[0] + x[1];
   s = x[2] + s;
   s = x[3] + s;
-  for (int o = 16; o > 0; o >>= 1) s = s + __shfl_xor_sync(0xffffffffu, s, o);
+  s = tf_common::warp_sum(s);
   const float mean = div_full(s, (float)D);
   float xc[4];
   for (int j = 0; j < 4; ++j) xc[j] = __fsub_rn(x[j], mean);  // sub.rn in Triton: never contracted
@@ -30,7 +31,7 @@ extern "C" __global__ void __launch_bounds__(32)
   v = __fmaf_rn(xc[0], xc[0], v);
   v = __fmaf_rn(xc[2], xc[2], v);
   v = __fmaf_rn(xc[3], xc[3], v);
-  for (int o = 16; o > 0; o >>= 1) v = v + __shfl_xor_sync(0xffffffffu, v, o);
+  v = tf_common::warp_sum(v);
   const float sd = sqrt_approx(fadd(eps, div_full(v, (float)D)));
   float y[4];
   for (int j = 0; j < 4; ++j) y[j] = __fmaf_rn(div_full(xc[j], sd), bf(lnw[d0 + j]), bf(lnb[d0 + j]));

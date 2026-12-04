@@ -5,7 +5,23 @@ const rows = pc.rows;
 const modes = @import("cache_modes.zig");
 
 /// flush: every kept state dropped, in RAM and on disk, once no request is in flight (a waiting one holds admissions).
-pub const Op = enum { where, load, forget, flush };
+pub const Op = enum {
+    where,
+    load,
+    forget,
+    flush,
+    scope_open, // #2349: a handover scope's store on this engine
+    scope_drop,
+    export_state, // the scope's longest state matching the prompt, written into a bundle
+    import_state, // a bundle's state read into the scope's store
+
+    pub fn handover(op: Op) bool {
+        return switch (op) {
+            .scope_open, .scope_drop, .export_state, .import_state => true,
+            else => false,
+        };
+    }
+};
 
 /// Which of a request's keys the host's cache lookups pass: its chunk starts, its decoded spans.
 pub const Keys = struct { starts: bool = true, spans: bool = true };
@@ -28,6 +44,18 @@ pub const Ask = struct {
     ram_freed: u64 = 0, // flush: the bytes those states held in the cache's budget
     disk: bool = false, // the engine keeps conversation states on disk
     claim: std.atomic.Value(Claim) = .init(.queued),
+    // #2349 handover asks
+    scope: u64 = 0,
+    id_hex: []const u8 = &.{},
+    token_sha256: []const u8 = &.{}, // hex
+    model: []const u8 = &.{},
+    now_ms: i64 = 0,
+    expires_ms: i64 = 0,
+    at: u32 = 0, // export: the state's tokens; import: the tokens loaded
+    identity: u64 = 0, // export: the bundle's build identity
+    detail: [128]u8 = @splat(0), // import: the file a corrupt bundle failed on
+    proven: bool = false, // import: the bundle was found and the token is its own, so a failure keeps the id
+    failed: ?anyerror = error.HandoverUnanswered, // null only when the engine did what was asked
     done: std.atomic.Value(bool) = .init(false),
 
     /// The engine thread's answer from its kept states (`store` null: it keeps none), keyed as its lookups are.
@@ -39,6 +67,10 @@ pub const Ask = struct {
         const starts: []const u32 = if (keys.starts) a.starts else &.{};
         const spans: []const [2]u32 = if (keys.spans) a.spans else &.{};
         switch (a.op) {
+            .scope_open, .scope_drop, .export_state, .import_state => { // a lane host sends these to handover_engine
+                a.failed = error.HandoverUnsupported; // a host that answers here has no scope stores: 501
+                return;
+            },
             .where => {},
             .load => {
                 const have = s.find(a.prompt, starts, spans);
@@ -191,3 +223,19 @@ pub const Disk = struct {
         d.flushes.deinit(gpa);
     }
 };
+
+test "a handover ask on a host without scope stores answers unsupported; one left at a stop stays unanswered" {
+    var f: @import("prompt_cache_fake.zig").Fake = .{ .gpa = std.testing.allocator };
+    var store = pc.Store.init(std.testing.allocator, f.snapshots(), .{}, 1000);
+    defer store.deinit();
+    for ([_]Op{ .scope_open, .scope_drop, .export_state, .import_state }) |op| {
+        var a: Ask = .{ .op = op };
+        a.answer(&store, .{});
+        try std.testing.expect(a.done.load(.acquire));
+        try std.testing.expectEqual(@as(?anyerror, error.HandoverUnsupported), a.failed);
+    }
+    var left: Ask = .{ .op = .import_state };
+    left.answer(null, .{});
+    try std.testing.expect(left.done.load(.acquire));
+    try std.testing.expectEqual(@as(?anyerror, error.HandoverUnanswered), left.failed);
+}

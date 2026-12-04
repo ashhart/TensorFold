@@ -15,6 +15,7 @@ pub fn fits(h: *LaneHost, job: *Job) bool {
 fn takes(h: *LaneHost, job: *Job) bool {
     const r = job.request;
     const lone = h.lone orelse return false;
+    if (r.scope != 0) return false; // #2349: a scoped job's restore must be checked before its first token, as the fill path does
     const think = lone.min_budget > 0 and (r.think_budget == 0 or r.think_budget > lone.min_budget);
     return !((r.sampling != null and !lone.sampled) or (!r.drafts and !lone.plain) or ((r.think_budget > 0 or r.loop_guard) and !think) or r.call != null or (r.structure != null and !lone.structures) or r.penalties.active() or (r.images.len > 0 and !lone.images) or r.audios.len > 0 or (r.logprobs != null and !lone.logprobs) or r.prompt_logprobs != null);
 }
@@ -63,8 +64,9 @@ pub fn run(h: *LaneHost, job: *Job, began: i96, resumed: bool) bool {
             return host.foregroundWaiting() or host.cancels.items.len > 0 or host.closing.load(.acquire) or backlog.behind(host, host.lone_job.?);
         }
         fn prefillYield(ctx: *anyopaque) bool {
-            if (!yield(ctx)) return false;
             const c: *Context = @ptrCast(@alignCast(ctx));
+            @import("lane_host_progress.zig").chunk(c.host, c.host.lone_job.?); // the driver's call, as a fill queue's
+            if (!yield(ctx)) return false;
             c.partial = true;
             return true;
         }

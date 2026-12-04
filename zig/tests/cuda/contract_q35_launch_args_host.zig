@@ -559,7 +559,10 @@ test "every static Qwen dependent launch has a scanned wait, except the explicit
     defer arena.deinit();
     const a = arena.allocator();
     const table = try qwenDefinitions(a);
-    const engine = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/src/families/qwen3_5/cuda_engine.zig", a, .limited(2 << 20));
+    const engine = try std.mem.concat(a, u8, &.{
+        try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/src/families/qwen3_5/cuda_engine.zig", a, .limited(2 << 20)),
+        try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "zig/src/families/qwen3_5/cuda_engine_launch.zig", a, .limited(2 << 20)),
+    });
     const rope8_plain = plainRope8(engine);
     var files: std.ArrayList([:0]const u8) = .empty;
     var dir = try std.Io.Dir.cwd().openDir(std.testing.io, "zig/src/families/qwen3_5", .{ .iterate = true });

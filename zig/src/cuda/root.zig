@@ -35,9 +35,11 @@ pub const roce = @import("roce.zig");
 pub const roce_pair_rule = @import("roce_pair_rule.zig");
 pub const triton = @import("triton.zig");
 pub const aot = @import("aot.zig");
+pub const aot_pdl = @import("aot_pdl.zig");
 pub const kernels = @import("kernels.zig");
 pub const qmmf_shared = @import("qmmf_shared.zig");
 pub const qmmf = @import("qmmf.zig");
+pub const qmmf_part_bytes = @import("qmmf_part_bytes.zig");
 pub const qmmf_group = @import("qmmf_group.zig");
 pub const qmmf_half = @import("qmmf_half.zig");
 pub const fp8 = @import("fp8.zig");
@@ -92,11 +94,14 @@ pub const exl3_candidate = @import("exl3_candidate.zig");
 pub const exl3_grouped = @import("exl3_grouped.zig");
 pub const tfq3_format = @import("tfq3_format.zig");
 pub const tfq3 = @import("tfq3.zig");
+pub const tfq3_tp = @import("tfq3_tp.zig");
 pub const tfq4 = @import("tfq4.zig");
+pub const tfq5 = @import("tfq5.zig");
 
 pub const arena = @import("arena.zig");
 pub const pack = @import("pack.zig");
 pub const graph_cache = @import("graph_cache.zig");
+pub const keyed_graph = @import("keyed_graph.zig");
 
 test {
     _ = priority_copies;
@@ -142,6 +147,7 @@ test {
     _ = launch;
     _ = abi;
     _ = aot;
+    _ = @import("aot_pdl_test.zig");
     _ = segments;
     _ = @import("qmmf.zig");
     _ = @import("qmmf_shared.zig");
@@ -157,11 +163,14 @@ test {
     _ = exl3_upload;
     _ = tfq3_format;
     _ = tfq3;
+    _ = tfq3_tp;
     _ = tfq4;
+    _ = tfq5;
     _ = @import("modelopt.zig");
     _ = @import("ck.zig");
     _ = @import("tp_watch.zig");
     _ = @import("rendezvous.zig");
+    _ = @import("tp_line.zig");
     _ = @import("shared_test.zig");
     _ = @import("tree_attention.zig");
     _ = @import("block_attention.zig");
@@ -200,6 +209,7 @@ test {
     _ = @import("graph_cache_ranks_test.zig");
     _ = @import("graph_cache_shapes_test.zig");
     _ = @import("graph_cache_refresh_test.zig");
+    _ = @import("keyed_graph_test.zig");
     _ = exl3.block.dense;
     _ = exl3.block.experts;
     _ = exl3.block.lin2;

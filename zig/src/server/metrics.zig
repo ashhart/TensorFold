@@ -3,10 +3,11 @@ const std = @import("std");
 const process = @import("process_memory.zig");
 const resident = @import("process_resident.zig");
 const api = @import("engine_api");
-
 const prefix = "tensorfold:";
 /// Upper edges shared by the request and time-to-first-token histograms; +Inf is added when rendered.
 pub const buckets = [_]f64{ 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0 };
+/// Prompt sizes in tokens: vLLM's 1-2-5 series for vllm:request_prompt_tokens, up to a 1M-token window.
+pub const prompt_buckets = [_]f64{ 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000 };
 pub const tpot_buckets = [_]f64{ 0.0025, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1.0 };
 
 fn HistogramType(comptime edges: []const f64) type {
@@ -31,6 +32,7 @@ fn HistogramType(comptime edges: []const f64) type {
 
 pub const Histogram = HistogramType(&buckets);
 pub const TpotHistogram = HistogramType(&tpot_buckets);
+pub const PromptHistogram = HistogramType(&prompt_buckets);
 
 /// Counters of finished requests; gauges are read from the engine at scrape time.
 pub const Metrics = struct {
@@ -45,11 +47,13 @@ pub const Metrics = struct {
     kept_unoffered: u64 = 0,
     kept_malformed: u64 = 0,
     disconnects: u64 = 0,
+    cache: @import("cache_why.zig").Counts = .{}, // finished requests by prompt-cache reason (#3686)
     latency: Histogram = .{},
     ttft: Histogram = .{},
     decode: Histogram = .{},
     prefill: Histogram = .{},
     tpot: TpotHistogram = .{},
+    prompt_len: PromptHistogram = .{}, // each finished request's prompt tokens, cached ones included
     queue: Histogram = .{}, // seconds from submission to admission, noted only under `phases`
     phases: bool = false, // TENSORFOLD_PHASE_METRICS=1: the queue histogram renders
     requests: std.ArrayList(struct { key: []const u8, status: u16, count: u64 }) = .empty,
@@ -73,6 +77,7 @@ pub const Metrics = struct {
         if (decode) |d| m.decode.observe(d);
         if (prefill) |p| m.prefill.observe(p);
         if (tpot) |t| m.tpot.observe(t);
+        m.prompt_len.observe(@floatFromInt(prompt));
     }
 
     /// One finished request's wait for admission; nothing is kept unless the phase families are on.
@@ -98,6 +103,13 @@ pub const Metrics = struct {
         };
         const owned = m.gpa.dupe(u8, key) catch return;
         m.requests.append(m.gpa, .{ .key = owned, .status = status, .count = 1 }) catch m.gpa.free(owned);
+    }
+
+    /// One finished request's prompt-cache reason, from an engine whose store says one.
+    pub fn noteCache(m: *Metrics, io: std.Io, w: api.prompt_cache.why.Why) void {
+        m.mutex.lockUncancelable(io);
+        defer m.mutex.unlock(io);
+        m.cache.note(w);
     }
 
     pub fn disconnected(m: *Metrics, io: std.Io) void {
@@ -158,6 +170,7 @@ pub const Metrics = struct {
         try histogram(w, "e2e_request_latency_seconds", "Seconds from arrival to the reply leaving, under vLLM's name.", snap.latency);
         try histogram(w, "request_decode_time_seconds", "Seconds a finished request spent decoding, under vLLM's name.", snap.decode);
         try histogram(w, "request_prefill_time_seconds", "Seconds a finished request's prompt pass took, under vLLM's name.", snap.prefill);
+        try histogram(w, "request_prompt_tokens", "Prompt tokens of each finished request, cached ones included, under vLLM's name.", snap.prompt_len);
         if (snap.phases) try histogram(w, "request_queue_time_seconds", "Seconds a finished request waited before admission, under vLLM's name.", snap.queue);
         try gauge(w, "client_disconnections_total", "counter", "Requests a client left before the reply left the server.", snap.disconnects);
     }
@@ -199,6 +212,7 @@ pub const Metrics = struct {
         }
         const keeps = info.prompt_cache;
         if (keeps) try gauge(w, "prompt_tokens_cached_total", "counter", "Prompt tokens of finished requests restored from kept prompt states.", snap.cached);
+        if (keeps) try snap.cache.render(w, prefix);
         try gauge(w, "generation_tokens_total", "counter", "Generated tokens of finished requests.", snap.generation);
         const live = streams[0..@min(status.streams, streams.len)];
         try family(w, "kv_cache_usage_ratio", "gauge", "Tokens in a stream cache divided by that stream's context window.");
@@ -234,6 +248,7 @@ pub const Metrics = struct {
         try histogram(w, "e2e_request_latency_seconds", "Seconds from arrival to the reply leaving, under vLLM's name.", snap.latency);
         try histogram(w, "request_decode_time_seconds", "Seconds a finished request spent decoding, under vLLM's name.", snap.decode);
         try histogram(w, "request_prefill_time_seconds", "Seconds a finished request's prompt pass took, under vLLM's name.", snap.prefill);
+        try histogram(w, "request_prompt_tokens", "Prompt tokens of each finished request, cached ones included, under vLLM's name.", snap.prompt_len);
         if (snap.phases) try histogram(w, "request_queue_time_seconds", "Seconds a finished request waited before admission, under vLLM's name.", snap.queue);
         try gauge(w, "client_disconnections_total", "counter", "Requests a client left before the reply left the server.", snap.disconnects);
         if (status.preemptions) |p| try gauge(w, "preemptions_total", "counter", "Requests that had to give a lane up to a later one.", p);
@@ -429,6 +444,11 @@ test "render counts restored prompt tokens where the engine keeps prompt states"
     try std.testing.expect(std.mem.indexOf(u8, body, "tensorfold:prompt_tokens_cached_total 96\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "tensorfold:prefix_cache_queries_total 220\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "tensorfold:prefix_cache_hits_total 96\n") != null);
+    // each request's whole prompt lands in vLLM's request_prompt_tokens histogram
+    try std.testing.expect(std.mem.indexOf(u8, body, "tensorfold:request_prompt_tokens_bucket{le=\"50\"} 0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "tensorfold:request_prompt_tokens_bucket{le=\"100\"} 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "tensorfold:request_prompt_tokens_bucket{le=\"200\"} 2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "tensorfold:request_prompt_tokens_sum 220\ntensorfold:request_prompt_tokens_count 2\n") != null);
 }
 
 test "metrics snapshot allocation failure releases the mutex" {

@@ -1,0 +1,128 @@
+//! A DFlash2 drafter config.json: its geometry, target layers and selector settings.
+const drafter = @import("drafter.zig");
+const os = @import("os.zig");
+const std = @import("std");
+const max_block_size = drafter.max_block_size;
+const max_target_layers = drafter.max_target_layers;
+
+pub const DFlashConfig = struct {
+    hidden_size: u32 = 5120,
+    intermediate_size: u32 = 17408,
+    num_layers: u32 = 5,
+    num_heads: u32 = 32,
+    num_kv_heads: u32 = 8,
+    head_dim: u32 = 128,
+    mask_token_id: u32 = 248070,
+    window_size: u32 = 2048,
+    conv_group: u32 = 16,
+    selector_rank: u32 = 256,
+    trained_block: u32 = 8,
+    block_size: u32 = 16,
+    rms_eps: f32 = 1e-6,
+    rope_theta: f64 = 10_000_000.0,
+    target_layer_ids: [max_target_layers]u32 = .{ 5, 19, 33, 47, 61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    num_target_layers: usize = 5,
+
+    pub fn tapWidth(self: DFlashConfig) u32 {
+        return self.hidden_size * @as(u32, @intCast(self.num_target_layers));
+    }
+
+    pub fn dynWidth(self: DFlashConfig) u32 {
+        return 4 * (self.hidden_size / @max(self.conv_group, 1));
+    }
+
+    pub fn qWidth(self: DFlashConfig) u32 {
+        return self.num_heads * self.head_dim;
+    }
+
+    pub fn kvWidth(self: DFlashConfig) u32 {
+        return self.num_kv_heads * self.head_dim;
+    }
+
+    pub fn targetLayers(self: *const DFlashConfig) []const u32 {
+        return self.target_layer_ids[0..self.num_target_layers];
+    }
+
+    pub fn load(a: std.mem.Allocator, drafter_dir: []const u8) !DFlashConfig {
+        var cfg = DFlashConfig{};
+        const path = try std.fs.path.join(a, &.{ drafter_dir, "config.json" });
+        defer a.free(path);
+        const bytes = os.mapFile(a, path) catch return cfg;
+        defer os.unmapFile(bytes);
+
+        const parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return cfg;
+        defer parsed.deinit();
+        if (parsed.value != .object) return cfg;
+        const root = parsed.value.object;
+
+        cfg.hidden_size = getU32(root, "hidden_size", cfg.hidden_size);
+        cfg.intermediate_size = getU32(root, "intermediate_size", cfg.intermediate_size);
+        cfg.num_layers = getU32(root, "num_hidden_layers", cfg.num_layers);
+        cfg.num_heads = getU32(root, "num_attention_heads", cfg.num_heads);
+        cfg.num_kv_heads = getU32(root, "num_key_value_heads", cfg.num_kv_heads);
+        cfg.head_dim = getU32(root, "head_dim", cfg.hidden_size / @max(cfg.num_heads, 1));
+        cfg.mask_token_id = getU32(root, "mask_token_id", cfg.mask_token_id);
+        cfg.window_size = getU32(root, "sliding_window", getU32(root, "window_size", cfg.window_size));
+        cfg.block_size = @min(getU32(root, "block_size", cfg.block_size), @as(u32, max_block_size));
+        cfg.rms_eps = getF32(root, "rms_norm_eps", cfg.rms_eps);
+        cfg.rope_theta = getF64(root, "rope_theta", cfg.rope_theta);
+        if (root.get("rope_parameters")) |rp_val| {
+            if (rp_val == .object) {
+                cfg.rope_theta = getF64(rp_val.object, "rope_theta", cfg.rope_theta);
+            }
+        }
+
+        if (root.get("dflash_config")) |dc_val| {
+            if (dc_val == .object) {
+                const dc = dc_val.object;
+                cfg.mask_token_id = getU32(dc, "mask_token_id", cfg.mask_token_id);
+                cfg.block_size = @min(getU32(dc, "block_size", cfg.block_size), @as(u32, max_block_size));
+                cfg.conv_group = getU32(dc, "conv_group_size", getU32(dc, "conv_group", cfg.conv_group));
+                cfg.selector_rank = getU32(dc, "selector_rank", cfg.selector_rank);
+                parseTargetLayers(dc, &cfg);
+            }
+        }
+        parseTargetLayers(root, &cfg);
+        cfg.trained_block = @min(getU32(root, "trained_block_size", cfg.block_size), cfg.block_size);
+        return cfg;
+    }
+};
+
+pub fn parseTargetLayers(obj: std.json.ObjectMap, cfg: *DFlashConfig) void {
+    const val = obj.get("target_layer_ids") orelse return;
+    if (val != .array or val.array.items.len == 0) return;
+    const cnt = @min(val.array.items.len, max_target_layers);
+    for (0..cnt) |i| {
+        if (val.array.items[i] == .integer and val.array.items[i].integer >= 0) {
+            cfg.target_layer_ids[i] = @intCast(val.array.items[i].integer);
+        }
+    }
+    cfg.num_target_layers = cnt;
+}
+
+pub fn getU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) u32 {
+    const v = obj.get(key) orelse return fallback;
+    return switch (v) {
+        .integer => |i| if (i >= 0) @intCast(i) else fallback,
+        .float => |f| if (f >= 0) @intFromFloat(f) else fallback,
+        else => fallback,
+    };
+}
+
+pub fn getF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) f32 {
+    const v = obj.get(key) orelse return fallback;
+    return switch (v) {
+        .float => |f| @floatCast(f),
+        .integer => |i| @floatFromInt(i),
+        else => fallback,
+    };
+}
+
+pub fn getF64(obj: std.json.ObjectMap, key: []const u8, fallback: f64) f64 {
+    const v = obj.get(key) orelse return fallback;
+    return switch (v) {
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        else => fallback,
+    };
+}

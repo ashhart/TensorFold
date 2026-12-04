@@ -144,22 +144,40 @@ pub const Run = struct {
     closed: bool = false,
 
     pub fn begin(r: *Run, cb: mtl.CommandBuffer, mode: mtl.DispatchType) void {
+        if (r.tp) |t| if (t.sync.event != null) {
+            t.sync_queue = r.queue;
+            t.sync.active = true;
+        };
         r.enc = if (r.fsr) |s| s.commands.begin(cb, mode) else cb.compute(mode);
     }
 
     pub fn finishEncoding(r: *Run, cb: mtl.CommandBuffer) !mtl.CommandBuffer {
         if (r.fsr) |s| return s.commands.end(r.enc);
+        if (r.tp) |t| if (t.sync.event != null) {
+            const final = r.enc.commandBuffer();
+            t.sync.end(r.enc);
+            try t.sync.check();
+            if (t.failed.load(.acquire)) return error.TpLinkFailed;
+            return final;
+        };
         r.enc.end();
         return cb;
     }
 
     pub fn abort(r: *Run) void {
+        if (r.tp) |t| if (t.sync.event != null) return t.sync.end(r.enc);
         if (r.fsr) |s| {
             s.commands.abort(r.enc);
             const drain = r.queue.commandBuffer();
             drain.commit();
             drain.wait();
         } else r.enc.end();
+    }
+
+    pub fn prepareTpDrop(r: *Run) bool {
+        const t = r.tp orelse return true;
+        if (t.sync.event == null) return true;
+        return @import("tp_sync_exchange.zig").prepareDrop(t, &r.objects, r.queue);
     }
 
     pub const deinit = @import("run_cleanup.zig").drop;

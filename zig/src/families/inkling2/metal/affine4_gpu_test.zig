@@ -10,6 +10,8 @@ const serial_ref = @import("affine4_serial_ref.zig");
 const synthetic = @import("affine4_synthetic_test.zig");
 const st = @import("state.zig");
 const backend_ = @import("backend.zig");
+const dflash2 = @import("dflash2.zig");
+const dspark_weights = @import("dspark_weights.zig");
 
 const gpa = std.testing.allocator;
 const taps_ids = [_]u32{ 5, 23, 41, 48 };
@@ -449,4 +451,50 @@ test "real Inkling-2-Mini-4bit checkpoint pinned digests, serial reference, and 
     defer m.deinit();
     try verifySerialReference(m, &.{ 1000, 1037, 1074, 1111 }, 2, false);
     try verifySixModes(m);
+}
+
+test "Inkling 2 affine4 embed_norm guards out-of-bounds token IDs without GPU fault" {
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    dev.deinit();
+    const m = try synthetic.build(gpa);
+    defer m.deinit();
+    const embed_q = switch (m.weights.embed) {
+        .affine4 => |q| q,
+        .bf16 => return error.ExpectedAffine4Weight,
+    };
+    const ro = mtl.ResourceOptions.shared;
+    const ids_buf = try m.device.buffer(2 * @sizeOf(u32), ro);
+    defer ids_buf.deinit();
+    ids_buf.slice(u32, 2)[0] = 0;
+    ids_buf.slice(u32, 2)[1] = embed_q.rows + 17;
+    const out_elems = 2 * @as(usize, affine4.hidden);
+    const out_buf = try m.device.buffer(out_elems * @sizeOf(u16), ro);
+    defer out_buf.deinit();
+    @memset(out_buf.slice(u16, out_elems), 0xdead);
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const cb = m.queue.commandBuffer();
+    const e = cb.compute(.serial);
+    affine4.embedNorm(&m.affine4.?, e, .{ .buf = ids_buf, .off = 0 }, embed_q, .{ .buf = m.weights.embed_norm.buffer, .off = m.weights.embed_norm.offset }, .{ .buf = out_buf, .off = 0 }, 2);
+    e.end();
+    cb.commit();
+    cb.wait();
+    try std.testing.expect(cb.failure() == null);
+    const out = out_buf.slice(u16, out_elems);
+    var nonzero_row0 = false;
+    for (out[0..affine4.hidden]) |v| if (v != 0 and v != 0xdead) {
+        nonzero_row0 = true;
+        break;
+    };
+    try std.testing.expect(nonzero_row0);
+    for (out[affine4.hidden..]) |v| try std.testing.expectEqual(@as(u16, 0), v);
+}
+
+test "Inkling 2 affine4 target rejects DFlash2 and DSpark before opening drafter shards" {
+    const dev = mtl.Device.init() catch return error.SkipZigTest;
+    dev.deinit();
+    const m = try synthetic.build(gpa);
+    defer m.deinit();
+    try std.testing.expectError(error.UnsupportedDFlash2TargetQuant, dflash2.Drafter.init(gpa, std.testing.io, m.device, m, "/nonexistent/drafter"));
+    try std.testing.expectError(error.UnsupportedDSparkTargetQuant, dspark_weights.load(gpa, m, "/nonexistent/drafter"));
 }

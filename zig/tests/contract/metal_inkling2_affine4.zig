@@ -279,7 +279,7 @@ pub const Probe = struct {
         const pass = p.rig.begin();
         const e = pass.e;
         switch (p.kind) {
-            .embed_norm => host.embedNormRefs(&p.pipes, e, hr(p.refs[0]), hr(p.refs[1]), hr(p.refs[2]), hr(p.refs[3]), hr(p.refs[4]), hr(p.out), @intCast(p.shape.rows)),
+            .embed_norm => host.embedNormRefs(&p.pipes, e, hr(p.refs[0]), hr(p.refs[1]), hr(p.refs[2]), hr(p.refs[3]), hr(p.refs[4]), hr(p.out), @intCast(p.shape.rows), 32),
             .dense => host.denseRefs(&p.pipes, e, hr(p.refs[0]), hr(p.refs[1]), hr(p.refs[2]), hr(p.refs[3]), hr(p.out), .{
                 .rows = @intCast(p.shape.rows),
                 .n = @intCast(p.shape.n),

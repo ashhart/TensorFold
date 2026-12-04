@@ -50,6 +50,10 @@ pub fn steps(b: *std.Build) void {
     const check_target = b.resolveTargetQuery(.{ .cpu_arch = b.graph.host.result.cpu.arch, .os_tag = .linux, .abi = .gnu });
     const heads_check = b.addExecutable(.{ .name = "tf-dsv41-prefill-heads", .root_module = module(b, check_target, "prefill_heads_check.zig", false) });
     b.step("dsv41-prefill-heads", "Build the AOT-only padded attention comparison for Linux, never run").dependOn(&b.addInstallArtifact(heads_check, .{}).step);
+    const pf_contract = b.addExecutable(.{ .name = "tf-dsv41-prefill-contract", .root_module = module(b, check_target, "prefill_contract.zig", false) });
+    b.step("dsv41-prefill-contract", "Build the AOT-only prefill core contract (gates 1-4, controls) for Linux, never run").dependOn(&b.addInstallArtifact(pf_contract, .{}).step);
+    const pf_contract_host = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "prefill_contract.zig", false) }));
+    b.step("test-dsv41-prefill-contract-host", "The prefill core contract's registrations and controls without devices").dependOn(&pf_contract_host.step);
     b.step("test-dsv41-serve-line-host", "The DeepSeek start-up line names the resolved serving settings").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/serve_line.zig"), .target = b.graph.host }) })).step);
     const planner = module(b, b.graph.host, "cuda_test.zig", false);
     b.step("test-dsv41-bounds-host", "DeepSeek resource bounds and real wrapper controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"DeepSeek bounds:"} })).step);

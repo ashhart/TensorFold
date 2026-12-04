@@ -55,7 +55,7 @@ inline float ink2_q4_softcap30(float dot) {
   return INK2_Q4_CAP * ink2_q4_tanh(precise::divide(v, INK2_Q4_CAP));
 }
 
-struct Ink2EmbedQ4Args { uint rows; };
+struct Ink2EmbedQ4Args { uint rows; uint vocab; };
 
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tf_ink2_embed_norm_q4(
@@ -71,6 +71,12 @@ kernel void tf_ink2_embed_norm_q4(
     uint lane [[thread_index_in_simdgroup]]) {
   if (row >= a.rows) return;
   const size_t id = size_t(ids[row]);
+  if (id >= size_t(a.vocab)) {
+    for (uint k = 0u; k < 9u; ++k) {
+      out[size_t(row) * INK2_Q4_HIDDEN + (t + k * 256u)] = bfloat(0.0f);
+    }
+    return;
+  }
   const device uint* w_row = weight + id * INK2_Q4_WORDS;
   const device bfloat* s_row = scales + id * INK2_Q4_GROUPS;
   const device bfloat* b_row = biases + id * INK2_Q4_GROUPS;

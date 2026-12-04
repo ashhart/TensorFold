@@ -6,6 +6,7 @@ const modes = @import("cache_modes.zig");
 pub const image = @import("rows_image.zig");
 pub const chain = @import("rows_chain.zig");
 pub const file = @import("rows_file.zig");
+const start_rules = @import("rows_starts.zig");
 pub const write = @import("rows_write.zig");
 pub const read = @import("rows_read.zig");
 const dirs = @import("lanes").learned_dirs;
@@ -14,8 +15,7 @@ const Allocator = std.mem.Allocator;
 const Name = chain.Name;
 const Span = modes.Span;
 
-/// Tokens a block holds: 256 rows of every row part (the 27B's keys and values: 16 MiB).
-pub const block_tokens = 256;
+pub const block_tokens = 256; // 256 rows of every row part (the 27B's keys and values: 16 MiB)
 
 /// What a family gives the store: its kept states' image as parts, and copies out of and into kept states.
 pub const Image = struct {
@@ -93,6 +93,7 @@ pub const Rows = struct {
     img: *const Image,
     root: []u8,
     dir: [:0]u8,
+    identity: u64 = 0, // the family's identity as opened (#2349: a handover bundle reopens it under another root)
     keying: chain.Keying,
     grid: u32 = 0,
     cap: u64,
@@ -120,6 +121,8 @@ pub const Rows = struct {
     waiting: ?*pc.Entry = null, // the newest save refused room; while it is next, step waits for a reap
     failures: write.Failures = .{},
     fetch: ?*@import("rows_prefetch.zig").Prefetch = null, // states read ahead for queued requests (a lane host's)
+    second_sight: @import("rows_second_sight.zig").SecondSight = .{},
+    read_cache: @import("rows_read_cache.zig").Cache = .{},
 
     /// The store under `o.root` for `o.identity` (made 0700 when missing); its files are read, unreferenced blocks go.
     pub fn open(gpa: Allocator, family: pc.Snapshots, o: Options) !*Rows {
@@ -149,13 +152,14 @@ pub const Rows = struct {
         const root = try gpa.dupe(u8, o.root);
         errdefer gpa.free(root);
         const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ o.root, id }, 0);
-        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
+        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
         return r;
     }
 
     pub fn deinit(r: *Rows) void {
         write.stop(r, write.nowNs());
         if (r.fetch) |f| f.destroy();
+        r.read_cache.deinit(r.gpa);
         if (r.job) |j| write.abort(r, j);
         for (r.queue.items) |q| r.gpa.free(q.starts);
         for (r.states.items) |*s| freeState(r.gpa, s);
@@ -253,6 +257,7 @@ pub const Rows = struct {
         var s = r.states.orderedRemove(i);
         defer freeState(r.gpa, &s);
         unlinkName(r.dir, s.name, ".st");
+        r.read_cache.invalidate(r.gpa, s.name, .state);
         var wants: std.ArrayList(write.Want) = .empty;
         defer wants.deinit(r.gpa);
         r.wantsOf(r.gpa, &s, &wants) catch {};
@@ -269,6 +274,7 @@ pub const Rows = struct {
         if (gone.items.len > 0) write.fence(r);
         for (gone.items) |n| {
             unlinkName(r.dir, n, ".blk");
+            r.read_cache.invalidateStem(r.gpa, n);
             _ = r.blocks.remove(n);
         }
     }
@@ -288,8 +294,8 @@ pub const Rows = struct {
     pub fn matches(r: *const Rows, s: *const State, prompt: []const u32, starts: []const u32, spans: []const Span) bool {
         if (s.tokens.len > prompt.len or s.at >= prompt.len) return false;
         if (!std.mem.eql(u32, prompt[0..s.tokens.len], s.tokens) or !modes.equal(s.spans, spans, s.at)) return false;
-        if (r.keying.planned and starts.len == 0 and r.grid > 0) return s.at % r.grid == 0 and onGrid(s.starts, s.at, r.grid);
-        return !r.keying.planned or sameBelow(starts, s.starts, s.at);
+        if (r.keying.planned and starts.len == 0 and r.grid > 0) return s.at % r.grid == 0 and start_rules.onGrid(s.starts, s.at, r.grid);
+        return !r.keying.planned or start_rules.sameBelow(starts, s.starts, s.at);
     }
 
     /// State `i` was used now: the newest for eviction.
@@ -401,6 +407,7 @@ pub const Rows = struct {
     /// Every state and block of this identity forgotten (DELETE /v1/imprint); the queue too. The bytes freed.
     pub fn forgetAll(r: *Rows) u64 {
         write.fence(r);
+        r.read_cache.clear(r.gpa);
         if (r.job) |j| write.abort(r, j);
         for (r.queue.items) |q| r.gpa.free(q.starts);
         r.queue.clearRetainingCapacity();
@@ -506,13 +513,6 @@ pub const Rows = struct {
     }
 };
 
-/// Whether a prompt's chunk starts below `at` are the state's, and `at` is one of them.
-fn sameBelow(starts: []const u32, kept: []const u32, at: u32) bool {
-    var n: usize = 0;
-    while (n < starts.len and starts[n] < at) n += 1;
-    return std.mem.eql(u32, starts[0..n], kept) and std.mem.indexOfScalar(u32, starts, at) != null;
-}
-
 /// A planned request's chunk starts below `at`: its own, else its family's grid's (from `grid`) when it names none.
 pub fn startsBelow(r: *const Rows, a: Allocator, starts: []const u32, at: u32) ![]u32 {
     if (!r.keying.planned) return a.alloc(u32, 0);
@@ -524,13 +524,6 @@ pub fn startsBelow(r: *const Rows, a: Allocator, starts: []const u32, at: u32) !
     var n: usize = 0;
     while (n < starts.len and starts[n] < at) n += 1;
     return a.dupe(u32, starts[0..n]);
-}
-
-/// Whether `kept` are the grid's starts below `at`.
-fn onGrid(kept: []const u32, at: u32, grid: u32) bool {
-    if (kept.len != (at -| 1) / grid) return false;
-    for (kept, 1..) |k, i| if (k != i * grid) return false;
-    return true;
 }
 
 pub const withAt = chain.withAt;
@@ -592,4 +585,6 @@ fn makePath(gpa: Allocator, dir: [:0]const u8) !void {
 
 test {
     _ = @import("rows_all_test.zig");
+    _ = @import("rows_second_sight.zig");
+    _ = @import("rows_read_cache.zig");
 }

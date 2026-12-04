@@ -64,6 +64,7 @@ test "confidential: each flag that keeps or sends request content names itself" 
         .{ .flag = "--vision-urls", .argv = &.{ "--vision", "--vision-urls" } },
         .{ .flag = "--vision-pdf", .argv = &.{ "--vision", "--vision-pdf" } },
         .{ .flag = "--manage-voices", .argv = &.{"--manage-voices"} },
+        .{ .flag = "--vision", .argv = &.{"--vision"} },
     };
     for (cases) |c| {
         const args = try parse(a, try std.mem.concat(a, []const u8, &.{ &.{ "m", "--confidential" }, c.argv }));
@@ -122,6 +123,17 @@ test "confidential: accelerator plugin and kernel paths refuse empty values too"
     };
 }
 
+test "confidential: a credential the engine reads for an opt-in feature is named, and its value never shown" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var one: std.process.Environ.Map = .init(a);
+    try one.put("BRAVE_SEARCH_API_KEY", "bsk-planted-value");
+    const named = try confidential.settings(a, &one); // main: an empty list, so the key stays in the process
+    try t.expectEqual(@as(usize, 1), named.len);
+    try t.expectEqualStrings("BRAVE_SEARCH_API_KEY", named[0]);
+}
+
 test "confidential: tuning controls and MIOpen performance databases stay allowed" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -131,12 +143,195 @@ test "confidential: tuning controls and MIOpen performance databases stay allowe
     try t.expectEqual(@as(usize, 0), (try confidential.settings(a, &allowed)).len);
 }
 
-test "confidential: no core dumps, soft and hard, and on Linux not dumpable" {
+const TestOps = struct {
+    const Failure = enum { none, status, core, dump, lock_limit, lock_unsupported, swap_unreadable };
+    const encrypted: confidential.SwapUsage = .{ .total = 1 << 30, .avail = 1 << 29, .used = 1 << 29, .pagesize = 16384, .encrypted = 1 };
+    var swap: confidential.SwapUsage = encrypted;
+    var swap_reads: u8 = 0;
+    var status: []const u8 = "Name:\ttest\nTracerPid:\t0\n";
+    var second_status: ?[]const u8 = null;
+    var status_reads: u8 = 0;
+    var failure: Failure = .none;
+    var step: u8 = 0;
+
+    fn reset() void {
+        status = "Name:\ttest\nTracerPid:\t0\n";
+        second_status = null;
+        status_reads = 0;
+        failure = .none;
+        step = 0;
+        swap = encrypted;
+        swap_reads = 0;
+    }
+
+    fn afterStatus() u8 {
+        return if (comptime builtin.os.tag == .linux) 1 else 0;
+    }
+
+    fn afterAll() u8 {
+        return afterStatus() + 3;
+    }
+
+    pub fn tracerStatus(buf: []u8) ![]const u8 {
+        const second = status_reads != 0;
+        if (!second and step != 0) return error.WrongOrder;
+        if (second and step != afterStatus() + 2) return error.WrongOrder;
+        status_reads += 1;
+        if (!second) step = 1;
+        if (failure == .status) return error.TracerStatusUnavailable;
+        const current = if (second) second_status orelse status else status;
+        if (current.len > buf.len) return error.TracerStatusUnavailable;
+        @memcpy(buf[0..current.len], current);
+        return buf[0..current.len];
+    }
+
+    pub fn coreLimit() !void {
+        if (step != afterStatus()) return error.WrongOrder;
+        step += 1;
+        if (failure == .core) return error.InjectedCoreLimit;
+        if (second_status != null) return;
+        return confidential.native_ops.coreLimit();
+    }
+
+    pub fn noDump() !void {
+        if (step != afterStatus() + 1) return error.WrongOrder;
+        step += 1;
+        if (failure == .dump) return error.Undumpable;
+        if (second_status != null) return;
+        return confidential.native_ops.noDump();
+    }
+
+    pub fn denyAttach() !void {
+        if (step != afterStatus() + 1) return error.WrongOrder;
+        step += 1;
+        if (failure == .dump) return error.DenyAttach;
+        return confidential.native_ops.denyAttach();
+    }
+
+    /// Read after debugger denial, in place of memory locking: macOS only.
+    pub fn swapUsage() !confidential.SwapUsage {
+        if (step != afterStatus() + 2) return error.WrongOrder;
+        step += 1;
+        swap_reads += 1;
+        if (failure == .swap_unreadable) return error.SwapUnreadable;
+        return swap;
+    }
+
+    pub fn lockMemory() !void {
+        if (comptime builtin.os.tag.isDarwin()) return error.UnsupportedOperation; // as Darwin's own: no mlockall
+        if (step != afterStatus() + 2) return error.WrongOrder;
+        step += 1;
+        if (failure == .lock_limit) return error.LockedMemoryLimitExceeded;
+        if (failure == .lock_unsupported) return error.UnsupportedOperation;
+    }
+};
+
+test "confidential: no core dumps, dumpability hardening and memory locking happen in order" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
-    try confidential.harden(); // lowers this test process's own limits and attach rights, which a test run never needs
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    defer TestOps.reset();
+    try t.expectEqual(@as(?[]const u8, null), try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps));
     const after = try std.posix.getrlimit(.CORE);
     try t.expect(after.cur == 0 and after.max == 0);
     if (builtin.os.tag == .linux) try t.expectEqual(@as(usize, 0), std.os.linux.prctl(@backingInt(std.os.linux.PR.GET_DUMPABLE), 0, 0, 0, 0));
+    try t.expectEqual(TestOps.afterAll(), TestOps.step);
+}
+
+test "confidential: an existing tracer refuses startup before dumpability or memory locking" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    TestOps.status = "Name:\ttest\nTracerPid:\t4321\n";
+    const why = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, why, "existing tracer") != null);
+    try t.expect(std.mem.indexOf(u8, why, "TracerPid") != null);
+    try t.expectEqual(@as(u8, 1), TestOps.step);
+}
+
+test "confidential: a tracer on the second read refuses before memory locking" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    TestOps.second_status = "Name:\ttest\nTracerPid:\t42\n";
+    const why = try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps);
+    try t.expect(why != null);
+    try t.expect(std.mem.indexOf(u8, why.?, "existing tracer") != null);
+    try t.expectEqual(@as(u8, 2), TestOps.status_reads);
+    try t.expectEqual(TestOps.afterStatus() + 2, TestOps.step);
+}
+
+test "confidential: unknown tracer state and memory-lock failure are clear refusals" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    TestOps.status = "Name:\ttest\n";
+    const invalid = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, invalid, "invalid TracerPid") != null);
+    try t.expectEqual(@as(u8, 1), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .status;
+    const unreadable = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, unreadable, "could not read /proc/self/status") != null);
+    try t.expectEqual(@as(u8, 1), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .lock_limit;
+    const limited = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, limited, "RLIMIT_MEMLOCK") != null);
+    try t.expectEqual(TestOps.afterAll(), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .lock_unsupported;
+    const unsupported = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, unsupported, "cannot lock process memory") != null);
+    try t.expectEqual(TestOps.afterAll(), TestOps.step);
+}
+
+test "confidential: core-limit and dumpability failures stop before memory locking" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    TestOps.failure = .core;
+    const core = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, core, "RLIMIT_CORE") != null);
+    try t.expectEqual(@as(u8, 2), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .dump;
+    const dump = (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?;
+    try t.expect(std.mem.indexOf(u8, dump, "non-dumpable") != null);
+    try t.expectEqual(@as(u8, 3), TestOps.step);
+}
+
+test "confidential: non-confidential startup does no process hardening" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    try t.expectEqual(@as(?[]const u8, null), try confidential.enforceWith(a, .{}, &env, TestOps));
+    try t.expectEqual(@as(u8, 0), TestOps.step);
+}
+
+test "confidential: TracerPid parsing is exact and fails closed" {
+    try t.expectEqual(@as(u32, 0), try confidential.tracerPid("Name:\ttest\nTracerPid:\t0\n"));
+    try t.expectEqual(@as(u32, 1234), try confidential.tracerPid("TracerPid: 1234\r\n"));
+    for ([_][]const u8{ "", "Name:\ttest\n", "TracerPid:\n", "TracerPid:x\n", "TracerPid:0 junk\n", "TracerPid:4294967296\n", "TracerPid:0\nTracerPid:1\n" }) |status| {
+        try t.expectError(error.TracerStatusInvalid, confidential.tracerPid(status));
+    }
 }
 
 test "confidential: the GPU drivers' dump, injection and capture variables are refused" {
@@ -187,7 +382,7 @@ test "confidential: the shared serving path refuses too, before it listens or to
     try t.expectEqual(@as(?[]const u8, null), try confidential.enforce(arena.allocator(), .{}, &env));
 }
 
-test "confidential: more than one rank and the two-Mac link are refused, one rank and data-URL images start" {
+test "confidential: more than one rank and the two-Mac link are refused, and so is image input; one rank starts" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -196,7 +391,7 @@ test "confidential: more than one rank and the two-Mac link are refused, one ran
     try t.expectEqualStrings("--speed-up", confidential.kept(.{ .confidential = true, .speed_up = "/tmp/link.json" }).?);
     try t.expectEqual(@as(?[]const u8, null), confidential.kept(.{ .confidential = true, .tp = 1, .tp_given = true }));
     if (builtin.os.tag == .windows) return; // the Windows build refuses --confidential itself
-    try t.expectEqual(@as(?[]const u8, null), confidential.kept(try parse(a, &.{ "m", "--confidential", "--vision" })));
+    try t.expectEqualStrings("--vision", confidential.kept(try parse(a, &.{ "m", "--confidential", "--vision" })).?);
 }
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
@@ -236,4 +431,56 @@ test "confidential: the shared path refuses before a bad key file or a bad setti
     defer _ = unsetenv("TF_DSV41_TOOL_GRAMMAR");
     try t.expectEqual(@as(u8, 1), @import("serve.zig").run(t.allocator, t.io, .{ .port = 0 }, setup));
     try t.expectEqual(@as(u8, 2), @import("serve.zig").run(t.allocator, t.io, .{ .confidential = true, .port = 0 }, setup));
+}
+
+test "confidential: GEMMA_DRAFT_TRACE, which logs content by presence, is refused set to 1 or empty" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "1", "" }) |v| {
+        var env: std.process.Environ.Map = .init(a);
+        try env.put("GEMMA_DRAFT_TRACE", v);
+        // the control: without the flag it is the engine's own setting
+        try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, .{}, &env));
+        const why = (try confidential.refusal(a, .{ .confidential = true }, &env)).?;
+        try t.expect(std.mem.endsWith(u8, why, "unset GEMMA_DRAFT_TRACE"));
+    }
+}
+
+const swap_message = "--confidential needs encrypted swap on macOS; vm.swapusage reports it off or unreadable";
+
+test "confidential: on macOS encrypted swap stands in for memory locking, read after debugger denial" {
+    if (!builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    TestOps.reset();
+    defer TestOps.reset();
+    try t.expectEqual(@as(?[]const u8, null), try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps));
+    try t.expectEqual(@as(u8, 1), TestOps.swap_reads);
+    try t.expectEqual(TestOps.afterAll(), TestOps.step);
+}
+
+test "confidential: on macOS unencrypted or unreadable swap refuses startup with the fixed message" {
+    if (!builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    defer TestOps.reset();
+    TestOps.reset();
+    TestOps.swap.encrypted = 0;
+    try t.expectEqualStrings(swap_message, (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?);
+    try t.expectEqual(TestOps.afterAll(), TestOps.step);
+    TestOps.reset();
+    TestOps.failure = .swap_unreadable;
+    try t.expectEqualStrings(swap_message, (try confidential.enforceWith(a, .{ .confidential = true }, &env, TestOps)).?);
+    try t.expectEqual(@as(u8, 1), TestOps.swap_reads);
+}
+
+test "confidential: this Mac's vm.swapusage reads through sysctlbyname" {
+    if (!builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    const usage = try confidential.native_ops.swapUsage();
+    try t.expect(usage.pagesize > 0);
 }

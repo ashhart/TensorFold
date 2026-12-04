@@ -1,0 +1,220 @@
+//! vision: loadQwenWeights, loadGemma3Weights in their own module.
+const owner_mod = @import("vision.zig");
+const VisionEncoder = owner_mod.VisionEncoder;
+const bf16ToF32 = owner_mod.bf16ToF32;
+const dequantOrConvertToBf16 = owner_mod.dequantOrConvertToBf16;
+const f32ToBf16 = owner_mod.f32ToBf16;
+const st = owner_mod.st;
+const std = owner_mod.std;
+const allocUploadBf16 = owner_mod.VisionEncoder.allocUploadBf16;
+const loadTensorBf16 = owner_mod.VisionEncoder.loadTensorBf16;
+const uploadOptionalBiasBf16 = owner_mod.VisionEncoder.uploadOptionalBiasBf16;
+const uploadTensorBf16 = owner_mod.VisionEncoder.uploadTensorBf16;
+
+pub const Methods = struct {
+    pub fn loadQwenWeights(self: *VisionEncoder, ckpt: *const st.Checkpoint, vp: []const u8) !void {
+        const c = self.c;
+        const p2 = c.patch_size * c.patch_size;
+        const k_dim = 3 * p2;
+        var nb: [256]u8 = undefined;
+
+        // 1. Patch embed Conv3d weight -> collapsed still-image [V_H, 3 * P * P] in [C, Ph, Pw] order
+        const pw_name = try std.fmt.bufPrint(&nb, "{s}.patch_embed.proj.weight", .{vp});
+        const pw_t = try ckpt.get(pw_name);
+        const pw_raw = try dequantOrConvertToBf16(self.a, ckpt, pw_name, pw_t);
+        defer self.a.free(pw_raw);
+
+        const collapsed = try self.a.alloc(u16, c.hidden_size * k_dim);
+        defer self.a.free(collapsed);
+
+        if (pw_t.rank == 5) {
+            // Detect HF [out, C, T, Ph, Pw] vs MLX [out, T, Ph, Pw, C]
+            const is_hf = (pw_t.shape[1] == 3 and pw_t.shape[2] == c.temporal_patch_size);
+            const t_dim = c.temporal_patch_size;
+            const ps = c.patch_size;
+            for (0..c.hidden_size) |o| {
+                for (0..3) |ch| {
+                    for (0..ps) |ph| {
+                        for (0..ps) |pw| {
+                            var sum: f32 = 0.0;
+                            for (0..t_dim) |ti| {
+                                const src_idx = if (is_hf)
+                                    ((((o * 3 + ch) * t_dim + ti) * ps + ph) * ps + pw)
+                                else
+                                    ((((o * t_dim + ti) * ps + ph) * ps + pw) * 3 + ch);
+                                sum += bf16ToF32(pw_raw[src_idx]);
+                            }
+                            collapsed[o * k_dim + ch * p2 + ph * ps + pw] = f32ToBf16(sum);
+                        }
+                    }
+                }
+            }
+        } else if (pw_t.rank == 2) {
+            @memcpy(collapsed, pw_raw[0 .. c.hidden_size * k_dim]);
+        } else {
+            return error.InvalidCheckpoint;
+        }
+        self.patch_w = try self.allocUploadBf16(collapsed);
+
+        const pb_name = try std.fmt.bufPrint(&nb, "{s}.patch_embed.proj.bias", .{vp});
+        self.patch_has_bias = (ckpt.getOptional(pb_name) != null);
+        self.patch_b = try self.uploadOptionalBiasBf16(ckpt, pb_name, c.hidden_size);
+
+        // 2. Learned 2D pos_embed [num_pos, V_H] kept on CPU in FP32 for exact bilinear interpolation
+        const pos_name = try std.fmt.bufPrint(&nb, "{s}.pos_embed.weight", .{vp});
+        const pos_bf16 = try self.loadTensorBf16(ckpt, pos_name);
+        defer self.a.free(pos_bf16);
+        self.qwen_pos_f32 = try self.a.alloc(f32, pos_bf16.len);
+        for (pos_bf16, 0..) |v, idx| self.qwen_pos_f32[idx] = bf16ToF32(v);
+
+        // 3. ViT blocks
+        for (0..c.depth) |li| {
+            self.blocks[li] = .{
+                .norm1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.norm1.weight", .{ vp, li })),
+                .norm1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.norm1.bias", .{ vp, li }), c.hidden_size),
+                .qkv_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.attn.qkv.weight", .{ vp, li })),
+                .qkv_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.attn.qkv.bias", .{ vp, li }), 3 * c.hidden_size),
+                .proj_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.attn.proj.weight", .{ vp, li })),
+                .proj_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.attn.proj.bias", .{ vp, li }), c.hidden_size),
+                .norm2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.norm2.weight", .{ vp, li })),
+                .norm2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.norm2.bias", .{ vp, li }), c.hidden_size),
+                .fc1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.mlp.linear_fc1.weight", .{ vp, li })),
+                .fc1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.mlp.linear_fc1.bias", .{ vp, li }), c.intermediate_size),
+                .fc2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.mlp.linear_fc2.weight", .{ vp, li })),
+                .fc2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.mlp.linear_fc2.bias", .{ vp, li }), c.hidden_size),
+            };
+        }
+
+        // 4. 2x2 Spatial Patch Merger
+        const merged_dim = c.hidden_size * c.spatial_merge_size * c.spatial_merge_size;
+        const mn_w_name = try std.fmt.bufPrint(&nb, "{s}.merger.norm.weight", .{vp});
+        const mn_w_vals = try self.loadTensorBf16(ckpt, mn_w_name);
+        defer self.a.free(mn_w_vals);
+        self.merger_postshuffle = (mn_w_vals.len == merged_dim);
+        self.merger_norm_w = try self.allocUploadBf16(mn_w_vals);
+        self.merger_norm_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.norm.bias", .{vp}), mn_w_vals.len);
+        self.merger_fc1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.linear_fc1.weight", .{vp}));
+        self.merger_fc1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.linear_fc1.bias", .{vp}), merged_dim);
+        self.merger_fc2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.linear_fc2.weight", .{vp}));
+        self.merger_fc2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.linear_fc2.bias", .{vp}), c.out_hidden_size);
+    }
+
+    pub fn loadGemma3Weights(self: *VisionEncoder, ckpt: *const st.Checkpoint, vp: []const u8, mp: []const u8) !void {
+        const c = self.c;
+        const p2 = c.patch_size * c.patch_size;
+        const k_dim = 3 * p2;
+        var nb: [256]u8 = undefined;
+
+        // 1. Patch embed Conv2d weight -> [V_H, 3 * P * P] in [C, Ph, Pw] order
+        const pw_name = try std.fmt.bufPrint(&nb, "{s}.embeddings.patch_embedding.weight", .{vp});
+        const pw_t = try ckpt.get(pw_name);
+        const pw_raw = try dequantOrConvertToBf16(self.a, ckpt, pw_name, pw_t);
+        defer self.a.free(pw_raw);
+
+        const patch_out = try self.a.alloc(u16, c.hidden_size * k_dim);
+        defer self.a.free(patch_out);
+        if (pw_t.rank == 4) {
+            // HF: [out, C, Ph, Pw]; MLX: [out, Ph, Pw, C]
+            const is_hf = (pw_t.shape[1] == 3 and pw_t.shape[2] == c.patch_size);
+            const ps = c.patch_size;
+            for (0..c.hidden_size) |o| {
+                for (0..3) |ch| {
+                    for (0..ps) |ph| {
+                        for (0..ps) |pw| {
+                            const src_idx = if (is_hf)
+                                (((o * 3 + ch) * ps + ph) * ps + pw)
+                            else
+                                (((o * ps + ph) * ps + pw) * 3 + ch);
+                            patch_out[o * k_dim + ch * p2 + ph * ps + pw] = pw_raw[src_idx];
+                        }
+                    }
+                }
+            }
+        } else {
+            @memcpy(patch_out, pw_raw[0 .. c.hidden_size * k_dim]);
+        }
+        self.patch_w = try self.allocUploadBf16(patch_out);
+        const pb_name = try std.fmt.bufPrint(&nb, "{s}.embeddings.patch_embedding.bias", .{vp});
+        self.patch_has_bias = (ckpt.getOptional(pb_name) != null);
+        self.patch_b = try self.uploadOptionalBiasBf16(ckpt, pb_name, c.hidden_size);
+
+        // 2. Fixed square position_embedding [grid*grid, V_H]
+        self.siglip_pos_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.embeddings.position_embedding.weight", .{vp}));
+
+        // 3. SigLIP encoder layers (fuse q_proj, k_proj, v_proj vertically into qkv [3*V_H, V_H])
+        const qkv_w_tmp = try self.a.alloc(u16, 3 * c.hidden_size * c.hidden_size);
+        defer self.a.free(qkv_w_tmp);
+        const qkv_b_tmp = try self.a.alloc(u16, 3 * c.hidden_size);
+        defer self.a.free(qkv_b_tmp);
+        const mat_elems = c.hidden_size * c.hidden_size;
+
+        for (0..c.depth) |li| {
+            const qw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.q_proj.weight", .{ vp, li }));
+            defer self.a.free(qw);
+            const kw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.k_proj.weight", .{ vp, li }));
+            defer self.a.free(kw);
+            const vw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.v_proj.weight", .{ vp, li }));
+            defer self.a.free(vw);
+            @memcpy(qkv_w_tmp[0..mat_elems], qw);
+            @memcpy(qkv_w_tmp[mat_elems .. 2 * mat_elems], kw);
+            @memcpy(qkv_w_tmp[2 * mat_elems .. 3 * mat_elems], vw);
+
+            @memset(qkv_b_tmp, 0);
+            inline for (.{ "q_proj", "k_proj", "v_proj" }, 0..) |proj_n, pi| {
+                const bn = try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.{s}.bias", .{ vp, li, proj_n });
+                if (ckpt.getOptional(bn)) |bt| {
+                    const bv = try dequantOrConvertToBf16(self.a, ckpt, bn, bt);
+                    defer self.a.free(bv);
+                    @memcpy(qkv_b_tmp[pi * c.hidden_size ..][0..c.hidden_size], bv);
+                }
+            }
+
+            self.blocks[li] = .{
+                .norm1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.layer_norm1.weight", .{ vp, li })),
+                .norm1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.layer_norm1.bias", .{ vp, li }), c.hidden_size),
+                .qkv_w = try self.allocUploadBf16(qkv_w_tmp),
+                .qkv_b = try self.allocUploadBf16(qkv_b_tmp),
+                .proj_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.out_proj.weight", .{ vp, li })),
+                .proj_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.out_proj.bias", .{ vp, li }), c.hidden_size),
+                .norm2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.layer_norm2.weight", .{ vp, li })),
+                .norm2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.layer_norm2.bias", .{ vp, li }), c.hidden_size),
+                .fc1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.mlp.fc1.weight", .{ vp, li })),
+                .fc1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.mlp.fc1.bias", .{ vp, li }), c.intermediate_size),
+                .fc2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.mlp.fc2.weight", .{ vp, li })),
+                .fc2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.mlp.fc2.bias", .{ vp, li }), c.hidden_size),
+            };
+        }
+
+        // 4. SigLIP post_layernorm
+        self.post_ln_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.post_layernorm.weight", .{vp}));
+        self.post_ln_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.post_layernorm.bias", .{vp}), c.hidden_size);
+
+        // 5. Gemma3MultiModalProjector: (+1)-centered Gemma3RMSNorm + linear projection [out_H, V_H]
+        const gn_raw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.mm_soft_emb_norm.weight", .{mp}));
+        defer self.a.free(gn_raw);
+        for (gn_raw) |*v| v.* = f32ToBf16(1.0 + bf16ToF32(v.*));
+        self.gemma_norm_w_p1 = try self.allocUploadBf16(gn_raw);
+
+        const mp_hf_name = try std.fmt.bufPrint(&nb, "{s}.mm_input_projection_weight", .{mp});
+        var mp_alt_buf: [256]u8 = undefined;
+        const mp_mlx_name = try std.fmt.bufPrint(&mp_alt_buf, "{s}.mm_input_projection.weight", .{mp});
+        const mp_name = if (ckpt.getOptional(mp_hf_name) != null) mp_hf_name else mp_mlx_name;
+        const mp_t = try ckpt.get(mp_name);
+        const mp_vals = try dequantOrConvertToBf16(self.a, ckpt, mp_name, mp_t);
+        defer self.a.free(mp_vals);
+
+        // vit_linear_act expects W shaped [out_H, V_H]; HF mm_input_projection_weight is [V_H, out_H] -> transpose!
+        if (mp_t.rank == 2 and mp_t.shape[0] == c.hidden_size and mp_t.shape[1] == c.out_hidden_size) {
+            const transp = try self.a.alloc(u16, c.out_hidden_size * c.hidden_size);
+            defer self.a.free(transp);
+            for (0..c.hidden_size) |k| {
+                for (0..c.out_hidden_size) |n| {
+                    transp[n * c.hidden_size + k] = mp_vals[k * c.out_hidden_size + n];
+                }
+            }
+            self.gemma_proj_w = try self.allocUploadBf16(transp);
+        } else {
+            self.gemma_proj_w = try self.allocUploadBf16(mp_vals);
+        }
+    }
+};

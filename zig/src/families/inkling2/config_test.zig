@@ -215,7 +215,32 @@ test "kortexa-inkling2-exl3-v1 quantization_config is accepted on Small and refu
     try refused(mini, from, to, error.Quant, "Inkling 2 Small");
 }
 
-test "MLX 4-bit affine g64 config is accepted on Mini and wrong mode, bits, group_size or family are refused" {
+test "inkling2-mini-exl3-v1 and inkling2-mini-exl3-v2 quantization_config parse on Mini and unknown formats are refused" {
+    const from =
+        \\  "quantization_config": {
+        \\    "quant_method": "modelopt",
+        \\    "quant_algo": "NVFP4"
+        \\  }
+    ;
+    for ([_][]const u8{ "inkling2-mini-exl3-v1", "inkling2-mini-exl3-v2" }) |fmt| {
+        const to = try std.fmt.allocPrint(t.allocator, "  \"quantization_config\": {{\n    \"quant_method\": \"exl3\",\n    \"format\": \"{s}\"\n  }}", .{fmt});
+        defer t.allocator.free(to);
+        const edited = try std.mem.replaceOwned(u8, t.allocator, mini, from, to);
+        defer t.allocator.free(edited);
+        var why: config.Why = .{};
+        const c = try config.parse(t.allocator, edited, &why);
+        try t.expectEqual(config.Quant.exl3_mini_v1, c.quant);
+    }
+    const bad =
+        \\  "quantization_config": {
+        \\    "quant_method": "exl3",
+        \\    "format": "inkling2-mini-exl3-v9"
+        \\  }
+    ;
+    try refused(mini, from, bad, error.Quant, "inkling2-mini-exl3-v1 or inkling2-mini-exl3-v2");
+}
+
+test "MLX 4-bit affine g64 config is accepted on Mini and invalid methods or unrelated objects are refused" {
     const from =
         \\  "quantization_config": {
         \\    "quant_method": "modelopt",
@@ -265,6 +290,20 @@ test "MLX 4-bit affine g64 config is accepted on Mini and wrong mode, bits, grou
     try refused(base, "\"mode\": \"affine\"", "\"kind\": \"affine\"", error.Quant, "mode must be \"affine\"");
     try refused(mini, from, "\"quantization\": 4", error.Quant, "quantization is not an object");
     try refused(real, from, q_only, error.Quant, "Inkling 2 Mini only");
+    const awq =
+        \\  "quantization_config": {
+        \\    "quant_method": "awq",
+        \\    "bits": 4,
+        \\    "group_size": 64
+        \\  }
+    ;
+    try refused(mini, from, awq, error.Quant, "ModelOpt NVFP4");
+    const unrelated =
+        \\  "quantization_config": {
+        \\    "foo": 1
+        \\  }
+    ;
+    try refused(mini, from, unrelated, error.Quant, "missing quant_method or MLX affine fields");
     const conflict =
         \\  "quantization": {
         \\    "group_size": 64,

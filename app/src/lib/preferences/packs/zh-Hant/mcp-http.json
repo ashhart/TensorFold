@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "新增本機或 HTTP MCP 伺服器，即可在聊天與程式碼任務中使用其工具。",
+  "Add header": "新增標頭",
+  "Allow private network access": "允許存取私人網路",
+  "Connect a local process or a Streamable HTTP endpoint.": "連線至本機處理程序或 Streamable HTTP 端點。",
+  "Header name": "標頭名稱",
+  "Header value": "標頭值",
+  "Local process (stdio)": "本機處理程序（stdio）",
+  "MCP endpoint URL": "MCP 端點 URL",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "公開端點必須使用 HTTPS。連線至本機或區域網路伺服器時，請啟用私人網路存取。",
+  "Request headers": "請求標頭",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "已儲存的標頭值會保持隱藏。變更端點後，請重新輸入這些值。"
+}

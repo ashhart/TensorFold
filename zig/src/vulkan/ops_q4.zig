@@ -113,6 +113,19 @@ pub fn tileImage(act_f32: bool, m: u64) TileImage {
     return if (m >= tile_rows) .tile_rows else .tile;
 }
 
+/// Rows image X groups for an m x n grid; past max_x_groups, the previous tile image must serve.
+pub fn rowsGroups(m: u64, n: u64, local: u64) u64 {
+    const threads = (m + tile_rows - 1) / tile_rows * ((n + 31) / 32 * 16);
+    return (threads + local - 1) / local;
+}
+
+/// `tileImage`, but the previous tile image serves any rows grid that would not fit the device's X group limit.
+pub fn tileImageFits(act_f32: bool, m: u64, n: u64, local: u64, max_x_groups: u64) TileImage {
+    const image = tileImage(act_f32, m);
+    if (image == .tile_rows and rowsGroups(m, n, local) > max_x_groups) return .tile;
+    return image;
+}
+
 /// `project` over weights repacked by `tile`: one dispatch, so w must fit one binding and start 16-byte aligned.
 pub fn projectTiled(o: *Ops, cmds: *Commands, out: View, x: View, w: View, scales: View, biases: View, k: u64, timeout_ns: u64) Error!void {
     try tiledActivation(out, x);
@@ -122,7 +135,7 @@ pub fn projectTiled(o: *Ops, cmds: *Commands, out: View, x: View, w: View, scale
     const range = o.dev.properties.limits.maxStorageBufferRange;
     if (x.byteLen() > range or out.byteLen() > range or w.byteLen() > range) return error.TooLarge;
     if (qmmVariant(x, w) != .vec4) return error.Misaligned;
-    const image = tileImage(out.kind == .f32, g.m);
+    const image = tileImageFits(out.kind == .f32, g.m, g.n, o.qmm_q4_tile_rows.local[0], o.dev.properties.limits.maxComputeWorkGroupCount[0]);
     const pipe = switch (image) {
         .tile_f32 => &o.qmm_q4_tile_f32,
         .tile_rows => &o.qmm_q4_tile_rows,
@@ -317,6 +330,17 @@ test "the tile image follows the activation kind and the chunk rows" {
     try testing.expectEqual(TileImage.tile, tileImage(false, 3));
     try testing.expectEqual(TileImage.tile_rows, tileImage(false, 4));
     try testing.expectEqual(TileImage.tile_rows, tileImage(false, 33));
+}
+
+test "the rows image yields to the tile when its grid cannot fit the X limit" {
+    // BF16 aligned m=4194304, n=1, k=64: rows needs 65,536 groups; tile's 16,384 fit.
+    try testing.expectEqual(@as(u64, 65536), rowsGroups(4194304, 1, 256));
+    try testing.expectEqual(TileImage.tile, tileImageFits(false, 4194304, 1, 256, 65535));
+    try testing.expectEqual(TileImage.tile_rows, tileImageFits(false, 4194304, 1, 256, 65536));
+    // Small grids and f32 activations are untouched by the limit.
+    try testing.expectEqual(TileImage.tile_rows, tileImageFits(false, 33, 64, 256, 65535));
+    try testing.expectEqual(TileImage.tile, tileImageFits(false, 3, 64, 256, 65535));
+    try testing.expectEqual(TileImage.tile_f32, tileImageFits(true, 4194304, 1, 256, 65535));
 }
 
 test "the vec4 qmm image is chosen only when every vector load is 16-byte aligned" {

@@ -17,16 +17,23 @@ between the hosts; they become NCCL's root (`NCCL_COMM_ID`, which may be set ins
 ([placement](../multi-rank-receipts.md)). `TF_GLM_RANK` and `TF_GLM_WORLD` still place a rank as aliases of `--rank` and `--tp` for one release; the start-up warning names the release that refuses them
 with the flag to use; a flag and an alias that differ refuse. Give every rank the same arguments: before the weights load
 the ranks compare their settings, model and build, and name the field and rank that differ. `--context` takes a
-positive limit for GLM. On two GB10s, with 192.0.2.1 as rank 0's address on their direct link:
+positive limit for GLM. Cross-host ranks also need the same owner-only secret file on every host
+([rank authentication](../../SECURITY.md#ranks-on-more-than-one-host)). Generate it once, copy it privately to the other
+host, and use that same file on both ranks. On two GB10s, with 192.0.2.1 as rank 0's address on their direct link:
 
 ```bash
 tensorfold pull nvidia/GLM-5.3-Flash-NVFP4@423acf37583782c51c142d145aef733d72943d93
+# on rank 0; copy rank.key privately to rank 1
+umask 077
+head -c 32 /dev/urandom | base64 > rank.key
+# on both hosts
+chmod 600 rank.key
 # on rank 1
 tensorfold serve nvidia/GLM-5.3-Flash-NVFP4 --tp 2 --rank 1 --master 192.0.2.1 --master-port 29583 \
-  --context 245760 --parallel 1
+  --rank-secret "$PWD/rank.key" --context 245760 --parallel 1
 # on rank 0 (192.0.2.1)
 tensorfold serve nvidia/GLM-5.3-Flash-NVFP4 --tp 2 --rank 0 --master 192.0.2.1 --master-port 29583 \
-  --context 245760 --parallel 1
+  --rank-secret "$PWD/rank.key" --context 245760 --parallel 1
 ```
 
 Set `NCCL_SOCKET_IFNAME` and `NCCL_IB_HCA` for the link between the hosts as NCCL documents them. Each rank keeps a
@@ -103,6 +110,9 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
   slots come out of it, so the pool holds fewer pages than it would without them. A named `--prompt-cache-gib N`
   bounds the slots too: the startup line names them, and when fewer than n fit, how many, and the
   `--prompt-cache-gib` that holds all n where one does.
+- `TF_GLM_GRAPHS=1` on every rank (opt-in) replays the verify windows as CUDA graphs, with replies equal to eager. On
+  two GB10s at TP=2, decode went from 81.0 to 82.9 tok/s at one stream and from 135.1 to 140.1 at four, with about
+  1.8 GiB less available memory a rank (#2279).
 - `TF_GLM_CHUNK_SOLO=4096` on every rank (opt-in) lets a prompt pass take 4,096 rows while no other stream is decoding.
   Unset or `2048`, every pass takes 2,048 rows and nothing extra is held. See [Prompt chunk size](#prompt-chunk-size).
 - `TF_GLM_REQUEST_STARTS=1` on rank 0 (opt-in, off by default) cuts each prompt pass at the request's message starts
@@ -339,3 +349,18 @@ The arithmetic bodies live in `zig/kernels/cuda/common/kda.cuh`; no reduction or
 projection dispatch. Host tests do not prove machine-code identity: before landing, run the complete
 [CUDA SASS comparison](cuda-sass-identity.md) against the parent before extraction, then `tf-cuda-test glm-ref`
 for the independent FP64, fused/wide and replay checks, and the complete CUDA kernel contract.
+
+## Decode gather post
+
+`TF_GLM_GATHER_POST=1` (default) lets a two-rank RoCE gather fold its FP32 shards rank 0 first and run HC post, or the DSA-only residual add, in the gather tail. The BF16 branch conversion and HC multiply/FMA order match the separate kernels. Decode windows up to 32 rows use this path; prefill, NCCL-only collectives, other rank counts and older images without `roce_gather_post` retain the separate post. Set `TF_GLM_GATHER_POST=0` on every rank to compare them. The switch participates in rank agreement and the lane-cost cache identity.
+
+Before performance qualification, build the CUDA runner with the release nvcc, run the `GLM TP2` replacement contracts and their own-shard-twice controls, and inspect the pending `roce_gather_post` resource record. The contracts seed the real gather protocol on one GPU; they do not replace a two-machine RoCE run. Compare exact tokens for code and chat, one and two streams, with the same checkpoint, prompts, seeds and cache state on both ranks.
+
+
+## Shared expert during decode
+
+`TF_GLM_SHARED_EXPERT=1` (default) forks the shared gate/up, activation and FP32 down projection onto an owned nonblocking stream, while the router and routed experts run on the main stream. An event forks after the normalized input, and the main stream joins before combination; CUDA graph capture preserves those edges. The FP32 down output is the logical last slot in a separate contiguous allocation, so the combine reads it last with the original weights and FMA order and needs no `put_slot` copy. Routed slots retain their original stride. Direct EXL3 keeps its existing tail combine. Prompt and partial-fill paths keep the original serial implementation.
+
+Set `TF_GLM_SHARED_EXPERT=0` on every rank for the old serial path. This switch also participates in rank agreement and the lane-cost cache identity. TFQ shared projections borrow kernel handles but own private dense scratch with the parent's capacities, split-K choices and row chunking. They cannot overwrite routed-expert rotation or activation scratch. This costs additional device memory when those formats are loaded; reserve and inspect it before serving. There is no allocation inside capture.
+
+Run the `GLM separate shared slot` contract and its omit-shared control, including graph replay, before the same two-rank model/token A/B. The contract covers the slot-layout replacement and event edges with seeded projection outputs; the model A/B must cover real shared and routed projections running concurrently. The new combine resource record remains pending until measured with the release compiler.

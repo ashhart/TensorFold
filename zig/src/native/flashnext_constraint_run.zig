@@ -18,9 +18,94 @@ pub const Finished = struct {
     }
 };
 
-// Driver snapshots use different GDN and chunk arithmetic until a device gate qualifies sharing.
-pub fn isolatedCache(_: anytype) ?*api.prompt_cache.Store {
-    return null;
+/// Strict replies' own states: the ordinary path's arithmetic differs, so neither reads the other's; one shared budget.
+pub const Cache = struct {
+    gpa: std.mem.Allocator,
+    store: api.prompt_cache.Store,
+    total: u64,
+    on: ?*anyopaque = null, // the backend a constrained reply runs on, for the snapshot callbacks; null between replies
+
+    pub fn of(ptr: *anyopaque) *Cache {
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    /// The cache in `slot`, made on first use with `snapshots` over it; null when the host keeps no prompt states.
+    pub fn open(gpa: std.mem.Allocator, slot: *?*Cache, ordinary: ?*api.prompt_cache.Store, snapshots: *const api.prompt_cache.Snapshots.VTable) !?*Cache {
+        const kept = ordinary orelse return null;
+        if (slot.*) |c| return c;
+        const c = try gpa.create(Cache);
+        c.* = .{ .gpa = gpa, .total = kept.budget, .store = undefined };
+        c.store = .init(gpa, .{ .ptr = c, .vtable = snapshots }, .{ .lookahead = 1, .planned = true, .warm = .on }, kept.budget);
+        slot.* = c;
+        return c;
+    }
+
+    /// The store for one constrained reply on `on`: the budget the ordinary store's states leave.
+    pub fn begin(c: *Cache, ordinary: *const api.prompt_cache.Store, on: *anyopaque) *api.prompt_cache.Store {
+        c.on = on;
+        c.store.budget = c.total -| ordinary.held;
+        return &c.store;
+    }
+
+    /// After the reply: the ordinary store keeps room for the states this one holds.
+    pub fn end(c: *Cache, ordinary: *api.prompt_cache.Store) void {
+        c.on = null;
+        ordinary.budget = c.total -| c.store.held;
+    }
+
+    pub fn deinit(c: *Cache) void {
+        c.store.deinit();
+        c.gpa.destroy(c);
+    }
+};
+
+/// A strict reply's store: the ordinary one for a text prompt; an image prompt's own, keyed without the image frame.
+pub const Pick = struct { store: ?*api.prompt_cache.Store = null, own: ?*Cache = null, shared: bool = false };
+
+/// The store for `request` on `on` (the reply's backend); none when the ordinary path keeps no states.
+pub fn pick(gpa: std.mem.Allocator, slot: *?*Cache, ordinary: ?*api.prompt_cache.Store, request: *const api.Request, snapshots: *const api.prompt_cache.Snapshots.VTable, on: *anyopaque) !Pick {
+    const kept = ordinary orelse return .{};
+    if (request.images.len == 0) return .{ .store = kept, .shared = true };
+    const c = (try Cache.open(gpa, slot, kept, snapshots)).?;
+    return .{ .store = c.begin(kept, on), .own = c };
+}
+
+/// After the reply: an own store leaves the ordinary one the room its states do not hold.
+pub fn done(p: Pick, ordinary: ?*api.prompt_cache.Store) void {
+    if (p.own) |c| c.end(ordinary.?);
+}
+
+/// Where an uncached pass over `len` rows starts its calls (`rows`: the backend's), up to one that naming would move.
+pub fn cuts(gpa: std.mem.Allocator, len: u32, ctx: anytype, comptime rows: fn (@TypeOf(ctx), u32, u32) u32) ![]u32 {
+    var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(gpa);
+    try out.append(gpa, 0);
+    var at: u32 = 0;
+    while (at < len) {
+        const n = rows(ctx, at, len);
+        if (n == 0 or n > len - at) break;
+        at += n;
+        if (at < len) try out.append(gpa, at);
+    }
+    for (out.items[0 .. out.items.len - 1], out.items[1..], 1..) |from, to, k| if (rows(ctx, from, to) != to - from) {
+        out.shrinkRetainingCapacity(k);
+        break;
+    };
+    return out.toOwnedSlice(gpa);
+}
+
+/// `request` with `store` and no chunk starts named (Flash Next plans none): the backend's `cuts`, adding no call.
+pub fn planned(gpa: std.mem.Allocator, request: *const api.Request, store: ?*api.prompt_cache.Store, ctx: anytype, comptime rows: fn (@TypeOf(ctx), u32, u32) u32) !api.Request {
+    var out = request.*;
+    if (store == null or request.chunks.len > 0) return out;
+    const starts = try cuts(gpa, @intCast(request.prompt.len), ctx, rows);
+    if (starts.len > 1) out.chunks = starts else gpa.free(starts);
+    return out;
+}
+
+/// Frees the starts `planned` gave `strict` over `sent`.
+pub fn unplanned(gpa: std.mem.Allocator, strict: *const api.Request, sent: *const api.Request) void {
+    if (strict.chunks.ptr != sent.chunks.ptr) gpa.free(strict.chunks);
 }
 
 pub fn run(gpa: std.mem.Allocator, io: std.Io, target: lanes.backend.Backend, facts: lanes.Model, info: api.Info, cache: ?*api.prompt_cache.Store, id: api.Id, request: *const api.Request, hooks: Hooks) !Finished {

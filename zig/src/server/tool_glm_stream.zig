@@ -1,8 +1,9 @@
-//! GLM's ``<tool_call>NAME<arg_key>K...`` calls as written; a later unclosed or wordless key can undo a sent repair.
+//! GLM's complete-envelope scan and argument deltas; token-cut callers retain the incremental parser.
 const std = @import("std");
 const json = @import("json");
 const reply_text = @import("reply_text.zig");
 const tool_params = @import("tool_params.zig");
+const tool_json_close = @import("tool_json_close.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 
@@ -33,7 +34,21 @@ pub const Glm = struct {
     value_from: usize = 0, // the value's first byte
     value_scanned: usize = 0, // no ``</arg_value>`` starts before here
     value_sent: usize = 0, // the value's next byte to send
+    closer: tool_json_close.Closer = .{ .at = 0 },
 };
+
+/// The complete envelope's end, using the final parser's closer rules and no header-length cutoff.
+pub fn complete(g: *Glm, text: []const u8) ?usize {
+    return (g.closer.next(text) orelse return null) + call_close.len;
+}
+
+/// JSON-led, Gemma and XML payloads keep their existing streaming and length-cut paths.
+pub fn candidate(g: Glm, text: []const u8) bool {
+    const rest = reply_text.pyLstrip(text[@min(g.base, text.len)..]);
+    if (rest.len == 0 or rest[0] == '<') return false;
+    for ([_][]const u8{ "{", "[", "call:", ":" }) |lead| if (std.mem.startsWith(u8, rest, lead)) return false;
+    return true;
+}
 
 /// The reply's ``text`` so far: the deltas the open GLM call adds, and what the Streamer should do next.
 pub fn feed(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!Next {
