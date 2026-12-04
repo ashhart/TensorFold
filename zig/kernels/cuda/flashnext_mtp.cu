@@ -225,4 +225,148 @@ extern "C" __global__ void __launch_bounds__(1024) fn_row_topk(const __nv_bfloat
     if (t == 0 && row_bad) oc[0] = -1;
 }
 
+namespace fn_mtp {
+constexpr int TOPK_PARTS = 20;
+constexpr int TOPK_CAND = 512;
+
+static __device__ __forceinline__ unsigned long long block_max_u64(unsigned long long v, unsigned long long* sm) {
+    for (int o = 16; o; o >>= 1) {
+        const unsigned long long ov = __shfl_xor_sync(0xffffffffu, v, o);
+        if (ov > v) v = ov;
+    }
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    if (lane == 0) sm[warp] = v;
+    __syncthreads();
+    if (warp == 0) {
+        v = lane < 8 ? sm[lane] : 0ull;
+        for (int o = 4; o; o >>= 1) {
+            const unsigned long long ov = __shfl_xor_sync(0xffffffffu, v, o);
+            if (ov > v) v = ov;
+        }
+        if (lane == 0) sm[0] = v;
+    }
+    __syncthreads();
+    return sm[0];
+}
+}  // namespace fn_mtp
+
+// Multi-block exact top-K stage 1: grid (rows, 20), block 256. Each block extracts exact top-K keys
+// ((order_key << 32) | ~col) over its slice with zero shared-memory histogram atomics.
+extern "C" __global__ void __launch_bounds__(256) fn_row_topk_part(
+    const __nv_bfloat16* __restrict__ L, int V, long long ld, int K,
+    unsigned long long* __restrict__ part_key, int* __restrict__ part_bad) {
+    using namespace fn_mtp;
+    const int r = blockIdx.x, p = blockIdx.y, tid = threadIdx.x;
+    const unsigned short* row = reinterpret_cast<const unsigned short*>(L + static_cast<long long>(r) * ld);
+    const int per = (V + TOPK_PARTS - 1) / TOPK_PARTS;
+    const int lo = p * per, hi = min(V, lo + per);
+    unsigned long long best = 0ull;
+    int bad = 0;
+    for (int i = lo + tid; i < hi; i += 256) {
+        const unsigned short u = row[i];
+        bad |= ((u & 0x7fffu) > 0x7f80u) | (u == 0x7f80u);
+        const unsigned long long k = (static_cast<unsigned long long>(order_key(u)) << 32) | (0xffffffffu - static_cast<unsigned int>(i));
+        if (k > best) best = k;
+    }
+    const int any_bad = __syncthreads_or(bad);
+    if (tid == 0) part_bad[r * TOPK_PARTS + p] = any_bad;
+
+    __shared__ unsigned long long tbest[256];
+    __shared__ unsigned long long cand[TOPK_CAND];
+    __shared__ unsigned long long s_thr;
+    __shared__ unsigned long long s_red[8];
+    __shared__ unsigned int s_cnt;
+    tbest[tid] = best;
+    if (tid == 0) {
+        s_thr = 0ull;
+        s_cnt = 0u;
+    }
+    __syncthreads();
+
+    // K-th largest per-thread maximum is an exact lower bound on the slice's K-th largest element.
+    int rank = 0;
+    if (best != 0ull) {
+        for (int j = 0; j < 256; ++j) rank += (tbest[j] > best);
+        if (rank == K - 1) s_thr = best;
+    }
+    __syncthreads();
+    const unsigned long long thr = s_thr;
+
+    if (best != 0ull && best >= thr) {
+        for (int i = lo + tid; i < hi; i += 256) {
+            const unsigned long long k = (static_cast<unsigned long long>(order_key(row[i])) << 32) | (0xffffffffu - static_cast<unsigned int>(i));
+            if (k >= thr) {
+                const unsigned int at = atomicAdd(&s_cnt, 1u);
+                if (at < TOPK_CAND) cand[at] = k;
+            }
+        }
+    }
+    __syncthreads();
+    const unsigned int cnt = s_cnt;
+    unsigned long long* out = part_key + (static_cast<long long>(r) * TOPK_PARTS + p) * K;
+    if (cnt <= TOPK_CAND) {
+        unsigned long long c0 = tid < cnt ? cand[tid] : 0ull;
+        unsigned long long c1 = tid + 256 < cnt ? cand[tid + 256] : 0ull;
+        for (int j = 0; j < K; ++j) {
+            const unsigned long long v = c0 > c1 ? c0 : c1;
+            const unsigned long long top = block_max_u64(v, s_red);
+            if (tid == 0) out[j] = top;
+            if (c0 == top) c0 = 0ull;
+            else if (c1 == top) c1 = 0ull;
+        }
+    } else {
+        // Adversarial overflow fallback: exact K passes over active threads (tbest >= thr), guaranteed exact.
+        unsigned long long ceil_k = ~0ull;
+        for (int j = 0; j < K; ++j) {
+            unsigned long long loc = 0ull;
+            if (best != 0ull && best >= thr) {
+                for (int i = lo + tid; i < hi; i += 256) {
+                    const unsigned long long k = (static_cast<unsigned long long>(order_key(row[i])) << 32) | (0xffffffffu - static_cast<unsigned int>(i));
+                    if (k < ceil_k && k > loc) loc = k;
+                }
+            }
+            const unsigned long long top = block_max_u64(loc, s_red);
+            if (tid == 0) out[j] = top;
+            ceil_k = top;
+        }
+    }
+}
+
+// Multi-block exact top-K stage 2: grid (rows, 1), block 256. Merges 20*K (<= 1280) keys into exact top-K.
+extern "C" __global__ void __launch_bounds__(256) fn_row_topk_merge(
+    const __nv_bfloat16* __restrict__ L, long long ld, int K,
+    const unsigned long long* __restrict__ part_key, const int* __restrict__ part_bad,
+    unsigned short* __restrict__ out_v, int* __restrict__ out_c) {
+    using namespace fn_mtp;
+    const int r = blockIdx.x, tid = threadIdx.x;
+    const unsigned short* row = reinterpret_cast<const unsigned short*>(L + static_cast<long long>(r) * ld);
+    unsigned short* ov = out_v + static_cast<long long>(r) * K;
+    int* oc = out_c + static_cast<long long>(r) * K;
+    const int bad = tid < TOPK_PARTS ? part_bad[r * TOPK_PARTS + tid] : 0;
+    const int row_bad = __syncthreads_or(bad);
+    const int total = TOPK_PARTS * K;
+    const unsigned long long* pk = part_key + static_cast<long long>(r) * total;
+    unsigned long long kv[5];
+#pragma unroll
+    for (int e = 0; e < 5; ++e) {
+        const int idx = tid + e * 256;
+        kv[e] = idx < total ? pk[idx] : 0ull;
+    }
+    __shared__ unsigned long long s_red[8];
+    for (int j = 0; j < K; ++j) {
+        unsigned long long v = kv[0];
+#pragma unroll
+        for (int e = 1; e < 5; ++e) if (kv[e] > v) v = kv[e];
+        const unsigned long long top = block_max_u64(v, s_red);
+        if (tid == 0) {
+            const int col = static_cast<int>(0xffffffffu - static_cast<unsigned int>(top & 0xffffffffull));
+            ov[j] = row[col];
+            oc[j] = col;
+        }
+#pragma unroll
+        for (int e = 0; e < 5; ++e) if (kv[e] == top) kv[e] = 0ull;
+    }
+    if (tid == 0 && row_bad) oc[0] = -1;
+}
+
 #include "flashnext_head2.cuh"

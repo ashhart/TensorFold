@@ -305,8 +305,9 @@ pub const Lane = struct {
         const rows_t = (m + bm - 1) / bm;
         const fs = l.fuse_split_n != 0 and p.cluster and w.n >= l.fuse_split_n and hm != null;
         const hn = if (l.half_n != null) @import("qmmf_half.zig").index(w.mode) else null;
-        const half = (hm != null or hn != null) and p.bm == 16 and !p.fused and !fs and rows_t * ((w.n + bn - 1) / bn) * p.sk < l.half_below;
-        const f = if (k32) l.prompt_k32.?[@backingInt(out)] else if (prompt) l.prompt.?[@backingInt(out)][@intFromBool(p.fused)] else if (use48) @import("qmmf_bm48.zig").pick(l.bm48.?, hm.?, out, p.cluster, fs) else if (half) (if (hm) |i| l.half[i] else l.half_n.?[hn.?])[@backingInt(out)][@intFromBool(p.cluster)] else if (fs) (if (p.bm == 64) set[6] else l.fuse_s[hm.?][@backingInt(out)][@intFromBool(p.bm == 32)]) else if (p.fused) set[6] else set[ti * 2 + @intFromBool(p.cluster)];
+        const fhalf = fs and p.bm == 16 and rows_t * ((w.n + bn - 1) / bn) < l.half_below and @import("qmmf_bm48.zig").hasFuseHalf(l.bm48);
+        const half = fhalf or ((hm != null or hn != null) and p.bm == 16 and !p.fused and !fs and rows_t * ((w.n + bn - 1) / bn) * p.sk < l.half_below);
+        const f = if (k32) l.prompt_k32.?[@backingInt(out)] else if (prompt) l.prompt.?[@backingInt(out)][@intFromBool(p.fused)] else if (use48) @import("qmmf_bm48.zig").pick(l.bm48.?, hm.?, out, p.cluster, fs) else if (fhalf) @import("qmmf_bm48.zig").pickFuseHalf(l.bm48.?, hm.?, out) else if (half) (if (hm) |i| l.half[i] else l.half_n.?[hn.?])[@backingInt(out)][@intFromBool(p.cluster)] else if (fs) (if (p.bm == 64) set[6] else l.fuse_s[hm.?][@backingInt(out)][@intFromBool(p.bm == 32)]) else if (p.fused) set[6] else set[ti * 2 + @intFromBool(p.cluster)];
         const cols: usize = if (prompt) 128 else if (half) 32 else bn;
         const band = @max(1, @min(rows_t, (12 << 20) / (bm * w.k * 2)));
         var args: launch_.Args = .{};

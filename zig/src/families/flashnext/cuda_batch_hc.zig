@@ -82,9 +82,16 @@ pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const down = hc_w.down.native orelse return error.UnexpectedTensor;
     const up = hc_w.up.native orelse return error.UnexpectedTensor;
     if (n * hc_w.n_down * 4 > s.hc_part_bytes) return error.UnexpectedTensor; // one slice within hc_part (hcPartRows)
-    try pass.k.nativeMatmul(pass.stream, norm, wide, n, down, s.hc_part, s.native_part, .f32);
+    const cuda = @import("cuda");
+    const sk_down = cuda.qmmf.slices(down);
+    const uncluster = n <= 64 and sk_down > 1 and down.scale == 1.0 and (down.mode == .mxfp8 or down.mode == .bf16) and
+        sk_down * n * hc_w.n_down * 4 <= s.hc_part_bytes and cuda.qmmf_bm48.hcUncluster(pass.k.native_lane.bm48);
+    const red_sk: usize = if (uncluster) try cuda.qmmf_bm48.matmulF32Slices(pass.k.native_lane, pass.stream, norm, wide, n, down, s.hc_part) else blk: {
+        try pass.k.nativeMatmul(pass.stream, norm, wide, n, down, s.hc_part, s.native_part, .f32);
+        break :blk 1;
+    };
     const inj_ptr = if (hc_w.has_inj == 1) inj else act;
-    try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, 1, n, streams, low, hc_w.n_down, hc_w.has_inj);
+    try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, red_sk, n, streams, low, hc_w.n_down, hc_w.has_inj);
     try pass.k.nativeMatmul(pass.stream, act, low, n, up, s.hc_up, s.native_part, .bf16);
     try pass.tri.hcDenseMix(s.hc_up, norm, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, dims, streams);
 }

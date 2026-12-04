@@ -42,6 +42,7 @@ pub const qmmf = @import("qmmf.zig");
 pub const qmmf_part_bytes = @import("qmmf_part_bytes.zig");
 pub const qmmf_group = @import("qmmf_group.zig");
 pub const qmmf_half = @import("qmmf_half.zig");
+pub const qmmf_bm48 = @import("qmmf_bm48.zig");
 pub const fp8 = @import("fp8.zig");
 pub const mxfp8 = @import("mxfp8.zig");
 pub const exlr8 = @import("exlr8.zig");

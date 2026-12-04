@@ -1,5 +1,4 @@
 //! Flash Next's MTP drafts on CUDA (Python qwen4_exp/cuda/mtp.py): the head, its draft chains and verify windows.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
@@ -10,7 +9,6 @@ const prompt = @import("cuda_prompt.zig");
 const gdn = @import("cuda_gdn.zig");
 const engine_widths = @import("cuda_widths.zig");
 const mtp_bytes = @import("cuda_mtp_bytes.zig");
-
 const dims = wt.dims;
 const streams = wt.streams;
 const wide = wt.wide;
@@ -26,7 +24,6 @@ const index_dim = wt.index_dim;
 const ple_tail_n = wt.ple_tail_n;
 const Q4 = wt.Q4;
 const HcW = wt.HcW;
-
 pub const Sampling = lanes.sampling.Sampling;
 pub const max_chain: usize = 15;
 pub const default_depth: usize = 6;
@@ -34,7 +31,6 @@ pub const default_depth_greedy: usize = 8;
 pub fn firstEarly() bool {
     return @import("sys").environment.read(bool, "TF_FLASHNEXT_FIRST_EARLY", true) catch true;
 }
-
 /// The chain a stream drafts at most: `greedy` for greedy streams (no sampling or temperature 0), else `depth`.
 pub fn depthFor(sm: ?Sampling, depth: usize, greedy: usize) usize {
     return if (isSampled(sm)) depth else greedy;
@@ -273,6 +269,7 @@ pub const Head = struct {
     split: ?cuda.DeviceBuffer,
     draw_batch: @import("cuda_draw_batch.zig").Batch,
     topk_fn: cuda.Function, // fn_row_topk: a row's top_k candidates as drawRow ranks them (cuda_mtp_draw.zig)
+    topk_split: ?@import("cuda_mtp_draw.zig").TopkSplit = null,
 
     pub fn init(
         gpa: std.mem.Allocator,
@@ -348,6 +345,8 @@ pub const Head = struct {
         h.split = try cuda.DeviceBuffer.fromHost(driver, zeros);
         errdefer h.split.?.free();
         h.topk_fn = try h.module.function("fn_row_topk");
+        h.topk_split = try @import("cuda_mtp_draw.zig").TopkSplit.load(driver, h.module);
+        errdefer if (h.topk_split) |*ts| ts.deinit();
         h.draw_batch = try @import("cuda_draw_batch.zig").Batch.init(gpa, driver, batch_on, h.ids.len);
         return h;
     }
@@ -359,6 +358,7 @@ pub const Head = struct {
 
     pub fn deinit(h: *Head) void {
         h.draw_batch.deinit(h.gpa);
+        if (h.topk_split) |*ts| ts.deinit();
         if (h.split) |*b| b.free();
         h.module.unload();
         h.draft.free();
@@ -410,6 +410,7 @@ pub const Head = struct {
 
     /// Each of `rows` rows' `k` best of its first `v` values (fn_row_topk): bf16 bits to out_v, columns to out_c.
     pub fn topk(h: *const Head, stream: cuda.Stream, scores: u64, v: usize, ld: usize, rows: usize, k: usize, out_v: u64, out_c: u64) !void {
+        if (h.topk_split) |ts| if (rows > 0 and rows <= round_rows and k > 0 and k <= 64) return ts.run(stream, scores, v, ld, rows, k, out_v, out_c);
         var a: cuda.Args = .{};
         a.add(scores);
         a.add(cint(v));

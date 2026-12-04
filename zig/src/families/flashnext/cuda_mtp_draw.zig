@@ -16,6 +16,51 @@ const full: Scores = .{ .vocab = vocab, .logical = vocab, .stride = vocab };
 /// A sampled draw with top_k up to this reads candidates; a wider one (or top_k 0) downloads its whole row.
 pub const topk_max: usize = 64;
 
+/// Multi-block exact top-K (20 blocks/row, zero histogram atomics): cc 11.0 default on, TF_THOR_TOPK_SPLIT=0 off.
+pub const TopkSplit = struct {
+    part_fn: cuda.Function,
+    merge_fn: cuda.Function,
+    buf: cuda.DeviceBuffer,
+
+    const parts: usize = 20;
+    const keys_bytes: usize = mtp.round_rows * parts * topk_max * 8;
+    const bad_bytes: usize = mtp.round_rows * parts * 4;
+
+    pub fn load(d: *const cuda.Driver, mod: cuda.Module) !?TopkSplit {
+        if (std.c.getenv("TF_THOR_TOPK_SPLIT")) |v| if (std.mem.eql(u8, std.mem.span(v), "0")) return null;
+        if ((d.currentCapability() catch 0) != 110) return null;
+        const pf = mod.function("fn_row_topk_part") catch return null;
+        const mf = mod.function("fn_row_topk_merge") catch return null;
+        return .{ .part_fn = pf, .merge_fn = mf, .buf = try cuda.DeviceBuffer.alloc(d, keys_bytes + bad_bytes) };
+    }
+
+    pub fn deinit(t: *TopkSplit) void {
+        t.buf.free();
+    }
+
+    pub fn run(t: TopkSplit, st: cuda.Stream, scores: u64, v: usize, ld: usize, rows: usize, k: usize, out_v: u64, out_c: u64) !void {
+        const pk = t.buf.ptr;
+        const pb = pk + keys_bytes;
+        var a: cuda.Args = .{};
+        a.add(scores);
+        a.add(@as(c_int, @intCast(v)));
+        a.add(@as(c_longlong, @intCast(ld)));
+        a.add(@as(c_int, @intCast(k)));
+        a.add(pk);
+        a.add(pb);
+        try cuda.launch.launch(t.part_fn, .{ .grid = .{ .x = @intCast(rows), .y = parts }, .block = .{ .x = 256 } }, st, &a);
+        var b: cuda.Args = .{};
+        b.add(scores);
+        b.add(@as(c_longlong, @intCast(ld)));
+        b.add(@as(c_int, @intCast(k)));
+        b.add(pk);
+        b.add(pb);
+        b.add(out_v);
+        b.add(out_c);
+        try cuda.launch.launch(t.merge_fn, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, st, &b);
+    }
+};
+
 /// On by default (the same draws); TF_FLASHNEXT_GPU_TOPK=0 downloads whole rows.
 pub fn on() bool {
     // the startup check refused every malformed value already, so a plain default stands here

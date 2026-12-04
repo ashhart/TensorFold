@@ -301,6 +301,13 @@ FUSE_DECODE(BF16, 16, true)
 FUSE_DECODE(BF16, 32, false)
 FUSE_DECODE(BF16, 32, true)
 #undef FUSE_DECODE
+// Half-column fused decode (BN=32, BM=16): doubles CTAs (32->64 on N=2048) on 20 SMs, identical slice order.
+#define FUSE_HALF(MODE, F32) \
+    template __global__ void qmmf_kernel<MODE, 16, 32, 1, 4, 4, F32, false, true>( \
+        const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
+        void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+FUSE_HALF(MXFP8, false) FUSE_HALF(MXFP8, true) FUSE_HALF(BF16, false) FUSE_HALF(BF16, true)
+#undef FUSE_HALF
 // 48-row decode tile (M in 33..48): identical m16n8k16 chains and slice order as BM=64, 25% less padded work.
 #define BM48_INST(MODE, F32, CLUSTER, FUSE) \
     template __global__ void qmmf_kernel<MODE, 48, 64, 1, 4, 4, F32, CLUSTER, FUSE>( \
