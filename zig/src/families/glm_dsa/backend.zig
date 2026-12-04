@@ -41,17 +41,23 @@ pub const Backend = struct {
     }
 
     pub fn backend(b: *Backend) be.Backend {
-        return .{ .ptr = b, .vtable = &.{ .prefill = prefill, .first = firstFn, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true } };
+        return .{ .ptr = b, .vtable = &.{ .prefill = prefill, .first = firstFn, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .probabilities = probabilities, .release = release, .reports_fill = true } };
     }
 
-    /// Windows of up to 16 rows (each row's bits whatever shares its forward), MTP chains, streams in one forward.
+    /// Windows of up to 16 rows (each row's bits whatever shares its forward), MTP/DFlash2 chains, streams in one forward.
     pub fn facts(b: *const Backend) lanes.Model {
+        const is_df = b.e.dflash != null;
         return .{
             .exact_width = R,
             .first_copy_rows = 4,
             .mtp = b.e.hasMtp(),
             .speculate = b.e.hasMtp(),
             .speculate_early = false,
+            .fixed_draft_block = is_df,
+            .allocate_shared_drafts = is_df,
+            .shared_drafts = if (is_df) eng.max_depth else 0,
+            .draft_probabilities = is_df,
+            .shared_step_ms = if (is_df) 0.0 else null,
             .gpu_tokens = false,
             .plain_guard = true,
             .drafts = eng.max_depth,
@@ -224,6 +230,22 @@ pub const Backend = struct {
         try fl.draft(b.e, b.reqs.items);
     }
 
+    fn probabilities(ptr: *anyopaque, s: *Stream, out: []f64) anyerror!bool {
+        const b = self(ptr);
+        if (b.e.dflash == null) return false;
+        const i = b.slotOf(s) catch return false;
+        const ps = b.e.heldProbs(i);
+        if (ps.len == 0) return false;
+        const n = @min(out.len, ps.len);
+        var chain: f64 = 1.0;
+        for (out[0..n], ps[0..n]) |*dst, p| {
+            chain *= p;
+            dst.* = chain;
+        }
+        for (out[n..]) |*dst| dst.* = 0.0;
+        return true;
+    }
+
     fn release(ptr: *anyopaque, s: *Stream) void {
         const b = self(ptr);
         const kv = b.by.fetchRemove(s) orelse return;
@@ -239,7 +261,9 @@ pub const Backend = struct {
         var at: u32 = 0;
         var first: u32 = 0;
         while (at < prompt.len) : (at += R) first = (try fl.chunk(e, 0, at, R, false)) orelse first;
-        var toks: [R]u32 = @splat(first);
+        var toks: [R]u32 = undefined;
+        toks[0] = first;
+        for (1..R) |j| toks[j] = prompt[(j * 5 + 3) % prompt.len];
         var picks: [R]u32 = undefined;
         for (0..R) |w| {
             var best: f64 = std.math.inf(f64);
@@ -266,7 +290,11 @@ pub const Backend = struct {
                 try fl.window(e, &.{.{ .slot = 0, .tokens = toks[0..1] }}, &picks);
                 try fl.keep(e, 0, 1);
             }
-            b.head_ms = @max(0.1, (four - one) / @as(f64, eng.max_depth - 1));
+            if (e.dflash != null) {
+                b.head_ms = @max(0.1, four / @as(f64, eng.max_depth));
+            } else {
+                b.head_ms = @max(0.1, (four - one) / @as(f64, eng.max_depth - 1));
+            }
         }
         fl.release(e, 0);
         b.timed = true;

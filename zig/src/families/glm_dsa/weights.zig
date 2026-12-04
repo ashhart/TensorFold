@@ -17,9 +17,10 @@ pub const Attn = struct {
     x_jobs: pack.Range,
     q_b: pack.Linear,
     wq_b: ?pack.Rows,
-    /// kv_b's rows for this Mac's heads (FP8 128x128 blocks): W_uk read by the absorb kernel, W_uv as jobs.
+    /// kv_b's rows for this Mac's heads (FP8 128x128 blocks or BF16): W_uk read by absorb, W_uv as jobs.
     kvb_w: u64,
     kvb_s: u64,
+    kvb_bf16: bool = false,
     uv_jobs: pack.Range,
     o: pack.Linear,
     q_norm: u64,
@@ -52,9 +53,18 @@ pub const Moe = struct {
     experts: []Expert,
 };
 
+pub const Exl3Moe = struct {
+    router: pack.Rows,
+    bias: u64,
+    shared_gate: pack.Rows,
+    shared_up: pack.Rows,
+    shared_down: pack.Rows,
+};
+
 pub const Mlp = union(enum) {
     dense: struct { gate: pack.Linear, up: pack.Linear, down: pack.Linear },
     moe: Moe,
+    exl3_moe: Exl3Moe,
 };
 
 pub const Layer = struct {

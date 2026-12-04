@@ -3,7 +3,7 @@
 using namespace metal;
 
 // Formats as the record numbers them; 12 is int4 g32 in the input-sharded layout (q4 [in/128, out, 64]).
-constant constexpr uint TF_INT4 = 2, TF_MXFP8 = 3, TF_FP8_BLOCK = 4, TF_FP8_ROW = 5, TF_BF16 = 6, TF_FP32 = 7, TF_INT4_IN = 12;
+constant constexpr uint TF_INT4 = 2, TF_MXFP8 = 3, TF_FP8_BLOCK = 4, TF_FP8_ROW = 5, TF_BF16 = 6, TF_FP32 = 7, TF_INT4_IN = 12, TF_INT4_TILE = 14, TF_FP8_TILE = 15;
 
 // Rows [out0, out0 + outs) of one matrix over its inputs [in0, in0 + ins); w and s are byte offsets into W.
 struct TfDenseJob {
@@ -38,6 +38,26 @@ inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c
       const ushort q = *reinterpret_cast<const device ushort*>(W + j.w + g * 64 + (i % 128) / 2);
       const float s = float(*reinterpret_cast<const device half*>(W + j.s + 2 * (g * 4 + (i % 128) / 32)));
       for (uint n = 0; n < 4; ++n) w[n] = float(int((q >> (4 * n)) & 15u) - 8) * s;
+      break;
+    }
+    case TF_INT4_TILE: {
+      const uint nt = o >> 5, rr = o & 31u, g = rr >> 3, hy = rr & 7u;
+      const uint kt = i >> 5, in32 = i & 31u, q_idx = (in32 & 15u) >> 2, hi = (in32 >= 16u) ? 16u : 0u;
+      const uint k_tiles = j.in_total >> 5;
+      const ulong base = (ulong(nt) * k_tiles + kt) * 128ul + g * 32u + hy * 4u + q_idx;
+      const uint q = (reinterpret_cast<const device uint*>(W + j.w)[base] >> hi) & 0xFFFFu;
+      const float s = float(reinterpret_cast<const device half*>(W + j.s)[(ulong(nt) * k_tiles + kt) * 32ul + rr]);
+      for (uint n = 0; n < 4; ++n) w[n] = float(int((q >> (4 * n)) & 15u) - 8) * s;
+      break;
+    }
+    case TF_FP8_TILE: {
+      const uint nt = o >> 5, rr = o & 31u, g = rr >> 3, hy = rr & 7u;
+      const uint kt = i >> 4, q_idx = (i & 15u) >> 2;
+      const uint k_tiles = j.in_total >> 4;
+      const ulong base = (ulong(nt) * k_tiles + kt) * 128ul + g * 32u + hy * 4u + q_idx;
+      const uint q = reinterpret_cast<const device uint*>(W + j.w)[base];
+      const float s = reinterpret_cast<const device float*>(W + j.s)[o];
+      for (uint n = 0; n < 4; ++n) w[n] = tf_e4m3((q >> (8 * n)) & 0xFFu) * s;
       break;
     }
     case TF_MXFP8: {
