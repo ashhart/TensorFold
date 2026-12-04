@@ -344,7 +344,7 @@ test "exl3 prompt: mul1 FP16 dispatch retains caller output and the no-shared-ex
     const p: ex.prompt.Kernels = .{ .rotate = function(&d, 11), .gateup = function(&d, 12), .down = function(&d, 13), .gateup_k6 = function(&d, 14), .down_k6 = function(&d, 15), .gateup_k6_mul1 = function(&d, 29), .down_k6_mul1 = function(&d, 30), .gateup_m = @splat(function(&d, 16)), .down_m = @splat(function(&d, 17)) };
     const k: ex.Experts = .{ .mod = undefined, .group = function(&d, 1), .rot_in = function(&d, 2), .grouped = @splat(function(&d, 3)), .gateup = function(&d, 4), .down_combine = function(&d, 5), .prompt = p };
     const router: cuda.grouped.Router = .{ .plan_small = function(&d, 20), .plan_rank = function(&d, 21), .plan_offsets = function(&d, 22), .plan_scatter = function(&d, 23), .plan_rows = function(&d, 24), .plan_rank_rows = function(&d, 25), .plan_scatter_rows = function(&d, 26) };
-    var l: ex.Layer = .{ .gate = 0, .up = 0, .down = 0, .gate_k2 = 0, .up_k2 = 0, .down_k2 = 0, .suh_g = 0, .suh_u = 0, .svh_g = 0, .svh_u = 0, .svh_d = 0, .dims = 512, .width = 256, .experts = 9, .codebook = .mul1, .uniform_k2 = 6, .act_mode = 1 };
+    var l: ex.Layer = .{ .gate = 0, .up = 0, .down = 0, .gate_k2 = 0, .up_k2 = 0, .down_k2 = 0, .suh_g = 0, .suh_u = 0, .svh_g = 0, .svh_u = 0, .suh_d = 0, .svh_d = 0, .dims = 512, .width = 256, .experts = 9, .codebook = .mul1, .uniform_k2 = 6, .act_mode = 1 };
     const sc = try ex.prompt.scratch(4096, l, 40, 8);
     const plan: cuda.grouped.Plan = .{ .items = 10000, .members = 20000, .counts = 30000, .rank = 40000, .hist = 50000 };
     try p.run(&k, router, s, l, 0x200000000, .f16, 520, 0x300000000, 40, sc, plan, 0x400000000, null);
