@@ -5,8 +5,8 @@ const drama3_host = @import("drama3_host.zig");
 
 pub fn steps(b: *std.Build, draft_ids: *std.Build.Module, all: *std.Build.Step) void {
     const host = b.graph.host;
-    const cuda = cuda_build.runtime(b, host, .ReleaseSafe, &.{});
-    const mods = cuda_build.family(b, host, .ReleaseSafe, cuda, draft_ids);
+    const cuda = cuda_build.runtime(b, host, .debug, &.{});
+    const mods = cuda_build.family(b, host, .debug, cuda, draft_ids);
     const step = b.step("test-env-defaults-host", "Documented TF_* environment defaults without devices");
     const native_test = b.createModule(.{
         .root_source_file = b.path("zig/src/native/env_defaults_test.zig"),

@@ -26,7 +26,7 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const module = b.createModule(.{
         .root_source_file = root,
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
         .link_libc = true,
     });
     // The bf16_round wiring skips generated roots, so this one names the module itself.

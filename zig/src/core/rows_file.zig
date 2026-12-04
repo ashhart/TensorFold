@@ -106,6 +106,7 @@ pub const Writer = struct {
     io: IO = .{},
     dest: [1200]u8 = undefined,
     dest_len: usize = 0,
+    drop_cache: bool = true,
 
     pub fn open(dir: []const u8, stem: []const u8, ext: []const u8) !Writer {
         var w: Writer = .{ .fd = -1 };
@@ -163,7 +164,7 @@ pub const Writer = struct {
         trailer.meta_hash = mh.final();
         try put(w.io, w.fd, std.mem.asBytes(&trailer));
         if (sync) try w.io.sync(w.io.ctx, w.fd);
-        if (builtin.os.tag == .linux) {
+        if (builtin.os.tag == .linux and w.drop_cache) {
             _ = platform.c.fdatasync(w.fd);
             _ = posix_fadvise(w.fd, 0, 0, 4); // POSIX_FADV_DONTNEED: written pages leave the cache
         }
