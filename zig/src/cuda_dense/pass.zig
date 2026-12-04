@@ -341,4 +341,13 @@ test "decode step-graph key distinguishes slot, row counts, heads and z while ig
     try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 512, .tokens = &tok_b }}, 1, 0, 1, 16);
     try keyFeatureTaps(&gc, .{ .layers = &.{ 2, 4 }, .buf = 0x5000 });
     try t.expect(!std.mem.eql(u64, kf0, gc.words.items));
+    // Context-length-driven fastSplitZ transition (e.g. 2048 -> 2049) changes nz and forces a distinct graph key.
+    const z_short = m.fastSplitZ(1, 2048);
+    const z_long = m.fastSplitZ(1, 2049);
+    try t.expect(z_short != z_long);
+    try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 2047, .tokens = &tok_a }}, 1, 0, 1, z_short);
+    const kz0 = try t.allocator.dupe(u64, gc.words.items);
+    defer t.allocator.free(kz0);
+    try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 2048, .tokens = &tok_a }}, 1, 0, 1, z_long);
+    try t.expect(!std.mem.eql(u64, kz0, gc.words.items));
 }
