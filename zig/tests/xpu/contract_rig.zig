@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0, dsp, dsp_up, probe_dsp, ds_sum, ds_add, ds_silu, ds_gate, ds_tie, ds_merge, ds_math };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0, dsp, dsp_up, probe_dsp, ds_sum, ds_add, ds_silu, ds_gate, ds_tie, ds_merge, ds_math, vit, vit_kblock, vit_round, vit_sum, vit_score, vit_sign, vit_merge, vit_pos, vit_probe };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -79,6 +79,15 @@ pub fn blob(i: Image) []const u8 {
         .experts_act_mid => &images.experts_act_mid,
         .experts_scatter => &images.experts_scatter,
         .experts_combine => &images.experts_combine,
+        .vit => &images.inkling2_vision,
+        .vit_kblock => &images.contract_inkling2_vision_c_kblock,
+        .vit_round => &images.contract_inkling2_vision_c_round,
+        .vit_sum => &images.contract_inkling2_vision_c_sum,
+        .vit_score => &images.contract_inkling2_vision_c_score,
+        .vit_sign => &images.contract_inkling2_vision_c_sign,
+        .vit_merge => &images.contract_inkling2_vision_c_merge,
+        .vit_pos => &images.contract_inkling2_vision_c_pos,
+        .vit_probe => &images.contract_probe_vision,
     };
 }
 
@@ -145,6 +154,15 @@ pub const Dev = struct {
     pp_trunc: xpu.Module,
     pp_denorm: xpu.Module,
     experts: [9]xpu.Module, // Inkling 2 experts: the image, the frozen baseline, controls, probes, three faulty builds
+    vit: xpu.Module,
+    vit_kblock: xpu.Module,
+    vit_round: xpu.Module,
+    vit_sum: xpu.Module,
+    vit_score: xpu.Module,
+    vit_sign: xpu.Module,
+    vit_merge: xpu.Module,
+    vit_pos: xpu.Module,
+    vit_probe: xpu.Module,
 
     /// Opens the card `ordinal` names, else the first Arc card, and loads every image; `self` stays where it is.
     pub fn init(self: *Dev, ordinal: ?u32) !void {
@@ -203,6 +221,7 @@ pub const Dev = struct {
         self.c_fold = try self.load(.c_fold);
         self.c_math = try self.load(.c_math);
         inline for (.{ "pp", "pp_slices", "pp_trunc", "pp_denorm" }) |f| @field(self, f) = try self.load(@field(Image, f));
+        inline for (.{ "vit", "vit_kblock", "vit_round", "vit_sum", "vit_score", "vit_sign", "vit_merge", "vit_pos", "vit_probe" }) |f| @field(self, f) = try self.load(@field(Image, f));
         self.builtins = try self.load(.builtins);
         self.probe_glue = try self.load(.probe_glue);
         self.prep_rsqrt = try self.load(.prep_rsqrt);
@@ -224,6 +243,7 @@ pub const Dev = struct {
         self.flashnext_fp8.unload();
         self.flashnext_ultra.unload();
         self.tfq6.unload();
+        inline for (.{ "vit_probe", "vit_pos", "vit_merge", "vit_sign", "vit_score", "vit_sum", "vit_round", "vit_kblock", "vit" }) |f| @field(self, f).unload();
         inline for (.{ "pp_denorm", "pp_trunc", "pp_slices", "pp" }) |f| @field(self, f).unload();
         for (&self.experts) |*m| m.unload();
         self.prep_sqrt.unload();
@@ -337,6 +357,15 @@ pub const Dev = struct {
             .pp_trunc => &self.pp_trunc,
             .pp_denorm => &self.pp_denorm,
             .experts, .experts_upstream, .experts_controls, .experts_probe, .experts_act_round, .experts_act_trunc, .experts_act_mid, .experts_scatter, .experts_combine => &self.experts[@backingInt(i) - @backingInt(Image.experts)],
+            .vit => &self.vit,
+            .vit_kblock => &self.vit_kblock,
+            .vit_round => &self.vit_round,
+            .vit_sum => &self.vit_sum,
+            .vit_score => &self.vit_score,
+            .vit_sign => &self.vit_sign,
+            .vit_merge => &self.vit_merge,
+            .vit_pos => &self.vit_pos,
+            .vit_probe => &self.vit_probe,
         };
     }
 

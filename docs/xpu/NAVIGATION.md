@@ -343,3 +343,4 @@ sampled requests. `zig build test` covers the core.
 When changing a kernel, the quickest honest check is: `xpu-qwen27` with `XPU_VERIFY_TEST=1`,
 `XPU_DRAFTER=<drafter dir> XPU_TREE=15` and `XPU_MULTI_TEST=<n>` on real token ids (not `--bench`), then
 `bench_concurrent.py --alone --serial` against a running server.
+- Inkling 2 image tower on XPU (X7): `zig/kernels/xpu/inkling2/vision*.h`, `families/inkling2/xpu_vision.zig`, `tests/xpu/contract_inkling2_vision*.zig`, `tests/xpu/vision_run.zig` (`tf-xpu-vision-run`); docs/kernel-contract.md.
