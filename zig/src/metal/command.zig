@@ -237,8 +237,23 @@ pub const BlitEncoder = struct {
     }
 
     pub fn fill(self: BlitEncoder, buffer: Buffer, offset: usize, size: usize, value: u8) void {
-        if (self.slot()) |s| return s.fill(self.id, buffer.id, offset, size, value);
-        objc.msg(void, self.id, "fillBuffer:range:value:", .{ buffer.id, types.Range{ .location = offset, .length = size }, value });
+        // A single large fill can silently leave bytes above 4 GiB untouched on Apple GPUs.
+        var remaining: types.Range = .{ .location = offset, .length = size };
+        while (nextFill(&remaining)) |part| {
+            if (self.slot()) |s| {
+                s.fill(self.id, buffer.id, part.location, part.length, value);
+            } else {
+                objc.msg(void, self.id, "fillBuffer:range:value:", .{ buffer.id, part, value });
+            }
+        }
+    }
+
+    fn nextFill(remaining: *types.Range) ?types.Range {
+        if (remaining.length == 0) return null;
+        const part: types.Range = .{ .location = remaining.location, .length = @min(remaining.length, 1 << 30) };
+        remaining.location += part.length;
+        remaining.length -= part.length;
+        return part;
     }
 
     pub fn end(self: BlitEncoder) void {
@@ -364,4 +379,19 @@ pub const ComputeEncoder = struct {
 
 test "Metal submission: target and draft dispatches keep their order across fences" {
     try @import("command_recording_test.zig").check(ComputeEncoder);
+}
+
+test "Metal blit fills cover long buffers and high offsets without wrapping" {
+    const gib: usize = 1 << 30;
+    const offset: usize = gib * 5 + 16;
+    for ([_]usize{ 0, 1, gib - 1, gib, gib + 1, 25 * gib + 123456 }) |length| {
+        var remaining: types.Range = .{ .location = offset, .length = length };
+        var covered: usize = 0;
+        while (BlitEncoder.nextFill(&remaining)) |part| {
+            try std.testing.expectEqual(offset + covered, part.location);
+            try std.testing.expect(part.length > 0 and part.length <= gib);
+            covered += part.length;
+        }
+        try std.testing.expectEqual(length, covered);
+    }
 }
