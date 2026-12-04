@@ -17,9 +17,7 @@ const prompt_pair = @import("cuda_prompt_pair.zig");
 const Engine = engine.Engine;
 const repetition = @import("cuda_repetition.zig");
 const processor_wire = @import("cuda_processor_wire.zig");
-
 pub const Kind = enum(u32) { begin = 1, prefill, verify, keep, draft, end, drop, release, chunk, shared, image, block, many, redraw, idle, snapshots, pool, form, cuts, processor, disk };
-
 /// One step as it crosses: 64 bytes, then `n` u32 ids.
 pub const Header = extern struct {
     kind: u32,
@@ -33,12 +31,10 @@ pub const Header = extern struct {
     min_p: f64 = 0,
     top_k: u32 = 0, // begin: top_k; chunk: the prompt's length
     slot: u32 = 0, // the stream's sequence the step runs on (Engine.bind)
-
     comptime {
         std.debug.assert(@sizeOf(Header) == 64);
     }
 };
-
 /// tf_glm_put_words' argument: a step's header (16 words) and up to `put_ids` ids.
 pub const Words = extern struct { w: [96]u32 };
 /// Ids the first broadcast of a step carries beside its header: a window's, or a block's reqs, in one message.
