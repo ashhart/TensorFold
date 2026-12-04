@@ -260,7 +260,7 @@ pub fn Pass(comptime Tri: type) type {
                 // the three in one kernel a value head: the same per-row op sequences, no fp32 rows through memory
                 const st = self.seq.state[li].ptr;
                 const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = if (keep.state_out != 0) keep.state_out else st, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
-                if (self.k.thor_gdn != null and h.eql(.full) and cuts[0].row == 0 and cuts[1].row == 0) try self.k.thor_gdn.?.launch(self.stream, in, n, s.gout, s.gxs, s.gq) else try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
+                if (self.k.thor_gdn != null and h.eql(.full)) try self.k.thor_gdn.?.launchCuts(g.fused, self.stream, in, n, s.gout, s.gxs, s.gq) else try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
             } else if (self.lanes.len == 0 and keep.log != 0) {
                 // pending rows (one GPU, whole heads: --tp refuses them): the window goes into the log after them
                 try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
@@ -554,7 +554,7 @@ pub fn Pass(comptime Tri: type) type {
                 self.zero_slices = false;
                 if (layer + 1 == self.m.layers.len and self.unreadTail()) break;
                 if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
-                    try self.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, lw.mlp_hc.scale.ptr, s.norm, eps, sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+                    try hc.writebackNormSlices(self, lw.mlp_hc, sl.stride, n, sl.count, zero);
                     try hc.readoutNative(self, lw.mlp_hc, 0, n);
                 } else {
                     if (!try thor_pass.writebackSlices(self, sl.stride, n, sl.count, zero)) try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);

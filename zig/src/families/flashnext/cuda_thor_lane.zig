@@ -10,8 +10,14 @@ const wt = @import("cuda_prompt_wt.zig");
 
 const Q4 = wt.Q4;
 
-/// The marked faces of one layer, in production's order (hc down omitted on purpose).
-fn faces(l: *const load.Layer, out: *[9]?*const Q4) []const ?*const Q4 {
+fn hcDownWanted() bool {
+    const v = std.c.getenv("TF_THOR_LANE_HC_DOWN") orelse return true;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
+
+/// The marked faces of one layer: always production's up/dense faces, plus hc down when ThorHc does not own them
+/// (35B dims=2048 or MXFP8 HC weights, gated by TF_THOR_LANE_HC_DOWN=0 kill switch).
+fn faces(l: *const load.Layer, out: *[11]?*const Q4, with_hc_down: bool) []const ?*const Q4 {
     out.* = @splat(null);
     out[0] = &l.attn_hc.up;
     out[1] = &l.mlp_hc.up;
@@ -22,6 +28,14 @@ fn faces(l: *const load.Layer, out: *[9]?*const Q4) []const ?*const Q4 {
     if (l.native_experts) |*e| for (&e.shared, 0..) |*q, i| {
         out[6 + i] = q;
     };
+    if (with_hc_down) {
+        if (l.attn_hc.down.native) |w| if (wt.dims == 2048 or w.mode == .mxfp8) {
+            out[9] = &l.attn_hc.down;
+        };
+        if (l.mlp_hc.down.native) |w| if (wt.dims == 2048 or w.mode == .mxfp8) {
+            out[10] = &l.mlp_hc.down;
+        };
+    }
     return out[0..];
 }
 
@@ -32,9 +46,11 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, lane: *cuda.qmmf.Lane, d: *con
     const began = std.Io.Clock.awake.now(io).toNanoseconds();
     var list: std.ArrayList(*const Q4) = .empty;
     defer list.deinit(gpa);
-    var buf: [9]?*const Q4 = undefined;
-    for (layers) |*l| for (faces(l, &buf)) |q| if (q) |p| if (p.native != null) try list.append(gpa, p);
+    const with_hc_down = hcDownWanted();
+    var buf: [11]?*const Q4 = undefined;
+    for (layers) |*l| for (faces(l, &buf, with_hc_down)) |q| if (q) |p| if (p.native != null) try list.append(gpa, p);
     if (mixer.up.native != null) try list.append(gpa, &mixer.up);
+    if (with_hc_down) if (mixer.down.native) |w| if (wt.dims == 2048 or w.mode == .mxfp8) try list.append(gpa, &mixer.down);
     var kmax: usize = 0;
     var nmax: usize = 0;
     for (list.items) |p| {
@@ -66,16 +82,16 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, lane: *cuda.qmmf.Lane, d: *con
     lane.thor = t;
 }
 
-/// AGX Thor's solo prompt rows when TF_FLASHNEXT_CHUNK_SOLO is unset: 11264 (3 passes @ 32k, 1 pass @ 8k,
-/// keeping 28.1 GiB BF16 KV cold and >= 26.1 GiB pure KV even with --prompt-cache-gib 2, safely >= 25.3 GiB floor;
-/// TF_FLASHNEXT_CHUNK_SOLO=16384 reaches 2 passes @ 32k with 25.7 GiB KV when prompt cache is 0).
-pub const thor_chunk: usize = 11264;
+/// AGX Thor's solo prompt rows when TF_FLASHNEXT_CHUNK_SOLO is unset: 11264 on 80B (3 passes @ 32k, keeping >= 26.1 GiB
+/// pure BF16 KV >= 25.3 GiB floor) and 16384 on 35B (2 passes @ 32k; 26.4 GiB weights leave ~79 GiB free -> full 33.7 GiB
+/// 5x262k BF16 KV).
+pub const thor_chunk: usize = if (wt.dims == 2048) 16384 else 11264;
 pub fn defaultChunk(capability: u32) ?usize {
     return if (capability == cuda.thor_lane.capability) thor_chunk else null;
 }
 
-test "Thor's pass: 11264 rows on compute capability 11.0 only" {
-    try std.testing.expectEqual(@as(?usize, 11264), defaultChunk(110));
+test "Thor's pass: 11264 (80B) or 16384 (35B) rows on compute capability 11.0 only" {
+    try std.testing.expectEqual(@as(?usize, thor_chunk), defaultChunk(110));
     try std.testing.expectEqual(@as(?usize, null), defaultChunk(121));
     try std.testing.expectEqual(@as(?usize, null), defaultChunk(0));
 }

@@ -31,8 +31,8 @@ pub fn cuts(p: anytype, li: usize, fused: bool) ![parts.max_marks]gdn_fused.Cut 
     var c: [parts.max_marks]gdn_fused.Cut = .{ .{}, .{} };
     for (p.hooks.marks, 0..) |m, i| if (cutOf(p, m)) |cut| {
         if (!fused) return error.UnexpectedTensor;
-        c[i] = .{ .row = @intCast(cut), .state = m.base + snap_at.state(li) };
         const dst = m.base + snap_at.conv(li);
+        c[i] = .{ .row = @intCast(cut), .state = m.base + snap_at.state(li), .conv = dst };
         try p.copy(dst, p.seq.conv[li].ptr, snap_at.conv_size);
         try p.shiftWindow(dst, p.s.proj, gdn.proj_width, cut, gdn.taps - 1, gdn.conv_dim);
     };

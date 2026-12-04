@@ -292,7 +292,7 @@ pub const Lane = struct {
     }
     /// matmul() writing y as `out` says: bf16, or fp32.
     pub fn matmulOut(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, out: Out, part: u64) !void {
-        if (m >= 64 and (w.mode == .mxfp8 or w.mode == .bf16)) if (l.thor) |t| if (t.takes(s, m, w, if (m == 1) w.k else ldx)) return t.run(s, x, if (m == 1) w.k else ldx, m, w, y, out);
+        if (m >= 64 and (w.mode == .mxfp8 or w.mode == .bf16)) if (l.thor) |t| if (t.takesOut(s, m, w, if (m == 1) w.k else ldx, out)) return t.run(s, x, if (m == 1) w.k else ldx, m, w, y, out);
         const p = planFor(m, w, l.clusters);
         if (p.reduce and part == 0) return error.MissingLanePart;
         const set = (if (out == .f32) l.f32_fns else l.fns)[modeIndex(w.mode)];

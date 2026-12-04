@@ -129,6 +129,9 @@ pub const Kernels = struct {
     thor_scores: ?thor_scores.ThorScores = null,
     /// Minimum row count for bit-exact writeback+normalize fusion (cc 11.0 default 1; TF_THOR_HC_FUSE_DEC=0 keeps 64).
     hc_fuse_min: usize = 64,
+    /// AGX Thor prompt MoE slot format & lean writebacks (also used on 35B dims=2048 where thor_hc is null).
+    thor_moe_slots: thor_hc.Slots = .fp32,
+    thor_hc_lean: bool = false,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -223,14 +226,24 @@ pub const Kernels = struct {
         if (k.thor_gdn != null) std.log.info("prompt DeltaNet: thor tcgen05 chunked delta rule (cc 11.0 default; {s}=0 keeps fn_gdn_fused)", .{thor_gdn.env});
         k.thor_hc = try thor_hc.ThorHc.load(d);
         errdefer if (k.thor_hc) |*t| t.unload();
+        k.thor_hc_lean = cur_cap == 110 and thor_hc.wanted(if (std.c.getenv(thor_hc.lean_env)) |v| std.mem.span(v) else null);
+        k.thor_moe_slots = if (cur_cap == 110) try thor_hc.slotsFrom(if (std.c.getenv(thor_hc.slots_env)) |v| std.mem.span(v) else null) else .fp32;
         if (k.thor_hc != null) std.log.info("prompt hyper-connection read-out: thor tcgen05 from {d} rows (cc 11.0 default; {s}=0 keeps lane)", .{ thor_hc.min_rows, thor_hc.env });
         if (k.thor_hc) |*h| {
             if (h.slots == .bf16) {
                 const y16 = if (k.thor) |*t| try t.useY16() else false;
                 if (y16) {
                     std.log.info("prompt MoE combine: bf16 routed slots ({s}=fp32 kill switch; store {s})", .{ thor_hc.slots_env, @tagName(k.thor.?.y16_store) });
-                } else h.slots = .fp32;
+                } else {
+                    h.slots = .fp32;
+                    k.thor_moe_slots = .fp32;
+                }
             }
+        } else if (cur_cap == 110 and wt.dims == 2048 and k.thor_moe_slots == .bf16) {
+            const y16 = if (k.thor) |*t| try t.useY16() else false;
+            if (y16) {
+                std.log.info("prompt MoE combine (35B): bf16 routed slots ({s}=fp32 kill switch; store {s})", .{ thor_hc.slots_env, @tagName(k.thor.?.y16_store) });
+            } else k.thor_moe_slots = .fp32;
         }
         k.thor_attn = try thor_attn.ThorAttn.load(d);
         errdefer if (k.thor_attn) |*t| t.unload();

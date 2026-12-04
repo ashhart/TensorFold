@@ -48,7 +48,28 @@ pub fn writebackNorm(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     }
     const y = s.y + r0 * s.slots * dims * 4;
     const wts = s.wts + r0 * s.slots * 4;
+    const y16 = pass.y16;
+    const shared: u64 = if (pass.shared_direct) s.shared_out + r0 * dims * 4 else 0;
+    pass.y16 = false;
+    pass.shared_direct = false;
+    if (dims == 2048 and pass.tri.own != null) {
+        return pass.tri.own.?.hcWritebackNormMoeD8Lean(pass.stream, h, pss, inj, y, wts, shared, scale, norm, eps, n, s.slots - 1, s.slots, y16);
+    }
+    if (y16) try @import("cuda_thor_pass.zig").settleY16(pass, r0, n);
+    if (shared != 0) {
+        pass.shared_direct = true;
+        try @import("cuda_thor_pass.zig").settleShared(pass, r0, n);
+    }
     try pass.tri.hcWritebackNorm(h, h, pss, dummy, inj, y, wts, scale, norm, eps, rs, n, dims, streams, 2, s.slots - 1, s.slots, 1);
+}
+
+/// Fused slices writeback+normalize (skips zero slice reads on 35B when lean is enabled).
+pub fn writebackNormSlices(pass: anytype, hc_w: wt.HcW, stride: usize, n: usize, count: usize, zero: bool) !void {
+    const s = pass.s;
+    if (dims == 2048 and pass.tri.own != null) {
+        return pass.tri.own.?.hcWritebackNormSlicesD8Lean(pass.stream, s.h, s.pss, s.part, s.inj, stride, hc_w.scale.ptr, s.norm, eps, n, count, zero and pass.k.thor_hc_lean);
+    }
+    try pass.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, hc_w.scale.ptr, s.norm, eps, stride, n, dims, streams, 4, 1, 1, count);
 }
 
 /// A native read-out over rows [r0, r0 + n) whose normed rows are in: down, act and gates, up, the mix.

@@ -43,8 +43,13 @@ pub fn writebackSlices(pass: anytype, stride: usize, n: usize, count: usize, zer
 pub fn settleY16(pass: anytype, r0: usize, n: usize) !void {
     if (!pass.y16) return;
     pass.y16 = false;
-    const th = pass.k.thor_hc orelse return error.NativeGlueRequired;
-    try th.widenY16(pass.stream, pass.s.y + r0 * pass.s.slots * dims * 4, n);
+    const y = pass.s.y + r0 * pass.s.slots * dims * 4;
+    if (pass.k.thor_hc) |th| return th.widenY16(pass.stream, y, n);
+    if (dims == 2048) {
+        const glue = pass.tri.own orelse return error.NativeGlueRequired;
+        return glue.y16WidenD8(pass.stream, y, n, pass.s.slots);
+    }
+    return error.NativeGlueRequired;
 }
 
 /// Scatter shared_out into `s.y`'s last slot when another reader of `s.y` precedes thor_hc.writebackMoe.
@@ -71,17 +76,17 @@ pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.H
     return true;
 }
 
-/// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for thor_hc.writebackMoe.
+/// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for writeback.
 pub fn wantsY16(pass: anytype, world: usize, n: usize, pt: usize, l: cuda.experts.Layer) bool {
-    const th = pass.k.thor_hc orelse return false;
     const t = pass.k.thor orelse return false;
-    return th.slots == .bf16 and t.y16 != null and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots and pt == 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
+    const ok_wb = if (pass.k.thor_hc) |th| th.slots == .bf16 else (dims == 2048 and pass.k.thor_moe_slots == .bf16 and pass.tri.writebackOwned());
+    return ok_wb and t.y16 != null and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots and pt == 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
 }
 
-/// Whether shared expert down skips scatter so thor_hc.writebackMoe reads s.shared_out directly.
+/// Whether shared expert down skips scatter so writeback reads s.shared_out directly.
 pub fn wantsSharedDirect(pass: anytype, st: cuda.Stream, world: usize, n: usize) bool {
-    const th = pass.k.thor_hc orelse return false;
-    return th.lean and st.handle == pass.stream.handle and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
+    const ok_lean = if (pass.k.thor_hc) |th| th.lean else (dims == 2048 and pass.k.thor_hc_lean and pass.tri.writebackOwned());
+    return ok_lean and st.handle == pass.stream.handle and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
 }
 
 /// Prompt indexer block scores via thor_scores on tcgen05 when eligible; returns true if handled.

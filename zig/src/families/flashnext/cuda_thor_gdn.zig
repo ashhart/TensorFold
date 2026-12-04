@@ -12,6 +12,7 @@ const fused = @import("cuda_gdn_fused.zig");
 const eps = @import("cuda_prompt_wt.zig").eps;
 
 pub const env = "TF_THOR_GDN";
+pub const cuts_env = "TF_THOR_GDN_CUTS";
 pub const capability = 110;
 /// Four chain warps (a thread a state row) and eight prep warps.
 pub const threads = 384;
@@ -20,6 +21,11 @@ pub const smem: u32 = 222320;
 
 /// On unless TF_THOR_GDN=0 (the kill switch: fn_gdn_fused).
 pub fn wanted(v: ?[]const u8) bool {
+    return if (v) |s| !std.mem.eql(u8, s, "0") else true;
+}
+
+/// Split marked prompt passes across tcgen05 segments unless TF_THOR_GDN_CUTS=0.
+pub fn cutsWanted(v: ?[]const u8) bool {
     return if (v) |s| !std.mem.eql(u8, s, "0") else true;
 }
 
@@ -33,6 +39,7 @@ pub const ThorGdn = struct {
     mod: cuda.Module,
     f: cuda.Function,
     qk: cuda.Function,
+    cuts_on: bool = true,
 
     /// The kernel on compute capability 11.0 unless TF_THOR_GDN=0; null otherwise.
     pub fn load(d: *const cuda.Driver) !?ThorGdn {
@@ -45,7 +52,8 @@ pub const ThorGdn = struct {
         errdefer mod.unload();
         const f = try mod.function("tf_thor_gdn" ++ sfx);
         try f.allowDynamicShared(smem);
-        return .{ .mod = mod, .f = f, .qk = try mod.function("tf_thor_gdn_qk" ++ sfx) };
+        const cuts_on = cutsWanted(if (std.c.getenv(cuts_env)) |v| std.mem.span(v) else null);
+        return .{ .mod = mod, .f = f, .qk = try mod.function("tf_thor_gdn_qk" ++ sfx), .cuts_on = cuts_on };
     }
 
     pub fn unload(t: *ThorGdn) void {
@@ -69,6 +77,63 @@ pub const ThorGdn = struct {
         a.add(eps);
         for ([_]u64{ out, xs, qk }) |v| a.add(v);
         try cuda.launch.launch(t.f, .{ .grid = .{ .x = gdn.nv }, .block = .{ .x = threads }, .shared = smem }, stream, &a);
+    }
+
+    /// Run a lone prompt pass (with 0, 1, or 2 prompt-cache marks in `in.cuts`) by splitting at marks across tcgen05
+    /// segments (>= 64 rows) and fn_gdn_fused tails (< 64 rows). Each mark's shifted conv window is already at `c.conv`.
+    pub fn launchCuts(t: ThorGdn, fallback: cuda.Function, stream: cuda.Stream, in: fused.In, rows: usize, out: u64, xs: u64, qk: u64) !void {
+        var active: [2]fused.Cut = undefined;
+        var nc: usize = 0;
+        for (in.cuts) |c| {
+            if (c.row == 0) continue;
+            if (!t.cuts_on or c.conv == 0 or c.state == 0 or c.row > rows) return fused.launch(fallback, stream, in, rows, out, xs);
+            active[nc] = c;
+            nc += 1;
+        }
+        if (nc == 0) {
+            if (rows >= 64) return t.launch(stream, in, rows, out, xs, qk);
+            return fused.launch(fallback, stream, in, rows, out, xs);
+        }
+        if (nc == 2 and active[1].row < active[0].row) std.mem.swap(fused.Cut, &active[0], &active[1]);
+        const state_bytes: usize = gdn.nv * gdn.dv * gdn.dk * 4;
+        var start: usize = 0;
+        var cur_state = in.state;
+        var cur_conv = in.conv;
+        for (active[0..nc]) |c| {
+            const stop: usize = c.row;
+            if (stop == start) {
+                if (c.state != cur_state) try stream.d.check(stream.d.api.cuMemcpyDtoDAsync_v2(c.state, cur_state, state_bytes, stream.handle), "cuMemcpyDtoDAsync");
+                cur_conv = c.conv;
+                continue;
+            }
+            const len = stop - start;
+            var seg = in;
+            seg.proj = in.proj + start * gdn.proj_width * 2;
+            seg.conv = cur_conv;
+            seg.state = cur_state;
+            seg.state_out = c.state;
+            seg.cuts = .{ .{}, .{} };
+            const o_off = out + start * gdn.value_dim * 2;
+            const x_off = xs + start * (gdn.value_dim / 32) * 4;
+            if (len >= 64) try t.launch(stream, seg, len, o_off, x_off, qk) else try fused.launch(fallback, stream, seg, len, o_off, x_off);
+            start = stop;
+            cur_state = c.state;
+            cur_conv = c.conv;
+        }
+        if (start < rows) {
+            const len = rows - start;
+            var seg = in;
+            seg.proj = in.proj + start * gdn.proj_width * 2;
+            seg.conv = cur_conv;
+            seg.state = cur_state;
+            seg.state_out = in.state_out;
+            seg.cuts = .{ .{}, .{} };
+            const o_off = out + start * gdn.value_dim * 2;
+            const x_off = xs + start * (gdn.value_dim / 32) * 4;
+            if (len >= 64) try t.launch(stream, seg, len, o_off, x_off, qk) else try fused.launch(fallback, stream, seg, len, o_off, x_off);
+        } else if (in.state_out != cur_state) {
+            try stream.d.check(stream.d.api.cuMemcpyDtoDAsync_v2(in.state_out, cur_state, state_bytes, stream.handle), "cuMemcpyDtoDAsync");
+        }
     }
 };
 

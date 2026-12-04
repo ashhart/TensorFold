@@ -39,8 +39,13 @@ const Fns = struct {
     wbn0: cuda.Function,
     wbn_moe: cuda.Function,
     wbn_slices: cuda.Function,
+    wbn_moe_d8_lean: cuda.Function,
+    wbn_moe16_d8: cuda.Function,
+    wbn_slices_d8_lean: cuda.Function,
+    y16_widen_d8: cuda.Function,
     normalize: cuda.Function,
     normalize_cols: cuda.Function, // fn_hc_normalize's bits over 256-column slices (dims a multiple of 256)
+    dense_mix_vec: cuda.Function, // vectorized uint4 fn_hc_dense_mix8 (D % 512 == 0), exact bits
     dense_mix8: cuda.Function, // fn_hc_dense_mix's bits, a warp a 32-column group, eight a block
     dense_mix: cuda.Function,
     shared_swiglu: cuda.Function,
@@ -136,8 +141,13 @@ pub const Glue = struct {
             .wbn0 = try g.hc.function("fn_hc_writeback_norm0" ++ wbn_sfx),
             .wbn_moe = try g.hc.function("fn_hc_writeback_norm_moe" ++ wbn_sfx),
             .wbn_slices = try g.hc.function("fn_hc_writeback_norm_slices" ++ wbn_sfx),
+            .wbn_moe_d8_lean = try g.hc.function("fn_hc_writeback_norm_moe_d8_lean"),
+            .wbn_moe16_d8 = try g.hc.function("fn_hc_writeback_norm_moe16_d8"),
+            .wbn_slices_d8_lean = try g.hc.function("fn_hc_writeback_norm_slices_d8_lean"),
+            .y16_widen_d8 = try g.hc.function("fn_hc_y16_widen_d8"),
             .normalize = try g.hc.function("fn_hc_normalize"),
             .normalize_cols = try g.hc.function("fn_hc_normalize_cols"),
+            .dense_mix_vec = try g.hc.function("fn_hc_dense_mix_vec"),
             .dense_mix8 = try g.hc.function("fn_hc_dense_mix8"),
             .dense_mix = try g.hc.function("fn_hc_dense_mix"),
             .shared_swiglu = try g.hc.function("fn_shared_swiglu"),
@@ -382,7 +392,7 @@ pub const Glue = struct {
         for ([_]u64{ up, norm, mixed, sums }) |v| args.add(v);
         args.add(int(dims));
         args.add(int(streams));
-        // eight 32-column groups a block, a warp each: fn_hc_dense_mix's bits with an eighth of its blocks
+        if (dims % 512 == 0) return cuda.launch.launch(g.f.dense_mix_vec, .{ .grid = .{ .x = @intCast(rows), .y = @intCast(dims / 512) }, .block = .{ .x = 64 } }, s, &args);
         try cuda.launch.launch(g.f.dense_mix8, .{ .grid = .{ .x = @intCast(rows), .y = @intCast((dims / 32 + 7) / 8) }, .block = .{ .x = 256 } }, s, &args);
     }
 
@@ -489,6 +499,30 @@ pub const Glue = struct {
             },
             else => return error.RowShape,
         }
+    }
+
+    /// 2048-col lean fused MoE writeback+norm (optional V_Y16 bf16 slots + direct shared without scatter).
+    pub fn hcWritebackNormMoeD8Lean(g: *const Glue, s: cuda.Stream, h: u64, pss: u64, inj: u64, y: u64, wts: u64, shared: u64, scale: u64, norm: u64, eps: f32, rows: usize, topk: usize, slots: usize, y16: bool) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, h, pss, inj, y, wts, shared, scale, norm });
+        a.add(eps);
+        ints(&a, &.{ topk, slots });
+        try go(if (y16) g.f.wbn_moe16_d8 else g.f.wbn_moe_d8_lean, s, .{ rows, 1, 1 }, 256, 0, &a);
+    }
+    pub fn hcWritebackNormSlicesD8Lean(g: *const Glue, s: cuda.Stream, h: u64, pss: u64, branch: u64, inj: u64, rs: usize, scale: u64, norm: u64, eps: f32, rows: usize, world: usize, zero: bool) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ h, h, pss, branch, inj });
+        a.add(@as(i64, @intCast(rs)));
+        ptrs(&a, &.{ scale, norm });
+        a.add(eps);
+        ints(&a, &.{ world, @intFromBool(zero and world > 1) });
+        try go(g.f.wbn_slices_d8_lean, s, .{ rows, 1, 1 }, 256, 0, &a);
+    }
+    pub fn y16WidenD8(g: *const Glue, s: cuda.Stream, y: u64, rows: usize, slots: usize) !void {
+        var a: cuda.Args = .{};
+        a.add(y);
+        a.add(int(slots));
+        try go(g.f.y16_widen_d8, s, .{ rows, slots - 1, 1 }, 256, 0, &a);
     }
 
     /// Mode 0: the streams' sums; 2: the MoE slots (fp32 y and weights) written back; 4: `world` fp32 K slices.

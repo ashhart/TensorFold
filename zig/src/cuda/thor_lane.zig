@@ -160,11 +160,18 @@ pub const Thor = struct {
     pub fn prepare(t: *Thor, s: Stream, w: qmmf.Weight, scales: ?[]const u8, x: u64, y: u64) !bool {
         if (w.mode != .mxfp8 and w.mode != .bf16) return false;
         const k: usize = w.k;
-        if (k % qmmf.group != 0 or @as(usize, w.npad) * k * 2 > scratch_bytes) return false;
+        if (k % qmmf.group != 0 or w.n % 4 != 0 or @as(usize, w.npad) * k * 2 > scratch_bytes) return false;
         if (w.mode == .mxfp8 and !exactScales(scales orelse return false, w.n, w.k)) return false;
-        for ([_]qmmf.Out{ .bf16, .f32 }) |out| try t.run(s, x, k, t.min_rows, w, y, out);
+        if (w.n % 8 == 0) try t.run(s, x, k, t.min_rows, w, y, .bf16);
+        try t.run(s, x, k, t.min_rows, w, y, .f32);
         try t.marked.put(t.gpa, w.codes, {});
         return true;
+    }
+
+    /// Output-aware eligibility: `.f32` outputs require n % 4 == 0 (16B aligned), `.bf16` requires n % 8 == 0.
+    pub fn takesOut(t: *Thor, s: Stream, m: usize, w: qmmf.Weight, ldx: usize, out: qmmf.Out) bool {
+        if (out == .bf16 and w.n % 8 != 0) return false;
+        return t.takes(s, m, w, ldx);
     }
 
     /// The calls this lane takes: enough rows on a prepared weight, aligned rows, and the one stream the scratch
