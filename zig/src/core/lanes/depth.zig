@@ -207,7 +207,7 @@ pub const Rule = struct {
         if (most <= 0) return 0;
         if (r.confidence_floor != null and !who.sampled and !r.k.floor_rates) return most;
         const p = try r.rates(who);
-        if (r.geometric and !r.sharing and !r.family_costs.empty()) return geometric.depthOf(r, who, who.state.*.?.alpha, most);
+        if (r.geometric and !r.sharing and !r.family_costs.empty()) return geometric.depthOf(r, who, try r.state(who), most);
         if (r.family_costs.empty()) {
             const want: i64 = if (p[0] < 0.8) 1 else if (p[0] < 0.9) 2 else if (r.shared_cap != 0) r.most_drafts else 3;
             return @max(1, @min(most, want));
