@@ -106,6 +106,9 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     }) }));
     b.step("test-inkling2-xpu-dspark-weights-host", "Inkling 2 XPU DSpark weights: the head's arena, joined rows, tile tables and the binary64 fold, over a host device").dependOn(&dspark_weights.step);
     step.dependOn(&dspark_weights.step);
+    const dspark_state = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_dspark_state.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
+    b.step("test-inkling2-xpu-dspark-state-host", "Inkling 2 XPU DSpark state: a slot's rings, f_rnn and tapped rows, and the snapshot copies, without devices").dependOn(&dspark_state.step);
+    step.dependOn(&dspark_state.step);
     const vision = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = fullCore(b, b.graph.host) }} }) }));
     b.step("test-inkling2-xpu-vision-host", "Inkling 2 XPU tower plan: geometry, chunks and refusals, without devices").dependOn(&vision.step);
     step.dependOn(&vision.step);
