@@ -8,10 +8,6 @@ const gpa = std.heap.c_allocator;
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
-    if (argv.len == 2 and std.mem.eql(u8, argv[1], "--check-fp8-kernel")) {
-        if (!eng.fwd.has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
-        return @import("xpu_fp8_probe.zig").run(gpa);
-    }
     if (argv.len < 3) {
         std.debug.print("usage: xpu-flashnext MODEL_DIR (--check-checkpoint | --bench=N | --sweep-chunks=N | --teacher-forced=IDS_FILE | IDS_FILE) [STEPS]\n", .{});
         return;

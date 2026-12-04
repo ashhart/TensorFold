@@ -1,10 +1,8 @@
-"""Score a fixed teacher-forced history with the Transformers 5.26.0 Qwen4 text graph.
+"""Score a fixed teacher-forced history with the Transformers 5.26.0 Qwen4 text graph."""
 
-Read checkpoint slots on demand to avoid materializing expert packs and Engram tables.
-The dynamic FP8 mode emulates per-token, per-128-channel E4M3 activations in PyTorch on
-the CPU with separate block scales. The W8A16 mode rounds scaled weights to BF16 and
-uses the Transformers expert graph with FP32 routed accumulation.
-"""
+# Read expert weights and Engram rows on demand to avoid large copies.
+# Dynamic FP8 emulates per-token, per-128-channel E4M3 activations with separate block scales.
+# W8A16 rounds scaled weights to BF16 and keeps FP32 routed accumulation.
 import argparse
 from contextlib import ExitStack
 import json
