@@ -148,8 +148,83 @@ pub const flashnext: Shape = .{
     .out_sk = 8,
 };
 
+/// Qwen4-35B-A3B (`qwen4_moe`): the smaller Flash Next shape the CUDA path also serves.
+pub const qwen4_moe: Shape = .{
+    .layers = 40,
+    .dims = 2048,
+    .streams = 4,
+    .low = 256,
+    .vocab = 248320,
+    .experts = 256,
+    .moe_w = 512,
+    .q_heads = 16,
+    .kv_heads = 2,
+    .head_dim = 256,
+    .index_heads = 4,
+    .index_dim = 128,
+    .index_top = 512,
+    .index_ratio = 4,
+    .window = 1048576,
+    .ple_layer = 1,
+    .nk = 16,
+    .nv = 32,
+    .dk = 128,
+    .dv = 128,
+    .taps = 4,
+    .top_k = 8,
+    .shared = 512,
+    .eps = 1e-6,
+    .wide = 8192,
+    .linear_n = 30,
+    .attn_n = 10,
+    .slots = 9,
+    .half = 32,
+    .state_n = 524288,
+    .conv_dim = 8192,
+    .proj_width = 12352,
+    .value_dim = 4096,
+    .groups = 128,
+    .proj_n = 9856,
+    .out_k = 4096,
+    .index_idw = 2052,
+    .dense_keys = 2051,
+    .nch = 5,
+    .dense_nch = 3,
+    .block_bytes = 640,
+    .tile = 16,
+    .inj_stride = 16,
+    .wts_stride = 48,
+    .ple_tail_n = 9,
+    .hc_sk = 32,
+    .out_sk = 8,
+};
+
+/// Every shape set the CUDA path serves.
+pub const supported = [_]Shape{ flashnext, qwen4_moe };
+
+/// Which supported shape `hidden_size`, `num_hidden_layers` and `num_experts` name; null when none.
+pub fn select(hidden: ?i64, layers: ?i64, experts: ?i64) ?Shape {
+    for (supported) |s| {
+        if (hidden == @as(i64, @intCast(s.dims)) and
+            layers == @as(i64, @intCast(s.layers)) and
+            experts == @as(i64, @intCast(s.experts))) return s;
+    }
+    return null;
+}
+
+/// Whether `s` is the Qwen4-35B-A3B export, whose official quantisation is block FP8.
+pub fn admitsFp8(s: Shape) bool {
+    return isQwen4Moe(s);
+}
+
+/// Whether `s` is the Qwen4-35B-A3B shape set (256 experts, 2048 hidden).
+pub fn isQwen4Moe(s: Shape) bool {
+    return s.experts == qwen4_moe.experts and s.dims == qwen4_moe.dims;
+}
+
 comptime {
     flashnext.verify();
+    qwen4_moe.verify();
 }
 
 test "flashnext's derived widths follow their formulas" {
@@ -164,4 +239,29 @@ test "flashnext's derived widths follow their formulas" {
     try std.testing.expectEqual(@as(usize, 48), s.nv);
     try std.testing.expectEqual(@as(usize, 16), s.nk);
     try std.testing.expectEqual(@as(usize, 786432), s.state_n);
+}
+
+test "qwen4_moe's derived widths follow their formulas and select() picks each set by its discriminators" {
+    const s = qwen4_moe;
+    s.verify();
+    try std.testing.expectEqual(@as(usize, 2048), s.dims);
+    try std.testing.expectEqual(@as(usize, 40), s.layers);
+    try std.testing.expectEqual(@as(usize, 256), s.experts);
+    try std.testing.expectEqual(@as(usize, 8), s.top_k);
+    try std.testing.expectEqual(@as(usize, 512), s.shared);
+    try std.testing.expectEqual(@as(usize, 9), s.slots);
+    try std.testing.expectEqual(@as(usize, 32), s.nv);
+    try std.testing.expectEqual(@as(usize, 16), s.nk);
+    try std.testing.expectEqual(@as(usize, 524288), s.state_n);
+    try std.testing.expectEqual(@as(?Shape, flashnext), select(2560, 48, 512));
+    try std.testing.expectEqual(@as(?Shape, qwen4_moe), select(2048, 40, 256));
+    try std.testing.expectEqual(@as(?Shape, null), select(2048, 48, 512));
+    try std.testing.expectEqual(@as(?Shape, null), select(null, 40, 256));
+}
+
+test "admitsFp8 is true only for qwen4_moe" {
+    try std.testing.expect(!admitsFp8(flashnext));
+    try std.testing.expect(admitsFp8(qwen4_moe));
+    try std.testing.expect(!isQwen4Moe(flashnext));
+    try std.testing.expect(isQwen4Moe(qwen4_moe));
 }

@@ -47,6 +47,8 @@ pub const train = @import("cuda_train.zig").NS(flashnext_geom.flashnext);
 /// Decisions' label scores (the lanes backend's `score`)
 pub const score = @import("cuda_score.zig").NS(flashnext_geom.flashnext);
 pub const native = @import("cuda_lanes.zig").Namespace(flashnext_geom.flashnext, Tri);
+/// Qwen4-35B-A3B (`qwen4_moe`): the same lane backend over the smaller shape set.
+pub const qwen4_moe_native = @import("cuda_lanes.zig").Namespace(flashnext_geom.qwen4_moe, Tri);
 /// Our own glue kernels, which every launch takes when no captured set is loaded
 pub const Glue = glue_.Glue;
 pub const batch_lanes = @import("cuda_batch_lanes.zig").NS(flashnext_geom.flashnext);
