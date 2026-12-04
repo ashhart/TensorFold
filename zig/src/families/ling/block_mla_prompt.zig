@@ -22,6 +22,11 @@ comptime {
     std.debug.assert(carry_bytes <= 512 * 2); // within b.ol's bf16 [512] a row and head (state.zig)
 }
 
+/// Whether the fp32 carry of `rows` x `heads` at `ol` overlaps the bf16 output rows at `vn`.
+pub fn carryOverlaps(ol: u64, vn: u64, rows: usize, heads: usize) bool {
+    return ol < vn + rows * heads * 128 * 2 and vn < ol + rows * heads * carry_bytes;
+}
+
 /// Whether MLA rows take the expanded form: prompt rows.
 pub fn takes(o: Ops, b: *const state.Buffers) bool {
     return o.prompt and b.prompt;
@@ -42,8 +47,7 @@ pub fn attend(o: Ops, b: *const state.Buffers, a: weights.Mla, g: *const graph.G
     const co = b.ol; // fp32 carry o [rows][heads][128], then m and l [rows][heads]
     const cm = co + b.rows * H * 128 * 4;
     const cl = cm + b.rows * H * 4;
-    const vn_end = b.vn + b.rows * H * 128 * 2;
-    if (co < vn_end and b.vn < co + b.rows * H * carry_bytes) return error.CarryOverlapsOutput;
+    if (carryOverlaps(co, b.vn, b.rows, H)) return error.CarryOverlapsOutput;
     const cache = st.cacheAt(mi);
     var k0: usize = 0;
     while (k0 < end) : (k0 += kb) {
