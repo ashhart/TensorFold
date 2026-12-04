@@ -35,6 +35,9 @@ nGEN, and is embedded in the executables. Inkling 2 Mini's attention kernels and
 | [`zig/tools/xpu/ink_proj_prompt.hpp`](../../zig/tools/xpu/ink_proj_prompt.hpp), `ink_proj_ngen.cpp`, [`zig/src/families/inkling2/xpu_proj_prompt.zig`](../../zig/src/families/inkling2/xpu_proj_prompt.zig) | Inkling 2 Mini's prompt projections, `ink2_proj_p` (nGEN, any number of rows), its generator with three planted-fault builds for the contract, and its launch plan. |
 | [`zig/src/families/inkling2/xpu_glue.zig`](../../zig/src/families/inkling2/xpu_glue.zig), `xpu_proj.zig`, and their `_test.zig` | The launch plan of those kernels (geometry of the two builds, mix, conv pairs and windows, head groups, projection tiles) over a device, and its host tests with a stand-in launcher. |
 | [`zig/tests/xpu/contract_inkling2_glue{,_case,_rows,_conv,_pick,_proj,_projp}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_glue_{upstream,controls}.cl` | The glue's kernel contract on the card: host models (exact where the card's arithmetic is), the frozen baseline kernels, each op's other path, the planted faults. |
+| [`zig/kernels/xpu/inkling2/loop.cl`](../../zig/kernels/xpu/inkling2/loop.cl) | Inkling 2 Mini's loop (not served yet): `ink2_gate_down`, `ink2_gate_out` and `ink2_gate_out_p` (the rank-64 gates), `ink2_message` (the cross-pass message). |
+| [`zig/src/families/inkling2/xpu_loop.zig`](../../zig/src/families/inkling2/xpu_loop.zig), `xpu_loop_test.zig` | The launch plan of the loop's kernels and its host tests with a stand-in launcher. |
+| [`zig/tests/xpu/contract_inkling2_loop{,_case,_gates,_msg}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_loop_{upstream,controls}.cl` | The loop's kernel contract on the card: host models, the frozen baseline kernels, each op's other path, the planted faults. |
 | [`zig/src/core/contract/xe2_dpas.zig`](../../zig/src/core/contract/xe2_dpas.zig), `xe2_dpas_cases.zig`, [`zig/tests/xpu/xe2_dpas_check.zig`](../../zig/tests/xpu/xe2_dpas_check.zig), `zig/kernels/xpu/xe2_dpas.cl` | The Xe2 DPAS arithmetic as a host model, its corpus, and the checker that runs the card's DPAS against it. |
 | [`zig/kernels/xpu/qwen27/*.cl`](../../zig/kernels/xpu/qwen27) | OpenCL C kernels (section 5); `glue.cl` includes `glue_attn.cl` and `glue_quant.cl`. |
 | [`zig/tools/xpu/w4_ngen.cpp`](../../zig/tools/xpu/w4_ngen.cpp), `w4_prompt.hpp`, `w4a8_prompt.hpp` | nGEN generator of the prompt GEMMs (section 8). |
@@ -45,7 +48,7 @@ nGEN, and is embedded in the executables. Inkling 2 Mini's attention kernels and
 
 The serving path modifies no core file: it plugs into the core's lane host and its lone driver (`Lone.resumes`) as they
 are. The Inkling 2 kernel contract does touch the core's contract code (`core/contract.zig`, `inkling2_attn_ref.zig`,
-`xpu_records.zig` and `xpu_records_inkling2_glue.zig`, the `xe2_dpas*` files), and `build.zig` and `zig/build/` add the XPU and contract steps.
+`xpu_records.zig` and `xpu_records_inkling2_{glue,loop}.zig`, the `xe2_dpas*` files), and `build.zig` and `zig/build/` add the XPU and contract steps.
 
 ## 2. Building
 

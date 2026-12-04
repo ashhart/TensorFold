@@ -30,6 +30,19 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "contract_probe_glue")) return .probe_glue;
     if (std.mem.eql(u8, name, "contract_inkling2_prep_rsqrt")) return .prep_rsqrt;
     if (std.mem.eql(u8, name, "contract_inkling2_prep_sqrt")) return .prep_sqrt;
+    if (std.mem.eql(u8, name, "inkling2_loop")) return .loop;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_upstream")) return .loop_up;
+    if (std.mem.eql(u8, name, "contract_probe_loop")) return .probe_loop;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_sum")) return .l_sum;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_part")) return .l_part;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_block")) return .l_block;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_round")) return .l_round;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_recip")) return .l_recip;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_score")) return .l_score;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_state")) return .l_state;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_term")) return .l_term;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_math")) return .l_math;
+    if (std.mem.eql(u8, name, "contract_inkling2_loop_c_cr0")) return .l_cr0;
     if (std.mem.eql(u8, name, "inkling2_glue")) return .glue2;
     if (std.mem.eql(u8, name, "inkling2_glue_tiny")) return .glue2_tiny;
     if (std.mem.eql(u8, name, "contract_inkling2_glue_upstream")) return .glue2_up;
@@ -93,6 +106,12 @@ fn liveNgen(a: std.mem.Allocator, dev: *rig_.Dev, rec: records.Record, i: usize,
 fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
     const frozen = image == .inkling2_upstream;
     const table = [_]struct { []const u8, u32 }{
+        .{ "ink2_gate_down", 12 },
+        .{ "ink2_gate_out", 11 },
+        .{ "ink2_gate_out_p", 11 },
+        .{ "ink2_message", 11 },
+        .{ "probe_tanh", 3 },
+        .{ "probe_tanh4", 3 },
         .{ "ink2_embed", 6 },
         .{ "ink2_mix", 17 },
         .{ "ink2_mix_norm", 16 },

@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0 };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -33,6 +33,19 @@ pub fn blob(i: Image) []const u8 {
         .probe_glue => &images.contract_probe_glue,
         .prep_rsqrt => &images.contract_inkling2_prep_rsqrt,
         .prep_sqrt => &images.contract_inkling2_prep_sqrt,
+        .loop => &images.inkling2_loop,
+        .loop_up => &images.contract_inkling2_loop_upstream,
+        .probe_loop => &images.contract_probe_loop,
+        .l_sum => &images.contract_inkling2_loop_c_sum,
+        .l_part => &images.contract_inkling2_loop_c_part,
+        .l_block => &images.contract_inkling2_loop_c_block,
+        .l_round => &images.contract_inkling2_loop_c_round,
+        .l_recip => &images.contract_inkling2_loop_c_recip,
+        .l_score => &images.contract_inkling2_loop_c_score,
+        .l_state => &images.contract_inkling2_loop_c_state,
+        .l_term => &images.contract_inkling2_loop_c_term,
+        .l_math => &images.contract_inkling2_loop_c_math,
+        .l_cr0 => &images.contract_inkling2_loop_c_cr0,
         .glue2 => &images.inkling2_glue,
         .glue2_tiny => &images.inkling2_glue_tiny,
         .glue2_up => &images.contract_inkling2_glue_upstream,
@@ -84,6 +97,19 @@ pub const Dev = struct {
     probe_glue: xpu.Module,
     prep_rsqrt: xpu.Module,
     prep_sqrt: xpu.Module,
+    loop: xpu.Module,
+    loop_up: xpu.Module,
+    probe_loop: xpu.Module,
+    l_sum: xpu.Module,
+    l_part: xpu.Module,
+    l_block: xpu.Module,
+    l_round: xpu.Module,
+    l_recip: xpu.Module,
+    l_score: xpu.Module,
+    l_state: xpu.Module,
+    l_term: xpu.Module,
+    l_math: xpu.Module,
+    l_cr0: xpu.Module,
     glue2: xpu.Module,
     glue2_tiny: xpu.Module,
     glue2_up: xpu.Module,
@@ -123,6 +149,19 @@ pub const Dev = struct {
         self.inkling2 = try self.load(.inkling2);
         self.inkling2_upstream = try self.load(.inkling2_upstream);
         self.inkling2_controls = try self.load(.inkling2_controls);
+        self.loop = try self.load(.loop);
+        self.loop_up = try self.load(.loop_up);
+        self.probe_loop = try self.load(.probe_loop);
+        self.l_sum = try self.load(.l_sum);
+        self.l_part = try self.load(.l_part);
+        self.l_block = try self.load(.l_block);
+        self.l_round = try self.load(.l_round);
+        self.l_recip = try self.load(.l_recip);
+        self.l_score = try self.load(.l_score);
+        self.l_state = try self.load(.l_state);
+        self.l_term = try self.load(.l_term);
+        self.l_math = try self.load(.l_math);
+        self.l_cr0 = try self.load(.l_cr0);
         self.glue2 = try self.load(.glue2);
         self.glue2_tiny = try self.load(.glue2_tiny);
         self.glue2_up = try self.load(.glue2_up);
@@ -171,6 +210,19 @@ pub const Dev = struct {
         self.glue2_up.unload();
         self.glue2_tiny.unload();
         self.glue2.unload();
+        self.l_cr0.unload();
+        self.l_math.unload();
+        self.l_term.unload();
+        self.l_state.unload();
+        self.l_score.unload();
+        self.l_recip.unload();
+        self.l_round.unload();
+        self.l_block.unload();
+        self.l_part.unload();
+        self.l_sum.unload();
+        self.probe_loop.unload();
+        self.loop_up.unload();
+        self.loop.unload();
         self.inkling2_controls.unload();
         self.inkling2_upstream.unload();
         self.inkling2.unload();
@@ -207,6 +259,19 @@ pub const Dev = struct {
             .probe_glue => &self.probe_glue,
             .prep_rsqrt => &self.prep_rsqrt,
             .prep_sqrt => &self.prep_sqrt,
+            .loop => &self.loop,
+            .loop_up => &self.loop_up,
+            .probe_loop => &self.probe_loop,
+            .l_sum => &self.l_sum,
+            .l_part => &self.l_part,
+            .l_block => &self.l_block,
+            .l_round => &self.l_round,
+            .l_recip => &self.l_recip,
+            .l_score => &self.l_score,
+            .l_state => &self.l_state,
+            .l_term => &self.l_term,
+            .l_math => &self.l_math,
+            .l_cr0 => &self.l_cr0,
             .glue2 => &self.glue2,
             .glue2_tiny => &self.glue2_tiny,
             .glue2_up => &self.glue2_up,

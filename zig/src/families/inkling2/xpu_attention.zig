@@ -23,6 +23,9 @@ pub const scale: f32 = 0.08838834764831845;
 pub const glue = @import("xpu_glue.zig");
 pub const proj_prompt = @import("xpu_proj_prompt.zig");
 
+/// The loop plan (xpu_loop.zig), the same way.
+pub const loop = @import("xpu_loop.zig");
+
 pub const Ptr = ?*anyopaque;
 
 /// `p` moved `bytes` on.

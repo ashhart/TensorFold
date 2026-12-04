@@ -24,6 +24,7 @@ const experts_k = @import("contract_inkling2_experts.zig");
 const pipe_k = @import("contract_inkling2_experts_pipe.zig");
 const act_k = @import("contract_inkling2_experts_act.zig");
 const prompt_k = @import("contract_inkling2_experts_prompt.zig");
+const loop_k = @import("contract_inkling2_loop.zig");
 
 const g = core.gates;
 
@@ -230,6 +231,14 @@ pub fn main(init: std.process.Init) !u8 {
         glues[made_glues] = try glue_k.Case.init(a, &dev, o);
         made_glues += 1;
         try kernels.append(a, glue_k.kernel(&glues[made_glues - 1], made_glues - 1));
+    }
+    var loops: [loop_k.registrations.len]loop_k.Case = undefined;
+    var made_loops: usize = 0;
+    defer for (loops[0..made_loops]) |*x| x.deinit();
+    for (loop_k.registrations) |o| {
+        loops[made_loops] = try loop_k.Case.init(a, &dev, o);
+        made_loops += 1;
+        try kernels.append(a, loop_k.kernel(&loops[made_loops - 1], made_loops - 1));
     }
     var controls: [std.enums.values(controls_k.Which).len]controls_k.Control = undefined;
     for (&controls, std.enums.values(controls_k.Which)) |*x, w| x.* = try controls_k.Control.init(a, &dev, w);
