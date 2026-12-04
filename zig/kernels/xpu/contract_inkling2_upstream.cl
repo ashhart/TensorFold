@@ -11,10 +11,16 @@
 #define KERNEL(N) __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(N, 1, 1))) kernel
 #define HD 128
 #define REL 16
+#ifndef EXTENT
 #define EXTENT 1024
+#endif
+#ifndef HEADS
 #define HEADS 24
+#endif
+#ifndef KVH
 #define KVH 8
-#define GROUP 3
+#endif
+#define GROUP (HEADS / KVH)
 #define KEYS 64              // keys a tile: 8 sub-groups of 8
 #define LOG2E 1.4426950408889634f
 #ifndef KV8

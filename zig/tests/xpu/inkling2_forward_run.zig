@@ -47,6 +47,10 @@ fn imagesFor(tiny: bool) F.Images {
     return .{ .glue = &images.inkling2_glue, .loop = &images.inkling2_loop, .attention = .{ &images.inkling2, &images.inkling2 }, .proj_p = &images.inkling2_proj_p };
 }
 
+/// Device bytes kept free past the weights and the slots, and the slots the smoke opens.
+const headroom: u64 = 1 << 30;
+const wanted_slots: u32 = 2;
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -77,7 +81,12 @@ pub fn main(init: std.process.Init) !void {
     const context: u32 = 1024;
     const rows: u32 = 64;
     const shape = try r.state.Shape.init(&t, &loaded.text.p, context);
-    var pool = try S.init(gpa, .{ .ctx = &ctx, .stream = stream }, shape, 1);
+    const mem = try ctx.gpu.memory();
+    const fit = shape.slotsFit(mem.size, loaded.arena, headroom);
+    const slots = @min(wanted_slots, fit);
+    std.debug.print("slots: {d} fit, {d} opened\n", .{ fit, slots });
+    if (slots == 0) return error.NoRoomForASlot;
+    var pool = try S.init(gpa, .{ .ctx = &ctx, .stream = stream }, shape, slots);
     defer pool.deinit();
     var view = try r.forward_state.view(gpa, &pool);
     defer view.deinit();
