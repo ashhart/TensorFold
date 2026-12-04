@@ -71,11 +71,11 @@ pub const Session = struct {
         errdefer if (s.roce_multi) |rr| rr.deinit();
         switch (cfg.backend) {
             .nccl => {},
-            .mailbox => if (try mailboxPossible(&b, kernel_image)) {
-                s.mail = try mailbox.Mailbox.init(d, &b, kernel_image, cfg.mailbox_max_bytes, cfg.mailbox_timeout_ns);
+            .mailbox => if (try mailbox.possible(&b, kernel_image, cfg.mailbox_ranks)) {
+                s.mail = try mailbox.Mailbox.init(d, &b, kernel_image, .{ .max_bytes = cfg.mailbox_max_bytes, .timeout_ns = cfg.mailbox_timeout_ns, .inbox = cfg.mailbox_inbox, .ll_max_bytes = cfg.mailbox_ll_bytes });
                 s.route = .{ .small = .{ .mailbox = &s.mail.? }, .nccl = &s.nccl, .max_bytes = cfg.mailbox_max_bytes };
             } else if (cfg.rank == 0) {
-                log.warn("[tensorfold] tp: TF_COMM_BACKEND=mailbox needs two ranks on one host and the kernel; every rank uses NCCL", .{});
+                log.warn("[tensorfold] tp: TF_COMM_BACKEND=mailbox needs 2 to {d} ranks on one host and the kernel; every rank uses NCCL", .{@min(cfg.mailbox_ranks, mailbox.max_world)});
             },
             .roce => if (cfg.world == 2) try s.openRoce(d, &b, kernel_image) else try @import("roce_multi_session.zig").open(s, d, &b, kernel_image),
         }
@@ -162,19 +162,6 @@ pub const Session = struct {
         const sums = std.mem.eql(u8, got[4 * n .. 5 * n], got[5 * n .. 6 * n]);
         if (!gathers or !sums) log.warn("[tensorfold] tp roce probe: gather {s}, sum {s} against NCCL", .{ if (gathers) "equal" else "DIFFERS", if (sums) "equal" else "DIFFERS" });
         return gathers and sums;
-    }
-
-    fn mailboxPossible(b: *Bootstrap, image: []const u8) !bool {
-        if (b.world != 2) return false;
-        var id_buf: [64]u8 = undefined;
-        const id = sock.hostId(&id_buf);
-        var mine: [65]u8 = @splat(0);
-        mine[0] = @intFromBool(image.len > 0);
-        @memcpy(mine[1..][0..id.len], id);
-        var blobs: [bootstrap.max_ranks][]const u8 = undefined;
-        var buf: [2 * 65]u8 = undefined;
-        const all = try b.allGather(&mine, &buf, &blobs);
-        return all[0][0] == 1 and std.mem.eql(u8, all[0], all[1]);
     }
 
     fn abortHook(ctx: *anyopaque, _: []const u8) void {

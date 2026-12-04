@@ -39,6 +39,15 @@ pub const Small = union(enum) {
         };
     }
 
+    /// Whether a pair exchange takes the small path: RoCE's two ranks, the mailbox at two ranks; NCCL otherwise.
+    fn pairs(s: Small) bool {
+        return switch (s) {
+            .mailbox => |m| m.exchanges(),
+            .roce => true,
+            .roce_multi => false,
+        };
+    }
+
     fn check(s: Small) Error!void {
         return switch (s) {
             inline else => |p| p.check(),
@@ -163,7 +172,7 @@ pub const Hybrid = struct {
     fn exchange(ptr: *anyopaque, s: DevicePtr, r: DevicePtr, count: usize, t: DType, peer: u32, stream: collective.Stream) Error!void {
         const h = self_(ptr);
         try collective.checkPeer(h.nccl.me, h.nccl.size, peer);
-        if (h.small != .roce_multi and h.routed(count * t.size())) return h.small.exchange(s, r, count * t.size(), stream);
+        if (h.small.pairs() and h.routed(count * t.size())) return h.small.exchange(s, r, count * t.size(), stream);
         return Nccl.exchange(h.nccl, s, r, count, t, peer, stream);
     }
 

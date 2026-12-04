@@ -1,4 +1,4 @@
-//! Literal three/four-rank witnesses for intermediate rounding and fp32 rank order, including the host transport.
+// ! Literal three/four-rank witnesses for intermediate rounding and fp32 rank order, including the host transport.
 const std = @import("std");
 const reference = @import("reference.zig");
 const host = @import("host.zig");
@@ -97,4 +97,67 @@ test "half sum: one rank preserves every bit and two ranks keep the binary opera
         reference.reduce(&got, &.{ &a, &b }, t, .sum);
         try std.testing.expectEqualSlices(u8, &binary, &got);
     };
+}
+
+/// One rank's sum as the mailbox kernel forms it: every shard in rank order, this rank's from its own buffer and the...
+fn kernelSum(out: []u8, own: []const u8, inbox: []const []const u8, rank: usize, t: collective.DType) void {
+    @setFloatMode(.strict);
+    const size = t.size();
+    for (0..out.len / size) |i| {
+        var acc: f32 = 0;
+        for (inbox, 0..) |copy, r| {
+            const src = if (r == rank) own else copy;
+            const x: f32 = if (t == .bf16) reference.bf16ToF32(std.mem.readInt(u16, src[2 * i ..][0..2], .little)) else @bitCast(std.mem.readInt(u32, src[4 * i ..][0..4], .little));
+            acc = if (r == 0) x else acc + x;
+        }
+        if (t == .bf16) std.mem.writeInt(u16, out[2 * i ..][0..2], reference.f32ToBf16(acc), .little) else std.mem.writeInt(u32, out[4 * i ..][0..4], @bitCast(acc), .little);
+    }
+}
+
+test "mailbox sum: 2 to 8 ranks, each staging its own shard locally, get reference.reduce's bits on every rank" {
+    const n = 4096;
+    var bufs: [8][n]u8 = undefined;
+    var inbox: [8][n]u8 = undefined;
+    var got: [n]u8 = undefined;
+    var want: [n]u8 = undefined;
+    for ([_]collective.DType{ .f32, .bf16 }) |t| for (2..9) |world| {
+        var views: [8][]const u8 = undefined;
+        var copies: [8][]const u8 = undefined;
+        for (0..world) |r| {
+            reference.fill(&bufs[r], t, @intCast(r), 0x6d61_696c + world);
+            inbox[r] = bufs[r];
+            views[r] = &bufs[r];
+            copies[r] = &inbox[r];
+        }
+        reference.reduce(&want, views[0..world], t, .sum);
+        for (0..world) |rank| {
+            kernelSum(&got, &bufs[rank], copies[0..world], rank, t);
+            try std.testing.expectEqualSlices(u8, &want, &got);
+        }
+        // at two ranks the sum is the binary operation's bits (the two-rank kernel's add_bf16x2 / add_f32)
+        if (world == 2) {
+            var binary = bufs[0];
+            reference.accumulate(&binary, &bufs[1], t, .sum);
+            try std.testing.expectEqualSlices(u8, &binary, &want);
+        }
+        // the order is part of the answer: the reversed fp32 fold differs somewhere above two ranks
+        if (world > 2 and t == .f32) {
+            var reversed: [8][]const u8 = undefined;
+            for (0..world) |r| reversed[r] = views[world - 1 - r];
+            var other: [n]u8 = undefined;
+            reference.reduce(&other, reversed[0..world], t, .sum);
+            try std.testing.expect(!std.mem.eql(u8, &want, &other));
+        }
+    };
+}
+
+test "mailbox sum: rank 0's value starts the fold, so a lone negative zero keeps its sign" {
+    var neg: [4]u8 = undefined;
+    std.mem.writeInt(u32, &neg, @bitCast(@as(f32, -0.0)), .little);
+    var got: [4]u8 = undefined;
+    kernelSum(&got, &neg, &.{ &neg, &neg, &neg }, 1, .f32);
+    try std.testing.expectEqual(@as(u32, 0x8000_0000), std.mem.readInt(u32, &got, .little));
+    var want: [4]u8 = undefined;
+    reference.reduce(&want, &.{ &neg, &neg, &neg }, .f32, .sum);
+    try std.testing.expectEqualSlices(u8, &want, &got);
 }

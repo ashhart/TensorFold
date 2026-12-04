@@ -1,4 +1,4 @@
-//! `tf-tp-test`: suite, device, failfast, roce-host, tcp-host, tcp-hip, hca or kernel, as gpu_cli.zig's usage spells
+//! `tf-tp-test`: suite, device, xchg, failfast, roce-host, tcp-host, tcp-hip, hca or kernel, per gpu_cli.zig.
 const std = @import("std");
 const cuda = @import("cuda");
 const tp = @import("tp");
@@ -20,7 +20,8 @@ pub fn main(init: std.process.Init) !u8 {
         std.debug.print("mailbox kernel {d} B\n", .{tp_kernel.mailbox.len});
         return if (tp_kernel.mailbox.len > 0) 0 else 1;
     }
-    const cfg = try tp.Config.fromEnv();
+    var cfg = try tp.Config.fromEnv();
+    cfg.mailbox_ranks = tp.mailbox.max_world; // the runner checks the mailbox at every world it serves
     if (command == .@"roce-host") return @import("roce_host.zig").run(cfg, init.gpa);
     if (command == .@"tcp-host") return @import("tcp_host.zig").run(cfg, init.gpa);
     if (command == .@"tcp-hip") return @import("tcp_hip.zig").run(cfg, init.gpa);
@@ -33,6 +34,13 @@ pub fn main(init: std.process.Init) !u8 {
     if (cfg.backend != .nccl and tp_kernel.mailbox.len == 0) {
         std.debug.print("FAIL TF_COMM_BACKEND={t} needs the mailbox kernel: rebuild with -Dtp-nvcc or -Dtp-fatbin\n", .{cfg.backend});
         return 2;
+    }
+    if (command == .xchg) {
+        if (tp_kernel.mailbox.len == 0) {
+            std.debug.print("FAIL xchg needs the mailbox kernel: rebuild with -Dtp-nvcc or -Dtp-fatbin\n", .{});
+            return 2;
+        }
+        return @import("gpu_xchg.zig").run(cfg, tp_kernel.mailbox);
     }
     var driver = try cuda.Driver.open();
     defer driver.close();
@@ -110,6 +118,8 @@ fn suite(s: *tp.Session, d: *const cuda.Driver, gpa: std.mem.Allocator, cfg: tp.
     }
     const sizes = [_]usize{ 6, 1000, 4096, 65536, 256 * 1024, 256 * 1024 + 16, 1 << 20, 4 << 20 };
     for (backends[0..n_backends]) |b| {
+        // above two ranks the mailbox sums in rank order (NCCL's sum is the reference only where NCCL carries it)
+        c.rank_order_max = if (s.mail != null and std.mem.eql(u8, b.label, "mailbox")) cfg.mailbox_max_bytes else 0;
         for (sizes, 0..) |n, i| try c.collectives(b.comm, b.label, n, 100 * i);
         try c.pointToPoint(b.comm, b.label, 64 * 1024, 7);
         for ([_]usize{ 4096, 65536, 1 << 20 }) |n| try c.graphs(b.comm, b.label, n, 4);

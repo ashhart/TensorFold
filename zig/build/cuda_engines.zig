@@ -33,6 +33,7 @@ pub fn qwen3Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     const m = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3/qwen3_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true });
     m.addImport("cuda", cuda);
     m.addImport("core", core);
+    m.addImport("tp_kernel", @import("tp.zig").mailboxModule(b));
     m.addImport("lanes", lanes);
     m.addImport("engine_api", api); // the server's engine_api: family's (qwen3_5's), the shared one
     return m;
