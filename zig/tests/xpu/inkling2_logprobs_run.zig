@@ -13,7 +13,7 @@ const spare_slots = 2;
 
 const B = r.backend.Backend(open.dev, open.X.Loaded);
 
-const Rig = struct { gpa: std.mem.Allocator, o: *open.Opened, b: *B, unpadded: u32 };
+const Rig = struct { gpa: std.mem.Allocator, o: *open.Opened, b: *B, unpadded: u32, vocab: u32 };
 
 fn pass(name: []const u8) void {
     std.debug.print("LOGPROBS {s}: PASS\n", .{name});
@@ -308,6 +308,206 @@ fn copied(rg: *const Rig, prompt: []const u32, sampling: ?lanes.Sampling, name: 
     pass(name);
 }
 
+/// A grammar that allows a quarter of the ids, a different quarter each step and phase.
+const Cycle = struct {
+    phase: u32,
+    at: u32 = 0,
+
+    fn ok(phase: u32, step: u32, id: usize) bool {
+        return (id + phase + 3 * step) % 4 == 0;
+    }
+
+    fn cast(ptr: *anyopaque) *Cycle {
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    fn accept(ptr: *anyopaque, token: u32) anyerror!bool {
+        const c = cast(ptr);
+        if (!ok(c.phase, c.at, token)) return false;
+        c.at += 1;
+        return true;
+    }
+
+    fn rollback(ptr: *anyopaque, n: usize) anyerror!void {
+        cast(ptr).at -= @intCast(n);
+    }
+
+    fn terminated(_: *anyopaque) bool {
+        return false;
+    }
+
+    fn fill(ptr: *anyopaque, words: []u32) anyerror!void {
+        const c = cast(ptr);
+        @memset(words, 0);
+        for (0..words.len * 32) |id| if (ok(c.phase, c.at, id)) {
+            words[id / 32] |= @as(u32, 1) << @intCast(id % 32);
+        };
+    }
+
+    fn drafts(_: *anyopaque, _: []u32) anyerror!usize {
+        return 0;
+    }
+
+    fn free(ptr: *anyopaque) void {
+        std.heap.page_allocator.destroy(cast(ptr));
+    }
+
+    fn make(rg: *const Rig, phase: u32) !*lanes.grammar.Constraint {
+        const c = try std.heap.page_allocator.create(Cycle);
+        c.* = .{ .phase = phase };
+        const g = try rg.gpa.create(lanes.grammar.Constraint);
+        g.* = lanes.grammar.Constraint.init(.{ .ptr = c, .vtable = &.{ .accept = accept, .rollback = rollback, .terminated = terminated, .fill = fill, .drafts = drafts, .free = free } }, (rg.vocab + 31) / 32, null);
+        return g;
+    }
+};
+
+fn serveGrammar(rg: *const Rig, prompt: []const u32, n: u32, sampling: ?lanes.Sampling, k: ?u8, phase: u32) !Served {
+    const g = try Cycle.make(rg, phase);
+    defer g.deinit(rg.gpa);
+    var s = try lanes.Stream.init(rg.gpa, .{ .id = "grammar", .prompt = prompt, .max_new = n, .sampling = sampling, .drafts = false, .logprobs = k, .grammar = g });
+    defer s.deinit(rg.gpa);
+    var cfg = try config(rg);
+    defer cfg.deinit(rg.gpa);
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(rg.gpa, &cfg, rg.b.backend(), clock.clock());
+    defer e.deinit();
+    try e.addStream(&s);
+    while (!s.finished) try e.step();
+    if (s.reason != .length) return error.ServingDidNotFinish;
+    return .{ .tokens = try rg.gpa.dupe(u32, s.emitted()), .rows = try rg.gpa.dupe(Row, s.rows.items) };
+}
+
+/// The constraint applied over the forward's rows step by step: the largest allowed logit, the lower id on a tie.
+fn constrainedDirect(rg: *const Rig, prompt: []const u32, n: usize, phase: u32, out: []u32) !void {
+    const o = rg.o;
+    const slot = (try o.pool.acquire()) orelse return error.NoFreeSlot;
+    defer o.pool.release(slot);
+    const raw = try rg.gpa.alloc(u16, rg.unpadded);
+    defer rg.gpa.free(raw);
+    var at: usize = 0;
+    while (at < prompt.len) {
+        const end = @min(prompt.len, at + prompt_rows);
+        const head: r.forward.Head = if (end == prompt.len) .{ .head0 = @intCast(end - at - 1), .heads = 1 } else .{};
+        try open.F.run(&o.kern, o.stream, o.loaded, &o.view.state, &o.x, o.experts(), &.{.{ .slot = slot, .p0 = @intCast(at), .tokens = prompt[at..end] }}, head);
+        at = end;
+    }
+    for (0..n) |i| {
+        if (i > 0) try open.F.run(&o.kern, o.stream, o.loaded, &o.view.state, &o.x, o.experts(), &.{.{ .slot = slot, .p0 = @intCast(prompt.len + i - 1), .tokens = out[i - 1 .. i] }}, .{ .heads = 1 });
+        try o.stream.synchronize();
+        try o.stream.copy(raw.ptr, o.x.logits, 2 * raw.len);
+        try o.stream.synchronize();
+        var best: usize = 0;
+        var found = false;
+        for (raw, 0..) |w, id| {
+            if (!Cycle.ok(phase, @intCast(i), id)) continue;
+            if (!found or wide(w) > wide(raw[best])) best = id;
+            found = true;
+        }
+        out[i] = @intCast(best);
+    }
+}
+
+/// A constrained greedy run is the constraint over the forward's own rows, with the forward's logprob rows.
+fn grammarRun(rg: *const Rig, prompt: []const u32, phase: u32) !void {
+    const name = "grammar-constrained run = the constraint over the forward's rows";
+    const got = try serveGrammar(rg, prompt, 12, null, 3, phase);
+    defer freeServed(rg, got);
+    const want = try rg.gpa.alloc(u32, 12);
+    defer rg.gpa.free(want);
+    try constrainedDirect(rg, prompt, 12, phase, want);
+    if (!std.mem.eql(u32, want, got.tokens)) return fail(name, "{any} / {any}", .{ want, got.tokens });
+    const plain = try serve(rg, prompt, 12, null, null);
+    defer freeServed(rg, plain);
+    if (std.mem.eql(u32, plain.tokens, got.tokens)) return fail(name, "the constraint changed nothing", .{});
+    const rows = try direct(rg, prompt, got.tokens, 3);
+    defer rg.gpa.free(rows.rows);
+    defer rg.gpa.free(rows.tops);
+    for (rows.rows, got.rows, 0..) |w, g, i| try sameRow(name, i, w, g);
+    pass(name);
+}
+
+/// Four streams (three constrained, two of them seeded, one plain with logprobs) in one engine equal their solo runs.
+fn masksConcurrent(rg: *const Rig, ids: []const u32) !void {
+    const name = "concurrent = solo with masks";
+    const cuts = [lane_slots][2]usize{ .{ 0, 257 }, .{ 17, @min(ids.len, 1042) }, .{ 300, @min(ids.len, 900) }, .{ 5, 70 } };
+    var solo: [lane_slots]Served = undefined;
+    var made: usize = 0;
+    defer for (solo[0..made]) |x| freeServed(rg, x);
+    for (cuts, 0..) |c, i| {
+        solo[i] = if (i == 3) try serve(rg, ids[c[0]..c[1]], 10, null, 3) else try serveGrammar(rg, ids[c[0]..c[1]], 10, if (i == 1) sampled else null, 3, @intCast(i));
+        made += 1;
+    }
+    var streams: [lane_slots]lanes.Stream = undefined;
+    var gs: [lane_slots]?*lanes.grammar.Constraint = @splat(null);
+    var opened: usize = 0;
+    defer for (streams[0..opened], gs[0..opened]) |*x, g| {
+        x.deinit(rg.gpa);
+        if (g) |c| c.deinit(rg.gpa);
+    };
+    for (cuts, 0..) |c, i| {
+        if (i != 3) gs[i] = try Cycle.make(rg, @intCast(i));
+        streams[i] = try lanes.Stream.init(rg.gpa, .{ .id = "masked", .prompt = ids[c[0]..c[1]], .max_new = 10, .sampling = if (i == 1) sampled else null, .drafts = false, .logprobs = 3, .grammar = gs[i] });
+        opened += 1;
+    }
+    var cfg = try config(rg);
+    defer cfg.deinit(rg.gpa);
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(rg.gpa, &cfg, rg.b.backend(), clock.clock());
+    defer e.deinit();
+    for (&streams) |*x| try e.addStream(x);
+    var live = true;
+    while (live) {
+        try e.step();
+        live = false;
+        for (&streams) |*x| live = live or !x.finished;
+    }
+    for (&streams, solo, 0..) |*x, want, i| {
+        if (x.reason != .length) return error.ServingDidNotFinish;
+        if (!std.mem.eql(u32, want.tokens, x.emitted())) return fail(name, "stream {d} tokens", .{i});
+        for (want.rows, x.rows.items, 0..) |w, g, j| try sameRow(name, j, w, g);
+        if (i != 3) for (x.emitted(), 0..) |tk, step| if (!Cycle.ok(@intCast(i), @intCast(step), tk)) return fail(name, "stream {d} token {d} is outside its constraint", .{ i, step });
+    }
+    pass("concurrent = solo with masks (two greedy, one seeded, one plain; every token inside its constraint)");
+}
+
+/// A packed decision's logits are each branch's score over the same labels, and its argmax is the score's.
+fn packedDecision(rg: *const Rig, ids: []const u32) !void {
+    const name = "decide = score's logits and argmax over the same labels";
+    const bk = rg.b.backend();
+    const trunk = ids[0..150];
+    const branches = [_][]const u32{ ids[150..160], ids[160..163], ids[300..340] };
+    const counts = [_]usize{ 4, 3, 5 };
+    const labels = [_]u32{ 0, 11, 700, 4000, 5, 6, 9000, 1, 2, 3, 70000, rg.unpadded - 1 };
+    var got: [labels.len]f64 = undefined;
+    var problem: []const u8 = "";
+    try bk.vtable.decide.?(bk.ptr, trunk, &branches, &counts, &labels, &got, &problem);
+    var at: usize = 0;
+    for (branches, counts, 0..) |br, n, bi| {
+        const full = try std.mem.concat(rg.gpa, u32, &.{ trunk, br });
+        defer rg.gpa.free(full);
+        var want: [8]f64 = undefined;
+        _ = try bk.vtable.score.?(bk.ptr, full, labels[at..][0..n], want[0..n], false);
+        for (want[0..n], got[at..][0..n], 0..) |w, g, j| {
+            if (@as(u64, @bitCast(w)) != @as(u64, @bitCast(g))) return fail(name, "branch {d} label {d}: {e} / {e}", .{ bi, j, w, g });
+        }
+        var a: usize = 0;
+        var b: usize = 0;
+        for (1..n) |j| {
+            if (want[j] > want[a]) a = j;
+            if (got[at + j] > got[at + b]) b = j;
+        }
+        if (a != b) return fail(name, "branch {d} argmax {d} / {d}", .{ bi, a, b });
+        at += n;
+    }
+    // refusals name their problem and run nothing
+    const bad = [_]u32{ 0, rg.unpadded };
+    var out: [2]f64 = undefined;
+    if (bk.vtable.decide.?(bk.ptr, trunk, branches[0..1], &.{2}, &bad, &out, &problem)) |_| return fail(name, "a label outside the vocabulary ran", .{}) else |e| {
+        if (e != error.Refused or problem.len == 0) return fail(name, "refusal was {s} with problem '{s}'", .{ @errorName(e), problem });
+    }
+    pass(name);
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -329,7 +529,7 @@ pub fn main(init: std.process.Init) !void {
     const g = try r.glue.Geometry.fromText(o.c.text);
     var b = B.init(gpa, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = o.experts(), .pool = &o.pool, .state = &o.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab });
     defer b.deinit();
-    const rg: Rig = .{ .gpa = gpa, .o = o, .b = &b, .unpadded = g.unpadded_vocab };
+    const rg: Rig = .{ .gpa = gpa, .o = o, .b = &b, .unpadded = g.unpadded_vocab, .vocab = g.vocab };
     const head = ids[0..@min(ids.len, 600)];
     try rowsAreTheForwards(&rg, "greedy rows (k 5) = forward's logits", head, null, 5);
     try rowsAreTheForwards(&rg, "greedy rows (k 20) = forward's logits", head[0..64], null, 20);
@@ -342,5 +542,9 @@ pub fn main(init: std.process.Init) !void {
     try decisions(&rg, head, "decision scores = direct scoring (600-token prompt)", null);
     try decisions(&rg, head[0..1], "decision scores = direct scoring (1-token prompt)", null);
     try decidedWhileServing(&rg, ids);
+    try grammarRun(&rg, head[0..200], 0);
+    try grammarRun(&rg, head[0..200], 1);
+    try masksConcurrent(&rg, ids);
+    try packedDecision(&rg, ids);
     std.debug.print("LOGPROBS ALL PASS\n", .{});
 }
