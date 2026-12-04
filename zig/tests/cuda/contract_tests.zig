@@ -598,4 +598,3 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer exlr8_v4.destroy();
     return @import("contract_after.zig").gates(gpu, &kernels, opt, t0, listed);
 }
-}
