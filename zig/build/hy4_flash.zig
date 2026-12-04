@@ -7,7 +7,7 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
         .target = b.graph.host,
         .link_libc = true,
     });
-    const cuda = @import("cuda_runtime.zig").runtime(b, b.graph.host, .ReleaseSafe, &.{});
+    const cuda = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
     const hash = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/engram_hash.zig") });
     const module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/hy4_flash/host_tests.zig"),

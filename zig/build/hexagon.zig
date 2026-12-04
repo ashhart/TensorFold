@@ -13,23 +13,23 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     const host_step = b.step("test-hexagon-scale-host", "Run FP32 scale fixtures and contract controls on the CPU without the Hexagon SDK");
     host_step.dependOn(&b.addRunArtifact(tests).step);
 
-    const host_contract = contractModule(b, b.graph.host);
+    const host_contract = contractModule(b, b.graph.host, .debug);
     host_contract.addIncludePath(b.path("zig/kernels/hexagon"));
     host_contract.addCSourceFiles(.{
         .files = &.{ "zig/kernels/hexagon/scale_kernel.c", "zig/tests/hexagon/sdk/contract_call.c" },
         .flags = flags,
     });
     host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_contract })).step);
-    const runner = b.addExecutable(.{ .name = "tf-hexagon-contract", .root_module = contractModule(b, target) });
+    const runner = b.addExecutable(.{ .name = "tf-hexagon-contract", .root_module = contractModule(b, target, .ReleaseSafe) });
     b.step("hexagon-kernel-contract", "Build the Hexagon contract runner without a board or SDK").dependOn(&b.addInstallArtifact(runner, .{}).step);
 }
 
-fn contractModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
-    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .ReleaseSafe });
+fn contractModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = optimize });
     return b.createModule(.{
         .root_source_file = b.path("zig/tests/hexagon/contract_main.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = optimize,
         .link_libc = true,
         .imports = &.{.{ .name = "core", .module = core }},
     });

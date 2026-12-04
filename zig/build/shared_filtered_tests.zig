@@ -1,4 +1,4 @@
-//! Shares one compiled binary across filtered host test steps whose root module already compiles unfiltered.
+//! Shares one compiled binary across host test steps that share a root module (unfiltered or filtered-only).
 const std = @import("std");
 const Step = std.Build.Step;
 
@@ -27,7 +27,7 @@ fn runnerSource(b: *std.Build, zero_frame: bool) std.Build.LazyPath {
         .root_module = b.createModule(.{
             .root_source_file = b.path("zig/build/test_runner_source.zig"),
             .target = b.graph.host,
-            .optimize = .ReleaseSafe,
+            .optimize = .debug,
         }),
     });
     const run = b.addRunArtifact(generator);
@@ -51,6 +51,18 @@ pub fn checks(b: *std.Build) void {
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pass_mod })).step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pass_mod, .filters = &.{"keep:"} })).step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pass_mod, .filters = &.{ "keep:", "also:" } })).step);
+
+    // Filtered-only sharing compiles once with the union of requested filters, excluding unselected failures.
+    const filtered_only_opts = b.addOptions();
+    filtered_only_opts.addOption(bool, "fail", true);
+    const filtered_only_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/shared_filter_probe.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    filtered_only_mod.addOptions("filter_probe", filtered_only_opts);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = filtered_only_mod, .filters = &.{"keep:"} })).step);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = filtered_only_mod, .filters = &.{"also:"} })).step);
 
     // Planted failure probe verifies --tf-filter skips unselected failures and catches selected ones.
     const fail_opts = b.addOptions();
@@ -124,8 +136,8 @@ pub fn wire(b: *std.Build) void {
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
         const group = entry.value_ptr.*;
-        // Only rewrite when unfiltered sharing applies or a run requests --tf-shard partitioning.
-        if (!group.has_sharded and (!group.has_filtered or !group.has_unfiltered or group.compiles.count() < 2)) continue;
+        // Rewrite whenever >=2 compiles share a root module with filters, or a run requests --tf-shard partitioning.
+        if (!group.has_sharded and (!group.has_filtered or group.compiles.count() < 2)) continue;
         if (!sameCompileDeps(group.runs.items)) continue;
 
         const first_compile = group.runs.items[0].producer.?;
@@ -138,8 +150,12 @@ pub fn wire(b: *std.Build) void {
             break :blk filter_runner.?;
         };
 
+        // Filtered-only groups compile once with the sorted filter union so stubbed modules skip unselected tests.
+        const shared_filters: []const []const u8 = if (group.has_unfiltered) &.{} else unionFilters(b.allocator, group.runs.items);
+
         const shared = b.addTest(.{
             .root_module = key.root_module,
+            .filters = shared_filters,
             .test_runner = .{ .path = rsrc, .mode = .server },
             .use_llvm = key.use_llvm,
             .use_lld = key.use_lld,
@@ -168,6 +184,24 @@ pub fn wire(b: *std.Build) void {
             }
         }
     }
+}
+
+fn unionFilters(a: std.mem.Allocator, runs: []*Step.Run) []const []const u8 {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var out: std.ArrayList([]const u8) = .empty;
+    for (runs) |run| {
+        for (run.producer.?.filters) |flt| {
+            if (!(seen.getOrPut(a, flt) catch @panic("OOM")).found_existing) {
+                out.append(a, flt) catch @panic("OOM");
+            }
+        }
+    }
+    std.mem.sort([]const u8, out.items, {}, lessThanStr);
+    return out.items;
+}
+
+fn lessThanStr(_: void, lhs: []const u8, rhs: []const u8) bool {
+    return std.mem.order(u8, lhs, rhs) == .lt;
 }
 
 fn eligibleCompile(run: *Step.Run, non_run_refs: *const std.AutoHashMapUnmanaged(*Step.Compile, void)) ?*Step.Compile {

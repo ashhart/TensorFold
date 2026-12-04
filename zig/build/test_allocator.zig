@@ -8,7 +8,7 @@ fn runner(b: *std.Build) std.Build.LazyPath {
         .root_module = b.createModule(.{
             .root_source_file = b.path("zig/build/test_runner_source.zig"),
             .target = b.graph.host,
-            .optimize = .ReleaseSafe,
+            .optimize = .debug,
         }),
     });
     const source = b.addRunArtifact(generator);
