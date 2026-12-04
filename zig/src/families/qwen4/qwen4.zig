@@ -10,6 +10,7 @@ pub const batch_state = @import("batch_state.zig");
 pub const native_admission = @import("native_admission.zig");
 pub const limits_sources = @import("limits_sources.zig");
 pub const native_host = @import("native_host.zig");
+pub const serve_context = @import("serve_context.zig");
 pub const lane_snapshots = @import("lane_snapshots.zig");
 pub const lanes_adapter = @import("lanes_adapter.zig");
 pub const engine = @import("engine.zig");
@@ -54,6 +55,7 @@ pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
     _ = @import("moe_quant.zig");
+    _ = serve_context;
     _ = qsa_backward;
     _ = metal_control;
     _ = @import("rotary_table.zig");
