@@ -1135,6 +1135,18 @@ activation left unrounded and the position taps left unrounded. `tf-xpu-vision-r
 tower and prints each layer's differences against the HF rows and the SHA-256 of each picture's projector rows; the
 engine and its `--vision` admission are not wired.
 
+XPU serves Inkling 2's logprobs and decision scores from the card's bf16 logits rows without a new kernel
+(`families/inkling2/xpu_logrow.zig`, baseline XPU-LOGROW; checked by `tf-inkling2-logprobs-xpu`, not by the kernel
+contract). A row is read back from the head's logits and reduced on the host in this order: the maximum of the widened
+values; the sum in f64 of `exp(x - max)` in id order; `lse = f32(max + ln(sum))` rounded once; a logprob is
+`f32(x) - lse` in f32; the best ids by logit descending, ties to the lower id (the lanes' `bf16Row`, the CUDA and Metal
+form of the same row). A decision's `score` runs the prompt through a free state slot in the prompt's own chunks, then
+reads the last row: one widened logit per label and, with `mass`, its f64 logsumexp; a non-finite logit is refused. The
+card check compares every served row with an independent full sort over the logits of the forward driven directly (the
+best id is the forward's argmax), the tokens with logprobs on and off, four streams with logprobs against their solo
+runs, and the score hook against a direct scoring, also while a stream is live. Structured output (masks) and the
+packed `decide` hook are not served.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the
