@@ -57,23 +57,31 @@ pub const Dev = struct {
         self.drv = try xpu.Driver.open();
         self.ctx = try xpu.Context.init(&self.drv, ordinal);
         self.s = try xpu.Stream.init(&self.ctx);
-        self.glue = try xpu.Module.loadNative(&self.ctx, blob(.glue));
-        self.tp = try xpu.Module.loadNative(&self.ctx, blob(.tp));
-        self.decode = try xpu.Module.loadNative(&self.ctx, blob(.decode));
-        self.attn_upstream = try xpu.Module.loadNative(&self.ctx, blob(.attn_upstream));
-        self.merge_upstream = try xpu.Module.loadNative(&self.ctx, blob(.merge_upstream));
+        self.glue = try self.load(.glue);
+        self.tp = try self.load(.tp);
+        self.decode = try self.load(.decode);
+        self.attn_upstream = try self.load(.attn_upstream);
+        self.merge_upstream = try self.load(.merge_upstream);
         self.controls = xpu.Module.loadNative(&self.ctx, blob(.controls)) catch |e| blk: {
             self.controls_err = e;
             break :blk null;
         };
-        self.gate = try xpu.Module.loadNative(&self.ctx, blob(.gate));
-        self.flashnext_fp8 = try xpu.Module.loadNative(&self.ctx, blob(.flashnext_fp8));
-        self.inkling2 = try xpu.Module.loadNative(&self.ctx, blob(.inkling2));
-        self.inkling2_upstream = try xpu.Module.loadNative(&self.ctx, blob(.inkling2_upstream));
-        self.inkling2_controls = try xpu.Module.loadNative(&self.ctx, blob(.inkling2_controls));
-        self.builtins = try xpu.Module.loadNative(&self.ctx, blob(.builtins));
-        self.prep_rsqrt = try xpu.Module.loadNative(&self.ctx, blob(.prep_rsqrt));
-        self.prep_sqrt = try xpu.Module.loadNative(&self.ctx, blob(.prep_sqrt));
+        self.gate = try self.load(.gate);
+        self.flashnext_fp8 = try self.load(.flashnext_fp8);
+        self.inkling2 = try self.load(.inkling2);
+        self.inkling2_upstream = try self.load(.inkling2_upstream);
+        self.inkling2_controls = try self.load(.inkling2_controls);
+        self.builtins = try self.load(.builtins);
+        self.prep_rsqrt = try self.load(.prep_rsqrt);
+        self.prep_sqrt = try self.load(.prep_sqrt);
+    }
+
+    /// One image onto the card; a failure names the image, so a rig that cannot start says which blob it refused.
+    fn load(self: *Dev, i: Image) !xpu.Module {
+        return xpu.Module.loadNative(&self.ctx, blob(i)) catch |e| {
+            std.log.err("contract rig: image {s} did not load: {s}", .{ @tagName(i), @errorName(e) });
+            return e;
+        };
     }
 
     pub fn deinit(self: *Dev) void {
