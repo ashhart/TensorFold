@@ -9,7 +9,7 @@ pub const format = @import("core").exl3_format;
 pub const gate_up = @import("exl3_gate_up.zig");
 /// The serial one-row dot the Metal kernels are qualified against.
 pub const row_ref = @import("exl3_projection_row_ref.zig");
-const decoder = @import("exl3_projection_decode.zig");
+pub const decoder = @import("exl3_projection_decode.zig");
 
 pub const View = struct {
     buffer: mtl.Buffer,

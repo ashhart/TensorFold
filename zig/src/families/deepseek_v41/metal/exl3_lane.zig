@@ -2,7 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const Config = @import("dsv41").config.Config;
-const x3 = @import("core").exl3_projection;
+const x3 = @import("exl3_proj").exl3_projection;
 const xe = @import("experts_exl3.zig");
 const glue = @import("glue.zig");
 

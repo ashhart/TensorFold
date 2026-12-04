@@ -1,7 +1,7 @@
 //! A synthetic EXL3 pack's trellis groups for tests: random words, +-1 input scales, +-1/sqrt(K) output scales.
 const std = @import("std");
 const host = @import("dsv41");
-const x3 = @import("core").exl3_projection;
+const x3 = @import("exl3_proj").exl3_projection;
 
 const Config = host.config.Config;
 const Spec = host.pack.Spec;
