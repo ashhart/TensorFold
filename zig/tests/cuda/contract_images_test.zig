@@ -54,7 +54,9 @@ test "contract image: all 32 Qwen4 launches select their own embedded images" {
 }
 
 test "contract image: every registered CUDA launch and control selects its own image" {
-    const registry = @import("core").contract.registry;
-    for (registry.all_cuda ++ registry.cuda_controls) |r|
+    const core_contract = @import("core").contract;
+    const registry = core_contract.registry;
+    for (registry.all_cuda ++ registry.cuda_controls ++ core_contract.volta_cuda_records.sm70) |r|
         try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
+    try std.testing.expectEqualStrings("contract_volta_controls", try resolve("contract_volta_controls"));
 }

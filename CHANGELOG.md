@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA (Volta `sm_70`): added `-Dgpu=sm_70` builds with CUDA 12.x (`nvcc` 12.9), compiler/architecture combination guards (refusing CUDA 13.x and mixed `sm_70,110` builds), `mma.m8n8k4` affine-4 projection and BF16 decode/prefill attention kernels (`qmm_volta.cu`, `qwen35_attn_volta.cuh`, `prefill_attention_volta.cuh`), Volta kernel-contract coverage, and scoped refusals for unqualified models/modes; qualified `mlx-community/Qwen3.5-2B-MLX-4bit` and `TensorFold/Qwen3.8-27B-MLX-4bit` + `z-lab/Qwen3.8-27B-DFlash2` on V100 with existing `sm_80..121` targets unchanged (#2701).
+
 - Safetensors shards with malformed headers or tensor entries now return InvalidCheckpoint instead of crashing in the mlx and Vulkan loaders (#6101).
 
 - **Qwen4-MoE (day 0):** checkpoints with transformers' official `qwen4_moe` model type are served as Flash Next, which they are under a new name (#6263).

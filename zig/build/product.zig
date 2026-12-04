@@ -6,7 +6,7 @@ const gpu_builds = @import("../src/cuda/gpu_builds.zig");
 
 /// The `-Dgpu` name, or null for the development build.
 pub fn requested(b: *std.Build) ?[]const u8 {
-    return b.option([]const u8, "gpu", "Build one server for one GPU: sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, spark, or a HIP arch (gfx1201 ...)");
+    return b.option([]const u8, "gpu", "Build one server for one GPU: sm_70, sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, spark, or a HIP arch (gfx1201 ...)");
 }
 
 /// A CUDA SM as `-Dsm` spells it, or an exact HIP architecture.
@@ -73,7 +73,7 @@ fn undeclared(b: *std.Build) ?[]const u8 {
 
 /// Why `-Dgpu=name` with these options builds nothing, or null when it builds.
 fn refusal(b: *std.Build, name: []const u8, gpu: ?Gpu, o: Options) ?[]const u8 {
-    const g = gpu orelse return b.fmt("-Dgpu={s}: not a GPU this build knows; use sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, spark, or an exact HIP arch from zig/src/hip/caps.zig", .{name});
+    const g = gpu orelse return b.fmt("-Dgpu={s}: not a GPU this build knows; use sm_70, sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, spark, or an exact HIP arch from zig/src/hip/caps.zig", .{name});
     if (o.sm) return "-Dsm: -Dgpu sets the architecture";
     if (o.hip) return b.fmt("-Dhip: -Dgpu={s} chooses the backend", .{name});
     if (o.hip_options.hip_arch != null) return "-Dhip-arch: -Dgpu sets the architecture";
@@ -138,22 +138,25 @@ fn cudaProduct(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         run.has_side_effects = true;
         break :blk run.captureStdOut(.{});
     } else null;
+    const compiler_check: ?*std.Build.Step = if (version) |v| @import("cuda_compiler.zig").checkStep(b, v, sm, false) else null;
     const target_sm = catalog.Target.parse(sm);
     var images: [catalog.kernels.len]?std.Build.LazyPath = @splat(null);
     const check = b.addRunArtifact(b.addExecutable(.{ .name = "check-product-fatbins", .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/check_product_fatbins.zig"), .target = b.graph.host }) }));
     const empty = b.addWriteFiles();
     for (catalog.kernels, &images) |k, *image| {
         if (nvcc) |tool| {
-            image.* = @import("cuda_fatbin.zig").fatbin(b, tool, version.?, k, sm);
+            image.* = @import("cuda_fatbin.zig").fatbinGuarded(b, tool, version.?, k, sm, compiler_check);
         } else if (prebuilt == null) {
             image.* = empty.add(b.fmt("{s}.fatbin", .{k.name}), "");
         } else {
-            const path = b.graph.cwdRelativePath(b.pathJoin(&.{ prebuilt.?, b.fmt("{s}.fatbin", .{k.name}) }));
-            image.* = path;
-            // an image below its kernel's min_sm is an inert empty file, as the nvcc path makes it
+            // an image outside its kernel's [min_sm, max_sm] is an inert empty file, as the nvcc path makes it
             if (catalog.profile(k, target_sm)) |p| {
+                const path = b.graph.cwdRelativePath(b.pathJoin(&.{ prebuilt.?, b.fmt("{s}.fatbin", .{k.name}) }));
+                image.* = path;
                 check.addArg(b.fmt("{d}{s}", .{ p.number, if (p.arch_specific) "a" else "" }));
                 check.addFileArg(path);
+            } else {
+                image.* = empty.add(b.fmt("unsupported-{s}.fatbin", .{k.name}), "");
             }
         }
     }

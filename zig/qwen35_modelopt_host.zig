@@ -240,6 +240,7 @@ test "full mode: production mixed GDN dispatch makes two grouped launches" {
     e.kit = null;
     e.int8 = .{};
     e.affine.split = null;
+    e.affine.volta = null;
     e.affine.pdl = false;
     e.xs = 0;
     e.tables.ptr = 0;

@@ -6,7 +6,21 @@ const qwen35 = @import("qwen35");
 pub const deepseek_release_message = "DeepSeek-V4.1 is not served by this release's CUDA server; its whole-model gate is #827";
 const glm_model_type = "glm5_next"; // GLM-5.3-Flash's (glm.cuda_native.model_type): its Options take mtp_confidence
 
-pub const Targets = struct { built_sm: ?u32, sms: []const u32 };
+pub const Targets = struct { built_sm: ?u32, sms: []const u32, with_kernels: bool = true };
+
+/// Refuse unqualified sm_110 or sm_70 product combinations before dispatching to a model loader.
+pub fn productStartup(
+    a: std.mem.Allocator,
+    io: std.Io,
+    o: api.Open,
+    moss_image: bool,
+    targets: Targets,
+    capability: *const fn (std.mem.Allocator, ?u32, *[]const u8) anyerror!?u32,
+    problem: *[]const u8,
+) !bool {
+    if (try sm110Startup(a, io, o, moss_image, targets, capability, problem)) return true;
+    return @import("cuda_sm70_refusal.zig").startup(a, io, o, moss_image, targets, capability, problem);
+}
 
 /// Refuse unqualified Thor product combinations before dispatching to a model loader.
 pub fn sm110Startup(

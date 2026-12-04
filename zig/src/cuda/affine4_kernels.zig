@@ -53,10 +53,26 @@ pub const Affine4Kernels = struct {
     split: ?Split, // every GPU but GB10: lane_gemv's slices on CTAs of their own (one stream's decode() at a time)
     pdl: bool, // GB10: the decode kernels launch with programmatic dependent launch
     wide_verify: bool, // off GB10: verify windows of 17 to 32 rows share one weight pass (sm_120, when its engine says)
+    volta: ?@import("volta_affine.zig").Kernels = null, // Volta sm_70 mma.m8n8k4 path
+
+    /// Volta (sm_70): resolve qmm_volta.cu and allocate fixed scratch without loading Ampere+ modules.
+    pub fn resolveVolta(d: *const Driver, volta_mod: Module, max_k: usize) !Affine4Kernels {
+        var a: Affine4Kernels = undefined;
+        a.mlp128 = false;
+        a.prefill2_fn = null;
+        a.half_prompt = false;
+        a.gemv_blocks = 1;
+        a.split = null;
+        a.pdl = false;
+        a.wide_verify = false;
+        a.volta = try @import("volta_affine.zig").Kernels.resolve(d, volta_mod, max_k);
+        return a;
+    }
 
     /// From loaded qmm_group, qmm_prefill, lane_gemv and affine4_pack modules; GB10 decodes without the split form.
     pub fn resolve(d: *const Driver, group_mod: Module, prefill_mod: Module, gemv_mod: Module, pack_mod: Module, sms: usize, gb10: bool) !Affine4Kernels {
         var a: Affine4Kernels = undefined;
+        a.volta = null;
         a.group_fn = try group_mod.function(symbols.group);
         a.mlp128_fn = try group_mod.function("_ZN12tf_qmm_group12group_kernelILi64ELi16ELi128ELi1ELi8ELi4ELb0ELb0ELb0ELb0EEEvPK13__nv_bfloat16PKfNS_5PartsEiiiii");
         try a.mlp128_fn.allowDynamicShared(26880);
@@ -103,6 +119,7 @@ pub const Affine4Kernels = struct {
     }
 
     pub fn deinit(a: *Affine4Kernels) void {
+        if (a.volta) |*v| v.deinit();
         if (a.split) |*sp| sp.deinit();
     }
 
@@ -122,6 +139,7 @@ pub const Affine4Kernels = struct {
 
     /// qmm_fast.tile: MLX words (n, k/8), scales and biases (n, k/64) on the device into q's tiles (Affine4.layout).
     pub fn pack(a: *const Affine4Kernels, s: Stream, words: u64, scales: u64, biases: u64, q: Affine4) !void {
+        if (a.volta) |*v| return v.pack(s, words, scales, biases, q);
         const kg = q.k / 64;
         const total: u64 = @as(u64, q.npad / 64) * kg * 512;
         var g: launch_.Args = .{};
@@ -142,6 +160,7 @@ pub const Affine4Kernels = struct {
 
     /// qmm.matmul: x (rows, k) bf16 with group sums xs -> out (rows, n) bf16, qmm_group's tile-2 bits on every path.
     pub fn decode(a: *const Affine4Kernels, s: Stream, x: u64, xs: u64, q: Affine4, out: u64, rows: usize) !void {
+        if (a.volta) |*v| return v.decode(s, x, xs, q, out, rows);
         if (rows > max_rows) return error.WindowTooWide;
         const sk = splitK(q.n, q.k);
         if (sk > 1) if (a.split) |sp| return a.gemvSplit(s, x, xs, q, out, rows, sk, sp);
@@ -150,6 +169,7 @@ pub const Affine4Kernels = struct {
 
     /// decode() of each projection of one input; without GB10 one segmented launch, each keeping its split's bits.
     pub fn decodeMany(a: *const Affine4Kernels, s: Stream, x: u64, xs: u64, outs: []const Out, rows: usize) !void {
+        if (a.volta) |*v| return v.decodeMany(s, x, xs, outs, rows);
         if (rows > max_rows) return error.WindowTooWide;
         if (a.pdl and outs.len > 1) return a.gemvMany(s, x, xs, outs, rows);
         const sp = a.split orelse {
@@ -161,6 +181,7 @@ pub const Affine4Kernels = struct {
 
     /// Every member's verify() bits, without changing the GB10 split-buffer policy.
     pub fn verifyMany(a: *const Affine4Kernels, s: Stream, x: u64, xs: u64, outs: []const Out, rows: usize) !void {
+        if (a.volta) |*v| return v.decodeMany(s, x, xs, outs, rows);
         if (rows == 0 or rows > a.verifyRows()) return error.WindowTooWide;
         if (rows <= max_rows) return a.decodeMany(s, x, xs, outs, rows);
         if (a.pdl and outs.len > 1) return a.wideMany(s, x, xs, outs, rows);
@@ -267,11 +288,13 @@ pub const Affine4Kernels = struct {
 
     /// 16 rows elsewhere; GB10 verify shares a weight panel across up to eight m16 row tiles, sm_120 across two.
     pub fn verifyRows(a: *const Affine4Kernels) usize {
+        if (a.volta != null) return @import("volta_affine.zig").max_verify_rows;
         return if (a.pdl) 128 else if (a.wide_verify) 32 else max_rows;
     }
 
     /// decode()'s bits a row, the fewest m16 row tiles that hold `rows` sharing each weight panel.
     pub fn verify(a: *const Affine4Kernels, s: Stream, x: u64, xs: u64, weight: Affine4, out: u64, rows: usize) !void {
+        if (a.volta) |*v| return v.decode(s, x, xs, weight, out, rows);
         if (rows == 0 or rows > a.verifyRows()) return error.WindowTooWide;
         if (rows <= max_rows) return a.decode(s, x, xs, weight, out, rows);
         if (rows <= 32) return a.cluster32(s, x, xs, weight, out, rows);
@@ -362,23 +385,26 @@ pub const Affine4Kernels = struct {
 
     /// qmm.prefill_matmul (tile 0): weights rounded once to bf16, one fp32 chain over K; bf16 out.
     pub fn prompt(a: *const Affine4Kernels, s: Stream, x: u64, q: Affine4, out: u64, rows: usize) !void {
+        if (a.volta) |*v| return v.prompt(s, x, q, out, rows);
         const stages2 = a.prefill2_fn != null and promptStages2Shape(q.n, q.k, rows) and !a.half_prompt;
         return a.promptTile(s, x, q, out, rows, a.half_prompt, stages2);
     }
 
     /// The same arithmetic through qmm_prefill's 2x2-warp, two-stage tile.
     pub fn promptHalf(a: *const Affine4Kernels, s: Stream, x: u64, q: Affine4, out: u64, rows: usize) !void {
+        if (a.volta) |*v| return v.prompt(s, x, q, out, rows);
         return a.promptTile(s, x, q, out, rows, true, false);
     }
 
     /// Explicit ordinary reference, independent of this object's opt-in configuration.
     pub fn promptThreeStage(a: *const Affine4Kernels, s: Stream, x: u64, q: Affine4, out: u64, rows: usize) !void {
+        if (a.volta) |*v| return v.prompt(s, x, q, out, rows);
         return a.promptTile(s, x, q, out, rows, false, false);
     }
 
     /// Explicit two-stage tile, including small rows for contract gates; normal dispatch still requires over 16 rows.
     pub fn promptStages2(a: *const Affine4Kernels, s: Stream, x: u64, q: Affine4, out: u64, rows: usize) !void {
-        if (a.prefill2_fn == null or rows == 0 or rows > 8192 or q.n != 5120 or (q.k != 17408 and q.k != 6144)) return error.UnsupportedPromptStages2;
+        if (a.volta != null or a.prefill2_fn == null or rows == 0 or rows > 8192 or q.n != 5120 or (q.k != 17408 and q.k != 6144)) return error.UnsupportedPromptStages2;
         return a.promptTile(s, x, q, out, rows, false, true);
     }
 
@@ -398,6 +424,10 @@ pub const Affine4Kernels = struct {
 
     /// One GB10 launch over 2-4 affine-4 prompt projections, with the same copies and math as prefill_kernel.
     pub fn promptMany(a: *const Affine4Kernels, s: Stream, x: u64, outs: []const Out, rows: usize) !void {
+        if (a.volta) |*v| {
+            for (outs) |o| try v.prompt(s, x, o.q, o.out, rows);
+            return;
+        }
         if (!a.pdl or a.half_prompt) return error.UnsupportedPromptMany;
         if (outs.len < 2 or outs.len > segs_max) return error.TooManyParts;
         const k = outs[0].q.k;
