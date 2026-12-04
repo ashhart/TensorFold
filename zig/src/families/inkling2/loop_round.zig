@@ -76,7 +76,7 @@ pub fn runPrepared(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame
     var body = Body{ .m = m, .k = k, .f = f, .head0 = head0, .heads = heads, .record = record };
     const key = graphs.keyOf(f.parts[0..f.streams], head0, heads, record, m.s.taps != 0, m.taps != 0);
     var fp = cuda.graph_cache.fingerprintOf(&.{ m.caches.ptr, m.s.ids, m.s.partial_a, m.s.taps, m.taps, @intFromPtr(k), @intFromPtr(m.w) });
-    if (key != null and m.graphs.staticReplay()) {
+    if (key != null and try m.graphs.staticReplay()) {
         // Scratch contains only device addresses. Each participating slot also owns its rewind buffers.
         fp = std.hash.Wyhash.hash(fp, std.mem.asBytes(&m.s));
         for (f.parts[0..f.streams]) |part| {

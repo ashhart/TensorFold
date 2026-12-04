@@ -37,10 +37,11 @@ pub const Graphs = struct {
     static_replay: ?bool = null,
     const State = struct { engine: gc.CudaEngine, cache: gc.Cache(Key) };
 
-    pub fn staticReplay(g: *Graphs) bool {
+    pub fn staticReplay(g: *Graphs) !bool {
         if (g.static_replay) |enabled| return enabled;
-        const value = @import("sys").getenv("TF_INKLING_STATIC_GRAPH") orelse "";
-        g.static_replay = std.mem.eql(u8, value, "1");
+        const env = @import("sys").environment;
+        const name = "TF_INKLING2_STATIC_GRAPH";
+        g.static_replay = try env.value(bool, name, (env.Process{}).get(name), false);
         return g.static_replay.?;
     }
 
@@ -73,12 +74,13 @@ pub const Graphs = struct {
                 g.off = true;
                 return body.run(body.ctx, stream);
             }
+            const replay = try g.staticReplay();
             const fresh = gpa.create(State) catch {
                 g.off = true;
                 return body.run(body.ctx, stream);
             };
             fresh.engine = .{ .d = d };
-            const executor = if (g.staticReplay()) fresh.engine.engine() else fresh.engine.refreshing();
+            const executor = if (replay) fresh.engine.engine() else fresh.engine.refreshing();
             fresh.cache = gc.Cache(Key).init(gpa, executor, settings);
             fresh.cache.name = "inkling2 decode";
             g.state = fresh;
