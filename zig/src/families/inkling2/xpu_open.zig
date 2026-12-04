@@ -12,10 +12,16 @@ const config = @import("config.zig");
 const experts_run = @import("xpu_experts_run.zig");
 const xcfg = @import("xpu_experts_config.zig");
 const vision_tower = @import("xpu_vision_tower.zig");
+const dspark = @import("xpu_dspark.zig");
+const dspark_run = @import("xpu_dspark_run.zig");
+const dspark_weights = @import("xpu_dspark_weights.zig");
+const core = @import("core");
 pub const dev = @import("xpu_dev.zig");
 
 pub const F = forward.Forward(dev);
 pub const Backend = @import("xpu_backend.zig").Backend(dev, X.Loaded);
+pub const Dsr = dspark_run.Drafter(dev);
+const DW = dspark_weights.Weights(dev.Card);
 pub const X = weights.Xpu(dev.Card);
 pub const S = state.State(dev.Pool);
 pub const ER = experts_run.Run(dev);
@@ -52,6 +58,9 @@ fn imagesFor(tiny: bool) F.Images {
 /// Device bytes kept free past the weights and the slots.
 const headroom: u64 = 1 << 30;
 
+/// The drafter's scratch beside its weights: the base logits, the fold and the block's rows.
+const dspark_scratch: u64 = 64 << 20;
+
 const Ck = @typeInfo(@typeInfo(@TypeOf(weights.open)).@"fn".return_type.?).error_union.payload;
 
 /// One model on one card; it holds pointers into itself, so it stays where `open` made it.
@@ -74,16 +83,20 @@ pub const Opened = struct {
     streams: u32, // the slots live streams may take; the others keep prompt states
     spare: u32, // the slots kept for prompt states: slots = streams + spare + 1 (one slot stays free for scoring)
     tower: ?*vision_tower.Tower = null, // the image tower, when the open asked for it
+    dspark: ?*Dsr = null, // the DSpark head, when the open asked for it
+    dspark_weights: ?DW.Loaded = null,
     made: u8 = 0,
     stream_ok: bool = false,
 
     /// Opens `dir`: `wanted` stream slots, `cache_bytes` of kept states, `rows`-row scratch, the tower if `vision`.
-    pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, context: u32, wanted: u32, rows: u32, cache_bytes: u64, vision: bool) !*Opened {
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, context: u32, wanted: u32, rows: u32, cache_bytes: u64, vision: bool, drafter: ?[]const u8) !*Opened {
         const o = try gpa.create(Opened);
         o.gpa = gpa;
         o.stream_ok = false;
         o.made = 0;
         o.tower = null;
+        o.dspark = null;
+        o.dspark_weights = null;
         errdefer o.deinit();
         o.drv = try xpu.Driver.open();
         o.made = 1;
@@ -123,13 +136,30 @@ pub const Opened = struct {
         o.rows = rows;
         const shape = try state.Shape.init(&t, &o.loaded.text.p, context);
         const mem = try o.ctx.gpu.memory();
-        const fit = shape.slotsFit(mem.size, o.loaded.arena, headroom);
+        var fixed: u64 = o.loaded.arena;
+        var slot_bytes: u64 = shape.slotBytes();
+        var geometry: ?dspark.Geometry = null;
+        if (drafter) |dir_d| {
+            const g = try dspark.Geometry.fromConfig(&o.c);
+            geometry = g;
+            var dck: core.Checkpoint = .{ .gpa = gpa, .io = io };
+            defer dck.close();
+            try dck.add(dir_d, "mtp.safetensors");
+            const head = (try o.ck.stored("model.llm.unembed.weight")) orelse return error.DSparkMissingTensor;
+            var why: dspark_weights.Why = .{};
+            o.dspark_weights = DW.load(gpa, .{ .ctx = &o.ctx, .stream = o.stream }, &dck, &why, g, std.mem.bytesAsSlice(u16, head.bytes), 16) catch |e| {
+                std.log.err("DSpark head: {s} ({s})", .{ why.text(), @errorName(e) });
+                return e;
+            };
+            fixed += o.dspark_weights.?.bytes + dspark_scratch;
+            slot_bytes += g.slotBytes(context);
+        }
+        const fit: u32 = @intCast(@min(state.max_slots, (mem.size -| fixed -| headroom) / slot_bytes));
         // past the streams and the kept states, one slot stays free for scoring (scoreIds takes a slot of its own)
-        const cap: u32 = @intCast(@min(fit, state.max_slots));
-        if (cap < 2) return error.NoRoomForASlot;
-        o.streams = @min(wanted, cap - 1);
+        if (fit < 2) return error.NoRoomForASlot;
+        o.streams = @min(wanted, fit - 1);
         if (o.streams == 0) return error.NoRoomForASlot;
-        const spare: u32 = @intCast(@min(cache_bytes / shape.slotBytes(), cap - 1 - o.streams));
+        const spare: u32 = @intCast(@min(cache_bytes / slot_bytes, fit - 1 - o.streams));
         o.spare = spare;
         o.slots = o.streams + spare + 1;
         o.pool = try S.init(gpa, .{ .ctx = &o.ctx, .stream = o.stream }, shape, o.slots);
@@ -139,6 +169,13 @@ pub const Opened = struct {
         const stride = @max(attention.slotsFor(o.view.state.global, context), attention.slotsFor(o.view.state.sliding, context));
         o.x = try forward.Scratch.init(&o.bump, t, .{ .rows = rows, .entries = @as(usize, rows) * t.local.q * stride });
         try F.stackNorms(o.stream, o.loaded, &o.x, &o.bump);
+        if (geometry) |g| {
+            const target: dspark_run.Target = .{ .embed = o.loaded.text.embed, .embed_norm = o.loaded.text.embed_norm, .unembed = o.loaded.text.unembed, .head_tiles = o.loaded.head_tiles };
+            const d = try gpa.create(Dsr);
+            errdefer gpa.destroy(d);
+            d.* = try Dsr.init(gpa, &o.ctx, o.stream, &o.kern, &images.inkling2_dspark, g, target, o.dspark_weights.?.head, context, o.slots, &o.bump);
+            o.dspark = d;
+        }
         return o;
     }
 
@@ -154,6 +191,11 @@ pub const Opened = struct {
         }
         const n = o.made;
         if (o.tower) |t| t.deinit();
+        if (o.dspark) |d| {
+            d.deinit();
+            o.gpa.destroy(d);
+        }
+        if (o.dspark_weights) |*w| w.deinit();
         if (n >= 9) o.view.deinit();
         if (n >= 8) o.pool.deinit();
         if (n >= 7) o.exr.deinit();
