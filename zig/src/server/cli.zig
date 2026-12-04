@@ -273,6 +273,10 @@ fn spillWith(u: *Usage, a: Allocator, out: Args) error{ Usage, OutOfMemory }!voi
     if (spills(out) and out.learn and !out.learn_conversations) return fail(u, a, "--spill-gib writes evicted states to the conversation store, which --learn's shared prefixes do not use: use --prompt-cache-disk DIR without --learn-dir, add --learn-conversations, or serve without --learn", .{});
 }
 
+pub fn savedConversations(args: Args) bool {
+    return (args.learn and args.learn_conversations) or spills(args);
+}
+
 fn spills(args: Args) bool {
     return (args.spill_gib orelse 0) > 0;
 }
@@ -460,7 +464,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .learn = if (args.learn) args.learn_dir orelse try api.prompt_imprint.defaultRoot(a) else if (spills(args)) try api.prompt_cache.rows.spillRoot(a) else null,
         .learn_gib = if (spills(args)) @min(args.spill_gib.?, if (args.learn) args.learn_gib else std.math.inf(f64)) else args.learn_gib,
         .learn_min_free_gib = args.learn_min_free_gib,
-        .learn_conversations = (args.learn and args.learn_conversations) or spills(args),
+        .learn_conversations = savedConversations(args),
         .learn_daily_gib = args.learn_daily_gib,
         .learn_max_age_s = @intFromFloat(@round(args.spill_max_age_days * 86400)),
         .spill = if (!spills(args)) .off else if (args.learn) .finish else .evicted,
