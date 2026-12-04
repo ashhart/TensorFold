@@ -102,7 +102,7 @@ pub const Modules = struct {
         if (with_tfq3) {
             var tk = try cuda.tfq3.Kernels.load(d);
             errdefer tk.unload();
-            try tk.reserve(512 * 16384, 64 * 34816 * 8, prefill_rows * 8 * 2048);
+            try tk.reserve(512 * 16384, 64 * 34816 * 8, prefill_rows * 8 * 2048); // rotated activations for the 2048-row prefill chunk
             m.tfq3_prompt = try cuda.tfq3.Prompt.Kernels.resolve(tk.mod_moe);
             m.tfq3 = tk;
             var tk5 = try cuda.tfq5.Kernels.load(d);
