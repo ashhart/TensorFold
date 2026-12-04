@@ -178,11 +178,40 @@ test "borrowed spill: a nontransient family still defers an eviction-only save" 
     try t.expectEqual(@as(u64, 1), x.r.counts.writes);
 }
 
+/// The same-name keep's own handshake, so the test does not depend on `Keep`'s fields as main evolves.
+const SameKeep = struct {
+    x: *fixture.Fixture,
+    tokens: []const u32,
+    entered: std.atomic.Value(bool) = .init(false),
+    done: std.atomic.Value(bool) = .init(false),
+    err: ?anyerror = null,
+
+    fn run(k: *SameKeep) void {
+        k.entered.store(true, .release);
+        k.x.keep(k.tokens, 1000) catch |err| {
+            k.err = err;
+        };
+        k.done.store(true, .release);
+    }
+};
+
+/// One admission tick and a steady free-space answer, so the retry refusal does not depend on host disk churn.
+const FixedDisk = struct {
+    fn tick() ?u64 {
+        return 100;
+    }
+    fn free(_: [:0]const u8) ?u64 {
+        return 1 << 30;
+    }
+};
+
 test "borrowed spill: a same-name keep waits for the older write instead of losing its save" {
     var hold: fixture.Gate = .{ .mode = .first_fails };
     const x = try fixture.Fixture.open("borrowed-same-name", .off, false, 1 << 20);
     defer x.close();
     defer hold.release.store(true, .release);
+    x.r.admission.clock = FixedDisk.tick;
+    x.r.admission.free = FixedDisk.free;
     var image = x.r.img.*;
     image.transient = transient;
     x.r.img = &image;
@@ -191,9 +220,9 @@ test "borrowed spill: a same-name keep waits for the older write instead of losi
     try x.keep(&tokens, 1000); // A stages a whole image and holds in its first append
     try fixture.Gate.wait(&hold.entered);
     x.s.remove(0); // A leaves RAM; its write in flight will fail after release
-    var keep: Keep = .{ .x = x, .tokens = &tokens };
-    const thread = try std.Thread.spawn(.{}, Keep.run, .{&keep});
-    const started = fixture.Gate.wait(&keep.started);
+    var keep: SameKeep = .{ .x = x, .tokens = &tokens };
+    const thread = try std.Thread.spawn(.{}, SameKeep.run, .{&keep});
+    const started = fixture.Gate.wait(&keep.entered);
     const until = rows.write.nowNs() + 100 * std.time.ns_per_ms;
     while (!keep.done.load(.acquire) and rows.write.nowNs() < until) rows.write.io.nap();
     const premature = keep.done.load(.acquire);
