@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 7 of 36: cuda: TFQ v6 routed and shared expert kernels (#6342).
+
 - Qwen4 Ultra, part 6 of 36: cuda: TFQ v6 dense projection kernels (#6341).
 
 - Qwen4 Ultra, part 5 of 36: cuda: TFQ v6 common device helpers (#6340).
