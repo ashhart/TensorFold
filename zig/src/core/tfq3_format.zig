@@ -2,6 +2,8 @@
 const std = @import("std");
 pub const tfq4 = @import("tfq4_format.zig");
 pub const tfq5 = @import("tfq5_format.zig");
+pub const tfq6 = @import("tfq6_format.zig");
+pub const tfq6_moe_layout = @import("tfq6_moe_layout.zig");
 pub const tfq_tp = @import("tfq_tp.zig");
 pub const row_signs = @import("tfq3_row_signs.zig");
 pub const ranges = @import("tfq_ranges.zig");
