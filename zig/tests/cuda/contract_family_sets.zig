@@ -142,6 +142,7 @@ pub const Sets = struct {
         const hy4_index_paged = try @import("contract_hy4_index_paged.zig").Set.init(gpu, s, a, list);
         errdefer hy4_index_paged.deinit();
         const ling = try @import("contract_ling.zig").Set.init(gpu, s, a, list);
+        errdefer ling.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
