@@ -16,7 +16,11 @@ const Allocator = std.mem.Allocator;
 
 pub const backends: []const []const u8 = &.{"xpu"};
 pub const serves: []const []const u8 = &.{"--tp"};
-const qwen27_family: []const api.Family = if (has_qwen27) &.{ .{ .model_type = "qwen3_5", .formats = &.{ "mlx-q4g64", "gptq-int4-g128" } }, .{ .model_type = "qwen4_exp", .formats = &.{"mlx-q4g32"} } } else &.{};
+const flashnext_formats: []const []const u8 = if (has_qwen27 and @import("flashnext_xpu").fwd.has_qwen4_fp8)
+    &.{ "mlx-q4g32", "fp8-block128" }
+else
+    &.{"mlx-q4g32"};
+const qwen27_family: []const api.Family = if (has_qwen27) &.{ .{ .model_type = "qwen3_5", .formats = &.{ "mlx-q4g64", "gptq-int4-g128" } }, .{ .model_type = "qwen4_exp", .formats = flashnext_formats } } else &.{};
 const gemma4_family: []const api.Family = if (nem.has_gemma4) &.{.{ .model_type = "gemma4", .formats = &.{"mlx-q4g64"} }} else &.{};
 pub const families: []const api.Family = qwen27_family ++ &[_]api.Family{ .{ .model_type = "nemotron_h", .formats = &.{"mlx-q4g64"} }, .{ .model_type = "lfm3", .formats = &.{"mlx-q4g64"} } } ++ gemma4_family;
 
