@@ -88,3 +88,18 @@ test "Qwen4 weights: the released checkpoint's vision tower and MTP layers stay 
     try std.testing.expectError(error.UnsupportedQwen4, weights.admit(a, &c, .conditional, sink.map, &p));
     try std.testing.expectEqualStrings("model.visual.blocks.0.attn.qkv.weight", p.name());
 }
+
+test "packed PLE admission checks each numbered shard against the declared uniform rows" {
+    var map: st.Header = .empty;
+    defer map.deinit(a);
+    const name = "model.layers.0.ple.ple_embedding.ngram_embedding.shard_3.weight";
+    var w: weights.Want = .{ .role = .fp8_table, .shape = .{ .dims = @splat(1), .rank = 2 }, .recipe = .{} };
+    w.shape.dims[0] = 32;
+    w.shape.dims[1] = 4;
+    var problem: cfg.Problem = .{};
+    try map.put(a, name, entry(.f8_e4m3, &.{ 32, 4 }));
+    try weights.headers(name, w, map, &problem);
+    try map.put(a, name, entry(.f8_e4m3, &.{ 31, 4 }));
+    try std.testing.expectError(error.Qwen4MoeTableShardShape, weights.headers(name, w, map, &problem));
+    try std.testing.expect(std.mem.startsWith(u8, problem.name(), name));
+}

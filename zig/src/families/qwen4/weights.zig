@@ -17,7 +17,7 @@ pub const Namespace = enum {
     }
 };
 pub const Shape = struct { rank: u8, dims: [3]usize = @splat(1) };
-pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector };
+pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, table_scale };
 pub const Want = struct { role: Role, shape: Shape, recipe: quant.Recipe = .{} };
 pub const Stats = struct { tensors: usize = 0, matrices: usize = 0 };
 
@@ -35,9 +35,17 @@ pub fn walk(c: *const cfg.Config, ns: Namespace, sink: anytype, p: *cfg.Problem)
         const layer = try std.fmt.bufPrint(&lb, "{s}layers.{d}", .{ pre, i });
         for ([_][]const u8{ "attn_hyper_connection", "mlp_hyper_connection" }) |part|
             try w.hc(try std.fmt.bufPrint(&b, "{s}.{s}", .{ layer, part }), true);
-        try w.proj(layer, "mlp.gate_proj", c.intermediate, c.hidden);
-        try w.proj(layer, "mlp.up_proj", c.intermediate, c.hidden);
-        try w.proj(layer, "mlp.down_proj", c.hidden, c.intermediate);
+        if (c.experts > 0) {
+            try w.proj(layer, "mlp.gate", c.experts, c.hidden);
+            try w.proj(layer, "mlp.shared_expert_gate", 1, c.hidden);
+            try w.proj(layer, "mlp.shared_expert.gate_proj", c.intermediate, c.hidden);
+            try w.proj(layer, "mlp.shared_expert.up_proj", c.intermediate, c.hidden);
+            try w.proj(layer, "mlp.shared_expert.down_proj", c.hidden, c.intermediate);
+        } else {
+            try w.proj(layer, "mlp.gate_proj", c.intermediate, c.hidden);
+            try w.proj(layer, "mlp.up_proj", c.intermediate, c.hidden);
+            try w.proj(layer, "mlp.down_proj", c.hidden, c.intermediate);
+        }
         switch (c.kinds[i]) {
             .linear_attention => {
                 try w.proj(layer, "linear_attn.in_proj_qkv", c.convWidth(), c.hidden);
@@ -110,9 +118,32 @@ fn Walker(comptime Sink: type) type {
             try w.raw(pre, "ple_embedding.ngram_heads_vocab_sizes", .integer_vector, &.{heads});
             try w.raw(pre, "ple_embedding.ngram_heads_offsets", .integer_vector, &.{heads});
             const rows = try ngram.tableRows(c.ngram_vocab, heads, w.ple_ordinal, c.ngram_divisor);
+            if (c.experts > 0) {
+                const shard_rows = try packedShardRows(rows, c.ngram_parts, w.p);
+                for (0..c.ngram_parts) |i| {
+                    var tail: [96]u8 = undefined;
+                    try w.raw(pre, try std.fmt.bufPrint(&tail, "ple_embedding.ngram_embedding.shard_{d}.weight", .{i}), .fp8_table, &.{ shard_rows, c.ple_dim / heads });
+                }
+                try w.raw(pre, "ple_embedding.ngram_embedding.weight_scale", .table_scale, &.{1});
+                return;
+            }
             try w.matrix(try std.fmt.bufPrint(&b, "{s}.ple.ple_embedding.ngram_embedding", .{stem}), rows, c.ple_dim / heads, .embedding);
         }
     };
+}
+
+fn packedShardRows(rows: usize, parts: usize, p: *cfg.Problem) !usize {
+    if (parts == 0 or rows < parts or rows % parts != 0) return p.reject("split_ngram_parts");
+    return rows / parts;
+}
+
+test "packed PLE shard division rejects zero, oversized and uneven partitions" {
+    var p: cfg.Problem = .{};
+    for ([_]usize{ 0, 3, 9 }) |parts| {
+        try std.testing.expectError(error.UnsupportedQwen4, packedShardRows(8, parts, &p));
+        try std.testing.expectEqualStrings("split_ngram_parts", p.name());
+    }
+    try std.testing.expectEqual(@as(usize, 4), try packedShardRows(8, 2, &p));
 }
 
 fn same(e: st.Entry, dtype: st.DType, dims: []const usize) bool {
@@ -129,7 +160,12 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
     var b: [320]u8 = undefined;
     if (w.role != .matrix and w.role != .embedding) {
         const e = map.get(name) orelse return p.reject(name);
-        if (w.role == .integer_vector) {
+        if (w.role == .fp8_table or w.role == .table_scale) {
+            if (!same(e, if (w.role == .fp8_table) .f8_e4m3 else .bf16, w.shape.dims[0..w.shape.rank])) {
+                if (w.role == .fp8_table) return @import("moe_quant.zig").fileError(p, name, error.Qwen4MoeTableShardShape);
+                return p.reject(name);
+            }
+        } else if (w.role == .integer_vector) {
             if (!same(e, .i64, w.shape.dims[0..w.shape.rank])) return p.reject(name);
         } else if (!same(e, .bf16, w.shape.dims[0..w.shape.rank]) and
             !same(e, .f32, w.shape.dims[0..w.shape.rank])) return p.reject(name);

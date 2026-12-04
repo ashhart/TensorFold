@@ -38,6 +38,7 @@ pub const metal_attention = @import("metal_attention.zig");
 pub const cuda_gdn = @import("cuda_gdn.zig");
 pub const gdn_reference = @import("gdn_reference.zig");
 pub const gdn_contract = @import("gdn_contract.zig");
+pub const moe_contract = @import("moe_contract.zig");
 pub const ple_contract = @import("ple_contract.zig");
 pub const qsa_norm_contract = @import("qsa_norm_contract.zig");
 pub const qsa_scores_contract = @import("qsa_scores_contract.zig");
@@ -51,11 +52,13 @@ pub const metal_gdn = @import("metal_gdn.zig");
 pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
+    _ = @import("moe_quant.zig");
     _ = qsa_backward;
     _ = metal_control;
     _ = @import("rotary_table.zig");
     _ = @import("node_capture_test.zig");
     _ = @import("cuda_node_test.zig");
+    _ = @import("cuda_experts.zig");
     _ = @import("config_test.zig");
     _ = @import("weights_test.zig");
     _ = @import("graph_test.zig");
@@ -98,3 +101,4 @@ test {
     _ = @import("../../../tests/qwen4/projection_contract_test.zig");
     _ = @import("hybrid_ngram");
 }
+pub const moe_quant = @import("moe_quant.zig");

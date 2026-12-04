@@ -79,7 +79,7 @@ pub fn Placed(comptime B: type) type {
             return self.put(t.bytes);
         }
         pub fn take(self: *Self, name: []const u8, want: schema.Want) !void {
-            if (want.role == .integer_vector) return;
+            if (want.role == .integer_vector or want.role == .fp8_table or want.role == .table_scale) return;
             if (want.role == .embedding and !(self.c.tie_embeddings and std.mem.endsWith(u8, name, "embed_tokens"))) return;
             const mem = self.storage.allocator();
             if (want.role != .matrix and want.role != .embedding) {
@@ -135,6 +135,22 @@ pub fn Placed(comptime B: type) type {
         }
         /// The checkpoint's row is a lookup, not a projection: only the selected row is decoded and staged.
         pub fn lookup(self: *Self, name: []const u8, id: usize, out: []u16, problem: *cfg.Problem) !void {
+            if (self.c.experts > 0 and std.mem.endsWith(u8, name, ".ngram_embedding")) {
+                const first = try self.tensor(name, "shard_0.weight");
+                if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
+                const shard_id = id / first.shape[0];
+                if (shard_id >= self.c.ngram_parts) return error.Qwen4LookupShape;
+                var buf: [96]u8 = undefined;
+                const part = try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{shard_id}));
+                if (part.rank != 2 or part.shape[0] != first.shape[0] or part.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
+                const scale = scalar(try self.tensor(name, "weight_scale"), 0);
+                if (!std.math.isFinite(scale) or scale <= 0) return error.Qwen4ScaleStorage;
+                const start = try std.math.mul(usize, id % first.shape[0], out.len);
+                if (start > part.bytes.len or out.len > part.bytes.len - start) return error.Qwen4MoeTableShardShape;
+                for (out, part.bytes[start..][0..out.len]) |*v, code|
+                    v.* = quant.convert.bf16(@as(f32, @floatCast(quant.fp8.e4m3(code))) * scale);
+                return;
+            }
             const w = try self.tensor(name, "weight");
             if (w.rank != 2) return error.Qwen4LookupShape;
             if (id >= w.shape[0]) return error.TokenOutOfRange;
