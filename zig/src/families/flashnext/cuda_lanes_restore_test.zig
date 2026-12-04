@@ -63,6 +63,8 @@ pub fn run(comptime Cuda: type, comptime open: anytype, comptime restore: anytyp
     engine.chunk = 16;
     engine.round_graph = .{};
     engine.heads = .full;
+    engine.loop = null; // the fixture engine is undefined; slotsOf reads it
+    engine.loop = null; // the fixture engine is undefined; slotsOf reads it
     engine.carve = null;
     var pair: [2]std.posix.socket_t = undefined;
     if (std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &pair) != 0) return error.SocketPair;
