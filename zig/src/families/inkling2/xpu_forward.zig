@@ -36,8 +36,11 @@ pub const Experts = struct {
 /// A picture's rows (BF16 on the card) that replace the call's embedded rows from `row`.
 pub const ImageRows = struct { row: u32, rows: u32, ptr: Ptr };
 
+/// A draft head's tap rows: a slot's four planes (before `visits`, then the final norm); `chains` bit i: chain i.
+pub const Taps = struct { base: u64, plane: usize, rows: u32, visits: [3]u32, chains: u32 = std.math.maxInt(u32) };
+
 /// Logits of `heads` rows from `head0` (none: the final mix alone); `stop` > 0 leaves the stream before visit stop - 1.
-pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false, stop: u32 = 0, images: []const ImageRows = &.{} };
+pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false, stop: u32 = 0, images: []const ImageRows = &.{}, taps: ?Taps = null };
 
 fn p(a: u64) Ptr {
     return @ptrFromInt(a);
@@ -114,8 +117,21 @@ pub fn Forward(comptime Dev: type) type {
             return .{ .rows = rows, .streams = @intCast(chains.len), .tiles = @intCast(n_tiles), .last_pos = last, .prompt = prompt, .max_rows = widest };
         }
 
+        /// Tap `tap` of each wanted chain: its rows of `src` (rows of `h` bf16) into the slot's plane.
+        fn capture(s: Dev.Stream, tp: Taps, chains: []const Chain, src: Ptr, tap: usize, h: usize) !void {
+            var row: usize = 0;
+            for (chains, 0..) |ch, i| {
+                const n = ch.tokens.len;
+                defer row += n;
+                if (tp.chains >> @intCast(i) & 1 == 0) continue;
+                if (n > tp.rows) return error.Inkling2Taps;
+                const dst = tp.base + (@as(usize, ch.slot) * 4 + tap) * tp.plane;
+                try Dev.copy(s, p(dst), glue.at(src, row * h * 2), n * h * 2);
+            }
+        }
+
         /// One weight over the rows: the decode projection up to `glue.proj_rows` rows, else the prompt one.
-        fn project(k: *const Kernels, s: Dev.Stream, w: glue.Weight, x: [3]Ptr, out: Ptr, cols: u32, rows: u32, runs: []const proj.Run) !void {
+        pub fn project(k: *const Kernels, s: Dev.Stream, w: glue.Weight, x: [3]Ptr, out: Ptr, cols: u32, rows: u32, runs: []const proj.Run) !void {
             if (rows <= glue.proj_rows) return G.project(&k.glue, s, w, x, out, cols, rows);
             const pk = if (k.prompt) |*pp| pp else return error.Inkling2PromptKernels;
             return pk.project(s, w, x, out, cols, rows, runs);
@@ -158,6 +174,7 @@ pub fn Forward(comptime Dev: type) type {
                     try Dev.copy(s, partial, x.prelude, rb);
                     n_blocks = 1;
                 }
+                if (head.taps) |tp| for (tp.visits, 0..) |tv, tap| if (tv == vi) try capture(s, tp, chains, partial, tap, h);
                 if (head.stop != 0 and vi + 1 == head.stop) break;
                 const messages = visit.hasMessages();
                 if (messages and visit.layer == lp.core_start) try L.message(&k.loop, s, .{
@@ -300,7 +317,7 @@ pub fn Forward(comptime Dev: type) type {
                 }
             }
             if (head.stop != 0) return Dev.copy(s, x.hidden, x.partial[cur], rb);
-            if (head.heads == 0) return;
+            if (head.heads == 0 and head.taps == null) return;
             const norm: u64 = w.norm;
             try G.mix(&k.glue, s, .{
                 .rows = rows,
@@ -314,6 +331,8 @@ pub fn Forward(comptime Dev: type) type {
                 .norm_stride = 0,
                 .out = x.hidden,
             });
+            if (head.taps) |tp| try capture(s, tp, chains, x.hidden, 3, h);
+            if (head.heads == 0) return;
             const unembed: glue.Weight = .{ .w = p(w.unembed), .tiles = p(loaded.head_tiles), .n_tiles = g.vocab / 16 };
             try G.head(&k.glue, s, .{
                 .rows = head.heads,
