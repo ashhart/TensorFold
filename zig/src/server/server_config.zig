@@ -15,6 +15,8 @@ pub const Config = struct {
     sse_keepalive_s: f64 = 15,
     served_name: []const u8,
     model_dir: []const u8 = "",
+    /// Verified release tokenizer bytes, owned by the text arena for this serve.
+    release_tokenizer_json: ?[]const u8 = null,
     /// --voices, --default-voice, --request-voices and --manage-voices; the last two off keep the startup catalog.
     voice: @import("voice_cli.zig").Config = .{},
     /// The served name first, then aliases, without repeats.
