@@ -118,6 +118,18 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     }) }));
     b.step("test-inkling2-xpu-dspark-run-host", "Inkling 2 XPU DSpark drafter: absorb, the block pass, key ranges and kept states, over a recording device").dependOn(&dspark_run.step);
     step.dependOn(&dspark_run.step);
+    const dspark_lane = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/xpu_dspark_lane.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "core", .module = fullCore(b, b.graph.host) },
+            .{ .name = "lanes", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }) },
+        },
+    }) }));
+    b.step("test-inkling2-xpu-dspark-lane-host", "Inkling 2 XPU DSpark lane drafter: absorbs, holds, fillers and chances over a fake backend").dependOn(&dspark_lane.step);
+    step.dependOn(&dspark_lane.step);
     const vision = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = fullCore(b, b.graph.host) }} }) }));
     b.step("test-inkling2-xpu-vision-host", "Inkling 2 XPU tower plan: geometry, chunks and refusals, without devices").dependOn(&vision.step);
     step.dependOn(&vision.step);
