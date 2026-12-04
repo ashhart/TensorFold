@@ -25,11 +25,24 @@ pub fn hcEnabled() bool {
     return flag("TF_THOR_HC_MXFP8");
 }
 
-/// True for NVIDIA FP4-Local's exact MXFP8 dense projection set (excludes lm_head, embed, ple, mtp.fc, norms, routers).
+/// MTP draft-only dense/mixer MXFP8 (fc_embedding, fc_hidden, mtp.hyper_connection_mixer): default on when
+/// TF_THOR_DENSE_MXFP8=1 (100% target-lossless), kill switch TF_THOR_MTP_MXFP8=0.
+pub fn mtpMxfp8Enabled() bool {
+    if (!denseEnabled()) return false;
+    const raw = std.c.getenv("TF_THOR_MTP_MXFP8") orelse return true;
+    return !std.mem.eql(u8, std.mem.span(raw), "0");
+}
+
+/// True for NVIDIA FP4-Local's exact MXFP8 dense projection set (excludes lm_head, embed, ple, norms, routers).
 pub fn isDenseTarget(name: []const u8) bool {
     return std.mem.indexOf(u8, name, ".linear_attn") != null or
         std.mem.indexOf(u8, name, ".self_attn") != null or
         std.mem.indexOf(u8, name, ".mlp.shared_expert") != null;
+}
+
+pub fn isMtpDenseTarget(name: []const u8) bool {
+    return std.mem.indexOf(u8, name, ".mtp.fc_embedding") != null or
+        std.mem.indexOf(u8, name, ".mtp.fc_hidden") != null;
 }
 
 /// True for decoder hyper-connection projections (excludes final hyper_connection_mixer before lm_head).
@@ -39,7 +52,7 @@ pub fn isHcTarget(name: []const u8) bool {
 }
 
 pub fn shouldQuantizeDense(prefix: []const u8) bool {
-    return denseEnabled() and isDenseTarget(prefix);
+    return (denseEnabled() and isDenseTarget(prefix)) or (mtpMxfp8Enabled() and isMtpDenseTarget(prefix));
 }
 
 fn bf16ToF32(bytes: []const u8, i: usize) f32 {

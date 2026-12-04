@@ -554,7 +554,7 @@ fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, pref
         if (!inj.is(.bf16, &.{ streams, wide }) or inj.bytes.len != streams * wide * 2) return error.UnexpectedTensor;
         @memcpy(data[low * wide * 2 ..], inj.bytes);
     }
-    const mx_hc = inject and mx.hcEnabled();
+    const mx_hc = (inject and mx.hcEnabled()) or (mx.mtpMxfp8Enabled() and std.mem.indexOf(u8, prefix, ".mtp.hyper_connection_mixer") != null);
     var dq = try mx.uploadOrDense(gpa, driver, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wide, 1, 1, 1 }, .bytes = data }, mx_hc, true);
     errdefer dq.free();
     const up = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
