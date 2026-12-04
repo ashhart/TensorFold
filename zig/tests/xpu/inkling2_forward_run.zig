@@ -1,13 +1,15 @@
-//! tf-inkling2-forward-xpu: Inkling 2's forward on one card. `smoke DIR` runs tokens one at a time with no experts.
+//! tf-inkling2-forward-xpu: Inkling 2's forward on a card: `smoke DIR`, `bar DIR REF PROMPT`, `trace DIR REF PROMPT`.
 const std = @import("std");
 const xpu = @import("xpu");
 const images = @import("xpu_contract_images");
 const r = @import("inkling2_run");
 const dev = @import("inkling2_forward_dev.zig");
+const bar = @import("inkling2_forward_bar.zig");
 
 const F = r.forward.Forward(dev);
 const X = r.weights.Xpu(dev.Card);
 const S = r.state.State(dev.Pool);
+const ER = r.experts_run.Run(dev);
 
 /// Device memory handed out in order and kept until `deinit`.
 const Bump = struct {
@@ -24,16 +26,6 @@ const Bump = struct {
     fn deinit(b: *Bump) void {
         for (b.bufs.items) |*m| m.free();
         b.bufs.deinit(b.gpa);
-    }
-};
-
-/// No experts: the routed rows are zero. Only the launches and the glue are exercised.
-const Zero = struct {
-    stream: xpu.Stream,
-    bytes: usize,
-    fn run(ctx: *anyopaque, _: u32, _: r.forward.Ptr, _: r.forward.Ptr, rows: u32, eo: r.forward.Ptr) anyerror!void {
-        const self: *Zero = @ptrCast(@alignCast(ctx));
-        try self.stream.fill8(eo, 0, rows * self.bytes);
     }
 };
 
@@ -59,8 +51,12 @@ pub fn main(init: std.process.Init) !void {
     _ = args.skip();
     const mode = args.next() orelse return error.Usage;
     const dir = args.next() orelse return error.Usage;
+    const is_trace = std.mem.eql(u8, mode, "trace");
+    const is_bar = is_trace or std.mem.eql(u8, mode, "bar");
+    if (!is_bar and !std.mem.eql(u8, mode, "smoke")) return error.Usage;
+    const ref = if (is_bar) args.next() orelse return error.Usage else "";
+    const prompt = if (is_bar) args.next() orelse return error.Usage else "";
     const ordinal: ?u32 = if (args.next()) |o| try std.fmt.parseInt(u32, o, 10) else null;
-    if (!std.mem.eql(u8, mode, "smoke")) return error.Usage;
 
     var drv = try xpu.Driver.open();
     defer drv.close();
@@ -78,7 +74,16 @@ pub fn main(init: std.process.Init) !void {
     const tiny = (try r.glue.Geometry.fromText(t)).variant().? == .tiny;
     var k = try F.load(&ctx, imagesFor(tiny), t, true);
     defer F.unload(&k);
-    const context: u32 = 1024;
+    var bump: Bump = .{ .ctx = &ctx, .gpa = gpa };
+    defer bump.deinit();
+    var exr = try ER.init(gpa, &ctx, stream, &images.experts, t, loaded, &bump);
+    defer exr.deinit();
+    const ex = exr.experts();
+
+    var ids: []i32 = &.{};
+    if (is_bar) ids = try bar.readIds(gpa, io, ref, prompt);
+    defer gpa.free(ids);
+    const context: u32 = if (is_bar) @intCast(std.mem.alignForward(usize, ids.len + 64, 256)) else 1024;
     const rows: u32 = 64;
     const shape = try r.state.Shape.init(&t, &loaded.text.p, context);
     const mem = try ctx.gpu.memory();
@@ -90,13 +95,12 @@ pub fn main(init: std.process.Init) !void {
     defer pool.deinit();
     var view = try r.forward_state.view(gpa, &pool);
     defer view.deinit();
-    var bump: Bump = .{ .ctx = &ctx, .gpa = gpa };
-    defer bump.deinit();
-    const stride = r.attention.slotsFor(view.state.global, context);
+    const stride = @max(r.attention.slotsFor(view.state.global, context), r.attention.slotsFor(view.state.sliding, context));
     var x = try r.forward.Scratch.init(&bump, t, .{ .rows = rows, .entries = @as(usize, rows) * t.local.q * stride });
     try F.stackNorms(stream, loaded, &x, &bump);
-    var zero: Zero = .{ .stream = stream, .bytes = @as(usize, t.topk) * t.hidden * 2 };
-    const ex: r.forward.Experts = .{ .ctx = &zero, .run = Zero.run };
+    const rg: bar.Rig(F, S, @TypeOf(loaded)) = .{ .gpa = gpa, .stream = stream, .loaded = loaded, .k = &k, .x = &x, .ex = ex, .pool = &pool, .state = &view.state, .rows = rows, .hidden = t.hidden, .slots = slots };
+    if (is_trace) return bar.trace(rg, io, ref, prompt, ids);
+    if (is_bar) return bar.run(rg, io, ref, prompt, ids);
     const tokens = [_]u32{ 17, 301, 4096, 9 };
     for (tokens, 0..) |tok, i| {
         const chain = [_]r.forward.Chain{.{ .slot = 0, .p0 = @intCast(i), .tokens = &.{tok} }};

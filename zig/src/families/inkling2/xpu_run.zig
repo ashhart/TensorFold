@@ -6,3 +6,5 @@ pub const state = @import("xpu_state.zig");
 pub const config = @import("config.zig");
 pub const attention = @import("xpu_attention.zig");
 pub const glue = @import("xpu_glue.zig");
+pub const experts = @import("xpu_experts.zig");
+pub const experts_run = @import("xpu_experts_run.zig");
