@@ -81,7 +81,8 @@ pub fn admit(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const config.Conf
         return refuse(a, problem, "Flash Next's matrix or PLE row widths are not divisible by group size {d}", .{spec.group});
     const inv = index.admitHip(gpa, index_json, c) catch |err| return refuse(a, problem, "the checkpoint's index lacks a Flash Next tensor ({s})", .{@errorName(err)});
     const w = plan.weightsWith(c, spec, world, .{ .has_mtp = inv.has_mtp, .ngram = inv.ngram_layout }) catch |err| return refuse(a, problem, "--tp {d} does not split Flash Next's heads, experts and vocabulary evenly ({s})", .{ world, @errorName(err) });
-    if (((c.heads / world) * c.head_dim) % spec.group != 0 or ((c.value_heads / world) * c.value_dim) % spec.group != 0)
+    if (world == 0 or c.heads % world != 0 or c.value_heads % world != 0 or
+        ((c.heads / world) * c.head_dim) % spec.group != 0 or ((c.value_heads / world) * c.value_dim) % spec.group != 0)
         return refuse(a, problem, "--tp {d} splits Flash Next's output projection widths below group size {d}", .{ world, spec.group });
     const token = plan.tokenBytesWith(c, world, 2, inv.has_mtp) catch return refuse(a, problem, "Flash Next's layer types are unreadable", .{});
     if (token == 0) return refuse(a, problem, "Flash Next on HIP requires at least one sparse attention layer", .{});
@@ -564,9 +565,10 @@ test "admission: nested 35B mlx-q4g64 fixture is admitted on one GPU; bad layout
     var c35_linear = try config.parse(gpa, try std.mem.replaceOwned(u8, a, cfg_35b_nested, "full_attention", "linear_attention"));
     defer c35_linear.deinit();
     const idx35_lin = try build35bIndex(a, 16, null, true);
-    try std.testing.expectEqual(std.math.maxInt(u64), plan.Fit.window(48 * gib, 1 * gib, 0, 0, 0));
+    try std.testing.expectEqual(@as(u64, 0), plan.Fit.window(48 * gib, 1 * gib, 0, 0, 0));
     try std.testing.expectError(error.Refused, admit(a, gpa, &c35_linear, idx35_lin, 1, 0, 4096, 48 * gib, &problem));
     try std.testing.expect(std.mem.indexOf(u8, problem, "sparse") != null);
+    try std.testing.expectError(error.Refused, admit(a, gpa, &c35, idx35, 12, 0, 4096, 48 * gib, &problem));
     // 125B with group=64 fails because ple_dim / 16 = 160 is not divisible by 64
     const g64_125 = try std.mem.replaceOwned(u8, gpa, @embedFile("../fixtures/config.json"), "\"group_size\": 32", "\"group_size\": 64");
     defer gpa.free(g64_125);
