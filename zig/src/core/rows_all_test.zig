@@ -19,6 +19,7 @@ test {
     _ = @import("rows_stage_test.zig");
     _ = @import("rows_slice_test.zig");
     _ = @import("rows_select_test.zig");
+    _ = @import("rows_spill_safety_test.zig");
     _ = @import("rows_recall_select_test.zig");
     _ = @import("rows_serial_test.zig");
     _ = @import("rows_fallback_test.zig");

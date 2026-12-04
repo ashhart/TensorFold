@@ -151,6 +151,7 @@ pub const flags = [_]Flag{
     .{ .name = "--learn-conversations", .kind = .store_true, .native = true },
     .{ .name = "--handover", .kind = .store_true, .native = true },
     .{ .name = "--learn-daily-gib", .native = true },
+    .{ .name = "--spill-max-age", .native = true },
     // the native server's own: drafts copied from a record of the token ids earlier requests read and wrote
     .{ .name = "--recall", .kind = .store_true, .native = true },
     .{ .name = "--recall-dir", .path = true, .native = true },
@@ -378,6 +379,10 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.learn_conversations = true;
     } else if (is(name, "--handover")) out.handover = true else if (is(name, "--learn-daily-gib")) {
         out.learn_daily_gib = try gib(u, a, name, v);
+    } else if (is(name, "--spill-max-age")) {
+        const days = try float(u, a, name, v);
+        if (!(days >= 0 and days <= 3650)) return fail(u, a, "argument --spill-max-age: expected days from 0 (no limit) to 3650: '{s}'", .{v});
+        out.spill_max_age_days = days;
     } else if (is(name, "--decode-share")) {
         out.decode_share = try float(u, a, name, v);
         if (!(out.decode_share.? >= 0 and out.decode_share.? < 1)) return fail(u, a, "argument --decode-share: expected a share from 0 to under 1: '{s}'", .{v});
@@ -457,6 +462,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .learn_min_free_gib = args.learn_min_free_gib,
         .learn_conversations = (args.learn and args.learn_conversations) or spills(args),
         .learn_daily_gib = args.learn_daily_gib,
+        .learn_max_age_s = @intFromFloat(@round(args.spill_max_age_days * 86400)),
         .spill = if (!spills(args)) .off else if (args.learn) .finish else .evicted,
         .slide = args.slide,
         .slide_forget = args.slide and args.slide_forget,

@@ -55,10 +55,10 @@ fn capacity(s: *const pc.Store, have: ?*pc.Entry) ?u64 {
     var reclaimable: u64 = 0;
     var protected: usize = 0;
     const f = s.family.vtable;
+    const spare_only = f.spare != null and f.trim == null and f.reuses == null;
     for (s.entries.items) |e| {
-        if (e == have or e.borrowers > 0) protected += 1 else if (f.spare == null or f.trim != null or f.reuses != null) {
-            reclaimable +|= e.bytes;
-        }
+        // Unborrowed entries reclaim space; spare-only pools skip ancestors of protected entries.
+        if (e == have or e.borrowers > 0) protected += 1 else if (!spare_only or !heldByProtected(s, e, have)) reclaimable +|= e.bytes;
     }
     if (protected >= s.most) return null;
     // a pool that reuses spare storage without trimming it (GLM's snapshot pages): a read takes spare or evicted pages
@@ -66,6 +66,15 @@ fn capacity(s: *const pc.Store, have: ?*pc.Entry) ?u64 {
     const fixed = (s.held -| reclaimable) +| if (f.trim == null) s.spare() else 0;
     if (fixed > s.budget) return null;
     return s.budget - fixed;
+}
+
+/// Whether a protected entry (`have`, or one borrowed) extends `e`: `e`'s tokens a prefix of its own.
+fn heldByProtected(s: *const pc.Store, e: *const pc.Entry, have: ?*pc.Entry) bool {
+    for (s.entries.items) |p| {
+        if (p == e or !(p == have or p.borrowers > 0)) continue;
+        if (p.at > e.at and p.tokens.len >= e.at and e.tokens.len >= e.at and std.mem.eql(u32, p.tokens[0..e.at], e.tokens[0..e.at])) return true;
+    }
+    return false;
 }
 
 pub fn knownRate(value: f64) bool {
