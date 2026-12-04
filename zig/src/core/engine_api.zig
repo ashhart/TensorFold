@@ -349,6 +349,9 @@ pub const Open = struct {
     myelin_no_cache: bool = false,
     /// --myelin-day0: Day-0 serves a model type no Metal engine claims, if its config and tensors pass day0_admit.zig.
     myelin_day0: bool = false,
+    /// --loop-adapter: a Looped Qwen3.8-Flash-Next overlay (Flash Next on CUDA); --loop-passes its passes (null: 2).
+    loop_adapter: ?[]const u8 = null,
+    loop_passes: ?u32 = null,
 };
 
 pub const Decision = @import("engine_decision.zig").Decision;
