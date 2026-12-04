@@ -54,6 +54,15 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     }) }));
     b.step("test-inkling2-xpu-logrow-host", "Inkling 2 XPU logprob rows and decision scores: the normalizer, the best ids and the refusals").dependOn(&logrow.step);
     step.dependOn(&logrow.step);
+    const mask_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/xpu_mask.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "lanes", .module = lanes_mod }},
+    }) }));
+    b.step("test-inkling2-xpu-mask-host", "Inkling 2 XPU structured output: a row's draw under a mask, ties to the lower id").dependOn(&mask_tests.step);
+    step.dependOn(&mask_tests.step);
     const state = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_state_test.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
     b.step("test-inkling2-xpu-state-host", "Inkling 2 XPU stream state: slot sizes on Mini and Mini-tiny, per-head snapshot copies, without devices").dependOn(&state.step);
     step.dependOn(&state.step);
