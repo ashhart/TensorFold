@@ -31,7 +31,11 @@ const Checker = struct {
     const precise_exports = [_][]const u8{
         "h3_image_encoder_kernels.source",
         "inkling2_metal.inkling2_dflash2",
+        "inkling2_metal.inkling2_dflash2_fast",
+        "inkling2_metal.inkling2_dflash2_fast_pre_m5",
         "kernel_sources.inkling2.inkling2_dflash2",
+        "kernel_sources.inkling2.inkling2_dflash2_fast",
+        "kernel_sources.inkling2.inkling2_dflash2_fast_pre_m5",
         "kernel_sources.core_affine_embed",
         "kernel_sources.core_shared_attention",
         "kernel_sources.flint_glue",
