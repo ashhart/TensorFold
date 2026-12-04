@@ -20,7 +20,7 @@ fn laneRule() Rule {
     return .{ .source = "zig/kernels/cuda/lane_gemv.cu", .names = &.{ "gemv_kernel", "tf_lane_gemv_many", "tf_lane_gemv_split" }, .wait = "grid_wait();", .delegates = &.{ "gemv_items<", "gemv_split<", "many_body" }, .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
 }
 fn affineRule() Rule {
-    return .{ .source = "zig/kernels/cuda/affine8.cu", .names = &.{ "tf_affine8_gemv", "tf_affine##B##_gemv" }, .wait = "grid_wait();", .delegates = &.{"tf_affine8::gemv<"}, .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
+    return .{ .source = "zig/kernels/cuda/affine8.cu", .names = &.{ "tf_affine8_gemv", "tf_affine8_g32_gemv", "tf_affine##B##_gemv" }, .wait = "grid_wait();", .delegates = &.{"tf_affine8::gemv<"}, .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
 }
 fn qmmGroupRule() Rule {
     return .{ .source = "zig/kernels/cuda/qmm_group.cu", .names = &.{"group_kernel"}, .wait = "grid_wait();", .from = "for (int s = 0; s < STAGES - 1; ++s)", .to = "for (int it", .weights = "load_w", .inputs = "load_x" };
@@ -70,6 +70,7 @@ const bindings = [_]Binding{
     .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "a.gemv_fn", .rules = &.{laneRule()} },
     .{ .path = "zig/src/cuda/affine4_kernels.zig", .handle = "if (tuned)", .rules = &.{qmmGroupRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qlinear.zig", .handle = "a.gemv_fns", .rules = &.{affineRule()}, .prefix = true },
+    .{ .path = "zig/src/cuda/qlinear_g32.zig", .handle = "a.g32_gemv_fns", .rules = &.{affineRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qmmf.zig", .handle = "f", .rules = &.{qmmfRule()}, .predicate = "!prompt" },
     .{ .path = "zig/src/cuda/qmmf.zig", .handle = "l.reduce", .rules = &.{reduceRule()}, .prefix = true },
     .{ .path = "zig/src/cuda/qmmf_group.zig", .handle = "g.fns", .rules = &.{qmmfGroupRule()}, .prefix = true },
@@ -212,6 +213,7 @@ pub fn scan(a: std.mem.Allocator, problems: *usize) !void {
     const paths = [_][]const u8{
         "zig/src/cuda/affine4_kernels.zig",
         "zig/src/cuda/qlinear.zig",
+        "zig/src/cuda/qlinear_g32.zig",
         "zig/src/cuda/qmmf.zig",
         "zig/src/cuda/qmmf_group.zig",
         "zig/src/cuda/exl3.zig",
