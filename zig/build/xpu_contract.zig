@@ -291,8 +291,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .imports = &.{
             .{ .name = "xpu", .module = xpu },
             .{ .name = "xpu_contract_images", .module = images },
-            .{ .name = "inkling2_xpu", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_attention.zig"), .target = target, .optimize = optimize }) },
-            .{ .name = "inkling2_vision_host", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision_host.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }) },
+            .{ .name = "inkling2_vision_run", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision_run_root.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }) },
         },
     }) });
     b.step("tf-xpu-vision-run", "Build the image tower runner: Inkling 2's tower on a card against the HF rows").dependOn(&b.addInstallArtifact(vrun, .{}).step);

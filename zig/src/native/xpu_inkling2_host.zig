@@ -16,7 +16,9 @@ const prompt_rows: u32 = 64;
 /// One loaded model: the forward's setup, the lane backend over it, and the host that serves it.
 pub const Host = struct {
     gpa: Allocator,
+    io: std.Io,
     opened: *Opened,
+    marker: [1]u32 = undefined,
     b: B,
     cfg: lanes.Config,
     clock: lanes.backend.WallClock,
@@ -37,6 +39,26 @@ pub const Host = struct {
         h.gpa.destroy(h);
     }
 };
+
+/// The image tower for the backend: a stream's picture as rows on the card.
+fn encode(ctx: *anyopaque, image: lanes.stream.Image) anyerror!run.backend.Picture {
+    const h: *Host = @ptrCast(@alignCast(ctx));
+    const rows = try h.opened.tower.?.encode(image.pixels, image.gh, image.gw);
+    return .{ .ptr = rows.buf.ptr, .handle = rows.buf.len };
+}
+
+fn freePicture(ctx: *anyopaque, p: run.backend.Picture) void {
+    const h: *Host = @ptrCast(@alignCast(ctx));
+    var buf: xpu.DeviceBuffer = .{ .ctx = &h.opened.ctx, .ptr = p.ptr, .len = p.handle };
+    buf.free();
+}
+
+/// The image bytes to tower input, on the HTTP thread.
+fn prepare(ctx: *anyopaque, a: Allocator, bytes: []const u8, cap: u32) anyerror!api.PreparedImage {
+    const h: *Host = @ptrCast(@alignCast(ctx));
+    const p = try run.vision_host.vision_image.prepare(h.io, a, bytes, cap);
+    return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+}
 
 fn of(ptr: *anyopaque) *B {
     return @ptrCast(@alignCast(ptr));
@@ -81,7 +103,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
     const context: u32 = @intCast(std.mem.alignForward(i64, window, 256));
     const streams = @max(1, @min(o.lanes, 16));
     const want: u64 = @intFromFloat((o.prompt_cache_gib orelse 4) * (1 << 30));
-    const opened = Opened.open(gpa, io, o.dir, o.device, context, streams, prompt_rows, want) catch |e| {
+    const opened = Opened.open(gpa, io, o.dir, o.device, context, streams, prompt_rows, want, o.vision != null) catch |e| {
         problem.* = try failure(a, o.dir, context, e);
         return null;
     };
@@ -91,16 +113,16 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
         opened.deinit();
         return null;
     }
-    return try assemble(gpa, io, opened, context, window);
+    return try assemble(gpa, io, o, opened, context, window);
 }
 
 /// The lane host over an open model: on failure everything made here is released and the model stays the caller's.
-fn assemble(gpa: Allocator, io: std.Io, opened: *Opened, context: u32, window: i64) !api.Opened {
+fn assemble(gpa: Allocator, io: std.Io, o: api.Open, opened: *Opened, context: u32, window: i64) !api.Opened {
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
-    h.* = .{ .gpa = gpa, .opened = opened, .b = undefined, .cfg = undefined, .clock = undefined, .core = undefined, .host = undefined };
+    h.* = .{ .gpa = gpa, .io = io, .opened = opened, .b = undefined, .cfg = undefined, .clock = undefined, .core = undefined, .host = undefined };
     const g = try run.glue.Geometry.fromText(opened.c.text);
-    h.b = B.init(gpa, .{ .stream = opened.stream, .k = &opened.kern, .loaded = &opened.loaded, .x = &opened.x, .ex = opened.experts(), .pool = &opened.pool, .state = &opened.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = opened.streams });
+    h.b = B.init(gpa, .{ .stream = opened.stream, .k = &opened.kern, .loaded = &opened.loaded, .x = &opened.x, .ex = opened.experts(), .pool = &opened.pool, .state = &opened.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = opened.streams, .encoder = if (opened.tower != null) .{ .ctx = h, .encode = encode, .free = freePicture } else null });
     errdefer h.b.deinit();
     const facts = h.b.facts();
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
@@ -112,6 +134,10 @@ fn assemble(gpa: Allocator, io: std.Io, opened: *Opened, context: u32, window: i
     h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(opened.loaded.arena)) / 1e9, window, opened.streams, kept });
     errdefer gpa.free(h.startup);
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows, .logprobs = h.b.backend().vtable.first_row != null, .structures = h.b.backend().vtable.first_masked != null });
+    if (o.vision) |v| {
+        h.marker = .{opened.c.image_token};
+        h.host.info_.vision = .{ .ctx = h, .prepare = prepare, .image_token = opened.c.image_token, .markers = &h.marker, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .explain = run.vision_host.vision_image.problem };
+    }
     h.cache = null;
     if (kept > 0) {
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = &h.b, .vtable = &snapshots }, .{ .lookahead = 0, .min_prompt = 512, .chunk = 1, .repeat_min = 256 }, @as(u64, kept) * opened.pool.shape.slotBytes());
@@ -132,6 +158,7 @@ fn stubModel(gpa: Allocator, c: run.config.Config, spare: u32) !*Opened {
     o.gpa = gpa;
     o.made = 0;
     o.stream_ok = false;
+    o.tower = null;
     o.c = c;
     o.ctx.gpu.props = .{};
     o.loaded.arena = 1 << 20;
@@ -147,7 +174,7 @@ fn stubModel(gpa: Allocator, c: run.config.Config, spare: u32) !*Opened {
 fn assembleStub(gpa: Allocator, c: run.config.Config, spare: u32) !void {
     const model = try stubModel(std.testing.allocator, c, spare);
     errdefer std.testing.allocator.destroy(model); // a failed assemble leaves the model to its caller
-    const made = try assemble(gpa, std.testing.io, model, 4096, 4096);
+    const made = try assemble(gpa, std.testing.io, .{ .dir = "", .model_type = "inkling2" }, model, 4096, 4096);
     made.close(made.ctx);
 }
 
@@ -167,7 +194,7 @@ test "inkling2 host: every failed allocation of the lane host's construction rel
 fn expectBudget(c: run.config.Config, spare: u32) !void {
     const model = try stubModel(std.testing.allocator, c, spare);
     errdefer std.testing.allocator.destroy(model);
-    const made = try assemble(std.testing.allocator, std.testing.io, model, 4096, 4096);
+    const made = try assemble(std.testing.allocator, std.testing.io, .{ .dir = "", .model_type = "inkling2" }, model, 4096, 4096);
     defer made.close(made.ctx);
     const h: *Host = @ptrCast(@alignCast(made.ctx));
     try std.testing.expectEqual(spare > 0, h.host.info_.prompt_cache);
