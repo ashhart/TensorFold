@@ -67,7 +67,7 @@ test "a written paired vector is read back as paired, with every field and the k
     try std.testing.expectEqualStrings(t.commit, v.base_revision);
     try std.testing.expectEqualStrings("a paired name", v.publication.name.?);
     try std.testing.expectEqualStrings("Apache-2.0", v.publication.license.?);
-    try std.testing.expect(v.digest_claimed);
+    try std.testing.expect(v.claims_digest);
     try std.testing.expectEqual(@as(u32, 2), v.layers[0].id);
     try std.testing.expectEqual(@as(f32, 9.0 / 8.0), v.layer(9).?[7]);
     // the container itself says what it is: version 3, the paired site, add, rank one
@@ -187,10 +187,10 @@ test "the paired check holds a residual vector out, and the residual check holds
     const residual = try t.readOk(a, try glp.write(a, .{ .layers = layers, .base_model = t.repo }));
     const paired = try t.readOk(a, try glp.write(a, pairedSpec(layers)));
     var why: glp.Why = .{};
-    try glp.checkModel(residual, 8, t.repo, &why);
-    try std.testing.expectError(error.BadGlpVector, glp.checkModel(paired, 8, t.repo, &why));
+    try glp.checkModel(residual, 8, glp.residual_site, t.repo, &why);
+    try std.testing.expectError(error.BadGlpVector, glp.checkModel(paired, 8, glp.residual_site, t.repo, &why));
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "residual vectors (version 1) only") != null);
-    try std.testing.expectError(error.BadGlpVector, glp.checkModel(paired, 8, "", &why));
+    try std.testing.expectError(error.BadGlpVector, glp.checkModel(paired, 8, glp.residual_site, "", &why));
     try glp.checkPairedModel(paired, 8, 3, t.repo, &why);
     try std.testing.expectError(error.BadGlpVector, glp.checkPairedModel(residual, 8, 3, t.repo, &why));
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "takes version 3 at hc_fold_pre_engram") != null);
