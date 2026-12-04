@@ -15,6 +15,7 @@ const slide_mod = @import("cuda_slide.zig");
 const train = @import("cuda_train.zig");
 const bytes = @import("cuda_lanes_bytes.zig");
 const kvl = @import("cuda_kv_lanes.zig");
+const pens = @import("cuda_penalties.zig");
 const be = lanes.backend;
 const ring = 1024;
 const round_streams = 32; // Streams a round takes at most (a round with more live streams takes them in turns).
@@ -175,6 +176,7 @@ pub fn Namespace(comptime Tri: type) type {
             /// --slide: the pocket's layout, from config.json at load.
             lay: living.Layout = undefined,
             kv: kvl.State = .{},
+            pens: pens.Rows = .{}, // presence and frequency penalties' device staging (cuda_penalties.zig)
 
             pub fn tri(self: *Cuda) Tri {
                 return .{ .set = if (self.set) |*x| x else null, .own = &self.glue, .s = self.stream };
@@ -222,7 +224,7 @@ pub fn Namespace(comptime Tri: type) type {
                     .first_masked = firstMaskedFn,
                 };
                 const ranked_table = comptime @import("cuda_score.zig").withoutScore(scoring_table);
-                return .{ .ptr = self, .warm_images = false, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .vtable = if (self.ranks == null) &scoring_table else &ranked_table };
+                return .{ .ptr = self, .warm_images = false, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .penalties = pens.offered(self.ranks != null), .vtable = if (self.ranks == null) &scoring_table else &ranked_table };
             }
 
             /// With the head: chains of up to 16 rows cut by its confidence, copies of up to the served window.
@@ -260,15 +262,19 @@ pub fn Namespace(comptime Tri: type) type {
                 };
             }
 
-            /// The token after seq.logits' row at `position`, within `mask` if any: the draw serial decoding makes.
-            fn tokenAt(self: *Cuda, seq: *prompt.Seq, s: *lanes.Stream, position: u64, mask: []const u32) !u32 {
-                if (s.sampling == null and mask.len == 0) return prompt.argmax(seq.logits);
+            /// The token after seq.logits' row at `position`, after penalties and `mask` (`w`: a plain round's).
+            fn tokenAt(self: *Cuda, seq: *prompt.Seq, s: *lanes.Stream, position: u64, mask: []const u32, w: ?be.Window) !u32 {
+                const penalized = s.penalties.active();
+                if (s.sampling == null and mask.len == 0 and !penalized) return prompt.argmax(seq.logits);
                 const row = try self.gpa.alloc(u16, prompt.vocabulary);
                 defer self.gpa.free(row);
                 for (row, 0..) |*v, i| v.* = std.mem.readInt(u16, seq.logits[2 * i ..][0..2], .little);
+                if (penalized) try pens.lowerHostRow(self.gpa, s, position, w, row);
                 if (mask.len > 0) mtp.maskRow(row, mask);
                 return mtp.drawRow(self.gpa, row, null, position, s.sampling);
             }
+
+            pub const penalize = pens.round; // a verify group's penalized rows lowered before its draws
 
             pub fn lane(self: *Cuda, s: *lanes.Stream) !*Lane {
                 return self.lanes.getPtr(s) orelse return error.UnknownStream;
@@ -368,6 +374,7 @@ pub fn Namespace(comptime Tri: type) type {
             own.lanes.deinit(own.gpa);
             own.parts.deinit(own.gpa);
             own.engine.round_graph.clear();
+            own.pens.deinit(own.gpa);
             own.logits.free();
             if (own.head) |h| h.deinit();
             if (own.vision) |v| v.deinit();
@@ -420,7 +427,7 @@ pub fn Namespace(comptime Tri: type) type {
             const self = of(ptr);
             const l = try self.lane(s);
             if (l.filled != null or position != l.seq.fed) return error.PositionMismatch;
-            return self.take(try self.tokenAt(&l.seq, s, position, &.{}));
+            return self.take(try self.tokenAt(&l.seq, s, position, &.{}, null));
         }
 
         /// The first token drawn among `mask`'s allowed tokens (structured output), from the prompt's last row.
@@ -428,7 +435,7 @@ pub fn Namespace(comptime Tri: type) type {
             const self = of(ptr);
             const l = try self.lane(s);
             if (l.filled != null or position != l.seq.fed) return error.PositionMismatch;
-            return self.take(try self.tokenAt(&l.seq, s, position, mask));
+            return self.take(try self.tokenAt(&l.seq, s, position, mask, null));
         }
 
         fn queueFn(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, position: u64) anyerror!u64 {
@@ -489,7 +496,7 @@ pub fn Namespace(comptime Tri: type) type {
                 const n = @min(round_streams, plain - at);
                 if (self.ranks) |r| try r.round(Tri, self.tri(), seqs[at..][0..n], ids[at..][0..n], self.logits.ptr) else try self.engine.round(Tri, self.tri(), seqs[at..][0..n], ids[at..][0..n], self.logits.ptr);
             }
-            for (seqs[0..plain], at_window[0..plain]) |q, wi| out[wi].sampled[0] = try self.tokenAt(q, windows[wi].stream, windows[wi].positions[0], windows[wi].masks);
+            for (seqs[0..plain], at_window[0..plain]) |q, wi| out[wi].sampled[0] = try self.tokenAt(q, windows[wi].stream, windows[wi].positions[0], windows[wi].masks, windows[wi]);
         }
 
         /// Each window keeps its first rows (a chain's prefix): the DeltaNet states replayed over them alone.
