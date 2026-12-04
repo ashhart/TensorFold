@@ -3,7 +3,7 @@ const std = @import("std");
 const kernel_contract = @import("kernel_contract.zig");
 
 /// `-Dxpu-contract=true`: tf-xpu-kernel-contract, the objects it reads, and the no-GPU audit.
-pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ocloc: []const u8, device: []const u8, prebuilt: ?[]const u8) void {
+pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ocloc: []const u8, device: []const u8, prebuilt: ?[]const u8, ngen_include: []const u8) void {
     const core = kernel_contract.module(b, target, optimize);
     const exe = b.addExecutable(.{ .name = "tf-xpu-kernel-contract", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_main.zig"),
@@ -42,6 +42,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     for (contract_images) |src| {
         _ = files.addCopyFile(object(b, ocloc, device, src), b.fmt("{s}/{s}.bin", .{ device, src.name }));
     }
+    projNgen(b, files, ngen_include, device);
     const install = b.addInstallDirectory(.{
         .source_dir = files.getDirectory(),
         .install_dir = .prefix,
@@ -53,12 +54,12 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     audit.addArg("limits");
     audit.addDirectoryArg(files.getDirectory());
     b.step("xpu-kernel-contract-limits", "Every registered XPU launch against the BMG card and its compiled images (no GPU)").dependOn(&audit.step);
-    runner(b, target, optimize, ocloc, device, prebuilt);
+    runner(b, target, optimize, ocloc, device, prebuilt, ngen_include);
     @import("xe2_dpas.zig").steps(b, target, optimize, ocloc, device);
 }
 
 /// The device runner: gates 1 to 4 and gate 5 live on a card, with the images linked in; `prebuilt` is -Dxpu-images.
-pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ocloc: []const u8, device: []const u8, prebuilt: ?[]const u8) void {
+pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, ocloc: []const u8, device: []const u8, prebuilt: ?[]const u8, ngen_include: []const u8) void {
     const core = kernel_contract.module(b, target, optimize);
     const ze = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/ze.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const options = b.addOptions();
@@ -76,6 +77,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         for (embedded) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
         }
+        for (proj_p_images) |z| _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, z[0] }) }, b.fmt("{s}.bin", .{z[0]}));
     } else {
         _ = files.addCopyFile(flashnextFp8(b, ocloc, device), "flashnext_fp8.bin");
         _ = files.addCopyFile(flashnextGdnExact35(b, ocloc, device), "flashnext35_gdnexact.bin");
@@ -106,6 +108,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             if (std.mem.eql(u8, src.name, "contract_gate_controls")) continue; // built with the other controls above
             _ = files.addCopyFile(object(b, ocloc, device, src), b.fmt("{s}.bin", .{src.name}));
         }
+        projNgen(b, files, ngen_include, "");
     }
     const images = b.createModule(.{ .root_source_file = files.add("xpu_contract_images.zig",
         \\pub const glue align(8) = @embedFile("glue.bin").*;
@@ -137,6 +140,10 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const contract_probe_glue align(8) = @embedFile("contract_probe_glue.bin").*;
         \\pub const contract_inkling2_prep_rsqrt align(8) = @embedFile("contract_inkling2_prep_rsqrt.bin").*;
         \\pub const contract_inkling2_prep_sqrt align(8) = @embedFile("contract_inkling2_prep_sqrt.bin").*;
+        \\pub const inkling2_proj_p align(8) = @embedFile("inkling2_proj_p.bin").*;
+        \\pub const contract_inkling2_proj_p_slices align(8) = @embedFile("contract_inkling2_proj_p_slices.bin").*;
+        \\pub const contract_inkling2_proj_p_trunc align(8) = @embedFile("contract_inkling2_proj_p_trunc.bin").*;
+        \\pub const contract_inkling2_proj_p_denorm align(8) = @embedFile("contract_inkling2_proj_p_denorm.bin").*;
     ), .target = target, .optimize = optimize });
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
@@ -241,6 +248,29 @@ const contract_images = [_]Source{
     .{ .name = "contract_inkling2_prep_rsqrt", .path = "zig/kernels/xpu/contract_inkling2_prep_controls.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr ++ " -DFAULT_RSQRT" },
     .{ .name = "contract_inkling2_prep_sqrt", .path = "zig/kernels/xpu/contract_inkling2_prep_controls.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h" }, .options = cr ++ " -DFAULT_SQRT" },
 };
+
+/// Inkling 2's prompt projections, nGEN (zig/tools/xpu/ink_proj_ngen.cpp): the baseline and its three planted faults.
+const proj_p_images = [_][2][]const u8{
+    .{ "inkling2_proj_p", "0" },
+    .{ "contract_inkling2_proj_p_slices", "1" },
+    .{ "contract_inkling2_proj_p_trunc", "2" },
+    .{ "contract_inkling2_proj_p_denorm", "3" },
+};
+
+/// The generator is built for the host and run at build time; `sub` is the audit's device folder, empty for the runner.
+fn projNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []const u8, sub: []const u8) void {
+    const gen = b.addSystemCommand(&.{ "c++", "-std=c++17", "-O1", "-fno-operator-names", b.fmt("-I{s}", .{ngen_include}), "-o" });
+    const gen_bin = gen.addOutputFileArg("ink_proj_ngen");
+    gen.addFileArg(b.path("zig/tools/xpu/ink_proj_ngen.cpp"));
+    gen.addFileInput(b.path("zig/tools/xpu/ink_proj_prompt.hpp"));
+    for (proj_p_images) |z| {
+        const run = std.Build.Step.Run.create(b, b.fmt("nGEN {s}", .{z[0]}));
+        run.addFileArg(gen_bin);
+        const out = run.addOutputFileArg(b.fmt("{s}.bin", .{z[0]}));
+        run.addArg(z[1]);
+        _ = files.addCopyFile(out, if (sub.len > 0) b.fmt("{s}/{s}.bin", .{ sub, z[0] }) else b.fmt("{s}.bin", .{z[0]}));
+    }
+}
 
 fn object(b: *std.Build, ocloc: []const u8, device: []const u8, src: Source) std.Build.LazyPath {
     const run = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });

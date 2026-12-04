@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -43,6 +43,10 @@ pub fn blob(i: Image) []const u8 {
         .c_slice => &images.contract_inkling2_glue_c_slice,
         .c_fold => &images.contract_inkling2_glue_c_fold,
         .c_math => &images.contract_inkling2_glue_c_math,
+        .pp => &images.inkling2_proj_p,
+        .pp_slices => &images.contract_inkling2_proj_p_slices,
+        .pp_trunc => &images.contract_inkling2_proj_p_trunc,
+        .pp_denorm => &images.contract_inkling2_proj_p_denorm,
     };
 }
 
@@ -81,6 +85,10 @@ pub const Dev = struct {
     c_slice: xpu.Module,
     c_fold: xpu.Module,
     c_math: xpu.Module,
+    pp: xpu.Module,
+    pp_slices: xpu.Module,
+    pp_trunc: xpu.Module,
+    pp_denorm: xpu.Module,
 
     /// Opens the card `ordinal` names, else the first Arc card, and loads every image; `self` stays where it is.
     pub fn init(self: *Dev, ordinal: ?u32) !void {
@@ -115,6 +123,7 @@ pub const Dev = struct {
         self.c_slice = try self.load(.c_slice);
         self.c_fold = try self.load(.c_fold);
         self.c_math = try self.load(.c_math);
+        inline for (.{ "pp", "pp_slices", "pp_trunc", "pp_denorm" }) |f| @field(self, f) = try self.load(@field(Image, f));
         self.builtins = try self.load(.builtins);
         self.probe_glue = try self.load(.probe_glue);
         self.prep_rsqrt = try self.load(.prep_rsqrt);
@@ -135,6 +144,7 @@ pub const Dev = struct {
         self.flashnext_fp8.unload();
         self.flashnext_ultra.unload();
         self.tfq6.unload();
+        inline for (.{ "pp_denorm", "pp_trunc", "pp_slices", "pp" }) |f| @field(self, f).unload();
         self.prep_sqrt.unload();
         self.prep_rsqrt.unload();
         self.probe_glue.unload();
@@ -195,6 +205,10 @@ pub const Dev = struct {
             .c_slice => &self.c_slice,
             .c_fold => &self.c_fold,
             .c_math => &self.c_math,
+            .pp => &self.pp,
+            .pp_slices => &self.pp_slices,
+            .pp_trunc => &self.pp_trunc,
+            .pp_denorm => &self.pp_denorm,
         };
     }
 

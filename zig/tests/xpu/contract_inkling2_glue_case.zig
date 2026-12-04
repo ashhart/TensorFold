@@ -10,13 +10,14 @@ pub const ref = core.inkling2_attn_ref;
 pub const c = core.spec;
 pub const g = core.gates;
 pub const G = Xg.Glue(shim);
+pub const PP = @import("inkling2_xpu").proj_prompt.Prompt(shim);
 pub const Ptr = Xg.Ptr;
 
-pub const Op = enum { embed, mix, conv, keep, router, topk, head, proj };
+pub const Op = enum { embed, mix, conv, keep, router, topk, head, proj, projp };
 /// What gate 3 compares with: float64 and bounds; the frozen baseline kernel's bytes; the same op's other path's bytes.
 pub const Mode = enum { reference, frozen, paths };
 /// A planted fault: the image it is built in (contract_inkling2_glue_controls.cl).
-pub const Plant = enum { none, sum, round, recip, tie, slice, fold, math };
+pub const Plant = enum { none, sum, round, recip, tie, slice, fold, math, slices4, trunc, denorm };
 pub const Options = struct { op: Op, mode: Mode = .reference, tiny: bool = false, plant: Plant = .none };
 pub const Kind = enum { f32, bf16, i32 };
 pub const head_vocab = 8208;
@@ -31,6 +32,7 @@ pub const Case = struct {
     geo: Xg.Geometry,
     kern: G.Kernels,
     base: ?G.Kernels,
+    pp: ?PP,
     shape: c.Shape = undefined,
     fill: g.Fill = .random,
     prng: std.Random.DefaultPrng = undefined,
@@ -53,7 +55,7 @@ pub const Case = struct {
             geo.unpadded_vocab = head_real;
         }
         const img: rig_.Image = switch (o.plant) {
-            .none => if (o.tiny) .glue2_tiny else .glue2,
+            .none, .slices4, .trunc, .denorm => if (o.tiny) .glue2_tiny else .glue2,
             .sum => .c_sum,
             .round => .c_round,
             .recip => .c_recip,
@@ -65,13 +67,21 @@ pub const Case = struct {
         var kern = try G.Kernels.load(&dev.ctx, rig_.blob(img), geo);
         errdefer kern.unload();
         const base: ?G.Kernels = if (o.mode == .frozen) try G.Kernels.load(&dev.ctx, rig_.blob(.glue2_up), geo) else null;
-        return .{ .rig = .{ .a = a, .dev = dev }, .o = o, .geo = geo, .kern = kern, .base = base };
+        errdefer if (base) |*b| @constCast(b).unload();
+        const pp: ?PP = if (o.op != .projp) null else try PP.load(&dev.ctx, rig_.blob(switch (o.plant) {
+            .slices4 => .pp_slices,
+            .trunc => .pp_trunc,
+            .denorm => .pp_denorm,
+            else => .pp,
+        }));
+        return .{ .rig = .{ .a = a, .dev = dev }, .o = o, .geo = geo, .kern = kern, .base = base, .pp = pp };
     }
 
     pub fn deinit(self: *Case) void {
         self.free();
         self.cat.deinit(self.rig.a);
         self.rig.deinit();
+        if (self.pp) |*p| p.unload();
         if (self.base) |*b| b.unload();
         self.kern.unload();
     }
@@ -259,6 +269,7 @@ pub const Case = struct {
             .topk => pick_k.topk,
             .head => pick_k.head,
             .proj => proj_k.proj,
+            .projp => projp_k.projp,
         };
     }
 
@@ -317,3 +328,4 @@ const rows_k = @import("contract_inkling2_glue_rows.zig");
 const conv_k = @import("contract_inkling2_glue_conv.zig");
 const pick_k = @import("contract_inkling2_glue_pick.zig");
 const proj_k = @import("contract_inkling2_glue_proj.zig");
+const projp_k = @import("contract_inkling2_glue_projp.zig");
