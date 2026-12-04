@@ -9,9 +9,11 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
     if (argv.len < 3) {
-        std.debug.print("usage: xpu-flashnext MODEL_DIR (--bench=N | IDS_FILE) [STEPS]\n", .{});
+        std.debug.print("usage: xpu-flashnext MODEL_DIR (--check-checkpoint | --bench=N | IDS_FILE) [STEPS]\n", .{});
         return;
     }
+    if (std.mem.eql(u8, argv[2], "--check-checkpoint")) return checkCheckpoint(io, argv[1]);
+
     const steps: usize = if (argv.len > 3) try std.fmt.parseInt(usize, argv[3], 10) else 32;
     const env = @import("sys").environment;
     try env.checkScope(.xpu, env.Process{});
@@ -49,8 +51,8 @@ pub fn main(init: std.process.Init) !void {
     e.r.ngram.waitWarm();
 
     std.debug.print(
-        "loaded Qwen3.8-Flash-Next (tp={d}, chunk={d}, mtp={}, vram/rank={d:.2} GiB, ple_ram={d:.2} GiB) in {d:.1} s\n",
-        .{ tp, e.solo_rows, e.head != null, @as(f64, @floatFromInt(e.allocatedBytesPerRank())) / (1 << 30), @as(f64, @floatFromInt(e.r.ngram.total_bytes)) / (1 << 30), e.load_seconds },
+        "loaded {s} (tp={d}, chunk={d}, mtp={}, vram/rank={d:.2} GiB, ple_ram={d:.2} GiB) in {d:.1} s\n",
+        .{ if (e.r.shp.model.fp8) "Qwen4-35B-A3B-FP8 W8A16" else "Qwen3.8-Flash-Next", tp, e.solo_rows, e.head != null, @as(f64, @floatFromInt(e.allocatedBytesPerRank())) / (1 << 30), @as(f64, @floatFromInt(e.r.ngram.total_bytes)) / (1 << 30), e.load_seconds },
     );
 
     if (bench_lens.items.len > 0) {
@@ -71,6 +73,57 @@ pub fn main(init: std.process.Init) !void {
         }
     } else {
         try runOnePrompt(e, file_ids.items, steps, verify_test);
+    }
+}
+
+fn checkCheckpoint(io: std.Io, dir: []const u8) !void {
+    const model = try eng.ld.geometry.read(gpa, io, dir);
+    if (model.fp8) try checkFp8Experts(io, dir, model);
+    var ngram = try eng.ple.Ngram.initWithFormat(gpa, io, dir, model.fp8);
+    defer ngram.deinit();
+    if (ngram.width() != model.hidden or ngram.hash.n != 3) return error.UnexpectedCheckpointPle;
+    const tokens = [_]u32{ 273, 810, @intCast(ngram.hash.eos), 485, 247, 510 };
+    const out = try gpa.alloc(u16, tokens.len * ngram.width());
+    defer gpa.free(out);
+    const split = try gpa.alloc(u16, out.len);
+    defer gpa.free(split);
+    var one_history = [_]i64{ ngram.hash.eos, ngram.hash.eos };
+    var split_history = one_history;
+    try ngram.rows(&one_history, &tokens, out);
+    const seam = 3 * ngram.width();
+    try ngram.rows(&split_history, tokens[0..3], split[0..seam]);
+    try ngram.rows(&split_history, tokens[3..], split[seam..]);
+    if (!std.mem.eql(u16, out, split) or !std.mem.eql(i64, &one_history, &split_history)) return error.PleChunkMismatch;
+    if (std.mem.allEqual(u16, out, 0)) return error.EmptyPleRows;
+    const digest = std.hash.XxHash64.hash(0, std.mem.sliceAsBytes(out));
+    std.debug.print("PLE pass: {d} shard slices, {d} mapped bytes, {d} rows of {d} BF16 values, hash {x:0>16} (whole == chunked)\n", .{
+        ngram.hash.shards, ngram.total_bytes, tokens.len, ngram.width(), digest,
+    });
+}
+
+fn checkFp8Experts(io: std.Io, dir: []const u8, model: eng.ld.geometry.Shape) !void {
+    const fp8 = @import("core").quant.fp8;
+    var store = try eng.ld.Store.open(gpa, io, dir);
+    defer store.deinit();
+    var buf: [256]u8 = undefined;
+    for (0..model.layers) |layer| {
+        for (0..model.experts) |expert| {
+            for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, 0..) |projection, i| {
+                const down = i == 2;
+                const n = if (down) model.hidden else model.expert_width;
+                const k = if (down) model.expert_width else model.hidden;
+                const stem = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.mlp.experts.{d}.{s}", .{ layer, expert, projection });
+                _ = try fp8.read(&store, stem, n, k, .f32, null);
+            }
+        }
+        store.release();
+    }
+    std.debug.print("FP8 pass: {d} expert matrices and FP32 block-scale headers\n", .{model.layers * model.experts * 3});
+    for ([_]usize{ 2, 4 }) |tp| {
+        const plan = try eng.ld.TpShape.forModel(model, tp);
+        std.debug.print("TP={d}: {d} local experts, {d} query heads, {d} KV heads, weight floor {d} bytes/rank\n", .{
+            tp, plan.local_e, plan.nq, plan.nkv, plan.fp8WeightFloor(),
+        });
     }
 }
 

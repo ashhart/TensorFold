@@ -306,6 +306,46 @@ fn hostRamAvailableBytes(io: std.Io, gpa: std.mem.Allocator) u64 {
     return 0;
 }
 
+fn readHashVector(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.json.ObjectMap, suffix: []const u8, out: []i64) !void {
+    var buf: [256]u8 = undefined;
+    const name = try std.fmt.bufPrint(&buf, "model.language_model.layers.1.ple.ple_embedding.{s}", .{suffix});
+    const file = wm.get(name) orelse return error.MissingTensor;
+    const path = try std.fs.path.join(gpa, &.{ dir, file.string });
+    defer gpa.free(path);
+    var opened = try Open.load(gpa, io, path);
+    defer opened.close();
+    const t = try opened.tensor(name, .i64);
+    if (!t.is(.i64, &.{out.len}) or t.bytes.len != out.len * 8) return error.UnexpectedTensor;
+    for (out, 0..) |*item, i_row| item.* = std.mem.readInt(i64, t.bytes[i_row * 8 ..][0..8], .little);
+}
+
+fn readFp8Hash(h: *Hash, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.json.ObjectMap) !void {
+    try readHashVector(gpa, io, dir, wm, "layer_multipliers", h.mult[0..h.n]);
+    try readHashVector(gpa, io, dir, wm, "ngram_heads_offsets", h.offsets[0..h.heads]);
+    try readHashVector(gpa, io, dir, wm, "ngram_heads_vocab_sizes", h.sizes[0..h.heads]);
+    var end: i64 = 0;
+    for (h.sizes[0..h.heads], h.offsets[0..h.heads]) |size, start| {
+        if (size <= 0 or start != end) return error.UnexpectedTensor;
+        end = std.math.add(i64, end, size) catch return error.UnexpectedTensor;
+    }
+    if (end > h.starts[h.shards]) return error.UnexpectedTensor;
+}
+
+fn fp8Row(weights: []const u8, dim: usize, row: usize, scale: f32, out: []u16) !void {
+    if (dim == 0 or out.len != dim or row >= weights.len / dim) return error.UnexpectedTensor;
+    for (weights[row * dim ..][0..dim], out) |value, *result| {
+        result.* = toBf16(@as(f32, @floatCast(core.quant.fp8.e4m3(value))) * scale);
+    }
+}
+
+test "FP8 PLE gathers the selected row and applies the scalar scale" {
+    var out: [4]u16 = undefined;
+    const rows = [_]u8{ 0, 0, 0, 0, 0x38, 0xb8, 0x01, 0x7e };
+    try fp8Row(&rows, 4, 1, 0.5, &out);
+    try std.testing.expectEqualSlices(u16, &.{ 0x3f00, 0xbf00, 0x3a80, 0x4360 }, &out);
+    try std.testing.expectError(error.UnexpectedTensor, fp8Row(&rows, 4, 2, 0.5, &out));
+}
+
 pub const Ngram = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -318,8 +358,13 @@ pub const Ngram = struct {
     pool: ?*host_pool.Pool = null,
     warmer: ?std.Thread = null,
     total_bytes: usize = 0,
+    fp8: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8) !Ngram {
+        return initWithFormat(gpa, io, model_dir, false);
+    }
+
+    pub fn initWithFormat(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8, fp8: bool) !Ngram {
         const cfg = try readSpec(gpa, io, model_dir);
         var g: Ngram = .{
             .gpa = gpa,
@@ -337,6 +382,7 @@ pub const Ngram = struct {
                 .ple_index = cfg.ple_index,
             }),
             .scale = 1.0,
+            .fp8 = fp8,
         };
         errdefer g.deinit();
         const index_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
@@ -346,16 +392,25 @@ pub const Ngram = struct {
         const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
         defer parsed.deinit();
         const wm = try core.safetensors.index.weightMap(parsed.value);
-        g.scale = try readScale(gpa, io, model_dir, wm, "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale");
+        const scale_key = if (fp8)
+            "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale"
+        else
+            "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale";
+        if (fp8) {
+            if (!wm.contains(scale_key)) return error.MissingTensor;
+            try readFp8Hash(&g.hash, gpa, io, model_dir, wm);
+        }
+        g.scale = try readScale(gpa, io, model_dir, wm, scale_key);
+        if (fp8 and (!std.math.isFinite(g.scale) or g.scale <= 0)) return error.UnexpectedTensor;
         const dh = g.hash.dh;
         var key: [180]u8 = undefined;
         for (0..g.hash.shards) |shard| {
             var nested = false;
-            const mapped = if (wm.get(try partNameFor(&key, shard, false, "weight", false))) |v|
+            const mapped = if (wm.get(try partNameFor(&key, shard, false, "weight", fp8))) |v|
                 v.string
             else blk: {
                 nested = true;
-                break :blk (wm.get(try partNameFor(&key, shard, true, "weight", false)) orelse return error.MissingTensor).string;
+                break :blk (wm.get(try partNameFor(&key, shard, true, "weight", fp8)) orelse return error.MissingTensor).string;
             };
             const path = try std.fs.path.join(gpa, &.{ model_dir, mapped });
             defer gpa.free(path);
@@ -368,10 +423,23 @@ pub const Ngram = struct {
                 try g.files.append(gpa, o);
                 break :file &g.files.items[g.files.items.len - 1];
             };
-            const w = try file.tensor(try partNameFor(&key, shard, nested, "weight", false), .u32);
+            const expected_rows: usize = @intCast(g.hash.starts[shard + 1] - g.hash.starts[shard]);
+            const weight_name = try partNameFor(&key, shard, nested, "weight", fp8);
+            if (fp8) {
+                const weight = try file.tensor(weight_name, .f8_e4m3);
+                if (!weight.is(.f8_e4m3, &.{ expected_rows, dh }) or weight.bytes.len != expected_rows * dh) {
+                    std.log.err("{s}: got {any}, expected [{d}, {d}]", .{ weight_name, weight.shape[0..weight.rank], expected_rows, dh });
+                    return error.UnexpectedTensor;
+                }
+                g.w[shard] = weight.bytes;
+                g.s[shard] = &.{};
+                g.b[shard] = &.{};
+                g.total_bytes += weight.bytes.len;
+                continue;
+            }
+            const w = try file.tensor(weight_name, .u32);
             const sc = try file.tensor(try partNameFor(&key, shard, nested, "scales", false), .bf16);
             const bias = try file.tensor(try partNameFor(&key, shard, nested, "biases", false), .bf16);
-            const expected_rows: usize = @intCast(g.hash.starts[shard + 1] - g.hash.starts[shard]);
             if (!w.is(.u32, &.{ expected_rows, dh / 8 }) or
                 !sc.is(.bf16, &.{ expected_rows, dh / 32 }) or
                 !bias.is(.bf16, &.{ expected_rows, dh / 32 })) return error.UnexpectedTensor;
@@ -433,7 +501,11 @@ pub const Ngram = struct {
         for (lo..hi) |i| {
             const loc = try g.hash.locate(ids[i]);
             const row = out[i * dh ..][0..dh];
-            try dequantRow(g.w[loc.shard], g.s[loc.shard], g.b[loc.shard], dh, loc.local, g.scale, row);
+            if (g.fp8) {
+                try fp8Row(g.w[loc.shard], dh, loc.local, g.scale, row);
+            } else {
+                try dequantRow(g.w[loc.shard], g.s[loc.shard], g.b[loc.shard], dh, loc.local, g.scale, row);
+            }
         }
     }
 
