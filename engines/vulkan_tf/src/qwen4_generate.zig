@@ -16,7 +16,7 @@ const Print = struct {
 
 pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0]const u8) !u8 {
     var prompt: []const u8 = "The capital of France is";
-    var tokenizer_dir: []const u8 = dir;
+    var tokenizer_flag: ?[]const u8 = null;
     var options: ultra.Options = .{ .context = 8192, .max_tokens = 16, .device = null, .budget = null };
     var i: usize = 0;
     while (i < flags.len) : (i += 1) {
@@ -26,7 +26,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0
         i += 1;
         const value = flags[i];
         if (std.mem.eql(u8, flag, "--prompt") or std.mem.eql(u8, flag, "-p")) prompt = value else if (std.mem.eql(u8, flag, "--qwen4-tokenizer")) {
-            tokenizer_dir = value;
+            tokenizer_flag = value;
         } else if (std.mem.eql(u8, flag, "--max-context")) {
             options.context = try std.fmt.parseInt(usize, value, 10);
         } else if (std.mem.eql(u8, flag, "--max-tokens") or std.mem.eql(u8, flag, "-m")) {
@@ -39,6 +39,9 @@ pub fn run(a: std.mem.Allocator, io: std.Io, dir: []const u8, flags: []const [:0
             if (try std.fmt.parseFloat(f32, value) != 0) return error.Qwen4VulkanGreedyOnly;
         } else return error.Qwen4VulkanUnsupportedFlag;
     }
+    // the checkpoint's own tokenizer (or its tokenizer/ folder) first; --qwen4-tokenizer only where it has none
+    const tokenizer_dir = try ultra.Text.tokenizerPath(a, io, dir, tokenizer_flag);
+    defer a.free(tokenizer_dir);
     var tokenizer = try Tokenizer.load(a, tokenizer_dir);
     defer tokenizer.deinit();
     const prompt_ids = try tokenizer.encode(a, prompt);
