@@ -470,3 +470,67 @@ test "Ergo TFQ5 shared experts load without BF16 tensors and match BF16-dequanti
         cur = nt1;
     }
 }
+
+test "Ergo 8-row verifyChain matches 8 sequential 1-row steps bit-for-bit across sliding-window wrap and partial commitKeep" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var ctx = mtl.Context.init(64) catch return;
+    defer ctx.deinit();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+
+    const dir_path = try std.fmt.allocPrint(a, "{s}/ergo_verify8", .{root});
+    defer a.free(dir_path);
+    try buildSyntheticErgoDir(a, io, tmp.dir, "ergo_verify8", .{ .shared_in_tfq5 = true });
+
+    var m_step = try model_mod.Model.init(a, &ctx, dir_path, .{ .max_context = 64, .max_rows = 16 });
+    defer m_step.deinit();
+    var m_ver = try model_mod.Model.init(a, &ctx, dir_path, .{ .max_context = 64, .max_rows = 16 });
+    defer m_ver.deinit();
+
+    // Prefill 20 tokens (window = 8, ring_size = 24), so 8-row verify at pos 20..27 wraps modulo 24 cleanly!
+    const prefix = [_]u32{ 2, 7, 13, 29, 41, 53, 3, 19, 31, 43, 59, 67, 73, 79, 89, 103, 107, 109, 113, 127 };
+    const p1 = try m_step.prefill(&prefix, 16);
+    const p2 = try m_ver.prefill(&prefix, 16);
+    try std.testing.expectEqual(p1, p2);
+
+    const chain = [_]u32{ p1, 17, 23, 31, 37, 47, 61, 71 };
+    var ref_picks: [8]u32 = undefined;
+    var ref_logits: [8][256]u16 = undefined;
+    for (0..8) |r| {
+        ref_picks[r] = try m_step.step(chain[r]);
+        @memcpy(&ref_logits[r], m_step.logits_buf.slice(u16, 256));
+    }
+
+    const got_picks = try m_ver.verifyChain(&chain);
+    const got_logits = m_ver.logits_buf.slice(u16, 8 * 256);
+    for (0..8) |r| {
+        try std.testing.expectEqual(ref_picks[r], got_picks[r]);
+        for (0..256) |v| {
+            try std.testing.expectEqual(ref_logits[r][v], got_logits[r * 256 + v]);
+        }
+    }
+
+    // Partial acceptance: keep first 3 of 8 rows, then verify next 3 single steps match fresh unrolled model bit-for-bit
+    try m_ver.commitKeep(&.{ 0, 1, 2 });
+    try std.testing.expectEqual(@as(u32, 23), m_ver.pos);
+
+    var m_clean = try model_mod.Model.init(a, &ctx, dir_path, .{ .max_context = 64, .max_rows = 16 });
+    defer m_clean.deinit();
+    _ = try m_clean.prefill(&prefix, 16);
+    for (0..3) |r| _ = try m_clean.step(chain[r]);
+    try std.testing.expectEqual(@as(u32, 23), m_clean.pos);
+
+    const cont = [_]u32{ 83, 97, 101 };
+    for (cont) |tok| {
+        const t_clean = try m_clean.step(tok);
+        const t_ver = try m_ver.step(tok);
+        try std.testing.expectEqual(t_clean, t_ver);
+        const lc = m_clean.logits_buf.slice(u16, 256);
+        const lv = m_ver.logits_buf.slice(u16, 256);
+        try std.testing.expectEqualSlices(u16, lc, lv);
+    }
+}
