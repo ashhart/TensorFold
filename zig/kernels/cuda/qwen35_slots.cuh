@@ -236,8 +236,14 @@ __device__ __forceinline__ void TF_Q35_K(q35_slots)(Geo geo, const __nv_bfloat16
 #pragma unroll
         for (int i = 0; i < PT; ++i) st[r * DK + i] = state[r][i];
 }
+// _table's one- and two-slot scans at main's 72 registers: seven blocks an SM hide the cold table entries' loads
+#if TF_Q35_TABLE
+#define TF_Q35_SLOTS_BOUNDS(N) __launch_bounds__(128, (N) <= 2 ? 7 : 1)
+#else
+#define TF_Q35_SLOTS_BOUNDS(N) __launch_bounds__(128)
+#endif
 #define TF_Q35_SLOTS(N, R) \
-extern "C" __global__ void __launch_bounds__(128) TF_Q35_K(tf_q35_gdn_slots_##N)(Geo geo, const __nv_bfloat16* q, \
+extern "C" __global__ void TF_Q35_SLOTS_BOUNDS(N) TF_Q35_K(tf_q35_gdn_slots_##N)(Geo geo, const __nv_bfloat16* q, \
  const __nv_bfloat16* k, const __nv_bfloat16* v, const float* g, const __nv_bfloat16* beta, const Seg* segs, \
  const SlotStep* steps, int layer, __nv_bfloat16* y, const int* P) { TF_Q35_K(q35_slots)<N, R>(geo, q, k, v, g, beta, segs, steps, layer, y, P); }
 TF_Q35_SLOTS(1, 2)
@@ -246,3 +252,4 @@ TF_Q35_SLOTS(4, 2)
 TF_Q35_SLOTS(8, 1)
 TF_Q35_SLOTS(16, 1)
 #undef TF_Q35_SLOTS
+#undef TF_Q35_SLOTS_BOUNDS
