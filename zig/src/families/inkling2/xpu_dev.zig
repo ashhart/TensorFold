@@ -6,6 +6,7 @@ pub const Context = xpu.Context;
 pub const Module = xpu.Module;
 pub const Kernel = xpu.Kernel;
 pub const Stream = xpu.Stream;
+pub const replay = @import("xpu_replay.zig");
 
 pub fn load(ctx: *const Context, image: []const u8) !Module {
     return Module.loadNative(ctx, image);
