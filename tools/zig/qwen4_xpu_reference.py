@@ -1,8 +1,5 @@
 """Score a fixed teacher-forced history with the Transformers 5.26.0 Qwen4 text graph."""
 
-# Read expert weights and Engram rows on demand to avoid large copies.
-# Dynamic FP8 emulates per-token, per-128-channel E4M3 activations with separate block scales.
-# W8A16 rounds scaled weights to BF16 and keeps FP32 routed accumulation.
 import argparse
 from contextlib import ExitStack
 import json
