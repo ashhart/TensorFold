@@ -105,7 +105,7 @@ test "Qwen4 placement: real MLX4 MLX8 FP8 and NVFP4 storage retains A16 maps and
         var model = try @import("model.zig").Model(Recording).init(a, &weights, &problem);
         defer model.deinit();
         try std.testing.expectEqual(@as(usize, 2), model.layers.len);
-        try std.testing.expectEqual(c.intermediate, @as(usize, @intCast(model.layers[0].dense.gate.params.n)));
+        try std.testing.expectEqual(c.intermediate, @as(usize, @intCast(model.layers[0].dense.?.gate.params.n)));
         try std.testing.expect(!model.layers[0].mixer.linear.norm.centered);
         try std.testing.expect(model.layers[0].attention.norm.centered);
         try std.testing.expect(model.layers[0].attention.norm.prepared);

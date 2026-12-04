@@ -111,7 +111,7 @@ pub fn Ops(comptime G: type) type {
             return h;
         }
         pub fn denseProject(o: *Self, layer: usize, p: graph.Projection, x: Tensor) !Tensor {
-            const d = o.model.layers[layer].dense;
+            const d = o.model.layers[layer].dense orelse return error.Qwen4ProjectionRole;
             const out = try o.project(switch (p) {
                 .gate => d.gate,
                 .value => d.up,
@@ -253,8 +253,16 @@ pub fn Ops(comptime G: type) type {
             const l = o.model.layers[layer];
             const logits = try o.project(l.router orelse return error.Qwen4RoutedLayer, x);
             const shared_gate = try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
-            const gu = try o.swiglu(try o.project(l.dense.gate, x), try o.project(l.dense.up, x));
-            const shared = try o.project(l.dense.down, gu);
+            const shared = if (l.dense) |dense| blk: {
+                const gu = try o.swiglu(try o.project(dense.gate, x), try o.project(dense.up, x));
+                break :blk try o.project(dense.down, gu);
+            } else blk: {
+                if (!@hasDecl(G, "sharedExpertForward")) return error.Qwen4RoutedLayer;
+                const out = try o.take(x.rows, x.width);
+                const act = try o.take(x.rows, o.model.c.intermediate);
+                try o.gpu.sharedExpertForward(layer, x, act, out);
+                break :blk out;
+            };
             const y = try o.take(x.rows, x.width);
             const top = o.model.c.top_k;
             const picks = try o.scratch.take(x.rows, top, .i32);
