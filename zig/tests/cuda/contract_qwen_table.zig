@@ -233,6 +233,7 @@ fn launch(gpu: check.Gpu, s: cuda.Stream, k: Kernel, fun: cuda.Function, tab: bo
         var in: [11]u64 = undefined; // qkv, rowseg, cw, ain, bin, alog, dt, q, k, v, g; beta follows
         inline for (.{ c.qkv, c.rowseg, c.cw, c.ain, c.bin, c.alog, c.dt, c.q, c.k, c.v, c.g }, 0..) |x, i| in[i] = try rig.input(std.mem.sliceAsBytes(x));
         const beta = try rig.input(std.mem.sliceAsBytes(c.beta));
+        const steps = try rig.input(std.mem.sliceAsBytes(c.steps)); // the slot scans'
         const sizes = [5]usize{ total * nk * dk * 2, total * nk * dk * 2, total * nv * dk * 2, total * nv * 4, total * nv * 2 };
         if (k == .pre) {
             for (&y, sizes) |*o, n| o.* = try rig.output(n);
@@ -255,7 +256,6 @@ fn launch(gpu: check.Gpu, s: cuda.Stream, k: Kernel, fun: cuda.Function, tab: bo
                 try outs.append(a, try a.dupe(u8, try rig.bytes(y[0], total * nv * dk * 2)));
             },
             .slots1, .slots2 => {
-                const steps = try rig.input(std.mem.sliceAsBytes(c.steps));
                 inline for (.{ geo, in[7], in[8], in[9], in[10], beta, segs_d, steps, @as(c_int, layer), y[0], p_d }) |x| args.add(x);
                 // deltaScan's grid: up to four slots scan two value rows a warp
                 try cuda.launch.launch(fun, .{ .grid = .{ .x = 1, .y = dk / 8, .z = nv * streams }, .block = .{ .x = 32, .y = 4 } }, s, &args);
