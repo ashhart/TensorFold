@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 retains native reply handling with a custom chat template (#6062).
+
 - Tests: the paced-read copy test replays a recorded memory gauge, so it passes on hosts with little free memory (#6029). Thanks to @joshuaswarren.
 
 - Molmo3-4B has native host config and F32 tensor layout checks (#6292).
