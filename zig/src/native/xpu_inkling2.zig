@@ -31,7 +31,6 @@ pub fn flagRefusal(o: api.Open) ?[]const u8 {
     if (o.kv8) return name ++ ": --kv-cache fp8 is not supported on the Intel GPU; the attention caches are bf16";
     if (o.prompt_int8) return name ++ ": --prompt-precision int8 is not supported on the Intel GPU";
     if (o.tp > 1) return name ++ ": tensor parallelism is not supported on the Intel GPU";
-    if (o.drafter != null) return name ++ ": the DSpark drafter is not on the Intel GPU yet; serve without --drafter";
     return null;
 }
 
