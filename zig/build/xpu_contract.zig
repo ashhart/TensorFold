@@ -256,6 +256,19 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         },
     }) });
     b.step("tf-inkling2-logprobs-xpu", "Build the Inkling 2 logprobs and decisions check for a card: the lanes against the forward's own logits").dependOn(&b.addInstallArtifact(logprobs_exe, .{}).step);
+    const dspark_exe = b.addExecutable(.{ .name = "tf-inkling2-dspark-xpu", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/inkling2_dspark_run.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "xpu", .module = run_xpu },
+            .{ .name = "xpu_contract_images", .module = images },
+            .{ .name = "inkling2_run", .module = family },
+            .{ .name = "lanes", .module = lanes },
+        },
+    }) });
+    b.step("tf-inkling2-dspark-xpu", "Build the Inkling 2 DSpark check for a card: drafted lanes against the same without drafts").dependOn(&b.addInstallArtifact(dspark_exe, .{}).step);
     b.step("tf-inkling2-serving-xpu", "Build the Inkling 2 serving check for a card: the lanes against the forward driven directly").dependOn(&b.addInstallArtifact(serving_exe, .{}).step);
     b.step("tf-inkling2-forward-xpu", "Build the Inkling 2 forward driver for a card (smoke and the fidelity bar)").dependOn(&b.addInstallArtifact(forward_exe, .{}).step);
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
