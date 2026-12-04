@@ -33,6 +33,8 @@ pub fn Experts(comptime M: type, comptime T: type, comptime Store: type) type {
             errdefer route.deinit();
             const mix = try M.Pipeline.init(device, lib, "q4_mix", false);
             errdefer mix.deinit();
+            // forward dispatches route one thread a group and mix 128
+            if (route.maxThreads() < 1 or mix.maxThreads() < 128) return error.Qwen4RouteThreadLimit;
             var out: Self = .{ .a = a, .tables = tables, .moe = moe, .route = route, .mix = mix };
             errdefer out.dropLayers();
             try out.layers.ensureTotalCapacity(a, g.c.layers);
@@ -63,6 +65,7 @@ pub fn Experts(comptime M: type, comptime T: type, comptime Store: type) type {
             const rows = x.rows;
             const hidden = g.c.hidden;
             const top = g.c.top_k;
+            if (layer >= s.layers.items.len) return error.Qwen4RouterShape;
             _ = try checked(x, rows, hidden, .bf16);
             _ = try checked(acts, rows, try std.math.mul(usize, top, g.c.intermediate), .bf16);
             const route: Route = .{
