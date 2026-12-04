@@ -75,6 +75,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (!assemble) return undefined;
         return .{ .decl = d, .function = fun, .here = sources.qwen3_heads, .pre_m5 = sources.qwen3_heads };
     }
+    if (std.mem.startsWith(u8, d.name, "qwen35 ane ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.qwen35.ane_share, .pre_m5 = sources.qwen35.ane_share };
+    }
     if (std.mem.startsWith(u8, d.name, "qwen27 prompt ")) {
         if (!assemble) return undefined;
         const causal = std.mem.indexOf(u8, d.name, " tensor ") != null;
