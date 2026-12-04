@@ -584,8 +584,9 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
     for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());
 
-    const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, a, &kernels, &affine4, cap);
+    const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, mods[5], a, &kernels, &affine4, cap);
     defer families.deinit();
+    if (opt.words.len == 0) try families.repetition.group.verifyExtraCases();
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one
     const int4 = try @import("contract_int4_run.zig").Set.init(gpu, s, a, &kernels);
     defer int4.deinit();
@@ -594,4 +595,5 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     const exlr8_v4 = try @import("contract_exlr8_v4.zig").Suite.create(a, gpu, s, &kernels);
     defer exlr8_v4.destroy();
     return @import("contract_after.zig").gates(gpu, &kernels, opt, t0, listed);
+}
 }
