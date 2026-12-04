@@ -137,11 +137,11 @@ fn dequantTfq5ToBf16RowMajor(a: std.mem.Allocator, words: []const u32, scales: [
     return out;
 }
 
-const SyntheticFixtureOpts = struct {
+pub const SyntheticFixtureOpts = struct {
     shared_in_tfq5: bool = true,
     bad_shared_shape: bool = false,
 };
-fn buildSyntheticErgoDir(a: std.mem.Allocator, io: std.Io, parent: std.Io.Dir, sub_dir: []const u8, opts: SyntheticFixtureOpts) !void {
+pub fn buildSyntheticErgoDir(a: std.mem.Allocator, io: std.Io, parent: std.Io.Dir, sub_dir: []const u8, opts: SyntheticFixtureOpts) !void {
     const H: usize = 128;
     const S: usize = 128;
     const Im: usize = 128;

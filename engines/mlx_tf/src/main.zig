@@ -20,6 +20,7 @@ const model_mod = @import("model.zig");
 const tok_mod = @import("tokenizer.zig");
 const spec_mod = @import("speculate.zig");
 const draft_mod = @import("drafter.zig");
+const ergo_dspark_mod = @import("ergo_dspark.zig");
 const cross_mod = @import("cross_draft.zig");
 const samp_mod = @import("sampler.zig");
 const batch_mod = @import("batch.zig");
@@ -241,6 +242,7 @@ fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, r
     var think = false;
     var use_spec = true;
     var draft_dir: ?[]const u8 = null;
+    var dspark_conf: ?f32 = null;
     var cross_draft_dir: ?[]const u8 = null;
     var sp = samp_mod.SamplingParams{};
     var image_paths: std.ArrayList([]const u8) = .empty;
@@ -260,9 +262,12 @@ fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, r
         } else if (std.mem.eql(u8, rest[i], "--max-context") and i + 1 < rest.len) {
             i += 1;
             max_context = try std.fmt.parseInt(u32, rest[i], 10);
-        } else if ((std.mem.eql(u8, rest[i], "--draft") or std.mem.eql(u8, rest[i], "-d")) and i + 1 < rest.len) {
+        } else if ((std.mem.eql(u8, rest[i], "--draft") or std.mem.eql(u8, rest[i], "--drafter") or std.mem.eql(u8, rest[i], "-d")) and i + 1 < rest.len) {
             i += 1;
             draft_dir = rest[i];
+        } else if (std.mem.eql(u8, rest[i], "--dspark-confidence") and i + 1 < rest.len) {
+            i += 1;
+            dspark_conf = try std.fmt.parseFloat(f32, rest[i]);
         } else if (std.mem.eql(u8, rest[i], "--cross-draft") and i + 1 < rest.len) {
             i += 1;
             cross_draft_dir = rest[i];
@@ -293,7 +298,7 @@ fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, r
     const t0 = nowMs();
     var tok = try Tokenizer.load(a, model_dir);
     defer tok.deinit();
-    var m = try Model.init(a, ctx, model_dir, .{ .max_context = max_context, .capture_taps = (draft_dir != null and sp.temperature <= 1e-6 and image_paths.items.len == 0) });
+    var m = try Model.init(a, ctx, model_dir, .{ .max_context = max_context, .capture_taps = (draft_dir != null and image_paths.items.len == 0) });
     defer m.deinit();
 
     if (image_paths.items.len > 0) {
@@ -389,6 +394,26 @@ fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, r
         return 0;
     }
 
+    if (draft_dir) |ddir| {
+        if (m.c.arch == .ergo) {
+            var dr = try ergo_dspark_mod.ErgoDspark.init(a, ctx, &m, ddir, .{ .confidence_threshold = dspark_conf });
+            defer dr.deinit();
+            const load_ms = nowMs() - t0;
+            var dec = ergo_dspark_mod.ErgoDsparkDecoder.init(a, &dr);
+            const tp0 = nowMs();
+            const stats = if (sp.temperature <= 1e-6)
+                try dec.generate(prompt_ids, max_tokens, true, null, a, streamTokCb, &tok)
+            else
+                try dec.generateSampled(prompt_ids, max_tokens, true, sp, null, a, streamTokCb, &tok);
+            const total_ms = nowMs() - tp0;
+            writeStdout("\n");
+            std.debug.print("==========\nLoad (target+Ergo-dspark): {d:.0} ms | Prompt: {d} tok | Gen: {d} tok ({d:.1} tok/s, {d:.2} tok/rnd, {d}/{d} drafts accepted, temp={d:.2}, wall {d:.0} ms)\n", .{
+                load_ms, prompt_ids.len, stats.tokens_generated, stats.tokPerSec(), stats.avgTokensPerRound(), stats.drafts_accepted, stats.drafts_proposed, sp.temperature, total_ms,
+            });
+            return 0;
+        }
+    }
+
     if (sp.temperature <= 1e-6) {
         if (draft_dir) |ddir| {
             var dr = try draft_mod.Drafter.init(a, ctx, &m, ddir);
@@ -405,7 +430,6 @@ fn cmdGenerate(a: std.mem.Allocator, ctx: *mtl.Context, model_dir: []const u8, r
             });
             return 0;
         }
-
         const load_ms = nowMs() - t0;
         if (use_spec and m.c.arch != .nemotron_h and m.c.arch != .ergo) {
             var dec = try spec_mod.AdaptiveSpecDecoder.init(a, 127);

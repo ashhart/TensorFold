@@ -58,7 +58,7 @@ pub const Methods = struct {
             const el = self.w.layers[li].ergo;
 
             if (self.taps_buf) |tbuf| { // optional Ergo-dspark aux capture: bf16(residual) before layer l
-                if (tap_cursor < ergo_mod.dspark_target_layers.len and li == ergo_mod.dspark_target_layers[tap_cursor]) {
+                if (tap_cursor < self.ergo_tap_count and li == self.ergo_tap_layers[tap_cursor]) {
                     const cnt: u32 = rows * H;
                     enc.setPipeline(ep.f32_to_bf16);
                     enc.setBuffer(self.ergo_res_buf, 0, 0);

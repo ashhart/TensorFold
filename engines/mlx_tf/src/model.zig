@@ -278,6 +278,8 @@ pub const Model = struct {
     ergo_local_v_buf: Buffer,
     ergo_local_ring_size: u32 = 0,
     ergo_local_kv_stride: usize = 0,
+    ergo_tap_layers: [5]u32 = .{ 1, 16, 31, 46, 61 },
+    ergo_tap_count: usize = 5,
     // Multimodal VLM embedding splice state (active only during prefillWithEmbeddings)
     splice_idx_buf: Buffer,
     splice_embs_ref: ?BufferRef = null,
