@@ -438,6 +438,38 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return saved;
         }
 
+        /// A kept state onto the owner's slot at its position (the prompt cache's restore before a prompt runs).
+        pub fn restoreState(b: *Self, owner: ?*anyopaque, saved: *const Saved) !void {
+            const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
+            const l = try b.laneOf(s);
+            const slot = b.slotOf(s).?;
+            try b.p.pool.restore(saved.snap, slot);
+            l.len = saved.snap.at;
+            if (l.fill != null) {
+                l.fill = saved.snap.at;
+                s.fill_at.store(saved.snap.at, .monotonic);
+            }
+        }
+
+        /// What a kept state takes on the card: a whole pool slot, whatever its position.
+        pub fn snapBytes(b: *const Self, _: u32) u64 {
+            return b.p.pool.shape.slotBytes();
+        }
+
+        /// Pool slots for `streams` live streams and a prompt cache of `cache_bytes` (a kept state takes a slot).
+        pub fn poolSlots(slot_bytes: u64, streams: u32, cache_bytes: u64) u32 {
+            return @intCast(@min(state.max_slots, streams + cache_bytes / @max(slot_bytes, 1)));
+        }
+
+        /// Kept states the pool holds now: the slots no stream owns and no one has free.
+        pub fn keptStates(b: *const Self) u32 {
+            var n: u32 = 0;
+            for (b.p.pool.used[0..b.p.pool.nslots], 0..) |u, i| if (u and b.streams[i] == null) {
+                n += 1;
+            };
+            return n;
+        }
+
         pub fn dropState(b: *Self, saved: *Saved) void {
             b.p.pool.drop(saved.snap);
             b.gpa.destroy(saved);

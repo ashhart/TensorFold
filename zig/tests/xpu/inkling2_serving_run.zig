@@ -156,6 +156,59 @@ fn resumed(rg: *const Rig, prompt: []const u32, cut: u32, sampling: ?lanes.Sampl
     try same("resumed = fresh", fresh, again);
 }
 
+/// Kept states take pool slots: saving stops at the slots left, held states close admission, dropping frees them.
+fn budget(rg: *const Rig, ids: []const u32) !void {
+    const prompt = ids[0..70];
+    const slots = rg.o.pool.nslots;
+    var kept: [16]?*r.backend.Saved = @splat(null);
+    var made: usize = 0;
+    defer for (kept[0..made]) |x| rg.b.dropState(x.?);
+    while (made < kept.len) {
+        var keeper: Keeper = .{ .b = rg.b };
+        var s = try lanes.Stream.init(rg.gpa, .{ .id = "budget", .prompt = prompt, .max_new = 1, .reuse = .{ .marks = &.{64} } });
+        defer s.deinit(rg.gpa);
+        s.reuse.hook = .{ .ptr = &keeper, .at = Keeper.at };
+        defer rg.b.backend().release(&s);
+        try rg.b.backend().prefill(&s);
+        kept[made] = keeper.saved orelse break;
+        made += 1;
+    }
+    if (made != slots - 1 or rg.b.keptStates() != made) return error.BudgetNotEnforced;
+    if (rg.b.snapBytes(64) != rg.o.pool.shape.slotBytes()) return error.SnapshotBytes;
+    pass("kept states are bounded by the pool slots");
+}
+
+/// A kept state restored onto a stream partway through its prompt gives the fresh run's tokens.
+fn restored(rg: *const Rig, prompt: []const u32) !void {
+    const fresh = try serve(rg, prompt, 6, null, .{}, null);
+    defer rg.gpa.free(fresh);
+    var keeper: Keeper = .{ .b = rg.b };
+    defer if (keeper.saved) |x| rg.b.dropState(x);
+    const b = rg.b.backend();
+    {
+        var s = try lanes.Stream.init(rg.gpa, .{ .id = "restore", .prompt = prompt, .max_new = 1, .reuse = .{ .marks = &.{64} } });
+        defer s.deinit(rg.gpa);
+        s.reuse.hook = .{ .ptr = &keeper, .at = Keeper.at };
+        defer b.release(&s);
+        try b.prefill(&s);
+    }
+    var s = try lanes.Stream.init(rg.gpa, .{ .id = "restore2", .prompt = prompt, .max_new = 6 });
+    defer s.deinit(rg.gpa);
+    defer b.release(&s);
+    if (try b.vtable.prefill_step.?(b.ptr, &s, 0)) return error.PromptTooShortToRestore;
+    try rg.b.restoreState(&s, keeper.saved orelse return error.SnapshotNotSaved);
+    while (!try b.vtable.prefill_step.?(b.ptr, &s, 0)) {}
+    var out: [6]u32 = undefined;
+    var h = try b.first(&s, prompt.len);
+    out[0] = try b.read(h);
+    for (1..6) |i| {
+        h = try b.queue(&s, .{ .value = out[i - 1] }, prompt.len + i);
+        out[i] = try b.read(h);
+    }
+    try same("restoreState = fresh", fresh, &out);
+    pass("restoreState partway through a prompt = fresh");
+}
+
 /// Priced copies that alternate whole matches, a first-row rejection and a prefix match.
 const Copier = struct {
     prompt_len: usize,
@@ -234,6 +287,8 @@ pub fn main(init: std.process.Init) !void {
     pass("resumed = fresh (greedy, cuts 17, 64, 300)");
     try resumed(&rg, ids[0..@min(ids.len, 600)], 100, sampled);
     pass("resumed = fresh (seeded)");
+    try restored(&rg, ids[0..200]);
+    try budget(&rg, ids);
     try copied(&rg, ids[0..64], null);
     pass("copied drafts, rollback and keep (greedy)");
     try copied(&rg, ids[0..64], sampled);
