@@ -45,12 +45,13 @@ fn runOn(m: *fwd.Model, h: *const fwd.Header) !void {
     const op: fwd.Op = @fromBackingInt(@intCast(h.op));
     const slot: usize = @intCast(h.slot);
     const kw = m.hk * hd;
-    if (op != .drop and slot >= m.slots) return error.RicursiveSlots;
+    if (op != .drop and slot >= m.slots) return error.RicursiveSlots; // drop alone never reads `slot`
     switch (op) {
         .save => {
             if (m.states.by_id.contains(h.a)) return error.RicursiveStateId;
             var b = try cuda.DeviceBuffer.alloc(m.d, bytes(m));
             errdefer b.free();
+            errdefer cuda.completion.drain(m.d, m.stream, "a failed Ripple save did not drain"); // before the free
             var at: u64 = 0;
             for (m.caches, 0..) |ca, i| if (!m.c.global[i]) for ([_]bool{ false, true }) |v| {
                 const n = ca.ring * kw * 2;
@@ -69,12 +70,12 @@ fn runOn(m: *fwd.Model, h: *const fwd.Header) !void {
             };
         },
         .drop => {
-            var e = m.states.by_id.fetchRemove(h.a) orelse return;
+            var e = m.states.by_id.fetchRemove(h.a) orelse return; // a rank frees its own copy; peers never read it
             try m.stream.synchronize(); // every copy queued into or out of it is done before the free
             e.value.free();
         },
         .copy => {
-            const from: usize = @intCast(h.a);
+            const from: usize = @intCast(h.a); // copy's `a` is a source slot, not a state id; both ranks get one header
             const rows: usize = @intCast(h.p0);
             if (from >= m.slots or rows > m.context) return error.RicursiveSlots;
             for (m.caches, 0..) |ca, i| if (m.c.global[i]) for ([_]bool{ false, true }) |v| {
