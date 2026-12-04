@@ -5,6 +5,19 @@ const pio = @import("pack_io.zig");
 const vocab = @import("proposal_table.zig").text;
 const pack_names = [_][]const u8{ "pack.safetensors", "pack_mlx.safetensors", "pack_mtp_mlx.safetensors" };
 
+pub fn requiredNames(has_mtp: bool) []const []const u8 {
+    return if (has_mtp) pack_names[0..3] else pack_names[0..2];
+}
+
+fn builderHasMtp(builder: anytype) bool {
+    const T = @TypeOf(builder);
+    const Base = switch (@typeInfo(T)) {
+        .pointer => |p| p.child,
+        else => T,
+    };
+    return if (@hasField(Base, "has_mtp")) builder.has_mtp else true;
+}
+
 pub fn defaultRoot(gpa: std.mem.Allocator, home: []const u8) ![]u8 {
     if (home.len == 0 or !std.fs.path.isAbsolute(home)) return error.CacheHomeMissing;
     return std.fs.path.join(gpa, &.{ home, ".cache", "tensorfold", "packs" });
@@ -15,7 +28,11 @@ pub fn directory(gpa: std.mem.Allocator, root: []const u8, identity: []const u8)
 }
 
 pub fn ready(gpa: std.mem.Allocator, io: Io, dir: []const u8, identity: []const u8) !bool {
-    for (pack_names) |name| {
+    return readyFor(gpa, io, dir, identity, true);
+}
+
+pub fn readyFor(gpa: std.mem.Allocator, io: Io, dir: []const u8, identity: []const u8, has_mtp: bool) !bool {
+    for (requiredNames(has_mtp)) |name| {
         const path = try std.fs.path.join(gpa, &.{ dir, name });
         defer gpa.free(path);
         if (!try pio.packReady(gpa, io, path, identity)) return false;
@@ -25,18 +42,26 @@ pub fn ready(gpa: std.mem.Allocator, io: Io, dir: []const u8, identity: []const 
 
 /// A lookup never creates a cache root, lock, output directory or weight pack.
 pub fn lookup(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, cache_root: []const u8, identity: []const u8) !?[]u8 {
+    return lookupFor(gpa, io, model_dir, cache_root, identity, true);
+}
+
+pub fn lookupFor(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, cache_root: []const u8, identity: []const u8, has_mtp: bool) !?[]u8 {
     const legacy = try std.fs.path.join(gpa, &.{ model_dir, "zig-pack" });
     defer gpa.free(legacy);
-    if (try ready(gpa, io, legacy, identity) and try sourceReady(gpa, io, legacy, model_dir)) return try gpa.dupe(u8, legacy);
+    if (try readyFor(gpa, io, legacy, identity, has_mtp) and try sourceReady(gpa, io, legacy, model_dir, has_mtp)) return try gpa.dupe(u8, legacy);
     const dir = try directory(gpa, cache_root, identity);
     errdefer gpa.free(dir);
-    if (try ready(gpa, io, dir, identity) and try sourceReady(gpa, io, dir, model_dir)) return dir;
+    if (try readyFor(gpa, io, dir, identity, has_mtp) and try sourceReady(gpa, io, dir, model_dir, has_mtp)) return dir;
     gpa.free(dir);
     return null;
 }
 
 pub fn ensure(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, cache_root: []const u8, identity: []const u8, builder: anytype) ![]u8 {
-    if (try lookup(gpa, io, model_dir, cache_root, identity)) |dir| return dir;
+    return ensureFor(gpa, io, model_dir, cache_root, identity, builderHasMtp(builder), builder);
+}
+
+pub fn ensureFor(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, cache_root: []const u8, identity: []const u8, has_mtp: bool, builder: anytype) ![]u8 {
+    if (try lookupFor(gpa, io, model_dir, cache_root, identity, has_mtp)) |dir| return dir;
     const dir = try directory(gpa, cache_root, identity);
     errdefer gpa.free(dir);
     try Io.Dir.cwd().createDirPath(io, cache_root);
@@ -46,7 +71,7 @@ pub fn ensure(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, cache_root:
     defer lock.close(io);
     // Every writer for this identity holds the persistent lock before touching its stale or final entries.
     try cleanStale(gpa, io, cache_root, std.fs.path.basename(dir));
-    if (try ready(gpa, io, dir, identity) and try sourceReady(gpa, io, dir, model_dir)) return dir;
+    if (try readyFor(gpa, io, dir, identity, has_mtp) and try sourceReady(gpa, io, dir, model_dir, has_mtp)) return dir;
     var random: [16]u8 = undefined;
     var temp: []u8 = undefined;
     while (true) {
@@ -65,21 +90,24 @@ pub fn ensure(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, cache_root:
     defer gpa.free(path);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = vocab });
     try builder.build(gpa, io, model_dir, temp, path);
-    if (!try ready(gpa, io, temp, identity) or !try sourceReady(gpa, io, temp, model_dir)) return error.IncompletePackBuild;
-    for (pack_names ++ .{"draft_vocab.txt"}) |name| {
-        const file_path = try std.fs.path.join(gpa, &.{ temp, name });
-        defer gpa.free(file_path);
-        const file = try Io.Dir.cwd().openFile(io, file_path, .{});
-        defer file.close(io);
-        try file.sync(io);
-    }
+    if (!try readyFor(gpa, io, temp, identity, has_mtp) or !try sourceReady(gpa, io, temp, model_dir, has_mtp)) return error.IncompletePackBuild;
+    for (requiredNames(has_mtp)) |name| try syncFile(gpa, io, temp, name);
+    try syncFile(gpa, io, temp, "draft_vocab.txt");
     try Io.Dir.cwd().deleteTree(io, dir);
     try Io.Dir.cwd().renamePreserve(temp, .cwd(), dir, io);
     return dir;
 }
 
-fn sourceReady(a: std.mem.Allocator, io: Io, dir: []const u8, model: []const u8) !bool {
-    for (pack_names) |name| {
+fn syncFile(gpa: std.mem.Allocator, io: Io, dir: []const u8, name: []const u8) !void {
+    const file_path = try std.fs.path.join(gpa, &.{ dir, name });
+    defer gpa.free(file_path);
+    const file = try Io.Dir.cwd().openFile(io, file_path, .{});
+    defer file.close(io);
+    try file.sync(io);
+}
+
+fn sourceReady(a: std.mem.Allocator, io: Io, dir: []const u8, model: []const u8, has_mtp: bool) !bool {
+    for (requiredNames(has_mtp)) |name| {
         const path = try std.fs.path.join(a, &.{ dir, name });
         defer a.free(path);
         pio.checkKnownContentPath(a, io, path, model) catch |err| switch (err) {
