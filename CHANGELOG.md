@@ -28,9 +28,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Request limits in `/v1/models` (`capabilities.limits`), the startup banner, and `serve --check-request FILE`, a dry run that answers with the server's exact refusal.
 
+- Metal serves Qwen4-35B-A3B with TFQ5 packed experts and FP8 n-gram tables (#6287).
+
 - Inkling 2 Small EXL3 on Metal: native serving with the lane engine, prompt-cache snapshots and multi-stream batching, with refusals before load. Thanks @trozzelle.
 
 - Safetensors shards with malformed headers or tensor entries now return InvalidCheckpoint instead of crashing in the mlx and Vulkan loaders (#6101).
+
+- CUDA serves Qwen4-35B-A3B with TFQ5 packed experts and FP8 n-gram tables (#6286).
 
 - **Qwen4-MoE (day 0):** checkpoints with transformers' official `qwen4_moe` model type are served as Flash Next, which they are under a new name (#6263).
 

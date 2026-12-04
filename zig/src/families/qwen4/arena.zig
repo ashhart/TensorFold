@@ -3,6 +3,7 @@ const std = @import("std");
 pub const Kind = enum {
     bf16,
     f32,
+    i32,
     pub fn bytes(k: Kind) usize {
         return if (k == .bf16) 2 else 4;
     }
@@ -16,17 +17,28 @@ pub fn Arena(comptime B: type) type {
             rows: usize,
             width: usize,
             kind: Kind,
+            // Independent byte extent of an arena allocation, including narrowed row views.
+            allocation_bytes: usize = 0,
             pub fn bytes(t: Tensor) !usize {
                 return std.math.mul(usize, try std.math.mul(usize, t.rows, t.width), t.kind.bytes());
             }
+            pub fn allocatedElements(t: Tensor, buffer_bytes: usize) !u32 {
+                if (t.offset > buffer_bytes or t.allocation_bytes > buffer_bytes - t.offset or try t.bytes() != t.allocation_bytes) return error.Qwen4RouterExtent;
+                return std.math.cast(u32, @divExact(t.allocation_bytes, t.kind.bytes())) orelse error.Qwen4RouterExtent;
+            }
             pub fn row(t: Tensor, index: usize) !Tensor {
-                if (index >= t.rows) return error.Qwen4TensorRow;
-                return .{ .buffer = t.buffer, .offset = try std.math.add(usize, t.offset, try std.math.mul(usize, index, try std.math.mul(usize, t.width, t.kind.bytes()))), .rows = 1, .width = t.width, .kind = t.kind };
+                return t.subRows(index, 1);
             }
             pub fn subRows(t: Tensor, start: usize, count: usize) !Tensor {
                 if (count == 0 or start > t.rows or count > t.rows - start) return error.Qwen4TensorRow;
-                var out = try t.row(start);
+                const stride = try std.math.mul(usize, t.width, t.kind.bytes());
+                const skip = try std.math.mul(usize, start, stride);
+                const len = try std.math.mul(usize, count, stride);
+                if (t.allocation_bytes != 0 and (skip > t.allocation_bytes or len > t.allocation_bytes - skip)) return error.Qwen4RouterExtent;
+                var out = t;
+                out.offset = try std.math.add(usize, t.offset, skip);
                 out.rows = count;
+                if (t.allocation_bytes != 0) out.allocation_bytes = len;
                 return out;
             }
         };
@@ -52,7 +64,7 @@ pub fn Arena(comptime B: type) type {
             if (start > a.capacity or n > a.capacity - start) return error.Qwen4ScratchFull;
             a.used = start + n;
             a.peak = @max(a.peak, a.used);
-            return .{ .buffer = a.buffer, .offset = start, .rows = rows, .width = width, .kind = kind };
+            return .{ .buffer = a.buffer, .offset = start, .rows = rows, .width = width, .kind = kind, .allocation_bytes = n };
         }
         /// All earlier users must already be encoded on this owner's queue before their ranges are reused.
         pub fn rewind(a: *Self, mark: usize) !void {
@@ -60,4 +72,30 @@ pub fn Arena(comptime B: type) type {
             a.used = mark;
         }
     };
+}
+
+test "router bindings check logical slices separately from the Metal allocation" {
+    const Tensor = Arena(struct {
+        pub const Buffer = u8;
+    }).Tensor;
+    const valid: Tensor = .{ .buffer = 0, .offset = 32, .rows = 2, .width = 256, .kind = .bf16, .allocation_bytes = 1024 };
+    try std.testing.expectEqual(@as(u32, 512), try valid.allocatedElements(1056));
+    try std.testing.expectError(error.Qwen4RouterExtent, valid.allocatedElements(1055));
+    var short = valid;
+    short.allocation_bytes -= 2;
+    try std.testing.expectError(error.Qwen4RouterExtent, short.allocatedElements(4096));
+    try std.testing.expectError(error.Qwen4RouterExtent, short.subRows(1, 1));
+    const last = try valid.row(1);
+    try std.testing.expectEqual(@as(u32, 256), try last.allocatedElements(1056));
+    try std.testing.expectEqual(@as(usize, 512), last.allocation_bytes);
+}
+
+test "routed element counts use the tensor dtype and reject partial elements" {
+    const Tensor = Arena(struct {
+        pub const Buffer = u8;
+    }).Tensor;
+    var pick: Tensor = .{ .buffer = 0, .offset = 16, .rows = 3, .width = 8, .kind = .i32, .allocation_bytes = 96 };
+    try std.testing.expectEqual(@as(u32, 24), try pick.allocatedElements(112));
+    pick.allocation_bytes -= 1;
+    try std.testing.expectError(error.Qwen4RouterExtent, pick.allocatedElements(112));
 }
