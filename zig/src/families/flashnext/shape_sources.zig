@@ -1,6 +1,6 @@
 //! Metal sources recorded at the 125B geometry, retargeted to another Flash Next shape by checked constant swaps.
 const std = @import("std");
-const edit = @import("geometry_source.zig");
+const edit = @import("shape_edit.zig");
 const shape_mod = @import("flashnext_memory").shape;
 const Shape = shape_mod.Shape;
 const Allocator = std.mem.Allocator;
