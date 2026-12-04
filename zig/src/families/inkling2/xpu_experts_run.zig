@@ -60,6 +60,13 @@ pub fn Run(comptime Dev: type) type {
             return .{ .k = k, .s = s, .layers = layers, .sc = sc, .gpa = gpa };
         }
 
+        /// Device bytes of the prompt path's buffers for windows of up to `rows` rows (its kernels aside).
+        pub fn promptBytes(t: config.Text, rows: u32) u64 {
+            const n = @as(u64, rows) * t.topk;
+            const segs = 3 * 4 * (n + t.experts);
+            return 2 * @max(4 * n, 256) + 2 * @max(segs, 256) + @max(n * t.hidden * 2, 256) + @max(n * t.expert_inter * 2, 256) + @max(n * t.hidden * 2, 256);
+        }
+
         /// Opens the prompt path for windows of up to `rows` rows; those above the decode limit then use it.
         pub fn openPrompt(self: *Self, ctx: *const Dev.Context, images: [PX.image_count][]const u8, rows: u32, a: anytype) !void {
             const g = self.k.geometry;
