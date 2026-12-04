@@ -26,6 +26,11 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "inkling2_attention")) return .inkling2;
     if (std.mem.eql(u8, name, "contract_inkling2_upstream")) return .inkling2_upstream;
     if (std.mem.eql(u8, name, "contract_inkling2_controls")) return .inkling2_controls;
+    if (std.mem.eql(u8, name, "inkling2_attention_tiny_sliding")) return .tiny_s;
+    if (std.mem.eql(u8, name, "inkling2_attention_tiny_global")) return .tiny_g;
+    if (std.mem.eql(u8, name, "contract_inkling2_upstream_tiny_sliding")) return .up_tiny_s;
+    if (std.mem.eql(u8, name, "contract_inkling2_upstream_tiny_global")) return .up_tiny_g;
+    if (std.mem.eql(u8, name, "contract_inkling2_controls_tiny_global")) return .ctl_tiny_g;
     if (std.mem.eql(u8, name, "contract_probe")) return .builtins;
     if (std.mem.eql(u8, name, "contract_probe_glue")) return .probe_glue;
     if (std.mem.eql(u8, name, "contract_inkling2_prep_rsqrt")) return .prep_rsqrt;
@@ -123,7 +128,7 @@ fn liveNgen(a: std.mem.Allocator, dev: *rig_.Dev, rec: records.Record, i: usize,
 
 /// The arguments the launcher sets for a symbol, as the source's parameter list holds them.
 fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
-    const frozen = image == .inkling2_upstream;
+    const frozen = image == .inkling2_upstream or image == .up_tiny_s or image == .up_tiny_g;
     const table = [_]struct { []const u8, u32 }{
         .{ "ink2_gate_down", 12 },
         .{ "ink2_gate_out", 11 },

@@ -84,6 +84,58 @@ pub const records = [_]Record{
     },
 
     .{
+        .launch = .{ .name = "inkling2 tiny sliding ink2_attn", .symbol = "ink2_attn", .image = "inkling2_attention_tiny_sliding", .format = native, .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny sliding upstream ink2_attn", .symbol = "ink2_attn", .image = "contract_inkling2_upstream_tiny_sliding", .format = native, .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny sliding ink2_attn_pq", .symbol = "ink2_attn_pq", .image = "inkling2_attention_tiny_sliding", .format = native, .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny sliding upstream ink2_attn_pq", .symbol = "ink2_attn_pq", .image = "contract_inkling2_upstream_tiny_sliding", .format = native, .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny sliding ink2_merge", .symbol = "ink2_merge", .image = "inkling2_attention_tiny_sliding", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny sliding upstream ink2_merge", .symbol = "ink2_merge", .image = "contract_inkling2_upstream_tiny_sliding", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny global ink2_attn", .symbol = "ink2_attn", .image = "inkling2_attention_tiny_global", .format = native, .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny global upstream ink2_attn", .symbol = "ink2_attn", .image = "contract_inkling2_upstream_tiny_global", .format = native, .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny global ink2_attn_pq", .symbol = "ink2_attn_pq", .image = "inkling2_attention_tiny_global", .format = native, .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny global upstream ink2_attn_pq", .symbol = "ink2_attn_pq", .image = "contract_inkling2_upstream_tiny_global", .format = native, .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 28672, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny global ink2_merge", .symbol = "ink2_merge", .image = "inkling2_attention_tiny_global", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny global upstream ink2_merge", .symbol = "ink2_merge", .image = "contract_inkling2_upstream_tiny_global", .format = native, .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "inkling2 tiny planted ink2_attn summing a tile's 16-key blocks last to first", .symbol = "tf_ctl_ink2_attn_kblock", .image = "contract_inkling2_controls_tiny_global", .format = native, .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 6144, .sub_group = 16, .grf = 256 }},
+    },
+    .{
         .launch = .{ .name = "contract probe log", .symbol = "probe_log", .image = "contract_probe", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
