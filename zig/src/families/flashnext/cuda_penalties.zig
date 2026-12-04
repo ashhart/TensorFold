@@ -1,0 +1,168 @@
+//! Presence and frequency penalties on Flash Next CUDA lanes: core's penalty_rows counts, sample.cu's tf_penalize_rows.
+const std = @import("std");
+const cuda = @import("cuda");
+const lanes = @import("lanes");
+const be = lanes.backend;
+const Entries = lanes.penalty_rows.Entries;
+
+/// TF_FLASHNEXT_PENALTIES=0: the engine offers no penalties (a nonzero presence or frequency is refused).
+pub fn on() bool {
+    // the startup check refused every malformed value already, so a plain default stands here
+    return @import("sys").environment.read(bool, "TF_FLASHNEXT_PENALTIES", true) catch true;
+}
+
+/// Whether this engine offers penalties: the switch, and one GPU (the ranks' rounds draw without them).
+pub fn offered(ranked: bool) bool {
+    return !ranked and on();
+}
+
+/// Whether any of `windows` (at `which`, or all) has penalties.
+pub fn anyActive(windows: []const be.Window, which: ?[]const usize) bool {
+    if (which) |ix| {
+        for (ix) |i| if (windows[i].stream.penalties.active()) return true;
+    } else for (windows) |w| if (w.stream.penalties.active()) return true;
+    return false;
+}
+
+/// One launch's entries: `n` of them at byte `at` of the upload, edited into the rows at `logits`.
+const Segment = struct { logits: u64, at: usize, n: usize };
+
+/// The rounds' staging: entries a segment, one upload, then one tf_penalize_rows a segment, all in stream order.
+pub const Rows = struct {
+    entries: Entries = .{},
+    module: ?cuda.Module = null,
+    draws: ?cuda.sample.Draws = null,
+    dev: ?cuda.DeviceBuffer = null,
+    bytes: std.ArrayList(u8) = .empty,
+    segments: std.ArrayList(Segment) = .empty,
+
+    pub fn deinit(self: *Rows, gpa: std.mem.Allocator) void {
+        self.entries.deinit(gpa);
+        self.bytes.deinit(gpa);
+        self.segments.deinit(gpa);
+        if (self.dev) |*b| b.free();
+        if (self.module) |*m| m.unload();
+        self.* = .{};
+    }
+
+    /// A drafted window's rows from row `first` of its scores: row r follows the pending token and its drafts to r.
+    pub fn stageWindow(self: *Rows, gpa: std.mem.Allocator, w: be.Window, first: usize) !void {
+        self.entries.stageWindow(gpa, w, w.tokens, first) catch |err| return mapped(err);
+    }
+
+    /// Close the entries staged since the last segment as one launch over `logits`; none staged: no launch.
+    pub fn segment(self: *Rows, gpa: std.mem.Allocator, logits: u64) !void {
+        defer self.entries.clear();
+        const n = self.entries.len();
+        if (n == 0) return;
+        const at = self.bytes.items.len;
+        try self.bytes.appendSlice(gpa, std.mem.sliceAsBytes(self.entries.rows.items));
+        try self.bytes.appendSlice(gpa, std.mem.sliceAsBytes(self.entries.toks.items));
+        try self.bytes.appendSlice(gpa, std.mem.sliceAsBytes(self.entries.subs.items));
+        try self.segments.append(gpa, .{ .logits = logits, .at = at, .n = n });
+    }
+
+    /// Every closed segment's entries taken from its rows (`vocab` bf16 words each) on `stream`, before any draw.
+    pub fn apply(self: *Rows, d: *const cuda.Driver, stream: cuda.Stream, vocab: usize) !void {
+        defer {
+            self.bytes.clearRetainingCapacity();
+            self.segments.clearRetainingCapacity();
+        }
+        if (self.segments.items.len == 0) return;
+        const draws = try self.kernels(d);
+        const len = self.bytes.items.len;
+        if (self.dev == null or self.dev.?.len < len) {
+            if (self.dev) |*b| b.free();
+            self.dev = null;
+            self.dev = try cuda.DeviceBuffer.alloc(d, @max(2 * len, 64 << 10));
+        }
+        // uploadAsync stages its own pinned copy, owned until the copy completes: the list may be reused at once
+        try self.dev.?.uploadAsync(0, self.bytes.items, stream.handle);
+        for (self.segments.items) |s| try draws.penalize(stream, s.logits, vocab, self.dev.?.ptr + s.at, s.n);
+    }
+
+    /// sample.cu's module, loaded the first time a penalized row is drawn on the device.
+    fn kernels(self: *Rows, d: *const cuda.Driver) !*const cuda.sample.Draws {
+        if (self.draws == null) {
+            var m = try cuda.Module.load(d, cuda.kernels.sample);
+            errdefer m.unload();
+            const draws = try cuda.sample.Draws.resolve(m);
+            if (draws.penalize_fn == null) return error.PenaltiesUnsupported;
+            self.module = m;
+            self.draws = draws;
+        }
+        return &self.draws.?;
+    }
+};
+
+/// A shared pass's rows copied back to a window's own scores after the edit.
+pub const Copy = struct { dst: u64, src: u64, bytes: usize };
+
+/// A verify group's penalized windows staged as launches on `own` scores, or on `shared` rows then copied back; copies.
+pub fn stageRound(p: *Rows, gpa: std.mem.Allocator, wins: []const be.Window, which: []const usize, own: []const u64, shared: ?u64, vocab: usize, copies: []Copy) !usize {
+    if (which.len != own.len or which.len > copies.len) return error.PositionMismatch;
+    var row0: usize = 0;
+    var n: usize = 0;
+    for (which, own) |wi, logits| {
+        const w = wins[wi];
+        defer row0 += w.rows();
+        if (!w.stream.penalties.active()) continue;
+        try p.stageWindow(gpa, w, if (shared != null) row0 else 0);
+        if (shared) |base| {
+            copies[n] = .{ .dst = logits, .src = base + row0 * vocab * 2, .bytes = w.rows() * vocab * 2 };
+            n += 1;
+        } else try p.segment(gpa, logits);
+    }
+    if (shared) |base| try p.segment(gpa, base);
+    return n;
+}
+
+/// A row drawn on the host by tokenAt: a plain round's window `w`, or a first token's (null).
+pub fn lowerHostRow(gpa: std.mem.Allocator, s: *const lanes.Stream, position: u64, w: ?be.Window, row: []u16) !void {
+    if (w) |x| return lowerWindowRow(gpa, x, row);
+    return lowerFirstRow(gpa, s, position, row);
+}
+
+/// A verify group's penalized windows lowered on `self`'s engine stream (Cuda.penalize), then shared rows copied back.
+pub fn round(self: anytype, wins: []const be.Window, which: []const usize, ds: anytype, shared: bool) !void {
+    const most = 32;
+    var own: [most]u64 = undefined;
+    var copies: [most]Copy = undefined;
+    if (ds.len > most) return error.WindowTooWide;
+    for (ds, own[0..ds.len]) |d, *o| o.* = d.logits.ptr;
+    const vocab = @import("cuda_prompt_wt.zig").vocab;
+    const n = try stageRound(&self.pens, self.gpa, wins, which, own[0..ds.len], if (shared) self.logits.ptr else null, vocab, &copies);
+    try self.pens.apply(self.engine.driver, self.stream, vocab);
+    const st = self.stream;
+    for (copies[0..n]) |c| try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(c.dst, c.src, c.bytes, st.handle), "cuMemcpyDtoDAsync");
+}
+
+/// A row drawn on the host (`row`: its bf16 words) lowered as the device lowers it. `w`: a one-row window.
+pub fn lowerWindowRow(gpa: std.mem.Allocator, w: be.Window, row: []u16) !void {
+    var e: Entries = .{};
+    defer e.deinit(gpa);
+    e.stageWindow(gpa, w, &.{}, 0) catch |err| return mapped(err);
+    e.applyRow(0, row);
+}
+
+/// A first token's row (`position` fed, no pending token): a fresh reply's first draw is unpenalized (Metal, vLLM).
+pub fn lowerFirstRow(gpa: std.mem.Allocator, s: *const lanes.Stream, position: u64, row: []u16) !void {
+    if (!s.penalties.active() or position <= s.prompt_len) return;
+    if (position > s.context.items.len) return error.PositionMismatch;
+    var e: Entries = .{};
+    defer e.deinit(gpa);
+    const p: usize = @intCast(position);
+    e.stageOne(gpa, s, p - 1, s.context.items[p - 1], 0) catch |err| return mapped(err);
+    e.applyRow(0, row);
+}
+
+fn mapped(err: anyerror) anyerror {
+    return switch (err) {
+        error.PenaltyPositionOutOfStep, error.PenaltyWindowOutOfStep => error.PositionMismatch,
+        else => err,
+    };
+}
+
+test {
+    _ = @import("cuda_penalties_test.zig");
+}
