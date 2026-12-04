@@ -55,19 +55,38 @@ pub const Built = struct {
     }
 };
 
+fn watchedOwner() ?*Built {
+    if (builtin.is_test) if (paused) |p| p();
+    const b = owner orelse return null;
+    if (b.thread != std.Thread.getCurrentId()) {
+        b.missed = true;
+        return null;
+    }
+    return b;
+}
+
 /// Tells the watched load about a build (bytes, a source's options), locked from entry so a stop waits for it.
 pub fn report(bytes: []const u8, options: ?[3]u64) void {
     hold();
     defer lock.unlock();
-    if (builtin.is_test) if (paused) |p| p();
-    const b = owner orelse return;
-    if (b.thread != std.Thread.getCurrentId()) {
-        b.missed = true;
-        return;
-    }
+    const b = watchedOwner() orelse return;
     var h = Sha256.init(.{});
     field(&h, if (options) |o| std.mem.sliceAsBytes(&o) else "metallib");
     field(&h, bytes);
+    b.digests.append(b.gpa, h.finalResult()) catch {
+        b.missed = true;
+    };
+}
+
+/// Tells the watched load about a compiled pipeline selection (kernel name and indirect flag).
+pub fn reportPipeline(name: []const u8, indirect: bool) void {
+    hold();
+    defer lock.unlock();
+    const b = watchedOwner() orelse return;
+    var h = Sha256.init(.{});
+    field(&h, "pipeline");
+    field(&h, name);
+    field(&h, &.{@intFromBool(indirect)});
     b.digests.append(b.gpa, h.finalResult()) catch {
         b.missed = true;
     };
@@ -126,6 +145,38 @@ test "built: builds count only while watched; a build it cannot hash voids the d
     try t.expect(b.stop() == null);
     report("after", .{ 0, 0, 0 });
     try t.expectEqual(@as(usize, 1), b.digests.items.len);
+}
+
+test "built: pipeline selections hash distinctly, ignore order, and void on another thread" {
+    var first = Built.init(t.allocator);
+    defer first.deinit();
+    reportPipeline("ignored", false);
+    try t.expect(first.watch());
+    report("kernel a", .{ 0, 1, 2 });
+    reportPipeline("k1", false);
+    reportPipeline("k2", true);
+    const d1 = first.stop().?;
+    var reordered = Built.init(t.allocator);
+    defer reordered.deinit();
+    try t.expect(reordered.watch());
+    reportPipeline("k2", true);
+    reportPipeline("k1", false);
+    reportPipeline("k1", false);
+    report("kernel a", .{ 0, 1, 2 });
+    try t.expectEqualSlices(u8, &d1, &reordered.stop().?);
+    var changed = Built.init(t.allocator);
+    defer changed.deinit();
+    try t.expect(changed.watch());
+    report("kernel a", .{ 0, 1, 2 });
+    reportPipeline("k1", true);
+    reportPipeline("k2", true);
+    try t.expect(!std.mem.eql(u8, &d1, &changed.stop().?));
+    var race = Built.init(t.allocator);
+    defer race.deinit();
+    try t.expect(race.watch());
+    const other = try std.Thread.spawn(.{}, reportPipeline, .{ "foreign", false });
+    other.join();
+    try t.expect(race.stop() == null);
 }
 
 test "built: another thread's second watch is refused and void, and the first keeps only its own builds" {

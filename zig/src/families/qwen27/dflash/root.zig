@@ -11,6 +11,7 @@ pub const operators = dflash.operators;
 pub const execution = dflash.execution;
 pub const session = dflash.session;
 pub const selector = dflash.selector;
+pub const runtime_head = dflash.runtime_head;
 test {
     _ = @import("runtime_target.zig");
     _ = @import("runtime_context.zig");
