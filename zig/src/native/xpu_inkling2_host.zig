@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 
 const Opened = run.open.Opened;
 const B = run.open.Backend;
+const DLane = run.dspark_lane.Lane(B, run.open.Dsr);
 
 /// Rows of one prompt chunk (X3's DPAS prompt path runs from 17 rows up).
 const prompt_rows: u32 = 64;
@@ -22,6 +23,8 @@ pub const Host = struct {
     b: B,
     cfg: lanes.Config,
     clock: lanes.backend.WallClock,
+    dlane: DLane = undefined,
+    drafted: ?lanes.drafted.Drafted = null,
     core: lanes.Engine,
     host: api.LaneHost,
     startup: []u8 = &.{},
@@ -32,6 +35,7 @@ pub const Host = struct {
         h.host.stop();
         if (h.cache) |*store| store.deinit();
         h.core.deinit();
+        if (h.drafted) |*x| x.deinit();
         h.cfg.deinit(h.gpa);
         h.b.deinit();
         h.opened.deinit();
@@ -94,8 +98,23 @@ fn failure(a: Allocator, dir: []const u8, window: u32, e: anyerror) ![]const u8 
     return switch (e) {
         error.NoRoomForASlot => std.fmt.allocPrint(a, name ++ "the card has no room for one state slot of {d} tokens; serve with a smaller --context", .{window}),
         error.Inkling2Geometry, error.Inkling2PartialRoom => std.fmt.allocPrint(a, name ++ "{s} has a geometry the Intel GPU kernels do not cover ({s})", .{ dir, @errorName(e) }),
+        error.Inkling2Drafter => std.fmt.allocPrint(a, name ++ "--drafter needs a checkpoint with an mtp_config of Mini's width ({s} has none the DSpark kernels cover)", .{dir}),
+        error.DSparkMissingTensor, error.DSparkTensorShape => std.fmt.allocPrint(a, name ++ "the DSpark head of {s} lacks a tensor or has one of another shape", .{dir}),
         else => std.fmt.allocPrint(a, name ++ "the Intel GPU engine cannot load {s} ({s})", .{ dir, @errorName(e) }),
     };
+}
+
+/// What one block pass costs, in ms: the best of a few runs on an empty slot.
+fn timeBlock(io: std.Io, d: *run.open.Dsr) f64 {
+    var out: run.dspark_run.Drafts = .{};
+    var best: f64 = 0;
+    for (0..4) |i| {
+        const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+        d.draft(0, 0, 0, 7, &out) catch return 5.0;
+        const ms = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) / 1e6;
+        if (i == 1 or (i > 1 and ms < best)) best = ms; // the first run warms the card
+    }
+    return best;
 }
 
 /// Opens `o.dir` on the card; null with `problem` set when it cannot.
@@ -103,7 +122,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
     const context: u32 = @intCast(std.mem.alignForward(i64, window, 256));
     const streams = @max(1, @min(o.lanes, 16));
     const want: u64 = @intFromFloat((o.prompt_cache_gib orelse 4) * (1 << 30));
-    const opened = Opened.open(gpa, io, o.dir, o.device, context, streams, prompt_rows, want, o.vision != null) catch |e| {
+    const opened = Opened.open(gpa, io, o.dir, o.device, context, streams, prompt_rows, want, o.vision != null, o.drafter) catch |e| {
         problem.* = try failure(a, o.dir, context, e);
         return null;
     };
@@ -115,21 +134,30 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
     const h = try gpa.create(Host);
     h.* = .{ .gpa = gpa, .io = io, .opened = opened, .b = undefined, .cfg = undefined, .clock = undefined, .core = undefined, .host = undefined };
     const g = try run.glue.Geometry.fromText(opened.c.text);
-    h.b = B.init(gpa, .{ .stream = opened.stream, .k = &opened.kern, .loaded = &opened.loaded, .x = &opened.x, .ex = opened.experts(), .pool = &opened.pool, .state = &opened.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = opened.streams, .encoder = if (opened.tower != null) .{ .ctx = h, .encode = encode, .free = freePicture } else null });
-    const facts = h.b.facts();
+    h.b = B.init(gpa, .{ .stream = opened.stream, .k = &opened.kern, .loaded = &opened.loaded, .x = &opened.x, .ex = opened.experts(), .pool = &opened.pool, .state = &opened.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = opened.streams, .drafter = opened.dspark, .encoder = if (opened.tower != null) .{ .ctx = h, .encode = encode, .free = freePicture } else null });
+    var facts = h.b.facts();
+    var served = h.b.backend();
+    if (opened.dspark) |d| {
+        h.dlane = DLane.init(&h.b, d);
+        h.dlane.step_ms = timeBlock(io, d);
+        h.drafted = try lanes.drafted.Drafted.init(gpa, served, h.dlane.drafter());
+        facts = h.drafted.?.facts(facts);
+        served = h.drafted.?.backend();
+        std.log.info("xpu: DSpark drafter, a block pass takes {d:.2} ms", .{h.dlane.step_ms});
+    }
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
     h.clock = .{ .io = io };
-    h.core = lanes.Engine.init(gpa, &h.cfg, h.b.backend(), h.clock.clock());
+    h.core = lanes.Engine.init(gpa, &h.cfg, served, h.clock.clock());
     const kept = opened.slots - opened.streams;
     h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(opened.loaded.arena)) / 1e9, window, opened.streams, kept });
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows, .logprobs = h.b.backend().vtable.first_row != null, .structures = h.b.backend().vtable.first_masked != null });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows, .logprobs = served.vtable.first_row != null, .structures = served.vtable.first_masked != null });
     if (o.vision) |v| {
         h.marker = .{opened.c.image_token};
         h.host.info_.vision = .{ .ctx = h, .prepare = prepare, .image_token = opened.c.image_token, .markers = &h.marker, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .explain = run.vision_host.vision_image.problem };
     }
     h.cache = null;
     if (kept > 0) {
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = &h.b, .vtable = &snapshots }, .{ .lookahead = 0, .min_prompt = 512, .chunk = 1, .repeat_min = 256 }, @as(u64, kept) * opened.pool.shape.slotBytes());
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = &h.b, .vtable = &snapshots }, .{ .lookahead = 0, .min_prompt = 512, .chunk = 1, .repeat_min = 256 }, @as(u64, kept) * h.b.snapBytes(0));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
     }

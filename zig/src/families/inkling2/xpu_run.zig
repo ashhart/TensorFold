@@ -12,3 +12,5 @@ pub const experts_run = @import("xpu_experts_run.zig");
 pub const dev = @import("xpu_dev.zig");
 pub const open = @import("xpu_open.zig");
 pub const vision_host = @import("xpu_vision_host.zig");
+pub const dspark_run = @import("xpu_dspark_run.zig");
+pub const dspark_lane = @import("xpu_dspark_lane.zig");
