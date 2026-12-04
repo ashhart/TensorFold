@@ -433,11 +433,13 @@ test "inkling2 refusal: each flag the Intel GPU engine does not serve is named, 
     const row = @import("xpu_inkling2.zig");
     const base: api.Open = .{ .dir = "/nonexistent", .model_type = "inkling2_loop" };
     try std.testing.expect(row.flagRefusal(base) == null);
+    var drafting = base;
+    drafting.drafter = "/x"; // the DSpark drafter is served: the open reads its checkpoint, not the flag
+    try std.testing.expect(row.flagRefusal(drafting) == null);
     inline for (.{
         .{ "kv8", true, "--kv-cache fp8" },
         .{ "prompt_int8", true, "--prompt-precision int8" },
         .{ "tp", @as(u32, 2), "tensor parallelism" },
-        .{ "drafter", @as(?[]const u8, "/x"), "DSpark" },
         .{ "learn", @as(?[]const u8, "/x"), "--learn" },
         .{ "speed_up", @as(?[]const u8, "x"), "--speed-up" },
         .{ "loops", @as(?u32, 2), "--loops" },
