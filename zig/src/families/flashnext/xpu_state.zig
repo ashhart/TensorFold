@@ -7,13 +7,8 @@ const fwd = @import("xpu_forward.zig");
 const Runner = fwd.Runner;
 const linear_n = ld.linear_n;
 const attn_n = ld.attn_n;
-const dims = ld.dims;
 const streams = ld.streams;
-const wide = ld.wide;
-const low = ld.low;
 const vocab = ld.vocab;
-const slots = ld.slots;
-const moe_w = ld.moe_w;
 const head_dim = ld.head_dim;
 const index_heads = ld.index_heads;
 const index_dim = ld.index_dim;
@@ -158,26 +153,27 @@ pub fn allocHostSlice(comptime T: type, d0: *Dev, gpus: []ze.Gpu, count: usize) 
 }
 
 pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max: usize, draft_total: usize, has_mtp: bool) !RankActs {
+    const model = shp.model;
     const max_pw = @max(shp.gdn_pw, shp.attn_pw);
     const mtp_fc_rows = streams * chunk_cap;
     var a: RankActs = .{
         .ids = try d.allocZero(chunk_cap * 4),
         .dummy = try d.allocZero(4096),
-        .h = try d.allocZero(chunk_cap * wide * 2),
-        .prompt_streams = try d.allocZero(chunk_cap * wide * 2),
-        .norm = try d.allocZero(chunk_cap * wide * 2),
-        .act = try d.allocZero(chunk_cap * low * 2),
+        .h = try d.allocZero(chunk_cap * model.wide() * 2),
+        .prompt_streams = try d.allocZero(chunk_cap * model.wide() * 2),
+        .norm = try d.allocZero(chunk_cap * model.wide() * 2),
+        .act = try d.allocZero(chunk_cap * model.low * 2),
         .inj = try d.allocZero(chunk_cap * streams * 2),
-        .mixed = try d.allocZero(chunk_cap * dims * 2),
-        .branch = try d.allocZero(chunk_cap * dims * 4),
-        .mtp_branch = try d.allocZero(chunk_cap * dims * 2),
+        .mixed = try d.allocZero(chunk_cap * model.hidden * 2),
+        .branch = try d.allocZero(chunk_cap * model.hidden * 4),
+        .mtp_branch = try d.allocZero(chunk_cap * model.hidden * 2),
         .proj = try d.allocZero(chunk_cap * max_pw * 2),
-        .ple_emb = try d.allocZero(chunk_cap * dims * 2),
-        .ple_keys = try d.allocZero(chunk_cap * wide * 2),
-        .ple_vals = try d.allocZero(chunk_cap * dims * 2),
-        .ple_gated = try d.allocZero(mtp_fc_rows * dims * 2),
+        .ple_emb = try d.allocZero(chunk_cap * model.hidden * 2),
+        .ple_keys = try d.allocZero(chunk_cap * model.wide() * 2),
+        .ple_vals = try d.allocZero(chunk_cap * model.hidden * 2),
+        .ple_gated = try d.allocZero(mtp_fc_rows * model.hidden * 2),
         .ple_pss = try d.allocZero(chunk_cap * streams * 4),
-        .ple_nrow = try d.allocZero(chunk_cap * wide * 2),
+        .ple_nrow = try d.allocZero(chunk_cap * model.wide() * 2),
         .gq = try d.allocZero(chunk_cap * shp.nk * 128 * 4),
         .gk = try d.allocZero(chunk_cap * shp.nk * 128 * 4),
         .gv = try d.allocZero(chunk_cap * shp.nv * 128 * 4),
@@ -195,17 +191,17 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .po = try d.allocZero(attn_tile_rows * shp.nq * max_attn_slices * head_dim * 4),
         .ao = try d.allocZero(chunk_cap * shp.nq * head_dim * 2),
         .agated = try d.allocZero(chunk_cap * shp.attn_odim * 2),
-        .router_l = try d.allocZero(chunk_cap * 513 * 4),
-        .picks = try d.allocZero(chunk_cap * slots * 4),
-        .wts = try d.allocZero(chunk_cap * slots * 4),
-        .active = try d.allocZero(chunk_cap * 10 * 4),
-        .exp_grp = try d.allocZero(chunk_cap * 10 * 4),
+        .router_l = try d.allocZero(chunk_cap * (model.experts + 1) * 4),
+        .picks = try d.allocZero(chunk_cap * (model.topk + 1) * 4),
+        .wts = try d.allocZero(chunk_cap * (model.topk + 1) * 4),
+        .active = try d.allocZero(chunk_cap * model.topk * 4),
+        .exp_grp = try d.allocZero(chunk_cap * model.topk * 4),
         .n_act = try d.allocZero(16),
-        .row_list = try d.allocZero(chunk_cap * slots * 4),
-        .moe_act = try d.allocZero(chunk_cap * 10 * moe_w * 2),
-        .moe_down = try d.allocZero(chunk_cap * 10 * dims * 4),
+        .row_list = try d.allocZero(chunk_cap * (model.topk + 1) * 4),
+        .moe_act = try d.allocZero(chunk_cap * model.topk * model.expert_width * 2),
+        .moe_down = try d.allocZero(chunk_cap * model.topk * model.hidden * 4),
         .sh_act = try d.allocZero(chunk_cap * @max(shp.sh_w, 16) * 2),
-        .sh_out = try d.allocZero(chunk_cap * dims * 4),
+        .sh_out = try d.allocZero(chunk_cap * model.hidden * 4),
         .shard_logits = try d.allocZero(max_verify_rows * shp.vocab_per * 2),
     };
     if (has_mtp) {
@@ -236,8 +232,8 @@ pub fn seqBytesPerRank(r: *const Runner, cap: usize) usize {
     const kv_b = cap * r.shp.nkv * head_dim * 2;
     const ik_b = cap * index_dim * 2;
     const pl_b = ((cap + index_ratio - 1) / index_ratio) * index_dim * 2;
-    const attn_total = attn_n + @as(usize, @intFromBool(r.has_mtp));
-    return linear_n * (conv_b + 2 * st_b + sproj_b) + attn_total * (2 * kv_b + ik_b + pl_b) + (ple_tail_n + 2 * max_verify_rows + 2) * wide * 2;
+    const attn_total = r.shp.model.attention() + @as(usize, @intFromBool(r.has_mtp));
+    return r.shp.model.linear() * (conv_b + 2 * st_b + sproj_b) + attn_total * (2 * kv_b + ik_b + pl_b) + (ple_tail_n + 2 * max_verify_rows + 2) * r.shp.model.wide() * 2;
 }
 
 pub fn initSeqValue(r: *Runner, cap: usize) !Seq {
@@ -255,29 +251,29 @@ pub fn initSeqValue(r: *Runner, cap: usize) !Seq {
     for (0..r.tp) |rk| {
         const d = &r.devs[rk];
         var rs: RankSeq = .{};
-        for (0..linear_n) |li| {
+        for (0..r.shp.model.linear()) |li| {
             rs.conv[li] = try d.allocZero(conv_b);
             rs.state[li] = try d.allocZero(st_b);
             rs.saved_proj[li] = try d.allocZero(sproj_b);
             rs.tmp_state[li] = try d.allocZero(st_b);
         }
-        for (0..attn_n) |ai| {
+        for (0..r.shp.model.attention()) |ai| {
             rs.kc[ai] = try d.allocZero(kv_b);
             rs.vc[ai] = try d.allocZero(kv_b);
             rs.ikc[ai] = try d.allocZero(ik_b);
             rs.pooled[ai] = try d.allocZero(pl_b);
         }
-        rs.ple_tail = try d.allocZero(ple_tail_n * wide * 2);
-        rs.saved_ple_nrow = try d.allocZero(max_verify_rows * wide * 2);
+        rs.ple_tail = try d.allocZero(ple_tail_n * r.shp.model.wide() * 2);
+        rs.saved_ple_nrow = try d.allocZero(max_verify_rows * r.shp.model.wide() * 2);
         if (r.has_mtp) {
             rs.mtp_kc = try d.allocZero(kv_b);
             rs.mtp_vc = try d.allocZero(kv_b);
             rs.mtp_ikc = try d.allocZero(ik_b);
             rs.mtp_pooled = try d.allocZero(pl_b);
         }
-        rs.last_streams = try d.allocZero(wide * 2);
-        rs.verify_streams = try d.allocZero(max_verify_rows * wide * 2);
-        rs.mtp_out = try d.allocZero(wide * 2);
+        rs.last_streams = try d.allocZero(r.shp.model.wide() * 2);
+        rs.verify_streams = try d.allocZero(max_verify_rows * r.shp.model.wide() * 2);
+        rs.mtp_out = try d.allocZero(r.shp.model.wide() * 2);
         s.ranks[rk] = rs;
         r.gpus[rk] = d.g;
     }
@@ -304,27 +300,27 @@ pub fn freeSeq(r: *Runner, s: *Seq) void {
     for (0..r.tp) |rk| {
         const d = &r.devs[rk];
         const rs = &s.ranks[rk];
-        for (0..linear_n) |li| {
+        for (0..r.shp.model.linear()) |li| {
             d.freeBuf(rs.conv[li], conv_b);
             d.freeBuf(rs.state[li], st_b);
             d.freeBuf(rs.saved_proj[li], sproj_b);
             d.freeBuf(rs.tmp_state[li], st_b);
         }
-        for (0..attn_n) |ai| {
+        for (0..r.shp.model.attention()) |ai| {
             d.freeBuf(rs.kc[ai], kv_b);
             d.freeBuf(rs.vc[ai], kv_b);
             d.freeBuf(rs.ikc[ai], ik_b);
             d.freeBuf(rs.pooled[ai], pl_b);
         }
-        d.freeBuf(rs.ple_tail, ple_tail_n * wide * 2);
-        d.freeBuf(rs.saved_ple_nrow, max_verify_rows * wide * 2);
+        d.freeBuf(rs.ple_tail, ple_tail_n * r.shp.model.wide() * 2);
+        d.freeBuf(rs.saved_ple_nrow, max_verify_rows * r.shp.model.wide() * 2);
         if (rs.mtp_kc) |p| d.freeBuf(p, kv_b);
         if (rs.mtp_vc) |p| d.freeBuf(p, kv_b);
         if (rs.mtp_ikc) |p| d.freeBuf(p, ik_b);
         if (rs.mtp_pooled) |p| d.freeBuf(p, pl_b);
-        d.freeBuf(rs.last_streams, wide * 2);
-        d.freeBuf(rs.verify_streams, max_verify_rows * wide * 2);
-        d.freeBuf(rs.mtp_out, wide * 2);
+        d.freeBuf(rs.last_streams, r.shp.model.wide() * 2);
+        d.freeBuf(rs.verify_streams, max_verify_rows * r.shp.model.wide() * 2);
+        d.freeBuf(rs.mtp_out, r.shp.model.wide() * 2);
         r.gpus[rk] = d.g;
     }
     r.gpa.destroy(s);
@@ -341,11 +337,11 @@ pub fn resetSeq(r: *Runner, s: *Seq) !void {
     for (0..r.tp) |rk| {
         const d = &r.devs[rk];
         const rs = &s.ranks[rk];
-        for (0..linear_n) |li| {
+        for (0..r.shp.model.linear()) |li| {
             try d.zeroBuf(rs.conv[li], conv_b);
             try d.zeroBuf(rs.state[li], st_b);
         }
-        try d.zeroBuf(rs.ple_tail, ple_tail_n * wide * 2);
+        try d.zeroBuf(rs.ple_tail, ple_tail_n * r.shp.model.wide() * 2);
     }
     s.pos = 0;
     s.history = .{ r.eos, r.eos };
@@ -361,8 +357,8 @@ pub fn snapBytes(r: *const Runner, at: u32) u64 {
     const kv_b: u64 = @as(u64, at) * r.shp.nkv * head_dim * 2;
     const ik_b: u64 = @as(u64, at) * index_dim * 2;
     const pl_b: u64 = @as(u64, (at + 3) / 4) * index_dim * 2;
-    const attn_total: u64 = attn_n + @as(u64, @intFromBool(r.has_mtp));
-    const per_rank = linear_n * (conv_b + st_b) + attn_total * (2 * kv_b + ik_b + pl_b) + (ple_tail_n + 1) * wide * 2;
+    const attn_total: u64 = r.shp.model.attention() + @as(u64, @intFromBool(r.has_mtp));
+    const per_rank = r.shp.model.linear() * (conv_b + st_b) + attn_total * (2 * kv_b + ik_b + pl_b) + (ple_tail_n + 1) * r.shp.model.wide() * 2;
     return per_rank * @as(u64, r.tp);
 }
 
@@ -380,13 +376,13 @@ pub fn snapSave(r: *Runner, at: u32) !*Snap {
     for (0..r.tp) |rk| {
         const d = &r.devs[rk];
         const rs = &s.ranks[rk];
-        for (0..linear_n) |li| {
+        for (0..r.shp.model.linear()) |li| {
             sn.conv[rk][li] = try d.allocBuf(conv_b);
             sn.state[rk][li] = try d.allocBuf(st_b);
             try d.copy(sn.conv[rk][li], rs.conv[li], conv_b);
             try d.copy(sn.state[rk][li], rs.state[li], st_b);
         }
-        for (0..attn_n) |ai| {
+        for (0..r.shp.model.attention()) |ai| {
             sn.kc[rk][ai] = try d.allocBuf(@max(kv_b, 64));
             sn.vc[rk][ai] = try d.allocBuf(@max(kv_b, 64));
             sn.ikc[rk][ai] = try d.allocBuf(@max(ik_b, 64));
@@ -396,10 +392,10 @@ pub fn snapSave(r: *Runner, at: u32) !*Snap {
             if (ik_b > 0) try d.copy(sn.ikc[rk][ai], rs.ikc[ai], ik_b);
             if (pl_b > 0) try d.copy(sn.pooled[rk][ai], rs.pooled[ai], pl_b);
         }
-        sn.ple_tail[rk] = try d.allocBuf(ple_tail_n * wide * 2);
-        try d.copy(sn.ple_tail[rk], rs.ple_tail, ple_tail_n * wide * 2);
-        sn.last_streams[rk] = try d.allocBuf(wide * 2);
-        try d.copy(sn.last_streams[rk], rs.last_streams, wide * 2);
+        sn.ple_tail[rk] = try d.allocBuf(ple_tail_n * r.shp.model.wide() * 2);
+        try d.copy(sn.ple_tail[rk], rs.ple_tail, ple_tail_n * r.shp.model.wide() * 2);
+        sn.last_streams[rk] = try d.allocBuf(r.shp.model.wide() * 2);
+        try d.copy(sn.last_streams[rk], rs.last_streams, r.shp.model.wide() * 2);
         if (r.has_mtp) {
             sn.mtp_kc[rk] = try d.allocBuf(@max(kv_b, 64));
             sn.mtp_vc[rk] = try d.allocBuf(@max(kv_b, 64));
@@ -427,18 +423,18 @@ pub fn snapRestore(r: *Runner, sn: *const Snap) !void {
     for (0..r.tp) |rk| {
         const d = &r.devs[rk];
         const rs = &s.ranks[rk];
-        for (0..linear_n) |li| {
+        for (0..r.shp.model.linear()) |li| {
             try d.copy(rs.conv[li], sn.conv[rk][li], conv_b);
             try d.copy(rs.state[rk * 0 + li], sn.state[rk][li], st_b);
         }
-        for (0..attn_n) |ai| {
+        for (0..r.shp.model.attention()) |ai| {
             if (kv_b > 0) try d.copy(rs.kc[ai], sn.kc[rk][ai], kv_b);
             if (kv_b > 0) try d.copy(rs.vc[ai], sn.vc[rk][ai], kv_b);
             if (ik_b > 0) try d.copy(rs.ikc[ai], sn.ikc[rk][ai], ik_b);
             if (pl_b > 0) try d.copy(rs.pooled[ai], sn.pooled[rk][ai], pl_b);
         }
-        try d.copy(rs.ple_tail, sn.ple_tail[rk], ple_tail_n * wide * 2);
-        try d.copy(rs.last_streams, sn.last_streams[rk], wide * 2);
+        try d.copy(rs.ple_tail, sn.ple_tail[rk], ple_tail_n * r.shp.model.wide() * 2);
+        try d.copy(rs.last_streams, sn.last_streams[rk], r.shp.model.wide() * 2);
         if (r.has_mtp) {
             if (kv_b > 0) try d.copy(rs.mtp_kc.?, sn.mtp_kc[rk].?, kv_b);
             if (kv_b > 0) try d.copy(rs.mtp_vc.?, sn.mtp_vc[rk].?, kv_b);
@@ -462,18 +458,18 @@ pub fn snapDrop(r: *Runner, sn: *Snap) void {
     const pl_b = @max(@as(usize, (sn.at + 3) / 4) * index_dim * 2, 64);
     for (0..r.tp) |rk| {
         const d = &r.devs[rk];
-        for (0..linear_n) |li| {
+        for (0..r.shp.model.linear()) |li| {
             d.freeBuf(sn.conv[rk][li], conv_b);
             d.freeBuf(sn.state[rk][li], st_b);
         }
-        for (0..attn_n) |ai| {
+        for (0..r.shp.model.attention()) |ai| {
             d.freeBuf(sn.kc[rk][ai], kv_b);
             d.freeBuf(sn.vc[rk][ai], kv_b);
             d.freeBuf(sn.ikc[rk][ai], ik_b);
             d.freeBuf(sn.pooled[rk][ai], pl_b);
         }
-        d.freeBuf(sn.ple_tail[rk], ple_tail_n * wide * 2);
-        d.freeBuf(sn.last_streams[rk], wide * 2);
+        d.freeBuf(sn.ple_tail[rk], ple_tail_n * r.shp.model.wide() * 2);
+        d.freeBuf(sn.last_streams[rk], r.shp.model.wide() * 2);
         if (sn.mtp_kc[rk]) |p| d.freeBuf(p, kv_b);
         if (sn.mtp_vc[rk]) |p| d.freeBuf(p, kv_b);
         if (sn.mtp_ikc[rk]) |p| d.freeBuf(p, ik_b);

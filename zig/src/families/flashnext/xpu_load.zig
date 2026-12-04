@@ -5,6 +5,7 @@ const ple = @import("xpu_ple.zig");
 const host_pool = @import("host_pool.zig");
 const proposal_table = @import("proposal_table.zig");
 const st = @import("xpu_store.zig");
+const weights = @import("xpu_weights.zig");
 pub const geometry = st.geometry;
 
 pub const layers_n = st.layers_n;
@@ -52,18 +53,12 @@ pub const Store = st.Store;
 pub const asF32 = st.asF32;
 const Tensor = st.Tensor;
 
-pub const Q4 = struct {
-    w: ?*anyopaque = null,
-    s: ?*anyopaque = null,
-    b: ?*anyopaque = null,
-    n: usize = 0,
-    k: usize = 0,
-};
+pub const Projection = weights.Projection;
 
 pub const HcW = struct {
     scale: *anyopaque,
-    down: Q4,
-    up: Q4,
+    down: Projection,
+    up: Projection,
     n_down: usize,
     has_inj: i32,
 };
@@ -80,8 +75,8 @@ pub const LayerW = struct {
     with_ple: bool,
     attn_hc: HcW,
     mlp_hc: HcW,
-    proj: Q4,
-    out: Q4,
+    proj: Projection,
+    out: Projection,
     router: *anyopaque, // [33, 160, 8, 16] i32 packed bf16 pairs for DPAS
     cw: ?*anyopaque = null, // [gdn_conv, 4] bf16
     a_log: ?*anyopaque = null, // [nv] f32
@@ -91,28 +86,28 @@ pub const LayerW = struct {
     k_scale: ?*anyopaque = null, // [256] f32
     i_scale: ?*anyopaque = null, // [128] f32
     ik_scale: ?*anyopaque = null, // [128] f32
-    ple_key: Q4 = .{},
-    ple_val: Q4 = .{},
+    ple_key: Projection = .{},
+    ple_val: Projection = .{},
     ple_nk: ?*anyopaque = null, // [10240] f32
     ple_nq: ?*anyopaque = null, // [10240] f32
     ple_nc: ?*anyopaque = null, // [10240] f32
     ple_cw: ?*anyopaque = null, // [10240, 4] bf16
-    routed_gate: Q4,
-    routed_up: Q4,
-    routed_down: Q4,
-    shared_gate: Q4,
-    shared_up: Q4,
-    shared_down: Q4,
+    routed_gate: Projection,
+    routed_up: Projection,
+    routed_down: Projection,
+    shared_gate: Projection,
+    shared_up: Projection,
+    shared_down: Projection,
 };
 
 pub const MtpW = struct {
     norm_e: *anyopaque,
     norm_h: *anyopaque,
-    fc_e: Q4,
-    fc_h: Q4,
+    fc_e: Projection,
+    fc_h: Projection,
     layer: LayerW,
     mixer: HcW,
-    draft: Q4,
+    draft: Projection,
     draft_lo: usize,
     draft_len: usize,
 };
@@ -122,7 +117,7 @@ pub const RankWeights = struct {
     inv_freq: *anyopaque,
     layers: [layers_n]LayerW,
     mixer: HcW,
-    head: Q4,
+    head: Projection,
     mtp: ?MtpW = null,
 };
 
@@ -135,91 +130,39 @@ fn holdTriple(store: *Store, buf: []u8, prefix: []const u8) !struct { w: Tensor,
     return .{ .w = w, .s = s, .b = b };
 }
 
-pub const PackJob = struct {
-    w_in: []const u8,
-    s_in: []const u8,
-    b_in: []const u8,
-    w_out: []u32,
-    s_out: []u16,
-    b_out: []u16,
-    n: usize,
-    groups: usize,
-    nb_total: usize,
-    per: usize,
+pub const PackJob = weights.PackJob;
 
-    pub fn packRange(j: *const PackJob, nb_lo: usize, nb_hi: usize) void {
-        const groups = j.groups;
-        const words = groups * 4;
-        for (nb_lo..nb_hi) |nb| for (0..groups) |g| {
-            const tg = nb * groups + g;
-            const wp = j.w_out[tg * 64 ..][0..64];
-            const sp = j.s_out[tg * 16 ..][0..16];
-            const bp = j.b_out[tg * 16 ..][0..16];
-            for (0..16) |lane| {
-                const col = nb * 16 + lane;
-                if (col < j.n) {
-                    const wbase = (col * words + g * 4) * 4;
-                    wp[0 + lane] = std.mem.readInt(u32, j.w_in[wbase + 0 ..][0..4], .little);
-                    wp[16 + lane] = std.mem.readInt(u32, j.w_in[wbase + 4 ..][0..4], .little);
-                    wp[32 + lane] = std.mem.readInt(u32, j.w_in[wbase + 8 ..][0..4], .little);
-                    wp[48 + lane] = std.mem.readInt(u32, j.w_in[wbase + 12 ..][0..4], .little);
-                    const sb_off = (col * groups + g) * 2;
-                    sp[lane] = std.mem.readInt(u16, j.s_in[sb_off..][0..2], .little);
-                    bp[lane] = std.mem.readInt(u16, j.b_in[sb_off..][0..2], .little);
-                } else {
-                    wp[0 + lane] = 0;
-                    wp[16 + lane] = 0;
-                    wp[32 + lane] = 0;
-                    wp[48 + lane] = 0;
-                    sp[lane] = 0;
-                    bp[lane] = 0;
-                }
-            }
-        };
-    }
-
-    fn part(ctx: *const anyopaque, idx: usize) anyerror!void {
-        const j: *const PackJob = @ptrCast(@alignCast(ctx));
-        const lo = @min(j.nb_total, idx * j.per);
-        j.packRange(lo, @min(j.nb_total, lo + j.per));
-    }
-};
-
-/// Pack row-major `[n, k]` Q4 weights into `[ceil(n/16), k/32, 4, 16]` coalesced Xe2 DPAS tile layout and upload.
-fn packAndUploadQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, w_raw: []const u8, s_raw: []const u8, b_raw: []const u8, n: usize, k: usize) !Q4 {
-    if (k == 0 or k % 32 != 0) return error.UnexpectedTensor;
-    const groups = k / 32;
-    const nb_total = (n + 15) / 16;
-    const w_out = try gpa.alloc(u32, nb_total * groups * 64);
-    defer gpa.free(w_out);
-    const s_out = try gpa.alloc(u16, nb_total * groups * 16);
-    defer gpa.free(s_out);
-    const b_out = try gpa.alloc(u16, nb_total * groups * 16);
-    defer gpa.free(b_out);
-    const n_parts = if (pool != null and nb_total >= 128) @min(@as(usize, 32), nb_total / 32) else 1;
-    const job: PackJob = .{ .w_in = w_raw, .s_in = s_raw, .b_in = b_raw, .w_out = w_out, .s_out = s_out, .b_out = b_out, .n = n, .groups = groups, .nb_total = nb_total, .per = (nb_total + n_parts - 1) / n_parts };
-    if (n_parts > 1) try pool.?.run(n_parts, .{ .ctx = &job, .run = PackJob.part }) else job.packRange(0, nb_total);
-    return .{ .w = try d.upload(std.mem.sliceAsBytes(w_out)), .s = try d.upload(std.mem.sliceAsBytes(s_out)), .b = try d.upload(std.mem.sliceAsBytes(b_out)), .n = n, .k = k };
-}
-
-fn uploadFullQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, k: usize) !Q4 {
+fn uploadFull(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, k: usize) !Projection {
+    if (d.model.fp8) return weights.dense(gpa, d, try weights.rows(store, prefix, n, k), n, k);
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, prefix);
     if (!t.w.is(.u32, &.{ n, k / 8 }) or !t.s.is(.bf16, &.{ n, k / 32 }) or !t.b.is(.bf16, &.{ n, k / 32 })) return error.UnexpectedTensor;
-    return packAndUploadQ4(gpa, pool, d, t.w.bytes, t.s.bytes, t.b.bytes, n, k);
+    return weights.packAndUploadQ4(gpa, pool, d, t.w.bytes, t.s.bytes, t.b.bytes, n, k);
 }
 
-fn uploadRowSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, full_n: usize, k: usize, from: usize, len: usize) !Q4 {
+fn uploadRowSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, full_n: usize, k: usize, from: usize, len: usize) !Projection {
+    if (from > full_n or len > full_n - from) return error.UnexpectedTensor;
+    if (d.model.fp8) {
+        const data = try weights.rows(store, prefix, full_n, k);
+        return weights.dense(gpa, d, data[from * k * 2 ..][0 .. len * k * 2], len, k);
+    }
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, prefix);
     if (!t.w.is(.u32, &.{ full_n, k / 8 }) or !t.s.is(.bf16, &.{ full_n, k / 32 }) or !t.b.is(.bf16, &.{ full_n, k / 32 }) or from + len > full_n) return error.UnexpectedTensor;
     const wb = (k / 8) * 4;
     const gb = (k / 32) * 2;
-    return packAndUploadQ4(gpa, pool, d, t.w.bytes[from * wb ..][0 .. len * wb], t.s.bytes[from * gb ..][0 .. len * gb], t.b.bytes[from * gb ..][0 .. len * gb], len, k);
+    return weights.packAndUploadQ4(gpa, pool, d, t.w.bytes[from * wb ..][0 .. len * wb], t.s.bytes[from * gb ..][0 .. len * gb], t.b.bytes[from * gb ..][0 .. len * gb], len, k);
 }
 
-fn uploadColSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, full_k: usize, col_from: usize, col_len: usize) !Q4 {
+fn uploadColSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, full_k: usize, col_from: usize, col_len: usize) !Projection {
     if (col_from % 32 != 0 or col_len % 32 != 0 or col_from + col_len > full_k) return error.UnexpectedTensor;
+    if (d.model.fp8) {
+        const data = try weights.rows(store, prefix, n, full_k);
+        const sliced = try gpa.alloc(u8, n * col_len * 2);
+        defer gpa.free(sliced);
+        for (0..n) |row| @memcpy(sliced[row * col_len * 2 ..][0 .. col_len * 2], data[(row * full_k + col_from) * 2 ..][0 .. col_len * 2]);
+        return weights.dense(gpa, d, sliced, n, col_len);
+    }
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, prefix);
     if (!t.w.is(.u32, &.{ n, full_k / 8 }) or !t.s.is(.bf16, &.{ n, full_k / 32 }) or !t.b.is(.bf16, &.{ n, full_k / 32 })) return error.UnexpectedTensor;
@@ -241,16 +184,32 @@ fn uploadColSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, sto
         @memcpy(s_host[r * part_gb ..][0..part_gb], t.s.bytes[r * full_gb + goff ..][0..part_gb]);
         @memcpy(b_host[r * part_gb ..][0..part_gb], t.b.bytes[r * full_gb + goff ..][0..part_gb]);
     }
-    return packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, n, col_len);
+    return weights.packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, n, col_len);
 }
 
 const PartSlice = struct { suffix: []const u8, full_n: usize, spans: []const Span };
 
-fn uploadStitchedQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, k: usize, parts: []const PartSlice) !Q4 {
+fn uploadStitched(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, k: usize, parts: []const PartSlice) !Projection {
     var total_n: usize = 0;
     for (parts) |p| for (p.spans) |sp| {
         total_n += sp.len;
     };
+    if (d.model.fp8) {
+        const stitched = try gpa.alloc(u8, total_n * k * 2);
+        defer gpa.free(stitched);
+        var row: usize = 0;
+        var name: [256]u8 = undefined;
+        for (parts) |part| {
+            const stem = try std.fmt.bufPrint(&name, "{s}{s}", .{ prefix, part.suffix });
+            const data = try weights.rows(store, stem, part.full_n, k);
+            for (part.spans) |span| {
+                if (span.from > part.full_n or span.len > part.full_n - span.from) return error.UnexpectedTensor;
+                @memcpy(stitched[row * k * 2 ..][0 .. span.len * k * 2], data[span.from * k * 2 ..][0 .. span.len * k * 2]);
+                row += span.len;
+            }
+        }
+        return weights.dense(gpa, d, stitched, total_n, k);
+    }
     const wb = (k / 8) * 4;
     const gb = (k / 32) * 2;
     const w_host = try gpa.alloc(u8, total_n * wb);
@@ -276,16 +235,16 @@ fn uploadStitchedQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, sto
         }
     }
     if (row_at != total_n) return error.UnexpectedTensor;
-    return packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, total_n, k);
+    return weights.packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, total_n, k);
 }
 
-fn uploadRoutedSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, k: usize, first_e: usize, local_e: usize) !Q4 {
+fn uploadRoutedSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, k: usize, first_e: usize, local_e: usize) !Projection {
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, prefix);
     if (!t.w.is(.u32, &.{ experts_n, n, k / 8 }) or !t.s.is(.bf16, &.{ experts_n, n, k / 32 }) or !t.b.is(.bf16, &.{ experts_n, n, k / 32 })) return error.UnexpectedTensor;
     const e_wb = n * (k / 8) * 4;
     const e_gb = n * (k / 32) * 2;
-    return packAndUploadQ4(gpa, pool, d, t.w.bytes[first_e * e_wb ..][0 .. local_e * e_wb], t.s.bytes[first_e * e_gb ..][0 .. local_e * e_gb], t.b.bytes[first_e * e_gb ..][0 .. local_e * e_gb], local_e * n, k);
+    return weights.packAndUploadQ4(gpa, pool, d, t.w.bytes[first_e * e_wb ..][0 .. local_e * e_wb], t.s.bytes[first_e * e_gb ..][0 .. local_e * e_gb], t.b.bytes[first_e * e_gb ..][0 .. local_e * e_gb], local_e * n, k);
 }
 
 fn loadHcW(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, inject: bool) !HcW {
@@ -293,32 +252,34 @@ fn loadHcW(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Stor
     const gamma = try store.hold(try std.fmt.bufPrint(&buf, "{s}.hc_norm.weight", .{prefix}));
     const scale_host = try store.normScale(gpa, gamma);
     defer gpa.free(scale_host);
-    if (scale_host.len != wide) return error.UnexpectedTensor;
+    if (scale_host.len != d.model.wide()) return error.UnexpectedTensor;
     const scale_dev = try d.upload(std.mem.sliceAsBytes(scale_host));
 
     const down_q = if (inject)
-        try uploadStitchedQ4(gpa, pool, d, store, prefix, wide, &.{
-            .{ .suffix = ".input_mix_weight_down", .full_n = low, .spans = &.{.{ .from = 0, .len = low }} },
+        try uploadStitched(gpa, pool, d, store, prefix, d.model.wide(), &.{
+            .{ .suffix = ".input_mix_weight_down", .full_n = d.model.low, .spans = &.{.{ .from = 0, .len = d.model.low }} },
             .{ .suffix = ".block_inject_weight", .full_n = streams, .spans = &.{.{ .from = 0, .len = streams }} },
         })
     else
-        try uploadFullQ4(gpa, pool, d, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down", .{prefix}), low, wide);
+        try uploadFull(gpa, pool, d, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down", .{prefix}), d.model.low, d.model.wide());
 
-    const up_q = try uploadFullQ4(gpa, pool, d, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up", .{prefix}), wide, low);
-    return .{ .scale = scale_dev, .down = down_q, .up = up_q, .n_down = if (inject) low + streams else low, .has_inj = @intFromBool(inject) };
+    const up_q = try uploadFull(gpa, pool, d, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up", .{prefix}), d.model.wide(), d.model.low);
+    return .{ .scale = scale_dev, .down = down_q, .up = up_q, .n_down = if (inject) d.model.low + streams else d.model.low, .has_inj = @intFromBool(inject) };
 }
 
 fn packRouterTiles(gpa: std.mem.Allocator, d: *Dev, router_host: []const u16) !*anyopaque {
-    const packed_r = try gpa.alloc(u32, 33 * 160 * 8 * 16);
+    const tiles_n = d.model.experts / 16 + 1;
+    const tiles_k = d.model.hidden / 16;
+    const packed_r = try gpa.alloc(u32, @as(usize, tiles_n) * tiles_k * 8 * 16);
     defer gpa.free(packed_r);
-    for (0..33) |nb| {
-        for (0..160) |kb| {
-            const base = (nb * 160 + kb) * 128;
+    for (0..tiles_n) |nb| {
+        for (0..tiles_k) |kb| {
+            const base = (nb * tiles_k + kb) * 128;
             for (0..8) |p| {
                 for (0..16) |lane| {
                     const col = nb * 16 + lane;
-                    if (col < experts_n + 1) {
-                        const r_off = col * dims + kb * 16 + p * 2;
+                    if (col < d.model.experts + 1) {
+                        const r_off = col * d.model.hidden + kb * 16 + p * 2;
                         const lo: u32 = router_host[r_off];
                         const hi: u32 = router_host[r_off + 1];
                         packed_r[base + p * 16 + lane] = lo | (hi << 16);
@@ -342,21 +303,21 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
     var mlp_buf: [160]u8 = undefined;
     const mlp_root = try std.fmt.bufPrint(&mlp_buf, "{s}.mlp", .{root});
 
-    const router_host = try gpa.alloc(u16, (experts_n + 1) * dims);
+    const router_host = try gpa.alloc(u16, (d.model.experts + 1) * d.model.hidden);
     defer gpa.free(router_host);
     const gate_t = try store.hold(try std.fmt.bufPrint(&buf, "{s}.gate.weight", .{mlp_root}));
-    if (!gate_t.is(.bf16, &.{ experts_n, dims })) return error.UnexpectedTensor;
-    @memcpy(std.mem.sliceAsBytes(router_host[0 .. experts_n * dims]), gate_t.bytes);
+    if (!gate_t.is(.bf16, &.{ d.model.experts, d.model.hidden })) return error.UnexpectedTensor;
+    @memcpy(std.mem.sliceAsBytes(router_host[0 .. d.model.experts * d.model.hidden]), gate_t.bytes);
 
     const sg_w_name = try std.fmt.bufPrint(&buf, "{s}.shared_expert_gate.weight", .{mlp_root});
     const sg_w_t = try store.hold(sg_w_name);
     if (sg_w_t.dtype == .bf16) {
-        if (!sg_w_t.is(.bf16, &.{ 1, dims })) return error.UnexpectedTensor;
-        @memcpy(std.mem.sliceAsBytes(router_host[experts_n * dims ..]), sg_w_t.bytes);
+        if (!sg_w_t.is(.bf16, &.{ 1, d.model.hidden })) return error.UnexpectedTensor;
+        @memcpy(std.mem.sliceAsBytes(router_host[d.model.experts * d.model.hidden ..]), sg_w_t.bytes);
     } else {
         const sg_prefix = try std.fmt.bufPrint(&pbuf, "{s}.shared_expert_gate", .{mlp_root});
         const sg = try holdTriple(store, &buf, sg_prefix);
-        try ple.dequantRow(sg.w.bytes, sg.s.bytes, sg.b.bytes, dims, 0, 1.0, router_host[experts_n * dims ..][0..dims]);
+        try ple.dequantRow(sg.w.bytes, sg.s.bytes, sg.b.bytes, d.model.hidden, 0, 1.0, router_host[d.model.experts * d.model.hidden ..][0..d.model.hidden]);
     }
     const router_dev = try packRouterTiles(gpa, d, router_host);
 
@@ -382,6 +343,8 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         const qk = shp.nk * 128;
         const v = shp.nv * 128;
         const full_qk = 16 * 128;
+        const full_v = d.model.v_heads * 128;
+        const full_conv = 2 * full_qk + full_v;
         const qkv_spans = [_]Span{
             .{ .from = rk * qk, .len = qk },
             .{ .from = full_qk + rk * qk, .len = qk },
@@ -389,16 +352,16 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         };
         const z_spans = [_]Span{.{ .from = rk * v, .len = v }};
         const ba_spans = [_]Span{.{ .from = rk * shp.nv, .len = shp.nv }};
-        lw.proj = try uploadStitchedQ4(gpa, pool, d, store, lp, dims, &.{
-            .{ .suffix = ".in_proj_qkv", .full_n = 10240, .spans = &qkv_spans },
-            .{ .suffix = ".in_proj_z", .full_n = 6144, .spans = &z_spans },
-            .{ .suffix = ".in_proj_b", .full_n = 48, .spans = &ba_spans },
-            .{ .suffix = ".in_proj_a", .full_n = 48, .spans = &ba_spans },
+        lw.proj = try uploadStitched(gpa, pool, d, store, lp, d.model.hidden, &.{
+            .{ .suffix = ".in_proj_qkv", .full_n = full_conv, .spans = &qkv_spans },
+            .{ .suffix = ".in_proj_z", .full_n = full_v, .spans = &z_spans },
+            .{ .suffix = ".in_proj_b", .full_n = d.model.v_heads, .spans = &ba_spans },
+            .{ .suffix = ".in_proj_a", .full_n = d.model.v_heads, .spans = &ba_spans },
         });
-        lw.out = try uploadColSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.out_proj", .{lp}), dims, 6144, rk * shp.gdn_vdim, shp.gdn_vdim);
+        lw.out = try uploadColSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.out_proj", .{lp}), d.model.hidden, full_v, rk * shp.gdn_vdim, shp.gdn_vdim);
 
         const conv_t = try store.hold(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{lp}));
-        if (conv_t.dtype != .bf16 or conv_t.dim(0) != 10240 or conv_t.bytes.len != 10240 * gdn_taps * 2) return error.UnexpectedTensor;
+        if (conv_t.dtype != .bf16 or conv_t.dim(0) != full_conv or conv_t.bytes.len != full_conv * gdn_taps * 2) return error.UnexpectedTensor;
         const row_b = gdn_taps * 2;
         const cw_host = try gpa.alloc(u8, shp.gdn_conv * row_b);
         defer gpa.free(cw_host);
@@ -413,7 +376,7 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         defer gpa.free(a_all);
         const dt_all = try asF32(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.dt_bias", .{lp})));
         defer gpa.free(dt_all);
-        if (a_all.len != 48 or dt_all.len != 48) return error.UnexpectedTensor;
+        if (a_all.len != d.model.v_heads or dt_all.len != d.model.v_heads) return error.UnexpectedTensor;
         lw.a_log = try d.upload(std.mem.sliceAsBytes(a_all[rk * shp.nv ..][0..shp.nv]));
         lw.dt = try d.upload(std.mem.sliceAsBytes(dt_all[rk * shp.nv ..][0..shp.nv]));
 
@@ -429,13 +392,13 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         const q_spans = [_]Span{.{ .from = rk * q_rows, .len = q_rows }};
         const kv_spans = [_]Span{.{ .from = kv_idx * 256, .len = kv_rows }};
         const idx_spans = [_]Span{.{ .from = 0, .len = 640 }};
-        lw.proj = try uploadStitchedQ4(gpa, pool, d, store, ap, dims, &.{
-            .{ .suffix = ".q_proj", .full_n = 12288, .spans = &q_spans },
+        lw.proj = try uploadStitched(gpa, pool, d, store, ap, d.model.hidden, &.{
+            .{ .suffix = ".q_proj", .full_n = d.model.q_heads * 512, .spans = &q_spans },
             .{ .suffix = ".k_proj", .full_n = 512, .spans = &kv_spans },
             .{ .suffix = ".v_proj", .full_n = 512, .spans = &kv_spans },
             .{ .suffix = ".indexer.index_qk_proj", .full_n = 640, .spans = &idx_spans },
         });
-        lw.out = try uploadColSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.o_proj", .{ap}), dims, 6144, rk * shp.attn_odim, shp.attn_odim);
+        lw.out = try uploadColSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.o_proj", .{ap}), d.model.hidden, d.model.q_heads * 256, rk * shp.attn_odim, shp.attn_odim);
 
         const qn = try store.normScale(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.q_norm.weight", .{ap})));
         defer gpa.free(qn);
@@ -455,31 +418,37 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
     if (with_ple) {
         var pp_buf: [160]u8 = undefined;
         const pp = try std.fmt.bufPrint(&pp_buf, "{s}.ple", .{root});
-        lw.ple_key = try uploadFullQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.key_proj", .{pp}), wide, dims);
-        lw.ple_val = try uploadFullQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.value_proj", .{pp}), dims, dims);
+        lw.ple_key = try uploadFull(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.key_proj", .{pp}), d.model.wide(), d.model.hidden);
+        lw.ple_val = try uploadFull(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.value_proj", .{pp}), d.model.hidden, d.model.hidden);
         const nk = try store.normScale(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.norm_key.weight", .{pp})));
         defer gpa.free(nk);
         const nq = try store.normScale(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.norm_query.weight", .{pp})));
         defer gpa.free(nq);
         const nc = try store.normScale(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.norm_conv.weight", .{pp})));
         defer gpa.free(nc);
-        if (nk.len != wide or nq.len != wide or nc.len != wide) return error.UnexpectedTensor;
+        if (nk.len != d.model.wide() or nq.len != d.model.wide() or nc.len != d.model.wide()) return error.UnexpectedTensor;
         lw.ple_nk = try d.upload(std.mem.sliceAsBytes(nk));
         lw.ple_nq = try d.upload(std.mem.sliceAsBytes(nq));
         lw.ple_nc = try d.upload(std.mem.sliceAsBytes(nc));
         const pconv = try store.hold(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{pp}));
-        if (pconv.dtype != .bf16 or pconv.dim(0) != wide or pconv.bytes.len != wide * 4 * 2) return error.UnexpectedTensor;
+        if (pconv.dtype != .bf16 or pconv.dim(0) != d.model.wide() or pconv.bytes.len != d.model.wide() * 4 * 2) return error.UnexpectedTensor;
         lw.ple_cw = try d.upload(pconv.bytes);
     }
 
     const first_e = rk * shp.local_e;
-    lw.routed_gate = try uploadRoutedSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.switch_mlp.gate_proj", .{mlp_root}), moe_w, dims, first_e, shp.local_e);
-    lw.routed_up = try uploadRoutedSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.switch_mlp.up_proj", .{mlp_root}), moe_w, dims, first_e, shp.local_e);
-    lw.routed_down = try uploadRoutedSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.switch_mlp.down_proj", .{mlp_root}), dims, moe_w, first_e, shp.local_e);
+    if (d.model.fp8) {
+        lw.routed_gate = try weights.experts(gpa, d, store, mlp_root, "gate_proj", d.model.expert_width, d.model.hidden, first_e, shp.local_e);
+        lw.routed_up = try weights.experts(gpa, d, store, mlp_root, "up_proj", d.model.expert_width, d.model.hidden, first_e, shp.local_e);
+        lw.routed_down = try weights.experts(gpa, d, store, mlp_root, "down_proj", d.model.hidden, d.model.expert_width, first_e, shp.local_e);
+    } else {
+        lw.routed_gate = try uploadRoutedSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.switch_mlp.gate_proj", .{mlp_root}), d.model.expert_width, d.model.hidden, first_e, shp.local_e);
+        lw.routed_up = try uploadRoutedSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.switch_mlp.up_proj", .{mlp_root}), d.model.expert_width, d.model.hidden, first_e, shp.local_e);
+        lw.routed_down = try uploadRoutedSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.switch_mlp.down_proj", .{mlp_root}), d.model.hidden, d.model.expert_width, first_e, shp.local_e);
+    }
 
-    lw.shared_gate = try uploadRowSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.gate_proj", .{mlp_root}), moe_w, dims, rk * shp.sh_w, shp.sh_w);
-    lw.shared_up = try uploadRowSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.up_proj", .{mlp_root}), moe_w, dims, rk * shp.sh_w, shp.sh_w);
-    lw.shared_down = try uploadColSliceQ4(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.down_proj", .{mlp_root}), dims, moe_w, rk * shp.sh_w, shp.sh_w);
+    lw.shared_gate = try uploadRowSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.gate_proj", .{mlp_root}), d.model.expert_width, d.model.hidden, rk * shp.sh_w, shp.sh_w);
+    lw.shared_up = try uploadRowSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.up_proj", .{mlp_root}), d.model.expert_width, d.model.hidden, rk * shp.sh_w, shp.sh_w);
+    lw.shared_down = try uploadColSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.down_proj", .{mlp_root}), d.model.hidden, d.model.expert_width, rk * shp.sh_w, shp.sh_w);
     return lw;
 }
 
@@ -487,7 +456,7 @@ pub fn draftIds(gpa: std.mem.Allocator) ![]u32 {
     return core.proposal_vocab.legacy.ids(gpa, proposal_table.text, .{ .vocab = vocab, .skip_past_vocab = true, .delimiters = " \t\r\n," });
 }
 
-fn uploadDraftSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, ids: []const u32) !Q4 {
+fn uploadDraftSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, ids: []const u32) !Projection {
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, "language_model.lm_head");
     if (!t.w.is(.u32, &.{ vocab, dims / 8 }) or !t.s.is(.bf16, &.{ vocab, dims / 32 }) or !t.b.is(.bf16, &.{ vocab, dims / 32 })) return error.UnexpectedTensor;
@@ -505,14 +474,15 @@ fn uploadDraftSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, s
         @memcpy(s_host[i * gb ..][0..gb], t.s.bytes[row * gb ..][0..gb]);
         @memcpy(b_host[i * gb ..][0..gb], t.b.bytes[row * gb ..][0..gb]);
     }
-    return packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, ids.len, dims);
+    return weights.packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, ids.len, dims);
 }
 
 /// Load all weights across `devs[0..tp]` in layer order into coalesced 16-column Xe2 DPAS tile layout.
 pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, dir: []const u8, devs: []Dev, shp: TpShape, want_mtp: bool, draft_ids: []const u32, out: []RankWeights) !void {
     var store = try Store.open(gpa, io, dir);
     defer store.deinit();
-    try store.detectNorms();
+    const model = shp.model;
+    try store.detectNorms(model);
 
     var inv: [half]f32 = undefined;
     for (0..half) |i| inv[i] = @floatCast(1.0 / std.math.pow(f64, 10_000_000.0, @as(f64, @floatFromInt(2 * i)) / 64.0));
@@ -521,14 +491,14 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
         var buf: [256]u8 = undefined;
         const ew = try store.hold("language_model.model.embed_tokens.weight");
         if (ew.dtype == .bf16) {
-            if (!ew.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
+            if (!ew.is(.bf16, &.{ vocab, model.hidden })) return error.UnexpectedTensor;
             for (devs, 0..) |*d, rk| {
                 out[rk].embed = .{ .w = try d.upload(ew.bytes), .dense = true };
                 out[rk].inv_freq = try d.upload(std.mem.sliceAsBytes(&inv));
             }
         } else {
             const et = try holdTriple(&store, &buf, "language_model.model.embed_tokens");
-            if (!et.w.is(.u32, &.{ vocab, dims / 8 }) or !et.s.is(.bf16, &.{ vocab, dims / 32 }) or !et.b.is(.bf16, &.{ vocab, dims / 32 })) return error.UnexpectedTensor;
+            if (!et.w.is(.u32, &.{ vocab, model.hidden / 8 }) or !et.s.is(.bf16, &.{ vocab, model.hidden / 32 }) or !et.b.is(.bf16, &.{ vocab, model.hidden / 32 })) return error.UnexpectedTensor;
             for (devs, 0..) |*d, rk| {
                 out[rk].embed = .{ .w = try d.upload(et.w.bytes), .s = try d.upload(et.s.bytes), .b = try d.upload(et.b.bytes), .dense = false };
                 out[rk].inv_freq = try d.upload(std.mem.sliceAsBytes(&inv));
@@ -537,18 +507,21 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
         store.release();
     }
 
-    for (0..layers_n) |l| {
+    for (0..model.layers) |l| {
         var root_buf: [96]u8 = undefined;
         const root = try std.fmt.bufPrint(&root_buf, "language_model.model.layers.{d}", .{l});
         for (devs, 0..) |*d, rk| {
-            out[rk].layers[l] = try loadLayerRank(gpa, pool, d, &store, root, linearLayer(l), l == ple_layer, shp, rk);
+            out[rk].layers[l] = loadLayerRank(gpa, pool, d, &store, root, linearLayer(l), l == ple_layer, shp, rk) catch |err| {
+                if (model.fp8) std.log.err("Qwen4 FP8 rank {d}, layer {d}: {s}", .{ rk, l, @errorName(err) });
+                return err;
+            };
         }
         store.release();
     }
 
     for (devs, 0..) |*d, rk| {
         out[rk].mixer = try loadHcW(gpa, pool, d, &store, "language_model.model.hyper_connection_mixer", false);
-        out[rk].head = try uploadRowSliceQ4(gpa, pool, d, &store, "language_model.lm_head", vocab, dims, rk * shp.vocab_per, shp.vocab_per);
+        out[rk].head = try uploadRowSlice(gpa, pool, d, &store, "language_model.lm_head", vocab, model.hidden, rk * shp.vocab_per, shp.vocab_per);
         out[rk].mtp = null;
     }
     store.release();
@@ -558,15 +531,15 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
         defer gpa.free(ne);
         const nh = try store.normScale(gpa, try store.hold("language_model.mtp.pre_fc_norm_hidden.weight"));
         defer gpa.free(nh);
-        if (ne.len != dims or nh.len != wide) return error.UnexpectedTensor;
+        if (ne.len != model.hidden or nh.len != model.wide()) return error.UnexpectedTensor;
 
         for (devs, 0..) |*d, rk| {
             const sl = shp.draftSlice(rk, draft_ids.len);
             out[rk].mtp = .{
                 .norm_e = try d.upload(std.mem.sliceAsBytes(ne)),
                 .norm_h = try d.upload(std.mem.sliceAsBytes(nh)),
-                .fc_e = try uploadFullQ4(gpa, pool, d, &store, "language_model.mtp.fc_embedding", dims, dims),
-                .fc_h = try uploadFullQ4(gpa, pool, d, &store, "language_model.mtp.fc_hidden", dims, dims),
+                .fc_e = try uploadFull(gpa, pool, d, &store, "language_model.mtp.fc_embedding", model.hidden, model.hidden),
+                .fc_h = try uploadFull(gpa, pool, d, &store, "language_model.mtp.fc_hidden", model.hidden, model.hidden),
                 .layer = try loadLayerRank(gpa, pool, d, &store, "language_model.mtp.layers.0", false, false, shp, rk),
                 .mixer = try loadHcW(gpa, pool, d, &store, "language_model.mtp.hyper_connection_mixer", false),
                 .draft = try uploadDraftSliceQ4(gpa, pool, d, &store, draft_ids[sl.lo .. sl.lo + sl.len]),
