@@ -38,6 +38,10 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "contract_inkling2_glue_c_slice")) return .c_slice;
     if (std.mem.eql(u8, name, "contract_inkling2_glue_c_fold")) return .c_fold;
     if (std.mem.eql(u8, name, "contract_inkling2_glue_c_math")) return .c_math;
+    if (std.mem.eql(u8, name, "inkling2_proj_p")) return .pp;
+    if (std.mem.eql(u8, name, "contract_inkling2_proj_p_slices")) return .pp_slices;
+    if (std.mem.eql(u8, name, "contract_inkling2_proj_p_trunc")) return .pp_trunc;
+    if (std.mem.eql(u8, name, "contract_inkling2_proj_p_denorm")) return .pp_denorm;
     return null;
 }
 
@@ -55,6 +59,7 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "ink2_top1", 5 },
         .{ "ink2_dense", 9 },
         .{ "ink2_proj", 10 },
+        .{ "ink2_proj_p", 10 },
         .{ "ink2_prep", 20 },
         .{ "ink2_rel_table", 3 },
         .{ "ink2_attn", if (frozen) 17 else 14 }, // the baseline's carries sink, gate and out
