@@ -4,13 +4,22 @@ const ple = @import("cuda_ple.zig");
 
 /// Scoped read-ahead worker; borrows immutable g and tokens until join() (callers must defer join()).
 pub const Ahead = struct {
-    thread: ?std.Thread = null,
+    slot: ?*?std.Thread = null,
 
     pub fn join(a: *Ahead) void {
-        if (a.thread) |t| t.join();
-        a.thread = null;
+        if (a.slot) |s| {
+            if (s.*) |t| t.join();
+            s.* = null;
+            a.slot = null;
+        }
     }
 };
+
+/// Joins any active warmAsync worker on `g` so teardown never races freed readers.
+pub fn wait(g: anytype) void {
+    if (g.ahead) |t| t.join();
+    g.ahead = null;
+}
 
 fn eligible(g: anytype, tokens: []const u32, from: usize, to: usize) bool {
     return g.warm_ahead and (g.format == .nvfp4 or g.format == .fp8) and from < to and to <= tokens.len and from >= g.hash.n - 1;
@@ -37,6 +46,7 @@ pub fn warm(g: anytype, tokens: []const u32, from: usize, to: usize) void {
 pub fn warmAsync(g: anytype, tokens: []const u32, from: usize, to: usize) Ahead {
     comptime std.debug.assert(@typeInfo(@TypeOf(g)) == .pointer);
     if (!eligible(g, tokens, from, to)) return .{};
+    if (g.ahead != null) @panic("flashnext: warmAsync called with an unjoined read-ahead worker");
     if (!g.warm_async) {
         warm(g, tokens, from, to);
         return .{};
@@ -45,7 +55,8 @@ pub fn warmAsync(g: anytype, tokens: []const u32, from: usize, to: usize) Ahead 
         warm(g, tokens, from, to);
         return .{};
     };
-    return .{ .thread = thread };
+    g.ahead = thread;
+    return .{ .slot = &g.ahead };
 }
 
 test "PLE read-ahead: future hashes equal a full token history and flags leave no borrowed work" {
@@ -115,10 +126,12 @@ test "PLE read-ahead async: matches sync hints, joins idempotently, and respects
     const defaults: ple.Ngram = .{ .gpa = std.testing.allocator, .hash = hash, .scale = 1 };
     try std.testing.expect(!defaults.warm_ahead);
     try std.testing.expect(!defaults.warm_async);
+    try std.testing.expect(defaults.ahead == null);
     var g: struct {
         hash: ple.Hash,
         warm_ahead: bool = false,
         warm_async: bool = false,
+        ahead: ?std.Thread = null,
         format: enum { nvfp4, mlx, fp8 } = .nvfp4,
         readers: [2]Recorder,
     } = .{ .hash = hash, .readers = .{ .{ .start = hash.starts[0] }, .{ .start = hash.starts[1] } } };
@@ -140,7 +153,7 @@ test "PLE read-ahead async: matches sync hints, joins idempotently, and respects
     g.warm_ahead = false;
     g.warm_async = true;
     var off = warmAsync(&g, &tokens, 4, tokens.len);
-    try std.testing.expect(off.thread == null);
+    try std.testing.expect(off.slot == null and g.ahead == null);
     off.join();
     off.join();
     try std.testing.expectEqual(@as(usize, 0), Recorder.count);
@@ -151,36 +164,52 @@ test "PLE read-ahead async: matches sync hints, joins idempotently, and respects
     g.warm_ahead = true;
     g.warm_async = false;
     var sync_h = warmAsync(&g, &tokens, 4, tokens.len);
-    try std.testing.expect(sync_h.thread == null);
+    try std.testing.expect(sync_h.slot == null and g.ahead == null);
     sync_h.join();
     try std.testing.expectEqual(caller_tid, Recorder.tid.?);
     try std.testing.expectEqualSlices(i64, sync_ids[0..sync_count], Recorder.ids[0..Recorder.count]);
 
-    // warm_async = true spawns a helper thread, matches sync hints for nvfp4 & fp8, and join() is idempotent.
+    // warm_async = true spawns a helper thread, tracks g.ahead, matches sync hints, and join() is idempotent.
     g.warm_async = true;
     for ([_]@TypeOf(g.format){ .nvfp4, .fp8 }) |fmt| {
         Recorder.count = 0;
         Recorder.tid = null;
         g.format = fmt;
         var async_h = warmAsync(&g, &tokens, 4, tokens.len);
-        try std.testing.expect(async_h.thread != null);
+        try std.testing.expect(async_h.slot != null and g.ahead != null);
+        // Nested empty-range call (e.g. Engine.forward on a single chunk from cuda_lanes.step) is a clean no-op.
+        var nested = warmAsync(&g, &tokens, tokens.len, tokens.len);
+        try std.testing.expect(nested.slot == null);
+        nested.join();
         async_h.join();
-        try std.testing.expect(async_h.thread == null);
+        try std.testing.expect(async_h.slot == null and g.ahead == null);
         async_h.join();
         try std.testing.expect(Recorder.tid != null and Recorder.tid.? != caller_tid);
         try std.testing.expectEqualSlices(i64, sync_ids[0..sync_count], Recorder.ids[0..Recorder.count]);
     }
 
+    // Teardown wait() joins an unjoined worker safely, and a later Ahead.join() stays idempotent.
+    Recorder.count = 0;
+    Recorder.tid = null;
+    g.format = .nvfp4;
+    var unjoined = warmAsync(&g, &tokens, 4, tokens.len);
+    try std.testing.expect(g.ahead != null);
+    wait(&g);
+    try std.testing.expect(g.ahead == null);
+    try std.testing.expectEqualSlices(i64, sync_ids[0..sync_count], Recorder.ids[0..Recorder.count]);
+    unjoined.join();
+    try std.testing.expect(unjoined.slot == null and g.ahead == null);
+
     // Unsupported format or out-of-range slices do not spawn and issue 0 hints.
     Recorder.count = 0;
     g.format = .mlx;
     var skip_mlx = warmAsync(&g, &tokens, 4, tokens.len);
-    try std.testing.expect(skip_mlx.thread == null);
+    try std.testing.expect(skip_mlx.slot == null and g.ahead == null);
     skip_mlx.join();
     g.format = .nvfp4;
     for ([_][2]usize{ .{ 1, tokens.len }, .{ 4, tokens.len + 1 }, .{ tokens.len, tokens.len } }) |r| {
         var skip = warmAsync(&g, &tokens, r[0], r[1]);
-        try std.testing.expect(skip.thread == null);
+        try std.testing.expect(skip.slot == null and g.ahead == null);
         skip.join();
     }
     try std.testing.expectEqual(@as(usize, 0), Recorder.count);
