@@ -1,0 +1,149 @@
+//! A decode step recorded once per shape as a Level Zero graph and replayed: one graph for all of a step's launches.
+const std = @import("std");
+const xpu = @import("xpu");
+const ze = xpu.ze;
+
+/// The tap copies baked into a call: where the rows go, and each chain's slot and rows (the copies' sizes).
+pub const Taps = struct { base: u64, plane: usize, rows: u32, visits: [3]u32, chains: u32, slots: [8]u8, lens: [8]u8 };
+
+/// What the launches of a call are baked from: its rows' shape, head, taps and the chunk strides of its grids.
+pub const Key = struct {
+    taps: ?Taps,
+    rows: u32,
+    streams: u32,
+    tiles: u32,
+    max_rows: u32,
+    heads: u32,
+    head0: u32,
+    record: bool,
+    global_stride: u32,
+    sliding_stride: u32,
+};
+
+const Fns = struct {
+    begin: *const fn (ze.H, ?*const anyopaque) callconv(.c) u32,
+    end: *const fn (ze.H, ?*const anyopaque, *ze.H) callconv(.c) u32,
+    instantiate: *const fn (ze.H, ?*const anyopaque, *ze.H) callconv(.c) u32,
+    append: *const fn (ze.H, ze.H, ?*const anyopaque, ze.H, u32, ?[*]ze.H) callconv(.c) u32,
+    destroy_graph: *const fn (ze.H) callconv(.c) u32,
+    destroy_exec: *const fn (ze.H) callconv(.c) u32,
+};
+
+const Entry = struct { key: Key, seen: u32 = 0, graph: ze.H = null, exec: ze.H = null, used: u64 = 0 };
+
+/// Shapes kept; the least recently played is dropped for a new one.
+const max_entries = 48;
+
+/// One stream's graphs: the process serves one card with one list, any other list plays nothing.
+var fns: ?Fns = null;
+var tried = false;
+var bound: ze.H = null;
+var entries: [max_entries]Entry = undefined;
+var count: usize = 0;
+var tick: u64 = 0;
+var open: ?usize = null; // the entry being captured
+
+fn load(s: xpu.Stream) ?Fns {
+    if (tried) return fns;
+    tried = true;
+    var lib = s.ctx.d.lib;
+    fns = .{
+        .begin = lib.lookup(@FieldType(Fns, "begin"), "zeCommandListBeginGraphCaptureExt") orelse return null,
+        .end = lib.lookup(@FieldType(Fns, "end"), "zeCommandListEndGraphCaptureExt") orelse return null,
+        .instantiate = lib.lookup(@FieldType(Fns, "instantiate"), "zeGraphInstantiateExt") orelse return null,
+        .append = lib.lookup(@FieldType(Fns, "append"), "zeCommandListAppendGraphExt") orelse return null,
+        .destroy_graph = lib.lookup(@FieldType(Fns, "destroy_graph"), "zeGraphDestroyExt") orelse return null,
+        .destroy_exec = lib.lookup(@FieldType(Fns, "destroy_exec"), "zeExecutableGraphDestroyExt") orelse return null,
+    };
+    return fns;
+}
+
+fn usable(s: xpu.Stream) ?Fns {
+    const f = load(s) orelse return null;
+    if (bound == null) bound = s.list;
+    return if (bound == s.list) f else null;
+}
+
+fn find(key: Key) ?usize {
+    for (entries[0..count], 0..) |e, i| if (std.meta.eql(e.key, key)) return i;
+    return null;
+}
+
+fn destroy(f: Fns, e: *Entry) void {
+    if (e.exec != null) _ = f.destroy_exec(e.exec);
+    if (e.graph != null) _ = f.destroy_graph(e.graph);
+    e.exec = null;
+    e.graph = null;
+}
+
+/// Replays the graph of `key` when there is one; false when the call has to be queued launch by launch.
+pub fn play(s: xpu.Stream, key: Key) !bool {
+    const f = usable(s) orelse return false;
+    const i = find(key) orelse return false;
+    if (entries[i].exec == null) return false;
+    tick += 1;
+    entries[i].used = tick;
+    try s.ctx.d.check(f.append(s.list, entries[i].exec, null, null, 0, null), "zeCommandListAppendGraphExt");
+    return true;
+}
+
+/// Starts capturing the launches that follow when `key` was seen before; true: capture, then `finish` or `drop`.
+pub fn record(s: xpu.Stream, key: Key) bool {
+    const f = usable(s) orelse return false;
+    if (open != null) return false;
+    const i = find(key) orelse blk: {
+        if (count == max_entries) {
+            var old: usize = 0;
+            for (entries[0..count], 0..) |e, j| {
+                if (e.used < entries[old].used) old = j;
+            }
+            destroy(f, &entries[old]);
+            entries[old] = entries[count - 1];
+            count -= 1;
+        }
+        entries[count] = .{ .key = key };
+        count += 1;
+        break :blk count - 1;
+    };
+    entries[i].seen += 1;
+    if (entries[i].seen < 2) return false;
+    if (f.begin(s.list, null) != 0) return false;
+    open = i;
+    return true;
+}
+
+/// Ends the capture, makes the graph runnable and queues it once; false (nothing queued) when the driver refuses.
+pub fn finish(s: xpu.Stream) bool {
+    const f = fns.?;
+    const i = open.?;
+    open = null;
+    var e = &entries[i];
+    if (f.end(s.list, null, &e.graph) != 0) {
+        e.graph = null;
+        return false;
+    }
+    if (f.instantiate(e.graph, null, &e.exec) != 0) {
+        destroy(f, e);
+        return false;
+    }
+    return play(s, e.key) catch false;
+}
+
+/// Leaves a capture that failed midway: what was recorded is thrown away.
+pub fn drop(s: xpu.Stream) void {
+    const f = fns orelse return;
+    const i = open orelse return;
+    open = null;
+    var g: ze.H = null;
+    if (f.end(s.list, null, &g) == 0 and g != null) _ = f.destroy_graph(g);
+    entries[i].seen = 0;
+}
+
+/// Destroys every graph, before the card's context goes.
+pub fn release() void {
+    const f = fns orelse return;
+    for (entries[0..count]) |*e| destroy(f, e);
+    count = 0;
+    bound = null;
+    open = null;
+}
