@@ -85,7 +85,8 @@ pub fn Engine(comptime G: type) type {
                     try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
                 } else return error.Qwen4RoutedLayer;
             }
-            e.scratch = try Scratch.open(b, e.plan.scratch, e.plan.scratch);
+            // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
+            e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
             e.slots = try a.alloc(Slot, o.streams);
             e.stage = .slots;
