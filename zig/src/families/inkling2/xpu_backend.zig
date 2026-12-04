@@ -340,6 +340,24 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return b.handle(try b.draw(s, 0, best[0], position, &.{}));
         }
 
+        /// One forward over `streams` windows of `rows` tokens on empty slots, as a verify runs it: the load timing.
+        pub fn probe(b: *Self, rows: u32, streams: u32) !void {
+            if (rows == 0 or rows > window_rows or streams == 0 or streams > 16 or rows * streams > round_rows) return error.WindowTooWide;
+            var chains: [16]fwd.Chain = undefined;
+            var slots: [16]u32 = undefined;
+            var n: u32 = 0;
+            defer for (slots[0..n]) |slot| b.p.pool.release(slot);
+            const tokens: [window_rows]u32 = @splat(1);
+            while (n < streams) {
+                slots[n] = (try b.p.pool.acquire()) orelse return error.NoFreeSlot;
+                chains[n] = .{ .slot = slots[n], .p0 = 0, .tokens = tokens[0..rows] };
+                n += 1;
+            }
+            try b.run(chains[0..streams], .{ .heads = rows * streams, .record = true });
+            var best: [round_rows]u32 = undefined;
+            try b.tops(best[0 .. rows * streams]);
+        }
+
         /// Every window in one forward: each stream's rows on its own slot, its bits its solo window's.
         fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
             const b = self(ptr);
