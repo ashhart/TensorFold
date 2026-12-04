@@ -8,6 +8,8 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     step.dependOn(&sampler_prob.step);
     // GLM CUDA's startup watcher (named phases, a warning while NCCL init or a load blocks), from cuda.zig's room
     b.step("test-startup-watch-host", "Blocked startup phase warnings without a driver or communicator").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"startup watcher:"} })).step);
+    const repetition = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM repetition:"} }));
+    b.step("test-glm-repetition-host", "Full-prefix repetition history, target rows and TP refusal without devices").dependOn(&repetition.step);
     const host = b.graph.host;
     @import("page_disk_host.zig").files(b, mods, step);
     const gather_post = b.step("test-glm-gather-post-host", "Actual RoCE post ABI, shape refusals and GLM rank agreement without a GPU");
