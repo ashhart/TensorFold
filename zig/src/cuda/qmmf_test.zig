@@ -261,10 +261,12 @@ test "bf16 tail dispatch guards narrow8 non-reducing, narrow48 N=41/48, large-N/
     const Fake = struct {
         var last_fn: usize = 0;
         var last_grid_x: u32 = 0;
+        var last_grid_y: u32 = 0;
         var count: usize = 0;
-        fn launch(h: abi.Function, gx: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+        fn launch(h: abi.Function, gx: c_uint, gy: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
             last_fn = @intFromPtr(h);
             last_grid_x = gx;
+            last_grid_y = gy;
             count += 1;
             return abi.success;
         }
@@ -329,4 +331,10 @@ test "bf16 tail dispatch guards narrow8 non-reducing, narrow48 N=41/48, large-N/
     try std.testing.expectEqual(false, try l.matmulCols(s, 0x100, w_big.k, 256, w_big, 0x200, w_big.n, 0));
     l.reduce_cols = Fake.fun(&d, 24);
     try std.testing.expectError(error.InvalidLdy, l.matmulCols(s, 0x100, w_red.k, 1, w_red, 0x200, w_red.n - 1, 0x300));
+    Fake.count = 0;
+    try std.testing.expectEqual(true, try l.matmulCols(s, 0x100, w_red.k, 3, w_red, 0x200, w_red.n + 64, 0x300));
+    try std.testing.expectEqual(@as(usize, 2), Fake.count);
+    try std.testing.expectEqual(@as(usize, 24), Fake.last_fn);
+    try std.testing.expectEqual(@as(u32, (2560 + 255) / 256), Fake.last_grid_x);
+    try std.testing.expectEqual(@as(u32, 3), Fake.last_grid_y);
 }

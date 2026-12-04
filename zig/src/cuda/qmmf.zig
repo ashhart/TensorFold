@@ -335,8 +335,9 @@ pub const Lane = struct {
         }
     }
 
-    /// matmulOut(.bf16) into strided columns; false if non-reducing/prompt, errors if reduce_cols is null.
+    /// Strided-column matmulOut(.bf16); false if non-reducing/prompt; reduce_cols uses pdl=false (stream-ordered).
     pub fn matmulCols(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, ldy: usize, part: u64) !bool {
+        if (m == 0 or w.n == 0) return false;
         const p = planFor(m, w, l.clusters);
         if (!p.reduce or l.usesPrompt(m, w)) return false;
         const f = l.reduce_cols orelse return error.MissingReduceCols;
@@ -351,8 +352,9 @@ pub const Lane = struct {
         r.add(@as(i32, @intCast(p.sk)));
         r.add(w.scale);
         r.add(@as(i64, @intCast(ldy)));
+        // tf_qmmf_reduce_cols has no griddepcontrol.wait: stream-ordered after tile (pdl=false breaks PDL chains).
         try launch_.launch(f, .{
-            .grid = .{ .x = @intCast((m * w.n + 255) / 256), .y = 1, .z = 1 },
+            .grid = .{ .x = @intCast((w.n + 255) / 256), .y = @intCast(@min(m, 65535)), .z = 1 },
             .block = .{ .x = 256, .y = 1, .z = 1 },
             .pdl = false,
         }, s, &r);

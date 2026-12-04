@@ -291,31 +291,30 @@ __device__ __forceinline__ void qmmf_bf16_narrow48_wk_body(
             }
         }
     }
-    if constexpr (WK > 1) {
-        if (wk != 0) return;  // Safe post-barrier exit: no __syncthreads() follows in epilogue.
-    }
-    if (plant_fault && blockIdx.x == 0 && tid == 0) acc[0][0] += 1.0f;
+    if (WK == 1 || wk == 0) {
+        if (plant_fault && blockIdx.x == 0 && tid == 0) acc[0][0] += 1.0f;
 
 #pragma unroll
-    for (int j = 0; j < T::NT; ++j) {
-        const int col = wn * 16 + j * 8 + (lane & 3) * 2;
-        if (col >= N) continue;
+        for (int j = 0; j < T::NT; ++j) {
+            const int col = wn * 16 + j * 8 + (lane & 3) * 2;
+            if (col >= N) continue;
 #pragma unroll
-        for (int h = 0; h < 2; ++h) {
-            const int row = m0 + (lane >> 2) + h * 8;
-            if (row >= M) continue;
-            const float v0 = acc[j][2 * h] * scale, v1 = acc[j][2 * h + 1] * scale;
-            if constexpr (F32) {
-                float* dst = reinterpret_cast<float*>(out) + static_cast<size_t>(row) * N + col;
-                dst[0] = v0;
-                if (col + 1 < N) dst[1] = v1;
-            } else {
-                __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(out) + static_cast<size_t>(row) * N + col;
-                if (col + 1 < N && (N & 1) == 0)
-                    *reinterpret_cast<__nv_bfloat162*>(dst) = __floats2bfloat162_rn(v0, v1);
-                else {
-                    dst[0] = __float2bfloat16_rn(v0);
-                    if (col + 1 < N) dst[1] = __float2bfloat16_rn(v1);
+            for (int h = 0; h < 2; ++h) {
+                const int row = m0 + (lane >> 2) + h * 8;
+                if (row >= M) continue;
+                const float v0 = acc[j][2 * h] * scale, v1 = acc[j][2 * h + 1] * scale;
+                if constexpr (F32) {
+                    float* dst = reinterpret_cast<float*>(out) + static_cast<size_t>(row) * N + col;
+                    dst[0] = v0;
+                    if (col + 1 < N) dst[1] = v1;
+                } else {
+                    __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(out) + static_cast<size_t>(row) * N + col;
+                    if (col + 1 < N && (N & 1) == 0)
+                        *reinterpret_cast<__nv_bfloat162*>(dst) = __floats2bfloat162_rn(v0, v1);
+                    else {
+                        dst[0] = __float2bfloat16_rn(v0);
+                        if (col + 1 < N) dst[1] = __float2bfloat16_rn(v1);
+                    }
                 }
             }
         }
