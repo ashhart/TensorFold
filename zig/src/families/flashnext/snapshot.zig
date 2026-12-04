@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const fz = @import("replay.zig");
 const Engine = @import("engine.zig").Engine;
+const shape_mod = @import("flashnext_memory").shape;
 
 const LAYERS = fz.LAYERS;
 const CS_ROW = fz.CS_ROW;
@@ -145,11 +146,33 @@ const Part = struct { live: fz.Buf, len: usize };
 const MAX_PARTS = 36 * 2 + 13 * 5 + 1;
 
 /// A state's buffer for the disk: DeltaNet states, each layer's two key and two value heads and indexer keys, a tail.
-pub const shape = .{ .deltanet = 36 * (CS_ROW + SO_ROW), .layers = 13, .key_row = KEY_ROW, .raw_row = RAW_ROW, .tail = TAIL };
+pub const ShapeLayout = struct { deltanet: usize, layers: usize, key_row: usize, raw_row: usize, tail: usize };
 
-/// Bytes of a state after `at` tokens: 36 DeltaNet states, 13 layers of keys, values and indexer keys, the tail.
+pub fn shapeFor(s: shape_mod.Shape, has_mtp: bool) ShapeLayout {
+    return .{
+        .deltanet = s.linearLayers() * (s.csRowBytes() + s.soRowBytes()),
+        .layers = s.attentionLayerCount(has_mtp),
+        .key_row = s.head_dim * 2,
+        .raw_row = s.index_dim * 2,
+        .tail = fz.PLE_TAIL * s.wide() * 2,
+    };
+}
+
+pub const shape = shapeFor(shape_mod.flashnext_125b, true);
+
+comptime {
+    std.debug.assert(KEY_ROW == shape.key_row and RAW_ROW == shape.raw_row and TAIL == shape.tail);
+    std.debug.assert(shape.deltanet == 36 * (CS_ROW + SO_ROW) and shape.layers == 13);
+}
+
+/// Bytes of a state after `at` tokens: the DeltaNet states, attention layers' keys, values and indexer keys, the tail.
+pub fn bytesFor(s: shape_mod.Shape, has_mtp: bool, at: usize) usize {
+    const l = shapeFor(s, has_mtp);
+    return l.deltanet + l.layers * at * (4 * l.key_row + l.raw_row) + l.tail;
+}
+
 pub fn bytes(at: usize) usize {
-    return 36 * (CS_ROW + SO_ROW) + 13 * at * (4 * KEY_ROW + RAW_ROW) + TAIL;
+    return bytesFor(shape_mod.flashnext_125b, true, at);
 }
 
 /// Pieces in order: DeltaNet states (from Engine.Passed past a mark), each attention layer's rows [0,at), head, tail.
