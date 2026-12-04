@@ -11,7 +11,7 @@ const usage = "usage: tf-inkling2-engine graphs|greedy <model dir> <ids.json> <o
 const Text = struct { name: []const u8, ids: []u32 };
 
 /// ids.json's texts: an object of at least one name, each to a non-empty array of token ids that fit a u32.
-fn texts(a: std.mem.Allocator, json: []const u8) error{ BadIds, OutOfMemory }![]Text {
+fn readTexts(a: std.mem.Allocator, json: []const u8) error{ BadIds, OutOfMemory }![]Text {
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, json, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.BadIds,
@@ -47,7 +47,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     }
     const text = try std.Io.Dir.cwd().readFileAlloc(io, args[3], a, .limited(1 << 26));
-    const list = texts(a, text) catch |err| {
+    const list = readTexts(a, text) catch |err| {
         if (err == error.OutOfMemory) return err;
         std.debug.print("{s}: not an object of names to non-empty arrays of token ids\n{s}", .{ args[3], usage });
         return 2;
