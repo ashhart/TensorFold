@@ -127,6 +127,8 @@ pub const RankActs = struct {
     moe_down: *anyopaque, // [chunk_cap * 10, 2560] f32
     sh_act: *anyopaque, // [chunk_cap, sh_w] bf16
     sh_out: *anyopaque, // [chunk_cap, 2560] f32
+    sh_out_second: ?*anyopaque,
+    split_columns: ?*anyopaque,
     // Logits & Draft Head scratch
     shard_logits: *anyopaque, // [max_verify_rows, vocab_per] bf16
     shard_dlogits: ?*anyopaque = null, // [1, draft_len] bf16
@@ -202,6 +204,11 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .moe_down = try d.allocZero(chunk_cap * model.topk * model.hidden * 4),
         .sh_act = try d.allocZero(chunk_cap * @max(shp.sh_w, 16) * 2),
         .sh_out = try d.allocZero(chunk_cap * model.hidden * 4),
+        .sh_out_second = if (shp.pairedPartials()) try d.allocZero(chunk_cap * model.hidden * 4) else null,
+        .split_columns = if (shp.pairedPartials())
+            try d.allocZero(chunk_cap * @max(shp.gdn_vdim, shp.attn_odim, shp.sh_w) * 2)
+        else
+            null,
         .shard_logits = try d.allocZero(max_verify_rows * shp.vocab_per * 2),
     };
     if (has_mtp) {
