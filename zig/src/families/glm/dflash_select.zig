@@ -3,6 +3,7 @@ const df = @import("dflash.zig");
 const CW = df.CW;
 const RANK = df.RANK;
 const TOPK = df.TOPK;
+const draw = @import("dflash_draw.zig");
 
 const Cand = struct { v: f32, id: u32 };
 
@@ -10,11 +11,12 @@ fn bf(x: u16) f32 {
     return @bitCast(@as(u32, x) << 16);
 }
 
-/// Stream `i`'s 7 drafts: each row's best of every rank's 16 by logit plus codebook score; greedy, chance kept.
+/// Stream `i`'s 7 drafts: each row's best of the ranks' 16 by logit plus codebook score; keyed to the draw if sampled.
 pub fn select(dr: *const df.Drafter, i: usize, M: usize, q: df.Req) void {
     const out = q.out.?;
     // Clamp an out-of-vocab anchor so codebook lookup and empty-row fallback stay in bounds.
     var prev: usize = if (q.anchor < df.VOCAB) q.anchor else 0;
+    const keyed = draw.Keyed.of(q.sampling, dr.knobs.noise);
     for (1..df.BLOCK) |t| {
         const r = i * df.BLOCK + t;
         var c: [TOPK]Cand = undefined;
@@ -54,11 +56,29 @@ pub fn select(dr: *const df.Drafter, i: usize, M: usize, q: df.Req) void {
             const Sc = dr.succ[@as(usize, c[m].id) * RANK ..][0..RANK];
             var dot: f32 = 0;
             for (pg, Sc) |a, b| dot += a * bf(b);
-            sc[m] = c[m].v + dot;
-            if (sc[m] > sc[best]) best = m;
+            sc[m] = @floatCast(@as(f64, c[m].v) + dr.knobs.edge * @as(f64, dot));
+            if (keyed == null and sc[m] > sc[best]) best = m;
         }
+        const temp = dr.knobs.beta orelse dr.temp;
         var z: f64 = 0;
-        for (sc[0..n]) |x| z += @exp(@as(f64, x - sc[best]) / dr.temp);
+        if (keyed) |k| {
+            const pos = draw.draftPosition(q.pos, t);
+            var cs: [TOPK]f64 = undefined; // the chance scores, on the stream's temperature
+            var top: f64 = undefined;
+            for (0..n) |m| {
+                const draw_g = k.gumbel(pos, c[m].id);
+                const scaled = @as(f64, sc[m]) / k.temp;
+                const key = scaled + k.weight * draw_g;
+                cs[m] = if (dr.knobs.beta != null) scaled + draw_g else scaled;
+                if (m == 0 or key > top) {
+                    top = key;
+                    best = m;
+                }
+            }
+            for (cs[0..n]) |x| z += @exp((x - cs[best]) / temp);
+        } else {
+            for (sc[0..n]) |x| z += @exp(@as(f64, x - sc[best]) / temp);
+        }
         out[t - 1] = c[best].id;
         if (q.probs) |p| p[t - 1] = 1.0 / z;
         prev = c[best].id;
@@ -98,6 +118,7 @@ test "GLM embedding: DFlash selector skips sentinel and out-of-vocab candidate I
     var dr: df.Drafter = undefined;
     dr.world = world;
     dr.temp = 1.0;
+    dr.knobs = .{};
     dr.cand = cand;
     dr.gh = gh;
     dr.pred = book;
@@ -139,6 +160,7 @@ test "GLM embedding: DFlash selector clamps out-of-vocab anchor before codebook 
     var dr: df.Drafter = undefined;
     dr.world = 1;
     dr.temp = 1.0;
+    dr.knobs = .{};
     dr.cand = cand;
     dr.gh = gh;
     dr.pred = book;

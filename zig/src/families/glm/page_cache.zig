@@ -2,7 +2,7 @@
 const std = @import("std");
 const platform = @import("sys");
 const mtl = @import("metal");
-const paced_read = @import("../../core/paced_read.zig");
+const paced_read = @import("engine_api").paced_read;
 const index_format = @import("../../core/checkpoint_index.zig");
 
 extern "c" fn msync(addr: *anyopaque, len: usize, flags: c_int) c_int;

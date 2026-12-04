@@ -5,8 +5,9 @@ const g = @import("contract").gates;
 
 pub const Suites = struct {
     attention: @import("metal_inkling2_attention.zig").Suite,
+    depth: @import("metal_inkling2_depth.zig").Suite,
     attention_gqa: @import("metal_inkling2_attention_gqa.zig").Suite,
-    glue: @import("metal_inkling2_glue.zig").Suite,
+    glue: @import("metal_inkling2_glue_suite.zig").Suite,
     logits: @import("metal_inkling2_logits.zig").Suite,
     experts: @import("metal_inkling2_experts.zig").Suite,
     mma: @import("metal_inkling2_mma.zig").Suite,
@@ -18,6 +19,7 @@ pub const Suites = struct {
     dspark: @import("metal_inkling2_dspark.zig").Suite,
     draft_head_q4: @import("metal_inkling2_draft_head_q4.zig").Suite,
     vision: @import("metal_inkling2_vision.zig").Suite,
+    dense: @import("metal_inkling2_dense.zig").Suite,
     tree: @import("metal_inkling2_tree.zig").Suite,
     dflash2: @import("metal_inkling2_dflash2.zig").Suite,
     dflash2_batch: @import("metal_inkling2_dflash2_batch.zig").Suite,
@@ -25,11 +27,15 @@ pub const Suites = struct {
     dflash2_walk: @import("metal_inkling2_dflash2_walk.zig").Suite,
     dflash2_fast: @import("metal_inkling2_dflash2_fast.zig").Suite,
     sample: @import("metal_inkling2_sample.zig").Suite,
+    small: @import("metal_inkling2_small.zig").Suite,
+    fp8: @import("metal_inkling2_fp8.zig").Suite,
+    route32: @import("metal_inkling2_exl3_route32.zig").Suite,
 
     /// The probes' contexts point into the suites, so the set is built where it stays.
     pub fn init(s: *Suites, a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !void {
         s.* = .{
             .attention = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .depth = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .attention_gqa = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .glue = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .logits = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
@@ -43,6 +49,7 @@ pub const Suites = struct {
             .dspark = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .draft_head_q4 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .vision = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .dense = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .tree = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dflash2 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dflash2_batch = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
@@ -50,9 +57,13 @@ pub const Suites = struct {
             .dflash2_walk = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dflash2_fast = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .sample = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .small = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .fp8 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .route32 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
         };
         errdefer s.deinit();
         try s.attention.collect(only);
+        try s.depth.collect(only);
         try s.attention_gqa.collect(only);
         try s.glue.collect(only);
         try s.logits.collect(only);
@@ -66,6 +77,7 @@ pub const Suites = struct {
         try s.dspark.collect(only);
         try s.draft_head_q4.collect(only);
         try s.vision.collect(only);
+        try s.dense.collect(only);
         try s.tree.collect(only);
         try s.dflash2.collect(only);
         try s.dflash2_batch.collect(only);
@@ -73,10 +85,14 @@ pub const Suites = struct {
         try s.dflash2_walk.collect(only);
         try s.dflash2_fast.collect(only);
         try s.sample.collect(only);
+        try s.small.collect(only);
+        try s.fp8.collect(only);
+        try s.route32.collect(only);
     }
 
     pub fn deinit(s: *Suites) void {
         s.attention.deinit();
+        s.depth.deinit();
         s.attention_gqa.deinit();
         s.glue.deinit();
         s.logits.deinit();
@@ -90,6 +106,7 @@ pub const Suites = struct {
         s.dspark.deinit();
         s.draft_head_q4.deinit();
         s.vision.deinit();
+        s.dense.deinit();
         s.tree.deinit();
         s.dflash2.deinit();
         s.dflash2_batch.deinit();
@@ -97,6 +114,9 @@ pub const Suites = struct {
         s.dflash2_walk.deinit();
         s.dflash2_fast.deinit();
         s.sample.deinit();
+        s.small.deinit();
+        s.fp8.deinit();
+        s.route32.deinit();
     }
 
     pub fn slidingZeroUlp(s: *const Suites, seed: u64, only: ?[]const u8) !void {

@@ -84,6 +84,8 @@ pub const Kernels = struct {
     fp8: cuda.experts.Fp8Experts,
     /// TFQ3 routed experts (3/4/5-bit 2D-FWHT) when serving a TFQ3 checkpoint.
     tfq3: ?cuda.tfq3.Kernels = null,
+    /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
+    tfq5: ?cuda.tfq5.Kernels = null,
     expert_tile: ?cuda.experts_tile.Tile = null,
     /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
     gdn: Gdn,
@@ -109,11 +111,12 @@ pub const Kernels = struct {
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        const tile_index = @import("sys").environment.read(usize, "TF_FLASHNEXT_PROMPT_EXPERT_TILE", 0) catch return error.BadPromptExpertTile;
-        const tile_mode: cuda.experts_tile.Mode = @fromBackingInt(@intCast(tile_index));
+        // the setting's words 0, 1 and 2 are Mode's off, up and both, in order
+        const tile_mode: cuda.experts_tile.Mode = @fromBackingInt(@intCast(try @import("sys").environment.read(u32, "TF_FLASHNEXT_PROMPT_EXPERT_TILE", 0)));
         var k: Kernels = undefined;
         k.forms = Forms.resolve();
         k.tfq3 = null;
+        k.tfq5 = null;
         k.expert_tile = null;
         k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
         errdefer k.qmm.unload();
@@ -178,14 +181,22 @@ pub const Kernels = struct {
     }
 
     pub fn loadTfq3(k: *Kernels, d: *const cuda.Driver) !void {
-        if (k.tfq3 != null) return;
-        var tk_mod = try cuda.tfq3.Kernels.load(d);
-        errdefer tk_mod.unload();
-        try tk_mod.reserve(512 * 2560, 0, 64 * 10 * 640);
-        k.tfq3 = tk_mod;
+        if (k.tfq3 == null) {
+            var tk_mod = try cuda.tfq3.Kernels.load(d);
+            errdefer tk_mod.unload();
+            try tk_mod.reserve(512 * 2560, 0, 64 * 10 * 640);
+            k.tfq3 = tk_mod;
+        }
+        if (k.tfq5 == null) {
+            var tk5 = try cuda.tfq5.Kernels.load(d);
+            errdefer tk5.unload();
+            try tk5.reserveMoe(64 * 10 * 640);
+            k.tfq5 = tk5;
+        }
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.tfq5) |*t| t.unload();
         if (k.tfq3) |*t| t.unload();
         if (k.expert_tile) |*tile| tile.unload();
         k.fp8.unload();

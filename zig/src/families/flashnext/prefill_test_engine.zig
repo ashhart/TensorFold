@@ -41,6 +41,8 @@ pub const Fake = struct {
     target: lanes.fake.Fake = .{ .gpa = a },
     filling: std.AutoHashMapUnmanaged(*Stream, fill.State) = .empty,
     fill_grows: bool = false,
+    taps: bool = false,
+    calls: std.ArrayList([2]u32) = .empty, // each prompt call's start and rows
     complete: std.AutoHashMapUnmanaged(*Stream, Summary) = .empty,
     table: lanes.backend.Backend.VTable = undefined,
     barrier: bool = false,
@@ -106,6 +108,7 @@ pub const Fake = struct {
             f.abortPrompt(it.next().?.*);
         }
         f.filling.deinit(f.gpa);
+        f.calls.deinit(f.gpa);
         f.complete.deinit(f.gpa);
         f.target.deinit();
     }
@@ -191,6 +194,7 @@ pub const Fake = struct {
         f.bound = s;
         o.normalized = false;
         try history.appendSlice(f.gpa, s.prompt()[at..][0..n]);
+        try f.calls.append(f.gpa, .{ at, n });
         const parts: usize = if (n > 1) 2 else 1;
         for (0..parts) |k| {
             const span = try fill.piece(at, n, parts, k, s.prompt_len);

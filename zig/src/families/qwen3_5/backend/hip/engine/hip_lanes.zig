@@ -190,6 +190,7 @@ pub const Hip = struct {
             .exact_width = max_window,
             .gpu_tokens = false,
             .mtp = drafting,
+            .draft_kv = if (h.head) |head| .{ .bytes = head.k.len + head.v.len, .dtype = if (h.e.model().act == .bf16) .bf16 else .f16, .scope = .rank } else null,
             .speculate = drafting,
             .speculate_early = false,
             .drafts = @min(mtp.max_depth, h.e.o.policy.mtp.drafts),
@@ -551,6 +552,12 @@ test "Qwen HIP facts price plain rounds for a copies-only engine" {
     var test_engine: Engine = undefined;
     test_engine.o = .{};
     test_engine.o.policy.mtp.drafts = 3;
+    var view_: @import("../model/bridge.zig").Bridge = undefined;
+    view_.model.act = .f16;
+    test_engine.bridge = &view_;
+    var head: mtp.Head = undefined;
+    head.k.len = 96;
+    head.v.len = 32;
     var h: Hip = undefined;
     h.e = &test_engine;
     h.head = null;
@@ -561,9 +568,11 @@ test "Qwen HIP facts price plain rounds for a copies-only engine" {
     try std.testing.expect(facts.plain_guard);
     try std.testing.expect(facts.copy_guard);
     try std.testing.expect(!facts.mtp and !facts.speculate and !facts.draft_streams);
-    h.head = @ptrFromInt(@alignOf(mtp.Head));
+    try std.testing.expect(facts.draft_kv == null);
+    h.head = &head;
     const with_head = h.facts();
     try std.testing.expect(with_head.mtp and with_head.copy_guard);
+    try std.testing.expectEqual(@as(@FieldType(lanes.Model, "draft_kv"), .{ .bytes = 128, .dtype = .f16, .scope = .rank }), with_head.draft_kv);
     test_engine.o.policy.mtp.drafts = 0;
     const disabled_head = h.facts();
     try std.testing.expect(!disabled_head.mtp and disabled_head.copy_guard);

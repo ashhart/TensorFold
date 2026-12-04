@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import ts from 'typescript'
 import * as mcpClient from '../../../agent/mcp-client'
 import * as security from '../../../agent/security'
+import * as httpConfig from '../../../agent/mcp-http-config'
 import type { McpServerConfig } from '../../../agent/types'
 import * as confirmation from '../sensitive-confirmation'
 
@@ -27,6 +28,7 @@ function fixture(initial: McpServerConfig = base) {
   const dependencies: Record<string, unknown> = {
     '../../../agent/mcp-client': mcpClient,
     '../../../agent/security': security,
+    '../../../agent/mcp-http-config': httpConfig,
     '../../state': { store },
     '../audit': { auditEvent: async () => {}, requireSecurityRole: (required: string) => {
       if (role === 'viewer' || (required === 'owner' && role !== 'owner')) throw new Error(`${required} role required`)
@@ -100,7 +102,12 @@ await test('configuration changed during native approval cannot replace the appr
 
 const gateway = { image: `example.invalid/test@sha256:${'a'.repeat(64)}`, workdir: '/workspace', network: 'none' as const, readOnlyRootfs: true, envAllowlist: ['ROUTE'], mounts: [{ source: '/tmp', target: '/workspace', readOnly: true }] }
 const docker = { ...base, launchMode: 'docker_gateway' as const, dockerGateway: gateway }
+const http = mcpClient.createMcpServer({ ...base, transport: 'streamable_http', url: 'https://mcp.example.com/mcp',
+  headers: { Authorization: 'Bearer synthetic-secret' } })
 const changes: Array<[string, McpServerConfig, McpServerConfig]> = [
+  ['HTTP endpoint', http, { ...http, url: 'https://other.example.com/mcp' }],
+  ['HTTP authorization header', http, { ...http, headers: { authorization: 'Bearer changed' } }],
+  ['HTTP private network permission', http, { ...http, allowPrivateNetwork: true }],
   ['environment value', base, { ...base, env: { ROUTE: 'changed' } }],
   ['Docker image', docker, { ...docker, dockerGateway: { ...gateway, image: `example.invalid/test@sha256:${'b'.repeat(64)}` } }],
   ['Docker mount source', docker, { ...docker, dockerGateway: { ...gateway, mounts: [{ source: '/var/tmp', target: '/workspace', readOnly: true }] } }],

@@ -424,6 +424,7 @@ pub const HfText = struct {
         try context.put(a, "enable_thinking", .{ .bool = options.enable_thinking });
         if (options.reasoning_effort) |e| try context.put(a, "reasoning_effort", .{ .string = e });
         if (t.clear_thinking) |clear| try context.put(a, "clear_thinking", .{ .bool = options.clear_thinking orelse clear });
+        if (options.hidden_tools) |names| try context.put(a, "hidden_tools", try toStd(a, names));
         var diag: template.Diag = .{};
         const tools: std.json.Value = if (options.tools) |tl| try toStd(a, tl) else .null;
         const out = template.renderMarked(a, compiled, try toStd(a, messages), tools, .{ .object = context }, .{ .object = globals }, options.add_generation_prompt, &diag, options.message_starts) catch |e| {
@@ -583,6 +584,7 @@ test "chat_template_kwargs.clear_thinking: a bool, null as unset, anything else 
 
 test {
     _ = @import("hf_glm_vocab_test.zig");
+    _ = @import("hf_hidden_tools_test.zig");
     _ = @import("hf_eos_test.zig");
     _ = @import("hf_text_regex_test.zig");
     _ = @import("dory_chat_test.zig");

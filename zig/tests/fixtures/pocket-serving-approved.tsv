@@ -52,10 +52,10 @@ zig/src/families/flashnext/cuda_embed_main.zig	2b596788cccd420368fe803676e8ad45a
 zig/src/families/flashnext/cuda_lanes_restore_test.zig	cd9ece1d64c191b838aab7d24bf379d3940993e468def42e10d0bbd47810977a	0	1.1.2 increments 175 (#1034); approved 20 Oct 2026
 zig/src/families/flashnext/cuda_mix.zig	631ca986ab3a56cb55c51b1def31b0598a75cdfe4f85663019cfbc611301128c	0	1.1.2 increments S1 checkpoint security; approved 20 Oct 2026
 zig/src/families/flashnext/cuda_mtp.zig	df8e492728225ee871db6a2a9aab8ebed2772f517a7ddad60c3d2042dddd1c58	0	1.1.2 increments 158 (#1062), 162, 240 (#1046); approved 20 Oct 2026
-zig/src/families/flashnext/cuda_mtp_check.zig	a91bae9a4f774c71162e16d123ebac5fe69c61236a798c1559fc8be41ba5a245	0	1.1.2 increments 158 (#1062); approved 20 Oct 2026
+zig/src/families/flashnext/cuda_mtp_check.zig	f5dc61929bdc9e0e968bde9dfed00f3e761c50281b29663a0f139a773deafc0b	0	1.1.2 increments 158 (#1062); approved 20 Oct 2026; #3512 environment settings through the registry, accepted values unchanged
 zig/src/families/flashnext/cuda_mtp_load.zig	095c8b71f984a7810adb1fb5e6d13da4a9abdc438de08405b4ad82d3f51f56e9	0	1.1.2 increments 162; approved 20 Oct 2026
 zig/src/families/flashnext/cuda_mtp_ops.zig	87f342893e8748784a51a51eb8256596c334235182b44d1c91b3221053eb059d	0	1.1.2 increments 158 (#1062), 162, 240 (#1046); approved 20 Oct 2026
-zig/src/families/flashnext/cuda_ple.zig	fce2298a15e10c2434d6bd14e733fb8a6993143798be2e06ea91936bf230fcfb	0	1.1.2 increments 175 (#1034), S1 checkpoint security; approved 20 Oct 2026
+zig/src/families/flashnext/cuda_ple.zig	67a72c1b98802b07ea2fb136a52fac017b632eceb761315292102a890555b229	0	1.1.2 increments 175 (#1034), S1 checkpoint security; approved 20 Oct 2026; #3512 environment settings through the registry, accepted values unchanged
 zig/src/families/flashnext/cuda_ple_check.zig	e8b7cac1e0d3718f106482f6cff7375c0063e1757c46814bd40da435c83ba8ed	0	1.1.2 increments S1 checkpoint security; approved 20 Oct 2026
 zig/src/families/flashnext/cuda_prompt_wt.zig	8380e31b7b84ed00eedbb1c49598987508ac84538590e532ba77b1db82ae8925	0	1.1.2 increments S1 checkpoint security; approved 20 Oct 2026
 zig/src/families/flashnext/cuda_rank_media.zig	e5c268c8cf257934bb49fe401ba6213ea8b108258bbfd4d06edb990d568c3c2b	0	1.1.2 increments 176 (#1034); approved 20 Oct 2026

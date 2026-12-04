@@ -8,6 +8,7 @@ const platform = @import("sys");
 const Engine = engine.Engine;
 const DeviceBuffer = cuda.DeviceBuffer;
 const recurrent = @import("cuda_recurrent.zig");
+const kept_rows = @import("cuda_keep.zig");
 
 /// Rows a drafter's tap ring holds a stream behind a forward's rows (Engine.tapRows): its window at most.
 pub const tap_window = 2048;
@@ -127,6 +128,7 @@ fn beforeView(e: *const Engine, at: u64) DeviceBuffer {
 }
 
 pub const Cache = struct {
+    kept: kept_rows.Kept = .{}, // cuda_keep.zig: the kept states whose rows this cache still holds
     owner: ?*recurrent.Pool = null,
     log_lease: ?recurrent.Lease = null,
     before_lease: ?recurrent.Lease = null,

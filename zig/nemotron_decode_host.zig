@@ -91,8 +91,13 @@ test "decode attention: page offsets and table stay bound to the one-row paged t
     }
 }
 
-test "decode attention: only eligible paged verify segments serialize" {
+test "decode attention: eligible verify segments serialize with and without pages" {
     for ([_]bool{ false, true }) |verify| for ([_]bool{ false, true }) |paged| for ([_]bool{ false, true }) |lone| for ([_]bool{ false, true }) |tree| for ([_]bool{ false, true }) |gpu| {
-        try std.testing.expectEqual(verify and paged and !lone and !tree and !gpu, d.serialForSegment(verify, paged, lone, tree, gpu));
+        try std.testing.expectEqual(verify and !lone and !tree and !gpu, d.serialForSegment(verify, paged, lone, tree, gpu));
     };
+}
+
+test "decode attention: generation 13 keeps lone greedy drafts on host verification" {
+    try std.testing.expect(!d.gpuRoundEnabled(13));
+    for ([_]u32{ 0, 12, 14, 15, 16, 17 }) |generation| try std.testing.expect(d.gpuRoundEnabled(generation));
 }

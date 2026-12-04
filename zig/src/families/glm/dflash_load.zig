@@ -206,6 +206,9 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, ran
     const candidates = @import("dflash_candidates.zig").Layout.init(world, df.MAX_M, df.CW);
     try @import("dflash_load_owner.zig").acquire(gpa, dr, &tail, Tail, .{ .book = df.VOCAB * df.RANK, .ctx = df.MAX_CTX, .cand = candidates.host, .hidden = df.MAX_M * df.RANK });
     dr.log = try @import("sys").environment.read(u64, "TF_GLM_DFLASH2_LOG", dr.log);
+    dr.knobs = try @import("dflash_draw.zig").Knobs.read();
+    const kn = dr.knobs;
+    std.log.info("dflash2: TF_GLM_DRAFT_NOISE={d} TF_GLM_DRAFT_EDGE={d} TF_GLM_DRAFT_BETA={?d} TF_GLM_DRAFT_CUTS={any}", .{ kn.noise, kn.edge, kn.beta, kn.cuts[0..kn.n_cuts] });
     if (std.c.getenv("TF_GLM_DFLASH2_PROF") != null) dr.prof = io;
     std.log.info("dflash2: drafter from {s} (Apache-2.0), linears at {d} bits, {d:.2} GiB on the device", .{ dir, if (bits == 0) 16 else bits, @as(f64, @floatFromInt(l.at)) / (1 << 30) });
     return dr;

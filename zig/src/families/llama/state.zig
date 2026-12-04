@@ -78,7 +78,7 @@ pub const Cache = struct {
     }
 };
 
-pub const fields = [_][]const u8{ "ids", "resid", "x", "q", "qn", "att", "y", "gu", "act", "logits_all", "pm", "pl", "po", "wq" };
+pub const fields = [_][]const u8{ "ids", "resid", "x", "q", "qn", "att", "y", "gu", "act", "logits_all", "pm", "pl", "po", "wq", "tfq5_partials", "tfq5_xrot" };
 
 /// Bytes of each Scratch buffer for `rows` rows at once, in `fields` order.
 fn sizes(c: *const cfg.Config, rows: usize) [fields.len]usize {
@@ -87,11 +87,14 @@ fn sizes(c: *const cfg.Config, rows: usize) [fields.len]usize {
     const h = c.hidden;
     const qw = r * c.queryWidth() * 2;
     const partials = @as(usize, @min(r, window_rows)) * c.heads * max_blocks * 4; // decode attention's maxima, sums, outputs (fp32)
+    const max_proj = @max(@max(c.queryWidth(), c.intermediate), h);
+    const tfq5_p = if (c.weights == .tfq5) @as(usize, @min(r, 8)) * @max(max_proj, c.vocab) * 8 * 4 else 16;
+    const tfq5_xr = if (c.weights == .tfq5) r * max_proj * 2 else 16;
     return .{
         r * 4,                                       r * h * 2,                                                      r * h * 2,                    r * c.qkvWidth() * 2,
         qw,                                          qw,                                                             r * h * 2,                    r * 2 * c.intermediate * 2,
         r * c.intermediate * 2,                      @as(usize, @min(r, batch_rows)) * c.vocab * 2,                  if (prompt) 16 else partials, if (prompt) 16 else partials,
-        if (prompt) 16 else partials * cfg.head_dim, if (prompt and c.weights == .int4_g32) dequantBytes(c) else 16,
+        if (prompt) 16 else partials * cfg.head_dim, if (prompt and c.weights == .int4_g32) dequantBytes(c) else 16, tfq5_p,                       tfq5_xr,
     };
 }
 
@@ -122,6 +125,8 @@ pub const Scratch = struct {
     pl: mtl.Buffer,
     po: mtl.Buffer,
     wq: mtl.Buffer, // an int4 projection as bf16 for a prompt chunk's GEMM
+    tfq5_partials: mtl.Buffer, // Split-K fp32 partials for TFQ5 decode
+    tfq5_xrot: mtl.Buffer, // FWHT-128 rotated fp16 activations for TFQ5 NAX prefill
     rows: usize,
 
     /// Buffers for `rows` rows at once (batch_rows for decode, prompt_rows for prompt chunks).

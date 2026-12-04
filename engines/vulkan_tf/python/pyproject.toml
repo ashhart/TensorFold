@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vulkan-tf"
+version = "0.1.0"
+description = "TensorFold vulkan_tf - Bare-Metal Vulkan 1.2-1.4 LLM and VLM Engine (Zero ROCm/HIP/SDK)"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+
+[project.optional-dependencies]
+hub = ["huggingface_hub>=0.20"]
+
+[project.scripts]
+"vulkan-tf" = "vulkan_tf.generate:main"
+"vulkan-tf-serve" = "vulkan_tf.server:main"
+"vulkan-tf-convert" = "vulkan_tf.convert:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["vulkan_tf*"]

@@ -11,9 +11,9 @@ const Facts = api.execution_witness.Facts;
 /// Shard workers beside live serving: one, so a hash takes one core and one stream of reads from the decode.
 pub const workers = 1;
 
-/// Whether `o` may take a witness path before the weights load: the flag, one rank, text, nothing learned or drafted.
+/// Before weights load: the opt-in flag, one rank and text; no learning, drafting or steering.
 pub fn wanted(o: api.Open) bool {
-    return o.execution_witness and o.tp == 1 and o.vision == null and o.drafter == null and !o.slide and
+    return o.execution_witness and o.tp == 1 and o.vision == null and o.drafter == null and o.glp == null and !o.slide and
         o.record == null and o.learn == null and !o.recall and (o.mtp_drafts orelse 0) == 0;
 }
 

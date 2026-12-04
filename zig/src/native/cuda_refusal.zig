@@ -58,6 +58,14 @@ pub fn sm110Product(a: std.mem.Allocator, io: std.Io, o: api.Open, moss_image: b
 
 /// Flags refused whatever the family; null when `o` may open.
 pub fn backend(o: api.Open) ?[]const u8 {
+    if (std.mem.eql(u8, o.model_type, "sensenova_loop")) {
+        if (o.loops) |count| if (count < 1 or count > 4) return "--loops: SenseNova Loop accepts a count from 1 to 4";
+        if (o.vision != null) return "SenseNova Loop supports text only; image input and --vision are not supported";
+        if (o.drafter != null) return "--drafter: SenseNova Loop supports plain decoding only";
+        if (o.mtp_drafts != null or o.mtp_confidence != null) return "SenseNova Loop does not support MTP drafts";
+        if (o.slide or o.learn != null or o.learn_conversations or o.record != null) return "SenseNova Loop does not support learning or training";
+        if (o.tp != 1 or o.rank != 0) return "SenseNova Loop does not support pipeline stages or tensor-parallel ranks";
+    }
     if (std.mem.eql(u8, o.model_type, "deepseek_v4") or std.mem.eql(u8, o.model_type, "deepseek_v41"))
         return deepseek_release_message;
     const qwen_mtp = std.mem.eql(u8, o.model_type, "qwen3_5") or std.mem.eql(u8, o.model_type, "qwen3_5_moe");
@@ -81,7 +89,7 @@ pub fn backend(o: api.Open) ?[]const u8 {
     }
     if (o.policy.len > 0) return "--policy is not supported by this CUDA build";
     if (@import("disk_spill.zig").refusal(o, "")) |why| return why;
-    if (o.rope_yarn != null and !std.mem.eql(u8, o.model_type, "qwen3_5") and !std.mem.eql(u8, o.model_type, "qwen3_5_moe"))
+    if (o.rope_yarn != null and !std.mem.eql(u8, o.model_type, "qwen3_5") and !std.mem.eql(u8, o.model_type, "qwen3_5_moe") and !std.mem.eql(u8, o.model_type, "sensenova_loop"))
         return "--rope-yarn: this CUDA family has no YaRN rope; serve it without --rope-yarn";
     if (o.learn != null and !o.learn_conversations) return "--learn learns shared prompt prefixes on Macs only; CUDA keeps conversation states on disk with --learn-conversations: serve with it, or without --learn, --learn-dir or --learn-gib";
     if (o.speed_up != null) return "--speed-up links two Macs: serve without --speed-up on CUDA";
@@ -134,7 +142,11 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     // ahead of the drafter's and --learn-conversations' refusals (--spill-gib sets that flag), on a line of its own
     if (o.spill == .evicted and F != nemotron.native and @import("cuda_disk.zig").keptDisk(F) == null) return "--spill-gib keeps evicted states on disk for Nemotron, the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 only on CUDA: serve this model without it";
     // GLM's disk store writes every rank's part between passes and stages nothing at eviction (cuda_glm_disk.attach)
-    if (F == @import("glm_cuda").native and (o.spill != .off or o.keep != null)) return "--spill-gib and --checkpoint-slots: GLM-5.3-Flash on CUDA keeps states on disk with --learn-conversations alone; serve it without them";
+    if (@import("cuda_glm_disk.zig").serves(F) and (o.spill != .off or o.keep != null)) {
+        const name = if (F == @import("glm_cuda").native_dsa) "full GLM-5.3" else "GLM-5.3-Flash";
+        return std.fmt.comptimePrint("--spill-gib and --checkpoint-slots: {s} on CUDA keeps states on disk " ++
+            "with --learn-conversations alone; serve it without them", .{name});
+    }
     // a live-half keep holds one KDA half, and GLM's disk image holds both (cuda_disk_image.zig)
     if (F == @import("glm_cuda").native and o.learn_conversations and @import("glm_cuda").snapshots.layout.liveHalfEnabled())
         return "--learn-conversations and TF_GLM_KV_LIVE_HALF=1: GLM-5.3-Flash's disk image holds both KDA halves and a live-half keep one; serve without one of them";
@@ -142,12 +154,13 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
         if (@hasDecl(F, "drafter_refusal")) return F.drafter_refusal; // a family without an MTP head says so itself
         return "--drafter loads a separate drafter, and this CUDA family drafts with its own MTP head: serve without --drafter";
     }
-    if (o.learn_conversations and F != nemotron.native and F != @import("glm_cuda").native and @import("cuda_disk.zig").keptDisk(F) == null) return "--learn-conversations keeps conversation states on disk for Nemotron, GLM-5.3-Flash, the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 only on CUDA: serve this model without it";
+    if (o.learn_conversations and F != nemotron.native and !@import("cuda_glm_disk.zig").serves(F) and @import("cuda_disk.zig").keptDisk(F) == null) return "--learn-conversations keeps conversation states on disk for Nemotron, GLM-5.3 (Flash and full), the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 only on CUDA: serve this model without it";
     if (o.learn_conversations and o.tp > 1) if (@import("cuda_disk.zig").keptDisk(F)) |K| if (@hasDecl(K, "one_rank") and K.one_rank) return "--learn-conversations keeps one rank's states on disk for this CUDA family: serve without --tp or without --learn-conversations";
     if (o.kv8 and !(@hasDecl(F, "Options") and @hasField(F.Options, "kv8"))) return "--kv-cache fp8: this CUDA family keeps bf16 caches; serve without it";
     if (o.prompt_int8 and !(@hasDecl(F, "Options") and @hasField(F.Options, "prompt_int8"))) return "--prompt-precision int8: this CUDA family's prompt matmuls take bf16 inputs; serve without it";
+    if (o.loops != null and (F == qwen35.native or F == qwen35.native_moe)) return "--loops: this Qwen checkpoint has no recurrent loop";
     if (o.loops != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loops"))) return "--loops sets a looped model's recurrent passes (Dory's): this CUDA family has none; serve without it";
-    if (o.prompt_cache_gib != null and @import("cuda_kv_pool.zig").keepsNoPrompts(F)) return no_prompts;
+    if ((o.prompt_cache_gib orelse 0) > 0 and @import("cuda_kv_pool.zig").keepsNoPrompts(F)) return no_prompts;
     return null;
 }
 
@@ -305,6 +318,12 @@ test "--drafter opens only a family that takes one" {
     try std.testing.expect(family(Mtp, .{ .dir = "d", .model_type = "m" }) == null);
 }
 
+test "Inkling 2 Mini admits its external DFlash2 checkpoint" {
+    const F = @import("inkling2").native;
+    try std.testing.expect(F.takes_drafter);
+    try std.testing.expect(family(F, .{ .dir = "target", .model_type = F.model_type, .drafter = "dflash2" }) == null);
+}
+
 test "--kv-cache fp8 opens only a family whose options take it" {
     const Bf16 = struct {
         pub const Options = struct { context: usize };
@@ -370,6 +389,7 @@ test "--learn-conversations opens Nemotron, GLM-5.3-Flash and a family whose sta
     try std.testing.expectStringStartsWith(family(Other, .{ .dir = "d", .model_type = "m", .learn_conversations = true }) orelse "", "--learn-conversations keeps");
     try std.testing.expect(family(nemotron.native, .{ .dir = "d", .model_type = "nemotron_h", .learn_conversations = true }) == null);
     try std.testing.expect(family(@import("glm_cuda").native, .{ .dir = "d", .model_type = "glm5_next", .learn_conversations = true }) == null);
+    try std.testing.expect(family(@import("glm_cuda").native_dsa, .{ .dir = "d", .model_type = "glm_moe_dsa", .learn_conversations = true }) == null);
 }
 
 test "CUDA MTP controls respect window and probability bounds" {
@@ -411,17 +431,20 @@ test "prompt precision: int8 is refused unless a CUDA family consumes the option
     try std.testing.expect(family(Bf16, .{ .dir = "d", .model_type = "m" }) == null);
 }
 
-test "--prompt-cache-gib is refused by name for a family that keeps no prompts, and opens LFM2-MoE as before" {
+test "CUDA prompt cache admission: a promptless family accepts null and zero and refuses a positive budget" {
     const Promptless = struct {
         pub const keeps_no_prompts = true;
     };
     const Declined = struct {
         pub const keeps_no_prompts = false;
     };
-    const asked: api.Open = .{ .dir = "d", .model_type = "m", .prompt_cache_gib = 0 };
-    try std.testing.expectEqualStrings(no_prompts, family(Promptless, asked).?);
-    try std.testing.expect(family(Promptless, .{ .dir = "d", .model_type = "m" }) == null);
-    try std.testing.expect(family(Declined, asked) == null);
+    for ([_]?f64{ null, 0, 4 }) |gib| {
+        const asked: api.Open = .{ .dir = "d", .model_type = "m", .prompt_cache_gib = gib };
+        if ((gib orelse 0) > 0) {
+            try std.testing.expectEqualStrings(no_prompts, family(Promptless, asked).?);
+        } else try std.testing.expect(family(Promptless, asked) == null);
+        try std.testing.expect(family(Declined, asked) == null);
+    }
     try std.testing.expect(family(@import("lfm2_moe_cuda").native, .{ .dir = "d", .model_type = "lfm2_moe", .prompt_cache_gib = 4 }) == null);
 }
 
@@ -435,10 +458,28 @@ test "--spill-gib and --checkpoint-slots open the families with a disk image; GL
     const glm = @import("glm_cuda").native; // its states go to disk with --learn-conversations alone
     try std.testing.expectStringStartsWith(family(glm, spilled) orelse "", "--spill-gib keeps evicted states");
     const finish: api.Open = .{ .dir = "d", .model_type = "glm5_next", .learn = "/s", .learn_conversations = true, .spill = .finish };
-    try std.testing.expectStringStartsWith(family(glm, finish) orelse "", "--spill-gib and --checkpoint-slots: GLM");
     const slots: api.Open = .{ .dir = "d", .model_type = "glm5_next", .learn = "/s", .learn_conversations = true, .keep = 2 };
-    try std.testing.expectStringStartsWith(family(glm, slots) orelse "", "--spill-gib and --checkpoint-slots: GLM");
+    const flash = "--spill-gib and --checkpoint-slots: GLM-5.3-Flash ";
+    try std.testing.expectStringStartsWith(family(glm, finish) orelse "", flash);
+    try std.testing.expectStringStartsWith(family(glm, slots) orelse "", flash);
     try std.testing.expect(family(glm, .{ .dir = "d", .model_type = "glm5_next", .learn = "/s", .learn_conversations = true }) == null);
+    const full = @import("glm_cuda").native_dsa; // the same store, named apart from Flash
+    try std.testing.expectStringStartsWith(family(full, spilled) orelse "", "--spill-gib keeps evicted states");
+    const full_open: api.Open = .{
+        .dir = "d",
+        .model_type = "glm_moe_dsa",
+        .learn = "/s",
+        .learn_conversations = true,
+    };
+    var full_finish = full_open;
+    full_finish.spill = .finish;
+    var full_slots = full_open;
+    full_slots.keep = 2;
+    const named = family(full, full_finish) orelse "";
+    try std.testing.expectStringStartsWith(named, "--spill-gib and --checkpoint-slots: full GLM-5.3 ");
+    try std.testing.expect(std.mem.indexOf(u8, named, "Flash") == null);
+    try std.testing.expectEqualStrings(named, family(full, full_slots) orelse "");
+    try std.testing.expect(family(full, full_open) == null);
     const Other = struct {};
     try std.testing.expectStringStartsWith(family(Other, spilled) orelse "", "--spill-gib keeps evicted states");
     try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = "m", .keep = 2 }) orelse "", "--checkpoint-slots sets how many");
@@ -506,4 +547,37 @@ test "a rank outside its world and a world the family does not serve refuse by n
     try std.testing.expectEqualStrings("argument --rank: 1 is not below --tp 1", (try place(fnx, a, .{ .dir = "d", .model_type = "m", .rank = 1, .given = .{ .rank = true } })).?);
     try std.testing.expect(try place(fnx, a, .{ .dir = "d", .model_type = "m", .tp = 2, .rank = 1, .given = .{ .tp = true, .rank = true } }) == null);
     try std.testing.expect(try place(fnx, a, .{ .dir = "d", .model_type = "m" }) == null);
+}
+
+test "SenseNova loop: CUDA rejects unsupported modes" {
+    const base: api.Open = .{ .dir = "d", .model_type = "sensenova_loop" };
+    try std.testing.expect(backend(base) == null);
+    var o = base;
+    o.vision = .{};
+    try std.testing.expectStringStartsWith(backend(o).?, "SenseNova Loop supports text only");
+    o = base;
+    o.drafter = "draft";
+    try std.testing.expectStringStartsWith(backend(o).?, "--drafter");
+    o = base;
+    o.mtp_drafts = 1;
+    try std.testing.expectStringStartsWith(backend(o).?, "SenseNova Loop does not support MTP");
+    o = base;
+    o.slide = true;
+    try std.testing.expectStringStartsWith(backend(o).?, "SenseNova Loop does not support learning");
+    o = base;
+    o.learn_conversations = true;
+    try std.testing.expectStringStartsWith(backend(o).?, "SenseNova Loop does not support learning");
+    o = base;
+    o.tp = 2;
+    try std.testing.expectStringStartsWith(backend(o).?, "SenseNova Loop does not support pipeline");
+    o = base;
+    o.rank = 1;
+    try std.testing.expectStringStartsWith(backend(o).?, "SenseNova Loop does not support pipeline");
+    o = base;
+    o.loops = 2;
+    try std.testing.expect(family(qwen35.native_loop, o) == null);
+    o.loops = 0;
+    try std.testing.expectStringStartsWith(backend(o).?, "--loops:");
+    o.loops = 5;
+    try std.testing.expectStringStartsWith(backend(o).?, "--loops:");
 }

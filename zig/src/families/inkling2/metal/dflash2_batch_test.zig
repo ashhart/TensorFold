@@ -2,6 +2,10 @@
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
+const lane_projection = @import("../../../core/lane_projection.zig");
+const row_projection = @import("../../../core/row_projection.zig");
+const affine4 = @import("../../../core/affine4.zig");
+const affine4_lane = @import("../../../core/affine4_lane.zig");
 const lanes = @import("lanes");
 const sources = @import("kernel_sources");
 const ck = @import("../../../core/checkpoint_metal.zig");
@@ -17,7 +21,7 @@ const q4 = @import("draft_head_q4.zig");
 const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 
 pub fn bf16(v: f32) u16 {
-    return core.affine4.asBf16(v);
+    return affine4.asBf16(v);
 }
 
 fn fillBf16Tile(rng: std.Random, slice: []u16, cols: usize, scale: f32) void {
@@ -121,7 +125,7 @@ pub const SyntheticRig = struct {
         return buf;
     }
 
-    fn makeLinear(rig: *SyntheticRig, n: usize, k: usize, rng: std.Random, copies: ?*prepared.Copies, order: ?core.lane_projection.RegOrder, key_seed: usize) !w.Linear {
+    fn makeLinear(rig: *SyntheticRig, n: usize, k: usize, rng: std.Random, copies: ?*prepared.Copies, order: ?lane_projection.RegOrder, key_seed: usize) !w.Linear {
         const buf = try rig.allocFilled(n * k, rng, 0.2);
         const t = makeTensor(buf, 0, &.{ n, k });
         const key = @intFromPtr(buf.contents()) +% key_seed;
@@ -137,9 +141,9 @@ pub const SyntheticRig = struct {
         const rng = prng.random();
         var copies: ?prepared.Copies = if (bits == 4) .{ .gpa = rig.gpa } else null;
         errdefer if (copies) |*c| c.deinit();
-        const order = if (bits == 4 and use_tu) try core.lane_projection.RegOrder.init(rig.device) else null;
+        const order = if (bits == 4 and use_tu) try lane_projection.RegOrder.init(rig.device) else null;
         defer if (order) |o| o.deinit();
-        if (bits == 4 and !use_tu) copies.?.simd = try core.row_projection.simd.Pipelines.load(rig.device);
+        if (bits == 4 and !use_tu) copies.?.simd = try row_projection.simd.Pipelines.load(rig.device);
         const cp: ?*prepared.Copies = if (copies) |*c| c else null;
 
         const fc = try rig.makeLinear(w.hidden, w.taps_n * w.hidden, rng, cp, order, 1);
@@ -242,9 +246,9 @@ fn verifyProjectionExactness(device: mtl.Device, queue: mtl.Queue, dense: *const
     var copies: ?prepared.Copies = if (bits == 4) .{ .gpa = gpa } else null;
     defer if (copies) |*c| c.deinit();
     if (bits == 4) {
-        const order = if (use_tu) try core.lane_projection.RegOrder.init(device) else null;
+        const order = if (use_tu) try lane_projection.RegOrder.init(device) else null;
         defer if (order) |o| o.deinit();
-        if (!use_tu) copies.?.simd = try core.row_projection.simd.Pipelines.load(device);
+        if (!use_tu) copies.?.simd = try row_projection.simd.Pipelines.load(device);
         try copies.?.addBf16(device, order, 1, n, k, w_buf.slice(u16, n * k));
     }
 

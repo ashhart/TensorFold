@@ -33,7 +33,7 @@ import { getModelContextWindow, recommendedKeepRecent } from './model-context-wi
 import { buildContextFragment, contextEpoch, estimateTextTokens, fragmentStat, toolOutputSpillPath, TOOL_OUTPUT_MAX_CHARS, type ContextFragmentStat } from './context-governance'
 import { compressToolOutput, rememberPreparedToolOutput } from './tool-output-compression'
 import { prePassCompact } from './compaction-prepass.ts'
-import { contentText } from './content.ts'
+import { contentText, withMcpImages } from './content.ts'
 import { harvestMemoryCandidates, authoredMemoryMessages } from './memory-harvest'
 import { INCOGNITO_PERSISTENT_TOOLS } from './incognito'
 import { VONTRA_STYLE_PROMPT, ensureTensorFoldStudioStylePrompt } from './prompt-style'
@@ -1869,7 +1869,7 @@ export async function runAgent(deps: RunDeps): Promise<void> {
       const turnSchemas = modelToolSchemas()
       const turnBuiltinToolNames = new Set<string>(builtinToolSchemas().map((schema: any) => schema.function?.name).filter(Boolean))
       const toolResults = new Map<string, ApiMessage>()
-      const recordToolResult = (call: ToolCall, name: string, content: string, prepared = false) => {
+      const recordToolResult = (call: ToolCall, name: string, content: ApiMessage['content'], prepared = false) => {
         const message: ApiMessage = { role: 'tool', tool_call_id: call.id, name, content }
         toolResults.set(call.id, prepared ? rememberPreparedToolOutput(message) : message)
       }
@@ -2312,7 +2312,7 @@ export async function runAgent(deps: RunDeps): Promise<void> {
           emitGuardWarning(`no-progress:${progressKey}`, progressNote)
           if (progressNote) toolContent = `${toolContent}${progressNote}`
         }
-        recordToolResult(call, call.function.name, wrapUntrustedToolOutput(call.function.name, toolContent), true)
+        recordToolResult(call, call.function.name, withMcpImages(wrapUntrustedToolOutput(call.function.name, toolContent), result.images), true)
         } finally {
           if (dispatchedMutation && !toolConfirmed) recovery.toolUncertain()
           recovery.end(`tool:${call.id}`)

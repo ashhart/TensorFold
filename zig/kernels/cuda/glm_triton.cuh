@@ -4,10 +4,12 @@
 #include <cuda_bf16.h>
 #include <stdint.h>
 
+#include "common/glue_math.cuh"
+
 namespace glm_triton {
 
-__device__ __forceinline__ float bf(__nv_bfloat16 v) { return __bfloat162float(v); }
-__device__ __forceinline__ float rbf(float v) { return __bfloat162float(__float2bfloat16_rn(v)); }
+using tf_glue::bf;
+using tf_glue::rbf;
 
 __device__ __forceinline__ float sqrt_approx(float x) {
   float y;
@@ -43,7 +45,7 @@ __device__ __forceinline__ float exp_approx(float x) {
 // tl.sum over a block: a butterfly over each warp, then over the warps' partials in the first NW lanes of warp 0.
 template <int NW>
 __device__ __forceinline__ float block_sum(float acc, float* smem) {
-  for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+  acc = tf_common::warp_sum(acc);
   if (NW == 1) return acc;
   if ((threadIdx.x & 31) == 0) smem[threadIdx.x >> 5] = acc;
   __syncthreads();

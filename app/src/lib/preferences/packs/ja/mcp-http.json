@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "ローカルまたは HTTP の MCP サーバーを追加すると、チャットやコードの実行でツールを利用できます。",
+  "Add header": "ヘッダーを追加",
+  "Allow private network access": "プライベートネットワークへのアクセスを許可",
+  "Connect a local process or a Streamable HTTP endpoint.": "ローカルプロセスまたは Streamable HTTP エンドポイントに接続します。",
+  "Header name": "ヘッダー名",
+  "Header value": "ヘッダー値",
+  "Local process (stdio)": "ローカルプロセス（stdio）",
+  "MCP endpoint URL": "MCP エンドポイント URL",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "公開エンドポイントには HTTPS が必要です。ローカルまたは LAN のサーバーにはプライベートアクセスを有効にしてください。",
+  "Request headers": "リクエストヘッダー",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "保存済みのヘッダー値は非表示のままです。エンドポイントを変更した場合は再入力してください。"
+}

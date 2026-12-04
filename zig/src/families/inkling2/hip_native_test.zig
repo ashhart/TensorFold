@@ -94,3 +94,27 @@ test "inkling2 hip refusals: one rank's text settings pass" {
 test "inkling2 hip refusals: the shared HIP refusals still follow the family's" {
     try t.expectEqualStrings("--rope-yarn: the native HIP engine has no YaRN rope; serve without --rope-yarn, or on CUDA", why(with("rope_yarn", @as(f64, 4.0))));
 }
+
+test "inkling2 hip refusals: validateConfig accepts ModelOpt NVFP4 and refuses EXL3 Mini v1 and v2" {
+    const config = @import("config.zig");
+    const mini_json = @import("config_test.zig").mini;
+    var why_ok: config.Why = .{};
+    const ok = try config.parse(t.allocator, mini_json, &why_ok);
+    try F.validateConfig(&ok);
+    const from =
+        \\  "quantization_config": {
+        \\    "quant_method": "modelopt",
+        \\    "quant_algo": "NVFP4"
+        \\  }
+    ;
+    for ([_][]const u8{ "inkling2-mini-exl3-v1", "inkling2-mini-exl3-v2" }) |fmt| {
+        const to = try std.fmt.allocPrint(t.allocator, "  \"quantization_config\": {{\n    \"quant_method\": \"exl3\",\n    \"format\": \"{s}\"\n  }}", .{fmt});
+        defer t.allocator.free(to);
+        const edited = try std.mem.replaceOwned(u8, t.allocator, mini_json, from, to);
+        defer t.allocator.free(edited);
+        var why_exl3: config.Why = .{};
+        const exl3 = try config.parse(t.allocator, edited, &why_exl3);
+        try t.expectEqual(config.Quant.exl3_mini_v1, exl3.quant);
+        try t.expectError(error.UnsupportedQuant, F.validateConfig(&exl3));
+    }
+}

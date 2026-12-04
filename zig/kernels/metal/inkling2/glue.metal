@@ -68,7 +68,7 @@ kernel void tf_inkling2_embed_norm(
 }
 
 struct InkARArgs { uint sources, queries, rows, blocks_stride, partial_stride, out_stride; };
-struct InkCachedARArgs { uint sources, queries; };
+struct InkCachedARArgs { uint sources, queries, rows, blocks_stride, partial_stride, inv_stride, out_stride, role_stride; };
 struct InkBlockInvRmsArgs { uint rows, slot; };
 inline float ink_partial_inv_rms(float ss, uint t, uint lane, threadgroup float* red) {
   const float reduced = simd_sum(ss);
@@ -105,7 +105,7 @@ inline float ink_reg_value(
 inline void ink_ar_finish(
     const device bfloat* blocks, const device float* partial,
     const device float* queries, device float* out,
-    uint sources, uint q, uint t, uint lane,
+    uint sources, uint q, uint out_query_stride, uint t, uint lane,
     threadgroup float* dots, threadgroup float* means, threadgroup float* weights) {
   for (uint s = 0; s < sources; ++s) {
     float dot = 0.0f;
@@ -122,7 +122,7 @@ inline void ink_ar_finish(
     float acc = 0.0f;
     for (uint s = 0; s < sources; ++s)
       acc += weights[s] * (ink_value(blocks, partial, s, sources, d) * means[s]);
-    out[size_t(q) * 2304 + d] = acc;
+    out[size_t(q) * out_query_stride + d] = acc;
   }
 }
 inline void ink_ar_finish_regs(
@@ -180,7 +180,7 @@ kernel void tf_inkling2_ar(
     means[s] = precise::rsqrt(precise::divide(ss, 2304.0f) + INKLING_EPS);
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  ink_ar_finish(blocks, partial, queries, out, a.sources, q, t, lane, red + 40, means, weights);
+  ink_ar_finish(blocks, partial, queries, out, a.sources, q, 2304, t, lane, red + 40, means, weights);
 }
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tf_inkling2_block_inv_rms(
@@ -200,12 +200,17 @@ kernel void tf_inkling2_block_inv_rms(
 }
 [[max_total_threads_per_threadgroup(256)]]
 kernel void tf_inkling2_cached_ar(
-    const device bfloat* blocks [[buffer(0)]], const device float* partial [[buffer(1)]],
-    const device float* block_inv_rms [[buffer(2)]], const device float* queries [[buffer(3)]],
-    device float* out [[buffer(4)]], constant InkCachedARArgs& a [[buffer(5)]],
-    uint t [[thread_position_in_threadgroup]], uint q [[threadgroup_position_in_grid]],
+    const device bfloat* blocks_base [[buffer(0)]], const device float* partial_base [[buffer(1)]],
+    const device float* inv_base [[buffer(2)]], const device float* queries [[buffer(3)]],
+    device float* out_base [[buffer(4)]], constant InkCachedARArgs& a [[buffer(5)]],
+    uint t [[thread_index_in_threadgroup]], uint2 at [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]) {
-  if (q >= a.queries || a.sources == 0 || a.sources > 5) return;
+  const uint q = at.x, row = at.y;
+  if (q >= a.queries || row >= a.rows || a.sources == 0 || a.sources > 5) return;
+  const device bfloat* blocks = blocks_base + size_t(row) * a.blocks_stride;
+  const device float* partial = partial_base + size_t(row) * a.partial_stride;
+  const device float* block_inv_rms = inv_base + size_t(row) * a.inv_stride;
+  device float* out = out_base + size_t(row) * a.out_stride;
   threadgroup float red[8], dots[5 * 8], means[5], weights[5];
   if (t + 1 < a.sources) means[t] = block_inv_rms[t];
   float ss = 0.0f;
@@ -216,7 +221,7 @@ kernel void tf_inkling2_cached_ar(
   const float inv = ink_partial_inv_rms(ss, t, lane, red);
   if (t == 0) means[a.sources - 1] = inv;
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  ink_ar_finish(blocks, partial, queries, out, a.sources, q, t, lane, dots, means, weights);
+  ink_ar_finish(blocks, partial, queries, out, a.sources, q, a.role_stride, t, lane, dots, means, weights);
 }
 struct InkAttnPartialArArgs { uint rows, sources, boundary; };
 [[max_total_threads_per_threadgroup(256)]]

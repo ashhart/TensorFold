@@ -2,8 +2,12 @@
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
+const lane_projection = @import("../../../core/lane_projection.zig");
+const row_projection = @import("../../../core/row_projection.zig");
+const affine4 = @import("../../../core/affine4.zig");
+const affine4_lane = @import("../../../core/affine4_lane.zig");
 const ck = @import("../../../core/checkpoint_metal.zig");
-const simd = core.row_projection.simd;
+const simd = row_projection.simd;
 
 pub const Ref = @import("inkling2_metal_ref").Ref;
 const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -34,7 +38,7 @@ pub const Tiled = struct {
     n: usize,
     k: usize,
 
-    pub fn init(device: mtl.Device, p: core.affine4.Prepared) !Tiled {
+    pub fn init(device: mtl.Device, p: affine4.Prepared) !Tiled {
         const w = try device.buffer(p.words.len * 4, opts);
         errdefer w.deinit();
         const scales = try device.buffer(p.scales.len * 2, opts);
@@ -60,7 +64,7 @@ pub const Tiled = struct {
 /// Every linear's 4-bit copy, keyed by tensor name hash (keyOf): lane adapters with tensor units, else SIMD tiles.
 pub const Copies = struct {
     gpa: std.mem.Allocator,
-    adapters: std.AutoHashMapUnmanaged(usize, core.affine4_lane.Adapter) = .empty,
+    adapters: std.AutoHashMapUnmanaged(usize, affine4_lane.Adapter) = .empty,
     tiled: std.AutoHashMapUnmanaged(usize, Tiled) = .empty,
     simd: ?simd.Pipelines = null,
 
@@ -98,7 +102,7 @@ pub const Copies = struct {
         if (use_tensor_units and !device.tensorUnits()) return error.TensorUnitsRequired;
         var c: Copies = .{ .gpa = gpa };
         errdefer c.deinit();
-        const order = if (use_tensor_units) try core.lane_projection.RegOrder.init(device) else null;
+        const order = if (use_tensor_units) try lane_projection.RegOrder.init(device) else null;
         defer if (order) |o| o.deinit();
         if (!use_tensor_units) c.simd = try simd.Pipelines.load(device);
         var rows: std.ArrayList(u16) = .empty;
@@ -125,19 +129,19 @@ pub const Copies = struct {
         return c;
     }
 
-    pub fn addBf16(c: *Copies, device: mtl.Device, order: ?core.lane_projection.RegOrder, key: usize, n: usize, k: usize, rows: []const u16) !void {
+    pub fn addBf16(c: *Copies, device: mtl.Device, order: ?lane_projection.RegOrder, key: usize, n: usize, k: usize, rows: []const u16) !void {
         var shape: [core.safetensors.max_rank]usize = @splat(1);
         shape[0] = n;
         shape[1] = k;
         return c.one(device, order, key, .bf16, shape, rows);
     }
 
-    fn one(c: *Copies, device: mtl.Device, order: ?core.lane_projection.RegOrder, key: usize, dtype: ck.DType, shape: [core.safetensors.max_rank]usize, rows: []const u16) !void {
+    fn one(c: *Copies, device: mtl.Device, order: ?lane_projection.RegOrder, key: usize, dtype: ck.DType, shape: [core.safetensors.max_rank]usize, rows: []const u16) !void {
         if (dtype != .bf16 or shape[0] % 32 != 0 or shape[1] % 64 != 0) return error.DraftPreparationUnqualified;
-        var words = try core.affine4.prepare(c.gpa, rows, shape[0], shape[1]);
+        var words = try affine4.prepare(c.gpa, rows, shape[0], shape[1]);
         defer words.deinit();
         if (order) |o| {
-            const adapter = try core.affine4_lane.Adapter.init(c.gpa, device, words, try split(shape[0], shape[1]), o);
+            const adapter = try affine4_lane.Adapter.init(c.gpa, device, words, try split(shape[0], shape[1]), o);
             errdefer adapter.deinit();
             if (try c.adapters.fetchPut(c.gpa, key, adapter)) |old| old.value.deinit();
         } else {
@@ -186,7 +190,7 @@ pub const Copies = struct {
             e.setValue(@as(i32, @intCast(stride)), 3);
             e.dispatchThreads(.{ .width = stride * groups }, .{ .width = 256 });
             e.barrier();
-            const sums: core.lane_projection.Sums = .{ .ref = .{ .buf = sums_buf }, .stride = stride };
+            const sums: lane_projection.Sums = .{ .ref = .{ .buf = sums_buf }, .stride = stride };
             for (items) |item| {
                 const adapter = c.adapters.get(item.key).?;
                 try adapter.projection.encodeSums(
@@ -259,7 +263,7 @@ fn writeFixture(a: std.mem.Allocator, tmp: *std.testing.TmpDir, entries: []const
 }
 
 fn fillRandomBf16(rng: std.Random, buf: []u16, scale: f32) void {
-    for (buf) |*v| v.* = core.affine4.asBf16((rng.float(f32) * 2.0 - 1.0) * scale);
+    for (buf) |*v| v.* = affine4.asBf16((rng.float(f32) * 2.0 - 1.0) * scale);
 }
 
 fn checkProjection(device: mtl.Device, queue: mtl.Queue, copies: *const Copies, key: usize, w_bf16: []const u16, n: usize, k: usize, rows: usize, x_off_rows: usize) !void {
@@ -273,7 +277,7 @@ fn checkProjection(device: mtl.Device, queue: mtl.Queue, copies: *const Copies, 
     const x_slice = x_buf.slice(u16, total_x_rows * k);
     fillRandomBf16(prng.random(), x_slice, 0.5);
 
-    var q4 = try core.affine4.prepare(gpa, w_bf16, n, k);
+    var q4 = try affine4.prepare(gpa, w_bf16, n, k);
     defer q4.deinit();
 
     const pool = mtl.objc.Pool.push();
@@ -297,18 +301,18 @@ fn checkProjection(device: mtl.Device, queue: mtl.Queue, copies: *const Copies, 
             var ref_bf16: f32 = 0;
             var ref_q4: f32 = 0;
             for (0..groups) |g| {
-                const sc = core.affine4.asFloat(q4.scales[col * groups + g]);
-                const bi = core.affine4.asFloat(q4.biases[col * groups + g]);
+                const sc = affine4.asFloat(q4.scales[col * groups + g]);
+                const bi = affine4.asFloat(q4.biases[col * groups + g]);
                 for (0..64) |i| {
                     const idx = g * 64 + i;
-                    const xv = core.affine4.asFloat(xr[idx]);
-                    const wv = core.affine4.asFloat(w_bf16[col * k + idx]);
+                    const xv = affine4.asFloat(xr[idx]);
+                    const wv = affine4.asFloat(w_bf16[col * k + idx]);
                     ref_bf16 += xv * wv;
                     const code = (q4.words[(col * groups + g) * 8 + i / 8] >> @intCast(4 * (i % 8))) & 0xf;
                     ref_q4 += xv * (sc * @as(f32, @floatFromInt(code)) + bi);
                 }
             }
-            const got_v = core.affine4.asFloat(got[r * n + col]);
+            const got_v = affine4.asFloat(got[r * n + col]);
             max_q4_err = @max(max_q4_err, @abs(@as(f64, got_v) - @as(f64, ref_q4)));
             const diff = @as(f64, got_v) - @as(f64, ref_bf16);
             sq_err += diff * diff;

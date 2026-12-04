@@ -10,6 +10,8 @@ pub const Owned = struct {
     tfq3: ?cuda.tfq3.OwnedMoeLayer = null,
     tfq3_tables: ?cuda.DeviceBuffer = null,
     tfq4_tables: ?cuda.tfq4.UploadedTables = null,
+    tfq5: ?cuda.tfq5.OwnedMoeLayer = null,
+    tfq5_tables: ?cuda.tfq5.UploadedTables = null,
     shared: [3]wt.Q4,
     rank: usize,
     world: usize,
@@ -18,6 +20,8 @@ pub const Owned = struct {
     shared_width: usize = wt.moe_w,
 
     pub fn free(self: *Owned) void {
+        if (self.tfq5) |*t| t.deinit();
+        if (self.tfq5_tables) |*t| t.deinit();
         if (self.tfq3) |*t| t.deinit();
         if (self.tfq4_tables) |*b| b.free();
         if (self.tfq3_tables) |*b| b.free();

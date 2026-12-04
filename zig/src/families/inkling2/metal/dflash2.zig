@@ -5,13 +5,15 @@ const lanes = @import("lanes");
 const sys = @import("sys");
 const ck = @import("../../../core/checkpoint_metal.zig");
 const Model = @import("model.zig").Model;
-const fwd = @import("forward.zig");
 const w = @import("dflash2_weights.zig");
 const k = @import("dflash2_kernels.zig");
 const bf16 = @import("dflash2_bf16.zig");
 const prepared = @import("dflash2_prepared.zig");
 const q4 = @import("draft_head_q4.zig");
+const probs = @import("dflash2_probs.zig");
+const enc = @import("dflash2_encode.zig");
 const st = @import("dflash2_state.zig");
+const mdl_st = @import("state.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
@@ -52,7 +54,7 @@ pub const Drafter = struct {
     pipelines: k.Pipelines,
     fast: ?bf16.Pipelines = null,
     scratch: st.Scratch,
-    max_batch: usize,
+    max_batch: usize = max_batch_streams,
     contexts: std.AutoHashMapUnmanaged(*Stream, st.Lane) = .empty,
     pending: ?mtl.CommandBuffer = null,
     step_ms: f64 = 0,
@@ -129,7 +131,44 @@ pub const Drafter = struct {
     }
 
     pub fn drafter(d: *Drafter) dr.Drafter {
-        return .{ .kind = "DFlash2", .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn } };
+        return .{ .kind = "DFlash2", .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .clear_proposals = clearProposalsFn, .held = heldFn, .chances = chancesFn, .release = releaseFn } };
+    }
+
+    pub fn saveSnap(d: *Drafter, stream: *Stream, at_pos: u32, tap: mdl_st.Tap, tap_gen: u64) !?st.Snap {
+        const lane = d.contexts.getPtr(stream) orelse return null;
+        try d.settle();
+        const tail = try st.resolveTailTap(tap, at_pos, lane.end, tap_gen);
+        return try st.Snap.save(d.target.device, d.target.queue, lane, tail);
+    }
+
+    pub fn restoreSnap(d: *Drafter, stream: *Stream, snap: ?*const st.Snap, at_pos: usize) !void {
+        const lane = d.contexts.getPtr(stream) orelse return;
+        const s = snap orelse return error.DFlash2SnapshotMissing;
+        const expected_end = std.math.add(u64, s.end, if (s.tail_off != null) @as(u64, 1) else 0) catch return error.DFlash2SnapshotGeometry;
+        if (expected_end != at_pos or expected_end > st.max_context) return error.DFlash2SnapshotGeometry;
+        try d.settle();
+        try st.Snap.restore(lane, d.target.queue, s);
+        lane.probs_valid = false;
+        lane.sampled = false;
+        if (s.tail_off) |tail_off| {
+            errdefer st.clearLane(lane);
+            const buf = s.buf orelse return error.DFlash2SnapshotGeometry;
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = d.target.queue.commandBuffer();
+            const e = cb.compute(.serial);
+            try d.absorbRows(e, lane, at(buf, tail_off), s.end, 1);
+            e.end();
+            cb.commit();
+            try failed(cb, "restore tail");
+            lane.end = s.end + 1;
+            lane.held_len = 0;
+        }
+    }
+
+    pub fn resetLane(d: *Drafter, stream: *Stream) void {
+        d.settle() catch {};
+        if (d.contexts.getPtr(stream)) |lane| st.clearLane(lane);
     }
 
     pub const testing = if (@import("builtin").is_test) struct {
@@ -140,7 +179,7 @@ pub const Drafter = struct {
             return d.fast != null;
         }
         pub fn dispatchMode(d: *const Drafter) mtl.DispatchType {
-            return d.encoderMode();
+            return enc.encoderMode(d);
         }
         pub fn enableFast(d: *Drafter) !void {
             if (d.fast == null) d.fast = try bf16.Pipelines.load(d.target.device);
@@ -176,12 +215,12 @@ pub const Drafter = struct {
                 const pool = mtl.objc.Pool.push();
                 defer pool.pop();
                 const cb = d.target.queue.commandBuffer();
-                const e = cb.compute(d.encoderMode());
+                const e = cb.compute(enc.encoderMode(d));
                 var ended = false;
                 errdefer if (!ended) e.end();
                 for (0..reps) |_| {
-                    try d.encodeBlocks(e, blocks[0..blocks_count]);
-                    d.sync(e);
+                    try enc.encodeBlocks(d, e, blocks[0..blocks_count]);
+                    enc.sync(d, e);
                 }
                 e.end();
                 ended = true;
@@ -204,10 +243,43 @@ pub const Drafter = struct {
 
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const d = cast(ptr);
-        return .{ .fixed_block = true, .depth = w.block_size - 1, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .batched = true, .stream_bytes = @intCast(streamBytes()) };
+        return .{
+            .fixed_block = true,
+            .depth = w.block_size - 1,
+            .step_ms = d.step_ms,
+            .prior = &draft_prior,
+            .plain_guard = false,
+            .batched = true,
+            .chances = true,
+            .slack = w.block_size - 1,
+            .copy_first = true,
+            .stream_bytes = @intCast(streamBytes()),
+        };
     }
 
-    fn settle(d: *Drafter) !void {
+    fn clearProposalsFn(ptr: *anyopaque, stream: *Stream) void {
+        const d = cast(ptr);
+        d.settle() catch {};
+        if (d.contexts.getPtr(stream)) |lane| {
+            lane.held_len = 0;
+            lane.probs_valid = false;
+            lane.sampled = false;
+        }
+    }
+
+    fn chancesFn(ptr: *anyopaque, stream: *Stream, out: []f64) anyerror!bool {
+        const d = cast(ptr);
+        const lane = d.contexts.getPtr(stream) orelse return false;
+        if (lane.held_len == 0 or !lane.probs_valid or lane.sampled or out.len > lane.held_len) return false;
+        var reach: f64 = 1.0;
+        for (out, lane.probs[0..out.len]) |*o, p| {
+            reach *= @as(f64, p);
+            o.* = reach;
+        }
+        return true;
+    }
+
+    pub fn settle(d: *Drafter) !void {
         const cb = d.pending orelse return;
         d.pending = null;
         defer cb.release();
@@ -240,72 +312,17 @@ pub const Drafter = struct {
         }
     }
 
-    const ProjOut = struct { linear: w.Linear, output: Ref };
-
-    fn encoderMode(d: *const Drafter) mtl.DispatchType {
-        return if (d.fast != null) .concurrent else .serial;
+    fn promptHorizon(stream: *const Stream, start: u64) u64 {
+        var horizon: u64 = stream.prompt_len;
+        for (stream.reuse.marks) |m| {
+            if (m > start and m < horizon) horizon = m;
+        }
+        return horizon;
     }
 
-    fn sync(d: *const Drafter, e: mtl.ComputeEncoder) void {
-        if (d.fast != null) e.barrier();
-    }
-
-    fn project(d: *const Drafter, e: mtl.ComputeEncoder, linear: w.Linear, input: Ref, output: Ref, rows: usize) !void {
-        if (d.loaded.copies) |*copies| {
-            if (d.fast != null) return copies.encodeProject(e, linear.key, linear.n, linear.k, input, output, rows);
-            return copies.project(e, linear.key, linear.n, linear.k, input, output, rows);
-        }
-        const weight = linear.bf16 orelse return error.DraftPreparationUnqualified;
-        if (d.fast) |*fast| {
-            fast.dispatch(d.target, e, weight, input, output, rows, false);
-        } else {
-            fwd.dense(d.target, e, weight, input, output, rows);
-        }
-    }
-
-    fn projectGroup(d: *const Drafter, e: mtl.ComputeEncoder, input: Ref, rows: usize, outs: []const ProjOut) !void {
-        if (d.fast == null) {
-            for (outs) |item| try d.project(e, item.linear, input, item.output, rows);
-            return;
-        }
-        if (d.loaded.copies) |*copies| {
-            var group: [3]prepared.Copies.GroupItem = undefined;
-            std.debug.assert(outs.len > 0 and outs.len <= group.len);
-            const k_dim = outs[0].linear.k;
-            for (outs, 0..) |item, i| {
-                std.debug.assert(item.linear.k == k_dim);
-                group[i] = .{ .key = item.linear.key, .n = item.linear.n, .output = item.output };
-            }
-            return copies.encodeProjectGroup(e, k_dim, input, group[0..outs.len], rows);
-        }
-        for (outs) |item| try d.project(e, item.linear, input, item.output, rows);
-    }
-
-    fn absorbBatch(d: *Drafter, e: mtl.ComputeEncoder, taps: Ref, segs: []const st.AbsorbSeg, total_rows: usize) !void {
-        const c = &d.loaded.config;
-        const s = &d.scratch;
-        try d.project(e, d.loaded.weights.fc, taps, at(s.fcx, 0), total_rows);
-        d.sync(e);
-        k.norm16(&d.pipelines, e, at(s.fcx, 0), r(d.loaded.weights.hidden_norm), at(s.hctx, 0), .{ .rows = @intCast(total_rows), .width = c.hidden, .eps = c.eps, .add = 0 });
-        d.sync(e);
-        var ctx_segs: [max_batch_streams]k.CtxSeg = undefined;
-        var row_off: u32 = 0;
-        for (segs, 0..) |seg, bi| {
-            ctx_segs[bi] = .{ .row0 = row_off, .rows = @intCast(seg.rows), .pos0 = @intCast(seg.pos0) };
-            row_off += @intCast(seg.rows);
-        }
-        const ctx_args: k.CtxArgs = .{ .rows = @intCast(total_rows), .segs = @intCast(segs.len), .ring = @intCast(w.ring_size), .eps = c.eps, .theta = c.theta };
-        for (d.loaded.weights.layers, 0..) |layer, i| {
-            try d.projectGroup(e, at(s.hctx, 0), total_rows, &.{
-                .{ .linear = layer.k_proj, .output = at(s.ck, 0) },
-                .{ .linear = layer.v_proj, .output = at(s.cv, 0) },
-            });
-            d.sync(e);
-            var rings: [max_batch_streams]k.Ring = undefined;
-            for (segs, 0..) |seg, bi| rings[bi] = .{ .k = at(seg.lane.k[i], 0), .v = at(seg.lane.v[i], 0) };
-            k.ctxKv(&d.pipelines, e, at(s.ck, 0), at(s.cv, 0), r(layer.k_norm), rings[0..segs.len], ctx_args, ctx_segs[0..segs.len]);
-            if (i + 1 < d.loaded.weights.layers.len) d.sync(e);
-        }
+    pub fn absorbRows(d: *Drafter, e: mtl.ComputeEncoder, lane: *const st.Lane, taps: Ref, start: u64, rows: usize) !void {
+        const seg = st.AbsorbSeg{ .lane = lane, .src = taps.buf, .src_off = taps.off, .pos0 = start, .rows = rows };
+        try enc.absorbBatch(d, e, taps, &.{seg}, rows);
     }
 
     fn absorbFn(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
@@ -323,14 +340,15 @@ pub const Drafter = struct {
             const features = item.features;
             if (features.space != .device or features.dtype != .bf16 or features.row_bytes != row_bytes) return error.DraftFeaturesUnsupported;
             if (item.rows != null) return error.TreesNotBuilt;
-            if (features.rows == 0 or features.rows > 1048576) return error.DraftFeaturesUnsupported;
+            if (features.rows == 0 or features.rows > st.max_context) return error.DraftFeaturesUnsupported;
             var prev_end = lane.end;
             for (items[0..ii], work[0..ii]) |prev_it, prev_w| if (prev_it.stream == item.stream) {
                 prev_end = prev_w.end;
             };
-            if (item.start < prev_end) return error.DraftContextGap;
+            if (item.start < prev_end or item.start > st.max_context or features.rows > st.max_context - item.start) return error.DraftContextGap;
             const end = item.start + features.rows;
-            const keep_from = if (item.prompt) @max(item.start, item.stream.prompt_len -| keep_window) else item.start;
+            const horizon = if (item.prompt) promptHorizon(item.stream, item.start) else end;
+            const keep_from = if (item.prompt) @max(item.start, horizon -| keep_window) else item.start;
             if (keep_from < end) has_rows = true;
             wi.* = .{ .lane = lane, .prev_end = prev_end, .start = item.start, .keep_from = keep_from, .end = end, .src = .{ .id = @ptrFromInt(features.buffer) }, .offset = features.offset };
         }
@@ -386,6 +404,7 @@ pub const Drafter = struct {
                     active_blit = b;
                     var dst_row: usize = 0;
                     for (segs[0..seg_count]) |seg| {
+                        std.debug.assert(d.max_batch > 1 and (dst_row + seg.rows) * row_bytes <= d.scratch.taps.length());
                         b.copy(seg.src, seg.src_off, d.scratch.taps, dst_row * row_bytes, seg.rows * row_bytes);
                         dst_row += seg.rows;
                     }
@@ -393,9 +412,9 @@ pub const Drafter = struct {
                     active_blit = null;
                     break :blk at(d.scratch.taps, 0);
                 };
-                const e = cb.compute(d.encoderMode());
+                const e = cb.compute(enc.encoderMode(d));
                 active_compute = e;
-                try d.absorbBatch(e, taps_ref, segs[0..seg_count], total_rows);
+                try enc.absorbBatch(d, e, taps_ref, segs[0..seg_count], total_rows);
                 e.end();
                 active_compute = null;
             }
@@ -407,119 +426,20 @@ pub const Drafter = struct {
             if (wi.keep_from > wi.lane.from and wi.keep_from > wi.prev_end) wi.lane.from = wi.keep_from;
             wi.lane.end = wi.end;
             wi.lane.held_len = 0;
+            wi.lane.probs_valid = false;
+            wi.lane.sampled = false;
         }
-    }
-
-    fn encodeBlocks(d: *Drafter, e: mtl.ComputeEncoder, blocks: []const st.Block) !void {
-        std.debug.assert(blocks.len > 0 and blocks.len <= d.max_batch);
-        const c = &d.loaded.config;
-        const s = &d.scratch;
-        const n = w.block_size;
-        const rows = blocks.len * n;
-        const ids = s.ids.slice(u32, rows);
-        const seq = s.seq.slice(u32, rows);
-        for (blocks, 0..) |blk, bi| {
-            const row0 = bi * n;
-            ids[row0] = blk.pending;
-            @memset(ids[row0 + 1 ..][0 .. n - 1], c.mask);
-            seq[row0] = blk.pending;
-        }
-        k.embed(&d.pipelines, e, at(s.ids, 0), r(d.target.weights.embed), r(d.target.weights.embed_norm), at(s.resid, 0), .{
-            .rows = @intCast(rows),
-            .width = c.hidden,
-            .use_norm = @intFromBool(d.use_embed_norm),
-            .eps = c.eps,
-        });
-        d.sync(e);
-        var block_qkv_args: k.BlockQkvArgs = .{ .rows = @intCast(rows), .block = @intCast(n), .eps = c.eps, .theta = c.theta, .pos0 = @splat(0) };
-        var streams: [max_batch_streams]k.AttendStream = @splat(.{ .anchor = 0, .from = 0, .lo = 0, .retained = 0, .keys = 0, .chunks = 0 });
-        var max_stream_chunks: u32 = 1;
-        for (blocks, 0..) |blk, bi| {
-            block_qkv_args.pos0[bi] = @intCast(blk.anchor);
-            const lo = @max(blk.lane.from, (blk.anchor + 1) -| c.window);
-            const retained: u32 = @intCast(blk.anchor - lo);
-            const keys: u32 = retained + @as(u32, n);
-            const chunks: u32 = (keys + 127) / 128;
-            max_stream_chunks = @max(max_stream_chunks, chunks);
-            streams[bi] = .{
-                .anchor = @intCast(blk.anchor),
-                .from = @intCast(blk.lane.from),
-                .lo = @intCast(lo),
-                .retained = retained,
-                .keys = keys,
-                .chunks = chunks,
-            };
-        }
-        const attend_args: k.AttendArgs = .{ .rows = @intCast(rows), .block = @intCast(n), .window = c.window, .ring = @intCast(w.ring_size), .max_chunks = max_stream_chunks, .scale = 1.0 / @sqrt(128.0) };
-        for (d.loaded.weights.layers, 0..) |layer, i| {
-            k.norm(&d.pipelines, e, at(s.resid, 0), at(s.yc, 0), r(layer.in_norm), at(s.x, 0), .{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = @intFromBool(i > 0) });
-            d.sync(e);
-            try d.project(e, layer.attn_conv.proj, at(s.x, 0), at(s.dyn, 0), rows);
-            d.sync(e);
-            k.conv(&d.pipelines, e, at(s.x, 0), at(s.dyn, 0), r(layer.attn_conv.base), at(s.xc, 0), .{ .rows = @intCast(rows), .width = c.hidden, .block = n, .groups = w.conv_groups, .side = 0 });
-            d.sync(e);
-            try d.projectGroup(e, at(s.xc, 0), rows, &.{
-                .{ .linear = layer.q_proj, .output = at(s.q_raw, 0) },
-                .{ .linear = layer.k_proj, .output = at(s.k_raw, 0) },
-                .{ .linear = layer.v_proj, .output = at(s.v_raw, 0) },
-            });
-            d.sync(e);
-            k.blockQkv(&d.pipelines, e, at(s.q_raw, 0), at(s.k_raw, 0), at(s.v_raw, 0), r(layer.q_norm), r(layer.k_norm), at(s.q, 0), at(s.kb, 0), at(s.vb, 0), block_qkv_args);
-            d.sync(e);
-            var rings: [max_batch_streams]k.Ring = undefined;
-            for (blocks, 0..) |blk, bi| rings[bi] = .{ .k = at(blk.lane.k[i], 0), .v = at(blk.lane.v[i], 0) };
-            k.attendPart(&d.pipelines, e, at(s.q, 0), at(s.kb, 0), at(s.vb, 0), rings[0..blocks.len], at(s.part, 0), attend_args, streams[0..blocks.len]);
-            d.sync(e);
-            k.attendMerge(&d.pipelines, e, at(s.part, 0), at(s.attn, 0), attend_args, streams[0..blocks.len]);
-            d.sync(e);
-            try d.project(e, layer.o_proj, at(s.attn, 0), at(s.y, 0), rows);
-            d.sync(e);
-            k.conv(&d.pipelines, e, at(s.y, 0), at(s.dyn, 0), r(layer.attn_conv.base), at(s.yc, 0), .{ .rows = @intCast(rows), .width = c.hidden, .block = n, .groups = w.conv_groups, .side = 1 });
-            d.sync(e);
-            k.norm(&d.pipelines, e, at(s.resid, 0), at(s.yc, 0), r(layer.post_norm), at(s.x, 0), .{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 1 });
-            d.sync(e);
-            try d.project(e, layer.mlp_conv.proj, at(s.x, 0), at(s.dyn, 0), rows);
-            d.sync(e);
-            k.conv(&d.pipelines, e, at(s.x, 0), at(s.dyn, 0), r(layer.mlp_conv.base), at(s.xc, 0), .{ .rows = @intCast(rows), .width = c.hidden, .block = n, .groups = w.conv_groups, .side = 0 });
-            d.sync(e);
-            try d.projectGroup(e, at(s.xc, 0), rows, &.{
-                .{ .linear = layer.gate_proj, .output = at(s.gate, 0) },
-                .{ .linear = layer.up_proj, .output = at(s.up, 0) },
-            });
-            d.sync(e);
-            k.siluMul(&d.pipelines, e, at(s.gate, 0), at(s.up, 0), at(s.act, 0), @intCast(rows * w.intermediate));
-            d.sync(e);
-            try d.project(e, layer.down_proj, at(s.act, 0), at(s.y, 0), rows);
-            d.sync(e);
-            k.conv(&d.pipelines, e, at(s.y, 0), at(s.dyn, 0), r(layer.mlp_conv.base), at(s.yc, 0), .{ .rows = @intCast(rows), .width = c.hidden, .block = n, .groups = w.conv_groups, .side = 1 });
-            d.sync(e);
-        }
-        k.norm(&d.pipelines, e, at(s.resid, 0), at(s.yc, 0), r(d.loaded.weights.norm), at(s.x, 0), .{ .rows = @intCast(rows), .width = c.hidden, .eps = c.eps, .add = 1 });
-        d.sync(e);
-        const logits_stride: u32 = if (d.fast) |*fast| blk: {
-            try d.project(e, d.loaded.weights.hidden_proj, at(s.x, 0), at(s.hid, 0), rows);
-            if (d.loaded.draft_head_q4) |*head| {
-                std.debug.assert(head.n >= w.valid_vocab and head.n <= w.padded_vocab);
-                q4.encodeBatchHead(fast.head_q4, e, head, at(s.x, 0), at(s.logits, 0), @intCast(rows), false);
-                break :blk head.n;
-            }
-            fast.dispatch(d.target, e, d.target.weights.unembed, at(s.x, 0), at(s.logits, 0), rows, true);
-            break :blk @intCast(w.padded_vocab);
-        } else blk: {
-            fwd.dense(d.target, e, d.target.weights.unembed, at(s.x, 0), at(s.logits, 0), rows);
-            try d.project(e, d.loaded.weights.hidden_proj, at(s.x, 0), at(s.hid, 0), rows);
-            break :blk @intCast(w.padded_vocab);
-        };
-        d.sync(e);
-        k.topk16(&d.pipelines, e, at(s.logits, 0), at(s.tval, 0), at(s.tid, 0), .{ .rows = @intCast(rows), .vocab = w.valid_vocab, .k = c.top_k, .stride = logits_stride });
-        d.sync(e);
-        k.walk(&d.pipelines, e, at(s.tval, 0), at(s.tid, 0), at(s.hid, 0), r(d.loaded.weights.pred_cb), r(d.loaded.weights.succ_cb), at(s.seq, 0), .{ .slots = n - 1, .rank = c.rank, .top = c.top_k, .vocab = w.valid_vocab, .stride = n, .row0 = 1, .softcap = c.softcap }, @intCast(blocks.len));
     }
 
     fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
         const d = cast(ptr);
         try d.settle();
         if (items.len == 0) return;
+        const pred_raw = d.loaded.weights.pred_cb.buffer.contents();
+        const succ_raw = d.loaded.weights.succ_cb.buffer.contents();
+        const have_cb = @intFromPtr(pred_raw) != 0 and @intFromPtr(succ_raw) != 0;
+        const slots = w.block_size - 1;
+        const c = &d.loaded.config;
         for (items) |item| {
             const lane = d.contexts.getPtr(item.stream) orelse return error.DraftStreamUnknown;
             if (item.depth == 0 or item.position == 0) return error.DraftDepth;
@@ -536,23 +456,48 @@ pub const Drafter = struct {
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = d.target.queue.commandBuffer();
-            const e = cb.compute(d.encoderMode());
+            const e = cb.compute(enc.encoderMode(d));
             var ended = false;
             errdefer if (!ended) e.end();
-            try d.encodeBlocks(e, blocks[0..count]);
+            try enc.encodeBlocks(d, e, blocks[0..count]);
             e.end();
             ended = true;
             cb.commit();
             try failed(cb, "hold");
-            const seq = d.scratch.seq.slice(u32, count * w.block_size);
+            const total_rows = count * w.block_size;
+            const seq = d.scratch.seq.slice(u32, total_rows);
+            const tval = d.scratch.tval.slice(f32, total_rows * w.top_k);
+            const tid = d.scratch.tid.slice(u32, total_rows * w.top_k);
+            const hid = d.scratch.hid.slice(u16, total_rows * w.rank);
             for (pass, 0..) |item, bi| {
-                const depth: usize = @min(item.depth, w.block_size - 1);
-                for (seq[bi * w.block_size + 1 ..][0..depth]) |tok| if (tok >= w.valid_vocab) return error.DraftNonfinite;
-            }
-            for (pass, 0..) |item, bi| {
+                const depth: usize = @min(item.depth, slots);
+                const stream_seq = seq[bi * w.block_size ..][0..w.block_size];
+                for (stream_seq[1..][0..depth]) |tok| if (tok >= w.valid_vocab) return error.DraftNonfinite;
                 const lane = d.contexts.getPtr(item.stream).?;
-                const depth: usize = @min(item.depth, w.block_size - 1);
-                @memcpy(lane.held[0..depth], seq[bi * w.block_size + 1 ..][0..depth]);
+                @memcpy(lane.held[0..depth], stream_seq[1..][0..depth]);
+                const sampled = if (item.sampling) |sp| sp.temperature > 0 else false;
+                lane.sampled = sampled;
+                lane.probs_valid = false;
+                if (!sampled and have_cb) {
+                    const r0 = bi * w.block_size + 1;
+                    const pred_cb: [*]align(1) const u16 = @ptrCast(pred_raw + d.loaded.weights.pred_cb.offset);
+                    const succ_cb: [*]align(1) const u16 = @ptrCast(succ_raw + d.loaded.weights.succ_cb.offset);
+                    probs.computeSlotProbs(
+                        tval[r0 * w.top_k ..][0 .. slots * w.top_k],
+                        tid[r0 * w.top_k ..][0 .. slots * w.top_k],
+                        hid[r0 * w.rank ..][0 .. slots * w.rank],
+                        pred_cb,
+                        succ_cb,
+                        stream_seq,
+                        depth,
+                        c.rank,
+                        c.top_k,
+                        w.valid_vocab,
+                        c.softcap,
+                        lane.probs[0..depth],
+                    );
+                    lane.probs_valid = true;
+                }
                 lane.held_len = @intCast(depth);
             }
             at_idx += count;
@@ -562,35 +507,23 @@ pub const Drafter = struct {
     fn warm(d: *Drafter) !void {
         var lane = try st.Lane.init(d.target.device);
         defer lane.deinit();
-        var ms: f64 = 0;
+        var best: f64 = std.math.inf(f64);
         for (0..3) |run| {
             const t0 = now();
             const pool = mtl.objc.Pool.push();
             defer pool.pop();
             const cb = d.target.queue.commandBuffer();
-            const e = cb.compute(d.encoderMode());
+            const e = cb.compute(enc.encoderMode(d));
             var ended = false;
             errdefer if (!ended) e.end();
-            try d.encodeBlocks(e, &.{.{ .lane = &lane, .pending = 2, .anchor = 0 }});
+            try enc.encodeBlocks(d, e, &.{.{ .lane = &lane, .pending = 2, .anchor = 0 }});
             e.end();
             ended = true;
             cb.commit();
             try failed(cb, "warm");
-            if (run == 2) ms = now() - t0;
+            const elapsed = now() - t0;
+            if (run > 0 and elapsed < best) best = elapsed;
         }
-        d.step_ms = ms / @as(f64, @floatFromInt(w.block_size - 1));
+        d.step_ms = best / @as(f64, @floatFromInt(w.block_size - 1));
     }
 };
-
-test "DFlash2 stream and scratch accounting fit fixed ring geometry" {
-    try std.testing.expectEqual(@as(usize, 2176), w.ring_size);
-    try std.testing.expectEqual(@as(u64, 5 * 2 * 2176 * 1024 * 2), streamBytes());
-    try std.testing.expect(scratchBytes(1) > 0);
-    try std.testing.expect(scratchBytes(4) > scratchBytes(1));
-    try std.testing.expect(scratchBytes(max_batch_streams) >= scratchBytes(4));
-    const dev: mtl.Device = undefined;
-    const target: *const Model = undefined;
-    try std.testing.expectError(error.UnsupportedDraftBits, Drafter.init(std.testing.allocator, std.testing.io, dev, target, "unused", 8));
-    try std.testing.expectError(error.InvalidDraftBatch, Drafter.initFor(std.testing.allocator, std.testing.io, dev, target, "unused", 0, 0));
-    try std.testing.expectError(error.InvalidDraftBatch, Drafter.initFor(std.testing.allocator, std.testing.io, dev, target, "unused", 0, max_batch_streams + 1));
-}

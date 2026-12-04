@@ -23,8 +23,9 @@ EMPTY = {**dict.fromkeys(BOUNDARIES), "completion": "error", "finish_reasons": N
 class Collector:
     """One reply's events; ``read`` takes the response's lines and stops at ``[DONE]``, an error or a cancel."""
 
-    def __init__(self, sent: float):
+    def __init__(self, sent: float, *, json_decoder=json.loads):
         self.clock = time.perf_counter
+        self.json_decoder = json_decoder
         self.sent, self.headers, self.payload = sent, None, None
         self.first = dict.fromkeys(KINDS)
         self.pieces: list[tuple[float, int]] = []    # (arrival, characters) of each text or reasoning piece
@@ -51,7 +52,7 @@ class Collector:
                 return
             if not line.startswith("data:"):
                 continue
-            chunk = json.loads(line[5:])
+            chunk = self.json_decoder(line[5:])
             if "error" in chunk:
                 self.end, self.error = "error", chunk["error"]
                 return

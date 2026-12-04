@@ -1,0 +1,437 @@
+//! Dense layer loaders: embeddings, linear layers, full and linear attention, short conv.
+const weights = @import("weights.zig");
+const kops = @import("kernels_ops.zig");
+const kpack = @import("kernels_pack.zig");
+const st = @import("safetensors.zig");
+const std = @import("std");
+const EmbedWeight = weights.EmbedWeight;
+const FullAttnWeights = weights.FullAttnWeights;
+const LinearAttnWeights = weights.LinearAttnWeights;
+const LinearWeight = weights.LinearWeight;
+const ModelConfig = weights.ModelConfig;
+const NormWeight = weights.NormWeight;
+const PackContext = weights.PackContext;
+const ShortConvLayerWeights = weights.ShortConvLayerWeights;
+const WeightArena = weights.WeightArena;
+const f32ToBf16 = weights.f32ToBf16;
+const f32ToF16Bits = weights.f32ToF16Bits;
+const gatherRowSubset = weights.gatherRowSubset;
+const getLayer = weights.getLayer;
+const getLayerOpt = weights.getLayerOpt;
+const loadAsF32 = weights.loadAsF32;
+const loadNorm = weights.loadNorm;
+const loadScaleOrBiasU16 = weights.loadScaleOrBiasU16;
+const readScalarF32 = weights.readScalarF32;
+const tensorAsScaleU16Bytes = weights.tensorAsScaleU16Bytes;
+
+pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt: ?st.Tensor, vocab: usize, hidden: usize) !EmbedWeight {
+    if (es_opt != null and eb_opt != null) {
+        const es = es_opt.?;
+        const eb = eb_opt.?;
+        const groups = es.shape[es.rank - 1];
+        const gs = hidden / groups;
+        const w_words = ew.bytes.len / (vocab * 4);
+        const bits = (w_words * 32) / hidden;
+
+        if ((bits == 4 or bits == 8) and gs == 64 and (es.dtype == .bf16 or es.dtype == .f16)) {
+            const is_bf16 = (es.dtype == .bf16);
+            const mode: kops.EmbedMode = if (bits == 4)
+                (if (is_bf16) .q4_g64_bf16 else .q4_g64_f16)
+            else
+                (if (is_bf16) .q8_g64_bf16 else .q8_g64_f16);
+            return .{
+                .codes = try arena.uploadRaw(ew.bytes),
+                .scales = try arena.uploadRaw(es.bytes),
+                .biases = try arena.uploadRaw(eb.bytes),
+                .mode = mode,
+            };
+        }
+
+        const out = try arena.a.alloc(u16, vocab * hidden);
+        defer arena.a.free(out);
+        const words = ew.asSlice(u32);
+        const mask: u32 = (@as(u32, 1) << @intCast(bits)) - 1;
+        const per_word = 32 / bits;
+        for (0..vocab) |r| {
+            const w_row = words[r * w_words ..][0..w_words];
+            for (0..hidden) |col| {
+                const wi = col / per_word;
+                const sh: u5 = @intCast((col % per_word) * bits);
+                const q: f32 = @floatFromInt((w_row[wi] >> sh) & mask);
+                const g = col / gs;
+                const sc = readScalarF32(es, r * groups + g);
+                const bi = readScalarF32(eb, r * groups + g);
+                out[r * hidden + col] = f32ToBf16(q * sc + bi);
+            }
+        }
+        return .{
+            .codes = try arena.uploadBytes(std.mem.sliceAsBytes(out)),
+            .mode = .bf16,
+        };
+    }
+
+    if (ew.dtype == .bf16) return .{ .codes = try arena.uploadRaw(ew.bytes), .mode = .bf16 };
+    if (ew.dtype == .f16) return .{ .codes = try arena.uploadRaw(ew.bytes), .mode = .f16 };
+    if (ew.dtype == .f32) {
+        const n = ew.elemCount();
+        const tmp = try arena.a.alloc(u16, n);
+        defer arena.a.free(tmp);
+        const src = ew.asSlice(f32);
+        for (0..n) |i| tmp[i] = f32ToBf16(src[i]);
+        return .{ .codes = try arena.uploadBytes(std.mem.sliceAsBytes(tmp)), .mode = .bf16 };
+    }
+    return error.UnsupportedDType;
+}
+
+pub fn loadLinearFromTensors(
+    arena: *WeightArena,
+    pctx: *PackContext,
+    canon_key: []const u8,
+    w_t: st.Tensor,
+    s_opt: ?st.Tensor,
+    b_opt: ?st.Tensor,
+    expected_n: usize,
+    expected_k: usize,
+) !LinearWeight {
+    const n: u32 = @intCast(expected_n);
+    const k: u32 = @intCast(expected_k);
+
+    if (pctx.allow_pack and canon_key.len > 0) {
+        if (pctx.findCachedQk4(canon_key, expected_n, expected_k)) |ref| {
+            return .{
+                .kind = .qk4,
+                .w = ref,
+                .n = n,
+                .k = k,
+                .group_size = 64,
+                .scale_is_bf16 = false,
+                .bits = 4,
+            };
+        }
+    }
+
+    if (s_opt != null and b_opt != null) {
+        const s = s_opt.?;
+        const b = b_opt.?;
+        const groups = s.shape[s.rank - 1];
+        const gs: u16 = @intCast(expected_k / groups);
+        const w_words = w_t.bytes.len / (expected_n * 4);
+        const bits = (w_words * 32) / expected_k;
+
+        // Auto-pack 4-bit g64/g128 weights with K % 256 == 0 into 144-byte qk4_256 tiles on GPU.
+        if (pctx.allow_pack and bits == 4 and (gs == 64 or gs == 128) and (expected_k % kpack.QK4_TILE_ELEMS) == 0) {
+            const sc = try tensorAsScaleU16Bytes(arena.a, s);
+            defer if (sc.owned) |ow| arena.a.free(ow);
+            const bi = try tensorAsScaleU16Bytes(arena.a, b);
+            defer if (bi.owned) |ow| arena.a.free(ow);
+            if (sc.is_bf16 == bi.is_bf16) {
+                const ref = try pctx.packQ4BytesToQk4(arena, canon_key, w_t.bytes, sc.bytes, bi.bytes, expected_n, expected_k, gs, sc.is_bf16);
+                return .{
+                    .kind = .qk4,
+                    .w = ref,
+                    .n = n,
+                    .k = k,
+                    .group_size = 64,
+                    .scale_is_bf16 = false,
+                    .bits = 4,
+                };
+            }
+        }
+
+        if ((bits == 4 or bits == 8) and (gs == 32 or gs == 64 or gs == 128)) {
+            const s_up = try loadScaleOrBiasU16(arena, s);
+            const b_up = try loadScaleOrBiasU16(arena, b);
+            return .{
+                .kind = if (bits == 4) .q4 else .q8,
+                .w = try arena.uploadRaw(w_t.bytes),
+                .scales = s_up.ref,
+                .biases = b_up.ref,
+                .n = n,
+                .k = k,
+                .group_size = gs,
+                .scale_is_bf16 = s_up.is_bf16,
+                .bits = @intCast(bits),
+            };
+        }
+
+        const out = try arena.a.alloc(u16, expected_n * expected_k);
+        defer arena.a.free(out);
+        const words = w_t.asSlice(u32);
+        const mask: u32 = (@as(u32, 1) << @intCast(bits)) - 1;
+        const per_word = 32 / bits;
+        for (0..expected_n) |r| {
+            const w_row = words[r * w_words ..][0..w_words];
+            for (0..expected_k) |col| {
+                const wi = col / per_word;
+                const sh: u5 = @intCast((col % per_word) * bits);
+                const q: f32 = @floatFromInt((w_row[wi] >> sh) & mask);
+                const g = col / @as(usize, gs);
+                const sc = readScalarF32(s, r * groups + g);
+                const bi = readScalarF32(b, r * groups + g);
+                out[r * expected_k + col] = f32ToF16Bits(q * sc + bi);
+            }
+        }
+        return .{
+            .kind = .f16,
+            .w = try arena.uploadBytes(std.mem.sliceAsBytes(out)),
+            .n = n,
+            .k = k,
+        };
+    }
+
+    if (w_t.dtype == .f16) return .{ .kind = .f16, .w = try arena.uploadRaw(w_t.bytes), .n = n, .k = k };
+    if (w_t.dtype == .bf16) return .{ .kind = .bf16, .w = try arena.uploadRaw(w_t.bytes), .n = n, .k = k };
+    if (w_t.dtype == .f32) {
+        const elems = w_t.elemCount();
+        const tmp = try arena.a.alloc(u16, elems);
+        defer arena.a.free(tmp);
+        const src = w_t.asSlice(f32);
+        for (0..elems) |i| tmp[i] = f32ToF16Bits(src[i]);
+        return .{ .kind = .f16, .w = try arena.uploadBytes(std.mem.sliceAsBytes(tmp)), .n = n, .k = k };
+    }
+    return error.UnsupportedDType;
+}
+
+pub fn loadLinearLayer(
+    arena: *WeightArena,
+    pctx: *PackContext,
+    ckpt: *const st.Checkpoint,
+    prefix: []const u8,
+    li: usize,
+    mod: []const u8,
+    expected_n: usize,
+    expected_k: usize,
+) !LinearWeight {
+    var kb: [160]u8 = undefined;
+    const canon = std.fmt.bufPrint(&kb, "layers.{d}.{s}", .{ li, mod }) catch return error.NameTooLong;
+    if (pctx.findTfq5(canon, expected_n, expected_k)) |tl| return tl;
+    if (pctx.findTfq3(canon, expected_n, expected_k)) |tl| return tl;
+    if (pctx.allow_pack) {
+        if (pctx.findCachedQk4(canon, expected_n, expected_k)) |ref| {
+            return .{
+                .kind = .qk4,
+                .w = ref,
+                .n = @intCast(expected_n),
+                .k = @intCast(expected_k),
+                .group_size = 64,
+                .scale_is_bf16 = false,
+                .bits = 4,
+            };
+        }
+    }
+
+    var b0: [160]u8 = undefined;
+    var b1: [160]u8 = undefined;
+    var b2: [160]u8 = undefined;
+    const w_t = try ckpt.get(std.fmt.bufPrint(&b0, "{s}layers.{d}.{s}.weight", .{ prefix, li, mod }) catch return error.NameTooLong);
+    const s_opt = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.{s}.scales", .{ prefix, li, mod }) catch return error.NameTooLong);
+    const b_opt = ckpt.getOptional(std.fmt.bufPrint(&b2, "{s}layers.{d}.{s}.biases", .{ prefix, li, mod }) catch return error.NameTooLong);
+    return loadLinearFromTensors(arena, pctx, canon, w_t, s_opt, b_opt, expected_n, expected_k);
+}
+
+pub fn loadFullAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !FullAttnWeights {
+    var nb: [160]u8 = undefined;
+    const l_q_out = c.layerQProjOut(li);
+    const l_kv_out = c.layerKvProjOut(li);
+    const l_o_k = c.num_heads * c.layerHeadDim(li);
+
+    const q_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "self_attn.q_proj", l_q_out, c.hidden_size);
+    const k_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "self_attn.k_proj", l_kv_out, c.hidden_size);
+    const v_proj: ?LinearWeight = if (c.layer_k_eq_v[li])
+        null
+    else
+        try loadLinearLayer(arena, pctx, ckpt, prefix, li, "self_attn.v_proj", l_kv_out, c.hidden_size);
+
+    const o_sub: []const u8 = if (getLayerOpt(ckpt, &nb, prefix, li, "self_attn.out_proj.weight") != null or pctx.hasTfq3Layer(li, "self_attn.out_proj", c.hidden_size, l_o_k))
+        "self_attn.out_proj"
+    else
+        "self_attn.o_proj";
+    const o_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, o_sub, c.hidden_size, l_o_k);
+
+    var q_bias: ?NormWeight = null;
+    var k_bias: ?NormWeight = null;
+    var v_bias: ?NormWeight = null;
+    if (getLayerOpt(ckpt, &nb, prefix, li, "self_attn.q_proj.bias")) |qb| q_bias = try loadNorm(arena, qb);
+    if (getLayerOpt(ckpt, &nb, prefix, li, "self_attn.k_proj.bias")) |kb| k_bias = try loadNorm(arena, kb);
+    if (getLayerOpt(ckpt, &nb, prefix, li, "self_attn.v_proj.bias")) |vb| v_bias = try loadNorm(arena, vb);
+
+    var q_norm: ?NormWeight = null;
+    var k_norm: ?NormWeight = null;
+    if (c.has_qk_norm) {
+        if (getLayerOpt(ckpt, &nb, prefix, li, "self_attn.q_norm.weight") orelse getLayerOpt(ckpt, &nb, prefix, li, "self_attn.q_layernorm.weight")) |qn| {
+            q_norm = try loadNorm(arena, qn);
+        }
+        if (getLayerOpt(ckpt, &nb, prefix, li, "self_attn.k_norm.weight") orelse getLayerOpt(ckpt, &nb, prefix, li, "self_attn.k_layernorm.weight")) |kn| {
+            k_norm = try loadNorm(arena, kn);
+        }
+    }
+
+    return .{
+        .q_proj = q_proj,
+        .k_proj = k_proj,
+        .v_proj = v_proj,
+        .o_proj = o_proj,
+        .q_bias = q_bias,
+        .k_bias = k_bias,
+        .v_bias = v_bias,
+        .q_norm = q_norm,
+        .k_norm = k_norm,
+    };
+}
+
+pub fn splitLinearByRows(
+    arena: *WeightArena,
+    pctx: *PackContext,
+    canon_key: []const u8,
+    w_t: st.Tensor,
+    s_opt: ?st.Tensor,
+    b_opt: ?st.Tensor,
+    total_n: usize,
+    k: usize,
+    rows: []const usize,
+) !LinearWeight {
+    const w_row_bytes = w_t.bytes.len / total_n;
+    const w_sub = try gatherRowSubset(arena.a, w_t.bytes, w_row_bytes, rows);
+    defer arena.a.free(w_sub);
+    var sub_w_t = w_t;
+    sub_w_t.bytes = w_sub;
+    sub_w_t.shape[0] = rows.len;
+
+    if (s_opt != null and b_opt != null) {
+        const s = s_opt.?;
+        const b = b_opt.?;
+        const s_row_bytes = s.bytes.len / total_n;
+        const b_row_bytes = b.bytes.len / total_n;
+        const s_sub = try gatherRowSubset(arena.a, s.bytes, s_row_bytes, rows);
+        defer arena.a.free(s_sub);
+        const b_sub = try gatherRowSubset(arena.a, b.bytes, b_row_bytes, rows);
+        defer arena.a.free(b_sub);
+        var sub_s = s;
+        sub_s.bytes = s_sub;
+        sub_s.shape[0] = rows.len;
+        var sub_b = b;
+        sub_b.bytes = b_sub;
+        sub_b.shape[0] = rows.len;
+        return loadLinearFromTensors(arena, pctx, canon_key, sub_w_t, sub_s, sub_b, rows.len, k);
+    }
+    return loadLinearFromTensors(arena, pctx, canon_key, sub_w_t, null, null, rows.len, k);
+}
+
+pub fn loadLinearAttnLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !LinearAttnWeights {
+    var nb: [160]u8 = undefined;
+    const qkv_dim = c.gdnQkvDim();
+    const val_dim = c.gdnValDim();
+    const nv = c.gdn_v_heads;
+    const nk = c.gdn_k_heads;
+    const dk = c.gdn_k_dim;
+    const dv = c.gdn_v_dim;
+
+    var in_proj_qkv: LinearWeight = undefined;
+    var in_proj_z: LinearWeight = undefined;
+    var in_proj_a: LinearWeight = undefined;
+    var in_proj_b: LinearWeight = undefined;
+
+    const has_split_qkv = (getLayerOpt(ckpt, &nb, prefix, li, "linear_attn.in_proj_qkv.weight") != null) or
+        pctx.hasTfq3Layer(li, "linear_attn.in_proj_qkv", qkv_dim, c.hidden_size);
+
+    if (has_split_qkv) {
+        in_proj_qkv = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "linear_attn.in_proj_qkv", qkv_dim, c.hidden_size);
+        in_proj_z = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "linear_attn.in_proj_z", val_dim, c.hidden_size);
+        in_proj_a = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "linear_attn.in_proj_a", nv, c.hidden_size);
+        in_proj_b = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "linear_attn.in_proj_b", nv, c.hidden_size);
+    } else {
+        var b0: [160]u8 = undefined;
+        var b1: [160]u8 = undefined;
+        var b2: [160]u8 = undefined;
+        var kb: [160]u8 = undefined;
+        const qkvz_w = try ckpt.get(std.fmt.bufPrint(&b0, "{s}layers.{d}.linear_attn.in_proj_qkvz.weight", .{ prefix, li }) catch return error.NameTooLong);
+        const qkvz_s = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.linear_attn.in_proj_qkvz.scales", .{ prefix, li }) catch return error.NameTooLong);
+        const qkvz_b = ckpt.getOptional(std.fmt.bufPrint(&b2, "{s}layers.{d}.linear_attn.in_proj_qkvz.biases", .{ prefix, li }) catch return error.NameTooLong);
+
+        const v_per_k = nv / nk;
+        const grp_w = 2 * dk + 2 * v_per_k * dv;
+        const total_qkvz = qkv_dim + val_dim;
+
+        const qkv_rows = try arena.a.alloc(usize, qkv_dim);
+        defer arena.a.free(qkv_rows);
+        const z_rows = try arena.a.alloc(usize, val_dim);
+        defer arena.a.free(z_rows);
+
+        const k_base_out = nk * dk;
+        const v_base_out = 2 * nk * dk;
+        for (0..nk) |kh| {
+            const g0 = kh * grp_w;
+            for (0..dk) |d| {
+                qkv_rows[kh * dk + d] = g0 + d;
+                qkv_rows[k_base_out + kh * dk + d] = g0 + dk + d;
+            }
+            for (0..(v_per_k * dv)) |d| {
+                qkv_rows[v_base_out + kh * v_per_k * dv + d] = g0 + 2 * dk + d;
+                z_rows[kh * v_per_k * dv + d] = g0 + 2 * dk + v_per_k * dv + d;
+            }
+        }
+        in_proj_qkv = try splitLinearByRows(arena, pctx, std.fmt.bufPrint(&kb, "layers.{d}.linear_attn.in_proj_qkv", .{li}) catch "", qkvz_w, qkvz_s, qkvz_b, total_qkvz, c.hidden_size, qkv_rows);
+        in_proj_z = try splitLinearByRows(arena, pctx, std.fmt.bufPrint(&kb, "layers.{d}.linear_attn.in_proj_z", .{li}) catch "", qkvz_w, qkvz_s, qkvz_b, total_qkvz, c.hidden_size, z_rows);
+
+        const ba_w = try ckpt.get(std.fmt.bufPrint(&b0, "{s}layers.{d}.linear_attn.in_proj_ba.weight", .{ prefix, li }) catch return error.NameTooLong);
+        const ba_s = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.linear_attn.in_proj_ba.scales", .{ prefix, li }) catch return error.NameTooLong);
+        const ba_b = ckpt.getOptional(std.fmt.bufPrint(&b2, "{s}layers.{d}.linear_attn.in_proj_ba.biases", .{ prefix, li }) catch return error.NameTooLong);
+        const b_rows = try arena.a.alloc(usize, nv);
+        defer arena.a.free(b_rows);
+        const a_rows = try arena.a.alloc(usize, nv);
+        defer arena.a.free(a_rows);
+        for (0..nk) |kh| {
+            const g0 = kh * 2 * v_per_k;
+            for (0..v_per_k) |vi| {
+                b_rows[kh * v_per_k + vi] = g0 + vi;
+                a_rows[kh * v_per_k + vi] = g0 + v_per_k + vi;
+            }
+        }
+        in_proj_b = try splitLinearByRows(arena, pctx, std.fmt.bufPrint(&kb, "layers.{d}.linear_attn.in_proj_b", .{li}) catch "", ba_w, ba_s, ba_b, 2 * nv, c.hidden_size, b_rows);
+        in_proj_a = try splitLinearByRows(arena, pctx, std.fmt.bufPrint(&kb, "layers.{d}.linear_attn.in_proj_a", .{li}) catch "", ba_w, ba_s, ba_b, 2 * nv, c.hidden_size, a_rows);
+    }
+
+    const out_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "linear_attn.out_proj", c.hidden_size, val_dim);
+    const cw = try getLayer(ckpt, &nb, prefix, li, "linear_attn.conv1d.weight");
+    const al = try getLayer(ckpt, &nb, prefix, li, "linear_attn.A_log");
+    const dtb = try getLayer(ckpt, &nb, prefix, li, "linear_attn.dt_bias");
+    const gn = try getLayer(ckpt, &nb, prefix, li, "linear_attn.norm.weight");
+
+    return .{
+        .in_proj_qkv = in_proj_qkv,
+        .in_proj_z = in_proj_z,
+        .in_proj_a = in_proj_a,
+        .in_proj_b = in_proj_b,
+        .out_proj = out_proj,
+        .conv_weight = try loadNorm(arena, cw),
+        .a_log = try loadAsF32(arena, al),
+        .dt_bias = try loadNorm(arena, dtb),
+        .gdn_norm = try loadNorm(arena, gn),
+    };
+}
+
+pub fn loadShortConvLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !ShortConvLayerWeights {
+    var nb: [160]u8 = undefined;
+    var out = ShortConvLayerWeights{};
+    out.in_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size);
+    out.out_proj = try loadLinearLayer(arena, pctx, ckpt, prefix, li, "conv.out_proj", c.hidden_size, c.hidden_size);
+
+    const cw = try getLayer(ckpt, &nb, prefix, li, "conv.conv.weight");
+    if (cw.shape[0] == c.conv_l_cache and cw.shape[cw.rank - 1] == c.hidden_size and c.conv_l_cache != c.hidden_size) {
+        const tmp = try arena.a.alloc(u16, c.hidden_size * c.conv_l_cache);
+        defer arena.a.free(tmp);
+        for (0..c.hidden_size) |ch| {
+            for (0..c.conv_l_cache) |k| {
+                tmp[ch * c.conv_l_cache + k] = f32ToBf16(readScalarF32(cw, k * c.hidden_size + ch));
+            }
+        }
+        out.conv_weight = .{ .ref = try arena.uploadBytes(std.mem.sliceAsBytes(tmp)), .dtype = .bf16 };
+    } else {
+        out.conv_weight = try loadNorm(arena, cw);
+    }
+
+    if (getLayerOpt(ckpt, &nb, prefix, li, "conv.in_proj.bias")) |ib| out.in_bias = try loadNorm(arena, ib);
+    if (getLayerOpt(ckpt, &nb, prefix, li, "conv.conv.bias")) |cb| out.conv_bias = try loadNorm(arena, cb);
+    if (getLayerOpt(ckpt, &nb, prefix, li, "conv.out_proj.bias")) |ob| out.out_bias = try loadNorm(arena, ob);
+    return out;
+}

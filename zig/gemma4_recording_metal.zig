@@ -32,7 +32,7 @@ pub const Pass = struct {
     threads: Size = .{},
     direct: bool = false,
 };
-pub const Record = struct { current: Pass = .{}, passes: [16]Pass = undefined, n: usize = 0 };
+pub const Record = struct { current: Pass = .{}, passes: [16]Pass = undefined, n: usize = 0, commits: usize = 0, waits: usize = 0 };
 pub const ComputeEncoder = struct {
     r: *Record,
     pub fn setPipeline(e: @This(), p: Pipeline) void {
@@ -60,4 +60,31 @@ pub const ComputeEncoder = struct {
         e.dispatch(g, t, true);
     }
     pub fn barrier(_: @This()) void {}
+    pub fn end(_: @This()) void {}
+};
+
+pub const Queue = struct {
+    r: *Record,
+    pub fn commandBuffer(q: @This()) CommandBuffer {
+        return .{ .r = q.r };
+    }
+};
+
+pub const CommandBuffer = struct {
+    r: *Record,
+    pub fn compute(cb: @This(), _: anytype) ComputeEncoder {
+        return .{ .r = cb.r };
+    }
+    pub fn commit(cb: @This()) void {
+        cb.r.commits += 1;
+    }
+    pub fn wait(cb: @This()) void {
+        cb.r.waits += 1;
+    }
+    pub fn failure(_: @This()) ?[]const u8 {
+        return null;
+    }
+    pub fn gpuSeconds(_: @This()) f64 {
+        return 0.001;
+    }
 };

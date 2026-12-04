@@ -148,6 +148,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     }
     validateEnvironment() catch return 1;
     log.setJson(args.log_json);
+    if (args.confidential) log.line("--confidential: prompt cache and checkpoint states are off", .{});
     stop_requested.store(false, .release);
     stop_count.store(0, .release);
     stop_signal.store(0, .release);
@@ -234,6 +235,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .seed_salt = salt,
         .silence_mid = args.silence.mid_seconds != null,
         .silence_guard = args.silence.enabled(),
+        .speech = args.speech,
         .cfg = args.cfg.options(),
         .prompt_seed = args.prompt_seed,
         .cache_salt_per_key = args.cache_salt_per_key,
@@ -242,6 +244,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .request_log_replies = if (env(s, "TENSORFOLD_REQUEST_LOG_REPLIES")) |v| std.mem.eql(u8, v, "1") else false,
         .journal = journal,
         .phase_metrics = if (env(s, "TENSORFOLD_PHASE_METRICS")) |v| std.mem.eql(u8, v, "1") else false,
+        .cache_why = @import("sys").environment.value(bool, "TF_CACHE_WHY", env(s, "TF_CACHE_WHY"), false) catch return 1,
         .spark_stats = spark_stats,
         .dashboard = args.dashboard,
         .compact_at = if (args.compact_auto) .{ .auto = {} } else if (args.compact_fraction) |f| .{ .fraction = f } else null,
@@ -249,11 +252,14 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .compact_memory = args.compact_memory,
         .slide_graph = args.slide_graph,
         .slide_drift_gate = args.slide_drift_gate,
+        .slide_forget = args.slide and args.slide_forget,
         .slide_take_out_check = take_out_check,
         .slide_forget_fail = s.forget_fail,
         .cortheon = args.cortheon,
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
         .saved_conversations = args.learn_conversations,
+        .confidential = args.confidential,
+        .handover = args.handover,
         .identity = s.identity,
         .environ = s.environ,
         .tool_id_key = s.tool_id_key,
@@ -261,6 +267,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     const srv = server_mod.Server.init(gpa, io, s.engine, s.text, config, if (store.enabled()) &store else null) catch |err| {
         if (err == error.InvalidVisionMarkers)
             std.debug.print("tensorfold: --vision requires added-token markers; image and video input cannot be served safely with this tokenizer\n", .{})
+        else if (err == error.HandoverPlatform)
+            std.debug.print("tensorfold: --handover is not supported on Windows (HandoverPlatform): its bundles need POSIX links and modes\n", .{})
         else
             std.debug.print("tensorfold: the server could not start: {s}\n", .{@errorName(err)});
         return 1;
@@ -337,12 +345,11 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     @import("startup_receipt.zig").ready(port);
     if (srv.witness) |w| w.start(srv); // hashing starts after ready, on its own thread, never on the startup path
     // --listen-fd: the parent's exit stops the server at once, ending the connections it had already taken
-    const orphaned = while (!stop_requested.load(.acquire)) {
-        if (lis.inherited and !lis.parentAlive()) break true;
-        std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
-    } else false;
+    const ended = @import("peer_stop.zig").wait(srv, lis, io, &stop_requested);
+    const orphaned = ended.orphaned;
+    if (ended.pair) |why| log.line("pair hold rank ended: {s}; stopping", .{why});
     if (orphaned) log.line("--listen-fd: the process that passed the socket exited; stopping without a drain", .{});
-    drain(srv, io, s.stop, if (orphaned) 0 else drain_s);
+    drain(srv, io, s.stop, if (orphaned or ended.pair != null) 0 else drain_s);
     if (journal) |j| j.stopped(); // a stop, not a crash: requests still open are not quarantined
     accept_stop.store(true, .release);
     accept.join();
@@ -355,6 +362,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (!closeIdle(srv, s.stop)) {
         log.line("shutting down: exiting with {d} idle connection(s) still open", .{srv.open_connections.load(.acquire)});
         std.process.exit(0); // connections still open: end without freeing what they read
+    }
+    if (api.retained_backing.load(.acquire)) { // a pair teardown kept GPU backing: freeing it would report leaks
+        log.line("shutting down: stopped; GPU backing kept after a pair failure is left to the process exit", .{});
+        std.process.exit(0);
     }
     log.line("shutting down: stopped", .{});
     return 0;

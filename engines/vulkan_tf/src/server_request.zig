@@ -1,0 +1,511 @@
+//! Vulkan request JSON, stops and Inkling chat/tool payloads.
+const std = @import("std");
+
+pub const StopMatcher = struct {
+    stops: [8][]const u8 = undefined,
+    count: usize = 0,
+    max_len: usize = 0,
+
+    pub fn parse(obj: std.json.ObjectMap) StopMatcher {
+        var sm = StopMatcher{};
+        const sv = obj.get("stop") orelse return sm;
+        switch (sv) {
+            .string => |s| {
+                if (s.len > 0) {
+                    sm.stops[0] = s;
+                    sm.count = 1;
+                    sm.max_len = s.len;
+                }
+            },
+            .array => |arr| {
+                for (arr.items) |item| {
+                    if (sm.count >= 8) break;
+                    if (item == .string and item.string.len > 0) {
+                        sm.stops[sm.count] = item.string;
+                        sm.count += 1;
+                        if (item.string.len > sm.max_len) sm.max_len = item.string.len;
+                    }
+                }
+            },
+            else => {},
+        }
+        return sm;
+    }
+
+    pub fn findEarliest(self: StopMatcher, text: []const u8) ?usize {
+        var best: ?usize = null;
+        for (self.stops[0..self.count]) |s| {
+            if (std.mem.indexOf(u8, text, s)) |pos| {
+                if (best == null or pos < best.?) best = pos;
+            }
+        }
+        return best;
+    }
+};
+
+pub fn appendJsonEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    for (s) |ch| {
+        switch (ch) {
+            '"' => try out.appendSlice(a, "\\\""),
+            '\\' => try out.appendSlice(a, "\\\\"),
+            '\n' => try out.appendSlice(a, "\\n"),
+            '\r' => try out.appendSlice(a, "\\r"),
+            '\t' => try out.appendSlice(a, "\\t"),
+            0x00...0x08, 0x0B, 0x0C, 0x0E...0x1F => {
+                var esc: [6]u8 = undefined;
+                const e = std.fmt.bufPrint(&esc, "\\u{x:0>4}", .{ch}) catch unreachable;
+                try out.appendSlice(a, e);
+            },
+            else => try out.append(a, ch),
+        }
+    }
+}
+
+pub fn getJsonUsize(obj: std.json.ObjectMap, key: []const u8, fallback: usize) usize {
+    const v = obj.get(key) orelse return fallback;
+    return switch (v) {
+        .integer => |i| if (i >= 0) @intCast(i) else fallback,
+        else => fallback,
+    };
+}
+
+pub fn getJsonU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) u32 {
+    return std.math.cast(u32, getJsonUsize(obj, key, fallback)) orelse std.math.maxInt(u32);
+}
+
+pub fn getJsonF32(obj: std.json.ObjectMap, key: []const u8, fallback: f32) f32 {
+    const v = obj.get(key) orelse return fallback;
+    return switch (v) {
+        .float => |f| @floatCast(f),
+        .integer => |i| @floatFromInt(i),
+        else => fallback,
+    };
+}
+
+pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8, fallback: bool) bool {
+    const v = obj.get(key) orelse return fallback;
+    return switch (v) {
+        .bool => |b| b,
+        else => fallback,
+    };
+}
+
+pub const ParsedToolCall = struct {
+    id: []u8,
+    name: []u8,
+    args_json: []u8,
+
+    pub fn deinit(self: *ParsedToolCall, a: std.mem.Allocator) void {
+        a.free(self.id);
+        a.free(self.name);
+        a.free(self.args_json);
+    }
+};
+
+fn appendCompactJson(a: std.mem.Allocator, out: *std.ArrayList(u8), v: std.json.Value, sort_keys: bool) !void {
+    switch (v) {
+        .null => try out.appendSlice(a, "null"),
+        .bool => |b| try out.appendSlice(a, if (b) "true" else "false"),
+        .integer => |i| {
+            var nb: [32]u8 = undefined;
+            const s = std.fmt.bufPrint(&nb, "{d}", .{i}) catch unreachable;
+            try out.appendSlice(a, s);
+        },
+        .float => |f| {
+            var nb: [48]u8 = undefined;
+            const s = std.fmt.bufPrint(&nb, "{d}", .{f}) catch unreachable;
+            try out.appendSlice(a, s);
+        },
+        .number_string => |ns| try out.appendSlice(a, ns),
+        .string => |s| {
+            try out.append(a, '"');
+            try appendJsonEscaped(a, out, s);
+            try out.append(a, '"');
+        },
+        .array => |arr| {
+            try out.append(a, '[');
+            for (arr.items, 0..) |it, idx| {
+                if (idx > 0) try out.append(a, ',');
+                try appendCompactJson(a, out, it, sort_keys);
+            }
+            try out.append(a, ']');
+        },
+        .object => |obj| {
+            try out.append(a, '{');
+            if (sort_keys and obj.count() > 1) {
+                var keys = try a.alloc([]const u8, obj.count());
+                defer a.free(keys);
+                var ki: usize = 0;
+                var it = obj.iterator();
+                while (it.next()) |e| {
+                    keys[ki] = e.key_ptr.*;
+                    ki += 1;
+                }
+                std.mem.sort([]const u8, keys, {}, struct {
+                    fn lt(_: void, lhs: []const u8, rhs: []const u8) bool {
+                        return std.mem.order(u8, lhs, rhs) == .lt;
+                    }
+                }.lt);
+                for (keys, 0..) |k, idx| {
+                    if (idx > 0) try out.append(a, ',');
+                    try out.append(a, '"');
+                    try appendJsonEscaped(a, out, k);
+                    try out.appendSlice(a, "\":");
+                    try appendCompactJson(a, out, obj.get(k).?, sort_keys);
+                }
+            } else {
+                var idx: usize = 0;
+                var it = obj.iterator();
+                while (it.next()) |e| {
+                    if (idx > 0) try out.append(a, ',');
+                    try out.append(a, '"');
+                    try appendJsonEscaped(a, out, e.key_ptr.*);
+                    try out.appendSlice(a, "\":");
+                    try appendCompactJson(a, out, e.value_ptr.*, sort_keys);
+                    idx += 1;
+                }
+            }
+            try out.append(a, '}');
+        },
+    }
+}
+
+fn resolveInkling2Effort(obj: std.json.ObjectMap, buf: *[16]u8) []const u8 {
+    if (obj.get("reasoning_effort")) |rv| {
+        switch (rv) {
+            .string => |raw| {
+                const s = std.mem.trim(u8, raw, " \t\r\n");
+                if (std.ascii.eqlIgnoreCase(s, "none") or std.ascii.eqlIgnoreCase(s, "off")) return "0";
+                if (std.ascii.eqlIgnoreCase(s, "minimal")) return "0.1";
+                if (std.ascii.eqlIgnoreCase(s, "low")) return "0.2";
+                if (std.ascii.eqlIgnoreCase(s, "medium")) return "0.7";
+                if (std.ascii.eqlIgnoreCase(s, "high")) return "0.9";
+                if (std.ascii.eqlIgnoreCase(s, "xhigh") or std.ascii.eqlIgnoreCase(s, "max")) return "0.99";
+            },
+            .float => |f| {
+                const c = std.math.clamp(f, 0.0, 0.99);
+                if (c <= 0.0) return "0";
+                return std.fmt.bufPrint(buf, "{d:.2}", .{c}) catch "0.9";
+            },
+            .integer => |i| {
+                if (i <= 0) return "0";
+                return "0.99";
+            },
+            else => {},
+        }
+    }
+    if (obj.get("enable_thinking")) |ev| {
+        if (ev == .bool) return if (ev.bool) "0.9" else "0";
+    }
+    if (obj.get("chat_template_kwargs")) |ctk| {
+        if (ctk == .object) {
+            if (ctk.object.get("enable_thinking")) |ev| {
+                if (ev == .bool) return if (ev.bool) "0.9" else "0";
+            }
+        }
+    }
+    return "0.9";
+}
+
+fn lookupToolNameById(msgs: []const std.json.Value, tool_call_id: []const u8) ?[]const u8 {
+    for (msgs) |item| {
+        if (item != .object) continue;
+        const mo = item.object;
+        const rv = mo.get("role") orelse continue;
+        if (rv != .string or !std.mem.eql(u8, rv.string, "assistant")) continue;
+        const tcs = mo.get("tool_calls") orelse continue;
+        if (tcs != .array) continue;
+        for (tcs.array.items) |tc| {
+            if (tc != .object) continue;
+            const idv = tc.object.get("id") orelse continue;
+            if (idv != .string or !std.mem.eql(u8, idv.string, tool_call_id)) continue;
+            const fnv = tc.object.get("function") orelse continue;
+            if (fnv != .object) continue;
+            const nv = fnv.object.get("name") orelse continue;
+            if (nv == .string and nv.string.len > 0) return nv.string;
+        }
+    }
+    return null;
+}
+
+pub fn formatInkling2ChatRequest(a: std.mem.Allocator, obj: std.json.ObjectMap, msgs: []const std.json.Value) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+
+    if (obj.get("tools")) |tv| {
+        if (tv == .array and tv.array.items.len > 0) {
+            try out.appendSlice(a, "<|message_system|>tool_declare<|content_xml|>[");
+            var emitted_tools: usize = 0;
+            for (tv.array.items) |t_item| {
+                if (t_item != .object) continue;
+                const to = t_item.object;
+                const fn_obj = if (to.get("function")) |fv| (if (fv == .object) fv.object else to) else to;
+                const name_v = fn_obj.get("name") orelse continue;
+                if (name_v != .string or name_v.string.len == 0) continue;
+                const desc_s: []const u8 = if (fn_obj.get("description")) |dv| (if (dv == .string) dv.string else "") else "";
+                const type_s: []const u8 = if (to.get("type")) |ty| (if (ty == .string and ty.string.len > 0) ty.string else "function") else "function";
+                if (emitted_tools > 0) try out.append(a, ',');
+                try out.appendSlice(a, "{\"description\":\"");
+                try appendJsonEscaped(a, &out, desc_s);
+                try out.appendSlice(a, "\",\"name\":\"");
+                try appendJsonEscaped(a, &out, name_v.string);
+                try out.appendSlice(a, "\",\"parameters\":");
+                if (fn_obj.get("parameters")) |pv| {
+                    try appendCompactJson(a, &out, pv, true);
+                } else {
+                    try out.appendSlice(a, "{}");
+                }
+                try out.appendSlice(a, ",\"type\":\"");
+                try appendJsonEscaped(a, &out, type_s);
+                try out.appendSlice(a, "\"}");
+                emitted_tools += 1;
+            }
+            try out.appendSlice(a, "]<|end_message|>");
+        }
+    }
+
+    var eff_buf: [16]u8 = undefined;
+    const effort = resolveInkling2Effort(obj, &eff_buf);
+    var effort_emitted = false;
+
+    for (msgs) |item| {
+        if (item != .object) continue;
+        const mo = item.object;
+        const rv = mo.get("role") orelse continue;
+        if (rv != .string) continue;
+        const raw_role = rv.string;
+        const is_sys = std.mem.eql(u8, raw_role, "system") or std.mem.eql(u8, raw_role, "developer");
+        const is_asst = std.mem.eql(u8, raw_role, "assistant") or std.mem.eql(u8, raw_role, "model");
+        const is_tool = std.mem.eql(u8, raw_role, "tool");
+
+        if (!effort_emitted and !is_sys) {
+            try out.appendSlice(a, "<|message_system|><|content_text|>Thinking effort level: ");
+            try out.appendSlice(a, effort);
+            try out.appendSlice(a, "<|end_message|>");
+            effort_emitted = true;
+        }
+
+        const rtok: []const u8 = if (is_sys)
+            "<|message_system|>"
+        else if (is_asst)
+            "<|message_model|>"
+        else if (is_tool)
+            "<|message_tool|>"
+        else
+            "<|message_user|>";
+
+        var header_name: []const u8 = "";
+        if (is_tool) {
+            if (mo.get("name")) |nv| {
+                if (nv == .string and nv.string.len > 0) header_name = nv.string;
+            }
+            if (header_name.len == 0) {
+                if (mo.get("tool_call_id")) |idv| {
+                    if (idv == .string and idv.string.len > 0) {
+                        header_name = lookupToolNameById(msgs, idv.string) orelse "";
+                    }
+                }
+            }
+        } else if (is_asst) {
+            if (mo.get("name")) |nv| {
+                if (nv == .string and nv.string.len > 0) header_name = nv.string;
+            }
+        }
+
+        const has_rc = is_asst and blk: {
+            const rc = mo.get("reasoning_content") orelse break :blk false;
+            break :blk (rc == .string and rc.string.len > 0);
+        };
+        const has_tcs = is_asst and blk: {
+            const tc = mo.get("tool_calls") orelse break :blk false;
+            break :blk (tc == .array and tc.array.items.len > 0);
+        };
+
+        if (has_rc) {
+            try out.appendSlice(a, rtok);
+            try out.appendSlice(a, header_name);
+            try out.appendSlice(a, "<|content_thinking|>");
+            try out.appendSlice(a, mo.get("reasoning_content").?.string);
+            try out.appendSlice(a, "<|end_message|>");
+        }
+
+        if (mo.get("content")) |cv| {
+            if (cv == .string) {
+                if (cv.string.len > 0 or !(is_asst and (has_tcs or has_rc))) {
+                    try out.appendSlice(a, rtok);
+                    try out.appendSlice(a, header_name);
+                    try out.appendSlice(a, "<|content_text|>");
+                    try out.appendSlice(a, cv.string);
+                    try out.appendSlice(a, "<|end_message|>");
+                }
+            } else if (cv == .array) {
+                for (cv.array.items) |part| {
+                    if (part == .string) {
+                        try out.appendSlice(a, rtok);
+                        try out.appendSlice(a, header_name);
+                        try out.appendSlice(a, "<|content_text|>");
+                        try out.appendSlice(a, part.string);
+                        try out.appendSlice(a, "<|end_message|>");
+                    } else if (part == .object) {
+                        if (part.object.get("text")) |tv| {
+                            if (tv == .string) {
+                                try out.appendSlice(a, rtok);
+                                try out.appendSlice(a, header_name);
+                                try out.appendSlice(a, "<|content_text|>");
+                                try out.appendSlice(a, tv.string);
+                                try out.appendSlice(a, "<|end_message|>");
+                            }
+                        }
+                    }
+                }
+            } else if (!(is_asst and (has_tcs or has_rc))) {
+                try out.appendSlice(a, rtok);
+                try out.appendSlice(a, header_name);
+                try out.appendSlice(a, "<|content_text|><|end_message|>");
+            }
+        } else if (!(is_asst and (has_tcs or has_rc))) {
+            try out.appendSlice(a, rtok);
+            try out.appendSlice(a, header_name);
+            try out.appendSlice(a, "<|content_text|><|end_message|>");
+        }
+
+        if (has_tcs) {
+            for (mo.get("tool_calls").?.array.items) |tc_val| {
+                if (tc_val != .object) continue;
+                const fn_v = tc_val.object.get("function") orelse continue;
+                if (fn_v != .object) continue;
+                const fn_name_v = fn_v.object.get("name") orelse continue;
+                if (fn_name_v != .string or fn_name_v.string.len == 0) continue;
+                try out.appendSlice(a, "<|message_model|>");
+                try out.appendSlice(a, fn_name_v.string);
+                try out.appendSlice(a, "<|content_invoke_tool_json|>{\"name\":\"");
+                try appendJsonEscaped(a, &out, fn_name_v.string);
+                try out.appendSlice(a, "\",\"args\":");
+                if (fn_v.object.get("arguments")) |av| {
+                    if (av == .string) {
+                        const parsed_args = std.json.parseFromSlice(std.json.Value, a, av.string, .{}) catch null;
+                        if (parsed_args) |pa| {
+                            defer pa.deinit();
+                            try appendCompactJson(a, &out, pa.value, true);
+                        } else {
+                            try out.appendSlice(a, "{}");
+                        }
+                    } else if (av == .object) {
+                        try appendCompactJson(a, &out, av, true);
+                    } else {
+                        try out.appendSlice(a, "{}");
+                    }
+                } else {
+                    try out.appendSlice(a, "{}");
+                }
+                try out.appendSlice(a, "}<|end_message|>");
+            }
+        }
+
+        if (is_asst) {
+            try out.appendSlice(a, "<|content_model_end_sampling|>");
+        }
+    }
+
+    if (!effort_emitted) {
+        try out.appendSlice(a, "<|message_system|><|content_text|>Thinking effort level: ");
+        try out.appendSlice(a, effort);
+        try out.appendSlice(a, "<|end_message|>");
+    }
+
+    return out.toOwnedSlice(a);
+}
+
+pub fn parseInkling2ToolPayload(a: std.mem.Allocator, index: usize, header_name: []const u8, payload: []const u8) !ParsedToolCall {
+    const trimmed = std.mem.trim(u8, payload, " \t\r\n");
+    const hdr_trimmed = std.mem.trim(u8, header_name, " \t\r\n");
+    var name_owned: ?[]u8 = null;
+    errdefer if (name_owned) |no| a.free(no);
+    var args_owned: ?[]u8 = null;
+    errdefer if (args_owned) |ao| a.free(ao);
+
+    if (std.json.parseFromSlice(std.json.Value, a, trimmed, .{})) |parsed| {
+        defer parsed.deinit();
+        if (parsed.value == .object) {
+            const o = parsed.value.object;
+            if (o.get("name")) |nv| {
+                if (nv == .string and nv.string.len > 0) {
+                    name_owned = try a.dupe(u8, nv.string);
+                }
+            }
+            if (o.get("args") orelse o.get("arguments")) |av| {
+                if (av == .string) {
+                    args_owned = try a.dupe(u8, av.string);
+                } else {
+                    var ab: std.ArrayList(u8) = .empty;
+                    errdefer ab.deinit(a);
+                    try appendCompactJson(a, &ab, av, false);
+                    args_owned = try ab.toOwnedSlice(a);
+                }
+            } else {
+                var ab: std.ArrayList(u8) = .empty;
+                errdefer ab.deinit(a);
+                try appendCompactJson(a, &ab, parsed.value, false);
+                args_owned = try ab.toOwnedSlice(a);
+            }
+        }
+    } else |_| {}
+
+    const id_s = try std.fmt.allocPrint(a, "call_{d}", .{index});
+    errdefer a.free(id_s);
+    const name_s = name_owned orelse try a.dupe(u8, if (hdr_trimmed.len > 0) hdr_trimmed else "tool");
+    name_owned = null;
+    errdefer a.free(name_s);
+    const args_s = args_owned orelse try a.dupe(u8, if (trimmed.len > 0) trimmed else "{}");
+    return .{ .id = id_s, .name = name_s, .args_json = args_s };
+}
+
+test "inkling2 chat request formatting and tool call payload parsing" {
+    const a = std.testing.allocator;
+    const req_json =
+        \\{"reasoning_effort":"medium","tools":[{"type":"function","function":{"name":"read","description":"Read file","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}],"messages":[{"role":"system","content":"You are helpful."},{"role":"user","content":"Read a.txt"},{"role":"assistant","reasoning_content":"Check a.txt","content":null,"tool_calls":[{"id":"call_0","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]},{"role":"tool","tool_call_id":"call_0","content":"hello"}]}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, req_json, .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+    const rendered = try formatInkling2ChatRequest(a, obj, obj.get("messages").?.array.items);
+    defer a.free(rendered);
+
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "<|message_system|>tool_declare<|content_xml|>[") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "<|message_system|><|content_text|>Thinking effort level: 0.7<|end_message|>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "<|message_model|><|content_thinking|>Check a.txt<|end_message|>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "<|message_model|>read<|content_invoke_tool_json|>{\"name\":\"read\",\"args\":{\"path\":\"a.txt\"}}<|end_message|><|content_model_end_sampling|>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "<|message_tool|>read<|content_text|>hello<|end_message|>") != null);
+
+    var tc = try parseInkling2ToolPayload(a, 0, "read", "{\"name\":\"read\",\"args\":{\"path\":\"a.txt\"}}");
+    defer tc.deinit(a);
+    try std.testing.expectEqualStrings("call_0", tc.id);
+    try std.testing.expectEqualStrings("read", tc.name);
+    try std.testing.expectEqualStrings("{\"path\":\"a.txt\"}", tc.args_json);
+}
+
+test "request JSON numbers wider than u32 clamp instead of panicking" {
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, "{\"top_k\":5000000000,\"max_tokens\":9999999999,\"seed\":42,\"arr\":[16,5000000000,32]}", .{});
+    defer parsed.deinit();
+    const obj = parsed.value.object;
+
+    // In-range values pass through; wider-than-u32 values clamp to u32 max.
+    try std.testing.expectEqual(@as(u32, 42), getJsonU32(obj, "seed", 0));
+    try std.testing.expectEqual(std.math.maxInt(u32), getJsonU32(obj, "top_k", 0));
+    try std.testing.expectEqual(std.math.maxInt(u32), getJsonU32(obj, "max_tokens", 128));
+    // Missing keys still fall back.
+    try std.testing.expectEqual(@as(u32, 7), getJsonU32(obj, "absent", 7));
+
+    // Per-stream max_tokens entries skip ids wider than u32.
+    const items = obj.get("arr").?.array.items;
+    var kept: usize = 0;
+    for (items) |it| {
+        if (it == .integer and it.integer >= 0) {
+            const v = std.math.cast(u32, it.integer) orelse continue;
+            try std.testing.expect(v == 16 or v == 32);
+            kept += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), kept);
+}

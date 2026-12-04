@@ -81,9 +81,15 @@ pub const NonMoe = struct {
     }
 
     pub fn runOf(self: *const NonMoe, pm: *const NonMoeTensorMeta, row: usize, n: usize) affine.Run {
+        return self.runOfSlice(pm, 0, row, n);
+    }
+
+    pub fn runOfSlice(self: *const NonMoe, pm: *const NonMoeTensorMeta, lo: usize, row: usize, n: usize) affine.Run {
+        const w_add: usize = (lo / 16) * (pm.C / 128) * (pm.b_bits * 2 * 32);
+        const s_add: usize = (lo / 128) * (pm.C / 128);
         return .{
-            .w = .{ .buf = self.weights, .off = @intCast(pm.word_off * 4) },
-            .s = .{ .buf = self.scales, .off = @as(usize, pm.sc_off) * 2 },
+            .w = .{ .buf = self.weights, .off = (@as(usize, @intCast(pm.word_off)) + w_add) * 4 },
+            .s = .{ .buf = self.scales, .off = (@as(usize, pm.sc_off) + s_add) * 2 },
             .b = .{ .buf = self.tables, .off = 0 },
             .row = @intCast(row),
             .n = @intCast(n),
@@ -292,6 +298,7 @@ pub fn loadV3Tables(
     const m = (try mapFile(dir, "pw_v3_tables.bin", 16384)) orelse return null;
     errdefer std.posix.munmap(m.bytes);
     try check.tables(m.file());
+    try check.row_signs.glmNonMoeDirectory(std.Io.Threaded.global_single_threaded.io(), dir);
     const all = try check.span(m.len, 0, m.len, true);
     if (dry) {
         std.posix.munmap(m.bytes);
@@ -319,7 +326,8 @@ pub fn loadNonMoe(
 ) !?NonMoe {
     const m = (try mapFile(dir, "nonmoe.tffpw", @sizeOf(NonMoeHeader))) orelse return null;
     errdefer std.posix.munmap(m.bytes);
-    const at = try check.nonMoe(m.file());
+    const encoding = try check.row_signs.readDirectory(std.Io.Threaded.global_single_threaded.io(), dir);
+    const at = try check.nonMoeDeclared(m.file(), encoding);
     const tb = tables_buf orelse return error.UnsupportedQuantization; // its rows decode through the shared table
     const metas = try arena.alloc(NonMoeTensorMeta, at.count);
     @memcpy(std.mem.sliceAsBytes(metas), m.file()[at.metas.off..][0..at.metas.len]);

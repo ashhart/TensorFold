@@ -1,13 +1,17 @@
 //! Host-only Inkling 2 Mini Metal launch plans and scalar arithmetic references.
+const builtin = @import("builtin");
 
 test {
     _ = @import("attention_test.zig");
+    _ = @import("relbias_test.zig");
+    _ = @import("explain_test.zig");
     _ = @import("dense_tail_test.zig");
     _ = @import("glue_test.zig");
     _ = @import("experts_test.zig");
     _ = @import("loop_test.zig");
     _ = @import("runtime_test.zig");
     _ = @import("runtime_kernels_test.zig");
+    _ = @import("small_ops_test.zig");
     _ = @import("dspark_kernels_test.zig");
     _ = @import("draft_head_q4.zig");
     _ = @import("dspark_fold.zig");
@@ -24,13 +28,21 @@ test {
     _ = @import("dflash2_kernels.zig");
     _ = @import("dflash2_state.zig");
     _ = @import("dflash2_bf16.zig");
+    _ = @import("dflash2_probs.zig");
+    _ = @import("drafter_snap.zig");
     _ = @import("dflash2.zig");
     _ = @import("dflash2_batch_test.zig");
     _ = @import("dflash2_fast_test.zig");
+    _ = @import("dflash2_state_test.zig");
+    _ = @import("dflash2_snap_test.zig");
     _ = @import("backend.zig");
     _ = @import("images.zig");
     _ = @import("vision_image_test.zig");
     _ = @import("tree_test.zig");
     _ = @import("tfq3.zig");
     _ = @import("tfq3_test.zig");
+}
+
+test {
+    if (builtin.os.tag.isDarwin()) _ = @import("relbias_gpu_test.zig");
 }

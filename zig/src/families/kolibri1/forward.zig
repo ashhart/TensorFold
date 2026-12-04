@@ -24,7 +24,10 @@ pub const round_rows = 64;
 const key_block = 64; // the window kernels' key tile
 /// Positions a full layer's page holds: tree attention's key group (512), whole prompt tiles (64) and step rows (1).
 pub const page_tokens = cuda.tree_attention.span;
-
+/// Prompt rows a forward of a `context`-position model takes at most: the chunk grid, or the whole context if less.
+pub fn rowsFor(context: usize) usize {
+    return @min(prompt_rows, (context + 63) / 64 * 64);
+}
 /// Keys a sliding layer keeps: a chunk's rows written before its first row reads back its window.
 pub fn ringSize(rows: usize, window: usize) usize {
     return (rows + window + key_block - 1) / key_block * key_block;
@@ -60,6 +63,9 @@ pub const Model = struct {
     s: Scratch,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     planned: ?usize = null, // a plan: the bytes counted, nothing allocated
+    routes: ?Routes = null, // checks only: each layer's picks copied out after its route
+    /// Where `launch` copies the picks: int32 [layer][rows][top_k + 1], this call's rows from row `at`.
+    pub const Routes = struct { buf: u64, rows: usize, at: usize };
 
     const Scratch = struct { ids: u64, pos: u64, slot: u64, res: u64, x: u64, qkv: u64, q: u64, kn: u64, vn: u64, att: u64, o: u64, part: u64, logits_e: u64, pick: u64, wts: u64, plan: grouped.Plan, act: u64, y: u64, mo: u64, flat: u64, paths: u64, depths: u64, offs: u64, sel: u64, win: u64, tree: u64, ctab: u64 };
 
@@ -88,7 +94,7 @@ pub const Model = struct {
     pub fn streamBytes(c: Config, context: usize) usize {
         var total: usize = 0;
         for (c.full[0..c.layers], c.kv_from[0..c.layers]) |full, from| if (from == null) {
-            total += 2 * (if (full) context else ringSize(prompt_rows, c.window)) * c.kv_heads * c.head_dim * 2;
+            total += 2 * (if (full) context else ringSize(rowsFor(context), c.window)) * c.kv_heads * c.head_dim * 2;
         };
         return total;
     }
@@ -113,7 +119,7 @@ pub const Model = struct {
     fn blank(gpa: std.mem.Allocator, d: *const cuda.Driver, w: *const wts.Weights, context: usize, slots: usize, max_rows: usize, paged: bool) Model {
         var c = w.config;
         c.layers = w.layers.len; // a model loaded with fewer layers (checks) runs those alone
-        return .{ .gpa = gpa, .d = d, .w = w, .c = c, .context = context, .slots = slots, .ring = ringSize(prompt_rows, c.window), .max_rows = max_rows, .groups = TreeAttention.groups(context + tree.max_rows), .k = &.{}, .v = &.{}, .norms = &.{}, .cos = 0, .sin = 0, .origin = 0, .s = undefined, .paged = paged };
+        return .{ .gpa = gpa, .d = d, .w = w, .c = c, .context = context, .slots = slots, .ring = ringSize(max_rows, c.window), .max_rows = max_rows, .groups = TreeAttention.groups(context + tree.max_rows), .k = &.{}, .v = &.{}, .norms = &.{}, .cos = 0, .sin = 0, .origin = 0, .s = undefined, .paged = paged };
     }
 
     pub const perSlot = paging.perSlot;
@@ -467,6 +473,8 @@ pub const Model = struct {
         const hk = c.kv_heads;
         const dh = c.head_dim;
         const lin: cuda.qlinear.Linear = .{ .lane = &o.k.lane };
+        // before any layer is launched (forward has staged the inputs)
+        if (m.routes) |r| if (r.at + n > r.rows) return error.RoutesOutOfRange;
         try o.embed(w.embed, m.s.ids, n, c.hidden, m.s.x, m.s.res);
         try o.rms(m.s.res, w.layers[0].input_norm, m.s.x, n, c.hidden, c.eps);
         const slots_e = c.top_k + 1;
@@ -519,6 +527,7 @@ pub const Model = struct {
             if (!dense) {
                 try o.dense(m.s.x, c.hidden, L.router, m.s.logits_e, n, c.hidden, c.experts);
                 try o.topk(m.s.logits_e, L.bias, m.s.pick, m.s.wts, n, c.experts, c.top_k);
+                if (m.routes) |r| try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(r.buf + (i * r.rows + r.at) * slots_e * 4, m.s.pick, n * slots_e * 4, s.handle), "cuMemcpyDtoDAsync");
             }
             try o.k.router.route(s, pk, np, L.experts.experts, tile, m.s.plan);
             const up_in: experts.Rows = .{ .x = m.s.x, .stride = c.hidden, .slots = sl };

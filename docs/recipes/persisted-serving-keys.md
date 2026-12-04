@@ -36,7 +36,7 @@ function-name order. Captured CUDA sets hash each cubin named by the parsed mani
 paths and size limit. A missing or changed file fails identity construction instead of opening an old namespace;
 a shard the index names but the folder lacks is refused as `IndexedShardMissing`, as the loaders refuse it.
 
-Top-level TFQ3 record files also contribute their stamps. When records are present, keys bind the 10,816 active
+Top-level TFQ record files also contribute their stamps. When records are present, keys bind the 10,816 active
 PWV3 table bytes already checked by the loaders; an orphan table contributes nothing. Existing verified whole-file
 SHA256 digests are used when available, without scanning payloads on a miss. Pack builders record generated file
 digests while writing already resident bytes, in a separate digest namespace so publication cannot evict their own
@@ -54,7 +54,7 @@ learned-state and conversation-state tiers unattached, while ordinary model serv
 This prevents an unverified copy from reusing a state based only on metadata. No load-time payload scan is added;
 rebuilding through `tf-flashnext-pack` performs the source verification and records generated-pack digests while writing.
 
-This is not an authenticated checkpoint format. A source or TFQ3 coefficient edit preserving all descriptor stamps
+This is not an authenticated checkpoint format. A source or TFQ coefficient edit preserving all descriptor stamps
 can remain undetected: refreshing a cached digest or checking unseen bytes would require a payload read. A supplied
 pack's source metadata alone is not proof of an arbitrary pack payload's authenticity. These limits are retained to
 avoid adding payload scans at load. Snapshot payloads and serving arithmetic are unchanged.

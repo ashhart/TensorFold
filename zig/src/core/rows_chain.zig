@@ -15,6 +15,8 @@ pub fn stem(n: Name) Stem {
 /// What every name of one store hashes first: its identity, block size, lookahead and whether it plans chunks.
 pub const Keying = struct {
     identity: u64,
+    grid: u32 = 0,
+    context: ?Name = null, // a page tier can include a full checkpoint/profile/tenant digest without changing old names
     block: u32,
     lookahead: u32 = 0,
     planned: bool = false,
@@ -22,6 +24,10 @@ pub const Keying = struct {
     fn seed(k: Keying) Name {
         var h = Sha.init(.{});
         h.update("tensorfold rows 1");
+        if (k.context) |c| {
+            h.update("full-context-v1");
+            h.update(&c);
+        }
         words(&h, &.{ @truncate(k.identity), @truncate(k.identity >> 32), k.block, k.lookahead, @intFromBool(k.planned) });
         return h.finalResult();
     }
@@ -73,7 +79,10 @@ pub fn blocks(k: Keying, tokens: []const u32, spans: []const Span, starts: []con
         b.update(&d);
         words(&b, &.{ window, k.lookahead });
         b.update(std.mem.sliceAsBytes(tokens[hi..][0..k.lookahead]));
-        if (k.planned) words(&b, &.{nextStart(starts, hi, at)});
+        if (k.planned) {
+            const next = if (starts.len == 0 and k.grid > 0) @min(at, (std.math.divCeil(u32, hi, k.grid) catch unreachable) * k.grid) else nextStart(starts, hi, at);
+            words(&b, &.{next});
+        }
         out[i] = b.finalResult();
     }
 }

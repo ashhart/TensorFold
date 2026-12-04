@@ -89,15 +89,15 @@ test "Verify width calibration: actual DeltaNet dispatch selects its register va
     e.fns.gdn_slots_8 = function(&d, 28);
     e.fns.gdn_slots_16 = function(&d, 36);
     for ([_]u8{ 1, 2, 4, 8, 16 }) |slots| {
-        try e.deltaScan(true, slots, 1, 0);
+        try e.deltaScan(true, slots, 1, 17, 0);
         try std.testing.expectEqual(@as(usize, 20 + slots), Capture.id);
         try std.testing.expectEqual(e.tables.ptr + q.round.steps_at, Capture.input);
         try std.testing.expectEqual(@as(u32, 128), Capture.threads);
     }
-    try e.deltaScan(false, 1, 1, 0);
+    try e.deltaScan(false, 1, 1, 1, 0);
     try std.testing.expectEqual(@as(usize, 11), Capture.id);
     try std.testing.expectEqual(e.tables.ptr + q.round.rowpar_at, Capture.input);
-    try std.testing.expectError(error.InvalidGdnSlots, e.deltaScan(true, 3, 1, 0));
+    try std.testing.expectError(error.InvalidGdnSlots, e.deltaScan(true, 3, 1, 17, 0));
 }
 
 test "Verify width calibration: actual keep launches carry the complete 64-row path" {

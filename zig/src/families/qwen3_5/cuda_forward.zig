@@ -3,11 +3,14 @@ const std = @import("std");
 const E = @import("cuda_engine.zig");
 const tap_window = @import("cuda_cache.zig").tap_window;
 const cuda = @import("cuda");
+const mhc = @import("cuda_mhc.zig");
+const schedule = @import("loop_schedule.zig");
 const sig = @import("cuda_signatures.zig");
 const attention = @import("cuda_attention.zig");
 const hooks = @import("cuda_learn_hooks.zig");
 const geometry = @import("cuda_geometry.zig");
 const modelopt = @import("cuda_modelopt.zig");
+const explain = @import("cuda_explain.zig");
 const head_dim = geometry.head_dim;
 const max_chunks = 64;
 /// Prompt experts keep the shipped arithmetic boundary, independently of verification capacity.
@@ -70,7 +73,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
     const t_params = e.tables.ptr + params_at;
     const geo = e.geo;
     const group = g.q_heads / g.kv_heads;
-    if (shape.part == .head) return finish(e, total, heads, shape.hidden, shape.rows); // a stage's head over the ring's rows
+    if (shape.part == .head) return finish(e, total, heads, shape.hidden, shape.rows, true); // the stage head
 
     if (prompt and e.int8.on) @import("cuda_prompt_int8.zig").chunkStart(e);
     if (g.embeds) try e.embed(t_ids, e.h, total, t_params); // a later stage's h and r came over the ring
@@ -79,33 +82,45 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
     // an image chunk's rows take the tower's features, and rotate at their staged t, h, w positions
     const mpos: u64 = if (e.features != 0) e.tables.ptr + mpos_at else 0;
     if (e.features != 0) try e.run(e.fns.splice, .{ total, 1, 1 }, .{ 256, 1, 1 }, .{ e.h, e.features, e.tables.ptr + src_at, @as(c_int, @intCast(g.hidden)), t_params });
-    var di: usize = 0;
-    var ai: c_int = 0;
+    var pending = g.first != 0;
     // a prompt chunk keeps its last row: past the last layer's keys and values, the kept row's tile runs alone
     const ends = g.whole == 0 or g.first + g.layers == g.whole; // an earlier stage sends every row on: no tail
     const unread = prompt and ends and shape.unread; // nothing reads this chunk: its last layer stops after its keys and values
-    const tail_at: ?usize = if (prompt and ends and !unread) @import("cuda_prompt_tail.zig").first(e, total, nseg, shape.hidden or shape.rows, shape.taps, shape.tap_from) else null;
-    for (e.layers, 0..) |l, i| {
-        const last_layer = i + 1 == e.layers.len;
+    const tail_at: ?usize = if (prompt and ends and !unread and !e.steps[e.steps.len - 1].inside) @import("cuda_prompt_tail.zig").first(e, total, nseg, shape.hidden or shape.rows, shape.taps, shape.tap_from) else null;
+    for (e.steps, 0..) |st, si| {
+        const i = st.layer;
+        const l = e.layers[i];
+        const last_layer = si + 1 == e.steps.len;
         const tail = last_layer and tail_at != null;
         const t0: usize = if (tail) tail_at.? else 0;
         const rows: usize = total - t0;
-        try e.norm(g.first + i != 0, l.input_norm, total);
+        const d = schedule.decide(st, pending);
+        @import("std").debug.assert(!st.inside or !tail);
+        if (d.enter) try mhc.enter(e, pending, total, t_params);
+        if (d.route) {
+            const router = l.mhc orelse return error.MissingSenseNovaRouter;
+            try mhc.route(e, router.attn_weight, router.attn_bias, total, t_params);
+        }
+        try e.norm(d.first_add, l.input_norm, total);
         if (e.learning) |k| try k.input(i, e.h, total);
         switch (l.mixer) {
             .delta => |m| {
+                const di = st.delta.?;
                 const layer: c_int = @intCast(di);
                 try e.projManyPrompt(&.{ m.qkv, m.z, m.a, m.b }, e.x, &.{ e.qkv, e.z, e.a, e.b }, total, prompt);
                 if (e.learning) |k| try k.delta(i, e.qkv, e.z, e.b, e.a, total);
-                try e.runPdl(e.fns.gdn_pre, .{ 1, 2 * g.k_heads + g.v_heads, total }, .{ 32, 1, 1 }, .{ geo, e.qkv, t_segs, t_rows, t_par, layer, m.conv, e.a, e.b, m.a_log, m.dt_bias, e.q, e.k, e.v, e.g_, e.beta, t_params });
+                try e.runPdl(e.fns.gdn_pre, .{ 1, 2 * g.k_heads + g.v_heads, total }, .{ 32, 1, 1 }, .{ geo, e.qkv, t_segs, t_rows, t_par, layer, m.conv, e.a, e.b, m.a_log, m.dt_bias, @as(c_int, @intFromBool(g.arith == .sensenova)), e.q, e.k, e.v, e.g_, e.beta, t_params });
                 // one recorded window of 2+ rows: gdn_pre logged its tails, conv_commit would only return
                 if (!(record and nseg == 1 and total > 1)) try e.run(e.fns.conv_commit, .{ (g.convWidth() + 255) / 256, nseg, 1 }, .{ 256, 1, 1 }, .{ geo, e.qkv, t_segs, t_par, layer, t_params });
-                if (prompt and nseg == 1) try @import("cuda_prompt.zig").delta(e, di, total) else try e.deltaScan(record, shape.slots, nseg, layer);
+                if (prompt and nseg == 1) {
+                    try @import("cuda_prompt.zig").delta(e, di, total);
+                    explain.reportRecurrence(.prompt_chain, total, nseg, shape.slots);
+                } else try e.deltaScan(record, shape.slots, nseg, total, layer);
                 try e.runPdl(e.fns.gdn_post, .{ 1, g.v_heads, total }, .{ 32, 1, 1 }, .{ geo, e.y, e.z, m.norm, g.eps, e.mix, t_params, sums });
                 try e.projAgain(m.out, e.mix, e.r, total, prompt);
-                di += 1;
             },
             .attention => |m| {
+                const ai: c_int = @intCast(st.attention.?);
                 const aw = g.attnWidth();
                 if (tail or (unread and last_layer)) {
                     try e.projManyPrompt(&.{ m.k, m.v }, e.x, &.{ e.kraw, e.vraw }, total, prompt);
@@ -119,18 +134,23 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 if (unread and last_layer) return; // the keys, values and their rotary rows are all this chunk keeps
                 if (prompt and nseg == 1 and (g.q_heads / g.kv_heads) % 2 == 0) {
                     // a prompt chunk's rows over its own cache: tensor-core tiles in place of the decode partials
+                    explain.reportAttention(.prompt, total, nseg, shape.paged, shape.join);
                     try e.promptAttention(@intCast(ai), t0, total);
                 } else {
                     const args = .{ geo, e.qn, t_segs, t_rows, t_anc, @as(c_int, ai), t_params, @as(f32, 1.0 / 16.0), e.pm, e.pl, e.po };
-                    const tile_rows: usize = if (shape.mt2) 32 / group else 64 / group;
+                    const tile_rows = attention.tileRows(shape, group);
                     const groups = (total + tile_rows - 1) / tile_rows;
                     const rows_args = .{ geo, e.qn, t_segs, t_rows, t_anc, @as(c_int, ai), t_params, @as(f32, 1.0 / 16.0), @as(c_int, @intCast(total)), e.pm, e.pl, e.po };
                     if (e.kv8) {
-                        try launch(e, if (shape.paged) e.fp8.attn_partial else e.fp8.attn_partial8_whole, sig.attn_partial8, .{ total, max_chunks, g.kv_heads }, .{ 128, 1, 1 }, args);
-                        const rows_fn = if (shape.mt2) (if (shape.paged) e.mt2.paged else e.mt2.whole) else (if (shape.join) e.fp8.attn_rows_join else if (shape.paged) e.fp8.attn_rows else e.fp8.attn_rows8_whole);
-                        try launch(e, rows_fn, sig.attn_rows8, .{ groups, max_chunks, g.kv_heads }, .{ if (shape.mt2) @as(usize, 128) else 256, 1, 1 }, rows_args);
+                        const path = attention.rows8(shape, explain.fp8_paths);
+                        explain.reportAttention(path, total, nseg, shape.paged, shape.join);
+                        const partial_fn = attention.partial8(shape, .{ .paged = e.fp8.attn_partial, .whole = e.fp8.attn_partial8_whole });
+                        try launch(e, partial_fn, sig.attn_partial8, .{ total, max_chunks, g.kv_heads }, .{ 128, 1, 1 }, args);
+                        const rows_fn = attention.rows8(shape, .{ .w2whole = e.mt2.w2whole, .mt2_paged = e.mt2.paged, .mt2_whole = e.mt2.whole, .join = e.fp8.attn_rows_join, .paged = e.fp8.attn_rows, .whole = e.fp8.attn_rows8_whole });
+                        try launch(e, rows_fn, sig.attn_rows8, .{ groups, max_chunks, g.kv_heads }, .{ attention.rows8Threads(shape), 1, 1 }, rows_args);
                     } else {
                         const rows_only = attention.rowsOnly(e.attention_all_rows, prompt, total);
+                        explain.reportAttention(if (rows_only) .bf16_all_rows else .bf16_rows, total, nseg, shape.paged, shape.join);
                         const bf16_rows_args = .{ geo, e.qn, t_segs, t_rows, t_anc, @as(c_int, ai), t_params, @as(f32, 1.0 / 16.0), @as(c_int, @intCast(total)), e.pm, e.pl, e.po, rows_only };
                         if (!rows_only) try shared(e, if (shape.paged) e.fns.attn_partial else e.fns.attn_partial_whole, sig.attn_partial, .{ total, max_chunks, g.kv_heads }, 128, args);
                         try shared(e, if (shape.join) e.fns.attn_rows_join else if (shape.paged) e.fns.attn_rows else e.fns.attn_rows_whole, sig.attn_rows, .{ groups, max_chunks, g.kv_heads }, 256, bf16_rows_args);
@@ -146,10 +166,14 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 try launchPdl(e, e.fns.attn_gate, sig.attn_gate, gate_grid, .{ 256, 1, 1 }, gate_args);
                 if (e.learning) |k| try k.gated(i, e.mix, total);
                 try e.projAgain(m.o, mix0, e.r + t0 * g.hidden * 2, rows, prompt);
-                ai += 1;
             },
         }
-        try e.norm(true, l.post_norm, total);
+        if (d.merge) try mhc.merge(e, total, t_params);
+        if (d.route) {
+            const router = l.mhc orelse return error.MissingSenseNovaRouter;
+            try mhc.route(e, router.ffn_weight, router.ffn_bias, total, t_params);
+        }
+        try e.norm(d.second_add, l.post_norm, total);
         if (e.learning) |k| try k.post(i, e.h, e.x, total);
         // the tail: its rows' MLP at buffer row 0, their outputs into r at their own rows
         const x0 = e.x + t0 * g.hidden * 2;
@@ -176,13 +200,16 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
             },
             .moe => |m| try e.routedRows(m.router, m.experts, x0, r0, rows, promptMoe(prompt, rows), rp),
         }
+        if (d.merge) try mhc.merge(e, total, t_params);
+        if (d.leave) try mhc.leave(e, total, t_params);
+        pending = d.pending;
         if (shape.taps) for (e.taps[0..e.n_taps], 0..) |t, ti| if (t == i) {
             const keep_rows = promptTapKeepRows(prompt, total, e.mtp_prompt.mode, shape.tap_from);
             try e.run(e.fns.tap, .{ total, (g.hidden + 2047) / 2048, 1 }, .{ 256, 1, 1 }, .{ e.h, e.r, t_segs, t_rows, @as(c_int, @intCast(ti)), @as(c_int, @intCast(g.hidden)), keep_rows, t_params });
         };
     }
     if (prompt and e.int8.on) @import("cuda_prompt_int8.zig").chunkEnd(e, total);
-    if (shape.part == .whole) try finish(e, total, heads, shape.hidden, shape.rows);
+    if (shape.part == .whole) try finish(e, total, heads, shape.hidden, shape.rows, pending);
 }
 
 /// A launch whose arguments are checked against the kernel's .cu signature: a wrong count or kind does not build.
@@ -207,10 +234,10 @@ fn shared(e: *E.Engine, f: cuda.Function, comptime s: sig.Sig, grid: [3]usize, t
 }
 
 /// Layer inputs are already kept: hidden reads need no final norm or head, and a readout piece's rows no head.
-pub fn finish(e: anytype, total: usize, heads: usize, hidden: bool, rows: bool) !void {
+pub fn finish(e: anytype, total: usize, heads: usize, hidden: bool, rows: bool, pending: bool) !void {
     if (hidden) return;
     const g = e.g;
-    try e.norm(true, e.final_norm, total);
+    try e.norm(pending, e.final_norm, total);
     if (rows) return;
     if (e.learning) |k| try k.final(e.h, total);
     // the head over the kept rows
@@ -241,17 +268,20 @@ test "prompt MoE precision: every prompt piece through 128 and admitted verify w
 }
 
 /// The same scan selected by body, exposed for host launch-contract fixtures.
-pub fn deltaScan(e: anytype, record: bool, slot_count: u8, segments: usize, layer: c_int) !void {
-    const scan = if (!record) e.fns.gdn_chain else switch (slot_count) {
-        1 => e.fns.gdn_slots_1,
-        2 => e.fns.gdn_slots_2,
-        4 => e.fns.gdn_slots_4,
-        8 => e.fns.gdn_slots_8,
-        16 => e.fns.gdn_slots_16,
+pub fn deltaScan(e: anytype, record: bool, slot_count: u8, segments: usize, rows: usize, layer: c_int) !void {
+    const Choice = struct { f: cuda.Function, path: explain.Recurrence };
+    const selected: Choice = if (!record) .{ .f = e.fns.gdn_chain, .path = .delta_chain } else switch (slot_count) {
+        1 => .{ .f = e.fns.gdn_slots_1, .path = .slots_1 },
+        2 => .{ .f = e.fns.gdn_slots_2, .path = .slots_2 },
+        4 => .{ .f = e.fns.gdn_slots_4, .path = .slots_4 },
+        8 => .{ .f = e.fns.gdn_slots_8, .path = .slots_8 },
+        16 => .{ .f = e.fns.gdn_slots_16, .path = .slots_16 },
         else => return error.InvalidGdnSlots,
     };
     const input = e.tables.ptr + @as(usize, if (record) @import("cuda_round.zig").steps_at else rowpar_at);
     // qwen35_slots.cuh: up to four slots scan two value rows a warp, so a block covers eight
     const rows_a_warp: usize = if (record and slot_count <= 4) 2 else 1;
+    const scan = selected.f; // the reviewed launch text (dense_serving_test.zig hashes it)
     try e.run(scan, .{ 1, geometry.dk / (4 * rows_a_warp), e.g.v_heads * segments }, .{ 32, 4, 1 }, .{ e.geo, e.q, e.k, e.v, e.g_, e.beta, e.tables.ptr + segs_at, input, layer, e.y, e.tables.ptr + params_at });
+    explain.reportRecurrence(selected.path, rows, segments, slot_count);
 }

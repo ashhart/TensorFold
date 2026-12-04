@@ -262,10 +262,10 @@ const OracleTarget = struct {
     fn facts(_: *const OracleTarget) lanes.Model {
         const costs = comptime blk: {
             var c: [16]lanes.config.Cost = undefined;
-            for (&c, 1..) |*slot, width| slot.* = .{ .width = @intCast(width), .ms = 20.0 + 0.2 * @as(f64, @floatFromInt(width)) };
+            for (&c, 1..) |*slot, width| slot.* = .{ .width = @intCast(width), .ms = 20.0 };
             break :blk c;
         };
-        return .{ .exact_width = 16, .batch_rows = 64, .max_streams = 4, .streams_exact = true, .window_costs = &costs };
+        return .{ .exact_width = 16, .batch_rows = 64, .max_streams = 4, .streams_exact = true, .hidden_rows = true, .window_costs = &costs };
     }
 
     fn backend(self: *OracleTarget) lanes.backend.Backend {
@@ -467,4 +467,45 @@ test "DFlash2 target-oracle preserves final emitted tokens while proposing and a
         try std.testing.expect(s1.drafted > 0 and s1.accepted >= 3);
         try std.testing.expect(draft_target.verify_calls > 0 and draft_target.keep_calls > 0);
     }
+}
+
+test "DFlash2 stream and scratch accounting fit fixed ring geometry" {
+    try std.testing.expectEqual(@as(usize, 2176), w.ring_size);
+    try std.testing.expectEqual(@as(u64, 5 * 2 * 2176 * 1024 * 2), dflash2.streamBytes());
+    try std.testing.expect(dflash2.scratchBytes(1) > 0);
+    try std.testing.expect(dflash2.scratchBytes(4) > dflash2.scratchBytes(1));
+    try std.testing.expect(dflash2.scratchBytes(dflash2.max_batch_streams) >= dflash2.scratchBytes(4));
+    const dev: mtl.Device = undefined;
+    const target: *const @import("model.zig").Model = undefined;
+    try std.testing.expectError(error.UnsupportedDraftBits, dflash2.Drafter.init(std.testing.allocator, std.testing.io, dev, target, "unused", 8));
+    try std.testing.expectError(error.InvalidDraftBatch, dflash2.Drafter.initFor(std.testing.allocator, std.testing.io, dev, target, "unused", 0, 0));
+    try std.testing.expectError(error.InvalidDraftBatch, dflash2.Drafter.initFor(std.testing.allocator, std.testing.io, dev, target, "unused", 0, dflash2.max_batch_streams + 1));
+}
+
+test "DFlash2 facts and chancesFn expose fixed-block chances and fall back on sampled or cleared lanes" {
+    const t = std.testing;
+    var d: dflash2.Drafter = .{ .gpa = t.allocator, .target = undefined, .loaded = undefined, .pipelines = undefined, .scratch = undefined, .step_ms = 0.75 };
+    defer d.contexts.deinit(t.allocator);
+    const iface = d.drafter();
+    const f = iface.facts();
+    try t.expect(f.fixed_block and f.chances and f.copy_first and f.batched and !f.plain_guard);
+    try t.expectEqual(@as(u32, w.block_size - 1), f.slack);
+    try t.expect(iface.vtable.chances != null and iface.vtable.clear_proposals != null);
+    var stream = try lanes.Stream.init(t.allocator, .{ .id = "s", .prompt = &.{ 1, 2 }, .max_new = 16 });
+    defer stream.deinit(t.allocator);
+    var lane: @import("dflash2_state.zig").Lane = .{ .k = undefined, .v = undefined, .held_len = 3, .probs_valid = true, .sampled = false };
+    lane.probs[0] = 0.8;
+    lane.probs[1] = 0.5;
+    lane.probs[2] = 0.5;
+    try d.contexts.put(t.allocator, &stream, lane);
+    var got: [3]f64 = undefined;
+    try t.expect(try iface.chances(&stream, &got));
+    try t.expectApproxEqAbs(@as(f64, 0.8), got[0], 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 0.4), got[1], 1e-6);
+    try t.expectApproxEqAbs(@as(f64, 0.2), got[2], 1e-6);
+    d.contexts.getPtr(&stream).?.sampled = true;
+    try t.expect(!try iface.chances(&stream, &got));
+    d.contexts.getPtr(&stream).?.sampled = false;
+    iface.vtable.clear_proposals.?(&d, &stream);
+    try t.expect(!try iface.chances(&stream, &got));
 }

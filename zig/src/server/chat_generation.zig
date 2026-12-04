@@ -53,11 +53,14 @@ pub const Generation = struct {
     stops: reply_text.Stops,
     ignore_eos: bool,
     grammar: @import("eos_phase.zig").Phase = .none, // the request's grammar at the next token to commit
+    ends: []const u32, // the request's end tokens: the model's, and a FIM reply's FIM end tokens (completion_fim.zig)
     max_tokens: u32,
     single: bool, // parallel_tool_calls: false: a cut call is no call, so its prose ends as the whole reply's does
     required: bool = false, // tool_choice "required" or a named function: the reply must call a tool
     call_end: bool = false, // Inkling 2's required call grammar: its end of message after a complete call ends the turn
     token_ids: bool, // "return_token_ids": the response's tensorfold block carries the reply's token ids
+    return_progress: bool = false, // the engine sends prompt progress and the sink shows it
+    progress_done: u32 = 0, // the rows of the last progress shown
     tools: []const Value,
     calls: ?tool_stream.Streamer = null,
     recipient: ?recipient_reply.Reading = null, // a chat whose reply is messages to recipients (Muse Spark's)
@@ -81,9 +84,10 @@ pub const Generation = struct {
     recover: bool = false, // a chat request with no forced tool or structure: an unclosed think block may be the answer
     deadline_ns: ?i96 = null, // "deadline_s": when the server ends the reply itself
     deadline_hit: bool = false, // it did: the engine was cancelled there; what it gave before its end still lands
+    message_starts: []const u32 = &.{}, // exact rendered offsets, independent of stepped prefill
 
     fn eos(g: *const Generation, t: u32) bool {
-        return g.grammar.ends(g.ignore_eos, g.srv.eos, t);
+        return g.grammar.ends(g.ignore_eos, g.ends, t);
     }
 
     /// Whether the route's own tool parser would find a call, or a refused envelope, in `text` taken as the answer.
@@ -153,7 +157,7 @@ pub const Generation = struct {
             g.wrote_ns = nowNs(g.srv.io);
         }
         if (g.streaming_done) return;
-        const fresh = @import("eos_phase.zig").streamed(before, g.ignore_eos, g.srv.eos, chunk[0..landed]);
+        const fresh = @import("eos_phase.zig").streamed(before, g.ignore_eos, g.ends, chunk[0..landed]);
         if (fresh.ended) g.streaming_done = true;
         const live = g.liveRows();
         if (live) |l| try l.add(g.srv, g.a, fresh.tokens);
@@ -216,6 +220,18 @@ pub const Generation = struct {
         g.wrote_ns = nowNs(g.srv.io);
     }
 
+    /// A new prompt progress count to the sink; a client that leaves cancels the reply.
+    fn showProgress(g: *Generation, p: api.Progress) Failure!void {
+        g.progress_done = p.done;
+        const sink = g.sink orelse return;
+        const write = sink.progress orelse return;
+        write(sink.ctx, p) catch {
+            g.cancel();
+            return error.Cancelled;
+        };
+        g.wrote_ns = nowNs(g.srv.io);
+    }
+
     /// End the request and wait for the engine; unfinished requests count as disconnects.
     pub fn cancel(g: *Generation) void {
         if (!g.engine_done) g.srv.engine.cancel(g.id);
@@ -261,7 +277,9 @@ pub const Generation = struct {
             } else {
                 m.cond.waitTimeout(m.io, &m.mutex, .{ .duration = .{ .raw = .fromMilliseconds(50), .clock = .awake } }) catch {};
             }
+            const progress = if (g.return_progress) m.progress else null; // read with the chunk: it precedes its tokens
             m.mutex.unlock(m.io);
+            if (progress) |p| if (p.done > g.progress_done) try g.showProgress(p);
             if (ended) {
                 g.engine_done = true;
                 return;
@@ -310,14 +328,19 @@ pub const Generation = struct {
             .length => "length",
             .silence => return cx.other("the text engine returned a speech-only finish reason"),
             .cancelled => "cancelled",
-            .failed => return cx.other(if (m.message.len > 0) try a.dupe(u8, m.message) else "the reply failed"),
+            .failed => {
+                const said = if (m.message.len > 0) try a.dupe(u8, m.message) else "the reply failed";
+                // #2349: a scope known here whose store isn't (dropped while the request waited) is a 409, not a 400
+                if (std.mem.startsWith(u8, said, "handover_not_loaded")) return cx.handover(409, "handover_not_loaded", said);
+                return cx.other(said);
+            },
         };
         // the server ended the reply at its deadline: a late token's EOS, stop string or cap never hides that
         const ended = if (g.deadline_hit) "deadline" else natural;
         const stopped: ?u32 = if (g.loop_stop) m.stats.loop_period else null;
         const reason = if (stopped != null) @import("loop_stop.zig").finish_reason else ended;
         const finished_ns = nowNs(g.srv.io);
-        const content_tokens = if (g.grammar.keepsTrailing(g.ignore_eos)) g.collected.items else reply_text.stripTrailing(g.collected.items, g.srv.eos);
+        const content_tokens = if (g.grammar.keepsTrailing(g.ignore_eos)) g.collected.items else reply_text.stripTrailing(g.collected.items, g.ends);
         const raw = try g.srv.text.decode(a, content_tokens);
         const inkling = @import("chat_inkling2.zig").enabled(g.srv);
         const native: ?@import("native_reply.zig").Result = if (g.srv.text.vtable.format == .kimi) try @import("chat_kimi.zig").read(g, content_tokens, true) else if (inkling) try @import("chat_inkling2.zig").read(g, content_tokens, true) else null;
@@ -426,6 +449,8 @@ pub const Generation = struct {
             try runtime.put(a, "token_ids", .{ .array = reply_ids });
         }
         try runtime.put(a, "min_rows", try json.intValue(a, m.stats.min_rows));
+        if (m.stats.prompt_cache) |w| g.srv.metrics.noteCache(g.srv.io, w);
+        if (g.srv.config.cache_why) if (m.stats.prompt_cache) |w| try runtime.put(a, "prompt_cache", try @import("cache_why.zig").value(a, w, g.message_starts, g.chat));
         if (m.stats.loop_period) |period| {
             const loop_field = try json.newObject(a);
             try loop_field.put(a, "period", try json.intValue(a, period));
@@ -468,10 +493,11 @@ pub const Generation = struct {
             .prompt_rows = if (m.prompt_rows) |r| try a.dupe(api.LogprobRow, r) else null,
             .loop_stop = stopped,
             .reasoning_recovered = recovered,
+            .structured = g.grammar != .none,
         };
         if (std.mem.eql(u8, reason, "length") and reasons and reply_text.pyStrip(content).len == 0)
             log.line("warning: a reply reached max_tokens while still thinking, so its content is empty and its text is all in reasoning_content; raise max_tokens, or send chat_template_kwargs {{\"enable_thinking\": false}} (server: --no-thinking)", .{});
-        if (recovered) log.line("{s}: the reply ended at its end token inside its think block, so its reasoning is also its content", .{g.reply_id});
+        if (recovered) log.line("{f}: the reply ended at its end token inside its think block, so its reasoning is also its content", .{log.Safe{ .text = g.reply_id }});
         var cycle_text: [32]u8 = undefined;
         const cycle = if (s.loop_period) |period| std.fmt.bufPrint(&cycle_text, " loop=period:{d}", .{period}) catch "" else "";
         const done_ns = nowNs(g.srv.io);
@@ -483,7 +509,9 @@ pub const Generation = struct {
         reply.queued_s = s.queued_seconds;
         reply.ttft_s = if (g.first_ns != null) ttft_s else null;
         reply.decode_tps = rate;
-        log.line("done {s} prompt={d} cached={d} thinking={s} effort={s} tokens={d} sha={s} finish={s}{s} rounds={d} accepted={d}/{d} ttft={d:.3} decode={d:.3} elapsed={d:.3} queued={d:.3} tok/s={d:.1}{s}", .{ g.reply_id, prompt_len, reply.cached_tokens, if (thinking) "True" else "False", if (thinking) effort orelse "none" else "none", g.collected.items.len, sha, reason, cycle, s.rounds, s.accepted, s.drafted, ttft_s, decode_log_s, @max(0, seconds(done_ns - received)), s.queued_seconds, rate, seed });
+        var why_text: [64]u8 = undefined;
+        const why_line = @import("cache_why.zig").logged(&why_text, m.stats.prompt_cache);
+        log.line("done {f} prompt={d} cached={d} thinking={s} effort={s} tokens={d} sha={s} finish={s}{s} rounds={d} accepted={d}/{d} ttft={d:.3} decode={d:.3} elapsed={d:.3} queued={d:.3} tok/s={d:.1}{s}{s}", .{ log.Safe{ .text = g.reply_id }, prompt_len, reply.cached_tokens, if (thinking) "True" else "False", if (thinking) effort orelse "none" else "none", g.collected.items.len, sha, reason, cycle, s.rounds, s.accepted, s.drafted, ttft_s, decode_log_s, @max(0, seconds(done_ns - received)), s.queued_seconds, rate, seed, why_line });
         return reply;
     }
 };

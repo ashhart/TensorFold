@@ -1,7 +1,8 @@
 //! Prepared affine q4 words use the existing shared lane packing and encode contract.
 const std = @import("std");
 const mtl = @import("metal");
-const lane = @import("core").lane_projection;
+const core_mod = @import("core");
+const lane = if (@hasDecl(core_mod, "lane_projection")) core_mod.lane_projection else @import("lane_projection.zig");
 pub const cpu = @import("affine4.zig");
 pub const Adapter = struct {
     projection: lane.Projection,

@@ -44,6 +44,25 @@ pub const Job = struct {
 /// A newly kept entry joins the queue (the RAM store calls this on every new keep), with the request's chunk starts.
 pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
     const own = rows_store.startsBelow(r, r.gpa, starts, e.at) catch |err| return refusedQueue(r, e.at, err);
+    if (r.second_sight.enabledNow()) {
+        const name = chain.state(r.keying, e.tokens, e.decode_spans, own, e.at);
+        if (!r.second_sight.admit(name)) {
+            r.gpa.free(own);
+            return;
+        }
+        for (r.queue.items) |q| if (q.entry == e) {
+            r.gpa.free(own);
+            return;
+        };
+        if (r.job) |j| if (j.entry == e) {
+            r.gpa.free(own);
+            return;
+        };
+        if (r.find(name) != null) {
+            r.gpa.free(own);
+            return;
+        }
+    }
     r.queue.append(r.gpa, .{ .entry = e, .starts = own }) catch |err| {
         r.gpa.free(own);
         refusedQueue(r, e.at, err);

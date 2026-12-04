@@ -143,3 +143,7 @@ test "REV99 expert and PLE slabs share the checked ownership handoff" {
     const source = @embedFile("src/families/flashnext/fsr_storage.zig");
     try t.expectEqual(@as(usize, 2), std.mem.count(u8, source, "@import(\"fsr_buffer.zig\").allocate(r, n)"));
 }
+
+test {
+    _ = @import("src/families/flashnext/fsr_ple_read.zig"); // PLE row batches on the host workers
+}

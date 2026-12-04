@@ -7,11 +7,15 @@ pub const Mt2 = struct {
     enabled: bool = false,
     paged: cuda.Function,
     whole: cuda.Function,
+    /// TF_QWEN_DECODE_W2=1 (default off): tf_q35_attn_rows8_w2_whole where cuda_shapes.zig's useW2 selects it.
+    w2: bool = false,
+    w2whole: cuda.Function,
 
     /// From the loaded qwen35_kv8 module; `TF_CUDA_TEST_ATTN_MT2` may force the tile on or off.
     pub fn resolve(mod: cuda.Module, sm: u32, sms: usize, dense27: bool) !Mt2 {
-        const on = try cuda.sm120_test_override.select("TF_CUDA_TEST_ATTN_MT2", sm, sms);
-        return .{ .enabled = on and dense27, .paged = try mod.function("tf_q35_attn_rows8_mt2"), .whole = try mod.function("tf_q35_attn_rows8_mt2_whole") };
+        const on = try cuda.sm120_test_override.select("TF_CUDA_TEST_ATTN_MT2", &cuda.sm120_test_override.mt2, sm, sms);
+        const w2 = try @import("sys").environment.read(bool, "TF_QWEN_DECODE_W2", false);
+        return .{ .enabled = on and dense27, .paged = try mod.function("tf_q35_attn_rows8_mt2"), .whole = try mod.function("tf_q35_attn_rows8_mt2_whole"), .w2 = w2 and dense27 and sm >= 120, .w2whole = try mod.function("tf_q35_attn_rows8_w2_whole") };
     }
 };
 

@@ -20,8 +20,32 @@ pub const Error = error{
 /// What a qualified checkpoint was checked for: served on its own, or drafting for a served one.
 pub const Role = enum { served, drafter };
 
-/// The projections' storage: bf16, or compressed-tensors' pack-quantized int4 in groups of 32 (weights.zig's Int4).
-pub const Weights = enum { bf16, int4_g32 };
+/// The projections' storage: bf16, compressed-tensors int4 g32, or TFQ5 (1.5..5.0 bpw Gaussian Trellis).
+pub const Weights = enum { bf16, int4_g32, tfq5 };
+
+/// Smooth Llama-3 RoPE scaling parameters (HF `rope_type: "llama3"`).
+pub const Llama3Rope = struct {
+    factor: f64,
+    low_freq_factor: f64,
+    high_freq_factor: f64,
+    original_max_position_embeddings: f64,
+};
+
+/// Admission record for any geometry-validated TFQ5 dense Llama or Qwen2 checkpoint.
+pub const tfq5_qualified: Qualified = .{
+    .name = "TFQ5-Dense",
+    .role = .served,
+    .weights = .tfq5,
+    .drafted = false,
+    .hidden = 0,
+    .intermediate = 0,
+    .layers = 0,
+    .heads = 0,
+    .kv_heads = 0,
+    .vocab = 0,
+    .theta = 0,
+    .context = 0,
+};
 
 /// A checkpoint checked on the device, by the geometry and weights its config names.
 pub const Qualified = struct {
@@ -66,6 +90,9 @@ pub const Config = struct {
     theta: f64,
     context: usize,
     weights: Weights = .bf16,
+    tie_word_embeddings: bool = false,
+    attention_bias: bool = false,
+    llama3_rope: ?Llama3Rope = null,
     eos: [max_eos]u32 = @splat(0),
     eos_count: usize = 0,
 
@@ -74,13 +101,14 @@ pub const Config = struct {
         defer gpa.free(path);
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
         defer gpa.free(bytes);
-        const c = try parse(gpa, bytes);
+        const c = if (hasTfq5Dense(gpa, io, dir)) try parseTfq5(gpa, bytes) else try parse(gpa, bytes);
         _ = try c.qualification();
         return c;
     }
 
     /// The qualified checkpoint this config names.
     pub fn qualification(c: Config) Error!*const Qualified {
+        if (c.weights == .tfq5) return &tfq5_qualified;
         for (&qualified) |*q| {
             if (c.weights == q.weights and c.hidden == q.hidden and c.intermediate == q.intermediate and c.layers == q.layers and c.heads == q.heads and
                 c.kv_heads == q.kv_heads and c.vocab == q.vocab and c.theta == q.theta and c.context == q.context) return q;
@@ -116,11 +144,26 @@ pub const Config = struct {
         return false;
     }
 
-    /// RoPE inverse frequencies [head_dim / 2] as fp32: HF's 1 / theta^(2i / head_dim).
+    /// RoPE inverse frequencies [head_dim / 2] as fp32: HF's 1 / theta^(2i / head_dim), plus optional llama3 scaling.
     pub fn inverseFrequencies(c: Config, out: []f32) void {
         for (out, 0..) |*f, i| {
             const e: f64 = @as(f64, @floatFromInt(2 * i)) / @as(f64, head_dim);
-            f.* = @floatCast(1.0 / std.math.pow(f64, c.theta, e));
+            const inv_freq = 1.0 / std.math.pow(f64, c.theta, e);
+            if (c.llama3_rope) |r| {
+                const wavelen = 2.0 * std.math.pi / inv_freq;
+                const high_wavelen = r.original_max_position_embeddings / r.high_freq_factor;
+                const low_wavelen = r.original_max_position_embeddings / r.low_freq_factor;
+                if (wavelen < high_wavelen) {
+                    f.* = @floatCast(inv_freq);
+                } else if (wavelen > low_wavelen) {
+                    f.* = @floatCast(inv_freq / r.factor);
+                } else {
+                    const smooth = (r.original_max_position_embeddings / wavelen - r.low_freq_factor) / (r.high_freq_factor - r.low_freq_factor);
+                    f.* = @floatCast((1.0 - smooth) * inv_freq / r.factor + smooth * inv_freq);
+                }
+            } else {
+                f.* = @floatCast(inv_freq);
+            }
         }
     }
 };
@@ -255,6 +298,80 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
     if (c.hidden % 256 != 0 or c.intermediate % 256 != 0 or c.layers > max_layers) return error.UnsupportedLlamaGeometry;
     if (!(c.eps > 0) or !(c.theta > 0)) return error.BadLlamaConfig;
     try rotary(root);
+    const context = try integer(root, "max_position_embeddings");
+    if (context < 1 or context > 1 << 20) return error.BadLlamaContext;
+    c.context = @intCast(context);
+    try eosIds(root.get("eos_token_id") orelse return error.BadLlamaEos, &c);
+    if (c.eos_count == 0) return error.BadLlamaEos;
+    return c;
+}
+
+/// Returns true when `dir` holds `pw_v5_tables.bin` and at least one non-MoE `.tffp5` shard.
+pub fn hasTfq5Dense(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+    const tbl = std.fs.path.join(gpa, &.{ dir, "pw_v5_tables.bin" }) catch return false;
+    defer gpa.free(tbl);
+    var tf = std.Io.Dir.cwd().openFile(io, tbl, .{}) catch return false;
+    tf.close(io);
+    var dh = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return false;
+    defer dh.close(io);
+    var it = dh.iterate();
+    while (it.next(io) catch null) |ent| {
+        if (ent.kind != .file) continue;
+        if (!std.mem.endsWith(u8, ent.name, ".tffp5")) continue;
+        if (std.mem.startsWith(u8, ent.name, "moe_L")) continue;
+        return true;
+    }
+    return false;
+}
+
+fn parseTfq5Rotary(o: std.json.ObjectMap) Error!?Llama3Rope {
+    const v = o.get("rope_scaling") orelse return null;
+    if (v == .null) return null;
+    const r = try object(v);
+    const kind = r.get("rope_type") orelse r.get("type") orelse return error.UnsupportedLlamaRotary;
+    if (isString(kind, "default")) return null;
+    if (!isString(kind, "llama3")) return error.UnsupportedLlamaRotary;
+    return .{
+        .factor = try number(r.get("factor") orelse return error.UnsupportedLlamaRotary),
+        .low_freq_factor = try number(r.get("low_freq_factor") orelse .{ .float = 1.0 }),
+        .high_freq_factor = try number(r.get("high_freq_factor") orelse .{ .float = 4.0 }),
+        .original_max_position_embeddings = try number(r.get("original_max_position_embeddings") orelse .{ .float = 8192.0 }),
+    };
+}
+
+/// Parses a dense TFQ5 `llama` or `qwen2` config (allowing llama3 RoPE, tied embeddings, and QKV attention bias).
+pub fn parseTfq5(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
+    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
+    defer parsed.deinit();
+    const root = try object(parsed.value);
+    const is_llama = isString(root.get("model_type"), "llama");
+    const is_qwen2 = isString(root.get("model_type"), "qwen2");
+    if (!is_llama and !is_qwen2) return error.BadLlamaConfig;
+    if (isTrue(root, "mlp_bias")) return error.UnsupportedLlamaGeometry;
+    if (root.get("hidden_act")) |act| if (!isString(act, "silu")) return error.UnsupportedLlamaGeometry;
+    const attn_bias = if (root.get("attention_bias")) |v| (v == .bool and v.bool) else is_qwen2;
+    var c: Config = .{
+        .hidden = try size(root, "hidden_size"),
+        .intermediate = try size(root, "intermediate_size"),
+        .layers = try size(root, "num_hidden_layers"),
+        .heads = try size(root, "num_attention_heads"),
+        .kv_heads = 0,
+        .vocab = try size(root, "vocab_size"),
+        .eps = @floatCast(try number(root.get("rms_norm_eps") orelse return error.BadLlamaConfig)),
+        .theta = try number(root.get("rope_theta") orelse .{ .float = 10000.0 }),
+        .context = 0,
+        .weights = .tfq5,
+        .tie_word_embeddings = isTrue(root, "tie_word_embeddings"),
+        .attention_bias = attn_bias,
+        .llama3_rope = try parseTfq5Rotary(root),
+    };
+    const kv_heads = try integerOr(root, "num_key_value_heads", @intCast(c.heads));
+    if (kv_heads < 1 or kv_heads > c.heads) return error.UnsupportedLlamaGeometry;
+    c.kv_heads = @intCast(kv_heads);
+    if (try integerOr(root, "head_dim", @intCast(c.hidden / c.heads)) != head_dim) return error.UnsupportedLlamaGeometry;
+    if (c.heads % c.kv_heads != 0 or c.group() > max_group) return error.UnsupportedLlamaGeometry;
+    if (c.hidden % 256 != 0 or c.intermediate % 128 != 0 or c.layers > max_layers) return error.UnsupportedLlamaGeometry;
+    if (!(c.eps > 0) or !(c.theta > 0)) return error.BadLlamaConfig;
     const context = try integer(root, "max_position_embeddings");
     if (context < 1 or context > 1 << 20) return error.BadLlamaContext;
     c.context = @intCast(context);

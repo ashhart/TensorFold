@@ -198,3 +198,57 @@ test "CUDA TFQ3: e4m3ToF32 and 128x128 block-FP8 dequantization accuracy" {
     const dh: tfq3.DraftHead = .{ .bf16 = .{ .w = 0x1000, .n = 154880, .k = 4096 } };
     try std.testing.expectEqual(@as(usize, 154880), dh.outputs());
 }
+
+test "CUDA TFQ3: validateTfqShare accepts 128-aligned TP=2/4/8 and rejects unaligned or uneven shards" {
+    const cfg = @import("config.zig");
+    const shard = @import("cuda_shard.zig");
+
+    var c: cfg.Config = .{
+        .layers = 45,
+        .dense_layers = 3,
+        .hidden = 4096,
+        .dense_inter = 12288,
+        .moe_inter = 2048,
+        .shared_inter = 2048,
+        .experts = 256,
+        .topk = 8,
+        .vocab = 154880,
+        .kda_heads = 64,
+        .kda_dim = 128,
+        .mla_heads = 64,
+        .nope = 128,
+        .rope = 64,
+        .v_dim = 128,
+        .head_unit = 128,
+        .tfq_align = true,
+    };
+
+    for ([_]usize{ 2, 4, 8 }) |world| {
+        for (0..world) |rank| {
+            const share = try shard.Share.of(&c, rank, world);
+            try tfq3.validateTfqShare(c, share);
+        }
+    }
+
+    var bad_experts = c;
+    bad_experts.experts = 255;
+    const share_be = try shard.Share.of(&bad_experts, 0, 2);
+    try std.testing.expectError(error.UnalignedTpShard, tfq3.validateTfqShare(bad_experts, share_be));
+
+    var bad_dense = c;
+    bad_dense.dense_inter = 384;
+    bad_dense.tfq_align = false;
+    const share_bd = try shard.Share.of(&bad_dense, 0, 2);
+    try std.testing.expectError(error.UnalignedTpShard, tfq3.validateTfqShare(bad_dense, share_bd));
+
+    var bad_geom = c;
+    bad_geom.dense_inter = 12352;
+    bad_geom.tfq_align = false;
+    const share_bg = try shard.Share.of(&bad_geom, 0, 2);
+    try std.testing.expectError(error.InvalidMatrixGeometry, tfq3.validateTfqShare(bad_geom, share_bg));
+
+    var bad_vocab = c;
+    bad_vocab.head_unit = 64;
+    const share_bv = try shard.Share.of(&bad_vocab, 0, 3);
+    try std.testing.expectError(error.UnalignedTpShard, tfq3.validateTfqShare(bad_vocab, share_bv));
+}

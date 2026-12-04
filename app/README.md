@@ -119,6 +119,19 @@ npm run verify    # non-build preflight: tests + typecheck + git diff checks
 `npm test` includes guards that fail when a `*.test.ts`, `*.test.tsx`, or `*.test.mjs` file is not
 wired into the main test suite, or when source/docs contain non-placeholder email addresses.
 
+To check transcript keyboard navigation, start the browser demo from `app/` with
+`npm run dev:web` (on PowerShell, set `$env:VONTRA_NO_ELECTRON = '1'` and run `npm run dev`).
+In another terminal in `app/`, run this standalone check with Playwright and Chromium available locally:
+
+```bash
+node scripts/check-transcript-keyboard.mjs http://127.0.0.1:5173/
+```
+
+Use the demo's actual port. If Playwright is installed outside `app/`, pass its absolute module
+path as the next argument. You can pass a Chromium executable path as the final argument.
+The check verifies Tab and Page Down on an overflowing transcript and skips the transcript
+in the tab order when it is empty.
+
 ### Phone control from chat
 
 Open **Phone** beside the model picker in a chat, refresh devices and connect your phone.

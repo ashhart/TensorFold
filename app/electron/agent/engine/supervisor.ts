@@ -86,44 +86,50 @@ export async function freeLoopbackPort(): Promise<number> {
   })
 }
 
-// One JSON request to the engine with the launch key; null on any transport, status or parse failure.
-function engineJson(port: number, apiKey: string, method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = 2000): Promise<any | null> {
+// One JSON request with the launch key; ok is false only for a transport or timeout failure.
+function engineJson(port: number, apiKey: string, method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = 2000): Promise<{ ok: boolean; doc: any | null }> {
   return new Promise((resolve) => {
     const payload = body === undefined ? undefined : JSON.stringify(body)
     const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}`, ...(payload ? { 'Content-Type': 'application/json' } : {}) }
+    let settled = false
+    const settle = (value: { ok: boolean; doc: any | null }) => { if (!settled) { settled = true; resolve(value) } }
     const req = http.request({ host: '127.0.0.1', port, path, method, headers, timeout: timeoutMs }, (res) => {
       let text = ''
       res.setEncoding('utf8')
       res.on('data', (chunk) => { if (text.length < 65_536) text += chunk })
       res.on('end', () => {
-        if (res.statusCode !== 200) return resolve(null)
-        try { resolve(JSON.parse(text)) } catch { resolve(null) }
+        if (res.statusCode !== 200) return settle({ ok: true, doc: null })
+        try { settle({ ok: true, doc: JSON.parse(text) }) } catch { settle({ ok: true, doc: null }) }
       })
+      // A child that dies mid-response never fires 'end': settle on the stream's fate, not the timeout.
+      res.once('aborted', () => settle({ ok: false, doc: null }))
+      res.once('error', () => settle({ ok: false, doc: null }))
+      res.once('close', () => { if (!res.complete) settle({ ok: false, doc: null }) })
     })
-    req.on('timeout', () => req.destroy())
-    req.on('error', () => resolve(null))
+    req.on('timeout', () => req.destroy(new Error('Engine request timed out.')))
+    req.on('error', () => settle({ ok: false, doc: null }))
     req.end(payload)
   })
 }
 
 // GET /v1/models; the model list once the server answers, else null.
 export async function probeModels(port: number, apiKey: string, timeoutMs = 2000): Promise<{ data: any[] } | null> {
-  const doc = await engineJson(port, apiKey, 'GET', '/v1/models', undefined, timeoutMs)
-  return Array.isArray(doc?.data) ? doc : null
+  const { ok, doc } = await engineJson(port, apiKey, 'GET', '/v1/models', undefined, timeoutMs)
+  return ok && Array.isArray(doc?.data) ? doc : null
 }
 
 function positiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 }
 
-// The served prompt-plus-reply limit: /v1/models reports max_model_len when the engine has one;
-// otherwise /tokenize's max_model_len (null there means no limit is set).
-export async function readContextWindow(port: number, apiKey: string, model: string, models: { data: any[] } | null): Promise<number | null> {
+// The served prompt-plus-reply limit; ok:false means no HTTP answer, unlike a valid 'no limit'.
+export async function readContextWindow(port: number, apiKey: string, model: string, models: { data: any[] } | null): Promise<{ ok: boolean; contextWindow: number | null }> {
   const entry = models?.data.find((m) => m?.id === model) ?? models?.data[0]
   const listed = positiveInt(entry?.max_model_len) ?? positiveInt(entry?.context_length)
-  if (listed) return listed
-  const tokenized = await engineJson(port, apiKey, 'POST', '/tokenize', { prompt: 'hi' })
-  return positiveInt(tokenized?.max_model_len)
+  if (listed) return { ok: true, contextWindow: listed }
+  const { ok, doc } = await engineJson(port, apiKey, 'POST', '/tokenize', { prompt: 'hi' })
+  if (!ok) return { ok: false, contextWindow: null }
+  return { ok: true, contextWindow: positiveInt(doc?.max_model_len) }
 }
 
 function delay(ms: number): Promise<void> {
@@ -157,10 +163,15 @@ export class EngineSupervisor {
   private cortheon = false
   private learning = false
   private greedyOnly = false
+  // The TENSORFOLD_REQUEST_LOG value the running launch was given; null while no server runs.
+  private launchRequestLog: string | null = null
 
   constructor(private readonly deps: SupervisorDeps) {}
 
   get activeRequestCount(): number { return this.activeRequests }
+
+  // The request-log path the running launch was given, captured at its spawn below.
+  get launchedRequestLogPath(): string | null { return this.launchRequestLog }
 
   get memoryLimitBytes(): number { return this.memoryPolicyFor(null).bytes }
 
@@ -416,6 +427,8 @@ export class EngineSupervisor {
 
   private fail(message: string): never {
     this.state = 'failed'
+    this.launchRequestLog = null
+    this.port = null; this.apiKey = null; this.model = null; this.drafter = null; this.contextTokens = null // nothing serves these now
     this.message = message
     this.changed()
     throw new Error(message)
@@ -423,6 +436,7 @@ export class EngineSupervisor {
 
   private async start(model: string, signal?: AbortSignal): Promise<LiveEngine> {
     const generation = ++this.generation
+    this.launchRequestLog = null // no effective value until this launch captures its environment
     this.state = 'starting'
     this.model = model
     this.drafter = null
@@ -488,7 +502,11 @@ export class EngineSupervisor {
     const args = ['serve', argument, '--host', '127.0.0.1', '--port', String(port), '--name', model, ...profileArgs, ...(drafterArgument ? ['--drafter', drafterArgument] : []), ...(this.cortheon ? ['--cortheon'] : []), ...(learning ? ['--slide-graph', learning.graphFile, ...(learning.enabled ? ['--slide'] : [])] : [])]
     // Independently reject a stale injected binary prefix as well as the normal serve choice.
     if (!CORTHEON_RELEASE_POLICY.enabled && [...binary.args, ...args].includes('--cortheon')) this.fail(CORTHEON_RELEASE_POLICY.reason)
-    const env = { ...this.deps.env(), TENSORFOLD_API_KEY: apiKey, TENSORFOLD_NO_UPDATE_CHECK: '1' }
+    const env: NodeJS.ProcessEnv = { ...this.deps.env(), TENSORFOLD_API_KEY: apiKey, TENSORFOLD_NO_UPDATE_CHECK: '1' }
+    // The child and the activity view must name one file: trim the value, or drop it when blank.
+    const declaredLog = typeof env.TENSORFOLD_REQUEST_LOG === 'string' ? env.TENSORFOLD_REQUEST_LOG.trim() : ''
+    if (declaredLog) env.TENSORFOLD_REQUEST_LOG = declaredLog; else delete env.TENSORFOLD_REQUEST_LOG
+    this.launchRequestLog = declaredLog || null
     const child = spawn(binary.command, [...binary.args, ...args], { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
     this.child = child
     this.drafter = drafter
@@ -506,12 +524,14 @@ export class EngineSupervisor {
       if (this.child !== child) return
       this.child = null
       this.deps.onPid?.(null)
+      this.launchRequestLog = null
       if (this.state === 'ready') {
         this.state = this.stopping ? 'stopped' : 'failed'
         this.message = this.stopping ? null : exited
         if (this.stopping) this.model = null
         this.port = null
         this.apiKey = null
+        this.contextTokens = null
         this.changed()
       }
     })
@@ -530,9 +550,16 @@ export class EngineSupervisor {
       }
       await delay(this.deps.pollMs ?? 500)
     }
-    if (exited || generation !== this.generation) this.fail(exited ?? 'Engine start was cancelled.')
-    this.contextTokens = await readContextWindow(port, apiKey, model, models)
-    if (generation !== this.generation) this.fail('Engine start was cancelled.')
+    if (exited || !this.child || generation !== this.generation) this.fail(exited ?? 'Engine start was cancelled.')
+    const context = await readContextWindow(port, apiKey, model, models)
+    // A dead child fails /tokenize at the transport level; that is not a live server with no limit.
+    if (!context.ok) {
+      // A failed probe takes the child down with the start; stopNow owns the bounded teardown.
+      if (this.child === child) await this.stopNow('stopped', null)
+      this.fail(exited ?? `${model} stopped answering during the context check.`)
+    }
+    if (exited || !this.child || generation !== this.generation) this.fail(exited ?? 'Engine start was cancelled.')
+    this.contextTokens = context.contextWindow
     this.state = 'ready'
     this.readyAt = Date.now()
     this.message = null
@@ -560,6 +587,7 @@ export class EngineSupervisor {
     this.state = state
     this.model = null
     this.drafter = null
+    this.launchRequestLog = null
     this.port = null
     this.apiKey = null
     this.startedAt = null
