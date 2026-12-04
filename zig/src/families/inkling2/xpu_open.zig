@@ -3,6 +3,7 @@ const std = @import("std");
 const xpu = @import("xpu");
 const images = @import("xpu_inkling2_images");
 const forward = @import("xpu_forward.zig");
+const scratch = @import("xpu_forward_scratch.zig");
 const forward_state = @import("xpu_forward_state.zig");
 const weights = @import("xpu_weights.zig");
 const state = @import("xpu_state.zig");
@@ -63,6 +64,27 @@ const dspark_scratch: u64 = 64 << 20;
 
 const Ck = @typeInfo(@typeInfo(@TypeOf(weights.open)).@"fn".return_type.?).error_union.payload;
 
+/// What a chunk of `rows` rows takes beside the slots: the forward's scratch and the prompt experts' buffers.
+const RowCost = struct {
+    t: config.Text,
+    stride: u32,
+    taps: bool, // the drafter keeps the taps of a wide chunk
+
+    pub fn bytes(c: RowCost, rows: u32) u64 {
+        const sc = scratch.bytes(c.t, .{ .rows = rows, .entries = scratch.partialEntries(rows, c.t.local.q, c.stride) }) catch return std.math.maxInt(u64);
+        const wide: u64 = if (c.taps and rows > dspark.win_rows) dspark.taps * @as(u64, rows) * c.t.hidden * 2 else 0;
+        return sc + ER.promptBytes(c.t, rows) + wide;
+    }
+};
+
+/// Device bytes a chunk's buffers may take: what the card has left less the headroom and what the drafter still takes.
+fn promptBudget(o: *Opened, geometry: ?dspark.Geometry, context: u32) u64 {
+    const mem = o.ctx.gpu.memory() catch return 0;
+    const left = @min(mem.free, mem.size -| xpu.rt.alloc_now);
+    const drafter: u64 = if (geometry) |g| g.slotBytes(context) * o.slots + dspark_scratch else 0;
+    return left -| headroom -| drafter;
+}
+
 /// One model on one card; it holds pointers into itself, so it stays where `open` made it.
 pub const Opened = struct {
     gpa: std.mem.Allocator,
@@ -88,7 +110,7 @@ pub const Opened = struct {
     made: u8 = 0,
     stream_ok: bool = false,
 
-    /// Opens `dir`: `wanted` stream slots, `cache_bytes` of kept states, `rows`-row scratch, a tower if `vision`.
+    /// Opens `dir`: `wanted` slots, `cache_bytes` of kept states, chunks of `rows` at most (fitted), `vision` tower.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ordinal: ?u32, context: u32, wanted: u32, rows: u32, cache_bytes: u64, vision: bool, drafter: ?[]const u8) !*Opened {
         const o = try gpa.create(Opened);
         o.gpa = gpa;
@@ -120,20 +142,6 @@ pub const Opened = struct {
         o.made = 6;
         o.exr = try ER.init(gpa, &o.ctx, o.stream, &images.experts, t, o.loaded, &o.bump);
         o.made = 7;
-        const prompt_image = xcfg.promptImage(try xcfg.geometry(t)) orelse return error.NoPromptImage;
-        var names: [6][]const u8 = undefined;
-        var made: usize = 0;
-        defer for (names[0..made]) |nm| gpa.free(nm);
-        var blobs: [6][]const u8 = undefined;
-        for (&names, &blobs, [_][]const u8{ "gu_p", "dn_p", "gu_s", "dn_s", "gu_m", "dn_m" }) |*nm, *b, kind| {
-            nm.* = try std.fmt.allocPrint(gpa, "inkling2_exp_p_{s}_{s}", .{ prompt_image, kind });
-            made += 1;
-            b.* = for (images.ngen_names, images.ngen_blobs) |n, blob| {
-                if (std.mem.eql(u8, n, nm.*)) break blob;
-            } else return error.NoPromptImage;
-        }
-        try o.exr.openPrompt(&o.ctx, blobs, rows, &o.bump);
-        o.rows = rows;
         const shape = try state.Shape.init(&t, &o.loaded.text.p, context);
         const mem = try o.ctx.gpu.memory();
         var fixed: u64 = o.loaded.arena;
@@ -167,13 +175,32 @@ pub const Opened = struct {
         o.view = try forward_state.view(gpa, &o.pool);
         o.made = 9;
         const stride = @max(attention.slotsFor(o.view.state.global, context), attention.slotsFor(o.view.state.sliding, context));
-        o.x = try forward.Scratch.init(&o.bump, t, .{ .rows = rows, .entries = @as(usize, rows) * t.local.q * stride });
+        const cost = RowCost{ .t = t, .stride = stride, .taps = geometry != null };
+        o.rows = scratch.fitRows(scratch.shareRows(rows, o.streams), promptBudget(o, geometry, context), cost);
+        const prompt_image = xcfg.promptImage(try xcfg.geometry(t)) orelse return error.NoPromptImage;
+        var names: [6][]const u8 = undefined;
+        var made: usize = 0;
+        defer for (names[0..made]) |nm| gpa.free(nm);
+        var blobs: [6][]const u8 = undefined;
+        for (&names, &blobs, [_][]const u8{ "gu_p", "dn_p", "gu_s", "dn_s", "gu_m", "dn_m" }) |*nm, *b, kind| {
+            nm.* = try std.fmt.allocPrint(gpa, "inkling2_exp_p_{s}_{s}", .{ prompt_image, kind });
+            made += 1;
+            b.* = for (images.ngen_names, images.ngen_blobs) |n, blob| {
+                if (std.mem.eql(u8, n, nm.*)) break blob;
+            } else return error.NoPromptImage;
+        }
+        try o.exr.openPrompt(&o.ctx, blobs, o.rows, &o.bump);
+        o.x = try forward.Scratch.init(&o.bump, t, .{ .rows = o.rows, .entries = scratch.partialEntries(o.rows, t.local.q, stride) });
         try F.stackNorms(o.stream, o.loaded, &o.x, &o.bump);
         if (geometry) |g| {
             const target: dspark_run.Target = .{ .embed = o.loaded.text.embed, .embed_norm = o.loaded.text.embed_norm, .unembed = o.loaded.text.unembed, .head_tiles = o.loaded.head_tiles };
             const d = try gpa.create(Dsr);
             errdefer gpa.destroy(d);
             d.* = try Dsr.init(gpa, &o.ctx, o.stream, &o.kern, &images.inkling2_dspark, g, target, o.dspark_weights.?.head, context, o.slots, &o.bump);
+            if (o.rows > dspark.win_rows) {
+                d.prompt_taps = try o.bump.alloc(dspark.taps * @as(usize, o.rows) * t.hidden * 2);
+                d.prompt_rows = o.rows;
+            }
             o.dspark = d;
         }
         return o;
