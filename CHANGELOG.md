@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 22 of 36: vulkan: TFQ v6 A8 and Qwen4 projection and MoE shaders (#6357).
+
 - Qwen4 Ultra, part 21 of 36: server: pinned Qwen4 Ultra tokenizer when the checkpoint has none (#6356).
 
 - Qwen4 Ultra, part 20 of 36: qwen4: serve TFP6 experts on Metal (#6355).
