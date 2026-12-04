@@ -61,7 +61,10 @@ pub const Sampler = struct {
         std.debug.assert(rows <= s.rows and out.len >= rows and first >= 1);
         switch (exchange) {
             .local => {},
-            .nccl => |x| try x.lib.group(Spread{ .lib = x.lib, .comm = x.comm, .stream = stream, .full = s.full.ptr, .vocab = s.vocab, .spans = spans, .rows = rows }, Spread.post),
+            .nccl => |x| {
+                if (!tiles(spans, s.vocab)) return error.VocabSpansOverlap;
+                try x.lib.group(Spread{ .lib = x.lib, .comm = x.comm, .stream = stream, .full = s.full.ptr, .vocab = s.vocab, .spans = spans, .rows = rows }, Spread.post);
+            },
         }
         try s.rule.uploadAsync(0, std.mem.asBytes(&r), stream.handle);
         const meta = [4]i32{ @intCast(first - 1), 0, 0, 0 }; // row r keys meta[0] + r + 1
@@ -79,6 +82,16 @@ pub const Sampler = struct {
         try s.tok.download(0, std.mem.sliceAsBytes(out[0..rows]));
     }
 };
+
+/// Whether rank q's span starts where rank q - 1's ends and the last ends at `vocab`: each broadcast owns its columns.
+pub fn tiles(spans: []const Span, vocab: usize) bool {
+    var at: usize = 0;
+    for (spans) |sp| {
+        if (sp.lo != at or sp.hi <= sp.lo) return false;
+        at = sp.hi;
+    }
+    return at == vocab;
+}
 
 /// Each rank's columns of each row from that rank, in one NCCL group.
 const Spread = struct {
@@ -104,4 +117,14 @@ test "sampler: temperature 0 is greedy, a sampled rule keeps its settings" {
     try std.testing.expectEqual(@as(f32, 2.0), r.inv_t);
     try std.testing.expectEqual(@as(u32, 20), r.top_k);
     try std.testing.expectEqual(@as(?Sampling, null), check(.{ .seed = 0, .temperature = 0 }));
+}
+
+test "sampler: the ranks' vocabulary spans tile a row in rank order, and a gap, an overlap or a swap is refused" {
+    var spans: [2]Span = undefined;
+    for (&spans, 0..) |*sp, q| sp.* = try Span.part(201088, 128, q, 2);
+    try std.testing.expect(tiles(&spans, 201088));
+    try std.testing.expect(!tiles(&spans, 201216));
+    try std.testing.expect(!tiles(&.{ .{ .lo = 0, .hi = 100608 }, .{ .lo = 100480, .hi = 201088 } }, 201088));
+    try std.testing.expect(!tiles(&.{ .{ .lo = 0, .hi = 100480 }, .{ .lo = 100608, .hi = 201088 } }, 201088));
+    try std.testing.expect(!tiles(&.{ spans[1], spans[0] }, 201088));
 }
