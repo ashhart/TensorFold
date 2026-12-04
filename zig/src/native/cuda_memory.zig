@@ -2,6 +2,7 @@
 const cuda = @import("cuda");
 const std = @import("std");
 const parked_pages = @import("parked_pages.zig");
+const host_memory = cuda.host_memory;
 const gib: f64 = 1 << 30;
 
 /// Bytes of the checkpoint's safetensors (the weight map's files, else the folder's own), near enough to refuse early.
@@ -53,33 +54,9 @@ fn listed(io: std.Io, d: std.Io.Dir) !u64 {
     return total;
 }
 
-/// What /proc/meminfo says: MemTotal and MemAvailable in bytes (the page cache counts as available).
-pub const MemInfo = struct { total: u64, available: u64 };
-
-pub fn meminfo(text: []const u8) ?MemInfo {
-    var total: ?u64 = null;
-    var available: ?u64 = null;
-    var rows = std.mem.tokenizeScalar(u8, text, '\n');
-    while (rows.next()) |row| {
-        var words = std.mem.tokenizeAny(u8, row, ": \t");
-        const key = words.next() orelse continue;
-        const is_total = std.mem.eql(u8, key, "MemTotal");
-        if (!is_total and !std.mem.eql(u8, key, "MemAvailable")) continue;
-        const kib = std.fmt.parseInt(u64, words.next() orelse return null, 10) catch return null;
-        if (!std.mem.eql(u8, words.next() orelse return null, "kB") or words.next() != null) return null;
-        const bytes = std.math.mul(u64, kib, 1024) catch return null;
-        if (is_total) {
-            if (total != null) return null;
-            total = bytes;
-        } else {
-            if (available != null) return null;
-            available = bytes;
-        }
-    }
-    const t = total orelse return null;
-    const a = available orelse return null;
-    return if (t > 0 and a <= t) .{ .total = t, .available = a } else null;
-}
+/// Shared physical-memory reading and reserve policy; retained here as aliases for native callers.
+pub const MemInfo = host_memory.MemInfo;
+pub const meminfo = host_memory.meminfo;
 
 /// MemAvailable plus the free pages parked on the per-CPU lists (`zones`, read after it), at most MemTotal.
 pub fn counting(m: MemInfo, zones: ?[]const u8) MemInfo {
@@ -87,22 +64,37 @@ pub fn counting(m: MemInfo, zones: ?[]const u8) MemInfo {
     return .{ .total = m.total, .available = @min(m.total, m.available +| parked) };
 }
 
-/// Pinned host-cache room, after the CUDA streams when memory is unified.
-pub fn hostCacheBytes(a: std.mem.Allocator, io: std.Io, asked: ?f64, room: u64, streams: u64, unified: bool) u64 {
-    const m = if (@import("builtin").os.tag == .windows) windowsMem() orelse return 0 else blk: {
-        const text = procText(a, io, "/proc/meminfo") orelse return 0;
-        const zones = procText(a, io, "/proc/zoneinfo");
-        break :blk counting(meminfo(text) orelse return 0, zones);
-    };
-    return hostCacheBudget(asked, m.available, room, streams, unified);
+/// The shared CUDA runtime's physical-memory sample; null when the OS probe cannot be trusted.
+pub fn hostInfo(a: std.mem.Allocator, io: std.Io) ?MemInfo {
+    return host_memory.hostMemoryInfo(a, io) catch null;
 }
 
-/// Half the remaining room, with the old default as a floor, never beyond the room.
+pub const hostReserveBytes = host_memory.hostReserveBytes;
+
+/// Host bytes available for a new commitment after keeping headroom for the OS and other work.
+pub const hostRoom = host_memory.hostRoom;
+
+/// Pinned host-cache room; mapped-host placements also retain the shared OS reserve.
+pub fn hostCacheBytes(a: std.mem.Allocator, io: std.Io, asked: ?f64, room: u64, streams: u64, unified: bool, additional_commitment: u64, preserve_reserve: bool) u64 {
+    const m = hostInfo(a, io) orelse return 0;
+    const zones = if (@import("builtin").os.tag == .windows) null else procText(a, io, "/proc/zoneinfo");
+    defer if (zones) |text| a.free(text);
+    return hostCacheBytesFor(asked, m, zones, room, streams, unified, additional_commitment, preserve_reserve);
+}
+
+/// Shared deterministic cache-admission calculation used after reading the current host state.
+fn hostCacheBytesFor(asked: ?f64, host: MemInfo, zones: ?[]const u8, room: u64, streams: u64, unified: bool, additional_commitment: u64, preserve_reserve: bool) u64 {
+    const counted = counting(host, zones);
+    const available = if (preserve_reserve) hostRoom(counted) else counted.available;
+    return hostCacheBudget(asked, available -| additional_commitment, room, streams, unified);
+}
+
+/// Half the remaining safe room, with the old default as a floor, never beyond the room.
 pub fn automaticCache(room: u64, minimum: u64) u64 {
     return @min(room, @max(minimum, room / 2));
 }
 
-/// Unified caches scale after streams; discrete cards retain the 8 GiB host default unless explicitly sized.
+/// Unified caches scale after streams; discrete cards retain the existing 8 GiB default when host room allows it.
 pub fn hostCacheBudget(asked: ?f64, available: u64, room: u64, streams: u64, unified: bool) u64 {
     const left = if (unified) @min(available -| streams, room -| streams) else available;
     if (asked) |g| {
@@ -112,36 +104,7 @@ pub fn hostCacheBudget(asked: ?f64, available: u64, room: u64, streams: u64, uni
     return if (unified) automaticCache(left, 8 << 30) else @min(8 << 30, available / 2);
 }
 
-/// What GlobalMemoryStatusEx says about physical memory, in bytes (Windows; null where the call fails).
-fn windowsMem() ?MemInfo {
-    var s: MemoryStatusEx = std.mem.zeroes(MemoryStatusEx);
-    s.dwLength = @sizeOf(MemoryStatusEx);
-    if (GlobalMemoryStatusEx(&s) == 0) return null;
-    return .{ .total = s.ullTotalPhys, .available = s.ullAvailPhys };
-}
-
-const BOOL = c_int;
-const MemoryStatusEx = extern struct {
-    dwLength: u32,
-    dwMemoryLoad: u32,
-    ullTotalPhys: u64,
-    ullAvailPhys: u64,
-    ullTotalPageFile: u64,
-    ullAvailPageFile: u64,
-    ullTotalVirtual: u64,
-    ullAvailVirtual: u64,
-    ullAvailExtendedVirtual: u64,
-};
-extern "kernel32" fn GlobalMemoryStatusEx(lpBuffer: *MemoryStatusEx) BOOL;
-
-/// A /proc file's text, streamed: procfs reports size 0, and a positional read (readFileAlloc) stops there.
-pub fn procText(a: std.mem.Allocator, io: std.Io, path: []const u8) ?[]u8 {
-    var file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
-    defer file.close(io);
-    var buf: [4096]u8 = undefined;
-    var r = file.readerStreaming(io, &buf);
-    return r.interface.allocRemaining(a, .limited(1 << 20)) catch null;
-}
+pub const procText = host_memory.procText;
 
 /// CUDA allocation room after the reserve and optional process-memory cap.
 pub const Pool = struct {
@@ -326,9 +289,9 @@ test "this host's /proc/meminfo reads whole and parses (Linux)" {
 
 test "this host's physical memory reads (Windows)" {
     if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
-    const m = windowsMem() orelse return error.SkipZigTest;
+    const m = host_memory.windowsMem() orelse return error.SkipZigTest;
     try std.testing.expect(m.total > 0 and m.available <= m.total);
-    try std.testing.expect(hostCacheBytes(std.testing.allocator, std.testing.io, null, 0, 0, false) > 0);
+    try std.testing.expect(hostCacheBytes(std.testing.allocator, std.testing.io, null, 0, 0, false, 0, false) > 0);
 }
 
 test "meminfo: total and available in bytes" {
@@ -366,6 +329,27 @@ test "counting: the per-CPU lists' parked pages raise MemAvailable, at most MemT
     try std.testing.expectEqual(MemInfo{ .total = 128 << 30, .available = 128 << 30 }, counting(.{ .total = 128 << 30, .available = 125 << 30 }, zones));
     try std.testing.expectEqual(m, counting(m, null));
     try std.testing.expectEqual(m, counting(m, "  pagesets\n    cpu: 0\n      count: x\n"));
+}
+
+test "host admission uses physical MemAvailable and reserves headroom without subtracting existing pins twice" {
+    const gibibyte: u64 = 1 << 30;
+    const m: MemInfo = .{ .total = 32 * gibibyte, .available = 20 * gibibyte };
+    const reserve = @max(gibibyte, m.total / 32);
+    try std.testing.expectEqual(reserve, hostReserveBytes(m.total));
+    try std.testing.expectEqual(m.available - reserve, hostRoom(m));
+    try std.testing.expectEqual(20 * gibibyte, meminfo("MemTotal: 33554432 kB\nMemAvailable: 20971520 kB\n").?.available);
+    try std.testing.expectEqual(gibibyte, hostReserveBytes(2 * gibibyte));
+    try std.testing.expectEqual(@as(u64, 0), hostRoom(.{ .total = gibibyte, .available = gibibyte / 8 }));
+}
+
+test "mapped-host cache admission preserves reserve after future commitments" {
+    const GiB: u64 = 1 << 30;
+    const info: MemInfo = .{ .total = 8 * GiB, .available = 3 * GiB / 2 };
+    const future = GiB / 2;
+    const mapped_allowance = hostCacheBytesFor(null, info, null, 0, 0, false, future, true);
+    const legacy = hostCacheBytesFor(null, info, null, 0, 0, false, future, false);
+    try std.testing.expectEqual(@as(u64, 0), mapped_allowance);
+    try std.testing.expectEqual(GiB / 2, legacy);
 }
 
 test {

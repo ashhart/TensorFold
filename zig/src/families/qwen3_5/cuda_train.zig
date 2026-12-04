@@ -65,6 +65,23 @@ pub fn memory(g: c.Geometry) usize {
     return n + (512 << 20);
 }
 
+/// Pinned host buffers created together when the optional trainer is initialized.
+pub fn pinnedSizes(g: c.Geometry) [5]usize {
+    return .{
+        pack_rows * 20,
+        g.layers * pack_rows * g.hidden * 2,
+        max_seqs * 3 * g.layers * g.hidden * 4,
+        max_seqs * 3 * g.layers * g.hidden * 4,
+        pack_rows * 5,
+    };
+}
+
+pub fn pinnedBytes(g: c.Geometry) usize {
+    var total: usize = 0;
+    for (pinnedSizes(g)) |bytes| total += @max(bytes, 16);
+    return total;
+}
+
 /// Host memory the GPU maps: kernels write it at `dev`, the host reads it through `slice`.
 const Mapped = struct {
     host: cuda.HostBuffer,
@@ -139,7 +156,10 @@ pub const Trainer = struct {
     hook_at: usize = 0, // this owned forward's row in the packed pass
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, e: *engine.Engine) !*Trainer {
-        return initWithWeights(gpa, io, e, load.weights);
+        e.memoryReceipt(.trainer_init_begin, true);
+        const trainer = try initWithWeights(gpa, io, e, load.weights);
+        e.memoryReceipt(.trainer_initialized, false);
+        return trainer;
     }
 
     fn initWithWeights(gpa: std.mem.Allocator, io: std.Io, e: *engine.Engine, comptime readWeights: anytype) !*Trainer {
@@ -161,11 +181,11 @@ pub const Trainer = struct {
         const t0 = std.Io.Clock.awake.now(io);
         try readWeights(t, io);
         const t1 = std.Io.Clock.awake.now(io);
-        inline for (.{ "host", "ys", "delta", "push", "tails" }, .{
-            pack_rows * 20,                             t.g.layers * pack_rows * t.g.hidden * 2,
-            max_seqs * 3 * t.g.layers * t.g.hidden * 4, max_seqs * 3 * t.g.layers * t.g.hidden * 4,
-            pack_rows * 5,
-        }) |field, bytes| {
+        const pinned = pinnedSizes(t.g);
+        const host = cuda.host_memory.hostMemoryInfo(gpa, io) catch return error.TrainerHostMemoryUnavailable;
+        if (pinnedBytes(t.g) > cuda.host_memory.hostRoom(host)) return error.TrainerHostMemoryInsufficient;
+        inline for (.{ "host", "ys", "delta", "push", "tails" }, 0..) |field, index| {
+            const bytes = pinned[index];
             @field(t, field) = try Mapped.init(d, bytes);
             partial.mapped += 1;
         }
@@ -561,6 +581,7 @@ test "Save recovery: dense constructor allocation failure after one and seven re
     if (!cuda.kernels.available) return error.SkipZigTest;
     try @import("cuda_train_init_test.zig").listFailure(Trainer.initWithWeights);
 }
+
 test "Save recovery: dense constructor pending work drains or exits before any owner is released" {
     if (!cuda.kernels.available) return error.SkipZigTest;
     try @import("cuda_train_init_test.zig").pendingFailure(Trainer.initWithWeights);

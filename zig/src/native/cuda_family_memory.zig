@@ -6,6 +6,46 @@ const budget = @import("cuda_memory.zig");
 const getenv = @import("cuda_device.zig").getenv;
 const Allocator = std.mem.Allocator;
 
+/// Device and host placement before a family opens. Startup peaks are absolute phase totals.
+pub const WeightPlacement = struct {
+    device_resident: u64,
+    host_resident: u64 = 0,
+    host_startup_peak: ?u64 = null,
+    /// Known fixed pinned buffers used while serving; host-KV and prompt-cache pools are admitted by later planners.
+    host_serving: u64 = 0,
+    /// Pinned host bytes reserved for a later optional phase, such as Qwen's on-demand learning trainer.
+    host_future_commitment: u64 = 0,
+    device_staging: u64 = 0,
+    device_startup_peak: ?u64 = null,
+
+    pub fn startupHost(self: WeightPlacement) u64 {
+        const serving = @max(self.host_resident, self.host_serving);
+        return @max(@max(serving, self.host_startup_peak orelse self.host_resident), serving +| self.host_future_commitment);
+    }
+
+    pub fn startupDevice(self: WeightPlacement) u64 {
+        return @max(self.device_resident, self.device_startup_peak orelse self.device_resident +| self.device_staging);
+    }
+
+    pub fn admitsStartup(self: WeightPlacement, available_room: u64) bool {
+        return self.startupDevice() <= available_room;
+    }
+};
+
+pub const HostCacheCommitment = struct {
+    staging_bytes: u64,
+    future_bytes: u64,
+    preserve_reserve: bool,
+};
+
+pub fn hostCacheCommitment(p: WeightPlacement, host_kv_bytes: u64) HostCacheCommitment {
+    return .{
+        .staging_bytes = host_kv_bytes +| p.host_future_commitment,
+        .future_bytes = p.host_future_commitment,
+        .preserve_reserve = p.startupHost() > 0 or host_kv_bytes > 0,
+    };
+}
+
 /// The pool now, read on the thread whose context is current; `problem` names a bad variable.
 pub fn pool(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
     return poolCached(a, io, ctx, 0, problem);
@@ -73,6 +113,78 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         return null;
     } else whole;
     return text + try @import("cuda_vision_offer.zig").weightBytes(F, a, io, o);
+}
+
+fn futureHostCommitment(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?u64 {
+    if (!@hasDecl(F, "futureHostCommitment")) return 0;
+    return F.futureHostCommitment(a, io, o) catch |err| {
+        problem.* = (if (@hasDecl(F, "explain")) F.explain(null, err) else null) orelse
+            try std.fmt.allocPrint(a, "cannot plan future CUDA host-memory commitments ({s})", .{@errorName(err)});
+        return null;
+    };
+}
+
+pub fn hostKvCommitment(comptime F: type, loaded: anytype, future: u64, problem: *[]const u8) !?u64 {
+    if (comptime @hasDecl(F, "kvHostRoom")) return F.kvHostRoom(loaded.ctx, future) catch |err| {
+        problem.* = if (comptime @hasDecl(F, "explain")) F.explain(null, err) orelse @errorName(err) else @errorName(err);
+        return null;
+    };
+    return 0;
+}
+
+/// A family's explicit placement when it can size its real residency; otherwise use the existing estimate.
+pub fn placement(comptime F: type, a: Allocator, io: std.Io, o: api.Open, unified: bool, problem: *[]const u8) !?WeightPlacement {
+    if (@hasDecl(F, "weightPlacement")) {
+        const proposed = F.weightPlacement(a, io, o, unified) catch |err| {
+            problem.* = (if (@hasDecl(F, "explain")) F.explain(null, err) else null) orelse
+                try std.fmt.allocPrint(a, "cannot plan checkpoint CUDA memory placement ({s})", .{@errorName(err)});
+            return null;
+        };
+        if (proposed) |p| {
+            const future_host = (try futureHostCommitment(F, a, io, o, problem)) orelse return null;
+            return .{
+                .device_resident = @intCast(p.device_resident),
+                .host_resident = @intCast(p.host_resident),
+                .host_startup_peak = if (p.host_startup_peak) |peak| @intCast(peak) else null,
+                .host_serving = @intCast(p.host_serving),
+                .host_future_commitment = @max(@as(u64, @intCast(p.host_future_commitment)), future_host),
+                .device_staging = @intCast(p.device_staging),
+                .device_startup_peak = if (p.device_startup_peak) |peak| @intCast(peak) else null,
+            };
+        }
+    }
+    const resident = try weights(F, a, io, o, problem) orelse return null;
+    const future_host = (try futureHostCommitment(F, a, io, o, problem)) orelse return null;
+    return .{ .device_resident = resident, .host_future_commitment = future_host };
+}
+
+/// Admit the placement before `F.open`, reporting the startup peak that failed.
+pub fn admit(a: Allocator, p: WeightPlacement, before: budget.Pool, held: u64, problem: *[]const u8) !bool {
+    const available_room = before.room(held);
+    if (p.admitsStartup(available_room)) return true;
+    problem.* = if (p.device_staging == 0 and p.device_startup_peak == null)
+        try std.fmt.allocPrint(a, "the checkpoint's {d:.1} GiB of weights do not fit the {d:.1} GiB the CUDA memory budget grants ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free device memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(p.device_resident), toGib(available_room), toGib(before.free), toGib(before.reserve), if (before.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" })
+    else
+        try std.fmt.allocPrint(a, "the checkpoint's {d:.1} GiB startup device peak do not fit the {d:.1} GiB the CUDA memory budget grants ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free device memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(p.startupDevice()), toGib(available_room), toGib(before.free), toGib(before.reserve), if (before.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" });
+    return false;
+}
+
+/// Admit fixed pins: they reduce availability, so later planners subtract only future KV/cache commitments.
+pub fn admitHost(a: Allocator, p: WeightPlacement, before: budget.MemInfo, problem: *[]const u8) !bool {
+    const planned = p.startupHost();
+    if (planned == 0) return true;
+    return try cuda.host_memory.admitHostEmbedding(a, .{ .persistent = planned }, before, cuda.usage(false).host, false, problem);
+}
+
+/// Admit both resource classes before the family opens or allocates checkpoint weights.
+pub fn admitPlacement(a: Allocator, io: std.Io, p: WeightPlacement, before: budget.Pool, held: u64, problem: *[]const u8) !bool {
+    if (!try admit(a, p, before, held, problem)) return false;
+    if (p.startupHost() == 0) return true;
+    const host = budget.hostInfo(a, io) orelse {
+        problem.* = "cannot read physical host memory; refusing mapped-host CUDA placement";
+        return false;
+    };
+    return try admitHost(a, p, host, problem);
 }
 
 /// `F.weightShare`, plain bytes or an error union (a family whose split settings can be refused).

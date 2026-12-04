@@ -1,6 +1,8 @@
 //! The Qwen3.5 hybrids on CUDA (2B, Qwen3.8-27B): the engine and its native family entry; Metal's 2B is qwen3_5.zig.
 pub const config = @import("config.zig");
 pub const geometry = @import("cuda_geometry.zig");
+pub const weights = @import("cuda_weights.zig");
+pub const host_embed = @import("cuda_host_embed.zig");
 pub const round = @import("cuda_round.zig");
 pub const prompt_int8 = @import("cuda_prompt_int8.zig");
 pub const modelopt = @import("cuda_modelopt.zig");

@@ -295,6 +295,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "affine8")) return affine8_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "native-fp")) return native_fp_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "affine4-decode")) return affine4_decode_tests.run(gpu);
+    if (std.mem.eql(u8, cmd, "qwen35-host-embed")) return @import("qwen35_host_embedding.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "absorb-batch")) return absorb_batch_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "wide-rounds")) return wide_rounds_tests.run(gpu);
     if (std.mem.eql(u8, cmd, "w4a8")) return w4a8_tests.run(gpu);

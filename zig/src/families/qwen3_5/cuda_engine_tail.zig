@@ -15,5 +15,6 @@ pub fn finish(e: anytype, io: std.Io, started: i96) !void {
     e.host_logits = try cuda.HostBuffer.alloc(e.d, e.verify_rows * e.g.vocab * 2);
     errdefer e.host_logits.free();
     try e.stream.synchronize();
+    e.memoryReceipt(.warmup_begin, true);
     try e.finishWarm(io, started);
 }

@@ -1,10 +1,93 @@
 const std = @import("std");
 const cuda = @import("cuda");
+const api = @import("engine_api");
+const WeightPlacement = @import("cuda_family_memory.zig").WeightPlacement;
+const placement = @import("cuda_family_memory.zig").placement;
+const admit = @import("cuda_family_memory.zig").admit;
 const poolFor = @import("cuda_family_memory.zig").poolFor;
 const poolForCached = @import("cuda_family_memory.zig").poolForCached;
 const toGib = @import("cuda_family_memory.zig").toGib;
 const cacheBytes = @import("cuda_memory.zig").cacheBytes;
 const t = std.testing;
+
+test "pre-open admission uses explicit family placement and counts only startup staging transiently" {
+    const AffineFamily = struct {
+        pub fn weightPlacement(_: std.mem.Allocator, _: std.Io, o: api.Open, unified: bool) !?WeightPlacement {
+            if (unified) return null;
+            if ((o.embedding_residency orelse .auto) == .host) return .{ .device_resident = 900, .host_resident = 200, .host_startup_peak = 240, .host_serving = 220, .device_staging = 50 };
+            return .{ .device_resident = 1050, .device_staging = 50 };
+        }
+    };
+    var problem: []const u8 = "";
+    const host = (try placement(AffineFamily, t.allocator, t.io, .{ .dir = "unused", .model_type = "test", .embedding_residency = .host }, false, &problem)).?;
+    const device = (try placement(AffineFamily, t.allocator, t.io, .{ .dir = "unused", .model_type = "test", .embedding_residency = .device }, false, &problem)).?;
+    try t.expect(!host.admitsStartup(949));
+    try t.expect(host.admitsStartup(950));
+    try t.expect(!device.admitsStartup(1000));
+    const pool: @import("cuda_memory.zig").Pool = .{ .free = 1000, .total = 2000, .reserve = 0, .limit = null, .unified = false };
+    try t.expect(try admit(t.allocator, host, pool, 0, &problem));
+    try t.expect(!try admit(t.allocator, device, pool, 0, &problem));
+    try t.expect(std.mem.indexOf(u8, problem, "startup device peak") != null);
+    t.allocator.free(problem);
+    problem = "";
+    try t.expectEqual(@as(u64, 240), host.startupHost()); // startup dominates later host commitments
+    const gibibyte: u64 = 1 << 30;
+    const total = 32 * gibibyte;
+    const available = 20 * gibibyte;
+    const room = available - @import("cuda_memory.zig").hostReserveBytes(total);
+    const exact_fit: WeightPlacement = .{ .device_resident = 1, .host_resident = room - 2, .host_startup_peak = room, .host_serving = room - 1 };
+    try t.expectEqual(room, exact_fit.startupHost()); // the startup peak is the largest host phase
+    try t.expect(try @import("cuda_family_memory.zig").admitHost(t.allocator, exact_fit, .{ .total = total, .available = available }, &problem));
+    var one_byte_over = exact_fit;
+    one_byte_over.host_startup_peak = room + 1;
+    try t.expectEqual(room + 1, one_byte_over.startupHost());
+    try t.expect(!try @import("cuda_family_memory.zig").admitHost(t.allocator, one_byte_over, .{ .total = total, .available = available }, &problem));
+    try t.expect(std.mem.indexOf(u8, problem, "already pinned") != null);
+    t.allocator.free(problem);
+    problem = "";
+    try t.expectEqual(@as(u64, 900), host.device_resident); // used by later pool accounting after staging is freed
+    try t.expectEqual(@as(u64, 50), host.device_staging);
+    try t.expectEqual(@as(u64, 200), host.host_resident); // host commitments do not consume the discrete GPU's room
+
+    const sequential: WeightPlacement = .{ .device_resident = 1000, .device_staging = 50, .device_startup_peak = 1000 };
+    try t.expectEqual(@as(u64, 1000), sequential.startupDevice()); // vision loads after the text staging buffer is released
+    try t.expect(sequential.admitsStartup(1000));
+    const future_host: WeightPlacement = .{ .device_resident = 1, .host_resident = 10, .host_serving = 12, .host_future_commitment = 6 };
+    try t.expectEqual(@as(u64, 18), future_host.startupHost()); // on-demand serving allocations reserve future trainer pins too
+
+    const LegacyFamily = struct {
+        pub fn weightPlacement(_: std.mem.Allocator, _: std.Io, _: api.Open, _: bool) !?WeightPlacement {
+            return null;
+        }
+        pub fn tensorWeightBytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: bool) !u64 {
+            return 777;
+        }
+        pub fn futureHostCommitment(_: std.mem.Allocator, _: std.Io, o: api.Open) !u64 {
+            return if (o.slide) 123 else 0;
+        }
+    };
+    const legacy = (try placement(LegacyFamily, t.allocator, t.io, .{ .dir = "unused", .model_type = "test" }, false, &problem)).?;
+    try t.expectEqual(@as(u64, 777), legacy.device_resident); // null custom placement retains the old estimate
+    const future = (try placement(LegacyFamily, t.allocator, t.io, .{ .dir = "unused", .model_type = "test", .slide = true }, false, &problem)).?;
+    try t.expectEqual(@as(u64, 777), future.device_resident);
+    try t.expectEqual(@as(u64, 123), future.host_future_commitment); // future host buffers are budgeted without host embedding
+    try t.expectEqual(@as(u64, 123), future.startupHost());
+}
+
+test "a placement hook failure preserves the family's refusal wording" {
+    const Explains = struct {
+        pub fn weightPlacement(_: std.mem.Allocator, _: std.Io, _: api.Open, _: bool) !?WeightPlacement {
+            return error.FamilyPlacementRefused;
+        }
+        pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+            return if (err == error.FamilyPlacementRefused) "family-specific placement refusal" else null;
+        }
+    };
+    var problem: []const u8 = "";
+    try t.expect((try placement(Explains, t.allocator, t.io, .{ .dir = "unused", .model_type = "test" }, false, &problem)) == null);
+    try t.expectEqualStrings("family-specific placement refusal", problem);
+}
+
 const Fake = struct {
     var integrated: c_int = 1;
     var card_free: usize = 40 << 30; // what cuMemGetInfo reports free

@@ -1,4 +1,5 @@
 //! The CUDA Qwen3.5 family's refusals in words: its open's, then a running engine's requests'.
+const std = @import("std");
 const decide = @import("cuda_decide.zig");
 const sm110_modes = @import("cuda_sm110_modes.zig");
 
@@ -7,6 +8,14 @@ pub fn explain(ctx: ?*anyopaque, err: anyerror) ?[]const u8 {
     if (ctx == null) if (decide.explain(err)) |why| return why;
     if (ctx == null) return switch (err) {
         error.NoQwenVision => "--vision: this checkpoint has no image tower (no vision_config): serve it without --vision",
+        error.EmbeddingDeviceMemoryInsufficient => "the host-resident embedding still needs device memory for Qwen weights, loader staging, and startup workspaces; free device memory or lower --context",
+        error.EmbeddingDeviceMemoryUnavailable => "cannot determine available CUDA memory for explicit host embedding placement; refusing to load without a safe device-memory estimate",
+        error.EmbeddingHostOffloadUnavailableOnUnifiedMemory => "Qwen affine host embedding placement requires a discrete CUDA device; choose --embedding-residency device on unified memory",
+        error.EmbeddingResidencyUnsupported => "--embedding-residency host is unsupported for this Qwen checkpoint's embedding format",
+        error.EmbeddingHostAllocationFailed => "Qwen host embedding placement could not allocate pinned host memory; free host memory or choose --embedding-residency device",
+        error.EmbeddingHostMappingFailed => "Qwen host embedding placement could not map pinned memory into the CUDA device address space",
+        error.QwenKvHostMemoryUnavailable => "TF_QWEN_KV_HOST cannot read physical host memory; refusing the pinned KV allocation",
+        error.QwenKvHostMemoryInsufficient => "TF_QWEN_KV_HOST would exceed the available host-memory budget after preserving OS headroom; lower context or TF_QWEN_KV_HOST_GIB",
         error.QwenPagesNoLearner => "TF_QWEN_KV_PAGES: the learner reads whole windows, not pages; drop --slide or unset it",
         error.QwenRequestStartsWithSharedKv => "TF_QWEN_REQUEST_STARTS=1 cannot be used with TF_QWEN_KV_SHARE above 0; unset request starts or disable shared KV",
         error.QwenShareNeedsPages => "TF_QWEN_KV_SHARE keeps prompts as pool pages: set TF_QWEN_KV_PAGES to a positive page size",
@@ -44,4 +53,9 @@ pub fn explain(ctx: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.ScratchGrowFailed => "the GPU could not allocate the Qwen3.5 CUDA scratch workspace during startup; lower --context and restart",
         else => null,
     };
+}
+
+test "unified-memory host embedding refusal has a specific explanation" {
+    const message = explain(null, error.EmbeddingHostOffloadUnavailableOnUnifiedMemory) orelse return error.MissingExplanation;
+    try std.testing.expectEqualStrings("Qwen affine host embedding placement requires a discrete CUDA device; choose --embedding-residency device on unified memory", message);
 }

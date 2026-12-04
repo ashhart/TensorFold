@@ -124,6 +124,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     runner.addImport("engine_api", mods.api); // #2349: the prompt cache and handover bundles, for the handover gate
     runner.addImport("cuda_disk", b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_disk.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "engine_api", .module = mods.api }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "nemotron", .module = mods.nemotron } } }));
     runner.addImport("qwen35", mods.qwen35);
+    runner.addImport("engine_api", mods.api);
+    runner.addImport("qwen_vision", mods.qwen_vision);
     runner.addImport("flashnext", flashnextModule(b, target, optimize, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api));
     runner.addImport("lfm2_moe", native.engines.import_table.get("lfm2_moe_cuda").?);
     runner.addImport("lfm2", lfm2Module(b, target, optimize, cuda, mods.core));
@@ -179,6 +181,9 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("living_dense.zig").target(b, target, optimize, cuda, mods.qwen35);
     flashnextChecks(b, target, optimize, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api, opts);
     b.step("compile-cuda-tests", "Compile CUDA runner without executing a GPU").dependOn(&runner_exe.step);
+    const qwen_host_embed_run = b.addRunArtifact(runner_exe);
+    qwen_host_embed_run.addArg("qwen35-host-embed");
+    b.step("qwen35-host-embed", "Strict synthetic Qwen affine Q4/Q8 mapped-row parity on CUDA").dependOn(&qwen_host_embed_run.step);
     const tfq3_run = b.addRunArtifact(runner_exe);
     tfq3_run.addArg("tfq3-contract");
     b.step("tfq3-contract", "TFQ3 serial rows equal every decode and prefill width").dependOn(&tfq3_run.step);

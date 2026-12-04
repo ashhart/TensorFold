@@ -25,6 +25,7 @@ pub const Budget = struct {
     stream_bytes: u64,
     host_cache: bool,
     host_budget: u64, // a host prompt cache's bytes (0: none)
+    host_kv_bytes: u64 = 0, // eager mapped-host KV bytes, admitted before prompt-cache sizing
     share: bool, // TF_KV_SHARE: the prompt cache's kept states are pool pages
 };
 
@@ -65,10 +66,7 @@ pub fn count(comptime F: type, a: Allocator, loaded: anytype, o: api.Open, b: Bu
     const wrapped = kv_pages.wrapped(F, loaded, free, b.stream_bytes, b.room);
     if (wrapped.layout) |l| {
         const slots = try shareSlots(b.share, l.snap_bytes, b.host_cache); // GLM: a slot a state
-        const host = if (comptime @hasDecl(F, "kvHostRoom")) F.kvHostRoom(loaded.ctx) catch |err| {
-            problem.* = if (comptime @hasDecl(F, "explain")) F.explain(null, err) orelse @errorName(err) else @errorName(err);
-            return null;
-        } else 0;
+        const host = b.host_kv_bytes;
         const paged = if (host > 0)
             try @import("cuda_kv_host.zig").plan(a, l, wrapped.room, o, host, problem) orelse return null
         else

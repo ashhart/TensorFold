@@ -7,7 +7,7 @@ const Probe = struct {
     const Cache = struct {
         owner: *Probe,
         pub fn init(_: std.mem.Allocator, p: *Probe, cap: usize) !Cache {
-            try std.testing.expectEqual(@as(usize, 64), cap);
+            try std.testing.expectEqual(profile.cache_capacity, cap);
             p.record(.allocate, 5);
             p.record(.zero, 7);
             return .{ .owner = p };
@@ -29,6 +29,9 @@ const Probe = struct {
     pub fn warmCache(p: *Probe, _: *Cache) !void {
         p.record(.forward, 19);
         if (p.fail) return error.PlantedWarmFailure;
+        p.record(.drain, 3);
+    }
+    pub fn drainStream(p: *Probe, _: []const u8) void {
         p.record(.drain, 3);
     }
     fn read(_: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
@@ -55,5 +58,5 @@ pub fn timing() !void {
 pub fn failure() !void {
     var p: Probe = .{ .fail = true };
     try std.testing.expectError(error.PlantedWarmFailure, profile.withCache(std.testing.allocator, Probe.io(), &p, Probe.Cache));
-    try std.testing.expectEqualSlices(Probe.Event, &.{ .allocate, .zero, .forward, .free }, p.events[0..p.count]);
+    try std.testing.expectEqualSlices(Probe.Event, &.{ .allocate, .zero, .forward, .drain, .free }, p.events[0..p.count]);
 }

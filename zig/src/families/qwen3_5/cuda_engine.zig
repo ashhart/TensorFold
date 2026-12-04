@@ -67,6 +67,7 @@ pub const Engine = struct {
     rec_scratch: recurrent.Pool,
     startup: profile.Times = .{},
     gpa: std.mem.Allocator,
+    receipt_rank: u32 = 0,
     dir: []const u8,
     pockets: pocket.Pockets,
     learning: ?*const hooks.Keep = null,
@@ -108,7 +109,8 @@ pub const Engine = struct {
     embed_plan: ?@import("cuda_bytehinge.zig").Plan = null, // host directory until the embedding has loaded
     embed_b: u64,
     embed_bits: u8, // 4, 8, or 16 (bf16 rows: EXL3/ModelOpt/TFQ3)
-    host_embed: ?cuda.HostBuffer = null, // BF16 rows in mapped host memory when selected or explicitly requested
+    host_embed: ?cuda.HostBuffer = null, // mapped BF16 rows or affine words, scales and biases
+    host_embed_device: ?u64 = null, // validated device address paired with host_embed
     kit: ?*x3w.Kit = null, // EXL3 checkpoint kernels (g.exl3)
     tfq3: ?*tfq3w.Kit = null, // TFQ3 checkpoint kernels and shards (g.tfq3)
     tfq5: ?*tfq5w.Kit = null, // TFQ5 checkpoint kernels and shards (g.tfq5)
@@ -186,9 +188,12 @@ pub const Engine = struct {
         if (loops) |n| g = try g.withLoops(n);
         const d = ctx.d;
         const e = try @import("cuda_prompt_int8.zig").Allocation(Engine).create(gpa);
+        const receipt_rank = if (fit) |f| f.rank else 0;
+        cuda.memory_receipt.emit(receipt_rank, .load_begin, true);
         errdefer gpa.destroy(e);
         errdefer e.int8.deinit();
         e.gpa = gpa;
+        e.receipt_rank = receipt_rank;
         e.dir = try gpa.dupe(u8, dir);
         errdefer gpa.free(e.dir);
         e.pockets = try pocket.Pockets.init(gpa, d, g.hidden, g.layers);
@@ -233,9 +238,12 @@ pub const Engine = struct {
         errdefer if (e.boundary) |*b| b.free();
         var ck = try core.Checkpoint.openModel(gpa, io, dir);
         defer core.checkpoint.cache.close(&ck);
+        e.memoryReceipt(.embedding_begin, true);
         e.arena = try hosted.arena(e, io, ctx, &ck, fit);
+        e.memoryReceipt(.embedding_allocated, false);
         errdefer hosted.release(e);
         try e.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
+        e.memoryReceipt(.kernel_init_begin, true);
         const kk = cuda.kernels;
         const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample, kk.qwen35_keep, kk.affine8, kk.affine_prefill, kk.qwen35_kv8, kk.experts, kk.experts_prefill, kk.experts_pack, kk.moe, kk.experts3, kk.experts3_prefill, kk.prefill_attention, kk.gdn_prefill, kk.w4a8_prefill };
         var loaded: usize = 0;
@@ -278,6 +286,8 @@ pub const Engine = struct {
         try @import("cuda_pdl.zig").bind(ctx);
         e.mo = if (g.kinds.modelopt) try modelopt.Kernels.load(d, @intCast(10 * major + minor), sms, g.moe()) else null;
         errdefer if (e.mo) |*m| m.unload();
+        e.memoryReceipt(.kernels_initialized, false);
+        e.memoryReceipt(.weight_load_begin, true);
         const schedule = g.schedule();
         e.steps = try gpa.dupe(@import("loop_schedule.zig").Step, schedule.slice());
         errdefer gpa.free(e.steps);
@@ -292,8 +302,18 @@ pub const Engine = struct {
             try weights.load(e, &ck, &stage);
         }
         if (e.mo) |*m| try m.reserveParts(e);
+        e.memoryReceipt(.weights_loaded, false);
+        errdefer e.drainStream("qwen3_5: failed engine initialization did not drain");
         try @import("cuda_engine_tail.zig").finish(e, io, started);
+        e.memoryReceipt(.warmup_complete, false);
         return e;
+    }
+    pub fn memoryReceipt(e: *const Engine, phase: cuda.memory_receipt.Phase, reset: bool) void {
+        cuda.memory_receipt.emit(e.receipt_rank, phase, reset);
+    }
+    /// Drain this engine's stream, or its context, before releasing any resources used by queued work.
+    pub fn drainStream(e: *Engine, why: []const u8) void {
+        cuda.completion.drain(e.d, e.stream, why);
     }
     pub fn finishWarm(e: *Engine, io: std.Io, started: i96) !void {
         const warm_start = profile.now(io);
@@ -303,25 +323,28 @@ pub const Engine = struct {
     }
     /// Reserve prompt INT8 workspace before serving; prompt forwards are not graph-captured.
     pub fn warmPromptInt8(e: *Engine) !void {
+        e.memoryReceipt(.int8_init_begin, true);
         try e.int8.ensureRows(e, e.scratch_rows);
+        e.memoryReceipt(.int8_initialized, false);
     }
     /// Every path a request takes, run once now: WDDM stalls a process's first forwards for seconds (a 20 s launch).
     pub fn warmCache(e: *Engine, warm_cache: *Cache) !void {
         // Commit the configured prompt and verify ceiling before admission; warmup then reuses it.
         try e.ensureScratch(@max(e.scratch_rows, e.verify_rows));
         if (e.int8.on) try e.int8.ensureRows(e, e.scratch_rows);
-        const ids: [32]u32 = @splat(0);
+        const ids: [profile.prompt_rows]u32 = @splat(0);
         const greedy: Draw = .{ .rule = null, .position = 33 };
         try e.forward(&.{.{ .cache = warm_cache, .rows = ids.len }}, &ids, .last); // a prompt chunk: the prompt GEMMs
         try e.forward(&.{.{ .cache = warm_cache, .rows = 1 }}, ids[0..1], .{ .draws = &.{greedy} });
         try e.forward(&.{.{ .cache = warm_cache, .rows = 1 }}, ids[0..1], .{ .draws = &.{.{ .rule = .{ .seed = 1, .inv_t = 1.0 / 0.7, .top_p = 0.95, .near = 20.0, .min_log = -std.math.inf(f32), .top_k = 20 }, .position = 34 }} });
         // a tree window and a branch of it kept: the keep kernels, and the forward's branch path
-        try e.forward(&.{.{ .cache = warm_cache, .rows = 3, .parents = &.{ -1, 0, 0 } }}, ids[0..3], .{ .draws = &.{ greedy, greedy, greedy } });
+        try e.forward(&.{.{ .cache = warm_cache, .rows = profile.tree_rows, .parents = &.{ -1, 0, 0 } }}, ids[0..profile.tree_rows], .{ .draws = &.{ greedy, greedy, greedy } });
         try warm_cache.keep(e, &.{ 0, 2 });
         try e.stream.synchronize();
         recurrent.completed(e);
     }
     pub fn deinit(e: *Engine) void {
+        e.drainStream("qwen3_5: engine teardown did not drain");
         recurrent.shutdown(e);
         @import("cuda_rope_table.zig").free(e);
         if (e.kit) |k| k.deinit(e.gpa);
