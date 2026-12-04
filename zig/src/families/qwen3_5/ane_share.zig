@@ -1,7 +1,8 @@
-//! The Neural Engine's share of a prompt pass's MLP: whole rows in fp16, run by a worker thread.
-//! qwen3.5's projections take a row count, so the ANE owns rows [0, rows) end to end while the GPU
-//! finishes rows [rows, total) on its own kernels. Programs, requests, surfaces and the GPU<->worker
-//! event dance live in metal/ane_share.zig; this file owns the checkpoint dequant and MIL choice.
+//! The Neural Engine's share of a prompt pass's MLP: intermediate columns in fp16, run by a worker thread.
+//! The ANE owns gate/up columns [0, columns) end to end and returns silu(gate)*up activations; the GPU
+//! computes the remaining columns and the whole down projection in fp32, so the share never holds a long
+//! reduction. Programs, requests, surfaces and the GPU<->worker event dance live in metal/ane_share.zig;
+//! this file owns the checkpoint dequant and MIL choice.
 const std = @import("std");
 const mtl = @import("metal");
 const ane = mtl.ane;
@@ -15,19 +16,19 @@ pub const slices = 1;
 
 pub const Share = share_mod.Share;
 
-/// The fp16 weights a share holds: every layer's full gate, up and down.
-pub fn bytes() u64 {
-    return share_mod.Share.bytes(shape());
+/// The fp16 weights a share holds: every layer's first `columns` gate and up rows.
+pub fn bytes(columns: u32) u64 {
+    return share_mod.Share.bytes(shape(columns));
 }
 
 /// Known persistent payload: program weights and both fp16 surfaces for the slice.
-pub fn admissionBytes() !u64 {
-    return share_mod.Share.admissionBytes(shape(), slices, 0);
+pub fn admissionBytes(columns: u32) !u64 {
+    return share_mod.Share.admissionBytes(shape(columns), slices, 0);
 }
 
 /// An absent private build/runtime peak price refuses admission rather than silently pricing it at zero.
-pub fn totalBytes(overhead: ?u64) !u64 {
-    return share_mod.Share.totalBytes(shape(), slices, 0, overhead);
+pub fn totalBytes(columns: u32, overhead: ?u64) !u64 {
+    return share_mod.Share.totalBytes(shape(columns), slices, 0, overhead);
 }
 
 /// Reserve the full priced share less only the footprint growth observed across its successful construction.
@@ -35,38 +36,38 @@ pub fn cacheBytes(s: *const Share) !u64 {
     return s.cacheBytes(@import("ane_policy.zig").build_runtime_overhead);
 }
 
-fn shape() share_mod.Shape {
-    return .{ .input = @intCast(c.hidden), .output = @intCast(c.hidden), .layers = @intCast(c.layers), .weights = 3 * @as(u64, c.intermediate) * c.hidden };
+fn shape(columns: u32) share_mod.Shape {
+    return .{ .input = @intCast(c.hidden), .output = columns, .layers = @intCast(c.layers), .weights = 2 * @as(u64, columns) * c.hidden };
 }
 
 /// Every layer's program from the affine rows, then the worker that runs them.
-pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, checkpoint: *const cp.Checkpoint, rows: u32) !*Share {
-    if (rows == 0 or rows > width) return error.BadAneShare;
-    var ctx: Ctx = .{ .a = a, .checkpoint = checkpoint };
-    return share_mod.Share.init(a, device, queue, &ctx, layer, shape(), rows, slices, false);
+pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, checkpoint: *const cp.Checkpoint, columns: u32) !*Share {
+    if (columns == 0 or columns >= c.intermediate) return error.BadAneShare;
+    var ctx: Ctx = .{ .a = a, .checkpoint = checkpoint, .columns = columns };
+    return share_mod.Share.init(a, device, queue, &ctx, layer, shape(columns), columns, slices, false);
 }
 
 const Ctx = struct {
     a: std.mem.Allocator,
     checkpoint: *const cp.Checkpoint,
+    columns: u32,
 };
 
-/// One layer's program: dequant its three projections whole, then compile the MLP over the plane's rows.
+/// One layer's program: dequant the gate and up rows the share owns, then compile the activation slice.
 fn layer(ctx_any: *anyopaque, thread: usize, layer_index: usize) !ane.Program {
     _ = thread;
     const ctx: *Ctx = @ptrCast(@alignCast(ctx_any));
     const h = c.hidden;
-    const i = c.intermediate;
-    const weights = try ane.Blob.init(ctx.a, &.{ 2 * i * h, h * i });
+    const cols = ctx.columns;
+    const weights = try ane.Blob.init(ctx.a, &.{ 2 * cols * h });
     defer weights.deinit(ctx.a);
-    const mil = try ane.mlpSlice(ctx.a, h, i, width, weights.offsets[0], weights.offsets[1]);
+    const mil = try ane.actSlice(ctx.a, h, cols, width, weights.offsets[0]);
     defer ctx.a.free(mil);
-    const w1 = weights.values(0, 2 * i * h);
+    const w1 = weights.values(0, 2 * cols * h);
     var rows = Rows{ .a = ctx.a };
     defer rows.deinit();
-    try dequant(&rows, ctx.checkpoint, layer_index, "gate_proj", i, h, w1[0 .. i * h]);
-    try dequant(&rows, ctx.checkpoint, layer_index, "up_proj", i, h, w1[i * h ..]);
-    try dequant(&rows, ctx.checkpoint, layer_index, "down_proj", h, i, weights.values(1, h * i));
+    try dequant(&rows, ctx.checkpoint, layer_index, "gate_proj", cols, h, w1[0 .. cols * h]);
+    try dequant(&rows, ctx.checkpoint, layer_index, "up_proj", cols, h, w1[cols * h ..]);
     return ane.Program.init(mil, weights.bytes);
 }
 
