@@ -227,7 +227,7 @@ KERNEL(256) void fn_moe_up_dpas(global const ushort *X, global const int *ACTIVE
           float sc = 0.0f, bi = 0.0f;
           if (nb_ok) load_projection_tile(GW, GS, GB, safe_nb, (FN_HIDDEN / 32), g + sub, lane, &b0, &b1, &sc, &bi);
           const float8 gd = dpas32_8(a0, a1, b0, b1);
-          for (int r = 0; r < 8; r++) g0[r] = fma(xs[r], bi, fma(gd[r], sc, g0[r]));
+          for (int r = 0; r < 8; r++) g0[r] = routed_accum(xs[r], gd[r], sc, bi, g0[r]);
           if (nb_ok) load_projection_tile(UW, US, UB, safe_nb, (FN_HIDDEN / 32), g + sub, lane, &b0, &b1, &sc, &bi);
           const float8 ud = dpas32_8(a0, a1, b0, b1);
           for (int r = 0; r < 8; r++) u0[r] = routed_accum(xs[r], ud[r], sc, bi, u0[r]);
