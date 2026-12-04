@@ -169,9 +169,9 @@ pub const Engine = struct {
         const m = e.m;
         e.r.gpu_round = false;
         e.r.gsel = null;
-        m.mtp.gsel = null;
+        if (m.has_mtp) m.mtp.gsel = null;
         m.t.rows, m.t.mdims, m.t.pos8, m.t.nk8, m.t.kvmeta = .{ e.host.rows, e.host.mdims, e.host.pos8, e.host.nk8, e.host.kvmeta };
-        m.mtp.slots = e.host.slots;
+        if (m.has_mtp) m.mtp.slots = e.host.slots;
         m.ple.cin = e.cins[0];
     }
 
@@ -183,13 +183,17 @@ pub const Engine = struct {
         m.t.pos8 = .{ .b = r.ar.b, .off = fz.AR_POS * 4 };
         m.t.nk8 = .{ .b = r.ar.b, .off = fz.AR_NK * 4 };
         m.t.kvmeta = .{ .b = r.ar.b, .off = fz.AR_KV * 4 };
-        m.mtp.slots = e.gpu_slots;
+        if (m.has_mtp) m.mtp.slots = e.gpu_slots;
     }
 
     pub fn statesCopy(e: *Engine, states: bool) void { // the kept row of every DeltaNet layer's window output into its state
         const r = e.r;
-        if (states) r.copyKept(.{ .b = e.o_so }, .{ .b = e.g_so }, SO_ROW / 4, SO_ROW / 4, MAXR * SO_ROW / 4, SO_ROW / 4, 36, -1);
-        r.copyKept(.{ .b = e.o_cs }, .{ .b = e.g_cs }, CS_ROW / 4, CS_ROW / 4, MAXR * CS_ROW / 4, CS_ROW / 4, 36, -1);
+        const s = r.shape;
+        const n_lin = s.linearLayers();
+        const so_row = s.soRowBytes();
+        const cs_row = s.csRowBytes();
+        if (states) r.copyKept(.{ .b = e.o_so }, .{ .b = e.g_so }, so_row / 4, so_row / 4, MAXR * so_row / 4, so_row / 4, n_lin, -1);
+        r.copyKept(.{ .b = e.o_cs }, .{ .b = e.g_cs }, cs_row / 4, cs_row / 4, MAXR * cs_row / 4, cs_row / 4, n_lin, -1);
     }
 
     /// A prompt call of up to `left` rows: one chunk, as two staggered segments once each gets SEG_MIN rows.

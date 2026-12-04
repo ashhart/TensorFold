@@ -26,6 +26,8 @@ pub const WarmProbe = struct { ctx: *const anyopaque, run: *const fn (ctx: *cons
 
 pub const Run = struct {
     window: WindowSettings = .{},
+    shape: @import("flashnext_memory").shape.Shape = @import("flashnext_memory").shape.flashnext_125b,
+    has_mtp: bool = true,
     arena: std.mem.Allocator,
     device: mtl.Device,
     queue: mtl.Queue,

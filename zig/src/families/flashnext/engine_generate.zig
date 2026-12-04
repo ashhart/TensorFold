@@ -60,8 +60,10 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     e.hostMode();
     defer e.hostMode();
     if (from == 0) m.reset();
-    m.mtp.pos = 0;
-    m.mtp.drafted = 0;
+    if (m.has_mtp) {
+        m.mtp.pos = 0;
+        m.mtp.drafted = 0;
+    }
     var pick: u32 = 0;
     var at: usize = from;
     var last_n: usize = 1;
@@ -131,12 +133,13 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
             const s = at + segments.start(c.rows, c.parts, k);
             const n = segments.rows(c.rows, c.parts, k);
             const nexts = if (s + n < prompt.len) n else n - 1;
-            try p.mtpKeys(m, s, prompt[s + 1 .. s + 1 + nexts], p.last);
+            if (m.has_mtp) try p.mtpKeys(m, s, prompt[s + 1 .. s + 1 + nexts], p.last);
             last_n = n;
         }
+        const wide = r.shape.wide();
         for (inside[0..n_in], 0..) |row, j| { // the passed marks: the cache keeps each from where the call left it
             const seg = marks_mod.markSeg(ps[0..c.parts], c.rows, row);
-            dr.passed(e, out, .{ .at = at + row, .slot = j, .tail = .{ .b = seg.p.b.cin.b, .off = seg.p.b.cin.off + seg.row * WIDE * 2 }, .hist = marks_mod.histAt(hist0, prompt, at, row) }, at + c.rows == prompt.len);
+            dr.passed(e, out, .{ .at = at + row, .slot = j, .tail = .{ .b = seg.p.b.cin.b, .off = seg.p.b.cin.off + seg.row * wide * 2 }, .hist = marks_mod.histAt(hist0, prompt, at, row) }, at + c.rows == prompt.len);
         }
         calls.note(c.rows, c.parts, t_call, g_call, m.gpu_seconds);
         at += c.rows;
@@ -149,7 +152,7 @@ pub fn generateFrom(e: *Engine, prompt: []const u32, from: usize, marks: []const
     if (e.call_log) calls.log(if (r.tp) |tp| tp.rank else 0);
     if (try e.agree(first_stop)) return .{ .reason = .stop };
     if (max_tokens <= 1) return .{ .reason = .length };
-    return e.decode(prompt, pick, .{ .b = m.last.b, .off = m.last.off + (last_n - 1) * WIDE * 2 }, max_tokens, eos, depth, &watch, out, null);
+    return e.decode(prompt, pick, .{ .b = m.last.b, .off = m.last.off + (last_n - 1) * r.shape.wide() * 2 }, max_tokens, eos, depth, &watch, out, null);
 }
 
 pub const Handoff = struct { yielded: bool = false, cache: usize = 0 };
@@ -186,7 +189,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
     var head_rate: f64 = 0.6;
     const long = prompt.len + max_tokens + 8 > 4 * TOP;
     // tree rounds (FZ_TREE) for drafted greedy replies without a thinking budget, below the indexer's selection
-    const drafted = if (depth) |d| d > 0 else true;
+    const drafted = m.has_mtp and (if (depth) |d| d > 0 else true);
     const tr: ?*tree_mod.Tree = if (e.tree) |t| (if (drafted and out.sampling == null and !watch.armed and r.tp == null and !long) t else null) else null;
     r.tree = tr;
     defer r.tree = null;
@@ -194,7 +197,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
     // gated lanes (FZ_GATE), greedy or sampled, at any context: the head's confidence sets each round's width
     const gt: ?*gate_mod.Gate = if (e.gate) |g| (if (tr == null and drafted and !watch.armed and r.tp == null) g else null) else null;
     const gfix: ?usize = if (platform.c.getenv("FZ_GATE_FIX")) |v| std.fmt.parseInt(usize, std.mem.span(v), 10) catch null else null; // dev: a fixed host window
-    const fixed = if (tr) |t| t.a + t.b else if (gt != null) (gfix orelse gate_mod.WMAX_FIRST) - 1 else depth;
+    const fixed: ?usize = if (!m.has_mtp) 0 else if (tr) |t| t.a + t.b else if (gt != null) (gfix orelse gate_mod.WMAX_FIRST) - 1 else depth;
     const depth0 = fixed orelse if (by_cost) |*c| c.pick() else rule.pick();
     var next_depth: usize = depth0; // the rule's drafts for the next round to encode (rank 0's in speed-up mode)
     var gw: usize = gfix orelse gate_mod.WMAX_FIRST; // a gated reply's window, rows (up to the gate's width)
@@ -215,7 +218,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
         try r.sel.?.catchUp(r, m, m.pos / 4);
         try m.finish(cb);
         e.tsel.sel.b.slice(i32, 128)[fz.SEL_POOLED] = @intCast(m.pos / 4);
-        e.msel.sel.b.slice(i32, 128)[fz.SEL_POOLED] = @intCast(m.pos / 4);
+        if (m.has_mtp) e.msel.sel.b.slice(i32, 128)[fz.SEL_POOLED] = @intCast(m.pos / 4);
     }
     @memset(ar, 0);
     ar[1] = T;
@@ -248,7 +251,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
     }
     if (long) {
         r.gsel = e.tsel;
-        m.mtp.gsel = e.msel;
+        if (m.has_mtp) m.mtp.gsel = e.msel;
     }
     const base = r.event_value;
     var cbs: [4]?mtl.CommandBuffer = .{ null, null, null, null };
@@ -277,9 +280,9 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
                 e.statesCopy(true);
                 r.ar = ar0;
             } else e.statesCopy(r.gdn_kept == null); // kept states replay the kept rows themselves
-            r.copyKept(e.cins[(round - 1) % 2], e.cins[round % 2], PLE_TAIL * WIDE / 2, WIDE / 2, 0, 0, 1, 0);
-            if (wr > 1) {
-                // a sampled reply's drafts by its keyed rule, at each row's draw position (cache length + 1 + j)
+            const wide = r.shape.wide();
+            r.copyKept(e.cins[(round - 1) % 2], e.cins[round % 2], PLE_TAIL * wide / 2, wide / 2, 0, 0, 1, 0);
+            if (wr > 1 and m.has_mtp) {
                 const kd: ?sample.HeadDraw = if (out.sampling) |p| (if (sample.keyed()) .{ .s = p, .pos = e.draw_at } else null) else null;
                 if (kd != null) {
                     sample.positions(r.enc, r.positions_pipe, r.ar, e.draw_at, MAXR);
@@ -416,7 +419,7 @@ pub fn decode(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_toke
         const cancel = !stop and emitted < max_tokens and out.cancelled(out.ctx);
         const ag = e.agreeRound(
             stop or emitted >= max_tokens or cancel,
-            if (by_cost) |*c| c.pick() else rule.pick(),
+            if (!m.has_mtp) 0 else if (by_cost) |*c| c.pick() else rule.pick(),
         ) catch |err| {
             failed = err;
             break;
@@ -468,7 +471,7 @@ fn logRounds(kept_by: *const [2][MAXR + 1][MAXR + 1]u32) void {
 pub fn handOver(e: *Engine, h: *Handoff, round: usize, cache: usize) !void {
     // kept states are in place: the last window replayed the rows `cache` counts, and its own rows stayed outside them
     if ((round - 1) % 2 == 1) {
-        const n = PLE_TAIL * WIDE * 2;
+        const n = PLE_TAIL * e.r.shape.wide() * 2;
         @memcpy(e.cins[0].b.contents()[e.cins[0].off..][0..n], e.cins[1].b.contents()[e.cins[1].off..][0..n]);
     }
     h.* = .{ .yielded = true, .cache = cache };

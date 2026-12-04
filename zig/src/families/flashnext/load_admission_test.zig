@@ -312,8 +312,11 @@ fn admissionFirst(source: []const u8) bool {
     const startup = "try @import(\"env_validate.zig\").startup();";
     if (!std.mem.startsWith(u8, body, startup)) return false;
     body = std.mem.trimStart(u8, body[startup.len..], " \t\r\n");
-    const validation = "try window.validate(speed_up != null or platform.c.getenv(\"TF_FLASHNEXT_TP\") != null);";
-    if (!std.mem.startsWith(u8, body, validation)) return false;
-    body = std.mem.trimStart(u8, body[validation.len..], " \t\r\n");
-    return std.mem.startsWith(u8, body, "try load_admission.check(gpa, io, model_dir);");
+    const admitted = "const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);";
+    if (!std.mem.startsWith(u8, body, admitted)) return false;
+    body = std.mem.trimStart(u8, body[admitted.len..], " \t\r\n");
+    const paired = "const paired = speed_up != null or platform.c.getenv(\"TF_FLASHNEXT_TP\") != null;";
+    if (!std.mem.startsWith(u8, body, paired)) return false;
+    body = std.mem.trimStart(u8, body[paired.len..], " \t\r\n");
+    return std.mem.startsWith(u8, body, "try fz.window_config.validateForShape(admitted.shape, window, paired);");
 }

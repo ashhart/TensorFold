@@ -124,11 +124,11 @@ pub const Select = struct {
     /// Before GPU-side rounds: pool each attention layer's and the head's blocks below `upto`, each from its own slot.
     pub fn catchUp(s: *Select, r: *Run, m: *Model, upto: usize) !void {
         var k: usize = 0;
-        for (&m.layers) |*L| if (!L.linear) {
+        for (m.activeLayers()) |*L| if (!L.linear) {
             try s.catchLayer(r, L, m.t.eps, m.t.log2base, upto, k);
             k += 1;
         };
-        try s.catchLayer(r, &m.mtp, m.t.eps, m.t.log2base, upto, k);
+        if (m.has_mtp) try s.catchLayer(r, &m.mtp, m.t.eps, m.t.log2base, upto, k);
     }
 
     /// One layer's catch-up, its first block in slot k (the GPU reads it when it runs the dispatch).
@@ -349,7 +349,7 @@ pub const Tmp = struct {
 pub fn ropeBuf(r: *Run, log2base: f32, factor: f64) !Buf {
     const rotary = @import("rotary_config.zig");
     const b = r.rotary_buffer orelse try r.buffer(rotary.words * 4);
-    @memcpy(b.slice(f32, rotary.words), &rotary.table(log2base, factor, TRAINED));
+    @memcpy(b.slice(f32, rotary.words), &rotary.table(log2base, factor, r.shape.trained));
     return .{ .b = b };
 }
 
