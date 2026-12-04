@@ -370,6 +370,7 @@ fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
             r.sliced.waiting_slot = false;
             r.sliced.waiting_used = 0;
             r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = true });
+            pc.note("imprint: {d} borrowed tokens: AlreadyWriting; waiting for the earlier write", .{at});
             return .waiting;
         }
         if (err == error.StagingBusy or (borrowed and err == error.StagingFull)) {
