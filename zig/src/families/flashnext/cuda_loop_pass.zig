@@ -8,6 +8,8 @@ const hc = @import("cuda_batch_hc.zig");
 const zs = @import("cuda_zero_slice.zig");
 const parts = @import("cuda_batch_state.zig");
 const marks = @import("cuda_batch_marks.zig");
+const batch_lanes = @import("cuda_batch_lanes.zig");
+const loop_draft = @import("cuda_loop_draft.zig");
 
 const Loop = st.Loop;
 const At = st.At;
@@ -28,9 +30,11 @@ fn cdiv(a: usize, b: usize) usize {
 pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, thread: *?std.Thread) !void {
     const s = self.s;
     const n = self.rows;
-    // what only a stock pass keeps: kept layers (verify, training), in-pass marks, MoE adds, ranks
-    if (self.hooks.keep != null or self.hooks.moe_add != null or self.m.collective != null or marks.inPass(self)) return error.LoopAdapterUnsupportedPass;
-    for (self.lanes) |l| if (l.keep != null) return error.LoopAdapterUnsupportedPass;
+    // what only a stock pass keeps: training's kept layers, in-pass marks, MoE adds, ranks
+    if (self.hooks.moe_add != null or self.m.collective != null or marks.inPass(self)) return error.LoopAdapterUnsupportedPass;
+    // a drafted window's rollback alone: pass 0 keeps in the window's Keep, each extra pass in its Keep.loop
+    if (self.hooks.keep) |kp| if (!batch_lanes.rollbackOnly(kp)) return error.LoopAdapterUnsupportedPass;
+    for (self.lanes) |l| if (l.keep) |kp| if (!batch_lanes.rollbackOnly(kp)) return error.LoopAdapterUnsupportedPass;
     try lp.scratch.ensure(lp.driver, s.cap, if (sharedWidth(lp)) |w| w else 32);
     const base_seq = self.seq;
     const base_lanes = self.lanes;
@@ -46,7 +50,7 @@ pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, threa
     for (lp.steps) |step| {
         const layer: usize = step.layer;
         const lw = &self.m.layers[layer];
-        const keep: parts.LayerKeep = .{};
+        const keep: parts.LayerKeep = if (self.hooks.keep) |kp| (try loop_draft.passKeep(kp, step.pass)).layers[layer] else .{};
         if (layer == wt.ple_layer) {
             if (thread.*) |th| th.join();
             thread.* = null;
@@ -65,6 +69,7 @@ pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, threa
             for (base_lanes, lanes_buf) |l, *o| {
                 o.* = l;
                 o.seq = try view(lp, l.seq, on_pass);
+                o.keep = if (l.keep) |kp| try loop_draft.passKeep(kp, on_pass) else null;
             }
             self.lanes = if (on_pass == 0) base_lanes else lanes_buf;
         }
