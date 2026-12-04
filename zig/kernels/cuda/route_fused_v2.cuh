@@ -1,4 +1,4 @@
-// Phase-5 double-buffered decode router logits + vectorized warp top-k + optional strided EP remap (bit-identical).
+// All-K-in-flight decode router logits + vectorized warp top-k + optional strided EP remap (bit-identical).
 #pragma once
 
 namespace tf_route {
@@ -37,17 +37,21 @@ __device__ __forceinline__ void topk_warp_fused_v2(const float* row, int NE, int
         for (int s = 0; s < 4; ++s) {
             const int idx = base + s;
             const int j = 4 * q + s;
-            id[j] = idx;
-            const unsigned k = (idx >= 0 && idx < NE) ? order_key(vs[s]) : 0u;
+            const bool in = (idx >= 0 && idx < NE);
+            id[j] = in ? idx : -1;
+            const unsigned k = in ? order_key(vs[s]) : 0u;
             kv[j] = k;
             if (k > lmax) lmax = k;
         }
     }
-    // Trailing up to 3 elements when NE == 512 and off > 0 (carried by lanes 0..off-1 in an extra check below).
+    // Uncovered tail [vec_end, NE) after the 4 x 32-lane x float4 passes (0..off elements for NE <= 32*WV).
+    constexpr int VEC_SPAN = 32 * WV;
+    const int vec_end = VEC_SPAN - off;
+    const int tail_n = (NE > vec_end) ? (NE - vec_end) : 0;
     unsigned tail_k = 0u;
     int tail_id = -1;
-    if (off > 0 && lane < off) {
-        const int idx = 512 - off + lane;
+    if (lane < tail_n) {
+        const int idx = vec_end + lane;
         if (idx < NE) {
             tail_id = idx;
             tail_k = order_key(__ldcg(row + idx));
@@ -86,7 +90,7 @@ __device__ __forceinline__ void topk_warp_fused_v2(const float* row, int NE, int
             total_cands += cnt;
         }
     }
-    if (!overflow && off > 0) {
+    if (!overflow && tail_n > 0) {
         const bool hit = (tail_k >= thresh) && (tail_k != 0u);
         const unsigned mask = __ballot_sync(0xffffffffu, hit);
         if (mask) {
@@ -239,6 +243,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_route_fused_decode_v2(
             if (e < E) OUT[static_cast<long long>(m0 + r) * E + e] = acc[2 * h];
             if (e + 1 < E) OUT[static_cast<long long>(m0 + r) * E + e + 1] = acc[2 * h + 1];
         }
+        __threadfence();  // Release-order all 32 warp-0 threads' OUT stores before ARRIVE atomicAdd.
     }
     __shared__ unsigned last;
     qmm_frag::wait<0>();  // Drain all warps' cp.async transfers before reusing smem_raw as top-k scratch.

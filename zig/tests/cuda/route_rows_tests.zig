@@ -142,6 +142,8 @@ pub fn run(gpu: check.Gpu) !void {
     try topk(&r, &g, 512, 10, true);
     try topk(&r, &g, 128, 8, false);
     try fusedParity(&r, &g, 2560, 513, 512, 10, true);
+    try fusedParity(&r, &g, 2560, 511, 511, 10, false);
+    try fusedParity(&r, &g, 1040, 510, 509, 8, true);
     try fusedParity(&r, &g, 1040, 37, 36, 6, true);
     check.pass("route rows: logits, top-k and fused decode v2 within float64 tolerance (worst {d:.3}), bits equal", .{r.worst});
 }

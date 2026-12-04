@@ -520,8 +520,10 @@ extern "C" __global__ void __launch_bounds__(256) tf_route_fused_decode(
             if (e < E) OUT[static_cast<long long>(m0 + r) * E + e] = acc[2 * h];
             if (e + 1 < E) OUT[static_cast<long long>(m0 + r) * E + e + 1] = acc[2 * h + 1];
         }
+        __threadfence();  // Release-order all 32 warp-0 threads' OUT stores before ARRIVE atomicAdd.
     }
     __shared__ unsigned last;
+    qmm_frag::wait<0>();  // Drain all warps' cp.async transfers before reusing smem_raw as top-k scratch.
     __syncthreads();
     if (threadIdx.x == 0) {
         __threadfence();
@@ -529,11 +531,13 @@ extern "C" __global__ void __launch_bounds__(256) tf_route_fused_decode(
         if (last) {
             __threadfence();
             ARRIVE[blockIdx.x * 32] = 0u;
+            __threadfence();
         }
     }
     __syncthreads();
     if (!last) return;
     __threadfence();  // Acquire-order all prior CTAs' warp-0 OUT writes before any warp reads OUT.
+    __syncthreads();
     uint64_t* sc = reinterpret_cast<uint64_t*>(smem_raw) + warp * 32;
     if (warp < xr)
         topk_warp_fused(OUT + static_cast<long long>(m0 + warp) * E, NE, TOPK, PICK, WTS, PICK_EP, ep_first, ep_stride, ep_local, SLOTS, shared, m0 + warp, sc);
