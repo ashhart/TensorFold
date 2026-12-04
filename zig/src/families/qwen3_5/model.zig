@@ -43,15 +43,15 @@ pub const Model = struct {
         m.weights = try weights.load(&m.checkpoint, config.tied);
         m.kernels = try kernels.load(m.device);
         m.ane = null;
-        const ane_rows = try ane_policy.rows((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"));
-        if (ane_policy.requested(ane_rows) and mtl.ane.available()) {
-            m.ane = ane_share.init(gpa, m.device, m.queue, &m.checkpoint, ane_rows) catch |err| blk: {
+        const ane_columns = try ane_policy.columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"));
+        if (ane_policy.requested(ane_columns) and mtl.ane.available()) {
+            m.ane = ane_share.init(gpa, m.device, m.queue, &m.checkpoint, ane_columns) catch |err| blk: {
                 std.log.warn("qwen35: the Neural Engine's prompt share did not load ({s}); prompts run on the GPU alone", .{@errorName(err)});
                 break :blk null;
             };
         }
-        const loaded_rows = if (m.ane) |sh| sh.columns else 0;
-        std.log.info("qwen35: Neural Engine prompt share requested_rows={d} loaded_rows={d} program_weight_bytes={d} loaded={any} exact_output_qualified={any}", .{ ane_rows, loaded_rows, if (m.ane != null) ane_share.bytes() else 0, m.ane != null, ane_policy.exact_output_qualified });
+        const loaded_columns = if (m.ane) |sh| sh.columns else 0;
+        std.log.info("qwen35: Neural Engine prompt share requested_columns={d} loaded_columns={d} program_weight_bytes={d} loaded={any} exact_output_qualified={any}", .{ ane_columns, loaded_columns, if (m.ane != null) ane_share.bytes(ane_columns) else 0, m.ane != null, ane_policy.exact_output_qualified });
         return m;
     }
 

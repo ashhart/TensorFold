@@ -97,11 +97,11 @@ test "qwen35 startup: TF_QWEN35_CHUNK refuses before the checkpoint loader runs"
 }
 
 /// The pool beside the model under the load limit: kv_pool's plan of the streams and pages, made now; why not, or null.
-fn planPages(a: std.mem.Allocator, metal: *q.backend.Metal, device: mtl.Device, o: api.Open, window: u64) !?[]const u8 {
+fn planPages(a: std.mem.Allocator, metal: *q.backend.Metal, device: mtl.Device, share: u64, o: api.Open, window: u64) !?[]const u8 {
     const kv = q.state.kv;
     const l = q.state.pagedLayout();
     const limit = (cache_fit.ceiling(cache_fit.ram() orelse 0, device.maxWorkingSet(), null) catch unreachable).bytes;
-    const used = @max(cache_fit.footprint() orelse 0, device.allocated());
+    const used = @max(cache_fit.footprint() orelse 0, device.allocated()) +| share;
     const room = limit -| used;
     const lanes_n: u32 = @max(o.lanes, 2);
     const p = kv.plan(l, .{ .room = room, .engine = l.fixed_bytes, .lanes = lanes_n, .fixed = o.lanes_fixed, .window = window, .engine_paged = true }) catch |e| return switch (e) {
@@ -157,13 +157,14 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     errdefer h.metal.deinit();
     // TF_QWEN35_METAL_KV_PAGES: the page plan sets the streams; otherwise each stream's whole cache is admitted at load
     const paged = try pagesOn();
-    const served: u32 = if (paged) o.lanes else try metal_admit.streams(a, "qwen3.5", q.state.cacheBytes(@intCast(window)), metal_admit.room(model.device), o, @intCast(window), problem) orelse {
+    const share_bytes = try model.shareCacheBytes();
+    const served: u32 = if (paged) o.lanes else try metal_admit.streams(a, "qwen3.5", q.state.cacheBytes(@intCast(window)), metal_admit.room(model.device) -| share_bytes, o, @intCast(window), problem) orelse {
         h.metal.deinit();
         model.deinit();
         gpa.destroy(h);
         return null;
     };
-    if (paged) if (try planPages(a, h.metal, model.device, o, @intCast(window))) |fail| {
+    if (paged) if (try planPages(a, h.metal, model.device, share_bytes, o, @intCast(window))) |fail| {
         problem.* = fail;
         h.metal.deinit();
         model.deinit();

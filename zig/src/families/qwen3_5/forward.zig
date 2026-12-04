@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const Model = @import("model.zig").Model;
 const st = @import("state.zig");
 const wts = @import("weights.zig");
+const ane_share = @import("ane_share.zig");
 const c = @import("config.zig");
 const explain = @import("explain.zig");
 const Buffer = mtl.Buffer;
@@ -256,70 +257,89 @@ fn headNorms(enc: Encoder, s: *st.Scratch, a: wts.Attention, total: usize) void 
     enc.run(.{ 64 * total * (c.query_heads + c.kv_heads), 1, 1 }, .{ 64, 1, 1 });
 }
 
+/// A projection's output rows [skip, outputs): a contiguous suffix of the affine tensors as its own Linear.
+fn tail(l: wts.Linear, skip: usize) wts.Linear {
+    const words = l.inputs * 4 / 32;
+    const tables = l.inputs / c.group;
+    var t = l;
+    t.weight.offset += skip * words * 4;
+    t.weight.bytes -= skip * words * 4;
+    t.weight.shape[0] -= skip;
+    t.scales.offset += skip * tables * 2;
+    t.scales.bytes -= skip * tables * 2;
+    t.scales.shape[0] -= skip;
+    t.biases.offset += skip * tables * 2;
+    t.biases.bytes -= skip * tables * 2;
+    t.biases.shape[0] -= skip;
+    t.outputs -= skip;
+    return t;
+}
+
 fn mlp(enc: *Encoder, cb: mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, index: usize, total: usize) void {
     var e = enc.e;
-    // The Neural Engine takes prompt rows [0, ane_rows) through the whole MLP; the GPU owns the rest.
-    var ane_rows: usize = 0;
+    // The Neural Engine owns gate/up columns [0, columns) for every prompt row and returns silu(gate)*up;
+    // the GPU keeps the rest of the columns and the whole down projection, so fp16 never holds a long reduction.
+    var columns: usize = 0;
     var pair: [2]u64 = .{ 0, 0 };
     if (enc.m.ane) |sh| {
-        const rows = @min(@as(usize, sh.columns), total -| 1);
-        if (total > 1 and rows > 0) {
+        if (total > 1 and total <= ane_share.width) {
             pair = sh.next(index, 1);
             enc.pipe("qwen35_ane_pack");
             e.setBuffer(s.x, 0, 0);
             e.setBuffer(sh.inputs[0].buffer, 0, 1);
             e.setValue(@as(i32, 0), 2);
-            e.setValue(@as(i32, @intCast(rows)), 3);
+            e.setValue(@as(i32, @intCast(total)), 3);
             e.setValue(@as(u32, c.hidden), 4);
             enc.run(.{ 128, c.hidden, 1 }, .{ 128, 1, 1 });
             e.end();
             cb.signal(sh.event, pair[0]);
             enc.e = cb.compute(if (enc.fast) .concurrent else .serial);
             e = enc.e;
-            ane_rows = rows;
+            columns = sh.columns;
         }
     }
-    const rest = total - ane_rows;
-    const x_off = ane_rows * c.hidden * 2;
-    const i_off = ane_rows * c.intermediate * 2;
-    if (enc.fast) {
+    if (columns > 0) {
+        enc.projection(tail(block.gate, columns), s.x, 0, s.gate, 0, total);
+        enc.projection(tail(block.up, columns), s.x, 0, s.up, 0, total);
+    } else if (enc.fast) {
         enc.pipe("qwen35_gate_up_act");
-        e.setBuffer(s.x, x_off, 0);
-        e.setValue([2]i32{ @intCast(rest), c.hidden }, 1);
+        e.setBuffer(s.x, 0, 0);
+        e.setValue([2]i32{ @intCast(total), c.hidden }, 1);
         for ([_]wts.Linear{ block.gate, block.up }, 0..) |linear, i| {
             enc.tensor(linear.weight, 2 + i * 4);
             enc.tensor(linear.scales, 3 + i * 4);
             enc.tensor(linear.biases, 4 + i * 4);
         }
         e.setValue([1]f32{1}, 5);
-        for ([_]Buffer{ s.gate, s.up, s.act }, [3]usize{ 9, 10, 11 }) |out, slot| e.setBuffer(out, i_off, slot);
-        enc.run(.{ 256 * 192, (rest + 7) / 8, 1 }, .{ 256, 1, 1 });
+        for ([_]Buffer{ s.gate, s.up, s.act }, [3]usize{ 9, 10, 11 }) |out, slot| e.setBuffer(out, 0, slot);
+        enc.run(.{ 256 * 192, (total + 7) / 8, 1 }, .{ 256, 1, 1 });
     } else {
-        enc.projection(block.gate, s.x, x_off, s.gate, i_off, rest);
-        enc.projection(block.up, s.x, x_off, s.up, i_off, rest);
+        enc.projection(block.gate, s.x, 0, s.gate, 0, total);
+        enc.projection(block.up, s.x, 0, s.up, 0, total);
         enc.pipe("mlp_act");
-        e.setBuffer(s.gate, i_off, 0);
-        e.setBuffer(s.up, i_off, 1);
-        e.setBuffer(s.act, i_off, 2);
-        enc.run(.{ c.intermediate, rest, 1 }, .{ 256, 1, 1 });
+        e.setBuffer(s.gate, 0, 0);
+        e.setBuffer(s.up, 0, 1);
+        e.setBuffer(s.act, 0, 2);
+        enc.run(.{ c.intermediate, total, 1 }, .{ 256, 1, 1 });
     }
     enc.sync();
-    enc.projection(block.down, s.act, i_off, s.r, x_off, rest);
-    if (enc.m.ane) |sh| {
-        if (ane_rows > 0) {
-            e.end();
-            cb.waitFor(sh.event, pair[1]);
-            enc.e = cb.compute(if (enc.fast) .concurrent else .serial);
-            e = enc.e;
-            enc.pipe("qwen35_ane_merge");
-            e.setBuffer(sh.outputs[0].buffer, 0, 0);
-            e.setBuffer(s.r, 0, 1);
-            e.setValue(@as(i32, 0), 2);
-            e.setValue(@as(i32, @intCast(ane_rows)), 3);
-            e.setValue(@as(u32, c.hidden), 4);
-            enc.run(.{ c.hidden, 128, 1 }, .{ 256, 1, 1 });
-        }
+    if (columns > 0) {
+        const sh = enc.m.ane.?;
+        e.end();
+        cb.waitFor(sh.event, pair[1]);
+        enc.e = cb.compute(if (enc.fast) .concurrent else .serial);
+        e = enc.e;
+        enc.pipe("qwen35_ane_merge");
+        e.setBuffer(sh.outputs[0].buffer, 0, 0);
+        e.setBuffer(s.gate, 0, 1);
+        e.setBuffer(s.up, 0, 2);
+        e.setBuffer(s.act, 0, 3);
+        e.setValue(@as(i32, @intCast(columns)), 4);
+        e.setValue(@as(i32, @intCast(c.intermediate)), 5);
+        enc.run(.{ c.intermediate, total, 1 }, .{ 256, 1, 1 });
+        enc.sync();
     }
+    enc.projection(block.down, s.act, 0, s.r, 0, total);
     enc.sync();
 }
 

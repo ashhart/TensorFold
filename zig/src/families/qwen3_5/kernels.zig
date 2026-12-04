@@ -10,7 +10,7 @@ const fused_names = [_][:0]const u8{ "qwen35_delta_qkv_zab", "qwen35_attention_q
 /// The KV-page twins of qwen35_keys and attn_partial (TF_QWEN35_METAL_KV_PAGES=1), in their own library.
 const paged_names = [_][:0]const u8{ "qwen35_keys_paged", "qwen35_attn_partial_paged" };
 const paged = @import("kernel_sources").qwen35_paged;
-/// The Neural Engine prompt-row share's copies (TF_ANE_COLUMNS>0), in their own library.
+/// The Neural Engine prompt-column share's copies (TF_ANE_COLUMNS>0), in their own library.
 const ane_names = [_][:0]const u8{ "qwen35_ane_pack", "qwen35_ane_merge" };
 const ane_source = @import("kernel_sources").qwen35.ane_share;
 pub const total = sources.all.len + layout_names.len + paged_names.len + fused_names.len + ane_names.len;
