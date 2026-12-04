@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `pull` and `start` name the path and the setting (HF_HUB_CACHE, HF_HOME or the default) when part of the model cache folder is a file, instead of a bare NotDir.
+
 - macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
 
 - `--learn`: servers sharing one learned directory take turns writing it instead of tearing its index, and an index from another format version stops startup with its directory named and its files kept. Stop strings of emoji or CJK characters are now caught when a tokenizer spells them one byte per token.
