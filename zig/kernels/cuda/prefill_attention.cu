@@ -310,6 +310,138 @@ vision_kernel(const __nv_bfloat16* __restrict__ qkv, __nv_bfloat16* __restrict__
 
 } // namespace tf_prefill_attention
 
+// Double-buffered causal paged attention (D=128, WARPS=7, HPC=7, 2 CTAs/SM): bit-identical to pattn_kernel, 1 bar/tile.
+extern "C" __global__ void __launch_bounds__(224, 2)
+tf_pattn_128_g7_fast(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc,
+                     const __nv_bfloat16* __restrict__ vc, __nv_bfloat16* __restrict__ out, int p0, int W, int H,
+                     int HK, int G, float scale, const int* __restrict__ PT, long long PS) {
+    using namespace tf_prefill_attention;
+    constexpr int D = 128, WARPS = 7, C = D / 8, RS = C + 1, K16 = D / 16, NT = BN / 8, THREADS = 32 * WARPS;
+    extern __shared__ uint4 smem[];
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, g = lane / 4, qd = lane % 4, mt = lane / 8;
+    const int hk = blockIdx.y, head = hk * G + warp, wrow = blockIdx.x * 16;
+    const int last = min(wrow + 16, W) - 1, limit = p0 + W, tiles = (p0 + last) / BN + 1;
+    auto stage = [&](int t) {
+        uint4* dst = smem + (t & 1) * 2 * BN * RS;
+        const int key0 = t * BN;
+        const int64_t pg0 = PT ? (int64_t)PT[key0 / 512] * PS : 0;
+        for (int i = threadIdx.x; i < 2 * BN * C; i += THREADS) {
+            const int kv = i / (BN * C), r = (i / C) % BN, c = i % C, key = key0 + r;
+            const bool in = key < limit;
+            const int row = in ? key : 0;
+            const int64_t at = PT ? pg0 + (int64_t)(row & 511) * HK * D : (int64_t)row * HK * D;
+            cp16z(dst + (kv * BN + r) * RS + c, (kv ? vc : kc) + at + hk * D + c * 8, in);
+        }
+        commit();
+    };
+    uint32_t qa[K16][4];
+    const int r0 = wrow + g, r1 = r0 + 8;
+    {
+        const uint32_t* q0 = reinterpret_cast<const uint32_t*>(q + ((int64_t)min(r0, W - 1) * H + head) * D);
+        const uint32_t* q1 = reinterpret_cast<const uint32_t*>(q + ((int64_t)min(r1, W - 1) * H + head) * D);
+#pragma unroll
+        for (int k = 0; k < K16; ++k) {
+            qa[k][0] = r0 < W ? q0[8 * k + qd] : 0u;
+            qa[k][1] = r1 < W ? q1[8 * k + qd] : 0u;
+            qa[k][2] = r0 < W ? q0[8 * k + qd + 4] : 0u;
+            qa[k][3] = r1 < W ? q1[8 * k + qd + 4] : 0u;
+        }
+    }
+    float o[C][4];
+#pragma unroll
+    for (int i = 0; i < C; ++i) o[i][0] = o[i][1] = o[i][2] = o[i][3] = 0.0f;
+    float m0 = -INFINITY, m1 = -INFINITY, l0 = 0.0f, l1 = 0.0f;
+    const int pos0 = p0 + r0, pos1 = p0 + r1;
+    stage(0);
+    for (int t = 0; t < tiles; ++t) {
+        cp_wait<0>();
+        __syncthreads();
+        if (t + 1 < tiles) stage(t + 1);
+        const uint4* ks = smem + (t & 1) * 2 * BN * RS;
+        const uint4* vs = ks + BN * RS;
+        float sc[NT][4];
+#pragma unroll
+        for (int k = 0; k < K16; ++k) {
+#pragma unroll
+            for (int n = 0; n < NT; n += 2) {
+                uint32_t b[4];
+                ldmatrix4(b, ks + (8 * (n + mt / 2) + lane % 8) * RS + 2 * k + mt % 2);
+                if (k == 0) {
+                    mma0(sc[n], qa[k], b[0], b[1]);
+                    mma0(sc[n + 1], qa[k], b[2], b[3]);
+                } else {
+                    mma(sc[n], qa[k], b[0], b[1]);
+                    mma(sc[n + 1], qa[k], b[2], b[3]);
+                }
+            }
+        }
+        const int kb = t * BN + 2 * qd;
+        float tm0 = -INFINITY, tm1 = -INFINITY;
+#pragma unroll
+        for (int n = 0; n < NT; ++n) {
+            const int c = kb + 8 * n;
+            sc[n][0] = c <= pos0 ? __fmul_rn(sc[n][0], scale) : -INFINITY;
+            sc[n][1] = c + 1 <= pos0 ? __fmul_rn(sc[n][1], scale) : -INFINITY;
+            sc[n][2] = c <= pos1 ? __fmul_rn(sc[n][2], scale) : -INFINITY;
+            sc[n][3] = c + 1 <= pos1 ? __fmul_rn(sc[n][3], scale) : -INFINITY;
+            tm0 = fmaxf(tm0, fmaxf(sc[n][0], sc[n][1]));
+            tm1 = fmaxf(tm1, fmaxf(sc[n][2], sc[n][3]));
+        }
+        for (int x = 1; x <= 2; x *= 2) {
+            tm0 = fmaxf(tm0, __shfl_xor_sync(0xffffffffu, tm0, x));
+            tm1 = fmaxf(tm1, __shfl_xor_sync(0xffffffffu, tm1, x));
+        }
+        const bool act0 = tm0 != -INFINITY, act1 = tm1 != -INFINITY;
+        const float n0 = act0 ? fmaxf(m0, tm0) : m0, n1 = act1 ? fmaxf(m1, tm1) : m1;
+        const float a0 = act0 ? (m0 == -INFINITY ? 0.0f : texp(__fsub_rn(m0, n0))) : 1.0f;
+        const float a1 = act1 ? (m1 == -INFINITY ? 0.0f : texp(__fsub_rn(m1, n1))) : 1.0f;
+        float c0[NT], c1[NT];
+#pragma unroll
+        for (int n = 0; n < NT; ++n) {
+            const int c = kb + 8 * n;
+            sc[n][0] = act0 && c <= pos0 ? texp(__fsub_rn(sc[n][0], n0)) : 0.0f;
+            sc[n][1] = act0 && c + 1 <= pos0 ? texp(__fsub_rn(sc[n][1], n0)) : 0.0f;
+            sc[n][2] = act1 && c <= pos1 ? texp(__fsub_rn(sc[n][2], n1)) : 0.0f;
+            sc[n][3] = act1 && c + 1 <= pos1 ? texp(__fsub_rn(sc[n][3], n1)) : 0.0f;
+            c0[n] = __fadd_rn(sc[n][0], sc[n][1]);
+            c1[n] = __fadd_rn(sc[n][2], sc[n][3]);
+        }
+        l0 = __fmaf_rn(l0, a0, rowsum(c0));
+        l1 = __fmaf_rn(l1, a1, rowsum(c1));
+        m0 = n0;
+        m1 = n1;
+#pragma unroll
+        for (int i = 0; i < C; ++i) {
+            o[i][0] = __fmul_rn(o[i][0], a0);
+            o[i][1] = __fmul_rn(o[i][1], a0);
+            o[i][2] = __fmul_rn(o[i][2], a1);
+            o[i][3] = __fmul_rn(o[i][3], a1);
+        }
+#pragma unroll
+        for (int j = 0; j < NT / 2; ++j) {
+            const uint32_t pa[4] = {pack(sc[2 * j][0], sc[2 * j][1]), pack(sc[2 * j][2], sc[2 * j][3]),
+                                    pack(sc[2 * j + 1][0], sc[2 * j + 1][1]), pack(sc[2 * j + 1][2], sc[2 * j + 1][3])};
+#pragma unroll
+            for (int i = 0; i < C; i += 2) {
+                uint32_t b[4];
+                ldmatrix4t(b, vs + (16 * j + 8 * (mt % 2) + lane % 8) * RS + i + mt / 2);
+                mma(o[i], pa, b[0], b[1]);
+                mma(o[i + 1], pa, b[2], b[3]);
+            }
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < C; ++i) {
+        const int d = 8 * i + 2 * qd;
+        if (r0 < W)
+            *reinterpret_cast<uint32_t*>(out + ((int64_t)r0 * H + head) * D + d) =
+                pack(tdiv(o[i][0], l0), tdiv(o[i][1], l0));
+        if (r1 < W)
+            *reinterpret_cast<uint32_t*>(out + ((int64_t)r1 * H + head) * D + d) =
+                pack(tdiv(o[i][2], l1), tdiv(o[i][3], l1));
+    }
+}
+
 // Head dim 128, eight warps, eight query heads a block, eight staging slots (Nemotron's 16 heads a KV head).
 template __global__ void tf_prefill_attention::pattn_kernel<128, 8, 8, 8>(const __nv_bfloat16* __restrict__,
     const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
@@ -324,6 +456,14 @@ template __global__ void tf_prefill_attention::pattn_kernel<64, 8, 4, 8>(const _
     int, int, float, const int* __restrict__, long long);
 // Head dim 128, eight warps, two query heads a block, eight staging slots (dense OCR decoders: 2 or 6 heads a KV head).
 template __global__ void tf_prefill_attention::pattn_kernel<128, 8, 2, 8>(const __nv_bfloat16* __restrict__,
+    const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
+    int, int, float, const int* __restrict__, long long);
+// Head dim 128, eight warps, one query head a block, eight staging slots (odd GQA groups: fallback).
+template __global__ void tf_prefill_attention::pattn_kernel<128, 8, 1, 8>(const __nv_bfloat16* __restrict__,
+    const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
+    int, int, float, const int* __restrict__, long long);
+// Head dim 128, seven warps, seven query heads a block, eight staging slots (odd GQA groups of 7: Llama/Nanbeige 56/8).
+template __global__ void tf_prefill_attention::pattn_kernel<128, 7, 7, 8>(const __nv_bfloat16* __restrict__,
     const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
     int, int, float, const int* __restrict__, long long);
 // Head dim 64, eight warps, two query heads a block, eight staging slots (dense OCR decoders: 2 heads a KV head).
