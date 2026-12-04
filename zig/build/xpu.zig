@@ -39,11 +39,13 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .{ "flashnext_dflash2", "zig/kernels/xpu/flashnext/fn_dflash2.cl", " -cl-mad-enable" },
         .{ "flashnext_ctrlfast", "zig/kernels/xpu/flashnext/fn_ctrl_fast.cl", "" },
         .{ "flashnext35_ctrlfast", "zig/kernels/xpu/flashnext/fn_ctrl_fast.cl", " -DFN_SHAPE_35" },
+        .{ "flashnext_fp8", "zig/kernels/xpu/flashnext/flashnext.cl", " -DFN_QWEN4_FP8 -I zig/kernels/xpu/flashnext" },
         .{ "glue_g4s", "zig/kernels/xpu/gemma4/glue_g4.cl", " -I zig/kernels/xpu/gemma4" },
         .{ "glue_g4g", "zig/kernels/xpu/gemma4/glue_g4.cl", " -DHD=512 -I zig/kernels/xpu/gemma4" },
         .{ "rows_g4s", "zig/kernels/xpu/gemma4/glue_g4.cl", " -I zig/kernels/xpu/gemma4" },
         .{ "rows_g4g", "zig/kernels/xpu/gemma4/glue_g4.cl", " -DHD=512 -I zig/kernels/xpu/gemma4" },
     }) |k| {
+        if (!local_fp8 and std.mem.eql(u8, k[0], "flashnext_fp8")) continue;
         const c = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
         c.addFileArg(b.path(k[1]));
         c.addArgs(&.{ "-device", device, "-options", b.fmt("{s}{s} -I zig/kernels/xpu/qwen27", .{ if (std.mem.startsWith(u8, k[0], "rows_") or std.mem.startsWith(u8, k[0], "flashnext")) opts_rows else opts, k[2] }), "-output_no_suffix", "-output", k[0], "-out_dir" });

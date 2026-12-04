@@ -111,7 +111,7 @@ pub const Runner = struct {
             r.lists[rk] = r.devs[rk].list;
         }
 
-        r.comm = try tp_mod.TpComm.initPartitions(r.gpus[0..tp], &kbin.tp, chunk_cap * model.hidden * 4, shp.pairedPartials());
+        r.comm = try tp_mod.TpComm.init(r.gpus[0..tp], &kbin.tp, chunk_cap * r.shp.model.hidden * 4);
         for (0..tp) |rk| r.devs[rk].g = r.gpus[rk];
         using_dev_handles = true;
 
