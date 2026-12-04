@@ -119,10 +119,9 @@ pub fn Dense(comptime R: type) type {
         }
 
         pub fn deinit(x: *D) void {
-            if (x.graphs.captures > 0) cuda.completion.drain(x.d, x.e.s, "the dense engine's decode graphs did not drain before they were freed");
+            cuda.completion.drain(x.d, x.e.s, "the dense engine did not drain before its decode graphs and buffers were freed");
             x.graphs.clear();
             x.freeTaps();
-            if (x.feats.items.len > 0) cuda.completion.drain(x.d, x.e.s, "the dense engine's image rows did not drain before they were freed");
             x.dropFeatures(0);
             x.feats.deinit(x.gpa);
             var it = x.lanes.valueIterator();
@@ -175,6 +174,7 @@ pub fn Dense(comptime R: type) type {
         pub fn setTaps(x: *D, layers: []const u32) !void {
             if (std.mem.eql(u32, x.tap_layers, layers) and (layers.len == 0 or x.tap_prompt != null)) return;
             for (layers) |ly| if (ly >= x.m.g.layers) return error.BadLayer;
+            if (x.graphs.captures > 0) cuda.completion.drain(x.d, x.e.s, "the dense engine's decode graphs did not drain before they were cleared");
             x.graphs.clear();
             x.freeTaps();
             if (layers.len == 0) return;

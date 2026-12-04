@@ -350,4 +350,30 @@ test "decode step-graph key distinguishes slot, row counts, heads and z while ig
     defer t.allocator.free(kz0);
     try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 2048, .tokens = &tok_a }}, 1, 0, 1, z_long);
     try t.expect(!std.mem.eql(u64, kz0, gc.words.items));
+    // Batched rows transition at fixed context (2048): rows and fastSplitZ cap both force distinct keys.
+    var m8 = m;
+    m8.g.kv_heads = 8;
+    const z_r1 = m8.fastSplitZ(1, 2048);
+    const z_r2 = m8.fastSplitZ(2, 2048);
+    const z_r8 = m8.fastSplitZ(8, 2048);
+    try t.expectEqual(@as(usize, 16), z_r1);
+    try t.expectEqual(@as(usize, 16), z_r2);
+    try t.expectEqual(@as(usize, 8), z_r8);
+    const chains8 = [_]Chain{
+        .{ .slot = 0, .p0 = 2047, .tokens = &tok_a },
+        .{ .slot = 1, .p0 = 2047, .tokens = &tok_a },
+        .{ .slot = 2, .p0 = 2047, .tokens = &tok_a },
+        .{ .slot = 3, .p0 = 2047, .tokens = &tok_a },
+        .{ .slot = 4, .p0 = 2047, .tokens = &tok_a },
+        .{ .slot = 5, .p0 = 2047, .tokens = &tok_a },
+        .{ .slot = 6, .p0 = 2047, .tokens = &tok_a },
+        .{ .slot = 7, .p0 = 2047, .tokens = &tok_a },
+    };
+    try keyDecode(&gc, t.allocator, &m8, chains8[0..1], 1, 0, 1, z_r1);
+    const kr1 = try t.allocator.dupe(u64, gc.words.items);
+    defer t.allocator.free(kr1);
+    try keyDecode(&gc, t.allocator, &m8, chains8[0..2], 2, 0, 2, z_r2);
+    try t.expect(!std.mem.eql(u64, kr1, gc.words.items));
+    try keyDecode(&gc, t.allocator, &m8, &chains8, 8, 0, 8, z_r8);
+    try t.expect(!std.mem.eql(u64, kr1, gc.words.items));
 }

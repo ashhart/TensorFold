@@ -233,8 +233,9 @@ test "step graph cache: a key runs plain until its sighting, sightings and need 
     try t.expectEqual(@as(u8, 3), c.need[2]);
     try t.expectEqual(least_need, c.need[1]);
     c.broken = true;
+    c.captures = 3;
     c.clear();
-    try t.expect(c.broken and c.need[2] == 3 and c.words.items.len == 0);
+    try t.expect(c.broken and c.need[2] == 3 and c.captures == 3 and c.words.items.len == 0);
     try c.begin(t.allocator, .one);
     const Never = struct {
         fn prepare(_: @This()) !void {
