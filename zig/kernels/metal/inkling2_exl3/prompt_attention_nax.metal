@@ -8,6 +8,7 @@ using namespace mpp::tensor_ops;
 #define PNAX_UNROLL _Pragma("clang loop unroll(full)")
 
 constant constexpr uint PNAX_D = 128u;
+constant constexpr uint PNAX_REL = 16u;
 constant constexpr uint PNAX_EXTENT = 1024u;
 constant constexpr uint PNAX_KEYS = 64u;
 constant constexpr uint PNAX_PAIRS = 32u;
@@ -70,6 +71,40 @@ inline void ink_pnax_fold(thread float& mm, thread float& ll, float m, float l, 
 inline bfloat4 ink_pnax_load_tab4(const device bfloat* tab_row, uint d0) {
   const packed_ushort4 raw = *(const device packed_ushort4*)(tab_row + (d0 - 3u));
   return bfloat4(as_type<bfloat>(raw[3]), as_type<bfloat>(raw[2]), as_type<bfloat>(raw[1]), as_type<bfloat>(raw[0]));
+}
+
+// Non-FMA sum under fp contract(off) matches tf_ink2_rel_table_from_raw_v4r3 even on subnormal underflow.
+inline void ink_pnax_eval_rel4_pair(
+    const threadgroup bfloat* sr_row, const device bfloat* proj, uint d0, uint d1,
+    thread bfloat4& tv0, thread bfloat4& tv1) {
+  float4 acc0 = float4(0.0f), acc1 = float4(0.0f);
+  PNAX_UNROLL for (uint j4 = 0u; j4 < 4u; ++j4) {
+    const bfloat4 sv = *(const threadgroup bfloat4*)(sr_row + j4 * 4u);
+    PNAX_UNROLL for (uint k = 0u; k < 4u; ++k) {
+      const uint j = j4 * 4u + k;
+      const float sr = float(sv[k]);
+      const device bfloat* pj = proj + size_t(j) * PNAX_EXTENT;
+      const packed_ushort4 r0 = *(const device packed_ushort4*)(pj + (d0 - 3u));
+      const packed_ushort4 r1 = *(const device packed_ushort4*)(pj + (d1 - 3u));
+      acc0 += sr * float4(float(as_type<bfloat>(r0[3])), float(as_type<bfloat>(r0[2])),
+                          float(as_type<bfloat>(r0[1])), float(as_type<bfloat>(r0[0])));
+      acc1 += sr * float4(float(as_type<bfloat>(r1[3])), float(as_type<bfloat>(r1[2])),
+                          float(as_type<bfloat>(r1[1])), float(as_type<bfloat>(r1[0])));
+    }
+  }
+  tv0 = bfloat4(bfloat(acc0[0]), bfloat(acc0[1]), bfloat(acc0[2]), bfloat(acc0[3]));
+  tv1 = bfloat4(bfloat(acc1[0]), bfloat(acc1[1]), bfloat(acc1[2]), bfloat(acc1[3]));
+}
+
+inline float ink_pnax_eval_rel1(const threadgroup bfloat* sr_row, const device bfloat* proj, uint dist) {
+  float acc = 0.0f;
+  PNAX_UNROLL for (uint j4 = 0u; j4 < 4u; ++j4) {
+    const bfloat4 sv = *(const threadgroup bfloat4*)(sr_row + j4 * 4u);
+    PNAX_UNROLL for (uint k = 0u; k < 4u; ++k) {
+      acc += float(sv[k]) * float(proj[size_t(j4 * 4u + k) * PNAX_EXTENT + dist]);
+    }
+  }
+  return float(bfloat(acc));
 }
 
 // Ring-wrap QK fallback (phys0 + avail > ring); matches matmul2d(32, 64, 128) at 0 ULP.
@@ -209,21 +244,16 @@ inline void ink_pnax_softmax_rescale(
   }
 }
 
-// 4-SG 13.4KB-TG sliding prompt attention with cooperative matmul2d and exact 128-pair b_lo alignment (0-ULP).
-[[max_total_threads_per_threadgroup(128)]]
-kernel void tf_ink2_attn_prompt_sliding_nax(
-    const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
-    const device bfloat* vc [[buffer(2)]], const device bfloat* tab [[buffer(3)]],
-    const device InkPromptSegNax* segs [[buffer(4)]], const device bfloat* sink [[buffer(5)]],
-    const device bfloat* gate [[buffer(6)]], device bfloat* att_out [[buffer(7)]],
-    constant InkPromptArgsNax& a [[buffer(8)]], uint3 tg [[threadgroup_position_in_grid]],
-    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  alignas(16) threadgroup bfloat q_tg[PNAX_PAIRS * PNAX_D];
-  alignas(16) threadgroup bfloat p_tg[PNAX_PAIRS * PNAX_KEYS];
-  alignas(16) threadgroup float tg_max[PNAX_PAIRS * 2u];
-  alignas(16) threadgroup float tg_sum[PNAX_PAIRS * 4u];
-  threadgroup float tg_keep[PNAX_PAIRS], tg_top[PNAX_PAIRS], tg_mass[PNAX_PAIRS];
-
+// 4-SG sliding prompt attention implementation (OTF=true evaluates rel_prep * rel_proj in L1, 0-ULP).
+template <bool OTF>
+inline void ink_pnax_sliding_impl(
+    const device bfloat* q, const device bfloat* kc, const device bfloat* vc,
+    const device bfloat* tab, const device bfloat* rel_prep, const device bfloat* rel_proj,
+    const device InkPromptSegNax* segs, const device bfloat* sink, const device bfloat* gate,
+    device bfloat* att_out, threadgroup bfloat* q_tg, threadgroup bfloat* p_tg,
+    threadgroup bfloat* sr_tg, threadgroup float* tg_max, threadgroup float* tg_sum,
+    threadgroup float* tg_keep, threadgroup float* tg_top, threadgroup float* tg_mass,
+    constant InkPromptArgsNax& a, uint3 tg, uint sg, uint lane) {
   const InkPromptSegNax s = segs[0];
   const uint group = a.heads / a.kv_heads, total = uint(s.n) * group;
   const uint m0 = tg.x * PNAX_PAIRS;
@@ -246,6 +276,14 @@ kernel void tf_ink2_attn_prompt_sliding_nax(
         ? *(const device bfloat4*)(q + ink_pnax_rh(s, a.heads, group, kvh, pair) * PNAX_D + lane * 4u)
         : zb;
     *(threadgroup bfloat4*)(q_tg + r * PNAX_D + lane * 4u) = v;
+  }
+  if (OTF) {
+    const uint t = sg * 32u + lane;
+    const uint sr_r = t >> 2, sr_c = (t & 3u) * 4u;
+    const uint sr_pair = m0 + sr_r;
+    *(threadgroup bfloat4*)(sr_tg + sr_r * PNAX_REL + sr_c) = (sr_pair < total)
+        ? *(const device bfloat4*)(rel_prep + ink_pnax_rh(s, a.heads, group, kvh, sr_pair) * PNAX_REL + sr_c)
+        : zb;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -281,7 +319,7 @@ kernel void tf_ink2_attn_prompt_sliding_nax(
     const uint cp = min(pair, total - 1u);
     pos_h[h] = uint(s.p0) + cp / group;
     win_lo_h[h] = pos_h[h] + 1u > a.window ? pos_h[h] + 1u - a.window : 0u;
-    tab_h[h] = tab + ink_pnax_rh(s, a.heads, group, kvh, cp) * PNAX_EXTENT;
+    tab_h[h] = OTF ? nullptr : (tab + ink_pnax_rh(s, a.heads, group, kvh, cp) * PNAX_EXTENT);
   }
 
   float top[2] = { -INFINITY, -INFINITY }, mass[2] = { 0.0f, 0.0f };
@@ -303,10 +341,16 @@ kernel void tf_ink2_attn_prompt_sliding_nax(
       op_qk.run(tq, tk_full, score);
       PNAX_UNROLL for (uint h = 0u; h < 2u; ++h) {
         const uint pos = pos_h[h];
-        const device bfloat* tab_row = tab_h[h];
         const uint b0 = 4u * h, b1 = 8u + 4u * h;
-        const bfloat4 tv0 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f0 + hx));
-        const bfloat4 tv1 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f1 + hx));
+        bfloat4 tv0, tv1;
+        if (OTF) {
+          ink_pnax_eval_rel4_pair(sr_tg + loc_r[h] * PNAX_REL, rel_proj,
+                                  pos - (kt + 16u * f0 + hx), pos - (kt + 16u * f1 + hx), tv0, tv1);
+        } else {
+          const device bfloat* tab_row = tab_h[h];
+          tv0 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f0 + hx));
+          tv1 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f1 + hx));
+        }
         score[b0 + 0u] = (score[b0 + 0u] * a.scale + float(tv0[0])) * PNAX_LOG2E;
         score[b0 + 1u] = (score[b0 + 1u] * a.scale + float(tv0[1])) * PNAX_LOG2E;
         score[b0 + 2u] = (score[b0 + 2u] * a.scale + float(tv0[2])) * PNAX_LOG2E;
@@ -339,8 +383,13 @@ kernel void tf_ink2_attn_prompt_sliding_nax(
       const device bfloat* tab_row = tab_h[h];
       const uint b0 = 4u * h, b1 = 8u + 4u * h;
       if (fast_all || (r_ok && kt >= lo && kt + (PNAX_KEYS - 1u) <= pos && pos < kt + PNAX_EXTENT)) {
-        const bfloat4 tv0 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f0 + hx));
-        const bfloat4 tv1 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f1 + hx));
+        bfloat4 tv0, tv1;
+        if (OTF) {
+          ink_pnax_eval_rel4_pair(sr_tg + loc_r[h] * PNAX_REL, rel_proj, pos - (kt + 16u * f0 + hx), pos - (kt + 16u * f1 + hx), tv0, tv1);
+        } else {
+          tv0 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f0 + hx));
+          tv1 = ink_pnax_load_tab4(tab_row, pos - (kt + 16u * f1 + hx));
+        }
         score[b0 + 0u] = (score[b0 + 0u] * a.scale + float(tv0[0])) * PNAX_LOG2E;
         score[b0 + 1u] = (score[b0 + 1u] * a.scale + float(tv0[1])) * PNAX_LOG2E;
         score[b0 + 2u] = (score[b0 + 2u] * a.scale + float(tv0[2])) * PNAX_LOG2E;
@@ -356,7 +405,9 @@ kernel void tf_ink2_attn_prompt_sliding_nax(
             const uint kp = kt + 16u * fs[bi] + hx + c4;
             const bool live = r_ok && kp >= lo && kp <= pos;
             const uint dist = live ? pos - kp : 0u;
-            const float bias = live && dist < PNAX_EXTENT ? float(tab_row[dist]) : 0.0f;
+            const float bias = live && dist < PNAX_EXTENT
+                ? (OTF ? ink_pnax_eval_rel1(sr_tg + loc_r[h] * PNAX_REL, rel_proj, dist) : float(tab_row[dist]))
+                : 0.0f;
             const uint si = 8u * bi + 4u * h + c4;
             score[si] = live ? (score[si] * a.scale + bias) * PNAX_LOG2E : -INFINITY;
           }
@@ -407,4 +458,42 @@ kernel void tf_ink2_attn_prompt_sliding_nax(
           bfloat((acc[idx + 3u] * a0 / den) * (1.0f / (1.0f + precise::exp(-gv.w)))));
     }
   }
+}
+
+[[max_total_threads_per_threadgroup(128)]]
+kernel void tf_ink2_attn_prompt_sliding_nax(
+    const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
+    const device bfloat* vc [[buffer(2)]], const device bfloat* tab [[buffer(3)]],
+    const device InkPromptSegNax* segs [[buffer(4)]], const device bfloat* sink [[buffer(5)]],
+    const device bfloat* gate [[buffer(6)]], device bfloat* att_out [[buffer(7)]],
+    constant InkPromptArgsNax& a [[buffer(8)]], uint3 tg [[threadgroup_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  alignas(16) threadgroup bfloat q_tg[PNAX_PAIRS * PNAX_D];
+  alignas(16) threadgroup bfloat p_tg[PNAX_PAIRS * PNAX_KEYS];
+  alignas(16) threadgroup float tg_max[PNAX_PAIRS * 2u];
+  alignas(16) threadgroup float tg_sum[PNAX_PAIRS * 4u];
+  threadgroup float tg_keep[PNAX_PAIRS], tg_top[PNAX_PAIRS], tg_mass[PNAX_PAIRS];
+  ink_pnax_sliding_impl<false>(
+      q, kc, vc, tab, nullptr, nullptr, segs, sink, gate, att_out,
+      q_tg, p_tg, nullptr, tg_max, tg_sum, tg_keep, tg_top, tg_mass, a, tg, sg, lane);
+}
+
+[[max_total_threads_per_threadgroup(128)]]
+kernel void tf_ink2_attn_prompt_sliding_nax_otf(
+    const device bfloat* q [[buffer(0)]], const device bfloat* kc [[buffer(1)]],
+    const device bfloat* vc [[buffer(2)]], const device bfloat* rel_prep [[buffer(3)]],
+    const device bfloat* rel_proj [[buffer(4)]], const device InkPromptSegNax* segs [[buffer(5)]],
+    const device bfloat* sink [[buffer(6)]], const device bfloat* gate [[buffer(7)]],
+    device bfloat* att_out [[buffer(8)]], constant InkPromptArgsNax& a [[buffer(9)]],
+    uint3 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  alignas(16) threadgroup bfloat q_tg[PNAX_PAIRS * PNAX_D];
+  alignas(16) threadgroup bfloat p_tg[PNAX_PAIRS * PNAX_KEYS];
+  alignas(16) threadgroup bfloat sr_tg[PNAX_PAIRS * PNAX_REL];
+  alignas(16) threadgroup float tg_max[PNAX_PAIRS * 2u];
+  alignas(16) threadgroup float tg_sum[PNAX_PAIRS * 4u];
+  threadgroup float tg_keep[PNAX_PAIRS], tg_top[PNAX_PAIRS], tg_mass[PNAX_PAIRS];
+  ink_pnax_sliding_impl<true>(
+      q, kc, vc, nullptr, rel_prep, rel_proj, segs, sink, gate, att_out,
+      q_tg, p_tg, sr_tg, tg_max, tg_sum, tg_keep, tg_top, tg_mass, a, tg, sg, lane);
 }

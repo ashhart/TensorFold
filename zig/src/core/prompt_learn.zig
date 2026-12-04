@@ -14,6 +14,10 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
     const write = s.family.vtable.write orelse return;
     const key = imprint.Imprint.keyOf(e.tokens);
     if (im.admission.waiting(im.dir)) return;
+    // the pending mark, payload and index record are one server's at a time; another's learn in flight skips this one
+    const lock = im.tryHold();
+    if (lock == .busy) return;
+    defer if (lock == .took) im.unlock();
     finishPending(s, im) catch {
         im.admission.refuse(im.dir);
         return;
@@ -109,6 +113,9 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
 
 /// A planned stop: a learned write left half made is settled now, not at the next learn.
 pub fn settle(s: *Store, im: *imprint.Imprint) void {
+    const lock = im.tryHold();
+    if (lock == .busy) return; // another server's learn owns the pending mark now
+    defer if (lock == .took) im.unlock();
     finishPending(s, im) catch |err| note("learned cleanup remains pending ({s})", .{@errorName(err)});
 }
 
@@ -118,6 +125,9 @@ fn unlearnChecked(s: *Store, im: *imprint.Imprint, key: u64) !void {
     try im.remove(key);
 }
 pub fn unlearn(s: *Store, im: *imprint.Imprint, key: u64) void {
+    const lock = im.tryHold();
+    if (lock == .busy) return; // a later read that fails again forgets it
+    defer if (lock == .took) im.unlock();
     unlearnChecked(s, im, key) catch |err| note("forgetting a learned state failed ({s})", .{@errorName(err)});
 }
 fn finishPending(s: *Store, im: *imprint.Imprint) !void {

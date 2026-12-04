@@ -148,6 +148,23 @@ pub const Pipelines = struct {
         p.encodeGemmStrided(e, x, desc, y, rows, n, k, x_stride, y_stride);
     }
 
+    pub fn encodeDeqChecked(p: *const Pipelines, e: mtl.ComputeEncoder, w: ck.Tensor, sc: ck.Tensor, rows: usize) bool {
+        const desc = fp8m.describeScale(w, sc) catch unreachable;
+        const r_u32: u32 = @intCast(rows);
+        const n: u32 = @intCast(w.shape[0]);
+        const k: u32 = @intCast(w.shape[1]);
+        if (!canProject(r_u32, n, k, desc.row_block)) return false;
+        p.encodeDeq(e, w, desc, n, k);
+        return true;
+    }
+
+    pub fn encodeGemmChecked(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: ck.Tensor, sc: ck.Tensor, y: Ref, rows: usize) void {
+        const desc = fp8m.describeScale(w, sc) catch unreachable;
+        const n: u32 = @intCast(w.shape[0]);
+        const k: u32 = @intCast(w.shape[1]);
+        p.encodeGemmStrided(e, x, desc, y, @intCast(rows), n, k, k, n);
+    }
+
     pub fn canProject6(
         rows: u32,
         k: u32,

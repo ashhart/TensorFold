@@ -107,17 +107,22 @@ pub fn checkedBody(a: Allocator, s: Settings, history: *const History, user: []c
 
 /// One streamed turn to ``url``, the chat route, printed to ``out`` as it arrives; a stop signal ends it ``stopped``.
 pub fn run(a: Allocator, io: std.Io, url: []const u8, key: ?[]const u8, credentials: Credentials, request: []u8, out: *std.Io.Writer, show: Show, legacy_key: bool) !Ended {
-    return runInternal(a, io, url, key, credentials, request, out, show, legacy_key, false);
+    return runInternal(a, io, url, key, credentials, request, out, show, legacy_key, false, managed_refusal_timeout_s);
 }
 
 /// Managed start reads a bounded-size refusal under a 30-second outer deadline; Ctrl-C still cancels it.
 pub fn runManagedStart(a: Allocator, io: std.Io, url: []const u8, key: ?[]const u8, credentials: Credentials, request: []u8, out: *std.Io.Writer, show: Show, legacy_key: bool) !Ended {
-    return runInternal(a, io, url, key, credentials, request, out, show, legacy_key, true);
+    return runInternal(a, io, url, key, credentials, request, out, show, legacy_key, true, managed_refusal_timeout_s);
 }
 
-const managed_refusal_timeout_s = 30;
+/// Managed start with an explicit refusal deadline so stalled-socket tests finish in milliseconds.
+pub fn runManagedStartWithTimeout(a: Allocator, io: std.Io, url: []const u8, key: ?[]const u8, credentials: Credentials, request: []u8, out: *std.Io.Writer, show: Show, legacy_key: bool, timeout_s: f64) !Ended {
+    return runInternal(a, io, url, key, credentials, request, out, show, legacy_key, true, timeout_s);
+}
 
-fn runInternal(a: Allocator, io: std.Io, url: []const u8, key: ?[]const u8, credentials: Credentials, request: []u8, out: *std.Io.Writer, show: Show, legacy_key: bool, complete_refusal: bool) !Ended {
+pub const managed_refusal_timeout_s: f64 = 30;
+
+fn runInternal(a: Allocator, io: std.Io, url: []const u8, key: ?[]const u8, credentials: Credentials, request: []u8, out: *std.Io.Writer, show: Show, legacy_key: bool, complete_refusal: bool, refusal_timeout_s: f64) !Ended {
     if ((try credential.contains(a, url, credentials.forms)) or (try containsRequest(a, request, credentials.forms)))
         return .{ .failed = .{ .reason = credential.withheld } };
     var client: std.http.Client = .{ .allocator = std.heap.smp_allocator, .io = io };
@@ -130,7 +135,7 @@ fn runInternal(a: Allocator, io: std.Io, url: []const u8, key: ?[]const u8, cred
         .reason = "API key cannot be encoded as a bounded header",
     } } else null;
     var x: Exchange = .{ .a = a, .io = io, .client = &client, .uri = try std.Uri.parse(url), .bearer = bearer, .credentials = credentials, .body = request, .reply = &r, .complete_refusal = complete_refusal };
-    const ended = stream.bounded(io, if (complete_refusal) stream.deadlineAfter(io, managed_refusal_timeout_s) else null, Exchange.run, &x);
+    const ended = stream.bounded(io, if (complete_refusal) stream.deadlineAfter(io, refusal_timeout_s) else null, Exchange.run, &x);
     try r.end();
     printer.end();
     switch (ended) {

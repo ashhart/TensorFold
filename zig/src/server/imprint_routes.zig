@@ -93,6 +93,7 @@ fn reply(a: Allocator, ask: *const Ask) !Value {
         .load => "imprint.load",
         .forget => "imprint.forget",
         .flush => "prompt_cache.flush",
+        .scope_open, .scope_drop, .export_state, .import_state => "imprint.handover",
     } });
     try o.put(a, "disk", .{ .bool = ask.disk });
     if (ask.op == .forget) {

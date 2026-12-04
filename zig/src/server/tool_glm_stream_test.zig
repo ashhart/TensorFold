@@ -302,6 +302,40 @@ test "whole and streamed chat replies agree on GLM calls and on the envelopes ar
     try expectAgree(a, "<tool_call>lookup<arg_key>q</arg_key></tool_call>", 2000);
 }
 
+test "random replies of prose and GLM calls agree whole and streamed" {
+    const prose = [_][]const u8{ "Checking.\n", "`", "``", "```\n", "~~~\n", "\n\n", "a < b ", "<", "x", " ", "\n", "<b>", "</tool_call>" };
+    const values = [_][]const u8{ "a", "pgrep -f x", "1 < 2", "`tick`", "```", "\n", "" };
+    var prng: std.Random.DefaultPrng = .init(0x6031);
+    const r = prng.random();
+    for (0..400) |_| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var reply: std.ArrayList(u8) = .empty;
+        var made: usize = 0;
+        var quoted = false; // code markers or a stray closer may rightly keep a call as text
+        for (0..r.uintLessThan(usize, 16)) |_| {
+            if (r.boolean()) {
+                const p = prose[r.uintLessThan(usize, prose.len)];
+                quoted = quoted or std.mem.indexOfAny(u8, p, "`~") != null or std.mem.indexOf(u8, p, "tool_call") != null;
+                try reply.appendSlice(a, p);
+            } else {
+                const name = if (r.boolean()) "lookup" else "write_file";
+                const v = values[r.uintLessThan(usize, values.len)];
+                quoted = quoted or std.mem.indexOfAny(u8, v, "`~") != null;
+                try reply.appendSlice(a, try glmCall(a, name, v));
+                made += 1;
+            }
+        }
+        errdefer std.debug.print("reply: {f}\n", .{std.zig.fmtString(reply.items)});
+        if (!quoted) {
+            const calls = (try tool_parse.parse(a, reply.items, try toolsOf(a), null)).calls;
+            try std.testing.expectEqual(made, if (calls) |c| c.len else 0);
+        }
+        try expectAgree(a, reply.items, 2000);
+    }
+}
+
 test "a GLM value that runs into the next pair or never closes is text, whole and streamed" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

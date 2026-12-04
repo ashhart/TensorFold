@@ -18,7 +18,7 @@ fn kernel(text: []const u8, start: []const u8, end: []const u8) []const u8 {
 }
 
 test "depth source: full main shader and fragment helpers remain frozen" {
-    try pin(frozen, "d0bd224cebdb888fdb52d29677c5559071328b7d3759c4c798e25a5f435d633a");
+    try pin(frozen, "48888dc59bdcfabbb1610c6228ab00535e0d2ed13ffbe6a0107e6f93fc1002b5");
     try pin(scalar, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
     try pin(@embedFile("kernels/metal/nax.h"), "e74f7baedfe3532e5b8d2004cffe69a596b9e6cf4a82b262eabe2356c97b97ca");
     try t.expectEqualStrings(frozen, current);
@@ -73,6 +73,222 @@ test "depth source: reverse only raw-state transport and recover every main arit
             \\    part_ml[prow * a.chunks + c - a.c0] = float2(top[h], mass[h]);
             ++ "\n",
             \\    part_ml[prow * a.chunks + c - a.c0] = float2(upper[h], whole[h]);
+            ++ "\n",
+        },
+        // #4645: on M5 the prompt kernel reads tiles from the cache; transport only, under #ifdef TF_SIMD_FRAGS / #else
+        .{
+            \\    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint t [[thread_index_in_threadgroup]]) {
+            \\  threadgroup bfloat ks[KEYS * D], vs[KEYS * D];
+            ++ "\n",
+            \\    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]], uint t [[thread_index_in_threadgroup]]) {
+            \\#ifdef TF_SIMD_FRAGS
+            \\  threadgroup bfloat ks[KEYS * D], vs[KEYS * D];
+            ++ "\n",
+        },
+        .{
+            \\  threadgroup bfloat ks[KEYS * D], vs[KEYS * D];
+            \\  const InkPromptSeg s = segs[0];
+            ++ "\n",
+            \\  threadgroup bfloat ks[KEYS * D], vs[KEYS * D];
+            \\#endif
+            \\  const InkPromptSeg s = segs[0];
+            ++ "\n",
+        },
+        .{
+            \\    const uint tile_end = min(kt + KEYS, k_hi + 1);
+            \\    for (uint e = t; e < KEYS * D; e += 256) {
+            ++ "\n",
+            \\    const uint tile_end = min(kt + KEYS, k_hi + 1);
+            \\#ifdef TF_SIMD_FRAGS
+            \\    for (uint e = t; e < KEYS * D; e += 256) {
+            ++ "\n",
+        },
+        .{
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup);
+            \\    if ((kt - b_lo) % 1024 == 0) {
+            ++ "\n",
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup);
+            \\#else
+            \\    // Tiles start at multiples of 64 and rings are multiples of 64 rows (attention_plan.attend), so none wraps.
+            \\    const device bfloat* tile_k = kc + hb + size_t(kt % a.ring) * D;
+            \\    const device bfloat* tile_v = vc + hb + size_t(kt % a.ring) * D;
+            \\    const int keys = int(tile_end - kt);
+            \\#endif
+            \\    if ((kt - b_lo) % 1024 == 0) {
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+            \\        tfp::frag_get_t(kb0, ks, D, 0, 16 * d, home);
+            ++ "\n",
+            \\        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+            \\#ifdef TF_SIMD_FRAGS
+            \\        tfp::frag_get_t(kb0, ks, D, 0, 16 * d, home);
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag_get_t(kb3, ks, D, 48, 16 * d, home);
+            \\        tfp::mma_16x32<false, true>(score[0], score[1], qa, kb0, kb1);
+            ++ "\n",
+            \\        tfp::frag_get_t(kb3, ks, D, 48, 16 * d, home);
+            \\#else
+            \\        ink_tile_get(kb0, tile_k, 0, 16 * d, home, keys);
+            \\        ink_tile_get(kb1, tile_k, 16, 16 * d, home, keys);
+            \\        ink_tile_get(kb2, tile_k, 32, 16 * d, home, keys);
+            \\        ink_tile_get(kb3, tile_k, 48, 16 * d, home, keys);
+            \\#endif
+            \\        tfp::mma_16x32<false, true>(score[0], score[1], qa, kb0, kb1);
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag<bfloat> v0, v1;
+            \\        tfp::frag_get(v0, vs, D, 16 * f, 16 * d, home);
+            ++ "\n",
+            \\        tfp::frag<bfloat> v0, v1;
+            \\#ifdef TF_SIMD_FRAGS
+            \\        tfp::frag_get(v0, vs, D, 16 * f, 16 * d, home);
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag_get(v1, vs, D, 16 * f, 16 * d + 16, home);
+            \\        tfp::mma_16x32<false, false>(acc[d], acc[d + 1], p[f], v0, v1);
+            ++ "\n",
+            \\        tfp::frag_get(v1, vs, D, 16 * f, 16 * d + 16, home);
+            \\#else
+            \\        ink_tile_get(v0, tile_v, 16 * f, 16 * d, home, keys);
+            \\        ink_tile_get(v1, tile_v, 16 * f, 16 * d + 16, home, keys);
+            \\#endif
+            \\        tfp::mma_16x32<false, false>(acc[d], acc[d + 1], p[f], v0, v1);
+            ++ "\n",
+        },
+        .{
+            \\    }
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup); // no simdgroup reads ks/vs when the next tile overwrites them
+            ++ "\n",
+            \\    }
+            \\#ifdef TF_SIMD_FRAGS
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup); // no simdgroup reads ks/vs when the next tile overwrites them
+            ++ "\n",
+        },
+        .{
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup); // no simdgroup reads ks/vs when the next tile overwrites them
+            \\  }
+            ++ "\n",
+            \\    threadgroup_barrier(mem_flags::mem_threadgroup); // no simdgroup reads ks/vs when the next tile overwrites them
+            \\#endif
+            \\  }
+            ++ "\n",
+        },
+        // #4666: four-value query loads, the fold kept in part_o, and a far tile skipping its bias and key tests
+        .{
+            \\  const size_t hb = s.off + size_t(kvh) * a.ring * D;
+            \\  tfp::frag<float> acc[8], out[8];
+            \\  for (uint d = 0; d < 8; ++d) { acc[d] = tfp::frag<float>(0); out[d] = tfp::frag<float>(0); }
+            \\  float top[2] = {-INFINITY, -INFINITY}, mass[2] = {0.0f, 0.0f};
+            ++ "\n",
+            \\  const size_t hb = s.off + size_t(kvh) * a.ring * D;
+            \\  tfp::frag<float> acc[8];
+            \\  for (uint d = 0; d < 8; ++d) acc[d] = tfp::frag<float>(0);
+            \\  // Where each of the lane's two rows keeps this chunk's folded sums, and whether it has a slot in this chunk at all.
+            \\  size_t slot[2];
+            \\  bool stored[2];
+            \\  for (uint h = 0; h < 2; ++h) {
+            \\    const uint row = min(m + uint(home.y) + 8 * h, total - 1), pos = uint(s.p0) + row / group;
+            \\    stored[h] = m + uint(home.y) + 8 * h < total && b_lo <= pos;
+            \\    slot[h] = (ink_prompt_rh(s, a.heads, group, kvh, row) * a.chunks + c - a.c0) * D + uint(home.x);
+            \\  }
+            \\  // The earlier of the lane's two rows: a tile wholly EXTENT or more before it is live and unbiased for both.
+            \\  const uint far_pos = uint(s.p0) + min(row_a, total - 1) / group;
+            \\  float top[2] = {-INFINITY, -INFINITY}, mass[2] = {0.0f, 0.0f};
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag<bfloat> qa, kb0, kb1, kb2, kb3;
+            \\        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+            ++ "\n",
+            \\        tfp::frag<bfloat> qa, kb0, kb1, kb2, kb3;
+            \\#ifdef TF_SIMD_FRAGS
+            \\        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+            ++ "\n",
+        },
+        .{
+            \\        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+            \\#ifdef TF_SIMD_FRAGS
+            \\        tfp::frag_get_t(kb0, ks, D, 0, 16 * d, home);
+            ++ "\n",
+            \\        tfp::frag_get_rows(qa, qb0, qb1, 16 * d, home, row_a < total, row_b < total);
+            \\        tfp::frag_get_t(kb0, ks, D, 0, 16 * d, home);
+            ++ "\n",
+        },
+        .{
+            \\#else
+            \\        ink_tile_get(kb0, tile_k, 0, 16 * d, home, keys);
+            ++ "\n",
+            \\#else
+            \\        ink_rows_get(qa, qb0, qb1, 16 * d + home.x, row_a < total, row_b < total);
+            \\        ink_tile_get(kb0, tile_k, 0, 16 * d, home, keys);
+            ++ "\n",
+        },
+        .{
+            \\      const uint sub_lo = b_lo + ((kt - b_lo) / 1024) * 1024, sub_hi = sub_lo + 1023;
+            \\      for (uint h = 0; h < 2; ++h) {
+            \\        const uint row = m + uint(home.y) + 8 * h;
+            ++ "\n",
+            \\      const uint sub_lo = b_lo + ((kt - b_lo) / 1024) * 1024, sub_hi = sub_lo + 1023;
+            \\      // A 64-key tile lies inside one 1,024-key fold; one ending EXTENT or more before both rows is live and unbiased.
+            \\      if (kt + KEYS - 1 + EXTENT <= far_pos) {
+            \\        for (uint f = 0; f < 4; ++f) for (uint e = 0; e < 8; ++e)
+            \\          score[f][e] = (e >> 2 ? row_b : row_a) < total ? (score[f][e] * a.scale + 0.0f) * LOG2E : -INFINITY;
+            \\      } else for (uint h = 0; h < 2; ++h) {
+            \\        const uint row = m + uint(home.y) + 8 * h;
+            ++ "\n",
+        },
+        .{
+            \\    const bool fold_now = (kt - b_lo) % 1024 == 960 || kt + KEYS > k_hi;
+            \\    if (fold_now && m < total) for (uint h = 0; h < 2; ++h) {
+            ++ "\n",
+            \\    const bool fold_now = (kt - b_lo) % 1024 == 960 || kt + KEYS > k_hi;
+            \\    // The chunk's first fold stores, a later one folds into what is stored; a row with no key yet stores zeros.
+            \\    const bool opening = kt - b_lo < 1024;
+            \\    if (fold_now && m < total) for (uint h = 0; h < 2; ++h) {
+            ++ "\n",
+        },
+        .{
+            \\    if (fold_now && m < total) for (uint h = 0; h < 2; ++h) {
+            \\      if (top[h] == -INFINITY) continue;
+            \\      float x, y;
+            \\      ink_fold(upper[h], whole[h], top[h], mass[h], x, y);
+            \\      for (uint d = 0; d < 8; ++d) for (uint e = 4 * h; e < 4 * h + 4; ++e) out[d][e] = out[d][e] * x + acc[d][e] * y;
+            \\    }
+            ++ "\n",
+            \\    if (fold_now && m < total) for (uint h = 0; h < 2; ++h) {
+            \\      const bool some = top[h] != -INFINITY;
+            \\      if (!some && !opening) continue;
+            \\      float x = 0.0f, y = 0.0f;
+            \\      if (some) ink_fold(upper[h], whole[h], top[h], mass[h], x, y);
+            \\      if (!stored[h]) continue;
+            \\      for (uint d = 0; d < 8; ++d) for (uint e = 4 * h; e < 4 * h + 4; ++e) {
+            \\        device float* o = part_o + slot[h] + 16 * d + TF_COL(e);
+            \\        const float before = opening ? 0.0f : *o;
+            \\        *o = some ? before * x + acc[d][e] * y : before;
+            \\      }
+            \\    }
+            ++ "\n",
+        },
+        .{
+            \\  if (m >= total) return;
+            \\  for (uint d = 0; d < 8; ++d) for (uint e = 0; e < 8; ++e) {
+            \\    const uint row = m + uint(home.y) + (e >> 2) * 8, col = uint(home.x) + TF_COL(e);
+            \\    if (row >= total) continue;
+            \\    const uint pos = uint(s.p0) + row / group;
+            \\    if (b_lo > pos) continue;
+            \\    const size_t prow = ink_prompt_rh(s, a.heads, group, kvh, row);
+            \\    part_o[(prow * a.chunks + c - a.c0) * D + 16 * d + col] = out[d][e];
+            \\  }
+            \\  if (home.x == 0) for (uint h = 0; h < 2; ++h) {
+            ++ "\n",
+            \\  if (m >= total) return;
+            \\  if (home.x == 0) for (uint h = 0; h < 2; ++h) {
             ++ "\n",
         },
     };

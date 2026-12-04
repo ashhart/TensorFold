@@ -144,13 +144,30 @@ fn text(o: std.json.ObjectMap, name: []const u8, wanted: []const u8) !void {
     const v = o.get(name) orelse return error.BadDraftConfig;
     if (v != .string or !std.mem.eql(u8, v.string, wanted)) return error.BadDraftConfig;
 }
+/// The admitted parent a drafter's config is read against: its layer count is the one the config must name.
+pub const Target = struct { layers: u32 };
+/// `num_target_layers`: the config's own, which must equal the parent's; absent, the parent's, or refused without one.
+fn targetLayers(o: std.json.ObjectMap, target: ?Target) !u32 {
+    if (o.get("num_target_layers") == null) {
+        const t = target orelse return error.DraftTargetLayersMissing;
+        return t.layers;
+    }
+    const n = try integer(o, "num_target_layers");
+    if (target) |t| if (t.layers != n) return error.DraftForAnotherTarget;
+    return n;
+}
+/// A drafter's config read alone: every field its own, `num_target_layers` included.
 pub fn parse(gpa: std.mem.Allocator, raw: []const u8) !Config {
+    return parseWith(gpa, raw, null);
+}
+/// A drafter's config read against its admitted parent (`target`); every other check is the context-free parse's.
+pub fn parseWith(gpa: std.mem.Allocator, raw: []const u8, target: ?Target) !Config {
     const p = try std.json.parseFromSlice(std.json.Value, gpa, raw, .{});
     defer p.deinit();
     const o = try object(p.value);
     const d = try object(o.get("dflash_config") orelse return error.BadDraftConfig);
     const architectures = o.get("architectures") orelse return error.BadDraftConfig;
-    if (architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d);
+    if (architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d, target);
     if (architectures != .array or architectures.array.items.len != 1 or architectures.array.items[0] != .string or !std.mem.eql(u8, architectures.array.items[0].string, "DFlash2DraftModel")) return error.BadDraftConfig;
     try text(o, "model_type", "qwen3");
     try text(o, "dtype", "bfloat16");
@@ -164,7 +181,7 @@ pub fn parse(gpa: std.mem.Allocator, raw: []const u8) !Config {
     const rope = try object(o.get("rope_parameters") orelse return error.BadDraftConfig);
     try text(rope, "rope_type", "default");
     if (o.get("rope_scaling")) |v| if (v != .null) return error.BadDraftConfig; // a scaled rope read as plain rope
-    var c = Config{ .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try integer(o, "num_target_layers"), .block = try integer(d, "block_size"), .mask = try integer(d, "mask_token_id"), .window = try integer(o, "sliding_window"), .group = try integer(d, "conv_group_size"), .conv = try integer(d, "conv_kernel_size"), .rank = try integer(d, "selector_rank"), .topk = try integer(d, "selector_top_k"), .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta") };
+    var c = Config{ .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try targetLayers(o, target), .block = try integer(d, "block_size"), .mask = try integer(d, "mask_token_id"), .window = try integer(o, "sliding_window"), .group = try integer(d, "conv_group_size"), .conv = try integer(d, "conv_kernel_size"), .rank = try integer(d, "selector_rank"), .topk = try integer(d, "selector_top_k"), .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta") };
     const taps = d.get("target_layer_ids") orelse return error.BadDraftConfig;
     if (taps != .array or taps.array.items.len == 0 or taps.array.items.len > max_taps) return error.BadDraftConfig;
     c.tap_count = @intCast(taps.array.items.len);
@@ -180,7 +197,7 @@ pub fn parse(gpa: std.mem.Allocator, raw: []const u8) !Config {
     return c;
 }
 /// z-lab's DFlash v1 layout (DFlashDraftModel): its taps, block, mask and layer kinds from the config.
-fn parseV1(o: std.json.ObjectMap, d: std.json.ObjectMap) !Config {
+fn parseV1(o: std.json.ObjectMap, d: std.json.ObjectMap, target: ?Target) !Config {
     try text(o, "model_type", "qwen3");
     try text(o, "dtype", "bfloat16");
     try text(o, "hidden_act", "silu");
@@ -196,7 +213,7 @@ fn parseV1(o: std.json.ObjectMap, d: std.json.ObjectMap) !Config {
     const rope = try object(o.get("rope_parameters") orelse return error.BadDraftConfig);
     try text(rope, "rope_type", "default");
     if (o.get("rope_scaling")) |v| if (v != .null) return error.BadDraftConfig;
-    var c = Config{ .variant = .v1, .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try integer(o, "num_target_layers"), .block = try integer(d, "block_size"), .mask = try integer(d, "mask_token_id"), .window = try integer(o, "sliding_window"), .group = 0, .conv = 0, .rank = 0, .topk = 16, .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta"), .taps = @splat(0), .tap_count = 0 };
+    var c = Config{ .variant = .v1, .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try targetLayers(o, target), .block = try integer(d, "block_size"), .mask = try integer(d, "mask_token_id"), .window = try integer(o, "sliding_window"), .group = 0, .conv = 0, .rank = 0, .topk = 16, .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta"), .taps = @splat(0), .tap_count = 0 };
     const taps = d.get("target_layer_ids") orelse return error.BadDraftConfig;
     if (taps != .array or taps.array.items.len == 0 or taps.array.items.len > max_taps) return error.BadDraftConfig;
     for (taps.array.items, 0..) |v, i| {
@@ -222,7 +239,7 @@ pub fn admit(gpa: std.mem.Allocator, io: std.Io, target_dir: []const u8, draft_d
     const draft_text = try readConfig(gpa, io, draft_dir, 1 << 20);
     defer gpa.free(draft_text);
     const t = try target_config.parse(gpa, target_text, null);
-    const c = try parse(gpa, draft_text);
+    const c = try parseWith(gpa, draft_text, .{ .layers = std.math.cast(u32, t.layers) orelse return error.DraftForAnotherTarget });
     try c.bind(t.hidden, t.vocab, t.layers);
     return c;
 }
@@ -443,4 +460,52 @@ test "the stock DFlash2 config keeps its five taps and twenty-five-thousand-wide
 test "a v1 config names its drafter DFlash, and DFlash2 stays DFlash2" {
     try std.testing.expectEqualStrings("DFlash", (try parse(std.testing.allocator, v1_fixture)).kind());
     try std.testing.expectEqualStrings("DFlash2", (try parse(std.testing.allocator, fixture)).kind());
+}
+
+/// `text` without its `"num_target_layers":N,` field, as a release that leaves it out writes it.
+fn omitTargetLayers(a: std.mem.Allocator, config: []const u8) ![]u8 {
+    const at = std.mem.indexOf(u8, config, "\"num_target_layers\":").?;
+    const end = std.mem.indexOfScalarPos(u8, config, at, ',').? + 1;
+    return std.mem.concat(a, u8, &.{ config[0..at], config[end..] });
+}
+test "DFlash target layers: an omitted count takes the parent's and gives the explicit config's plan" {
+    const a = std.testing.allocator;
+    for ([_]struct { text: []const u8, layers: u32 }{ .{ .text = fixture, .layers = 64 }, .{ .text = v1_fixture, .layers = 32 }, .{ .text = @embedFile("flint_fixture.json"), .layers = 49 } }) |c| {
+        const omitted = try omitTargetLayers(a, c.text);
+        defer a.free(omitted);
+        const explicit = try parse(a, c.text);
+        try std.testing.expectEqualDeep(explicit, try parseWith(a, omitted, .{ .layers = c.layers }));
+        try std.testing.expectEqualDeep(explicit, try parseWith(a, c.text, .{ .layers = c.layers }));
+        try std.testing.expectError(error.DraftTargetLayersMissing, parse(a, omitted)); // no parent: still refused
+        try std.testing.expectError(error.DraftForAnotherTarget, parseWith(a, c.text, .{ .layers = c.layers + 1 }));
+        try std.testing.expectError(error.DraftForAnotherTarget, parseWith(a, c.text, .{ .layers = c.layers - 1 }));
+    }
+}
+test "DFlash target layers: a parent's count never widens the stock shapes, and taps must lie inside it" {
+    const a = std.testing.allocator;
+    const omitted = try omitTargetLayers(a, fixture);
+    defer a.free(omitted);
+    try std.testing.expectError(error.NotStockDFlash2, parseWith(a, omitted, .{ .layers = 65 }));
+    try std.testing.expectError(error.BadDraftConfig, parseWith(a, omitted, .{ .layers = 48 })); // tap 61 past it
+    const v1 = try omitTargetLayers(a, v1_fixture);
+    defer a.free(v1);
+    try std.testing.expectError(error.BadDraftConfig, parseWith(a, v1, .{ .layers = 24 })); // taps 25 and 29 past it
+    const repeated = try std.mem.replaceOwned(u8, a, v1, "[1,5,9,13,17,21,25,29]", "[1,5,9,13,17,21,25,25]");
+    defer a.free(repeated);
+    try std.testing.expectError(error.UnsupportedDraftTaps, parseWith(a, repeated, .{ .layers = 32 }));
+}
+test "DFlash target layers: admission reads an omitted count from the target's own config, refusals by name" {
+    const a = std.testing.allocator;
+    const nine = try targetJson(a, 4096, 12288, 32, 16, 32);
+    defer a.free(nine);
+    const big = try targetJson(a, 5120, 17408, 64, 24, 48);
+    defer a.free(big);
+    const v2 = try omitTargetLayers(a, fixture);
+    defer a.free(v2);
+    const v1 = try omitTargetLayers(a, v1_fixture);
+    defer a.free(v1);
+    try std.testing.expectEqualDeep(try admitFolders(big, fixture), try admitFolders(big, v2));
+    try std.testing.expectEqualDeep(try admitFolders(nine, v1_fixture), try admitFolders(nine, v1));
+    try std.testing.expectError(error.BadDraftConfig, admitFolders(nine, v2)); // the 27B's taps lie past the 9B's 32
+    try std.testing.expectError(error.DraftForAnotherTarget, admitFolders(big, v1)); // the 9B's drafter on the 27B
 }

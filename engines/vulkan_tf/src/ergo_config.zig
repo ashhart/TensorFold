@@ -21,6 +21,11 @@ fn number(o: Object, comptime key: []const u8) Fault!f64 {
     if ((std.mem.eql(u8, key, "rms_norm_eps") or std.mem.eql(u8, key, "rope_theta")) and f <= 0) return bad(key);
     return f;
 }
+/// A present scale; the published configs write null, which is no extra scale (1.0), as mlx_tf reads it.
+fn scale(o: Object, comptime key: []const u8) Fault!f32 {
+    if (o.get(key)) |v| if (v == .null) return 1.0;
+    return narrow(o, key);
+}
 fn narrow(o: Object, comptime key: []const u8) Fault!f32 {
     const f: f32 = @floatCast(try number(o, key));
     if (!std.math.isFinite(f)) return bad(key);
@@ -87,7 +92,7 @@ pub fn parse(o: Object) Fault!Fields {
         .shared_intermediate_size = try integer(o, "shared_intermediate_size", 1),
         .rope_theta = try number(o, "rope_theta"),
         .rms_eps = try narrow(o, "rms_norm_eps"),
-        .global_attention_scale = try narrow(o, "global_attention_scale"),
+        .global_attention_scale = try scale(o, "global_attention_scale"),
         .routed_scaling_factor = try narrow(o, "moe_routed_scaling_factor"),
     };
     if (f.hidden_size % 128 != 0) return bad("hidden_size");

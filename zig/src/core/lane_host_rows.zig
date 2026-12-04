@@ -45,7 +45,7 @@ pub fn answer(h: *LaneHost) void {
     h.unlock();
     defer h.gpa.free(list);
     defer flushes.deinit(h.gpa);
-    for (list) |a| a.answer(h.cache, .{ .spans = h.decoded_rows }); // keyed as its lookups are
+    for (list) |a| if (a.op.handover()) @import("handover_engine.zig").answer(h, a) else a.answer(h.cache, .{ .spans = h.decoded_rows }); // keyed as its lookups are
     for (flushes.items) |a| a.answer(h.cache, .{});
     if (flushes.items.len > 0) published(h);
 }
@@ -89,6 +89,7 @@ pub fn idle(h: *LaneHost) bool {
 
 /// The engine thread's last act on a stop: what waits is written under `stop_ns`, and --learn's half-made cut settled.
 pub fn flush(h: *LaneHost) void {
+    h.scoped.deinit(h.gpa, h.cache);
     const store = h.cache orelse return;
     if (store.imprint) |im| @import("prompt_learn.zig").settle(store, im);
     const r = store.disk orelse return;

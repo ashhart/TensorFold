@@ -109,6 +109,7 @@ pub fn parse(a: std.mem.Allocator, gf: *const gguf.GgufFile) !ModelConfig {
 
     const n_routed_experts: usize = ggufUsize(gf, arch_str, "expert_count") orelse 0;
     const num_experts_per_tok: usize = ggufUsize(gf, arch_str, "expert_used_count") orelse 0;
+    if (n_routed_experts > 0 and (num_experts_per_tok == 0 or num_experts_per_tok > n_routed_experts)) return error.InvalidMetadata;
     const moe_intermediate_size: usize = if (n_routed_experts > 0)
         (if (exp_ff_len > 0) exp_ff_len else intermediate_size)
     else

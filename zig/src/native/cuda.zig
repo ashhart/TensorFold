@@ -564,6 +564,7 @@ test {
     _ = kv_pages;
     _ = drafted;
     _ = cuda_disk; // its tests run under test-cuda-disk-open-host's filter
+    _ = @import("cuda_kept_test.zig"); // here, not in cuda_kept.zig: the CUDA runner roots cuda_disk.zig as a module
     _ = @import("cuda_glm_disk.zig");
     _ = @import("cuda_disk_identity_test.zig");
     _ = cuda_witness;

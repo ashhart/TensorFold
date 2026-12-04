@@ -168,10 +168,20 @@ pub fn lastError() E {
 
 // ---- paths ----
 
-const Wide = [32767:0]u16;
+pub const Wide = [32767:0]u16;
 
 /// UTF-8 path as a wide path in `buf`, null with errno if it does not fit; /tmp and /proc/self/exe map as in Cygwin.
-fn wide(buf: *Wide, path: []const u8) ?[*:0]const u16 {
+pub fn wide(buf: *Wide, path: []const u8) ?[*:0]const u16 {
+    return wideIn(buf, path, win_path.needsLong);
+}
+
+/// mkdir creates folders, which Windows refuses from 248 units without the long form, 12 before files.
+fn wideDir(buf: *Wide, path: []const u8) ?[*:0]const u16 {
+    return wideIn(buf, path, win_path.needsLongDir);
+}
+
+/// `wide` with the rule for when a path of that many units needs the long form.
+fn wideIn(buf: *Wide, path: []const u8, comptime past: fn (usize) bool) ?[*:0]const u16 {
     var at: usize = 0;
     var rest = path;
     if (std.mem.eql(u8, path, "/proc/self/exe")) {
@@ -197,12 +207,20 @@ fn wide(buf: *Wide, path: []const u8) ?[*:0]const u16 {
         return null;
     };
     buf[at + n] = 0;
-    if (!win_path.needsLong(at + n)) return buf[0 .. at + n :0].ptr;
-    // past MAX_PATH: the full path (separators, . and .. resolved) in the \\?\ form CreateFileW opens at any length
+    const held = buf[0 .. at + n :0].ptr;
+    // only a relative path's full form can outgrow what is held, so only it is made full before deciding
+    const rel = win_path.canLengthen(at, buf[at..][0..n]);
+    if (!rel and !past(at + n)) return held;
+    // past the limit, or relative: the full path (separators, . and .. resolved) decides
     var full: Wide = undefined;
-    const m = GetFullPathNameW(buf[0 .. at + n :0].ptr, full.len - 1, &full, null);
-    const long: ?usize = if (m == 0 or m >= full.len - 1) null else win_path.extend(buf[0 .. buf.len - 1], full[0..m]);
-    const k = long orelse {
+    const m = GetFullPathNameW(held, full.len - 1, &full, null);
+    if (m == 0 or m >= full.len - 1) {
+        if (!past(at + n)) return held; // a short path the call could not make full keeps the old route
+        _ = fail(.NAMETOOLONG);
+        return null;
+    }
+    if (!past(at + n) and !past(m)) return held; // short as written and made full: the old route
+    const k = win_path.extend(buf[0 .. buf.len - 1], full[0..m]) orelse {
         _ = fail(.NAMETOOLONG);
         return null;
     };
@@ -439,7 +457,7 @@ pub fn unlinkat(dir: fd_t, path: [*:0]const u8, flags: u32) c_int {
 pub fn mkdir(path: [*:0]const u8, mode: mode_t) c_int {
     _ = mode;
     var buf: Wide = undefined;
-    return _wmkdir(wide(&buf, std.mem.span(path)) orelse return -1);
+    return _wmkdir(wideDir(&buf, std.mem.span(path)) orelse return -1);
 }
 
 /// POSIX rename: replaces an existing target.

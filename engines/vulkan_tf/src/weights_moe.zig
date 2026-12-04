@@ -179,7 +179,18 @@ pub fn loadPerExpertStacked(
         const s_ecount = std.math.mul(usize, n, groups) catch return error.ShapeMismatch;
         if (s0.elemCount() < s_ecount) return error.ShapeMismatch;
 
-        if (bits == 4 and (gs == 32 or gs == 64 or gs == 128)) {
+        // every expert layout validates, not just the packed qk4 path:
+        // size and scale/bias element-count checks hoisted above the branch
+        for (0..n_experts) |e| {
+            if (e == 0) continue;
+            const ew = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
+            if (ew.bytes.len != e0_w.bytes.len) return error.ShapeMismatch;
+            const es = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
+            const eb = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, proj_name }) catch return error.NameTooLong);
+            if (es.elemCount() < s_ecount or eb.elemCount() < s_ecount) return error.ShapeMismatch;
+        }
+
+        if (bits == 4 and (gs == 32 or gs == 64 or gs == 128)) {        if (bits == 4 and (gs == 32 or gs == 64 or gs == 128)) {
             const w_esize = e0_w.bytes.len;
             const is_bf16 = (s0.dtype != .f16);
 

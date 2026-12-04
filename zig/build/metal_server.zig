@@ -48,7 +48,12 @@ pub fn nativeServer(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     }
     const server_json = server_build.addTo(b, server_tests, target, .Debug);
     server_build.testImports(b, server_tests, target, .Debug);
-    test_step.?.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests })).step);
+    const server_bin = b.addTest(.{ .root_module = server_tests });
+    inline for (0..4) |shard_i| {
+        const run = b.addRunArtifact(server_bin);
+        run.addArg(std.fmt.comptimePrint("--tf-shard={d}/4", .{shard_i}));
+        test_step.?.dependOn(&run.step);
+    }
     // the PDF render worker as tensorfold-native spawns it; POSIX only, as Windows renders in process
     if (target.result.os.tag != .windows) {
         const worker_exe = b.addOptions();

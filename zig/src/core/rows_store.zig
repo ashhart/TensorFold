@@ -15,8 +15,7 @@ const Allocator = std.mem.Allocator;
 const Name = chain.Name;
 const Span = modes.Span;
 
-/// Tokens a block holds: 256 rows of every row part (the 27B's keys and values: 16 MiB).
-pub const block_tokens = 256;
+pub const block_tokens = 256; // 256 rows of every row part (the 27B's keys and values: 16 MiB)
 
 /// What a family gives the store: its kept states' image as parts, and copies out of and into kept states.
 pub const Image = struct {
@@ -94,6 +93,7 @@ pub const Rows = struct {
     img: *const Image,
     root: []u8,
     dir: [:0]u8,
+    identity: u64 = 0, // the family's identity as opened (#2349: a handover bundle reopens it under another root)
     keying: chain.Keying,
     grid: u32 = 0,
     cap: u64,
@@ -152,7 +152,7 @@ pub const Rows = struct {
         const root = try gpa.dupe(u8, o.root);
         errdefer gpa.free(root);
         const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ o.root, id }, 0);
-        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
+        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
         return r;
     }
 

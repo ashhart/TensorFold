@@ -5,6 +5,8 @@ const forward_attend = @import("forward_attend.zig");
 const glue = @import("glue.zig");
 const experts = @import("experts.zig");
 const exl3x = @import("experts_exl3.zig");
+const exl3_enc = @import("experts_exl3_encode.zig");
+const prefill_slc_mod = @import("experts_exl3_prefill_slc.zig");
 const loop = @import("loop.zig");
 const dense_fuse = @import("dense_fuse.zig");
 const dense_units = @import("dense_units.zig");
@@ -63,7 +65,12 @@ pub fn routedExperts(m: *const Model, st: *Stages, s: *state.Scratch, layer: usi
     if (!take_units) st.nounits += 1;
     if (m.exl3) |*xs| {
         st.pairs += @as(u64, rows) * xs.topk;
+        const comb_ov: ?exl3x.CombineOverride = if (m.decode_aux_w9) |*aw9| if (rows <= decode_aux_w9.max_rows) blk: {
+            const o = aw9.combineFor(@intCast(rows));
+            break :blk .{ .pipeline = o.pipeline, .threads = o.threads };
+        } else null else null;
         var groups: ?exl3x.Groups = pregrouped;
+        var slc_planned = false;
         if (take_units and groups == null) {
             const g = xs.groups() orelse return error.ExpertDispatch;
             const pairs = std.math.mul(u32, @intCast(rows), xs.topk) catch return error.ExpertDispatch;
@@ -75,10 +82,40 @@ pub fn routedExperts(m: *const Model, st: *Stages, s: *state.Scratch, layer: usi
                 groups = .{ .counts = g.counts, .members = g.members, .cap = g.cap, .compacted = true };
             }
             if (groups == null and xs.hasGroupPar(@intCast(rows), pairs)) {
-                xs.encodeGroupPar(e, xv(at(s.route_ids, row0 * xs.topk * 4)), g, pairs, @intCast(rows));
+                const r_ids = xv(at(s.route_ids, row0 * xs.topk * 4));
+                const rows_u32: u32 = @intCast(rows);
+                const u = &xs.units.?;
+                if (xs.usesPrefill2d(rows_u32) and u.sorted_io != null) {
+                    const plan_hook: ?exl3x.prefill_2d_mod.SortedIo.SlcPlan = if (u.prefill_slc) |*slc| blk: {
+                        if (!xs.hoists(layer, rows_u32) or !xs.rot_row or comb_ov != null) break :blk null;
+                        if (!prefill_slc_mod.canRun(xs.hidden, xs.inter, xs.experts, xs.topk, rows_u32, xs.planes[3] - xs.planes[0])) break :blk null;
+                        slc_planned = true;
+                        break :blk .{
+                            .pipeline = slc.plan,
+                            .meta = slc.meta,
+                            .args = prefill_slc_mod.planArgsWords(xs.experts, xs.inter, xs.hidden, rows_u32),
+                        };
+                    } else null;
+                    u.sorted_io.?.encodeGroupSortedCompactSlc(
+                        e,
+                        .{ .buf = r_ids.buffer, .off = r_ids.offset },
+                        .{ .buf = g.counts.buffer, .off = g.counts.offset },
+                        .{ .buf = g.members.buffer, .off = g.members.offset },
+                        u.meta_2d.?,
+                        pairs,
+                        xs.experts,
+                        g.cap,
+                        xs.inter / exl3x.prefill_2d_mod.gu_tile_width,
+                        xs.hidden / exl3x.prefill_2d_mod.down_tile_width,
+                        exl3x.prefill_2d_mod.tile_shift,
+                        plan_hook,
+                    );
+                } else {
+                    xs.encodeGroupPar(e, r_ids, g, pairs, rows_u32);
+                }
                 e.barrier();
                 e = try st.boundary(.x_group);
-                groups = .{ .counts = g.counts, .members = g.members, .cap = g.cap, .compacted = true, .w3_compacted = true, .sorted_compacted = xs.usesPrefill2d(@intCast(rows)) };
+                groups = .{ .counts = g.counts, .members = g.members, .cap = g.cap, .compacted = true, .w3_compacted = true, .sorted_compacted = xs.usesPrefill2d(rows_u32) };
             }
             if (groups == null) {
                 try experts.groupPairs(&m.experts, e, x(at(s.route_ids, row0 * xs.topk * 4)), .{ .buf = g.counts.buffer, .off = g.counts.offset }, .{ .buf = g.members.buffer, .off = g.members.offset }, g.cap, pairs, xs.experts);
@@ -87,11 +124,8 @@ pub fn routedExperts(m: *const Model, st: *Stages, s: *state.Scratch, layer: usi
                 groups = g;
             }
         }
-        const comb_ov: ?exl3x.CombineOverride = if (m.decode_aux_w9) |*aw9| if (rows <= decode_aux_w9.max_rows) blk: {
-            const o = aw9.combineFor(@intCast(rows));
-            break :blk .{ .pipeline = o.pipeline, .threads = o.threads };
-        } else null else null;
-        try xs.encodeWithOverride(
+        try exl3_enc.encodeWithPlan(
+            xs,
             st,
             @intCast(layer),
             xv(at(s.mlp_normed, row0 * state.hidden * 2)),
@@ -101,6 +135,7 @@ pub fn routedExperts(m: *const Model, st: *Stages, s: *state.Scratch, layer: usi
             @intCast(rows),
             groups,
             comb_ov,
+            slc_planned,
         );
         return;
     }
@@ -160,7 +195,6 @@ pub fn routedExperts(m: *const Model, st: *Stages, s: *state.Scratch, layer: usi
     }
     e.barrier();
     try experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
-    return;
 }
 
 /// A visit from the router on: routed experts, the MLP convolution and the new p. Ends with a barrier.

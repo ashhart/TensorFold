@@ -302,8 +302,8 @@ test "Nemotron TP jobs: a job outside the pass's layers takes its own header" {
 
 test "Nemotron TP jobs: a window over two ranks takes its latent layers' pass, other forwards none" {
     var blocks: [layers]W.Block = undefined;
-    for (&blocks, 0..) |*b, i| b.* = .{ .kind = if (i % 2 == 1) .moe else .mamba, .norm = 0 };
-    for (moe_ids) |id| blocks[id].moe = .{ .router = 0, .bias = 0, .experts = undefined, .latent = .{ .into = undefined, .out = undefined, .t = undefined, .id = id } };
+    for (&blocks) |*b| b.* = .{ .kind = .mamba, .norm = 0 };
+    for (moe_ids) |id| blocks[id] = .{ .kind = .moe, .norm = 0, .moe = .{ .router = 0, .bias = 0, .experts = undefined, .latent = .{ .into = undefined, .out = undefined, .t = undefined, .id = id } } };
     blocks[79].moe.latent = null; // a MoE layer rank 0 runs alone sends no job
     const w: W.Weights = .{ .gpa = t.allocator, .config = superConfig(), .blocks = &blocks };
     const group: @import("cuda").tp_group.Group = undefined;

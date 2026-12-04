@@ -172,6 +172,12 @@ pub const SortedIo = struct {
         return s.tg_counts.length() + s.inv_pos.length() + s.sorted_ids.length() + s.sorted_pairs.length();
     }
 
+    pub const SlcPlan = struct {
+        pipeline: mtl.Pipeline,
+        meta: mtl.Buffer,
+        args: [5]u32,
+    };
+
     pub fn encodeGroupSortedCompact(
         s: *const SortedIo,
         e: mtl.ComputeEncoder,
@@ -185,6 +191,24 @@ pub const SortedIo = struct {
         gu_tiles: u32,
         down_tiles: u32,
         shift: u32,
+    ) void {
+        s.encodeGroupSortedCompactSlc(e, ids, counts, members, meta, pairs, experts_n, cap, gu_tiles, down_tiles, shift, null);
+    }
+
+    pub fn encodeGroupSortedCompactSlc(
+        s: *const SortedIo,
+        e: mtl.ComputeEncoder,
+        ids: Ref,
+        counts: Ref,
+        members: Ref,
+        meta: mtl.Buffer,
+        pairs: u32,
+        experts_n: u32,
+        cap: u32,
+        gu_tiles: u32,
+        down_tiles: u32,
+        shift: u32,
+        slc_plan: ?SlcPlan,
     ) void {
         const args = SortedArgs{
             .pairs = pairs,
@@ -208,6 +232,15 @@ pub const SortedIo = struct {
         e.setValue(args, 3);
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(128, 1, 1));
         e.barrier();
+
+        if (slc_plan) |sp| {
+            e.setPipeline(sp.pipeline);
+            e.setBuffer(counts.buf, counts.off, 0);
+            e.setBuffer(meta, @as(usize, offsets_word) * @sizeOf(u32), 1);
+            e.setBuffer(sp.meta, 0, 2);
+            e.setValue(sp.args, 3);
+            e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(128, 1, 1));
+        }
 
         e.setPipeline(s.scatter_sorted);
         e.setBuffer(ids.buf, ids.off, 0);

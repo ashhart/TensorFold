@@ -7,14 +7,14 @@
 //!   - Gemma 3-VL SigLIP (`vision_tower.vision_model.*` + `multi_modal_projector.*`):
 //!     2D patch embed + learned pos_embed, LayerNorm + bidirectional MHA + gelu_pytorch_tanh MLP,
 //!     post_layernorm, AvgPool2d + (+1)-centered Gemma3RMSNorm + multimodal linear projector.
-const std = @import("std");
+pub const std = @import("std");
 const shaders = @import("shaders");
-const mtl = @import("metal4.zig");
-const st = @import("safetensors.zig");
-const img = @import("image.zig");
+pub const mtl = @import("metal4.zig");
+pub const st = @import("safetensors.zig");
+pub const img = @import("image.zig");
 const tok_mod = @import("tokenizer.zig");
 
-const Buffer = mtl.Buffer;
+pub const Buffer = mtl.Buffer;
 const Pipeline = mtl.Pipeline;
 
 pub const VisionKind = enum {
@@ -146,11 +146,11 @@ fn getF32(obj: std.json.ObjectMap, key: []const u8, default: f32) f32 {
     };
 }
 
-inline fn bf16ToF32(b: u16) f32 {
+pub inline fn bf16ToF32(b: u16) f32 {
     return @bitCast(@as(u32, b) << 16);
 }
 
-inline fn f32ToBf16(x: f32) u16 {
+pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
@@ -161,13 +161,13 @@ inline fn f16BitsToF32(b: u16) f32 {
     return @floatCast(h);
 }
 
-const VitLnParams = extern struct {
+pub const VitLnParams = extern struct {
     rows: u32,
     dim: u32,
     eps: f32,
 };
 
-const VitLinearParams = extern struct {
+pub const VitLinearParams = extern struct {
     rows: u32,
     N: u32,
     K: u32,
@@ -176,24 +176,24 @@ const VitLinearParams = extern struct {
     add_res: u32,
 };
 
-const VitAddParams = extern struct {
+pub const VitAddParams = extern struct {
     count: u32,
 };
 
-const VitRopeParams = extern struct {
+pub const VitRopeParams = extern struct {
     seq_len: u32,
     num_heads: u32,
     head_dim: u32,
 };
 
-const VitAttnParams = extern struct {
+pub const VitAttnParams = extern struct {
     seq_len: u32,
     num_heads: u32,
     head_dim: u32,
     scale: f32,
 };
 
-const VitPoolNormParams = extern struct {
+pub const VitPoolNormParams = extern struct {
     in_grid: u32,
     out_grid: u32,
     k_pool: u32,
@@ -338,7 +338,7 @@ pub const VisionEncoder = struct {
         self.lib.deinit();
     }
 
-    fn allocUploadBf16(self: *VisionEncoder, data: []const u16) !Buffer {
+    pub fn allocUploadBf16(self: *VisionEncoder, data: []const u16) !Buffer {
         const b = try self.ctx.allocBuffer(data.len * 2);
         try self.bufs.append(self.a, b);
         @memcpy(b.slice(u16, data.len), data);
@@ -352,18 +352,18 @@ pub const VisionEncoder = struct {
         return b;
     }
 
-    fn loadTensorBf16(self: *VisionEncoder, ckpt: *const st.Checkpoint, name: []const u8) ![]u16 {
+    pub fn loadTensorBf16(self: *VisionEncoder, ckpt: *const st.Checkpoint, name: []const u8) ![]u16 {
         const t = try ckpt.get(name);
         return dequantOrConvertToBf16(self.a, ckpt, name, t);
     }
 
-    fn uploadTensorBf16(self: *VisionEncoder, ckpt: *const st.Checkpoint, name: []const u8) !Buffer {
+    pub fn uploadTensorBf16(self: *VisionEncoder, ckpt: *const st.Checkpoint, name: []const u8) !Buffer {
         const vals = try self.loadTensorBf16(ckpt, name);
         defer self.a.free(vals);
         return self.allocUploadBf16(vals);
     }
 
-    fn uploadOptionalBiasBf16(self: *VisionEncoder, ckpt: *const st.Checkpoint, name: []const u8, len: usize) !Buffer {
+    pub fn uploadOptionalBiasBf16(self: *VisionEncoder, ckpt: *const st.Checkpoint, name: []const u8, len: usize) !Buffer {
         if (ckpt.getOptional(name)) |t| {
             const vals = try dequantOrConvertToBf16(self.a, ckpt, name, t);
             defer self.a.free(vals);
@@ -372,561 +372,29 @@ pub const VisionEncoder = struct {
         return self.allocZerosBf16(len);
     }
 
-    fn loadQwenWeights(self: *VisionEncoder, ckpt: *const st.Checkpoint, vp: []const u8) !void {
-        const c = self.c;
-        const p2 = c.patch_size * c.patch_size;
-        const k_dim = 3 * p2;
-        var nb: [256]u8 = undefined;
+    pub const loadQwenWeights = @import("vision_weights.zig").Methods.loadQwenWeights;
 
-        // 1. Patch embed Conv3d weight -> collapsed still-image [V_H, 3 * P * P] in [C, Ph, Pw] order
-        const pw_name = try std.fmt.bufPrint(&nb, "{s}.patch_embed.proj.weight", .{vp});
-        const pw_t = try ckpt.get(pw_name);
-        const pw_raw = try dequantOrConvertToBf16(self.a, ckpt, pw_name, pw_t);
-        defer self.a.free(pw_raw);
-
-        const collapsed = try self.a.alloc(u16, c.hidden_size * k_dim);
-        defer self.a.free(collapsed);
-
-        if (pw_t.rank == 5) {
-            // Detect HF [out, C, T, Ph, Pw] vs MLX [out, T, Ph, Pw, C]
-            const is_hf = (pw_t.shape[1] == 3 and pw_t.shape[2] == c.temporal_patch_size);
-            const t_dim = c.temporal_patch_size;
-            const ps = c.patch_size;
-            for (0..c.hidden_size) |o| {
-                for (0..3) |ch| {
-                    for (0..ps) |ph| {
-                        for (0..ps) |pw| {
-                            var sum: f32 = 0.0;
-                            for (0..t_dim) |ti| {
-                                const src_idx = if (is_hf)
-                                    ((((o * 3 + ch) * t_dim + ti) * ps + ph) * ps + pw)
-                                else
-                                    ((((o * t_dim + ti) * ps + ph) * ps + pw) * 3 + ch);
-                                sum += bf16ToF32(pw_raw[src_idx]);
-                            }
-                            collapsed[o * k_dim + ch * p2 + ph * ps + pw] = f32ToBf16(sum);
-                        }
-                    }
-                }
-            }
-        } else if (pw_t.rank == 2) {
-            @memcpy(collapsed, pw_raw[0 .. c.hidden_size * k_dim]);
-        } else {
-            return error.InvalidCheckpoint;
-        }
-        self.patch_w = try self.allocUploadBf16(collapsed);
-
-        const pb_name = try std.fmt.bufPrint(&nb, "{s}.patch_embed.proj.bias", .{vp});
-        self.patch_has_bias = (ckpt.getOptional(pb_name) != null);
-        self.patch_b = try self.uploadOptionalBiasBf16(ckpt, pb_name, c.hidden_size);
-
-        // 2. Learned 2D pos_embed [num_pos, V_H] kept on CPU in FP32 for exact bilinear interpolation
-        const pos_name = try std.fmt.bufPrint(&nb, "{s}.pos_embed.weight", .{vp});
-        const pos_bf16 = try self.loadTensorBf16(ckpt, pos_name);
-        defer self.a.free(pos_bf16);
-        self.qwen_pos_f32 = try self.a.alloc(f32, pos_bf16.len);
-        for (pos_bf16, 0..) |v, idx| self.qwen_pos_f32[idx] = bf16ToF32(v);
-
-        // 3. ViT blocks
-        for (0..c.depth) |li| {
-            self.blocks[li] = .{
-                .norm1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.norm1.weight", .{ vp, li })),
-                .norm1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.norm1.bias", .{ vp, li }), c.hidden_size),
-                .qkv_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.attn.qkv.weight", .{ vp, li })),
-                .qkv_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.attn.qkv.bias", .{ vp, li }), 3 * c.hidden_size),
-                .proj_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.attn.proj.weight", .{ vp, li })),
-                .proj_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.attn.proj.bias", .{ vp, li }), c.hidden_size),
-                .norm2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.norm2.weight", .{ vp, li })),
-                .norm2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.norm2.bias", .{ vp, li }), c.hidden_size),
-                .fc1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.mlp.linear_fc1.weight", .{ vp, li })),
-                .fc1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.mlp.linear_fc1.bias", .{ vp, li }), c.intermediate_size),
-                .fc2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.mlp.linear_fc2.weight", .{ vp, li })),
-                .fc2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.blocks.{d}.mlp.linear_fc2.bias", .{ vp, li }), c.hidden_size),
-            };
-        }
-
-        // 4. 2x2 Spatial Patch Merger
-        const merged_dim = c.hidden_size * c.spatial_merge_size * c.spatial_merge_size;
-        const mn_w_name = try std.fmt.bufPrint(&nb, "{s}.merger.norm.weight", .{vp});
-        const mn_w_vals = try self.loadTensorBf16(ckpt, mn_w_name);
-        defer self.a.free(mn_w_vals);
-        self.merger_postshuffle = (mn_w_vals.len == merged_dim);
-        self.merger_norm_w = try self.allocUploadBf16(mn_w_vals);
-        self.merger_norm_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.norm.bias", .{vp}), mn_w_vals.len);
-        self.merger_fc1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.linear_fc1.weight", .{vp}));
-        self.merger_fc1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.linear_fc1.bias", .{vp}), merged_dim);
-        self.merger_fc2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.linear_fc2.weight", .{vp}));
-        self.merger_fc2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.merger.linear_fc2.bias", .{vp}), c.out_hidden_size);
-    }
-
-    fn loadGemma3Weights(self: *VisionEncoder, ckpt: *const st.Checkpoint, vp: []const u8, mp: []const u8) !void {
-        const c = self.c;
-        const p2 = c.patch_size * c.patch_size;
-        const k_dim = 3 * p2;
-        var nb: [256]u8 = undefined;
-
-        // 1. Patch embed Conv2d weight -> [V_H, 3 * P * P] in [C, Ph, Pw] order
-        const pw_name = try std.fmt.bufPrint(&nb, "{s}.embeddings.patch_embedding.weight", .{vp});
-        const pw_t = try ckpt.get(pw_name);
-        const pw_raw = try dequantOrConvertToBf16(self.a, ckpt, pw_name, pw_t);
-        defer self.a.free(pw_raw);
-
-        const patch_out = try self.a.alloc(u16, c.hidden_size * k_dim);
-        defer self.a.free(patch_out);
-        if (pw_t.rank == 4) {
-            // HF: [out, C, Ph, Pw]; MLX: [out, Ph, Pw, C]
-            const is_hf = (pw_t.shape[1] == 3 and pw_t.shape[2] == c.patch_size);
-            const ps = c.patch_size;
-            for (0..c.hidden_size) |o| {
-                for (0..3) |ch| {
-                    for (0..ps) |ph| {
-                        for (0..ps) |pw| {
-                            const src_idx = if (is_hf)
-                                (((o * 3 + ch) * ps + ph) * ps + pw)
-                            else
-                                (((o * ps + ph) * ps + pw) * 3 + ch);
-                            patch_out[o * k_dim + ch * p2 + ph * ps + pw] = pw_raw[src_idx];
-                        }
-                    }
-                }
-            }
-        } else {
-            @memcpy(patch_out, pw_raw[0 .. c.hidden_size * k_dim]);
-        }
-        self.patch_w = try self.allocUploadBf16(patch_out);
-        const pb_name = try std.fmt.bufPrint(&nb, "{s}.embeddings.patch_embedding.bias", .{vp});
-        self.patch_has_bias = (ckpt.getOptional(pb_name) != null);
-        self.patch_b = try self.uploadOptionalBiasBf16(ckpt, pb_name, c.hidden_size);
-
-        // 2. Fixed square position_embedding [grid*grid, V_H]
-        self.siglip_pos_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.embeddings.position_embedding.weight", .{vp}));
-
-        // 3. SigLIP encoder layers (fuse q_proj, k_proj, v_proj vertically into qkv [3*V_H, V_H])
-        const qkv_w_tmp = try self.a.alloc(u16, 3 * c.hidden_size * c.hidden_size);
-        defer self.a.free(qkv_w_tmp);
-        const qkv_b_tmp = try self.a.alloc(u16, 3 * c.hidden_size);
-        defer self.a.free(qkv_b_tmp);
-        const mat_elems = c.hidden_size * c.hidden_size;
-
-        for (0..c.depth) |li| {
-            const qw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.q_proj.weight", .{ vp, li }));
-            defer self.a.free(qw);
-            const kw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.k_proj.weight", .{ vp, li }));
-            defer self.a.free(kw);
-            const vw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.v_proj.weight", .{ vp, li }));
-            defer self.a.free(vw);
-            @memcpy(qkv_w_tmp[0..mat_elems], qw);
-            @memcpy(qkv_w_tmp[mat_elems .. 2 * mat_elems], kw);
-            @memcpy(qkv_w_tmp[2 * mat_elems .. 3 * mat_elems], vw);
-
-            @memset(qkv_b_tmp, 0);
-            inline for (.{ "q_proj", "k_proj", "v_proj" }, 0..) |proj_n, pi| {
-                const bn = try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.{s}.bias", .{ vp, li, proj_n });
-                if (ckpt.getOptional(bn)) |bt| {
-                    const bv = try dequantOrConvertToBf16(self.a, ckpt, bn, bt);
-                    defer self.a.free(bv);
-                    @memcpy(qkv_b_tmp[pi * c.hidden_size ..][0..c.hidden_size], bv);
-                }
-            }
-
-            self.blocks[li] = .{
-                .norm1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.layer_norm1.weight", .{ vp, li })),
-                .norm1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.layer_norm1.bias", .{ vp, li }), c.hidden_size),
-                .qkv_w = try self.allocUploadBf16(qkv_w_tmp),
-                .qkv_b = try self.allocUploadBf16(qkv_b_tmp),
-                .proj_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.out_proj.weight", .{ vp, li })),
-                .proj_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.self_attn.out_proj.bias", .{ vp, li }), c.hidden_size),
-                .norm2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.layer_norm2.weight", .{ vp, li })),
-                .norm2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.layer_norm2.bias", .{ vp, li }), c.hidden_size),
-                .fc1_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.mlp.fc1.weight", .{ vp, li })),
-                .fc1_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.mlp.fc1.bias", .{ vp, li }), c.intermediate_size),
-                .fc2_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.mlp.fc2.weight", .{ vp, li })),
-                .fc2_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.encoder.layers.{d}.mlp.fc2.bias", .{ vp, li }), c.hidden_size),
-            };
-        }
-
-        // 4. SigLIP post_layernorm
-        self.post_ln_w = try self.uploadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.post_layernorm.weight", .{vp}));
-        self.post_ln_b = try self.uploadOptionalBiasBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.post_layernorm.bias", .{vp}), c.hidden_size);
-
-        // 5. Gemma3MultiModalProjector: (+1)-centered Gemma3RMSNorm + linear projection [out_H, V_H]
-        const gn_raw = try self.loadTensorBf16(ckpt, try std.fmt.bufPrint(&nb, "{s}.mm_soft_emb_norm.weight", .{mp}));
-        defer self.a.free(gn_raw);
-        for (gn_raw) |*v| v.* = f32ToBf16(1.0 + bf16ToF32(v.*));
-        self.gemma_norm_w_p1 = try self.allocUploadBf16(gn_raw);
-
-        const mp_hf_name = try std.fmt.bufPrint(&nb, "{s}.mm_input_projection_weight", .{mp});
-        var mp_alt_buf: [256]u8 = undefined;
-        const mp_mlx_name = try std.fmt.bufPrint(&mp_alt_buf, "{s}.mm_input_projection.weight", .{mp});
-        const mp_name = if (ckpt.getOptional(mp_hf_name) != null) mp_hf_name else mp_mlx_name;
-        const mp_t = try ckpt.get(mp_name);
-        const mp_vals = try dequantOrConvertToBf16(self.a, ckpt, mp_name, mp_t);
-        defer self.a.free(mp_vals);
-
-        // vit_linear_act expects W shaped [out_H, V_H]; HF mm_input_projection_weight is [V_H, out_H] -> transpose!
-        if (mp_t.rank == 2 and mp_t.shape[0] == c.hidden_size and mp_t.shape[1] == c.out_hidden_size) {
-            const transp = try self.a.alloc(u16, c.out_hidden_size * c.hidden_size);
-            defer self.a.free(transp);
-            for (0..c.hidden_size) |k| {
-                for (0..c.out_hidden_size) |n| {
-                    transp[n * c.hidden_size + k] = mp_vals[k * c.out_hidden_size + n];
-                }
-            }
-            self.gemma_proj_w = try self.allocUploadBf16(transp);
-        } else {
-            self.gemma_proj_w = try self.allocUploadBf16(mp_vals);
-        }
-    }
+    pub const loadGemma3Weights = @import("vision_weights.zig").Methods.loadGemma3Weights;
 
     /// Decode, resize, patch-pack, and encode an image from a local file path, `file://`, or base64 data URI.
-    pub fn encodeImage(self: *VisionEncoder, a: std.mem.Allocator, source: []const u8) !EncodedImage {
-        const raw_bytes = try img.loadImageSource(a, source);
-        defer a.free(raw_bytes);
-
-        const c = self.c;
-        if (c.kind == .qwen35_vl) {
-            const orig = try img.probeImageSize(raw_bytes);
-            const factor: u32 = @intCast(c.patch_size * c.spatial_merge_size);
-            const hw = img.smartResizeQwen(orig[1], orig[0], factor, c.min_pixels, c.max_pixels);
-            const rgb = try img.decodeAndResize(a, raw_bytes, hw[1], hw[0]);
-            defer rgb.deinit(a);
-            const patches = try img.packQwenPatches(a, rgb, @intCast(c.patch_size), @intCast(c.spatial_merge_size));
-            defer a.free(patches);
-            return self.encodePatches(a, patches, @intCast(hw[0] / c.patch_size), @intCast(hw[1] / c.patch_size));
-        } else {
-            const sz: u32 = @intCast(c.image_size);
-            const rgb = try img.decodeAndResize(a, raw_bytes, sz, sz);
-            defer rgb.deinit(a);
-            const patches = try img.packSiglipPatches(a, rgb, @intCast(c.patch_size));
-            defer a.free(patches);
-            const g: u32 = @intCast(c.image_size / c.patch_size);
-            return self.encodePatches(a, patches, g, g);
-        }
-    }
+    pub const encodeImage = @import("vision_forward.zig").Methods.encodeImage;
 
     /// Run the Metal ViT pipeline directly on pre-packed BF16 patches `[grid_h * grid_w, 3 * P * P]`.
-    pub fn encodePatches(self: *VisionEncoder, a: std.mem.Allocator, patches_bf16: []const u16, grid_h: u32, grid_w: u32) !EncodedImage {
-        const c = self.c;
-        const n_patches: usize = @as(usize, grid_h) * grid_w;
-        const vh = c.hidden_size;
-        const vi = c.intermediate_size;
-        const hd = c.headDim();
-        const out_h = c.out_hidden_size;
+    pub const encodePatches = @import("vision_forward.zig").Methods.encodePatches;
 
-        const out_tokens: usize = if (c.kind == .qwen35_vl)
-            n_patches / (c.spatial_merge_size * c.spatial_merge_size)
-        else
-            c.mm_tokens_per_image;
+    pub const dispatchLayerNorm = @import("vision_forward.zig").Methods.dispatchLayerNorm;
 
-        // Allocate temporary Metal work buffers for this image (removed from residency on exit)
-        const patch_buf = try self.ctx.allocBuffer(patches_bf16.len * 2);
-        defer self.ctx.freeBuffer(patch_buf);
-        @memcpy(patch_buf.slice(u16, patches_bf16.len), patches_bf16);
-
-        const x_buf = try self.ctx.allocBuffer(n_patches * vh * 2);
-        defer self.ctx.freeBuffer(x_buf);
-        const norm_buf = try self.ctx.allocBuffer(n_patches * vh * 2);
-        defer self.ctx.freeBuffer(norm_buf);
-        const qkv_buf = try self.ctx.allocBuffer(n_patches * 3 * vh * 2);
-        defer self.ctx.freeBuffer(qkv_buf);
-        const attn_buf = try self.ctx.allocBuffer(n_patches * vh * 2);
-        defer self.ctx.freeBuffer(attn_buf);
-        const mlp_buf = try self.ctx.allocBuffer(n_patches * vi * 2);
-        defer self.ctx.freeBuffer(mlp_buf);
-        const out_buf = try self.ctx.allocBuffer(out_tokens * out_h * 2);
-        defer self.ctx.freeBuffer(out_buf);
-
-        // Optional Qwen3.5-VL interpolated pos_embed + 2D Vision RoPE tables + merger scratch
-        var pos_buf: ?Buffer = null;
-        var cos_buf: ?Buffer = null;
-        var sin_buf: ?Buffer = null;
-        var merge_buf: ?Buffer = null;
-        defer {
-            if (pos_buf) |b| self.ctx.freeBuffer(b);
-            if (cos_buf) |b| self.ctx.freeBuffer(b);
-            if (sin_buf) |b| self.ctx.freeBuffer(b);
-            if (merge_buf) |b| self.ctx.freeBuffer(b);
-        }
-
-        if (c.kind == .qwen35_vl) {
-            const pb = try self.ctx.allocBuffer(n_patches * vh * 2);
-            pos_buf = pb;
-            self.computeQwenPosEmbed(pb.slice(u16, n_patches * vh), grid_h, grid_w);
-
-            const half_d = hd / 2;
-            const cb = try self.ctx.allocBuffer(n_patches * half_d * 4);
-            const sb = try self.ctx.allocBuffer(n_patches * half_d * 4);
-            cos_buf = cb;
-            sin_buf = sb;
-            self.computeQwenRopeTables(cb.slice(f32, n_patches * half_d), sb.slice(f32, n_patches * half_d), grid_h, grid_w);
-
-            const merged_dim = vh * c.spatial_merge_size * c.spatial_merge_size;
-            merge_buf = try self.ctx.allocBuffer(out_tokens * merged_dim * 2);
-        }
-
-        // Make temporary buffers visible to Metal 4 ResidencySet before encoding
-        self.ctx.commitResidency();
-
-        var cb = self.ctx.beginCommandBuffer();
-        var enc = cb.beginCompute();
-
-        // 1. Patch embedding linear projection -> x_buf [n_patches, vh]
-        self.dispatchLinear(&enc, patch_buf, self.patch_w, self.patch_b, x_buf, n_patches, vh, self.patch_k, self.patch_has_bias, 0, false);
-        enc.barrier();
-
-        // 2. Add 2D positional embedding
-        const pos_src = if (c.kind == .qwen35_vl) pos_buf.? else self.siglip_pos_w.?;
-        const total_x: u32 = @intCast(n_patches * vh);
-        enc.setPipeline(self.p_add);
-        enc.setBuffer(x_buf, 0, 0);
-        enc.setBuffer(pos_src, 0, 1);
-        enc.setValue(VitAddParams{ .count = total_x }, 2);
-        enc.dispatchThreads(.{ .width = total_x, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-        enc.barrier();
-
-        // 3. ViT transformer blocks
-        const attn_scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(hd)));
-        for (self.blocks) |blk| {
-            // norm1(x) -> norm_buf
-            self.dispatchLayerNorm(&enc, x_buf, blk.norm1_w, blk.norm1_b, norm_buf, n_patches, vh);
-            enc.barrier();
-
-            // qkv(norm_buf) -> qkv_buf [N, 3 * vh]
-            self.dispatchLinear(&enc, norm_buf, blk.qkv_w, blk.qkv_b, qkv_buf, n_patches, 3 * vh, vh, true, 0, false);
-            enc.barrier();
-
-            // Optional 2D Vision RoPE (Qwen3.5-VL)
-            if (c.kind == .qwen35_vl) {
-                enc.setPipeline(self.p_rope);
-                enc.setBuffer(qkv_buf, 0, 0);
-                enc.setBuffer(cos_buf.?, 0, 1);
-                enc.setBuffer(sin_buf.?, 0, 2);
-                enc.setValue(VitRopeParams{
-                    .seq_len = @intCast(n_patches),
-                    .num_heads = @intCast(c.num_heads),
-                    .head_dim = @intCast(hd),
-                }, 3);
-                enc.dispatchGroups(.{ .width = c.num_heads, .height = n_patches, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-                enc.barrier();
-            }
-
-            // Bidirectional self-attention -> attn_buf [N, vh]
-            enc.setPipeline(self.p_attn);
-            enc.setBuffer(qkv_buf, 0, 0);
-            enc.setBuffer(attn_buf, 0, 1);
-            enc.setValue(VitAttnParams{
-                .seq_len = @intCast(n_patches),
-                .num_heads = @intCast(c.num_heads),
-                .head_dim = @intCast(hd),
-                .scale = attn_scale,
-            }, 2);
-            enc.dispatchGroups(.{ .width = c.num_heads, .height = n_patches, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
-            enc.barrier();
-
-            // proj(attn_buf) + residual -> x_buf
-            self.dispatchLinear(&enc, attn_buf, blk.proj_w, blk.proj_b, x_buf, n_patches, vh, vh, true, 0, true);
-            enc.barrier();
-
-            // norm2(x) -> norm_buf
-            self.dispatchLayerNorm(&enc, x_buf, blk.norm2_w, blk.norm2_b, norm_buf, n_patches, vh);
-            enc.barrier();
-
-            // fc1(norm_buf) + gelu_pytorch_tanh -> mlp_buf
-            self.dispatchLinear(&enc, norm_buf, blk.fc1_w, blk.fc1_b, mlp_buf, n_patches, vi, vh, true, 1, false);
-            enc.barrier();
-
-            // fc2(mlp_buf) + residual -> x_buf
-            self.dispatchLinear(&enc, mlp_buf, blk.fc2_w, blk.fc2_b, x_buf, n_patches, vh, vi, true, 0, true);
-            enc.barrier();
-        }
-
-        // 4. Spatial merger / multimodal projector -> out_buf [out_tokens, out_h]
-        if (c.kind == .qwen35_vl) {
-            const merged_dim = vh * c.spatial_merge_size * c.spatial_merge_size;
-            if (self.merger_postshuffle) {
-                self.dispatchLayerNorm(&enc, x_buf, self.merger_norm_w.?, self.merger_norm_b.?, norm_buf, out_tokens, merged_dim);
-            } else {
-                self.dispatchLayerNorm(&enc, x_buf, self.merger_norm_w.?, self.merger_norm_b.?, norm_buf, n_patches, vh);
-            }
-            enc.barrier();
-
-            // linear_fc1 + exact GELU (act = 2) -> merge_buf [out_tokens, merged_dim]
-            self.dispatchLinear(&enc, norm_buf, self.merger_fc1_w.?, self.merger_fc1_b.?, merge_buf.?, out_tokens, merged_dim, merged_dim, true, 2, false);
-            enc.barrier();
-
-            // linear_fc2 -> out_buf [out_tokens, out_h]
-            self.dispatchLinear(&enc, merge_buf.?, self.merger_fc2_w.?, self.merger_fc2_b.?, out_buf, out_tokens, out_h, merged_dim, true, 0, false);
-            enc.barrier();
-        } else {
-            // SigLIP post_layernorm -> norm_buf [n_patches, vh]
-            self.dispatchLayerNorm(&enc, x_buf, self.post_ln_w.?, self.post_ln_b.?, norm_buf, n_patches, vh);
-            enc.barrier();
-
-            // AvgPool2d + Gemma3RMSNorm (+1-centered) -> attn_buf [out_tokens, vh]
-            const out_grid: u32 = @intFromFloat(@sqrt(@as(f64, @floatFromInt(out_tokens))));
-            const k_pool: u32 = grid_h / out_grid;
-            enc.setPipeline(self.p_pool_norm);
-            enc.setBuffer(norm_buf, 0, 0);
-            enc.setBuffer(self.gemma_norm_w_p1.?, 0, 1);
-            enc.setBuffer(attn_buf, 0, 2);
-            enc.setValue(VitPoolNormParams{
-                .in_grid = grid_h,
-                .out_grid = out_grid,
-                .k_pool = k_pool,
-                .dim = @intCast(vh),
-                .eps = c.layer_norm_eps,
-            }, 3);
-            enc.dispatchGroups(.{ .width = out_tokens, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-            enc.barrier();
-
-            // Multimodal linear projection -> out_buf [out_tokens, out_h] (no bias)
-            self.dispatchLinear(&enc, attn_buf, self.gemma_proj_w.?, self.patch_b, out_buf, out_tokens, out_h, vh, false, 0, false);
-            enc.barrier();
-        }
-
-        enc.end();
-        cb.commit();
-        try self.ctx.waitIdle();
-
-        const embs = try a.alloc(u16, out_tokens * out_h);
-        @memcpy(embs, out_buf.slice(u16, out_tokens * out_h));
-        return .{
-            .embs = embs,
-            .num_tokens = @intCast(out_tokens),
-            .hidden_size = @intCast(out_h),
-            .grid_h = grid_h,
-            .grid_w = grid_w,
-        };
-    }
-
-    fn dispatchLayerNorm(self: *const VisionEncoder, enc: *mtl.Encoder, x: Buffer, w: Buffer, b: Buffer, out: Buffer, rows: usize, dim: usize) void {
-        enc.setPipeline(self.p_ln);
-        enc.setBuffer(x, 0, 0);
-        enc.setBuffer(w, 0, 1);
-        enc.setBuffer(b, 0, 2);
-        enc.setBuffer(out, 0, 3);
-        enc.setValue(VitLnParams{ .rows = @intCast(rows), .dim = @intCast(dim), .eps = self.c.layer_norm_eps }, 4);
-        enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-    }
-
-    fn dispatchLinear(
-        self: *const VisionEncoder,
-        enc: *mtl.Encoder,
-        x: Buffer,
-        w: Buffer,
-        b: Buffer,
-        y: Buffer,
-        rows: usize,
-        n: usize,
-        k: usize,
-        has_bias: bool,
-        act: u32,
-        add_res: bool,
-    ) void {
-        enc.setPipeline(self.p_lin);
-        enc.setBuffer(x, 0, 0);
-        enc.setBuffer(w, 0, 1);
-        enc.setBuffer(b, 0, 2);
-        enc.setBuffer(y, 0, 3);
-        enc.setValue(VitLinearParams{
-            .rows = @intCast(rows),
-            .N = @intCast(n),
-            .K = @intCast(k),
-            .has_bias = if (has_bias) 1 else 0,
-            .act = act,
-            .add_res = if (add_res) 1 else 0,
-        }, 4);
-        enc.dispatchGroups(.{ .width = (n + 3) / 4, .height = (rows + 3) / 4, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
-    }
+    pub const dispatchLinear = @import("vision_forward.zig").Methods.dispatchLinear;
 
     /// Exact Qwen3.5-VL `fast_pos_embed_interpolate` permuted into 2x2 merge-block order (bh, bw, ih, iw).
-    fn computeQwenPosEmbed(self: *const VisionEncoder, dst: []u16, grid_h: u32, grid_w: u32) void {
-        const c = self.c;
-        const vh = c.hidden_size;
-        const side: usize = @intFromFloat(@round(@sqrt(@as(f64, @floatFromInt(c.num_position_embeddings)))));
-        const side_f: f64 = @floatFromInt(side - 1);
-        const ms = c.spatial_merge_size;
-        const mh = @as(usize, grid_h) / ms;
-        const mw = @as(usize, grid_w) / ms;
-
-        var p_idx: usize = 0;
-        for (0..mh) |bh| {
-            for (0..mw) |bw| {
-                for (0..ms) |ih| {
-                    for (0..ms) |iw| {
-                        const py = bh * ms + ih;
-                        const px = bw * ms + iw;
-                        const hy: f64 = if (grid_h > 1) (@as(f64, @floatFromInt(py)) * side_f) / @as(f64, @floatFromInt(grid_h - 1)) else 0.0;
-                        const wx: f64 = if (grid_w > 1) (@as(f64, @floatFromInt(px)) * side_f) / @as(f64, @floatFromInt(grid_w - 1)) else 0.0;
-                        const h0: usize = @intFromFloat(@floor(hy));
-                        const w0: usize = @intFromFloat(@floor(wx));
-                        const h1: usize = @min(h0 + 1, side - 1);
-                        const w1: usize = @min(w0 + 1, side - 1);
-                        const dh: f32 = @floatCast(hy - @as(f64, @floatFromInt(h0)));
-                        const dw: f32 = @floatCast(wx - @as(f64, @floatFromInt(w0)));
-
-                        const w00 = (1.0 - dh) * (1.0 - dw);
-                        const w01 = (1.0 - dh) * dw;
-                        const w10 = dh * (1.0 - dw);
-                        const w11 = dh * dw;
-
-                        const p00 = self.qwen_pos_f32[(h0 * side + w0) * vh ..][0..vh];
-                        const p01 = self.qwen_pos_f32[(h0 * side + w1) * vh ..][0..vh];
-                        const p10 = self.qwen_pos_f32[(h1 * side + w0) * vh ..][0..vh];
-                        const p11 = self.qwen_pos_f32[(h1 * side + w1) * vh ..][0..vh];
-                        const out_row = dst[p_idx * vh ..][0..vh];
-
-                        for (0..vh) |d| {
-                            out_row[d] = f32ToBf16(w00 * p00[d] + w01 * p01[d] + w10 * p10[d] + w11 * p11[d]);
-                        }
-                        p_idx += 1;
-                    }
-                }
-            }
-        }
-    }
+    pub const computeQwenPosEmbed = @import("vision_positions.zig").Methods.computeQwenPosEmbed;
 
     /// Exact Qwen3.5-VL 2D Vision RoPE cos/sin tables `[N, head_dim / 2]` in 2x2 merge-block order.
-    fn computeQwenRopeTables(self: *const VisionEncoder, cos_dst: []f32, sin_dst: []f32, grid_h: u32, grid_w: u32) void {
-        const c = self.c;
-        const hd = c.headDim();
-        const half_d = hd / 2;
-        const q_d = hd / 4;
-        var inv_freq: [64]f64 = @splat(0.0);
-        for (0..q_d) |i| {
-            inv_freq[i] = 1.0 / std.math.pow(f64, 10000.0, (2.0 * @as(f64, @floatFromInt(i))) / @as(f64, @floatFromInt(half_d)));
-        }
-
-        const ms = c.spatial_merge_size;
-        const mh = @as(usize, grid_h) / ms;
-        const mw = @as(usize, grid_w) / ms;
-        var p_idx: usize = 0;
-        for (0..mh) |bh| {
-            for (0..mw) |bw| {
-                for (0..ms) |ih| {
-                    for (0..ms) |iw| {
-                        const py: f64 = @floatFromInt(bh * ms + ih);
-                        const px: f64 = @floatFromInt(bw * ms + iw);
-                        const c_row = cos_dst[p_idx * half_d ..][0..half_d];
-                        const s_row = sin_dst[p_idx * half_d ..][0..half_d];
-                        for (0..q_d) |i| {
-                            const ay = py * inv_freq[i];
-                            const ax = px * inv_freq[i];
-                            c_row[i] = @floatCast(@cos(ay));
-                            s_row[i] = @floatCast(@sin(ay));
-                            c_row[q_d + i] = @floatCast(@cos(ax));
-                            s_row[q_d + i] = @floatCast(@sin(ax));
-                        }
-                        p_idx += 1;
-                    }
-                }
-            }
-        }
-    }
+    pub const computeQwenRopeTables = @import("vision_positions.zig").Methods.computeQwenRopeTables;
 };
 
 /// Convert BF16/F16/F32 or MLX affine-quantized U32 tensor to flat BF16 `[]u16`.
-fn dequantOrConvertToBf16(a: std.mem.Allocator, ckpt: *const st.Checkpoint, name: []const u8, t: st.Tensor) ![]u16 {
+pub fn dequantOrConvertToBf16(a: std.mem.Allocator, ckpt: *const st.Checkpoint, name: []const u8, t: st.Tensor) ![]u16 {
     if (t.dtype == .bf16) {
         const src = t.asSlice(u16);
         const out = try a.alloc(u16, src.len);

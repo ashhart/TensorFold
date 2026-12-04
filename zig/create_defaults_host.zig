@@ -1,5 +1,8 @@
 //! create(T) applies no field default: each site here writes `v.* = .{...}`, loops defaultValue, or sets each one.
 const std = @import("std");
+const scan = @import("create_defaults_scan.zig");
+const closing = scan.closing;
+const functionEnd = scan.functionEnd;
 
 const Site = struct { file: []const u8, src: []const u8, sig: []const u8, v: []const u8, decl: []const u8, ty: []const u8 };
 
@@ -94,20 +97,6 @@ fn code(a: std.mem.Allocator, src: []const u8) ![]u8 {
         }
     }
     return out;
-}
-
-/// The index just past the `}` closing the `{` at `open`.
-fn closing(c: []const u8, open: usize) !usize {
-    var depth: usize = 0;
-    for (c[open..], open..) |ch, i| switch (ch) {
-        '{' => depth += 1,
-        '}' => {
-            depth -= 1;
-            if (depth == 0) return i + 1;
-        },
-        else => {},
-    };
-    return error.Unbalanced;
 }
 
 /// A struct field's name and its declared default (trimmed).
@@ -207,11 +196,11 @@ fn body(c: []const u8, src: []const u8, sig: []const u8) ![]const u8 {
     return error.NoBody;
 }
 
-/// Whether `text` holds `v` as a whole name (not after a letter, digit, `_` or `.`) followed by `rest`.
+/// Whether `text` holds `v` as a whole name (not after a letter, digit or `_`) followed by `rest`.
 fn named(text: []const u8, v: []const u8, rest: []const u8) bool {
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, text, at, v)) |i| : (at = i + 1) {
-        if (i > 0 and (std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_' or text[i - 1] == '.')) continue;
+        if (i > 0 and (std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_')) continue;
         var j = i + v.len;
         if (!std.mem.startsWith(u8, text[j..], rest)) continue;
         j += rest.len;
@@ -245,7 +234,7 @@ fn missingIn(a: std.mem.Allocator, b: []const u8, v: []const u8, fields: []const
 fn wholeSet(b: []const u8, v: []const u8) bool {
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, b, at, v)) |i| : (at = i + 1) {
-        if (i > 0 and (std.ascii.isAlphanumeric(b[i - 1]) or b[i - 1] == '_' or b[i - 1] == '.')) continue;
+        if (i > 0 and (std.ascii.isAlphanumeric(b[i - 1]) or b[i - 1] == '_')) continue;
         const rest = b[i + v.len ..];
         if (!std.mem.startsWith(u8, rest, ".* = ")) continue;
         if (!std.mem.startsWith(u8, std.mem.trimStart(u8, rest[".* = ".len..], " "), "undefined")) return true;
@@ -293,20 +282,6 @@ fn inTest(c: []const u8, at: usize) !bool {
         return try closing(c, open) > at; // tests don't nest, so the nearest one decides
     }
     return false;
-}
-
-/// The index of the `}` closing the block that holds `from`, or the source's end.
-fn blockEnd(c: []const u8, from: usize) usize {
-    var depth: usize = 0;
-    for (c[from..], from..) |ch, i| switch (ch) {
-        '{' => depth += 1,
-        '}' => {
-            if (depth == 0) return i;
-            depth -= 1;
-        },
-        else => {},
-    };
-    return c.len;
 }
 
 /// Where `src` imports `ty` from: `const ty = @import("f.zig").ty;` or `const ty = m.ty;` with `m` imported.
@@ -365,7 +340,7 @@ fn walkFile(a: std.mem.Allocator, path: []const u8, src: []const u8, imports: an
             try found.append(a, .{ .line = line, .ty = ty, .missing = all });
             continue;
         };
-        const missing = try missingIn(a, c[k..blockEnd(c, k)], v, fields.items);
+        const missing = try missingIn(a, c[k..functionEnd(c, i)], v, fields.items);
         if (missing.items.len > 0) try found.append(a, .{ .line = line, .ty = ty, .missing = missing });
     }
     return checked;
@@ -526,6 +501,22 @@ test "create defaults control: the walk flags unset defaults, and skips tests, w
         \\fn handed(gpa: Alloc) !*Thing {
         \\    return try gpa.create(Thing);
         \\}
+        \\fn nested(gpa: Alloc, ok: bool) !*Thing {
+        \\    var n: *Thing = undefined;
+        \\    if (ok) {
+        \\        n = try gpa.create(Thing);
+        \\    }
+        \\    n.a = 1;
+        \\    n.b = null;
+        \\    n.c = 7;
+        \\    return n;
+        \\}
+        \\fn chained(gpa: Alloc, box: *Box) !void {
+        \\    const m = try gpa.create(Thing);
+        \\    box.m.* = .{ .a = 1 };
+        \\    const m2 = try gpa.create(Thing);
+        \\    m2.a = 1;
+        \\}
         \\test "a test's create is not served" {
         \\    const t = try gpa.create(Thing);
         \\    t.a = 1;
@@ -534,12 +525,13 @@ test "create defaults control: the walk flags unset defaults, and skips tests, w
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var found: std.ArrayList(Found) = .empty;
-    try std.testing.expectEqual(@as(usize, 6), try walkFile(arena.allocator(), "inline", src, Stub{}, &found));
+    try std.testing.expectEqual(@as(usize, 9), try walkFile(arena.allocator(), "inline", src, Stub{}, &found));
     const want = [_]struct { line: usize, missing: []const []const u8 }{
         .{ .line = 8, .missing = &.{"b"} }, // c set by hand, b not
         .{ .line = 21, .missing = &.{"c"} }, // zeroing applies b's null, not c's 7
         .{ .line = 27, .missing = &.{"c"} }, // `= undefined` is no whole write
         .{ .line = 34, .missing = &.{ "b", "c" } }, // handed on as create left it
+        .{ .line = 49, .missing = &.{ "b", "c" } }, // a second create still reports its own unset fields
     };
     try std.testing.expectEqual(want.len, found.items.len);
     for (want, found.items) |w, f| {

@@ -94,6 +94,7 @@ test {
     _ = @import("drafted_copy_test.zig");
     _ = @import("root_copy_test.zig");
     _ = @import("drafted_grammar_test.zig");
+    _ = @import("drafted_mask_hook_test.zig");
     _ = @import("windows_grammar_test.zig");
     _ = @import("windows_chances_test.zig");
     _ = @import("grammar_time_test.zig");
@@ -113,6 +114,7 @@ test {
     _ = @import("granted_reservation_test.zig");
     _ = @import("rollback_test.zig");
     _ = @import("conformance_test.zig");
+    _ = @import("draft_replay_test.zig");
     _ = @import("invariance_fake.zig");
 }
 

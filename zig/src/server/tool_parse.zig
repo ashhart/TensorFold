@@ -237,7 +237,14 @@ pub fn openCall(text: []const u8) ?usize {
             pos = code.skip_end;
             continue;
         }
-        pos = (tool_json_close.find(text, s + 11) orelse break s) + 12;
+        const e = tool_json_close.find(text, s + 11);
+        // a nearer opener claims the closer (or the tail when none): this opener is its text (#6031)
+        if (bounds.openedBefore(text, s + 11, e orelse text.len, "<tool_call>", true, &code)) |n| {
+            pos = n;
+            code.jumpTo(pos);
+            continue;
+        }
+        pos = (e orelse break s) + 12;
         code.jumpTo(pos);
     } else null;
 }
