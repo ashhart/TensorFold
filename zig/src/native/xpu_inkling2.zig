@@ -11,6 +11,9 @@ pub const refuse_only = !live;
 
 const live = @import("xpu_engine_options").inkling2;
 
+/// Whether the row reads pictures (--vision): when the engine is built.
+pub const pictures = live;
+
 /// The open with its own backend (the lane host calls it with the window it settled).
 pub fn openOwn(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, problem: *[]const u8) !?api.Opened {
     return if (live) @import("xpu_inkling2_host.zig").open(a, gpa, io, o, window, problem) else unreachable;
