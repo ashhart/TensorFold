@@ -128,7 +128,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer k.experts.unload();
                 k.rows = try cuda.Module.load(d, cuda.kernels.experts_rows);
                 errdefer k.rows.unload();
-                k.batch = try cuda.Module.load(d, cuda.kernels.flashnext_batch);
+                k.batch = try cuda.Module.load(d, if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_batch_qwen4 else cuda.kernels.flashnext_batch);
                 errdefer k.batch.unload();
                 k.lane = try k.qmm.function(cubin_qmm);
                 try k.lane.allowDynamicShared(qmm_smem);

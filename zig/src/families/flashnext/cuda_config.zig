@@ -8,6 +8,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const gdn = @import("cuda_gdn.zig").NS(S);
         const widths = @import("cuda_widths.zig").NS(S);
+        const h = @import("cuda_config_helpers.zig");
+        const rope_mod = @import("cuda_config_rope.zig").NS(S);
 
         /// One config field and the value the kernels and buffers assume.
         const Want = struct { name: []const u8, value: i64 };
@@ -37,12 +39,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         };
 
         /// RoPE's base: Scratch.inv's 10,000,000 (the Python engine's default when the config names none).
-        pub const rope_theta: f64 = 10_000_000;
+        pub const rope_theta: f64 = rope_mod.rope_theta;
         /// The rotated share of a head: 64 of 256 features, `wt.half` pairs.
-        pub const partial_rotary: f64 = @as(f64, @floatFromInt(2 * wt.half)) / @as(f64, @floatFromInt(wt.head_dim));
+        pub const partial_rotary: f64 = rope_mod.partial_rotary;
 
         /// Settings the kernels fix, absent meaning the value they assume: a whole number, a float, a word or a flag.
-        const Fixed = struct { name: []const u8, value: union(enum) { int: i64, float: f64, word: []const u8, flag: bool } };
+        const Fixed = h.Fixed;
 
         /// The text config's semantic settings the evaluation hard-codes.
         const fixed = [_]Fixed{
@@ -61,38 +63,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             .{ .name = "ngram_size", .value = .{ .int = 3 } },
         };
 
-        fn int(o: std.json.ObjectMap, name: []const u8) ?i64 {
-            const v = o.get(name) orelse return null;
-            return if (v == .integer) v.integer else null;
-        }
-
-        fn float(v: std.json.Value) ?f64 {
-            return switch (v) {
-                .integer => |i| @floatFromInt(i),
-                .float => |f| f,
-                else => null,
-            };
-        }
-
-        fn object(o: std.json.ObjectMap, name: []const u8) ?std.json.ObjectMap {
-            const v = o.get(name) orelse return null;
-            return if (v == .object) v.object else null;
-        }
-
+        const int = h.int;
+        const float = h.float;
+        const object = h.object;
         /// A value present and not null.
-        fn given(o: std.json.ObjectMap, name: []const u8) ?std.json.Value {
-            const v = o.get(name) orelse return null;
-            return if (v == .null) null else v;
-        }
-
-        fn holds(v: std.json.Value, want: @FieldType(Fixed, "value")) bool {
-            return switch (want) {
-                .int => |i| v == .integer and v.integer == i,
-                .float => |f| float(v) == f,
-                .word => |w| v == .string and std.mem.eql(u8, v.string, w),
-                .flag => |b| v == .bool and v.bool == b,
-            };
-        }
+        const given = h.given;
+        const holds = h.holds;
 
         /// The first config value that differs from what the CUDA path serves, or null when every one matches.
         pub fn mismatch(text: std.json.ObjectMap, quant: ?std.json.ObjectMap) ?[]const u8 {
@@ -122,7 +98,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return semantics(text);
         }
 
-        pub const Mode = enum { affine, modelopt, tfq3 };
+        pub const Mode = enum { affine, modelopt, tfq3, fp8 };
 
         fn tfq3Mismatch(text: std.json.ObjectMap, quant: ?std.json.ObjectMap) ?[]const u8 {
             if (quant) |q| {
@@ -162,6 +138,26 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (declared(entries, layer, prefix, &.{if (linear) "out_proj" else "o_proj"}) == null) return "quantization_config.attention_projection";
             }
             return null;
+        }
+
+        /// FP8 is the official Qwen4-35B-A3B export; Flash Next's are modelopt/affine/tfq3.
+        pub fn fp8Admitted() bool {
+            return flashnext_geom.admitsFp8(S);
+        }
+
+        pub fn isFp8(qc: ?std.json.ObjectMap) bool {
+            const q = qc orelse return false;
+            const m = q.get("quant_method") orelse return false;
+            return holds(m, .{ .word = "fp8" });
+        }
+
+        /// The FP8 checkpoint: block FP8 E4M3, 128x128 weight_scale_inv, dynamic activations.
+        pub fn fp8Mismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
+            if (!holds(quant.get("quant_method") orelse return "quantization_config.quant_method", .{ .word = "fp8" })) return "quantization_config.quant_method";
+            if (given(quant, "kv_cache_quant_algo") != null) return "quantization_config.kv_cache_quant_algo";
+            const bs = given(quant, "weight_block_size") orelse return "quantization_config.weight_block_size";
+            if (bs != .array or bs.array.items.len != 2 or !holds(bs.array.items[0], .{ .int = 128 }) or !holds(bs.array.items[1], .{ .int = 128 })) return "quantization_config.weight_block_size";
+            return geometry(text);
         }
 
         /// One loaded projection's parts: all MXFP8/32, or none listed (BF16); null when mixed or another format.
@@ -205,19 +201,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return null;
         }
 
-        /// RoPE as the kernels apply it: base 10,000,000 on 64 of 256 features, no scaling (text positions only).
-        fn rope(text: std.json.ObjectMap) ?[]const u8 {
-            if (given(text, "rope_scaling") != null) return "rope_scaling";
-            const params = object(text, "rope_parameters");
-            const theta = (if (params) |p| given(p, "rope_theta") else null) orelse given(text, "rope_theta");
-            if (theta) |v| if (float(v) != rope_theta) return "rope_theta";
-            const partial = (if (params) |p| given(p, "partial_rotary_factor") else null) orelse given(text, "partial_rotary_factor");
-            if (partial) |v| if (float(v) != partial_rotary) return "partial_rotary_factor";
-            const p = params orelse return null;
-            for ([_][]const u8{ "rope_type", "type" }) |name| if (given(p, name)) |v| if (!holds(v, .{ .word = "default" })) return "rope_parameters.rope_type";
-            if (given(p, "factor")) |v| if (float(v) != 1) return "rope_parameters.factor";
-            return null;
-        }
+        const rope = rope_mod.rope;
 
         /// Reads `dir`/config.json; error.UnsupportedCheckpoint names the field in a log line when one differs.
         pub fn check(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !void {
@@ -238,11 +222,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const text = textOf(root);
             const quant = if (root.get("quantization")) |v| (if (v == .object) v.object else null) else null;
             const is_tfq3 = @import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, dir);
-            const selected: Mode = if (is_tfq3) .tfq3 else if (quant != null) .affine else .modelopt;
+            const qc = object(root, "quantization_config");
+            const selected: Mode = if (is_tfq3) .tfq3 else if (quant != null) .affine else if (fp8Admitted() and isFp8(qc)) .fp8 else .modelopt;
             var field = switch (selected) {
                 .tfq3 => tfq3Mismatch(text, quant),
                 .affine => mismatch(text, quant),
-                .modelopt => if (object(root, "quantization_config")) |q| modeloptMismatch(text, q) else "quantization",
+                .modelopt => if (qc) |q| modeloptMismatch(text, q) else "quantization",
+                .fp8 => if (qc) |q| fp8Mismatch(text, q) else "quantization",
             };
             if (field == null) if (given(root, "tie_word_embeddings")) |v| if (!holds(v, .{ .flag = false })) {
                 field = "tie_word_embeddings";
@@ -584,6 +570,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try p.put(a, "group_size", .{ .integer = 32 });
             const name = try std.fmt.allocPrint(a, "model.language_model.layers.{d}.{s}.{s}", .{ layer, prefix, part });
             try entries.put(a, name, .{ .object = p });
+        }
+
+        test "fp8 is admitted only with the qwen4_moe set, and a wrong block shape is refused" {
+            var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+            defer arena.deinit();
+            const gpa = arena.allocator();
+            try std.testing.expect(!fp8Admitted()); // flashnext: no fp8 export
+            try std.testing.expect(flashnext_geom.admitsFp8(flashnext_geom.qwen4_moe));
+            try std.testing.expect(!isFp8(null));
+            var qc: std.json.ObjectMap = .empty;
+            try std.testing.expect(!isFp8(qc));
+            try qc.put(gpa, "quant_method", .{ .string = "fp8" });
+            try std.testing.expect(isFp8(qc));
+            // a missing weight_block_size is refused before any geometry read
+            try std.testing.expectEqualStrings("quantization_config.weight_block_size", fp8Mismatch(.empty, qc).?);
         }
 
         test {

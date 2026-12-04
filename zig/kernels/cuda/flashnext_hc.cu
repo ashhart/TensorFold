@@ -178,7 +178,7 @@ __device__ __forceinline__ void hc_writeback_norm(const __nv_bfloat16* H, __nv_b
         }
 }
 
-// Flash Next's shape: 2560 columns (10 slices), 4 streams.
+// Column slices and streams come from flashnext_shape.cuh: 10 slices for Flash Next, 8 for Qwen4-35B-A3B.
 extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm0(const __nv_bfloat16* H, float* PSS, const float* SCALE, __nv_bfloat16* NORM, float eps) {
     hc_writeback_norm<0, FLASHNEXT_HC_NC, FLASHNEXT_STREAMS>(H, nullptr, PSS, nullptr, nullptr, nullptr, nullptr, SCALE, NORM, 0, eps, 0, 1, 1);
 }

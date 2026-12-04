@@ -76,12 +76,15 @@ pub const kernels = [_]Kernel{
     .{ .name = "train_attn", .flags = &.{"-O3"} },
     .{ .name = "flashnext_train", .flags = &.{"-O3"} },
     .{ .name = "flashnext_gdn", .flags = &.{ "-O3", "--fmad=false" } }, // qwen4_exp/cuda/gdn.cu chain, one row
+    .{ .name = "flashnext_gdn_qwen4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NV=32" }, .src = "flashnext_gdn" }, // the same chain at Qwen4-35B-A3B's 32 value heads
     .{ .name = "flashnext_batch", .flags = &.{ "-O3", "--fmad=false" } }, // ours: Flash Next's batched prompt pass glue
+    .{ .name = "flashnext_batch_qwen4", .flags = &.{ "-O3", "--fmad=false", "-DFLASHNEXT_NV=32" }, .src = "flashnext_batch" }, // the same pass at 32 value heads
     .{ .name = "flashnext_mtp", .flags = &.{"-O3"} }, // ours: Flash Next's MTP drafts, a row's best score and log-sum-exp
     .{ .name = "qmm", .flags = &.{"-O3"} }, // cuda/kernels/qmm.py lane matmul, groups of 32
     .{ .name = "experts_rows", .flags = &.{"-O3"} }, // experts.cu's decode sums over a window or prompt chunk's rows
     .{ .name = "route_rows", .flags = glue }, // ours: router logits and softmax top-k rows (cuda/route_rows.zig)
     .{ .name = "flashnext_hc", .flags = glue }, // ours: Flash Next's hyper-connection and n-gram glue
+    .{ .name = "flashnext_hc_qwen4", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_DIMS=2048" }, .src = "flashnext_hc" }, // the same glue at 2048 columns (8 slices)
     .{ .name = "flashnext_attn", .flags = glue }, // ours: Flash Next's attention glue and its indexer's pooling and scores
     .{ .name = "experts3", .flags = &.{"-O3"} }, // ours: 3-bit experts on experts.cu's steps, nibble words from planes
     .{ .name = "experts3_prefill", .flags = &.{"-O3"} },

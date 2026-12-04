@@ -122,7 +122,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (!cuda.kernels.available) return error.BuiltWithoutKernels;
                 var g: Glue = undefined;
                 g.mixed = mixedFromEnv();
-                g.hc = try cuda.Module.load(d, cuda.kernels.flashnext_hc);
+                g.hc = try cuda.Module.load(d, if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_hc_qwen4 else cuda.kernels.flashnext_hc);
                 errdefer g.hc.unload();
                 g.attn = try cuda.Module.load(d, cuda.kernels.flashnext_attn);
                 errdefer g.attn.unload();
