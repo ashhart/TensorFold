@@ -255,9 +255,14 @@ pub fn attnProj(self: anytype, at: At, pn: usize) !void {
     try lora(self, at, .qsa_v, s.mixed, dims, s.proj, pn, q + k, .bf16_add);
 }
 
-/// The out projection's LoRA (DeltaNet out_proj or attention o_proj) added into part's first fp32 K slice.
+/// The out projection's LoRA (DeltaNet out_proj or attention o_proj) added once its K slices are one fp32 sum.
 pub fn outProj(self: anytype, at: At, x: u64, linear: bool) !void {
     const t: la.Target = if (linear) .gdn_out else .qsa_o;
+    // the lane tile leaves out_sk slices, the prompt tile one fold: sum first so a cut equals 64 rows
+    if (self.out_slices > 1) {
+        try self.sumSlices(self.s.part, self.s.part, false, self.rows * dims, self.out_slices);
+        self.out_slices = 1;
+    }
     try lora(self, at, t, x, la.targetDims(t)[0], self.s.part, dims, 0, .f32_add);
 }
 
