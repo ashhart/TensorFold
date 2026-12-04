@@ -287,6 +287,8 @@ reports the setting's own value, does not count as logging.
 | `TF_CUDA_SEGMENTS` | release, tool, test | other |
 | `TF_CUDA_TEST_ATTN_MT2` | release, tool, test | other |
 | `TF_CUDA_TEST_MLP128` | release, tool, test | other |
+| `TF_DENSE_DECODE_GRAPH` | release, tool, test | other |
+| `TF_DENSE_FAST_ATTN` | release, tool, test | other |
 | `TF_DENSE_PROMPT_BF16` | release, tool, test | other |
 | `TF_DFLASH_GRAPH` | release, tool, test | other |
 | `TF_DFLASH_QL_SPAN` | release, tool, test | other |
