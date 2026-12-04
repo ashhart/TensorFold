@@ -106,11 +106,13 @@ pub const Open = struct {
     vision: ?VisionOpen = null,
     /// --loops: passes over a looped model's recurrent block (Dory's; null: the checkpoint's own count).
     loops: ?u32 = null,
+    /// --loop-adapter: a Looped Qwen3.8-Flash-Next overlay (Flash Next on CUDA); --loop-passes its passes (null: 2).
+    loop_adapter: ?[]const u8 = null,
+    loop_passes: ?u32 = null,
     /// --myelin: live self-evolving Metal 4 kernel synthesis, 0-ULP verification, and hot-swap runtime.
     myelin: bool = false,
     myelin_cache_dir: ?[]const u8 = null,
     myelin_no_cache: bool = false,
     /// --myelin-day0: Day-0 serves a model type no Metal engine claims, if its config and tensors pass day0_admit.zig.
     myelin_day0: bool = false,
-    loop_adapter: ?[]const u8 = null, // a looped adapter file, its .json beside it; only the memory preflight reads it
 };
