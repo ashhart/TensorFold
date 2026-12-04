@@ -49,6 +49,7 @@ pub fn down(pass: anytype, st: cuda.Stream, input: u64, native: anytype, n: usiz
         if (w.n == dims and cuda.qmmf_shared.eligible(pass.k.native_lane, n, w, native.shared_width, s.slots * dims))
             return pass.k.native_lane.matmulF32Strided(st, input, native.shared_width, n, w, s.y + (s.slots - 1) * dims * 4, s.slots * dims);
     }
+    if (native.shared[2].affine8) |a8| if (a8.n != dims) return error.UnexpectedTensor;
     const glue = pass.tri.own orelse return error.NativeGlueRequired;
     try pass.k.projectionMatmul(st, input, native.shared_width, n, native.shared[2], s.shared_out, s.native_part, .f32);
     try glue.sharedScatter(st, s.shared_out, s.y, n, dims, s.slots);

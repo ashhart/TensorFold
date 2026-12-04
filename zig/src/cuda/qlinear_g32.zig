@@ -31,13 +31,18 @@ pub fn packWords(a: *const qlinear.AffineNKernels, s: Stream, words: u64, n: usi
     try launch_.launch(a.pack8_g32_fn, .{ .grid = .{ .x = @intCast((total + 255) / 256) }, .block = .{ .x = 256 } }, s, &g);
 }
 
-/// Group-32 8-bit decode over any `rows` (16-row tiles via grid.y): bit-exact with `prompt`, BF16 or FP32 out.
+/// K slices matching qmmf.splitK when k is a multiple of 64 (so native g32 matches BF16 qmmf bit-for-bit).
+pub fn splitK(n: usize, k: usize) usize {
+    return if (k % 64 == 0) qlinear.splitK(n, k) else qlinear.splitKGroup(n, k, 32);
+}
+
+/// Group-32 8-bit decode over `rows` into contiguous row-major `out` [rows, q.n] (stride q.n); bit-exact with `prompt`.
 pub fn decode(a: *const qlinear.AffineNKernels, s: Stream, x: u64, ldx: usize, q: qlinear.AffineN, out: u64, rows: usize, f32_out: bool) !void {
-    if (q.bits != 8 or q.group != 32 or q.k == 0 or q.k % 32 != 0) return error.UnsupportedShape;
+    if (q.bits != 8 or q.group != 32 or q.n == 0 or q.k == 0 or q.k % 32 != 0) return error.UnsupportedShape;
     if (rows == 0) return;
     const fi: usize = @intFromBool(f32_out);
     const actual_ldx = if (ldx == 0) q.k else ldx;
-    const sk = qlinear.splitKGroup(q.n, q.k, 32);
+    const sk = splitK(q.n, q.k);
     const tiles = (q.n + 63) / 64;
     const row_tiles = (rows + 15) / 16;
     const part: qlinear.GemvPart = .{ .w = q.w, .scales = q.s, .biases = q.b, .out = out, .n = int(q.n), .npad = int(q.npad), .sk = int(sk), .tiles = int(tiles) };
@@ -77,13 +82,13 @@ pub fn decode(a: *const qlinear.AffineNKernels, s: Stream, x: u64, ldx: usize, q
     try launch_.launch(a.g32_gemv_fns[fi], cfg, s, &g);
 }
 
-/// Group-32 8-bit prompt GEMM (128x128 for sk == 1, 64x128 folded for sk > 1): bit-exact with `decode`.
+/// Group-32 8-bit prompt GEMM into contiguous row-major `out` [rows, q.n] (stride q.n); bit-exact with `decode`.
 pub fn prompt(a: *const qlinear.AffineNKernels, s: Stream, x: u64, ldx: usize, q: qlinear.AffineN, out: u64, rows: usize, f32_out: bool) !void {
-    if (q.bits != 8 or q.group != 32 or q.k == 0 or q.k % 32 != 0) return error.UnsupportedShape;
+    if (q.bits != 8 or q.group != 32 or q.n == 0 or q.k == 0 or q.k % 32 != 0) return error.UnsupportedShape;
     if (rows == 0) return;
     const fi: usize = @intFromBool(f32_out);
     const actual_ldx = if (ldx == 0) q.k else ldx;
-    const sk = qlinear.splitKGroup(q.n, q.k, 32);
+    const sk = splitK(q.n, q.k);
     const bm: usize = if (sk > 1) 64 else 128;
     const rows_t = (rows + bm - 1) / bm;
     const band = (12 << 20) / (bm * q.k * 2);
@@ -105,14 +110,56 @@ pub fn matmul(a: *const qlinear.AffineNKernels, s: Stream, x: u64, ldx: usize, q
 }
 
 test "group-32 splitK and layout cover Flash Next shapes" {
-    try std.testing.expectEqual(@as(usize, 8), qlinear.splitKGroup(324, 10240, 32));
-    try std.testing.expectEqual(@as(usize, 8), qlinear.splitKGroup(640, 2560, 32));
-    try std.testing.expectEqual(@as(usize, 2), qlinear.splitKGroup(2560, 640, 32));
-    try std.testing.expectEqual(@as(usize, 8), qlinear.splitKGroup(2560, 6144, 32));
-    try std.testing.expectEqual(@as(usize, 1), qlinear.splitKGroup(10240, 320, 32));
-    try std.testing.expectEqual(@as(usize, 1), qlinear.splitKGroup(248320, 2560, 32));
+    try std.testing.expectEqual(@as(usize, 8), splitK(324, 10240));
+    try std.testing.expectEqual(@as(usize, 4), splitK(640, 2560));
+    try std.testing.expectEqual(@as(usize, 1), splitK(2560, 640));
+    try std.testing.expectEqual(@as(usize, 8), splitK(2560, 6144));
+    try std.testing.expectEqual(@as(usize, 1), splitK(10240, 320));
+    try std.testing.expectEqual(@as(usize, 1), splitK(248320, 2560));
     const lg = qlinear.AffineN.layoutGroup(324, 10240, 8, 32);
     try std.testing.expectEqual(@as(usize, 384), lg.npad);
     try std.testing.expectEqual(@as(usize, 384 * 10240), lg.words);
     try std.testing.expectEqual(@as(usize, (10240 / 32) * 384 * 2), lg.scales);
+}
+
+fn bf16FromF32(v: f32) u16 {
+    const bits: u32 = @bitCast(v);
+    const round = 0x7FFF + ((bits >> 16) & 1);
+    return @truncate((bits + round) >> 16);
+}
+
+fn f32FromBf16(b: u16) f32 {
+    return @bitCast(@as(u32, b) << 16);
+}
+
+test "byte_pair sm_90 sub and sm_80 fma bit-hack match reference for all 256 bytes and dual >=128 lanes" {
+    const pairs = [_][2]u8{ .{ 0, 0 }, .{ 127, 128 }, .{ 128, 128 }, .{ 200, 255 }, .{ 255, 128 } };
+    for (0..256) |q_idx| {
+        const q: u8 = @intCast(q_idx);
+        const q_hi: u8 = @intCast(255 - q_idx);
+        const p: u32 = @as(u32, q) | (@as(u32, q_hi) << 16);
+        const t: u32 = (p & 0x007F007F) | 0x43004300;
+        const c: u32 = ((~p) & 0x00800080) * 0x86;
+        const c_neg: u32 = c | 0x80008000;
+        for ([_]u5{ 0, 16 }) |sh| {
+            const lane_q: u32 = (p >> sh) & 0xFF;
+            const ref_f: f32 = @as(f32, @bitCast(@as(u32, 0x4B000000) | lane_q)) - 8388608.0;
+            const want: u16 = bf16FromF32(ref_f);
+            const t_f = f32FromBf16(@truncate(t >> sh));
+            const c_f = f32FromBf16(@truncate(c >> sh));
+            const cn_f = f32FromBf16(@truncate(c_neg >> sh));
+            try std.testing.expectEqual(want, bf16FromF32(t_f - c_f));
+            try std.testing.expectEqual(want, bf16FromF32(@mulAdd(f32, t_f, 1.0, cn_f)));
+        }
+    }
+    for (pairs) |pair| {
+        const p: u32 = @as(u32, pair[0]) | (@as(u32, pair[1]) << 16);
+        const t: u32 = (p & 0x007F007F) | 0x43004300;
+        const c_neg: u32 = (((~p) & 0x00800080) * 0x86) | 0x80008000;
+        for ([_]u5{ 0, 16 }) |sh| {
+            const want = bf16FromF32(@floatFromInt((p >> sh) & 0xFF));
+            const got = bf16FromF32(@mulAdd(f32, f32FromBf16(@truncate(t >> sh)), 1.0, f32FromBf16(@truncate(c_neg >> sh))));
+            try std.testing.expectEqual(want, got);
+        }
+    }
 }

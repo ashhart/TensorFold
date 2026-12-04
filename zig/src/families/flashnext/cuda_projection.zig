@@ -108,6 +108,7 @@ pub const Affine8Packer = struct {
             defer raw_b.free();
             p.s = try cuda.DeviceBuffer.alloc(self.d, lay.scales);
             p.b = try cuda.DeviceBuffer.alloc(self.d, lay.scales);
+            // tf_transpose_pad16 bounds-checks col < n and zero-fills rows n..npad-1.
             const cells = @as(u64, kg) * lay.npad;
             const cfg: cuda.Config = .{ .grid = .{ .x = @intCast((cells + 255) / 256) }, .block = .{ .x = 256 } };
             var gs: cuda.Args = .{};
