@@ -118,11 +118,12 @@ void main() {
   uint x_vecs = p.lhs_offset / ACT_ELEMS + m * (p.matrix_k / ACT_ELEMS);
   uint w_vecs = p.rhs_offset / 4u + tile * vectors * 32u + lane;
   uint sb_base = p.aux_offset + tile * groups * 32u + lane;
+  uint b_base = p.aux_size + tile * groups * 32u + lane;
 
   float acc = 0.0;
   for (uint g = 0u; g < groups; ++g) {
     float s = uintBitsToFloat(uint(scales.values[sb_base + g * 32u]) << 16u);
-    float b = uintBitsToFloat(uint(biases.values[sb_base + g * 32u]) << 16u);
+    float b = uintBitsToFloat(uint(biases.values[b_base + g * 32u]) << 16u);
     // Vector j covers codes 32*j..32*j+31 of the group: group g is j = 2g, 2g+1.
     for (uint j = 0u; j < 2u; ++j) {
       uvec4 packed_codes = input_w.values[w_vecs + (g * 2u + j) * 32u];

@@ -104,6 +104,7 @@ void main() {
   // Both columns share tile; their lanes sit sub and sub + 16 apart.
   uint w_base = p.rhs_offset / 4u + tile * vectors * 32u + sub;
   uint sb_base = p.aux_offset + tile * groups * 32u + sub;
+  uint b_base = p.aux_size + tile * groups * 32u + sub;
   uint x_vecs = p.lhs_offset / 8u + m0 * (p.matrix_k / 8u);
 
   float acc0[4];
@@ -120,9 +121,9 @@ void main() {
     uvec4 w1v0 = input_w.values[w_base + (g * 2u) * 32u + 16u];
     uvec4 w1v1 = input_w.values[w_base + (g * 2u + 1u) * 32u + 16u];
     float s0 = uintBitsToFloat(uint(scales.values[sb_base + g * 32u]) << 16u);
-    float b0 = uintBitsToFloat(uint(biases.values[sb_base + g * 32u]) << 16u);
+    float b0 = uintBitsToFloat(uint(biases.values[b_base + g * 32u]) << 16u);
     float s1 = uintBitsToFloat(uint(scales.values[sb_base + g * 32u + 16u]) << 16u);
-    float b1 = uintBitsToFloat(uint(biases.values[sb_base + g * 32u + 16u]) << 16u);
+    float b1 = uintBitsToFloat(uint(biases.values[b_base + g * 32u + 16u]) << 16u);
 
     for (uint r = 0u; r < 4u; ++r) {
       uint m = m0 + r;
