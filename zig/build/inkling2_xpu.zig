@@ -97,7 +97,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const dspark = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_dspark.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
     b.step("test-inkling2-xpu-dspark-host", "Inkling 2 XPU DSpark plan: geometry from the draft head, sizes, launch order and the recorded launches, without devices").dependOn(&dspark.step);
     step.dependOn(&dspark.step);
-    const vision = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
+    const vision = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_vision.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = fullCore(b, b.graph.host) }} }) }));
     b.step("test-inkling2-xpu-vision-host", "Inkling 2 XPU tower plan: geometry, chunks and refusals, without devices").dependOn(&vision.step);
     step.dependOn(&vision.step);
     teardownTest(b, step);

@@ -15,6 +15,16 @@ const token_ring = 1024;
 pub const window_rows = glue.log_window;
 pub const round_rows = attention.decode_rows;
 
+/// A picture's rows on the card: where, and the encoder's handle to free them.
+pub const Picture = struct { ptr: ?*anyopaque, handle: usize };
+
+/// The image tower behind the backend: a stream's picture as rows on the card.
+pub const Encoder = struct {
+    ctx: *anyopaque,
+    encode: *const fn (ctx: *anyopaque, image: lanes.stream.Image) anyerror!Picture,
+    free: *const fn (ctx: *anyopaque, picture: Picture) void,
+};
+
 /// The saved state a prompt cache holds: a state slot at `snap.at` tokens.
 pub const Saved = struct { snap: state.Snap };
 
@@ -38,6 +48,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             vocab: u32, // the logits row's stride
             unpadded: u32, // the tokens a row can draw
             streams: u32 = 0, // slots for live streams, the rest keep prompt states (0: all)
+            encoder: ?Encoder = null, // the image tower, when --vision is on
         };
 
         /// A stream's place: its position, where its prompt fill stands, its window and the token the prompt drew.
@@ -49,6 +60,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             first_row: ?logrow.Row = null, // the prompt's last row, with `logprobs`
             first_raw: ?[]f32 = null, // the prompt's last capped logits row, kept under a grammar for first_masked
             rows: std.ArrayList(u32) = .empty,
+            pics: std.ArrayList(?Picture) = .empty, // the prompt's pictures, by index, encoded as a chunk reaches them
         };
 
         gpa: std.mem.Allocator,
@@ -67,6 +79,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             if (b.top_stage) |t| b.retire(t);
             b.top_stage = null;
             for (&b.lane) |*l| if (l.*) |*x| {
+                b.dropPictures(x);
                 x.rows.deinit(b.gpa);
                 if (x.first_raw) |r| b.gpa.free(r);
             };
@@ -189,6 +202,27 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return l;
         }
 
+        fn dropPictures(b: *Self, l: *Lane) void {
+            if (b.p.encoder) |e| for (l.pics.items) |pic| if (pic) |x| e.free(e.ctx, x);
+            l.pics.deinit(b.gpa);
+            l.pics = .empty;
+        }
+
+        /// The pictures' rows inside prompt positions [start, end), as rows of that chunk (encoded on first reach).
+        fn pictures(b: *Self, s: *const lanes.Stream, l: *Lane, start: usize, end: usize, out: *std.ArrayList(fwd.ImageRows)) !void {
+            for (s.images, 0..) |im, i| {
+                const from = @max(start, im.at);
+                const to = @min(end, @as(usize, im.at) + im.tokens);
+                if (from >= to) continue;
+                const e = b.p.encoder orelse return error.InklingVisionDisabled;
+                if (im.tokens != @as(u64, im.gh) * im.gw) return error.BadInklingImageGrid;
+                while (l.pics.items.len < s.images.len) try l.pics.append(b.gpa, null);
+                if (l.pics.items[i] == null) l.pics.items[i] = try e.encode(e.ctx, im);
+                const base: usize = @intFromPtr(l.pics.items[i].?.ptr);
+                try out.append(b.gpa, .{ .row = @intCast(from - start), .rows = @intCast(to - from), .ptr = @ptrFromInt(base + (from - im.at) * b.p.loaded.text.c.text.hidden * 2) });
+            }
+        }
+
         fn chunk(b: *Self, s: *lanes.Stream, l: *Lane, max_rows: u32) !bool {
             const prompt = s.prompt();
             const at = l.fill.?;
@@ -202,7 +236,12 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const done = end == prompt.len;
             const n: u32 = @intCast(end - at);
             const slot = b.slotOf(s).?;
-            try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, if (done) .{ .head0 = n - 1, .heads = 1 } else .{});
+            var pics: std.ArrayList(fwd.ImageRows) = .empty;
+            defer pics.deinit(b.gpa);
+            try b.pictures(s, l, at, end, &pics);
+            var head: fwd.Head = if (done) .{ .head0 = n - 1, .heads = 1 } else .{};
+            head.images = pics.items;
+            try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, head);
             if (done) {
                 const best = try b.tops(1);
                 l.first = try b.draw(s, 0, best[0], prompt.len, &.{});
@@ -413,6 +452,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const b = self(ptr);
             const slot = b.slotOf(s) orelse return;
             if (b.lane[slot]) |*l| {
+                b.dropPictures(l);
                 l.rows.deinit(b.gpa);
                 if (l.first_raw) |r| b.gpa.free(r);
             }

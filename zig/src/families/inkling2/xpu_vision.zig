@@ -38,6 +38,7 @@ pub const Geometry = struct {
     text_hidden: u32,
     eps: f32,
 
+    /// Refuses a patch, merge or position grid other than the ones the shared tables and taps hardcode, as Metal does.
     pub fn fromConfig(v: config.Vision, patch_width: u32) error{Inkling2Geometry}!Geometry {
         if (v.patch != image_patch or v.merge != image_merge or v.grid != image_grid) return error.Inkling2Geometry;
         if (patch_width != 3 * image_patch * image_patch) return error.Inkling2Geometry;
@@ -233,6 +234,23 @@ test "geometry: Mini's and Mini-tiny's vision configs are accepted; an odd head,
     var flat = mini;
     flat.proj_hidden = 0;
     try std.testing.expectError(error.Inkling2Geometry, Geometry.fromConfig(flat, 1200));
+}
+
+test "geometry: a patch, merge or position grid the shared tables do not hardcode is refused before any sizing" {
+    const mini: config.Vision = .{ .hidden = 1024, .layers = 23, .heads = 16, .patch = 20, .merge = 2, .grid = 32, .mlp_ratio = 4, .proj_hidden = 4096, .text_hidden = 2304, .eps = 1e-5 };
+    var big_patch = mini;
+    big_patch.patch = 40; // 3 * 40^2 inputs a patch: the pixel count of four 20-pixel patches
+    big_patch.merge = 1;
+    try std.testing.expectError(error.Inkling2Geometry, Geometry.fromConfig(big_patch, 3 * 40 * 40));
+    var merge = mini;
+    merge.merge = 1;
+    try std.testing.expectError(error.Inkling2Geometry, Geometry.fromConfig(merge, 1200));
+    var grid = mini;
+    grid.grid = 16;
+    try std.testing.expectError(error.Inkling2Geometry, Geometry.fromConfig(grid, 1200));
+    var patch = mini;
+    patch.patch = 16;
+    try std.testing.expectError(error.Inkling2Geometry, Geometry.fromConfig(patch, 3 * 16 * 16));
 }
 
 test "query chunks keep the scores within the scratch and are whole 64s; no rows or too many are refused" {
