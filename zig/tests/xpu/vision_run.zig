@@ -122,6 +122,54 @@ fn refRows(io: Io, a: std.mem.Allocator, dir: []const u8, name: []const u8) ![]c
     return npy(try readAll(io, a, try std.fmt.allocPrint(a, "{s}/{s}.npy", .{ dir, name })), null);
 }
 
+fn loadBits(io: Io, a: std.mem.Allocator, dir: []const u8, name: []const u8) ![]u16 {
+    const rows = npy(try readAll(io, a, try std.fmt.allocPrint(a, "{s}/{s}.npy", .{ dir, name })), null);
+    const o = try a.alloc(u16, rows.len / 4);
+    for (o, 0..) |*x, i| x.* = @intCast(std.mem.readInt(u32, rows[4 * i ..][0..4], .little) >> 16);
+    return o;
+}
+
+/// Bits a device output holds against the reference's: elements apart.
+fn stepDiff(out: *Io.Writer, tag: []const u8, op: []const u8, got: []const u16, ref: []const u16) !void {
+    var apart: usize = 0;
+    var over: usize = 0;
+    var worst: f64 = 0;
+    var worst_ulp: f64 = 0;
+    for (got, ref) |g, r| {
+        if (g == r) continue;
+        apart += 1;
+        const x: f64 = @as(f32, @bitCast(@as(u32, g) << 16));
+        const y: f64 = @as(f32, @bitCast(@as(u32, r) << 16));
+        const d = @abs(x - y);
+        const big: u32 = @max(@as(u32, r) & 0x7fff, @as(u32, g) & 0x7fff);
+        const e: f64 = @floatFromInt(@as(i32, @intCast(big >> 7)) - 127 - 7);
+        const ulp = d / std.math.pow(f64, 2, @max(e, -133));
+        if (ulp > 1.0001) over += 1;
+        if (d > worst) worst = d;
+        if (ulp > worst_ulp) worst_ulp = ulp;
+    }
+    try out.print("{s} {s}: {d} of {d} apart, {d} over one step, max |diff| {e} ({d:.1} steps)\n", .{ tag, op, apart, got.len, over, worst, worst_ulp });
+}
+
+/// The exact (float64) rows of a bias Linear on bf16 inputs.
+fn exactLinear(a: std.mem.Allocator, x: []const u16, w: []const u8, b: []const u8, rows: usize, n: usize, kk: usize) ![]u16 {
+    const o = try a.alloc(u16, rows * n);
+    const f = struct {
+        fn at(bytes: []const u8, i: usize) f64 {
+            return @as(f32, @bitCast(@as(u32, std.mem.readInt(u16, bytes[2 * i ..][0..2], .little)) << 16));
+        }
+    }.at;
+    for (0..rows) |r| for (0..n) |c| {
+        var acc: f64 = f(b, c);
+        for (0..kk) |j| acc += @as(f64, @as(f32, @bitCast(@as(u32, x[r * kk + j]) << 16))) * f(w, c * kk + j);
+        const v: f32 = @floatCast(acc);
+        var u: u32 = @bitCast(v);
+        u += 0x7fff + ((u >> 16) & 1);
+        o[r * n + c] = @intCast(u >> 16);
+    };
+    return o;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const a = init.gpa;
     const io = init.io;
@@ -135,6 +183,11 @@ pub fn main(init: std.process.Init) !u8 {
     if (rest.len < 2) {
         std.debug.print("usage: tf-xpu-vision-run [--device N] REFDIR PICTURE...\n", .{});
         return 2;
+    }
+    var ops_mode = false;
+    if (std.mem.eql(u8, rest[0], "--ops")) {
+        ops_mode = true;
+        rest = rest[1..];
     }
     const ref_dir = rest[0];
     var out_buf: [4096]u8 = undefined;
@@ -270,6 +323,101 @@ pub fn main(init: std.process.Init) !u8 {
             }
         }.f;
 
+        if (ops_mode) {
+            const SH: usize = @as(usize, S) * H;
+            const ff: usize = @as(usize, S) * g.ff;
+            const bits = try a.alloc(u16, @max(SH * 3, ff));
+            const odir = try std.fmt.allocPrint(a, "{s}/ops", .{dir});
+            _ = odir;
+            for (layers, 0..) |l, li| {
+                var tb: [8]u8 = undefined;
+                const tag = try std.fmt.bufPrint(&tb, "L{d:0>2}", .{li + 1});
+                const nm = struct {
+                    fn f(al: std.mem.Allocator, t: []const u8, o: []const u8) ![]const u8 {
+                        return std.fmt.allocPrint(al, "ops/{s}_{s}", .{ t, o });
+                    }
+                }.f;
+                const x_in = try loadBits(io, a, dir, try nm(a, tag, "in"));
+                const hf_ln1 = try loadBits(io, a, dir, try nm(a, tag, "ln1"));
+                const hf_q = try loadBits(io, a, dir, try nm(a, tag, "q"));
+                const hf_k = try loadBits(io, a, dir, try nm(a, tag, "k"));
+                const hf_v = try loadBits(io, a, dir, try nm(a, tag, "v"));
+                const hf_att = try loadBits(io, a, dir, try nm(a, tag, "att"));
+                const hf_h1 = try loadBits(io, a, dir, try nm(a, tag, "h1"));
+                const hf_ln2 = try loadBits(io, a, dir, try nm(a, tag, "ln2"));
+                const hf_act = try loadBits(io, a, dir, try nm(a, tag, "act"));
+                var sbuf: [16]u8 = undefined;
+                const hf_out = try loadBits(io, a, dir, try std.fmt.bufPrint(&sbuf, "stage_{d:0>2}", .{li + 1}));
+                const nh = g.heads;
+                // HF q and k are [rows][heads][dim]; the card's are [heads][rows][dim]
+                const hm = try a.alloc(u16, SH);
+                const toHead = struct {
+                    fn f(src: []const u16, dst: []u16, rows: usize, heads: usize, dim: usize) void {
+                        for (0..rows) |r| for (0..heads) |h| @memcpy(dst[(h * rows + r) * dim ..][0..dim], src[(r * heads + h) * dim ..][0..dim]);
+                    }
+                }.f;
+                const upBits = struct {
+                    fn f(m: *Mem, b: Buf, x: []const u16) !void {
+                        try b.upload(m.s, 0, std.mem.sliceAsBytes(x));
+                    }
+                }.f;
+                // ln1 on HF's layer input
+                try upBits(&mem, res, x_in);
+                try V.layerNorm(&k, s, res.ptr, l.ln1_w, l.ln1_b, nrm.ptr, S, H, g.eps);
+                try stepDiff(out, tag, "ln1", try grab(&mem, nrm, SH, hb), hf_ln1);
+                // q, k (rotated) and v from HF's ln1 rows
+                try upBits(&mem, nrm, hf_ln1);
+                for (0..3) |wi| try V.gemm(&k, s, nrm.ptr, l.w[wi], Xv.at(acc.ptr, wi * H * 4), S, H, H, H, 3 * H, false);
+                try V.qkv(&k, s, acc.ptr, .{ l.b[0], l.b[1], l.b[2] }, d_cs, d_sn, .{ q.ptr, kk.ptr, v.ptr }, S, S, 0, g);
+                toHead(hf_q, hm, S, nh, hd);
+                try stepDiff(out, tag, "q(rope)", try grab(&mem, q, SH, hb), hm);
+                toHead(hf_k, hm, S, nh, hd);
+                try stepDiff(out, tag, "k(rope)", try grab(&mem, kk, SH, hb), hm);
+                toHead(hf_v, hm, S, nh, hd);
+                const dev_v = try grab(&mem, v, SH, hb);
+                try stepDiff(out, tag, "v", dev_v, hm);
+                var wn: [96]u8 = undefined;
+                var bn: [96]u8 = undefined;
+                const ex_v = try exactLinear(a, hf_ln1, try sf.get(try std.fmt.bufPrint(&wn, pre ++ "layers.{d}.self_attn.v_proj.weight", .{li}), H * H), try sf.get(try std.fmt.bufPrint(&bn, pre ++ "layers.{d}.self_attn.v_proj.bias", .{li}), H), S, H, H);
+                toHead(ex_v, hm, S, nh, hd);
+                try stepDiff(out, tag, "v: device against exact float64", dev_v, hm);
+                try stepDiff(out, tag, "v: HF against exact float64", hf_v, ex_v);
+                // attention on HF's rotated q, k and v
+                toHead(hf_q, hm, S, nh, hd);
+                try upBits(&mem, q, hm);
+                toHead(hf_k, hm, S, nh, hd);
+                try upBits(&mem, kk, hm);
+                toHead(hf_v, hm, S, nh, hd);
+                try upBits(&mem, v, hm);
+                var q0: u32 = 0;
+                while (q0 < S) : (q0 += qc) try V.attend(&k, s, q.ptr, kk.ptr, v.ptr, scores.ptr, att.ptr, S, @min(qc, S - q0), q0, g);
+                try stepDiff(out, tag, "attention", try grab(&mem, att, SH, hb), hf_att);
+                // out projection and the first residual from HF's attention rows and layer input
+                try upBits(&mem, att, hf_att);
+                try upBits(&mem, res, x_in);
+                try V.gemm(&k, s, att.ptr, l.w[3], acc.ptr, S, H, H, H, H, false);
+                try V.residual(&k, s, acc.ptr, l.b[3], l.ls1, res.ptr, S, H);
+                try stepDiff(out, tag, "out_proj+residual", try grab(&mem, res, SH, hb), hf_h1);
+                try upBits(&mem, res, hf_h1);
+                try V.layerNorm(&k, s, res.ptr, l.ln2_w, l.ln2_b, nrm.ptr, S, H, g.eps);
+                try stepDiff(out, tag, "ln2", try grab(&mem, nrm, SH, hb), hf_ln2);
+                try upBits(&mem, nrm, hf_ln2);
+                try V.gemm(&k, s, nrm.ptr, l.fc1_w, acc.ptr, S, g.ff, H, H, g.ff, false);
+                try V.biasGelu(&k, s, acc.ptr, l.fc1_b, mid.ptr, S, g.ff);
+                try stepDiff(out, tag, "fc1+gelu", try grab(&mem, mid, ff, hb), hf_act);
+                try upBits(&mem, mid, hf_act);
+                try V.gemm(&k, s, mid.ptr, l.fc2_w, acc.ptr, S, H, g.ff, g.ff, H, false);
+                try V.residual(&k, s, acc.ptr, l.fc2_b, l.ls2, res.ptr, S, H);
+                try stepDiff(out, tag, "fc2+residual", try grab(&mem, res, SH, hb), hf_out);
+                _ = bits;
+            }
+            try out.flush();
+            while (mem.bufs.items.len > weight_bufs) {
+                var b = mem.bufs.pop().?;
+                b.free();
+            }
+            continue;
+        }
         try V.pack(&k, s, px_f, px_b.ptr, P * g.patch_width);
         try V.gemm(&k, s, px_b.ptr, patch_w, pe.ptr, P, H, g.patch_width, g.patch_width, H, true);
         try V.embed(&k, s, pe.ptr, table, d_taps, d_wts, cls, cls_pos, res.ptr, P, H);
