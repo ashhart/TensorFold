@@ -323,6 +323,54 @@ __global__ void plan_scatter_rows(const int* __restrict__ picks, int P, int E, c
   if (ok && e >= 0 && e < E) members[hist[(size_t)(p / PLAN_THREADS) * E + e] + rank[p]] = p;
 }
 
+// plan_kernel ranked by warp match, warps in pair order: same members / items / counts (P <= PLAN_THREADS).
+__device__ __forceinline__ void plan_wm(const int* __restrict__ picks, int P, int E, int T, int* __restrict__ members,
+                                        int* __restrict__ items, int* __restrict__ counts) {
+  __shared__ int cnt[EMAX];
+  __shared__ int off[EMAX];
+  __shared__ int run[EMAX];
+  const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+  for (int e = tid; e < EMAX; e += PLAN_THREADS) {
+    cnt[e] = 0;
+    run[e] = 0;
+  }
+  __syncthreads();
+  const bool ok = tid < P;
+  // Synthetic negative IDs (-1 - lane, lane < 32) are only for __match_any_sync grouping, never dereferenced.
+  const int e = ok ? picks[tid] : -1 - lane;
+  if (ok) atomicAdd(&cnt[e], 1);
+  __syncthreads();
+  const int o = place_items(tid < E ? cnt[tid] : 0, E, T, items, counts);
+  if (tid < E) off[tid] = o;
+  __syncthreads();
+  const int nw = (P + 31) >> 5;
+  if (warp >= nw) return;   // the warps past the pairs leave; the rest meet at named barrier 1 (32 nw threads)
+  const unsigned same = __match_any_sync(0xffffffffu, e);
+  const int below = __popc(same & ((1u << lane) - 1u));
+  for (int w = 0; w < nw; ++w) {
+    if (warp == w) {
+      const int base = ok ? run[e] : 0;
+      __syncwarp();
+      if (ok && below == 0) run[e] = base + __popc(same);
+      if (ok) members[off[e] + base + below] = tid;
+    }
+    asm volatile("bar.sync 1, %0;" ::"r"(32 * nw) : "memory");
+  }
+}
+
+extern "C" __global__ void __launch_bounds__(PLAN_THREADS)
+    tf_plan_kernel_wm(const int* __restrict__ picks, int P, int E, int T, int* __restrict__ members,
+                      int* __restrict__ items, int* __restrict__ counts) {
+  plan_wm(picks, P, E, T, members, items, counts);
+}
+
+// plan_rows' twin: tf_plan_kernel_wm over the first *rows rows' pairs (per a row)
+extern "C" __global__ void __launch_bounds__(PLAN_THREADS)
+    tf_plan_rows_wm(const int* __restrict__ picks, int P, int E, int T, int* __restrict__ members,
+                    int* __restrict__ items, int* __restrict__ counts, const int* __restrict__ rows, int per) {
+  plan_wm(picks, min(P, *rows * per), E, T, members, items, counts);
+}
+
 } // namespace tf_experts
 
 // Decode form for groups of 64: up with relu^2 (epilogue 1), down to fp32 (epilogue 0).
