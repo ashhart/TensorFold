@@ -211,7 +211,8 @@ pub const Methods = struct {
             .row_off = 0,
             .k_off = 0,
         };
-        if (rows == 1) {
+        const use_gemv = (rows <= 8);
+        if (use_gemv) {
             enc.setPipeline(tp.gemv_bf16);
         } else {
             enc.setPipeline(tp.gemm_bf16);
@@ -226,8 +227,8 @@ pub const Methods = struct {
         enc.setRef(x, 7);
         enc.setRef(y, 8);
         enc.setValue(params, 9);
-        if (rows == 1) {
-            enc.dispatchGroups(.{ .width = m.n / 128, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        if (use_gemv) {
+            enc.dispatchGroups(.{ .width = m.n / 128, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
         } else {
             enc.dispatchGroups(.{ .width = m.n / 128, .height = (rows + 63) / 64, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
         }
