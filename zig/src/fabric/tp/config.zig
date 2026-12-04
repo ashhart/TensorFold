@@ -55,7 +55,7 @@ pub const Config = struct {
     mailbox_inbox: Inbox = .host,
     /// TF_TP_MAILBOX_LL_KB: two-rank calls up to this many bytes per rank use the LL kernel (0: off).
     mailbox_ll_bytes: usize = 0,
-    /// TF_TP_MAILBOX_CE_KB: two-rank calls at or above this size per rank use the copy-engine path (0: off).
+    /// TF_TP_MAILBOX_CE_KB: two-rank calls >= this size/rank use copy-engine (0 or > slot disables CE).
     mailbox_ce_bytes: usize = 1024 * 1024,
     failfast: bool = true,
     /// After a failure: time for the HTTP threads to answer before exit 70.

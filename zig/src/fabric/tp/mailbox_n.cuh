@@ -263,7 +263,8 @@ extern "C" __global__ void __launch_bounds__(512) tp_mailbox_n(MailArgsN a) {
         const bool last = gdim == 1u || atom_add_acq_rel_gpu(a.state + 1, 1u) == gdim - 1u;
         const bool ok = gdim == 1u ? s_bad == 0u : ld_relaxed_gpu(a.state + 2) == 0u;
         if (last && gdim > 1u) {
-            st_release_gpu(a.state + 1, 0u);
+            atomicExch(a.state + 1, 0u);  // single-stream launch order: visible to next grid atomics
+            __threadfence();
         }
         if (last && ok) {
             st_release_gpu(a.state, seq);
