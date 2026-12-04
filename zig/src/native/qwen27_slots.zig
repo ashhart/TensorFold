@@ -529,7 +529,7 @@ const Copies = struct {
 };
 
 /// Copied rows a lone round may add past its drafted tree, at most (TF_Q27_COPY_ROWS overrides; 0: none).
-pub fn copyRowsEnv() !u32 {
+fn copyRows() !u32 {
     return @import("sys").environment.read(u32, "TF_Q27_COPY_ROWS", 48);
 }
 
@@ -549,7 +549,7 @@ pub fn lone(b: *Metal, s: *lanes.Stream, hooks: @import("engine_api").LoneHooks)
     try prefill(b, s, 0);
     if (s.isCancelled()) return error.Cancelled;
     const g = &d.generation;
-    const cap = b.copy_rows;
+    const cap = try copyRows();
     var extra: u32 = @min(cap, 16); // grows while copies land whole, shrinks when most miss
     var copies = Copies{ .lookup = try lanes.SuffixLookup.init(b.gpa, .{ .min_match = b.serial_copy_match }) };
     defer copies.lookup.deinit();
