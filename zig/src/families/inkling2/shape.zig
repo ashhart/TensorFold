@@ -155,7 +155,11 @@ test "inkling2 shape: the release's shape, 40 sliding and 8 global layers, eos f
     try std.testing.expectEqual(@as(u32, 6), c.group());
     try std.testing.expectEqual(@as(u32, 1048576), c.context);
     try std.testing.expectEqualSlices(u32, &.{200006}, c.stops());
-    try std.testing.expectEqual(@as(f32, 128000), c.log_floor);
+    // the floor is the pinned release's own (its revision of 17 November moved it from 128000 to 8192)
+    const doc = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, fixture, .{});
+    defer doc.deinit();
+    const floor = doc.value.object.get("text_config").?.object.get("log_scaling_n_floor").?.integer;
+    try std.testing.expectEqual(@as(f32, @floatFromInt(floor)), c.log_floor);
     try std.testing.expectEqual(@as(f32, 22.627416997969522), c.qk_clip);
     // at TP=2 a rank holds 4 key heads: 16 KiB a token, 16 GiB at 1M
     try std.testing.expectEqual(@as(u64, 16384), c.tokenBytes(4));
