@@ -14,6 +14,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const penalties = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "flashnext cuda penalties:", "shared verify dispatch:", "penalty rows:", "penalties:" } }));
     b.step("test-flashnext-cuda-penalties-host", "Presence and frequency penalties on Flash Next CUDA lanes: staging, shared rows, drafts and rollback, the switch, without a GPU").dependOn(&penalties.step);
     all.dependOn(&penalties.step);
+    const loop_snap = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "loop snapshot:", "paged snapshots:", "a state's bytes", "a state at a rank's half", "a state of the whole layer", "the image's parts" } }));
+    b.step("test-flashnext-loop-snap-host", "Prompt states with --loop-adapter's extra slots: bytes, order, save and restore, without a GPU").dependOn(&loop_snap.step);
+    all.dependOn(&loop_snap.step);
     b.step("test-flashnext-mtp-prefill-host", "Lean MTP prefill cache bytes, poisoned outputs and eager pieces without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"Flash Next MTP lean prefill:"} })).step);
     const moe = b.step("test-moetile-host", "Shared down slot fixtures, launch dispatch and contract records without a GPU");
     all.dependOn(moe);
