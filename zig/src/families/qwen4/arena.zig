@@ -45,12 +45,15 @@ pub fn Arena(comptime B: type) type {
         backend: *B,
         buffer: B.Buffer,
         capacity: usize,
+        alignment: usize = 16,
         used: usize = 0,
         peak: usize = 0,
         pub fn open(b: *B, bytes: usize, budget: u64) !Self {
             if (bytes == 0) return error.Qwen4ScratchEmpty;
             if (try B.allocationBytes(bytes) > budget) return error.Qwen4ScratchBudget;
-            return .{ .backend = b, .buffer = try b.allocate(bytes), .capacity = bytes };
+            const alignment = if (@hasDecl(B, "scratchAlignment")) try b.scratchAlignment() else 16;
+            if (!std.math.isPowerOfTwo(alignment) or alignment < 16) return error.Qwen4ScratchAlignment;
+            return .{ .backend = b, .buffer = try b.allocate(bytes), .capacity = bytes, .alignment = alignment };
         }
         pub fn close(a: *Self) !void {
             try a.backend.drain();
@@ -60,7 +63,8 @@ pub fn Arena(comptime B: type) type {
         pub fn take(a: *Self, rows: usize, width: usize, kind: Kind) !Tensor {
             if (rows == 0 or width == 0) return error.Qwen4TensorShape;
             const n = try std.math.mul(usize, try std.math.mul(usize, rows, width), kind.bytes());
-            const start = (try std.math.add(usize, a.used, 15)) & ~@as(usize, 15);
+            const mask = a.alignment - 1;
+            const start = (try std.math.add(usize, a.used, mask)) & ~mask;
             if (start > a.capacity or n > a.capacity - start) return error.Qwen4ScratchFull;
             a.used = start + n;
             a.peak = @max(a.peak, a.used);
@@ -98,4 +102,30 @@ test "routed element counts use the tensor dtype and reject partial elements" {
     try std.testing.expectEqual(@as(u32, 24), try pick.allocatedElements(112));
     pick.allocation_bytes -= 1;
     try std.testing.expectError(error.Qwen4RouterExtent, pick.allocatedElements(112));
+}
+
+test "scratch ranges respect an explicit backend descriptor alignment when allocation rewinds" {
+    const B = struct {
+        const Buffer = usize;
+
+        pub fn allocationBytes(n: usize) !u64 {
+            return n;
+        }
+
+        pub fn allocate(_: *@This(), n: usize) !Buffer {
+            return n;
+        }
+
+        pub fn scratchAlignment(_: *const @This()) !usize {
+            return 256;
+        }
+    };
+    var backend: B = .{};
+    var a = try Arena(B).open(&backend, 512, 512);
+    try std.testing.expectEqual(@as(usize, 0), (try a.take(1, 4, .bf16)).offset);
+    const mark = a.used;
+    try std.testing.expectEqual(@as(usize, 256), (try a.take(1, 2, .f32)).offset);
+    try std.testing.expectError(error.Qwen4ScratchFull, a.take(1, 1, .f32));
+    try a.rewind(mark);
+    try std.testing.expectEqual(@as(usize, 256), (try a.take(1, 1, .bf16)).offset);
 }
