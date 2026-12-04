@@ -8,8 +8,12 @@ const gpa = std.heap.c_allocator;
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
+    if (argv.len == 2 and std.mem.eql(u8, argv[1], "--check-fp8-kernel")) {
+        if (!eng.fwd.has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
+        return @import("xpu_fp8_probe.zig").run(gpa);
+    }
     if (argv.len < 3) {
-        std.debug.print("usage: xpu-flashnext MODEL_DIR (--check-checkpoint | --bench=N | IDS_FILE) [STEPS]\n", .{});
+        std.debug.print("usage: xpu-flashnext MODEL_DIR (--check-checkpoint | --bench=N | --sweep-chunks=N | --teacher-forced=IDS_FILE | IDS_FILE) [STEPS]\n", .{});
         return;
     }
     if (std.mem.eql(u8, argv[2], "--check-checkpoint")) return checkCheckpoint(io, argv[1]);
@@ -29,11 +33,17 @@ pub fn main(init: std.process.Init) !void {
     defer bench_lens.deinit(gpa);
     var file_ids: std.ArrayList(u32) = .empty;
     defer file_ids.deinit(gpa);
-    if (std.mem.startsWith(u8, argv[2], "--bench=")) {
+    const teacher_prefix = "--teacher-forced=";
+    const teacher = std.mem.startsWith(u8, argv[2], teacher_prefix);
+    const sweep = if (std.mem.startsWith(u8, argv[2], "--sweep-chunks=")) try std.fmt.parseInt(usize, argv[2][15..], 10) else null;
+    if (sweep != null) {
+        if (sweep.? == 0 or steps == 0 or steps >= ctx or sweep.? > ctx - steps - 1) return error.PromptTooLong;
+    } else if (std.mem.startsWith(u8, argv[2], "--bench=")) {
         var bit = std.mem.tokenizeScalar(u8, argv[2][8..], ',');
         while (bit.next()) |part| try bench_lens.append(gpa, try std.fmt.parseInt(usize, part, 10));
     } else {
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, argv[2], gpa, .limited(16 << 20));
+        const file = if (teacher) argv[2][teacher_prefix.len..] else argv[2];
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, file, gpa, .limited(16 << 20));
         defer gpa.free(text);
         var it = std.mem.tokenizeAny(u8, text, " \t\r\n,[]");
         while (it.next()) |w| try file_ids.append(gpa, try std.fmt.parseInt(u32, w, 10));
@@ -55,6 +65,11 @@ pub fn main(init: std.process.Init) !void {
         .{ if (e.r.shp.model.fp8) "Qwen4-35B-A3B-FP8 W8A16" else "Qwen3.8-Flash-Next", tp, e.solo_rows, e.head != null, @as(f64, @floatFromInt(e.allocatedBytesPerRank())) / (1 << 30), @as(f64, @floatFromInt(e.r.ngram.total_bytes)) / (1 << 30), e.load_seconds },
     );
 
+    if (teacher) {
+        if (steps == 0 or steps >= file_ids.items.len or file_ids.items.len > ctx) return error.InvalidTeacherForcedFixture;
+        return teacherForced(e, file_ids.items[0..steps], file_ids.items[steps..]);
+    }
+    if (sweep) |len| return sweepChunks(e, len, steps);
     if (bench_lens.items.len > 0) {
         var can_sweep = bench_lens.items.len > 1 and !verify_test;
         for (bench_lens.items, 0..) |n, idx| {
@@ -230,6 +245,54 @@ fn prefillPlain(e: *Engine, prompt_ids: []const u32) !void {
         e.m.pos = e.r.cur.pos;
         t += n;
     }
+}
+
+fn teacherForced(e: *Engine, prompt: []const u32, labels: []const u32) !void {
+    try e.reset();
+    try prefillPlain(e, prompt);
+    for (labels, 0..) |label, pos| {
+        var top: [64]f32 = undefined;
+        var ids: [64]u32 = undefined;
+        try e.candidates(2, &top, &ids);
+        std.debug.print("step={d} label={d} top={d} runner_up={d} logit={d:.6} next={d:.6} margin={d:.6}\n", .{
+            pos, label, ids[0], ids[1], top[0], top[1], top[0] - top[1],
+        });
+        if (pos + 1 < labels.len) try e.stepRow(label);
+    }
+}
+
+fn sweepChunks(e: *Engine, prompt_len: usize, steps: usize) !void {
+    const ids = try gpa.alloc(u32, prompt_len);
+    defer gpa.free(ids);
+    for (ids, 0..) |*id, i| id.* = @intCast((i * 7919 + 13) % 200000);
+    const ref = try gpa.alloc(u32, steps);
+    defer gpa.free(ref);
+    const got = try gpa.alloc(u32, steps);
+    defer gpa.free(got);
+    const cap = e.solo_rows;
+    var n: usize = 0;
+    for ([_]u32{ 2048, 1024, 512, 256, 256, 512, 1024, 2048 }) |chunk| {
+        if (chunk > cap) continue;
+        e.solo_rows = chunk;
+        try e.reset();
+        const start = eng.nowSec();
+        try prefillPlain(e, ids);
+        const first = eng.nowSec();
+        got[0] = try e.argmax();
+        for (1..steps) |j| {
+            try e.stepRow(got[j - 1]);
+            got[j] = try e.argmax();
+        }
+        const end = eng.nowSec();
+        if (n == 0) @memcpy(ref, got);
+        const equal = std.mem.eql(u32, ref, got);
+        std.debug.print("chunk={d} trial={d} prompt={d} prefill_s={d:.3} decode_tps={d:.2} equal={}\n", .{
+            chunk, n + 1, prompt_len, first - start, @as(f64, @floatFromInt(steps - 1)) / (end - first), equal,
+        });
+        if (!equal) return error.ChunkSweepTokenMismatch;
+        n += 1;
+    }
+    if (n == 0) return error.NoSweepChunks;
 }
 
 fn runOnePrompt(e: *Engine, prompt_ids: []const u32, steps: usize, verify_test: bool) !void {
