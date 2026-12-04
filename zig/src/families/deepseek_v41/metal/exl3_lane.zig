@@ -53,18 +53,19 @@ pub fn check(c: *const Config) !void {
     if (c.o_groups > max_groups) return error.UnsupportedShape;
     var buf: [11][2]usize = undefined;
     for (shapes(c, &buf)) |s| _ = try x3.scratchBytes(s[0], s[1], max_rows);
+    _ = try x3.gate_up.scratchBytes(c.hidden, c.expert_width, max_rows);
 }
 
 /// wo_a's groups an EXL3 pack may hold (the release has 8).
 pub const max_groups = 8;
 
 /// Scratch of one launch at the widest linear (gate and up take two), or 0 for the release's format.
-pub fn scratchBytes(c: *const Config) usize {
+pub fn scratchBytes(c: *const Config) !usize {
     if (c.format != .exl3) return 0;
     var most: usize = 0;
     var buf: [11][2]usize = undefined;
-    for (shapes(c, &buf)) |s| most = @max(most, x3.scratchBytes(s[0], s[1], max_rows) catch 0);
-    const gu = x3.gate_up.scratchBytes(c.hidden, c.expert_width, max_rows) catch 0;
+    for (shapes(c, &buf)) |s| most = @max(most, try x3.scratchBytes(s[0], s[1], max_rows));
+    const gu = try x3.gate_up.scratchBytes(c.hidden, c.expert_width, max_rows);
     const call: xe.Call = .{ .rows = max_rows, .k = c.hidden, .n = c.expert_width, .experts = c.experts, .topk = c.topk };
     return @max(most, gu, xe.scratchBytes(call));
 }
@@ -112,10 +113,11 @@ fn cast(r: Ref) xe.Ref {
 
 test "an EXL3 config's scratch holds its widest launch and the release's takes none" {
     var c: Config = .{};
-    try std.testing.expectEqual(@as(usize, 0), scratchBytes(&.{ .format = .release_fp8 }));
+    try std.testing.expectEqual(@as(usize, 0), try scratchBytes(&.{ .format = .release_fp8 }));
     try check(&c);
     // the head at 16 rows: rotated rows of 5120 then fp32 sums of the vocabulary
-    try std.testing.expect(scratchBytes(&c) >= 16 * 5120 * 2 + 16 * @as(usize, c.vocab) * 4);
+    try std.testing.expect((try scratchBytes(&c)) >= 16 * 5120 * 2 + 16 * @as(usize, c.vocab) * 4);
     c.q_lora = 1200;
     try std.testing.expectError(error.UnsupportedExl3Shape, check(&c));
+    try std.testing.expectError(error.UnsupportedExl3Shape, scratchBytes(&c));
 }
