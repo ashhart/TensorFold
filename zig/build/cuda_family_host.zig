@@ -325,6 +325,9 @@ pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std
     const loop_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"SenseNova loop:"} }));
     b.step("test-qwen35-loop-refusal-host", "SenseNova Loop startup refusals without a device").dependOn(&loop_refusals.step);
     step.dependOn(&loop_refusals.step);
+    const adapter_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{ "--loop-adapter keeps", "--learn-conversations opens" } }));
+    b.step("test-flashnext-loop-refusal-host", "Flash Next --loop-adapter startup refusals (prompt cache, disk states) without a device").dependOn(&adapter_refusals.step);
+    step.dependOn(&adapter_refusals.step);
     b.step("test-glm-formats-host", "CUDA GLM EXL3 offer reaches the published family registry without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"GLM capabilities:"} })).step);
     b.step("test-request-starts-host", "Opt-in CUDA message starts without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"request starts:"} })).step);
     const warm_rules = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"CUDA warm rules:"} }));
