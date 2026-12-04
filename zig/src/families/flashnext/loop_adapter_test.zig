@@ -52,6 +52,21 @@ test "T = 1 is the stock order; T = 2 runs the core twice with the entry, mixers
     try tt.expectEqual(@as(usize, 4), slots.attn);
 }
 
+test "a draft's extra DeltaNet slots follow the sequence's: pass-major, the core's DeltaNet layers in order" {
+    const c: la.Config = .{};
+    var out: [64]la.LinearSlot = undefined;
+    const n = try la.extraLinear(&out, c, .{}, 3);
+    try tt.expectEqual(la.extraSlots(c, .{}, 3).linear, n);
+    try tt.expectEqual(@as(usize, 24), n);
+    try tt.expectEqual(la.LinearSlot{ .pass = 1, .layer = 16 }, out[0]);
+    try tt.expectEqual(la.LinearSlot{ .pass = 1, .layer = 17 }, out[1]);
+    try tt.expectEqual(la.LinearSlot{ .pass = 1, .layer = 20 }, out[3]); // 19 is attention
+    try tt.expectEqual(la.LinearSlot{ .pass = 2, .layer = 16 }, out[12]);
+    try tt.expectEqual(la.LinearSlot{ .pass = 2, .layer = 30 }, out[23]);
+    try tt.expectEqual(@as(usize, 0), try la.extraLinear(&out, c, .{}, 1));
+    try tt.expectError(error.LoopAdapterSlots, la.extraLinear(out[0..5], c, .{}, 2));
+}
+
 test "clampSlot caps at the table and t_max - 2" {
     try tt.expectEqual(@as(usize, 6), la.clampSlot(9, 7, null));
     try tt.expectEqual(@as(usize, 1), la.clampSlot(2, 7, 1));

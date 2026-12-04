@@ -534,4 +534,19 @@ pub fn extraSlots(cfg: Config, geo: Geometry, passes: usize) struct { linear: us
     return .{ .linear = lin * e, .attn = att * e };
 }
 
+/// A DeltaNet slot past the sequence's base ones: the extra pass (1 ..) and the core layer it holds.
+pub const LinearSlot = struct { pass: usize, layer: usize };
+
+/// The extra DeltaNet slots in a sequence's order (pass-major, core layers ascending): slot j is out[j].
+pub fn extraLinear(out: []LinearSlot, cfg: Config, geo: Geometry, passes: usize) !usize {
+    var j: usize = 0;
+    for (1..@max(passes, 1)) |p| for (cfg.core_start..cfg.core_end) |layer| {
+        if (geo.isAttn(layer)) continue;
+        if (j >= out.len) return error.LoopAdapterSlots;
+        out[j] = .{ .pass = p, .layer = layer };
+        j += 1;
+    };
+    return j;
+}
+
 // ---- CPU reference of the adapter's math (fp32), what the kernels are checked against --------------------------
