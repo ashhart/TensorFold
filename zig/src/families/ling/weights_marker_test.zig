@@ -37,7 +37,7 @@ fn declared(markers: []const []const u8, want: ?config.Codebook) !proj.Reader.Gr
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     try fixture.write(a, t.io, tmp.dir, "model.safetensors", entries.items);
-    var ck = try core.Checkpoint.openModel(t.allocator, t.io, try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}));
+    var ck = try core.Checkpoint.openModel(t.allocator, t.io, try tmp.dir.realPathFileAlloc(t.io, ".", a));
     defer ck.close();
     return proj.Reader.exl3Group(&ck, "m", 128, 128, want);
 }

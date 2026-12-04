@@ -63,7 +63,7 @@ test "KDA widths: one check, cuda.kda.geometry in weights.open; head_dim and tap
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
     const head = "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
     var len: [8]u8 = undefined;
     std.mem.writeInt(u64, &len, head.len, .little);

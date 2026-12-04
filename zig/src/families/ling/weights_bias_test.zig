@@ -24,7 +24,7 @@ fn load(bias: *const [16]f32) !void {
     std.mem.writeInt(u64, &len, head.len, .little);
     const file = try std.mem.concat(a, u8, &.{ &len, head, std.mem.sliceAsBytes(bias) });
     try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors", .data = file });
-    var ck = try core.Checkpoint.openModel(t.allocator, t.io, try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}));
+    var ck = try core.Checkpoint.openModel(t.allocator, t.io, try tmp.dir.realPathFileAlloc(t.io, ".", a));
     defer ck.close();
     const d = fake.driver();
     fake.reset(null, 2);

@@ -257,7 +257,7 @@ test "the ranks' digest covers the weights: one config.json with two different p
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try @import("synth.zig").configJson(a, .bf16, 2) });
     const head = "{\"x\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
     var len: [8]u8 = undefined;
