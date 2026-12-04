@@ -56,8 +56,9 @@ pub fn time(b: anytype, s: *Session) !Costs {
         s.m.reset();
         const ps = [1]*fz.Prompt{e.pr};
         _ = try fz.Prompt.chunkN(&ps, &s.m, b.gpa, &prompt);
-        try e.pr.mtpKeys(&s.m, 0, prompt[1..], e.pr.last);
-        Session.copy(e.pr.last.at((PROMPT - 1) * fz.WIDE * 2), s.last, fz.WIDE * 2);
+        if (s.m.has_mtp) try e.pr.mtpKeys(&s.m, 0, prompt[1..], e.pr.last);
+        const wide = e.r.shape.wide();
+        Session.copy(e.pr.last.at((PROMPT - 1) * wide * 2), s.last, wide * 2);
         s.normalize();
     }
     defer s.m.reset();
@@ -68,13 +69,15 @@ pub fn time(b: anytype, s: *Session) !Costs {
         for (0..TRIES) |_| best = @min(best, try windowMs(b, s, i + 1));
         x.* = .{ .width = @intCast(i + 1), .ms = best };
     }
-    var one = std.math.inf(f64);
-    var eight = std.math.inf(f64);
-    for (0..TRIES) |_| {
-        one = @min(one, try chainMs(b, s, 1));
-        eight = @min(eight, try chainMs(b, s, 8));
+    if (s.m.has_mtp) {
+        var one = std.math.inf(f64);
+        var eight = std.math.inf(f64);
+        for (0..TRIES) |_| {
+            one = @min(one, try chainMs(b, s, 1));
+            eight = @min(eight, try chainMs(b, s, 8));
+        }
+        c.step_ms = @max(0, (eight - one) / 7);
     }
-    c.step_ms = @max(0, (eight - one) / 7);
     return c;
 }
 
@@ -135,7 +138,8 @@ test "timing needs the scratch prompt and the widest window past it" {
 
 pub fn facts(b: anytype) lanes.Model {
     const c: ?*const Costs = if (b.costs) |*x| x else null;
+    const mtp = b.primary.has_mtp;
     // Timed forwards price shared rounds; each extra draft costs one chained head step.
     const lone_priced = c != null and std.c.getenv("FZ_LONE_UNPRICED") == null; // not `lone`: that names the lone driver
-    return .{ .exact_width = fz.MAXR, .first_copy_rows = 4, .mtp = true, .speculate = true, .speculate_early = false, .drafts = 8, .streams_exact = true, .hidden_rows = true, .batch_rows = fz.MAXR, .max_streams = @intCast(b.sessions.len), .draft_streams = !b.serial_drafts, .shared_costs = if (c) |x| &x.shared else &.{}, .draft_step_ms = if (c != null and !b.serial_drafts) c.?.step_ms else 0, .window_costs = if (lone_priced) &c.?.shared else &.{}, .mtp_step_ms = if (lone_priced) c.?.step_ms else 0 };
+    return .{ .exact_width = fz.MAXR, .first_copy_rows = 4, .mtp = mtp, .speculate = mtp, .speculate_early = false, .drafts = if (mtp) 8 else 0, .streams_exact = true, .hidden_rows = true, .batch_rows = fz.MAXR, .max_streams = @intCast(b.sessions.len), .draft_streams = mtp and !b.serial_drafts, .shared_costs = if (c) |x| &x.shared else &.{}, .draft_step_ms = if (mtp and c != null and !b.serial_drafts) c.?.step_ms else 0, .window_costs = if (lone_priced) &c.?.shared else &.{}, .mtp_step_ms = if (mtp and lone_priced) c.?.step_ms else 0 };
 }
