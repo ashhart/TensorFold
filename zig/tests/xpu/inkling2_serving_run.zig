@@ -6,7 +6,9 @@ const open = @import("inkling2_forward_open.zig");
 const bar = @import("inkling2_forward_bar.zig");
 
 const sampled: lanes.Sampling = .{ .seed = 37, .temperature = 0.8, .top_k = 64, .top_p = 0.95 };
+/// The reference drives the forward in windows of this many rows; the lanes serve in `served_rows` (fitted).
 const prompt_rows = 64;
+const served_rows = 1024; // a 2k prompt then spans two chunks at least (the restore test cuts partway)
 const lane_slots = 4;
 const spare_slots = 2;
 
@@ -76,7 +78,7 @@ fn referenceRows(rg: *const Rig, prompt: []const u32, out: []u32, pics: []const 
 }
 
 fn config(rg: *const Rig) !lanes.Config {
-    var cfg = try lanes.Config.init(rg.gpa, rg.b.facts(), prompt_rows, r.backend.window_rows);
+    var cfg = try lanes.Config.init(rg.gpa, rg.b.facts(), served_rows, r.backend.window_rows);
     cfg.timed = false;
     return cfg;
 }
@@ -536,7 +538,7 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.free(ids);
     for (ids, raw) |*x, v| x.* = @intCast(v);
     const context: u32 = @intCast(std.mem.alignForward(usize, ids.len + 64, 256));
-    const o = try open.Opened.open(gpa, io, dir, ordinal, context, lane_slots + spare_slots, prompt_rows, 0, true, null);
+    const o = try open.Opened.open(gpa, io, dir, ordinal, context, lane_slots + spare_slots, served_rows, 0, true, null);
     defer o.deinit();
     const g = try r.glue.Geometry.fromText(o.c.text);
     var b = B.init(gpa, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = o.experts(), .pool = &o.pool, .state = &o.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .encoder = .{ .ctx = o, .encode = encodeRows, .free = freeRows } });
