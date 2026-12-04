@@ -26,6 +26,7 @@ pub const Host = struct {
     dlane: DLane = undefined,
     drafted: ?lanes.drafted.Drafted = null,
     dvtable: lanes.backend.Backend.VTable = undefined,
+    costs: run.costs.Costs = .{},
     core: lanes.Engine,
     host: api.LaneHost,
     startup: []u8 = &.{},
@@ -129,6 +130,22 @@ fn timeBlock(io: std.Io, d: *run.open.Dsr) f64 {
     return best;
 }
 
+/// The target's verify windows timed on empty slots, for the depth rule (one clock read a run).
+fn timeVerify(io: std.Io, b: *B) !run.costs.Costs {
+    const T = struct {
+        io: std.Io,
+        b: *B,
+        pub fn now(t: *@This()) f64 {
+            return @as(f64, @floatFromInt(std.Io.Clock.awake.now(t.io).toNanoseconds())) / 1e6;
+        }
+        pub fn run(t: *@This(), rows: u32, streams: u32) !void {
+            try t.b.probe(rows, streams);
+        }
+    };
+    var t: T = .{ .io = io, .b = b };
+    return run.costs.Costs.measure(&t);
+}
+
 /// Opens `o.dir` on the card; null with `problem` set when it cannot.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, problem: *[]const u8) !?api.Opened {
     const context: u32 = @intCast(std.mem.alignForward(i64, window, 256));
@@ -163,12 +180,15 @@ fn assemble(gpa: Allocator, io: std.Io, o: api.Open, opened: *Opened, context: u
         h.dlane.step_ms = timeBlock(io, d);
         h.drafted = try lanes.drafted.Drafted.init(gpa, served, h.dlane.drafter());
         h.drafted.?.first_rows = true;
-        facts = h.drafted.?.facts(facts);
+        h.costs = try timeVerify(io, &h.b);
+        facts.window_costs = &h.costs.window;
+        facts.shared_costs = &h.costs.shared;
         served = h.drafted.?.backend();
         h.dvtable = served.vtable.*;
         h.dvtable.score = draftedScore;
         h.dvtable.decide = draftedDecide;
         served.vtable = &h.dvtable;
+        facts = h.drafted.?.facts(facts);
         std.log.info("xpu: DSpark drafter, a block pass takes {d:.2} ms", .{h.dlane.step_ms});
     }
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
