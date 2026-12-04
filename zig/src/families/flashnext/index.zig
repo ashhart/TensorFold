@@ -1,6 +1,7 @@
 //! Public index admission proves required tensor names and safe shard names before any payload header is read.
 const std = @import("std");
 const Config = @import("config.zig").Config;
+const shape_mod = @import("shape.zig");
 const tfq3_files = @import("flashnext_memory").tfq3_files;
 
 /// A weight map's shard, as core's `shardName` takes it: plain names joined by `/`, none hidden, `.safetensors`.
@@ -138,13 +139,21 @@ pub fn mtpRoot(map: std.json.ObjectMap) []const u8 {
     return "language_model.mtp";
 }
 
+/// Whether the index lists any MTP head tensor under either spelling.
+pub fn hasMtp(map: std.json.ObjectMap) bool {
+    for (map.keys()) |name| {
+        if (std.mem.startsWith(u8, name, "language_model.mtp.") or std.mem.startsWith(u8, name, "mtp.")) return true;
+    }
+    return false;
+}
+
 /// The index's spelling of its n-gram table shards, `shard_N` when a `shard_0` is listed, else oMLX's `shards.N`.
 pub fn ngramSpelling(map: std.json.ObjectMap) []const u8 {
     for (map.keys()) |name| if (std.mem.endsWith(u8, name, ".ngram_embedding.shard_0.weight")) return "shard_";
     return "shards.";
 }
 
-pub const Inventory = struct { tensor_names: usize, required_names: usize, shards: usize, headers_verified: bool = false };
+pub const Inventory = struct { tensor_names: usize, required_names: usize, shards: usize, headers_verified: bool = false, has_mtp: bool = false };
 
 pub fn admit(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
     return admitWith(void, gpa, bytes, config, null, null, null);
@@ -189,7 +198,10 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
             try c.ple(try std.fmt.bufPrint(&buf, "{s}.ple", .{layer}), config.ngram_shards, spelling, config.hidden / try config.ngramHeadCount());
         }
     }
-    if (config.mtp.layers > 0) {
+    const is_35b = if (shape_mod.matchConfig(config)) |s| s.id == .qwen4_35b else |_| false;
+    // A 35B checkpoint may ship text-only; once any MTP tensor is listed the whole head is required.
+    const check_mtp = config.mtp.layers > 0 and (!is_35b or hasMtp(map.object));
+    if (check_mtp) {
         const root = mtpRoot(map.object);
         for ([_][]const u8{ "fc_embedding", "fc_hidden" }) |suffix| try c.proj(root, suffix);
         for ([_][]const u8{ "pre_fc_norm_embedding.weight", "pre_fc_norm_hidden.weight" }) |suffix| try c.part(root, suffix);
@@ -198,7 +210,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
         const mtp_tfq3 = if (tfq3) |t| t.mtp else false;
         for (0..config.mtp.layers) |i| try c.layer(try std.fmt.bufPrint(&stem, "{s}.layers.{d}", .{ root, i }), config.mtp.kinds[i], i == 0 and mtp_tfq3);
     }
-    return .{ .tensor_names = map.object.count(), .required_names = c.names, .shards = files.count() };
+    return .{ .tensor_names = map.object.count(), .required_names = c.names, .shards = files.count(), .has_mtp = check_mtp };
 }
 
 test "admission takes NVIDIA's tensors/ shard folder and keeps the escape refusal" {
