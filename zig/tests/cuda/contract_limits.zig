@@ -69,6 +69,7 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "hy4_engram_fp8")) return kk.hy4_engram_fp8;
     inline for (.{ "hy4_mla_paged", "hy4_mla_attn_paged", "hy4_mla_c2" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "hy4_index_paged")) return kk.hy4_index_paged;
+    if (std.mem.eql(u8, name, "flashnext_loop")) return kk.flashnext_loop;
     if (std.mem.eql(u8, name, "contract_controls")) return if (options.controls) &controls.bytes else &.{};
     return error.UnknownContractImage;
 }

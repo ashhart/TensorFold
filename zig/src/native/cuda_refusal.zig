@@ -160,6 +160,9 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     if (o.loops != null and (F == qwen35.native or F == qwen35.native_moe)) return "--loops: this Qwen checkpoint has no recurrent loop";
     if (o.loops != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loops"))) return "--loops sets a looped model's recurrent passes (Dory's): this CUDA family has none; serve without it";
     if ((o.prompt_cache_gib orelse 0) > 0 and @import("cuda_kv_pool.zig").keepsNoPrompts(F)) return no_prompts;
+    if (o.loop_adapter != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loop_adapter"))) return "--loop-adapter loads a Looped Qwen3.8-Flash-Next overlay: this CUDA family is not Flash Next; serve without it";
+    if (o.loop_passes != null and o.loop_adapter == null) return "--loop-passes sets --loop-adapter's passes: name the adapter too, or serve without it";
+    if (o.loop_adapter != null and ((o.prompt_cache_gib orelse 1) > 0 or o.learn_conversations)) return "--loop-adapter: a prompt state would leave its extra passes' states out; serve with --prompt-cache-gib 0, without --learn-conversations";
     return null;
 }
 
