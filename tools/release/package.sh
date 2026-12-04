@@ -14,11 +14,13 @@ shift 9
 # then optionally a CUDA capture directory, and --overlay=DIR: files copied into the archive's tree (libtfgrammar)
 capture=
 overlay=
+qwen4_tokenizer=
 path_checker=
 build_root=
 for extra in "$@"; do
     case "$extra" in
         --overlay=*) overlay=${extra#--overlay=} ;;
+        --qwen4-tokenizer=*) qwen4_tokenizer=${extra#--qwen4-tokenizer=} ;;
         --path-checker=*) path_checker=${extra#--path-checker=} ;;
         --build-root=*) build_root=${extra#--build-root=} ;;
         *) capture=$extra ;;
@@ -42,6 +44,31 @@ printf '%s\n' "$version" > "$stage/VERSION"
 if [ -n "$overlay" ]; then
     [ -z "$(find "$overlay" -type l -print)" ] || { echo 'overlay input must not contain symlinks' >&2; exit 1; }
     cp -R "$overlay/." "$stage/"
+fi
+sha() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+if [ -n "$qwen4_tokenizer" ]; then
+    qwen4_stage="$stage/share/tensorfold/tokenizers/qwen4-ultra"
+    mkdir -p "$qwen4_stage"
+    for file in tokenizer.json chat_template.jinja LICENSE.qwen-tokenizer provenance.json; do
+        [ -f "$qwen4_tokenizer/$file" ] && [ ! -L "$qwen4_tokenizer/$file" ] || {
+            echo "missing regular Qwen4 release asset: $file" >&2
+            exit 1
+        }
+        cp "$qwen4_tokenizer/$file" "$qwen4_stage/$file"
+        case "$file" in
+            tokenizer.json) expected=acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e ;;
+            chat_template.jinja) expected=33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0 ;;
+            LICENSE.qwen-tokenizer) expected=bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a ;;
+            provenance.json) expected=4dd2585c73d0ee8b1640dd6c6524cb9265ca2b0f8a30d3726173df7f5dc861a1 ;;
+        esac
+        actual=$(sha "$qwen4_stage/$file")
+        [ "${actual%% *}" = "$expected" ] || {
+            echo "unexpected Qwen4 release asset checksum: $file" >&2
+            exit 1
+        }
+    done
 fi
 if [ -n "$capture" ]; then
     [ -z "$(find "$capture" -type l -print)" ] || { echo 'CUDA capture input must not contain symlinks' >&2; exit 1; }
@@ -70,9 +97,6 @@ esac
 # The walk (refuse symlinks, check every regular file, require a real directory)
 # runs inside the checker, so it behaves the same on every host.
 "$path_checker" "$build_root" --tree "$stage"
-sha() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
-}
 # Hash every shipped file; keep relative paths so checks survive relocation.
 (cd "$stage"; find . -type f ! -name SHA256SUMS | LC_ALL=C sort | while IFS= read -r file; do sha "$file"; done) > "$stage/SHA256SUMS"
 # no macOS metadata or builder identity in the entries (Linux tar warned once per entry)
