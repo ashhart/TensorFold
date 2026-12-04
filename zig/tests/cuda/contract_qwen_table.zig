@@ -1,6 +1,7 @@
-//! qwen35's gdn_pre, conv_commit, gdn_chain and tf_q35k_conv: _table on pieces == main's on blocks, red controls.
+//! qwen35's gdn_pre, conv_commit, gdn_chain, slot scans and tf_q35k_conv: _table on pieces == main's on blocks.
 const std = @import("std");
 const cuda = @import("cuda");
+const core = @import("core");
 const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 
@@ -31,11 +32,19 @@ const at_before = at_conv + nl * tail * 2;
 const at_log = at_before + nl * rec * 4 + nl * tail * 2;
 const state_bytes = at_log + logs * nl * log_bytes;
 
-const Kernel = enum { pre, commit, chain, conv };
-const names = [_][:0]const u8{ "tf_q35_gdn_pre", "tf_q35_conv_commit", "tf_q35_gdn_chain", "tf_q35k_conv" };
-const tables = [_][:0]const u8{ "tf_q35_gdn_pre_table", "tf_q35_conv_commit_table", "tf_q35_gdn_chain_table", "tf_q35k_conv_table" };
+const Kernel = enum { pre, commit, chain, conv, slots1, slots2 };
+const names = [_][:0]const u8{ "tf_q35_gdn_pre", "tf_q35_conv_commit", "tf_q35_gdn_chain", "tf_q35k_conv", "tf_q35_gdn_slots_1", "tf_q35_gdn_slots_2" };
+const tables = [_][:0]const u8{ "tf_q35_gdn_pre_table", "tf_q35_conv_commit_table", "tf_q35_gdn_chain_table", "tf_q35k_conv_table", "tf_q35_gdn_slots_1_table", "tf_q35_gdn_slots_2_table" };
 /// Each kernel's planted fault in segment 1's table: layer 1's entry pointing at layer 0's piece, or another log row.
-const plants = [_][]const u8{ "the tail entry", "the tail entry", "the recurrence entry", "the log row entry" };
+const plants = [_][]const u8{ "the tail entry", "the tail entry", "the recurrence entry", "the log row entry", "the log row entry", "the log row entry" };
+/// A slot scan's register slots (deltaScan's selection): it runs recorded windows whose tree fits them.
+fn slotCount(k: Kernel) ?usize {
+    return switch (k) {
+        .slots1 => 1,
+        .slots2 => 2,
+        else => null,
+    };
+}
 
 const decode_row = [_]i32{-1};
 const chain4 = [_]i32{ -1, 0, 1, 2 };
@@ -122,12 +131,12 @@ const Placed = struct {
     }
 };
 
-/// The planted fault in a table: `k`'s entry of layer 1 now names layer 0's piece, or log row `last` another row.
-fn plant(t: *[entries]u64, k: Kernel, last: usize) void {
+/// The planted fault in a table: `k`'s entry of layer 1 now names layer 0's piece, or log row `row` another row.
+fn plant(t: *[entries]u64, k: Kernel, row: usize) void {
     switch (k) {
         .pre, .commit => t[nl + layer] = t[nl],
         .chain => t[layer] = t[0],
-        .conv => t[4 * nl + last] = t[4 * nl + (last + 1) % logs],
+        .conv, .slots1, .slots2 => t[4 * nl + row] = t[4 * nl + (row + 1) % logs],
     }
 }
 
@@ -138,6 +147,8 @@ const Case = struct {
     last: usize, // tf_q35k_conv's kept row
     rowseg: []i32,
     rowpar: []i32,
+    steps: []core.tree_slots.Step, // the slot scans' schedule, a stream's window at a time
+    peak: usize, // register slots it holds at once
     state: [streams][]u8,
     qkv: []u16,
     cw: []u16,
@@ -166,6 +177,9 @@ const Case = struct {
             c.rowseg[st * rows + i] = @intCast(st);
             c.rowpar[st * rows + i] = if (p < 0) -1 else @as(i32, @intCast(st * rows)) + p;
         };
+        c.steps = try a.alloc(core.tree_slots.Step, total);
+        c.peak = 0;
+        for (0..streams) |st| c.peak = @max(c.peak, try core.tree_slots.build(a, parents, c.steps[st * rows ..][0..rows], @intCast(st * rows), core.tree_slots.max_slots));
         for (&c.state) |*s| s.* = try startState(a, rng);
         inline for (.{ .{ "qkv", total * width }, .{ "cw", width * taps }, .{ "ain", total * nv }, .{ "bin", total * nv }, .{ "dt", nv }, .{ "q", total * nk * dk }, .{ "k", total * nk * dk }, .{ "v", total * nv * dk }, .{ "beta", total * nv } }) |f| {
             @field(c, f[0]) = try a.alloc(u16, f[1]);
@@ -186,7 +200,8 @@ fn launch(gpu: check.Gpu, s: cuda.Stream, k: Kernel, fun: cuda.Function, tab: bo
     const total = streams * c.rows;
     var placed: [streams]Placed = undefined;
     for (&placed, c.state) |*p, st| p.* = try Placed.make(&rig, st, tab);
-    if (planted) plant(&placed[1].table, k, c.last + 1); // segment 1 keeps row last + 1
+    // segment 1 keeps row last + 1; a slot scan's plant moves its window's last row
+    if (planted) plant(&placed[1].table, k, if (slotCount(k) != null) c.rows - 1 else c.last + 1);
     var outs: std.ArrayList([]const u8) = .empty;
     var y: [5]u64 = @splat(0);
     if (k == .conv) {
@@ -221,7 +236,7 @@ fn launch(gpu: check.Gpu, s: cuda.Stream, k: Kernel, fun: cuda.Function, tab: bo
         const sizes = [5]usize{ total * nk * dk * 2, total * nk * dk * 2, total * nv * dk * 2, total * nv * 4, total * nv * 2 };
         if (k == .pre) {
             for (&y, sizes) |*o, n| o.* = try rig.output(n);
-        } else if (k == .chain) y[0] = try rig.output(total * nv * dk * 2);
+        } else if (k == .chain or slotCount(k) != null) y[0] = try rig.output(total * nv * dk * 2);
         const seen = try a.dupe(u8, try rig.inputBytes());
         var args: cuda.Args = .{};
         switch (k) {
@@ -237,6 +252,13 @@ fn launch(gpu: check.Gpu, s: cuda.Stream, k: Kernel, fun: cuda.Function, tab: bo
             .chain => {
                 inline for (.{ geo, in[7], in[8], in[9], in[10], beta, segs_d, par, @as(c_int, layer), y[0], p_d }) |x| args.add(x);
                 try cuda.launch.launch(fun, .{ .grid = .{ .x = 1, .y = dk / 4, .z = nv * streams }, .block = .{ .x = 32, .y = 4 } }, s, &args);
+                try outs.append(a, try a.dupe(u8, try rig.bytes(y[0], total * nv * dk * 2)));
+            },
+            .slots1, .slots2 => {
+                const steps = try rig.input(std.mem.sliceAsBytes(c.steps));
+                inline for (.{ geo, in[7], in[8], in[9], in[10], beta, segs_d, steps, @as(c_int, layer), y[0], p_d }) |x| args.add(x);
+                // deltaScan's grid: up to four slots scan two value rows a warp
+                try cuda.launch.launch(fun, .{ .grid = .{ .x = 1, .y = dk / 8, .z = nv * streams }, .block = .{ .x = 32, .y = 4 } }, s, &args);
                 try outs.append(a, try a.dupe(u8, try rig.bytes(y[0], total * nv * dk * 2)));
             },
             .conv => unreachable,
@@ -268,11 +290,13 @@ pub fn run(gpu: check.Gpu) !void {
         const main_fn = try m.function(name);
         const tab_fn = try m.function(tables[ki]);
         for (windows, 0..) |win, wi| for ([_]bool{ false, true }) |record| {
+            if (slotCount(k) != null and !record) continue; // deltaScan runs a slot scan on recorded windows only
             var arena = std.heap.ArenaAllocator.init(gpu.gpa);
             defer arena.deinit();
             const a = arena.allocator();
             const last = (wi * 3) % (logs - 1); // tf_q35k_conv: stream 0 keeps row last, stream 1 row last + 1
             const c = try Case.make(a, win.parents, record, last, 0x7ab1 + 16 * ki + 2 * wi + @intFromBool(record));
+            if (slotCount(k)) |n| if (c.peak > n) continue;
             const want = try launch(gpu, s, k, main_fn, false, false, c, a);
             for (0..3) |_| {
                 const got = try launch(gpu, s, k, tab_fn, true, false, c, a);
@@ -290,5 +314,5 @@ pub fn run(gpu: check.Gpu) !void {
         };
     }
     for (names, red, plants) |name, r, p| try check.expect(r, "qwen35 table {s}_table: the control ({s}) never fired", .{ name, p });
-    std.debug.print("PASS qwen35 table: controls RED as planted (gdn_pre and conv_commit: tail entry; gdn_chain: recurrence entry; tf_q35k_conv: log row entry)\n", .{});
+    std.debug.print("PASS qwen35 table: controls RED as planted (gdn_pre and conv_commit: tail entry; gdn_chain: recurrence entry; tf_q35k_conv and slot scans: log row entry)\n", .{});
 }
