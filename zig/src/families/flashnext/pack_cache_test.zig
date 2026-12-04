@@ -368,3 +368,53 @@ test "known source content strengthens cache readiness independently of the supp
     try std.testing.expect(!binding.matchesKnown("shard a 4 header\n", warm));
     try std.testing.expect(binding.matchesKnown(recorded, "shard a 4 header\n"));
 }
+
+const TextOnlyBuilder = struct {
+    identity: []const u8,
+    has_mtp: bool = false,
+    calls: usize = 0,
+
+    pub fn build(self: *TextOnlyBuilder, gpa: std.mem.Allocator, actual_io: Io, _: []const u8, dir: []const u8, _: []const u8) !void {
+        self.calls += 1;
+        for ([_][]const u8{ "pack.safetensors", "pack_mlx.safetensors" }) |name| {
+            var out = pio.Out.init(gpa);
+            defer out.deinit();
+            try out.put("weights", "U8", &.{4}, try gpa.dupe(u8, "test"));
+            const path = try std.fs.path.join(gpa, &.{ dir, name });
+            defer gpa.free(path);
+            try out.write(gpa, actual_io, path, self.identity);
+        }
+    }
+};
+
+test "text-only pack cache builds and hits two-file entries without requiring pack_mtp_mlx" {
+    const route = @import("pack_route.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try Paths.init(tmp);
+    defer paths.deinit();
+    const identity = try pio.sourceIdentity(a, io, paths.model);
+    defer a.free(identity);
+    var builder: TextOnlyBuilder = .{ .identity = identity };
+    const dir = try cache.ensure(a, io, paths.model, paths.root, identity, &builder);
+    defer a.free(dir);
+    try std.testing.expectEqual(@as(usize, 1), builder.calls);
+    try std.testing.expect(try cache.readyFor(a, io, dir, identity, false));
+    try std.testing.expect(!try cache.readyFor(a, io, dir, identity, true));
+    const reused = try cache.ensure(a, io, paths.model, paths.root, identity, &builder);
+    defer a.free(reused);
+    try std.testing.expectEqualStrings(dir, reused);
+    try std.testing.expectEqual(@as(usize, 1), builder.calls);
+    const home = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(home);
+    const cache_dir = try cache.defaultRoot(a, home);
+    defer a.free(cache_dir);
+    const dir2 = try cache.ensureFor(a, io, paths.model, cache_dir, identity, false, &builder);
+    defer a.free(dir2);
+    const hit_no_mtp = try route.planFor(a, io, paths.model, null, home, false);
+    defer hit_no_mtp.deinit(a);
+    try std.testing.expect(!hit_no_mtp.needs_build);
+    const miss_with_mtp = try route.planFor(a, io, paths.model, null, home, true);
+    defer miss_with_mtp.deinit(a);
+    try std.testing.expect(miss_with_mtp.needs_build);
+}
