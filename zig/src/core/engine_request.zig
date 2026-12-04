@@ -109,4 +109,9 @@ pub const Request = struct {
     pub fn bornLen(r: *const Request) u32 {
         return if (r.born > 0) r.born else @intCast(r.prompt.len);
     }
+
+    /// True for a post-reply background warm pass whose kept states belong to the preceding reply's turn.
+    pub fn isWarmContinuation(r: *const Request) bool {
+        return r.background and r.max_tokens == 0 and r.born > 0 and r.born < r.prompt.len;
+    }
 };

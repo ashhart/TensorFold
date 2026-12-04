@@ -33,6 +33,9 @@ pub fn settle(f: *Fx) void {
     const previous_salt = st.salt;
     st.salt = k.s.cache_salt;
     defer st.salt = previous_salt;
+    const previous_gen = st.request_gen;
+    if (k.s.reuse.generation != 0) st.request_gen = k.s.reuse.generation;
+    defer st.request_gen = previous_gen;
     for (k.marks[0..k.n]) |mk| {
         f.marked = mk;
         _ = st.keep(key, @intCast(mk.at), k.lane, &.{}, &.{});
