@@ -2,27 +2,29 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
-const prompt = @import("cuda_prompt.zig");
-const weights = @import("cuda_prompt_wt.zig");
-const mtp = @import("cuda_mtp.zig");
-const mtp_ops = @import("cuda_mtp_ops.zig");
-const lanes_draft = @import("cuda_lanes_draft.zig");
-const snap = @import("cuda_snap.zig");
-const ranks = @import("cuda_rank_engine.zig");
-const Glue = @import("cuda_glue.zig").Glue;
 const living = @import("living");
-const slide_mod = @import("cuda_slide.zig");
-const bytes = @import("cuda_lanes_bytes.zig");
-const kvl = @import("cuda_kv_lanes.zig");
 const be = lanes.backend;
+const flashnext_geom = @import("cuda_shape.zig");
 const ring = 1024;
 const round_streams = 32; // Streams a round takes at most (a round with more live streams takes them in turns).
 /// The Triton entry points the pass launches and the head's two more: a captured set replaces our glue with all.
 pub const captured_entries = [_][]const u8{ "_embed", "_hc_writeback", "_qmm_hcdown", "_hc_reduce_act", "_qmm_upmix", "_ple_gate", "_ple_conv", "_attn_prep", "_attn_gate", "_pool", "_scores", "_chunks", "_merge", "_router", "_topk_rows" };
 pub const captured_head_entries = [_][]const u8{ "_rmsnorm", "_add_streams" };
 /// `Tri` launches our glue, or a captured set's. `open` loads the checkpoint and serves greedy or keyed draws.
-pub fn Namespace(comptime Tri: type) type {
+pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
     return struct {
+        const prompt = @import("cuda_prompt.zig").NS(S);
+        const weights = @import("cuda_prompt_wt.zig").NS(S);
+        const mtp = @import("cuda_mtp.zig").NS(S);
+        const mtp_ops = @import("cuda_mtp_ops.zig").NS(S);
+        const lanes_draft = @import("cuda_lanes_draft.zig").NS(S);
+        const snap = @import("cuda_snap.zig").NS(S);
+        const ranks = @import("cuda_rank_engine.zig").NS(S);
+        const slide_mod = @import("cuda_slide.zig").NS(S);
+        const bytes = @import("cuda_lanes_bytes.zig").NS(S);
+        const kvl = @import("cuda_kv_lanes.zig").NS(S);
+        const Glue = @import("cuda_glue.zig").NS(S).Glue;
+        const train = @import("cuda_train.zig").NS(S);
         pub const model_type = "qwen4_exp";
         pub const formats: []const []const u8 = &.{ "mlx-q4g32", "modelopt-mixed", "tfq3" };
         // the model's window: past 2,048 keys the block indexer picks each row's 512 best blocks of 4 (cuda_batch.zig)
@@ -37,7 +39,7 @@ pub fn Namespace(comptime Tri: type) type {
         pub const snap_save = snaps.save;
         pub const snap_restore = snaps.restore;
         pub const snap_drop = snaps.drop;
-        pub const kept_view = @import("cuda_disk.zig").View(@This()); // their disk image (native/cuda_kept.zig)
+        pub const kept_view = @import("cuda_disk.zig").NS(S).View(@This()); // their disk image (native/cuda_kept.zig)
         /// TF_FLASHNEXT_KV_PAGES: the pool's lanes, the pages of a request's rows and a drafted window (kvl).
         pub const windowRows = kvl.windowRows;
         pub fn attach(p: *anyopaque, streams: u32, count: usize) !void {
@@ -59,7 +61,7 @@ pub fn Namespace(comptime Tri: type) type {
             pub const min_prompt: u32 = 512;
         };
         pub const warm_quiet: u64 = 150 * std.time.ns_per_ms; // warm turns: a reply's background pass waits for quiet
-        pub const Options = struct { vision: ?@import("cuda_images.zig").Limits = null, context: usize, drafts: bool, segments: usize = 1, slide: bool = false, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, one_stream: bool = false };
+        pub const Options = struct { vision: ?@import("cuda_images.zig").NS(S).Limits = null, context: usize, drafts: bool, segments: usize = 1, slide: bool = false, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, one_stream: bool = false };
         /// Living Weights' learner (--slide): lessons put neurons in each layer's pocket beside its shared expert.
         pub const slide = slide_mod.Slide(Tri);
         /// The first file a lesson would rewrite through a link, or null: a teaching copy may hard-link the others.
@@ -72,7 +74,7 @@ pub fn Namespace(comptime Tri: type) type {
         /// One stream's prompt-and-reply driver, as native/cuda.zig types it; this family has none.
         pub const LoneRun = *const fn (ctx: *anyopaque, s: *lanes.Stream, hooks: *anyopaque, committed: *const fn (*anyopaque) void, yield: *const fn (*anyopaque) bool, resumed: bool) anyerror!bool;
         pub const Loaded = struct {
-            vision: ?*@import("cuda_images.zig").Vision = null,
+            vision: ?*@import("cuda_images.zig").NS(S).Vision = null,
             backend: be.Backend,
             facts: lanes.Model,
             rows: u32,
@@ -124,7 +126,7 @@ pub fn Namespace(comptime Tri: type) type {
 
         /// A request this engine refuses, in words; with no engine (cuda.zig's open), a load it refuses.
         pub fn explain(ctx: ?*anyopaque, err: anyerror) ?[]const u8 {
-            const words = @import("cuda_lanes_explain.zig");
+            const words = @import("cuda_lanes_explain.zig").NS(S);
             return if (ctx == null) words.open(err) else words.explain(err);
         }
         pub const explains_open = true;
@@ -146,9 +148,9 @@ pub fn Namespace(comptime Tri: type) type {
         };
 
         const Parts = @import("cuda_lane_parts.zig").Parts;
-        const seq_parts = @import("cuda_seq_parts.zig");
+        const seq_parts = @import("cuda_seq_parts.zig").NS(S);
         const Ops = mtp.Ops(Tri);
-        const snaps = @import("cuda_lanes_snap.zig").Snaps(Cuda);
+        const snaps = @import("cuda_lanes_snap.zig").NS(S).Snaps(Cuda);
 
         pub const Cuda = struct {
             gpa: std.mem.Allocator,
@@ -156,7 +158,7 @@ pub fn Namespace(comptime Tri: type) type {
             engine: *prompt.Engine,
             device: ?cuda.abi.Device = null, // the load context's: the page pool's arena maps from pieces on it
             io: ?std.Io = null, // the load's: the arena's thread maps pieces ahead with it
-            vision: ?*@import("cuda_images.zig").Vision = null,
+            vision: ?*@import("cuda_images.zig").NS(S).Vision = null,
             ranks: ?*ranks.Session = null,
             head: ?*mtp.Head = null,
             depth: usize = mtp.default_depth,
@@ -218,10 +220,10 @@ pub fn Namespace(comptime Tri: type) type {
                     .release = releaseFn,
                     .tree = treeFn,
                     .probabilities = probabilitiesFn,
-                    .score = @import("cuda_score.zig").Hook(Cuda, Tri).call,
+                    .score = @import("cuda_score.zig").NS(S).Hook(Cuda, Tri).call,
                     .first_masked = firstMaskedFn,
                 };
-                const ranked_table = comptime @import("cuda_score.zig").withoutScore(scoring_table);
+                const ranked_table = comptime @import("cuda_score.zig").NS(S).withoutScore(scoring_table);
                 return .{ .ptr = self, .warm_images = false, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .vtable = if (self.ranks == null) &scoring_table else &ranked_table };
             }
 
@@ -329,7 +331,7 @@ pub fn Namespace(comptime Tri: type) type {
                     s.keepInterruptedPrefill(@intCast(at));
                     return error.Cancelled;
                 }
-                const rows = @import("cuda_chunk.zig").passRows(&self.lanes, s, if (s.yield_check == null) self.engine.chunk else self.engine.busy_chunk, self.engine.busy_chunk);
+                const rows = @import("cuda_chunk.zig").NS(S).passRows(&self.lanes, s, if (s.yield_check == null) self.engine.chunk else self.engine.busy_chunk, self.engine.busy_chunk);
                 var marks: [prompt.batch.max_marks]prompt.batch.Mark = .{ .{}, .{} };
                 defer snaps.dropPrepared(self, l);
                 const cut = snaps.cut(self, s, l, ids, at, @min(ids.len, at + rows), &marks);
@@ -347,12 +349,12 @@ pub fn Namespace(comptime Tri: type) type {
             }
         };
         pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, captured: ?[]const u8, o: Options) !Loaded {
-            return @import("cuda_lanes_load.zig").open(@This(), gpa, io, ctx, dir, captured, o);
+            return @import("cuda_lanes_load.zig").NS(S).open(@This(), gpa, io, ctx, dir, captured, o);
         }
 
         /// The captured set at `dir` when it holds every entry point (the head's too when drafting), else null.
         pub fn comparison(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, ctx: *const cuda.Context, dir: []const u8, drafts: bool) !?cuda.aot.Set {
-            return @import("cuda_lanes_load.zig").comparison(gpa, io, driver, ctx, dir, drafts, &captured_entries, &captured_head_entries);
+            return @import("cuda_lanes_load.zig").NS(S).comparison(gpa, io, driver, ctx, dir, drafts, &captured_entries, &captured_head_entries);
         }
 
         pub fn follow(ptr: *anyopaque) anyerror!void {
@@ -483,7 +485,7 @@ pub fn Namespace(comptime Tri: type) type {
             }
             const env_rows = try @import("sys").environment.read(usize, "TF_FLASHNEXT_WINDOW_ROWS", mtp.round_rows);
             const cap = @min(@min(env_rows, mtp.round_rows), self.engine.chunk);
-            try @import("cuda_lanes_verify.zig").windows(self, windows, out, drafted[0..held], row_ids, cap);
+            try @import("cuda_lanes_verify.zig").NS(S).windows(self, windows, out, drafted[0..held], row_ids, cap);
             var at: usize = 0;
             while (at < plain) : (at += round_streams) {
                 const n = @min(round_streams, plain - at);
@@ -567,11 +569,11 @@ pub fn Namespace(comptime Tri: type) type {
         }
 
         test {
-            _ = @import("cuda_images_test.zig").Cases(Cuda, Cuda.open, dropLane);
-            _ = @import("cuda_lanes_restore_test.zig").Cases(Cuda, Cuda.open, snaps.restore, dropLane);
-            _ = @import("cuda_lanes_admission_test.zig").Cases(Cuda, Cuda.open, dropLane);
-            _ = @import("cuda_score.zig").CapabilityCases(Cuda);
-            _ = @import("cuda_lanes_vision_test.zig").Cases(@This());
+            _ = @import("cuda_images_test.zig").NS(S).Cases(Cuda, Cuda.open, dropLane);
+            _ = @import("cuda_lanes_restore_test.zig").NS(S).Cases(Cuda, Cuda.open, snaps.restore, dropLane);
+            _ = @import("cuda_lanes_admission_test.zig").NS(S).Cases(Cuda, Cuda.open, dropLane);
+            _ = @import("cuda_score.zig").NS(S).CapabilityCases(Cuda);
+            _ = @import("cuda_lanes_vision_test.zig").NS(S).Cases(@This());
         }
 
         test "a bad TF_FLASHNEXT_CHUNK, _CHUNK_SOLO or TF_FLASHNEXT_LOAD_THREADS is refused at load before the loader takes a stream, a module or a buffer" {
