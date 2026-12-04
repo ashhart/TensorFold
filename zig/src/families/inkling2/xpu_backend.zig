@@ -16,6 +16,8 @@ pub const window_rows = glue.log_window;
 pub const round_rows = attention.decode_rows;
 
 /// The saved state a prompt cache holds: a state slot at `snap.at` tokens.
+const draws = @import("xpu_draw.zig");
+
 pub const Saved = struct { snap: state.Snap };
 
 /// Dev as the forward takes it (with its `Pool`); `Loaded` the weights `xpu_weights` made.
