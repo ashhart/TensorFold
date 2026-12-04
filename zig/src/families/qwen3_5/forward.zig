@@ -82,7 +82,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
     }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const cb = m.queue.commandBuffer();
+    var cb = m.queue.commandBuffer();
     var enc = Encoder{ .e = cb.compute(if (fast) .concurrent else .serial), .m = m, .fast = fast };
     var e = enc.e;
     enc.pipe("qwen35_embed");
@@ -102,7 +102,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         }
         enc.norm(s.h, s.r, block.post_norm, s.x, total);
         enc.sync();
-        mlp(&enc, cb, s, block, i, total);
+        try mlp(&enc, &cb, s, block, i, total);
     }
     e = enc.e; // an ANE handoff may have ended and reopened the encoder inside mlp
     enc.norm(s.h, s.r, m.weights.norm, s.x, total);
@@ -201,7 +201,7 @@ pub fn runPartial(
         }
         enc.norm(s.h, s.r, block.post_norm, s.x, total);
         enc.sync();
-        mlp(&enc, cb, s, block, i, total);
+        try mlp(&enc, &cb, s, block, i, total);
     }
     enc.e.end();
     cb.commit();
@@ -275,10 +275,28 @@ fn tail(l: wts.Linear, skip: usize) wts.Linear {
     return t;
 }
 
-fn mlp(enc: *Encoder, cb: mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, index: usize, total: usize) void {
+/// The handoff's borrowed view of the caller's buffer and encoder; signal/wait swap both in place.
+const Lane = struct {
+    cb: mtl.CommandBuffer,
+    enc: mtl.ComputeEncoder,
+    fence: LaneFence,
+};
+
+/// The share's MTLFence token, exposing the pair of encoder calls ane_share's handoff needs.
+const LaneFence = struct {
+    id: mtl.objc.Id,
+    pub fn update(f: LaneFence, e: mtl.ComputeEncoder) void {
+        e.updateFence(f.id);
+    }
+    pub fn wait(f: LaneFence, e: mtl.ComputeEncoder) void {
+        e.waitForFence(f.id);
+    }
+};
+
+fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, index: usize, total: usize) !void {
     var e = enc.e;
-    // The Neural Engine owns gate/up columns [0, columns) for every prompt row and returns silu(gate)*up;
-    // the GPU keeps the rest of the columns and the whole down projection, so fp16 never holds a long reduction.
+    // The Neural Engine owns gate/up columns [0, columns) for every prompt row and returns them raw;
+    // the GPU computes silu(gate)*up in fp32 for every column and keeps the whole down projection.
     var columns: usize = 0;
     var pair: [2]u64 = .{ 0, 0 };
     if (enc.m.ane) |sh| {
@@ -291,9 +309,12 @@ fn mlp(enc: *Encoder, cb: mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, i
             e.setValue(@as(i32, @intCast(total)), 3);
             e.setValue(@as(u32, c.hidden), 4);
             enc.run(.{ 128, c.hidden, 1 }, .{ 128, 1, 1 });
-            e.end();
-            cb.signal(sh.event, pair[0]);
-            enc.e = cb.compute(if (enc.fast) .concurrent else .serial);
+            // Metal 4 defers events to a commit and lets encoders overlap: the handoff commits the buffer and
+            // the next encoder waits on the fence for the pack and every dispatch before it.
+            var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
+            try sh.signal(&lane, pair[0]);
+            cb.* = lane.cb;
+            enc.e = lane.enc;
             e = enc.e;
             columns = sh.columns;
         }
@@ -325,9 +346,12 @@ fn mlp(enc: *Encoder, cb: mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, i
     enc.sync();
     if (columns > 0) {
         const sh = enc.m.ane.?;
-        e.end();
-        cb.waitFor(sh.event, pair[1]);
-        enc.e = cb.compute(if (enc.fast) .concurrent else .serial);
+        // The merge needs the program's output: end the encoder, record the wait on this buffer's commit,
+        // and reopen behind the fence so the tail's writes stay ordered ahead of it.
+        var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
+        sh.wait(&lane, pair[1]);
+        cb.* = lane.cb;
+        enc.e = lane.enc;
         e = enc.e;
         enc.pipe("qwen35_ane_merge");
         e.setBuffer(sh.outputs[0].buffer, 0, 0);
