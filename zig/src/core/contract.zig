@@ -1,6 +1,7 @@
 //! The kernel contract every GPU kernel's test registers with: its spec, the gates and the input families.
 pub const delta_slots_ref = @import("contract/delta_slots_ref.zig");
 pub const inkling2_attn_ref = @import("contract/inkling2_attn_ref.zig");
+pub const inkling2_attn_xpu = @import("contract/inkling2_attn_xpu.zig");
 pub const delta_slots_records = @import("contract/delta_slots_records.zig");
 pub const spec = @import("contract/contract.zig");
 pub const gates = @import("contract/gates.zig");
@@ -35,6 +36,8 @@ pub const xpu_limits = @import("contract/xpu_limits.zig");
 pub const xpu_records = @import("contract/xpu_records.zig");
 pub const qwen3_asr_xpu_records = @import("contract/qwen3_asr_xpu_records.zig");
 pub const xpu_ref = @import("contract/xpu_ref.zig");
+pub const xe2_dpas = @import("contract/xe2_dpas.zig");
+pub const xe2_dpas_cases = @import("contract/xe2_dpas_cases.zig");
 pub const zebin = @import("contract/zebin.zig");
 pub const zeinfo = @import("contract/zeinfo.zig");
 test {
@@ -47,6 +50,11 @@ test {
 }
 test {
     _ = xpu_ref;
+}
+test {
+    _ = xe2_dpas;
+    _ = xe2_dpas_cases;
+    _ = @import("contract/xe2_dpas_test.zig");
 }
 test {
     _ = zebin;
@@ -85,6 +93,7 @@ test {
     _ = hsaco;
     _ = hip_records;
     _ = inkling2_attn_ref;
+    _ = inkling2_attn_xpu;
     _ = @import("contract/hip_records_qwen3.zig");
     _ = @import("contract/hip_records_families.zig");
     _ = @import("contract/fakes.zig");

@@ -9,10 +9,10 @@ const guarded = @import("contract_guarded.zig");
 
 pub const guard = guarded.guard;
 
-/// The image a kernel lives in: the Qwen3.8-27B glue, TP collectives, gate 5's controls, or gates 1 to 4's.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate };
+/// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt };
 
-fn blob(i: Image) []const u8 {
+pub fn blob(i: Image) []const u8 {
     return switch (i) {
         .glue => &images.glue,
         .tp => &images.tp,
@@ -21,6 +21,12 @@ fn blob(i: Image) []const u8 {
         .merge_upstream => &images.merge_upstream,
         .controls => &images.controls,
         .gate => &images.gate_controls,
+        .inkling2 => &images.inkling2,
+        .inkling2_upstream => &images.inkling2_upstream,
+        .inkling2_controls => &images.inkling2_controls,
+        .builtins => &images.contract_probe,
+        .prep_rsqrt => &images.contract_inkling2_prep_rsqrt,
+        .prep_sqrt => &images.contract_inkling2_prep_sqrt,
     };
 }
 
@@ -37,25 +43,51 @@ pub const Dev = struct {
     controls: ?xpu.Module, // the driver refuses the whole image when one control asks for more SLM than it has
     controls_err: ?anyerror = null,
     gate: xpu.Module,
+    inkling2: xpu.Module,
+    inkling2_upstream: xpu.Module,
+    inkling2_controls: xpu.Module,
+    builtins: xpu.Module,
+    prep_rsqrt: xpu.Module,
+    prep_sqrt: xpu.Module,
 
     /// Opens the card `ordinal` names, else the first Arc card, and loads every image; `self` stays where it is.
     pub fn init(self: *Dev, ordinal: ?u32) !void {
         self.drv = try xpu.Driver.open();
         self.ctx = try xpu.Context.init(&self.drv, ordinal);
         self.s = try xpu.Stream.init(&self.ctx);
-        self.glue = try xpu.Module.loadNative(&self.ctx, blob(.glue));
-        self.tp = try xpu.Module.loadNative(&self.ctx, blob(.tp));
-        self.decode = try xpu.Module.loadNative(&self.ctx, blob(.decode));
-        self.attn_upstream = try xpu.Module.loadNative(&self.ctx, blob(.attn_upstream));
-        self.merge_upstream = try xpu.Module.loadNative(&self.ctx, blob(.merge_upstream));
+        self.glue = try self.load(.glue);
+        self.tp = try self.load(.tp);
+        self.decode = try self.load(.decode);
+        self.attn_upstream = try self.load(.attn_upstream);
+        self.merge_upstream = try self.load(.merge_upstream);
         self.controls = xpu.Module.loadNative(&self.ctx, blob(.controls)) catch |e| blk: {
             self.controls_err = e;
             break :blk null;
         };
-        self.gate = try xpu.Module.loadNative(&self.ctx, blob(.gate));
+        self.gate = try self.load(.gate);
+        self.inkling2 = try self.load(.inkling2);
+        self.inkling2_upstream = try self.load(.inkling2_upstream);
+        self.inkling2_controls = try self.load(.inkling2_controls);
+        self.builtins = try self.load(.builtins);
+        self.prep_rsqrt = try self.load(.prep_rsqrt);
+        self.prep_sqrt = try self.load(.prep_sqrt);
+    }
+
+    /// One image onto the card; a failure names the image, so a rig that cannot start says which blob it refused.
+    fn load(self: *Dev, i: Image) !xpu.Module {
+        return xpu.Module.loadNative(&self.ctx, blob(i)) catch |e| {
+            std.log.err("contract rig: image {s} did not load: {s}", .{ @tagName(i), @errorName(e) });
+            return e;
+        };
     }
 
     pub fn deinit(self: *Dev) void {
+        self.prep_sqrt.unload();
+        self.prep_rsqrt.unload();
+        self.builtins.unload();
+        self.inkling2_controls.unload();
+        self.inkling2_upstream.unload();
+        self.inkling2.unload();
         self.gate.unload();
         if (self.controls) |*m| m.unload();
         self.tp.unload();
@@ -77,6 +109,12 @@ pub const Dev = struct {
             .merge_upstream => &self.merge_upstream,
             .controls => if (self.controls) |*m| m else error.ControlsNotBuilt,
             .gate => &self.gate,
+            .inkling2 => &self.inkling2,
+            .inkling2_upstream => &self.inkling2_upstream,
+            .inkling2_controls => &self.inkling2_controls,
+            .builtins => &self.builtins,
+            .prep_rsqrt => &self.prep_rsqrt,
+            .prep_sqrt => &self.prep_sqrt,
         };
     }
 
