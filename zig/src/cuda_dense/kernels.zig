@@ -11,9 +11,13 @@ const Geometry = recipe.Geometry;
 
 /// Streams one shared-window attention launch takes (paged_attn.cuh's MAXSEG).
 pub const max_segs = 8;
+/// Streams one vectorized dense attention launch takes (nemotron_attention.cu's DENSE_MAXSEG).
+pub const dense_max_segs = 16;
 
 /// paged_attn.cuh's AttnSegs: each stream's caches, position, page table and first row.
 pub const AttnSegs = extern struct { kc: [max_segs]u64, vc: [max_segs]u64, meta: [max_segs]u64, pt: [max_segs]u64, ps: i64, row0: [max_segs]c_int, n: c_int };
+/// nemotron_attention.cu's DenseAttnSegs: 16-stream layout for vectorized dense decode attention.
+pub const DenseAttnSegs = extern struct { kc: [dense_max_segs]u64, vc: [dense_max_segs]u64, meta: [dense_max_segs]u64, pt: [dense_max_segs]u64, ps: i64, row0: [dense_max_segs]c_int, n: c_int };
 
 const images = .{ "sample", "tree_round", "prefill_attention", "nemotron_attention", "lfm2" };
 
@@ -35,6 +39,9 @@ pub const Kernels = struct {
     kv_write: Function,
     chunk: Function,
     merge: Function,
+    dense_kv_write: Function,
+    dense_chunk: Function,
+    dense_merge: Function,
     silu_mul: Function,
 
     /// The shared modules, and the attention launches `g`'s shape names; a geometry the kernels lack refuses by name.
@@ -59,6 +66,10 @@ pub const Kernels = struct {
         k.kv_write = try m[3].function("tf_nemo_kv_write_segs");
         k.chunk = try m[3].function(shape.chunk);
         k.merge = try m[3].function(shape.merge);
+        k.dense_kv_write = try m[3].function("tf_dense_kv_write_segs");
+        k.dense_chunk = try m[3].function("tf_dense_attn_chunk_segs_128_g8");
+        try k.dense_chunk.allowDynamicShared(65536);
+        k.dense_merge = try m[3].function("tf_dense_attn_merge_segs_128");
         k.silu_mul = try m[4].function("tf_lfm2_silu_mul");
         k.lane = try cuda.qmmf.Lane.load(d, (try ctx.capability()) / 10);
         errdefer k.lane.unload();
@@ -125,6 +136,34 @@ pub const Kernels = struct {
         try go(k.merge, s, .{ rows, g.kv_heads, 1 }, 256, 0, &b);
     }
 
+    /// Vectorized 16-stream KV write into each stream's pages.
+    pub fn denseKvWrite(k: *const Kernels, s: Stream, sg: DenseAttnSegs, kv: u64, rows: usize) !void {
+        const kvw = k.g.kvWidth();
+        var a: Args = .{};
+        a.add(sg);
+        a.add(kv);
+        a.add(int(2 * kvw));
+        a.add(@as(c_int, 0));
+        a.add(int(kvw));
+        try go(k.dense_kv_write, s, .{ rows, 1, 1 }, 128, 0, &a);
+    }
+
+    /// Vectorized 16-stream paged decode attention (D = 128, G <= 8): 8-warp Tensor Core mma.m16n8k16 over `nz` splits.
+    pub fn denseAttend(k: *const Kernels, s: Stream, sg: DenseAttnSegs, q: u64, po: u64, pm: u64, pl: u64, out: u64, xs: u64, rows: usize, nz: usize) !void {
+        const g = k.g;
+        var a: Args = .{};
+        a.add(sg);
+        a.add(q);
+        for ([_]u64{ po, pm, pl }) |v| a.add(v);
+        for ([_]usize{ g.qWidth(), g.heads, g.kv_heads, g.group(), nz }) |v| a.add(int(v));
+        a.add(k.scale());
+        try go(k.dense_chunk, s, .{ rows, g.kv_heads, nz }, 256, 65536, &a);
+        var b: Args = .{};
+        for ([_]u64{ po, pm, pl, out, xs }) |v| b.add(v);
+        for ([_]usize{ g.heads, g.kv_heads, g.group(), nz }) |v| b.add(int(v));
+        try go(k.dense_merge, s, .{ rows, g.heads, 1 }, 128, 0, &b);
+    }
+
     /// A prompt chunk's rows at positions p0.. against its stream's pages (written through them): out [rows, H, dim].
     pub fn prompt(k: *const Kernels, s: Stream, q: u64, kc: u64, vc: u64, out: u64, p0: usize, rows: usize, pt: u64, ps: usize) !void {
         const g = k.g;
@@ -134,7 +173,7 @@ pub const Kernels = struct {
         a.add(k.scale());
         a.add(pt);
         a.add(@as(i64, @intCast(ps)));
-        try go(k.pattn, s, .{ k.shape.blocks(rows), k.shape.grid_y, 1 }, 256, k.shape.shared, &a);
+        try go(k.pattn, s, .{ k.shape.blocks(rows), k.shape.grid_y, 1 }, k.shape.threads, k.shape.shared, &a);
     }
 };
 
@@ -142,4 +181,7 @@ test "AttnSegs is paged_attn.cuh's struct, padded to 8 bytes: 304" {
     try std.testing.expectEqual(@as(usize, 304), @sizeOf(AttnSegs));
     try std.testing.expectEqual(@as(usize, 256), @offsetOf(AttnSegs, "ps"));
     try std.testing.expectEqual(@as(usize, 296), @offsetOf(AttnSegs, "n"));
+    try std.testing.expectEqual(@as(usize, 592), @sizeOf(DenseAttnSegs));
+    try std.testing.expectEqual(@as(usize, 512), @offsetOf(DenseAttnSegs, "ps"));
+    try std.testing.expectEqual(@as(usize, 584), @offsetOf(DenseAttnSegs, "n"));
 }

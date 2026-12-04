@@ -43,6 +43,7 @@ pub const Shape = struct {
     hpc: usize, // query heads a pattn block takes from one KV head
     rows: usize, // prompt rows a pattn block takes
     grid_y: usize, // pattn blocks over the heads
+    threads: usize, // threads per pattn block (32 * warps)
     shared: u32, // pattn's dynamic shared bytes
 
     pub fn blocks(s: Shape, rows: usize) usize {
@@ -50,17 +51,19 @@ pub const Shape = struct {
     }
 };
 
-fn pattnSymbol(comptime d: usize, comptime hpc: usize) [:0]const u8 {
-    return std.fmt.comptimePrint("_ZN20tf_prefill_attention12pattn_kernelILi{d}ELi8ELi{d}ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifPKix", .{ d, hpc });
+fn pattnSymbol(comptime d: usize, comptime warps: usize, comptime hpc: usize) [:0]const u8 {
+    return std.fmt.comptimePrint("_ZN20tf_prefill_attention12pattn_kernelILi{d}ELi{d}ELi{d}ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifPKix", .{ d, warps, hpc });
 }
 
-/// The pattn instances prefill_attention.cu builds at eight warps and eight slots: head dim, query heads a block.
-const Instance = struct { d: usize, hpc: usize, symbol: [:0]const u8 };
+/// The pattn instances prefill_attention.cu builds: head dim, warps, query heads a block, optional custom smem.
+const Instance = struct { d: usize, warps: usize = 8, hpc: usize, symbol: [:0]const u8, shared: u32 = 0 };
 const instances = [_]Instance{
-    .{ .d = 128, .hpc = 8, .symbol = pattnSymbol(128, 8) },
-    .{ .d = 128, .hpc = 2, .symbol = pattnSymbol(128, 2) },
-    .{ .d = 64, .hpc = 4, .symbol = pattnSymbol(64, 4) },
-    .{ .d = 64, .hpc = 2, .symbol = pattnSymbol(64, 2) },
+    .{ .d = 128, .hpc = 8, .symbol = pattnSymbol(128, 8, 8) },
+    .{ .d = 128, .warps = 7, .hpc = 7, .symbol = "tf_pattn_128_g7_fast", .shared = 2 * 2 * 64 * 17 * 16 },
+    .{ .d = 128, .hpc = 2, .symbol = pattnSymbol(128, 8, 2) },
+    .{ .d = 128, .hpc = 1, .symbol = pattnSymbol(128, 8, 1) },
+    .{ .d = 64, .hpc = 4, .symbol = pattnSymbol(64, 8, 4) },
+    .{ .d = 64, .hpc = 2, .symbol = pattnSymbol(64, 8, 2) },
 };
 
 /// pattn's shared bytes: eight staging slots of 32 keys, a key row in 16-byte chunks (prefill_attention_rows.cuh).
@@ -79,9 +82,10 @@ pub fn attentionShape(g: Geometry) error{ UnsupportedDenseHeadDim, UnsupportedDe
         .chunk = if (g.head_dim == 128) "tf_nemo_attn_chunk_segs" else "tf_paged_attn_chunk_segs_64",
         .merge = if (g.head_dim == 128) "tf_nemo_attn_merge_segs" else "tf_paged_attn_merge_segs_64",
         .hpc = in.hpc,
-        .rows = 16 * (8 / in.hpc),
+        .rows = 16 * (in.warps / in.hpc),
         .grid_y = g.kv_heads * (group_n / in.hpc),
-        .shared = pattnShared(g.head_dim),
+        .threads = 32 * in.warps,
+        .shared = if (in.shared != 0) in.shared else pattnShared(g.head_dim),
     };
     return error.UnsupportedDenseGroup;
 }
@@ -107,6 +111,13 @@ pub fn towerOf(comptime R: type) ?type {
     if (!@hasDecl(R, "Tower")) return null;
     const T: ?type = R.Tower;
     return T;
+}
+
+/// The recipe's external drafter: its `Drafter` decl, null when it has none or sets it null.
+pub fn drafterOf(comptime R: type) ?type {
+    if (!@hasDecl(R, "Drafter")) return null;
+    const D: ?type = R.Drafter;
+    return D;
 }
 
 /// A tower stage's capture: called after the stage's launches with its device rows [rows, width] bf16 on the stream.
@@ -196,9 +207,13 @@ test "attention shapes: dots 12/2 x 128, 16/8 x 128, 16/8 x 64 and 32/8 x 64" {
     try std.testing.expectEqualStrings("_ZN20tf_prefill_attention12pattn_kernelILi64ELi8ELi4ELi8EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifPKix", lfm.pattn);
 }
 
-test "attention shapes refuse groups past 16, odd groups, uneven heads and head dims other than 64 and 128" {
+test "attention shapes refuse groups past 16, odd 64-dim groups, uneven heads and head dims other than 64 and 128" {
     try std.testing.expectError(error.UnsupportedDenseGroup, shapeOf(34, 2, 128));
-    try std.testing.expectError(error.UnsupportedDenseGroup, shapeOf(12, 4, 128));
+    const g7 = try shapeOf(56, 8, 128);
+    try std.testing.expect(g7.hpc == 7 and g7.rows == 16 and g7.grid_y == 8 and g7.threads == 224 and g7.shared == 69632);
+    try std.testing.expectEqualStrings("tf_pattn_128_g7_fast", g7.pattn);
+    const odd128 = try shapeOf(24, 8, 128);
+    try std.testing.expect(odd128.hpc == 1 and odd128.rows == 128 and odd128.grid_y == 24 and odd128.threads == 256);
     try std.testing.expectError(error.UnsupportedDenseGroup, shapeOf(12, 5, 64));
     try std.testing.expectError(error.UnsupportedDenseGroup, shapeOf(8, 8, 64));
     try std.testing.expectError(error.UnsupportedDenseHeadDim, shapeOf(16, 8, 80));

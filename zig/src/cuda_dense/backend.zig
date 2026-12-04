@@ -34,6 +34,11 @@ const Lane = struct {
     fill: ?usize = null, // a prompt pass going a chunk at a time: where its next chunk starts
     lease: kv.Lease = .{}, // the pages it holds and is promised
     held: Held = .{}, // its images' rows in the slot's feature buffer
+    last_prompt_pos: ?u64 = null, // position of the last prompt row copied into tap_last[slot]
+    tap_gen: u64 = 0, // verify generation matching x.tap_step_gen
+    tap_row0: usize = 0, // starting row inside tap_step
+    tap_rows: usize = 0, // rows written in tap_step
+    tap_pos0: u64 = 0, // starting sequence position of those tap_step rows
 };
 
 pub fn Dense(comptime R: type) type {
@@ -54,6 +59,15 @@ pub fn Dense(comptime R: type) type {
         tower: Vision,
         feats: std.ArrayList(cuda.DeviceBuffer) = .empty, // slot i's image rows (with a tower): the first at init
         feat_bytes: usize, // one slot's: the request's image tokens at `hidden` bf16, 0 without a tower
+        graphs: pass.GraphCache = .{}, // decode step CUDA graphs (TF_DENSE_DECODE_GRAPH)
+        tap_layers: []u32 = &.{}, // target post-layer indices requested by an attached drafter
+        tap_prompt: ?cuda.DeviceBuffer = null, // [prompt_rows, tap_layers.len, hidden] bf16
+        tap_step: ?cuda.DeviceBuffer = null, // [round_rows, tap_layers.len, hidden] bf16
+        tap_last: ?cuda.DeviceBuffer = null, // [round_rows, tap_layers.len, hidden] bf16 (per-slot last prompt row)
+        tap_chunk_stream: ?*const Stream = null,
+        tap_chunk_start: u64 = 0,
+        tap_chunk_rows: usize = 0,
+        tap_step_gen: u64 = 0,
 
         /// The device bytes `init` allocates: the draws and a round's slots' last rows and rules.
         pub fn openBytes(vocab: usize) usize {
@@ -105,6 +119,9 @@ pub fn Dense(comptime R: type) type {
         }
 
         pub fn deinit(x: *D) void {
+            if (x.graphs.captures > 0) cuda.completion.drain(x.d, x.e.s, "the dense engine's decode graphs did not drain before they were freed");
+            x.graphs.clear();
+            x.freeTaps();
             if (x.feats.items.len > 0) cuda.completion.drain(x.d, x.e.s, "the dense engine's image rows did not drain before they were freed");
             x.dropFeatures(0);
             x.feats.deinit(x.gpa);
@@ -125,6 +142,7 @@ pub fn Dense(comptime R: type) type {
         /// The model's arena of `n` pages for `extra + 1` slots, the pool that leases them, the slots' image rows.
         pub fn attach(x: *D, extra: usize, n: usize) !void {
             if (x.pool != null) return error.BadAttach;
+            x.graphs.clear();
             const mark = x.feats.items.len;
             try x.addFeatures(extra);
             errdefer x.dropFeatures(mark);
@@ -138,11 +156,56 @@ pub fn Dense(comptime R: type) type {
             if (x.pool) |*p| prng.random().shuffle(u32, p.free[0..p.nfree]);
         }
 
+        fn freeTaps(x: *D) void {
+            if (x.tap_prompt != null or x.tap_step != null or x.tap_last != null)
+                cuda.completion.drain(x.d, x.e.s, "the dense engine's tap buffers did not drain before they were freed");
+            if (x.tap_prompt) |*b| b.free();
+            if (x.tap_step) |*b| b.free();
+            if (x.tap_last) |*b| b.free();
+            x.tap_prompt = null;
+            x.tap_step = null;
+            x.tap_last = null;
+            if (x.tap_layers.len > 0) x.gpa.free(x.tap_layers);
+            x.tap_layers = &.{};
+            x.tap_chunk_stream = null;
+            x.tap_chunk_rows = 0;
+        }
+
+        /// Prepare device tap buffers for `layers` (sorted post-layer indices); clears decode graphs so captures tap.
+        pub fn setTaps(x: *D, layers: []const u32) !void {
+            if (std.mem.eql(u32, x.tap_layers, layers) and (layers.len == 0 or x.tap_prompt != null)) return;
+            for (layers) |ly| if (ly >= x.m.g.layers) return error.BadLayer;
+            x.graphs.clear();
+            x.freeTaps();
+            if (layers.len == 0) return;
+            x.tap_layers = try x.gpa.dupe(u32, layers);
+            errdefer {
+                x.gpa.free(x.tap_layers);
+                x.tap_layers = &.{};
+            }
+            const row_bytes = layers.len * x.m.g.hidden * 2;
+            x.tap_prompt = try cuda.DeviceBuffer.alloc(x.d, prompt_rows * row_bytes);
+            errdefer if (x.tap_prompt) |*b| {
+                b.free();
+                x.tap_prompt = null;
+            };
+            x.tap_step = try cuda.DeviceBuffer.alloc(x.d, round_rows * row_bytes);
+            errdefer if (x.tap_step) |*b| {
+                b.free();
+                x.tap_step = null;
+            };
+            x.tap_last = try cuda.DeviceBuffer.alloc(x.d, round_rows * row_bytes);
+        }
+
+        fn tapRowBytes(x: *const D) usize {
+            return x.tap_layers.len * x.m.g.hidden * 2;
+        }
+
         pub fn backend(x: *D) be.Backend {
             return .{ .ptr = x, .vtable = &vtable };
         }
 
-        const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .cancel_prefill = cancelPrefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true };
+        const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .prefill_features = prefillFeatures, .cancel_prefill = cancelPrefill, .prepare_features = prepareFeatures, .features = featuresFn, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true };
 
         /// The round loop's facts: no draft head; host copies in windows up to 16 rows, streams sharing a forward.
         pub fn facts(_: *const D) lanes.Model {
@@ -153,8 +216,17 @@ pub fn Dense(comptime R: type) type {
             return @ptrCast(@alignCast(ptr));
         }
 
+        pub fn runForward(x: *D, chains: []const pass.Chain, prompt: bool, head0: usize, heads: usize) !void {
+            return x.forward(chains, prompt, head0, heads);
+        }
+
         fn forward(x: *D, chains: []const pass.Chain, prompt: bool, head0: usize, heads: usize) !void {
-            try pass.forward(R, x.e, chains, prompt, head0, heads);
+            var e = x.e;
+            e.graphs = &x.graphs;
+            if (x.tap_layers.len > 0) {
+                e.feature_taps = .{ .layers = x.tap_layers, .buf = if (prompt) x.tap_prompt.?.ptr else x.tap_step.?.ptr };
+            }
+            try pass.forward(R, e, chains, prompt, head0, heads);
         }
 
         fn freeSlot(x: *const D) ?usize {
@@ -260,6 +332,16 @@ pub fn Dense(comptime R: type) type {
             };
             const done = end == p.len;
             try x.forward(&.{.{ .slot = l.slot, .p0 = at, .tokens = p[at..end], .images = l.held.intersect(at, end) }}, true, end - at - 1, @intFromBool(done));
+            if (x.tap_layers.len > 0) {
+                x.tap_chunk_stream = s;
+                x.tap_chunk_start = at;
+                x.tap_chunk_rows = end - at;
+                if (done) {
+                    const rb = x.tapRowBytes();
+                    try x.d.check(x.d.api.cuMemcpyDtoDAsync_v2(x.tap_last.?.ptr + l.slot * rb, x.tap_prompt.?.ptr + (end - at - 1) * rb, rb, x.e.s.handle), "cuMemcpyDtoDAsync");
+                    l.last_prompt_pos = p.len - 1;
+                }
+            }
             if (done) try x.d.check(x.d.api.cuMemcpyDtoDAsync_v2(l.last, x.m.s.logits, x.m.g.vocab * 2, x.e.s.handle), "cuMemcpyDtoDAsync");
             s.fill_at.store(@intCast(end), .monotonic);
             l.fill = if (done) null else end;
@@ -273,6 +355,41 @@ pub fn Dense(comptime R: type) type {
             const l = try x.opening(s);
             errdefer x.dropLane(s);
             while (!try x.chunk(s, l)) {}
+        }
+
+        fn prefillFeatures(ptr: *anyopaque, s: *Stream, taps: []const u32, sink: be.FeatureSink) anyerror!void {
+            const x = self(ptr);
+            if (!std.mem.eql(u32, x.tap_layers, taps) or x.tap_prompt == null) return error.FeatureTapUnavailable;
+            const l = try x.opening(s);
+            errdefer x.dropLane(s);
+            while (true) {
+                const start = l.fill.?;
+                const done = try x.chunk(s, l);
+                const rb: u32 = @intCast(x.tapRowBytes());
+                try sink.take(sink.ptr, s, .{ .buffer = x.tap_prompt.?.ptr, .offset = 0, .rows = @intCast(x.tap_chunk_rows), .row_bytes = rb, .space = .device, .dtype = .bf16 }, start);
+                if (done) break;
+            }
+        }
+
+        fn prepareFeatures(ptr: *anyopaque, taps: []const u32) anyerror!void {
+            try self(ptr).setTaps(taps);
+        }
+
+        fn featuresFn(ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+            const x = self(ptr);
+            if (count == 0 or !std.mem.eql(u32, x.tap_layers, taps)) return error.FeatureTapUnavailable;
+            const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
+            const rb: u32 = @intCast(x.tapRowBytes());
+            if (count == 1 and l.last_prompt_pos != null and l.last_prompt_pos.? == start) {
+                return .{ .buffer = x.tap_last.?.ptr, .offset = l.slot * rb, .rows = 1, .row_bytes = rb, .space = .device, .dtype = .bf16 };
+            }
+            if (x.tap_chunk_stream == s and start >= x.tap_chunk_start and start + count <= x.tap_chunk_start + x.tap_chunk_rows) {
+                return .{ .buffer = x.tap_prompt.?.ptr, .offset = (start - x.tap_chunk_start) * rb, .rows = count, .row_bytes = rb, .space = .device, .dtype = .bf16 };
+            }
+            if (l.tap_gen != 0 and l.tap_gen == x.tap_step_gen and start >= l.tap_pos0 and start + count <= l.tap_pos0 + l.tap_rows) {
+                return .{ .buffer = x.tap_step.?.ptr, .offset = (l.tap_row0 + (start - l.tap_pos0)) * rb, .rows = count, .row_bytes = rb, .space = .device, .dtype = .bf16 };
+            }
+            return error.FeatureTapUnavailable;
         }
 
         fn prefillStep(ptr: *anyopaque, s: *Stream, _: u32) anyerror!bool {
@@ -344,14 +461,23 @@ pub fn Dense(comptime R: type) type {
             }
             if (total > round_rows) return error.RoundTooWide;
             try x.forward(chains, false, 0, total);
+            if (x.tap_layers.len > 0) x.tap_step_gen += 1;
             var at: usize = 0;
             var sampled = false;
             for (windows) |w| {
                 const l = x.lanes.getPtr(w.stream).?;
-                try x.draws.pick(l.sampled, x.m.s.logits, at, l.rows.items.len, ring + at);
+                const n = l.rows.items.len;
+                if (x.tap_layers.len > 0) {
+                    l.tap_gen = x.tap_step_gen;
+                    l.tap_row0 = at;
+                    l.tap_rows = n;
+                    l.tap_pos0 = l.base;
+                }
+                @memset(x.draws.greedy[ring + at ..][0..n], !l.sampled);
                 sampled = sampled or l.sampled;
-                at += l.rows.items.len;
+                at += n;
             }
+            if (total > 0) try x.draws.pickRange(x.m.s.logits, 0, total, ring);
             if (sampled) try x.draws.finite(ring, total); // one wait a round, before any draw reads a row
             at = 0;
             for (windows, 0..) |w, i| {
