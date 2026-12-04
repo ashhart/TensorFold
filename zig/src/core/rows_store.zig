@@ -433,7 +433,12 @@ pub const Rows = struct {
         var it = r.blocks.keyIterator();
         while (it.next()) |n| unlinkName(r.dir, n.*, ".blk");
         r.blocks.clearRetainingCapacity();
-        return before +| expiry.forgetOthers(r);
+        if (r.fetch) |f| f.sweep(r, struct {
+            fn none(_: *Rows, _: chain.Name) bool {
+                return false;
+            }
+        }.none);
+        return before;
     }
     pub fn expire(r: *Rows, force: bool) void {
         expiry.expire(r, force);
