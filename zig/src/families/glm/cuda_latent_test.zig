@@ -177,8 +177,14 @@ test "GLM latent: GLM-5.3-Flash's absorb, chunks and merge keep their kernels, g
     }
     Launch.n = 0;
     try latent.sparseAttention(set, f.stream(), 0x40, 0x50, .{}, 0xa0, 0xb0, 2051, p, 0x80, 64, 32, 512, 0.0625);
+    try t.expectEqual(ids.chunks_32, Launch.seen[0].id); // 64 rows: 32 heads a block
+    try t.expectEqual([3]u32{ 64, 1, 5 }, Launch.seen[0].grid);
+    try t.expectEqual(@as(u64, 1), Launch.seen[0].args[12]);
+    Launch.n = 0;
+    const pf: latent.Partials = .{ .po = 0x70, .pm = 0x71, .pl = 0x72, .rows = 256 };
+    try latent.sparseAttention(set, f.stream(), 0x40, 0x50, .{}, 0xa0, 0xb0, 2051, pf, 0x80, 64, 32, 512, 0.0625);
     try t.expectEqual(@as(usize, 1), Launch.n);
-    try t.expectEqual(ids.chunks_32_fused, Launch.seen[0].id); // 64 prompt rows: fused 32-head kernel, no merge
+    try t.expectEqual(ids.chunks_32_fused, Launch.seen[0].id); // 64 * 5 > 256: fused 32-head kernel, no merge
     try t.expectEqual([3]u32{ 64, 1, 1 }, Launch.seen[0].grid);
     try t.expectEqual(@as(u64, 5), Launch.seen[0].args[9]);
 }
@@ -313,22 +319,20 @@ test "prefill exact: E3 boundary dense prefix keeps the full chunk's head block"
 
     var cb: [8]Seen = undefined;
     const chunks = Launch.of(ids.chunks_32, &cb);
-    try t.expectEqual(@as(usize, 1), chunks.len);
+    try t.expectEqual(@as(usize, 2), chunks.len);
     try t.expectEqual([3]u32{ 3, 1, 8 }, chunks[0].grid);
     try t.expectEqualSlices(u64, &.{ s.qa, c.lc, 0x850_0000, 0, 0, s.partials.po, s.partials.pm, s.partials.pl, 3, 1, 0, @as(u32, @bitCast(@as(f32, 0.0625))), 0, c.pt, c.ps }, chunks[0].args[0..15]);
-    var fb: [8]Seen = undefined;
-    const fused = Launch.of(ids.chunks_32_fused, &fb);
-    try t.expectEqual(@as(usize, 1), fused.len);
-    try t.expectEqual([3]u32{ 2048, 1, 1 }, fused[0].grid);
-    try t.expectEqual(@as(u64, 2048), fused[0].args[5]);
-    try t.expectEqual(s.counts, fused[0].args[3]);
-    try t.expectEqual(s.ol, fused[0].args[4]);
-    try t.expectEqual(@as(u64, 5), fused[0].args[9]);
+    try t.expectEqual([3]u32{ 2048, 1, 5 }, chunks[1].grid);
+    try t.expectEqual(@as(u64, 2048), chunks[1].args[8]);
+    try t.expectEqual(s.counts, chunks[1].args[4]);
+    try t.expectEqual(@as(u64, 1), chunks[1].args[12]);
     var mb: [8]Seen = undefined;
     const merges = Launch.of(ids.merge, &mb);
-    try t.expectEqual(@as(usize, 1), merges.len);
+    try t.expectEqual(@as(usize, 2), merges.len);
     try t.expectEqual([3]u32{ 3, 1, 1 }, merges[0].grid);
     try t.expectEqualSlices(u64, &.{ s.partials.po, s.partials.pm, s.partials.pl, s.ol, s.dummy, 3, 1, 8, 0 }, merges[0].args[0..9]);
+    try t.expectEqual([3]u32{ 2048, 1, 1 }, merges[1].grid);
+    try t.expectEqualSlices(u64, &.{ s.partials.po, s.partials.pm, s.partials.pl, s.ol, s.counts, 2048, 1, 5, 1 }, merges[1].args[0..9]);
     try t.expectEqualSlices(u8, want, got); // count-zero rows retain dense bytes; every other row is sparse-overwritten
 }
 

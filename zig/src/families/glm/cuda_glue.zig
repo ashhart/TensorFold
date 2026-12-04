@@ -113,8 +113,16 @@ pub const Kernels = struct {
     }
 };
 
-/// glm_glue_num.cuh's head-batched prompt GEMMs: dynamic smem their 3 stages need.
-pub const latent_mma_smem = [2]u32{ 3 * (128 * 40 + 32 * 136) * 2, 3 * (128 * 40 + 128 * 40) * 2 };
+/// glm_glue_num.cuh's LatTile constants and the dynamic smem their 3 stages need (KN, NK).
+const lat_bm: u32 = 128;
+const lat_bn: u32 = 128;
+const lat_bk: u32 = 32;
+const lat_pad: u32 = 8;
+const lat_stages: u32 = 3;
+pub const latent_mma_smem = [2]u32{
+    lat_stages * (lat_bm * (lat_bk + lat_pad) + lat_bk * (lat_bn + lat_pad)) * 2,
+    lat_stages * (lat_bm * (lat_bk + lat_pad) + lat_bn * (lat_bk + lat_pad)) * 2,
+};
 
 /// An element-wise kernel's launch: a block of 256 columns, `rows` x the blocks to cover `d`.
 fn rowsLaunch(f: cuda.Function, stream: cuda.Stream, a: *cuda.Args, rows: usize, d: usize) !void {
@@ -355,4 +363,7 @@ test "the wrappers' shape rules as glue.py's" {
     try std.testing.expectError(error.NoSwigluBlock, swigluBlock(96));
     try std.testing.expectEqual(@as(i64, 512), pow2(288 + 1)); // _topk's BLOCK for 288 experts
     try std.testing.expectEqual(@as(i64, 16), pow2(8 + 1)); // its SLOTP for top-8 and the shared slot
+    // Cross-check glm_glue_num.cuh LatTile<false/true>::bytes (LBM=128, LBN=128, LBK=32, LAP=40, LBP=136, LSTAGES=3).
+    try std.testing.expectEqual(@as(u32, 3 * (128 * 40 + 32 * 136) * 2), latent_mma_smem[0]);
+    try std.testing.expectEqual(@as(u32, 3 * (128 * 40 + 128 * 40) * 2), latent_mma_smem[1]);
 }

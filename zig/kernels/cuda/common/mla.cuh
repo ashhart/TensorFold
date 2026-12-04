@@ -37,7 +37,7 @@ __device__ __forceinline__ void ldm4(uint32_t* r, const void* p) {
 template <int KW = LW>
 __device__ __forceinline__ int wide(int row, int u) { return row * KW + ((u ^ (row & 7)) << 3); }
 
-// E4M3 tiles: issue all 8-byte loads per thread (fetch8) before converting value-for-value to bf16 (store8).
+// E4M3 tiles: 8B loads (fetch8) then bf16 convert (store8); caller guarantees 8B-aligned codes8 and in-bounds tok.
 template <int W, int UPT>
 __device__ __forceinline__ void fetch8(uint2 (&raw)[UPT], float (&rsc)[UPT], int tile, int64_t start, int64_t n,
                                        int64_t limit, const unsigned char* codes8, const float* scales,

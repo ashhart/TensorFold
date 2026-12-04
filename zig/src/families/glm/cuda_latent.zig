@@ -80,7 +80,7 @@ fn absorbMma() bool {
 }
 
 fn headsMma(f: cuda.Function, smem: u32, stream: cuda.Stream, x: u64, xr: usize, w: u64, out: u64, orow: usize, rows: usize, heads: usize, n: usize, k: usize) !void {
-    if (n % 128 != 0 or k % 32 != 0 or xr % 8 != 0 or orow % 8 != 0) return error.LatentShape;
+    if (n % 128 != 0 or k % 32 != 0 or xr % 8 != 0 or orow % 8 != 0 or (n * k) % 8 != 0) return error.LatentShape;
     var a: cuda.Args = .{};
     inline for (.{ x, @as(i64, @intCast(xr)), w, out, @as(i64, @intCast(orow)), @as(i64, @intCast(rows)), @as(c_int, @intCast(n)), @as(c_int, @intCast(k)) }) |v| a.add(v);
     try cuda_pdl.launch(f, .{ .grid = .{ .x = @intCast(n / 128), .y = cdiv(rows, 128), .z = @intCast(heads) }, .block = .{ .x = 256 }, .shared = smem }, stream, &a);
@@ -154,6 +154,7 @@ pub fn attentionFormat(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, 
 fn chunks(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, pos: u64, tokens: u64, counts: u64, p: Partials, rows: usize, heads: usize, lw: usize, nch: usize, w: usize, scale: f32, hb: usize, sparse: bool) !void {
     const rope_cols = try ropeOf(lw);
     if (scales != 0 and t.pt != 0) return error.Fp8OnPages;
+    if (scales != 0 and cache % 8 != 0) return error.LatentShape; // fetch8 reads 8-byte uint2 units
     if (rope_cols != 0) {
         if (scales != 0) return error.LatentShape; // the E4M3 cache holds the latent alone
         if (hb != heads_tile) return error.HeadBlock;
@@ -185,7 +186,8 @@ pub fn sparseAttention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, 
 
 pub fn sparseAttentionFormat(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, tokens: u64, counts: u64, w: usize, p: Partials, out: u64, rows: usize, heads: usize, lw: usize, scale: f32) !void {
     const nch = chunksFor(w);
-    if (lw == latent_width and (fuses(p, nch, rows) or (rows >= prompt_rows and nch > 1))) {
+    if (lw == latent_width and fuses(p, nch, rows)) {
+        if (scales != 0 and t.pt != 0) return error.Fp8OnPages;
         return fused(set, stream, qa, cache, scales, tokens, counts, w, out, rows, heads, lw, nch, scale, headBlock(rows));
     }
     try chunks(set, stream, qa, cache, scales, t, 0, tokens, counts, p, rows, heads, lw, nch, w, scale, headBlockFor(rows, lw), true);
@@ -201,6 +203,7 @@ pub fn fuses(p: Partials, nch: usize, rows: usize) bool {
 fn fused(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, tokens: u64, counts: u64, w: usize, out: u64, rows: usize, heads: usize, lw: usize, nch: usize, scale: f32, hb: usize) !void {
     if (lw != latent_width) return error.LatentShape;
     const kv8 = scales != 0;
+    if (kv8 and cache % 8 != 0) return error.LatentShape; // fetch8 reads 8-byte uint2 units
     const f = switch (hb) {
         heads_tile => if (kv8) set.glue.chunks_16_fp8_fused else set.glue.chunks_16_fused,
         heads_tile_wide => if (kv8) set.glue.chunks_32_fp8_fused else set.glue.chunks_32_fused,
@@ -228,4 +231,9 @@ test "latent.py's tiling rules" {
     try std.testing.expectEqual(@as(usize, 32), headBlock(64));
     try std.testing.expectEqual(@as(usize, 3), chunksFor(1025));
     try std.testing.expectEqual(@as(usize, 1), chunksFor(512));
+    const p: Partials = .{ .po = 0, .pm = 0, .pl = 0, .rows = 2560 };
+    try std.testing.expect(!fuses(p, 4, 64));
+    try std.testing.expect(!fuses(p, 4, 640));
+    try std.testing.expect(fuses(p, 4, 641));
+    try std.testing.expect(fuses(p, 4, 4096));
 }
