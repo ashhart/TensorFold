@@ -1,7 +1,7 @@
 //! The Inkling 2 forward's setup on a card, shared by the drivers and the lane host.
 const std = @import("std");
 const xpu = @import("xpu");
-const images = @import("xpu_contract_images");
+const images = @import("xpu_inkling2_images");
 const forward = @import("xpu_forward.zig");
 const forward_state = @import("xpu_forward_state.zig");
 const weights = @import("xpu_weights.zig");
