@@ -23,45 +23,51 @@ pub fn forgetOthers(r: *store.Rows) u64 {
     return others;
 }
 
-/// Forget states and other builds' sets older than --spill-max-age (at open or once a minute).
+/// Forget this build's states older than --spill-max-age.
 pub fn expire(r: *store.Rows, force: bool) void {
     if (r.max_age_s == 0) return;
-    const now = wallSeconds() orelse {
-        if (!r.expiry_clock_warned) pc.note("imprint: wall clock unavailable, skipping age expiry", .{});
-        r.expiry_clock_warned = true;
+    const tick = clockSeconds(platform.c.CLOCK.MONOTONIC) orelse {
+        warnClock(r, "imprint: monotonic clock unavailable, skipping age expiry");
         return;
     };
-    if (!force and now < r.next_expiry) return;
-    r.next_expiry = now +| 60;
+    if (!force and tick < r.next_expiry) return;
+    r.next_expiry = tick +| 60;
+    const now = wallSeconds() orelse {
+        warnClock(r, "imprint: wall clock unavailable, skipping age expiry");
+        return;
+    };
     const limit = now - @as(i64, @intCast(@min(r.max_age_s, @as(u64, @intCast(now)))));
     var gone: usize = 0;
     var i: usize = r.states.items.len;
     while (i > 0) {
         i -= 1;
         const written = r.states.items[i].written_s orelse continue;
+        if (written > now) {
+            warnClock(r, "imprint: future timestamp, keeping state during age expiry");
+            continue;
+        }
         if (written >= limit) continue;
         r.remove(i);
         gone += 1;
     }
-    var sets: usize = 0;
-    var cursor: ?u64 = null;
-    while (dirs.next(r.root, r.dir, cursor) catch null) |id| {
-        cursor = id;
-        var buf: [1100]u8 = undefined;
-        const p = std.fmt.bufPrintSentinel(&buf, "{s}/{x:0>16}", .{ r.root, id }, 0) catch continue;
-        const mtime = modified(p, true) orelse continue;
-        if (mtime >= limit) continue;
-        dirs.removeOther(r.root, r.dir, id) catch continue;
-        sets += 1;
-    }
-    if (gone + sets > 0) pc.note("imprint: {d} states and {d} other builds' sets past --spill-max-age forgotten", .{ gone, sets });
+    if (gone > 0) pc.note("imprint: {d} states past --spill-max-age forgotten", .{gone});
+}
+
+fn warnClock(r: *store.Rows, comptime message: []const u8) void {
+    if (r.expiry_clock_warned) return;
+    pc.note(message, .{});
+    r.expiry_clock_warned = true;
+}
+
+fn clockSeconds(clock: @TypeOf(platform.c.CLOCK.REALTIME)) ?i64 {
+    var t: platform.c.timespec = undefined;
+    if (platform.c.clock_gettime(clock, &t) != 0 or t.sec < 0) return null;
+    return @intCast(t.sec);
 }
 
 /// Wall clock, whole seconds since the epoch (null when it cannot be read).
 pub fn wallSeconds() ?i64 {
-    var t: platform.c.timespec = undefined;
-    if (platform.c.clock_gettime(platform.c.CLOCK.REALTIME, &t) != 0 or t.sec < 0) return null;
-    return @intCast(t.sec);
+    return clockSeconds(platform.c.CLOCK.REALTIME);
 }
 
 /// A file's (or with `dir`, a directory's) modification time in wall seconds; null when it cannot be read.
