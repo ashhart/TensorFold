@@ -52,7 +52,8 @@ pub fn main(init: std.process.Init) !void {
     const mode = args.next() orelse return error.Usage;
     const dir = args.next() orelse return error.Usage;
     const is_trace = std.mem.eql(u8, mode, "trace");
-    const is_bar = is_trace or std.mem.eql(u8, mode, "bar");
+    const is_time = std.mem.eql(u8, mode, "time");
+    const is_bar = is_trace or is_time or std.mem.eql(u8, mode, "bar");
     if (!is_bar and !std.mem.eql(u8, mode, "smoke")) return error.Usage;
     const ref = if (is_bar) args.next() orelse return error.Usage else "";
     const prompt = if (is_bar) args.next() orelse return error.Usage else "";
@@ -99,6 +100,7 @@ pub fn main(init: std.process.Init) !void {
     var x = try r.forward.Scratch.init(&bump, t, .{ .rows = rows, .entries = @as(usize, rows) * t.local.q * stride });
     try F.stackNorms(stream, loaded, &x, &bump);
     const rg: bar.Rig(F, S, @TypeOf(loaded)) = .{ .gpa = gpa, .stream = stream, .loaded = loaded, .k = &k, .x = &x, .ex = ex, .pool = &pool, .state = &view.state, .rows = rows, .hidden = t.hidden, .slots = slots };
+    if (is_time) return bar.timing(rg, F, io, ids);
     if (is_trace) return bar.trace(rg, io, ref, prompt, ids);
     if (is_bar) return bar.run(rg, io, ref, prompt, ids);
     const tokens = [_]u32{ 17, 301, 4096, 9 };
