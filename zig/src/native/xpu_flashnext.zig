@@ -17,6 +17,10 @@ const Spec = struct {
     pub const chunk_invariant = true;
     pub const cache_rules: api.prompt_cache.Rules = .{ .lookahead = 1, .planned = false, .chunk = 1, .chunk_starts = false };
 
+    pub fn plainSequences(e: *const Engine) bool {
+        return e.r.shp.model.fp8;
+    }
+
     pub fn promptRows(e: *const Engine) u32 {
         return e.busy_rows;
     }
@@ -175,7 +179,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     h.backend.halt = &stopping;
     h.backend.started = chainStopHandlers;
     try h.backend.measure();
-    if (h.backend.facts().exact_width > 1) h.backend.streams = streams_n;
+    if (Spec.plainSequences(engine) or h.backend.facts().exact_width > 1) h.backend.streams = streams_n;
 
     const facts = h.backend.facts();
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
@@ -185,6 +189,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     errdefer h.core.deinit();
 
     const drafted = facts.exact_width > 1;
+    const snapshots = drafted or Spec.plainSequences(engine);
     h.startup = try std.fmt.allocPrint(
         gpa,
         "Intel GPU engine: {s} (tp={d}, {d:.2} GiB/GPU, {d:.1} GiB PLE in host RAM, context {d}{s}; {d} stream(s))",
@@ -208,11 +213,11 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     });
 
     const left_after_streams = mem_free -| (@as(u64, extra) * per_seq);
-    const cache_budget: u64 = if (drafted and left_after_streams > margin)
+    const cache_budget: u64 = if (snapshots and left_after_streams > margin)
         @min(want_cache, left_after_streams - margin) * tp
     else
         0;
-    if (drafted and cache_budget > 0) {
+    if (cache_budget > 0) {
         h.cache = api.prompt_cache.Store.init(gpa, h.backend.snapshots(), Spec.cache_rules, cache_budget);
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
