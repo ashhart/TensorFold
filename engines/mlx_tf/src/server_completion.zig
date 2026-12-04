@@ -14,6 +14,7 @@ const nowMs = server.nowMs;
 const sendError = server.sendError;
 const sendJson = server.sendJson;
 const writeAll = server.writeAll;
+const qwen4 = @import("server_qwen4.zig");
 
 pub const handleCompletion = Methods.handleCompletion;
 
@@ -22,6 +23,11 @@ pub const Methods = struct {
         const parsed = try std.json.parseFromSlice(std.json.Value, self.a, body, .{});
         defer parsed.deinit();
         const obj = parsed.value.object;
+        if (self.qwen4) |q| {
+            if (qwen4.check(obj, self.model_name, is_chat)) |refusal|
+                return sendError(fd, refusal.status, if (refusal.status == 404) "model_not_found" else "invalid_request_error", refusal.message);
+            if (!q.available(q.ctx)) return sendError(fd, 503, "engine_unavailable", "Qwen4 inference is unavailable");
+        }
 
         const max_tokens: usize = getJsonUsize(obj, "max_tokens", getJsonUsize(obj, "max_completion_tokens", 256));
         const stream = getJsonBool(obj, "stream", false);
@@ -29,9 +35,9 @@ pub const Methods = struct {
         if (obj.get("stream_options")) |so| {
             if (so == .object) include_usage = getJsonBool(so.object, "include_usage", true);
         }
-        var enable_thinking = false;
+        var enable_thinking = self.default_thinking;
         if (obj.get("chat_template_kwargs")) |ctk| {
-            if (ctk == .object) enable_thinking = getJsonBool(ctk.object, "enable_thinking", false);
+            if (ctk == .object) enable_thinking = getJsonBool(ctk.object, "enable_thinking", self.default_thinking);
         }
         const rep_pen = getJsonF32(obj, "repetition_penalty", 1.0);
         const freq_pen = getJsonF32(obj, "frequency_penalty", 0.0);
@@ -54,7 +60,11 @@ pub const Methods = struct {
         defer all_vis_embs.deinit(self.a);
         var has_images = false;
 
-        const prompt_ids: []u32 = if (is_chat) blk: {
+        const prompt_ids: []u32 = if (self.qwen4) |q| q.encode(q.ctx, self.a, qwen4.prompt(obj, is_chat, enable_thinking)) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.MissingChatTemplate => return sendError(fd, 400, "invalid_request_error", "Qwen4 chat requires a chat template"),
+            else => return sendError(fd, 400, "invalid_request_error", "unable to encode the Qwen4 text request"),
+        } else if (is_chat) blk: {
             const msgs_val = obj.get("messages") orelse return sendJson(fd, 400, "{\"error\":\"missing messages\"}");
             // Check if any message contains multimodal content arrays with image_url/image parts
             for (msgs_val.array.items) |item| {
@@ -197,13 +207,13 @@ pub const Methods = struct {
             sendError(fd, 400, "invalid_request_error", "empty prompt");
             return;
         }
-        if (prompt_ids.len >= self.model.max_context) {
-            const msg = try std.fmt.allocPrint(self.a, "prompt length ({d} tokens) exceeds max_context ({d})", .{ prompt_ids.len, self.model.max_context });
+        if (prompt_ids.len >= self.maxContext()) {
+            const msg = try std.fmt.allocPrint(self.a, "prompt length ({d} tokens) exceeds max_context ({d})", .{ prompt_ids.len, self.maxContext() });
             defer self.a.free(msg);
             sendError(fd, 400, "invalid_request_error", msg);
             return;
         }
-        const avail_tokens: usize = @as(usize, self.model.max_context) - prompt_ids.len;
+        const avail_tokens: usize = @as(usize, self.maxContext()) - prompt_ids.len;
         const max_tokens_clamped: usize = @min(max_tokens, avail_tokens);
 
         const SseCtx = struct {
@@ -287,10 +297,13 @@ pub const Methods = struct {
         var hit_stop_seq = false;
 
         // Use token-by-token loop whenever images, stop sequences, penalties, Nemotron-H, or sampling without cross-draft are active
-        const use_direct_loop = has_images or (self.model.c.arch == .nemotron_h) or (self.model.c.arch == .ergo) or has_penalties or (stop_matcher.count > 0) or
-            (sampling.temperature > 1e-6 and self.cross_dec == null);
+        const use_direct_loop = self.qwen4 == null and (has_images or (self.model.?.c.arch == .nemotron_h) or (self.model.?.c.arch == .ergo) or has_penalties or (stop_matcher.count > 0) or
+            (sampling.temperature > 1e-6 and self.cross_dec == null));
 
-        if (!use_direct_loop and sampling.temperature <= 1e-6) {
+        if (self.qwen4) |q| {
+            var sink: qwen4.Sink = .{ .a = self.a, .out = &out_ids, .emit = cb, .ctx = &sse_ctx };
+            stats = try q.generate(q.ctx, prompt_ids, max_tokens_clamped, &sink);
+        } else if (!use_direct_loop and sampling.temperature <= 1e-6) {
             if (self.dflash_dec) |dd| {
                 if (self.prefix_cache) |*pc| pc.invalidate();
                 stats = try dd.generate(prompt_ids, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
@@ -300,11 +313,11 @@ pub const Methods = struct {
             } else if (self.prefix_cache) |*pc| {
                 const pr = try pc.prefillCached(prompt_ids, 128, false);
                 cached_tokens = pr.cached_tokens;
-                stats = try self.copy_dec.generateFromPrefilled(self.model, prompt_ids, pr.next_tok, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
+                stats = try self.copy_dec.generateFromPrefilled(self.model.?, prompt_ids, pr.next_tok, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
                 try pc.commitGenerated(out_ids.items, 0);
             } else {
-                self.model.reset();
-                stats = try self.copy_dec.generate(self.model, prompt_ids, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
+                self.model.?.reset();
+                stats = try self.copy_dec.generate(self.model.?, prompt_ids, max_tokens_clamped, true, &out_ids, self.a, cb, &sse_ctx);
             }
         } else if (!use_direct_loop and self.cross_dec != null) {
             if (self.prefix_cache) |*pc| pc.invalidate();
@@ -325,25 +338,25 @@ pub const Methods = struct {
             var next_tok: u32 = 0;
             if (has_images) {
                 if (self.prefix_cache) |*pc| pc.invalidate();
-                self.model.reset();
-                next_tok = try self.model.prefillWithEmbeddings(prompt_ids, all_vis_embs.items, self.vision.?.c.image_token_id, 128);
+                self.model.?.reset();
+                next_tok = try self.model.?.prefillWithEmbeddings(prompt_ids, all_vis_embs.items, self.vision.?.c.image_token_id, 128);
             } else if (self.prefix_cache) |*pc| {
                 const pr = try pc.prefillCached(prompt_ids, 128, need_logits);
                 cached_tokens = pr.cached_tokens;
                 next_tok = pr.next_tok;
             } else {
-                self.model.reset();
-                next_tok = try self.model.prefill(prompt_ids, if (self.model.c.arch == .nemotron_h or self.model.c.arch == .ergo) 64 else 128);
+                self.model.?.reset();
+                next_tok = try self.model.?.prefill(prompt_ids, if (self.model.?.c.arch == .nemotron_h or self.model.?.c.arch == .ergo) 64 else 128);
             }
             if (need_logits) {
-                next_tok = try self.model.sampleRowWithPenalties(0, sampling, &rng, if (has_penalties) &counts else null);
+                next_tok = try self.model.?.sampleRowWithPenalties(0, sampling, &rng, if (has_penalties) &counts else null);
             }
 
             var running_text: std.ArrayList(u8) = .empty;
             defer running_text.deinit(self.a);
             const td0 = nowMs();
             while (stats.tokens_generated < max_tokens_clamped) {
-                if (self.model.c.isEos(next_tok)) break;
+                if (self.model.?.c.isEos(next_tok)) break;
                 if (has_penalties) {
                     const gop = try counts.getOrPut(next_tok);
                     gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
@@ -365,10 +378,10 @@ pub const Methods = struct {
                 }
                 if (stats.tokens_generated >= max_tokens_clamped) break;
                 if (need_logits) {
-                    _ = try self.model.stepWithLogits(next_tok);
-                    next_tok = try self.model.sampleRowWithPenalties(0, sampling, &rng, if (has_penalties) &counts else null);
+                    _ = try self.model.?.stepWithLogits(next_tok);
+                    next_tok = try self.model.?.sampleRowWithPenalties(0, sampling, &rng, if (has_penalties) &counts else null);
                 } else {
-                    next_tok = try self.model.step(next_tok);
+                    next_tok = try self.model.?.step(next_tok);
                 }
             }
             stats.decode_ms = nowMs() - td0;
