@@ -280,7 +280,10 @@ const Parser = struct {
             }
             return .{ .int = tok };
         }
-        const x = std.fmt.parseFloat(f64, tok) catch unreachable;
+        const x = std.fmt.parseFloat(f64, tok) catch {
+            p.at = begin;
+            return p.refuse("a real that cannot be parsed");
+        };
         if (!std.math.isFinite(x)) {
             p.at = begin;
             return p.refuse("a real that is not finite");

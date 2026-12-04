@@ -12,7 +12,7 @@ test "FITQ 1.0 golden: reader decodes every FITQ 1.0 golden file as the converte
     const bad = try golden.check(std.testing.allocator, std.testing.io, &out.writer, options.golden, null);
     if (bad != 0) std.debug.print("{s}", .{out.written()});
     try std.testing.expectEqual(@as(usize, 0), bad);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "check: 0 files") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "check: 3 files, 0 failures\n") != null);
 }
 
 fn checkRespelled(gpa: std.mem.Allocator, tmp: anytype, text: []const u8, name: []const u8, from: []const u8, to: []const u8, out: *Io.Writer.Allocating) !usize {

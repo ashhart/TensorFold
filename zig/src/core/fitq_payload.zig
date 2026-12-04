@@ -20,6 +20,8 @@ pub fn layout(records: []const Entry, payload: []const u8, why: ?*Why) Refusal!v
     try extents(records, payload.len, why);
     var end: u64 = 0;
     for (records) |r| for (r.refs) |p| {
+        if (p.offset < end or p.offset > payload.len or p.nbytes > payload.len - p.offset)
+            return refuse(why, error.BadLayout, "tensors['{s}'].parts['{s}']: offset {d} out of order or past payload", .{ r.name, p.name, p.offset });
         if (std.mem.indexOfNone(u8, payload[@intCast(end)..@intCast(p.offset)], &.{0}) != null)
             return refuse(why, error.NonZeroGap, "tensors['{s}'].parts['{s}']: non-zero gap bytes before the part", .{ r.name, p.name });
         end = p.offset + p.nbytes;
@@ -31,6 +33,8 @@ pub fn extents(records: []const Entry, payload_len: u64, why: ?*Why) Refusal!voi
     var end: u64 = 0;
     var first = true;
     for (records) |r| for (r.refs) |p| {
+        if (!first and end > std.math.maxInt(u64) - 63)
+            return refuse(why, error.BadLayout, "tensors['{s}'].parts['{s}']: aligned offset overflow", .{ r.name, p.name });
         const want = if (first) 0 else std.mem.alignForward(u64, end, 64);
         first = false;
         if (p.offset != want)
