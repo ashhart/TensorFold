@@ -23,7 +23,7 @@ fn probeRun(ctx: *anyopaque, f: model.Fn, in: []const f32, out: []f32) anyerror!
 
 /// What the pipeline's rows are checked against: the host model, or each row alone through the same launches.
 pub const Mode = enum { reference, one_row };
-pub const PipeOptions = struct { fmt: Fmt, mode: Mode, plant: bool = false };
+pub const PipeOptions = struct { fmt: Fmt, mode: Mode, plant: bool = false, window: bool = false };
 pub const pipe_registrations = [_]PipeOptions{ .{ .fmt = .nvfp4, .mode = .reference }, .{ .fmt = .mxfp8, .mode = .reference }, .{ .fmt = .nvfp4, .mode = .one_row }, .{ .fmt = .mxfp8, .mode = .one_row }, .{ .fmt = .nvfp4, .mode = .reference, .plant = true } };
 
 fn sh(rows: usize, hidden: usize, inter: usize) c.Shape {
@@ -136,7 +136,7 @@ pub const Pipe = struct {
         const inter = shape.k;
         if (rows == 0 or hidden % 128 != 0 or inter % 128 != 0) return false;
         self.geo = .{ .hidden = @intCast(hidden), .inter = @intCast(inter), .experts = NE, .topk = topkOf(hidden) };
-        if (rows > self.geo.maxRows()) return false;
+        if (rows > self.geo.maxRows() and !self.o.window) return false;
         self.rig.reset();
         _ = self.arena.reset(.retain_capacity);
         const a = self.arena.allocator();
@@ -175,7 +175,7 @@ pub const Pipe = struct {
         return true;
     }
 
-    fn layer(self: *const Pipe) X.Layer {
+    pub fn layer(self: *const Pipe) X.Layer {
         return .{ .nvfp4 = self.o.fmt == .nvfp4, .gate_up = self.d.gu, .down = self.d.dn };
     }
 
