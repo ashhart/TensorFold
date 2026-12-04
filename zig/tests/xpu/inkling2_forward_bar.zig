@@ -240,3 +240,36 @@ fn fidelity(gpa: std.mem.Allocator, io: std.Io, ref: []const u8, prompt: []const
     }
     std.debug.print("BAR fidelity {s}: top-1 agrees at {d} of {d}; ours inside the ref top-20 at {d}; worst |value - ref value| {d}; worst gap on disagreements {d}\n", .{ prompt, agree, n, in_top20, worst_dv, worst_gap });
 }
+
+fn now(io: std.Io) i96 {
+    return std.Io.Clock.awake.now(io).toNanoseconds();
+}
+
+/// One timing: the prompt in 64-row windows (prefill), then one-row steps (decode), each synchronized.
+pub fn timing(rg: anytype, F: type, io: std.Io, ids: []const i32) !void {
+    const toks = try rg.gpa.alloc(u32, ids.len);
+    defer rg.gpa.free(toks);
+    for (toks, ids) |*t, i| t.* = @intCast(i);
+    try rg.pool.reset(0);
+    var off: usize = 0;
+    const t0 = now(io);
+    while (off < toks.len) {
+        const n: u32 = @intCast(@min(@as(usize, rg.rows), toks.len - off));
+        var chain = [_]r.forward.Chain{.{ .slot = 0, .p0 = @intCast(off), .tokens = toks[off..][0..n] }};
+        try F.run(rg.k, rg.stream, rg.loaded, rg.state, rg.x, rg.ex, &chain, .{ .heads = 1 });
+        try rg.stream.synchronize();
+        off += n;
+    }
+    const t1 = now(io);
+    const steps: usize = 32;
+    for (0..steps) |i| {
+        var chain = [_]r.forward.Chain{.{ .slot = 0, .p0 = @intCast(toks.len + i), .tokens = toks[i..][0..1] }};
+        try F.run(rg.k, rg.stream, rg.loaded, rg.state, rg.x, rg.ex, &chain, .{ .heads = 1 });
+        try rg.stream.synchronize();
+    }
+    const t2 = now(io);
+    const pre: f64 = @floatFromInt(t1 - t0);
+    const dec: f64 = @floatFromInt(t2 - t1);
+    std.debug.print("TIME prefill {d} tokens in {d:.1} ms: {d:.1} tok/s\n", .{ toks.len, pre / 1e6, @as(f64, @floatFromInt(toks.len)) / (pre / 1e9) });
+    std.debug.print("TIME decode {d} steps in {d:.1} ms: {d:.2} tok/s, {d:.1} ms/token\n", .{ steps, dec / 1e6, @as(f64, @floatFromInt(steps)) / (dec / 1e9), dec / 1e6 / @as(f64, @floatFromInt(steps)) });
+}
