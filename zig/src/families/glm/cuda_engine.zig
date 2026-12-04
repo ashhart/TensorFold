@@ -502,7 +502,7 @@ pub const Engine = struct {
         for (table.rows[0..table.len]) |r| {
             if (r.slot >= e.seqs.items.len or e.seqs.items[r.slot] == null) return error.BadProcessorTable;
         }
-        if (table.len != 0) try e.smp.prepareProcessor(e.stream, table.len);
+        if (table.len != 0) try e.smp.prepareProcessor(table.len);
         try e.processor_rows.prepare(e.d, e.stream, table, words);
     }
 
