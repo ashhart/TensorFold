@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0 };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0, dsp, dsp_up, probe_dsp, ds_sum, ds_add, ds_silu, ds_gate, ds_tie, ds_merge, ds_math };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -46,6 +46,16 @@ pub fn blob(i: Image) []const u8 {
         .l_term => &images.contract_inkling2_loop_c_term,
         .l_math => &images.contract_inkling2_loop_c_math,
         .l_cr0 => &images.contract_inkling2_loop_c_cr0,
+        .dsp => &images.inkling2_dspark,
+        .dsp_up => &images.contract_inkling2_dspark_upstream,
+        .probe_dsp => &images.contract_probe_dspark,
+        .ds_sum => &images.contract_inkling2_dspark_c_sum,
+        .ds_add => &images.contract_inkling2_dspark_c_add,
+        .ds_silu => &images.contract_inkling2_dspark_c_silu,
+        .ds_gate => &images.contract_inkling2_dspark_c_gate,
+        .ds_tie => &images.contract_inkling2_dspark_c_tie,
+        .ds_merge => &images.contract_inkling2_dspark_c_merge,
+        .ds_math => &images.contract_inkling2_dspark_c_math,
         .glue2 => &images.inkling2_glue,
         .glue2_tiny => &images.inkling2_glue_tiny,
         .glue2_up => &images.contract_inkling2_glue_upstream,
@@ -110,6 +120,16 @@ pub const Dev = struct {
     l_term: xpu.Module,
     l_math: xpu.Module,
     l_cr0: xpu.Module,
+    dsp: xpu.Module,
+    dsp_up: xpu.Module,
+    probe_dsp: xpu.Module,
+    ds_sum: xpu.Module,
+    ds_add: xpu.Module,
+    ds_silu: xpu.Module,
+    ds_gate: xpu.Module,
+    ds_tie: xpu.Module,
+    ds_merge: xpu.Module,
+    ds_math: xpu.Module,
     glue2: xpu.Module,
     glue2_tiny: xpu.Module,
     glue2_up: xpu.Module,
@@ -162,6 +182,16 @@ pub const Dev = struct {
         self.l_term = try self.load(.l_term);
         self.l_math = try self.load(.l_math);
         self.l_cr0 = try self.load(.l_cr0);
+        self.dsp = try self.load(.dsp);
+        self.dsp_up = try self.load(.dsp_up);
+        self.probe_dsp = try self.load(.probe_dsp);
+        self.ds_sum = try self.load(.ds_sum);
+        self.ds_add = try self.load(.ds_add);
+        self.ds_silu = try self.load(.ds_silu);
+        self.ds_gate = try self.load(.ds_gate);
+        self.ds_tie = try self.load(.ds_tie);
+        self.ds_merge = try self.load(.ds_merge);
+        self.ds_math = try self.load(.ds_math);
         self.glue2 = try self.load(.glue2);
         self.glue2_tiny = try self.load(.glue2_tiny);
         self.glue2_up = try self.load(.glue2_up);
@@ -210,6 +240,16 @@ pub const Dev = struct {
         self.glue2_up.unload();
         self.glue2_tiny.unload();
         self.glue2.unload();
+        self.ds_math.unload();
+        self.ds_merge.unload();
+        self.ds_tie.unload();
+        self.ds_gate.unload();
+        self.ds_silu.unload();
+        self.ds_add.unload();
+        self.ds_sum.unload();
+        self.probe_dsp.unload();
+        self.dsp_up.unload();
+        self.dsp.unload();
         self.l_cr0.unload();
         self.l_math.unload();
         self.l_term.unload();
@@ -272,6 +312,16 @@ pub const Dev = struct {
             .l_term => &self.l_term,
             .l_math => &self.l_math,
             .l_cr0 => &self.l_cr0,
+            .dsp => &self.dsp,
+            .dsp_up => &self.dsp_up,
+            .probe_dsp => &self.probe_dsp,
+            .ds_sum => &self.ds_sum,
+            .ds_add => &self.ds_add,
+            .ds_silu => &self.ds_silu,
+            .ds_gate => &self.ds_gate,
+            .ds_tie => &self.ds_tie,
+            .ds_merge => &self.ds_merge,
+            .ds_math => &self.ds_math,
             .glue2 => &self.glue2,
             .glue2_tiny => &self.glue2_tiny,
             .glue2_up => &self.glue2_up,
