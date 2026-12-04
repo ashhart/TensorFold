@@ -42,14 +42,14 @@ extern "C" __global__ void __launch_bounds__(128) tf_dense_kv_write_segs(const D
     }
 }
 
+#include "common/cp_async.cuh"
+#include "common/qmm_frag.cuh"
+
 __device__ __forceinline__ void dense_cp16(void* sdst, const void* gsrc, int bytes) {
-    const uint32_t s = static_cast<uint32_t>(__cvta_generic_to_shared(sdst));
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" :: "r"(s), "l"(gsrc), "r"(bytes) : "memory");
+    tf_common::cp16z(sdst, gsrc, bytes != 0);
 }
-__device__ __forceinline__ void dense_cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
-template <int N> __device__ __forceinline__ void dense_cp_wait() {
-    asm volatile("cp.async.wait_group %0;" :: "n"(N) : "memory");
-}
+__device__ __forceinline__ void dense_cp_commit() { tf_common::cp_commit(); }
+template <int N> __device__ __forceinline__ void dense_cp_wait() { tf_common::cp_wait<N>(); }
 __device__ __forceinline__ float dense_texp(float x) {
     float y;
     asm("ex2.approx.f32 %0, %1;\n" : "=f"(y) : "f"(__fmul_rn(x, 1.4426950408889634f)));
@@ -61,17 +61,16 @@ __device__ __forceinline__ uint32_t dense_pack(float lo, float hi) {
 }
 __device__ __forceinline__ int dense_sw128(int r, int c) { return r * 16 + (c ^ (r & 7)); }
 __device__ __forceinline__ void dense_mma_top(float& d0, float& d1, const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    float z2 = 0.0f, z3 = 0.0f;
-    asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
-        : "+f"(d0), "+f"(d1), "+f"(z2), "+f"(z3)
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+    float d[4] = { d0, d1, 0.0f, 0.0f };
+    qmm_frag::mma(d, a, b0, b1);
+    d0 = d[0];
+    d1 = d[1];
 }
 __device__ __forceinline__ void dense_mma0_top(float& d0, float& d1, const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    const float z = 0.0f;
-    [[maybe_unused]] float z2, z3;
-    asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%10, %10, %10, %10};\n"
-        : "=f"(d0), "=f"(d1), "=f"(z2), "=f"(z3)
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "f"(z));
+    float d[4];
+    qmm_frag::mma0(d, a, b0, b1);
+    d0 = d[0];
+    d1 = d[1];
 }
 
 // Block (rq, hk, bz): 8 warps, 64 KiB SMEM (2 CTAs/SM); double-buffered cp.async + BF16 mma over TK=16 tiles.
