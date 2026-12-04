@@ -32,9 +32,7 @@ fn widthsFromSource(a: std.mem.Allocator, src: []const u8, count: usize, act_f32
         const idx = binding orelse continue;
         if (std.mem.indexOf(u8, line, "values[]") == null) continue;
         if (idx >= w.len) @panic("bindingWidths: a binding index is out of range");
-        // The element type is the whitespace-delimited token immediately
-        // before `values[]`; qualifiers or tab separators on the left do not
-        // corrupt it.
+        // The element type is the token right before `values[]`; qualifiers or tabs on the left do not corrupt it.
         const vat = std.mem.indexOf(u8, line, "values[]").?;
         var ty: []const u8 = "";
         var tit = std.mem.tokenizeAny(u8, line[0..vat], " \t");
