@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 31 of 36: vulkan_tf: opt-in Qwen4 Ultra standalone build (#6366).
+
 - Qwen4 Ultra, part 30 of 36: vulkan_tf: Qwen4 backend in the HTTP server (#6365).
 
 - Qwen4 Ultra, part 29 of 36: qwen4: Vulkan attention and the Vulkan GPU type (#6364).
