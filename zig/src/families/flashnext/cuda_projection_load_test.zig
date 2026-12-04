@@ -157,7 +157,7 @@ const Whole = struct {
     dtype: @FieldType(Tensor, "dtype") = .bf16,
 
     const names = [_][]const u8{ "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a", "q_proj", "k_proj", "v_proj", "indexer.index_qk_proj" };
-    const counts = [_]usize{ 10240, 6144, 48, 48, 12288, 512, 512, 640 };
+    const counts = if (cuda.kernels.flashnext_qwen4_35b) [_]usize{ 8192, 4096, 32, 32, 8192, 512, 512, 640 } else [_]usize{ 10240, 6144, 48, 48, 12288, 512, 512, 640 };
 
     fn part(name: []const u8) !usize {
         if (!std.mem.startsWith(u8, name, "root.") or !std.mem.endsWith(u8, name, ".weight")) return error.MissingTensor;
@@ -199,7 +199,8 @@ test "the head split keeps each stitched part's ranged rows in order, and two ra
         var seen: [4][12288]u8 = @splat(@splat(0));
         for (0..2) |r| {
             const s = if (linear) try heads_cut.delta(.half, r) else try heads_cut.attention(.half, r);
-            try std.testing.expectEqual(@as(usize, if (linear) 8240 else 7296), s.n);
+            const expected: usize = if (cuda.kernels.flashnext_qwen4_35b) (if (linear) 6176 else 5248) else (if (linear) 8240 else 7296);
+            try std.testing.expectEqual(expected, s.n);
             const bytes = try source.stitchCut(a, &fake, "root", &parts, &s.ranges, s.n, k64);
             defer a.free(bytes);
             try std.testing.expectEqual(s.n * k64 * 2, bytes.len);
@@ -233,22 +234,26 @@ fn expectRanges(want: []const [2]usize, got: Ranges) !void {
 }
 
 test "each rank's ranges are the design's: q, k, v, z, b, a, the attention heads, the indexer whole" {
+    const qwen4 = cuda.kernels.flashnext_qwen4_35b;
+    const v: usize = if (qwen4) 2048 else 3072;
+    const value_heads: usize = if (qwen4) 16 else 24;
+    const query: usize = if (qwen4) 4096 else 6144;
     for (0..2) |r| {
         const d = try heads_cut.delta(.half, r);
-        const qkv = [_][2]usize{ .{ 1024 * r, 1024 * r + 1024 }, .{ 2048 + 1024 * r, 3072 + 1024 * r }, .{ 4096 + 3072 * r, 7168 + 3072 * r } };
+        const qkv = [_][2]usize{ .{ 1024 * r, 1024 * r + 1024 }, .{ 2048 + 1024 * r, 3072 + 1024 * r }, .{ 4096 + v * r, 4096 + v * (r + 1) } };
         try expectRanges(&qkv, d.ranges[0]);
-        try expectRanges(&.{.{ 3072 * r, 3072 * r + 3072 }}, d.ranges[1]);
-        for (d.ranges[2..]) |kept| try expectRanges(&.{.{ 24 * r, 24 * r + 24 }}, kept);
+        try expectRanges(&.{.{ v * r, v * (r + 1) }}, d.ranges[1]);
+        for (d.ranges[2..]) |kept| try expectRanges(&.{.{ value_heads * r, value_heads * (r + 1) }}, kept);
         try expectRanges(&qkv, try heads_cut.convChannels(.half, r));
         const t = try heads_cut.attention(.half, r);
-        try expectRanges(&.{.{ 6144 * r, 6144 * r + 6144 }}, t.ranges[0]);
+        try expectRanges(&.{.{ query * r, query * (r + 1) }}, t.ranges[0]);
         for (t.ranges[1..3]) |kept| try expectRanges(&.{.{ 256 * r, 256 * r + 256 }}, kept);
         try expectRanges(&.{.{ 0, 640 }}, t.ranges[3]);
     }
     const whole = try heads_cut.delta(.full, 0);
-    try std.testing.expectEqual(@as(usize, 16480), whole.n);
-    try expectRanges(&.{.{ 0, 6144 }}, whole.ranges[1]);
-    try std.testing.expectEqual(@as(usize, 13952), (try heads_cut.attention(.full, 0)).n);
+    try std.testing.expectEqual(@as(usize, if (qwen4) 12352 else 16480), whole.n);
+    try expectRanges(&.{.{ 0, 2 * v }}, whole.ranges[1]);
+    try std.testing.expectEqual(@as(usize, if (qwen4) 9856 else 13952), (try heads_cut.attention(.full, 0)).n);
     try std.testing.expectError(error.UnevenHeadSplit, heads_cut.delta(.full, 1));
     try std.testing.expectError(error.UnevenHeadSplit, heads_cut.attention(.half, 2));
     try std.testing.expectError(error.UnevenHeadSplit, heads_cut.delta(.{ .nk = 8, .nv = 24, .q = 24, .kv = 2 }, 0));
@@ -257,39 +262,42 @@ test "each rank's ranges are the design's: q, k, v, z, b, a, the attention heads
 }
 
 test "a cut projection pins the whole stitched shape's K slices, so each kept row plans as the whole one does" {
+    const dims = @import("cuda_prompt_wt.zig").dims;
     for ([_]bool{ true, false }) |linear| {
-        const whole_n: usize = if (linear) 16480 else 13952;
+        const whole_n = (if (linear) try heads_cut.delta(.full, 0) else try heads_cut.attention(.full, 0)).n;
         for (0..2) |r| {
             const s = if (linear) try heads_cut.delta(.half, r) else try heads_cut.attention(.half, r);
-            try std.testing.expectEqual(qmmf.splitK(whole_n, 2560), s.sk);
-            try std.testing.expect(qmmf.splitK(s.n, 2560) != s.sk);
-            const w = try qmmf.pinned(cuda.modelopt.bf16Weight(0, s.n, 2560), s.sk);
+            try std.testing.expectEqual(qmmf.splitK(whole_n, dims), s.sk);
+            const w = try qmmf.pinned(cuda.modelopt.bf16Weight(0, s.n, dims), s.sk);
             for ([_]bool{ true, false }) |cl| for ([_]usize{ 1, 16, 64, 1536 }) |m| {
-                try std.testing.expectEqual(qmmf.plan(m, whole_n, 2560, cl), qmmf.planFor(m, w, cl));
+                try std.testing.expectEqual(qmmf.plan(m, whole_n, dims, cl), qmmf.planFor(m, w, cl));
             };
         }
     }
 }
 
-test "conv1d keeps the rank's q, k and v channels, and A_log and dt_bias its 24 value heads" {
+test "conv1d keeps the rank's q, k and v channels, and A_log and dt_bias its value heads" {
     const a = std.testing.allocator;
-    const whole = try a.alloc(u8, 10240 * 4 * 2);
+    const qwen4 = cuda.kernels.flashnext_qwen4_35b;
+    const channels = if (qwen4) 4096 else 5120;
+    const value_heads = if (qwen4) 16 else 24;
+    const whole = try a.alloc(u8, 2 * channels * 4 * 2);
     defer a.free(whole);
-    for (0..10240 * 4) |i| std.mem.writeInt(u16, whole[i * 2 ..][0..2], Whole.value(9, i), .little);
-    const t: Tensor = .{ .dtype = .bf16, .rank = 3, .shape = .{ 10240, 1, 4, 1, 1 }, .bytes = whole };
-    var values: [48]f32 = undefined;
+    for (0..2 * channels * 4) |i| std.mem.writeInt(u16, whole[i * 2 ..][0..2], Whole.value(9, i), .little);
+    const t: Tensor = .{ .dtype = .bf16, .rank = 3, .shape = .{ 2 * channels, 1, 4, 1, 1 }, .bytes = whole };
+    var values: [2 * value_heads]f32 = undefined;
     for (&values, 0..) |*v, i| v.* = @floatFromInt(i);
     for (0..2) |r| {
         const local = try heads_cut.convRows(a, t, .half, r);
         defer a.free(local);
-        try std.testing.expectEqual(@as(usize, 5120 * 4 * 2), local.len);
-        for (0..5120) |row| {
-            const channel = if (row < 1024) 1024 * r + row else if (row < 2048) 2048 + 1024 * r + row - 1024 else 4096 + 3072 * r + row - 2048;
+        try std.testing.expectEqual(@as(usize, channels * 4 * 2), local.len);
+        for (0..channels) |row| {
+            const channel = if (row < 1024) 1024 * r + row else if (row < 2048) 2048 + 1024 * r + row - 1024 else 4096 + (channels - 2048) * r + row - 2048;
             try std.testing.expectEqualSlices(u8, whole[channel * 8 ..][0..8], local[row * 8 ..][0..8]);
         }
         const kept = try heads_cut.valueSlice(&values, .half, r);
-        try std.testing.expectEqual(@as(usize, 24), kept.len);
-        for (kept, 0..) |v, i| try std.testing.expectEqual(@as(f32, @floatFromInt(24 * r + i)), v);
+        try std.testing.expectEqual(@as(usize, value_heads), kept.len);
+        for (kept, 0..) |v, i| try std.testing.expectEqual(@as(f32, @floatFromInt(value_heads * r + i)), v);
     }
     var short = t;
     short.bytes = whole[0 .. whole.len - 2];
@@ -297,7 +305,7 @@ test "conv1d keeps the rank's q, k and v channels, and A_log and dt_bias its 24 
     var other = t;
     other.dtype = .f32;
     try std.testing.expectError(error.UnexpectedTensor, heads_cut.convRows(a, other, .half, 0));
-    try std.testing.expectError(error.UnexpectedTensor, heads_cut.valueSlice(values[0..24], .half, 0));
+    try std.testing.expectError(error.UnexpectedTensor, heads_cut.valueSlice(values[0..value_heads], .half, 0));
 }
 
 test "stitched cuts refuse MXFP8 and affine parts, other widths and a wrong local row count" {

@@ -22,6 +22,12 @@ pub fn fatbin(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPath, k: K
     // CUDA 13's headers with cl.exe need MSVC's conforming preprocessor and M_SQRT2's math define.
     if (b.graph.host.result.os.tag == .windows) run.addArgs(&.{ "-Xcompiler=/Zc:preprocessor", "-D_USE_MATH_DEFINES" });
     run.addArgs(k.flags);
+    if (@import("options.zig").flashnextQwen4_35B(b) and
+        (std.mem.eql(u8, k.name, "flashnext_gdn") or std.mem.eql(u8, k.name, "flashnext_batch")))
+    {
+        const g = @import("../src/families/flashnext/cuda_geometry.zig").qwen4_35b;
+        run.addArg(b.fmt("-DTF_FLASHNEXT_GDN_VALUE_HEADS={d}", .{g.value_heads}));
+    }
     // Generated CUDA sources resolve the same maintained headers as checked-in units.
     run.addDirectoryArg2(b.path("zig/kernels/cuda"), .{ .prefix = "-I" });
     var it = std.mem.tokenizeScalar(u8, sms, ',');

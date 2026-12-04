@@ -3,6 +3,7 @@
 const std = @import("std");
 const gdn = @import("cuda_gdn.zig");
 const wt = @import("cuda_prompt_wt.zig");
+const geometry = @import("cuda_geometry.zig");
 
 pub const Heads = struct {
     nk: u32,
@@ -11,9 +12,17 @@ pub const Heads = struct {
     kv: u32,
 
     /// The checkpoint's whole layer: what one rank holds today, and the MTP head always.
-    pub const full: Heads = .{ .nk = 16, .nv = 48, .q = 24, .kv = 2 };
-    /// One rank's half under the head split: key and value heads halved (1:3 kept), one KV head and its 12 queries.
-    pub const half: Heads = .{ .nk = 8, .nv = 24, .q = 12, .kv = 1 };
+    pub const full: Heads = of(geometry.active);
+    /// One rank's half under the head split, preserving the key-to-value and KV-to-query ratios.
+    pub const half: Heads = full.halfOf();
+
+    fn of(g: geometry.Geometry) Heads {
+        return .{ .nk = gdn.nk, .nv = @intCast(g.value_heads), .q = @intCast(g.query_heads), .kv = wt.kv_heads };
+    }
+
+    fn halfOf(h: Heads) Heads {
+        return .{ .nk = h.nk / 2, .nv = h.nv / 2, .q = h.q / 2, .kv = h.kv / 2 };
+    }
 
     pub fn eql(a: Heads, b: Heads) bool {
         return a.nk == b.nk and a.nv == b.nv and a.q == b.q and a.kv == b.kv;
@@ -59,7 +68,7 @@ comptime {
     std.debug.assert(f.nk == gdn.nk and f.nv == gdn.nv and f.q == wt.q_heads and f.kv == wt.kv_heads);
     std.debug.assert(f.convDim() == gdn.conv_dim and f.projWidth() == gdn.proj_width and f.valueDim() == gdn.value_dim);
     std.debug.assert(f.projN() == wt.proj_n and f.kvRow() == wt.kv_heads * wt.head_dim * 2);
-    for ([_]Heads{ f, Heads.half }) |h| std.debug.assert(h.q * wt.head_dim == h.valueDim() and h.nv == 3 * h.nk);
+    for ([_]Heads{ f, Heads.half }) |h| std.debug.assert(h.q * wt.head_dim == h.valueDim() and h.nv % h.nk == 0);
 }
 
 test "the full heads' widths are the checkpoint constants they replace" {
@@ -73,14 +82,26 @@ test "the full heads' widths are the checkpoint constants they replace" {
     try std.testing.expectEqual(@as(usize, 1024), f.kvRow());
 }
 
-test "half the heads: 5,120 conv channels, 8,240-wide DeltaNet rows, 3,072 values, 7,296-wide attention rows" {
-    const h = Heads.half;
+test "the Qwen 3.8 head split retains its original projection widths" {
+    const whole = Heads.of(geometry.qwen38);
+    const h = whole.halfOf();
     try std.testing.expectEqual(@as(usize, 5120), h.convDim());
     try std.testing.expectEqual(@as(usize, 8240), h.projWidth());
     try std.testing.expectEqual(@as(usize, 3072), h.valueDim());
     try std.testing.expectEqual(@as(usize, 7296), h.projN());
     try std.testing.expectEqual(@as(usize, 512), h.kvRow());
-    try std.testing.expectEqual(h.q / h.kv, Heads.full.q / Heads.full.kv);
+    try std.testing.expectEqual(h.q / h.kv, whole.q / whole.kv);
+}
+
+test "the Qwen4 35B head split preserves both head ratios and projection widths" {
+    const whole = Heads.of(geometry.qwen4_35b);
+    const h = whole.halfOf();
+    try std.testing.expectEqual(@as(usize, 4096), h.convDim());
+    try std.testing.expectEqual(@as(usize, 6176), h.projWidth());
+    try std.testing.expectEqual(@as(usize, 2048), h.valueDim());
+    try std.testing.expectEqual(@as(usize, 5248), h.projN());
+    try std.testing.expectEqual(h.nv / h.nk, whole.nv / whole.nk);
+    try std.testing.expectEqual(h.q / h.kv, whole.q / whole.kv);
 }
 
 test "one rank holds the whole layer, each of two half of it, and no other world splits" {

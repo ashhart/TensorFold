@@ -77,7 +77,7 @@ pub const HfText = struct {
         errdefer t.tok.deinit();
         // each request renders its chat up to three times, and a chat's earlier messages come back every turn
         t.tok.memo = try tokenizer.Memo.create(std.heap.smp_allocator, 64 << 20);
-        const config = readJson(io, a, dir, "tokenizer_config.json");
+        const config = readJson(io, a, opened.text_dir, "tokenizer_config.json");
         // a Clef checkpoint's tokenizer splits words with the regex this field publishes, not tokenizer.json's
         const clef = if (std.fs.path.join(a, &.{ dir, "joint_head_config.json" })) |head| if (std.Io.Dir.cwd().access(io, head, .{})) |_| true else |_| false else |_| false;
         if (clef and config == .object) if (config.object.get("pretokenize_regex")) |re| {
@@ -132,7 +132,7 @@ pub const HfText = struct {
                 return error.Load;
             };
             t.overridden = true;
-        } else try t.readTemplates(io, a, dir, config);
+        } else try t.readTemplates(io, a, opened.text_dir, config);
         if (template_override == null and t.source.len == 0) if (opened.release) |b| {
             t.source = b.jinja;
         };
@@ -150,7 +150,7 @@ pub const HfText = struct {
             problem.* = try std.fmt.allocPrint(pa, "invalid checkpoint EOS ({s})", .{@errorName(e)});
             return error.Load;
         };
-        try t.readPostProcessor(io, a, dir);
+        try t.readPostProcessor(io, a, opened.text_dir);
         if (t.source.len > 0) {
             var diag: template.Diag = .{};
             defer if (diag.msg.len > 0) gpa.free(diag.msg);
@@ -585,6 +585,7 @@ test "chat_template_kwargs.clear_thinking: a bool, null as unset, anything else 
 }
 
 test {
+    _ = @import("hf_text_compat_test.zig");
     _ = @import("hf_glm_vocab_test.zig");
     _ = @import("hf_hidden_tools_test.zig");
     _ = @import("hf_eos_test.zig");

@@ -366,6 +366,7 @@ pub const Draft = struct {
 };
 
 test "a draft at 65,536 tokens and 1,536-row chunks: the head's cache whole, saved rows and spares at the model's heads" {
+    const qwen4 = cuda.kernels.flashnext_qwen4_35b;
     const cap = 65536;
     const rows = 1536;
     const draft_n = 32768;
@@ -373,19 +374,19 @@ test "a draft at 65,536 tokens and 1,536-row chunks: the head's cache whole, sav
     // the switch off sizes the shipped 32 rows; a load whose boot check runs, the pending-row log's 48
     const Size = struct { on: bool, w: usize, full: usize, half: usize, stream: usize };
     for ([_]Size{
-        .{ .on = false, .w = 32, .full = 356_905_472, .half = 280_191_488, .stream = 1_395_069_440 },
-        .{ .on = true, .w = 48, .full = 384_170_752, .half = 297_964_288, .stream = 1_412_842_240 },
+        .{ .on = false, .w = 32, .full = if (qwen4) 285_118_976 else 356_905_472, .half = if (qwen4) 241_066_496 else 280_191_488, .stream = if (qwen4) 1_154_212_352 else 1_395_069_440 },
+        .{ .on = true, .w = 48, .full = if (qwen4) 305_191_680 else 384_170_752, .half = if (qwen4) 255_210_240 else 297_964_288, .stream = if (qwen4) 1_168_356_096 else 1_412_842_240 },
     }) |s| {
         mtp.sizeWindow(s.on);
         try std.testing.expectEqual(s.w, Draft.Layout.of(.full).rows);
         // the head's cache: two KV heads of 256, 128 indexer keys a position, a pooled row a block of 4
         const head: usize = cap * (2 * 2 * 256 * 2 + 128 * 2) + cap / 4 * 128 * 2;
         // streams rows, the head's output row, a window's scores, the draft head's, best values and 64 candidates
-        const buffers: usize = rows * 4 * 2560 * 2 + 4 * 2560 * 2 + s.w * 248320 * 2 + draft_n * 2 + s.w * 16 + s.w * 64 * 6;
-        // saved: 36 conv windows, 36 layers' w projection rows, the n-gram tail and w n-gram rows; 36 spare states
-        const tail: usize = 9 * 4 * 2560 * 2 + s.w * 4 * 2560 * 2;
-        const full: usize = 36 * 3 * 10240 * 2 + 36 * s.w * 16480 * 2 + tail + 36 * 48 * 128 * 128 * 4;
-        const half: usize = 36 * 3 * 5120 * 2 + 36 * s.w * 8240 * 2 + tail + 36 * 24 * 128 * 128 * 4;
+        const buffers: usize = rows * wt.wide * 2 + wt.wide * 2 + s.w * 248320 * 2 + draft_n * 2 + s.w * 16 + s.w * 64 * 6;
+        // Saved conv windows, projection rows, the n-gram tail and rows, and spare DeltaNet states.
+        const tail: usize = (9 + s.w) * wt.wide * 2;
+        const full: usize = wt.linear_n * (sizes.convBytes(.full) + s.w * Heads.full.projWidth() * 2 + sizes.stateBytes(.full)) + tail;
+        const half: usize = wt.linear_n * (sizes.convBytes(.half) + s.w * Heads.half.projWidth() * 2 + sizes.stateBytes(.half)) + tail;
         try std.testing.expectEqual(head + buffers + full, Draft.bytes(cap, draft_n, rows, .full));
         try std.testing.expectEqual(head + buffers + half, Draft.bytes(cap, draft_n, rows, .half));
         try std.testing.expectEqual(s.full, Draft.bytes(cap, draft_n, rows, .full));
@@ -422,14 +423,18 @@ test "blank TF_FLASHNEXT_KEEP_LATE: unset, empty or whitespace-only text asks fo
 test "the saved pieces follow one another at the model's heads, and the spares hold its states" {
     defer mtp.buffer_rows = mtp.base_rows;
     // the shipped 32 rows' saved bytes with the switch off, the log's 48 rows' for a load whose boot check runs
-    for ([_]bool{ false, true }, [_][2]usize{ .{ 41_021_440, 20_930_560 }, .{ 60_334_080, 30_750_720 } }) |on, saved| {
+    const expected: [2][2]usize = if (cuda.kernels.flashnext_qwen4_35b)
+        .{ .{ 25_862_144, 13_266_944 }, .{ 37_982_208, 19_458_048 } }
+    else
+        .{ .{ 41_021_440, 20_930_560 }, .{ 60_334_080, 30_750_720 } };
+    for ([_]bool{ false, true }, expected) |on, saved| {
         mtp.sizeWindow(on);
         for ([_]Heads{ .full, .half }) |h| {
             const l = Draft.Layout.of(h);
-            try std.testing.expectEqual(@as(usize, 36 * 3 * h.convDim() * 2), l.proj_at);
-            try std.testing.expectEqual(l.proj_at + 36 * l.rows * h.projWidth() * 2, l.tail_at);
-            try std.testing.expectEqual(l.tail_at + 9 * 4 * 2560 * 2, l.nrow_at);
-            try std.testing.expectEqual(l.nrow_at + l.rows * 4 * 2560 * 2, l.saved);
+            try std.testing.expectEqual(wt.linear_n * 3 * h.convDim() * 2, l.proj_at);
+            try std.testing.expectEqual(l.proj_at + wt.linear_n * l.rows * h.projWidth() * 2, l.tail_at);
+            try std.testing.expectEqual(l.tail_at + 9 * wt.wide * 2, l.nrow_at);
+            try std.testing.expectEqual(l.nrow_at + l.rows * wt.wide * 2, l.saved);
             try std.testing.expectEqual(sizes.stateBytes(h), l.state);
             try std.testing.expect(l.heads.eql(h));
         }

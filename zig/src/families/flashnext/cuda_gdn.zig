@@ -7,7 +7,7 @@ const hc = @import("cuda_hc.zig");
 const qmm = @import("cuda_qmm.zig");
 
 pub const nk: usize = 16;
-pub const nv: usize = 48;
+pub const nv = @import("cuda_geometry.zig").active.value_heads;
 pub const dk: usize = 128;
 pub const dv: usize = 128;
 pub const taps: usize = 4;

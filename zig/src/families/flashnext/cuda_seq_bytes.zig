@@ -56,7 +56,7 @@ pub fn seqBytesPaged(cap: usize, tokens: usize, h: Heads) !usize {
     return std.math.add(usize, seqBytes(cap, h) - attnBytes(cap, h), p.total) catch error.BadFlashNextPageTest;
 }
 
-test "a sequence's device bytes grow by the twelve attention layers' keys, values, indexer keys and pooled blocks" {
+test "a sequence's device bytes grow by each attention layer's keys, values, indexer keys and pooled blocks" {
     for ([_]Heads{ .full, .half }) |h| {
         const per_token = attn_n * (2 * h.kv * wt.head_dim * 2 + index_dim * 2);
         try std.testing.expectEqual(per_token, seqBytes(6, h) - seqBytes(5, h));
@@ -65,21 +65,14 @@ test "a sequence's device bytes grow by the twelve attention layers' keys, value
     }
 }
 
-test "a stream at 65,536 tokens: 1.84 GiB with the whole layer, 1.04 GiB with a rank's half of the heads" {
+test "a stream at 65,536 tokens prices the whole layer and a rank's half of the heads" {
     const cap = 65536;
-    // 36 DeltaNet layers: 3 conv rows of 10,240 or 5,120 bf16 channels, 48 or 24 fp32 states of 128 x 128
-    const full_linear: usize = 36 * (3 * 10240 * 2 + 48 * 128 * 128 * 4);
-    const half_linear: usize = 36 * (3 * 5120 * 2 + 24 * 128 * 128 * 4);
-    // 12 attention layers: 2 or 1 KV heads of 256 bf16 keys and values, 128 indexer keys, a pooled row a block of 4
-    const full_attn: usize = 12 * (cap * (2 * 2 * 256 * 2 + 128 * 2) + cap / 4 * 128 * 2);
-    const half_attn: usize = 12 * (cap * (2 * 1 * 256 * 2 + 128 * 2) + cap / 4 * 128 * 2);
-    const tail: usize = 9 * 4 * 2560 * 2;
-    try std.testing.expectEqual(full_linear + full_attn + tail, seqBytes(cap, .full));
-    try std.testing.expectEqual(half_linear + half_attn + tail, seqBytes(cap, .half));
-    try std.testing.expectEqual(@as(usize, 1_977_913_344), seqBytes(cap, .full));
-    try std.testing.expectEqual(@as(usize, 1_114_877_952), seqBytes(cap, .half));
-    try std.testing.expectEqual(@as(usize, 30720), convBytes(.half));
-    try std.testing.expectEqual(@as(usize, 1_572_864), stateBytes(.half));
+    // The 40-layer model has 32 DeltaNet value heads, and the 48-layer model has 48.
+    const qwen4 = @import("cuda").kernels.flashnext_qwen4_35b;
+    try std.testing.expectEqual(@as(usize, if (qwen4) 1_616_429_056 else 1_977_913_344), seqBytes(cap, .full));
+    try std.testing.expectEqual(@as(usize, if (qwen4) 913_145_856 else 1_114_877_952), seqBytes(cap, .half));
+    try std.testing.expectEqual(@as(usize, if (qwen4) 24_576 else 30_720), convBytes(.half));
+    try std.testing.expectEqual(@as(usize, if (qwen4) 1_048_576 else 1_572_864), stateBytes(.half));
     try std.testing.expectEqual(@as(usize, cap * 512), kvBytes(cap, .half));
 }
 

@@ -161,32 +161,38 @@ test "every model layer's heads: whole at one rank (the MTP head's too), half ea
 }
 
 test "the head split's per-rank bytes: stitched parts as packed once, half the conv channels, half the gate values" {
-    const k = 2560;
+    const small = cuda.kernels.flashnext_qwen4_35b;
+    const k: usize = if (small) 2048 else 2560;
+    const conv_rows: usize = if (small) 8192 else 10240;
+    const z_rows: usize = if (small) 4096 else 6144;
+    const gates_count: usize = if (small) 32 else 48;
+    const q_rows: usize = if (small) 8192 else 12288;
+    const delta_pad: usize = if (small) 96 else 80;
     const bf = struct {
         fn entry(n: usize, cols: usize) Entry {
             return .{ .dtype = .bf16, .rank = 2, .shape = .{ n, cols, 1, 1, 1 }, .begin = 0, .end = n * cols * 2 };
         }
     };
     const root = "model.language_model.layers.0.linear_attn";
-    // 5,120 + 3,072 + 24 + 24 = 8,240 rows, padded once to 8,320: the 80 pad rows go with in_proj_qkv's 5,120
-    try std.testing.expectEqual(@as(?u64, (5120 + 80) * k * 2), try headBytes(root ++ ".in_proj_qkv.weight", bf.entry(10240, k), 2));
-    try std.testing.expectEqual(@as(?u64, 3072 * k * 2), try headBytes(root ++ ".in_proj_z.weight", bf.entry(6144, k), 2));
-    try std.testing.expectEqual(@as(?u64, 24 * k * 2), try headBytes(root ++ ".in_proj_b.weight", bf.entry(48, k), 2));
-    try std.testing.expectEqual(@as(?u64, 24 * k * 2), try headBytes(root ++ ".in_proj_a.weight", bf.entry(48, k), 2));
+    // Padding of the combined DeltaNet projection is charged to in_proj_qkv.
+    try std.testing.expectEqual(@as(?u64, (conv_rows / 2 + delta_pad) * k * 2), try headBytes(root ++ ".in_proj_qkv.weight", bf.entry(conv_rows, k), 2));
+    try std.testing.expectEqual(@as(?u64, z_rows / 2 * k * 2), try headBytes(root ++ ".in_proj_z.weight", bf.entry(z_rows, k), 2));
+    try std.testing.expectEqual(@as(?u64, gates_count / 2 * k * 2), try headBytes(root ++ ".in_proj_b.weight", bf.entry(gates_count, k), 2));
+    try std.testing.expectEqual(@as(?u64, gates_count / 2 * k * 2), try headBytes(root ++ ".in_proj_a.weight", bf.entry(gates_count, k), 2));
     const attn = "model.language_model.layers.3.self_attn";
-    // 6,144 + 256 + 256 + 640 = 7,296 rows, a multiple of 128: no pad
-    try std.testing.expectEqual(@as(?u64, 6144 * k * 2), try headBytes(attn ++ ".q_proj.weight", bf.entry(12288, k), 2));
+    // Neither geometry needs padding for the stitched attention projection.
+    try std.testing.expectEqual(@as(?u64, q_rows / 2 * k * 2), try headBytes(attn ++ ".q_proj.weight", bf.entry(q_rows, k), 2));
     try std.testing.expectEqual(@as(?u64, 256 * k * 2), try headBytes(attn ++ ".k_proj.weight", bf.entry(512, k), 2));
     try std.testing.expectEqual(@as(?u64, 256 * k * 2), try headBytes(attn ++ ".v_proj.weight", bf.entry(512, k), 2));
     try std.testing.expectEqual(@as(?u64, 640 * k * 2), try headBytes(attn ++ ".indexer.index_qk_proj.weight", bf.entry(640, k), 2));
-    const conv: Entry = .{ .dtype = .bf16, .rank = 3, .shape = .{ 10240, 1, 4, 1, 1 }, .begin = 0, .end = 10240 * 4 * 2 };
-    try std.testing.expectEqual(@as(?u64, 5120 * 4 * 2), try headBytes(root ++ ".conv1d.weight", conv, 2));
-    const gates: Entry = .{ .dtype = .f32, .rank = 1, .shape = .{ 48, 1, 1, 1, 1 }, .begin = 0, .end = 48 * 4 };
-    try std.testing.expectEqual(@as(?u64, 24 * 4), try headBytes(root ++ ".A_log", gates, 2));
-    try std.testing.expectEqual(@as(?u64, 24 * 4), try headBytes(root ++ ".dt_bias", gates, 2));
+    const conv: Entry = .{ .dtype = .bf16, .rank = 3, .shape = .{ conv_rows, 1, 4, 1, 1 }, .begin = 0, .end = conv_rows * 4 * 2 };
+    try std.testing.expectEqual(@as(?u64, conv_rows / 2 * 4 * 2), try headBytes(root ++ ".conv1d.weight", conv, 2));
+    const gates: Entry = .{ .dtype = .f32, .rank = 1, .shape = .{ gates_count, 1, 1, 1, 1 }, .begin = 0, .end = gates_count * 4 };
+    try std.testing.expectEqual(@as(?u64, gates_count / 2 * 4), try headBytes(root ++ ".A_log", gates, 2));
+    try std.testing.expectEqual(@as(?u64, gates_count / 2 * 4), try headBytes(root ++ ".dt_bias", gates, 2));
     // at one rank every share is the whole tensor
-    try std.testing.expectEqual(@as(?u64, 10240 * 4 * 2), try headBytes(root ++ ".conv1d.weight", conv, 1));
-    try std.testing.expectEqual(@as(?u64, 48 * 4), try headBytes(root ++ ".A_log", gates, 1));
+    try std.testing.expectEqual(@as(?u64, conv_rows * 4 * 2), try headBytes(root ++ ".conv1d.weight", conv, 1));
+    try std.testing.expectEqual(@as(?u64, gates_count * 4), try headBytes(root ++ ".A_log", gates, 1));
     // whole on both ranks, or not BF16: not the head split's to price
     for ([_][]const u8{ root ++ ".norm.weight", attn ++ ".q_norm.weight", attn ++ ".indexer.k_layernorm.weight", attn ++ ".o_proj.weight", root ++ ".out_proj.weight" }) |name|
         try std.testing.expectEqual(@as(?u64, null), try headBytes(name, bf.entry(256, k), 2));

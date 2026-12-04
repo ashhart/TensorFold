@@ -7,7 +7,7 @@ const round = @import("cuda_round_graph.zig");
 const parts = @import("cuda_batch_state.zig");
 const ple = @import("cuda_ple.zig");
 const collective = @import("cuda_collective.zig");
-const dims = 2560;
+const dims = @import("cuda_prompt_wt.zig").dims;
 
 const Fake = struct {
     var capturing = false;

@@ -42,19 +42,49 @@ pub fn openTokenizer(io: std.Io, a: Allocator, gpa: Allocator, dir: []const u8, 
     };
 }
 
-const Opened = struct { tok: tokenizer.Tokenizer, release: ?qwen4_assets.Bundle = null };
+const Opened = struct { tok: tokenizer.Tokenizer, text_dir: []const u8, release: ?qwen4_assets.Bundle = null };
 
-/// Select the pinned release bundle only for a Qwen4 model whose ordinary tokenizer files are absent.
+fn qwen4Compat(probe: std.json.Value) bool {
+    if (probe != .object) return false;
+    const kind = probe.object.get("model_type") orelse return false;
+    if (kind != .string) return false;
+    for ([_][]const u8{ "qwen4", "qwen4_text", "qwen4_moe", "qwen4_moe_text" }) |name| {
+        if (std.mem.eql(u8, kind.string, name)) return true;
+    }
+    return false;
+}
+
+/// A Qwen4 sidecar can replace absent ordinary files or a native tokenizer class without tokenizer.json.
+fn compatAllowed(io: std.Io, a: Allocator, lookup_dir: []const u8, probe: std.json.Value, err: anyerror) !bool {
+    if (!qwen4Compat(probe)) return false;
+    if (err == error.FileNotFound) return true;
+    if (err != error.UnsupportedModel) return false;
+    const path = try std.fs.path.join(a, &.{ lookup_dir, "tokenizer.json" });
+    std.Io.Dir.cwd().access(io, path, .{}) catch |e| return if (e == error.FileNotFound) true else e;
+    return false;
+}
+
+/// Open the checkpoint's tokenizer, its Qwen4 sidecar or the exact pinned release bundle.
 pub fn openTextTokenizer(io: std.Io, a: Allocator, gpa: Allocator, lookup_dir: []const u8, model_dir: []const u8, probe: std.json.Value, pa: Allocator, problem: *[]const u8) !Opened {
     var path: []const u8 = model_dir;
-    if (openTokenizer(io, a, gpa, lookup_dir, &path)) |tok| return .{ .tok = tok } else |e| {
+    if (openTokenizer(io, a, gpa, lookup_dir, &path)) |tok| return .{ .tok = tok, .text_dir = model_dir } else |e| {
+        if (try compatAllowed(io, a, lookup_dir, probe, e)) {
+            const text_dir = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat" });
+            var compat_path: []const u8 = text_dir;
+            if (openTokenizer(io, a, gpa, text_dir, &compat_path)) |tok| return .{ .tok = tok, .text_dir = text_dir } else |err| {
+                if (err != error.FileNotFound) {
+                    problem.* = try std.fmt.allocPrint(pa, "cannot read {s}/tokenizer.json ({s})", .{ compat_path, @errorName(err) });
+                    return error.Load;
+                }
+            }
+        }
         if ((e == error.FileNotFound or e == error.UnsupportedModel) and qwen4_assets.family(probe)) {
             const bundle = qwen4_assets.load(a, io, model_dir) catch |err| {
                 if (err == error.OutOfMemory) return err;
                 problem.* = try std.fmt.allocPrint(pa, "cannot load pinned Qwen4 Ultra release tokenizer assets ({s})", .{@errorName(err)});
                 return error.Load;
             };
-            if (bundle) |b| return .{ .tok = try tokenizer.parse(gpa, b.json), .release = b };
+            if (bundle) |b| return .{ .tok = try tokenizer.parse(gpa, b.json), .text_dir = model_dir, .release = b };
         }
         problem.* = try std.fmt.allocPrint(pa, "cannot read {s}/tokenizer.json ({s})", .{ path, @errorName(e) });
         return error.Load;

@@ -11,13 +11,13 @@ const rbf = rig.rbf;
 const ulps = rig.ulps;
 const sumTol = rig.sumTol;
 
-const q_heads = 24;
-const kv_heads = 2;
+const q_heads: usize = flash.Heads.full.q;
+const kv_heads: usize = flash.Heads.full.kv;
 const head_dim = 256;
 const index_heads = 4;
 const index_dim = 128;
 const half = 32;
-const proj_n = 13952;
+const proj_n = flash.Heads.full.projN();
 const eps: f32 = 1e-6;
 const cap = 3072;
 const idw = 2052;

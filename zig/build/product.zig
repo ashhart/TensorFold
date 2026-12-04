@@ -34,6 +34,7 @@ const Options = struct {
     version: ?[]const u8,
     nvcc: ?[]const u8,
     prebuilt: ?[]const u8,
+    flashnext_qwen4_35b: bool,
     /// the first option given that the product does not read (a development build option, or none at all)
     other: ?[]const u8,
 
@@ -48,6 +49,7 @@ const Options = struct {
             .version = b.option([]const u8, "version", "Release version, exactly MAJOR.MINOR.PATCH"),
             .nvcc = b.option([]const u8, "nvcc", "nvcc (or a wrapper) that builds the kernel images"),
             .prebuilt = b.option([]const u8, "fatbins", "absolute directory of prebuilt <name>.fatbin files, each checked for its one SASS profile"),
+            .flashnext_qwen4_35b = @import("options.zig").flashnextQwen4_35B(b),
             .other = null,
         };
         o.other = undeclared(b); // last: it declares only what the lines above did not
@@ -81,6 +83,7 @@ fn refusal(b: *std.Build, name: []const u8, gpu: ?Gpu, o: Options) ?[]const u8 {
     const os = o.target.result.os.tag;
     switch (g) {
         .cuda => {
+            if (o.flashnext_qwen4_35b and o.prebuilt != null) return "-Dflashnext-qwen4-35b requires CUDA fatbins built with -Dnvcc";
             for ([_][]const u8{ "hipcc", "hip-include", "hip-device-lib", "hip-relax-branches" }) |option| {
                 if (b.user_input_options.contains(option)) return b.fmt("-D{s}: -Dgpu={s} builds CUDA, where the HIP options do not apply", .{ option, name });
             }
@@ -88,6 +91,7 @@ fn refusal(b: *std.Build, name: []const u8, gpu: ?Gpu, o: Options) ?[]const u8 {
             if (os != .linux and os != .windows) return b.fmt("-Dgpu={s}: CUDA servers build for Linux and Windows targets", .{name});
         },
         .hip => {
+            if (o.flashnext_qwen4_35b) return "-Dflashnext-qwen4-35b requires the CUDA backend";
             for ([_][]const u8{ "nvcc", "fatbins" }) |option| {
                 if (b.user_input_options.contains(option)) return b.fmt("-D{s}: -Dgpu={s} builds HIP, where the CUDA options do not apply", .{ option, name });
             }
