@@ -262,11 +262,11 @@ test "bf16 tail dispatch guards narrow8 non-reducing, narrow48 N=41/48, large-N/
         var last_fn: usize = 0;
         var last_grid_x: u32 = 0;
         var count: usize = 0;
-        fn launch(h: ?*anyopaque, gx: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: ?*anyopaque, _: [*c]?*anyopaque, _: [*c]?*anyopaque) callconv(.c) c_int {
+        fn launch(h: abi.Function, gx: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
             last_fn = @intFromPtr(h);
             last_grid_x = gx;
             count += 1;
-            return 0;
+            return abi.success;
         }
         fn fun(d: *const Driver, id: usize) Function {
             return .{ .d = d, .handle = @ptrFromInt(id) };
@@ -293,27 +293,38 @@ test "bf16 tail dispatch guards narrow8 non-reducing, narrow48 N=41/48, large-N/
 
     // narrow48 at N=41 (ceil(41/8)=6 n8 tiles, npad=64) dispatches wk4 when fused sk=4
     Fake.count = 0;
-    const w41: Weight = .{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 41, .k = 2560, .npad = 64 };
-    try l.matmulOut(s, 0x100, w41.k, 16, w41, 0x200, .bf16, 0);
+    const w41 = try pinned(.{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 41, .k = 2560, .npad = 64 }, 4);
+    try std.testing.expect(planFor(256, w41, false).fused);
+    try l.matmulOut(s, 0x100, w41.k, 256, w41, 0x200, .bf16, 0);
     try std.testing.expectEqual(@as(usize, 1), Fake.count);
     try std.testing.expectEqual(@as(usize, 21), Fake.last_fn);
 
+    // narrow48 rejects npad < 64 (falls back to base qmmf_kernel)
+    Fake.count = 0;
+    const w41_bad = try pinned(.{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 41, .k = 2560, .npad = 32 }, 4);
+    try l.matmulOut(s, 0x100, w41_bad.k, 256, w41_bad, 0x200, .bf16, 0);
+    try std.testing.expectEqual(@as(usize, 1), Fake.count);
+    try std.testing.expectEqual(@as(usize, 10), Fake.last_fn);
+
     // prompt_k64 large-N, large-K dispatches within 65535 grid limit and falls back above it
     Fake.count = 0;
-    const w_big: Weight = .{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 16384, .k = 10240, .npad = 16384 };
+    const w_big = try pinned(.{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 16384, .k = 10240, .npad = 16384 }, 2);
+    try std.testing.expect(planFor(256, w_big, false).fused);
     try l.matmulOut(s, 0x100, w_big.k, 256, w_big, 0x200, .bf16, 0);
     try std.testing.expectEqual(@as(usize, 1), Fake.count);
     try std.testing.expectEqual(@as(usize, 23), Fake.last_fn);
     try std.testing.expectEqual(@as(u32, 4 * 128), Fake.last_grid_x);
 
     Fake.count = 0;
-    const w_huge: Weight = .{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 32768, .k = 2560, .npad = 32768 };
+    const w_huge = try pinned(.{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 32768, .k = 2560, .npad = 32768 }, 2);
+    try std.testing.expect(planFor(16384, w_huge, false).fused);
     try l.matmulOut(s, 0x100, w_huge.k, 16384, w_huge, 0x200, .bf16, 0);
     try std.testing.expectEqual(@as(usize, 1), Fake.count);
     try std.testing.expectEqual(@as(usize, 10), Fake.last_fn); // rt*ct=65536 -> safe fallback
 
     // matmulCols distinguishes missing reduce_cols (error) from non-reducing plan (false)
     const w_red: Weight = .{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 2560, .k = 6144, .npad = 2560 };
+    try std.testing.expect(planFor(1, w_red, false).reduce);
     try std.testing.expectError(error.MissingReduceCols, l.matmulCols(s, 0x100, w_red.k, 1, w_red, 0x200, 2560, 0x300));
     try std.testing.expectEqual(false, try l.matmulCols(s, 0x100, w_big.k, 256, w_big, 0x200, w_big.n, 0));
 }
