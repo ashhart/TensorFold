@@ -301,16 +301,19 @@ pub const Session = struct {
         const lin: u64 = s.linearLayers();
         const kv_row: u64 = s.kvLayerBytesPerToken();
         const pool_block: u64 = s.pooledBytesPerBlock();
+        const cap: u64 = capacity;
         return lin * (s.csRowBytes() + s.soRowBytes()) +
-            attn * (capacity * kv_row + (capacity + 3) / 4 * pool_block) +
+            attn * (cap * kv_row + (cap + 3) / 4 * pool_block) +
             overheadFor(s, has_mtp, capacity);
     }
 
     /// Metadata and selectors are owned even when the original engine supplies this slot's caches.
     pub fn overheadFor(s: shape_mod.Shape, has_mtp: bool, capacity: usize) u64 {
         const catch_n: u64 = s.attentionLayerCount(has_mtp);
-        return catch_n * (fz.MAXR * ((capacity + 3) / 4) * 4 + fz.MAXR * fz.KW * 4 + 4096) +
-            fz.MAXR * 17 * 64 + 64 + @max(blockCount(capacity) * 3 * 4, 64) + (2 << 20);
+        const cap: u64 = capacity;
+        const blocks: u64 = cap / 4 + 1; // blockCount in u64
+        return catch_n * (fz.MAXR * ((cap + 3) / 4) * 4 + fz.MAXR * fz.KW * 4 + 4096) +
+            fz.MAXR * 17 * 64 + 64 + @max(blocks * 3 * 4, 64) + (2 << 20);
     }
 
     pub fn bytes(capacity: usize) u64 {
