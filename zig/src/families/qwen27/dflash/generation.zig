@@ -24,10 +24,10 @@ pub fn GenerationOf(comptime D: type) type {
         matcher: @import("round_gpu.zig").Matcher,
         commit: @import("core").tree_commit_gpu.Ops,
         keep: ?mtl.CommandBuffer = null, // the last round's cache and state commit, running behind the drafter
-        pending: ?u32 = null, // runRound's next token as the last accept picked it; anything else that moves the target clears it
+        pending: ?u32 = null, // runRound's next token, as the last accept picked it; a target move clears it
         pub fn init(a: std.mem.Allocator, runner: *Runner, draft: *D) !Self {
             if (!draft.binds(runner.model)) return error.TargetBinding;
-            try runner.taps.setFuser(runner.model.device, null); // a fused ring keeps its count: no drafter's fuser before use
+            try runner.taps.setFuser(runner.model.device, null); // a fused ring keeps its count: no fuser before use
             runner.capture_taps = true;
             try runner.taps.use(runner.model.device, draft.tapIds());
             const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;

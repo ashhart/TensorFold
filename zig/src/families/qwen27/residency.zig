@@ -27,7 +27,7 @@ pub fn setRunner(r: anytype, hook: ?mtl.ResidencySet.Follow) void {
 
 pub fn appendDraft(b: anytype, a: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer)) !void {
     try fields.append(a, list, &b.attention);
-    if (@hasField(@TypeOf(b.*), "attention_full")) if (b.attention_full) |*x| try fields.append(a, list, x); // DFlash2's
+    if (@hasField(@TypeOf(b.*), "attention_full")) if (b.attention_full) |*x| try fields.append(a, list, x); // DFlash2
     try fields.append(a, list, &b.topk);
     if (@hasField(@TypeOf(b.*), "head")) try list.appendSlice(a, b.head.owned.items); // DSpine reads the target's
     try list.appendSlice(a, b.frame.pool.items);
