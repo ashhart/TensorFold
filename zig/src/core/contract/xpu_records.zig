@@ -10,8 +10,21 @@ pub const Record = struct { launch: X, usage: [limits.xe.len]U, compiled: bool =
 
 const glue = limits.Format.native;
 
+fn flashnextRecord(comptime symbol: []const u8, threads: u32, slm: u32) Record {
+    return .{
+        .launch = .{ .name = symbol, .symbol = symbol, .image = "flashnext_fp8", .format = glue, .threads = .{ threads, 1, 1 }, .slm = slm, .sub_group = 16, .grf = 128 },
+        .usage = .{.{ .threads = .{ threads, 1, 1 }, .slm = slm, .sub_group = 16, .grf = 128 }},
+    };
+}
+
 /// Qwen3.8-27B glue and attention, including the replaced pair and the attention-specific shape control.
 pub const records = [_]Record{
+    flashnextRecord("fn_moe_up_1", 64, 512),
+    flashnextRecord("fn_moe_up_dpas", 256, 8320),
+    flashnextRecord("fn_moe_down_1", 64, 256),
+    flashnextRecord("fn_moe_down_dpas", 128, 8192),
+    flashnextRecord("fn_split_columns", 256, 0),
+    flashnextRecord("fn_moe_combine_pair", 256, 0),
     .{
         .launch = .{ .name = "add_rmsnorm", .symbol = "add_rmsnorm", .image = "glue", .format = glue, .threads = .{ 128, 1, 1 }, .slm = 10272, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 10272, .sub_group = 16, .grf = 256 }},

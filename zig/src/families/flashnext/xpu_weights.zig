@@ -63,7 +63,7 @@ pub const PackJob = struct {
     }
 };
 
-/// Pack row-major `[n, k]` Projection weights into `[ceil(n/16), k/32, 4, 16]` coalesced Xe2 DPAS tile layout and upload.
+/// Pack row-major `[n, k]` weights into coalesced Xe2 DPAS tiles and upload.
 pub fn packAndUploadQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, w_raw: []const u8, s_raw: []const u8, b_raw: []const u8, n: usize, k: usize) !Projection {
     if (k == 0 or k % 32 != 0) return error.UnexpectedTensor;
     const groups = k / 32;

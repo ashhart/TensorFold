@@ -117,6 +117,10 @@ pub const TpShape = struct {
         return experts + embedding_and_head;
     }
 
+    pub fn pairedPartials(self: TpShape) bool {
+        return self.model.fp8 and self.tp == 2;
+    }
+
     pub fn draftSlice(self: TpShape, rk: usize, total: usize) struct { lo: usize, len: usize } {
         const per = (total + self.tp - 1) / self.tp;
         const lo = @min(total, rk * per);
@@ -166,6 +170,8 @@ pub const Kernels = struct {
     moe_sh_up_1: ze.H,
     moe_sh_up_dpas: ze.H,
     moe_combine: ze.H,
+    moe_combine_pair: ze.H,
+    split_columns: ze.H,
     logits_part: ze.H,
     logits_best: ze.H,
     topk64_part: ze.H,
@@ -226,6 +232,8 @@ pub const Dev = struct {
             .moe_sh_up_1 = try d.loadK(m, "fn_moe_sh_up_1", 64),
             .moe_sh_up_dpas = try d.loadK(m, "fn_moe_sh_up_dpas", 128),
             .moe_combine = try d.loadK(m, "fn_moe_combine", 256),
+            .moe_combine_pair = if (model.fp8) try d.loadK(m, "fn_moe_combine_pair", 256) else null,
+            .split_columns = if (model.fp8) try d.loadK(m, "fn_split_columns", 256) else null,
             .logits_part = try d.loadK(m, "fn_logits_part", 256),
             .logits_best = try d.loadK(m, "fn_logits_best", 256),
             .topk64_part = try d.loadK(m, "fn_topk64_part", 64),

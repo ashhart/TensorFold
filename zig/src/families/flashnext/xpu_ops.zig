@@ -67,6 +67,28 @@ pub fn linearF32(d: *Dev, q: Projection, x: *anyopaque, y: *anyopaque, rows: usi
     }
 }
 
+fn linearPartials(d: *Dev, a: *const RankActs, q: ld.ColumnProjection, x: *anyopaque, first: *anyopaque, second: ?*anyopaque, rows: usize) !void {
+    if (q.second) |extra| {
+        const half = q.first.k;
+        const columns = a.split_columns.?;
+        if (rows == 1) {
+            try linearF32(d, q.first, x, first, rows);
+            try linearF32(d, extra, off(x, half * 2), second.?, rows);
+            return;
+        }
+        try d.launch(d.k.split_columns, .{ .x = @intCast((half + 255) / 256), .y = @intCast(rows) }, .{ x, columns, @as(i32, @intCast(half)) });
+        try linearF32(d, q.first, columns, first, rows);
+        try linearF32(d, extra, off(columns, rows * half * 2), second.?, rows);
+        return;
+    }
+    try linearF32(d, q.first, x, first, rows);
+}
+
+fn outputPartials(r: *Runner, rk: usize, q: ld.ColumnProjection, x: *anyopaque, out: *anyopaque, rows: usize) !void {
+    const second = if (q.second != null) r.comm.secondSendBuf(rk) else null;
+    try linearPartials(&r.devs[rk], &r.acts[rk], q, x, out, second, rows);
+}
+
 pub fn hcReadout(d: *Dev, a: *RankActs, hc: HcW, h_ptr: *anyopaque, br_ptr: *anyopaque, inj_in: *anyopaque, has_br: i32, rows: usize) !void {
     try d.launch(d.k.hc_writeback_norm, .{ .x = 4, .y = @intCast(rows) }, .{ h_ptr, br_ptr, inj_in, hc.scale, a.norm, eps, has_br });
     const ndn_i: i32 = @intCast(hc.n_down);
@@ -114,7 +136,7 @@ pub fn gdnRank(r: *Runner, rk: usize, lw: *const LayerW, li: usize, rs: *RankSeq
             rs.conv[li], proj_dst, @as(i64, @intCast(shp.gdn_pw)), r_i, @as(i32, 3), @as(i32, @intCast(shp.gdn_conv)),
         });
     }
-    try linearF32(d, lw.out, a.gout, out_f32, rows);
+    try outputPartials(r, rk, lw.out, a.gout, out_f32, rows);
 }
 
 pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *anyopaque, ikc: *anyopaque, pooled: *anyopaque, pos0: usize, rows: usize, out_f32: *anyopaque) !void {
@@ -177,7 +199,7 @@ pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *a
             ao_s, proj_s, ag_s, pw_i, nq_i,
         });
     }
-    try linearF32(d, lw.out, a.agated, out_f32, rows);
+    try outputPartials(r, rk, lw.out, a.agated, out_f32, rows);
 }
 
 pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *anyopaque) !void {
@@ -225,9 +247,15 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
                 a.mixed, lw.shared_gate.w.?, lw.shared_gate.s, lw.shared_gate.b, lw.shared_up.w.?, lw.shared_up.s, lw.shared_up.b, a.sh_act, sh_w_i, r_i,
             });
         }
-        try linearF32(d, lw.shared_down, a.sh_act, a.sh_out, rows);
+        try linearPartials(d, a, lw.shared_down, a.sh_act, a.sh_out, a.sh_out_second, rows);
     }
 
+    if (a.sh_out_second) |second| {
+        try d.launch(d.k.moe_combine_pair, .{ .x = d.model.hidden / 256, .y = @intCast(rows) }, .{
+            a.moe_down, a.sh_out, second, a.active, a.row_list, a.wts, out_f32, r.comm.secondSendBuf(rk),
+        });
+        return;
+    }
     try d.launch(d.k.moe_combine, .{ .x = d.model.hidden / 256, .y = @intCast(rows) }, .{
         a.moe_down, a.sh_out, a.active, a.row_list, a.wts, out_f32, @as(i32, @intFromBool(shp.sh_w > 0)), r_i,
     });
@@ -289,7 +317,7 @@ pub fn gdnMultiRank(r: *Runner, rk: usize, lw: *const LayerW, li: usize, seqs: [
         });
         row0 += m;
     }
-    try linearF32(d, lw.out, a.gout, out_f32, total);
+    try outputPartials(r, rk, lw.out, a.gout, out_f32, total);
 }
 
 pub fn attnMultiRank(r: *Runner, rk: usize, lw: *const LayerW, ai: usize, seqs: []*Seq, wins: []const []const u32, total: usize, out_f32: *anyopaque) !void {
@@ -357,7 +385,7 @@ pub fn attnMultiRank(r: *Runner, rk: usize, lw: *const LayerW, ai: usize, seqs: 
         });
         row0 += m;
     }
-    try linearF32(d, lw.out, a.agated, out_f32, total);
+    try outputPartials(r, rk, lw.out, a.agated, out_f32, total);
 }
 
 pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
