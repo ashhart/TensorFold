@@ -38,6 +38,9 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const state = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_state_test.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
     b.step("test-inkling2-xpu-state-host", "Inkling 2 XPU stream state: slot sizes on Mini and Mini-tiny, per-head snapshot copies, without devices").dependOn(&state.step);
     step.dependOn(&state.step);
+    const dspark = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_dspark.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) }));
+    b.step("test-inkling2-xpu-dspark-host", "Inkling 2 XPU DSpark plan: geometry from the draft head, sizes, launch order and the recorded launches, without devices").dependOn(&dspark.step);
+    step.dependOn(&dspark.step);
 }
 
 /// The tree's `core` (checkpoint readers and all), as the other XPU runners build it.

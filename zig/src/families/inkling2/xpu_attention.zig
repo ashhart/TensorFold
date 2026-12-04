@@ -26,6 +26,9 @@ pub const proj_prompt = @import("xpu_proj_prompt.zig");
 /// The loop plan (xpu_loop.zig), the same way.
 pub const loop = @import("xpu_loop.zig");
 
+/// The DSpark drafter plan (xpu_dspark.zig), the same way.
+pub const dspark = @import("xpu_dspark.zig");
+
 /// The stream state (xpu_state.zig), the same way.
 pub const state = @import("xpu_state.zig");
 
