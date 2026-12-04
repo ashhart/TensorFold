@@ -131,7 +131,7 @@ fn timeBlock(io: std.Io, d: *run.open.Dsr) f64 {
 }
 
 /// The target's verify windows timed on empty slots, for the depth rule (one clock read a run).
-fn timeVerify(io: std.Io, b: *B) !run.costs.Costs {
+fn timeVerify(io: std.Io, b: *B, slots: u32) !run.costs.Costs {
     const T = struct {
         io: std.Io,
         b: *B,
@@ -143,7 +143,7 @@ fn timeVerify(io: std.Io, b: *B) !run.costs.Costs {
         }
     };
     var t: T = .{ .io = io, .b = b };
-    return run.costs.Costs.measure(&t);
+    return run.costs.Costs.measure(&t, slots);
 }
 
 /// Opens `o.dir` on the card; null with `problem` set when it cannot.
@@ -171,9 +171,9 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
         h.dlane.step_ms = timeBlock(io, d);
         h.drafted = try lanes.drafted.Drafted.init(gpa, served, h.dlane.drafter());
         h.drafted.?.first_rows = true;
-        h.costs = try timeVerify(io, &h.b);
+        h.costs = try timeVerify(io, &h.b, opened.slots);
         facts.window_costs = &h.costs.window;
-        facts.shared_costs = &h.costs.shared;
+        facts.shared_costs = h.costs.sharedCosts();
         served = h.drafted.?.backend();
         h.dvtable = served.vtable.*;
         h.dvtable.score = draftedScore;
