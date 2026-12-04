@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 16 of 36: cuda: TFQ v6 expert launches and the dense store (#6351).
+
 - Qwen4 Ultra, part 15 of 36: cuda: TFQ v6 MoE layers and scratch (#6350).
 
 - Qwen4 Ultra, part 14 of 36: cuda: TFQ v6 dense runtime and activation flags (#6349).
