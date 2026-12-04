@@ -129,6 +129,13 @@ def tree(root: Path, files: dict[str, str]) -> list:
 
 
 class Reads(unittest.TestCase):
+    def test_registry_sweep_includes_split_nemotron_rules(self):
+        paths = ("environment.zig", "environment_safe_rules.zig", "environment_dsv41_rules.zig", "environment_nemotron_rules.zig")
+        names = ("TF_MAIN", "TF_SAFE", "TF_DSV", "TF_TAP_DIAG")
+        sources = [env_names.er.Source("zig/src/platform/" + path, '.{ .name = "' + name + '" },')
+                   for path, name in zip(paths, names)]
+        self.assertEqual(set(env_names.named(sources[0], "registry", sources)), set(names))
+
     def test_lookups_by_call_find_lowercase_and_underscore_free_names(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(env_lookups, "WRAPPERS", ()), \
                 mock.patch.object(env_lookups, "NAMED", {}):
