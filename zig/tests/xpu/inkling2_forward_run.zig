@@ -27,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
     if (is_bar) ids = try bar.readIds(gpa, io, ref, prompt);
     defer gpa.free(ids);
     const context: u32 = if (is_bar) @intCast(std.mem.alignForward(usize, ids.len + 64, 256)) else 1024;
-    const o = try open.Opened.open(gpa, io, dir, ordinal, context, 2, 64);
+    const o = try open.open(gpa, io, dir, ordinal, context, 2, 64);
     defer o.deinit();
     const t = o.c.text;
     const ex = o.experts();

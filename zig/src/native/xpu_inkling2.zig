@@ -1,4 +1,4 @@
-//! The Inkling 2 Mini entry of the Intel GPU lane host: a table row that refuses to open until the engine exists.
+//! The Inkling 2 Mini entry of the Intel GPU lane host: opens the engine when the build has it, else refuses by name.
 const std = @import("std");
 const api = @import("engine_api");
 const inkling2 = @import("inkling2_xpu");
@@ -6,8 +6,15 @@ const Allocator = std.mem.Allocator;
 
 pub const model_type = inkling2.model_type;
 
-/// This row has no Engine type yet: its `refuse` is the whole open, and the lane host only allows that with this flag.
-pub const refuse_only = true;
+/// A build without the kernels (no ocloc): `refuse` is the whole open, and the lane host allows that with this flag.
+pub const refuse_only = !live;
+
+const live = @import("xpu_engine_options").inkling2;
+
+/// The open with its own backend (the lane host calls it with the window it settled).
+pub fn openOwn(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, problem: *[]const u8) !?api.Opened {
+    return if (live) @import("xpu_inkling2_host.zig").open(a, gpa, io, o, window, problem) else unreachable;
+}
 
 /// What the Intel GPU engine does not serve, by flag: the first named one, before the checkpoint is read.
 pub fn flagRefusal(o: api.Open) ?[]const u8 {
@@ -25,9 +32,18 @@ pub fn flagRefusal(o: api.Open) ?[]const u8 {
     return null;
 }
 
+/// The config.json's refusal when the engine is built: null for a looped Mini.
+fn configOnly(a: Allocator, io: std.Io, o: api.Open) ?[]const u8 {
+    const path = std.fs.path.join(a, &.{ o.dir, "config.json" }) catch return inkling2.unavailable;
+    const json = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch
+        return std.fmt.allocPrint(a, "{s}: cannot read {s}", .{ model_type, path }) catch inkling2.unavailable;
+    return inkling2.configRefusal(a, json) catch inkling2.unavailable;
+}
+
 /// The refusal from config.json; never null, so an allocation failure still stops the open before the driver.
 pub fn refuse(a: Allocator, io: std.Io, o: api.Open) ?[]const u8 {
     if (flagRefusal(o)) |why| return why;
+    if (live) return configOnly(a, io, o);
     const path = std.fs.path.join(a, &.{ o.dir, "config.json" }) catch return inkling2.unavailable;
     const json = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch
         return std.fmt.allocPrint(a, "{s}: cannot read {s}", .{ model_type, path }) catch inkling2.unavailable;
