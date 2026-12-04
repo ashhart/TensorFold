@@ -79,3 +79,43 @@ test "xpu logrow: labels read the widened logits, the mass is a logsumexp, and n
     try std.testing.expectError(error.NonFiniteScore, labels(&.{ 0x3f80, 0x7f80 }, &.{0}, out[0..1], true));
     try std.testing.expectError(error.NonFiniteScore, labels(&.{ 0x3f80, 0x7f80 }, &.{1}, out[0..1], false));
 }
+
+/// What a refused decision is called to its client.
+pub const Refusal = error{ BadLabels, BadPrompt };
+
+pub fn problemOf(err: Refusal) []const u8 {
+    return switch (err) {
+        error.BadLabels => "a decision needs a label count for every branch, the labels within the vocabulary, and one logit slot each",
+        error.BadPrompt => "a decision's trunk and branches must be non-empty tokens within the vocabulary and the context",
+    };
+}
+
+/// A decision's checks before any work: a count a branch, no empty branch, ids and labels in range, sizes agreeing.
+pub fn checkDecision(trunk: []const u32, branches: []const []const u32, counts: []const usize, ids_wanted: []const u32, logits: []const f64, context: usize, vocab: usize) Refusal!void {
+    if (branches.len == 0 or counts.len != branches.len) return error.BadLabels;
+    for (trunk) |id| if (id >= vocab) return error.BadPrompt;
+    var total: usize = 0;
+    for (branches, counts) |b, n| {
+        if (b.len == 0 or trunk.len + b.len > context) return error.BadPrompt;
+        for (b) |id| if (id >= vocab) return error.BadPrompt;
+        if (n == 0) return error.BadLabels;
+        total += n;
+    }
+    if (total != ids_wanted.len or logits.len != ids_wanted.len) return error.BadLabels;
+    for (ids_wanted) |id| if (id >= vocab) return error.BadLabels;
+}
+
+test "xpu logrow: a decision is checked before any work" {
+    var out: [3]f64 = undefined;
+    const b0 = [_]u32{ 4, 5 };
+    const b1 = [_]u32{6};
+    try checkDecision(&.{1}, &.{ &b0, &b1 }, &.{ 2, 1 }, &.{ 7, 8, 9 }, &out, 8, 10);
+    try std.testing.expectError(error.BadLabels, checkDecision(&.{1}, &.{}, &.{}, &.{}, out[0..0], 8, 10));
+    try std.testing.expectError(error.BadLabels, checkDecision(&.{1}, &.{ &b0, &b1 }, &.{2}, &.{ 7, 8, 9 }, &out, 8, 10));
+    try std.testing.expectError(error.BadLabels, checkDecision(&.{1}, &.{ &b0, &b1 }, &.{ 2, 0 }, &.{ 7, 8 }, out[0..2], 8, 10));
+    try std.testing.expectError(error.BadLabels, checkDecision(&.{1}, &.{ &b0, &b1 }, &.{ 2, 1 }, &.{ 7, 8, 10 }, &out, 8, 10));
+    try std.testing.expectError(error.BadLabels, checkDecision(&.{1}, &.{ &b0, &b1 }, &.{ 2, 1 }, &.{ 7, 8 }, out[0..2], 8, 10));
+    try std.testing.expectError(error.BadPrompt, checkDecision(&.{10}, &.{&b0}, &.{1}, &.{7}, out[0..1], 8, 10));
+    try std.testing.expectError(error.BadPrompt, checkDecision(&.{1}, &.{&.{}}, &.{1}, &.{7}, out[0..1], 8, 10));
+    try std.testing.expectError(error.BadPrompt, checkDecision(&.{ 1, 2, 3 }, &.{&b0}, &.{1}, &.{7}, out[0..1], 4, 10));
+}
