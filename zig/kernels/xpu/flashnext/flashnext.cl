@@ -3,6 +3,25 @@
 #pragma OPENCL FP_CONTRACT OFF
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 
+#ifdef FN_QWEN4_FP8
+#define FN_HIDDEN 2048
+#define FN_HC_RANK 256
+#define FN_EXPERTS 256
+#define FN_TOPK 8
+#define FN_EXPERT_WIDTH 512
+#define FN_UP_STEP 4
+#else
+#define FN_HIDDEN 2560
+#define FN_HC_RANK 320
+#define FN_EXPERTS 512
+#define FN_TOPK 10
+#define FN_EXPERT_WIDTH 640
+#define FN_UP_STEP 5
+#endif
+#define FN_WIDE (4 * FN_HIDDEN)
+#define FN_EXPERT_SLOTS (FN_TOPK + 1)
+#define FN_ROUTER_WIDTH (FN_EXPERTS + 1)
+#define FN_ROUTER_TILES (FN_EXPERTS / 16 + 1)
 #define SG 16
 #define KERNEL(N) __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(N, 1, 1))) kernel
 
@@ -90,12 +109,12 @@ KERNEL(256) void fn_hc_writeback_norm(global ushort *H, global const float *BR, 
                                       global const float *SCALE, global ushort *NORM, float eps, int has_br) {
   local float red[16];
   const int s = get_group_id(0), r = get_group_id(1), lid = get_local_id(0);
-  const int D = 2560;
+  const int D = FN_HIDDEN;
   const float inj_v = has_br ? bf(INJ[(long)r * 4 + s]) : 0.0f;
   const long base = (long)r * (4 * D) + (long)s * D;
-  float hv[10];
+  float hv[FN_HIDDEN / 256];
   float ss = 0.0f;
-  for (int c = 0; c < 10; c++) {
+  for (int c = 0; c < FN_HIDDEN / 256; c++) {
     const int d = c * 256 + lid;
     float v = bf(H[base + d]);
     if (has_br) {
@@ -108,7 +127,7 @@ KERNEL(256) void fn_hc_writeback_norm(global ushort *H, global const float *BR, 
   }
   const float tot = wg_sum(ss, red, 16);
   const float rinv = rsqrt(tot / (float)D + eps);
-  for (int c = 0; c < 10; c++) {
+  for (int c = 0; c < FN_HIDDEN / 256; c++) {
     const int d = c * 256 + lid;
     NORM[base + d] = to_bf((hv[c] * rinv) * SCALE[s * D + d]);
   }
@@ -118,7 +137,7 @@ KERNEL(256) void fn_hc_writeback_norm(global ushort *H, global const float *BR, 
 KERNEL(256) void fn_hc_writeback_only(global ushort *H, global const float *BR, global const ushort *INJ, int has_br) {
   if (!has_br) return;
   const int r = get_group_id(0), c = get_group_id(1), lid = get_local_id(0);
-  const int D = 2560, d = c * 256 + lid;
+  const int D = FN_HIDDEN, d = c * 256 + lid;
   const float branch = rbf(BR[(long)r * D + d]);
   for (int s = 0; s < 4; s++) {
     const long at = (long)r * (4 * D) + (long)s * D + d;

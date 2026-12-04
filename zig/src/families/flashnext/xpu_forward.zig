@@ -8,17 +8,15 @@ const ld = @import("xpu_load.zig");
 pub const st = @import("xpu_state.zig");
 pub const ops = @import("xpu_ops.zig");
 
+pub const has_qwen4_fp8 = kbin.flashnext_fp8.len != 0;
+
 pub const RankSeq = st.RankSeq;
 pub const Seq = st.Seq;
 pub const Snap = st.Snap;
 pub const RankActs = st.RankActs;
 pub const LogitsMode = enum { none, last, all };
 
-const layers_n = ld.layers_n;
-const linear_n = ld.linear_n;
-const dims = ld.dims;
 const streams = ld.streams;
-const wide = ld.wide;
 const eps = ld.eps;
 const vocab = ld.vocab;
 const index_ratio = ld.index_ratio;
@@ -61,7 +59,11 @@ pub const Runner = struct {
 
     pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize) !*Runner {
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), ld.max_chunk_rows);
-        const shp = try TpShape.forTp(tp);
+        const model = try ld.geometry.read(gpa, io, dir);
+        const shp = try TpShape.forModel(model, tp);
+        if (model.fp8 and !has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
+        if (model.fp8 and max_len > 65536) return error.Qwen4Fp8ContextTooLarge;
+        const want_drafts = want_mtp and !model.fp8;
         const r = try gpa.create(Runner);
         errdefer gpa.destroy(r);
         r.* = .{
@@ -76,35 +78,51 @@ pub const Runner = struct {
             .ngram = undefined,
         };
 
+        r.ngram = try ple.Ngram.initWithFormat(gpa, io, dir, model.fp8);
+        errdefer r.ngram.deinit();
+        r.eos = r.ngram.hash.eos;
+        if (r.ngram.width() != model.hidden or r.ngram.hash.n != 3) return error.UnexpectedCheckpointPle;
+
         const dev_id = try ld.detectDeviceId();
         try ze.Gpu.openPeers(dev_id, r.gpus[0..tp]);
-        errdefer ze.Gpu.closePeers(r.gpus[0..tp]);
+        var using_dev_handles = false;
+        errdefer {
+            if (using_dev_handles) for (0..tp) |rk| {
+                r.devs[rk].sync() catch {};
+                r.gpus[rk] = r.devs[rk].g;
+            };
+            ze.Gpu.closePeers(r.gpus[0..tp]);
+        }
+        if (model.fp8) for (r.gpus[0..tp], 0..) |*gpu, rk| {
+            const mem = gpu.memory() catch continue;
+            if (mem.free < shp.fp8WeightFloor()) {
+                std.log.err("Qwen4 FP8 rank {d} has {d} bytes free, fewer than the {d} bytes needed for experts, embedding and head", .{ rk, mem.free, shp.fp8WeightFloor() });
+                return error.InsufficientQwen4Fp8Memory;
+            }
+        };
 
         for (0..tp) |rk| {
-            r.devs[rk] = try Dev.initFromGpu(r.gpus[rk]);
+            r.devs[rk] = try Dev.initFromGpu(r.gpus[rk], model);
             r.gpus[rk] = r.devs[rk].g; // keep module/kernel/list handles tracked in gpus[rk].owned
             r.lists[rk] = r.devs[rk].list;
         }
 
-        r.comm = try tp_mod.TpComm.init(r.gpus[0..tp], &kbin.tp, chunk_cap * dims * 4);
+        r.comm = try tp_mod.TpComm.init(r.gpus[0..tp], &kbin.tp, chunk_cap * r.shp.model.hidden * 4);
         for (0..tp) |rk| r.devs[rk].g = r.gpus[rk];
+        using_dev_handles = true;
 
-        r.ngram = try ple.Ngram.init(gpa, io, dir);
-        errdefer r.ngram.deinit();
-        r.eos = r.ngram.hash.eos;
-
-        if (want_mtp) {
+        if (want_drafts) {
             r.draft_ids = try ld.draftIds(gpa);
         }
         errdefer if (r.draft_ids.len > 0) gpa.free(r.draft_ids);
 
-        try ld.loadAllRanks(gpa, io, r.ngram.pool, dir, r.devs[0..tp], shp, want_mtp, r.draft_ids, r.weights[0..tp]);
+        try ld.loadAllRanks(gpa, io, r.ngram.pool, dir, r.devs[0..tp], shp, want_drafts, r.draft_ids, r.weights[0..tp]);
         for (0..tp) |rk| r.gpus[rk] = r.devs[rk].g;
         r.has_mtp = r.weights[0].mtp != null;
 
         // Allocate shared USM host buffers for async DMA uploads & small token readbacks
         r.host_ids = try st.allocHostSlice(i32, &r.devs[0], r.gpus[0..tp], chunk_cap);
-        r.host_ple = try st.allocHostSlice(u16, &r.devs[0], r.gpus[0..tp], chunk_cap * dims);
+        r.host_ple = try st.allocHostSlice(u16, &r.devs[0], r.gpus[0..tp], chunk_cap * r.shp.model.hidden);
         r.host_tok = try st.allocHostSlice(i32, &r.devs[0], r.gpus[0..tp], max_verify_rows);
         r.host_best = try st.allocHostSlice(f32, &r.devs[0], r.gpus[0..tp], max_verify_rows * 4);
         r.host_topv = try st.allocHostSlice(f32, &r.devs[0], r.gpus[0..tp], 256 * 64);
@@ -131,7 +149,7 @@ pub const Runner = struct {
         r.own = try r.initSeqValue(max_len);
         r.cur = &r.own;
 
-        // Trigger background host-RAM warm-up of the 29.8 GiB PLE table after weights are uploaded!
+        // Warm the host PLE table after the device weights have been uploaded.
         r.ngram.warm();
         return r;
     }
@@ -194,9 +212,9 @@ pub const Runner = struct {
             try d.copy(a.ids, r.host_ids.ptr, rows * 4);
             const ew = r.weights[rk].embed;
             if (ew.dense) {
-                try d.launch(d.k.embed_bf16, .{ .x = @intCast(rows) }, .{ a.ids, ew.w, a.h, @as(i32, dims), @as(i32, streams) });
+                try d.launch(d.k.embed_bf16, .{ .x = @intCast(rows) }, .{ a.ids, ew.w, a.h, @as(i32, @intCast(r.shp.model.hidden)), @as(i32, streams) });
             } else {
-                try d.launch(d.k.embed_q4, .{ .x = @intCast(rows) }, .{ a.ids, ew.w, ew.s.?, ew.b.?, a.h, @as(i32, dims), @as(i32, streams) });
+                try d.launch(d.k.embed_q4, .{ .x = @intCast(rows) }, .{ a.ids, ew.w, ew.s.?, ew.b.?, a.h, @as(i32, @intCast(r.shp.model.hidden)), @as(i32, streams) });
             }
         }
 
@@ -210,7 +228,7 @@ pub const Runner = struct {
                 const out_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
                 try r.gdnRank(rk, lw, 0, &s.ranks[rk], rows, inplace, out_dst);
             }
-            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * dims);
+            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
@@ -219,25 +237,25 @@ pub const Runner = struct {
                 const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
                 try r.moeRank(rk, lw, rows, moe_dst);
             }
-            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * dims);
+            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
             // Write Layer 0's MoE branch back into H before Layer 1 PLE runs!
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
-                try d.launch(d.k.hc_writeback_only, .{ .x = @intCast(rows), .y = 10 }, .{ a.h, a.branch, a.inj, @as(i32, 1) });
+                try d.launch(d.k.hc_writeback_only, .{ .x = @intCast(rows), .y = r.shp.model.hidden / 256 }, .{ a.h, a.branch, a.inj, @as(i32, 1) });
             }
         }
 
         // Gather Layer 1 PLE n-gram embeddings from host RAM while GPUs execute Layer 0!
-        try r.ngram.rows(&s.history, ids, r.host_ple[0 .. rows * dims]);
+        try r.ngram.rows(&s.history, ids, r.host_ple[0 .. rows * r.shp.model.hidden]);
         for (0..r.tp) |rk| {
-            try r.devs[rk].copy(r.acts[rk].ple_emb, r.host_ple.ptr, rows * dims * 2);
+            try r.devs[rk].copy(r.acts[rk].ple_emb, r.host_ple.ptr, rows * r.shp.model.hidden * 2);
             try r.pleRank(rk, &r.weights[rk].layers[1], &s.ranks[rk], rows, inplace);
         }
 
         // Queue Layers 1..47!
         var pending_br: i32 = 0; // Layer 0's MoE was already written back prior to Layer 1 PLE
-        for (1..layers_n) |l| {
+        for (1..r.shp.model.layers) |l| {
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
@@ -256,7 +274,7 @@ pub const Runner = struct {
                     try r.attnRank(rk, lw, rs.kc[ai], rs.vc[ai], rs.ikc[ai], rs.pooled[ai], pos0, rows, out_dst);
                 }
             }
-            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * dims);
+            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
@@ -269,7 +287,7 @@ pub const Runner = struct {
                 const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
                 try r.moeRank(rk, lw, rows, moe_dst);
             }
-            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * dims);
+            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
             pending_br = 1;
         }
 
@@ -277,21 +295,21 @@ pub const Runner = struct {
         for (0..r.tp) |rk| {
             const d = &r.devs[rk];
             const a = &r.acts[rk];
-            try d.launch(d.k.hc_writeback_only, .{ .x = @intCast(rows), .y = 10 }, .{ a.h, a.branch, a.inj, @as(i32, 1) });
+            try d.launch(d.k.hc_writeback_only, .{ .x = @intCast(rows), .y = r.shp.model.hidden / 256 }, .{ a.h, a.branch, a.inj, @as(i32, 1) });
             if (save_prompt_streams) |dsts| {
-                try d.copy(dsts[rk], a.h, rows * wide * 2);
+                try d.copy(dsts[rk], a.h, rows * r.shp.model.wide() * 2);
             }
             // Save verify/step hidden streams for MTP draftKept, and last row into last_streams!
             if (rows <= max_verify_rows) {
-                try d.copy(s.ranks[rk].verify_streams, a.h, rows * wide * 2);
+                try d.copy(s.ranks[rk].verify_streams, a.h, rows * r.shp.model.wide() * 2);
             }
-            try d.copy(s.ranks[rk].last_streams, off(a.h, (rows - 1) * wide * 2), wide * 2);
+            try d.copy(s.ranks[rk].last_streams, off(a.h, (rows - 1) * r.shp.model.wide() * 2), r.shp.model.wide() * 2);
         }
 
         // Final head & argmax reduction if requested
         if (logits_mode != .none) {
             const l_rows: usize = if (logits_mode == .last) 1 else rows;
-            const h_off: usize = if (logits_mode == .last) (rows - 1) * wide * 2 else 0;
+            const h_off: usize = if (logits_mode == .last) (rows - 1) * r.shp.model.wide() * 2 else 0;
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
@@ -356,13 +374,13 @@ pub const Runner = struct {
             const rs = &s.ranks[rk];
 
             // Advance Layer 1 PLE dilated conv window by `k` rows
-            try d.launch(d.k.shift_window, .{ .x = (wide + 255) / 256 }, .{
-                rs.ple_tail, rs.saved_ple_nrow, @as(i64, @intCast(wide)), k_i, @as(i32, @intCast(ple_tail_n)), @as(i32, @intCast(wide)),
+            try d.launch(d.k.shift_window, .{ .x = (r.shp.model.wide() + 255) / 256 }, .{
+                rs.ple_tail, rs.saved_ple_nrow, @as(i64, @intCast(r.shp.model.wide())), k_i, @as(i32, @intCast(ple_tail_n)), @as(i32, @intCast(r.shp.model.wide())),
             });
 
             if (kept == s.win_rows) {
                 // Fast path: all verified rows accepted — copy precomputed end-states & shift conv windows!
-                for (0..linear_n) |li| {
+                for (0..r.shp.model.linear()) |li| {
                     try d.copy(rs.state[li], rs.tmp_state[li], st_b);
                     try d.launch(d.k.shift_window, .{ .x = @intCast((r.shp.gdn_conv + 255) / 256) }, .{
                         rs.conv[li], rs.saved_proj[li], @as(i64, @intCast(r.shp.gdn_pw)), k_i, @as(i32, 3), @as(i32, @intCast(r.shp.gdn_conv)),
@@ -370,7 +388,7 @@ pub const Runner = struct {
                 }
             } else {
                 // Partial acceptance: replay ONLY the lightweight GDN recurrence over `k` saved projection rows!
-                for (0..layers_n) |l| {
+                for (0..r.shp.model.layers) |l| {
                     if (!ld.linearLayer(l)) continue;
                     const li = ld.linearIndex(l);
                     const lw = &r.weights[rk].layers[l];
@@ -386,7 +404,7 @@ pub const Runner = struct {
                 }
             }
             // Keep last accepted row's streams in `last_streams` as well
-            try d.copy(rs.last_streams, off(rs.verify_streams, (k - 1) * wide * 2), wide * 2);
+            try d.copy(rs.last_streams, off(rs.verify_streams, (k - 1) * r.shp.model.wide() * 2), r.shp.model.wide() * 2);
         }
 
         if (kept < s.win_rows) {
@@ -420,19 +438,19 @@ pub const Runner = struct {
             // 1. Embedding branch: embed (1 stream) -> rmsnorm [2560] -> fc_embedding [2560, 2560] -> mtp_branch
             const ew = r.weights[rk].embed;
             if (ew.dense) {
-                try d.launch(d.k.embed_bf16, .{ .x = @intCast(m) }, .{ a.ids, ew.w, a.ple_keys, @as(i32, dims), @as(i32, 1) });
+                try d.launch(d.k.embed_bf16, .{ .x = @intCast(m) }, .{ a.ids, ew.w, a.ple_keys, @as(i32, @intCast(r.shp.model.hidden)), @as(i32, 1) });
             } else {
-                try d.launch(d.k.embed_q4, .{ .x = @intCast(m) }, .{ a.ids, ew.w, ew.s.?, ew.b.?, a.ple_keys, @as(i32, dims), @as(i32, 1) });
+                try d.launch(d.k.embed_q4, .{ .x = @intCast(m) }, .{ a.ids, ew.w, ew.s.?, ew.b.?, a.ple_keys, @as(i32, @intCast(r.shp.model.hidden)), @as(i32, 1) });
             }
-            try d.launch(d.k.rmsnorm_rows, .{ .x = @intCast(m) }, .{ a.ple_keys, @as(i32, dims), mw.norm_e, a.mixed, eps, @as(i32, dims) });
+            try d.launch(d.k.rmsnorm_rows, .{ .x = @intCast(m) }, .{ a.ple_keys, @as(i32, @intCast(r.shp.model.hidden)), mw.norm_e, a.mixed, eps, @as(i32, @intCast(r.shp.model.hidden)) });
             try ops.linearBf16(d, mw.fc_e, a.mixed, a.mtp_branch, m);
 
             // 2. Hidden branch: rmsnorm whole [10240] row -> fc_hidden on `4 * m` rows -> ple_gated [m, 10240]
-            try d.launch(d.k.rmsnorm_rows, .{ .x = @intCast(m) }, .{ in_streams[rk], @as(i32, wide), mw.norm_h, a.norm, eps, @as(i32, wide) });
+            try d.launch(d.k.rmsnorm_rows, .{ .x = @intCast(m) }, .{ in_streams[rk], @as(i32, @intCast(r.shp.model.wide())), mw.norm_h, a.norm, eps, @as(i32, @intCast(r.shp.model.wide())) });
             try ops.linearBf16(d, mw.fc_h, a.norm, a.ple_gated, streams * m);
 
             // 3. Add embedding branch into all 4 streams -> a.h [m, 10240]
-            try d.launch(d.k.add_streams, .{ .x = @intCast(m), .y = 10 }, .{ a.mtp_branch, a.ple_gated, a.h, @as(i32, dims), @as(i32, streams) });
+            try d.launch(d.k.add_streams, .{ .x = @intCast(m), .y = r.shp.model.hidden / 256 }, .{ a.mtp_branch, a.ple_gated, a.h, @as(i32, @intCast(r.shp.model.hidden)), @as(i32, streams) });
 
             // 4. MTP Attention sub-block over `m` rows at `mtp_pos0`
             try ops.hcReadout(d, a, mw.layer.attn_hc, a.h, a.dummy, a.dummy, 0, m);
@@ -440,7 +458,7 @@ pub const Runner = struct {
             const out_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
             try r.attnRank(rk, &mw.layer, rs.mtp_kc.?, rs.mtp_vc.?, rs.mtp_ikc.?, rs.mtp_pooled.?, mtp_pos0, m, out_dst);
         }
-        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], m * dims);
+        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], m * r.shp.model.hidden);
 
         if (!last) {
             try r.syncAll();
@@ -452,23 +470,23 @@ pub const Runner = struct {
             const d = &r.devs[rk];
             const a = &r.acts[rk];
             const mw = &r.weights[rk].mtp.?;
-            const h_last = off(a.h, (m - 1) * wide * 2);
-            const br_last = off(a.branch, (m - 1) * dims * 4);
+            const h_last = off(a.h, (m - 1) * r.shp.model.wide() * 2);
+            const br_last = off(a.branch, (m - 1) * r.shp.model.hidden * 4);
             const inj_last = off(a.inj, (m - 1) * streams * 2);
 
             try ops.hcReadout(d, a, mw.layer.mlp_hc, h_last, br_last, inj_last, 1, 1);
             const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
             try r.moeRank(rk, &mw.layer, 1, moe_dst);
         }
-        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], dims);
+        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], r.shp.model.hidden);
 
         for (0..r.tp) |rk| {
             const d = &r.devs[rk];
             const a = &r.acts[rk];
             const mw = &r.weights[rk].mtp.?;
-            const h_last = off(a.h, (m - 1) * wide * 2);
-            try d.launch(d.k.hc_writeback_only, .{ .x = 1, .y = 10 }, .{ h_last, a.branch, a.inj, @as(i32, 1) });
-            try d.copy(r.cur.ranks[rk].mtp_out, h_last, wide * 2);
+            const h_last = off(a.h, (m - 1) * r.shp.model.wide() * 2);
+            try d.launch(d.k.hc_writeback_only, .{ .x = 1, .y = r.shp.model.hidden / 256 }, .{ h_last, a.branch, a.inj, @as(i32, 1) });
+            try d.copy(r.cur.ranks[rk].mtp_out, h_last, r.shp.model.wide() * 2);
             if (score and mw.draft_len > 0) {
                 try ops.hcReadout(d, a, mw.mixer, r.cur.ranks[rk].mtp_out, a.dummy, a.dummy, 0, 1);
                 try ops.linearBf16(d, mw.draft, a.mixed, a.shard_dlogits.?, 1);

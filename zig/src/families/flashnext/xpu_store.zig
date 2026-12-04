@@ -173,6 +173,7 @@ pub const Kernels = struct {
 };
 
 pub const Dev = struct {
+    model: geometry.Shape,
     g: ze.Gpu,
     list: ze.H,
     k: Kernels,
@@ -180,10 +181,10 @@ pub const Dev = struct {
     staging_used: usize = 0,
     allocated: usize = 0,
 
-    pub fn initFromGpu(g: ze.Gpu) !Dev {
-        var d: Dev = .{ .g = g, .list = null, .k = undefined };
+    pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape) !Dev {
+        var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined };
         d.list = try d.g.immediate(0, 0);
-        const m = try d.g.module(&kbin.flashnext);
+        const m = try d.g.module(if (model.fp8) &kbin.flashnext_fp8 else &kbin.flashnext);
         d.k = .{
             .embed_q4 = try d.loadK(m, "fn_embed_q4", 256),
             .embed_bf16 = try d.loadK(m, "fn_embed_bf16", 256),
@@ -405,14 +406,14 @@ pub const Store = struct {
         self.parsed.deinit();
     }
 
-    pub fn detectNorms(self: *Store) !void {
+    pub fn detectNorms(self: *Store, model: geometry.Shape) !void {
         var means: [layers_n]f64 = undefined;
         var buf: [160]u8 = undefined;
-        for (0..layers_n) |i| {
+        for (0..model.layers) |i| {
             const name = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.attn_hyper_connection.hc_norm.weight", .{i});
             const values = try asF32(self.gpa, try self.tensor(name));
             defer self.gpa.free(values);
-            if (values.len != wide) return error.UnexpectedTensor;
+            if (values.len != model.wide()) return error.UnexpectedTensor;
             var sum: f64 = 0;
             for (values) |v| {
                 if (!std.math.isFinite(v)) return error.InvalidNormConvention;
@@ -420,7 +421,7 @@ pub const Store = struct {
             }
             means[i] = sum / @as(f64, @floatFromInt(values.len));
         }
-        self.norm_offset = try norms.offset(layers_n, means);
+        self.norm_offset = if (model.fp8) try norms.offset(40, means[0..40].*) else try norms.offset(layers_n, means);
     }
 
     pub fn normScale(self: *const Store, gpa: std.mem.Allocator, t: Tensor) ![]f32 {
