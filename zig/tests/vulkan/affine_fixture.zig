@@ -180,9 +180,7 @@ pub const Fixture = struct {
 };
 
 fn poisoned(a: std.mem.Allocator, comptime T: type, base: usize, len: usize) ![]T {
-    // A u16 lane carries two elements per binding word: an odd element count
-    // would leave the upload 2 mod 4 bytes, and bind() rejects a ragged
-    // range as Misaligned. One extra sentinel tail keeps the length even.
+    // An odd u16 element count uploads 2 mod 4 bytes (bind() rejects it as Misaligned); one tail pad keeps it even.
     const pad: usize = if (T == u16) (base + len + tail) & 1 else 0;
     const buf = try a.alloc(T, base + len + tail + pad);
     // u16 lanes take a distinct bf16-quiet-NaN sentinel (0x7fc0), not the truncated f32 poison.
