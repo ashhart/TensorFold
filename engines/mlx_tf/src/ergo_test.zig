@@ -34,6 +34,7 @@ test {
     _ = @import("ergo_bounds_test.zig");
     _ = @import("pack_validate.zig");
     _ = @import("ergo_model_test.zig");
+    _ = @import("ergo_dspark_test.zig");
 }
 
 test "Ergo config.json parsing verifies all ErgoForCausalLM geometry and constants" {
