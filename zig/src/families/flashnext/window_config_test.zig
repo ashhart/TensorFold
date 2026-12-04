@@ -151,9 +151,15 @@ test "Flash Next context: a snapshot outside the smaller cache is refused before
     const fz = @import("replay.zig");
     const E = @import("engine.zig").Engine;
     const snapshots = @import("snapshot.zig");
+    var r: fz.Run = undefined;
+    r.shape = @import("flashnext_memory").shape.flashnext_125b;
+    r.has_mtp = true;
     var model: fz.Model = undefined;
+    model.r = &r;
+    model.has_mtp = true;
     model.cap = 8192;
     var e: E = undefined;
+    e.r = &r;
     e.m = &model;
     var state: snapshots.State = undefined;
     state.at = 8193;
@@ -211,6 +217,8 @@ test "Flash Next context: growth records both KV head strides and preserves MTP 
         }
         fn session(rr: *fz.Run, cap: usize, value: u8) !Session {
             var s: Session = .{ .m = undefined };
+            s.m.r = rr;
+            s.m.has_mtp = true;
             s.m.cap = cap;
             s.m.pos = 32;
             s.m.state = 0;
