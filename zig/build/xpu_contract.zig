@@ -54,6 +54,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     audit.addArg("limits");
     audit.addDirectoryArg(files.getDirectory());
     b.step("xpu-kernel-contract-limits", "Every registered XPU launch against the BMG card and its compiled images (no GPU)").dependOn(&audit.step);
+    expNgen(b, files, ngen_include, device);
     runner(b, target, optimize, ocloc, device, prebuilt, ngen_include);
     @import("xe2_dpas.zig").steps(b, target, optimize, ocloc, device);
 }
@@ -110,7 +111,8 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         }
         projNgen(b, files, ngen_include, "");
     }
-    const images = b.createModule(.{ .root_source_file = files.add("xpu_contract_images.zig",
+    expNgen(b, files, ngen_include, "");
+    const images = b.createModule(.{ .root_source_file = files.add("xpu_contract_images.zig", b.fmt("{s}{s}", .{
         \\pub const glue align(8) = @embedFile("glue.bin").*;
         \\pub const tp align(8) = @embedFile("tp.bin").*;
         \\pub const decode align(8) = @embedFile("decode.bin").*;
@@ -153,7 +155,9 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const experts_act_mid align(8) = @embedFile("contract_inkling2_experts_act_mid.bin").*;
         \\pub const experts_scatter align(8) = @embedFile("contract_inkling2_experts_scatter.bin").*;
         \\pub const experts_combine align(8) = @embedFile("contract_inkling2_experts_combine.bin").*;
-    ), .target = target, .optimize = optimize });
+        ,
+        expImagesSource(b),
+    })), .target = target, .optimize = optimize });
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
         .target = target,
@@ -301,4 +305,61 @@ fn object(b: *std.Build, ocloc: []const u8, device: []const u8, src: Source) std
     for (src.inputs) |input| run.addFileInput(b.path(input));
     const dir = run.addOutputDirectoryArg(b.fmt("ocloc-contract-{s}", .{src.name}));
     return dir.path(b, b.fmt("{s}.bin", .{src.name}));
+}
+
+/// Inkling 2's prompt expert GEMMs, nGEN (zig/tools/xpu/ink2_exp_prompt_ngen.cpp), one zebin a kernel and geometry.
+const ExpImage = struct { name: []const u8, part: []const u8, tile: []const u8, nin: u32, nout: u32, ctl: u32, mx: bool };
+
+/// The contract geometries: hidden and expert width of Mini, and a small one on the same tiles.
+const exp_geometries = [_]struct { []const u8, u32, u32 }{ .{ "mini", 2304, 1152 }, .{ "tiny", 512, 256 } };
+
+/// A kernel: short name, part, tile kind, MXFP8; then the planted builds on the small geometry.
+const exp_kernels = [_]struct { []const u8, []const u8, []const u8, bool }{
+    .{ "gu_p", "gate_up", "64", false },     .{ "dn_p", "down", "64", false },
+    .{ "gu_s", "gate_up", "shared", false }, .{ "dn_s", "down", "shared", false },
+    .{ "gu_m", "gate_up", "shared", true },  .{ "dn_m", "down", "shared", true },
+};
+const exp_planted = [_]struct { []const u8, u32 }{ .{ "gu_p", 1 }, .{ "gu_p", 2 }, .{ "gu_p", 3 }, .{ "gu_s", 1 }, .{ "gu_s", 2 } };
+
+fn expImages(b: *std.Build) []const ExpImage {
+    var list: std.ArrayList(ExpImage) = .empty;
+    for (exp_geometries) |g| for (exp_kernels) |k| {
+        const gu = std.mem.eql(u8, k[1], "gate_up");
+        list.append(b.allocator, .{ .name = b.fmt("inkling2_exp_p_{s}_{s}", .{ g[0], k[0] }), .part = k[1], .tile = k[2], .nin = if (gu) g[1] else g[2], .nout = if (gu) 2 * g[2] else g[1], .ctl = 0, .mx = k[3] }) catch @panic("OOM");
+    };
+    const tiny = exp_geometries[1];
+    for (exp_planted) |pl| for (exp_kernels) |k| if (std.mem.eql(u8, k[0], pl[0])) {
+        list.append(b.allocator, .{ .name = b.fmt("contract_inkling2_exp_p_tiny_{s}_c{d}", .{ k[0], pl[1] }), .part = k[1], .tile = k[2], .nin = tiny[1], .nout = 2 * tiny[2], .ctl = pl[1], .mx = k[3] }) catch @panic("OOM");
+    };
+    return list.items;
+}
+
+/// The generator is built for the host and run at build time; `sub` is the audit's device folder, empty for the runner.
+fn expNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []const u8, sub: []const u8) void {
+    const gen = b.addSystemCommand(&.{ "c++", "-std=c++17", "-O1", "-fno-operator-names", b.fmt("-I{s}", .{ngen_include}), "-o" });
+    const gen_bin = gen.addOutputFileArg("ink2_exp_prompt_ngen");
+    gen.addFileArg(b.path("zig/tools/xpu/ink2_exp_prompt_ngen.cpp"));
+    for ([_][]const u8{ "ink2_exp_prompt.hpp", "ink2_exp_prompt_main.hpp" }) |h| gen.addFileInput(b.path(b.fmt("zig/tools/xpu/{s}", .{h})));
+    for (expImages(b)) |z| {
+        const run = std.Build.Step.Run.create(b, b.fmt("nGEN {s}", .{z.name}));
+        run.addFileArg(gen_bin);
+        run.addArgs(&.{ z.part, z.tile });
+        const out = run.addOutputFileArg(b.fmt("{s}.bin", .{z.name}));
+        run.addArgs(&.{ b.fmt("{d}", .{z.nin}), b.fmt("{d}", .{z.nout}), b.fmt("{d}", .{z.ctl}) });
+        if (z.mx) run.addArg("mx");
+        _ = files.addCopyFile(out, if (sub.len > 0) b.fmt("{s}/{s}.bin", .{ sub, z.name }) else b.fmt("{s}.bin", .{z.name}));
+    }
+}
+
+/// The runner's images module, the nGEN images' part: ngen_names and ngen_blobs, one entry an image.
+fn expImagesSource(b: *std.Build) []const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    const imgs = expImages(b);
+    for (imgs, 0..) |z, i| text.appendSlice(b.allocator, b.fmt("pub const ngen_{d} align(8) = @embedFile(\"{s}.bin\").*;\n", .{ i, z.name })) catch @panic("OOM");
+    text.appendSlice(b.allocator, "pub const ngen_names = [_][]const u8{") catch @panic("OOM");
+    for (imgs) |z| text.appendSlice(b.allocator, b.fmt("\"{s}\", ", .{z.name})) catch @panic("OOM");
+    text.appendSlice(b.allocator, "};\npub const ngen_blobs = [_][]const u8{") catch @panic("OOM");
+    for (imgs, 0..) |_, i| text.appendSlice(b.allocator, b.fmt("&ngen_{d}, ", .{i})) catch @panic("OOM");
+    text.appendSlice(b.allocator, "};\n") catch @panic("OOM");
+    return text.items;
 }
