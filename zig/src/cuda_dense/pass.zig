@@ -28,9 +28,9 @@ pub fn graphOn() bool {
     return env.read(bool, "TF_DENSE_DECODE_GRAPH", true) catch true;
 }
 
-/// Vectorized 16-stream paged decode attention on by default; TF_DENSE_FAST_ATTN=0 uses legacy 8-seg chunk/merge.
+/// Opt-in vectorized 16-stream MMA paged decode attention (TF_DENSE_FAST_ATTN=1); default 0 keeps bit-exact tokens.
 pub fn fastAttnOn() bool {
-    return env.read(bool, "TF_DENSE_FAST_ATTN", true) catch true;
+    return env.read(bool, "TF_DENSE_FAST_ATTN", false) catch false;
 }
 
 fn useFastAttn(m: *const Model, prompt: bool) bool {
