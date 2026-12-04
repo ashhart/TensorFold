@@ -13,6 +13,16 @@ const Geometry = recipe.Geometry;
 pub const max_segs = 8;
 /// Streams one vectorized dense attention launch takes (nemotron_attention.cu's DENSE_MAXSEG).
 pub const dense_max_segs = 16;
+/// Dynamic shared bytes for tf_dense_attn_chunk_segs_128_g8: 8 warps * 512 uint4 (K+V) = 65536 B (reused for reduce).
+pub const dense_chunk_shared: u32 = 8 * 512 * 16;
+
+/// Dynamic shared requirement for tf_dense_attn_chunk_segs_128_g8; fails cleanly if geometry cannot fit D=128, G<=8.
+pub fn denseChunkShared(g: Geometry) !u32 {
+    if (g.head_dim != 128 or g.kv_heads == 0 or g.heads % g.kv_heads != 0) return error.UnsupportedDenseAttend;
+    const grp = g.group();
+    if (grp == 0 or grp > 8) return error.UnsupportedDenseAttend;
+    return dense_chunk_shared;
+}
 
 /// paged_attn.cuh's AttnSegs: each stream's caches, position, page table and first row.
 pub const AttnSegs = extern struct { kc: [max_segs]u64, vc: [max_segs]u64, meta: [max_segs]u64, pt: [max_segs]u64, ps: i64, row0: [max_segs]c_int, n: c_int };
@@ -40,7 +50,7 @@ pub const Kernels = struct {
     chunk: Function,
     merge: Function,
     dense_kv_write: Function,
-    dense_chunk: Function,
+    dense_chunk: ?Function = null,
     dense_merge: Function,
     silu_mul: Function,
 
@@ -67,8 +77,13 @@ pub const Kernels = struct {
         k.chunk = try m[3].function(shape.chunk);
         k.merge = try m[3].function(shape.merge);
         k.dense_kv_write = try m[3].function("tf_dense_kv_write_segs");
-        k.dense_chunk = try m[3].function("tf_dense_attn_chunk_segs_128_g8");
-        try k.dense_chunk.allowDynamicShared(65536);
+        if (denseChunkShared(g)) |smem| {
+            const dc = try m[3].function("tf_dense_attn_chunk_segs_128_g8");
+            try dc.allowDynamicShared(smem);
+            k.dense_chunk = dc;
+        } else |_| {
+            k.dense_chunk = null;
+        }
         k.dense_merge = try m[3].function("tf_dense_attn_merge_segs_128");
         k.silu_mul = try m[4].function("tf_lfm2_silu_mul");
         k.lane = try cuda.qmmf.Lane.load(d, (try ctx.capability()) / 10);
@@ -152,13 +167,16 @@ pub const Kernels = struct {
     /// Vectorized 16-stream paged decode attention (D = 128, G <= 8): 8-warp Tensor Core mma.m16n8k16 over `nz` splits.
     pub fn denseAttend(k: *const Kernels, s: Stream, sg: DenseAttnSegs, q: u64, po: u64, pm: u64, pl: u64, out: u64, xs: u64, rows: usize, nz: usize) !void {
         const g = k.g;
+        const smem = try denseChunkShared(g);
+        if (nz == 0) return error.BadDenseAttendShape;
+        const dc = k.dense_chunk orelse return error.UnsupportedDenseAttend;
         var a: Args = .{};
         a.add(sg);
         a.add(q);
         for ([_]u64{ po, pm, pl }) |v| a.add(v);
         for ([_]usize{ g.qWidth(), g.heads, g.kv_heads, g.group(), nz }) |v| a.add(int(v));
         a.add(k.scale());
-        try go(k.dense_chunk, s, .{ rows, g.kv_heads, nz }, 256, 65536, &a);
+        try go(dc, s, .{ rows, g.kv_heads, nz }, 256, smem, &a);
         var b: Args = .{};
         for ([_]u64{ po, pm, pl, out, xs }) |v| b.add(v);
         for ([_]usize{ g.heads, g.kv_heads, g.group(), nz }) |v| b.add(int(v));
@@ -327,4 +345,16 @@ test "Kernels.load enables the prompt tile through the real call site, and TF_DE
     var off = try Kernels.load(&ctx, g);
     defer off.deinit();
     try std.testing.expect(off.lane.prompt == null and off.lane.prompt_k32 == null);
+}
+
+test "denseChunkShared enforces D=128, G<=8 and returns the exact 64 KiB CTA budget" {
+    const t = std.testing;
+    const ok: Geometry = .{ .hidden = 7168, .layers = 1, .heads = 56, .kv_heads = 8, .head_dim = 128, .vocab = 16, .eps = 1e-5, .context = 2048, .acc = 128, .wide = 256, .mid = 128 };
+    try t.expectEqual(@as(u32, 65536), try denseChunkShared(ok));
+    var bad_dim = ok;
+    bad_dim.head_dim = 64;
+    try t.expectError(error.UnsupportedDenseAttend, denseChunkShared(bad_dim));
+    var bad_grp = ok;
+    bad_grp.heads = 72;
+    try t.expectError(error.UnsupportedDenseAttend, denseChunkShared(bad_grp));
 }
