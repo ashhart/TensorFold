@@ -433,7 +433,18 @@ pub fn exl3Book(q: std.json.ObjectMap) ?enum { mul1, mcg } {
     if (std.mem.eql(u8, book, "mcg")) return .mcg;
     if (!std.mem.eql(u8, book, "mul1")) return null;
     const version = text(q, "version") orelse return null;
-    return if (std.mem.startsWith(u8, version, "1.")) .mul1 else null;
+    return if (released1(version)) .mul1 else null;
+}
+
+/// Whether `v` is a released exllamav3 1.x version: "1." then dot-separated numbers, no suffix.
+fn released1(v: []const u8) bool {
+    if (!std.mem.startsWith(u8, v, "1.")) return false;
+    var it = std.mem.splitScalar(u8, v[2..], '.');
+    while (it.next()) |part| {
+        if (part.len == 0) return false;
+        for (part) |ch| if (!std.ascii.isDigit(ch)) return false;
+    }
+    return true;
 }
 
 /// Quantization in config.json: ModelOpt NVFP4, standard EXL3, kortexa-inkling2-exl3-v1, or Mini's MLX affine4 pack.
