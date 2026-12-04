@@ -398,4 +398,5 @@ pub fn Glue(comptime Dev: type) type {
 test {
     _ = @import("xpu_glue_test.zig");
     _ = @import("xpu_proj_test.zig");
+    _ = @import("xpu_proj_prompt.zig");
 }
