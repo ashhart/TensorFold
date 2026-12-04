@@ -27,7 +27,8 @@ pub fn steps(b: *std.Build, nvcc_option: ?[]const u8, all: *std.Build.Step) void
         });
         control.addArgs(&catalog.torch_flags);
         control.addFileArg(b.path("zig/tests/gpu_compile_control.cu"));
-        control.addArgs(&.{ "-o", b.pathJoin(&.{ "zig-out/compile-kernels", b.fmt("planted-sm_{s}.fatbin", .{sm}) }) });
+        control.addArg("-o");
+        _ = control.addOutputFileArg(b.fmt("planted-sm_{s}.fatbin", .{sm})); // its directory made by the build
         control.has_side_effects = true;
         all.dependOn(&control.step);
     }
