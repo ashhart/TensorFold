@@ -104,10 +104,10 @@ pub const Scratch = struct {
     /// Buffers for up to 16 rows of one stream; `limit` positions bound the index scores' width.
     pub fn init(device: mtl.Device, c: *const Config, limit: u32) !Scratch {
         var s: Scratch = .{};
-        const size = s.layout(c, limit);
+        const size = try s.layout(c, limit);
         s.buf = try device.buffer(size, mtl.ResourceOptions.shared);
         @memset(s.buf.contents()[0..size], 0);
-        _ = s.layout(c, limit);
+        _ = try s.layout(c, limit);
         const ones = s.f32s(s.ones, R * c.topk);
         @memset(ones, 1);
         return s;
@@ -117,7 +117,7 @@ pub const Scratch = struct {
         s.buf.deinit();
     }
 
-    fn layout(s: *Scratch, c: *const Config, limit: u32) usize {
+    fn layout(s: *Scratch, c: *const Config, limit: u32) !usize {
         var off: usize = 0;
         const L = struct {
             fn take(sc: *Scratch, o: *usize, len: usize) Ref {
@@ -170,7 +170,7 @@ pub const Scratch = struct {
         s.sync = L.take(s, &off, 256);
         s.meta = L.take(s, &off, Meta.ints * 4);
         s.segs = L.take(s, &off, @as(usize, c.layers) * R * seg_bytes);
-        s.x3 = L.take(s, &off, pipelines.exl3.scratchBytes(c));
+        s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
         return off;
     }
 
