@@ -50,9 +50,7 @@ fn copies(r: *Rule, who: Who) !*Table {
 
 fn ownCosts(r: *Rule, who: Who) !*Table {
     _ = try r.rates(who);
-    const st = &who.state.*.?;
-    if (st.ms == null) st.ms = .{};
-    return &st.ms.?;
+    return who.state.*.?.selectMs(who.ctx_bucket);
 }
 
 fn blend(r: *Rule, table: *Table, drafts: i64, ms: f64) !void {

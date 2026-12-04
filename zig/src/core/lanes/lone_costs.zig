@@ -1,6 +1,7 @@
 //! Price a lone window from its own complete rounds, retaining startup tile steps between measured widths.
 const std = @import("std");
 const Table = @import("table.zig").Table;
+const ctx = @import("ctx_bucket.zig");
 
 fn usable(ms: ?f64) bool {
     const x = ms orelse return false;
@@ -84,7 +85,9 @@ pub fn priceOf(startup: Table, samples: Table, rows: usize, overhead: f64, line:
 /// Complete-round prices in the caller's allocator (an arena or a fixed buffer, never freed), with no added overhead.
 pub fn prices(e: anytype, a: std.mem.Allocator, p: anytype, line: bool) !Table {
     var out: Table = .{};
-    const overhead = e.rule.overheadMs(1, p.stream.sampling != null);
+    const bucket = ctx.ofStream(p.stream);
+    if (p.stream.depth) |*st| st.syncMs(bucket);
+    const overhead = e.rule.overheadMsAt(1, bucket, p.stream.sampling != null);
     const samples = observed(p.stream);
     for (1..p.count() + 2) |rows| {
         if (priceOf(e.cfg.shared_costs, samples, rows, overhead, line)) |ms|
@@ -188,6 +191,7 @@ pub fn seed(gpa: std.mem.Allocator, kept: ?Kept, s: anytype) !void {
         own.deinit(gpa);
     }
     state.ms = .{ .slots = try gpa.dupe(?f64, k.ms.slots) };
+    state.ms_bucket = ctx.ofStream(s);
     for (&s.cost_probes, k.probes) |*cd, old| cd.* = .{ .after = s.rounds + @min(carry_most, old.after -| k.rounds), .spacing = @min(carry_most, old.spacing), .retry = old.retry };
     s.cost_probe_after = s.rounds + @min(carry_most, k.after -| k.rounds);
     s.cost_probe_spacing = @min(carry_most, k.spacing);
@@ -212,6 +216,7 @@ pub fn seedCopies(gpa: std.mem.Allocator, kept: ?Kept, s: anytype) !void {
     const state = if (s.depth) |*d| d else return;
     try fill(gpa, &state.copy_ms, k.copy_ms);
     try fill(gpa, &state.ms, k.ms);
+    state.ms_bucket = ctx.ofStream(s);
     // the landing rate a copy's rows are priced by, a source's only while the stream has seen none of its own copies
     for (&s.copied_landed, &s.copied_broke, k.copied_landed, k.copied_broke) |*landed, *broke, was, broken| {
         if (landed.* >= 0 or was < 0) continue;
