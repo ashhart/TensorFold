@@ -84,6 +84,6 @@ pub fn planForShape(s: shape_mod.Shape, window: i64, margin: i64, paired: bool) 
     if (requested > s.maxContext()) return error.ContextTooLong;
     const cap = std.mem.alignForward(usize, @max(requested, minimum), 4);
     const settings: Settings = .{ .capacity = cap, .factor = if (window > s.trained) @as(f64, @floatFromInt(s.yarn_factor)) else 0 };
-    try validateForShape(s, settings, false);
+    try validateForShape(s, settings, paired);
     return .{ .settings = settings };
 }
