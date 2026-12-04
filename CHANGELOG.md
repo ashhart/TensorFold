@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 35 of 36: release: qualifier for the standalone vulkan_tf and mlx_tf archives (#6370).
+
 - Qwen4 Ultra, part 34 of 36: mlx_tf: serve Qwen4 on the native Metal engine (#6369).
 
 - Qwen4 Ultra, part 33 of 36: mlx_tf: Qwen4 standalone root over the native Metal engine (#6368).
@@ -67,7 +69,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4 Ultra, part 4 of 36: core: TFQ v6 MoE layout, exported to the family cores (#6339).
 
 - Qwen4 Ultra, part 3 of 36: core: TFQ v6 format reader and its host checks (#6338).
-- mlx_tf serves Qwen4-35B-A3B through the native Qwen4 Metal engine when built with `zig build mlx-qwen4-build`: `mlx_tf serve` and `mlx_tf generate`, greedy text, one request at a time.
 
 - cuda w4a8: smaller tiles of the int8 prompt GEMM where the 128x128 grid leaves SMs idle (TF_QWEN_INT8_TILES, default off) (#6098). Thanks to @jojomondag.
 
