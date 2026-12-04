@@ -43,13 +43,13 @@ pub fn reducedOk(tri: anytype) bool {
 
 /// x [m, k] times w: the native lane, the 16-row lane tile, or from 64 rows the prompt tile (folded with K slices).
 pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, out: u64, part: u64, native_part: u64, m: usize, sk: usize, reduced_ok: bool) !usize {
-    if (w.native) |native| {
+    if (w.isNative()) {
         if (sk == 1) {
-            try k.nativeMatmul(stream, x, w.k, m, native, out, native_part, .bf16);
+            try k.projectionMatmul(stream, x, w.k, m, w, out, native_part, .bf16);
             return 1;
         }
         // the native lane has reduced its own slices into one fp32 slice; its readers add the old zero slice's +0
-        try k.nativeMatmul(stream, x, w.k, m, native, part, native_part, .f32);
+        try k.projectionMatmul(stream, x, w.k, m, w, part, native_part, .f32);
         if (reduced_ok) return reduced;
         // a captured writeback has no +0 variant: the old zero slice's clear, and its two slices summed
         const bytes = m * w.n * 4;
