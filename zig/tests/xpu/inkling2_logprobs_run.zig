@@ -524,7 +524,7 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.free(ids);
     for (ids, raw) |*x, v| x.* = @intCast(v);
     const context: u32 = @intCast(std.mem.alignForward(usize, ids.len + 64, 256));
-    const o = try open.Opened.open(gpa, io, dir, ordinal, context, lane_slots + spare_slots, prompt_rows, 0, true);
+    const o = try open.Opened.open(gpa, io, dir, ordinal, context, lane_slots + spare_slots, prompt_rows, 0, true, null);
     defer o.deinit();
     const g = try r.glue.Geometry.fromText(o.c.text);
     var b = B.init(gpa, .{ .stream = o.stream, .k = &o.kern, .loaded = &o.loaded, .x = &o.x, .ex = o.experts(), .pool = &o.pool, .state = &o.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab });

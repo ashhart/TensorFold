@@ -7,6 +7,8 @@ const attention = @import("xpu_attention.zig");
 const state = @import("xpu_state.zig");
 const logrow = @import("xpu_logrow.zig");
 const maskm = @import("xpu_mask.zig");
+const dsr = @import("xpu_dspark_run.zig");
+const dsp = @import("xpu_dspark.zig");
 
 const be = lanes.backend;
 /// Tokens a handle can still name.
@@ -32,6 +34,7 @@ pub const Saved = struct { snap: state.Snap };
 pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
     const F = fwd.Forward(Dev);
     const Pool = state.State(Dev.Pool);
+    const Dsr = dsr.Drafter(Dev);
     return struct {
         const Self = @This();
 
@@ -49,6 +52,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             unpadded: u32, // the tokens a row can draw
             streams: u32 = 0, // slots for live streams, the rest keep prompt states (0: all)
             encoder: ?Encoder = null, // the image tower, when --vision is on
+            drafter: ?*Dsr = null, // the DSpark head, when --drafter is on: the forward then taps every row it runs
         };
 
         /// A stream's place: its position, where its prompt fill stands, its window and the token the prompt drew.
@@ -122,7 +126,39 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         }
 
         fn run(b: *Self, chains: []const fwd.Chain, head: fwd.Head) !void {
-            try F.run(b.p.k, b.p.stream, b.p.loaded.*, b.p.state, b.p.x, b.p.ex, chains, head);
+            const d = b.p.drafter orelse return F.run(b.p.k, b.p.stream, b.p.loaded.*, b.p.state, b.p.x, b.p.ex, chains, head);
+            var tapped = head;
+            var mask: u32 = 0;
+            for (chains, 0..) |c, i| mask |= @as(u32, @intFromBool(c.tokens.len <= dsp.win_rows)) << @intCast(i);
+            tapped.taps = .{ .base = d.st.window(0, 0), .plane = @as(usize, dsp.win_rows) * d.g.hidden * 2, .rows = dsp.win_rows, .visits = d.g.tap_ids[0..3].*, .chains = mask };
+            try F.run(b.p.k, b.p.stream, b.p.loaded.*, b.p.state, b.p.x, b.p.ex, chains, tapped);
+            for (chains, 0..) |c, i| d.st.tapped(c.slot, c.p0, if (mask >> @intCast(i) & 1 == 1) @intCast(c.tokens.len) else 0);
+        }
+
+        /// The drafter's rows [start, start + count) of a slot's tap window (or rows it holds already).
+        fn features(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+            const b = self(ptr);
+            const d = b.p.drafter orelse return error.NoFeatures;
+            if (!std.mem.eql(u32, taps, d.g.tap_ids[0..d.g.tap_count])) return error.UnsupportedInkling2Taps;
+            const slot = b.slotOf(s) orelse return error.UnknownStream;
+            const at = d.st.win_at[slot];
+            const held = start >= at and start + count <= at + d.st.win_n[slot];
+            if (!held and d.st.end[slot] < start + count) return error.DraftFeaturesLost;
+            const row: u64 = if (held) start - at else 0;
+            const row_bytes: u32 = @intCast(dsp.taps * d.g.hidden * 2);
+            return .{ .buffer = d.st.window(slot, 0), .offset = row * row_bytes, .rows = count, .row_bytes = row_bytes, .space = .device, .dtype = .bf16 };
+        }
+
+        /// The stream's state slot, once it has one.
+        pub fn slotOfStream(b: *const Self, s: *const lanes.Stream) ?u32 {
+            return b.slotOf(s);
+        }
+
+        /// The rows a stream's last forward ran, from its tap window into its drafter (a stream that drafts).
+        fn absorbRows(b: *Self, s: *const lanes.Stream, slot: u32, p0: u32, n: u32) !void {
+            const d = b.p.drafter orelse return;
+            if (!s.drafts or n == 0 or n > dsp.win_rows) return;
+            try d.absorb(slot, p0, n, @ptrFromInt(d.st.window(slot, 0)), dsp.win_rows);
         }
 
         /// Frees host memory a queued copy writes once the stream has drained; a stream that will not drain keeps it.
@@ -180,6 +216,10 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 s.reuse_failed = true;
                 return 0;
             };
+            if (b.p.drafter) |d| d.copy(k.snap.slot, slot, k.snap.at) catch {
+                s.reuse_failed = true;
+                return 0;
+            };
             s.cached = k.snap.at;
             return k.snap.at;
         }
@@ -197,6 +237,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const slot = b.slotOf(s).?;
             const l = &b.lane[slot].?;
             try b.p.pool.reset(slot);
+            if (b.p.drafter) |d| d.reset(slot);
             const at = b.resumeSaved(s, slot);
             l.len = at;
             l.fill = at;
@@ -244,6 +285,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             var head: fwd.Head = if (done) .{ .head0 = n - 1, .heads = 1 } else .{};
             head.images = pics.items;
             try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, head);
+            try b.absorbRows(s, slot, at, n); // before a kept state is cut at the chunk's end
             if (done) {
                 const best = try b.tops(1);
                 l.first = try b.draw(s, 0, best[0], prompt.len, &.{});
@@ -304,7 +346,9 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             if (position != l.len + 1) return error.PositionMismatch;
             try b.admit(l.len, &.{token});
             const slot = b.slotOf(s).?;
-            try b.run(&.{.{ .slot = slot, .p0 = l.len, .tokens = &.{token} }}, .{ .heads = 1 });
+            const p0 = l.len;
+            try b.run(&.{.{ .slot = slot, .p0 = p0, .tokens = &.{token} }}, .{ .heads = 1 });
+            try b.absorbRows(s, slot, p0, 1); // the plain steps a stream takes keep its drafter's rows up
             l.len += 1;
             b.p.pool.pos[slot] = l.len;
             const best = try b.tops(1);
@@ -460,6 +504,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             }
             b.lane[slot] = null;
             b.streams[slot] = null;
+            if (b.p.drafter) |d| d.reset(slot);
             b.p.pool.release(slot);
         }
 
@@ -472,6 +517,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             .verify = verify,
             .keep = keep,
             .draft = draft,
+            .features = features,
             .release = release,
             .first_row = firstRow,
             .first_masked = firstMasked,
@@ -488,7 +534,10 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             if (b.p.streams != 0 and b.keptStates() + b.p.streams + 1 >= b.p.pool.nslots) return error.Inkling2StateNoSlot;
             const saved = try b.gpa.create(Saved);
             errdefer b.gpa.destroy(saved);
-            saved.* = .{ .snap = try b.p.pool.save(b.slotOf(s).?, at) };
+            const slot = b.slotOf(s).?;
+            saved.* = .{ .snap = try b.p.pool.save(slot, at) };
+            errdefer b.p.pool.drop(saved.snap);
+            if (b.p.drafter) |d| try d.copy(slot, saved.snap.slot, at);
             return saved;
         }
 
@@ -498,6 +547,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const l = try b.laneOf(s);
             const slot = b.slotOf(s).?;
             try b.p.pool.restore(saved.snap, slot);
+            if (b.p.drafter) |d| try d.copy(saved.snap.slot, slot, saved.snap.at);
             l.len = saved.snap.at;
             if (l.fill != null) {
                 l.fill = saved.snap.at;
@@ -507,7 +557,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
 
         /// What a kept state takes on the card: a whole pool slot, whatever its position.
         pub fn snapBytes(b: *const Self, _: u32) u64 {
-            return b.p.pool.shape.slotBytes();
+            return b.p.pool.shape.slotBytes() + if (b.p.drafter) |d| d.g.slotBytes(d.st.cap) else 0;
         }
 
         /// Kept states the pool holds now: the slots no stream owns and no one has free.
@@ -520,6 +570,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         }
 
         pub fn dropState(b: *Self, saved: *Saved) void {
+            if (b.p.drafter) |d| d.reset(saved.snap.slot);
             b.p.pool.drop(saved.snap);
             b.gpa.destroy(saved);
         }
