@@ -388,17 +388,32 @@ pub const Kernels = struct {
     /// Shared-`su` grouped A8 dispatch: fuses optional RMSNorm+su+FWHT-128+A8 ONCE and reuses across all projections.
     pub fn runGroupA8(k: *const Kernels, stream: Stream, group: []const GroupProj, x: u64, ldx: usize, rows: usize, norm_w: u64, eps: f32, in_f32: bool, norm_w_bf16: bool, out_f32: bool) !void {
         if (rows == 0) return error.InvalidTfq6Geometry;
-        const shared = try validateSharedGroup(group);
+        _ = try validateSharedGroup(group);
         if (!group[0].w.prefersA8()) {
             if (norm_w != 0) return error.Tfq6A16FusedNormUnsupported;
             for (group) |p| try k.matvecDecodeA16(stream, p.w, x, ldx, p.out, p.ldo, rows, 0, in_f32, out_f32);
             return;
         }
+        return k.groupA8(stream, group, x, ldx, rows, norm_w, eps, in_f32, norm_w_bf16, out_f32);
+    }
+
+    /// runGroupA8's A8 half: no A16 fallback, so A16 decode -> denseA8 -> here makes no inferred-error-set loop.
+    fn groupA8(k: *const Kernels, stream: Stream, group: []const GroupProj, x: u64, ldx: usize, rows: usize, norm_w: u64, eps: f32, in_f32: bool, norm_w_bf16: bool, out_f32: bool) !void {
+        if (rows == 0) return error.InvalidTfq6Geometry;
+        const shared = try validateSharedGroup(group);
+        if (!group[0].w.prefersA8()) return error.Tfq6A8FlagRequired;
         if (ldx < shared.orig_k) return error.InvalidTfq6Geometry;
+        // the fused RMSNorm reads norm_w across the padded width, past a norm of orig_k entries
+        if (norm_w != 0 and shared.orig_k != shared.k) return error.Tfq6PaddedNormUnsupported;
         const x_i8 = k.x_i8 orelse return error.Tfq6ScratchNotReserved;
         const x_sc = k.x_sc orelse return error.Tfq6ScratchNotReserved;
         const cap_rows: usize = @min(@as(usize, 512), k.x_i8_elems / shared.k);
         if (cap_rows == 0) return error.Tfq6ScratchNotReserved;
+        // x and y move four elements at a time: later chunks' bases stay aligned only on strides of whole fours
+        if (rows > cap_rows) {
+            if (ldx % 4 != 0) return error.Tfq6UnalignedChunkStride;
+            for (group) |p| if (p.ldo % 4 != 0) return error.Tfq6UnalignedChunkStride;
+        }
         const in_elem: usize = if (in_f32) 4 else 2;
         const out_elem: usize = if (out_f32) 4 else 2;
 
@@ -425,7 +440,7 @@ pub const Kernels = struct {
 
     pub fn denseA8(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, in_f32: bool, out_f32: bool) !void {
         const one = [_]GroupProj{.{ .w = w, .out = out, .ldo = ldo }};
-        return k.runGroupA8(stream, &one, x, ldx, rows, 0, 0.0, in_f32, false, out_f32);
+        return k.groupA8(stream, &one, x, ldx, rows, 0, 0.0, in_f32, false, out_f32);
     }
 
     pub fn moe(k: *const Kernels, stream: Stream, l: MoeLayer, x: u64, x_stride: usize, picks: u64, pick_stride: u32, ey: u64, out_slot_stride: u32, rows: usize, top_k: u32, lim: f32, mode: tfq6.MoeActMode, in_f32: bool, out_f32: bool) !void {
