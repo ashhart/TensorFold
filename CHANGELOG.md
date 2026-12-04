@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
+
 - `--learn`: servers sharing one learned directory take turns writing it instead of tearing its index, and an index from another format version stops startup with its directory named and its files kept. Stop strings of emoji or CJK characters are now caught when a tokenizer spells them one byte per token.
 
 - Request limits in `/v1/models` (`capabilities.limits`), the startup banner, and `serve --check-request FILE`, a dry run that answers with the server's exact refusal.
