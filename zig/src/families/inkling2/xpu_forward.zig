@@ -7,6 +7,7 @@ const loop = @import("xpu_loop.zig");
 const proj = glue.proj;
 const prompt_proj = @import("xpu_proj_prompt.zig");
 const sc = @import("xpu_forward_scratch.zig");
+const experts_max_rows = @import("xpu_experts.zig").max_rows;
 
 pub const Ptr = glue.Ptr;
 pub const Scratch = sc.Scratch;
@@ -142,11 +143,53 @@ pub fn Forward(comptime Dev: type) type {
             var recorded = state.*;
             if (!head.record) recorded.log = null;
             const st = &recorded;
+            const f = try stage(s, loaded.text.c.text, k.attn[1].geometry, st, x, chains);
+            if (comptime @hasDecl(Dev, "replay")) if (replayKey(st, head, f, chains)) |key| {
+                if (try Dev.replay.play(s, key)) return;
+                if (Dev.replay.record(s, key)) {
+                    body(k, s, loaded, st, x, ex, chains, head, f) catch |e| {
+                        Dev.replay.drop(s);
+                        return e;
+                    };
+                    if (Dev.replay.finish(s)) return;
+                }
+            };
+            return body(k, s, loaded, st, x, ex, chains, head, f);
+        }
+
+        /// The call's launches are the same for the same key: decode windows the grouped experts take, no pictures.
+        fn replayKey(st: *const State, head: Head, f: Frame, chains: []const Chain) ?Dev.replay.Key {
+            if (f.prompt or f.rows > experts_max_rows or head.images.len != 0 or head.stop != 0) return null;
+            var taps: ?Dev.replay.Taps = null;
+            if (head.taps) |tp| {
+                if (tp.flat) return null;
+                var t: Dev.replay.Taps = .{ .base = tp.base, .plane = tp.plane, .rows = tp.rows, .visits = tp.visits, .chains = tp.chains, .slots = @splat(0), .lens = @splat(0) };
+                for (chains, 0..) |ch, i| {
+                    t.slots[i] = @intCast(ch.slot);
+                    t.lens[i] = @intCast(ch.tokens.len);
+                }
+                taps = t;
+            }
+            const last = @as(usize, f.last_pos) + 1;
+            return .{
+                .taps = taps,
+                .rows = f.rows,
+                .streams = f.streams,
+                .tiles = f.tiles,
+                .max_rows = f.max_rows,
+                .heads = head.heads,
+                .head0 = head.head0,
+                .record = head.record,
+                .global_stride = attention.slotsFor(st.global, last),
+                .sliding_stride = attention.slotsFor(st.sliding, last),
+            };
+        }
+
+        fn body(k: *const Kernels, s: Dev.Stream, loaded: anytype, st: *const State, x: *const Scratch, ex: Experts, chains: []const Chain, head: Head, f: Frame) !void {
             const w = &loaded.text;
             const c = w.c.text;
             const g = k.glue.geometry;
             const lp = c.loop orelse return error.Inkling2LoopRequired;
-            const f = try stage(s, c, k.attn[1].geometry, st, x, chains);
             const rows = f.rows;
             const h: usize = g.hidden;
             const rb = @as(usize, rows) * h * 2;
