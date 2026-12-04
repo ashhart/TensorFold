@@ -245,7 +245,7 @@ pub fn Forward(comptime Dev: type) type {
                 const sep = global or messages;
                 if (messages) {
                     try G.mix(&k.glue, s, .{ .rows = rows, .blocks = n_blocks, .states = x.blocks, .p16 = partial, .query = query, .queries = nq, .h = x.raw, .norm_w = p(norms[0]), .norm_stride = norm_stride, .rinv = x.rinv });
-                    for (0..3) |role| try gate(k, s, lw, x, rows, role, msg, mrinv, if (global) role else 0, global);
+                    try gates3(k, s, lw, x, rows, msg, mrinv, global);
                     try G.mix(&k.glue, s, .{ .rows = rows, .blocks = 0, .states = null, .p32 = x.hp, .queries = 3, .norm_w = p(norms[0]), .norm_stride = norm_stride, .out = x.xn });
                 } else {
                     try G.mix(&k.glue, s, .{
@@ -406,6 +406,45 @@ pub fn Forward(comptime Dev: type) type {
         fn convLog(st: *const State, g: glue.Geometry, visit: u32, kind: u32) Ptr {
             if (st.log == null) return null;
             return at(st.log, g.logOffset(visit, kind, st.slots));
+        }
+
+        /// The attention, key and value gates in one down and one output launch when their weights lie side by side.
+        fn gates3(k: *const Kernels, s: Dev.Stream, lw: anytype, x: *const Scratch, rows: u32, msg: Ptr, mrinv: Ptr, stacked: bool) !void {
+            const g = k.loop.geometry;
+            const ctl = lw.controllers;
+            const down_gate = g.downBytes() / loop.per_layer;
+            const up_gate = g.upBytes() / loop.per_layer;
+            for (1..3) |r| {
+                if (ctl[r].down != ctl[0].down + r * down_gate or ctl[r].forget != ctl[0].forget + r * up_gate or ctl[r].gain != ctl[0].gain + r * up_gate) {
+                    for (0..3) |role| try gate(k, s, lw, x, rows, role, msg, mrinv, if (stacked) role else 0, stacked);
+                    return;
+                }
+            }
+            try L.gateDown(&k.loop, s, .{
+                .rows = rows,
+                .gates = 3,
+                .g0 = 0,
+                .h = x.raw,
+                .h_stride = if (stacked) @as(i64, rows) * g.hidden else 0,
+                .rh = x.rinv,
+                .rh_stride = if (stacked) @as(i64, rows) else 0,
+                .m = msg,
+                .rm = mrinv,
+                .d = p(ctl[0].down),
+                .gout = x.gout,
+            });
+            try L.gateUp(&k.loop, s, .{
+                .rows = rows,
+                .gates = 3,
+                .g0 = 0,
+                .gin = x.gout,
+                .forget = p(ctl[0].forget),
+                .gain = p(ctl[0].gain),
+                .h = x.raw,
+                .h_stride = if (stacked) @as(i64, rows) * g.hidden else 0,
+                .m = msg,
+                .out = x.hp,
+            });
         }
 
         /// One message gate (attention, key, value or mlp) over the raw mixed rows: down, then its output into `hp`.

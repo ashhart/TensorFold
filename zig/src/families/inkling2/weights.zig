@@ -126,17 +126,15 @@ pub fn checkpointBytes(ck: *const core.Checkpoint) !usize {
 fn controllers(l: anytype, ck: *core.Checkpoint, c: *const config.Text, i: u32, rank: u32, out: *[4]Controller) !void {
     const h: usize = c.hidden;
     const names = [4][]const u8{ "attn", "k", "v", "mlp" };
-    for (names, out) |role, *g| {
-        var prefix: [160]u8 = undefined;
-        const p = try std.fmt.bufPrint(&prefix, "model.llm.layers.{d}.controllers.{s}", .{ i, role });
-        var down: [224]u8 = undefined;
-        var forget: [224]u8 = undefined;
-        var gain: [224]u8 = undefined;
-        g.* = .{
-            .down = try l.put((try ck.expect(try std.fmt.bufPrint(&down, "{s}.down_weight", .{p}), .bf16, &.{ rank, 2 * h })).bytes),
-            .forget = try l.put((try ck.expect(try std.fmt.bufPrint(&forget, "{s}.forget_weight", .{p}), .bf16, &.{ h, rank })).bytes),
-            .gain = try l.put((try ck.expect(try std.fmt.bufPrint(&gain, "{s}.gain_weight", .{p}), .bf16, &.{ h, rank })).bytes),
-        };
+    // each weight of the four roles side by side, so a launch can walk the gates by a fixed stride
+    inline for (.{ "down", "forget", "gain" }) |kind| {
+        for (names, out) |role, *g| {
+            var prefix: [160]u8 = undefined;
+            const p = try std.fmt.bufPrint(&prefix, "model.llm.layers.{d}.controllers.{s}", .{ i, role });
+            var name: [224]u8 = undefined;
+            const dims: [2]usize = if (comptime std.mem.eql(u8, kind, "down")) .{ rank, 2 * h } else .{ h, rank };
+            @field(g, kind) = try l.put((try ck.expect(try std.fmt.bufPrint(&name, "{s}." ++ kind ++ "_weight", .{p}), .bf16, &dims)).bytes);
+        }
     }
 }
 
