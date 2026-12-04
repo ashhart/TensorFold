@@ -148,7 +148,7 @@ pub const Product = struct {
         const bytes = if (self.prompt != null) 0 else self.lane.partBytes(shape.rows, self.weight);
         if (bytes > 0) self.part = try self.rig.scratch(bytes);
         self.out = try self.rig.output(shape.rows * shape.n * @as(usize, if (self.out_kind == .f32) 4 else 2));
-        if (self.prompt) |p| if (self.mode == .fp8 and p.useSmallm(shape.rows, self.weight)) {
+        if (self.prompt) |p| if (self.smallm and p.useSmallm(shape.rows, self.weight)) {
             const nbytes = shape.rows * shape.n * 2;
             const baseline = try self.rig.scratch(nbytes);
             try p.matmulTile(self.rig.s, self.x, shape.k, shape.rows, self.weight, self.out, .bf16, .smallm);
