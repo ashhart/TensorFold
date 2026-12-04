@@ -1,7 +1,8 @@
 #pragma once
 
 // Probability mass past `b`, limited by `top`, `lo` and `cut`.
-__device__ float mass(const Row& r, float m, float norm, float lo, Mark b, Mark top, Mark cut, bool strict, Shared& s) {
+template <typename RowT>
+__device__ float mass(const RowT& r, float m, float norm, float lo, Mark b, Mark top, Mark cut, bool strict, Shared& s) {
     float x = 0.0f;
     for (unsigned i = r.t; i < r.V; i += TG) {
         const float v = r.v(i);
@@ -14,8 +15,8 @@ __device__ float mass(const Row& r, float m, float norm, float lo, Mark b, Mark 
 }
 
 // Each probe keeps the original per-thread addition and warp reduction order.
-template <bool BY_ID>
-__device__ unsigned probe_digit(const Row& r, float m, float norm, float lo, float top_p, float cum, Mark b, Mark top,
+template <bool BY_ID, typename RowT>
+__device__ unsigned probe_digit(const RowT& r, float m, float norm, float lo, float top_p, float cum, Mark b, Mark top,
                                 unsigned prefix, unsigned shift, unsigned key_cut, Shared& s) {
     float local[16];
 #pragma unroll
@@ -57,7 +58,8 @@ __device__ unsigned probe_digit(const Row& r, float m, float norm, float lo, flo
 }
 
 // Four-bit radix probes find the boundary while retaining the reference reduction order.
-__device__ Mark extend(const Row& r, float m, float norm, float lo, float top_p, float cum, Mark b, Mark top,
+template <typename RowT>
+__device__ Mark extend(const RowT& r, float m, float norm, float lo, float top_p, float cum, Mark b, Mark top,
                        Shared& s) {
     unsigned k = 0u;
     for (int shift = 28; shift >= 0; shift -= 4) {
@@ -75,7 +77,8 @@ __device__ Mark extend(const Row& r, float m, float norm, float lo, float top_p,
 }
 
 // The nucleus cut extends the sorted block only when its sequential sum falls short.
-__device__ Mark nucleus(const Row& r, float m, float lo, float top_p, float near, unsigned kc, bool whole, Mark top,
+template <typename RowT>
+__device__ Mark nucleus(const RowT& r, float m, float lo, float top_p, float near, unsigned kc, bool whole, Mark top,
                         Shared& s) {
     float z = 0.0f;
     const unsigned n = first_block(r, m, top_p, near, whole ? 0u : kc, z, s);
