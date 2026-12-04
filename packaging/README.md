@@ -110,3 +110,5 @@ This development test uses Python's standard library; the release packager and s
 Replace `@VERSION@` and `@MACOS_ARM64_SHA256@` with the approved release version and companion checksum.
 The formula declares Apple Silicon and macOS Ventura requirements and has CPU-only version/help checks.
 The tap has not been changed, and the formula still needs review and an actual release URL before publication.
+
+The additional Windows Vulkan and macOS mlx_tf archives use the [standalone release steps](STANDALONE.md).
