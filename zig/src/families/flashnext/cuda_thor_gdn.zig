@@ -39,11 +39,13 @@ pub const ThorGdn = struct {
         if (!wanted(if (std.c.getenv(env)) |v| std.mem.span(v) else null)) return null;
         if (!cuda.kernels.available or cuda.kernels.thor_gdn.len == 0) return null;
         if ((try d.capability(0)) != capability) return null;
+        if (gdn.nk != 16 or (gdn.nv != 48 and gdn.nv != 32)) return null;
+        const sfx: [:0]const u8 = if (gdn.nv == 32) "_v32" else "";
         var mod = try cuda.Module.load(d, cuda.kernels.thor_gdn);
         errdefer mod.unload();
-        const f = try mod.function("tf_thor_gdn");
+        const f = try mod.function("tf_thor_gdn" ++ sfx);
         try f.allowDynamicShared(smem);
-        return .{ .mod = mod, .f = f, .qk = try mod.function("tf_thor_gdn_qk") };
+        return .{ .mod = mod, .f = f, .qk = try mod.function("tf_thor_gdn_qk" ++ sfx) };
     }
 
     pub fn unload(t: *ThorGdn) void {

@@ -18,8 +18,8 @@ struct Lanes {
 };
 }  // namespace fn_lanes
 
-// Each lane's rows and conv window into its keep (the lone pass's two copies), 16 bytes a thread.
-extern "C" __global__ void fn_gdn_lanes_keep(const fn_lanes::Lanes t) {
+template <int NK, int NV>
+static __device__ __forceinline__ void gdn_lanes_keep(const fn_lanes::Lanes& t) {
     using namespace fn_gdn;
     constexpr int C = G<NK, NV>::C, PW = G<NK, NV>::PW;
     const fn_lanes::Lane& l = t.l[blockIdx.y];
@@ -31,11 +31,15 @@ extern "C" __global__ void fn_gdn_lanes_keep(const fn_lanes::Lanes t) {
     }
 }
 
-// fn_gdn_front (or, with a log, fn_gdn_front_log) of every lane: grid (the widest lane's rows, NK + NV, lanes).
-extern "C" __global__ void __launch_bounds__(256) fn_gdn_lanes_front(
+extern "C" __global__ void fn_gdn_lanes_keep(const fn_lanes::Lanes t) {
+    gdn_lanes_keep<16, 48>(t);
+}
+
+template <int NK, int NV>
+static __device__ __forceinline__ void gdn_lanes_front(
         const __nv_bfloat16* __restrict__ cw, const float* __restrict__ a_log, const float* __restrict__ dt_bias,
         float* __restrict__ qn, float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb, int log_rows,
-        const fn_lanes::Lanes t) {
+        const fn_lanes::Lanes& t) {
     using namespace fn_gdn;
     const fn_lanes::Lane& l = t.l[blockIdx.z];
     if ((int)blockIdx.x >= l.rows) return;
@@ -49,23 +53,40 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_lanes_front(
     }
 }
 
-// Every lane's chain (with a log fn_gdn_rows_late, else fn_gdn_rows_to or in place): grid (NV, DV / 16, lanes).
-extern "C" __global__ void __launch_bounds__(128) fn_gdn_lanes_chain(
+extern "C" __global__ void __launch_bounds__(256) fn_gdn_lanes_front(
+        const __nv_bfloat16* __restrict__ cw, const float* __restrict__ a_log, const float* __restrict__ dt_bias,
+        float* __restrict__ qn, float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb, int log_rows,
+        const fn_lanes::Lanes t) {
+    gdn_lanes_front<16, 48>(cw, a_log, dt_bias, qn, kn, v, gb, log_rows, t);
+}
+
+template <int NK, int NV>
+static __device__ __forceinline__ void gdn_lanes_chain(
         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v, const float* __restrict__ gb,
-        float* __restrict__ ys, int log_rows, int store_above, const fn_lanes::Lanes t) {
+        float* __restrict__ ys, int log_rows, int store_above, const fn_lanes::Lanes& t) {
     using namespace fn_gdn;
     const fn_lanes::Lane& l = t.l[blockIdx.z];
     const float* q = qn + (size_t)l.row0 * NK * DK;
     float* y = ys + (size_t)l.row0 * NV * DV;
-    if (l.log) gdn_rows_late(q, l.log, l.ctl, log_rows, store_above, l.state, l.state_out, l.rows, y);
+    if (l.log) gdn_rows_late<NK, NV>(q, l.log, l.ctl, log_rows, store_above, l.state, l.state_out, l.rows, y);
     else gdn_rows<NK, NV>(q, kn + (size_t)l.row0 * NK * DK, v + (size_t)l.row0 * NV * DV, gb + (size_t)l.row0 * NV * 2, l.state,
                   l.state_out ? l.state_out : l.state, l.rows, y);
 }
 
-// Every lane's conv window moved on past its rows: grid (C / 256 rounded up, lanes).
-extern "C" __global__ void fn_gdn_lanes_shift(const fn_lanes::Lanes t) {
+extern "C" __global__ void __launch_bounds__(128) fn_gdn_lanes_chain(
+        const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v, const float* __restrict__ gb,
+        float* __restrict__ ys, int log_rows, int store_above, const fn_lanes::Lanes t) {
+    gdn_lanes_chain<16, 48>(qn, kn, v, gb, ys, log_rows, store_above, t);
+}
+
+template <int NK, int NV>
+static __device__ __forceinline__ void gdn_lanes_shift(const fn_lanes::Lanes& t) {
     using namespace fn_gdn;
     constexpr int C = G<NK, NV>::C, PW = G<NK, NV>::PW;
     const fn_lanes::Lane& l = t.l[blockIdx.y];
     shift_window(l.conv, l.proj, PW, l.rows, TAPS - 1, C);
+}
+
+extern "C" __global__ void fn_gdn_lanes_shift(const fn_lanes::Lanes t) {
+    gdn_lanes_shift<16, 48>(t);
 }

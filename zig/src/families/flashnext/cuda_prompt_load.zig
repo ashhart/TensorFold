@@ -433,6 +433,8 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
         native_experts = try @import("cuda_tfq3.zig").loadMixedRank(gpa, driver, store, mlp_root, tffpw_path, try @import("cuda_tfq3.zig").expectedLayer(root), world, rank, cut != null);
     } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.weight", .{mlp_root}))) {
         native_experts = try mixed.load(gpa, driver, store, mlp_root, world, rank, cut != null);
+    } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.gate_up_proj", .{mlp_root}))) {
+        native_experts = try mixed.loadFusedBf16(gpa, driver, store, mlp_root, world, rank, cut != null);
     } else {
         if (world != 1 or rank != 0) return error.UnsupportedQuantization;
         const legacy = legacy_block: {

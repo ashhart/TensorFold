@@ -173,6 +173,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .not_mine => {},
         .opened => |engine| return engine,
     }
+    if (open_family.isFlashNext35b(a, io, o.model_type, o.dir)) return openWith(@import("flashnext_35b").native, a, gpa, io, o, problem);
     const at = @import("cuda_alias.zig").which(o.model_type);
     inline for (registry, 0..) |F, i| if (at == i) return openWith(F, a, gpa, io, o, problem);
     problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{o.model_type});

@@ -1,0 +1,11 @@
+//! Qwen3.8-Flash-Next (80B-A3B) CUDA shape constants.
+pub const layers_n: usize = 48;
+pub const dims: usize = 2560;
+pub const low: usize = 320;
+pub const experts_n: usize = 512;
+pub const top_k: usize = 10;
+pub const moe_w: usize = 640;
+pub const q_heads: usize = 24;
+pub const kv_heads: usize = 2;
+pub const nk: usize = 16;
+pub const nv: usize = 48;

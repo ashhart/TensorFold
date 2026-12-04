@@ -3,8 +3,9 @@
 #include "thor_gdn_prep.cuh"
 namespace tg {
 #if TF_TG_TC
-template <bool SERVED, bool TR>
+template <bool SERVED, bool TR, int NV_ = NV>
 __device__ __forceinline__ void run(const Args& A) {
+  constexpr int PW_ = Dim<NV_>::PW;
   extern __shared__ __align__(1024) unsigned char sm[];
   const int hv = blockIdx.x, tid = threadIdx.x, warp = tid >> 5;
   const int rows = A.rows, nc = (rows + CH - 1) / CH;
@@ -45,18 +46,18 @@ __device__ __forceinline__ void run(const Args& A) {
   if (tid >= NCHAIN) {
     // ---------------- prep warps: chunk c's operands ----------------
     const int p = tid - NCHAIN;
-    uint32_t gab = SERVED && p < CH ? gates_load(A, 0, p, hv) : 0u;
+    uint32_t gab = SERVED && p < CH ? gates_load<NV_>(A, 0, p, hv) : 0u;
     const float ea = SERVED ? expf(A.a_log[hv]) : 0.0f, dtb = SERVED ? A.dt_bias[hv] : 0.0f;
-    if (SERVED && p == 0 && nc > 0) issue_qk(A, sm, 0, hv, inqk);
+    if (SERVED && p == 0 && nc > 0) issue_qk<NV_>(A, sm, 0, hv, inqk);
     for (int c = 0; c < nc; ++c) {
       const int s = c & 1;
       ts.row(A.trace, nc, c);
       ts.at(0);
       if (c >= 2) bar_wait(empty0 + 8 * s, ((c >> 1) - 1) & 1);
       ts.at(1);
-      prep_chunk<SERVED, TR>(A, sm, s, c * CH, min(CH, rows - c * CH), hv, p, ts, gab, ea, dtb);
+      prep_chunk<SERVED, TR, NV_>(A, sm, s, c * CH, min(CH, rows - c * CH), hv, p, ts, gab, ea, dtb);
       if (p == 0) bar_arrive(full0 + 8 * s);
-      if (SERVED && c + 1 < nc && p == 0) issue_qk(A, sm, c + 1, hv, inqk);  // AM / KR are free now
+      if (SERVED && c + 1 < nc && p == 0) issue_qk<NV_>(A, sm, c + 1, hv, inqk);  // AM / KR are free now
     }
   } else {
     // ---------------- chain warps: thread = dv = tensor-memory lane ----------------
@@ -65,7 +66,7 @@ __device__ __forceinline__ void run(const Args& A) {
     const uint32_t tD1 = tb + lane_off + T_D1, tSF = tb + lane_off + T_SF, tSHI = tb + lane_off + T_SHI,
                    tSLO = tb + lane_off + T_SLO, tUHI = tb + lane_off + T_UHI, tULO = tb + lane_off + T_ULO;
     if (SERVED && warp == 0)  // chunks 0 and 1's v windows (both stages are free)
-      for (int c = 0; c < 2 && c < nc; ++c) issue_v(A, sm, c, hv, dv, inv + 8 * c);
+      for (int c = 0; c < 2 && c < nc; ++c) issue_v<NV_>(A, sm, c, hv, dv, inv + 8 * c);
     {
       uint32_t v[32];
       for (int q = 0; q < 4; ++q) {
@@ -86,7 +87,7 @@ __device__ __forceinline__ void run(const Args& A) {
       if (SERVED && dv == 0 && c + 2 < nc)  // chunk c + 2's v window (below) completes this phase of stage s's barrier
         bar_expect(inv + 8 * s, (uint32_t)(min(CH, rows - (c + 2) * CH) + TAPS - 1) * 256);
       uint32_t z2[CH / 2];
-      if constexpr (SERVED) back_z(A, c * CH, n, hv, dv, z2);
+      if constexpr (SERVED) back_z<NV_>(A, c * CH, n, hv, dv, z2);
       ts.at(1);
       // S pass: S0 -> fp16 hi / lo (the MMAs' A), and gam_63 S0 back (group 2 adds U^T K~ onto it)
       const float gl = g63[s];
@@ -157,7 +158,7 @@ __device__ __forceinline__ void run(const Args& A) {
         const int w = 4 * (dv & 31) + warp, r2 = (c + 2) * CH;
         if (w < min(CH, rows - r2) + TAPS - 1) {
           proxy_fence();
-          bulk_g2s(su32(st + WIN) + (uint32_t)w * 256, A.P + (size_t)(r2 - (TAPS - 1) + w) * PW + 2 * NK * DK + hv * DV,
+          bulk_g2s(su32(st + WIN) + (uint32_t)w * 256, A.P + (size_t)(r2 - (TAPS - 1) + w) * PW_ + 2 * NK * DK + hv * DV,
                    256, inv + 8 * s);
         }
       }
@@ -179,7 +180,7 @@ __device__ __forceinline__ void run(const Args& A) {
             if constexpr (SERVED) {
               yb[j * DV + dv] = y;
             } else if (j < n) {
-              A.y[((size_t)(c * CH + j) * NV + hv) * DV + dv] = __half2float(y);
+              A.y[((size_t)(c * CH + j) * NV_ + hv) * DV + dv] = __half2float(y);
             }
           }
         }
@@ -192,7 +193,7 @@ __device__ __forceinline__ void run(const Args& A) {
         if (n == CH) back_rinv<true>(A, sm, n, warp, dv & 31); else back_rinv<false>(A, sm, n, warp, dv & 31);
         chain_bar();
         ts.at(11);
-        if (n == CH) back_norm<true>(A, sm, c * CH, n, hv, dv, z2); else back_norm<false>(A, sm, c * CH, n, hv, dv, z2);
+        if (n == CH) back_norm<true, NV_>(A, sm, c * CH, n, hv, dv, z2); else back_norm<false, NV_>(A, sm, c * CH, n, hv, dv, z2);
         ts.at(12);
       }
     }
@@ -268,28 +269,28 @@ extern "C" __global__ void __launch_bounds__(tg::THREADS, 1) tf_thor_gdn_chain(
 // + 31 of chunk x >> 1, key head y; thread t: channels 2 (t & 63) and + 1 of q (t < 64) or k. fn_gdn_front's conv, SiLU and
 // bf16 (front_conv: the bits tf_thor_gdn made for itself before), into qk [q | k][NK][rows] 256-byte rows swizzled as AM /
 // KR (rsw), so a chunk's 64 rows are one contiguous copy. Rows of a short chunk from its n are not written.
-extern "C" __global__ void __launch_bounds__(128) tf_thor_gdn_qk(const __nv_bfloat16* __restrict__ P,
-                                                                const __nv_bfloat16* __restrict__ cs,
-                                                                const __nv_bfloat16* __restrict__ cw, int rows,
-                                                                unsigned char* __restrict__ qk) {
+namespace tg {
 #if TF_TG_TC
-  using namespace tg;
+template <int NV_ = NV>
+__device__ __forceinline__ void qk_body(const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs,
+                                        const __nv_bfloat16* __restrict__ cw, int rows, unsigned char* __restrict__ qk) {
+  constexpr int C_ = Dim<NV_>::C, PW_ = Dim<NV_>::PW;
   const int r0 = (blockIdx.x >> 1) * CH, j0 = (blockIdx.x & 1) * 32, hk = blockIdx.y, n = min(CH, rows - r0);
   if (j0 >= n) return;
   const int isk = threadIdx.x >> 6, c = 2 * (threadIdx.x & 63), ch = isk * NK * DK + hk * DK + c;
   const uint4 w4 = *reinterpret_cast<const uint4*>(cw + ch * TAPS);  // the taps of ch (x, y) and ch + 1 (z, w)
   uint32_t raw2[32 + TAPS - 1];
   if (r0 + j0 >= TAPS - 1 && j0 + 32 <= n) {
-    const uint32_t* pr = reinterpret_cast<const uint32_t*>(P + (size_t)(r0 + j0 - (TAPS - 1)) * PW + ch);
+    const uint32_t* pr = reinterpret_cast<const uint32_t*>(P + (size_t)(r0 + j0 - (TAPS - 1)) * PW_ + ch);
 #pragma unroll
-    for (int k = 0; k < 32 + TAPS - 1; ++k) raw2[k] = __ldg(pr + (size_t)k * (PW / 2));
+    for (int k = 0; k < 32 + TAPS - 1; ++k) raw2[k] = __ldg(pr + (size_t)k * (PW_ / 2));
   } else {
 #pragma unroll
     for (int k = 0; k < 32 + TAPS - 1; ++k) {
       const int at = r0 + j0 + k;  // conv_act's row: before TAPS - 1 the conv state cs, P row at - 3 otherwise
       raw2[k] = j0 + k < n + TAPS - 1
-                    ? (at < TAPS - 1 ? __ldg(reinterpret_cast<const uint32_t*>(cs + (size_t)at * C + ch))
-                                     : __ldg(reinterpret_cast<const uint32_t*>(P + (size_t)(at - (TAPS - 1)) * PW + ch)))
+                    ? (at < TAPS - 1 ? __ldg(reinterpret_cast<const uint32_t*>(cs + (size_t)at * C_ + ch))
+                                     : __ldg(reinterpret_cast<const uint32_t*>(P + (size_t)(at - (TAPS - 1)) * PW_ + ch)))
                     : 0u;
     }
   }
@@ -306,6 +307,42 @@ extern "C" __global__ void __launch_bounds__(128) tf_thor_gdn_qk(const __nv_bflo
   for (int j = 0; j < 32; ++j)
     if (j0 + j < n)
       *reinterpret_cast<uint32_t*>(base + rsw(j0 + j, c)) = (__float_as_uint(o[0][j]) >> 16) | (__float_as_uint(o[1][j]) & 0xFFFF0000u);
+}
+#endif
+}  // namespace tg
+
+extern "C" __global__ void __launch_bounds__(128) tf_thor_gdn_qk(const __nv_bfloat16* __restrict__ P,
+                                                                const __nv_bfloat16* __restrict__ cs,
+                                                                const __nv_bfloat16* __restrict__ cw, int rows,
+                                                                unsigned char* __restrict__ qk) {
+#if TF_TG_TC
+  tg::qk_body<48>(P, cs, cw, rows, qk);
+#else
+  __trap();
+#endif
+}
+
+// 16 key / 32 value head (Qwen4-35B-A3B) served prompt DeltaNet entries.
+extern "C" __global__ void __launch_bounds__(tg::THREADS, 1) tf_thor_gdn_v32(
+    const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs, const __nv_bfloat16* __restrict__ cw,
+    const float* __restrict__ a_log, const float* __restrict__ dt_bias, const float* state_in, float* state_out,
+    int rows, const __nv_bfloat16* __restrict__ norm_w, float eps, __nv_bfloat16* __restrict__ out,
+    float* __restrict__ xs, const unsigned char* __restrict__ qk) {
+#if TF_TG_TC
+  tg::Args a{P, cs, cw, a_log, dt_bias, norm_w, eps, out, xs, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+             state_in, state_out, rows, nullptr, qk};
+  tg::run<true, false, 32>(a);
+#else
+  __trap();
+#endif
+}
+
+extern "C" __global__ void __launch_bounds__(128) tf_thor_gdn_qk_v32(const __nv_bfloat16* __restrict__ P,
+                                                                    const __nv_bfloat16* __restrict__ cs,
+                                                                    const __nv_bfloat16* __restrict__ cw, int rows,
+                                                                    unsigned char* __restrict__ qk) {
+#if TF_TG_TC
+  tg::qk_body<32>(P, cs, cw, rows, qk);
 #else
   __trap();
 #endif

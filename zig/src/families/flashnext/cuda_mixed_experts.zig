@@ -33,13 +33,24 @@ pub const Owned = struct {
 pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, world: usize, rank: usize, split: bool) !Owned {
     var e = try routed.load(a, d, store, prefix, world, rank);
     errdefer e.free();
+    return finish(a, d, store, prefix, world, rank, split, e);
+}
+
+/// Load fused BF16 routed experts (`experts.gate_up_proj` + `experts.down_proj`, e.g. Qwen4-35B MTP) quantized to block-128 FP8.
+pub fn loadFusedBf16(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, world: usize, rank: usize, split: bool) !Owned {
+    var e = try @import("cuda_bf16_mtp_experts.zig").load(a, d, store, prefix, world, wt.dims, wt.moe_w, wt.experts_n);
+    errdefer e.free();
+    return finish(a, d, store, prefix, world, rank, split, e);
+}
+
+fn finish(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, world: usize, rank: usize, split: bool, e: routed.Owned) !Owned {
     var shared: [3]wt.Q4 = @splat(wt.Q4.empty(d));
     errdefer for (&shared) |*p| p.free();
     var buf: [256]u8 = undefined;
     const gate = try std.fmt.bufPrint(&buf, "{s}.shared_expert.gate_proj.weight", .{prefix});
     const width = (try store.tensor(gate)).dim(0);
     if (!@import("cuda_widths.zig").sharedSupported(width)) {
-        std.log.err("flashnext: {s} has {d} rows; the supported shared expert widths are 640 and 1280", .{ gate, width });
+        std.log.err("flashnext: {s} has {d} rows; the supported shared expert widths are {d} and {d}", .{ gate, width, wt.moe_w, 2 * wt.moe_w });
         return error.UnexpectedTensor;
     }
     // The shared branch participates exactly once in the sum across ranks.
@@ -53,4 +64,8 @@ pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []c
         }
     }
     return .{ .experts = e, .shared = shared, .rank = rank, .world = world, .split_shared = split, .shared_width = width };
+}
+
+test {
+    _ = @import("cuda_bf16_mtp_experts.zig");
 }

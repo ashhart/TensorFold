@@ -101,6 +101,7 @@ pub const ThorHc = struct {
         if (!wanted(if (std.c.getenv(env)) |v| std.mem.span(v) else null)) return null;
         if (!cuda.kernels.available or cuda.kernels.thor_hc.len == 0) return null;
         if ((try d.capability(0)) != capability) return null;
+        if (wt.dims != 2560 or wt.low != 320) return null;
         var lib = d.lib;
         const enc = lib.lookup(Encode, "cuTensorMapEncodeTiled") orelse return null;
         var mod = try cuda.Module.load(d, cuda.kernels.thor_hc);

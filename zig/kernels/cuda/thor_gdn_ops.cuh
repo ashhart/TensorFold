@@ -36,8 +36,12 @@
 
 namespace tg {
 constexpr int NK = 16, NV = 48, DK = 128, DV = 128, TAPS = 4;
-constexpr int C = 2 * NK * DK + NV * DV;  // conv channels
-constexpr int PW = C + NV * DV + 2 * NV;  // projection row: qkv | z | b | a
+template <int NV_> struct Dim {
+  static constexpr int C = 2 * NK * DK + NV_ * DV;  // conv channels
+  static constexpr int PW = C + NV_ * DV + 2 * NV_;  // projection row: qkv | z | b | a
+};
+constexpr int C = Dim<NV>::C;
+constexpr int PW = Dim<NV>::PW;
 constexpr int CH = 64;                    // chunk rows
 constexpr int NCHAIN = 128, NPREP = 256, THREADS = NCHAIN + NPREP;
 // shared memory (bytes): two stages, then the prep's scratch
@@ -348,7 +352,9 @@ __device__ __forceinline__ void front_v(const Args& A, unsigned char* sm, unsign
 }
 // served, chunks 0 and 1, by chain warp 0 (lane `lane`) before the first chunk: chunk c's v window rows r0 - 3 ..
 // r0 + n - 1 (before row 0: the conv state cs) into stage c & 1's WIN, completing on inv (later chunks: the group 2 step)
+template <int NV_ = NV>
 __device__ __forceinline__ void issue_v(const Args& A, unsigned char* sm, int c, int hv, int lane, uint32_t inv) {
+  constexpr int C_ = Dim<NV_>::C, PW_ = Dim<NV_>::PW;
   const int r0 = c * CH, n = min(CH, A.rows - r0), vch = 2 * NK * DK + hv * DV;
   if (lane == 0) {
     proxy_fence();
@@ -358,13 +364,14 @@ __device__ __forceinline__ void issue_v(const Args& A, unsigned char* sm, int c,
   const uint32_t win = su32(sm + (c & 1) * STG + WIN);
   for (int w = lane; w < n + TAPS - 1; w += 32) {
     const int at = r0 - (TAPS - 1) + w;  // the P row (before 0: conv state row at + 3)
-    const __nv_bfloat16* src = at < 0 ? A.cs + (size_t)(at + TAPS - 1) * C + vch : A.P + (size_t)at * PW + vch;
+    const __nv_bfloat16* src = at < 0 ? A.cs + (size_t)(at + TAPS - 1) * C_ + vch : A.P + (size_t)at * PW_ + vch;
     bulk_g2s(win + w * 256, src, 256, inv);
   }
 }
 // served, by one thread: chunk c's q and k rows (the pre-pass's bits) into AM / KR, completing on inqk
+template <int NV_ = NV>
 __device__ __forceinline__ void issue_qk(const Args& A, unsigned char* sm, int c, int hv, uint32_t inqk) {
-  const int r0 = c * CH, n = min(CH, A.rows - r0), hk = hv / (NV / NK);
+  const int r0 = c * CH, n = min(CH, A.rows - r0), hk = hv / (NV_ / NK);
   const unsigned char* q = A.qk + ((size_t)hk * A.rows + r0) * 256;
   proxy_fence();
   bar_expect(inqk, (uint32_t)(2 * n) * 256);
@@ -373,11 +380,13 @@ __device__ __forceinline__ void issue_qk(const Args& A, unsigned char* sm, int c
 }
 // the back (fn_gdn_norm's arithmetic, the bits the prep warps made before) on the chain warps. back_z: chain thread t's
 // gate rows z, channels 2 (t & 63) and + 1 of rows (t >> 6) + 2 i (bf16 pairs), loaded as the chunk starts
+template <int NV_ = NV>
 __device__ __forceinline__ void back_z(const Args& A, int r0, int n, int hv, int t, uint32_t (&z2)[CH / 2]) {
+  constexpr int C_ = Dim<NV_>::C, PW_ = Dim<NV_>::PW;
   const int jb = t >> 6;
-  const uint32_t* zp = reinterpret_cast<const uint32_t*>(A.P + (size_t)(r0 + jb) * PW + C + hv * DV + 2 * (t & 63));
+  const uint32_t* zp = reinterpret_cast<const uint32_t*>(A.P + (size_t)(r0 + jb) * PW_ + C_ + hv * DV + 2 * (t & 63));
 #pragma unroll
-  for (int i = 0; i < CH / 2; ++i) z2[i] = jb + 2 * i < n ? __ldg(zp + (size_t)i * PW) : 0u;  // PW words = 2 rows
+  for (int i = 0; i < CH / 2; ++i) z2[i] = jb + 2 * i < n ? __ldg(zp + (size_t)i * PW_) : 0u;  // PW words = 2 rows
 }
 // 1 / rms of rows 16 w .. + 15 (chain warp w) from the fp16 read-outs: lane l sums channels 4 l .. + 3 in order, then
 // warp_sum's levels (the prep's order); lane i keeps row 16 w + i's. FULL (n = 64, every chunk but a call's last): no row check.
@@ -412,7 +421,7 @@ __device__ __forceinline__ void back_rinv(const Args& A, unsigned char* sm, int 
 // the gated norm of chain thread t's channels 2 (t & 63), + 1 in rows (t >> 6) + 2 i: out (bf16 pairs) and xs, each
 // 32-channel group's sum by the xor tree over its 16 lanes (channel distance 16 .. 2) then the lane's pair (distance 1):
 // warp_sum's pairs over one channel a lane, so the same bits
-template <bool FULL>
+template <bool FULL, int NV_ = NV>
 __device__ __forceinline__ void back_norm(const Args& A, unsigned char* sm, int r0, int n, int hv, int t,
                                           uint32_t (&z2)[CH / 2]) {
   const __half* yb = reinterpret_cast<const __half*>(sm + YB);
@@ -424,7 +433,7 @@ __device__ __forceinline__ void back_norm(const Args& A, unsigned char* sm, int 
     const float ri = rinv[j];
     const float yn0 = bf(bf(__low2float(y2) * ri) * nw0), yn1 = bf(bf(__high2float(y2) * ri) * nw1);
     const float o0 = bf(yn0 * sigmoid_(blo(z))), o1 = bf(yn1 * sigmoid_(bhi(z)));
-    *reinterpret_cast<uint32_t*>(A.out + (size_t)(r0 + j) * NV * DV + hv * DV + c2) =
+    *reinterpret_cast<uint32_t*>(A.out + (size_t)(r0 + j) * NV_ * DV + hv * DV + c2) =
         (__float_as_uint(o0) >> 16) | (__float_as_uint(o1) & 0xFFFF0000u);
     float s0 = o0, s1 = o1;
 #pragma unroll
@@ -432,7 +441,7 @@ __device__ __forceinline__ void back_norm(const Args& A, unsigned char* sm, int 
       s0 += __shfl_xor_sync(0xffffffffu, s0, h);
       s1 += __shfl_xor_sync(0xffffffffu, s1, h);
     }
-    if ((lane & 15) == 0) A.xs[(size_t)(r0 + j) * (NV * DV / 32) + hv * (DV / 32) + (c2 >> 5)] = s0 + s1;
+    if ((lane & 15) == 0) A.xs[(size_t)(r0 + j) * (NV_ * DV / 32) + hv * (DV / 32) + (c2 >> 5)] = s0 + s1;
   };
 #pragma unroll 1
   for (int q = 0; q < 4; ++q) {  // rows jb + 16 q + 2 u
@@ -446,10 +455,12 @@ __device__ __forceinline__ void back_norm(const Args& A, unsigned char* sm, int 
 
 // prep: chunk c's operands into stage s (rows r0 .. r0 + n - 1; rows past n are zero, gate 1, beta 0)
 // served gates: row r0 + p's b and a (thread p < 64) as bf16 bits (b low, a high), loaded a chunk before their use
+template <int NV_ = NV>
 __device__ __forceinline__ uint32_t gates_load(const Args& A, int r0, int p, int hv) {
+  constexpr int C_ = Dim<NV_>::C, PW_ = Dim<NV_>::PW;
   if (r0 + p >= A.rows) return 0u;
-  const unsigned short* pr = reinterpret_cast<const unsigned short*>(A.P) + (size_t)(r0 + p) * PW + C + NV * DV + hv;
-  return (uint32_t)__ldg(pr) | ((uint32_t)__ldg(pr + NV) << 16);
+  const unsigned short* pr = reinterpret_cast<const unsigned short*>(A.P) + (size_t)(r0 + p) * PW_ + C_ + NV_ * DV + hv;
+  return (uint32_t)__ldg(pr) | ((uint32_t)__ldg(pr + NV_) << 16);
 }
 
 #endif

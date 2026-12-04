@@ -28,10 +28,11 @@ pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8,
     return main + if (drafts) mtp.headBytes(try headFp8(gpa, io, dir), try headShared(gpa, io, dir)) else @as(u64, 0);
 }
 
-/// Whether the MTP head's routed experts are block FP8: its first expert's gate weight is F8_E4M3 (absent: false).
+/// Whether the MTP head's routed experts are block FP8: per-expert E4M3 or fused BF16 quantized on load (absent: false).
 pub fn headFp8(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
     var store = try weights.Store.open(gpa, io, dir);
     defer store.deinit();
+    if (store.has("language_model.mtp.layers.0.mlp.experts.gate_up_proj")) return true;
     // the store's aliases take the checkpoint's mtp.layers.0... as well as language_model.mtp.layers.0...
     const name = "language_model.mtp.layers.0.mlp.experts.0.gate_proj.weight";
     if (!store.has(name)) return false;
@@ -45,7 +46,8 @@ pub fn headShared(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !mtp.Shar
     const root = "language_model.mtp.layers.0.mlp.shared_expert";
     if (!store.has(root ++ ".gate_proj.weight")) return .{ .width = weights.moe_w };
     // whole routed experts beside it are the modelopt load, which holds every row; the legacy path keeps moe_w
-    if (!store.has("language_model.mtp.layers.0.mlp.experts.0.gate_proj.weight")) return .{ .width = weights.moe_w };
+    const has_native = store.has("language_model.mtp.layers.0.mlp.experts.0.gate_proj.weight") or store.has("language_model.mtp.layers.0.mlp.experts.gate_up_proj");
+    if (!has_native) return .{ .width = weights.moe_w };
     const gate = try store.tensor(root ++ ".gate_proj.weight");
     const up = try store.tensor(root ++ ".up_proj.weight");
     const down = try store.tensor(root ++ ".down_proj.weight");

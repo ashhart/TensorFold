@@ -192,6 +192,11 @@ extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_slices(co
     hc_writeback_norm<4, 10, 4>(H, HOUT, PSS, BR, INJ, nullptr, nullptr, SCALE, NORM, RS, eps, 0, 1, WORLD);
 }
 
+// 2048-column Flash Next (Qwen4-35B-A3B): 8 slices, 4 streams.
+extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm0_d8(const __nv_bfloat16* H, float* PSS, const float* SCALE, __nv_bfloat16* NORM, float eps) { hc_writeback_norm<0, 8, 4>(H, nullptr, PSS, nullptr, nullptr, nullptr, nullptr, SCALE, NORM, 0, eps, 0, 1, 1); }
+extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_moe_d8(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const __nv_bfloat16* INJ, const float* Y, const float* WTS, const float* SCALE, __nv_bfloat16* NORM, float eps, int TOPK, int SLOTS) { hc_writeback_norm<2, 8, 4>(H, HOUT, PSS, nullptr, INJ, Y, WTS, SCALE, NORM, 0, eps, TOPK, SLOTS, 1); }
+extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_slices_d8(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* PSS, const float* BR, const __nv_bfloat16* INJ, long long RS, const float* SCALE, __nv_bfloat16* NORM, float eps, int WORLD) { hc_writeback_norm<4, 8, 4>(H, HOUT, PSS, BR, INJ, nullptr, nullptr, SCALE, NORM, RS, eps, 0, 1, WORLD); }
+
 // qmm._qmm_hcdown, block (16 rows, 64 columns, K slice): the slice's normed rows times the down rows, fp32 to PART.
 extern "C" __global__ void __launch_bounds__(128) fn_hc_down(const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS,
                                                              const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ NORMED,

@@ -1,10 +1,10 @@
 // Chunk operand preparation for Thor GDN (included by thor_gdn.cu).
 namespace tg {
 #if TF_TG_TC
-template <bool SERVED, bool TR>
+template <bool SERVED, bool TR, int NV_ = NV>
 __device__ __forceinline__ void prep_chunk(const Args& A, unsigned char* sm, int s, int r0, int n, int hv, int p, const Ts<TR>& ts,
                                            uint32_t& gab, float ea, float dtb) {
-  const int hk = hv / (NV / NK), warp = p >> 5, lane = p & 31;
+  const int hk = hv / (NV_ / NK), warp = p >> 5, lane = p & 31;
   unsigned char* st = sm + s * STG;
   float* lam = reinterpret_cast<float*>(sm + SM);
   float* cum = lam + 64;
@@ -19,14 +19,14 @@ __device__ __forceinline__ void prep_chunk(const Args& A, unsigned char* sm, int
         l = -ea * softplusf_(bhi(gab) + dtb);  // ea = expf(a_log), dtb = dt_bias: the head's, once a call
         b = bf(sigmoidf_(blo(gab)));
       } else {
-        const float gg = A.g[(size_t)r * NV + hv];
+        const float gg = A.g[(size_t)r * NV_ + hv];
         l = gg > 0.0f ? fmaxf(logf(gg), -80.0f) : -80.0f;
-        b = A.beta[(size_t)r * NV + hv];
+        b = A.beta[(size_t)r * NV_ + hv];
       }
     }
     lam[p] = l;
     bet[p] = b;
-    if constexpr (SERVED) gab = gates_load(A, r0 + CH, p, hv);  // the next chunk's, in flight until then
+    if constexpr (SERVED) gab = gates_load<NV_>(A, r0 + CH, p, hv);  // the next chunk's, in flight until then
   }
   ts.at(2);
   if constexpr (SERVED) {
@@ -52,7 +52,7 @@ __device__ __forceinline__ void prep_chunk(const Args& A, unsigned char* sm, int
   } else {
     for (int t = p; t < CH * DV; t += NPREP) {  // v (tests): fp16 into V^T
       const int j = t / DV, dv = t % DV;
-      const float x = j < n ? A.v[((size_t)(r0 + j) * NV + hv) * DV + dv] : 0.0f;
+      const float x = j < n ? A.v[((size_t)(r0 + j) * NV_ + hv) * DV + dv] : 0.0f;
       *reinterpret_cast<__half*>(st + VT + off(128, dv, j)) = __float2half_rn(x);
     }
   }

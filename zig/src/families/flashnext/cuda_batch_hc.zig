@@ -21,7 +21,7 @@ pub fn on() bool {
 pub fn fuses(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) bool {
     if (@import("cuda_thor_pass.zig").hcActive(pass, n)) return false;
     const min_rows: usize = if (@hasField(@TypeOf(pass.k.*), "hc_fuse_min")) pass.k.hc_fuse_min else 64;
-    return n >= min_rows and hc_w.down.native != null and std.meta.eql(keep, parts.HcKeep{}) and dims == 2560 and
+    return n >= min_rows and hc_w.down.native != null and std.meta.eql(keep, parts.HcKeep{}) and (dims == 2560 or dims == 2048) and
         streams == 4 and pass.tri.writebackOwned() and pass.k.forms.hc_fuse and !promptFused(pass, hc_w, n);
 }
 

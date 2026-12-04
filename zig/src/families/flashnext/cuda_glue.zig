@@ -128,13 +128,14 @@ pub const Glue = struct {
         errdefer g.norms.unload();
         g.route = try cuda.route_rows.RouteRows.load(d);
         errdefer g.route.unload();
+        const wbn_sfx: [:0]const u8 = if (wt.dims == 2048) "_d8" else "";
         g.f = .{
             .wb0 = try g.hc.function("fn_hc_writeback0"),
             .wb_moe = try g.hc.function("fn_hc_writeback_moe"),
             .wb_slices = try g.hc.function("fn_hc_writeback_slices"),
-            .wbn0 = try g.hc.function("fn_hc_writeback_norm0"),
-            .wbn_moe = try g.hc.function("fn_hc_writeback_norm_moe"),
-            .wbn_slices = try g.hc.function("fn_hc_writeback_norm_slices"),
+            .wbn0 = try g.hc.function("fn_hc_writeback_norm0" ++ wbn_sfx),
+            .wbn_moe = try g.hc.function("fn_hc_writeback_norm_moe" ++ wbn_sfx),
+            .wbn_slices = try g.hc.function("fn_hc_writeback_norm_slices" ++ wbn_sfx),
             .normalize = try g.hc.function("fn_hc_normalize"),
             .normalize_cols = try g.hc.function("fn_hc_normalize_cols"),
             .dense_mix8 = try g.hc.function("fn_hc_dense_mix8"),
@@ -461,9 +462,9 @@ pub const Glue = struct {
         try go(g.f.down, s, .{ cdiv(rows, 16), cdiv(n, 64), sk }, 128, shared, &a);
     }
 
-    /// hcWriteback then hcNormalize with `scale` into `norm`, one block a row: Flash Next's 2560 columns and 4 streams.
+    /// hcWriteback then hcNormalize with `scale` into `norm`, one block a row: Flash Next's 2560 or 2048 columns and 4 streams.
     pub fn hcWritebackNorm(g: *const Glue, s: cuda.Stream, h: u64, hout: u64, pss: u64, branch: u64, inj: u64, y: u64, wts: u64, scale: u64, norm: u64, eps: f32, rs: usize, rows: usize, dims: usize, streams: usize, mode: usize, topk: usize, slots: usize, world: usize) !void {
-        if (dims != 2560 or streams != 4) return error.RowShape;
+        if (dims != wt.dims or (dims != 2560 and dims != 2048) or streams != 4) return error.RowShape;
         var a: cuda.Args = .{};
         const grid: [3]usize = .{ rows, 1, 1 };
         switch (mode) {

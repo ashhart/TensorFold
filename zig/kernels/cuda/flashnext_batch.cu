@@ -75,8 +75,10 @@ static __device__ __forceinline__ float conv_act(const __nv_bfloat16* __restrict
 // A layer's pending-row log: log_rows rows of k [NK, DK], v [NV, DV], decay and beta [NV, 2], fp32; ctl first | n << 16
 namespace fn_late {
 using namespace fn_gdn;
-static __device__ __forceinline__ const float* vs(const float* log, int log_rows) { return log + (size_t)log_rows * NK * DK; }
-static __device__ __forceinline__ const float* gbs(const float* log, int log_rows) { return vs(log, log_rows) + (size_t)log_rows * NV * DV; }
+template <int NK_ = NK, int NV_ = NV>
+static __device__ __forceinline__ const float* vs(const float* log, int log_rows) { return log + (size_t)log_rows * NK_ * DK; }
+template <int NK_ = NK, int NV_ = NV>
+static __device__ __forceinline__ const float* gbs(const float* log, int log_rows) { return vs<NK_, NV_>(log, log_rows) + (size_t)log_rows * NV_ * DV; }
 }  // namespace fn_late
 
 // Program (row, unit), 256 threads: key head u's normed q and k (u < NK), else a value head's v, decay g and beta.
@@ -227,6 +229,7 @@ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_to(
 }
 
 // A window's chain after its stream's pending rows: those first (state only), then its rows read out; fn_gdn_rows' sums
+template <int NK = fn_gdn::NK, int NV = fn_gdn::NV>
 static __device__ __forceinline__ void gdn_rows_late(
         const float* __restrict__ qn, const float* __restrict__ log, const unsigned* __restrict__ ctl, int log_rows,
         int store_above, float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
@@ -234,8 +237,8 @@ static __device__ __forceinline__ void gdn_rows_late(
     const int hv = blockIdx.x, hk = hv / (NV / NK), warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = blockIdx.y * 16 + warp * 4;
     const size_t sbase = (size_t)hv * DV * DK;
-    const float* vl = fn_late::vs(log, log_rows);
-    const float* gl = fn_late::gbs(log, log_rows);
+    const float* vl = fn_late::vs<NK, NV>(log, log_rows);
+    const float* gl = fn_late::gbs<NK, NV>(log, log_rows);
     const unsigned first = *ctl & 0xffffu, np = *ctl >> 16;
     float s[4][4];
 #pragma unroll
@@ -589,3 +592,4 @@ extern "C" __global__ void fn_ep_picks(const int* __restrict__ picks, int* __res
 
 // The prompt GDN block in one kernel a value head (front, chain, gated norm; their bits), no fp32 rows through memory.
 #include "flashnext_gdn_fused.cuh"
+#include "flashnext_gdn_v32.cuh"
