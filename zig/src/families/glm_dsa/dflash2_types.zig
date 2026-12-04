@@ -148,3 +148,11 @@ pub const SlotState = struct {
         st.ctx_end = 0;
     }
 };
+
+test "tapSlot maps the 6 DFlash2 target residual tap layers" {
+    for (tap_ids, 0..) |layer_idx, expected| {
+        try std.testing.expectEqual(@as(?u32, @intCast(expected)), tapSlot(layer_idx));
+    }
+    try std.testing.expectEqual(@as(?u32, null), tapSlot(0));
+    try std.testing.expectEqual(@as(?u32, null), tapSlot(77));
+}

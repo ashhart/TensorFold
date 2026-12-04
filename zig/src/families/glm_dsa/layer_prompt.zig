@@ -24,7 +24,7 @@ fn at(b: mtl.Buffer, row: u32, width: usize) Ref {
 
 /// Prompt dense projection: M5 split-K NAX for small chunks (<= 32 rows) and M5 64-row NAX for larger chunks.
 fn promptDense(K: *const ly.Kernels, e: mtl.ComputeEncoder, x: Ref, k: *const gpu.Packed, g: gpu.Groups, y: Ref, rows: u32, x_stride: usize, y_stride: usize, y_f32: bool) !void {
-    if (K.k.dense_m5_prompt != null and @import("sys").c.getenv("GLM_DENSE_LEGACY") == null) {
+    if (K.k.dense_m5_prompt != null and !K.k.dense_legacy) {
         if (rows <= 32) {
             var r0: u32 = 0;
             while (r0 < rows) : (r0 += R) {
@@ -81,7 +81,7 @@ pub fn attention(K: *const ly.Kernels, L: *const L_, s: *const gpu.Scratch, q: *
             e.barrier();
         }
     }
-    if (rows >= 32 and K.k.mla_absorb_m5_bf16 != null and K.k.mla_attend_m5_nosplit_bf16 != null and @import("sys").c.getenv("GLM_MLA_LEGACY") == null) {
+    if (rows >= 32 and K.k.mla_absorb_m5_bf16 != null and K.k.mla_attend_m5_nosplit_bf16 != null and !K.k.mla_legacy) {
         kn.absorbPromptBf16(&K.k, e, ref(q.qq), L.k.bytes, t, ma, ref(q.qlat), ref(q.qrope), ref(K.inv));
         e.barrier();
         kn.attendPromptBf16(&K.k, e, ref(q.qlat), ref(q.qrope), t, ref(q.keys), ref(L.cache), ma, ref(q.olat));
@@ -172,7 +172,7 @@ pub fn expertsExl3(K: *const ly.Kernels, L: *const L_, s: *const gpu.Scratch, q:
     e.barrier();
 
     // 2. Fast M5 NAX EXL3 path: for >16 rows, group all prompt rows once (one expert weight read per 512-row chunk!)
-    const use_m5 = exm.fast_m5 and K.k.exl3_gu2_m5 != null and c.experts <= 256 and @import("sys").c.getenv("GLM_EXL3_LEGACY") == null;
+    const use_m5 = exm.fast_m5 and K.k.exl3_gu2_m5 != null and c.experts <= 256 and !K.k.exl3_legacy;
     if (use_m5 and rows > gpu.max_rows and K.k.exl3_gu2_m5_prompt != null) {
         const pairs: u32 = rows * c.topk;
         const gate_ref: Ref = .{ .buf = q.gu, .off = 0 };

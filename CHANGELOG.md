@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3 (`glm_dsa`) on a single high-RAM Mac: native Metal EXL3 4 bpw loader with `F_NOCACHE` + `msync` page eviction, M5 NAX FlashMLA/EXL3/dense kernels, FP8 KV and DSA indexer caches up to 1M context, native DFlash2 speculative decoding, and automatic thinking-off reasoning effort lowering (#6318).
+
 - Build: `zig build compile-kernels-all` compiles the registered CUDA images and assembled Metal libraries for every shipped GPU target without opening a GPU; per-entry compiler options and planted rejection controls are retained.
 
 - Vulkan: split TFQ5 shader and weight-format modules while preserving the emitted shaders and public entry points (#6301).

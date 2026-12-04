@@ -349,3 +349,65 @@ pub fn putQuantRows(p: *pack.Pack, ck: *sr.ShardReader, loc: sr.TensorLoc, out: 
     });
     return .{ .job = job_idx, .in = @intCast(in), .out = @intCast(out) };
 }
+
+test "f32ToE4m3 encodes zero, max, saturation and sign" {
+    try std.testing.expectEqual(@as(u8, 0x00), f32ToE4m3(0.0));
+    try std.testing.expectEqual(@as(u8, 0x38), f32ToE4m3(1.0));
+    try std.testing.expectEqual(@as(u8, 0xb8), f32ToE4m3(-1.0));
+    try std.testing.expectEqual(@as(u8, 0x7e), f32ToE4m3(448.0));
+    try std.testing.expectEqual(@as(u8, 0x7e), f32ToE4m3(1000.0));
+    try std.testing.expectEqual(@as(u8, 0xfe), f32ToE4m3(-1000.0));
+}
+
+test "quantizeInt4Tiled round-trips exact integer multiples of group scale" {
+    const out: usize = 32;
+    const in: usize = 32;
+    var src: [out * in]u16 = @splat(0);
+    for (0..out) |r| {
+        const s: f32 = 0.25 * @as(f32, @floatFromInt((r % 4) + 1));
+        for (0..in) |c| {
+            const q: i32 = @as(i32, @intCast(c % 15)) - 7;
+            const v: f32 = @as(f32, @floatFromInt(q)) * s;
+            src[r * in + c] = @intCast(@as(u32, @bitCast(v)) >> 16);
+        }
+    }
+    var dst_w: [128]u32 = undefined;
+    var dst_s: [32]u16 = undefined;
+    quantizeInt4Tiled(&src, &dst_w, &dst_s, out, in);
+    for (0..out) |r| {
+        const g = r >> 3;
+        const hy = r & 7;
+        const r_off = g * 32 + hy * 4;
+        const scale: f32 = @floatCast(@as(f16, @bitCast(dst_s[r])));
+        for (0..in) |c| {
+            const q_idx = (c & 15) >> 2;
+            const lane = c & 3;
+            const shift: u5 = @intCast(lane * 4 + (if (c >= 16) @as(usize, 16) else 0));
+            const nib: i32 = @as(i32, @intCast((dst_w[r_off + q_idx] >> shift) & 15)) - 8;
+            const got: f32 = @as(f32, @floatFromInt(nib)) * scale;
+            const want: f32 = bf16ToF32(src[r * in + c]);
+            try std.testing.expectApproxEqAbs(want, got, 1e-3);
+        }
+    }
+}
+
+test "quantizeFp8Tiled preserves row scale and padded zero rows" {
+    const out: usize = 3;
+    const in: usize = 16;
+    var src: [out * in]u16 = @splat(0);
+    for (0..out) |r| {
+        for (0..in) |c| {
+            const v: f32 = if (c == 0) @as(f32, @floatFromInt(r + 1)) * 2.0 else 0.0;
+            src[r * in + c] = @intCast(@as(u32, @bitCast(v)) >> 16);
+        }
+    }
+    var dst_w: [128]u32 = undefined;
+    var dst_s: [out]f32 = undefined;
+    quantizeFp8Tiled(&src, &dst_w, &dst_s, out, in);
+    for (0..out) |r| {
+        try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(r + 1)) * 2.0 / 448.0, dst_s[r], 1e-6);
+        const w0: u8 = @intCast(dst_w[r * 4] & 0xff);
+        try std.testing.expectEqual(@as(u8, 0x7e), w0);
+    }
+    try std.testing.expectEqual(@as(u32, 0), dst_w[out * 4]);
+}
