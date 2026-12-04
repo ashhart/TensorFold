@@ -9,6 +9,8 @@
         "build.zig.zon",
         ".zig-version",
         "zig",
+        "engines/vulkan_tf",
+        "engines/mlx_tf",
         "tools/release",
         "packaging",
         "LICENSE",
