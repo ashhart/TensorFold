@@ -79,6 +79,11 @@ pub const Kernels = struct {
     tiles: tk.TileKernels,
     /// qmmf's lane, BF16 projections from qmmf.prompt_rows rows on its 128-row tile (TF_FLASHNEXT_PROMPT_BF16=0: off).
     native_lane: cuda.qmmf.Lane,
+    /// MLX 8-bit group-32 kernels (affine8 + affine_prefill + affine4_pack), for native TFQ3 non-MoE projections.
+    affine8_mod: cuda.Module,
+    affine_prefill_mod: cuda.Module,
+    affine4_pack_mod: cuda.Module,
+    affine_n: cuda.qlinear.AffineNKernels,
     nvfp4: cuda.experts.Nvfp4Experts,
     /// Block-FP8 routed experts (the MTP head of NVIDIA's NVFP4 checkpoint; cuda_moe_native.zig).
     fp8: cuda.experts.Fp8Experts,
@@ -132,11 +137,20 @@ pub const Kernels = struct {
         errdefer k.tiles.unload();
         k.router = try cuda.grouped.Router.resolve(k.experts);
         k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
-        k.native_lane = try cuda.qmmf.Lane.load(d, (try d.currentCapability()) / 10); // the current device: its tiles
+        const cap = try d.currentCapability();
+        k.native_lane = try cuda.qmmf.Lane.load(d, cap / 10); // the current device: its tiles
         errdefer k.native_lane.unload();
         const bf16 = try @import("sys").environment.read(bool, "TF_FLASHNEXT_PROMPT_BF16", true);
         if (bf16) try k.native_lane.loadPrompt(d); // the shapes qmmf-prompt-bench times
         const sms = try currentSmCount(d);
+        k.affine8_mod = try cuda.Module.load(d, cuda.kernels.affine8);
+        errdefer k.affine8_mod.unload();
+        k.affine_prefill_mod = try cuda.Module.load(d, cuda.kernels.affine_prefill);
+        errdefer k.affine_prefill_mod.unload();
+        k.affine4_pack_mod = try cuda.Module.load(d, cuda.kernels.affine4_pack);
+        errdefer k.affine4_pack_mod.unload();
+        k.affine_n = try cuda.qlinear.AffineNKernels.resolveWithSplit(d, k.affine8_mod, k.affine_prefill_mod, k.affine4_pack_mod, @intCast(sms), cap == 121, true);
+        errdefer k.affine_n.deinit();
         k.nvfp4 = try cuda.experts.Nvfp4Experts.load(d, @intCast(sms));
         errdefer k.nvfp4.unload();
         k.fp8 = try cuda.experts.Fp8Experts.load(d, @intCast(sms));
@@ -165,6 +179,13 @@ pub const Kernels = struct {
     /// A native projection over m rows on the lane (its 128-row tile for BF16 from qmmf.prompt_rows rows).
     pub fn nativeMatmul(k: *const Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: cuda.qmmf.Weight, y: u64, part: u64, out: cuda.qmmf.Out) !void {
         return k.native_lane.matmulOut(s, x, ldx, m, w, y, out, part);
+    }
+
+    /// Any resident native projection (`qmmf` or group-32 `affine8`) over m rows into BF16 or FP32 `y`.
+    pub fn projectionMatmul(k: *const Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: @import("cuda_prompt_wt.zig").Q4, y: u64, part: u64, out: cuda.qmmf.Out) !void {
+        if (w.native) |native| return k.nativeMatmul(s, x, ldx, m, native, y, part, out);
+        if (w.affine8) |a8| return k.affine_n.matmulG32(s, x, ldx, a8, y, m, out == .f32);
+        return error.UnexpectedTensor;
     }
 
     /// TF_FLASHNEXT_PROFILE=1: each chunk's wall time (synchronized) and its host n-gram gather on stderr.
@@ -201,6 +222,10 @@ pub const Kernels = struct {
         if (k.expert_tile) |*tile| tile.unload();
         k.fp8.unload();
         k.nvfp4.unload();
+        k.affine_n.deinit();
+        k.affine4_pack_mod.unload();
+        k.affine_prefill_mod.unload();
+        k.affine8_mod.unload();
         k.native_lane.unload();
         k.batch.unload();
         k.rows.unload();

@@ -19,7 +19,7 @@ pub fn on() bool {
 
 /// Whether hc_w's read-out takes its normed rows from the writeback: native, nothing kept, 64 rows or more, unfused.
 pub fn fuses(pass: anytype, hc_w: wt.HcW, n: usize, keep: parts.HcKeep) bool {
-    return n >= 64 and hc_w.down.native != null and std.meta.eql(keep, parts.HcKeep{}) and dims == 2560 and
+    return n >= 64 and hc_w.down.isNative() and std.meta.eql(keep, parts.HcKeep{}) and dims == 2560 and
         streams == 4 and pass.tri.writebackOwned() and pass.k.forms.hc_fuse and !promptFused(pass, hc_w, n);
 }
 
@@ -56,13 +56,12 @@ pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const norm = s.norm + r0 * wide * 2;
     const act = s.act + r0 * low * 2;
     const xs_act = s.xs_act + r0 * (low / 32) * 4;
-    const down = hc_w.down.native orelse return error.UnexpectedTensor;
-    const up = hc_w.up.native orelse return error.UnexpectedTensor;
+    if (!hc_w.down.isNative() or !hc_w.up.isNative()) return error.UnexpectedTensor;
     if (n * hc_w.n_down * 4 > s.hc_part_bytes) return error.UnexpectedTensor; // one slice within hc_part (hcPartRows)
-    try pass.k.nativeMatmul(pass.stream, norm, wide, n, down, s.hc_part, s.native_part, .f32);
+    try pass.k.projectionMatmul(pass.stream, norm, wide, n, hc_w.down, s.hc_part, s.native_part, .f32);
     const inj_ptr = if (hc_w.has_inj == 1) inj else act;
     try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, 1, n, streams, low, hc_w.n_down, hc_w.has_inj);
-    try pass.k.nativeMatmul(pass.stream, act, low, n, up, s.hc_up, s.native_part, .bf16);
+    try pass.k.projectionMatmul(pass.stream, act, low, n, hc_w.up, s.hc_up, s.native_part, .bf16);
     try pass.tri.hcDenseMix(s.hc_up, norm, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, dims, streams);
 }
 

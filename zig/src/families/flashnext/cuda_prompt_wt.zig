@@ -117,6 +117,8 @@ pub const Store = struct {
     held: std.ArrayList(Held) = .empty, // as many shards as one layer's borrowed planes span (no fixed cap)
     /// Pinned upload staging for this store's loaders, grown on demand; freed by dropStaging or deinit.
     staging: ?cuda.HostBuffer = null,
+    /// GPU packer for MLX 8-bit group-32 weights, loaded on demand; freed by loaded() or deinit().
+    affine_pack: ?@import("cuda_projection.zig").Affine8Packer = null,
     /// Shards a load already opened, kept open until it ends (loaded or deinit): reopening one parses its header again.
     released: std.ArrayList(Held) = .empty,
     norm_offset: f32 = 0,
@@ -162,6 +164,7 @@ pub const Store = struct {
     }
 
     pub fn deinit(self: *Store) void {
+        @import("cuda_projection.zig").Affine8Packer.drop(&self.affine_pack);
         self.dropStaging();
         self.release();
         self.held.deinit(self.gpa);
@@ -187,6 +190,7 @@ pub const Store = struct {
 
     /// A finished load: the pinned staging freed, borrowed planes released, every open shard closed.
     pub fn loaded(self: *Store) void {
+        @import("cuda_projection.zig").Affine8Packer.drop(&self.affine_pack);
         self.dropStaging();
         self.release();
         self.closeReleased();
