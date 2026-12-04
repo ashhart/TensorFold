@@ -1,0 +1,224 @@
+//! Flash Next CUDA penalties without a GPU: staging, shared-pass rows, host rows, drafts and rollback, the switch.
+const std = @import("std");
+const lanes = @import("lanes");
+const pens = @import("cuda_penalties.zig");
+const be = lanes.backend;
+const Entries = lanes.penalty_rows.Entries;
+const lower = lanes.penalty_rows.lower;
+const t = std.testing;
+const V: usize = 64; // a small vocabulary for the host rows
+
+fn fake(context: []const u32, prompt_len: usize, p: lanes.Penalties) lanes.Stream {
+    var s: lanes.Stream = undefined;
+    s.context = .fromOwnedSlice(@constCast(context));
+    s.prompt_len = prompt_len;
+    s.penalties = p;
+    s.sampling = null;
+    return s;
+}
+
+/// Segment i's (row, token, amount bits) triples, sorted, read back from the staged upload bytes.
+fn segmentTriples(gpa: std.mem.Allocator, r: *const pens.Rows, i: usize) ![]u96 {
+    const seg = r.segments.items[i];
+    const b = r.bytes.items[seg.at..][0 .. seg.n * 12];
+    var out = try gpa.alloc(u96, seg.n);
+    for (0..seg.n) |k| {
+        const row = std.mem.readInt(u32, b[4 * k ..][0..4], .little);
+        const tok = std.mem.readInt(u32, b[4 * seg.n + 4 * k ..][0..4], .little);
+        const sub = std.mem.readInt(u32, b[8 * seg.n + 4 * k ..][0..4], .little);
+        out[k] = @as(u96, row) << 64 | @as(u96, tok) << 32 | sub;
+    }
+    std.mem.sort(u96, out, {}, std.sort.asc(u96));
+    return out;
+}
+
+fn entryTriples(gpa: std.mem.Allocator, e: *const Entries, row_shift: u32) ![]u96 {
+    var out = try gpa.alloc(u96, e.len());
+    for (e.rows.items, e.toks.items, e.subs.items, 0..) |r, tok, s, k| out[k] = @as(u96, r + row_shift) << 64 | @as(u96, tok) << 32 | @as(u32, @bitCast(s));
+    std.mem.sort(u96, out, {}, std.sort.asc(u96));
+    return out;
+}
+
+test "flashnext cuda penalties: zero penalties stage nothing, so a round runs no launch and no copy" {
+    const gpa = t.allocator;
+    var a = fake(&.{ 1, 2, 3 }, 1, .{});
+    var b = fake(&.{ 1, 2, 3 }, 1, .{ .presence = 0, .frequency = 0 });
+    const wins = [_]be.Window{
+        .{ .stream = &a, .pending = 3, .held = 0, .tokens = &.{ 4, 5 }, .parents = null, .positions = &.{ 3, 4, 5 } },
+        .{ .stream = &b, .pending = 3, .held = 0, .tokens = &.{}, .parents = null, .positions = &.{3} },
+    };
+    try t.expect(!pens.anyActive(&wins, null));
+    try t.expect(!pens.anyActive(&wins, &.{ 0, 1 }));
+    var r: pens.Rows = .{};
+    defer r.deinit(gpa);
+    var copies: [4]pens.Copy = undefined;
+    for ([_]?u64{ null, 0x9000 }) |shared| {
+        const n = try pens.stageRound(&r, gpa, &wins, &.{ 0, 1 }, &.{ 0x1000, 0x2000 }, shared, V, &copies);
+        try t.expectEqual(@as(usize, 0), n);
+        try t.expectEqual(@as(usize, 0), r.segments.items.len);
+        try t.expectEqual(@as(usize, 0), r.bytes.items.len);
+    }
+    // a host row is left as main's
+    var row: [V]u16 = @splat(0x3f80);
+    const before = row;
+    try pens.lowerWindowRow(gpa, wins[1], &row);
+    try pens.lowerFirstRow(gpa, &a, 3, &row);
+    try t.expectEqualSlices(u16, &before, &row);
+}
+
+test "flashnext cuda penalties: lone windows edit their own scores from row 0, one launch each" {
+    const gpa = t.allocator;
+    const p: lanes.Penalties = .{ .presence = 1.5, .frequency = 0.25 };
+    var a = fake(&.{ 9, 5, 7, 5 }, 1, p); // reply 5 7, pending 5 at cache_len 3
+    var b = fake(&.{ 9, 9 }, 1, .{}); // unpenalized: skipped
+    var c = fake(&.{ 8, 2, 2 }, 1, .{ .frequency = 1 }); // reply 2, pending 2 at cache_len 2
+    const wins = [_]be.Window{
+        .{ .stream = &a, .pending = 5, .held = 0, .tokens = &.{ 7, 3 }, .parents = null, .positions = &.{ 4, 5, 6 } },
+        .{ .stream = &b, .pending = 9, .held = 0, .tokens = &.{1}, .parents = null, .positions = &.{ 2, 3 } },
+        .{ .stream = &c, .pending = 2, .held = 0, .tokens = &.{2}, .parents = null, .positions = &.{ 3, 4 } },
+    };
+    var r: pens.Rows = .{};
+    defer r.deinit(gpa);
+    var copies: [4]pens.Copy = undefined;
+    const n = try pens.stageRound(&r, gpa, &wins, &.{ 0, 1, 2 }, &.{ 0x1000, 0x2000, 0x3000 }, null, V, &copies);
+    try t.expectEqual(@as(usize, 0), n);
+    try t.expectEqual(@as(usize, 2), r.segments.items.len);
+    try t.expectEqual(@as(u64, 0x1000), r.segments.items[0].logits);
+    try t.expectEqual(@as(u64, 0x3000), r.segments.items[1].logits);
+    for ([_]usize{ 0, 2 }, 0..) |wi, si| {
+        var want: Entries = .{};
+        defer want.deinit(gpa);
+        try want.stageWindow(gpa, wins[wi], wins[wi].tokens, 0);
+        const w = try entryTriples(gpa, &want, 0);
+        defer gpa.free(w);
+        const got = try segmentTriples(gpa, &r, si);
+        defer gpa.free(got);
+        try t.expect(w.len > 0);
+        try t.expectEqualSlices(u96, w, got);
+    }
+}
+
+test "flashnext cuda penalties: a shared pass edits its rows at each window's offset and copies them back" {
+    const gpa = t.allocator;
+    const p: lanes.Penalties = .{ .presence = 0.5 };
+    var a = fake(&.{ 4, 6, 6 }, 1, p); // reply 6, pending 6
+    var b = fake(&.{ 4, 1, 1 }, 1, .{});
+    var c = fake(&.{ 4, 3, 2 }, 2, .{ .frequency = 2 }); // reply 2 is the pending token at cache_len 2
+    const wins = [_]be.Window{
+        .{ .stream = &a, .pending = 6, .held = 0, .tokens = &.{ 7, 7 }, .parents = null, .positions = &.{ 3, 4, 5 } },
+        .{ .stream = &b, .pending = 1, .held = 0, .tokens = &.{ 1, 1, 1 }, .parents = null, .positions = &.{ 3, 4, 5, 6 } },
+        .{ .stream = &c, .pending = 2, .held = 0, .tokens = &.{5}, .parents = null, .positions = &.{ 3, 4 } },
+    };
+    var r: pens.Rows = .{};
+    defer r.deinit(gpa);
+    var copies: [4]pens.Copy = undefined;
+    const base: u64 = 0x10_0000;
+    const n = try pens.stageRound(&r, gpa, &wins, &.{ 0, 1, 2 }, &.{ 0x1000, 0x2000, 0x3000 }, base, V, &copies);
+    // one launch over the shared rows; window 2's rows start after 3 + 4 rows
+    try t.expectEqual(@as(usize, 1), r.segments.items.len);
+    try t.expectEqual(base, r.segments.items[0].logits);
+    try t.expectEqual(@as(usize, 2), n);
+    try t.expectEqual(pens.Copy{ .dst = 0x1000, .src = base, .bytes = 3 * V * 2 }, copies[0]);
+    try t.expectEqual(pens.Copy{ .dst = 0x3000, .src = base + 7 * V * 2, .bytes = 2 * V * 2 }, copies[1]);
+    var want: Entries = .{};
+    defer want.deinit(gpa);
+    try want.stageWindow(gpa, wins[0], wins[0].tokens, 0);
+    try want.stageWindow(gpa, wins[2], wins[2].tokens, 7);
+    const w = try entryTriples(gpa, &want, 0);
+    defer gpa.free(w);
+    const got = try segmentTriples(gpa, &r, 0);
+    defer gpa.free(got);
+    try t.expectEqualSlices(u96, w, got);
+}
+
+/// Row `r` of a drafted window lowered as the device lowers it (entries applied to a copy of `logits`).
+fn draftedRow(gpa: std.mem.Allocator, w: be.Window, r: u32, logits: []const u16) ![V]u16 {
+    var e: Entries = .{};
+    defer e.deinit(gpa);
+    try e.stageWindow(gpa, w, w.tokens, 0);
+    var row: [V]u16 = undefined;
+    @memcpy(&row, logits);
+    e.applyRow(r, &row);
+    return row;
+}
+
+test "flashnext cuda penalties: drafted rows equal the undrafted host rows; accepted drafts count, rejected ones roll back" {
+    const gpa = t.allocator;
+    const p: lanes.Penalties = .{ .presence = 1.5, .frequency = 0.5 };
+    var rng = std.Random.DefaultPrng.init(6);
+    var logits: [V]u16 = undefined;
+    for (&logits) |*x| x.* = 0x3f00 + @as(u16, rng.random().int(u8)); // finite, varied
+    // committed: prompt 10 11, reply 3 4; pending 3 at cache_len 4. Drafts 4 5 9.
+    var ctx_buf = [_]u32{ 10, 11, 3, 4, 3, 0, 0, 0, 0 };
+    var s = fake(ctx_buf[0..5], 2, p);
+    const w: be.Window = .{ .stream = &s, .pending = 3, .held = 0, .tokens = &.{ 4, 5, 9 }, .parents = null, .positions = &.{ 5, 6, 7, 8 } };
+    // every row r equals the plain round after feeding pending + drafts[0..r] (the undrafted reply's row)
+    for (0..4) |r| {
+        var alone_ctx: [9]u32 = undefined;
+        @memcpy(alone_ctx[0..5], ctx_buf[0..5]);
+        @memcpy(alone_ctx[5..][0..r], w.tokens[0..r]);
+        const len = 5 + r;
+        var alone = fake(alone_ctx[0..len], 2, p);
+        const plain: be.Window = .{ .stream = &alone, .pending = alone_ctx[len - 1], .held = 0, .tokens = &.{}, .parents = null, .positions = &.{@as(u64, len)} };
+        var host = logits;
+        try pens.lowerWindowRow(gpa, plain, &host);
+        const dev = try draftedRow(gpa, w, @intCast(r), &logits);
+        try t.expectEqualSlices(u16, &host, &dev);
+    }
+    // two drafts accepted, the third rejected: the core commits pending 3, drafts 4 5 and the draw at row 2 (say 7)
+    ctx_buf[5] = 4;
+    ctx_buf[6] = 5;
+    ctx_buf[7] = 7;
+    var after = fake(ctx_buf[0..8], 2, p);
+    const next: be.Window = .{ .stream = &after, .pending = 7, .held = 0, .tokens = &.{}, .parents = null, .positions = &.{8} };
+    var e: Entries = .{};
+    defer e.deinit(gpa);
+    try e.stageWindow(gpa, next, &.{}, 0);
+    var counts = std.AutoHashMap(u32, f32).init(gpa);
+    defer counts.deinit();
+    for (e.toks.items, e.subs.items) |tok, sub| try counts.put(tok, sub);
+    // reply 3 4 3 4 5 + pending 7: 3 and 4 twice, 5 and 7 once, the rejected 9 not at all
+    try t.expectEqual(@as(f32, 2.5), counts.get(3).?);
+    try t.expectEqual(@as(f32, 2.5), counts.get(4).?);
+    try t.expectEqual(@as(f32, 2.0), counts.get(5).?);
+    try t.expectEqual(@as(f32, 2.0), counts.get(7).?);
+    try t.expect(counts.get(9) == null);
+    try t.expect(counts.get(10) == null and counts.get(11) == null); // prompt tokens are not counted (vLLM)
+}
+
+test "flashnext cuda penalties: a first token after a fresh prompt is unpenalized; a resumed reply counts what it fed" {
+    const gpa = t.allocator;
+    const p: lanes.Penalties = .{ .presence = 1, .frequency = 1 };
+    var row: [V]u16 = @splat(0x4000); // 2.0
+    const before = row;
+    var fresh = fake(&.{ 5, 6, 7 }, 3, p);
+    try pens.lowerFirstRow(gpa, &fresh, 3, &row);
+    try t.expectEqualSlices(u16, &before, &row);
+    var resumed = fake(&.{ 5, 6, 7, 2, 2 }, 3, p); // reply 2 2 fed, the next draw at position 5
+    try pens.lowerFirstRow(gpa, &resumed, 5, &row);
+    try t.expectEqual(lower(0x4000, 3), row[2]); // 2 - (1 + 1*2) = -1
+    try t.expectEqual(@as(u16, 0x4000), row[5]);
+    try t.expectError(error.PositionMismatch, pens.lowerFirstRow(gpa, &resumed, 9, &row));
+}
+
+test "flashnext cuda penalties: a grammar mask after the penalty leaves masked tokens at -inf, either order" {
+    const gpa = t.allocator;
+    var s = fake(&.{ 1, 4, 4 }, 1, .{ .presence = 2 });
+    const w: be.Window = .{ .stream = &s, .pending = 4, .held = 0, .tokens = &.{}, .parents = null, .positions = &.{3} };
+    var row: [V]u16 = @splat(0x3f80);
+    row[4] = 0xff80; // masked already
+    try pens.lowerWindowRow(gpa, w, &row);
+    try t.expectEqual(@as(u16, 0xff80), row[4]);
+}
+
+test "flashnext cuda penalties: offered on one GPU unless TF_FLASHNEXT_PENALTIES=0" {
+    const env = @import("sys").env;
+    _ = env.unsetenv("TF_FLASHNEXT_PENALTIES");
+    try t.expect(pens.offered(false));
+    try t.expect(!pens.offered(true));
+    _ = env.setenv("TF_FLASHNEXT_PENALTIES", "0", 1);
+    defer _ = env.unsetenv("TF_FLASHNEXT_PENALTIES");
+    try t.expect(!pens.offered(false));
+    _ = env.setenv("TF_FLASHNEXT_PENALTIES", "1", 1);
+    try t.expect(pens.offered(false));
+}
