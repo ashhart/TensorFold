@@ -412,3 +412,8 @@ test "CUDA TFQ v6: MoE metadata refuses padded projections, which the MoE kernel
         m.orig_c = m.c;
     };
 }
+
+test "CUDA TFQ v6: the dense shard store is compiled with the host checks" {
+    // nothing else references it yet, and Zig compiles only what is referenced
+    std.testing.refAllDecls(@import("tfq6_store.zig").Tfp6Store);
+}
