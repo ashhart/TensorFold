@@ -350,6 +350,7 @@ pub const Ngram = struct {
     readers: [max_shards]ple_reader.Reader = undefined,
     read_mode: ple_reader.Mode = .mmap,
     warm_ahead: bool = false,
+    warm_async: bool = false,
     pool: ?*ple_pool.Pool = null, // the gather's parked workers (null: every row on the caller's thread)
     warmer: ?std.Thread = null, // warm's read-ahead thread until joined (waitWarm, deinit)
 
@@ -387,6 +388,7 @@ pub const Ngram = struct {
             } else if (@import("builtin").os.tag == .linux) .pread else .mmap;
         }
         g.warm_ahead = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_AHEAD", false);
+        g.warm_async = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WARM_ASYNC", false);
         g.scale = switch (g.format) {
             .mlx => try tableScale(gpa, io, model_dir, wm),
             .nvfp4 => try readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale_2", true),
@@ -517,6 +519,9 @@ pub const Ngram = struct {
     };
 
     pub const warmAhead = @import("cuda_ple_ahead.zig").warm;
+    pub fn warmAsync(g: *const Ngram, tokens: []const u32, from: usize, to: usize) @import("cuda_ple_ahead.zig").Ahead {
+        return @import("cuda_ple_ahead.zig").warmAsync(g, tokens, from, to);
+    }
 
     /// `embedding` for each token after `history` (moved past the chunk) into out and xs, read by up to 128 threads.
     pub fn rows(g: *const Ngram, history: []i64, tokens: []const u32, out: []u16, xs: []f32) !void {
@@ -585,13 +590,7 @@ test {
     _ = @import("cuda_ple_nvfp4_test.zig");
     _ = @import("cuda_ple_pool.zig");
     _ = @import("cuda_ple_pool_gather_test.zig");
-}
-
-test {
     _ = @import("cuda_ple_gather.zig");
-}
-
-test {
     _ = ple_reader;
     _ = ple_fp8;
     _ = @import("cuda_ple_ahead.zig");
