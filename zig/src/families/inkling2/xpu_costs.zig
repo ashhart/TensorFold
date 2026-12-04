@@ -13,12 +13,23 @@ const runs = 5;
 pub const Costs = struct {
     window: [widths]Cost = undefined,
     shared: [shared_streams.len]Cost = undefined,
+    /// How many of `shared` were timed: only the widths the slot pool can host.
+    nshared: usize = 0,
 
-    /// Times `probe.run(rows, streams)` (one forward over that many windows) with `probe.now()` in ms.
-    pub fn measure(probe: anytype) !Costs {
+    /// The shared rounds timed (empty for a pool of one slot).
+    pub fn sharedCosts(c: *const Costs) []const Cost {
+        return c.shared[0..c.nshared];
+    }
+
+    /// Times `probe.run(rows, streams)` (a forward over that many windows) in ms, up to `slots` streams.
+    pub fn measure(probe: anytype, slots: u32) !Costs {
         var c: Costs = .{};
         for (&c.window, 1..) |*w, rows| w.* = .{ .width = @intCast(rows), .ms = try best(probe, @intCast(rows), 1) };
-        for (&c.shared, shared_streams) |*s, n| s.* = .{ .width = n * shared_rows, .ms = try best(probe, shared_rows, n) };
+        for (shared_streams) |n| {
+            if (n > slots) break;
+            c.shared[c.nshared] = .{ .width = n * shared_rows, .ms = try best(probe, shared_rows, n) };
+            c.nshared += 1;
+        }
         c.settle();
         return c;
     }
@@ -26,10 +37,10 @@ pub const Costs = struct {
     /// A wider forward never costs less than a narrower one: noise in the best run is lifted to the width before.
     pub fn settle(c: *Costs) void {
         for (c.window[1..], 0..) |*w, i| w.ms = @max(w.ms, c.window[i].ms);
-        for (&c.shared) |*s| for (c.window) |w| if (w.width <= s.width) {
+        for (c.shared[0..c.nshared]) |*s| for (c.window) |w| if (w.width <= s.width) {
             s.ms = @max(s.ms, w.ms);
         };
-        for (c.shared[1..], 0..) |*s, i| s.ms = @max(s.ms, c.shared[i].ms);
+        for (@min(1, c.nshared)..c.nshared) |i| c.shared[i].ms = @max(c.shared[i].ms, c.shared[i - 1].ms);
     }
 };
 
@@ -58,12 +69,12 @@ const Fake = struct {
 test "measured costs are monotone and reach the config as timed shared rounds" {
     const a = std.testing.allocator;
     var f: Fake = .{ .jitter = true };
-    var costs = try Costs.measure(&f);
+    var costs = try Costs.measure(&f, 4);
     for (costs.window[1..], 0..) |w, i| try std.testing.expect(w.ms >= costs.window[i].ms and w.ms > 0);
-    for (costs.shared[1..], 0..) |s, i| try std.testing.expect(s.ms >= costs.shared[i].ms);
+    for (costs.shared[1..costs.nshared], 0..) |s, i| try std.testing.expect(s.ms >= costs.shared[i].ms);
     try std.testing.expectEqual(@as(u32, 8), costs.window[7].width);
     try std.testing.expectEqual(@as(u32, 32), costs.shared[2].width);
-    var cfg = try lanes.Config.init(a, .{ .exact_width = 16, .mtp = false, .speculate = true, .hidden_rows = true, .plain_share = true, .batch_rows = 32, .max_streams = 16, .streams_exact = true, .window_costs = &costs.window, .shared_costs = &costs.shared }, 16, 15);
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 16, .mtp = false, .speculate = true, .hidden_rows = true, .plain_share = true, .batch_rows = 32, .max_streams = 16, .streams_exact = true, .window_costs = &costs.window, .shared_costs = costs.sharedCosts() }, 16, 15);
     defer cfg.deinit(a);
     try std.testing.expect(!cfg.shared_costs.empty());
     try std.testing.expect(cfg.timed);
@@ -71,4 +82,17 @@ test "measured costs are monotone and reach the config as timed shared rounds" {
     try std.testing.expectEqual(@as(?f64, costs.window[3].ms), cfg.shared_costs.get(4));
     var w: u32 = 2;
     while (w <= 32) : (w += 1) try std.testing.expect(cfg.shared_costs.get(w).? >= cfg.shared_costs.get(w - 1).?);
+}
+
+test "a small pool times only the shared rounds it can host" {
+    const a = std.testing.allocator;
+    for ([_]u32{ 1, 2, 3 }) |slots| {
+        var f: Fake = .{};
+        var costs = try Costs.measure(&f, slots);
+        try std.testing.expectEqual(@as(usize, slots - 1), costs.nshared);
+        for (costs.sharedCosts()) |s| try std.testing.expect(s.width <= slots * 8);
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 16, .mtp = false, .speculate = true, .hidden_rows = true, .plain_share = true, .batch_rows = 32, .max_streams = slots, .streams_exact = true, .window_costs = &costs.window, .shared_costs = costs.sharedCosts() }, 16, 15);
+        defer cfg.deinit(a);
+        try std.testing.expect(cfg.timed);
+    }
 }
