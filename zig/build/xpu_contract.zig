@@ -128,6 +128,8 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const inkling2 align(8) = @embedFile("inkling2_attention.bin").*;
         \\pub const inkling2_glue align(8) = @embedFile("inkling2_glue.bin").*;
         \\pub const inkling2_glue_tiny align(8) = @embedFile("inkling2_glue_tiny.bin").*;
+        \\pub const inkling2_attention_tiny_sliding align(8) = @embedFile("inkling2_attention_tiny_sliding.bin").*;
+        \\pub const inkling2_attention_tiny_global align(8) = @embedFile("inkling2_attention_tiny_global.bin").*;
         \\pub const contract_inkling2_glue_upstream align(8) = @embedFile("contract_inkling2_glue_upstream.bin").*;
         \\pub const contract_inkling2_glue_c_sum align(8) = @embedFile("contract_inkling2_glue_c_sum.bin").*;
         \\pub const contract_inkling2_glue_c_round align(8) = @embedFile("contract_inkling2_glue_c_round.bin").*;
@@ -201,6 +203,30 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         },
     }) });
     b.step("tf-inkling2-state-check", "Build the Inkling 2 stream-state check for a card: a snapshot restored byte for byte").dependOn(&b.addInstallArtifact(state_exe, .{}).step);
+    const run_core = @import("inkling2_xpu.zig").fullCore(b, target);
+    const run_xpu = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    run_xpu.addOptions("kernel_options", options);
+    run_xpu.addImport("ze", ze);
+    run_xpu.addImport("core", run_core);
+    const family = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/xpu_run.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = run_core }},
+    });
+    const forward_exe = b.addExecutable(.{ .name = "tf-inkling2-forward-xpu", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/inkling2_forward_run.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "xpu", .module = run_xpu },
+            .{ .name = "xpu_contract_images", .module = images },
+            .{ .name = "inkling2_run", .module = family },
+        },
+    }) });
+    b.step("tf-inkling2-forward-xpu", "Build the Inkling 2 forward driver for a card (smoke and the fidelity bar)").dependOn(&b.addInstallArtifact(forward_exe, .{}).step);
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
         .target = target,
@@ -302,6 +328,8 @@ const contract_images = [_]Source{
     .{ .name = "contract_merge_upstream", .path = "zig/kernels/xpu/contract_merge_upstream.cl" },
     .{ .name = "contract_gate_controls", .path = "zig/kernels/xpu/contract_gate_controls.cl" },
     .{ .name = "inkling2_attention", .path = ink2 ++ "attention.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h", ink2 ++ "attention_fold.h" }, .options = cr },
+    .{ .name = "inkling2_attention_tiny_sliding", .path = ink2 ++ "attention.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h", ink2 ++ "attention_fold.h" }, .options = cr ++ " -DHEADS=4 -DKVH=2 -DEXTENT=128" },
+    .{ .name = "inkling2_attention_tiny_global", .path = ink2 ++ "attention.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h", ink2 ++ "attention_fold.h" }, .options = cr ++ " -DHEADS=4 -DKVH=2 -DEXTENT=256" },
     .{ .name = "contract_inkling2_upstream", .path = "zig/kernels/xpu/contract_inkling2_upstream.cl", .inputs = &.{"zig/kernels/xpu/contract_inkling2_upstream_body.cl"}, .options = cr },
     .{ .name = "inkling2_glue", .path = ink2 ++ "glue.cl", .inputs = &.{ ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr },
     .{ .name = "inkling2_glue_tiny", .path = ink2 ++ "glue.cl", .inputs = &.{ ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr ++ " -DHIDDEN=256 -DKV_WIDTH=256" },
