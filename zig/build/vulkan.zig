@@ -59,6 +59,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .imports = &.{
             .{ .name = "vulkan", .module = module(b, b.graph.host, .debug, ctx.o) },
             .{ .name = "core", .module = coreModule(b, b.graph.host, .debug) },
+            .{ .name = "hybrid_ngram", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = b.graph.host }) },
+            .{ .name = "hybrid_graph", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = b.graph.host }) },
         },
     }) });
     ctx.host.dependOn(&b.addRunArtifact(model_host_tests).step);
