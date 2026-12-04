@@ -24,18 +24,31 @@ test "cuda.open refuses each flag a registered family does not serve, with that 
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var refused: usize = 0;
-    inline for (cuda.registry, 0..) |F, i| for (asks) |ask| {
-        var o = ask;
-        o.model_type = F.model_type;
+    inline for (cuda.registry, 0..) |F, i| {
+        var refused: usize = 0;
+        for (asks) |ask| {
+            var o = ask;
+            o.model_type = F.model_type;
+            if (comptime @hasDecl(F, "ranks")) o.tp = F.ranks;
+            const f = family_memory.familyOpen(F, o);
+            if (!takes(i, o) or try refusals.place(F, a, f) != null) continue;
+            // backend-wide refusals come first
+            const why = refusals.backend(o) orelse refusals.family(F, f) orelse continue;
+            var problem: []const u8 = "";
+            try std.testing.expect(try cuda.open(a, std.testing.allocator, std.testing.io, o, &problem) == null);
+            try std.testing.expectEqualStrings(why, problem);
+            refused += 1;
+        }
+        if (refused == 0) std.log.warn("{s} refused none of the flags", .{F.model_type});
+        try std.testing.expect(refused > 0); // each family refuses at least one of these flags
+    }
+}
+
+test "a family's own --tp reaches it, and an open without --tp reaches its model_type's family that names no ranks" {
+    inline for (cuda.registry, 0..) |F, i| {
+        var o: api.Open = .{ .dir = "/missing-refusal-test-checkpoint", .model_type = F.model_type };
         if (comptime @hasDecl(F, "ranks")) o.tp = F.ranks;
-        const f = family_memory.familyOpen(F, o);
-        if (!takes(i, o) or try refusals.place(F, a, f) != null) continue;
-        const why = refusals.backend(o) orelse refusals.family(F, f) orelse continue; // backend-wide refusals come first
-        var problem: []const u8 = "";
-        try std.testing.expect(try cuda.open(a, std.testing.allocator, std.testing.io, o, &problem) == null);
-        try std.testing.expectEqualStrings(why, problem);
-        refused += 1;
-    };
-    try std.testing.expect(refused >= cuda.registry.len); // every family refuses at least one of these flags
+        if (!takes(i, o)) std.log.warn("{s} at registry index {d} is never opened", .{ F.model_type, i });
+        try std.testing.expect(takes(i, o));
+    }
 }
