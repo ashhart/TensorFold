@@ -6,6 +6,7 @@ const prompt = @import("cuda_prompt.zig");
 const gdn = @import("cuda_gdn.zig");
 const Draft = @import("cuda_mtp_draft.zig").Draft;
 const window_graph = @import("cuda_window_graph.zig");
+const loop_graphs = @import("cuda_loop_graphs.zig");
 const std = @import("std");
 
 fn cint(v: usize) c_int {
@@ -25,11 +26,29 @@ pub fn lateRoll(o: anytype, seq: *prompt.Seq, d: *Draft, keep: usize) !void {
     t.j[n] = .{ .win = seq.tail.ptr, .hist = d.saved.ptr + d.layout.tail_at, .rows = d.saved.ptr + d.layout.nrow_at, .stride = @intCast(wt.wide), .taps = @intCast(wt.ple_tail_n), .c = @intCast(wt.wide) };
     n += 1;
     t.n = @intCast(n);
+    try rollJobs(o, &t, keep);
+    // --loop-adapter: each extra pass's DeltaNet slots past linear_n move on the same way (their own saved rows)
+    if (d.loop) |*x| {
+        var u: parts.RollJobs = .{};
+        for (0..x.slots.len) |j| {
+            const lk = x.keepOf(j);
+            u.j[@intCast(u.n)] = .{ .win = seq.conv[wt.linear_n + j].ptr, .hist = lk.hist, .rows = lk.proj, .stride = @intCast(gdn.proj_width), .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim) };
+            u.n += 1;
+            if (u.n == parts.roll_jobs_max or j + 1 == x.slots.len) {
+                try rollJobs(o, &u, keep);
+                u = .{};
+            }
+        }
+    }
+}
+
+fn rollJobs(o: anytype, t: *const parts.RollJobs, keep: usize) !void {
+    if (t.n == 0) return;
     var a: cuda.Args = .{};
-    a.add(t);
+    a.add(t.*);
     a.add(cint(keep));
     const widest = @max(gdn.conv_dim, wt.wide);
-    try cuda.launch.launch(o.e.batch_k.late_roll, .{ .grid = .{ .x = @intCast((widest + 255) / 256), .y = @intCast(n) }, .block = .{ .x = 256 } }, o.e.stream.*, &a);
+    try cuda.launch.launch(o.e.batch_k.late_roll, .{ .grid = .{ .x = @intCast((widest + 255) / 256), .y = @intCast(t.n) }, .block = .{ .x = 256 } }, o.e.stream.*, &a);
 }
 
 /// The kept rows replayed on the window's start state (device work alone: a graph holds it).
@@ -82,9 +101,15 @@ pub fn replay(e: *prompt.Engine, s: *parts.Scratch, seq: *prompt.Seq, d: *Draft,
 
 /// `r` (no collective runs in it) as the engine's rollback graph for these buffers and rows, or eagerly when off.
 pub fn graphed(e: anytype, s: *const parts.Scratch, seq: anytype, d: anytype, keep: usize, r: anytype) !void {
-    // --loop-adapter: the key holds the base slots only, so its extra slots' replays run eagerly
-    if (!window_graph.enabled() or looped(d)) return r.run();
-    const key: window_graph.RollbackKey = .init(seq, d, keep, s);
+    if (!window_graph.enabled()) return r.run();
+    var key: window_graph.RollbackKey = .init(seq, d, keep, s);
+    // --loop-adapter: the extra slots' states are in the key already; each extra pass's Keep (saved rows) joins it
+    if (looped(d)) {
+        if (!loop_graphs.graphsOn()) return r.run();
+        var g: loop_graphs.Digest = .{};
+        g.keep(&d.keep);
+        key = loop_graphs.extend(key, g.final());
+    }
     try e.graphs.rollback.run(e.gpa, e.stream.*, key, r);
 }
 
