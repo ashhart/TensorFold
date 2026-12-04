@@ -144,4 +144,6 @@ test {
 
 test {
     _ = @import("tfq3_row_signs_test.zig");
+    // the TFQ6 expert layout's own checks; tfq6_format.zig has its own step
+    _ = tfq6_moe_layout;
 }
