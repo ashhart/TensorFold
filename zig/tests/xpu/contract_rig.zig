@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0, dsp, dsp_up, probe_dsp, ds_sum, ds_add, ds_silu, ds_gate, ds_tie, ds_merge, ds_math, vit, vit_kblock, vit_round, vit_sum, vit_score, vit_sign, vit_merge, vit_pos, vit_probe };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine, experts_scatter, loop, loop_up, probe_loop, l_sum, l_part, l_block, l_round, l_recip, l_score, l_state, l_term, l_math, l_cr0, dsp, dsp_up, probe_dsp, ds_sum, ds_add, ds_silu, ds_gate, ds_tie, ds_merge, ds_math, vit, vit_kblock, vit_round, vit_sum, vit_score, vit_sign, vit_merge, vit_pos, vit_probe, tiny_s, tiny_g, up_tiny_s, up_tiny_g, ctl_tiny_g };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -29,6 +29,11 @@ pub fn blob(i: Image) []const u8 {
         .inkling2 => &images.inkling2,
         .inkling2_upstream => &images.inkling2_upstream,
         .inkling2_controls => &images.inkling2_controls,
+        .tiny_s => &images.inkling2_attention_tiny_sliding,
+        .tiny_g => &images.inkling2_attention_tiny_global,
+        .up_tiny_s => &images.contract_inkling2_upstream_tiny_sliding,
+        .up_tiny_g => &images.contract_inkling2_upstream_tiny_global,
+        .ctl_tiny_g => &images.contract_inkling2_controls_tiny_global,
         .builtins => &images.contract_probe,
         .probe_glue => &images.contract_probe_glue,
         .prep_rsqrt => &images.contract_inkling2_prep_rsqrt,
@@ -112,6 +117,7 @@ pub const Dev = struct {
     inkling2: xpu.Module,
     inkling2_upstream: xpu.Module,
     inkling2_controls: xpu.Module,
+    tiny: [5]xpu.Module, // Mini-tiny's attention images (sliding, global), their frozen baselines, the global control
     builtins: xpu.Module,
     probe_glue: xpu.Module,
     prep_rsqrt: xpu.Module,
@@ -187,6 +193,7 @@ pub const Dev = struct {
         self.inkling2 = try self.load(.inkling2);
         self.inkling2_upstream = try self.load(.inkling2_upstream);
         self.inkling2_controls = try self.load(.inkling2_controls);
+        inline for (.{ .tiny_s, .tiny_g, .up_tiny_s, .up_tiny_g, .ctl_tiny_g }, 0..) |im, i| self.tiny[i] = try self.load(im);
         self.loop = try self.load(.loop);
         self.loop_up = try self.load(.loop_up);
         self.probe_loop = try self.load(.probe_loop);
@@ -283,6 +290,7 @@ pub const Dev = struct {
         self.probe_loop.unload();
         self.loop_up.unload();
         self.loop.unload();
+        for (&self.tiny) |*m| m.unload();
         self.inkling2_controls.unload();
         self.inkling2_upstream.unload();
         self.inkling2.unload();
@@ -315,6 +323,7 @@ pub const Dev = struct {
             .inkling2 => &self.inkling2,
             .inkling2_upstream => &self.inkling2_upstream,
             .inkling2_controls => &self.inkling2_controls,
+            .tiny_s, .tiny_g, .up_tiny_s, .up_tiny_g, .ctl_tiny_g => &self.tiny[@backingInt(i) - @backingInt(Image.tiny_s)],
             .builtins => &self.builtins,
             .probe_glue => &self.probe_glue,
             .prep_rsqrt => &self.prep_rsqrt,
