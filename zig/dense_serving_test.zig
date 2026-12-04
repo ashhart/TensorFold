@@ -20,8 +20,8 @@ test "dense serving: owned CUDA images retain their reviewed lane and decode byt
     try std.testing.expectEqualStrings("e3724114b87cae6f6f761b2f86357f05b1693d84a0233e4d58ce46349fa853f6", &hash(@embedFile("kernels/cuda/qmm_prefill.cu")));
     // #2620: state kernels in qwen35_gdn.cuh/qwen35_slots.cuh, main's and _table; KIA14 all_rows; #4706 TF_QWEN_PDL
     try std.testing.expectEqualStrings("bc3361568b0526ab79ad432a837c83645936c761ea19a4284609fdacd827ec5e", &hash(@embedFile("kernels/cuda/qwen35.cu")));
-    // #2620's bytes: the state table entries and forward_states (SEG_STATES); main's kernels' SASS unchanged
-    try std.testing.expectEqualStrings("85cf7a5dd5aff724da5bcf1bf76d7bf8762a5ae8a0df5adebd0636c2f37dd949", &hash(@embedFile("kernels/cuda/qwen35.cuh")));
+    // #2620's bytes: the state table entries, forward_states (SEG_STATES) and log_row_at; main's SASS unchanged
+    try std.testing.expectEqualStrings("1c46adf3c9d7bb35336bb039143adfd6ad5b91e7cc0cd3332589ab51fe6f7c68", &hash(@embedFile("kernels/cuda/qwen35.cuh")));
     // 67711a6aa7's bytes: the opt-in DSpine draft kernels (#2633); default serving unchanged
     try std.testing.expectEqualStrings("df06cb0ef07d12ca2296f7d1691678d0649a148f4abcbb3cb69f0d839e45295c", &hash(@embedFile("kernels/cuda/qwen35_draft.cu")));
     // #2620: apply, apply_pend and conv moved to qwen35_keep_state.cuh, included as main's and as _table copies
