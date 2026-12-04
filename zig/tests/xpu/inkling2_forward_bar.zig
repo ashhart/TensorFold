@@ -237,6 +237,35 @@ pub fn taps(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: [
         std.debug.print("G4 {s} tap {d}: rms relative error {d:.4}, worst row {d:.4}; windows of 64 = steps of 1: {s}\n", .{ prompt, t, @sqrt(num / den), worst, if (eq) "byte-identical" else "DIFFER" });
     }
     if (!same) return error.TapsDiffer;
+    // OPEN-1: each of our taps against every dump there is; the tap's own must be clearly the closest
+    const all = [_][]const u8{ "hidden_visit00_in.npy", "hidden_visit05_in.npy", "hidden_visit06_in.npy", "hidden_visit17_in.npy", "hidden_visit18_in.npy", "hidden_visit23_in.npy", "hidden_visit41_in.npy", "hidden_visit47_in.npy", "hidden_final_norm_out.npy" };
+    var placed = true;
+    for (0..4) |t| {
+        std.debug.print("G4 {s} our tap {d} against:", .{ prompt, t });
+        var own: f64 = std.math.inf(f64);
+        var other: f64 = std.math.inf(f64);
+        for (all) |nm| {
+            const want = npyF32(gpa, io, ref, prompt, nm) catch continue;
+            defer gpa.free(want);
+            var num: f64 = 0;
+            var den: f64 = 0;
+            for (0..n * h) |i| {
+                const got: f32 = @bitCast(@as(u32, std.mem.readInt(u16, win[t][2 * i ..][0..2], .little)) << 16);
+                const d: f64 = got - want[i];
+                num += d * d;
+                den += @as(f64, want[i]) * want[i];
+            }
+            const err = @sqrt(num / den);
+            if (std.mem.eql(u8, nm, names[t])) own = err else other = @min(other, err);
+            std.debug.print(" {s} {d:.3}", .{ nm["hidden_".len .. nm.len - 4], err });
+        }
+        std.debug.print("\n", .{});
+        if (!(own < other)) {
+            std.debug.print("G4 {s} our tap {d}: its own dump {d:.3} is not the strictly closest ({d:.3})\n", .{ prompt, t, own, other });
+            placed = false;
+        }
+    }
+    if (!placed) return error.TapPlacement;
 }
 
 pub fn run(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: []const i32) !void {
