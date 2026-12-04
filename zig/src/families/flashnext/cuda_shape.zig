@@ -1,0 +1,167 @@
+//! The Flash Next CUDA geometry as one comptime `Shape`, the single source for the old per-file constants.
+
+const std = @import("std");
+
+pub const Shape = struct {
+    /// `num_hidden_layers`
+    layers: usize,
+    /// `hidden_size`
+    dims: usize,
+    /// `hc_count`: streams a layer runs (the hyper-connection width is `streams * dims`).
+    streams: usize,
+    /// `hc_lowrank`
+    low: usize,
+    /// `vocab_size`
+    vocab: usize,
+    /// `num_experts`
+    experts: usize,
+    /// `moe_intermediate_size`
+    moe_w: usize,
+    /// `num_attention_heads`
+    q_heads: usize,
+    /// `num_key_value_heads`
+    kv_heads: usize,
+    /// `head_dim`
+    head_dim: usize,
+    /// `indexer_n_heads`
+    index_heads: usize,
+    /// `indexer_head_dim`
+    index_dim: usize,
+    /// A row's indexer keeps this many best blocks (of `index_ratio` keys each).
+    index_top: usize,
+    /// `indexer_compress_ratio`
+    index_ratio: usize,
+    /// `max_position_embeddings`
+    window: usize,
+    /// The PLE layer's index (`ple_layer_ids[0] - 1`).
+    ple_layer: usize,
+    /// `linear_num_key_heads`
+    nk: usize,
+    /// `linear_num_value_heads`
+    nv: usize,
+    /// `linear_key_head_dim`
+    dk: usize,
+    /// `linear_value_head_dim`
+    dv: usize,
+    /// `linear_conv_kernel_dim`
+    taps: usize,
+    /// `num_experts_per_tok`
+    top_k: usize,
+    /// `shared_expert_intermediate_size`
+    shared: usize,
+    /// `rms_norm_eps`, as the kernels take it (fp32).
+    eps: f32,
+
+    // derived widths, one value per checkpoint
+
+    wide: usize, // `streams * dims`
+    linear_n: usize, // linear-attention layers: `layer % 4 != 3`
+    attn_n: usize, // full-attention layers: `layer % 4 == 3`
+    slots: usize, // routed experts a row keeps, plus the shared expert: `top_k + 1`
+    half: usize, // `head_dim / 8`: the rotated share (64 of 256) as pairs
+    state_n: usize, // one layer's DeltaNet state: `nv * dv * dk`
+    conv_dim: usize, // DeltaNet conv channels: `2 * nk * dk + nv * dv`
+    proj_width: usize, // a DeltaNet projection row: `conv_dim + nv * dv + 2 * nv`
+    value_dim: usize, // a DeltaNet output row: `nv * dv`
+    groups: usize, // `value_dim / 32` (qmm.group)
+    proj_n: usize, // an attention projection row: `(2q + 2kv) * head_dim + index_heads * index_dim + index_dim`
+    out_k: usize, // an attention output row: `q_heads * head_dim`
+    index_idw: usize, // a row's key list: `index_top * index_ratio + index_ratio`
+    dense_keys: usize, // keys a dense row reads before selection: `(index_top + 1) * index_ratio - 1`
+    nch: usize, // attention chunks: 2,048 selected keys plus a tail, in 512-key chunks
+    dense_nch: usize, // dense attention chunks: 2,051 keys in 512-key chunks
+    block_bytes: usize, // one expert block's words × 4 (the block-FP8 128×128 tile)
+    tile: usize, // expert tiling
+    inj_stride: usize, // the block inject's per-row stride
+    wts_stride: usize, // the learned weights' per-row stride
+    ple_tail_n: usize, // n-gram tail rows
+    hc_sk: usize, // the hyper-connection read-out's K slices
+    out_sk: usize, // the output projection's K slices
+
+    /// Asserts every derived field still follows its formula, so a hand-edited value fails to compile.
+    pub fn verify(s: Shape) void {
+        std.debug.assert(s.wide == s.streams * s.dims);
+        std.debug.assert(s.linear_n == s.layers - s.layers / 4);
+        std.debug.assert(s.attn_n == s.layers / 4);
+        std.debug.assert(s.slots == s.top_k + 1);
+        std.debug.assert(s.half == s.head_dim / 8);
+        std.debug.assert(s.state_n == s.nv * s.dv * s.dk);
+        std.debug.assert(s.conv_dim == 2 * s.nk * s.dk + s.nv * s.dv);
+        std.debug.assert(s.proj_width == s.conv_dim + s.nv * s.dv + 2 * s.nv);
+        std.debug.assert(s.value_dim == s.nv * s.dv);
+        std.debug.assert(s.groups * 32 == s.value_dim);
+        std.debug.assert(s.proj_n == (2 * s.q_heads + 2 * s.kv_heads) * s.head_dim + s.index_heads * s.index_dim + s.index_dim);
+        std.debug.assert(s.out_k == s.q_heads * s.head_dim);
+        std.debug.assert(s.index_idw == s.index_top * s.index_ratio + s.index_ratio);
+        std.debug.assert(s.dense_keys == (s.index_top + 1) * s.index_ratio - 1);
+    }
+};
+
+/// Flash Next 125B-A5B (`qwen4_exp`): today's constants, so a build that selects this set is bit-identical.
+pub const flashnext: Shape = .{
+    .layers = 48,
+    .dims = 2560,
+    .streams = 4,
+    .low = 320,
+    .vocab = 248320,
+    .experts = 512,
+    .moe_w = 640,
+    .q_heads = 24,
+    .kv_heads = 2,
+    .head_dim = 256,
+    .index_heads = 4,
+    .index_dim = 128,
+    .index_top = 512,
+    .index_ratio = 4,
+    .window = 262144,
+    .ple_layer = 1,
+    .nk = 16,
+    .nv = 48,
+    .dk = 128,
+    .dv = 128,
+    .taps = 4,
+    .top_k = 10,
+    .shared = 640,
+    .eps = 1e-6,
+    .wide = 10240,
+    .linear_n = 36,
+    .attn_n = 12,
+    .slots = 11,
+    .half = 32,
+    .state_n = 786432,
+    .conv_dim = 10240,
+    .proj_width = 16480,
+    .value_dim = 6144,
+    .groups = 192,
+    .proj_n = 13952,
+    .out_k = 6144,
+    .index_idw = 2052,
+    .dense_keys = 2051,
+    .nch = 5,
+    .dense_nch = 3,
+    .block_bytes = 640,
+    .tile = 16,
+    .inj_stride = 16,
+    .wts_stride = 48,
+    .ple_tail_n = 9,
+    .hc_sk = 32,
+    .out_sk = 8,
+};
+
+comptime {
+    flashnext.verify();
+}
+
+test "flashnext's derived widths follow their formulas" {
+    const s = flashnext;
+    s.verify();
+    try std.testing.expectEqual(@as(usize, 2560), s.dims);
+    try std.testing.expectEqual(@as(usize, 48), s.layers);
+    try std.testing.expectEqual(@as(usize, 512), s.experts);
+    try std.testing.expectEqual(@as(usize, 10), s.top_k);
+    try std.testing.expectEqual(@as(usize, 640), s.shared);
+    try std.testing.expectEqual(@as(usize, 11), s.slots);
+    try std.testing.expectEqual(@as(usize, 48), s.nv);
+    try std.testing.expectEqual(@as(usize, 16), s.nk);
+    try std.testing.expectEqual(@as(usize, 786432), s.state_n);
+}
