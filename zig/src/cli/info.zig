@@ -1,5 +1,6 @@
 //! The `info` command: one checkpoint's family, format, context, weights size and memory floor or startup budget.
 const std = @import("std");
+const info_qwen4 = @import("info_qwen4.zig");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const core = @import("core");
@@ -68,7 +69,7 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
     defer if (bytes) |b| a.free(b);
     const model_type = hub.modelType(a, io, dir);
     if (std.mem.eql(u8, model_type, "qwen4_exp")) {
-        if (bytes) |b| if (try @import("info_qwen4.zig").report(a, io, out, dir, b)) |code| return code;
+        if (bytes) |b| if (try info_qwen4.report(a, io, out, dir, b)) |code| return code;
     }
     const family = hub.family(model_type) orelse {
         try out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ model, model_type });
@@ -599,6 +600,11 @@ test "info prints family, nested context and stored weights for packed Qwen4 exp
     try std.testing.expectEqual(@as(u8, 0), try run(a, io, &output.writer, null, null, dir));
     for ([_][]const u8{ "Qwen4 MoE (qwen4_moe)", "TFQ5 (2 TFP5 routed-expert shards)", "context: 1048576", "(37 bytes)", "startup budget: not priced" }) |line|
         try std.testing.expect(has(output.written(), line));
+
+    try tmp.dir.deleteFile(io, "ngram.safetensors");
+    var missing: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 1), try run(a, io, &missing.writer, null, null, dir));
+    try std.testing.expect(has(missing.written(), "ngram.safetensors: FileNotFound"));
 
     try tmp.dir.writeFile(io, .{ .sub_path = "moe_L01.tffp5", .data = "TFP5" });
     var truncated: std.Io.Writer.Allocating = .init(a);
