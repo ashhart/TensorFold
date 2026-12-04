@@ -1,4 +1,6 @@
 """Offline compiler-glue controls and Metal manifest compilation; no GPU is opened."""
+from __future__ import annotations
+
 from pathlib import Path
 import re
 import subprocess
