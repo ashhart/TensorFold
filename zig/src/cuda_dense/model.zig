@@ -103,6 +103,7 @@ pub const Model = struct {
     pub fn fastSplitZ(m: *const Model, rows: usize, max_limit: usize) usize {
         const kvh = @max(m.g.kv_heads, 1);
         const base = @max(rows * kvh, 1);
+        // Cap rows * kv_heads * z at 512 blocks (~4-8 waves across 64-128 SM GPUs) to avoid oversplitting.
         var cap: usize = chunk_blocks;
         while (cap > 1 and base * cap > 512) cap >>= 1;
         const want = (max_limit + 127) / 128;
