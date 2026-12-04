@@ -152,8 +152,7 @@ pub const Fit = struct {
     /// Positions one stream may hold in what the weights and `scratch` leave of `room`, or 0.
     pub fn window(room: u64, weights_bytes: u64, scratch: u64, token: u64, stream: u64) u64 {
         const fixed = weights_bytes + scratch + stream;
-        if (fixed >= room) return 0;
-        return if (token == 0) std.math.maxInt(u64) else (room - fixed) / token;
+        return if (fixed >= room or token == 0) 0 else (room - fixed) / token;
     }
 };
 

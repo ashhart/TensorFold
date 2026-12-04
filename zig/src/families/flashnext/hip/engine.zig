@@ -138,7 +138,7 @@ pub const Engine = struct {
         const map = try weightMapOf(e.keep.allocator(), io, dir);
         const mtp_root: ?[]const u8 = if (e.cfg.mtp.layers > 0 and index.mtpPresent(map)) index.mtpRoot(map) else null;
         if (e.cfg.mtp.layers > 0 and mtp_root == null)
-            std.log.info("Flash Next HIP: config declares MTP layers, but index has no mtp.* tensors; serving without MTP drafting", .{});
+            std.log.warn("Flash Next HIP: config declares MTP layers, but index has no mtp.* tensors; serving without MTP drafting", .{});
         e.weights = try loader.load(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, mtp_root);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
