@@ -414,3 +414,7 @@ test "TFQ5: two mixed-rate tensors' row-block tables may not partly share bytes;
     _ = try tfq5.mixed.validateRowblkMeta(inside, a_off + 8, 1024, 128, 256 * 52);
     try std.testing.expectError(error.Tfq5SharedTable, tfq5.validateTfp5Shard(inside));
 }
+
+test {
+    _ = @import("tfq5_moe_format_test.zig");
+}
