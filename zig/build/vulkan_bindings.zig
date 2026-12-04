@@ -30,9 +30,15 @@ fn widthsFromSource(a: std.mem.Allocator, src: []const u8, count: usize, act_f32
             }
         }
         const idx = binding orelse continue;
-        if (idx >= w.len) continue;
         if (std.mem.indexOf(u8, line, "values[]") == null) continue;
-        const ty = std.mem.trim(u8, line[0 .. std.mem.indexOf(u8, line, " ") orelse line.len], " ");
+        if (idx >= w.len) @panic("bindingWidths: a binding index is out of range");
+        // The element type is the whitespace-delimited token immediately
+        // before `values[]`; qualifiers or tab separators on the left do not
+        // corrupt it.
+        const vat = std.mem.indexOf(u8, line, "values[]").?;
+        var ty: []const u8 = "";
+        var tit = std.mem.tokenizeAny(u8, line[0..vat], " \t");
+        while (tit.next()) |tok| ty = tok;
         w[idx] = if (std.mem.eql(u8, ty, "ACT_TYPE"))
             (if (act_f32) 4 else 2)
         else if (std.mem.eql(u8, ty, "uint16_t") or std.mem.eql(u8, ty, "int16_t") or std.mem.eql(u8, ty, "float16_t")) 2 else if (std.mem.eql(u8, ty, "uint8_t") or std.mem.eql(u8, ty, "int8_t")) 1 else 4; // float, uint, int, vector types
@@ -68,12 +74,14 @@ test "binding parse: multi-digit and spacing variants map widths to the right sl
         \\layout(set = 0, binding  =  4) buffer Biases {
         \\  float values[];
         \\};
-    ;
+        \\layout(set = 0, binding = 5) readonly buffer Tabbed {
+        \\
+    ++ "\treadonly uint8_t values[];\n};\n";
     // Binding 10 is beyond the queried range but must not corrupt slot 1 the way a single-digit parse did.
-    const got = widthsFromSource(a, src, 5, false);
-    try std.testing.expectEqualStrings("2, 4, 1, 2, 4", got);
-    const got_f32 = widthsFromSource(a, src, 5, true);
-    try std.testing.expectEqualStrings("2, 4, 1, 4, 4", got_f32);
+    const got = widthsFromSource(a, src, 6, false);
+    try std.testing.expectEqualStrings("2, 4, 1, 2, 4, 1", got);
+    const got_f32 = widthsFromSource(a, src, 6, true);
+    try std.testing.expectEqualStrings("2, 4, 1, 4, 4, 1", got_f32);
 }
 
 /// Compiles the probe's qmm.comp at act_f32 into files and returns a module exposing qmm (SPIR-V) and binding_bytes.
@@ -87,4 +95,3 @@ pub fn probeQmm(b: *std.Build, glslang: []const u8, files: *std.Build.Step.Write
     const src = b.fmt("pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\npub const binding_bytes = [_]u32{{ {s} }};\n", .{widths(b, b.allocator, "zig/kernels/vulkan/qmm.comp", 5, act_f32)});
     return b.createModule(.{ .root_source_file = files.add("shaders.zig", src) });
 }
-
