@@ -63,6 +63,7 @@ pub fn Experts(comptime C: type) type {
             const rows = x.rows;
             const width = g.c.hidden;
             const top: u32 = @intCast(g.c.top_k);
+            if (layer >= s.layers.items.len) return error.Qwen4RouterShape;
             const in = try bind(x, rows, width, .bf16);
             const scores = try bind(logits, rows, moe_quant.experts, .bf16);
             const ids = try bind(picks, rows, top, .i32);
