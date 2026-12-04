@@ -434,7 +434,7 @@ fn object(b: *std.Build, ocloc: []const u8, device: []const u8, src: Source) std
 const ExpImage = struct { name: []const u8, part: []const u8, tile: []const u8, nin: u32, nout: u32, ctl: u32, mx: bool };
 
 /// The contract geometries: hidden and expert width of Mini, and a small one on the same tiles.
-const exp_geometries = [_]struct { []const u8, u32, u32 }{ .{ "mini", 2304, 1152 }, .{ "tiny", 512, 256 } };
+const exp_geometries = [_]struct { []const u8, u32, u32 }{ .{ "mini", 2304, 1152 }, .{ "tiny", 512, 256 }, .{ "ckpt", 256, 256 } };
 
 /// A kernel: short name, part, tile kind, MXFP8; then the planted builds on the small geometry.
 const exp_kernels = [_]struct { []const u8, []const u8, []const u8, bool }{
