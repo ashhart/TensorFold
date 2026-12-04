@@ -178,20 +178,22 @@ test "borrowed spill: a nontransient family still defers an eviction-only save" 
     try t.expectEqual(@as(u64, 1), x.r.counts.writes);
 }
 
-/// The same-name keep's own handshake, so the test does not depend on `Keep`'s fields as main evolves.
+/// The same-name keep's own handshake; the wait event is heard from the data path, not a scheduler guess.
 const SameKeep = struct {
     x: *fixture.Fixture,
     tokens: []const u32,
-    entered: std.atomic.Value(bool) = .init(false),
-    done: std.atomic.Value(bool) = .init(false),
+    waiting: std.atomic.Value(bool) = .init(false),
     err: ?anyerror = null,
+    heard: notes.Heard = .{},
 
     fn run(k: *SameKeep) void {
-        k.entered.store(true, .release);
+        k.heard.signal = &k.waiting;
+        k.heard.signal_text = "waiting for the earlier write";
+        notes.sink = &k.heard;
+        defer notes.sink = null;
         k.x.keep(k.tokens, 1000) catch |err| {
             k.err = err;
         };
-        k.done.store(true, .release);
     }
 };
 
@@ -222,15 +224,13 @@ test "borrowed spill: a same-name keep waits for the older write instead of losi
     x.s.remove(0); // A leaves RAM; its write in flight will fail after release
     var keep: SameKeep = .{ .x = x, .tokens = &tokens };
     const thread = try std.Thread.spawn(.{}, SameKeep.run, .{&keep});
-    const started = fixture.Gate.wait(&keep.entered);
-    const until = rows.write.nowNs() + 100 * std.time.ns_per_ms;
-    while (!keep.done.load(.acquire) and rows.write.nowNs() < until) rows.write.io.nap();
-    const premature = keep.done.load(.acquire);
+    const end = rows.write.nowNs() + 2 * std.time.ns_per_s;
+    while (!keep.waiting.load(.acquire) and rows.write.nowNs() < end) rows.write.io.nap();
+    const reached = keep.waiting.load(.acquire);
     hold.release.store(true, .release);
     thread.join();
-    try started;
+    try t.expect(reached); // the borrowed wait itself was heard before the older writer was released
     if (keep.err) |err| return err;
-    try t.expectEqual(false, premature); // before the fix the keep returned without waiting or writing
     // The older write fails; the retry is refused by the brake it armed, and the refusal is recorded.
     try t.expectEqual(@as(u64, 1), x.r.counts.failed);
     try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
