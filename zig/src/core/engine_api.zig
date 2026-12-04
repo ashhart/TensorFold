@@ -71,6 +71,14 @@ pub const ImageObserver = @import("image_api.zig").ImageObserver;
 pub const LoraPick = @import("image_api.zig").LoraPick;
 pub const ImageSubmitError = error{ Closed, Busy, InvalidRequest, Unsupported };
 
+pub const VideoRequest = @import("video_api.zig").VideoRequest;
+pub const VideoResult = @import("video_api.zig").VideoResult;
+pub const VideoInfo = @import("video_api.zig").VideoInfo;
+pub const VideoProgress = @import("video_api.zig").VideoProgress;
+pub const VideoObserver = @import("video_api.zig").VideoObserver;
+pub const VideoError = @import("video_api.zig").VideoError;
+pub const VideoSubmitError = error{ Closed, Busy, InvalidRequest, Unsupported };
+
 pub const Reason = enum { stop, length, cancelled, failed, silence };
 pub const speech_guard = @import("speech_guard.zig");
 
@@ -130,6 +138,8 @@ pub const Info = struct {
     speech: ?SpeechInfo = null,
     /// The engine serves one picture a request through `submit_image`; null: no image capability.
     image: ?ImageInfo = null,
+    /// The engine serves one clip a request through `submit_video`; null: no video capability.
+    video: ?VideoInfo = null,
     lanes: u32 = 1,
     /// Server preflight prompt-plus-reply limit (0: the engine owns admission).
     context_window: u32 = 0,
@@ -397,6 +407,8 @@ pub const Engine = struct {
         submit: *const fn (ctx: *anyopaque, id: Id, request: *const Request, sink: Sink) SubmitError!void,
         submit_speech: ?*const fn (*anyopaque, Id, *const SpeechRequest, Sink) SpeechSubmitError!void = null,
         submit_image: ?*const fn (*anyopaque, Id, *const ImageRequest, Sink) ImageSubmitError!void = null,
+        /// One clip a request; a `finished` (cancelled) event follows an observer's false or `cancel`.
+        submit_video: ?*const fn (*anyopaque, Id, *const VideoRequest, Sink) VideoSubmitError!void = null,
         /// Ends a request between rounds; its ``finished`` (cancelled) still arrives. Unknown ids are ignored.
         cancel: *const fn (ctx: *anyopaque, id: Id) void,
         status: *const fn (ctx: *anyopaque, out: *Status, stream_tokens: []u32) void,
@@ -427,7 +439,10 @@ pub const Engine = struct {
     };
 
     pub fn info(e: Engine) Info {
-        return e.vtable.info(e.ctx);
+        var out = e.vtable.info(e.ctx);
+        // A video advertisement is real only for a serving engine with usable bounds.
+        if (out.video) |v| out.video = v.advertised(e.vtable.submit_video != null);
+        return out;
     }
     pub fn submit(e: Engine, id: Id, request: *const Request, sink: Sink) SubmitError!void {
         try @import("cache_modes.zig").validate(request.decode_spans);
@@ -451,6 +466,13 @@ pub const Engine = struct {
     /// The image hook, or Unsupported when this engine serves no picture.
     pub fn submitImage(e: Engine, id: Id, request: *const ImageRequest, sink: Sink) ImageSubmitError!void {
         const f = e.vtable.submit_image orelse return error.Unsupported;
+        return f(e.ctx, id, request, sink);
+    }
+    /// The video hook with the engine's stated bounds enforced, or Unsupported when it serves no usable video.
+    pub fn submitVideo(e: Engine, id: Id, request: *const VideoRequest, sink: Sink) VideoSubmitError!void {
+        const f = e.vtable.submit_video orelse return error.Unsupported;
+        const bounds = e.info().video orelse return error.Unsupported;
+        bounds.admit(request) catch return error.InvalidRequest;
         return f(e.ctx, id, request, sink);
     }
     pub fn cancel(e: Engine, id: Id) void {
