@@ -118,7 +118,7 @@ test "the prompt carry's overlap check: b.ol at its smallest, and the output row
     const x = @import("block_mla_prompt.zig");
     const rows = 128;
     const heads = 16;
-    const ol_bytes = rows * heads * 512 * 2; // b.ol's size in state.zig
+    const ol_bytes = rows * heads * @import("state.zig").ol_head_bytes; // b.ol's size
     const carry = rows * heads * x.carry_bytes;
     const vn_bytes = rows * heads * 128 * 2;
     const ol: u64 = 1 << 20;
