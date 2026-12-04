@@ -12,6 +12,7 @@ const dflash2 = @import("xpu_dflash2.zig");
 const DFlash2 = dflash2.Adapter(xq.drafter, XpuLanes);
 const nem = @import("xpu_nem.zig");
 const admit = @import("xpu_admit.zig");
+const inkling2_row = @import("xpu_inkling2.zig");
 const Allocator = std.mem.Allocator;
 
 pub const backends: []const []const u8 = &.{"xpu"};
@@ -242,7 +243,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = "--rope-yarn: the native Intel GPU engine has no YaRN rope; serve without --rope-yarn, or on CUDA";
         return null;
     }
-    if (o.vision != null) {
+    if (o.vision != null and !(std.mem.eql(u8, o.model_type, inkling2_row.model_type) and inkling2_row.pictures)) {
         problem.* = "--vision: the native Intel GPU engine reads text only";
         return null;
     }
