@@ -95,7 +95,8 @@ pub fn View(comptime F: type) type {
 
         /// A state from a stream that did not draft lacks the head's rows this server's parts name: it stays off disk.
         pub fn whole(c: *const Target, st: *const State) bool {
-            return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full);
+            // a state with --loop-adapter's extra slots has no disk image (partsOf names the model's own layers)
+            return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full) and std.meta.eql(st.extra, snap.no_extra);
         }
 
         /// What else the states depend on: whether the MTP head's rows are part of them.
