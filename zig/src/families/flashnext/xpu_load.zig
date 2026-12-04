@@ -70,13 +70,18 @@ pub const EmbedW = struct {
     dense: bool = false,
 };
 
+pub const ColumnProjection = struct {
+    first: Projection = .{},
+    second: ?Projection = null,
+};
+
 pub const LayerW = struct {
     linear: bool,
     with_ple: bool,
     attn_hc: HcW,
     mlp_hc: HcW,
     proj: Projection,
-    out: Projection,
+    out: ColumnProjection,
     router: *anyopaque, // [33, 160, 8, 16] i32 packed bf16 pairs for DPAS
     cw: ?*anyopaque = null, // [gdn_conv, 4] bf16
     a_log: ?*anyopaque = null, // [nv] f32
@@ -97,7 +102,7 @@ pub const LayerW = struct {
     routed_down: Projection,
     shared_gate: Projection,
     shared_up: Projection,
-    shared_down: Projection,
+    shared_down: ColumnProjection,
 };
 
 pub const MtpW = struct {
@@ -185,6 +190,15 @@ fn uploadColSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store
         @memcpy(b_host[r * part_gb ..][0..part_gb], t.b.bytes[r * full_gb + goff ..][0..part_gb]);
     }
     return weights.packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, n, col_len);
+}
+
+fn uploadPartitions(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, full_k: usize, rk: usize, width: usize, split: bool) !ColumnProjection {
+    const start = rk * width;
+    const step = if (split) width / 2 else width;
+    return .{
+        .first = try uploadColSlice(gpa, pool, d, store, prefix, d.model.hidden, full_k, start, step),
+        .second = if (split) try uploadColSlice(gpa, pool, d, store, prefix, d.model.hidden, full_k, start + step, step) else null,
+    };
 }
 
 const PartSlice = struct { suffix: []const u8, full_n: usize, spans: []const Span };
@@ -358,7 +372,8 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
             .{ .suffix = ".in_proj_b", .full_n = d.model.v_heads, .spans = &ba_spans },
             .{ .suffix = ".in_proj_a", .full_n = d.model.v_heads, .spans = &ba_spans },
         });
-        lw.out = try uploadColSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.out_proj", .{lp}), d.model.hidden, full_v, rk * shp.gdn_vdim, shp.gdn_vdim);
+        const out_key = try std.fmt.bufPrint(&pbuf, "{s}.out_proj", .{lp});
+        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, full_v, rk, shp.gdn_vdim, shp.pairedPartials());
 
         const conv_t = try store.hold(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{lp}));
         if (conv_t.dtype != .bf16 or conv_t.dim(0) != full_conv or conv_t.bytes.len != full_conv * gdn_taps * 2) return error.UnexpectedTensor;
@@ -398,7 +413,8 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
             .{ .suffix = ".v_proj", .full_n = 512, .spans = &kv_spans },
             .{ .suffix = ".indexer.index_qk_proj", .full_n = 640, .spans = &idx_spans },
         });
-        lw.out = try uploadColSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.o_proj", .{ap}), d.model.hidden, d.model.q_heads * 256, rk * shp.attn_odim, shp.attn_odim);
+        const out_key = try std.fmt.bufPrint(&pbuf, "{s}.o_proj", .{ap});
+        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, d.model.q_heads * 256, rk, shp.attn_odim, shp.pairedPartials());
 
         const qn = try store.normScale(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.q_norm.weight", .{ap})));
         defer gpa.free(qn);
@@ -448,7 +464,8 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
 
     lw.shared_gate = try uploadRowSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.gate_proj", .{mlp_root}), d.model.expert_width, d.model.hidden, rk * shp.sh_w, shp.sh_w);
     lw.shared_up = try uploadRowSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.up_proj", .{mlp_root}), d.model.expert_width, d.model.hidden, rk * shp.sh_w, shp.sh_w);
-    lw.shared_down = try uploadColSlice(gpa, pool, d, store, try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.down_proj", .{mlp_root}), d.model.hidden, d.model.expert_width, rk * shp.sh_w, shp.sh_w);
+    const shared_key = try std.fmt.bufPrint(&pbuf, "{s}.shared_expert.down_proj", .{mlp_root});
+    lw.shared_down = try uploadPartitions(gpa, pool, d, store, shared_key, d.model.expert_width, rk, shp.sh_w, shp.pairedPartials());
     return lw;
 }
 

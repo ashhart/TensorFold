@@ -18,6 +18,7 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "contract_merge_upstream")) return .merge_upstream;
     if (std.mem.eql(u8, name, "contract_gate_controls")) return .gate;
     if (std.mem.eql(u8, name, "contract_controls")) return .controls;
+    if (std.mem.eql(u8, name, "flashnext_fp8")) return .flashnext_fp8;
     return null;
 }
 
@@ -46,6 +47,12 @@ fn argsOf(symbol: []const u8) u32 {
         .{ "attn_merge", 8 },
         .{ "tf_ctl_attn_drop_slice", 8 },
         .{ "tf_ctl_attn_merge_unguarded", 8 },
+        .{ "fn_moe_up_1", 10 },
+        .{ "fn_moe_up_dpas", 11 },
+        .{ "fn_moe_down_1", 7 },
+        .{ "fn_moe_down_dpas", 7 },
+        .{ "fn_split_columns", 3 },
+        .{ "fn_moe_combine_pair", 8 },
     };
     for (table) |e| if (std.mem.eql(u8, e[0], symbol)) return e[1];
     return 1; // gate 5's controls take one output pointer

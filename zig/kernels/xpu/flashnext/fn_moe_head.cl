@@ -133,6 +133,15 @@ KERNEL(256) void fn_moe_compact(global const int *PICK, global int *ACTIVE, glob
   }
 }
 
+static inline float routed_accum(float xsum, float dot, float scale, float bias, float sum) {
+#ifdef FN_QWEN4_FP8
+  // The weight scale is already in the BF16 operand; an affine zero times an infinite row sum would introduce NaN.
+  return dot + sum;
+#else
+  return fma(xsum, bias, fma(dot, scale, sum));
+#endif
+}
+
 // Per-pair Routed Gate+Up for R = 1..16 (WG = 64: 4-way Split-K over K=2560). Grid: (40, R * min(10, local_e)).
 KERNEL(64) void fn_moe_up_1(global const ushort *X, global const int *ACTIVE, global const int *N_ACT,
                             global const uint *GW, global const ushort *GS, global const ushort *GB,
@@ -158,8 +167,8 @@ KERNEL(64) void fn_moe_up_1(global const ushort *X, global const int *ACTIVE, gl
     load_projection_tile(UW, US, UB, nb, (FN_HIDDEN / 32), g, lane, &ub0, &ub1, &usc, &ubi);
     const float gd = dpas32_1(a_lo, a_hi, gb0, gb1);
     const float ud = dpas32_1(a_lo, a_hi, ub0, ub1);
-    gq = fma(xs, gbi, fma(gd, gsc, gq));
-    uq = fma(xs, ubi, fma(ud, usc, uq));
+    gq = routed_accum(xs, gd, gsc, gbi, gq);
+    uq = routed_accum(xs, ud, usc, ubi, uq);
   }
   gp[sg][lane] = gq;
   up[sg][lane] = uq;
@@ -218,10 +227,10 @@ KERNEL(256) void fn_moe_up_dpas(global const ushort *X, global const int *ACTIVE
           float sc = 0.0f, bi = 0.0f;
           if (nb_ok) load_projection_tile(GW, GS, GB, safe_nb, (FN_HIDDEN / 32), g + sub, lane, &b0, &b1, &sc, &bi);
           const float8 gd = dpas32_8(a0, a1, b0, b1);
-          for (int r = 0; r < 8; r++) g0[r] = fma(xs[r], bi, fma(gd[r], sc, g0[r]));
+          for (int r = 0; r < 8; r++) g0[r] = routed_accum(xs[r], gd[r], sc, bi, g0[r]);
           if (nb_ok) load_projection_tile(UW, US, UB, safe_nb, (FN_HIDDEN / 32), g + sub, lane, &b0, &b1, &sc, &bi);
           const float8 ud = dpas32_8(a0, a1, b0, b1);
-          for (int r = 0; r < 8; r++) u0[r] = fma(xs[r], bi, fma(ud[r], sc, u0[r]));
+          for (int r = 0; r < 8; r++) u0[r] = routed_accum(xs[r], ud[r], sc, bi, u0[r]);
         }
       }
       barrier(CLK_LOCAL_MEM_FENCE);
@@ -259,7 +268,7 @@ KERNEL(64) void fn_moe_down_1(global const ushort *MOE_ACT, global const int *AC
     int8 b0, b1; float sc, bi;
     load_projection_tile(DW, DS, DB, nb, (FN_EXPERT_WIDTH / 32), g, lane, &b0, &b1, &sc, &bi);
     const float d = dpas32_1(a_lo, a_hi, b0, b1);
-    qacc = fma(xs, bi, fma(d, sc, qacc));
+    qacc = routed_accum(xs, d, sc, bi, qacc);
   }
   kp[sg][lane] = qacc;
   barrier(CLK_LOCAL_MEM_FENCE);
@@ -308,11 +317,11 @@ KERNEL(128) void fn_moe_down_dpas(global const ushort *MOE_ACT, global const int
         }
         const float8 xs0 = dpas32_8(a0_0, a0_1, ONES_BF16, ONES_BF16);
         const float8 d0 = dpas32_8(a0_0, a0_1, b0, b1);
-        for (int r = 0; r < 8; r++) q0[r] = fma(xs0[r], bi, fma(d0[r], sc, q0[r]));
+        for (int r = 0; r < 8; r++) q0[r] = routed_accum(xs0[r], d0[r], sc, bi, q0[r]);
         if (sg_m * 16 + 8 < m) {
           const float8 xs1 = dpas32_8(a1_0, a1_1, ONES_BF16, ONES_BF16);
           const float8 d1 = dpas32_8(a1_0, a1_1, b0, b1);
-          for (int r = 0; r < 8; r++) q1[r] = fma(xs1[r], bi, fma(d1[r], sc, q1[r]));
+          for (int r = 0; r < 8; r++) q1[r] = routed_accum(xs1[r], d1[r], sc, bi, q1[r]);
         }
       }
     }
@@ -435,3 +444,37 @@ KERNEL(256) void fn_moe_combine(global const float *MOE_DOWN, global const float
   }
   OUT[(long)r * FN_HIDDEN + col] = total;
 }
+
+#ifdef FN_QWEN4_FP8
+KERNEL(256) void fn_split_columns(global const ushort *X, global ushort *Y, int half_width) {
+  const long r = get_group_id(1);
+  const long rows = get_num_groups(1);
+  const int col = get_global_id(0);
+  if (col >= half_width) return;
+  Y[r * half_width + col] = X[r * 2 * half_width + col];
+  Y[(rows + r) * half_width + col] = X[r * 2 * half_width + half_width + col];
+}
+
+// TP=2 owns two adjacent TP=4 expert quarters. Keep each quarter's slot order and shared partial.
+KERNEL(256) void fn_moe_combine_pair(global const float *MOE_DOWN, global const float *SH_FIRST,
+                                    global const float *SH_SECOND, global const int *ACTIVE,
+                                    global const int *ROW_LIST, global const float *WTS,
+                                    global float *FIRST, global float *SECOND) {
+  const int col = get_global_id(0);
+  const long r = get_group_id(1);
+  float first = 0.0f, second = 0.0f;
+  for (int c = 0; c < FN_TOPK; c++) {
+    const int pair = ROW_LIST[r * FN_EXPERT_SLOTS + c];
+    if (pair < 0) break;
+    const int active = ACTIVE[pair];
+    const float w = WTS[r * FN_EXPERT_SLOTS + ((active >> 10) & 0xf)];
+    const float val = MOE_DOWN[(long)pair * FN_HIDDEN + col];
+    if ((active & 0x3ff) < FN_EXPERTS / 4) first = fma(val, w, first);
+    else second = fma(val, w, second);
+  }
+  const long at = r * FN_HIDDEN + col;
+  const float shared_weight = WTS[r * FN_EXPERT_SLOTS + FN_TOPK];
+  FIRST[at] = fma(SH_FIRST[at], shared_weight, first);
+  SECOND[at] = fma(SH_SECOND[at], shared_weight, second);
+}
+#endif
