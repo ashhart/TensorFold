@@ -29,7 +29,7 @@ pub fn guarded(s: Sources) bool {
     if (!delegates(s.loader, "pub fn loadWith(", "return loadConfigured(gpa, io, model_dir, dump_dir, speed_up, .{});")) return false;
     const start = std.mem.indexOf(u8, s.loader, "pub fn loadConfigured(") orelse return false;
     const source = s.loader[start..];
-    const priced = std.mem.indexOf(u8, source, "const startup = try memory.budgetLiveFor(weights, selected.capacity, inventory, extra, existing, selected.sibling(paired));") orelse return false;
+    const priced = std.mem.indexOf(u8, source, "const startup = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, extra, existing, selected.sibling(paired));") orelse return false;
     const guard = std.mem.indexOf(u8, source, "const load_limit = memory.admitBudget(limit, startup, route.needs_build) catch |err| {") orelse return false;
     if (priced >= guard or !has(source[0..priced], "var selected = window;")) return false;
     if (has(source[0..guard], "return ")) return false;
@@ -56,7 +56,7 @@ test "Flash Next memory: guard controls reject missing admission, early construc
     const Source = struct { field: []const u8, before: []const u8, after: []const u8 };
     const cases = [_]Source{
         .{ .field = "loader", .before = "memory.admitBudget(", .after = "uncheckedBudget(" },
-        .{ .field = "loader", .before = "const startup = try memory.budgetLiveFor(weights, selected.capacity,", .after = "const startup = try memory.budgetLiveFor(weights, window.capacity," },
+        .{ .field = "loader", .before = "const startup = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity,", .after = "const startup = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, window.capacity," },
         .{ .field = "loader", .before = "var selected = window;", .after = "return finishLoadUnchecked();\n    var selected = window;" },
         .{ .field = "loader", .before = "const extra = try", .after = "const early = try device.queue();\n    const extra = try" },
         .{ .field = "loader", .before = "return err;", .after = "return finishLoadUnchecked();" },

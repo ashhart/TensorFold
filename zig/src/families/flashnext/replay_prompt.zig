@@ -5,6 +5,7 @@ const mtl = @import("metal");
 const ks = @import("kernel_sources");
 const prompt_w = fz.prompt_w;
 const variants = fz.variants;
+const shape_sources = @import("shape_sources.zig");
 const tfq3 = @import("tfq3.zig");
 const frags = fz.frags;
 const D = fz.D;
@@ -76,10 +77,12 @@ pub const Prompt = struct {
         p.scan8 = true;
         p.tall_tiles = false; // measured: no faster than 64-row tiles (same bits)
         p.fused_gu = true;
-        const alib = try r.ownResource(try mtl.Library.fromSource(r.device, try frags.source(r.device, r.arena, ks.flashnext_attn), mtl.CompileOptions.mlx()));
+        const atext = try shape_sources.sattn(r.arena, r.shape, ks.flashnext_attn);
+        const alib = try r.ownResource(try mtl.Library.fromSource(r.device, try frags.source(r.device, r.arena, atext), mtl.CompileOptions.mlx()));
         p.sattn = try r.ownResource(try mtl.Pipeline.init(r.device, alib, "tf_sattn_nax", false));
         p.scores_nax = try r.ownResource(try mtl.Pipeline.init(r.device, alib, "tf_idx_scores_nax", false));
-        const qtext = if (r.window.ssd_experts != null) try @import("fsr_prompt_source.zig").patch(r.arena, ks.flashnext_qmm6, false) else ks.flashnext_qmm6;
+        const qraw = if (r.window.ssd_experts != null) try @import("fsr_prompt_source.zig").patch(r.arena, ks.flashnext_qmm6, false) else ks.flashnext_qmm6;
+        const qtext = try shape_sources.attn256(r.arena, r.shape, qraw);
         const qlib = try r.ownResource(try mtl.Library.fromSource(r.device, try frags.source(r.device, r.arena, qtext), mtl.CompileOptions.mlx()));
         p.qmm6 = try r.ownResource(try mtl.Pipeline.init(r.device, qlib, "tf_qmm6_t_nax", false));
         p.gather64 = try r.ownResource(try mtl.Pipeline.init(r.device, qlib, "tf_gather_qmm6_nax_64", false));
@@ -93,7 +96,8 @@ pub const Prompt = struct {
         p.splitk = try r.ownResource(try mtl.Pipeline.init(r.device, qlib, "tf_qmm6_splitk_nax", false));
         p.parts_sum = try r.ownResource(try mtl.Pipeline.init(r.device, qlib, "tf_parts_sum", false));
         try frags.check(r.device, r.queue, r.arena);
-        const glib = try r.ownResource(try mtl.Library.fromSource(r.device, try std.mem.concat(r.arena, u8, &.{ header, ks.flashnext_prompt }), mtl.CompileOptions.mlx()));
+        const ptext = try shape_sources.prompt(r.arena, r.shape, ks.flashnext_prompt);
+        const glib = try r.ownResource(try mtl.Library.fromSource(r.device, try std.mem.concat(r.arena, u8, &.{ header, ptext }), mtl.CompileOptions.mlx()));
         const names = [_][:0]const u8{ "pf_hc_normed", "pf_hc_act", "pf_hc_mix", "pf_router", "pf_route", "pf_offsets", "pf_sort", "pf_gather_rows", "pf_act", "pf_scatter_y", "pf_copy", "pf_gdn_pre", "pf_gdn_scan", "pf_gdn_post", "pf_gdn_scan4", "pf_gdn_scan8" };
         for (names, 0..) |n, i| p.pl[i] = try r.ownResource(try mtl.Pipeline.init(r.device, glib, n, false));
         // DeltaNet at the chunk's rows, storing only the last row's recurrent state (in row 0)
@@ -106,10 +110,11 @@ pub const Prompt = struct {
         p.gdn_grid = gs.grid;
         p.gdn_tg = gs.tg;
         try r.indexFile(try std.fmt.allocPrintSentinel(r.arena, "{s}/pack_mlx.safetensors", .{dir}, 0));
-        for (0..LAYERS) |i| {
-            const kind = if (i % 4 != 3) "gdn" else "att";
-            const o_name = if (i % 4 != 3) "out" else "o";
-            const in_name = if (i % 4 != 3) "in" else "proj";
+        for (0..r.shape.layers) |i| {
+            const linear = r.shape.isLinearLayer(i);
+            const kind = if (linear) "gdn" else "att";
+            const o_name = if (linear) "out" else "o";
+            const in_name = if (linear) "in" else "proj";
             for (0..3) |k| {
                 const suf = [_][]const u8{ "mw", "ms", "mb" };
                 p.proj[i][k] = try r.loadf("L{d}.{s}.{s}.{s}", .{ i, kind, in_name, suf[k] });
@@ -119,13 +124,13 @@ pub const Prompt = struct {
         p.ple_kv = .{ try r.load("ple.kv.mw"), try r.load("ple.kv.ms"), try r.load("ple.kv.mb") };
         p.mtp_w = null;
         p.expert_bm = 0;
-        if (r.indexFile(try std.fmt.allocPrintSentinel(r.arena, "{s}/pack_mtp_mlx.safetensors", .{dir}, 0))) |_| {
+        if (r.has_mtp) if (r.indexFile(try std.fmt.allocPrintSentinel(r.arena, "{s}/pack_mtp_mlx.safetensors", .{dir}, 0))) |_| {
             var w: [3][3]Buf = undefined;
             for ([_][]const u8{ "mtp.att.proj", "mtp.fce", "mtp.fch" }, 0..) |name, i| {
                 for ([_][]const u8{ "mw", "ms", "mb" }, 0..) |suf, k| w[i][k] = try r.loadf("{s}.{s}", .{ name, suf });
             }
             p.mtp_w = w;
-        } else |_| {}
+        } else |_| {};
         p.b = try buffers(r);
         if (r.tfq3 != null) {
             p.tfq3_meta = .{ .b = try r.buffer(@as(usize, tfq3.max_prefill_tiles) * 4) };
@@ -153,7 +158,12 @@ pub const Prompt = struct {
 
     /// A prompt's own buffers for chunks of up to PMAX rows (each staggered segment has its own set).
     pub fn buffers(r: anytype) !@FieldType(Prompt, "b") {
-        const sizes = @import("flashnext_memory").prompt.sizes;
+        const pm = @import("flashnext_memory").prompt;
+        const T = switch (@typeInfo(@TypeOf(r))) {
+            .pointer => |ptr| ptr.child,
+            else => @TypeOf(r),
+        };
+        const sizes = if (@hasField(T, "shape")) pm.sizesFor(r.shape) else pm.sizes;
         var out: @FieldType(Prompt, "b") = undefined;
         inline for (@typeInfo(@TypeOf(out)).@"struct".field_names) |name| {
             const n = @field(sizes, name);
@@ -170,9 +180,10 @@ pub const Prompt = struct {
 
     /// The decode kernels' attention partials (3.2 GB at PMAX rows), made at first use: the tensor-op path never...
     pub fn partials(p: *Prompt) !void {
-        if (p.b.po.b.length() >= PMAX * 24 * 16 * 256 * 4) return;
-        p.b.po = .{ .b = try p.r.buffer(PMAX * 24 * 16 * 256 * 4) };
-        p.b.pm = .{ .b = try p.r.buffer(PMAX * 24 * 16 * 2 * 4) };
+        const nh = p.r.shape.heads;
+        if (p.b.po.b.length() >= PMAX * nh * 16 * 256 * 4) return;
+        p.b.po = .{ .b = try p.r.buffer(PMAX * nh * 16 * 256 * 4) };
+        p.b.pm = .{ .b = try p.r.buffer(PMAX * nh * 16 * 2 * 4) };
     }
 
     pub fn bind(p: *Prompt, pipe: mtl.Pipeline, bufs: []const Buf) void {
@@ -197,29 +208,31 @@ pub const Prompt = struct {
     /// y[pairs, n] = x[slot] W_e^T over the sorted slots, the experts' first slots in b.off.
     pub fn gather(p: *Prompt, x: Buf, w: []const Buf, k: usize, n: usize, pairs: usize, y: Buf) void {
         if (p.skip & 1 != 0) return;
+        const ne = p.r.shape.experts;
         // tiles of 32, 64 or 128 rows as experts average 32 and 128 rows (128: FZ prompt chunks of thousands of rows)
-        const bm: usize = if (p.expert_bm != 0) p.expert_bm else if (p.tall_tiles and pairs >= 512 * 128) 128 else if (pairs >= 512 * 32) 64 else 32;
+        const bm: usize = if (p.expert_bm != 0) p.expert_bm else if (p.tall_tiles and pairs >= ne * 128) 128 else if (pairs >= ne * 32) 64 else 32;
         if (p.r.fsr) |stream| if (stream.pool != null) return @import("fsr_gather.zig").gather(p, stream, bm, x, w, k, n, pairs, y);
         if (p.wide) |wd| if (wd.wide(w[0])) |ww| return prompt_w.gather(p, wd.of(ww.bits, ww.group), bm, x, w, k, n, pairs, y);
         p.bind(if (bm == 128) p.gather128 else if (bm == 64) p.gather64 else p.gather32, &.{ x, w[0], w[1], w[2], p.b.off });
-        const prm = [4]i32{ @intCast(pairs), @intCast(n), @intCast(k), 512 };
+        const prm = [4]i32{ @intCast(pairs), @intCast(n), @intCast(k), @intCast(ne) };
         p.r.enc.setBytes(std.mem.asBytes(&prm), 5);
         p.r.enc.setBuffer(y.b, y.off, 6);
-        p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, pairs / bm + 512, 1), mtl.Size.of(128, 1, 1));
+        p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, pairs / bm + ne, 1), mtl.Size.of(128, 1, 1));
         p.barrier();
     }
 
     /// a[pairs, n] = act(x[slot] Wg_e^T, x[slot] Wu_e^T) over the sorted slots in one pass (gather's tiles and sums).
     pub fn gatherGU(p: *Prompt, x: Buf, wg: []const Buf, wu: []const Buf, k: usize, n: usize, pairs: usize, y: Buf) void {
         if (p.skip & 1 != 0) return;
-        const bm: usize = if (p.expert_bm == 32 or p.expert_bm == 64) p.expert_bm else if (pairs >= 512 * 32) 64 else 32;
+        const ne = p.r.shape.experts;
+        const bm: usize = if (p.expert_bm == 32 or p.expert_bm == 64) p.expert_bm else if (pairs >= ne * 32) 64 else 32;
         if (p.r.fsr) |stream| if (stream.pool != null) return @import("fsr_gather.zig").gate(p, stream, bm, x, wg, wu, k, n, pairs, y);
         if (p.wide) |wd| if (wd.wide(wg[0])) |ww| return prompt_w.gatherGU(p, wd.of(ww.bits, ww.group), bm, x, wg, wu, k, n, pairs, y);
         p.bind(if (bm == 64) p.gu64 else p.gu32, &.{ x, wg[0], wg[1], wg[2], wu[0], wu[1], wu[2], p.b.off });
-        const prm = [4]i32{ @intCast(pairs), @intCast(n), @intCast(k), 512 };
+        const prm = [4]i32{ @intCast(pairs), @intCast(n), @intCast(k), @intCast(ne) };
         p.r.enc.setBytes(std.mem.asBytes(&prm), 8);
         p.r.enc.setBuffer(y.b, y.off, 9);
-        p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, pairs / bm + 512, 1), mtl.Size.of(128, 1, 1));
+        p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, pairs / bm + ne, 1), mtl.Size.of(128, 1, 1));
         p.barrier();
     }
 
@@ -227,14 +240,17 @@ pub const Prompt = struct {
     pub fn hc(p: *Prompt, m: *Model, hn: Buf, w: Hc, rows: usize, inj: Buf) void {
         if (p.skip & 16 != 0) return;
         const b = &p.b;
-        const nd = w.dw.b.length() / (WIDE * (if (w.w) |hw| hw[0][0] else 6) / 8); // the down rows (+ inject rows)
+        const s = p.r.shape;
+        const d = s.hidden;
+        const wide = s.wide();
+        const nd = w.dw.b.length() / (wide * (if (w.w) |hw| hw[0][0] else 6) / 8); // the down rows (+ inject rows)
         p.bind(p.pl[0], &.{ hn, b.ssp, w.scale, m.t.eps, b.normed });
-        p.r.enc.dispatchThreads(mtl.Size.of(WIDE, rows, 1), mtl.Size.of(256, 1, 1));
+        p.r.enc.dispatchThreads(mtl.Size.of(wide, rows, 1), mtl.Size.of(256, 1, 1));
         p.barrier();
-        if (p.skip & 8 == 0) { // the down projection's 10,240-deep sum in 8 parts, added in order
+        if (p.skip & 8 == 0) { // the down projection's deep sum in 8 parts, added in order
             const parts: usize = 8;
             p.bind(if (w.w) |hw| p.wide.?.of(@intCast(hw[0][0]), @intCast(hw[0][1])).splitk else p.splitk, &.{ w.dw, w.ds, w.db, b.normed });
-            const prm = [4]i32{ WIDE, @intCast(nd), @intCast(rows), @intCast(parts) };
+            const prm = [4]i32{ @intCast(wide), @intCast(nd), @intCast(rows), @intCast(parts) };
             p.r.enc.setBytes(std.mem.asBytes(&prm), 4);
             p.r.enc.setBuffer(b.part.b, b.part.off, 5);
             p.r.enc.dispatchThreads(mtl.Size.of(((nd + 63) / 64) * 128, (rows + 63) / 64, parts), mtl.Size.of(128, 1, 1));
@@ -253,9 +269,9 @@ pub const Prompt = struct {
         p.r.enc.setBuffer(inj.b, inj.off, 3);
         p.r.enc.dispatchThreads(mtl.Size.of(nd, rows, 1), mtl.Size.of(256, 1, 1));
         p.barrier();
-        p.qmm(b.hact, .{ w.uw, w.us, w.ub }, 320, WIDE, rows, b.up, 0);
+        p.qmm(b.hact, .{ w.uw, w.us, w.ub }, s.hc_lowrank, wide, rows, b.up, 0);
         p.bind(p.pl[2], &.{ b.up, b.normed, b.mixed });
-        p.r.enc.dispatchThreads(mtl.Size.of(D, rows, 1), mtl.Size.of(256, 1, 1));
+        p.r.enc.dispatchThreads(mtl.Size.of(d, rows, 1), mtl.Size.of(256, 1, 1));
         p.barrier();
     }
 
@@ -264,25 +280,32 @@ pub const Prompt = struct {
         p.fsr_width = L.xw orelse .{ .gu = .{ 6, 32, 6, 32 }, .down = .{ 6, 32, 6, 32 } };
         const b = &p.b;
         const r = p.r;
-        const pairs = rows * 10;
+        const s = r.shape;
+        const d = s.hidden;
+        const ew = s.expert_width;
+        const ne = s.experts;
+        const nl = s.routerRows();
+        const topk = s.topk;
+        const slots = s.expertSlots();
+        const pairs = rows * topk;
         if (p.skip & 32 != 0) {
-            p.gather(b.xs, L.ex[0..3], D, 640, pairs, b.g);
-            p.gather(b.xs, L.ex[3..6], D, 640, pairs, b.u);
-            p.gather(b.a, L.ex[12..15], 640, D, pairs, b.ds);
+            p.gather(b.xs, L.ex[0..3], d, ew, pairs, b.g);
+            p.gather(b.xs, L.ex[3..6], d, ew, pairs, b.u);
+            p.gather(b.a, L.ex[12..15], ew, d, pairs, b.ds);
             return;
         }
         if (p.skip & 64 == 0) p.bind(p.router_mm, &.{ L.router, b.mixed }) else p.bind(p.pl[10], &.{ b.lg, b.lg });
-        const rp = [3]i32{ D, 513, @intCast(rows) };
+        const rp = [3]i32{ @intCast(d), @intCast(nl), @intCast(rows) };
         r.enc.setBytes(std.mem.asBytes(&rp), 2);
         r.enc.setBuffer(b.lg.b, b.lg.off, 3);
-        r.enc.dispatchThreads(if (p.skip & 64 == 0) mtl.Size.of(((513 + 63) / 64) * 128, (rows + 63) / 64, 1) else mtl.Size.of(1, 1, 1), mtl.Size.of(if (p.skip & 64 == 0) 128 else 1, 1, 1));
+        r.enc.dispatchThreads(if (p.skip & 64 == 0) mtl.Size.of(((nl + 63) / 64) * 128, (rows + 63) / 64, 1) else mtl.Size.of(1, 1, 1), mtl.Size.of(if (p.skip & 64 == 0) 128 else 1, 1, 1));
         p.barrier();
         if (p.skip & 128 == 0) {
             p.bind(p.pl[4], &.{ b.lg, b.pick, b.wts, b.cnt });
             r.enc.dispatchThreads(mtl.Size.of(32, rows, 1), mtl.Size.of(32, 1, 1));
             p.barrier();
             p.bind(p.pl[5], &.{ b.cnt, b.off, b.cur });
-            r.enc.dispatchThreads(mtl.Size.of(512, 1, 1), mtl.Size.of(512, 1, 1));
+            r.enc.dispatchThreads(mtl.Size.of(ne, 1, 1), mtl.Size.of(ne, 1, 1));
             p.barrier();
             p.bind(p.pl[6], &.{ b.pick, b.cur, b.row_of });
             const np: i32 = @intCast(pairs);
@@ -293,33 +316,33 @@ pub const Prompt = struct {
         if (r.fsr) |stream| try stream.prompt(r, layer, b.pick, rows);
         if (p.skip & 256 == 0) {
             p.bind(p.pl[7], &.{ b.mixed, b.row_of, b.xs });
-            r.enc.dispatchThreads(mtl.Size.of(D / 8, pairs, 1), mtl.Size.of(64, 1, 1));
+            r.enc.dispatchThreads(mtl.Size.of(d / 8, pairs, 1), mtl.Size.of(64, 1, 1));
             p.barrier();
         }
         if (L.tfq3) |*tl| {
             if (p.skip & 1 == 0) tfq3.dispatch.moePrefill(r.tfq3.?, r, tl, b.xs, b.off, b.a, b.ds, p.tfq3_meta.?, p.tfq3_cnt.?, pairs);
         } else {
-            if (p.fused_gu) p.gatherGU(b.xs, L.ex[0..3], L.ex[3..6], D, 640, pairs, b.a) else {
-                p.gather(b.xs, L.ex[0..3], D, 640, pairs, b.g);
-                p.gather(b.xs, L.ex[3..6], D, 640, pairs, b.u);
+            if (p.fused_gu) p.gatherGU(b.xs, L.ex[0..3], L.ex[3..6], d, ew, pairs, b.a) else {
+                p.gather(b.xs, L.ex[0..3], d, ew, pairs, b.g);
+                p.gather(b.xs, L.ex[3..6], d, ew, pairs, b.u);
                 p.bind(p.pl[8], &.{ b.g, b.u, b.a });
-                r.enc.dispatchThreads(mtl.Size.of(pairs * 640, 1, 1), mtl.Size.of(256, 1, 1));
+                r.enc.dispatchThreads(mtl.Size.of(pairs * ew, 1, 1), mtl.Size.of(256, 1, 1));
                 p.barrier();
             }
-            p.gather(b.a, L.ex[12..15], 640, D, pairs, b.ds);
+            p.gather(b.a, L.ex[12..15], ew, d, pairs, b.ds);
         }
         if (p.skip & 256 == 0) {
             p.bind(p.pl[9], &.{ b.ds, b.row_of, b.ydown });
-            r.enc.dispatchThreads(mtl.Size.of(D / 8, pairs, 1), mtl.Size.of(64, 1, 1));
+            r.enc.dispatchThreads(mtl.Size.of(d / 8, pairs, 1), mtl.Size.of(64, 1, 1));
             p.barrier();
         }
         if (p.skip & 512 != 0) return;
-        p.qmm(b.mixed, .{ L.ex[6], L.ex[7], L.ex[8] }, D, 640, rows, b.sg, 0);
-        p.qmm(b.mixed, .{ L.ex[9], L.ex[10], L.ex[11] }, D, 640, rows, b.su, 0);
+        p.qmm(b.mixed, .{ L.ex[6], L.ex[7], L.ex[8] }, d, ew, rows, b.sg, 0);
+        p.qmm(b.mixed, .{ L.ex[9], L.ex[10], L.ex[11] }, d, ew, rows, b.su, 0);
         p.bind(p.pl[8], &.{ b.sg, b.su, b.sa });
-        r.enc.dispatchThreads(mtl.Size.of(rows * 640, 1, 1), mtl.Size.of(256, 1, 1));
+        r.enc.dispatchThreads(mtl.Size.of(rows * ew, 1, 1), mtl.Size.of(256, 1, 1));
         p.barrier();
-        p.qmm(b.sa, .{ L.ex[15], L.ex[16], L.ex[17] }, 640, D, rows, .{ .b = b.ydown.b, .off = 10 * D * 2 }, 11 * D);
+        p.qmm(b.sa, .{ L.ex[15], L.ex[16], L.ex[17] }, ew, d, rows, .{ .b = b.ydown.b, .off = topk * d * 2 }, slots * d);
     }
 
     /// Each kernel class alone, 48 times in one command buffer, on the buffers the last chunk left (layer 0's and...

@@ -123,7 +123,7 @@ pub fn attach(p: *Prompt, m: *const Model) !void {
     const r = p.r;
     const w = try r.arena.create(Wide);
     w.* = .{};
-    for (&m.layers, 0..) |*L, i| {
+    for (m.activeLayersConst(), 0..) |*L, i| {
         try hc(w, r, L.ahc);
         try hc(w, r, L.mhc);
         const x = L.xw orelse variants.Experts{ .gu = .{ 6, 32, 6, 32 }, .down = .{ 6, 32, 6, 32 } };
@@ -137,9 +137,9 @@ pub fn attach(p: *Prompt, m: *const Model) !void {
         }
     }
     try hc(w, r, m.mix);
-    try hc(w, r, m.mtp.ahc);
+    if (m.has_mtp) try hc(w, r, m.mtp.ahc);
     try put(w, r, p.ple_kv[0], if (try parts(r, "ple.kv")) |ps| uniformOr(ps) else six);
-    if (p.mtp_w) |mw| for ([_][]const u8{ "mtp.att.proj", "mtp.fce", "mtp.fch" }, 0..) |n, j| {
+    if (m.has_mtp) if (p.mtp_w) |mw| for ([_][]const u8{ "mtp.att.proj", "mtp.fce", "mtp.fch" }, 0..) |n, j| {
         try put(w, r, mw[j][0], if (try parts(r, n)) |ps| uniformOr(ps) else six);
     };
     p.wide = if (w.pipes.count() == 0) null else w; // all 6/32: every recorded launch as before
@@ -178,23 +178,25 @@ fn launch(p: *Prompt, pipe: mtl.Pipeline, w: [3]Buf, x: Buf, k: usize, n: usize,
 
 /// The sorted-expert gather at the weight's width: tiles of 32, 64 or 128 rows as Prompt.gather picks them.
 pub fn gather(p: *Prompt, pipes: Pipes, bm: usize, x: Buf, w: []const Buf, k: usize, n: usize, pairs: usize, y: Buf) void {
+    const ne = p.r.shape.experts;
     const set = if (pipes.ix != null and p.r.sbix.contains(scale_index.keyOf(w[0]))) pipes.ix.?.gather else pipes.gather;
     p.bind(set[if (bm == 128) 2 else if (bm == 64) 1 else 0], &.{ x, w[0], w[1], w[2], p.b.off });
-    const prm = [4]i32{ @intCast(pairs), @intCast(n), @intCast(k), 512 };
+    const prm = [4]i32{ @intCast(pairs), @intCast(n), @intCast(k), @intCast(ne) };
     p.r.enc.setBytes(std.mem.asBytes(&prm), 5);
     p.r.enc.setBuffer(y.b, y.off, 6);
-    p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, pairs / bm + 512, 1), mtl.Size.of(128, 1, 1));
+    p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, pairs / bm + ne, 1), mtl.Size.of(128, 1, 1));
     p.barrier();
 }
 
 /// The fused gate/up gather at the weights' width.
 pub fn gatherGU(p: *Prompt, pipes: Pipes, bm: usize, x: Buf, wg: []const Buf, wu: []const Buf, k: usize, n: usize, pairs: usize, y: Buf) void {
+    const ne = p.r.shape.experts;
     const set = if (pipes.ix != null and p.r.sbix.contains(scale_index.keyOf(wg[0]))) pipes.ix.?.gu else pipes.gu;
     p.bind(set[if (bm == 64) 1 else 0], &.{ x, wg[0], wg[1], wg[2], wu[0], wu[1], wu[2], p.b.off });
-    const prm = [4]i32{ @intCast(pairs), @intCast(n), @intCast(k), 512 };
+    const prm = [4]i32{ @intCast(pairs), @intCast(n), @intCast(k), @intCast(ne) };
     p.r.enc.setBytes(std.mem.asBytes(&prm), 8);
     p.r.enc.setBuffer(y.b, y.off, 9);
-    p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, pairs / bm + 512, 1), mtl.Size.of(128, 1, 1));
+    p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, pairs / bm + ne, 1), mtl.Size.of(128, 1, 1));
     p.barrier();
 }
 
