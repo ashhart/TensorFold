@@ -1,6 +1,27 @@
 const std = @import("std");
 const rep = @import("cuda_repetition.zig");
+const lanes = @import("lanes");
 const a = std.testing.allocator;
+
+test "GLM repetition: the shared FP32 host reference matches a row's staged membership" {
+    var h = try rep.History.init(a, 8, &.{ 0, 2 });
+    defer h.deinit(a);
+    _ = try h.sync(a, &.{ 0, 2, 5 });
+    var s = try rep.Stage.init(8);
+    defer s.deinit(a);
+    try s.add(a, 1, 4, 1.1, &h, &.{ 3, 5, 6 });
+    var values = [_]f32{ 1.0, -2.0, 3.0, 0.5, 4.0, -1.0, 6.0, 7.0 };
+    try lanes.repetition.apply(a, &values, 1.1, &.{ 0, 2, 5, 3, 5 });
+    try std.testing.expectEqual(@as(f32, 1.0) / @as(f32, 1.1), values[0]);
+    try std.testing.expectEqual(@as(f32, -2.0), values[1]);
+    try std.testing.expectEqual(@as(f32, 3.0) / @as(f32, 1.1), values[2]);
+    try std.testing.expectEqual(@as(f32, 4.0), values[4]);
+    try std.testing.expectEqual(@as(f32, -1.0) * @as(f32, 1.1), values[5]);
+    // row 1's mask is the committed prefix plus the pending row 0 and its own draft, not the later draft
+    const mask = s.masks.items[s.words..][0..s.words];
+    try std.testing.expect(mask[0] & (1 << 0) != 0 and mask[0] & (1 << 2) != 0 and mask[0] & (1 << 3) != 0);
+    try std.testing.expect(mask[0] & (1 << 6) == 0);
+}
 
 test "GLM repetition: table installation refuses gapped positions before replacing the installed table" {
     var table: rep.Table = .{};
