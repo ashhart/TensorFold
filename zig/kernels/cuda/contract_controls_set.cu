@@ -2,6 +2,7 @@
 
 #include "contract_controls.cu"
 #include "contract_prompt16_controls.cuh"
+#include "contract_repetition_controls.cuh"
 #include "contract_js_controls.cuh"
 #include "contract_dense_controls.cuh"
 #include "contract_lfm3_controls.cuh"
