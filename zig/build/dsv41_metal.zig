@@ -14,9 +14,14 @@ pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Modu
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "dsv41", .module = host } },
     });
     const core = host.import_table.get("core").?;
-    pkg.addImport("core", core); // the picture decoder image input reads; EXL3 packs, its projection kernels
-    core.addImport("metal", metal);
-    core.addImport("kernel_sources", sources);
+    pkg.addImport("core", core); // the picture decoder image input reads
+    const exl3_proj = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_metal_exports.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    pkg.addImport("exl3_proj", exl3_proj);
     return .{ .pkg = pkg, .host = host };
 }
 
@@ -51,6 +56,7 @@ pub fn hostSteps(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
         .link_libc = true,
+        .imports = &.{ .{ .name = "core", .module = p.host.import_table.get("core").? }, .{ .name = "exl3_proj", .module = p.pkg.import_table.get("exl3_proj").? } },
     });
     const x3_host_run = b.addRunArtifact(b.addTest(.{ .root_module = x3_host }));
     b.step("test-dsv41-exl3-experts-host", "DeepSeek-V4.1 EXL3: Metal-free slot, dot and activation bit oracle").dependOn(&x3_host_run.step);
