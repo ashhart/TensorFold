@@ -140,3 +140,16 @@ test "spill safety: a failed timestamp read has no timestamp" {
     const missing = try std.fmt.bufPrintSentinel(&buf, "{s}/missing", .{x.root}, 0);
     try std.testing.expectEqual(@as(?i64, null), expiry.modified(missing, true));
 }
+
+test "spill safety: a state without a timestamp survives age expiry" {
+    var x: Rig = .{};
+    try x.open("unknown-age", true, 1 << 30);
+    defer x.close();
+    try x.keep(300);
+    try std.testing.expectEqual(@as(usize, 1), x.r.states.items.len);
+    x.r.states.items[0].written_s = null;
+    x.r.max_age_s = 3600;
+    x.r.expire(true);
+    try std.testing.expectEqual(@as(usize, 1), x.r.states.items.len);
+    try std.testing.expectEqual(@as(?i64, null), x.r.states.items[0].written_s);
+}
