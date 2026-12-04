@@ -2,10 +2,16 @@
 const std = @import("std");
 const admission = @import("load_admission.zig");
 const config = @import("config.zig");
+const shape = @import("shape.zig");
 const a = std.testing.allocator;
 const io = std.testing.io;
 const checked_config = @embedFile("fixtures/config.json");
 const checked_index = @embedFile("fixtures/index.json");
+const index_zig = @import("index.zig");
+const q35_config = @embedFile("fixtures/qwen4_35b_8bit_config.json");
+const q35_index = @embedFile("fixtures/qwen4_35b_8bit_index.json");
+const q35_config_sha = "a84b6e964281f06a112de6b7be4ac6d78a411fe13a7d31de7e114b0003f01f2a";
+const q35_index_sha = "692c0f8ec32a1f116c870bea15c98b15946b97ca008e8a7cb96efa250c039c15";
 
 fn fixture(tmp: std.testing.TmpDir, bytes: []const u8, index: []const u8) ![:0]u8 {
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = bytes });
@@ -183,6 +189,116 @@ test "the width and layout refusals past admission map to text a user can act on
         try std.testing.expectEqualStrings(admission.stored_problem, admission.problemFor(e).?);
     try std.testing.expectEqualStrings(admission.speed_up_problem, admission.problemFor(error.SpeedUpNeeds6Bit32).?);
     try std.testing.expectEqualStrings(admission.scale_problem, admission.problemFor(error.NgramTableScale).?);
+}
+
+fn sha256Hex(bytes: []const u8) [64]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    return std.fmt.bytesToHex(digest, .lower);
+}
+
+fn expectNoPayload(tmp: std.testing.TmpDir) !void {
+    try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(io, "model-00001-of-00012.safetensors", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.openDir(io, "zig-pack", .{}));
+}
+
+test "the pinned Qwen4-35B-A3B-8bit metadata is byte-identical to its public revision" {
+    try std.testing.expectEqualStrings(q35_config_sha, &sha256Hex(q35_config));
+    try std.testing.expectEqualStrings(q35_index_sha, &sha256Hex(q35_index));
+}
+
+test "inspect admits the pinned 35B metadata as text-only without touching any shard or pack directory" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try fixture(tmp, q35_config, q35_index);
+    defer a.free(dir);
+    var refusal: index_zig.Refusal = .{};
+    const admitted = try admission.inspect(a, io, dir, &refusal);
+    try std.testing.expectEqual(shape.Id.qwen4_35b, admitted.shape.id);
+    try std.testing.expect(!admitted.has_mtp);
+    try expectNoPayload(tmp);
+}
+
+test "inspect reports the 125B fixture with its MTP head" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try fixture(tmp, checked_config, checked_index);
+    defer a.free(dir);
+    var refusal: index_zig.Refusal = .{};
+    const admitted = try admission.inspect(a, io, dir, &refusal);
+    try std.testing.expectEqual(shape.Id.flashnext_125b, admitted.shape.id);
+    try std.testing.expect(admitted.has_mtp);
+}
+
+test "check refuses the pinned 35B metadata at runtime without touching any shard or pack directory" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try fixture(tmp, q35_config, q35_index);
+    defer a.free(dir);
+    try std.testing.expectError(error.UnsupportedFlashShapeRuntime, admission.check(a, io, dir));
+    try expectNoPayload(tmp);
+}
+
+test "a 35B index with a partial MTP head is refused for the missing tensors" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const partial = try std.mem.replaceOwned(u8, a, q35_index, "\"weight_map\": {", "\"weight_map\": {\"language_model.mtp.fc_embedding.weight\": \"model-00001-of-00012.safetensors\",");
+    defer a.free(partial);
+    try std.testing.expect(partial.len > q35_index.len);
+    const dir = try fixture(tmp, q35_config, partial);
+    defer a.free(dir);
+    var refusal: index_zig.Refusal = .{};
+    try std.testing.expectError(error.MissingFlashTensor, admission.inspect(a, io, dir, &refusal));
+}
+
+/// The 125B text config declared with 40 layers, its `layer_types` cut by two 3-linear/1-full groups.
+fn fortyLayers() ![]u8 {
+    const group = "            \"linear_attention\",\n            \"linear_attention\",\n            \"linear_attention\",\n            \"full_attention\"";
+    const tail = ",\n" ++ group ++ ",\n" ++ group ++ "\n        ],\n        \"linear_conv_kernel_dim\"";
+    const kept = try std.mem.replaceOwned(u8, a, checked_config, tail, "\n        ],\n        \"linear_conv_kernel_dim\"");
+    defer a.free(kept);
+    try std.testing.expect(kept.len < checked_config.len);
+    return std.mem.replaceOwned(u8, a, kept, "\"num_hidden_layers\": 48", "\"num_hidden_layers\": 40");
+}
+
+fn expectShapeRefused(config_bytes: []const u8, index_bytes: []const u8) !void {
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try fixture(tmp, config_bytes, index_bytes);
+    defer a.free(dir);
+    var refusal: index_zig.Refusal = .{};
+    try std.testing.expectError(error.UnsupportedFlashShape, admission.inspect(a, io, dir, &refusal));
+    try std.testing.expectError(error.UnsupportedFlashShape, admission.check(a, io, dir));
+}
+
+test "a 125B config declared with 40 layers is refused by both inspect and check" {
+    const bytes = try fortyLayers();
+    defer a.free(bytes);
+    try expectShapeRefused(bytes, checked_index);
+}
+
+test "configs mixing the 125B and 35B geometry are refused by both inspect and check" {
+    const ple_35b = "\"ple_layer_ids\": [\n            2\n        ]";
+    for ([_]struct { base: []const u8, index: []const u8, from: []const u8, to: []const u8 }{
+        .{ .base = checked_config, .index = checked_index, .from = "\"hidden_size\": 2560", .to = "\"hidden_size\": 2048" },
+        .{ .base = checked_config, .index = checked_index, .from = "\"num_experts\": 512", .to = "\"num_experts\": 256" },
+        .{ .base = q35_config, .index = q35_index, .from = "\"num_attention_heads\": 16", .to = "\"num_attention_heads\": 24" },
+        .{ .base = q35_config, .index = q35_index, .from = "\"linear_num_value_heads\": 32", .to = "\"linear_num_value_heads\": 48" },
+        .{ .base = q35_config, .index = q35_index, .from = ple_35b, .to = "\"ple_layer_ids\": [3]" },
+    }) |mix| {
+        try std.testing.expect(std.mem.indexOf(u8, mix.base, mix.from) != null);
+        const bytes = try std.mem.replaceOwned(u8, a, mix.base, mix.from, mix.to);
+        defer a.free(bytes);
+        try expectShapeRefused(bytes, mix.index);
+    }
+}
+
+test "the shape refusals map to text a user can act on" {
+    try std.testing.expectEqualStrings(admission.shape_problem, admission.problemFor(error.UnsupportedFlashShape).?);
+    try std.testing.expectEqualStrings(admission.runtime_shape_problem, admission.problemFor(error.UnsupportedFlashShapeRuntime).?);
 }
 
 fn entryBody(source: []const u8, name: []const u8) ?[]const u8 {
