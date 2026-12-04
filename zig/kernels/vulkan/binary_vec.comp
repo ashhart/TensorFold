@@ -47,8 +47,11 @@ uint16_t f32_to_bf16(float x) {
 uint pack_f32(uint sgn, uint mag, uint shift) {
     int p = findMSB(mag);
     if (p < 23 - int(shift)) {
-        // F32 subnormal: the micro-unit value IS the mantissa field.
-        return sgn | (mag << shift);
+        // F32 subnormal: the micro-unit value IS the mantissa field. The
+        // branch condition already bounds mag < 2^(23-shift); the mask keeps
+        // the mantissa field explicit so a widened caller can never leak into
+        // the exponent.
+        return sgn | ((mag << shift) & 0x7fffffu);
     }
     uint keep = (p > 23) ? (mag >> uint(p - 23)) : (mag << uint(23 - p));
     uint rem = 0u;
@@ -77,9 +80,12 @@ uint bf16_add_mixed(uint hn, uint hs) {
         return (hs & 0xffffu) << 16u;
     }
     uint hnf = (hn & 0xffffu) << 16u;
-    // nan/inf + finite is the nonfinite operand; at en >= 26 the subnormal is
-    // below half the smaller neighboring ulp for every finite normal, so the
-    // rounded sum is the normal operand itself.
+    // nan/inf + finite is the nonfinite operand; at en >= 26 the largest
+    // subnormal offset (mantissa 127 -> 127 * 2^-133 < 2^-126) stays strictly
+    // below half the lower binade's F32 spacing (2^-125), so even an
+    // opposite-sign power of two rounds back to itself. A tie at en == 26
+    // would need mantissa 128, which the 7-bit field cannot hold; en == 25 is
+    // the last boundary where a flip is possible.
     if (en == 0xffu || en >= 26u) return hnf;
     if (en == 25u) {
         // The one boundary left: an opposite-sign power of two can round to
