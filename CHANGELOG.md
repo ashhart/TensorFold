@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Molmo3-4B has native host config and F32 tensor layout checks (#6292).
+
 - `pull` and `start` name the path and the setting (HF_HUB_CACHE, HF_HOME or the default) when part of the model cache folder is a file, instead of a bare NotDir.
 
 - macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
