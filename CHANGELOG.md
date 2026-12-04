@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 13 of 36: metal: TFQ v6 batched A8 expert kernels (#6348).
+
 - Qwen4 Ultra, part 12 of 36: metal: TFQ v6 expert gate/up, down and bucketing kernels (#6347).
 
 - Qwen4 Ultra, part 11 of 36: metal: TFQ v6 A8 decode and prefill kernels (#6346).
