@@ -217,6 +217,10 @@ pub const Opened = struct {
             return;
         }
         const n = o.made;
+        if (n >= 3) {
+            o.stream.synchronize() catch {};
+            dev.replay.release();
+        }
         if (o.tower) |t| t.deinit();
         if (o.dspark) |d| {
             d.deinit();
