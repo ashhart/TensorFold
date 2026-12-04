@@ -252,6 +252,12 @@ pub const Dev = struct {
     }
 };
 
+/// The nGEN image `name` of the runner's images (zig/build/xpu_contract.zig's inkling2 prompt experts).
+pub fn ngenBlob(name: []const u8) []const u8 {
+    for (images.ngen_names, images.ngen_blobs) |n, b| if (std.mem.eql(u8, n, name)) return b;
+    unreachable;
+}
+
 /// The launch record `symbol` names, from the XPU records the audit holds.
 pub fn recordOf(symbol: []const u8) ?core.xpu_records.Record {
     for (core.xpu_records.records) |r| if (std.mem.eql(u8, r.launch.symbol, symbol)) return r;

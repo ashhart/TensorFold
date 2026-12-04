@@ -23,6 +23,7 @@ const glue_k = @import("contract_inkling2_glue.zig");
 const experts_k = @import("contract_inkling2_experts.zig");
 const pipe_k = @import("contract_inkling2_experts_pipe.zig");
 const act_k = @import("contract_inkling2_experts_act.zig");
+const prompt_k = @import("contract_inkling2_experts_prompt.zig");
 
 const g = core.gates;
 
@@ -169,6 +170,14 @@ pub fn main(init: std.process.Init) !u8 {
         pipes[made_pipes] = try pipe_k.Pipe.init(a, &dev, o);
         made_pipes += 1;
         try kernels.append(a, pipes[made_pipes - 1].kernel());
+    }
+    var prompts: [prompt_k.registrations.len]prompt_k.Prompt = undefined;
+    var made_prompts: usize = 0;
+    defer for (prompts[0..made_prompts]) |*x| x.deinit();
+    for (prompt_k.registrations) |o| {
+        prompts[made_prompts] = try prompt_k.Prompt.init(a, &dev, o);
+        made_prompts += 1;
+        try kernels.append(a, prompts[made_prompts - 1].kernel());
     }
     var sweep = try act_k.Sweep.init(a, &dev);
     defer sweep.deinit();
