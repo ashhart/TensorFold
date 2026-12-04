@@ -95,9 +95,9 @@ test "spill safety: states past --spill-max-age are forgotten, newer ones stay" 
     try x.keep(300);
     try x.keep(600);
     try std.testing.expect(x.r.states.items.len >= 2);
-    for (x.r.states.items) |st| try std.testing.expect(st.written_s > 0); // stamped when written
+    for (x.r.states.items) |st| try std.testing.expect((st.written_s orelse 0) > 0); // stamped when written
     x.r.max_age_s = 3600;
-    x.r.states.items[0].written_s = rows.wallSeconds() - 7200; // written two hours ago
+    x.r.states.items[0].written_s = (rows.wallSeconds() orelse return error.TestUnexpectedResult) - 7200; // written two hours ago
     const old = x.r.states.items[0].name;
     const n = x.r.states.items.len;
     x.r.expire(true);
@@ -129,4 +129,14 @@ test "spill safety: forgetting (DELETE /v1/imprint) removes every build's set un
     try std.testing.expect(freed >= 6);
     try std.testing.expectEqual(@as(usize, 0), x.r.states.items.len);
     try std.testing.expect(!exists(other)); // the other build's set is gone
+}
+
+test "spill safety: a failed timestamp read has no timestamp" {
+    const expiry = @import("rows_expiry.zig");
+    var x: Rig = .{};
+    try x.open("missing-mtime", true, 1 << 30);
+    defer x.close();
+    var buf: [1200]u8 = undefined;
+    const missing = try std.fmt.bufPrintSentinel(&buf, "{s}/missing", .{x.root}, 0);
+    try std.testing.expectEqual(@as(?i64, null), expiry.modified(missing, true));
 }

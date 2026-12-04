@@ -26,15 +26,20 @@ pub fn forgetOthers(r: *store.Rows) u64 {
 /// Forget states and other builds' sets older than --spill-max-age (at open or once a minute).
 pub fn expire(r: *store.Rows, force: bool) void {
     if (r.max_age_s == 0) return;
-    const now = wallSeconds();
+    const now = wallSeconds() orelse {
+        if (!r.expiry_clock_warned) pc.note("imprint: wall clock unavailable, skipping age expiry", .{});
+        r.expiry_clock_warned = true;
+        return;
+    };
     if (!force and now < r.next_expiry) return;
-    r.next_expiry = now + 60;
-    const limit = now - @as(i64, @intCast(@min(r.max_age_s, std.math.maxInt(i32))));
+    r.next_expiry = now +| 60;
+    const limit = now - @as(i64, @intCast(@min(r.max_age_s, @as(u64, @intCast(now)))));
     var gone: usize = 0;
     var i: usize = r.states.items.len;
     while (i > 0) {
         i -= 1;
-        if (r.states.items[i].written_s >= limit) continue;
+        const written = r.states.items[i].written_s orelse continue;
+        if (written >= limit) continue;
         r.remove(i);
         gone += 1;
     }
@@ -44,33 +49,34 @@ pub fn expire(r: *store.Rows, force: bool) void {
         cursor = id;
         var buf: [1100]u8 = undefined;
         const p = std.fmt.bufPrintSentinel(&buf, "{s}/{x:0>16}", .{ r.root, id }, 0) catch continue;
-        if (modified(p, true) >= limit) continue;
+        const mtime = modified(p, true) orelse continue;
+        if (mtime >= limit) continue;
         dirs.removeOther(r.root, r.dir, id) catch continue;
         sets += 1;
     }
     if (gone + sets > 0) pc.note("imprint: {d} states and {d} other builds' sets past --spill-max-age forgotten", .{ gone, sets });
 }
 
-/// Wall clock, whole seconds since the epoch (0 when it cannot be read).
-pub fn wallSeconds() i64 {
+/// Wall clock, whole seconds since the epoch (null when it cannot be read).
+pub fn wallSeconds() ?i64 {
     var t: platform.c.timespec = undefined;
-    if (platform.c.clock_gettime(platform.c.CLOCK.REALTIME, &t) != 0) return 0;
+    if (platform.c.clock_gettime(platform.c.CLOCK.REALTIME, &t) != 0 or t.sec < 0) return null;
     return @intCast(t.sec);
 }
 
-/// A file's (or with `dir`, a directory's) modification time in wall seconds; 0 when it cannot be read.
-pub fn modified(p: [:0]const u8, dir: bool) i64 {
+/// A file's (or with `dir`, a directory's) modification time in wall seconds; null when it cannot be read.
+pub fn modified(p: [:0]const u8, dir: bool) ?i64 {
     const fd = platform.c.open(p, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .DIRECTORY = dir, .CLOEXEC = true }, @as(platform.c.mode_t, 0));
-    if (fd < 0) return 0;
+    if (fd < 0) return null;
     defer _ = platform.c.close(fd);
     if (@import("builtin").os.tag == .linux) {
         const linux = std.os.linux;
         var sx: linux.Statx = undefined;
-        if (platform.c.statx(fd, "", linux.AT.EMPTY_PATH, .{ .MTIME = true }, &sx) != 0 or !sx.mask.MTIME) return 0;
+        if (platform.c.statx(fd, "", linux.AT.EMPTY_PATH, .{ .MTIME = true }, &sx) != 0 or !sx.mask.MTIME) return null;
         return sx.mtime.sec;
     }
     var st: platform.c.Stat = undefined;
-    if (platform.c.fstat(fd, &st) != 0) return 0;
+    if (platform.c.fstat(fd, &st) != 0) return null;
     return @intCast(st.mtime().sec);
 }
 
