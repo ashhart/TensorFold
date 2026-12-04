@@ -588,6 +588,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, mods[5], a, &kernels, &affine4, cap);
     defer families.deinit();
     if (opt.words.len == 0) try families.repetition.group.verifyExtraCases();
+    const tfq3_prompt = try @import("contract_tfq3_prompt.zig").Group.create(a, gpu, s, &kernels);
+    defer tfq3_prompt.destroy();
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one
     const int4 = try @import("contract_int4_run.zig").Set.init(gpu, s, a, &kernels);
     defer int4.deinit();
