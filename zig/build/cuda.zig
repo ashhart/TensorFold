@@ -300,6 +300,9 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("cuda_readback_host.zig").tests(b, cuda, step);
     b.step("test-cuda-tfq3-host", "CUDA TFQ3 resource ownership and format refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "CUDA TFQ3:", "CUDA TFQ5:" } })).step);
     b.step("test-cuda-tfq5-host", "CUDA TFQ5 dense weight slicing and Split-K heuristics without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"CUDA TFQ5:"} })).step);
+    b.step("test-cuda-tfq6-host", "CUDA TFQ6 format and MoE host checks").dependOn(
+        &b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"CUDA TFQ v6:"} })).step,
+    );
     const many = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"qmmf many:"} }));
     b.step("test-qmmf-many-host", "Grouped NVFP4 tile ownership and compatibility without a GPU").dependOn(&many.step);
     @import("qwen_prompt_stages2.zig").host(b, cuda);
