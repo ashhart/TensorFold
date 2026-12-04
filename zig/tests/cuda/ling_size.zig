@@ -1,11 +1,10 @@
-//! `ling-size-check DIR RANK WORLD [--fake]`: a rank's weights loaded, each store buffer against weights_size's census.
+//! `ling-size-check DIR RANK WORLD`: a rank's weights loaded on the GPU, each buffer against weights_size's census.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
 const ling = @import("ling_cuda");
 
 const W = ling.weights;
-const fake = ling.fake_driver;
 const Map = std.StringArrayHashMapUnmanaged(u64);
 
 /// Buffer bytes by name, names copied into the arena.
@@ -33,12 +32,7 @@ pub fn run(gpu: check.Gpu, rest: []const [:0]const u8) !void {
     const dir = rest[0];
     const rank = try std.fmt.parseInt(u32, rest[1], 10);
     const world = try std.fmt.parseInt(u32, rest[2], 10);
-    var fd: cuda.Driver = undefined;
-    const d: *const cuda.Driver = if (rest.len > 3 and std.mem.eql(u8, rest[3], "--fake")) blk: {
-        fd = fake.driver();
-        fake.reset(null, cuda.abi.success);
-        break :blk &fd;
-    } else gpu.d;
+    const d = gpu.d;
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
     const a = arena.allocator();
