@@ -6,8 +6,6 @@ const st = @import("../../core/safetensors.zig");
 const ckpt = @import("../../core/checkpoint.zig");
 const file_cache = @import("../../core/checkpoint_file_cache.zig");
 
-const F_NOCACHE: c_int = 48;
-
 pub const TensorLoc = struct {
     shard: u32,
     offset: u64,
@@ -62,7 +60,9 @@ pub const ShardReader = struct {
                 // Evict any stale file-cache pages already resident from HF download or prior runs.
                 file_cache.release(fd);
                 // Bypass the macOS unified buffer cache on all subsequent pread calls.
-                _ = platform.c.fcntl(fd, F_NOCACHE, @as(c_int, 1));
+                if (platform.c.fcntl(fd, std.c.F.NOCACHE, @as(c_int, 1)) < 0) {
+                    std.log.warn("glm_dsa (EXL3): fcntl(F_NOCACHE) failed for shard {d}", .{s_idx});
+                }
             }
 
             const end = platform.c.lseek(fd, 0, platform.c.SEEK.END);

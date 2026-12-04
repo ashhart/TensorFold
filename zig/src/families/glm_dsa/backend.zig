@@ -255,15 +255,16 @@ pub const Backend = struct {
     /// Rank 0 at load: windows of 1-16 rows and head chains timed on a scratch stream (rank 1 runs them in step).
     pub fn time(b: *Backend, io: std.Io) !void {
         const e = b.e;
-        var prompt: [64]u32 = undefined;
+        const warmup_len = 64;
+        var prompt: [warmup_len]u32 = undefined;
         for (&prompt, 0..) |*t, i| t.* = @intCast(1000 + 7 * i);
         try fl.begin(e, 0, &prompt);
         var at: u32 = 0;
         var first: u32 = 0;
-        while (at < prompt.len) : (at += R) first = (try fl.chunk(e, 0, at, R, false)) orelse first;
+        while (at < warmup_len) : (at += R) first = (try fl.chunk(e, 0, at, R, false)) orelse first;
         var toks: [R]u32 = undefined;
         toks[0] = first;
-        for (1..R) |j| toks[j] = prompt[(j * 5 + 3) % prompt.len];
+        for (1..R) |j| toks[j] = prompt[(j * 5 + 3) % warmup_len];
         var picks: [R]u32 = undefined;
         for (0..R) |w| {
             var best: f64 = std.math.inf(f64);

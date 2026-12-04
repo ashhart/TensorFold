@@ -73,6 +73,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
         .prefill_step = g.gpu.prompt_rows,
         .decode_share = decode_share,
         .greedy_only = true,
+        .lower_off_effort = true,
     });
     h.host.health = if (e.pair) |p| p.healthSource(api.HealthSource) else null;
     h.host.memory = .{ .ctx = h, .read = readMemory };

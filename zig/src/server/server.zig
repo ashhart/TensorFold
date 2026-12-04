@@ -165,7 +165,7 @@ pub const Server = struct {
         srv.recipients = recipient_reply.detect(text);
         const source = text.templateSource();
         srv.effort_levels = try fields.effortLevels(a, source);
-        if ((srv.recipients or std.mem.startsWith(u8, srv.info.name, "glm-dsa-")) and srv.effort_levels.len > 0)
+        if ((srv.recipients or srv.info.lower_off_effort) and srv.effort_levels.len > 0)
             srv.off_effort = fields.coerceEffort("minimal", srv.effort_levels);
         // Inkling 2's template has no enable_thinking: its off is reasoning_effort "none" (effort level 0)
         if (@import("chat_inkling2.zig").enabled(srv)) srv.off_effort = "none";
