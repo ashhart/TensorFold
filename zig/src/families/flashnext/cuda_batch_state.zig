@@ -37,7 +37,6 @@ const out_sk = wt.out_sk;
 const Q4 = wt.Q4;
 const HcW = wt.HcW;
 const Layer = load.Layer;
-
 /// Normed-stream partial sums a row: D / 256 blocks of each stream.
 pub const pss_n = (dims / 256) * streams;
 /// The widest projection row: the DeltaNet's q|k|v|z|b|a (attention's q|k|v|indexer is 13952).
@@ -115,6 +114,7 @@ pub const LayerKeep = struct {
 pub const Keep = struct {
     layers: [layers_n]LayerKeep = @splat(.{}),
     mixer: HcKeep = .{},
+    loop: []const Keep = &.{}, // --loop-adapter: each extra pass's core DeltaNet rollback (cuda_loop_draft.zig)
 };
 
 /// A sequence of a training pass (Pass.spans): its first row and its rows.

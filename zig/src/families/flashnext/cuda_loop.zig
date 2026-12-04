@@ -8,11 +8,10 @@ const projection_load = @import("cuda_projection_load.zig");
 
 pub const Loop = st.Loop;
 
-/// What the engine serves beside the adapter; each that its passes cannot keep refuses the load by name.
+/// What the engine serves beside the adapter; each its passes cannot keep refuses the load (drafts are kept).
 pub const Serving = struct { drafts: bool, tp: usize, slide: bool, paging: bool, decode_graph: bool, pockets: bool };
 
 pub fn refusal(s: Serving) ?anyerror {
-    if (s.drafts) return error.LoopAdapterWithDrafts; // the MTP head and verify windows keep no extra-pass states
     if (s.tp != 1) return error.LoopAdapterWithRanks;
     if (s.slide) return error.LoopAdapterWithSlide;
     if (s.paging) return error.LoopAdapterWithPages; // a pool's lanes hold linear_n and attn_n slots only
