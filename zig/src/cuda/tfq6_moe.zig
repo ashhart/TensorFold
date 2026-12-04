@@ -134,18 +134,23 @@ pub fn buildMoeMetas(
         const e = first + @as(u32, @intCast(li));
         const mu = parsed.find(std.fmt.bufPrint(&nbuf, "e{d:0>3}.up", .{e}) catch return error.InvalidTfq6Shard) orelse return error.InvalidTfq6Shard;
         const md = parsed.find(std.fmt.bufPrint(&nbuf, "e{d:0>3}.down", .{e}) catch return error.InvalidTfq6Shard) orelse return error.InvalidTfq6Shard;
-        if (mu.isMixed() or md.isMixed() or mu.r != inter or mu.c != dims or md.r != dims or md.c != inter) return error.InvalidTfq6Geometry;
+        // the MoE kernels take no original widths, so padded projections are refused as the backends' packers do
+        if (mu.isMixed() or md.isMixed() or mu.r != inter or mu.c != dims or md.r != dims or md.c != inter or padded(mu) or padded(md)) return error.InvalidTfq6Geometry;
         const mg = if (has_gate)
             parsed.find(std.fmt.bufPrint(&nbuf, "e{d:0>3}.gate", .{e}) catch return error.InvalidTfq6Shard) orelse return error.InvalidTfq6Shard
         else
             null;
-        if (mg) |m| if (m.isMixed() or m.r != inter or m.c != dims) return error.InvalidTfq6Geometry;
+        if (mg) |m| if (m.isMixed() or m.r != inter or m.c != dims or padded(m)) return error.InvalidTfq6Geometry;
         out[li] = expertMeta(mg, mu, md);
     }
     return out;
 }
 
 const Projection = *align(1) const tfq6.Tfp6TensorMeta;
+
+fn padded(m: Projection) bool {
+    return m.origR() != m.r or m.origC() != m.c;
+}
 
 /// Binds the S_u/S_v calibration, scales and rate for each projection in the native kernel ABI.
 pub fn expertMeta(gate: ?Projection, mu: Projection, md: Projection) tfq6.ExpertMeta {
