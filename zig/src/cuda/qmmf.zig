@@ -335,11 +335,11 @@ pub const Lane = struct {
         }
     }
 
-    /// matmulOut(.bf16) for a reducing plan, writing strided columns (`ldy` apart); false if no reduce_cols.
+    /// matmulOut(.bf16) into strided columns; false if non-reducing/prompt, errors if reduce_cols is null.
     pub fn matmulCols(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, ldy: usize, part: u64) !bool {
         const p = planFor(m, w, l.clusters);
-        const f = l.reduce_cols orelse return false;
         if (!p.reduce or l.usesPrompt(m, w)) return false;
+        const f = l.reduce_cols orelse return error.MissingReduceCols;
         if (part == 0) return error.MissingLanePart;
         try l.tile(s, x, ldx, m, w, y, .bf16, part, p);
         var r: launch_.Args = .{};
@@ -383,7 +383,7 @@ pub const Lane = struct {
         const prompt = l.usesPrompt(m, w);
         const ldx_eff: usize = if (m == 1) w.k else ldx;
         if (w.mode == .bf16 and !p.cluster and w.k % group == 0 and (w.k / group) % p.sk == 0 and x % 16 == 0 and ldx_eff % 8 == 0) {
-            if (w.n <= 8 and out == .f32 and !p.fused and p.bm == 64) if (l.bf16_narrow8) |fn8| {
+            if (w.n > 0 and w.n <= 8 and w.npad >= 64 and out == .f32 and !p.fused and p.bm == 64 and (p.sk == 1 or (p.reduce and part != 0))) if (l.bf16_narrow8) |fn8| {
                 var a: launch_.Args = .{};
                 a.add(x);
                 a.add(w.codes);
@@ -393,7 +393,7 @@ pub const Lane = struct {
                 inline for (.{ m, w.n, w.k, p.sk, ldx_eff, @as(usize, 0) }) |v| a.add(@as(i32, @intCast(v)));
                 return launch_.launch(fn8, .{ .grid = .{ .x = @intCast((m + 63) / 64), .y = 1, .z = p.sk }, .block = .{ .x = 128, .y = 1, .z = 1 }, .shared = narrow8_bm64_shared, .pdl = false }, s, &a);
             };
-            if (w.n > 8 and w.n <= 48 and out == .bf16 and p.fused and (p.sk == 4 or p.sk == 2)) {
+            if (w.n > 8 and w.n <= 48 and w.npad >= 64 and out == .bf16 and p.fused and (p.sk == 4 or p.sk == 2)) {
                 const use_wk4 = p.sk == 4;
                 if (if (use_wk4) l.bf16_narrow48_wk4 else l.bf16_narrow48_wk2) |fn48| {
                     var a: launch_.Args = .{};
@@ -405,18 +405,21 @@ pub const Lane = struct {
                     return launch_.launch(fn48, .{ .grid = .{ .x = @intCast((m + 15) / 16), .y = 1, .z = 1 }, .block = .{ .x = if (use_wk4) 384 else 192, .y = 1, .z = 1 }, .shared = if (use_wk4) narrow48_wk4_shared else narrow48_wk2_shared, .pdl = false }, s, &a);
                 }
             }
-            if (m >= 64 and w.n >= 128 and w.npad % 128 == 0 and out == .bf16 and p.fused and !prompt) if (l.bf16_prompt_k64) |fpk| {
+            if (m >= 64 and w.n >= 128 and w.k > 0 and w.npad % 128 == 0 and out == .bf16 and p.fused and !prompt) if (l.bf16_prompt_k64) |fpk| {
                 const rt = (m + 63) / 64;
                 const ct = (w.n + 127) / 128;
-                const bnd = @max(1, @min(rt, (12 << 20) / (64 * w.k * 2)));
-                var a: launch_.Args = .{};
-                a.add(x);
-                a.add(w.codes);
-                a.add(w.scale);
-                a.add(y);
-                a.add(@as(u64, 0));
-                inline for (.{ m, w.n, w.k, p.sk, ldx_eff, bnd, @as(usize, 0) }) |v| a.add(@as(i32, @intCast(v)));
-                return launch_.launch(fpk, .{ .grid = .{ .x = @intCast(rt * ct), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 }, .shared = prompt_k64_smtot_shared, .pdl = false }, s, &a);
+                if (rt * ct <= 65535) {
+                    const row_tile_bytes = 64 * w.k * 2;
+                    const bnd = @max(1, @min(rt, (12 << 20) / row_tile_bytes));
+                    var a: launch_.Args = .{};
+                    a.add(x);
+                    a.add(w.codes);
+                    a.add(w.scale);
+                    a.add(y);
+                    a.add(@as(u64, 0));
+                    inline for (.{ m, w.n, w.k, p.sk, ldx_eff, bnd, @as(usize, 0) }) |v| a.add(@as(i32, @intCast(v)));
+                    return launch_.launch(fpk, .{ .grid = .{ .x = @intCast(rt * ct), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 }, .shared = prompt_k64_smtot_shared, .pdl = false }, s, &a);
+                }
             };
         }
         const set = (if (out == .f32) l.f32_fns else l.fns)[modeIndex(w.mode)];
