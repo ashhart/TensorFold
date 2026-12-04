@@ -1064,6 +1064,30 @@ left the rounding mode in a state the DPAS conversion then inherited. A planted 
 which is why the work stays. The plan refuses a width that is not a multiple of 64 or is over 2304, a loop config with
 another gate rank, more than 9 states, a message without rows or layers.
 
+XPU checks Inkling 2's DSpark drafter kernels on the same card as `XPU-DSPARK-*` baselines (kernels in
+`zig/kernels/xpu/inkling2/dspark.cl`; launch plan in `families/inkling2/xpu_dspark.zig`; registrations in
+`contract_inkling2_dspark{,_case,_norms,_attn,_head}.zig`; records in `xpu_records_inkling2_dspark.zig`). The drafter
+only has to be deterministic (the target's verify keeps the stream exact), so the contract pins the kernels' own bits,
+not an engine's. Against host models of the card's arithmetic, bit for bit: XPU-DSPARK-MIX (`dsp_mix`: the four taps
+added in order as `bf16 * alpha` from the first, squares per work-item in column order, then the sub-groups' butterfly
+and their partials in order, `rsqrt(sum / C + 1e-6)`, `(m * inv) * w` rounded to bf16), XPU-DSPARK-ADDNORM (`dsp_addnorm`:
+`resid = bf16(x + resid)` or `x`, the same norm), XPU-DSPARK-EMBED (`dsp_embed`: `w * (e * inv)`, the mask rows copied),
+XPU-DSPARK-SILU (`bf16(bf16(x / (1 + exp(-x))) * up)`), XPU-DSPARK-RNN-IN (a copy, exact), XPU-DSPARK-GATES (the gates
+and the candidate each rounded to bf16, `exp` and `tanh` the card's, the state `bf16(kept + blend)`) and XPU-DSPARK-STEP
+(`dsp_step_a` and `dsp_step_b`: the soft cap `30 * tanh(x / 30)` per column, each chunk's best with ties to the lowest id
+and padding never winning, the sum of `exp(v - best)` as a work-group sum, then the pick over the chunks and its chance
+`1 / z`). XPU-DSPARK-PREP (`dsp_prep`, per-head norms, rope and the cache stores) and XPU-DSPARK-ATTN (`dsp_attn` with
+`dsp_merge`) have no host model: they run against the baseline's frozen bytes (`contract_inkling2_dspark_upstream.cl`)
+and, for prep, each row alone. `exp`, `rsqrt` and `tanh` come from `contract_probe_dspark.cl`, built in the drafter's
+module. The planted controls (19 registrations, all red at `shapes`) are a work-group's partials added last to first,
+the residual sum cut instead of rounded, silu's rounding dropped, the gate complement unrounded, a tie going to the
+highest id, the attention chunks folded last to first, and one build with `exp`, `rsqrt` and `tanh` a ten-thousandth
+off. Every launch is preceded by a `dsp_addnorm` on scratch memory. No planted control builds the gate-down's old form
+for this module: it has no integer divide of a stride, and no result here has been seen to depend on the launch before
+it; the work before each launch stays as the guard. The plan refuses a checkpoint without a draft head, or one whose
+width, heads, block, rank or last tap are not Mini's. The GEMMs between the kernels are ink2_proj's (X2), and the engine
+is not wired: drafted tokens equal to the undrafted stream is the engine-level bar and waits for the engine.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the
