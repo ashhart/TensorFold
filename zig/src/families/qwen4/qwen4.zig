@@ -16,6 +16,8 @@ pub const lanes_adapter = @import("lanes_adapter.zig");
 pub const engine = @import("engine.zig");
 pub const cuda_draw = @import("cuda_draw.zig");
 pub const metal_draw = @import("metal_draw.zig");
+pub const metal_tfq6 = @import("metal_tfq6.zig");
+pub const metal_tfq6_layout = @import("metal_tfq6_layout.zig");
 pub const metal_experts = @import("metal_experts.zig");
 pub const metal_gpu = @import("metal_gpu.zig");
 pub const cuda_tfq6_pack = @import("cuda_tfq6_pack.zig");
@@ -60,6 +62,7 @@ test {
     _ = cuda_tfq6_pack;
     _ = qsa_backward;
     _ = metal_control;
+    if (@hasDecl(@import("core"), "tfq6_format")) _ = metal_tfq6_layout;
     _ = @import("rotary_table.zig");
     _ = @import("node_capture_test.zig");
     _ = @import("cuda_node_test.zig");
