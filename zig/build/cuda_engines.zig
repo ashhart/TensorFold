@@ -90,6 +90,11 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const canon = canonModule(b, target, optimize);
     const verbs = @import("tp.zig").verbsModule(b, target, optimize);
     const glm = glmCudaShared(b, target, optimize, cuda, core, lanes, heat, api, canon, verbs);
+    // --drafter on Flash Next (80B and 35B) runs Qwen's DFlash2 drafter over its own host (families/flashnext/cuda_dflash.zig)
+    const flashnext = flashnextModule(b, target, optimize, cuda, core, lanes, qwen_vision, api);
+    flashnext.addImport("qwen35", qwen35);
+    const flashnext_35b = flashnext35bModule(b, target, optimize, cuda, core, lanes, qwen_vision, api);
+    flashnext_35b.addImport("qwen35", qwen35);
     const mod = b.createModule(.{
         .root_source_file = b.path("zig/src/native/cuda.zig"),
         .target = target,
@@ -105,8 +110,8 @@ pub fn engines(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
             .{ .name = "lfm2", .module = lfm2Module(b, target, optimize, cuda, core) },
             .{ .name = "core", .module = core },
             .{ .name = "tensorfold", .module = core },
-            .{ .name = "flashnext", .module = flashnextModule(b, target, optimize, cuda, core, lanes, qwen_vision, api) },
-            .{ .name = "flashnext_35b", .module = flashnext35bModule(b, target, optimize, cuda, core, lanes, qwen_vision, api) },
+            .{ .name = "flashnext", .module = flashnext },
+            .{ .name = "flashnext_35b", .module = flashnext_35b },
             .{ .name = "glm_cuda", .module = glm },
             .{ .name = "mesh", .module = glm.import_table.get("mesh").? }, // the launch resolver's, GLM's one instance
             .{ .name = "qwen3_cuda", .module = qwen3Module(b, target, optimize, cuda, core, lanes, api) },

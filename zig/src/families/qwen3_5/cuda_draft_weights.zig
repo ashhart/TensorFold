@@ -130,13 +130,13 @@ fn quantize(gpa: std.mem.Allocator, w: []align(1) const u16, n: usize, k: usize)
 }
 
 /// A bf16 (n, k) tensor quantized and packed through `stage` into the drafter's arena.
-fn linear(gpa: std.mem.Allocator, e: *Engine, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !Affine4 {
+fn linear(gpa: std.mem.Allocator, e: anytype, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !Affine4 {
     const t = try ck.expect(name, .bf16, &.{ n, k });
     return linearRows(gpa, e, stage, w, std.mem.bytesAsSlice(u16, t.bytes), n, k);
 }
 
 /// bf16 (n, k) rows quantized to affine-4 and packed through `stage` into `w`'s arena (any arena owner with alloc).
-pub fn linearRows(gpa: std.mem.Allocator, e: *Engine, stage: *DeviceBuffer, w: anytype, rows: []align(1) const u16, n: usize, k: usize) !Affine4 {
+pub fn linearRows(gpa: std.mem.Allocator, e: anytype, stage: *DeviceBuffer, w: anytype, rows: []align(1) const u16, n: usize, k: usize) !Affine4 {
     if (rows.len != n * k) return error.UnexpectedTensor;
     const q = try quantize(gpa, rows, n, k);
     defer {
@@ -176,7 +176,7 @@ fn hostBf16(gpa: std.mem.Allocator, ck: *core.Checkpoint, name: []const u8, shap
 
 const none: Affine4 = .{ .w = 0, .s = 0, .b = 0, .n = 0, .k = 0, .npad = 0 };
 
-pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8, s: Shape) !Weights {
+pub fn load(gpa: std.mem.Allocator, io: std.Io, e: anytype, dir: []const u8, s: Shape) !Weights {
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer core.checkpoint.cache.close(&ck);
     var w: Weights = .{ .fc = undefined, .hidden_norm = 0, .final_norm = 0, .selector = none, .predecessor = &.{}, .successor = &.{}, .layers = &.{}, .arena = try DeviceBuffer.alloc(e.d, total(s)) };

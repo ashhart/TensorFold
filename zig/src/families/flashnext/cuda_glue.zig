@@ -39,6 +39,7 @@ const Fns = struct {
     wbn0: cuda.Function,
     wbn_moe: cuda.Function,
     wbn_slices: cuda.Function,
+    tap: cuda.Function, // fn_tap_rows: a drafter's tap of the streams into its ring
     wbn_moe_d8_lean: cuda.Function,
     wbn_moe16_d8: cuda.Function,
     wbn_slices_d8_lean: cuda.Function,
@@ -141,6 +142,7 @@ pub const Glue = struct {
             .wbn0 = try g.hc.function("fn_hc_writeback_norm0" ++ wbn_sfx),
             .wbn_moe = try g.hc.function("fn_hc_writeback_norm_moe" ++ wbn_sfx),
             .wbn_slices = try g.hc.function("fn_hc_writeback_norm_slices" ++ wbn_sfx),
+            .tap = try g.hc.function("fn_tap_rows"),
             .wbn_moe_d8_lean = try g.hc.function("fn_hc_writeback_norm_moe_d8_lean"),
             .wbn_moe16_d8 = try g.hc.function("fn_hc_writeback_norm_moe16_d8"),
             .wbn_slices_d8_lean = try g.hc.function("fn_hc_writeback_norm_slices_d8_lean"),

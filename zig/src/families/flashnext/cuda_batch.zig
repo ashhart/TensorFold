@@ -542,6 +542,7 @@ pub fn Pass(comptime Tri: type) type {
                     try self.writeback(0, n);
                     try self.readoutKeep(lw.attn_hc, 0, n, keep.attn_hc);
                 }
+                try @import("cuda_batch_taps.zig").capture(self, layer, n);
                 self.zero_slices = zs.usable(self.s.part_zero, keep.mix_branch, self.m.collective != null, lw.out.native != null);
                 if (lw.linear) {
                     try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);

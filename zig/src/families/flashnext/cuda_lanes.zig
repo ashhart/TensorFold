@@ -141,14 +141,16 @@ pub fn Namespace(comptime Tri: type) type {
             /// Its sequence's and draft's fixed-size buffers' blocks (Parts), given back when it drops.
             part_seq: ?cuda.DeviceBuffer = null,
             part_draft: ?cuda.DeviceBuffer = null,
-            /// Kept states its current prompt chunk fills on the way, until the cache takes them
-            prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null },
+            prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null }, // kept states filled on the way
+            taps: ?cuda.DeviceBuffer = null, // an external drafter's tap ring (cuda_lanes_taps.zig)
         };
-
         const Parts = @import("cuda_lane_parts.zig").Parts;
         const seq_parts = @import("cuda_seq_parts.zig");
         const Ops = mtp.Ops(Tri);
         const snaps = @import("cuda_lanes_snap.zig").Snaps(Cuda);
+        const lane_taps = @import("cuda_lanes_taps.zig").Taps(Cuda);
+        pub const takes_drafter = true;
+        pub const openDrafter = @import("cuda_lanes_taps.zig").openDrafter(Cuda);
 
         pub const Cuda = struct {
             gpa: std.mem.Allocator,
@@ -220,6 +222,9 @@ pub fn Namespace(comptime Tri: type) type {
                     .probabilities = probabilitiesFn,
                     .score = @import("cuda_score.zig").Hook(Cuda, Tri).call,
                     .first_masked = firstMaskedFn,
+                    .prepare_features = lane_taps.prepare,
+                    .features = lane_taps.features,
+                    .prefill_features = lane_taps.prefill,
                 };
                 const ranked_table = comptime @import("cuda_score.zig").withoutScore(scoring_table);
                 return .{ .ptr = self, .warm_images = false, .proposal_head = if (self.head) |h| &h.service else null, .first_before_draft = mtp.firstEarly(), .vtable = if (self.ranks == null) &scoring_table else &ranked_table };
@@ -275,7 +280,7 @@ pub fn Namespace(comptime Tri: type) type {
             }
 
             /// The stream's caches, from the kept state the cache names on a restore; its prompt pass starts there.
-            fn open(self: *Cuda, s: *lanes.Stream) !*Lane {
+            pub fn open(self: *Cuda, s: *lanes.Stream) !*Lane {
                 const ids = s.prompt();
                 if (ids.len == 0 or ids.len + s.max_new > self.context) return error.PromptTooLong;
                 const gop = try self.lanes.getOrPut(self.gpa, s);
@@ -300,6 +305,7 @@ pub fn Namespace(comptime Tri: type) type {
                 self.kv.opened(from);
                 const l = gop.value_ptr;
                 l.seq.untaught = s.untaught;
+                try lane_taps.attach(self, l);
                 errdefer {
                     dropLane(self, l);
                     self.lanes.removeByPtr(gop.key_ptr);
@@ -322,7 +328,7 @@ pub fn Namespace(comptime Tri: type) type {
                 return l;
             }
             /// One prompt chunk, rows picked as it starts (busy for a warm pass), cut at an unkept mark; true at last.
-            fn step(self: *Cuda, s: *lanes.Stream, l: *Lane, _: u32) !bool {
+            pub fn step(self: *Cuda, s: *lanes.Stream, l: *Lane, _: u32) !bool {
                 const ids = s.prompt();
                 const at = l.filled orelse return true;
                 if (s.isCancelled()) {
@@ -384,6 +390,7 @@ pub fn Namespace(comptime Tri: type) type {
         fn dropLane(self: *Cuda, l: *Lane) void {
             cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed or closed lane did not drain");
             snaps.dropPrepared(self, l);
+            lane_taps.detach(l);
             if (l.draft) |*d| d.deinit();
             if (self.ranks) |r| r.drop(&l.seq) else if (!self.kv.close(l.from, &l.seq)) l.seq.deinit(self.gpa);
             // the blocks after both: a state / spare swap may have left views of each in the other
@@ -466,6 +473,7 @@ pub fn Namespace(comptime Tri: type) type {
                 const l = try self.lane(w.stream);
                 const rows = w.rows();
                 if (l.draft != null) {
+                    try lane_taps.settle(self, l);
                     if (rows > mtp.window()) return error.WindowTooWide;
                     for (w.positions, 0..) |p, r| if (p != l.seq.fed + 1 + r) return error.PositionMismatch;
                     row_ids[wi][0] = w.pending;

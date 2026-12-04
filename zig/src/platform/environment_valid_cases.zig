@@ -168,6 +168,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_PROMPT_INTERMEDIATE", .raw = "1", .n = 1 },
     .{ .name = "TF_Q35_DFLASH_ABSORB_BATCH", .raw = "0", .n = 0 },
     .{ .name = "TF_Q35_DFLASH_ABSORB_BATCH", .raw = "1", .n = 1 },
+    .{ .name = "TF_Q35_DFLASH_BLOCK", .raw = "8", .n = 8 },
+    .{ .name = "TF_Q35_DFLASH_BLOCK", .raw = "16", .n = 16 },
     .{ .name = "TENSORFOLD_LFM2_KV_PAGES", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_LFM2_KV_PAGES", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_LFM3_KV_PAGES", .raw = "0", .n = 0 },

@@ -19,6 +19,7 @@ pub const native_moe = @import("cuda_native_moe.zig");
 pub const mtp = @import("cuda_mtp.zig");
 pub const mtp_check = @import("cuda_mtp_check.zig");
 pub const draft = @import("cuda_draft.zig");
+pub const draft_config = @import("cuda_draft_config.zig");
 pub const vision = @import("cuda_vision.zig");
 pub const reuse = @import("cuda_reuse.zig");
 pub const joint = @import("cuda_joint_readout.zig");

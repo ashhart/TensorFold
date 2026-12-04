@@ -1,0 +1,234 @@
+//! --drafter on Flash Next CUDA: Qwen's DFlash2 drafter (families/qwen3_5/cuda_draft.zig) over a host that lends it
+//! the target's BF16 embedding rows and its language head, quantized to affine-4 as the drafter's own weights are.
+//! Adapted from drowzeys/keys-TF-Qwen4-35B-NVFP4-DFlash2-DGX-Spark (Apache-2.0) for dual-shape Flash Next.
+const std = @import("std");
+const cuda = @import("cuda");
+const lanes = @import("lanes");
+const q35 = @import("qwen35");
+const wt = @import("cuda_prompt_wt.zig");
+const gdn = @import("cuda_gdn.zig");
+const prompt = @import("cuda_prompt.zig");
+const Glue = @import("cuda_glue.zig").Glue;
+
+const draft = q35.draft;
+const Proj = q35.engine.Proj;
+const Draft = draft.DraftOf(Host);
+
+/// What the drafter's frame reads of an engine (cuda_draft.zig's DraftOf).
+pub const Host = struct {
+    d: *const cuda.Driver,
+    stream: cuda.Stream,
+    g: q35.engine.Geometry,
+    affine: cuda.qlinear.Affine4Kernels,
+    draws: cuda.sample.Draws,
+    fns: struct { sums: cuda.Function, norm: cuda.Function, mlp_act: cuda.Function },
+    head: Proj,
+    learning: ?*const anyopaque = null,
+    pockets: struct {
+        pub fn any(_: @This()) bool {
+            return false;
+        }
+    } = .{},
+    mods: [6]cuda.Module,
+    /// The head's affine-4 tiles.
+    arena: cuda.DeviceBuffer,
+    arena_at: usize = 0,
+    glue: *const Glue,
+    /// The target's embedding rows [vocab, dims] bf16 on the device.
+    table: u64,
+    ring_rows: usize,
+
+    pub fn alloc(e: *Host, bytes: usize) !u64 {
+        const at = (e.arena_at + 255) & ~@as(usize, 255);
+        if (at + bytes > e.arena.len) return error.ArenaExhausted;
+        e.arena_at = at + bytes;
+        return e.arena.ptr + at;
+    }
+
+    pub fn run(e: *Host, f: cuda.Function, grid: [3]usize, block: [3]usize, args: anytype) !void {
+        var a: cuda.Args = .{};
+        inline for (args) |v| a.add(v);
+        const cfg: cuda.Config = .{ .grid = .{ .x = @intCast(grid[0]), .y = @intCast(grid[1]), .z = @intCast(grid[2]) }, .block = .{ .x = @intCast(block[0]), .y = @intCast(block[1]), .z = @intCast(block[2]) } };
+        try cuda.launch.launch(f, cfg, e.stream, &a);
+    }
+
+    /// Token rows of the target's embedding, one stream each.
+    pub fn embed(e: *Host, ids: u64, out: u64, rows: usize, _: u64) !void {
+        try e.glue.embedDense(e.stream, ids, e.table, out, wt.dims, 1, rows);
+    }
+
+    pub fn tapRows(e: *const Host) usize {
+        return e.ring_rows;
+    }
+
+    pub fn projSums(e: *Host, l: Proj, x: u64, xs: u64, out: u64, rows: usize, _: bool, _: u64) !void {
+        switch (l) {
+            .a4 => |q| try draft.precision.affine(e, q, x, xs, out, rows, true, .proposal),
+            else => return error.UnsupportedQuantization,
+        }
+    }
+
+    pub fn projManySums(e: *Host, ls: []const Proj, x: u64, xs: u64, outs: []const u64, rows: usize, _: bool, _: u64) !void {
+        for (ls, outs, 0..) |l, out, i| switch (l) {
+            .a4 => |q| try draft.precision.affine(e, q, x, xs, out, rows, i == 0, .proposal),
+            else => return error.UnsupportedQuantization,
+        };
+    }
+
+    fn deinit(e: *Host) void {
+        e.affine.deinit();
+        e.arena.free();
+        for (&e.mods) |*m| m.unload();
+    }
+};
+
+pub const Opened = struct {
+    drafter: lanes.drafter.Drafter,
+    ctx: *anyopaque,
+    close: *const fn (*anyopaque) void,
+    reserve: *const fn (*anyopaque, u32) anyerror!void,
+};
+
+/// What the drafter's holds asked and its next absorbs kept, by depth: logged when the drafter closes.
+const Stats = struct {
+    asked: [16]u64 = @splat(0),
+    kept: [16]u64 = @splat(0),
+    last: std.AutoHashMapUnmanaged(*lanes.Stream, u32) = .empty,
+};
+
+const Held = struct {
+    gpa: std.mem.Allocator,
+    host: *Host,
+    draft: *Draft,
+    stats: Stats = .{},
+    table: lanes.drafter.Drafter.VTable = undefined,
+    inner: lanes.drafter.Drafter = undefined,
+
+    fn of(p: *anyopaque) *Held {
+        return @ptrCast(@alignCast(p));
+    }
+    fn taps(p: *anyopaque) []const u32 {
+        return of(p).inner.taps();
+    }
+    fn facts(p: *anyopaque) lanes.drafter.Facts {
+        return of(p).inner.facts();
+    }
+    fn openStream(p: *anyopaque, s: *lanes.Stream) anyerror!void {
+        return of(p).inner.open(s);
+    }
+    fn absorb(p: *anyopaque, items: []const lanes.drafter.Absorb) anyerror!void {
+        const h = of(p);
+        for (items) |it| if (!it.prompt) if (h.stats.last.fetchRemove(it.stream)) |asked| {
+            // a window's kept rows: the pending token's and each accepted draft's
+            const depth = @min(asked.value, 15);
+            h.stats.asked[depth] += 1;
+            h.stats.kept[depth] += (if (it.rows) |r| r.len else it.features.rows) -| 1;
+        };
+        return h.inner.vtable.absorb(h.inner.ptr, items);
+    }
+    fn hold(p: *anyopaque, items: []const lanes.drafter.Hold) anyerror!void {
+        const h = of(p);
+        for (items) |it| h.stats.last.put(h.gpa, it.stream, it.depth) catch {};
+        return h.inner.vtable.hold(h.inner.ptr, items);
+    }
+    fn held(p: *anyopaque, streams: []const *lanes.Stream, out: []const []u32) anyerror!void {
+        return of(p).inner.held(streams, out);
+    }
+    fn release(p: *anyopaque, s: *lanes.Stream) void {
+        const h = of(p);
+        _ = h.stats.last.remove(s);
+        h.inner.release(s);
+    }
+};
+
+fn attribute(d: *const cuda.Driver, which: anytype) !usize {
+    var device: cuda.abi.Device = 0;
+    try d.check(d.api.cuCtxGetDevice(&device), "cuCtxGetDevice");
+    var v: c_int = 0;
+    try d.check(d.api.cuDeviceGetAttribute(&v, which, device), "cuDeviceGetAttribute");
+    return @intCast(v);
+}
+
+/// The drafter in `dir` over `engine`, on the engine's stream: its frames queue behind the passes whose taps they read.
+pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: cuda.Stream, glue: *const Glue, ring_rows: usize, dir: []const u8, bits: u8) !Opened {
+    if (bits != 4) return error.DrafterBitsUnsupported;
+    if (!q35.draft_config.declared(gpa, io, dir)) return error.UnsupportedDrafterFormat;
+    const model = engine.model();
+    if (!model.table_dense) return error.UnsupportedDrafterFormat;
+    const d: *const cuda.Driver = engine.driver;
+    const host = try gpa.create(Host);
+    errdefer gpa.destroy(host);
+    const kk = cuda.kernels;
+    const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample };
+    var mods: [images.len]cuda.Module = undefined;
+    var loaded: usize = 0;
+    errdefer for (mods[0..loaded]) |*m| m.unload();
+    for (images, &mods) |image, *m| {
+        m.* = try cuda.Module.load(d, image);
+        loaded += 1;
+    }
+    const sms = try attribute(d, .multiprocessor_count);
+    const gb10 = try attribute(d, .compute_capability_major) == 12 and try attribute(d, .compute_capability_minor) == 1;
+    var affine = try cuda.qlinear.Affine4Kernels.resolve(d, mods[0], mods[1], mods[2], mods[3], sms, gb10);
+    errdefer affine.deinit();
+    var arena = try cuda.DeviceBuffer.alloc(d, draft.weights.packedBytes(wt.vocab, wt.dims) + 1024);
+    errdefer arena.free();
+    host.* = .{
+        .d = d,
+        .stream = stream,
+        .g = .{ .hidden = wt.dims, .intermediate = wt.moe_w, .layers = wt.layers_n, .vocab = wt.vocab, .k_heads = gdn.nk, .v_heads = gdn.nv, .q_heads = wt.q_heads, .kv_heads = wt.kv_heads, .eps = wt.eps, .tied = false, .context = wt.window, .linear = @splat(false) },
+        .affine = affine,
+        .draws = try cuda.sample.Draws.resolve(mods[5]),
+        .fns = .{ .sums = try mods[4].function("tf_q35_sums"), .norm = try mods[4].function("tf_q35_norm"), .mlp_act = try mods[4].function("tf_q35_mlp_act") },
+        .head = undefined,
+        .mods = mods,
+        .arena = arena,
+        .glue = glue,
+        .table = model.table_w,
+        .ring_rows = ring_rows,
+    };
+    {
+        // the language head's rows as the drafter's projections are held: MLX affine-4, groups of 64
+        var store = try wt.Store.open(gpa, io, engine.model_dir);
+        defer store.deinit();
+        const t = try store.tensor("language_model.lm_head.weight");
+        if (!t.is(.bf16, &.{ wt.vocab, wt.dims })) return error.UnsupportedDrafterFormat;
+        var stage = try cuda.DeviceBuffer.alloc(d, draft.weights.rawBytes(wt.vocab, wt.dims));
+        defer stage.free();
+        host.head = .{ .a4 = try draft.weights.linearRows(gpa, host, &stage, host, std.mem.bytesAsSlice(u16, t.bytes), wt.vocab, wt.dims) };
+    }
+    const drafter = try Draft.init(gpa, io, host, dir);
+    errdefer drafter.deinit();
+    drafter.chains = true; // the target's verify takes a chain's rows alone
+    drafter.target_taps = ring_rows * drafter.c.n_taps * wt.dims * 2;
+    const held = try gpa.create(Held);
+    held.* = .{ .gpa = gpa, .host = host, .draft = drafter };
+    std.log.info("flashnext: DFlash2 drafter, block {d}, {s} block attention, a hold level {d:.2} ms", .{ drafter.c.block, if (drafter.c.causal) "causal" else "whole", drafter.step_ms });
+    held.inner = drafter.drafter();
+    held.table = .{ .taps = Held.taps, .facts = Held.facts, .open = Held.openStream, .absorb = Held.absorb, .hold = Held.hold, .held = Held.held, .release = Held.release };
+    return .{ .drafter = .{ .kind = "DFlash2", .ptr = held, .vtable = &held.table }, .ctx = held, .close = close, .reserve = reserve };
+}
+
+/// The target's window ms for the depth rule: `one` for a row and `row` for each more, up to two blocks of rows.
+pub fn setCosts(p: *anyopaque, one: f64, row: f64) void {
+    const h: *Held = @ptrCast(@alignCast(p));
+    for (1..2 * h.draft.c.block + 1) |rows| h.draft.setCost(@intCast(rows), one + row * @as(f64, @floatFromInt(rows - 1)));
+    std.log.info("flashnext: a window of one row takes {d:.1} ms, {d:.2} ms a row more", .{ one, row });
+}
+
+fn reserve(p: *anyopaque, streams: u32) anyerror!void {
+    const h: *Held = @ptrCast(@alignCast(p));
+    try h.draft.reserve(streams);
+}
+
+fn close(p: *anyopaque) void {
+    const h: *Held = @ptrCast(@alignCast(p));
+    for (h.stats.asked, h.stats.kept, 0..) |asked, kept, depth| {
+        if (asked != 0) std.log.info("flashnext: DFlash2 holds of {d} drafts: {d} verified, {d:.2} drafts kept a round", .{ depth, asked, @as(f64, @floatFromInt(kept)) / @as(f64, @floatFromInt(asked)) });
+    }
+    h.stats.last.deinit(h.gpa);
+    h.draft.deinit();
+    h.host.deinit();
+    h.gpa.destroy(h.host);
+    h.gpa.destroy(h);
+}

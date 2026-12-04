@@ -140,6 +140,16 @@ pub const Tri = struct {
         try g.embedDense(t.s, ids, w, out, dims, copies, rows);
     }
 
+    /// A drafter's tap of `rows` rows into its ring (fn_tap_rows on our glue only).
+    pub fn tapRows(t: Tri, h: u64, pos: u64, ring: u64, ring_rows: usize, width: usize, at: usize, rows: usize, d: usize, ss: usize, mode: usize) !void {
+        const g = t.own orelse return error.NativeGlueRequired;
+        if (rows == 0) return;
+        var a: cuda.Args = .{};
+        for ([_]u64{ h, pos, ring }) |x| a.add(x);
+        for ([_]usize{ ring_rows, width, at, d, ss, mode }) |x| a.add(@as(c_int, @intCast(x)));
+        try cuda.launch.launch(g.f.tap, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, t.s, &a);
+    }
+
     /// glue.rmsnorm per row and `group` features: bf16 out [rows, dims] and 32-group sums; x rows `x_stride` apart.
     pub fn rmsnorm(t: Tri, x: u64, w: u64, out: u64, xs: u64, eps: f32, x_stride: usize, rows: usize, dims: usize, group: usize) !void {
         if (t.glue("_rmsnorm")) |g| return g.rmsnorm(t.s, x, w, out, xs, eps, x_stride, rows, dims, group);
