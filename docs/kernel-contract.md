@@ -805,7 +805,7 @@ chain runs ascending from +0 through `fmaf`, and the 32 partials then join by an
 with eps the config's rms_norm_eps, a correctly rounded square root and division (not rsqrt), then x * inv.
 HIP-RETRIEVE-W32 is a residual's logits: the W32 sum of q * (x * inv), times binary32(1 / sqrt(hidden)), Mini's 1/48 and
 the tiny checkpoint's 1/16. `inkling2/w32.hpp` holds their lane step, butterfly and inverse, and
-`contract_inkling2_norms_w32.zig` their host model, whose order cells are the loop contract's: the dot cell (+1, +2^24,
+`contract_inkling2_w32.zig` their host model, whose order cells are the loop contract's: the dot cell (+1, +2^24,
 +1 and -2^24 at elements 0, 8, 16 and 24) sums to 1 under W32, 0 in one serial chain and 2 with the butterfly
 reversed, and the rho cell (2^12, then ones) sums its squares to 2^24 + 31 x hidden / 32 under W32 and to 2^24 in one
 serial chain. HIP-NORM-W weights a normed row: bf16(w * (x * inv)), the bf16 weight times x * inv, two f32 multiplies
