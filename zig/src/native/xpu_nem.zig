@@ -14,14 +14,14 @@ pub const has_gemma4 = @import("xpu_engine_options").gemma4;
 const specs = if (has_gemma4) .{ @import("xpu_nemotron.zig"), @import("xpu_gemma4.zig"), @import("xpu_lfm3.zig"), @import("xpu_inkling2.zig"), @import("xpu_nanbeige43.zig") } else .{ @import("xpu_nemotron.zig"), @import("xpu_lfm3.zig"), @import("xpu_inkling2.zig"), @import("xpu_nanbeige43.zig") };
 
 /// Prompt plus reply tokens when --context names none (and the model's window is larger).
-const default_context: i64 = 32768;
+pub const default_context: i64 = 32768;
 
 fn getenv(name: [:0]const u8) ?[]const u8 {
     return std.mem.span(std.c.getenv(name) orelse return null);
 }
 
 /// The model's window (config.json's max_position_embeddings, text_config's first), 0 when it names none.
-fn modelContext(a: Allocator, io: std.Io, dir: []const u8) i64 {
+pub fn modelContext(a: Allocator, io: std.Io, dir: []const u8) i64 {
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return 0;
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(64 << 20)) catch return 0;
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return 0;
@@ -139,7 +139,8 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
         problem.* = why;
         return null;
     };
-    if (comptime @hasDecl(S, "refuse_only")) { // a row that declares it has no engine: its refusal is the whole answer
+    // a row that declares it has no engine: its refusal is the whole answer
+    if (comptime @hasDecl(S, "refuse_only") and S.refuse_only) {
         problem.* = try std.fmt.allocPrint(a, "{s}: the native Intel GPU engine has no backend for this checkpoint yet", .{S.model_type});
         return null;
     }
@@ -150,6 +151,8 @@ fn openFamily(comptime S: type, a: Allocator, gpa: Allocator, io: std.Io, o: api
         problem.* = try std.fmt.allocPrint(a, "--context {d} is outside this model's {d}-token window", .{ window, native });
         return null;
     }
+    // a row with its own backend, not lane.Xpu
+    if (comptime @hasDecl(S, "openOwn")) return S.openOwn(a, gpa, io, o, window, problem);
     const h = try gpa.create(Host(S));
     h.gpa = gpa;
     h.driver = xpu.Driver.open() catch |e| {
