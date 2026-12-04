@@ -12,6 +12,7 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
     const serving = try gen.Gdn.cuda(a, @embedFile("../kernels/cuda/flashnext_gdn.cu"));
     var text = try ctl.cuda(a, serving);
     text = try edit.once(a, text, "#include \"common/act.cuh\"", @embedFile("../kernels/cuda/common/act.cuh"));
+    text = try edit.once(a, text, "#include \"flashnext_shape.cuh\"", @embedFile("../kernels/cuda/flashnext_shape.cuh"));
     const update = try edit.function(text, "void update(");
     const start = (std.mem.indexOfScalar(u8, update, '{') orelse return error.GdnUpdate) + 1;
     var body = update[start .. update.len - 1];

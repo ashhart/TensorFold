@@ -1,8 +1,9 @@
 //! Recorded routed plans keep interleaved picks while excluding the shared-only item on one rank.
 const std = @import("std");
 const cuda = @import("cuda");
-const native = @import("cuda_moe_native.zig");
-const Kernels = @import("cuda_batch_kernels.zig").Kernels;
+const flashnext_geom = @import("cuda_shape.zig");
+const native = @import("cuda_moe_native.zig").NS(flashnext_geom.flashnext);
+const Kernels = @import("cuda_batch_kernels.zig").NS(flashnext_geom.flashnext).Kernels;
 
 const route_id = 1;
 const Call = struct { id: usize, grid: u32, args: [14]u64 };
