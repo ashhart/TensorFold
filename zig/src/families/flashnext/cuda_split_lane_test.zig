@@ -19,6 +19,8 @@ const legacy_id = 0x300;
 const copy_id = 0x400;
 const strided_id = 0x500;
 const prompt_id = 0x700;
+const affine8_gemv_id = 0x800;
+const affine8_fold_id = 0x801;
 const x_at: u64 = 0x10_0000;
 const part_at: u64 = 0x2000_0000;
 const native_part_at: u64 = 0x4000_0000;
@@ -51,6 +53,11 @@ const Rec = struct {
                 strided_id => .{ arg(u64, args, 0), arg(u64, args, 3), arg(i32, args, 4), arg(i32, args, 5) * 1_000_000 + arg(i32, args, 6), arg(i32, args, 10), arg(i32, args, 8) },
                 copy_id => .{ arg(u64, args, 0), arg(i64, args, 1), arg(u64, args, 2), arg(i64, args, 3), arg(i32, args, 4), 0 },
                 reduce_id => .{ arg(u64, args, 0), arg(u64, args, 1), arg(i64, args, 2), arg(i32, args, 3), 0, 0 },
+                affine8_gemv_id => blk: {
+                    const part = @as(*const cuda.qlinear.GemvPart, @ptrCast(@alignCast(args.?[1].?))).*;
+                    break :blk .{ arg(u64, args, 0), @bitCast(part.out), arg(i32, args, 2), @as(i64, part.n) * 1_000_000 + arg(i32, args, 3), arg(i32, args, 4), 0 };
+                },
+                affine8_fold_id => .{ arg(u64, args, 0), arg(u64, args, 4), arg(i32, args, 5), arg(i32, args, 6) * 1_000_000 + arg(i32, args, 7), arg(i32, args, 9), 0 },
                 else => .{ arg(u64, args, 0), arg(u64, args, 6), arg(c_int, args, 7), arg(c_int, args, 8), arg(c_int, args, 9), arg(c_int, args, 10) },
             },
         });
@@ -285,7 +292,10 @@ test "shared expert composition keeps whole direct slots and split full-K output
         native.shared_width = wt.moe_w;
         const width: usize = if (split) wt.moe_w / 2 else wt.moe_w;
         const columns: usize = if (split) dims / 2 else dims;
-        for (0..3) |i| native.shared[i].native = cuda.modelopt.bf16Weight(0x2000, if (i == 2) columns else width, if (i == 2) wt.moe_w else dims);
+        for (0..3) |i| {
+            native.shared[i].native = cuda.modelopt.bf16Weight(0x2000, if (i == 2) columns else width, if (i == 2) wt.moe_w else dims);
+            native.shared[i].affine8 = null;
+        }
         var self: Self = .{ .k = &r.k, .s = &r.s, .m = r.pass(n, true).m, .stream = .{ .d = &r.d, .handle = null }, .tri = .{ .own = &glue } };
         Rec.n = 0;
         try @import("cuda_shared_split.zig").run(&self, &native, n);
@@ -336,7 +346,10 @@ test "shared expert composition keeps whole direct slots and split full-K output
     native.rank = 0;
     native.split_shared = false;
     native.shared_width = wt.moe_w;
-    for (0..3) |i| native.shared[i].native = cuda.modelopt.bf16Weight(0x2000, if (i == 2) dims else wt.moe_w, if (i == 2) wt.moe_w else dims);
+    for (0..3) |i| {
+        native.shared[i].native = cuda.modelopt.bf16Weight(0x2000, if (i == 2) dims else wt.moe_w, if (i == 2) wt.moe_w else dims);
+        native.shared[i].affine8 = null;
+    }
     native.shared[2].native.?.npad += 1;
     var self: Self = .{ .k = &r.k, .s = &r.s, .m = r.pass(64, true).m, .stream = .{ .d = &r.d, .handle = null }, .tri = .{ .own = &glue } };
     Rec.n = 0;
@@ -344,4 +357,24 @@ test "shared expert composition keeps whole direct slots and split full-K output
     try std.testing.expectEqual(@as(usize, 0x600), recorded()[Rec.n - 1].f);
     try std.testing.expectEqual(qmmf_id, recorded()[Rec.n - 2].f);
     for (recorded()) |c| try std.testing.expect(c.f != strided_id);
+
+    // affine8 group-32 shared down falls back to projectionMatmul + sharedScatter, and refuses n != dims
+    @memset(std.mem.asBytes(&r.k.affine_n), 0);
+    r.k.affine_n.sms = 20;
+    r.k.affine_n.g32_gemv_blocks = .{ 40, 40 };
+    r.k.affine_n.g32_gemv_fns = .{ .{ .d = &r.d, .handle = @ptrFromInt(affine8_gemv_id) }, .{ .d = &r.d, .handle = @ptrFromInt(affine8_gemv_id) } };
+    r.k.affine_n.g32_prefill_fns = .{ .{ .d = &r.d, .handle = @ptrFromInt(affine8_fold_id) }, .{ .d = &r.d, .handle = @ptrFromInt(affine8_fold_id) } };
+    r.k.affine_n.g32_prefill_fold_fns = .{ .{ .d = &r.d, .handle = @ptrFromInt(affine8_fold_id) }, .{ .d = &r.d, .handle = @ptrFromInt(affine8_fold_id) } };
+    native.shared[2].native = null;
+    native.shared[2].affine8 = .{ .w = 0x3000, .s = 0x3100, .b = 0x3200, .n = dims, .k = wt.moe_w, .npad = dims, .bits = 8, .group = 32 };
+    for ([_]usize{ 1, 64 }) |rows| {
+        Rec.n = 0;
+        try @import("cuda_batch_side.zig").down(&self, self.stream, r.s.shared_act, &native, rows);
+        try std.testing.expectEqual(@as(usize, 2), Rec.n);
+        try std.testing.expectEqual(@as(usize, if (rows >= 64) affine8_fold_id else affine8_gemv_id), recorded()[0].f);
+        try std.testing.expectEqual(@as(i64, @intCast(r.s.shared_out)), recorded()[0].a[1]);
+        try std.testing.expectEqual(@as(usize, 0x600), recorded()[1].f);
+    }
+    native.shared[2].affine8.?.n = dims / 2;
+    try std.testing.expectError(error.UnexpectedTensor, @import("cuda_batch_side.zig").down(&self, self.stream, r.s.shared_act, &native, 1));
 }

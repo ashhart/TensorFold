@@ -323,10 +323,20 @@ pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dr
     return deviceWeightBytesRank(gpa, io, dir, 1, 0, drafts);
 }
 
+/// Non-MoE resident floor: 7 GiB for native MLX 8-bit group-32 shards, 12 GiB conservative floor otherwise.
+fn nonMoeFloorBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
+    const p = try std.fs.path.join(gpa, &.{ dir, "nonmoe_q8_00.safetensors" });
+    defer gpa.free(p);
+    if (std.Io.Dir.cwd().openFile(io, p, .{})) |f| {
+        f.close(io);
+        return 7 << 30;
+    } else |_| return 12 << 30;
+}
+
 /// Per-rank resident GPU byte estimate for a Flash Next TFQ3 checkpoint at `--tp world`.
 pub fn deviceWeightBytesRank(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
     if (world == 0 or rank >= world) return error.BadRank;
-    var total: u64 = 7 << 30;
+    var total: u64 = try nonMoeFloorBytes(gpa, io, dir);
     var name_buf: [32]u8 = undefined;
     const is_tfq5 = cuda.tfq5.hasMoeLayer(gpa, io, dir, 0);
     for (0..wt.layers_n) |i| {
@@ -418,8 +428,10 @@ test "FlashNext CUDA TFQ3 TP=2 splits routed expert bytes evenly and assigns MTP
     const b1 = try deviceWeightBytesRank(a, io, dir, 1, 0, true);
     const r0 = try deviceWeightBytesRank(a, io, dir, 2, 0, true);
     const r1 = try deviceWeightBytesRank(a, io, dir, 2, 1, true);
-    try std.testing.expectEqual(@as(u64, (7 << 30) + 4096 + 2048 + (1 << 30)), b1);
-    try std.testing.expectEqual(@as(u64, (7 << 30) + 2048 + 2048 + (1 << 30)), r0);
-    try std.testing.expectEqual(@as(u64, (7 << 30) + 2048), r1);
+    try std.testing.expectEqual(@as(u64, (12 << 30) + 4096 + 2048 + (1 << 30)), b1);
+    try std.testing.expectEqual(@as(u64, (12 << 30) + 2048 + 2048 + (1 << 30)), r0);
+    try std.testing.expectEqual(@as(u64, (12 << 30) + 2048), r1);
+    try tmp.dir.writeFile(io, .{ .sub_path = "nonmoe_q8_00.safetensors", .data = "" });
+    try std.testing.expectEqual(@as(u64, (7 << 30) + 4096 + 2048 + (1 << 30)), try deviceWeightBytesRank(a, io, dir, 1, 0, true));
     try std.testing.expectError(error.BadRank, deviceWeightBytesRank(a, io, dir, 2, 2, false));
 }
