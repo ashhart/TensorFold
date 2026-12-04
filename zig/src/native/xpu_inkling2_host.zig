@@ -1,0 +1,115 @@
+//! Inkling 2 Mini behind the lane host on the Intel GPU: forward setup, lane backend and the prompt cache's states.
+const std = @import("std");
+const xpu = @import("xpu");
+const api = @import("engine_api");
+const lanes = @import("lanes");
+const run = @import("inkling2_xpu").run;
+const lane = @import("xpu_lane.zig");
+const Allocator = std.mem.Allocator;
+
+const Opened = run.open.Opened;
+const B = run.open.Backend;
+
+/// Rows of one prompt chunk (X3's DPAS prompt path runs from 17 rows up).
+const prompt_rows: u32 = 64;
+
+/// One loaded model: the forward's setup, the lane backend over it, and the host that serves it.
+pub const Host = struct {
+    gpa: Allocator,
+    opened: *Opened,
+    b: B,
+    cfg: lanes.Config,
+    clock: lanes.backend.WallClock,
+    core: lanes.Engine,
+    host: api.LaneHost,
+    startup: []u8 = &.{},
+    cache: ?api.prompt_cache.Store = null,
+
+    fn close(p: *anyopaque) void {
+        const h: *Host = @ptrCast(@alignCast(p));
+        h.host.stop();
+        if (h.cache) |*store| store.deinit();
+        h.core.deinit();
+        h.cfg.deinit(h.gpa);
+        h.b.deinit();
+        h.opened.deinit();
+        h.gpa.free(h.startup);
+        h.gpa.destroy(h);
+    }
+};
+
+fn of(ptr: *anyopaque) *B {
+    return @ptrCast(@alignCast(ptr));
+}
+
+fn snapBytes(ptr: *anyopaque, at: u32) u64 {
+    return of(ptr).snapBytes(at);
+}
+
+fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
+    return try of(ptr).saveState(owner, at);
+}
+
+fn snapRestore(ptr: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) anyerror!void {
+    try of(ptr).restoreState(owner, @ptrCast(@alignCast(saved)));
+}
+
+fn snapDrop(ptr: *anyopaque, saved: *anyopaque) void {
+    of(ptr).dropState(@ptrCast(@alignCast(saved)));
+}
+
+const snapshots: api.prompt_cache.Snapshots.VTable = .{ .bytes = snapBytes, .save = snapSave, .restore = snapRestore, .drop = snapDrop };
+
+fn readMemory(_: ?*anyopaque, reset_peak: bool) ?api.Memory {
+    const m: api.Memory = .{ .active = xpu.rt.alloc_now, .cache = 0, .peak = xpu.rt.alloc_peak };
+    if (reset_peak) xpu.rt.alloc_peak = xpu.rt.alloc_now;
+    return m;
+}
+
+/// What the open's failure says, by name, for the errors a checkpoint or a card can cause.
+fn failure(a: Allocator, dir: []const u8, window: u32, e: anyerror) ![]const u8 {
+    const name = "inkling2_loop: ";
+    return switch (e) {
+        error.NoRoomForASlot => std.fmt.allocPrint(a, name ++ "the card has no room for one state slot of {d} tokens; serve with a smaller --context", .{window}),
+        error.Inkling2Geometry, error.Inkling2PartialRoom => std.fmt.allocPrint(a, name ++ "{s} has a geometry the Intel GPU kernels do not cover ({s})", .{ dir, @errorName(e) }),
+        else => std.fmt.allocPrint(a, name ++ "the Intel GPU engine cannot load {s} ({s})", .{ dir, @errorName(e) }),
+    };
+}
+
+/// Opens `o.dir` on the card; null with `problem` set when it cannot.
+pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, problem: *[]const u8) !?api.Opened {
+    const context: u32 = @intCast(std.mem.alignForward(i64, window, 256));
+    const streams = @max(1, @min(o.lanes, 16));
+    const want: u64 = @intFromFloat((o.prompt_cache_gib orelse 4) * (1 << 30));
+    const opened = Opened.open(gpa, io, o.dir, o.device, context, streams, prompt_rows, want) catch |e| {
+        problem.* = try failure(a, o.dir, context, e);
+        return null;
+    };
+    if (o.lanes_fixed and opened.streams < streams) {
+        problem.* = try std.fmt.allocPrint(a, "inkling2_loop: the card holds {d} stream(s) at context {d}, --parallel asked {d}", .{ opened.streams, context, streams });
+        opened.deinit();
+        return null;
+    }
+    const h = try gpa.create(Host);
+    h.* = .{ .gpa = gpa, .opened = opened, .b = undefined, .cfg = undefined, .clock = undefined, .core = undefined, .host = undefined };
+    const g = try run.glue.Geometry.fromText(opened.c.text);
+    h.b = B.init(gpa, .{ .stream = opened.stream, .k = &opened.kern, .loaded = &opened.loaded, .x = &opened.x, .ex = opened.experts(), .pool = &opened.pool, .state = &opened.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = opened.streams });
+    const facts = h.b.facts();
+    h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
+    h.clock = .{ .io = io };
+    h.core = lanes.Engine.init(gpa, &h.cfg, h.b.backend(), h.clock.clock());
+    const kept = opened.slots - opened.streams;
+    h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(xpu.rt.alloc_now)) / 1e9, window, opened.streams, kept });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows });
+    h.cache = null;
+    if (kept > 0) {
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = &h.b, .vtable = &snapshots }, .{ .lookahead = 1, .planned = true }, @as(u64, kept) * opened.pool.shape.slotBytes());
+        h.host.cache = &h.cache.?;
+        h.host.info_.prompt_cache = true;
+    }
+    std.log.info("xpu: inkling2 {d} stream slot(s), {d} kept prompt state(s) of {d} MiB", .{ opened.streams, kept, opened.pool.shape.slotBytes() >> 20 });
+    h.host.memory = .{ .read = readMemory };
+    h.host.explain = .{ .text = lane.explain };
+    try h.host.start();
+    return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+}

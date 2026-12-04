@@ -1,17 +1,35 @@
-//! The Dev of Inkling 2's XPU forward: the kernel plans' calls over the xpu package, plus its two copies.
+//! The Dev of Inkling 2's XPU forward: the kernel plans' calls over the xpu package, the weights' card and the state's.
 const xpu = @import("xpu");
-const base = @import("contract_inkling2_dev.zig");
 
-pub const Context = base.Context;
-pub const Module = base.Module;
-pub const Kernel = base.Kernel;
-pub const Stream = base.Stream;
-pub const load = base.load;
-pub const unload = base.unload;
-pub const kernel = base.kernel;
-pub const deinit = base.deinit;
-pub const indirect = base.indirect;
-pub const dispatch = base.dispatch;
+pub const Context = xpu.Context;
+pub const Module = xpu.Module;
+pub const Kernel = xpu.Kernel;
+pub const Stream = xpu.Stream;
+
+pub fn load(ctx: *const Context, image: []const u8) !Module {
+    return Module.loadNative(ctx, image);
+}
+
+pub fn unload(m: *Module) void {
+    m.unload();
+}
+
+pub fn kernel(m: Module, name: [:0]const u8, local: [3]u32) !Kernel {
+    return m.kernel(name, local);
+}
+
+pub fn deinit(k: *Kernel) void {
+    k.deinit();
+}
+
+/// The convs reach the value buffers from the key pointers: the driver must be told the kernel reads memory by address.
+pub fn indirect(ctx: *const Context, k: Kernel) !void {
+    try @constCast(&ctx.gpu).indirect(k.handle);
+}
+
+pub fn dispatch(k: Kernel, s: Stream, grid: [3]u32, args: anytype) !void {
+    return xpu.launch.dispatch(k, s, grid, args);
+}
 
 pub fn copy(s: Stream, dst: ?*anyopaque, src: ?*anyopaque, bytes: usize) !void {
     try s.copy(dst, src, bytes);

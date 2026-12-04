@@ -37,6 +37,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             context: u32,
             vocab: u32, // the logits row's stride
             unpadded: u32, // the tokens a row can draw
+            streams: u32 = 0, // slots for live streams, the rest keep prompt states (0: all)
         };
 
         /// A stream's place: its position, where its prompt fill stands, its window and the token the prompt drew.
@@ -74,7 +75,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
 
         /// What the round loop reads at setup: windows of up to 16 rows, several streams in one forward.
         pub fn facts(b: *const Self) lanes.Model {
-            return .{ .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = @min(b.p.pool.nslots, 16), .streams_exact = true };
+            return .{ .exact_width = window_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = true, .plain_share = true, .batch_rows = round_rows, .max_streams = @min(if (b.p.streams == 0) b.p.pool.nslots else b.p.streams, 16), .streams_exact = true };
         }
 
         /// Rows of one prompt chunk: the scratch's.
@@ -432,6 +433,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             const s: *const lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
             const l = try b.laneOf(s);
             if ((l.fill orelse l.len) != at) return error.NotAtMark;
+            if (b.p.streams != 0 and b.keptStates() + b.p.streams >= b.p.pool.nslots) return error.Inkling2StateNoSlot;
             const saved = try b.gpa.create(Saved);
             errdefer b.gpa.destroy(saved);
             saved.* = .{ .snap = try b.p.pool.save(b.slotOf(s).?, at) };

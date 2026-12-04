@@ -9,3 +9,5 @@ pub const glue = @import("xpu_glue.zig");
 pub const experts = @import("xpu_experts.zig");
 pub const backend = @import("xpu_backend.zig");
 pub const experts_run = @import("xpu_experts_run.zig");
+pub const dev = @import("xpu_dev.zig");
+pub const open = @import("xpu_open.zig");
