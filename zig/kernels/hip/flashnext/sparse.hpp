@@ -56,9 +56,11 @@ __device__ void sparse_parts(const float* q, const void* k, const void* v, int c
         // scores: a lane a key, a wave a head; then that head's softmax over the tile, folded into its running max
         for (int pair = t; pair < kSparseTile * group; pair += kSparseWaves * 32) {
             const int j = pair % kSparseTile, h = pair / kSparseTile;
-            float sc = 0.f;
-            for (int d = 0; d < dims; ++d) sc += qs[h][d] * kt[j][d];
             const bool live = j < tn;
+            float sc = 0.f;
+            if (live) {
+                for (int d = 0; d < dims; ++d) sc += qs[h][d] * kt[j][d];
+            }
             float top = live ? sc : -INFINITY;
 #pragma unroll
             for (int mask = 16; mask > 0; mask >>= 1) top = fmaxf(top, __shfl_xor(top, mask, 32));
@@ -100,12 +102,20 @@ __device__ void sparse_parts(const float* q, const void* k, const void* v, int c
     }
 }
 
-// The parts kernel for groups of up to 6 query heads (a tp-4 rank's) and of up to 12 (the whole model's).
+// The parts kernel for groups of up to 6 (tp-4), up to 8 (Qwen4-35B), and up to 12 query heads.
 extern "C" __global__ void __launch_bounds__(kSparseWaves * 32)
 tf_fn_sparse_parts6(const float* q, const void* k, const void* v, int cache_kind, const int* ids, long long id_stride,
                     const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
                     int dims, long long cap, float scale, int parts) {
     sparse_parts<6>(q, k, v, cache_kind, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap,
+                    scale, parts);
+}
+
+extern "C" __global__ void __launch_bounds__(kSparseWaves * 32)
+tf_fn_sparse_parts8(const float* q, const void* k, const void* v, int cache_kind, const int* ids, long long id_stride,
+                    const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
+                    int dims, long long cap, float scale, int parts) {
+    sparse_parts<8>(q, k, v, cache_kind, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap,
                     scale, parts);
 }
 
