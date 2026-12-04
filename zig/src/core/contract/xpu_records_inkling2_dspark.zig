@@ -138,6 +138,10 @@ pub const records = [_]Record{
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
     .{
+        .launch = .{ .name = "inkling2 planted dspark dsp_prep, math swapped", .symbol = "dsp_prep", .image = "contract_inkling2_dspark_c_math", .format = native, .threads = .{ 64, 1, 1 }, .slm = 32, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 64, 1, 1 }, .slm = 32, .sub_group = 16, .grf = 256 }},
+    },
+    .{
         .launch = .{ .name = "inkling2 planted dspark dsp_mix, math swapped", .symbol = "dsp_mix", .image = "contract_inkling2_dspark_c_math", .format = native, .threads = .{ 256, 1, 1 }, .slm = 64, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 256, 1, 1 }, .slm = 64, .sub_group = 16, .grf = 256 }},
     },
@@ -175,6 +179,18 @@ pub const records = [_]Record{
     },
     .{
         .launch = .{ .name = "contract probe exp in the DSpark module", .symbol = "probe_exp", .image = "contract_probe_dspark", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "contract probe exp2 in the DSpark module", .symbol = "probe_exp2", .image = "contract_probe_dspark", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "contract probe cos in the DSpark module", .symbol = "probe_cos", .image = "contract_probe_dspark", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
+        .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
+    },
+    .{
+        .launch = .{ .name = "contract probe sin in the DSpark module", .symbol = "probe_sin", .image = "contract_probe_dspark", .format = native, .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 16, 1, 1 }, .sub_group = 16, .grf = 256 }},
     },
     .{
