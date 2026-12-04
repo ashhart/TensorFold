@@ -215,6 +215,38 @@ test "kortexa-inkling2-exl3-v1 quantization_config is accepted on Small and refu
     try refused(mini, from, to, error.Quant, "Inkling 2 Small");
 }
 
+test "a standard EXL3 quantization_config parses with an mcg or a 1.x mul1 codebook, and any other is refused here" {
+    const from =
+        \\  "quantization_config": {
+        \\    "quant_method": "modelopt",
+        \\    "quant_algo": "NVFP4"
+        \\  }
+    ;
+    const ok = [_][]const u8{
+        \\  "quantization_config": {"quant_method": "exl3", "bits": 4.0, "codebook": "mcg", "out_scales": "always"}
+        ,
+        \\  "quantization_config": {"quant_method": "exl3", "version": "1.6.6", "codebook": "mul1"}
+    };
+    for (ok) |to| {
+        const edited = try std.mem.replaceOwned(u8, t.allocator, real, from, to);
+        defer t.allocator.free(edited);
+        var why: config.Why = .{};
+        try t.expectEqual(config.Quant.exl3, (try config.parse(t.allocator, edited, &why)).quant);
+    }
+    const bad = [_][]const u8{
+        \\  "quantization_config": {"quant_method": "exl3", "version": "0.0.18", "codebook": "mul1"}
+        ,
+        \\  "quantization_config": {"quant_method": "exl3", "version": "1.0.0-rc1", "codebook": "mul1"}
+        ,
+        \\  "quantization_config": {"quant_method": "exl3", "version": "1.x", "codebook": "mul1"}
+        ,
+        \\  "quantization_config": {"quant_method": "exl3", "version": "1.6.6", "codebook": "3inst"}
+        ,
+        \\  "quantization_config": {"quant_method": "exl3", "version": "1.6.6"}
+    };
+    for (bad) |to| try refused(real, from, to, error.Quant, "codebook mcg, or mul1 from exllamav3 1.x");
+}
+
 test "inkling2-mini-exl3-v1 and inkling2-mini-exl3-v2 quantization_config parse on Mini and unknown formats are refused" {
     const from =
         \\  "quantization_config": {
