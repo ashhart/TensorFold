@@ -346,8 +346,9 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const omni_untaught = b.createModule(.{ .root_source_file = b.path("zig/omni_slide_host.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "nemotron", .module = mods.nemotron }, .{ .name = "slide_adapter", .module = slide_adapter } } });
     omni_slide_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = omni_untaught, .filters = &.{"Omni learner:"} })).step);
     step.dependOn(&omni_slide.step);
+    const flashnext_host = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api);
     const skip_drafts = b.step("test-drafter-skip-cuda-host", "Counted shared draft skips without devices");
-    for ([_]*std.Build.Module{ mods.nemotron, mods.qwen35, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api) }) |m| skip_drafts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"zero grant:"} })).step);
+    for ([_]*std.Build.Module{ mods.nemotron, mods.qwen35, flashnext_host }) |m| skip_drafts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"zero grant:"} })).step);
     @import("qmmf_prompt_host.zig").steps(b, cuda, mods.core, step);
     @import("qwen_contract.zig").host(b, mods.core, step);
     @import("contract_shard_host.zig").host(b, mods.core, step);
@@ -375,16 +376,16 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     if (b.top_level_steps.get("test-ernie5_5-contract-host")) |t| step.dependOn(&t.step);
     if (b.top_level_steps.get("test-kolibri-ids-host")) |t| step.dependOn(&t.step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } }) })).step);
-    @import("flashnext_glue_host.zig").steps(b, cuda, mods.core, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), step);
-    @import("flashnext_scoring_host.zig").steps(b, cuda, mods.core, mods.lanes, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), step);
-    b.step("test-pocket-device-host", "Actual pocket device hooks under CUDA ABI failures").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), .filters = &.{"Learning persistence:"} })).step);
+    @import("flashnext_glue_host.zig").steps(b, cuda, mods.core, flashnext_host, step);
+    @import("flashnext_scoring_host.zig").steps(b, cuda, mods.core, mods.lanes, flashnext_host, step);
+    b.step("test-pocket-device-host", "Actual pocket device hooks under CUDA ABI failures").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnext_host, .filters = &.{"Learning persistence:"} })).step);
     const train_readout = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_train_readout_test.zig"), .target = host, .link_libc = true });
-    var train_readout_imports = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api).import_table.iterator();
+    var train_readout_imports = flashnext_host.import_table.iterator();
     while (train_readout_imports.next()) |e| train_readout.addImport(e.key_ptr.*, e.value_ptr.*);
     const train_readout_step = b.step("test-flashnext-train-readout-host", "Flash Next's trainer scratch holds a full pass's kept read-out, without a GPU");
     train_readout_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = train_readout })).step);
     step.dependOn(train_readout_step);
-    b.step("test-flashnext-readout-fused-host", "The fused read-out's down tile choice and its refusals by name, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), .filters = &.{"fused read-out:"} })).step);
+    b.step("test-flashnext-readout-fused-host", "The fused read-out's down tile choice and its refusals by name, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnext_host, .filters = &.{"fused read-out:"} })).step);
     b.step("test-living-host", "Family-neutral learner, saved form and commit gate on host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.living })).step);
     const folded = b.createModule(.{ .root_source_file = b.path("zig/src/living/memory/memory.zig"), .target = host, .optimize = .debug, .link_libc = true });
     b.step("test-living-memory-host", "The folded-memory bank's teach, load, journal and deletes on the host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = folded })).step);
@@ -397,7 +398,8 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const cuda_target = b.resolveTargetQuery(.{ .cpu_arch = host.result.cpu.arch, .os_tag = .linux, .abi = .gnu });
     const check_cuda = runtime(b, cuda_target, .debug, &.{});
     const check_mods = family(b, cuda_target, .debug, check_cuda, draft_ids);
-    @import("cuda_census.zig").steps(b, cuda_target, check_cuda, check_mods.qwen35, check_mods.core, check_mods.lanes, flashnextModule(b, cuda_target, .debug, check_cuda, check_mods.core, check_mods.lanes, check_mods.qwen_vision, check_mods.api));
+    const check_flashnext = flashnextModule(b, cuda_target, .debug, check_cuda, check_mods.core, check_mods.lanes, check_mods.qwen_vision, check_mods.api);
+    @import("cuda_census.zig").steps(b, cuda_target, check_cuda, check_mods.qwen35, check_mods.core, check_mods.lanes, check_flashnext);
     const compile_bolt = b.addObject(.{ .name = "bolt_host_compile", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/bolt_compile.zig"),
         .target = cuda_target,
@@ -436,13 +438,14 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     b.step("test-draft-cuda-host", "CUDA draft source metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"draft sources:"} })).step);
     @import("cuda_family_host.zig").registerCopyFamilies(b, native, step);
     const copies = b.step("test-nemotron-copies-host", "Nemotron CUDA copy gates and plain equality without devices");
-    for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
-        const rt = runtime(b, host, mode, &.{});
-        const fs = family(b, host, mode, rt, draft_ids);
-        const m = engines(b, host, mode, rt, fs.core, fs.lanes, fs.nemotron, fs.heat, fs.qwen35, fs.qwen_vision).engines;
+    copies.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Nemotron copies:"} })).step);
+    {
+        const rt = runtime(b, host, .fast, &.{});
+        const fs = family(b, host, .fast, rt, draft_ids);
+        const m = engines(b, host, .fast, rt, fs.core, fs.lanes, fs.nemotron, fs.heat, fs.qwen35, fs.qwen_vision).engines;
         copies.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Nemotron copies:"} })).step);
     }
-    @import("cuda_fault_host.zig").steps(b, cuda, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), native);
+    @import("cuda_fault_host.zig").steps(b, cuda, flashnext_host, native);
     @import("cuda_sm_host.zig").steps(b, native_modules.api, step);
     @import("release_cuda_refusal.zig").tests(b, step, native_modules.api, mods.nemotron, mods.qwen35);
     @import("qwen_cost_open.zig").tests(b, mods, native_modules, step);
@@ -511,7 +514,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const startup = b.addObject(.{ .name = "modelopt-startup", .root_module = b.createModule(.{ .root_source_file = b.path("zig/modelopt_startup_compile.zig"), .target = cuda_target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "native", .module = compile_modules.engines }} }) });
     _ = startup.getEmittedBin();
     b.step("compile-modelopt-startup", "Compile actual native startup with test-only absent GPU images").dependOn(&startup.step);
-    const flashnext_learn = b.addExecutable(.{ .name = "flashnext-learn-check", .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_learn_main.zig"), .target = cuda_target, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = check_cuda }, .{ .name = "flashnext", .module = flashnextModule(b, cuda_target, .debug, check_cuda, check_mods.core, check_mods.lanes, check_mods.qwen_vision, check_mods.api) } } }) });
+    const flashnext_learn = b.addExecutable(.{ .name = "flashnext-learn-check", .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_learn_main.zig"), .target = cuda_target, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = check_cuda }, .{ .name = "flashnext", .module = check_flashnext } } }) });
     b.step("compile-flashnext-learn", "Compile the real trainer runner without executing it").dependOn(&flashnext_learn.step);
     @import("living_dense.zig").compile(b, cuda_target, check_cuda, check_mods.qwen35);
     @import("cuda_host_more.zig").steps(b, host, cuda, mods, native_modules, native, skip_drafts, windows_port, server_steps, build_options, step);
