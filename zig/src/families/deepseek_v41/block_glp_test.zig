@@ -124,3 +124,23 @@ test "a partial backbone, replay or trace cannot silently skip a paired edit" {
     try t.expectError(error.InvalidBlock, block.emit(a, &cfg, &w, .{ .glp = &p, .trace = true }, &layers, 16, 0, true));
     try t.expectError(error.InvalidBlock, prefill.emitReplay(a, &cfg, &w, .{ .glp = &p }, layers[0..21], 300, 0, .encoder));
 }
+
+test "session identity keeps off-path digest when unsteered and distinguishes active GLP configs" {
+    const identity = @import("session_identity.zig");
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const off: block.Options = .{};
+    const p1 = try steering(a);
+    var p2 = try steering(a);
+    p2.alpha = 1.0;
+    var p3 = try steering(a);
+    p3.file_sha256 = @splat(4);
+    const d_off = identity.semantics(off);
+    const d_p1 = identity.semantics(block.Options{ .glp = &p1 });
+    const d_p2 = identity.semantics(block.Options{ .glp = &p2 });
+    const d_p3 = identity.semantics(block.Options{ .glp = &p3 });
+    try t.expect(!std.mem.eql(u8, &d_off, &d_p1));
+    try t.expect(!std.mem.eql(u8, &d_p1, &d_p2));
+    try t.expect(!std.mem.eql(u8, &d_p1, &d_p3));
+}

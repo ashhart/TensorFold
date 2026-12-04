@@ -262,7 +262,7 @@ test "a paired file is accepted with everything it says, and nothing relabelled"
     try std.testing.expectEqualStrings("synthetic_fixture", v.method);
     try std.testing.expectEqualStrings("synthetic paired fixture", v.publication.name.?);
     try std.testing.expectEqualStrings("2026-11-20", v.publication.created.?);
-    try std.testing.expect(v.digest_claimed);
+    try std.testing.expect(v.claims_digest);
     var file_sha: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &file_sha, .{});
     try std.testing.expectEqualSlices(u8, &file_sha, &v.file_sha256);
@@ -316,7 +316,7 @@ test "a paired file's strength defaults to 1 and its digest may be absent or any
     const a = arena.allocator();
     const bare = try readOk(a, try build(a, .{ .edits = &.{ drop("glp.alpha_default"), drop("glp.content_sha256"), drop("glp.layer_ids_zero_based") } }));
     try std.testing.expectEqual(@as(f32, 1), bare.alpha);
-    try std.testing.expect(!bare.digest_claimed);
+    try std.testing.expect(!bare.claims_digest);
     const plain = try readOk(a, try build(a, .{}));
     const claimed = std.fmt.bytesToHex(plain.sha256, .upper);
     const shouted = try readOk(a, try build(a, .{ .edits = &.{.{ .key = "glp.content_sha256", .value = .{ .string = &claimed } }} }));
