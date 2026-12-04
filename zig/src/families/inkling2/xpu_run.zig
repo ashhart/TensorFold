@@ -8,4 +8,5 @@ pub const attention = @import("xpu_attention.zig");
 pub const glue = @import("xpu_glue.zig");
 pub const experts = @import("xpu_experts.zig");
 pub const experts_config = @import("xpu_experts_config.zig");
+pub const backend = @import("xpu_backend.zig");
 pub const experts_run = @import("xpu_experts_run.zig");
