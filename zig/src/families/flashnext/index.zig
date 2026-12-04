@@ -53,6 +53,7 @@ fn Check(comptime Runtime: type) type {
         runtime: ?*const Runtime = null,
         refusal: ?*Refusal = null,
         top_level: bool = false,
+        require_quantized_ple: bool = false,
 
         fn take(c: *C, name: []const u8) !void {
             if (c.map.get(name) == null) return error.MissingFlashTensor;
@@ -121,9 +122,10 @@ fn Check(comptime Runtime: type) type {
         /// An n-gram table shard: a lookup reads a row of `row` values a group at a time, so its group divides the row.
         fn table(c: *C, stem: []const u8, row: usize) !void {
             try c.matrix(stem);
-            if (Runtime == void) return;
+            if (Runtime == void and !c.require_quantized_ple) return;
             var buf: [256]u8 = undefined;
             if (c.map.get(try std.fmt.bufPrint(&buf, "{s}.scales", .{stem})) == null) return error.IncompleteFlashAffine;
+            if (Runtime == void) return;
             const w = c.runtime orelse return;
             const declared = try w.of(stem);
             const width = declared orelse return;
@@ -242,20 +244,25 @@ pub fn ngramTableCount(config: *const Config, layout: NgramLayout) !usize {
 pub const Inventory = struct { tensor_names: usize, required_names: usize, shards: usize, headers_verified: bool = false, has_mtp: bool = false, ngram_layout: NgramLayout = .sharded, bare_text: bool = false };
 
 pub fn admit(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
-    return admitWith(void, gpa, bytes, config, null, null, null);
+    return admitWith(void, gpa, bytes, config, null, null, null, false);
+}
+
+/// Admits a checkpoint index under HIP rules (requires quantized PLE tables and allows optional MTP).
+pub fn admitHip(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
+    return admitWith(void, gpa, bytes, config, null, null, null, true);
 }
 
 /// Each required matrix at its own module width, refused by name when no device kernel reads that width yet.
 pub fn admitRuntime(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, w: anytype, refusal: *Refusal) !Inventory {
-    return admitWith(@TypeOf(w.*), gpa, bytes, config, w, refusal, null);
+    return admitWith(@TypeOf(w.*), gpa, bytes, config, w, refusal, null, false);
 }
 
 /// Runtime admission with optional TFQ3 routed-expert sidecar presence.
-pub fn admitRuntimeTfq3(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, w: anytype, refusal: *Refusal, tfq3: *const tfq3_files.Presence) !Inventory {
-    return admitWith(@TypeOf(w.*), gpa, bytes, config, w, refusal, tfq3);
+pub fn admitRuntimeTfq3(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, w: anytype, refusal: *Refusal, tfq3: ?*const tfq3_files.Presence) !Inventory {
+    return admitWith(@TypeOf(w.*), gpa, bytes, config, w, refusal, tfq3, false);
 }
 
-fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, runtime: ?*const Runtime, refusal: ?*Refusal, tfq3: ?*const tfq3_files.Presence) !Inventory {
+fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, runtime: ?*const Runtime, refusal: ?*Refusal, tfq3: ?*const tfq3_files.Presence, hip_mode: bool) !Inventory {
     const p = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
     defer p.deinit();
     if (p.value != .object) return error.InvalidFlashIndex;
@@ -272,7 +279,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
     const text_root = try textRoot(map.object);
     const spelling = ngramSpelling(map.object); // every shard is checked under this one, so an index mixing spellings is refused
     const layout = try ngramLayoutWith(map.object, config, text_root, spelling);
-    var c = Check(Runtime){ .map = map.object, .runtime = runtime, .refusal = refusal, .top_level = text_root.len == 0 };
+    var c = Check(Runtime){ .map = map.object, .runtime = runtime, .refusal = refusal, .top_level = text_root.len == 0, .require_quantized_ple = hip_mode };
     var top: [128]u8 = undefined;
     try c.matrix(try std.fmt.bufPrint(&top, "{s}model.embed_tokens", .{text_root}));
     try c.matrix(try std.fmt.bufPrint(&top, "{s}lm_head", .{text_root}));
@@ -289,8 +296,8 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
         }
     }
     const is_35b = if (shape_mod.matchConfig(config)) |s| s.id == .qwen4_35b else |_| false;
-    // A 35B checkpoint may ship text-only; once any MTP tensor is listed the whole head is required.
-    const check_mtp = config.mtp.layers > 0 and (!is_35b or hasMtp(map.object));
+    // A 35B or HIP checkpoint may ship text-only; once any MTP tensor is listed the whole head is required.
+    const check_mtp = config.mtp.layers > 0 and (if (hip_mode) hasMtp(map.object) else (!is_35b or hasMtp(map.object)));
     if (check_mtp) {
         const root = mtpRoot(map.object);
         for ([_][]const u8{ "fc_embedding", "fc_hidden" }) |suffix| try c.proj(root, suffix);
