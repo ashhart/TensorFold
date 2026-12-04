@@ -3,7 +3,7 @@ const std = @import("std");
 const xpu = @import("xpu");
 const rig_ = @import("contract_rig.zig");
 
-pub const Fn = enum { exp, log, rsqrt };
+pub const Fn = enum { exp, log, rsqrt, erf };
 
 /// `out[i]` = the card's `f(in[i])`; the buffers are the rig's scratch, so the case's inputs and outputs are untouched.
 pub fn run(r: *rig_.Rig, f: Fn, in: []const f32, out: []f32) !void {
@@ -18,6 +18,7 @@ pub fn runIn(r: *rig_.Rig, img: rig_.Image, f: Fn, in: []const f32, out: []f32) 
         .exp => "probe_exp",
         .log => "probe_log",
         .rsqrt => "probe_rsqrt",
+        .erf => "probe_erf",
     };
     var k = try r.dev.kernel(img, name, .{ 16, 1, 1 });
     defer k.deinit();
