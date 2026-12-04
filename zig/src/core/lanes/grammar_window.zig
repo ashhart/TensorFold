@@ -13,13 +13,14 @@ pub const Prepared = struct {
 pub fn prepare(e: anytype, p: anytype) !Prepared {
     const a = e.arena.allocator();
     const held_count = p.held;
+    const read = if (held_count > 0) e.backend.vtable.held orelse return error.HeldDraftsUnreadable else null;
+    const pending = p.stream.pending orelse return error.MissingPendingToken;
     const rows = try a.alloc(u32, 1 + held_count + p.tokens.len);
-    rows[0] = p.stream.pending.?;
+    rows[0] = pending;
     @memcpy(rows[1 + held_count ..], p.tokens);
-    if (held_count > 0) {
+    if (read) |read_held| {
         // Read held drafts into their final rows, followed by any grafts.
-        const read = e.backend.vtable.held orelse return error.HeldDraftsUnreadable;
-        try read(e.backend.ptr, p.stream, rows[1 .. 1 + held_count]);
+        try read_held(e.backend.ptr, p.stream, rows[1 .. 1 + held_count]);
         p.tokens = rows[1..];
         p.held = 0;
     }

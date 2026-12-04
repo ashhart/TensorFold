@@ -37,5 +37,5 @@ pub fn drawWindow(comptime drawRow: anytype, gpa: std.mem.Allocator, w: be.Windo
     }
     const ms = if (host) @as(f64, @floatFromInt(clock.now() - start)) / std.time.ns_per_ms else 0;
     w.stream.verify_host_ms = ms;
-    w.stream.verify_row_ms = if (quotable(w)) ms / @as(f64, @floatFromInt(w.rows())) else null;
+    w.stream.verify_row_ms = if (quotable(w) and w.rows() > 0) ms / @as(f64, @floatFromInt(w.rows())) else null;
 }
