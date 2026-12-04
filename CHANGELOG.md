@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 19 of 36: qwen4: serve TFP6 experts on CUDA (#6354).
+
 - Qwen4 Ultra, part 18 of 36: qwen4: TFP6 checkpoint layout in the shared family code (#6353).
 
 - Qwen4 Ultra, part 17 of 36: cuda: register the TFQ v6 host code and its tests (#6352).
