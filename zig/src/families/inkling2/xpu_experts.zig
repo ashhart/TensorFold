@@ -79,6 +79,7 @@ pub fn Experts(comptime Dev: type) type {
             grp_rows: Dev.Kernel,
             eo_scatter: Dev.Kernel,
             combine: Dev.Kernel,
+            rows: Dev.Kernel,
             nv_gu: Dev.Kernel,
             nv_dn: Dev.Kernel,
             mx_gu: Dev.Kernel,
@@ -113,6 +114,7 @@ pub fn Experts(comptime Dev: type) type {
             .{ "grp_rows", "ink2_grp_rows", 64 },
             .{ "eo_scatter", "ink2_eo_scatter", 64 },
             .{ "combine", "ink2_exp_combine", 64 },
+            .{ "rows", "ink2_exp_rows", 64 },
             .{ "nv_gu", "ink2_nvfp4_gate_up", 64 },
             .{ "nv_dn", "ink2_nvfp4_down", 64 },
             .{ "mx_gu", "ink2_mxfp8_gate_up", 64 },
@@ -155,6 +157,11 @@ pub fn Experts(comptime Dev: type) type {
             });
         }
 
+        /// A window's rows regathered: `dst` row g is `src` row `idx[g]`, `count` rows of `c` bf16 (a multiple of 8).
+        pub fn gather(k: *const Kernels, s: Dev.Stream, src: Ptr, idx: Ptr, dst: Ptr, count: u32, c: u32) !void {
+            try Dev.dispatch(k.rows, s, .{ (c / 8 + 63) / 64, count, 1 }, .{ src, idx, dst, @as(i32, @intCast(c / 8)) });
+        }
+
         /// The rows' expert sums, bf16 [row][hidden]
         pub fn combine(k: *const Kernels, s: Dev.Stream, eo: Ptr, ew: Ptr, out: Ptr, rows: u32) !void {
             const g = k.geometry;
@@ -163,6 +170,9 @@ pub fn Experts(comptime Dev: type) type {
     };
 }
 
+pub const prompt = @import("xpu_experts_prompt.zig");
+
 test {
     _ = pack;
+    _ = prompt;
 }

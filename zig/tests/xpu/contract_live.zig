@@ -1,6 +1,8 @@
 //! Gate 5 on XPU: the card's own properties against the BMG-G31 row, and every loaded kernel's against its record.
 const std = @import("std");
 const core = @import("core");
+const xpu = @import("xpu");
+const images = @import("xpu_contract_images");
 const rig_ = @import("contract_rig.zig");
 
 const limits = core.xpu_limits;
@@ -49,6 +51,44 @@ fn imageOf(name: []const u8) ?rig_.Image {
     return null;
 }
 
+/// The runner's nGEN image of that name, if it is one.
+fn ngenIndex(name: []const u8) ?usize {
+    for (images.ngen_names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return i;
+    return null;
+}
+
+/// Gate 5 for an nGEN image
+fn liveNgen(a: std.mem.Allocator, dev: *rig_.Dev, rec: records.Record, i: usize, t: @TypeOf(limits.xe[0]), control: bool) !usize {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    var m = try xpu.Module.loadNative(&dev.ctx, images.ngen_blobs[i]);
+    defer m.unload();
+    const sym = try a.allocSentinel(u8, rec.launch.symbol.len, 0);
+    defer a.free(sym);
+    @memcpy(sym, rec.launch.symbol);
+    var k = try m.kernelAt(sym);
+    defer k.deinit();
+    const kp = try dev.properties(k);
+    const u = rec.usage[0];
+    const loaded = limits.Loaded{
+        .threads = if (kp.requiredGroupSize[0] == 0) u.threads else kp.requiredGroupSize,
+        .sub_group = if (kp.requiredSubgroupSize == 0) u.sub_group else kp.requiredSubgroupSize,
+        .max_sub_group = if (kp.maxSubgroupSize == 0) u.sub_group else kp.maxSubgroupSize,
+        .slm = kp.localMemSize,
+        .spill = kp.spillMemSize,
+        .args = kp.numKernelArgs,
+    };
+    const problems = try limits.liveKernel(rec.launch, u, loaded, 8, t, &out, a);
+    const fits = try limits.fits(rec.launch, t, &out, a);
+    const word = if (control) (if (problems == 0 and fits != 0) "RED " else "MISSED") else if (problems != 0 or fits != 0) "FAIL" else "PASS";
+    std.debug.print("{s} limits live {s}: sub-group {d}, {d} SLM bytes, {d} spill bytes, {d} private bytes, {d} arguments{s}", .{
+        word, rec.launch.name, loaded.sub_group, loaded.slm, loaded.spill, kp.privateMemSize, loaded.args, if (out.items.len > 0) ": " else "\n",
+    });
+    if (out.items.len > 0) std.debug.print("{s}", .{out.items});
+    if (control) return if (problems != 0 or fits == 0) 1 else 0;
+    return problems + fits;
+}
+
 /// The arguments the launcher sets for a symbol, as the source's parameter list holds them.
 fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
     const frozen = image == .inkling2_upstream;
@@ -84,6 +124,7 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "ink2_grp_rows", 4 },
         .{ "ink2_eo_scatter", 6 },
         .{ "ink2_exp_combine", 5 },
+        .{ "ink2_exp_rows", 4 },
         .{ "ink2_nvfp4_gate_up", 11 },
         .{ "ink2_nvfp4_down", 11 },
         .{ "ink2_mxfp8_gate_up", 11 },
@@ -209,6 +250,10 @@ pub fn live(a: std.mem.Allocator, dev: *rig_.Dev) !usize {
                 word, rec.launch.name, if (out.items.len > 0) ": " else "\n",
             });
             if (out.items.len > 0) std.debug.print("{s}", .{out.items});
+            continue;
+        }
+        if (ngenIndex(rec.launch.image)) |i| {
+            n += try liveNgen(a, dev, rec, i, t, control);
             continue;
         }
         const img = imageOf(rec.launch.image) orelse return error.UnknownImage;

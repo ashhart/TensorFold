@@ -64,6 +64,12 @@ KERNEL(64) void ink2_eo_scatter(global const ushort *src, global ushort *dst, gl
   if (c < C) dst[(long)g * C + c] = src[((long)grp[GRP_MAP + g] * R + (SCATTER_FAULT ? (g / K + 1) % R : g / K)) * C + c];
 }
 
+// A window's rows regathered: dst row g is src row idx[g], 8 bf16 an item; grid {cdiv(C / 8, 64), rows}.
+KERNEL(64) void ink2_exp_rows(global const ushort8 *src, global const uint *idx, global ushort8 *dst, int C8) {
+  const int c = get_group_id(0) * 64 + get_local_id(0), g = get_group_id(1);
+  if (c < C8) dst[(long)g * C8 + c] = src[(long)idx[g] * C8 + c];
+}
+
 // The experts' sum of a row
 KERNEL(64) void ink2_exp_combine(global const ushort *eo, global const float *ew, global ushort *out, int K, int C) {
   const int c = get_group_id(0) * 64 + get_local_id(0), t = get_group_id(1);
