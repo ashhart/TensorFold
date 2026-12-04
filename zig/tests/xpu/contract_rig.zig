@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt, glue2, glue2_tiny, glue2_up, c_sum, c_round, c_recip, c_tie, c_slice, c_fold, c_math, probe_glue, pp, pp_slices, pp_trunc, pp_denorm, experts, experts_upstream, experts_controls, experts_probe, experts_act_round, experts_act_trunc, experts_act_mid, experts_combine };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -47,6 +47,14 @@ pub fn blob(i: Image) []const u8 {
         .pp_slices => &images.contract_inkling2_proj_p_slices,
         .pp_trunc => &images.contract_inkling2_proj_p_trunc,
         .pp_denorm => &images.contract_inkling2_proj_p_denorm,
+        .experts => &images.experts,
+        .experts_upstream => &images.experts_upstream,
+        .experts_controls => &images.experts_controls,
+        .experts_probe => &images.experts_probe,
+        .experts_act_round => &images.experts_act_round,
+        .experts_act_trunc => &images.experts_act_trunc,
+        .experts_act_mid => &images.experts_act_mid,
+        .experts_combine => &images.experts_combine,
     };
 }
 
@@ -89,6 +97,7 @@ pub const Dev = struct {
     pp_slices: xpu.Module,
     pp_trunc: xpu.Module,
     pp_denorm: xpu.Module,
+    experts: [8]xpu.Module, // Inkling 2 experts: the image, the frozen baseline, controls, probes, three faulty builds
 
     /// Opens the card `ordinal` names, else the first Arc card, and loads every image; `self` stays where it is.
     pub fn init(self: *Dev, ordinal: ?u32) !void {
@@ -128,6 +137,7 @@ pub const Dev = struct {
         self.probe_glue = try self.load(.probe_glue);
         self.prep_rsqrt = try self.load(.prep_rsqrt);
         self.prep_sqrt = try self.load(.prep_sqrt);
+        for (&self.experts, 0..) |*m, i| m.* = try self.load(@fromBackingInt(@intCast(@backingInt(Image.experts) + i)));
     }
 
     /// One image onto the card; a failure names the image, so a rig that cannot start says which blob it refused.
@@ -145,6 +155,7 @@ pub const Dev = struct {
         self.flashnext_ultra.unload();
         self.tfq6.unload();
         inline for (.{ "pp_denorm", "pp_trunc", "pp_slices", "pp" }) |f| @field(self, f).unload();
+        for (&self.experts) |*m| m.unload();
         self.prep_sqrt.unload();
         self.prep_rsqrt.unload();
         self.probe_glue.unload();
@@ -209,6 +220,7 @@ pub const Dev = struct {
             .pp_slices => &self.pp_slices,
             .pp_trunc => &self.pp_trunc,
             .pp_denorm => &self.pp_denorm,
+            .experts, .experts_upstream, .experts_controls, .experts_probe, .experts_act_round, .experts_act_trunc, .experts_act_mid, .experts_combine => &self.experts[@backingInt(i) - @backingInt(Image.experts)],
         };
     }
 

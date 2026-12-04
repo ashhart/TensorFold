@@ -20,6 +20,9 @@ const flashnext_fp8 = @import("contract_flashnext_fp8.zig");
 const rows_k = @import("contract_inkling2_rows.zig");
 const prep_k = @import("contract_inkling2_prep.zig");
 const glue_k = @import("contract_inkling2_glue.zig");
+const experts_k = @import("contract_inkling2_experts.zig");
+const pipe_k = @import("contract_inkling2_experts_pipe.zig");
+const act_k = @import("contract_inkling2_experts_act.zig");
 
 const g = core.gates;
 
@@ -31,13 +34,17 @@ pub fn main(init: std.process.Init) !u8 {
     const a = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var ordinal: ?u32 = null;
-    if (args.len == 3 and std.mem.eql(u8, args[1], "--device")) {
+    var only: ?[]const u8 = null;
+    if (args.len == 5 and std.mem.eql(u8, args[3], "--only")) {
+        only = args[4];
+        ordinal = std.fmt.parseInt(u32, args[2], 10) catch return 2;
+    } else if (args.len == 3 and std.mem.eql(u8, args[1], "--device")) {
         ordinal = std.fmt.parseInt(u32, args[2], 10) catch {
             std.debug.print("usage: tf-xpu-contract-run [--device N]\n", .{});
             return 2;
         };
     } else if (args.len != 1) {
-        std.debug.print("usage: tf-xpu-contract-run [--device N]\n", .{});
+        std.debug.print("usage: tf-xpu-contract-run [--device N [--only NAME]]\n", .{});
         return 2;
     }
     var dev: rig_.Dev = undefined;
@@ -151,6 +158,33 @@ pub fn main(init: std.process.Init) !u8 {
         made_preps += 1;
         try kernels.append(a, preps[made_preps - 1].kernel());
     }
+    var experts: [experts_k.registrations.len]experts_k.Matrix = undefined;
+    var made_experts: usize = 0;
+    defer for (experts[0..made_experts]) |*x| x.deinit();
+    for (experts_k.registrations) |o| {
+        experts[made_experts] = try experts_k.Matrix.init(a, &dev, o);
+        made_experts += 1;
+        try kernels.append(a, experts[made_experts - 1].kernel());
+    }
+    var pipes: [pipe_k.pipe_registrations.len]pipe_k.Pipe = undefined;
+    var made_pipes: usize = 0;
+    defer for (pipes[0..made_pipes]) |*x| x.deinit();
+    for (pipe_k.pipe_registrations) |o| {
+        pipes[made_pipes] = try pipe_k.Pipe.init(a, &dev, o);
+        made_pipes += 1;
+        try kernels.append(a, pipes[made_pipes - 1].kernel());
+    }
+    var sweep = try act_k.Sweep.init(a, &dev);
+    defer sweep.deinit();
+    try kernels.append(a, sweep.kernel());
+    var combines: [2]act_k.Combine = undefined;
+    var made_combines: usize = 0;
+    defer for (combines[0..made_combines]) |*x| x.deinit();
+    for ([_]bool{ false, true }) |plant| {
+        combines[made_combines] = try act_k.Combine.init(a, &dev, plant);
+        made_combines += 1;
+        try kernels.append(a, combines[made_combines - 1].kernel());
+    }
     var tables: [3]prep_k.Table = undefined;
     var made_tables: usize = 0;
     defer for (tables[0..made_tables]) |*x| x.deinit();
@@ -196,11 +230,19 @@ pub fn main(init: std.process.Init) !u8 {
     for (&controls, std.enums.values(controls_k.Which)) |*x, w| x.* = try controls_k.Control.init(a, &dev, w);
     defer for (&controls) |*x| x.deinit();
     for (&controls) |*x| try kernels.append(a, x.kernel());
+    if (only) |text| { // a development run: the cases whose name holds the text, gates 1 to 4 only
+        var kept: usize = 0;
+        for (kernels.items) |k| if (std.mem.indexOf(u8, k.spec.name, text) != null) {
+            kernels.items[kept] = k;
+            kept += 1;
+        };
+        kernels.shrinkRetainingCapacity(kept);
+    }
     var t: g.Tally = .{};
     const t0 = ms(init.io);
     try g.runAll(a, kernels.items, 0x6b63, &t);
     const t1 = ms(init.io);
-    const lim = try gate5.table(a) + try live5.live(a, &dev);
+    const lim = if (only != null) 0 else try gate5.table(a) + try live5.live(a, &dev);
     const t2 = ms(init.io);
     const tally = .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, t1 - t0, t2 - t1 };
     const card = if (core.xpu_limits.selectLiveXe(dev.ctx.gpu.props.deviceId)) |row| row.name else "unregistered";
