@@ -10,9 +10,15 @@ pub const Peers = enum {
     every,
     neighbours,
     gather,
+    ring_collectives, // rs: the neighbours' send/receive, then a reduce-scatter and an all-gather
 
-    pub fn of(split: bool, ring: bool) Peers {
-        return if (!split) .gather else if (ring) .neighbours else .every;
+    pub fn of(split: bool, ring: bool, rs: bool) Peers {
+        return if (!split) .gather else if (rs) .ring_collectives else if (ring) .neighbours else .every;
+    }
+
+    /// The send/receive goes to the two neighbours alone: ring, and rs with its collectives after it.
+    pub fn neighboursOnly(peers: Peers) bool {
+        return peers == .neighbours or peers == .ring_collectives;
     }
 };
 
@@ -105,7 +111,7 @@ pub fn post(g: *const cuda.tp_group.Group, stream: cuda.Stream, buffer: u64, pee
     try g.lib.check(g.lib.api.ncclGroupStart(), "ncclGroupStart");
     const posted: anyerror!void = posting: {
         for (0..g.world) |peer| {
-            if (peer == g.rank or (peers == .neighbours and peer != plan.next() and peer != plan.prev())) continue;
+            if (peer == g.rank or (peers.neighboursOnly() and peer != plan.next() and peer != plan.prev())) continue;
             g.send(stream, buffer + peer * bytes, bytes, peer) catch |err| break :posting err;
             g.recv(stream, buffer + (g.world + peer) * bytes, bytes, peer) catch |err| break :posting err;
         }
@@ -118,6 +124,11 @@ pub fn post(g: *const cuda.tp_group.Group, stream: cuda.Stream, buffer: u64, pee
     const ended = g.lib.check(closed, if (refuse) "REFUSE TF_GLM_PREFILL_REDUCE=split at ncclGroupEnd" else "ncclGroupEnd");
     try posted;
     try ended;
+    // rs: a reduce-scatter of the buffer into the far half, then an all-gather back, connects the collective's ring
+    if (peers == .ring_collectives) {
+        try g.lib.check(g.lib.api.ncclReduceScatter(buffer, buffer + g.world * bytes, bytes, .u8, .sum, g.comm, stream.handle), "ncclReduceScatter");
+        try g.lib.check(g.lib.api.ncclAllGather(buffer + g.rank * bytes, buffer, bytes, .u8, g.comm, stream.handle), "ncclAllGather");
+    }
 }
 
 /// The latest rank that refused split, which a test build keeps instead of printing the refusal.

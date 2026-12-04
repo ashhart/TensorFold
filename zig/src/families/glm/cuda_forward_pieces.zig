@@ -95,7 +95,6 @@ pub fn exchangePieces(f: *const Forward, p: *const Pieces, j: usize, site: Site,
 pub fn gluePieces(f: *const Forward, p: *const Pieces, j: usize, site: Site, cut: []const [2]usize) !void {
     defer prof.context(f.prof, j, null, if (site == .mixer) .mixer else .ffn);
     const world = f.ranks[0].w.share.world;
-    const D = f.ranks[0].w.config.hidden;
     const last = site == .ffn and j + 1 == f.ranks[0].w.layers.len;
     var sent: usize = 0;
     for (cut, 0..) |piece, q| {
@@ -111,7 +110,8 @@ pub fn gluePieces(f: *const Forward, p: *const Pieces, j: usize, site: Site, cut
         }
         for (f.ranks) |r| {
             const mine = share(n, world, r.w.share.rank);
-            try f.glueRows(r, j, site, lo + mine[0], lo + mine[1], room(r, lo), r.b.part + (lo + mine[0]) * D * 4);
+            const inputs = glueInputs(f, r, lo, n);
+            try f.glueRows(r, j, site, lo + mine[0], lo + mine[1], inputs.g, inputs.own);
         }
         try p.glues[q].record(f.stream);
         stamp = prof.span(f.prof, p.side, .wait_glues);
@@ -169,7 +169,20 @@ pub fn shareTaps(f: *const Forward, t: taps.Taps, cut: []const [2]usize) !void {
     }
 }
 
-/// A piece's partials on the side stream: gathered whole, or split (each rank's rows of every partial to their owner).
+/// Whether a split piece [lo, lo + n) takes the collectives (rs): whole rows for every rank.
+pub fn collects(f: *const Forward, n: usize) bool {
+    return f.rs and f.rs_sum != 0 and n % f.ranks[0].w.share.world == 0;
+}
+
+/// A split piece's glue inputs: split's ranked room and this rank's partial, or (rs) the summed one beside zeros.
+pub fn glueInputs(f: *const Forward, r: fw.Rank, lo: usize, n: usize) struct { g: u64, own: u64 } {
+    const D = r.w.config.hidden;
+    if (collects(f, n)) return .{ .g = f.rs_zero, .own = f.rs_sum + (lo / r.w.share.world) * D * 4 };
+    const mine = share(n, r.w.share.world, r.w.share.rank);
+    return .{ .g = room(r, lo), .own = r.b.part + (lo + mine[0]) * D * 4 };
+}
+
+/// A piece's partials on the side stream: gathered whole or split to their owner, relayed or (rs) reduce-scattered.
 pub fn partials(f: *const Forward, p: *const Pieces, lo: usize, n: usize, split: bool) !void {
     const D = f.ranks[0].w.config.hidden;
     const world = f.ranks[0].w.share.world;
@@ -194,7 +207,9 @@ pub fn partials(f: *const Forward, p: *const Pieces, lo: usize, n: usize, split:
             const r = f.ranks[0];
             const me = r.w.share.rank;
             const plan: relay.Relay = .{ .world = world, .rank = me, .n = n };
-            if (f.ring) try relay.partials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D) else try relay.splitPartials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D);
+            if (collects(f, n)) { // this rank's partial of every row, summed to each owner's rows: one collective for the relay's three groups
+                try x.lib.check(x.lib.api.ncclReduceScatter(r.b.part + lo * D * 4, f.rs_sum + (lo / world) * D * 4, (n / world) * D, .f32, .sum, x.comm, p.side.handle), "ncclReduceScatter");
+            } else if (f.ring) try relay.partials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D) else try relay.splitPartials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D);
         },
     }
 }
@@ -217,7 +232,10 @@ pub fn shareGlued(f: *const Forward, p: *const Pieces, lo: usize, n: usize, last
             const me = r.w.share.rank;
             const rows_of = if (last) r.b.hidden else r.b.normed;
             const plan: relay.Relay = .{ .world = world, .rank = me, .n = n };
-            if (f.ring) try relay.glued(x.lib, x.comm, p.side, plan, rows_of, lo, D) else try relay.splitGlued(x.lib, x.comm, p.side, plan, rows_of, lo, D);
+            if (collects(f, n)) { // each rank's glued rows straight into every rank's copy at its share: the gather's collective, in place
+                const mine = share(n, world, me);
+                try x.lib.check(x.lib.api.ncclAllGather(rows_of + (lo + mine[0]) * D * 2, rows_of + lo * D * 2, (mine[1] - mine[0]) * D, .bf16, x.comm, p.side.handle), "ncclAllGather");
+            } else if (f.ring) try relay.glued(x.lib, x.comm, p.side, plan, rows_of, lo, D) else try relay.splitGlued(x.lib, x.comm, p.side, plan, rows_of, lo, D);
         },
     }
 }

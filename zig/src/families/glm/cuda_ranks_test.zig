@@ -23,13 +23,11 @@ fn fake(name: [:0]const u8) ?[]const u8 {
 }
 
 fn ringed(name: [:0]const u8) ?[]const u8 {
-    if (std.mem.eql(u8, name, "TF_GLM_PREFILL_REDUCE")) return "ring";
-    return null;
+    return if (std.mem.eql(u8, name, "TF_GLM_PREFILL_REDUCE")) "ring" else null;
 }
 
 fn bad(name: [:0]const u8) ?[]const u8 {
-    if (std.mem.eql(u8, name, "TF_GLM_PREFILL_REDUCE")) return "sum";
-    return null;
+    return if (std.mem.eql(u8, name, "TF_GLM_PREFILL_REDUCE")) "sum" else null;
 }
 
 fn graphsTypo(name: [:0]const u8) ?[]const u8 {
@@ -51,9 +49,9 @@ test "settings from the environment: the defaults, the choices, and a refusal na
     try std.testing.expectError(error.BadSetting, Settings.read(&graphsTypo, &problem));
     try std.testing.expectEqualStrings("TF_GLM_GRAPHS: 0 or 1", problem);
     try std.testing.expectError(error.BadSetting, Settings.read(&bad, &problem));
-    try std.testing.expectEqualStrings("TF_GLM_PREFILL_REDUCE: split, ring or gather", problem);
+    try std.testing.expectEqualStrings("TF_GLM_PREFILL_REDUCE: split, ring, rs or gather", problem);
     const r = try Settings.read(&ringed, &problem);
-    try std.testing.expect(r.split and r.ring);
+    try std.testing.expect(r.split and r.ring and !r.rs);
     try std.testing.expectEqual(@as(u32, 2), Fingerprint.of(2, 0, r, 8192, true, @splat(0), @splat(0), hashBytes("/c")).split);
 
     try std.testing.expectError(error.BadSetting, Settings.read(&typo, &problem)); // a typo is refused, not read as bf16

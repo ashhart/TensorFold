@@ -197,6 +197,9 @@ pub const Forward = struct {
     pieces: ?*const Pieces = null, // a prompt chunk's exchanges in row pieces on a second stream (null: whole)
     split: bool = true, // TF_GLM_PREFILL_REDUCE=split (the default with send/recv): each rank glues its own rows
     ring: bool = false, // TF_GLM_PREFILL_REDUCE=ring: split, its exchanges passed along the ring (cuda_relay)
+    rs: bool = false, // TF_GLM_PREFILL_REDUCE=rs: split, a piece's partials summed by one reduce-scatter, its glued rows all-gathered
+    rs_sum: u64 = 0, // fp32 [rows / world][dims]: a piece's summed partial from [lo / world] on (the engine's, when rs)
+    rs_zero: u64 = 0, // fp32 [world][rows / world][dims] of zeros: the glue's ranked slots beside rs_sum
     images: ?ImageRows = null, // a prompt pass's image rows over their placeholders' embeddings (its sequence only)
     prof: ?*prof_mod.Prof = null, // TF_GLM_PROF=1: events between the sections
     pair_experts: bool = false, // TF_GLM_PAIR_EXPERTS=1: paired NVFP4 MoE layers route both chunks together

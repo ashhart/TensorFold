@@ -8,6 +8,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
 
+- GLM CUDA prefill (`TF_GLM_PREFILL_REDUCE=rs`, opt-in): a split piece's partials are summed to their owners by one `ncclReduceScatter` and its glued rows shared by one `ncclAllGather`, instead of the ring relay's six dependent send/receive groups (0.59x the bytes, a fifth of the calls; fingerprint value 3). The partials' fp32 fold is NCCL's ring order, not `hc_post_own`'s rank order, so greedy tokens can differ from `ring`'s at the last bit; `ring`, `split` and `gather` are unchanged.
+
 - `--learn`: servers sharing one learned directory take turns writing it instead of tearing its index, and an index from another format version stops startup with its directory named and its files kept. Stop strings of emoji or CJK characters are now caught when a tokenizer spells them one byte per token.
 
 - Request limits in `/v1/models` (`capabilities.limits`), the startup banner, and `serve --check-request FILE`, a dry run that answers with the server's exact refusal.

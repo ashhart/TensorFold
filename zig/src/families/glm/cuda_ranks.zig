@@ -16,6 +16,7 @@ pub const Settings = struct {
     tiled: bool = true, // TF_GLM_MM: 1 (the bf16 linears on glm_mm, tiled at load) or 0
     split: bool = true, // TF_GLM_PREFILL_REDUCE: split (each rank glues its own rows), ring or gather
     ring: bool = false, // TF_GLM_PREFILL_REDUCE=ring: split, its exchanges passed along the ring (cuda_relay)
+    rs: bool = false, // TF_GLM_PREFILL_REDUCE=rs: split, a piece's partials summed by one reduce-scatter, its glued rows all-gathered
     kda_wide: bool = true, // TF_GLM_KDA_DECODE_WIDE: 1 (decode windows on KDA's three-kernel chain) or 0
     kda_pad: bool = false, // TF_GLM_KDA_PAD: 1 (an uneven fused KDA input, padded at load, tiled for glm_mm) or 0
     pieces: u32 = 3, // TF_GLM_OVERLAP_PIECES: a prompt chunk's exchanges in this many row pieces (1: whole); unset, 8 under solo on the wire.
@@ -86,8 +87,12 @@ pub const Settings = struct {
             if (std.mem.eql(u8, v, "split")) s.split = true else if (std.mem.eql(u8, v, "ring")) {
                 s.split = true;
                 s.ring = true;
+            } else if (std.mem.eql(u8, v, "rs")) {
+                s.split = true;
+                s.ring = true;
+                s.rs = true;
             } else if (std.mem.eql(u8, v, "gather")) s.split = false else {
-                problem.* = "TF_GLM_PREFILL_REDUCE: split, ring or gather";
+                problem.* = "TF_GLM_PREFILL_REDUCE: split, ring, rs or gather";
                 return error.BadSetting;
             }
         }
@@ -253,7 +258,7 @@ pub const Fingerprint = extern struct {
     pages: u32 = 0, // TF_KV_PAGES: the engine's own sequence is made on pages at init, so every rank pages alike
     prompt_fixed_k: u32,
     tiled: u32,
-    split: u32, // TF_GLM_PREFILL_REDUCE: 0 gather, 1 split, 2 ring
+    split: u32, // TF_GLM_PREFILL_REDUCE: 0 gather, 1 split, 2 ring, 3 rs
     kda_wide: u32,
     kda_pad: u32 = 0, // TF_GLM_KDA_PAD: every rank's KDA input rows carry one width
     kv_live_half: u32 = 0, // TF_GLM_KV_LIVE_HALF: every rank keeps the live KDA half alone (1) or the head whole (0)
@@ -343,7 +348,7 @@ pub const Fingerprint = extern struct {
             .rank = @intCast(rank),
             .prompt_fixed_k = @intFromBool(s.prompt_fixed_k),
             .tiled = @intFromBool(s.tiled),
-            .split = if (!s.split) 0 else if (s.ring) 2 else 1,
+            .split = if (!s.split) 0 else if (s.rs) 3 else if (s.ring) 2 else 1,
             .kda_wide = @intFromBool(s.kda_wide),
             .kda_pad = @intFromBool(s.kda_pad),
             .kv_live_half = @intFromBool(s.kv_live_half),

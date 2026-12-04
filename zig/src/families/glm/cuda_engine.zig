@@ -95,6 +95,8 @@ pub const Engine = struct {
     graphs: ?window_graph.Graphs = null, // TF_GLM_GRAPHS=1: verify windows as CUDA graphs (cuda_window_graph)
     heat_gate: heat.Gate, // upstream's bands (off unless set), read before each prompt chunk on the gathered maximum
     shared_buf: cuda.DeviceBuffer, // one f64 every rank all-reduces to its maximum
+    rs_buf: ?cuda.DeviceBuffer = null, // TF_GLM_PREFILL_REDUCE=rs: the prompt pieces' summed partials, [rows / world][dims] fp32 at [lo / world]
+    rs_zero: ?cuda.DeviceBuffer = null, // and the glue's ranked slots of zeros beside them
     snaps: std.AutoHashMapUnmanaged(u64, Snap) = .empty, // kept prompt states by id (the same ids on every rank)
     snap_pages: ?snapshots.pages.Pool = null,
     snap_setup: ?snapshots.Setup = null,
@@ -245,6 +247,16 @@ pub const Engine = struct {
         errdefer e.prompt_out.free();
         e.shared_buf = try cuda.DeviceBuffer.alloc(d, 8);
         errdefer e.shared_buf.free();
+        if (o.settings.rs and world > 1) { // rs: a prompt piece's summed partial by [lo / world], and zeros for its glue's slots
+            const own = (e.bp.rows + world - 1) / world;
+            const dims = e.w.config.hidden;
+            e.rs_buf = try cuda.DeviceBuffer.alloc(d, own * dims * 4);
+            errdefer e.rs_buf.?.free();
+            e.rs_zero = try cuda.DeviceBuffer.alloc(d, world * own * dims * 4);
+            errdefer e.rs_zero.?.free();
+            try d.check(d.api.cuMemsetD8Async(e.rs_zero.?.ptr, 0, world * own * dims * 4, stream.handle), "cuMemsetD8Async");
+            if (rank == 0) std.log.info("glm: a split piece's partials by reduce-scatter, its glued rows by all-gather (TF_GLM_PREFILL_REDUCE=rs; the partials' fp32 fold is NCCL's ring order)", .{});
+        }
         errdefer @import("cuda_load_owner.zig").drain(stream, d);
         try e.stream.synchronize();
         return e;
@@ -263,6 +275,8 @@ pub const Engine = struct {
         if (e.snap_pages) |*p| p.deinit();
         e.dropped.deinit(e.gpa);
         e.shared_buf.free();
+        if (e.rs_zero) |*b| b.free();
+        if (e.rs_buf) |*b| b.free();
         e.freeProfs();
         if (e.graphs) |*g| g.clear(e.gpa);
         if (e.prompt_bufs) |*b| b.free();
@@ -302,10 +316,18 @@ pub const Engine = struct {
         return .{ .nccl = .{ .lib = e.lib, .comm = e.comm, .collective = e.collective, .gather_post = if (e.group) |g| (if (e.settings.gather_post) g.fast else null) else null } };
     }
 
+    /// rs: the prompt pieces' summed partials, and the glue's zero slots beside them (none when the mode is off).
+    pub fn rsSum(e: *const Engine) u64 {
+        return if (e.rs_buf) |x| x.ptr else 0;
+    }
+    pub fn rsZero(e: *const Engine) u64 {
+        return if (e.rs_zero) |x| x.ptr else 0;
+    }
+
     pub fn view(e: *Engine, b: *fw.Buffers, out: *[1]fw.Rank) fw.Forward {
         out.* = .{.{ .w = &e.w, .st = &e.cur.st, .b = b }};
         const im: ?fw.ImageRows = if (e.images) |v| .{ .v = v, .slot = e.slot } else null;
-        return .{ .d = e.d, .m = &e.m, .stream = e.stream, .ranks = if (e.local.len > 0) held_shares.ranks(e, b) else out, .exchange = e.exchange(), .pieces = prompt_pair.piecesOf(e, b), .split = e.settings.split, .ring = e.settings.ring, .kda_wide = e.settings.kda_wide, .images = im, .taps = if (e.drafter) |dr| dr.taps(b == &e.bp) else null, .shared_side = if (e.shared_side) |*side| side else null, .l2pf = if (e.l2pf) |*p| p else null, .pair_experts = e.pair != null and e.settings.pair_experts };
+        return .{ .d = e.d, .m = &e.m, .stream = e.stream, .ranks = if (e.local.len > 0) held_shares.ranks(e, b) else out, .exchange = e.exchange(), .pieces = prompt_pair.piecesOf(e, b), .split = e.settings.split, .ring = e.settings.ring, .rs = e.settings.rs, .rs_sum = e.rsSum(), .rs_zero = e.rsZero(), .kda_wide = e.settings.kda_wide, .images = im, .taps = if (e.drafter) |dr| dr.taps(b == &e.bp) else null, .shared_side = if (e.shared_side) |*side| side else null, .l2pf = if (e.l2pf) |*p| p else null, .pair_experts = e.pair != null and e.settings.pair_experts };
     }
 
     /// Binds slot `slot`'s sequence for the steps that follow, making it (a zeroed state) on first use.

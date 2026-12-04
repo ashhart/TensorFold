@@ -6,7 +6,7 @@ const ranks = @import("cuda_ranks.zig");
 const t = std.testing;
 
 const Fake = struct {
-    const Kind = enum { start, end, send, recv, gather };
+    const Kind = enum { start, end, send, recv, gather, scatter };
     const Call = struct { kind: Kind, peer: usize = 0, pointer: u64 = 0, bytes: usize = 0, to: u64 = 0 };
     var calls: [64]Call = undefined;
     var count: usize = 0;
@@ -34,6 +34,9 @@ const Fake = struct {
     fn allGather(mine: u64, all: u64, n: usize, _: cuda.nccl.DataType, _: cuda.nccl.Comm, _: cuda.abi.Stream) callconv(.c) cuda.nccl.Result {
         return note(.{ .kind = .gather, .pointer = mine, .bytes = n, .to = all });
     }
+    fn reduceScatter(from: u64, mine: u64, n: usize, _: cuda.nccl.DataType, _: cuda.nccl.RedOp, _: cuda.nccl.Comm, _: cuda.abi.Stream) callconv(.c) cuda.nccl.Result {
+        return note(.{ .kind = .scatter, .pointer = from, .bytes = n, .to = mine });
+    }
     fn group(rank: usize, world: usize) cuda.tp_group.Group {
         var api: cuda.nccl.Api = undefined;
         api.ncclGroupStart = start;
@@ -41,6 +44,7 @@ const Fake = struct {
         api.ncclSend = send;
         api.ncclRecv = recv;
         api.ncclAllGather = allGather;
+        api.ncclReduceScatter = reduceScatter;
         return .{ .rank = rank, .world = world, .comm = null, .lib = .{ .lib = undefined, .api = api } };
     }
     fn reset() void {
@@ -169,22 +173,33 @@ test "GLM warm peers: one rank does nothing and malformed placement refuses befo
     try t.expectEqual(@as(usize, 0), Fake.count);
 }
 
-test "GLM warm peers: the prefill selector picks the warm-up, ring its neighbours, gather its all-gather, split every peer" {
-    for ([_]?[]const u8{ null, "split", "gather", "ring" }) |mode| {
+test "GLM warm peers: the prefill selector picks the warm-up, ring its neighbours, rs its collectives after them, gather its all-gather, split every peer" {
+    for ([_]?[]const u8{ null, "split", "gather", "ring", "rs" }) |mode| {
         Fake.mode = mode;
         var why: []const u8 = "";
         const settings = try ranks.Settings.read(Fake.get, &why);
-        const want: warm.Peers = if (mode == null or std.mem.eql(u8, mode.?, "split")) .every else if (std.mem.eql(u8, mode.?, "ring")) .neighbours else .gather;
-        const peers = warm.Peers.of(settings.split, settings.ring);
+        const want: warm.Peers = if (mode == null or std.mem.eql(u8, mode.?, "split")) .every else if (std.mem.eql(u8, mode.?, "ring")) .neighbours else if (std.mem.eql(u8, mode.?, "rs")) .ring_collectives else .gather;
+        const peers = warm.Peers.of(settings.split, settings.ring, settings.rs);
         try t.expectEqual(want, peers);
+        if (want == .ring_collectives) { // rs is split on the ring, its fingerprint (3) apart from ring's (2)
+            try t.expect(settings.split and settings.ring and settings.rs and !settings.graphs);
+            try t.expectEqual(@as(u32, 3), ranks.Fingerprint.of(2, 0, settings, 8192, true, @splat(0), @splat(0), ranks.hashBytes("/c")).split);
+        }
         const g = Fake.group(0, 4);
         Fake.reset();
         try Fake.run(&g, peers);
         try t.expectEqual(@as(usize, switch (want) {
             .every => 8,
             .neighbours => 6,
+            .ring_collectives => 8, // the neighbours' group, then a reduce-scatter and an all-gather
             .gather => 1,
         }), Fake.count);
+        if (want == .ring_collectives) {
+            try t.expectEqual(Fake.Kind.end, Fake.calls[5].kind);
+            try t.expectEqual(Fake.Kind.scatter, Fake.calls[6].kind);
+            try t.expectEqual(@as(u64, 0x4000 + 4 * warm.bytes), Fake.calls[6].to); // rank 0's chunk opens the far half
+            try t.expectEqual(Fake.Kind.gather, Fake.calls[7].kind);
+        }
     }
     Fake.mode = null;
 }
