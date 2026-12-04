@@ -49,6 +49,7 @@ pub const Kernels = struct {
     experts: *const experts.Kernels,
     exl3: *const exl3.Kernels,
     tfq3: ?*const cuda.tfq3.Kernels = null,
+    tfq3_prompt: ?cuda.tfq3.Prompt.Kernels = null,
     tfq5: ?*const cuda.tfq5.Kernels = null,
     put_slot: cuda.Function,
     prof: ?*prof_mod.Prof = null,
@@ -99,12 +100,32 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
     }
     if (l.tfq3) |tl| {
         const tk = k.tfq3 orelse return error.FormatNotLoaded;
+        const grouped = if (prompt and rows >= cuda.tfq3.Prompt.min_rows and !tl.has_tfq4) k.tfq3_prompt else null;
         var picks_ptr = s.pick;
         if (tl.expert_first != 0 or tl.experts < l.count) {
             try stream.d.check(stream.d.api.cuMemsetD8Async(s.ey, 0, rows * slots * d * 4, stream.handle), "cuMemsetD8Async");
-            try cuda.tfq3_tp.remapOwnPicks(tk, stream, s.pick, s.plan.members, rows * slots, tl.expert_first, tl.experts);
-            picks_ptr = s.plan.members;
+            // A grouped launch writes its own plan members; the unused expert activation scratch holds remapped picks.
+            picks_ptr = if (grouped != null) s.eact else s.plan.members;
+            try cuda.tfq3_tp.remapOwnPicks(tk, stream, s.pick, picks_ptr, rows * slots, tl.expert_first, tl.experts);
         }
+        if (grouped) |kernels| return kernels.run(tk.fwht_x, k.experts.router, stream, tl, s.plan, .{
+            .xrot = (tk.xrot orelse return error.Tfq3ScratchNotReserved).ptr,
+            .xrot_elems = tk.xrot_elems,
+            .act_rot = (tk.act_rot orelse return error.Tfq3ScratchNotReserved).ptr,
+            .act_rot_elems = tk.act_rot_elems,
+        }, .{
+            .x = x,
+            .x_stride = x_stride,
+            .picks = picks_ptr,
+            .pick_stride = @intCast(slots),
+            .out = s.ey,
+            .out_slot_stride = @intCast(slots),
+            .rows = rows,
+            .top_k = @intCast(l.top_k),
+            .limit = l.routed.limit,
+            .act_mode = 0,
+            .out_f32 = true,
+        });
         return tk.moe(stream, tl, x, x_stride, picks_ptr, @intCast(slots), s.ey, @intCast(slots), rows, @intCast(l.top_k), l.routed.limit, 0, true);
     }
     const plan: experts.Plan = .{ .route = s.plan, .slots = slots, .experts = l.count + 1, .prompt = prompt, .fact = !prompt and k.experts.factored(rows) and l.routed.format == .nvfp4 };
