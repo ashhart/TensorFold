@@ -9,8 +9,12 @@ const gpa = std.heap.c_allocator;
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
+    if (argv.len == 2 and std.mem.eql(u8, argv[1], "--check-fp8-kernel")) {
+        if (!eng.fwd.has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
+        return @import("xpu_fp8_probe.zig").run(gpa);
+    }
     if (argv.len < 3) {
-        std.debug.print("usage: xpu-flashnext MODEL_DIR (--check-checkpoint | --bench=N | IDS_FILE) [STEPS]\n", .{});
+        std.debug.print("usage: xpu-flashnext MODEL_DIR (--check-checkpoint | --bench=N | --sweep-chunks=N | --teacher-forced=IDS_FILE | IDS_FILE) [STEPS]\n", .{});
         return;
     }
     if (std.mem.eql(u8, argv[2], "--check-checkpoint")) return checkCheckpoint(io, argv[1]);
@@ -257,19 +261,14 @@ fn prefillPlain(e: *Engine, prompt_ids: []const u32) !void {
 }
 
 fn teacherForced(e: *Engine, prompt: []const u32, labels: []const u32) !void {
-    try eng.fwd.ops.checkIds(labels);
-    const logits = try gpa.alloc(f32, e.vocab());
-    defer gpa.free(logits);
     try e.reset();
     try prefillPlain(e, prompt);
     for (labels, 0..) |label, pos| {
         var top: [64]f32 = undefined;
         var ids: [64]u32 = undefined;
         try e.candidates(2, &top, &ids);
-        try e.fetchLogits(logits);
-        const digest = std.hash.XxHash64.hash(0, std.mem.sliceAsBytes(logits));
-        std.debug.print("step={d} label={d} top={d} runner_up={d} logit={d:.6} next={d:.6} margin={d:.6} label_logit={d:.6} logits={x:0>16}\n", .{
-            pos, label, ids[0], ids[1], top[0], top[1], top[0] - top[1], logits[label], digest,
+        std.debug.print("step={d} label={d} top={d} runner_up={d} logit={d:.6} next={d:.6} margin={d:.6}\n", .{
+            pos, label, ids[0], ids[1], top[0], top[1], top[0] - top[1],
         });
         if (pos + 1 < labels.len) try e.stepRow(label);
     }
