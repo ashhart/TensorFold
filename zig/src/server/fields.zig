@@ -221,9 +221,11 @@ pub fn thinkingFields(cx: *Cx, body: Value, levels: []const []const u8) errors.R
         effort = k.field("reasoning_effort");
     };
     if (effort) |e| {
-        if (e != .string or !isEffort(e.string)) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
-        out.effort = coerceEffort(e.string, levels);
-        out.enable = !std.mem.eql(u8, e.string, "none");
+        if (e != .string) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
+        const canon = if (std.mem.eql(u8, e.string, "off")) "none" else e.string;
+        if (!isEffort(canon)) return cx.refuse("reasoning_effort must be none, minimal, low, medium, high, xhigh or max");
+        out.effort = coerceEffort(canon, levels);
+        out.enable = !std.mem.eql(u8, canon, "none");
     }
     if (kw_object) if (enable) |on| {
         out.enable = on.truthy();

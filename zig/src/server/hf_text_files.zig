@@ -21,14 +21,21 @@ pub fn readEosJson(io: std.Io, a: Allocator, dir: []const u8, name: []const u8, 
     return doc;
 }
 
-/// The checkpoint's tokenizer.json, else the tokenizer/ folder a pipeline keeps it in; `path` names what was read.
+/// The checkpoint's tokenizer.json, else tokenizer/ or tokenizer-compat/ (e.g. Qwen4); `path` names what was read.
 pub fn openTokenizer(io: std.Io, a: Allocator, gpa: Allocator, dir: []const u8, path: *[]const u8) !tokenizer.Tokenizer {
     path.* = dir;
     return tokenizer.loadTokenizer(io, gpa, dir) catch |e| {
-        if (e != error.FileNotFound) return e;
+        if (e != error.FileNotFound and e != error.UnsupportedModel) return e;
+        for ([_][]const u8{ "tokenizer", "tokenizer-compat" }) |sub| {
+            const cand = try std.fs.path.join(a, &.{ dir, sub });
+            if (tokenizer.loadTokenizer(io, gpa, cand)) |tok| {
+                path.* = cand;
+                return tok;
+            } else |_| {}
+        }
         // the join lives in the caller's arena, so the fallback costs no allocation of its own
         path.* = try std.fs.path.join(a, &.{ dir, "tokenizer" });
-        return tokenizer.loadTokenizer(io, gpa, path.*);
+        return e;
     };
 }
 

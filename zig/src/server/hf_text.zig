@@ -134,7 +134,10 @@ pub const HfText = struct {
                 return error.Load;
             };
             t.overridden = true;
-        } else try t.readTemplates(io, a, dir, config);
+        } else {
+            try t.readTemplates(io, a, dir, config);
+            if (t.source.len == 0 and !std.mem.eql(u8, read, dir)) try t.readTemplates(io, a, read, readJson(io, a, read, "tokenizer_config.json"));
+        }
         if (template_override == null) t.source = @import("hf_text_parse.zig").builtIn(model_config, t.source) orelse t.source;
         // DeepSeek-V4.x releases ship encoding.py, not Jinja: a checkpoint's Jinja is a third party's (--chat-template)
         if (t.native_deepseek) {
@@ -149,7 +152,7 @@ pub const HfText = struct {
             problem.* = try std.fmt.allocPrint(pa, "invalid checkpoint EOS ({s})", .{@errorName(e)});
             return error.Load;
         };
-        try t.readPostProcessor(io, a, dir);
+        try t.readPostProcessor(io, a, read);
         if (t.source.len > 0) {
             var diag: template.Diag = .{};
             defer if (diag.msg.len > 0) gpa.free(diag.msg);
@@ -422,7 +425,10 @@ pub const HfText = struct {
         try globals.put(a, "thinking_mode", .{ .string = if (options.enable_thinking) "thinking" else "chat" });
         var context: std.json.ObjectMap = .empty;
         try context.put(a, "enable_thinking", .{ .bool = options.enable_thinking });
-        if (options.reasoning_effort) |e| try context.put(a, "reasoning_effort", .{ .string = e });
+        if (options.reasoning_effort) |e| {
+            const mapped = if (std.mem.eql(u8, e, "none") and (std.mem.indexOf(u8, t.source, "'off'") != null or std.mem.indexOf(u8, t.source, "\"off\"") != null)) "off" else e;
+            try context.put(a, "reasoning_effort", .{ .string = mapped });
+        }
         if (t.clear_thinking) |clear| try context.put(a, "clear_thinking", .{ .bool = options.clear_thinking orelse clear });
         if (options.hidden_tools) |names| try context.put(a, "hidden_tools", try toStd(a, names));
         var diag: template.Diag = .{};
