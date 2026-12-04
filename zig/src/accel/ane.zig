@@ -385,18 +385,18 @@ test "digest matches the driver framing over ascending sections" {
     try std.testing.expectEqualSlices(u8, &want, &d);
 }
 
-test "device enumeration returns NoNeuralEngine without an accel node" {
+test "device enumeration opens ABI-2 nodes or reports none" {
     const rc = linux.open("/dev/accel/accel0", .{ .ACCMODE = .RDONLY }, 0);
-    if (@as(isize, @bitCast(rc)) < 0) {
-        const a = std.testing.allocator;
-        try std.testing.expectError(Error.NoNeuralEngine, Device.devices(a));
-        return;
-    }
-    _ = linux.close(@intCast(rc));
-    // Hardware present: enumeration must at least open and version-gate.
+    const has_node = @as(isize, @bitCast(rc)) >= 0;
+    if (has_node) _ = linux.close(@intCast(rc));
     const a = std.testing.allocator;
-    const devs = try Device.devices(a);
-    defer a.free(devs);
-    try std.testing.expect(devs.len >= 1);
-    for (devs) |d| d.deinit();
+    if (Device.devices(a)) |devs| {
+        defer a.free(devs);
+        try std.testing.expect(devs.len >= 1);
+        for (devs) |d| d.deinit();
+    } else |err| {
+        // No accel nodes at all, or only non-ABI-2 ones: an ABI-1 t8103
+        // driver reports major 1 and is correctly filtered out.
+        try std.testing.expectEqual(Error.NoNeuralEngine, err);
+    }
 }
