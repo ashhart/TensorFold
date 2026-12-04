@@ -12,7 +12,7 @@ const controls = @import("metal_inkling2_steer_norm_controls.zig");
 const c = contract.spec;
 const g = contract.gates;
 const hidden = p.hidden;
-const Args = extern struct { count: u32, alpha: f32 };
+const Args = extern struct { count: u32, hidden: u32, alpha: f32 };
 const NormSteerArgs = extern struct { rows: u32, sources: u32, alpha: f32 };
 const SpNormArgs = extern struct { rows: u32, width: u32, heads: u32 = 0, bits: u32 = 0, group: u32 = 0, eps: f32 };
 const symbol = "tf_ink2_mlp_partial_ar_norm_steer";
@@ -206,7 +206,7 @@ pub const Probe = struct {
         const e = pass.e;
         e.setPipeline(self.steer);
         inline for (.{ self.ins[0], self.ins[1], outs[0], self.ins[6] }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-        e.setValue(Args{ .count = @intCast(n), .alpha = self.e.alpha }, 4);
+        e.setValue(Args{ .count = @intCast(n), .hidden = hidden, .alpha = self.e.alpha }, 4);
         e.dispatchThreads(mtl.Size.of(n, 1, 1), mtl.Size.of(p.threads, 1, 1));
         e.setPipeline(self.widen);
         inline for (.{ outs[0], outs[1] }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);

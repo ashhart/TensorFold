@@ -9,7 +9,7 @@ const sources = @import("inkling2_metal");
 const c = contract.spec;
 const g = contract.gates;
 const hidden = p.hidden;
-const Args = extern struct { count: u32, alpha: f32 };
+const Args = extern struct { count: u32, hidden: u32, alpha: f32 };
 
 /// The steered visit output, or the add the separately ordered reference launches after main's mlp_partial.
 pub const Kind = enum {
@@ -169,12 +169,12 @@ pub const Probe = struct {
         switch (self.e.kind) {
             .partial => {
                 inline for (.{ self.refs[0], self.refs[1], self.out, self.refs[2] }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
-                e.setValue(Args{ .count = @intCast(n), .alpha = alpha }, 4);
+                e.setValue(Args{ .count = @intCast(n), .hidden = hidden, .alpha = alpha }, 4);
             },
             .add => {
                 e.setBuffer(self.out.buf, self.out.off, 0);
                 e.setBuffer(self.refs[2].buf, self.refs[2].off, 1);
-                e.setValue(Args{ .count = @intCast(n), .alpha = alpha }, 2);
+                e.setValue(Args{ .count = @intCast(n), .hidden = hidden, .alpha = alpha }, 2);
             },
         }
         e.dispatchThreads(mtl.Size.of(n, 1, 1), mtl.Size.of(p.threads, 1, 1));
@@ -325,7 +325,7 @@ pub const Suite = struct {
             e.setPipeline(pipe);
             e.setBuffer(out.buf, out.off, 0);
             e.setBuffer(probe.refs[2].buf, probe.refs[2].off, 1);
-            e.setValue(Args{ .count = @intCast(n), .alpha = alpha }, 2);
+            e.setValue(Args{ .count = @intCast(n), .hidden = hidden, .alpha = alpha }, 2);
             e.dispatchThreads(mtl.Size.of(n, 1, 1), mtl.Size.of(p.threads, 1, 1));
         }
         try probe.rig.finish(pass);

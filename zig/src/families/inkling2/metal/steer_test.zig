@@ -78,8 +78,9 @@ test "each steer kernel has one launch record, its thread limit and the ordering
         try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, reserved));
     }
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, shader, "#pragma clang fp contract(off)"));
-    try t.expectEqual(@as(usize, 8), @sizeOf(steer.Args));
-    try t.expectEqual(@as(usize, 4), @offsetOf(steer.Args, "alpha"));
+    try t.expectEqual(@as(usize, 12), @sizeOf(steer.Args));
+    try t.expectEqual(@as(usize, 4), @offsetOf(steer.Args, "hidden"));
+    try t.expectEqual(@as(usize, 8), @offsetOf(steer.Args, "alpha"));
     try t.expectEqual(@as(usize, 16), @sizeOf(steer.ArArgs));
     try t.expectEqual(@as(usize, 12), @offsetOf(steer.ArArgs, "alpha"));
 }
