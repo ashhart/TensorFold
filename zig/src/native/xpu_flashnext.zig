@@ -16,6 +16,7 @@ const Spec = struct {
     pub const Engine = fn_xpu.Engine;
     pub const chunk_invariant = true;
     pub const cache_rules: api.prompt_cache.Rules = .{ .lookahead = 1, .planned = false, .chunk = 1, .chunk_starts = false };
+    pub const plain_cache_rules: api.prompt_cache.Rules = .{ .chunk = 1, .chunk_starts = false, .min_prompt = 256, .tail = true };
 
     pub fn plainSequences(e: *const Engine) bool {
         return e.r.shp.model.fp8;
@@ -218,7 +219,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     else
         0;
     if (cache_budget > 0) {
-        h.cache = api.prompt_cache.Store.init(gpa, h.backend.snapshots(), Spec.cache_rules, cache_budget);
+        const rules = if (Spec.plainSequences(engine)) Spec.plain_cache_rules else Spec.cache_rules;
+        h.cache = api.prompt_cache.Store.init(gpa, h.backend.snapshots(), rules, cache_budget);
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
     }
