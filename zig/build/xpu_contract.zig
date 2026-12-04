@@ -211,12 +211,13 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     run_xpu.addOptions("kernel_options", options);
     run_xpu.addImport("ze", ze);
     run_xpu.addImport("core", run_core);
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const family = b.createModule(.{
         .root_source_file = b.path("zig/src/families/inkling2/xpu_run.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "core", .module = run_core }},
+        .imports = &.{ .{ .name = "core", .module = run_core }, .{ .name = "lanes", .module = lanes } },
     });
     const forward_exe = b.addExecutable(.{ .name = "tf-inkling2-forward-xpu", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/inkling2_forward_run.zig"),
@@ -229,6 +230,19 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             .{ .name = "inkling2_run", .module = family },
         },
     }) });
+    const serving_exe = b.addExecutable(.{ .name = "tf-inkling2-serving-xpu", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/inkling2_serving_run.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "xpu", .module = run_xpu },
+            .{ .name = "xpu_contract_images", .module = images },
+            .{ .name = "inkling2_run", .module = family },
+            .{ .name = "lanes", .module = lanes },
+        },
+    }) });
+    b.step("tf-inkling2-serving-xpu", "Build the Inkling 2 serving check for a card: the lanes against the forward driven directly").dependOn(&b.addInstallArtifact(serving_exe, .{}).step);
     b.step("tf-inkling2-forward-xpu", "Build the Inkling 2 forward driver for a card (smoke and the fidelity bar)").dependOn(&b.addInstallArtifact(forward_exe, .{}).step);
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
