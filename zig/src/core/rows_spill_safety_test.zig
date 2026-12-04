@@ -153,3 +153,33 @@ test "spill safety: a state without a timestamp survives age expiry" {
     try std.testing.expectEqual(@as(usize, 1), x.r.states.items.len);
     try std.testing.expectEqual(@as(?i64, null), x.r.states.items[0].written_s);
 }
+
+test "spill safety: a future timestamp is kept and reports an invalid clock" {
+    var x: Rig = .{};
+    try x.open("future-age", true, 1 << 30);
+    defer x.close();
+    try x.keep(300);
+    x.r.states.items[0].written_s = (rows.wallSeconds() orelse return error.TestUnexpectedResult) + 3600;
+    x.r.max_age_s = 1;
+    x.r.expire(true);
+    try std.testing.expectEqual(@as(usize, 1), x.r.states.items.len);
+    try std.testing.expect(x.r.expiry_clock_warned);
+}
+
+test "spill safety: automatic age expiry leaves other builds' directories alone" {
+    const expiry = @import("rows_expiry.zig");
+    var x: Rig = .{};
+    try x.open("other-build-age", true, 1 << 30);
+    defer x.close();
+    var buf: [1100]u8 = undefined;
+    const other = try std.fmt.bufPrintSentinel(&buf, "{s}/{x:0>16}", .{ x.root, @as(u64, 0x0123456789abcdef) }, 0);
+    try std.testing.expectEqual(@as(c_int, 0), platform.c.mkdir(other, 0o700));
+    var nap: platform.c.timespec = .{ .sec = 2, .nsec = 0 };
+    try std.testing.expectEqual(@as(c_int, 0), platform.c.nanosleep(&nap, null));
+    const mtime = expiry.modified(other, true) orelse return error.TestUnexpectedResult;
+    const now = rows.wallSeconds() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(mtime < now - 1);
+    x.r.max_age_s = 1;
+    x.r.expire(true);
+    try std.testing.expect(expiry.modified(other, true) != null);
+}

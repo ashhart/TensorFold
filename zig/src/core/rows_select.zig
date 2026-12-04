@@ -68,7 +68,7 @@ fn capacity(s: *const pc.Store, have: ?*pc.Entry) ?u64 {
     return s.budget - fixed;
 }
 
-/// Whether a protected entry (`have`, or one borrowed) extends `e`: `e`'s tokens a prefix of its own.
+/// Conservatively count matching prefixes as shared even when separately backed.
 fn heldByProtected(s: *const pc.Store, e: *const pc.Entry, have: ?*pc.Entry) bool {
     for (s.entries.items) |p| {
         if (p == e or !(p == have or p.borrowers > 0)) continue;
