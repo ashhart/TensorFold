@@ -163,7 +163,7 @@ test "inkling2 shape: the release's shape, 40 sliding and 8 global layers, eos f
 
 test "inkling2 shape: an EXL3 pack's config reads as the release's" {
     const modelopt = "\"quant_method\": \"modelopt\",\n    \"quant_algo\": \"NVFP4\"";
-    const exl3 = "\"quant_method\": \"exl3\",\n    \"version\": \"1.6.6\", \"bits\": 2.2";
+    const exl3 = "\"quant_method\": \"exl3\",\n    \"version\": \"1.6.6\", \"codebook\": \"mul1\", \"bits\": 2.2";
     const bytes = try std.mem.replaceOwned(u8, std.testing.allocator, fixture, modelopt, exl3);
     defer std.testing.allocator.free(bytes);
     try std.testing.expect(!std.mem.eql(u8, bytes, fixture));
