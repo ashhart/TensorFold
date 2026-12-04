@@ -5,20 +5,22 @@ const core = @import("core");
 const norms = @import("cuda_norms.zig");
 const kbin = @import("xpu_flashnext_kernels");
 
-pub const layers_n: usize = 48;
-pub const linear_n: usize = 36;
-pub const attn_n: usize = 12;
-pub const dims: usize = 2560;
+pub const geometry = @import("xpu_shape.zig");
+
+pub const layers_n: usize = geometry.flash_next.layers;
+pub const linear_n: usize = geometry.flash_next.linear();
+pub const attn_n: usize = geometry.flash_next.attention();
+pub const dims: usize = geometry.flash_next.hidden;
 pub const streams: usize = 4;
 pub const wide: usize = streams * dims; // 10240
-pub const low: usize = 320;
+pub const low: usize = geometry.flash_next.low;
 pub const eps: f32 = 1e-6;
 pub const vocab: usize = 248320;
-pub const experts_n: usize = 512;
-pub const topk: usize = 10;
+pub const experts_n: usize = geometry.flash_next.experts;
+pub const topk: usize = geometry.flash_next.topk;
 pub const slots: usize = 11;
-pub const moe_w: usize = 640;
-pub const q_heads: usize = 24;
+pub const moe_w: usize = geometry.flash_next.expert_width;
+pub const q_heads: usize = geometry.flash_next.q_heads;
 pub const kv_heads: usize = 2;
 pub const head_dim: usize = 256;
 pub const index_heads: usize = 4;
@@ -57,6 +59,7 @@ pub fn promote(bits: u16) f32 {
 }
 
 pub const TpShape = struct {
+    model: geometry.Shape,
     tp: usize,
     nk: usize,
     nv: usize,
@@ -72,17 +75,23 @@ pub const TpShape = struct {
     vocab_per: usize,
 
     pub fn forTp(tp: usize) !TpShape {
+        return forModel(geometry.flash_next, tp);
+    }
+
+    pub fn forModel(model: geometry.Shape, tp: usize) !TpShape {
+        if (model.fp8 and tp == 1) return error.Qwen4Fp8RequiresTp2Or4;
         if (tp != 1 and tp != 2 and tp != 4) return error.InvalidTpDegree;
         const nk = 16 / tp;
-        const nv = 48 / tp;
+        const nv = model.v_heads / tp;
         const gdn_conv = 2 * nk * 128 + nv * 128;
         const gdn_vdim = nv * 128;
         const gdn_pw = gdn_conv + gdn_vdim + 2 * nv;
-        const nq = 24 / tp;
+        const nq = model.q_heads / tp;
         const nkv: usize = if (tp == 1) 2 else 1;
         const attn_pw = nq * 512 + 2 * nkv * 256 + 640;
         const attn_odim = nq * 256;
         return .{
+            .model = model,
             .tp = tp,
             .nk = nk,
             .nv = nv,
@@ -93,10 +102,19 @@ pub const TpShape = struct {
             .nkv = nkv,
             .attn_pw = attn_pw,
             .attn_odim = attn_odim,
-            .local_e = experts_n / tp,
-            .sh_w = moe_w / tp,
+            .local_e = model.experts / tp,
+            .sh_w = model.expert_width / tp,
             .vocab_per = vocab / tp,
         };
+    }
+
+    /// Lower bound before buffer allocation. Includes resident experts, embedding and output head.
+    pub fn fp8WeightFloor(self: TpShape) usize {
+        const model = self.model;
+        const expert_values = @as(usize, model.hidden) * model.expert_width;
+        const experts = model.layers * self.local_e * 3 * (expert_values + expert_values / (128 * 128) * 4);
+        const embedding_and_head = (vocab + self.vocab_per) * model.hidden * 2;
+        return experts + embedding_and_head;
     }
 
     pub fn draftSlice(self: TpShape, rk: usize, total: usize) struct { lo: usize, len: usize } {
@@ -462,6 +480,8 @@ pub const Store = struct {
         defer self.gpa.free(path);
         return .{ .rel = rel, .file = try Shard.load(self.gpa, self.io, path) };
     }
+
+    pub const get = hold;
 
     pub fn hold(self: *Store, requested: []const u8) !Tensor {
         var mapped: [512]u8 = undefined;
