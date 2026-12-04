@@ -5,6 +5,7 @@ const fwd = @import("xpu_forward.zig");
 const glue = @import("xpu_glue.zig");
 const attention = @import("xpu_attention.zig");
 const state = @import("xpu_state.zig");
+const logrow = @import("xpu_logrow.zig");
 
 const be = lanes.backend;
 /// Tokens a handle can still name.
@@ -67,6 +68,7 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             fill: ?u32 = null,
             base: u32 = 0,
             first: u32 = 0,
+            first_row: ?logrow.Row = null, // the prompt's last row, with `logprobs`
             rows: std.ArrayList(u32) = .empty,
         };
 
@@ -144,6 +146,12 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             return drawHost(b.gpa, logits, sampling, position);
         }
 
+        /// Row `row` of the last call's logits as the bf16 words of the tokens a row can draw.
+        fn rawRow(b: *Self, row: u32, raw: []u16) !void {
+            try Dev.copy(b.p.stream, raw.ptr, glue.at(b.p.x.logits, @as(usize, row) * b.p.vocab * 2), 2 * raw.len);
+            try b.p.stream.synchronize();
+        }
+
         fn handle(b: *Self, token: u32) u64 {
             const h = b.next;
             b.drawn[h % token_ring] = token;
@@ -202,6 +210,13 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 var best: [1]u32 = undefined;
                 try b.tops(&best);
                 l.first = try b.draw(s, 0, best[0], prompt.len);
+                l.first_row = null;
+                if (s.logprobs) |k| {
+                    const raw = try b.gpa.alloc(u16, b.p.unpadded);
+                    defer b.gpa.free(raw);
+                    try b.rawRow(0, raw);
+                    l.first_row = logrow.row(raw, l.first, k);
+                }
             }
             l.len = @intCast(end);
             b.p.pool.pos[slot] = l.len;
@@ -266,7 +281,6 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 if (w.held != 0) return error.NoHeldDrafts;
                 if (w.parents != null) return error.ChainsOnly;
                 if (w.masks.len != 0) return error.StructuresUnsupported;
-                if (w.stream.logprobs != null) return error.LogprobsUnsupported;
                 const l = try b.laneOf(w.stream);
                 const n = w.rows();
                 if (n == 0 or n > window_rows) return error.WindowTooWide;
@@ -288,10 +302,49 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
                 const n: u32 = @intCast(l.rows.items.len);
                 for (0..n) |r| o.sampled[r] = try b.draw(w.stream, at + @as(u32, @intCast(r)), best[at + r], w.positions[r]);
                 @memcpy(o.drafts[0 .. n - 1], l.rows.items[1..n]);
+                if (o.rows.len != 0) {
+                    const k = w.stream.logprobs orelse return error.LogprobRowsMismatch;
+                    if (o.rows.len != n) return error.LogprobRowsMismatch;
+                    const raw = try b.gpa.alloc(u16, b.p.unpadded);
+                    defer b.gpa.free(raw);
+                    for (o.rows, 0..) |*r, i| {
+                        try b.rawRow(at + @as(u32, @intCast(i)), raw);
+                        r.* = logrow.row(raw, o.sampled[i], k);
+                    }
+                }
                 l.len = l.base + n;
                 b.p.pool.pos[b.slotOf(w.stream).?] = l.len;
                 at += n;
             }
+        }
+
+        fn firstRow(ptr: *anyopaque, s: *lanes.Stream) anyerror!logrow.Row {
+            const l = try self(ptr).laneOf(s);
+            return l.first_row orelse error.NoFirstRow;
+        }
+
+        /// A decision's label logits and the logsumexp when `mass`: the prompt through a free slot, its last row.
+        fn score(ptr: *anyopaque, ids: []const u32, wanted: []const u32, logits: []f64, mass: bool) anyerror!f64 {
+            const b = self(ptr);
+            if (ids.len == 0 or ids.len > b.p.context) return error.PromptOutsideContext;
+            if (wanted.len == 0 or wanted.len != logits.len) return error.UnexpectedTensor;
+            for (wanted) |t| if (t >= b.p.unpadded) return error.LabelOutsideVocabulary;
+            const slot = (try b.p.pool.acquire()) orelse return error.NoFreeSlot;
+            defer b.p.pool.release(slot);
+            try b.p.pool.reset(slot);
+            const rows = b.promptRows();
+            var at: usize = 0;
+            while (at < ids.len) {
+                const end = @min(ids.len, (at / rows + 1) * rows);
+                const n: u32 = @intCast(end - at);
+                try b.run(&.{.{ .slot = slot, .p0 = @intCast(at), .tokens = ids[at..end] }}, if (end == ids.len) .{ .head0 = n - 1, .heads = 1 } else .{});
+                b.p.pool.pos[slot] = @intCast(end);
+                at = end;
+            }
+            const raw = try b.gpa.alloc(u16, b.p.unpadded);
+            defer b.gpa.free(raw);
+            try b.rawRow(0, raw);
+            return logrow.labels(raw, wanted, logits, mass);
         }
 
         fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
@@ -335,6 +388,8 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             .keep = keep,
             .draft = draft,
             .release = release,
+            .first_row = firstRow,
+            .score = score,
             .reports_fill = true,
         };
 
