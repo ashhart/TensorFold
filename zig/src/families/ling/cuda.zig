@@ -113,3 +113,20 @@ test "tf_ling_pattn's contract record takes the shared bytes and opt-in the prom
     };
     return error.MissingRecord;
 }
+
+test "the prompt carry's overlap check: b.ol at its smallest, and the output rows one byte either side" {
+    const x = @import("block_mla_prompt.zig");
+    const rows = 128;
+    const heads = 16;
+    const ol_bytes = rows * heads * 512 * 2; // b.ol's size in state.zig
+    const carry = rows * heads * x.carry_bytes;
+    const vn_bytes = rows * heads * 128 * 2;
+    const ol: u64 = 1 << 20;
+    try std.testing.expect(carry <= ol_bytes);
+    // b.vn right after b.ol, as the arena lays them
+    try std.testing.expect(!x.carryOverlaps(ol, ol + ol_bytes, rows, heads));
+    try std.testing.expect(!x.carryOverlaps(ol, ol + carry, rows, heads));
+    try std.testing.expect(x.carryOverlaps(ol, ol + carry - 1, rows, heads));
+    try std.testing.expect(!x.carryOverlaps(ol, ol - vn_bytes, rows, heads));
+    try std.testing.expect(x.carryOverlaps(ol, ol - vn_bytes + 1, rows, heads));
+}
