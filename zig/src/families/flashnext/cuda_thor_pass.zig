@@ -60,6 +60,7 @@ pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.H
     const th = pass.k.thor_hc orelse return false;
     const down = hc_w.down.native orelse return false;
     const up = hc_w.up.native orelse return false;
+    if (down.mode != .bf16 or up.mode != .bf16) return false;
     if (!std.meta.eql(keep, parts.HcKeep{}) or pass.s.slots != wt.slots) return false;
     const s = pass.s;
     if (!thor_hc.ThorHc.takes(n, s.cap * wide * 2)) return false;

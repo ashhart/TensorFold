@@ -541,7 +541,7 @@ pub fn loadHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefi
 }
 
 fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, prefix: []const u8, inject: bool) !HcW {
-    const projection = @import("cuda_projection.zig");
+    const mx = @import("cuda_bf16_mxfp8.zig");
     var buf: [200]u8 = undefined;
     const n = low + if (inject) streams else @as(usize, 0);
     const data = try gpa.alloc(u8, n * wide * 2);
@@ -554,11 +554,12 @@ fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, pref
         if (!inj.is(.bf16, &.{ streams, wide }) or inj.bytes.len != streams * wide * 2) return error.UnexpectedTensor;
         @memcpy(data[low * wide * 2 ..], inj.bytes);
     }
-    var dq = try projection.dense(gpa, driver, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wide, 1, 1, 1 }, .bytes = data });
+    const mx_hc = inject and mx.hcEnabled();
+    var dq = try mx.uploadOrDense(gpa, driver, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wide, 1, 1, 1 }, .bytes = data }, mx_hc, true);
     errdefer dq.free();
     const up = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
     if (!up.is(.bf16, &.{ wide, low })) return error.UnexpectedTensor;
-    var uq = try projection.dense(gpa, driver, up);
+    var uq = try mx.uploadOrDense(gpa, driver, up, mx_hc, true);
     errdefer uq.free();
     const gamma = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.hc_norm.weight", .{prefix})));
     defer gpa.free(gamma);

@@ -51,6 +51,11 @@ fn tensorBytes(name: []const u8, e: Entry, world: usize, rank: usize, split: boo
     }
     if (e.dtype == .bf16 and e.rank == 2 and std.mem.endsWith(u8, name, ".weight")) {
         if (std.mem.indexOf(u8, name, ".mlp.gate.") != null or std.mem.indexOf(u8, name, ".shared_expert_gate.") != null) return bytes;
+        const mx = @import("cuda_bf16_mxfp8.zig");
+        if ((mx.denseEnabled() and mx.isDenseTarget(name)) or (mx.hcEnabled() and mx.isHcTarget(name))) {
+            const codes = try std.math.mul(u64, cuda.mxfp8.padded(e.dim(0)), e.dim(1));
+            return try std.math.add(u64, codes, codes / 32);
+        }
         return try std.math.mul(u64, try std.math.mul(u64, cuda.nvfp4.padded(e.dim(0)), e.dim(1)), 2);
     }
     if (e.dtype == .bf16 and centered(name)) return try std.math.mul(u64, bytes, 2);
