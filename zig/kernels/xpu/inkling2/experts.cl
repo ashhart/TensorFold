@@ -4,6 +4,9 @@
 #ifndef COMBINE_FAULT
 #define COMBINE_FAULT 0
 #endif
+#ifndef SCATTER_FAULT
+#define SCATTER_FAULT 0
+#endif
 #define UNR 8  // MXFP8: k groups of 16 whose loads are in flight
 #define LA 2   // NVFP4: steps of 4 tiles whose loads are in flight
 
@@ -58,7 +61,7 @@ KERNEL(64) void ink2_grp_rows(global const int *pick, global uint *grp, int n, i
 // Pick g's expert output from the grouped layout [group][R][C] to [row][k][C]
 KERNEL(64) void ink2_eo_scatter(global const ushort *src, global ushort *dst, global const uint *grp, int R, int C, int K) {
   const int c = get_group_id(0) * 64 + get_local_id(0), g = get_group_id(1);
-  if (c < C) dst[(long)g * C + c] = src[((long)grp[GRP_MAP + g] * R + g / K) * C + c];
+  if (c < C) dst[(long)g * C + c] = src[((long)grp[GRP_MAP + g] * R + (SCATTER_FAULT ? (g / K + 1) % R : g / K)) * C + c];
 }
 
 // The experts' sum of a row

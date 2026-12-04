@@ -23,8 +23,8 @@ fn probeRun(ctx: *anyopaque, f: model.Fn, in: []const f32, out: []f32) anyerror!
 
 /// What the pipeline's rows are checked against: the host model, or each row alone through the same launches.
 pub const Mode = enum { reference, one_row };
-pub const PipeOptions = struct { fmt: Fmt, mode: Mode };
-pub const pipe_registrations = [_]PipeOptions{ .{ .fmt = .nvfp4, .mode = .reference }, .{ .fmt = .mxfp8, .mode = .reference }, .{ .fmt = .nvfp4, .mode = .one_row }, .{ .fmt = .mxfp8, .mode = .one_row } };
+pub const PipeOptions = struct { fmt: Fmt, mode: Mode, plant: bool = false };
+pub const pipe_registrations = [_]PipeOptions{ .{ .fmt = .nvfp4, .mode = .reference }, .{ .fmt = .mxfp8, .mode = .reference }, .{ .fmt = .nvfp4, .mode = .one_row }, .{ .fmt = .mxfp8, .mode = .one_row }, .{ .fmt = .nvfp4, .mode = .reference, .plant = true } };
 
 fn sh(rows: usize, hidden: usize, inter: usize) c.Shape {
     return .{ .rows = rows, .n = hidden, .k = inter };
@@ -61,7 +61,7 @@ pub const Pipe = struct {
     const Mat = struct { codes: []u8 = &.{}, scales: []u8 = &.{}, fac: []f32 = &.{}, w: []u16 = &.{} };
 
     pub fn init(a: std.mem.Allocator, dev: *rig_.Dev, o: PipeOptions) !Pipe {
-        var kern = try E.Kernels.load(&dev.ctx, rig_.blob(.experts), .{ .hidden = 2304, .inter = 1152, .experts = NE, .topk = 8 });
+        var kern = try E.Kernels.load(&dev.ctx, rig_.blob(if (o.plant) .experts_scatter else .experts), .{ .hidden = 2304, .inter = 1152, .experts = NE, .topk = 8 });
         errdefer kern.unload();
         var para = try dev.kernel(.experts_controls, "tf_parasite", .{ 64, 1, 1 });
         errdefer para.deinit();
@@ -81,8 +81,8 @@ pub const Pipe = struct {
         s.sums = .{ .f16 = 0, .bf16 = 0, .why = "SwiGLU's output is not a sum" };
         const how = if (self.o.mode == .reference) "against the host model of the card's arithmetic" else "each row against the same row alone";
         if (self.o.mode == .one_row) s.replaces = "the same call on each row alone";
-        s.name = std.fmt.bufPrint(&self.label, "inkling2 xpu experts {s} picks to groups, gate_up, SwiGLU, down and scatter, {s}", .{ if (self.o.fmt == .nvfp4) "NVFP4" else "MXFP8", how }) catch "inkling2 xpu experts pipeline";
-        return .{ .spec = s, .ctx = self, .vt = &vt };
+        s.name = std.fmt.bufPrint(&self.label, "{s}inkling2 xpu experts {s} picks to groups, gate_up, SwiGLU, down and scatter, {s}", .{ if (self.o.plant) "control: planted scatter reading the next row's slot: " else "", if (self.o.fmt == .nvfp4) "NVFP4" else "MXFP8", how }) catch "inkling2 xpu experts pipeline";
+        return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.o.plant) .shapes else null };
     }
 
     const vt = g.hooks(Pipe);

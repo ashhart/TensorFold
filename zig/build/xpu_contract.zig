@@ -72,7 +72,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     // one inventory for generation, the prebuilt copy and the embedded module: a mismatch fails a host test
-    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "inkling2_glue", "inkling2_glue_tiny", "contract_inkling2_glue_upstream", "contract_inkling2_glue_c_sum", "contract_inkling2_glue_c_round", "contract_inkling2_glue_c_recip", "contract_inkling2_glue_c_tie", "contract_inkling2_glue_c_slice", "contract_probe_glue", "contract_inkling2_glue_c_fold", "contract_inkling2_glue_c_math", "inkling2_experts", "contract_inkling2_experts_upstream", "contract_inkling2_experts_controls", "contract_inkling2_experts_probe", "contract_inkling2_experts_act_round", "contract_inkling2_experts_act_trunc", "contract_inkling2_experts_act_mid", "contract_inkling2_experts_combine" };
+    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "inkling2_glue", "inkling2_glue_tiny", "contract_inkling2_glue_upstream", "contract_inkling2_glue_c_sum", "contract_inkling2_glue_c_round", "contract_inkling2_glue_c_recip", "contract_inkling2_glue_c_tie", "contract_inkling2_glue_c_slice", "contract_probe_glue", "contract_inkling2_glue_c_fold", "contract_inkling2_glue_c_math", "inkling2_experts", "contract_inkling2_experts_upstream", "contract_inkling2_experts_controls", "contract_inkling2_experts_probe", "contract_inkling2_experts_act_round", "contract_inkling2_experts_act_trunc", "contract_inkling2_experts_act_mid", "contract_inkling2_experts_combine", "contract_inkling2_experts_scatter" };
     if (prebuilt) |dir| {
         for (embedded) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
@@ -151,6 +151,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const experts_act_round align(8) = @embedFile("contract_inkling2_experts_act_round.bin").*;
         \\pub const experts_act_trunc align(8) = @embedFile("contract_inkling2_experts_act_trunc.bin").*;
         \\pub const experts_act_mid align(8) = @embedFile("contract_inkling2_experts_act_mid.bin").*;
+        \\pub const experts_scatter align(8) = @embedFile("contract_inkling2_experts_scatter.bin").*;
         \\pub const experts_combine align(8) = @embedFile("contract_inkling2_experts_combine.bin").*;
     ), .target = target, .optimize = optimize });
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
@@ -261,6 +262,7 @@ const contract_images = [_]Source{
     .{ .name = "contract_inkling2_experts_controls", .path = "zig/kernels/xpu/contract_inkling2_experts_controls.cl", .inputs = &.{ ink2 ++ "experts.cl", ink2 ++ "experts_common.h" }, .grf128 = true },
     .{ .name = "contract_inkling2_experts_probe", .path = "zig/kernels/xpu/contract_inkling2_experts_probe.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .grf128 = true },
     .{ .name = "contract_inkling2_experts_act_round", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DACT_FAULT=1", .grf128 = true },
+    .{ .name = "contract_inkling2_experts_scatter", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DSCATTER_FAULT=1", .grf128 = true },
     .{ .name = "contract_inkling2_experts_act_mid", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DACT_FAULT=3", .grf128 = true },
     .{ .name = "contract_inkling2_experts_act_trunc", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DACT_FAULT=2", .grf128 = true },
     .{ .name = "contract_inkling2_experts_combine", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DCOMBINE_FAULT=1", .grf128 = true },
