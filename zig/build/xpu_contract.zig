@@ -171,6 +171,17 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         ,
         expImagesSource(b),
     })), .target = target, .optimize = optimize });
+    const state_exe = b.addExecutable(.{ .name = "tf-inkling2-state-check", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/inkling2_state_check.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "xpu", .module = xpu },
+            .{ .name = "inkling2_xpu", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_attention.zig"), .target = target, .optimize = optimize }) },
+        },
+    }) });
+    b.step("tf-inkling2-state-check", "Build the Inkling 2 stream-state check for a card: a snapshot restored byte for byte").dependOn(&b.addInstallArtifact(state_exe, .{}).step);
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
         .target = target,
