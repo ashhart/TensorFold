@@ -3,6 +3,7 @@ const lanes = @import("lanes");
 const prompt = @import("cuda_prompt.zig");
 const mtp = @import("cuda_mtp.zig");
 const be = lanes.backend;
+const pens = @import("cuda_penalties.zig");
 
 /// Windows a shared pass takes at most (a round's streams).
 const round_streams = 32;
@@ -26,12 +27,14 @@ pub fn windows(self: anytype, wins: []const be.Window, out: []be.Verified, draft
             rows += w.rows();
         }
         if (n == 1 or cap <= 1) {
-            // TF_FLASHNEXT_GRAPH_TAIL: draws' own condition for its row best, known before the pass
-            for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").bestFirst(wins[wi].stream.sampling, wins[wi].masks);
+            // TF_FLASHNEXT_GRAPH_TAIL: draws' own condition for its row best (a penalized row's: after the edit)
+            for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").bestFirst(wins[wi].stream.sampling, wins[wi].masks) and !wins[wi].stream.penalties.active();
             for (seqs[0..n], ds[0..n], idss[0..n]) |q, d, ids| try self.ops().verify(q, d, ids);
         } else if (self.ranks) |r| {
             try r.verifyMany(@TypeOf(self.tri()), self.tri(), seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
         } else try self.ops().verifyMany(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
+        // penalized windows' rows lowered before any draw reads them (none: nothing runs)
+        if (pens.anyActive(wins, drafted[at..][0..n])) try self.penalize(wins, drafted[at..][0..n], ds[0..n], n > 1 and cap > 1 and self.ranks == null);
         if (n > 1 and cap > 1 and self.ranks == null) {
             var sms: [round_streams]?mtp.Sampling = undefined;
             var masks: [round_streams][]const u32 = undefined;
