@@ -28,7 +28,7 @@ fn sharedInventoryTest(b: *std.Build, inventory: *std.Build.Module) *std.Build.S
         .root_module = b.createModule(.{
             .root_source_file = b.path("zig/build/test_runner_source.zig"),
             .target = b.graph.host,
-            .optimize = .ReleaseSafe,
+            .optimize = .debug,
         }),
     });
     const run = b.addRunArtifact(gen);
