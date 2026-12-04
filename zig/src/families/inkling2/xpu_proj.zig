@@ -68,6 +68,32 @@ pub fn uniform(j: u32, out: []Tile) error{Inkling2Tiles}!void {
     for (out, 0..) |*e, i| e.* = .{ .xi = 0, .oc = 0, .ld = j, .jl = @intCast(16 * i) };
 }
 
+/// Tiles t0.. t0 + nt of the joined weight that read one input.
+pub const Run = struct { t0: u32, nt: u32 };
+
+/// The segments' tiles as runs of one input each (consecutive segments on the same input join), in weight order.
+pub fn runs(segs: []const Seg, out: *[8]Run) []const Run {
+    var n: usize = 0;
+    var t: u32 = 0;
+    for (segs, 0..) |s, i| {
+        const nt = tilesOf(s.j);
+        if (i > 0 and segs[i - 1].xi == s.xi) {
+            out[n - 1].nt += nt;
+        } else {
+            out[n] = .{ .t0 = t, .nt = nt };
+            n += 1;
+        }
+        t += nt;
+    }
+    return out[0..n];
+}
+
+/// The whole weight as one run (the output projection, the unembedding).
+pub fn whole(tile_count: u32, out: *[8]Run) []const Run {
+    out[0] = .{ .t0 = 0, .nt = tile_count };
+    return out[0..1];
+}
+
 /// First row of each segment in the concatenated weight (each padded to 16 rows).
 pub fn offsets(segs: []const Seg, out: []u32) void {
     var r: u32 = 0;

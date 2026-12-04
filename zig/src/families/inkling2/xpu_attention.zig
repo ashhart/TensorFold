@@ -21,6 +21,7 @@ pub const scale: f32 = 0.08838834764831845;
 
 /// The glue plan beside it (xpu_glue.zig): one module for the contract runner.
 pub const glue = @import("xpu_glue.zig");
+pub const proj_prompt = @import("xpu_proj_prompt.zig");
 
 pub const Ptr = ?*anyopaque;
 
