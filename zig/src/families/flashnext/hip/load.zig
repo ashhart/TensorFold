@@ -123,7 +123,9 @@ const Loader = struct {
     fn hc(l: *const Loader, base: []const u8, inject: bool) !model.Hc {
         const down_key = try l.named(base, tensors.hc.down);
         const inject_key = try l.named(base, tensors.hc.inject);
-        const has_inject = inject and l.t.has(try l.key("{s}.weight", .{inject_key}));
+        const has_inject = inject and (l.t.has(try l.key("{s}.weight", .{inject_key})) or
+            l.t.has(try l.key("{s}.scales", .{inject_key})) or
+            l.t.has(try l.key("{s}.biases", .{inject_key})));
         var down = try l.projShaped(down_key, try tensors.hcDownShape(l.t.cfg, inject and !has_inject));
         try hcSupported(down);
         if (has_inject) {
