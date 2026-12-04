@@ -319,7 +319,7 @@ const exp_kernels = [_]struct { []const u8, []const u8, []const u8, bool }{
     .{ "gu_s", "gate_up", "shared", false }, .{ "dn_s", "down", "shared", false },
     .{ "gu_m", "gate_up", "shared", true },  .{ "dn_m", "down", "shared", true },
 };
-const exp_planted = [_]struct { []const u8, u32 }{ .{ "gu_p", 1 }, .{ "gu_p", 2 }, .{ "gu_p", 3 }, .{ "gu_s", 1 }, .{ "gu_s", 2 } };
+const exp_planted = [_]struct { []const u8, u32 }{ .{ "gu_p", 1 }, .{ "gu_p", 2 }, .{ "gu_p", 3 }, .{ "gu_s", 1 }, .{ "gu_s", 2 }, .{ "dn_p", 2 }, .{ "gu_m", 1 }, .{ "dn_m", 1 } };
 
 fn expImages(b: *std.Build) []const ExpImage {
     var list: std.ArrayList(ExpImage) = .empty;
@@ -329,7 +329,8 @@ fn expImages(b: *std.Build) []const ExpImage {
     };
     const tiny = exp_geometries[1];
     for (exp_planted) |pl| for (exp_kernels) |k| if (std.mem.eql(u8, k[0], pl[0])) {
-        list.append(b.allocator, .{ .name = b.fmt("contract_inkling2_exp_p_tiny_{s}_c{d}", .{ k[0], pl[1] }), .part = k[1], .tile = k[2], .nin = tiny[1], .nout = 2 * tiny[2], .ctl = pl[1], .mx = k[3] }) catch @panic("OOM");
+        const gu = std.mem.eql(u8, k[1], "gate_up");
+        list.append(b.allocator, .{ .name = b.fmt("contract_inkling2_exp_p_tiny_{s}_c{d}", .{ k[0], pl[1] }), .part = k[1], .tile = k[2], .nin = if (gu) tiny[1] else tiny[2], .nout = if (gu) 2 * tiny[2] else tiny[1], .ctl = pl[1], .mx = k[3] }) catch @panic("OOM");
     };
     return list.items;
 }
