@@ -275,7 +275,7 @@ pub const Engine = struct {
         if (ids.len == 0 or ids.len + window_rows >= e.capacity) return error.PromptTooLong;
         if (start >= ids.len or start % prompt_rows != 0) return error.BadChunk;
         if (start == 0) try st.clearSlot(&e.c, e.d, e.slot, e.stream) else if (start != st.pos[e.slot]) return error.BadChunk;
-        e.states.overwrite(e.slot, start); // states on this slot past `start` lose their rows to this pass
+        e.states.overwrite(e.d, e.stream, e.slot, start); // states on this slot past `start` lose their rows
         const end = @min(ids.len, start + prompt_rows);
         var f = e.forward(&e.bp, e.shape_p);
         f.last_logits = true;
