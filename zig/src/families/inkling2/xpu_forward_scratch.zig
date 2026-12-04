@@ -70,7 +70,7 @@ pub const Scratch = struct {
     raw: Ptr, // fp32 [3][rows][hidden]: the mixed rows before the gates
     rinv: Ptr,
     hp: Ptr, // fp32 [3][rows][hidden]: the gates' outputs
-    gout: Ptr,
+    gout: Ptr, // bf16 [3][rows][rank]: the down projections of a visit's attention, key and value gates
     msg: Ptr, // fp32 [core layers][4][rows][hidden]
     mrinv: Ptr,
     t: Ptr, // fp32 [rows][hidden]: the attention conv's residual
@@ -122,7 +122,7 @@ pub const Scratch = struct {
         o.raw = try a.alloc(3 * r * h * 4);
         o.rinv = try a.alloc(3 * r * 4);
         o.hp = try a.alloc(3 * r * h * 4);
-        o.gout = try a.alloc(r * loop.rank * 2);
+        o.gout = try a.alloc(3 * r * loop.rank * 2);
         o.msg = try a.alloc(core * loop.per_layer * r * h * 4);
         o.mrinv = try a.alloc(core * loop.per_layer * r * 4);
         o.t = try a.alloc(r * h * 4);
