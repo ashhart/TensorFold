@@ -1,8 +1,8 @@
-//! A keyed draw over one logits row on the host: the candidates of the top_k largest logits, all of them when top_k is 0.
+//! A keyed draw over one logits row on the host: the top_k largest logits as candidates, all of them at top_k 0.
 const std = @import("std");
 const lanes = @import("lanes");
 
-/// The widest top_k the candidate scan keeps sorted as it goes; past it the row goes whole to the draw, which sorts once.
+/// The widest top_k the scan keeps sorted as it goes; past it the whole row goes to the draw, which sorts once.
 const scan_max = 256;
 
 pub fn draw(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, position: u64) !u32 {
