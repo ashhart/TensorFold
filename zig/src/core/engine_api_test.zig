@@ -16,5 +16,6 @@ test {
     _ = @import("originals_test.zig");
     _ = @import("originals_lock_test.zig");
     _ = @import("image_api_test.zig");
+    _ = @import("video_api_test.zig");
     _ = @import("engine_ocr.zig");
 }
