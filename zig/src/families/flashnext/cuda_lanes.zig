@@ -334,7 +334,9 @@ pub fn Namespace(comptime Tri: type) type {
                 defer snaps.dropPrepared(self, l);
                 const cut = snaps.cut(self, s, l, ids, at, @min(ids.len, at + rows), &marks);
                 const last = cut.stop == ids.len;
-                self.engine.ngram.warmAhead(ids, cut.stop, @min(ids.len, cut.stop + rows));
+                // Borrows immutable ids and post-init ngram readers until defer ahead.join() runs before return.
+                var ahead = self.engine.ngram.warmAsync(ids, cut.stop, @min(ids.len, cut.stop + rows));
+                defer ahead.join();
                 if (l.draft) |*d| {
                     try self.ops().prefillChunk(&l.seq, d, ids, at, cut.stop, marks);
                 } else if (self.ranks) |r| {
