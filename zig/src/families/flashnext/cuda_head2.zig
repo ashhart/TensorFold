@@ -19,6 +19,8 @@ const std = @import("std");
 const cuda = @import("cuda");
 const wt = @import("cuda_prompt_wt.zig");
 const affine = @import("cuda_draft_affine.zig");
+const head2_topk = @import("cuda_head2_topk.zig");
+const mtp_draw = @import("cuda_mtp_draw.zig");
 
 const vocab = wt.vocab;
 const dims = wt.dims;
@@ -41,10 +43,11 @@ pub fn enabled() bool {
     return envOn("TF_FLASHNEXT_HEAD_TWOSTAGE", true);
 }
 
-/// Sampled top_k <= 64 draws on the two-stage head too (TF_FLASHNEXT_HEAD2_TOPK=1). Off by default: exact, but a seed
-/// k deep sets a low threshold, and at top_k 20 about 40% of rows fell back to the full row (slower than the full head).
+/// Sampled top_k <= 64 draws on the two-stage head too: auto-on when high-precision Stage-1 (affine6/8) loaded on cc 11.0,
+/// else off unless TF_FLASHNEXT_HEAD2_TOPK=1; TF_FLASHNEXT_HEAD2_TOPK=0 always disables.
 pub fn topkOn() bool {
-    return envOn("TF_FLASHNEXT_HEAD2_TOPK", false);
+    if (std.c.getenv("TF_FLASHNEXT_HEAD2_TOPK")) |v| return !std.mem.eql(u8, std.mem.span(v), "0");
+    return if (current) |h2| h2.topk_stage1 != null else false;
 }
 
 fn cint(v: usize) c_int {
@@ -76,6 +79,8 @@ pub const Head2 = struct {
     stat_fn: cuda.Function,
     argmax_fn: cuda.Function,
     argmax_done_fn: cuda.Function,
+    topk_split: ?mtp_draw.TopkSplit = null,
+    topk_stage1: ?*head2_topk.Stage1 = null,
     blocks: u32,
     show: bool,
 
@@ -148,6 +153,9 @@ pub const Head2 = struct {
         var sms: c_int = 0;
         try driver.check(driver.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
         h2.blocks = @intCast(@max(sms, 1) * 8);
+        h2.topk_split = try mtp_draw.TopkSplit.load(driver, h2.module);
+        errdefer if (h2.topk_split) |*ts| ts.deinit();
+        h2.topk_stage1 = try head2_topk.Stage1.maybeLoad(gpa, driver, h2.module, bytes, @intCast(@max(sms, 1)));
         std.log.info("flashnext: two-stage head on: affine4 lm_head copy {d} MB beside the BF16 head (TF_FLASHNEXT_HEAD_TWOSTAGE=0: off)", .{(h2.q4.w.len + h2.q4.s.len + h2.q4.b.len + h2.c.len) >> 20});
         return h2;
     }
@@ -161,6 +169,8 @@ pub const Head2 = struct {
 
     pub fn free(h2: *Head2, gpa: std.mem.Allocator) void {
         if (current == h2) current = null;
+        if (h2.topk_stage1) |st1| st1.free(gpa);
+        if (h2.topk_split) |*ts| ts.deinit();
         h2.module.unload();
         if (h2.check) |*b| b.free();
         for ([_]*cuda.DeviceBuffer{ &h2.c, &h2.seeds_v, &h2.seeds_c, &h2.hn, &h2.thr, &h2.count, &h2.flag, &h2.cand, &h2.stats }) |b| b.free();
@@ -174,7 +184,12 @@ pub const Head2 = struct {
         if (n == 0 or n > max_rows or k == 0 or k > max_k) return error.UnexpectedTensor;
         const s = pass.s;
         const st = pass.stream;
-        _ = try pass.lane(s.mixed, s.xsm, h2.q4, out, s.dummy, n, 1);
+        const use_s1 = k > 1 and h2.topk_stage1 != null;
+        if (use_s1) {
+            try h2.topk_stage1.?.project(st, s.mixed, out, n);
+        } else {
+            _ = try pass.lane(s.mixed, s.xsm, h2.q4, out, s.dummy, n, 1);
+        }
         if (k == 1) {
             // greedy: each row's best y4 column on many blocks (keys in seeds_v), then the seed columns
             const keys = h2.seeds_v.ptr;
@@ -189,6 +204,8 @@ pub const Head2 = struct {
             b.add(cint(n));
             b.add(h2.seeds_c.ptr);
             try cuda.launch.launch(h2.argmax_done_fn, .{ .grid = .{ .x = 1 }, .block = .{ .x = 64 } }, st, &b);
+        } else if (h2.topk_split) |ts| {
+            try ts.run(st, out, vocab, vocab, n, k, h2.seeds_v.ptr, h2.seeds_c.ptr);
         } else {
             var a: cuda.Args = .{};
             a.add(out);
@@ -218,7 +235,7 @@ pub const Head2 = struct {
             var a: cuda.Args = .{};
             a.add(out);
             a.add(cint(vocab));
-            a.add(h2.c.ptr);
+            a.add(if (use_s1) h2.topk_stage1.?.c.ptr else h2.c.ptr);
             a.add(h2.hn.ptr);
             a.add(h2.thr.ptr);
             a.add(h2.cand.ptr);
@@ -334,4 +351,8 @@ test "a row's bound covers its quantization error" {
     var c: [1]f32 = undefined;
     try std.testing.expect(rowBound(&bytes, &words, &scales, &biases, &c, 0));
     try std.testing.expect(c[0] > 0 and c[0] < 1);
+}
+
+test {
+    _ = @import("cuda_head2_topk.zig");
 }

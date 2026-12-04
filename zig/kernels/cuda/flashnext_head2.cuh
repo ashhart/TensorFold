@@ -291,3 +291,15 @@ extern "C" __global__ void fn_head2_stats(const int* __restrict__ count, const i
     stats[4] += differ;
     stats[5] = top;
 }
+
+// Group-64 row sums of x [rows, K] bf16 -> xs64 [rows, K / 64] fp32 in ascending 0..63 order (for affine8.cu Stage-1).
+extern "C" __global__ void __launch_bounds__(64) fn_head2_xs64(const __nv_bfloat16* __restrict__ x, int ldx,
+                                                               float* __restrict__ xs64, int rows, int K) {
+    const int r = blockIdx.x, g = threadIdx.x, kg = K >> 6;
+    if (r >= rows || g >= kg) return;
+    const __nv_bfloat16* p = x + static_cast<size_t>(r) * ldx + g * 64;
+    float s = 0.0f;
+#pragma unroll 8
+    for (int i = 0; i < 64; ++i) s += __bfloat162float(p[i]);
+    xs64[static_cast<size_t>(r) * kg + g] = s;
+}

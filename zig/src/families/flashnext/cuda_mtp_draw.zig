@@ -178,6 +178,7 @@ pub fn draws(h: *const mtp.Head, st: cuda.Stream, gpa: std.mem.Allocator, d: *mt
     if (masks.len == 0) if (sm) |s| if (usable(s)) {
         const k: usize = s.top_k;
         const c = try candidates(h, st, d, d.logits.ptr, vocab, vocab, n, k);
+        if (@import("cuda_head2.zig").current) |h2| h2.report(st);
         for (pending[0..n], 0..) |*t, r| t.* = drawTopk(gpa, c.vals[r * k ..][0..k], c.cols[r * k ..][0..k], null, d.fed0 + 1 + r, s) catch |err| {
             if (err == error.ProposalNonfinite) {
                 try badCandidates(h, st, d, r);
