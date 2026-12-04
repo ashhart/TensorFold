@@ -1,27 +1,9 @@
-//! Age expiry and cross-build forget helpers for `rows_store.Rows` (--spill-max-age, DELETE /v1/imprint).
+//! Age expiry and disk accounting helpers for rows_store.Rows.
 const std = @import("std");
 const platform = @import("sys");
 const pc = @import("prompt_cache.zig");
 const dirs = @import("lanes").learned_dirs;
-const chain = @import("rows_chain.zig");
 const store = @import("rows_store.zig");
-
-/// Remove every other build's set under `r.root`, and drop any reads held ahead.
-pub fn forgetOthers(r: *store.Rows) u64 {
-    var others: u64 = 0;
-    var cursor: ?u64 = null;
-    while (dirs.next(r.root, r.dir, cursor) catch null) |id| {
-        cursor = id;
-        others +|= dirs.otherBytes(r.root, r.dir, id) catch 0;
-        dirs.removeOther(r.root, r.dir, id) catch {};
-    }
-    if (r.fetch) |f| f.sweep(r, struct {
-        fn none(_: *store.Rows, _: chain.Name) bool {
-            return false;
-        }
-    }.none);
-    return others;
-}
 
 /// Forget this build's states older than --spill-max-age.
 pub fn expire(r: *store.Rows, force: bool) void {
@@ -36,7 +18,16 @@ pub fn expire(r: *store.Rows, force: bool) void {
         warnClock(r, "imprint: wall clock unavailable, skipping age expiry");
         return;
     };
-    const limit = now - @as(i64, @intCast(@min(r.max_age_s, @as(u64, @intCast(now)))));
+    expireAt(r, now);
+}
+
+/// Sweep states against the sampled wall clock.
+pub fn expireAt(r: *store.Rows, now: i64) void {
+    if (now < 0 or @as(u64, @intCast(now)) < r.max_age_s) {
+        warnClock(r, "imprint: wall clock too close to the epoch, skipping age expiry");
+        return;
+    }
+    const limit = now - @as(i64, @intCast(r.max_age_s));
     var gone: usize = 0;
     var i: usize = r.states.items.len;
     while (i > 0) {
