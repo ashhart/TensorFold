@@ -1,0 +1,365 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+const uint NH = 16u;
+const uint NK = 2u;
+const uint NI = 4u;
+const uint HD = 256u;
+const uint DI = 128u;
+const uint HALF = 32u;
+const uint RATIO = 4u;
+const uint TOP = 512u;
+const uint IDS = TOP * RATIO + RATIO;
+const uint PARTS = 16u;
+const uint PW = 2u * (NH + NK) * HD + (NI + 1u) * DI;
+
+layout(push_constant, std430) uniform Params {
+    uint start;
+    uint flags;
+    uint score_stride;
+    float eps;
+    uint at[10];
+} p;
+
+float widen(uint16_t bits) {
+    return uintBitsToFloat(uint(bits) << 16u);
+}
+
+uint16_t narrow(float value) {
+    if (isnan(value)) return uint16_t(0x7fc0);
+    uint bits = floatBitsToUint(value);
+    return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+}
+
+float rounded(float value) {
+    return widen(narrow(value));
+}
+
+float neg_inf() {
+    return uintBitsToFloat(0xff800000u);
+}
+
+#if defined(Q4_QSA_PREPARE) || defined(Q4_QSA_POOL)
+#if defined(Q4_QSA_PREPARE)
+layout(local_size_x = 256) in;
+const uint GROUPS = 8u;
+layout(set = 0, binding = 4, std430) readonly buffer InverseRope { float v[]; } inv;
+const uint INV = 4u;
+#else
+layout(local_size_x = 128) in;
+const uint GROUPS = 4u;
+layout(set = 0, binding = 2, std430) readonly buffer InverseRope { float v[]; } inv;
+const uint INV = 2u;
+#endif
+shared float reduction[256];
+
+float rms(float x, uint width) {
+    uint t = gl_LocalInvocationID.x;
+    reduction[t] = x * x;
+    barrier();
+    for (uint d = 16u; d != 0u; d >>= 1u) {
+        if ((t & 31u) < d) {
+            precise float pair = reduction[t] + reduction[t + d];
+            reduction[t] = pair;
+        }
+        barrier();
+    }
+    precise float total = 0.0;
+    for (uint g = 0u; g < GROUPS; ++g) total += reduction[g * 32u];
+    return 1.0 / sqrt(total / float(width) + p.eps);
+}
+
+uint partner(uint t) {
+    return t < HALF ? t + HALF : (t < HALF * 2u ? t - HALF : t);
+}
+
+uint16_t rope(float x, float adjacent, uint i, uint pos) {
+    if (i >= HALF * 2u) return narrow(x);
+    precise float phase = float(pos) * inv.v[p.at[INV] + i % HALF];
+    precise float rotated = x * cos(phase) + (i < HALF ? -adjacent : adjacent) * sin(phase);
+    return narrow(rotated);
+}
+#endif
+
+#if defined(Q4_QSA_PREPARE)
+layout(set = 0, binding = 0, std430) readonly buffer Projection { uint16_t v[]; } projected;
+layout(set = 0, binding = 1, std430) readonly buffer QNorm { float v[]; } q_gain;
+layout(set = 0, binding = 2, std430) readonly buffer KNorm { float v[]; } k_gain;
+layout(set = 0, binding = 3, std430) readonly buffer IndexNorm { float v[]; } i_gain;
+layout(set = 0, binding = 5, std430) writeonly buffer Q { uint16_t v[]; } query;
+layout(set = 0, binding = 6, std430) writeonly buffer KCache { uint16_t v[]; } keys;
+layout(set = 0, binding = 7, std430) writeonly buffer VCache { uint16_t v[]; } values;
+layout(set = 0, binding = 8, std430) writeonly buffer IndexQ { uint16_t v[]; } index_q;
+layout(set = 0, binding = 9, std430) writeonly buffer IndexKCache { uint16_t v[]; } index_k;
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint head = gl_WorkGroupID.x;
+    uint row = gl_WorkGroupID.y;
+    uint absolute = p.start + row;
+    uint base = p.at[0] + row * PW;
+    uint index_base = base + 2u * (NH + NK) * HD;
+    if (head == NH + NK + NI) {
+        if (t < DI) index_k.v[p.at[9] + absolute * DI + t] = projected.v[index_base + NI * DI + t];
+        return;
+    }
+    bool q = head < NH;
+    bool idx = head >= NH + NK;
+    uint d = idx ? DI : HD;
+    uint source = q ? base + head * 2u * HD : (idx ? index_base + (head - NH - NK) * DI : base + (NH * 2u + head - NH) * HD);
+    float x = t < d ? widen(projected.v[source + t]) : 0.0;
+    float scale = rms(x, d);
+    if (t >= d) return;
+    uint other = partner(t);
+    uint gain = q ? 1u : (idx ? 3u : 2u);
+    uint at = p.at[gain];
+    float w = q ? q_gain.v[at + t] : (idx ? i_gain.v[at + t] : k_gain.v[at + t]);
+    float wp = q ? q_gain.v[at + other] : (idx ? i_gain.v[at + other] : k_gain.v[at + other]);
+    precise float y = (x * scale) * w;
+    precise float yp = (widen(projected.v[source + other]) * scale) * wp;
+    uint16_t result = rope(rounded(y), rounded(yp), t, absolute);
+    if (q) query.v[p.at[5] + (row * NH + head) * HD + t] = result;
+    else if (idx) index_q.v[p.at[8] + (row * NI + head - NH - NK) * DI + t] = result;
+    else {
+        uint k = head - NH;
+        uint slot = (absolute * NK + k) * HD + t;
+        keys.v[p.at[6] + slot] = result;
+        values.v[p.at[7] + slot] = projected.v[base + (NH * 2u + NK + k) * HD + t];
+    }
+}
+#elif defined(Q4_QSA_POOL)
+layout(set = 0, binding = 0, std430) readonly buffer IndexKCache { uint16_t v[]; } index_k;
+layout(set = 0, binding = 1, std430) readonly buffer IndexKNorm { float v[]; } gain;
+layout(set = 0, binding = 3, std430) writeonly buffer Pool { uint16_t v[]; } pool;
+shared float mean_key[128];
+
+void main() {
+    uint block = p.start / RATIO + gl_WorkGroupID.x;
+    uint first = block * RATIO;
+    uint t = gl_LocalInvocationID.x;
+    precise float sum = widen(index_k.v[p.at[0] + first * DI + t]);
+    for (uint i = 1u; i < RATIO; ++i) sum += widen(index_k.v[p.at[0] + (first + i) * DI + t]);
+    mean_key[t] = rounded(sum / float(RATIO));
+    float scale = rms(mean_key[t], DI);
+    uint other = partner(t);
+    precise float x = (mean_key[t] * scale) * gain.v[p.at[1] + t];
+    precise float xp = (mean_key[other] * scale) * gain.v[p.at[1] + other];
+    pool.v[p.at[3] + block * DI + t] = rope(rounded(x), rounded(xp), t, first);
+}
+#elif defined(Q4_QSA_SCORE)
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer IndexQ { uint16_t v[]; } query;
+layout(set = 0, binding = 1, std430) readonly buffer Pool { uint16_t v[]; } pool;
+layout(set = 0, binding = 2, std430) writeonly buffer Scores { float v[]; } scores;
+shared float reduction[256];
+
+void main() {
+    uint r = gl_WorkGroupID.y;
+    uint complete = (p.start + r + 1u) / RATIO;
+    if (complete <= TOP) return;
+    uint t = gl_LocalInvocationID.x;
+    uint b = gl_WorkGroupID.x * 8u + t / 32u;
+    uint d0 = (t % 32u) * 4u;
+    precise float total = 0.0;
+    for (uint h = 0u; h < NI; ++h) {
+        float dot = 0.0;
+        if (b < complete) {
+            for (uint d = 0u; d < 4u; ++d) {
+                float q = widen(query.v[p.at[0] + (r * NI + h) * DI + d0 + d]);
+                float k = widen(pool.v[p.at[1] + b * DI + d0 + d]);
+                dot = fma(q, k, dot);
+            }
+        }
+        reduction[t] = dot;
+        barrier();
+        for (uint d = 16u; d != 0u; d >>= 1u) {
+            if ((t & 31u) < d) {
+                precise float pair = reduction[t] + reduction[t + d];
+                reduction[t] = pair;
+            }
+            barrier();
+        }
+        total += max(reduction[t & ~31u], 0.0);
+        barrier();
+    }
+    if (b < complete && t % 32u == 0u) scores.v[p.at[2] + r * p.score_stride + b] = total / sqrt(float(DI));
+}
+#elif defined(Q4_QSA_SELECT)
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Scores { float v[]; } scores;
+layout(set = 0, binding = 1, std430) writeonly buffer Selected { uint v[]; } selected;
+shared uint hist[256];
+shared uint cut;
+shared uint needed;
+
+uint key(float v) {
+    uint b = floatBitsToUint(v);
+    return (b & 0x80000000u) != 0u ? ~b : b | 0x80000000u;
+}
+
+void main() {
+    uint r = gl_WorkGroupID.y;
+    uint end = p.start + r + 1u;
+    uint complete = end / RATIO;
+    if (complete <= TOP) return;
+    uint t = gl_LocalInvocationID.x;
+    uint base = p.at[0] + r * p.score_stride;
+    if (t == 0u) {
+        cut = 0u;
+        needed = TOP;
+    }
+    barrier();
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        hist[t] = 0u;
+        barrier();
+        for (uint i = t; i < complete; i += 256u) {
+            uint k = key(scores.v[base + i]);
+            if (shift == 24 || (k >> uint(shift + 8)) == (cut >> uint(shift + 8))) atomicAdd(hist[(k >> uint(shift)) & 255u], 1u);
+        }
+        barrier();
+        if (t == 0u) {
+            for (int bin = 255; bin >= 0; --bin) {
+                uint n = hist[bin];
+                if (needed <= n) {
+                    cut |= uint(bin) << uint(shift);
+                    break;
+                }
+                needed -= n;
+            }
+        }
+        barrier();
+    }
+    if (t == 0u) {
+        uint at = p.at[1] + r * IDS;
+        uint equal = needed;
+        for (uint i = 0u; i < complete; ++i) {
+            uint k = key(scores.v[base + i]);
+            if (k == cut && equal != 0u) --equal;
+            else if (k <= cut) continue;
+            for (uint j = 0u; j < RATIO; ++j) selected.v[at++] = i * RATIO + j;
+        }
+        for (uint i = complete * RATIO; i < end; ++i) selected.v[at++] = i;
+    }
+}
+#elif defined(Q4_QSA_PARTS)
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer Q { uint16_t v[]; } query;
+layout(set = 0, binding = 1, std430) readonly buffer KCache { uint16_t v[]; } keys;
+layout(set = 0, binding = 2, std430) readonly buffer VCache { uint16_t v[]; } values;
+layout(set = 0, binding = 3, std430) readonly buffer Selected { uint v[]; } selected;
+layout(set = 0, binding = 4, std430) writeonly buffer PartOutput { float v[]; } part_out;
+layout(set = 0, binding = 5, std430) writeonly buffer PartStats { float v[]; } part_stats;
+shared float reduction[256];
+shared float maxima[8];
+shared float totals[8];
+shared float tile[8][256];
+
+void main() {
+    uint h = gl_WorkGroupID.x;
+    uint r = gl_WorkGroupID.y;
+    uint part = gl_WorkGroupID.z;
+    uint t = gl_LocalInvocationID.x;
+    uint lane = t % 32u;
+    uint group = t / 32u;
+    uint kvh = h / (NH / NK);
+    uint end = p.start + r + 1u;
+    bool sparse = end / RATIO > TOP;
+    uint n = sparse ? TOP * RATIO + end % RATIO : end;
+    uint lo = part * n / PARTS;
+    uint hi = (part + 1u) * n / PARTS;
+    uint q_at = p.at[0] + (r * NH + h) * HD + lane * 8u;
+    float q[8];
+    float out_value[8];
+    for (uint i = 0u; i < 8u; ++i) {
+        q[i] = widen(query.v[q_at + i]) * 0.0625;
+        out_value[i] = 0.0;
+    }
+    float m = neg_inf();
+    float l = 0.0;
+    for (uint step = 0u; step < (hi - lo + 7u) / 8u; ++step) {
+        uint j = lo + group + step * 8u;
+        float dot = 0.0;
+        uint key_index = 0u;
+        if (j < hi) {
+            key_index = sparse ? selected.v[p.at[3] + r * IDS + j] : j;
+            for (uint i = 0u; i < 8u; ++i) dot = fma(q[i], widen(keys.v[p.at[1] + (key_index * NK + kvh) * HD + lane * 8u + i]), dot);
+        }
+        reduction[t] = dot;
+        barrier();
+        for (uint d = 16u; d != 0u; d >>= 1u) {
+            if (lane < d) {
+                precise float sum = reduction[t] + reduction[t + d];
+                reduction[t] = sum;
+            }
+            barrier();
+        }
+        if (j < hi) {
+            float score = reduction[group * 32u];
+            float next = max(m, score);
+            float old = exp(m - next);
+            float e = exp(score - next);
+            l = fma(l, old, e);
+            for (uint i = 0u; i < 8u; ++i) out_value[i] = fma(e, widen(values.v[p.at[2] + (key_index * NK + kvh) * HD + lane * 8u + i]), out_value[i] * old);
+            m = next;
+        }
+        barrier();
+    }
+    if (lane == 0u) {
+        maxima[group] = m;
+        totals[group] = l;
+    }
+    barrier();
+    float top = neg_inf();
+    for (uint i = 0u; i < 8u; ++i) top = max(top, maxima[i]);
+    float weight = m == neg_inf() ? 0.0 : exp(m - top);
+    for (uint i = 0u; i < 8u; ++i) tile[group][lane * 8u + i] = out_value[i] * weight;
+    barrier();
+    uint at = ((r * NH + h) * PARTS + part);
+    precise float sum = 0.0;
+    for (uint i = 0u; i < 8u; ++i) sum += tile[i][t];
+    part_out.v[p.at[4] + at * HD + t] = sum;
+    if (t == 0u) {
+        precise float total = 0.0;
+        for (uint i = 0u; i < 8u; ++i) total += maxima[i] == neg_inf() ? 0.0 : totals[i] * exp(maxima[i] - top);
+        part_stats.v[p.at[5] + at * 2u] = top;
+        part_stats.v[p.at[5] + at * 2u + 1u] = total;
+    }
+}
+#elif defined(Q4_QSA_MERGE)
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer PartOutput { float v[]; } part_out;
+layout(set = 0, binding = 1, std430) readonly buffer PartStats { float v[]; } part_stats;
+layout(set = 0, binding = 2, std430) readonly buffer Projection { uint16_t v[]; } projected;
+layout(set = 0, binding = 3, std430) writeonly buffer Output { uint16_t v[]; } output_data;
+
+void main() {
+    uint h = gl_WorkGroupID.x;
+    uint r = gl_WorkGroupID.y;
+    uint t = gl_LocalInvocationID.x;
+    uint at = (r * NH + h) * PARTS;
+    float top = neg_inf();
+    for (uint k = 0u; k < PARTS; ++k) top = max(top, part_stats.v[p.at[1] + (at + k) * 2u]);
+    float den = 0.0;
+    float num = 0.0;
+    for (uint k = 0u; k < PARTS; ++k) {
+        float m = part_stats.v[p.at[1] + (at + k) * 2u];
+        float w = m == neg_inf() ? 0.0 : exp(m - top);
+        den = fma(part_stats.v[p.at[1] + (at + k) * 2u + 1u], w, den);
+        num = fma(part_out.v[p.at[0] + (at + k) * HD + t], w, num);
+    }
+    float x = rounded(num / den);
+    float g = widen(projected.v[p.at[2] + r * PW + (h * 2u + 1u) * HD + t]);
+    float e = exp(-abs(g));
+    float sigmoid = (g < 0.0 ? e : 1.0) / (1.0 + e);
+    float y;
+    if ((p.flags & 1u) != 0u) y = x * rounded(sigmoid);
+    else if (g < 0.0) {
+        float eg = exp(0.5 * g);
+        y = ((x * eg) * eg) / (1.0 + eg * eg);
+    } else y = x * sigmoid;
+    output_data.v[p.at[3] + (r * NH + h) * HD + t] = narrow(y);
+}
+#else
+#error A Qwen4 QSA kernel must be selected
+#endif

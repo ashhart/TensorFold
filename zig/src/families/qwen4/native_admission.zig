@@ -2,7 +2,7 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 const qsa = @import("cuda_attention.zig");
-pub const Backend = enum { metal, cuda };
+pub const Backend = enum { metal, cuda, vulkan };
 pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geometry {
     if (c.streams < 2 or c.streams > 8) return p.reject("hc_count");
     if (c.hidden == 0 or c.hidden % 256 != 0 or c.hidden > std.math.maxInt(i32) / (128 * c.streams)) return p.reject("hidden_size");
@@ -11,7 +11,15 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     if (c.conv != 4) return p.reject("linear_conv_kernel_dim");
     if (c.experts != 0) try @import("moe_quant.zig").geometry(c);
     const g = try qsa.Geometry.of(c, p);
-    if (backend == .metal and g.top > 512) return p.reject("indexer_budget");
+    if (backend != .cuda and g.top > 512) return p.reject("indexer_budget");
+    if (backend == .vulkan) {
+        if (c.layers != 40 or c.hidden != 2048 or c.streams != 4 or c.lowrank != 256 or c.vocab != 248320 or c.experts != 256 or c.top_k != 8 or c.intermediate != 512)
+            return p.reject("Vulkan Qwen4 Ultra layer geometry");
+        if (g.heads != 16 or g.kv != 2 or g.index_heads != 4 or g.rotary != 64 or g.ratio != 4 or g.top != 512 or c.key_heads != 16 or c.value_heads != 32)
+            return p.reject("Vulkan Qwen4 Ultra attention geometry");
+        if (c.ple_count != 1 or !c.ple[1] or c.ple_dim != 2048 or c.ple_conv != 4 or c.ngram != 3 or c.ngram_parts != 128 or c.quant.mode != .bf16)
+            return p.reject("Vulkan Qwen4 Ultra lexical and BF16 storage geometry");
+    }
     if (g.top > std.math.maxInt(i32) / (2 * 1024)) return p.reject("indexer_budget");
     if (c.ple_count > 0) {
         const tail = std.math.mul(usize, c.ple_conv - 1, c.ngram) catch return p.reject("ple_conv_kernel_size");
@@ -20,6 +28,9 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     return g;
 }
 pub const Options = struct { capacity: usize, window: usize = 16, streams: usize = 1, budget: u64, config_digest: ?[32]u8 = null };
+pub fn maxBatchRows(o: Options) !usize {
+    return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
+}
 pub const Plan = struct {
     rows: usize,
     scratch: usize,
@@ -33,7 +44,7 @@ pub const Plan = struct {
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
         if (o.window == 0 or o.window > 16) return p.reject("--window");
         if (o.streams == 0 or o.streams > 128) return p.reject("--parallel");
-        const rows = @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
+        const rows = try maxBatchRows(o);
         // Temporary tensors are bounded for one layer; finishLayer reuses them only after its residual write.
         var columns = try std.math.mul(usize, c.wide(), 64);
         for ([_]usize{ c.intermediate, c.lowrank, c.ple_dim, c.valueWidth(), c.convWidth(), g.projectionWidth() }) |n| columns = try std.math.add(usize, columns, try std.math.mul(usize, n, 8));
@@ -56,7 +67,7 @@ pub const Plan = struct {
             scratch = try std.math.add(usize, scratch, try std.math.mul(usize, count, 2));
         }
         const call: qsa.Call = .{ .rows = @min(o.window, o.capacity), .start = 0, .capacity = o.capacity, .eps = c.eps };
-        if (backend == .metal) {
+        if (backend != .cuda) {
             const z = try @import("metal_attention.zig").sizes(g, call);
             for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
         } else {
