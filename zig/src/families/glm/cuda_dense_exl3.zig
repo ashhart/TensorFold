@@ -50,8 +50,12 @@ pub const Pack = struct {
     gpa: std.mem.Allocator,
     files: []st.File,
 
-    pub fn openFromEnv(gpa: std.mem.Allocator, io: std.Io) !?Pack {
+    pub fn openFromEnv(gpa: std.mem.Allocator, io: std.Io, is_exl3: bool) !?Pack {
         const val = try environment.path("TF_GLM_DENSE_EXL3", environment.rawText("TF_GLM_DENSE_EXL3")) orelse return null;
+        if (!is_exl3) {
+            std.log.warn("glm: TF_GLM_DENSE_EXL3 is set but checkpoint is not EXL3; ignoring dense pack", .{});
+            return null;
+        }
         return try openPaths(gpa, io, val);
     }
 
