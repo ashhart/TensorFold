@@ -130,7 +130,7 @@ fn verdict(name: []const u8, h: usize, a: *const Out, b: *const Out) bool {
 
 /// The residual stream before visit `v` of a one-window run, against the reference's `hidden_visit{v}_in`.
 pub fn trace(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: []const i32) !void {
-    const F = r.forward.Forward(@import("inkling2_forward_dev.zig"));
+    const F = r.forward.Forward(r.dev);
     const gpa = rg.gpa;
     const n = ids.len;
     const h: usize = rg.hidden;
@@ -169,7 +169,7 @@ pub fn trace(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: 
 }
 
 pub fn run(rg: anytype, io: std.Io, ref: []const u8, prompt: []const u8, ids: []const i32) !void {
-    const F = r.forward.Forward(@import("inkling2_forward_dev.zig"));
+    const F = r.forward.Forward(r.dev);
     const gpa = rg.gpa;
     const n = ids.len;
     const h: usize = rg.hidden;
