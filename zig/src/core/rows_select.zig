@@ -68,7 +68,7 @@ fn capacity(s: *const pc.Store, have: ?*pc.Entry) ?u64 {
     return s.budget - fixed;
 }
 
-/// Conservatively count matching prefixes as shared even when separately backed.
+/// Scan protected entries for prefix matches, conservatively counting separately backed matches as held.
 fn heldByProtected(s: *const pc.Store, e: *const pc.Entry, have: ?*pc.Entry) bool {
     for (s.entries.items) |p| {
         if (p == e or !(p == have or p.borrowers > 0)) continue;

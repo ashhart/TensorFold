@@ -110,7 +110,7 @@ test "spill safety: states past --spill-max-age are forgotten, newer ones stay" 
     try std.testing.expect(!exists(p));
 }
 
-test "spill safety: forgetting (DELETE /v1/imprint) removes every build's set under the root" {
+test "spill safety: forgetting (DELETE /v1/imprint) leaves other builds' files alone" {
     var x: Rig = .{};
     try x.open("forget", true, 1 << 30);
     defer x.close();
@@ -125,10 +125,10 @@ test "spill safety: forgetting (DELETE /v1/imprint) removes every build's set un
     try std.testing.expect(fd >= 0);
     _ = platform.c.write(fd, "prompt", 6);
     _ = platform.c.close(fd);
-    const freed = x.r.forgetAll();
-    try std.testing.expect(freed >= 6);
+    const held = x.r.held();
+    try std.testing.expectEqual(held, x.r.forgetAll());
     try std.testing.expectEqual(@as(usize, 0), x.r.states.items.len);
-    try std.testing.expect(!exists(other)); // the other build's set is gone
+    try std.testing.expect(exists(f));
 }
 
 test "spill safety: a failed timestamp read has no timestamp" {
@@ -182,4 +182,17 @@ test "spill safety: automatic age expiry leaves other builds' directories alone"
     x.r.max_age_s = 1;
     x.r.expire(true);
     try std.testing.expect(expiry.modified(other, true) != null);
+}
+
+test "spill safety: a clock near the epoch skips age expiry and warns" {
+    const expiry = @import("rows_expiry.zig");
+    var x: Rig = .{};
+    try x.open("epoch-age", true, 1 << 30);
+    defer x.close();
+    try x.keep(300);
+    x.r.states.items[0].written_s = 2;
+    x.r.max_age_s = 3600;
+    expiry.expireAt(x.r, 30);
+    try std.testing.expectEqual(@as(usize, 1), x.r.states.items.len);
+    try std.testing.expect(x.r.expiry_clock_warned);
 }
