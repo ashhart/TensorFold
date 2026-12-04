@@ -171,6 +171,7 @@ pub const Sets = struct {
         errdefer ripple_draft.deinit();
         const sparse_rows = try @import("contract_sparse_rows.zig").Set.init(gpu, s, a, list);
         const ling = try @import("contract_ling.zig").Set.init(gpu, s, a, list);
+        errdefer ling.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
