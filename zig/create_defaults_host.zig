@@ -54,7 +54,7 @@ const sites = [_]Site{
     site("src/families/flint/model.zig", "pub fn load(gpa: std.mem.Allocator", "m", "src/families/flint/model.zig", "Model"),
     site("src/families/qwen27/idle_release.zig", "pub fn createModel(comptime Model: type", "model", "src/families/qwen27/model.zig", "Model"),
     site("src/families/qwen27/dflash/runtime_model.zig", "pub fn openBound(a: std.mem.Allocator", "model", "src/families/qwen27/dflash/runtime_model.zig", "Model"),
-    site("src/families/glm_dsa/engine.zig", "pub fn load(gpa: std.mem.Allocator", "e", "src/families/glm_dsa/engine.zig", "Engine"),
+    site("src/families/glm_dsa/engine.zig", "pub fn loadWithDrafter(gpa: std.mem.Allocator", "e", "src/families/glm_dsa/engine.zig", "Engine"),
     site("src/families/ricursive/model.zig", "pub fn load(gpa: std.mem.Allocator", "m", "src/families/ricursive/model.zig", "Model"),
     site("src/families/lighton_ocr/backend/hip/native.zig", "fn load(gpa: Allocator", "own", "src/families/lighton_ocr/backend/hip/native.zig", "Owned"),
     site("src/families/minimax_m3/model.zig", "pub fn load(gpa: std.mem.Allocator", "m", "src/families/minimax_m3/model.zig", "Model"),
