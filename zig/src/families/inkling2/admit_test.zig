@@ -45,6 +45,7 @@ test "inkling2 admission: the rank settings come in pairs and are read through t
     try t.expectEqual(admit.Place{ .rank = 0, .world = 1 }, try admit.placeFrom(null, null));
     try t.expectEqual(admit.Place{ .rank = 1, .world = 2 }, try admit.placeFrom("1", "2"));
     try t.expectError(error.Inkling2NoRank, admit.placeFrom("1", null));
+    try t.expectError(error.Inkling2NoRank, admit.placeFrom(null, "2"));
     // the environment table takes rank 0 or 1 and world 2 alone, so any other value is refused by name as it is read
     try t.expectError(error.InvalidEnvironment, admit.placeFrom("2", "2"));
     for ([_][]const u8{ "0", "1", "3", "4" }) |w| try t.expectError(error.InvalidEnvironment, admit.placeFrom("0", w));

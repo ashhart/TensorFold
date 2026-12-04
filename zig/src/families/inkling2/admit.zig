@@ -37,7 +37,8 @@ pub fn place() !Place {
 
 fn placeOf(r: ?u32, w: ?u32) error{Inkling2NoRank}!Place {
     if (r == null and w == null) return .{ .rank = 0, .world = 1 };
-    if (r == null or w == null or w.? != 2 or r.? >= w.?) return error.Inkling2NoRank;
+    // the environment table refuses a rank past 1 or a world other than 2, so only a lone setting is left to refuse
+    if (r == null or w == null) return error.Inkling2NoRank;
     return .{ .rank = r.?, .world = w.? };
 }
 
