@@ -406,11 +406,11 @@ pub fn exl3Book(q: std.json.ObjectMap) ?enum { mul1, mcg } {
     if (std.mem.eql(u8, book, "mcg")) return .mcg;
     if (!std.mem.eql(u8, book, "mul1")) return null;
     const version = text(q, "version") orelse return null;
-    return if (released1(version)) .mul1 else null;
+    return if (version1x(version)) .mul1 else null;
 }
 
-/// Whether `v` is a released exllamav3 1.x version: "1." then dot-separated numbers, no suffix.
-fn released1(v: []const u8) bool {
+/// Whether `v` has the shape of an exllamav3 1.x version: "1." then dot-separated numbers, no suffix.
+fn version1x(v: []const u8) bool {
     if (!std.mem.startsWith(u8, v, "1.")) return false;
     var it = std.mem.splitScalar(u8, v[2..], '.');
     while (it.next()) |part| {
