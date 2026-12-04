@@ -26,12 +26,14 @@ pub const Bf16Prompt = struct {
     const Plan = struct { lin: cublaslt.Linear, checked: std.AutoHashMapUnmanaged(u64, void) = .empty };
 
     gpa: std.mem.Allocator,
-    lt: cublaslt.Library,
+    lt: *cublaslt.Library, // on the heap: each plan keeps a pointer to it, and the struct moves after its plans are made
     ws: Buf,
     plans: std.AutoHashMapUnmanaged(Key, Plan) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver) !Bf16Prompt {
-        var lt = try cublaslt.Library.open();
+        const lt = try gpa.create(cublaslt.Library);
+        errdefer gpa.destroy(lt);
+        lt.* = try cublaslt.Library.open();
         errdefer lt.close();
         const ws = try Buf.alloc(d, workspace_bytes);
         return .{ .gpa = gpa, .lt = lt, .ws = ws };
@@ -46,6 +48,7 @@ pub const Bf16Prompt = struct {
         p.plans.deinit(p.gpa);
         p.ws.free();
         p.lt.close();
+        p.gpa.destroy(p.lt);
     }
 
     /// A weight's plans for both outputs, made now so an algorithm that splits K is refused before any request.
@@ -57,7 +60,7 @@ pub const Bf16Prompt = struct {
     pub fn run(p: *Bf16Prompt, s: cuda.Stream, w: weights.Bf16Linear, x: u64, rows: usize, y: u64, out_f32: bool) !void {
         if (rows == 0) return;
         const pl = try p.plan(w.n, w.k, out_f32);
-        try setCols(&p.lt, &pl.lin, rows);
+        try setCols(p.lt, &pl.lin, rows);
         if (!pl.checked.contains(rows)) try p.check(pl, w.n, w.k, rows);
         try pl.lin.run(x, w.ptr, y, p.ws.ptr, p.ws.len, s.handle);
     }
@@ -66,9 +69,9 @@ pub const Bf16Prompt = struct {
         const got = try p.plans.getOrPut(p.gpa, .{ .n = n, .k = k, .f32_out = f32_out });
         if (got.found_existing) return got.value_ptr;
         errdefer p.plans.removeByPtr(got.key_ptr);
-        var lin = try cublaslt.Linear.init(&p.lt, reference_rows, n, k, if (f32_out) .f32 else .bf16, workspace_bytes);
+        var lin = try cublaslt.Linear.init(p.lt, reference_rows, n, k, if (f32_out) .f32 else .bf16, workspace_bytes);
         errdefer lin.deinit();
-        try accept(&p.lt, n, k, lin.algo);
+        try accept(p.lt, n, k, lin.algo);
         got.value_ptr.* = .{ .lin = lin };
         try p.check(got.value_ptr, n, k, reference_rows);
         return got.value_ptr;
