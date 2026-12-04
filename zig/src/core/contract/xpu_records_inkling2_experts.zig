@@ -34,6 +34,7 @@ pub const records = [_]Record{
     rec("inkling2 planted NVFP4 gate_up with gate and up unrounded", "ink2_nvfp4_gate_up", "contract_inkling2_experts_act_round", 64, 0),
     rec("inkling2 planted NVFP4 gate_up with the activation cut to bf16 by truncation", "ink2_nvfp4_gate_up", "contract_inkling2_experts_act_trunc", 64, 0),
     rec("inkling2 planted NVFP4 gate_up with the activation with its first product rounded to bf16", "ink2_nvfp4_gate_up", "contract_inkling2_experts_act_mid", 64, 0),
+    rec("inkling2 planted ink2_eo_scatter reading the next row's slot", "ink2_eo_scatter", "contract_inkling2_experts_scatter", 64, 0),
     rec("inkling2 planted ink2_exp_combine summing its slots last to first", "ink2_exp_combine", "contract_inkling2_experts_combine", 64, 0),
     rec("inkling2 experts probe tanh", "probe_tanh", "contract_inkling2_experts_probe", 16, 0),
     rec("inkling2 experts probe sigmoid", "probe_sigmoid", "contract_inkling2_experts_probe", 16, 0),
