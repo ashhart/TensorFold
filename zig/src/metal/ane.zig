@@ -163,10 +163,11 @@ pub fn mlpSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize, w
     , .{ .h = h, .s = s, .c = c, .c2 = 2 * c, .w1 = w1, .w2 = w2 });
 }
 
-/// MIL for the activation half of an MLP column slice: gu = W1 x, silu(gate) * up, output hh [1, c, 1, s].
-/// A family merges the activated columns into its scratch and runs the down projection itself when its
-/// projections cannot take a column range.
-pub fn actSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize) ![]u8 {
+/// MIL for the projection half of an MLP column slice: gu = W1 x, output gate and up raw [1, 2c, 1, s].
+/// The product silu(gate)*up runs on the GPU in fp32: a fp16 product overflows far below the fp16 range
+/// of its factors. A family merges the activated columns into its scratch and runs the down projection
+/// itself when its projections cannot take a column range.
+pub fn gateUpSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize) ![]u8 {
     return std.fmt.allocPrint(a,
         \\program(1.3)
         \\[buildInfo = dict<string, string>({{{{"coremlc-component-MIL", "3510.2.1"}}, {{"coremlc-version", "3505.4.1"}}}})]
@@ -179,18 +180,10 @@ pub fn actSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize) !
         \\    tensor<int32, [2]> dl = const()[name=string("dl"), val=tensor<int32, [2]>([1,1])];
         \\    int32 gr = const()[name=string("gr"), val=int32(1)];
         \\    tensor<fp16, [1, {[c2]d}, 1, {[s]d}]> gu = conv(dilations=dl, groups=gr, pad=pd, pad_type=pt, strides=st, weight=w1, x=x)[name=string("gu")];
-        \\    tensor<int32, [4]> b0 = const()[name=string("b0"), val=tensor<int32, [4]>([0,0,0,0])];
-        \\    tensor<int32, [4]> e0 = const()[name=string("e0"), val=tensor<int32, [4]>([1,{[c]d},1,{[s]d}])];
-        \\    tensor<int32, [4]> b1 = const()[name=string("b1"), val=tensor<int32, [4]>([0,{[c]d},0,0])];
-        \\    tensor<int32, [4]> e1 = const()[name=string("e1"), val=tensor<int32, [4]>([1,{[c2]d},1,{[s]d}])];
-        \\    tensor<fp16, [1, {[c]d}, 1, {[s]d}]> g = slice_by_index(x=gu, begin=b0, end=e0)[name=string("g")];
-        \\    tensor<fp16, [1, {[c]d}, 1, {[s]d}]> u = slice_by_index(x=gu, begin=b1, end=e1)[name=string("u")];
-        \\    tensor<fp16, [1, {[c]d}, 1, {[s]d}]> sg = silu(x=g)[name=string("sg")];
-        \\    tensor<fp16, [1, {[c]d}, 1, {[s]d}]> hh = mul(x=sg, y=u)[name=string("hh")];
-        \\  }} -> (hh);
+        \\  }} -> (gu);
         \\}}
         \\
-    , .{ .h = h, .s = s, .c = c, .c2 = 2 * c, .w1 = w1 });
+    , .{ .h = h, .s = s, .c2 = 2 * c, .w1 = w1 });
 }
 
 /// A compiled, loaded program.
