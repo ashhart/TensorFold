@@ -9,6 +9,7 @@ const glue = @import("xpu_glue.zig");
 const loop = @import("xpu_loop.zig");
 const attention = @import("xpu_attention.zig");
 const proj = @import("xpu_proj.zig");
+const sc = @import("xpu_forward_scratch.zig");
 const st_ = @import("xpu_state.zig");
 const fstate = @import("xpu_forward_state.zig");
 const t = std.testing;
@@ -422,4 +423,32 @@ test "inkling2 xpu forward: a picture's rows fit the chunk, an overflowing row a
     // 0xFFFF_FFF0 + 0x20 wraps to 0x10 in u32: the sum would pass, the difference refuses
     try std.testing.expect(!fwd.imageFits(0xFFFF_FFF0, 0x20, 64));
     try std.testing.expect(!fwd.imageFits(8, std.math.maxInt(u32), 64));
+}
+
+test "inkling2 xpu forward: the prompt chunk is fitted to the card, partials stay one window wide" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var why: config.Why = .{};
+    const c = try config.parse(arena.allocator(), fixtures.mini, &why);
+    const q = c.text.local.q;
+    try t.expectEqual(attention.window_rows * q * 7, sc.partialEntries(2048, q, 7));
+    try t.expectEqual(@as(usize, 64) * q * 7, sc.partialEntries(64, q, 7));
+    try t.expectEqual(attention.decode_rows * q * 7, sc.partialEntries(8, q, 7));
+    const Cost = struct {
+        t: config.Text,
+        pub fn bytes(self: @This(), rows: u32) u64 {
+            return sc.bytes(self.t, .{ .rows = rows, .entries = sc.partialEntries(rows, self.t.local.q, 274) }) catch unreachable;
+        }
+    };
+    const cost: Cost = .{ .t = c.text };
+    try t.expect(cost.bytes(2048) > 8 * cost.bytes(64) / 2); // scratch grows with the rows
+    try t.expectEqual(@as(u32, 2048), sc.fitRows(2048, cost.bytes(2048), cost));
+    try t.expectEqual(@as(u32, 1024), sc.fitRows(2048, cost.bytes(2048) - 1, cost));
+    try t.expectEqual(@as(u32, 64), sc.fitRows(2048, 0, cost));
+    try t.expectEqual(@as(u32, 16), sc.fitRows(16, 0, cost));
+    try t.expectEqual(@as(u32, 2048), sc.shareRows(2048, 1));
+    try t.expectEqual(@as(u32, 512), sc.shareRows(2048, 4));
+    try t.expectEqual(@as(u32, 128), sc.shareRows(2048, 16));
+    try t.expectEqual(@as(u32, 64), sc.shareRows(64, 4));
+    try t.expectEqual(@as(u32, 16), sc.shareRows(16, 4));
 }
