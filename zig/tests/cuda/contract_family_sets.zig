@@ -42,6 +42,7 @@ pub const Sets = struct {
     muse: *@import("contract_muse.zig").Group,
     a: std.mem.Allocator,
     joint_schema: *@import("contract_joint_schema.zig").Set,
+    repetition: *@import("contract_repetition_set.zig").Set,
     idol: *@import("contract_idol.zig").Set,
     idol_decoder: *@import("contract_idol_decoder.zig").Set,
     glm_moe: *@import("contract_glm_moe_direct.zig").Set,
@@ -59,8 +60,7 @@ pub const Sets = struct {
     sparse_rows: *@import("contract_sparse_rows.zig").Set,
     tfq3_mma: *@import("contract_tfq3_mma.zig").Set,
 
-    /// Each set's kernels appended to `list`, in this order.
-    pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
+    pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
         errdefer bf16_experts.deinit();
         const nvfp4_round = try @import("contract_nvfp4_round.zig").Set.init(gpu, s, a, list);
@@ -135,6 +135,8 @@ pub const Sets = struct {
         try prompt.append(cap, a, list);
         const muse = try @import("contract_muse.zig").Group.create(a, gpu, s, list);
         errdefer muse.destroy(a);
+        const repetition = try @import("contract_repetition_set.zig").Set.create(gpu, s, controls, a, list);
+        errdefer repetition.deinit();
         const joint_schema = try @import("contract_joint_schema.zig").Set.init(gpu, s, a, list);
         errdefer joint_schema.deinit();
         const idol = try @import("contract_idol.zig").Set.init(gpu, s, a, list);
@@ -208,6 +210,7 @@ pub const Sets = struct {
             .many = many,
             .prompt = prompt,
             .joint_schema = joint_schema,
+            .repetition = repetition,
             .idol = idol,
             .muse = muse,
             .a = a,
@@ -247,6 +250,7 @@ pub const Sets = struct {
         sets.ripple_draft.deinit();
         sets.ripple.deinit();
         sets.joint_schema.deinit();
+        sets.repetition.deinit();
         sets.muse.destroy(sets.a);
         sets.prompt.deinit();
         sets.gpa.destroy(sets.prompt);
