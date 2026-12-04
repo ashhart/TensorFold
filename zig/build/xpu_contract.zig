@@ -72,7 +72,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     // one inventory for generation, the prebuilt copy and the embedded module: a mismatch fails a host test
-    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "inkling2_glue", "inkling2_glue_tiny", "contract_inkling2_glue_upstream", "contract_inkling2_glue_c_sum", "contract_inkling2_glue_c_round", "contract_inkling2_glue_c_recip", "contract_inkling2_glue_c_tie", "contract_inkling2_glue_c_slice", "contract_probe_glue", "contract_inkling2_glue_c_fold", "contract_inkling2_glue_c_math" };
+    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "inkling2_glue", "inkling2_glue_tiny", "contract_inkling2_glue_upstream", "contract_inkling2_glue_c_sum", "contract_inkling2_glue_c_round", "contract_inkling2_glue_c_recip", "contract_inkling2_glue_c_tie", "contract_inkling2_glue_c_slice", "contract_probe_glue", "contract_inkling2_glue_c_fold", "contract_inkling2_glue_c_math", "inkling2_experts", "contract_inkling2_experts_upstream", "contract_inkling2_experts_controls", "contract_inkling2_experts_probe", "contract_inkling2_experts_act_round", "contract_inkling2_experts_act_trunc", "contract_inkling2_experts_act_mid", "contract_inkling2_experts_combine" };
     if (prebuilt) |dir| {
         for (embedded) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
@@ -144,6 +144,14 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const contract_inkling2_proj_p_slices align(8) = @embedFile("contract_inkling2_proj_p_slices.bin").*;
         \\pub const contract_inkling2_proj_p_trunc align(8) = @embedFile("contract_inkling2_proj_p_trunc.bin").*;
         \\pub const contract_inkling2_proj_p_denorm align(8) = @embedFile("contract_inkling2_proj_p_denorm.bin").*;
+        \\pub const experts align(8) = @embedFile("inkling2_experts.bin").*;
+        \\pub const experts_upstream align(8) = @embedFile("contract_inkling2_experts_upstream.bin").*;
+        \\pub const experts_controls align(8) = @embedFile("contract_inkling2_experts_controls.bin").*;
+        \\pub const experts_probe align(8) = @embedFile("contract_inkling2_experts_probe.bin").*;
+        \\pub const experts_act_round align(8) = @embedFile("contract_inkling2_experts_act_round.bin").*;
+        \\pub const experts_act_trunc align(8) = @embedFile("contract_inkling2_experts_act_trunc.bin").*;
+        \\pub const experts_act_mid align(8) = @embedFile("contract_inkling2_experts_act_mid.bin").*;
+        \\pub const experts_combine align(8) = @embedFile("contract_inkling2_experts_combine.bin").*;
     ), .target = target, .optimize = optimize });
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
@@ -156,6 +164,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             .{ .name = "ze", .module = ze },
             .{ .name = "xpu_contract_images", .module = images },
             .{ .name = "inkling2_xpu", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_attention.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "inkling2_experts_xpu", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_experts.zig"), .target = target, .optimize = optimize }) },
         },
     }) });
     // the inventory's structural check: what the module embeds is exactly what both branches copy
@@ -219,7 +228,7 @@ pub fn flashnextCtrlFast35(b: *std.Build, ocloc: []const u8, device: []const u8)
     return run.addOutputDirectoryArg("ocloc-flashnext35_ctrlfast").path(b, "flashnext35_ctrlfast.bin");
 }
 
-const Source = struct { name: []const u8, path: []const u8, inputs: []const []const u8 = &.{}, options: []const u8 = "" };
+const Source = struct { name: []const u8, path: []const u8, inputs: []const []const u8 = &.{}, options: []const u8 = "", grf128: bool = false };
 
 /// OpenCL's correctly rounded fp32 `/` and sqrt, for the Inkling 2 images: a quotient's host model is plain IEEE f32.
 const cr = " -cl-fp32-correctly-rounded-divide-sqrt";
@@ -247,6 +256,14 @@ const contract_images = [_]Source{
     .{ .name = "contract_probe_glue", .path = "zig/kernels/xpu/contract_probe_glue.cl", .inputs = &.{ ink2 ++ "glue.cl", ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr },
     .{ .name = "contract_inkling2_prep_rsqrt", .path = "zig/kernels/xpu/contract_inkling2_prep_controls.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h", ink2 ++ "attention_fold.h" }, .options = cr ++ " -DFAULT_RSQRT" },
     .{ .name = "contract_inkling2_prep_sqrt", .path = "zig/kernels/xpu/contract_inkling2_prep_controls.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h", ink2 ++ "attention_fold.h" }, .options = cr ++ " -DFAULT_SQRT" },
+    .{ .name = "inkling2_experts", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .grf128 = true },
+    .{ .name = "contract_inkling2_experts_upstream", .path = "zig/kernels/xpu/contract_inkling2_experts_upstream.cl", .grf128 = true },
+    .{ .name = "contract_inkling2_experts_controls", .path = "zig/kernels/xpu/contract_inkling2_experts_controls.cl", .inputs = &.{ ink2 ++ "experts.cl", ink2 ++ "experts_common.h" }, .grf128 = true },
+    .{ .name = "contract_inkling2_experts_probe", .path = "zig/kernels/xpu/contract_inkling2_experts_probe.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .grf128 = true },
+    .{ .name = "contract_inkling2_experts_act_round", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DACT_FAULT=1", .grf128 = true },
+    .{ .name = "contract_inkling2_experts_act_mid", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DACT_FAULT=3", .grf128 = true },
+    .{ .name = "contract_inkling2_experts_act_trunc", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DACT_FAULT=2", .grf128 = true },
+    .{ .name = "contract_inkling2_experts_combine", .path = ink2 ++ "experts.cl", .inputs = &.{ink2 ++ "experts_common.h"}, .options = " -DCOMBINE_FAULT=1", .grf128 = true },
 };
 
 /// Inkling 2's prompt projections, nGEN (zig/tools/xpu/ink_proj_ngen.cpp): the baseline and its three planted faults.
@@ -275,7 +292,7 @@ fn projNgen(b: *std.Build, files: *std.Build.Step.WriteFile, ngen_include: []con
 fn object(b: *std.Build, ocloc: []const u8, device: []const u8, src: Source) std.Build.LazyPath {
     const run = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
     run.addFileArg(b.path(src.path));
-    const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread -I zig/kernels/xpu/qwen27 -I zig/kernels/xpu/inkling2 -I zig/kernels/xpu";
+    const opts = if (src.grf128) "-cl-std=CL3.0 -cl-intel-128-GRF-per-thread -I zig/kernels/xpu/qwen27 -I zig/kernels/xpu/inkling2 -I zig/kernels/xpu" else "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread -I zig/kernels/xpu/qwen27 -I zig/kernels/xpu/inkling2 -I zig/kernels/xpu";
     run.addArgs(&.{ "-device", device, "-options", b.fmt("{s}{s}", .{ opts, src.options }), "-output_no_suffix", "-output", src.name, "-out_dir" });
     run.setCwd(b.path("."));
     run.addFileInput(b.path("zig/kernels/xpu/qwen27/shape.h"));

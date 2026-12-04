@@ -42,6 +42,10 @@ fn imageOf(name: []const u8) ?rig_.Image {
     if (std.mem.eql(u8, name, "contract_inkling2_proj_p_slices")) return .pp_slices;
     if (std.mem.eql(u8, name, "contract_inkling2_proj_p_trunc")) return .pp_trunc;
     if (std.mem.eql(u8, name, "contract_inkling2_proj_p_denorm")) return .pp_denorm;
+    inline for (.{ "experts", "experts_upstream", "experts_controls", "experts_probe", "experts_act_round", "experts_act_trunc", "experts_act_mid", "experts_combine" }) |t| {
+        const full = if (std.mem.eql(u8, t, "experts")) "inkling2_experts" else "contract_inkling2_" ++ t;
+        if (std.mem.eql(u8, name, full)) return @field(rig_.Image, t);
+    }
     return null;
 }
 
@@ -76,6 +80,29 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "tf_ctl_ink2_attn_pf_dead", 13 },
         .{ "probe_exp", 3 },
         .{ "probe_log", 3 },
+        .{ "ink2_grp", 3 },
+        .{ "ink2_grp_rows", 4 },
+        .{ "ink2_eo_scatter", 6 },
+        .{ "ink2_exp_combine", 5 },
+        .{ "ink2_nvfp4_gate_up", 11 },
+        .{ "ink2_nvfp4_down", 11 },
+        .{ "ink2_mxfp8_gate_up", 11 },
+        .{ "ink2_mxfp8_down", 11 },
+        .{ "ink_nvfp4_gate_up", 9 },
+        .{ "ink_nvfp4_down", 9 },
+        .{ "ink_mxfp8_gate_up", 9 },
+        .{ "ink_mxfp8_down", 9 },
+        .{ "tf_ctl_ink2_nvfp4_nan", 11 },
+        .{ "tf_ctl_ink2_nvfp4_write", 11 },
+        .{ "tf_ctl_ink2_nvfp4_tail", 11 },
+        .{ "tf_ctl_ink2_nvfp4_half", 11 },
+        .{ "tf_ctl_ink2_nvfp4_order", 11 },
+        .{ "tf_ctl_ink2_nvfp4_trunc", 11 },
+        .{ "tf_ctl_ink2_mxfp8_order", 11 },
+        .{ "probe_tanh", 3 },
+        .{ "probe_sigmoid", 3 },
+        .{ "probe_div4", 3 },
+        .{ "probe_div25", 3 },
         .{ "probe_rsqrt", 3 },
         .{ "tfq6_unpack_tile", 7 },
         .{ "tfq6_a8_prepare", 5 },
