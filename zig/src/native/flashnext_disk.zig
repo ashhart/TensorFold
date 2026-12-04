@@ -55,26 +55,42 @@ pub fn idleWork(h: anytype) bool {
 
 /// The store's view of a kept state: the n-gram history at it (16 bytes), then its buffer as snapshot.zig lays it out.
 pub fn image(comptime H: type) rows.Image {
-    return .{ .parts = parts, .gather = gather, .blank = Blank(H).blank, .scatter = scatter };
+    return .{ .parts = Parts(H).parts, .gather = gather, .blank = Blank(H).blank, .scatter = scatter };
 }
 
 /// The same image for a shared session's kept state, the bare snapshot (Backend.snapSave); B holds `e` and `gpa`.
 pub fn stateImage(comptime B: type) rows.Image {
-    return .{ .parts = parts, .gather = gatherState, .blank = BlankState(B).blank, .scatter = scatterState };
+    return .{ .parts = PartsState(B).parts, .gather = gatherState, .blank = BlankState(B).blank, .scatter = scatterState };
 }
 
 const hist = 16;
 
-/// The history, the DeltaNet states, each layer's key heads, value heads and indexer keys by row, the tail.
-fn parts(_: *anyopaque, at: u32, out: *std.ArrayList(rows.image.Part), a: Allocator) anyerror!void {
-    const sh = snap.shape;
+fn appendParts(sh: snap.ShapeLayout, at: u32, out: *std.ArrayList(rows.image.Part), a: Allocator) anyerror!void {
     try out.append(a, .{ .bytes = hist });
     try out.append(a, .{ .bytes = sh.deltanet });
     for (0..sh.layers) |_| {
-        for (0..4) |_| try out.append(a, .{ .bytes = @as(u64, at) * sh.key_row, .row = sh.key_row });
-        try out.append(a, .{ .bytes = @as(u64, at) * sh.raw_row, .row = sh.raw_row });
+        for (0..4) |_| try out.append(a, .{ .bytes = @as(u64, at) * sh.key_row, .row = @intCast(sh.key_row) });
+        try out.append(a, .{ .bytes = @as(u64, at) * sh.raw_row, .row = @intCast(sh.raw_row) });
     }
     try out.append(a, .{ .bytes = sh.tail });
+}
+
+fn Parts(comptime H: type) type {
+    return struct {
+        fn parts(ptr: *anyopaque, at: u32, out: *std.ArrayList(rows.image.Part), a: Allocator) anyerror!void {
+            const h: *H = @ptrCast(@alignCast(ptr));
+            try appendParts(snap.shapeFor(h.eng.r.shape, h.eng.m.has_mtp), at, out, a);
+        }
+    };
+}
+
+fn PartsState(comptime B: type) type {
+    return struct {
+        fn parts(ptr: *anyopaque, at: u32, out: *std.ArrayList(rows.image.Part), a: Allocator) anyerror!void {
+            const b: *B = @ptrCast(@alignCast(ptr));
+            try appendParts(snap.shapeFor(b.e.r.shape, b.e.m.has_mtp), at, out, a);
+        }
+    };
 }
 
 fn gather(_: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.image.Range, out: []u8) anyerror!void {

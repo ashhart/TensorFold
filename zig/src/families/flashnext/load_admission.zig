@@ -70,15 +70,26 @@ pub fn inspect(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusa
     return .{ .shape = s, .has_mtp = inv.has_mtp };
 }
 
-/// Admits the metadata, then refuses any shape but the 125B, the only one that executes on Metal.
+/// Admits both supported Flash Next checkpoint geometries (125B and Qwen4-35B-A3B).
 pub fn checkWith(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusal: *index.Refusal) !void {
     _ = try checkWithAdmitted(gpa, io, directory, refusal);
 }
 
 pub fn checkWithAdmitted(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusal: *index.Refusal) !Admitted {
-    const admitted = try inspect(gpa, io, directory, refusal);
-    if (admitted.shape.id != .flashnext_125b) return error.UnsupportedFlashShapeRuntime;
-    return admitted;
+    return inspect(gpa, io, directory, refusal);
+}
+
+/// Pre-load option refusals for an admitted checkpoint shape before opening any weight shard or device.
+pub fn openRefusal(admitted: Admitted, has_vision: bool, paired: bool, has_learn: bool, mtp_drafts: ?u32, mtp_confidence: ?f64) ?[]const u8 {
+    if (admitted.shape.id == .qwen4_35b) {
+        if (has_vision) return "--vision is not supported for Qwen4-35B-A3B on Metal yet; serve plain text without --vision";
+        if (paired) return "--speed-up (two Macs) is not supported for Qwen4-35B-A3B on Metal; serve on one Mac";
+        if (has_learn) return "--learn is not supported for Qwen4-35B-A3B on Metal yet; serve without --learn or --learn-conversations";
+    }
+    if (!admitted.has_mtp and ((mtp_drafts orelse 0) > 0 or mtp_confidence != null)) {
+        return "this Flash Next checkpoint has no MTP draft head; serve without --mtp-drafts or --mtp-confidence";
+    }
+    return null;
 }
 
 test {

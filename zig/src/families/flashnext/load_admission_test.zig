@@ -230,13 +230,29 @@ test "inspect reports the 125B fixture with its MTP head" {
     try std.testing.expect(admitted.has_mtp);
 }
 
-test "check refuses the pinned 35B metadata at runtime without touching any shard or pack directory" {
+test "check admits the pinned 35B metadata as text-only without touching any shard or pack directory" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try fixture(tmp, q35_config, q35_index);
     defer a.free(dir);
-    try std.testing.expectError(error.UnsupportedFlashShapeRuntime, admission.check(a, io, dir));
+    const admitted = try admission.checkAdmitted(a, io, dir);
+    try std.testing.expectEqual(shape.Id.qwen4_35b, admitted.shape.id);
+    try std.testing.expect(!admitted.has_mtp);
+    try admission.check(a, io, dir);
     try expectNoPayload(tmp);
+}
+
+test "openRefusal rejects unsupported 35B modes and missing MTP options before load" {
+    const s35: admission.Admitted = .{ .shape = shape.qwen4_35b, .has_mtp = false };
+    try std.testing.expect(admission.openRefusal(s35, false, false, false, null, null) == null);
+    try std.testing.expect(admission.openRefusal(s35, false, false, false, 0, null) == null);
+    try std.testing.expect(admission.openRefusal(s35, true, false, false, null, null) != null);
+    try std.testing.expect(admission.openRefusal(s35, false, true, false, null, null) != null);
+    try std.testing.expect(admission.openRefusal(s35, false, false, true, null, null) != null);
+    try std.testing.expect(admission.openRefusal(s35, false, false, false, 2, null) != null);
+    try std.testing.expect(admission.openRefusal(s35, false, false, false, null, 0.5) != null);
+    const s125: admission.Admitted = .{ .shape = shape.flashnext_125b, .has_mtp = true };
+    try std.testing.expect(admission.openRefusal(s125, true, true, true, 2, 0.5) == null);
 }
 
 test "a 35B index with a partial MTP head is refused for the missing tensors" {
