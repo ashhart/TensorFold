@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Ultra, part 27 of 36: qwen4: Vulkan storage, projection and TFP6 expert providers (#6362).
+
 - Qwen4 Ultra, part 26 of 36: vulkan: model-free TFQ v6 A8 device probe (#6361).
 
 - Qwen4 Ultra, part 25 of 36: vulkan: TFQ v6 A8 and Qwen4 dense operators (#6360).
