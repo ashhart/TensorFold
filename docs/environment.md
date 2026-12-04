@@ -281,6 +281,7 @@ stops the start with the variable, the supplied text and the accepted forms.
 | `TF_FLASHNEXT_FUSED_SPLIT` | Exactly `0` or `1`; default off. `1` runs CUDA split-K lane calls of 2,048 columns or more on the fused form, with the same bits; Metal and HIP refuse `1` |
 | `TF_FLASHNEXT_ATTN_LANES` | Exactly `0` or `1`; default off |
 | `TF_FLASHNEXT_WARM_AHEAD` | Exactly `0` or `1`; default off |
+| `TF_FLASHNEXT_WARM_ASYNC` | Exactly `0` or `1`; default off. `1` runs `TF_FLASHNEXT_WARM_AHEAD` file hints on a scoped helper thread joined before each prompt chunk returns |
 | `TF_FLASHNEXT_TABLE_WARM` | Exactly `0` or `1`; default off |
 | `TF_FLASHNEXT_GATHER_EARLY` | Exactly `0` or `1`; default off. `1` gathers a shared pass's n-gram rows for every stream in one pool call, so the pass shares one distinct-row read and one set of parked readers; the rows, their order and every reply are the per-stream call's |
 | `TF_FLASHNEXT_PROFILE` | Exactly `0` or `1`; default off |

@@ -398,7 +398,8 @@ pub const Engine = struct {
         while (at < ids.len) {
             const n = @min(s.cap, ids.len - at);
             const last = at + n == ids.len;
-            e.ngram.warmAhead(ids, at + n, @min(ids.len, at + n + s.cap));
+            var ahead = e.ngram.warmAsync(ids, at + n, @min(ids.len, at + n + s.cap));
+            defer ahead.join();
             p.hooks.logits = if (last) hooks.logits else .none;
             p.hooks.streams = if (hooks.streams != 0) hooks.streams + at * wide * 2 else 0;
             try p.chunk(ids[at..][0..n], seq.fed + at, if (last and hooks.logits != .none and hooks.host_logits) seq.logits else null);
