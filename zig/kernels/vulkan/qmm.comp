@@ -92,11 +92,12 @@ void main() {
   uint x_base = p.lhs_offset + m * p.matrix_k;
   uint w_base = p.rhs_offset + n * row_words;
   uint sb_base = p.aux_offset + n * row_groups;
+  uint b_base = p.aux_size + n * row_groups;
 
   float acc = 0.0;
   for (uint g = 0u; g < row_groups; ++g) {
     float s = uintBitsToFloat(uint(scales.values[sb_base + g]) << 16u);
-    float b = uintBitsToFloat(uint(biases.values[sb_base + g]) << 16u);
+    float b = uintBitsToFloat(uint(biases.values[b_base + g]) << 16u);
     for (uint i = 0u; i < 8u; ++i) {
       uint word = input_w.values[w_base + g * 8u + i];
       for (uint j = 0u; j < 8u; ++j) {
