@@ -446,4 +446,3 @@ __device__ __forceinline__ void fail_record(uint32_t *poison, uint32_t *rec, uin
 }
 
 }  // namespace tftp
-
