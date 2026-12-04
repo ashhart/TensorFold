@@ -280,4 +280,5 @@ test {
     _ = @import("cuda_penalties.zig");
     _ = @import("cuda_lanes_verify.zig");
     _ = @import("cuda_loop_snap_test.zig");
+    _ = @import("cuda_loop_graphs.zig"); // the adapter's graph keys and pending-row logs
 }

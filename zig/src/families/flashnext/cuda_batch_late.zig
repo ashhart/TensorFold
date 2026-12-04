@@ -23,6 +23,21 @@ pub fn front(k: anytype, stream: cuda.Stream, lw: *const Layer, proj: u64, conv:
     try cuda.launch.launch(k.front_log, .{ .grid = .{ .x = @intCast(rows), .y = gdn.nk + gdn.nv }, .block = .{ .x = 256 } }, stream, &f);
 }
 
+/// fn_gdn_rows_late with no window: the pending rows applied to `state` in place.
+pub fn flush(k: anytype, stream: cuda.Stream, keep: parts.LayerKeep, state: u64) !void {
+    var a: cuda.Args = .{};
+    a.add(@as(u64, 0));
+    a.add(keep.log);
+    a.add(keep.log_ctl);
+    a.add(cint(parts.late_rows));
+    a.add(cint(parts.late_rows));
+    a.add(state);
+    a.add(state);
+    a.add(cint(0));
+    a.add(@as(u64, 0));
+    try cuda.launch.launch(k.chain_late, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
+}
+
 /// fn_gdn_rows_late: the pending rows on `state`, then the window's rows into ys, the end to keep.state_out.
 pub fn chain(k: anytype, stream: cuda.Stream, gq: u64, keep: parts.LayerKeep, state: u64, rows: usize, ys: u64) !void {
     if (keep.state_out == 0) return error.UnexpectedTensor;
