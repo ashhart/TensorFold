@@ -1,9 +1,4 @@
-//! The Neural Engine's share of a prompt pass's MLP: intermediate columns in fp16, run by a worker thread.
-//! The ANE owns gate/up columns [0, columns) and returns them raw (gate in plane rows [0, C), up in
-//! [C, 2C)); the GPU computes the remaining columns, every silu(gate)*up product in fp32, and the whole
-//! down projection, so the share never holds a fp16 product or a long reduction. Programs, requests,
-//! surfaces and the GPU<->worker event dance live in metal/ane_share.zig; this file owns the checkpoint
-//! dequant and MIL choice.
+//! The prompt pass's Neural Engine MLP share: raw gate/up [0,C) on ANE; the GPU keeps the rest, fp32 products and down.
 const std = @import("std");
 const mtl = @import("metal");
 const ane = mtl.ane;
@@ -60,7 +55,7 @@ fn layer(ctx_any: *anyopaque, thread: usize, layer_index: usize) !ane.Program {
     const ctx: *Ctx = @ptrCast(@alignCast(ctx_any));
     const h = c.hidden;
     const cols = ctx.columns;
-    const weights = try ane.Blob.init(ctx.a, &.{ 2 * cols * h });
+    const weights = try ane.Blob.init(ctx.a, &.{2 * cols * h});
     defer weights.deinit(ctx.a);
     const mil = try ane.gateUpSlice(ctx.a, h, cols, width, weights.offsets[0]);
     defer ctx.a.free(mil);
