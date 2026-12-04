@@ -178,6 +178,25 @@ pub fn reportAttention(launch: attention_plan.Launch, rows: u32) void {
     _ = attention(launch, rows, core.enabled(), null);
 }
 
+pub fn depth(launch: @import("decode_depth.zig").Plan, on: bool, writer: ?*std.Io.Writer) bool {
+    if (!on) return false;
+    var buf: [256]u8 = undefined;
+    const detail = std.fmt.bufPrint(&buf, "live_keys={d}; " ++
+        "prompt: one-row global decode stages shared KV once per original 1K state, then preserves both fold levels", .{launch.live_keys}) catch unreachable;
+    return core.emit(on, .{ .group = .inkling_metal_attention, .shape = .{
+        .rows = core.rowClass(1),
+        .context = core.contextClass(launch.live_keys),
+        .segments = launch.active_subs,
+        .format = 4,
+        .n = launch.raw_stride,
+        .k = 256,
+    } }, "tf_ink2_attn_depth_raw+tf_ink2_attn_depth_fold+tf_ink2_merge", detail, writer);
+}
+
+pub fn reportDepth(launch: @import("decode_depth.zig").Plan) void {
+    _ = depth(launch, core.enabled(), null);
+}
+
 pub fn attentionSource(tensor_units: bool, on: bool, writer: ?*std.Io.Writer) bool {
     const key: core.Key = .{ .group = .inkling_metal_attention, .shape = .{
         .flags = @as(u32, @intFromBool(tensor_units)) | 2,

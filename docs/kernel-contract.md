@@ -785,7 +785,7 @@ ties, a row with two NaNs, a row whose largest values are -0 and +0, and a row o
 columns past n; its edges are at 1, 1,023, 1,024 and 1,025 columns. The bf16 rows hold fp32 bit patterns of every
 class with exact ties between two bf16 values. Eleven controls go red at `shapes`: at each checkpoint, the device's
 `tanhf` for `ztanh`, the cap applied before the bf16 round, x * (1 / cap) for the division and W32 lanes for
-HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation.
+HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation. Inkling 2's short convolutions, their rewind and its router picks have [their own page](kernel-contract-hip-inkling2.md).
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block

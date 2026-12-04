@@ -44,6 +44,8 @@ pub const Input = struct {
     /// This reply's index among the request's ``n`` choices (``choices``); choice 0 keeps the request's seed.
     choice: u32 = 0,
     choices: u32 = 1,
+    /// #2349: the handover scope this request runs in, checked by its token (0: the shared cache).
+    scope: u64 = 0,
     /// The reply's id as its client gets it, so the server's lines for the request carry the same id.
     id: []const u8 = "",
     /// POST /v1/requests/{id}/cancel's ask for the client's request (cancel_ids.zig); a server-made request has none.
@@ -128,6 +130,7 @@ pub const Reply = struct {
     loop_stop: ?u32 = null, // the loop period when --loop-guard-stop ended the reply in its reasoning
     reasoning_recovered: bool = false, // ended at its end token in an unclosed think block: content repeats it
     execution_witness: ?Value = null, // the reply binding, when the request asked (witness_reply.zig)
+    structured: bool = false, // its request carried a grammar ("strict" tools, response_format, guided_*)
 };
 
 pub const Failure = error{ Refused, Cancelled, Failed, OutOfMemory };
@@ -272,6 +275,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
     cx.named_effort = if (input.prompt == null) fields_mod.namedEffort(asked, srv.effort_levels) else null; // a raw prompt has no template
     cx.clear_thinking = fields_mod.flag(f, "clear_thinking");
     cx.template_fields = f;
+    try srv.admitToolChoice(cx, f, input.tools.len > 0); // before the prompt renders: nothing to undo
     const rendered = try prompt_mod.prepare(srv, cx, input, thinking, effort);
     if (gone.check()) return error.Cancelled;
     if (rendered.ids.len == 0) return cx.refuse("rendered prompt is empty");
@@ -314,6 +318,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
         .images = rendered.images,
         .audios = rendered.audios,
         .cache_key = rendered.cache_key,
+        .scope = input.scope,
     };
     // the latest user turn as a memory query, only for an engine serving learning: off, no extra encode
     if (srv.info.folded_memory and input.prompt == null and !background and !input.own) {

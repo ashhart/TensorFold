@@ -15,7 +15,7 @@ kernel void tf_ink2_copy_bf16(const device bfloat* x [[buffer(0)]], device bfloa
   if (i < a.count) y[i] = x[i];
 }
 [[max_total_threads_per_threadgroup(256)]]
-kernel void tf_ink2_copy_f32(const device float* x [[buffer(0)]], device float* y [[buffer(1)]], constant InkRuntimeArgs& a [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+kernel void tf_ink2_copy_u32(const device uint* x [[buffer(0)]], device uint* y [[buffer(1)]], constant InkRuntimeArgs& a [[buffer(2)]], uint i [[thread_position_in_grid]]) {
   if (i < a.count) y[i] = x[i];
 }
 [[max_total_threads_per_threadgroup(256)]]

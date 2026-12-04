@@ -19,7 +19,7 @@ pub fn steps(b: *std.Build, host_tests: *std.Build.Step, draft_ids: *std.Build.M
         cross_sha.dependOn(&check.step);
     }
     const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
-    const server = @import("cuda.zig").distServer(b, target, draft_ids, build_options, null);
+    const server = @import("cuda.zig").distServerAt(b, target, .debug, draft_ids, build_options, null);
     _ = server.getEmittedBin();
     b.step("compile-checkpoint-consumers", "Compile actual Linux server and family checkpoint consumers without GPU images").dependOn(&server.step);
     inline for (.{ false, true }) |cross| {

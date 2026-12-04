@@ -48,6 +48,7 @@ const served = [_]back.Suite{
     back.entry("qwen-mt2-paged", @import("contract_qwen_mt2_paged.zig").run),
     back.entry("qwen-shared-prefix", sharedPrefix),
     back.entry("qwen-prompt-split", @import("contract_qwen_prompt_split.zig").run),
+    back.entry("qwen-prompt-coop", @import("contract_qwen_prompt_coop.zig").run),
     back.entry("qwen-pending", @import("contract_qwen_pending.zig").run),
     back.entry("qwen-learning", @import("contract_qwen_learning.zig").numerical),
     back.entry("fn-lanes", @import("contract_fn_lanes.zig").run),

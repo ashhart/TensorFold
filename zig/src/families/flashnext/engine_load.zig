@@ -471,7 +471,10 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     e.msel = try GSelect.init(r, 0);
     // speed-up mode: TP=2 with the peer the settings name (tp.zig); both ranks then run the same replies in...
     if (tp_path != null and !uniform) return error.SpeedUpNeeds6Bit32; // TP splits the 6/32 kernels only
-    if (tp_path) |path| r.tp = try fz.Tp2.init(arena, io, r.device, path);
+    if (tp_path) |path| {
+        if (r.fsr != null and try platform.environment.read(bool, "TF_TP_HOST_SYNC", false)) return error.TpSyncFsrUnsupported;
+        r.tp = try fz.Tp2.init(arena, io, r.device, path);
+    }
     if (r.tp) |t| try r.held.appendSlice(arena, &.{ t.wbuf, t.one, t.pick_tmp }); // every pair round uses them
     if (r.tp == null) try fz.rows_load.attach(
         e.pr,

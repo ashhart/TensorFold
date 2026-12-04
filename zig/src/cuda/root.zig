@@ -101,6 +101,7 @@ pub const tfq5 = @import("tfq5.zig");
 pub const arena = @import("arena.zig");
 pub const pack = @import("pack.zig");
 pub const graph_cache = @import("graph_cache.zig");
+pub const keyed_graph = @import("keyed_graph.zig");
 
 test {
     _ = priority_copies;
@@ -208,6 +209,7 @@ test {
     _ = @import("graph_cache_ranks_test.zig");
     _ = @import("graph_cache_shapes_test.zig");
     _ = @import("graph_cache_refresh_test.zig");
+    _ = @import("keyed_graph_test.zig");
     _ = exl3.block.dense;
     _ = exl3.block.experts;
     _ = exl3.block.lin2;

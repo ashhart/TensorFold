@@ -23,7 +23,7 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-wait-reasons-host", "DeepSeek planner verdicts reach the load ledger as their wait reasons, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = verdicts })).step);
     inline for (.{ false, true }) |cross| {
         const target = if (cross) b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu }) else b.graph.host;
-        const root = @import("dsv41_cuda.zig").module(b, target, "device_host_test.zig", cross);
+        const root = @import("dsv41_cuda.zig").moduleAt(b, target, if (cross) .Debug else .ReleaseSafe, "device_host_test.zig", cross);
         const tests = b.addTest(.{ .root_module = root });
         if (cross) {
             _ = tests.getEmittedBin();
@@ -49,7 +49,7 @@ pub fn steps(b: *std.Build) void {
 }
 
 fn server(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
-    return serverOn(b, target, .ReleaseSafe, @import("dsv41_cuda.zig").module(b, target, "serve_engine.zig", true));
+    return serverOn(b, target, .Debug, @import("dsv41_cuda.zig").module(b, target, "serve_engine.zig", true));
 }
 
 /// tensorfold-dsv41, the native server over the DeepSeek lane `engine`, its own modules at `optimize`.

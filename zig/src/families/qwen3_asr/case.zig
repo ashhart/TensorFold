@@ -82,6 +82,11 @@ pub const Case = struct {
     }
 };
 
+/// A supplied case's exit status on the ids: 0 when the prompt's and the greedy ids are both the case's, else 1.
+pub fn idsStatus(want_prompt: []const u32, prompt: []const u32, want_greedy: []const u32, greedy: []const u32) u8 {
+    return if (std.mem.eql(u32, want_prompt, prompt) and std.mem.eql(u32, want_greedy, greedy)) 0 else 1;
+}
+
 /// How close `got` is to `want`: cosine, the worst absolute difference and its place, the norm of `want`.
 pub const Match = struct {
     cosine: f64,
@@ -122,4 +127,14 @@ test "match: identical rows give cosine 1, a sign flip -1" {
     try std.testing.expectEqual(@as(f64, 0), m.worst);
     try std.testing.expectApproxEqAbs(@as(f64, 1), m.cosine, 1e-15);
     try std.testing.expectApproxEqAbs(@as(f64, -1), Match.of(&.{ -1, 2, -3 }, &want).cosine, 1e-15);
+}
+
+test "ids status: equal ids exit 0; a planted prompt id, greedy token or short transcript exits 1" {
+    const prompt = [_]u32{ 151644, 8948, 151645 };
+    const greedy = [_]u32{ 9707, 1879, 151645 };
+    try std.testing.expectEqual(@as(u8, 0), idsStatus(&prompt, &prompt, &greedy, &greedy));
+    try std.testing.expectEqual(@as(u8, 1), idsStatus(&prompt, &.{ 151644, 8949, 151645 }, &greedy, &greedy));
+    try std.testing.expectEqual(@as(u8, 1), idsStatus(&prompt, &prompt, &greedy, &.{ 9707, 1880, 151645 }));
+    try std.testing.expectEqual(@as(u8, 1), idsStatus(&prompt, &prompt, &greedy, greedy[0..2]));
+    try std.testing.expectEqual(@as(u8, 1), idsStatus(&prompt, &prompt, greedy[0..2], &greedy));
 }

@@ -180,6 +180,12 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-phase-metrics-host", "Off-by-default queue phase rendering and existing metric families").dependOn(&phases.step);
     const offers = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "model discovery", "engine capability reader:" } }));
     b.step("test-model-capabilities-host", "Per-model offers agree with the flags used for request refusals").dependOn(&offers.step);
+    const tool_choice = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "tool choice admission:", "required tools:", "structure field:", "auto tools:" } }));
+    b.step("test-tool-choice-admission-host", "Required and named tool choices without a grammar refused before prompt work; grammar paths unchanged").dependOn(&tool_choice.step);
+    all.dependOn(&tool_choice.step);
+    const request_limits = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "request limits:", "model discovery", "capability audit" } }));
+    b.step("test-request-limits-host", "Per-request limits in /v1/models and the banner, and --check-request's live refusals").dependOn(&request_limits.step);
+    all.dependOn(&request_limits.step);
     const drafts = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"draft sources:"} }));
     b.step("test-draft-line-host", "Serving line draft provenance without devices").dependOn(&drafts.step);
     all.dependOn(&drafts.step);
@@ -203,6 +209,10 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const http = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"tool visibility HTTP:"} }));
     http.has_side_effects = true;
     b.step("test-tool-visibility-http-host", "Rejected tool envelopes survive actual chat JSON and SSE replies").dependOn(&http.step);
+    const glm_commit = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"GLM commit:"} }));
+    b.step("test-tool-glm-commit-host", "GLM envelope commitment, whole/SSE parity and kept counters without a socket").dependOn(&glm_commit.step);
+    const stream_regressions = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "tool_glm_stream_test.", "tool_stream_test.", "tool_cut_test.", "tool_json_cut_routes_test.", "tool_dsml_stream_test." } }));
+    b.step("test-tool-stream-regressions-host", "Tool delta, GLM, DSML and length-cut regressions without devices").dependOn(&stream_regressions.step);
     const finish = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"tool finish:"} }));
     b.step("test-tool-finish-host", "A capped tool reply's finish_reason, whole and streamed, without devices").dependOn(&finish.step);
     const windows = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "Nemotron window:", "model discovery", "thinking reserve" } }));

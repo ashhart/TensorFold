@@ -259,6 +259,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
         .saved_conversations = args.learn_conversations,
         .confidential = args.confidential,
+        .handover = args.handover,
         .identity = s.identity,
         .environ = s.environ,
         .tool_id_key = s.tool_id_key,
@@ -266,6 +267,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     const srv = server_mod.Server.init(gpa, io, s.engine, s.text, config, if (store.enabled()) &store else null) catch |err| {
         if (err == error.InvalidVisionMarkers)
             std.debug.print("tensorfold: --vision requires added-token markers; image and video input cannot be served safely with this tokenizer\n", .{})
+        else if (err == error.HandoverPlatform)
+            std.debug.print("tensorfold: --handover is not supported on Windows (HandoverPlatform): its bundles need POSIX links and modes\n", .{})
         else
             std.debug.print("tensorfold: the server could not start: {s}\n", .{@errorName(err)});
         return 1;
@@ -292,6 +295,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         std.debug.print("tensorfold: --cache-salt-per-key is not supported by backend '{s}': its prompt cache does not key requests by salt\n", .{srv.backendName()});
         return 2;
     }
+    if (args.check_request) |path| return @import("request_check.zig").run(srv, a, io, path); // no socket
     if (args.cache_salt_per_key and !store.enabled()) log.line("--cache-salt-per-key: no API keys are set, so no request is salted by one", .{});
     if (raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
     const lis = (if (s.listener) |held| held else if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) else if (args.unix_socket) |path| openUnix(a, path) else openTcp(io, args)) orelse return 1;
@@ -324,6 +328,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     } else {
         log.line("serving {s} at http://{s}:{d}/v1 (sampling: {s}{s}; drafts: {f}; context: {s}; loaded in {d:.1}s)", .{ s.served, args.host, port, sampling, instruct, drafts, context, loaded });
     }
+    log.line("{f}", .{@import("request_limits.zig").Limits.of(srv.info, srv.config.default_max_tokens)}); // /v1/models
     const reserved = args.thinking_reserve > 0 and srv.info.capability(.answer_limit);
     if (args.thinking_reserve > 0 and !srv.info.capability(.answer_limit)) log.line("--thinking-reserve is not applied: this engine cannot limit the answer apart from the reasoning", .{});
     if (args.thinking and srv.info.capability(.reasoning) and std.mem.indexOf(u8, s.text.templateSource(), "enable_thinking") != null)
@@ -342,12 +347,11 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     @import("startup_receipt.zig").ready(port);
     if (srv.witness) |w| w.start(srv); // hashing starts after ready, on its own thread, never on the startup path
     // --listen-fd: the parent's exit stops the server at once, ending the connections it had already taken
-    const orphaned = while (!stop_requested.load(.acquire)) {
-        if (lis.inherited and !lis.parentAlive()) break true;
-        std.Io.sleep(io, .fromMilliseconds(50), .awake) catch {};
-    } else false;
+    const ended = @import("peer_stop.zig").wait(srv, lis, io, &stop_requested);
+    const orphaned = ended.orphaned;
+    if (ended.pair) |why| log.line("pair hold rank ended: {s}; stopping", .{why});
     if (orphaned) log.line("--listen-fd: the process that passed the socket exited; stopping without a drain", .{});
-    drain(srv, io, s.stop, if (orphaned) 0 else drain_s);
+    drain(srv, io, s.stop, if (orphaned or ended.pair != null) 0 else drain_s);
     if (journal) |j| j.stopped(); // a stop, not a crash: requests still open are not quarantined
     accept_stop.store(true, .release);
     accept.join();
@@ -360,6 +364,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (!closeIdle(srv, s.stop)) {
         log.line("shutting down: exiting with {d} idle connection(s) still open", .{srv.open_connections.load(.acquire)});
         std.process.exit(0); // connections still open: end without freeing what they read
+    }
+    if (api.retained_backing.load(.acquire)) { // a pair teardown kept GPU backing: freeing it would report leaks
+        log.line("shutting down: stopped; GPU backing kept after a pair failure is left to the process exit", .{});
+        std.process.exit(0);
     }
     log.line("shutting down: stopped", .{});
     return 0;

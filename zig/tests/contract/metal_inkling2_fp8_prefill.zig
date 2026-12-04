@@ -407,8 +407,9 @@ test "inkling2 fp8 contract: gates 1-4 and planted controls" {
     var t: g.Tally = .{};
     try g.runAll(a, kernels.items, 0x6b63, &t);
     const want: usize = if (device.tensorUnits()) 2 else 1;
+    const want_caught: usize = if (device.tensorUnits()) 3 else 1;
     try std.testing.expectEqual(@as(usize, 0), t.failed);
     try std.testing.expectEqual(@as(usize, 0), t.missed);
     try std.testing.expectEqual(want, t.passed);
-    try std.testing.expectEqual(want, t.caught);
+    try std.testing.expectEqual(want_caught, t.caught);
 }

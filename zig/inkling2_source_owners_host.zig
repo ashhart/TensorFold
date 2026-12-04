@@ -8,6 +8,11 @@ fn equal(source: []const u8, bytes: usize, expected: []const u8) !void {
     try std.testing.expectEqual(bytes, source.len);
     try std.testing.expectEqualStrings(expected, &std.fmt.bytesToHex(hash, .lower));
 }
+fn extended(source: []const u8, main_bytes: usize, main_hash: []const u8) !void {
+    try std.testing.expectEqual(main_bytes + 7865, source.len);
+    try equal(source[0..main_bytes], main_bytes, main_hash);
+    try equal(source[main_bytes..], 7865, "44070decd6bce6652ac3139adcfdb2bfef059c16b055d1945cb14acc4914db7c");
+}
 fn expectConsistentPositionInputs(declaration: []const u8) !void {
     const open = std.mem.indexOfScalar(u8, declaration, '(').?;
     var close = open + 1;
@@ -52,10 +57,10 @@ test "position widths cover prototypes and multiline definitions and refuse mixe
     try expectConsistentPositionInputs("templated(uint3 g [[threadgroup_position_in_grid]], uint3 p [[thread_position_in_grid]])\n{}");
     try std.testing.expectError(error.TestUnexpectedResult, expectConsistentPositionInputs("bad(uint3 g [[threadgroup_position_in_grid]], uint2 p [[thread_position_in_grid]]) {}"));
 }
-test "every current generated Inkling and LFM2 library is byte-identical to supplied main" {
+test "unchanged libraries and old prompt prefixes equal main; new depth suffix is pinned" {
     try equal(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60");
-    try equal(ink.prompt_attention, 36507, "2e690463846a822b5c087139eaa3dfbc9a980caa7753e36cb3562afc88a17abd");
-    try equal(ink.prompt_attention_pre_m5, 36531, "28b71a25e1aab7174cf121f3ae05f84afb165970443a91f6978c06628630935b");
+    try extended(ink.prompt_attention, 39462, "7b0b4ae1ff79d5c59d11c1805e7f87ab74a3daf77828b44b517450b46603acfa");
+    try extended(ink.prompt_attention_pre_m5, 39486, "7feed44fa0e99da0576712e381e5bc999bef362923ebe8f255813a3c45420596");
     try equal(ink.glue, 47218, "95a35aec011522752bffc2d682180591db1b7927223036e742bf2cc13a248b04");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");

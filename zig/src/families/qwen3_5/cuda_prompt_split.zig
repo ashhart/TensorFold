@@ -85,15 +85,20 @@ pub fn admits(e: *const E.Engine, sg: Seg, rows: usize) bool {
     return need[0] <= partials * head_dim * 4 and need[1] <= E.most_verify * g.vocab * 2;
 }
 
+/// The queries at byte `at` of e.qn, then layer `layer`'s keys, values and their scales: a window's or a page's.
+pub fn cacheWords(e: *const E.Engine, sg: Seg, layer: usize, at: u64) [5]u64 {
+    const heads: u64 = @as(u64, e.g.kv_heads) * (if (sg.pt != 0) @as(u64, @intCast(sg.ptok)) else @as(u64, @intCast(sg.cap)));
+    const keys = sg.kv + layer * 2 * heads * (head_dim + 4);
+    const values = keys + heads * head_dim;
+    const kscale = values + heads * head_dim;
+    return .{ e.qn + at, keys, values, kscale, kscale + heads * 4 };
+}
+
 /// The arguments every pass takes first: the caches, the chunk, the pages, the group's first row and the last row.
 fn geoArgs(a: *cuda.Args, e: *const E.Engine, sg: Seg, layer: usize, rows: usize, at: u64, r0: usize) void {
     const g = e.g;
     const paged = sg.pt != 0;
-    const heads: u64 = @as(u64, g.kv_heads) * (if (paged) @as(u64, @intCast(sg.ptok)) else @as(u64, @intCast(sg.cap)));
-    const keys = sg.kv + layer * 2 * heads * (head_dim + 4);
-    const values = keys + heads * head_dim;
-    const kscale = values + heads * head_dim;
-    for ([_]u64{ e.qn + at, keys, values, kscale, kscale + heads * 4 }) |v| a.add(v);
+    for (cacheWords(e, sg, layer, at)) |v| a.add(v);
     for ([_]usize{ @intCast(sg.len), rows, g.q_heads, g.kv_heads, group }) |v| a.add(@as(c_int, @intCast(v)));
     a.add(@as(f32, 1.0 / 16.0));
     a.add(@as(c_int, @intCast(sg.cap)));
@@ -160,7 +165,7 @@ pub fn same(e: *E.Engine, got: u64, want: u64, words: usize, layer: usize, rows:
     try e.d.check(e.d.api.cuMemcpyDtoH_v2(@ptrCast(&bad), e.pl, 4), "cuMemcpyDtoH");
     if (bad == 0) return;
     std.log.err("TF_QWEN_PROMPT_SPLITK_VERIFY: {d} of {d} attention words differ (layer {d}, {d} rows)", .{ bad, words, layer, rows });
-    @panic("TF_QWEN_PROMPT_SPLITK_VERIFY: the split prompt attention differs from the tile kernel");
+    @panic("TF_QWEN_PROMPT_SPLITK_VERIFY: the prompt attention differs from the tile kernel");
 }
 
 test "split prompt attention: tiles, segments and scratch stay inside the decode partials" {

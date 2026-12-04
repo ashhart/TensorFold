@@ -20,6 +20,7 @@ pub const Query = struct {
     frame: u32 = 0,
     /// What the rows depend on beyond key, images and frame (0: nothing).
     namespace: u64 = 0,
+    salt: ?u64 = null,
     /// The request's own chunk starts; empty: the store's grid.
     starts: []const u32 = &.{},
     /// Rows this pass prefills; null: the prompt's length.

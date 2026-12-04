@@ -1,5 +1,10 @@
 //! Host-only Inkling 2 family package: config, weight map, layer plan, chat template and tokenizer. No GPU.
 test {
+    _ = @import("attn.zig");
+    _ = @import("attn_bound_test.zig");
+    _ = @import("attn_order.zig");
+    _ = @import("attn_order_hand_test.zig");
+    _ = @import("attn_test.zig");
     _ = @import("config.zig");
     _ = @import("config_test.zig");
     _ = @import("exl3_config.zig");
@@ -16,6 +21,7 @@ test {
     _ = @import("loop_model_test.zig");
     _ = @import("metal/reset_batch_test.zig");
     _ = @import("prompt.zig");
+    _ = @import("metal/prefill_chunks_test.zig");
     _ = @import("template_test.zig");
     _ = @import("tokenizer_test.zig");
     _ = @import("fp8_dense_test.zig");
@@ -39,4 +45,5 @@ test {
     _ = @import("exl3_swiglu_rot_test.zig");
     _ = @import("attention_prep_fuse_test.zig");
     _ = @import("decode_600_test.zig");
+    _ = @import("prefill_chunks_test.zig");
 }
