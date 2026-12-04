@@ -83,6 +83,8 @@ pub const dense_ref = @import("dense_ref.zig");
 pub const explain = @import("explain.zig");
 
 pub const checkpoint_weights = @import("checkpoint_weights.zig");
+pub const tfq6_format = @import("tfq3_format").tfq6;
+pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
 pub const audio = @import("audio.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
