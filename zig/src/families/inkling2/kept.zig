@@ -50,10 +50,13 @@ pub const Store = struct {
         st.pos[slot] = x.at;
     }
 
-    /// A pass on `slot` from `from` rewrites its rows past it: the states that need them go (their ids stay, stale).
-    pub fn overwrite(s: *Store, slot: usize, from: usize) void {
+    /// A pass on `slot` from `from` rewrites its rows past it: their states go once the stream drains (ids stay stale).
+    pub fn overwrite(s: *Store, d: *const cuda.Driver, stream: cuda.Stream, slot: usize, from: usize) void {
+        var drained = false;
         var it = s.map.valueIterator();
         while (it.next()) |x| if (x.slot == slot and x.at > from) if (x.buf) |*b| {
+            if (!drained) cuda.completion.drain(d, stream, "inkling2 kept-state work did not drain before a pass overwrote it");
+            drained = true;
             b.free();
             x.buf = null;
         };
@@ -119,4 +122,39 @@ test "kept: a state at 1M holds 40 sliding layers' rings of a slot, not the glob
     const st: fw.State = .{ .gpa = std.testing.allocator, .ring = .{ 3072, 1048576 }, .kv = 4 };
     // 40 layers x K and V x 4 key heads x 3,072 slots x 128 x 2 B = 240 MiB, plus the conv states
     try std.testing.expectEqual(@as(u64, 240 << 20) + 7, bytes(&c, &st, 7));
+}
+
+test "kept: a pass drains the stream once before it frees the states it overwrites" {
+    const Fake = struct {
+        var log: [8]u8 = undefined;
+        var n: usize = 0;
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            log[n] = 's';
+            n += 1;
+            return cuda.abi.success;
+        }
+        fn alloc(_: *anyopaque, _: usize) ?cuda.abi.DevicePtr {
+            return null;
+        }
+        fn free(_: *anyopaque, _: cuda.abi.DevicePtr) bool {
+            log[n] = 'f';
+            n += 1;
+            return true;
+        }
+    };
+    var driver: cuda.Driver = undefined;
+    driver.api.cuStreamSynchronize = Fake.sync;
+    const stream: cuda.Stream = .{ .d = &driver, .handle = null };
+    var ctx: u8 = 0;
+    const hook: cuda.memory.Hook = .{ .ctx = &ctx, .alloc = Fake.alloc, .free = Fake.free };
+    var s: Store = .{ .gpa = std.testing.allocator };
+    defer s.deinit();
+    for ([_]u64{ 1, 2, 3 }, [_]usize{ 5, 10, 20 }) |id, at| {
+        try s.map.put(s.gpa, id, .{ .slot = 0, .at = at, .buf = .{ .d = &driver, .ptr = 0x1000 * id, .len = 0, .owner = hook } });
+    }
+    s.overwrite(&driver, stream, 0, 8);
+    try std.testing.expectEqualStrings("sff", Fake.log[0..Fake.n]);
+    s.overwrite(&driver, stream, 0, 8); // nothing left past 8 to free, so nothing to wait for
+    try std.testing.expectEqualStrings("sff", Fake.log[0..Fake.n]);
+    try std.testing.expect(s.holds(1) and !s.holds(2) and !s.holds(3));
 }
