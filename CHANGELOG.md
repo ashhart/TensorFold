@@ -267,8 +267,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA kernels: ERNIE 5.5's router (`tf_ernie55_route`, in a new `ernie5_5_moe` image): a row's 512 experts scored from its two routers' logits as sigmoid(l0) + sigmoid(l1), the top 10 of score + bias by core's row select (ties to the lower id), and the picks' weights as their scores over their sum (at least 1e-20) times each expert's scale, the picks and weights core's combine takes; under the kernel contract against float64; nothing launches it yet, so served output is unchanged (#5368, part of #4926). Thanks to @Bizuayeu.
 
-- Inkling 2: a `--chat-template` file keeps the native reply handling (thinking, text and tool-call blocks split by token identity). Before, any override turned it off, as it does for DeepSeek's native encoder, and replies came back with the raw `<|message_model|><|content_thinking|>` blocks in `content`.
-
 ## 1.3.8
 
 - Inkling 2 Mini EXL3 on Metal: `--parallel` lanes are capped to what the stream-state pool holds for short requests, so a 16 GB Mac at `--parallel 8` runs 5 lanes instead of failing extra streams with InklingStateFull; larger Macs keep every lane. Thanks @grantoverton.
