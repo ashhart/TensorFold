@@ -196,7 +196,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// The one-row kernel. Conv state is [3, conv channels], recurrence state is [heads, 128, 128].
         pub fn launch(d: *const cuda.Driver, stream: cuda.Stream, proj: u64, cs: u64, cw: u64, state_in: u64, a_log: u64, dt_bias: u64, norm_w: u64, eps: f32, out: u64, xs: u64, state_out: u64) !void {
             if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-            var module = try cuda.Module.load(d, cuda.kernels.flashnext_gdn);
+            var module = try cuda.Module.load(d, if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_gdn_qwen4 else cuda.kernels.flashnext_gdn);
             defer module.unload();
             const f = try module.function(symbol);
             var args: cuda.Args = .{};
