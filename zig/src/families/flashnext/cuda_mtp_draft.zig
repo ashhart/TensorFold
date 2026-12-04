@@ -96,6 +96,8 @@ pub const Draft = struct {
     log_first: u32 = 0,
     pending: u32 = 0,
     keep: batch.Keep = .{},
+    /// --loop-adapter: the extra passes' DeltaNet slots' saved rows and spares (attachLoop); null: none.
+    loop: ?@import("cuda_loop_draft.zig").Extra = null,
     history: [2]i64 = .{ 0, 0 },
     unused_history: [2]i64 = .{ 0, 0 },
     fed0: usize = 0,
@@ -331,16 +333,25 @@ pub const Draft = struct {
     /// An open window kept whole: its end states become the sequence's (buffers swapped), no rows left pending.
     pub fn settle(d: *Draft, seq: *prompt.Seq) void {
         if (!d.open) return;
-        for (seq.state, &d.spare) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
+        for (seq.state[0..linear_n], &d.spare) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
         d.aim();
+        if (d.loop) |*x| x.settle(seq);
         d.open = false;
         d.log_first = 0;
         d.pending = 0;
     }
 
+    /// --loop-adapter: the extra passes' DeltaNet slots roll back as the model's own; a pending-row log is refused.
+    pub fn attachLoop(d: *Draft, driver: *const cuda.Driver, stream: cuda.Stream, lp: anytype) !void {
+        if (d.log != null or d.loop != null) return error.LoopAdapterDraft;
+        d.loop = try @import("cuda_loop_draft.zig").Extra.init(d.gpa, driver, stream, lp, d.layout);
+        d.keep.loop = d.loop.?.keeps;
+    }
+
     pub fn deinit(d: *Draft) void {
         if (d.stream) |stream| cuda.completion.drain(stream.d, stream, "Flash Next draft work did not drain before release");
         d.gpa.free(d.host);
+        if (d.loop) |*x| x.deinit(d.gpa);
         for (&d.spare) |*b| b.free();
         if (d.log) |*b| b.free();
         d.saved.free();
