@@ -33,8 +33,8 @@ pub const Experts = struct {
     run: *const fn (ctx: *anyopaque, layer: u32, x: Ptr, pick: Ptr, rows: u32, eo: Ptr) anyerror!void,
 };
 
-/// The rows whose logits are wanted: `heads` rows from row `head0`; none runs the final mix alone.
-pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false };
+/// Logits of `heads` rows from `head0` (none: the final mix alone); `stop` > 0 leaves the stream before visit stop - 1.
+pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false, stop: u32 = 0 };
 
 fn p(a: u64) Ptr {
     return @ptrFromInt(a);
@@ -135,7 +135,11 @@ pub fn Forward(comptime Dev: type) type {
             try G.embed(&k.glue, s, rows, x.ids, p(w.embed), p(w.embed_norm), x.partial[0], c.eps);
             var cur: usize = 0;
             var n_blocks: u32 = 0;
-            for (w.p.visits[0..w.p.n_visits]) |visit| {
+            var core_bounds: u32 = 0;
+            for (lp.core_start..lp.core_end) |i| core_bounds += @intFromBool(w.p.at(@intCast(i)).boundary);
+            const msg_blocks: u32 = core_bounds -| 1; // the first loop pass's own block is never a source
+            if (msg_blocks > 1) return error.Inkling2Blocks;
+            for (w.p.visits[0..w.p.n_visits], 0..) |visit, vi| {
                 const layer = w.p.at(visit.layer);
                 const lw = &w.layers[visit.layer];
                 const partial = x.partial[cur];
@@ -144,13 +148,14 @@ pub fn Forward(comptime Dev: type) type {
                     try Dev.copy(s, partial, x.prelude, rb);
                     n_blocks = 1;
                 }
+                if (head.stop != 0 and vi + 1 == head.stop) break;
                 const messages = visit.hasMessages();
                 if (messages and visit.layer == lp.core_start) try L.message(&k.loop, s, .{
                     .rows = rows,
                     .layers = lp.core_end - lp.core_start,
                     .l0 = 0,
-                    .blocks = 1,
-                    .states = x.bank[0],
+                    .blocks = msg_blocks,
+                    .states = if (msg_blocks == 0) null else x.bank[0],
                     .last = x.bank[1],
                     .qa = p(w.cross_qm),
                     .qb = p(w.cross_kv),
@@ -284,6 +289,7 @@ pub fn Forward(comptime Dev: type) type {
                     try Dev.copy(s, x.bank[1], next, rb);
                 }
             }
+            if (head.stop != 0) return Dev.copy(s, x.hidden, x.partial[cur], rb);
             if (head.heads == 0) return;
             const norm: u64 = w.norm;
             try G.mix(&k.glue, s, .{
