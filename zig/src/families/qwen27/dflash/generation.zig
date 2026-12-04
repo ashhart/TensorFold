@@ -39,11 +39,11 @@ pub fn GenerationOf(comptime D: type) type {
             errdefer matcher.deinit();
             const commit = try @import("core").tree_commit_gpu.Ops.init(runner.model.device);
             errdefer commit.deinit();
-            // a v1 ring keeps fused rows: the target's taps pass runs the drafter's fc and hidden_norm as they complete
-            if (comptime @hasField(D, "graph")) {
+            // a v1 ring keeps fused rows: the taps pass runs the drafter's fc and hidden_norm; DSpine has no fuser
+            if (comptime D == Draft) {
                 if (draft.graph.config.variant == .v1) try runner.taps.setFuser(runner.model.device, try draft.fuser(runner.taps.capacity));
-            } else if (draft.dflash()) |m| {
-                if (m.graph.config.variant == .v1) try runner.taps.setFuser(runner.model.device, try m.fuser(runner.taps.capacity));
+            } else if (comptime @hasDecl(D, "dflash")) {
+                if (draft.dflash()) |m| if (m.graph.config.variant == .v1) try runner.taps.setFuser(runner.model.device, try m.fuser(runner.taps.capacity));
             }
             return .{ .allocator = a, .runner = runner, .draft = draft, .kept = kept, .taps = taps, .matcher = matcher, .commit = commit };
         }

@@ -135,6 +135,14 @@ test "DSpine host tables and greedy chain: TG, TSV, top-16 and drafts as dspine_
     for (try f.words("drafts"), drafts) |a, d| try t.expectEqual(a, d);
 }
 
+test "DSpine host fixture: the committed file is the pinned one (regenerate it with bridge_fixture.py, then the pin)" {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(blob, &digest, .{});
+    try t.expectEqual(@as(usize, 180477), blob.len);
+    const pin = "d56618fe5e2ec7479317ad305141dcc56461480966e1b5b87ca66af8eb79a636";
+    try t.expectEqualStrings(pin, &std.fmt.bytesToHex(digest, .lower));
+}
+
 test "DSpine host top-k: ties go to the lower id, the result ascends" {
     const v = [_]u16{ host.round(1), host.round(3), host.round(3), host.round(2), host.round(3) };
     var out: [2]u32 = undefined;
