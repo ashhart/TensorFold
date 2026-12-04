@@ -37,14 +37,9 @@ pub fn sliceShared(rows: usize, d: usize) usize {
     const r: usize = if (rows < 8) rows else 8;
     return (r + 8) * (d + 8) * 2;
 }
-/// tf_route_fused_decode's shared bytes: sliceShared plus at least 8 warps x 32 u64 top-k scratch.
+/// Shared bytes for tf_route_fused_decode and tf_route_fused_decode_v2: all-K sliceShared or 8x32 u64 top-k scratch.
 pub fn fusedShared(rows: usize, d: usize) usize {
     return @max(@as(usize, 8 * 32 * 8), sliceShared(rows, d));
-}
-/// tf_route_fused_decode_v2's double-buffered KC=256 shared bytes (<= 16.5 KiB, fits standard 48 KiB smem).
-pub fn fusedV2Shared(rows: usize) usize {
-    const r: usize = if (rows < 8) rows else 8;
-    return @max(@as(usize, 8 * 32 * 8), 2 * (r + 8) * (256 + 8) * 2);
 }
 /// tf_route_fused_decode's arrival counters (two 128-byte lines for up to 16 rows in 8-row tiles), zero at rest.
 pub const arrive_bytes: usize = 2 * 32 * 4;
@@ -231,6 +226,8 @@ test "sliceShared matches kernel (xr + EB) * (D + 8) * 2 layout at boundary shap
     try t.expectEqual(@as(usize, slice_most), sliceShared(8, 3160));
     try t.expectEqual(@as(usize, slice_most), sliceShared(16, 3160));
     try t.expect(sliceShared(8, 3168) > slice_most);
+    try t.expect(canFuse(7, 3168, 512, 10));
     try t.expect(canFuse(8, 3152, 512, 10));
     try t.expect(!canFuse(8, 3160, 512, 10));
+    try t.expect(!canFuse(8, 3168, 512, 10));
 }
