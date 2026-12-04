@@ -43,6 +43,23 @@ pub const Refusal = struct {
     }
 };
 
+/// Backend admission rules; defaults stay strict for legacy `language_model.*` backends like Metal.
+pub const Policy = struct {
+    allow_top_level: bool = false,
+    allow_fused_hc: bool = false,
+    allow_optional_ple_constants: bool = false,
+    allow_optional_mtp: bool = false,
+    require_quantized_ple: bool = false,
+};
+
+const hip_policy: Policy = .{
+    .allow_top_level = true,
+    .allow_fused_hc = true,
+    .allow_optional_ple_constants = true,
+    .allow_optional_mtp = true,
+    .require_quantized_ple = true,
+};
+
 /// The index walk; `Runtime` is widths.Widths when each matrix's width is checked, void when only names are.
 fn Check(comptime Runtime: type) type {
     return struct {
@@ -51,6 +68,8 @@ fn Check(comptime Runtime: type) type {
         names: usize = 0,
         runtime: ?*const Runtime = null,
         refusal: ?*Refusal = null,
+        policy: Policy = .{},
+        top_level: bool = false,
 
         fn take(c: *C, name: []const u8) !void {
             if (c.map.get(name) == null) return error.MissingFlashTensor;
@@ -89,7 +108,15 @@ fn Check(comptime Runtime: type) type {
         fn hc(c: *C, stem: []const u8, inject: bool) !void {
             try c.part(stem, "hc_norm.weight");
             for ([_][]const u8{ "input_mix_weight_down", "input_mix_weight_up" }) |suffix| try c.proj(stem, suffix);
-            if (inject) try c.proj(stem, "block_inject_weight");
+            if (inject) {
+                if (c.policy.allow_fused_hc and c.top_level) {
+                    var buf: [256]u8 = undefined;
+                    const has_inject = c.map.get(try std.fmt.bufPrint(&buf, "{s}.block_inject_weight.weight", .{stem})) != null or
+                        c.map.get(try std.fmt.bufPrint(&buf, "{s}.block_inject_weight.scales", .{stem})) != null or
+                        c.map.get(try std.fmt.bufPrint(&buf, "{s}.block_inject_weight.biases", .{stem})) != null;
+                    if (has_inject) try c.proj(stem, "block_inject_weight");
+                } else try c.proj(stem, "block_inject_weight");
+            }
         }
 
         fn layer(c: *C, stem: []const u8, kind: @import("config.zig").Kind, tfq3_routed: bool) !void {
@@ -111,6 +138,12 @@ fn Check(comptime Runtime: type) type {
         /// An n-gram table shard: a lookup reads a row of `row` values a group at a time, so its group divides the row.
         fn table(c: *C, stem: []const u8, row: usize) !void {
             try c.matrix(stem);
+            if (c.policy.require_quantized_ple) {
+                var buf: [256]u8 = undefined;
+                if (c.map.get(try std.fmt.bufPrint(&buf, "{s}.scales", .{stem})) == null or
+                    c.map.get(try std.fmt.bufPrint(&buf, "{s}.biases", .{stem})) == null)
+                    return error.IncompleteFlashAffine;
+            }
             if (Runtime == void) return;
             const w = c.runtime orelse return;
             const declared = try w.of(stem);
@@ -121,7 +154,15 @@ fn Check(comptime Runtime: type) type {
         }
 
         fn ple(c: *C, stem: []const u8, shards: usize, spelling: []const u8, row: usize) !void {
-            for ([_][]const u8{ "conv1d.weight", "norm_conv.weight", "norm_key.weight", "norm_query.weight", "ple_embedding.layer_multipliers", "ple_embedding.ngram_heads_offsets", "ple_embedding.ngram_heads_vocab_sizes" }) |suffix| try c.part(stem, suffix);
+            for ([_][]const u8{ "conv1d.weight", "norm_conv.weight", "norm_key.weight", "norm_query.weight" }) |suffix| try c.part(stem, suffix);
+            const consts = [_][]const u8{ "ple_embedding.layer_multipliers", "ple_embedding.ngram_heads_offsets", "ple_embedding.ngram_heads_vocab_sizes" };
+            var present: usize = 0;
+            for (consts) |suffix| {
+                var cbuf: [256]u8 = undefined;
+                if (c.map.get(try std.fmt.bufPrint(&cbuf, "{s}.{s}", .{ stem, suffix })) != null) present += 1;
+            }
+            if (present != consts.len and (!c.policy.allow_optional_ple_constants or present != 0)) return error.MissingFlashTensor;
+            c.names += present;
             try c.proj(stem, "key_proj");
             try c.proj(stem, "value_proj");
             var buf: [256]u8 = undefined;
@@ -131,6 +172,24 @@ fn Check(comptime Runtime: type) type {
     };
 }
 
+/// How a checkpoint partitions a PLE layer's n-gram embedding tables.
+pub const NgramLayout = enum { sharded, per_head };
+
+/// Where the index keeps the text model: `language_model.` (multimodal), or top-level `""`.
+pub fn textRoot(map: std.json.ObjectMap) error{MissingFlashTensor}![]const u8 {
+    if (map.get("language_model.model.embed_tokens.weight") != null) return "language_model.";
+    if (map.get("model.embed_tokens.weight") != null) return "";
+    return error.MissingFlashTensor;
+}
+
+/// Whether the index contains any MTP head tensor (`language_model.mtp.*` or `mtp.*`).
+pub fn mtpPresent(map: std.json.ObjectMap) bool {
+    for (map.keys()) |name| {
+        if (std.mem.startsWith(u8, name, "language_model.mtp.") or std.mem.startsWith(u8, name, "mtp.")) return true;
+    }
+    return false;
+}
+
 /// Where the index keeps the MTP head: `language_model.mtp` (mlx-lm), else oMLX's top-level `mtp`.
 pub fn mtpRoot(map: std.json.ObjectMap) []const u8 {
     for (map.keys()) |name| if (std.mem.startsWith(u8, name, "language_model.mtp.")) return "language_model.mtp";
@@ -138,29 +197,91 @@ pub fn mtpRoot(map: std.json.ObjectMap) []const u8 {
     return "language_model.mtp";
 }
 
-/// The index's spelling of its n-gram table shards, `shard_N` when a `shard_0` is listed, else oMLX's `shards.N`.
+/// The index's spelling of its n-gram table shards: `shard_` (`shard_0`), `""` (plain `0`), else oMLX's `shards.`.
 pub fn ngramSpelling(map: std.json.ObjectMap) []const u8 {
     for (map.keys()) |name| if (std.mem.endsWith(u8, name, ".ngram_embedding.shard_0.weight")) return "shard_";
+    for (map.keys()) |name| if (std.mem.endsWith(u8, name, ".ngram_embedding.0.weight")) return "";
     return "shards.";
 }
 
-pub const Inventory = struct { tensor_names: usize, required_names: usize, shards: usize, headers_verified: bool = false };
+/// Detects whether `ple_stem` holds `config.ngram_shards` equal shards or `ngramHeadCount()` per-head tables.
+fn detectNgramLayout(map: std.json.ObjectMap, ple_stem: []const u8, spelling: []const u8, config: *const Config) !NgramLayout {
+    const heads = try config.ngramHeadCount();
+    var pbuf: [256]u8 = undefined;
+    const prefix = try std.fmt.bufPrint(&pbuf, "{s}.ple_embedding.ngram_embedding.", .{ple_stem});
+    var saw_any = false;
+    var saw_beyond_heads = false;
+    for (map.keys()) |key| {
+        if (!std.mem.startsWith(u8, key, prefix)) continue;
+        saw_any = true;
+        const rest = key[prefix.len..];
+        if (!std.mem.startsWith(u8, rest, spelling)) return error.MissingFlashTensor;
+        const after = rest[spelling.len..];
+        const dot = std.mem.indexOfScalar(u8, after, '.') orelse return error.MissingFlashTensor;
+        if (dot == 0 or (dot > 1 and after[0] == '0')) return error.MissingFlashTensor;
+        const idx = std.fmt.parseUnsigned(usize, after[0..dot], 10) catch return error.MissingFlashTensor;
+        const part = after[dot + 1 ..];
+        if (!std.mem.eql(u8, part, "weight") and !std.mem.eql(u8, part, "scales") and !std.mem.eql(u8, part, "biases")) continue;
+        if (spelling.len == 0) {
+            if (idx >= heads) {
+                if (idx >= config.ngram_shards) return error.MissingFlashTensor;
+                saw_beyond_heads = true;
+            }
+        } else if (idx >= config.ngram_shards) return error.MissingFlashTensor;
+    }
+    if (!saw_any) return .sharded;
+    if (spelling.len == 0 and !saw_beyond_heads) return .per_head;
+    return .sharded;
+}
+
+/// Detects the checkpoint's n-gram table layout across its PLE layers (`sharded` or `per_head`).
+pub fn ngramLayout(map: std.json.ObjectMap, config: *const Config) !NgramLayout {
+    return ngramLayoutWith(map, config, try textRoot(map), ngramSpelling(map));
+}
+
+fn ngramLayoutWith(map: std.json.ObjectMap, config: *const Config, text_root: []const u8, spelling: []const u8) !NgramLayout {
+    var layout: ?NgramLayout = null;
+    for (0..config.layers) |i| {
+        if (!config.ple[i]) continue;
+        var buf: [160]u8 = undefined;
+        const ple_stem = try std.fmt.bufPrint(&buf, "{s}model.layers.{d}.ple", .{ text_root, i });
+        const cur = try detectNgramLayout(map, ple_stem, spelling, config);
+        if (layout) |want| {
+            if (cur != want) return error.MissingFlashTensor;
+        } else layout = cur;
+    }
+    return layout orelse .sharded;
+}
+
+pub const Inventory = struct {
+    tensor_names: usize,
+    required_names: usize,
+    shards: usize,
+    headers_verified: bool = false,
+    has_mtp: bool = false,
+    ngram_layout: NgramLayout = .sharded,
+};
 
 pub fn admit(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
-    return admitWith(void, gpa, bytes, config, null, null, null);
+    return admitWith(void, gpa, bytes, config, null, null, null, .{});
+}
+
+/// Admits a checkpoint index under the HIP backend's layout rules (including top-level `model.*` and per-head PLE).
+pub fn admitHip(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
+    return admitWith(void, gpa, bytes, config, null, null, null, hip_policy);
 }
 
 /// Each required matrix at its own module width, refused by name when no device kernel reads that width yet.
 pub fn admitRuntime(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, w: anytype, refusal: *Refusal) !Inventory {
-    return admitWith(@TypeOf(w.*), gpa, bytes, config, w, refusal, null);
+    return admitWith(@TypeOf(w.*), gpa, bytes, config, w, refusal, null, .{});
 }
 
 /// Runtime admission with optional TFQ3 routed-expert sidecar presence.
 pub fn admitRuntimeTfq3(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, w: anytype, refusal: *Refusal, tfq3: *const tfq3_files.Presence) !Inventory {
-    return admitWith(@TypeOf(w.*), gpa, bytes, config, w, refusal, tfq3);
+    return admitWith(@TypeOf(w.*), gpa, bytes, config, w, refusal, tfq3, .{});
 }
 
-fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, runtime: ?*const Runtime, refusal: ?*Refusal, tfq3: ?*const tfq3_files.Presence) !Inventory {
+fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, config: *const Config, runtime: ?*const Runtime, refusal: ?*Refusal, tfq3: ?*const tfq3_files.Presence, policy: Policy) !Inventory {
     const p = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
     defer p.deinit();
     if (p.value != .object) return error.InvalidFlashIndex;
@@ -174,22 +295,30 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
         if (file != .string or !shardName(file.string)) return error.UnsafeFlashShard;
         try files.put(gpa, file.string, {});
     }
-    var c = Check(Runtime){ .map = map.object, .runtime = runtime, .refusal = refusal };
-    const spelling = ngramSpelling(map.object); // every shard is checked under this one, so an index mixing the two is refused
-    try c.matrix("language_model.model.embed_tokens");
-    try c.matrix("language_model.lm_head");
-    try c.hc("language_model.model.hyper_connection_mixer", false);
+    const text_root = try textRoot(map.object);
+    if (!policy.allow_top_level and text_root.len == 0) return error.MissingFlashTensor;
+    const spelling = ngramSpelling(map.object); // every shard is checked under this one, so an index mixing spellings is refused
+    const layout = try ngramLayoutWith(map.object, config, text_root, spelling);
+    var c = Check(Runtime){ .map = map.object, .runtime = runtime, .refusal = refusal, .policy = policy, .top_level = text_root.len == 0 };
+    var top: [128]u8 = undefined;
+    try c.matrix(try std.fmt.bufPrint(&top, "{s}model.embed_tokens", .{text_root}));
+    try c.matrix(try std.fmt.bufPrint(&top, "{s}lm_head", .{text_root}));
+    try c.hc(try std.fmt.bufPrint(&top, "{s}model.hyper_connection_mixer", .{text_root}), false);
     var stem: [128]u8 = undefined;
     for (0..config.layers) |i| {
-        const layer = try std.fmt.bufPrint(&stem, "language_model.model.layers.{d}", .{i});
+        const layer = try std.fmt.bufPrint(&stem, "{s}model.layers.{d}", .{ text_root, i });
         const has_tfq3 = if (tfq3) |t| (i < tfq3_files.max_layers and t.layers[i]) else false;
         try c.layer(layer, try config.kind(i), has_tfq3);
         if (config.ple[i]) {
             var buf: [160]u8 = undefined;
-            try c.ple(try std.fmt.bufPrint(&buf, "{s}.ple", .{layer}), config.ngram_shards, spelling, config.hidden / try config.ngramHeadCount());
+            const ple_stem = try std.fmt.bufPrint(&buf, "{s}.ple", .{layer});
+            const heads = try config.ngramHeadCount();
+            const count = if (layout == .per_head) heads else config.ngram_shards;
+            try c.ple(ple_stem, count, spelling, config.ple_dim / heads);
         }
     }
-    if (config.mtp.layers > 0) {
+    const has_mtp = config.mtp.layers > 0 and (!policy.allow_optional_mtp or mtpPresent(map.object));
+    if (has_mtp) {
         const root = mtpRoot(map.object);
         for ([_][]const u8{ "fc_embedding", "fc_hidden" }) |suffix| try c.proj(root, suffix);
         for ([_][]const u8{ "pre_fc_norm_embedding.weight", "pre_fc_norm_hidden.weight" }) |suffix| try c.part(root, suffix);
@@ -198,7 +327,13 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
         const mtp_tfq3 = if (tfq3) |t| t.mtp else false;
         for (0..config.mtp.layers) |i| try c.layer(try std.fmt.bufPrint(&stem, "{s}.layers.{d}", .{ root, i }), config.mtp.kinds[i], i == 0 and mtp_tfq3);
     }
-    return .{ .tensor_names = map.object.count(), .required_names = c.names, .shards = files.count() };
+    return .{
+        .tensor_names = map.object.count(),
+        .required_names = c.names,
+        .shards = files.count(),
+        .has_mtp = has_mtp,
+        .ngram_layout = layout,
+    };
 }
 
 test "admission takes NVIDIA's tensors/ shard folder and keeps the escape refusal" {
@@ -238,4 +373,50 @@ test "a shard may sit in a folder inside the model folder; escapes keep their re
         "tensors/nul.safetensors", // a reserved device stem
         "tensors/model.safetensors ", // trailing space
     }) |name| try std.testing.expect(!shardName(name));
+}
+
+test "strict admit stays language_model-only while admitHip takes top-level model.*/lm_head.* and plain shards" {
+    const a = std.testing.allocator;
+    var c = try @import("config.zig").parse(a, @embedFile("fixtures/config.json"));
+    defer c.deinit();
+    const bytes = @embedFile("fixtures/index.json");
+    const prefixed = try admit(a, bytes, &c);
+    try std.testing.expectEqual(prefixed, try admitHip(a, bytes, &c));
+    const bare_prefix = try std.mem.replaceOwned(u8, a, bytes, "\"language_model.", "\"");
+    defer a.free(bare_prefix);
+    const plain_ngram = try std.mem.replaceOwned(u8, a, bare_prefix, "ngram_embedding.shard_", "ngram_embedding.");
+    defer a.free(plain_ngram);
+    // strict admit (used by Metal) refuses top-level prefixes; admitHip admits them
+    try std.testing.expectError(error.MissingFlashTensor, admit(a, plain_ngram, &c));
+    try std.testing.expectEqual(prefixed, try admitHip(a, plain_ngram, &c));
+    // language_model.* checkpoints still require block_inject_weight even under admitHip
+    const no_inject = try std.mem.replaceOwned(u8, a, bytes, "layers.0.attn_hyper_connection.block_inject_weight.", "layers.0.attn_hyper_connection.other.");
+    defer a.free(no_inject);
+    try std.testing.expectError(error.MissingFlashTensor, admitHip(a, no_inject, &c));
+    // partial PLE constants (2 of 3) and unquantized PLE tables are refused under admitHip
+    const partial_consts = try std.mem.replaceOwned(u8, a, bytes, "ple_embedding.layer_multipliers", "ple_embedding.other");
+    defer a.free(partial_consts);
+    try std.testing.expectError(error.MissingFlashTensor, admitHip(a, partial_consts, &c));
+    const unquant_ple = try std.mem.replaceOwned(u8, a, plain_ngram, "ngram_embedding.0.scales", "ngram_embedding.0.other_s");
+    defer a.free(unquant_ple);
+    const unquant_ple2 = try std.mem.replaceOwned(u8, a, unquant_ple, "ngram_embedding.0.biases", "ngram_embedding.0.other_b");
+    defer a.free(unquant_ple2);
+    try std.testing.expectError(error.IncompleteFlashAffine, admitHip(a, unquant_ple2, &c));
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, plain_ngram, .{});
+    defer parsed.deinit();
+    const wm = parsed.value.object.get("weight_map").?.object;
+    try std.testing.expectEqualStrings("", try textRoot(wm));
+    try std.testing.expectEqualStrings("", ngramSpelling(wm));
+    const no_embed = try std.mem.replaceOwned(u8, a, plain_ngram, "\"model.embed_tokens.weight\"", "\"other.weight\"");
+    defer a.free(no_embed);
+    const parsed_no_embed = try std.json.parseFromSlice(std.json.Value, a, no_embed, .{});
+    defer parsed_no_embed.deinit();
+    try std.testing.expectError(error.MissingFlashTensor, textRoot(parsed_no_embed.value.object.get("weight_map").?.object));
+    // mixing prefixes or shard spellings is refused
+    const mixed_head = try std.mem.replaceOwned(u8, a, plain_ngram, "\"lm_head.", "\"language_model.lm_head.");
+    defer a.free(mixed_head);
+    try std.testing.expectError(error.MissingFlashTensor, admitHip(a, mixed_head, &c));
+    const mixed_shard = try std.mem.replaceOwned(u8, a, plain_ngram, "ngram_embedding.0.", "ngram_embedding.shard_0.");
+    defer a.free(mixed_shard);
+    try std.testing.expectError(error.MissingFlashTensor, admitHip(a, mixed_shard, &c));
 }
