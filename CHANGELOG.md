@@ -8,6 +8,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Kernel contract: adds exact sorted-combine/norm/tap comparisons and float64 BF16 SwiGLU bounds with planted controls for LFM2 (#1394). Thanks to @BlivionIaG.
 
+- Vulkan: split TFQ5 shader and weight-format modules while preserving the emitted shaders and public entry points (#6301).
+
+- Qwen3.6-35B-A3B on M1 to M4 Macs: `--mtp-drafts N` drafts with the checkpoint's own MTP head; drafted replies equal plain ones, token for token. Thanks to @jd-psgi.
+
+- Inkling 2 retains native reply handling with a custom chat template (#6062).
+
 - Tests: the paced-read copy test replays a recorded memory gauge, so it passes on hosts with little free memory (#6029). Thanks to @joshuaswarren.
 
 - Molmo3-4B has native host config and F32 tensor layout checks (#6292).
