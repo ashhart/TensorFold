@@ -38,7 +38,7 @@ pub const Gdn = struct {
         var arena: std.heap.ArenaAllocator = .init(a);
         defer arena.deinit();
         const mem = arena.allocator();
-        var text = try once(mem, source, "constexpr int NK = 16, NV = 48, DK = 128, DV = 128, TAPS = 4;", "constexpr int DK = 128, DV = 128, TAPS = 4;");
+        var text = try once(mem, source, "constexpr int NK = FLASHNEXT_NK, NV = FLASHNEXT_NV, DK = FLASHNEXT_DK, DV = FLASHNEXT_DV, TAPS = FLASHNEXT_TAPS;", "constexpr int DK = FLASHNEXT_DK, DV = FLASHNEXT_DV, TAPS = FLASHNEXT_TAPS;");
         text = try once(mem, text, "flashnext_gdn_chain(", "qwen4_gdn_chain(");
         text = try once(mem, text, "using tf_common::sigmoidf_;", "static __device__ __forceinline__ float sigmoidf_(float x) { const float e = expf(-fabsf(x)); return (x < 0 ? e : 1.0f) / (1.0f + e); }\nstatic __device__ __forceinline__ float siluf_(float x) { const float e = expf(-fabsf(x)); return (x < 0 ? x * e : x) / (1.0f + e); }");
         text = try once(mem, text, "const __nv_bfloat16* __restrict__ cw,", "const void* __restrict__ cw,");
