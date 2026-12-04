@@ -12,6 +12,7 @@ pub fn drawHost(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, 
     for (logits, 0..) |_, id| allowed += @intFromBool(mask.len == 0 or lanes.grammar.allows(mask, id));
     if (allowed == 0) return error.EmptyTokenMask;
     const k: usize = if (s.top_k == 0) allowed else @min(allowed, s.top_k);
+    if (k == allowed) return drawAll(gpa, logits, s, position, mask, allowed);
     const values = try gpa.alloc(f64, k);
     defer gpa.free(values);
     const ids = try gpa.alloc(u64, k);
@@ -31,6 +32,28 @@ pub fn drawHost(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, 
         ids[at] = id;
         filled = @min(filled + 1, k);
     }
+    return @intCast(try lanes.sampling.choose(gpa, values, ids, position, s));
+}
+
+/// Every allowed id is a candidate: one sort by logit, the lower id first on a tie, not an insertion per id.
+fn drawAll(gpa: std.mem.Allocator, logits: []const f32, s: lanes.Sampling, position: u64, mask: []const u32, n: usize) !u32 {
+    const ids = try gpa.alloc(u64, n);
+    defer gpa.free(ids);
+    var at: usize = 0;
+    for (logits, 0..) |word, id| {
+        if (mask.len != 0 and !lanes.grammar.allows(mask, id)) continue;
+        if (!std.math.isFinite(@as(f64, word))) return error.NonfiniteLogits;
+        ids[at] = id;
+        at += 1;
+    }
+    std.mem.sort(u64, ids, logits, struct {
+        fn before(l: []const f32, x: u64, y: u64) bool {
+            return l[x] > l[y] or (l[x] == l[y] and x < y);
+        }
+    }.before);
+    const values = try gpa.alloc(f64, n);
+    defer gpa.free(values);
+    for (values, ids) |*v, id| v.* = logits[id];
     return @intCast(try lanes.sampling.choose(gpa, values, ids, position, s));
 }
 
@@ -96,5 +119,21 @@ test "xpu mask: a keyed draw stays among the allowed ids and is the same each ti
         const a = try pick(gpa, &raw, s, pos, &mask);
         try std.testing.expect(lanes.grammar.allows(&mask, a));
         try std.testing.expectEqual(a, try pick(gpa, &raw, s, pos, &mask));
+    }
+}
+
+test "xpu mask: a draw over every allowed id is keyed, inside the mask, and fast on a full vocabulary" {
+    const gpa = std.testing.allocator;
+    const logits = try gpa.alloc(f32, 200_000);
+    defer gpa.free(logits);
+    for (logits, 0..) |*x, i| x.* = @floatFromInt((i * 7) % 2311);
+    const mask = try gpa.alloc(u32, 200_000 / 32 + 1);
+    defer gpa.free(mask);
+    @memset(mask, 0xAAAA_AAAA);
+    const s: lanes.Sampling = .{ .seed = 5, .temperature = 0.9 };
+    for (0..4) |pos| {
+        const a = try drawHost(gpa, logits, s, pos, mask);
+        try std.testing.expect(a % 2 == 1);
+        try std.testing.expectEqual(a, try drawHost(gpa, logits, s, pos, mask));
     }
 }
