@@ -1145,8 +1145,13 @@ form of the same row). A decision's `score` runs the prompt through a free state
 reads the last row: one widened logit per label and, with `mass`, its f64 logsumexp; a non-finite logit is refused. The
 card check compares every served row with an independent full sort over the logits of the forward driven directly (the
 best id is the forward's argmax), the tokens with logprobs on and off, four streams with logprobs against their solo
-runs, and the score hook against a direct scoring, also while a stream is live. Structured output (masks) and the
-packed `decide` hook are not served.
+runs, and the score hook against a direct scoring, also while a stream is live. Structured output is served from the
+same bf16 row (`xpu_mask.zig`): a masked row's greedy token is the largest allowed logit with ties to the lower id, a
+seeded one the keyed draw among the allowed ids; `first_masked` redraws the prompt's last row (kept under a grammar),
+and a window's rows take their own mask words. The card check runs a grammar-constrained stream against the same
+constraint applied over the forward's rows step by step, four streams with masks against their solo runs, and the packed
+`decide` hook (each branch scored as trunk then branch, no sharing of the trunk) against `score` over the same labels,
+logits bit for bit and the same argmax; a bad decision is refused with its problem before any work.
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
