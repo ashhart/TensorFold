@@ -169,13 +169,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const qwen_vision_host = b.addRunArtifact(b.addTest(.{ .root_module = host.family.import_table.get("qwen_hip_vision").? }));
     b.step("test-qwen-vision-hip-host", "Qwen HIP vision settings, layouts and memory admission without devices").dependOn(&qwen_vision_host.step);
     test_step.dependOn(&qwen_vision_host.step);
-    const vision_contract_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/tests/hip/contract_qwen_vision.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-        .link_libc = true,
-        .imports = &.{ .{ .name = "hip", .module = host.hip }, .{ .name = "core", .module = host.hip.import_table.get("core").? }, .{ .name = "qwen_hip_vision", .module = host.family.import_table.get("qwen_hip_vision").? } },
-    }) }));
+    const vision_contract_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/contract_qwen_vision.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "hip", .module = host.hip }, .{ .name = "core", .module = host.hip.import_table.get("core").? }, .{ .name = "qwen_hip_vision", .module = host.family.import_table.get("qwen_hip_vision").? } } }) }));
     b.step("test-qwen-vision-contract-host", "Qwen HIP contract references and wrappers without a device").dependOn(&vision_contract_host.step);
     test_step.dependOn(&vision_contract_host.step);
     b.step("test-draft-hip-host", "HIP draft source metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"draft sources:"} })).step);
