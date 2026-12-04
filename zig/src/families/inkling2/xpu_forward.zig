@@ -36,8 +36,8 @@ pub const Experts = struct {
 /// A picture's rows (BF16 on the card) that replace the call's embedded rows from `row`.
 pub const ImageRows = struct { row: u32, rows: u32, ptr: Ptr };
 
-/// A draft head's tap rows: a slot's four planes (before `visits`, then the final norm); `chains` bit i: chain i.
-pub const Taps = struct { base: u64, plane: usize, rows: u32, visits: [3]u32, chains: u32 = std.math.maxInt(u32) };
+/// A draft head's tap rows: a slot's four planes (`flat`: one chain's, from `base`); `chains` bit i: chain i.
+pub const Taps = struct { base: u64, plane: usize, rows: u32, visits: [3]u32, chains: u32 = std.math.maxInt(u32), flat: bool = false };
 
 /// Logits of `heads` rows from `head0` (none: the final mix alone); `stop` > 0 leaves the stream before visit stop - 1.
 pub const Head = struct { head0: u32 = 0, heads: u32 = 0, record: bool = false, stop: u32 = 0, images: []const ImageRows = &.{}, taps: ?Taps = null };
@@ -125,7 +125,7 @@ pub fn Forward(comptime Dev: type) type {
                 defer row += n;
                 if (tp.chains >> @intCast(i) & 1 == 0) continue;
                 if (n > tp.rows) return error.Inkling2Taps;
-                const dst = tp.base + (@as(usize, ch.slot) * 4 + tap) * tp.plane;
+                const dst = tp.base + ((if (tp.flat) 0 else @as(usize, ch.slot) * 4) + tap) * tp.plane;
                 try Dev.copy(s, p(dst), glue.at(src, row * h * 2), n * h * 2);
             }
         }

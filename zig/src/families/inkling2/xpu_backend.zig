@@ -152,8 +152,17 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         /// The rows a stream's last forward ran, from its tap window into its drafter (a stream that drafts).
         fn absorbRows(b: *Self, s: *const lanes.Stream, slot: u32, p0: u32, n: u32) !void {
             const d = b.p.drafter orelse return;
-            if (!s.drafts or n == 0 or n > dsp.win_rows) return;
-            try d.absorb(slot, p0, n, @ptrFromInt(d.st.window(slot, 0)), dsp.win_rows);
+            if (!s.drafts or n == 0) return;
+            if (n <= dsp.win_rows) return d.absorb(slot, p0, n, @ptrFromInt(d.st.window(slot, 0)), dsp.win_rows);
+            try d.absorbWide(slot, p0, n);
+        }
+
+        /// A prompt chunk wider than a window, of a stream that drafts: the drafter keeps its taps.
+        fn runWide(b: *Self, d: *Dsr, slot: u32, p0: u32, tokens: []const u32, head: fwd.Head) !void {
+            var tapped = head;
+            tapped.taps = d.wideTaps();
+            try F.run(b.p.k, b.p.stream, b.p.loaded.*, b.p.state, b.p.x, b.p.ex, &.{.{ .slot = slot, .p0 = p0, .tokens = tokens }}, tapped);
+            try d.keepWindow(slot, p0, @intCast(tokens.len));
         }
 
         /// The device's best ids of the first `out.len` logits rows of the last call.
@@ -267,7 +276,8 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
             try b.pictures(s, l, at, end, &pics);
             var head: fwd.Head = if (done) .{ .head0 = n - 1, .heads = 1 } else .{};
             head.images = pics.items;
-            try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, head);
+            const wide = if (b.p.drafter) |d| s.drafts and n > dsp.win_rows and d.prompt_rows >= n else false;
+            if (wide) try b.runWide(b.p.drafter.?, slot, at, prompt[at..end], head) else try b.run(&.{.{ .slot = slot, .p0 = at, .tokens = prompt[at..end] }}, head);
             try b.absorbRows(s, slot, at, n); // before a kept state is cut at the chunk's end
             if (done) {
                 var best: [1]u32 = undefined;

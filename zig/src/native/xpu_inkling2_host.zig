@@ -11,8 +11,8 @@ const Opened = run.open.Opened;
 const B = run.open.Backend;
 const DLane = run.dspark_lane.Lane(B, run.open.Dsr);
 
-/// Rows of one prompt chunk (X3's DPAS prompt path runs from 17 rows up).
-const prompt_rows: u32 = 64;
+/// Rows of one prompt chunk at most (the DPAS prompt path runs from 17 rows up); the open shares and fits them.
+const prompt_rows: u32 = 2048;
 
 /// One loaded model: the forward's setup, the lane backend over it, and the host that serves it.
 pub const Host = struct {
@@ -195,7 +195,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
     errdefer h.core.deinit();
     const kept = opened.slots - opened.streams;
     h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(opened.loaded.arena)) / 1e9, window, opened.streams, kept });
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows, .logprobs = served.vtable.first_row != null, .structures = served.vtable.first_masked != null });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = opened.rows, .logprobs = served.vtable.first_row != null, .structures = served.vtable.first_masked != null });
     if (o.vision) |v| {
         h.marker = .{opened.c.image_token};
         h.host.info_.vision = .{ .ctx = h, .prepare = prepare, .image_token = opened.c.image_token, .markers = &h.marker, .part_type = "image", .image_tokens = v.image_tokens, .max_images = v.max_images, .explain = run.vision_host.vision_image.problem };

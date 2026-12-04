@@ -81,6 +81,9 @@ pub fn Drafter(comptime Dev: type) type {
         from: [ds.max_slots]u32 = @splat(0),
         /// Host staging the card reads from and writes to: the anchor, then the block's tokens and chances.
         pin: [24]u32 = @splat(0),
+        /// The taps of a prompt chunk wider than a slot's window: four planes of `prompt_rows` rows (0: none).
+        prompt_taps: Ptr = null,
+        prompt_rows: u32 = 0,
 
         /// The drafter over `head` (its weights are the caller's) for `nslots` slots of `cap` tokens; scratch from `a`.
         pub fn init(gpa: std.mem.Allocator, ctx: *const Dev.Context, stream: Dev.Stream, fk: *const F.Kernels, image: []const u8, g: dsp.Geometry, target: Target, head: dw.Head, cap: u32, nslots: u32, a: anytype) !Self {
@@ -120,6 +123,31 @@ pub fn Drafter(comptime Dev: type) type {
                 .pml = try a.alloc(@as(usize, dsp.kv_heads) * splits * block * 3 * 2 * 4),
             };
             return .{ .ctx = ctx, .stream = stream, .fk = fk, .g = g, .k = k, .head = head, .st = st, .t = target, .b = b };
+        }
+
+        /// The taps of a prompt chunk wider than a window: its four planes from `prompt_taps`, whatever its slot.
+        pub fn wideTaps(d: *const Self) fwd.Taps {
+            const plane = @as(usize, d.prompt_rows) * d.g.hidden * 2;
+            return .{ .base = @intFromPtr(d.prompt_taps), .plane = plane, .rows = d.prompt_rows, .visits = d.g.tap_ids[0..3].*, .flat = true };
+        }
+
+        /// Rows [p0, p0 + n) of a wide chunk's taps into the rings, a window's rows at a time.
+        pub fn absorbWide(d: *Self, slot: u32, p0: u32, n: u32) !void {
+            var off: u32 = 0;
+            while (off < n) : (off += rows_max) {
+                try d.absorb(slot, p0 + off, @min(rows_max, n - off), at(d.prompt_taps, @as(usize, off) * d.g.hidden * 2), d.prompt_rows);
+            }
+        }
+
+        /// The rows of a wide chunk's last window into the slot's tap window, as a chunk of that window leaves them.
+        pub fn keepWindow(d: *Self, slot: u32, p0: u32, n: u32) !void {
+            const row = @as(usize, d.g.hidden) * 2;
+            const last = (n - 1) / rows_max * rows_max;
+            for (0..dsp.taps) |t| {
+                const from = at(d.prompt_taps, (t * d.prompt_rows + last) * row);
+                try Dev.copy(d.stream, p(d.st.window(slot, @intCast(t))), from, (n - last) * row);
+            }
+            d.st.tapped(slot, p0 + last, n - last);
         }
 
         pub fn deinit(d: *Self) void {
