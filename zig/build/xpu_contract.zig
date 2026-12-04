@@ -73,7 +73,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     // one inventory for generation, the prebuilt copy and the embedded module: a mismatch fails a host test
-    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "inkling2_glue", "inkling2_glue_tiny", "contract_inkling2_glue_upstream", "contract_inkling2_glue_c_sum", "contract_inkling2_glue_c_round", "contract_inkling2_glue_c_recip", "contract_inkling2_glue_c_tie", "contract_inkling2_glue_c_slice", "contract_probe_glue", "contract_inkling2_glue_c_fold", "contract_inkling2_glue_c_math", "inkling2_experts", "contract_inkling2_experts_upstream", "contract_inkling2_experts_controls", "contract_inkling2_experts_probe", "contract_inkling2_experts_act_round", "contract_inkling2_experts_act_trunc", "contract_inkling2_experts_act_mid", "contract_inkling2_experts_combine", "contract_inkling2_experts_scatter", "inkling2_loop", "contract_inkling2_loop_upstream", "contract_probe_loop", "contract_inkling2_loop_c_sum", "contract_inkling2_loop_c_part", "contract_inkling2_loop_c_block", "contract_inkling2_loop_c_round", "contract_inkling2_loop_c_recip", "contract_inkling2_loop_c_score", "contract_inkling2_loop_c_state", "contract_inkling2_loop_c_term", "contract_inkling2_loop_c_math", "contract_inkling2_loop_c_cr0" };
+    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt", "inkling2_glue", "inkling2_glue_tiny", "contract_inkling2_glue_upstream", "contract_inkling2_glue_c_sum", "contract_inkling2_glue_c_round", "contract_inkling2_glue_c_recip", "contract_inkling2_glue_c_tie", "contract_inkling2_glue_c_slice", "contract_probe_glue", "contract_inkling2_glue_c_fold", "contract_inkling2_glue_c_math", "inkling2_experts", "contract_inkling2_experts_upstream", "contract_inkling2_experts_controls", "contract_inkling2_experts_probe", "contract_inkling2_experts_act_round", "contract_inkling2_experts_act_trunc", "contract_inkling2_experts_act_mid", "contract_inkling2_experts_combine", "contract_inkling2_experts_scatter", "inkling2_loop", "contract_inkling2_loop_upstream", "contract_probe_loop", "contract_inkling2_loop_c_sum", "contract_inkling2_loop_c_part", "contract_inkling2_loop_c_block", "contract_inkling2_loop_c_round", "contract_inkling2_loop_c_recip", "contract_inkling2_loop_c_score", "contract_inkling2_loop_c_state", "contract_inkling2_loop_c_term", "contract_inkling2_loop_c_math", "contract_inkling2_loop_c_cr0", "inkling2_dspark", "contract_inkling2_dspark_upstream", "contract_probe_dspark", "contract_inkling2_dspark_c_sum", "contract_inkling2_dspark_c_add", "contract_inkling2_dspark_c_silu", "contract_inkling2_dspark_c_gate", "contract_inkling2_dspark_c_tie", "contract_inkling2_dspark_c_merge", "contract_inkling2_dspark_c_math" };
     if (prebuilt) |dir| {
         for (embedded) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
@@ -149,6 +149,16 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const contract_inkling2_loop_c_term align(8) = @embedFile("contract_inkling2_loop_c_term.bin").*;
         \\pub const contract_inkling2_loop_c_math align(8) = @embedFile("contract_inkling2_loop_c_math.bin").*;
         \\pub const contract_inkling2_loop_c_cr0 align(8) = @embedFile("contract_inkling2_loop_c_cr0.bin").*;
+        \\pub const inkling2_dspark align(8) = @embedFile("inkling2_dspark.bin").*;
+        \\pub const contract_inkling2_dspark_upstream align(8) = @embedFile("contract_inkling2_dspark_upstream.bin").*;
+        \\pub const contract_probe_dspark align(8) = @embedFile("contract_probe_dspark.bin").*;
+        \\pub const contract_inkling2_dspark_c_sum align(8) = @embedFile("contract_inkling2_dspark_c_sum.bin").*;
+        \\pub const contract_inkling2_dspark_c_add align(8) = @embedFile("contract_inkling2_dspark_c_add.bin").*;
+        \\pub const contract_inkling2_dspark_c_silu align(8) = @embedFile("contract_inkling2_dspark_c_silu.bin").*;
+        \\pub const contract_inkling2_dspark_c_gate align(8) = @embedFile("contract_inkling2_dspark_c_gate.bin").*;
+        \\pub const contract_inkling2_dspark_c_tie align(8) = @embedFile("contract_inkling2_dspark_c_tie.bin").*;
+        \\pub const contract_inkling2_dspark_c_merge align(8) = @embedFile("contract_inkling2_dspark_c_merge.bin").*;
+        \\pub const contract_inkling2_dspark_c_math align(8) = @embedFile("contract_inkling2_dspark_c_math.bin").*;
         \\pub const inkling2_upstream align(8) = @embedFile("contract_inkling2_upstream.bin").*;
         \\pub const inkling2_controls align(8) = @embedFile("contract_inkling2_controls.bin").*;
         \\pub const contract_probe align(8) = @embedFile("contract_probe.bin").*;
@@ -294,6 +304,16 @@ const contract_images = [_]Source{
     .{ .name = "contract_inkling2_loop_c_term", .path = "zig/kernels/xpu/contract_inkling2_loop_controls.cl", .inputs = &.{ink2 ++ "loop.cl"}, .options = cr ++ " -DFAULT_TERM" },
     .{ .name = "contract_inkling2_loop_c_math", .path = "zig/kernels/xpu/contract_inkling2_loop_controls.cl", .inputs = &.{ink2 ++ "loop.cl"}, .options = cr ++ " -DFAULT_MATH" },
     .{ .name = "contract_inkling2_loop_c_cr0", .path = "zig/kernels/xpu/contract_inkling2_loop_controls.cl", .inputs = &.{ink2 ++ "loop.cl"}, .options = cr ++ " -DFAULT_CR0" },
+    .{ .name = "inkling2_dspark", .path = ink2 ++ "dspark.cl", .options = cr },
+    .{ .name = "contract_inkling2_dspark_upstream", .path = "zig/kernels/xpu/contract_inkling2_dspark_upstream.cl", .options = cr },
+    .{ .name = "contract_probe_dspark", .path = "zig/kernels/xpu/contract_probe_dspark.cl", .inputs = &.{ink2 ++ "dspark.cl"}, .options = cr },
+    .{ .name = "contract_inkling2_dspark_c_sum", .path = "zig/kernels/xpu/contract_inkling2_dspark_controls.cl", .inputs = &.{ink2 ++ "dspark.cl"}, .options = cr ++ " -DFAULT_SUM" },
+    .{ .name = "contract_inkling2_dspark_c_add", .path = "zig/kernels/xpu/contract_inkling2_dspark_controls.cl", .inputs = &.{ink2 ++ "dspark.cl"}, .options = cr ++ " -DFAULT_ADD" },
+    .{ .name = "contract_inkling2_dspark_c_silu", .path = "zig/kernels/xpu/contract_inkling2_dspark_controls.cl", .inputs = &.{ink2 ++ "dspark.cl"}, .options = cr ++ " -DFAULT_SILU" },
+    .{ .name = "contract_inkling2_dspark_c_gate", .path = "zig/kernels/xpu/contract_inkling2_dspark_controls.cl", .inputs = &.{ink2 ++ "dspark.cl"}, .options = cr ++ " -DFAULT_GATE" },
+    .{ .name = "contract_inkling2_dspark_c_tie", .path = "zig/kernels/xpu/contract_inkling2_dspark_controls.cl", .inputs = &.{ink2 ++ "dspark.cl"}, .options = cr ++ " -DFAULT_TIE" },
+    .{ .name = "contract_inkling2_dspark_c_merge", .path = "zig/kernels/xpu/contract_inkling2_dspark_controls.cl", .inputs = &.{ink2 ++ "dspark.cl"}, .options = cr ++ " -DFAULT_MERGE" },
+    .{ .name = "contract_inkling2_dspark_c_math", .path = "zig/kernels/xpu/contract_inkling2_dspark_controls.cl", .inputs = &.{ink2 ++ "dspark.cl"}, .options = cr ++ " -DFAULT_MATH" },
     .{ .name = "contract_inkling2_controls", .path = "zig/kernels/xpu/contract_inkling2_controls.cl", .inputs = &.{ ink2 ++ "attention_common.h", ink2 ++ "attention_body.h", ink2 ++ "attention_fold.h" }, .options = cr },
     .{ .name = "contract_probe", .path = "zig/kernels/xpu/contract_probe.cl", .inputs = &.{ ink2 ++ "attention.cl", ink2 ++ "attention_common.h", ink2 ++ "attention_body.h", ink2 ++ "attention_fold.h" }, .options = cr },
     .{ .name = "contract_probe_glue", .path = "zig/kernels/xpu/contract_probe_glue.cl", .inputs = &.{ ink2 ++ "glue.cl", ink2 ++ "glue_common.h", ink2 ++ "glue_mix.h", ink2 ++ "glue_conv.h", ink2 ++ "glue_pick.h", ink2 ++ "glue_dense.h", ink2 ++ "glue_proj.h" }, .options = cr },
