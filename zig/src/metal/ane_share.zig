@@ -1,6 +1,4 @@
-//! A family's Neural Engine share of a prompt pass: per-layer fp16 programs over column slices, run by a worker thread.
-//! qwen27's ane_mlp.zig owns its checkpoint dequant and MIL choice; this file owns programs, requests, surfaces,
-//! the GPU<->worker event dance and the admission accounting. Another family (lfm3) supplies its own layer builder.
+//! A family's Neural Engine share of a prompt pass; this file owns programs, surfaces, the event dance and admission.
 const std = @import("std");
 const mtl = @import("metal.zig");
 const ane = mtl.ane;
@@ -22,8 +20,7 @@ pub const Shape = struct {
     weights: u64,
 };
 
-/// A family's per-layer program builder: `make(ctx, thread, layer)` returns the compiled program.
-/// `thread` picks a per-thread scratch slot (build_threads of them run in parallel).
+/// Per-layer program builder: `make(ctx, thread, layer)`; `thread` picks a build_threads scratch slot.
 pub const Maker = *const fn (ctx: *anyopaque, thread: usize, layer: usize) anyerror!ane.Program;
 
 pub const Share = struct {

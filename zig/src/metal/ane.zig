@@ -163,10 +163,7 @@ pub fn mlpSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize, w
     , .{ .h = h, .s = s, .c = c, .c2 = 2 * c, .w1 = w1, .w2 = w2 });
 }
 
-/// MIL for the projection half of an MLP column slice: gu = W1 x, output gate and up raw [1, 2c, 1, s].
-/// The product silu(gate)*up runs on the GPU in fp32: a fp16 product overflows far below the fp16 range
-/// of its factors. A family merges the activated columns into its scratch and runs the down projection
-/// itself when its projections cannot take a column range.
+/// MIL for an MLP column slice's projection half: gu = W1 x raw [1, 2c, 1, s]; the fp32 product runs on the GPU.
 pub fn gateUpSlice(a: std.mem.Allocator, h: usize, c: usize, s: usize, w1: usize) ![]u8 {
     return std.fmt.allocPrint(a,
         \\program(1.3)
