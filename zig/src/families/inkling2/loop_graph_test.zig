@@ -89,6 +89,26 @@ test "Inkling static graphs replay across positions and mark the newest rewind m
     try t.expectEqual(@as(usize, 5), rec.began);
 }
 
+test "Inkling static graphs retain the other lane's executable when alternating slots" {
+    rec.reset();
+    var d = rec.driver();
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var f: fixture.Fixture = undefined;
+    try f.init(&d);
+    defer f.deinit();
+    f.model.graphs.static_replay = true;
+    for ([_]usize{ 0, 1, 0, 1 }, 0..) |slot, step| {
+        var frame = fixture.frame(&.{1}, 4096 + step);
+        frame.parts[0].slot = slot;
+        const want = try direct(&f, s, &frame, true);
+        rec.executed = .{};
+        try round.runPrepared(&f.model, &f.kernels, s, &frame, 0, 1, true);
+        try compare(&want);
+    }
+    try t.expectEqual(@as(usize, 2), rec.began);
+    try t.expectEqual(@as(usize, 4), rec.launches);
+}
+
 test "Inkling decode graph refresh keeps live cache pointers and target tap copies current" {
     rec.reset();
     var d = rec.driver();
