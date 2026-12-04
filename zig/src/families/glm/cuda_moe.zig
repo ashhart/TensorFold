@@ -33,6 +33,7 @@ pub const Scratch = struct {
     pick: u64, // i32 [rows][top_k + 1]
     wts: u64, // fp32 [rows][top_k + 1]
     plan: cuda.grouped.Plan,
+    remapped_picks: struct { ptr: u64, len: usize } = .{ .ptr = 0, .len = 0 }, // i32 [rows][top_k + 1], separate from the plan and expert activations
     eact: u64, // bf16 [rows (top_k + 1)][width]
     ey: u64, // [rows][top_k + 1][dims]: fp32, bf16 in a prompt chunk
     sgu: u64, // bf16 [rows][2 shared]
@@ -103,10 +104,12 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
         const grouped = if (prompt and rows >= cuda.tfq3.Prompt.min_rows and !tl.has_tfq4) k.tfq3_prompt else null;
         var picks_ptr = s.pick;
         if (tl.expert_first != 0 or tl.experts < l.count) {
+            const pairs = rows * slots;
+            if (grouped != null and pairs > s.remapped_picks.len) return error.Tfq3ScratchNotReserved;
+            // Grouped routing reads these picks while it writes plan.members.
+            picks_ptr = if (grouped != null) s.remapped_picks.ptr else s.plan.members;
             try stream.d.check(stream.d.api.cuMemsetD8Async(s.ey, 0, rows * slots * d * 4, stream.handle), "cuMemsetD8Async");
-            // A grouped launch writes its own plan members; the unused expert activation scratch holds remapped picks.
-            picks_ptr = if (grouped != null) s.eact else s.plan.members;
-            try cuda.tfq3_tp.remapOwnPicks(tk, stream, s.pick, picks_ptr, rows * slots, tl.expert_first, tl.experts);
+            try cuda.tfq3_tp.remapOwnPicks(tk, stream, s.pick, picks_ptr, pairs, tl.expert_first, tl.experts);
         }
         if (grouped) |kernels| return kernels.run(tk.fwht_x, k.experts.router, stream, tl, s.plan, .{
             .xrot = (tk.xrot orelse return error.Tfq3ScratchNotReserved).ptr,
@@ -114,8 +117,8 @@ pub fn body(k: Kernels, stream: cuda.Stream, l: Layer, s: Scratch, x: u64, x_str
             .act_rot = (tk.act_rot orelse return error.Tfq3ScratchNotReserved).ptr,
             .act_rot_elems = tk.act_rot_elems,
         }, .{
-            .x = x,
-            .x_stride = x_stride,
+            .x_bf16 = x,
+            .x_stride_bf16 = x_stride,
             .picks = picks_ptr,
             .pick_stride = @intCast(slots),
             .out = s.ey,
