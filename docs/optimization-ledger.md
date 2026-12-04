@@ -452,6 +452,8 @@ below; these are estimates for planning a port, not results.
 14. **CUDA graphs for decode and verify.** Each decode or verify shape is captured once and replayed, which removes the
     host's launch cost from every step. `TENSORFOLD_GEMMA4_GRAPHS=0` (and the same switch for Kolibri, Spark
     and Dory) keeps those eager. GLM's capture is [#2279] (open), for [#1490].
+    Inkling 2 Mini on CUDA refreshes captured arguments by default. `TF_INKLING_STATIC_GRAPH=1` replays a cached
+    decode graph while its shape and buffer addresses match. The ordinary eager fallback still applies.
 
 15. **MTP drafts.** The checkpoint's own MTP head drafts tokens that the target verifies in one pass, with the same
     replies as serial decode. `--mtp-drafts` and `--mtp-confidence` size the drafts on Nemotron and GLM.

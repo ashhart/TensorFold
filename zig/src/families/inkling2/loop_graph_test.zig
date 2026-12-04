@@ -46,6 +46,49 @@ test "Inkling decode graph records the real 48-visit round in direct order with 
     }
 }
 
+test "Inkling static graphs replay across positions and mark the newest rewind mode" {
+    rec.reset();
+    var d = rec.driver();
+    const s: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var f: fixture.Fixture = undefined;
+    try f.init(&d);
+    defer f.deinit();
+    f.model.graphs.static_replay = true;
+    const widths: []const usize = &.{ 3, 5 };
+    for ([_]usize{ 2047, 8191, 16383, 16384 }, 0..) |pos, step| {
+        const frame = fixture.frame(widths, pos);
+        const record = step != 2;
+        const want = try direct(&f, s, &frame, record);
+        for (frame.parts[0..frame.streams]) |part| f.model.recorded[part.slot] = !record;
+        rec.executed = .{};
+        try round.runPrepared(&f.model, &f.kernels, s, &frame, 0, frame.rows, record);
+        try compare(&want);
+        for (frame.parts[0..frame.streams]) |part| try t.expectEqual(record, f.model.recorded[part.slot]);
+    }
+    try t.expectEqual(@as(usize, 2), rec.began);
+    try t.expectEqual(@as(usize, 0), rec.updates);
+    try t.expectEqual(@as(usize, 4), rec.launches);
+    const frame = fixture.frame(widths, 16385);
+    f.model.s.logits += 0x1000;
+    const want = try direct(&f, s, &frame, true);
+    rec.executed = .{};
+    try round.runPrepared(&f.model, &f.kernels, s, &frame, 0, frame.rows, true);
+    try compare(&want);
+    try t.expectEqual(@as(usize, 3), rec.began);
+    f.model.s.hidden += 0x2000;
+    const moved = try direct(&f, s, &frame, true);
+    rec.executed = .{};
+    try round.runPrepared(&f.model, &f.kernels, s, &frame, 0, frame.rows, true);
+    try compare(&moved);
+    try t.expectEqual(@as(usize, 4), rec.began);
+    f.model.slots[frame.parts[0].slot].backup.ptr += 0x3000;
+    const rewind = try direct(&f, s, &frame, true);
+    rec.executed = .{};
+    try round.runPrepared(&f.model, &f.kernels, s, &frame, 0, frame.rows, true);
+    try compare(&rewind);
+    try t.expectEqual(@as(usize, 5), rec.began);
+}
+
 test "Inkling decode graph refresh keeps live cache pointers and target tap copies current" {
     rec.reset();
     var d = rec.driver();
