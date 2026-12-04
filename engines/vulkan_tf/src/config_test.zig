@@ -420,3 +420,66 @@ test "loadFromGguf Llama-3, Qwen2.5, Qwen3, Gemma2, Gemma3, Mistral, Mixtral, Qw
     try std.testing.expectEqual(@as(usize, 1024), hf_cfg.hidden_size);
     try std.testing.expect(!hf_cfg.rope_interleaved);
 }
+
+test "config refuses unusable MoE expert dims" {
+    const a = std.testing.allocator;
+    const cache_dir = try os.getCacheDir(a);
+    defer a.free(cache_dir);
+    os.ensureDir(a, cache_dir);
+    const path = try std.fs.path.join(a, &.{ cache_dir, "vktf_moe_dims_test.gguf" });
+    defer a.free(path);
+    defer deleteTempFile(a, path);
+
+    const base_kvs = [_]TestGgufEntry{
+        .{ .key = "general.architecture", .val = .{ .str = "qwen3moe" } },
+        .{ .key = "qwen3moe.block_count", .val = .{ .u32_v = 2 } },
+        .{ .key = "qwen3moe.embedding_length", .val = .{ .u32_v = 2048 } },
+        .{ .key = "qwen3moe.feed_forward_length", .val = .{ .u32_v = 6144 } },
+        .{ .key = "qwen3moe.expert_feed_forward_length", .val = .{ .u32_v = 768 } },
+        .{ .key = "qwen3moe.attention.head_count", .val = .{ .u32_v = 32 } },
+        .{ .key = "qwen3moe.attention.head_count_kv", .val = .{ .u32_v = 4 } },
+        .{ .key = "qwen3moe.vocab_size", .val = .{ .u32_v = 151936 } },
+        .{ .key = "qwen3moe.expert_count", .val = .{ .u32_v = 8 } },
+    };
+
+    // A routed-expert count of zero dispatches a router with top_k = 0.
+    var kvs: [base_kvs.len + 1]TestGgufEntry = undefined;
+    @memcpy(kvs[0..base_kvs.len], &base_kvs);
+    kvs[base_kvs.len] = .{ .key = "qwen3moe.expert_used_count", .val = .{ .u32_v = 0 } };
+    try writeSyntheticGguf(a, path, &kvs, &.{});
+    try std.testing.expectError(error.InvalidMetadata, ModelConfig.loadAuto(a, path));
+
+    // More experts per token than routed experts indexes past the router output.
+    kvs[base_kvs.len] = .{ .key = "qwen3moe.expert_used_count", .val = .{ .u32_v = 16 } };
+    try writeSyntheticGguf(a, path, &kvs, &.{});
+    try std.testing.expectError(error.InvalidMetadata, ModelConfig.loadAuto(a, path));
+
+    // In-range is accepted.
+    kvs[base_kvs.len] = .{ .key = "qwen3moe.expert_used_count", .val = .{ .u32_v = 2 } };
+    try writeSyntheticGguf(a, path, &kvs, &.{});
+    const good = try ModelConfig.loadAuto(a, path);
+    try std.testing.expectEqual(@as(usize, 2), good.num_experts_per_tok);
+
+    // The same guard applies to HF config.json MoE models.
+    const hf_dir = try std.fs.path.join(a, &.{ cache_dir, "vktf_moe_dims_hf" });
+    defer a.free(hf_dir);
+    os.ensureDir(a, hf_dir);
+    const hf_cfg_path = try std.fs.path.join(a, &.{ hf_dir, "config.json" });
+    defer a.free(hf_cfg_path);
+    defer deleteTempFile(a, hf_cfg_path);
+    const hf_head =
+        \\{"model_type":"qwen3_moe","hidden_size":1024,"intermediate_size":2816,"num_hidden_layers":4,"vocab_size":32000,"num_attention_heads":8,"num_key_value_heads":4,"num_experts":8,"num_experts_per_tok":
+    ;
+    const hf_tail = "}";
+    for ([_]struct { tok: usize, ok: bool }{ .{ .tok = 0, .ok = false }, .{ .tok = 16, .ok = false }, .{ .tok = 2, .ok = true } }) |case| {
+        const json = try std.fmt.allocPrint(a, "{s}{d}{s}", .{ hf_head, case.tok, hf_tail });
+        defer a.free(json);
+        try os.writeFile(a, hf_cfg_path, json);
+        if (case.ok) {
+            const hf_good = try ModelConfig.loadAuto(a, hf_dir);
+            try std.testing.expectEqual(case.tok, hf_good.num_experts_per_tok);
+        } else {
+            try std.testing.expectError(error.InvalidConfig, ModelConfig.loadAuto(a, hf_dir));
+        }
+    }
+}

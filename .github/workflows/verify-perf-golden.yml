@@ -88,4 +88,6 @@ jobs:
             -f context="ci/perf-golden-hash" \
             -f description="$desc" \
             -f target_url="$RUN_URL" >/dev/null
-          [ "$ok" = "1" ]
+          # The verdict is the commit status on the PR head above. This job runs as workflow_run on main, so its own
+          # check run lands on main's commit; failing it would mark main red for one PR's receipt.
+          exit 0

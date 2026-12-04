@@ -271,7 +271,11 @@ reports the setting's own value, does not count as logging.
 | `TF_COOP_SPLIT` | release, tool, test | other |
 | `TF_COST_KEY_TRACE` | release, tool, test | logs |
 | `TF_CUDA_CARVEOUT` | release, tool, test | other |
+| `TF_CUDA_CARVEOUT_KEY` | release, tool, test | other |
+| `TF_CUDA_CARVEOUT_KEY_FILE` | release, tool, test | loads |
 | `TF_CUDA_CARVEOUT_MIB` | release, tool, test | other |
+| `TF_CUDA_CARVEOUT_SOCKET` | release, tool, test | loads |
+| `TF_CUDA_CARVEOUT_SOURCE` | release, tool, test | other |
 | `TF_CUDA_DEVICE` | release, tool, test | other |
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
@@ -600,6 +604,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_DSEL` | release, tool, test | other |
 | `TF_GLM_EXPERT_FORM` | release, tool, test | other |
 | `TF_GLM_GATHER_POST` | release, tool, test | other |
+| `TF_GLM_GRAPHS` | release, tool, test | other |
 | `TF_GLM_HEAD_BITS` | release, tool, test | other |
 | `TF_GLM_HOST_CACHE` | release, tool, test | other |
 | `TF_GLM_INDEX_CUDA` | release, tool, test | other |
@@ -762,6 +767,7 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN35_CHUNK_SOLO` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
+| `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
 | `TF_QWEN_GRAPH_STATS` | release, tool, test | logs |
@@ -777,6 +783,7 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN_LAZY_SAVE_VERIFY` | release, tool, test | other |
 | `TF_QWEN_PDL` | release, tool, test | other |
 | `TF_QWEN_POOL_LOG` | release, tool, test | logs |
+| `TF_QWEN_PROMPT_COOP` | release, tool, test | other |
 | `TF_QWEN_PROMPT_SPLITK` | release, tool, test | other |
 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | release, tool, test | other |
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |

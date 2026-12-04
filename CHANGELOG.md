@@ -4,6 +4,110 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.6-35B-A3B on M1 to M4 Macs: `--mtp-drafts N` drafts with the checkpoint's own MTP head; drafted replies equal plain ones, token for token. Thanks to @jd-psgi.
+
+- Inkling 2 retains native reply handling with a custom chat template (#6062).
+
+- Tests: the paced-read copy test replays a recorded memory gauge, so it passes on hosts with little free memory (#6029). Thanks to @joshuaswarren.
+
+- Molmo3-4B has native host config and F32 tensor layout checks (#6292).
+
+- `pull` and `start` name the path and the setting (HF_HUB_CACHE, HF_HOME or the default) when part of the model cache folder is a file, instead of a bare NotDir.
+
+- macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
+
+- `--learn`: servers sharing one learned directory take turns writing it instead of tearing its index, and an index from another format version stops startup with its directory named and its files kept. Stop strings of emoji or CJK characters are now caught when a tokenizer spells them one byte per token.
+
+- Request limits in `/v1/models` (`capabilities.limits`), the startup banner, and `serve --check-request FILE`, a dry run that answers with the server's exact refusal.
+
+- Inkling 2 Small EXL3 on Metal: native serving with the lane engine, prompt-cache snapshots and multi-stream batching, with refusals before load. Thanks @trozzelle.
+
+- Safetensors shards with malformed headers or tensor entries now return InvalidCheckpoint instead of crashing in the mlx and Vulkan loaders (#6101).
+
+- **Qwen4-MoE (day 0):** checkpoints with transformers' official `qwen4_moe` model type are served as Flash Next, which they are under a new name (#6263).
+
+- Fixed integer overflow panics and out-of-bounds reads when decoding crafted images or packing patches with extreme dimensions (#6120).
+
+- Malformed tokenizer.json files now return a clear error instead of panicking the loader in both the Vulkan and MLX engines (#6109).
+
+- Pack-cache readers now reject file offsets and lengths whose checked sums would wrap u64 before forming buffer views (#6102).
+
+- **Qwen4 (day 0):** released Qwen4 dense checkpoints are admitted: no lexical layers, the vision tower and MTP layers left unread, multi-axis RoPE keys accepted for text (plain RoPE exactly) (#6262).
+
+- CI: compile fast CUDA family/living host test modules in debug, fix a test use-after-free in `cuda_prefix_fault_test.zig`, and deflake `message_starts_proof_test.zig` (#6236).
+
+- hip tests: the inert lane fixtures hold the draft KV that facts() now reads (#6018). Thanks to @joshuaswarren.
+
+- Refuse malformed model.safetensors.index.json files cleanly instead of panicking when opening mlx checkpoints (#6121).
+
+- Speed up host CI by running `glm-index-emulate` on cooperative single-thread fibers, parallelizing assembled Metal linting, and compiling fast host unit tests in debug (#6242)
+
+- Vulkan config loaders now reject routed-expert models whose per-token expert count is zero or exceeds the number of routed experts (#6138).
+
+- GLM-5.3-Flash on CUDA: `TF_GLM_GRAPHS=1` (opt-in, set on every rank) replays verify windows, one stream's and several streams' shared ones, as CUDA graphs keyed on every host value their launches take, with the same replies as eager; windows under `TF_GLM_PROF`, with image rows or DFlash2's taps, and prompt chunks stay eager, and with it unset every pass runs eagerly as before (#2279, part of #1490). Thanks to @atakann.
+
+- Fixed a server panic when request JSON numbers (top_k, max_tokens) exceed u32 range; out-of-range values are now clamped or skipped (#6117).
+
+- CI: batch 300 ms keep-alive probes in `test-golden`, share Metal inventory and kernel-contract host test compiles, and consolidate serial `zig build` workflow steps (#6205).
+
+- feat(hip): Inkling 2's short convolutions, rewind and router under named baselines (#5809). Thanks to @AbrahamCete.
+
+
+
+- Serial comparison summaries in the concurrent benchmark now count each level's own distinct reference pairs, so one-stream rows no longer inherit another seed's (#6209).
+
+- Metal: Qwen3.8-27B's startup memory warning counts reclaimable macOS pages and only suggests smaller settings when an estimate is below the current one; otherwise it says the settings fit and the pressure is elsewhere (#2886). Thanks to @garvrao80.
+
+- mlx_tf: the largest source files except model.zig are split below 600 lines; code moves only.
+
+
+
+- GLM-5.3-Flash on Metal: MTP embedding and preparation norms are fused, single-Mac greedy 4-bit/64 heads combine projection with argmax, and single-stream drafting reuses absorbed queries and indexer weights while preserving served tokens (#4254). Thanks to @gilby.
+
+- `engines/vulkan_tf`: `server.zig` split into modules under 600 lines (moves only).
+
+- CUDA: opt-in lossless ByteHinge embedding storage for Qwen3.8-27B NVFP4 (#6086). Thanks to @Maharajahu.
+
+- DFlash: a drafter config that omits `num_target_layers` takes the admitted target's layer count instead of being refused.
+
+
+
+- CI: cache stat-validated running-binary SHA-256 in file_identity, deduplicate test-host shards, and speed up dsv41/glm host gates (#6189)
+
+- Tests: chat templates keep earlier turns' bytes when a turn is added, apart from each template's declared history edit (Qwen3.8, LFM2, Dory, GLM and others).
+
+- Tests: drafted replies replayed from a kept state or handed back mid-reply never loop, stall or re-verify kept rows, on the MTP and DFlash2 paths.
+
+- Inkling 2 Mini EXL3 on M5 Metal: with the default fast profile, prompts over 256 rows on checkpoints with 4-bit (K=4) expert layers give the right tokens again — the 2D-tiled and SLC prefill read K=4 trellis words on 8-bit instead of 16-bit boundaries and corrupted every reply (#6113, fixes #6112).
+
+- Team Drift step 1: hand a kept prompt state to another session of the same model (#2349) (#5729). Thanks to @ThinkOffApp.
+
+- CI: the perf golden-hash check reports on the PR's own status only, instead of also marking main's commit red.
+
+- Tests: the GLM page-disk same-size rewrite test sets a later modification time explicitly, so it no longer flakes on Windows.
+
+- CUDA (GB10): `TF_CUDA_CARVEOUT_SOURCE=daemon` takes the display carveout from a display-memory daemon that lends it in 2 MiB slices, for a box whose driver refuses a DRM dumb buffer; `drm` stays the default, nothing changes with the carveout off, and a daemon that does not answer, a refused claim or a bad key file stops the load with the cause named (#2762, closes #2747). Thanks to @bertholomus.
+
+- CI: a performance receipt committed after the commit it measured passes when only `docs/receipts/` changed since.
+
+- CI: compile-only CUDA/DeepSeek checks use debug mode, host shards deduplicate aggregate children, and `server_tests` runs across 4 parallel shards without 90s idle stalls (#6198).
+
+- Ergo on Metal follows its reference's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
+
+- inkling2 cuda: Mini's prompt experts stage their inputs once a block, same bits (stacked on #5929 and #5912) (#5975). Thanks to @jschmied.
+
+- `engines/vulkan_tf`: `gpu.zig` and `kernels_ergo.zig` split into files under 600 lines (moves only).
+
+- `engines/vulkan_tf`: Ergo checkpoints whose config sets `global_attention_scale` to null now load (every published Ergo config does) instead of being refused.
+
+- HIP: dense Qwen 3.5-family ModelOpt NVFP4 and FP8 checkpoints, refused before, load with their codes and E4M3 scales kept as stored (a group scale widens exactly to BF16 at read) and run on their own product kernels, whose rows have the same bits alone or in any round; a ModelOpt checkpoint is refused by name on an fp16 GPU, on more than one rank or with routed experts, and an FP8 weight holding a NaN code is refused at read (#2490). Thanks to @ElderOrb.
+
+- Inkling 2 on CUDA reports no structured-output support and refuses a named or `required` `tool_choice` with a 400 before any prompt work, instead of a late 500 (#6132).
+
+- Build: share one compiled test binary across filtered host test steps on the same unfiltered root module, removing 297 redundant compiles (#6184)
+
+- qwen3_5 cuda: exact prompt attention for 49-1,536-row chunks that fills the card (TF_QWEN_PROMPT_COOP, default off) (#6095). Thanks to @jojomondag.
+
 - Fixed the server's open-call detection to pick the last unclosed <tool_call> opener, so a stray unclosed opener earlier in a reply no longer hides a genuinely (#6124).
 
 - DeepSeek V4.1: a host check for the R5-A loop adapter's sidecar (manifest, payloads, TP partition and resident memory at depths one and two) (#6170, carries #6149). Thanks to @francip.
@@ -32,8 +136,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - GLM on CUDA: when every verification window in a step is sampled, the vocabulary is gathered once and every row is sampled together, with the same tokens (#4698).
 
-
-
 - Qwen on CUDA with DFlash2: a bounded draft tree scores only the head rows it reads, about 8% faster on an RTX 5090 with tokens unchanged.
 
 - Qwen 3.5: the looped Qwen3.8-27B adapter's sidecar and tensor headers are checked on load, including a scale that narrows to zero (#5876). Thanks to @philip-pentatonic.
@@ -46,13 +148,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: random GLM replies agree whole and streamed, and clean calls stay calls (#6058). Thanks to @joshuaswarren.
 
-
-
 - tests: the create-defaults guard walks zig/src for unlisted create sites (refs #5874) (#6032). Thanks to @joshuaswarren.
 
 - Tests: the Inkling 2 Metal host tests build on Zig 0.17 again.
-
-
 
 - Keyboard users can now Tab to an overflowing conversation transcript in Studio and scroll it with the keyboard, with a visible focus outline; transcripts that (#6057).
 

@@ -418,10 +418,9 @@ pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const
     return .{ .allocator = allocator, .layers = layers, .embed = embed, .norm = norm, .head = head, .owned = owned, .runs = runs };
 }
 
-/// The draft head from `checkpoint`, whose `mtp.*` tensors were added with `repacked` deferral; one rank, 4-bit g64.
+/// The draft head from `checkpoint` (`mtp.*` with `repacked` deferral); one rank, 4-bit g64 but the routed gates.
 pub fn loadMtp(w: *Weights, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard) !void {
     if (s.ranks != 1) return error.MtpNeedsOneRank;
-    if (s.local.moe()) return error.MtpNeedsDenseModel;
     if (s.global.tied_head) return error.MtpNeedsUntiedHead;
     const c = s.local;
     const prefix: []const u8 = if (checkpoint.has("language_model.mtp.norm.weight")) "language_model." else if (checkpoint.has("mtp.norm.weight")) "" else return error.MissingMtpHead;
@@ -430,12 +429,18 @@ pub fn loadMtp(w: *Weights, device: mtl.Device, checkpoint: *const cp.Checkpoint
     const ws: widths.Widths = .{ .allocator = w.allocator, .layers = &.{}, .embed = widths.uniform, .head = widths.uniform };
     const b = Builder{ .allocator = w.allocator, .device = device, .checkpoint = checkpoint, .prefix = prefix, .owned = &w.owned, .stage = &stage, .runs = &w.runs, .widths = &ws };
     const four: [widths.members]widths.Width = @splat(widths.uniform);
+    var head_widths = four;
+    if (c.moe()) { // the router and shared-expert gate at the width their own tensors declare, one for both
+        const rw = try headRouted(b, c);
+        head_widths[@backingInt(widths.Member.router)] = rw;
+        head_widths[@backingInt(widths.Member.shared_gate)] = rw;
+    }
     const head: Mtp = .{
         .norm_embed = try b.tensor("mtp.pre_fc_norm_embedding.weight", .bf16, &.{c.hidden}),
         .norm_hidden = try b.tensor("mtp.pre_fc_norm_hidden.weight", .bf16, &.{c.hidden}),
         // the input is [norm_embed(embed(token)), norm_hidden(hidden)]: embedding first, as the file's fc was trained
         .fc = try b.linear(&.{.{ .module = "mtp.fc", .n = c.hidden, .w = widths.uniform }}, 2 * c.hidden),
-        .layer = try b.block(s, "mtp.layers.0.", .attention, four),
+        .layer = try b.block(s, "mtp.layers.0.", .attention, head_widths),
         .norm = try b.tensor("mtp.norm.weight", .bf16, &.{c.hidden}),
     };
     if (device.tensorUnits()) {
@@ -472,6 +477,23 @@ fn markPlain(layers: []Layer, head: *Linear) void {
 /// Mixed stacks keep their members in reg order: quantRuns takes them a row a launch on the lane kernels.
 fn plainOne(p: *Linear) void {
     if (p.runs.len == 0 and p.raw == null and p.bits == 4 and p.group == 64 and p.n % 32 == 0) p.plain = true;
+}
+
+/// The head's router and shared-expert gate width, read from their tensors' shapes (mtp_widths.zig), refused unequal.
+fn headRouted(b: Builder, c: cfg.Config) !widths.Width {
+    const mw = @import("mtp_widths.zig");
+    var got: [2]mw.Width = undefined;
+    for ([_]widths.Member{ .router, .shared_gate }, &got) |m, *w| {
+        var t: [2]Tensor = undefined;
+        for ([_][]const u8{ ".weight", ".scales" }, &t) |suffix, *x| {
+            const name = try std.mem.concat(b.allocator, u8, &.{ "mtp.layers.0.", widths.leaf(c, m), suffix });
+            defer b.allocator.free(name);
+            x.* = try b.get(name);
+        }
+        w.* = try mw.declared(c.hidden, t[0].shape[0..t[0].rank], t[1].shape[0..t[1].rank]);
+    }
+    const r = try mw.routed(got[0], got[1], &widths.routed_bits, widths.routed_group);
+    return .{ .bits = r.bits, .group = r.group };
 }
 
 /// Tensor-unit projections leave load in lane_projection.reg_layout, the order quant_gpu's reg kernel reads.

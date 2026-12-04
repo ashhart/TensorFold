@@ -66,3 +66,25 @@ test "Qwen4 weights: stored MLX and ModelOpt layouts cannot be reinterpreted" {
     try std.testing.expectError(error.UnsupportedQwen4, weights.headers("p", w, map, &p));
     try std.testing.expectEqualStrings("p.weight_scale", p.name());
 }
+test "Qwen4 weights: the released checkpoint's vision tower and MTP layers stay unread, nothing else" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/released-dense.json"), &p);
+    defer c.deinit();
+    var sink = Sink{ .a = mem };
+    try weights.walk(&c, .conditional, &sink, &p);
+    const lexical = "model.language_model.layers.0.ple.ple_embedding.ngram_embedding.weight";
+    try std.testing.expect(sink.map.get(lexical) == null);
+    try sink.map.put(mem, "model.visual.blocks.0.attn.qkv.weight", entry(.bf16, &.{ 24, 8 }));
+    try sink.map.put(mem, "mtp.layers.0.mlp.gate_proj.weight", entry(.bf16, &.{ 32, 16 }));
+    _ = try weights.admit(a, &c, .conditional, sink.map, &p);
+    c.mtp_layers = 0;
+    try std.testing.expectError(error.UnsupportedQwen4, weights.admit(a, &c, .conditional, sink.map, &p));
+    try std.testing.expectEqualStrings("mtp.layers.0.mlp.gate_proj.weight", p.name());
+    c.mtp_layers = 1;
+    c.vision = false;
+    try std.testing.expectError(error.UnsupportedQwen4, weights.admit(a, &c, .conditional, sink.map, &p));
+    try std.testing.expectEqualStrings("model.visual.blocks.0.attn.qkv.weight", p.name());
+}

@@ -218,32 +218,16 @@ jobs:
             exit 0
           fi
           python3 -m unittest discover -s tools/zig -p host_tests_test.py -v
-      # Pull requests run the fast Linux host suite so contributor feedback lands in minutes; full test-host-a (DeepSeek
-      # AOT + heavy nightly host suites) still runs on main, nightly schedule, and workflow_dispatch (and landing trains).
+      # Pull requests run the fast Linux host suite plus kernel-contract, goldens, serving pins, security and Cortheon
+      # fuzz in one zig build invocation so build graph evaluation and shared compiles run once in parallel.
       - name: zig build PR fast host suite
         if: ${{ github.event_name == 'pull_request' }}
-        run: zig build -Dfixed-cpu test test-cuda-host test-host-ci-linux-fast --test-timeout 15m
-      # The host aggregate is split across `zig` and `zig-b` (two runners, -j2 each) so both shards finish inside one
-      # runner's budget; the `--test-timeout` still lets the DeepSeek AOT enumeration finish on hosted runners.
+        run: zig build -Dfixed-cpu test test-cuda-host test-host-ci-linux-fast test-kernel-contract test-golden test-gradient-serving test-qwen-serving-host test-glm-pdl-scan test-server-security test-pull-security fuzz-cortheon --test-timeout 15m
+      # The host aggregate is split across `zig` and `zig-b` (two runners) and already covers every test-* check above
+      # (kernel-contract, golden, serving pins, security); adding fuzz-cortheon here avoids five redundant serial builds.
       - name: zig build test-host-a
         if: ${{ github.event_name != 'pull_request' }}
-        run: zig build -Dfixed-cpu test-host-a --test-timeout 20m
-      # The kernel contract's limits gate: every registered launch against M1-M5 and sm_80/86/89/120/121, controls red.
-      - name: zig build test-kernel-contract
-        run: zig build -Dfixed-cpu test-kernel-contract
-      # The frozen server goldens: request parsing, rendering and streaming against recorded answers.
-      - name: zig build test-golden
-        run: zig build -Dfixed-cpu test-golden
-      # The serving pins ran only in the nightly, so a PR that touched a pinned file landed green and turned the
-      # next nightly red (10-12 Nov). Run them on every PR: a changed pinned file needs its re-pin in the same PR.
-      - name: zig build test-gradient-serving test-qwen-serving-host test-glm-pdl-scan
-        run: zig build -Dfixed-cpu test-gradient-serving test-qwen-serving-host test-glm-pdl-scan
-      # Hostile HTTP framing, API keys and download paths, on the CPU.
-      - name: zig build test-server-security test-pull-security
-        run: zig build -Dfixed-cpu test-server-security test-pull-security
-      # Cortheon's readers of untrusted web bytes under the fuzz harness: seeds, 100,000 edits, linear time.
-      - name: zig build fuzz-cortheon
-        run: zig build -Dfixed-cpu fuzz-cortheon
+        run: zig build -Dfixed-cpu test-host-a fuzz-cortheon --test-timeout 20m
       - name: Served Flash Next gate regressions
         run: python3 -m unittest discover -s tools/zig -p flashnext_batch_serve_test.py
       # The generated Engram tables: committing a table that its generator no longer reproduces is a silent drift.
@@ -347,20 +331,10 @@ jobs:
       - name: Let a restored cache fit this checkout
         shell: bash
         run: zig run -OReleaseFast -mcpu=baseline tools/zig/zig_cache_restat.zig -- .zig-cache "$(dirname "$(command -v zig)")/lib" --prune || echo "::warning::zig_cache_restat failed, so this job rebuilds and reruns more than it needs to"
-      # The same host unit tests on Windows: the platform layer (zig/src/platform) over the UCRT, Win32 and Winsock.
-      - name: zig build test
-        run: zig build -Dfixed-cpu test --test-timeout 10m
-      # The server goldens and the Cortheon fuzz harness on Windows too; the goldens skip the signal-driven cases.
-      - name: zig build test-golden
-        run: zig build -Dfixed-cpu test-golden
-      - name: zig build fuzz-cortheon
-        run: zig build -Dfixed-cpu fuzz-cortheon
-      # The pull client's framing and path checks: its fake hub runs on std.Io.net, so Windows builds and runs them.
-      - name: zig build test-pull-security
-        run: zig build -Dfixed-cpu test-pull-security
-      # The sm_120 Windows CUDA product type-checked (empty kernel images, nothing emitted): POSIX-only code fails here.
-      - name: zig build compile-native-cuda-windows
-        run: zig build -Dfixed-cpu compile-native-cuda-windows
+      # Run all Windows host checks (unit tests, goldens, Cortheon fuzz, pull security, and CUDA type-check) in one
+      # zig build invocation so build graph evaluation, stdlib compilation, and test execution share one DAG.
+      - name: zig build Windows host suite
+        run: zig build -Dfixed-cpu test test-golden fuzz-cortheon test-pull-security compile-native-cuda-windows --test-timeout 10m
       - name: Save the build cache
         if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

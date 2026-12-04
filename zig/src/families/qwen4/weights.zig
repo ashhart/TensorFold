@@ -175,8 +175,13 @@ pub fn admit(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.
     defer sink.projections.deinit(a);
     try walk(c, ns, &sink, p);
     try c.quant.validateUsed(sink.projections, p);
-    for (map.keys()) |name| if (!sink.used.contains(name)) return p.reject(name);
+    for (map.keys()) |name| if (!sink.used.contains(name) and !unread(c, ns, name)) return p.reject(name);
     return sink.stats;
+}
+/// What the reference text model never reads: the vision tower beside it and the MTP draft layers.
+fn unread(c: *const cfg.Config, ns: Namespace, name: []const u8) bool {
+    if (c.vision and ns == .conditional and std.mem.startsWith(u8, name, "model.visual.")) return true;
+    return c.mtp_layers > 0 and std.mem.startsWith(u8, name, "mtp.");
 }
 const HeaderSink = struct {
     a: std.mem.Allocator,
