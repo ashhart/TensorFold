@@ -10,6 +10,10 @@ import { assertBundledBenchmarkVersion } from './version'
 
 // A benchmark runs only against a cached public checkpoint the app can pin by revision and config hash.
 
+async function safeRealpath(target: string): Promise<string | null> {
+  try { return await fs.realpath(target) } catch { return null }
+}
+
 export interface BenchmarkModelCheckDeps {
   installed: InstalledModels
   revisions: ModelRevisions
@@ -24,7 +28,10 @@ export async function checkBenchmarkModel(deps: BenchmarkModelCheckDeps, model: 
   const revision = (await fs.readFile(path.join(repoCacheDir(deps.hub(), model), 'refs', 'main'), 'utf8')).trim()
   const snapshot = await deps.revisions.snapshot(model, revision)
   const argument = await deps.installed.argument(model)
-  if (argument !== model && await fs.realpath(argument) !== snapshot) throw new Error('The selected checkpoint differs from the cached public model.')
+  if (argument !== model) {
+    const [argPath, snapPath] = await Promise.all([safeRealpath(argument), safeRealpath(snapshot)])
+    if (argPath == null || snapPath == null || argPath !== snapPath) throw new Error('The selected checkpoint differs from the cached public model.')
+  }
   const status = await deps.status()
   const engineVersion = assertBundledBenchmarkVersion(status.version)
   await deps.installed.info(model)

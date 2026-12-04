@@ -15,6 +15,7 @@ async function main() {
   const current = { enabled: true, file: '/tmp/v.gguf', alpha: 2 }
   assert.throws(() => mergeControlVector(current, { enabled: true, alpha: 0 }), /above 0/)
   assert.throws(() => mergeControlVector(current, { enabled: true, alpha: 99 }), /above 0/)
+  assert.throws(() => mergeControlVector(current, { enabled: true, alpha: null }), /above 0/)
   assert.throws(() => mergeControlVector(current, { enabled: true, alpha: 'strong' as unknown as number }), /above 0/)
   assert.throws(() => mergeControlVector(current, { enabled: 'yes' }), /on or off/)
   // A field the caller did not name keeps its value: a new strength does not switch the vector off.
