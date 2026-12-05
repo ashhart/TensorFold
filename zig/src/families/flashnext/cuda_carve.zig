@@ -122,7 +122,12 @@ pub const Carved = struct {
 
 /// The carveout: TF_CUDA_CARVEOUT=1, the card or a lending daemon, through carveout.zig's two calls; null when off.
 pub fn open(gpa: std.mem.Allocator, ctx: *const cuda.Context, tp: usize) !?*cuda.Carveout {
-    const want = (try cuda.carveout.requested(cuda.carveout.Settings.read(false, @import("sys").environment.Process{}))) orelse return null;
+    return openWith(cuda.carveout.Settings.read(false, @import("sys").environment.Process{}), gpa, ctx, tp);
+}
+
+/// `open` from the settings given, not the process environment's.
+pub fn openWith(settings: cuda.carveout.Settings, gpa: std.mem.Allocator, ctx: *const cuda.Context, tp: usize) !?*cuda.Carveout {
+    const want = (try cuda.carveout.requested(settings)) orelse return null;
     if (tp != 1) return error.FlashNextCarveoutUnsupported; // one rank: the planes are this engine's own
     const c = try gpa.create(cuda.Carveout);
     errdefer gpa.destroy(c);
