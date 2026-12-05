@@ -546,6 +546,7 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_GREEDY_WIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_GROUPED_ROWS` | release, tool, test | other |
 | `TF_FLASHNEXT_HC_FUSE` | release, tool, test | other |
+| `TF_FLASHNEXT_HIP_TAIL_GRAPH` | tool, test | other |
 | `TF_FLASHNEXT_KEEP_INPASS` | release, tool, test | other |
 | `TF_FLASHNEXT_KEEP_LATE` | release, tool, test | other |
 | `TF_FLASHNEXT_KV_PAGES` | release, tool, test | other |
