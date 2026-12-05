@@ -1,4 +1,5 @@
 //! NVFP4 experts' prompt tiles with the decode form's sums (tf_nvfp4_fact_*); experts.zig re-exports it.
+const std = @import("std");
 const launch_ = @import("launch.zig");
 const prompt_layout = @import("experts_prompt_layout.zig");
 const Stream = @import("stream.zig").Stream;
@@ -38,7 +39,47 @@ fn run(e: *const Nvfp4Experts, s: Stream, epi: Epi, in: Rows, l: Layer, p: Plan,
     a.add(skip);
     const fi: usize = if (gate) 0 else 1;
     const wn = (if (wide) Nvfp4Experts.fact128_wn else Nvfp4Experts.fact_wn)[fi];
-    const wm: usize = if (wide) 2 else 1;
-    const cfg: launch_.Config = .{ .grid = .{ .x = @intCast(items * ((nb + wn - 1) / wn)), .y = 1, .z = 1 }, .block = .{ .x = @intCast(wm * wn * 32), .y = 1, .z = 1 }, .shared = prompt_layout.promptSmemWM(if (gate) 2 else 1, wm, wn) };
+    const sh = shape(gate, wide);
+    const cfg: launch_.Config = .{ .grid = .{ .x = grid(items, nb, wn), .y = 1, .z = 1 }, .block = .{ .x = sh.threads, .y = 1, .z = 1 }, .shared = sh.shared };
     try launch_.launch((if (wide) e.fact128_fns else e.fact_fns)[fi], cfg, s, &a);
+}
+
+/// A FACT launch's block threads and dynamic shared bytes: what `run` passes, and what its contract records must say.
+pub fn shape(gate: bool, wide: bool) struct { threads: u32, shared: u32 } {
+    const fi: usize = if (gate) 0 else 1;
+    const wn = (if (wide) Nvfp4Experts.fact128_wn else Nvfp4Experts.fact_wn)[fi];
+    const wm: usize = if (wide) 2 else 1;
+    return .{ .threads = @intCast(wm * wn * 32), .shared = prompt_layout.promptSmemWM(if (gate) 2 else 1, wm, wn) };
+}
+
+/// Every item's ceil(nb / wn) column groups: prompt_body decodes blockIdx.x back into (item, group) the same way.
+pub fn grid(items: usize, nb: usize, wn: usize) u32 {
+    return @intCast(items * ((nb + wn - 1) / wn));
+}
+
+/// Prompt4<M, 4, WM, WN>'s staging as nvfp4_experts.cu declares it: 16*4*WM rows of 8 uint4, WN x 2 blocks of M*36.
+fn prompt4Smem(m: usize, wm: usize, wn: usize) u32 {
+    const su: u32 = @intCast(16 * 4 * wm * 8 + wn * 2 * m * 36);
+    const stages: u32 = if (su * 16 * 4 <= 49152) 4 else if (su * 16 * 3 <= 49152) 3 else 2;
+    return stages * su * 16;
+}
+
+test "experts FACT layout: FACT128's staging bytes are the kernel's, and the grid covers each column group once" {
+    const t = std.testing;
+    try t.expectEqual(@as(u32, 41984), prompt_layout.promptSmemWM(1, 2, 4));
+    try t.expectEqual(@as(u32, 51200), prompt_layout.promptSmemWM(2, 2, 4));
+    for ([_][3]usize{ .{ 1, 2, 4 }, .{ 2, 2, 4 }, .{ 2, 1, 4 }, .{ 1, 1, 8 } }) |c| try t.expectEqual(prompt4Smem(c[0], c[1], c[2]), prompt_layout.promptSmemWM(c[0], c[1], c[2]));
+    try t.expectEqual(@as(u32, 41984), shape(false, true).shared);
+    try t.expectEqual(@as(u32, 51200), shape(true, true).shared);
+    for ([_]usize{ 1, 3 }) |items| for ([_]usize{ 4, 8 }) |wn| for ([_]usize{ 1, 4, 5, 80, 81 }) |nb| {
+        var seen: [3 * 81]u8 = @splat(0);
+        const nbt = (nb + wn - 1) / wn;
+        // as prompt_body decodes it: it = b / nbt, cbt = b - it * nbt, then min(wn, nb - cbt * wn) columns
+        for (0..grid(items, nb, wn)) |b| {
+            const it = b / nbt;
+            const cbt = b - it * nbt;
+            for (cbt * wn..@min(nb, cbt * wn + wn)) |cb| seen[it * nb + cb] += 1;
+        }
+        for (seen[0 .. items * nb]) |v| try t.expectEqual(@as(u8, 1), v);
+    };
 }
