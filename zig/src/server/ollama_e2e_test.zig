@@ -385,6 +385,18 @@ test "ollama HTTP: GET /api/show with a body drops it once and leaves the next r
     try t.expect(std.mem.indexOf(u8, reply, "\"version\"") != null);
 }
 
+test "ollama HTTP: a lone GET /api/show with a body answers without waiting" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{};
+    var h: Harness = .{};
+    try h.start(&engine, null);
+    defer h.deinit();
+    const reply = try h.exchange(a, "GET /api/show HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+    try t.expect(statusIs(reply, 200));
+}
+
 test "ollama HTTP: embed answers in Ollama's shape with an embedding fake" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
