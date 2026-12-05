@@ -80,6 +80,7 @@ pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_de
     @import("moss_image_encoder_records.zig").records ++
     @import("moss_image_decoder_records.zig").records ++
     @import("weight_only_records.zig").cuda ++
+    @import("weight_only_fast_records.zig").cuda ++
     @import("hc_activation_records.zig").cuda ++
     @import("qwen4_records.zig").cuda ++
     @import("qwen4_moe_records.zig").cuda ++
@@ -112,6 +113,7 @@ pub const all_metal = @import("penalties_records.zig").records ++
     @import("glm_mtp_records.zig").records ++
     @import("row_wide_records.zig").records ++
     @import("weight_only_records.zig").metal ++
+    @import("weight_only_fast_records.zig").metal ++
     @import("grouped_records.zig").metal ++
     @import("prompt_index_records.zig").metal ++
     @import("hc_activation_records.zig").metal ++

@@ -159,6 +159,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             try l.e.gpu.submit();
             return handle;
         }
+        fn isGreedy(sampling: ?L.Sampling) bool {
+            return if (sampling) |s| s.temperature == 0 else true;
+        }
         fn queue(p: *anyopaque, s: *L.Stream, feed: be.Feed, pos: u64) !u64 {
             const l = self(p);
             const lane = try l.find(s);
@@ -170,6 +173,14 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             var problem: cfg.Problem = .{};
             if (pos != lane.slot.?.state.pos + 1) return error.Qwen4DrawPosition;
             const handle = try l.allocateHandle(lane);
+            if (comptime @hasField(D, "output")) {
+                if (isGreedy(lane.stream.?.sampling) and l.e.canFusedArgmax()) {
+                    try @import("draw_inputs.zig").check(l.e.c.vocab, &.{pos}, lane.stream.?.sampling, &.{});
+                    try l.e.forwardGreedy(&.{.{ .state = &lane.slot.?.state, .tokens = &tokens }}, l.d.output, l.outputOffset(lane), &problem);
+                    try l.e.keep(lane.slot.?, 1);
+                    return handle;
+                }
+            }
             const Draw = struct {
                 l: *Self,
                 lane: *Lane,
@@ -239,7 +250,23 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             // A lone fully accepted window needs no keep callback; settle it before reusing its saved row frames.
             for (segments[0..windows.len]) |seg| if (seg.state.phase == .verified) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
             var problem: cfg.Problem = .{};
-            try l.e.forward(segments[0..windows.len], Draw{ .l = l, .windows = windows }, &problem);
+            var used_fused = false;
+            if (comptime @hasField(D, "output")) {
+                var all_greedy = l.e.canFusedArgmax();
+                if (all_greedy) {
+                    for (windows) |w| {
+                        if (!isGreedy(w.stream.sampling) or w.masks.len != 0) {
+                            all_greedy = false;
+                            break;
+                        }
+                    }
+                }
+                if (all_greedy) {
+                    try l.e.forwardGreedy(segments[0..windows.len], l.d.output, 0, &problem);
+                    used_fused = true;
+                }
+            }
+            if (!used_fused) try l.e.forward(segments[0..windows.len], Draw{ .l = l, .windows = windows }, &problem);
             var sampled: [128]u32 = undefined;
             l.d.read(0, sampled[0..count]) catch |err| {
                 l.e.fail();
