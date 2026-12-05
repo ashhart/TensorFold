@@ -15,6 +15,7 @@ const Allocator = std.mem.Allocator;
 const windows = builtin.os.tag == .windows;
 const Child = child.Child;
 pub const usage = "usage: tensorfold start [--yes] [--check] [--startup-timeout SECONDS]\n";
+const first_reply_tokens: i64 = 256;
 
 /// Everything the command touches; tests supply a machine, registry, cache, child executables and inert effects.
 pub const Context = struct {
@@ -215,11 +216,14 @@ fn firstReply(ctx: *const Context, own: *Child, credentials: turn.Credentials) !
     var problem: []const u8 = "";
     const url = try stream.endpoint(ctx.a, own.managed.base(), true, &problem) orelse return fail(ctx, 1, "{s}", .{problem});
     var h: history.History = .{ .a = ctx.a };
-    const request = try turn.body(ctx.a, .{ .model = own.served, .temperature = 0, .max_tokens = 32 }, &h, "Reply with a short confirmation that the server is ready.");
+    const request = try turn.body(ctx.a, .{ .model = own.served, .temperature = 0, .max_tokens = first_reply_tokens }, &h, "Reply with a short confirmation that the server is ready.");
     try say(ctx.out, "First reply:", .{});
     switch (try turn.runManagedStart(ctx.a, ctx.io, url, own.key, credentials, request, ctx.out, .{ .terminal = true }, false)) {
         .finished => |f| {
-            if (f.content.len == 0) return fail(ctx, 1, "first reply failed: the model returned no answer content", .{});
+            if (f.content.len == 0) {
+                if (f.cut and f.reasoned) return fail(ctx, 1, "first reply failed: the model only produced reasoning within {d} tokens; no answer content", .{first_reply_tokens});
+                return fail(ctx, 1, "first reply failed: the model returned no answer content", .{});
+            }
             return 0;
         },
         .stopped => return stop.exitCode(stop.requested() orelse .INT),
