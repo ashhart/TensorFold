@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: POST /v1/slide/consolidate drops its body before refusing without --slide (#6459). Thanks to @leo-dcfa.
+
+- server: DELETE /v1/imprint/handover reads its body once (#6457). Thanks to @leo-dcfa.
+
 - deepseek_v41: a prefill memory refusal now states the priced need, the usable memory and the floor in GiB; issue #2444, reported by @beastllama (#6450). Thanks @laudney for the report.
 
 - Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
@@ -44,6 +48,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - The experimental Qwen4 FP8 XPU server shares plain decode across request lanes and can resume raw completion prefixes. (#6426).
 
 - XPU: opt-in Qwen4-35B-A3B TFQ Ultra 4.50 serving on one, two or four Arc Pro B70 cards with packed experts and Engram (#6454).
+- XPU: opt-in native serving of Qwen4-35B-A3B TFQ Pro 4.00 with the official packed experts on one, two or four Arc Pro B70 cards (#6464).
+- XPU: opt-in native serving of Qwen4-35B-A3B TFQ Balanced 3.00 with the official packed experts on one, two or four Arc Pro B70 cards (#6470).
+- XPU: opt-in native serving of Qwen4-35B-A3B TFQ Compact 2.50 with the official packed experts on one, two or four Arc Pro B70 cards (#6476).
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
