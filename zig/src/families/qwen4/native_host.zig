@@ -8,7 +8,9 @@ pub fn refusal(o: anytype) ?[]const u8 {
     if (o.kv8) return "Qwen4: --kv-cache fp8 is unsupported; the exact cache stores bf16";
     if (o.prompt_int8) return "Qwen4: --prompt-precision int8 is unsupported; activations stay bf16";
     if (o.precision) |p| if (p != .full) return "Qwen4: --precision checkpoint is unsupported; use full for bf16 activations";
-    if (o.drafter != null or o.mtp_drafts != null or o.mtp_confidence != null) return "Qwen4: --drafter and --mtp-* need a published dense draft-head schema";
+    if (o.drafter != null) return "Qwen4: --drafter needs a published draft-model schema; a pack's own MTP head drafts by default";
+    if (o.mtp_confidence != null) return "Qwen4: --mtp-confidence is unsupported; the MTP head drafts at a fixed depth";
+    if (o.mtp_drafts) |n| if (n > 15) return "Qwen4: --mtp-drafts must be 0 (off) through 15";
     if (o.slide) return "Qwen4: --slide is unsupported";
     if (o.learn != null or o.learn_conversations) return "Qwen4: --learn and --learn-conversations are unsupported";
     if (o.recall or o.record != null) return "Qwen4: --recall and --record are unsupported";
@@ -19,10 +21,13 @@ pub fn refusal(o: anytype) ?[]const u8 {
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g < 0 or g >= 0x1p34) return "Qwen4: --prompt-cache-gib must be a finite nonnegative budget";
     return null;
 }
+/// The MTP head's draft cap per round when --mtp-drafts is not given.
+pub const default_mtp_depth: u32 = 4;
 pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const E = P.Engine;
     const D = P.Drawer;
     const A = @import("lanes_adapter.zig").Adapter(E, D, L);
+    const Mtp = @import("mtp_drafter.zig").Drafter(E, A, L);
     const Hooks = @import("lane_snapshots.zig").Hooks(A, Api.prompt_cache);
     return struct {
         const Self = @This();
@@ -37,6 +42,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         clock: L.backend.WallClock = undefined,
         core: L.Engine = undefined,
         host: Api.LaneHost = undefined,
+        mtp: ?*Mtp = null,
+        wrap: L.drafted.Drafted = undefined,
+        wrap_ready: bool = false,
         drawer_ready: bool = false,
         adapter_ready: bool = false,
         store_ready: bool = false,
@@ -132,10 +140,24 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (o.keep) |n| h.store.most = @intCast(n);
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
+            var backend = h.adapter.backend();
+            // A pack's own MTP head drafts by default; without one (or refused by name) copied drafts remain.
+            if (o.drafts and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) mtp: {
+                var why: cfg.Problem = .{};
+                const room_now = platform.room(a, io) catch 0;
+                h.mtp = Mtp.load(a, e, &h.adapter, o.mtp_drafts orelse default_mtp_depth, room_now -| cache, &why) catch |err| {
+                    std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
+                    break :mtp;
+                };
+                h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
+                h.wrap_ready = true;
+                facts = h.wrap.facts(facts);
+                backend = h.wrap.backend();
+            }
             h.config = try L.Config.init(a, facts, @intCast(e.o.window), @intCast(e.o.window - 1));
             h.config_ready = true;
             h.clock = .{ .io = io };
-            h.core = L.Engine.init(a, &h.config, h.adapter.backend(), h.clock.clock());
+            h.core = L.Engine.init(a, &h.config, backend, h.clock.clock());
             h.core_ready = true;
             var state = e.slots[0].state;
             state.pos = 1;
@@ -184,11 +206,19 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 h.config.deinit(h.a);
                 h.config_ready = false;
             }
+            if (h.wrap_ready) {
+                h.wrap.deinit();
+                h.wrap_ready = false;
+            }
             if (h.store_ready) {
                 h.store.deinit();
                 h.store_ready = false;
             }
             if (h.p) |p| try p.storage.drain();
+            if (h.mtp) |m| {
+                m.deinitDrained();
+                h.mtp = null;
+            }
             if (h.adapter_ready) {
                 h.hooks.reclaimDrained();
                 h.adapter.deinitDrained();

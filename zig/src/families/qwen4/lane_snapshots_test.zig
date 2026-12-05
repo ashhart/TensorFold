@@ -69,7 +69,7 @@ test "Qwen4 native serve admission: unsupported switches name their refusal befo
         } },
         .{ .field = "--mtp", .value = blk: {
             var v = base;
-            v.mtp_drafts = 4;
+            v.mtp_confidence = 0.5;
             break :blk v;
         } },
     };
