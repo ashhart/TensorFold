@@ -51,6 +51,14 @@ pub fn build(b: *std.Build) void {
     vision_step.dependOn(&vision_tests.step);
     vision_step.dependOn(&vision_guards.step);
 
+    const mla_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/weights_mla_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = if (b.option([]const u8, "test-filter", "Only tests containing this text")) |filter| &.{filter} else &.{"MLA"} });
+    b.step("test-mla-host", "Check split-MLA assembly before device upload").dependOn(&b.addRunArtifact(mla_tests).step);
+
     const tests_mod = b.createModule(.{
         .root_source_file = b.path("src/host_tests.zig"),
         .target = target,
