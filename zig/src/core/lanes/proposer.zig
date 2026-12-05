@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const json_copy = @import("json_copy.zig");
 const packed_index = @import("packed_prompt_index.zig");
+const diff_mirror = @import("diff_mirror.zig");
 pub const Pair = @import("pattern_proposer.zig").Pair(Proposer);
 
 /// Optional text-level codec for shadow suffix copies (valid while the proposer lives).
@@ -128,19 +129,21 @@ pub const SuffixLookup = struct {
     last_confident: bool = false,
     last_end: usize = 0, // the history index the last match's continuation starts at
     replay: @import("replay_draft.zig").Replay = .{},
-    last_source: enum { none, raw, json, vote, replay } = .none,
+    last_source: enum { none, raw, json, diff, vote, replay } = .none,
     json: json_copy.JsonCopy,
+    diff: diff_mirror.DiffMirror,
 
     pub fn init(gpa: Allocator, params: Params) !SuffixLookup {
         if (params.ngram < 1 or params.ngram > max_ngram) return error.BadNgram;
         if (params.min_match < @as(i64, @intCast(params.ngram))) return error.MinMatchBelowNgram;
         var p = params;
         p.window = @max(1, p.window);
-        return .{ .gpa = gpa, .params = p, .json = .init(gpa), .suffix = if (p.indexed_suffix) try .init(gpa, 8192) else null };
+        return .{ .gpa = gpa, .params = p, .json = .init(gpa), .diff = .init(gpa), .suffix = if (p.indexed_suffix) try .init(gpa, 8192) else null };
     }
 
     pub fn deinit(s: *SuffixLookup) void {
         if (s.suffix) |*x| x.deinit();
+        s.diff.deinit();
         s.json.deinit();
         s.clearIndex();
         s.index.deinit(s.gpa);
@@ -319,6 +322,8 @@ pub const SuffixLookup = struct {
         if (changed) {
             s.clearIndex();
             s.indexed = 0;
+            s.diff.deinit();
+            s.diff = .init(s.gpa);
             s.json.deinit();
             s.json = .init(s.gpa);
         }
@@ -338,6 +343,25 @@ pub const SuffixLookup = struct {
         if (!raw.voted and raw.count >= want_len and raw.len >= s.params.confident_match) return s.emitRaw(history, raw);
         if (s.params.codec) |codec| {
             const prompt_end = @min(s.params.prompt_len, history.len);
+            if (!s.diff.built and !(raw.count >= want_len and raw.len >= s.params.confident_match) and s.diff.checkCue(codec, history, tail, prompt_end)) {
+                s.diff.build(codec, history[0..prompt_end], n);
+            }
+            if (s.diff.built) {
+                const dm = s.diff.match(history, tail, n, s.params.min_match, s.params.max_extension);
+                if (dm.len >= s.params.min_match and (raw.count == 0 or dm.len >= raw.len)) {
+                    const count = try s.diff.emit(dm.end, want_len, &s.out, s.gpa);
+                    if (count > 0) {
+                        s.last_source = .diff;
+                        s.last_match = dm.len;
+                        s.last_confident = dm.len >= s.params.confident_match;
+                        s.last_end = @min(dm.end, prompt_end);
+                        s.proposals += 1;
+                        s.proposed_tokens += @intCast(count);
+                        return s.out.items;
+                    }
+                }
+            }
+            if (raw.count >= want_len and raw.len >= s.params.confident_match) return s.emitRaw(history, raw);
             if (!s.json.built and s.json.checkCue(codec, history, tail, prompt_end)) {
                 s.json.build(codec, history[0..prompt_end], n);
             }
@@ -432,6 +456,10 @@ pub const SuffixLookup = struct {
         }
         if (s.last_source == .json) {
             s.json.observe(proposed, accepted, s.params.window, s.params.silence_rounds);
+            return;
+        }
+        if (s.last_source == .diff) {
+            s.diff.observe(proposed, accepted, s.params.window, s.params.silence_rounds);
             return;
         }
         try s.recent.append(s.gpa, accepted);
