@@ -73,6 +73,15 @@ pub const Moe = struct {
     s_up_ranks: [2]Weight,
     experts: [4]u64, // MXFP4 as stored: w1 and w3 codes interleaved by expert, their scales, then w2's codes and scales
     held: usize = 0, // the first expert the bank holds (a rank of two holds its half)
+    tfq6: ?cuda.tfq6.MoeLayer = null, // the folder's moe_L{NN}.tffp6 when it has one: then no MXFP4 experts
+
+    /// The TFQ v6 experts [first, first + count): the layer's metas from first on, ids 0 .. count - 1.
+    pub fn tfq6Part(m: Moe, first: usize, count: usize) ?cuda.tfq6.MoeLayer {
+        var v = m.tfq6 orelse return null;
+        v.metas += (first - m.held) * @sizeOf(cuda.tfq6_format.ExpertMeta);
+        v.experts = @intCast(count);
+        return v;
+    }
 
     /// The routed experts [first, first + count) as the MXFP4 kernels' layer: pointers at them, ids 0 .. count - 1.
     pub fn view(m: Moe, c: *const folder.config.Config, first: usize, count: usize) cuda.experts.Layer {
@@ -168,7 +177,7 @@ pub const Weights = struct {
             out.attention = .{ .hca = try w.hca(d, try pack.hca(a, &f.ck, c, i)) };
             made += 1;
             // the draft runs unsplit: every expert
-            out.ffn = .{ .moe = try w.moe(d, &f.ck, c, i, try pack.moe(a, &f.ck, c, i), null) };
+            out.ffn = .{ .moe = try w.moe(io, d, dir, &f.ck, c, i, try pack.moe(a, &f.ck, c, i), null) };
             out.hyper = .{ try w.hyper(d, try pack.hyper(a, &f.ck, c, i, .attention)), try w.hyper(d, try pack.hyper(a, &f.ck, c, i, .mlp)) };
         }
         var arena: std.heap.ArenaAllocator = .init(w.gpa);
@@ -280,24 +289,26 @@ pub const Weights = struct {
         return .{ .gate = gate, .up = up, .down = .{ try w.lane(d, x.down[0]), try w.lane(d, x.down[1]) }, .gate_ranks = try w.rankLanes(d, x.gate_ranks, gate), .up_ranks = try w.rankLanes(d, x.up_ranks, up) };
     }
 
-    /// An MoE layer's feed-forward, its routed experts (a rank's half, or every one) from the folder's map by matrix.
-    fn moe(w: *Weights, d: *const cuda.Driver, ck: *core.checkpoint.Checkpoint, c: *const folder.config.Config, layer: usize, x: pack.Moe, half: ?u1) !Moe {
+    /// A layer's TFQ v6 experts [held, held + count) from `dir`'s moe_L{NN}.tffp6, their buffers owned with the rest.
+    fn tfq6(w: *Weights, io: std.Io, d: *const cuda.Driver, dir: []const u8, c: *const folder.config.Config, layer: usize, held: usize, count: usize) !cuda.tfq6.MoeLayer {
         const m = c.moe;
-        const mx = cuda.experts.Mxfp4Experts;
+        var o = try cuda.tfq6.uploadMoeLayerSlice(w.gpa, io, d, dir, layer, @intCast(m.experts), @intCast(m.latent), @intCast(m.inter), @intCast(held), @intCast(count));
+        w.buffers.ensureUnusedCapacity(w.gpa, 4) catch |e| {
+            o.deinit();
+            return e;
+        };
+        for ([_]?DeviceBuffer{ o.words, o.scales, o.su_sv, o.metas }) |b| if (b) |x| w.buffers.appendAssumeCapacity(x);
+        return o.layer;
+    }
+
+    /// An MoE layer's feed-forward, its routed experts (a rank's half, or every one) from the folder's map, or TFQ v6's.
+    fn moe(w: *Weights, io: std.Io, d: *const cuda.Driver, dir: []const u8, ck: *core.checkpoint.Checkpoint, c: *const folder.config.Config, layer: usize, x: pack.Moe, half: ?u1) !Moe {
+        const m = c.moe;
         const count: usize = if (half == null) m.experts else m.experts / 2;
         const held: usize = if (half) |r| r * count else 0;
-        var bank: [4]DeviceBuffer = undefined;
-        for (&bank, [4]usize{ mx.codeBytes(2 * count, m.inter, m.latent), mx.scaleBytes(2 * count, m.inter, m.latent), mx.codeBytes(count, m.latent, m.inter), mx.scaleBytes(count, m.latent, m.inter) }) |*b, n| {
-            b.* = try DeviceBuffer.alloc(d, n);
-            errdefer b.free();
-            try w.buffers.append(w.gpa, b.*);
-        }
-        for (0..count) |e| for ([3]pack.Mat{ .w1, .w3, .w2 }, [3]usize{ 2 * e, 2 * e + 1, e }, [3]usize{ 0, 0, 2 }) |mat, at, bi| {
-            const s = try pack.expert(ck, c, layer, held + e, mat);
-            try mx.checkScales(s.scales);
-            try bank[bi].upload(at * s.codes.len, s.codes);
-            try bank[bi + 1].upload(at * s.scales.len, s.scales);
-        };
+        const tfq: ?cuda.tfq6.MoeLayer = if (cuda.tfq6.hasMoeLayer(w.gpa, io, dir, layer)) try w.tfq6(io, d, dir, c, layer, held, count) else null;
+        var bank: [4]DeviceBuffer = @splat(.{ .d = d, .ptr = 0, .len = 0, .borrowed = true });
+        if (tfq == null) try w.mxfp4(d, ck, c, layer, &bank, held, count);
         const s_gate = try w.lane(d, x.s_gate);
         const s_up = try w.lane(d, x.s_up);
         return .{
@@ -314,6 +325,24 @@ pub const Weights = struct {
             .s_up_ranks = try w.rankLanes(d, x.s_up_ranks, s_up),
             .experts = .{ bank[0].ptr, bank[1].ptr, bank[2].ptr, bank[3].ptr },
             .held = held,
+            .tfq6 = tfq,
+        };
+    }
+
+    /// The release's MXFP4 routed experts [held, held + count) copied from the folder's map matrix by matrix into `bank`.
+    fn mxfp4(w: *Weights, d: *const cuda.Driver, ck: *core.checkpoint.Checkpoint, c: *const folder.config.Config, layer: usize, bank: *[4]DeviceBuffer, held: usize, count: usize) !void {
+        const m = c.moe;
+        const mx = cuda.experts.Mxfp4Experts;
+        for (bank, [4]usize{ mx.codeBytes(2 * count, m.inter, m.latent), mx.scaleBytes(2 * count, m.inter, m.latent), mx.codeBytes(count, m.latent, m.inter), mx.scaleBytes(count, m.latent, m.inter) }) |*b, n| {
+            b.* = try DeviceBuffer.alloc(d, n);
+            errdefer b.free();
+            try w.buffers.append(w.gpa, b.*);
+        }
+        for (0..count) |e| for ([3]pack.Mat{ .w1, .w3, .w2 }, [3]usize{ 2 * e, 2 * e + 1, e }, [3]usize{ 0, 0, 2 }) |mat, at, bi| {
+            const s = try pack.expert(ck, c, layer, held + e, mat);
+            try mx.checkScales(s.scales);
+            try bank[bi].upload(at * s.codes.len, s.codes);
+            try bank[bi + 1].upload(at * s.scales.len, s.scales);
         };
     }
 
@@ -321,6 +350,13 @@ pub const Weights = struct {
     pub fn uploaded(w: *const Weights) u64 {
         var n: u64 = 0;
         for (w.buffers.items) |b| n += b.len;
+        return n;
+    }
+
+    /// The MoE layers whose routed experts are TFQ v6's.
+    pub fn tfq6Layers(w: *const Weights) usize {
+        var n: usize = 0;
+        for (w.layers) |l| n += @intFromBool(l.ffn == .moe and l.ffn.moe.tfq6 != null);
         return n;
     }
 };
@@ -359,7 +395,7 @@ fn loadWith(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
         };
         out.ffn = switch (kind.ffn) {
             .dense => .{ .dense = try w.dense(d, try pack.dense(a, &f.ck, &c, i)) },
-            .moe => .{ .moe = try w.moe(d, &f.ck, &c, i, try pack.moe(a, &f.ck, &c, i), half) },
+            .moe => .{ .moe = try w.moe(io, d, dir, &f.ck, &c, i, try pack.moe(a, &f.ck, &c, i), half) },
         };
         out.hyper = .{ try w.hyper(d, try pack.hyper(a, &f.ck, &c, i, .attention)), try w.hyper(d, try pack.hyper(a, &f.ck, &c, i, .mlp)) };
     }
