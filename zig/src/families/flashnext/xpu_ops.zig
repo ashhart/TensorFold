@@ -208,6 +208,25 @@ pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *a
     try outputPartials(r, rk, lw.out, a.agated, out_f32, rows);
 }
 
+pub fn finishMoe(r: *Runner, rows: usize, dst: []const *anyopaque) !void {
+    const gpus = r.gpus[0..r.tp];
+    const lists = r.lists[0..r.tp];
+    if (r.shp.model.format != .tfq_ultra) {
+        return r.comm.allReduceF32(gpus, lists, null, dst, rows * r.shp.model.hidden);
+    }
+    // All ranks add the eight slots in routing order so partitioning preserves BF16 rounding.
+    var down: [max_tp]*anyopaque = @splat(r.acts[0].tfq.?.down);
+    for (r.acts[0..r.tp], 0..) |*a, rank| down[rank] = a.tfq.?.down;
+    try r.comm.peerBarrier(gpus, lists);
+    const groups: @import("ze").GroupCount = .{ .x = r.shp.model.hidden / 128, .y = @intCast(rows) };
+    for (r.devs[0..r.tp], r.acts[0..r.tp], dst) |*d, *a, out| {
+        try d.launch(d.tfq.?.sum, groups, .{ down[0], down[1], down[2], down[3], a.picks, a.wts, out, @as(u32, @intCast(r.shp.local_e)) });
+        try d.launch(d.tfq.?.shared, groups, .{ a.tfq.?.down, a.wts, out });
+    }
+    // Do not reuse a rank's down buffer for the next layer until all peers finish reading it.
+    try r.comm.peerBarrier(gpus, lists);
+}
+
 pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *anyopaque) !void {
     const d = &r.devs[rk];
     const a = &r.acts[rk];

@@ -188,25 +188,7 @@ pub const Runner = struct {
     pub const snapDrop = st.snapDrop;
     pub const gdnRank = ops.gdnRank;
     pub const attnRank = ops.attnRank;
-    pub fn finishMoe(r: *Runner, rows: usize, dst: []const *anyopaque) !void {
-        const gpus = r.gpus[0..r.tp];
-        const lists = r.lists[0..r.tp];
-        if (r.shp.model.format != .tfq_ultra) {
-            return r.comm.allReduceF32(gpus, lists, null, dst, rows * r.shp.model.hidden);
-        }
-        // All ranks read the eight owning experts in routing order. Summing rank partials
-        // first reassociates the FP32 additions and can change the final BF16 rounding.
-        var down: [max_tp]*anyopaque = @splat(r.acts[0].tfq.?.down);
-        for (r.acts[0..r.tp], 0..) |*a, rank| down[rank] = a.tfq.?.down;
-        try r.comm.peerBarrier(gpus, lists);
-        const groups: ze.GroupCount = .{ .x = r.shp.model.hidden / 128, .y = @intCast(rows) };
-        for (r.devs[0..r.tp], r.acts[0..r.tp], dst) |*d, *a, out| {
-            try d.launch(d.tfq.?.sum, groups, .{ down[0], down[1], down[2], down[3], a.picks, a.wts, out, @as(u32, @intCast(r.shp.local_e)) });
-            try d.launch(d.tfq.?.shared, groups, .{ a.tfq.?.down, a.wts, out });
-        }
-        // Do not reuse a rank's down buffer for the next layer until all peers finish reading it.
-        try r.comm.peerBarrier(gpus, lists);
-    }
+    pub const finishMoe = ops.finishMoe;
     pub const moeRank = ops.moeRank;
     pub const pleRank = ops.pleRank;
     pub const gdnMultiRank = ops.gdnMultiRank;

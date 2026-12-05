@@ -150,7 +150,7 @@ pub fn qwen4Image(b: *std.Build, ocloc: []const u8, device: []const u8, ultra: b
     run.addFileArg(b.path(dir ++ "/flashnext.cl"));
     run.addArgs(&.{ "-device", device, "-options", opts, "-output_no_suffix", "-output", image, "-out_dir" });
     run.setCwd(b.path("."));
-    for ([_][]const u8{ "fn_dpas.cl", "fn_mixers.cl", "fn_moe_head.cl" }) |part| {
+    for ([_][]const u8{ "fn_dpas.cl", "fn_mixers.cl", "fn_qsa.cl", "fn_moe_head.cl" }) |part| {
         run.addFileInput(b.path(b.fmt("{s}/{s}", .{ dir, part })));
     }
     return run.addOutputDirectoryArg(b.fmt("ocloc-{s}", .{image})).path(b, b.fmt("{s}.bin", .{image}));
