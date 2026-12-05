@@ -12,6 +12,8 @@ const log = @import("log.zig");
 const versions = @import("ids.zig");
 const images = @import("images.zig");
 const jobs = @import("video_jobs.zig");
+const route_mod = @import("video_route.zig");
+const gate = @import("request_gate.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
 const Value = json.Value;
@@ -35,35 +37,27 @@ const served_fields = [_][]const u8{ "model", "prompt", "negative_prompt", "widt
 /// Keys with a documented image/video API meaning this slice does not serve.
 const named_unsupported = [_][]const u8{ "size", "seconds", "duration", "n", "response_format", "quality", "style", "user" };
 
-pub const Kind = enum { status, content, cancel };
-pub const Node = struct { id: []const u8, kind: Kind };
-const prefix = "/v1/videos/";
+pub const Kind = route_mod.Kind;
+pub const Node = route_mod.Node;
 
-/// The id and verb behind `/v1/videos/{id}[/content|/cancel]`, or null for any other path.
+/// The id and verb behind `/v1/videos/{id}[/content|/cancel]`, or null for an invalid shape.
 pub fn path(route: []const u8) ?Node {
-    if (!std.mem.startsWith(u8, route, prefix)) return null;
-    const rest = route[prefix.len..];
-    if (rest.len == 0) return null;
-    const slash = std.mem.indexOfScalar(u8, rest, '/');
-    const id = if (slash) |at| rest[0..at] else rest;
-    if (id.len == 0) return null;
-    for (id) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '_' or ch == '-')) return null;
-    const tail = if (slash) |at| rest[at + 1 ..] else "";
-    if (tail.len == 0) return .{ .id = id, .kind = .status };
-    if (std.mem.eql(u8, tail, "content")) return .{ .id = id, .kind = .content };
-    if (std.mem.eql(u8, tail, "cancel")) return .{ .id = id, .kind = .cancel };
-    return null;
+    return route_mod.node(route);
 }
 
 /// POST /v1/videos/{id}/cancel names one job.
 pub fn cancelPath(route: []const u8) ?[]const u8 {
-    const node = path(route) orelse return null;
-    return if (node.kind == .cancel) node.id else null;
+    return route_mod.cancelPath(route);
 }
 
-/// Whether any `/v1/videos` route is this server's to answer.
-pub fn any(route: []const u8) bool {
-    return std.mem.eql(u8, route, "/v1/videos") or std.mem.startsWith(u8, route, prefix);
+/// Every `/v1/videos` path, including malformed ones that must not reach generic dispatch.
+pub fn looksLike(route: []const u8) bool {
+    return route_mod.looksLike(route);
+}
+
+/// A malformed video path is the same 404 as a missing job, never a fall-through to /v1/models.
+pub fn reject(c: *Conn, a: Allocator) void {
+    notFound(c, a);
 }
 
 /// Accepts every frame; only used to let `VideoInfo.admit` see a real observer.
@@ -77,7 +71,11 @@ fn listed(names: []const []const u8, key: []const u8) bool {
 }
 
 /// POST /v1/videos: the queued job object, or a named refusal before any engine work.
-pub fn post(srv: *Server, c: *Conn, a: Allocator) void {
+pub fn post(srv: *Server, c: *Conn, a: Allocator, held: *gate.Held) void {
+    if (srv.config.confidential) {
+        _ = http_body.read(c, a, http_body.limit) catch {};
+        return problem(c, a, 403, "permission_error", "confidential", "this server is --confidential and keeps no video jobs");
+    }
     const cap = srv.info.video orelse {
         _ = http_body.read(c, a, http_body.limit) catch {};
         return problem(c, a, 501, "server_error", "video_not_supported", "this server does not serve video generation");
@@ -87,7 +85,7 @@ pub fn post(srv: *Server, c: *Conn, a: Allocator) void {
     c.id = id;
     const raw = http_body.readJson(c, &cx) catch |e| return refused(c, a, &cx, id, e);
     const spec = prepare(srv, &cx, cap, raw) catch |e| return refused(c, a, &cx, id, e);
-    switch (srv.video_jobs.start(srv, spec, c.key_digest, a)) {
+    switch (srv.video_jobs.start(srv, spec, c.key_digest, held, a)) {
         .queued => |job| {
             const body = json.stringify(a, job, .{}) catch return;
             const job_id = job.get("id").?.str().?;
@@ -126,7 +124,7 @@ pub fn cancel(srv: *Server, c: *Conn, a: Allocator, id: []const u8) void {
 /// DELETE /v1/videos/{id}: 204 once gone; a running job stops and frees at its end.
 pub fn delete(srv: *Server, c: *Conn, a: Allocator, node: Node) void {
     if (node.kind != .status) return problem(c, a, 405, "invalid_request_error", "video_method", "only the job itself can be deleted");
-    switch (srv.video_jobs.remove(srv.io, node.id, c.key_digest)) {
+    switch (srv.video_jobs.remove(srv, node.id, c.key_digest)) {
         .deleted => {
             c.startResponse(204, null) catch return;
             c.addHeader("Content-Length", "0") catch return;
@@ -242,6 +240,8 @@ fn lorasOf(cx: *Cx, cap: api.VideoInfo, raw: Value) errors.Refused![]const api.L
         switch (item) {
             .string => |s| pick.* = .{ .name = s },
             .object => {
+                for (item.object.keys()) |key| if (!std.mem.eql(u8, key, "name") and !std.mem.eql(u8, key, "scale"))
+                    return cx.fail(.request, "unknown loras field: {s}", .{key});
                 const name = item.strField("name") orelse return cx.refuse(message);
                 var scale: f32 = 1;
                 if (item.field("scale")) |s| {
