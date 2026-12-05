@@ -35,7 +35,12 @@ test "contract image: every registered DeepSeek image selects distinct matching 
         try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
         try names.put(std.testing.allocator, r.launch.image, {});
     }
-    try std.testing.expectEqual(@as(usize, 32), names.count());
+    try std.testing.expectEqual(@as(usize, 33), names.count());
+    for (@import("contract_deepseek_images.zig").names) |name| {
+        try std.testing.expectEqualStrings(name, try resolve(name));
+        try names.put(std.testing.allocator, name, {});
+    }
+    try std.testing.expectEqual(@as(usize, 34), names.count());
 }
 
 test "contract image: all Qwen4 launches select their own embedded images" {
