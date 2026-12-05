@@ -266,7 +266,7 @@ pub fn Pass(comptime Tri: type) type {
             } else if (self.lanes.len == 0 and keep.log != 0) {
                 // pending rows (one GPU, whole heads: --tp refuses them): the window goes into the log after them
                 try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
-                try late.chain(self.k, self.stream, s.gq, keep, self.seq.state[li].ptr, n, s.ys);
+                try late.chain(self.k, self.stream, lw, s.gq, keep, self.seq.state[li].ptr, n, s.ys);
             } else if (self.lanes.len == 0) {
                 try self.gdnFront(g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
                 try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
@@ -283,7 +283,7 @@ pub fn Pass(comptime Tri: type) type {
                     try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                     if (lk.log != 0) {
                         try late.front(self.k, self.stream, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, lk);
-                        try late.chain(self.k, self.stream, s.gq + qk, lk, l.seq.state[li].ptr, l.rows, s.ys + v);
+                        try late.chain(self.k, self.stream, lw, s.gq + qk, lk, l.seq.state[li].ptr, l.rows, s.ys + v);
                     } else {
                         try self.gdnFront(g, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb);
                         try self.gdnChain(g, h, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb, l.seq.state[li].ptr, lk.state_out, l.rows, s.ys + v);

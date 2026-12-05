@@ -16,10 +16,13 @@ fn cint(v: usize) c_int {
 pub fn lateRoll(o: anytype, seq: *prompt.Seq, d: *Draft, keep: usize) !void {
     var t: parts.RollJobs = .{};
     var n: usize = 0;
+    var max_c: usize = wt.wide;
     for (o.e.layers[0..o.e.n_layers], 0..) |*lw, layer| {
         if (!lw.linear) continue;
         const lk = d.keep.layers[layer];
-        t.j[n] = .{ .win = seq.conv[n].ptr, .hist = lk.hist, .rows = lk.proj, .stride = @intCast(gdn.proj_width), .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim) };
+        const cd = lw.heads.convDim();
+        if (cd > max_c) max_c = cd;
+        t.j[n] = .{ .win = seq.conv[n].ptr, .hist = lk.hist, .rows = lk.proj, .stride = @intCast(lw.heads.projWidth()), .taps = @intCast(gdn.taps - 1), .c = @intCast(cd) };
         n += 1;
     }
     t.j[n] = .{ .win = seq.tail.ptr, .hist = d.saved.ptr + d.layout.tail_at, .rows = d.saved.ptr + d.layout.nrow_at, .stride = @intCast(wt.wide), .taps = @intCast(wt.ple_tail_n), .c = @intCast(wt.wide) };
@@ -28,7 +31,7 @@ pub fn lateRoll(o: anytype, seq: *prompt.Seq, d: *Draft, keep: usize) !void {
     var a: cuda.Args = .{};
     a.add(t);
     a.add(cint(keep));
-    const widest = @max(gdn.conv_dim, wt.wide);
+    const widest = max_c;
     try cuda.launch.launch(o.e.batch_k.late_roll, .{ .grid = .{ .x = @intCast((widest + 255) / 256), .y = @intCast(n) }, .block = .{ .x = 256 } }, o.e.stream.*, &a);
 }
 

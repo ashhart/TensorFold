@@ -12,8 +12,10 @@ const Heads = @import("cuda_heads.zig").Heads;
 /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
 pub const Gdn = struct {
     front: cuda.Function,
+    front_log: cuda.Function,
     chain: cuda.Function,
     chain_to: cuda.Function,
+    chain_late: cuda.Function,
     chain_tpr: cuda.Function,
     /// front + chain + gated norm in one kernel a value head (prompt passes of 64 rows or more).
     fused: cuda.Function,
@@ -21,7 +23,7 @@ pub const Gdn = struct {
 
     /// The entry point of `field` for the full heads (suffix "") or a twin set (suffix "_h8").
     pub fn symbol(comptime field: []const u8, comptime suffix: [:0]const u8) [:0]const u8 {
-        const names = .{ .front = "fn_gdn_front", .chain = "fn_gdn_rows", .chain_to = "fn_gdn_rows_to", .chain_tpr = "fn_gdn_chain_tpr", .fused = "fn_gdn_fused", .norm = "fn_gdn_norm" };
+        const names = .{ .front = "fn_gdn_front", .front_log = "fn_gdn_front_log", .chain = "fn_gdn_rows", .chain_to = "fn_gdn_rows_to", .chain_late = "fn_gdn_rows_late", .chain_tpr = "fn_gdn_chain_tpr", .fused = "fn_gdn_fused", .norm = "fn_gdn_norm" };
         return @field(names, field) ++ suffix;
     }
 
@@ -211,7 +213,7 @@ pub const Kernels = struct {
 };
 
 test "a split layer's DeltaNet launches, the rollback replay's front and chain too, take the _h8 twins; a whole one today's" {
-    const want = [_][:0]const u8{ "fn_gdn_front_h8", "fn_gdn_rows_h8", "fn_gdn_rows_to_h8", "fn_gdn_chain_tpr_h8", "fn_gdn_fused_h8", "fn_gdn_norm_h8" };
+    const want = [_][:0]const u8{ "fn_gdn_front_h8", "fn_gdn_front_log_h8", "fn_gdn_rows_h8", "fn_gdn_rows_to_h8", "fn_gdn_rows_late_h8", "fn_gdn_chain_tpr_h8", "fn_gdn_fused_h8", "fn_gdn_norm_h8" };
     const names = @typeInfo(Gdn).@"struct".field_names;
     inline for (names, want) |field, name| {
         try std.testing.expectEqualStrings(name, Gdn.symbol(field, "_h8"));

@@ -145,6 +145,12 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_h8(
     gdn_front<8, 24, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
 }
 
+extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_log_h8(const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs, const __nv_bfloat16* __restrict__ cw, const float* __restrict__ a_log, const float* __restrict__ dt_bias, float* __restrict__ qn, float* __restrict__ log, const unsigned* __restrict__ ctl, int log_rows) {
+    using namespace fn_gdn;
+    float* vl = log + (size_t)log_rows * (NK / 2) * DK;
+    gdn_front<NK / 2, NV / 2, true>(P, cs, cw, a_log, dt_bias, qn, log, vl, vl + (size_t)log_rows * (NV / 2) * DV, ctl, log_rows);
+}
+
 // The chain through the chunk from state_in to state_out (in place, or apart for a rollback): a warp 4 state rows.
 template <int NK, int NV>
 static __device__ __forceinline__ void gdn_rows(
@@ -226,15 +232,16 @@ extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_to(
 }
 
 // A window's chain after its stream's pending rows: those first (state only), then its rows read out; fn_gdn_rows' sums
+template <int HNK = fn_gdn::NK, int HNV = fn_gdn::NV>
 static __device__ __forceinline__ void gdn_rows_late(
         const float* __restrict__ qn, const float* __restrict__ log, const unsigned* __restrict__ ctl, int log_rows,
         int store_above, float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
     using namespace fn_gdn;
-    const int hv = blockIdx.x, hk = hv / (NV / NK), warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int hv = blockIdx.x, hk = hv / (HNV / HNK), warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = blockIdx.y * 16 + warp * 4;
     const size_t sbase = (size_t)hv * DV * DK;
-    const float* vl = fn_late::vs(log, log_rows);
-    const float* gl = fn_late::gbs(log, log_rows);
+    const float* vl = log + (size_t)log_rows * HNK * DK;
+    const float* gl = vl + (size_t)log_rows * HNV * DV;
     const unsigned first = *ctl & 0xffffu, np = *ctl >> 16;
     float s[4][4];
 #pragma unroll
@@ -250,10 +257,10 @@ static __device__ __forceinline__ void gdn_rows_late(
                 for (int i = 0; i < 4; ++i) state_in[sbase + (size_t)(row0 + j) * DK + lane * 4 + i] = s[j][i];
         }
         const size_t lr = (first + p) % (unsigned)log_rows;
-        const float4 k4 = *reinterpret_cast<const float4*>(log + (lr * NK + hk) * DK + lane * 4);
-        const float4 v4 = *reinterpret_cast<const float4*>(vl + lr * NV * DV + hv * DV + row0);
+        const float4 k4 = *reinterpret_cast<const float4*>(log + (lr * HNK + hk) * DK + lane * 4);
+        const float4 v4 = *reinterpret_cast<const float4*>(vl + lr * HNV * DV + hv * DV + row0);
         const float kk[4] = {k4.x, k4.y, k4.z, k4.w}, vv[4] = {v4.x, v4.y, v4.z, v4.w};
-        const float g = gl[(lr * NV + hv) * 2], beta = gl[(lr * NV + hv) * 2 + 1];
+        const float g = gl[(lr * HNV + hv) * 2], beta = gl[(lr * HNV + hv) * 2 + 1];
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             float kv = 0.0f;
@@ -269,7 +276,7 @@ static __device__ __forceinline__ void gdn_rows_late(
         }
         if (p < np) continue;
         const int r = (int)(p - np);
-        const float4 q4 = *reinterpret_cast<const float4*>(qn + ((size_t)r * NK + hk) * DK + lane * 4);
+        const float4 q4 = *reinterpret_cast<const float4*>(qn + ((size_t)r * HNK + hk) * DK + lane * 4);
         const float qq[4] = {q4.x, q4.y, q4.z, q4.w};
         float o4[4];
 #pragma unroll
@@ -279,7 +286,7 @@ static __device__ __forceinline__ void gdn_rows_late(
             for (int i = 0; i < 4; ++i) o = o + s[j][i] * qq[i];
             o4[j] = bf(warp_sum(o));
         }
-        if (lane == 0) *reinterpret_cast<float4*>(ys_out + ((size_t)r * NV + hv) * DV + row0) = make_float4(o4[0], o4[1], o4[2], o4[3]);
+        if (lane == 0) *reinterpret_cast<float4*>(ys_out + ((size_t)r * HNV + hv) * DV + row0) = make_float4(o4[0], o4[1], o4[2], o4[3]);
     }
 #pragma unroll
     for (int j = 0; j < 4; ++j)
@@ -290,7 +297,11 @@ static __device__ __forceinline__ void gdn_rows_late(
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_late(
         const float* __restrict__ qn, const float* __restrict__ log, const unsigned* __restrict__ ctl, int log_rows,
         int store_above, float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
-    gdn_rows_late(qn, log, ctl, log_rows, store_above, state_in, state_out, rows, ys_out);
+    gdn_rows_late<fn_gdn::NK, fn_gdn::NV>(qn, log, ctl, log_rows, store_above, state_in, state_out, rows, ys_out);
+}
+
+extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_late_h8(const float* __restrict__ qn, const float* __restrict__ log, const unsigned* __restrict__ ctl, int log_rows, int store_above, float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
+    gdn_rows_late<fn_gdn::NK / 2, fn_gdn::NV / 2>(qn, log, ctl, log_rows, store_above, state_in, state_out, rows, ys_out);
 }
 
 // A rolled-back lane's conv windows and n-gram tail in one launch: each window is its copy moved on by `keep` rows.
