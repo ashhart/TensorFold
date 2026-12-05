@@ -8,7 +8,7 @@ fn inventoryModule(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     var imports = engine.import_table.iterator();
     while (imports.next()) |entry| {
         // one file one module: inventory path-imports tensorfold.zig, so the dflash module bound to it stays out
-        if (!std.mem.eql(u8, entry.key_ptr.*, "dflash")) inventory.addImport(entry.key_ptr.*, entry.value_ptr.*);
+        if (!std.mem.eql(u8, entry.key_ptr.*, "dflash") and entry.value_ptr.*.import_table.get("core") != engine) inventory.addImport(entry.key_ptr.*, entry.value_ptr.*);
     }
     inventory.addImport("dflash", b.createModule(.{ .root_source_file = b.path("zig/src/families/dflash/root.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = inventory }, .{ .name = "metal", .module = assembly } } }));
     if (!inventory.import_table.contains("engine_api")) {
