@@ -30,6 +30,7 @@ fn grouped() !void {
         for (&q, 0..) |*v, i| v.* = @intCast(i % 126);
         var scales: [4 * 8]u8 = @splat(127);
         scales[0] = 0;
+        scales[1] = 255;
         const m: d.Matrix = .{ .record = .{ .format = .fp8_b32, .out = 128, .in = 256, .k = 0, .side = side, .channels = 128, .rotation = 0, .solve = 0 }, .data = .{ tensor("U8", if (side == .input) &.{ 2, 128, 128 } else &.{ 128, 256 }, &q), tensor("U8", if (side == .input) &.{ 2, 4, 4 } else &.{ 4, 8 }, &scales), undefined }, .checksum = null };
         try m.check();
         try parity(m);
@@ -41,8 +42,12 @@ test "EXLR8 MXFP8: exponent zero and tiny values retain FP32 weights in GPU deco
     scales[0] = 0;
     scales[1] = 1;
     scales[2] = 2;
+    scales[3] = 255;
     const m: d.Matrix = .{ .record = .{ .format = .mxfp8, .out = 128, .in = 256, .k = 0, .side = .output, .channels = 128, .rotation = 0, .solve = 0 }, .data = .{ tensor("U8", &.{ 128, 256 }, &q), tensor("U8", &.{ 128, 8 }, &scales), undefined }, .checksum = null };
     try m.check();
+    var edge: [256]f32 = undefined;
+    try m.rows(0, 1, &edge);
+    try std.testing.expectEqual(@as(f32, 0x1p119), edge[96]);
     try parity(m);
 }
 

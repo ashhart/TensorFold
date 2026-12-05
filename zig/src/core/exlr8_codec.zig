@@ -46,6 +46,18 @@ pub fn e4m3Value(code: u8) f32 {
     return if (code & 0x80 != 0) -v else v;
 }
 
+/// Scale an E4M3/E2M1 value by its E8M0 exponent without an overflowing power intermediate.
+pub fn scaleQuantized(value: f32, exponent: u8) f32 {
+    const bits: u32 = @bitCast(value);
+    const a = bits & 0x7fffffff;
+    const sign = bits & 0x80000000;
+    if (a == 0 or a >= 0x7f800000) return value;
+    const e = @as(i32, @intCast(a >> 23)) + @as(i32, exponent) - 127;
+    if (e >= 255) return @bitCast(sign | 0x7f800000);
+    if (e > 0) return @bitCast(sign | (@as(u32, @intCast(e)) << 23) | (a & 0x7fffff));
+    return @bitCast(sign | (((a & 0x7fffff) | 0x800000) >> @as(u5, @intCast(1 - e))));
+}
+
 /// One state's weight code: the fp16 sum of the mcg codebook, then E4M3 (the format's rounding).
 pub fn codebookCode(state: u16) u8 {
     return e4m3FromF32(@floatCast(exl3.codebookValue(.mcg, state)));
