@@ -16,6 +16,34 @@ fn place(world: ?[:0]const u8) void {
     _ = if (world != null) sys.env.setenv("TF_INKLING2_RANK", "0", 1) else sys.env.unsetenv("TF_INKLING2_RANK");
 }
 
+const Probe = struct {
+    var calls: usize = 0;
+    fn family(comptime name: []const u8, comptime also: []const []const u8) type {
+        return struct {
+            pub const model_type = name;
+            pub const also_model_types = also;
+            pub fn claims(_: std.mem.Allocator, _: std.Io, _: []const u8) bool {
+                calls += 1;
+                return true;
+            }
+        };
+    }
+};
+
+test "inkling2_loop routing: pick runs a family's claims only for that family's own model_types" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    const plain = struct {
+        pub const model_type = "plain";
+    };
+    const families = .{ plain, Probe.family("loop", &.{"loop_mini"}) };
+    try std.testing.expectEqual(@as(?usize, 0), pick(families, gpa, io, "plain", "no-such-dir"));
+    try std.testing.expectEqual(@as(?usize, null), pick(families, gpa, io, "other", "no-such-dir"));
+    try std.testing.expectEqual(@as(usize, 0), Probe.calls);
+    try std.testing.expectEqual(@as(?usize, 1), pick(families, gpa, io, "loop_mini", "no-such-dir"));
+    try std.testing.expectEqual(@as(usize, 1), Probe.calls);
+}
+
 test "inkling2_loop routing: one rank or another pack layout opens on main's engine, two ranks of ours on the two-rank engine" {
     const io = std.testing.io;
     const gpa = std.testing.allocator;
