@@ -13,10 +13,17 @@ pub fn out(self: anytype, x: u64, xs: u64, lw: *const Layer) !usize {
     const cut = lw.dense_cut orelse return self.lane(x, xs, lw.out, s.dummy, s.part, n, out_sk);
     const native = lw.out.native orelse return error.UnexpectedTensor;
     const c = self.m.collective orelse return error.TensorParallelUnavailable;
-    if (n == 0 or n > s.cap or !lw.heads.eql(.half) or cut.width() != dims / 2 or
+    if (n == 0 or n > s.cap or !lw.heads.eql(.half)) return error.UnexpectedTensor;
+    const width = lw.heads.valueDim();
+    // Column-parallel cut: local heads [n, width] x [dims, width]^T -> [n, dims] FP32, then one all-reduce sum.
+    if (native.n == dims and native.k == width and cut.width() == width and cut.from == c.rank * width) {
+        try self.k.native_lane.matmulF32(self.stream, x, width, n, native, s.part, s.native_part);
+        try c.sum(self.stream, s.part, n * dims);
+        return 1;
+    }
+    if (cut.width() != dims / 2 or
         cut.from != c.rank * (dims / 2) or native.n != dims / 2 or native.k != wt.out_k or
         native.sk != @import("cuda").qmmf.splitK(dims, wt.out_k)) return error.UnexpectedTensor;
-    const width = lw.heads.valueDim();
     try c.gather(self.stream, x, s.rank_gather, n * width);
     // one row: the ranks' gathered blocks [2, 1, width] are already the row [1, 2 * width], their outputs part's row
     const one = n == 1;

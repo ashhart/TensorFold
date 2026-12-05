@@ -278,7 +278,7 @@ pub fn loadLayerAt(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
 fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, base: []const u8, linear: bool, with_ple: bool, world: usize, rank: usize, pocket: ?*Pocket) !Layer {
     // decided before any view is held: deciding maps layer 0's shard; the split halves the heads and cuts the outs
     const heads = try dense_split.heads(store, world);
-    const cut: ?Cut = if (!heads.eql(.full)) try Cut.init(dims, world, rank) else null;
+    const cut: ?Cut = if (!heads.eql(.full)) try Cut.init(out_k, world, rank) else null;
     // the rank's place among the heads' holders: 0 when one rank holds them all
     const at: usize = if (cut != null) rank else 0;
     var buf: [200]u8 = undefined;
@@ -357,7 +357,7 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
             proj_q = try projections.loadStitchedCut(gpa, driver, store, lp, &heads_cut.delta_parts, &st.ranges, st.n, dims, st.sk);
         } else proj_q = try projections.loadStitched(gpa, driver, store, lp, &heads_cut.delta_parts, gdn.proj_width, dims);
         const out_name = try std.fmt.bufPrint(&buf, "{s}.out_proj", .{lp});
-        out_q = if (cut) |c| try projections.loadCut(gpa, driver, store, out_name, dims, gdn.value_dim, c, .rows) else try projections.load(gpa, driver, store, out_name, dims, gdn.value_dim);
+        out_q = if (cut) |c| try projections.loadCut(gpa, driver, store, out_name, dims, gdn.value_dim, c, .cols) else try projections.load(gpa, driver, store, out_name, dims, gdn.value_dim);
         const conv = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{lp}));
         if (conv.bytes.len != gdn.conv_dim * gdn.taps * 2) return error.UnexpectedTensor;
         if (cut != null) {
@@ -385,7 +385,7 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
             proj_q = try projections.loadStitchedCut(gpa, driver, store, ap, &heads_cut.attention_parts, &st.ranges, st.n, dims, st.sk);
         } else proj_q = try projections.loadStitched(gpa, driver, store, ap, &heads_cut.attention_parts, proj_n, dims);
         const out_name = try std.fmt.bufPrint(&buf, "{s}.o_proj", .{ap});
-        out_q = if (cut) |c| try projections.loadCut(gpa, driver, store, out_name, dims, out_k, c, .rows) else try projections.load(gpa, driver, store, out_name, dims, out_k);
+        out_q = if (cut) |c| try projections.loadCut(gpa, driver, store, out_name, dims, out_k, c, .cols) else try projections.load(gpa, driver, store, out_name, dims, out_k);
         const qn = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.q_norm.weight", .{ap})));
         defer gpa.free(qn);
         const kn = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.k_norm.weight", .{ap})));
@@ -432,7 +432,7 @@ fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.S
         defer gpa.free(tffpw_path);
         native_experts = try @import("cuda_tfq3.zig").loadMixedRank(gpa, driver, store, mlp_root, tffpw_path, try @import("cuda_tfq3.zig").expectedLayer(root), world, rank, cut != null);
     } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.weight", .{mlp_root}))) {
-        native_experts = try mixed.load(gpa, driver, store, mlp_root, world, rank, cut != null);
+        native_experts = try mixed.load(gpa, driver, store, mlp_root, world, rank, false);
     } else {
         if (world != 1 or rank != 0) return error.UnsupportedQuantization;
         const legacy = legacy_block: {

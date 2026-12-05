@@ -53,7 +53,7 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
     const e = owned.count + 1;
     const skip: i32 = @intCast(owned.count);
     const picks = if (native.world == 1) s.picks else try ownPicks(self, s.picks, s.picks_ep, pairs, owned.first, owned.count);
-    const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
+    const y_bytes = n * s.slots * dims * 4;
     if (zs.clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
     const side = try shared.fork(self, native, n);
     switch (owned.format) {
@@ -70,8 +70,9 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
     if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").run(self, native, n);
     if (native.world != 1) {
         const collective = self.m.collective orelse return error.TensorParallelUnavailable;
-        if (exchange.rowSplit(native.world, n)) return exchange.run(self, collective, n);
-        try collective.sum(self.stream, s.y, pairs * dims);
+        try @import("cuda_batch_moe.zig").sumSlots(self, 0, n);
+        try collective.sum(self.stream, s.moe_f32, n * dims);
+        self.pending_f32 = true;
     }
 }
 

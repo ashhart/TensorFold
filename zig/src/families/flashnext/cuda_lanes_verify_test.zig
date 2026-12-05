@@ -84,7 +84,7 @@ test "shared verify dispatch: at TP=2 a group goes to the ranks, a lone window a
     try t.expectEqual(@as(usize, 1), log.n);
     try t.expectEqual(@as(usize, 103), log.calls[0]);
     try t.expectEqual(@as(usize, 0), o.log.n);
-    try t.expectEqual(@as(usize, 0), o.log.draw_groups);
+    try t.expectEqual(@as(usize, 1), o.log.draw_groups);
     log = .{};
     try run(&o, &.{4}, 64);
     try t.expectEqual(@as(usize, 0), log.n);

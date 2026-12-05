@@ -321,7 +321,9 @@ pub const Scratch = struct {
     logits: u64 = 0,
     /// A split head's local columns before the gather, or the grouped draft head's scores: head_rows * vocab bytes.
     head_local: u64 = 0,
+    head_gather: u64 = 0,
     head_rows: usize = 0,
+    head_gather_rows: usize = 0,
     /// hc_part's bytes (hcPartRows): a read-out that would write more refuses (Pass.readoutKeep / readoutNative).
     hc_part_bytes: usize = 0,
     inv: u64 = 0,
@@ -399,16 +401,13 @@ pub const Scratch = struct {
         n += cap * (experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (experts_n + 1) * 4 + pairs * 4;
         n += cap * z.shared * 6 + cap * dims * 4;
         n += pairs * moe_w * 2 + (pairs + z.slots) * dims * 4 + cap * dims * 2;
-        n += cap * dims * 2 + cap * (dims / 32) * 4 + cap * wide * 2 + cap * dims * 2 + 4 * cap * dims * 4;
-        n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
-        n += (cap + 1) * dims * 4 + cap * pocket_stride * 4;
-        n += cap * out_k * 4 + cap * dims * 6;
+        n += cap * dims * 2 + cap * (dims / 32) * 4 + cap * wide * 2 + cap * dims * 2 + 4 * cap * dims * 4 + cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + z.head_gather_rows * vocab * 2 + half * 4 + 4096 + (cap + 1) * dims * 4 + cap * pocket_stride * 4 + cap * out_k * 4 + cap * dims * 6;
         return n;
     }
 
     pub fn alloc(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, cap: usize, z: Sizes) !Scratch {
         const head_rows = z.head_rows;
-        var s: Scratch = .{ .cap = cap, .head_rows = head_rows, .slots = z.slots };
+        var s: Scratch = .{ .cap = cap, .head_rows = head_rows, .head_gather_rows = z.head_gather_rows, .slots = z.slots };
         errdefer {
             cuda.completion.drain(d, stream, "Flash Next scratch work did not drain before rollback");
             s.free(gpa);
@@ -488,6 +487,7 @@ pub const Scratch = struct {
         s.ple_nrow = try s.add(gpa, d, cap * wide * 2);
         s.logits = try s.add(gpa, d, vocab * 2);
         s.head_local = try s.add(gpa, d, head_rows * vocab);
+        if (z.head_gather_rows > 0) s.head_gather = try s.add(gpa, d, z.head_gather_rows * vocab * 2);
         var inv: [half]f32 = undefined;
         for (&inv, 0..) |*o, i| o.* = @floatCast(std.math.pow(f64, 10_000_000.0, -@as(f64, @floatFromInt(i)) / @as(f64, half)));
         s.inv = try s.add(gpa, d, half * 4);

@@ -84,5 +84,10 @@ pub fn projectHead(self: anytype, out: u64, n: usize) !void {
     if (self.m.head.n != vocab / 2 or n > s.cap or n > s.head_rows) return error.UnexpectedTensor;
     const c = self.m.collective orelse return error.TensorParallelUnavailable;
     _ = try self.lane(s.mixed, s.xsm, self.m.head, s.head_local, s.dummy, n, 1);
+    if (n > 1 and n <= s.head_gather_rows and c.roce != null and c.roce.?.fits(n * vocab)) {
+        try c.gather(self.stream, s.head_local, s.head_gather, n * (vocab / 2));
+        for (0..2) |rank| try self.copyCols(s.head_gather + rank * n * vocab, vocab / 2, out + rank * vocab, vocab, vocab / 2, n);
+        return;
+    }
     for (0..n) |r| try c.gather(self.stream, s.head_local + r * vocab, out + r * vocab * 2, vocab / 2);
 }

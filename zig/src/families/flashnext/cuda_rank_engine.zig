@@ -258,7 +258,11 @@ pub const Session = struct {
         errdefer s.poison();
         const ops: mtp.Ops(Tri) = .{ .e = s.engine, .tri = tri, .h = undefined };
         try ops.rollback(q, d, count);
-        try s.collective.finish(s.engine.stream.*);
+        if (d.log == null) {
+            try s.collective.finish(s.engine.stream.*);
+        } else if (s.collective.roce) |g| {
+            try g.check();
+        }
         try s.ack(h);
     }
 
@@ -380,7 +384,11 @@ pub const Session = struct {
                 const d = s.windows.getPtr(h.object) orelse return error.CannotRewind;
                 const ops: mtp.Ops(Tri) = .{ .e = s.engine, .tri = tri, .h = undefined };
                 try ops.rollback(q, d, @intCast(h.arg));
-                try s.collective.finish(s.engine.stream.*);
+                if (d.log == null) {
+                    try s.collective.finish(s.engine.stream.*);
+                } else if (s.collective.roce) |g| {
+                    try g.check();
+                }
             },
             .drop_seq => {
                 s.engine.round_graph.clear();
