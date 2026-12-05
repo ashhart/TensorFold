@@ -242,11 +242,14 @@ fn fakeStream(a: std.mem.Allocator, probe: *Probe, ids: []const u32) !lanes.Stre
     return lanes.Stream.init(a, .{ .id = "cancel-test", .prompt = ids, .max_new = 4, .cancel_check = .{ .ptr = probe, .check = Probe.cancelled } });
 }
 
+/// A decoder with no device: the cancel tests stop before any kernel, weight or buffer, so those stay undefined.
+fn fakeDecoder(cap: usize, rows: usize) decoder_mod.Decoder {
+    return .{ .gpa = undefined, .device = undefined, .queue = undefined, .k = undefined, .w = undefined, .cap = cap, .rows = rows };
+}
+
+/// A model with no device: the cancel tests read only `gpa`, the decoder's sizes and the stream and prompt slots.
 fn fakeModel(a: std.mem.Allocator) Model {
-    var m: Model = std.mem.zeroes(Model);
-    m.gpa = a;
-    m.decoder.cap = cfg.max_context;
-    return m;
+    return .{ .gpa = a, .io = undefined, .device = undefined, .queue = undefined, .weights = undefined, .kernels = undefined, .encoder = undefined, .decoder = fakeDecoder(cfg.max_context, 0) };
 }
 
 test "uocr: a request cancelled before image encoding stops before the tower" {
@@ -285,9 +288,7 @@ test "uocr: a request cancelled before the first prefill chunk writes no cache" 
     var p = try prompt_mod.positions(a, try a.dupe(u32, &ids));
     defer p.deinit(a);
     var rows: [H]u16 = undefined;
-    var d: decoder_mod.Decoder = std.mem.zeroes(decoder_mod.Decoder);
-    d.cap = 8;
-    d.rows = 2;
+    var d = fakeDecoder(8, 2);
     try std.testing.expectError(error.Cancelled, d.prefill(p, &rows, &s));
     try std.testing.expectEqual(@as(usize, 0), d.len); // nothing committed
 }
