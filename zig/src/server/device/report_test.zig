@@ -20,6 +20,23 @@ const cuda: support.Offer = .{ .version = "test", .backends = &.{"cuda"}, .famil
     .{ .model_type = "minimax_m3_vl", .formats = &.{"mlx-q3g64"} },
 }, .kernel_sms = &support.release_sms };
 
+test "device report: a checkpoint whose lookup tables stay on disk shows the bytes held in GPU memory" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try scan.current(a, t.io, null, try parse.macos(a, "aarch64", fx.m5_pro_64), .{ .version = "test", .offer = metal }, "2026-11-13T01:22:01Z", false, true);
+    const fits = [_]report.Fit{
+        .{ .repo = "Org/Pack", .title = "Qwen4", .model_type = "qwen4", .bytes = 6081 * ((1 << 30) / 100), .resident = 2505 * ((1 << 30) / 100), .verdict = .fits },
+        .{ .repo = "Org/Same", .title = "Nemotron 3.5 Lightning", .model_type = "nemotron_h", .bytes = 17 << 30, .resident = 17 << 30, .verdict = .fits },
+    };
+    var out: std.Io.Writer.Allocating = .init(a);
+    try report.full(&out.writer, got.doc, got.support, "test", &fits);
+    const text = out.written();
+    try t.expect(std.mem.indexOf(u8, text, "  Org/Pack: Qwen4 (qwen4), 60.8 GiB (25.0 GiB in GPU memory; its lookup tables stay on disk): fits\n") != null);
+    try t.expect(std.mem.indexOf(u8, text, "  Org/Same: Nemotron 3.5 Lightning (nemotron_h), 17.0 GiB: fits\n") != null);
+    try t.expect(std.mem.indexOf(u8, text, "  Memory for model weights: 42.8 GiB") != null);
+}
+
 test "device report: a known zero weight budget is printed as a size" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
