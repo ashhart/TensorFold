@@ -137,3 +137,22 @@ lasted 17.10 s for code and 17.04 s for chat. At 16,384 input tokens, the shorte
 test measured 104.77 s cold TTFT (156.4 input tok/s), 18.45 tok/s resumed solo and 29.98 tok/s
 aggregate across four resumed requests, including a steady overlap at 54.04 tok/s.
 [Standard decode](ultra-tp4-standard-decode.json) · [Standard concurrency](ultra-tp4-standard-concurrent.json) · [16K context](ultra-grid-4-warm-16384.json)
+
+### Extended Ultra context results
+
+Each fresh server used a 65,536-token context and generated 16 tokens per request. TP1 used one slot and a disabled prefix cache. TP2 and TP4 used four slots and a 6 GiB prefix cache. Cold rows recorded zero cached input tokens. Every resumed row reused all but the final input token and reproduced the cold token hash. The aggregate spans all four requests. The steady value covers only their common decode interval.
+
+| Cards | Input tokens | Cold TTFT (s) | Effective input (tok/s) | Cold decode (tok/s) | Resumed TTFT (s) | Resumed solo (tok/s) | Four aggregate (tok/s) | Four steady (tok/s) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 32,768 | 200.01 | 163.8 | 17.25 | 0.061 | 18.35 | 21.59 | 53.30 |
+| 4 | 65,504 | 392.59 | 166.9 | 18.01 | 0.066 | 18.17 | 21.43 | 51.78 |
+| 2 | 32,768 | 202.95 | 161.5 | 18.34 | 0.061 | 18.35 | 28.54 | 55.90 |
+| 2 | 65,504 | 410.09 | 159.7 | 18.16 | 0.067 | 18.16 | 28.16 | 50.91 |
+| 1 | 2,048 | 13.98 | 146.5 | 18.35 | — | — | — | — |
+| 1 | 8,192 | 61.86 | 132.4 | 17.40 | — | — | — | — |
+| 1 | 32,768 | 245.19 | 133.6 | 18.15 | — | — | — | — |
+| 1 | 65,504 | 483.86 | 135.4 | 17.25 | — | — | — | — |
+
+[TP4 cold and resumed](ultra-grid-4-warm-32768-65504.json) · [TP2 cold and resumed](ultra-grid-2-warm-32768-65504.json) · [TP1 cache disabled](ultra-grid-1-cold-2048-8192-32768-65504.json)
+
+A [per-rank weight inventory and checksummed device read](https://github.com/supernovae/TensorFold/blob/de1b2cc83ab48c8c43969224c3acf431cd4bd8c2/docs/receipts/qwen4-b70-tfq/traffic/README.md) estimates 3.51 GB of selected dense, vocabulary and expert weights on the busiest TP4 rank per solo token for Ultra, versus 3.41 GB for Micro under uniform top-eight routing.
