@@ -30,6 +30,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
             const checked = try config.read(gpa, io, dir);
             const mode = checked.mode;
+            if (flashnext_geom.isQwen4Moe(S) and (mode != .modelopt or o.tp != 1 or o.vision != null or o.slide or captured != null)) {
+                std.log.err("flashnext: the qwen4_moe shape serves ModelOpt NVFP4 text on one GPU with our own glue", .{});
+                return error.FlashNextQwen4MoeScope;
+            }
             if (captured != null and !@import("cuda_widths.zig").NS(S).capturedServes(checked.widths)) {
                 std.log.err("flashnext: config.json's num_experts_per_tok is {d}; a captured kernel set routes top-10 only", .{checked.widths.top_k});
                 return error.FlashNextWidthsOnCapturedGlue;
