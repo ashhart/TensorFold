@@ -13,7 +13,8 @@ const Seq = prompt.Seq;
 pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *Seq, ids: []const u32, hooks: batch.Hooks) !bool {
     if (!window_graph.enabled() or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
     if (ids.len > @import("cuda_mtp.zig").max_rows or ids.len > p.s.cap or e.collective != null or seq.media != null or p.m.pocket != null) return false;
-    const key = window_graph.Key.init(seq, seq.fed, ids.len, p.s, p.seq.scores, @intFromPtr(p.m.layers.ptr), hooks);
+    const retain_parity = window_graph.retainSettleGraphsDefault(e.batch_k.thor != null);
+    const key = window_graph.Key.initParity(seq, seq.fed, ids.len, p.s, p.seq.scores, @intFromPtr(p.m.layers.ptr), hooks, retain_parity);
     try window_graph.stageWindow(p, ids, seq.fed);
     try e.graphs.window.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = p, .ids = ids, .pos0 = seq.fed });
     seq.fed += ids.len;
@@ -79,14 +80,16 @@ pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, o
         try window_graph.stageWindow(&p, ids, 0);
         try e.graphs.shared.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = &p, .ids = ids, .pos0 = 0 });
     } else try p.chunk(ids, 0, null);
-    try e.complete();
-    // each stream's last row in its host scores only when asked: the drafted windows' draws read `out`
-    const d = e.stream.d;
+    // each stream's last row in its host scores only when asked: the drafted windows' draws read `out` on stream
     const host = @import("cuda_batch_state.zig").verifyHostLogits();
-    at = 0;
-    for (wins) |w| {
-        at += w.ids.len;
-        if (host) try cuda.memory.download(d, out + (at - 1) * vocab * 2, std.mem.sliceAsBytes(w.seq.logits)[0 .. vocab * 2]);
-        w.seq.fed += w.ids.len;
+    if (host) {
+        try e.complete();
+        const d = e.stream.d;
+        at = 0;
+        for (wins) |w| {
+            at += w.ids.len;
+            try cuda.memory.download(d, out + (at - 1) * vocab * 2, std.mem.sliceAsBytes(w.seq.logits)[0 .. vocab * 2]);
+        }
     }
+    for (wins) |w| w.seq.fed += w.ids.len;
 }

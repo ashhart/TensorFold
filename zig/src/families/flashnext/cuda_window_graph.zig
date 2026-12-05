@@ -22,9 +22,14 @@ pub fn enabled() bool {
     return @import("sys").environment.read(bool, "TF_FLASHNEXT_WINDOW_GRAPH", true) catch true;
 }
 
+/// TF_FLASHNEXT_WINDOW_GRAPH_PARITY: explicit override, or null when unset.
+pub fn retainSettleGraphsDefault(default: bool) bool {
+    return @import("sys").environment.read(bool, "TF_FLASHNEXT_WINDOW_GRAPH_PARITY", default) catch default;
+}
+
 /// TF_FLASHNEXT_WINDOW_GRAPH_PARITY=1: retain both whole-accept state/spare pointer directions.
 pub fn retainSettleGraphs() bool {
-    return @import("sys").environment.read(bool, "TF_FLASHNEXT_WINDOW_GRAPH_PARITY", false) catch false;
+    return retainSettleGraphsDefault(false);
 }
 
 /// attnRows' host values for rows ending at `ends` in a `cap`-token cache: dense chunks, the score grid (0: none).
@@ -115,10 +120,14 @@ pub const Key = struct {
     moving: u64,
 
     pub fn init(seq: anytype, pos0: usize, rows: usize, s: *const parts.Scratch, scores: u64, model: u64, hooks: parts.Hooks) Key {
+        return initParity(seq, pos0, rows, s, scores, model, hooks, retainSettleGraphs());
+    }
+
+    pub fn initParity(seq: anytype, pos0: usize, rows: usize, s: *const parts.Scratch, scores: u64, model: u64, hooks: parts.Hooks, retain_parity: bool) Key {
         var h: Hash = .{};
         h.geometry(.at(pos0 + rows, seq.cap));
         h.values(&[_]u64{ seq.gen, seq.cap, pieces(seq), s.h, s.cap, scores, model, hooks.logits_out, hooks.streams });
-        if (retainSettleGraphs()) {
+        if (retain_parity) {
             var parity: u64 = 0;
             if (hooks.keep) |keep| if (seq.state.len != 0) {
                 for (keep.layers) |layer| {

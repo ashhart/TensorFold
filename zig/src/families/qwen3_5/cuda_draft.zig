@@ -187,7 +187,7 @@ pub fn DraftOf(comptime E: type) type {
 
     pub fn deinit(d: *Self) void {
         trace.drop(&d.trace);
-        if (graphs.enabled() or d.graphs.stats.on) d.graphs.deinit(d.gpa);
+        if (d.graphs.on or graphs.enabled() or d.graphs.stats.on) d.graphs.deinit(d.gpa);
         var it = d.streams.valueIterator();
         while (it.next()) |ctx| d.drop(ctx.*);
         d.streams.deinit(d.gpa);
@@ -273,7 +273,7 @@ pub fn DraftOf(comptime E: type) type {
         const started = profile.now(d.io);
         const previous_times = d.startup;
         try memory.resize(d, n);
-        if (graphs.enabled()) d.graphs.clear(d.gpa);
+        if (d.graphs.on or graphs.enabled()) d.graphs.clear(d.gpa);
         // with a pool the other streams' rings are lane runs (all: every stream's)
         const own = if (d.ring_of) |r| (if (r.all) 0 else @min(n, 1)) else n;
         try d.pool.ensureTotalCapacity(d.gpa, own);

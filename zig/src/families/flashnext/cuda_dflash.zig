@@ -201,6 +201,11 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
     errdefer drafter.deinit();
     drafter.chains = true; // the target's verify takes a chain's rows alone
     drafter.target_taps = ring_rows * drafter.c.n_taps * wt.dims * 2;
+    const thor = try attribute(d, .compute_capability_major) == 11 and try attribute(d, .compute_capability_minor) == 0;
+    if (thor and drafter.c.kind == .dflash2) {
+        if (@import("sys").environment.rawText("TF_DFLASH_GRAPH") == null) drafter.graphs.on = true;
+        if (@import("sys").environment.rawText("TF_Q35_DFLASH_ABSORB_BATCH") == null) drafter.absorb_batch = true;
+    }
     const held = try gpa.create(Held);
     held.* = .{ .gpa = gpa, .host = host, .draft = drafter };
     std.log.info("flashnext: DFlash2 drafter, block {d}, {s} block attention, a hold level {d:.2} ms", .{ drafter.c.block, if (drafter.c.causal) "causal" else "whole", drafter.step_ms });

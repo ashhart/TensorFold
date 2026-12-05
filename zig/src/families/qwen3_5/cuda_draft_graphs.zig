@@ -74,7 +74,8 @@ fn dropAbsorb(gpa: std.mem.Allocator, a: *Absorb) void {
 }
 
 fn live(d: anytype) bool {
-    return enabled() and d.graphs.on and trace.active == null and d.e.learning == null and !d.e.pockets.any();
+    const on = if (platform.environment.rawText("TF_DFLASH_GRAPH") != null) enabled() else d.graphs.on;
+    return on and d.graphs.on and trace.active == null and d.e.learning == null and !d.e.pockets.any();
 }
 
 fn tapsArgs(d: anytype, ring: u64, start: u64) struct { u64, c_int, c_longlong, c_int, u64 } {
