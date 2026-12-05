@@ -104,7 +104,14 @@ fn ringArgs(d: anytype, ctx: anytype, layer: usize, start: u64) struct { u64, u6
 pub fn absorbRows(d: anytype, ctx: anytype, ring: u64, start: u64, rows: usize, rs: ?[]const u32) !void {
     const e = d.e;
     const c = d.c;
-    if (rs) |list| {
+    const vec = if (@hasField(@TypeOf(d.*), "gather_vec")) d.gather_vec else null;
+    if (vec) |v| {
+        // TF_X_DRAFT_GATHER: 16 bytes a thread, a row over ceil(width / 2048) blocks; the same bytes
+        const y = (c.n_taps * c.hidden / 8 + 255) / 256;
+        if (rs) |list| {
+            try e.run(v.rows, .{ rows, y, 1 }, .{ 256, 1, 1 }, rowsArgs(d, ring, start, rows, list));
+        } else try e.run(v.taps, .{ rows, y, 1 }, .{ 256, 1, 1 }, tapsArgs(d, ring, start));
+    } else if (rs) |list| {
         try e.run(d.fns.gather_rows, .{ rows, 1, 1 }, .{ 256, 1, 1 }, rowsArgs(d, ring, start, rows, list));
     } else try e.run(d.fns.gather_taps, .{ rows, 1, 1 }, .{ 256, 1, 1 }, tapsArgs(d, ring, start));
     try d.proj(d.w.fc, d.taps_in, d.th, rows);
@@ -180,6 +187,7 @@ fn capture(d: anytype, ctx: anytype, ring: u64, start: u64, rows: usize, rs: ?[]
 /// Runs one live chunk from its graph; false: run it eagerly (off, a prompt chunk, or a graph the driver refused).
 pub fn absorb(d: anytype, ctx: anytype, ring: u64, start: u64, rows: usize, rs: ?[]const u32, prompt: bool) !bool {
     if (prompt or rows > 16 or !live(d)) return false;
+    if (@hasField(@TypeOf(d.*), "gather_vec") and d.gather_vec != null) return false;
     const key: u32 = @intCast(rows | @as(usize, @intFromBool(rs != null)) << 8);
     const gop = try d.graphs.absorbs.getOrPut(d.gpa, key);
     if (!gop.found_existing) {
