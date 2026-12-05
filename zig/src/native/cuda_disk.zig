@@ -243,7 +243,14 @@ pub fn attachKept(comptime K: type, name: []const u8, a: Allocator, io: std.Io, 
     // a module that opens the store itself (several ranks' parts, say) declares attach, and takes identityOf from here
     if (comptime @hasDecl(K, "attach")) return K.attach(a, io, ctx, o, root, kernels, loaded, store) else {
         if (@hasDecl(K, "bind")) K.bind(loaded.target, ctx); // the context the store's copies make current
-        const p = try K.probe(a, io, loaded.backend, loaded.target);
+        const probe_cache = @import("xstart_probe_cache.zig");
+        const probe_mode = if (std.mem.eql(u8, name, "qwen3_5")) try probe_cache.mode() else .off;
+        const cached = probe_mode != .off;
+        const policy_key = if (cached) try probeInputs(a, io, o, try keptKey(K, a, io, ctx, o.dir, kernels, loaded.target, 0, .{ .family = name, .backend = "cuda" })) else 0;
+        const p: probe_cache.Result = if (cached) try probe_cache.probe(K, a, io, ctx, o.dir, loaded.backend, loaded.target, policy_key, probe_mode) else blk: {
+            const fresh = try K.probe(a, io, loaded.backend, loaded.target);
+            break :blk .{ .hash = fresh.hash, .rate = fresh.rate };
+        };
         const staging = stagingOf(K, loaded.target);
         const id = try keptKey(K, a, io, ctx, o.dir, kernels, loaded.target, p.hash, .{ .family = name, .backend = "cuda" });
         // a kept image's key also binds the prompt's files and a drafter's checkpoint (native/cuda_kept.zig)
@@ -277,6 +284,7 @@ test {
     std.testing.refAllDecls(@This());
     _ = @import("disk_spill.zig");
     _ = @import("cuda_kept.zig");
+    _ = @import("xstart_probe_cache.zig");
 }
 
 test "a disk module that declares attach opens the store itself" {
@@ -401,4 +409,44 @@ test "CUDA disk open: attachKept passes a disk module's staging permit, else the
     const default = (rows.Options{ .root = "", .identity = 0, .cap = 0, .floor = 0, .daily = 0 }).staging_bytes;
     try std.testing.expectEqual(default, try keptStaging(Plain));
     try std.testing.expectEqual(@as(u64, 3 << 30), try keptStaging(Declared));
+}
+
+test "probe cache: real native Qwen caller compiles with the resolved policy key" {
+    const Q = @import("qwen35");
+    const Call = struct {
+        fn open(a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, root: []const u8, target_q: *Q.reuse.Target, backend_q: lanes.backend.Backend, store: *api.prompt_cache.Store) !void {
+            try attachKept(Q.native.kept_disk, Q.native.model_type, a, io, ctx, o, root, null, .{ .backend = backend_q, .target = target_q }, store);
+        }
+    };
+    std.mem.doNotOptimizeAway(&Call.open);
+}
+
+fn probeInputs(a: Allocator, io: std.Io, o: api.Open, policy: u64) !u64 {
+    const prompted = try @import("cuda_kept.zig").promptHash(a, io, o.dir, o.drafter);
+    return persistence_policy.extend(policy, "qwen-probe-cache-inputs-v1", &.{prompted});
+}
+
+test "probe cache: lookup binds the declared drafter and config before the cached probe" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(t.io, "model", .default_dir);
+    try tmp.dir.createDir(t.io, "draft", .default_dir);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model/config.json", .data = "{}" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = "{\"tap_layers\":[1,2]}" });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const n = try tmp.dir.realPath(t.io, &buf);
+    const model = try std.fmt.allocPrint(t.allocator, "{s}/model", .{buf[0..n]});
+    defer t.allocator.free(model);
+    const draft_dir = try std.fmt.allocPrint(t.allocator, "{s}/draft", .{buf[0..n]});
+    defer t.allocator.free(draft_dir);
+    var o: api.Open = .{ .dir = model, .model_type = "qwen3_5" };
+    const plain = try probeInputs(t.allocator, t.io, o, 65);
+    o.drafter = draft_dir;
+    const drafted = try probeInputs(t.allocator, t.io, o, 65);
+    try t.expect(plain != drafted);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = "{\"tap_layers\":[1,3]}" });
+    const changed = try probeInputs(t.allocator, t.io, o, 65);
+    try t.expect(drafted != changed);
+    try t.expect(changed != try probeInputs(t.allocator, t.io, o, 66));
 }
