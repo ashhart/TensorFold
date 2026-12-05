@@ -74,7 +74,7 @@ pub const Gpu = struct {
         return true;
     }
 
-    pub fn tfp6Bytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, _: *const cfg.Config, _: usize, _: *cfg.Problem) !usize {
+    pub fn tfp6Bytes(_: anytype, a: std.mem.Allocator, io: std.Io, dir: []const u8, _: *const cfg.Config, _: usize, _: *cfg.Problem) !usize {
         const bytes = try @import("vulkan_tfp6.zig").weightBytes(a, io, dir);
         return std.math.add(usize, std.math.cast(usize, bytes) orelse return error.Qwen4VulkanAllocationRange, Packed.device_bytes);
     }
