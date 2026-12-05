@@ -338,7 +338,7 @@ fn refusal(a: Allocator, o: api.Open, dense: bool) !?[]const u8 {
     const supports_v3 = !mem_ctrl.useLegacyPocket() and (std.mem.eql(u8, t, "nemotron_h") or std.mem.eql(u8, t, "qwen3_5") or std.mem.eql(u8, t, "qwen3_5_moe"));
     if (!learners.supports(t) and !supports_v3) if (try o.slideRefusal(a, "Macs")) |why| return why;
     if (@import("qwen27_mtp.zig").refusal(o.mtp_drafts, o.mtp_confidence, o.drafter != null, (std.mem.eql(u8, t, "qwen3_5") or std.mem.eql(u8, t, "qwen3_5_moe")) and dense)) |why| return why;
-    if (o.drafter != null and (!dense or loop_sn) and !isGemma4(t) and !std.mem.eql(u8, t, "llama") and !std.mem.eql(u8, t, "qwen3_5_moe") and !std.mem.eql(u8, t, "flint") and !std.mem.eql(u8, t, "glm5_next") and !std.mem.eql(u8, t, "inkling2_loop") and !std.mem.eql(u8, t, "ricursive")) return "--drafter is supported for Qwen3.8-27B-class checkpoints (qwen3_5 with its own output head), Qwen3.5-MoE (qwen3_5_moe), GLM-5.3-Flash (glm5_next), Gemma 4 dense, Flint (DFlash2 on M5), Inkling 2 Mini (DSpark), Llama (a smaller Llama on the same tokenizer) and Ripple (its DFlash2 drafter)";
+    if (o.drafter != null and (!dense or loop_sn) and !isGemma4(t) and !std.mem.eql(u8, t, "llama") and !std.mem.eql(u8, t, "qwen3_5_moe") and !std.mem.eql(u8, t, "flint") and !std.mem.eql(u8, t, "glm5_next") and !std.mem.eql(u8, t, "glm_moe_dsa") and !std.mem.eql(u8, t, "inkling2_loop") and !std.mem.eql(u8, t, "ricursive")) return "--drafter is supported for Qwen3.8-27B-class checkpoints (qwen3_5 with its own output head), Qwen3.5-MoE (qwen3_5_moe), GLM-5.3 (glm_moe_dsa), GLM-5.3-Flash (glm5_next), Gemma 4 dense, Flint (DFlash2 on M5), Inkling 2 Mini (DSpark), Llama (a smaller Llama on the same tokenizer) and Ripple (its DFlash2 drafter)";
     const one_mac: ?[]const u8 = if (loop_sn) "SenseNova-Loop" else if (std.mem.eql(u8, t, "nemotron_h")) "Nemotron" else if (std.mem.eql(u8, t, "nemotron_h_puzzle")) "Nemotron 3.5 Bolt" else if (std.mem.eql(u8, t, "lfm2_moe")) "LFM2.5-24B-A2B" else if (isGemma4(t)) "Gemma 4" else if (std.mem.eql(u8, t, "step5_vl")) "Step-5" else if (std.mem.eql(u8, t, "spark2_5")) "Spark-X2.6" else if (std.mem.eql(u8, t, "minimax_m3_vl")) "MiniMax-M3.1-Flash" else if (std.mem.eql(u8, t, "qwen3_5_moe")) "Qwen3.5-MoE" else if (std.mem.eql(u8, t, "llama")) "Llama" else if (std.mem.eql(u8, t, "qwen2")) "Qwen2" else if (std.mem.eql(u8, t, "flint")) "Flint" else if (std.mem.eql(u8, t, "unlimited-ocr")) "Unlimited-OCR-2" else if (std.mem.eql(u8, t, "ricursive")) "Ripple" else if (!std.mem.eql(u8, t, "qwen3_5")) null else if (dense) "Qwen3.8-27B" else "Qwen3.5-2B";
     if (o.speed_up != null) if (one_mac) |name| return try std.fmt.allocPrint(a, "--speed-up joins two Macs for Flash Next, GLM-5.3-Flash and GLM-5.3 only: serve {s} without it", .{name});
     if (o.recall and std.mem.eql(u8, t, "qwen4_exp")) return recall_refusal;
@@ -479,24 +479,43 @@ fn openGlm(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]co
     };
     return .{ .engine = h.engine(), .close = glm.close, .ctx = h };
 }
-/// GLM-5.3 (EXLR8) needs a pair: each Mac holds half of every expert and attention head (--speed-up names its link).
+/// GLM-5.3: EXLR8 on a two-Mac pair (--speed-up), or EXL3 on one high-RAM Mac (no --speed-up).
 fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
-    const settings = o.speed_up orelse {
+    const is_exl3 = tf.glm_dsa.weights_exl3.isExl3Checkpoint(a, io, o.dir);
+    if (!is_exl3 and o.speed_up == null) {
         problem.* = "GLM-5.3 (EXLR8) runs on two Macs: start both with --speed-up and each Mac's link settings (rank 0 serves)";
         return null;
-    };
+    }
+    if (is_exl3 and o.speed_up != null) {
+        problem.* = "GLM-5.3 (EXL3) runs on one Mac without --speed-up";
+        return null;
+    }
     const window: i64 = o.context orelse 16384;
-    if (window <= 0 or window > 262144) {
-        problem.* = try std.fmt.allocPrint(a, "--context {d} is outside 1 to 262,144 tokens for GLM-5.3 (EXLR8)", .{window});
+    if (window <= 0 or window > 1048576) {
+        problem.* = try std.fmt.allocPrint(a, "--context {d} is outside 1 to 1,048,576 tokens for GLM-5.3", .{window});
         return null;
     }
     var ram: u64 = 0;
     var len: usize = 8;
     if (platform.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) return error.NoRamSize;
+    var limit: u64 = ram / 100 * 66;
+    if (is_exl3) {
+        var wired_mb: u64 = 0;
+        var wlen: usize = 8;
+        if (platform.c.sysctlbyname("iogpu.wired_limit_mb", &wired_mb, &wlen, null, 0) == 0 and wired_mb > 0) {
+            const wired_bytes = wired_mb << 20;
+            limit = @min(wired_bytes -| (16 << 30), ram -| (32 << 30));
+        } else {
+            std.log.warn("glm_dsa (EXL3): iogpu.wired_limit_mb is 0 (macOS default cap); for 512 GB Macs run `sudo sysctl iogpu.wired_limit_mb=471040`", .{});
+            limit = ram -| (36 << 30);
+        }
+    }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const h = glm_dsa.open(gpa, io, o.dir, @intCast(window), settings, @max(1, @min(o.lanes, 16)), ram / 100 * 66, o.prompt_cache_gib, o.decode_share) catch |e| {
-        problem.* = if (linkProblem(e)) |link| try std.fmt.allocPrint(a, "the native GLM-5.3 (EXLR8) engine cannot load {s}: {s}", .{ o.dir, link }) else try std.fmt.allocPrint(a, "the native GLM-5.3 (EXLR8) engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
+    const drafter = if (o.drafts) o.drafter else null;
+    const h = glm_dsa.open(gpa, io, o.dir, @intCast(window), o.speed_up, drafter, @max(1, @min(o.lanes, 16)), limit, o.prompt_cache_gib, o.decode_share) catch |e| {
+        const kind = if (is_exl3) "EXL3" else "EXLR8";
+        problem.* = if (linkProblem(e)) |link| try std.fmt.allocPrint(a, "the native GLM-5.3 ({s}) engine cannot load {s}: {s}", .{ kind, o.dir, link }) else try std.fmt.allocPrint(a, "the native GLM-5.3 ({s}) engine cannot load {s} ({s})", .{ kind, o.dir, @errorName(e) });
         return null;
     };
     return .{ .engine = h.engine(), .close = glm_dsa.close, .ctx = h };

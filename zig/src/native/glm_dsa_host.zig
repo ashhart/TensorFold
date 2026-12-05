@@ -45,9 +45,9 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 /// Any chunk end may be a mark: every prompt row's arithmetic is the same whatever window it runs in.
 const cache_rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = false, .min_prompt = 0, .chunk = g.gpu.prompt_rows };
 
-/// GLM-5.3 on the pair named by `speed_up` (rank 0 or 1's settings), `window` tokens a stream, `streams` streams.
-pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: []const u8, streams: u32, limit: u64, cache_gib: ?f64, decode_share: ?f64) !*Host {
-    const e = try g.engine.Engine.load(gpa, io, dir, speed_up, null, true, window + g.engine.max_depth + 2 * g.gpu.max_rows, streams, limit);
+/// GLM-5.3 on one Mac (EXL3) or on the pair named by `speed_up` (EXLR8), `window` tokens a stream, `streams` streams.
+pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: ?[]const u8, drafter: ?[]const u8, streams: u32, limit: u64, cache_gib: ?f64, decode_share: ?f64) !*Host {
+    const e = try g.engine.Engine.loadWithDrafter(gpa, io, dir, speed_up, null, speed_up != null, drafter, window + g.engine.max_depth + 2 * g.gpu.max_rows, streams, limit);
     errdefer e.deinit();
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
@@ -64,8 +64,18 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
     h.wall = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.cfg, h.back.backend(), h.wall.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .benchmark_ranks = 2, .benchmark_group = e.pair.benchmark_group, .name = "glm-dsa-zig", .lanes = streams, .context_window = window, .prefill_step = g.gpu.prompt_rows, .decode_share = decode_share, .greedy_only = true });
-    h.host.health = e.pair.healthSource(api.HealthSource);
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{
+        .benchmark_ranks = if (e.pair != null) 2 else 1,
+        .benchmark_group = if (e.pair) |p| p.benchmark_group else null,
+        .name = if (e.m.is_exl3) "glm-dsa-exl3-zig" else "glm-dsa-zig",
+        .lanes = streams,
+        .context_window = window,
+        .prefill_step = g.gpu.prompt_rows,
+        .decode_share = decode_share,
+        .greedy_only = true,
+        .off_effort = "minimal",
+    });
+    h.host.health = if (e.pair) |p| p.healthSource(api.HealthSource) else null;
     h.host.memory = .{ .ctx = h, .read = readMemory };
     h.host.explain = .{ .text = words };
     h.cache = null;
@@ -82,8 +92,8 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
     h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
     try h.host.start();
     errdefer h.host.stop();
-    if (e.rank() == 1) h.follower = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, follow, .{h});
-    std.log.info("GLM-5.3 (EXLR8) loaded in {d:.1} s, {d:.1} GB on this Mac, pair rank {d}, context {d} tokens, {d} streams", .{ e.load_seconds, @as(f64, @floatFromInt(e.m.bytes)) / 1e9, e.rank(), window, streams });
+    if (e.pair != null and e.rank() == 1) h.follower = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, follow, .{h});
+    std.log.info("GLM-5.3 ({s}) loaded in {d:.1} s, {d:.1} GiB on this Mac, rank {d}/{d}, context {d} tokens, {d} streams", .{ if (e.m.is_exl3) "EXL3" else "EXLR8", e.load_seconds, @as(f64, @floatFromInt(e.m.bytes)) / (1 << 30), e.rank(), e.m.c.ranks, window, streams });
     if (h.back.timed) for (h.back.costs) |c| std.log.info("glm_dsa: a window of {d} rows {d:.1} ms", .{ c.width, c.ms });
     return h;
 }
@@ -91,9 +101,10 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
 fn follow(h: *Host) void {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    defer h.e.pair.follower_done.store(true, .release);
+    const p = h.e.pair orelse return;
+    defer p.follower_done.store(true, .release);
     g.follow.follow(h.e) catch |err| {
-        h.e.pair.quarantine(err);
+        p.quarantine(err);
         std.log.err("glm_dsa rank 1: following rank 0 ended: {s}", .{@errorName(err)});
     };
 }
@@ -103,7 +114,7 @@ pub fn close(ctx: *anyopaque) void {
     h.host.stop();
     if (h.cache) |*store| store.deinit();
     if (h.follower) |th| {
-        h.e.pair.stopFollowing();
+        if (h.e.pair) |p| p.stopFollowing();
         th.join();
     }
     h.core.deinit();

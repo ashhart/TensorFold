@@ -2,9 +2,18 @@
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
+const frags = @import("../../core/frags.zig");
 const route = @import("../../core/moe_route.zig");
+const m5k = @import("kernels_m5.zig");
 
-pub const Ref = @import("../../core/exlr8_projection.zig").Ref;
+pub const Ref = m5k.Ref;
+pub const Exl3GroupArgs = m5k.Exl3GroupArgs;
+pub const Exl3RotArgs = m5k.Exl3RotArgs;
+pub const Exl3MatmulArgs = m5k.Exl3MatmulArgs;
+pub const Exl3SwigluArgs = m5k.Exl3SwigluArgs;
+pub const Exl3CombineArgs = m5k.Exl3CombineArgs;
+pub const exl3_meta_active_off = m5k.exl3_meta_active_off;
+pub const exl3_meta_down_arg_off = m5k.exl3_meta_down_arg_off;
 
 /// A window row: its cache slot, position, and its key list (offset, count) in the keys buffer.
 pub const Row = extern struct { slot: u32, pos: u32, list: u32, nkeys: u32 = 0 };
@@ -16,12 +25,12 @@ pub const MlaArgs = extern struct {
     slot_keys: u32,
     proj_stride: u32,
     q_stride: u32,
-    pad2: u32 = 0,
+    kvb_bf16: u32 = 0,
     kvb_in_blocks: u32 = 4,
     eps: f32 = 1e-6,
     scale: f32 = 0.0625,
-    pad0: f32 = 0,
-    pad1: f32 = 0,
+    kv_fp8: u32 = 0,
+    pad1: u32 = 0,
     kvb: u64,
     kvb_scale: u64,
 };
@@ -34,7 +43,7 @@ pub const IndexArgs = extern struct {
     w_col: u32,
     q_stride: u32,
     score_stride: u32,
-    pad0: u32 = 0,
+    kv_fp8: u32 = 0,
     eps: f32 = 1e-6,
     key_scale: f32,
     head_scale: f32,
@@ -88,12 +97,47 @@ pub const Pipelines = struct {
     index_scores_block: mtl.Pipeline,
     topk: mtl.Pipeline,
     embed: mtl.Pipeline,
+    embed_bf16: mtl.Pipeline,
     add_rms: mtl.Pipeline,
     silu_mul: mtl.Pipeline,
     gather: mtl.Pipeline,
+    f32_to_bf16: mtl.Pipeline,
+    exl3_silu_mul_bf16: mtl.Pipeline,
+    exl3_combine: mtl.Pipeline,
+    argmax_1rank: mtl.Pipeline,
     select: mtl.Pipeline,
     moe_jobs: mtl.Pipeline,
     moe_jobs_prompt: mtl.Pipeline,
+    exl3_group_256: ?mtl.Pipeline = null,
+    exl3_group_prompt: ?mtl.Pipeline = null,
+    exl3_rot_gu: ?mtl.Pipeline = null,
+    exl3_gu2_m5: ?mtl.Pipeline = null,
+    exl3_gu2_m5_sk4: ?mtl.Pipeline = null,
+    exl3_gu2_m5_sk1: ?mtl.Pipeline = null,
+    exl3_gu2_m5_prompt: ?mtl.Pipeline = null,
+    exl3_swiglu_rot: ?mtl.Pipeline = null,
+    exl3_down_m5: ?mtl.Pipeline = null,
+    exl3_down_m5_sk4: ?mtl.Pipeline = null,
+    exl3_down_m5_sk1: ?mtl.Pipeline = null,
+    exl3_down_m5_prompt: ?mtl.Pipeline = null,
+    exl3_down_combine: ?mtl.Pipeline = null,
+    dense_m5_1: ?mtl.Pipeline = null,
+    dense_m5_8: ?mtl.Pipeline = null,
+    dense_m5_16: ?mtl.Pipeline = null,
+    dense_m5_1_sk16: ?mtl.Pipeline = null,
+    dense_m5_8_sk16: ?mtl.Pipeline = null,
+    dense_m5_prompt: ?mtl.Pipeline = null,
+    mla_attend_m5: ?mtl.Pipeline = null,
+    mla_attend_m5_nosplit: ?mtl.Pipeline = null,
+    mla_attend_m5_nosplit_bf16: ?mtl.Pipeline = null,
+    mla_absorb_m5: ?mtl.Pipeline = null,
+    mla_absorb_m5_bf16: ?mtl.Pipeline = null,
+    index_scores_m5: ?mtl.Pipeline = null,
+    mla_legacy: bool = false,
+    dense_legacy: bool = false,
+    exl3_legacy: bool = false,
+    dense_sk8: bool = false,
+    exl3_sk: u32 = 8,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32) !Pipelines {
         const pool = mtl.objc.Pool.push();
@@ -124,12 +168,87 @@ pub const Pipelines = struct {
         p.index_scores_block = try mtl.Pipeline.init(device, idx, "glm_index_scores_block", false);
         p.topk = try mtl.Pipeline.init(device, idx, "glm_index_topk", false);
         p.embed = try mtl.Pipeline.init(device, glue, "glm_embed", false);
+        p.embed_bf16 = try mtl.Pipeline.init(device, glue, "glm_embed_bf16", false);
         p.add_rms = try mtl.Pipeline.init(device, glue, "glm_add_rms", false);
         p.silu_mul = try mtl.Pipeline.init(device, glue, "glm_silu_mul", false);
         p.gather = try mtl.Pipeline.init(device, glue, "glm_gather", false);
+        p.f32_to_bf16 = try mtl.Pipeline.init(device, glue, "glm_f32_to_bf16", false);
+        p.exl3_silu_mul_bf16 = try mtl.Pipeline.init(device, glue, "glm_exl3_silu_mul_bf16", false);
+        p.exl3_combine = try mtl.Pipeline.init(device, glue, "glm_exl3_combine", false);
+        p.argmax_1rank = try mtl.Pipeline.init(device, glue, "glm_argmax_1rank", false);
         p.select = try mtl.Pipeline.init(device, rl, route.names[1], false);
         p.moe_jobs = try mtl.Pipeline.init(device, jl, "glm_moe_jobs", false);
         p.moe_jobs_prompt = try mtl.Pipeline.init(device, jl, "glm_moe_jobs_prompt", false);
+        p.exl3_group_256 = null;
+        p.exl3_group_prompt = null;
+        p.exl3_rot_gu = null;
+        p.exl3_gu2_m5 = null;
+        p.exl3_gu2_m5_sk4 = null;
+        p.exl3_gu2_m5_sk1 = null;
+        p.exl3_gu2_m5_prompt = null;
+        p.exl3_swiglu_rot = null;
+        p.exl3_down_m5 = null;
+        p.exl3_down_m5_sk4 = null;
+        p.exl3_down_m5_sk1 = null;
+        p.exl3_down_m5_prompt = null;
+        p.exl3_down_combine = null;
+        p.dense_m5_1 = null;
+        p.dense_m5_8 = null;
+        p.dense_m5_16 = null;
+        p.dense_m5_1_sk16 = null;
+        p.dense_m5_8_sk16 = null;
+        p.dense_m5_prompt = null;
+        p.mla_attend_m5 = null;
+        p.mla_attend_m5_nosplit = null;
+        p.mla_attend_m5_nosplit_bf16 = null;
+        p.mla_absorb_m5 = null;
+        p.mla_absorb_m5_bf16 = null;
+        p.index_scores_m5 = null;
+        const sys_c = @import("sys").c;
+        p.mla_legacy = sys_c.getenv("GLM_MLA_LEGACY") != null;
+        p.dense_legacy = sys_c.getenv("GLM_DENSE_LEGACY") != null;
+        p.exl3_legacy = sys_c.getenv("GLM_EXL3_LEGACY") != null;
+        p.dense_sk8 = sys_c.getenv("GLM_DENSE_SK8") != null;
+        p.exl3_sk = if (sys_c.getenv("GLM_EXL3_SK")) |v| std.fmt.parseInt(u32, std.mem.span(v), 10) catch 8 else 8;
+        if (device.tensorUnits()) {
+            const m5_src = try frags.source(device, gpa, sources.glm_dsa_exl3_m5);
+            defer gpa.free(m5_src);
+            const m5 = try mtl.Library.fromSource(device, m5_src, opts);
+            defer m5.deinit();
+            p.exl3_group_256 = try mtl.Pipeline.init(device, m5, "glm_exl3_group_256", false);
+            p.exl3_group_prompt = try mtl.Pipeline.init(device, m5, "glm_exl3_group_prompt", false);
+            p.exl3_rot_gu = try mtl.Pipeline.init(device, m5, "glm_exl3_rotate_in_gu", false);
+            p.exl3_gu2_m5 = try mtl.Pipeline.init(device, m5, "glm_exl3_matmul_gu2_m5", false);
+            p.exl3_gu2_m5_sk4 = try mtl.Pipeline.init(device, m5, "glm_exl3_matmul_gu2_m5_sk4", false);
+            p.exl3_gu2_m5_sk1 = try mtl.Pipeline.init(device, m5, "glm_exl3_matmul_gu2_m5_sk1", false);
+            p.exl3_gu2_m5_prompt = try mtl.Pipeline.init(device, m5, "glm_exl3_matmul_gu2_m5_prompt", false);
+            p.exl3_swiglu_rot = try mtl.Pipeline.init(device, m5, "glm_exl3_swiglu_rot", false);
+            p.exl3_down_m5 = try mtl.Pipeline.init(device, m5, "glm_exl3_matmul_down_m5", false);
+            p.exl3_down_m5_sk4 = try mtl.Pipeline.init(device, m5, "glm_exl3_matmul_down_m5_sk4", false);
+            p.exl3_down_m5_sk1 = try mtl.Pipeline.init(device, m5, "glm_exl3_matmul_down_m5_sk1", false);
+            p.exl3_down_m5_prompt = try mtl.Pipeline.init(device, m5, "glm_exl3_matmul_down_m5_prompt", false);
+            p.exl3_down_combine = try mtl.Pipeline.init(device, m5, "glm_exl3_down_combine", false);
+            const dm5_src = try frags.source(device, gpa, sources.glm_dsa_dense_m5);
+            defer gpa.free(dm5_src);
+            const dm5 = try mtl.Library.fromSource(device, dm5_src, opts);
+            defer dm5.deinit();
+            p.dense_m5_1 = try mtl.Pipeline.init(device, dm5, "glm_dense_m5_1", false);
+            p.dense_m5_8 = try mtl.Pipeline.init(device, dm5, "glm_dense_m5_8", false);
+            p.dense_m5_16 = try mtl.Pipeline.init(device, dm5, "glm_dense_m5_16", false);
+            p.dense_m5_1_sk16 = try mtl.Pipeline.init(device, dm5, "glm_dense_m5_1_sk16", false);
+            p.dense_m5_8_sk16 = try mtl.Pipeline.init(device, dm5, "glm_dense_m5_8_sk16", false);
+            p.dense_m5_prompt = try mtl.Pipeline.init(device, dm5, "glm_dense_m5_prompt", false);
+            const mm5_src = try frags.source(device, gpa, sources.glm_dsa_mla_m5);
+            defer gpa.free(mm5_src);
+            const mm5 = try mtl.Library.fromSource(device, mm5_src, opts);
+            defer mm5.deinit();
+            p.mla_attend_m5 = try mtl.Pipeline.init(device, mm5, "glm_mla_attend_m5", false);
+            p.mla_attend_m5_nosplit = try mtl.Pipeline.init(device, mm5, "glm_mla_attend_m5_nosplit", false);
+            p.mla_attend_m5_nosplit_bf16 = try mtl.Pipeline.init(device, mm5, "glm_mla_attend_m5_nosplit_bf16", false);
+            p.mla_absorb_m5 = try mtl.Pipeline.init(device, mm5, "glm_mla_absorb_m5", false);
+            p.mla_absorb_m5_bf16 = try mtl.Pipeline.init(device, mm5, "glm_mla_absorb_m5_bf16", false);
+            p.index_scores_m5 = try mtl.Pipeline.init(device, mm5, "glm_index_scores_m5", false);
+        }
         if (p.topk.maxThreads() < 1024 or p.moe_jobs_prompt.maxThreads() < 1024) return error.UnsupportedGlmPipeline;
         return p;
     }
@@ -137,7 +256,10 @@ pub const Pipelines = struct {
     pub fn deinit(p: *Pipelines) void {
         p.prep.deinit();
         for (p.absorb) |q| q.deinit();
-        inline for (.{ p.attend, p.merge, p.index_key, p.index_scores, p.index_scores_block, p.topk, p.embed, p.add_rms, p.silu_mul, p.gather, p.select, p.moe_jobs, p.moe_jobs_prompt }) |q| q.deinit();
+        inline for (.{ p.attend, p.merge, p.index_key, p.index_scores, p.index_scores_block, p.topk, p.embed, p.embed_bf16, p.add_rms, p.silu_mul, p.gather, p.f32_to_bf16, p.exl3_silu_mul_bf16, p.exl3_combine, p.argmax_1rank, p.select, p.moe_jobs, p.moe_jobs_prompt }) |q| q.deinit();
+        inline for (.{ p.exl3_group_256, p.exl3_group_prompt, p.exl3_rot_gu, p.exl3_gu2_m5, p.exl3_gu2_m5_sk4, p.exl3_gu2_m5_sk1, p.exl3_gu2_m5_prompt, p.exl3_swiglu_rot, p.exl3_down_m5, p.exl3_down_m5_sk4, p.exl3_down_m5_sk1, p.exl3_down_m5_prompt, p.exl3_down_combine, p.dense_m5_1, p.dense_m5_8, p.dense_m5_16, p.dense_m5_1_sk16, p.dense_m5_8_sk16, p.dense_m5_prompt, p.mla_attend_m5, p.mla_attend_m5_nosplit, p.mla_attend_m5_nosplit_bf16, p.mla_absorb_m5, p.mla_absorb_m5_bf16, p.index_scores_m5 }) |opt| {
+            if (opt) |q| q.deinit();
+        }
     }
 };
 
@@ -160,8 +282,18 @@ pub fn prep(p: *const Pipelines, e: mtl.ComputeEncoder, proj: Ref, w_qa: Ref, w_
     e.dispatchGroups(.{ .width = a.rows }, .{ .width = 256 });
 }
 
-/// Every head's latent query (W_uk^T q_nope) and roped q_rope for 1-16 rows.
+/// Every head's latent query (W_uk^T q_nope) and roped q_rope for 1-16+ rows (M5 NAX when available).
 pub fn absorb(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, weights: mtl.Buffer, rows: Ref, a: MlaArgs, qlat: Ref, qrope: Ref, inv: Ref) void {
+    if (p.mla_absorb_m5 != null and !p.mla_legacy) {
+        e.setPipeline(p.mla_absorb_m5.?);
+        bind(e, 0, q);
+        e.setBuffer(weights, 0, 1);
+        bind(e, 2, rows);
+        e.setValue(a, 3);
+        inline for (.{ qlat, qrope, inv }, 4..) |r, i| bind(e, i, r);
+        e.dispatchGroups(.{ .width = 16, .height = a.heads, .depth = (a.rows + 15) / 16 }, .{ .width = 32 });
+        return;
+    }
     e.setPipeline(p.absorb[capacity(a.rows)]);
     bind(e, 0, q);
     e.setBuffer(weights, 0, 1);
@@ -171,13 +303,31 @@ pub fn absorb(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, weights: mtl.B
     e.dispatchGroups(.{ .width = 4, .height = a.heads }, .{ .width = 128 });
 }
 
-/// Each (row, head)'s splits over its key list, then the merge into the latent output.
+/// Each (row, head)'s splits over its key list, then the merge into the latent output (M5 NAX FlashMLA when available).
 pub fn attend(p: *const Pipelines, e: mtl.ComputeEncoder, qlat: Ref, qrope: Ref, rows: Ref, keys: Ref, cache: Ref, a: MlaArgs, partial: Ref, olat: Ref) void {
-    e.setPipeline(p.attend);
-    inline for (.{ qlat, qrope, rows, keys, cache }, 0..) |r, i| bind(e, i, r);
-    e.setValue(a, 5);
-    bind(e, 6, partial);
-    e.dispatchGroups(.{ .width = (a.heads + 3) / 4, .height = splits, .depth = a.rows }, .{ .width = 128 });
+    const use_m5 = !p.mla_legacy;
+    // For >= 32 rows (prefill), 2 head-blocks x rows >= 64 TGs avoids split-K partial/merge traffic.
+    if (use_m5 and a.rows >= 32 and p.mla_attend_m5_nosplit != null) {
+        e.setPipeline(p.mla_attend_m5_nosplit.?);
+        inline for (.{ qlat, qrope, rows, keys, cache }, 0..) |r, i| bind(e, i, r);
+        e.setValue(a, 5);
+        bind(e, 6, olat);
+        e.dispatchGroups(.{ .width = (a.heads + 31) / 32, .height = a.rows }, .{ .width = 256 });
+        return;
+    }
+    if (use_m5 and p.mla_attend_m5 != null) {
+        e.setPipeline(p.mla_attend_m5.?);
+        inline for (.{ qlat, qrope, rows, keys, cache }, 0..) |r, i| bind(e, i, r);
+        e.setValue(a, 5);
+        bind(e, 6, partial);
+        e.dispatchGroups(.{ .width = (a.heads + 31) / 32, .height = splits, .depth = a.rows }, .{ .width = 256 });
+    } else {
+        e.setPipeline(p.attend);
+        inline for (.{ qlat, qrope, rows, keys, cache }, 0..) |r, i| bind(e, i, r);
+        e.setValue(a, 5);
+        bind(e, 6, partial);
+        e.dispatchGroups(.{ .width = (a.heads + 3) / 4, .height = splits, .depth = a.rows }, .{ .width = 128 });
+    }
     e.barrier();
     e.setPipeline(p.merge);
     bind(e, 0, partial);
@@ -206,14 +356,24 @@ pub fn indexScoresRows(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, proj:
     e.dispatchGroups(.{ .width = last_pos / 256 + 1, .height = a.rows }, .{ .width = 256 });
 }
 
-/// The blocked scan's scores: the query read once for a block of keys, not once a key.
+/// The blocked scan's scores: M5 NAX (64 keys/TG) when available, else scalar blocked scan (256 keys/TG).
 pub fn indexScoresBlock(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, proj: Ref, cache: Ref, rows: Ref, a: IndexArgs, score: Ref, inv: Ref, last_pos: u32) void {
+    if (p.index_scores_m5 != null and !p.mla_legacy) {
+        e.setPipeline(p.index_scores_m5.?);
+        inline for (.{ q, proj, cache, rows }, 0..) |r, i| bind(e, i, r);
+        e.setValue(a, 4);
+        bind(e, 5, score);
+        bind(e, 6, inv);
+        e.dispatchGroups(.{ .width = last_pos / 64 + 1, .height = a.rows }, .{ .width = 128 });
+        return;
+    }
     e.setPipeline(p.index_scores_block);
     inline for (.{ q, proj, cache, rows }, 0..) |r, i| bind(e, i, r);
     e.setValue(a, 4);
     bind(e, 5, score);
     bind(e, 6, inv);
-    e.dispatchGroups(.{ .width = last_pos / 512 + 1, .height = a.rows }, .{ .width = 128 });
+    // glm_index_scores_block uses THREADS=128, BLOCK=2 => 256 keys per threadgroup.
+    e.dispatchGroups(.{ .width = last_pos / 256 + 1, .height = a.rows }, .{ .width = 128 });
 }
 
 /// The rows' top-k lists from the scores.
@@ -292,6 +452,87 @@ pub fn moeJobsPrompt(p: *const Pipelines, e: mtl.ComputeEncoder, pick: Ref, wts:
     e.setValue(a, 3);
     inline for (.{ jobs, members, wts9, sv, suh, dispatch }, 4..) |r, i| bind(e, i, r);
     e.dispatchGroups(.{ .width = 1 }, .{ .width = 1024 });
+}
+
+/// Hidden rows from token ids: native bf16 embedding rows widened to fp32.
+pub fn embedBf16(p: *const Pipelines, e: mtl.ComputeEncoder, ids: Ref, w: Ref, a: GlueArgs, h: Ref, rows: u32) void {
+    e.setPipeline(p.embed_bf16);
+    bind(e, 0, ids);
+    bind(e, 1, w);
+    e.setValue(a, 2);
+    bind(e, 3, h);
+    e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
+}
+
+/// Convert fp32 rows (x_stride apart) to bf16 rows (y_stride apart).
+pub fn f32ToBf16(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, a: GlueArgs, y: Ref, rows: u32) void {
+    e.setPipeline(p.f32_to_bf16);
+    bind(e, 0, x);
+    e.setValue(a, 1);
+    bind(e, 2, y);
+    e.dispatchGroups(.{ .width = (a.width + 255) / 256, .height = rows }, .{ .width = 256 });
+}
+
+/// Unclamped SwiGLU of separate fp32 gate and up rows into bf16 activations.
+pub fn exl3SiluMulBf16(p: *const Pipelines, e: mtl.ComputeEncoder, gate: Ref, up: Ref, a: GlueArgs, act: Ref, rows: u32) void {
+    e.setPipeline(p.exl3_silu_mul_bf16);
+    bind(e, 0, gate);
+    bind(e, 1, up);
+    e.setValue(a, 2);
+    bind(e, 3, act);
+    e.dispatchGroups(.{ .width = (a.width + 255) / 256, .height = rows }, .{ .width = 256 });
+}
+
+/// Combine topk weighted EXL3 down outputs plus shared expert output into fp32 out.
+pub fn exl3Combine(p: *const Pipelines, e: mtl.ComputeEncoder, z: Ref, wts: Ref, shared_y: Ref, a: GlueArgs, out: Ref, rows: u32) void {
+    e.setPipeline(p.exl3_combine);
+    bind(e, 0, z);
+    bind(e, 1, wts);
+    bind(e, 2, shared_y);
+    e.setValue(a, 3);
+    bind(e, 4, out);
+    e.dispatchGroups(.{ .width = (a.width + 255) / 256, .height = rows }, .{ .width = 256 });
+}
+
+/// Single-rank greedy argmax over fp32 logits[rows, width] into picks[rows].
+pub fn argmax1(p: *const Pipelines, e: mtl.ComputeEncoder, logits: Ref, width: u32, rows: u32, picks: Ref) void {
+    e.setPipeline(p.argmax_1rank);
+    bind(e, 0, logits);
+    e.setValue(GlueArgs{ .width = width, .x_stride = width, .y_stride = 1 }, 1);
+    bind(e, 2, picks);
+    e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
+}
+
+pub const exl3Group256 = m5k.exl3Group256;
+pub const exl3GroupPrompt = m5k.exl3GroupPrompt;
+pub const exl3RotateInGu = m5k.exl3RotateInGu;
+pub const exl3MatmulGu2M5 = m5k.exl3MatmulGu2M5;
+pub const exl3SwigluRot = m5k.exl3SwigluRot;
+pub const exl3MatmulDownM5 = m5k.exl3MatmulDownM5;
+pub const exl3DownCombine = m5k.exl3DownCombine;
+pub const denseM5 = m5k.denseM5;
+pub const exl3MatmulGu2M5Prompt = m5k.exl3MatmulGu2M5Prompt;
+pub const exl3MatmulDownM5Prompt = m5k.exl3MatmulDownM5Prompt;
+pub const denseM5Prompt = m5k.denseM5Prompt;
+
+/// Prompt-window absorb writing BF16 qlat (halves L1 footprint and eliminates float->bfloat cast in attend).
+pub fn absorbPromptBf16(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, weights: mtl.Buffer, rows: Ref, a: MlaArgs, qlat_bf16: Ref, qrope: Ref, inv: Ref) void {
+    e.setPipeline(p.mla_absorb_m5_bf16.?);
+    bind(e, 0, q);
+    e.setBuffer(weights, 0, 1);
+    bind(e, 2, rows);
+    e.setValue(a, 3);
+    inline for (.{ qlat_bf16, qrope, inv }, 4..) |r, i| bind(e, i, r);
+    e.dispatchGroups(.{ .width = 16, .height = a.heads, .depth = (a.rows + 15) / 16 }, .{ .width = 32 });
+}
+
+/// Prompt-window single-pass FlashMLA reading BF16 qlat and writing normalized olat directly.
+pub fn attendPromptBf16(p: *const Pipelines, e: mtl.ComputeEncoder, qlat_bf16: Ref, qrope: Ref, rows: Ref, keys: Ref, cache: Ref, a: MlaArgs, olat: Ref) void {
+    e.setPipeline(p.mla_attend_m5_nosplit_bf16.?);
+    inline for (.{ qlat_bf16, qrope, rows, keys, cache }, 0..) |r, i| bind(e, i, r);
+    e.setValue(a, 5);
+    bind(e, 6, olat);
+    e.dispatchGroups(.{ .width = (a.heads + 31) / 32, .height = a.rows }, .{ .width = 256 });
 }
 
 pub const route_select = route.select;
