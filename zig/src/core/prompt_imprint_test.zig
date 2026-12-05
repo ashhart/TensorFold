@@ -106,6 +106,8 @@ test "the least recently used state goes first, and a removed one stays gone aft
 }
 
 test "other identities are swept, least recently opened first, until the cap fits" {
+    _ = @import("sys").env.setenv("TENSORFOLD_LEARN_RECLAIM_OTHERS", "1", 1); // other identities count and go: the opt-in
+    defer _ = @import("sys").env.unsetenv("TENSORFOLD_LEARN_RECLAIM_OTHERS");
     const gpa = std.testing.allocator;
     var tmp_buf: [256]u8 = undefined;
     const root = try scratch(&tmp_buf, "sweep");

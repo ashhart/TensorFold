@@ -165,19 +165,30 @@ pub fn fileBytes(file: [:0]const u8) !u64 {
     if (end < 0) return error.LearnedDirectoryRead;
     return @intCast(end);
 }
+/// TENSORFOLD_LEARN_RECLAIM_OTHERS=1 (--learn-reclaim-others): other identities count against --learn-gib and may go.
+pub fn reclaimOthers() bool {
+    return platform.environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false) catch false;
+}
 pub fn otherBytes(root: []const u8, keep: []const u8, id: u64) !u64 {
     if (isCurrent(keep, id)) return 0;
     var buf: [1100]u8 = undefined;
     return bytes(try path(&buf, root, id));
 }
 pub fn totalOthers(root: []const u8, keep: []const u8) !u64 {
+    var bad: ?u64 = null;
+    return sizeOthers(root, keep, &bad);
+}
+/// totalOthers, with the identity whose bytes could not be read in `bad` (null: the root's listing failed).
+pub fn sizeOthers(root: []const u8, keep: []const u8, bad: *?u64) !u64 {
     var cursor: ?u64 = null;
     var n: u64 = 0;
-    while (try next(root, keep, cursor)) |id| {
+    while (true) {
+        bad.* = null;
+        const id = (try next(root, keep, cursor)) orelse return n;
+        bad.* = id;
         n = try std.math.add(u64, n, try otherBytes(root, keep, id));
         cursor = id;
     }
-    return n;
 }
 pub fn total(root: []const u8) !u64 {
     return totalOthers(root, "-");

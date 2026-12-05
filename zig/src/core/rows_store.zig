@@ -59,7 +59,8 @@ pub const Spill = enum { off, evicted, finish };
 pub const Options = struct {
     root: []const u8,
     identity: u64, // the family's identity (weights, arithmetic, build); the store's directory is its own hash of it
-    cap: u64, // --learn-gib: bytes under the root, every identity together
+    cap: u64, // --learn-gib: this identity's bytes (every identity under the root with reclaim_others)
+    reclaim_others: ?bool = null, // --learn-reclaim-others; null: TENSORFOLD_LEARN_RECLAIM_OTHERS
     floor: u64, // --learn-min-free-gib
     daily: u64, // --learn-daily-gib: bytes written a day under the root
     lookahead: u32 = 0,
@@ -97,6 +98,7 @@ pub const Rows = struct {
     keying: chain.Keying,
     grid: u32 = 0,
     cap: u64,
+    reclaim_others: bool = false, // other identities count against `cap` and may be removed
     daily: u64,
     admission: Admission = .{},
     states: std.ArrayList(State) = .empty,
@@ -108,6 +110,7 @@ pub const Rows = struct {
     read_rate: f64 = 2e9, // bytes a second, measured as states are read
     prefill_rate: f64 = 0, // the family's prompt tokens a second (0: none measured yet)
     counts: Counts = .{},
+    over: @import("rows_over.zig").Over = .{}, // why the last save found no room under the cap
     turn: u64 = 0, // bytes written since the last report line
     verify: bool = false, // TF_IMPRINT_VERIFY=1: each state written is read back and compared with the RAM state
     spill: Spill = .off,
@@ -152,7 +155,7 @@ pub const Rows = struct {
         const root = try gpa.dupe(u8, o.root);
         errdefer gpa.free(root);
         const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ o.root, id }, 0);
-        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
+        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .reclaim_others = o.reclaim_others orelse dirs.reclaimOthers(), .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
         return r;
     }
 
@@ -304,43 +307,11 @@ pub const Rows = struct {
         r.states.items[i].used = r.clock;
     }
 
-    /// Room for `bytes` more under the cap: other identities first (least recently opened), then this one's by value.
-    pub fn room(r: *Rows, bytes: u64) bool {
-        const others = dirs.totalOthers(r.root, r.dir) catch return false;
-        var over = (others + r.held() + bytes) -| r.cap;
-        if (over == 0) return true;
-        const Old = struct { id: u64, used: u64 };
-        var olds: std.ArrayList(Old) = .empty;
-        defer olds.deinit(r.gpa);
-        var cursor: ?u64 = null;
-        while (dirs.next(r.root, r.dir, cursor) catch null) |id| {
-            olds.append(r.gpa, .{ .id = id, .used = dirs.used(r.root, id) catch 0 }) catch return false;
-            cursor = id;
-        }
-        std.mem.sort(Old, olds.items, {}, struct {
-            fn older(_: void, x: Old, y: Old) bool {
-                return x.used < y.used;
-            }
-        }.older);
-        for (olds.items) |o| {
-            if (over == 0) break;
-            const b = dirs.otherBytes(r.root, r.dir, o.id) catch continue;
-            write.fence(r);
-            dirs.removeOther(r.root, r.dir, o.id) catch continue;
-            over -|= b;
-        }
-        while (over > 0) {
-            const i = r.victim() orelse return false;
-            const before = r.held();
-            r.remove(i);
-            over -|= before - r.held();
-            r.counts.evicted += 1;
-        }
-        return true;
-    }
+    /// Room for `bytes` more under --learn-gib (rows_room.zig): own states, other identities only when opted in.
+    pub const room = @import("rows_room.zig").room;
 
     /// The state worth least: tokens saved per byte only it holds (its file, blocks no other names), over 1 + its age.
-    fn victim(r: *const Rows) ?usize {
+    pub fn victim(r: *const Rows) ?usize {
         var out: ?usize = null;
         if (r.spill == .evicted) { // --spill-gib alone: the least recently used first
             for (r.states.items, 0..) |s, i| {
