@@ -45,6 +45,12 @@ pub fn Backend(comptime cuda: type) type {
             if (self.stream.d != self.driver or to.d != self.driver) return error.Qwen4DeviceContext;
             try to.uploadAsync(offset, bytes, self.stream.handle);
         }
+        /// Waits for the inference stream, then copies device bytes to the host.
+        pub fn read(self: *Self, from: Buffer, offset: usize, out: []u8) !void {
+            try self.drain();
+            if (from.d != self.driver) return error.Qwen4DeviceContext;
+            try from.download(offset, out);
+        }
         pub fn release(_: *Self, buffer: Buffer) void {
             // The owner releases only after its entry/drain proved this thread's context and completion.
             var owned = buffer;
