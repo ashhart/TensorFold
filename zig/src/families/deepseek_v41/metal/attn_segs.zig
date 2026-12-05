@@ -69,7 +69,13 @@ pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
     var max_keys: u32 = 0;
     for (x.segs) |sg| {
         most = @max(most, sg.n);
-        if (ratio > 0) max_keys = @max(max_keys, (sg.p0 + sg.n) / ratio);
+        if (ratio > 0) {
+            // The indexer sees only completed groups: scratch.writeRow's last visible count is floor(end / ratio).
+            const keys = segs.keyCount(sg.p0, sg.n, ratio);
+            const last = Meta.vis + (ratio - 1) * pipelines.max_rows + sg.r0 + sg.n - 1;
+            std.debug.assert(s.i32s(s.metaAt(last), 1)[0] == @as(i32, @intCast(keys)));
+            max_keys = @max(max_keys, keys);
+        }
     }
     const call: attn.Call = .{ .rows = x.rows, .heads = c.heads, .out = .bf16 };
     if (ratio == 0) {
