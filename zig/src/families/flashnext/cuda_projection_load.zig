@@ -70,6 +70,74 @@ fn uploadMicro(a: std.mem.Allocator, d: *const cuda.Driver, value: Micro) !wt.Q4
     return projection.mxfp8(a, d, .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ value.n, value.k, 1, 1, 1 }, .bytes = value.codes }, .{ .dtype = .u8, .rank = 2, .shape = .{ value.n, value.k / 32, 1, 1, 1 }, .bytes = value.scales });
 }
 
+pub const Nvfp4 = struct {
+    n: usize,
+    k: usize,
+    codes: []u8,
+    scales: []u8,
+    global_scale: f32,
+
+    pub fn deinit(self: *Nvfp4, a: std.mem.Allocator) void {
+        a.free(self.codes);
+        a.free(self.scales);
+        self.* = undefined;
+    }
+};
+
+pub fn readNvfp4(a: std.mem.Allocator, store: anytype, prefix: []const u8) !Nvfp4 {
+    var buf: [512]u8 = undefined;
+    const w = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
+    if (w.dtype != .u8 or w.rank != 2 or w.dim(0) == 0 or w.dim(1) == 0 or w.dim(1) % 32 != 0)
+        return error.UnexpectedTensor;
+    const n = w.dim(0);
+    const k = w.dim(1) * 2;
+    if (w.bytes.len != n * (k / 2)) return error.UnexpectedTensor;
+    const codes = try a.dupe(u8, w.bytes);
+    errdefer a.free(codes);
+    const s = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{prefix}));
+    if (!s.is(.f8_e4m3, &.{ n, k / 16 }) or s.bytes.len != n * (k / 16)) return error.UnexpectedTensor;
+    const scales = try a.dupe(u8, s.bytes);
+    errdefer a.free(scales);
+    const s2 = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight_scale_2", .{prefix}));
+    if (s2.dtype != .f32 or s2.bytes.len != 4) return error.UnexpectedTensor;
+    const gs: f32 = @bitCast(std.mem.readInt(u32, s2.bytes[0..4], .little));
+    return .{ .n = n, .k = k, .codes = codes, .scales = scales, .global_scale = gs };
+}
+
+pub fn readStitchedNvfp4(a: std.mem.Allocator, store: anytype, prefix: []const u8, names: []const []const u8) !Nvfp4 {
+    if (names.len == 0 or names.len > 6) return error.UnexpectedTensor;
+    var parts: [6]Nvfp4 = undefined;
+    var held: usize = 0;
+    defer for (parts[0..held]) |*part| part.deinit(a);
+    var n: usize = 0;
+    var k: usize = 0;
+    var gs: f32 = 0;
+    var buf: [512]u8 = undefined;
+    for (names) |name| {
+        parts[held] = try readNvfp4(a, store, try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, name }));
+        held += 1;
+        const part = parts[held - 1];
+        if (k != 0 and (k != part.k or gs != part.global_scale)) return error.UnexpectedTensor;
+        k = part.k;
+        gs = part.global_scale;
+        n = try std.math.add(usize, n, part.n);
+    }
+    const codes = try a.alloc(u8, n * (k / 2));
+    errdefer a.free(codes);
+    const scales = try a.alloc(u8, n * (k / 16));
+    var row: usize = 0;
+    for (parts[0..held]) |part| {
+        @memcpy(codes[row * (k / 2) ..][0..part.codes.len], part.codes);
+        @memcpy(scales[row * (k / 16) ..][0..part.scales.len], part.scales);
+        row += part.n;
+    }
+    return .{ .n = n, .k = k, .codes = codes, .scales = scales, .global_scale = gs };
+}
+
+fn uploadNvfp4(a: std.mem.Allocator, d: *const cuda.Driver, value: Nvfp4) !wt.Q4 {
+    return projection.nvfp4(a, d, .{ .dtype = .u8, .rank = 2, .shape = .{ value.n, value.k / 2, 1, 1, 1 }, .bytes = value.codes }, .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ value.n, value.k / 16, 1, 1, 1 }, .bytes = value.scales }, value.global_scale);
+}
+
 pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, n: usize, k: usize) !wt.Q4 {
     var buf: [512]u8 = undefined;
     const t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
@@ -83,6 +151,12 @@ pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []c
             defer value.deinit(a);
             if (value.n != n or value.k != k) return error.UnexpectedTensor;
             return uploadMicro(a, d, value);
+        },
+        .u8 => {
+            var value = try readNvfp4(a, store, prefix);
+            defer value.deinit(a);
+            if (value.n != n or value.k != k) return error.UnexpectedTensor;
+            return uploadNvfp4(a, d, value);
         },
         .u32 => {
             if (t.is(.u32, &.{ n, k / 4 })) return @import("cuda_tfq3.zig").loadMlx8Dense(a, d, store, prefix, n, k);
@@ -106,6 +180,12 @@ pub fn loadStitched(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, pre
         defer value.deinit(a);
         if (value.n != n or value.k != k) return error.UnexpectedTensor;
         return uploadMicro(a, d, value);
+    }
+    if (first.dtype == .u8) {
+        var value = try readStitchedNvfp4(a, store, prefix, names);
+        defer value.deinit(a);
+        if (value.n != n or value.k != k) return error.UnexpectedTensor;
+        return uploadNvfp4(a, d, value);
     }
     if (first.dtype == .bf16) {
         const bytes = try a.alloc(u8, try std.math.mul(usize, try std.math.mul(usize, n, k), 2));
@@ -153,19 +233,79 @@ pub fn cutBytes(a: std.mem.Allocator, t: core.safetensors.Tensor, cut: Cut, axis
     }
 }
 
-/// A BF16 [n, k] projection's cut on this rank, packed as `load` packs a whole one; other formats are refused.
+/// A BF16, MXFP8 or NVFP4 [n, k] projection's cut on this rank, packed as `load` packs a whole one.
 pub fn loadCut(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, prefix: []const u8, n: usize, k: usize, cut: Cut, axis: Axis) !wt.Q4 {
     var buf: [512]u8 = undefined;
     const t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
-    if (t.dtype != .bf16) return error.UnsupportedQuantization;
-    if (!t.is(.bf16, &.{ n, k })) return error.UnexpectedTensor;
-    const bytes = try cutBytes(a, t, cut, axis);
-    defer a.free(bytes);
     const rows = if (axis == .rows) cut.width() else n;
     const cols = if (axis == .rows) k else cut.width();
-    var value = try projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ rows, cols, 1, 1, 1 }, .bytes = bytes });
-    if (axis == .rows) value.native.?.sk = cuda.qmmf.splitK(n, k);
-    return value;
+    switch (t.dtype) {
+        .bf16 => {
+            if (!t.is(.bf16, &.{ n, k })) return error.UnexpectedTensor;
+            const bytes = try cutBytes(a, t, cut, axis);
+            defer a.free(bytes);
+            var value = try projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ rows, cols, 1, 1, 1 }, .bytes = bytes });
+            if (axis == .rows) value.native.?.sk = cuda.qmmf.splitK(n, k);
+            return value;
+        },
+        .f8_e4m3 => {
+            var v = try readMicro(a, store, prefix);
+            defer v.deinit(a);
+            if (v.n != n or v.k != k) return error.UnexpectedTensor;
+            const lim = if (axis == .rows) n else k;
+            if (cut.from >= cut.to or cut.to > lim) return error.UnexpectedTensor;
+            const w = cut.width();
+            const codes = try a.alloc(u8, try std.math.mul(usize, rows, cols));
+            defer a.free(codes);
+            const scales = try a.alloc(u8, codes.len / 32);
+            defer a.free(scales);
+            switch (axis) {
+                .rows => {
+                    @memcpy(codes, v.codes[cut.from * k ..][0 .. w * k]);
+                    @memcpy(scales, v.scales[cut.from * (k / 32) ..][0 .. w * (k / 32)]);
+                },
+                .cols => {
+                    if (w % 64 != 0 or cut.from % 32 != 0) return error.UnexpectedTensor;
+                    for (0..n) |r| {
+                        @memcpy(codes[r * w ..][0..w], v.codes[r * k + cut.from ..][0..w]);
+                        @memcpy(scales[r * (w / 32) ..][0 .. w / 32], v.scales[r * (k / 32) + cut.from / 32 ..][0 .. w / 32]);
+                    }
+                },
+            }
+            var value = try uploadMicro(a, d, .{ .n = rows, .k = cols, .codes = codes, .scales = scales });
+            if (axis == .rows) value.native.?.sk = cuda.qmmf.splitK(n, k);
+            return value;
+        },
+        .u8 => {
+            var v = try readNvfp4(a, store, prefix);
+            defer v.deinit(a);
+            if (v.n != n or v.k != k) return error.UnexpectedTensor;
+            const lim = if (axis == .rows) n else k;
+            if (cut.from >= cut.to or cut.to > lim) return error.UnexpectedTensor;
+            const w = cut.width();
+            const codes = try a.alloc(u8, try std.math.mul(usize, rows, cols / 2));
+            defer a.free(codes);
+            const scales = try a.alloc(u8, try std.math.mul(usize, rows, cols / 16));
+            defer a.free(scales);
+            switch (axis) {
+                .rows => {
+                    @memcpy(codes, v.codes[cut.from * (k / 2) ..][0 .. w * (k / 2)]);
+                    @memcpy(scales, v.scales[cut.from * (k / 16) ..][0 .. w * (k / 16)]);
+                },
+                .cols => {
+                    if (w % 64 != 0 or cut.from % 16 != 0) return error.UnexpectedTensor;
+                    for (0..n) |r| {
+                        @memcpy(codes[r * (w / 2) ..][0 .. w / 2], v.codes[r * (k / 2) + cut.from / 2 ..][0 .. w / 2]);
+                        @memcpy(scales[r * (w / 16) ..][0 .. w / 16], v.scales[r * (k / 16) + cut.from / 16 ..][0 .. w / 16]);
+                    }
+                },
+            }
+            var value = try uploadNvfp4(a, d, .{ .n = rows, .k = cols, .codes = codes, .scales = scales, .global_scale = v.global_scale });
+            if (axis == .rows) value.native.?.sk = cuda.qmmf.splitK(n, k);
+            return value;
+        },
+        else => return error.UnsupportedQuantization,
+    }
 }
 
 /// Up to four [from, to) output-row ranges kept of one stitched part, copied in order.
@@ -222,15 +362,202 @@ pub fn stitchCut(a: std.mem.Allocator, store: anytype, prefix: []const u8, parts
     return out;
 }
 
+fn stitchCutMicro(a: std.mem.Allocator, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize) !Micro {
+    if (parts.len == 0 or parts.len != ranges.len or k % 64 != 0) return error.UnexpectedTensor;
+    const codes = try a.alloc(u8, try std.math.mul(usize, n, k));
+    errdefer a.free(codes);
+    const scales = try a.alloc(u8, codes.len / 32);
+    errdefer a.free(scales);
+    var buf: [512]u8 = undefined;
+    var cat: usize = 0;
+    var sat: usize = 0;
+    for (parts, ranges) |name, kept| {
+        var v = try readMicro(a, store, try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, name }));
+        defer v.deinit(a);
+        if (v.k != k) return error.UnexpectedTensor;
+        cat += try copyRanges(codes[cat..], v.codes, k, kept);
+        sat += try copyRanges(scales[sat..], v.scales, k / 32, kept);
+    }
+    if (cat != codes.len or sat != scales.len) return error.UnexpectedTensor;
+    return .{ .n = n, .k = k, .codes = codes, .scales = scales };
+}
+
+fn stitchCutNvfp4(a: std.mem.Allocator, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize) !Nvfp4 {
+    if (parts.len == 0 or parts.len != ranges.len or k % 64 != 0) return error.UnexpectedTensor;
+    const codes = try a.alloc(u8, try std.math.mul(usize, n, k / 2));
+    errdefer a.free(codes);
+    const scales = try a.alloc(u8, try std.math.mul(usize, n, k / 16));
+    errdefer a.free(scales);
+    var buf: [512]u8 = undefined;
+    var cat: usize = 0;
+    var sat: usize = 0;
+    var gs: f32 = 0;
+    var has_gs = false;
+    for (parts, ranges) |name, kept| {
+        var v = try readNvfp4(a, store, try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, name }));
+        defer v.deinit(a);
+        if (v.k != k) return error.UnexpectedTensor;
+        if (has_gs and gs != v.global_scale) return error.UnexpectedTensor;
+        gs = v.global_scale;
+        has_gs = true;
+        cat += try copyRanges(codes[cat..], v.codes, k / 2, kept);
+        sat += try copyRanges(scales[sat..], v.scales, k / 16, kept);
+    }
+    if (cat != codes.len or sat != scales.len) return error.UnexpectedTensor;
+    return .{ .n = n, .k = k, .codes = codes, .scales = scales, .global_scale = gs };
+}
+
 /// `stitchCut` packed as `loadStitched` packs, its K slices pinned to `sk` (the whole stitched shape's) for equal sums.
 pub fn loadStitchedCut(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize, sk: u32) !wt.Q4 {
+    if (parts.len == 0 or parts.len != ranges.len) return error.UnexpectedTensor;
     // the pin is checked on the shape before anything is read, so a bad one never reaches the driver
     const view = try cuda.qmmf.pinned(cuda.modelopt.bf16Weight(0, n, k), sk);
-    const bytes = try stitchCut(a, store, prefix, parts, ranges, n, k);
-    defer a.free(bytes);
-    var p = try projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bytes });
-    p.native.?.sk = view.sk;
-    return p;
+    var buf: [512]u8 = undefined;
+    const first = try store.tensor(try std.fmt.bufPrint(&buf, "{s}{s}.weight", .{ prefix, parts[0] }));
+    switch (first.dtype) {
+        .bf16 => {
+            const bytes = try stitchCut(a, store, prefix, parts, ranges, n, k);
+            defer a.free(bytes);
+            var p = try projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bytes });
+            p.native.?.sk = view.sk;
+            return p;
+        },
+        .f8_e4m3 => {
+            var v = try stitchCutMicro(a, store, prefix, parts, ranges, n, k);
+            defer v.deinit(a);
+            var p = try uploadMicro(a, d, v);
+            p.native.?.sk = view.sk;
+            return p;
+        },
+        .u8 => {
+            var v = try stitchCutNvfp4(a, store, prefix, parts, ranges, n, k);
+            defer v.deinit(a);
+            var p = try uploadNvfp4(a, d, v);
+            p.native.?.sk = view.sk;
+            return p;
+        },
+        else => return error.UnsupportedQuantization,
+    }
+}
+const e4m3_lut: [256]f32 = blk: {
+    @setEvalBranchQuota(10000);
+    var t: [256]f32 = undefined;
+    for (0..256) |i| {
+        const sign: u8 = @intCast((i >> 7) & 1);
+        const exp: i32 = @intCast((i >> 3) & 0xF);
+        const mant: u8 = @intCast(i & 0x7);
+        var v: f32 = 0.0;
+        if (exp == 15 and mant == 7) {
+            v = 0.0;
+        } else if (exp == 0) {
+            v = @as(f32, @floatFromInt(mant)) * 0x1p-9;
+        } else {
+            v = @as(f32, @floatFromInt(@as(u32, 8) + mant)) * std.math.ldexp(@as(f32, 1.0), exp - 10);
+        }
+        t[i] = if (sign != 0) -v else v;
+    }
+    break :blk t;
+};
+
+const ue8m0_lut: [256]f32 = blk: {
+    @setEvalBranchQuota(10000);
+    var t: [256]f32 = undefined;
+    for (0..256) |i| {
+        if (i == 255) {
+            t[i] = 0.0;
+        } else if (i == 0) {
+            t[i] = @bitCast(@as(u32, 1) << 22);
+        } else {
+            t[i] = @bitCast(@as(u32, @intCast(i)) << 23);
+        }
+    }
+    break :blk t;
+};
+
+const e2m1_lut: [16]f32 = .{ 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0 };
+
+inline fn f32ToBf16(v: f32) u16 {
+    const bits: u32 = @bitCast(v);
+    const lsb: u32 = (bits >> 16) & 1;
+    return @truncate((bits +% 0x7FFF +% lsb) >> 16);
+}
+
+/// Dequantize all rows (ids == null) or selected rows of an MXFP8 or NVFP4 projection into BF16 u16s.
+pub fn dequantRowsBf16(a: std.mem.Allocator, store: anytype, prefix: []const u8, n: usize, k: usize, ids: ?[]const u32) ![]u16 {
+    var buf: [512]u8 = undefined;
+    const t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
+    const out_rows = if (ids) |s| s.len else n;
+    const out = try a.alloc(u16, try std.math.mul(usize, out_rows, k));
+    errdefer a.free(out);
+    switch (t.dtype) {
+        .f8_e4m3 => {
+            var v = try readMicro(a, store, prefix);
+            defer v.deinit(a);
+            if (v.n != n or v.k != k) return error.UnexpectedTensor;
+            const sg = k / 32;
+            for (0..out_rows) |oi| {
+                const ri: usize = if (ids) |s| s[oi] else oi;
+                if (ri >= n) return error.UnexpectedTensor;
+                const crow = v.codes[ri * k ..][0..k];
+                const srow = v.scales[ri * sg ..][0..sg];
+                const dst = out[oi * k ..][0..k];
+                for (0..sg) |g| {
+                    const sc = ue8m0_lut[srow[g]];
+                    const base = g * 32;
+                    for (0..32) |j| dst[base + j] = f32ToBf16(e4m3_lut[crow[base + j]] * sc);
+                }
+            }
+            return out;
+        },
+        .u8 => {
+            var v = try readNvfp4(a, store, prefix);
+            defer v.deinit(a);
+            if (v.n != n or v.k != k) return error.UnexpectedTensor;
+            const half_k = k / 2;
+            const sg = k / 16;
+            for (0..out_rows) |oi| {
+                const ri: usize = if (ids) |s| s[oi] else oi;
+                if (ri >= n) return error.UnexpectedTensor;
+                const crow = v.codes[ri * half_k ..][0..half_k];
+                const srow = v.scales[ri * sg ..][0..sg];
+                const dst = out[oi * k ..][0..k];
+                for (0..sg) |g| {
+                    const sc = e4m3_lut[srow[g]] * v.global_scale;
+                    const base = g * 16;
+                    const cbase = g * 8;
+                    for (0..8) |j| {
+                        const b = crow[cbase + j];
+                        dst[base + j * 2] = f32ToBf16(e2m1_lut[b & 0xF] * sc);
+                        dst[base + j * 2 + 1] = f32ToBf16(e2m1_lut[b >> 4] * sc);
+                    }
+                }
+            }
+            return out;
+        },
+        else => return error.UnsupportedQuantization,
+    }
+}
+
+pub fn loadHead(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, vocab: usize, dims: usize, world: usize, rank: usize) !wt.Q4 {
+    return if (try @import("cuda_head.zig").enabled())
+        loadCut(a, d, store, "language_model.lm_head", vocab, dims, try Cut.init(vocab, world, rank), .rows)
+    else
+        load(a, d, store, "language_model.lm_head", vocab, dims);
+}
+
+pub fn loadNativeHc(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, inject: bool) !wt.HcW {
+    var buf: [200]u8 = undefined;
+    const n = wt.low + if (inject) wt.streams else @as(usize, 0);
+    const down_inj = [_][]const u8{ ".input_mix_weight_down", ".block_inject_weight" };
+    const down_one = [_][]const u8{".input_mix_weight_down"};
+    var dq = try loadStitched(a, d, store, prefix, if (inject) &down_inj else &down_one, n, wt.wide);
+    errdefer dq.free();
+    var uq = try load(a, d, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up", .{prefix}), wt.wide, wt.low);
+    errdefer uq.free();
+    const gamma = try store.normScale(a, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.hc_norm.weight", .{prefix})));
+    defer a.free(gamma);
+    if (gamma.len != wt.wide) return error.UnexpectedTensor;
+    return .{ .scale = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(gamma)), .down = dq, .up = uq, .n_down = n, .has_inj = @intFromBool(inject) };
 }
 
 test {

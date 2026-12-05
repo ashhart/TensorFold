@@ -69,3 +69,28 @@ pub fn mxfp8(gpa: std.mem.Allocator, driver: *const cuda.Driver, w: core.safeten
     p.native = cuda.mxfp8.weight(p.w.ptr, p.s.ptr, n, k);
     return p;
 }
+
+/// NVFP4 e2m1 codes [n, k/2], e4m3 group-16 scales [n, k/16], and f32 global scale packed for qmmf.
+pub fn nvfp4(gpa: std.mem.Allocator, driver: *const cuda.Driver, w: core.safetensors.Tensor, s: core.safetensors.Tensor, global_scale: f32) !Projection {
+    if (w.rank != 2 or w.dtype != .u8 or w.dim(0) == 0 or w.dim(1) == 0 or w.dim(1) % 32 != 0)
+        return error.UnexpectedTensor;
+    const n = w.dim(0);
+    const k = w.dim(1) * 2;
+    if (w.bytes.len != n * (k / 2) or !s.is(.f8_e4m3, &.{ n, k / 16 }) or s.bytes.len != n * (k / 16))
+        return error.UnexpectedTensor;
+    const npad = cuda.nvfp4.padded(n);
+    const words = try gpa.alloc(u32, npad / 64 * (k / 64) * 512);
+    defer gpa.free(words);
+    const scales = try gpa.alloc(u8, npad * (k / 16));
+    defer gpa.free(scales);
+    cuda.nvfp4.packWords(words, w.bytes, n, k);
+    cuda.nvfp4.packScales(scales, s.bytes, n, k);
+    var p = Projection.empty(driver);
+    p.w = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(words));
+    errdefer p.w.free();
+    p.s = try cuda.DeviceBuffer.fromHost(driver, scales);
+    p.n = n;
+    p.k = k;
+    p.native = cuda.nvfp4.weight(p.w.ptr, p.s.ptr, global_scale, n, k);
+    return p;
+}

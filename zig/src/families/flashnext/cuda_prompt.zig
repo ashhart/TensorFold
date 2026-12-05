@@ -152,6 +152,8 @@ pub const Engine = struct {
         if (head_tensor.dtype == .bf16) {
             if (!head_tensor.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
             e.head_q = try @import("cuda_projection.zig").dense(gpa, driver, if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor);
+        } else if (head_tensor.dtype == .f8_e4m3 or head_tensor.dtype == .u8) {
+            e.head_q = try @import("cuda_projection_load.zig").loadHead(gpa, driver, &e.store, vocab, dims, world, rank);
         } else if (head_tensor.dtype == .u32 and head_tensor.rank == 2 and head_tensor.dim(1) == dims / 4) {
             if (try @import("cuda_head.zig").enabled()) return error.BadHeadSharding;
             e.head_q = try @import("cuda_tfq3.zig").loadMlx8Dense(gpa, driver, &e.store, "language_model.lm_head", vocab, dims);
