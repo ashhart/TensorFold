@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: on SM120 GPUs with 82 SMs (RTX 5090 Laptop), small FP8 prompt projections (K 5120, N 1024, 17 to 128 rows) use a 16x128 tile with byte-identical output; `TF_QMMF_PROMPT16_SMALLM=0` keeps the classic tile (#5244).
+
 - Weight loaders in both engines now reject checkpoint tensors whose shapes disagree with the model configuration instead of silently uploading mismatched buffers (#6127).
 
 - Refuse unsupported safetensors tensor dtypes and non-qk4-divisible MoE dimensions with clear errors instead of panicking during weight loading (#6140).
