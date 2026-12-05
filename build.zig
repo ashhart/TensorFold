@@ -122,6 +122,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/create_defaults_host.zig").steps(b, test_step);
     @import("zig/build/stage.zig").steps(b, test_step);
     @import("zig/build/glp.zig").tests(b, test_step);
+    @import("zig/build/myelin_host.zig").tests(b, test_step);
     @import("zig/build/glp_steer.zig").tests(b, test_step);
     @import("zig/build/glp_serve.zig").tests(b, test_step);
     @import("zig/build/steer.zig").tests(b, test_step);
@@ -132,6 +133,7 @@ pub fn build(b: *std.Build) void {
         const empty = b.addWriteFiles().add("step5-compile-only.metallib", "");
         step5_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
         @import("zig/build/glm_tfq3_host.zig").compileSteps(b, step5_mods.metal, step5_mods.engine);
+        @import("zig/build/myelin_compile.zig").compileSteps(b, step5_mods.metal, step5_mods.engine);
         @import("zig/build/step5_host.zig").steps(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
         @import("zig/build/qwen35_cache_host.zig").compileHost(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
     } else if (target.result.os.tag == .macos) {
@@ -142,12 +144,14 @@ pub fn build(b: *std.Build) void {
         const empty = b.addWriteFiles().add("runtime-cross-no-shaders.metallib", "");
         cross_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
         @import("zig/build/glm_tfq3_host.zig").compileSteps(b, cross_mods.metal, cross_mods.engine);
+        @import("zig/build/myelin_compile.zig").compileSteps(b, cross_mods.metal, cross_mods.engine);
         @import("zig/build/metal_prompt_sources.zig").steps(b, cross_mods.metal, cross_mods.engine, test_step);
     } else {
         const runtime_mods = metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const empty = b.addWriteFiles().add("runtime-coverage-no-shaders.metallib", "");
         runtime_mods.sources.addImport("nemotron_packed_metallib", embedded(b, empty, "nemotron_packed.metallib"));
         @import("zig/build/glm_tfq3_host.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
+        @import("zig/build/myelin_compile.zig").compileSteps(b, runtime_mods.metal, runtime_mods.engine);
         @import("zig/build/metal_prompt_sources.zig").hostSteps(b, runtime_mods.metal, runtime_mods.engine, test_step);
     }
     @import("zig/build/h3_host.zig").tests(b, target, test_step);

@@ -83,6 +83,31 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&ergo_ref.step);
     b.step("test-ergo-ref-host", "Ergo's bf16 roundings in its reference math, without Metal").dependOn(&ergo_ref.step);
 
+    const pack_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/pack_validate.zig"),
+        .link_libc = true,
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }), .filters = if (b.option([]const u8, "test-filter", "Only tests containing this text")) |filter| &.{filter} else &.{} });
+    const pack_validate_step = b.step("test-pack-validate-host", "Check byte-backed pack sources without Metal");
+    pack_validate_step.dependOn(&b.addRunArtifact(pack_test).step);
+    const pack_experts_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/pack_experts_test.zig"),
+        .link_libc = true,
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }), .filters = &.{"packQkExperts"} });
+    pack_validate_step.dependOn(&b.addRunArtifact(pack_experts_test).step);
+    const loader_check = b.addObject(.{ .name = "weights-loader-check", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/weights_loader_check.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }) });
+    b.step("check-weights-loader", "Compile the actual Metal loader without linking frameworks").dependOn(&loader_check.step);
+
     const test_tfq5_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5.zig"),
         .target = target,

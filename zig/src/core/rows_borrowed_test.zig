@@ -126,9 +126,43 @@ test "borrowed spill: an image larger than the whole permit streams before expir
         try t.expectEqual(@as(u64, 1), x.r.counts.writes);
         // The fallback owns a piece, never a permit-sized arena of the complete image.
         try t.expect(x.r.stage.len < x.s.entries.items[0].bytes);
-        if (x.r.worker) |w| try t.expectEqual(@as(u64, 0), w.bytes());
+        // Its retained `stage` scratch (rows_file.stage, aligned 16 KiB) is outside the staging permits.
+        try t.expect(x.r.stage.len >= 1 << 14);
+        if (x.r.worker) |w| {
+            try t.expectEqual(@as(u64, 0), w.bytes());
+            try t.expect(w.bytes() <= rows.write.hostBytes(x.r));
+        }
         try restore(x, &tokens, 2000);
     };
+}
+
+test "borrowed spill: the startup ceiling names the whole-image allowance a spill-off borrow still stages in" {
+    const x = try fixture.Fixture.sized("borrowed-ceiling", .off, false, 6000, 1100);
+    defer x.close();
+    var image = x.r.img.*;
+    image.transient = transient;
+    x.r.img = &image;
+    const allowance = rows.write.slice.evictionAllowance(x.r);
+    try t.expect(allowance > x.r.staging_bytes);
+    try t.expectEqual(x.r.staging_bytes + allowance, rows.write.hostBytes(x.r));
+    var buf: [rows.write.slice.plan_len]u8 = undefined;
+    const plan = rows.write.formatHostPlan(x.r, &buf);
+    try t.expect(std.mem.indexOf(u8, plan, "borrowed whole images") != null);
+    try t.expect(std.mem.indexOf(u8, plan, "one file over the sliced cap may go alone in its pool") != null);
+    var hold: fixture.Gate = .{};
+    defer hold.release.store(true, .release);
+    x.r.file_io = hold.io();
+    const tokens = fixture.prompt(221);
+    try x.keep(&tokens, 1000);
+    try fixture.Gate.wait(&hold.entered);
+    // A borrowed keep stages its whole image past the sliced cap, and the ceiling the plan names covers it.
+    const held = x.r.worker.?.bytes();
+    try t.expect(held > x.r.staging_bytes);
+    try t.expect(x.r.staging_bytes + held <= rows.write.hostBytes(x.r));
+    hold.release.store(true, .release);
+    try x.idle(1);
+    try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
 }
 
 test "borrowed spill: a nontransient family still defers an eviction-only save" {
@@ -142,4 +176,66 @@ test "borrowed spill: a nontransient family still defers an eviction-only save" 
     x.s.remove(0);
     try x.settle();
     try t.expectEqual(@as(u64, 1), x.r.counts.writes);
+}
+
+/// The same-name keep's own handshake; the wait event is heard from the data path, not a scheduler guess.
+const SameKeep = struct {
+    x: *fixture.Fixture,
+    tokens: []const u32,
+    waiting: std.atomic.Value(bool) = .init(false),
+    err: ?anyerror = null,
+    heard: notes.Heard = .{},
+
+    fn run(k: *SameKeep) void {
+        k.heard.signal = &k.waiting;
+        k.heard.signal_text = "waiting for the earlier write";
+        notes.sink = &k.heard;
+        defer notes.sink = null;
+        k.x.keep(k.tokens, 1000) catch |err| {
+            k.err = err;
+        };
+    }
+};
+
+/// One admission tick and a steady free-space answer, so the retry refusal does not depend on host disk churn.
+const FixedDisk = struct {
+    fn tick() ?u64 {
+        return 100;
+    }
+    fn free(_: [:0]const u8) ?u64 {
+        return 1 << 30;
+    }
+};
+
+test "borrowed spill: a same-name keep waits for the older write instead of losing its save" {
+    var hold: fixture.Gate = .{ .mode = .first_fails };
+    const x = try fixture.Fixture.open("borrowed-same-name", .off, false, 1 << 20);
+    defer x.close();
+    defer hold.release.store(true, .release);
+    x.r.admission.clock = FixedDisk.tick;
+    x.r.admission.free = FixedDisk.free;
+    var image = x.r.img.*;
+    image.transient = transient;
+    x.r.img = &image;
+    x.r.file_io = hold.io();
+    const tokens = fixture.prompt(77);
+    try x.keep(&tokens, 1000); // A stages a whole image and holds in its first append
+    try fixture.Gate.wait(&hold.entered);
+    x.s.remove(0); // A leaves RAM; its write in flight will fail after release
+    var keep: SameKeep = .{ .x = x, .tokens = &tokens };
+    const thread = try std.Thread.spawn(.{}, SameKeep.run, .{&keep});
+    const end = rows.write.nowNs() + 2 * std.time.ns_per_s;
+    while (!keep.waiting.load(.acquire) and rows.write.nowNs() < end) rows.write.io.nap();
+    const reached = keep.waiting.load(.acquire);
+    hold.release.store(true, .release);
+    thread.join();
+    try t.expect(reached); // the borrowed wait itself was heard before the older writer was released
+    if (keep.err) |err| return err;
+    // The older write fails; the retry is refused by the brake it armed, and the refusal is recorded.
+    try t.expectEqual(@as(u64, 1), x.r.counts.failed);
+    try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
+    try t.expectEqual(error.NoSpaceLeft, x.r.failures.records[0].?.err);
+    try t.expectEqual(error.UnderFreeDiskFloor, x.r.failures.records[1].?.err);
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    try t.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
 }

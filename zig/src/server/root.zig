@@ -257,6 +257,7 @@ test {
     }
     _ = @import("slide_writer_test.zig");
     _ = @import("slide.zig");
+    _ = @import("myelin.zig");
     _ = @import("slide_cli.zig");
     _ = @import("slide_audit.zig");
     _ = @import("slide_audit_cli.zig");
@@ -287,6 +288,8 @@ test {
     _ = @import("slide_metrics_test.zig");
     _ = @import("slide_metrics_off_test.zig");
     _ = @import("cli_slide_drift_test.zig");
+    _ = @import("myelin_test.zig");
+    _ = @import("myelin_route_test.zig");
     _ = @import("slide_whom.zig");
     _ = @import("slide_subject.zig");
     _ = @import("slide_span.zig");
