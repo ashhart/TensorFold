@@ -52,6 +52,24 @@ fn oneRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, c: Case, max_rows: ?
     return .{ .out = try gpa.dupe(u32, s.emitted()), .failed = s.reuse_failed, .cached = s.cached };
 }
 
+/// One stream with the lane core's copied drafts (windows as wide as the backend's) or without: its tokens and drafts.
+fn copyRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, c: Case, drafted: bool) !struct { out: []u32, accepted: u64, drafted: u64 } {
+    const fx = kb.facts();
+    var cfg = try lanes.Config.init(gpa, fx, fx.exact_width, fx.exact_width - 1);
+    defer cfg.deinit(gpa);
+    cfg.timed = false;
+    var clock: lanes.fake.FixedClock = .{};
+    var engine = lanes.Engine.init(gpa, &cfg, kb.backend(), clock.clock());
+    defer engine.deinit();
+    var p = try lanes.SuffixLookup.init(gpa, .{ .min_match = 4 });
+    defer p.deinit();
+    var s = try lanes.Stream.init(gpa, .{ .id = "c", .prompt = c.prompt, .max_new = drawn, .sampling = c.sampling, .drafts = drafted, .proposer = p.proposer() });
+    defer s.deinit(gpa);
+    try engine.addStream(&s);
+    while (engine.activeCount() > 0) try engine.step();
+    return .{ .out = try gpa.dupe(u32, s.emitted()), .accepted = s.accepted, .drafted = s.drafted };
+}
+
 /// The model's own greedy draws after `ids`, outside the lane core.
 fn greedy(a: std.mem.Allocator, m: *ernie.model.Model, ids: []const u32) ![]u32 {
     var st = try m.open();
@@ -143,5 +161,27 @@ pub fn run(gpu: check.Gpu) !void {
     const vg = (try lanesRun(a, &kv, &.{.{ .prompt = long }}))[0];
     const vs = (try lanesRun(a, &kv, &.{.{ .prompt = long, .sampling = sampled }}))[0];
     try check.expect(std.mem.eql(u32, vg, plain) and std.mem.eql(u32, vs, s1), "ernie5_5-decode: two virtual ranks draw greedy {any} and sampled {any}", .{ vg, vs });
-    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw the same and leave it idle; the prompt in prefill steps of 100 rows draws the same, and a kept state is refilled from 0 (reuse_failed) to the same draws", .{ w.config.vocab, drawn });
+    // copied drafts: the prompt ends 1790 .. 1781 inside an earlier run 1800 .. 1700, which the greedy draws follow
+    const copy_prompt = try a.alloc(u32, 611);
+    for (copy_prompt, 0..) |*x, i| x.* = switch (i) {
+        300...400 => @intCast(1800 - (i - 300)),
+        601...610 => @intCast(1790 - (i - 601)),
+        else => prng.random().uintLessThan(u32, w.config.vocab),
+    };
+    var copy_differ: usize = 0;
+    var plain_drafted: u64 = 0;
+    var accepted = [2]u64{ 0, 0 };
+    var offered = [2]u64{ 0, 0 };
+    for ([_]*ernie.backend.Ernie{ &kb, &kv, &kp }) |b| for ([_]?lanes.Sampling{ null, sampled }, 0..) |smp, i| {
+        const off = try copyRun(a, b, .{ .prompt = copy_prompt, .sampling = smp }, false);
+        const on = try copyRun(a, b, .{ .prompt = copy_prompt, .sampling = smp }, true);
+        copy_differ += @intFromBool(!std.mem.eql(u32, off.out, on.out));
+        plain_drafted += off.drafted;
+        accepted[i] += on.accepted;
+        offered[i] += on.drafted;
+    };
+    std.debug.print("ernie5_5-decode: copied drafts accepted greedy {d} of {d}, sampled {d} of {d}\n", .{ accepted[0], offered[0], accepted[1], offered[1] });
+    try check.expect(copy_differ == 0 and plain_drafted == 0, "ernie5_5-decode: with copied drafts {d} of 6 runs differ from \"draft\": false (which drafted {d})", .{ copy_differ, plain_drafted });
+    try check.expect(accepted[0] > 0, "ernie5_5-decode: no copied draft accepted greedy ({d} offered)", .{offered[0]});
+    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw the same and leave it idle; the prompt in prefill steps of 100 rows draws the same, and a kept state is refilled from 0 (reuse_failed) to the same draws; with the lane core's copied drafts in windows of up to {d} rows, greedy and sampled, unsplit, on two virtual ranks and on pages, the draws equal \"draft\": false's, {d} greedy copies accepted", .{ w.config.vocab, drawn, kb.facts().exact_width, accepted[0] });
 }
