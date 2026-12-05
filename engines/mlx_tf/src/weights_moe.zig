@@ -4,6 +4,7 @@ const copyRawAsBf16 = weights.copyRawAsBf16;
 const dispatch_apply_f = weights.dispatch_apply_f;
 const dispatch_get_global_queue = weights.dispatch_get_global_queue;
 const mtl = @import("metal4.zig");
+const pack_validate = @import("pack_validate.zig");
 const st = @import("safetensors.zig");
 const std = @import("std");
 const tfq3_mod = @import("tfq3.zig");
@@ -80,14 +81,18 @@ pub fn packExpertTileWorker(raw_ctx: ?*anyopaque, task_idx: usize) callconv(.c) 
     }
 }
 
-pub fn packQkExperts(dst: [*]u8, w_t: st.Tensor, s_opt: ?st.Tensor, b_opt: ?st.Tensor, n_experts: usize, n: usize, k: usize, expert_stride: usize) void {
+/// Pack E stacked experts (E*n rows of one source) after checking the source covers every row the worker reads.
+pub fn packQkExperts(dst: [*]u8, w_t: st.Tensor, s_opt: ?st.Tensor, b_opt: ?st.Tensor, n_experts: usize, n: usize, k: usize, expert_stride: usize) !void {
     const tiles = n / qk_nt;
     const groups = k / qk_gs;
+    const rows = std.math.mul(usize, n_experts, n) catch return error.InvalidCheckpoint;
+    try pack_validate.validate(&.{.{ .w = w_t, .s = s_opt, .b = b_opt, .n = rows }}, rows, groups, k);
+    const has_sb = s_opt != null and b_opt != null;
     var job = ExpertPackJob{
         .dst = dst,
         .w_bytes = w_t.bytes.ptr,
-        .s_u16 = if (s_opt) |s| s.asSlice(u16).ptr else null,
-        .b_u16 = if (b_opt) |b| b.asSlice(u16).ptr else null,
+        .s_u16 = if (has_sb) s_opt.?.asSlice(u16).ptr else null,
+        .b_u16 = if (has_sb) b_opt.?.asSlice(u16).ptr else null,
         .n = n,
         .tiles = tiles,
         .groups = groups,
@@ -210,13 +215,13 @@ pub fn loadSwigluMoeLayer(
                 out.gu_code_stride = gu_stride;
                 out.dn_code_stride = dn_stride;
                 out.gate_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_gw, sw_gs, sw_gb, E, I, H, gu_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_gw, sw_gs, sw_gb, E, I, H, gu_stride);
                 eoff += E * gu_stride;
                 out.up_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_uw, sw_us, sw_ub, E, I, H, gu_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_uw, sw_us, sw_ub, E, I, H, gu_stride);
                 eoff += E * gu_stride;
                 out.down_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_dw, sw_ds, sw_db, E, H, I, dn_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_dw, sw_ds, sw_db, E, H, I, dn_stride);
             } else {
                 const total = align64(sw_gw.bytes.len) + align64(sw_gs.?.bytes.len) + align64(sw_gb.?.bytes.len) +
                     align64(sw_uw.bytes.len) + align64(sw_us.?.bytes.len) + align64(sw_ub.?.bytes.len) +
@@ -253,13 +258,13 @@ pub fn loadSwigluMoeLayer(
                 out.gu_code_stride = gu_stride;
                 out.dn_code_stride = dn_stride;
                 out.gate_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_gw, null, null, E, I, H, gu_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_gw, null, null, E, I, H, gu_stride);
                 eoff += E * gu_stride;
                 out.up_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_uw, null, null, E, I, H, gu_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_uw, null, null, E, I, H, gu_stride);
                 eoff += E * gu_stride;
                 out.down_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_dw, null, null, E, H, I, dn_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_dw, null, null, E, H, I, dn_stride);
             } else {
                 const gu_bytes = E * I * H * 2;
                 const dn_bytes = E * H * I * 2;
