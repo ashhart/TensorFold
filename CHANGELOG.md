@@ -18,6 +18,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Build: the `-Ddist-mlx-tf-binary` help text and its missing-option message name the qualified Qwen4-enabled `mlx_tf` executable they need (#6392).
 
+- An experimental Xe2 build can load the official Qwen4-35B-A3B FP8 target with Engram and run its W8A16 expert projections. (#6424).
+
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
 ## 1.3.10
