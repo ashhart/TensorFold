@@ -63,10 +63,37 @@ pub fn extend(c: *Config, o: std.json.ObjectMap, why: *Why) !void {
         }
         c.kv_from[i] = @intCast(s);
     }
-    // up to index_topk keys a query attends all of them; their K and V stay bf16 (the reference rounds them to NVFP4)
-    c.max_context = try positive(o, "index_topk", why);
-    _ = try positive(o, "index_num_local_tokens", why);
-    _ = try positive(o, "index_num_sink_tokens", why);
+    // the longest context: one scoring stage over every key, index_pool_size (indexed.zig; two stages not wired yet)
+    c.index = .{
+        .topk = try positive(o, "index_topk", why),
+        .local = try positive(o, "index_num_local_tokens", why),
+        .sink = try positive(o, "index_num_sink_tokens", why),
+        .pool = try positive(o, "index_pool_size", why),
+        .compression = try positive(o, "index_compression", why),
+        .heads = try positive(o, "index_num_heads", why),
+    };
+    for (try ints(o, "index_layers", why)) |x| {
+        const i: usize = @intCast(x.integer);
+        if (i >= c.layers or !c.full[i] or c.index.owners[i]) {
+            why.set("index_layers names layer {d}: not an indexed layer, twice, or past the {d} layers", .{ i, c.layers });
+            return error.BadConfig;
+        }
+        c.index.owners[i] = true;
+    }
+    if (c.index.heads != c.heads / c.kv_heads) { // the scores read one KV group's query heads (sparse.indexHeads)
+        why.set("index_num_heads {d}: this engine scores with one KV group's {d} query heads", .{ c.index.heads, c.heads / c.kv_heads });
+        return error.UnsupportedLayer;
+    }
+    if (c.index.topk + c.index.local + c.index.sink > c.index.pool) {
+        why.set("index_topk + local + sink {d} past index_pool_size {d}", .{ c.index.topk + c.index.local + c.index.sink, c.index.pool });
+        return error.BadConfig;
+    }
+    // index_compression: the second stage's, past index_pool_size keys, where this engine's context stops
+    c.max_context = c.index.pool;
+    if (o.get("kv_cache_qat")) |v| if (v != .bool or !v.bool) {
+        why.set("kv_cache_qat {f}: this engine keeps indexed layers' K and V as NVFP4, as the checkpoint was trained", .{std.json.fmt(v, .{})});
+        return error.UnsupportedQuantization;
+    };
 }
 
 /// Kolibri 1.1's config.json at e9515166 (indexed layers every fifth), its module list cut to two entries.
@@ -109,7 +136,7 @@ fn refused(text: []const u8, err: anyerror, word: []const u8) !void {
     }
 }
 
-test "kolibri1_1: dense layers, the shared caches and the 2,048-key cap from the pinned config" {
+test "kolibri1_1: dense layers, the shared caches and the 16,384-token cap from the pinned config" {
     var why: Why = .{};
     const c = try config.parse(std.testing.allocator, pinned, &why);
     try config.checkShapes(c, &why);
@@ -118,7 +145,7 @@ test "kolibri1_1: dense layers, the shared caches and the 2,048-key cap from the
     try std.testing.expect(c.full[4] and c.full[49] and !c.full[5]);
     const want = [_]struct { usize, ?u8 }{ .{ 4, null }, .{ 9, 4 }, .{ 14, 4 }, .{ 19, null }, .{ 24, null }, .{ 29, null }, .{ 34, 29 }, .{ 39, 29 }, .{ 44, 29 }, .{ 49, 4 }, .{ 0, null } };
     for (want) |x| try std.testing.expectEqual(x[1], c.kv_from[x[0]]);
-    try std.testing.expectEqual(@as(usize, 2048), c.max_context);
+    try std.testing.expectEqual(@as(usize, 16384), c.max_context);
 }
 
 test "kolibri1_1 activation scratch: 3,584-wide dense layers fit, a 3,712-wide one is sized for (no overrun)" {
@@ -130,7 +157,7 @@ test "kolibri1_1 activation scratch: 3,584-wide dense layers fit, a 3,712-wide o
     try std.testing.expect(c.actWidth() >= c.dense_width);
 }
 
-test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad dense lists, 1.1 fields on kolibri1" {
+test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad dense lists, 1.1 fields on kolibri1, bf16 K/V" {
     const sliding = try replaced("[0, 1, 2, 3, 4,", "[0, 0, 2, 3, 4,");
     defer std.testing.allocator.free(sliding);
     try refused(sliding, error.UnsupportedLayer, "layer 1 reads layer 0");
@@ -161,4 +188,13 @@ test "kolibri1_1 refusals: a sliding or later source, a source that borrows, bad
     const mixed = try replaced("\"indexed_attention\"]", "\"full_attention\"]");
     defer std.testing.allocator.free(mixed);
     try refused(mixed, error.UnsupportedLayer, "full_attention");
+    const heads = try replaced("\"index_num_heads\": 12", "\"index_num_heads\": 16");
+    defer std.testing.allocator.free(heads);
+    try refused(heads, error.UnsupportedLayer, "index_num_heads 16");
+    const wide = try replaced("\"index_topk\": 2048", "\"index_topk\": 16300");
+    defer std.testing.allocator.free(wide);
+    try refused(wide, error.BadConfig, "past index_pool_size 16384");
+    const bf16 = try replaced("\"kv_cache_qat\": true", "\"kv_cache_qat\": false");
+    defer std.testing.allocator.free(bf16);
+    try refused(bf16, error.UnsupportedQuantization, "kv_cache_qat false");
 }
