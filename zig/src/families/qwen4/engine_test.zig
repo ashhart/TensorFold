@@ -49,6 +49,9 @@ pub const B = struct {
     pub fn copy(_: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
+    pub fn read(_: *B, from: Buffer, off: usize, out: []u8) !void {
+        @memcpy(out, from[off..][0..out.len]);
+    }
     pub fn write(b: *B, to: Buffer, off: usize, bytes: []const u8) !void {
         b.writes += 1;
         @memcpy(to[off..][0..bytes.len], bytes);
@@ -87,6 +90,20 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
             return 0.5;
         }
         pub fn deinitDrained(_: *@This()) void {}
+        // Routed fixtures: packed experts read nothing and add nothing; only the shared graph around them runs.
+        pub fn usesTfp6(_: std.mem.Allocator, _: std.Io, _: []const u8) bool {
+            return true;
+        }
+        pub fn tfp6Bytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: *const cfg.Config, _: usize, _: *cfg.Problem) !usize {
+            return 0;
+        }
+        pub fn loadTfp6(_: *@This(), _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: *cfg.Problem) !void {}
+        pub fn sharedExpertForward(_: *@This(), _: usize, _: Tensor, _: Tensor, out: Tensor) !void {
+            try zero(out);
+        }
+        pub fn expertsForward(_: *@This(), _: usize, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, y: Tensor) !void {
+            try zero(y);
+        }
         pub fn begin(g: *@This()) !void {
             g.begins += 1;
         }
