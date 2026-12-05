@@ -31,6 +31,9 @@ const P = struct {
         if (ceiling == 0) return error.Qwen4MemoryBudget;
         return ceiling -| p.storage.device.allocated() -| @import("sys").memory_policy.margin;
     }
+    pub fn physical(p: *Self) ?F.mapped_admission.Physical {
+        return .{ .ram = M.ResidencySet.totalRam() orelse return null, .allocated = p.storage.device.allocated(), .margin = @import("sys").memory_policy.margin };
+    }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
             var g = try G.load(a, b, c, problem, .hf);

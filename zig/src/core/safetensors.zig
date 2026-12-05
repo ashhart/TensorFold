@@ -1,6 +1,7 @@
 //! safetensors: the JSON header's names, dtypes, shapes and byte ranges (every backend's index), and read-only maps.
 
 const std = @import("std");
+pub const mapped_tables = @import("mapped_tables.zig");
 const Io = std.Io;
 pub const index = @import("checkpoint_index.zig");
 pub const max_header_bytes = 100_000_000;
