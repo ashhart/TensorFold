@@ -32,6 +32,16 @@ pub fn Session(comptime M: type) type {
             if (s.encoding == null) s.encoding = cb.compute(.serial);
             return s.encoding.?;
         }
+        /// The pass's retained buffer; a device-share handoff commits it and adopts a fresh one.
+        pub fn commandBuffer(s: *Self) ?M.CommandBuffer {
+            return s.active;
+        }
+        /// The handoff's reopened pair replaces the handed-out one; the committed buffer's owner released it.
+        pub fn adopt(s: *Self, cb: M.CommandBuffer, enc: M.ComputeEncoder) void {
+            if (s.active) |old| old.release();
+            s.active = cb.retain();
+            s.encoding = enc;
+        }
         /// Transfer the retained command buffer after list admission; failures remain owned.
         pub fn submit(s: *Self) !void {
             if (s.failed) return error.MetalDeviceFailed;
