@@ -203,6 +203,7 @@ pub const Stream = struct {
     key: []const u32 = &.{},
     cache_salt: ?u64 = null,
     cached: u32 = 0, // prompt tokens the backend restored from `reuse` (its prompt pass started there)
+    cache_why: ?@import("why.zig").Why = null, // the backend's account of why it resumed no deeper (#3686)
     fill_at: std.atomic.Value(u32) = .init(0), // prompt tokens the pass has prefilled; the engine thread writes
     reuse_failed: bool = false, // the backend's restore of `reuse` failed: it prefilled from 0
     reuse_error: ?anyerror = null, // the rejected restore's reason, logged once when its cache borrow is reported
