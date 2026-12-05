@@ -187,11 +187,18 @@ __kernel void tfq6_slot_project(__global const uchar *packed, __global const tfq
 }
 
 __attribute__((intel_reqd_sub_group_size(32), reqd_work_group_size(128, 1, 1)))
-__kernel void tfq6_routed_sum(__global const ushort *down, __global const float *w, __global float *out) {
+__kernel void tfq6_routed_sum(__global const ushort *d0, __global const ushort *d1,
+        __global const ushort *d2, __global const ushort *d3, __global const int *picks,
+        __global const float *w, __global float *out, uint experts_per_rank) {
     uint c = get_global_id(0), r = get_group_id(1);
     float acc = 0.0f;
-    for (uint s = 0; s < 8; ++s)
-        acc += rounded(as_float((uint)down[(r * 9 + s) * 2048 + c] << 16) * w[r * 9 + s]);
+    __global const ushort *down[4] = {d0, d1, d2, d3};
+    for (uint s = 0; s < 8; ++s) {
+        uint slot = r * 9 + s;
+        uint expert = (uint)picks[slot];
+        ushort value = expert < 256 ? down[expert / experts_per_rank][slot * 2048 + c] : 0;
+        acc += rounded(as_float((uint)value << 16) * w[slot]);
+    }
     out[r * 2048 + c] = acc;
 }
 
