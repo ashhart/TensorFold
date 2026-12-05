@@ -193,3 +193,192 @@ extern "C" __global__ void __launch_bounds__(32) tf_q35d_attn_merge(const float*
 #pragma unroll
     for (int i = 0; i < DPL; ++i) OUT[((size_t)m * heads + h) * HD + lane * DPL + i] = __float2bfloat16_rn(out[i] / sum);
 }
+
+// TF_X_DRAFT_ATTN_KV: tf_q35d_attn_partial's partials, bit for bit, from one copy of the keys and values a block needs.
+namespace tf_q35d_kv {
+constexpr int G = 4, KPAD = HD + 8, CHUNK = 256, SLICE = 64;
+
+// 64-key tiles: a thread scores a key against 4 pairs; the next tile waits in registers.
+template <int RG>
+__device__ __forceinline__ void partial64(const __nv_bfloat16* Q, const __nv_bfloat16* KB, const __nv_bfloat16* VB,
+                                          const DraftSegment* segments, int block_rows, int heads, int kv_heads, int W, int window,
+                                          int layer, int chunks, float* PM, float* PL, float* PO) {
+    constexpr int T64 = 64, P = RG * G, NT = 64 * RG, WARPS = NT / 32, SPAN = CHUNK + RG, DPL = HD / 32;
+    constexpr int LOADS = T64 * (HD / 8) / NT, PPT = P * T64 / NT;  // uint4 a thread a tile; pairs a thread
+    static_assert(P == 2 * WARPS && PPT == 4, "a warp owns two pairs of one row; a thread scores 4 pairs");
+    __shared__ __align__(16) float qs[P][HD];
+    __shared__ float ss[P][SPAN];
+    __shared__ __align__(16) __nv_bfloat16 tile[T64][KPAD];
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int groups = block_rows / RG;
+    const int stream = blockIdx.x / groups, l0 = (blockIdx.x % groups) * RG, kvh = blockIdx.y, chunk = blockIdx.z;
+    const DraftSegment sg = segments[stream];
+    const int width = kv_heads * HD;
+    const __nv_bfloat16* RK = reinterpret_cast<const __nv_bfloat16*>(sg.ring) + (size_t)layer * 2 * W * width;
+    const __nv_bfloat16* RV = RK + (size_t)W * width;
+    const long long first0 = max(sg.begin, sg.position + l0 - window + 1);
+    const int ring_u = (int)(sg.position - first0), u_len = ring_u + block_rows;
+    const int r = (2 * warp) / G;
+    const int off = (int)(max(sg.begin, sg.position + l0 + r - window + 1) - first0);
+    const int keys = u_len - off;
+    const int off_last = (int)(max(sg.begin, sg.position + l0 + RG - 1 - window + 1) - first0);
+    const int lo = chunk * CHUNK, hi = min(lo + CHUNK + off_last, u_len);
+    if (threadIdx.x < P) {
+        const int rr = threadIdx.x / G;
+        const int k = u_len - (int)(max(sg.begin, sg.position + l0 + rr - window + 1) - first0);
+        if (chunk * CHUNK >= k) {
+            const size_t slot = ((size_t)(stream * block_rows + l0 + rr) * heads + kvh * G + threadIdx.x % G) * chunks + chunk;
+            PM[slot] = -INFINITY;
+            PL[slot] = 0.0f;
+        }
+    }
+    if (lo >= hi) return;
+    const int n_tiles = (hi - lo + T64 - 1) / T64;
+    uint4 pre[LOADS];
+    auto fetch = [&](int t, const __nv_bfloat16* ring, const __nv_bfloat16* block) {
+#pragma unroll
+        for (int j = 0; j < LOADS; ++j) {
+            const int i = threadIdx.x + j * NT, kk = i / (HD / 8), c = i % (HD / 8), u = lo + t * T64 + kk;
+            if (u < hi) {
+                const size_t row = u < ring_u ? (size_t)((first0 + u) % W) : (size_t)(stream * block_rows + u - ring_u);
+                pre[j] = reinterpret_cast<const uint4*>((u < ring_u ? ring : block) + (row * kv_heads + kvh) * HD)[c];
+            }
+        }
+    };
+    auto put = [&]() {
+#pragma unroll
+        for (int j = 0; j < LOADS; ++j) {
+            const int i = threadIdx.x + j * NT, kk = i / (HD / 8), c = i % (HD / 8);
+            *reinterpret_cast<uint4*>(&tile[kk][8 * c]) = pre[j];
+        }
+    };
+    fetch(0, RK, KB);
+    for (int i = threadIdx.x; i < P * HD; i += NT) {
+        const int p = i / HD, d = i % HD;
+        const size_t m = (size_t)stream * block_rows + l0 + p / G;
+        qs[p][d] = bf(Q[(m * heads + kvh * G + p % G) * HD + d]);
+    }
+    put();
+    __syncthreads();
+    const int kk = threadIdx.x % T64, pg = threadIdx.x / T64, pstep = NT / T64;
+    for (int t = 0; t < n_tiles; ++t) {
+        if (t + 1 < n_tiles) fetch(t + 1, RK, KB);
+        const int s = t * T64 + kk;
+        if (lo + s < hi) {
+            float dd[PPT];
+#pragma unroll
+            for (int a = 0; a < PPT; ++a) dd[a] = 0.0f;
+#pragma unroll
+            for (int c = 0; c < HD / 8; ++c) {
+                const uint4 kw = *reinterpret_cast<const uint4*>(&tile[kk][8 * c]);
+                const __nv_bfloat16* kb = reinterpret_cast<const __nv_bfloat16*>(&kw);
+#pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    const float kf = bf(kb[i]);
+#pragma unroll
+                    for (int a = 0; a < PPT; ++a) dd[a] = fmaf(qs[pg + a * pstep][8 * c + i], kf, dd[a]);
+                }
+            }
+#pragma unroll
+            for (int a = 0; a < PPT; ++a) ss[pg + a * pstep][s] = dd[a] * rsqrtf((float)HD);
+        }
+        __syncthreads();
+        if (t + 1 < n_tiles) {
+            put();
+            __syncthreads();
+        }
+    }
+    fetch(0, RV, VB);  // the first value tile flies while the softmax runs
+    float wm[2][4], wl[2][4], o[2][4][DPL];
+#pragma unroll
+    for (int a = 0; a < 2; ++a) {
+        const int p = 2 * warp + a;
+#pragma unroll
+        for (int sl = 0; sl < 4; ++sl) {
+            const int start = chunk * CHUNK + sl * SLICE, n = max(min(keys - start, SLICE), 0);
+            float mx = -INFINITY, score[2];
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const int e = lane + 32 * j;
+                score[j] = -INFINITY;
+                if (e >= n) continue;
+                score[j] = ss[p][off + sl * SLICE + e];
+                mx = fmaxf(mx, score[j]);
+            }
+#pragma unroll
+            for (int q = 16; q; q >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, q));
+            float sum = 0.0f;
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const int e = lane + 32 * j;
+                const float pe = e < n ? __expf(score[j] - mx) : 0.0f;
+                if (e < n) ss[p][off + sl * SLICE + e] = pe;
+                sum += pe;
+            }
+            sum = warp_sum(sum);
+            wm[a][sl] = n > 0 ? mx : -INFINITY;
+            wl[a][sl] = n > 0 ? sum : 0.0f;
+#pragma unroll
+            for (int i = 0; i < DPL; ++i) o[a][sl][i] = 0.0f;
+        }
+    }
+    put();
+    __syncthreads();
+    for (int t = 0; t < n_tiles; ++t) {
+        if (t + 1 < n_tiles) fetch(t + 1, RV, VB);
+        const int t0 = t * T64, t1 = min(t0 + T64, hi - lo);
+#pragma unroll
+        for (int sl = 0; sl < 4; ++sl) {
+            const int start = chunk * CHUNK + sl * SLICE, n = max(min(keys - start, SLICE), 0);
+            const int b0 = max(t0, off + sl * SLICE), b1 = min(t1, off + sl * SLICE + n);
+#pragma unroll 4
+            for (int s = b0; s < b1; ++s) {
+                const uint2 vw = *reinterpret_cast<const uint2*>(&tile[s - t0][lane * DPL]);
+                const __nv_bfloat16* vb = reinterpret_cast<const __nv_bfloat16*>(&vw);
+                const float p0 = ss[2 * warp][s], p1 = ss[2 * warp + 1][s];
+#pragma unroll
+                for (int i = 0; i < DPL; ++i) {
+                    const float v = bf(vb[i]);
+                    o[0][sl][i] = fmaf(p0, v, o[0][sl][i]);
+                    o[1][sl][i] = fmaf(p1, v, o[1][sl][i]);
+                }
+            }
+        }
+        __syncthreads();
+        if (t + 1 < n_tiles) {
+            put();
+            __syncthreads();
+        }
+    }
+    if (chunk * CHUNK >= keys) return;
+#pragma unroll
+    for (int a = 0; a < 2; ++a) {
+        const int p = 2 * warp + a;
+        float top = -INFINITY;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) if (wl[a][w] > 0.0f) top = fmaxf(top, wm[a][w]);
+        float total = 0.0f, out[DPL];
+#pragma unroll
+        for (int i = 0; i < DPL; ++i) out[i] = 0.0f;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            if (wl[a][w] == 0.0f) continue;
+            const float scale = __expf(wm[a][w] - top);
+            total = fmaf(wl[a][w], scale, total);
+#pragma unroll
+            for (int i = 0; i < DPL; ++i) out[i] = fmaf(o[a][w][i], scale, out[i]);
+        }
+        const size_t slot = ((size_t)(stream * block_rows + l0 + r) * heads + kvh * G + p % G) * chunks + chunk;
+        if (lane == 0) { PM[slot] = total > 0.0f ? top : -INFINITY; PL[slot] = total; }
+#pragma unroll
+        for (int i = 0; i < DPL; ++i) PO[slot * HD + lane * DPL + i] = out[i];
+    }
+}
+}  // namespace tf_q35d_kv
+
+#define TF_Q35D_KV_ARGS const __nv_bfloat16* Q, const __nv_bfloat16* KB, const __nv_bfloat16* VB, const DraftSegment* segments, \
+    int block_rows, int heads, int kv_heads, int W, int window, int layer, int chunks, int causal, float* PM, float* PL, float* PO
+// 4 rows a block, 64-key tiles prefetched into registers (288 blocks of 256 threads for one 16-row stream)
+extern "C" __global__ void __launch_bounds__(256) tf_q35d_attn_partial_kv(TF_Q35D_KV_ARGS) {
+    tf_q35d_kv::partial64<4>(Q, KB, VB, segments, block_rows, heads, kv_heads, W, window, layer, chunks, PM, PL, PO);
+}
