@@ -233,9 +233,9 @@ test "disk identity: Flash Next CUDA prompt forms take each setting's value at l
     const never = std.math.maxInt(usize);
     try t.expectEqualDeep(Forms{ .gdn_fused = false, .hc_fuse = false, .in_pass = false, .readout_rows = never, .fact_rows = never, .readout_fused = false }, Forms.resolve());
     _ = env.setenv("TF_FLASHNEXT_READOUT_ROWS", "128", 1);
-    _ = env.setenv("TF_FLASHNEXT_FACT_ROWS", "32", 1);
+    _ = env.setenv("TF_FLASHNEXT_FACT_ROWS", "128", 1); // 0, 64 or 128 only
     try t.expectEqual(@as(usize, 128), Forms.resolve().readout_rows);
-    try t.expectEqual(@as(usize, 32), Forms.resolve().fact_rows);
+    try t.expectEqual(@as(usize, 128), Forms.resolve().fact_rows);
     _ = env.setenv("TF_FLASHNEXT_READOUT_FUSED", "1", 1);
     try t.expect(Forms.resolve().readout_fused);
     _ = env.setenv("TF_FLASHNEXT_GDN_CHAIN_TPR", "1", 1);
