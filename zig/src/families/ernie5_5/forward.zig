@@ -155,7 +155,11 @@ pub const DsaKernels = struct {
 
 /// A DSA call's device buffers: the stream's latent rows and index keys by position, positions, work rows for n rows.
 pub const DsaBufs = struct {
-    cache: u64, // bf16 [positions][kv_lora + rope]: a position's latent row, its rope dims turned
+    cache: u64, // bf16 [positions][kv_lora + rope]: a position's latent row, its rope dims turned (on pages: this
+    // layer's part of page 0, a position's row at window.onPages's)
+    pages: window.Pages = .{}, // the stream's table when its latent rows are on pool pages
+    ids: []const u32 = &.{}, // the table's page ids on the host, for the rows a call writes
+    pool_pages: usize = 0, // the pool's pages (page ids below it)
     ixk: u64, // bf16 [positions][128]: a position's index key
     pos: u64, // i32 [n]: rows p0 .. p0 + n - 1's positions
     icnt: u64, // i32 [n]: each row's keys before its window, max(0, p + 1 - 128)
@@ -199,12 +203,21 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
     try k.mm(s, h, hidden, n, w.q_a, b.qr, .bf16);
     try k.mm(s, h, hidden, n, w.kv_a, b.kv, .bf16);
     try k.norms.rms(s, b.qr, .bf16, w.q_norm, b.qrn, .bf16, n, ql, eps);
-    // the latent rows: kv_a's first kv_lora normed, its last rope dims turned at the row's position
-    const crow = b.cache + p0 * row * 2;
+    // the latent rows: kv_a's first kv_lora normed, its last rope dims turned at the row's position (a page's run at a time)
     try k.copy2d(s, b.kv, row * 2, b.kvc, kl * 2, kl * 2, n);
     try k.norms.rms(s, b.kvc, .bf16, w.kv_norm, b.kvn, .bf16, n, kl, eps);
-    try k.copy2d(s, b.kvn, kl * 2, crow, row * 2, kl * 2, n);
-    try k.mla.rope(s, .{ .x = b.kv + kl * 2, .x_row = row, .x_head = 0, .out = crow + kl * 2, .o_row = row, .o_head = 0 }, n, 1, b.pos, b.inv, 1);
+    const pg = b.pages;
+    if (pg.pt != 0 and (pg.rows == 0 or b.ids.len * pg.rows < p0 + n)) return error.DsaShape;
+    var off: usize = 0;
+    while (off < n) {
+        const p = p0 + off;
+        const run = if (pg.pt == 0) n else @min(n - off, pg.rows - p % pg.rows);
+        const at = if (pg.pt == 0) p else b.ids[p / pg.rows] * pg.step + p % pg.rows;
+        const crow = b.cache + at * row * 2;
+        try k.copy2d(s, b.kvn + off * kl * 2, kl * 2, crow, row * 2, kl * 2, run);
+        try k.mla.rope(s, .{ .x = b.kv + (off * row + kl) * 2, .x_row = row, .x_head = 0, .out = crow + kl * 2, .o_row = row, .o_head = 0 }, run, 1, b.pos + off * 4, b.inv, 1);
+        off += run;
+    }
     // the indexer: keys at their positions, q turned, fp32 weights, scores over every key so far, top-k, window
     const keys = p0 + n;
     try k.mm(s, h, hidden, n, w.ix_k, b.ixk_raw, .bf16);
@@ -216,7 +229,7 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
     const ix_scale: f32 = @floatCast(1 / @sqrt(@as(f64, @floatFromInt(@as(usize, ix.dim) * ix.heads))));
     try x.si.runScores(s, b.qi, b.ixk, b.wts, b.icnt, b.scores, .{ .rows = n, .n = keys, .h = ix.heads, .hk = 1, .ks = ix.dim, .ld = keys, .scale = ix_scale });
     try x.topk.run(s, b.scores, b.icnt, b.picks, b.picked, .{ .rows = n, .ld = keys, .k = window.topk });
-    try x.index.merge(s, b.picks, b.picked, b.pos, b.tok, b.cnt, .{ .rows = n, .k = window.topk, .w = list });
+    try x.index.merge(s, b.picks, b.picked, b.pos, b.tok, b.cnt, .{ .rows = n, .k = window.topk, .w = list }, b.pages, b.pool_pages);
 }
 
 /// The sparse attention's chunks a full list takes.
