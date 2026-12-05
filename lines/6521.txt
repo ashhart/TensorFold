@@ -1,0 +1,1 @@
+- mlx_tf: vision_config out-of-range numbers fall back instead of panicking (#6521, fixes #6521)
