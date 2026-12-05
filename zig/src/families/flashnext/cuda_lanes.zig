@@ -15,6 +15,7 @@ const slide_mod = @import("cuda_slide.zig");
 const train = @import("cuda_train.zig");
 const bytes = @import("cuda_lanes_bytes.zig");
 const kvl = @import("cuda_kv_lanes.zig");
+const lane_costs = @import("cuda_lane_costs.zig");
 const be = lanes.backend;
 const ring = 1024;
 const round_streams = 32; // Streams a round takes at most (a round with more live streams takes them in turns).
@@ -159,6 +160,8 @@ pub fn Namespace(comptime Tri: type) type {
             vision: ?*@import("cuda_images.zig").Vision = null,
             ranks: ?*ranks.Session = null,
             head: ?*mtp.Head = null,
+            /// A load's timed lane prices (cuda_lane_costs.zig): windows, shared passes and a chained draft step.
+            prices: ?lane_costs.Costs = null,
             depth: usize = mtp.default_depth,
             depth_greedy: usize = mtp.default_depth_greedy,
             confidence: f64 = mtp.default_confidence,
@@ -227,23 +230,7 @@ pub fn Namespace(comptime Tri: type) type {
 
             /// With the head: chains of up to 16 rows cut by its confidence, copies of up to the served window.
             pub fn facts(self: *const Cuda) lanes.Model {
-                const drafting = self.head != null;
-                return .{
-                    .exact_width = if (drafting) @intCast(mtp.window()) else 2,
-                    .first_copy_rows = if (drafting) mtp.max_chain + 1 else 0,
-                    .gpu_tokens = false,
-                    .mtp = drafting,
-                    .speculate = drafting,
-                    .speculate_early = false,
-                    .drafts = if (drafting) @intCast(@max(self.depth, self.depth_greedy)) else 0,
-                    .draft_probabilities = drafting,
-                    .streams_exact = true,
-                    .hidden_rows = true,
-                    .batch_rows = if (drafting) mtp.round_rows else round_streams,
-                    .max_streams = round_streams,
-                    // a shared round's streams draft in one head pass a step (lanes_draft.batched)
-                    .draft_streams = drafting and lanes_draft.batchHeads(),
-                };
+                return lane_costs.facts(self.head != null, lane_costs.pricesOn(), if (self.prices) |*p| p else null, self.depth, self.depth_greedy, lanes_draft.batchHeads());
             }
 
             fn take(self: *Cuda, token: u32) u64 {
@@ -572,6 +559,7 @@ pub fn Namespace(comptime Tri: type) type {
             _ = @import("cuda_lanes_admission_test.zig").Cases(Cuda, Cuda.open, dropLane);
             _ = @import("cuda_score.zig").CapabilityCases(Cuda);
             _ = @import("cuda_lanes_vision_test.zig").Cases(@This());
+            _ = @import("cuda_lane_costs.zig");
         }
 
         test "a bad TF_FLASHNEXT_CHUNK, _CHUNK_SOLO or TF_FLASHNEXT_LOAD_THREADS is refused at load before the loader takes a stream, a module or a buffer" {

@@ -1,0 +1,373 @@
+//! Host contracts for Flash Next's lane prices: the sweep's resets, the facts it feeds and the plans they pick.
+const std = @import("std");
+const lanes = @import("lanes");
+const costs = @import("cuda_lane_costs.zig");
+const Costs = costs.Costs;
+const test_alloc = std.testing.allocator;
+
+/// A block of plausible prices over every width 1..32, the shape a load measures.
+fn priced(c: *Costs, windows: usize, shareds: usize, step: f64) void {
+    for (1..windows + 1) |w| c.window[w - 1] = .{ .width = @intCast(w), .ms = 10 + 0.2 * @as(f64, @floatFromInt(w)) };
+    for (1..shareds + 1) |w| c.shared[w - 1] = .{ .width = @intCast(w), .ms = 8 + 0.1 * @as(f64, @floatFromInt(w)) };
+    c.windows = windows;
+    c.shareds = shareds;
+    c.step_ms = step;
+}
+
+test "measured prices reach the lane facts and the setup tables" {
+    var c: Costs = undefined;
+    priced(&c, 8, 8, 0.35);
+    const m = costs.facts(true, true, &c, 6, 8, false);
+    try std.testing.expectEqual(@as(usize, 8), m.window_costs.len);
+    try std.testing.expectEqual(@as(usize, 8), m.shared_costs.len);
+    try std.testing.expectEqual(@as(f64, 0.35), m.mtp_step_ms);
+    try std.testing.expectEqual(@as(f64, 0), m.draft_step_ms); // a lone head pass drafts one chain a step
+    try std.testing.expect(!m.draft_probabilities); // priced rounds choose their depth from the tables
+    try std.testing.expectEqual(@as(f64, 0.35), costs.facts(true, true, &c, 6, 8, true).draft_step_ms);
+    try std.testing.expect(costs.facts(true, true, &c, 6, 8, true).draft_probabilities == false);
+    var cfg = try lanes.Config.init(test_alloc, m, m.exact_width, m.drafts);
+    defer cfg.deinit(test_alloc);
+    try std.testing.expectEqual(@as(?f64, 11.6), cfg.family_costs.get(8));
+    try std.testing.expectEqual(@as(?f64, 8.8), cfg.shared_costs.get(8));
+    try std.testing.expectEqual(@as(f64, 0.35), cfg.mtp_step_ms);
+}
+
+test "no measured prices leave every table empty and keep main's node-chance path" {
+    const plain = costs.facts(true, true, null, 6, 8, false);
+    try std.testing.expectEqual(@as(usize, 0), plain.window_costs.len);
+    try std.testing.expectEqual(@as(usize, 0), plain.shared_costs.len);
+    try std.testing.expectEqual(@as(f64, 0), plain.mtp_step_ms);
+    try std.testing.expect(!plain.window_costs_lone);
+    try std.testing.expect(plain.draft_probabilities); // no prices: main's grant rule drafts the full chain
+    var cfg = try lanes.Config.init(test_alloc, plain, plain.exact_width, plain.drafts);
+    defer cfg.deinit(test_alloc);
+    try std.testing.expect(cfg.family_costs.empty());
+    try std.testing.expect(cfg.shared_costs.empty());
+    var c: Costs = undefined;
+    priced(&c, 8, 8, 0.35);
+    const warm = costs.facts(true, true, &c, 6, 8, false);
+    try std.testing.expect(warm.window_costs.len != plain.window_costs.len);
+    try std.testing.expect(warm.mtp_step_ms > plain.mtp_step_ms);
+    var setup = try lanes.Config.init(test_alloc, warm, warm.exact_width, warm.drafts);
+    defer setup.deinit(test_alloc);
+    try std.testing.expect(!setup.shared_costs.empty());
+}
+
+test "a zero, negative, non-finite or out-of-order entry refuses the whole table" {
+    var c: Costs = undefined;
+    priced(&c, 4, 4, 0.25);
+    try std.testing.expect(costs.valid(&c));
+    for ([_]f64{ 0, -1, std.math.inf(f64), std.math.nan(f64) }) |bad| {
+        var window = c;
+        window.window[1].ms = bad;
+        try std.testing.expect(!costs.valid(&window));
+        try std.testing.expectEqual(@as(usize, 0), costs.facts(true, true, &window, 6, 8, false).window_costs.len);
+        var shared = c;
+        shared.shared[3].ms = bad;
+        try std.testing.expect(!costs.valid(&shared));
+        var step = c;
+        step.step_ms = bad;
+        try std.testing.expect(!costs.valid(&step));
+        try std.testing.expectEqual(@as(f64, 0), costs.facts(true, true, &step, 6, 8, false).mtp_step_ms);
+    }
+    var order = c;
+    order.window[2].width = 9; // a width out of order prices rows no round asks for
+    try std.testing.expect(!costs.valid(&order));
+    var dip = c;
+    dip.shared[2].ms = 0.5; // a wider pass that prices under the one before it is noise, not a table
+    try std.testing.expect(!costs.valid(&dip));
+    var short = c;
+    short.shareds = 3; // a lone window's rows stay in the shared table
+    try std.testing.expect(!costs.valid(&short));
+}
+
+test "shared lane policy: measured windows turn the depth rule from a guess into a priced pick" {
+    var c: Costs = undefined;
+    priced(&c, 24, 24, 0.1);
+    const chosen = costs.facts(true, true, &c, 6, 8, false);
+    const plain = costs.facts(true, true, null, 6, 8, false);
+    const guess = try pick(plain);
+    const chose = try pick(chosen);
+    try std.testing.expectEqual(@as(i64, 2), guess); // main's heuristic for a first draft landing 85% of the time
+    try std.testing.expect(chose > guess); // cheap rows and a 0.1 ms step make the deeper chain pay
+    var dear = chosen;
+    dear.mtp_step_ms = 20; // the same windows with a step that costs more than the round it fills
+    try std.testing.expect(try pick(dear) < chose);
+}
+
+/// The depth a stream's first round asks for under `model`.
+fn pick(model: lanes.Model) !i64 {
+    var cfg = try lanes.Config.init(test_alloc, model, model.exact_width, model.drafts);
+    defer cfg.deinit(test_alloc);
+    var fake: lanes.fake.Fake = .{ .gpa = test_alloc };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(test_alloc, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+    var s = try lanes.Stream.init(test_alloc, .{ .id = "priced", .prompt = &.{ 7, 13, 29 }, .max_new = 64 });
+    defer s.deinit(test_alloc);
+    return e.rule.depth(lanes.windows.who(&s));
+}
+
+test "shared lane policy: a chained step priced at the load sizes a shared round's budgets" {
+    var c: Costs = undefined;
+    priced(&c, 32, 32, 0.1);
+    const base = costs.facts(true, true, &c, 6, 8, true);
+    var cheap = base;
+    cheap.mtp_step_ms = 0.05;
+    cheap.draft_step_ms = 0.05;
+    var dear = base;
+    dear.mtp_step_ms = 40;
+    dear.draft_step_ms = 40;
+    const many = try budget(cheap);
+    const few = try budget(dear);
+    try std.testing.expect(many > 0);
+    try std.testing.expect(few < many); // the same chances, a step 800x dearer: fewer rows pay
+}
+
+/// The drafts a shared round of four streams budgets its first stream under `model`.
+fn budget(model: lanes.Model) !i64 {
+    var cfg = try lanes.Config.init(test_alloc, model, model.exact_width, model.drafts);
+    defer cfg.deinit(test_alloc);
+    var fake: lanes.fake.Fake = .{ .gpa = test_alloc };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(test_alloc, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+    e.alone = false;
+    var streams: [4]lanes.Stream = undefined;
+    var made: usize = 0;
+    defer for (streams[0..made]) |*s| s.deinit(test_alloc);
+    var who: [4]lanes.depth.Who = undefined;
+    for (&streams, &who, 0..) |*s, *w, i| {
+        s.* = try lanes.Stream.init(test_alloc, .{ .id = "priced", .prompt = &.{ 7, 13, @intCast(29 + i) }, .max_new = 64 });
+        made += 1;
+        @memset(try e.rule.rates(lanes.windows.who(s)), 0.95);
+        w.* = lanes.windows.who(s);
+    }
+    var out: [4]i64 = undefined;
+    try e.rule.budgets(&who, lanes.windows.probe(&e), false, &out);
+    return out[0];
+}
+
+test "shared lane policy: measured shared rows price a round's fixed overhead where an empty table leaves the default" {
+    var c: Costs = undefined;
+    priced(&c, 32, 32, 0.1);
+    const priced_model = costs.facts(true, true, &c, 6, 8, false);
+    var plain = priced_model;
+    plain.shared_costs = &.{};
+    try std.testing.expectEqual(@as(f64, 8), try overhead(plain));
+    const measured = try overhead(priced_model);
+    // 20 ms at 16 rows, 9.6 ms of forward and 0.5 ms of head steps: 9.9 ms beyond both
+    try std.testing.expectApproxEqAbs(@as(f64, 9.9), measured, 1e-9);
+}
+
+/// The fixed overhead a rule keeps for four streams after one timed 16-row round.
+fn overhead(model: lanes.Model) !f64 {
+    var cfg = try lanes.Config.init(test_alloc, model, model.exact_width, model.drafts);
+    defer cfg.deinit(test_alloc);
+    var fake: lanes.fake.Fake = .{ .gpa = test_alloc };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(test_alloc, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+    try e.rule.observeOverhead(4, 16, 20, false, 0.5);
+    return e.rule.fixedMs(4, false);
+}
+
+/// A caller the sweep times: every pass starts at the prefix's end and overshooting it is the blocker it must not hit.
+const Mock = struct {
+    width_v: usize = 8,
+    rows_v: usize = 32,
+    shared_on: bool = true,
+    lone_fed: usize = costs.scratch_prefix,
+    shared_fed: usize = costs.scratch_prefix,
+    post: usize = costs.scratch_prefix - 1,
+    head_len: usize = costs.scratch_prefix - 1,
+    passes: usize = 0,
+    resets: usize = 0,
+    finishes: usize = 0,
+    chains: [2]usize = .{ 0, 0 },
+    fail_at: usize = std.math.maxInt(usize),
+    rewind: bool = true,
+    rewind_head: bool = true,
+
+    pub fn width(s: *Mock) usize {
+        return s.width_v;
+    }
+    pub fn rows(s: *Mock) usize {
+        return s.rows_v;
+    }
+    pub fn sharedOn(s: *Mock) bool {
+        return s.shared_on;
+    }
+    pub fn reset(s: *Mock) void {
+        s.resets += 1;
+        if (!s.rewind) return;
+        s.lone_fed = costs.scratch_prefix;
+        s.shared_fed = costs.scratch_prefix;
+        if (s.rewind_head) s.head_len = s.post;
+    }
+    pub fn lone(s: *Mock, n: usize) !f64 {
+        return s.pass(n, &s.lone_fed, s.width_v);
+    }
+    pub fn shared(s: *Mock, n: usize) !f64 {
+        return s.pass(n, &s.shared_fed, s.rows_v);
+    }
+    /// A chain from the post-prefill head rows: a two-row absorb, then one row a later draft.
+    pub fn chained(s: *Mock, count: usize) !f64 {
+        s.passes += 1;
+        if (s.passes == s.fail_at) return error.Injected;
+        if (s.head_len != s.post) return error.PositionMismatch; // a chain begun mid-row would refresh the head's graph
+        s.head_len += 2 + count - 1;
+        s.chains[@intFromBool(count > 1)] += 1;
+        return 5 + 0.5 * @as(f64, @floatFromInt(count));
+    }
+    pub fn finish(s: *Mock) void {
+        s.finishes += 1;
+    }
+    fn pass(s: *Mock, n: usize, fed: *usize, most: usize) !f64 {
+        s.passes += 1;
+        if (s.passes == s.fail_at) return error.Injected;
+        if (fed.* + n > costs.scratch_prefix + most) return error.PromptTooLong;
+        fed.* += n;
+        return 10 + 0.5 * @as(f64, @floatFromInt(n));
+    }
+};
+
+test "mock driver: two warm passes an anchor, resets before every pass, and ascending tables from the anchors" {
+    var mock: Mock = .{};
+    var c: Costs = .{};
+    try costs.measure(&mock, &c);
+    try std.testing.expectEqual(@as(usize, 1), mock.finishes);
+    try std.testing.expectEqual(mock.passes, mock.resets); // one before every pass, the step included
+    try std.testing.expectEqual(@as(usize, 77), mock.passes); // 6 lone x (2 warm + 7) + 1 shared x (2 + 3) + 18 step
+    try std.testing.expectEqualSlices(usize, &.{ 9, 9 }, &mock.chains); // 2 warm + 7 timed of one and of eight
+    try std.testing.expect(costs.valid(&c));
+    try std.testing.expectEqual(@as(usize, 8), c.windows);
+    try std.testing.expectEqual(@as(usize, 32), c.shareds);
+    for (c.window[0..8], 0..) |x, i| try std.testing.expectApproxEqAbs(10 + 0.5 * @as(f64, @floatFromInt(i + 1)), x.ms, 1e-9);
+    for (c.shared[0..8], c.window[0..8]) |x, w| try std.testing.expectEqual(w.ms, x.ms);
+    for (c.shared[7..c.shareds], 8..) |x, r| try std.testing.expectApproxEqAbs(10 + 0.5 * @as(f64, @floatFromInt(r)), x.ms, 1e-9);
+    try std.testing.expectEqual(@as(f64, 0.5), c.step_ms);
+}
+
+test "mock driver: a chain not rewound to the post-prefill rows is refused before it runs" {
+    var mock: Mock = .{ .rewind_head = false };
+    try std.testing.expectError(error.PositionMismatch, costs.measureStep(&mock));
+    try std.testing.expectEqual(@as(usize, 2), mock.passes); // the first chain ran, the second found a moved head
+    mock.rewind_head = true;
+    mock.head_len = mock.post;
+    mock.passes = 0;
+    mock.resets = 0;
+    try std.testing.expectEqual(@as(f64, 0.5), try costs.measureStep(&mock));
+    try std.testing.expectEqual(@as(usize, 18), mock.resets);
+    try std.testing.expectEqual(@as(usize, 18), mock.passes);
+}
+
+test "mock driver: a caller that never rewinds overruns its scratch, and the sweep still finishes" {
+    var mock: Mock = .{ .rewind = false };
+    var c: Costs = .{};
+    try std.testing.expectError(error.PromptTooLong, costs.measure(&mock, &c));
+    try std.testing.expectEqual(@as(usize, 1), mock.finishes);
+}
+
+test "mock driver: a failed pass still runs the caller's cleanup" {
+    var mock: Mock = .{ .fail_at = 5 };
+    var c: Costs = .{};
+    try std.testing.expectError(error.Injected, costs.measure(&mock, &c));
+    try std.testing.expectEqual(@as(usize, 1), mock.finishes);
+    var narrow: Mock = .{ .width_v = 0 };
+    try std.testing.expectError(error.UnsupportedLaneCosts, costs.measure(&narrow, &c));
+    try std.testing.expectEqual(@as(usize, 1), narrow.finishes);
+}
+
+test "measured lane prices keep every stream's tokens the same, alone and shared, greedy and keyed" {
+    var c: Costs = undefined;
+    priced(&c, 24, 24, 0.2);
+    const drafted = costs.facts(true, true, &c, 6, 8, false);
+    const unpriced = costs.facts(true, true, null, 6, 8, false);
+    for ([_]?u64{ null, 1234 }) |seed| {
+        const got = try tokens(drafted, seed);
+        defer test_alloc.free(got);
+        var plain = drafted;
+        plain.mtp = false;
+        plain.speculate = false;
+        const serial = try tokens(plain, seed);
+        defer test_alloc.free(serial);
+        try std.testing.expectEqualSlices(u32, serial, got);
+        const main_like = try tokens(unpriced, seed);
+        defer test_alloc.free(main_like);
+        try std.testing.expectEqualSlices(u32, serial, main_like);
+    }
+}
+
+/// Four streams' tokens through the real lane core: prompted together, drafted or plain, and joined.
+fn tokens(model: lanes.Model, seed: ?u64) ![]u32 {
+    var cfg = try lanes.Config.init(test_alloc, model, model.exact_width, model.drafts);
+    defer cfg.deinit(test_alloc);
+    var fake: lanes.fake.Fake = .{ .gpa = test_alloc };
+    defer fake.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var e = lanes.Engine.init(test_alloc, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+    const streams = try test_alloc.alloc(lanes.Stream, 4);
+    defer test_alloc.free(streams);
+    var made: usize = 0;
+    defer for (streams[0..made]) |*s| s.deinit(test_alloc);
+    for (streams, 0..) |*s, i| {
+        const ids = [_]u32{ 7, 13, @intCast(29 + i) };
+        s.* = try lanes.Stream.init(test_alloc, .{ .id = "priced", .prompt = &ids, .max_new = 24, .eos = &.{}, .sampling = if (seed) |v| .{ .seed = v, .temperature = 1, .top_p = 0.95 } else null });
+        made += 1;
+        try e.addStream(s);
+    }
+    while (e.activeCount() > 0) try e.step();
+    const out = try test_alloc.alloc(u32, streams.len * 24);
+    errdefer test_alloc.free(out);
+    for (streams, 0..) |s, i| {
+        try std.testing.expectEqual(@as(usize, 24), s.emitted().len);
+        @memcpy(out[i * 24 ..][0..24], s.emitted());
+    }
+    return out;
+}
+
+/// Every fact equal; a table by its length (the parent's are all empty).
+fn same(a: lanes.Model, b: lanes.Model) !void {
+    inline for (@typeInfo(lanes.Model).@"struct".field_names) |name| {
+        const x = @field(a, name);
+        const y = @field(b, name);
+        switch (@typeInfo(@TypeOf(x))) {
+            .pointer => try std.testing.expectEqual(x.len, y.len),
+            else => try std.testing.expectEqual(x, y),
+        }
+    }
+}
+
+test "lane prices: off by default the facts are the parent's exactly; the switch lets valid prices change them" {
+    const mtp = @import("cuda_mtp.zig");
+    var c: Costs = .{};
+    priced(&c, 16, 32, 0.35);
+    try std.testing.expect(costs.valid(&c));
+    for ([_]bool{ false, true }) |batched| {
+        // The parent's facts, as cuda_lanes.zig built them before prices.
+        const parent: lanes.Model = .{
+            .exact_width = @intCast(mtp.window()),
+            .first_copy_rows = mtp.max_chain + 1,
+            .gpu_tokens = false,
+            .mtp = true,
+            .speculate = true,
+            .speculate_early = false,
+            .drafts = 8,
+            .draft_probabilities = true,
+            .streams_exact = true,
+            .hidden_rows = true,
+            .batch_rows = mtp.round_rows,
+            .max_streams = 32,
+            .draft_streams = batched,
+        };
+        try same(parent, costs.facts(true, false, &c, 6, 8, batched));
+        const on = costs.facts(true, true, &c, 6, 8, batched);
+        try std.testing.expect(!on.draft_probabilities and on.window_costs.len == 16 and on.shared_costs.len == 32);
+        try std.testing.expectEqual(@as(f64, 0.35), on.mtp_step_ms);
+    }
+}
