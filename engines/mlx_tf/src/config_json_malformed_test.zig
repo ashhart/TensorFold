@@ -104,6 +104,15 @@ test "out-of-range ids and factors fall back instead of panicking" {
     _ = try parseM("qwen3", "\"partial_rotary_factor\":-2");
 }
 
+test "routed experts refuse an unusable per-token count" {
+    try std.testing.expectError(error.InvalidConfig, parseM("qwen3_moe", "\"num_experts\":8,\"num_experts_per_tok\":0"));
+    try std.testing.expectError(error.InvalidConfig, parseM("qwen3_moe", "\"num_experts\":8,\"num_experts_per_tok\":9"));
+    try std.testing.expectError(error.InvalidConfig, parseM("nemotron_h", "\"num_experts_per_tok\":0"));
+    try std.testing.expectError(error.InvalidConfig, parseM("nemotron_h", "\"num_experts_per_tok\":129"));
+    _ = try parseM("qwen3_moe", "\"num_experts\":8,\"num_experts_per_tok\":8");
+    _ = try parseM("nemotron_h", "\"num_experts_per_tok\":6");
+}
+
 test "eos array keeps the good ids and drops the malformed ones" {
     const cfg = try parseM("qwen3", "\"eos_token_id\":[\"x\",-1,7]");
     try std.testing.expectEqual(@as(u32, 7), cfg.eos_ids[0]);
