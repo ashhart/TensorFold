@@ -42,7 +42,7 @@ pub fn transition(m: *const Model, s: *state.Scratch, segments: []const Segment,
     if (trace != null and fused) conv.declareConvResources(e.*, s, segments);
 }
 
-fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta, decode: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
+pub fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, segments: []const Segment, seg_meta: []const SegMeta, meta_override: ?attention.RowMeta, decode: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
     const original = switch (m.weight_plan.at(v.layer).precision) {
         .nvfp4, .mxfp8 => true,
         else => false,

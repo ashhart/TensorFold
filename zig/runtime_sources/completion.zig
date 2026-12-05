@@ -172,6 +172,7 @@ fn inkling2(s: *Set) !void {
     try s.rawFrom("inkling2", "glue", &.{ ks.inkling2_glue, src.glue }, src.glue);
     try s.raw("inkling2", "tfq3", ks.inkling2_tfq3);
     try s.fragments("inkling2", "vision", src.vision);
+    try s.add("inkling2", "affine4", src.affine4, precise());
     try s.add("inkling2", "inkling2_dflash2", src.inkling2_dflash2, precise());
     try s.raw("inkling2", if (s.units) "inkling2_dspark" else "inkling2_dspark_pre_m5", if (s.units) src.inkling2_dspark else src.inkling2_dspark_pre_m5);
 }
