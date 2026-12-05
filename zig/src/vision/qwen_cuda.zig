@@ -105,7 +105,9 @@ pub const Settings = struct {
         const proc = try readFile(a, io, dir, "processor_config.json");
         const parsed = vl.Config.parse(a, config, pre, proc) catch |e|
             return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
-        const processor = parsed orelse return null;
+        var processor = parsed orelse return null;
+        if (try readFile(a, io, dir, "video_preprocessor_config.json")) |text| processor.videoProcessor(a, text) catch |e|
+            return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
         return .{ .tower = try Config.of(gpa, processor, config), .processor = processor };
     }
 
