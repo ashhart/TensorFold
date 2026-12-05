@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1: a prompt refused at the memory floor now says how much its prefill needs, how much is usable above the floor and the floor, each in GiB (`TF_DSV41_FLOOR_HARD_GIB`); the admission decision is unchanged (#2444).
+
 - Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
 
 - Prompt cache: a failed lookup is logged by its error and counted instead of being swallowed, and no longer reports a false keep count (#6133).
