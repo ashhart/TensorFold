@@ -297,13 +297,12 @@ pub fn promptRows(c: cfg.Config, generation: u32, geometry: @import("attention_p
     return @import("prompt_rows.zig").frameRequested(generation, c.moe(), value, geometry);
 }
 
-/// The qualified sizes: the 27B's, the 9B's, and the tied 4B and 0.8B (the same heads of 256 and 128).
+/// The qualified sizes: the 27B's, the 9B's, and the tied 4B (the same heads of 256 and 128).
 const Size = struct { hidden: usize, intermediate: usize, layers: usize, heads: usize, v_heads: usize, kv_heads: usize };
 const sizes = [_]Size{
     .{ .hidden = 5120, .intermediate = 17408, .layers = 64, .heads = 24, .v_heads = 48, .kv_heads = 4 },
     .{ .hidden = 4096, .intermediate = 12288, .layers = 32, .heads = 16, .v_heads = 32, .kv_heads = 4 },
     .{ .hidden = 2560, .intermediate = 9216, .layers = 32, .heads = 16, .v_heads = 32, .kv_heads = 4 },
-    .{ .hidden = 1024, .intermediate = 3584, .layers = 24, .heads = 8, .v_heads = 16, .kv_heads = 2 },
 };
 
 /// The served config: a dense tied head is admitted only under TF_QWEN27_TIED_HEAD=1.

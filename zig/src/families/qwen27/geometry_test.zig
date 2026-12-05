@@ -142,7 +142,7 @@ test "dense geometry: fixed head arithmetic and projection alignment still refus
     try std.testing.expectError(error.UnqualifiedLayerSchedule, geometry.supported(bad));
 }
 
-test "the tied 4B and 0.8B qualify and strangers still refuse" {
+test "the tied 4B qualifies; the tied 0.8B keeps main's refusal, and strangers still refuse" {
     const model = @import("model.zig");
     const tied4b =
         \\{"model_type":"qwen3_5","hidden_size":2560,"intermediate_size":9216,"num_hidden_layers":32,
@@ -157,10 +157,9 @@ test "the tied 4B and 0.8B qualify and strangers still refuse" {
         \\"linear_value_head_dim":128,"linear_conv_kernel_dim":4,"eos_token_id":151643,"tie_word_embeddings":true}
     ;
     var problem: cfg.Problem = .{};
-    inline for (.{ tied4b, tied08 }) |text| {
-        const c = try cfg.parseTied(a, text, null, &problem, true);
-        try model.supported(c);
-    }
+    try model.supported(try cfg.parseTied(a, tied4b, null, &problem, true));
+    // The 0.8B's Metal and CUDA tokens differ in the author's receipt: it is not qualified here.
+    try std.testing.expectError(error.UnqualifiedQwenShape, model.supported(try cfg.parseTied(a, tied08, null, &problem, true)));
     const stranger =
         \\{"model_type":"qwen3_5","hidden_size":1536,"intermediate_size":4096,"num_hidden_layers":28,
         \\"num_attention_heads":12,"num_key_value_heads":2,"head_dim":256,"vocab_size":248320,
