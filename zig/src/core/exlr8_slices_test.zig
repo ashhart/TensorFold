@@ -62,6 +62,33 @@ fn slices() !void {
         const container = try f.view(gpa, .{ .format = "exlr8-v4-manifest", .slices = try std.json.Stringify.valueAlloc(gpa, meta.Value{ .object = metadata }, .{}) }, bundled_items.items);
         const bundled = (try node.slices.bundled(gpa, container, 2, store, 0, "one")).?;
         try std.testing.expect(if (trellis) (try (try bundled.layer(0)).unit(weights, 0, .gate)).trellis.verify() else (try (try bundled.layer(0)).unit(weights, 0, .gate)).native.verify());
+        if (trellis) {
+            const base_offsets: [12]i64 = .{ @intCast(weights.data), @intCast(bytes.len), @intCast(weights.data), @intCast(bytes.len), @intCast(weights.data), @intCast(bytes.len), @intCast(weights.data), @intCast(bytes.len), @intCast(weights.data), @intCast(bytes.len), @intCast(weights.data), @intCast(bytes.len) };
+            const base_sums: [6]u64 = @splat(sums[0]);
+            const base_chan: [256]f16 = @splat(1);
+            const base_block: [2]f16 = @splat(1);
+            const base_index = try f.view(gpa, md, &.{
+                .{ .name = "k4.index", .dtype = "I64", .shape = &.{ 2, 3, 1, 2 }, .bytes = std.mem.sliceAsBytes(&base_offsets) },
+                .{ .name = "k4.checksum", .dtype = "U64", .shape = &.{ 2, 3, 1 }, .bytes = std.mem.sliceAsBytes(&base_sums) },
+                .{ .name = "k4.gate.svh", .dtype = "F16", .shape = &.{ 2, 128 }, .bytes = std.mem.sliceAsBytes(&base_chan) },
+                .{ .name = "k4.gate.su_block", .dtype = "F16", .shape = &.{ 2, 1 }, .bytes = std.mem.sliceAsBytes(&base_block) },
+                .{ .name = "signs.in", .dtype = "I8", .shape = &.{128}, .bytes = signs[0..128] },
+            });
+            const healed_chan = @constCast(container.get("slices.tp2.k4.rank0.L000.chan").?.bytes);
+            std.mem.writeInt(u16, healed_chan[0..2], @bitCast(@as(f16, 2)), .little);
+            const overlay = try @import("exlr8_qheal.zig").Overlay.init(container);
+            const healed_layer = try bundled.layer(0);
+            try std.testing.expectError(error.Exlr8ChecksumMismatch, healed_layer.unit(weights, 0, .gate));
+            const healed = try healed_layer.healedUnit(weights, base_index, overlay, 0, .gate);
+            try std.testing.expectEqual(@as(f16, 2), healed.trellis.chan[0]);
+            try std.testing.expect(healed.trellis.verify());
+            @constCast(weights.memory)[weights.data] ^= 1;
+            try std.testing.expectError(error.Exlr8ChecksumMismatch, healed_layer.healedUnit(weights, base_index, overlay, 0, .gate));
+            @constCast(weights.memory)[weights.data] ^= 1;
+            const bundled_sum = @constCast(container.get("slices.tp2.k4.rank0.L000.checksum").?.bytes);
+            std.mem.writeInt(u64, bundled_sum[0..8], sums[0] ^ 1, .little);
+            try std.testing.expectError(error.Exlr8SliceBaseMismatch, healed_layer.healedUnit(weights, base_index, overlay, 0, .gate));
+        }
         @constCast(weights.memory)[weights.data] ^= 1;
         try std.testing.expectError(error.Exlr8ChecksumMismatch, layer.unit(weights, 0, .gate));
         @constCast(weights.memory)[weights.data] ^= 1;

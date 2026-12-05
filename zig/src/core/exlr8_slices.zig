@@ -11,6 +11,7 @@ pub const Slice = struct {
     rank: usize,
     unit_bytes: usize,
     arena: std.mem.Allocator,
+    prehealed: bool = false,
     pub fn init(arena: std.mem.Allocator, view: meta.View, expected_set: ?[]const u8) !Slice {
         const format = try meta.string(view.meta.get("format"));
         if (!std.mem.eql(u8, format, "exlr8-v2-index-slice") and !std.mem.eql(u8, format, "exlr8-v4-index-slice")) return error.BadExlr8Slice;
@@ -93,11 +94,13 @@ pub const Layer = struct {
         if (at >= l.units.dim(0)) return error.BadExlr8Unit;
         const e = std.math.cast(usize, std.mem.readInt(i16, l.units.bytes[4 * at ..][0..2], .little)) orelse return error.BadExlr8Expert;
         const u = std.math.cast(usize, std.mem.readInt(i16, l.units.bytes[4 * at + 2 ..][0..2], .little)) orelse return error.BadExlr8Unit;
-        if (e > l.geometry.experts or u >= l.geometry.units()) return error.BadExlr8Unit;
+        const count = if (e == l.geometry.experts) (l.geometry.shared_intermediate orelse l.geometry.intermediate) / 128 else l.geometry.units();
+        if (e > l.geometry.experts or u >= count) return error.BadExlr8Unit;
         return .{ e, u };
     }
     /// Standalone slices verify the base checksum before taking the rank's owned healed channel and block values.
     pub fn healedUnit(l: Layer, weights: meta.View, base_index: meta.View, overlay: @import("exlr8_qheal.zig").Overlay, at: usize, proj: ex.Proj) !ex.Unit {
+        if (l.slice.prehealed) return l.readUnit(weights, base_index, at, proj);
         var result = try l.unit(weights, at, proj);
         if (result == .trellis) {
             const e, const u = try l.identity(at);
@@ -116,8 +119,10 @@ pub const Layer = struct {
         return result;
     }
     pub fn unit(l: Layer, weights: meta.View, at: usize, proj: ex.Proj) !ex.Unit {
+        return l.readUnit(weights, null, at, proj);
+    }
+    fn readUnit(l: Layer, weights: meta.View, base_index: ?meta.View, at: usize, proj: ex.Proj) !ex.Unit {
         const e, const u = try l.identity(at);
-        _ = u;
         const p = @backingInt(proj);
         const index = at * 3 + p;
         const offset = std.math.cast(usize, std.mem.readInt(i64, l.offsets.bytes[index * 8 ..][0..8], .little)) orelse return error.BadExlr8Offset;
@@ -139,7 +144,11 @@ pub const Layer = struct {
             if (l.ids) |ids| if (ids.bytes[at] != selected.ids.?[if (shared) 0 else e]) return error.Exlr8SliceCodebookMismatch;
             tensor = selected.tensor;
             const b = (e * 3 + p) * l.geometry.hidden / 128;
-            const h: ex.Half = .{ .k = t.halves / 2, .half_width = t.halves, .book = t.book, .dims = l.geometry.hidden, .proj = proj, .trellis = bytes, .chan = std.mem.bytesAsSlice(f16, l.chan.?.bytes[index * 256 ..][0..256]), .block = std.mem.bytesAsSlice(f16, l.block.?.bytes[2 * b ..][0 .. l.geometry.hidden / 64]), .signs = std.mem.bytesAsSlice(i8, l.signs.?.bytes[if (proj == .down) l.geometry.hidden else 0..][0..l.geometry.hidden]), .checksum = sum, .codebook_id = if (l.ids) |ids| ids.bytes[at] else null };
+            var h: ex.Half = .{ .k = t.halves / 2, .half_width = t.halves, .book = t.book, .dims = l.geometry.hidden, .proj = proj, .trellis = bytes, .chan = std.mem.bytesAsSlice(f16, l.chan.?.bytes[index * 256 ..][0..256]), .block = std.mem.bytesAsSlice(f16, l.block.?.bytes[2 * b ..][0 .. l.geometry.hidden / 64]), .signs = std.mem.bytesAsSlice(i8, l.signs.?.bytes[if (proj == .down) l.geometry.hidden else 0..][0..l.geometry.hidden]), .checksum = sum, .codebook_id = if (l.ids) |ids| ids.bytes[at] else null };
+            if (base_index) |base_view| {
+                try l.verifyBase(base_view, h, e, u, offset);
+                h.base_verified = true;
+            }
             if (!h.verify()) return error.Exlr8ChecksumMismatch;
             result = .{ .trellis = h };
         } else {
@@ -151,6 +160,34 @@ pub const Layer = struct {
         const start = @intFromPtr(tensor.bytes.ptr) - @intFromPtr(weights.memory.ptr);
         if (offset < start or offset - start > tensor.bytes.len or count > tensor.bytes.len - (offset - start)) return error.BadExlr8Offset;
         return result;
+    }
+    fn verifyBase(l: Layer, base: meta.View, healed: ex.Half, expert: usize, unit_: usize, offset: usize) !void {
+        var key: [16]u8 = undefined;
+        var name: [256]u8 = undefined;
+        const shared = expert == l.geometry.experts;
+        const prefix = if (shared) "shared." else "";
+        const store = try l.slice.store.name(&key);
+        const experts = if (shared) 1 else l.geometry.experts;
+        const units = if (shared) (l.geometry.shared_intermediate orelse l.geometry.intermediate) / 128 else l.geometry.units();
+        const e = if (shared) 0 else expert;
+        const p = @backingInt(healed.proj);
+        const index = (e * 3 + p) * units + unit_;
+        const offsets = try base.tensor(try std.fmt.bufPrint(&name, "{s}{s}.index", .{ prefix, store }), .i64, &.{ experts, 3, units, 2 });
+        const sums = try base.tensor(try std.fmt.bufPrint(&name, "{s}{s}.checksum", .{ prefix, store }), .u64, &.{ experts, 3, units });
+        const base_offset = std.math.cast(usize, std.mem.readInt(i64, offsets.bytes[index * 16 ..][0..8], .little)) orelse return error.BadExlr8Offset;
+        const base_length = std.math.cast(usize, std.mem.readInt(i64, offsets.bytes[index * 16 + 8 ..][0..8], .little)) orelse return error.BadExlr8Offset;
+        if (base_offset != offset or base_length != l.slice.unit_bytes or
+            std.mem.readInt(u64, sums.bytes[index * 8 ..][0..8], .little) != healed.checksum) return error.Exlr8SliceBaseMismatch;
+        const channel = try base.tensor(try std.fmt.bufPrint(&name, "{s}{s}.{s}.{s}", .{ prefix, store, healed.proj.name(), if (healed.proj == .down) "suh" else "svh" }), .f16, &.{ experts, units * 128 });
+        const blocks = try base.tensor(try std.fmt.bufPrint(&name, "{s}{s}.{s}.{s}", .{ prefix, store, healed.proj.name(), if (healed.proj == .down) "sv_block" else "su_block" }), .f16, &.{ experts, l.geometry.hidden / 128 });
+        const signs = try base.tensor(if (healed.proj == .down) "signs.out" else "signs.in", .i8, &.{l.geometry.hidden});
+        if (!std.mem.eql(u8, signs.bytes, std.mem.sliceAsBytes(healed.signs))) return error.Exlr8SliceBaseMismatch;
+        var original = healed;
+        original.chan = std.mem.bytesAsSlice(f16, channel.bytes[(e * units + unit_) * 256 ..][0..256]);
+        original.block = std.mem.bytesAsSlice(f16, blocks.bytes[e * l.geometry.hidden / 64 ..][0 .. l.geometry.hidden / 64]);
+        if (!original.verify()) return error.Exlr8ChecksumMismatch;
+        for (healed.chan) |v| if (!std.math.isFinite(v)) return error.NonfiniteExlr8Overlay;
+        for (healed.block) |v| if (!std.math.isFinite(v)) return error.NonfiniteExlr8Overlay;
     }
 };
 pub fn bundled(arena: std.mem.Allocator, manifest: meta.View, tp: usize, store: meta.Store, rank: usize, set: ?[]const u8) !?Slice {
@@ -168,7 +205,8 @@ pub fn bundled(arena: std.mem.Allocator, manifest: meta.View, tp: usize, store: 
     for (manifest.names.keys(), manifest.names.values()) |name, tensor| {
         if (std.mem.startsWith(u8, name, prefix)) try view.names.put(arena, name[prefix.len..], tensor);
     }
-    const slice = try Slice.init(arena, view, set);
+    var slice = try Slice.init(arena, view, set);
+    slice.prehealed = true;
     if (slice.tp != tp or slice.rank != rank or !std.meta.eql(slice.store, store)) return error.Exlr8SliceIdentity;
     return slice;
 }
