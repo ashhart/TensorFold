@@ -215,6 +215,22 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("zig/src/families/moss_image/{s}.zig", .{name})), .target = target }) })).step);
     }
     @import("zig/build/metal_cost_host.zig").compile(b, draft_ids);
+    if (b.graph.host.result.os.tag != .macos) {
+        const admission_target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
+        const admission_mods = metalEngineModules(b, admission_target, .Debug, draft_ids);
+        // This foreign target emits an object only; the host has no Apple frameworks to resolve at link time.
+        admission_mods.metal.frameworks.clearRetainingCapacity();
+        var admission_link: usize = 0;
+        while (admission_link < admission_mods.metal.link_objects.items.len) {
+            const object = admission_mods.metal.link_objects.items[admission_link];
+            if (object == .system_lib and std.mem.eql(u8, object.system_lib.name, "objc")) {
+                _ = admission_mods.metal.link_objects.orderedRemove(admission_link);
+            } else admission_link += 1;
+        }
+        const admission_empty = b.addWriteFiles().add("admission-compile-only.metallib", "");
+        admission_mods.sources.addImport("nemotron_packed_metallib", embedded(b, admission_empty, "nemotron_packed.metallib"));
+        @import("zig/build/residency_host.zig").compileTarget(b, admission_target, admission_mods.metal, admission_mods.engine, admission_mods.lanes);
+    }
     if (b.graph.host.result.os.tag != .macos) @import("zig/build/persistence_host.zig").steps(b, draft_ids);
     const cost_cases = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/cost_rule_cases.zig"),
