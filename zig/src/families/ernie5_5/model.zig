@@ -280,6 +280,11 @@ pub const Model = struct {
         m.paging = try Paging.init(m.gpa, m.d, layers, (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2, count);
     }
 
+    /// A stream's memory as a pool admits it (pages.layout): fixed at the model's positions, DSA rows on pages.
+    pub fn layout(m: *const Model) core.kv_pool.Layout {
+        return @import("pages.zig").layout(&m.w.config, &m.plan, m.store);
+    }
+
     /// The pool's free pages shuffled (Paging.shuffle), so a stream's table is not a run.
     pub fn shufflePages(m: *Model, seed: u64) void {
         if (m.paging) |*pg| pg.shuffle(seed);
