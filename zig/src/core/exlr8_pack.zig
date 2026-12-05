@@ -118,7 +118,7 @@ pub const Pack = struct {
                 j.s = try p.put(scales);
             },
             .mxfp8 => {
-                for (m.data[1].bytes) |exponent| if (exponent < 3) {
+                for (m.data[1].bytes) |exponent| if (exponent < 3 or exponent == 255) {
                     j.format = 131075;
                     break;
                 };
