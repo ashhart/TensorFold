@@ -96,10 +96,28 @@ pub fn writeDir(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
     var sink: Sink = .{ .a = a, .c = c, .broken = broken, .nonzero = nonzero, .f32_vectors = f32_vectors };
     var p: cfg.Problem = .{};
     try weights.walk(c, .causal, &sink, &p);
+    return save(dir, io, a, sink.list.items, "model.safetensors");
+}
+/// A routed pack with packed experts beside it and the MTP head's tensors in the same checkpoint.
+pub fn writeRouted(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config, mtp: bool) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false };
+    var p: cfg.Problem = .{};
+    try weights.walkLayout(c, .causal, .scaled_fp8, .tfp6, &sink, &p);
+    if (mtp) try weights.walkMtp(c, &sink, &p);
+    return save(dir, io, a, sink.list.items, "model.safetensors");
+}
+/// The MTP head's tensors alone, with nonzero values, as a checkpoint of their own.
+pub fn writeMtp(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = true };
+    var p: cfg.Problem = .{};
+    try weights.walkMtp(c, &sink, &p);
+    return save(dir, io, a, sink.list.items, "model.safetensors");
+}
+fn save(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, items: []const Item, path: []const u8) !void {
     var header: std.Io.Writer.Allocating = .init(a);
     try header.writer.writeAll("{");
     var at: usize = 0;
-    for (sink.list.items, 0..) |item, i| {
+    for (items, 0..) |item, i| {
         try header.writer.print("{s}\"{s}\":{{\"dtype\":\"{s}\",\"shape\":[", .{ if (i == 0) "" else ",", item.name, item.dtype });
         for (item.shape.dims[0..item.shape.rank], 0..) |n, j| try header.writer.print("{s}{d}", .{ if (j == 0) "" else ",", n });
         try header.writer.print("],\"data_offsets\":[{d},{d}]}}", .{ at, at + item.bytes.len });
@@ -111,9 +129,9 @@ pub fn writeDir(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
     std.mem.writeInt(u64, image[0..8], h.len, .little);
     @memcpy(image[8..][0..h.len], h);
     at = 8 + h.len;
-    for (sink.list.items) |item| {
+    for (items) |item| {
         @memcpy(image[at..][0..item.bytes.len], item.bytes);
         at += item.bytes.len;
     }
-    try dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = image });
+    try dir.writeFile(io, .{ .sub_path = path, .data = image });
 }
