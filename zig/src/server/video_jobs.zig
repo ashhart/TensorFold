@@ -77,11 +77,16 @@ pub const Manager = struct {
         return found;
     }
 
+    /// An artifact's bytes stay charged until its final pin drops, even after its job is gone.
+    fn uncharge(m: *Manager, a: *types.Artifact) void {
+        const freed = a.unpin();
+        std.debug.assert(m.bytes >= freed);
+        m.bytes -= freed;
+    }
+
     fn release(m: *Manager, j: *Job) void {
         if (j.artifact) |a| {
-            std.debug.assert(m.bytes >= a.bytes.len);
-            m.bytes -= a.bytes.len;
-            a.unpin();
+            m.uncharge(a);
             j.artifact = null;
         }
         if (j.counted) {
@@ -96,7 +101,7 @@ pub const Manager = struct {
     /// The last unpin of a download frees its bytes; the job may already be gone from the list.
     pub fn unpin(m: *Manager, srv: *Server, a: *types.Artifact) void {
         m.mutex.lockUncancelable(srv.io);
-        a.unpin();
+        m.uncharge(a);
         m.mutex.unlock(srv.io);
     }
 
@@ -155,6 +160,28 @@ pub const Manager = struct {
             m.release(j);
             j.deinit();
         }
+    }
+
+    /// Room for `want` more bytes: evict unpinned retained clips, least recent first; false if pins leave too little.
+    fn reserve(m: *Manager, want: usize) bool {
+        while (m.bytes + want > m.limits.bytes) {
+            var victim: ?*Job = null;
+            var at: usize = 0;
+            for (m.jobs.items, 0..) |j, i| {
+                if (!j.ended or j.deleted or j.worker_active) continue;
+                const a = j.artifact orelse continue;
+                if (a.pins != 1) continue;
+                if (victim == null or j.recency < victim.?.recency) {
+                    victim = j;
+                    at = i;
+                }
+            }
+            const j = victim orelse return false;
+            _ = m.jobs.orderedRemove(at);
+            m.release(j);
+            j.deinit();
+        }
+        return true;
     }
 
     fn queued(m: *Manager) ?*Job {
@@ -425,7 +452,6 @@ pub const Manager = struct {
         for (m.jobs.items) |j| m.release(j);
         var jobs = m.jobs;
         m.jobs = .empty;
-        m.bytes = 0;
         m.retained = 0;
         m.mutex.unlock(io);
         for (jobs.items) |j| {
@@ -495,12 +521,14 @@ pub const Manager = struct {
                 "video_empty"
             else if (owned.len != want)
                 "video_mismatch"
+            else if (!m.reserve(owned.len))
+                "video_store_full"
             else
                 null;
             if (problem) |code_name| {
                 j.srv.gpa.free(owned);
                 j.status = .failed;
-                j.message = if (std.mem.eql(u8, code_name, "video_too_large")) "the clip exceeded the video store budget" else if (std.mem.eql(u8, code_name, "video_empty")) "the video engine reported an empty clip" else "the video engine reported an inconsistent clip";
+                j.message = problemMessage(code_name);
                 j.code = code_name;
                 j.clip.clearAndFree(j.srv.gpa);
                 m.finishLocked(j);
@@ -528,6 +556,13 @@ pub const Manager = struct {
         }
         m.finishLocked(j);
         m.mutex.unlock(io);
+    }
+
+    fn problemMessage(code_name: []const u8) []const u8 {
+        if (std.mem.eql(u8, code_name, "video_too_large")) return "the clip exceeded the video store budget";
+        if (std.mem.eql(u8, code_name, "video_empty")) return "the video engine reported an empty clip";
+        if (std.mem.eql(u8, code_name, "video_store_full")) return "the video store is full of clips still being downloaded; the clip was not kept";
+        return "the video engine reported an inconsistent clip";
     }
 
     fn finishLocked(m: *Manager, j: *Job) void {
