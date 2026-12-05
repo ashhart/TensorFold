@@ -366,11 +366,10 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         room = pr.bytes;
         low = try std.fmt.allocPrint(a, " on rank {d}, the smallest room of the ranks", .{pr.rank});
     };
-    const free = loaded.free_streams;
     const streams_room = @import("cuda_kv_room.zig").streamsRoom(loaded, room); // and a first window's planes in a carveout
     var counted = try @import("cuda_streams.zig").count(F, a, loaded, o, .{ .room = streams_room, .model = model, .reserve = after.reserve, .low = low, .window = window, .stream_bytes = served.stream_bytes, .host_cache = host_cache, .host_budget = staging_budget, .share = share }, problem) orelse return null;
     const streams = counted.streams;
-    const held = served.stream_bytes * (streams -| free);
+    const held = served.stream_bytes * (streams -| loaded.free_streams);
     const cache_room = @import("cuda_kv_room.zig").cacheRoom(loaded, room, served.stream_bytes, counted);
     const final_host_budget = if (host_cache and @hasDecl(F, "snap_save")) budget.hostCacheBytes(a, io, o.prompt_cache_gib, cache_room.room, cache_room.streams, after.unified) else 0;
     const layout = counted.layout;
