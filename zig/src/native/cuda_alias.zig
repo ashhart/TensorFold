@@ -38,7 +38,7 @@ test "every model_type the registry knows opens where it opened before: only cud
     }
 }
 
-/// Whether `F` takes this checkpoint of one of its other model_types, by its own format check (`claims`).
+/// Whether `F` claims this checkpoint; only a family whose own names include `model_type` runs its file check.
 pub fn claims(comptime F: type, a: std.mem.Allocator, io: std.Io, model_type: []const u8, dir: []const u8) bool {
     if (comptime !@hasDecl(F, "claims")) return false;
     if (std.mem.eql(u8, model_type, F.model_type)) return F.claims(a, io, dir);
