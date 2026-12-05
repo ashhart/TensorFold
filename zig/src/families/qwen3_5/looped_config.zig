@@ -41,6 +41,13 @@ pub const Adapter = struct {
 /// With `loops` runs the step order is head, core x loops, tail; head and tail steps are pass 1.
 pub const PassIndex = struct { pass: usize, rem: usize };
 
+/// The engine loop config this adapter synthesizes on a plain checkpoint: the base has no
+/// loop block, so admission installs {start, end, count=1, mhc=null}; `--loops` then reruns
+/// `withLoops` for the requested T. mhc stays null: the adapter mixes passes low-rank, not Sinkhorn.
+pub fn loopConfig(a: Adapter) @import("loop_config.zig").Config {
+    return .{ .start = a.core_start, .end = a.core_end, .count = 1, .mhc = null };
+}
+
 /// The 1-based pass and within-region index of logical step `step` under `loops` runs of the core.
 /// Adapter parts apply on passes 2 to `loops`; pass 1 head, core and tail steps run plain.
 pub fn passIndex(a: Adapter, loops: usize, step: usize) PassIndex {
