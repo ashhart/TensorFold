@@ -3,7 +3,7 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const weights = @import("weights.zig");
 const ngram = @import("hybrid_ngram");
-const Item = struct { name: []const u8, shape: weights.Shape, bytes: []const u8, dtype: []const u8 };
+pub const Item = struct { name: []const u8, shape: weights.Shape, bytes: []const u8, dtype: []const u8 };
 const Sink = struct {
     a: std.mem.Allocator,
     c: *const cfg.Config,
@@ -53,6 +53,12 @@ const Sink = struct {
         const matrix = w.role == .matrix or w.role == .embedding;
         if (matrix and w.recipe.format != .bf16) return s.packedMatrix(name, w);
         const f32_vector = s.f32_vectors and !matrix and !integers;
+        if (w.role == .fp8_table or w.role == .table_scale) {
+            const fp8 = w.role == .fp8_table;
+            const bytes = try s.a.alloc(u8, count * @as(usize, if (fp8) 1 else 2));
+            for (bytes, 0..) |*v, i| v.* = if (fp8) @truncate(i *% 37 +% 11) else if (i % 2 == 0) 0x80 else 0x3f;
+            return s.list.append(s.a, .{ .name = try std.fmt.allocPrint(s.a, "{s}", .{name}), .shape = w.shape, .bytes = bytes, .dtype = if (fp8) "F8_E4M3" else "BF16" });
+        }
         const bytes = try s.a.alloc(u8, count * (if (integers) @as(usize, 8) else if (f32_vector) @as(usize, 4) else 2));
         @memset(bytes, 0);
         if (integers) {
@@ -113,9 +119,21 @@ pub fn writeMtp(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
     try weights.walkMtp(c, &sink, &p);
     return save(dir, io, a, sink.list.items, "model.safetensors");
 }
+/// Every tensor the walk asks for in `ns`, nonzero values, the packed PLE table in `ple`'s storage.
+pub fn collect(a: std.mem.Allocator, c: *const cfg.Config, ns: weights.Namespace, ple: weights.PackedPle) ![]Item {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = true };
+    var p: cfg.Problem = .{};
+    try weights.walkPacked(c, ns, ple, &sink, &p);
+    return sink.list.items;
+}
 fn save(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, items: []const Item, path: []const u8) !void {
+    try dir.writeFile(io, .{ .sub_path = path, .data = try image(a, items, null) });
+}
+/// A safetensors file of `items` in order, with `meta` as its `__metadata__` object when given.
+pub fn image(a: std.mem.Allocator, items: []const Item, meta: ?[]const u8) ![]u8 {
     var header: std.Io.Writer.Allocating = .init(a);
     try header.writer.writeAll("{");
+    if (meta) |m| try header.writer.print("\"__metadata__\":{s}{s}", .{ m, if (items.len == 0) "" else "," });
     var at: usize = 0;
     for (items, 0..) |item, i| {
         try header.writer.print("{s}\"{s}\":{{\"dtype\":\"{s}\",\"shape\":[", .{ if (i == 0) "" else ",", item.name, item.dtype });
@@ -125,13 +143,13 @@ fn save(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, items: []const Item, 
     }
     try header.writer.writeAll("}");
     const h = header.written();
-    const image = try a.alloc(u8, 8 + h.len + at);
-    std.mem.writeInt(u64, image[0..8], h.len, .little);
-    @memcpy(image[8..][0..h.len], h);
+    const out = try a.alloc(u8, 8 + h.len + at);
+    std.mem.writeInt(u64, out[0..8], h.len, .little);
+    @memcpy(out[8..][0..h.len], h);
     at = 8 + h.len;
     for (items) |item| {
-        @memcpy(image[at..][0..item.bytes.len], item.bytes);
+        @memcpy(out[at..][0..item.bytes.len], item.bytes);
         at += item.bytes.len;
     }
-    try dir.writeFile(io, .{ .sub_path = path, .data = image });
+    return out;
 }
