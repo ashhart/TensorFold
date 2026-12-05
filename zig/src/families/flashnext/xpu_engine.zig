@@ -436,4 +436,5 @@ test "Qwen4 FP8 rank geometry" {
 
 test {
     _ = @import("xpu_shape_test.zig");
+    _ = @import("xpu_checkpoint_test.zig");
 }
