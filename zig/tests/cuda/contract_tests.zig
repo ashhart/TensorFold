@@ -268,6 +268,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     for ([_]cuda.qmmf.Mode{ .fp8, .bf16, .bf16 }, [_]cuda.qmmf.Out{ .bf16, .bf16, .f32 }, narrow[narrow.len - 3 ..]) |mode, out, *m| m.* = .{ .rig = .{ .gpu = gpu, .s = s }, .lane = &lane, .mode = mode, .clusters = true, .out_kind = out, .prompt = &prompt };
     defer for (&narrow) |*m| m.deinit();
     for (&narrow) |*m| try kernels.append(a, m.kernel());
+    var smallm = try @import("contract_prompt16_smallm.zig").Smallm.init(a, &kernels, cap, sms, gpu, s, &lane, &prompt, mods[5]);
+    defer smallm.deinit();
     var rank = rank_k.Rank{ .rig = .{ .gpu = gpu, .s = s }, .sum = &rank_sum };
     defer rank.deinit();
     try kernels.append(a, rank.kernel());
