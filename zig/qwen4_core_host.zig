@@ -10,6 +10,9 @@ pub const exl3_format = @import("src/core/exl3_format.zig");
 pub const exl3_load = @import("src/core/exl3_load.zig");
 pub const exl3_ngram = @import("src/core/exl3_ngram.zig");
 pub const replay_glue = @import("src/families/flashnext/replay_glue_source.zig").text;
+pub const flashnext_replay = struct {
+    pub const glue_source = replay_glue;
+};
 pub const api = @import("engine_api");
 pub const lanes = @import("lanes");
 pub const lanes_sampling = lanes.sampling;
