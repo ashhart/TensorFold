@@ -83,7 +83,7 @@ fn servedIsDriven(rg: *const Rig, prompt: []const u32) !void {
     pass("served greedy = driver");
 }
 
-/// Four streams in one engine (two greedy, two seeded) equal each alone; a fifth beyond the slots waits its turn.
+/// Four streams in one engine (two greedy, two seeded) equal each alone.
 fn concurrent(rg: *const Rig, ids: []const u32) !void {
     const cuts = [lane_slots][2]usize{ .{ 0, 257 }, .{ 17, @min(ids.len, 1042) }, .{ 300, @min(ids.len, 900) }, .{ 5, 70 } };
     var solo: [lane_slots][]u32 = undefined;
