@@ -78,7 +78,7 @@ const Sink = struct {
             .switch_down => s.moe.down = .{ .one = try module(s.c, name, f.experts, s.h, f.moe_intermediate), .experts = f.experts, .repeat = 1 },
             .shared_gate_up => s.shared.gu = try module(s.c, name, 1, 2 * @as(usize, f.shared_intermediate), s.h),
             .shared_down => s.shared.down = try module(s.c, name, 1, s.h, f.shared_intermediate),
-            else => unreachable, // the pack's own roles never come up under .mlx
+            else => return error.UnexpectedRole,
         }
     }
 

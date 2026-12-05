@@ -230,7 +230,7 @@ pub const Loader = struct {
                 .shared_up => s.shared.up = try s.leg(path, false, c.shared_intermediate, share.shared),
                 .shared_down => s.shared.down = try s.leg(path, true, c.shared_intermediate, share.shared),
                 .experts => s.moe.routed = try exl3.experts(L, s.i),
-                else => unreachable, // the MLX tree's own roles never come up under .exl3
+                else => return error.UnexpectedRole,
             }
         }
 

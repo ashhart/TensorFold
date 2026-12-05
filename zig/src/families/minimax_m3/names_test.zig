@@ -17,8 +17,12 @@ fn emitted(arena: std.mem.Allocator, comptime layout: names.Layout, c: *const cf
     const Rec = struct {
         gpa: std.mem.Allocator,
         out: std.ArrayList([]const u8) = .empty,
+        experts: bool = false,
         pub fn put(r: *@This(), name: []const u8, role: names.Role, kind: names.Kind) !void {
-            _ = role;
+            if (role == .experts) {
+                std.debug.assert(layout == .exl3);
+                r.experts = true;
+            }
             _ = kind;
             try r.out.append(r.gpa, try r.gpa.dupe(u8, name));
         }
@@ -26,7 +30,9 @@ fn emitted(arena: std.mem.Allocator, comptime layout: names.Layout, c: *const cf
     var r: Rec = .{ .gpa = arena };
     try names.top(layout, &r);
     for (0..c.layers) |i| try names.layer(layout, c, i, &r);
-    if (layout == .exl3) for (0..c.layers) |i| {
+    try t.expectEqual(layout == .exl3, r.experts);
+    if (r.experts) for (0..c.layers) |i| {
+        std.debug.assert(layout == .exl3);
         if (!c.layer[i].moe) continue;
         for (0..c.experts) |e| inline for ([_][]const u8{ "w1", "w3", "w2" }) |m| {
             var b: [192]u8 = undefined;
