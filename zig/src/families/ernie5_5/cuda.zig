@@ -9,6 +9,7 @@ pub const weights = @import("weights.zig");
 pub const forward = @import("forward.zig");
 pub const model = @import("model.zig");
 pub const backend = @import("backend.zig");
+pub const snap = @import("snap.zig");
 pub const head_cuda = @import("cuda_head.zig");
 pub const hca_cuda = @import("cuda_hca.zig");
 pub const index_cuda = @import("cuda_index.zig");
