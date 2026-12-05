@@ -2,6 +2,7 @@
 const std = @import("std");
 pub fn host(b: *std.Build, core: *std.Build.Module, all: *std.Build.Step) void {
     @import("draft_attn_host.zig").host(b, all);
+    @import("draft_gather_host.zig").host(b, all);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_qwen_served_ref.zig"),
         .target = b.graph.host,
