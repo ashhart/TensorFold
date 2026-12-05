@@ -223,7 +223,7 @@ pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *a
 pub fn finishMoe(r: *Runner, rows: usize, dst: []const *anyopaque) !void {
     const gpus = r.gpus[0..r.tp];
     const lists = r.lists[0..r.tp];
-    if (r.shp.model.format != .tfq_ultra) {
+    if (r.shp.model.format != .tfq) {
         return r.comm.allReduceF32(gpus, lists, null, dst, rows * r.shp.model.hidden);
     }
     // All ranks add the eight slots in routing order so partitioning preserves BF16 rounding.
@@ -257,7 +257,7 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
     }
     const ck = ctrl_fast.moeKernels(d, rows);
     try d.launch(ck.route_topk, .{ .x = @intCast(rows) }, .{ a.router_l, a.picks, a.wts });
-    if (lw.tfq) |weights| return @import("xpu_tfqultra.zig").forward(d, weights, a.tfq.?, a.picks, a.mixed, @intCast(rows), first_e, local_e);
+    if (lw.tfq) |weights| return @import("xpu_tfq.zig").forward(d, weights, a.tfq.?, a.picks, a.mixed, @intCast(rows), first_e, local_e);
     try d.launch(ck.moe_compact, .{ .x = 1 }, .{ a.picks, a.active, a.exp_grp, a.n_act, a.row_list, r_i, first_e, local_e });
 
     if (rows <= 16) {
