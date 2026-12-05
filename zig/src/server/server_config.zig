@@ -13,6 +13,7 @@ pub const Config = struct {
     allowed_controls: ?@import("drama_allow.zig").Policy = null,
     redraw: @import("speech_redraw.zig").Policy = .{},
     sse_keepalive_s: f64 = 15,
+    sse_keepalive_delta: bool = false, // TF_SSE_KEEPALIVE_DELTA=1: a chat stream's keepalive is an empty content delta
     served_name: []const u8,
     model_dir: []const u8 = "",
     /// Verified release tokenizer bytes, owned by the text arena for this serve.
