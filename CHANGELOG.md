@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Update Inkling 2 Small test fixtures to revision 885d78bf with log_scaling_n_floor 8192 (#6215).
 
+
+
 - `--vision` with no video library: `--vision-video-tokens` defaults to 64 rather than 16,384, so no stream sets aside rows for videos the server refuses (128 MiB a stream for GLM-5.3-Flash); a given value is kept (#6217, fixes #6194).
 - Fixed a compile break in the qwen27 retained-taps host test step by exporting phase_trace from the Metal stand-in module (#6244).
 
