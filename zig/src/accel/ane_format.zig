@@ -1,16 +1,7 @@
-//! H14 (T6021 / M2) anec program-format parser, ported from libane
-//! (omarchy-ane libane/ane_m2.c ane_m2_program_build + ane_m2_program_digest,
-//! originally from the lab builder tools/h14_sections.py). Device-independent
-//! and host-usable: parse() decodes a full anec into the six LOAD_PROGRAM
-//! section payloads plus the io binds; digest() produces the driver's
-//! PROG_LOAD dedup key (ane_t6021_rtclient_main.c: sha256 over each section's
-//! {u64 id, u64 size, bytes}, sections in ascending id order).
-//!
-//! Proven-envelope rules (each labelled in ane_m2.c, hardware boot receipts
-//! 3ab812a3 / 8f468602) are enforced verbatim: the builder refuses anything
-//! outside the decoded cases rather than guess.
+//! H14 (T6021/M2) anec program-format parser, ported from omarchy-ane libane/ane_m2.c (MIT, proven-envelope refusals).
 
 const std = @import("std");
+const ane_tasks = @import("ane_tasks.zig");
 
 pub const header_size: u64 = 0x1000;
 pub const frame_bytes: u64 = 16;
@@ -35,17 +26,14 @@ pub const Error = error{
 
 pub const IoKind = enum { input, output, scratch };
 
-/// One runtime buffer: an ANEC channel id == tile index, its direction and
-/// its allocation size. Emission order: inputs in ascending channel order,
-/// then the output, then the scratch entry when the merge fired.
+/// One runtime buffer: ANEC channel id == tile index, direction, alloc size (emission: inputs asc, output, scratch).
 pub const IoBind = struct {
     buffer_id: u32,
     kind: IoKind,
     size: u64,
 };
 
-/// One operation-section ref: {slot, tag} pair the firmware's BAR patch
-/// table binds for the call.
+/// One operation-section ref: the {slot, tag} pair the firmware's BAR patch table binds for the call.
 pub const Ref = struct {
     slot: u32,
     tag: u32,
@@ -75,11 +63,11 @@ pub const Model = struct {
     }
 };
 
-fn le16(d: []const u8, off: usize) u32 {
+pub fn le16(d: []const u8, off: usize) u32 {
     return std.mem.readInt(u16, d[off..][0..2], .little);
 }
 
-fn le32(d: []const u8, off: usize) u32 {
+pub fn le32(d: []const u8, off: usize) u32 {
     return std.mem.readInt(u32, d[off..][0..4], .little);
 }
 
@@ -95,430 +83,7 @@ fn putLe64(buf: []u8, off: usize, v: u64) void {
     std.mem.writeInt(u64, buf[off..][0..8], v, .little);
 }
 
-const Task = struct {
-    off: u64,
-    words: u32,
-};
-
-/// H14 task-stream walk (ane_m2.c split_h14_tasks). A u16 at offset+2
-/// carries the task word count in bits 10:0; zero marks a 16-byte filler
-/// frame; a task ends on the next 16-byte boundary and every filler byte
-/// must be zero.
-fn splitH14Tasks(stream: []const u8, tasks: []Task) Error!usize {
-    var n: usize = 0;
-    var off: u64 = 0;
-    const bytes = stream.len;
-    while (off < bytes) {
-        if (bytes - off < 4) {
-            for (stream[@intCast(off)..]) |b| {
-                if (b != 0) return Error.BadLayout; // nonzero trailing bytes
-            }
-            break;
-        }
-        const words = le16(stream, @intCast(off + 2)) & 0x7ff;
-        if (words == 0) {
-            off += frame_bytes;
-            if (off > bytes) off = bytes;
-            continue;
-        }
-        if (words < 8) return Error.BadLayout; // shorter than the 8-word header
-        const task_bytes: u64 = @as(u64, words) * 4;
-        if (task_bytes > bytes - off) return Error.BadLayout;
-        var end = (off + task_bytes + 15) & ~@as(u64, 15);
-        if (end > bytes) end = bytes;
-        var i: u64 = off + task_bytes;
-        while (i < end) : (i += 1) {
-            if (stream[@intCast(i)] != 0) return Error.BadLayout; // dirty gap
-        }
-        if (n == max_tasks) return Error.BadLayout;
-        tasks[n] = .{ .off = off, .words = words };
-        n += 1;
-        off = end;
-    }
-    return n;
-}
-
-const bar_slots = 0x40;
-
-const SlotStat = struct {
-    max_offset: u32 = 0,
-    chunk: u32 = 0,
-    off_a: u32 = 0,
-    off_b: u32 = 0,
-    off_n: u8 = 0,
-};
-
-fn noteOffset(stat: *SlotStat, p0: u32) void {
-    if (stat.off_n == 0) {
-        stat.off_a = p0;
-        stat.off_n = 1;
-    } else {
-        const prev = if (stat.off_n == 1) stat.off_a else stat.off_b;
-        const diff = if (p0 > prev) p0 - prev else prev - p0;
-        if (stat.off_n == 1) {
-            stat.chunk = diff;
-        } else if (diff < stat.chunk) {
-            stat.chunk = diff;
-        }
-        stat.off_b = p0;
-        stat.off_n = 2;
-    }
-    if (p0 > stat.max_offset) stat.max_offset = p0;
-}
-
-const TD_KDMA_LO: u32 = 0x1900;
-const TD_KDMA_HI: u32 = 0x1a40;
-const TD_DST: u32 = 0x1508;
-const TD_SRC_A: u32 = 0x1110;
-const TD_SRC_B: u32 = 0x1128;
-
-/// Record count from a dense record header.
-fn recCount(h: u32) u32 {
-    return if (h & 0x80000000 != 0)
-        1 + @popCount((h >> 15) & 0xffff)
-    else
-        ((h >> 15) & 0x3f) + 1;
-}
-
-/// Smallest bound channel whose alloc >= reach, preferring exact fit;
-/// ties go to the lower channel id.
-fn pickSmallestFit(io: []const IoBind, kind: IoKind, reach: u64) ?u32 {
-    var best: u32 = std.math.maxInt(u32);
-    var best_size: u64 = std.math.maxInt(u64);
-    for (io) |e| {
-        if (e.kind != kind) continue;
-        if (e.size < reach) continue;
-        if (e.size < best_size or (e.size == best_size and e.buffer_id < best)) {
-            best = e.buffer_id;
-            best_size = e.size;
-        }
-    }
-    return if (best == std.math.maxInt(u32)) null else best;
-}
-
-/// Extents-fit BAR-ref role rule (ane_m2.c bar_ref_tag_extents).
-fn barRefTagExtents(
-    addr: u32,
-    slot: u32,
-    dst_stat: *const SlotStat,
-    src_stat: *const SlotStat,
-    max_in_alloc: u32,
-    is_matmul: bool,
-    io: []const IoBind,
-) Error!u32 {
-    if (addr >= TD_KDMA_LO and addr < TD_KDMA_HI) return 2;
-    if (addr == TD_DST) {
-        if (dst_stat.chunk == 0) {
-            // Single-ref dst slot: smallest output channel with alloc > 0.
-            return pickSmallestFit(io, .output, 1) orelse Error.BadLayout;
-        }
-        const reach: u64 = @as(u64, dst_stat.max_offset) + dst_stat.chunk;
-        if (pickSmallestFit(io, .output, reach)) |t| return t;
-        // Multi-ref dst over-count; retry with reach = max_offset only.
-        if (pickSmallestFit(io, .output, dst_stat.max_offset)) |t| return t;
-        return scratch_bufid; // merge at the cross-task union
-    }
-    if (addr == TD_SRC_A or addr == TD_SRC_B) {
-        if (slot <= 1) return 2; // kernel-base convention
-        if (is_matmul) return slot; // H14 channel-intrinsic matmul binding
-        // Elementwise src slots 2/3 (conv chains): smallest input channel
-        // covering offset+chunk; chunk 0 means a whole-surface read.
-        var reach: u64 = @as(u64, src_stat.max_offset) + src_stat.chunk;
-        if (src_stat.chunk == 0) reach += max_in_alloc;
-        if (pickSmallestFit(io, .input, reach)) |t| return t;
-        return scratch_bufid; // cross-task scratch surface
-    }
-    return Error.BadLayout; // register role not identified
-}
-
-/// Legacy slot-based rule (ane_m2.c bar_ref_tag_legacy), preserved so the
-/// stage 1-4 fixtures stay byte-identical.
-fn barRefTagLegacy(addr: u32, slot: u32) Error!u32 {
-    if (addr >= TD_KDMA_LO and addr < TD_KDMA_HI) return 2;
-    if (addr == TD_DST) return 4;
-    if (addr == TD_SRC_A or addr == TD_SRC_B) {
-        if (slot <= 1) return 2;
-        if (slot <= 3) return Error.BadLayout;
-        return if (addr == TD_SRC_A) 5 else 6;
-    }
-    return Error.BadLayout;
-}
-
-/// Internal ref with the patched register address kept for the
-/// scratch-eligibility check (not part of the emitted bytes).
-const TaskRef = struct {
-    slot: u32,
-    tag: u32,
-    addr: u32,
-};
-
-/// Collect a task's BAR refs (deduped within the task), extents rule.
-fn refsOfTask(
-    tp: []const u8,
-    words: u32,
-    out: []TaskRef,
-    dst_stats: *const [bar_slots]SlotStat,
-    src_stats: *const [bar_slots]SlotStat,
-    rank_blend: *const [bar_slots]u32,
-    blend_mode: bool,
-    is_matmul: bool,
-    io: []const IoBind,
-    max_in_alloc: u32,
-) Error!usize {
-    var n: usize = 0;
-    var idx: u32 = if ((le32(tp, 28) & 3) == 3) 9 else 8;
-    while (idx < words) {
-        const h = le32(tp, idx * 4);
-        const rc = recCount(h);
-        if (idx + 1 + rc > words) return Error.BadLayout;
-        if (h & 0x80000000 == 0 and h & 0x20000000 != 0) {
-            if (h & 0x10000000 != 0) return Error.BadLayout; // undecided bit 28
-            const slot = (h >> 23) & 0x3f;
-            const addr = (h & 0x7fff) * 4;
-            const is_src = addr == TD_SRC_A or addr == TD_SRC_B;
-            // Blend-pipeline pure input slots take the blend rank; unmapped
-            // blend src slots are the scratch surface.
-            const tag: u32 = if (blend_mode and is_src and slot > 1) (
-                if (rank_blend[slot] != std.math.maxInt(u32))
-                    rank_blend[slot]
-                else
-                    scratch_bufid
-            ) else if (is_matmul or blend_mode or (is_src and (slot == 2 or slot == 3))) (
-                try barRefTagExtents(addr, slot, &dst_stats[slot], &src_stats[slot], max_in_alloc, is_matmul, io)
-            ) else (
-                try barRefTagLegacy(addr, slot)
-            );
-            var found = false;
-            for (out[0..n]) |r| {
-                if (r.slot == slot) {
-                    found = true; // first tag wins; dedupe
-                    break;
-                }
-            }
-            if (!found) {
-                if (n == out.len) return Error.BadLayout;
-                out[n] = .{ .slot = slot, .tag = tag, .addr = addr };
-                n += 1;
-            }
-        }
-        idx += 1 + rc;
-    }
-    return n;
-}
-
-fn scratchEligible(addr: u32) bool {
-    return addr == TD_DST or (addr >= TD_KDMA_LO and addr < TD_KDMA_HI) or
-        addr == TD_SRC_A or addr == TD_SRC_B;
-}
-
-const DerivedRefs = struct {
-    refs: []Ref,
-    scratch_used: bool,
-};
-
-/// Derive the union {slot, tag} set across all tasks (ane_m2.c derive_refs,
-/// extents rule with the scratch merge enabled). Single-record model.
-fn deriveRefs(
-    gpa: std.mem.Allocator,
-    stream: []const u8,
-    tasks: []const Task,
-    io: []const IoBind,
-) Error!DerivedRefs {
-    var union_tag: [bar_slots]u32 = @splat(std.math.maxInt(u32));
-    var union_addr_any: [bar_slots]u32 = @splat(0);
-    var union_slots: [bar_slots]u32 = undefined;
-    var union_count: usize = 0;
-    var dst_stats: [bar_slots]SlotStat = @splat(.{});
-    var src_stats: [bar_slots]SlotStat = @splat(.{});
-    var slot_has_dst: [bar_slots]bool = @splat(false);
-    var rank_src_a: [bar_slots]u32 = @splat(std.math.maxInt(u32));
-    var rank_src_b: [bar_slots]u32 = @splat(std.math.maxInt(u32));
-    var rank_blend: [bar_slots]u32 = @splat(std.math.maxInt(u32));
-    var src_a_slots: [bar_slots]u32 = undefined;
-    var src_b_slots: [bar_slots]u32 = undefined;
-    var src_a_count: usize = 0;
-    var src_b_count: usize = 0;
-    var max_in_alloc: u32 = 0;
-    for (io) |e| {
-        if (e.kind == .input and e.size <= std.math.maxInt(u32) and e.size > max_in_alloc) {
-            max_in_alloc = @intCast(e.size);
-        }
-    }
-    // Pass 1: per-(slot, register-class) offsets and src slot collection.
-    for (tasks) |t| {
-        const tp = stream[@intCast(t.off)..];
-        var idx: u32 = if ((le32(tp, 28) & 3) == 3) 9 else 8;
-        while (idx < t.words) {
-            const h = le32(tp, idx * 4);
-            const rc = recCount(h);
-            if (idx + 1 + rc > t.words) return Error.BadLayout;
-            if (h & 0x80000000 == 0 and h & 0x20000000 != 0) {
-                if (h & 0x10000000 != 0) return Error.BadLayout;
-                const slot = (h >> 23) & 0x3f;
-                const addr = (h & 0x7fff) * 4;
-                const p0 = le32(tp, (idx + 1) * 4);
-                if (addr == TD_DST) {
-                    slot_has_dst[slot] = true;
-                    noteOffset(&dst_stats[slot], p0);
-                } else if (addr == TD_SRC_A or addr == TD_SRC_B) {
-                    noteOffset(&src_stats[slot], p0);
-                    if (addr == TD_SRC_A and rank_src_a[slot] == std.math.maxInt(u32)) {
-                        rank_src_a[slot] = 0; // seen; dedupe later refs
-                        if (slot > 1 and !slot_has_dst[slot]) {
-                            if (src_a_count == bar_slots) return Error.BadLayout;
-                            src_a_slots[src_a_count] = slot;
-                            src_a_count += 1;
-                        }
-                    }
-                    if (addr == TD_SRC_B and rank_src_b[slot] == std.math.maxInt(u32)) {
-                        if (slot > 1 and !slot_has_dst[slot]) {
-                            if (src_b_count == bar_slots) return Error.BadLayout;
-                            src_b_slots[src_b_count] = slot;
-                            src_b_count += 1;
-                        }
-                    }
-                }
-            }
-            idx += 1 + rc;
-        }
-    }
-    std.mem.sort(u32, src_a_slots[0..src_a_count], {}, std.sort.asc(u32));
-    std.mem.sort(u32, src_b_slots[0..src_b_count], {}, std.sort.asc(u32));
-    for (src_a_slots[0..src_a_count], 0..) |s, r| rank_src_a[s] = @intCast(r);
-    for (src_b_slots[0..src_b_count], 0..) |s, r| rank_src_b[s] = @intCast(r);
-    // Blend-pipeline detection: some srcB slot numbers below some srcA slot.
-    // Rank: srcB slots DESCENDING take ch5, ch6, ...; srcA ascending continue.
-    var blend_mode = false;
-    {
-        var src_b_lo: u32 = std.math.maxInt(u32);
-        var src_a_hi: u32 = 0;
-        for (src_b_slots[0..src_b_count]) |s| {
-            if (s > 1 and s < src_b_lo) src_b_lo = s;
-        }
-        for (src_a_slots[0..src_a_count]) |s| {
-            if (s > src_a_hi) src_a_hi = s;
-        }
-        if (src_b_lo != std.math.maxInt(u32) and src_a_hi != 0 and src_b_lo < src_a_hi) {
-            blend_mode = true;
-            var rank: u32 = 0;
-            var i: usize = src_b_count;
-            while (i > 0) {
-                i -= 1;
-                if (src_b_slots[i] > 1) {
-                    rank_blend[src_b_slots[i]] = 5 + rank;
-                    rank += 1;
-                }
-            }
-            for (src_a_slots[0..src_a_count]) |s| {
-                rank_blend[s] = 5 + rank;
-                rank += 1;
-            }
-        }
-    }
-    const is_matmul = src_a_count >= 2;
-    // Pass 2: per-task refs, unioned across tasks; scratch-eligible conflicts
-    // merge to scratch_bufid, anything else refuses.
-    var task_refs: [max_binds]TaskRef = undefined;
-    var scratch_used = false;
-    for (tasks) |t| {
-        const tp = stream[@intCast(t.off)..];
-        const n = try refsOfTask(tp, t.words, &task_refs, &dst_stats, &src_stats, &rank_blend, blend_mode, is_matmul, io, max_in_alloc);
-        for (task_refs[0..n]) |r| {
-            const s = r.slot;
-            if (union_tag[s] == std.math.maxInt(u32)) {
-                union_tag[s] = r.tag;
-                union_addr_any[s] = r.addr;
-                union_slots[union_count] = s;
-                union_count += 1;
-                continue;
-            }
-            if (union_tag[s] == r.tag) continue;
-            if (!scratchEligible(union_addr_any[s]) or !scratchEligible(r.addr)) {
-                return Error.BadLayout; // non-mergeable mix
-            }
-            union_tag[s] = scratch_bufid;
-            scratch_used = true;
-        }
-    }
-    if (union_count == 0) return Error.BadLayout; // no BAR-ref record
-    // Stable ascending-slot order (the proven add emission order).
-    var refs = try gpa.alloc(Ref, union_count);
-    for (union_slots[0..union_count], 0..) |s, i| {
-        refs[i] = .{ .slot = s, .tag = union_tag[s] };
-    }
-    std.mem.sort(Ref, refs, {}, struct {
-        fn lt(_: void, a: Ref, b: Ref) bool {
-            return a.slot < b.slot;
-        }
-    }.lt);
-    // Every ref must name the kernel section, the scratch buffer, or a
-    // bound channel; tag 3 (descriptor) is never legal.
-    for (refs) |r| {
-        var known = r.tag == 2 or r.tag == scratch_bufid;
-        if (!known) {
-            for (io) |e| {
-                if (e.buffer_id == r.tag) {
-                    known = true;
-                    break;
-                }
-            }
-        }
-        if (!known) return Error.BadLayout;
-    }
-    return .{ .refs = refs, .scratch_used = scratch_used };
-}
-
-// Scratch BO bytes from BAR-ref extents at the merged slot (ane_m2.c
-// scratch_size_bytes): max payload0 + output_size, 16 KiB aligned.
-fn scratchSizeBytes(stream: []const u8, tasks: []const Task, slot: u32, output_size: u64) u64 {
-    var max_payload: u64 = 0;
-    for (tasks) |t| {
-        const tp = stream[@intCast(t.off)..];
-        var idx: u32 = if ((le32(tp, 28) & 3) == 3) 9 else 8;
-        while (idx < t.words) {
-            const h = le32(tp, idx * 4);
-            const rc = recCount(h);
-            if (idx + 1 + rc > t.words) break;
-            if (h & 0x80000000 == 0 and h & 0x20000000 != 0) {
-                if ((h >> 23) & 0x3f == slot and rc >= 1) {
-                    const p0 = le32(tp, (idx + 1) * 4);
-                    if (p0 > max_payload) max_payload = p0;
-                }
-            }
-            idx += 1 + rc;
-        }
-    }
-    const extent = (max_payload + output_size + 0x3fff) & ~@as(u64, 0x3fff);
-    return extent;
-}
-
-// tdprop block walk (fw135 0x486a0): stride 0x30 when bit2 of word0, else
-// 0x10; block size ((u16@[blk+2] & 0x7ff) << 2 + 0xf) & 0x3ff0.
-fn tdpropBlockCount(desc: []const u8) Error!u32 {
-    if (desc.len < 4) return Error.Truncated;
-    const w0 = le32(desc, 0);
-    const stride: u64 = if (w0 & 4 != 0) 0x30 else 0x10;
-    var cur: u64 = stride;
-    var walked: u32 = 0;
-    var last: u64 = 0;
-    while (cur < desc.len) {
-        if (desc.len - cur < 4) return Error.Truncated;
-        const blk = le16(desc, @intCast(cur + 2)) & 0x7ff;
-        last = cur;
-        if (blk == 0) return Error.BadLayout;
-        cur += ((@as(u64, blk) << 2) + 0xf) & 0x3ff0;
-        walked += 1;
-    }
-    if (w0 & 1 != 0 and desc.len > stride) {
-        if (desc.len - last < 0x1c) return Error.Truncated;
-        if (le32(desc, @intCast(last + 0x18)) != 0) return Error.BadLayout;
-    }
-    return walked;
-}
-
-/// Parse the H14 anec (ane_m2_program_build, the auto-port path: extents
-/// rule, scratch merge enabled, no env overrides). Returns a Model whose
-/// sections/io/refs are owned by `gpa` (free with Model.deinit).
+/// Parse the H14 anec (ane_m2_program_build: extents rule + scratch merge). Model fields are gpa-owned (Model.deinit).
 pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
     if (anec.len < header_size) return Error.Truncated;
     const d = anec;
@@ -532,16 +97,14 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
 
     if (payload != anec.len - header_size) return Error.BadLayout;
     if (version != 1) return Error.BadMagic;
-    // Proven for input_count in {1,2}; the 3-input case is INFERRED from the
-    // Parakeet select-8head island; >3 has no receipt.
+    // Proven for input_count 1..2; the 3-input case is INFERRED from the Parakeet select island; >3 has no receipt.
     if (input_count < 1 or input_count > 3) return Error.BadLayout;
     if (krn_size > payload) return Error.BadLayout;
     const const_off = payload - krn_size;
     if (const_off & 0x3f != 0) return Error.BadLayout; // not 64-byte aligned
     if (tsk_size > const_off) return Error.BadLayout;
 
-    // io table: output = channel 4, input k = channel 5+k; inputs ascending,
-    // then the output.
+    // io table: output = channel 4, input k = channel 5+k; inputs ascending, then the output.
     var io: std.ArrayList(IoBind) = .empty;
     errdefer io.deinit(gpa);
     for (0..input_count + 1) |k| {
@@ -563,17 +126,16 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
     for (stream[0..@intCast(frame_bytes)]) |b| {
         if (b != 0) return Error.BadLayout; // task frame not zero
     }
-    var tasks: [max_tasks]Task = undefined;
-    const ntasks = try splitH14Tasks(stream, &tasks);
+    var tasks: [max_tasks]ane_tasks.Task = undefined;
+    const ntasks = try ane_tasks.splitH14Tasks(stream, &tasks);
     if (ntasks == 0) return Error.BadLayout;
     if (ntasks != task_count) return Error.BadLayout;
     if (first_task != tasks[0].words * 4) return Error.BadLayout;
 
-    const derived = try deriveRefs(gpa, stream, tasks[0..ntasks], io.items);
+    const derived = try ane_tasks.deriveRefs(gpa, stream, tasks[0..ntasks], io.items);
     errdefer gpa.free(derived.refs);
     var scratch_io_index: ?usize = null;
-    // The scratch entry fires whenever any ref names scratch_bufid — via a
-    // cross-task merge or a slot the extents rule resolved to scratch.
+    // The scratch entry fires whenever any ref names scratch_bufid (cross-task merge or an extents-rule scratch slot).
     var any_scratch = derived.scratch_used;
     for (derived.refs) |r| {
         if (r.tag == scratch_bufid) {
@@ -584,9 +146,7 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
     if (any_scratch) scratch_io_index = io.items.len;
 
     if (scratch_io_index) |_| {
-        // The merge fired: size the scratch BO from the BAR-ref extents at
-        // the merged slot, floored by the header's declared tiles[3], plus
-        // a guard page for kernel reads past end.
+        // Merge fired: scratch BO = BAR-ref extents at the merged slot, floored by tiles[3], plus a guard page.
         var scratch_slot: u32 = undefined;
         var found = false;
         for (derived.refs) |r| {
@@ -597,7 +157,7 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
             }
         }
         if (!found) return Error.BadLayout;
-        var scratch_bytes = scratchSizeBytes(stream, tasks[0..ntasks], scratch_slot, io.items[input_count].size);
+        var scratch_bytes = ane_tasks.scratchSizeBytes(stream, tasks[0..ntasks], scratch_slot, io.items[input_count].size);
         const declared: u64 = @as(u64, le32(d, 0x28 + 3 * 4)) << tile_unit_shift;
         if (declared > scratch_bytes) scratch_bytes = declared;
         scratch_bytes += 0x4000;
@@ -619,8 +179,7 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
     putLe32(gen, 0x204, @intCast(io.items.len));
     for (io.items, 0..) |e, k| {
         const at = 0x208 + 0x30 * k;
-        // Scratch resolves as an input-side buffer (validateCall only
-        // checks id!=2/3 and id uniqueness).
+        // Scratch resolves as an input-side buffer (validateCall only checks id != 2/3 and id uniqueness).
         const type_field: u32 = switch (e.kind) {
             .scratch => 0,
             .input => 0,
@@ -645,8 +204,7 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
     errdefer gpa.free(desc);
     @memcpy(desc, stream);
 
-    // Operation section: u32 tot + N 0x40c-byte records; type 0 kernel op
-    // with tdCount 0 short-circuits the kernel-ref resolver (fw135 0x48904).
+    // Operation section: u32 tot + N 0x40c-byte records; tdCount 0 short-circuits the ref resolver (fw135 0x48904).
     const oper = try gpa.alloc(u8, @intCast(4 + 0x40c));
     errdefer gpa.free(oper);
     @memset(oper, 0);
@@ -657,8 +215,7 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
         putLe32(oper, 0x10 + 8 * j + 4, r.tag);
     }
 
-    // Procedure section: mirrors the h14conv procedure.bin (load-proven);
-    // record +4 = 3 is eCSneCmdProgramProcedureContentType_3.
+    // Procedure section: mirrors the h14conv procedure.bin; record +4 = eCSneCmdProgramProcedureContentType_3.
     const proc = try gpa.alloc(u8, 0x38);
     errdefer gpa.free(proc);
     @memset(proc, 0);
@@ -671,9 +228,8 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
     putLe32(proc, 0x30, 0xffffffff);
     putLe32(proc, 0x34, 4);
 
-    // tdprop: one segment covering the whole descriptor, blockNbr from the
-    // firmware block walk (must match, fw135 0x48798).
-    const blocks = try tdpropBlockCount(desc);
+    // tdprop: one segment over the whole descriptor; blockNbr from the firmware block walk (fw135 0x48798).
+    const blocks = try ane_tasks.tdpropBlockCount(desc);
     if (blocks == 0) return Error.BadLayout;
     const tdp = try gpa.alloc(u8, 40);
     errdefer gpa.free(tdp);
@@ -698,9 +254,7 @@ pub fn parse(gpa: std.mem.Allocator, anec: []const u8) Error!Model {
     };
 }
 
-/// The driver's PROG_LOAD dedup key (ane_t6021_rtclient_main.c): SHA-256 of
-/// {u64 id, u64 size, bytes} per section, sections in ascending id order.
-/// The caller may pass sections in any order; duplicates refuse.
+/// The PROG_LOAD dedup key: SHA-256 of {u64 id, u64 size, bytes} per section, ascending id order; duplicates refuse.
 pub fn digest(gpa: std.mem.Allocator, sections: []const Section) Error![32]u8 {
     if (sections.len == 0) return Error.BadLayout;
     const sorted = try gpa.dupe(Section, sections);
@@ -750,9 +304,7 @@ fn expectDigest(comptime want_hex: []const u8, d: [32]u8) !void {
     try std.testing.expectEqualSlices(u8, &want, &d);
 }
 
-// Digest pinning: values produced by libane ane_m2_program_build +
-// ane_m2_program_digest on the same fixture bytes (verified 2026-12-04,
-// libane.a at omarchy-ane 91d051c).
+// Digest pinning: libane ane_m2_program_build + ane_m2_program_digest output on the same bytes (omarchy-ane 91d051c).
 test "digest matches libane on the add fixture" {
     const a = std.testing.allocator;
     var m = try parse(a, add_fixture);
@@ -796,8 +348,7 @@ test "round trip: add fixture io binds and section shapes" {
     try std.testing.expectEqual(@as(u32, 4), m.refs[1].tag);
     try std.testing.expectEqual(@as(u32, 6), m.refs[2].slot);
     try std.testing.expectEqual(@as(u32, 6), m.refs[2].tag);
-    // Section ids ascending and payload shapes match the libane build
-    // (order: generic, kernel, descriptor, operation, procedure, tdprop).
+    // Section ids ascending; shapes match libane (generic, kernel, descriptor, operation, procedure, tdprop).
     for (m.sections, 0..) |s, i| try std.testing.expectEqual(section_ids[i], s.id);
     const want_sizes = [_]usize{ 664, 16384, 260, 1040, 56, 40 };
     for (m.sections, want_sizes) |s, want| try std.testing.expectEqual(want, s.bytes.len);
@@ -829,10 +380,9 @@ test "round trip: island select-runtime scratch merge shape" {
 
 test "truncated anec refuses" {
     const a = std.testing.allocator;
-    try std.testing.expectError(Error.Truncated, parse(a, add_fixture[0..header_size - 1]));
+    try std.testing.expectError(Error.Truncated, parse(a, add_fixture[0 .. header_size - 1]));
     try std.testing.expectError(Error.Truncated, parse(a, add_fixture[0..3]));
-    // A record header whose payload runs past its task: inflate the first
-    // task's declared word count (stream bytes 16.., words at +2).
+    // A record header whose payload runs past its task: inflate task 0's word count (stream bytes 16.., words at +2).
     var bad = try a.dupe(u8, add_fixture);
     defer a.free(bad);
     std.mem.writeInt(u16, bad[header_size + 16 + 2 ..][0..2], 0x7ff, .little);
@@ -880,5 +430,5 @@ test "digest frames sections in ascending id order and refuses duplicates" {
     try std.testing.expectEqualSlices(u8, &want, &d1);
     // Empty and duplicate sections refuse.
     try std.testing.expectError(Error.BadLayout, digest(a, &[_]Section{ .{ .id = 1, .bytes = &one }, .{ .id = 1, .bytes = &one } }));
-    try std.testing.expectError(Error.BadLayout, digest(a, &[_]Section{ .{ .id = 1, .bytes = &.{} } }));
+    try std.testing.expectError(Error.BadLayout, digest(a, &[_]Section{.{ .id = 1, .bytes = &.{} }}));
 }
