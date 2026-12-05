@@ -28,6 +28,7 @@ test "Inkling 2 Small's config.json parses: 48 layers, 8 global, 384 experts, 8 
     try t.expectEqual(config.Heads{ .q = 48, .kv = 8, .dim = 128 }, c.text.local);
     try t.expectEqual(@as(u32, 1024), c.text.window);
     try t.expectEqual(@as(u32, 16), c.text.d_rel);
+    try t.expectEqual(@as(u32, 8192), c.text.log_floor);
     try t.expectEqual(@as(u32, 6), c.text.block);
     try t.expectEqual(@as(u32, 384), c.text.experts);
     try t.expectEqual(@as(u32, 8), c.text.topk);
