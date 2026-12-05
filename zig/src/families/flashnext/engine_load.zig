@@ -518,7 +518,8 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         e.gate = try @import("gate.zig").init(r, tau, m.mtp.ids_n, width);
         std.log.info("flash next: gated lanes, up to {d} rows while the drafts' probability stays >= {d}", .{ width, tau });
     };
-    if (r.tp == null and m.has_mtp) if (platform.c.getenv("FZ_TREE")) |v| { // dev: a,b (the branch from FZ_FEED) or a,k,sib (head siblings)
+    // dev: a,b (the branch from FZ_FEED) or a,k,sib (head siblings)
+    if (r.tp == null and m.has_mtp) if (platform.c.getenv("FZ_TREE")) |v| {
         var it = std.mem.tokenizeScalar(u8, std.mem.span(v), ',');
         const a = try std.fmt.parseInt(usize, it.next() orelse "0", 10);
         const b = try std.fmt.parseInt(usize, it.next() orelse "0", 10);
