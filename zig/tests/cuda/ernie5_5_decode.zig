@@ -35,14 +35,27 @@ fn lanesRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, cases: []const Cas
     return out;
 }
 
-/// One stream: its prompt in the server's prefill steps of `max_rows` (null: addStream), a kept state when `saved`.
-fn oneRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, c: Case, max_rows: ?u32, saved: ?*anyopaque) !struct { out: []u32, failed: bool, cached: u32 } {
+/// The prompt cache in small: the stream's state at the pass's mark.
+const Keeper = struct {
+    kb: *ernie.backend.Ernie,
+    saved: ?*ernie.snap.Saved = null,
+
+    fn at(ptr: *anyopaque, s: *lanes.Stream, pos: u32) void {
+        const k: *Keeper = @ptrCast(@alignCast(ptr));
+        k.saved = k.kb.save(s, pos) catch null;
+    }
+};
+const marks = [_]u32{1000};
+
+/// One stream: its prompt in prefill steps of `max_rows` (null: addStream), from `saved` at `at`, `keeper` at the mark.
+fn oneRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, c: Case, max_rows: ?u32, saved: ?*anyopaque, at: u32, keeper: ?*Keeper) !struct { out: []u32, failed: bool, cached: u32 } {
     var cfg = try lanes.Config.init(gpa, kb.facts(), 1, 0);
     defer cfg.deinit(gpa);
     var clock: lanes.fake.FixedClock = .{};
     var engine = lanes.Engine.init(gpa, &cfg, kb.backend(), clock.clock());
     defer engine.deinit();
-    var s = try lanes.Stream.init(gpa, .{ .id = "e", .prompt = c.prompt, .max_new = drawn, .sampling = c.sampling, .drafts = false, .reuse = .{ .saved = saved, .at = if (saved != null) 1000 else 0 } });
+    const hook: ?lanes.stream.MarkHook = if (keeper) |k| .{ .ptr = k, .at = Keeper.at } else null;
+    var s = try lanes.Stream.init(gpa, .{ .id = "e", .prompt = c.prompt, .max_new = drawn, .sampling = c.sampling, .drafts = false, .reuse = .{ .saved = saved, .at = at, .marks = if (keeper != null) &marks else &.{}, .hook = hook } });
     defer s.deinit(gpa);
     if (max_rows) |rows| {
         var first = true;
@@ -147,12 +160,26 @@ pub fn run(gpu: check.Gpu) !void {
     }
     std.debug.print("ernie5_5-decode: greedy {any}; sampled {any}; four together {any} {any} {any} {any}\n", .{ plain, s1, together[0], together[1], together[2], together[3] });
     try check.expect(differ == 0, "ernie5_5-decode: {d} of 4 streams run together differ from their runs alone", .{differ});
-    // the server's prefill steps, 100 prompt rows a chunk, then a kept state that cannot be restored (no snapshots)
-    const stepped = try oneRun(a, &kb, .{ .prompt = long }, 100, null);
+    // the server's prefill steps, 100 prompt rows a chunk
+    const stepped = try oneRun(a, &kb, .{ .prompt = long }, 100, null, 0, null);
     try check.expect(std.mem.eql(u32, stepped.out, plain), "ernie5_5-decode: the prompt in prefill steps draws {any}, not {any}", .{ stepped.out, plain });
-    var dummy: u8 = 0;
-    const resumed = try oneRun(a, &kb, .{ .prompt = long, .sampling = sampled }, null, &dummy);
-    try check.expect(resumed.failed and resumed.cached == 0 and std.mem.eql(u32, resumed.out, s1), "ernie5_5-decode: a kept state: failed {}, cached {d}, draws {any}", .{ resumed.failed, resumed.cached, resumed.out });
+    // a kept prefix: the pass cut and saved at its mark (1,000), a request resumed there, and one whose `at` misses
+    var kept_differ: usize = 0;
+    for ([_]*ernie.backend.Ernie{ &kb, &kv, &kp }) |b| {
+        var keeper: Keeper = .{ .kb = b };
+        const keeping = try oneRun(a, b, .{ .prompt = long, .sampling = sampled }, null, null, 0, &keeper);
+        try check.expect(keeper.saved != null, "ernie5_5-decode: no state kept at the mark", .{});
+        const ks = keeper.saved.?;
+        defer ernie.snap.drop(gpu.gpa, ks);
+        const resumed = try oneRun(a, b, .{ .prompt = long, .sampling = sampled }, null, ks, 1000, null);
+        const missed = try oneRun(a, b, .{ .prompt = long, .sampling = sampled }, null, ks, 999, null);
+        const greedy_resumed = try oneRun(a, b, .{ .prompt = long }, 100, ks, 1000, null);
+        kept_differ += @intFromBool(keeping.failed or !std.mem.eql(u32, keeping.out, s1));
+        kept_differ += @intFromBool(resumed.failed or resumed.cached != 1000 or !std.mem.eql(u32, resumed.out, s1));
+        kept_differ += @intFromBool(!missed.failed or missed.cached != 0 or !std.mem.eql(u32, missed.out, s1));
+        kept_differ += @intFromBool(greedy_resumed.failed or greedy_resumed.cached != 1000 or !std.mem.eql(u32, greedy_resumed.out, plain));
+    }
+    try check.expect(kept_differ == 0, "ernie5_5-decode: {d} of 12 kept-prefix runs differ from the fresh ones or miscount", .{kept_differ});
     mp.shufflePages(5);
     const on_pages = try lanesRun(a, &kp, &cases);
     var paged_differ: usize = 0;
@@ -183,5 +210,5 @@ pub fn run(gpu: check.Gpu) !void {
     std.debug.print("ernie5_5-decode: copied drafts accepted greedy {d} of {d}, sampled {d} of {d}\n", .{ accepted[0], offered[0], accepted[1], offered[1] });
     try check.expect(copy_differ == 0 and plain_drafted == 0, "ernie5_5-decode: with copied drafts {d} of 6 runs differ from \"draft\": false (which drafted {d})", .{ copy_differ, plain_drafted });
     try check.expect(accepted[0] > 0, "ernie5_5-decode: no copied draft accepted greedy ({d} offered)", .{offered[0]});
-    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw the same and leave it idle; the prompt in prefill steps of 100 rows draws the same, and a kept state is refilled from 0 (reuse_failed) to the same draws; with the lane core's copied drafts in windows of up to {d} rows, greedy and sampled, unsplit, on two virtual ranks and on pages, the draws equal \"draft\": false's, {d} greedy copies accepted", .{ w.config.vocab, drawn, kb.facts().exact_width, accepted[0] });
+    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw the same and leave it idle; the prompt in prefill steps of 100 rows draws the same, a pass saved at its mark (1,000) and requests resumed there (cached 1,000, sampled and greedy in prefill steps) draw as fresh ones, and one whose position misses refills from 0, unsplit, on two virtual ranks and on pages; with the lane core's copied drafts in windows of up to {d} rows, greedy and sampled, unsplit, on two virtual ranks and on pages, the draws equal \"draft\": false's, {d} greedy copies accepted", .{ w.config.vocab, drawn, kb.facts().exact_width, accepted[0] });
 }
