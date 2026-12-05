@@ -26,6 +26,42 @@
       "input": "Two active BF16 entries are both +1 or both -1 by row. Each FP16 weight row has +(1+2^-10) and -1, or the signs reversed. Other entries are zero.",
       "stored_fp16": "4096/4096 outputs equal the expected signed 2^-10.",
       "prerounded_bf16_control": "4096/4096 outputs equal zero when the same weights round to BF16 before projection."
+    },
+    "host_registry_checks": {
+      "commit": "8721799cbab2ac78c8a4a160e07783e945037beb",
+      "command": "zig build test-kernel-contract test-cuda-host",
+      "steps_succeeded": 618,
+      "tests_passed": 12551,
+      "tests_skipped": 54,
+      "tests_failed": 0
+    },
+    "os": "Ubuntu 24.04.5 LTS on aarch64",
+    "exllamav3_repository": "https://github.com/turboderp-org/exllamav3",
+    "kernel_contract_commit": "53c1268e0115ed4c50a703dffa551843b149e270",
+    "final_regression_binary_sha256": "284663a84cbf1b3bcc054f2b127be505819e01a4a881eb0574bc9217720e2b5d",
+    "published_checkpoint": "aakaashj/Qwen4-35B-A3B-EXL3-5.05bpw",
+    "published_revision": "2051079cddaca365d54f69fd8a4e53ee4eabbbd9",
+    "router_input_to_top_k": {
+      "TensorFold": "BF16 logits",
+      "ExLlamaV3": "FP32 logits",
+      "reference_source": "https://github.com/turboderp-org/exllamav3/blob/56e52987512477e61531ea52b9faaf2b885b0f8f/exllamav3/architecture/qwen4_exp.py#L280-L300",
+      "cuda_source": "https://github.com/aakaash9/TensorFold/blob/d8be5c5fe4969e67b3194fcd6a5b159848dd9335/zig/src/families/qwen4/cuda_exl3.zig#L103-L111",
+      "evidence": "Source configuration. The qualifying run did not capture per-layer expert choices."
+    },
+    "cuda_logit_replay": {
+      "command": "tf-cuda-test qwen4-exl3-logits",
+      "positions": 25,
+      "logits_per_position": 248320,
+      "total_logits": 6208000,
+      "compared_as": "raw BF16 bytes",
+      "all_identical_to_original_cuda_capture": true,
+      "exit_status": 0,
+      "sha256": {
+        "arithmetic.bf16": "feb5b94eb11dc968de03846d148b73090e62fdc7abc276a5611880a5183d4e1f",
+        "geography.bf16": "3275940a8b8f4c8668300e9317967ce5138b58af453e8b8068a02e7b24a5e9fe",
+        "retrieval.bf16": "18278638b529027e87e6555e0ebf1850982082ac64929a661e2439680010a253",
+        "code.bf16": "d6cc1c834b58690f1156f504216fde5545fcd32ac3306e2e1e6bc075bb76d13a"
+      }
     }
   },
   "same_checkpoint_fidelity": {
@@ -367,6 +403,32 @@
           "logit": 24.75
         }
       }
+    },
+    "reference_rounded_only_at_output_to_bf16": {
+      "arithmetic": {
+        "top1_equal": 3,
+        "positions": 3,
+        "max_abs_error": 0.03125
+      },
+      "geography": {
+        "top1_equal": 2,
+        "positions": 2,
+        "max_abs_error": 0.046875
+      },
+      "retrieval": {
+        "top1_equal": 8,
+        "positions": 8,
+        "max_abs_error": 0.0625
+      },
+      "code": {
+        "top1_equal": 12,
+        "positions": 12,
+        "max_abs_error": 0.0625,
+        "position_5_logits_after_rounding": {
+          "760": 25.0,
+          "63": 24.125
+        }
+      }
     }
   },
   "checkpoint_regressions": {
@@ -443,7 +505,8 @@
           264
         ]
       },
-      "passed": true
+      "passed": true,
+      "confirmed_on_kernel_contract_commit": true
     },
     "TFP6": {
       "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Micro-2.00bpw",
@@ -518,7 +581,8 @@
           18
         ]
       },
-      "passed": true
+      "passed": true,
+      "confirmed_on_kernel_contract_commit": true
     }
   },
   "long_retrieval": [
@@ -546,7 +610,25 @@
     },
     {
       "target": 1048064,
-      "status": "pending"
+      "key": "COBALT-7391",
+      "reply": "COBALT-7391",
+      "prompt_tokens": 1048064,
+      "exact_text": true,
+      "recovered": true,
+      "finish": "stop",
+      "seconds": 7133.128,
+      "usage": {
+        "prompt_tokens": 1048064,
+        "completion_tokens": 9,
+        "total_tokens": 1048073,
+        "prompt_tokens_details": {
+          "cached_tokens": 16
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "passed": true
     }
   ]
 }
