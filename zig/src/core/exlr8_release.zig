@@ -5,9 +5,12 @@ const Io = std.Io;
 
 /// Where the release publishes the hash of a file given relative to the root (experts/... or dense/...).
 pub fn hashPath(buf: []u8, rel: []const u8) ![]const u8 {
+    if (std.mem.indexOf(u8, rel, "..") != null or std.fs.path.isAbsolute(rel)) return error.NotAnExlr8File;
     const base = std.fs.path.basename(rel);
     if (std.mem.startsWith(u8, rel, "experts/")) return std.fmt.bufPrint(buf, "hashes/{s}.sha256", .{base});
     if (std.mem.startsWith(u8, rel, "dense/")) return std.fmt.bufPrint(buf, "hashes/dense/{s}.sha256", .{base});
+    if (std.mem.startsWith(u8, rel, "manifests/") or std.mem.startsWith(u8, rel, "index-slices/"))
+        return std.fmt.bufPrint(buf, "hashes/{s}.sha256", .{rel});
     return error.NotAnExlr8File;
 }
 
@@ -18,6 +21,7 @@ pub fn parsePublished(text: []const u8) !Published {
     const hex = it.next() orelse return error.BadExlr8Hash;
     const size = it.next() orelse return error.BadExlr8Hash;
     var p: Published = .{ .sha256 = undefined, .size = std.fmt.parseInt(u64, size, 10) catch return error.BadExlr8Hash };
+    if (it.next() != null) return error.BadExlr8Hash;
     if (hex.len != 64) return error.BadExlr8Hash;
     _ = std.fmt.hexToBytes(&p.sha256, hex) catch return error.BadExlr8Hash;
     return p;
@@ -55,7 +59,7 @@ test "published hash lines and their paths parse; anything else is refused" {
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("hashes/exlr8-layer-040.k3.safetensors.sha256", try hashPath(&buf, "experts/exlr8-layer-040.k3.safetensors"));
     try std.testing.expectEqualStrings("hashes/dense/exlr8-vocab.safetensors.sha256", try hashPath(&buf, "dense/exlr8-vocab.safetensors"));
-    try std.testing.expectError(error.NotAnExlr8File, hashPath(&buf, "manifests/exlr8-manifest-home.json"));
+    try std.testing.expectEqualStrings("hashes/manifests/exlr8-manifest-qh225.safetensors.sha256", try hashPath(&buf, "manifests/exlr8-manifest-qh225.safetensors"));
     const p = try parsePublished("4326bf6b023d5ae27e981ff0e62f7f3f7d3aa6bbc1ad54bac6754f838d118a1f 13303812\n");
     try std.testing.expectEqual(@as(u64, 13303812), p.size);
     try std.testing.expectEqual(@as(u8, 0x43), p.sha256[0]);
