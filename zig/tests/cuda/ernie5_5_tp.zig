@@ -116,6 +116,7 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     const load_ms = @divTrunc(t0.durationTo(std.Io.Clock.awake.now(gpu.io)).nanoseconds, 1_000_000);
     var k = try ernie.model.Kernels.load(gpu.d, (try gpu.ctx.capability()) / 10);
     defer k.unload();
+    if (w.tfq6Layers() > 0) try k.withTfq6(gpu.d, rows * w.config.moe.topk); // a folder with moe_L{NN}.tffp6
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
     var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, false);
