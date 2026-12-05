@@ -126,7 +126,7 @@ pub fn load(a: Allocator, io: std.Io, dir: []const u8, layer: usize, devs: []Dev
     }
 }
 
-pub fn forward(d: *Dev, weights: Weights, s: Scratch, picks: *anyopaque, probabilities: *anyopaque, x: *anyopaque, out: *anyopaque, rows: u32, first: i32, count: i32) !void {
+pub fn forward(d: *Dev, weights: Weights, s: Scratch, picks: *anyopaque, x: *anyopaque, rows: u32, first: i32, count: i32) !void {
     const k = d.tfq.?;
     for (0..3) |i| {
         const role: u32 = @intCast(i);
@@ -134,7 +134,6 @@ pub fn forward(d: *Dev, weights: Weights, s: Scratch, picks: *anyopaque, probabi
         try d.launch(k.prepare, .{ .x = if (role == 2) 4 else 16, .y = rows * 9 }, .{ weights.data, weights.table, picks, input, s.codes, s.scales, first, count, role });
         try d.launch(k.project, .{ .x = if (role == 2) 16 else 4, .y = rows * 9 }, .{ weights.data, weights.table, picks, s.codes, s.scales, s.gate, s.activation, s.down, first, count, role });
     }
-    try d.launch(k.sum, .{ .x = 16, .y = rows }, .{ s.down, probabilities, out });
 }
 
 // Hugging Face LFS SHA-256 at 76b5c11840f0abd833ff81c7cdd431837a848249.
