@@ -119,3 +119,36 @@ test "Qwen4 native numeric: every prompt cut, saved state, concurrent stream and
     const retry = try f.run(left, tokens);
     try t.expectEqualSlices(u16, baseline, retry);
 }
+
+test "Qwen4 native numeric: PLE stages one complete window per independent stream" {
+    var f = try Fixture.open();
+    defer f.deinit();
+    const left = try f.e.lease();
+    const right = try f.e.lease();
+    var tokens: [16]u32 = undefined;
+    for (&tokens, 0..) |*token, i| token.* = f.doc.value.tokens[i % f.doc.value.tokens.len];
+    for ([_]usize{ 1, 2, 8, 12, 16 }) |count| {
+        try left.state.reset();
+        f.b.writes = 0;
+        _ = try f.run(left, tokens[0..count]);
+        try t.expectEqual(count * f.e.c.streams + f.e.c.ple_count, f.b.writes);
+        try f.e.keep(left, count);
+    }
+    try left.state.reset();
+    const first = try f.run(left, tokens[0..3]);
+    try f.e.keep(left, 3);
+    const second = try f.run(right, tokens[3..8]);
+    try f.e.keep(right, 5);
+    try left.state.reset();
+    try right.state.reset();
+    const together = try f.arena.allocator().alloc(u16, 8 * f.e.c.vocab);
+    var problem: cfg.Problem = .{};
+    f.b.writes = 0;
+    try f.e.forward(&.{
+        .{ .state = &left.state, .tokens = tokens[0..3] },
+        .{ .state = &right.state, .tokens = tokens[3..8] },
+    }, Capture{ .out = together }, &problem);
+    try t.expectEqual(8 * f.e.c.streams + 2 * f.e.c.ple_count, f.b.writes);
+    try t.expectEqualSlices(u16, first, together[0..first.len]);
+    try t.expectEqualSlices(u16, second, together[first.len..]);
+}

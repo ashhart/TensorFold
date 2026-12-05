@@ -253,15 +253,15 @@ pub fn Ops(comptime G: type) type {
             @memset(tail, @intCast(c.ple_eos));
             const kept = @min(tail.len, history.len);
             @memcpy(tail[tail.len - kept ..], history[history.len - kept ..]);
-            const row = try o.host.alloc(u16, width);
+            const row = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, c.ple_dim));
             defer o.host.free(row);
             for (tokens, 0..) |token, r| {
                 try w.policy.step(tail, token, ids);
                 for (ids, 0..) |id, j| {
-                    try o.model.weights.lookup(w.table, id, row, o.problem);
-                    try o.scratch.backend.write(embedding.buffer, embedding.offset + ((r + offset) * c.ple_dim + j * width) * 2, std.mem.sliceAsBytes(row));
+                    try o.model.weights.lookup(w.table, id, row[r * c.ple_dim + j * width ..][0..width], o.problem);
                 }
             }
+            try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(row));
         }
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
