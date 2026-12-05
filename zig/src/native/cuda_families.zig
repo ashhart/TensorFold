@@ -15,7 +15,7 @@ const qwen3 = @import("qwen3_cuda");
 const inkling2 = @import("inkling2");
 
 /// CUDA families provide metadata, open their lane backend and explain their refusals.
-pub const registry = .{ nemotron.native, nemotron.omni, nemotron.transcribe, glm.native, glm.native_dsa, minimax.native, qwen35.native, qwen35.native_moe, qwen35.native_loop, flashnext.native, kolibri1.native, gemma4.native, gemma4.native31, spark25.native, dory.native, @import("dots_mocr_cuda").native, @import("muse_spark").native, @import("hy4_flash_fp8").native, @import("ricursive_cuda").tp2.native, @import("ricursive_cuda").native, @import("lfm3_cuda").native, @import("lfm2_moe_cuda").native, inkling2.native };
+pub const registry = .{ nemotron.native, nemotron.omni, nemotron.transcribe, glm.native, glm.native_dsa, minimax.native, qwen35.native, qwen35.native_moe, qwen35.native_loop, flashnext.native, kolibri1.native, gemma4.native, gemma4.native31, spark25.native, dory.native, @import("dots_mocr_cuda").native, @import("muse_spark").native, @import("hy4_flash_fp8").native, @import("ricursive_cuda").tp2.native, @import("ricursive_cuda").native, @import("lfm3_cuda").native, @import("lfm2_moe_cuda").native, inkling2.native, inkling2.native_exl3 };
 /// Model types the CUDA opener also takes (`cuda_also_model_types`): listed after the families, with their formats.
 const aliases: usize = blk: {
     var n: usize = 0;
@@ -62,8 +62,9 @@ pub const families: []const api.Family = blk: {
 test "every registered family and d1's decision engine are listed for capabilities" {
     try std.testing.expectEqual(@as(usize, metadata_count + 6 + aliases), families.len);
     try std.testing.expectEqualStrings("nemotron_h", families[0].model_type);
-    try std.testing.expectEqualStrings("lfm2_moe", families[metadata_count - 2].model_type);
-    try std.testing.expectEqualStrings("inkling2_loop", families[metadata_count - 1].model_type);
+    try std.testing.expectEqualStrings("lfm2_moe", families[metadata_count - 3].model_type);
+    try std.testing.expectEqualStrings("inkling2_loop", families[metadata_count - 2].model_type);
+    try std.testing.expectEqualStrings("inkling2", families[metadata_count - 1].model_type);
     try std.testing.expectEqualStrings("lfm2_vl", families[metadata_count].model_type);
     try std.testing.expectEqualStrings("qwen4", families[metadata_count + 2].model_type);
     try std.testing.expectEqualStrings("qwen4_text", families[metadata_count + 3].model_type);

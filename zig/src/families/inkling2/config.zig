@@ -127,7 +127,7 @@ pub const Vision = struct {
 };
 
 /// Checkpoint quantization declared by config.json: official ModelOpt NVFP4 or an EXL3 pack.
-pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1 };
+pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, exl3 };
 
 pub const Config = struct {
     text: Text,
@@ -400,7 +400,27 @@ fn parseMtp(o: std.json.ObjectMap, t: *const Text, why: *Why) !Mtp {
     return m;
 }
 
-/// Quantization in config.json must be ModelOpt NVFP4 or, on Inkling 2 Small, kortexa-inkling2-exl3-v1.
+/// A standard EXL3 pack's codebook as this family loads it: mcg, or mul1 from exllamav3 1.x; null for any other.
+pub fn exl3Book(q: std.json.ObjectMap) ?enum { mul1, mcg } {
+    const book = text(q, "codebook") orelse return null;
+    if (std.mem.eql(u8, book, "mcg")) return .mcg;
+    if (!std.mem.eql(u8, book, "mul1")) return null;
+    const version = text(q, "version") orelse return null;
+    return if (version1x(version)) .mul1 else null;
+}
+
+/// Whether `v` has the shape of an exllamav3 1.x version: "1." then dot-separated numbers, no suffix.
+fn version1x(v: []const u8) bool {
+    if (!std.mem.startsWith(u8, v, "1.")) return false;
+    var it = std.mem.splitScalar(u8, v[2..], '.');
+    while (it.next()) |part| {
+        if (part.len == 0) return false;
+        for (part) |ch| if (!std.ascii.isDigit(ch)) return false;
+    }
+    return true;
+}
+
+/// Quantization in config.json must be ModelOpt NVFP4, standard EXL3, or, on Inkling 2 Small, kortexa-inkling2-exl3-v1.
 fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
     const v = o.get("quantization_config") orelse return .modelopt_nvfp4;
     const q = if (v == .object) v.object else {
@@ -424,13 +444,19 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
             why.set("quantization_config: Inkling 2 Mini EXL3 format must be inkling2-mini-exl3-v1 or inkling2-mini-exl3-v2", .{});
             return error.Quant;
         }
+        // a standard pack: its codebook and version here, and again by exl3.admit when the weights open
+        if (q.get("format") == null) {
+            if (exl3Book(q) != null) return .exl3;
+            why.set("quantization_config: a standard EXL3 pack needs codebook mcg, or mul1 from exllamav3 1.x", .{});
+            return error.Quant;
+        }
         why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
         return error.Quant;
     }
     const ok = std.ascii.eqlIgnoreCase(method, "modelopt") and
         std.ascii.eqlIgnoreCase(text(q, "quant_algo") orelse "", "NVFP4");
     if (!ok) {
-        why.set("quantization_config: the loader reads ModelOpt NVFP4 experts (MXFP8 layers follow from their tensors)", .{});
+        why.set("quantization_config: the loader reads ModelOpt NVFP4 experts or an EXL3 pack", .{});
         return error.Quant;
     }
     return .modelopt_nvfp4;

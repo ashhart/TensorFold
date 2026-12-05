@@ -49,6 +49,10 @@ const allowed = [_]Site{
     .{ .path = "zig/src/hip/comm/group.zig", .func = "join", .why = .authenticated },
     // GLM's check tools: cuda_rank_meet.meet runs tp_watch.start (TF_RANK_SECRET_FILE) before its opener reaches NCCL
     .{ .path = "zig/src/families/glm/cuda_rank_meet.zig", .func = "open", .why = .authenticated },
+    // Inkling 2: tp_watch.start at native.open, then rank 0's id over the proven lines
+    .{ .path = "zig/src/families/inkling2/native.zig", .func = "openRank", .why = .authenticated },
+    // Inkling 2's engine checks: tp_watch.start, then tp_group.Group.open, as the server's ranks
+    .{ .path = "zig/src/families/inkling2/engine_main.zig", .func = "main", .why = .authenticated },
     // the CUDA runner's Flash Next rank check: a wire.Link with the public .none key, which rank_auth keeps on one host
     .{ .path = "zig/tests/cuda/flashnext_rank_tests.zig", .func = "run", .why = .authenticated },
     // wrappers: each caller is listed above or below

@@ -11,7 +11,7 @@ pub const Caps = struct { gate: f32, up: f32 };
 /// The least and most half-bit widths (k2) among a layer's expert tensors, as the loader read them.
 pub const Bits = struct { lo: u32, hi: u32 };
 
-/// Calls of at least this many rows take 32-member items on core's wide kernel (64 columns a block).
+/// Rows from which a mul1 call takes 32-member items on core's wide kernel; mcg keeps 16-member items at every count.
 pub const wide_from = 512;
 
 /// Core's experts module and the plan kernels of the shared experts image.
@@ -66,12 +66,12 @@ fn planAt(l: ex.Layer, sc: ex.Scratch) grouped.Plan {
 /// exl3_experts.Experts.runWith on core's item plan, with the softcaps as act_mode 3.
 pub fn run(e: *const Kernels, s: cuda.Stream, l: ex.Layer, caps: Caps, bits: Bits, x: u64, x_stride: usize, x_dtype: ex.DType, pick: u64, wts: u64, rows: usize, out: u64, sc: ex.Scratch) !void {
     if (rows < 1 or rows > sc.rows or sc.slots < 1 or sc.slots > 32) return error.BadExperts;
-    if (l.experts < 1 or l.experts > 512 or l.codebook != .mul1 or l.gu_stride != 0) return error.BadExperts;
+    if (l.experts < 1 or l.experts > 512 or (l.codebook != .mul1 and l.codebook != .mcg) or l.gu_stride != 0) return error.BadExperts;
     if (bits.lo < 2 or bits.hi > 16 or bits.lo > bits.hi) return error.BadExpertBits; // core decodes 1 to 8 bits
     var c = l;
     c.act_mode = 3;
     c.caps = .{ caps.gate, caps.up };
-    const it: ex.Items = .{ .router = &e.router, .plan = planAt(l, sc), .tile = if (rows >= wide_from) 32 else 16, .reject_invalid = true };
+    const it: ex.Items = .{ .router = &e.router, .plan = planAt(l, sc), .tile = if (rows >= wide_from and l.codebook == .mul1) 32 else 16, .reject_invalid = true };
     try e.main.runWith(s, c, x, x_stride, x_dtype, pick, wts, rows, out, sc, 0, it);
 }
 
@@ -80,6 +80,11 @@ test "experts: Inkling's expert shapes have built tiles (gate/up 4608 -> 2304 wh
     try std.testing.expectEqual(@as(u32, 4), try ex.plan(4608, 1152, true));
     _ = try ex.plan(2304, 4608, false);
     _ = try ex.plan(1152, 4608, false);
+    // TP=4 in 128-column blocks: 18 blocks as 5, 5, 4, 4 (640, 640, 512, 512 columns)
+    for ([_]usize{ 640, 512 }) |w| {
+        try std.testing.expectEqual(@as(u32, 4), try ex.plan(4608, w, true));
+        _ = try ex.plan(w, 4608, false);
+    }
     // the wide kernel's 64 columns and the rows kernel's 128 divide a rank's 1152 and the 4608 width
     try std.testing.expect(1152 % 128 == 0 and 4608 % 128 == 0);
 }
@@ -122,6 +127,6 @@ test "experts: run refuses a call or layer its kernels do not take, before any l
     const caps: Caps = .{ .gate = 0, .up = 0 };
     const four: Bits = .{ .lo = 8, .hi = 8 };
     try std.testing.expectError(error.BadExperts, run(undefined, undefined, l, caps, four, 0, 0, .f16, 0, 0, 5, 0, sc));
-    l.codebook = .mcg;
+    l.codebook = .inst3;
     try std.testing.expectError(error.BadExperts, run(undefined, undefined, l, caps, four, 0, 0, .f16, 0, 0, 4, 0, sc));
 }
