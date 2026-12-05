@@ -396,5 +396,14 @@ test "the remote prefill source fills whole chunks and commits them as remote, n
     try std.testing.expectError(error.ProducerUnreachable, src.fill(&prompt, offer, sink));
     try std.testing.expect(st.aborted and st.committed == null);
     try std.testing.expectEqual(@as(usize, 97), t);
+    // the producer prefills the prefix and its pending token: a prefix may end one short of the prompt
+    st = .{};
+    try std.testing.expectError(error.ProducerUnreachable, src.fill(&prompt, .{ .upto = prompt.len - 1, .provenance = .remote }, sink));
+    try std.testing.expectEqual(prompt.len, t);
+    // a prefix of the whole prompt has no such token and leaves the engine none to draw from: refused, nothing sent
+    st = .{};
+    t = 0;
+    try std.testing.expectError(error.PrefixTooLong, src.fill(&prompt, .{ .upto = prompt.len, .provenance = .remote }, sink));
+    try std.testing.expect(st.aborted and st.committed == null and t == 0);
     try std.testing.expectEqual(@as(?ps.Offer, null), src.offer(prompt[0..40], 0));
 }
