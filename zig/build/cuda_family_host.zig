@@ -23,6 +23,8 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     loop_step.dependOn(&loop_tests.step);
     const looped_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_adapter_test.zig"), .target = host, .imports = &.{.{ .name = "core", .module = mods.core }} }) }));
     const looped_math_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_math_test.zig"), .target = host }) }));
+    const looped_plan_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_plan_test.zig"), .target = host }) }));
+    loop_step.dependOn(&looped_plan_tests.step);
     loop_step.dependOn(&looped_math_tests.step);
     loop_step.dependOn(&looped_tests.step);
     step.dependOn(&looped_tests.step);
