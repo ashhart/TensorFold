@@ -131,6 +131,18 @@ TF_SHARED_DOWN(tf_qmmf_shared16, 16, 64)
 TF_SHARED_DOWN(tf_qmmf_shared32, 32, 64)
 TF_SHARED_DOWN(tf_qmmf_shared64, 64, 64)
 #undef TF_SHARED_DOWN
+#define TF_SHARED_DOWN_FP4(NAME, BM, BN) \
+extern "C" __global__ void __launch_bounds__(128) NAME( \
+        const __nv_bfloat16* x, const unsigned char* w, const uint8_t* bs, float scale, float* out, \
+        int M, int N, int K, int npad, int ldx, int group, int ldy) { \
+    qmmf_body<FP4, BM, BN, 1, 4, 4, true, false, false>( \
+        x, w, bs, scale, out, nullptr, M, N, K, 1, npad, ldx, group, ldy); \
+}
+TF_SHARED_DOWN_FP4(tf_qmmf_shared16_fp4_half, 16, 32)
+TF_SHARED_DOWN_FP4(tf_qmmf_shared16_fp4, 16, 64)
+TF_SHARED_DOWN_FP4(tf_qmmf_shared32_fp4, 32, 64)
+TF_SHARED_DOWN_FP4(tf_qmmf_shared64_fp4, 64, 64)
+#undef TF_SHARED_DOWN_FP4
 
 template <bool F32>
 __global__ void reduce_kernel(const float* __restrict__ part, void* __restrict__ out, long long total, int SK,
@@ -267,6 +279,10 @@ template __global__ void qmmf_kernel<BF16, 64, 64, 1, 4, 4, true, false, true>(c
     template __global__ void qmmf_kernel<MODE, BM, 64, 1, 4, 4, F32, false, true>( \
         const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
         void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
+FUSE_DECODE(FP4, 16, false)
+FUSE_DECODE(FP4, 16, true)
+FUSE_DECODE(FP4, 32, false)
+FUSE_DECODE(FP4, 32, true)
 FUSE_DECODE(MXFP8, 16, false)
 FUSE_DECODE(MXFP8, 16, true)
 FUSE_DECODE(MXFP8, 32, false)
@@ -277,15 +293,18 @@ FUSE_DECODE(BF16, 32, false)
 FUSE_DECODE(BF16, 32, true)
 #undef FUSE_DECODE
 // Prompt tiles retain the same m16n8k16 chains and fused slice boundaries as the 64x64 instances.
-#define BF16_PROMPT(F32, FUSE) \
-    template __global__ void qmmf_kernel<BF16, 128, 128, 2, 4, 3, F32, false, FUSE>( \
+#define MODE_PROMPT(MODE, F32, FUSE) \
+    template __global__ void qmmf_kernel<MODE, 128, 128, 2, 4, 3, F32, false, FUSE>( \
         const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, \
         void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
-BF16_PROMPT(false, false)
-BF16_PROMPT(false, true)
-BF16_PROMPT(true, false)
-BF16_PROMPT(true, true)
-#undef BF16_PROMPT
+#define MODE_PROMPT_ALL(MODE) \
+    MODE_PROMPT(MODE, false, false) MODE_PROMPT(MODE, false, true) \
+    MODE_PROMPT(MODE, true, false) MODE_PROMPT(MODE, true, true)
+MODE_PROMPT_ALL(FP4)
+MODE_PROMPT_ALL(MXFP8)
+MODE_PROMPT_ALL(BF16)
+#undef MODE_PROMPT_ALL
+#undef MODE_PROMPT
 
 // Unsplit K32 needs no inter-slice partial buffer or bulk-copy barrier storage.
 struct PromptK32Tile {
