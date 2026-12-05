@@ -85,17 +85,22 @@ pub fn allocState(dr: *Drafter, s: Stream) !void {
     const D = c.hidden;
     const L = dr.layers.len;
     dr.kc = try gpa.alloc(u64, L);
-    errdefer gpa.free(dr.kc);
-    dr.vc = try gpa.alloc(u64, L);
-    errdefer gpa.free(dr.vc);
-    for (0..L) |i| {
-        dr.kc[i] = try ar.zeros(m.slots * dr.ring * c.kv_heads * 128 * 2);
-        dr.vc[i] = try ar.zeros(m.slots * dr.ring * c.kv_heads * 128 * 2);
+    errdefer {
+        gpa.free(dr.kc);
+        dr.kc = &.{};
     }
+    dr.vc = try gpa.alloc(u64, L);
+    errdefer {
+        gpa.free(dr.vc);
+        dr.vc = &.{};
+    }
+    @memset(dr.kc, 0);
+    @memset(dr.vc, 0);
+    try allocateCaches(dr, m.slots);
     const tlen = m.context + dr.block;
     dr.cos = try ar.alloc(tlen * 64 * 4);
     dr.sin = try ar.alloc(tlen * 64 * 4);
-    {
+    if (ar.requests == null) {
         const f = try m.glue.function("muse_rope_tables");
         var a: cuda.Args = .{};
         a.add(dr.cos);
@@ -194,4 +199,37 @@ fn codebook(ck: *core.Checkpoint, key: []const u8) !core.safetensors.Tensor {
     if (ck.get(key)) |t| return t else |_| {}
     var nb: [128]u8 = undefined;
     return ck.get(try std.fmt.bufPrint(&nb, "{s}.weight", .{key}));
+}
+
+fn cacheSizes(dr: *const Drafter, slots: usize) ![]usize {
+    const sizes = try dr.gpa.alloc(usize, 2 * dr.layers.len);
+    @memset(sizes, slots * dr.ring * dr.c.kv_heads * 128 * 2);
+    return sizes;
+}
+
+pub fn allocateCaches(dr: *Drafter, slots: usize) !void {
+    const sizes = try cacheSizes(dr, slots);
+    defer dr.gpa.free(sizes);
+    for (0..dr.layers.len) |i| {
+        dr.kc[i] = try dr.arena.zeros(sizes[2 * i]);
+        dr.vc[i] = try dr.arena.zeros(sizes[2 * i + 1]);
+    }
+    dr.streams = @min(slots, @import("dflash2.zig").MAX_STREAMS);
+}
+
+/// Price all drafter state, including width-dependent scratch, through its real allocation path.
+pub fn stateReservation(dr: *const Drafter, slots: usize, s: Stream) !u64 {
+    var requests: std.ArrayList(usize) = .empty;
+    defer requests.deinit(dr.gpa);
+    var model = dr.m.*;
+    model.slots = slots;
+    var planned = dr.*;
+    planned.m = &model;
+    planned.streams = @min(slots, @import("dflash2.zig").MAX_STREAMS);
+    planned.arena = .{ .d = dr.m.d, .gpa = dr.gpa, .requests = &requests };
+    try allocState(&planned, s);
+    defer dr.gpa.free(planned.kc);
+    defer dr.gpa.free(planned.vc);
+    defer dr.gpa.free(planned.h_anc);
+    return dr.arena.additional(requests.items);
 }
