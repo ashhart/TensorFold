@@ -126,3 +126,31 @@ test "Qwen4 profile: TF_QWEN4_PROFILE is off at 0, every 64 tokens at 1, else ev
     try t.expectEqual(@as(?u64, 64), every(1));
     try t.expectEqual(@as(?u64, 256), every(256));
 }
+
+test "Qwen4 engine: a one-row forward stages host rows once and writes packed projections without copies" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const text = @embedFile("fixtures/native-dense.json");
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, text, &p);
+    defer c.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").write(tmp, mem, &c, false);
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var b: fake.B = .{};
+    const o: @import("native_admission.zig").Options = .{ .capacity = 32, .window = 4, .streams = 1, .budget = std.math.maxInt(u64) };
+    const e = try E.open(a, std.testing.io, path, &b, o, &p, fake.Loader{});
+    defer e.close() catch unreachable;
+    const slot = try e.lease();
+    b.copies = 0;
+    b.writes = 0;
+    try e.forward(&.{.{ .state = &slot.state, .tokens = &.{3} }}, E.NoDraw{}, &p);
+    // The state base, last-logits and recording mixers' row copies remain; the embedding and each PLE layer write once.
+    var copies: usize = 2;
+    for (0..c.layers) |i| copies += @as(usize, if (c.kinds[i] == .linear_attention) 2 else 0) + @intFromBool(c.ple[i]);
+    try t.expectEqual(copies, b.copies);
+    try t.expectEqual(1 + c.ple_count, b.writes);
+}
