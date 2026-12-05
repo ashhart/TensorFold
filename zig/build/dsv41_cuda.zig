@@ -57,6 +57,7 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-serve-line-host", "The DeepSeek start-up line names the resolved serving settings").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/serve_line.zig"), .target = b.graph.host }) })).step);
     const planner = module(b, b.graph.host, "cuda_test.zig", false);
     b.step("test-dsv41-bounds-host", "DeepSeek resource bounds and real wrapper controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"DeepSeek bounds:"} })).step);
+    b.step("test-dsv41-receipts-host", "CUDA prompt receipts through the actual target without device calls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"CUDA target reports"} })).step);
     const binding_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("dsv41_kernels").? }));
     const common_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("cuda").? }));
     const host = b.addRunArtifact(b.addTest(.{ .root_module = planner }));
