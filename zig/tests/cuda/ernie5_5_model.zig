@@ -75,6 +75,39 @@ fn same(x: []const f32, y: []const f32) bool {
     return std.mem.eql(u8, std.mem.sliceAsBytes(x), std.mem.sliceAsBytes(y));
 }
 
+/// Two streams' prompts fed `rows` at a time by turns, then their greedy draws by turns: each stream's run.
+fn byTurns(a: std.mem.Allocator, m: *ernie.model.Model, ids: [2][]const u32, count: usize) ![2]Run {
+    var st: [2]ernie.model.Stream = undefined;
+    st[0] = try m.open();
+    defer m.close(&st[0]);
+    st[1] = try m.open();
+    defer m.close(&st[1]);
+    var at: [2]usize = .{ 0, 0 };
+    while (at[0] < ids[0].len or at[1] < ids[1].len) for (0..2) |i| if (at[i] < ids[i].len) {
+        const n = @min(rows, ids[i].len - at[i]);
+        try m.feed(&st[i], ids[i][at[i]..][0..n]);
+        at[i] += n;
+    };
+    const v: usize = m.w.config.vocab;
+    var r: [2]Run = undefined;
+    for (&r) |*x| x.* = .{ .tokens = try a.alloc(u32, count), .logits = try a.alloc(f32, count * v), .margin = std.math.inf(f32) };
+    var last: [2]u32 = undefined;
+    for (0..count) |j| for (0..2) |i| {
+        if (j > 0) try m.feed(&st[i], &.{last[i]});
+        const row = r[i].logits[j * v ..][0..v];
+        try m.readLogits(row);
+        last[i] = argmax(row).at;
+        r[i].tokens[j] = last[i];
+    };
+    return r;
+}
+
+/// Whether a stream's pages are a run from 0 (the pool's own order): a paged run on them would test no table.
+fn inOrder(ids: []const u32) bool {
+    for (ids, 0..) |id, i| if (id != i) return false;
+    return true;
+}
+
 pub fn run(gpu: check.Gpu) !void {
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
     defer arena.deinit();
@@ -97,6 +130,11 @@ pub fn run(gpu: check.Gpu) !void {
     var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
     defer mv.deinit();
     const v: usize = w.config.vocab;
+    // the DSA layer's latent rows on a pool's pages, taken in a shuffled order: two streams' pages and three to spare
+    const P = ernie.model.Paging;
+    var mp = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, false);
+    defer mp.deinit();
+    try mp.page(2 * P.pages(positions) + 3);
 
     var prng = std.Random.DefaultPrng.init(0x6d6f_6465);
     const ids = try a.alloc(u32, prompt_len);
@@ -114,6 +152,37 @@ pub fn run(gpu: check.Gpu) !void {
     @memcpy(taught_ids[0..prompt_len], ids);
     @memcpy(taught_ids[prompt_len..], whole.tokens[0..taught]);
     const tail = try generate(a, &m, taught_ids, &.{}, drawn - taught);
+    // on the pool: whole and in chunks on shuffled pages; two streams by turns (the second's prompt the first's
+    // reversed) against each alone; a third stream refused while the two hold their pages; the pool idle after
+    mp.shufflePages(1);
+    const scattered = blk: {
+        var st = try mp.open();
+        defer mp.close(&st);
+        break :blk !inOrder(st.lease.ids.items);
+    };
+    mp.shufflePages(2);
+    const paged = try generate(a, &mp, ids, &.{}, drawn);
+    mp.shufflePages(3);
+    const paged_cut = try generate(a, &mp, ids, &.{ 1, 127, 1, 2047, 100 }, drawn);
+    const rev = try a.dupe(u32, ids);
+    std.mem.reverse(u32, rev);
+    const alone = try generate(a, &m, rev, &.{}, drawn);
+    mp.shufflePages(4);
+    const turns = try byTurns(a, &mp, .{ ids, rev }, drawn);
+    const refused = blk: {
+        var s0 = try mp.open();
+        defer mp.close(&s0);
+        var s1 = try mp.open();
+        defer mp.close(&s1);
+        const before = mp.paging.?.pool.census();
+        const lane_memory = if (mp.open()) |x| no: {
+            var y = x;
+            mp.close(&y);
+            break :no false;
+        } else |e| e == error.LaneMemory;
+        break :blk lane_memory and std.meta.eql(before, mp.paging.?.pool.census());
+    };
+    const idle = mp.paging.?.pool.idle();
     const virt = try generate(a, &mv, ids, &.{}, drawn);
     const virt_cut = try generate(a, &mv, ids, &.{ 1, 127, 1, 2047, 100 }, drawn);
     // across the prompt (#3476): every prompt row's logits on two virtual ranks against the unsplit run's
@@ -163,5 +232,9 @@ pub fn run(gpu: check.Gpu) !void {
     try check.expect(same(rows_unsplit, rows_virtual), "ernie5_5-model: a prompt row's logits differ on two virtual ranks", .{});
     try check.expect(same(whole.logits[0..v], rows_unsplit[(prompt_len - 1) * v ..]), "ernie5_5-model: the prompt's last row differs fed whole and a row at a time", .{});
     try check.expect(same(whole.logits, virt.logits) and same(whole.logits, virt_cut.logits), "ernie5_5-model: two virtual ranks' logits differ from the unsplit run's (whole {}, in chunks {})", .{ !same(whole.logits, virt.logits), !same(whole.logits, virt_cut.logits) });
-    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, and on two virtual ranks whole, in chunks and at every prompt row; least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, whole.margin });
+    try check.expect(scattered, "ernie5_5-model: the shuffled pool handed out its pages in order", .{});
+    try check.expect(same(whole.logits, paged.logits) and same(whole.logits, paged_cut.logits), "ernie5_5-model: the logits on pages differ (whole {}, in chunks {})", .{ !same(whole.logits, paged.logits), !same(whole.logits, paged_cut.logits) });
+    try check.expect(same(whole.logits, turns[0].logits) and same(alone.logits, turns[1].logits), "ernie5_5-model: a stream's logits differ by turns with another ({}, {})", .{ !same(whole.logits, turns[0].logits), !same(alone.logits, turns[1].logits) });
+    try check.expect(refused and idle, "ernie5_5-model: the pool admitted a third stream ({}) or is not idle after ({})", .{ !refused, !idle });
+    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, on two virtual ranks whole, in chunks and at every prompt row, and with the DSA layer's rows on shuffled pool pages whole, in chunks and by turns with a second stream (a third refused, the pool idle after); least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, whole.margin });
 }
