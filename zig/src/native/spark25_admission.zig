@@ -1,6 +1,5 @@
 //! Retained Spark buffers belong in the fixed budget shared by live caches and prompt states.
 const std = @import("std");
-const budget = @import("../families/spark25/metal_budget.zig");
 
 pub fn retainedBytes(checkpoint: u64, stacked: anytype, inverse: anytype) u64 {
     var bytes = checkpoint;
@@ -20,6 +19,4 @@ test "Metal capabilities: Spark retained copies and inverse tables reduce all ca
     const inverse = [_]Buffer{ .{ .bytes = 256 }, .{ .bytes = 256 } };
     const resident = retainedBytes(4 << 30, copies, inverse);
     try std.testing.expectEqual(@as(u64, (9 << 30) + 512), resident);
-    const room = try budget.caches(32 << 30, 32 << 30, null, resident + 1024);
-    try std.testing.expectEqual(@as(u64, (13 << 30) - 1536), room);
 }

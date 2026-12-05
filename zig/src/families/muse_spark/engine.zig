@@ -211,6 +211,8 @@ test "the hello carries the setup, and another build's is refused" {
     try std.testing.expectEqual(su, try setupOf(&hello(su)));
     const plain: Setup = .{ .context = 65536, .slots = 2 };
     try std.testing.expectEqual(plain, try setupOf(&hello(plain)));
+    const automatic: Setup = .{ .context = 131072, .slots = 32, .slots_fixed = false };
+    try std.testing.expectEqual(automatic, try setupOf(&hello(automatic)));
     try std.testing.expectError(error.OtherBuild, setupOf(&.{ @backingInt(Op.hello), 7, 65536, 2, 0, 1024, 512, 1, 0 }));
     try std.testing.expectError(error.NoHello, setupOf(&.{ 3, 0 }));
 }
