@@ -11,6 +11,7 @@ test {
     _ = @import("exlr8_dense_v4_test.zig");
     _ = @import("exlr8_qheal_test.zig");
     _ = @import("exlr8_slices_test.zig");
+    _ = @import("exlr8_contract_cases_test.zig");
 }
 const platform = @import("sys");
 const codec = @import("exlr8_codec.zig");
