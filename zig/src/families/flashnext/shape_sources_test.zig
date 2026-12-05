@@ -239,7 +239,7 @@ fn rowsOf(site: []const u8) !usize {
     return std.fmt.parseInt(usize, site[bar + 1 ..], 10);
 }
 
-/// The 35B grid and threadgroup of a role by the plan's formulas, null for the roles that read no shape.
+/// The 35B grid and threadgroup of a role by the shape formulas, null for the roles that read no shape.
 fn want35(e: Entry) !?[2][3]u32 {
     const f = e.file;
     const r: u32 = @intCast(try rowsOf(e.site));
