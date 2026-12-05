@@ -70,6 +70,7 @@ test "auth scopes: switching needs an explicit [switch] or [admin], never an uns
     try t.expect(scope.allows((try scope.parseLabel("flip[switch]")).scopes, "POST", "/v1/switch"));
     try t.expect(scope.allows((try scope.parseLabel("ops[admin]")).scopes, "POST", "/v1/switch"));
     try t.expect(!scope.allows(scope.full, "POST", "/v1/switch")); // the key gate refuses an unscoped key too
+    try t.expect(!scope.allows(.{ .admin = true }, "POST", "/v1/switch")); // an admin bit no list grants still cannot switch
     try t.expect(!scope.allows((try scope.parseLabel("flip[switch]")).scopes, "GET", "/v1/switch"));
 }
 
