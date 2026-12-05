@@ -91,7 +91,7 @@ const inferring = [_][]const u8{
 pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
     const route = routePath(raw_path);
     // an explicit switch grant reaches only the switch route; an unscoped key's admin bit does not switch
-    if (std.mem.eql(u8, route, "/v1/switch")) return std.mem.eql(u8, method, "POST") and scopes.listed and (scopes.switching or scopes.admin);
+    if (std.mem.eql(u8, route, "/v1/switch")) return std.mem.eql(u8, method, "POST") and maySwitch(scopes);
     if (scopes.admin) return true;
     if (std.mem.eql(u8, method, "GET")) {
         if ((scopes.inference or scopes.read) and (oneOf(route, &listing) or modelId(route) != null)) return true;
