@@ -79,6 +79,7 @@ pub fn run(comptime Cuda: type, comptime open: anytype, comptime restore: anytyp
     var rank: ranks.Session = .{ .gpa = a, .rank = 0, .link = .{ .fd = pair[0] }, .collective = undefined, .engine = &engine };
     rank.collective.failed = false;
     rank.collective.round_graph = null;
+    rank.collective.roce = null;
     var ids = [_]u32{1};
     var head: mtp.Head = undefined;
     head.ids = &ids;
@@ -166,6 +167,7 @@ fn follower(comptime Cuda: type, frames: []const wire.Header, setup: *const fn (
     var rank: ranks.Session = .{ .gpa = a, .rank = 1, .link = .{ .fd = pair[0] }, .collective = undefined, .engine = &engine, .drafting = true };
     rank.collective.failed = false;
     rank.collective.round_graph = null;
+    rank.collective.roce = null;
     rank.collective.comm = null;
     defer rank.seqs.deinit(a);
     defer rank.windows.deinit(a);

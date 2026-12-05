@@ -35,6 +35,7 @@ fn gather(d: *Driver) Gather {
     g.d = d;
     g.f = .{ .d = d, .handle = @ptrFromInt(1) };
     g.post_fn = .{ .d = d, .handle = @ptrFromInt(2) };
+    g.sum_f32_fn = .{ .d = d, .handle = @ptrFromInt(3) };
     g.region_dev = 0x100000;
     g.layout = Layout.of(65536, 2);
     g.counters = .{ .d = d, .ptr = 0x20000, .len = 256 };
@@ -101,4 +102,24 @@ test "GLM gather post: malformed post geometry refuses before any launch or divi
     p.out += 2;
     try t.expectError(error.Misaligned, g.gatherPost(null, 0, 0, p));
     try t.expectEqual(@as(u64, 0), g.gathers);
+}
+
+test "RoCE sumF32: in-place launch reuses the fourteen gather arguments and falls back cleanly when ineligible" {
+    var d: Driver = .{ .lib = undefined, .api = undefined, .func_name = null };
+    d.api.cuLaunchKernel = Seen.launch;
+    var g = gather(&d);
+    const s: Stream = .{ .d = &d, .handle = null };
+    Seen.calls = 0;
+    try t.expect(try g.sumF32(s.handle, 0x70000, 32768));
+    const want = [_]u64{ 0x70000, 0x70000, 2048, 1, 0x100000 + g.layout.recv, 0x100000 + g.layout.flags, 0x100000 + g.layout.send, 0x100000 + g.layout.ctrl, g.layout.slot_bytes, 0x20000, 1, 100_000_000, 2, 2 };
+    try t.expectEqualSlices(u64, &want, Seen.args[0..14]);
+    try t.expectEqual(@as(usize, 3), Seen.f);
+    try t.expectEqual(@as(u32, 2), Seen.grid);
+    try t.expectEqual(@as(u32, 512), Seen.block);
+    try t.expectEqual(@as(u64, 1), g.gathers);
+    try t.expect(!try g.sumF32(s.handle, 0x70004, 32768)); // misaligned
+    try t.expect(!try g.sumF32(s.handle, 0x70000, g.max_bytes + 16)); // oversize
+    g.sum_f32_fn = null;
+    try t.expect(!try g.sumF32(s.handle, 0x70000, 32768)); // missing kernel
+    try t.expectEqual(@as(usize, 1), Seen.calls);
 }

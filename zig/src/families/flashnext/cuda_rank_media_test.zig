@@ -92,6 +92,7 @@ fn session(engine: *prompt.Engine, rank: usize, pair: *[2]c_int) !ranks.Session 
     var s: ranks.Session = .{ .gpa = std.testing.allocator, .rank = rank, .link = .{ .fd = pair[0] }, .collective = undefined, .engine = engine };
     s.collective.failed = false;
     s.collective.round_graph = null;
+    s.collective.roce = null;
     s.collective.comm = @ptrFromInt(0x1000);
     s.collective.link = .{ .fd = pair[0] };
     s.collective.timeout_ms = 1000;

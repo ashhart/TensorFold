@@ -80,6 +80,7 @@ fn collective(pair: *[2]c_int, rank: usize, timeout_ms: u64) !Collective {
     var c: Collective = undefined;
     c.failed = false;
     c.round_graph = null;
+    c.roce = null;
     c.comm = @ptrFromInt(0x1000);
     c.link = .{ .fd = pair[0] };
     c.timeout_ms = timeout_ms;
