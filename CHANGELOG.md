@@ -4,8 +4,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- `--learn-gib` charges only the learned-state directory of the model and build being served: a new build or setting saves under the cap whatever older builds' directories under `--learn-dir` hold, and those directories are no longer removed to make room. `--learn-reclaim-others` (or `TENSORFOLD_LEARN_RECLAIM_OTHERS=1`) brings back counting and removing them, and with it the `OverCap` detail #6218 added names any directory it could not size or remove. Stored bytes and replies are unchanged (#6193).
-
 - Weight loaders in both engines now reject checkpoint tensors whose shapes disagree with the model configuration instead of silently uploading mismatched buffers (#6127).
 
 - Refuse unsupported safetensors tensor dtypes and non-qk4-divisible MoE dimensions with clear errors instead of panicking during weight loading (#6140).
@@ -120,8 +118,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CI: the perf golden-hash check reports on the PR's own status only, instead of also marking main's commit red.
 
 - Tests: the GLM page-disk same-size rewrite test sets a later modification time explicitly, so it no longer flakes on Windows.
-
-- Learned prompt states: a save skipped as `OverCap` now says why on the log: the MiB in other identity directories, this identity's and the new save's against the `--learn-gib` cap, the other identity the sweep could not size or remove and its error, and when nothing of its own was left to evict (#6218, refs #6193).
 
 - CUDA (GB10): `TF_CUDA_CARVEOUT_SOURCE=daemon` takes the display carveout from a display-memory daemon that lends it in 2 MiB slices, for a box whose driver refuses a DRM dumb buffer; `drm` stays the default, nothing changes with the carveout off, and a daemon that does not answer, a refused claim or a bad key file stops the load with the cause named (#2762, closes #2747). Thanks to @bertholomus.
 
