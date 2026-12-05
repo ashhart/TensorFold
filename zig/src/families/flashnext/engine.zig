@@ -308,6 +308,7 @@ pub const Engine = struct {
         e.peer_drops.deinit(gpa);
         if (e.penalties) |*p| p.deinit(gpa);
         if (e.r.gx) |g| g.logCounts();
+        if (e.m.ane) |share| share.deinit();
         e.r.deinit();
         e.r.device.deinit();
         e.arena_state.deinit();
