@@ -284,8 +284,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - deepseek_v41: a prefill memory refusal now states the priced need, the usable memory and the floor in GiB; issue #2444, reported by @beastllama (#6450). Thanks @laudney for the report.
 
-- Flash Next on CUDA: `presence_penalty` and `frequency_penalty` are served on the lanes, counted over the reply's tokens (including MTP drafts, so a rejected draft needs no undo); `TF_FLASHNEXT_PENALTIES=0` refuses them as before (#6324).
-
 - Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
 
 - Prompt cache: a failed lookup is logged by its error and counted instead of being swallowed, and no longer reports a false keep count (#6133).

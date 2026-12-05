@@ -14,3 +14,14 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const put = b.addInstallArtifact(check, .{});
     b.step("flashnext-loop-adapter-check", "Install zig-out/bin/flashnext-loop-adapter-check <ckpt.safetensors> <dir>").dependOn(&put.step);
 }
+
+pub fn group(b: *std.Build) void {
+    const step = b.step("test-flashnext-loop-host", "Flash Next loop adapter, penalties, snapshots, graphs and startup refusals without a GPU");
+    for ([_][]const u8{
+        "test-flashnext-loop-adapter-host",
+        "test-flashnext-cuda-penalties-host",
+        "test-flashnext-loop-snap-host",
+        "test-flashnext-loop-graphs-host",
+        "test-flashnext-loop-refusal-host",
+    }) |name| step.dependOn(&b.top_level_steps.get(name).?.step);
+}
