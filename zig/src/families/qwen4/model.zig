@@ -65,6 +65,71 @@ pub fn Model(comptime B: type) type {
             s.storage.deinit();
             s.* = undefined;
         }
+        pub const Expert = struct { gate: Matrix, up: Matrix, down: Matrix };
+        /// The MTP draft head over its own placed weights: fc inputs, one indexed layer, its experts and readout mixer.
+        pub const Mtp = struct {
+            storage: std.heap.ArenaAllocator,
+            fc_embedding: Matrix,
+            fc_hidden: Matrix,
+            embedding_norm: []const f32, // host multipliers: the drafter norms the looked-up embedding row on the host
+            hidden_norm: Norm,
+            layer: Layer,
+            experts: []const Expert,
+            readout: Hc,
+            pub fn deinit(m: *Mtp) void {
+                m.storage.deinit();
+                m.* = undefined;
+            }
+        };
+        pub fn mtp(a: std.mem.Allocator, w: *Weights, p: *cfg.Problem) !Mtp {
+            var arena: std.heap.ArenaAllocator = .init(a);
+            errdefer arena.deinit();
+            var l: Loader = .{ .a = arena.allocator(), .w = w, .p = p };
+            const c = w.c;
+            const stem = "mtp.layers.0";
+            const experts = try l.a.alloc(Expert, c.experts);
+            for (experts, 0..) |*e, i| e.* = .{
+                .gate = try l.matrix(try l.name(stem ++ ".mlp.experts.gate_up_proj.{d}", .{i}), "gate", c.intermediate, c.hidden),
+                .up = try l.matrix(try l.name(stem ++ ".mlp.experts.gate_up_proj.{d}", .{i}), "up", c.intermediate, c.hidden),
+                .down = try l.matrix(try l.name(stem ++ ".mlp.experts.down_proj.{d}", .{i}), "", c.hidden, c.intermediate),
+            };
+            const t = try w.reader.get("mtp.pre_fc_norm_embedding.weight");
+            const norm = try l.a.alloc(f32, c.hidden);
+            for (norm, 0..) |*v, i| {
+                const x: f32 = switch (t.dtype) {
+                    .bf16 => @bitCast(@as(u32, std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little)) << 16),
+                    .f32 => @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little)),
+                    else => return error.Qwen4VectorStorage,
+                };
+                v.* = if (c.norm_weights == .hf_gamma) 1 + x else x;
+            }
+            const layer: Layer = .{
+                .attention = try l.hc(stem ++ ".attn_hyper_connection", true),
+                .mlp = try l.hc(stem ++ ".mlp_hyper_connection", true),
+                .router = try l.matrix(stem, "mlp.gate", c.experts, c.hidden),
+                .shared_router = try l.matrix(stem, "mlp.shared_expert_gate", 1, c.hidden),
+                .dense = .{
+                    .gate = try l.matrix(stem, "mlp.shared_expert.gate_proj", c.intermediate, c.hidden),
+                    .up = try l.matrix(stem, "mlp.shared_expert.up_proj", c.intermediate, c.hidden),
+                    .down = try l.matrix(stem, "mlp.shared_expert.down_proj", c.hidden, c.intermediate),
+                },
+                .mixer = .{ .indexed = try l.indexed(stem) },
+                .ple = null,
+            };
+            const out: Mtp = .{
+                .storage = undefined,
+                .fc_embedding = try l.matrix("mtp", "fc_embedding", c.hidden, c.hidden),
+                .fc_hidden = try l.matrix("mtp", "fc_hidden", c.hidden, c.hidden),
+                .embedding_norm = norm,
+                .hidden_norm = try l.norm("mtp", "pre_fc_norm_hidden.weight", true),
+                .layer = layer,
+                .experts = experts,
+                .readout = try l.hc("mtp.hyper_connection_mixer", false),
+            };
+            var result = out;
+            result.storage = arena;
+            return result;
+        }
         const Loader = struct {
             a: std.mem.Allocator,
             w: *Weights,
