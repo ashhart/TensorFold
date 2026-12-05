@@ -65,7 +65,7 @@ inline void tf_sq_prep_impl(const device uint4* X, constant TfSqArgs& a, device 
     int e = 0;
     uint fl = 0u;
     if (fn != 0) {
-      if (max_ex < -100) fl = 0x45800000u;
+      if (max_ex == -1000) fl = 0x45800000u;
       else {
         const int lo = max(0, -14 - min_ex), hi = min(20, 15 - max_ex);
         if (lo <= hi) { e = lo; fl = uint(127 + 12 - e) << 23; }

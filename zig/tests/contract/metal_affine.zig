@@ -18,7 +18,7 @@ const identity = @import("affine_identity.zig");
 pub const Kind = enum { row, affine_mm, simd, simd_half, simd_sums, simd_pairs_half, simd_bits, lane, lane_reg, qk };
 
 /// One variant: kernel, code width and group, output, lane K slices; control: simd_half's or simd_sums' planted fault.
-pub const Variant = struct { kind: Kind, bits: u8 = 4, group: usize = 64, f32_out: bool = false, sk: usize = 1, coop: bool = false, glm_m3_fast: bool = false, identity: bool = false, control: bool = false, served: ?[]const c.Shape = null, inline_sums: bool = false };
+pub const Variant = struct { kind: Kind, bits: u8 = 4, group: usize = 64, f32_out: bool = false, sk: usize = 1, coop: bool = false, glm_m3_fast: bool = false, identity: bool = false, control: bool = false, served: ?[]const c.Shape = null, inline_sums: bool = false, sentinel: ?u16 = null };
 /// GLM-5.3-Flash's M3 fast tiles (#3921): row tile 32 a block where the plain path takes 64.
 pub const glm_m3 = [_]Reg{
     .{ .v = .{ .kind = .affine_mm, .bits = 4, .group = 64, .glm_m3_fast = true }, .name = "metal affine_mm glm m3 q4 g64" },
@@ -49,6 +49,9 @@ pub const half = [_]Reg{
     .{ .v = .{ .kind = .simd_sums, .control = true }, .name = "control: metal simd_qmm pairs, the prepass's sums left at zero" },
     .{ .v = .{ .kind = .simd_pairs_half }, .name = "metal simd_qmm pairs half q4 g64" },
     .{ .v = .{ .kind = .simd_pairs_half, .control = true }, .name = "control: metal simd_qmm pairs half, every tile marked as fitting half" },
+    .{ .v = .{ .kind = .simd_pairs_half, .sentinel = 0x0880 }, .name = "metal simd_qmm pairs half tiny positive q4 g64" },
+    .{ .v = .{ .kind = .simd_pairs_half, .sentinel = 0x8880 }, .name = "metal simd_qmm pairs half tiny negative q4 g64" },
+    .{ .v = .{ .kind = .simd_pairs_half, .sentinel = 0 }, .name = "metal simd_qmm pairs half all zero q4 g64" },
 };
 
 /// Each 16-input piece's products, two roundings a piece, a lane's pieces in turn, then a simd_sum tree.
@@ -94,7 +97,7 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
         // the 27B's norm-fed widths past 6,144 (8 chunks), as the prompt chunk's tiles and its 9-row tail take them
         .simd_half => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 8 }, .{ .size = 32, .step = 8, .min = 8 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 32, .n = 6240, .k = 512 }, .{ .rows = 9, .n = 12288, .k = 256 } } },
         // the 27B's down and o (16 chunks, four column tiles), as a prompt chunk and an odd tail take them
-        .simd_sums, .simd_pairs_half => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 16, .min = 9 }, .{ .size = 128, .step = 32, .min = 96 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 64, .n = 5120, .k = 1024 }, .{ .rows = 9, .n = 512, .k = 512 } } },
+        .simd_sums, .simd_pairs_half => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 16, .min = 9 }, .{ .size = 128, .step = 32, .min = 96 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 64, .n = 5120, .k = 1024 }, .{ .rows = 9, .n = 512, .k = 512 }, .{ .rows = 65, .n = 512, .k = 64 } } },
         .qk => .{ .name = name, .accum = .f32, .depth = laneDepth, .out = .bf16, .replaces = "tf_lane_reg on the same K split", .tiles = .{ .{ .size = 48 }, .{ .size = 32, .step = 32, .min = 32 }, .{ .size = 256, .step = 64, .min = 64 } }, .served = v.served orelse &.{} },
         .lane, .lane_reg => .{ .name = name, .accum = .f32, .depth = laneDepth, .out = out, .replaces = laneBase(v), .tiles = .{ .{ .size = 16 }, .{ .size = 32, .step = 16, .min = 32 }, .{ .size = 4 * v.group, .step = v.group, .min = v.group } }, .served = v.served orelse &.{ .{ .rows = 16, .n = 2048, .k = 2048 }, .{ .rows = 5, .n = 512, .k = 896 } } },
     };
@@ -131,6 +134,7 @@ pub const Proj = struct {
     base_sums: rig_.Ref = undefined,
     base: rig_.Ref = undefined,
     out: rig_.Ref = undefined,
+    sentinel_flags: bool = false,
     flags: rig_.Ref = undefined,
     flags_discard: rig_.Ref = undefined,
 
@@ -226,6 +230,13 @@ pub const Proj = struct {
         try f.fill(fill, seed);
         if ((p.v.kind == .simd_half or p.v.kind == .simd_pairs_half) and fill == .random) plant(f);
         if (p.v.identity and fill == .random) identity.plant(f);
+        p.sentinel_flags = p.v.sentinel != null and fill == .random;
+        if (p.sentinel_flags) {
+            @memset(f.x, p.v.sentinel.?);
+            for (f.codes, 0..) |*q, i| q.* = @intFromBool(i % 8 == 0);
+            @memset(f.scales, c.toBf16(1));
+            @memset(f.biases, 0);
+        }
         const words = try p.a.alloc(u32, shape.n * shape.k * p.v.bits / 32);
         defer p.a.free(words);
         f.words(words);
@@ -353,6 +364,12 @@ pub const Proj = struct {
             .lane, .lane_reg => try p.lane_p.?.encode(e, ref(p.x), ref(p.w), ref(p.s), ref(p.out), @intCast(shape.rows)),
         }
         try p.rig.finish(pass);
+        if (p.sentinel_flags) {
+            const count_flags = ((shape.rows + 15) / 16) * (shape.k / 64);
+            const flags = std.mem.bytesAsSlice(u32, p.rig.bytes(p.flags, count_flags * 4));
+            const want: u32 = if (p.v.sentinel.? == 0) sq.unscaled_scale_word else 0;
+            for (flags) |flag| if (flag != want) return error.WrongSentinelFlag;
+        }
     }
 
     fn matrix(p: *const Proj, shape: c.Shape) sq.Matrix {
