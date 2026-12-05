@@ -1,0 +1,156 @@
+{
+  "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Micro-2.00bpw@4af0201b33ef8c7b49cba7675bf9d240553a2b5f",
+  "reference": {
+    "backend": "TensorFold Vulkan with the additional published TFQ rate constants; independent CPU projection gate",
+    "revision": "f39284611b1caa954f9347232f998732ba648241",
+    "device": "Intel Arc Pro B70",
+    "context": 512,
+    "temperature": 0,
+    "draft": false,
+    "release_base": "2a55485618e29affeeaf411d9f32f88f303d31fd"
+  },
+  "cases": [
+    {
+      "name": "release-color",
+      "kind": "chat",
+      "prompt": "Name one primary color in English.",
+      "input_tokens": 30,
+      "input_sha256": "666db110beb51f5883f3563ad41c8f3ed6d9ddd26ee28805f4b49be3e6482e64",
+      "output_ids": [
+        332,
+        5844,
+        332,
+        369,
+        799,
+        314,
+        279,
+        5839
+      ]
+    },
+    {
+      "name": "Color",
+      "kind": "completion",
+      "prompt": "Color notes. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. \nWrite a numbered list of red, yellow and blue, with one sentence explaining each entry.\n1.",
+      "input_tokens": 329,
+      "input_sha256": "821551ac192b6e3738cef04ddf70b981de5f1beb9da1c3c86fc448037e88a024",
+      "output_ids": [
+        3605,
+        25,
+        561,
+        4007,
+        1301,
+        279,
+        12096,
+        11,
+        5947,
+        264,
+        2716,
+        11782,
+        11,
+        321,
+        7463,
+        836
+      ]
+    },
+    {
+      "name": "Geography",
+      "kind": "completion",
+      "prompt": "Geography notes. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. \nWrite a numbered list of the major oceans, with one sentence explaining each entry.\n1.",
+      "input_tokens": 328,
+      "input_sha256": "3bfd53f764b58aea7f877a1377cee59316ea035e5093e4a5671aff1cc0dda0ef",
+      "output_ids": [
+        15979,
+        20915,
+        25,
+        7526,
+        321,
+        48819,
+        17415,
+        11,
+        17661,
+        777,
+        1056,
+        799,
+        28223,
+        314,
+        8964,
+        579
+      ]
+    },
+    {
+      "name": "Geometry",
+      "kind": "completion",
+      "prompt": "Geometry notes. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. \nWrite a numbered list of two-dimensional shapes, with one sentence explaining each entry.\n1.",
+      "input_tokens": 327,
+      "input_sha256": "fc61727c408c1f4d2d9f3c2efb48fdc9c26ddac92156504c420a3f11b794ed9d",
+      "output_ids": [
+        20573,
+        25,
+        357,
+        12307,
+        369,
+        264,
+        13542,
+        4625,
+        5893,
+        440,
+        874,
+        22730,
+        466,
+        12454,
+        13,
+        198
+      ]
+    },
+    {
+      "name": "Numbers",
+      "kind": "completion",
+      "prompt": "Numbers notes. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. \nWrite a numbered list of the odd numbers, with one sentence explaining each entry.\n1.",
+      "input_tokens": 327,
+      "input_sha256": "7430df37e05b6e5748bb74ebb83d4699fe604ea39771b007ae20d312e133f4a4",
+      "output_ids": [
+        561,
+        1118,
+        10016,
+        1324,
+        369,
+        220,
+        16,
+        13,
+        198,
+        17,
+        13,
+        561,
+        2018,
+        10016,
+        1324,
+        369
+      ]
+    },
+    {
+      "name": "Botany",
+      "kind": "completion",
+      "prompt": "Botany notes. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. The students read the chapter, wrote a short summary, and compared their answers. \nWrite a numbered list of the common tree species, with one sentence explaining each entry.\n1.",
+      "input_tokens": 329,
+      "input_sha256": "05d8710d7b6a2ae4408f63ba0fbfd2f303e01515ded4979eb22003b8a00d30ed",
+      "output_ids": [
+        561,
+        36620,
+        4757,
+        369,
+        264,
+        4047,
+        9140,
+        1669,
+        303,
+        1599,
+        5306,
+        314,
+        279,
+        1814,
+        13,
+        198
+      ]
+    }
+  ]
+}

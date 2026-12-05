@@ -1,7 +1,7 @@
 //! Standalone CLI runner and verifier for Qwen3.8 Flash Next (qwen4_exp) on Intel Xe2 GPUs (TP={1,2,4} + PLE + MTP).
 const std = @import("std");
-const eng = @import("xpu_engine.zig");
 const checkpoint = @import("xpu_checkpoint.zig");
+const eng = @import("xpu_engine.zig");
 const Engine = eng.Engine;
 
 const gpa = std.heap.c_allocator;
@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) !void {
 
     std.debug.print(
         "loaded {s} (tp={d}, chunk={d}, mtp={}, vram/rank={d:.2} GiB, ple_ram={d:.2} GiB) in {d:.1} s\n",
-        .{ if (e.r.shp.model.fp8) "Qwen4-35B-A3B-FP8 W8A16" else "Qwen3.8-Flash-Next", tp, e.solo_rows, e.head != null, @as(f64, @floatFromInt(e.allocatedBytesPerRank())) / (1 << 30), @as(f64, @floatFromInt(e.r.ngram.total_bytes)) / (1 << 30), e.load_seconds },
+        .{ e.r.shp.model.name(), tp, e.solo_rows, e.head != null, @as(f64, @floatFromInt(e.allocatedBytesPerRank())) / (1 << 30), @as(f64, @floatFromInt(e.r.ngram.total_bytes)) / (1 << 30), e.load_seconds },
     );
 
     if (teacher) {
@@ -94,7 +94,8 @@ fn checkCheckpoint(io: std.Io, dir: []const u8) !void {
         if (why.len > 0) std.debug.print("checkpoint refused: {s}\n", .{why.text()});
         return err;
     };
-    if (r.model.fp8) {
+    if (r.model.format == .tfq) std.debug.print("{s} pass: 40 pinned sidecars, 30,840 routed and shared expert projections\n", .{r.model.pack.name()});
+    if (r.model.format == .fp8) {
         std.debug.print("FP8 pass: {d} expert matrices and FP32 block-scale headers\n", .{r.experts});
         for ([_]usize{ 2, 4 }) |tp| {
             const plan = try eng.ld.TpShape.forModel(r.model, tp);
