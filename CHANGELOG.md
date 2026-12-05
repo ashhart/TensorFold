@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - vulkan_tf: malformed config.json documents now return InvalidConfig or fall back to defaults instead of panicking (#6114).
 
+
+
 - Refuse malformed MLA scale/weight tensor shapes in kv_b assembly instead of panicking (#6128).
 
 - `tensorfold device` fits a Qwen4 pack by the bytes it holds in GPU memory, so the Qwen4-35B-A3B TFQ packs read as fitting on a 64 GB Mac (#6477)
