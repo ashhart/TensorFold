@@ -1,0 +1,85 @@
+//! Dense additions: independent Zig values against the actual shared device header, with planted invalid payloads.
+const std = @import("std");
+const d = @import("exlr8_dense.zig");
+const f = @import("exlr8_fixture.zig");
+const pack = @import("exlr8_pack.zig");
+const xxh = @import("xxhash64.zig");
+extern fn tf_exlr8_v4_host_dense(bytes: [*]const u8, format: c_uint, outs: c_uint, ins: c_uint, w: u64, s: u64, tag: c_uint, out: [*]f32) void;
+const a = std.testing.allocator;
+test "EXLR8 dense v4: int8 groups and FP8 b32 match shared GPU decode on both sharding sides" {
+    if (comptime @hasField(d.Format, "int8")) try grouped() else return error.MissingExlr8DenseV4;
+}
+fn grouped() !void {
+    for ([_]d.Side{ .output, .input }) |side| for ([_]u8{ 16, 32, 64, 128 }) |group| {
+        var q: [128 * 128]u8 = undefined;
+        for (&q, 0..) |*v, i| v.* = @bitCast(@as(i8, @intCast(@as(i16, @intCast(i % 255)) - 127)));
+        var scales: [128 * 8]f16 = @splat(0.25);
+        const m: d.Matrix = .{ .record = .{ .format = .int8, .out = 128, .in = 128, .k = 0, .side = side, .channels = 128, .rotation = 0, .solve = 1, .group = group }, .data = .{ tensor("I8", if (side == .input) &.{ 1, 128, 128 } else &.{ 128, 128 }, &q), tensor("F16", if (side == .input) &.{ 1, 128, 128 / @as(usize, group) } else &.{ 128, 128 / @as(usize, group) }, std.mem.sliceAsBytes(scales[0 .. 128 * 128 / @as(usize, group)])), undefined }, .checksum = null };
+        try m.check();
+        try parity(m);
+        q[17] = 128;
+        try std.testing.expectError(error.BadExlr8Int8Code, m.check());
+        q[17] = 0;
+        scales[0] = std.math.inf(f16);
+        try std.testing.expectError(error.BadExlr8Int8Scale, m.check());
+        scales[0] = -1;
+        try std.testing.expectError(error.BadExlr8Int8Scale, m.check());
+    };
+    for ([_]d.Side{ .output, .input }) |side| {
+        var q: [128 * 256]u8 = undefined;
+        for (&q, 0..) |*v, i| v.* = @intCast(i % 126);
+        var scales: [4 * 8]u8 = @splat(127);
+        scales[0] = 0;
+        const m: d.Matrix = .{ .record = .{ .format = .fp8_b32, .out = 128, .in = 256, .k = 0, .side = side, .channels = 128, .rotation = 0, .solve = 0 }, .data = .{ tensor("U8", if (side == .input) &.{ 2, 128, 128 } else &.{ 128, 256 }, &q), tensor("U8", if (side == .input) &.{ 2, 4, 4 } else &.{ 4, 8 }, &scales), undefined }, .checksum = null };
+        try m.check();
+        try parity(m);
+    }
+}
+fn tensor(dtype: []const u8, shape: []const usize, bytes: []const u8) @import("safetensors.zig").Tensor {
+    var t: @import("safetensors.zig").Tensor = .{ .dtype = @import("safetensors.zig").DType.parse(dtype).?, .rank = @intCast(shape.len), .shape = @splat(1), .bytes = bytes };
+    @memcpy(t.shape[0..shape.len], shape);
+    return t;
+}
+fn parity(m: d.Matrix) !void {
+    var p = pack.Pack.init(a);
+    defer p.deinit();
+    const linear = try p.linear(m, .{ 0, m.record.out }, .{ 0, m.record.in });
+    const job = p.dense_jobs.items[linear.rows.job];
+    const want = try a.alloc(f32, m.record.out * m.record.in);
+    defer a.free(want);
+    const got = try a.alloc(f32, want.len);
+    defer a.free(got);
+    try m.rows(0, m.record.out, want);
+    tf_exlr8_v4_host_dense(p.bytes.items.ptr, job.format, job.outs, job.ins, job.w, job.s, job.pad0, got.ptr);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(got));
+}
+test "EXLR8 dense v4: strict descriptions, legacy agreement, codebooks and exact row trellis" {
+    if (comptime @hasDecl(d.Matrix, "fromView")) try descriptions() else return error.MissingExlr8Descriptions;
+}
+fn descriptions() !void {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const rec = try f.record(gpa, .{ 9, 1, 256, -3, 1, 1, 0, 0 });
+    var bytes: [48]u8 = undefined;
+    for (&bytes, 0..) |*v, i| v.* = @truncate(37 * i + 11);
+    const su: [256]f16 = @splat(1);
+    const sv: [1]f16 = .{0.5};
+    var hash = xxh.Hasher.init(0);
+    hash.update(&bytes);
+    hash.update(std.mem.sliceAsBytes(&sv));
+    hash.update(std.mem.sliceAsBytes(&su));
+    const sum: [1]u64 = .{hash.final()};
+    const items = [_]f.Item{ .{ .name = "table.record", .dtype = "I64", .shape = &.{8}, .bytes = rec }, .{ .name = "table.rows.pmul1x-f16", .dtype = "U8", .shape = &.{ 1, 48 }, .bytes = &bytes }, .{ .name = "table.suh", .dtype = "F16", .shape = &.{256}, .bytes = std.mem.sliceAsBytes(&su) }, .{ .name = "table.svh", .dtype = "F16", .shape = &.{1}, .bytes = std.mem.sliceAsBytes(&sv) }, .{ .name = "table.checksum", .dtype = "U64", .shape = &.{1}, .bytes = std.mem.sliceAsBytes(&sum) } };
+    const desc = "{\"table\":{\"format\":\"row-trellis k1p5\",\"side\":\"out\",\"unit\":1,\"solve\":\"rtn\"}}";
+    var view = try f.view(gpa, .{ .format = "exlr8-v4", .matrices = desc, .codebooks = "pmul1x-f16 V2 L20 0x13755EC1 0xF8D9B559, fp16" }, &items);
+    const m = try d.Matrix.fromView(view, gpa, "table");
+    try std.testing.expect(try m.verify());
+    try parity(m);
+    try view.meta.put(gpa, "matrices", .{ .string = try std.mem.replaceOwned(u8, gpa, desc, "k1p5", "k2") });
+    try std.testing.expectError(error.Exlr8LegacyDisagreement, d.Matrix.fromView(view, gpa, "table"));
+    try view.meta.put(gpa, "matrices", .{ .string = try std.mem.replaceOwned(u8, gpa, desc, "\"solve\"", "\"unknown\"") });
+    try std.testing.expectError(error.UnsupportedExlr8DescriptionKey, d.Matrix.fromView(view, gpa, "table"));
+    try view.meta.put(gpa, "matrices", .{ .string = "{}" });
+    try std.testing.expectError(error.MissingExlr8Description, d.Matrix.fromView(view, gpa, "table"));
+}

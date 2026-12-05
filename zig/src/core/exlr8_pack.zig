@@ -90,6 +90,32 @@ pub const Pack = struct {
                 j.w = try p.put(d0.bytes[o[0] * r.in / 2 ..][0 .. outs * r.in / 2]);
                 j.s = try p.put(m.data[1].bytes[o[0] * r.in / 16 ..][0 .. outs * r.in / 16]);
             },
+            .int8, .fp8_b32 => if (r.side == .input) {
+                if (o[0] != 0 or o[1] != r.out) return error.BadExlr8Slice;
+                const ss = if (r.format == .int8) r.out * (128 / @as(usize, r.group)) * 2 else ((r.out + 31) / 32) * 4;
+                j.in_total = j.ins;
+                j.w = try p.put(d0.bytes[i[0] * r.out ..][0 .. (i[1] - i[0]) * r.out]);
+                j.s = try p.put(m.data[1].bytes[i[0] / 128 * ss ..][0 .. (i[1] - i[0]) / 128 * ss]);
+            } else {
+                if (r.format == .fp8_b32 and o[0] % 32 != 0) return error.BadExlr8Slice;
+                j.in0 = @intCast(i[0]);
+                j.w = try p.put(d0.bytes[o[0] * r.in ..][0 .. outs * r.in]);
+                const sc = if (r.format == .int8) r.in / @as(usize, r.group) * 2 else (r.in + 31) / 32;
+                const first = if (r.format == .int8) o[0] else o[0] / 32;
+                const count = if (r.format == .int8) outs else (outs + 31) / 32;
+                j.s = try p.put(m.data[1].bytes[first * sc ..][0 .. count * sc]);
+            },
+            .row_trellis => {
+                const t = try codec.Trellis.init(r.halfWidth(), m.book);
+                j.pad0 = t.gpuTag();
+                j.in0 = @intCast(i[0]);
+                j.w = try p.put(d0.bytes[o[0] * d0.dim(1) ..][0 .. outs * d0.dim(1)]);
+                const scales = try p.gpa.alloc(u8, (r.in + outs) * 2);
+                defer p.gpa.free(scales);
+                @memcpy(scales[0 .. r.in * 2], m.data[1].bytes);
+                @memcpy(scales[r.in * 2 ..], m.data[2].bytes[o[0] * 2 ..][0 .. outs * 2]);
+                j.s = try p.put(scales);
+            },
             .mxfp8 => {
                 j.in0 = @intCast(i[0]);
                 j.w = try p.put(d0.bytes[o[0] * r.in ..][0 .. outs * r.in]);
@@ -122,7 +148,8 @@ pub const Pack = struct {
     fn trellis(p: *Pack, m: dense.Matrix, o: [2]usize, i: [2]usize) !Trellis {
         const r = m.record;
         if (o[0] % 128 != 0 or o[1] % 128 != 0) return error.BadExlr8Slice;
-        const tb = 64 * codec.tileBytes(r.k);
+        const tag = (try codec.Trellis.init(r.halfWidth(), m.book)).gpuTag();
+        const tb = 64 * codec.tileBytes(tag);
         const entry = m.data[0].dim(1);
         const shared = r.rotation != 0;
         const t: Trellis = .{ .jobs = .{ .lo = @intCast(p.jobs.items.len), .hi = 0 }, .sign = @intCast(p.signs.items.len), .scale = @intCast(p.halves.items.len), .in = @intCast(i[1] - i[0]), .out = @intCast(o[1] - o[0]) };
@@ -144,20 +171,32 @@ pub const Pack = struct {
             for (0..(o[1] - o[0]) / 128) |ob| {
                 const base: u32 = @intCast(p.bases.items.len);
                 for (0..in_blocks) |g| try p.bases.append(p.gpa, first + g * entry + (o[0] / 128 + ob) * tb);
-                try p.jobs.append(p.gpa, .{ .k = r.k, .blocks = @intCast(in_blocks), .base = base, .in_scale = if (shared) block_at else job.none, .out_scale = svh + @as(u32, @intCast(ob * 128)), .y_col = @intCast(ob * 128) });
+                try p.jobs.append(p.gpa, .{ .k = tag, .blocks = @intCast(in_blocks), .base = base, .in_scale = if (shared) block_at else job.none, .out_scale = svh + @as(u32, @intCast(ob * 128)), .y_col = @intCast(ob * 128) });
             }
         } else {
             const first = try p.put(m.data[0].bytes[o[0] / 128 * entry ..][0 .. (o[1] - o[0]) / 128 * entry]);
             for (0..(o[1] - o[0]) / 128) |g| {
                 const base: u32 = @intCast(p.bases.items.len);
                 for (0..in_blocks) |b| try p.bases.append(p.gpa, first + g * entry + (i[0] / 128 + b) * tb);
-                try p.jobs.append(p.gpa, .{ .k = r.k, .blocks = @intCast(in_blocks), .base = base, .in_scale = if (shared) block_at else job.none, .out_scale = svh + @as(u32, @intCast(g * 128)), .y_col = @intCast(g * 128) });
+                try p.jobs.append(p.gpa, .{ .k = tag, .blocks = @intCast(in_blocks), .base = base, .in_scale = if (shared) block_at else job.none, .out_scale = svh + @as(u32, @intCast(g * 128)), .y_col = @intCast(g * 128) });
             }
         }
         var out = t;
         out.jobs.hi = @intCast(p.jobs.items.len);
         if (shared) out.scale = job.none else out.sign = job.none;
         return out;
+    }
+
+    /// Native expert units stay byte for byte; the row operator decodes the original FP4/FP8 values.
+    pub fn native(p: *Pack, n: @import("exlr8_native.zig").Native) !Rows {
+        if (!n.verify()) return error.Exlr8ChecksumMismatch;
+        const w = try p.put(n.bytes);
+        const fp4 = n.store == .mxfp4;
+        if (n.store == .trellis) return error.BadExlr8NativeUnit;
+        const j: DenseJob = .{ .format = if (fp4) 13 else 8, .out0 = 0, .outs = @intCast(n.rows()), .in0 = 0, .ins = @intCast(n.cols()), .out_total = @intCast(n.rows()), .in_total = @intCast(n.cols()), .w = w, .s = w + n.rows() * n.cols() / @as(usize, if (fp4) 2 else 1) };
+        const at: u32 = @intCast(p.dense_jobs.items.len);
+        try p.dense_jobs.append(p.gpa, j);
+        return .{ .job = at, .in = j.ins, .out = j.outs };
     }
 
     /// One expert half's tiles and side data; the layer's signs go in once through `layerSigns`.
