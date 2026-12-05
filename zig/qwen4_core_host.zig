@@ -7,6 +7,9 @@ pub const rope_yarn = @import("src/core/rope_yarn.zig");
 pub const bf16_topk = @import("src/core/bf16_topk.zig"); // the DFlash2 host kernels' top-k order
 pub const quant = @import("src/core/quant/quant.zig");
 pub const replay_glue = @import("src/families/flashnext/replay_glue_source.zig").text;
+pub const flashnext_replay = struct {
+    pub const glue_source = replay_glue;
+};
 pub const api = @import("engine_api");
 pub const lanes = @import("lanes");
 pub const lanes_sampling = lanes.sampling;

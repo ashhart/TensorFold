@@ -322,3 +322,8 @@ export fn qwen4CudaNodeCapture(io: *const std.Io, b: *Storage, images: *const Cu
         return false;
     return result.different == 0;
 }
+
+export fn qwen4CudaFastProjectionChecks(gpu: *const @import("tests/cuda/check.zig").Gpu) bool {
+    @import("tests/cuda/contract_weight_only_fast.zig").run(gpu.*) catch return false;
+    return true;
+}
