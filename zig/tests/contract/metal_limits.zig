@@ -58,6 +58,16 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const resolved = try @import("metal_q27_limits.zig").resolve(a, device, d.name, d.offline);
         return .{ .decl = d, .function = fun, .here = resolved.here, .pre_m5 = resolved.pre_m5 };
     }
+    if (std.mem.startsWith(u8, d.name, "EXLR8 ")) {
+        if (!assemble) return undefined;
+        const prompt = std.mem.eql(u8, fun, "tf_exlr8_prompt") or std.mem.eql(u8, fun, "tf_exlr8_dense_prompt");
+        const dense = std.mem.startsWith(u8, fun, "tf_exlr8_dense");
+        const text = if (prompt) try std.mem.concat(a, u8, if (dense)
+            &.{ sources.core_exlr8_dense, sources.core_exlr8_dense_prompt }
+        else
+            &.{ sources.core_exlr8_projection, sources.core_exlr8_prompt }) else if (dense) sources.core_exlr8_dense else sources.core_exlr8_projection;
+        return .{ .decl = d, .function = fun, .here = if (prompt) try tf.frags.source(device, a, text) else text, .pre_m5 = if (prompt) try preM5(a, "", text) else text };
+    }
     var text: []const u8 = undefined;
     var head: []const u8 = "";
     var frags = false;
