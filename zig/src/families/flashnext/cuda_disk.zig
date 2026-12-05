@@ -84,13 +84,9 @@ pub fn View(comptime F: type) type {
             F.snap_drop(c, st);
         }
 
-        /// A device buffer for `at` tokens with the head's rows if this server drafts, filled by `scatter`.
+        /// A state for `at` tokens (the head's rows if this server drafts), placed as kept states; `scatter` fills it.
         pub fn blank(c: *Target, at: u32) !*State {
-            const head = c.head != null;
-            const st = try c.gpa.create(snap.Snap);
-            errdefer c.gpa.destroy(st);
-            st.* = .{ .buf = try cuda.DeviceBuffer.alloc(c.engine.driver, snap.bytes(at, head, .full)), .at = at, .history = .{ 0, 0 }, .head = head };
-            return st;
+            return snap.blank(c.gpa, c.engine.driver, at, c.head != null);
         }
 
         /// A state from a stream that did not draft lacks the head's rows this server's parts name: it stays off disk.
@@ -190,4 +186,60 @@ test "the image's parts are cuda_snap.move's pieces in its order: sizes, offsets
         try std.testing.expectEqual(@as(u64, snap.bytes(at, head, .full)), moved);
         try std.testing.expectEqual(rows.image.imageBytes(parts.items), off);
     };
+}
+
+test "exl3: a state read back from disk sits where TF_FLASHNEXT_SNAP_HOST places kept states" {
+    const Fake = struct {
+        var device: usize = 0;
+        var host: usize = 0;
+        var mem: [256]u8 align(16) = undefined;
+        fn alloc(p: *cuda.abi.DevicePtr, _: usize) callconv(.c) cuda.abi.Result {
+            device += 1;
+            p.* = 0x1000;
+            return 0;
+        }
+        fn free(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+        fn hostAlloc(p: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+            host += 1;
+            p.* = &mem;
+            return 0;
+        }
+        fn mapped(p: *cuda.abi.DevicePtr, _: ?*anyopaque, _: c_uint) callconv(.c) cuda.abi.Result {
+            p.* = 0x2000;
+            return 0;
+        }
+        fn freeHost(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuMemAlloc_v2 = Fake.alloc;
+    d.api.cuMemFree_v2 = Fake.free;
+    d.api.cuMemHostAlloc = Fake.hostAlloc;
+    d.api.cuMemHostGetDevicePointer_v2 = Fake.mapped;
+    d.api.cuMemFreeHost = Fake.freeHost;
+    const Target = struct { gpa: Allocator, engine: struct { driver: *const cuda.Driver }, head: ?*const u8 };
+    const disk = View(struct {
+        pub const Cuda = Target;
+    });
+    var c: Target = .{ .gpa = std.testing.allocator, .engine = .{ .driver = &d }, .head = null };
+    const was = snap.on_host;
+    defer snap.on_host = was;
+    for ([_]bool{ false, true }) |on_host| {
+        snap.on_host = on_host;
+        Fake.device = 0;
+        Fake.host = 0;
+        const st = try disk.blank(&c, 300);
+        defer {
+            if (st.host) |*h| h.free() else st.buf.free();
+            c.gpa.destroy(st);
+        }
+        try std.testing.expectEqual(on_host, st.host != null);
+        try std.testing.expectEqual(@as(usize, @intFromBool(on_host)), Fake.host);
+        try std.testing.expectEqual(@as(usize, @intFromBool(!on_host)), Fake.device);
+        try std.testing.expectEqual(snap.bytes(300, false, .full), st.buf.len);
+        try std.testing.expectEqual(@as(u64, if (on_host) 0x2000 else 0x1000), st.buf.ptr);
+    }
 }
