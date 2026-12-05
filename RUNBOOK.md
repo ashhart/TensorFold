@@ -506,3 +506,16 @@ Python 0.6.6 remains a separate release line.
 For a bug report, include the version, checkpoint revision, public reproducing request, exact command and relevant startup/request logs.
 `TENSORFOLD_LOG_TIME=1` starts each server log line, the `[tensorfold]` lines and every engine's warnings, with its UTC time (`2026-10-30T18:54:04.123Z [tensorfold] ...`), to match the log against other records.
 `serve --log-json` writes the access, `ended` and `refused` lines as one JSON object each on that `[tensorfold]` line, with `event` set to `access`, `ended` or `refused`. `access` is written when the response starts, with the HTTP status and the request id once one is assigned. `ended` is written only when the client left or the reply failed, with `prompt` and `tokens`. `refused` is written for an error reply, before its `access` line. Long fields are cut so each line still parses. Without the flag the text lines are unchanged. JSON never includes API keys, Authorization headers or request bodies.
+
+### Qwen4 CUDA one-row TFQ experts
+
+`TF_QWEN4_CUDA_MOE_DECODE` is unset by default: one BF16 row uses direct-slot
+A8 integer dots for routed and shared TFQ experts. Set it to `batched` before
+startup to restore the existing bucket and 16-row A8 MMA route for comparison.
+Other values, including blank, are rejected. Two or more rows keep the batched
+route. The group quantization, floating-point epilogue, BF16 boundaries, router
+and slot-order combine are unchanged. This switch does not select a format.
+
+Host source parity: `zig build test-qwen4-moe-decode-host` (Linux); it also runs
+under `test-qwen4-host`. Device qualification still needs matching token hashes,
+CUDA replacement gates, compiler resource receipts and measured decode rates.

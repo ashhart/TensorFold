@@ -575,6 +575,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer mtp_rows.destroy();
     const weight_only = try @import("contract_weight_only_suite.zig").Suite.create(a, gpu, s, &kernels);
     defer weight_only.destroy(a);
+    const moe_decode = try @import("contract_qwen4_moe_decode.zig").Suite.create(a, gpu, s, &kernels);
+    defer moe_decode.destroy(a);
     var ink2_dflash2 = try ink.cuda_dflash2_ops.Kernels.load(gpu.d);
     defer ink2_dflash2.unload();
     var ink2_dflash2_probes: [ink2_dflash2_k.entries.len]ink2_dflash2_k.Probe = undefined;

@@ -137,3 +137,19 @@ statements and merge body under a CPU instrument; its matrix products are scalar
 `test-qwen4-cuda-nodes-host` checks 129 BF16 nodes exactly, records 13 FP32 diagnostics, and catches the old-profile error.
 QK/PV products and denominator reductions are scalar CPU instruments, with a host exponential surrogate.
 These host instruments supplement the real CUDA device gate; they do not qualify GPU instruction rounding.
+
+### CUDA one-row TFQ replacement
+
+`qwen4_moe_decode.cu` uses the unchanged `tfq6_common.cuh` quantization and decode
+primitives, with the TFQ image's existing `-O3 --use_fast_math` flags. Each slot
+gets a GU and down block per 128 output columns. Four lanes sum packed signed
+byte products through DP4A, then retain one FP32 FMA per 128-input group in the
+batched A8 order. The unchanged router and mixer keep the BF16 boundaries.
+
+`test-qwen4-moe-decode-host` executes both actual CUDA bodies under CPU collectives
+at Ultra geometry, with RNE and combine-order controls. The device replacement
+suite registers the whole two-launch pipeline under each entry's resource name,
+comparing both boundaries with separate batched baseline allocations. The two
+resource records are pending nvcc measurements; CPU parity is not a resource or
+device performance receipt. `TF_QWEN4_CUDA_MOE_DECODE=batched` restores the baseline;
+unset selects direct slots only at one row. Two or more rows keep the old route.
