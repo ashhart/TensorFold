@@ -162,6 +162,8 @@ pub const Session = struct {
     pub fn afterLoad(s: *Session, io: std.Io, ctx: *const cuda.Context, stream: cuda.Stream) !void {
         _ = try s.room(std.math.maxInt(u64));
         s.benchmark_group = try @import("core").benchmark_group.cuda(s.gpa, io, ctx, &s.collective, stream);
+        const cap = try @import("cuda_collective.zig").roceBytes((@import("sys").environment.Process{}).get("TF_ROCE_MAX_KB"));
+        try s.collective.openRoce(s.gpa, io, ctx.d, stream, cap);
     }
 
     pub fn command(s: *Session, input: wire.Header, payload: []const u8) !wire.Header {
@@ -256,7 +258,11 @@ pub const Session = struct {
         errdefer s.poison();
         const ops: mtp.Ops(Tri) = .{ .e = s.engine, .tri = tri, .h = undefined };
         try ops.rollback(q, d, count);
-        try s.collective.finish(s.engine.stream.*);
+        if (d.log == null) {
+            try s.collective.finish(s.engine.stream.*);
+        } else if (s.collective.roce) |g| {
+            try g.check();
+        }
         try s.ack(h);
     }
 
@@ -378,7 +384,11 @@ pub const Session = struct {
                 const d = s.windows.getPtr(h.object) orelse return error.CannotRewind;
                 const ops: mtp.Ops(Tri) = .{ .e = s.engine, .tri = tri, .h = undefined };
                 try ops.rollback(q, d, @intCast(h.arg));
-                try s.collective.finish(s.engine.stream.*);
+                if (d.log == null) {
+                    try s.collective.finish(s.engine.stream.*);
+                } else if (s.collective.roce) |g| {
+                    try g.check();
+                }
             },
             .drop_seq => {
                 s.engine.round_graph.clear();

@@ -56,7 +56,7 @@ pub fn down(pass: anytype, st: cuda.Stream, input: u64, native: anytype, n: usiz
 /// After y is cleared: the shared expert forked onto the side stream (one GPU, not a prompt fill), or null.
 pub fn fork(pass: anytype, native: anytype, n: usize) !?Side {
     const x = pass.s.side orelse return null;
-    if (native.rank != 0 or native.world != 1 or pass.hooks.prompt) return null;
+    if (native.rank != 0 or native.split_shared or pass.hooks.prompt) return null;
     try x.fork.record(pass.stream);
     try x.stream.wait(x.fork);
     try run(pass, x.stream, native, n);
