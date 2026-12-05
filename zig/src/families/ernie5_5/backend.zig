@@ -1,4 +1,4 @@
-//! ERNIE 5.5 on the lane core at one rank: lanes.Backend over model.zig, a stream a launch, a row a step, no drafts.
+//! ERNIE 5.5 on the lane core at one rank: lanes.Backend over model.zig, a stream a launch, a window of copied drafts.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -16,6 +16,7 @@ pub const ring = 1024;
 const Lane = struct {
     st: model.Stream,
     len: u64 = 0,
+    verified: usize = 0, // the last verify window's rows, until keep rolls it back
     fill: ?usize = 0, // the prompt rows fed while its pass runs; null once the prompt is in
     last: DeviceBuffer, // fp32 [vocab]: the last fed row's MultiMax logits
     rule: ?DeviceBuffer = null, // cuda.sample.Rule; null: greedy
@@ -70,9 +71,9 @@ pub const Ernie = struct {
 
     const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .cancel_prefill = cancelPrefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true };
 
-    /// The round loop's facts: no draft head, one row a window, each stream its own round (its own launches).
+    /// The round loop's facts: no draft head, windows of the lane core's copies, each stream its own round.
     pub fn facts(x: *const Ernie) lanes.Model {
-        return .{ .exact_width = 1, .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = false, .max_streams = x.max_streams };
+        return .{ .exact_width = @intCast(x.m.heads()), .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = false, .max_streams = x.max_streams };
     }
 
     fn self(ptr: *anyopaque) *Ernie {
@@ -195,23 +196,45 @@ pub const Ernie = struct {
         return x.drawn[@intCast(h % ring)];
     }
 
-    /// One window of one row: the pending token fed at the stream's next position, then a draw at its keyed position.
+    /// Each window's rows in one call, each drawn at its position; all stay until keep (skipped when all land).
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
         const x = self(ptr);
+        const v: usize = x.m.w.config.vocab;
+        var ids: [model.window_rows]u32 = undefined;
         for (windows, out) |w, o| {
-            if (w.held != 0 or w.parents != null or w.masks.len != 0 or w.rows() != 1) return error.OneRowWindows;
+            const n = w.rows();
+            if (w.held != 0 or w.parents != null or w.masks.len != 0 or n > x.m.heads()) return error.ChainWindows;
+            if (w.positions.len != n or o.sampled.len != n or o.drafts.len != n - 1) return error.ChainWindows;
             const l = x.lanes.getPtr(w.stream) orelse return error.UnknownStream;
-            if (w.positions[0] != l.len + 1) return error.PositionMismatch;
-            try x.m.feed(&l.st, &.{w.pending});
-            try x.keepLast(l);
-            l.len += 1;
-            o.sampled[0] = x.drawn[@intCast(try x.drawAt(l, l.last, w.positions[0]) % ring)];
+            for (w.positions, 0..) |p, r| if (p != l.len + r + 1) return error.PositionMismatch;
+            ids[0] = w.pending;
+            @memcpy(ids[1..n], w.tokens);
+            try x.m.feedWindow(&l.st, ids[0..n]);
+            l.len += n;
+            l.verified = n;
+            @memcpy(o.drafts, w.tokens);
+            for (o.sampled, w.positions, 0..) |*t, p, r| {
+                const row: DeviceBuffer = .{ .d = x.m.d, .ptr = x.m.logits + r * v * 4, .len = v * 4, .borrowed = true };
+                t.* = x.drawn[@intCast(try x.drawAt(l, row, p) % ring)];
+            }
         }
     }
 
-    /// A one-row window keeps its row: nothing to roll back.
-    fn keep(_: *anyopaque, _: []const be.Window, paths: []const []const u32) anyerror!void {
-        for (paths) |p| if (p.len != 1 or p[0] != 0) return error.OneRowWindows;
+    /// Each window back to its kept prefix: the stream's rows past it are fed again by the next window.
+    fn keep(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
+        const x = self(ptr);
+        if (windows.len != paths.len) return error.ChainWindows;
+        for (windows, paths) |w, path| {
+            const l = x.lanes.getPtr(w.stream) orelse return error.UnknownStream;
+            if (path.len == 0 or path.len > l.verified) return error.ChainWindows;
+            for (path, 0..) |p, i| if (p != i) return error.ChainWindows;
+        }
+        for (windows, paths) |w, path| {
+            const l = x.lanes.getPtr(w.stream).?;
+            l.len -= l.verified - path.len;
+            try x.m.rewind(&l.st, @intCast(l.len));
+            l.verified = 0;
+        }
     }
 
     /// No draft head is loaded: absorbing is a no-op, and a request for drafts is refused by name.
