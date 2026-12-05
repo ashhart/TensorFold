@@ -9,91 +9,13 @@ const state = @import("state.zig");
 const plan = @import("plan.zig");
 const hca_cuda = @import("cuda_hca.zig");
 const index_cuda = @import("cuda_index.zig");
-const mhc_cuda = @import("cuda_mhc.zig");
 const head_cuda = @import("cuda_head.zig");
-const moe_cuda = @import("cuda_moe.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 const window = index_cuda.window;
 const kv = core.kv_pool;
 
-/// The modules the blocks launch from.
-pub const Kernels = struct {
-    lane: cuda.qmmf.Lane,
-    norms: cuda.norms.Norms,
-    mla: cuda.mla.Mla,
-    attn: hca_cuda.Attn,
-    hca: hca_cuda.Hca,
-    act: cuda.act_rows.ActRows,
-    mhc: mhc_cuda.Mhc,
-    qk: cuda.qk_rows.QkRows,
-    si: cuda.sparse_index.SparseIndex,
-    topk: cuda.topk_rows.TopkRows,
-    index: index_cuda.Index,
-    head: head_cuda.Head,
-    moe: moe_cuda.Moe,
-    glue: cuda.moe_glue.MoeGlue,
-    mx: cuda.experts.Mxfp4Experts,
-    experts: cuda.Module, // the plan's kernels
-    router: cuda.grouped.Router,
-
-    pub fn load(d: *const cuda.Driver, sm: u32) !Kernels {
-        var k: Kernels = undefined;
-        k.lane = try cuda.qmmf.Lane.load(d, sm);
-        errdefer k.lane.unload();
-        k.norms = try cuda.norms.Norms.load(d);
-        errdefer k.norms.unload();
-        k.mla = try cuda.mla.Mla.load(d);
-        errdefer k.mla.unload();
-        k.attn = try hca_cuda.Attn.load(d);
-        errdefer k.attn.unload();
-        k.hca = try hca_cuda.Hca.load(d);
-        errdefer k.hca.unload();
-        k.act = try cuda.act_rows.ActRows.load(d);
-        errdefer k.act.unload();
-        k.mhc = try mhc_cuda.Mhc.load(d);
-        errdefer k.mhc.unload();
-        k.qk = try cuda.qk_rows.QkRows.load(d);
-        errdefer k.qk.unload();
-        k.si = try cuda.sparse_index.SparseIndex.load(d);
-        errdefer k.si.unload();
-        k.topk = try cuda.topk_rows.TopkRows.load(d);
-        errdefer k.topk.unload();
-        k.index = try index_cuda.Index.load(d);
-        errdefer k.index.unload();
-        k.head = try head_cuda.Head.load(d);
-        errdefer k.head.unload();
-        k.moe = try moe_cuda.Moe.load(d);
-        errdefer k.moe.unload();
-        k.glue = try cuda.moe_glue.MoeGlue.load(d);
-        errdefer k.glue.unload();
-        k.mx = try cuda.experts.Mxfp4Experts.load(d, k.lane.prompt_sms);
-        errdefer k.mx.unload();
-        k.experts = try cuda.Module.load(d, cuda.kernels.experts);
-        errdefer k.experts.unload();
-        k.router = try cuda.grouped.Router.resolve(k.experts);
-        return k;
-    }
-
-    pub fn unload(k: *Kernels) void {
-        k.experts.unload();
-        k.mx.unload();
-        k.glue.unload();
-        k.moe.unload();
-        k.head.unload();
-        k.index.unload();
-        k.topk.unload();
-        k.si.unload();
-        k.qk.unload();
-        k.mhc.unload();
-        k.act.unload();
-        k.hca.unload();
-        k.attn.unload();
-        k.mla.unload();
-        k.norms.unload();
-        k.lane.unload();
-    }
-};
+pub const Kernels = @import("kernels.zig").Kernels;
 
 /// A layer's attention state for one stream, by position.
 const LayerState = union(plan.Attention) {
@@ -113,41 +35,8 @@ pub const Stream = struct {
     table: u64 = 0,
 };
 
-/// Every DSA layer's latent rows on one pool's pages: a page holds 512 positions of each layer, one part a layer.
-pub const Paging = struct {
-    pool: kv.Pool,
-    arena: DeviceBuffer,
-    layers: usize,
-    row: usize, // a latent row's bytes
-
-    pub const rows = 512;
-
-    /// Rows a page id steps over: a page's rows across its layers.
-    pub fn step(p: *const Paging) usize {
-        return p.layers * rows;
-    }
-
-    pub fn pages(positions: usize) usize {
-        return (positions + rows - 1) / rows;
-    }
-
-    /// Layer j's part of page 0: its base, a position's row at window.onPages's.
-    fn base(p: *const Paging, j: usize) u64 {
-        return p.arena.ptr + j * rows * p.row;
-    }
-};
-
-/// A stream's table on the device: the pool's new ids written at their entries.
-const Upload = struct {
-    d: *const cuda.Driver,
-    table: u64,
-
-    fn write(ctx: *anyopaque, ids: []const u32, from: usize) anyerror!void {
-        const u: *Upload = @ptrCast(@alignCast(ctx));
-        const b: DeviceBuffer = .{ .d = u.d, .ptr = u.table + from * 4, .len = (ids.len - from) * 4, .borrowed = true };
-        try b.upload(0, std.mem.sliceAsBytes(ids[from..]));
-    }
-};
+/// The DSA layers' latent rows on a pool's pages (pages.zig).
+pub const Paging = @import("pages.zig").Paging;
 
 /// A real rank of world 2: it runs its own half and gathers the other's fp32 partials before each sum.
 pub const Peer = struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: usize };
@@ -388,27 +277,16 @@ pub const Model = struct {
         const c = &m.w.config;
         var layers: usize = 0;
         for (m.plan.layers[0..c.layers]) |l| layers += @intFromBool(l.attention == .dsa);
-        const row = (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2;
-        if (layers == 0) return error.NoDsaLayers;
-        try window.checkPages(.{ .pt = 1, .rows = Paging.rows, .step = layers * Paging.rows }, count);
-        var arena = try DeviceBuffer.alloc(m.d, count * layers * Paging.rows * row);
-        errdefer arena.free();
-        m.paging = .{ .pool = try kv.Pool.init(m.gpa, count, layers * Paging.rows * row), .arena = arena, .layers = layers, .row = row };
+        m.paging = try Paging.init(m.gpa, m.d, layers, (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2, count);
     }
 
-    /// The pool's free pages in a seeded random order, taken in that order, so a stream's table is not a run.
+    /// The pool's free pages shuffled (Paging.shuffle), so a stream's table is not a run.
     pub fn shufflePages(m: *Model, seed: u64) void {
-        if (m.paging) |*pg| {
-            var prng = std.Random.DefaultPrng.init(seed);
-            prng.random().shuffle(u32, pg.pool.free[0..pg.pool.nfree]);
-        }
+        if (m.paging) |*pg| pg.shuffle(seed);
     }
 
     pub fn deinit(m: *Model) void {
-        if (m.paging) |*p| {
-            p.pool.deinit();
-            p.arena.free();
-        }
+        if (m.paging) |*p| p.deinit();
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
         m.gpa.free(m.tok_host);
@@ -464,13 +342,9 @@ pub const Model = struct {
         var st: Stream = .{ .layers = try m.gpa.alloc(LayerState, c.layers), .cap = cap };
         errdefer m.close(&st);
         const p = cap;
-        if (m.paging) |*pg| {
-            // the pages of every position the stream may hold, promised and taken now, their ids on the device
-            const n = Paging.pages(p);
-            try pg.pool.promise(&st.lease, n);
-            st.table = try streamBuf(m, &st, n * 4);
-            var up: Upload = .{ .d = m.d, .table = st.table };
-            try pg.pool.cover(&st.lease, n, .{ .ctx = &up, .write = Upload.write });
+        if (m.paging) |*pg| { // the pages of every position the stream may hold, their ids on the device
+            st.table = try streamBuf(m, &st, Paging.pages(p) * 4);
+            try pg.take(m.d, &st.lease, st.table, Paging.pages(p));
         }
         var j: usize = 0; // DSA layers so far
         for (st.layers, m.plan.layers[0..c.layers]) |*l, kind| {

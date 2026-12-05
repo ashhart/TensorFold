@@ -56,8 +56,7 @@ __device__ __forceinline__ void key(const __nv_bfloat16* __restrict__ k, long lo
     for (int j = 0; j < 4; ++j) out[row * os + d0 + j] = __float2bfloat16_rn(y[j]);
 }
 
-// Row blockIdx.x at pos[0] + row: picks to picked[row] in [0, k] and the first -1, the window to seq - 1, -1, a count;
-// with a page table pt, each position p listed as its row on the pages, pt[p / prows] * pstep + p % prows.
+// Row blockIdx.x at pos[0] + row: picks, then the window to seq - 1, -1, a count; on pages pt each p as its page's row.
 template <Fault F>
 __device__ __forceinline__ void merge(const int* __restrict__ picks, const int* __restrict__ picked,
                                       const int* __restrict__ pos, int* __restrict__ tok, int* __restrict__ cnt, int k,
