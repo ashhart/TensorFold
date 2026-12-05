@@ -5,6 +5,7 @@ test {
     _ = @import("exlr8_v4_test.zig");
     _ = @import("exlr8_metadata_test.zig");
     _ = @import("exlr8_profiles_test.zig");
+    _ = @import("exlr8_native_test.zig");
 }
 const platform = @import("sys");
 const codec = @import("exlr8_codec.zig");

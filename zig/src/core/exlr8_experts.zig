@@ -5,6 +5,7 @@ const Io = std.Io;
 const st = @import("safetensors.zig");
 const codec = @import("exlr8_codec.zig");
 const xxh = @import("xxhash64.zig");
+pub const Native = @import("exlr8_native.zig").Native;
 
 pub const hidden = 6144;
 pub const halves = 16;
@@ -30,6 +31,10 @@ pub fn halfBytes(k: u8) usize {
 /// One half's trellis bytes and side data, decoded on its own with its width's vectors.
 pub const Half = struct {
     k: u8,
+    half_width: u8 = 0,
+    book: codec.Trellis.Book = .mcg,
+    dims: usize = hidden,
+    codebook_id: ?u8 = null,
     proj: Proj,
     trellis: []const u8,
     /// gate/up: svh of the half's 128 output channels; down: suh of its 128 input channels.
@@ -41,13 +46,17 @@ pub const Half = struct {
     checksum: u64,
 
     pub fn rows(h: Half) usize {
-        return if (h.proj == .down) 128 else hidden;
+        return if (h.proj == .down) 128 else h.dims;
     }
     pub fn cols(h: Half) usize {
-        return if (h.proj == .down) hidden else 128;
+        return if (h.proj == .down) h.dims else 128;
     }
     pub fn order(h: Half) codec.Order {
         return if (h.proj == .down) .in_major else .out_major;
+    }
+    pub fn spec(h: Half) !codec.Trellis {
+        return codec.Trellis.init(if (h.half_width == 0) std.math.mul(u8, 2, h.k) catch
+            return error.UnsupportedExlr8Width else h.half_width, h.book);
     }
 
     /// xxhash64 seed 0 of the trellis bytes, the 128 channel values, then the 48 block scales.
@@ -56,6 +65,7 @@ pub const Half = struct {
         x.update(h.trellis);
         x.update(std.mem.sliceAsBytes(h.chan));
         x.update(std.mem.sliceAsBytes(h.block));
+        if (h.codebook_id) |id| x.update(&.{id});
         return x.final() == h.checksum;
     }
 
@@ -86,6 +96,7 @@ pub const Entry = struct {
     chan: []const u8,
     block: []const u8,
     checksum: u64,
+    codebook_id: ?u8 = null,
 
     /// xxhash64 seed 0 of `trellis` (the half's bytes), its 128 channel values, then its 48 block scales.
     pub fn verify(en: Entry, trellis: []const u8) bool {
@@ -93,6 +104,7 @@ pub const Entry = struct {
         x.update(trellis);
         x.update(en.chan);
         x.update(en.block);
+        if (en.codebook_id) |id| x.update(&.{id});
         return x.final() == en.checksum;
     }
 };
