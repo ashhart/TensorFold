@@ -94,6 +94,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
     });
     defer ops.deinit();
     var attn = try vk.Attention.init(&dev, .{
+        .long_scores = .{ .bf16 = &shaders.sdpa_global_bf16, .f32 = &shaders.sdpa_global_f32 },
         .rope_bf16 = &shaders.rope_bf16,
         .sdpa_rows_bf16 = &shaders.sdpa_rows_bf16,
         .gate_bf16 = &shaders.gate_bf16,
