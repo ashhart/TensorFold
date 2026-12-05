@@ -120,6 +120,7 @@ pub const Model = struct {
         var m: Model = .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .plan = plan.build(c), .rows = rows, .store = .{ .positions = positions, .chunk = @intCast(@min(rows, positions)) }, .split = split };
         errdefer m.deinit();
         if (w.layers.len != c.layers) return error.LayersCapped;
+        if (w.half != null and !split) return error.HalfExperts; // a rank's half of the experts runs only its half
         // the router's kernel reads the release's rows, two logits for each of its 512 experts
         if (c.layers > c.moe.dense_layers and c.moe.experts != route.experts) return error.RouteShape;
         const hidden: usize = c.hidden;
@@ -456,6 +457,7 @@ pub const Model = struct {
         const p0 = st.len;
         const hidden: usize = c.hidden;
         const wide = hidden * c.hc.streams;
+        if (m.w.half) |r| if (m.peer == null or m.peer.?.rank != r) return error.HalfExperts;
         // cc-defer: the embedding copied a row at a time (layer 0's broadcast fills the streams); a gather kernel later
         for (ids, 0..) |id, r| {
             if (id >= c.vocab) return error.TokenOutOfVocab;

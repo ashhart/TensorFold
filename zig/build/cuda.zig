@@ -149,7 +149,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     runner.addImport("hy4_engram_fp8", b.createModule(.{ .root_source_file = b.path("zig/src/families/hy4_flash/engram_fp8_cuda.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
     runner.addImport("hy4_mla_paged_cuda", b.createModule(.{ .root_source_file = b.path("zig/src/families/hy4_flash/mla_paged_cuda.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
     runner.addImport("hy4_index_paged", b.createModule(.{ .root_source_file = b.path("zig/src/families/hy4_flash/index_paged_cuda.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "cuda", .module = cuda }} }));
-    const ernie = @import("ernie5_5_cuda.zig").module(b, target, optimize, cuda, mods.core, mods.lanes);
+    const ernie = @import("ernie5_5_cuda.zig").module(b, target, optimize, cuda, mods.core, mods.lanes, runner.import_table.get("glm_cuda").?.import_table.get("tp").?);
     runner.addImport("ernie5_5", ernie);
     @import("ernie5_5_cuda.zig").compile(b, runner, target, optimize);
     b.step("test-ernie5_5-cuda-host", "ERNIE 5.5's model folder, its synthetic fixture and the host pack, no GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ernie })).step);
