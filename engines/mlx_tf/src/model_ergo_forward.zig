@@ -57,18 +57,6 @@ pub const Methods = struct {
         for (0..c.num_layers) |li| {
             const el = self.w.layers[li].ergo;
 
-            if (self.taps_buf) |tbuf| { // optional Ergo-dspark aux capture: bf16(residual) before layer l
-                if (tap_cursor < self.ergo_tap_count and li == self.ergo_tap_layers[tap_cursor]) {
-                    const cnt: u32 = rows * H;
-                    enc.setPipeline(ep.f32_to_bf16);
-                    enc.setBuffer(self.ergo_res_buf, 0, 0);
-                    enc.setBuffer(tbuf, tap_cursor * self.taps_layer_stride, 1);
-                    enc.setValue(cnt, 2);
-                    enc.dispatchThreads(.{ .width = cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-                    tap_cursor += 1;
-                }
-            }
-
             // 2a. ErgoAttention: wqkv -> QK RMSNorm + Interleaved RoPE (local) / NoPE (global) -> Flash GQA -> wo
             self.dispatchQk(&enc, self.normed_buf.view(0), el.wqkv, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
             enc.barrier();
@@ -287,6 +275,19 @@ pub const Methods = struct {
             }, 8);
             enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
             enc.barrier();
+
+            if (self.taps_buf) |tbuf| { // optional Ergo-dspark aux capture: post-layer bf16(residual) after layer l
+                if (tap_cursor < self.ergo_tap_count and li == self.ergo_tap_layers[tap_cursor]) {
+                    const cnt: u32 = rows * H;
+                    enc.setPipeline(ep.f32_to_bf16);
+                    enc.setBuffer(self.ergo_res_buf, 0, 0);
+                    enc.setBuffer(tbuf, tap_cursor * self.taps_layer_stride, 1);
+                    enc.setValue(cnt, 2);
+                    enc.dispatchThreads(.{ .width = cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                    enc.barrier();
+                    tap_cursor += 1;
+                }
+            }
 
             if ((li + 1) % commit_every == 0 and li + 1 < c.num_layers) {
                 enc.updateFence(self.fence);
