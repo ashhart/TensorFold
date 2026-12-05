@@ -1,6 +1,9 @@
 //! EXLR8 decoding against fixtures the reference loader (MIT) wrote outside the tree: layers 0, 3, 40, 78, vocab.
 
 const std = @import("std");
+test {
+    _ = @import("exlr8_v4_test.zig");
+}
 const platform = @import("sys");
 const codec = @import("exlr8_codec.zig");
 const ex = @import("exlr8_experts.zig");
