@@ -36,7 +36,8 @@ pub fn residentBytes(a: Allocator, io: std.Io, dir: []const u8, model_type: []co
     return on_disk -| try mappedBytes(a, io, dir, model_type);
 }
 
-fn shard(a: Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, tensors: []const struct { []const u8, usize }) !void {
+/// Test fixture: writes `name`, a BF16 safetensors file holding `tensors` (name, byte length) as zeros.
+pub fn shard(a: Allocator, io: std.Io, dir: std.Io.Dir, name: []const u8, tensors: []const struct { []const u8, usize }) !void {
     var header: std.Io.Writer.Allocating = .init(a);
     defer header.deinit();
     try header.writer.writeByte('{');
