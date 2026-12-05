@@ -6,7 +6,7 @@ KERNEL(512) void fn_ple_gate(global const ushort *KEYS, global const ushort *VAL
                              global float *PSS, float eps) {
   local float red[32];
   const int r = get_group_id(0), lid = get_local_id(0);
-  const int D = 2560, S = 4;
+  const int D = FN_HIDDEN, S = 4;
   const float fd = (float)D;
   for (int s = 0; s < S; s++) {
     const long row = (long)r * (S * D) + (long)s * D;
@@ -47,7 +47,7 @@ KERNEL(512) void fn_ple_conv(global const ushort *GATED, global const float *PSS
                              global const ushort *TAIL, global const ushort *CW, global ushort *H,
                              global ushort *NROW, float eps) {
   const int r = get_group_id(0), e = get_group_id(1) * 512 + get_local_id(0);
-  const int D = 2560, S = 4, w = 10240, TAPS = 4, DIL = 3, nt = 9;
+  const int D = FN_HIDDEN, S = 4, w = FN_WIDE, TAPS = 4, DIL = 3, nt = 9;
   if (e >= w) return;
   const int s = e / D;
   const float fd = (float)D;

@@ -36,6 +36,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     ctl.setCwd(b.path("."));
     const ctl_dir = ctl.addOutputDirectoryArg("ocloc-controls");
     _ = files.addCopyFile(ctl_dir.path(b, "contract_controls.bin"), b.fmt("{s}/contract_controls.bin", .{device}));
+    _ = files.addCopyFile(flashnextFp8(b, ocloc, device), b.fmt("{s}/flashnext_fp8.bin", .{device}));
     for (contract_images) |src| {
         _ = files.addCopyFile(object(b, ocloc, device, src), b.fmt("{s}/{s}.bin", .{ device, src.name }));
     }
@@ -67,10 +68,11 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     if (prebuilt) |dir| {
-        for ([_][]const u8{ "glue", "tp", "contract_controls", "contract_gate_controls", "decode", "contract_attn_upstream", "contract_merge_upstream" }) |name| {
+        for ([_][]const u8{ "glue", "tp", "contract_controls", "contract_gate_controls", "decode", "contract_attn_upstream", "contract_merge_upstream", "flashnext_fp8" }) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
         }
     } else {
+        _ = files.addCopyFile(flashnextFp8(b, ocloc, device), "flashnext_fp8.bin");
         const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread";
         const glue = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
         glue.addFileArg(b.path("zig/kernels/xpu/qwen27/glue.cl"));
@@ -103,6 +105,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const merge_upstream align(8) = @embedFile("contract_merge_upstream.bin").*;
         \\pub const controls align(8) = @embedFile("contract_controls.bin").*;
         \\pub const gate_controls align(8) = @embedFile("contract_gate_controls.bin").*;
+        \\pub const flashnext_fp8 align(8) = @embedFile("flashnext_fp8.bin").*;
     ), .target = target, .optimize = optimize });
     const exe = b.addExecutable(.{ .name = "tf-xpu-contract-run", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/xpu/contract_run.zig"),
@@ -119,6 +122,19 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     b.step("tf-xpu-contract-run", "Build the XPU kernel-contract runner: gates 1 to 4 and gate 5 live on a card").dependOn(&b.addInstallArtifact(exe, .{}).step);
     const run = b.addRunArtifact(exe);
     b.step("xpu-contract-run", "Run the XPU kernel contract on this card (tf-xpu-contract-run [--device N])").dependOn(&run.step);
+}
+
+pub fn flashnextFp8(b: *std.Build, ocloc: []const u8, device: []const u8) std.Build.LazyPath {
+    const dir = "zig/kernels/xpu/flashnext";
+    const opts = "-cl-std=CL3.0 -cl-intel-128-GRF-per-thread -DFN_QWEN4_FP8 -I " ++ dir;
+    const run = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
+    run.addFileArg(b.path(dir ++ "/flashnext.cl"));
+    run.addArgs(&.{ "-device", device, "-options", opts, "-output_no_suffix", "-output", "flashnext_fp8", "-out_dir" });
+    run.setCwd(b.path("."));
+    for ([_][]const u8{ "fn_dpas.cl", "fn_mixers.cl", "fn_moe_head.cl" }) |part| {
+        run.addFileInput(b.path(b.fmt("{s}/{s}", .{ dir, part })));
+    }
+    return run.addOutputDirectoryArg("ocloc-flashnext_fp8").path(b, "flashnext_fp8.bin");
 }
 
 const Source = struct { name: []const u8, path: []const u8 };

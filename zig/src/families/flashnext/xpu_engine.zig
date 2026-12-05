@@ -413,3 +413,23 @@ test "flashnext xpu: PackJob packs 16-column coalesced DPAS tiles and zero-pads 
         }
     };
 }
+
+test "Qwen4 FP8 rank geometry" {
+    const model = ld.geometry.qwen4_fp8;
+    try std.testing.expectError(error.Qwen4Fp8RequiresTp2Or4, ld.TpShape.forModel(model, 1));
+    for ([_]usize{ 2, 4 }) |tp| {
+        const shape = try ld.TpShape.forModel(model, tp);
+        try std.testing.expectEqual(@as(usize, 32) / tp, shape.nv);
+        try std.testing.expectEqual(@as(usize, 16) / tp, shape.nq);
+        try std.testing.expectEqual(@as(usize, 1), shape.nkv);
+        try std.testing.expectEqual(@as(usize, 256) / tp, shape.local_e);
+        try std.testing.expectEqual(@as(usize, 512) / tp, shape.sh_w);
+        const partitions: usize = if (shape.pairedPartials()) 2 else 1;
+        try std.testing.expectEqual(@as(usize, 64), shape.local_e / partitions);
+        try std.testing.expectEqual(@as(usize, 128), shape.sh_w / partitions);
+        try std.testing.expectEqual(@as(usize, 1024), shape.gdn_vdim / partitions);
+        try std.testing.expectEqual(@as(usize, 1024), shape.attn_odim / partitions);
+    }
+    try std.testing.expect(!(try ld.TpShape.forTp(2)).pairedPartials());
+    _ = @import("xpu_weights.zig");
+}
