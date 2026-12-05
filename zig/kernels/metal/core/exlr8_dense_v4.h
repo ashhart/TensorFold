@@ -4,6 +4,9 @@
 #if defined(__METAL_VERSION__)
 #define TF_E8_DATA device
 #define TF_E8_FMA(a,b,c) fma(a,b,c)
+#elif defined(__CUDACC__)
+#define TF_E8_DATA
+#define TF_E8_FMA(a,b,c) fmaf(a,b,c)
 #else
 #define TF_E8_DATA
 #define TF_E8_FMA(a,b,c) __builtin_fmaf(a,b,c)
