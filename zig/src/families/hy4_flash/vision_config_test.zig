@@ -43,6 +43,10 @@ test "vision_config refuses unsupported geometry, non-gelu activation, and bad p
     try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"patch_size\":14}}", null));
     try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"hidden_size\":1024}}", null));
     try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"hidden_act\":\"silu\"}}", null));
+    try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"rope_2d_percent\":0.5}}", null));
+    try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"rope_2d_theta\":50000.0}}", null));
+    try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"vision_full_attention\":true}}", null));
+    try testing.expectError(error.BadVisionConfig, vision.Config.parse(a, "{\"vision_config\":{\"vision_full_attention\":1}}", null));
     try testing.expectError(error.BadVisionConfig, vision.Config.parse(a, "{\"vision_config\":{\"rms_norm_eps\":0}}", null));
     try testing.expectError(error.BadVisionConfig, vision.Config.parse(a, fixture, "{\"image_std\":[0.5,0.0,0.5]}"));
     try testing.expectError(error.BadVisionConfig, vision.Config.parse(a, fixture, "{\"min_pixels\":65536,\"max_pixels\":4096}"));

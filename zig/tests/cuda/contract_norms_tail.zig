@@ -76,7 +76,7 @@ pub fn spec(which: Which) c.Spec {
             .add_y, .add_h, .moe_bf16_y, .moe_bf16_h, .moe_f32_y, .moe_f32_h, .moe_keep_f32 => &.{ .{ .rows = 16, .n = 2688, .k = 2688 }, .{ .rows = 300, .n = 2688, .k = 2688 } }, // Nemotron's residual
             .parts_once_y => &.{ .{ .rows = 32, .n = 2688, .k = 2688 }, .{ .rows = 2, .n = 2688, .k = 2688 } }, // its MTP halves
             .parts_round_y => &.{ .{ .rows = 128, .n = 512, .k = 512 }, .{ .rows = 2400, .n = 512, .k = 512 } }, // its Mamba groups
-            else => &.{ .{ .rows = 17, .n = 3840, .k = 3840 }, .{ .rows = 3, .n = 5376, .k = 5376 } }, // Gemma 4 12B, 31B
+            else => &.{ .{ .rows = 17, .n = 3840, .k = 3840 }, .{ .rows = 3, .n = 5376, .k = 5376 }, .{ .rows = 16, .n = 1152, .k = 1152 } }, // Gemma 4 12B, 31B; Hy4-flash ViT PatchMerger
         },
         .sums = .{ .f16 = 40, .bf16 = 0, .why = if (hView(which) and moe(which)) why_slots else why },
     };

@@ -10,6 +10,7 @@ const batched = @import("batch.zig");
 const cuda_sample = @import("sample.zig");
 const snap = @import("snap.zig");
 const cuda_tp = @import("tp.zig");
+const cvis = @import("vision.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
@@ -112,6 +113,7 @@ pub const Backend = struct {
     ctx: ?*const cuda.Context = null,
     prompts: ?@import("core").kv_prompts.Prompts = null,
     pending_restore: ?*const snap.Saved = null,
+    vis: ?*cvis.Vision = null,
     pub fn init(gpa: std.mem.Allocator, m: *fwd.Model, k: *const fwd.AllKernels, s: cuda.Stream, priority_copies: bool) !Backend {
         const v = m.c.vocab;
         const lh = try gpa.alloc(f32, fwd.max_batch * v);
