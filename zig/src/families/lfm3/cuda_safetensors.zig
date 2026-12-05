@@ -1,4 +1,4 @@
-//! core's safetensors types under the name the shared LFM3 admission (weights.zig) imports, for the CUDA family.
+//! core's safetensors types under the name the shared LFM3 admission (weights.zig) imports, for CUDA and Metal.
 const st = @import("core").safetensors;
 
 pub const DType = st.DType;
