@@ -12,6 +12,10 @@ pub fn Ops(comptime G: type) type {
     return struct {
         const Self = @This();
         pub const Tensor = Scratch.Tensor;
+        pub const FusedArgmax = struct {
+            out_buffer: B.Buffer,
+            out_offset: usize,
+        };
         gpu: *G,
         model: *Model,
         scratch: *Scratch,
@@ -28,6 +32,7 @@ pub fn Ops(comptime G: type) type {
         boundary: graph.Boundary = .attention,
         taps: ?Taps = null,
         finished: usize = 0,
+        fused_argmax: ?FusedArgmax = null,
         /// A drafter's tapped layers: tap L is layer L's output, the mix entering layer L + 1, kept as it is made.
         pub const Taps = struct { ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
@@ -335,7 +340,16 @@ pub fn Ops(comptime G: type) type {
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
             const rows = try o.head_rows.range(x.rows);
-            const y = try o.project(o.model.head, try x.subRows(rows.start, rows.count));
+            const input = try x.subRows(rows.start, rows.count);
+            if (comptime @hasDecl(G, "projectArgmax")) {
+                if (o.fused_argmax) |target| {
+                    if (o.trace == null) {
+                        try o.gpu.projectArgmax(o.scratch, o.model.head, input, target.out_buffer, target.out_offset);
+                        return input;
+                    }
+                }
+            }
+            const y = try o.project(o.model.head, input);
             try o.note(null, "", "head", y);
             return y;
         }
