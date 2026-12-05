@@ -54,6 +54,7 @@ pub const moe_exl3 = @import("moe_exl3.zig");
 pub const exl3_fixture = @import("exl3_fixture.zig");
 
 test {
+    _ = @import("published_admission_test.zig");
     std.testing.refAllDecls(@This());
     _ = ctx;
     _ = forward;
