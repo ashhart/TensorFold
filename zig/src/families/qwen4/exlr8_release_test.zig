@@ -1,4 +1,4 @@
-//! EXLR8 release folders: every non-expert tensor reads as a plain folder's does.
+//! EXLR8 release folders: every non-expert tensor reads as a plain folder's does, and experts name what the core lacks.
 const std = @import("std");
 const t = std.testing;
 const st = @import("core").safetensors;
@@ -6,6 +6,7 @@ const cfg = @import("config.zig");
 const weights = @import("weights.zig");
 const Reader = @import("reader.zig").Reader;
 const release = @import("exlr8_release.zig");
+const experts = @import("exlr8_experts.zig");
 const fixture = @import("exlr8_fixture.zig");
 const image = @import("reader_fixture.zig").image;
 const a = t.allocator;
@@ -149,4 +150,33 @@ test "Qwen4 EXLR8: the g6ple-v1 sidecar must describe its table exactly" {
     const bin = try tmp.dir.readFileAlloc(t.io, "release/ple/exlr8-ple-L000.bin", mem, .limited(1 << 20));
     try fixture.write(tmp, "release/ple/exlr8-ple-L000.bin", bin[0 .. bin.len - 2]);
     try refused(f.release, &c, fixture.sidecar);
+}
+
+test "Qwen4 EXLR8: routed experts name the codebook the core cannot decode yet; units index layer, expert, proj, unit" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var p: cfg.Problem = .{};
+    var c = try fixture.config(&p);
+    defer c.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try fixture.folders(tmp, mem, &c, .scaled_fp8);
+    try t.expectError(error.UnsupportedQwen4, experts.open(a, t.io, f.release, null, &c, &p));
+    try t.expectEqualStrings("experts/exlr8-layer-000", p.name());
+    try tmp.dir.createDirPath(t.io, "release/experts");
+    try fixture.write(tmp, "release/experts/exlr8-layer-000.index.safetensors", try image(mem, &.{}, fixture.meta));
+    const books = [_][2][]const u8{ .{ "trellis.gate.mul1", "mul1" }, .{ "trellis.gate.pmcgx", "pmcgx" }, .{ "trellis.gate", "mcg" } };
+    for (books) |b| {
+        const one = [_]@import("reader_fixture.zig").Item{.{ .name = b[0], .shape = .{ .rank = 1, .dims = .{ 4, 1, 1 } }, .bytes = &.{ 1, 2, 3, 4 }, .dtype = "U8" }};
+        try fixture.write(tmp, "release/experts/exlr8-layer-000.k2.safetensors", try image(mem, &one, fixture.meta));
+        try fixture.write(tmp, "release/experts/exlr8-layer-000.k4.safetensors", try image(mem, &.{}, fixture.meta));
+        try t.expectError(error.UnsupportedQwen4, experts.open(a, t.io, f.release, null, &c, &p));
+        try t.expectEqualStrings(try std.fmt.allocPrint(mem, "EXLR8 routed experts: {s} trellis at hidden 16 (no core decoder yet)", .{b[1]}), p.name());
+    }
+    var table: [2 * 2 * 3 * 4]experts.Unit = undefined;
+    for (&table, 0..) |*u, i| u.* = .{ .twice_k = @intCast(i), .codebook = "mul1" };
+    const s: experts.Source = .{ .manifest = "k4", .bytes = 0, .experts = 2, .units = 4, .table = &table };
+    try t.expectEqual(@as(u8, ((1 * 2 + 1) * 3 + 2) * 4 + 3), s.unit(1, 1, .down, 3).twice_k);
+    try t.expectEqual(@as(u8, 4), s.unit(0, 0, .up, 0).twice_k);
 }
