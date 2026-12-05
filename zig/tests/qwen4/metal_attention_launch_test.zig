@@ -178,6 +178,11 @@ test "Qwen4 Metal QSA: causal metadata, completed pools and token-major scatter 
         try t.expectEqualDeep(R.Size.of(24, 3, 16), R.grids[4].?);
         try t.expectEqualDeep(R.Size.of(1, 24, 3), R.grids[5].?);
         const plan = try family.attention_plan.Plan.init(geometry(), R.p);
+        // Only the sparse row (513 complete blocks at 2049) is scored; dense windows skip scores and select.
+        if (start == 2049) {
+            try t.expectEqualDeep(R.Size.of(65, 1, 1), R.grids[2].?);
+            try t.expectEqualDeep(R.Size.of(3, 1, 1), R.grids[3].?);
+        } else try t.expect(R.grids[2] == null and R.grids[3] == null);
         try t.expectEqual(plan.pool_count > 0, R.grids[1] != null);
         if (R.grids[1]) |grid| try t.expectEqualDeep(R.Size.of(1, plan.pool_count, 1), grid);
         const before = R.calls;
