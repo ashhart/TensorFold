@@ -139,6 +139,17 @@ fn outputsIn(a: std.mem.Allocator, k: *const cuda.tfq6.Kernels, s: cuda.Stream, 
     return out;
 }
 
+/// The activation workspace's bf16 rows, as a run in one call leaves them (slot by slot).
+fn acts(a: std.mem.Allocator, b: Bufs) ![]u16 {
+    const out = try a.alloc(u16, rows * topk * inter);
+    try b.act.download(0, std.mem.sliceAsBytes(out));
+    return out;
+}
+
+fn bf(v: u16) f32 {
+    return @bitCast(@as(u32, v) << 16);
+}
+
 /// x rounded to bf16 (to nearest, ties to even), as the kernels round g, u and the stored activations.
 fn bfr(x: f64) f64 {
     const b: u32 = @bitCast(@as(f32, @floatCast(x)));
@@ -152,48 +163,67 @@ fn proj(p: tfq6.Tfp6Shard, e: usize, which: []const u8, x: []const f32, a8: bool
     try tfq6.matvecRef(p.tensorWords(m), p.scales[m.sc_off..], m.r, m.c, m.rate_x2, p.su_sv[m.su_off..][0..m.c], p.su_sv[m.sv_off..][0..m.r], x, a8, y);
 }
 
-/// Expert e on x by float64: gate and up, SiTU on their bf16, the activations bf16, down.
-fn reference(a: std.mem.Allocator, p: tfq6.Tfp6Shard, e: usize, x: []const f32, a8: bool) ![]f64 {
-    const g = try a.alloc(f64, inter);
-    const u = try a.alloc(f64, inter);
-    const act = try a.alloc(f32, inter);
-    const y = try a.alloc(f64, dims);
+/// Expert e's activations on x by float64: gate and up, SiTU on their bf16, rounded to bf16; g keeps the gate's rows.
+fn activations(p: tfq6.Tfp6Shard, e: usize, x: []const f32, a8: bool, g: []f64, u: []f64, out: []f64) !void {
     try proj(p, e, "gate", x, a8, g);
     try proj(p, e, "up", x, a8, u);
-    for (act, g, u) |*o, gv, uv| o.* = @floatCast(bfr(aref.situ(bfr(gv), bfr(uv), beta, lin)));
-    try proj(p, e, "down", act, a8, y);
-    return y;
+    for (out, g, u) |*o, gv, uv| o.* = bfr(aref.situ(bfr(gv), bfr(uv), beta, lin));
 }
 
-/// The largest |out - ref| over the largest |ref|.
-fn gap(out: []const f32, ref: []const f64) f64 {
+/// The root mean square of got - want over want's (one bf16 step on the largest element alone is 2^-8 of it).
+fn gap(got: []const f32, want: []const f64) f64 {
     var d: f64 = 0;
     var r: f64 = 0;
-    for (out, ref) |o, v| {
-        d = @max(d, @abs(@as(f64, o) - v));
-        r = @max(r, @abs(v));
+    for (got, want) |o, v| {
+        d += (@as(f64, o) - v) * (@as(f64, o) - v);
+        r += v * v;
     }
-    return d / r;
+    return @sqrt(d / r);
 }
 
-/// The wiring against float64 on the first rows' slots: the right expert and SiTU near, a wrong mode and expert far.
-fn wiring(a: std.mem.Allocator, bytes: []const u8, xs: []const u16, ids: []const i32, whole: []const f32, plain: []const f32, a8: bool) !void {
+/// A route against float64 on the first rows' slots, by stage: the activations against SiTU on the reference's gate and
+/// up (the image's fast-math tanh moves them), then down against matvecRef on the kernel's own activations, each with
+/// the same use_a8; their controls (SwiGLU's activations, the next expert's codes) far off. Whether it held.
+fn wiring(a: std.mem.Allocator, bytes: []const u8, xs: []const u16, ids: []const i32, ey: []const f32, act: []const u16, plain: []const u16, a8: bool) !bool {
     const p = try tfq6.validateTfp6Shard(bytes);
     const x = try a.alloc(f32, dims);
-    var near: f64 = 0;
-    var far: f64 = std.math.inf(f64);
+    const g = try a.alloc(f64, inter);
+    const u = try a.alloc(f64, inter);
+    const want = try a.alloc(f64, inter);
+    const next = try a.alloc(f64, inter);
+    const got = try a.alloc(f32, inter);
+    const y = try a.alloc(f64, dims);
+    var near_act: f64 = 0;
+    var mode_far: f64 = std.math.inf(f64);
+    var next_act: f64 = std.math.inf(f64);
+    var near_down: f64 = 0;
+    var next_down: f64 = std.math.inf(f64);
+    var g_max: f64 = 0;
     for (0..4 * topk) |slot| {
-        for (x, xs[slot / topk * dims ..][0..dims]) |*o, v| o.* = @bitCast(@as(u32, v) << 16);
+        for (x, xs[slot / topk * dims ..][0..dims]) |*o, v| o.* = bf(v);
         const e: usize = @intCast(ids[slot]);
-        const out = whole[slot * dims ..][0..dims];
-        near = @max(near, gap(out, try reference(a, p, e, x, a8)));
-        far = @min(far, gap(out, try reference(a, p, (e + 1) % experts, x, a8)));
-        far = @min(far, gap(plain[slot * dims ..][0..dims], try reference(a, p, e, x, a8)));
+        const other = (e + 1) % experts;
+        try activations(p, e, x, a8, g, u, want);
+        for (g) |v| g_max = @max(g_max, @abs(v));
+        try activations(p, other, x, a8, g, u, next);
+        for (got, plain[slot * inter ..][0..inter]) |*o, v| o.* = bf(v);
+        mode_far = @min(mode_far, gap(got, want));
+        for (got, act[slot * inter ..][0..inter]) |*o, v| o.* = bf(v);
+        near_act = @max(near_act, gap(got, want));
+        next_act = @min(next_act, gap(got, next));
+        const out = ey[slot * dims ..][0..dims];
+        try proj(p, e, "down", got, a8, y);
+        near_down = @max(near_down, gap(out, y));
+        try proj(p, other, "down", got, a8, y);
+        next_down = @min(next_down, gap(out, y));
     }
     const name = if (a8) "A8" else "A16";
-    // a wiring check, not a bound: the planted wrong mode and expert must sit at least 64 times further off
-    try check.expect(near * 64 < far, "ernie5_5-tfq6: {s}: against float64 the run is {e:.3} off, a wrong mode or expert {e:.3}", .{ name, near, far });
-    check.pass("ernie5_5-tfq6: {s}: against float64 on the codes (4 rows, {d} slots), at most {e:.3} of the largest output off; its controls (SwiGLU for SiTU, the next expert's codes) at least {e:.3}", .{ name, 4 * topk, near, far });
+    // a wiring check, not a bound: each stage's planted controls must sit at least 64 times further off
+    const ok = near_act * 64 < @min(mode_far, next_act) and near_down * 64 < next_down;
+    if (ok) {
+        check.pass("ernie5_5-tfq6: {s}: against float64 on 4 rows' {d} slots (|g| up to {d:.2}), as rms over the reference's: SiTU's activations {e:.3} off (SwiGLU's {e:.3}, the next expert's {e:.3}), down on them {e:.3} (the next expert's {e:.3})", .{ name, 4 * topk, g_max, near_act, mode_far, next_act, near_down, next_down });
+    } else check.expect(false, "ernie5_5-tfq6: {s}: against float64 (|g| up to {d:.2}): SiTU's activations {e:.3} off (SwiGLU's {e:.3}, the next expert's {e:.3}), down on them {e:.3} (the next expert's {e:.3})", .{ name, g_max, near_act, mode_far, next_act, near_down, next_down }) catch {};
+    return ok;
 }
 
 fn differ(x: []const f32, y: []const f32) usize {
@@ -202,14 +232,16 @@ fn differ(x: []const f32, y: []const f32) usize {
     return n;
 }
 
-/// One flag's paths: one call, steps of 4 (mid-M) and of 1 (solo at A16), each half on its own: the same bits.
-fn paths(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool, xs: []const u16, ids: []const i32) ![]f32 {
+/// One flag's paths: one call, steps of 4 (mid-M) and of 1 (solo at A16), each half on its own: the same bits; and the
+/// route against float64 (held in `wired`, so the model's runs still come).
+fn paths(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool, xs: []const u16, ids: []const i32, wired: *bool) ![]f32 {
     const bytes = try shard(a, a8, 0x7466_7136, experts);
     var owned = try upload(gpa, d, bytes);
     defer owned.deinit();
     const l = owned.layer;
     try check.expect(l.prefers_a8 == a8, "ernie5_5-tfq6: the layer's A8 is {}, the shard's flag {}", .{ l.prefers_a8, a8 });
     const whole = try outputs(a, k, s, l, b, b.picks.ptr, rows);
+    const act = try acts(a, b);
     const fours = try outputs(a, k, s, l, b, b.picks.ptr, 4);
     const ones = try outputs(a, k, s, l, b, b.picks.ptr, 1);
     // each half alone, its picks as its own ids and the others -1, every slot from the half that owns it
@@ -229,7 +261,9 @@ fn paths(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k:
     try check.expect(finite, "ernie5_5-tfq6: {s}: a non-finite output", .{name});
     check.pass("ernie5_5-tfq6: {s}: {d} rows x {d} picks of {d} experts ({d} x {d}, 4 bits): one call, steps of 4 and of 1, and each half of the experts on its own, byte-identical in {d} outputs", .{ name, rows, topk, experts, dims, inter, whole.len });
     try b.picks.upload(0, std.mem.sliceAsBytes(ids));
-    try wiring(a, bytes, xs, ids, whole, try outputsIn(a, k, s, l, b, b.picks.ptr, rows, .swiglu_plain), a8);
+    _ = try outputsIn(a, k, s, l, b, b.picks.ptr, rows, .swiglu_plain);
+    const held = try wiring(a, bytes, xs, ids, whole, act, try acts(a, b), a8);
+    wired.* = wired.* and held;
     return whole;
 }
 
@@ -245,7 +279,8 @@ pub fn run(gpu: check.Gpu) !void {
 
     var prng = std.Random.DefaultPrng.init(0x6572_6e69);
     const xs = try a.alloc(u16, rows * dims);
-    for (xs) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 2 - 1)) >> 16); // bf16 by truncation
+    // bf16 by truncation, within ±16: |g| reaches past SiTU's cap of 4, so SwiGLU's activations land far from SiTU's
+    for (xs) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 32 - 16)) >> 16);
     const ids = try a.alloc(i32, rows * topk);
     for (0..rows) |r| {
         var used: [experts]bool = @splat(false);
@@ -277,13 +312,15 @@ pub fn run(gpu: check.Gpu) !void {
     try ernie.load.fixture.write(gpu.gpa, gpu.io, dir, try ernie.load.config_edit.edited(a, &edits), true);
     dir.close(gpu.io);
 
-    const a16 = try paths(a, gpu.gpa, gpu.d, &k, s, b, false, xs, ids);
-    const a8 = try paths(a, gpu.gpa, gpu.d, &k, s, b, true, xs, ids);
+    var wired = true;
+    const a16 = try paths(a, gpu.gpa, gpu.d, &k, s, b, false, xs, ids, &wired);
+    const a8 = try paths(a, gpu.gpa, gpu.d, &k, s, b, true, xs, ids, &wired);
     try check.expect(differ(a16, a8) > 0, "ernie5_5-tfq6: the A8 flag changes no output", .{});
     check.pass("ernie5_5-tfq6: the same codes flagged A8 take the int8 route: {d} of {d} outputs differ from A16", .{ differ(a16, a8), a16.len });
     const m16 = try model(gpu, a, false);
     const m8 = try model(gpu, a, true);
     try check.expect(!same(m16, m8), "ernie5_5-tfq6: the model's logits are the same at A8 and A16", .{});
+    try check.expect(wired, "ernie5_5-tfq6: a route against float64 (its FAIL line above)", .{});
 }
 
 /// The model's folder: dense, then MoE with HCA and with DSA, 64 experts, vocab 2,048 (ernie5_5-model's, fewer experts).
