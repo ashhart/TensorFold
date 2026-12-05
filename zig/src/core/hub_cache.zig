@@ -59,9 +59,9 @@ pub fn hexSha(text: []const u8) bool {
     return true;
 }
 
-/// A branch, tag or sha as one URL path segment: letters, digits, '-', '_' and '.', never "..".
+/// A branch, tag or sha as one URL path segment: letters, digits, '-', '_' and '.', never "." or "..".
 pub fn revisionOk(text: []const u8) bool {
-    if (text.len == 0 or std.mem.indexOf(u8, text, "..") != null) return false;
+    if (text.len == 0 or std.mem.eql(u8, text, ".") or std.mem.indexOf(u8, text, "..") != null) return false;
     for (text) |ch| {
         const ok = std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.';
         if (!ok) return false;
@@ -85,11 +85,11 @@ pub fn cachedSnapshotRev(a: Allocator, io: std.Io, hub: []const u8, repo: []cons
             const rev = std.mem.trim(u8, ref, " \r\n");
             if (hexSha(rev)) {
                 const snapshot = try std.fs.path.join(a, &.{ snapshots, rev });
-                if (isDir(io, snapshot)) return snapshot;
+                if (hasConfig(a, io, snapshot)) return snapshot;
             }
         }
         const snapshot = try std.fs.path.join(a, &.{ snapshots, requested });
-        return if (isDir(io, snapshot)) snapshot else null;
+        return if (hasConfig(a, io, snapshot)) snapshot else null;
     }
     if (readSmall(a, io, try std.fs.path.join(a, &.{ root, "refs", "main" }))) |ref| {
         const rev = std.mem.trim(u8, ref, " \r\n");
@@ -133,6 +133,11 @@ pub fn isDir(io: std.Io, path: []const u8) bool {
     var dir = std.Io.Dir.cwd().openDir(io, path, .{}) catch return false;
     dir.close(io);
     return true;
+}
+
+/// A snapshot serves only when it holds a readable config.json: the bar the fallback walk applies.
+fn hasConfig(a: Allocator, io: std.Io, snapshot: []const u8) bool {
+    return isDir(io, snapshot) and @import("checkpoint_config").optional(a, io, snapshot) != null;
 }
 
 fn readSmall(a: Allocator, io: std.Io, path: []const u8) ?[]u8 {
