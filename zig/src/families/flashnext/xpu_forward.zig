@@ -145,6 +145,9 @@ pub const Runner = struct {
                 }
             }
         }
+        for (r.acts[0..tp], 0..) |a, owner| if (a.qsa_shard) |shard| {
+            for (0..tp) |rk| if (rk != owner) try r.devs[rk].g.makeResident(shard, qsa.shardBytes(chunk_cap, tp));
+        };
         // Make shard_logits and shard_dlogits P2P-resident on Rank 0 for cross-GPU DMA gather!
         if (tp > 1) {
             for (1..tp) |rk| {
@@ -194,7 +197,8 @@ pub const Runner = struct {
     pub const loadDrafter = st.loadDrafter;
     pub const dflashPropose = st.dflashPropose;
     pub const gdnRank = ops.gdnRank;
-    pub const attnRank = ops.attnRank;
+    const qsa = @import("xpu_qsa.zig");
+    pub const attnRank = qsa.attnRank;
     pub const finishMoe = ops.finishMoe;
     pub const moeRank = ops.moeRank;
     pub const pleRank = ops.pleRank;
@@ -281,7 +285,9 @@ pub const Runner = struct {
                 try ops.hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, rows);
             }
             if (df_pass) |dp| if (r.df.?.tapSlotForNextLayer(l)) |ti| try r.df.?.captureTap(&r.devs[0], r.acts[0].h, r.acts[0].mixed, dp.taps, rows, ti, dp.row0);
-            for (0..r.tp) |rk| {
+            if (inplace and !ld.linearLayer(l) and qsa.useShards(r, pos0, rows)) {
+                try qsa.prefill(r, l, pos0, rows);
+            } else for (0..r.tp) |rk| {
                 const a = &r.acts[rk];
                 const lw = &r.weights[rk].layers[l];
                 const out_dst = if (r.shp.reducesAttention()) r.comm.currentSendBuf(rk) else a.branch;
