@@ -7,6 +7,7 @@ test {
     _ = @import("exlr8_profiles_test.zig");
     _ = @import("exlr8_native_test.zig");
     _ = @import("exlr8_layer_test.zig");
+    _ = @import("exlr8_gpu_codec_test.zig");
 }
 const platform = @import("sys");
 const codec = @import("exlr8_codec.zig");
