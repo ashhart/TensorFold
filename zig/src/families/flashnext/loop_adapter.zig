@@ -71,6 +71,9 @@ pub const Config = struct {
     /// The checkpoint's trained pass count for clamping the pass/remaining slots; null: no cap (the slot tables' size).
     t_max: ?usize = null,
     per_pass: bool = true,
+    /// The depth the checkpoint was trained at (`num_passes`); null: not stated. Deeper runs are not refused (the
+    /// conditioning tables hold slots up to `max_passes`), only logged.
+    num_passes: ?usize = null,
 
     pub fn coreLen(c: Config) usize {
         return c.core_end - c.core_start;
@@ -80,6 +83,12 @@ pub const Config = struct {
     pub fn maxSlot(c: Config) ?usize {
         const t = c.t_max orelse return null;
         return if (t >= 2) t - 2 else null;
+    }
+
+    /// Whether `passes` is deeper than the checkpoint says it was trained for.
+    pub fn deeperThanTrained(c: Config, passes: usize) bool {
+        const n = c.num_passes orelse return false;
+        return passes > n;
     }
 
     pub fn check(c: Config, g: Geometry) error{BadLoopConfig}!void {
@@ -110,6 +119,7 @@ fn readInto(o: std.json.ObjectMap, c: *Config) error{ BadLoopConfig, Unsupported
     if (o.get("coda_lora_layers")) |v| c.coda_lora_layers = uintOf(v) orelse return error.BadLoopConfig;
     if (o.get("lora_alpha")) |v| c.lora_alpha = @floatCast(floatOf(v) orelse return error.BadLoopConfig);
     if (o.get("t_max")) |v| c.t_max = if (v == .null) null else uintOf(v) orelse return error.BadLoopConfig;
+    if (o.get("num_passes")) |v| c.num_passes = if (v == .null) null else uintOf(v) orelse return error.BadLoopConfig;
     if (o.get("per_pass_conditioning")) |v| c.per_pass = switch (v) {
         .bool => |b| b,
         else => return error.BadLoopConfig,
