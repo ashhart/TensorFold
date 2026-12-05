@@ -37,6 +37,14 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-qwen27-paged-contract-host", "Paged prompt source controls, shuffled pages and boundary witnesses without a device").dependOn(&q27_pages.step);
     step.dependOn(&q27_pages.step);
+    const lookup = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_flashnext_35b_lookup_test.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "contract", .module = contract }},
+    }) }));
+    b.step("test-flashnext-35b-lookup-host", "Flash Next 35B embed and PLE lookup words byte for byte against integer rationals").dependOn(&lookup.step);
+    step.dependOn(&lookup.step);
     const inkling2_glue_plan = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") });
     const inkling_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_inkling2_controls_host.zig"),
