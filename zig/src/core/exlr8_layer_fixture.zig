@@ -1,0 +1,116 @@
+//! Sparse synthetic releases keep real expert geometry without allocating all unused expert payloads.
+const std = @import("std");
+const meta = @import("exlr8_metadata.zig");
+const codec = @import("exlr8_codec.zig");
+const xxh = @import("xxhash64.zig");
+const io = std.testing.io;
+pub const Builder = struct {
+    a: std.mem.Allocator,
+    header: std.ArrayList(u8),
+    chunks: std.ArrayList(struct { at: usize, bytes: []const u8 }) = .empty,
+    cursor: usize = 0,
+    pads: usize = 0,
+
+    pub fn init(a: std.mem.Allocator, metadata: []const u8) !Builder {
+        var b: Builder = .{ .a = a, .header = .empty };
+        try b.header.print(a, "{{\"__metadata__\":{s}", .{metadata});
+        return b;
+    }
+    fn entry(b: *Builder, name: []const u8, dtype: []const u8, shape: []const usize, bytes: usize) !usize {
+        const text = try std.json.Stringify.valueAlloc(b.a, .{ .dtype = dtype, .shape = shape, .data_offsets = .{ b.cursor, b.cursor + bytes } }, .{});
+        const quoted = try std.json.Stringify.valueAlloc(b.a, name, .{});
+        try b.header.print(b.a, ",{s}:{s}", .{ quoted, text });
+        const start = b.cursor;
+        b.cursor += bytes;
+        return start;
+    }
+    pub fn add(b: *Builder, name: []const u8, dtype: []const u8, shape: []const usize, data: ?[]const u8, len: usize) !usize {
+        const aligned = std.mem.alignForward(usize, b.cursor, 65536);
+        if (aligned > b.cursor) {
+            const gap = aligned - b.cursor;
+            const pad = try std.fmt.allocPrint(b.a, "__pad.{d}", .{b.pads});
+            b.pads += 1;
+            _ = try b.entry(pad, "U8", &.{gap}, gap);
+        }
+        const start = try b.entry(name, dtype, shape, len);
+        if (data) |bytes| try b.chunks.append(b.a, .{ .at = start, .bytes = bytes });
+        return 65536 + start;
+    }
+    pub fn write(b: *Builder, dir: std.Io.Dir, path: []const u8) !void {
+        try b.header.append(b.a, '}');
+        if (b.header.items.len > 65528) return error.FixtureHeaderTooLarge;
+        const header = try b.a.alloc(u8, 65536);
+        @memset(header, ' ');
+        std.mem.writeInt(u64, header[0..8], 65528, .little);
+        @memcpy(header[8..][0..b.header.items.len], b.header.items);
+        const f = try dir.createFile(io, path, .{});
+        defer f.close(io);
+        try f.setLength(io, 65536 + b.cursor);
+        try f.writePositionalAll(io, header, 0);
+        for (b.chunks.items) |chunk| try f.writePositionalAll(io, chunk.bytes, 65536 + chunk.at);
+    }
+};
+
+pub fn layer(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, intermediate: usize, experts: usize, t: codec.Trellis) !void {
+    try dir.createDirPath(io, "experts");
+    var key: [16]u8 = undefined;
+    const store: meta.Store = .{ .trellis = t.halves };
+    const width = try a.dupe(u8, try store.name(&key));
+    const value = @as(f64, @floatFromInt(t.halves)) / 2;
+    const description = switch (t.book) {
+        .mcg => "mcg 0xCBAC1FED, E4M3 rounding",
+        .mul1 => "mul1 0x83DCD12D, E4M3 rounding",
+        .pmcgx => "pmcgx V2 L20 0xCBAC1FED 0xBCA14C51, E4M3 rounding",
+        .pmul1x_f16 => "pmul1x-f16 V2 L20 0x13755EC1 0xF8D9B559, fp16",
+        else => return error.FixtureCodebook,
+    };
+    const wm = try std.json.Stringify.valueAlloc(a, .{ .format = "exlr8-v2", .contents = "trellis", .codebook = description, .pad_halves = "false" }, .{});
+    var weights = try Builder.init(a, wm);
+    const unit_bytes = try store.unitBytes(hidden);
+    const units = intermediate / 128;
+    const total = experts * units * unit_bytes;
+    const seed = try a.alloc(u8, unit_bytes);
+    const zeros = try a.alloc(u8, unit_bytes);
+    @memset(zeros, 0);
+    for (seed, 0..) |*byte, i| byte.* = @truncate(37 * i + 11);
+    var offsets: [3]usize = undefined;
+    for ([_][]const u8{ "gate", "up", "down" }, 0..) |proj, p| {
+        const name = try std.fmt.allocPrint(a, "trellis.{s}{s}{s}", .{ proj, if (t.book == .mcg) "" else ".", if (t.book == .mcg) "" else t.book.name() });
+        offsets[p] = try weights.add(name, "U8", &.{total}, null, total);
+        try weights.chunks.append(a, .{ .at = offsets[p] - 65536, .bytes = seed });
+    }
+    try weights.write(dir, try std.fmt.allocPrint(a, "experts/exlr8-layer-000.{s}.safetensors", .{width}));
+    const im = try std.fmt.allocPrint(a, "{{\"format\":\"exlr8-v2\",\"contents\":\"index\",\"widths\":\"{d}\",\"shared_widths\":\"\"}}", .{value});
+    var index = try Builder.init(a, im);
+    const signs = try a.alloc(u8, hidden);
+    @memset(signs, 1);
+    _ = try index.add("signs.in", "I8", &.{hidden}, signs, hidden);
+    _ = try index.add("signs.out", "I8", &.{hidden}, signs, hidden);
+    const pairs = try a.alloc(u8, experts * 3 * units * 16);
+    const sums = try a.alloc(u8, experts * 3 * units * 8);
+    const chan = try a.alloc(f16, experts * intermediate);
+    const block = try a.alloc(f16, experts * hidden / 128);
+    @memset(chan, 1);
+    @memset(block, 1);
+    var checks: [2]u64 = undefined;
+    for ([_][]const u8{ zeros, seed }, &checks) |bytes, *sum| {
+        var h = xxh.Hasher.init(0);
+        h.update(bytes);
+        h.update(std.mem.sliceAsBytes(chan[0..128]));
+        h.update(std.mem.sliceAsBytes(block[0 .. hidden / 128]));
+        sum.* = h.final();
+    }
+    for (0..experts) |e| for (0..3) |p| for (0..units) |u| {
+        const at = (e * 3 + p) * units + u;
+        std.mem.writeInt(u64, pairs[at * 16 ..][0..8], offsets[p] + (e * units + u) * unit_bytes, .little);
+        std.mem.writeInt(u64, pairs[at * 16 + 8 ..][0..8], unit_bytes, .little);
+        std.mem.writeInt(u64, sums[at * 8 ..][0..8], checks[@intFromBool(e == 0 and u == 0)], .little);
+    };
+    _ = try index.add(try std.fmt.allocPrint(a, "{s}.index", .{width}), "I64", &.{ experts, 3, units, 2 }, pairs, pairs.len);
+    _ = try index.add(try std.fmt.allocPrint(a, "{s}.checksum", .{width}), "U64", &.{ experts, 3, units }, sums, sums.len);
+    for ([_][]const u8{ "gate", "up", "down" }) |proj| {
+        _ = try index.add(try std.fmt.allocPrint(a, "{s}.{s}.{s}", .{ width, proj, if (std.mem.eql(u8, proj, "down")) "suh" else "svh" }), "F16", &.{ experts, intermediate }, std.mem.sliceAsBytes(chan), chan.len * 2);
+        _ = try index.add(try std.fmt.allocPrint(a, "{s}.{s}.{s}", .{ width, proj, if (std.mem.eql(u8, proj, "down")) "sv_block" else "su_block" }), "F16", &.{ experts, hidden / 128 }, std.mem.sliceAsBytes(block), block.len * 2);
+    }
+    try index.write(dir, "experts/exlr8-layer-000.index.safetensors");
+}
