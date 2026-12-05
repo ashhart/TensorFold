@@ -534,6 +534,8 @@ pub const Lanes = struct {
                 @memcpy(o.drafts, w.tokens);
                 row += w.rows();
             }
+            // the segment's acceptance on the GPU tree round: its Results decide what conclude() commits
+            if (self.e.round) |*r| try r.accept(self.e, windows[at..][0..n], out[at..][0..n]);
             at += n;
         }
     }
