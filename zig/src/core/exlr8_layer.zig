@@ -34,6 +34,13 @@ pub const Layer = struct {
             l.files[slot] = st.File.open(gpa, io, path) catch |e| if (e == error.FileNotFound) null else return e;
             if (l.files[slot]) |file| {
                 const v = try meta.View.parse(l.arena.allocator(), file.map.memory);
+                if (v.meta.get("layer")) |value| {
+                    if ((std.fmt.parseInt(u16, try meta.string(value), 10) catch return error.BadExlr8Layer) != number) return error.BadExlr8Layer;
+                }
+                if (store == .trellis) if (v.meta.get("k")) |value| {
+                    if (try meta.width(.{ .float = std.fmt.parseFloat(f64, try meta.string(value)) catch return error.BadExlr8Widths }) != store.trellis)
+                        return error.BadExlr8Widths;
+                };
                 l.views[slot] = v;
                 for (0..2) |group| {
                     if (!(if (group == 0) l.widths[slot] else l.shared_widths[slot])) continue;
@@ -148,6 +155,20 @@ pub const Layer = struct {
         }
         return en;
     }
+    /// Resolve the profile, verify immutable bytes, then substitute eligible healed side vectors.
+    pub fn selected(l: *const Layer, document: @import("exlr8_profiles.zig").Document, expert: usize, proj: Proj, h: usize) !Unit {
+        const store = try document.selected(l.number, if (expert == l.shape.experts) null else expert, switch (proj) {
+            .gate => .gate,
+            .up => .up,
+            .down => .down,
+        }, h);
+        var result = try l.unit(expert, proj, h, store);
+        if (document.payload) |payload| if (result == .trellis) {
+            const overlay = try @import("exlr8_qheal.zig").Overlay.init(payload);
+            result.trellis = try overlay.half(l.view, l.number, expert, h, store, result.trellis);
+        };
+        return result;
+    }
     pub fn half(l: *const Layer, expert: usize, proj: Proj, h: usize, k: u8) !ex.Half {
         if (k == 0 or k > 6) return error.UnsupportedExlr8Width;
         return (try l.unit(expert, proj, h, .{ .trellis = 2 * k })).trellis;
@@ -221,6 +242,7 @@ pub fn inferGeometry(v: meta.View) !meta.Geometry {
         const intermediate = try std.math.mul(usize, entry.shape[2], 128);
         if (v.meta.contains("moe_intermediate_size") and intermediate != g.intermediate)
             return error.BadExlr8Geometry;
+        if (v.meta.contains("n_routed_experts") and g.experts != entry.shape[0]) return error.BadExlr8Geometry;
         g.experts = entry.shape[0];
         g.intermediate = intermediate;
         break;

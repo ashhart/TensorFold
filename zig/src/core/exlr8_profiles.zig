@@ -45,6 +45,7 @@ pub const Document = struct {
         if (view.meta.get("set_id")) |set| if (d.root.get("set_id")) |wanted| {
             if (!std.mem.eql(u8, try meta.string(set), try meta.string(wanted))) return error.Exlr8ManifestIdentity;
         };
+        _ = try @import("exlr8_qheal.zig").Overlay.init(view);
         d.payload = view;
         return d;
     }
@@ -64,7 +65,7 @@ pub const Document = struct {
     pub fn denseWidth(d: Document, layer: usize, name: []const u8) !u8 {
         var buf: [32]u8 = undefined;
         const dense = d.dense orelse return error.MissingExlr8DenseWidth;
-        const widths = try meta.object(dense.get(try std.fmt.bufPrint(&buf, "{d}", .{layer})));
+        const widths = try meta.object(dense.get(try std.fmt.bufPrint(&buf, "{d}", .{layer})) orelse return error.MissingExlr8DenseWidth);
         return meta.width(widths.get(name) orelse return error.MissingExlr8DenseWidth);
     }
     fn at(value: Value, unit: usize) !meta.Store {
