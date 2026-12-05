@@ -274,3 +274,65 @@ test "rows close: a spill-only host wakes with its RAM conversation on disk and 
     try session(root, .evicted, S.two);
     try session(fresh, .evicted, S.fresh);
 }
+
+test "spill age idle: actual idle turns expire with no writer work or imprint ask, in both modes" {
+    const gpa = std.testing.allocator;
+    for ([_]bool{ true, false }) |sync| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+        defer gpa.free(root);
+        var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+        defer cfg.deinit(gpa);
+        var target: lanes.fake.Fake = .{ .gpa = gpa };
+        defer target.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(gpa, &cfg, target.backend(), clock.clock());
+        defer core.deinit();
+        var image: @import("rows_fake.zig").Fake = .{ .gpa = gpa };
+        const tokens = prompt(91);
+        image.prompt = &tokens;
+        image.at = 300;
+        const family = image.snapshots();
+        const disk = try pc.rows.Rows.open(gpa, family, .{ .root = root, .identity = 5, .cap = 1 << 30, .floor = 0, .daily = 1 << 30, .sync_writes = sync, .lookahead = 1 });
+        defer disk.deinit();
+        try std.testing.expectEqual(sync, disk.sync_writes);
+        var store = pc.Store.init(gpa, family, .{ .lookahead = 1, .min_gap = 1, .min_prompt = 0 }, 1 << 20);
+        defer store.deinit();
+        store.disk = disk;
+        try std.testing.expect(store.keep(&tokens, 300, null, &.{}, &.{}));
+        try waits.published(disk);
+        try std.testing.expectEqual(@as(usize, 1), disk.states.items.len);
+        disk.states.items[0].written_s = 1;
+        const name = pc.rows.chain.hex(disk.states.items[0].name);
+        var path_buf: [1200]u8 = undefined;
+        const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}.st", .{ disk.dir, &name }, 0);
+        const before = platform.c.open(path, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
+        try std.testing.expect(before >= 0);
+        _ = platform.c.close(before);
+        disk.max_age_s = 3600;
+        disk.next_expiry = 0;
+        try std.testing.expect(!pc.rows.write.ready(disk));
+        var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2 });
+        host.cache = &store;
+        host.lock();
+        const worked = @import("lane_host_rows.zig").idle(&host);
+        if (!worked) host.unlock();
+        try std.testing.expect(worked);
+        try std.testing.expectEqual(@as(usize, 0), disk.states.items.len);
+        const after = platform.c.open(path, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
+        if (after >= 0) _ = platform.c.close(after);
+        try std.testing.expect(after < 0);
+        try std.testing.expect(disk.next_expiry > 0);
+        host.lock();
+        const again = @import("lane_host_rows.zig").idle(&host);
+        if (!again) host.unlock();
+        try std.testing.expect(!again);
+        disk.max_age_s = 0;
+        disk.next_expiry = 0;
+        host.lock();
+        const disabled = @import("lane_host_rows.zig").idle(&host);
+        if (!disabled) host.unlock();
+        try std.testing.expect(!disabled);
+    }
+}

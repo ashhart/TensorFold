@@ -5,6 +5,13 @@ const pc = @import("prompt_cache.zig");
 const dirs = @import("lanes").learned_dirs;
 const store = @import("rows_store.zig");
 
+/// Whether the engine's idle turn owes a sweep, independent of pending writer work.
+pub fn due(r: *const store.Rows) bool {
+    if (r.max_age_s == 0) return false;
+    const tick = clockSeconds(platform.c.CLOCK.MONOTONIC) orelse return false;
+    return tick >= r.next_expiry;
+}
+
 /// Forget this build's states older than --spill-max-age.
 pub fn expire(r: *store.Rows, force: bool) void {
     if (r.max_age_s == 0) return;
