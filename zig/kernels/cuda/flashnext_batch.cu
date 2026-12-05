@@ -40,7 +40,7 @@ extern "C" __global__ void fn_shift_window(__nv_bfloat16* __restrict__ win, cons
 
 namespace fn_gdn {
 constexpr int DK = FLASHNEXT_DK, DV = FLASHNEXT_DV, TAPS = FLASHNEXT_TAPS;
-// A layer's key and value heads (all 16 and 48, or one rank's 8 and 24): its conv channels and projection row width.
+// A layer's key and value heads (all of them, or one rank's half): its conv channels and projection row width.
 template <int NK, int NV> struct G {
     static constexpr int C = 2 * NK * DK + NV * DV;
     static constexpr int PW = C + NV * DV + 2 * NV;
@@ -323,7 +323,7 @@ extern "C" __global__ void fn_late_roll(const fn_roll::Jobs t, int keep) {
 // A shared pass's lanes, one launch a DeltaNet step: fn_gdn_lanes_keep / front / chain / shift.
 #include "flashnext_gdn_lanes.cuh"
 
-// fn_gdn_rows and fn_gdn_rows_to on one rank's 8 key and 24 value heads.
+// fn_gdn_rows and fn_gdn_rows_to on one rank's half of the key and value heads.
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_h8(
         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
         const float* __restrict__ gb, float* state, int rows, float* __restrict__ ys_out) {
@@ -372,7 +372,7 @@ extern "C" __global__ void __launch_bounds__(128) fn_gdn_norm(
     gdn_norm<FLASHNEXT_NK, FLASHNEXT_NV>(ys_in, P, norm_w, eps, out, xs);
 }
 
-// fn_gdn_norm on one rank's 24 value heads (z read from its 8,240-wide projection rows).
+// fn_gdn_norm on one rank's half of the value heads (z read from its half-width projection rows).
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_norm_h8(
         const float* __restrict__ ys_in, const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ norm_w,
         float eps, __nv_bfloat16* __restrict__ out, float* __restrict__ xs) {
