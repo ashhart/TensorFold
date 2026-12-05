@@ -71,6 +71,10 @@ pub const Mock = struct {
         m.last = try std.fmt.bufPrint(&m.name_buf, fmt, args);
         return m.tensors.get(m.last) orelse error.MissingTensor;
     }
+    pub fn has(m: *Mock, comptime fmt: []const u8, args: anytype) !bool {
+        var buf: [192]u8 = undefined;
+        return m.tensors.contains(try std.fmt.bufPrint(&buf, fmt, args));
+    }
     pub fn put(m: *Mock, comptime fmt: []const u8, args: anytype) !u64 {
         const a = m.arena.allocator();
         const ptr = m.next;

@@ -72,6 +72,7 @@ fn check(prefill: bool, head: bool, rows: usize) !void {
     b.kda.mm_part = 0x500_0000;
     var st: fw.State = undefined;
     var mods: fw.Modules = undefined;
+    mods.mul1 = null;
     mods.glue = kernels;
     mods.index = null;
     mods.tiled = false;

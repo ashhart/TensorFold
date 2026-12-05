@@ -46,8 +46,7 @@ fn number(v: std.json.Value) ?f64 {
 }
 
 /// The mul1 kind (GLM-5.3-Flash-EXL3-Spark): EXL3 in every projection, which this family does not read outside experts.
-pub const mul1_refusal = "EXL3 codebook \"mul1\" (all-EXL3: attention, dense, shared-expert, head, MTP and vision projections): " ++
-    "the CUDA family reads EXL3 only in mcg routed experts, the rest bf16";
+pub const mul1_refusal = "EXL3 codebook \"mul1\": MTP and vision projections are not loaded by the CUDA family";
 
 /// The EXL3 the kernels read: "mcg" routed experts at 1 to 8 bits, each trellis's width taken from its shape.
 pub fn admit(gpa: std.mem.Allocator, config_json: []const u8, why: *modelopt.Why) !void {
