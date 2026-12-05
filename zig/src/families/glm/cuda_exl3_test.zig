@@ -48,7 +48,7 @@ test "GLM EXL3: a trellis's last dimension gives whole-bit mcg widths from 1 to 
 }
 
 /// A checkpoint in memory and device uploads recorded on the host, as cuda_weights' loader is to `load`.
-const Mock = struct {
+pub const Mock = struct {
     gpa: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
     tensors: std.StringHashMapUnmanaged(Tensor) = .empty,
@@ -60,10 +60,10 @@ const Mock = struct {
 
     const Put = struct { name: []const u8, bytes: []const u8, ptr: u64 };
 
-    fn init(gpa: std.mem.Allocator) Mock {
+    pub fn init(gpa: std.mem.Allocator) Mock {
         return .{ .gpa = gpa, .arena = .init(gpa) };
     }
-    fn deinit(m: *Mock) void {
+    pub fn deinit(m: *Mock) void {
         m.host.deinit(m.gpa);
         m.arena.deinit();
     }
@@ -79,13 +79,13 @@ const Mock = struct {
         m.host.clearRetainingCapacity();
         return ptr;
     }
-    fn add(m: *Mock, name: []const u8, dtype: core.checkpoint.DType, shape: []const usize, bytes: []const u8) !void {
+    pub fn add(m: *Mock, name: []const u8, dtype: core.checkpoint.DType, shape: []const usize, bytes: []const u8) !void {
         const a = m.arena.allocator();
         var t: Tensor = .{ .dtype = dtype, .rank = @intCast(shape.len), .shape = @splat(0), .bytes = try a.dupe(u8, bytes) };
         @memcpy(t.shape[0..shape.len], shape);
         try m.tensors.put(a, try a.dupe(u8, name), t);
     }
-    fn find(m: *const Mock, name: []const u8) ?Put {
+    pub fn find(m: *const Mock, name: []const u8) ?Put {
         for (m.puts.items) |p| if (std.mem.eql(u8, p.name, name)) return p;
         return null;
     }
