@@ -69,13 +69,8 @@ pub fn prepare(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layers: anyt
         break :blk null;
     };
     if (counts) |*value| {
-        if (value.mtp_present != (mtpExperts(head) != null)) {
-            std.log.warn("EXL3 placement profile rank {d}: cold start (MTP schema mismatch)", .{rank});
-            counts = null;
-        } else {
-            decay(value);
-            std.log.info("EXL3 placement profile rank {d}: loaded and decayed rank-local placement counts before pool allocation", .{rank});
-        }
+        decay(value);
+        std.log.info("EXL3 placement profile rank {d}: loaded and decayed rank-local placement counts before pool allocation", .{rank});
     }
     return .{ .state = state, .counts = counts };
 }
@@ -87,7 +82,11 @@ pub fn finish(own: anytype, counts: *const codec.Counts) !void {
         const pool = layer.exl3.?.pool orelse return error.ProfileUnavailable;
         pool.counts[pool.opt.layer] = counts.decoder[index];
     }
-    if (mtpPool(own.head)) |pool| pool.counts[pool.opt.layer] = counts.mtp;
+    if (mtpPool(own.head)) |pool| {
+        // saved while the head's experts stayed on the device (TF_FLASHNEXT_EXL3_MTP_RESIDENT=1): MTP alone starts cold
+        if (!counts.mtp_present) std.log.info("EXL3 placement profile: MTP cold start (saved without an MTP pool)", .{});
+        pool.counts[pool.opt.layer] = counts.mtp;
+    }
     var warmed: usize = 0;
     for (layers) |layer| warmed += try layer.exl3.?.pool.?.warmProfile();
     if (mtpPool(own.head)) |pool| warmed += try pool.warmProfile();
@@ -138,10 +137,7 @@ fn restore(state: *State, own: anytype) !bool {
         std.log.warn("EXL3 placement profile rank {d}: cold start ({s})", .{ state.identity.rank, @errorName(err) });
         return false;
     };
-    if (counts.mtp_present != (mtpPool(own.head) != null)) {
-        std.log.warn("EXL3 placement profile rank {d}: cold start (MTP schema mismatch)", .{state.identity.rank});
-        return false;
-    }
+    // decoder counts hold across MTP residency; a head pool without saved MTP counts starts cold (zeros)
     decay(&counts);
     const layers = own.engine.layers[0..own.engine.n_layers];
     for (layers, 0..) |layer, index| {
@@ -231,10 +227,8 @@ fn fingerprint(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layers: anyt
     }
     hashBytes(&hash, "decoder-routed-trellis");
     for (layers) |layer| hashRouted(&hash, expertRouted(layer.exl3.?));
-    if (mtpExperts(head)) |experts| {
-        hashBytes(&hash, "mtp-routed-trellis");
-        hashRouted(&hash, expertRouted(experts));
-    }
+    // the head's presence, not its bytes: its routed trellis stays off the host when TF_FLASHNEXT_EXL3_MTP_RESIDENT=1
+    if (mtpExperts(head) != null) hashBytes(&hash, "mtp-head");
     return hash.finalResult();
 }
 
@@ -332,7 +326,7 @@ test "exl3: placement state lifetime lock conflicts, rank separation and private
     defer reopened.deinit();
 }
 
-test "exl3: placement state cold IO and MTP mismatch never import or warm; CUDA warm errors propagate" {
+test "exl3: placement state cold IO never imports or warms; CUDA warm errors propagate" {
     if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -348,12 +342,9 @@ test "exl3: placement state cold IO and MTP mismatch never import or warm; CUDA 
     try std.testing.expect(!try restore(&state, &own));
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = state.path, .data = "corrupt" });
     try std.testing.expect(!try restore(&state, &own));
+    try std.testing.expectEqual(@as(usize, 0), mock.pools[0].warm_calls);
     var counts: codec.Counts = .{};
     counts.decoder[0][1] = 123;
-    try codec.write(allocator, io, state.path, state.identity, &counts);
-    try std.testing.expect(!try restore(&state, &own));
-    try std.testing.expectEqual(@as(u32, 0), mock.decoder[0][1]);
-    try std.testing.expectEqual(@as(usize, 0), mock.pools[0].warm_calls);
     counts.mtp_present = true;
     try codec.write(allocator, io, state.path, state.identity, &counts);
     mock.pools[0].fail_warm = true;
@@ -435,7 +426,7 @@ test "exl3: prepared placement counts import and warm only after pools attach" {
     try std.testing.expectEqual(@as(usize, 1), mock.pools[48].warm_calls);
 }
 
-test "exl3: placement fingerprint reads routed and metadata bytes, ignores pool size and distinguishes MTP" {
+test "exl3: placement fingerprint reads routed and metadata bytes, ignores pool size and MTP residency, marks the head" {
     if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -466,8 +457,9 @@ test "exl3: placement fingerprint reads routed and metadata bytes, ignores pool 
     const drafting = mock.owner(true);
     const with_mtp = try fingerprint(allocator, io, root, &mock.engine.layers, drafting.head);
     try std.testing.expect(!std.mem.eql(u8, &original, &with_mtp));
-    mock.pools[48].src.routed = &.{.{ "changed mtp", "up", "down" }};
-    try std.testing.expect(!std.mem.eql(u8, &with_mtp, &(try fingerprint(allocator, io, root, &mock.engine.layers, drafting.head))));
+    // the head's residency (no pool, its routed bytes left on the device) keeps the decoder's profile file
+    mock.experts[48] = .{ .pool = null, .bank = null, .routed = &.{} };
+    try std.testing.expectEqual(with_mtp, try fingerprint(allocator, io, root, &mock.engine.layers, drafting.head));
 }
 
 test "exl3: placement lock rejects nonregular storage without waiting for FIFO readers" {
@@ -497,4 +489,54 @@ test "exl3: placement lock rejects nonregular storage without waiting for FIFO r
         else => return error.SkipZigTest,
     }
     try std.testing.expectError(error.ProfileLockNotRegular, openLock(io, fifo));
+}
+
+test "exl3: an MTP residency change keeps the decoder's placement counts and starts MTP alone cold" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const env = @import("sys").env;
+    const name = "TF_FLASHNEXT_EXL3_PROFILE_DIR";
+    const old = if (@import("sys").getenv(name)) |v| try allocator.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (old) |v| {
+            _ = env.setenv(name, v, 1);
+            allocator.free(v);
+        } else _ = env.unsetenv(name);
+    }
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try temporary.dir.writeFile(io, .{ .sub_path = "config.json", .data = "config" });
+    try temporary.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = "index" });
+    const dir = try temporary.dir.realPathFileAlloc(io, ".", allocator);
+    defer allocator.free(dir);
+    const dir_z = try allocator.dupeSentinel(u8, dir, 0);
+    defer allocator.free(dir_z);
+    try std.testing.expectEqual(@as(c_int, 0), env.setenv(name, dir_z, 1));
+    const resident: MockExperts = .{ .pool = null, .bank = null, .routed = &.{} };
+    var mock: Mock = undefined;
+    for ([_]bool{ true, false }) |saved_pooled| {
+        // the saving run kept the head's experts in a pool (or on the device, TF_FLASHNEXT_EXL3_MTP_RESIDENT=1)
+        mock.init();
+        if (!saved_pooled) mock.experts[48] = resident;
+        const head: ?*@TypeOf(mock.head) = &mock.head;
+        var saved: codec.Counts = .{ .mtp_present = saved_pooled };
+        saved.decoder[5][7] = 40;
+        if (saved_pooled) saved.mtp[7] = 30;
+        var first = (try prepare(allocator, io, dir, mock.engine.layers[0..48], head, 2, 0)).?;
+        try codec.write(allocator, io, first.state.path, first.state.identity, &saved);
+        first.state.deinit();
+        // this run flips the head's residency
+        mock.experts[48] = if (saved_pooled) resident else .{ .pool = &mock.pools[48] };
+        var prepared = (try prepare(allocator, io, dir, mock.engine.layers[0..48], head, 2, 0)).?;
+        defer prepared.state.deinit();
+        const counts = prepared.counts orelse return error.DecoderCountsDiscarded;
+        try std.testing.expectEqual(@as(u32, 20), counts.decoder[5][7]);
+        var own = mock.owner(true);
+        try finish(&own, &counts);
+        try std.testing.expectEqual(@as(u32, 20), mock.decoder[5][7]);
+        try std.testing.expectEqual(@as(u32, 0), mock.mtp[0][7]);
+        for (mock.pools[0..48]) |pool| try std.testing.expectEqual(@as(usize, 1), pool.warm_calls);
+        try std.testing.expectEqual(@as(usize, @intFromBool(saved_pooled == false)), mock.pools[48].warm_calls);
+    }
 }
