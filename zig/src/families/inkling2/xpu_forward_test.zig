@@ -271,6 +271,11 @@ test "inkling2 xpu forward: refusals" {
     odd.local.q = 48;
     odd.global.q = 48;
     try t.expectError(error.Inkling2Geometry, F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "a" }, .proj_p = "p" }, odd, false));
+    // global and sliding heads must match: the tile table is cut once for both kinds
+    var mixed = tiny.text;
+    mixed.global.q = 24;
+    mixed.global.kv = 8;
+    try t.expectError(error.Inkling2Geometry, F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "a" }, .proj_p = "p" }, mixed, false));
     // tiny has two extents, so two attention images
     var ok = try F.load(&ctx, .{ .glue = "g", .loop = "l", .attention = .{ "a", "b" }, .proj_p = "p" }, tiny.text, false);
     F.unload(&ok);
