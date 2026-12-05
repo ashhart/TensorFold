@@ -19,6 +19,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const family = module(b, b.graph.host, .ReleaseSafe, core);
     const m = family;
     m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_host.cpp"), .flags = flags });
+    m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_wide_host.cpp"), .flags = flags });
     @import("qwen4_hc_host.zig").wire(b, m);
     @import("qwen4_gdn_host.zig").wire(b, m);
     @import("qwen4_gdn_cuda_host.zig").wire(b, m);
@@ -62,6 +63,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const mproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = recording } } });
     const wrapper = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = recording }, .{ .name = "core", .module = core }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = mproj } } });
     wrapper.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_host.cpp"), .flags = flags });
+    wrapper.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_wide_host.cpp"), .flags = flags });
     const launch = b.step("test-qwen4-projection-host", "Real Metal/CUDA projection wrappers under owned recording devices");
     launch.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = wrapper, .filters = &.{ "launch:", "Metal session:" } })).step);
     parent.dependOn(launch);

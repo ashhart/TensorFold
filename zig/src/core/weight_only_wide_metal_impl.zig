@@ -1,0 +1,80 @@
+//! Qwen4's Metal projection: the wide-load body where its 16-byte loads are aligned, else today's scalar body.
+const std = @import("std");
+/// Qwen4-35B-A3B TFQ Ultra's distinct dense projections, outputs by inputs, from the family's loader geometry.
+pub const ultra = [_][2]usize{
+    .{ 248320, 2048 }, .{ 8192, 2048 }, .{ 4096, 2048 }, .{ 2048, 4096 }, .{ 2048, 2048 }, .{ 640, 2048 }, .{ 512, 2048 },
+    .{ 256, 2048 },    .{ 32, 2048 },   .{ 1, 2048 },    .{ 2048, 512 },  .{ 256, 8192 },  .{ 8192, 256 }, .{ 4, 8192 },
+};
+pub const Body = enum { wide, scalar };
+/// Every 8-element chunk of x and w starts on a 16-byte boundary only when K is a multiple of 8.
+pub fn fits(k: c_int, x_address: usize, w_address: usize) bool {
+    return @mod(k, 8) == 0 and x_address % 16 == 0 and w_address % 16 == 0;
+}
+pub fn Adapter(comptime wo: type, comptime mtl: type) type {
+    const Scalar = @import("weight_only_metal_impl.zig").Adapter(wo, mtl);
+    return struct {
+        pub const Control = Scalar.Control;
+        pub const View = Scalar.View;
+        pub const names = [_][]const u8{
+            "tf_weight_only_wide",          "tf_weight_only_wide_bad_nan",  "tf_weight_only_wide_bad_repeat",
+            "tf_weight_only_wide_bad_tail", "tf_weight_only_wide_bad_sums",
+        };
+        /// Today's scalar library, byte for byte.
+        pub fn scalarSource(a: std.mem.Allocator, header: []const u8, wrapper: []const u8, controls: bool) ![]u8 {
+            return Scalar.source(a, header, wrapper, controls);
+        }
+        pub fn source(a: std.mem.Allocator, header: []const u8, wide_header: []const u8, wrapper: []const u8, controls: bool) ![]u8 {
+            const both = try std.mem.concat(a, u8, &.{ header, wide_header });
+            defer a.free(both);
+            return Scalar.source(a, both, wrapper, controls);
+        }
+        pub const Kernels = struct {
+            scalar: Scalar.Kernels,
+            pipes: [names.len]mtl.Pipeline = undefined,
+            count: usize = 0,
+            pub fn load(device: mtl.Device, scalar_text: []const u8, wide_text: []const u8, controls: bool) !Kernels {
+                var out: Kernels = .{ .scalar = try Scalar.Kernels.load(device, scalar_text, controls) };
+                errdefer out.deinit();
+                const lib = try mtl.Library.fromSource(device, wide_text, mtl.CompileOptions.mlx());
+                defer lib.deinit();
+                for (names[0..if (controls) names.len else 1]) |name| {
+                    const pipe = try mtl.Pipeline.init(device, lib, name, false);
+                    out.pipes[out.count] = pipe;
+                    out.count += 1;
+                    if (pipe.maxThreads() < 128 or pipe.simdWidth() != 32) return error.WeightOnlyThreads;
+                }
+                return out;
+            }
+            /// The owner must drain its command buffers before releasing these pipelines.
+            pub fn deinit(k: *Kernels) void {
+                for (k.pipes[0..k.count]) |pipe| pipe.deinit();
+                k.scalar.deinit();
+                k.* = undefined;
+            }
+            /// The body a launch uses: wide only when asked for and its loads are aligned; encode checks the views.
+            pub fn pick(_: *const Kernels, body: Body, p: wo.Params, x: View, w: View) Body {
+                if (body == .scalar) return .scalar;
+                const xa = @as(usize, @intCast(x.buffer.gpuAddress())) +% x.offset;
+                const wa = @as(usize, @intCast(w.buffer.gpuAddress())) +% w.offset;
+                return if (fits(p.k, xa, wa)) .wide else .scalar;
+            }
+            pub fn encode(k: *const Kernels, enc: mtl.ComputeEncoder, body: Body, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
+                return k.testEncode(enc, body, p, x, w, s, b, out, .production, 0);
+            }
+            pub fn testEncode(k: *const Kernels, enc: mtl.ComputeEncoder, body: Body, p: wo.Params, x: View, w: View, s: View, b: View, out: View, control: Control, repetition: c_int) !void {
+                if (k.pick(body, p, x, w) == .scalar) return k.scalar.testEncode(enc, p, x, w, s, b, out, control, repetition);
+                if (@backingInt(control) >= k.count) return error.WeightOnlyControl;
+                if (enc.deviceId() != k.scalar.device.id) return error.WeightOnlyContext;
+                const views = [_]View{ x, w, s, b, out };
+                const d = k.scalar.device;
+                try wo.buffers(p, try x.range(d), try w.range(d), try s.range(d), try b.range(d), try out.range(d));
+                enc.setPipeline(k.pipes[@backingInt(control)]);
+                for (views, 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
+                enc.setBytes(std.mem.asBytes(&p), 5);
+                enc.setBytes(std.mem.asBytes(&repetition), 6);
+                enc.dispatchGroups(mtl.Size.of((@as(usize, @intCast(p.n)) + 3) / 4, @intCast(p.rows), 1), mtl.Size.of(128, 1, 1));
+                enc.barrier();
+            }
+        };
+    };
+}

@@ -178,6 +178,7 @@ pub const exl3_prepare = @import("exl3_prepare.zig");
 pub const weight_only_contract = @import("contract/weight_only.zig");
 pub const weight_only_cuda_adapter = @import("weight_only_cuda_impl.zig").Adapter;
 pub const weight_only_metal_adapter = @import("weight_only_metal_impl.zig").Adapter;
+pub const weight_only_wide = @import("weight_only_wide_metal_impl.zig");
 pub const hc_activation = @import("hc_activation.zig");
 pub const hc_activation_contract = @import("contract/hc_activation.zig");
 pub const hc_activation_cuda_adapter = @import("hc_activation_cuda_impl.zig").Adapter;
