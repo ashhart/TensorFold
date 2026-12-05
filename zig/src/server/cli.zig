@@ -161,6 +161,10 @@ pub const flags = [_]Flag{
     .{ .name = "--execution-witness", .kind = .store_true, .native = true }, // GET /v1/execution/witness (witness.zig)
     // keeps and exposes no request content (confidential.zig)
     .{ .name = "--confidential", .kind = .store_true, .native = true },
+    .{ .name = "--myelin", .kind = .store_true, .native = builtin.os.tag == .macos },
+    .{ .name = "--myelin-cache-dir", .path = true, .native = builtin.os.tag == .macos },
+    .{ .name = "--myelin-no-cache", .kind = .store_true, .native = builtin.os.tag == .macos },
+    .{ .name = "--myelin-day0", .kind = .store_true, .native = builtin.os.tag == .macos },
 };
 
 /// The variables this binary honours as the Python engine does, then the CUDA build's or the Metal build's.
@@ -389,7 +393,13 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         const n = try int(u, a, name, v);
         if (n < 0) return fail(u, a, "argument --compact-keep: expected a token count from 0: '{s}'", .{v});
         out.compact_keep = @intCast(n);
-    } else if (is(name, "--compact-memory")) out.compact_memory = v else if (is(name, "--slide-forget")) out.slide_forget = true else if (is(name, "--slide")) out.slide = true else if (is(name, "--slide-drift-gate")) out.slide_drift_gate = true else if (is(name, "--slide-graph")) out.slide_graph = v else if (is(name, "--parallel")) out.parallel, out.parallel_named = .{ v, true } else if (is(name, "--backend")) out.backend = v else if (is(name, "--cortheon")) out.cortheon = true else if (is(name, "--vision")) out.vision = true else if (is(name, "--vision-urls")) out.vision_urls = true else if (is(name, "--vision-pdf")) out.vision_pdf = true else if (is(name, "--vision-image-share")) out.vision_image_share = if (std.mem.eql(u8, v, "fixed")) .fixed else .request else if (is(name, "--vision-max-images")) {
+    } else if (is(name, "--compact-memory")) out.compact_memory = v else if (is(name, "--slide-forget")) out.slide_forget = true else if (is(name, "--slide")) out.slide = true else if (is(name, "--slide-drift-gate")) out.slide_drift_gate = true else if (is(name, "--slide-graph")) out.slide_graph = v else if (is(name, "--parallel")) out.parallel, out.parallel_named = .{ v, true } else if (is(name, "--backend")) out.backend = v else if (is(name, "--cortheon")) out.cortheon = true else if (is(name, "--myelin")) out.myelin = true else if (is(name, "--myelin-cache-dir")) {
+        out.myelin_cache_dir = v;
+    } else if (is(name, "--myelin-no-cache")) {
+        out.myelin_no_cache = true;
+    } else if (is(name, "--myelin-day0")) {
+        out.myelin_day0 = true;
+    } else if (is(name, "--vision")) out.vision = true else if (is(name, "--vision-urls")) out.vision_urls = true else if (is(name, "--vision-pdf")) out.vision_pdf = true else if (is(name, "--vision-image-share")) out.vision_image_share = if (std.mem.eql(u8, v, "fixed")) .fixed else .request else if (is(name, "--vision-max-images")) {
         const n = try int(u, a, name, v);
         if (n < 1 or n > 64) return fail(u, a, "argument --vision-max-images: expected 1 to 64 images: '{s}'", .{v});
         out.vision_max_images = @intCast(n);
@@ -468,6 +478,10 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .master_port = args.master_port,
         .policy = args.policy,
         .vision = if (args.vision) .{ .image_tokens = args.vision_image_tokens, .image_tokens_set = args.vision_image_tokens_set, .max_images = args.vision_max_images, .max_videos = args.vision_max_videos, .video_tokens = args.vision_video_tokens, .image_share = args.vision_image_share } else null,
+        .myelin = args.myelin,
+        .myelin_cache_dir = args.myelin_cache_dir,
+        .myelin_no_cache = args.myelin_no_cache,
+        .myelin_day0 = args.myelin_day0,
     });
 }
 /// ``capabilities --json`` (cli_capabilities.zig): the engine side, then the table's native flags and variables.

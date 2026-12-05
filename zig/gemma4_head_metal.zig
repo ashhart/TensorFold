@@ -6,6 +6,10 @@ pub const Pipeline = struct {
     pub fn init(_: Device, _: Library, _: []const u8, _: bool) !@This() {
         return error.UnexpectedCompilation;
     }
+    pub fn initWithLog(d: Device, lib: Library, name: []const u8, indirect: bool, _: []u8, len: *usize) !@This() {
+        len.* = 0;
+        return init(d, lib, name, indirect);
+    }
     pub fn maxThreads(_: @This()) usize {
         return 1024;
     }
@@ -22,6 +26,10 @@ pub const CompileOptions = struct {
 pub const Library = struct {
     pub fn fromSource(_: Device, _: []const u8, _: CompileOptions) !@This() {
         return error.UnexpectedCompilation;
+    }
+    pub fn fromSourceWithLog(d: Device, source: []const u8, options: CompileOptions, _: []u8, len: *usize) !@This() {
+        len.* = 0;
+        return fromSource(d, source, options);
     }
     pub fn deinit(_: @This()) void {}
 };

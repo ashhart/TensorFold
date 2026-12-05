@@ -95,11 +95,9 @@ pub const LaneHost = struct {
     capacity: ?load.Source = null, // how the engine holds KV, set before start; null: no capacity group
     kv: ?@import("kv_ledger.zig").Ledger = null, // Info.ledger's budget or the paged pool's (lane_host_ledger.zig)
     trace: ?*lane_trace.Trace = null, // TF_LANE_TRACE=<file>, read once at start (unless set before); null: no trace
-
+    myelin: ?api.MyelinHook = null, // --myelin: live self-evolving Metal 4 runtime and /myelin API; null: off
     pub const ThreadInit = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) anyerror!void };
-
     const Lesson = struct { request: *const api.LearnRequest, sink: api.LearnSink };
-
     pub const Job = @import("lane_job.zig").Job;
     pub const Load = load;
 
@@ -152,6 +150,7 @@ pub const LaneHost = struct {
 
     /// A drain's deadline: the round in flight completes on every rank, so the ranks stop at the same boundary.
     pub const halt = lane_halt.halt;
+    pub const wakeForMyelin = @import("lane_host_myelin.zig").wake;
 
     pub fn engine(h: *LaneHost) Engine {
         // decisions' label scores only when the backend gives them, so the route refuses as before otherwise
@@ -178,14 +177,13 @@ pub const LaneHost = struct {
         .drain = rows_host.drain,
         .load = load.attach,
         .memory_op = memory_host.call,
+        .myelin = @import("lane_host_myelin.zig").apiFn,
     };
-
     const scored_vtable: Engine.VTable = blk: {
         var v = plain_vtable;
         v.score = scoring.score;
         break :blk v;
     };
-
     const decided_vtable: Engine.VTable = blk: {
         var v = scored_vtable;
         v.decide = scoring.decide;
