@@ -156,18 +156,23 @@ pub fn reconstructBlockF32(codes: []const u8, cols: usize, bi: usize, bj: usize,
     for (0..128) |k| for (0..128) |c| {
         t[k][c] = e4m3Value(codes[(bi * 128 + k) * cols + bj * 128 + c]);
     };
+    reconstructValuesBlockF32(&t, suh[bi * 128 ..], svh[bj * 128 ..], out);
+}
+
+/// The same two ordered FP32 Hadamard products for codebooks whose values need more than E4M3 codes.
+pub fn reconstructValuesBlockF32(t: *const [128][128]f32, suh: []const f32, svh: []const f32, out: *[128 * 128]f32) void {
     var x: [128][128]f32 = undefined;
     for (0..128) |i| {
         for (0..128) |c| {
             var acc: f32 = 0;
             for (0..128) |k| acc = @mulAdd(f32, had(i, k), t[k][c], acc);
-            x[i][c] = acc * suh[bi * 128 + i];
+            x[i][c] = acc * suh[i];
         }
     }
     for (0..128) |r| for (0..128) |j| {
         var acc: f32 = 0;
         for (0..128) |m| acc = @mulAdd(f32, x[r][m], had(m, j), acc);
-        out[r * 128 + j] = acc * svh[bj * 128 + j];
+        out[r * 128 + j] = acc * svh[j];
     };
 }
 
