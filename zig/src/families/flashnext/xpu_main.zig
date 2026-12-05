@@ -102,7 +102,7 @@ fn checkCheckpoint(io: std.Io, dir: []const u8) !void {
         if (why.len > 0) std.debug.print("checkpoint refused: {s}\n", .{why.text()});
         return err;
     };
-    if (r.model.format == .tfq_ultra) std.debug.print("TFQ Ultra pass: 40 pinned sidecars, 30,840 routed and shared expert projections\n", .{});
+    if (r.model.format == .tfq) std.debug.print("{s} pass: 40 pinned sidecars, 30,840 routed and shared expert projections\n", .{r.model.pack.name()});
     if (r.model.format == .fp8) {
         std.debug.print("FP8 pass: {d} expert matrices and FP32 block-scale headers\n", .{r.experts});
         for ([_]usize{ 2, 4 }) |tp| {
