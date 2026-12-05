@@ -39,6 +39,8 @@ const allowed = [_]Site{
     // serving: tp_watch.start, then tp_group.Group.open
     .{ .path = "zig/src/families/nemotron/cuda_engine.zig", .func = "init", .why = .authenticated },
     .{ .path = "zig/src/families/nemotron/cuda_worker.zig", .func = "serve", .why = .authenticated },
+    // Ripple TP2: tp2_native.open and the TP2 device test run tp_watch.start before Model.load opens the group
+    .{ .path = "zig/src/families/ricursive/tp2_forward.zig", .func = "load", .why = .authenticated },
     // the fabric's Bootstrap proves the key on every connection; the id is broadcast over it
     .{ .path = "zig/src/fabric/tp/tp.zig", .func = "open", .why = .authenticated },
     // Flash Next's ranks: a wire.Link opened with the key, the id sent over it

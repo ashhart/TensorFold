@@ -169,7 +169,7 @@ fn servingKey(legacy: u64, a: Allocator, io: std.Io, dir: []const u8, run: anyty
 /// --learn-conversations or --spill-gib: the store under `l.root`, attached to the cache (Imprint's cut files unread).
 pub fn attach(gpa: Allocator, store: *api.prompt_cache.Store, optional: anytype, l: anytype, longest: u32) !?*rows.Rows {
     const id = optional orelse return null;
-    const r = try rows.attach(gpa, store, .{ .root = l.root, .identity = id.id, .cap = l.cap, .floor = l.floor, .daily = l.daily, .lookahead = store.rules.lookahead, .planned = store.rules.planned, .spill = l.spill, .slots = l.slots, .longest = longest });
+    const r = try rows.attach(gpa, store, @import("metal_spill.zig").rowOptions(l, id.id, store.rules, longest));
     r.prefill_rate = id.rate;
     std.log.info("flash next: conversation states on disk in {s} ({d} states, {d} MiB of {d} MiB)", .{ r.dir, r.states.items.len, r.held() >> 20, l.cap >> 20 });
     return r;
@@ -233,7 +233,7 @@ const PermitProbe = struct {
     }
 };
 
-test "Flash Next disk: the served window takes a state past the default permit whole" {
+test "Flash Next disk: the served window sizes the eviction allowance past the default permit" {
     const longest: u32 = 1 << 28; // eight row bytes per token: over 2 GiB
     var probe: PermitProbe = .{};
     var store = api.prompt_cache.Store.init(std.testing.allocator, probe.snapshots(), .{}, 8 << 30);
@@ -241,7 +241,7 @@ test "Flash Next disk: the served window takes a state past the default permit w
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
-    const learn = .{ .root = root, .cap = @as(u64, 1) << 34, .floor = @as(u64, 0), .daily = @as(u64, 1) << 34, .spill = rows.Spill.finish, .slots = @as(u32, 4) };
+    const learn = .{ .root = root, .cap = @as(u64, 1) << 34, .floor = @as(u64, 0), .daily = @as(u64, 1) << 34, .spill = rows.Spill.finish, .slots = @as(u32, 4), .max_age_s = @as(u64, 0) };
     const open_id: ?struct { id: u64, rate: f64 } = .{ .id = 7, .rate = 1 };
     const r = (attach(std.testing.allocator, &store, open_id, learn, longest) catch |err| {
         store.deinit();
@@ -253,5 +253,6 @@ test "Flash Next disk: the served window takes a state past the default permit w
     }
     const whole = try rows.write.coldCharge(r, longest);
     try std.testing.expect(whole > 1 << 30);
-    try std.testing.expectEqual(@max(1 << 30, @min(whole, store.budget)), r.staging_bytes);
+    try std.testing.expectEqual(@as(u64, 1 << 30), r.staging_bytes); // the sliced cap stays bounded
+    try std.testing.expectEqual(@max(1 << 30, @min(whole, store.budget)), rows.write.slice.evictionAllowance(r));
 }

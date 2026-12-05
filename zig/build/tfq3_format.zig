@@ -15,6 +15,11 @@ pub fn wire(b: *std.Build, parent: ?*std.Build.Step) void {
         step5.dependOn(&b.addRunArtifact(tests5).step);
         p.dependOn(step5);
 
+        const tests6 = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq6_format.zig"), .target = b.graph.host }) });
+        const step6 = b.step("test-tfq6-format", "TFQ6 zero-LUT format checks, A16/A8 references and corruption controls");
+        step6.dependOn(&b.addRunArtifact(tests6).step);
+        p.dependOn(step6);
+
         const tests_tp = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq_tp.zig"), .target = b.graph.host }) });
         const step_tp = b.step("test-tfq-tp", "TFQ3/TFQ4/TFQ5 128-aligned Tensor Parallel sharding reconstruction checks");
         step_tp.dependOn(&b.addRunArtifact(tests_tp).step);

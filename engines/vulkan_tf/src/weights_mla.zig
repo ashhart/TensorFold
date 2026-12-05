@@ -15,7 +15,52 @@ const loadLinearLayer = weights.loadLinearLayer;
 const loadNorm = weights.loadNorm;
 const readScalarF32 = weights.readScalarF32;
 
+const AffineLayout = struct { bits: usize, gs: usize };
+
+fn scalarCapacity(t: st.Tensor, count: usize) !void {
+    const width: usize = switch (t.dtype) {
+        .bf16, .f16 => 2,
+        .f32 => 4,
+        else => return error.ShapeMismatch,
+    };
+    if (t.rank == 0 or t.rank > t.shape.len) return error.ShapeMismatch;
+    var declared: usize = 1;
+    for (t.shape[0..t.rank]) |dim| declared = std.math.mul(usize, declared, dim) catch return error.ShapeMismatch;
+    if (declared < count) return error.ShapeMismatch;
+    const bytes = std.math.mul(usize, count, width) catch return error.ShapeMismatch;
+    if (t.bytes.len % width != 0 or t.bytes.len < bytes) return error.ShapeMismatch;
+}
+
+fn affineLayout(w: st.Tensor, s: st.Tensor, b: st.Tensor, rows: usize, k: usize) !AffineLayout {
+    if (rows == 0 or k == 0 or s.rank == 0 or s.rank > s.shape.len) return error.ShapeMismatch;
+    const groups = s.shape[s.rank - 1];
+    if (groups == 0 or groups > k or k % groups != 0) return error.ShapeMismatch;
+    const row_words_bytes = std.math.mul(usize, rows, 4) catch return error.ShapeMismatch;
+    if (w.bytes.len % row_words_bytes != 0) return error.ShapeMismatch;
+    const words = w.bytes.len / row_words_bytes;
+    const row_bits = std.math.mul(usize, words, 32) catch return error.ShapeMismatch;
+    const bits = row_bits / k;
+    if (bits == 0 or bits >= 32) return error.ShapeMismatch;
+    const count = std.math.mul(usize, rows, groups) catch return error.ShapeMismatch;
+    try scalarCapacity(s, count);
+    try scalarCapacity(b, count);
+    return .{ .bits = bits, .gs = k / groups };
+}
+
 pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !LinearWeight {
+    const rows = std.math.mul(usize, c.num_heads, std.math.add(usize, c.qk_nope_head_dim, c.v_head_dim) catch return error.ShapeMismatch) catch return error.ShapeMismatch;
+    const dst = try arena.a.alloc(u16, std.math.mul(usize, rows, c.kv_lora_rank) catch return error.ShapeMismatch);
+    defer arena.a.free(dst);
+    try assembleMlaKvBInto(ckpt, prefix, li, c, dst.ptr);
+    return .{
+        .kind = .bf16,
+        .w = try arena.uploadBytes(std.mem.sliceAsBytes(dst)),
+        .n = @intCast(rows),
+        .k = @intCast(c.kv_lora_rank),
+    };
+}
+
+pub fn assembleMlaKvBInto(ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig, dst: [*]u16) !void {
     var nb: [160]u8 = undefined;
     const eq_w = try getLayer(ckpt, &nb, prefix, li, "self_attn.embed_q.weight");
     const eq_s = getLayerOpt(ckpt, &nb, prefix, li, "self_attn.embed_q.scales");
@@ -28,18 +73,16 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
     const kv_lora = c.kv_lora_rank;
     const qk_nope = c.qk_nope_head_dim;
     const v_dim = c.v_head_dim;
-    const head_rows = qk_nope + v_dim;
-    const kv_b_out = nh * head_rows;
-
-    const dst = try arena.a.alloc(u16, kv_b_out * kv_lora);
-    defer arena.a.free(dst);
+    const head_rows = std.math.add(usize, qk_nope, v_dim) catch return error.ShapeMismatch;
+    const eq_rows = std.math.mul(usize, nh, kv_lora) catch return error.ShapeMismatch;
+    _ = std.math.mul(usize, std.math.mul(usize, nh, head_rows) catch return error.ShapeMismatch, kv_lora) catch return error.ShapeMismatch;
+    const uo_rows = std.math.mul(usize, nh, v_dim) catch return error.ShapeMismatch;
 
     if (eq_s != null and eq_b != null) {
+        const eq_layout = try affineLayout(eq_w, eq_s.?, eq_b.?, eq_rows, qk_nope);
         const eq_u32 = eq_w.asSlice(u32);
-        const eq_groups = eq_s.?.shape[eq_s.?.rank - 1];
-        const eq_gs = qk_nope / eq_groups;
-        const eq_words = eq_w.bytes.len / (nh * kv_lora * 4);
-        const eq_bits = (eq_words * 32) / qk_nope;
+        const eq_bits = eq_layout.bits;
+        const eq_gs = eq_layout.gs;
         for (0..nh) |h| {
             for (0..kv_lora) |r| {
                 const row_idx = h * kv_lora + r;
@@ -50,6 +93,7 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
             }
         }
     } else {
+        try scalarCapacity(eq_w, std.math.mul(usize, eq_rows, qk_nope) catch return error.ShapeMismatch);
         for (0..nh) |h| {
             for (0..kv_lora) |r| {
                 const base = (h * kv_lora + r) * qk_nope;
@@ -61,11 +105,10 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
     }
 
     if (uo_s != null and uo_b != null) {
+        const uo_layout = try affineLayout(uo_w, uo_s.?, uo_b.?, uo_rows, kv_lora);
         const uo_u32 = uo_w.asSlice(u32);
-        const uo_groups = uo_s.?.shape[uo_s.?.rank - 1];
-        const uo_gs = kv_lora / uo_groups;
-        const uo_words = uo_w.bytes.len / (nh * v_dim * 4);
-        const uo_bits = (uo_words * 32) / kv_lora;
+        const uo_bits = uo_layout.bits;
+        const uo_gs = uo_layout.gs;
         for (0..nh) |h| {
             for (0..v_dim) |v| {
                 const row_idx = h * v_dim + v;
@@ -77,6 +120,7 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
             }
         }
     } else {
+        try scalarCapacity(uo_w, std.math.mul(usize, uo_rows, kv_lora) catch return error.ShapeMismatch);
         for (0..nh) |h| {
             for (0..v_dim) |v| {
                 const base = (h * v_dim + v) * kv_lora;
@@ -87,13 +131,6 @@ pub fn assembleMlaKvBFromMlx(arena: *WeightArena, ckpt: *const st.Checkpoint, pr
             }
         }
     }
-
-    return .{
-        .kind = .bf16,
-        .w = try arena.uploadBytes(std.mem.sliceAsBytes(dst)),
-        .n = @intCast(kv_b_out),
-        .k = @intCast(kv_lora),
-    };
 }
 
 pub fn loadMlaLayer(arena: *WeightArena, pctx: *PackContext, ckpt: *const st.Checkpoint, prefix: []const u8, li: usize, c: ModelConfig) !MlaLayerWeights {

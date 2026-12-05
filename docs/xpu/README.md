@@ -57,6 +57,9 @@ context (~0.8 GB at 9.7 k tokens). A resume gives exactly the state of a full pa
 answer, bit for bit. Budget: `--prompt-cache-gib` (2 GiB by default, reserved before the streams: 6 streams instead
 of 7 in GPTQ at 16 k; `0` disables it). The core keeps nothing below 4,096 tokens. Measured on a 9.7 k-token
 document: the same request replayed 6.1 → 1.2 s, the next turn of a conversation 6.1 → 1.1 s.
+A `/v1/completions` prompt names no history, so the core also keeps its last 64-row start (`Rules.tail`): the same prompt
+repeated, or one that extends it, resumes there. These starts share the budget with chat states, so a burst of distinct
+raw completions can push a chat state out, and that chat's next turn then runs its whole prompt again.
 With the DFlash2 drafter, a kept state with bf16 K/V takes 64 KiB a prompt token plus 187 MiB (147 MiB without a
 drafter), so the default budget keeps nothing past about 29,700 tokens: the log says
 `kept nothing at N tokens: M MiB passes the 2048 MiB budget`, and a later turn resumes from the last state that

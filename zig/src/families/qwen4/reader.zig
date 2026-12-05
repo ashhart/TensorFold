@@ -14,6 +14,9 @@ pub const Reader = struct {
     stats: weights.Stats,
 
     pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !Reader {
+        return openLayout(a, io, dir, c, .safetensors, p);
+    }
+    pub fn openLayout(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, p: *cfg.Problem) !Reader {
         var ck = try checkpoint.Checkpoint.openModel(a, io, dir);
         var transferred = false;
         errdefer if (!transferred) ck.close();
@@ -28,7 +31,7 @@ pub const Reader = struct {
         }
         const ns = try namespace(header, p);
         try normPolicy(ns, c, p);
-        const stats = try weights.admit(a, c, ns, header, p);
+        const stats = try weights.admitLayout(a, c, ns, header, shared_expert, p);
         var out: Reader = .{ .a = a, .checkpoint = ck, .header = header, .namespace = ns, .stats = stats };
         transferred = true;
         errdefer out.close();

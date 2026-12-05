@@ -10,6 +10,7 @@ const start_rules = @import("rows_starts.zig");
 pub const write = @import("rows_write.zig");
 pub const read = @import("rows_read.zig");
 const dirs = @import("lanes").learned_dirs;
+const expiry = @import("rows_expiry.zig");
 const Admission = @import("lanes").learned_disk.Admission;
 const Allocator = std.mem.Allocator;
 const Name = chain.Name;
@@ -46,6 +47,7 @@ pub const State = struct {
     rows: u64,
     used: u64,
     shared: bool,
+    written_s: ?i64 = null,
 };
 
 /// A block file's bytes, and how many states name it.
@@ -70,12 +72,14 @@ pub const Options = struct {
     staging_bytes: u64 = 1 << 30,
     longest: u32 = 0, // the longest state the host keeps: the permit takes one whole, within the RAM store's budget
     slots: ?usize = null, // --checkpoint-slots: the RAM store's states at most, beside this one (null: the family's)
+    max_age_s: u64 = 0,
 };
 
 /// The store under `o`, the RAM store's disk: `o.slots` bounds what it keeps in RAM.
 pub fn attach(gpa: Allocator, store: *pc.Store, o: Options) !*Rows {
     const r = try Rows.open(gpa, store.family, o);
-    r.staging_bytes = @max(o.staging_bytes, @min(write.coldCharge(r, o.longest) catch 0, store.budget)); // unpriced: the floor
+    r.sliced.eviction_bytes = @min(write.coldCharge(r, o.longest) catch 0, store.budget); // eviction allowance only
+    write.slice.noteHostPlan(r);
     store.disk = r;
     if (o.slots) |n| store.most = n;
     return r;
@@ -114,13 +118,17 @@ pub const Rows = struct {
     file_io: file.IO = .{},
     worker: ?*write.io.Worker = null,
     staging_bytes: u64 = 1 << 30,
+    sliced: write.Sliced = .{},
     sync_writes: bool = false,
     stopped: bool = false,
     flush_clock: ?u64 = null, // a close protects states touched after this clock from older queued saves
     next_job: u64 = 0,
     waiting: ?*pc.Entry = null, // the newest save refused room; while it is next, step waits for a reap
     failures: write.Failures = .{},
-    fetch: ?*@import("rows_prefetch.zig").Prefetch = null, // states read ahead for queued requests (a lane host's)
+    fetch: ?*@import("rows_prefetch.zig").Prefetch = null,
+    max_age_s: u64 = 0,
+    next_expiry: i64 = 0,
+    expiry_clock_warned: bool = false,
     second_sight: @import("rows_second_sight.zig").SecondSight = .{},
     read_cache: @import("rows_read_cache.zig").Cache = .{},
 
@@ -133,6 +141,7 @@ pub const Rows = struct {
         defer dropped.flush(); // said even when the open fails part way
         try r.scan(&dropped);
         try r.settle(&dropped);
+        r.expire(true);
         r.stamp();
         r.sync_writes = o.sync_writes or (if (platform.c.getenv("TENSORFOLD_ROWS_SYNC")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false);
         r.staging_bytes = o.staging_bytes;
@@ -152,7 +161,7 @@ pub const Rows = struct {
         const root = try gpa.dupe(u8, o.root);
         errdefer gpa.free(root);
         const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ o.root, id }, 0);
-        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
+        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill, .max_age_s = o.max_age_s };
         return r;
     }
 
@@ -304,8 +313,12 @@ pub const Rows = struct {
         r.states.items[i].used = r.clock;
     }
 
+    pub fn overCap(r: *const Rows, bytes: u64) u64 {
+        return expiry.overCap(r, bytes);
+    }
     /// Room for `bytes` more under the cap: other identities first (least recently opened), then this one's by value.
     pub fn room(r: *Rows, bytes: u64) bool {
+        if (bytes > r.cap) return false;
         const others = dirs.totalOthers(r.root, r.dir) catch return false;
         var over = (others + r.held() + bytes) -| r.cap;
         if (over == 0) return true;
@@ -420,7 +433,15 @@ pub const Rows = struct {
         var it = r.blocks.keyIterator();
         while (it.next()) |n| unlinkName(r.dir, n.*, ".blk");
         r.blocks.clearRetainingCapacity();
+        if (r.fetch) |f| f.sweep(r, struct {
+            fn none(_: *Rows, _: chain.Name) bool {
+                return false;
+            }
+        }.none);
         return before;
+    }
+    pub fn expire(r: *Rows, force: bool) void {
+        expiry.expire(r, force);
     }
 
     /// The files under the store's directory: states read back and checked by name, blocks by size; leftovers go.
@@ -472,6 +493,7 @@ pub const Rows = struct {
         modes.validate(s.spans) catch return error.RowsRead;
         r.clock += 1;
         s.used = r.clock;
+        s.written_s = expiry.modified(p, false);
         try r.states.append(r.gpa, s);
     }
 
@@ -527,12 +549,9 @@ pub fn startsBelow(r: *const Rows, a: Allocator, starts: []const u32, at: u32) !
 }
 
 pub const withAt = chain.withAt;
+pub const wallSeconds = expiry.wallSeconds;
 
-fn dayNow() u64 {
-    var t: platform.c.timespec = undefined;
-    if (platform.c.clock_gettime(platform.c.CLOCK.REALTIME, &t) != 0 or t.sec < 0) return 0;
-    return @as(u64, @intCast(t.sec)) / 86400;
-}
+const dayNow = expiry.dayNow;
 
 /// A file's stem: the first 16 bytes of its name in hex (32 digits), then `.blk` or `.st`.
 fn parseName(name: []const u8) ?chain.Stem {
@@ -570,18 +589,7 @@ fn writeWord(p: [:0]const u8, w: u64) void {
     _ = platform.c.rename(part, p);
 }
 
-/// `dir` and its parents, 0700.
-fn makePath(gpa: Allocator, dir: [:0]const u8) !void {
-    const tmp = try gpa.dupeSentinel(u8, dir, 0);
-    defer gpa.free(tmp);
-    for (tmp[1..], 1..) |ch, i| if (ch == '/') {
-        tmp[i] = 0;
-        _ = platform.c.mkdir(tmp.ptr, 0o700);
-        tmp[i] = '/';
-    };
-    const rc = platform.c.mkdir(tmp.ptr, 0o700);
-    if (rc != 0 and platform.c.errno(rc) != .EXIST) return error.RowsDir;
-}
+const makePath = expiry.makePath;
 
 test {
     _ = @import("rows_all_test.zig");

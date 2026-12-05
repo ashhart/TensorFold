@@ -305,6 +305,7 @@ not new native serving paths. Flash Next is excluded. This focused run does not 
 
 ## Coverage
 
+The kernel-by-kernel inventory is in [Kernel contract coverage](kernel-contract-coverage.md).
 Metal: softmax, RMS norm, bf16 top-k, the row projection (3, 4, 6 and 8 bits), affine_mm (4 and 8 bits), simd_qmm (4
 bits) and simd_qmm_bits (3, 6 and 8 bits), and the lane projection (6-bit groups of 32 on every chip; 4- and 8-bit
 formats on the M5's tensor units, where its reg kernel must equal the cooperative one bit for bit), and tile_qmm's

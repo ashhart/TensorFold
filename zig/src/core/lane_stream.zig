@@ -20,13 +20,13 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     if (!h.core.backend.warm_images and h.info_.warm_turns and r.background and r.max_tokens == 0 and r.images.len > 0) return !h.cancel(job);
     if (r.scope != 0) { // #2349: the scope's own store or nothing, held before any lookup, keep or warm pass
         if (job.scoped) |x| { // readmitted after a requeue: it holds its reference already, but the scope may be gone
-            if (x.dropped) return !h.drop(job, "handover_not_loaded: this handover was dropped while the request waited");
+            if (x.dropped) return !h.dropHandover(job, "handover_not_loaded: this handover was dropped while the request waited");
         } else {
-            const x = h.scoped.find(r.scope) orelse return !h.drop(job, "handover_not_loaded: no state of this handover is loaded here");
+            const x = h.scoped.find(r.scope) orelse return !h.dropHandover(job, "handover_not_loaded: no state of this handover is loaded here");
             @import("handover_stores.zig").Stores.acquire(x); // once per job; finish releases it
             job.scoped = x;
         }
-        if (job.scoped.?.gone()) return !h.drop(job, "handover_not_loaded: this handover's state failed to restore or is gone; nothing prefills in its place");
+        if (job.scoped.?.gone()) return !h.dropHandover(job, "handover_not_loaded: this handover's state failed to restore or is gone; nothing prefills in its place");
     }
     var reuse: lanes.stream.Reuse = .{};
     var effective_prompt: []const u32 = r.prompt;
@@ -145,10 +145,15 @@ pub fn open(h: *LaneHost, job: *Job) bool {
 /// The job's kept state looked up: its entry borrowed, its marks and promise planned from what it resumes.
 fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
     const store = job.promptStore().?;
-    const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch return .{};
+    job.kept0 = store.counts.kept; // before the lookup: a failed one reports no keep it did not make
+    const lookup_log = @import("prompt_cache_lookup_log.zig");
+    const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch |e| {
+        lookup_log.failed(store, e); // named and counted; the request runs cold and the next one looks up again
+        return .{};
+    };
+    lookup_log.succeeded(store);
     job.entry = l.entry;
     job.why = l.why;
-    job.kept0 = store.counts.kept;
     job.marks = l.marks;
     return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted } };
 }

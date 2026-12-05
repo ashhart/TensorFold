@@ -2,8 +2,10 @@ const std = @import("std");
 const arena = @import("arena.zig");
 const reader = @import("reader.zig");
 const Fake = struct {
+    pub const rolling_reads = true;
     data: []const u8,
     reads: usize = 0,
+    widest: usize = 0,
     checks: usize = 0,
     bytes: usize = 0,
     fail: bool = false,
@@ -12,6 +14,13 @@ const Fake = struct {
         if (file != 0) return error.NoFile;
         s.checks += 1;
         return s.data.len + @intFromBool(s.change and s.reads > 0);
+    }
+    pub fn readMany(s: *@This(), work: []const reader.Request, stats: *reader.Stats) !void {
+        s.widest = @max(s.widest, work.len);
+        for (work) |request| {
+            stats.bytes += try s.readAt(0, request.destination, request.span.offset);
+            stats.calls += 1;
+        }
     }
     pub fn readAt(s: *@This(), _: usize, dst: []u8, at: u64) !usize {
         s.reads += 1;
@@ -72,6 +81,7 @@ test "FSR batched reads exclude sparse experts and unused mixed-width stride tai
     try s.demand(&.{ 2, 0, 2 });
     try std.testing.expectEqual(@as(usize, 9 * 12), source.bytes);
     try std.testing.expectEqual(@as(usize, 18), source.reads);
+    try std.testing.expectEqual(@as(usize, 18), source.widest);
     const slot: usize = @intCast(s.clock.map[0]);
     for (slabs, 0..) |slab, part| {
         try std.testing.expectEqualSlices(u8, data[part * 32 ..][0..4], slab[slot * 8 ..][0..4]);

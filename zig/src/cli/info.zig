@@ -67,7 +67,9 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         return 1;
     };
     const flash_metal = @import("builtin").os.tag == .macos and std.mem.eql(u8, model_type, "qwen4_exp");
-    const weights = if (flash_metal) try @import("flashnext_memory").weightBytes(checkpoint, a, io, dir) else try hub.sizeOf(a, io, dir);
+    const on_disk = if (flash_metal) try @import("flashnext_memory").weightBytes(checkpoint, a, io, dir) else try hub.sizeOf(a, io, dir);
+    // Qwen4 reads its PLE lookup tables from the mapped files: price only what it holds in GPU memory.
+    const weights = if (flash_metal) on_disk else try @import("resident.zig").residentBytes(a, io, dir, model_type, on_disk);
     const details = hub.configDetails(a, io, dir);
     defer if (details.modelopt_formats) |formats| {
         for (formats) |format| a.free(format);
@@ -94,7 +96,10 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
     if (hub.configInt(a, io, dir, "max_position_embeddings")) |context| {
         try out.print("context: {d}\n", .{context});
     }
-    try out.print("weights: {d:.2} GiB ({d} bytes)\n", .{ @as(f64, @floatFromInt(weights)) / GiB, weights });
+    if (weights < on_disk) {
+        try out.print("weights: {d:.2} GiB ({d} bytes) in GPU memory\n", .{ gib(weights), weights });
+        try out.print("on disk: {d:.2} GiB ({d} bytes); its PLE lookup tables ({d} bytes) stay on disk, read in place\n", .{ gib(on_disk), on_disk, on_disk - weights });
+    } else try out.print("weights: {d:.2} GiB ({d} bytes)\n", .{ @as(f64, @floatFromInt(weights)) / GiB, weights });
     if (flash_metal) {
         const memory = @import("flashnext_memory");
         const inventory = try memory.weights_plan.read(core.Checkpoint, core.quant.mlx, a, io, dir);
@@ -186,6 +191,39 @@ test "info prints family, format, context, weights and floor for a cached checkp
     try w.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ root, "models--Org--Draft/snapshots/rev2/config.json" }), .data = "{\"model_type\": \"gemma3n\"}" });
     try std.testing.expectEqual(@as(u8, 1), try run(a, io, &refused.writer, null, root, "Org/Draft"));
     try std.testing.expect(has(refused.written(), "no registered Zig family serves model_type gemma3n"));
+}
+
+test "info names a Qwen4 pack's GPU-resident bytes and leaves other families' lines whole" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (hub.family("qwen4") == null or hub.family("qwen4_text") == null) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const shard = @import("resident.zig").shard;
+    const pre = "model.language_model.layers.1.ple.ple_embedding.";
+    try shard(a, io, tmp.dir, "model-00001-of-00002.safetensors", &.{ .{ pre ++ "ngram_embedding.shard_0.weight", 4096 }, .{ pre ++ "ngram_embedding.shard_1.weight", 2048 } });
+    try shard(a, io, tmp.dir, "model-00002-of-00002.safetensors", &.{ .{ "model.language_model.embed_tokens.weight", 512 }, .{ pre ++ "ngram_heads_offsets", 16 } });
+    for ([_][]const u8{ "qwen4", "qwen4_text" }) |model_type| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try std.fmt.allocPrint(a, "{{\"model_type\":\"{s}\"}}", .{model_type}) });
+        const total = try hub.sizeOf(a, io, dir);
+        const held = total - 6144;
+        var out: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, null, null, dir));
+        try std.testing.expect(has(out.written(), try std.fmt.allocPrint(a, "weights: 0.00 GiB ({d} bytes) in GPU memory\n", .{held})));
+        try std.testing.expect(has(out.written(), try std.fmt.allocPrint(a, "on disk: 0.00 GiB ({d} bytes); its PLE lookup tables (6144 bytes) stay on disk, read in place\n", .{total})));
+        try std.testing.expect(has(out.written(), try std.fmt.allocPrint(a, "memory floor: {d:.2} GiB", .{gib(held + runtime_margin)})));
+    }
+    // Another family with the same tensor names keeps its whole snapshot and its one weights line.
+    if (hub.family("nemotron_h") == null) return;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"nemotron_h\"}" });
+    const total = try hub.sizeOf(a, io, dir);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, null, null, dir));
+    try std.testing.expect(has(out.written(), try std.fmt.allocPrint(a, "weights: 0.00 GiB ({d} bytes)\nmemory floor: {d:.2} GiB", .{ total, gib(total + runtime_margin) })));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "on disk:") == null);
 }
 
 fn has(text: []const u8, needle: []const u8) bool {

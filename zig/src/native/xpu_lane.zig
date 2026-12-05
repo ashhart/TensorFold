@@ -88,6 +88,14 @@ pub fn Xpu(comptime S: type) type {
             return if (comptime has_head) self.e.head != null else false;
         }
 
+        fn plainSequences(self: *const Self) bool {
+            return if (comptime @hasDecl(S, "plainSequences")) S.plainSequences(self.e) else false;
+        }
+
+        fn sequenceLanes(self: *const Self) bool {
+            return self.drafting() or self.plainSequences();
+        }
+
         pub fn init(gpa: std.mem.Allocator, e: *S.Engine) !Self {
             return .{ .gpa = gpa, .e = e, .logits = try gpa.alloc(f32, e.vocab()) };
         }
@@ -105,12 +113,12 @@ pub fn Xpu(comptime S: type) type {
         /// Times windows of 1 to 16 rows and a head step for the depth rule (drafting engines only).
         pub fn measure(self: *Self) !void {
             if (comptime !has_head) return;
+            if (self.sequenceLanes()) self.row_logits = try self.gpa.alloc(f32, max_rows * self.e.vocab());
             if (!self.drafting()) return;
             var ms: [max_rows]f64 = undefined;
             self.mtp_ms = try self.e.timeRounds(&ms);
             for (ms, 1..) |v, w| self.costs[w - 1] = .{ .width = @intCast(w), .ms = v };
             std.log.info("xpu: window ms by rows: 1 {d:.2}, 2 {d:.2}, 3 {d:.2}, 4 {d:.2}, 8 {d:.2}, 12 {d:.2}, 16 {d:.2}", .{ ms[0], ms[1], ms[2], ms[3], ms[7], ms[11], ms[15] });
-            self.row_logits = try self.gpa.alloc(f32, max_rows * self.e.vocab());
         }
 
         pub fn backend(self: *Self) be.Backend {
@@ -139,6 +147,14 @@ pub fn Xpu(comptime S: type) type {
         /// What the round loop reads at setup: one stream; with a head, drafted windows of up to 16 rows.
         pub fn facts(self: *const Self) lanes.Model {
             if (comptime @hasDecl(S.Engine, "copy_only")) return .{ .exact_width = max_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .speculate_early = false, .plain_guard = true, .window_costs = self.costs[0..max_rows], .hidden_rows = self.streams > 1, .batch_rows = max_rows, .draft_step_ms = self.mtp_ms, .max_streams = self.streams, .copy_match = self.copy_match };
+            if (self.plainSequences()) return .{
+                .exact_width = 1,
+                .gpu_tokens = false,
+                .plain_share = self.streams > 1,
+                .hidden_rows = self.streams > 1,
+                .batch_rows = max_rows,
+                .max_streams = self.streams,
+            };
             if (!self.drafting()) return .{ .exact_width = 1, .gpu_tokens = false, .mtp = false, .speculate = false, .speculate_early = false, .max_streams = 1 };
             return .{
                 .exact_width = max_rows,
@@ -264,7 +280,7 @@ pub fn Xpu(comptime S: type) type {
             }
             const ids = s.prompt();
             if (ids.len == 0 or ids.len + s.max_new + 1 > e.max_len) return error.PromptTooLong;
-            if (comptime has_head) if (self.drafting()) {
+            if (comptime has_head) if (self.sequenceLanes()) {
                 const l = try P.open(self, s, ids);
                 while (!try P.step(self, s, l, 0)) {}
                 return;
@@ -290,7 +306,7 @@ pub fn Xpu(comptime S: type) type {
         fn prefillStepFn(ptr: *anyopaque, s: *lanes.Stream, max_rows_cap: u32) anyerror!bool {
             if (comptime !has_head) unreachable;
             const self = of(ptr);
-            if (!self.drafting()) {
+            if (!self.sequenceLanes()) {
                 try prefillFn(ptr, s);
                 return true;
             }
@@ -341,7 +357,7 @@ pub fn Xpu(comptime S: type) type {
         fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
             const self = of(ptr);
             if (position != s.prompt_len) return error.PositionMismatch;
-            if (comptime has_head) if (self.drafting()) {
+            if (comptime has_head) if (self.sequenceLanes()) {
                 const l = self.lane_of.getPtr(s) orelse return error.UnknownStream;
                 if (l.filled != null) return error.PositionMismatch;
                 return l.first_handle;
@@ -363,7 +379,12 @@ pub fn Xpu(comptime S: type) type {
         fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
             const self = of(ptr);
             if (self.stopped()) return error.ShuttingDown;
-            if (comptime has_head) if (self.drafting()) return self.verifyWindow(windows, out);
+            if (comptime has_head) if (self.sequenceLanes()) {
+                if (!self.drafting()) for (windows) |w| {
+                    if (w.rows() != 1 or w.parents != null) return error.WindowTooWide;
+                };
+                return self.verifyWindow(windows, out);
+            };
             if (windows.len != 1) return error.WindowTooWide;
             const w = windows[0];
             if (w.rows() != 1 or w.parents != null) return error.WindowTooWide;
@@ -459,7 +480,7 @@ pub fn Xpu(comptime S: type) type {
         fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
             const self = of(ptr);
             for (windows, paths) |w, path| {
-                if (!self.drafting()) {
+                if (!self.sequenceLanes()) {
                     if (path.len != 1) return error.WindowTooWide;
                     continue;
                 }

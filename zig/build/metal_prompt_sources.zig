@@ -43,11 +43,10 @@ fn sharedInventoryTest(b: *std.Build, inventory: *std.Build.Module) *std.Build.S
     });
 }
 
-fn coverageSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step.Run {
-    const run = b.addRunArtifact(inventory_test);
-    host_tests.dependOn(&run.step);
-    b.step("test-metal-source-registry-host", "Every exported Metal source is assembled or explicitly excluded").dependOn(&run.step);
-    return run;
+fn coverageSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step {
+    const reg = b.step("test-metal-source-registry-host", "Every exported Metal source is assembled or explicitly excluded");
+    for (@import("shard_helper.zig").attach(b, reg, inventory_test, 4)) |run| host_tests.dependOn(&run.step);
+    return reg;
 }
 
 fn modeSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step.Run {
@@ -109,7 +108,7 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module,
     const step = b.step("test-metal-runtime-sources", "Compile every family's runtime source libraries; device required, no dispatch");
     step.dependOn(&loader.run.step);
     step.dependOn(&mode_run.step);
-    step.dependOn(&coverage_run.step);
+    step.dependOn(coverage_run);
     step.dependOn(&run.step);
     b.step("test-metal-compile", "Compile every runtime Metal source with a planted compiler-error control").dependOn(step);
     b.step("test-nemotron-prefill-metal-sources", "Alias for the complete runtime Metal source compiler gate").dependOn(step);
@@ -178,7 +177,7 @@ fn attachOffline(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Mod
     offlineSteps(b, metal, engine, &all.step);
 }
 
-fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.Step.Run, host_tests: *std.Build.Step) void {
+fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.Step, host_tests: *std.Build.Step) void {
     const python = @import("python.zig").find(b);
     const root = b.createModule(.{ .root_source_file = b.path("zig/metal_runtime_sources_emit.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "inventory", .module = inventory }} });
     const emit = b.addExecutable(.{ .name = "tf-metal-lint-sources", .root_module = root });
@@ -205,7 +204,7 @@ fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.S
     check.addArg("--report");
     _ = check.addOutputFileArg("metal-lint.json");
     const gate = b.step("test-metal-lint-host", "Lint all assembled runtime Metal libraries without an Apple compiler or GPU");
-    gate.dependOn(&coverage.step);
+    gate.dependOn(coverage);
     gate.dependOn(&check.step);
     host_tests.dependOn(gate);
 }

@@ -13,7 +13,7 @@ pub fn Model(comptime B: type) type {
         pub const Linear = struct { qkv: Matrix, z: Matrix, a: Matrix, b: Matrix, out: Matrix, conv: B.Buffer, conv_bf16: bool, alog: B.Buffer, dt: B.Buffer, norm: Norm };
         pub const Indexed = struct { q: Matrix, k: Matrix, v: Matrix, out: Matrix, index: Matrix, qn: Norm, kn: Norm, iqn: Norm, ikn: Norm };
         pub const Ple = struct { key: Matrix, value: Matrix, key_norm: Norm, query_norm: Norm, conv_norm: Norm, conv: B.Buffer, table: []const u8, policy: ngram.View };
-        pub const Layer = struct { attention: Hc, mlp: Hc, dense: Dense, mixer: union(enum) { linear: Linear, indexed: Indexed }, ple: ?Ple };
+        pub const Layer = struct { attention: Hc, mlp: Hc, dense: ?Dense, router: ?Matrix = null, shared_router: ?Matrix = null, mixer: union(enum) { linear: Linear, indexed: Indexed }, ple: ?Ple };
         storage: std.heap.ArenaAllocator,
         weights: *Weights,
         c: *const cfg.Config,
@@ -35,7 +35,13 @@ pub fn Model(comptime B: type) type {
                 layer.* = .{
                     .attention = try loader.hc(try loader.name("{s}.attn_hyper_connection", .{stem}), true),
                     .mlp = try loader.hc(try loader.name("{s}.mlp_hyper_connection", .{stem}), true),
-                    .dense = .{ .gate = try loader.matrix(stem, "mlp.gate_proj", c.intermediate, c.hidden), .up = try loader.matrix(stem, "mlp.up_proj", c.intermediate, c.hidden), .down = try loader.matrix(stem, "mlp.down_proj", c.hidden, c.intermediate) },
+                    .router = if (c.experts > 0) try loader.matrix(stem, "mlp.gate", c.experts, c.hidden) else null,
+                    .shared_router = if (c.experts > 0) try loader.matrix(stem, "mlp.shared_expert_gate", 1, c.hidden) else null,
+                    .dense = if (w.reader.stats.shared_expert == .tfp6) null else if (c.experts > 0) .{
+                        .gate = try loader.matrix(stem, "mlp.shared_expert.gate_proj", c.intermediate, c.hidden),
+                        .up = try loader.matrix(stem, "mlp.shared_expert.up_proj", c.intermediate, c.hidden),
+                        .down = try loader.matrix(stem, "mlp.shared_expert.down_proj", c.hidden, c.intermediate),
+                    } else .{ .gate = try loader.matrix(stem, "mlp.gate_proj", c.intermediate, c.hidden), .up = try loader.matrix(stem, "mlp.up_proj", c.intermediate, c.hidden), .down = try loader.matrix(stem, "mlp.down_proj", c.hidden, c.intermediate) },
                     .mixer = switch (c.kinds[i]) {
                         .linear_attention => .{ .linear = try loader.linear(stem) },
                         .indexed_attention => .{ .indexed = try loader.indexed(stem) },

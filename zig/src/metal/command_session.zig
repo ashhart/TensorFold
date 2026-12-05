@@ -44,6 +44,16 @@ pub fn Session(comptime M: type) type {
             s.pool.?.pop();
             s.pool = null;
         }
+        /// Diagnostic split: commit the open buffer, wait for every pending one, reopen, and return its GPU seconds.
+        pub fn cut(s: *Self) !f64 {
+            const cb = (s.active orelse return error.MetalCommandMissing).retain();
+            defer cb.release();
+            try s.submit();
+            try s.drain();
+            const seconds = cb.gpuSeconds();
+            try s.begin();
+            return seconds;
+        }
         pub fn discard(s: *Self) void {
             s.endCompute();
             if (s.active) |cb| cb.release();

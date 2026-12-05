@@ -16,7 +16,11 @@ const Allocator = std.mem.Allocator;
 
 pub const backends: []const []const u8 = &.{"xpu"};
 pub const serves: []const []const u8 = &.{"--tp"};
-const qwen27_family: []const api.Family = if (has_qwen27) &.{ .{ .model_type = "qwen3_5", .formats = &.{ "mlx-q4g64", "gptq-int4-g128" } }, .{ .model_type = "qwen4_exp", .formats = &.{"mlx-q4g32"} } } else &.{};
+const flashnext_formats: []const []const u8 = if (has_qwen27 and @import("flashnext_xpu").fwd.has_qwen4_fp8)
+    &.{ "mlx-q4g32", "fp8-block128" }
+else
+    &.{"mlx-q4g32"};
+const qwen27_family: []const api.Family = if (has_qwen27) &.{ .{ .model_type = "qwen3_5", .formats = &.{ "mlx-q4g64", "gptq-int4-g128" } }, .{ .model_type = "qwen4_exp", .formats = flashnext_formats } } else &.{};
 const gemma4_family: []const api.Family = if (nem.has_gemma4) &.{.{ .model_type = "gemma4", .formats = &.{"mlx-q4g64"} }} else &.{};
 pub const families: []const api.Family = qwen27_family ++ &[_]api.Family{ .{ .model_type = "nemotron_h", .formats = &.{"mlx-q4g64"} }, .{ .model_type = "lfm3", .formats = &.{"mlx-q4g64"} } } ++ gemma4_family;
 
@@ -151,6 +155,9 @@ const Snaps = struct {
     }
 };
 
+/// Kernels work in 64-row blocks from a call start: states keep and resume on that grid; a raw prompt keeps its tail.
+pub const cache_rules: api.prompt_cache.Rules = .{ .planned = true, .grid = 64, .tail = true };
+
 /// The prompt cache's budget: --prompt-cache-gib, else 2 GiB (0: no cache); set aside before the streams.
 fn cacheBudget(o: api.Open) u64 {
     const gib = o.prompt_cache_gib orelse 2.0;
@@ -202,8 +209,7 @@ fn openLanes(gpa: Allocator, io: std.Io, runner: *xq.Runner, drafter: ?*Drafter,
         h.host.lone = loneDriver(&h.back);
     }
     if (budget > 0) {
-        // the prompt kernels compute in blocks of 64 rows from a call's start: kept and resumed at planned marks only
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .planned = true, .grid = 64 }, budget);
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, cache_rules, budget);
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
         std.log.info("qwen27-xpu: prompt cache of {d:.1} GiB", .{@as(f64, @floatFromInt(budget)) / (1 << 30)});

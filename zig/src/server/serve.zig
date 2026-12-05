@@ -85,6 +85,7 @@ pub const Setup = struct {
     served: []const u8,
     /// The checkpoint's folder (structured output reads its tokenizer.json and config.json, /slide shows its shards).
     model_dir: []const u8 = "",
+    release_tokenizer_json: ?[]const u8 = null,
     /// The checkpoint's model_type, as `engines.open` read at startup; the idle reload opens with it.
     model_type: []const u8 = "",
     /// How the idle unload reopens the engine and its text; null keeps the manager off even with --idle-unload.
@@ -211,6 +212,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .redraw = args.redraw,
         .served_name = s.served,
         .model_dir = s.model_dir,
+        .release_tokenizer_json = s.release_tokenizer_json,
         .voice = .{ .dir = args.voices, .default = args.default_voice, .inline_voices = args.voice.inline_voices, .manage = args.voice.manage },
         .model_ids = ids.items,
         .background_ids = backgrounds,
@@ -257,7 +259,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .slide_forget_fail = s.forget_fail,
         .cortheon = args.cortheon,
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
-        .saved_conversations = args.learn_conversations,
+        .saved_conversations = cli.savedConversations(args),
         .confidential = args.confidential,
         .handover = args.handover,
         .identity = s.identity,
@@ -337,6 +339,12 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (srv.idle_manager != null) log.line("idle unload on: the engine closes after {d} s idle and the next request reloads it (a full model load)", .{args.idle_unload});
     if (srv.cortheon) |c| log.line("cortheon on: chat requests get Cortheon's reasoning program, web research before building, and cortheon_search/cortheon_fetch run here ({s}); a request can send \"cortheon\": false", .{c.engine});
     if (srv.witness) |w| log.line("execution witness on: GET {s} with a read key{s}{s}", .{ witness.path, if (w.excluded != null) "; unknown while serving with " else "", w.excluded orelse "" });
+    if (args.myelin and srv.engine.myelinApi() != null) {
+        if (lis.unix_path == null)
+            log.line("myelin on: live Metal 4 runtime (exact only) at http://{s}:{d}/myelin", .{ args.host, port })
+        else
+            log.line("myelin on: live Metal 4 runtime (exact only) at /myelin", .{});
+    }
     live.columns_env = env(s, "COLUMNS");
     var ticker: live.Ticker = .{ .read_status = readCurrentStatus, .ctx = srv };
     const drawing = live.wanted(io, if (env(s, "TENSORFOLD_NO_LIVE")) |v| std.mem.eql(u8, v, "1") else false);

@@ -167,7 +167,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
         if (eng.ep != null) return error.LearnConversationsOnPair;
         if (h.cache) |*store| {
             const id = try glm_disk.identity(gpa, io, dir, eng, &h.slots);
-            const r = try api.prompt_cache.rows.attach(gpa, store, .{ .root = l.root, .identity = id.id, .cap = l.cap, .floor = l.floor, .daily = l.daily, .lookahead = cache_rules.lookahead, .planned = cache_rules.planned, .spill = l.spill, .slots = l.slots, .longest = serves });
+            const r = try api.prompt_cache.rows.attach(gpa, store, @import("metal_spill.zig").rowOptions(l, id.id, cache_rules, serves));
             r.prefill_rate = id.rate;
         }
     } else {
@@ -248,7 +248,7 @@ fn follow(h: *Host) void {
 }
 
 /// --learn's settings: the root, cap, free-disk floor and daily writes, and whether conversations go to disk too.
-pub const Learn = struct { root: []const u8, cap: u64, floor: u64, daily: u64, conversations: bool, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null };
+pub const Learn = struct { root: []const u8, cap: u64, floor: u64, daily: u64, conversations: bool, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
 
 pub fn close(ctx: *anyopaque) void {
     const h: *Host = @ptrCast(@alignCast(ctx));

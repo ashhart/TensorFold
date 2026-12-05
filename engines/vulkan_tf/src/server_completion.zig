@@ -13,6 +13,7 @@ const getJsonU32 = @import("server_request.zig").getJsonU32;
 const getJsonUsize = @import("server_request.zig").getJsonUsize;
 const model_mod = @import("model.zig");
 const net = @import("server_net.zig").net;
+const qwen4 = @import("server_qwen4.zig");
 const os = @import("os.zig");
 const runInkling2GenerateEx = @import("server_inkling.zig").runInkling2GenerateEx;
 const samp_mod = @import("sampler.zig");
@@ -33,6 +34,17 @@ pub const Methods = struct {
             return;
         }
         const obj = parsed.value.object;
+        const ultra = if (self.backend == .qwen4) self.backend.qwen4 else null;
+        if (ultra) |backend| {
+            if (qwen4.check(obj, self.model_name, is_chat)) |refusal| {
+                sendError(sock, refusal.status, if (refusal.status == 404) "model_not_found" else "invalid_request_error", refusal.message);
+                return;
+            }
+            if (!backend.available(backend.ctx)) {
+                sendError(sock, 503, "engine_unavailable", "Qwen4 Ultra inference is unavailable");
+                return;
+            }
+        }
 
         const max_tokens: usize = getJsonUsize(obj, "max_tokens", getJsonUsize(obj, "max_completion_tokens", 8192));
         const stream = getJsonBool(obj, "stream", false);
@@ -76,7 +88,29 @@ pub const Methods = struct {
         var shared_prefix_end: usize = 0;
         var tok_ms: f64 = 0.0;
 
-        if (is_chat) {
+        if (ultra) |backend| {
+            const prompt: qwen4.Prompt = if (is_chat)
+                .{ .chat = .{ .messages = obj.get("messages").?, .thinking = enable_thinking } }
+            else blk: {
+                const value = obj.get("prompt") orelse .null;
+                if (value != .string) {
+                    sendError(sock, 400, "invalid_request_error", "prompt must be a string");
+                    return;
+                }
+                break :blk .{ .completion = value.string };
+            };
+            plain_prompt_ids = backend.encode(backend.ctx, self.a, prompt) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                error.MissingChatTemplate => {
+                    sendError(sock, 400, "invalid_request_error", "Qwen4 Ultra chat requires a chat template");
+                    return;
+                },
+                else => {
+                    sendError(sock, 400, "invalid_request_error", "unable to encode the Qwen4 Ultra text request");
+                    return;
+                },
+            };
+        } else if (is_chat) {
             const msgs_val = obj.get("messages") orelse {
                 sendError(sock, 400, "invalid_request_error", "missing messages");
                 return;
@@ -257,6 +291,7 @@ pub const Methods = struct {
 
         var stats: model_mod.GenStats = .{};
         switch (self.backend) {
+            .qwen4 => |backend| stats = try backend.generate(backend.ctx, prompt_ids, max_tokens_clamped, EmitCtx.onTok, &emit_ctx),
             .standard => |m| {
                 if (vis_embs_all.items.len > 0) {
                     try m.reset();

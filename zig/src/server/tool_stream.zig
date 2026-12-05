@@ -45,6 +45,16 @@ fn closing(rest: []const u8, text: []const u8) ?usize {
     return if (std.mem.startsWith(u8, rest[i..], text)) i + text.len else null;
 }
 
+/// ``rest`` after spaces is empty, a tag's prefix, or a ``<parameter=`` tag whose name is still arriving.
+fn moreTag(rest: []const u8) bool {
+    var i: usize = 0;
+    while (i < rest.len and space(rest[i])) i += 1;
+    const tail = rest[i..];
+    if (tail.len == 0) return true;
+    if (std.mem.startsWith(u8, "</function>", tail) or std.mem.startsWith(u8, "<parameter=", tail)) return true;
+    return std.mem.startsWith(u8, tail, "<parameter=") and std.mem.indexOfAny(u8, tail[11..], ">\n") == null;
+}
+
 /// Streams XML, GLM and DSML argument deltas, else whole envelopes at their closers, matching the final parser.
 pub const Streamer = struct {
     a: Allocator,
@@ -324,7 +334,14 @@ pub const Streamer = struct {
                         s.state = .closing;
                         continue;
                     }
-                    return;
+                    if (moreTag(between)) return;
+                    // the parser rejects this envelope: its rest is text, and the next call can still stream
+                    if (s.args_open) {
+                        try out.append(s.a, try s.args("}"));
+                        s.args_open = false;
+                    }
+                    s.state = .outside;
+                    continue;
                 },
                 .value => {
                     const tail = "</parameter>";
@@ -356,8 +373,14 @@ pub const Streamer = struct {
                     s.state = .function;
                 },
                 .closing => {
-                    const n = closing(rest, "</tool_call>") orelse return;
-                    s.pos += n;
+                    if (closing(rest, "</tool_call>")) |n| {
+                        s.pos += n;
+                        s.state = .outside;
+                        continue;
+                    }
+                    var i: usize = 0;
+                    while (i < rest.len and space(rest[i])) i += 1;
+                    if (std.mem.startsWith(u8, "</tool_call>", rest[i..])) return;
                     s.state = .outside;
                 },
                 .abort => return,

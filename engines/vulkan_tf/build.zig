@@ -43,16 +43,45 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run vulkan_tf");
     run_step.dependOn(&run_cmd.step);
 
+    const vision_config = b.createModule(.{ .root_source_file = b.path("src/vision_config.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
+    const vision_root = b.createModule(.{ .root_source_file = b.path("../../zig/engine_vision_config_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "vision_config", .module = vision_config }} });
+    const vision_tests = b.addRunArtifact(b.addTest(.{ .root_module = vision_root }));
+    const vision_guards = b.addRunArtifact(b.addTest(.{ .root_module = vision_config }));
+    const vision_step = b.step("test-vision-config-host", "Published and refused vision config geometry without a GPU");
+    vision_step.dependOn(&vision_tests.step);
+    vision_step.dependOn(&vision_guards.step);
+
+    const bounds_mod = b.createModule(.{
+        .root_source_file = b.path("src/tfq5_shard.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const bounds_test = b.addTest(.{ .root_module = bounds_mod, .filters = &.{"TFP5 header:"} });
+    b.step("test-tfq5-bounds-host", "Run TFQ5 header bounds tests without a GPU").dependOn(&b.addRunArtifact(bounds_test).step);
+
+    const mla_fixture = b.createModule(.{ .root_source_file = b.path("../../zig/mla_published_fixture.zig") });
+    const mla_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/weights_mla_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = if (b.option([]const u8, "test-filter", "Only tests containing this text")) |filter| &.{filter} else &.{"MLA"} });
+    mla_tests.root_module.addImport("mla_published_fixture", mla_fixture);
+    b.step("test-mla-host", "Check split-MLA assembly before device upload").dependOn(&b.addRunArtifact(mla_tests).step);
+
     const tests_mod = b.createModule(.{
         .root_source_file = b.path("src/host_tests.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
     });
+    tests_mod.addImport("mla_published_fixture", mla_fixture);
     linkPlatformLibs(tests_mod, target.result.os.tag);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = tests_mod }));
     const test_step = b.step("test", "Run host tests without creating a Vulkan device");
     test_step.dependOn(&tests.step);
+    test_step.dependOn(vision_step);
     // Ergo and TFQ unit tests: their own roots, no Vulkan device either.
     const ergo_test_roots = [_][]const u8{ "src/tfq5.zig", "src/kernels_tfq5.zig", "src/kernels_ergo.zig", "src/ergo.zig" };
     for (ergo_test_roots) |root| {
@@ -62,6 +91,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
         });
+        test_mod.addImport("mla_published_fixture", mla_fixture);
         linkPlatformLibs(test_mod, target.result.os.tag);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = test_mod })).step);
     }

@@ -415,3 +415,24 @@ test "handover over HTTP: with --handover on and no handover named, replies and 
     }
     try std.testing.expect(answers[1][1].cached > 0); // the shared cache resumed each later turn, flag on or off
 }
+
+test "handover over HTTP: DELETE with the id and token forgets the scope, and a second DELETE finds none" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // Windows refuses --handover (handover.platform)
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const n = try Node.init(try tmp.dir.realPathFileAlloc(io, ".", a), 7, true);
+    defer n.deinit();
+    const pair = try make(a, n);
+    const payload = try std.fmt.allocPrint(a, "{{\"id\":\"{s}\",\"token\":\"{s}\"}}", .{ pair.id, pair.token });
+    const gone = try late.exchangeAs(n.srv, "DELETE", "/v1/imprint/handover", payload);
+    defer gpa.free(gone.body);
+    try std.testing.expectEqual(@as(u16, 200), gone.status);
+    try std.testing.expect(std.mem.indexOf(u8, gone.body, "imprint.handover.deleted") != null);
+    const again = try late.exchangeAs(n.srv, "DELETE", "/v1/imprint/handover", payload);
+    defer gpa.free(again.body);
+    try std.testing.expectEqual(@as(u16, 404), again.status);
+    try std.testing.expect(std.mem.indexOf(u8, again.body, "handover_not_found") != null);
+}

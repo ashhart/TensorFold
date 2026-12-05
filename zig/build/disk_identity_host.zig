@@ -1,6 +1,7 @@
 //! Persistence identities and disk-open options under recording drivers, without shader producers.
 const std = @import("std");
 pub fn steps(b: *std.Build, native: *std.Build.Module, all: *std.Build.Step, host: std.Build.ResolvedTarget, api: *std.Build.Module, core: *std.Build.Module) void {
+    ageHost(b, api, core, null);
     const open = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"CUDA disk open:"} }));
     b.step("test-cuda-disk-open-host", "CUDA's disk store takes --spill-gib's mode and --checkpoint-slots").dependOn(&open.step);
     all.dependOn(&open.step);
@@ -22,6 +23,7 @@ pub fn steps(b: *std.Build, native: *std.Build.Module, all: *std.Build.Step, hos
 
 /// Compile the actual four Metal identity bodies without a shader producer, link or execution.
 pub fn metal(b: *std.Build, metal_module: *std.Build.Module, engine: *std.Build.Module, api: *std.Build.Module) void {
+    ageHost(b, api, engine, metal_module);
     const root = b.createModule(.{ .root_source_file = b.path("zig/disk_identity_metal_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal_module }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api } } });
     const object = b.addObject(.{ .name = "disk-identity-metal-host", .root_module = root });
     _ = object.getEmittedBin();
@@ -36,4 +38,13 @@ pub fn metal(b: *std.Build, metal_module: *std.Build.Module, engine: *std.Build.
     qwen27_witnessed.has_side_effects = true;
     if (b.top_level_steps.get("test")) |all| all.step.dependOn(&qwen27_witnessed.step);
     b.step("test-execution-witness-qwen27-host", "The witness's Qwen3.8-27B-class Metal path: geometries, the load's builds, the digest").dependOn(&qwen27_witnessed.step);
+}
+
+fn ageHost(b: *std.Build, api: *std.Build.Module, engine: *std.Build.Module, metal_module: ?*std.Build.Module) void {
+    if (b.top_level_steps.get("test-spill-age-metal-host") != null) return;
+    const age = b.createModule(.{ .root_source_file = b.path("zig/spill_age_metal_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api } } });
+    if (metal_module) |m| age.addImport("metal", m);
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = age, .filters = &.{"spill age Metal:"} }));
+    b.step("test-spill-age-metal-host", "Actual retention settings through three Metal family adapters without devices").dependOn(&run.step);
+    if (b.top_level_steps.get("test")) |all| all.step.dependOn(&run.step);
 }

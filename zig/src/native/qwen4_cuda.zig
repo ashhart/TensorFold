@@ -29,6 +29,12 @@ const P = struct {
         p.storage = .{ .driver = &p.driver, .context = &p.context, .stream = stream };
         return p;
     }
+    pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
+        if (@hasDecl(G, "usesTfp6") and c.experts > 0) {
+            if (G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
+        }
+        return c.context;
+    }
     pub fn room(p: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
         var arena: std.heap.ArenaAllocator = .init(a);
         defer arena.deinit();

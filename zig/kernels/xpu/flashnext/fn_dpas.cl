@@ -26,14 +26,56 @@ static inline void unpack_q4_dpas(uint w0, uint w1, uint w2, uint w3, int8 *b0, 
   *b1 = hi;
 }
 
-static inline void load_q4_tile(global const uint *W, global const ushort *S, global const ushort *B,
+#ifdef FN_QWEN4_FP8
+static inline float decode_e4m3(uint code) {
+  const uint sign = (code & 128u) << 24;
+  const uint exp_bits = (code >> 3) & 15u;
+  const uint mant = code & 7u;
+  if (exp_bits == 0u) return as_float(sign | as_uint((float)mant * 0x1p-9f));
+  if ((code & 127u) == 127u) return as_float(sign | 0x7fc00000u);
+  return as_float(sign | ((exp_bits + 120u) << 23) | (mant << 20));
+}
+#endif
+
+static inline void load_projection_tile(global const uint *W, global const ushort *S, global const ushort *B,
                                 long nb, int groups, int g, int lane, int8 *b0, int8 *b1, float *sc, float *bi) {
   const long tg = nb * (long)groups + g;
+#ifdef FN_QWEN4_FP8
+  *sc = 1.0f;
+  *bi = 0.0f;
+  int8 lo, hi;
+  if (S == 0) {
+    global const uint *wp = W + tg * 256 + lane;
+    for (int p = 0; p < 8; p++) {
+      lo[p] = as_int(wp[16 * p]);
+      hi[p] = as_int(wp[16 * (p + 8)]);
+    }
+  } else {
+    const float scale = ((global const float *)S)[(nb / 8) * (groups / 4) + g / 4];
+    global const uint *wp = W + tg * 128 + lane;
+    for (int p = 0; p < 8; p++) {
+      const uint codes = wp[16 * p];
+      const uint pair0 = (uint)to_bf(decode_e4m3(codes & 255u) * scale);
+      const uint pair1 = (uint)to_bf(decode_e4m3((codes >> 8) & 255u) * scale);
+      int pair = as_int(pair0 | (pair1 << 16));
+      if (p < 4) lo[2 * p] = pair;
+      else hi[2 * (p - 4)] = pair;
+      const uint pair2 = (uint)to_bf(decode_e4m3((codes >> 16) & 255u) * scale);
+      const uint pair3 = (uint)to_bf(decode_e4m3(codes >> 24) * scale);
+      pair = as_int(pair2 | (pair3 << 16));
+      if (p < 4) lo[2 * p + 1] = pair;
+      else hi[2 * (p - 4) + 1] = pair;
+    }
+  }
+  *b0 = lo;
+  *b1 = hi;
+#else
   global const uint *wp = W + tg * 64 + lane;
   unpack_q4_dpas(wp[0], wp[16], wp[32], wp[48], b0, b1);
   const long sb = tg * 16 + lane;
   *sc = bf(S[sb]);
   *bi = bf(B[sb]);
+#endif
 }
 
 // 1-row Split-K Xe2 DPAS GEMV: WG = 64 (4 subgroups). Grid: ((ceil(N/16) + (ksplit==1?3:0)) / (ksplit==1?4:1)).
@@ -54,7 +96,7 @@ static inline void load_q4_tile(global const uint *W, global const ushort *S, gl
       const float xs = dpas32_1(a_lo, \
           a_hi, ONES_BF16, ONES_BF16);                    \
       int8 b0, b1; float sc, bi;                                                                                \
-      load_q4_tile(W, S, B, nb, groups, g, lane, &b0, &b1, &sc, &bi);                                           \
+      load_projection_tile(W, S, B, nb, groups, g, lane, &b0, &b1, &sc, &bi);                                           \
       const float d = dpas32_1(a_lo, \
           a_hi, b0, b1);                                  \
       acc = fma(xs, bi, fma(d, sc, acc));                                                                       \
@@ -70,7 +112,7 @@ static inline void load_q4_tile(global const uint *W, global const ushort *S, gl
     const float xs = dpas32_1(a_lo, \
         a_hi, ONES_BF16, ONES_BF16);                      \
     int8 b0, b1; float sc, bi;                                                                                  \
-    load_q4_tile(W, S, B, nb, groups, g, lane, &b0, &b1, &sc, &bi);                                             \
+    load_projection_tile(W, S, B, nb, groups, g, lane, &b0, &b1, &sc, &bi);                                             \
     const float d = dpas32_1(a_lo, \
         a_hi, b0, b1);                                    \
     qacc = fma(xs, bi, fma(d, sc, qacc));                                                                       \
@@ -103,7 +145,7 @@ static inline void load_q4_tile(global const uint *W, global const ushort *S, gl
   float8 q0 = 0.0f, q1 = 0.0f;                                                                                  \
   for (int g = g0; g < g1; g++) {                                                                               \
     int8 b0, b1; float sc, bi;                                                                                  \
-    load_q4_tile(W, S, B, nb, groups, g, lane, &b0, &b1, &sc, &bi);                                             \
+    load_projection_tile(W, S, B, nb, groups, g, lane, &b0, &b1, &sc, &bi);                                             \
     short8 a0_lo = 0, a0_hi = 0;                                                                                \
     for (int r = 0; r < 8; r++) {                                                                               \
       if (r < m) {                                                                                              \
@@ -187,7 +229,7 @@ static inline void load_q4_tile(global const uint *W, global const ushort *S, gl
       barrier(CLK_LOCAL_MEM_FENCE);                                                                             \
       for (int sub = 0; sub < (has2 ? 2 : 1); sub++) {                                                          \
         int8 b0 = 0, b1 = 0; float sc = 0.0f, bi = 0.0f;                                                        \
-        if (nb_ok) load_q4_tile(W, S, B, safe_nb, groups, g + sub, lane, &b0, &b1, &sc, &bi);                   \
+        if (nb_ok) load_projection_tile(W, S, B, safe_nb, groups, g + sub, lane, &b0, &b1, &sc, &bi);                   \
         short8 a0_0, a0_1, a1_0, a1_1;                                                                          \
         const int kbase = sub * 32;                                                                             \
         for (int r = 0; r < 8; r++) {                                                                           \
@@ -260,14 +302,14 @@ KERNEL(64) void fn_hc_down_1(global const ushort *X, global const uint *W, globa
   const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
   const int nb = (int)get_group_id(0), row_i = (int)get_group_id(1);
   const int col = nb * 16 + lane;
-  global const ushort *xr = X + (long)row_i * 10240;
+  global const ushort *xr = X + (long)row_i * FN_WIDE;
   float qacc = 0.0f;
-  for (int g = sg * 80; g < (sg + 1) * 80; g++) {
+  for (int g = sg * (FN_WIDE / 128); g < (sg + 1) * (FN_WIDE / 128); g++) {
     const short a_lo = (short)xr[g * 32 + lane];
     const short a_hi = (short)xr[g * 32 + 16 + lane];
     const float xs = dpas32_1(a_lo, a_hi, ONES_BF16, ONES_BF16);
     int8 b0, b1; float sc, bi;
-    load_q4_tile(W, S, B, nb, 320, g, lane, &b0, &b1, &sc, &bi);
+    load_projection_tile(W, S, B, nb, FN_WIDE / 32, g, lane, &b0, &b1, &sc, &bi);
     const float d = dpas32_1(a_lo, a_hi, b0, b1);
     qacc = fma(xs, bi, fma(d, sc, qacc));
   }
@@ -276,8 +318,8 @@ KERNEL(64) void fn_hc_down_1(global const ushort *X, global const uint *W, globa
   if (sg == 0 && col < N) {
     const float sum = (((kpart[0][lane] + kpart[1][lane]) + kpart[2][lane]) + kpart[3][lane]);
     const float y = rbf(rbf(sum) * 0.25f);
-    if (col < 320) ACT[(long)row_i * 320 + col] = to_bf(bsilu(y));
-    else if (has_inj) INJ[(long)row_i * 4 + (col - 320)] = to_bf(2.0f * bsig(y));
+    if (col < FN_HC_RANK) ACT[(long)row_i * FN_HC_RANK + col] = to_bf(bsilu(y));
+    else if (has_inj) INJ[(long)row_i * 4 + (col - FN_HC_RANK)] = to_bf(2.0f * bsig(y));
   }
 }
 
@@ -285,12 +327,12 @@ KERNEL(64) void fn_hc_down_1(global const ushort *X, global const uint *W, globa
 KERNEL(128) void fn_hc_down_wide(global const ushort *X, global const uint *W, global const ushort *S,
                                  global const ushort *B, global ushort *ACT, global ushort *INJ,
                                  int R, int N, int has_inj) {
-  const int K = 10240;
+  const int K = FN_WIDE;
   FN_QMM_TILE_DPAS_BODY({
     (void)idx;
     const float y = rbf(rbf(val) * 0.25f);
-    if (col < 320) ACT[(long)row_i * 320 + col] = to_bf(bsilu(y));
-    else if (has_inj) INJ[(long)row_i * 4 + (col - 320)] = to_bf(2.0f * bsig(y));
+    if (col < FN_HC_RANK) ACT[(long)row_i * FN_HC_RANK + col] = to_bf(bsilu(y));
+    else if (has_inj) INJ[(long)row_i * 4 + (col - FN_HC_RANK)] = to_bf(2.0f * bsig(y));
   })
 }
 
@@ -300,44 +342,44 @@ KERNEL(64) void fn_hc_upmix_1(global const ushort *ACT, global const ushort *NOR
   const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
   const int nb0 = (int)get_group_id(0) * 4 + sg;
   const int row_i = (int)get_group_id(1);
-  if (nb0 >= 160) return;
+  if (nb0 >= (FN_HIDDEN / 16)) return;
   const int col = nb0 * 16 + lane;
-  global const ushort *ar = ACT + (long)row_i * 320;
-  global const ushort *nr = NORM + (long)row_i * 10240;
-  short a_lo[10], a_hi[10];
-  float xs[10];
-  for (int g = 0; g < 10; g++) {
+  global const ushort *ar = ACT + (long)row_i * FN_HC_RANK;
+  global const ushort *nr = NORM + (long)row_i * FN_WIDE;
+  short a_lo[(FN_HC_RANK / 32)], a_hi[(FN_HC_RANK / 32)];
+  float xs[(FN_HC_RANK / 32)];
+  for (int g = 0; g < (FN_HC_RANK / 32); g++) {
     a_lo[g] = (short)ar[g * 32 + lane];
     a_hi[g] = (short)ar[g * 32 + 16 + lane];
     xs[g] = dpas32_1(a_lo[g], a_hi[g], ONES_BF16, ONES_BF16);
   }
   float total = 0.0f;
   for (int s = 0; s < 4; s++) {
-    const long nb = (long)s * 160 + nb0;
+    const long nb = (long)s * (FN_HIDDEN / 16) + nb0;
     float acc = 0.0f;
-    for (int g = 0; g < 10; g++) {
+    for (int g = 0; g < (FN_HC_RANK / 32); g++) {
       int8 b0, b1; float sc, bi;
-      load_q4_tile(W, S, B, nb, 10, g, lane, &b0, &b1, &sc, &bi);
+      load_projection_tile(W, S, B, nb, (FN_HC_RANK / 32), g, lane, &b0, &b1, &sc, &bi);
       const float d = dpas32_1(a_lo[g], a_hi[g], b0, b1);
       acc = fma(xs[g], bi, fma(d, sc, acc));
     }
-    total += rbf(bsig(rbf(acc)) * bf(nr[(long)s * 2560 + col]));
+    total += rbf(bsig(rbf(acc)) * bf(nr[(long)s * FN_HIDDEN + col]));
   }
-  MIXED[(long)row_i * 2560 + col] = to_bf(total * 0.25f);
+  MIXED[(long)row_i * FN_HIDDEN + col] = to_bf(total * 0.25f);
 }
 
-// Wide HC UpMix on Xe2 DPAS (R > 16): WG = 128 ([32 rows x 64 cols], stages [32, 320] ACT in 20 KiB SLM once).
+// Wide HC UpMix on Xe2 DPAS (R > 16): WG = 128 ([32 rows x 64 cols], stages [32, FN_HC_RANK] ACT in 20 KiB SLM once).
 KERNEL(128) void fn_hc_upmix_dpas(global const ushort *ACT, global const ushort *NORM, global const uint *W,
                                   global const ushort *S, global const ushort *B, global ushort *MIXED, int R) {
-  local ushort al[32][320];
+  local ushort al[32][FN_HC_RANK];
   const int sg = get_sub_group_id(), lane = get_sub_group_local_id(), lid = get_local_id(0);
   const int sg_m = sg >> 2, sg_n = sg & 3;
   const int m0 = (int)get_group_id(1) * 32;
   const int nb0 = (int)get_group_id(0) * 4 + sg_n;
   const int col = nb0 * 16 + lane;
-  for (int e = lid; e < 32 * 80; e += 128) {
-    const int rr = e / 80, cc = (e % 80) * 4;
-    const ushort4 v = (m0 + rr < R) ? vload4(0, ACT + (long)(m0 + rr) * 320 + cc) : (ushort4)(0);
+  for (int e = lid; e < 32 * (FN_HC_RANK / 4); e += 128) {
+    const int rr = e / (FN_HC_RANK / 4), cc = (e % (FN_HC_RANK / 4)) * 4;
+    const ushort4 v = (m0 + rr < R) ? vload4(0, ACT + (long)(m0 + rr) * FN_HC_RANK + cc) : (ushort4)(0);
     al[rr][cc + 0] = v.s0; al[rr][cc + 1] = v.s1; al[rr][cc + 2] = v.s2; al[rr][cc + 3] = v.s3;
   }
   barrier(CLK_LOCAL_MEM_FENCE);
@@ -345,7 +387,7 @@ KERNEL(128) void fn_hc_upmix_dpas(global const ushort *ACT, global const ushort 
   float8 tot0 = 0.0f, tot1 = 0.0f;
   for (int s = 0; s < 4; s++) {
     float8 acc0 = 0.0f, acc1 = 0.0f;
-    for (int g = 0; g < 10; g++) {
+    for (int g = 0; g < (FN_HC_RANK / 32); g++) {
       short8 a0_0, a0_1, a1_0, a1_1;
       for (int r = 0; r < 8; r++) {
         a0_0[r] = (short)al[sg_m * 16 + r][g * 32 + lane];
@@ -356,7 +398,7 @@ KERNEL(128) void fn_hc_upmix_dpas(global const ushort *ACT, global const ushort 
       const float8 xs0 = dpas32_8(a0_0, a0_1, ONES_BF16, ONES_BF16);
       const float8 xs1 = dpas32_8(a1_0, a1_1, ONES_BF16, ONES_BF16);
       int8 b0, b1; float sc, bi;
-      load_q4_tile(W, S, B, (long)s * 160 + nb0, 10, g, lane, &b0, &b1, &sc, &bi);
+      load_projection_tile(W, S, B, (long)s * (FN_HIDDEN / 16) + nb0, (FN_HC_RANK / 32), g, lane, &b0, &b1, &sc, &bi);
       const float8 d0 = dpas32_8(a0_0, a0_1, b0, b1);
       const float8 d1 = dpas32_8(a1_0, a1_1, b0, b1);
       for (int r = 0; r < 8; r++) {
@@ -367,35 +409,35 @@ KERNEL(128) void fn_hc_upmix_dpas(global const ushort *ACT, global const ushort 
     for (int r = 0; r < 8; r++) {
       const int row0 = m0 + sg_m * 16 + r;
       if (row0 < R) {
-        const float nv = bf(NORM[(long)row0 * 10240 + (long)s * 2560 + col]);
+        const float nv = bf(NORM[(long)row0 * FN_WIDE + (long)s * FN_HIDDEN + col]);
         tot0[r] += rbf(bsig(rbf(acc0[r])) * nv);
       }
       const int row1 = row0 + 8;
       if (row1 < R) {
-        const float nv = bf(NORM[(long)row1 * 10240 + (long)s * 2560 + col]);
+        const float nv = bf(NORM[(long)row1 * FN_WIDE + (long)s * FN_HIDDEN + col]);
         tot1[r] += rbf(bsig(rbf(acc1[r])) * nv);
       }
     }
   }
   for (int r = 0; r < 8; r++) {
     const int row0 = m0 + sg_m * 16 + r;
-    if (row0 < R) MIXED[(long)row0 * 2560 + col] = to_bf(tot0[r] * 0.25f);
+    if (row0 < R) MIXED[(long)row0 * FN_HIDDEN + col] = to_bf(tot0[r] * 0.25f);
     const int row1 = row0 + 8;
-    if (row1 < R) MIXED[(long)row1 * 2560 + col] = to_bf(tot1[r] * 0.25f);
+    if (row1 < R) MIXED[(long)row1 * FN_HIDDEN + col] = to_bf(tot1[r] * 0.25f);
   }
 }
 
-// Router Logits on Xe2 BF16 DPAS for 1..16 rows (grid: (33, R), 128 B SLM).
+// Router Logits on Xe2 BF16 DPAS for 1..16 rows (grid: (FN_ROUTER_TILES, R), 128 B SLM).
 KERNEL(64) void fn_router_dpas_1(global const ushort *X, global const int *W, global float *OUT) {
   local float kpart[4][16];
   const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
   const int nb = (int)get_group_id(0), row_i = (int)get_group_id(1);
-  if (nb >= 33) return;
+  if (nb >= FN_ROUTER_TILES) return;
   const int col = nb * 16 + lane;
-  global const ushort *xr = X + (long)row_i * 2560;
+  global const ushort *xr = X + (long)row_i * FN_HIDDEN;
   float qacc = 0.0f;
-  for (int kb = sg * 40; kb < (sg + 1) * 40; kb++) {
-    global const int *wp = W + ((long)nb * 160 + kb) * 128 + lane;
+  for (int kb = sg * (FN_HIDDEN / 64); kb < (sg + 1) * (FN_HIDDEN / 64); kb++) {
+    global const int *wp = W + ((long)nb * (FN_HIDDEN / 16) + kb) * 128 + lane;
     int8 b;
     for (int p = 0; p < 8; p++) b[p] = wp[p * 16];
     const short a = (short)xr[kb * 16 + lane];
@@ -403,8 +445,8 @@ KERNEL(64) void fn_router_dpas_1(global const ushort *X, global const int *W, gl
   }
   kpart[sg][lane] = qacc;
   barrier(CLK_LOCAL_MEM_FENCE);
-  if (sg == 0 && col < 513) {
-    OUT[(long)row_i * 513 + col] = (((kpart[0][lane] + kpart[1][lane]) + kpart[2][lane]) + kpart[3][lane]);
+  if (sg == 0 && col < FN_ROUTER_WIDTH) {
+    OUT[(long)row_i * FN_ROUTER_WIDTH + col] = (((kpart[0][lane] + kpart[1][lane]) + kpart[2][lane]) + kpart[3][lane]);
   }
 }
 
@@ -415,22 +457,22 @@ KERNEL(128) void fn_router_dpas_mm(global const ushort *X, global const int *W, 
   const int m0 = (int)get_group_id(1) * 32;
   const int nb = (int)get_group_id(0) * 4 + sg_n;
   const int col = nb * 16 + lane;
-  const bool nb_ok = (nb < 33);
+  const bool nb_ok = (nb < FN_ROUTER_TILES);
   const long safe_nb = nb_ok ? (long)nb : 0;
   float8 acc0 = 0.0f, acc1 = 0.0f;
   for (int q = 0; q < 4; q++) {
     float8 q0 = 0.0f, q1 = 0.0f;
-    for (int kb = q * 40; kb < (q + 1) * 40; kb += 4) {
+    for (int kb = q * (FN_HIDDEN / 64); kb < (q + 1) * (FN_HIDDEN / 64); kb += 4) {
       for (int e = lid; e < 32 * 16; e += 128) {
         const int rr = e >> 4, cc = (e & 15) * 4;
-        const ushort4 v = (m0 + rr < R) ? vload4(0, X + (long)(m0 + rr) * 2560 + kb * 16 + cc) : (ushort4)(0);
+        const ushort4 v = (m0 + rr < R) ? vload4(0, X + (long)(m0 + rr) * FN_HIDDEN + kb * 16 + cc) : (ushort4)(0);
         xl[rr][cc + 0] = v.s0; xl[rr][cc + 1] = v.s1; xl[rr][cc + 2] = v.s2; xl[rr][cc + 3] = v.s3;
       }
       barrier(CLK_LOCAL_MEM_FENCE);
       for (int sub = 0; sub < 4; sub++) {
         int8 b = 0;
         if (nb_ok) {
-          global const int *wp = W + (safe_nb * 160 + kb + sub) * 128 + lane;
+          global const int *wp = W + (safe_nb * (FN_HIDDEN / 16) + kb + sub) * 128 + lane;
           for (int p = 0; p < 8; p++) b[p] = wp[p * 16];
         }
         short8 a0, a1;
@@ -446,10 +488,10 @@ KERNEL(128) void fn_router_dpas_mm(global const ushort *X, global const int *W, 
     acc0 = (q == 0) ? q0 : (acc0 + q0);
     acc1 = (q == 0) ? q1 : (acc1 + q1);
   }
-  if (col < 513) {
+  if (col < FN_ROUTER_WIDTH) {
     for (int r = 0; r < 8; r++) {
-      if (m0 + sg_m * 16 + r < R) OUT[(long)(m0 + sg_m * 16 + r) * 513 + col] = acc0[r];
-      if (m0 + sg_m * 16 + 8 + r < R) OUT[(long)(m0 + sg_m * 16 + 8 + r) * 513 + col] = acc1[r];
+      if (m0 + sg_m * 16 + r < R) OUT[(long)(m0 + sg_m * 16 + r) * FN_ROUTER_WIDTH + col] = acc0[r];
+      if (m0 + sg_m * 16 + 8 + r < R) OUT[(long)(m0 + sg_m * 16 + 8 + r) * FN_ROUTER_WIDTH + col] = acc1[r];
     }
   }
 }

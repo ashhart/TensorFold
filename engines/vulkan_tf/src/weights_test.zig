@@ -68,3 +68,118 @@ test "computeRopeInvFreqs applies optional rope_freqs scale factors" {
     _ = &ModelWeights.loadEx;
     _ = &ModelWeights.loadFromGguf;
 }
+
+test "weight loaders refuse tensors whose shape disagrees with the model config" {
+    const st = @import("safetensors.zig");
+    var arena: weights.WeightArena = undefined;
+    var pctx: weights.PackContext = undefined;
+    pctx.allow_pack = false;
+
+    const w8 = @as([8]u8, @splat(0));
+    // A dense f16 [1,4] tensor where the model expects [4,4].
+    const wrong_n = st.Tensor{ .bytes = &w8, .dtype = .f16, .shape = .{ 1, 4, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadEmbed(&arena, wrong_n, null, null, 4, 4));
+    try std.testing.expectError(error.ShapeMismatch, weights.loadLinearFromTensors(&arena, &pctx, "", wrong_n, null, null, 4, 4));
+
+    // Leading dim matches but the element count does not fill [n,k].
+    const short_k = st.Tensor{ .bytes = &w8, .dtype = .f16, .shape = .{ 4, 2, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.ShapeMismatch, weights.loadEmbed(&arena, short_k, null, null, 4, 4));
+    try std.testing.expectError(error.ShapeMismatch, weights.loadLinearFromTensors(&arena, &pctx, "", short_k, null, null, 4, 4));
+}
+
+test "assembleMlaKvBFromMlx refuses malformed scale and weight shapes" {
+    const mla = @import("weights_mla.zig");
+    const st = @import("safetensors.zig");
+    const a = std.testing.allocator;
+
+    var arena: weights.WeightArena = .{ .a = a, .ctx = undefined, .slab_cap = 0 };
+    const c = std.mem.zeroInit(ModelConfig, .{
+        .num_heads = 2,
+        .kv_lora_rank = 4,
+        .qk_nope_head_dim = 8,
+        .v_head_dim = 8,
+    });
+
+    const eq_bytes = try a.alloc(u8, 2 * 4 * 8 * 4);
+    defer a.free(eq_bytes);
+    const uo_bytes = try a.alloc(u8, 2 * 8 * 4 * 4);
+    defer a.free(uo_bytes);
+    const short_eq = try a.alloc(u8, 8);
+    defer a.free(short_eq);
+
+    const Case = struct {
+        eq_s_shape: [6]usize,
+        eq_s_rank: usize,
+        eq_b_shape: [6]usize,
+        eq_b_rank: usize,
+        eq_w_bytes: []const u8,
+    };
+    const cases = [_]Case{
+        .{ .eq_s_shape = @splat(0), .eq_s_rank = 0, .eq_b_shape = .{16} ++ @as([5]usize, @splat(0)), .eq_b_rank = 1, .eq_w_bytes = eq_bytes },
+        .{ .eq_s_shape = .{0} ++ @as([5]usize, @splat(0)), .eq_s_rank = 1, .eq_b_shape = .{16} ++ @as([5]usize, @splat(0)), .eq_b_rank = 1, .eq_w_bytes = eq_bytes },
+        .{ .eq_s_shape = .{4} ++ @as([5]usize, @splat(0)), .eq_s_rank = 1, .eq_b_shape = .{4} ++ @as([5]usize, @splat(0)), .eq_b_rank = 1, .eq_w_bytes = short_eq },
+        .{ .eq_s_shape = .{3} ++ @as([5]usize, @splat(0)), .eq_s_rank = 1, .eq_b_shape = .{3} ++ @as([5]usize, @splat(0)), .eq_b_rank = 1, .eq_w_bytes = eq_bytes },
+    };
+
+    for (cases) |tc| {
+        var ckpt: st.Checkpoint = .{ .a = a };
+        defer ckpt.tensors.deinit(a);
+        const eq_w: st.Tensor = .{ .bytes = tc.eq_w_bytes, .dtype = .u32, .shape = .{ 2, 4, 8 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const eq_s: st.Tensor = .{ .bytes = tc.eq_w_bytes, .dtype = .bf16, .shape = tc.eq_s_shape, .rank = tc.eq_s_rank };
+        const eq_b: st.Tensor = .{ .bytes = tc.eq_w_bytes, .dtype = .bf16, .shape = tc.eq_b_shape, .rank = tc.eq_b_rank };
+        const uo_w: st.Tensor = .{ .bytes = uo_bytes, .dtype = .bf16, .shape = .{ 2, 8, 4 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const k1 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.weight", .{});
+        const k2 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.scales", .{});
+        const k3 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.biases", .{});
+        const k4 = try std.fmt.allocPrint(a, "layers.0.self_attn.unembed_out.weight", .{});
+        defer a.free(k1);
+        defer a.free(k2);
+        defer a.free(k3);
+        defer a.free(k4);
+        try ckpt.tensors.put(a, k1, eq_w);
+        try ckpt.tensors.put(a, k2, eq_s);
+        try ckpt.tensors.put(a, k3, eq_b);
+        try ckpt.tensors.put(a, k4, uo_w);
+        try std.testing.expectError(error.ShapeMismatch, mla.assembleMlaKvBFromMlx(&arena, &ckpt, "", 0, c));
+    }
+
+    // Refuse a non-divisible group count before the truncated group size is used.
+    {
+        var ckpt: st.Checkpoint = .{ .a = a };
+        defer ckpt.tensors.deinit(a);
+        const eq_w: st.Tensor = .{ .bytes = eq_bytes, .dtype = .u32, .shape = .{ 2, 4, 8 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const eq_s: st.Tensor = .{ .bytes = eq_bytes, .dtype = .bf16, .shape = .{ 2, 4, 3 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const eq_b: st.Tensor = .{ .bytes = eq_bytes, .dtype = .bf16, .shape = .{ 2, 4, 3 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const uo_w: st.Tensor = .{ .bytes = uo_bytes, .dtype = .bf16, .shape = .{ 2, 8, 4 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+        const k1 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.weight", .{});
+        const k2 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.scales", .{});
+        const k3 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.biases", .{});
+        const k4 = try std.fmt.allocPrint(a, "layers.0.self_attn.unembed_out.weight", .{});
+        defer a.free(k1);
+        defer a.free(k2);
+        defer a.free(k3);
+        defer a.free(k4);
+        try ckpt.tensors.put(a, k1, eq_w);
+        try ckpt.tensors.put(a, k2, eq_s);
+        try ckpt.tensors.put(a, k3, eq_b);
+        try ckpt.tensors.put(a, k4, uo_w);
+        try std.testing.expectError(error.ShapeMismatch, mla.assembleMlaKvBFromMlx(&arena, &ckpt, "", 0, c));
+    }
+
+    // Dense fallback: weight tensor shorter than H * kv_lora * qk_nope elements.
+    var ckpt: st.Checkpoint = .{ .a = a };
+    defer ckpt.tensors.deinit(a);
+    const eq_w: st.Tensor = .{ .bytes = short_eq, .dtype = .bf16, .shape = .{4} ++ @as([5]usize, @splat(0)), .rank = 1 };
+    const uo_w: st.Tensor = .{ .bytes = uo_bytes, .dtype = .bf16, .shape = .{ 2, 8, 4 } ++ @as([3]usize, @splat(0)), .rank = 3 };
+    const k1 = try std.fmt.allocPrint(a, "layers.0.self_attn.embed_q.weight", .{});
+    const k4 = try std.fmt.allocPrint(a, "layers.0.self_attn.unembed_out.weight", .{});
+    defer a.free(k1);
+    defer a.free(k4);
+    try ckpt.tensors.put(a, k1, eq_w);
+    try ckpt.tensors.put(a, k4, uo_w);
+    try std.testing.expectError(error.ShapeMismatch, mla.assembleMlaKvBFromMlx(&arena, &ckpt, "", 0, c));
+}
+
+test {
+    _ = @import("weights_mla_test.zig");
+}
