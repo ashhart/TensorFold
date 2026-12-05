@@ -69,29 +69,53 @@ fn appendProjection(a: Allocator, data: *std.ArrayList(u8), shard: format.Tfp6Sh
     };
 }
 
+const MappedLayer = struct {
+    map: std.Io.File.MemoryMap,
+    parsed: layout.Layer,
+
+    fn open(a: Allocator, io: std.Io, dir: []const u8, layer: usize) !MappedLayer {
+        if (layer >= ultra_sidecars.len) return error.InvalidTfq6Geometry;
+        var name: [32]u8 = undefined;
+        const path = try std.fs.path.join(a, &.{ dir, try std.fmt.bufPrint(&name, "moe_L{d:0>2}.tffp6", .{layer}) });
+        defer a.free(path);
+        const f = try std.Io.Dir.cwd().openFile(io, path, .{});
+        defer f.close(io);
+        const stat = try f.stat(io);
+        if (stat.kind != .file or stat.size == 0 or stat.size > 1 << 30) return error.InvalidTfq6Shard;
+        var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = @intCast(stat.size), .protection = .{ .read = true, .write = false }, .populate = false });
+        errdefer map.destroy(io);
+        // The published packs share config.json. Pin sidecar content, independent of its directory name.
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(map.memory, &digest, .{});
+        const hex = std.fmt.bytesToHex(digest, .lower);
+        if (!std.mem.eql(u8, &hex, ultra_sidecars[layer])) return error.UnsupportedQwen4TfqPack;
+        const parsed = try layout.read(a, map.memory, .{ .experts = 256, .hidden = 2048, .intermediate = 512, .shared_intermediate = 512 });
+        return .{ .map = map, .parsed = parsed };
+    }
+
+    fn close(m: *MappedLayer, a: Allocator, io: std.Io) void {
+        m.parsed.deinit(a);
+        m.map.destroy(io);
+    }
+};
+
+pub fn checkCheckpoint(a: Allocator, io: std.Io, dir: []const u8) !void {
+    for (0..ultra_sidecars.len) |i| {
+        var layer = try MappedLayer.open(a, io, dir, i);
+        layer.close(a, io);
+    }
+}
+
 pub fn load(a: Allocator, io: std.Io, dir: []const u8, layer: usize, devs: []Dev, out: []Weights) !void {
-    var name: [32]u8 = undefined;
-    const path = try std.fs.path.join(a, &.{ dir, try std.fmt.bufPrint(&name, "moe_L{d:0>2}.tffp6", .{layer}) });
-    defer a.free(path);
-    const f = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer f.close(io);
-    const stat = try f.stat(io);
-    if (stat.kind != .file or stat.size == 0 or stat.size > 1 << 30) return error.InvalidTfq6Shard;
-    var map = try std.Io.File.MemoryMap.create(io, f, .{ .len = @intCast(stat.size), .protection = .{ .read = true, .write = false }, .populate = false });
-    defer map.destroy(io);
-    // The published packs share config.json. Pin sidecar content, independent of its directory name.
-    var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(map.memory, &digest, .{});
-    const hex = std.fmt.bytesToHex(digest, .lower);
-    if (!std.mem.eql(u8, &hex, ultra_sidecars[layer])) return error.UnsupportedQwen4TfqPack;
-    const parsed = try layout.read(a, map.memory, .{ .experts = 256, .hidden = 2048, .intermediate = 512, .shared_intermediate = 512 });
-    defer parsed.deinit(a);
+    var layer_map = try MappedLayer.open(a, io, dir, layer);
+    defer layer_map.close(a, io);
+    const parsed = layer_map.parsed;
     const local = parsed.routed.len / devs.len;
     const shared = parsed.shared orelse return error.MissingTfq6ExpertProjection;
     for (devs, out, 0..) |*d, *dest, rank| {
         var data: std.ArrayList(u8) = .empty;
         defer data.deinit(a);
-        try data.ensureTotalCapacity(a, @intCast(stat.size / devs.len + (2 << 20)));
+        try data.ensureTotalCapacity(a, layer_map.map.memory.len / devs.len + (2 << 20));
         const table = try a.alloc([3]Descriptor, local + 1);
         defer a.free(table);
         for (table, 0..) |*row, i| {
