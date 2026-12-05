@@ -189,6 +189,7 @@ pub const Pack = struct {
 
     /// Native expert units stay byte for byte; the row operator decodes the original FP4/FP8 values.
     pub fn native(p: *Pack, n: @import("exlr8_native.zig").Native) !Rows {
+        if (n.store == .trellis or n.bytes.len != try n.store.unitBytes(n.hidden)) return error.BadExlr8NativeUnit;
         if (!n.verify()) return error.Exlr8ChecksumMismatch;
         const w = try p.put(n.bytes);
         const fp4 = n.store == .mxfp4;

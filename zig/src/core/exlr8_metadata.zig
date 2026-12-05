@@ -173,7 +173,26 @@ pub const Selection = struct {
 
 pub fn definitionBook(definition: []const u8) !Book {
     var words = std.mem.tokenizeAny(u8, definition, " \t\r\n");
-    return Book.parse(words.next() orelse return error.BadExlr8CodebookTable);
+    const book = try Book.parse(words.next() orelse return error.BadExlr8CodebookTable);
+    const expected: []const u32 = switch (@backingInt(book) & 3) {
+        0 => &.{0xCBAC1FED},
+        1 => &.{0x83DCD12D},
+        2 => &.{ 0xCBAC1FED, 0xBCA14C51 },
+        3 => &.{ 0x13755EC1, 0xF8D9B559 },
+        else => unreachable,
+    };
+    var found: usize = 0;
+    var cursor: usize = 0;
+    while (std.mem.indexOfPos(u8, definition, cursor, "0x")) |start| {
+        var end = start + 2;
+        while (end < definition.len and std.ascii.isHex(definition[end])) : (end += 1) {}
+        if (found >= expected.len or (std.fmt.parseInt(u32, definition[start + 2 .. end], 16) catch
+            return error.BadExlr8CodebookDefinition) != expected[found]) return error.BadExlr8CodebookDefinition;
+        found += 1;
+        cursor = end;
+    }
+    if (found != expected.len) return error.BadExlr8CodebookDefinition;
+    return book;
 }
 fn declares(definitions: []const u8, wanted: Book) !bool {
     var iter = std.mem.splitScalar(u8, definitions, ';');
