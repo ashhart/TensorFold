@@ -98,6 +98,14 @@ pub fn writeDir(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
     try weights.walk(c, .causal, &sink, &p);
     return save(dir, io, a, sink.list.items, "model.safetensors");
 }
+/// A routed pack with packed experts beside it and the MTP head's tensors in the same checkpoint.
+pub fn writeRouted(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config, mtp: bool) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false };
+    var p: cfg.Problem = .{};
+    try weights.walkLayout(c, .causal, .scaled_fp8, .tfp6, &sink, &p);
+    if (mtp) try weights.walkMtp(c, &sink, &p);
+    return save(dir, io, a, sink.list.items, "model.safetensors");
+}
 /// The MTP head's tensors alone, with nonzero values, as a checkpoint of their own.
 pub fn writeMtp(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config) !void {
     var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = true };
