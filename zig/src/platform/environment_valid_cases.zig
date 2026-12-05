@@ -3,6 +3,10 @@ const std = @import("std");
 
 pub const Case = struct { name: []const u8, raw: []const u8, n: u64 };
 pub const valid = [_]Case{
+    .{ .name = "TF_X_PROBE_CACHE_DIR", .raw = "cache/fixture tables", .n = 0 },
+    .{ .name = "TF_X_PROBE_CACHE", .raw = "0", .n = 0 },
+    .{ .name = "TF_X_PROBE_CACHE", .raw = "1", .n = 1 },
+    .{ .name = "TF_X_PROBE_CACHE", .raw = "verify", .n = 2 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "0", .n = 0 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "0", .n = 0 },
