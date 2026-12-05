@@ -186,6 +186,38 @@ test "pull reports a blocked cache root with credential redaction instead of thr
     }
 }
 
+test "pull publishes verified members through a redirected snapshots directory" {
+    if (comptime @import("builtin").os.tag == .windows) return;
+    var client_io: TestClient = undefined;
+    client_io.init();
+    defer client_io.deinit();
+    var arena = std.heap.ArenaAllocator.init(client_io.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = client_io.io();
+    var fake = FakeHub.open() catch return error.SkipZigTest;
+    fake.start();
+    defer fake.stopServer();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, "hub/models--Org--Flash");
+    try tmp.dir.createDirPath(io, "elsewhere/members");
+    const redirected = try std.fs.path.join(a, &.{ base, "elsewhere/members" });
+    try tmp.dir.symLink(io, redirected, "hub/models--Org--Flash/snapshots", .{ .is_directory = true });
+    var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try env.put("HF_ENDPOINT", try fake.endpoint(a));
+    var out: std.Io.Writer.Allocating = .init(a);
+    var err: std.Io.Writer.Allocating = .init(a);
+    const root = try std.fs.path.join(a, &.{ base, "hub" });
+    try std.testing.expectEqual(@as(u8, 0), try pull.runWith(a, io, &out.writer, &err.writer, &env, root, "Org/Flash", .{ .threshold = 1 << 20 }));
+    const snapshot = try std.fs.path.join(a, &.{ redirected, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" });
+    for ([_][]const u8{ "config.json", "weights.safetensors", "tensors/model-00001-of-00001.safetensors" }, [_][]const u8{ fake.config, fake.weights, fake.nested }) |path, expected| {
+        const read = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ snapshot, path }), a, .limited(1 << 20));
+        try std.testing.expectEqualSlices(u8, expected, read);
+    }
+}
+
 test "pull reports a blocked repo directory cleanly instead of throwing NotDir" {
     var client_io: TestClient = undefined;
     client_io.init();
