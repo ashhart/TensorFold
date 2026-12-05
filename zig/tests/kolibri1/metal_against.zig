@@ -11,8 +11,8 @@ const dump = fixture.dump;
 const n = dump.tokens_n;
 const bound = k1.bound;
 
-/// Plants: on CUDA's dump, row 0's token moved or row 0's picks 2 and 3 swapped; f64: bound.Plant on Metal's.
-pub const Plant = enum { none, @"token:1", @"route:1", @"f64:logit", @"f64:route" };
+/// Plants: CUDA's row 0 token moved or picks 2 and 3 swapped, a K bit only B's calls flip; f64: bound.Plant on Metal's.
+pub const Plant = enum { none, @"token:1", @"route:1", @"f64:logit", @"f64:route", @"cache:1" };
 
 /// The manifest's line for `key` `name` (`case NAME SHA`, `file NAME BYTES SHA`): the fields after the name.
 fn field(text: []const u8, key: []const u8, name: []const u8) ?[]const u8 {
@@ -52,7 +52,7 @@ fn compare(a: std.mem.Allocator, name: []const u8, c: k1.config.Config, gate: bo
         }
     }
     for ([_][]const u32{ my_routes, their_routes }, [_][]const u8{ "Metal", "CUDA" }) |rt, who| {
-        if (fixture.badRoute(rt, n, c.top_k, c.experts)) |w| {
+        if (fixture.badRoute(rt, n, c.top_k, c.experts, c.dense[0..c.layers])) |w| {
             std.debug.print("FAIL {s}: {s}'s layer {d} row {d} is not a route (unwritten, out of range, repeated)\n", .{ name, who, w.layer, w.row });
             return false;
         }
@@ -102,6 +102,31 @@ fn manLine(text: []const u8, key: []const u8) ?[]const u8 {
 /// A real-layer dump is gated only when its layer and model revision are the ones the caller names (from outside it).
 pub const Want = struct { layer: ?usize, model: ?[]const u8 };
 
+/// Metal's own arms on every case, every row: bit-equal logits and identical ordered routes.
+fn selfSame(name: []const u8, c: k1.config.Config, a_lg: []const f32, b_lg: []const f32, a_rt: []const u32, b_rt: []const u32) bool {
+    const v = c.vocab;
+    const slots = c.top_k + 1;
+    var bits: usize = 0;
+    var routes: usize = 0;
+    for (0..n) |r| {
+        const x = std.mem.sliceAsBytes(a_lg[r * v ..][0..v]);
+        const y = std.mem.sliceAsBytes(b_lg[r * v ..][0..v]);
+        if (!std.mem.eql(u8, x, y)) {
+            if (bits == 0) std.debug.print("  row {d}: first value off at byte {d}\n", .{ r, std.mem.indexOfDiff(u8, x, y).? });
+            bits += 1;
+        }
+        for (0..c.layers) |l| {
+            const i = (l * n + r) * slots;
+            if (std.mem.eql(u32, a_rt[i..][0..slots], b_rt[i..][0..slots])) continue;
+            if (routes == 0) std.debug.print("  layer {d} row {d}: A's route {any}, B's {any}\n", .{ l, r, a_rt[i..][0..slots], b_rt[i..][0..slots] });
+            routes += 1;
+        }
+    }
+    const ok = bits == 0 and routes == 0;
+    std.debug.print("{s} {s}: logits differ in bits on {d} of {d} rows, routes on {d} of {d} rows x layers\n", .{ if (ok) "PASS" else "FAIL", name, bits, n, routes, n * c.layers });
+    return ok;
+}
+
 /// Each case: the seeded checkpoint rewritten (a layer dump: its repacked `real`), matched to CUDA's, A and B compared.
 pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: []const u8, expect_rev: []const u8, want: Want, base: []const u8, ctl: fwd.Ctl, plant: Plant) !bool {
     var dd = try std.Io.Dir.cwd().openDir(io, dump_path, .{});
@@ -149,7 +174,8 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
     }
     const device = try mtl.Device.init();
     defer device.deinit();
-    var ok = true;
+    var ok = real or try fp4Rows(a, gpa, io, dd, man, device, ctl.fp4); // nvfp4.out: seeded dumps only
+    exact.plant_cache = plant == .@"cache:1";
     const layer = [_]@TypeOf(dump.cases[0]){.{ .name = "real", .shape = .{}, .exact = false }};
     for (if (real) &layer else &dump.cases) |cs| {
         const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ if (real) dump_path else base, cs.name });
@@ -171,14 +197,31 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
         var map: ?k1.names.Map = if (ck) |*x| try k1.names.map(gpa, x, c) else null;
         defer if (map) |*m| m.deinit();
         const ref: ?bound.Reference = if (map) |*m| try bound.reference(a, m, c, ids) else null;
+        if (c.v11) { // 1.1 past every key: refused by name before any buffer or allocation
+            const before = fwd.live;
+            const refused = if (fwd.Model.init(gpa, device, &w, c.index.topk + 1, dump.chunk, ctl)) |m| blk: {
+                var mm = m;
+                mm.deinit();
+                break :blk false;
+            } else |e| e == error.PastEveryKeyContext;
+            const fine = refused and fwd.live == before;
+            std.debug.print("{s} {s}: context {d} refused (PastEveryKeyContext {}), model buffers alive {d} (before {d})\n", .{ if (fine) "PASS" else "FAIL", cs.name, c.index.topk + 1, refused, fwd.live, before });
+            ok = fine and ok;
+        }
         const picks_buf = try device.buffer(len * 4, mtl.ResourceOptions.shared);
         defer picks_buf.deinit();
+        var arm_a: struct { lg: []const f32 = &.{}, rt: []const u32 = &.{} } = .{};
         for ([_][]const u8{ "A", "B" }, [_]usize{ n, dump.chunk }, [_]usize{ n, dump.singles }) |arm, chunk, singles| {
             @memset(picks_buf.slice(u32, len), fixture.poison); // fresh per arm: a missed copy shows as poison
             var model = try fwd.Model.init(gpa, device, &w, n, chunk, ctl);
             defer model.deinit();
+            if (!model.readersShareSource()) { // the logits cannot see a wrong cache: tokens and routes stay equal
+                std.debug.print("FAIL {s} {s}: a reader does not hold its source's K and V\n", .{ cs.name, arm });
+                ok = false;
+            }
             const mine = try exact.run(a, &model, ids, chunk, singles, null, picks_buf);
             const my_routes = try a.dupe(u32, picks_buf.slice(u32, len));
+            if (chunk == n) arm_a = .{ .lg = mine, .rt = my_routes };
             const lg = try load(a, io, dd, man, try std.fmt.allocPrint(a, "{s}-{s}.logits", .{ cs.name, arm }), n * c.vocab * 4);
             const rt = try load(a, io, dd, man, try std.fmt.allocPrint(a, "{s}-{s}.routes", .{ cs.name, arm }), len * 4);
             const theirs = std.mem.bytesAsSlice(f32, lg);
@@ -201,6 +244,45 @@ pub fn run(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dump_path: 
                 ok = try bound.judge(a, r, try std.fmt.allocPrint(a, "Metal {s} {s}", .{ cs.name, arm }), mine, my_routes, f) and ok;
             }
         }
+        // B's calls on A's ring (max_rows n: no wrap), so every row adds the same keys in A's slots and fp32 order
+        @memset(picks_buf.slice(u32, len), fixture.poison);
+        var b_ring = try fwd.Model.init(gpa, device, &w, n, n, ctl);
+        defer b_ring.deinit();
+        const b_lg = try exact.run(a, &b_ring, ids, dump.chunk, dump.singles, null, picks_buf);
+        const ab = try std.fmt.allocPrint(a, "{s} Metal A == B (B's calls on A's ring)", .{cs.name});
+        ok = selfSame(ab, c, arm_a.lg, b_lg, arm_a.rt, picks_buf.slice(u32, len)) and ok;
     }
     return ok;
+}
+
+/// core's hazard rows through the forward's NVFP4 pipe: equal to CUDA's nvfp4.out (same bits; NaN as a class), gated.
+fn fp4Rows(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, device: mtl.Device, ctl: u8) !bool {
+    const rows = try a.alloc(u16, dump.fp4_rows * dump.fp4_width);
+    var prng = std.Random.DefaultPrng.init(dump.fp4_seed);
+    core.nvfp4_round.hazards(prng.random(), rows);
+    const theirs = std.mem.bytesAsSlice(u16, try load(a, io, dd, man, "nvfp4.out", rows.len * 2));
+    const buf = try device.buffer(rows.len * 2, mtl.ResourceOptions.shared);
+    defer buf.deinit();
+    @memcpy(buf.slice(u16, rows.len), rows);
+    const pipe = try k1.nvfp4.Pipe.init(gpa, device, ctl);
+    defer pipe.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const cb = queue.commandBuffer();
+    const e = cb.compute(.serial);
+    try pipe.rows(e, .{ .buf = buf }, rows.len);
+    e.end();
+    cb.commit();
+    cb.wait();
+    if (cb.failure()) |why| {
+        std.debug.print("FAIL nvfp4 rows: {s}\n", .{why});
+        return error.GpuFailed;
+    }
+    var off: usize = 0;
+    for (buf.slice(u16, rows.len), theirs, 0..) |x, y, i| if (!core.nvfp4_round.same(x, y)) {
+        if (off == 0) std.debug.print("  value {d} (group {d}): Metal 0x{x}, CUDA 0x{x}, input 0x{x}\n", .{ i, i / 16, x, y, rows[i] });
+        off += 1;
+    };
+    std.debug.print("{s} nvfp4 rows Metal == CUDA: {d} of {d} values differ (witness, ties, clamps, -0, subnormals, inf, NaN)\n", .{ if (off == 0) "PASS" else "FAIL", off, rows.len });
+    return off == 0;
 }
