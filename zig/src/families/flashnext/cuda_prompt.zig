@@ -240,7 +240,6 @@ pub const Engine = struct {
         if (batch.Kernels.roundProfile()) e.prof = try round_prof.Prof.init(driver, stream.*);
         return e;
     }
-
     pub fn deinit(e: *Engine) void {
         if (e.prof) |*p| p.deinit();
         e.round_graph.clear();
@@ -258,22 +257,18 @@ pub const Engine = struct {
         e.gpa.free(e.model_dir);
         e.gpa.destroy(e);
     }
-
     /// Layer `layer`'s pocket for every pass: gate rows, up rows and outputs fp32 [n, dims], the first `used` live.
     pub fn setPocket(e: *Engine, layer: usize, gate: []const f32, up: []const f32, down: []const f32, used: usize) !void {
         try e.pockets.set(e.driver, e.stream, layer, gate, up, down, used);
     }
-
     /// Layer `layer`'s pocket into gate, up and down ([n, dims] each); the neurons in use (0: none).
     pub fn pocketRead(e: *Engine, layer: usize, gate: []f32, up: []f32, down: []f32) !usize {
         return e.pockets.read(e.stream, layer, gate, up, down);
     }
-
     /// Layer `layer`'s pocket as the kernels take it, or null with no neuron in use.
     pub fn pocketOf(e: *const Engine, layer: usize) ?fb.Ops.Pocket {
         return e.pockets.of(layer, if (e.batch_s) |bs| bs.pocket_act else 0);
     }
-
     /// The pocket's kernels on the engine's stream (loaded with the first pocket).
     pub fn pocketOps(e: *const Engine) ?fb.Ops {
         return if (e.pockets.k) |*k| .{ .k = k, .s = e.stream.* } else null;

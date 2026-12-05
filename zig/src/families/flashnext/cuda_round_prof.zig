@@ -16,6 +16,7 @@ pub const Times = struct {
     us: [names.len]u64 = @splat(0),
     /// Segments attributed: 0 when nothing was timed.
     marks: usize = 0,
+    dropped: usize = 0,
 
     pub fn add(t: *Times, part: Part, us: u64) void {
         t.us[@backingInt(part)] += us;
@@ -81,22 +82,26 @@ pub const Prof = struct {
         p.mark(part);
         p.open = false;
         for (0..p.at) |i| {
-            const ms = cuda.Event.elapsedMs(p.ev[i], p.ev[i + 1]) catch continue;
+            const ms = cuda.Event.elapsedMs(p.ev[i], p.ev[i + 1]) catch {
+                p.round.dropped += 1;
+                continue;
+            };
             p.round.add(p.closing[i], @intFromFloat(ms * 1000.0));
         }
-        if (p.round.marks == 0) return;
+        if (p.round.marks == 0 and p.round.dropped == 0) return;
         printRound(p.round, rows, wall_ms);
         for (p.round.us, 0..) |us, i| p.total.us[i] += us;
         p.total.marks += p.round.marks;
+        p.total.dropped += p.round.dropped;
         p.rounds += 1;
     }
 
-    /// The totals line: false, and nothing printed, before any round was timed.
+    /// The totals line: false before any round has timing results or dropped segments.
     pub fn report(p: *const Prof) bool {
-        if (p.rounds == 0 or p.total.marks == 0) return false;
+        if (p.rounds == 0) return false;
         std.debug.print("profile: {d} rounds, {d:.1} ms |", .{ p.rounds, @as(f64, @floatFromInt(p.total.total())) / 1000.0 });
         for (p.total.us, 0..) |us, i| std.debug.print(" {s} {d:.1} ({d:.1}%)", .{ names[i], @as(f64, @floatFromInt(us)) / 1000.0, p.total.share(@fromBackingInt(@intCast(i))) * 100.0 });
-        std.debug.print("\n", .{});
+        std.debug.print(" | dropped {d}\n", .{p.total.dropped});
         return true;
     }
 
@@ -111,7 +116,7 @@ pub const Prof = struct {
     fn printRound(t: Times, rows: usize, wall_ms: f64) void {
         std.debug.print("profile: {d} rows {d:.1} ms wall {d:.1} ms timed", .{ rows, wall_ms, @as(f64, @floatFromInt(t.total())) / 1000.0 });
         for (t.us, 0..) |us, i| std.debug.print(" | {s} {d:.1} ({d:.1}%)", .{ names[i], @as(f64, @floatFromInt(us)) / 1000.0, t.share(@fromBackingInt(@intCast(i))) * 100.0 });
-        std.debug.print("\n", .{});
+        std.debug.print(" | dropped {d}\n", .{t.dropped});
     }
 };
 

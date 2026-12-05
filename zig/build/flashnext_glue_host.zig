@@ -2,6 +2,9 @@
 const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, family: *std.Build.Module, all: *std.Build.Step) void {
+    const profiler = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_round_prof.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
+    b.step("test-flashnext-round-prof-host", "Round times and dropped CUDA-event segments without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = profiler, .filters = &.{"round profiler:"} })).step);
+    b.step("test-flashnext-single-slice-host", "Reduced native slices and unchanged zero-addition bits without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"single slice:"} })).step);
     const compose = b.step("test-flashnext-compose-host", "Dense heads and shared expert composition without a GPU");
     compose.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "split out lane", "head split", "dense split", "full heads", "half the heads", "shared expert composition" } })).step);
     const lifetime = b.step("test-flashnext-rank-lifetime-host", "Rank startup, media, cache restore and failed collective ownership without a GPU");
