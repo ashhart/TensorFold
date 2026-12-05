@@ -244,10 +244,15 @@ pub const Pool = struct {
         return p.planInternal(picks, rows, true);
     }
 
+    /// The round's stamp and number wrap at 2^32: they order resident lines and swaps, never output bytes.
+    fn nextRound(p: *Pool) void {
+        p.now +%= 1;
+        p.round_no +%= 1;
+    }
+
     fn planInternal(p: *Pool, picks: []const i32, rows: usize, observe: bool) !*const Round {
         if (rows == 0 or rows > p.opt.max_rows or picks.len != rows * p.opt.slots) return error.Invalid;
-        p.now += 1;
-        p.round_no += 1;
+        p.nextRound();
         try p.reap();
         const ropt: round_.Options = .{
             .swap_every = p.opt.swap_every,
@@ -344,3 +349,15 @@ pub const Pool = struct {
         return p.lines.layout.line_bytes;
     }
 };
+
+test "exl3: the pool's round stamp and number wrap at 2^32 instead of trapping" {
+    var p: Pool = undefined;
+    p.now = std.math.maxInt(u32);
+    p.round_no = std.math.maxInt(u32);
+    p.nextRound();
+    try std.testing.expectEqual(@as(u32, 0), p.now);
+    try std.testing.expectEqual(@as(u32, 0), p.round_no);
+    p.nextRound();
+    try std.testing.expectEqual(@as(u32, 1), p.now);
+    try std.testing.expectEqual(@as(u32, 1), p.round_no);
+}
