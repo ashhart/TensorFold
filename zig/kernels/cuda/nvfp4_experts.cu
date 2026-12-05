@@ -333,9 +333,9 @@ __global__ void __launch_bounds__(WARPS * 32)
 }
 
 // The prompt form's tile: 16 RT rows a warp, WM x WN warps (BM pairs of one item by WN 32-column blocks a CTA).
-template <int M, int RT, int WM, int WN, int SG = 2, int FORCED_STAGES = 0>
+template <int M, int RT, int WM, int WN, int KS = 2, int FORCED_STAGES = 0>  // KS: k32 groups a stage, as P::SG
 struct Prompt4 {
-  static constexpr int THREADS = WM * WN * 32, BM = 16 * RT * WM, XC = 4 * SG, WB = M * BLOCK4;
+  static constexpr int SG = KS, THREADS = WM * WN * 32, BM = 16 * RT * WM, XC = 4 * SG, WB = M * BLOCK4;
   static constexpr int XU = BM * XC, WU = WN * SG * WB, SU = XU + WU;  // uint4 a stage: SG k32 groups of X, then weights
   static constexpr int XPT = (XU + THREADS - 1) / THREADS;
   static constexpr int STAGES = FORCED_STAGES != 0 ? FORCED_STAGES : (SU * 16 * 4 <= 49152 ? 4 : SU * 16 * 3 <= 49152 ? 3 : 2);
