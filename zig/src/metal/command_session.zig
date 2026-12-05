@@ -104,6 +104,17 @@ pub fn Session(comptime M: type) type {
             return s.encoder();
         }
 
+        /// The pass's retained buffer; a device-share handoff commits it and adopts a fresh one.
+        pub fn commandBuffer(s: *Self) ?M.CommandBuffer {
+            return s.active;
+        }
+        /// The handoff's reopened pair replaces the handed-out one; the committed buffer's owner released it.
+        pub fn adopt(s: *Self, cb: M.CommandBuffer, enc: M.ComputeEncoder) void {
+            if (s.active) |old| old.release();
+            s.active = cb.retain();
+            s.encoding = enc;
+        }
+
         /// Transfer the retained command buffer after list admission; failures remain owned.
         pub fn submit(s: *Self) !void {
             try s.ensureHealthy();

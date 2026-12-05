@@ -42,11 +42,14 @@ pub const Options = struct {
     shared_pool: bool = false,
     mapped: ?@import("mapped_admission.zig").Request = null,
     loops: ?u32 = null,
+    ane_columns: u32 = 0,
 };
 pub fn maxBatchRows(o: Options) !usize {
     return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
 }
 pub const Plan = struct {
+    /// fp16 program weights plus input/output planes for the opted-in ANE share.
+    ane: u64 = 0,
     rows: usize,
     scratch: usize,
     state: usize,
@@ -76,13 +79,14 @@ pub const Plan = struct {
             if (kind == .indexed_attention) break true;
         } else false;
         const auxiliary: usize = if (indexed) try std.math.mul(usize, 3 + c.rotary / 2, 4) else 0;
-        const total = try std.math.add(u64, auxiliary, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots)));
+        const ane: u64 = if (backend == .metal and o.ane_columns != 0) try @import("ane_share.zig").totalBytes(c, o.ane_columns, @import("ane_policy.zig").build_runtime_overhead) else 0;
+        const total = try std.math.add(u64, auxiliary, try std.math.add(u64, ane, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots))));
         const admitted = try std.math.add(u64, total, if (o.shared_pool) o.embedding.pinned else 0);
         if (admitted > o.budget or o.embedding.pinned > o.pinned_budget) {
             @import("input_embedding.zig").refusal(p, o.embedding, admitted, o.budget, o.pinned_budget);
             return error.Qwen4PathDoesNotFit;
         }
-        return .{ .rows = rows, .scratch = scratch, .state = state, .last_logits = logits, .auxiliary = auxiliary, .weights = weights, .device = total, .embedding = o.embedding };
+        return .{ .ane = ane, .rows = rows, .scratch = scratch, .state = state, .last_logits = logits, .auxiliary = auxiliary, .weights = weights, .device = total, .embedding = o.embedding };
     }
 };
 
