@@ -118,6 +118,8 @@ test "the scratch is sized by the shape: a wider shared expert's three buffers, 
     try std.testing.expectEqual(Scratch.bytes(cap, .{}), base);
     try std.testing.expectEqual(base + cap * (1280 - 640) * 2 * 3, Scratch.bytes(cap, .{ .slots = default.slots(), .shared = 1280 }));
     try std.testing.expect(Scratch.bytes(cap, .{ .slots = supported[1].slots(), .shared = default.shared }) < base);
+    // the tail rows are sized only when a projection carries one: no checkpoint, no extra bytes (Sizes.tail)
+    try std.testing.expectEqual(base + cap * wt.tail_n * 2, Scratch.bytes(cap, .{ .tail = true }));
 }
 
 test "the MTP head takes the widths the engine read, so config.json has one reader of the shape" {

@@ -89,6 +89,11 @@ pub const Layer = struct {
     /// The heads this rank computes of the layer: the whole layer unless the head split cuts it.
     heads: Heads = .full,
 
+    /// Whether any of the layer's stitched projections holds a BF16 tail (cuda_projection.zig's loadBlock8).
+    pub fn carriesTail(self: *const Layer) bool {
+        return self.proj.tail != null or self.out.tail != null or self.key.tail != null or self.val.tail != null;
+    }
+
     pub fn free(self: *Layer, gpa: std.mem.Allocator) void {
         _ = gpa;
         self.attn_hc.free();

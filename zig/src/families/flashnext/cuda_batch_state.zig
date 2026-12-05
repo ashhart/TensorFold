@@ -305,6 +305,7 @@ pub const Scratch = struct {
     shared_up: u64 = 0,
     shared_act: u64 = 0,
     shared_out: u64 = 0,
+    tail: u64 = 0, // a block-FP8 projection's BF16 tail rows [cap, tail_n] before they are copied into place
     y: u64 = 0,
     branch: u64 = 0,
     /// A layer's MoE output in fp32 [cap + 1, dims] when something adds to it, and the pocket's activations [cap, 128].
@@ -397,7 +398,7 @@ pub const Scratch = struct {
         n += att_rows * nch * q_heads * (head_dim + 2) * 4 + cap * out_k * 2 * 2 + cap * (out_k / 32) * 4;
         n += fused_rows * (idw + 2) * 4 + lanes_bytes;
         n += cap * (experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (experts_n + 1) * 4 + pairs * 4;
-        n += cap * z.shared * 6 + cap * dims * 4;
+        n += cap * z.shared * 6 + cap * dims * 4 + (if (z.tail) cap * wt.tail_n * 2 else 0);
         n += pairs * moe_w * 2 + (pairs + z.slots) * dims * 4 + cap * dims * 2;
         n += cap * dims * 2 + cap * (dims / 32) * 4 + cap * wide * 2 + cap * dims * 2 + 4 * cap * dims * 4;
         n += cap * wide * 2 * 2 + cap * streams * 4 + vocab * 2 + head_rows * vocab + half * 4 + 4096;
@@ -473,6 +474,7 @@ pub const Scratch = struct {
         s.shared_up = try s.add(gpa, d, cap * z.shared * 2);
         s.shared_act = try s.add(gpa, d, cap * z.shared * 2);
         s.shared_out = try s.add(gpa, d, cap * dims * 4);
+        if (z.tail) s.tail = try s.add(gpa, d, cap * wt.tail_n * 2);
         s.moe_act = try s.add(gpa, d, pairs * moe_w * 2);
         s.y = try s.add(gpa, d, (pairs + z.slots) * dims * 4); // a spare row: the exchange's odd-row pad
         s.branch = try s.add(gpa, d, cap * dims * 2);
@@ -572,23 +574,7 @@ pub const Gather = struct {
     lanes: []const Lane = &.{},
 
     pub fn main(g: *Gather) void {
-        const t0 = std.Io.Clock.awake.now(g.io).toNanoseconds();
-        defer g.ns = std.Io.Clock.awake.now(g.io).toNanoseconds() - t0;
-        if (g.lanes.len == 0) {
-            g.ngram.rows(g.history, g.ids, g.emb, g.xs) catch |err| {
-                g.failed = err;
-            };
-            return;
-        }
-        if (gather_lanes.early(g)) return;
-        var row0: usize = 0;
-        for (g.lanes) |l| {
-            g.ngram.rows(l.seq.history[0..], g.ids[row0..][0..l.rows], g.emb[row0 * dims ..][0 .. l.rows * dims], g.xs[row0 * (dims / 32) ..][0 .. l.rows * (dims / 32)]) catch |err| {
-                g.failed = err;
-                return;
-            };
-            row0 += l.rows;
-        }
+        return @import("cuda_batch_gather.zig").main(g);
     }
 };
 
