@@ -479,6 +479,7 @@ pub const Nvfp4Experts = struct {
     /// The decode form's sums on the prompt tiles (experts_fact.zig); FACT128 is the opt-in WM=2 twin.
     pub const runFact = @import("experts_fact.zig").runFact;
     pub const runFact128 = @import("experts_fact.zig").runFact128;
+    pub const factShape = @import("experts_fact.zig").shape;
 
     /// Bytes of `count` experts' blocks for n outputs from k inputs: [E][n/32][k/32][parts][144] int32.
     pub fn bytes(count: usize, n: usize, k: usize, parts: usize) usize {
