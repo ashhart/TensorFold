@@ -439,16 +439,18 @@ pub const Sessions = struct {
         return kv.sess.admit(&s.store, hit, n, max_new, s.kx.slot.capacity, held, extra, spills);
     }
 
-    pub const Resumed = struct { at: u64 = 0, damaged: bool = false };
+    pub const Resumed = struct { at: u64 = 0, damaged: bool = false, miss: sessions.store.Miss = .{} };
 
-    /// The round planner's admission into the empty slot: `spills` evicted, `need` pages reserved, `hit` restored.
-    pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32) !Resumed {
+    /// The round planner's admission into the empty slot: `spills` evicted, `hit` restored, `miss` the account (#3686).
+    pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32, miss: sessions.store.Miss) !Resumed {
         if (s.f.slot.pos != 0 or s.kx.slot.len != 0) return error.SlotNotEmpty;
         s.stats.admits += 1;
         try s.f.sendSessAdmit(need, spills);
         try s.applyAdmit(need, spills);
         s.ds_valid[s.cur()] = 0;
-        return s.resumeHit(prompt, hit);
+        var r = try s.resumeHit(prompt, hit);
+        r.miss = miss;
+        return r;
     }
 
     fn resumeHit(s: *Sessions, prompt: []const u32, hit: ?sessions.store.Hit) !Resumed {

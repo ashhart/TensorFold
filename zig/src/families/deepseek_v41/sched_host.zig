@@ -89,7 +89,7 @@ pub const SchedHost = struct {
     fn admit(ctx: *anyopaque, ask: api.Rounds.Ask, words: *[]const u8) api.Rounds.Verdict {
         const h = self(ctx);
         h.cur = ask;
-        const store: ?sched.Store = if (h.gt.sessions != null) .{ .ctx = h, .vtable = &.{ .find = findFn, .pool = poolFn } } else null;
+        const store: ?sched.Store = if (h.gt.sessions != null) .{ .ctx = h, .vtable = &.{ .look = lookFn, .pool = poolFn } } else null;
         const before = h.p.counts;
         const v = h.p.admit(&h.round, .{ .key = ask.key, .n = ask.prompt.len, .max_new = ask.max_tokens, .submitted = ask.submitted_s }, store, h.now(), h.memory()) catch |e| {
             words.* = @errorName(e);
@@ -144,11 +144,12 @@ pub const SchedHost = struct {
         }
     }
 
-    fn findFn(ctx: *anyopaque, key: usize) anyerror!?sched.Store.Hit {
+    fn lookFn(ctx: *anyopaque, key: usize) anyerror!sched.Store.Look {
         const h = self(ctx);
         std.debug.assert(key == h.cur.key);
-        const x = (try h.gt.sessions.?.find(h.cur.prompt)) orelse return null;
-        return .{ .id = x.id, .pos = x.pos, .ram = x.ram };
+        const ss = h.gt.sessions.?;
+        const x = try ss.find(h.cur.prompt);
+        return .{ .hit = if (x) |y| .{ .id = y.id, .pos = y.pos, .ram = y.ram } else null, .miss = ss.store.last };
     }
 
     fn poolFn(ctx: *anyopaque, key: usize, hit: ?sched.Store.Hit, held: []const u32, extra: u32, spills: *std.ArrayList(u32)) anyerror!kv.sess.Plan {
@@ -171,7 +172,7 @@ pub const SchedHost = struct {
         const h = self(ctx);
         const a = h.admits.get(key) orelse return;
         const hit: ?Hit = if (a.hit) |y| .{ .id = y.id, .pos = y.pos, .ram = y.ram } else null;
-        h.gt.admission = .{ .need = a.need, .hit = hit, .spills = if (h.spills_due) h.round.spills.items else &.{} };
+        h.gt.admission = .{ .need = a.need, .hit = hit, .spills = if (h.spills_due) h.round.spills.items else &.{}, .miss = a.miss };
         h.spills_due = false;
     }
 
