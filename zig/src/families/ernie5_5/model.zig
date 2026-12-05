@@ -124,6 +124,8 @@ pub const Model = struct {
         if (w.half != null and !split) return error.HalfExperts; // a rank's half of the experts runs only its half
         // the router's kernel reads the release's rows, two logits for each of its 512 experts
         if (c.layers > c.moe.dense_layers and c.moe.experts != route.experts) return error.RouteShape;
+        // TFQ v6 experts launch from Kernels.withTfq6's module, its batch room wide enough for a call's picks
+        if (w.tfq6Layers() > 0 and (k.tfq == null or k.tfq.?.moe_batch_slots < rows * c.moe.topk)) return error.Tfq6Kernels;
         const hidden: usize = c.hidden;
         const wide = hidden * c.hc.streams;
         const a = c.hca;
@@ -420,7 +422,7 @@ pub const Model = struct {
 
     pub fn moeKernels(m: *const Model) forward.MoeKernels {
         const k = m.k;
-        return .{ .moe = &k.moe, .glue = &k.glue, .ex = .{ .mxfp4 = &k.mx }, .plan = k.router };
+        return .{ .moe = &k.moe, .glue = &k.glue, .ex = .{ .mxfp4 = &k.mx }, .plan = k.router, .tfq = if (k.tfq) |*t| t else null };
     }
 
     pub fn kernels(m: *const Model) forward.Kernels {
