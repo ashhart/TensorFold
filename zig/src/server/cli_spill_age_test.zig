@@ -19,3 +19,17 @@ test "--spill-max-age bounds how long conversation states stay on disk: 7 days b
     try std.testing.expectEqual(@as(u64, 0), (try request(a, "d", "t", none)).learn_max_age_s);
     try std.testing.expectError(error.Usage, parse(a, &.{ "m", "--spill-max-age", "-1" }, &u));
 }
+
+test "--spill-max-age bounds: positive subsecond retention stays enabled" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    for ([_][]const u8{ "0.000001", "0.000005", "0.000006" }) |days| {
+        const args = try parse(a, &.{ "m", "--spill-max-age", days }, &u);
+        const opened = try request(a, "d", "t", args);
+        try std.testing.expectEqual(@as(u64, 1), opened.learn_max_age_s);
+    }
+    const disabled = try parse(a, &.{ "m", "--spill-max-age=0" }, &u);
+    try std.testing.expectEqual(@as(u64, 0), (try request(a, "d", "t", disabled)).learn_max_age_s);
+}
