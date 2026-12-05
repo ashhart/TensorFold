@@ -31,23 +31,24 @@ pub fn slotsFrom(value: ?[]const u8) !Slots {
     const v = value orelse return .bf16;
     return std.meta.stringToEnum(Slots, v) orelse error.BadThorMoeSlots;
 }
+pub const is_d8 = wt.dims == 2048 and wt.low == 256;
 pub const capability = 110;
 /// thor_hc.cu's launch shapes: the down kernel's 14 warps (sum, normalize, load, MMA) and 4 stages of 55,296 bytes
-/// (+ 256 bytes of norm scales each), the up kernel's 10 warps (mix, load, MMA) and 2 stages of 49,152 bytes, the tile
-/// kernel's 256 threads.
+/// (122B) or 3 stages of 67,584 bytes (35B single-CTA 256+16 cols), the up kernel's 10 warps (mix, load, MMA) and 2
+/// stages of 49,152 bytes, the tile kernel's 256 threads.
 pub const down_threads = 448;
-pub const down_smem: u32 = 4 * 55296 + 4 * 256 + 16 * 8 + 8;
+pub const down_smem: u32 = if (is_d8) 3 * 67584 + 3 * 256 + 10 * 8 + 8 else 4 * 55296 + 4 * 256 + 16 * 8 + 8;
 pub const up_threads = 320;
 pub const up_smem: u32 = 2 * 49152 + 7 * 8 + 8;
-/// Down columns a CTA (two CTAs a 128-row tile cover the 324 columns), the up kernel's dims a CTA.
-pub const tn = 176;
+/// Down columns a CTA (122B: two CTAs of 176 cover 324; 35B: one CTA covers 256+16=272), the up kernel's dims a CTA.
+pub const tn = if (is_d8) 272 else 176;
 pub const db = 64;
-/// The lane path's down slices (qmmf.splitK(324, 10240) and (320, 10240)): the kernel adds the same slices in order.
-pub const slices = 8;
+/// The lane path's down slices (122B: 8; 35B single-accumulator matches cuBLASLt SK=1).
+pub const slices = if (is_d8) 1 else 8;
 /// From this many rows (qmmf's fused kernel: the slices meet in one block; smaller passes keep the lane path).
 pub const min_rows = 256;
-/// The pre-tiled weights: [2 column tiles][160 K blocks][176 x 64] and [40 dim tiles][5 K blocks][4 streams][64 x 64].
-pub const down_tile_bytes: usize = 2 * (wt.wide / 64) * tn * 64 * 2;
+/// The pre-tiled weights: 122B [2][160][176x64] and [40][5][4][64x64]; 35B [128][272x64] and [32][4][4][64x64].
+pub const down_tile_bytes: usize = (if (is_d8) @as(usize, 1) else 2) * (wt.wide / 64) * tn * 64 * 2;
 pub const up_tile_bytes: usize = (wt.dims / db) * (wt.low / 64) * wt.streams * db * 64 * 2;
 
 /// On unless TF_THOR_HC=0 (the kill switch: the lane path).
@@ -85,6 +86,7 @@ pub const ThorHc = struct {
     enc: Encode,
     mod: cuda.Module,
     tile: cuda.Function,
+    tile_mx8: ?cuda.Function,
     down: cuda.Function,
     upmix: cuda.Function,
     wb_slices: cuda.Function,
@@ -101,16 +103,29 @@ pub const ThorHc = struct {
         if (!wanted(if (std.c.getenv(env)) |v| std.mem.span(v) else null)) return null;
         if (!cuda.kernels.available or cuda.kernels.thor_hc.len == 0) return null;
         if ((try d.capability(0)) != capability) return null;
-        if (wt.dims != 2560 or wt.low != 320) return null;
+        if (!is_d8 and (wt.dims != 2560 or wt.low != 320)) return null;
         var lib = d.lib;
         const enc = lib.lookup(Encode, "cuTensorMapEncodeTiled") orelse return null;
         var mod = try cuda.Module.load(d, cuda.kernels.thor_hc);
         errdefer mod.unload();
-        const down = try mod.function("tf_thor_hc_down");
+        const down = try mod.function(if (is_d8) "tf_thor_hc_down_d8" else "tf_thor_hc_down");
         try down.allowDynamicShared(down_smem);
-        const upmix = try mod.function("tf_thor_hc_upmix");
+        const upmix = try mod.function(if (is_d8) "tf_thor_hc_upmix_d8" else "tf_thor_hc_upmix");
         try upmix.allowDynamicShared(up_smem);
-        return .{ .enc = enc, .mod = mod, .tile = try mod.function("tf_thor_hc_tile"), .down = down, .upmix = upmix, .wb_slices = try mod.function("tf_thor_hc_wb_slices"), .wb_moe = try mod.function("tf_thor_hc_wb_moe"), .wb_moe16 = try mod.function("tf_thor_hc_wb_moe16"), .widen = try mod.function("tf_thor_hc_y16_widen"), .lean = wanted(if (std.c.getenv(lean_env)) |v| std.mem.span(v) else null), .slots = try slotsFrom(if (std.c.getenv(slots_env)) |v| std.mem.span(v) else null) };
+        return .{
+            .enc = enc,
+            .mod = mod,
+            .tile = try mod.function(if (is_d8) "tf_thor_hc_tile_d8_bf16" else "tf_thor_hc_tile"),
+            .tile_mx8 = if (is_d8) try mod.function("tf_thor_hc_tile_d8_mx8") else null,
+            .down = down,
+            .upmix = upmix,
+            .wb_slices = try mod.function(if (is_d8) "tf_thor_hc_wb_slices_d8" else "tf_thor_hc_wb_slices"),
+            .wb_moe = try mod.function(if (is_d8) "tf_thor_hc_wb_moe_d8" else "tf_thor_hc_wb_moe"),
+            .wb_moe16 = try mod.function(if (is_d8) "tf_thor_hc_wb_moe16_d8" else "tf_thor_hc_wb_moe16"),
+            .widen = try mod.function(if (is_d8) "tf_thor_hc_y16_widen_d8" else "tf_thor_hc_y16_widen"),
+            .lean = wanted(if (std.c.getenv(lean_env)) |v| std.mem.span(v) else null),
+            .slots = try slotsFrom(if (std.c.getenv(slots_env)) |v| std.mem.span(v) else null),
+        };
     }
 
     pub fn unload(t: *ThorHc) void {
@@ -130,7 +145,8 @@ pub const ThorHc = struct {
         a.add(@as(i64, @intCast(rs)));
         a.add(@as(c_int, @intCast(world)));
         a.add(@as(c_int, @intFromBool(zero and world > 1 and t.lean)));
-        try cuda.launch.launch(t.wb_slices, .{ .grid = .{ .x = @intCast(rows), .y = wt.dims / 256 }, .block = .{ .x = 256 } }, stream, &a);
+        const gy: u32 = if (is_d8) 1 else wt.dims / 256;
+        try cuda.launch.launch(t.wb_slices, .{ .grid = .{ .x = @intCast(rows), .y = gy }, .block = .{ .x = 256 } }, stream, &a);
     }
 
     /// glue's hc_writeback MODE 2 for `rows` rows: the slots' fp32 rows y and weights wts into h; shared (0: none): the
@@ -142,7 +158,8 @@ pub const ThorHc = struct {
         a.add(@as(c_int, @intCast(wt.slots - 1)));
         a.add(@as(c_int, @intCast(wt.slots)));
         a.add(shared);
-        try cuda.launch.launch(if (y16) t.wb_moe16 else t.wb_moe, .{ .grid = .{ .x = @intCast(rows), .y = wt.dims / 256 }, .block = .{ .x = 256 } }, stream, &a);
+        const gy: u32 = if (is_d8) 1 else wt.dims / 256;
+        try cuda.launch.launch(if (y16) t.wb_moe16 else t.wb_moe, .{ .grid = .{ .x = @intCast(rows), .y = gy }, .block = .{ .x = 256 } }, stream, &a);
     }
 
     /// The routed slots of `rows` rows of y widened in place from V_Y16's bf16 to fp32 (exact), for a reader of fp32
@@ -156,22 +173,32 @@ pub const ThorHc = struct {
     }
 
     /// The read-out of `rows` rows of streams h (their write-back sums pss): mixed and its sums xsm, the inject gates
-    /// inj (when the down weight has the inject rows: n_down > low); down / up = the lane's packed bf16 weights.
-    pub fn run(t: ThorHc, stream: cuda.Stream, h: u64, pss: u64, scale: u64, down: u64, up: u64, n_down: usize, inj: u64, mixed: u64, xsm: u64, rows: usize, scratch: u64) !void {
+    /// inj (when the down weight has the inject rows: n_down > low); down / up = the lane's packed bf16 or mxfp8 weights.
+    pub fn run(t: ThorHc, stream: cuda.Stream, h: u64, pss: u64, scale: u64, down: cuda.qmmf.Weight, up: cuda.qmmf.Weight, n_down: usize, inj: u64, mixed: u64, xsm: u64, rows: usize, scratch: u64) !void {
         const wd = scratch;
         const wu = wd + down_tile_bytes;
         const act = wu + up_tile_bytes;
         const rinv = act + actBytes(rows);
         const tiles: usize = (rows + 127) / 128;
-        for ([_]struct { p: u64, out: u64, up: c_int, chunks: usize }{
-            .{ .p = down, .out = wd, .up = 0, .chunks = down_tile_bytes / 16 },
-            .{ .p = up, .out = wu, .up = 1, .chunks = up_tile_bytes / 16 },
+        for ([_]struct { w: cuda.qmmf.Weight, out: u64, is_up: c_int, chunks: usize, n_rows: c_int }{
+            .{ .w = down, .out = wd, .is_up = 0, .chunks = down_tile_bytes / 16, .n_rows = @intCast(n_down) },
+            .{ .w = up, .out = wu, .is_up = 1, .chunks = up_tile_bytes / 16, .n_rows = @intCast(wt.wide) },
         }) |c| {
             var a: cuda.Args = .{};
-            a.add(c.p);
-            a.add(c.out);
-            a.add(c.up);
-            try cuda.launch.launch(t.tile, .{ .grid = .{ .x = @intCast((c.chunks + 255) / 256) }, .block = .{ .x = 256 } }, stream, &a);
+            if (is_d8 and c.w.mode == .mxfp8) {
+                a.add(c.w.codes);
+                a.add(c.w.scales);
+                a.add(c.out);
+                a.add(c.is_up);
+                a.add(c.n_rows);
+                try cuda.launch.launch(t.tile_mx8.?, .{ .grid = .{ .x = @intCast((c.chunks + 255) / 256) }, .block = .{ .x = 256 } }, stream, &a);
+            } else {
+                a.add(c.w.codes);
+                a.add(c.out);
+                a.add(c.is_up);
+                if (is_d8) a.add(c.n_rows);
+                try cuda.launch.launch(t.tile, .{ .grid = .{ .x = @intCast((c.chunks + 255) / 256) }, .block = .{ .x = 256 } }, stream, &a);
+            }
         }
         const map = try streamsMap(t.enc, h, rows);
         var b: cuda.Args = .{};
@@ -179,9 +206,10 @@ pub const ThorHc = struct {
         b.add(@as(c_int, @intCast(rows)));
         b.add(wt.eps);
         b.add(@as(c_int, @intCast(n_down)));
-        b.add(@as(c_int, slices));
+        if (!is_d8) b.add(@as(c_int, slices));
         b.add(map);
-        try cuda.launch.launch(t.down, .{ .grid = .{ .x = @intCast(tiles * 2) }, .block = .{ .x = down_threads }, .shared = down_smem }, stream, &b);
+        const down_grid: u32 = if (is_d8) @intCast(tiles) else @intCast(tiles * 2);
+        try cuda.launch.launch(t.down, .{ .grid = .{ .x = down_grid }, .block = .{ .x = down_threads }, .shared = down_smem }, stream, &b);
         var u: cuda.Args = .{};
         for ([_]u64{ act, wu, rinv, scale, mixed, xsm }) |v| u.add(v);
         u.add(@as(c_int, @intCast(rows)));
@@ -204,8 +232,10 @@ test "TF_THOR_MOE_SLOTS: bf16 unless set, fp32 is the kill switch, anything else
 }
 
 test "the read-out's slices are the lane path's; the scratch is the pass capacity's up rows" {
-    try std.testing.expectEqual(@as(u32, slices), cuda.qmmf.splitK(wt.low + wt.streams, wt.wide));
-    try std.testing.expectEqual(@as(u32, slices), cuda.qmmf.splitK(wt.low, wt.wide));
+    if (!is_d8) {
+        try std.testing.expectEqual(@as(u32, slices), cuda.qmmf.splitK(wt.low + wt.streams, wt.wide));
+        try std.testing.expectEqual(@as(u32, slices), cuda.qmmf.splitK(wt.low, wt.wide));
+    }
     const room = 7680 * wt.wide * 2; // Scratch.hc_up at the cc 11.0 pass size
     try std.testing.expect(ThorHc.takes(7680, room) and ThorHc.takes(min_rows, room));
     try std.testing.expect(!ThorHc.takes(min_rows - 1, room));

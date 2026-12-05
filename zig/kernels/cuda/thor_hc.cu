@@ -594,3 +594,5 @@ extern "C" __global__ void __launch_bounds__(256) tf_thor_hc_y16_widen(float* Y,
 #pragma unroll
   for (int j = 0; j < NC; ++j) Y[at * D + j * 256 + threadIdx.x] = v[j];
 }
+
+#include "thor_hc_d8.cuh"

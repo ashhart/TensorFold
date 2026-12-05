@@ -82,6 +82,50 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, lane: *cuda.qmmf.Lane, d: *con
     lane.thor = t;
 }
 
+/// Prepares the MTP head's dense faces (fc_e, fc_h, layer, mixer) on an already-attached Thor lane so MTP prompt prefill
+/// runs on cuBLASLt instead of qmmf.cu (100% draft-only; TF_THOR_LANE=0 keeps qmmf.cu).
+pub fn attachMtp(gpa: std.mem.Allocator, io: std.Io, t: *cuda.thor_lane.Thor, d: *const cuda.Driver, stream: cuda.Stream, head: anytype) !void {
+    const began = std.Io.Clock.awake.now(io).toNanoseconds();
+    var list: std.ArrayList(*const Q4) = .empty;
+    defer list.deinit(gpa);
+    const with_hc_down = hcDownWanted();
+    if (head.fc_e.native != null) try list.append(gpa, &head.fc_e);
+    if (head.fc_h.native != null) try list.append(gpa, &head.fc_h);
+    var buf: [11]?*const Q4 = undefined;
+    for (faces(&head.layer, &buf, with_hc_down)) |q| if (q) |p| if (p.native != null) try list.append(gpa, p);
+    if (head.mixer.up.native != null) try list.append(gpa, &head.mixer.up);
+    if (with_hc_down) if (head.mixer.down.native) |w| if (wt.dims == 2048 or w.mode == .mxfp8) try list.append(gpa, &head.mixer.down);
+    if (list.items.len == 0) return;
+    var kmax: usize = 0;
+    var nmax: usize = 0;
+    for (list.items) |p| {
+        kmax = @max(kmax, p.native.?.k);
+        nmax = @max(nmax, p.native.?.n);
+    }
+    const rows = t.min_rows;
+    var x = try cuda.DeviceBuffer.alloc(d, @max(rows * kmax * 2, 2));
+    defer x.free();
+    var y = try cuda.DeviceBuffer.alloc(d, @max(rows * nmax * 4, 4));
+    defer y.free();
+    try d.check(d.api.cuMemsetD8Async(x.ptr, 0, x.len, stream.handle), "cuMemsetD8Async");
+    var host: std.ArrayList(u8) = .empty;
+    defer host.deinit(gpa);
+    var marked: usize = 0;
+    for (list.items) |p| {
+        const w = p.native.?;
+        var scales: ?[]const u8 = null;
+        if (w.mode == .mxfp8) {
+            try host.resize(gpa, p.s.len);
+            try p.s.download(0, host.items);
+            scales = host.items;
+        }
+        if (try t.prepare(stream, w, scales, x.ptr, y.ptr)) marked += 1;
+    }
+    try stream.synchronize();
+    const ms = @divTrunc(std.Io.Clock.awake.now(io).toNanoseconds() - began, 1_000_000);
+    std.log.info("thor lane (mtp): {d} of {d} draft prompt GEMMs on cuBLASLt from {d} rows ({d} ms)", .{ marked, list.items.len, rows, ms });
+}
+
 /// AGX Thor's solo prompt rows when TF_FLASHNEXT_CHUNK_SOLO is unset: 11264 on 80B (3 passes @ 32k, keeping >= 26.1 GiB
 /// pure BF16 KV >= 25.3 GiB floor) and 16384 on 35B (2 passes @ 32k; 26.4 GiB weights leave ~79 GiB free -> full 33.7 GiB
 /// 5x262k BF16 KV).

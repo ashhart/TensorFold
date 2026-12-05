@@ -65,14 +65,16 @@ pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.H
     const th = pass.k.thor_hc orelse return false;
     const down = hc_w.down.native orelse return false;
     const up = hc_w.up.native orelse return false;
-    if (down.mode != .bf16 or up.mode != .bf16) return false;
+    const down_ok = down.mode == .bf16 or (thor_hc.is_d8 and down.mode == .mxfp8 and down.scale == 1.0);
+    const up_ok = up.mode == .bf16 or (thor_hc.is_d8 and up.mode == .mxfp8 and up.scale == 1.0);
+    if (!down_ok or !up_ok) return false;
     if (!std.meta.eql(keep, parts.HcKeep{}) or pass.s.slots != wt.slots) return false;
     const s = pass.s;
     if (!thor_hc.ThorHc.takes(n, s.cap * wide * 2)) return false;
     const h = s.h + r0 * wide * 2;
     const pss = s.pss + r0 * @import("cuda_batch.zig").pss_n * 4;
     const inj = if (hc_w.has_inj == 1) s.inj + r0 * streams * 2 else s.dummy;
-    try th.run(pass.stream, h, pss, hc_w.scale.ptr, down.codes, up.codes, hc_w.n_down, inj, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, s.hc_up);
+    try th.run(pass.stream, h, pss, hc_w.scale.ptr, down, up, hc_w.n_down, inj, s.mixed + r0 * dims * 2, s.xsm + r0 * (dims / 32) * 4, n, s.hc_up);
     return true;
 }
 

@@ -143,8 +143,28 @@ extern "C" __global__ void __launch_bounds__(64) fn_hc_dense_mix_vec(const __nv_
     }
 }
 
-// 2048-col (NC=8, S=4) fused writeback+normalize with load-before-store, optional V_Y16 bf16 routed slots,
-// direct shared expert fp32 rows (no scatter), and zero-slice skip.
+// Exact bit-identical warp reduction for a 256-col slice when 32 lanes each hold 8 consecutive bf16^2 values.
+__device__ __forceinline__ float fn_hc_slice_sum_vec8(const float (&ss)[8]) {
+    constexpr unsigned FULL = 0xffffffffu;
+    float u[8];
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+        const float t = __fadd_rn(ss[e], __shfl_xor_sync(FULL, ss[e], 2));
+        u[e] = __fadd_rn(t, __shfl_xor_sync(FULL, t, 1));
+    }
+    const float v0 = __fadd_rn(u[0], u[4]);
+    const float v1 = __fadd_rn(u[1], u[5]);
+    const float v2 = __fadd_rn(u[2], u[6]);
+    const float v3 = __fadd_rn(u[3], u[7]);
+    const float wsum = __fadd_rn(__fadd_rn(v0, v2), __fadd_rn(v1, v3));
+    float total = 0.0f;
+#pragma unroll
+    for (int w = 0; w < 8; ++w) total = __fadd_rn(total, __shfl_sync(FULL, wsum, 4 * w));
+    return total;
+}
+
+// 2048-col (NC=8, S=4) 128-bit vectorized fused writeback+normalize with load-before-store, optional V_Y16 bf16
+// routed slots, direct shared expert fp32 rows (no scatter), and zero-slice skip. Bit-identical to scalar hc_wbn_d8.
 template <int MODE, bool Y16>
 __device__ __forceinline__ void hc_wbn_d8_lean(const __nv_bfloat16* H, __nv_bfloat16* HOUT, float* __restrict__ PSS,
                                                const float* __restrict__ BR, const __nv_bfloat16* __restrict__ INJ,
@@ -152,67 +172,105 @@ __device__ __forceinline__ void hc_wbn_d8_lean(const __nv_bfloat16* H, __nv_bflo
                                                const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ NORM,
                                                long long RS, float eps, int TOPK, int SLOTS, int WORLD, int ZERO) {
     constexpr int NC = 8, S = 4, D = NC * 256;
-    __shared__ float red[NC][8][S];
+    __shared__ float slice_pss[NC][S];
     __shared__ float rinv[S];
-    const int r = blockIdx.x, warp = threadIdx.x >> 5;
-    float injv[S];
+    const int r = blockIdx.x, c = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int d0 = c * 256 + lane * 8;
+    const long long at0 = static_cast<long long>(r) * S * D + d0;
+    uint4 hraw[S];
 #pragma unroll
-    for (int s = 0; s < S; ++s) injv[s] = bf(INJ[r * S + s]);
-    float hv[NC][S];
-#pragma unroll
-    for (int c = 0; c < NC; ++c) {
-        const int d = c * 256 + threadIdx.x;
-        const long long at0 = static_cast<long long>(r) * S * D + d;
-        float h0[S];
-#pragma unroll
-        for (int s = 0; s < S; ++s) h0[s] = bf(H[at0 + static_cast<long long>(s) * D]);
-        float branch = 0.0f;
-        if constexpr (MODE == 4) {
-            float acc = BR[static_cast<long long>(r) * D + d];
-            for (int k = 1; k < WORLD - ZERO; ++k) acc = __fadd_rn(acc, BR[k * RS + static_cast<long long>(r) * D + d]);
-            if (ZERO) acc = __fadd_rn(acc, 0.0f);
-            branch = rbf(acc);
-        } else {
-            float acc = 0.0f;
-            for (int k = 0; k < TOPK; ++k) {
-                const long long at = static_cast<long long>(r) * SLOTS + k;
-                const float yv = Y16 ? bf(reinterpret_cast<const __nv_bfloat16*>(Y)[at * 2 * D + D + d]) : Y[at * D + d];
-                acc = __fmaf_rn(yv, WTS[at], acc);
-            }
-            const long long at = static_cast<long long>(r) * SLOTS + TOPK;
-            acc = __fmaf_rn(BR != nullptr ? BR[static_cast<long long>(r) * D + d] : Y[at * D + d], WTS[at], acc);
-            branch = rbf(acc);
+    for (int s = 0; s < S; ++s) hraw[s] = *reinterpret_cast<const uint4*>(H + at0 + static_cast<long long>(s) * D);
+    float br[8];
+    if constexpr (MODE == 4) {
+        const float4 a0 = *reinterpret_cast<const float4*>(BR + static_cast<long long>(r) * D + d0);
+        const float4 a1 = *reinterpret_cast<const float4*>(BR + static_cast<long long>(r) * D + d0 + 4);
+        br[0] = a0.x; br[1] = a0.y; br[2] = a0.z; br[3] = a0.w;
+        br[4] = a1.x; br[5] = a1.y; br[6] = a1.z; br[7] = a1.w;
+        for (int k = 1; k < WORLD - ZERO; ++k) {
+            const float4 b0 = *reinterpret_cast<const float4*>(BR + k * RS + static_cast<long long>(r) * D + d0);
+            const float4 b1 = *reinterpret_cast<const float4*>(BR + k * RS + static_cast<long long>(r) * D + d0 + 4);
+            br[0] = __fadd_rn(br[0], b0.x); br[1] = __fadd_rn(br[1], b0.y);
+            br[2] = __fadd_rn(br[2], b0.z); br[3] = __fadd_rn(br[3], b0.w);
+            br[4] = __fadd_rn(br[4], b1.x); br[5] = __fadd_rn(br[5], b1.y);
+            br[6] = __fadd_rn(br[6], b1.z); br[7] = __fadd_rn(br[7], b1.w);
         }
+        if (ZERO) {
 #pragma unroll
-        for (int s = 0; s < S; ++s) hv[c][s] = rbf(__fmaf_rn(branch, injv[s], h0[s]));
+            for (int e = 0; e < 8; ++e) br[e] = __fadd_rn(br[e], 0.0f);
+        }
+    } else {
 #pragma unroll
-        for (int s = 0; s < S; ++s) HOUT[at0 + static_cast<long long>(s) * D] = __float2bfloat16_rn(hv[c][s]);
+        for (int e = 0; e < 8; ++e) br[e] = 0.0f;
+        for (int k = 0; k < TOPK; ++k) {
+            const long long at = static_cast<long long>(r) * SLOTS + k;
+            const float wt = __ldg(WTS + at);
+            if constexpr (Y16) {
+                const uint4 yv = *reinterpret_cast<const uint4*>(reinterpret_cast<const __nv_bfloat16*>(Y) + at * 2 * D + D + d0);
+                const __nv_bfloat16* yp = reinterpret_cast<const __nv_bfloat16*>(&yv);
 #pragma unroll
-        for (int s = 0; s < S; ++s) {
-            const float ss = warp_sum(__fmul_rn(hv[c][s], hv[c][s]));
-            if ((threadIdx.x & 31) == 0) red[c][warp][s] = ss;
+                for (int e = 0; e < 8; ++e) br[e] = __fmaf_rn(bf(yp[e]), wt, br[e]);
+            } else {
+                const float4 y0 = *reinterpret_cast<const float4*>(Y + at * D + d0);
+                const float4 y1 = *reinterpret_cast<const float4*>(Y + at * D + d0 + 4);
+                br[0] = __fmaf_rn(y0.x, wt, br[0]); br[1] = __fmaf_rn(y0.y, wt, br[1]);
+                br[2] = __fmaf_rn(y0.z, wt, br[2]); br[3] = __fmaf_rn(y0.w, wt, br[3]);
+                br[4] = __fmaf_rn(y1.x, wt, br[4]); br[5] = __fmaf_rn(y1.y, wt, br[5]);
+                br[6] = __fmaf_rn(y1.z, wt, br[6]); br[7] = __fmaf_rn(y1.w, wt, br[7]);
+            }
+        }
+        const long long at = static_cast<long long>(r) * SLOTS + TOPK;
+        const float wt = __ldg(WTS + at);
+        const float* sh_src = BR != nullptr ? (BR + static_cast<long long>(r) * D + d0) : (Y + at * D + d0);
+        const float4 s0 = *reinterpret_cast<const float4*>(sh_src);
+        const float4 s1 = *reinterpret_cast<const float4*>(sh_src + 4);
+        br[0] = __fmaf_rn(s0.x, wt, br[0]); br[1] = __fmaf_rn(s0.y, wt, br[1]);
+        br[2] = __fmaf_rn(s0.z, wt, br[2]); br[3] = __fmaf_rn(s0.w, wt, br[3]);
+        br[4] = __fmaf_rn(s1.x, wt, br[4]); br[5] = __fmaf_rn(s1.y, wt, br[5]);
+        br[6] = __fmaf_rn(s1.z, wt, br[6]); br[7] = __fmaf_rn(s1.w, wt, br[7]);
+    }
+#pragma unroll
+    for (int e = 0; e < 8; ++e) br[e] = rbf(br[e]);
+    uint4 hout[S];
+#pragma unroll
+    for (int s = 0; s < S; ++s) {
+        const float iv = bf(__ldg(INJ + r * S + s));
+        const __nv_bfloat16* hp = reinterpret_cast<const __nv_bfloat16*>(&hraw[s]);
+        float hv[8], ss[8];
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            hv[e] = rbf(__fmaf_rn(br[e], iv, bf(hp[e])));
+            ss[e] = __fmul_rn(hv[e], hv[e]);
+        }
+        hout[s] = make_uint4(pack(hv[0], hv[1]), pack(hv[2], hv[3]), pack(hv[4], hv[5]), pack(hv[6], hv[7]));
+        *reinterpret_cast<uint4*>(HOUT + at0 + static_cast<long long>(s) * D) = hout[s];
+        const float total = fn_hc_slice_sum_vec8(ss);
+        if (lane == 0) {
+            slice_pss[c][s] = total;
+            PSS[(static_cast<long long>(r) * NC + c) * S + s] = total;
         }
     }
     __syncthreads();
     if (threadIdx.x < S) {
         float all = 0.0f;
-        for (int c = 0; c < NC; ++c) {
-            float total = 0.0f;
-            for (int w = 0; w < 8; ++w) total = __fadd_rn(total, red[c][w][threadIdx.x]);
-            PSS[(static_cast<long long>(r) * NC + c) * S + threadIdx.x] = total;
-            all = __fadd_rn(all, total);
-        }
+#pragma unroll
+        for (int cc = 0; cc < NC; ++cc) all = __fadd_rn(all, slice_pss[cc][threadIdx.x]);
         rinv[threadIdx.x] = tf_common::rms_scale(all, D, eps);
     }
     __syncthreads();
 #pragma unroll
-    for (int c = 0; c < NC; ++c)
-#pragma unroll
-        for (int s = 0; s < S; ++s) {
-            const int col = s * D + c * 256 + threadIdx.x;
-            NORM[static_cast<long long>(r) * S * D + col] =
-                __float2bfloat16_rn(__fmul_rn(__fmul_rn(hv[c][s], rinv[s]), SCALE[col]));
-        }
+    for (int s = 0; s < S; ++s) {
+        const float rv = rinv[s];
+        const int col = s * D + d0;
+        const float4 sc0 = *reinterpret_cast<const float4*>(SCALE + col);
+        const float4 sc1 = *reinterpret_cast<const float4*>(SCALE + col + 4);
+        const __nv_bfloat16* hp = reinterpret_cast<const __nv_bfloat16*>(&hout[s]);
+        const uint4 out = make_uint4(
+            pack(__fmul_rn(__fmul_rn(bf(hp[0]), rv), sc0.x), __fmul_rn(__fmul_rn(bf(hp[1]), rv), sc0.y)),
+            pack(__fmul_rn(__fmul_rn(bf(hp[2]), rv), sc0.z), __fmul_rn(__fmul_rn(bf(hp[3]), rv), sc0.w)),
+            pack(__fmul_rn(__fmul_rn(bf(hp[4]), rv), sc1.x), __fmul_rn(__fmul_rn(bf(hp[5]), rv), sc1.y)),
+            pack(__fmul_rn(__fmul_rn(bf(hp[6]), rv), sc1.z), __fmul_rn(__fmul_rn(bf(hp[7]), rv), sc1.w)));
+        *reinterpret_cast<uint4*>(NORM + static_cast<long long>(r) * S * D + col) = out;
+    }
 }
 
 extern "C" __global__ void __launch_bounds__(256) fn_hc_writeback_norm_moe_d8_lean(
