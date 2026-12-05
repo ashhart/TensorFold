@@ -1,4 +1,4 @@
-//! H14 (T6021/M2) anec program-format parser, ported from omarchy-ane libane/ane_m2.c (MIT, proven-envelope refusals).
+//! H14 (T6021/M2) anec program-format parser, ported from our own omarchy-ane libane/ane_m2.c (MIT).
 
 const std = @import("std");
 const ane_tasks = @import("ane_tasks.zig");

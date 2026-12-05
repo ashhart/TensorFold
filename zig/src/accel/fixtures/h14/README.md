@@ -11,8 +11,9 @@ The files are byte-identical copies of `fixtures/h14-anec/<name>/program-0.anec`
 in `joshuaswarren/omarchy-ane` (added there at 4431ca1d for `add` and e3ca738c
 for the other three). That repository is MIT-licensed (upstream libane lineage
 © 2022 Eileen Yoon; additions © 2026 Joshua Warren), so these fixtures and the
-`libane/ane_m2.c` program builder the parser ports are reusable under MIT terms
-with the copyright notice preserved.
+`libane/ane_m2.c` program builder the parser ports (an original addition to
+that repository at commit 8a4379e0 — upstream `eiln/ane` has no `ane_m2.c`)
+are reusable under MIT terms with the copyright notice preserved.
 
 ## How each program was produced
 
@@ -28,11 +29,19 @@ with the copyright notice preserved.
 
 Apple's compiler emits HWX Mach-O program images; the MIT
 `tools/hwx_h14_staged_to_anec.py` in omarchy-ane repacks them into this ANEC
-container. The Apple compiler build is not stamped in the output (the header
-carries only `version: 1`); the SHA-256 values below pin the exact bytes, and
-`libane`'s `ane_m2_program_build` reproduces each program's six section
-payloads byte-identically, so the fixtures are reproducible end to end from
-the same ANEC inputs.
+container. The lab macOS host that compiles `add` and `rms-c2048-gamma` for
+this pipeline currently runs Apple's ANE compiler at ANECompiler.framework
+9.509.0, Espresso.framework 3525.1.1 and ANEServices.framework 9.512 on
+macOS 26.6.2 (build 25G83), Xcode 27.2 (27B52); that is the compiler
+revision on record for the repack path. The two Parakeet islands are
+Apple-compiled programs inside the published
+`mweinbach1/parakeet-tdt-0.6b-v3-coreml` package, whose Apple compiler build
+is not exposed in the package's metadata. The Apple compiler build is also
+not stamped in the output (the header carries only `version: 1`); the
+SHA-256 values below pin the exact bytes, and `libane`'s
+`ane_m2_program_build` reproduces each program's six section payloads
+byte-identically, so the fixtures are reproducible end to end from the same
+ANEC inputs.
 
 ## Hashes
 
