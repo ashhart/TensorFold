@@ -66,6 +66,11 @@ pub const Generation = struct {
     recipient: ?recipient_reply.Reading = null, // a chat whose reply is messages to recipients (Muse Spark's)
     collected: std.ArrayList(u32) = .empty,
     visible: reply_text.Incremental = .{},
+    stop_scan: reply_text.Stops.Scan = .{},
+    split_scan: reply_text.SplitScan = .{}, // the markers' offsets in the reply's decode buffer while it is untouched
+    rewrite_close: ?reply_text.Close = null, // the found close token's rewritten offset: the text before it is final
+    mini_open: ?usize = null, // where a MiniMax call block first opened in the visible text, if one did
+    mini_scanned: usize = 0, // the visible text searched for one, to here
     kimi: ?@import("kimi_reply.zig").Stream = null,
     inkling2: ?@import("inkling2_reply.zig").Stream = null,
     hidden: std.ArrayList(u8) = .empty, // reused for the answer without its call blocks
@@ -165,15 +170,28 @@ pub const Generation = struct {
         if (g.visible.pending()) return; // a character still split across tokens
         if (g.srv.text.vtable.format == .kimi) return @import("chat_kimi.zig").stream(g, sink);
         if (@import("chat_inkling2.zig").enabled(g.srv)) return @import("chat_inkling2.zig").stream(g, sink);
-        const raw_visible = g.stops.visible(all, true);
-        const text = try @import("tool_minimax.zig").dsml(g.a, raw_visible, g.tools); // MiniMax-M3's calls as DSML
+        const raw_visible = g.stops.visibleScan(all, true, &g.stop_scan);
+        const text = if (g.tools.len == 0) raw_visible else text: {
+            if (g.mini_open == null) {
+                const open = @import("tool_minimax.zig").open;
+                g.mini_open = std.mem.indexOfPos(u8, raw_visible, @min(g.mini_scanned -| (open.len - 1), raw_visible.len), open);
+                if (g.mini_open == null) g.mini_scanned = raw_visible.len;
+            }
+            // a reply holding no MiniMax block gets its decode buffer back untouched
+            break :text if (g.mini_open == null) raw_visible else try @import("tool_minimax.zig").dsml(g.a, raw_visible, g.tools);
+        };
         var answer = text;
         var thought: []const u8 = "";
         if (g.thinking or g.recipient != null) {
             const split = if (g.recipient) |*r| try r.split(g.a, text, .streaming) else blk: {
                 const original_close = try g.visible.closeOf(g.a, reply_text.decodeText, g.srv.text, g.srv.close_id);
-                const close = try @import("tool_minimax.zig").closeAfterRewrite(g.a, raw_visible, g.tools, original_close);
-                break :blk try reply_text.splitThinkingAt(g.a, text, false, g.srv.markers, close);
+                const close = g.rewrite_close orelse found: {
+                    const c = try @import("tool_minimax.zig").closeAfterRewrite(g.a, raw_visible, g.tools, original_close);
+                    if (original_close == .token) g.rewrite_close = c; // the token's byte offset cannot move now
+                    break :found c;
+                };
+                const scan: ?*reply_text.SplitScan = if (text.ptr == raw_visible.ptr) &g.split_scan else null;
+                break :blk try reply_text.splitThinkingAt(g.a, text, false, g.srv.markers, close, scan);
             };
             thought = g.streamed_reasoning.after(reply_text.pyStrip(split.reasoning), true); // the whole reply strips it
             if (thought.len > 0) try g.streamed_reasoning.set(g.a, reply_text.pyStrip(split.reasoning), thought);
@@ -361,7 +379,7 @@ pub const Generation = struct {
             const r = if (inkling) n.reasoning else reply_text.pyStrip(n.reasoning);
             reasoning = if (r.len > 0) r else null;
         } else if (read) {
-            const split = if (g.recipient) |*r| try r.split(a, text, if (std.mem.eql(u8, reason, "length")) .cut else if (g.stops.matched(raw) != null) .stopped else .ended) else try reply_text.splitThinkingAt(a, text, true, g.srv.markers, close_at.?);
+            const split = if (g.recipient) |*r| try r.split(a, text, if (std.mem.eql(u8, reason, "length")) .cut else if (g.stops.matched(raw) != null) .stopped else .ended) else try reply_text.splitThinkingAt(a, text, true, g.srv.markers, close_at.?, null);
             const r = reply_text.pyStrip(split.reasoning);
             reasoning = if (r.len > 0) r else null;
             content = split.answer;
