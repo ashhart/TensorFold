@@ -242,6 +242,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .prompt_seed = args.prompt_seed,
         .cache_salt_per_key = args.cache_salt_per_key,
         .sse_keepalive_s = keepalive_s,
+        .sse_keepalive_delta = if (env(s, "TF_SSE_KEEPALIVE_DELTA")) |v| std.mem.eql(u8, v, "1") else false,
         .request_log = env(s, "TENSORFOLD_REQUEST_LOG"),
         .request_log_replies = if (env(s, "TENSORFOLD_REQUEST_LOG_REPLIES")) |v| std.mem.eql(u8, v, "1") else false,
         .journal = journal,

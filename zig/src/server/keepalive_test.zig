@@ -77,3 +77,42 @@ test "a silent engine's stream gets keepalives before its first token (chat: SSE
     t.join();
     try testing.expectEqual(@as(u8, 0), x.code);
 }
+
+test "TF_SSE_KEEPALIVE_DELTA=1: a chat stream's keepalives are empty content deltas; messages still ping" {
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = log_level;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tt: d.TestText = .{};
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("TENSORFOLD_NO_LIVE", "1");
+    try env.put("TF_DRAIN_S", "5");
+    try env.put("TF_SSE_KEEPALIVE_S", "0.1");
+    try env.put("TF_SSE_KEEPALIVE_DELTA", "1");
+    var slow: d.Slow = .{ .gpa = gpa, .io = io };
+    var x: d.Served = .{};
+    const t = try d.start(gpa, io, &env, &slow, &tt, &x);
+    const port = d.listen_port.load(.acquire);
+
+    const chat = try d.request(a, io, port, "POST", "/v1/chat/completions", try d.chatBody(a, "@wait", true));
+    try testing.expectEqual(@as(u16, 200), chat.status);
+    const first_token = std.mem.indexOf(u8, chat.body, "\" ok\"") orelse return error.NoToken;
+    const before = chat.body[0..first_token];
+    try testing.expect(std.mem.count(u8, before, "\"delta\": {\"content\": \"\"}, \"finish_reason\": null") >= 3);
+    try testing.expect(std.mem.indexOf(u8, chat.body, ": keepalive") == null);
+    try testing.expect(std.mem.indexOf(u8, chat.body, "data: [DONE]") != null);
+
+    const msg = try d.request(a, io, port, "POST", "/v1/messages", try messagesBody(a, "@wait"));
+    try testing.expectEqual(@as(u16, 200), msg.status);
+    try testing.expect(std.mem.indexOf(u8, msg.body, "event: ping\ndata: {\"type\": \"ping\"}") != null);
+    try testing.expect(std.mem.indexOf(u8, msg.body, "chat.completion.chunk") == null);
+
+    try posix.raise(.TERM);
+    t.join();
+    try testing.expectEqual(@as(u8, 0), x.code);
+}

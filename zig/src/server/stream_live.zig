@@ -13,6 +13,8 @@ pub const Gone = struct {
     every_ns: i96 = 0,
     /// When supplied, no keepalive bytes are sent until the response open has completed.
     opened: ?*const bool = null,
+    /// TF_SSE_KEEPALIVE_DELTA=1 on a direct chat stream: keepalives are empty content deltas (keepalive_delta.zig)
+    delta: bool = false,
     pub fn check(g: Gone) bool {
         return g.conn.peerGone();
     }
