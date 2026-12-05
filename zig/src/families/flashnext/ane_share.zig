@@ -64,8 +64,7 @@ fn layer(ctx_any: *anyopaque, thread: usize, layer_index: usize) !ane.Program {
     return ane.Program.init(mil, weights.bytes);
 }
 
-/// The first `cols` output rows of a `bits`/`group` affine weight ([n][k], codes a little-endian
-/// bitstream, w = s*q + b as qmmw_nax's dequantw), as fp16 [cols][k].
+/// The first `cols` rows of a `bits`/`group` affine weight (w = s*q + b as qmmw_nax dequantw), fp16 [cols][k].
 fn dequant(w: []const fz.Buf, cols: usize, k: usize, bits: u32, group: u32, out: []f16) !void {
     if (cols % 64 != 0 or out.len != cols * k or bits == 0 or group == 0 or k % group != 0) return error.BadAneShare;
     const WPR = k * bits / 8; // bytes a row
