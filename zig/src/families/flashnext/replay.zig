@@ -56,7 +56,8 @@ pub const Entry = struct { fd: platform.c.fd_t, at: usize, len: usize };
 pub const Variant = struct { inputs: [][]const u8, outputs: [][]const u8, meta: [][]const u8, pipe: mtl.Pipeline, file: []const u8 = "", name: []const u8 = "", text: []const u8 = "" };
 pub const Site = struct { v: *Variant, grid: mtl.Size, tg: mtl.Size };
 
-pub const glue_source = @import("replay_glue_source.zig").text(@import("replay_glue_source.zig").geometry(s));
+const glue_src = @import("replay_glue_source.zig");
+pub const glue_source = glue_src.text(glue_src.geometry(s));
 
 /// Routed and shared experts at full width (FZ_XNEW=1): a 6-bit group read as six aligned words, 16 lanes a gate/up...
 const xnew_source = @import("replay_expert_source.zig").text;
@@ -163,3 +164,7 @@ test "chunk rows shrink only past the trained window" {
 }
 
 pub const vision_memory = @import("vision_memory.zig");
+
+test "glue source's served geometry is the active shape row's" {
+    try std.testing.expectEqualDeep(glue_src.served, glue_src.geometry(s));
+}

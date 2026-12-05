@@ -247,8 +247,3 @@ test "Flash Next shape: the 35B row carries the issue's geometry and differs onl
     try std.testing.expectEqual(@as(usize, 2368), b.attnRow());
     try std.testing.expectEqual(@as(usize, 1027), b.selectorIndex());
 }
-
-test "Flash Next shape: the glue source's served geometry is the active row's" {
-    const glue = @import("replay_glue_source.zig");
-    try std.testing.expectEqualDeep(glue.served, glue.geometry(active));
-}

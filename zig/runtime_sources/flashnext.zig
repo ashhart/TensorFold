@@ -37,7 +37,7 @@ pub fn add(s: *Set) !void {
             if (std.mem.count(u8, file.text, from) == 1) try s.raw("flashnext-prompt", "gdn-last-state", try @import("../src/families/flashnext/gdn_source.zig").last(s.a, file.text));
         }
     }
-    try s.raw("flashnext", "glue", @import("../src/families/flashnext/replay_glue_source.zig").text);
+    try s.raw("flashnext", "glue", @import("../src/families/flashnext/replay_glue_source.zig").served_text);
     try s.raw("flashnext", "verdict", @import("../src/families/flashnext/verdict.zig").source);
     try s.raw("flashnext", "tree", tree.source);
     try s.raw("flashnext", "gate", @import("../src/families/flashnext/gate.zig").source);

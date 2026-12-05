@@ -53,6 +53,8 @@ pub fn geometry(comptime s: anytype) Geometry {
 }
 
 /// The launch-table shader source for a geometry.
+pub const served_text: []const u8 = text(served);
+
 pub fn text(comptime g: Geometry) []const u8 {
     if (comptime !std.math.isPowerOfTwo(g.kv_row) or !std.math.isPowerOfTwo(g.head_dim))
         @compileError("fz_kv_write derives its row and lane from power-of-two strides");
