@@ -49,7 +49,7 @@ pub const Spec = struct {
 pub const Start = union(enum) { queued: json.Value, full: []const u8, closed, unavailable: []const u8 };
 /// A delete's verdict: the job existed and is gone from every later read.
 pub const Deleted = enum { deleted, not_found };
-/// What the store holds now: retained artifact bytes, finished jobs and queued work.
+/// What the store holds now: allocated artifact bytes (retained or pinned), finished jobs and queued work.
 pub const Stats = struct { bytes: usize, retained: usize, active: usize, running: usize };
 /// A retained clip with a pin count: the job owns one pin until release, a download adds one.
 pub const Artifact = struct {
@@ -68,13 +68,16 @@ pub const Artifact = struct {
         a.pins += 1;
     }
 
-    pub fn unpin(a: *Artifact) void {
+    /// Drops one pin; the final one frees the clip and returns its length so the store can uncharge it.
+    pub fn unpin(a: *Artifact) usize {
         std.debug.assert(a.pins > 0);
         a.pins -= 1;
-        if (a.pins != 0) return;
+        if (a.pins != 0) return 0;
         const gpa = a.gpa;
+        const len = a.bytes.len;
         gpa.free(a.bytes);
         gpa.destroy(a);
+        return len;
     }
 };
 
