@@ -168,6 +168,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN4_EXPERT_BLOCKS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0, also when blank: Qwen4's batched TFP6 expert kernels and one-thread router; 1 runs the expert blocks before M5 and the one-threadgroup router)" },
     .{ .name = "TF_QWEN4_EXPERT_BLOCKS_CHECK", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 0; with TF_QWEN4_EXPERT_BLOCKS=1, 1 runs both Qwen4 TFP6 expert paths and logs the words that differ)" },
     .{ .name = "TF_QWEN4_PROFILE", .scope = .metal, .kind = .u64, .forms = "a whole decode-token count (default 0, off; 1 reports every 64 tokens)" },
+    .{ .name = "TF_QWEN4_PROFILE", .scope = .metal, .also = .cuda, .kind = .u64, .forms = "a whole decode-token count (default 0, off; 1 reports every 64 tokens)" },
     .{ .name = "TF_PLE_READAHEAD", .scope = .metal, .also = .cuda, .kind = .flag, .forms = "0 or 1 (0 stops advising Qwen4 PLE rows' pages ahead of the reads; default 1)" },
     .{ .name = "TF_Q27_COPY_ROWS", .scope = .metal, .kind = .u32, .forms = "a whole number from 0 to 4294967295 (0 disables copied rows)" },
     .{ .name = "TF_Q27_KV_GROW", .scope = .metal, .kind = .u32, .multiple = 16, .blank_default = false, .forms = "0 (off, the default) or a row count that is a multiple of 16, at most 4294967280" },
