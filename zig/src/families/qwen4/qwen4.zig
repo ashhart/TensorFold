@@ -14,6 +14,7 @@ pub const serve_context = @import("serve_context.zig");
 pub const lane_snapshots = @import("lane_snapshots.zig");
 pub const lanes_adapter = @import("lanes_adapter.zig");
 pub const engine = @import("engine.zig");
+pub const profile = @import("profile.zig");
 pub const cuda_draw = @import("cuda_draw.zig");
 pub const metal_draw = @import("metal_draw.zig");
 pub const metal_tfq6 = @import("metal_tfq6.zig");
@@ -76,6 +77,7 @@ test {
     _ = @import("state_test.zig");
     _ = @import("batch_state_test.zig");
     _ = @import("engine_test.zig");
+    _ = @import("profile_test.zig");
     _ = @import("numeric_engine_test.zig");
     _ = @import("numeric_lanes_test.zig");
     _ = @import("device_gate_test.zig");
