@@ -374,3 +374,80 @@ test "scale tiles follow row0 and k0 into a second 128-wide block, in every laye
     }
     try t.expect(seen[0] > 0 and seen[1] > 0);
 }
+
+/// lane_small with a Markov rank the lane's bf16 layout takes (a whole group of inputs).
+const draft_small = lane_small ++ [_]edit.Edit{.{ "dspark_markov_rank", "64" }};
+
+test "a draft layer's names follow the target's: model.mtp.{j}. for layer c.layers + j" {
+    const x = try written(&draft_small);
+    defer done(x);
+    const c = x.f.config;
+    var buf: [96]u8 = undefined;
+    try t.expectEqualStrings("model.layers.3.self_attn.", try pack.at(&buf, &c, 3, "self_attn."));
+    try t.expectEqualStrings("model.mtp.0.self_attn.", try pack.at(&buf, &c, c.layers, "self_attn."));
+    try t.expectEqualStrings("model.mtp.1.mlp_hyper_connection.", try pack.at(&buf, &c, c.layers + 1, "mlp_hyper_connection."));
+}
+
+test "a draft layer's attention packs as an HCA layer's from model.mtp.{j}., without a compressor" {
+    const x = try written(&draft_small);
+    defer done(x);
+    const a = x.arena.allocator();
+    const c = x.f.config;
+    const h = c.hca;
+    const hidden: usize = c.hidden;
+    const hd: usize = h.head_dim;
+    const ql: usize = h.q_lora;
+    const grouped: usize = @as(usize, h.o_groups) * h.o_lora;
+    const got = try pack.hca(a, &x.f.ck, &c, c.layers + 1);
+    const pre = "model.mtp.1.self_attn.";
+    try expectFp8(try want(a, pre ++ "linear_q_down_proj.weight", ql, hidden, 0, ql, 0, hidden), got.q_down);
+    try expectFp8(try want(a, pre ++ "linear_kv_proj.weight", hd, hidden, 0, hd, 0, hidden), got.kv);
+    for (got.wb, 0..) |half, i| try expectFp8(try want(a, pre ++ "o_proj.weight", hidden, grouped, 0, hidden, i * grouped / 2, grouped / 2), half);
+    try t.expectEqualSlices(f32, try widened(a, try bf16Of(a, pre ++ "kv_layernorm.weight", &.{hd})), got.kv_norm);
+    try t.expect(got.ckv.len == 0 and got.c_norm.len == 0 and got.ape.len == 0);
+    // planted: the target's HCA layer 0 is another tensor
+    const target = try pack.hca(a, &x.f.ck, &c, 0);
+    try t.expect(!std.mem.eql(u8, target.kv.codes, got.kv.codes));
+}
+
+test "the draft's first layer folds its attention side's stream blocks as layer 0 does; its later layers do not" {
+    const x = try written(&draft_small);
+    defer done(x);
+    const a = x.arena.allocator();
+    const c = x.f.config;
+    const s: usize = c.hc.streams;
+    const wide = s * c.hidden;
+    const first = try pack.hyper(a, &x.f.ck, &c, c.layers, .attention);
+    try t.expectEqual(first.fnw.len / wide * c.hidden, first.fnb.len);
+    for (0..first.fnw.len / wide) |m| for (0..c.hidden) |d| {
+        var acc: f32 = 0;
+        for (0..s) |j| acc += first.fnw[m * wide + j * c.hidden + d];
+        try t.expectEqual(acc, first.fnb[m * c.hidden + d]);
+    };
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(try bf16Of(a, "model.mtp.0.input_layernorm.weight", &.{c.hidden})), first.norm);
+    try t.expectEqual(@as(usize, 0), (try pack.hyper(a, &x.f.ck, &c, c.layers + 1, .attention)).fnb.len);
+    try t.expectEqual(@as(usize, 0), (try pack.hyper(a, &x.f.ck, &c, c.layers, .mlp)).fnb.len);
+}
+
+test "the draft's ends: the taps' projection, the Markov head's w1 turned by token and w2 in the lane's layout" {
+    const x = try written(&draft_small);
+    defer done(x);
+    const a = x.arena.allocator();
+    const c = x.f.config;
+    const hidden: usize = c.hidden;
+    const v: usize = c.vocab;
+    const r: usize = c.dspark.rank;
+    const taps: usize = c.dspark.taps_n;
+    const e = try pack.draftEnds(a, &x.f.ck, &c);
+    try expectFp8(try want(a, "model.mtp.feature_projection.weight", hidden, taps * hidden, 0, hidden, 0, taps * hidden), e.proj);
+    try t.expectEqualSlices(f32, try widened(a, try bf16Of(a, "model.mtp.feature_norm.weight", &.{hidden})), e.proj_norm);
+    try t.expectEqualSlices(f32, try widened(a, try bf16Of(a, "model.mtp.norm.weight", &.{hidden})), e.norm);
+    const w1 = try bf16Of(a, "model.mtp.markov_head.markov_w1.weight", &.{ r, v });
+    for (0..v) |tok| for (0..r) |i| try t.expectEqual(w1[i * v + tok], e.w1[tok * r + i]);
+    const w2 = try a.alloc(u16, fp8.padded(v) * r);
+    cuda.qmmf.packBf16(w2, try bf16Of(a, "model.mtp.markov_head.markov_w2.weight", &.{ v, r }), v, r);
+    try t.expectEqualSlices(u16, w2, e.w2);
+    try t.expectEqualSlices(u8, std.mem.sliceAsBytes(try bf16Of(a, "model.mtp.confidence_head.projection.weight", &.{ 1, hidden + r })), e.confidence);
+    const target = try pack.ends(a, &x.f.ck, &c);
+    try t.expect(!std.mem.eql(f32, target.fold_fnw, e.fold_fnw)); // planted: the target's fold is another tensor
+}

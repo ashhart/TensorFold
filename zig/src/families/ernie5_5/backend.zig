@@ -21,6 +21,8 @@ const Lane = struct {
     fill: ?usize = 0, // the prompt rows fed while its pass runs; null once the prompt is in
     last: DeviceBuffer, // fp32 [vocab]: the last fed row's MultiMax logits
     rule: ?DeviceBuffer = null, // cuda.sample.Rule; null: greedy
+    tap: ?DeviceBuffer = null, // with a drafter's taps: a window's rows (the last verify's, or the prompt's last)
+    held: struct { start: u64 = 0, rows: u64 = 0 } = .{}, // the positions `tap` holds
 };
 
 pub const Ernie = struct {
@@ -37,6 +39,7 @@ pub const Ernie = struct {
     host16: []u16,
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
+    fed: ?*Stream = null, // the stream whose prompt rows the model's taps hold (none after a verify)
 
     pub fn init(gpa: std.mem.Allocator, m: *model.Model, max_streams: u32) !Ernie {
         const v: usize = m.w.config.vocab;
@@ -70,7 +73,7 @@ pub const Ernie = struct {
         return .{ .ptr = x, .vtable = &vtable };
     }
 
-    const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .cancel_prefill = cancelPrefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true };
+    const vtable: be.Backend.VTable = .{ .prefill = prefill, .prefill_step = prefillStep, .cancel_prefill = cancelPrefill, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features, .prefill_features = prefillFeatures };
 
     /// The round loop's facts: no draft head, windows of the lane core's copies, each stream its own round.
     pub fn facts(x: *const Ernie) lanes.Model {
@@ -85,6 +88,7 @@ pub const Ernie = struct {
         x.m.close(&l.st);
         l.last.free();
         if (l.rule) |*r| r.free();
+        if (l.tap) |*t| t.free();
     }
 
     /// The model's last logits into the lane's own row (the model's are overwritten by the next stream's feed).
@@ -139,6 +143,8 @@ pub const Ernie = struct {
         errdefer l.last.free();
         if (cuda.sample.ruleFor(s.sampling)) |r| l.rule = try DeviceBuffer.fromHost(x.m.d, std.mem.asBytes(&r));
         errdefer if (l.rule) |*r| r.free();
+        if (x.m.taps) |t| l.tap = try DeviceBuffer.alloc(x.m.d, model.window_rows * t.rowBytes());
+        errdefer if (l.tap) |*t| t.free();
         try x.lanes.put(x.gpa, s, l);
         const lp = x.lanes.getPtr(s).?;
         if (s.reuse.saved) |p| x.restoreKept(s, lp, @ptrCast(@alignCast(p)));
@@ -175,12 +181,15 @@ pub const Ernie = struct {
             s.keepInterruptedPrefill(@intCast(at));
             return error.Cancelled;
         }
-        var end = @min(p.len, at + (if (max_rows == 0) x.m.rows else max_rows));
+        const step: usize = if (max_rows == 0) x.m.rows else max_rows;
+        // with a drafter's taps, a step is one call: the model holds its rows' taps until the next call
+        var end = @min(p.len, at + if (x.m.taps != null) @min(step, x.m.rows) else step);
         for (s.reuse.marks) |mk| if (mk > at and mk < end) {
             end = mk; // the pass cuts a chunk at each mark
             break;
         };
         try x.m.feed(&l.st, p[at..end]);
+        x.fed = s;
         s.fill_at.store(@intCast(end), .monotonic);
         if (s.reuse.hook) |hk| if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null) {
             try x.m.s.synchronize();
@@ -191,9 +200,20 @@ pub const Ernie = struct {
             return false;
         }
         try x.keepLast(l);
+        try x.holdTaps(l, p.len - 1, 1); // the prompt's last row: the drafter asks for it at the first draft
         l.len = p.len;
         l.fill = null;
         return true;
+    }
+
+    /// The model's taps of positions [start, start + n) into the lane's rows (the next call overwrites the model's).
+    fn holdTaps(x: *Ernie, l: *Lane, start: u64, n: usize) !void {
+        const t = x.m.taps orelse return;
+        const src = t.row(@intCast(start)) orelse return error.RowsNotHeld;
+        const w = n * t.rowBytes();
+        const p: cuda.abi.Memcpy2D = .{ .src = src, .src_pitch = w, .dst = l.tap.?.ptr, .dst_pitch = w, .width = w, .height = 1 };
+        try x.m.d.check(x.m.d.api.cuMemcpy2DAsync_v2(&p, x.m.s.handle), "cuMemcpy2DAsync");
+        l.held = .{ .start = start, .rows = n };
     }
 
     fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
@@ -249,6 +269,8 @@ pub const Ernie = struct {
             ids[0] = w.pending;
             @memcpy(ids[1..n], w.tokens);
             try x.m.feedWindow(&l.st, ids[0..n]);
+            x.fed = null;
+            try x.holdTaps(l, l.len, n);
             l.len += n;
             l.verified = n;
             @memcpy(o.drafts, w.tokens);
@@ -270,9 +292,56 @@ pub const Ernie = struct {
         }
         for (windows, paths) |w, path| {
             const l = x.lanes.getPtr(w.stream).?;
+            // the kept rows' taps stay
+            if (l.held.start == l.len - l.verified) l.held.rows = @min(l.held.rows, path.len);
             l.len -= l.verified - path.len;
             try x.m.rewind(&l.st, @intCast(l.len));
             l.verified = 0;
+        }
+    }
+
+    /// A drafter's taps from here on (model.tap), before any stream opens: each lane then holds a window of them.
+    fn prepareFeatures(ptr: *anyopaque, taps: []const u32) anyerror!void {
+        const x = self(ptr);
+        if (x.m.taps == null and x.lanes.count() > 0) return error.StreamsOpen;
+        try x.m.tap(taps);
+    }
+
+    /// Taps of rows [start, start + count): the lane's window, else the model's of this stream's last prompt call.
+    fn features(ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+        const x = self(ptr);
+        const t = x.m.taps orelse return error.TapsNotPrepared;
+        if (!t.same(taps)) return error.TapsNotPrepared;
+        const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
+        const rb = t.rowBytes();
+        const view: be.Features = .{ .buffer = 0, .rows = count, .row_bytes = @intCast(rb), .space = .device, .dtype = .bf16 };
+        if (count == 0) return error.RowsNotHeld;
+        if (start >= l.held.start and start + count <= l.held.start + l.held.rows) {
+            var v = view;
+            v.buffer, v.offset = .{ l.tap.?.ptr, (start - l.held.start) * rb };
+            return v;
+        }
+        if (x.fed == s) if (t.row(@intCast(start))) |row| if (start + count <= t.start + t.rows) {
+            var v = view;
+            v.buffer = row;
+            return v;
+        };
+        return error.RowsNotHeld;
+    }
+
+    /// The prompt's pass, a call a chunk, each chunk's taps to `sink` as the call makes them.
+    fn prefillFeatures(ptr: *anyopaque, s: *Stream, taps: []const u32, sink: be.FeatureSink) anyerror!void {
+        const x = self(ptr);
+        const t = x.m.taps orelse return error.TapsNotPrepared;
+        if (!t.same(taps)) return error.TapsNotPrepared;
+        const l = try x.opening(s);
+        errdefer release(x, s);
+        while (true) {
+            const at = l.fill.?;
+            const done = try x.chunk(s, l, 0);
+            const end = if (done) s.prompt().len else l.fill.?;
+            try sink.take(sink.ptr, s, try features(x, s, taps, at, @intCast(end - at)), at);
+            if (done) return;
         }
     }
 

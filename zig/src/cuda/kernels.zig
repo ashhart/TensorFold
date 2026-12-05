@@ -134,6 +134,7 @@ pub const ernie5_5_mhc: []const u8 = if (available) &Blob("fatbin_ernie5_5_mhc")
 pub const ernie5_5_hca: []const u8 = if (available) &Blob("fatbin_ernie5_5_hca").bytes else &.{};
 pub const ernie5_5_hca_attn: []const u8 = if (available) &Blob("fatbin_ernie5_5_hca_attn").bytes else &.{};
 pub const ernie5_5_moe: []const u8 = if (available) &Blob("fatbin_ernie5_5_moe").bytes else &.{};
+pub const ernie5_5_dspark: []const u8 = if (available) &Blob("fatbin_ernie5_5_dspark").bytes else &.{};
 pub const inkling2_rows: []const u8 = if (available) &Blob("fatbin_inkling2_rows").bytes else &.{};
 pub const inkling2_dspark: []const u8 = if (available) &Blob("fatbin_inkling2_dspark").bytes else &.{};
 pub const inkling2_dflash2: []const u8 = if (available) &Blob("fatbin_inkling2_dflash2").bytes else &.{};

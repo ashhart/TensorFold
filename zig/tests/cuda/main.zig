@@ -291,6 +291,9 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "ernie5_5-model")) return @import("ernie5_5_model.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-decode")) return @import("ernie5_5_decode.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-window")) return @import("ernie5_5_window.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "ernie5_5-taps")) return @import("ernie5_5_taps.zig").run(gpu);
+    if (std.mem.eql(u8, cmd, "ernie5_5-dspark")) return @import("ernie5_5_dspark.zig").run(gpu, if (rest.len > 0) rest[0] else null);
+    if (std.mem.eql(u8, cmd, "ernie5_5-drafted")) return @import("ernie5_5_drafted.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "ernie5_5-tp")) return @import("ernie5_5_tp.zig").run(gpu, try arg(rest, 0), try std.fmt.parseInt(c_int, try arg(rest, 1), 10), try std.fmt.parseInt(c_int, try arg(rest, 2), 10));
     if (std.mem.eql(u8, cmd, "ernie5_5-long")) return @import("ernie5_5_long.zig").run(gpu, try arg(rest, 0), try std.fmt.parseInt(usize, try arg(rest, 1), 10));
     if (std.mem.eql(u8, cmd, "ernie5_5-moe")) return @import("contract_ernie5_5_moe.zig").run(gpu);

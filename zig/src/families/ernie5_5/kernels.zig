@@ -5,6 +5,7 @@ const index_cuda = @import("cuda_index.zig");
 const mhc_cuda = @import("cuda_mhc.zig");
 const head_cuda = @import("cuda_head.zig");
 const moe_cuda = @import("cuda_moe.zig");
+const dspark_cuda = @import("cuda_dspark.zig");
 
 /// The modules the blocks launch from.
 pub const Kernels = struct {
@@ -25,6 +26,7 @@ pub const Kernels = struct {
     mx: cuda.experts.Mxfp4Experts,
     experts: cuda.Module, // the plan's kernels
     router: cuda.grouped.Router,
+    dsp: dspark_cuda.Dspark,
 
     pub fn load(d: *const cuda.Driver, sm: u32) !Kernels {
         var k: Kernels = undefined;
@@ -60,11 +62,14 @@ pub const Kernels = struct {
         errdefer k.mx.unload();
         k.experts = try cuda.Module.load(d, cuda.kernels.experts);
         errdefer k.experts.unload();
+        errdefer k.experts.unload();
         k.router = try cuda.grouped.Router.resolve(k.experts);
+        k.dsp = try dspark_cuda.Dspark.load(d);
         return k;
     }
 
     pub fn unload(k: *Kernels) void {
+        k.dsp.unload();
         k.experts.unload();
         k.mx.unload();
         k.glue.unload();

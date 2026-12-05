@@ -9,6 +9,7 @@ const weights = @import("weights.zig");
 const model = @import("model.zig");
 const backend = @import("backend.zig");
 const snap = @import("snap.zig");
+const drafter = @import("drafter.zig");
 const Paging = @import("pages.zig").Paging;
 
 pub const model_type = "ernie5_5_moe";
@@ -18,8 +19,8 @@ pub const max_segments: u32 = 1;
 /// A prompt chunk's rows (the model's `rows`), the store's grid for a call's HCA rings.
 pub const prompt_rows: u32 = 256;
 pub const window_rows: u32 = model.window_rows;
-pub const takes_drafter = false;
-pub const drafter_refusal = "--drafter: ERNIE 5.5 on CUDA loads no external drafter; serve without --drafter (copied drafts need none)";
+/// --drafter names the checkpoint's folder: its bundled DSpark draft (model.mtp.*), as Inkling 2's (#5346).
+pub const takes_drafter = true;
 pub const explains_open = true;
 
 pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false };
@@ -113,6 +114,31 @@ pub fn kvPool(ptr: *anyopaque) ?kv.Source {
     return null;
 }
 
+pub const OpenedDrafter = struct {
+    drafter: lanes.drafter.Drafter,
+    ctx: *anyopaque,
+    close: *const fn (*anyopaque) void,
+    reserve: *const fn (*anyopaque, u32) anyerror!void,
+};
+
+/// The bundled draft from `dir` (the checkpoint's folder) on the loaded model; the lane core then asks for its taps.
+pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
+    const own = of(ptr);
+    if (own.w.draft != null) return error.DSparkAlreadyAttached;
+    try own.w.loadDraft(io, own.m.d, dir);
+    const d = try drafter.Drafter.init(gpa, &own.m);
+    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n] });
+    return .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter };
+}
+
+fn closeDrafter(ptr: *anyopaque) void {
+    const d: *drafter.Drafter = @ptrCast(@alignCast(ptr));
+    d.deinit();
+}
+
+/// The backend's own stream count holds the drafter's contexts, opened a stream at a time.
+fn reserveDrafter(_: *anyopaque, _: u32) anyerror!void {}
+
 fn target(ptr: *anyopaque) *backend.Ernie {
     return @ptrCast(@alignCast(ptr));
 }
@@ -143,7 +169,9 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Quant => "ERNIE 5.5 on CUDA reads FP8 E4M3 in 128x128 blocks with MXFP4 routed experts (the FP4 release)",
         error.PromptTooLong, error.StoreFull => "the prompt and its reply exceed this server's context window: shorten it or lower max_tokens",
         error.LaneMemory, error.NoFreeSlot => "every stream's pages are in use: retry when a stream finishes",
-        error.NoDraftHead => "ERNIE 5.5 on CUDA drafts by copying (no draft head is loaded)",
+        error.NoDraftHead => "ERNIE 5.5 on CUDA drafts by copying unless --drafter names the checkpoint's folder (its bundled DSpark)",
+        error.DSparkAlreadyAttached => "ERNIE 5.5's bundled DSpark draft is attached once",
+        error.DraftShape => "the bundled DSpark draft needs a block of at most 7 rows and the target's MoE",
         error.NonFiniteLogits => "the model's logits were not finite for this request",
         else => null,
     };
