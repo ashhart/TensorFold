@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `tensorfold device` fits a Qwen4 pack by the bytes it holds in GPU memory, so the Qwen4-35B-A3B TFQ packs read as fitting on a 64 GB Mac (#6477)
+
 - Fix zig_cache_restat --prune global cache root, parallelize CPU contract and AOT prefill sweeps, and shard slow host test suites (#6402).
 
 - server: POST /v1/slide/consolidate drops its body before refusing without --slide (#6459). Thanks to @leo-dcfa.
