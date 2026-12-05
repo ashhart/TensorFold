@@ -11,6 +11,9 @@ const edits = [_]ernie.load.config_edit.Edit{
     .{ "dspark_target_layer_ids", "[2]" },
 };
 const dir = ".zig-cache/tmp/ernie5_5-model";
+/// The same layers on 64 experts: the router's kernel reads the release's 512, so the model refuses them.
+const few = edits ++ [_]ernie.load.config_edit.Edit{.{ "n_routed_experts", "64" }};
+const few_dir = ".zig-cache/tmp/ernie5_5-model-few";
 /// The prompt, the draws, every step's and prompt row's logits, for the float64 reference (ernie5_5_ref_model.py).
 const out_file = ".zig-cache/tmp/ernie5_5-model.out";
 /// A prompt past 2,176 positions, where DSA's top 2,048 starts to choose, and the tokens drawn after it.
@@ -129,6 +132,22 @@ pub fn run(gpu: check.Gpu) !void {
     defer k.unload();
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
+    {
+        // planted: a router other than the release's, refused before a row runs
+        cwd.deleteTree(gpu.io, few_dir) catch {};
+        defer cwd.deleteTree(gpu.io, few_dir) catch {};
+        var small = try cwd.createDirPathOpen(gpu.io, few_dir, .{});
+        try ernie.load.fixture.write(gpu.gpa, gpu.io, small, try ernie.load.config_edit.edited(a, &few), false);
+        small.close(gpu.io);
+        var wf = try ernie.weights.load(gpu.gpa, gpu.io, gpu.d, few_dir, null);
+        defer wf.deinit();
+        if (ernie.model.Model.init(gpu.gpa, gpu.d, s, &wf, &k, rows, positions, false)) |bad| {
+            var x = bad;
+            x.deinit();
+            try check.expect(false, "ernie5_5-model: a model on 64 experts opened, its router reading 512", .{});
+        } else |e| try check.expect(e == error.RouteShape, "ernie5_5-model: on 64 experts: {s}", .{@errorName(e)});
+        check.pass("ernie5_5-model: a folder on 64 experts refused (RouteShape: the router reads the release's 512)", .{});
+    }
     var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, false);
     defer m.deinit();
     // two virtual ranks on the same weights: attention and the feed-forward split as at world 2
