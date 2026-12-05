@@ -1049,8 +1049,10 @@ min(seq, 128) positions up to seq - 1, then -1, as vLLM-ERNIE's `merge_swa_topk`
 with the count of entries a row. The lists must be the host's (`ernie5_5/window.zig`) to the byte, and every row's
 entries, rows told a negative count or one past k included, are rows below seq that ascend to seq - 1 with its picks
 below the window, from a decode row at the first position and deep in context, across seq = 128 and seq = k + 128,
-to prompt chunks and the 1M context's last rows (`ernie5_5-index`; two controls: every row taking all k picks, and
-the window's oldest position dropped).
+to prompt chunks and the 1M context's last rows. Given a stream's page table, the same lists name each position as its
+row on the pool's pages (`window.onPages`: its page's id times the rows a page id steps over, plus its row in the
+page), checked on shuffled ids none of which is 0 (`ernie5_5-index`; three controls: every row taking all k picks,
+the window's oldest position dropped, and the page table ignored).
 
 CUDA also checks ERNIE 5.5's mHC pre side (`ernie5_5/mhc.cu`, `tf_ernie55_mhc_pre`): a row's 24 mixes of its 4 bf16
 streams with fn's float32 rows (a thread's 64 terms in one fma chain, then the warps' butterflies), times ERNIE's mix
