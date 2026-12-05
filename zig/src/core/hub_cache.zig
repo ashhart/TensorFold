@@ -1,6 +1,4 @@
-//! The Hugging Face cache on disk: where checkpoints live and how a spec resolves to one.
-//! The CLI (`cli/hub.zig`) and the native server's model argument (`server/hub.zig`)
-//! share this walk so they accept and refuse the same names.
+//! The Hugging Face cache on disk; cli/hub.zig and server/hub.zig share this walk so they refuse the same names.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
