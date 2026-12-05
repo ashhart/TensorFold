@@ -1,0 +1,504 @@
+<!doctype html>
+<!-- TensorFold Myelin: bioluminescent live GPU kernel evolution command center, dual Decode/Prefill TPS curves, roofline radar & live A/B shootout. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>TensorFold · Myelin</title>
+<style>
+  :root {
+    --bg: #07090d; --bg2: #0c1017; --panel: #10151e; --panel2: #151c28; --line: #1f2938; --line2: #2b384d;
+    --text: #eef3fa; --muted: #8b98ae; --dim: #546074;
+    --accent: #2ef2a2; --accent2: #0fd188; --accent-bg: rgba(46, 242, 162, .11); --accent-glow: rgba(46, 242, 162, .22);
+    --cyan: #38d6ff; --cyan-bg: rgba(56, 214, 255, .11); --cyan-glow: rgba(56, 214, 255, .20);
+    --violet: #b67dff; --violet-bg: rgba(182, 125, 255, .13);
+    --warm: #ffbe46; --warm-bg: rgba(255, 190, 70, .13);
+    --hot: #ff6b6b; --hot-bg: rgba(255, 107, 107, .13);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, -apple-system, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--text); font: 13.5px/1.45 var(--sans);
+    background:
+      radial-gradient(900px 420px at 14% -8%, rgba(46, 242, 162, .085), transparent 60%),
+      radial-gradient(820px 380px at 86% -10%, rgba(56, 214, 255, .075), transparent 60%),
+      var(--bg);
+    min-height: 100vh;
+  }
+  header {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 12px 24px; background: rgba(7, 9, 13, .82); backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; flex-wrap: wrap; }
+  .beacon {
+    position: relative; width: 11px; height: 11px; border-radius: 50%; background: var(--dim);
+    transition: background .25s;
+  }
+  .beacon.myelin { background: var(--accent); box-shadow: 0 0 14px var(--accent); }
+  .beacon.myelin::after {
+    content: ""; position: absolute; inset: -4px; border-radius: 50%;
+    border: 1.5px solid var(--accent); opacity: 0; animation: ping 2.1s cubic-bezier(0, 0, .2, 1) infinite;
+  }
+  .beacon.base { background: var(--warm); box-shadow: 0 0 12px var(--warm); }
+  @keyframes ping { 0% { transform: scale(.7); opacity: .75; } 80%, 100% { transform: scale(2.1); opacity: 0; } }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: .02em; }
+  .brand h1 span {
+    background: linear-gradient(95deg, var(--accent), var(--cyan));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .chip {
+    font: 11.5px/1 var(--mono); color: var(--muted);
+    padding: 6px 10px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line);
+  }
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .seg {
+    display: inline-flex; padding: 3px; border-radius: 9px;
+    background: var(--panel); border: 1px solid var(--line);
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted); font: 650 12px/1 var(--sans);
+    padding: 7px 13px; border-radius: 6px; cursor: pointer; transition: all .15s;
+  }
+  .seg button.active.myelin {
+    background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #04150e;
+    box-shadow: 0 0 18px rgba(46, 242, 162, .32);
+  }
+  .seg button.active.base { background: var(--warm); color: #1b1203; box-shadow: 0 0 14px rgba(255, 190, 70, .28); }
+  .btn {
+    border: 1px solid var(--line2); background: var(--panel); color: var(--text);
+    font: 600 12px/1 var(--sans); padding: 8px 13px; border-radius: 8px; cursor: pointer;
+    transition: all .15s;
+  }
+  .btn:hover { border-color: var(--cyan); background: var(--panel2); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.shoot {
+    border-color: rgba(56, 214, 255, .45);
+    background: linear-gradient(135deg, rgba(46, 242, 162, .14), rgba(56, 214, 255, .14));
+    color: var(--text);
+  }
+  .btn.shoot:hover { border-color: var(--accent); box-shadow: 0 0 18px rgba(46, 242, 162, .22); }
+  .btn.danger:hover { border-color: var(--hot); color: var(--hot); }
+
+  main { max-width: 1360px; margin: 0 auto; padding: 16px 24px 44px; }
+
+  .pulsebar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 9px 14px; margin-bottom: 14px; border-radius: 10px;
+    background: linear-gradient(90deg, rgba(46, 242, 162, .07), rgba(16, 21, 30, .92) 42%, rgba(56, 214, 255, .06));
+    border: 1px solid var(--line); font: 12px/1.3 var(--mono);
+  }
+  .pulse-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .pulse-tag {
+    font: 700 10px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase;
+    padding: 4px 7px; border-radius: 5px; background: var(--accent-bg); color: var(--accent);
+    border: 1px solid rgba(46, 242, 162, .3); flex: 0 0 auto;
+  }
+  .pulse-msg { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pulse-stats { display: flex; gap: 14px; color: var(--muted); flex-wrap: wrap; font-size: 11.5px; }
+  .pulse-stats b { color: var(--text); font-weight: 650; }
+
+  .banner, .verdict {
+    display: none; margin-bottom: 14px; padding: 14px 16px; border-radius: 11px; font-size: 13px;
+  }
+  .banner { background: var(--warm-bg); border: 1px solid rgba(255, 190, 70, .4); }
+  .banner code { font-family: var(--mono); background: var(--panel); padding: 2px 6px; border-radius: 4px; }
+  .verdict {
+    background: linear-gradient(135deg, rgba(46, 242, 162, .10), rgba(56, 214, 255, .08));
+    border: 1px solid rgba(46, 242, 162, .4);
+    font: 13px/1.5 var(--sans);
+  }
+  .verdict .vgrid { display: flex; gap: 22px; flex-wrap: wrap; align-items: center; margin-top: 6px; font-family: var(--mono); }
+  .verdict .vbig { font-size: 19px; font-weight: 750; color: var(--accent); }
+
+  .heroes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  @media (max-width: 980px) { .heroes { grid-template-columns: 1fr; } }
+  .hero {
+    position: relative; overflow: hidden; border-radius: 14px; padding: 18px 20px 16px;
+    background: linear-gradient(180deg, rgba(21, 28, 40, .92), rgba(16, 21, 30, .96));
+    border: 1px solid var(--line);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+  }
+  .hero::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: .7;
+  }
+  .hero.cyan::before { background: linear-gradient(90deg, transparent, var(--cyan), transparent); }
+  .hero.mix::before { background: linear-gradient(90deg, var(--accent), var(--cyan), var(--violet)); opacity: .85; }
+  .hero .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .hero .lbl { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .11em; color: var(--muted); }
+  .delta {
+    font: 700 11.5px/1 var(--mono); padding: 4px 8px; border-radius: 99px;
+    background: var(--panel2); color: var(--muted); border: 1px solid var(--line2);
+  }
+  .delta.up { background: var(--accent-bg); color: var(--accent); border-color: rgba(46, 242, 162, .4); }
+  .delta.cyan { background: var(--cyan-bg); color: var(--cyan); border-color: rgba(56, 214, 255, .4); }
+  .hero .big {
+    display: flex; align-items: baseline; gap: 8px; margin-top: 8px;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero .num {
+    font-size: 40px; font-weight: 800; letter-spacing: -.03em; line-height: 1.05;
+    background: linear-gradient(120deg, #ffffff 10%, var(--accent) 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .hero.cyan .num { background: linear-gradient(120deg, #ffffff 10%, var(--cyan) 100%); -webkit-background-clip: text; background-clip: text; }
+  .hero.base-mode .num { background: linear-gradient(120deg, #fff5dc 10%, var(--warm) 100%); -webkit-background-clip: text; background-clip: text; }
+  .hero .unit { font: 600 13px/1 var(--mono); color: var(--muted); }
+  .hero .meta {
+    display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px;
+    font: 12px/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .hero .meta b { color: var(--text); font-weight: 650; }
+  .sheath {
+    height: 6px; border-radius: 99px; background: #192231; margin-top: 11px; overflow: hidden;
+  }
+  .sheath i {
+    display: block; height: 100%; border-radius: 99px;
+    background: linear-gradient(90deg, var(--accent2), var(--accent), var(--cyan));
+    box-shadow: 0 0 12px var(--accent-glow); transition: width .45s ease;
+  }
+
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  @media (max-width: 980px) { .charts { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 13px; overflow: hidden;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, .24);
+  }
+  .phead {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 15px; border-bottom: 1px solid var(--line); background: var(--panel2);
+  }
+  .phead h2 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .10em; color: var(--muted); font-weight: 700; }
+  .phead .meta { font: 11.5px/1 var(--mono); color: var(--muted); }
+  .chartwrap { padding: 12px 14px 10px; }
+  canvas.plot { display: block; width: 100%; height: 224px; }
+  .legend { display: flex; gap: 16px; font-size: 11.5px; color: var(--muted); margin-top: 6px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 11px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+
+  .midgrid { display: grid; grid-template-columns: 1fr; gap: 14px; margin-top: 14px; }
+  .feed { max-height: 220px; overflow-y: auto; padding: 8px 14px; font: 12px/1.55 var(--mono); }
+  .ev { display: flex; gap: 9px; padding: 5px 0; border-bottom: 1px solid rgba(31, 41, 56, .6); align-items: baseline; }
+  .ev:last-child { border-bottom: 0; }
+  .ev .t { color: var(--dim); font-size: 11px; flex: 0 0 auto; }
+  .tag {
+    flex: 0 0 auto; font: 700 10px/1 var(--mono); padding: 3px 7px; border-radius: 5px;
+    letter-spacing: .05em; text-transform: uppercase;
+  }
+  .tag.promoted, .tag.cached { background: var(--accent-bg); color: var(--accent); border: 1px solid rgba(46, 242, 162, .28); }
+  .tag.transfer { background: var(--cyan-bg); color: var(--cyan); border: 1px solid rgba(56, 214, 255, .35); }
+  .tag.breed { background: var(--violet-bg); color: var(--violet); border: 1px solid rgba(182, 125, 255, .35); }
+  .tag.forage { background: linear-gradient(135deg, rgba(182, 125, 255, .2), rgba(56, 214, 255, .16)); color: #d5b4ff; border: 1px solid rgba(182, 125, 255, .48); }
+  .btn.cont-on { border-color: rgba(182, 125, 255, .55); background: linear-gradient(135deg, rgba(182, 125, 255, .18), rgba(46, 242, 162, .14)); color: #f3ebff; }
+  .btn.cont-on:hover { border-color: var(--violet); box-shadow: 0 0 16px rgba(182, 125, 255, .28); }
+  .btn.fuel-on { border-color: rgba(255, 190, 70, .6); background: rgba(255, 190, 70, .18); color: #ffe8b0; }
+  .orgwrap { position: relative; padding: 8px 10px 6px; background: radial-gradient(720px 200px at 50% 48%, rgba(46, 242, 162, .05), transparent 72%), var(--bg); }
+  canvas.org { display: block; width: 100%; height: 248px; }
+  canvas.roof { display: block; width: 100%; height: 236px; }
+  .hwbar { display: flex; gap: 16px; flex-wrap: wrap; padding: 10px 18px; border-bottom: 1px solid var(--line); background: rgba(16,21,30,.96); font: 11.5px/1 var(--mono); color: var(--muted); }
+  .hwbar b { color: var(--text); }
+  .hwbar .good { color: var(--accent); }
+  .orgtip { position: absolute; left: 16px; bottom: 12px; display: none; align-items: center; gap: 12px; flex-wrap: wrap; padding: 7px 12px; border-radius: 9px; background: rgba(12, 16, 24, .92); border: 1px solid var(--line2); font: 11.5px/1 var(--mono); color: var(--muted); pointer-events: none; backdrop-filter: blur(8px); }
+  .orgtip b { color: var(--text); }
+  .ftabs { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+  .ftab { border: 1px solid var(--line2); background: var(--bg2); color: var(--muted); font: 650 10.5px/1 var(--mono); padding: 4px 9px; border-radius: 6px; cursor: pointer; }
+  .ftab.on { color: var(--accent); border-color: rgba(46, 242, 162, .5); background: var(--accent-bg); }
+  .lineage { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--bg2); font: 11.5px/1.3 var(--mono); }
+  .lstep { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--panel); color: var(--muted); }
+  .lstep.win { border-color: rgba(46, 242, 162, .45); color: var(--text); background: var(--accent-bg); }
+  .lstep b { color: var(--accent); }
+  .tag.compiled, .tag.discovered { background: rgba(90, 167, 232, .12); color: #7ec4ff; }
+  .tag.policy, .tag.mode_change { background: var(--warm-bg); color: var(--warm); }
+  .tag.rejected, .tag.reset { background: rgba(139, 152, 174, .12); color: var(--muted); }
+  .ev .m { color: var(--text); word-break: break-word; }
+
+  .section { margin-top: 14px; }
+  .twrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 700; background: var(--panel2); }
+  tr:last-child td { border-bottom: 0; }
+  tr:hover td { background: rgba(25, 34, 49, .55); }
+  .role { font-weight: 700; color: var(--text); }
+  .phase {
+    display: inline-block; margin-left: 6px; font: 700 9.5px/1 var(--mono); padding: 3px 6px;
+    border-radius: 4px; text-transform: uppercase;
+  }
+  .phase.decode { background: var(--accent-bg); color: var(--accent); }
+  .phase.prefill { background: var(--cyan-bg); color: var(--cyan); }
+  .genes { display: inline-flex; gap: 4px; flex-wrap: wrap; max-width: 230px; }
+  .gene {
+    font: 650 11px/1 var(--mono); padding: 3px 6px; border-radius: 5px;
+    background: var(--bg2); border: 1px solid var(--line2); color: var(--muted);
+  }
+  .gene.hot { border-color: rgba(46, 242, 162, .45); color: var(--accent); background: var(--accent-bg); }
+  .gene.tile { border-color: rgba(56, 214, 255, .45); color: var(--cyan); background: var(--cyan-bg); }
+  .gene.sk { border-color: rgba(182, 125, 255, .45); color: var(--violet); background: var(--violet-bg); }
+  .bwcell { min-width: 164px; }
+  .bwbar { height: 6px; border-radius: 99px; background: #1a2434; overflow: hidden; margin-top: 5px; }
+  .bwbar i {
+    display: block; height: 100%; border-radius: 99px;
+    background: linear-gradient(90deg, var(--accent2), var(--accent)); transition: width .4s;
+  }
+  .bwbar i.warm { background: linear-gradient(90deg, #e59922, var(--warm)); }
+  .bwbar i.hot { background: linear-gradient(90deg, #d94c4c, var(--hot)); }
+  .gain { font: 750 12.5px/1 var(--mono); color: var(--muted); }
+  .gain.pos { color: var(--accent); text-shadow: 0 0 12px rgba(46, 242, 162, .25); }
+  .pill { font: 700 10px/1 var(--mono); padding: 4px 8px; border-radius: 99px; background: var(--panel2); color: var(--muted); border: 1px solid var(--line2); letter-spacing: .04em; }
+  .pill.ok { color: var(--accent); border-color: rgba(46, 242, 162, .42); background: var(--accent-bg); }
+  .pill.busy { color: var(--cyan); border-color: rgba(56, 214, 255, .45); background: var(--cyan-bg); }
+  .pill.forage { color: var(--violet); border-color: rgba(182, 125, 255, .5); background: var(--violet-bg); }
+  .pill.proven { color: #ffe08a; border-color: rgba(255, 210, 96, .55); background: rgba(255, 190, 70, .16); }
+  .genmeta { display: block; margin-top: 4px; font: 10.5px/1 var(--mono); color: var(--muted); }
+  .inspect {
+    font: 650 11px/1 var(--sans); padding: 6px 10px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line2); background: var(--panel2); color: var(--text); transition: all .15s;
+  }
+  .inspect:hover { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 12px rgba(46, 242, 162, .18); }
+  .empty { padding: 28px 16px; text-align: center; color: var(--muted); }
+  dialog {
+    width: min(960px, 94vw); max-height: 86vh; padding: 0; border-radius: 14px;
+    border: 1px solid var(--line2); background: var(--panel); color: var(--text);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, .7);
+  }
+  dialog::backdrop { background: rgba(3, 5, 9, .72); backdrop-filter: blur(6px); }
+  .mhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 18px; border-bottom: 1px solid var(--line); background: var(--panel2); }
+  .mhead b { font-size: 14px; }
+  .mcode { margin: 0; padding: 16px 18px; overflow: auto; max-height: 70vh; font: 12px/1.6 var(--mono); background: var(--bg); color: #dce7f7; tab-size: 4; }
+  .edbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 18px; border-bottom: 1px solid var(--line); background: var(--bg2); font: 12px/1 var(--mono); color: var(--muted); }
+  .edinput { background: var(--panel); color: var(--text); border: 1px solid var(--line2); border-radius: 6px; padding: 5px 8px; font: 11.5px/1.2 var(--mono); }
+  .edres { display: none; padding: 10px 18px; border-bottom: 1px solid var(--line); font: 12px/1.4 var(--mono); }
+  .edres.ok { background: rgba(46,242,162,.12); color: var(--accent); }
+  .edres.warn { background: var(--warm-bg); color: var(--warm); }
+  .edres.bad { background: rgba(255,107,107,.14); color: var(--hot); }
+  .edlog { margin: 7px 0 0; padding: 8px 10px; border-radius: 6px; background: rgba(7,9,13,.85); color: #ffb3b3; font: 11px/1.4 var(--mono); white-space: pre-wrap; max-height: 110px; overflow: auto; }
+  .editor { width: 100%; min-height: 320px; border: 0; resize: vertical; outline: none; box-sizing: border-box; }
+  .profbar { display: flex; height: 14px; border-radius: 99px; overflow: hidden; background: #182130; border: 1px solid var(--line2); }
+  .profbar i { display: block; height: 100%; transition: width .35s; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="beacon" id="dot"></span>
+    <h1>TensorFold · <span>MYELIN</span></h1>
+    <span class="chip" id="hw">connecting…</span>
+  </div>
+  <div class="controls">
+    <div class="seg" role="group" aria-label="Live A/B Mode">
+      <button id="btnMyelin" onclick="setMode('myelin')">Myelin Live</button>
+      <button id="btnBase" onclick="setMode('baseline')">Baseline A/B</button>
+    </div>
+    <button class="btn cont-on" id="btnCont" onclick="toggleContinuous()">Continuous: ON</button>
+    <button class="btn" id="btnFuel" onclick="toggleFuel()">Fuel Evolution</button>
+    <button class="btn shoot" id="btnShoot" onclick="runShootout()">Run Live A/B Shootout</button>
+    <button class="btn" onclick="triggerStep()">Evolve Now</button>
+    <button class="btn" onclick="exportProof()">Export Proof</button>
+    <button class="btn danger" onclick="resetMyelin(false)">Reset</button>
+  </div>
+</header>
+
+<main>
+  <div class="pulsebar">
+    <div class="pulse-left">
+      <span class="pulse-tag" id="pulseTag">GEN 1</span>
+      <span class="pulse-msg" id="pulseMsg">Connecting to Myelin GPU runtime…</span>
+    </div>
+    <div class="pulse-stats">
+      <span>DNA <b id="pDna">0</b></span>
+      <span>0-ULP <b id="pExact">0/0</b></span>
+      <span>Transfers <b id="pTrans">0</b></span>
+      <span>Breeds <b id="pBreed">0</b></span>
+      <span>Forage <b id="pForage">0</b></span>
+      <span>Policy <b id="pPolicy">CB=4</b></span>
+      <span id="sseState">SSE…</span>
+    </div>
+  </div>
+
+  <div class="banner" id="banner"></div>
+  <div class="verdict" id="verdict"></div>
+
+  <div class="heroes">
+    <div class="hero" id="hDec">
+      <div class="top">
+        <span class="lbl">Decode Velocity</span>
+        <span class="delta" id="dDecDelta">waiting</span>
+      </div>
+      <div class="big"><span class="num" id="dDecNum">—</span><span class="unit">tok/s</span></div>
+      <div class="meta">
+        <span>Peak <b id="dDecPeak">—</b></span>
+        <span>Start <b id="dDecBase">—</b></span>
+        <span id="dDecMode">MYELIN</span>
+      </div>
+    </div>
+
+    <div class="hero cyan" id="hPre">
+      <div class="top">
+        <span class="lbl">Prefill Velocity</span>
+        <span class="delta" id="dPreDelta">waiting</span>
+      </div>
+      <div class="big"><span class="num" id="dPreNum">—</span><span class="unit">tok/s</span></div>
+      <div class="meta">
+        <span>Peak <b id="dPrePeak">—</b></span>
+        <span>Start <b id="dPreBase">—</b></span>
+        <span>Prompt chunks</span>
+      </div>
+    </div>
+
+    <div class="hero mix" id="hGain">
+      <div class="top">
+        <span class="lbl">Myelinated Silicon</span>
+        <span class="delta up" id="dExactBadge">0-ULP EXACT</span>
+      </div>
+      <div class="big"><span class="num" id="dGainNum">+0.0%</span><span class="unit" id="dPathCnt">0 / 0 pathways</span></div>
+      <div class="meta">
+        <span>Peak BW <b id="dPeakBw">—</b></span>
+        <span>Hot-Swaps <b id="dSwaps">0</b></span>
+        <span>Cache <b id="dCache">0</b></span>
+      </div>
+      <div class="sheath"><i id="kProg" style="width:0%"></i></div>
+    </div>
+  </div>
+
+  <div class="panel section">
+    <div class="phead">
+      <h2>Live Neural Synapse &amp; Silicon Flow Map</h2>
+      <span class="meta" id="orgMeta">Click any node to inspect lineage &amp; Metal 4</span>
+    </div>
+    <div class="orgwrap">
+      <canvas class="org" id="orgCanvas"></canvas>
+      <div class="orgtip" id="orgTip"></div>
+    </div>
+  </div>
+
+  <div class="panel section">
+    <div class="phead">
+      <h2>Live Apple Silicon Log-Log Roofline Model (Memory Wall vs. Tensor Peak)</h2>
+      <span class="meta">Amber hollow = Baseline → Neon dot = Myelinated GPU Kernel</span>
+    </div>
+    <div class="orgwrap">
+      <canvas class="roof" id="roofCanvas"></canvas>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div class="panel">
+      <div class="phead">
+        <h2>Decode Throughput Evolution (tok/s)</h2>
+        <span class="meta" id="decMeta">0 rounds</span>
+      </div>
+      <div class="chartwrap">
+        <canvas class="plot" id="decCurve"></canvas>
+        <div class="legend">
+          <span><i style="background:var(--accent)"></i>Myelin Live</span>
+          <span><i style="background:var(--warm)"></i>Baseline A/B</span>
+          <span><i style="background:rgba(46,242,162,.45)"></i>Kernel Hot-Swap</span>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="phead">
+        <h2>Prefill Throughput Evolution (tok/s)</h2>
+        <span class="meta" id="preMeta">0 chunks</span>
+      </div>
+      <div class="chartwrap">
+        <canvas class="plot" id="preCurve"></canvas>
+        <div class="legend">
+          <span><i style="background:var(--cyan)"></i>Myelin Prefill</span>
+          <span><i style="background:var(--warm)"></i>Baseline A/B</span>
+          <span><i style="background:rgba(56,214,255,.45)"></i>Peak Prefill</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel midgrid">
+    <div class="phead">
+      <h2>Live Neural Mutation, Crossover &amp; Transfer Stream</h2>
+      <div class="ftabs" id="ftabs">
+        <button class="ftab on" onclick="setFilter('all')">All</button>
+        <button class="ftab" onclick="setFilter('wins')">Breakthroughs</button>
+        <button class="ftab" onclick="setFilter('genetics')">Transfer &amp; Breed</button>
+        <button class="ftab" onclick="setFilter('forage')">Forage</button>
+      </div>
+    </div>
+    <div class="feed" id="feed"><div class="empty">Send a prompt or hit <b>Fuel Evolution</b> to watch Metal 4 kernels synthesize, cross-breed, and hot-swap live.</div></div>
+  </div>
+
+  <div class="panel section">
+    <div class="phead">
+      <h2>Weight-Read Roofline Radar</h2>
+      <span class="meta" id="radarMeta">0 pathways tracked</span>
+    </div>
+    <div class="twrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Weight Pathway</th>
+            <th>Shape &amp; Footprint</th>
+            <th>Traffic</th>
+            <th>Active Kernel DNA</th>
+            <th>Silicon Roofline</th>
+            <th>Latency</th>
+            <th>Gain</th>
+            <th>State</th>
+            <th>Shader</th>
+          </tr>
+        </thead>
+        <tbody id="rows">
+          <tr><td colspan="9" class="empty">Waiting for live model inference traffic…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="panel section">
+    <div class="phead">
+      <h2>Full-Model Live GPU Profile &amp; Open Non-Matmul Kernels</h2>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span class="meta" id="profMeta">Auto-samples on decode #6</span>
+        <button class="inspect" onclick="armProfile()">Profile Next Token</button>
+      </div>
+    </div>
+    <div style="padding:12px 15px" id="profBody"><span class="meta">Run 1 token or click Profile Next Token to measure real Metal 4 GPU class breakdown.</span></div>
+    <div class="twrap">
+      <table>
+        <thead><tr><th>Open Kernel</th><th>Geometry</th><th>Calls</th><th>TGEM / Occ</th><th>Latency &amp; Gain</th><th>Witness Proof</th><th>Workbench</th></tr></thead>
+        <tbody id="openRows"><tr><td colspan="7" class="empty">Open non-matmul kernels appear automatically on first token.</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="panel section">
+    <div class="phead">
+      <h2>SHA-256 Hash-Chained Immutable Receipt Ledger</h2>
+      <div style="display:flex;gap:10px;align-items:center">
+        <span class="pill ok" id="rcBadge">CHAIN VERIFIED · 0 tx</span>
+        <span class="meta" id="rcHead"></span>
+      </div>
+    </div>
+  </div>
+</main>
+
+<dialog id="modal">
+  <div class="mhead">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b id="mTitle">Metal 4 Kernel</b> <span class="chip" id="mDna"></span> <span class="pill" id="mWitness"></span></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn" id="btnUndo" style="display:none" onclick="undoCurrent()">&lt;1ms Undo</button>
+      <button class="btn danger" id="btnRevert" style="display:none" onclick="rollbackCurrent()">Revert Baseline</button>
+      <button class="btn" onclick="copySource()">Copy</button>
+      <button class="btn" onclick="el('modal').close()">Close</button>
+    </div>
+  </div>
+  <div class="hwbar" id="mHwBar"></div>
+  <div class="lineage" id="mLineage"></div>
+  <div class="edbar">
+    <span>Tag: <input class="edinput" id="edLabel" value="CUSTOM_V1" maxlength="24"></span>
+    <label style="cursor:pointer"><input type="checkbox" id="edForce"> Install at parity if 0-ULP exact</label>
+    <button class="btn shoot" id="btnInject" onclick="injectCurrent()">Hot-Inject Live (~150ms)</button>
+  </div>
+  <div class="edres" id="edRes"></div>
+  <textarea class="mcode editor" id="mCode" spellcheck="false"></textarea>
+</dialog>

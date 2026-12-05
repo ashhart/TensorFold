@@ -31,6 +31,8 @@ const kv_slots = @import("kv_slots.zig");
 
 /// The host's hook for buffers a slot's K/V growth made.
 pub const Grown = struct { ctx: *anyopaque, added: *const fn (ctx: *anyopaque, buffers: []const mtl.Buffer) void };
+/// Optional --myelin hook tuning commit_every cadence and recording live round throughput.
+pub const MyelinRound = struct { ctx: *anyopaque, begin: *const fn (*anyopaque) u32, end: *const fn (*anyopaque, u32, bool, f64) void };
 
 const stage_planes = @import("stage_planes.zig");
 /// Whether `cb` failed on the GPU; its Metal error (out of memory, a timeout) is logged with `what` it ran.
@@ -100,6 +102,7 @@ pub const Runner = struct {
     reduce: ?forward.Reduce = null,
     /// The pair's head-seam picks (one u32 a row), required with `reduce`: unexchanged halves make the ranks diverge.
     picks: ?Ref = null,
+    myelin: ?MyelinRound = null,
 
     pub fn init(a: std.mem.Allocator, m: *Model, slots: u32, capacity: u32) !Runner {
         return initReady(a, m, slots, capacity, slots);
@@ -352,10 +355,13 @@ pub const Runner = struct {
         if (r.tail_from) |t0| r.model.frame.setTail(t0, @intCast(round.ids.len));
         const keys = @import("prompt_tail.zig").keysOnly(tail_facts);
         var stages = forward.Stages{ .model = r.model, .rows = @intCast(round.ids.len), .hooks = .{ .ptr = r, .gdn = gdnForward, .attention = attentionForward, .tap = if (r.capture_taps) tap else null, .keys = if (keys) prompt_tail.keysForward else null }, .head = head, .tail = r.tail, .images = placed.images, .reduce = r.reduce, .picks = r.picks, .tail_from = r.tail_from };
-        r.last_gpu_seconds = @import("core").segments.runCommitting(r.model.device, &.{r.passQueue(round.ids.len)}, r.model.config.layers, .concurrent, &stages, commit_every) catch |err| {
+        const tuned: usize = if (r.myelin) |mh| mh.begin(mh.ctx) else commit_every;
+        const every: usize = if (r.model.kernels.prompt or round.ids.len > 1) commit_every else tuned;
+        r.last_gpu_seconds = @import("core").segments.runCommitting(r.model.device, &.{r.passQueue(round.ids.len)}, r.model.config.layers, .concurrent, &stages, every) catch |err| {
             r.failed = true;
             return err;
         };
+        if (r.myelin) |mh| mh.end(mh.ctx, @intCast(round.ids.len), r.model.kernels.prompt, r.last_gpu_seconds);
         // A seam cannot fail while encoding: the transport reports it out of band, and a broken pair fails the round.
         if (r.reduce) |red| if (red.broken()) return r.fail(error.PairFailed);
         if (r.model.ane) |share| share.drain() catch |err| return r.fail(err);

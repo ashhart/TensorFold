@@ -21,6 +21,7 @@ const status = @import("status_routes.zig");
 const witness = @import("witness.zig");
 const memory = @import("memory_routes.zig");
 const slide = @import("slide.zig");
+const myelin_routes = @import("myelin.zig");
 const recall = @import("recall_routes.zig");
 const imprint = @import("imprint_routes.zig");
 const flush = @import("cache_flush.zig");
@@ -116,6 +117,13 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/load")) return @import("load_metrics.zig").get(srv, conn, a);
     if (std.mem.eql(u8, route, "/dashboard")) return status.dashboard(srv, conn, a);
     if (std.mem.eql(u8, route, "/stats")) return status.stats(srv, conn, a);
+    if (std.mem.eql(u8, route, "/myelin")) return myelin_routes.view(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/status")) return myelin_routes.status(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/events")) return myelin_routes.events(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/source")) return myelin_routes.source(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/receipts")) return myelin_routes.receipts(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/graph")) return myelin_routes.graph(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/export-pckg")) return myelin_routes.exportPckg(srv, conn, a);
     if (std.mem.eql(u8, route, "/slide")) return slide.view(srv, conn, a);
     if (std.mem.startsWith(u8, route, "/slide/")) return slide.script(srv, conn, a, route["/slide/".len..]);
     if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.graph(srv, conn, a);
@@ -151,6 +159,15 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, flush.path)) { // an admin action outside admission: it waits for requests, holding no slot
         return flush.post(srv, conn, a);
     }
+    if (std.mem.eql(u8, route, "/v1/myelin/mode")) return myelin_routes.mode(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/step")) return myelin_routes.step(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/reset")) return myelin_routes.reset(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/install")) return myelin_routes.install(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/uninstall")) return myelin_routes.uninstall(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/check")) return myelin_routes.check(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/profile")) return myelin_routes.profile(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/graph/inspect")) return myelin_routes.inspectGraph(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/myelin/graph/fuse")) return myelin_routes.fuseGraph(srv, conn, a);
     for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) return tokens.post(srv, conn, a, route);
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");

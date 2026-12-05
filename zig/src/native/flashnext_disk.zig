@@ -233,7 +233,7 @@ const PermitProbe = struct {
     }
 };
 
-test "Flash Next disk: the served window takes a state past the default permit whole" {
+test "Flash Next disk: the served window sizes the eviction allowance past the default permit" {
     const longest: u32 = 1 << 28; // eight row bytes per token: over 2 GiB
     var probe: PermitProbe = .{};
     var store = api.prompt_cache.Store.init(std.testing.allocator, probe.snapshots(), .{}, 8 << 30);
@@ -253,5 +253,6 @@ test "Flash Next disk: the served window takes a state past the default permit w
     }
     const whole = try rows.write.coldCharge(r, longest);
     try std.testing.expect(whole > 1 << 30);
-    try std.testing.expectEqual(@max(1 << 30, @min(whole, store.budget)), r.staging_bytes);
+    try std.testing.expectEqual(@as(u64, 1 << 30), r.staging_bytes); // the sliced cap stays bounded
+    try std.testing.expectEqual(@max(1 << 30, @min(whole, store.budget)), rows.write.slice.evictionAllowance(r));
 }
