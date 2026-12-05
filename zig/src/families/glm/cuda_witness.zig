@@ -24,9 +24,9 @@ const paths = .{
     .{ 8, "glm5_3-flash/cuda/tp8/exl3-4bpw/text" },
 };
 
-/// Before the load: the flag on rank 0; the loaded engine's drafting is checked after it (feature_excluded).
+/// Before the load: the flag on rank 0 of 2 or more; the engine's drafting is checked after it (feature_excluded).
 pub fn wanted(o: anytype) bool {
-    return o.execution_witness and o.rank == 0 and o.vision == null and o.drafter == null and o.glp == null and
+    return o.execution_witness and o.rank == 0 and o.tp > 1 and o.vision == null and o.drafter == null and o.glp == null and
         !o.slide and o.record == null and o.learn == null and !o.recall and (o.mtp_drafts orelse 0) == 0;
 }
 
@@ -48,6 +48,15 @@ pub fn uniformBits(gpa: std.mem.Allocator, config_json: []const u8) ?u32 {
     if (book != .string or !std.mem.eql(u8, book.string, "mcg")) return null;
     const bits = q.get("bits") orelse return null;
     return if (bits == .integer and bits.integer > 0 and bits.integer <= 8) @intCast(bits.integer) else null;
+}
+
+/// After the load: every routed expert's gate, up and down at 4 bits (8 half-bits), as the loader read their trellises.
+pub fn fourBitExperts(layers: anytype) bool {
+    for (layers) |l| switch (l.ffn) {
+        .moe => |m| if (m.exl3) |x| (if (x.uniform_gu != 8 or x.uniform_d != 8) return false) else return false,
+        else => {},
+    };
+    return true;
 }
 
 /// This rank's facts; a part it cannot read stays zero, and a zero boot or folder gives no witness.
