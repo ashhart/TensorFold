@@ -30,3 +30,18 @@ test "--handover: POSIX hosts keep it" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     try @import("handover.zig").platform();
 }
+
+test "--handover: learn daily budget parses independently in either flag order" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: cli.Usage = .{};
+    for ([_][]const []const u8{
+        &.{ "m", "--prompt-cache-disk=cache", "--handover", "--learn-daily-gib", "2.5" },
+        &.{ "m", "--prompt-cache-disk=cache", "--learn-daily-gib", "2.5", "--handover" },
+    }) |argv| {
+        const got = try cli.parse(a, argv, &u);
+        try std.testing.expect(got.handover);
+        try std.testing.expectEqual(@as(f64, 2.5), got.learn_daily_gib);
+    }
+}

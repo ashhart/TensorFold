@@ -54,6 +54,7 @@ const ByteText = struct {
 /// Copies the prompt the server submits, then finishes at once.
 const Capture = struct {
     prompt: []u32 = &.{},
+    failure_message: ?[]const u8 = null,
 
     fn engine(e: *@This()) api.Engine {
         return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
@@ -65,6 +66,10 @@ const Capture = struct {
 
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const e: *Capture = @ptrCast(@alignCast(ctx));
+        if (e.failure_message) |message| {
+            sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .failed, .message = message } });
+            return;
+        }
         std.testing.allocator.free(e.prompt);
         e.prompt = std.testing.allocator.dupe(u32, request.prompt) catch return error.Busy;
         sink.event(sink.ctx, id, &.{ .prefilled = 0 });
@@ -149,4 +154,13 @@ test "a completion prompt's boolean ids get a 400, nested or not" {
         try std.testing.expectEqual(@as(?u16, 400), try complete(&backend, prompt));
     }
     try std.testing.expectEqual(@as(usize, 0), backend.prompt.len);
+}
+
+test "handover-like engine text never changes an ordinary completion failure status" {
+    var backend: Capture = .{ .failure_message = "ordinary backend failure" };
+    defer std.testing.allocator.free(backend.prompt);
+    const normal = try complete(&backend, "[11,12,13]");
+    try std.testing.expectEqual(@as(?u16, 500), normal);
+    backend.failure_message = "handover_not_loaded_unrelated: backend annotation";
+    try std.testing.expectEqual(normal, try complete(&backend, "[11,12,13]"));
 }

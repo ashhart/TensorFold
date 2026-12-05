@@ -331,7 +331,7 @@ pub const LaneHost = struct {
         if (job.started and job.delivered > 0 and job.request.max_tokens > 0 and
             !job.request.background and !job.request.untaught and (reason == .stop or reason == .length))
             if (job.request.usage) |u| u.done(u.ctx, job.stream.pocket_usage);
-        emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message } });
+        emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message, .failure_code = if (reason == .failed and job.handover_refused) .handover_not_loaded else null } });
         if (job.started) {
             if (s.grammar) |g| g.deinit(h.gpa);
             s.deinit(h.gpa);
@@ -508,6 +508,12 @@ pub const LaneHost = struct {
     pub fn words(h: *const LaneHost, e: anyerror) []const u8 {
         const x = h.explain orelse return @errorName(e);
         return x.text(x.ctx, e) orelse @errorName(e);
+    }
+
+    /// A missing or lost handed-over state fails with its typed cause, never a fresh-prefill fallback.
+    pub fn dropHandover(h: *LaneHost, job: *Job, message: []const u8) bool {
+        job.handover_refused = true;
+        return h.drop(job, message);
     }
 
     pub fn drop(h: *LaneHost, job: *Job, message: []const u8) bool {
