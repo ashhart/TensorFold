@@ -1,6 +1,5 @@
 //! The valid forms of each environment setting and the number each reads as; environment_test.zig checks every row.
 const std = @import("std");
-
 pub const Case = struct { name: []const u8, raw: []const u8, n: u64 };
 pub const valid = [_]Case{
     .{ .name = "TF_X_PROBE_CACHE_DIR", .raw = "cache/fixture tables", .n = 0 },
@@ -14,6 +13,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_X_DRAFT_ATTN_KV", .raw = "1", .n = 1 },
     .{ .name = "TF_CANONICAL_ROPE", .raw = "0", .n = 0 },
     .{ .name = "TF_CANONICAL_ROPE", .raw = "1", .n = 1 },
+    .{ .name = "TF_X3_COPY_CAP", .raw = "0", .n = 0 },
+    .{ .name = "TF_X3_COPY_CAP", .raw = "8", .n = 8 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "0", .n = 0 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "0", .n = 0 },
@@ -208,7 +209,6 @@ pub const valid = [_]Case{
     .{ .name = "TF_Q27_POCKET_OFF", .raw = "all", .n = 0 },
     .{ .name = "TENSORFOLD_MEMORY_RESERVE_GIB", .raw = "1", .n = 4607182418800017408 },
     .{ .name = "TENSORFOLD_HIP_MEMORY_LIMIT_GB", .raw = "2", .n = 4611686018427387904 },
-
     .{ .name = "TF_MTP_DRAFTS", .raw = "4294967295", .n = std.math.maxInt(u32) },
     .{ .name = "TF_DSPINE_WINDOW", .raw = "16", .n = 16 },
     .{ .name = "TF_DSPINE_WINDOW", .raw = "4096", .n = 4096 },
