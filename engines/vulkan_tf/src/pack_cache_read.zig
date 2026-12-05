@@ -20,6 +20,14 @@ const cacheFilePath = owner.cacheFilePath;
 const validateMapped = owner.validateMapped;
 const PackCache = owner.PackCache;
 
+pub const intel_vendor_id: u32 = 0x8086;
+
+// Route pack cache loads to streaming when zero-copy host-pointer import is unavailable or unsafe.
+pub fn shouldUseStreamingCache(is_win: bool, force_zero_copy: bool, caps: gpu.DeviceCaps) bool {
+    if (force_zero_copy) return false;
+    return is_win or !caps.is_uma or !caps.has_ext_host_mem or caps.vendor_id == intel_vendor_id;
+}
+
 pub const Methods = struct {
     pub fn tryLoad(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, c: cfg_mod.ModelConfig, force_zero_copy: bool) ?PackCache {
         if (isDisabled()) return null;
@@ -38,7 +46,7 @@ pub const Methods = struct {
     }
 
     pub fn tryLoadPath(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64, force_zero_copy: bool) ?PackCache {
-        if (!force_zero_copy and (is_windows or !ctx.caps.is_uma or !ctx.caps.has_ext_host_mem)) {
+        if (shouldUseStreamingCache(is_windows, force_zero_copy, ctx.caps)) {
             return tryLoadPathStreaming(a, ctx, path, expected_fingerprint);
         }
         const mapped = os.mapFile(a, path) catch return null;
