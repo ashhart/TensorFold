@@ -9,15 +9,16 @@ const compare = @import("exact_compare.zig");
 const help =
     \\tf-qwen27-import MODEL IDS.json export AT OUT: this Mac's state after AT tokens, in hybrid_state's order, to OUT
     \\tf-qwen27-import MODEL IDS.json census FILE OUT.json: fresh vs imported state by section and position
-    \\tf-qwen27-import MODEL IDS.json import FILE exact|close: FILE restored, the rest prefilled, logits against fresh
-    \\tf-qwen27-import MODEL IDS.json link FILE exact|close: as import, FILE served and pulled over the fake MKVH link
-    \\tf-qwen27-import MODEL IDS.json remote URL,LINK exact|close: as import, the GB10 server's export pulled over LINK
+    \\tf-qwen27-import MODEL IDS.json import FILE exact: FILE restored, the rest prefilled, logits against fresh
+    \\tf-qwen27-import MODEL IDS.json link FILE exact: as import, FILE served and pulled over the fake MKVH link
+    \\tf-qwen27-import MODEL IDS.json remote URL,LINK exact: as import, the GB10 server's export pulled over LINK
     \\tf-qwen27-import MODEL IDS.json greedy N OUT.json: the prompt and this Mac's N-token greedy reply, for `tail`
     \\tf-qwen27-import MODEL IDS.json floor ROWS.bf16 N: this Mac's N steps against the GB10's `tail` rows
     \\tf-qwen27-import MODEL IDS.json time FILE -: stage times, this Mac alone against FILE restored, 32 decode steps each
     \\tf-qwen27-import MODEL IDS.json agree file:FILE|remote:URL,LINK N OUT.json: exact state, logit and token comparisons
     \\tf-qwen27-import MODEL PROMPTS.json multi DIR GEN: N streams alone, then restored from DIR/s<k>.tfhs, GEN tokens each
     \\                (DIR "-": the Mac-alone half only, a production control for another method's prompts)
+    \\                (import, link and remote: `close` is an alias of `exact`; every logit bit must match)
 ;
 
 pub fn read(a: std.mem.Allocator, r: *const q.decode_round.Runner, st: *q.snapshot.State) ![]u8 {
@@ -100,8 +101,6 @@ fn feedSlot(r: *q.decode_round.Runner, slot: u32, ids: []const u32, last: bool) 
     }
 }
 
-/// The most KL a restored state may cost at any of the steps: zeroed or swapped states cost far more (see the receipt).
-const close_kl = 0.02;
 const n_steps = 32;
 
 /// The state's bytes in this order must be exactly what this engine snapshots, or the geometry is not this model's.
@@ -142,7 +141,7 @@ pub fn readState(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
     return buf;
 }
 
-fn importState(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []const u32, path: []const u8, exact: bool, link: bool) !void {
+fn importState(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []const u32, path: []const u8, link: bool) !void {
     const file = try readState(a, io, path);
     defer a.free(file);
     if (file.len < @sizeOf(hs.Header)) return error.NotAHybridState;
@@ -163,11 +162,11 @@ fn importState(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids:
     try q.snapshot.restoreSlot(a, r, 0, null, st);
     try feed(r, ids[header.at..], true);
     const got = try steps(a, r, n_steps, want.toks); // the same reply fed through the restored state
-    return verdict(want.logits, got.logits, want.toks, header.at, ids.len - header.at, exact);
+    return verdict(want.logits, got.logits, want.toks, header.at, ids.len - header.at);
 }
 
-/// Every step's logits through the restored state against the Mac's own: bit-equal (exact) or within close_kl.
-fn verdict(want: []const []const f32, got: []const []const f32, toks: []const u32, at: u32, prefilled: usize, exact: bool) !void {
+/// Every step's logits through the restored state against the Mac's own, bit for bit, and the same first token.
+fn verdict(want: []const []const f32, got: []const []const f32, toks: []const u32, at: u32, prefilled: usize) !void {
     var same = true;
     var worst: f32 = 0;
     var d: f64 = 0; // the most KL at any step
@@ -186,12 +185,11 @@ fn verdict(want: []const []const f32, got: []const []const f32, toks: []const u3
     std.debug.print("RESULT import: restored {d} tokens, prefilled {d}; over {d} teacher-forced steps logits {s}, worst |diff| {d:.4}, KL max {e:.3} mean {e:.3} nats, top-1 {d} of {d}; first token {d} vs {d}\n", .{ at, prefilled, n_steps, if (same) "bit-equal" else "differ", worst, d, sum / n_steps, agree, n_steps, tg, tw });
     if (!same) return error.ImportNotExact;
     if (tw != tg) return error.ImportFirstTokenDiffers;
-    if (d > close_kl) return error.ImportTooFar;
-    std.debug.print("PASS import ({s})\n", .{if (exact) "exact" else "close: same first token, every step's KL within 0.02 nats"});
+    std.debug.print("PASS import (exact)\n", .{});
 }
 
 /// The real link: the GB10 server exports `ids` at the policy's cut, pulled over LINK and checked as `import` checks.
-fn remoteState(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []const u32, target: []const u8, dir: []const u8, exact: bool) !void {
+fn remoteState(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []const u32, target: []const u8, dir: []const u8) !void {
     const comma = std.mem.indexOfScalar(u8, target, ',') orelse return error.Usage;
     try r.reset(0);
     try feed(r, ids, true);
@@ -202,7 +200,7 @@ fn remoteState(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids:
     try q.snapshot.restoreSlot(a, r, 0, null, p.st);
     try feed(r, ids[p.at..], true);
     const got = try steps(a, r, n_steps, want.toks);
-    return verdict(want.logits, got.logits, want.toks, p.at, ids.len - p.at, exact);
+    return verdict(want.logits, got.logits, want.toks, p.at, ids.len - p.at);
 }
 
 /// The prompt and all but the last of the Mac's `n` greedy tokens, for the GB10's `tail` with k = n: the same n steps.
@@ -460,19 +458,17 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[3], "greedy")) return greedyTo(a, init.io, &h.runner, ids, try std.fmt.parseInt(usize, args[4], 10), args[5]);
     if (std.mem.eql(u8, args[3], "time")) return timeRun(a, init.io, &h.runner, ids, args[4]);
     if (std.mem.eql(u8, args[3], "floor")) return floor(a, init.io, &h.runner, ids, args[4], try std.fmt.parseInt(usize, args[5], 10));
-    if (std.mem.eql(u8, args[3], "import")) return importState(a, init.io, &h.runner, ids, args[4], std.mem.eql(u8, args[5], "exact"), false);
-    if (std.mem.eql(u8, args[3], "link")) return importState(a, init.io, &h.runner, ids, args[4], std.mem.eql(u8, args[5], "exact"), true);
-    if (std.mem.eql(u8, args[3], "remote")) return remoteState(a, init.io, &h.runner, ids, args[4], args[1], std.mem.eql(u8, args[5], "exact"));
+    if (std.mem.eql(u8, args[3], "import")) return importState(a, init.io, &h.runner, ids, args[4], false);
+    if (std.mem.eql(u8, args[3], "link")) return importState(a, init.io, &h.runner, ids, args[4], true);
+    if (std.mem.eql(u8, args[3], "remote")) return remoteState(a, init.io, &h.runner, ids, args[4], args[1]);
     std.debug.print("{s}", .{help});
     return error.Usage;
 }
 
-test "handoff comparison: every logit bit must match, even with equal tokens and the close argument" {
+test "handoff comparison: every logit bit must match, even with equal tokens (close is exact's alias)" {
     const row = [_]f32{ 3, 0.0 };
     const changed = [_]f32{ 3, -0.0 };
     const want = [_][]const f32{&row};
     const got = [_][]const f32{&changed};
-    for ([_]bool{ true, false }) |exact| {
-        try std.testing.expectError(error.ImportNotExact, verdict(&want, &got, &.{0}, 16, 1, exact));
-    }
+    try std.testing.expectError(error.ImportNotExact, verdict(&want, &got, &.{0}, 16, 1));
 }
