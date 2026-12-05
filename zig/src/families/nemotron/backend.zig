@@ -9,7 +9,7 @@ const st = @import("state.zig");
 const kv_pages = @import("kv_pages.zig");
 const kvp = @import("../../core/metal_kv_pages.zig");
 const lesson_route = @import("living").lesson_route;
-const layers = @import("layers.zig");
+const prompt_pages = @import("prompt_pages.zig");
 const mtp = @import("mtp.zig");
 const timing = @import("timing.zig");
 const tree = @import("tree.zig");
@@ -53,6 +53,7 @@ pub const Options = struct {
 };
 
 pub const Metal = struct {
+    pub const countUsage = @import("metal_usage.zig").chunk;
     gpa: std.mem.Allocator,
     m: *Model,
     o: Options,
@@ -62,6 +63,7 @@ pub const Metal = struct {
     head: ?mtp.Head = null,
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *st.Cache) = .empty,
     steps: @import("prefill_steps.zig").Steps = .{}, // prompt passes a chunk a call (prefill_step), by stream
+    passes: std.AutoHashMapUnmanaged(*lanes.Stream, prompt_pages.Pass) = .empty, // TF_KV_SHARE: open passes
     tokens: mtl.Buffer, // u32 [ring]: drawn tokens and host-fed ones
     prompt: mtl.Buffer, // u32 [capacity]
     fence: Fence,
@@ -78,6 +80,7 @@ pub const Metal = struct {
     last_ms: f64 = 0, // and of the last one
     masks: ?Masks = null, // structured output's bits (grammar.zig), made at the first structured request
     living: ?@import("adapters.zig").Sites = null, // the saved lessons' gated blocks, until a learner takes them
+    usage_enabled: bool = false,
     trace: bool = false, // TF_SLIDE_TRACE: each reply's lesson scores logged (dev)
     coop_split: bool = true, // TF_COOP_SPLIT as forward.zig resolves it at load: in, out and eh K slices a threadgroup
     residency: ?mtl.ResidencySet.Follow = null,
@@ -85,6 +88,8 @@ pub const Metal = struct {
     kv_tables: ?mtl.Buffer = null, // and every lane's page table
     kv_pages: ?*kvp.Pages = null, // the core pool over them: a stream leases a lane's pages when it opens
     kv_pipes: ?*kv_pages.Pipelines = null, // the paged twins (the model's kernels point at them)
+    prompts: ?@import("../../core/kv_prompts.zig").Prompts = null, // TF_KV_SHARE: the store keeping prompts as pages
+    pending: ?*const snapshot.Snap = null, // the store's resume, restored once the stream's lane adopts its pages
 
     pub fn init(gpa: std.mem.Allocator, m: *Model, given: Options) !*Metal {
         var o = given;
@@ -125,6 +130,7 @@ pub const Metal = struct {
         }
         self.caches.deinit(self.gpa);
         self.steps.at.deinit(self.gpa);
+        self.passes.deinit(self.gpa);
         kv_pages.detach(self);
         if (self.head) |*h| h.deinit();
         if (self.masks) |*m| m.deinit();
@@ -351,7 +357,8 @@ pub const Metal = struct {
             fills: []const Fill,
             first: u64,
             fn encode(j: @This(), b: *Metal, e: *fwd.Enc) !void {
-                const f = b.forward();
+                var f = b.forward();
+                f.serial_attention = @import("decode_attention.zig").enabled(b.m.device.tensorUnits(), b.m.config.bolt);
                 for (j.segs, j.fills) |g, x| {
                     const win = g.cache.windows[g.cache.wcur];
                     f.copyIds(e, b.tokens, slot(x.stage), win, 0, 1);
@@ -494,7 +501,7 @@ pub const Metal = struct {
         self.drain() catch {
             @import("prompt_flight.zig").forget(self, s);
         };
-        self.steps.forget(s); // a stream that left mid-pass no longer owns the prompt ids
+        self.steps.forget(prefill_metal.Ops{ .m = self }, s); // a stream left mid-pass owns no prompt ids, no pass
         if (self.caches.fetchRemove(s)) |kv| {
             kv.value.deinit(&self.pool);
             self.gpa.destroy(kv.value);

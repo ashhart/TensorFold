@@ -9,7 +9,9 @@ from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
 )
+from starlette.routing import Match
 
+from .server_body import JSONBodyLimit
 from .server_http import (
     LOGS_COOKIE,
     LOGS_STREAM,
@@ -24,7 +26,16 @@ from .server_http import (
 )
 
 
+def probes(endpoint):
+    """Mark a GET that can run a process or contact an engine or peer, including cached probes."""
+
+    endpoint.web_probes = True
+    return endpoint
+
+
 def install(_engine_key_given, allowed_hosts, app, logs_cookie, token, view_cookie, LOOPBACK_NAMES) -> None:
+    app.add_middleware(JSONBodyLimit)
+
     @app.middleware("http")
     async def _gate(request: Request, call_next):
 
@@ -34,20 +45,23 @@ def install(_engine_key_given, allowed_hosts, app, logs_cookie, token, view_cook
         if not token and host and host not in LOOPBACK_NAMES | {_host_of(h) for h in allowed_hosts or []}:
             return JSONResponse({"detail": f"this TensorFold Web answers on localhost only, not as {host!r}; start it with "
                                            "--token to reach it under another name"}, status_code=421)
-        # Reject cross-site changes by comparing Origin and the requested host, including the port.
+        # Probing reads have the same browser-origin boundary as writes, before any work or body buffering.
+        guarded = request.method in UNSAFE or (request.method in ("GET", "HEAD") and any(
+            getattr(getattr(route, "endpoint", None), "web_probes", False) and
+            route.matches(request.scope)[0] == Match.FULL for route in app.routes))
         origin = request.headers.get("origin")
         # An explicit engine-key header distinguishes an API tool from a cross-site browser form.
         if p.startswith("/engine/") and _engine_key_given(request):
             return await call_next(request)
-        if request.method in UNSAFE and origin == "null" and not token:
+        if guarded and origin == "null" and (not token or request.method in ("GET", "HEAD")):
             return JSONResponse({"detail": "a change from a page without an origin is refused"}, status_code=403)
-        if request.method in UNSAFE and origin and origin != "null":
+        if guarded and origin and origin != "null":
             o = urlsplit(origin)
             mine = {_site(request.headers.get(h, ""), o.scheme) for h in ("host", "x-forwarded-host")} - {None}
             allowed = {_site(h, o.scheme) for h in allowed_hosts or []}
             if _site(o.netloc, o.scheme) not in mine | allowed:
                 return JSONResponse({"detail": "a change from another site's page is refused"}, status_code=403)
-        if request.method in UNSAFE and request.headers.get("sec-fetch-site") == "cross-site":
+        if guarded and request.headers.get("sec-fetch-site") == "cross-site":
             return JSONResponse({"detail": "a change from another site's page is refused"}, status_code=403)
         if token and p.startswith(VIEW):
             # The fact graph uses a path-scoped cookie to protect its private data and scripts.

@@ -6,11 +6,13 @@ const cfg = @import("config.zig");
 const ck = @import("../../core/checkpoint_metal.zig");
 const shards = @import("../../core/checkpoint.zig");
 const frags = @import("../../core/frags.zig");
+const tfq5_metal = @import("../../core/tfq5_metal.zig");
+const tfq5_store = @import("../../core/tfq5_metal_store.zig");
 const weights = @import("weights.zig");
 const contracts = @import("contracts.zig");
 
-pub const glue_names = [_][:0]const u8{ "ll_embed", "ll_norm", "ll_add", "ll_add_norm", "ll_prep", "ll_silu_gu", "ll_decode_vec", "ll_merge_vec", "ll_argmax", "ll_matvec_1", "ll_matvec_2", "ll_matvec_4", "ll_matvec_8", "ll_matvec_16", "ll_matvec_32", "ll_q4_matvec_1", "ll_q4_matvec_2", "ll_q4_matvec_4", "ll_q4_matvec_8", "ll_q4_matvec_16", "ll_q4_matvec_32", "ll_q4_dequant" };
-pub const Glue = enum { embed, norm, add, add_norm, prep, silu_gu, decode_vec, merge_vec, argmax, matvec_1, matvec_2, matvec_4, matvec_8, matvec_16, matvec_32, q4_matvec_1, q4_matvec_2, q4_matvec_4, q4_matvec_8, q4_matvec_16, q4_matvec_32, q4_dequant };
+pub const glue_names = [_][:0]const u8{ "ll_embed", "ll_norm", "ll_add", "ll_add_norm", "ll_prep", "ll_silu_gu", "ll_decode_vec", "ll_merge_vec", "ll_argmax", "ll_matvec_1", "ll_matvec_2", "ll_matvec_4", "ll_matvec_8", "ll_matvec_16", "ll_matvec_32", "ll_q4_matvec_1", "ll_q4_matvec_2", "ll_q4_matvec_4", "ll_q4_matvec_8", "ll_q4_matvec_16", "ll_q4_matvec_32", "ll_q4_dequant", "ll_add_qkv_bias" };
+pub const Glue = enum { embed, norm, add, add_norm, prep, silu_gu, decode_vec, merge_vec, argmax, matvec_1, matvec_2, matvec_4, matvec_8, matvec_16, matvec_32, q4_matvec_1, q4_matvec_2, q4_matvec_4, q4_matvec_8, q4_matvec_16, q4_matvec_32, q4_dequant, add_qkv_bias };
 
 pub const Model = struct {
     gpa: std.mem.Allocator,
@@ -32,6 +34,9 @@ pub const Model = struct {
     shared_queue: bool,
     /// Qwen3 embeddings alone normalize each projected Q and K head before RoPE.
     head_norm: ?mtl.Pipeline = null,
+    /// Optional TFQ5 `.tffp5` shard store and Metal pipelines when serving a TFQ5 checkpoint.
+    tfq5_store: ?tfq5_store.Tfp5MetalStore = null,
+    tfq5_pipes: ?tfq5_metal.Pipelines = null,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         return loadOn(gpa, io, dir, null);
@@ -51,6 +56,8 @@ pub const Model = struct {
         m.gpa = gpa;
         m.config = config;
         m.head_norm = null;
+        m.tfq5_store = null;
+        m.tfq5_pipes = null;
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         // prompt chunks' GEMM and attention run on Metal 4 tensor units: an M5 or later
@@ -60,11 +67,24 @@ pub const Model = struct {
         errdefer if (!m.shared_queue) m.queue.deinit();
         m.checkpoint = ck.Checkpoint.init(gpa);
         errdefer m.checkpoint.deinit();
-        const files = try shards.shardFiles(gpa, io, dir);
+        const files = shards.shardFiles(gpa, io, dir) catch |err| blk: {
+            if (config.weights != .tfq5 or err != error.NoSafetensors) return err;
+            break :blk try anySafetensors(gpa, io, dir);
+        };
         defer shards.freeShardFiles(gpa, files);
         for (files) |path| try m.checkpoint.addFile(m.device, path, "");
-        m.weights = try read_weights(gpa, &m.checkpoint, &m.config);
-        errdefer m.weights.deinit(gpa);
+        if (config.weights == .tfq5) {
+            m.tfq5_store = try tfq5_store.Tfp5MetalStore.loadDir(gpa, io, m.device, dir);
+            m.tfq5_pipes = try tfq5_metal.Pipelines.load(gpa, m.device);
+            m.weights = try weights.loadTfq5(gpa, &m.checkpoint, &m.tfq5_store.?, &m.config);
+        } else {
+            m.weights = try read_weights(gpa, &m.checkpoint, &m.config);
+        }
+        errdefer {
+            m.weights.deinit(gpa);
+            if (m.tfq5_pipes) |*p| p.deinit();
+            if (m.tfq5_store) |*s| s.deinit();
+        }
         {
             const src = try contracts.glueSource(gpa);
             defer gpa.free(src);
@@ -116,6 +136,10 @@ pub const Model = struct {
         return m.glue[@backingInt(g)];
     }
 
+    pub fn residentBytes(m: *const Model) u64 {
+        return m.checkpoint.residentBytes() + if (m.tfq5_store) |*s| s.bytes else 0;
+    }
+
     pub fn deinit(m: *Model) void {
         if (m.head_norm) |p| p.deinit();
         m.inv.deinit();
@@ -124,9 +148,29 @@ pub const Model = struct {
         m.prompt_attn.deinit();
         for (m.glue) |p| p.deinit();
         m.weights.deinit(m.gpa);
+        if (m.tfq5_pipes) |*p| p.deinit();
+        if (m.tfq5_store) |*s| s.deinit();
         m.checkpoint.deinit();
         if (!m.shared_queue) m.queue.deinit();
         m.device.deinit();
         m.gpa.destroy(m);
     }
 };
+
+fn anySafetensors(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![][:0]u8 {
+    var names: std.ArrayList([:0]u8) = .empty;
+    errdefer {
+        for (names.items) |n| gpa.free(n);
+        names.deinit(gpa);
+    }
+    var d = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+    defer d.close(io);
+    var it = d.iterate();
+    while (try it.next(io)) |e| {
+        if (e.kind != .file and e.kind != .sym_link) continue;
+        if (!std.mem.endsWith(u8, e.name, ".safetensors")) continue;
+        try names.append(gpa, try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir, e.name }, 0));
+    }
+    if (names.items.len == 0) return error.NoSafetensors;
+    return names.toOwnedSlice(gpa);
+}

@@ -235,12 +235,13 @@ SECRET_PATTERNS = (re.compile(r"(?i)(bearer\s+)[^\s\"']+"), re.compile(r"(?i)((?
 def redact(text: str, secrets: list[str]) -> str:
     """Known secrets replaced by a mark, and anything that looks like a key or a bearer token too."""
 
-    for s in secrets:
-        if s and len(s) >= 6:
-            for form in (s, json.dumps(s)[1:-1]):        # as written, and as it reads inside a JSON string
-                text = text.replace(form, "[redacted]")
     for pat in SECRET_PATTERNS:
         text = pat.sub(lambda m: m.group(1) + "[redacted]" + ("@" if m.group(0).endswith("@") else ""), text)
+    forms = {form for s in secrets if s for form in (s, json.dumps(s)[1:-1])}
+    if forms:
+        # One pass, longest first: short or overlapping secrets never rewrite an earlier replacement mark.
+        pattern = r"\[redacted\]|" + "|".join(re.escape(s) for s in sorted(forms, key=lambda s: (-len(s), s)))
+        text = re.sub(pattern, lambda _: "[redacted]", text)
     return text
 
 
@@ -261,4 +262,14 @@ def report(*, checks: list[Check], machine: dict, info: dict, settings: dict, st
         "fleet": [{"name": p.get("name"), "url": p.get("url")} for p in peers],
         "usage": {"models": usage.get("models"), "last_served": usage.get("last_served"), "since": usage.get("since")},
     }
-    return json.loads(redact(json.dumps(doc), secrets))
+    def clean(value):
+        if isinstance(value, str):
+            return redact(value, secrets)
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        if isinstance(value, dict):
+            return {redact(k, secrets) if isinstance(k, str) else k: clean(v) for k, v in value.items()}
+        return value
+
+    # Redact strings before serialization: even a one-character quote or backslash must leave valid JSON.
+    return clean(doc)

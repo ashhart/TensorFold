@@ -96,6 +96,13 @@ pub const Caches = struct {
     }
 };
 
+/// fc's input columns a rank takes: 5 x hidden cut evenly, in whole 64-input groups (`qmmf.packBf16`'s k).
+pub fn fcCut(hidden: usize, world: usize) error{UnexpectedMiniMaxTensor}!usize {
+    const taps_in = 5 * hidden;
+    if (world == 0 or taps_in % world != 0 or taps_in / world % 64 != 0) return error.UnexpectedMiniMaxTensor;
+    return taps_in / world;
+}
+
 /// Loads the rank's share of dspark/ (beside the target's weights; uploads owned by `owner`).
 pub fn load(gpa: std.mem.Allocator, io: std.Io, tools: weights.Tools, dir: []const u8, target: *weights.Weights) !Weights {
     const c = try Config.read(gpa, io, dir);
@@ -111,8 +118,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, tools: weights.Tools, dir: []con
     var w: Weights = .{ .c = c, .fc = undefined, .hidden_norm = 0, .final_norm = 0, .w1 = 0, .w2 = 0 };
     // fc's inputs (5 x hidden) cut evenly by rank: each multiplies its share of the taps, the ranks sum
     const taps_in = 5 * h;
-    if (taps_in % s.world != 0) return error.UnexpectedMiniMaxTensor;
-    const cut = taps_in / s.world;
+    const cut = try fcCut(h, s.world);
     const klo = s.rank * cut;
     {
         const fc = try L.expect(prefix ++ "fc.weight", .{}, .bf16, &.{ h, taps_in });
@@ -316,6 +322,12 @@ pub const Drafter = struct {
         }
     }
 };
+
+test "fc cut: MiniMax-M3.1-Flash's 6144 cuts at every admitted world; a cut off the 64-input group is refused" {
+    for ([_]usize{ 1, 2, 3, 4, 5, 6, 8 }) |world| try std.testing.expectEqual(5 * 6144 / world, try fcCut(6144, world));
+    try std.testing.expectError(error.UnexpectedMiniMaxTensor, fcCut(6144, 7)); // not even
+    try std.testing.expectError(error.UnexpectedMiniMaxTensor, fcCut(768, 8)); // 480 columns: 7.5 groups
+}
 
 test "tap slots: the five tapped layers in order, -1 elsewhere" {
     const c = Config{};

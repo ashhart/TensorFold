@@ -340,3 +340,30 @@ const FailOnce = struct {
         of(ctx).child.rawFree(old, alignment, ra);
     }
 };
+
+test "security: prompt cache flush: a caller that may not flush is refused before a large body is read" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var e: Engine = .{};
+    const srv = try serve(e.engine(), null);
+    defer srv.deinit();
+    for ([_]usize{ 2, 100 * 1024 }) |size| {
+        const body = try a.alloc(u8, size);
+        @memset(body, ' ');
+        var wire: Wire = .{ .a = a };
+        var headers = [_]http.Header{.{ .name = "Content-Length", .value = try std.fmt.allocPrint(a, "{d}", .{size}) }};
+        var conn: http.Conn = .{ .fd = -1, .peer = "10.1.2.3", .buf = body, .end = size, .gpa = a, .version = "HTTP/1.1", .method = "POST", .path = flush.path, .headers = &headers, .write_hooks = .{ .ctx = &wire, .write = Wire.write }, .close = false };
+        routes.dispatch(srv, &conn, a);
+        try t.expect(std.mem.startsWith(u8, wire.bytes.items, "HTTP/1.1 403 "));
+        try t.expect(std.mem.indexOf(u8, wire.bytes.items, "loopback_only") != null);
+        if (size > http_body.unread_limit) {
+            try t.expectEqual(@as(usize, 0), conn.start); // main: all 100 KiB read before the refusal
+            try t.expect(conn.close); // its unread bytes never become a request
+        } else {
+            try t.expectEqual(size, conn.start); // a small body is taken, so the connection stays in step
+            try t.expect(!conn.close);
+        }
+    }
+    try t.expectEqual(@as(u32, 0), e.asks);
+}

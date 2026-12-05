@@ -27,6 +27,7 @@ pub const Suite = struct {
     pointwise_kernels: pointwise.Kernels,
     pointwise_cases: [pointwise.count]pointwise.Case = undefined,
     stream: cuda.Stream,
+    moe_suite: ?*@import("contract_qwen4_moe.zig").Suite = null,
     gdn_suite: ?*gdn.Suite = null,
     ple_suite: ?*ple.Suite = null,
     dense_suite: ?*dense.Suite = null,
@@ -35,6 +36,8 @@ pub const Suite = struct {
     qsa_select_suite: ?*qsa_select.Suite = null,
     qsa_attn_suite: ?*qsa_attn.Suite = null,
     pub fn open(self: *Suite, a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, out: *std.ArrayList(core.contract.gates.Kernel)) !void {
+        const moe = try @import("contract_qwen4_moe.zig").Suite.create(a, gpu, stream, out);
+        errdefer moe.destroy(a);
         const native = try gdn.Suite.create(a, gpu, stream, out);
         errdefer native.destroy(a);
         const lexical = try ple.Suite.create(a, gpu, stream, out);
@@ -50,6 +53,7 @@ pub const Suite = struct {
         const attention = try qsa_attn.Suite.create(a, gpu, stream, out);
         errdefer attention.destroy(a);
         try self.openImages(a, gpu, stream, cuda.kernels.qwen4_projection, cuda.kernels.qwen4_hc, out);
+        self.moe_suite = moe;
         self.gdn_suite = native;
         self.ple_suite = lexical;
         self.dense_suite = activation;
@@ -73,6 +77,7 @@ pub const Suite = struct {
     /// A failed drain retains the heap owner, cases and module until device teardown.
     pub fn destroy(self: *Suite, a: std.mem.Allocator) void {
         self.stream.synchronize() catch return;
+        if (self.moe_suite) |moe| moe.destroy(a);
         if (self.gdn_suite) |native| native.destroy(a);
         if (self.ple_suite) |lexical| lexical.destroy(a);
         if (self.dense_suite) |activation| activation.destroy(a);

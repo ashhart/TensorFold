@@ -46,6 +46,18 @@ pub fn nativeFp(gpa: std.mem.Allocator, k: Kernel, on: bool) Kernel {
     return out;
 }
 
+/// Whether `sms` leaves at least one of `ks` a real image: every target below every kernel's min_sm embeds nothing.
+pub fn anyImage(ks: []const Kernel, sms: []const u8) bool {
+    var it = std.mem.tokenizeScalar(u8, sms, ',');
+    while (it.next()) |sm| {
+        const n = Target.parse(sm).number;
+        for (ks) |k| {
+            if (n >= k.min_sm) return true;
+        }
+    }
+    return false;
+}
+
 /// The torch-op replacements' qualification flags (runs/006): no contraction, no flush to zero.
 const torch_ops = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false" };
 
@@ -106,6 +118,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "lane_gemv", .flags = &.{"-O3"} }, // ours: qmm_group's arithmetic, a column tile's K slices in one CTA
     .{ .name = "sample", .flags = &.{ "-O3", "--fmad=false", "--ftz=false" } }, // ours: the Metal engine's keyed draws
     .{ .name = "train", .flags = &.{"-O3"} }, // ours: Sliding Weights' learning step (train.metal's kernels)
+    .{ .name = "qwen35_mhc", .flags = glue },
     .{ .name = "qwen35", .flags = &.{"-O3"} }, // ours: the Qwen3.5 hybrids' glue, the Metal kernels' rounding points
     .{ .name = "qwen35_draft", .flags = &.{"-O3"} }, // ours: the DFlash2 drafter's glue (draft_ops.metal's rounding)
     .{ .name = "qwen35_keep", .flags = &.{"-O3"} }, // ours: a verified window's kept path applied to its stream's state
@@ -132,6 +145,8 @@ pub const kernels = [_]Kernel{
     .{ .name = "nemo_audio", .flags = glue }, // ours: Nemotron Transcribe's audio encoder glue and head-64 attention
     .{ .name = "moss_image_decoder", .flags = glue }, // ours: MOSS-Image's fp32 decoder (unpack, convolutions, norms)
     .{ .name = "moss_image_encoder", .flags = glue }, // ours: MOSS-Image's prompt encoder (Qwen3.5 norms, rotary, delta rule)
+    .{ .name = "ricursive_tp2_draft", .flags = &.{"-O3"} }, // ours: Ripple's DFlash2 drafter at two ranks (tap gathers, convolutions, attention, top-k)
+    .{ .name = "ricursive_tp2", .flags = glue }, // ours: two-rank Ripple (embedding, lerp, gate, SwiGLU, norms, sums)
     .{ .name = "tree_round", .flags = &.{"-O3"} }, // ours: verified tree rounds for every family (cuda/tree_round.zig)
     .{ .name = "act_rows", .flags = &.{"-O3"} }, // ours: SwiGLU, output gates, group sums (cuda/act_rows.zig)
     .{ .name = "gemma4_ple", .flags = &.{"-O3"} }, // ours: Gemma 4 E-series per-layer inputs (gemma4/cuda_ple.zig)
@@ -157,8 +172,10 @@ pub const kernels = [_]Kernel{
     .{ .name = "glm_index", .flags = &.{"-O3"} }, // a prompt chunk's DSA scores and top-512 pools
     .{ .name = "hy4_indexpool", .src = "hy4_flash/indexpool", .flags = &.{ "-O3", "--fmad=false" } },
     .{ .name = "hy4_engram", .src = "hy4_flash/engram", .flags = &.{ "-O3", "--fmad=false" } },
+    .{ .name = "hy4_engram_fp8", .src = "hy4_flash/engram_fp8", .flags = &.{ "-O3", "--fmad=false" } },
     .{ .name = "affine_experts", .flags = &.{ "-O3", "--fmad=false" } },
     .{ .name = "hy4_index_recall", .src = "hy4_flash/index_recall", .flags = &.{ "-O3", "--fmad=false" } },
+    .{ .name = "hy4_index_paged", .src = "hy4_flash/index_paged", .flags = glue, .arch_specific = true },
     .{ .name = "hy4_attention_sink", .src = "hy4_flash/attention_sink", .flags = &.{ "-O3", "--fmad=false" } },
     .{ .name = "hy4_mla_project", .src = "hy4_flash/mla_project", .flags = &.{ "-O3", "--fmad=false" } },
     .{ .name = "hy4_mla_attention", .src = "hy4_flash/mla_attention", .flags = &.{ "-O3", "--fmad=false" } },
@@ -166,20 +183,36 @@ pub const kernels = [_]Kernel{
     .{ .name = "hy4_hc", .src = "hy4_flash/hc", .flags = glue },
     .{ .name = "hy4_ihc_fused", .src = "hy4_flash/ihc_fused", .flags = glue },
     .{ .name = "ernie5_5_head", .src = "ernie5_5/head", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's head (MultiMax)
+    .{ .name = "hy4_route", .src = "hy4_flash/route", .flags = glue },
+    .{ .name = "hy4_rows", .src = "hy4_flash/rows", .flags = &.{"-O3"} },
+    .{ .name = "hy4_dfly2_glue", .src = "hy4_flash/dfly2_glue", .flags = glue },
+    .{ .name = "ernie5_5_index", .src = "ernie5_5/index", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's DSA key lists
+    .{ .name = "ernie5_5_mhc", .src = "ernie5_5/mhc", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's mHC pre side
+    .{ .name = "hy4_mla_paged", .src = "hy4_flash/mla_paged", .flags = glue },
+    .{ .name = "hy4_mla_attn_paged", .src = "hy4_flash/mla_attn_paged", .flags = glue },
+    .{ .name = "hy4_mla_c2", .src = "hy4_flash/mla_c2", .flags = glue },
+    .{ .name = "ernie5_5_hca", .src = "ernie5_5/hca", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's HCA compressor
+    .{ .name = "ernie5_5_hca_attn", .src = "ernie5_5/hca_attn", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's HCA attention
+    .{ .name = "ernie5_5_moe", .src = "ernie5_5/moe", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's router
     .{ .name = "minimax_m3", .flags = glue }, // ours: MiniMax-M3.1-Flash's glue (norms, RoPE prep, routing, DSpark, tower RoPE)
     .{ .name = "minimax_m3_attn", .flags = glue }, // ours: MiniMax-M3.1-Flash's indexer and block-sparse attention
     .{ .name = "idol", .flags = glue }, // ours: Idol's denoiser glue and its fp16 head-64 attention
     .{ .name = "idol_decoder", .flags = glue }, // ours: Idol's decoders' stem, to_kv, head norms and attention
     .{ .name = "inkling2_attn", .src = "inkling2/attention", .flags = &.{"-O3"} }, // ours: Inkling 2's relative-bias attention
     .{ .name = "inkling2_pattn", .src = "inkling2/prompt_attention", .flags = &.{"-O3"} }, // ours: Inkling 2's global-layer prompt attention
-    .{ .name = "inkling2_ops", .src = "inkling2/ops", .flags = glue }, // ours: Inkling 2's residual mix, convs, router, SwiGLU
+    .{ .name = "inkling2_ops", .src = "inkling2/ops", .flags = glue }, // ours: Inkling 2's residual mix, convs, router
     .{ .name = "inkling2_rows", .src = "inkling2/rows", .flags = glue }, // ours: Inkling 2's router row dots on prompt rows
+    // ours: Inkling 2's DSpark drafter glue
+    .{ .name = "inkling2_dspark", .src = "inkling2/dspark", .flags = glue },
+    .{ .name = "inkling2_dflash2", .src = "inkling2/dflash2", .flags = glue }, // Mini's external DFlash2 block, attention and selector
     .{ .name = "ricursive", .flags = glue }, // ours: Ripple's glue (embed, add-norms, output gate, FFN activation), glue.metal step for step
     .{ .name = "ricursive_prep", .flags = glue }, // ours: Ripple's attention prep (q/k head norms, RoPE, K and V into rings or pages)
-    .{ .name = "inkling2_experts", .src = "inkling2/experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } }, // ours: Inkling 2's grouped experts
+    // ours: Inkling 2's grouped experts, plus Mini's tensor-path epilogue and ascending combine
+    .{ .name = "inkling2_experts", .src = "inkling2/experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
     .{ .name = "inkling2_modelopt", .src = "inkling2/modelopt", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } }, // Mini packed experts on BF16 activations
     .{ .name = "inkling2_loop_math", .src = "inkling2/loop_math", .flags = &.{"-O3"} }, // Mini residuals, cross-pass messages, gates and split QKV
-    .{ .name = "inkling2_vision", .src = "inkling2/vision", .flags = glue }, // ours: Inkling 2's vision tower glue and attention
+    // ours: Inkling 2's vision tower glue
+    .{ .name = "inkling2_vision", .src = "inkling2/vision", .flags = glue },
     .{ .name = "glm_quant", .flags = torch_ops }, // ours: GLM's draft-only weight quantizers, torch at load in the Python family
     .{ .name = "exl3_linear", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } }, // exl3/linear.cu's device code, tensorfold_exl3_linear_v5
     .{ .name = "exl3_experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } }, // exl3/experts.cu's device code, tensorfold_exl3_experts
@@ -188,6 +221,11 @@ pub const kernels = [_]Kernel{
     .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ3 routed MoE 3/4/5-bit HeatAlloc kernels.
     .{ .name = "tfq3_moe", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    // TFQ4 dense 2/2.25-bit 8D E8P and hybrid 2/2.25/3/4/5-bit TFPW MoE kernels.
+    .{ .name = "tfq4", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    // TFQ5 1.5..5.0 bpw Weyl-Golden-Angle Gaussian Trellis Split-K decode and FP16/FP8 MMA prefill kernels.
+    .{ .name = "tfq5", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
+    .{ .name = "tfq6", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     .{ .name = "glm_vision", .flags = &.{"-O3"} }, // ours: GLM's image tower steps around cuBLASLt (norms, rotary, softmax, merger)
     .{ .name = "glm_mm", .flags = &.{"-O3"} }, // ours: GLM's bf16 linears on tensor cores, weights tiled at load, row-stable
     .{ .name = "glm_dflash", .flags = &.{"-O3"} }, // the DFlash2 block drafter
@@ -197,7 +235,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "torch_indexing", .src = "torch_ops/indexing", .flags = torch_ops },
     .{ .name = "torch_movement", .src = "torch_ops/movement", .flags = torch_ops },
     .{ .name = "torch_nemotron_constants", .src = "torch_ops/nemotron_constants", .flags = torch_ops },
-    .{ .name = "roce_gather", .src = "roce_gather", .flags = &.{"-O3"} }, // b12x's one-shot RoCE all-gather, any world on a mesh
+    .{ .name = "roce_gather", .src = "roce_gather", .flags = glue }, // b12x's one-shot RoCE all-gather, any world on a mesh
     .{ .name = "l2pf", .src = "deepseek_v41/l2pf", .flags = &.{"-O3"} }, // DeepSeek V4.1's L2 prefetch of a weight table, as GLM's too (records: glm_l2pf_pending.zig)
     .{ .name = "l2pace", .src = "deepseek_v41/l2pace", .flags = &.{"-O3"} }, // and its paced form
     .{ .name = "muse_dflash", .src = "muse_spark/dflash", .flags = glue }, // Muse Spark: DFlash2 drafter glue
@@ -214,6 +252,14 @@ pub const kernels = [_]Kernel{
     .{ .name = "zonos3_codec", .flags = glue }, // ours: ZONOS3's codec decoder in fp32
     .{ .name = "zonos3_encoder", .flags = glue }, // ours: ZONOS3's codec encoder front end in fp32
     .{ .name = "zonos3_teacher", .flags = glue }, // ours: ZONOS3's SSL teacher's attention and convolution in fp32
+    .{ .name = "fn_int4", .flags = &.{"-O3"} }, // GPTQ int4 g128 routed experts and lm_head (fn_int4.cu)
+};
+
+/// Production CUDA images constructed beside the main catalog by cuda.zig.
+pub const standalone = [_]Kernel{
+    .{ .name = "h3", .flags = &.{"-O3"} },
+    .{ .name = "h3_image_decoder", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 },
+    .{ .name = "h3_image_prompt", .flags = &.{"-O3"}, .min_sm = 80 },
 };
 
 /// torch.utils.cpp_extension's own nvcc flags (torch 2.13): C++20 and which half/bf16 operators the headers define.
@@ -225,6 +271,15 @@ pub const torch_flags = [_][]const u8{
     "--expt-relaxed-constexpr",
     "-std=c++20",
 };
+
+test "anyImage: at least one kernel builds when a target reaches its min_sm, none below every floor" {
+    const a: Kernel = .{ .name = "a", .flags = &.{}, .min_sm = 80 };
+    const b_: Kernel = .{ .name = "b", .flags = &.{}, .min_sm = 120 };
+    const ks = [_]Kernel{ a, b_ };
+    try std.testing.expect(anyImage(&ks, "75,86"));
+    try std.testing.expect(anyImage(&ks, "120"));
+    try std.testing.expect(!anyImage(&ks, "60,70"));
+}
 
 test "nativeFp: off or a unit without the path keeps the kernel; on adds the define and sm_<n>a" {
     const p16: Kernel = .{ .name = "p16", .flags = &.{"-O3"}, .native_fp = true };

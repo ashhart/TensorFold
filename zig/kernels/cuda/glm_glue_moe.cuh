@@ -3,6 +3,7 @@
 
 #include "glm_pdl.cuh"
 
+#include "common/reduce.cuh"
 #include "glm_triton.cuh"
 
 using namespace glm_triton;
@@ -41,7 +42,7 @@ extern "C" __global__ void __launch_bounds__(32)
   for (int k = 0; k < top_k; ++k) {
     float mx = choice[0];
     for (int i = 1; i < MAXE; ++i) mx = fmaxf(mx, choice[i]);
-    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+    mx = tf_common::warp_max(mx);
     int id = 1 << 30;
     for (int i = MAXE - 1; i >= 0; --i)
       if (choice[i] == mx) id = i * 32 + lane;

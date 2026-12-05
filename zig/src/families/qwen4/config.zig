@@ -15,6 +15,8 @@ pub const Config = struct {
     vocab: usize,
     layers: usize,
     intermediate: usize,
+    experts: usize = 0,
+    top_k: usize = 0,
     context: usize,
     heads: usize,
     kv_heads: usize,
@@ -47,6 +49,10 @@ pub const Config = struct {
     ngram_parts: usize,
     ngram_divisor: usize,
     seed: u64,
+    /// A vision tower sits beside the text model (`model.visual.*`); text serving leaves it unread.
+    vision: bool = false,
+    /// MTP draft layers the checkpoint carries (`mtp.*`); plain decoding leaves them unread.
+    mtp_layers: usize = 0,
     eos: [16]u32 = @splat(0),
     eos_count: usize = 0,
     ple_eos: u32 = 0,
@@ -78,37 +84,66 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
     const root = try f.object(doc.value, "config.json", p);
     const text = if (root.get("text_config")) |v| try f.object(v, "text_config", p) else root;
     const tag = root.get("model_type") orelse return p.reject("model_type");
-    if (!f.word(tag, "qwen4") and !f.word(tag, "qwen4_text")) return p.reject("model_type");
+    const moe = f.word(tag, "qwen4_moe");
+    if (!moe and !f.word(tag, "qwen4") and !f.word(tag, "qwen4_text")) return p.reject("model_type");
     if (root.get("text_config") != null) {
         const t = text.get("model_type") orelse return p.reject("text_config.model_type");
-        if (!f.word(t, "qwen4_text")) return p.reject("text_config.model_type");
+        if (!f.word(t, if (moe) "qwen4_moe_text" else "qwen4_text")) return p.reject("text_config.model_type");
     }
-    if (root.get("vision_config")) |v| if (v != .null) return p.reject("vision_config");
-    if (text.get("vision_config")) |v| if (v != .null) return p.reject("vision_config");
-    if (root.get("text_config") != null) try f.known(root, &.{
-        "model_type",           "text_config",   "vision_config",       "architectures", "torch_dtype",         "dtype",
-        "transformers_version", "_name_or_path", "_commit_hash",        "quantization",  "quantization_config", "eos_token_id",
-        "bos_token_id",         "pad_token_id",  "tie_word_embeddings",
+    // Official Qwen4 checkpoints carry a vision tower; text serving never reads it, like the reference text model.
+    const wrapped = root.get("text_config") != null;
+    const vision = if (wrapped) root.get("vision_config") orelse .null else .null;
+    if (vision != .null and vision != .object) return p.reject("vision_config");
+    const stray = if (wrapped) text.get("vision_config") else root.get("vision_config");
+    if (stray) |v| if (v != .null) return p.reject("vision_config");
+    if (wrapped) try f.known(root, &.{
+        "model_type",           "text_config",         "vision_config",
+        "architectures",        "torch_dtype",         "dtype",
+        "transformers_version", "_name_or_path",       "_commit_hash",
+        "quantization",         "quantization_config", "eos_token_id",
+        "bos_token_id",         "pad_token_id",        "tie_word_embeddings",
+        "image_token_id",       "video_token_id",      "vision_start_token_id",
+        "vision_end_token_id",  "language_model_only",
     }, p);
     try f.known(text, &.{
-        "model_type",                      "architectures",       "torch_dtype",           "dtype",                              "transformers_version",    "_name_or_path",         "_commit_hash",
-        "hidden_size",                     "vocab_size",          "num_hidden_layers",     "intermediate_size",                  "max_position_embeddings", "rms_norm_eps",          "hidden_act",
-        "attention_bias",                  "attention_dropout",   "attn_output_gate",      "use_cache",                          "num_attention_heads",     "num_key_value_heads",   "head_dim",
-        "rope_parameters",                 "rope_scaling",        "linear_num_key_heads",  "linear_num_value_heads",             "linear_key_head_dim",     "linear_value_head_dim", "linear_conv_kernel_dim",
-        "mamba_ssm_dtype",                 "hc_count",            "hc_lowrank",            "indexer_n_heads",                    "indexer_kv_heads",        "indexer_head_dim",      "indexer_budget",
-        "indexer_compress_ratio",          "output_gate_type",    "layer_types",           "full_attention_interval",            "ple_layer_ids",           "ple_embed_dim",         "ple_conv_kernel_size",
-        "ngram_size",                      "heads_per_ngram",     "ngram_vocab_size_base", "make_ngram_vocab_size_divisible_by", "split_ngram_parts",       "seed",                  "eos_token_id",
-        "bos_token_id",                    "pad_token_id",        "tie_word_embeddings",   "initializer_range",                  "num_experts",             "num_experts_per_tok",   "moe_intermediate_size",
-        "shared_expert_intermediate_size", "decoder_sparse_step", "mlp_only_layers",       "mlp_layer_types",                    "mtp_num_hidden_layers",   "mtp",                   "quantization",
-        "quantization_config",             "vision_config",       "norm_weight_mode",
+        "model_type",                      "architectures",                "torch_dtype",           "dtype",                              "transformers_version",    "_name_or_path",         "_commit_hash",
+        "hidden_size",                     "vocab_size",                   "num_hidden_layers",     "intermediate_size",                  "max_position_embeddings", "rms_norm_eps",          "hidden_act",
+        "attention_bias",                  "attention_dropout",            "attn_output_gate",      "use_cache",                          "num_attention_heads",     "num_key_value_heads",   "head_dim",
+        "rope_parameters",                 "rope_scaling",                 "linear_num_key_heads",  "linear_num_value_heads",             "linear_key_head_dim",     "linear_value_head_dim", "linear_conv_kernel_dim",
+        "mamba_ssm_dtype",                 "hc_count",                     "hc_lowrank",            "indexer_n_heads",                    "indexer_kv_heads",        "indexer_head_dim",      "indexer_budget",
+        "indexer_compress_ratio",          "output_gate_type",             "layer_types",           "full_attention_interval",            "ple_layer_ids",           "ple_embed_dim",         "ple_conv_kernel_size",
+        "ngram_size",                      "heads_per_ngram",              "ngram_vocab_size_base", "make_ngram_vocab_size_divisible_by", "split_ngram_parts",       "seed",                  "eos_token_id",
+        "bos_token_id",                    "pad_token_id",                 "tie_word_embeddings",   "initializer_range",                  "num_experts",             "num_experts_per_tok",   "moe_intermediate_size",
+        "shared_expert_intermediate_size", "decoder_sparse_step",          "mlp_only_layers",       "mlp_layer_types",                    "mtp_num_hidden_layers",   "mtp",                   "quantization",
+        "norm_topk_prob",                  "mtp_use_dedicated_embeddings", "partial_rotary_factor", "router_aux_loss_coef",               "output_router_logits",    "quantization_config",   "vision_config",
+        "norm_weight_mode",
     }, p);
 
-    for ([_][]const u8{ "num_experts", "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size", "decoder_sparse_step", "mlp_only_layers", "rope_scaling" }) |name| {
-        if (text.get(name)) |v| if (v != .null) return p.reject(name);
+    const router_fields = [_][]const u8{ "num_experts", "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size" };
+    const intermediate = try f.int(text, if (moe) "moe_intermediate_size" else "intermediate_size", p);
+    if (moe) {
+        // Both routed kernels implement eight normalized choices from 256 experts.
+        const dims = @import("moe_geometry.zig");
+        if (try f.int(text, "num_experts", p) != dims.experts) return p.reject("num_experts");
+        if (try f.int(text, "num_experts_per_tok", p) != dims.top) return p.reject("num_experts_per_tok");
+        if (intermediate != dims.intermediate) return p.reject("moe_intermediate_size");
+        if (try f.int(text, "shared_expert_intermediate_size", p) != intermediate) return p.reject("shared_expert_intermediate_size");
+        try f.fixed(text, "norm_topk_prob", .{ .bool = true }, p);
+    } else {
+        for (router_fields) |name| if (text.get(name)) |v| {
+            if (v != .null) return p.reject(name);
+        };
+        for ([_][]const u8{ "norm_topk_prob", "mtp_use_dedicated_embeddings", "partial_rotary_factor", "router_aux_loss_coef", "output_router_logits" }) |name|
+            if (text.contains(name)) return p.reject(name);
+        if (root.contains("language_model_only")) return p.reject("language_model_only");
     }
-    // No dense MTP schema or head tensor map is in the supplied source. Refuse rather than silently drop a head.
-    if (try f.natural(text, "mtp_num_hidden_layers", 0, p) != 0) return p.reject("mtp_num_hidden_layers");
-    if (text.get("mtp")) |v| if (v != .null) return p.reject("mtp");
+    for ([_][]const u8{ "decoder_sparse_step", "mlp_only_layers", "rope_scaling" }) |name|
+        if (text.get(name)) |v| {
+            if (v != .null) return p.reject(name);
+        };
+    // MTP layers only draft; the reference text model ignores `mtp.*`, so plain decoding leaves them unread.
+    const mtp_layers = try f.natural(text, "mtp_num_hidden_layers", 0, p);
+    if (text.get("mtp")) |v| if (v != .null and (!moe or v != .object)) return p.reject("mtp");
     try f.fixed(text, "hidden_act", .{ .string = "silu" }, p);
     try f.fixed(text, "attention_bias", .{ .bool = false }, p);
     try f.fixed(text, "attn_output_gate", .{ .bool = true }, p);
@@ -119,22 +154,29 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
     const nkv = try f.int(text, "num_key_value_heads", p);
     const hd = try f.int(text, "head_dim", p);
     const rope = if (text.get("rope_parameters")) |v| try f.object(v, "rope_parameters", p) else return p.reject("rope_parameters");
-    try f.known(rope, &.{ "rope_type", "type", "factor", "partial_rotary_factor", "rope_theta", "mrope_section" }, p);
+    try f.known(rope, &.{
+        "rope_type",  "type",          "factor",            "partial_rotary_factor",
+        "rope_theta", "mrope_section", "mrope_interleaved",
+    }, p);
     try f.fixed(rope, "rope_type", .{ .string = "default" }, p);
     try f.fixed(rope, "type", .{ .string = "default" }, p);
     if (rope.get("factor")) |v| if (try f.number(v, "rope_parameters.factor", p) != 1) return p.reject("rope_parameters.factor");
-    // Text-only positions have one axis. A nontrivial multi-axis mapping cannot be ignored.
-    if (rope.get("mrope_section")) |v| if (v != .null) return p.reject("rope_parameters.mrope_section");
+    const interleaved = rope.get("mrope_interleaved") orelse .null;
+    if (interleaved != .bool and interleaved != .null) return p.reject("rope_parameters.mrope_interleaved");
     const part = try f.number(rope.get("partial_rotary_factor") orelse return p.reject("partial_rotary_factor"), "partial_rotary_factor", p);
     const theta = try f.number(rope.get("rope_theta") orelse return p.reject("rope_theta"), "rope_theta", p);
     if (part < 0 or part > 1 or theta <= 0) return p.reject("rope_parameters");
     const rd = @as(f64, @floatFromInt(hd)) * part;
     if (rd != @floor(rd) or rd > @as(f64, @floatFromInt(std.math.maxInt(u32)))) return p.reject("partial_rotary_factor");
     const rotary: usize = @intFromFloat(rd);
+    // Text tokens carry one position on all three axes, so any section split gives plain RoPE's angles exactly.
+    if (rope.get("mrope_section")) |v| if (v != .null) try section(v, p);
     const eps = try f.number(text.get("rms_norm_eps") orelse return p.reject("rms_norm_eps"), "rms_norm_eps", p);
     if (eps <= 0 or eps > std.math.floatMax(f32) or @as(f32, @floatCast(eps)) == 0) return p.reject("rms_norm_eps");
     const gate = text.get("output_gate_type") orelse .null;
     const norm_weights = text.get("norm_weight_mode");
+    // The released Qwen4 schema has no per-layer lexical embeddings; the earlier one declares them all.
+    const lexical_schema = text.get("ple_layer_ids") != null;
     const root_tied = try f.flag(root, "tie_word_embeddings", false, p);
     const tied = try f.flag(text, "tie_word_embeddings", root_tied, p);
     if (text.get("tie_word_embeddings") != null and root.get("tie_word_embeddings") != null and tied != root_tied)
@@ -146,7 +188,9 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         .hidden = h,
         .vocab = try f.int(text, "vocab_size", p),
         .layers = try f.int(text, "num_hidden_layers", p),
-        .intermediate = try f.int(text, "intermediate_size", p),
+        .intermediate = intermediate,
+        .experts = if (moe) try f.int(text, "num_experts", p) else 0,
+        .top_k = if (moe) try f.int(text, "num_experts_per_tok", p) else 0,
         .context = try f.int(text, "max_position_embeddings", p),
         .heads = nh,
         .kv_heads = nkv,
@@ -168,14 +212,16 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         .gate = if (gate == .null or f.word(gate, "silu")) .silu else if (f.word(gate, "sigmoid")) .sigmoid else return p.reject("output_gate_type"),
         .norm_weights = if (norm_weights) |v| if (f.word(v, "hf_gamma")) .hf_gamma else if (f.word(v, "scale")) .scale else return p.reject("norm_weight_mode") else .hf_gamma,
         .norm_explicit = norm_weights != null,
-        .ple_dim = try f.int(text, "ple_embed_dim", p),
-        .ple_conv = try f.int(text, "ple_conv_kernel_size", p),
-        .ngram = try f.int(text, "ngram_size", p),
-        .ngram_heads = try f.int(text, "heads_per_ngram", p),
-        .ngram_vocab = try f.int(text, "ngram_vocab_size_base", p),
-        .ngram_parts = try f.int(text, "split_ngram_parts", p),
-        .ngram_divisor = try f.int(text, "make_ngram_vocab_size_divisible_by", p),
+        .ple_dim = try lexicalField(text, "ple_embed_dim", lexical_schema, p),
+        .ple_conv = try lexicalField(text, "ple_conv_kernel_size", lexical_schema, p),
+        .ngram = try lexicalField(text, "ngram_size", lexical_schema, p),
+        .ngram_heads = try lexicalField(text, "heads_per_ngram", lexical_schema, p),
+        .ngram_vocab = try lexicalField(text, "ngram_vocab_size_base", lexical_schema, p),
+        .ngram_parts = try lexicalField(text, "split_ngram_parts", lexical_schema, p),
+        .ngram_divisor = try lexicalField(text, "make_ngram_vocab_size_divisible_by", lexical_schema, p),
         .seed = try f.natural(text, "seed", 1234, p),
+        .vision = vision != .null,
+        .mtp_layers = mtp_layers,
         .tie_embeddings = tied,
         .quant = try q.parse(root, text, p),
     };
@@ -215,21 +261,17 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         if (v != .array or v.array.items.len != c.layers) return p.reject("mlp_layer_types");
         for (v.array.items) |kind| if (!f.word(kind, "dense")) return p.reject("mlp_layer_types");
     }
-    const ple = text.get("ple_layer_ids") orelse return p.reject("ple_layer_ids");
-    if (ple != .array) return p.reject("ple_layer_ids");
-    for (ple.array.items) |v| {
-        if (v != .integer or v.integer <= 0 or v.integer > c.layers) return p.reject("ple_layer_ids");
-        const i: usize = @intCast(v.integer - 1);
-        if (c.kinds[i] != .linear_attention or c.ple[i]) return p.reject("ple_layer_ids");
-        c.ple[i] = true;
-        c.ple_count += 1;
+    if (text.get("ple_layer_ids")) |ple| {
+        if (ple != .array) return p.reject("ple_layer_ids");
+        for (ple.array.items) |v| {
+            if (v != .integer or v.integer <= 0 or v.integer > c.layers) return p.reject("ple_layer_ids");
+            const i: usize = @intCast(v.integer - 1);
+            if (c.kinds[i] != .linear_attention or c.ple[i]) return p.reject("ple_layer_ids");
+            c.ple[i] = true;
+            c.ple_count += 1;
+        }
     }
-    if (c.ngram < 2 or c.ple_conv < 2) return p.reject("ngram_size");
-    if (c.ngram > 16) return p.reject("ngram_size");
-    if (c.ngram_heads > 16) return p.reject("heads_per_ngram");
-    if (c.ngram_vocab > std.math.maxInt(u32) or c.ngram_parts > 65536 or c.ngram_divisor > 65536) return p.reject("ngram_vocab_size_base");
-    const ng = std.math.mul(usize, c.ngram - 1, c.ngram_heads) catch return p.reject("heads_per_ngram");
-    if (c.ple_dim % ng != 0) return p.reject("ple_embed_dim");
+    if (lexical_schema) try lexicalChecks(&c, p);
     try readEos(root.get("eos_token_id") orelse text.get("eos_token_id"), c.vocab, &c.eos, &c.eos_count, p, "eos_token_id");
     var lexical: [16]u32 = @splat(0);
     var lexical_count: usize = 0;
@@ -238,6 +280,27 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
     if (c.ple_count > 0 and lexical_count == 0) return p.reject(lexical_name);
     if (lexical_count > 0) c.ple_eos = lexical[0];
     return c;
+}
+
+fn lexicalChecks(c: *const Config, p: *Problem) !void {
+    if (c.ngram < 2 or c.ple_conv < 2) return p.reject("ngram_size");
+    if (c.ngram > 16) return p.reject("ngram_size");
+    if (c.ngram_heads > 16) return p.reject("heads_per_ngram");
+    if (c.ngram_vocab > std.math.maxInt(u32)) return p.reject("ngram_vocab_size_base");
+    if (c.ngram_parts > 65536 or c.ngram_divisor > 65536) return p.reject("ngram_vocab_size_base");
+    const ng = std.math.mul(usize, c.ngram - 1, c.ngram_heads) catch return p.reject("heads_per_ngram");
+    if (c.ple_dim % ng != 0) return p.reject("ple_embed_dim");
+}
+
+/// Required under the earlier lexical schema; zero and never read under the released one.
+fn lexicalField(text: f.Object, field: []const u8, required: bool, p: *Problem) !usize {
+    return if (required) f.int(text, field, p) else 0;
+}
+
+/// `mrope_section`: three axis widths. Text positions make every split plain RoPE, so only the form is checked.
+fn section(v: std.json.Value, p: *Problem) !void {
+    if (v != .array or v.array.items.len != 3) return p.reject("rope_parameters.mrope_section");
+    for (v.array.items) |w| if (w != .integer or w.integer < 0) return p.reject("rope_parameters.mrope_section");
 }
 
 fn readEos(value: ?std.json.Value, vocab: usize, out: *[16]u32, count: *usize, p: *Problem, field: []const u8) !void {

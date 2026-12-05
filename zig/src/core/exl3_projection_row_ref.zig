@@ -1,6 +1,6 @@
 //! Serial one-row EXL3 dot from the scalar decoder: the bits the Metal one-row kernel must reproduce.
 const std = @import("std");
-const fmt = @import("exl3_format.zig");
+const fmt = @import("core").exl3_format;
 
 /// One product into a column's TwoSum pair: `next` rounds once and its error is added to `low`.
 fn add(high: *f32, low: *f32, product: f32) void {

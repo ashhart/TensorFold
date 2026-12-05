@@ -1,11 +1,13 @@
-//! The tensorfold checkpoint subcommands (`models`, `info`, `pull`, `rm`, `plan`, `merge`) and `log`.
+//! The tensorfold checkpoint subcommands (`models`, `info`, `pull`, `rm`, `plan`, `merge`, `tfq3`) and `log`.
 const std = @import("std");
 const models = @import("models.zig");
 const info = @import("info.zig");
 const pull = @import("pull.zig");
 const plan = @import("plan.zig");
 const pull_exlr8 = @import("pull_exlr8.zig");
+const pull_tfq5 = @import("pull_tfq5.zig");
 const rm = @import("rm.zig");
+const tfq3 = @import("tfq3.zig");
 const journal_log = @import("journal_log.zig");
 const lora_merge = @import("core").lora_merge;
 /// The checkpoints `models` lists, sized, for `tensorfold device`.
@@ -17,13 +19,16 @@ const usage =
     \\usage: tensorfold models [--all] [--json]
     \\       tensorfold start [--yes] [--check] [--startup-timeout SECONDS]
     \\       tensorfold info MODEL [--context N] [--parallel N|auto]
+    \\       tensorfold info --hexagon FILE.gguf
     \\       tensorfold rm REPO[@REVISION] [--yes] [--dry-run]
     \\       tensorfold pull REPO[@REVISION]
     \\       tensorfold pull REPO[@REVISION] --exlr8 PROFILE --node R/N --dir DIR
+    \\       tensorfold pull REPO[@REVISION] --tfq5 PROFILE [--node R/N] --dir DIR
     \\                (a gated or private REPO: set HF_TOKEN, or log in with `hf auth login`)
     \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]...
     \\       tensorfold merge MODEL ADAPTER OUT
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
+    \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--target-gib GB] [--fit auto|GB] [--native]
     \\       tensorfold log [list|show ID|follow] [PATH] [--json]   (the request journal, read-only)
     \\
 ;
@@ -32,7 +37,7 @@ const usage =
 pub fn wants(args: []const []const u8) bool {
     if (args.len == 0) return false;
     const cmd = args[0];
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "log");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "log");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
@@ -48,6 +53,13 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
     const args = try a.alloc([]const u8, argv.len);
     for (args, argv) |*x, y| x.* = y;
     const env = init.environ_map;
+    if (args.len >= 2 and std.mem.eql(u8, args[0], "info") and std.mem.eql(u8, args[1], "--hexagon")) {
+        if (args.len != 3) {
+            try err.interface.writeAll(usage);
+            return 2;
+        }
+        return @import("info_hexagon.zig").run(a, init.io, &out.interface, &err.interface, args[2]);
+    }
     if (std.mem.eql(u8, args[0], "models")) {
         var opts: models.Options = .{};
         for (args[1..]) |flag| {
@@ -67,6 +79,11 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
             try err.interface.writeAll(usage);
             return 2;
         }
+        const tfq5_opts = pull_tfq5.parseFlags(args[2..]) catch {
+            try err.interface.writeAll(usage);
+            return 2;
+        };
+        if (tfq5_opts) |o| return pull_tfq5.run(a, init.io, &out.interface, &err.interface, env, args[1], o);
         const node = pull_exlr8.parseFlags(args[2..]) catch {
             try err.interface.writeAll(usage);
             return 2;
@@ -109,6 +126,9 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
         };
         return lora_merge.run(init.gpa, init.io, &out.interface, &err.interface, m.dense, m.adapter, m.dest, m.shipped);
     }
+    if (std.mem.eql(u8, args[0], "tfq3")) {
+        return tfq3.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
+    }
     const info_start = if (args.len >= 2) info.parseStart(args[2..]) else null;
     if (info_start == null) {
         try err.interface.writeAll(usage);
@@ -123,6 +143,7 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "merge", "model", "adapter", "out" }));
     try std.testing.expect(wants(&.{ "merge", "dense", "adapter", "out", "--quantize", "shipped" }));
     try std.testing.expect(wants(&.{ "rm", "Org/Flash@main", "--yes" }));
+    try std.testing.expect(wants(&.{ "tfq3", "Qwen/Qwen3.8-27B" }));
     try std.testing.expect(wants(&.{"log"}) and wants(&.{ "log", "show", "chatcmpl-a" }));
     try std.testing.expect(!wants(&.{"run"}) and !wants(&.{}) and !wants(&.{"serve"}));
 }

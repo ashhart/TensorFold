@@ -16,7 +16,7 @@ pub fn capture(e: *Engine, prompt: []const u32, path: []const u8) !void {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const n: u32 = @intCast(@min(prompt.len, st.max_rows));
-    e.sync();
+    try e.sync();
     e.s.reset();
     @memcpy(Engine.u32s(e.prompt_ids, n), prompt[0..n]);
     const plane = @as(usize, n) * c.hidden * 2;
@@ -43,7 +43,7 @@ pub fn trace(e: *Engine, prompt: []const u32, reply: []const u32, steps: usize, 
     const P: u32 = @intCast(prompt.len);
     const total: u32 = P + @as(u32, @intCast(@min(steps, reply.len)));
     if (total + 1 > e.s.cap) return error.ContextFull;
-    e.sync();
+    try e.sync();
     e.s.reset();
     @memcpy(Engine.u32s(e.prompt_ids, P), prompt);
     @memcpy(Engine.u32s(e.prompt_ids.at(@as(usize, P) * 4), total - P), reply[0 .. total - P]);
@@ -79,7 +79,7 @@ pub fn forced(e: *Engine, prompt: []const u32, reply: []const u32) !struct { sam
     if (reply.len == 0) return .{ .same = 0, .first = null };
     const total: u32 = P + @as(u32, @intCast(reply.len - 1));
     if (total + 1 > e.s.cap) return error.ContextFull;
-    e.sync();
+    try e.sync();
     e.s.reset();
     @memcpy(Engine.u32s(e.prompt_ids, P), prompt);
     @memcpy(Engine.u32s(e.prompt_ids.at(@as(usize, P) * 4), total - P), reply[0 .. total - P]);
@@ -117,7 +117,7 @@ fn profileRows(e: *Engine, d: u32, R: u32, reps: usize, only: bool, parts: bool)
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     if (e.s.pos + R + 1 > e.s.cap) return error.ContextFull;
-    e.sync();
+    try e.sync();
     const ids = Engine.u32s(e.sc.ids, R);
     for (ids, 0..) |*t, i| t.* = @intCast(1000 + 37 * i);
     const n_class = if (parts) fwd.Part.names.len else fwd.Class.names.len;
@@ -168,7 +168,7 @@ pub fn checkMatmul(e: *Engine, prompt: []const u32) !void {
     if (!@import("wide.zig").native(a.in_proj)) return error.UnsupportedWidth; // the 4/64 product's comparison only
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    e.sync();
+    try e.sync();
     e.s.reset();
     @memcpy(Engine.u32s(e.prompt_ids, rows), prompt[0..rows]);
     const N = a.in_proj.n;
@@ -203,7 +203,7 @@ pub fn profilePrompt(e: *Engine, prompt: []const u32, reps: usize, only: bool, p
     if (at + rows + 1 > e.s.cap) return error.ContextFull;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    e.sync();
+    try e.sync();
     @memcpy(Engine.u32s(e.prompt_ids, at + rows), prompt[0 .. at + rows]);
     if (at > 0) e.s.reset();
     var done: u32 = 0;
@@ -327,7 +327,7 @@ pub fn promptNll(e: *Engine, ids: []const u32, rows: u32, out: []f32) !void {
     defer pool.pop();
     const logits = try e.device.buffer(@as(usize, R) * V * 2, mtl.ResourceOptions.shared);
     defer logits.deinit();
-    e.sync();
+    try e.sync();
     e.s.reset();
     @memcpy(Engine.u32s(e.prompt_ids, P), ids);
     var x = e.ctx();

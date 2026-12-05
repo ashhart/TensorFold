@@ -50,7 +50,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | Optimization | q3.5 | fnext | glm | gem4 | nemo |
 | --- | --- | --- | --- | --- | --- |
 | 1. Prompt tail | done [#2229] | yes | yes | done [#2432] | done [#2432] |
-| 2. Paged KV | done C[#1750] M[#1294] | done [#1169] | done [#1163] | done [#1619] | done C[#935] M[#1537] |
+| 2. Paged KV | done C[#1750] M[#1294]; M tensor-unit causal prompt bounds prepared (#2912) | done [#1169] | done [#1163] | done [#1619] | done C[#935] M[#1537] |
 | 3. Prompt store | done [#1357] | yes (host store) | done [#1732] | done [#1883] | yes C open M[#1850] |
 | 4. iGPU states | done [#2113] | done¹ | yes | done¹ | done¹ |
 | 5. State walk | open C[#2392] | open C[#2392] | done [#2215] | open C[#2392] | open C[#2392] |
@@ -67,7 +67,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 16. DFlash(2) | done [#1465] | yes | done C[#979], open M[#3152] | done C¹ M[#879] | yes |
 | 17. DSpark | yes | yes | yes | yes | yes |
 | 18. Copy drafts | done [#1477] | done [#468]; wide C open | done [#2146]; wide C done [#2257] | done [#2022] | done [#1974] |
-| 19. Shared drafts | done [#1562] | no (null [#1762]) | done [#1779]; cap C done [#2257] | done [#1779] | done [#768] |
+| 19. Shared drafts | done [#1562] | no (null [#1762]) | done [#1779]; sampled CUDA windows share a logit gather; cap C done [#2257] | done [#1779] | done [#768] |
 | 20. Solo chunks | yes | done C[#1733] M[#2167] | done [#1823] | done C[#2391] | yes |
 | 21. Read-ahead | done [#1928] | no (row 22) | done [#1616] | done [#1928] | done [#2033] |
 | 22. Direct load | done [#2282] | done [#1901] | yes | done [#2282] | done [#458] |
@@ -88,6 +88,9 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 37. Text metadata uploads | failed C[#3741] | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | open H[#4673] | ? | ? | ? | ? |
+| Lossless BF16 device embeddings | open C [Qwen NVFP4](https://github.com/ashhart/TensorFold/issues/6073) | ? | ? | ? | ? |
+| 40. Mapped host embeddings | yes | ? | ? | ? | ? |
+| 41. Optional sampler probability output | ? | ? | yes C [#3711] | ? | ? |
 
 | Optimization | kol1 | spk25 | dory | mm3 | dsv41 |
 | --- | --- | --- | --- | --- | --- |
@@ -101,7 +104,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 8. Disk cache | yes | done [#3135] | done [#3135] | yes | done¹ |
 | 9. FP8 KV | yes | yes | yes | yes | no (FP8 by design) |
 | 10. FP4/FP8 decode | failed [#1448] | no (bf16) | yes | no (EXL3) | yes |
-| 11. Fused proj. | done¹ | done [#1783] | yes | done¹ | done¹ |
+| 11. Fused proj. | done¹ | done [#1783] | done [#3131] | done¹ | done¹ |
 | 12. Add + norm | done¹ | done¹ | done [#1256] | done¹ | done M[#1714] ? C |
 | 13. MoE grouped | done¹ | no (dense) | no (dense) | done [#1388] | done M[#1707] |
 | 14. CUDA graphs | done¹ | done¹ | done¹ | yes | done¹ |
@@ -130,6 +133,8 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 37. Text metadata uploads | ? | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | ? | ? | ? | ? | ? |
+| 40. Mapped host embeddings | ? | ? | ? | ? | ? |
+| 41. Optional sampler probability output | ? | ? | ? | yes C [#3711] | ? |
 
 | Optimization | lfm2m | lfm3 | qwen4 | ling |
 | --- | --- | --- | --- | --- |
@@ -173,6 +178,8 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 38. Greedy readback | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | ? | ? | ? | ? |
 | 40. CPU KDA heads | n/a | n/a | n/a | done CPU, exact independent heads (Refs #1247) |
+| 41. Mapped host embeddings | ? | ? | ? | ? |
+| 42. Optional sampler probability output | ? | ? | ? | ? |
 
 q3.5 `qwen3_5` (C, M, H, X), fnext `flashnext` (C, M, H), glm `glm` (C, M), gem4 `gemma4` (C, M, X),
 nemo `nemotron` (C, M, H, X), kol1 `kolibri1` (C), spk25 `spark25` (C, M),
@@ -192,7 +199,7 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 8. Disk cache | done¹ | no (scores) | yes | yes |
 | 9. FP8 KV | yes | no (scores) | yes | yes |
 | 10. FP4/FP8 decode | no (Metal) | no (bf16) | no (Metal) | no (Metal) |
-| 11. Fused proj. | done¹ | yes | yes | done¹ |
+| 11. Fused proj. | done¹; mixed KV, norm-RoPE and fused cache/QA prepared #2940 | yes | yes | done¹ |
 | 12. Add + norm | done M¹ | done¹ | done¹ | yes |
 | 13. MoE grouped | done [#1125] | no (dense) | no (dense) | done¹ |
 | 14. CUDA graphs | no (Metal) | no (scores) | no (Metal) | no (Metal) |
@@ -221,6 +228,8 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 37. Text metadata uploads | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | ? | ? | ? | ? |
+| 40. Mapped host embeddings | ? | ? | ? | ? |
+| 41. Optional sampler probability output | ? | ? | ? | ? |
 
 | Optimization | gdsa | kimi | qwen3 | snloop |
 | --- | --- | --- | --- | --- |
@@ -263,6 +272,8 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 37. Text metadata uploads | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | ? | ? | ? | ? |
+| 40. Mapped host embeddings | ? | ? | ? | ? |
+| 41. Optional sampler probability output | ? | ? | ? | ? |
 
 q27 `qwen27` (M: Qwen3.8-27B and Qwen3.5-MoE), lfm2 `lfm2` (C: LFM2-VL, scores decisions and writes no text),
 llama `llama` (M), step5 `step5` (M), gdsa `glm_dsa` (M), kimi `kimi_k3` (M, native serving on [#2221]),
@@ -473,14 +484,18 @@ below; these are estimates for planning a port, not results.
     Those 12 Nov measurements predate the 13 Nov rebase onto main (`223da7659b2f1ec7a6fe666cb064d839382d6fce`); rerun the cold-prompt gate on the rebased candidate before treating them as current qualification evidence.
 
     Flash Next CUDA has an opt-in `TF_FLASHNEXT_PREFILL_MTP_LEAN=1` prompt-head path. It retains the KV and indexer
-    caches, skips proposal attention, experts, last-row outputs, scores and graph capture, and uses pieces of at most
-    3,072 rows instead of 256. The default is off. Host checks cover cache bytes and poisoned outputs; device
-    byte-equality, memory and timing qualification remain required.
+    caches, skips proposal attention, experts, last-row outputs, scores and graph capture, and bounds pieces by 3,072
+    rows and one quarter of the admitted scratch capacity. #5332 uses that bound to keep the native `fc_h` lane's two
+    four-stream `part` slices in the existing allocation while retaining pieces wider than 256 when capacity permits.
+    The default is off and its `cap / 2`, 256-row plan is unchanged. Host checks cover cache bytes, poisoned outputs and
+    scratch plans at one- and five-stream capacities; device byte-equality, memory and timing qualification remain required.
 
 16. **DFlash and DFlash2 drafters.** An external block drafter reads the target's hidden taps and drafts a block (or a
     tree) a step. It needs a trained drafter for each target; see [training a drafter](recipes/training-a-drafter.md).
     Qwen27 Metal retains its target-verified long-copy tail for an eligible lone greedy request at the M5
     16-row default; sampled and shared requests keep the lane core ([#3013](https://github.com/ashhart/TensorFold/issues/3013)).
+    Qwen3.5 CUDA mixed-width batches project narrow and wide contexts through their own DFlash2/DSpine head paths
+    ([#3460](https://github.com/ashhart/TensorFold/issues/3460)); hardware timing and token-identity receipts are pending.
 
 17. **DSpark drafters.** A drafter that ships with the release (DeepSeek-V4.1's `mtp.i` blocks, MiniMax-M3.1's, Kimi
     K3's) drafts from the target's taps with a confidence schedule. Applies wherever a DSpark drafter exists for the

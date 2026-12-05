@@ -11,19 +11,29 @@ const Allocator = std.mem.Allocator;
 pub fn get(srv: *Server, conn: *Conn, a: Allocator) !void {
     var device: ?api.Memory = null;
     var info: api.Info = srv.info;
+    var status: api.Status = .{};
     if (srv.idle_manager) |m| {
         device = m.readMemory(srv, false); // the manager lock guards the read; parked: no engine holds device memory
         info = m.readInfo(srv);
-    } else device = srv.engine.memory(false);
-    const value = try snapshot(a, info, process.read(), device);
+        m.readStatus(srv, &status, &.{});
+    } else {
+        device = srv.engine.memory(false);
+        srv.engine.status(&status, &.{});
+    }
+    const value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache);
     routes.sendValue(conn, a, 200, value);
 }
 
 fn snapshot(a: Allocator, info: api.Info, proc: ?process.Snapshot, device: ?api.Memory) !json.Value {
+    return snapshotWithCache(a, info, proc, device, null);
+}
+
+fn snapshotWithCache(a: Allocator, info: api.Info, proc: ?process.Snapshot, device: ?api.Memory, cache: ?api.Status.PromptCache) !json.Value {
     const o = try json.newObject(a);
     try o.put(a, "schema_version", try json.intValue(a, 1));
     if (info.context_window > 0) try o.put(a, "context_window", try json.intValue(a, info.context_window));
     try o.put(a, "context_fitted", .{ .bool = info.context_fitted });
+    try @import("draft_kv.zig").put(a, o, info.draft_kv);
     if (proc) |p| {
         const m = try json.newObject(a);
         try m.put(a, "source", .{ .string = "darwin_rusage_info_v4" });
@@ -60,6 +70,10 @@ fn snapshot(a: Allocator, info: api.Info, proc: ?process.Snapshot, device: ?api.
         }
         try o.put(a, "prompt_cache_plan", .{ .object = m });
     }
+    if (cache) |c| {
+        try o.put(a, "prompt_cache_keeping_new_states", .{ .bool = !c.hold });
+        try o.put(a, "prompt_cache_hold_reason", if (c.hold) .{ .string = "memory_pressure" } else .null);
+    }
     return .{ .object = o };
 }
 
@@ -68,7 +82,7 @@ test "unknown scopes are omitted and known zero budget remains visible" {
     defer arena.deinit();
     const a = arena.allocator();
     const unknown = try snapshot(a, .{}, null, null);
-    for ([_][]const u8{ "process", "device", "prompt_cache_plan", "context_window" }) |field|
+    for ([_][]const u8{ "process", "device", "prompt_cache_plan", "context_window", "draft_kv" }) |field|
         try std.testing.expect(unknown.get(field) == null);
     const zero = try snapshot(a, .{ .prompt_cache_plan = .{ .source = .explicit, .budget_bytes = 0, .explicit_budget = true } }, null, null);
     const plan = zero.get("prompt_cache_plan").?;
@@ -144,4 +158,29 @@ test "CUDA pool after warmup: device report retains frozen sizing phases and omi
     try std.testing.expectEqual(@as(i64, 4), p.get("measured_pages").?.int64().?);
     try std.testing.expectEqual(@as(i64, 136), p.get("growth_room_bytes").?.int64().?);
     try std.testing.expectEqual(@as(i64, 72), p.get("final_free_bytes").?.int64().?);
+}
+
+test "memory pressure: /memory says whether new prompt states are kept and why not" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const normal = try snapshotWithCache(a, .{}, null, null, .{});
+    try std.testing.expect(normal.get("prompt_cache_keeping_new_states").?.bool);
+    try std.testing.expect(normal.get("prompt_cache_hold_reason").? == .null);
+    const held = try snapshotWithCache(a, .{}, null, null, .{ .hold = true });
+    try std.testing.expect(!held.get("prompt_cache_keeping_new_states").?.bool);
+    try std.testing.expectEqualStrings("memory_pressure", held.get("prompt_cache_hold_reason").?.string);
+    const absent = try snapshot(a, .{}, null, null);
+    try std.testing.expect(absent.get("prompt_cache_keeping_new_states") == null);
+    try std.testing.expect(absent.get("prompt_cache_hold_reason") == null);
+}
+
+test "memory report gives the draft KV capacity and type independently of device totals" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const value = try snapshot(arena.allocator(), .{ .draft_kv = .{ .bytes = 4096, .dtype = .f16, .scope = .rank } }, null, null);
+    const kv = value.get("draft_kv").?;
+    try std.testing.expectEqual(@as(i64, 4096), kv.get("bytes").?.int64().?);
+    try std.testing.expectEqualStrings("f16", kv.get("dtype").?.string);
+    try std.testing.expectEqualStrings("rank", kv.get("scope").?.string);
 }

@@ -113,7 +113,8 @@ pub const Read = struct {
     plan: Plan,
     buf: file.Stage = &.{},
     phase: Phase = .queued,
-    cancel: std.atomic.Value(bool) = .init(false), // set once it left the list while reading: the I/O thread frees it
+    borrowed: bool = false,
+    cancel: std.atomic.Value(bool) = .init(false), // the I/O thread frees an unlinked read it still uses
     since: i128,
     disk: u64 = 0, // its files' bytes on disk
     ns: i128 = 0,
@@ -180,7 +181,7 @@ pub const Prefetch = struct {
     }
 
     /// Disk state `i` read ahead (engine thread), or joined if one reads it already; null past the bounds or off.
-    pub fn start(f: *Prefetch, r: *const Rows, i: usize) ?Name {
+    pub fn start(f: *Prefetch, r: *Rows, i: usize) ?Name {
         if (!f.on()) return null;
         const s = &r.states.items[i];
         f.lock();
@@ -189,6 +190,15 @@ pub const Prefetch = struct {
         if (f.find(s.name) != null) return s.name;
         if (f.held_reads >= f.limits.reads) return null;
         var plan = Plan.of(r, f.gpa, s) catch return null;
+        var all_cached = true;
+        for (plan.pieces) |piece| if (r.read_cache.get(r.gpa, piece.name, piece.kind) == null) {
+            all_cached = false;
+            break;
+        };
+        if (all_cached) {
+            plan.deinit(f.gpa);
+            return null;
+        }
         const rd = f.gpa.create(Read) catch null;
         if (plan.bytes > f.limits.bytes -| f.held_bytes or rd == null or !f.spawn()) {
             plan.deinit(f.gpa);
@@ -278,7 +288,7 @@ pub const Prefetch = struct {
     /// A read out of the list freed now, or by the I/O thread when it is reading it (the lock held).
     fn drop(f: *Prefetch, rd: *Read) void {
         if (!rd.used) f.counts.cancelled += 1;
-        if (rd.phase == .reading) return rd.cancel.store(true, .release);
+        if (rd.phase == .reading or rd.borrowed) return rd.cancel.store(true, .release);
         f.release(rd);
     }
 
@@ -372,6 +382,33 @@ pub const Prefetch = struct {
         f.reader(f, rd) catch |err| return err;
         return null;
     }
+
+    const Block = struct { read: *Read, piece: Piece };
+
+    fn borrowBlock(f: *Prefetch, piece: Piece) ?Block {
+        if (piece.kind != .block) return null;
+        f.lock();
+        defer f.unlock();
+        for (f.reads.items) |rd| {
+            if (rd.phase != .ready) continue;
+            for (rd.plan.pieces) |p| {
+                if (p.kind != .block or p.at != piece.at or p.len != piece.len) continue;
+                if (!std.mem.eql(u8, &p.name, &piece.name)) continue;
+                std.debug.assert(!rd.borrowed); // there is one I/O worker
+                rd.borrowed = true;
+                return .{ .read = rd, .piece = p };
+            }
+        }
+        return null;
+    }
+
+    fn returnBlock(f: *Prefetch, block: Block) void {
+        f.lock();
+        defer f.unlock();
+        const rd = block.read;
+        rd.borrowed = false;
+        if (rd.cancel.load(.acquire)) f.release(rd);
+    }
 };
 
 /// A store's prefetcher, made at first use with the environment's limits; `notify` is set if none is.
@@ -427,6 +464,11 @@ pub fn choose(s: *pc.Store, prompt: []const u32, starts: []const u32, spans: []c
 pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
     for (rd.plan.pieces) |p| {
         if (rd.cancel.load(.acquire)) return error.Cancelled;
+        if (f.borrowBlock(p)) |block| {
+            defer f.returnBlock(block);
+            @memcpy(rd.buf[@intCast(p.off)..][0..@intCast(p.len)], block.read.payload(block.piece));
+            continue;
+        }
         var buf: [1200]u8 = undefined;
         const path = try file.path(&buf, f.dir, &chain.hex(p.name), ext(p.kind), false);
         var o = try file.open(path, p.kind, p.name);
@@ -436,6 +478,39 @@ pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
         _ = try file.payload(&o, @alignCast(rd.buf[@intCast(p.off)..][0..@intCast(span)]));
         rd.disk += o.trailer.payload + o.trailer.meta + @sizeOf(file.Trailer);
     }
+}
+
+test "prefetch: forgetting a borrowed block preserves its bytes and charge until the copy returns" {
+    const t = std.testing;
+    const piece: Piece = .{ .name = @splat(7), .kind = .block, .at = 0, .len = 1, .first = 0, .end = 0, .off = 0 };
+    var f: Prefetch = .{ .gpa = t.allocator, .io = t.io, .limits = .{}, .dir = undefined, .block = 512 };
+    var transferred = false;
+    const pieces = try t.allocator.dupe(Piece, &.{piece});
+    errdefer if (!transferred) t.allocator.free(pieces);
+    const buf = try file.stage(t.allocator, file.alignment);
+    errdefer if (!transferred) t.allocator.free(buf);
+    const rd = try t.allocator.create(Read);
+    errdefer if (!transferred) t.allocator.destroy(rd);
+    buf[0] = 53;
+    rd.* = .{ .name = @splat(9), .plan = .{ .pieces = pieces, .bytes = buf.len }, .buf = buf, .phase = .ready, .since = 0 };
+    try f.reads.append(t.allocator, rd);
+    transferred = true;
+    defer f.reads.deinit(t.allocator);
+    f.held_reads = 1;
+    f.held_bytes = buf.len;
+    const block = f.borrowBlock(piece) orelse {
+        f.forget(rd.name);
+        return error.BlockNotBorrowed;
+    };
+    f.forget(rd.name);
+    const held = f.snapshot().held_reads;
+    const got = block.read.payload(block.piece)[0];
+    f.returnBlock(block);
+    const released = f.snapshot();
+    try t.expectEqual(@as(usize, 1), held);
+    try t.expectEqual(@as(u8, 53), got);
+    try t.expectEqual(@as(usize, 0), released.held_reads);
+    try t.expectEqual(@as(u64, 1), released.counts.freed);
 }
 
 test {

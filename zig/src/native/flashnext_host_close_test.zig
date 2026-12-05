@@ -38,3 +38,27 @@ test "a drained Flash Next host finishes every queued reply, even when it cannot
     try std.testing.expectEqual(@as(usize, 0), unheard);
     for (boxes) |b| try std.testing.expectEqual(api.Reason.cancelled, b.finished.?);
 }
+
+test "pair failure: Flash Next host status names quarantine and rejects the next request" {
+    const Source = struct {
+        fn read(_: *anyopaque) bool {
+            return false;
+        }
+        fn name(_: *anyopaque) ?[]const u8 {
+            return "TpPeerSilent";
+        }
+    };
+    var context: u8 = 0;
+    var host: Host = .{ .gpa = std.testing.allocator, .io = std.testing.io, .eng = undefined, .info_ = .{ .benchmark_ranks = 2 }, .health_source = .{ .ctx = &context, .read = Source.read, .reason = Source.name, .stop = Source.name } };
+    defer host.stop();
+    const engine = host.engine();
+    var status: api.Status = .{};
+    engine.status(&status, &.{});
+    try std.testing.expect(!status.healthy);
+    try std.testing.expectEqualStrings("TpPeerSilent", status.failure orelse "");
+    try std.testing.expectEqualStrings("TpPeerSilent", status.stop orelse "");
+    const request: api.Request = .{ .prompt = &.{1}, .max_tokens = 1 };
+    var box: Box = .{};
+    try std.testing.expectError(error.Closed, engine.submit(1, &request, .{ .ctx = &box, .event = Box.event }));
+    try std.testing.expectEqual(@as(usize, 0), host.queued.items.len);
+}

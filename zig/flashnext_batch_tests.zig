@@ -55,6 +55,10 @@ test {
 }
 
 test {
+    _ = @import("src/families/flashnext/variants_test.zig");
+}
+
+test {
     _ = @import("src/families/flashnext/vis_prompt.zig");
 }
 

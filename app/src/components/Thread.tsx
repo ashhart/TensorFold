@@ -10,7 +10,7 @@ import { ReadableExportDialog } from './reading/ReadableExportDialog'
 import { requestConversationSearch } from './search/search-events'
 import { useConversationSearchTarget } from './search/useConversationSearchTarget'
 import { SentUserMessage, EarlierMessageRevisions } from './SentUserMessage'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { threadPendingApproval } from '../lib/thread-approval'
 import { useStore } from '../lib/store'
 import { api } from '../lib/ipc'
@@ -60,6 +60,8 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
   const [reviewOpen, setReviewOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const transcriptContentRef = useRef<HTMLDivElement>(null)
+  const [transcriptOverflows, setTranscriptOverflows] = useState(false)
   const endRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
   const [revealedTurns, setRevealedTurns] = useState<Record<string, number>>({})
@@ -98,6 +100,25 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
   const searchTarget = useConversationSearchTarget({ threadId, timeline, rows: turnRows, scrollRef, followRef,
     revealWork: key => setRevealedTurns(previous => ({ ...previous, [key]: (previous[key] ?? 0) + 1 })) })
   const transcriptWindow = useTranscriptWindow(threadId, turnRows, searchTarget.itemId, scrollRef)
+  const hasThread = Boolean(thread)
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    const content = transcriptContentRef.current
+    if (!scroller || !content) return
+
+    let measuredOverflow: boolean | undefined
+    const measure = () => {
+      const next = scroller.clientHeight > 0 && scroller.scrollHeight > scroller.clientHeight
+      if (next === measuredOverflow) return
+      measuredOverflow = next
+      setTranscriptOverflows(next)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller)
+    observer.observe(content)
+    measure()
+    return () => observer.disconnect()
+  }, [hasThread, threadId])
   const userTurns = useMemo(() => timeline.filter((item) => item.kind === 'user').length, [timeline])
   // Turns that have a checkpoint can be undone from their edits card.
   const [checkpointTurns, setCheckpointTurns] = useState<Set<number>>(() => new Set())
@@ -224,8 +245,15 @@ export function ThreadView({ threadId, simpleLayout = false }: { threadId: strin
         {reviewOpen && <RunOutcomeReviewDialog key={threadId} thread={thread} onClose={() => setReviewOpen(false)} />}
         {exportOpen && <ReadableExportDialog key={threadId} threadId={threadId} messages={timeline.filter(item => item.kind === 'user' || item.kind === 'assistant').map((item, index) => ({ id: item.id, label: `${index + 1}. ${item.kind === 'user' ? 'You' : 'Assistant'}: ${(item.text || '').slice(0, 90)}` }))} api={api} onClose={() => setExportOpen(false)} />}
         {searchTarget.notice && <div role="status" className="flex items-center gap-3 border-b border-line bg-card px-6 py-2 text-[12px] text-ink-2"><span className="flex-1">{searchTarget.notice}</span><button type="button" className="rounded px-2 py-1 text-accent focus-visible:outline-2 focus-visible:outline-accent" onClick={searchTarget.clear}>{tx("Clear match")}</button></div>}
-        <div ref={scrollRef} onScroll={onScroll} className="scroll-thin min-h-0 flex-1 overflow-y-auto select-text">
-          <div className="mx-auto w-full max-w-3xl space-y-4 px-6 pb-8 pt-12">
+        <div
+          ref={scrollRef}
+          onScroll={onScroll}
+          tabIndex={transcriptOverflows ? 0 : -1}
+          role={transcriptOverflows ? 'region' : undefined}
+          aria-label={transcriptOverflows ? tx("Conversation") : undefined}
+          className="scroll-thin min-h-0 flex-1 overflow-y-auto select-text focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        >
+          <div ref={transcriptContentRef} className="mx-auto w-full max-w-3xl space-y-4 px-6 pb-8 pt-12">
             {thread.bot && <BotChatContext thread={thread} />}
             <EarlierMessageRevisions thread={thread} />
             {simpleLayout && thread.kind === 'chat' && !timeline.length && !busy && <div className="flex min-h-[220px] flex-col items-center justify-center gap-4 px-2 text-center">

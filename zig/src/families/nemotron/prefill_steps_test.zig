@@ -45,7 +45,17 @@ const Queue = struct {
     }
 };
 
-const Event = union(enum) { chunk: struct { id: u8, at: usize, rows: usize }, load: u8, decode: u8, keep: u32 };
+const Event = union(enum) { chunk: struct { id: u8, at: usize, rows: usize }, load: u8, decode: u8, keep: u32, mark: usize };
+
+/// TF_KV_SHARE's store as prompt_pages.zig's Pass meets the steps: its marks, pages adopted at open, one end.
+const Store = struct {
+    marks: []const u32 = &.{},
+    adopted: usize = 0, // pages the store hands the pass at open
+    held: usize = 0, // and those the pass still holds
+    open: bool = false,
+    ends: usize = 0,
+    ok: ?bool = null,
+};
 
 /// The device side as prefill_metal.zig's Ops: each chunk's rows and the head's absorbed rows recorded.
 const Ops = struct {
@@ -56,6 +66,8 @@ const Ops = struct {
     decide: ?usize = null,
     head: ?*std.ArrayList([2]usize) = null, // the MTP head's absorbed rows, [start, end) a chunk
     loads_on_empty: *bool, // every load found the queue landed (the shared prompt buffer free)
+    usage_enabled: bool = false,
+    store: ?*Store = null,
 
     pub fn steps(o: Ops) *pass.Steps {
         return o.map;
@@ -67,6 +79,9 @@ const Ops = struct {
         return o.decide;
     }
     pub fn grow(_: Ops, _: *lanes.Stream, _: usize) !void {}
+    pub fn landed(o: Ops, _: *lanes.Stream, _: usize) !void {
+        if (o.usage_enabled) try o.queue.drain();
+    }
     pub fn body(o: Ops, s: *lanes.Stream, at: usize, rows: usize) struct { rows: usize } {
         o.log.append(gpa, .{ .chunk = .{ .id = s.id[0], .at = at, .rows = rows } }) catch @panic("out of memory");
         if (o.head) |h| h.append(gpa, .{ at, at + pass.absorbed(at, rows, s.prompt_len) }) catch @panic("out of memory");
@@ -81,9 +96,30 @@ const Ops = struct {
         if (s.isCancelled()) return error.Cancelled;
         try o.queue.drain();
         o.load(s);
+        if (o.store) |x| {
+            x.open = true;
+            x.held = x.adopted;
+        }
         return 0;
     }
-    pub fn finish(_: Ops, _: *lanes.Stream) !void {}
+    pub fn marks(o: Ops, _: *lanes.Stream) []const u32 {
+        return if (o.store) |x| (if (x.open) x.marks else &.{}) else &.{};
+    }
+    pub fn mark(o: Ops, _: *lanes.Stream, at: usize) void {
+        const x = o.store orelse return;
+        if (x.open and std.mem.indexOfScalar(u32, x.marks, @intCast(at)) != null) o.log.append(gpa, .{ .mark = at }) catch @panic("out of memory");
+    }
+    pub fn end(o: Ops, _: *lanes.Stream, ok: bool) void {
+        const x = o.store orelse return;
+        if (!x.open) return;
+        x.open = false;
+        x.held = 0;
+        x.ends += 1;
+        x.ok = ok;
+    }
+    pub fn finish(o: Ops, s: *lanes.Stream) !void {
+        o.end(s, true);
+    }
 };
 
 /// main's cuts for the 29-token prompt: starts 3 and 20, decision row 12, cap 8 (as prompt_flight_test.zig).
@@ -126,6 +162,42 @@ test "Nemotron Metal steps: one call submits one chunk at today's cut, and the c
         try q.drain();
         try t.expectEqualSlices(u32, &.{ 3, 8, 2, 7, 8, 1 }, s.prefill_widths.items);
     }
+}
+
+test "Nemotron Metal steps: folded-default cold multi-chunk usage submits without observation drains" {
+    const folded = lanes.pocket_usage.backendEnabled(true, true, false);
+    const legacy = lanes.pocket_usage.backendEnabled(true, true, true);
+    try t.expect(!folded);
+    try t.expect(legacy);
+    const ids: [29]u32 = @splat(7);
+    var s = try lanes.Stream.init(gpa, .{ .id = "f", .prompt = &ids, .max_new = 1 });
+    defer s.deinit(gpa);
+    var q: Queue = .{};
+    defer q.deinit();
+    var log: std.ArrayList(Event) = .empty;
+    defer log.deinit(gpa);
+    var map: pass.Steps = .{};
+    defer map.at.deinit(gpa);
+    var empty = true;
+    const ops: Ops = .{ .log = &log, .map = &map, .queue = &q, .loads_on_empty = &empty, .usage_enabled = folded };
+    try t.expect(!try pass.step(&q, ops, &s));
+    const opened = q.drains;
+    var chunks: usize = 1;
+    while (!try pass.step(&q, ops, &s)) chunks += 1;
+    try t.expect(chunks > 2);
+    try t.expectEqual(opened, q.drains);
+    try t.expectEqual(@as(usize, 0), map.at.count());
+    var legacy_queue: Queue = .{};
+    defer legacy_queue.deinit();
+    var legacy_s = try lanes.Stream.init(gpa, .{ .id = "l", .prompt = &ids, .max_new = 1 });
+    defer legacy_s.deinit(gpa);
+    var legacy_map: pass.Steps = .{};
+    defer legacy_map.at.deinit(gpa);
+    const legacy_ops: Ops = .{ .log = &log, .map = &legacy_map, .queue = &legacy_queue, .loads_on_empty = &empty, .usage_enabled = legacy };
+    try t.expect(!try pass.step(&legacy_queue, legacy_ops, &legacy_s));
+    const legacy_opened = legacy_queue.drains;
+    try t.expect(!try pass.step(&legacy_queue, legacy_ops, &legacy_s));
+    try t.expect(legacy_queue.drains > legacy_opened);
 }
 
 test "Nemotron Metal steps: the MTP head absorbs every prompt row but the last, once, chunk by chunk" {
@@ -264,8 +336,113 @@ test "Nemotron Metal steps: cancellation inside a step publishes and keeps its l
     try t.expectEqual(@as(u32, 16), s.fill_at.load(.monotonic));
     try t.expectEqual(@as(usize, 0), q.flights.items.len);
     try t.expectEqual(@as(usize, 0), map.at.count());
-    map.forget(&s);
+    map.forget(ops, &s);
     try t.expectEqual(@as(?*lanes.Stream, null), map.ids);
+}
+
+test "Nemotron Metal steps: a stepped pass ends a chunk at each store mark and gives adopted pages back on cancel" {
+    const ids: [29]u32 = @splat(7);
+    var s = try lanes.Stream.init(gpa, .{ .id = "m", .prompt = &ids, .max_new = 1, .chunks = &.{ 3, 20 } });
+    defer s.deinit(gpa);
+    var q: Queue = .{};
+    defer q.deinit();
+    var log: std.ArrayList(Event) = .empty;
+    defer log.deinit(gpa);
+    var map: pass.Steps = .{};
+    defer map.at.deinit(gpa);
+    var empty = true;
+    var store: Store = .{ .marks = &.{ 24, 16 }, .adopted = 2 };
+    const ops: Ops = .{ .log = &log, .map = &map, .queue = &q, .decide = 12, .loads_on_empty = &empty, .store = &store };
+    while (!try pass.step(&q, ops, &s)) {}
+    const got = try chunksOf(log.items);
+    defer gpa.free(got);
+    const cuts = [_][2]usize{ .{ 0, 3 }, .{ 3, 8 }, .{ 11, 2 }, .{ 13, 3 }, .{ 16, 4 }, .{ 20, 4 }, .{ 24, 5 } };
+    try t.expectEqualSlices([2]usize, &cuts, got);
+    var marked: std.ArrayList(usize) = .empty;
+    defer marked.deinit(gpa);
+    for (log.items) |e| if (e == .mark) try marked.append(gpa, e.mark);
+    try t.expectEqualSlices(usize, &.{ 16, 24 }, marked.items);
+    try t.expectEqual(@as(?bool, true), store.ok);
+    try t.expectEqual(@as(usize, 1), store.ends);
+    var c = try lanes.Stream.init(gpa, .{ .id = "c", .prompt = &ids, .max_new = 1, .chunks = &.{ 3, 20 } });
+    defer c.deinit(gpa);
+    store = .{ .marks = &.{ 24, 16 }, .adopted = 2 };
+    for (0..2) |_| try t.expect(!try pass.step(&q, ops, &c));
+    try t.expectEqual(@as(usize, 2), store.held);
+    try pass.cancel(&q, ops, &c);
+    try t.expectEqual(@as(usize, 0), store.held);
+    try t.expectEqual(@as(?bool, false), store.ok);
+    map.forget(ops, &c);
+    try t.expectEqual(@as(usize, 1), store.ends); // ended once: the forget after the cancel finds no pass
+}
+
+test "Nemotron Metal steps: Bolt's 16-row chunks with the store's marks on the 256-row grid cut as a cold pass" {
+    const ids: [600]u32 = @splat(7);
+    var q: Queue = .{};
+    defer q.deinit();
+    var empty = true;
+    // cold, no store: Bolt's 16-row cuts
+    var cold_log: std.ArrayList(Event) = .empty;
+    defer cold_log.deinit(gpa);
+    var cold_map: pass.Steps = .{};
+    defer cold_map.at.deinit(gpa);
+    var a = try lanes.Stream.init(gpa, .{ .id = "a", .prompt = &ids, .max_new = 1 });
+    defer a.deinit(gpa);
+    const cold: Ops = .{ .log = &cold_log, .map = &cold_map, .queue = &q, .cap_rows = 16, .loads_on_empty = &empty };
+    while (!try pass.step(&q, cold, &a)) {}
+    const want_cuts = try chunksOf(cold_log.items);
+    defer gpa.free(want_cuts);
+    for (want_cuts) |c| try t.expect(c[1] <= 16);
+    // the store's marks on its 256-row grid (kv_prompts.shareGrid(16, 256)): no new seam, a keep at each
+    var log: std.ArrayList(Event) = .empty;
+    defer log.deinit(gpa);
+    var map: pass.Steps = .{};
+    defer map.at.deinit(gpa);
+    var store: Store = .{ .marks = &.{ 256, 512 } };
+    var s = try lanes.Stream.init(gpa, .{ .id = "s", .prompt = &ids, .max_new = 1 });
+    defer s.deinit(gpa);
+    const ops: Ops = .{ .log = &log, .map = &map, .queue = &q, .cap_rows = 16, .loads_on_empty = &empty, .store = &store };
+    while (!try pass.step(&q, ops, &s)) {}
+    const got = try chunksOf(log.items);
+    defer gpa.free(got);
+    try t.expectEqualSlices([2]usize, want_cuts, got);
+    var marked: std.ArrayList(usize) = .empty;
+    defer marked.deinit(gpa);
+    for (log.items) |e| if (e == .mark) try marked.append(gpa, e.mark);
+    try t.expectEqualSlices(usize, &.{ 256, 512 }, marked.items);
+}
+
+test "Nemotron Metal steps: a shifted schedule's store marks are its own seams, so the share pass cuts as cold" {
+    const ids: [5000]u32 = @splat(7);
+    const starts = [_]u32{ 100, 2148, 4196 }; // a 2,048-row cap, its seams shifted off the store's grid
+    var q: Queue = .{};
+    defer q.deinit();
+    var empty = true;
+    const Run = struct {
+        fn cuts(queue: *Queue, e: *bool, st: ?*Store, prompt: []const u32, chunks: []const u32) ![][2]usize {
+            var log: std.ArrayList(Event) = .empty;
+            defer log.deinit(gpa);
+            var map: pass.Steps = .{};
+            defer map.at.deinit(gpa);
+            var s = try lanes.Stream.init(gpa, .{ .id = "s", .prompt = prompt, .max_new = 1, .chunks = chunks });
+            defer s.deinit(gpa);
+            const ops: Ops = .{ .log = &log, .map = &map, .queue = queue, .cap_rows = 2048, .loads_on_empty = e, .store = st };
+            while (!try pass.step(queue, ops, &s)) {}
+            return chunksOf(log.items);
+        }
+    };
+    const cold = try Run.cuts(&q, &empty, null, &ids, &starts);
+    defer gpa.free(cold);
+    // the store asked with these starts plans no mark at 2,048 or 4,096 (lane_host_shared_test.zig): the cold cuts
+    var own: Store = .{};
+    const shared = try Run.cuts(&q, &empty, &own, &ids, &starts);
+    defer gpa.free(shared);
+    try t.expectEqualSlices([2]usize, cold, shared);
+    // control: the grid's marks, as before the fix, end chunks at 2,048 and 4,096, seams the cold pass never has
+    var grid: Store = .{ .marks = &.{ 2048, 4096 } };
+    const off = try Run.cuts(&q, &empty, &grid, &ids, &starts);
+    defer gpa.free(off);
+    try t.expect(!std.mem.eql([2]usize, cold, off));
 }
 
 /// The lanes fake with Nemotron's stepping in front (cap 4), every chunk, load and decode logged.

@@ -52,6 +52,18 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         b.step(p[0], p[2]).dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, p[0], "tf-exlr8-check")) b.step("test-exlr8-gpu", "Run the EXLR8 Metal projection checks on this Mac's GPU").dependOn(&b.addRunArtifact(exe).step);
     }
+    const tfq5_exe = b.addExecutable(.{
+        .name = "tf-tfq5-metal-check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/tfq5_metal_check.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "exlr8_metal", .module = em } },
+        }),
+    });
+    b.step("tf-tfq5-metal-check", "TFQ5 Metal Split-K decode, BM=64 NAX prefill parity, and head-to-head EXLR8 bench").dependOn(&b.addInstallArtifact(tfq5_exe, .{}).step);
+    b.step("test-tfq5-metal", "Run TFQ5 Metal GPU parity (all 8 rates + TP) and head-to-head EXLR8 bench on this Mac").dependOn(&b.addRunArtifact(tfq5_exe).step);
 }
 
 /// The dense checks' shared modules: synthetic cases and real matrices with the reference's digests.

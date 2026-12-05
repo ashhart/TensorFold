@@ -15,9 +15,9 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     }) }));
     b.step("test-rm-host", "Checkpoint removal in a temporary cache: shared blobs, refs, dry runs, refusals and links out").dependOn(&rm.step);
     test_step.dependOn(&rm.step);
-    if (target.result.os.tag != .windows) { // the journal fixture listens on a POSIX socket
+    if (target.result.os.tag != .windows) { // its fixture is plain files under std.testing.tmpDir; the one POSIX item is `follow`'s rotation check on the stat inode
         const journal_log = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/cli/journal_log.zig"), .target = target, .optimize = optimize }) }));
-        b.step("test-journal-log-host", "tensorfold log over a fixture request journal: list, show, --json and follow across a rotation").dependOn(&journal_log.step);
+        b.step("test-journal-log-host", "tensorfold log over a fixture journal and request-log file: list, show, --json and follow across a rotation").dependOn(&journal_log.step);
         test_step.dependOn(&journal_log.step);
     }
     const mod = b.createModule(.{
@@ -43,6 +43,15 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     }) }));
     test_step.dependOn(&security.step);
     b.step("test-pull-security-host", "Credential, metadata, cache and artifact-body containment against a local fake hub").dependOn(&security.step);
+    const tfq5_pull = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/pull_tfq5_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
+    }) }));
+    test_step.dependOn(&tfq5_pull.step);
+    b.step("test-pull-tfq5-host", "TFQ5 multi-profile puller: presets, GiB budgets, TP byte ranges, mixed-rowblk and XXH64 checks").dependOn(&tfq5_pull.step);
 }
 
 pub fn compile(b: *std.Build, target: std.Build.ResolvedTarget, draft_ids: *std.Build.Module) void {

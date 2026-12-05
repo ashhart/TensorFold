@@ -8,7 +8,9 @@ struct Tfq3Tables {
     uint32_t magic;
     uint32_t version;
     float    a3, b3, a4, b4, a5, b5;
-    uint32_t pad[8];
+    uint32_t row_sign_magic; // TRS1 at byte 32
+    uint32_t row_sign_encoding; // 1: absolute per tensor; GLM nonmoe requires it when rows > 16384
+    uint32_t pad[6];
     uint32_t lut3_u32[256];
     uint32_t lut4_u32[1024];
     uint32_t lut5_u32[1024];
@@ -89,6 +91,15 @@ __device__ __forceinline__ float tfq3_glu(float g, float u, float lim, uint32_t 
     float sg = gv / (1.0f + __expf(-gv));
     sg = __bfloat162float(__float2bfloat16(sg));
     return __bfloat162float(__float2bfloat16(sg * uv));
+}
+
+// Inkling-2 softcapped SwiGLU: matches zig/kernels/cuda/inkling2/modelopt.cu:act() bit-for-bit.
+__device__ __forceinline__ float tfq3_glu_softcap(float g, float u, float gate_cap, float up_cap) {
+    const float raw = __bfloat162float(__float2bfloat16_rn(g));
+    const float gc = gate_cap * tanhf(raw / gate_cap);
+    const float uc = up_cap * tanhf(__bfloat162float(__float2bfloat16_rn(u)) / up_cap);
+    const float sigmoid = 1.0f / (1.0f + expf(-raw));
+    return __bfloat162float(__float2bfloat16_rn((gc * sigmoid) * uc));
 }
 
 __device__ __forceinline__ void tfq3_q8_4b(

@@ -3,6 +3,11 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
     const host = b.graph.host;
+    const head_prune = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"DFlash head pruning:"} }));
+    head_prune.has_side_effects = true;
+    b.step("test-qwen35-draft-head-host", "Bounded draft trees retain identical ids, parents and chances").dependOn(&head_prune.step);
+    step.dependOn(&head_prune.step);
+    @import("prefill_ledger_host.zig").steps(b, cuda, mods.qwen35, step);
     const sm110 = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"SM110"} }));
     b.step("test-qwen35-sm110-host", "SM110 startup refusals without device or weight loading").dependOn(&sm110.step);
     step.dependOn(&sm110.step);
@@ -13,6 +18,17 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     }), .filters = &.{"SM110 CUDA driver:"} }));
     b.step("test-cuda-driver-sm110-host", "SM110 CUDA device matching without loading a driver").dependOn(&sm110_driver.step);
     step.dependOn(&sm110_driver.step);
+    const loop_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/loop_schedule_test.zig"), .target = host }) }));
+    const loop_step = b.step("test-qwen35-loop-host", "Loop configuration and execution slots without devices");
+    loop_step.dependOn(&loop_tests.step);
+    const looped_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_adapter_test.zig"), .target = host, .imports = &.{.{ .name = "core", .module = mods.core }} }) }));
+    loop_step.dependOn(&looped_tests.step);
+    step.dependOn(&looped_tests.step);
+    step.dependOn(&loop_tests.step);
+    const loop_table = b.createModule(.{ .root_source_file = b.path("zig/qwen35_loop_config_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "qwen_vision", .module = mods.qwen_vision } } });
+    const loop_table_run = b.addRunArtifact(b.addTest(.{ .root_module = loop_table, .filters = &.{"SenseNova loop config table:"} }));
+    loop_step.dependOn(&loop_table_run.step);
+    step.dependOn(&loop_table_run.step);
     @import("prefill_widths_cuda.zig").tests(b, cuda, mods, step);
     const metal_scope = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/config.zig"), .target = host }), .filters = &.{ "Metal 2B format scope:", "admit the affine 2B", "admit untied heads" } }));
     b.step("test-qwen35-metal-scope-host", "Metal 2B format admission without device or Metal compiler").dependOn(&metal_scope.step);
@@ -58,9 +74,15 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     step.dependOn(&dspine_core.step);
     step.dependOn(&dspine_lanes.step);
     const ct_admit = b.createModule(.{ .root_source_file = b.path("zig/qwen35_modelopt_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "living", .module = mods.living }, .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "qwen_vision", .module = mods.qwen_vision }, .{ .name = "engine_api", .module = mods.qwen35.import_table.get("engine_api").? } } });
+    const loop_geometry = b.addRunArtifact(b.addTest(.{ .root_module = ct_admit }));
+    loop_step.dependOn(&loop_geometry.step);
+    step.dependOn(&loop_geometry.step);
     const ct_run = b.addRunArtifact(b.addTest(.{ .root_module = ct_admit }));
     b.step("test-qwen35-modelopt-admission-host", "Synthetic stored-format admission and full-precision loading without devices").dependOn(&ct_run.step);
     step.dependOn(&ct_run.step);
+    const embedding_offload = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{ "rows stay on the card", "unsupported formats reject only explicit residency", "mapped embedding support", "mapped BF16 row preparation", "failed pinned allocation", "automatic pinned allocation failure", "automatic offload follows", "NVFP4 admission detection covers", "ModelOpt reserveParts admission", "compressed-tensors index detects Unsloth", "mapped ModelOpt BF16 embedding subtracts", "MTP admission sizes" } }));
+    b.step("test-qwen35-embedding-offload-host", "Embedding residency policy, NVFP4 detection, exact ModelOpt workspace and MTP memory accounting without a GPU").dependOn(&embedding_offload.step);
+    step.dependOn(&embedding_offload.step);
     const mo_experts = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen ModelOpt experts:"} }));
     b.step("test-qwen35-modelopt-experts-host", "Each NVFP4 expert part through core's reader, Qwen's own scale refusal").dependOn(&mo_experts.step);
     step.dependOn(&mo_experts.step);
@@ -98,9 +120,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     b.step("test-qwen35-rules-host", rules_about).dependOn(&rules_run.step);
     step.dependOn(&rules_run.step);
     @import("glm_contract_host.zig").host(b, cuda, mods.core, step);
+    @import("ricursive_tp2.zig").hostTests(b, cuda, mods.core, mods.lanes, step);
     @import("dory.zig").host(b, @import("dory.zig").module(b, host, .debug, cuda, mods.core, mods.lanes), step);
     @import("muse.zig").host(b, @import("muse.zig").module(b, host, .debug, cuda, mods.core, mods.lanes), step);
-    const attention = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen attention path:"} }));
+    const attention = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{ "Qwen attention path:", "useTiles sets MT2", "w2 dispatch keeps", "TF_EXPLAIN CUDA" } }));
     b.step("test-qwen35-attention-path-host", "Contiguous and paged CUDA attention selection and graph identity without devices").dependOn(&attention.step);
     step.dependOn(&attention.step);
     const pages_filter = &.{"Qwen pages default:"};
@@ -111,12 +134,18 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const prompt_layout = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen prompt layout:"} }));
     b.step("test-qwen35-prompt-layout-host", "Actual whole and paged CUDA prompt ABI and stride calculations without devices").dependOn(&prompt_layout.step);
     step.dependOn(&prompt_layout.step);
+    const prompt_coop = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen prompt coop:"} }));
+    b.step("test-qwen35-prompt-coop-host", "The cooperative prompt attention's block shape per chunk and its shared memory without devices").dependOn(&prompt_coop.step);
+    step.dependOn(&prompt_coop.step);
     const reuse_pages = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen paged reuse:"} }));
     b.step("test-qwen35-reuse-pages-host", "Paged prompt-state saves and restores into host or device copies without devices").dependOn(&reuse_pages.step);
     step.dependOn(&reuse_pages.step);
     const kept_spares = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen kept spares:"} }));
     b.step("test-qwen35-kept-spares-host", "Kept states' spare pinned buffers: reuse once drained, the cap and teardown, without devices").dependOn(&kept_spares.step);
     step.dependOn(&kept_spares.step);
+    const lazy_saves = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen lazy saves:"} }));
+    b.step("test-qwen35-lazy-saves-host", "Kept states whose rows stay in their cache: images and restores equal an eager copy's, without devices").dependOn(&lazy_saves.step);
+    step.dependOn(&lazy_saves.step);
     const pending = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen pending keeps:"} }));
     pending.setEnvironmentVariable("TF_QWEN_KEEP_LATE", "1"); // deferred keeps are opt-in; the step tests them
     b.step("test-qwen35-pending-host", "Kept paths of every length inside the pending buffer and the log without devices").dependOn(&pending.step);
@@ -178,12 +207,20 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     b.step("test-qwen35-stack-symbols-host", "The stack's new symbols' own numerical specs without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = stack_symbols })).step);
     const images = b.createModule(.{ .root_source_file = b.path("zig/qwen35_images_host.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "qwen35", .module = mods.qwen35 }} });
     b.step("test-qwen35-images-host", "The image planes' staging ABI at the device's row offsets without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = images })).step);
-    const launch_args = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_q35_launch_args_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "qwen35", .module = mods.qwen35 }} });
+    const pdl_scan = b.createModule(.{ .root_source_file = b.path("zig/tests/pdl_kernel_scan.zig"), .target = host });
+    const launch_args = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_q35_launch_args_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "qwen35", .module = mods.qwen35 }, .{ .name = "cuda", .module = cuda }, .{ .name = "pdl_kernel_scan", .module = pdl_scan } } });
     const launch_args_run = b.addRunArtifact(b.addTest(.{ .root_module = launch_args }));
     launch_args_run.setCwd(b.path("."));
     launch_args_run.has_side_effects = true; // it reads the q35 sources and .cu kernels while it runs
-    b.step("test-qwen35-launch-args-host", "The q35 attention launches' argument lists against the .cu kernels' signatures without devices").dependOn(&launch_args_run.step);
+    const x3ld_pdl = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_x3ld_pdl_host.zig"), .target = host, .optimize = .debug, .imports = &.{.{ .name = "pdl_kernel_scan", .module = pdl_scan }} });
+    const x3ld_pdl_run = b.addRunArtifact(b.addTest(.{ .root_module = x3ld_pdl }));
+    x3ld_pdl_run.setCwd(b.path("."));
+    x3ld_pdl_run.has_side_effects = true;
+    const launch_args_step = b.step("test-qwen35-launch-args-host", "The q35 attention launches' argument lists against the .cu kernels' signatures without devices");
+    launch_args_step.dependOn(&launch_args_run.step);
+    launch_args_step.dependOn(&x3ld_pdl_run.step);
     step.dependOn(&launch_args_run.step);
+    step.dependOn(&x3ld_pdl_run.step);
     const startup = b.createModule(.{ .root_source_file = b.path("zig/cuda_startup_costs_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = mods.lanes }} });
     b.step("test-cuda-startup-costs-host", "Eager measured CUDA costs and transactional failure controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = startup })).step);
 
@@ -199,6 +236,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     b.step("test-qwen35-decode-records-host", "Optimized Qwen decode launch records on the CPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = decode_host })).step);
     b.step("test-shared-lane-regressions-host", "Every shared lane regression without device libraries").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.lanes })).step);
     b.step("test-qwen35-draft-trees-host", "Grown trees through the actual shared draft frame and wrapper").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen35_draft_frame_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "qwen35", .module = mods.qwen35 }, .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes } } }), .filters = &.{"Qwen CUDA contracts:"} })).step);
+    const trace_root = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/cuda_draft_trace_test.zig"), .target = host, .optimize = .debug, .imports = &.{.{ .name = "lanes", .module = mods.lanes }} });
+    const trace_run = b.addRunArtifact(b.addTest(.{ .root_module = trace_root }));
+    b.step("test-qwen35-dflash-trace-host", "Exact opt-in N15 proposal and accepted-path JSONL without devices").dependOn(&trace_run.step);
+    step.dependOn(&trace_run.step);
     const copies = b.createModule(.{ .root_source_file = b.path("zig/qwen35_copies_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "lanes", .module = mods.lanes }, .{ .name = "qwen35", .module = mods.qwen35 } } });
     const copies_run = b.addRunArtifact(b.addTest(.{ .root_module = copies, .filters = &.{"Suffix copies:"} }));
     copies_run.has_side_effects = true;
@@ -227,7 +268,16 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     step.dependOn(&cost_run1.step);
     const verify_contract = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_verify_host.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
     b.step("test-qwen35-verify-contract-host", "Wider affine verify contracts, FP64 and exact gate controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = verify_contract })).step);
-    const verify = b.createModule(.{ .root_source_file = b.path("zig/qwen35_verify_host.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "qwen35", .module = mods.qwen35 } } });
+    const verify = b.createModule(.{
+        .root_source_file = b.path("zig/qwen35_verify_explain_host.zig"),
+        .target = host,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "cuda", .module = cuda },
+            .{ .name = "qwen35", .module = mods.qwen35 },
+            .{ .name = "core", .module = mods.core },
+        },
+    });
     b.step("test-qwen35-verify-host", "Actual verify matmul launches, row buckets and weight-pass counts without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = verify })).step);
     const live = b.createModule(.{ .root_source_file = b.path("zig/qwen35_live_host.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "qwen35", .module = mods.qwen35 } } });
     const live_run = b.addRunArtifact(b.addTest(.{ .root_module = live }));
@@ -242,12 +292,18 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const mtp_lifecycle = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"MTP context lifecycle:"} }));
     b.step("test-qwen35-mtp-lifecycle-host", "MTP stream release and pooled context reset after interruption without devices").dependOn(&mtp_lifecycle.step);
     step.dependOn(&mtp_lifecycle.step);
-    const mtp_memory = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"MTP startup peak"} }));
+    const mtp_memory = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{ "MTP startup peak", "MTP on a pool lane: admission includes the target tap ring exactly once", "MTP admission sizes" } }));
     b.step("test-qwen35-mtp-memory-host", "MTP startup device-memory accounting and overflow guards without a GPU").dependOn(&mtp_memory.step);
     step.dependOn(&mtp_memory.step);
 }
 
 pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std.Build.Step) void {
+    const refusal_mod = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_refusal.zig"), .target = b.graph.host, .link_libc = true });
+    var imports = native.import_table.iterator();
+    while (imports.next()) |item| refusal_mod.addImport(item.key_ptr.*, item.value_ptr.*);
+    const loop_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"SenseNova loop:"} }));
+    b.step("test-qwen35-loop-refusal-host", "SenseNova Loop startup refusals without a device").dependOn(&loop_refusals.step);
+    step.dependOn(&loop_refusals.step);
     b.step("test-glm-formats-host", "CUDA GLM EXL3 offer reaches the published family registry without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"GLM capabilities:"} })).step);
     b.step("test-request-starts-host", "Opt-in CUDA message starts without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"request starts:"} })).step);
     const warm_rules = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"CUDA warm rules:"} }));

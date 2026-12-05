@@ -56,7 +56,8 @@ pub const Model = struct {
         defer a.free(path);
         const text = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20));
         defer a.free(text);
-        var c = try cfg.parse(a, text);
+        // the bound target's layer count stands for a num_target_layers the draft's config leaves out
+        var c = try cfg.parseWith(a, text, .{ .layers = std.math.cast(u32, target.config.layers) orelse return error.DraftForAnotherTarget });
         if (c.variant == .v1) c.history = history;
         try c.bind(target.config.hidden, target.config.vocab, target.config.layers);
         const shards = try core.checkpoint_host.shardFiles(a, io, dir);

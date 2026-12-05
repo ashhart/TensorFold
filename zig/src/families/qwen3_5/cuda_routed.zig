@@ -1,6 +1,7 @@
 //! Qwen3.5 MoE's routed experts on CUDA (qwen3_5_moe): the router's top-k, the grouped plan, the experts and combine.
 const cuda = @import("cuda");
 const E = @import("cuda_engine.zig");
+const explain = @import("cuda_explain.zig");
 
 /// The routed rows' scratch: logits, picks and weights a row, the plan, the pairs' activations and sums.
 pub const Scratch = struct {
@@ -48,20 +49,29 @@ pub fn rows(e: *E.Engine, router: u64, layer: cuda.experts.Layer, x: u64, out: u
     try e.moe.route(e.stream, x, g.hidden, total, router, s.logits, g.hidden, count, params);
     try e.moe.pick(e.stream, s.logits, s.picks, s.wts, total, g.experts, g.top_k, params);
     try e.plan.routeRows(e.stream, s.picks, pairs, count, tile, plan, if (params == 0) 0 else params + 2 * 4, slots);
+    const live = params != 0;
+    const ranked = pairs > cuda.grouped.small;
+    const router_path: explain.RouterPlan = if (ranked) (if (live) .ranked_rows else .ranked) else if (live) .small_rows else .small;
+    explain.reportRouter(router_path, total, pairs, slots, count);
     const rows_in: cuda.experts.Rows = .{ .x = x, .stride = g.hidden, .slots = slots };
     const act_in: cuda.experts.Rows = .{ .x = s.act, .stride = g.intermediate };
     const nvfp4 = layer.format == .nvfp4;
-    if (nvfp4) { // prompt tiles with the decode form's sums: a pair's bits in any window, fp32 down sums both ways
-        const k = if (e.mo) |*m| if (m.experts) |*nx| nx else return error.FormatNotLoaded else return error.FormatNotLoaded;
-        const launch = if (wide) &cuda.experts.Nvfp4Experts.runFact else &cuda.experts.Nvfp4Experts.run;
-        try launch(k, e.stream, .up, rows_in, layer, plan, s.act, items, -1);
-        try launch(k, e.stream, .down_f32, act_in, layer, plan, s.y, items, -1);
-    } else if (wide) {
-        try grouped.prompt(e.stream, .up, rows_in, layer, plan, s.act, items, pairs, tile, -1);
-        try grouped.prompt(e.stream, .down_bf16, act_in, layer, plan, s.y, items, pairs, tile, -1);
-    } else {
-        try grouped.decode(e.stream, .up, rows_in, layer, plan, s.act, items, pairs, tile, -1);
-        try grouped.decode(e.stream, .down_f32, act_in, layer, plan, s.y, items, pairs, tile, -1);
+    const arithmetic = explain.reportExperts(wide, nvfp4, total, pairs, slots, count);
+    switch (arithmetic) {
+        .nvfp4_prompt, .nvfp4_decode => { // prompt tiles differ; fp32 down sums both ways
+            const k = if (e.mo) |*m| if (m.experts) |*nx| nx else return error.FormatNotLoaded else return error.FormatNotLoaded;
+            const launch = if (arithmetic == .nvfp4_prompt) &cuda.experts.Nvfp4Experts.runFact else &cuda.experts.Nvfp4Experts.run;
+            try launch(k, e.stream, .up, rows_in, layer, plan, s.act, items, -1);
+            try launch(k, e.stream, .down_f32, act_in, layer, plan, s.y, items, -1);
+        },
+        .grouped_prompt => {
+            try grouped.prompt(e.stream, .up, rows_in, layer, plan, s.act, items, pairs, tile, -1);
+            try grouped.prompt(e.stream, .down_bf16, act_in, layer, plan, s.y, items, pairs, tile, -1);
+        },
+        .grouped_decode => {
+            try grouped.decode(e.stream, .up, rows_in, layer, plan, s.act, items, pairs, tile, -1);
+            try grouped.decode(e.stream, .down_f32, act_in, layer, plan, s.y, items, pairs, tile, -1);
+        },
     }
     try e.moe.combine(e.stream, s.y, !wide or nvfp4, s.wts, out, total, slots, g.hidden, params);
 }

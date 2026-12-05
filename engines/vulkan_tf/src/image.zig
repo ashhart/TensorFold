@@ -1,0 +1,184 @@
+// Pure-Zig cross-platform image decoder (PNG, BMP, TGA, PPM/PGM), bilinear resizer, and VLM patch packer.
+pub const std = @import("std");
+pub const os = @import("os.zig");
+
+pub const Error = error{
+    InvalidDataUri,
+    UnsupportedFormat,
+    InvalidImage,
+    InvalidPng,
+    InvalidDeflate,
+    InvalidBmp,
+    InvalidTga,
+    InvalidPnm,
+    OutOfMemory,
+};
+
+pub const RgbImage = struct {
+    width: u32,
+    height: u32,
+    pixels: []u8,
+
+    pub fn deinit(self: RgbImage, a: std.mem.Allocator) void {
+        a.free(self.pixels);
+    }
+};
+
+pub inline fn f32ToBf16(x: f32) u16 {
+    const u: u32 = @bitCast(x);
+    const lsb = (u >> 16) & 1;
+    return @intCast((u +% 0x7FFF +% lsb) >> 16);
+}
+
+pub inline fn compositeAlphaWhite(c: u8, alpha: u8) u8 {
+    if (alpha == 255) return c;
+    if (alpha == 0) return 255;
+    const a32: u32 = alpha;
+    const num: u32 = @as(u32, c) * a32 + 255 * (255 - a32) + 127;
+    return @intCast(num / 255);
+}
+
+// Load raw image bytes from a local path, file:// URI, or data:image/...;base64,... URI.
+pub fn loadImageSource(a: std.mem.Allocator, source: []const u8) ![]u8 {
+    if (std.mem.startsWith(u8, source, "data:")) {
+        const comma = std.mem.indexOfScalar(u8, source, ',') orelse return error.InvalidDataUri;
+        const b64 = source[comma + 1 ..];
+        var clean: std.ArrayList(u8) = .empty;
+        defer clean.deinit(a);
+        try clean.ensureTotalCapacity(a, b64.len);
+        var url_safe = false;
+        for (b64) |ch| {
+            if (ch == '\n' or ch == '\r' or ch == ' ' or ch == '\t') continue;
+            if (ch == '-' or ch == '_') url_safe = true;
+            try clean.append(a, ch);
+        }
+        if (url_safe) {
+            const dec_len = std.base64.url_safe.Decoder.calcSizeForSlice(clean.items) catch return error.InvalidDataUri;
+            const out = try a.alloc(u8, dec_len);
+            errdefer a.free(out);
+            std.base64.url_safe.Decoder.decode(out, clean.items) catch return error.InvalidDataUri;
+            return out;
+        }
+        const dec_len = std.base64.standard.Decoder.calcSizeForSlice(clean.items) catch return error.InvalidDataUri;
+        const out = try a.alloc(u8, dec_len);
+        errdefer a.free(out);
+        std.base64.standard.Decoder.decode(out, clean.items) catch return error.InvalidDataUri;
+        return out;
+    }
+    const path = if (std.mem.startsWith(u8, source, "file://")) source["file://".len..] else source;
+    return try os.readFileAlloc(a, path);
+}
+
+pub const png_sig = [8]u8{ 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+
+pub fn isPng(bytes: []const u8) bool {
+    return bytes.len >= 24 and std.mem.eql(u8, bytes[0..8], &png_sig);
+}
+
+pub fn isBmp(bytes: []const u8) bool {
+    return bytes.len >= 26 and bytes[0] == 'B' and bytes[1] == 'M';
+}
+
+pub fn isPnm(bytes: []const u8) bool {
+    if (bytes.len < 4 or bytes[0] != 'P') return false;
+    const c = bytes[1];
+    const sep = bytes[2];
+    const ok_magic = (c == '2' or c == '3' or c == '5' or c == '6');
+    const ok_sep = (sep == ' ' or sep == '\n' or sep == '\r' or sep == '\t' or sep == '#');
+    return ok_magic and ok_sep;
+}
+
+pub fn isTga(bytes: []const u8) bool {
+    if (bytes.len < 18) return false;
+    const cmap_type = bytes[1];
+    const img_type = bytes[2];
+    if (cmap_type > 1) return false;
+    const valid_type = (img_type == 1 or img_type == 2 or img_type == 3 or img_type == 9 or img_type == 10 or img_type == 11);
+    if (!valid_type) return false;
+    const w = std.mem.readInt(u16, bytes[12..14], .little);
+    const h = std.mem.readInt(u16, bytes[14..16], .little);
+    const bpp = bytes[16];
+    const valid_bpp = (bpp == 8 or bpp == 16 or bpp == 24 or bpp == 32);
+    return w > 0 and h > 0 and valid_bpp;
+}
+
+// Query original (width, height) from PNG, BMP, PPM/PGM, or TGA headers.
+pub fn probeImageSize(bytes: []const u8) ![2]u32 {
+    if (isPng(bytes)) {
+        if (!std.mem.eql(u8, bytes[12..16], "IHDR")) return error.InvalidPng;
+        const w = std.mem.readInt(u32, bytes[16..20], .big);
+        const h = std.mem.readInt(u32, bytes[20..24], .big);
+        if (w == 0 or h == 0) return error.InvalidPng;
+        return .{ w, h };
+    }
+    if (isBmp(bytes)) {
+        const w_i = std.mem.readInt(i32, bytes[18..22], .little);
+        const h_i = std.mem.readInt(i32, bytes[22..26], .little);
+        if (w_i <= 0 or h_i == 0) return error.InvalidBmp;
+        const h_abs: u32 = @intCast(if (h_i < 0) -@as(i64, h_i) else @as(i64, h_i));
+        return .{ @intCast(w_i), h_abs };
+    }
+    if (isPnm(bytes)) {
+        var pos: usize = 2;
+        const w = try parsePnmUint(bytes, &pos);
+        const h = try parsePnmUint(bytes, &pos);
+        if (w == 0 or h == 0) return error.InvalidPnm;
+        return .{ w, h };
+    }
+    if (isTga(bytes)) {
+        const w: u32 = std.mem.readInt(u16, bytes[12..14], .little);
+        const h: u32 = std.mem.readInt(u16, bytes[14..16], .little);
+        return .{ w, h };
+    }
+    return error.UnsupportedFormat;
+}
+
+// Decode PNG, BMP, PPM/PGM, or TGA bytes into packed RGB u8 image.
+pub fn decode(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
+    if (isPng(bytes)) return decodePng(a, bytes);
+    if (isBmp(bytes)) return decodeBmp(a, bytes);
+    if (isPnm(bytes)) return decodePnm(a, bytes);
+    if (isTga(bytes)) return decodeTga(a, bytes);
+    return error.UnsupportedFormat;
+}
+
+// Decode encoded image bytes and optionally resize with bilinear interpolation (0 keeps original dim).
+pub fn decodeAndResize(a: std.mem.Allocator, bytes: []const u8, target_w: u32, target_h: u32) !RgbImage {
+    const raw = try decode(a, bytes);
+    const w = if (target_w > 0) target_w else raw.width;
+    const h = if (target_h > 0) target_h else raw.height;
+    if (w == raw.width and h == raw.height) return raw;
+    defer raw.deinit(a);
+    return resizeBilinear(a, raw, w, h);
+}
+
+pub const resizeBilinear = @import("image_resize.zig").resizeBilinear;
+pub const smartResizeQwen = @import("image_resize.zig").smartResizeQwen;
+pub const packQwenPatches = @import("image_resize.zig").packQwenPatches;
+pub const packQwenPatchesF32 = @import("image_resize.zig").packQwenPatchesF32;
+pub const packSiglipPatches = @import("image_resize.zig").packSiglipPatches;
+pub const packSiglipPatchesF32 = @import("image_resize.zig").packSiglipPatchesF32;
+pub const skipPnmWs = @import("image_formats.zig").skipPnmWs;
+pub const parsePnmUint = @import("image_formats.zig").parsePnmUint;
+pub const decodePnm = @import("image_formats.zig").decodePnm;
+pub const decodeBmp = @import("image_formats.zig").decodeBmp;
+pub const readTgaPixel = @import("image_formats.zig").readTgaPixel;
+pub const decodeTga = @import("image_formats.zig").decodeTga;
+pub const BitReader = @import("image_inflate.zig").BitReader;
+pub const HuffTable = @import("image_inflate.zig").HuffTable;
+pub const len_base = @import("image_inflate.zig").len_base;
+pub const len_extra = @import("image_inflate.zig").len_extra;
+pub const dist_base = @import("image_inflate.zig").dist_base;
+pub const dist_extra = @import("image_inflate.zig").dist_extra;
+pub const cl_order = @import("image_inflate.zig").cl_order;
+pub const inflateZlib = @import("image_inflate.zig").inflateZlib;
+pub const paethPredictor = @import("image_inflate.zig").paethPredictor;
+pub const unfilterPngScanline = @import("image_png.zig").unfilterPngScanline;
+pub const scaleSampleToU8 = @import("image_png.zig").scaleSampleToU8;
+pub const writePngRowToRgb = @import("image_png.zig").writePngRowToRgb;
+pub const decodePng = @import("image_png.zig").decodePng;
+pub const appendPngChunk = @import("image_test.zig").appendPngChunk;
+pub const buildStoredZlib = @import("image_test.zig").buildStoredZlib;
+test {
+    _ = @import("image_test.zig");
+}

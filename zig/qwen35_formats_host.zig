@@ -110,6 +110,7 @@ fn function(d: *const cuda.Driver, id: usize) cuda.Function {
 fn fullKernels(d: *cuda.Driver) modelopt.Kernels {
     var out: modelopt.Kernels = undefined;
     out.part = null;
+    out.bytehinge = null;
     out.lane.clusters = false;
     for (&out.lane.fns) |*set| for (set) |*f| {
         f.* = function(d, 5);
@@ -131,6 +132,8 @@ test "format coexistence: real embedding dispatch retains each owner's BF16 or M
     var e: Engine = undefined;
     e.stream = .{ .d = &d, .handle = null };
     e.g.hidden = 256;
+    e.g.tfq3 = false;
+    e.g.tfq5 = false;
     e.embed_w = 0x1000;
     e.embed_s = 0x2000;
     e.embed_b = 0x3000;
@@ -154,6 +157,32 @@ test "format coexistence: real embedding dispatch retains each owner's BF16 or M
             if (ex) try t.expectEqual(@as(u64, 0x6000), Recorded.params);
         }
     };
+}
+
+test "format coexistence: ByteHinge replaces short and long BF16 gathers only when installed" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Recorded.launch;
+    var e: Engine = undefined;
+    e.stream = .{ .d = &d, .handle = null };
+    e.embed_w = 0;
+    e.embed_bits = 16;
+    e.g.hidden = 5120;
+    e.kit = null;
+    e.g.tfq3 = false;
+    e.g.tfq5 = false;
+    e.mo = fullKernels(&d);
+    e.mo.?.bytehinge = .{ .short = function(&d, 12), .long = function(&d, 13), .heap = 0x1000, .directory = 0x2000 };
+    for ([_]usize{ 1, 16, 17, 2048 }) |rows| {
+        Recorded.count = 0;
+        try e.embed(0x3000, 0x4000, rows, 0);
+        try t.expectEqual(@as(usize, 1), Recorded.count);
+        try t.expectEqual(@as(usize, if (rows <= 16) 12 else 13), Recorded.id);
+        try t.expectEqual([3]u64{ 0x1000, 0x2000, 0x3000 }, Recorded.first);
+    }
+    try t.expectError(error.RowShape, e.embed(0x3000, 0x4001, 1, 0));
+    Recorded.count = 0;
+    try e.embed(0x3000, 0x4000, 0, 0);
+    try t.expectEqual(@as(usize, 0), Recorded.count);
 }
 
 test "format coexistence: all projection tags retain their dimensions and BF16 input dispatch" {

@@ -83,6 +83,7 @@ export function createMockApi(): TensorFoldStudioApi {
     modelHelperRun: async () => { throw new Error('Local helper jobs require an eligible desktop model; browser preview does not run them.') },
     modelHelperCancel: async () => {},
     reviewRunOutcome: async () => { throw new Error('Outcome review requires a completed desktop run.') },
+    requestLogViewRead: async () => ({ path: null, read: false, reason: 'Reading the request log requires the desktop app.', truncated: false, entries: [] }),
     getComposerDraft: async () => { throw new Error('Persistent drafts require the desktop app.') },
     saveComposerDraft: async () => { throw new Error('Persistent drafts require the desktop app.') },
     clearComposerDraft: async () => { throw new Error('Persistent drafts require the desktop app.') },

@@ -64,8 +64,15 @@ fn rms(x: []const f64, w: Tensor, eps: f64, out: []f64) void {
     for (out, x, 0..) |*o, v, i| o.* = v * r * bf16(w, i);
 }
 
+/// Every token names a row of the embedding (vocabulary and the mapped tensor both): a stray ID reads past the map.
+pub fn checkTokens(tokens: []const u32, vocab: usize, embed_bytes: usize, hidden: usize) error{KolibriTokenPastVocab}!void {
+    const rows = @min(vocab, embed_bytes / (2 * hidden));
+    for (tokens) |t| if (t >= rows) return error.KolibriTokenPastVocab;
+}
+
 /// The last row's logits of `tokens` at positions 0.. through layer 0, the final norm and the head (decode arithmetic).
 pub fn lastLogits(a: std.mem.Allocator, m: *const names.Map, c: kolibri1.Config, tokens: []const u32) ![]f64 {
+    try checkTokens(tokens, c.vocab, m.embed.bytes.len, c.hidden);
     const n = tokens.len;
     const d = c.hidden;
     const h = c.heads;

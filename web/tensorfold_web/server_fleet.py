@@ -19,10 +19,12 @@ from . import (
     fleet,
 )
 from .machine import detect
+from .server_security import probes
 
 
 def install(app, eng, engine_info, fleet_body, machine, peers, run_checks, s, token, used) -> None:
     @app.get("/api/fleet")
+    @probes
     def fleet_view():
         """This machine and the others, each read now; a machine that does not answer says why."""
 
@@ -102,11 +104,13 @@ def install(app, eng, engine_info, fleet_body, machine, peers, run_checks, s, to
         return {"removed": pid}
 
     @app.get("/api/diagnostic")
+    @probes
     def diagnostic_checks():
         checks, _, _ = run_checks()
         return {"checks": [c.to_dict() for c in checks], "at": time.time()}
 
     @app.get("/api/diagnostic/report")
+    @probes
     def diagnostic_report():
         checks, m, info = run_checks()
         doc = diagnostic.report(checks=checks, machine=m, info=info, settings=s.to_dict(mask=True),

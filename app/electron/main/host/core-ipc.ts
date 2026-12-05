@@ -15,10 +15,10 @@ import type { Clipboard } from 'electron'
 import { shell } from 'electron'
 import { collectTokenUsage } from '../../agent/token-usage'
 import { buildContextPressureSnapshot } from '../../agent/context-pressure'
-import { auditPreview, isSecretMask, mergeSettingsSecrets, redactSettings } from '../../agent/security'
+import { assertLocalProviderDiscoveryUrl, auditPreview, isSecretMask, mergeSettingsSecrets, redactSettings } from '../../agent/security'
 import { createSerialTaskQueue } from '../../agent/serial-task-queue'
 import { stampSettingsSecretRotations } from '../../agent/secret-rotation'
-import { assertDedicatedWhatsAppSourceRemoval, normalizeWhatsAppSettingsForSave } from '../../agent/settings-save'
+import { assertChangedLocalTtsBaseUrl, assertDedicatedWhatsAppSourceRemoval, normalizeWhatsAppSettingsForSave } from '../../agent/settings-save'
 import type { EventSpineHost } from '../../agent/event-spine-host'
 import type { ArchiveKind, CreatePrLoopInput, CreatePrLoopResult, Mission, SaveEngineModelProfilesInput, Settings } from '../../agent/types'
 import type { McpHost } from '../../agent/mcp-client'
@@ -278,6 +278,7 @@ handle('settings:save', async (_e, s: Settings) => {
   try { return await commitSettingsChange(async (current) => {
     assertDedicatedWhatsAppSourceRemoval(s, current)
     const merged = mergeSettingsSecrets(s, current)
+    await assertChangedLocalTtsBaseUrl(merged, current, assertLocalProviderDiscoveryUrl)
     Object.assign(merged, normalizeContextLimitChoices(s, current))
     merged.providers = preserveManagedComputeProviders(merged.providers, current.providers)
     merged.modelHelperDefaults = normalizeStoredHelperDefaults(merged.modelHelperDefaults)

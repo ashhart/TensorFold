@@ -13,10 +13,10 @@ const qk = cuda.qk_rows;
 pub const Norm = enum { none, f32w, bf16w };
 pub const Rope = enum { none, table, inv };
 
-/// One registered form: head dim, query heads a key head, rotated dims, norm weights and where cos and sin come from.
-pub const Form = struct { name: []const u8, dim: usize, group: usize, rot: usize, norm: Norm, rope: Rope, h: usize };
+/// A form: head dim, q heads a k head (0: no k or v), rotated dims, norm, cos and sin's source, theta, first position.
+pub const Form = struct { name: []const u8, dim: usize, group: usize, rot: usize, norm: Norm, rope: Rope, h: usize, theta: f64 = 10000, pos0: usize = 0 };
 
-/// Kolibri (48/4 x 128, sliding and full), a warp a head without the norm, the 27B (24/4 x 256, rotary 64), dim 64.
+/// Kolibri (48/4 x 128), a warp a head unnormed, the 27B (24/4 x 256, rot 64), dim 64, ERNIE 5.5's indexer q (64 x 128)
 pub const forms = [_]Form{
     .{ .name = "cuda qk_rows tf_qk_rows_w (norm, rotation from a table)", .dim = 128, .group = 12, .rot = 128, .norm = .f32w, .rope = .table, .h = 48 },
     .{ .name = "cuda qk_rows tf_qk_rows_w (norm, no rotation)", .dim = 128, .group = 12, .rot = 0, .norm = .f32w, .rope = .none, .h = 48 },
@@ -25,6 +25,7 @@ pub const forms = [_]Form{
     .{ .name = "cuda qk_rows tf_qk_rows (dim 256, norm, rotary 64 from a table)", .dim = 256, .group = 6, .rot = 64, .norm = .f32w, .rope = .table, .h = 24 },
     .{ .name = "cuda qk_rows tf_qk_rows (dim 256, bf16 norm, rotary 64 from inv_freq)", .dim = 256, .group = 6, .rot = 64, .norm = .bf16w, .rope = .inv, .h = 24 },
     .{ .name = "cuda qk_rows tf_qk_rows (dim 64, no norm, rotary 32 from a table)", .dim = 64, .group = 4, .rot = 32, .norm = .none, .rope = .table, .h = 8 },
+    .{ .name = "cuda qk_rows tf_qk_rows (dim 128, no norm, rotary 64 from inv_freq at theta 8e6, query heads only)", .dim = 128, .group = 0, .rot = 64, .norm = .none, .rope = .inv, .h = 64, .theta = 8e6, .pos0 = 1_045_000 },
 };
 
 /// A rotated value: x rstd, times w, times cos (cosf and sinf: 2 ulp, 4 units more), then the add; unrotated fewer.
@@ -40,19 +41,25 @@ fn depthBare(_: c.Shape) usize {
     return 2;
 }
 
+/// No norm, cos and sin from cosf and sinf (2 ulp each: 4 units more) on the fp32 angle: the product, then the add.
+fn depthBareInv(_: c.Shape) usize {
+    return 6;
+}
+
 const norm_why = "these stress inputs do not separate bf16 square sums beyond the normed output bound; fp16 overflows";
+const turn_why = "a turn sums two products of a cos and a sin at most 1: bf16 sums miss by a few bounds, not 100x; fp16 overflows";
 
 /// Shape: rows x query heads (n) x head dim (k).
 pub fn spec(f: Form) c.Spec {
     const served = switch (f.dim) {
-        128 => if (f.h == 48) &[_]c.Shape{ .{ .rows = 1, .n = 48, .k = 128 }, .{ .rows = 300, .n = 48, .k = 128 } } else &[_]c.Shape{ .{ .rows = 1, .n = 16, .k = 128 }, .{ .rows = 300, .n = 16, .k = 128 } },
+        128 => if (f.h == 48) &[_]c.Shape{ .{ .rows = 1, .n = 48, .k = 128 }, .{ .rows = 300, .n = 48, .k = 128 } } else if (f.h == 64) &[_]c.Shape{ .{ .rows = 1, .n = 64, .k = 128 }, .{ .rows = 300, .n = 64, .k = 128 } } else &[_]c.Shape{ .{ .rows = 1, .n = 16, .k = 128 }, .{ .rows = 300, .n = 16, .k = 128 } },
         256 => &[_]c.Shape{ .{ .rows = 1, .n = 24, .k = 256 }, .{ .rows = 300, .n = 24, .k = 256 } },
         else => &[_]c.Shape{ .{ .rows = 1, .n = 8, .k = 64 }, .{ .rows = 300, .n = 8, .k = 64 } },
     };
-    const depth: *const fn (c.Shape) usize = if (f.norm == .none) &depthBare else if (f.rope == .inv) &depthInv else &depthTable;
+    const depth: *const fn (c.Shape) usize = if (f.norm == .none) (if (f.rope == .inv) &depthBareInv else &depthBare) else if (f.rope == .inv) &depthInv else &depthTable;
     // the norm's sum of squares (14 deep, half of it in rsqrt), the division, eps, the root and the reciprocal
     const ops: f64 = if (f.norm == .none) 0 else 12;
-    const sums: c.Sums = if (f.norm == .none) .{} else .{ .bf16 = 0, .why = norm_why };
+    const sums: c.Sums = if (f.norm != .none) .{ .bf16 = 0, .why = norm_why } else if (f.rope == .inv) .{ .bf16 = 0, .why = turn_why } else .{};
     return .{ .name = f.name, .accum = .f32, .depth = depth, .ops = ops, .out = .bf16, .tiles = .{ .{ .size = 16 }, .{}, .{} }, .served = served, .sums = sums };
 }
 
@@ -93,7 +100,7 @@ pub const Qk = struct {
     const vt = g.hooks(Qk);
 
     fn hk(self: *const Qk) usize {
-        return self.shape.n / self.form.group;
+        return if (self.form.group == 0) 0 else self.shape.n / self.form.group;
     }
 
     fn heads(self: *const Qk) usize {
@@ -104,7 +111,7 @@ pub const Qk = struct {
         self.rig.reset();
         _ = self.arena.reset(.retain_capacity);
         const f = self.form;
-        if (shape.rows == 0 or shape.k != f.dim or shape.n % f.group != 0 or shape.n == 0) return false;
+        if (shape.rows == 0 or shape.k != f.dim or shape.n == 0 or (f.group != 0 and shape.n % f.group != 0)) return false;
         self.shape = shape;
         const a = self.arena.allocator();
         var prng = std.Random.DefaultPrng.init(seed);
@@ -117,12 +124,13 @@ pub const Qk = struct {
         self.cos = try a.alloc(f32, positions * rot);
         self.sin = try a.alloc(f32, positions * rot);
         for (0..positions) |p| for (0..rot) |i| {
-            const ang = @as(f64, @floatFromInt(p)) / std.math.pow(f64, 10000, @as(f64, @floatFromInt(2 * (i % (rot / 2)))) / @as(f64, @floatFromInt(rot)));
+            const ang = @as(f64, @floatFromInt(p)) / std.math.pow(f64, f.theta, @as(f64, @floatFromInt(2 * (i % (rot / 2)))) / @as(f64, @floatFromInt(rot)));
             self.cos[p * rot + i] = @floatCast(@cos(ang));
             self.sin[p * rot + i] = @floatCast(@sin(ang));
         };
         self.inv = try a.alloc(f32, rot / 2);
-        for (self.inv, 0..) |*v, j| v.* = @floatCast(1 / std.math.pow(f64, 10000, @as(f64, @floatFromInt(2 * j)) / @as(f64, @floatFromInt(rot))));
+        // cuda.mla.ropeFreqs at rot 64
+        for (self.inv, 0..) |*v, j| v.* = @floatCast(1 / std.math.pow(f64, f.theta, @as(f64, @floatFromInt(2 * j)) / @as(f64, @floatFromInt(rot))));
         const wf = try a.alloc(f32, 2 * f.dim);
         for (wf) |*v| v.* = 0.5 + rng.float(f32);
         if (fill == .nonfinite) {
@@ -133,7 +141,10 @@ pub const Qk = struct {
             };
         }
         if (fill == .stress) {
-            if (f.norm == .none) {
+            if (f.norm == .none and f.rope == .inv) {
+                // x of either sign at 2^17, turned by cos and sin of at most 1: past fp16's range, exact in fp32
+                for (self.x) |*h| h.* = c.toBf16(if (rng.boolean()) @as(f32, 131072) else -131072);
+            } else if (f.norm == .none) {
                 // x c - x' s with c, s = 65535, 65534, x = 255: products near 2^24, exact in fp32, a difference of 255
                 @memset(self.x, c.toBf16(255));
                 @memset(self.cos, 65535);
@@ -155,7 +166,7 @@ pub const Qk = struct {
         self.pos = try a.alloc(i32, r);
         const slot = try a.alloc(i32, r);
         for (self.pos, slot, 0..) |*p, *sl, i| { // distinct (slot, pos % len) a row: no row's cache entry overwrites another's
-            p.* = @intCast((i / 2) % len + len * (i % 5));
+            p.* = @intCast(f.pos0 + (i / 2) % len + len * (i % 5));
             sl.* = @intCast(i % 2);
         }
         self.dx = try self.rig.input(std.mem.sliceAsBytes(self.x));
@@ -170,6 +181,10 @@ pub const Qk = struct {
         self.sh = .{ .norms = nw, .norms_bf16 = f.norm == .bf16w, .cos = if (f.rope == .table) tc else null, .sin = if (f.rope == .table) ts else null, .inv = if (f.rope == .inv) ti else null, .rot = f.rot };
         self.dpos = try self.rig.input(std.mem.sliceAsBytes(self.pos));
         self.dslot = try self.rig.input(std.mem.sliceAsBytes(slot));
+        if (self.hk() == 0) { // query heads only: no k, v, slot or cache
+            self.out = .{ .q = try self.rig.output(r * shape.n * f.dim * 2), .k = 0, .v = 0 };
+            return true;
+        }
         const kv = r * self.hk() * f.dim * 2;
         const cache = 2 * len * self.hk() * f.dim * 2;
         self.out = .{ .q = try self.rig.output(r * shape.n * f.dim * 2), .k = try self.rig.output(kv), .v = try self.rig.output(kv), .kc = try self.rig.scratch(cache), .vc = try self.rig.scratch(cache), .len = len };
@@ -177,7 +192,11 @@ pub const Qk = struct {
     }
 
     pub fn run(self: *Qk) !void {
-        try self.k.rows(self.rig.s, self.dx, .{ .h = self.shape.n, .hk = self.hk(), .dim = self.form.dim }, self.sh, self.dpos, self.dslot, self.out, self.shape.rows);
+        const hs: qk.Heads = .{ .h = self.shape.n, .hk = self.hk(), .dim = self.form.dim };
+        if (hs.hk == 0) { // as ERNIE's indexer calls it: q's rows alone, no k or v source, slot or cache
+            const src: qk.Src = .{ .q = self.dx, .q_ld = @intCast(hs.h * hs.dim), .q_hs = @intCast(hs.dim), .k = 0, .k_ld = 0, .k_hs = 0 };
+            try self.k.rowsFrom(self.rig.s, src, hs, self.sh, self.dpos, null, self.out, self.shape.rows);
+        } else try self.k.rows(self.rig.s, self.dx, hs, self.sh, self.dpos, self.dslot, self.out, self.shape.rows);
         try self.rig.s.synchronize();
     }
 

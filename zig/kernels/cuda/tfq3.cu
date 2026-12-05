@@ -8,8 +8,21 @@ __device__ __forceinline__ void tfq3_stage_b24(__half* dst, __half2 q0a, __half2
     p0[0] = q0a; p0[1] = q0b; p1[0] = q1a; p1[1] = q1b;
 }
 
-__device__ __forceinline__ void tfq3_mma_f16_16x16x16(
-    float (&b0)[8], const __half* __restrict__ tg_a, int kb, const __half* __restrict__ tg_b, uint32_t lane
+__device__ __forceinline__ void tfq3_load_b_16x16(
+    uint32_t (&b_lo)[2], uint32_t (&b_hi)[2], const __half* __restrict__ tg_b, uint32_t lane
+) {
+    uint32_t g = lane >> 2, t = (lane & 3u) << 1;
+    const __half* b0p = tg_b + g * 24u + t;
+    const __half* b1p = b0p + 8u * 24u;
+    b_lo[0] = *reinterpret_cast<const uint32_t*>(b0p);
+    b_lo[1] = *reinterpret_cast<const uint32_t*>(b0p + 8u);
+    b_hi[0] = *reinterpret_cast<const uint32_t*>(b1p);
+    b_hi[1] = *reinterpret_cast<const uint32_t*>(b1p + 8u);
+}
+
+__device__ __forceinline__ void tfq3_mma_f16_16x16x16_b(
+    float (&b0)[8], const __half* __restrict__ tg_a, int kb,
+    const uint32_t (&b_lo)[2], const uint32_t (&b_hi)[2], uint32_t lane
 ) {
     uint32_t g = lane >> 2, t = (lane & 3u) << 1;
     const __half* a0p = tg_a + g * 136u + kb * 16 + t;
@@ -20,22 +33,20 @@ __device__ __forceinline__ void tfq3_mma_f16_16x16x16(
         *reinterpret_cast<const uint32_t*>(a0p + 8u),
         *reinterpret_cast<const uint32_t*>(a1p + 8u),
     };
-    const __half* b0p = tg_b + g * 24u + t;
-    const __half* b1p = b0p + 8u * 24u;
-    const uint32_t b_lo[2] = {
-        *reinterpret_cast<const uint32_t*>(b0p),
-        *reinterpret_cast<const uint32_t*>(b0p + 8u),
-    };
-    const uint32_t b_hi[2] = {
-        *reinterpret_cast<const uint32_t*>(b1p),
-        *reinterpret_cast<const uint32_t*>(b1p + 8u),
-    };
     float d0[4] = {b0[0], b0[1], b0[2], b0[3]};
     float d1[4] = {b0[4], b0[5], b0[6], b0[7]};
     qmm_frag::mma_f16_v(d0, a, b_lo);
     qmm_frag::mma_f16_v(d1, a, b_hi);
     b0[0] = d0[0]; b0[1] = d0[1]; b0[2] = d0[2]; b0[3] = d0[3];
     b0[4] = d1[0]; b0[5] = d1[1]; b0[6] = d1[2]; b0[7] = d1[3];
+}
+
+__device__ __forceinline__ void tfq3_mma_f16_16x16x16(
+    float (&b0)[8], const __half* __restrict__ tg_a, int kb, const __half* __restrict__ tg_b, uint32_t lane
+) {
+    uint32_t b_lo[2], b_hi[2];
+    tfq3_load_b_16x16(b_lo, b_hi, tg_b, lane);
+    tfq3_mma_f16_16x16x16_b(b0, tg_a, kb, b_lo, b_hi, lane);
 }
 
 template <uint32_t BITS>
@@ -238,8 +249,10 @@ __device__ void tfq3_wmma_prefill64_impl(
                     tfq3_q8_4b(st, uv[j], T, q0a, q0b, q1a, q1b);
                     tfq3_stage_b24(sm.ab.b[sg], q0a, q0b, q1a, q1b, home);
                     __syncwarp();
+                    uint32_t b_lo[2], b_hi[2];
+                    tfq3_load_b_16x16(b_lo, b_hi, sm.ab.b[sg], lane);
                     #pragma unroll
-                    for (int ms = 0; ms < 4; ++ms) if (ms * 16u < nb) tfq3_mma_f16_16x16x16(b0[ms], sm.ab.a + ms * 16u * 136u, kb + j, sm.ab.b[sg], lane);
+                    for (int ms = 0; ms < 4; ++ms) if (ms * 16u < nb) tfq3_mma_f16_16x16x16_b(b0[ms], sm.ab.a + ms * 16u * 136u, kb + j, b_lo, b_hi, lane);
                 }
             }
         } else if constexpr (BITS == 3u) {
@@ -253,8 +266,10 @@ __device__ void tfq3_wmma_prefill64_impl(
                     tfq3_q8_3b(st, mv[j], T, q0a, q0b, q1a, q1b);
                     tfq3_stage_b24(sm.ab.b[sg], q0a, q0b, q1a, q1b, home);
                     __syncwarp();
+                    uint32_t b_lo[2], b_hi[2];
+                    tfq3_load_b_16x16(b_lo, b_hi, sm.ab.b[sg], lane);
                     #pragma unroll
-                    for (int ms = 0; ms < 4; ++ms) if (ms * 16u < nb) tfq3_mma_f16_16x16x16(b0[ms], sm.ab.a + ms * 16u * 136u, kb + j, sm.ab.b[sg], lane);
+                    for (int ms = 0; ms < 4; ++ms) if (ms * 16u < nb) tfq3_mma_f16_16x16x16_b(b0[ms], sm.ab.a + ms * 16u * 136u, kb + j, b_lo, b_hi, lane);
                 }
             }
         } else {
@@ -269,8 +284,10 @@ __device__ void tfq3_wmma_prefill64_impl(
                     tfq3_q8_5b(st, hv[j], lv[j], T, q0a, q0b, q1a, q1b);
                     tfq3_stage_b24(sm.ab.b[sg], q0a, q0b, q1a, q1b, home);
                     __syncwarp();
+                    uint32_t b_lo[2], b_hi[2];
+                    tfq3_load_b_16x16(b_lo, b_hi, sm.ab.b[sg], lane);
                     #pragma unroll
-                    for (int ms = 0; ms < 4; ++ms) if (ms * 16u < nb) tfq3_mma_f16_16x16x16(b0[ms], sm.ab.a + ms * 16u * 136u, kb + j, sm.ab.b[sg], lane);
+                    for (int ms = 0; ms < 4; ++ms) if (ms * 16u < nb) tfq3_mma_f16_16x16x16_b(b0[ms], sm.ab.a + ms * 16u * 136u, kb + j, b_lo, b_hi, lane);
                 }
             }
         }
@@ -305,7 +322,74 @@ __device__ void tfq3_wmma_prefill64_impl(
     }
 }
 
+// Row-TP fused BM=16 MMA + inv-FWHT-128 supporting bc_lead predecessor block (0 or 1).
+template <uint32_t BITS>
+__device__ void tfq3_wmma_rowtp_impl(
+    const uint32_t* __restrict__ W, const __half* __restrict__ scales,
+    const Tfq3Tables* __restrict__ T, const __half* __restrict__ X_rot,
+    void* __restrict__ OUT, uint32_t rows, uint32_t k, uint32_t ldo,
+    uint32_t sr_split, uint32_t row_off, uint32_t bc_lead, uint32_t out_f32
+) {
+    uint32_t rb = blockIdx.x, r0 = rb * 128u, m0 = blockIdx.y * 16u;
+    if (m0 >= rows) return;
+    uint32_t nb = min(16u, rows - m0), n_bc = k >> 7;
+    uint32_t tid = threadIdx.x, sg = tid >> 5, lane = tid & 31u, strip = rb * 8u + sg;
+    const uint32_t* w_s = W + static_cast<uint64_t>(strip) * (n_bc + bc_lead) * (BITS * 2u) * 32ull;
+    const __half* sc0 = scales + static_cast<uint64_t>(rb) * n_bc;
+    uint32_t st = tfq3_init_st<BITS>(w_s, bc_lead, lane);
+    const uint32_t* w_act = w_s + static_cast<uint64_t>(bc_lead) * (BITS * 2u) * 32ull;
+    int2 home = tfq3_frag_home(lane);
+    __shared__ union {
+        struct { __half a[16 * 136]; __half b[8][16 * 24]; } ab;
+        float f[16 * 128];
+    } sm;
+    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint32_t bc = 0u; bc < n_bc; ++bc) {
+        uint32_t rl = tid >> 4, cl = (tid & 15u) << 3;
+        uint4 v = (rl < nb) ? *reinterpret_cast<const uint4*>(X_rot + static_cast<uint64_t>(m0 + rl) * k + (bc << 7) + cl) : make_uint4(0u, 0u, 0u, 0u);
+        *reinterpret_cast<uint4*>(sm.ab.a + rl * 136u + cl) = v;
+        __syncthreads();
+        tfq3_wmma_bc<BITS>(w_act, sc0, bc, T, st, lane, home, sm.ab.a, sm.ab.b[sg], acc);
+        __syncthreads();
+    }
+    uint32_t g = lane >> 2, t = (lane & 3u) << 1, col = sg * 16u + t;
+    *reinterpret_cast<float2*>(sm.f + g * 128u + col) = make_float2(acc[0], acc[1]);
+    *reinterpret_cast<float2*>(sm.f + g * 128u + col + 8u) = make_float2(acc[4], acc[5]);
+    *reinterpret_cast<float2*>(sm.f + (g + 8u) * 128u + col) = make_float2(acc[2], acc[3]);
+    *reinterpret_cast<float2*>(sm.f + (g + 8u) * 128u + col + 8u) = make_float2(acc[6], acc[7]);
+    __syncthreads();
+    uint32_t sr0 = tfq3_sr0(r0 + row_off, sr_split);
+    for (uint32_t m = sg; m < nb; m += 8u) {
+        const float* ys = sm.f + m * 128u;
+        float4 v = make_float4(ys[lane], ys[lane + 32u], ys[lane + 64u], ys[lane + 96u]);
+        tfq3_fwht128_simd4(v, lane);
+        uint64_t base = static_cast<uint64_t>(m0 + m) * ldo + r0;
+        tfq3_store(OUT, base + lane +  0u, v.x * tfq3_sgn(0x9E3779B9u, sr0 + lane +  0u), out_f32);
+        tfq3_store(OUT, base + lane + 32u, v.y * tfq3_sgn(0x9E3779B9u, sr0 + lane + 32u), out_f32);
+        tfq3_store(OUT, base + lane + 64u, v.z * tfq3_sgn(0x9E3779B9u, sr0 + lane + 64u), out_f32);
+        tfq3_store(OUT, base + lane + 96u, v.w * tfq3_sgn(0x9E3779B9u, sr0 + lane + 96u), out_f32);
+    }
+}
+
 extern "C" {
+
+__global__ void tf_tfq3_fwht_x_off(const __nv_bfloat16* __restrict__ x, __half* __restrict__ x_rot, uint32_t k, uint32_t ldx, uint32_t k_sign_off) {
+    uint32_t bc = blockIdx.x, r = blockIdx.y, c0 = bc * 128u, lane = threadIdx.x;
+    const __nv_bfloat16* src = x + static_cast<uint64_t>(r) * ldx + c0;
+    float4 v = make_float4(
+        __bfloat162float(src[lane +  0u]) * tfq3_sgn(0x12345678u, k_sign_off + c0 + lane +  0u),
+        __bfloat162float(src[lane + 32u]) * tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 32u),
+        __bfloat162float(src[lane + 64u]) * tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 64u),
+        __bfloat162float(src[lane + 96u]) * tfq3_sgn(0x12345678u, k_sign_off + c0 + lane + 96u));
+    tfq3_fwht128_simd4(v, lane);
+    __half* dst = x_rot + static_cast<uint64_t>(r) * k + c0;
+    dst[lane +  0u] = __float2half(v.x); dst[lane + 32u] = __float2half(v.y);
+    dst[lane + 64u] = __float2half(v.z); dst[lane + 96u] = __float2half(v.w);
+}
+
+__global__ void tf_tfq3_wmma_rowtp_3b(const uint32_t* W, const __half* S, const Tfq3Tables* T, const __half* X, void* O, uint32_t rows, uint32_t k, uint32_t ldo, uint32_t sr, uint32_t ro, uint32_t bl, uint32_t f32) { tfq3_wmma_rowtp_impl<3>(W, S, T, X, O, rows, k, ldo, sr, ro, bl, f32); }
+__global__ void tf_tfq3_wmma_rowtp_4b(const uint32_t* W, const __half* S, const Tfq3Tables* T, const __half* X, void* O, uint32_t rows, uint32_t k, uint32_t ldo, uint32_t sr, uint32_t ro, uint32_t bl, uint32_t f32) { tfq3_wmma_rowtp_impl<4>(W, S, T, X, O, rows, k, ldo, sr, ro, bl, f32); }
+__global__ void tf_tfq3_wmma_rowtp_5b(const uint32_t* W, const __half* S, const Tfq3Tables* T, const __half* X, void* O, uint32_t rows, uint32_t k, uint32_t ldo, uint32_t sr, uint32_t ro, uint32_t bl, uint32_t f32) { tfq3_wmma_rowtp_impl<5>(W, S, T, X, O, rows, k, ldo, sr, ro, bl, f32); }
 
 __global__ void tf_tfq3_fwht_x(const __nv_bfloat16* __restrict__ x, __half* __restrict__ x_rot, uint32_t k, uint32_t ldx) {
     uint32_t bc = blockIdx.x, r = blockIdx.y, c0 = bc * 128u, lane = threadIdx.x;

@@ -1,5 +1,6 @@
 //! The serve child's life with a shell stand-in: ready, exit, timeout, stubborn child, lock, Ctrl-C.
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("sys");
 const cli = @import("cli.zig");
 const server = @import("benchmark_server.zig");
@@ -256,6 +257,33 @@ test "a child that ignores SIGTERM is killed and reaped after the grace period" 
     defer _ = m.stop();
     try std.testing.expect(m.stop() == null);
     try std.testing.expect(gone(m.pid));
+}
+
+// A live stand-in for a reused pid proves cleanup after reaping sends no new signal.
+test "an already reaped managed pid is not signaled during later cleanup" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const s = try Setup.init(a, &tmp);
+    const marker = try std.fs.path.join(a, &.{ s.dir, "reused-pid-signaled" });
+    const script = try std.fmt.allocPrint(a, "trap 'printf signaled > {s}; exit 0' TERM; while :; do sleep 0.05; done", .{marker});
+    const child = try std.process.spawn(std.testing.io, .{ .argv = &.{ "/bin/sh", "-c", script }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore });
+    const pid = child.id.?;
+    defer {
+        _ = platform.c.kill(pid, .KILL);
+        var status: c_int = 0;
+        _ = platform.c.waitpid(pid, &status, 0);
+    }
+    const log_path = try std.fs.path.join(a, &.{ s.dir, "reaped-cleanup.log" });
+    const log = try std.Io.Dir.cwd().createFile(std.testing.io, log_path, .{ .exclusive = true, .permissions = .fromMode(0o600) });
+    var m: server.Managed = .{ .io = std.testing.io, .pid = pid, .process = {}, .log = log, .lock = null, .grace_ms = 0, .reaped = true };
+    try std.testing.expect(m.stop() == null);
+    fake.nap(200);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(std.testing.io, marker, .{}));
+    try std.testing.expect(!server.ended(pid));
 }
 
 test "a second benchmark finds the lock busy and spawns nothing" {

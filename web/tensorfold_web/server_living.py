@@ -27,10 +27,12 @@ from .server_http import (
     VIEW,
     VIEW_COOKIE,
 )
+from .server_security import probes
 
 
 def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gate, launch, looked_for_base, no_store, peers, run_chore, runner, served_copy, served_name, settled, teacher, view_cookie, wait_running) -> None:
     @app.get("/api/living")
+    @probes
     def living_view():
         from . import native
 
@@ -158,6 +160,7 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
         return run_chore("forgetting a fact", name, work)
 
     @app.get("/api/living/copies/{name}/card")
+    @probes
     def living_card(name: str):
         copy_name(name)
         if not living.folder(name).is_dir():
@@ -218,6 +221,7 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
                          lambda: living_versions.fetch(manifest, file, new, f"{peer['name']}:{src}"))
 
     @app.get("/api/living/peer/{pid}")
+    @probes
     def living_peer(pid: str):
         """Another machine's living copies, to fetch one."""
 
@@ -244,6 +248,7 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
 
     @app.get(VIEW)
     @app.get(VIEW + "/")
+    @probes
     def living_view_page():
         """TensorFold's `/slide` page, its paths turned to TensorFold Web's: the copy's facts in 3D, live."""
 
@@ -258,6 +263,7 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
         return no_store(HTMLResponse(r.text.replace('"/slide/', f'"{VIEW}/')))
 
     @app.get(VIEW + "/graph")
+    @probes
     def living_view_graph():
         try:
             r = engine_get("/v1/slide/graph")
@@ -266,6 +272,7 @@ def install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gat
         return no_store(Response(r.content, status_code=r.status_code, media_type="application/json"))
 
     @app.get(VIEW + "/{script}")
+    @probes
     def living_view_script(script: str):
         if not re.fullmatch(r"[a-z]+\.js", script):
             raise HTTPException(404, "unknown")

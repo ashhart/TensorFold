@@ -17,6 +17,8 @@ pub const cuda = blk: {
     break :blk out;
 };
 const production = [_]limits.MetalLaunch{
+    .{ .name = "qwen4-native moe q4_route", .threads = 1, .reserved = 32, .tg_memory = 0 },
+    .{ .name = "qwen4-native moe q4_mix", .threads = 128, .reserved = 128, .tg_memory = 0 },
     .{ .name = "qwen4-native hc qwen4_hc_sums", .threads = 256, .reserved = 256, .tg_memory = 8 * 8 * 4 },
     .{ .name = "qwen4-native hc qwen4_hc_normed", .threads = 256, .reserved = 256, .tg_memory = 0 },
     .{ .name = "qwen4-native hc qwen4_hc_mix", .threads = 256, .reserved = 256, .tg_memory = 0 },
@@ -34,7 +36,7 @@ const production = [_]limits.MetalLaunch{
 };
 pub const metal = blk: {
     @setEvalBranchQuota(10000);
-    var out: [69]limits.MetalLaunch = undefined;
+    var out: [79]limits.MetalLaunch = undefined;
     var at = 0;
     for (production) |record| {
         for (.{ "", "bad_nan", "bad_repeat", "bad_tail", "bad_sums" }) |control| {

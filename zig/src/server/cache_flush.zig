@@ -79,17 +79,21 @@ fn retainFromBody(a: Allocator, raw: []const u8) (Allocator.Error || error{Inval
 }
 /// POST /v1/prompt_cache/flush under the request cancel route's rule: an admin key, or a direct loopback caller.
 pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
+    const keyed = if (srv.keys) |k| k.enabled() else false;
+    if (!cancel_ids.allowed(keyed, conn)) {
+        if (keyed) return @import("auth_scope_reply.zig").deny(conn, false, .route); // closes: the body is never read
+        // refused before the body: a small one is taken to keep the connection in step, a larger one closes it unread
+        _ = http_body.read(conn, a, http_body.unread_limit) catch {
+            conn.close = true;
+        };
+        const message = "without API keys, only a direct loopback caller may flush the prompt cache";
+        return routes.sendValue(conn, a, 403, failure(a, message, "permission_error", "loopback_only") catch return);
+    }
     // main read and dropped the body here and flushed all: a body not read, or refused, is still that full flush
     const raw: []const u8 = if (http_body.read(conn, a, http_body.limit)) |body| switch (body) {
         .ok => |b| b,
         .refused => "",
     } else |_| "";
-    const keyed = if (srv.keys) |k| k.enabled() else false;
-    if (!cancel_ids.allowed(keyed, conn)) {
-        if (keyed) return @import("auth_scope_reply.zig").deny(conn, false, .route);
-        const message = "without API keys, only a direct loopback caller may flush the prompt cache";
-        return routes.sendValue(conn, a, 403, failure(a, message, "permission_error", "loopback_only") catch return);
-    }
     // --idle-unload: a resident engine is not parked under the flush; a parked one is not loaded for it
     const idle = srv.idle_manager;
     if (idle) |m| m.begin();

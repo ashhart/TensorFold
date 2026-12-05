@@ -13,7 +13,11 @@ const Script = struct {
     unstaged_teach: u32 = 0,
     published_parent: ?u32 = null,
     replacement_count: usize = 0,
+    published_replace_ids: [32]u32 = @splat(0),
     published_supersede: ?u32 = null,
+    conflict_id: u32 = 0,
+    gate_ids: [1024]u32 = @splat(0),
+    gate_len: usize = 0,
     fn engine(s: *@This()) api.Engine {
         return .{ .ctx = s, .vtable = &.{ .info = info, .submit = undefined, .cancel = undefined, .status = undefined, .memory = undefined, .memory_op = op } };
     }
@@ -24,12 +28,21 @@ const Script = struct {
         const s: *@This() = @ptrCast(@alignCast(ctx));
         if (s.ops < s.tags.len) s.tags[s.ops] = std.meta.activeTag(o.*);
         if (o.* == .teach_chunk and !o.teach_chunk.staged) s.unstaged_teach += 1;
+        if (o.* == .teach_chunk and o.teach_chunk.is_small_fact) {
+            s.gate_len = o.teach_chunk.gate_ids.len;
+            @memcpy(s.gate_ids[0..s.gate_len], o.teach_chunk.gate_ids);
+        }
         if (o.* == .publish_parent) {
             s.published_parent = o.publish_parent.parent_id;
             s.replacement_count = o.publish_parent.replace_ids.len;
+            @memcpy(s.published_replace_ids[0..s.replacement_count], o.publish_parent.replace_ids);
             s.published_supersede = o.publish_parent.superseded_id;
         }
         s.ops += 1;
+        if (o.* == .find_conflicts and s.conflict_id != 0) return .{
+            .conflict_ids = .{ s.conflict_id, 0, 0, 0 },
+            .conflict_count = 1,
+        };
         return .{ .units = 1, .affected = 1 };
     }
 };
@@ -113,4 +126,143 @@ test "Learning persistence: an atomic publish failure does not issue compensatin
     };
     try t.expectEqual(@as(usize, 1), publishes);
     try t.expectEqual(@as(usize, 0), compensating_ops);
+}
+
+const Capture = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    fn write(ctx: *anyopaque, bytes: []const u8) error{Closed}!void {
+        const c: *@This() = @ptrCast(@alignCast(ctx));
+        c.bytes.appendSlice(t.allocator, bytes) catch return error.Closed;
+    }
+};
+
+fn foldedServer(script: *Script, text: *TestText) !*Server {
+    const srv = try Server.init(t.allocator, t.io, script.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    srv.info.folded_memory = true;
+    return srv;
+}
+
+fn learned(srv: *Server, text: []const u8) u32 {
+    const id = srv.slide.add(text, "chat", 1);
+    srv.slide.mark(id, .learned);
+    return id;
+}
+
+test "fact usage: folded deletion refuses pins before any single or batch engine mutation" {
+    var script: Script = .{};
+    var text: TestText = .{};
+    const srv = try foldedServer(&script, &text);
+    defer srv.deinit();
+    const single = learned(srv, "pinned single");
+    const first = learned(srv, "unpinned batch member");
+    const second = learned(srv, "pinned batch member");
+    try srv.slide.pin(single, true);
+    try srv.slide.pin(second, true);
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var capture: Capture = .{};
+    defer capture.bytes.deinit(t.allocator);
+    var conn: @import("http_conn.zig").Conn = .{
+        .fd = -1,
+        .peer = "",
+        .buf = &.{},
+        .end = 0,
+        .gpa = a,
+        .method = "DELETE",
+        .path = "/v1/slide/fact",
+        .version = "HTTP/1.1",
+        .headers = &.{},
+        .write_hooks = .{ .ctx = &capture, .write = Capture.write },
+    };
+    slide_memory.forgetOne(srv, &conn, a, single, "test");
+    try t.expectEqual(@as(u32, 0), script.ops);
+    try t.expect(srv.slide.find(single).?.state == .learned);
+    slide_memory.forgetMany(srv, &conn, a, &.{ first, second }, "test");
+    try t.expectEqual(@as(u32, 0), script.ops);
+    try t.expect(srv.slide.find(first).?.state == .learned);
+    try t.expect(srv.slide.find(second).?.state == .learned);
+}
+
+test "fact usage: folded explicit replacement refuses a pinned target before teaching" {
+    const env = @import("sys").env;
+    try t.expectEqual(@as(c_int, 0), env.setenv("TF_SLIDE_FAST_CUES", "1", 1));
+    defer _ = env.unsetenv("TF_SLIDE_FAST_CUES");
+    var script: Script = .{};
+    var text: TestText = .{};
+    const srv = try foldedServer(&script, &text);
+    defer srv.deinit();
+    const old = learned(srv, "The old access code is ORBIT-417.");
+    try srv.slide.pin(old, true);
+    try t.expect(slide_memory.learnBackground(srv, "The new access code is ORBIT-418.", "chat", .{
+        .replace_id = old,
+    }) == null);
+    try t.expectEqual(@as(u32, 0), script.ops);
+    try t.expect(srv.slide.find(old).?.state == .learned);
+}
+
+test "fact usage: folded automatic revision does not supersede a pinned conflict" {
+    const env = @import("sys").env;
+    try t.expectEqual(@as(c_int, 0), env.setenv("TF_SLIDE_FAST_CUES", "1", 1));
+    defer _ = env.unsetenv("TF_SLIDE_FAST_CUES");
+    var script: Script = .{};
+    var text: TestText = .{};
+    const srv = try foldedServer(&script, &text);
+    defer srv.deinit();
+    const old = learned(srv, "The old access code is ORBIT-417.");
+    try srv.slide.pin(old, true);
+    script.conflict_id = old;
+    const id = slide_memory.learnBackground(srv, "The new access code is ORBIT-418.", "chat", .{
+        .is_update = true,
+    }) orelse return error.TestUnexpectedResult;
+    try t.expect(id != old);
+    try t.expectEqual(@as(?u32, null), script.published_supersede);
+    try t.expect(srv.slide.find(old).?.state == .learned);
+}
+
+test "fact usage: folded consolidation excludes pinned facts and their text" {
+    var script: Script = .{};
+    var text: TestText = .{};
+    const srv = try foldedServer(&script, &text);
+    defer srv.deinit();
+    const pinned = learned(srv, "PINNED-SECRET-417");
+    const first = learned(srv, "ordinary small fact one");
+    const second = learned(srv, "ordinary small fact two");
+    try srv.slide.pin(pinned, true);
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = "{\"compact_small_facts\":true,\"prune_superseded\":false,\"compact_policies\":false}";
+    var capture: Capture = .{};
+    defer capture.bytes.deinit(t.allocator);
+    var headers = [_]@import("http_conn.zig").Header{.{
+        .name = "Content-Length",
+        .value = try std.fmt.allocPrint(a, "{d}", .{body.len}),
+    }};
+    var conn: @import("http_conn.zig").Conn = .{
+        .fd = -1,
+        .peer = "",
+        .buf = try a.dupe(u8, body),
+        .end = body.len,
+        .gpa = a,
+        .method = "POST",
+        .path = "/v1/slide/consolidate",
+        .version = "HTTP/1.1",
+        .headers = &headers,
+        .write_hooks = .{ .ctx = &capture, .write = Capture.write },
+    };
+    slide_memory.consolidate(srv, &conn, a);
+    try t.expectEqual(@as(usize, 2), script.replacement_count);
+    try t.expect(std.mem.indexOfScalar(u32, script.published_replace_ids[0..script.replacement_count], pinned) == null);
+    try t.expect(std.mem.indexOfScalar(u32, script.published_replace_ids[0..script.replacement_count], first) != null);
+    try t.expect(std.mem.indexOfScalar(u32, script.published_replace_ids[0..script.replacement_count], second) != null);
+    var gate_text: [1024]u8 = undefined;
+    for (script.gate_ids[0..script.gate_len], gate_text[0..script.gate_len]) |id, *byte| byte.* = @intCast(id);
+    try t.expect(std.mem.indexOf(u8, gate_text[0..script.gate_len], "PINNED-SECRET-417") == null);
+    try t.expect(srv.slide.find(pinned).?.state == .learned);
 }

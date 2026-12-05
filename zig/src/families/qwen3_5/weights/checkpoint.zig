@@ -33,6 +33,12 @@ pub const Names = struct {
     }
 };
 
+/// Why a ModelOpt checkpoint is not read here, or null: its routed experts are a stack with one global scale an expert.
+pub fn modelOptExpertsWhy(cfg: *const config.Config) ?[]const u8 {
+    if (cfg.modelopt and cfg.spec.experts > 0) return "a ModelOpt checkpoint with routed experts is not read on this backend: its experts carry a global scale each";
+    return null;
+}
+
 pub const Checkpoint = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -40,28 +46,38 @@ pub const Checkpoint = struct {
     files: table.Files,
     main: Table,
     names: Names,
+    /// The single MTP source selection, shared with preflight's byte accounting; null when there is no head.
+    mtp_source: ?table.MtpSource,
 
     /// Reads config.json and maps the model's own safetensors files.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Checkpoint {
         var cfg = try config.Config.read(gpa, io, dir);
         errdefer cfg.deinit();
+        if (modelOptExpertsWhy(&cfg)) |why| {
+            std.log.err("{s}", .{why});
+            return error.UnsupportedQuantization;
+        }
         const bf16 = cfg.quant == .bf16;
         // a bf16 checkpoint's own shards are the index's: side files (a joint head) stay out of the table
-        var files = try if (bf16) table.Files.indexed(gpa, io, dir) else table.Files.list(gpa, io, dir);
+        var files = try if (bf16) table.Files.indexed(gpa, io, dir, cfg.modelopt) else table.Files.list(gpa, io, dir);
         errdefer files.deinit();
         if (files.model.len == 0) return error.NoSafetensors;
         var main = try Table.open(gpa, io, files.model, "", cfg.quant);
         errdefer main.close(io);
+        main.modelopt = cfg.modelopt;
         const names = Names.of(&main);
         if (names.refusal(bf16)) |why| {
             std.log.err("{s}", .{why});
             return error.UnexpectedTensor;
         }
-        if (bf16) if (mixed(&main, names)) |key| {
-            std.log.err("{s}: {t} in a bf16 checkpoint, whose text tensors are all BF16", .{ key, (try main.get(key)).dtype });
+        // ModelOpt stores FP8 and NVFP4 tensors beside bf16 ones; the loader reads both as stored.
+        if (bf16 and !cfg.modelopt) if (mixed(&main, names)) |key| {
+            std.log.err("{s}: {t} in a bf16 checkpoint, whose text tensors are all BF16", .{ key, (main.peek(key) orelse unreachable).dtype });
             return error.UnexpectedTensor;
         };
-        return .{ .gpa = gpa, .io = io, .config = cfg, .files = files, .main = main, .names = names };
+        // one selection, from one presence test: preflight calls the same function for its byte count
+        const mtp_source = try files.mtpSource(gpa, io);
+        return .{ .gpa = gpa, .io = io, .config = cfg, .files = files, .main = main, .names = names, .mtp_source = mtp_source };
     }
 
     pub fn close(c: *Checkpoint) void {
@@ -164,27 +180,29 @@ pub const Checkpoint = struct {
         return .{ .arena = arena, .body = body };
     }
 
-    /// The MTP layer from `mtp*.safetensors` or the model's own shards; null when absent.
+    /// The MTP layer from an MTP side file or the model's own shards; null when absent.
     pub fn mtp(c: *const Checkpoint) !?host.Mtp {
-        if (c.config.quant == .bf16) {
-            if (c.spec().mtp_layers == 0) return null;
-            std.log.err("a bf16 checkpoint's MTP head is not read: its config declares {d} MTP layers", .{c.spec().mtp_layers});
-            return error.UnexpectedTensor;
+        if (c.config.quant == .bf16 and !c.config.modelopt) {
+            if (c.spec().mtp_layers > 0) {
+                std.log.err("a bf16 checkpoint's MTP head is not read: its config declares {d} MTP layers", .{c.spec().mtp_layers});
+                return error.UnexpectedTensor;
+            }
         }
-        const side = c.files.side;
-        const shards = if (side.len > 0) side else c.files.model;
-        if (shards.len == 0) return null;
-        const own = c.main.has("mtp.norm_e.weight") or c.main.has("mtp.pre_fc_norm_embedding.weight");
+        // The source was selected in `open`; preflight selects the same one for `deviceBytes`.
+        const source = c.mtp_source orelse return null;
         var opened: ?Table = null;
         errdefer if (opened) |*o| o.close(c.io);
-        var t = &c.main;
-        if (side.len > 0 or !own) {
-            opened = try Table.open(c.gpa, c.io, shards, "language_model.", c.config.quant);
+        var t: *const Table = &c.main;
+        if (!source.main) {
+            var cand = try Table.open(c.gpa, c.io, source.paths, "language_model.", c.config.quant);
+            cand.modelopt = c.config.modelopt;
+            // `mtpSource` chose these files for a first norm; a table without one is not the head it chose
+            if (!cand.hasMtpNorm()) {
+                cand.close(c.io);
+                return error.MtpHeadWithoutNorm;
+            }
+            opened = cand;
             t = &opened.?;
-        }
-        if (side.len == 0 and !t.has("mtp.norm_e.weight") and !t.has("mtp.pre_fc_norm_embedding.weight")) {
-            if (opened) |*o| o.close(c.io);
-            return null;
         }
         var arena: std.heap.ArenaAllocator = .init(c.gpa);
         errdefer arena.deinit();
@@ -192,7 +210,20 @@ pub const Checkpoint = struct {
         m.arena = arena;
         m.owned = opened;
         m.io = c.io;
+        if (!source.main) {
+            c.main.skip("mtp.");
+            c.main.skip("language_model.mtp.");
+        }
+        if (source.side) if (opened) |*o| if (o.unused() != 0) return error.UnusedQwen35Tensors;
         return m;
+    }
+
+    /// Leftover main-table tensors once the vision tower, a tied head and a side-file MTP are scoped out.
+    pub fn unused(c: *const Checkpoint) usize {
+        if (c.config.tied) c.main.skip(c.names.head);
+        c.main.skip("model.visual."); // the image tower's own reader (openModelPrefix) takes these
+        c.main.skip("vision_tower.");
+        return c.main.unused();
     }
 };
 
@@ -223,7 +254,7 @@ pub fn mixed(t: *const Table, names: Names) ?[]const u8 {
         const key = k.*;
         const head = std.mem.startsWith(u8, key, names.head) and key.len > names.head.len and key[names.head.len] == '.';
         if (!std.mem.startsWith(u8, key, names.text) and !head) continue;
-        const w = t.get(key) catch return key;
+        const w = t.peek(key) orelse return key;
         if (w.dtype != .bf16) return key;
     }
     return null;

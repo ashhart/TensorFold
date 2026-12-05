@@ -43,6 +43,8 @@ pub const Link = struct {
     in: []Pipe,
     /// Messages waiting for a credit, so a send never blocks the membership loop.
     backlog: []std.ArrayList([]u8),
+    /// Inbound messages refused as too large (released, so neither end waits on them).
+    refused: u64 = 0,
 
     pub fn init(gpa: std.mem.Allocator, ep: Rdma, layout: Layout) !Link {
         const n = ep.size();
@@ -148,9 +150,15 @@ pub const Link = struct {
         for (l.in, 0..) |*p, i| {
             if (i == l.ep.rank()) continue;
             const next = p.received + 1;
-            if (p.ep.local(p.base + (next & 1) * 8) >> 32 != next & 0xFFFF_FFFF) continue;
+            const flag = p.ep.local(p.base + (next & 1) * 8);
+            if (flag >> 32 != next & 0xFFFF_FFFF) continue;
+            const cap = @min(buf.len, l.layout.message_bytes);
+            if (flag & 0xFFFF_FFFF > cap) {
+                refuse(&l.refused, @intCast(i), flag & 0xFFFF_FFFF, cap);
+                p.release() catch {};
+                continue;
+            }
             const msg = p.recv() catch continue;
-            if (msg.len > buf.len) continue;
             @memcpy(buf[0..msg.len], msg);
             p.release() catch {};
             return .{ .link = @intCast(i), .len = msg.len };
@@ -181,6 +189,8 @@ pub const TwoSided = struct {
     control: fabric.sendrecv.Link,
     /// The largest control message (the membership's receive buffer).
     limit_bytes: usize = 1 << 20,
+    /// Inbound messages refused as too large (released, so neither end waits on them).
+    refused: u64 = 0,
 
     pub fn init(data: fabric.sendrecv.Link, control: fabric.sendrecv.Link) TwoSided {
         return .{ .x = fabric.sendrecv.Exchange.init(data), .control = control };
@@ -228,11 +238,15 @@ pub const TwoSided = struct {
             const p: u32 = @intCast(i);
             if (p == t.control.rank()) continue;
             const msg = (t.control.next(p) catch continue) orelse continue;
-            const n = @min(msg.len, buf.len);
-            @memcpy(buf[0..n], msg[0..n]);
+            const cap = @min(buf.len, t.limit_bytes);
+            if (msg.len > cap) {
+                refuse(&t.refused, p, msg.len, cap);
+                t.control.release(p) catch {};
+                continue;
+            }
+            @memcpy(buf[0..msg.len], msg);
             t.control.release(p) catch {};
-            if (n < msg.len) continue;
-            return .{ .link = @intCast(p), .len = n };
+            return .{ .link = @intCast(p), .len = msg.len };
         }
         return null;
     }
@@ -252,6 +266,12 @@ pub const TwoSided = struct {
         return of(ptr).limit_bytes;
     }
 };
+
+/// A control message past this side's limit is refused by name and released: it is lost, but no end waits on it.
+fn refuse(count: *u64, peer: u32, len: u64, cap: usize) void {
+    count.* += 1;
+    if (!@import("builtin").is_test) std.log.warn("cluster: refused a {d}-byte control message from rank {d} (ControlMessageTooLarge: this side takes {d}); released so neither end waits", .{ len, peer, cap });
+}
 
 test {
     _ = @import("fabric_link_test.zig");

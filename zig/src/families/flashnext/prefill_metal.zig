@@ -7,6 +7,7 @@ const Session = @import("session.zig").Session;
 const fill = @import("prefill.zig");
 const segments = @import("../../core/segments.zig");
 const slots = @import("slots.zig");
+const marks = @import("marks.zig");
 const snap = @import("snapshot.zig");
 const sample = @import("batch_sample.zig");
 
@@ -85,7 +86,14 @@ pub fn chunk(b: anytype, stream: *lanes.Stream, i: usize, at: u32, n: u32) !void
     if (call.rows != n) return error.ChunkOutOfStep;
     std.debug.assert(call.parts == 1 or b.e.pr2 != b.e.pr);
     const ps = [2]*fz.Prompt{ b.e.pr, b.e.pr2 };
-    s.first = try fz.Prompt.chunkN(ps[0..call.parts], &s.m, b.gpa, prompt[at..end]);
+    var inside: [marks.MARKS]u32 = undefined; // the marks this call runs past, as call rows (b.taps; step bounds them)
+    var n_in: usize = 0;
+    if (b.taps) for (stream.reuse.marks) |mk| if (mk > at and mk < end and n_in < marks.MARKS) {
+        inside[n_in] = mk - at;
+        n_in += 1;
+    };
+    const hist0 = s.m.ple.hist; // the two tokens before the call: a passed mark's n-gram history follows from them
+    s.first = try fz.Prompt.chunkMarked(ps[0..call.parts], &s.m, b.gpa, prompt[at..end], inside[0..n_in]);
     if (end == prompt.len and stream.grammar != null) try b.grammar.keepFirst(b.gpa, i, b.sessions.len, s.m.t.logits);
     // Draw before head work can replace the final target row's logits.
     if (end == prompt.len) if (sample.active(stream.sampling)) |p| {
@@ -95,6 +103,12 @@ pub fn chunk(b: anytype, stream: *lanes.Stream, i: usize, at: u32, n: u32) !void
         const span = try fill.piece(at, n, call.parts, k, prompt.len);
         try p.mtpKeys(&s.m, span.start, prompt[span.start + 1 ..][0..span.head_rows], p.last);
         if (span.final) Session.copy(p.last.at((span.rows - 1) * fz.WIDE * 2), s.last, fz.WIDE * 2);
+    }
+    for (inside[0..n_in], 0..) |row, j| { // each passed mark kept from its slot (snapshot.save reads e.passed)
+        const seg = marks.markSeg(ps[0..call.parts], n, row);
+        b.e.passed = .{ .at = at + row, .slot = j, .tail = .{ .b = seg.p.b.cin.b, .off = seg.p.b.cin.off + seg.row * fz.WIDE * 2 }, .hist = marks.histAt(hist0, prompt, at, row) };
+        defer b.e.passed = null;
+        if (stream.reuse.hook) |hook| hook.at(hook.ptr, stream, at + row);
     }
 }
 

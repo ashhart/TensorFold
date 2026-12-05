@@ -107,6 +107,7 @@ pub const Drafter = struct {
         dr.c = c;
         dr.drafts = 0;
         dr.graphs = @splat(null);
+        dr.h_anc = &.{}; // allocState sizes it; until then deinit frees an empty slice
         dr.graphs_on = graphs_on;
         dr.block = full.block;
         dr.ring = m.ring;

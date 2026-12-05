@@ -28,6 +28,7 @@
 - Exactness, from `tools/bench_concurrent.py --alone --serial` or `token_sha` against `"draft": false`:
 - Main against this branch, same machine and checkpoint, posted before asking for a run on our machines (or why you can't):
 - Decode speed before and after, from `tools/bench_openai.py`:
+- Speed claims: the performance receipt from `tools/perf_receipt.py run` and `verify` (CONTRIBUTING.md, "Performance receipt hash run"), committed in the PR: it hashes the greedy tokens on both builds, so it shows the speedup and that output is unchanged:
 - Prompt speed before and after: the cold first request's `ttft_s` from `tools/bench_cache.py --require-cold` on a long prompt, or "n/a" with the reason when the change cannot reach prompt processing:
 - Licence of any new weights or drafter, or "n/a":
 
@@ -54,4 +55,5 @@
 - [ ] Every token still goes through the lane rounds. No serial path, and nothing that needs drafts off.
 - [ ] Drafted output equals `"draft": false`, a resumed prompt equals a fresh one, and concurrent equals solo.
 - [ ] No precision traded for speed. If the bits change, the description says which sums change and why.
+- [ ] A speedup PR includes a `tools/perf_receipt.py` receipt that passes `verify`.
 - [ ] Decode and prompt processing are no slower than main at one stream and the widest admitted; with `--drafter`, no slower than without it, greedy and sampled

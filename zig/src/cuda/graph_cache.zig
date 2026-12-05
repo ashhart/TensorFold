@@ -27,6 +27,8 @@ pub const Engine = struct {
     free: *const fn (ctx: *anyopaque, exec: *anyopaque) void,
     /// Refresh: a hit records the body again with this step's arguments into `exec` (or its replacement); null: replay.
     refresh: ?*const fn (ctx: *anyopaque, exec: *anyopaque, stream: Stream, body: Body) anyerror!*anyopaque = null,
+    /// Before an eviction frees: `stream`'s pending work (the graph's last launch) completes; null: free at once.
+    wait: ?*const fn (ctx: *anyopaque, stream: Stream) anyerror!void = null,
 };
 
 pub const Settings = struct {
@@ -133,12 +135,13 @@ pub fn Cache(comptime Key: type) type {
             return a.all(a.ctx, ok);
         }
 
-        fn evictOldest(c: *Self) void {
+        fn evictOldest(c: *Self, stream: Stream) !void {
             var at: ?usize = null;
             for (c.entries.values(), 0..) |e, i| {
                 if (at == null or e.used < c.entries.values()[at.?].used) at = i;
             }
             const i = at orelse return;
+            if (c.engine.wait) |wait| try wait(c.engine.ctx, stream);
             c.engine.free(c.engine.ctx, c.entries.values()[i].exec);
             c.entries.swapRemoveAt(i);
             c.stats.evicted += 1;
@@ -210,7 +213,7 @@ pub fn Cache(comptime Key: type) type {
                 if (c.settings.hold) return c.eager(stream, body);
                 if (c.entries.count() > c.settings.min_keep) {
                     const drop = @max(1, c.entries.count() / 4);
-                    for (0..drop) |_| if (c.entries.count() > c.settings.min_keep) c.evictOldest();
+                    for (0..drop) |_| if (c.entries.count() > c.settings.min_keep) try c.evictOldest(stream);
                 }
                 const was = c.cap;
                 c.cap = @intCast(@max(c.entries.count(), c.settings.min_keep)); // min_keep <= max (init)
@@ -225,7 +228,7 @@ pub fn Cache(comptime Key: type) type {
                 if (!quiet) std.log.info("graph cache: room again on every rank: cap {d} -> {d}", .{ c.cap, c.settings.max });
                 c.cap = c.settings.max;
             }
-            while (c.entries.count() >= c.cap) c.evictOldest();
+            while (c.entries.count() >= c.cap) try c.evictOldest(stream);
             const before = c.avail();
             const exec = c.engine.capture(c.engine.ctx, stream, body) catch |err| blk: {
                 // the only trace of why graphs went off (the step then runs eagerly, which may fail the same way)
@@ -258,7 +261,7 @@ pub const CudaEngine = struct {
     d: *const Driver,
 
     pub fn engine(e: *CudaEngine) Engine {
-        return .{ .ctx = e, .capture = capture, .launch = launch, .free = free };
+        return .{ .ctx = e, .capture = capture, .launch = launch, .free = free, .wait = wait };
     }
 
     /// The same engine in refresh mode (Engine.refresh, graph_refresh.zig): host arguments that change every step.
@@ -295,6 +298,11 @@ pub const CudaEngine = struct {
     fn launch(_: *anyopaque, exec: *anyopaque, stream: Stream) anyerror!void {
         const h: *Held = @ptrCast(@alignCast(exec));
         try h.exec.launchOn(stream);
+    }
+
+    /// The stream drained: nothing the evicted graph's last launch reads is still in use (its exec needs no wait).
+    fn wait(_: *anyopaque, stream: Stream) anyerror!void {
+        try stream.synchronize();
     }
 
     pub fn free(_: *anyopaque, exec: *anyopaque) void {

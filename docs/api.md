@@ -142,6 +142,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
+| `/v1/imprint/handover`, `/export`, `/import` | Hand a conversation's prompt state to another server ([handover](handover.md)) |
 
 On MLX, a completions body containing a nonempty `messages` list uses chat handling. CUDA completions
 take a string `prompt` (`add_special_tokens`, default false) or a list of token IDs, run as given.
@@ -178,10 +179,10 @@ Each native GET /v1/models entry, including every configured alias, includes a c
 It reports the loaded engine's boolean Info flags: text_generation, context_fitted, call_gates, loop_guard,
 thinking_budget, reasoning, reasoning_optional, answer_limit, structures, logprobs, penalties, prompt_logprobs,
 prompt_cache, cache_salt ([salts](#prompt-cache-salts)), warm_turns, plain_only, decides, pictures, greedy_only,
-slide_conversations and folded_memory. folded_memory is true when `--slide` has attached the engine's folded memory
-weights (living weights), and false when learning is off. The vision, speech, embeddings, readouts and rerank fields
-report whether that user feature is present. The last two fields, thinking_switch and thinking_applicable, are the
-loaded chat template's and tokenizer's thinking facts (see
+slide_conversations, folded_memory and pocket_usage. folded_memory is true when `--slide` has attached the engine's folded
+memory weights (living weights), and false when learning is off. The vision, speech, embeddings, readouts and rerank fields
+report whether that user feature is present. The last two fields, thinking_switch and thinking_applicable, are the loaded
+chat template's and tokenizer's thinking facts (see
 [Reasoning](#reasoning)), set once at startup on the same Info flags. Every field is a JSON boolean, including false,
 and no callback details or addresses are exposed.
 
@@ -534,6 +535,44 @@ its request_queue_time_seconds alias, for measured waits from request submission
 Both use the fixed request-time histogram edges and have no request labels. An unset flag keeps these families
 absent and skips the queue observation; existing request metrics remain available. This option does not change replies.
 
+## Prompt-cache reasons
+
+A native server whose engine keeps prompt states in its snapshot store gives each finished request one reason why its
+prompt resumed no further. Every Metal native host and the CUDA, HIP and XPU lane hosts that use that store do; the
+paged stores (`TF_KV_SHARE` on CUDA, HIP serve) and DeepSeek-V4.1's session store do not yet, and say nothing.
+
+| Reason | Meaning |
+| --- | --- |
+| `none` | Resumed as deep as any kept or remembered prompt shares, within 32 tokens (a re-rendered generation prompt) |
+| `cold` | Nothing kept shares the prompt |
+| `too_short` | The prompt is shorter than the shortest prompt the family keeps |
+| `bypass` | No lookup ran: a prompt-only, `prompt_logprobs` or untaught request, a prompt past the window, or a failed lookup |
+| `prompt_changed` | The prompt parts from a kept prompt at N, outside a reply the engine wrote: an edited history or system prompt |
+| `reply_changed` | It parts inside a reply the engine wrote: the template rendered the model's own earlier output differently |
+| `image_changed` | An image at N differs, or a kept state's images differ (another picture, or the same one re-sized) |
+| `frame_changed` | A kept state matches the tokens, but the family's image frame differs |
+| `rows_changed` | A kept state matches the tokens, but the decoded rows' arithmetic differs |
+| `ends_inside` | A kept state matches, but the prompt ends inside it: a state must leave at least one row to compute |
+| `off_grid` | A kept state matches, but not at one of this request's chunk starts |
+| `between_marks` | The prompt extends a kept prompt, but no state was kept between the resume point and N (the chunk grid) |
+| `evicted`, `shed`, `expired`, `cleared` | The deeper state was removed: for room, under memory pressure, by the backend or a peer, or on a weight change |
+| `not_kept` | The deeper state was never kept: memory pressure, the budget, promised room, or a failed save |
+| `restore_failed` | The deeper state was found, but its restore was refused |
+
+N is the longest prefix the prompt shares with a kept prompt, or with one of the last 64 states the store removed or
+refused to keep. The engine decides the reason after its store has chosen what to restore, reading the store and
+allocating nothing, so tokens and every reply byte are unchanged.
+
+- The done log line ends with ` cache=<reason>`, and past `none` with ` at=<N> lost=<tokens>`: positions only, never
+  token ids.
+- /metrics exports `tensorfold:prompt_cache_lookups_total{reason}` and `tensorfold:prompt_cache_lost_tokens_total{reason}`:
+  one series a reason, so the labels are bounded. Lost tokens are N less the tokens resumed.
+- With `TF_CACHE_WHY=1`, each reply's `tensorfold` block adds `prompt_cache`: `reason`, `shared` (N), `resumed`,
+  `lost`, and `message`, the rendered message holding N (absent when the template's message openers are unknown).
+  It is off by default because the store has no tenant scope: N and the reason are measured against every kept
+  prompt, including other clients' prompts, so a client could probe them token by token. Turn it on for a
+  single-user server.
+
 ## Living Weights
 
 With `--slide`, the native server learns facts into the served weights. [Living Weights](living-weights.md) explains
@@ -568,7 +607,9 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `stream_options.include_usage` | Usage in its own final event with `"choices": []`, not on the finish event | Both |
 | `stream_options.tensorfold_token_stream_version` | Opt in to version 1's exact incremental token IDs and semantic anchors on chat or completions streams | Native |
 | `chat_template_kwargs.enable_thinking` | Template thinking toggle; explicit off returns HTTP 400 when a thinking tokenizer has neither a template switch nor a closable generation prefix; omitted switches keep working. `chat_template_kwargs.thinking` (`true`/`false` or `{"type": "enabled"}`/`{"type": "disabled"}`, as DeepSeek-V4 clients send it) is read the same way when `enable_thinking` is absent; other values are ignored | Both |
+| `chat_template_kwargs.hidden_tools` | A list of tool names the template may leave out of its tool block (the template reads `hidden_tools`; the request still lists the tools, so calls to them parse). Ignored unless a list of strings; a template that does not read it renders as before | Both |
 | `thinking` | Top-level toggle, the same forms as `chat_template_kwargs.thinking`; read only when the kwargs set neither toggle, so the kwargs win. Enabling it clears a `reasoning_effort` of `none`, so the template's default effort applies | Both |
+| `continue_final_message` | True: the reply continues the final assistant message instead of opening a turn, with `add_generation_prompt` false or unset beside it; see [Continuing a final assistant message](#continuing-a-final-assistant-message) | Native |
 | `draft` | False selects the serial reference; CUDA rejects it if the engine has no serial switch | Both |
 | `response_format`, `guided_json`, `guided_regex`, `guided_choice`, `guided_grammar`, `structured_outputs` | A JSON schema, any JSON object, a regex, a choice or an EBNF grammar the reply must match; on the native server also `structural_tag`, JSON regions inside free text | Both |
 | `grammar_budget` | Boolean, default false. Under a grammar (the fields above, or a required tool call), never draw a token after which the reply could no longer complete within `max_tokens`; see [Structured output](#structured-output) | Native |
@@ -581,6 +622,8 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `return_token_ids` | The reply's token ids in the response's `tensorfold.token_ids`, the tokens its `token_sha256` hashes | Native |
 | `execution_witness` | Boolean, default false. True binds the reply to the execution witness; see [Reply binding](#reply-binding). A server without `--execution-witness` answers 400, a key with `inference` but not `read` 403 | Both |
 | `echo` | `/v1/completions` only: the prompt's text, and with `logprobs` its tokens' entries, ahead of the reply's, described below | Native |
+| `return_progress` | Boolean, default false. A streamed reply first sends its prompt pass's progress; see [Prompt progress](#prompt-progress) | Native |
+| `suffix` | `/v1/completions` only: the text after the cursor; the reply is the middle, written with the tokenizer's fill-in-the-middle tokens (see [Fill in the middle](#fill-in-the-middle)) | Native |
 
 `n` takes 1 through 16 choices: each is its own engine request on the one prompt, and later choices resume the
 prompt the first fills (their `tensorfold.cached_tokens` show it). Choice 0 keeps the request's seed (a request that
@@ -625,6 +668,19 @@ and `function_call` items. A stream sends them in the `response.output_text.delt
 text, and each item's done events wait for them. `include` alone on an engine without logprobs answers without them;
 `top_logprobs` there returns HTTP 400.
 
+`"kept_probs": true` (chat with `logprobs: true`, or `/v1/completions` with `logprobs`) adds, for each reply token,
+the probabilities the sampler drew it from: the tokens left after temperature, `top_k`, `top_p` and `min_p`, in the
+rows' order, renormalized to sum to 1. Chat puts them in each `logprobs.content` entry as `kept_probs`, a list of
+`{token, prob}`; `/v1/completions` adds a `kept_probs` list beside `top_logprobs`, one such list per token (with
+`echo`, `null` at each prompt position, since only generated reply tokens have kept sets). A greedy request keeps
+one token, the best, at probability 1. The server computes them from each token's logprob row with the sampler's
+own cut, so they cost no engine work beyond asking for all 20 alternatives; `top_logprobs` still shows the count
+asked for, and the reply's tokens and every other field are the same with the option on or off. A sampled request
+needs `top_k` from 1 to 20, so the kept set always fits inside the 20 alternatives a row carries; other `top_k`
+values (including none), a grammar, or a nonzero `presence_penalty` or `frequency_penalty` return HTTP 400.
+The kept set is computed from the rows' 32-bit values, so a token whose cumulative `top_p` sum or `min_p` floor falls
+within about 1e-6 of its cut can be listed on the other side of it, and a GPU sampler may skip a kept token more than
+24 below the best in logit over temperature, whose listed probability is under 4e-11.
 Nonstreamed `/v1/completions` also takes vLLM's `prompt_logprobs`, an integer from 0 through 20, on the same engine
 and on GLM-5.3-Flash's CUDA engine.
 `choices[0].prompt_logprobs` has one entry per prompt token: `null` for the first, then an object keyed by token id
@@ -668,6 +724,42 @@ token or the reply limit; the server returns the reply only up to the match. Whe
 unless a stop string, a tool call or a grammar ended the reply. A grammar's stop token is an end token, and with
 `ignore_eos` it still ends the reply with `finish_reason` `stop` and stays out of the text. End tokens in the
 reasoning, before the grammar starts, stay in it.
+
+### Prompt progress
+
+A streamed chat completion, completion or Responses request with `return_progress: true` hears how far its prompt
+pass has come before the reply starts. Chat and completions require one choice and one prompt: a streamed request
+with `n` above 1 or a completion prompt list is refused with HTTP 400 before generation. On chat and completions
+each count is a chunk of its own with an empty `choices` list, as the `include_usage` chunk has, and the counts under
+`tensorfold.progress`:
+
+```json
+{"id": "chatcmpl-…", "object": "chat.completion.chunk", "created": 1763000000, "model": "m", "choices": [], "tensorfold": {"progress": {"done": 8192, "total": 32768, "cached": 4096}}}
+```
+
+`done` of the prompt's `total` tokens are in the cache, `cached` of them restored from a kept prefix (so `done`
+counts them once, and starts at `cached` or above). A Responses stream sends the same counts as a
+`tensorfold.progress` event: `{"type": "tensorfold.progress", "sequence_number": 2, "done": 8192, "total": 32768,
+"cached": 4096}`. Each count is higher than the last, and the last has `done` equal to `total` and comes before the
+reply's first text. A client that reads behind the prompt pass gets the newest count, not every one. A prompt filled
+in one engine call sends none, as do engines that fill a prompt whole or do not report its rows, a family round
+planner's prompts, replies that are not streamed, the Messages route and requests Cortheon runs. The counts change no
+token: without the field, or with it false, the stream is byte for byte what it was.
+
+### Fill in the middle
+
+`/v1/completions` takes OpenAI's `suffix` for code completion: `prompt` is the text before the cursor and `suffix`
+the text after it, and the reply is what goes between them, streamed or not. The server writes the model's prompt in
+prefix-suffix-middle order from the tokenizer's own tokens: what the tokenizer puts before any prompt (a
+beginning-of-text token, if it has one), `<|fim_prefix|>`, the prompt, `<|fim_suffix|>`, the suffix, then
+`<|fim_middle|>`. Those are the Qwen spellings, which the Qwen3.5 and Qwen3.8 tokenizers hold as added tokens; a
+tokenizer that holds all three whole serves `suffix`, and these are the only spellings read. The prompt and suffix
+encode as plain text, so an added token spelled in the code stays text rather than becoming a marker. The reply ends
+at the model's own end tokens and at `<|fim_pad|>` and `<|endoftext|>` where the vocabulary has them, which the
+reply's text leaves out like any end token; `ignore_eos: true` turns these off too. An absent, null or empty
+`suffix` leaves the request as it was. A `suffix` that is not a string, a prompt of token ids or a list, a body with
+`messages`, `echo: true` (it would return the fill-in-the-middle prompt) and a model whose tokenizer has no
+fill-in-the-middle tokens return HTTP 400 naming `suffix`. Chat routes ignore the field.
 
 ### Exact incremental token IDs
 
@@ -827,8 +919,7 @@ prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a short foreground request 0.3 s into
 a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s without the priority and 0.04 s alone
 (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving one request at a time, finish a
-background prompt's prefill once it has started. Two-rank engines serving one request at a time
-only order the queue.
+background prompt's prefill once it has started. Two-rank engines serving one request at a time only order the queue.
 
 ## Messages and tools
 
@@ -883,6 +974,33 @@ offered name its written part starts. The template's own rendered call gives tha
 only tool the template offers. Each fix depends only on the tokens before it, so drafted, serial and concurrent
 decoding write the same call. The MLX engine fixes tokens inside its rounds; CUDA stops the engine at a fix and
 decodes on from the reply. The model writes the arguments; a malformed call returns as content.
+
+### Continuing a final assistant message
+
+`/v1/chat/completions` continues the conversation's final message instead of opening a new turn when the request
+sends `"continue_final_message": true`, the field vLLM uses. A client can start the reply this way, with `{` to force
+JSON or with the first words of an answer. The last message must be the assistant's and carry no tool calls. vLLM's
+clients send `add_generation_prompt: false` beside the flag, and the server accepts it; `add_generation_prompt: true`
+gets HTTP 400. Without the flag, or with it false, a trailing assistant message renders as before and a new turn
+follows it. `/v1/messages` continues a trailing assistant message without any flag, as described under
+[Anthropic Messages](#anthropic-messages).
+
+The server renders the conversation without a generation prompt and keeps it up to the end of the final message's
+own text. It drops what the template writes after a finished turn, such as the end-of-turn token and newlines. A
+second render with a marker after the message's text shows where the template writes it. When the template rewrites
+the text, drops it or writes request text after it, the request gets HTTP 400. A trailing space that a template trims
+is refused, not lost. Dropped leading whitespace is accepted, because Qwen's and GLM-5.3's templates strip it.
+
+The response's `content` holds only the continuation, and usage counts the message's text as prompt tokens. The
+server decodes the continued prompt like any chat prompt, with drafts, sampling and the prompt cache, so the reply has
+the tokens any request with the same prompt ids and settings gets. A grammar from structured output or a required
+tool call constrains the continuation from its first token. A reply cannot continue inside a reasoning block. A
+request that turns thinking on itself, with `chat_template_kwargs.enable_thinking: true`, an on
+`chat_template_kwargs.thinking` or top-level `thinking`, or a `reasoning_effort` other than `none`, gets HTTP 400
+naming `chat_template_kwargs: {"enable_thinking": false}`. When thinking would be on only by the server's default, as
+`--thinking` and a thinking template's own default have it, the continued request runs with thinking off, the way an
+explicit `enable_thinking: false` runs. It gets the same prompt, history and next-turn prompt, and its reply is all
+content with no reasoning split.
 
 ## Structured output
 
@@ -1101,12 +1219,19 @@ one content delta at the end, so the joined deltas equal the finished reply. The
 the model's own, unchanged; `logprobs` keeps those tokens under `reasoning_content`. A client that sends the reasoning
 back sends the text twice, which costs prompt tokens on the next turn.
 
-`thinking_budget` (the request's; absent or 0 takes `--thinking-budget`) replaces the reply's budget-th token,
-while it is still thinking, with a newline, the closing think marker and a blank line, then continues the answer.
-The cut depends on token count, so serial and drafted decoding use the same cut. A model that closes the block
-earlier is left alone. The MLX engine forces the close inside its rounds; CUDA stops the engine at the cut and
-decodes on from the reply, as for a required tool call. Flash Next forces it inside its GPU-side rounds, on one Mac
-and in speed-up mode.
+`thinking_budget` (the native request field; absent or 0 takes `--thinking-budget`) replaces the reply's budget-th token,
+while it is still thinking, with a closing sequence, then continues the answer. The generic sequence is a newline, the
+closing think marker and a blank line; Inkling 2 uses `<|end_message|><|message_model|><|content_text|>` to close the
+thought message and open the text channel. A model that closes the block earlier is left alone. The cut depends on token
+count, so serial and drafted decoding use the same cut. The MLX engine forces the close inside its rounds; CUDA stops
+the engine at the cut and decodes on from the reply, as for a required tool call. Flash Next forces it inside its
+GPU-side rounds, on one Mac and in speed-up mode.
+
+With both the native request field and `--thinking-budget` absent or 0, no budget cut occurs. `max_tokens` still caps
+the whole reply, including forced close tokens: a native budget equal to it can emit only the first close token in the
+last slot before finishing `length`, while a larger native budget does not cut before the same length finish. Thus an
+equal or larger budget does not reserve answer tokens. The Anthropic `thinking.budget_tokens` field instead must be
+positive and less than `max_tokens`; zero, equal and larger values are refused with HTTP 400.
 
 With thinking enabled, the native server refuses a positive budget with HTTP 400 before opening a stream or
 submitting the request if the engine does not support thinking budgets. This also applies to a positive
@@ -1310,10 +1435,19 @@ An over-long input is named before the batch limit is checked, so a client learn
 not that the batch is too full. `dimensions` crops each vector to that many leading values and renormalizes it; a
 model with Matryoshka (MRL) widths takes any width in its declared range (32 to 4,096 for Qwen3-Embedding-8B).
 
+## Speech speed
+
+`POST /v1/audio/speech` takes `speed`. Absent, `null` or `1` sends the take exactly as before. Any other value needs
+the server's `--speech-speed` flag (off by default) and a number from 0.25 to 4: the finished take is stretched to its
+length divided by `speed` with waveform-similarity overlap-add (WSOLA) before it is encoded, so the pitch stays. A
+streamed reply (`stream: true`) takes only speed 1. Without the flag, other values are refused with HTTP 400 and the
+flag's name. The stretch runs on the server's CPU after synthesis, in time that grows with the stretched length.
+
 ## Responses
 
 `choices[0].message.content` holds the answer. Reasoning uses `reasoning_content`, or
-`delta.reasoning_content` while streaming. Tools use `tool_calls` and `finish_reason: "tool_calls"`.
+`delta.reasoning_content` while streaming. Tools use `tool_calls` and `finish_reason: "tool_calls"`; a reply that
+`max_tokens` ended keeps `finish_reason: "length"` with its calls, finished or cut, since it may have gone on.
 When a template supplies no think opener, a reply-written leading `<think>` tag is removed from
 `reasoning_content`; the streamed and finished forms use the same split. Both strip the reasoning's leading and
 trailing whitespace, so the joined `delta.reasoning_content` pieces equal the finished field byte for byte; a stream
@@ -1334,6 +1468,9 @@ When a reply keeps tool-call envelopes as text instead of returning them as call
 `kept_tool_calls`: `unoffered` and `malformed` counts, and `unoffered_names`, the names the model wrote for the
 kept unoffered calls, in order, without duplicates, at most 8 names of 64 bytes each. The whole reply and the
 streamed finish event carry the same object; a reply that kept none has no `kept_tool_calls` field.
+When `max_tokens` ends a reply with tool calls, the block also carries `complete_tool_calls`: the zero-based indices
+of calls whose envelopes closed. Any other returned call was cut, even if its arguments already form complete JSON.
+The whole reply and streamed finish event carry the same array; a reply the token limit did not end omits the field.
 A request that sends `return_token_ids` adds `token_ids`, the reply's tokens, to the block — the tokens `token_sha` and
 `token_sha256` hash — on the whole reply and on the streamed finish event alike. A loop-guarded reply adds
 `runtime.loop.period`, and `runtime.loop.stopped` when `--loop-guard-stop` ended it; these fields describe the native
@@ -1565,9 +1702,9 @@ store for each model and build. That store takes the place of `--learn`'s store 
 with the flag neither reads nor writes the prefix files a plain `--learn` server keeps, and they stay on disk until the
 cap below needs their room. After a restart, a crash or an eviction from RAM, the next turn reads the latest state back
 instead of reading the conversation again from its first token. Qwen3.8-27B, Nemotron, Flash Next and GLM-5.3-Flash on
-one Mac, and Nemotron, the Qwen3.5 hybrids, Flash Next and GLM-5.3-Flash on CUDA keep them; other engines refuse the
-flag at startup. GLM-5.3-Flash on CUDA across ranks writes every rank's part to rank 0's disk, so a state is read back
-on every rank or on none; it takes neither `--spill-gib` nor `--checkpoint-slots`.
+one Mac, and Nemotron, the Qwen3.5 hybrids, Flash Next, GLM-5.3-Flash and full GLM-5.3 on CUDA keep them; other
+engines refuse the flag at startup. GLM-5.3-Flash and full GLM-5.3 on CUDA across ranks write every rank's part to
+rank 0's disk, so a state is read back on every rank or on none; neither takes `--spill-gib` nor `--checkpoint-slots`.
 
 The engine stages an owned copy between rounds, and an I/O thread writes and fsyncs it. Staging has a 1 GiB byte permit
 and at most eight jobs. Qwen3.8-27B widens the permit to one whole state at its `--context`, with none of its rows on
@@ -1698,7 +1835,7 @@ are ignored. The separate `/memory` route also reports memory without resetting 
 `object: "model"`, `created` (the current unix time), `owned_by: "tensorfold"`, and, when the engine reports a
 context window, `context_length` and `max_model_len`, both that window. A model the engine reports as reasoning
 adds `reasoning`: `default_enabled`, `default_effort` when the template consumes `reasoning_effort`, and
-`supported_efforts`, the template's levels plus `none` when the template has a thinking switch.
+`supported_efforts`, the template's levels plus `none` when the template has a thinking switch. `capabilities.limits` lists the per-request limits the server refuses past; see [request-limits.md](request-limits.md).
 
 Every native entry ends with `input_types`, the content part types the model takes: `["text"]`, plus `"image"` when
 it was started with `--vision` (`image_url` parts), plus `"video"` when its checkpoint reads video and this server
@@ -1736,19 +1873,26 @@ A known snapshot is `{"schema": 1, "state": "known", "witness", "content", "inst
 | `components.preparation` | The serve defaults a request starts from: sampling, `--instruct-sampling`, max tokens, thinking, loop guard, seed salt, drafts, and the loaded template and EOS ids |
 | `components.environment` | Every `TF_*` and `TENSORFOLD_*` variable the process started with, except names ending in `_API_KEY`, `_SECRET`, `_PASSWORD`, `_TOKEN`, `_SIGNING_KEY`, `_SECRET_FILE` or `_KEY_FILE` (such as `TENSORFOLD_API_KEY`, `TENSORFOLD_TOOL_ID_KEY_FILE`, `TF_RUNTIME_SIGNING_KEY` and `TF_STAGE_SECRET_FILE`); other names, such as `TF_SLIDE_POCKET_KEY`, are hashed |
 
+Under `serve --confidential` a known or unknown snapshot, and each reply's binding, also carries `"confidential": true`,
+and `components.preparation` binds it, so `content` and `witness` differ from the same server without the flag; without
+it the field is absent and every digest is as before.
+A reply's binding under the flag leaves out `request`, so no stop string, tool text or other resolved value of the
+caller's is shown; `request_sha256` still binds it, for a caller that holds the request to recompute.
+
 Otherwise the body is `{"schema": 1, "state": "unknown", "reason", "instance", "epoch"}`, and inference is unaffected.
 `reason` is `pending` (still hashing), `unsupported_path` (the engine attests no supported path: every engine but the
-two below), `feature_excluded` (with `feature` naming the flag: `--slide`, `--learn`, `--learn-conversations`,
+ones below), `feature_excluded` (with `feature` naming the flag: `--slide`, `--learn`, `--learn-conversations`,
 `--spill-gib`, `--compact-at`, `--compact-memory`, `--cortheon`, `--recall`, `--drafter`, `--mtp-drafts`, `--record`,
-`--vision`, `--tp` above 1, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16 or
-`--rope-yarn`), `parked` or `reloading` (an idle-unloaded engine), `files_changed` (a
+`--glp`, `--vision`, `--tp` above 1, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16,
+`--embedding-residency` when set or `--rope-yarn`), `parked` or `reloading` (an idle-unloaded engine), `files_changed` (a
 text file or the executable, or a checkpoint file the engine stamped, changed after it was opened or stamped) or
 `hash_failed` (a file could not be read; when the binary cannot be opened or the text files cannot be stamped at
 startup, a startup line says why). The engine's facts and the epoch are read under the lock every reload takes, so one
 snapshot never mixes two engines. The snapshot alone does not qualify a response cache.
 
-The supported paths so far are `qwen3_5-2b/cuda/tp1/mlx-q4g64/text` and `qwen3_5-2b/metal/tp1/mlx-q4g64/text`.
-The first is native Qwen3.5-2B on a CUDA build at one rank,
+The supported paths so far are `qwen3_5-2b/cuda/tp1/mlx-q4g64/text`, `qwen3_5-2b/metal/tp1/mlx-q4g64/text`,
+`qwen3_5-9b/metal/tp1/mlx-q4g64/text` and `qwen3_5-27b/metal/tp1/mlx-q4g64/text`. The first is native Qwen3.5-2B
+on a CUDA build at one rank,
 every module MLX affine 4-bit, text only, with none of the excluded flags. Any other checkpoint, format, backend or
 rank reads `unsupported_path`. Before the weights load, the engine stamps `config.json`, the index, every shard the
 index names and a captured cubin set's `aot.json` and each cubin it names; a file it cannot stamp makes the witness
@@ -1768,6 +1912,20 @@ a projection's tile), the compile options for this OS (math mode, math functions
 and the chip as kept Metal states key them (the OS's compiler builds the GPU code), whether it has tensor units and the
 resolved profile values, then the context window, the stream count, the prompt step, the lane rows the load's exactness
 check left and whether the streams' caches are paged.
+
+The 9B and 27B paths are the Qwen3.8-27B-class engine on a Mac (dense `qwen3_5` with its own output head), every
+module MLX affine 4-bit in groups of 64 including the embedding and head, text only, under the same conditions,
+stamps, read and reasons as the 2B. A SenseNova-Loop checkpoint, a tied head, another geometry such as `qwen3_5_moe`
+(Qwen3.5-122B-A10B, Qwen3.6-35B-A3B), the Neural Engine prompt share (`TF_ANE_COLUMNS`) or idle weight release
+(`TF_Q27_IDLE_RELEASE`) reads `unsupported_path`. This engine builds its
+Metal libraries from source text it specializes at load, so its `components.engine` binds the SHA-256 of every library
+the load builds, each with its compile options, as one digest that does not depend on build order. Only the loading
+thread's builds count: a build on another thread during the load, a metallib read from a file, or a second load
+watched at the same time takes the engine off the path. A specialization
+built later on demand is made from source text in the binary (`components.binary`). It also binds the OS build, the
+chip, whether it has tensor units and the resolved profile values, then the context window, the stream count, a
+pass's prompt rows, the verify window, whether K/V is paged, the K/V growth step, whether lane copies are on and
+whether the lone path serves a single request.
 
 ### Reply binding
 
@@ -1847,7 +2005,7 @@ request loads it).
 Who may flush is decided as for [cancelling a request](#cancel-a-request). With API keys it is an admin route: a full
 or `[admin]` key may flush from any address, a scoped key gets 403 `insufficient_scope` and a missing key 401. Without
 keys only a caller whose socket is on the loopback address (127.0.0.0/8 or ::1) may flush, and only when the request
-carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`.
+carries none of the proxy headers listed there; anyone else gets 403 `loopback_only`. Without keys the routes that wipe or rewrite stored state follow the same rule: DELETE `/v1/imprint`, DELETE `/v1/slide/graph`, `/v1/slide/facts` and `/v1/slide/fact/ID`, POST `/v1/slide/consolidate`, DELETE `/v1/recall`, and DELETE `/v1/voices/NAME` under `--manage-voices`; with keys they keep their scope rules. DELETE `/v1/responses/ID` deletes a client's own stored response and is not one of them.
 
 ## The Responses API
 
@@ -1873,7 +2031,7 @@ same handler and engine path. A response has that chat completion's prompt and t
 - `text.format` takes `json_schema` or `json_object` through the structured-output path, with drafts.
 - `stream`, `store` (default true) and `metadata` (up to 16 string pairs, keys up to 64 characters,
   values up to 512). The chat extensions `draft`, `thinking_budget`, `stop`, `ignore_eos`,
-  `chat_template_kwargs`, `priority`, `return_token_ids` and
+  `chat_template_kwargs`, `priority`, `return_token_ids`, `return_progress` and
   `grammar_budget` pass through.
 
 `output` holds a `reasoning` item (its text as `reasoning_text` content, with an empty `summary`), a `message` with
@@ -1886,13 +2044,15 @@ A stream sends typed events, each with a `sequence_number`: `response.created` a
 output item `response.output_item.added`, `response.content_part.added`, its deltas
 (`response.reasoning_text.delta`, `response.output_text.delta` or `response.function_call_arguments.delta`), their
 `.done` events, `response.content_part.done` and `response.output_item.done`; and last `response.completed`,
-`response.incomplete` or `response.failed`.
+`response.incomplete` or `response.failed`. A `return_progress` request also gets `tensorfold.progress` events
+before the first output item ([Prompt progress](#prompt-progress)).
 
 With `store` true, a finished response is kept in memory (the newest 1,024, up to 256 MiB) before its last event or
 body is sent. `GET /v1/responses/{id}` returns it, `DELETE /v1/responses/{id}` removes it, and
 `previous_response_id` continues its conversation: the server rebuilds the messages a chat client would send, so the
 prompt cache resumes the shared prefix as it does for chat. `store: false` keeps nothing, and a restart forgets every
-response.
+response. Under `serve --confidential` every key's create must send `store: false` and no `previous_response_id`, or
+gets 403 with code `confidential`, so nothing is kept for a later read and `background` is refused.
 
 HTTP 400 refuses what this server does not run: built-in tools (web search, file search, computer use and the
 others), `conversation`, `prompt` templates, `context_management`, `truncation: "auto"`, `execution_witness`, file IDs and
@@ -1973,8 +2133,10 @@ conversation, so it continues after the socket closes.
 without an engine run. Its id continues like any other response.
 
 A key with the `inference` scope may open the socket; each create checks the key again. A removed key gets an `error`
-event with status 401 and close 1008, and changed scopes apply from the next create. A scoped key must send
-`store: false`, and its `previous_response_id` must be in the socket's cache.
+event with status 401 and close 1008, and changed scopes apply from the next create. A scoped key must send `store:
+false`, and its `previous_response_id` must be in the socket's cache. Under `--confidential` every key must send
+`store: false`, no turn is cached, and any `previous_response_id` other than null gets an `error` event with status
+403 and code `confidential`.
 
 | Event | The server |
 | --- | --- |
@@ -1997,7 +2159,14 @@ models answer image blocks with HTTP 400. Thinking is off unless enabled or adap
 renders thinking off as before and is never refused for it. Only a `thinking: {"type": "disabled"}` the client sends
 is an explicit off, which returns HTTP 400 when the template cannot honor it (see [Reasoning](#reasoning));
 `/v1/messages/count_tokens` gives the same refusal for the same body, and otherwise counts the prompt
-`/v1/messages` submits. Thinking round-trips as plaintext with an empty signature;
+`/v1/messages` submits.
+A request whose last message is the assistant's continues that message instead of opening a new turn, as Messages'
+prefill does. The reply's `content` holds only the continuation, and `usage.input_tokens` and `count_tokens` count
+the prefilled text as input. Without a `thinking` field, or with `{"type": "disabled"}`, the continuation runs with
+thinking off on any template. The prefill's text cannot end in whitespace or hold `tool_use` blocks, and a request
+whose `thinking` is enabled or adaptive cannot continue it. Each of these gets HTTP 400 by name, as does a template
+that does not keep the text; see [continuing a final assistant message](#continuing-a-final-assistant-message).
+Thinking round-trips as plaintext with an empty signature;
 `display` does not suppress it. Claude Code's `context_management` keep-all thinking directive is accepted. Mid-conversation system text stays
 in place with its system role; the model's chat template must support later system messages. Turn-scoped
 system messages, per-message output configuration and inline tool changes are unsupported, and a true
@@ -2138,7 +2307,7 @@ Ctrl-C) quarantines nothing.
 
 `tensorfold log` reads the journal in the terminal. It reads `PATH.3`, `PATH.2`, `PATH.1` and then `PATH`, oldest
 first, and never writes, locks or truncates them, so it works while a server runs; a torn last line is left for the
-next read. `PATH` defaults to `$TENSORFOLD_REQUEST_JOURNAL`.
+next read. `PATH` defaults to `$TENSORFOLD_REQUEST_JOURNAL`, or `$TENSORFOLD_REQUEST_LOG` when that is unset or empty.
 
 ```sh
 tensorfold log list [PATH] [--last N] [--route chat|completions] [--model M]   # one line a request
@@ -2151,7 +2320,26 @@ time to first token and decode rate; a request with no `finish` shows as in flig
 quarantined. `show` prints the messages or prompt (image and PDF data stay `<redacted>`), then the reply's text,
 reasoning, tool calls and finish reason, joined from the stream's deltas for a streamed reply, with its tokens and
 timings; a reply too large to keep shows its size and SHA-256. `--json` prints each request's records as journaled, one
-object a line. Ctrl-C ends `follow`.
+object a line, except that a request-log reply is lifted: its nested `usage` and `timings` measures are also put at its
+top level, so each of the six appears twice in that one object. A refusal reply (a 400) carries neither `usage` nor
+`timings`, so nothing is lifted for it. Ctrl-C ends `follow`.
+
+The same three commands read a `TENSORFOLD_REQUEST_LOG` file, which they fall back to when `TENSORFOLD_REQUEST_JOURNAL`
+is unset; `PATH.1` is read before `PATH` there too, since that is the one archive its writer keeps. Its records carry no
+time, so the timestamp column shows the nineteen-dash filler `-------------------`. Two shapes are read:
+
+* with `TENSORFOLD_REQUEST_LOG_REPLIES=1`, a `{"type":"request","id":…,"body":…}` line pairs with the
+  `{"type":"reply","id":…}` line beside it: `list` prints its status, usage and timings, and `show` prints the reply's
+  text, reasoning and finish reason, or a refusal's message. A record too large for its own line is refused by the
+  writer, so nothing is cut mid-record.
+* with replies off, each line is the redacted body alone: it has no reply and no id of its own, so `list` numbers the
+  records by their order in the file (1-based, oldest kept file first), `show` takes that number, and each shows as
+  `in flight` because no reply was recorded. That numbering is per read, so a rotation shifts it: the writer renames
+  `PATH` to `PATH.1` and cuts the archive's tail, and `show N` can then name a different request before and after one.
+
+A request-log record carries no path, so the route is derived from the body's shape: a body with `messages` is `chat`
+and one with `prompt` is `completions`, which is what `--route` matches and what `show` prints as its `route`. A body
+with neither shows `-`. `/v1/completions` also takes `messages`, so a completions body that carries it reads as `chat`.
 
 `tools/replay_request.py` lists, clears and replays journaled requests:
 

@@ -357,3 +357,14 @@ extern "C" __global__ void __launch_bounds__(128) tf_q35_attn_rows8_mt2_whole(Ge
     tf_q35_tc::attn_rows<2, tf_q35_tc::WholeFp8Tiles<128>>({kt, vt, ksc, vsc}, geo, Q, segs, rowseg, rowanc,
         layer, P, scale, total, PM, PL, PO);
 }
+
+// TF_QWEN_DECODE_W2: tf_q35_attn_rows8_whole's partials bit for bit, two blocks an SM (cuda_shapes.zig's useW2).
+#include "qwen35_attn_w2.cuh"
+extern "C" __global__ void __launch_bounds__(128, 2) tf_q35_attn_rows8_w2_whole(Geo geo, const __nv_bfloat16* __restrict__ Q, const Seg* __restrict__ segs,
+                                                                      const int* __restrict__ rowseg, const Ancestor* __restrict__ rowanc, int layer,
+                                                                      const int* __restrict__ P, float scale, int total,
+                                                                      float* __restrict__ PM, float* __restrict__ PL, float* __restrict__ PO) {
+    __shared__ __align__(16) uint4 kt[tf_q35_tc::TK * tf_q35_tc::CH], vt[tf_q35_tc::TK * tf_q35_tc::CH];
+    __shared__ float ksc[tf_q35_tc::TK], vsc[tf_q35_tc::TK];
+    tf_q35_tc::attn_rows_w2<4, tf_q35_tc::WholeFp8TilesKRaw<128>>({kt, vt, ksc, vsc}, geo, Q, segs, rowseg, rowanc, layer, P, scale, total, PM, PL, PO);
+}

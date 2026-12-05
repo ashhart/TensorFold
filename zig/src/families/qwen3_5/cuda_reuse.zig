@@ -4,8 +4,8 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const geometry = @import("cuda_geometry.zig");
 const engine = @import("cuda_engine.zig");
-const caches = @import("cuda_cache.zig");
 const spares = @import("cuda_spares.zig");
+const keep = @import("cuda_keep.zig");
 
 const Engine = engine.Engine;
 const Cache = engine.Cache;
@@ -35,6 +35,9 @@ pub const Copy = struct {
     images: []Seen,
     reading: bool = false, // a restore's queued copies may still read `host`: a drop keeps it until they are done
     spares: ?*spares.Spares = null, // where `host` goes once drained (null: freed)
+    home: ?*Cache = null, // cuda_keep.zig: the cache whose rows 0..at still are this state's (a restore there copies none)
+    next: ?*Copy = null, // the next state lodged in `home`
+    rows: ?*keep.Rows = null, // its rows on the host, in the buffer its conversation's states share (`host`: the state)
 
     /// The bytes the copy holds room for, where they are.
     pub fn room(c: *const Copy) usize {
@@ -102,44 +105,53 @@ pub const Layout = struct {
     }
 
     /// The key/value buffer's bytes at `cap` (Geometry.kvBytes).
-    fn kvBytes(l: Layout) usize {
+    pub fn kvBytes(l: Layout) usize {
         return l.g.attentions() * 2 * l.g.kv_heads * l.cap * @as(usize, if (l.format == .fp8) head_dim + 4 else head_dim * 2);
     }
 };
 
-/// A piece's device spans: one, or with a page table a run a page (the host copy keeps the contiguous order).
-const Runs = struct {
-    base: u64,
-    pages: ?caches.Paged,
-    page_bytes: usize,
-    in_page: usize,
-    span: usize = 0, // a full page's run of the piece
-    len: usize,
-    page: usize = 0,
-    done: usize = 0,
+const W = @import("core").state_walk.Device;
 
-    const Run = struct { dev: u64, at: usize, len: usize };
+/// Piece `i` as a walk part: its bytes in the cache, or with a page table a span a page (the copy keeps them in a row).
+fn partOf(cache: *const Cache, l: Layout, i: usize, p: Piece) W.Part {
+    const buf = if (p.kv) cache.kv.ptr else cache.state.ptr;
+    if (!p.kv or cache.paged == null) return .{ .live = buf + p.off, .len = p.len };
+    const pg = cache.paged.?;
+    // the piece's offset inside a page: its layout at cap = tokens (Layout.piece), a run of tokens rows a page
+    const in_page: Layout = .{ .g = l.g, .format = l.format, .cap = pg.tokens, .at = pg.tokens };
+    const q = in_page.piece(i);
+    return .{ .live = pg.base + q.off, .len = p.len, .span = q.len, .page = in_page.kvBytes() };
+}
 
-    fn of(cache: *const Cache, l: Layout, i: usize, p: Piece) Runs {
-        if (!p.kv or cache.paged == null) return .{ .base = (if (p.kv) cache.kv.ptr else cache.state.ptr) + p.off, .pages = null, .page_bytes = 0, .in_page = 0, .len = p.len };
-        const pg = cache.paged.?;
-        // the piece's offset inside a page: its layout at cap = tokens (Layout.piece), a run of tokens rows a page
-        const in_page: Layout = .{ .g = l.g, .format = l.format, .cap = pg.tokens, .at = pg.tokens };
-        const q = in_page.piece(i);
-        return .{ .base = pg.base, .pages = pg, .page_bytes = in_page.kvBytes(), .in_page = q.off, .span = q.len, .len = p.len };
+/// Pieces 0..`n` of `cache` to (`out`) or from `copy`'s bytes on the engine's stream: the core walk, a call a piece.
+fn walkKept(e: *Engine, cache: *const Cache, l: Layout, copy: *const Copy, n: usize, out: bool) !void {
+    const ids: []const u32 = if (cache.paged) |pg| pg.ids else &.{};
+    const h: KeptCopy = .{ .e = e, .out = out, .device = copy.dev != null };
+    var off: usize = 0;
+    for (0..n) |i| {
+        const p = l.piece(i);
+        const part = partOf(cache, l, i, p);
+        // a restore reads a host piece where cuda_keep.zig holds it: lazily kept rows sit in their conversation buffer
+        const base: u64 = if (copy.dev) |b| b.ptr + off else if (out) @intFromPtr(copy.host.bytes.ptr) + off else @intFromPtr(keep.piece(e, copy, i, off));
+        try W.each((&part)[0..1], ids, .{ .base = base }, h, KeptCopy.run);
+        off += p.len;
     }
+}
 
-    fn next(r: *Runs) ?Run {
-        if (r.done >= r.len) return null;
-        const pg = r.pages orelse {
-            r.done = r.len;
-            return .{ .dev = r.base, .at = 0, .len = r.len };
-        };
-        const n = @min(r.span, r.len - r.done);
-        const run: Run = .{ .dev = r.base + pg.ids[r.page] * r.page_bytes + r.in_page, .at = r.done, .len = n };
-        r.page += 1;
-        r.done += n;
-        return run;
+/// The walk's hook: `kept` is the state's device bytes (`device`) or its pinned host bytes; `out`: live to kept.
+const KeptCopy = struct {
+    e: *Engine,
+    out: bool,
+    device: bool,
+    fn run(h: KeptCopy, live: u64, kept: u64, n: usize) anyerror!void {
+        const d, const s = .{ h.e.d, h.e.stream.handle };
+        if (h.device) {
+            const dst, const src = if (h.out) .{ kept, live } else .{ live, kept };
+            return d.check(d.api.cuMemcpyDtoDAsync_v2(dst, src, n, s), "cuMemcpyDtoDAsync");
+        }
+        const at: [*]u8 = @ptrFromInt(kept);
+        if (h.out) return d.check(d.api.cuMemcpyDtoHAsync_v2(at, live, n, s), "cuMemcpyDtoHAsync");
+        try d.check(d.api.cuMemcpyHtoDAsync_v2(live, at, n, s), "cuMemcpyHtoDAsync");
     }
 };
 
@@ -219,8 +231,13 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
     };
     // a cuMemAlloc takes ~4 ms where pinning the same 650 MB takes ~180: on shared memory nothing needs pinning
     const len = l.total();
+    // cuda_keep.zig: the state goes to a slot; its rows stay in `cache` if a buffer has room, else `seed` copies them
+    const lazy = keep.on() and !device and cache.paged == null;
+    const bare = lazy and keep.room(e, cache, at, kept);
+    errdefer if (lazy) keep.settle(e, cache); // a buffer `room` gave the cache goes if no state came to need it
+    const pool = if (lazy) &keep.slots else kept;
     const dev = if (device) try cuda.DeviceBuffer.alloc(e.d, len) else null;
-    const host: cuda.HostBuffer = if (dev) |_| .{ .d = e.d, .bytes = &.{} } else try spares.pin(kept, e.d, len);
+    const host: cuda.HostBuffer = if (dev) |_| .{ .d = e.d, .bytes = &.{} } else try spares.pin(pool, e.d, if (lazy) l.piece(0).len else len);
     copy.* = .{
         .host = host,
         .dev = dev,
@@ -229,27 +246,18 @@ pub fn saveCache(e: *Engine, cache: *Cache, at: usize, seen: []const Seen, devic
         .delta = cache.delta,
         .format = l.format,
         .images = images,
-        .spares = if (dev == null) kept else null,
+        .spares = if (dev == null) pool else null,
     };
     errdefer drainThenFree(e, copy);
-    var off: usize = 0;
-    for (0..l.count()) |i| {
-        const p = l.piece(i);
-        if (i == 1 and wholePages(cache, l)) {
-            try pageCopies(e, cache, l, copy, off, .save);
-            break;
-        }
-        var it = Runs.of(cache, l, i, p);
-        while (it.next()) |r| {
-            const s, const o = .{ e.stream.handle, off + r.at };
-            if (dev) |b|
-                try e.d.check(e.d.api.cuMemcpyDtoDAsync_v2(b.ptr + o, r.dev, r.len, s), "cuMemcpyDtoDAsync")
-            else
-                try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(host.bytes.ptr + o, r.dev, r.len, s), "cuMemcpyDtoHAsync");
-        }
-        off += p.len;
-    }
+    // bf16 pages: the state through the walk, keys and values a 2D copy a page; a lazy save copies the state alone
+    const whole = !lazy and wholePages(cache, l);
+    try walkKept(e, cache, l, copy, if (lazy or whole) 1 else l.count(), true);
+    if (whole) try pageCopies(e, cache, l, copy, l.piece(0).len, .save);
     try e.stream.synchronize();
+    if (lazy) {
+        keep.lodge(copy, cache);
+        if (bare) keep.saved(e, copy) else try keep.seed(e, copy, cache, l.total() - l.piece(0).len);
+    }
     return copy;
 }
 
@@ -271,7 +279,8 @@ fn drainThenFree(e: *Engine, copy: *Copy) void {
 pub fn restorable(e: *const Engine, cache: *const Cache, copy: *const Copy, seen: []const Seen) bool {
     if (copy.format != formatOf(e) or copy.at >= cache.cap) return false;
     const l: Layout = .{ .g = e.g, .format = copy.format, .cap = cache.cap, .at = copy.at };
-    return copy.len == l.total() and copy.room() >= copy.len and sameImages(copy.images, seen, copy.at);
+    // its rows: in the copy, in its conversation's buffer, or still in the cache that wrote them (else they are lost)
+    return copy.len == l.total() and (copy.room() >= copy.len or copy.rows != null or copy.home != null) and sameImages(copy.images, seen, copy.at);
 }
 
 /// Make `cache` the kept state's: its next prompt chunk starts at the copy's position; refused before any copy.
@@ -279,32 +288,23 @@ pub fn restoreCache(e: *Engine, cache: *Cache, saved: *anyopaque, seen: []const 
     const copy: *Copy = @ptrCast(@alignCast(saved));
     if (copy.format != formatOf(e)) return error.KeptCacheFormat;
     if (!restorable(e, cache, copy, seen)) return error.BadReuse;
+    const here = copy.home == cache; // cuda_keep.zig: the cache still holds this state's rows, and none is copied
+    if (!here) try keep.stash(e, copy);
+    keep.vacate(e, cache, if (here) copy.at else 0); // the rows this restore or the pass after it writes: their states leave
     const l: Layout = .{ .g = e.g, .format = copy.format, .cap = cache.cap, .at = copy.at };
     // the copies read the kept state until the stream drains: a restore that fails before then leaves it marked
     copy.reading = true;
     errdefer if (e.stream.synchronize()) |_| {
         copy.reading = false;
     } else |_| std.log.warn("qwen3_5: a failed restore's stream did not drain: its kept state's copy stays", .{});
-    const host = copy.host.bytes.ptr;
-    var off: usize = 0;
-    for (0..l.count()) |i| {
-        const p = l.piece(i);
-        if (i == 1 and wholePages(cache, l)) {
-            try pageCopies(e, cache, l, copy, off, .restore);
-            break;
-        }
-        var it = Runs.of(cache, l, i, p);
-        while (it.next()) |r| {
-            const s, const o = .{ e.stream.handle, off + r.at };
-            if (copy.dev) |b|
-                try e.d.check(e.d.api.cuMemcpyDtoDAsync_v2(r.dev, b.ptr + o, r.len, s), "cuMemcpyDtoDAsync")
-            else
-                try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(r.dev, host + o, r.len, s), "cuMemcpyHtoDAsync");
-        }
-        off += p.len;
-    }
+    // bf16 pages: the state through the walk, keys and values a 2D copy a page; a cache with its rows takes the state
+    const whole = !here and copy.rows == null and wholePages(cache, l);
+    try walkKept(e, cache, l, copy, if (here or whole) 1 else l.count(), false);
+    if (whole) try pageCopies(e, cache, l, copy, l.piece(0).len, .restore);
     try e.stream.synchronize(); // the copy may be dropped once this returns
     copy.reading = false;
+    if (here) keep.verify(e, cache, copy);
+    if (keep.on() and copy.dev == null and cache.paged == null) keep.adopt(e, copy, cache);
     cache.len = copy.at;
     cache.written = copy.at;
     cache.last = null;
@@ -330,6 +330,7 @@ pub fn dropCopy(e: *Engine, copy: *Copy) void {
     if (copy.reading) if (e.stream.synchronize()) |_| {
         copy.reading = false;
     } else |_| {};
+    keep.forget(e, copy, copy.reading); // its conversation's buffer goes with its last reader, to quarantine if stuck
     if (copy.dev) |*b| {
         const why = "qwen3_5: a kept state's device copy stays allocated: a restore's copies did not drain";
         if (copy.reading) std.log.warn(why, .{}) else b.free();
@@ -341,8 +342,10 @@ pub fn dropCopy(e: *Engine, copy: *Copy) void {
     e.gpa.destroy(copy);
 }
 
-fn testGeometry(layers: usize, attention_every: usize, kv_heads: usize) Geometry {
+pub fn testGeometry(layers: usize, attention_every: usize, kv_heads: usize) Geometry {
     var g: Geometry = undefined;
+    g.loop = null;
+    g.arith = .qwen;
     g.hidden = 5120;
     g.k_heads = 16;
     g.v_heads = 48;
@@ -517,79 +520,6 @@ test "a failed restore's host copy stays through a drop until a wait, the restor
     }
 }
 
-/// A driver that counts device and pinned allocations, frees, and copies by direction; every call succeeds.
-const DeviceFake = struct {
-    var allocs: usize = 0;
-    var pinned: usize = 0;
-    var frees: usize = 0;
-    var dtod: usize = 0;
-    var host_copies: usize = 0;
-
-    fn alloc(p: *cuda.abi.DevicePtr, _: usize) callconv(.c) cuda.abi.Result {
-        allocs += 1;
-        p.* = 0x40000;
-        return cuda.abi.success;
-    }
-    fn free(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
-        frees += 1;
-        return cuda.abi.success;
-    }
-    fn hostAlloc(_: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
-        pinned += 1;
-        return cuda.abi.error_not_ready;
-    }
-    fn copy(_: cuda.abi.DevicePtr, _: cuda.abi.DevicePtr, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        dtod += 1;
-        return cuda.abi.success;
-    }
-    fn htod(_: cuda.abi.DevicePtr, _: ?*const anyopaque, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        host_copies += 1;
-        return cuda.abi.success;
-    }
-    fn dtoh(_: ?*anyopaque, _: cuda.abi.DevicePtr, _: usize, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        host_copies += 1;
-        return cuda.abi.success;
-    }
-    fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
-        return cuda.abi.success;
-    }
-};
-
-test "a device save pins nothing: it copies on the device both ways, and its drop frees the device buffer" {
-    var api: cuda.abi.Api = undefined;
-    api.cuMemAlloc_v2 = DeviceFake.alloc;
-    api.cuMemFree_v2 = DeviceFake.free;
-    api.cuMemHostAlloc = DeviceFake.hostAlloc;
-    api.cuMemcpyDtoDAsync_v2 = DeviceFake.copy;
-    api.cuMemcpyHtoDAsync_v2 = DeviceFake.htod;
-    api.cuMemcpyDtoHAsync_v2 = DeviceFake.dtoh;
-    api.cuStreamSynchronize = DeviceFake.sync;
-    const d: cuda.Driver = .{ .lib = undefined, .api = api };
-    var e: Engine = undefined;
-    e.kit = null;
-    e.gpa = std.testing.allocator;
-    e.d = &d;
-    e.g = testGeometry(8, 4, 4);
-    e.stream = .{ .d = &d, .handle = null };
-    if (comptime @hasField(Engine, "kv8")) e.kv8 = false;
-    var cache: Cache = undefined;
-    cache.cap = 64;
-    cache.len = 10;
-    cache.last = null;
-    cache.pend = 0;
-    cache.delta = 3;
-    cache.paged = null;
-    cache.kv = .{ .d = &d, .ptr = 0x10000, .len = 0 };
-    cache.state = .{ .d = &d, .ptr = 0x20000, .len = 0 };
-    const l: Layout = .{ .g = e.g, .format = .bf16, .cap = 64, .at = 10 };
-    const copy = try saveCache(&e, &cache, 10, &.{}, true, null);
-    try std.testing.expectEqual(@as(usize, 1), DeviceFake.allocs);
-    try std.testing.expectEqual(@as(usize, l.count()), DeviceFake.dtod); // a copy a piece, contiguous
-    try std.testing.expectEqual(@as(usize, l.total()), copy.room());
-    try restoreCache(&e, &cache, copy, &.{});
-    try std.testing.expectEqual(@as(usize, 2 * l.count()), DeviceFake.dtod);
-    try std.testing.expectEqual(@as(i32, 3), cache.delta);
-    dropCopy(&e, copy);
-    try std.testing.expectEqual(@as(usize, 1), DeviceFake.frees);
-    try std.testing.expectEqual(@as(usize, 0), DeviceFake.pinned + DeviceFake.host_copies);
+test {
+    _ = @import("cuda_reuse_paged_test.zig");
 }

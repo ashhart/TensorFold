@@ -99,6 +99,10 @@ def build(cat, eng, gate, s, save_settings):
         model = patch.get("model") or s.model
         if not model:
             raise HTTPException(400, "no model chosen")
+        try:
+            settings_mod.validate({"model": model})       # Check the saved choice when start omits the field too.
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         patch["model"] = model
         previous = {k: getattr(s, k) for k in patch}
         for k, v in patch.items():

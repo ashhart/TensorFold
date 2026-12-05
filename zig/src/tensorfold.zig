@@ -18,6 +18,7 @@ pub const checkpoint_metal = checkpoint;
 pub const qwen27 = @import("families/qwen27/qwen27.zig");
 /// Qwen-VL image input: backend-neutral parts, and the tower on Metal.
 pub const qwen_vl = @import("core/qwen_vl/qwen_vl.zig");
+pub const image_rows = @import("core/image_rows.zig");
 pub const qwen_vl_tower = @import("core/qwen_vl/metal.zig");
 /// Qwen-Image-2.1's transformer on Metal: a denoiser driven by tf-qwen-image, outside the lane engine.
 pub const qwen_image = @import("families/qwen_image/qwen_image.zig");
@@ -35,9 +36,13 @@ pub const picture = @import("core/picture/picture.zig");
 pub const audio = @import("core/audio.zig");
 pub const ids_json = @import("core/ids_json.zig");
 pub const lanes = @import("lanes");
+pub const explain = @import("core/explain.zig");
 pub const inkling2_native = @import("inkling2_native.zig");
+pub const inkling2_small_native = @import("inkling2_small_native.zig");
 pub const inkling2_metal_host = @import("families/inkling2/metal/metal.zig");
+pub const inkling2_draft_head_q4 = @import("families/inkling2/metal/draft_head_q4.zig");
 pub const inkling2_dspark_host = @import("families/inkling2/metal/dspark_kernels.zig");
+pub const inkling2_dflash2_host = @import("families/inkling2/metal/dflash2_kernels.zig");
 pub const segments = @import("core/segments.zig");
 pub const prompt_tail = @import("core/prompt_tail.zig");
 pub const row_projection = @import("core/row_projection.zig");
@@ -48,6 +53,7 @@ pub const moe_route = @import("core/moe_route.zig");
 /// The checkpoint formats (MLX affine and its fp64 reader for the device checks, exact widen).
 pub const quant = @import("core/quant/quant.zig");
 pub const exl3_format = @import("core/exl3_format.zig");
+pub const exl3_load = @import("core/exl3_load.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
 pub const exlr8 = @import("core/exlr8.zig");
 pub const exlr8_projection = @import("core/exlr8_projection.zig");
@@ -80,6 +86,7 @@ pub const flashnext_batch_meta = @import("families/flashnext/batch_meta.zig");
 pub const flashnext_learned = @import("families/flashnext/learned.zig");
 pub const flashnext_think_check = @import("families/flashnext/think_check.zig");
 pub const glm = @import("families/glm/glm.zig");
+pub const tfq3_check = glm.tfq3.check;
 pub const qwen35 = @import("families/qwen3_5/qwen3_5.zig");
 pub const qwen35_stages = @import("families/qwen3_5/stages.zig");
 pub const gemma4 = @import("families/gemma4/gemma4.zig");
@@ -142,6 +149,10 @@ test {
     _ = @import("families/lfm2_moe/dspark_test.zig");
     _ = @import("families/deepseek_v41/metal/glue.zig"); // the launch wrappers' shape refusals, reached by no other test root
     _ = @import("families/deepseek_v41/metal/vision.zig"); // its config refusals; no other test root reaches it
+    _ = @import("families/inkling2/metal/small_forward_test.zig");
+    _ = @import("families/inkling2/metal/small_oracle_test.zig");
+    _ = @import("families/inkling2/metal/small_backend_test.zig");
+    _ = @import("native/inkling2_small.zig");
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");
@@ -151,10 +162,15 @@ pub const recurrent_forks = @import("core/recurrent_forks.zig");
 pub const shared_kv = @import("core/shared_kv.zig");
 
 pub const kv_pool = @import("core/kv_pool.zig");
+pub const kv_prompts = @import("core/kv_prompts.zig");
 
 pub const rope_freq = @import("core/rope_freq.zig");
 
 pub const shared_attention = @import("core/shared_attention.zig");
+/// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue.
+pub const block_rows = @import("core/block_rows.zig");
+pub const moe_sigmoid = @import("core/moe_sigmoid.zig");
+pub const row_glue = @import("core/row_glue.zig");
 
 pub const tile_qmm = @import("core/tile_qmm.zig");
 
@@ -194,3 +210,9 @@ pub const hc_pointwise_contract = @import("core/contract/hc_pointwise.zig");
 pub const attention_ref = @import("core/attention_ref.zig");
 
 pub const metal_penalties = @import("families/flashnext/penalties.zig");
+
+pub const tfq5_metal = @import("core/tfq5_metal.zig");
+pub const tfq5_metal_store = @import("core/tfq5_metal_store.zig");
+
+pub const tfq6_format = @import("tfq3_format").tfq6;
+pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;

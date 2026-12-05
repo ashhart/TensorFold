@@ -1,16 +1,19 @@
 //! Ctrl-C, SIGTERM and SIGHUP during a benchmark: one flag the waits read; a second Ctrl-C exits at once.
 const std = @import("std");
 const platform = @import("sys");
-const posix = std.posix;
+const builtin = @import("builtin");
+const posix = platform.posix;
+pub const Sig = posix.SIG;
 
 var stored: std.atomic.Value(u32) = .init(0);
 var saved: [3]posix.Sigaction = undefined;
 var installed = false;
 const watched = [3]posix.SIG{ .INT, .TERM, .HUP };
 
-var child: std.atomic.Value(posix.pid_t) = .init(0);
+const no_child: posix.pid_t = if (builtin.os.tag == .windows) null else 0;
+var child: std.atomic.Value(posix.pid_t) = .init(no_child);
 var tty_fd: std.atomic.Value(posix.fd_t) = .init(-1);
-var tty_saved: posix.termios = undefined;
+var tty_saved: if (builtin.os.tag == .windows) void else posix.termios = undefined;
 
 fn onSignal(sig: posix.SIG) callconv(.c) void {
     const n: u32 = @intCast(@backingInt(sig));
@@ -18,7 +21,8 @@ fn onSignal(sig: posix.SIG) callconv(.c) void {
         abandon();
         const default: posix.Sigaction = .{ .handler = .{ .handler = posix.SIG.DFL }, .mask = posix.sigemptyset(), .flags = 0 };
         posix.sigaction(.INT, &default, null);
-        _ = platform.c.raise(.INT);
+        // Only this callback returns to the OS default; POSIX re-raises into the installed default.
+        if (comptime builtin.os.tag == .windows) posix.returnIntToDefault() else posix.raise(.INT) catch {};
     };
 }
 
@@ -36,7 +40,7 @@ pub fn restore() void {
 }
 
 /// The first stop signal received, or null.
-pub fn requested() ?posix.SIG {
+pub fn requested() ?Sig {
     const n = stored.load(.acquire);
     return if (n == 0) null else @fromBackingInt(@intCast(n));
 }
@@ -61,7 +65,7 @@ pub fn guardChild(pid: posix.pid_t) void {
 }
 
 pub fn releaseChild(pid: posix.pid_t) void {
-    _ = child.cmpxchgStrong(pid, 0, .acq_rel, .acquire);
+    _ = child.cmpxchgStrong(pid, no_child, .acq_rel, .acquire);
 }
 
 /// The guarded serve child, or 0.
@@ -70,7 +74,7 @@ pub fn guardedChild() posix.pid_t {
 }
 
 /// The terminal settings a second Ctrl-C must put back; they are whole before the release store publishes ``fd``.
-pub fn guardTerminal(fd: posix.fd_t, settings: posix.termios) void {
+pub fn guardTerminal(fd: posix.fd_t, settings: if (builtin.os.tag == .windows) void else posix.termios) void {
     tty_fd.store(-1, .release);
     tty_saved = settings;
     tty_fd.store(fd, .release);
@@ -85,10 +89,24 @@ pub fn guardedTerminal() posix.fd_t {
     return tty_fd.load(.acquire);
 }
 
-/// What a second Ctrl-C does before the process dies: kill the guarded child and restore the guarded terminal.
 pub fn abandon() void {
-    const pid = child.swap(0, .acq_rel);
-    if (pid > 0) _ = platform.c.kill(pid, .KILL);
-    const fd = tty_fd.swap(-1, .acq_rel);
-    if (fd >= 0) _ = platform.c.tcsetattr(fd, .NOW, &tty_saved);
+    const pid = child.swap(no_child, .acq_rel);
+    if (pid != no_child) posix.kill(pid, if (builtin.os.tag == .windows) .TERM else .KILL) catch {};
+    if (comptime builtin.os.tag != .windows) {
+        const fd = tty_fd.swap(-1, .acq_rel);
+        if (fd >= 0) _ = platform.c.tcsetattr(fd, .NOW, &tty_saved);
+    }
+}
+
+test "a second benchmark Ctrl-C returns to the Windows default console handler" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    reset();
+    install();
+    defer {
+        restore();
+        reset();
+    }
+    try std.testing.expectEqual(@as(c_int, 1), posix.consoleEvent(0));
+    try std.testing.expect(requested() == .INT);
+    try std.testing.expectEqual(@as(c_int, 0), posix.consoleEvent(0));
 }

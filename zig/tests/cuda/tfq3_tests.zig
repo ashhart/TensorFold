@@ -28,7 +28,97 @@ pub fn run(gpu: Gpu) !void {
         }
     }
     try @import("tfq3_moe_tests.zig").run(gpu, &kernels, stream, tables.ptr);
-    check.pass("CUDA TFQ3 contract: dense 3/4/5-bit, BF16/FP32, split-K/fused/BM64, mixed MoE, widths 1..512 and chunked 513/1024/1536/4218; five byte-identical repeats", .{});
+    try @import("tfq4_tests.zig").run(gpu, &kernels, stream, tables.ptr);
+    try rowTpCheck(gpu, &kernels, stream, tables.ptr);
+    check.pass("CUDA TFQ3 contract: dense 3/4/5-bit, BF16/FP32, split-K/fused/BM64, Row-TP 2/4, mixed MoE, widths 1..512 and chunked 513/1024/1536/4218; five byte-identical repeats", .{});
+}
+
+fn rowTpCheck(gpu: Gpu, kernels: *tf.Kernels, stream: cuda.Stream, tables: u64) !void {
+    const a = gpu.gpa;
+    const tp = fmt.tfq_tp;
+    const n: u32 = 256;
+    const k: u32 = 512;
+    const rows: usize = 17;
+    const x = try data.inputs(a, k);
+    defer a.free(x);
+    var dx = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(x[0 .. rows * k]));
+    defer dx.free();
+
+    for ([_]u8{ 3, 4, 5 }) |bits| {
+        const words = try data.words(a, @intCast(fmt.tensorWords(n, k, bits)));
+        defer a.free(words);
+        const scales = try data.scales(a, @intCast(fmt.tensorScales(n, k)));
+        defer a.free(scales);
+        var dw = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(words));
+        defer dw.free();
+        var ds = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(scales));
+        defer ds.free();
+        const w_full: tf.DenseWeight = .{ .words = dw.ptr, .scales = ds.ptr, .tables = tables, .n = n, .k = k, .bits = bits };
+        var dy_full = try cuda.DeviceBuffer.alloc(gpu.d, rows * n * 4);
+        defer dy_full.free();
+        try kernels.dense(stream, w_full, dx.ptr, k, dy_full.ptr, n, rows, true);
+        try stream.synchronize();
+        const y_full = try a.alloc(f32, rows * n);
+        defer a.free(y_full);
+        try dy_full.download(0, std.mem.sliceAsBytes(y_full));
+
+        for ([_]u32{ 2, 4 }) |world| {
+            const y_sum = try a.alloc(f32, rows * n);
+            defer a.free(y_sum);
+            @memset(y_sum, 0);
+            for (0..world) |rk| {
+                const range = try tp.computeEvenRange(k, world, @intCast(rk));
+                var sh = try tp.sliceTfq3Row(a, words, scales, n, k, bits, range);
+                defer sh.deinit(a);
+                var dwr = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(sh.words));
+                defer dwr.free();
+                var dsr = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(sh.scales));
+                defer dsr.free();
+                const wr: tf.DenseWeight = .{
+                    .words = dwr.ptr,
+                    .scales = dsr.ptr,
+                    .tables = tables,
+                    .n = n,
+                    .k = range.count,
+                    .bits = bits,
+                    .k_sign_off = range.start,
+                    .bc_lead = sh.bc_lead,
+                };
+                var dyr = try cuda.DeviceBuffer.alloc(gpu.d, rows * n * 4);
+                defer dyr.free();
+                try kernels.dense(stream, wr, dx.ptr + @as(u64, range.start) * 2, k, dyr.ptr, n, rows, true);
+                try stream.synchronize();
+                const yr = try a.alloc(f32, rows * n);
+                defer a.free(yr);
+                try dyr.download(0, std.mem.sliceAsBytes(yr));
+                for (0..rows * n) |i| y_sum[i] += yr[i];
+            }
+            var dot: f64 = 0;
+            var na: f64 = 0;
+            var nb: f64 = 0;
+            for (0..rows * n) |i| {
+                const av: f64 = y_full[i];
+                const bv: f64 = y_sum[i];
+                dot += av * bv;
+                na += av * av;
+                nb += bv * bv;
+            }
+            const cos = dot / @sqrt(na * nb);
+            try check.expect(cos >= 0.999999, "TFQ3 Row-TP {d}b world={d} cos={d:.7}", .{ bits, world, cos });
+        }
+    }
+
+    const p_in = [_]i32{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    var dp_in = try cuda.DeviceBuffer.fromHost(gpu.d, std.mem.sliceAsBytes(&p_in));
+    defer dp_in.free();
+    var dp_out = try cuda.DeviceBuffer.alloc(gpu.d, p_in.len * 4);
+    defer dp_out.free();
+    try cuda.tfq3_tp.remapOwnPicks(kernels, stream, dp_in.ptr, dp_out.ptr, p_in.len, 2, 2);
+    try stream.synchronize();
+    var p_out: [8]i32 = undefined;
+    try dp_out.download(0, std.mem.sliceAsBytes(&p_out));
+    try check.expect(std.mem.eql(i32, &p_out, &[_]i32{ -1, -1, 0, 1, -1, -1, -1, -1 }), "TFQ3 own_picks mismatch", .{});
+    check.pass("TFQ3 Row-TP (3/4/5-bit, TP=2/4, rows=17) + own_picks GPU parity PASSED", .{});
 }
 
 fn dense(gpu: Gpu, kernels: *tf.Kernels, stream: cuda.Stream, tables: u64, n: u32, k: u32, bits: u8) !void {

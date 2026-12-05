@@ -389,10 +389,18 @@ function leadingSystemMessages(messages: ApiMessage[]): number {
   return count
 }
 
-function toolPressureTokens(messages: ApiMessage[]): number {
+// About 1,000 tokens an image, at four characters a token: an image's base64 length is not its context cost.
+const IMAGE_PRESSURE_CHARS = 4096
+
+function pressureChars(content: ApiMessage['content']): number {
+  if (typeof content === 'string') return content.length
+  return (content ?? []).reduce((n, part) => n + (part.type === 'text' ? part.text.length : IMAGE_PRESSURE_CHARS), 0)
+}
+
+export function toolPressureTokens(messages: ApiMessage[]): number {
   let chars = 0
   for (const message of messages) {
-    if (message.role === 'tool') chars += message.content?.length ?? 0
+    if (message.role === 'tool') chars += pressureChars(message.content)
     for (const call of message.tool_calls ?? []) chars += call.function.name.length + call.function.arguments.length
   }
   return Math.ceil(chars / 4)

@@ -64,3 +64,10 @@ export async function normalizeChangedRemoteDestinations(
 
   return { ...next, remoteClient, remoteOrchestrators }
 }
+
+/** A changed local TTS URL must pass the local-provider rule at save; each synthesis request keeps its own fetch-time guard. */
+export async function assertChangedLocalTtsBaseUrl(next: Settings, current: Settings, check: (raw: string) => Promise<unknown>): Promise<void> {
+  const url = (next.voice?.localTtsBaseUrl ?? '').trim()
+  if (!url || url === (current.voice?.localTtsBaseUrl ?? '').trim()) return
+  try { await check(url) } catch (error) { throw new Error(`Voice local TTS URL: ${error instanceof Error ? error.message : String(error)}`) }
+}

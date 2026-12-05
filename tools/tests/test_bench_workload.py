@@ -40,6 +40,28 @@ class CompleteTiming(unittest.TestCase):
                 self.assertIsNone(result.get("end_to_end_tps"))
         self.assertIs(concurrent.aggregates([]).get("timing_valid"), False)
 
+    def test_steady_rate_requires_all_eight_measured_decoders(self):
+        measured = {**row(), "decode_tps": 10, "pieces": [(4, 1), (7, 1), (11, 1)]}
+        partial = [measured] * 7 + [{**measured, "decode_tps": None, "complete": False}]
+        unmeasured = [measured] * 7 + [{**measured, "decode_tps": None}]
+        for rows in (partial, unmeasured):
+            result = concurrent.aggregates(rows)
+            self.assertGreater(result["aggregate_tps"], 0)
+            self.assertNotIn("steady_tps", result)
+            self.assertIsNone(result["steady_overlap_s"])
+        result = concurrent.aggregates([measured] * 8)
+        self.assertEqual(result["steady_overlap_s"], 7)
+        self.assertAlmostEqual(result["steady_tps"], 640 / 7)
+
+    def test_pairwise_overlap_does_not_establish_a_shared_window(self):
+        rows = [{**row(start, start + 9), "decode_tps": 10, "pieces": [(start + 2, 1), (start + 8, 1)]}
+                for start in (0, 4, 8)]
+        self.assertTrue(concurrent.overlapped(rows))
+        result = concurrent.aggregates(rows)
+        self.assertNotIn("steady_tps", result)
+        self.assertIsNone(result["steady_overlap_s"])
+
+
     def test_worker_exception_outside_stream_retains_its_order_and_seed(self):
         class Inline:
             def __init__(self, target, args):

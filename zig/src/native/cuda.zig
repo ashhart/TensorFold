@@ -28,7 +28,7 @@ const cuda_witness = @import("cuda_witness.zig");
 pub const registry = cuda_families.registry;
 pub const records = true; // --record opens here (engines.zig refuses it for a backend without this)
 pub const backends: []const []const u8 = &.{"cuda"};
-pub const serves: []const []const u8 = &.{ "--tp", "--mtp-drafts", "--mtp-confidence", "--policy", "--checkpoint-slots", "--spill-gib" };
+pub const serves: []const []const u8 = &.{ "--tp", "--mtp-drafts", "--mtp-confidence", "--embedding-residency", "--policy", "--checkpoint-slots", "--spill-gib" };
 pub const families = cuda_families.families;
 /// `tensorfold device`: the SMs this build's kernels are for, and every GPU the driver lists (cuda_device.zig).
 pub const kernel_sms = cuda_device.kernel_sms;
@@ -40,7 +40,6 @@ pub const deviceName = cuda_device.deviceName;
 /// `capabilities --json`'s "p2p": NVML's GPUs and pairs on a host with two or more; null otherwise.
 pub const p2p = cuda.p2p_report.compact;
 pub const kernelSupport = cuda_device.kernelSupport;
-const getenv = cuda_device.getenv;
 const setting = cuda_device.setting;
 const windows = @import("cuda_window.zig");
 const modelContext = windows.modelContext;
@@ -85,10 +84,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
         return h.follow_fn.?(h.family);
     }
     const readiness = @import("cuda_startup_phase.zig").readiness;
-    fn halt(ctx: *anyopaque, reason: []const u8) void {
-        const h: *Host = @ptrCast(@alignCast(ctx));
-        h.host.halt(reason);
-    }
+    const halt = @import("cuda_host_halt.zig").halt;
     pub fn close(p: *anyopaque) void {
         @import("cuda_host_close.zig").close(@as(*Host, @ptrCast(@alignCast(p))));
     }
@@ -100,6 +96,8 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
         };
         return h;
     }
+    pub const preparePageDisk = prompt_pages.prepare;
+    pub const flushPageDisk = prompt_pages.flush;
     fn initThread(ctx: *anyopaque) !void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         if (h.gpu) |g| {
@@ -153,7 +151,8 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
         return .{ .ptr = h, .round_observer = h.inner.round_observer, .vtable = &h.vtable, .first_before_draft = h.inner.first_before_draft, .penalties = h.inner.penalties, .chunk_invariant = h.inner.chunk_invariant, .warm_images = h.inner.warm_images };
     }
 };
-const refusals = @import("cuda_refusal.zig");
+pub const refusals = @import("cuda_refusal.zig");
+pub const metal_spill = @import("metal_spill.zig");
 const open_family = @import("cuda_open.zig");
 const record = @import("cuda_record.zig");
 /// The engine for `o.dir`, or null with `problem` set when `refusal` names a flag or no CUDA family reads it.
@@ -176,8 +175,13 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .not_mine => {},
         .opened => |engine| return engine,
     }
+    inline for (registry) |F| if (std.mem.eql(u8, o.model_type, F.model_type) and open_family.ranked(F, o)) return openWith(F, a, gpa, io, o, problem);
     const at = @import("cuda_alias.zig").which(o.model_type);
-    inline for (registry, 0..) |F, i| if (at == i) return openWith(F, a, gpa, io, o, problem);
+    inline for (registry, 0..) |F, i| if (at == i and open_family.ranked(F, o)) return openWith(F, a, gpa, io, o, problem);
+    inline for (registry) |F| if (comptime @hasDecl(F, "ranks")) if (std.mem.eql(u8, o.model_type, F.model_type)) {
+        problem.* = F.ranks_refusal; // a family that serves only at its own --tp, and no other family took this one
+        return null;
+    };
     problem.* = try std.fmt.allocPrint(a, "the native CUDA engine has no backend for {s} checkpoints yet", .{o.model_type});
     return null;
 }
@@ -247,6 +251,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         problem.* = try std.fmt.allocPrint(a, "{s}{d}: this machine has {d} CUDA device{s} (0 to {d})", .{ named, device, count, if (count == 1) "" else "s", @max(count, 1) - 1 });
         return null;
     }
+    try @import("cuda_schedule.zig").apply(&g.driver, @intCast(device)); // TF_CUDA_SCHED, before the context starts
     g.ctx = try cuda.Context.init(&g.driver, @intCast(device));
     defer if (!opened) g.ctx.deinit();
     bound = &g.ctx;
@@ -257,7 +262,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         problem.* = try std.fmt.allocPrint(a, "--slide learns on a GB10 (sm_121) so far, and this {s} is sm_{d}: serve it without --slide", .{ name, capability });
         return null;
     }
-    const kernels: ?[]const u8 = switch (try cuda.aot.pick(a, io, getenv("TENSORFOLD_CUDA_KERNELS"), capability)) {
+    const kernels: ?[]const u8 = switch (try cuda.aot.pick(a, io, @import("sys").environment.rawText("TENSORFOLD_CUDA_KERNELS"), capability)) {
         .native => null,
         .captured => |dir| dir,
         .missing => |dir| {
@@ -339,10 +344,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         return null;
     }
     const share = try prompt_pages.wanted(F, loaded); // TF_KV_SHARE: the cache is pool pages, kept by the family's store
-    if (o.learn_conversations and share) {
-        problem.* = "--learn-conversations writes the host prompt cache's states, and TF_KV_SHARE keeps prompts as pool pages instead: serve with one of the two";
-        return null;
-    }
+    if (!@import("cuda_glm_page_disk.zig").accepts(F, share, o, problem) or !prompt_pages.learnAccepts(share, o.learn_conversations, problem)) return null;
     const taps = record.taps(loaded); // --record is refused before the host is made, so a refusal holds nothing
     if (o.record) |dir| if (try record.refusal(a, io, o.model_type, dir, taps)) |why| {
         problem.* = why;
@@ -403,7 +405,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         const store = try gpa.create(pc.Store);
         errdefer gpa.destroy(store);
         // rules and budget from the family's snap_* declarations (cuda_snaps.zig)
-        const image: ?*const pc.rows.Image = if (F == nemotron.native) &cuda_disk.image else if (F == @import("glm_cuda").native) &@import("cuda_glm_disk.zig").image else if (comptime cuda_disk.keptDisk(F)) |K| &K.image else null;
+        const image: ?*const pc.rows.Image = if (F == nemotron.native) &cuda_disk.image else if (comptime @import("cuda_glm_disk.zig").serves(F)) &@import("cuda_glm_disk.zig").image else if (comptime cuda_disk.keptDisk(F)) |K| &K.image else null;
         const copies: pc.Snapshots = .{ .ptr = loaded.target, .vtable = &snaps.Snaps(F, image).vtable };
         var rules = snaps.passRules(F, @import("cuda_startup.zig").rows(F, loaded));
         if (o.tp != 1) rules.warm = .off; // no warm passes across ranks: the cache keeps as without warm turns
@@ -417,7 +419,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         try kv_pages.store(F, store, loaded, kept); // its snapshot slots, before a disk probe takes one
         h.store = store;
         if (o.learn_conversations) if (o.learn) |root| {
-            if (F == nemotron.native) try cuda_disk.attach(a, io, &g.ctx, o, root, kernels, loaded, store) else if (F == @import("glm_cuda").native) try @import("cuda_glm_disk.zig").attach(a, io, &g.ctx, o, root, kernels, loaded, store);
+            if (F == nemotron.native) try cuda_disk.attach(a, io, &g.ctx, o, root, kernels, loaded, store) else if (comptime @import("cuda_glm_disk.zig").serves(F)) try @import("cuda_glm_disk.zig").attach(a, io, &g.ctx, o, root, kernels, loaded, store);
             if (comptime cuda_disk.keptDisk(F)) |K| try cuda_disk.attachKept(K, F.model_type, a, io, &g.ctx, o, root, kernels, loaded, store);
         };
     }
@@ -427,7 +429,10 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         h.prompts = try prompt_pages.Adapter.open(F, gpa, loaded.target, @intCast(layout.?.page_tokens), share_limit);
     };
     errdefer if (h.prompts) |x| x.close();
+    if (comptime @import("cuda_glm_disk.zig").serves(F)) if (@import("cuda_glm_page_disk.zig").wanted(F, share, o))
+        try @import("cuda_glm_page_disk.zig").install(h, io, &g.ctx, loaded.target, kernels, o);
     var conversations = false;
+    var usage_supported = false;
     if (@hasDecl(F, "slide")) if (loaded.learns != null) {
         const Slide = slide_adapter.Adapter(F.slide);
         h.dir = try gpa.dupe(u8, o.dir);
@@ -443,6 +448,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         }.f;
         h.learn = s.hook();
         conversations = s.learner.readsConversations();
+        usage_supported = slide_adapter.finalPocketUsage(F, loaded, slide_adapter.pocketUsage(s.learner));
     };
     errdefer if (h.slide) |s| {
         h.slide_free.?(gpa, s);
@@ -486,6 +492,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         .audio = if (@hasField(@TypeOf(loaded), "audio")) vision_offer.audio(loaded.audio) else null,
         .admit = admit,
         .ledger = @import("cuda_ledger.zig").info(if (h.kv_plan) |*p| p else null),
+        .pocket_usage = usage_supported,
         .slide_conversations = conversations,
         .readouts = readouts,
         .text_generation = readouts == null, // a readout engine answers its readouts only (Clef's /v1/systemone)
@@ -520,6 +527,7 @@ test {
     _ = prompt_pages;
     _ = cuda_device; // the device and variable tests
     _ = windows;
+    _ = open_family;
 }
 
 test "CUDA host preserves prefill_step, first-before-draft and chunk-invariance capability" {
@@ -538,30 +546,28 @@ test "CUDA host preserves prefill_step, first-before-draft and chunk-invariance 
     h.inner.chunk_invariant = false;
     try std.testing.expect(!h.backend().chunk_invariant);
 }
-
 test "a cancel during a long prompt stops it, and the next request's reply is unchanged (#291)" {
     try @import("cuda_prompt_cancel_test.zig").check(Host, Host.serve);
 }
-
 test "family readiness reaches production lane admission without binding CUDA" {
     try @import("cuda_health_test.zig").check(Host, Host.readiness, Host.serve);
 }
-
 test "Flash Next takes kept prompt states and drafts together on any rank count" {
     try @import("cuda_flashnext_refusal_test.zig").cache();
 }
-
 test "Flash Next takes --vision at family admission" {
     try @import("cuda_flashnext_refusal_test.zig").vision();
 }
 test {
     _ = @import("cuda_health_test.zig");
     _ = @import("cuda_ceiling_test.zig");
+    _ = @import("cuda_open_refusal_test.zig");
     _ = @import("cuda_vision_offer.zig");
     _ = @import("cuda_ledger.zig");
     _ = kv_pages;
     _ = drafted;
     _ = cuda_disk; // its tests run under test-cuda-disk-open-host's filter
+    _ = @import("cuda_kept_test.zig"); // here, not in cuda_kept.zig: the CUDA runner roots cuda_disk.zig as a module
     _ = @import("cuda_glm_disk.zig");
     _ = @import("cuda_disk_identity_test.zig");
     _ = cuda_witness;
@@ -576,16 +582,13 @@ test "Learner ownership: direct Nemotron trainer destruction drains before its f
 test "Save recovery: real native close drains the accepted trainer before any child or parent is released" {
     try @import("trainer_close_test.zig").run(Host, Host.serve, Host.close);
 }
-
 test "Save recovery: real native close drains the dense trainer before any child or parent is released" {
     try @import("dense_trainer_close_test.zig").run(Host, Host.serve, Host.close);
 }
-
 test "slide admission: cuda refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").omni(open);
     try @import("slide_open_test.zig").check(open, "CUDA", &.{ "qwen4", "qwen4_text", "lfm2_vl", "glm5_next", "gemma4", "fish_omni", "qwen3" });
 }
-
 test "qwen3 on CUDA refuses the flags it does not serve by name, before any checkpoint or device access" {
     try @import("cuda_qwen3_test.zig").flags(open);
     try @import("cuda_qwen3_test.zig").kernels(open);

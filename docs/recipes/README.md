@@ -9,6 +9,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | --- | --- |
 | dots.mocr | [Native HIP OCR, BF16, one GPU](dots-mocr-hip.md) |
 | dots.mocr | [Native CUDA, images and text, BF16, one GPU](dots-mocr-cuda.md) |
+| GigaChat 4 | [Host admission only: config, weight map, layer plan](gigachat4.md) |
 | Kimi K3 / K3.1 | [Native Metal bring-up, synthetic only, resident budget refusal](kimi-k3-metal.md) |
 | Nemotron 3.5 Lightning | [MLX](nemotron-3.5.md), [Intel Arc, experimental](xpu-arc.md) |
 | Nemotron 3.5 Parse | [Native HIP OCR, validation and qualification limits](nemotron-parse.md) |
@@ -41,6 +42,20 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | SenseNova-Loop-9B | [Native Metal, BF16 and AWQ g128, 512k context, MTP drafts, images](sensenova-loop-9b.md) |
 
 [Persisted serving-state identities](persisted-serving-keys.md) lists the disk owners, their compatibility keys and stale-state host checks.
+
+## Hexagon GGUF inspection
+
+```sh
+tensorfold info --hexagon ./gemma-4-E4B_q4_0-it.gguf
+```
+
+This host-only command checks the GGUF version, selected architecture and geometry metadata, and the names,
+shapes, kinds and file ranges of all 666 text tensors in
+[Google's Gemma 4 E4B IT Q4_0 export](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/blob/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf).
+The expected kinds are Q4_0 for the block matrices, Q6_K for the embeddings, F16 for the per-layer input
+projection, and F32 for the remaining tensors. The check reads the index and metadata and validates tensor
+ranges. It does not verify weight contents. An accepted file is a match for this layout. Device execution is
+unverified.
 
 ## Capability floor
 

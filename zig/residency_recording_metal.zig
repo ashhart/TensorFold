@@ -265,6 +265,9 @@ pub const CommandBuffer = struct {
     pub fn gpuEnd(_: CommandBuffer) f64 {
         return 0;
     }
+    pub fn gpuTimes(_: CommandBuffer) ?[2]f64 {
+        return .{ 0, 0 };
+    }
     pub fn gpuSeconds(_: CommandBuffer) f64 {
         return 0;
     }
@@ -302,5 +305,7 @@ pub const ComputeEncoder = struct {
     pub fn dispatchGroups(_: @This(), _: Size, _: Size) void {}
     pub fn dispatchIndirect(_: @This(), _: Buffer, _: usize, _: Size) void {}
     pub fn barrier(_: @This()) void {}
+    pub fn updateFence(_: @This(), _: objc.Id) void {}
+    pub fn waitForFence(_: @This(), _: objc.Id) void {}
     pub fn end(_: @This()) void {}
 };

@@ -12,6 +12,8 @@ pub const Proj = union(enum) {
     mxfp8: cuda.qmmf.Weight,
     tfq3: cuda.tfq3.DenseWeight,
     tfq3_pair: [2]cuda.tfq3.DenseWeight,
+    tfq5: cuda.tfq5.DenseWeight,
+    tfq5_pair: [2]cuda.tfq5.DenseWeight,
 };
 
 /// x [m][k] (rows `x_stride` apart) by `w` into out [m][n]: bf16, or fp32 with `wide`; `part` the bf16 path's slices.
@@ -30,14 +32,33 @@ pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usi
         .tfq3 => |q| {
             if (q.n != n or q.k != k) return error.ShapeMismatch;
             const tk = set.tfq3 orelse return error.FormatNotLoaded;
-            return tk.dense(stream, q, x, x_stride, out, n, m, wide);
+            return if (set.prompt and m > 16)
+                tk.densePrompt(stream, q, x, x_stride, out, n, m, wide)
+            else
+                tk.dense(stream, q, x, x_stride, out, n, m, wide);
         },
         .tfq3_pair => |p| {
             if (p[0].n + p[1].n != n or p[0].k != k or p[1].k != k) return error.ShapeMismatch;
             const tk = set.tfq3 orelse return error.FormatNotLoaded;
             const elem: usize = if (wide) 4 else 2;
+            if (set.prompt and m > 16) {
+                try tk.densePrompt(stream, p[0], x, x_stride, out, n, m, wide);
+                return tk.densePrompt(stream, p[1], x, x_stride, out + p[0].n * elem, n, m, wide);
+            }
             try tk.dense(stream, p[0], x, x_stride, out, n, m, wide);
             return tk.dense(stream, p[1], x, x_stride, out + p[0].n * elem, n, m, wide);
+        },
+        .tfq5 => |q| {
+            if (q.n != n or q.k != k) return error.ShapeMismatch;
+            const tk = set.tfq5 orelse return error.FormatNotLoaded;
+            return tk.dense(stream, q, x, x_stride, out, n, m, false, wide, set.tfq5_prefill);
+        },
+        .tfq5_pair => |p| {
+            if (p[0].n + p[1].n != n or p[0].k != k or p[1].k != k) return error.ShapeMismatch;
+            const tk = set.tfq5 orelse return error.FormatNotLoaded;
+            const elem: usize = if (wide) 4 else 2;
+            try tk.dense(stream, p[0], x, x_stride, out, n, m, false, wide, set.tfq5_prefill);
+            return tk.dense(stream, p[1], x, x_stride, out + p[0].n * elem, n, m, false, wide, set.tfq5_prefill);
         },
     }
 }

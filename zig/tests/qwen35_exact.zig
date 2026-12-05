@@ -31,7 +31,7 @@ fn prompt(m: *q.Model, scratch: *st.Scratch, cache: *st.Cache, ids: []const u32)
     var at: usize = 0;
     while (at < ids.len) {
         const rows: usize = @min(32, ids.len - at);
-        try fwd.run(m, scratch, &.{.{ .cache = cache, .rows = rows }}, ids[at..][0..rows], false, .last);
+        try fwd.run(m, scratch, &.{.{ .cache = cache, .rows = rows }}, ids[at..][0..rows], false, .last, false, &.{});
         at += rows;
     }
 }
@@ -44,9 +44,9 @@ fn window(m: *q.Model, wide: *st.Scratch, solo: *st.Scratch, ids: []const u32, p
     try prompt(m, wide, &a, ids[0..prefix]);
     try prompt(m, solo, &b, ids[0..prefix]);
     try equal(&a, &b);
-    try fwd.run(m, wide, &.{.{ .cache = &a, .rows = rows }}, ids[prefix..][0..rows], true, .all);
+    try fwd.run(m, wide, &.{.{ .cache = &a, .rows = rows }}, ids[prefix..][0..rows], true, .all, false, &.{});
     for (0..rows) |r| {
-        try fwd.run(m, solo, &.{.{ .cache = &b, .rows = 1 }}, ids[prefix + r ..][0..1], false, .all);
+        try fwd.run(m, solo, &.{.{ .cache = &b, .rows = 1 }}, ids[prefix + r ..][0..1], false, .all, false, &.{});
         const want = solo.logits.contents()[0 .. c.vocab * 2];
         const actual = (wide.logits.contents() + r * c.vocab * 2)[0 .. c.vocab * 2];
         try std.testing.expectEqualSlices(u8, want, actual);
@@ -58,10 +58,10 @@ fn window(m: *q.Model, wide: *st.Scratch, solo: *st.Scratch, ids: []const u32, p
     var accepted = try st.Cache.init(m.gpa, m.device, 512);
     defer accepted.deinit();
     try prompt(m, solo, &accepted, ids[0..prefix]);
-    for (0..keep) |r| try fwd.run(m, solo, &.{.{ .cache = &accepted, .rows = 1 }}, ids[prefix + r ..][0..1], false, .all);
+    for (0..keep) |r| try fwd.run(m, solo, &.{.{ .cache = &accepted, .rows = 1 }}, ids[prefix + r ..][0..1], false, .all, false, &.{});
     try equal(&a, &accepted);
-    try fwd.run(m, wide, &.{.{ .cache = &a, .rows = 1 }}, ids[prefix + keep ..][0..1], false, .all);
-    try fwd.run(m, solo, &.{.{ .cache = &accepted, .rows = 1 }}, ids[prefix + keep ..][0..1], false, .all);
+    try fwd.run(m, wide, &.{.{ .cache = &a, .rows = 1 }}, ids[prefix + keep ..][0..1], false, .all, false, &.{});
+    try fwd.run(m, solo, &.{.{ .cache = &accepted, .rows = 1 }}, ids[prefix + keep ..][0..1], false, .all, false, &.{});
     try equal(&a, &accepted);
     try std.testing.expectEqualSlices(u8, a.logits.contents()[0 .. c.vocab * 2], accepted.logits.contents()[0 .. c.vocab * 2]);
 }
@@ -78,12 +78,12 @@ fn shared(m: *q.Model, wide: *st.Scratch, solo: *st.Scratch, ids: []const u32) !
     var tokens: [20]u32 = undefined;
     @memcpy(tokens[0..7], ids[127..][0..7]);
     @memcpy(tokens[7..20], ids[256..][0..13]);
-    try fwd.run(m, wide, &.{ .{ .cache = &caches[0], .rows = 7 }, .{ .cache = &caches[1], .rows = 13 } }, &tokens, true, .all);
+    try fwd.run(m, wide, &.{ .{ .cache = &caches[0], .rows = 7 }, .{ .cache = &caches[1], .rows = 13 } }, &tokens, true, .all, false, &.{});
     for ([_]usize{ 7, 13 }, 0..) |rows, stream| {
         const prefix: usize = if (stream == 0) 127 else 256;
         const base: usize = if (stream == 0) 0 else 7;
         for (0..rows) |r| {
-            try fwd.run(m, solo, &.{.{ .cache = &caches[stream + 2], .rows = 1 }}, ids[prefix + r ..][0..1], false, .all);
+            try fwd.run(m, solo, &.{.{ .cache = &caches[stream + 2], .rows = 1 }}, ids[prefix + r ..][0..1], false, .all, false, &.{});
             try std.testing.expectEqualSlices(u8, solo.logits.contents()[0 .. c.vocab * 2], (wide.logits.contents() + (base + r) * c.vocab * 2)[0 .. c.vocab * 2]);
         }
         try equal(&caches[stream], &caches[stream + 2]);

@@ -45,6 +45,7 @@ pub const DenseDims = extern struct {
     lim: f32 = 0.0,
     ksplit: u32 = 1,
     pad1: u32 = 0,
+    sr_ends: [affine.max_runs - 1]u32 = @splat(0),
 };
 
 pub const MappedShard = struct {
@@ -80,9 +81,15 @@ pub const NonMoe = struct {
     }
 
     pub fn runOf(self: *const NonMoe, pm: *const NonMoeTensorMeta, row: usize, n: usize) affine.Run {
+        return self.runOfSlice(pm, 0, row, n);
+    }
+
+    pub fn runOfSlice(self: *const NonMoe, pm: *const NonMoeTensorMeta, lo: usize, row: usize, n: usize) affine.Run {
+        const w_add: usize = (lo / 16) * (pm.C / 128) * (pm.b_bits * 2 * 32);
+        const s_add: usize = (lo / 128) * (pm.C / 128);
         return .{
-            .w = .{ .buf = self.weights, .off = @intCast(pm.word_off * 4) },
-            .s = .{ .buf = self.scales, .off = @as(usize, pm.sc_off) * 2 },
+            .w = .{ .buf = self.weights, .off = (@as(usize, @intCast(pm.word_off)) + w_add) * 4 },
+            .s = .{ .buf = self.scales, .off = (@as(usize, pm.sc_off) + s_add) * 2 },
             .b = .{ .buf = self.tables, .off = 0 },
             .row = @intCast(row),
             .n = @intCast(n),
@@ -116,9 +123,14 @@ pub fn matchPart(ctx: *const LoadCtx, name: []const u8, lo: usize, x: usize, all
     return true;
 }
 
-pub fn emitRun(nm: *const NonMoe, pm: *const NonMoeTensorMeta, out: *affine.Affine, r: usize, row: *usize, n: usize, k: usize) void {
-    const run = nm.runOf(pm, row.*, n);
-    if (r == 0) out.* = .{ .w = run.w, .s = run.s, .b = run.b, .n = 0, .k = @intCast(k), .bits = run.bits, .group = 512 } else out.runs[r - 1] = run;
+pub fn emitRun(nm: *const NonMoe, members: []const ?*const NonMoeTensorMeta, out: *affine.Affine, r: usize, row: *usize, n: usize, k: usize) void {
+    var run = nm.runOf(members[0].?, row.*, n);
+    var end: u32 = 0;
+    for (members[0 .. members.len - 1], 0..) |pm, i| {
+        end += pm.?.R;
+        run.tfq3_ends[i] = end;
+    }
+    if (r == 0) out.* = .{ .w = run.w, .s = run.s, .b = run.b, .n = 0, .k = @intCast(k), .bits = run.bits, .group = 512, .tfq3_ends = run.tfq3_ends } else out.runs[r - 1] = run;
     row.* += n;
 }
 
@@ -286,6 +298,7 @@ pub fn loadV3Tables(
     const m = (try mapFile(dir, "pw_v3_tables.bin", 16384)) orelse return null;
     errdefer std.posix.munmap(m.bytes);
     try check.tables(m.file());
+    try check.row_signs.glmNonMoeDirectory(std.Io.Threaded.global_single_threaded.io(), dir);
     const all = try check.span(m.len, 0, m.len, true);
     if (dry) {
         std.posix.munmap(m.bytes);
@@ -313,7 +326,8 @@ pub fn loadNonMoe(
 ) !?NonMoe {
     const m = (try mapFile(dir, "nonmoe.tffpw", @sizeOf(NonMoeHeader))) orelse return null;
     errdefer std.posix.munmap(m.bytes);
-    const at = try check.nonMoe(m.file());
+    const encoding = try check.row_signs.readDirectory(std.Io.Threaded.global_single_threaded.io(), dir);
+    const at = try check.nonMoeDeclared(m.file(), encoding);
     const tb = tables_buf orelse return error.UnsupportedQuantization; // its rows decode through the shared table
     const metas = try arena.alloc(NonMoeTensorMeta, at.count);
     @memcpy(std.mem.sliceAsBytes(metas), m.file()[at.metas.off..][0..at.metas.len]);

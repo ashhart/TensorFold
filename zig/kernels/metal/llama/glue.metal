@@ -143,8 +143,7 @@ struct ll_prep_args { uint rows, heads, kv_heads, pos, stride; };
   if (p.x >= a.width || p.y >= a.rows) return;
   const size_t at = (size_t)p.y * 2 * a.width + p.x;
   const float g = float(GU[at]), u = float(GU[at + a.width]);
-  const float silu = float(bfloat(g / (1.0f + precise::exp(-g))));
-  A[(size_t)p.y * a.width + p.x] = bfloat(silu * u);
+  A[(size_t)p.y * a.width + p.x] = bfloat(tf_silu_bf(g) * u);
 }
 
 struct ll_vec_args { uint rows, pos, heads, groups, blocks, chunk, first; float scale; };
@@ -317,4 +316,15 @@ LL_Q4_MATVEC(32)
   const float s = float(S[(size_t)j * groups + c / 4]), z = ll_q4_zero(Z, j, c / 4, groups);
   device bfloat* out = W + (size_t)j * a.k + 8 * c;
   for (uint e = 0; e < 8; ++e) out[e] = bfloat(ll_q4(word, e, z, s));
+}
+
+// Adds optional Q/K/V attention biases in place to packed QKV rows [rows, stride] (Qwen2).
+[[kernel]] void ll_add_qkv_bias(device bfloat* QKV [[buffer(0)]], const device bfloat* qb [[buffer(1)]],
+    const device bfloat* kb [[buffer(2)]], const device bfloat* vb [[buffer(3)]],
+    constant ll_prep_args& a [[buffer(4)]], uint2 p [[thread_position_in_grid]]) {
+  if (p.x >= a.stride || p.y >= a.rows) return;
+  const uint qw = a.heads * DH, kw = a.kv_heads * DH;
+  const float b = (p.x < qw) ? float(qb[p.x]) : (p.x < qw + kw) ? float(kb[p.x - qw]) : float(vb[p.x - qw - kw]);
+  const size_t i = (size_t)p.y * a.stride + p.x;
+  QKV[i] = bfloat(float(QKV[i]) + b);
 }

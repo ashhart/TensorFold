@@ -55,10 +55,21 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
-            e.reader = try @import("reader.zig").Reader.open(a, io, dir, &e.c, p);
+            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
+            // A named packed shard must fail before opening the dense checkpoint.
+            const packed_expert_bytes: ?usize = if (use_tfp6) blk: {
+                if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.tfp6Bytes(a, io, dir, &e.c, try admission.maxBatchRows(o), p);
+            } else null;
+            e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
             e.stage = .reader;
             const bytes = try Placed.measure(a, &e.reader, &e.c, p);
-            e.plan = try admission.Plan.make(&e.c, G.kind, bytes, o, p);
+            const expert_bytes = packed_expert_bytes orelse try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            const total = try std.math.add(usize, bytes, expert_bytes);
+            e.plan = if (@hasDecl(G, "planFor"))
+                try G.planFor(b, &e.c, total, o, p)
+            else
+                try admission.Plan.make(&e.c, G.kind, total, o, p);
             e.weights = try Placed.open(a, b, &e.reader, &e.c, e.plan.weights, p);
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
@@ -66,7 +77,16 @@ pub fn Engine(comptime G: type) type {
             if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
-            e.scratch = try Scratch.open(b, e.plan.scratch, e.plan.scratch);
+            if (e.c.experts > 0) {
+                if (use_tfp6) {
+                    if (!@hasDecl(G, "loadTfp6")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadTfp6(a, io, dir, e.plan.rows, expert_bytes, p);
+                } else if (@hasDecl(G, "loadExperts")) {
+                    try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
+                } else return error.Qwen4RoutedLayer;
+            }
+            // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
+            e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
             e.slots = try a.alloc(Slot, o.streams);
             e.stage = .slots;
@@ -151,11 +171,13 @@ pub fn Engine(comptime G: type) type {
             }
             var ls: [cfg.max_layers]graph.Layer = undefined;
             const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            const profile = e.profiled(count);
             e.gpu.begin() catch |err| {
                 e.fail();
                 return err;
             };
             errdefer {
+                if (profile) |q| q.drop();
                 e.fail();
                 batch.poison();
                 for (items) |item| item.state.base_valid = false;
@@ -163,8 +185,9 @@ pub fn Engine(comptime G: type) type {
             }
             try e.scratch.rewind(0);
             try batch.begin();
-            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace };
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .profile = profile };
             const logits = try graph.forward(&ops, geometry, &batch, tokens);
+            try ops.at(.draw);
             off = 0;
             for (items) |item| {
                 const slot = try e.own(item.state);
@@ -173,8 +196,15 @@ pub fn Engine(comptime G: type) type {
                 off += item.tokens.len;
             }
             try after.encode(&e.gpu, logits, items);
+            if (comptime @hasDecl(G, "profileCut")) if (profile) |q| try q.token(&e.gpu);
             try e.gpu.submit();
             for (items) |item| (try e.own(item.state)).has_logits = true;
+        }
+        /// TF_QWEN4_PROFILE times decode tokens only: one-row forwards on a backend that can split its command buffer.
+        fn profiled(e: *Self, rows: usize) ?*@import("profile.zig").Profile {
+            if (comptime !@hasDecl(G, "profileCut")) return null;
+            if (rows != 1) return null;
+            return if (e.gpu.profile) |*q| q else null;
         }
         pub fn keep(e: *Self, slot: *Slot, count: usize) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;

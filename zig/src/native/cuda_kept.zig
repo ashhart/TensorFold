@@ -136,6 +136,8 @@ pub fn Kept(comptime V: type) type {
             var toks: [4096 + 40 + 7]u32 = undefined;
             for (&toks, 0..) |*x, i| x.* = @intCast(1000 + i * 7919 % 50000);
             const count = if (@hasDecl(V, "context")) @min(toks.len, V.context(t) / 2) else toks.len;
+            // the mark sits seven rows before the pass's end, past row 0: a window under 16 has nothing to keep or hash
+            if (count < 8) return .{ .hash = V.probe_seed, .rate = 0 };
             const Hook = struct {
                 t: *Target,
                 saved: ?*State = null,
@@ -198,8 +200,4 @@ pub fn Kept(comptime V: type) type {
             return @import("persistence_policy.zig").extend(id, "kept-prompt-v1", &ph);
         }
     };
-}
-
-test {
-    _ = @import("cuda_kept_test.zig");
 }

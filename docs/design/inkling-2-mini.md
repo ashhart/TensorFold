@@ -94,11 +94,29 @@ Each slice is one pull request with its own tests. "Needs" names what must land 
 
 H1 to H3, M1 and M2 can start now. C1 waits on Small's stack; C3 and M3 run the bf16-activation arithmetic and have no other dependency.
 
+### HIP stream state
+
+#4265 plans the HIP column, one pull request a slice. Its stream state (`families/inkling2/hip_engine.zig`) mirrors the CUDA engine's model without the forward.
+
+- **A stream** holds the visit cache that `loop.CacheLayout` sizes, four 32-byte rewind sites a visit, a backup of the conv states, a 16-row window history and the last prompt row's FP32 logits.
+  - Past the cache, that is 25,087,464 bytes on Mini and 3,138,792 on the tiny checkpoint. HIP's draws keep no per-stream sampling rule, so there is no 32-byte rule buffer as on CUDA.
+  - A Mini stream is 800,673,256 bytes at an 8,192-token context, 1,605,979,624 at 32,768, 4,827,205,096 at 131,072 and 34,891,976,168 at 1,048,576.
+- **The forward's scratch** is allocated once and shared by every stream. On Mini it is 848,778,624 bytes up to a 32,768-token context and 2,356,761,984 at 1,048,576.
+- **A prompt snapshot** (`hip_snapshot.zig`) walks the state through `kept_state.zig`, as CUDA's engine does.
+  - It copies each visit's kept K and V rows head by head, split where the ring wraps, then every conv state. On Mini that is 171,442,176 bytes plus 32,768 a position once the window is full.
+  - It restores into any slot whose context holds its position.
+- **The context.** Mini's config names `max_position_embeddings` only under `mtp_config`, so the HIP host reads no window. The state therefore refuses a context past `text_config.model_max_length` itself.
+- **The checks.**
+  - `zig build -Dhip=true test-inkling2-hip-state-host` checks the sizes, the refusals and the copy lists without a device.
+  - `zig build -Dhip=true inkling2-hip-state-test` saves, clobbers and restores seeded slots on the GPU, in place and at another capacity, and compares every byte.
+
 ## DSpark
 
 DSpark support is part of the plan on both backends, not an extra: H4, C5 and M6 carry it, and C7 and M8 fill the family's DSpark cell in the optimization ledger.
 The engine slices C4 and M5 land first without it, so plain decode exists as the reference the drafter is checked against.
 The drafter taps by zero-based decoder visit: 5, 23 and 41 are the inputs to those visits, and 48 is the output after the final norm, not a cache slot.
+
+On CUDA, the Mini adapter reuses #4858's batched DSpark Q/K, attention, context, recurrence and pick kernels across the active lane streams. It advertises batched drafting to the shared lane scheduler; without that fact, the scheduler passes only one stream to each hold and cannot use the grouped kernels. The serving adapter limits requested drafts to two per stream: the eight-row head is a kernel capacity, not a reason to verify mostly rejected rows across concurrent streams. The drafter checks the full unembedding checkpoint shape but packs only the valid vocabulary rows, so the batched matmul output, softcap and picks use the same row stride. The target computes its final norm before capturing the fourth tap or unembedding; the drafter's seven recurrent contexts use mask rows 1–7, aligned with its hidden projection. The adapter verifies proposals through the ordinary target and rolls back rejected rows. Passing this device path does not waive the same-engine fidelity and speed gate below.
 
 ## Gate
 

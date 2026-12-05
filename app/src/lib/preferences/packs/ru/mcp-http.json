@@ -1,0 +1,13 @@
+{
+  "Add a local or HTTP MCP server to make tools available to Chat and Code runs.": "Добавьте локальный или HTTP-сервер MCP, чтобы использовать его инструменты в чате и задачах с кодом.",
+  "Add header": "Добавить заголовок",
+  "Allow private network access": "Разрешить доступ к частной сети",
+  "Connect a local process or a Streamable HTTP endpoint.": "Подключите локальный процесс или конечную точку Streamable HTTP.",
+  "Header name": "Имя заголовка",
+  "Header value": "Значение заголовка",
+  "Local process (stdio)": "Локальный процесс (stdio)",
+  "MCP endpoint URL": "URL конечной точки MCP",
+  "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Для публичных конечных точек требуется HTTPS. Для локального сервера или сервера в LAN включите доступ к частной сети.",
+  "Request headers": "Заголовки запроса",
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "Сохранённые значения заголовков остаются скрытыми. После изменения конечной точки введите их заново."
+}

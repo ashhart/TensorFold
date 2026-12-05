@@ -1,0 +1,85 @@
+//! Small model helpers: the vision-embedding splice kernel, a transfer barrier and buffer zeroing.
+const model = @import("model.zig");
+const gpu = @import("gpu.zig");
+const spv = @import("spv.zig");
+const std = @import("std");
+const vk = @import("vk.zig");
+const Buffer = model.Buffer;
+
+pub fn buildSpliceEmbeddingsF32(a: std.mem.Allocator) ![]u32 {
+    var b = spv.Builder.init(a, 256, 1, 1);
+    defer b.deinit();
+
+    const h_addr = b.loadSlot(0);
+    const vis_addr = b.loadSlot(1);
+    const idx_addr = b.loadSlot(2);
+    const hidden = b.loadSlotU32Lo(3);
+    const rows = b.loadSlotU32Hi(3);
+
+    const d = b.globalIdX();
+    const r = b.workgroupIdY();
+    const oob = b.ifBegin(b.logicalOr(b.uGe(d, hidden), b.uGe(r, rows)));
+    b.ret();
+    b.ifEnd(oob);
+
+    const vidx = b.loadU32(b.addrU32(idx_addr, r));
+    const is_vis = b.ifBegin(b.uLt(vidx, b.constU32(0x80000000)));
+    const val = b.loadF32(b.addr2D(vis_addr, vidx, hidden, d, 2));
+    b.storeF32(b.addr2D(h_addr, r, hidden, d, 2), val);
+    b.ifEnd(is_vis);
+
+    return try b.finish();
+}
+
+pub fn transferToComputeBarrier(ctx: *gpu.Context, cmd: vk.VkCommandBuffer) void {
+    if (ctx.has_sync2) {
+        const mb = vk.VkMemoryBarrier2{
+            .srcStageMask = vk.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+            .srcAccessMask = vk.VK_ACCESS_2_TRANSFER_READ_BIT | vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            .dstStageMask = vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            .dstAccessMask = vk.VK_ACCESS_2_SHADER_READ_BIT | vk.VK_ACCESS_2_SHADER_WRITE_BIT,
+        };
+        const dep = vk.VkDependencyInfo{
+            .memoryBarrierCount = 1,
+            .pMemoryBarriers = @ptrCast(&mb),
+        };
+        ctx.dev.cmdPipelineBarrier2.?(cmd, &dep);
+    } else {
+        const mb = vk.VkMemoryBarrier{
+            .srcAccessMask = vk.VK_ACCESS_TRANSFER_READ_BIT | vk.VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = vk.VK_ACCESS_SHADER_READ_BIT | vk.VK_ACCESS_SHADER_WRITE_BIT,
+        };
+        ctx.dev.cmdPipelineBarrier(
+            cmd,
+            vk.VK_PIPELINE_STAGE_TRANSFER_BIT,
+            vk.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0,
+            1,
+            @ptrCast(&mb),
+            0,
+            null,
+            0,
+            null,
+        );
+    }
+}
+
+pub fn zeroBuffer(a: std.mem.Allocator, ctx: *gpu.Context, buf: Buffer) !void {
+    if (buf.len == 0) return;
+    if (buf.ptr) |p| {
+        if (buf.coherent) {
+            @memset(p[0..buf.len], 0);
+            return;
+        }
+    }
+    const chunk_len = @min(buf.len, 1024 * 1024);
+    const zeros = try a.alloc(u8, chunk_len);
+    defer a.free(zeros);
+    @memset(zeros, 0);
+    var off: usize = 0;
+    while (off < buf.len) {
+        const n = @min(buf.len - off, chunk_len);
+        try ctx.upload(buf, off, zeros[0..n]);
+        off += n;
+    }
+}

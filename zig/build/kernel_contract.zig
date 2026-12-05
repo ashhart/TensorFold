@@ -8,13 +8,22 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     return m;
 }
 
+fn runtimePlan(b: *std.Build, glue: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig"),
+        .imports = &.{.{ .name = "inkling2_glue_plan", .module = glue }},
+    });
+}
+
 /// `test-kernel-contract` on every host: the gates' own tests and every registered launch against every chip's limits.
 pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, .debug) }));
+    // Share one contract module so shared_filtered_tests compiles test-kernel-contract, xpu-attn, and kernel-seed once.
+    const contract = module(b, b.graph.host, .debug);
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = contract }));
     run.has_side_effects = true;
-    const attn = b.addTest(.{ .root_module = module(b, b.graph.host, .debug), .filters = &.{"XPU attention:"} });
+    const attn = b.addTest(.{ .root_module = contract, .filters = &.{"XPU attention:"} });
     b.step("test-xpu-attn-contract-host", "Decode attention's float64 reference, tree, tail and sum fixtures (no GPU)").dependOn(&b.addRunArtifact(attn).step);
-    b.step("test-kernel-seed-host", "Named contract fixtures keep their seed when entries are inserted").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, .debug), .filters = &.{"contract seed:"} })).step);
+    b.step("test-kernel-seed-host", "Named contract fixtures keep their seed when entries are inserted").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = contract, .filters = &.{"contract seed:"} })).step);
     const step = b.step("test-kernel-contract", "The kernel contract's host tests: gate logic, controls, every launch against every chip");
     step.dependOn(&run.step);
     const q27_pages = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
@@ -22,23 +31,25 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
         },
     }) }));
     b.step("test-qwen27-paged-contract-host", "Paged prompt source controls, shuffled pages and boundary witnesses without a device").dependOn(&q27_pages.step);
     step.dependOn(&q27_pages.step);
+    const inkling2_glue_plan = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") });
     const inkling_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_inkling2_controls_host.zig"),
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
-            .{ .name = "inkling2_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/inkling2_sources.zig") }) },
-            .{ .name = "inkling2_glue_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") }) },
+            .{ .name = "contract", .module = contract },
+            .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").standalone(b, b.graph.host, .debug) },
+            .{ .name = "inkling2_glue_plan", .module = inkling2_glue_plan },
             .{ .name = "inkling2_loop_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/loop_plan.zig") }) },
-            .{ .name = "inkling2_runtime_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig") }) },
+            .{ .name = "inkling2_runtime_plan", .module = runtimePlan(b, inkling2_glue_plan) },
             .{ .name = "inkling2_tree_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/tree_plan.zig") }) },
+            .{ .name = "inkling2_small_ops_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig") }) },
             .{ .name = "inkling2_experts_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/experts_plan.zig") }) },
         },
     }) }));
@@ -50,7 +61,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "metal", .module = mapping_stub },
             .{ .name = "tensorfold", .module = mapping_stub },
             .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
@@ -58,12 +69,25 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-llama-controls-host", "Llama's source controls plant one fault without a device or shader compiler").dependOn(&llama_controls.step);
     step.dependOn(&llama_controls.step);
+    const family_host = b.createModule(.{
+        .root_source_file = b.path("zig/metal_contract_host.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{
+            .{ .name = "contract", .module = contract },
+            .{ .name = "metal", .module = b.createModule(.{ .root_source_file = b.path("zig/gemma4_inert_metal.zig") }) },
+            .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
+        },
+    });
+    family_host.addImport("tensorfold", family_host);
+    const family_run = b.addRunArtifact(b.addTest(.{ .root_module = family_host, .filters = &.{"Metal family contract:"} }));
+    b.step("test-metal-family-contract-host", "Production llama catalogue and Qwen27 fixture lifetime without devices").dependOn(&family_run.step);
     const ling_mla_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_ling_mla_controls.zig"),
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "ling_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/ling/sources.zig") }) },
         },
     }) }));
@@ -78,8 +102,9 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
-            .{ .name = "inkling2_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/inkling2_sources.zig") }) },
+            .{ .name = "contract", .module = contract },
+            .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").standalone(b, b.graph.host, .debug) },
+            .{ .name = "inkling2_exl3_metal", .module = @import("inkling2_sources.zig").exl3(b, b.graph.host, .debug) },
             .{ .name = "metal", .module = mapping_stub },
             .{ .name = "tensorfold", .module = mapping_tf },
             .{ .name = "kernel_sources", .module = mapping_stub },
@@ -136,10 +161,17 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-fatbin-zstd-host", "Bounded compressed-image reader and encoded expansion controls").dependOn(&zstd.step);
     step.dependOn(&zstd.step);
+    const out_sums = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_out_sums_inputs.zig"),
+        .target = b.graph.host,
+        .imports = &.{.{ .name = "contract", .module = contract }},
+    }) }));
+    b.step("test-q27-out-sums-host", "BF16 output sums keep a discriminating accumulator fixture").dependOn(&out_sums.step);
+    step.dependOn(&out_sums.step);
     const delta = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/delta_slots_contract_test.zig"),
         .target = b.graph.host,
-        .imports = &.{.{ .name = "contract", .module = module(b, b.graph.host, .debug) }},
+        .imports = &.{.{ .name = "contract", .module = contract }},
     }) }));
     b.step("test-delta-slots-contract-host", "FP64 DeltaNet and slot corruption controls without shaders").dependOn(&delta.step);
     step.dependOn(&delta.step);
@@ -147,7 +179,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .root_source_file = b.path("zig/tests/contract/drama3_nvfp4_ref.zig"),
         .target = b.graph.host,
         .optimize = .debug,
-        .imports = &.{.{ .name = "contract", .module = module(b, b.graph.host, .debug) }},
+        .imports = &.{.{ .name = "contract", .module = contract }},
     });
     const nvfp4 = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4_module }));
     b.step("test-drama-nvfp4-reference-host", "NVFP4 scalar reference and reduced-accumulator discrimination").dependOn(&nvfp4.step);
@@ -156,18 +188,26 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .root_source_file = b.path("zig/nemotron_experts_contract_host.zig"),
         .target = b.graph.host,
         .optimize = .debug,
-        .imports = &.{.{ .name = "contract", .module = module(b, b.graph.host, .debug) }},
+        .imports = &.{.{ .name = "contract", .module = contract }},
     }) }));
-    b.step("test-nemotron-experts-contract-host", "Nemotron routed-expert tables, float64 steps, stress and controls").dependOn(&nemotron.step);
+    const nemotron_step = b.step("test-nemotron-experts-contract-host", "Nemotron routed-expert tables, float64 steps, stress and controls");
     step.dependOn(&nemotron.step);
+    const geo_controls = b.addSystemCommand(&.{ "python3", "tools/zig/nemotron_geo_source_test.py" });
+    geo_controls.addFileArg(std.Build.LazyPath.zig_exe);
+    geo_controls.addFileArg(b.path("zig/nemotron_geo_repeated_compile.zig"));
+    geo_controls.addFileArg(b.path("zig/nemotron_geo_conflicting_compile.zig"));
+    geo_controls.setCwd(b.path("."));
+    nemotron_step.dependOn(&nemotron.step);
+    nemotron_step.dependOn(&geo_controls.step);
+    step.dependOn(&geo_controls.step);
     const shared_gate = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4_module, .filters = &.{"shared gate stress"} }));
     b.step("test-drama-combine-stress-host", "Shared-gate stress remains discriminating after nonlinear output").dependOn(&shared_gate.step);
 }
 
 /// A compile-only root of metal_main.zig gets tf-kernel-contract's Inkling 2 and H3 image modules, the engine's shared.
 pub fn metalRootImports(b: *std.Build, engine: *std.Build.Module, root: *std.Build.Module) void {
-    inline for (.{ "inkling2_metal", "inkling2_glue_plan", "inkling2_loop_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
-    root.addImport("inkling2_runtime_plan", b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig") }));
+    inline for (.{ "inkling2_metal", "inkling2_exl3_metal", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_small_ops_plan" }) |name| root.addImport(name, engine.import_table.get(name).?);
+    root.addImport("inkling2_runtime_plan", runtimePlan(b, engine.import_table.get("inkling2_glue_plan").?));
     for (@import("h3_image_contract.zig").sources(b)) |image| root.addImport(image.name, image.module);
 }
 
@@ -176,9 +216,11 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     @import("rotary_sweep.zig").steps(b, target, metal_mod);
     @import("ling_forward.zig").steps(b, target, optimize, metal_mod, sources, kimi_metallib);
     const inkling2_metal = engine.import_table.get("inkling2_metal").?;
+    const inkling2_exl3_metal = engine.import_table.get("inkling2_exl3_metal").?;
     const inkling2_glue_plan = engine.import_table.get("inkling2_glue_plan").?;
     const inkling2_loop_plan = engine.import_table.get("inkling2_loop_plan").?;
     const inkling2_tree_plan = engine.import_table.get("inkling2_tree_plan").?;
+    const inkling2_small_ops_plan = engine.import_table.get("inkling2_small_ops_plan").?;
     const image = @import("h3_image_contract.zig").sources(b);
     const exe = b.addExecutable(.{ .name = "tf-kernel-contract", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_main.zig"),
@@ -198,12 +240,46 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "ling_route", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/ling/route.zig") }) },
             .{ .name = "masked_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/masked_value_sources.zig"), .imports = &.{.{ .name = "kernel_sources", .module = sources }} }) },
             .{ .name = "inkling2_metal", .module = inkling2_metal },
+            .{ .name = "inkling2_exl3_metal", .module = inkling2_exl3_metal },
             .{ .name = "inkling2_glue_plan", .module = inkling2_glue_plan },
             .{ .name = "inkling2_loop_plan", .module = inkling2_loop_plan },
             .{ .name = "inkling2_tree_plan", .module = inkling2_tree_plan },
-            .{ .name = "inkling2_runtime_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/runtime_plan.zig") }) },
+            .{ .name = "inkling2_runtime_plan", .module = runtimePlan(b, inkling2_glue_plan) },
+            .{ .name = "inkling2_small_ops_plan", .module = inkling2_small_ops_plan },
         },
     }) });
+    const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_mixed_run.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal_mod }, .{ .name = "tensorfold", .module = engine }, .{ .name = "contract", .module = module(b, target, .ReleaseSafe) } },
+    }) });
+    b.step("tf-q27-mixed", "Build mixed-input attention intermediate and cache byte checks").dependOn(&b.addInstallArtifact(mixed_check, .{}).step);
+    const qk_check = b.addExecutable(.{ .name = "tf-q27-qk", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_qk_run.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal_mod }, .{ .name = "tensorfold", .module = engine }, .{ .name = "contract", .module = module(b, target, .ReleaseSafe) } },
+    }) });
+    b.step("tf-q27-qk", "Build fused Q/K norm and RoPE intermediate and cache byte checks").dependOn(&b.addInstallArtifact(qk_check, .{}).step);
+    const cache_check = b.addExecutable(.{ .name = "tf-q27-qk-cache", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_qk_cache_run.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal_mod }, .{ .name = "tensorfold", .module = engine }, .{ .name = "contract", .module = module(b, target, .ReleaseSafe) } },
+    }) });
+    b.step("tf-q27-qk-cache", "Build fused Q/K cache and packed-query byte checks").dependOn(&b.addInstallArtifact(cache_check, .{}).step);
+    const sums_check = b.addExecutable(.{ .name = "tf-q27-out-sums", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/q27_out_sums_run.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal_mod }, .{ .name = "tensorfold", .module = engine }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "contract", .module = module(b, target, .ReleaseSafe) } },
+    }) });
+    b.step("tf-q27-out-sums", "Build every real Qwen27 layer's stored-output sums and projection byte check").dependOn(&b.addInstallArtifact(sums_check, .{}).step);
     const install = b.addInstallArtifact(exe, .{});
     b.step("tf-kernel-contract", "Build the kernel contract's Metal gates and controls (no run)").dependOn(&install.step);
     const exl3_suites = b.step("test-dsv41-exl3-contract", "DeepSeek V4.1 EXL3 contract suites free all they took when an allocation fails; short tables refused");
@@ -212,6 +288,14 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| root.addImport(name, m);
         exl3_suites.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"dsv41 exl3 suite:"} })).step);
     }
+    const ink2_fp8_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_inkling2_fp8_prefill.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| ink2_fp8_root.addImport(name, m);
+    b.step("test-inkling2-fp8-contract", "Inkling 2 Mini Block-FP8 and prefill tl128 NAX gates 1-4 and planted controls on Metal").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ink2_fp8_root, .filters = &.{"inkling2 fp8 contract:"} })).step);
+    const ink2_route32_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_inkling2_exl3_route32.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| ink2_route32_root.addImport(name, m);
+    const ink2_route32_run = b.addRunArtifact(b.addTest(.{ .root_module = ink2_route32_root, .filters = &.{"inkling2 exl3 route32 contract:"} }));
+    ink2_route32_run.has_side_effects = true;
+    b.step("test-inkling2-exl3-route32-contract", "Inkling 2 Mini EXL3 route32 gates 1-4, serial row reference and TwoSum planted control on Metal").dependOn(&ink2_route32_run.step);
     const limits_run = b.addRunArtifact(exe);
     limits_run.addArg("--no-gates");
     limits_run.has_side_effects = true;
@@ -304,6 +388,8 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     runner.root_module.addAnonymousImport("fatbin_h3", .{ .root_source_file = h3 orelse b.addWriteFiles().add("h3.fatbin", "") });
     const names = [2][]const u8{ "h3_image_decoder", "h3_image_prompt" };
     for (names, h3_image) |n, file| runner.root_module.addAnonymousImport(b.fmt("fatbin_{s}", .{n}), .{ .root_source_file = file orelse b.addWriteFiles().add(b.fmt("{s}.fatbin", .{n}), "") });
+    const runner_install = b.addInstallArtifact(runner, .{});
+    b.step("install-cuda-contract-runner", "Install the CUDA contract runner without executing it").dependOn(&runner_install.step);
     const install = b.step("kernel-contract-fatbins", "Install all CUDA contract images (fatbin/)");
     if (controls) |file| install.dependOn(&b.addInstallFile(file, "fatbin/contract_controls.fatbin").step);
     if (h3) |file| install.dependOn(&b.addInstallFile(file, "fatbin/h3.fatbin").step);
@@ -320,5 +406,10 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     const prefill_many_bench = b.addRunArtifact(runner);
     prefill_many_bench.addArg("qmm-prefill-many-bench");
     b.step("qmm-prefill-many-bench", "Same-process A-B-A screening for the GB10 prompt launch fusion").dependOn(&prefill_many_bench.step);
+    const int4 = b.addRunArtifact(runner);
+    int4.addArg("int4-contract");
+    b.step("int4-contract", "The GPTQ int4 experts and head through gates 1-4 on this GPU, each planted control red").dependOn(&int4.step);
+    const prompt_gemm_profile = b.addInstallArtifact(runner, .{});
+    b.step("cuda-prompt-gemm-profile", "Install profiler-bearing CUDA runner without device execution").dependOn(&prompt_gemm_profile.step);
     return install;
 }

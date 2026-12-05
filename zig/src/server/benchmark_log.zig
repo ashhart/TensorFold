@@ -2,7 +2,33 @@
 const std = @import("std");
 const sse = @import("benchmark_sse.zig");
 const credential = @import("sys").credential;
+const builtin = @import("builtin");
 const posix = std.posix;
+extern "kernel32" fn PeekNamedPipe(pipe: std.os.windows.HANDLE, buffer: ?[*]u8, size: u32, read: ?*u32, available: ?*u32, left: ?*u32) callconv(.winapi) c_int;
+extern "kernel32" fn ReadFile(handle: std.os.windows.HANDLE, buffer: [*]u8, size: u32, read: ?*u32, overlapped: ?*anyopaque) callconv(.winapi) c_int;
+extern "kernel32" fn WriteFile(handle: std.os.windows.HANDLE, buffer: [*]const u8, size: u32, written: ?*u32, overlapped: ?*anyopaque) callconv(.winapi) c_int;
+extern "kernel32" fn DuplicateHandle(process: std.os.windows.HANDLE, source: std.os.windows.HANDLE, target_process: std.os.windows.HANDLE, target: *std.os.windows.HANDLE, access: u32, inherit: c_int, options: u32) callconv(.winapi) c_int;
+extern "kernel32" fn CreatePipe(read: *std.os.windows.HANDLE, write: *std.os.windows.HANDLE, attributes: ?*std.os.windows.SECURITY_ATTRIBUTES, size: u32) callconv(.winapi) c_int;
+extern "kernel32" fn SetHandleInformation(handle: std.os.windows.HANDLE, mask: u32, flags: u32) callconv(.winapi) c_int;
+
+fn closeDescriptor(fd: posix.fd_t) void {
+    if (comptime builtin.os.tag == .windows) std.os.windows.CloseHandle(fd) else _ = std.c.close(fd);
+}
+
+fn openPipe(fds: *[2]posix.fd_t) !void {
+    if (comptime builtin.os.tag == .windows) {
+        var attributes: std.os.windows.SECURITY_ATTRIBUTES = .{ .nLength = @sizeOf(std.os.windows.SECURITY_ATTRIBUTES), .lpSecurityDescriptor = null, .bInheritHandle = .TRUE };
+        if (CreatePipe(&fds[0], &fds[1], &attributes, 64 << 10) == 0) return error.PipeFailed;
+        if (SetHandleInformation(fds[0], 1, 0) == 0) {
+            closeDescriptor(fds[0]);
+            closeDescriptor(fds[1]);
+            return error.PipeFailed;
+        }
+        return;
+    }
+    if (std.c.pipe(fds) != 0) return error.PipeFailed;
+    for (fds) |fd| _ = std.c.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC));
+}
 
 /// A line past this length is withheld through its newline instead of waiting for more.
 const hold_limit = 1 << 20;
@@ -32,10 +58,9 @@ pub const Sink = struct {
     /// A pipe in front of `log`; `secrets` (raw keys) are replaced wherever they or their encodings occur.
     pub fn open(gpa: std.mem.Allocator, io: std.Io, log: std.Io.File, secrets: []const []const u8, served: []const u8) !*Sink {
         var fds: [2]posix.fd_t = undefined;
-        if (std.c.pipe(&fds) != 0) return error.PipeFailed;
-        for (fds) |fd| _ = std.c.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC));
+        try openPipe(&fds);
         const s = gpa.create(Sink) catch |e| {
-            for (fds) |fd| _ = std.c.close(fd);
+            for (fds) |fd| closeDescriptor(fd);
             return e;
         };
         s.* = .{ .io = io, .log = log, .read_fd = fds[0], .child = .{ .handle = fds[1], .flags = .{ .nonblocking = false } }, .secrets = secrets, .served = served };
@@ -44,7 +69,7 @@ pub const Sink = struct {
 
     /// The child holds its end now: the parent's copy closes, so the child's exit ends the stream.
     pub fn started(s: *Sink) !void {
-        _ = std.c.close(s.child.handle);
+        closeDescriptor(s.child.handle);
         s.thread = try std.Thread.spawn(.{}, run, .{s});
     }
 
@@ -57,8 +82,8 @@ pub const Sink = struct {
     /// Stops reading once nothing more is ready, then closes the pipe; the log stays open for its owner.
     pub fn close(s: *Sink, gpa: std.mem.Allocator) void {
         s.stop.store(true, .release);
-        if (s.thread) |t| t.join() else _ = std.c.close(s.child.handle);
-        _ = std.c.close(s.read_fd);
+        if (s.thread) |t| t.join() else closeDescriptor(s.child.handle);
+        closeDescriptor(s.read_fd);
         gpa.destroy(s);
     }
 
@@ -112,13 +137,21 @@ pub const Sink = struct {
         if (newline) s.append("\n");
     }
 
+    /// Bytes ReadFile can take without blocking; a broken pipe is readable so its buffered tail drains.
+    fn windowsAvailable(fd: posix.fd_t) ?u32 {
+        var available: u32 = 0;
+        if (PeekNamedPipe(fd, null, 0, null, &available, null) == 0) {
+            return if (std.os.windows.GetLastError() == .BROKEN_PIPE) std.math.maxInt(u32) else null;
+        }
+        return available;
+    }
+
     fn run(s: *Sink) void {
         defer s.done.store(true, .release);
         var held: std.ArrayList(u8) = .empty; // the current line, up to hold_limit
         defer held.deinit(std.heap.page_allocator);
         var over = false; // the current line passed hold_limit: nothing more of it is kept or written
         var buf: [64 << 10]u8 = undefined;
-        var fds = [_]posix.pollfd{.{ .fd = s.read_fd, .events = posix.POLL.IN, .revents = 0 }};
         var after_stop: u32 = 0;
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
@@ -133,13 +166,28 @@ pub const Sink = struct {
             }
             const stopping = s.stop.load(.acquire);
             if (stopping) after_stop += 1;
-            const ready = posix.poll(&fds, if (stopping) 0 else 100) catch break;
-            if (ready == 0) {
-                if (stopping) break;
-                continue;
+            var n: usize = undefined;
+            if (comptime builtin.os.tag == .windows) {
+                const available = windowsAvailable(s.read_fd) orelse break;
+                if (available == 0) {
+                    if (stopping) break;
+                    s.io.sleep(.fromMilliseconds(10), .awake) catch break;
+                    continue;
+                }
+                if (after_stop > 256) break; // a writer that never pauses cannot hold the stop
+                var got: u32 = 0;
+                if (ReadFile(s.read_fd, &buf, @intCast(@min(buf.len, available)), &got, null) == 0) break;
+                n = got;
+            } else {
+                var fds = [_]posix.pollfd{.{ .fd = s.read_fd, .events = posix.POLL.IN, .revents = 0 }};
+                const ready = posix.poll(&fds, if (stopping) 0 else 100) catch break;
+                if (ready == 0) {
+                    if (stopping) break;
+                    continue;
+                }
+                if (after_stop > 256) break; // a writer that never pauses cannot hold the stop
+                n = posix.read(s.read_fd, &buf) catch break;
             }
-            if (after_stop > 256) break; // a writer that never pauses cannot hold the stop
-            const n = posix.read(s.read_fd, &buf) catch break;
             if (n == 0) break;
             if (s.secrets.len == 0) s.append(buf[0..n]);
             var rest = buf[0..n];
@@ -179,11 +227,11 @@ test "benchmark log: a key written to the child's stream reaches the file only a
         const log = try tmp.dir.createFile(io, "child.log", .{ .read = true, .truncate = true });
         defer log.close(io);
         const s = try Sink.open(std.testing.allocator, io, log, &.{secret}, "");
-        const writer = std.c.dup(s.child.handle);
+        const writer = try duplicateQuiet(s.child.handle);
         try s.started();
-        _ = std.c.write(writer, text.ptr, split);
-        _ = std.c.write(writer, text[split..].ptr, text.len - split);
-        _ = std.c.close(writer);
+        try writeQuiet(writer, text[0..split]);
+        try writeQuiet(writer, text[split..]);
+        closeDescriptor(writer);
         s.settle(5000);
         s.close(std.testing.allocator);
         var out: [512]u8 = undefined;
@@ -202,10 +250,10 @@ test "benchmark log: without keys the child's bytes reach the file unchanged" {
     const log = try tmp.dir.createFile(io, "child.log", .{ .read = true });
     defer log.close(io);
     const s = try Sink.open(std.testing.allocator, io, log, &.{}, "");
-    const writer = std.c.dup(s.child.handle);
+    const writer = try duplicateQuiet(s.child.handle);
     try s.started();
-    _ = std.c.write(writer, "plain output\n", 13);
-    _ = std.c.close(writer);
+    try writeQuiet(writer, "plain output\n");
+    closeDescriptor(writer);
     s.settle(5000);
     s.close(std.testing.allocator);
     var out: [64]u8 = undefined;
@@ -223,11 +271,11 @@ fn faulted(io: std.Io, dir: std.Io.Dir, secrets: []const []const u8, text: []con
     defer log.close(io);
     const s = try Sink.open(std.testing.allocator, io, log, secrets, "");
     s.fault = fault;
-    const writer = std.c.dup(s.child.handle);
+    const writer = try duplicateQuiet(s.child.handle);
     try s.started();
-    _ = std.c.write(writer, text.ptr, split);
-    _ = std.c.write(writer, text[split..].ptr, text.len - split);
-    _ = std.c.close(writer);
+    try writeQuiet(writer, text[0..split]);
+    try writeQuiet(writer, text[split..]);
+    closeDescriptor(writer);
     s.settle(5000);
     s.close(std.testing.allocator);
     return out[0..try log.readPositionalAll(io, out, 0)];
@@ -302,4 +350,82 @@ test "benchmark log: without keys, ordinary bytes pass unchanged to the end of t
     const text = "one\ntwo %5B\n[redacted]\nlast without newline";
     var out: [256]u8 = undefined;
     for (0..text.len + 1) |split| try std.testing.expectEqualStrings(text, try through(io, tmp.dir, &.{}, text, split, &out));
+}
+
+/// A quiet writer closes on request, or after six seconds so a broken close cannot hang this test forever.
+const QuietWriter = struct {
+    io: std.Io,
+    fd: std.c.fd_t,
+    finish: std.atomic.Value(bool) = .init(false),
+
+    fn run(w: *QuietWriter) void {
+        var waited: u32 = 0;
+        while (!w.finish.load(.acquire) and waited < 6000) : (waited += 10) w.io.sleep(.fromMilliseconds(10), .awake) catch {};
+        closeQuiet(w.fd);
+    }
+};
+
+fn closeQuiet(fd: std.c.fd_t) void {
+    closeDescriptor(fd);
+}
+
+fn duplicateQuiet(handle: std.c.fd_t) !std.c.fd_t {
+    if (comptime builtin.os.tag == .windows) {
+        var duplicated: std.c.fd_t = undefined;
+        const process = std.os.windows.GetCurrentProcess();
+        if (DuplicateHandle(process, handle, process, &duplicated, 0, 0, std.os.windows.DUPLICATE_SAME_ACCESS) == 0) return error.DuplicateHandleFailed;
+        return duplicated;
+    }
+    const duplicated = std.c.dup(handle);
+    if (duplicated < 0) return error.DuplicateHandleFailed;
+    return duplicated;
+}
+
+fn writeQuiet(fd: std.c.fd_t, bytes: []const u8) !void {
+    if (comptime builtin.os.tag == .windows) {
+        var written: u32 = 0;
+        if (WriteFile(fd, bytes.ptr, @intCast(bytes.len), &written, null) == 0 or written != bytes.len) return error.WriteFailed;
+        return;
+    }
+    if (std.c.write(fd, bytes.ptr, bytes.len) != bytes.len) return error.WriteFailed;
+}
+
+test "benchmark log: a quiet inherited writer releases cut and stop with the held tail intact" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const log = try tmp.dir.createFile(io, "child.log", .{ .read = true });
+    defer log.close(io);
+    const served = "test";
+    const first = "[tensorfold] serving test at http://127.0.0.1:1234/v1\n";
+    const raw = first ++ "error: tail-secret";
+    const s = try Sink.open(std.testing.allocator, io, log, &.{"tail-secret"}, served);
+    const writer = duplicateQuiet(s.child.handle) catch |e| {
+        s.close(std.testing.allocator);
+        return e;
+    };
+    var quiet: QuietWriter = .{ .io = io, .fd = writer };
+    try s.started();
+    try writeQuiet(writer, raw);
+    const guard = std.Thread.spawn(.{}, QuietWriter.run, .{&quiet}) catch |e| {
+        closeQuiet(writer);
+        s.close(std.testing.allocator);
+        return e;
+    };
+    var waited: u32 = 0;
+    while (s.servingPort() == null and waited < 5000) : (waited += 10) io.sleep(.fromMilliseconds(10), .awake) catch {};
+    const port = s.servingPort();
+    try std.testing.expect(port != null);
+    const t0 = std.Io.Clock.awake.now(io);
+    s.cutHeld(1000);
+    const cut = s.cut.load(.acquire);
+    s.close(std.testing.allocator);
+    const took = t0.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds();
+    quiet.finish.store(true, .release);
+    guard.join();
+    var out: [256]u8 = undefined;
+    const got = out[0..try log.readPositionalAll(io, &out, 0)];
+    try std.testing.expectEqual(@as(u8, 2), cut);
+    try std.testing.expect(took < 4000);
+    try std.testing.expectEqualStrings(first ++ "error: [redacted]\n", got);
 }

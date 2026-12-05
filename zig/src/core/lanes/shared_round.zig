@@ -31,7 +31,7 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
     // An unmeasured plain price retains the original clock boundary.
     if (measured) e.clock.start();
     const a = e.arena.allocator();
-    const plans = try a.alloc(Plan, entries.len);
+    var plans = try a.alloc(Plan, entries.len);
     for (entries, plans) |s, *p| p.* = try win.plan(e, s, null);
     const sampled = win.anySampled(plans);
     const calibration = independent and try @import("shared_price.zig").calibrate(e, plans);
@@ -39,15 +39,15 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
         for (plans) |*p| try @import("window_cut.zig").prefix(a, p, 0);
     } else try win.allocate(e, plans);
     try @import("grammar_parallel.zig").constrain(e, plans);
-    const windows = try a.alloc(be.Window, plans.len);
-    const out = try a.alloc(be.Verified, plans.len);
+    var windows = try a.alloc(be.Window, plans.len);
+    var out = try a.alloc(be.Verified, plans.len);
     var total: u64 = 0;
     for (plans, windows, out) |p, *w, *o| {
         w.* = try win.build(e, p, false);
         o.* = .{ .sampled = try a.alloc(u32, w.rows()), .drafts = try a.alloc(u32, w.rows() - 1), .rows = if (p.stream.logprobs != null) try a.alloc(LogRow, w.rows()) else &.{} };
         total += w.rows();
     }
-    try e.backend.verify(windows, out);
+    if (!try @import("outgrown.zig").shared(e.backend, &plans, &windows, &out, &total)) return;
     const outcomes = try a.alloc(Outcome, plans.len);
     const paths = try a.alloc([]const u32, plans.len);
     for (plans, windows, out, outcomes, paths) |p, w, o, *oc, *path| {

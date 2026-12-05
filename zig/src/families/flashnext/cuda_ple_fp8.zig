@@ -8,33 +8,53 @@ const Tensor = core.safetensors.Tensor;
 
 pub const Error = error{ BadFp8Table, BadFp8Rows, AliasedFp8Rows };
 
+pub const Lut = struct {
+    values: [256]u16,
+
+    pub fn init(scale: f32) Error!Lut {
+        if (!std.math.isFinite(scale)) return error.BadFp8Table;
+        var lut: Lut = undefined;
+        for (&lut.values, 0..) |*entry, i| {
+            const code: u8 = @intCast(i);
+            const value: f32 = @floatCast(quant.fp8.e4m3(code));
+            entry.* = quant.convert.bf16(value * scale);
+        }
+        return lut;
+    }
+};
+
+pub fn decodeRow(lut: *const Lut, codes: []const u8, out: []u16) void {
+    std.debug.assert(codes.len == out.len);
+    for (codes, out) |code, *dst| {
+        dst.* = lut.values[code];
+    }
+}
+
 pub const Table = struct {
     codes: []const u8,
     rows: usize,
     width: usize,
-    scale: f32,
+    lut: *const Lut,
 
-    /// Borrow exact row-major E4M3 codes and the table's scale; the caller retains the map.
-    pub fn init(weight: Tensor, scale: f32) Error!Table {
+    /// The caller retains the row-major E4M3 codes and the immutable LUT for their scale.
+    pub fn init(weight: Tensor, lut: *const Lut) Error!Table {
         if (weight.rank != 2 or weight.dtype != .f8_e4m3 or weight.dim(0) == 0 or weight.dim(1) == 0)
             return error.BadFp8Table;
         const size = std.math.mul(usize, weight.dim(0), weight.dim(1)) catch return error.BadFp8Table;
-        if (weight.bytes.len != size or !std.math.isFinite(scale)) return error.BadFp8Table;
-        return .{ .codes = weight.bytes, .rows = weight.dim(0), .width = weight.dim(1), .scale = scale };
+        if (weight.bytes.len != size) return error.BadFp8Table;
+        return .{ .codes = weight.bytes, .rows = weight.dim(0), .width = weight.dim(1), .lut = lut };
     }
 
     /// Token-major requested rows, with FP32 products rounded once to BF16; malformed requests write nothing.
     pub fn gather(t: Table, ids: []const usize, out: []u16) Error!void {
         const count = std.math.mul(usize, ids.len, t.width) catch return error.BadFp8Rows;
-        if (out.len != count) return error.BadFp8Rows;
+        if (out.len != count or count > std.math.maxInt(usize) / @sizeOf(u16)) return error.BadFp8Rows;
         for (ids) |id| if (id >= t.rows) return error.BadFp8Rows;
         const bytes = std.mem.sliceAsBytes(out);
-        if (overlaps(bytes, t.codes) or overlaps(bytes, std.mem.sliceAsBytes(ids))) return error.AliasedFp8Rows;
+        if (overlaps(bytes, t.codes) or overlaps(bytes, std.mem.sliceAsBytes(ids)) or
+            overlaps(bytes, std.mem.asBytes(t.lut))) return error.AliasedFp8Rows;
         for (ids, 0..) |id, row| {
-            for (t.codes[id * t.width ..][0..t.width], out[row * t.width ..][0..t.width]) |code, *o| {
-                const v: f32 = @floatCast(quant.fp8.e4m3(code));
-                o.* = quant.convert.bf16(v * t.scale);
-            }
+            decodeRow(t.lut, t.codes[id * t.width ..][0..t.width], out[row * t.width ..][0..t.width]);
         }
     }
 };
@@ -62,9 +82,16 @@ pub fn format(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.json.
 }
 
 /// One shard's ModelOpt table (NVFP4 with E4M3 scales a 16 values, or FP8 rows) and its positional reader.
-pub fn openShard(g: *ple.Ngram, file: *const ple.Open, shard: usize, nested: bool, w: Tensor) !void {
+pub fn openShard(g: *ple.Ngram, file: *ple.Open, shard: usize, nested: bool, w: Tensor) !void {
     if (g.format == .fp8) {
-        const table = try Table.init(w, g.scale);
+        // Shards open in order and share the scale. The first file owns the LUT through Ngram.deinit.
+        const lut: *const Lut = if (shard == 0) blk: {
+            const values = try Lut.init(g.scale);
+            const owned = try file.file.arena.allocator().create(Lut);
+            owned.* = values;
+            break :blk owned;
+        } else g.tables8[0].lut;
+        const table = try Table.init(w, lut);
         if (table.width != g.hash.dh) return error.UnexpectedTensor;
         g.tables8[shard] = table;
         g.readers[shard] = ple_reader.Reader.initFp8(&file.file, file.io, table);

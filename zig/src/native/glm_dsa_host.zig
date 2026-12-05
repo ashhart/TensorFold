@@ -65,6 +65,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
     h.core = lanes.Engine.init(gpa, &h.cfg, h.back.backend(), h.wall.clock());
     errdefer h.core.deinit();
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .benchmark_ranks = 2, .benchmark_group = e.pair.benchmark_group, .name = "glm-dsa-zig", .lanes = streams, .context_window = window, .prefill_step = g.gpu.prompt_rows, .decode_share = decode_share, .greedy_only = true });
+    h.host.health = e.pair.healthSource(api.HealthSource);
     h.host.memory = .{ .ctx = h, .read = readMemory };
     h.host.explain = .{ .text = words };
     h.cache = null;
@@ -90,7 +91,11 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
 fn follow(h: *Host) void {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    g.follow.follow(h.e) catch |err| std.log.err("glm_dsa rank 1: following rank 0 ended: {s}", .{@errorName(err)});
+    defer h.e.pair.follower_done.store(true, .release);
+    g.follow.follow(h.e) catch |err| {
+        h.e.pair.quarantine(err);
+        std.log.err("glm_dsa rank 1: following rank 0 ended: {s}", .{@errorName(err)});
+    };
 }
 
 pub fn close(ctx: *anyopaque) void {

@@ -8,6 +8,7 @@ const lanes = tf.lanes;
 const cache_fit = @import("cache_fit.zig");
 const metal_admit = @import("metal_admit.zig");
 const metal_witness = @import("metal_witness.zig");
+const explain = q.explain;
 const mem_ctrl = @import("memory_controller.zig");
 
 /// The host's memory counts: `cache_fit.hostMemory` from the process footprint (no configured load limit).
@@ -170,6 +171,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         return null;
     };
     if (!paged) h.metal.options.streams = @max(served, 2);
+    explain.reportStorage(paged);
     const bound = metal_witness.bound(witness, model.device, .{ @intCast(window), served, chunk, h.metal.width, @intFromBool(paged) });
     h.config = try lanes.Config.init(gpa, h.metal.facts(), q.state.window_rows, q.state.window_rows - 1);
     errdefer h.config.deinit(gpa);

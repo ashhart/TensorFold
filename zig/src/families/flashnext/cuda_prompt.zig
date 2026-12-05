@@ -28,9 +28,6 @@ const Store = weights.Store;
 const Face = weights.Face;
 const Q4 = weights.Q4;
 const HcW = weights.HcW;
-const linearLayer = weights.linearLayer;
-const linearIndex = weights.linearIndex;
-const attnIndex = weights.attnIndex;
 const promote = weights.promote;
 const asF32 = weights.asF32;
 const uploadQ4 = weights.uploadQ4;
@@ -116,6 +113,8 @@ pub const Engine = struct {
     ngram: ple.Ngram,
     /// The pass's scratch, grown to the widest chunk run.
     batch_s: ?batch.Scratch = null,
+    /// A trainer's pass rows (0: none): the scratch's hc_part holds hc_sk slices of each for its kept read-outs.
+    keep_rows: usize = 0,
     /// Block scores for the sparse rows of an attention block, grown to the longest sequence's need.
     scores: ?cuda.DeviceBuffer = null,
     /// Rows a batched chunk takes at most: TF_FLASHNEXT_CHUNK_SOLO if set, else TF_FLASHNEXT_CHUNK (cuda_chunk.zig).
@@ -147,6 +146,7 @@ pub const Engine = struct {
         if (fuse_split_n != 0) std.log.info("flashnext: TF_FLASHNEXT_FUSED_SPLIT=1: split-K lane calls of {d} columns or more run on the fused form", .{fuse_split_n});
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
+        e.* = .{ .gpa = undefined, .io = undefined, .driver = undefined, .stream = undefined, .store = undefined, .model_dir = undefined, .table = undefined, .mixer = undefined, .head_q = undefined, .eos = undefined, .layers = undefined, .n_layers = undefined, .batch_k = undefined, .ngram = undefined, .chunk = undefined }; // its defaults: create applies none
         e.gpa = gpa;
         e.io = io;
         e.driver = driver;
@@ -229,6 +229,7 @@ pub const Engine = struct {
         if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
         e.batch_k.native_lane.fuse_split_n = fuse_split_n;
         e.batch_s = null;
+        e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
         e.scores = null;
         e.chunk = chunk;
         e.busy_chunk = busy;
@@ -383,8 +384,10 @@ pub const Engine = struct {
 
     /// Scratch for chunks of `rows` rows, reallocated only to grow.
     pub fn reserve(e: *Engine, rows: usize) !*batch.Scratch {
+        var cap = rows;
         if (e.batch_s) |*bs| {
-            if (bs.cap >= rows) return bs;
+            if (@import("cuda_scratch_sizes.zig").fits(bs.cap, bs.hc_part_bytes, rows, e.keep_rows)) return bs;
+            cap = @max(rows, bs.cap); // a trainer's kept rows grow hc_part, never the rows
             try e.complete();
             e.round_graph.clear();
             e.graphs.clear(e.gpa);
@@ -393,8 +396,8 @@ pub const Engine = struct {
         }
         // head_local: the draft head's lanes on one GPU, a pass's rows split; native_part only where the lane reduces
         const parts = @import("cuda_batch_state.zig");
-        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(rows, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared };
-        e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, rows, z);
+        const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows };
+        e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
         return &e.batch_s.?;
     }
 
@@ -475,6 +478,7 @@ pub const Engine = struct {
         } else false;
         if (e.collective != null and round_graph.enabled() and !has_media and e.layers[0].dense_cut == null) {
             const key = try round_graph.Key.init(seqs, s.ids, scores, out);
+            e.collective.?.round_graph = &e.round_graph;
             try e.round_graph.run(key, &p, ids);
         } else try p.chunk(ids, 0, null);
         try e.complete();
@@ -546,15 +550,8 @@ fn freeBufs(bs: []cuda.DeviceBuffer) void {
     for (bs) |*b| b.free();
 }
 
-test "linear layers skip every fourth index and attention starts at 3" {
-    try std.testing.expect(linearLayer(0));
-    try std.testing.expect(!linearLayer(3));
-    try std.testing.expect(!linearLayer(47));
-    try std.testing.expectEqual(@as(usize, 0), linearIndex(0));
-    try std.testing.expectEqual(@as(usize, 2), linearIndex(2));
-    try std.testing.expectEqual(@as(usize, 35), linearIndex(46));
-    try std.testing.expectEqual(@as(usize, 0), attnIndex(3));
-    try std.testing.expectEqual(@as(usize, 11), attnIndex(47));
+test {
+    _ = @import("cuda_prompt_index_test.zig");
 }
 
 test "a failed fill frees the buffer it was filling and every one before it" {

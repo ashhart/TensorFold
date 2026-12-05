@@ -1,0 +1,95 @@
+// Build script for TensorFold vulkan_tf executable and vulkantf shared library.
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .ReleaseFast });
+
+    const exe_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    linkPlatformLibs(exe_mod, target.result.os.tag);
+
+    const exe = b.addExecutable(.{
+        .name = "vulkan_tf",
+        .root_module = exe_mod,
+    });
+    b.installArtifact(exe);
+
+    const lib_mod = b.createModule(.{
+        .root_source_file = b.path("src/c_api.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    linkPlatformLibs(lib_mod, target.result.os.tag);
+
+    const lib = b.addLibrary(.{
+        .name = "vulkantf",
+        .linkage = .dynamic,
+        .root_module = lib_mod,
+    });
+    b.installArtifact(lib);
+
+    const header_install = b.addInstallFile(b.path("include/vulkan_tf.h"), "include/vulkan_tf.h");
+    b.getInstallStep().dependOn(&header_install.step);
+
+    const run_cmd = b.addRunArtifact(exe);
+    run_cmd.step.dependOn(b.getInstallStep());
+    run_cmd.addPassthruArgs();
+    const run_step = b.step("run", "Run vulkan_tf");
+    run_step.dependOn(&run_cmd.step);
+
+    const vision_config = b.createModule(.{ .root_source_file = b.path("src/vision_config.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
+    const vision_root = b.createModule(.{ .root_source_file = b.path("../../zig/engine_vision_config_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{.{ .name = "vision_config", .module = vision_config }} });
+    const vision_tests = b.addRunArtifact(b.addTest(.{ .root_module = vision_root }));
+    const vision_guards = b.addRunArtifact(b.addTest(.{ .root_module = vision_config }));
+    const vision_step = b.step("test-vision-config-host", "Published and refused vision config geometry without a GPU");
+    vision_step.dependOn(&vision_tests.step);
+    vision_step.dependOn(&vision_guards.step);
+
+    const bounds_mod = b.createModule(.{
+        .root_source_file = b.path("src/tfq5_shard.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const bounds_test = b.addTest(.{ .root_module = bounds_mod, .filters = &.{"TFP5 header:"} });
+    b.step("test-tfq5-bounds-host", "Run TFQ5 header bounds tests without a GPU").dependOn(&b.addRunArtifact(bounds_test).step);
+
+    const tests_mod = b.createModule(.{
+        .root_source_file = b.path("src/host_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    linkPlatformLibs(tests_mod, target.result.os.tag);
+    const tests = b.addRunArtifact(b.addTest(.{ .root_module = tests_mod }));
+    const test_step = b.step("test", "Run host tests without creating a Vulkan device");
+    test_step.dependOn(&tests.step);
+    test_step.dependOn(vision_step);
+    // Ergo and TFQ unit tests: their own roots, no Vulkan device either.
+    const ergo_test_roots = [_][]const u8{ "src/tfq5.zig", "src/kernels_tfq5.zig", "src/kernels_ergo.zig", "src/ergo.zig" };
+    for (ergo_test_roots) |root| {
+        const test_mod = b.createModule(.{
+            .root_source_file = b.path(root),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        });
+        linkPlatformLibs(test_mod, target.result.os.tag);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = test_mod })).step);
+    }
+}
+
+fn linkPlatformLibs(mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {
+    if (os_tag == .windows) {
+        mod.linkSystemLibrary("ws2_32", .{});
+        mod.linkSystemLibrary("kernel32", .{});
+    } else if (os_tag == .linux) {
+        mod.linkSystemLibrary("dl", .{});
+    }
+}

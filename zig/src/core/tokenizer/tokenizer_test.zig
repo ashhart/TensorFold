@@ -539,3 +539,54 @@ test "security: a tokenizer file cannot name a token id that sizes a huge table"
     defer t.deinit();
     try std.testing.expectEqual(@as(?u32, 1), t.vocab.get("b"));
 }
+
+test {
+    _ = @import("fast_split.zig");
+    _ = @import("fast_bpe.zig");
+    _ = @import("fast_bpe_parallel.zig");
+}
+
+const tiny_model =
+    \\"model":{"type":"BPE","dropout":null,"unk_token":null,"continuing_subword_prefix":"","end_of_word_suffix":"","fuse_unk":false,"byte_fallback":false,"ignore_merges":false,"vocab":{"a":0},"merges":[]}
+;
+
+/// A tokenizer.json whose normalizer is `depth` Sequences, each holding the next, around one NFC step.
+fn nestedSequences(a: std.mem.Allocator, depth: usize) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "{\"normalizer\":");
+    for (0..depth) |_| try out.appendSlice(a, "{\"type\":\"Sequence\",\"normalizers\":[");
+    try out.appendSlice(a, "{\"type\":\"NFC\"}");
+    for (0..depth) |_| try out.appendSlice(a, "]}");
+    try out.appendSlice(a, "," ++ tiny_model ++ "}");
+    return out.items;
+}
+
+fn refusesDeepSequences() !void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const json = try nestedSequences(arena.allocator(), 200_000);
+    if (parse(std.heap.page_allocator, json)) |value| {
+        var t = value;
+        t.deinit();
+        return error.DeepTokenizerAccepted;
+    } else |err| if (err != error.TokenizerNestingTooDeep) return err;
+}
+
+test "a tokenizer.json nested past 900 levels is refused by name, never parsed level by level" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const deep = try arena.allocator().alloc(u8, 2000);
+    @memset(deep[0..1000], '[');
+    @memset(deep[1000..], ']');
+    const plain = try std.mem.concat(arena.allocator(), u8, &.{ "{\"normalizer\":", deep, ",", tiny_model, "}" });
+    try std.testing.expectError(error.TokenizerNestingTooDeep, parse(a, plain)); // main: InvalidTokenizer, after the parse
+    // main: 200,000 nested Sequences recurse once a level in the step parsers, in a child that this cannot stop
+    try std.testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(refusesDeepSequences, .{}));
+    // brackets inside strings are not nesting, and a real tokenizer's few levels still load
+    var shallow = try parse(a, try nestedSequences(arena.allocator(), 400));
+    shallow.deinit();
+    const quoted = try std.mem.concat(arena.allocator(), u8, &.{ "{\"normalizer\":{\"type\":\"Replace\",\"pattern\":{\"String\":\"", deep, "\"},\"content\":\"x\"},", tiny_model, "}" });
+    var strings = try parse(a, quoted);
+    strings.deinit();
+}

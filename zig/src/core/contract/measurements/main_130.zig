@@ -4,6 +4,8 @@ const r = @import("../registry.zig");
 pub const records = [_]r.Override{
     .{ .name = "act_rows tf_gelu_erf_rows", .usage = .{ .{ .regs = 29, .static = 0, .bound = 256 }, .{ .regs = 30, .static = 0, .bound = 256 }, .{ .regs = 30, .static = 0, .bound = 256 }, .{ .regs = 32, .static = 0, .bound = 256 }, .{ .regs = 32, .static = 0, .bound = 256 } } },
     .{ .name = "act_rows tf_gelu_erf_rows, 16 rows or fewer", .usage = .{ .{ .regs = 29, .static = 0, .bound = 256 }, .{ .regs = 30, .static = 0, .bound = 256 }, .{ .regs = 30, .static = 0, .bound = 256 }, .{ .regs = 32, .static = 0, .bound = 256 }, .{ .regs = 32, .static = 0, .bound = 256 } } },
+    // Unmeasured since 0ca34f11a added it: bdcb6e608's five-SM audit, sm_121 again on a GB10 at 9d6baa11bf.
+    .{ .name = "drama3 d3_router_compact", .usage = .{ .{ .regs = 19, .static = 592, .bound = 0 }, .{ .regs = 19, .static = 592, .bound = 0 }, .{ .regs = 19, .static = 592, .bound = 0 }, .{ .regs = 26, .static = 592, .bound = 0 }, .{ .regs = 26, .static = 592, .bound = 0 } } },
     .{ .name = "flashnext_attn fn_attn_chunks_lanes", .usage = .{ .{ .regs = 95, .static = 768, .bound = 128 }, .{ .regs = 95, .static = 768, .bound = 128 }, .{ .regs = 95, .static = 768, .bound = 128 }, .{ .regs = 71, .static = 768, .bound = 128 }, .{ .regs = 71, .static = 768, .bound = 128 } } },
     .{ .name = "flashnext_attn fn_attn_merge_lanes", .usage = .{ .{ .regs = 28, .static = 0, .bound = 256 }, .{ .regs = 30, .static = 0, .bound = 256 }, .{ .regs = 30, .static = 0, .bound = 256 }, .{ .regs = 28, .static = 0, .bound = 256 }, .{ .regs = 28, .static = 0, .bound = 256 } } },
     .{ .name = "flashnext_attn fn_qsa_scores_lanes", .usage = .{ .{ .regs = 219, .static = 16384, .bound = 256 }, .{ .regs = 215, .static = 16384, .bound = 256 }, .{ .regs = 215, .static = 16384, .bound = 256 }, .{ .regs = 218, .static = 16384, .bound = 256 }, .{ .regs = 218, .static = 16384, .bound = 256 } } },
@@ -13,6 +15,10 @@ pub const records = [_]r.Override{
     .{ .name = "flashnext_batch fn_qsa_select", .usage = .{ .{ .regs = 32, .static = 1168, .bound = 1024 }, .{ .regs = 52, .static = 1168, .bound = 1024 }, .{ .regs = 52, .static = 1168, .bound = 1024 }, .{ .regs = 55, .static = 1168, .bound = 1024 }, .{ .regs = 64, .static = 1168, .bound = 1024 } } },
     .{ .name = "flashnext_batch fn_qsa_select_lanes", .usage = .{ .{ .regs = 48, .static = 1168, .bound = 1024 }, .{ .regs = 52, .static = 1168, .bound = 1024 }, .{ .regs = 52, .static = 1168, .bound = 1024 }, .{ .regs = 55, .static = 1168, .bound = 1024 }, .{ .regs = 64, .static = 1168, .bound = 1024 } } },
     .{ .name = "flashnext_hc fn_hc_writeback_norm_moe", .usage = .{ .{ .regs = 64, .static = 1296, .bound = 256 }, .{ .regs = 62, .static = 1296, .bound = 256 }, .{ .regs = 62, .static = 1296, .bound = 256 }, .{ .regs = 70, .static = 1296, .bound = 256 }, .{ .regs = 70, .static = 1296, .bound = 256 } } },
+    // 3f96b6052 took nvcc 13.3's counts for 13.0; sm_120/121 from bdcb6e608's audit and a GB10 at 9d6baa11bf.
+    .{ .name = "flashnext_hcn fn_hcn_down2", .usage = .{ .{ .regs = 162, .static = 0, .bound = 224 }, .{ .regs = 162, .static = 0, .bound = 224 }, .{ .regs = 162, .static = 0, .bound = 224 }, .{ .regs = 161, .static = 0, .bound = 224 }, .{ .regs = 161, .static = 0, .bound = 224 } } },
+    .{ .name = "flashnext_hcn fn_hcn_down3", .usage = .{ .{ .regs = 191, .static = 0, .bound = 224 }, .{ .regs = 191, .static = 0, .bound = 224 }, .{ .regs = 191, .static = 0, .bound = 224 }, .{ .regs = 190, .static = 0, .bound = 224 }, .{ .regs = 190, .static = 0, .bound = 224 } } },
+    .{ .name = "flashnext_hcn fn_hcn_up3", .usage = .{ .{ .regs = 126, .static = 0, .bound = 256 }, .{ .regs = 126, .static = 0, .bound = 256 }, .{ .regs = 126, .static = 0, .bound = 256 }, .{ .regs = 128, .static = 0, .bound = 256 }, .{ .regs = 128, .static = 0, .bound = 256 } } },
     .{ .name = "nvfp4_experts_tile tf_nvfp4_tile_down_f32", .usage = .{ .{ .regs = 123, .static = 0, .bound = 128 }, .{ .regs = 123, .static = 0, .bound = 128 }, .{ .regs = 128, .static = 0, .bound = 128 }, .{ .regs = 128, .static = 0, .bound = 128 }, .{ .regs = 128, .static = 0, .bound = 128 } } },
     .{ .name = "nvfp4_experts_tile tf_nvfp4_tile_swiglu", .usage = .{ .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 255, .static = 0, .bound = 128 } } },
     .{ .name = "qwen35 tf_q35_attn_partial", .usage = .{ .{ .regs = 203, .static = 11648, .bound = 128 }, .{ .regs = 203, .static = 11648, .bound = 128 }, .{ .regs = 203, .static = 11648, .bound = 128 }, .{ .regs = 168, .static = 11648, .bound = 128 }, .{ .regs = 168, .static = 11648, .bound = 128 } } },
@@ -27,11 +33,25 @@ pub const records = [_]r.Override{
     .{ .name = "qwen35_kv8 tf_q35_attn_partial8_paged", .usage = .{ .{ .regs = 61, .static = 0, .bound = 0 }, .{ .regs = 62, .static = 0, .bound = 0 }, .{ .regs = 56, .static = 0, .bound = 0 }, .{ .regs = 54, .static = 0, .bound = 0 }, .{ .regs = 54, .static = 0, .bound = 0 } } },
     .{ .name = "qwen35_kv8 tf_q35_attn_rows8", .usage = .{ .{ .regs = 255, .static = 39936, .bound = 256 }, .{ .regs = 255, .static = 39936, .bound = 256 }, .{ .regs = 255, .static = 39936, .bound = 256 }, .{ .regs = 248, .static = 39936, .bound = 256 }, .{ .regs = 248, .static = 39936, .bound = 256 } } },
     .{ .name = "qwen35_kv8 tf_q35k_compact8", .usage = .{ .{ .regs = 30, .static = 0, .bound = 256 }, .{ .regs = 34, .static = 0, .bound = 256 }, .{ .regs = 34, .static = 0, .bound = 256 }, .{ .regs = 36, .static = 0, .bound = 256 }, .{ .regs = 36, .static = 0, .bound = 256 } } },
+    .{ .name = "qwen35_mhc enter", .usage = .{ .{ .regs = 18, .static = 0 }, .{ .regs = 18, .static = 0 }, .{ .regs = 18, .static = 0 }, .{ .regs = 17, .static = 0 }, .{ .regs = 17, .static = 0 } } },
+    .{ .name = "qwen35_mhc route", .usage = .{ .{ .regs = 40, .static = 1068 }, .{ .regs = 40, .static = 1068 }, .{ .regs = 40, .static = 1068 }, .{ .regs = 39, .static = 1068 }, .{ .regs = 39, .static = 1068 } } },
+    .{ .name = "qwen35_mhc merge", .usage = .{ .{ .regs = 28, .static = 0 }, .{ .regs = 29, .static = 0 }, .{ .regs = 29, .static = 0 }, .{ .regs = 28, .static = 0 }, .{ .regs = 28, .static = 0 } } },
+    .{ .name = "qwen35_mhc leave", .usage = .{ .{ .regs = 22, .static = 0 }, .{ .regs = 24, .static = 0 }, .{ .regs = 24, .static = 0 }, .{ .regs = 18, .static = 0 }, .{ .regs = 18, .static = 0 } } },
     .{ .name = "qwen4_gdn qwen4_gdn_chain", .usage = .{ .{ .regs = 51, .static = 2060, .bound = 1024 }, .{ .regs = 55, .static = 2060, .bound = 1024 }, .{ .regs = 55, .static = 2060, .bound = 1024 }, .{ .regs = 61, .static = 2060, .bound = 1024 }, .{ .regs = 61, .static = 2060, .bound = 1024 } } },
     .{ .name = "qwen4_gdn qwen4_gdn_chain_bad_nan", .usage = .{ .{ .regs = 51, .static = 2060, .bound = 1024 }, .{ .regs = 55, .static = 2060, .bound = 1024 }, .{ .regs = 55, .static = 2060, .bound = 1024 }, .{ .regs = 60, .static = 2060, .bound = 1024 }, .{ .regs = 61, .static = 2060, .bound = 1024 } } },
     .{ .name = "qwen4_gdn qwen4_gdn_chain_bad_repeat", .usage = .{ .{ .regs = 52, .static = 2060, .bound = 1024 }, .{ .regs = 58, .static = 2060, .bound = 1024 }, .{ .regs = 58, .static = 2060, .bound = 1024 }, .{ .regs = 60, .static = 2060, .bound = 1024 }, .{ .regs = 61, .static = 2060, .bound = 1024 } } },
     .{ .name = "qwen4_gdn qwen4_gdn_chain_bad_sums", .usage = .{ .{ .regs = 51, .static = 2060, .bound = 1024 }, .{ .regs = 55, .static = 2060, .bound = 1024 }, .{ .regs = 55, .static = 2060, .bound = 1024 }, .{ .regs = 61, .static = 2060, .bound = 1024 }, .{ .regs = 61, .static = 2060, .bound = 1024 } } },
     .{ .name = "qwen4_gdn qwen4_gdn_chain_bad_tail", .usage = .{ .{ .regs = 48, .static = 2060, .bound = 1024 }, .{ .regs = 52, .static = 2060, .bound = 1024 }, .{ .regs = 52, .static = 2060, .bound = 1024 }, .{ .regs = 60, .static = 2060, .bound = 1024 }, .{ .regs = 62, .static = 2060, .bound = 1024 } } },
+    .{ .name = "qwen4_hc q4_route", .usage = .{ .{ .regs = 31, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 } } },
+    .{ .name = "qwen4_hc q4_route_bad_nan", .usage = .{ .{ .regs = 32, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 } } },
+    .{ .name = "qwen4_hc q4_route_bad_repeat", .usage = .{ .{ .regs = 31, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 }, .{ .regs = 32, .static = 0, .bound = 32 } } },
+    .{ .name = "qwen4_hc q4_route_bad_tail", .usage = .{ .{ .regs = 31, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 } } },
+    .{ .name = "qwen4_hc q4_route_bad_sums", .usage = .{ .{ .regs = 31, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 34, .static = 0, .bound = 32 }, .{ .regs = 28, .static = 0, .bound = 32 }, .{ .regs = 28, .static = 0, .bound = 32 } } },
+    .{ .name = "qwen4_hc q4_mix", .usage = .{ .{ .regs = 29, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 } } },
+    .{ .name = "qwen4_hc q4_mix_bad_nan", .usage = .{ .{ .regs = 29, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 } } },
+    .{ .name = "qwen4_hc q4_mix_bad_repeat", .usage = .{ .{ .regs = 29, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 } } },
+    .{ .name = "qwen4_hc q4_mix_bad_tail", .usage = .{ .{ .regs = 29, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 } } },
+    .{ .name = "qwen4_hc q4_mix_bad_sums", .usage = .{ .{ .regs = 30, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 } } },
     .{ .name = "qwen4_hc qwen4_dense_act", .usage = .{ .{ .regs = 17, .static = 0, .bound = 256 }, .{ .regs = 16, .static = 0, .bound = 256 }, .{ .regs = 16, .static = 0, .bound = 256 }, .{ .regs = 18, .static = 0, .bound = 256 }, .{ .regs = 18, .static = 0, .bound = 256 } } },
     .{ .name = "qwen4_hc qwen4_dense_act_bad_nan", .usage = .{ .{ .regs = 17, .static = 0, .bound = 256 }, .{ .regs = 16, .static = 0, .bound = 256 }, .{ .regs = 16, .static = 0, .bound = 256 }, .{ .regs = 18, .static = 0, .bound = 256 }, .{ .regs = 18, .static = 0, .bound = 256 } } },
     .{ .name = "qwen4_hc qwen4_dense_act_bad_repeat", .usage = .{ .{ .regs = 17, .static = 0, .bound = 256 }, .{ .regs = 16, .static = 0, .bound = 256 }, .{ .regs = 16, .static = 0, .bound = 256 }, .{ .regs = 18, .static = 0, .bound = 256 }, .{ .regs = 18, .static = 0, .bound = 256 } } },
@@ -82,4 +102,22 @@ test "main 13.0 receipts: unique registered launches and all measured usages fit
         try t.expectEqual(@as(usize, 0), try r.checkCuda(t.allocator, &.{entry}, true));
     }
     try t.expect(lookup("not a registered launch") == null);
+}
+
+test "main 13.0 receipts: a GB10's live sm_121 limits at 9d6baa11bf for the launches it found stale" {
+    const live = [_]struct { []const u8, u32, u32 }{
+        .{ "qmm_prefill many bit-exact BF16 launch fusion", 130, 0 },
+        .{ "drama3 d3_router_compact", 26, 592 },
+        .{ "flashnext_hcn fn_hcn_down2", 161, 0 },
+        .{ "flashnext_hcn fn_hcn_down3", 190, 0 },
+        .{ "flashnext_hcn fn_hcn_up3", 128, 0 },
+    };
+    for (live) |want| {
+        const entry = for (r.all_cuda) |e| {
+            if (std.mem.eql(u8, e.launch.name, want[0])) break e;
+        } else return error.UnregisteredReceipt;
+        const got = r.usageFor(entry, .{ .major = 13, .minor = 0 })[4];
+        try std.testing.expectEqual(want[1], got.regs);
+        try std.testing.expectEqual(want[2], got.static);
+    }
 }

@@ -67,6 +67,7 @@ pub const Model = struct {
         defer pool.pop();
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
+        m.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .config = undefined, .checkpoint = undefined, .weights = undefined, .glue = undefined, .rows = undefined, .prompt_attn = undefined, .index_nax = undefined, .sample = undefined, .sample_full = undefined, .mm = undefined, .tap = undefined, .draft_vec = undefined, .grouped = undefined }; // its defaults: create applies none
         m.gpa = gpa;
         m.mms = 0;
         m.vision = null;

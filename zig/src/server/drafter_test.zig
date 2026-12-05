@@ -87,6 +87,44 @@ test "serve drafter: local cache hits pair, misses and unreadable configs stay p
     }
 }
 
+test "serve drafter: inkling2_loop auto-loads bundled drafter/ or dflash2/ sidecars and respects overrides" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.createDirPath(io, "ink");
+    try tmp.dir.writeFile(io, .{ .sub_path = "ink/config.json", .data = "{\"model_type\":\"inkling2_loop\"}" });
+    const pack = try std.fs.path.join(a, &.{ root, "ink" });
+    var env: std.process.Environ.Map = .init(a);
+    var problem: []const u8 = "";
+    try t.expect((try drafter.select(a, io, &env, pack, null, false, "metal", &problem)).?.dir == null);
+    try tmp.dir.createDirPath(io, "ink/dflash2");
+    try tmp.dir.writeFile(io, .{ .sub_path = "ink/dflash2/config.json", .data = "{\"dflash_config\":{}}" });
+    try t.expect((try drafter.select(a, io, &env, pack, null, false, "metal", &problem)).?.dir == null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "ink/dflash2/model.safetensors", .data = "" });
+    const df2 = (try drafter.select(a, io, &env, pack, null, false, "metal", &problem)).?;
+    try t.expect(df2.automatic);
+    try t.expectEqualStrings("dflash2", df2.name.?);
+    try t.expectEqualStrings(try std.fs.path.join(a, &.{ pack, "dflash2" }), df2.dir.?);
+    try tmp.dir.createDirPath(io, "ink/drafter");
+    try tmp.dir.writeFile(io, .{ .sub_path = "ink/drafter/config.json", .data = "{\"dflash_config\":{}}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ink/drafter/model.safetensors", .data = "" });
+    const dr = (try drafter.select(a, io, &env, pack, null, false, "metal", &problem)).?;
+    try t.expect(dr.automatic);
+    try t.expectEqualStrings("drafter", dr.name.?);
+    try t.expectEqualStrings(try std.fs.path.join(a, &.{ pack, "drafter" }), dr.dir.?);
+    try t.expect((try drafter.select(a, io, &env, pack, "none", false, "metal", &problem)).?.dir == null);
+    try t.expect((try drafter.select(a, io, &env, pack, null, true, "metal", &problem)).?.dir == null);
+    try t.expect((try drafter.select(a, io, &env, pack, null, false, "cuda", &problem)).?.dir == null);
+    try env.put("TF_INK_AUTO_DRAFTER", "0");
+    try t.expect((try drafter.select(a, io, &env, pack, null, false, "metal", &problem)).?.dir == null);
+    try env.put("TF_INK_AUTO_DRAFTER", "2");
+    try t.expectError(error.InvalidEnvironment, drafter.select(a, io, &env, pack, null, false, "metal", &problem));
+}
+
 const Fake = struct {
     const Mode = enum { opens, refuses, fails };
     var calls: u32 = 0;

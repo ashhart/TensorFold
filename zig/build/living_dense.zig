@@ -5,6 +5,11 @@ pub fn target(b: *std.Build, t: std.Build.ResolvedTarget, o: std.builtin.Optimiz
     const m = b.createModule(.{ .root_source_file = b.path("zig/src/cli/qwen35_learn.zig"), .target = t, .optimize = o, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "qwen35", .module = qwen } } });
     const exe = b.addExecutable(.{ .name = "tf-qwen35-learn", .root_module = m });
     b.installArtifact(exe);
+}
+
+pub fn compile(b: *std.Build, t: std.Build.ResolvedTarget, cuda: *std.Build.Module, qwen: *std.Build.Module) void {
+    const m = b.createModule(.{ .root_source_file = b.path("zig/src/cli/qwen35_learn.zig"), .target = t, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "qwen35", .module = qwen } } });
+    const exe = b.addExecutable(.{ .name = "tf-qwen35-learn-check", .root_module = m });
     b.step("compile-qwen35-learn", "Compile actual dense model qualification without execution").dependOn(&exe.step);
 }
 

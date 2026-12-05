@@ -4,3 +4,8 @@ export fn compiledPersistenceConsumers() usize {
         @intFromPtr(&@import("src/native/flashnext_host.zig").open) ^
         @intFromPtr(&@import("src/native/flashnext_batch_host.zig").openConfigured);
 }
+
+export fn compiledPairConsumers() usize {
+    return @intFromPtr(&@import("src/native/glm_dsa_host.zig").open) ^
+        @intFromPtr(&@import("src/native/flashnext_host.zig").openWarmed);
+}

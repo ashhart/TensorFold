@@ -2,12 +2,21 @@
 const std = @import("std");
 const mtl = @import("metal");
 const ck = @import("../../core/checkpoint_metal.zig");
+const tfq5_metal = @import("../../core/tfq5_metal.zig");
+const tfq5_store = @import("../../core/tfq5_metal_store.zig");
 const cfg = @import("config.zig");
 
 pub const Tensor = ck.Tensor;
 
-/// A bf16 [n, k] matrix as the release stores it, at `off` in `buf`; or, with `int4`, the packed words there.
-pub const Dense = struct { buf: mtl.Buffer, off: usize, n: usize, k: usize, int4: ?Int4 = null };
+/// A bf16 [n, k] matrix in place, an int4 triple, or a TFQ5 (1.5..5.0 bpw / mixed-rowblk) weight.
+pub const Dense = struct {
+    buf: mtl.Buffer,
+    off: usize,
+    n: usize,
+    k: usize,
+    int4: ?Int4 = null,
+    tfq5: ?tfq5_metal.Weight = null,
+};
 
 /// compressed-tensors' int4 [n, k]: codes at Dense.buf (i32 [n, k / 8], element 8c + e in bits 4e of word c, + 8).
 pub const Int4 = struct {
@@ -17,7 +26,17 @@ pub const Int4 = struct {
     zeros: Tensor,
 };
 
-pub const Attention = struct { q: Dense, k: Dense, v: Dense, o: Dense, q_norm: ?Tensor = null, k_norm: ?Tensor = null };
+pub const Attention = struct {
+    q: Dense,
+    k: Dense,
+    v: Dense,
+    o: Dense,
+    q_norm: ?Tensor = null,
+    k_norm: ?Tensor = null,
+    q_bias: ?Tensor = null,
+    k_bias: ?Tensor = null,
+    v_bias: ?Tensor = null,
+};
 pub const Mlp = struct { gate: Dense, up: Dense, down: Dense };
 pub const Layer = struct { input_norm: Tensor, post_norm: Tensor, attn: Attention, mlp: Mlp };
 
@@ -115,11 +134,87 @@ const Proj = struct {
     fn get(p: Proj, prefix: []const u8, suffix: []const u8, n: usize, k: usize) !Dense {
         var buf: [128]u8 = undefined;
         return switch (p.weights) {
-            .bf16 => dense(p.c, prefix, try name(&buf, suffix, ".weight"), n, k),
+            .bf16, .tfq5 => dense(p.c, prefix, try name(&buf, suffix, ".weight"), n, k),
             .int4_g32 => int4(p.c, prefix, suffix, n, k),
         };
     }
 };
+
+fn tfq5OrDense(c: *const ck.Checkpoint, store: *const tfq5_store.Tfp5MetalStore, prefix: []const u8, suffix: []const u8, n: usize, k: usize) !Dense {
+    var buf: [256]u8 = undefined;
+    const key = try name(&buf, prefix, suffix);
+    if (store.get(key)) |w5| {
+        if (w5.n != n or w5.k != k) return error.UnexpectedLlamaTensor;
+        return .{ .buf = w5.words.buf, .off = w5.words.off, .n = n, .k = k, .tfq5 = w5 };
+    }
+    var wbuf: [128]u8 = undefined;
+    return dense(c, prefix, try name(&wbuf, suffix, ".weight"), n, k);
+}
+
+fn optBias(c: *const ck.Checkpoint, width: usize, prefix: []const u8, suffix: []const u8, required: bool) !?Tensor {
+    var buf: [256]u8 = undefined;
+    const full = try name(&buf, prefix, suffix);
+    const t = c.get(full) catch |err| {
+        if (!required) return null;
+        return err;
+    };
+    try require(t, &.{width});
+    return t;
+}
+
+/// Loads a TFQ5 dense Llama/Qwen2 checkpoint: `.tffp5` projections (uniform or mixed-rowblk) + BF16 residuals.
+pub fn loadTfq5(gpa: std.mem.Allocator, c: *const ck.Checkpoint, store: *const tfq5_store.Tfp5MetalStore, f: *const cfg.Config) !Weights {
+    const h = f.hidden;
+    const embed = try dense(c, "model.", "embed_tokens.weight", f.vocab, h);
+    const head: Dense = blk: {
+        if (store.get("lm_head")) |w5| {
+            if (w5.n == f.vocab and w5.k == h) {
+                break :blk .{ .buf = w5.words.buf, .off = w5.words.off, .n = f.vocab, .k = h, .tfq5 = w5 };
+            }
+        }
+        if (f.tie_word_embeddings) {
+            break :blk if (c.tensors.contains("lm_head.weight")) try dense(c, "", "lm_head.weight", f.vocab, h) else embed;
+        }
+        break :blk try dense(c, "", "lm_head.weight", f.vocab, h);
+    };
+    var w = Weights{
+        .embed = embed,
+        .head = head,
+        .norm = try norm(c, h, "model.", "norm.weight"),
+        .layers = try gpa.alloc(Layer, f.layers),
+    };
+    errdefer w.deinit(gpa);
+    for (w.layers, 0..) |*l, i| {
+        var pb: [64]u8 = undefined;
+        const p = try std.fmt.bufPrint(&pb, "model.layers.{d}.", .{i});
+        var ab: [96]u8 = undefined;
+        const a = try name(&ab, p, "self_attn.");
+        var mb: [96]u8 = undefined;
+        const m = try name(&mb, p, "mlp.");
+        const qb = try optBias(c, f.queryWidth(), a, "q_proj.bias", f.attention_bias);
+        const kb = try optBias(c, f.kvWidth(), a, "k_proj.bias", qb != null);
+        const vb = try optBias(c, f.kvWidth(), a, "v_proj.bias", qb != null);
+        l.* = .{
+            .input_norm = try norm(c, h, p, "input_layernorm.weight"),
+            .post_norm = try norm(c, h, p, "post_attention_layernorm.weight"),
+            .attn = .{
+                .q = try tfq5OrDense(c, store, a, "q_proj", f.queryWidth(), h),
+                .k = try tfq5OrDense(c, store, a, "k_proj", f.kvWidth(), h),
+                .v = try tfq5OrDense(c, store, a, "v_proj", f.kvWidth(), h),
+                .o = try tfq5OrDense(c, store, a, "o_proj", h, f.queryWidth()),
+                .q_bias = qb,
+                .k_bias = kb,
+                .v_bias = vb,
+            },
+            .mlp = .{
+                .gate = try tfq5OrDense(c, store, m, "gate_proj", f.intermediate, h),
+                .up = try tfq5OrDense(c, store, m, "up_proj", f.intermediate, h),
+                .down = try tfq5OrDense(c, store, m, "down_proj", h, f.intermediate),
+            },
+        };
+    }
+    return w;
+}
 
 pub fn load(gpa: std.mem.Allocator, c: *const ck.Checkpoint, f: *const cfg.Config) !Weights {
     const h = f.hidden;

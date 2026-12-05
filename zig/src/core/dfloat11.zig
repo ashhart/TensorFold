@@ -131,10 +131,10 @@ fn position(p: []const u8, b: usize) u32 {
     return std.mem.readInt(u32, p[4 * b ..][0..4], .little);
 }
 
-/// Thread j's 5-bit gap, packed most significant bit first.
+/// Thread j's 5-bit gap, packed most significant bit first; bits past the packing are zero, as `byteAt` reads them.
 fn gap(gaps: []const u8, j: u64) u64 {
     const q: usize = @intCast(5 * j / 8);
-    const pair = @as(u16, gaps[q]) << 8 | @as(u16, if (q + 1 < gaps.len) gaps[q + 1] else 0);
+    const pair = @as(u16, if (q < gaps.len) gaps[q] else 0) << 8 | @as(u16, if (q + 1 < gaps.len) gaps[q + 1] else 0);
     return (pair >> @intCast(11 - 5 * j % 8)) & 31;
 }
 
@@ -465,4 +465,11 @@ test "an output of the wrong size is refused" {
     var out: [2 * 1536]u8 = undefined;
     try std.testing.expectError(error.OutputSize, decode(b.group(), out[0 .. 2 * b.sm_len + 2]));
     try std.testing.expectError(error.OutputSize, decode(b.group(), out[0 .. 2 * b.sm_len - 1]));
+}
+
+test "a gap past the packing reads as zero bits, as a stream byte past the stream does" {
+    const gaps = [_]u8{0xff}; // threads 0 and 1 (bits 0..9): 31, then 0b11100 = 28 from the byte and two zero bits
+    try std.testing.expectEqual(@as(u64, 31), gap(&gaps, 0));
+    try std.testing.expectEqual(@as(u64, 28), gap(&gaps, 1));
+    try std.testing.expectEqual(@as(u64, 0), gap(&gaps, 2));
 }

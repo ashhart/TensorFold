@@ -12,6 +12,7 @@ pub const ornith_tap_ids = [max_taps]u32{ 1, 7, 14, 20, 26, 32, 39, 45 };
 pub const Variant = enum { dflash2, v1 };
 pub const Config = struct {
     variant: Variant = .dflash2,
+    causal: bool = false,
     hidden: u32 = 5120,
     intermediate: u32 = 17408,
     layers: u32 = 5,
@@ -116,6 +117,7 @@ pub const Config = struct {
     /// Published Qwen, Ornith and Flint shapes admitted by the shared Metal draft runtime.
     pub fn requireStock(c: Config) !void {
         try c.check();
+        if (c.causal) return error.NotStockDFlash2;
         const stock = c.hidden == 5120 and c.intermediate == 17408 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 64 and c.mask == 248070 and c.block == 8 and c.tap_count == 5;
         const ornith = c.hidden == 3072 and c.intermediate == 9216 and c.layers == 6 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 48 and c.mask == 248077 and c.block == 16 and c.tap_count == 8 and std.mem.eql(u32, c.tapIds(), ornith_tap_ids[0..8]);
         const flint = c.hidden == 2048 and c.intermediate == 6144 and c.layers == 5 and c.heads == 32 and c.kv_heads == 8 and c.target_layers == 49 and c.vocab == 150144 and c.mask == 150019 and c.block == 8 and c.tap_count == 5 and c.theta == 10000 and std.mem.eql(u32, c.tapIds(), flint_tap_ids[0..5]);
@@ -144,27 +146,58 @@ fn text(o: std.json.ObjectMap, name: []const u8, wanted: []const u8) !void {
     const v = o.get(name) orelse return error.BadDraftConfig;
     if (v != .string or !std.mem.eql(u8, v.string, wanted)) return error.BadDraftConfig;
 }
+/// The admitted parent a drafter's config is read against: its layer count is the one the config must name.
+pub const Target = struct { layers: u32 };
+/// Match a declared layer count to the target. The causal profile also treats null as unspecified.
+fn targetLayers(o: std.json.ObjectMap, target: ?Target, nullable: bool) !u32 {
+    const declared = o.get("num_target_layers");
+    if (declared == null or (nullable and declared.? == .null)) {
+        const t = target orelse return error.DraftTargetLayersMissing;
+        return t.layers;
+    }
+    const n = try integer(o, "num_target_layers");
+    if (target) |t| if (t.layers != n) return error.DraftForAnotherTarget;
+    return n;
+}
+/// A drafter's config read alone: every field its own, `num_target_layers` included.
 pub fn parse(gpa: std.mem.Allocator, raw: []const u8) !Config {
+    return parseWith(gpa, raw, null);
+}
+/// A drafter's config read against its admitted parent (`target`); every other check is the context-free parse's.
+pub fn parseWith(gpa: std.mem.Allocator, raw: []const u8, target: ?Target) !Config {
+    return parseProfile(gpa, raw, target, false);
+}
+
+/// Read the published causal Qwen4 profile without admitting it to the stock execution paths.
+pub fn parseQwen4(gpa: std.mem.Allocator, raw: []const u8, target: Target) !Config {
+    return parseProfile(gpa, raw, target, true);
+}
+
+fn parseProfile(gpa: std.mem.Allocator, raw: []const u8, target: ?Target, causal: bool) !Config {
     const p = try std.json.parseFromSlice(std.json.Value, gpa, raw, .{});
     defer p.deinit();
     const o = try object(p.value);
     const d = try object(o.get("dflash_config") orelse return error.BadDraftConfig);
     const architectures = o.get("architectures") orelse return error.BadDraftConfig;
-    if (architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d);
+    if (!causal and architectures == .array and architectures.array.items.len == 1 and architectures.array.items[0] == .string and std.mem.eql(u8, architectures.array.items[0].string, "DFlashDraftModel")) return parseV1(o, d, target);
     if (architectures != .array or architectures.array.items.len != 1 or architectures.array.items[0] != .string or !std.mem.eql(u8, architectures.array.items[0].string, "DFlash2DraftModel")) return error.BadDraftConfig;
     try text(o, "model_type", "qwen3");
     try text(o, "dtype", "bfloat16");
     try text(o, "hidden_act", "silu");
-    for ([_][]const u8{ "is_causal", "attention_bias", "tie_word_embeddings" }) |key| {
+    for ([_][]const u8{ "attention_bias", "tie_word_embeddings" }) |key| {
         const v = o.get(key) orelse return error.BadDraftConfig;
         if (v != .bool or v.bool) return error.BadDraftConfig;
     }
+    const mask = o.get("is_causal") orelse return error.BadDraftConfig;
+    if (mask != .bool or mask.bool != causal) return error.BadDraftConfig;
     const sliding = o.get("use_sliding_window") orelse return error.BadDraftConfig;
     if (sliding != .bool or !sliding.bool or try number(o, "attention_dropout") != 0) return error.BadDraftConfig;
     const rope = try object(o.get("rope_parameters") orelse return error.BadDraftConfig);
     try text(rope, "rope_type", "default");
-    if (o.get("rope_scaling")) |v| if (v != .null) return error.BadDraftConfig; // a scaled rope read as plain rope
-    var c = Config{ .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try integer(o, "num_target_layers"), .block = try integer(d, "block_size"), .mask = try integer(d, "mask_token_id"), .window = try integer(o, "sliding_window"), .group = try integer(d, "conv_group_size"), .conv = try integer(d, "conv_kernel_size"), .rank = try integer(d, "selector_rank"), .topk = try integer(d, "selector_top_k"), .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta") };
+    if (!causal) if (o.get("rope_scaling")) |v| {
+        if (v != .null) return error.BadDraftConfig;
+    };
+    var c = Config{ .causal = causal, .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try targetLayers(o, target, causal), .block = try integer(d, "block_size"), .mask = try integer(d, "mask_token_id"), .window = try integer(o, "sliding_window"), .group = try integer(d, "conv_group_size"), .conv = try integer(d, "conv_kernel_size"), .rank = try integer(d, "selector_rank"), .topk = try integer(d, "selector_top_k"), .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta") };
     const taps = d.get("target_layer_ids") orelse return error.BadDraftConfig;
     if (taps != .array or taps.array.items.len == 0 or taps.array.items.len > max_taps) return error.BadDraftConfig;
     c.tap_count = @intCast(taps.array.items.len);
@@ -176,11 +209,51 @@ pub fn parse(gpa: std.mem.Allocator, raw: []const u8) !Config {
     const types = o.get("layer_types") orelse return error.BadDraftConfig;
     if (types != .array or types.array.items.len != c.layers) return error.BadDraftConfig;
     for (types.array.items) |v| if (v != .string or !std.mem.eql(u8, v.string, "sliding_attention")) return error.BadDraftConfig;
-    try c.requireStock();
+    if (causal) try checkQwen4(c, o, d, rope) else try c.requireStock();
     return c;
 }
+
+fn checkQwen4(c: Config, o: std.json.ObjectMap, d: std.json.ObjectMap, rope: std.json.ObjectMap) !void {
+    try c.check();
+    const expected: Config = .{
+        .causal = true,
+        .hidden = 2048,
+        .intermediate = 6144,
+        .heads = 16,
+        .kv_heads = 2,
+        .target_layers = 40,
+        .mask = 248077,
+        .taps = .{ 19, 23, 27, 31, 35, 0, 0, 0 },
+    };
+    if (!std.meta.eql(c, expected)) return error.UnsupportedQwen4Draft;
+    if (try targetLayers(d, .{ .layers = c.target_layers }, true) != c.target_layers or try integer(o, "block_size") != c.block or
+        try integer(o, "draft_vocab_size") != c.vocab or try integer(o, "max_window_layers") != c.layers)
+        return error.BadDraftConfig;
+    try text(d, "attention_mode", "gqa");
+    for ([_][]const u8{ "has_embed_tokens", "use_gemma_norm", "attention_sink_bias" }) |key| {
+        const v = o.get(key) orelse return error.BadDraftConfig;
+        if (v != .bool or v.bool) return error.BadDraftConfig;
+    }
+    const sink = d.get("attention_sink_bias") orelse return error.BadDraftConfig;
+    if (sink != .bool or sink.bool or try number(d, "output_multiplier") != 1) return error.BadDraftConfig;
+    for ([_][]const u8{ "projector_type", "attention_value_scale", "final_logit_softcapping" }) |key| {
+        if ((d.get(key) orelse return error.BadDraftConfig) != .null) return error.BadDraftConfig;
+    }
+    for ([_][]const u8{ "is_neox_style", "rope_is_neox_style" }) |key| {
+        const v = o.get(key) orelse return error.BadDraftConfig;
+        if (v != .bool or !v.bool) return error.BadDraftConfig;
+    }
+    if (try number(o, "rope_theta") != c.theta or try number(o, "partial_rotary_factor") != 1) return error.BadDraftConfig;
+    const scaling = try object(o.get("rope_scaling") orelse return error.BadDraftConfig);
+    for ([_]std.json.ObjectMap{ rope, scaling }) |alias| {
+        try text(alias, "rope_type", "default");
+        const fo = alias.get("use_fope") orelse return error.BadDraftConfig;
+        if (fo != .bool or fo.bool or try number(alias, "rope_theta") != c.theta or
+            try number(alias, "partial_rotary_factor") != 1) return error.BadDraftConfig;
+    }
+}
 /// z-lab's DFlash v1 layout (DFlashDraftModel): its taps, block, mask and layer kinds from the config.
-fn parseV1(o: std.json.ObjectMap, d: std.json.ObjectMap) !Config {
+fn parseV1(o: std.json.ObjectMap, d: std.json.ObjectMap, target: ?Target) !Config {
     try text(o, "model_type", "qwen3");
     try text(o, "dtype", "bfloat16");
     try text(o, "hidden_act", "silu");
@@ -196,7 +269,7 @@ fn parseV1(o: std.json.ObjectMap, d: std.json.ObjectMap) !Config {
     const rope = try object(o.get("rope_parameters") orelse return error.BadDraftConfig);
     try text(rope, "rope_type", "default");
     if (o.get("rope_scaling")) |v| if (v != .null) return error.BadDraftConfig;
-    var c = Config{ .variant = .v1, .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try integer(o, "num_target_layers"), .block = try integer(d, "block_size"), .mask = try integer(d, "mask_token_id"), .window = try integer(o, "sliding_window"), .group = 0, .conv = 0, .rank = 0, .topk = 16, .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta"), .taps = @splat(0), .tap_count = 0 };
+    var c = Config{ .variant = .v1, .hidden = try integer(o, "hidden_size"), .intermediate = try integer(o, "intermediate_size"), .layers = try integer(o, "num_hidden_layers"), .vocab = try integer(o, "vocab_size"), .heads = try integer(o, "num_attention_heads"), .kv_heads = try integer(o, "num_key_value_heads"), .head_dim = try integer(o, "head_dim"), .target_layers = try targetLayers(o, target, false), .block = try integer(d, "block_size"), .mask = try integer(d, "mask_token_id"), .window = try integer(o, "sliding_window"), .group = 0, .conv = 0, .rank = 0, .topk = 16, .eps = @floatCast(try number(o, "rms_norm_eps")), .theta = try number(rope, "rope_theta"), .taps = @splat(0), .tap_count = 0 };
     const taps = d.get("target_layer_ids") orelse return error.BadDraftConfig;
     if (taps != .array or taps.array.items.len == 0 or taps.array.items.len > max_taps) return error.BadDraftConfig;
     for (taps.array.items, 0..) |v, i| {
@@ -222,7 +295,7 @@ pub fn admit(gpa: std.mem.Allocator, io: std.Io, target_dir: []const u8, draft_d
     const draft_text = try readConfig(gpa, io, draft_dir, 1 << 20);
     defer gpa.free(draft_text);
     const t = try target_config.parse(gpa, target_text, null);
-    const c = try parse(gpa, draft_text);
+    const c = try parseWith(gpa, draft_text, .{ .layers = std.math.cast(u32, t.layers) orelse return error.DraftForAnotherTarget });
     try c.bind(t.hidden, t.vocab, t.layers);
     return c;
 }
@@ -443,4 +516,52 @@ test "the stock DFlash2 config keeps its five taps and twenty-five-thousand-wide
 test "a v1 config names its drafter DFlash, and DFlash2 stays DFlash2" {
     try std.testing.expectEqualStrings("DFlash", (try parse(std.testing.allocator, v1_fixture)).kind());
     try std.testing.expectEqualStrings("DFlash2", (try parse(std.testing.allocator, fixture)).kind());
+}
+
+/// `text` without its `"num_target_layers":N,` field, as a release that leaves it out writes it.
+fn omitTargetLayers(a: std.mem.Allocator, config: []const u8) ![]u8 {
+    const at = std.mem.indexOf(u8, config, "\"num_target_layers\":").?;
+    const end = std.mem.indexOfScalarPos(u8, config, at, ',').? + 1;
+    return std.mem.concat(a, u8, &.{ config[0..at], config[end..] });
+}
+test "DFlash target layers: an omitted count takes the parent's and gives the explicit config's plan" {
+    const a = std.testing.allocator;
+    for ([_]struct { text: []const u8, layers: u32 }{ .{ .text = fixture, .layers = 64 }, .{ .text = v1_fixture, .layers = 32 }, .{ .text = @embedFile("flint_fixture.json"), .layers = 49 } }) |c| {
+        const omitted = try omitTargetLayers(a, c.text);
+        defer a.free(omitted);
+        const explicit = try parse(a, c.text);
+        try std.testing.expectEqualDeep(explicit, try parseWith(a, omitted, .{ .layers = c.layers }));
+        try std.testing.expectEqualDeep(explicit, try parseWith(a, c.text, .{ .layers = c.layers }));
+        try std.testing.expectError(error.DraftTargetLayersMissing, parse(a, omitted)); // no parent: still refused
+        try std.testing.expectError(error.DraftForAnotherTarget, parseWith(a, c.text, .{ .layers = c.layers + 1 }));
+        try std.testing.expectError(error.DraftForAnotherTarget, parseWith(a, c.text, .{ .layers = c.layers - 1 }));
+    }
+}
+test "DFlash target layers: a parent's count never widens the stock shapes, and taps must lie inside it" {
+    const a = std.testing.allocator;
+    const omitted = try omitTargetLayers(a, fixture);
+    defer a.free(omitted);
+    try std.testing.expectError(error.NotStockDFlash2, parseWith(a, omitted, .{ .layers = 65 }));
+    try std.testing.expectError(error.BadDraftConfig, parseWith(a, omitted, .{ .layers = 48 })); // tap 61 past it
+    const v1 = try omitTargetLayers(a, v1_fixture);
+    defer a.free(v1);
+    try std.testing.expectError(error.BadDraftConfig, parseWith(a, v1, .{ .layers = 24 })); // taps 25 and 29 past it
+    const repeated = try std.mem.replaceOwned(u8, a, v1, "[1,5,9,13,17,21,25,29]", "[1,5,9,13,17,21,25,25]");
+    defer a.free(repeated);
+    try std.testing.expectError(error.UnsupportedDraftTaps, parseWith(a, repeated, .{ .layers = 32 }));
+}
+test "DFlash target layers: admission reads an omitted count from the target's own config, refusals by name" {
+    const a = std.testing.allocator;
+    const nine = try targetJson(a, 4096, 12288, 32, 16, 32);
+    defer a.free(nine);
+    const big = try targetJson(a, 5120, 17408, 64, 24, 48);
+    defer a.free(big);
+    const v2 = try omitTargetLayers(a, fixture);
+    defer a.free(v2);
+    const v1 = try omitTargetLayers(a, v1_fixture);
+    defer a.free(v1);
+    try std.testing.expectEqualDeep(try admitFolders(big, fixture), try admitFolders(big, v2));
+    try std.testing.expectEqualDeep(try admitFolders(nine, v1_fixture), try admitFolders(nine, v1));
+    try std.testing.expectError(error.BadDraftConfig, admitFolders(nine, v2)); // the 27B's taps lie past the 9B's 32
+    try std.testing.expectError(error.DraftForAnotherTarget, admitFolders(big, v1)); // the 9B's drafter on the 27B
 }

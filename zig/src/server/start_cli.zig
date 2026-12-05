@@ -13,7 +13,7 @@ const chat = @import("chat_cli.zig");
 const Allocator = std.mem.Allocator;
 
 const windows = builtin.os.tag == .windows;
-const Child = if (windows) void else child.Child;
+const Child = child.Child;
 pub const usage = "usage: tensorfold start [--yes] [--check] [--startup-timeout SECONDS]\n";
 
 /// Everything the command touches; tests supply a machine, registry, cache, child executables and inert effects.
@@ -130,7 +130,7 @@ pub fn command(ctx: *const Context, argv: []const []const u8) !u8 {
         try ctx.out.flush();
         return 0;
     }
-    if (comptime windows) return fail(ctx, 2, "starting a server is not supported on Windows yet: use tensorfold serve MODEL in one console and tensorfold chat --url URL MODEL in another", .{}) else return run(ctx, args);
+    return run(ctx, args);
 }
 
 fn run(ctx: *const Context, args: Args) !u8 {
@@ -160,8 +160,8 @@ fn run(ctx: *const Context, args: Args) !u8 {
         if (try pull(ctx, choice.model) != 0) return fail(ctx, 1, "pull {s} failed; fix the reported error and run start again", .{choice.model});
         if (choice.drafter) |d| if (try pull(ctx, d) != 0) return fail(ctx, 1, "pull {s} failed; fix the reported error and run start again", .{d});
     }
-    if (comptime !windows) if (ctx.signals) stop.install();
-    defer if (comptime !windows) if (ctx.signals) stop.restore();
+    if (ctx.signals) stop.install();
+    defer if (ctx.signals) stop.restore();
     return serve(ctx, args, choice, caller_key);
 }
 
@@ -180,7 +180,8 @@ fn serve(ctx: *const Context, args: Args, choice: registry.Choice, caller_key: ?
     var problem: []const u8 = "";
     var tail: []const []const u8 = &.{};
     const serving_exe = ctx.serve_exe orelse if (ctx.self_exe) |current| try nativeSibling(ctx.a, current) else null;
-    var setup: child.Setup = .{ .a = ctx.a, .io = ctx.io, .environ = ctx.environ, .exe = serving_exe, .key = caller_key, .environment_key = if (args.check) null else ctx.environ.get("TENSORFOLD_API_KEY"), .log_dir = ctx.environ.get("TMPDIR") orelse "/tmp" };
+    const log_dir = if (comptime windows) ctx.environ.get("TEMP") orelse ctx.environ.get("TMP") orelse "." else ctx.environ.get("TMPDIR") orelse "/tmp";
+    var setup: child.Setup = .{ .a = ctx.a, .io = ctx.io, .environ = ctx.environ, .exe = serving_exe, .key = caller_key, .environment_key = if (args.check) null else ctx.environ.get("TENSORFOLD_API_KEY"), .log_dir = log_dir };
     var extra: std.ArrayList([]const u8) = .empty;
     try extra.appendSlice(ctx.a, &.{ "--name", std.fs.path.basename(choice.entry.repo) });
     if (choice.drafter_dir) |d| try extra.appendSlice(ctx.a, &.{ "--drafter", d });
@@ -216,7 +217,7 @@ fn firstReply(ctx: *const Context, own: *Child, credentials: turn.Credentials) !
     var h: history.History = .{ .a = ctx.a };
     const request = try turn.body(ctx.a, .{ .model = own.served, .temperature = 0, .max_tokens = 32 }, &h, "Reply with a short confirmation that the server is ready.");
     try say(ctx.out, "First reply:", .{});
-    switch (try turn.run(ctx.a, ctx.io, url, own.key, credentials, request, ctx.out, .{ .terminal = true }, false)) {
+    switch (try turn.runManagedStart(ctx.a, ctx.io, url, own.key, credentials, request, ctx.out, .{ .terminal = true }, false)) {
         .finished => |f| {
             if (f.content.len == 0) return fail(ctx, 1, "first reply failed: the model returned no answer content", .{});
             return 0;
@@ -267,7 +268,7 @@ fn fail(ctx: *const Context, code: u8, comptime fmt: []const u8, args: anytype) 
     return code;
 }
 
-test "start CLI: Windows refusal compiles through the complete command context" {
+test "start CLI: Windows managed path compiles through model selection" {
     if (comptime !windows) return;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -276,7 +277,10 @@ test "start CLI: Windows refusal compiles through the complete command context" 
     var out: std.Io.Writer.Allocating = .init(a);
     var err: std.Io.Writer.Allocating = .init(a);
     var input: std.Io.Reader = .fixed("");
-    const ctx: Context = .{ .a = a, .io = std.testing.io, .environ = &env, .out = &out.writer, .err = &err.writer, .input = &input, .interactive = false };
-    try std.testing.expectEqual(@as(u8, 2), try command(&ctx, &.{}));
-    try std.testing.expect(std.mem.indexOf(u8, err.written(), "not supported on Windows") != null);
+    const entries = [_]registry.Entry{
+        .{ .title = "Fixture", .format = "4-bit", .repo = "Org/Model", .revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", .download = 5 * machine.gib, .metal = true, .cuda = true, .m5 = .drafts, .recipe = "fixture" },
+    };
+    const ctx: Context = .{ .a = a, .io = std.testing.io, .environ = &env, .out = &out.writer, .err = &err.writer, .input = &input, .interactive = false, .given = .{ .backend = .cuda, .memory = 96 * machine.gib, .gpu_limit = machine.gib }, .registry = &entries };
+    try std.testing.expectEqual(@as(u8, 1), try run(&ctx, .{ .check = true }));
+    try std.testing.expect(std.mem.indexOf(u8, err.written(), "no catalog model that this machine can start automatically") != null);
 }

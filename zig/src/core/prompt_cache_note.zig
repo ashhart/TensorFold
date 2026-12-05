@@ -5,6 +5,8 @@ const std = @import("std");
 pub const Heard = struct {
     bytes: [4096]u8 = undefined,
     len: usize = 0,
+    signal: ?*std.atomic.Value(bool) = null,
+    signal_text: []const u8 = "",
 
     pub fn text(h: *const Heard) []const u8 {
         return h.bytes[0..h.len];
@@ -25,4 +27,5 @@ pub fn hear(comptime fmt: []const u8, args: anytype) void {
     var w: std.Io.Writer = .fixed(h.bytes[h.len..]);
     w.print(fmt ++ "\n", args) catch {};
     h.len += w.end;
+    if (h.signal) |flag| if (std.mem.indexOf(u8, h.text(), h.signal_text) != null) flag.store(true, .release);
 }

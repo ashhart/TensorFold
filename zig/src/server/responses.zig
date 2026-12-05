@@ -55,7 +55,7 @@ pub fn get(srv: *Server, conn: *Conn, a: Allocator, rid: []const u8) void {
     const v = found orelse return notStored(conn, a, rid);
     if (json.truthyField(v, "background") and background.streamAsked(conn.path))
         return refuse(conn, a, "streaming a background response is not supported: GET it without stream=true and poll its status", 400, "stream");
-    routes.sendValue(conn, a, 200, v);
+    routes.sendValue(conn, a, 200, @import("confidential_output.zig").storedFailure(a, v, conn) catch return);
 }
 
 pub fn notStored(conn: *Conn, a: Allocator, rid: []const u8) void {
@@ -89,8 +89,8 @@ pub fn postGated(srv: *Server, conn: *Conn, a: Allocator, held: ?*request_gate.H
         .ok => |v| v,
         .err => return refuse(conn, a, "the request body is not JSON", 400, null),
     };
-    // a restricted key is stateless here: checked before any stored conversation is read
-    if (@import("auth_scope.zig").responseDenial(conn.key_scopes, body)) |why|
+    // a restricted key, or any key under --confidential, is stateless: checked before any stored conversation is read
+    if (@import("auth_scope.zig").responseDenial(conn.key_scopes, srv.config.confidential, body)) |why|
         return @import("auth_scope_reply.zig").deny(conn, false, why);
     if (body.get("previous_response_id")) |p| if (p == .string and srv.background_jobs.running(srv.io, p.string, conn.key_digest))
         return refuse(conn, a, "previous_response_id names a background response still in progress: poll it until it ends", 400, "previous_response_id");
@@ -180,11 +180,9 @@ const Wire = struct {
     opened: bool = false,
     status: ?u16 = null,
     payload: Value = .null,
-
     fn out(w: *Wire) openai.Out {
-        return .{ .ctx = w, .vt = &.{ .open = open, .event = event, .reply = whole, .keepalive = keepalive } };
+        return .{ .ctx = w, .vt = &.{ .open = open, .event = event, .reply = whole, .keepalive = keepalive, .progress = progress } };
     }
-
     fn open(ctx: *anyopaque, _: usize) error{Closed}!void {
         const w: *Wire = @ptrCast(@alignCast(ctx));
         w.opened = true;
@@ -192,18 +190,20 @@ const Wire = struct {
         try sink.vt.open(sink.ctx);
         try w.reply.start();
     }
-
     fn event(ctx: *anyopaque, payload: ?Value) error{Closed}!void {
         const w: *Wire = @ptrCast(@alignCast(ctx));
         return w.reply.chunk(payload);
     }
-
+    /// A prompt's progress (``return_progress``) as a ``tensorfold.progress`` event, which typed clients pass over.
+    fn progress(ctx: *anyopaque, p: @import("engine_api").Progress) error{Closed}!void {
+        const r = @as(*Wire, @ptrCast(@alignCast(ctx))).reply;
+        return r.event("tensorfold.progress", &.{ .{ "done", try r.int(p.done) }, .{ "total", try r.int(p.total) }, .{ "cached", try r.int(p.cached) } });
+    }
     fn keepalive(ctx: *anyopaque) error{Closed}!void {
         const w: *Wire = @ptrCast(@alignCast(ctx));
         const sink = w.reply.sink;
         try sink.vt.keepalive(sink.ctx);
     }
-
     fn whole(ctx: *anyopaque, status: u16, payload: Value) void {
         const w: *Wire = @ptrCast(@alignCast(ctx));
         w.status = status;

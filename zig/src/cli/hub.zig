@@ -62,6 +62,29 @@ pub fn cacheDir(a: Allocator, env: ?*const std.process.Environ.Map, override: ?[
     return std.fs.path.join(a, &.{ homeDir(env) orelse "", ".cache", "huggingface", "hub" });
 }
 
+/// The setting that chose cacheDir's folder, in cacheDir's order, for a message naming a folder that cannot be made.
+pub fn cacheSource(env: ?*const std.process.Environ.Map, override: ?[]const u8) []const u8 {
+    if (override != null) return "the cache folder given to this command";
+    if (envValue(env, "HF_HUB_CACHE") != null) return "HF_HUB_CACHE";
+    if (envValue(env, "HF_HOME") != null) return "HF_HOME";
+    return "HOME (the default ~/.cache/huggingface/hub)";
+}
+
+/// The first leading part of `path` that exists but is not a folder: why a folder under it fails with NotDir.
+pub fn blockedBy(a: Allocator, io: std.Io, path: []const u8) !?[]const u8 {
+    var end: usize = 0;
+    while (end < path.len) {
+        end += 1;
+        while (end < path.len and !std.fs.path.isSep(path[end])) end += 1;
+        const stat = std.Io.Dir.cwd().statFile(io, path[0..end], .{}) catch |e| switch (e) {
+            error.FileNotFound => return null,
+            else => continue,
+        };
+        if (stat.kind != .directory) return try a.dupe(u8, path[0..end]);
+    }
+    return null;
+}
+
 /// The repo's cache folder name: models--org--name.
 pub fn repoDirName(a: Allocator, repo: []const u8) ![]const u8 {
     const slash = std.mem.indexOfScalar(u8, repo, '/') orelse return error.BadRepoId;
@@ -90,8 +113,26 @@ pub fn revisionOk(text: []const u8) bool {
 
 /// The cached snapshot serving `repo`: refs/main's revision, else the newest snapshot with a config.json.
 pub fn cachedSnapshot(a: Allocator, io: std.Io, hub: []const u8, repo: []const u8) !?[]const u8 {
+    return cachedSnapshotRev(a, io, hub, repo, null);
+}
+
+/// The cached snapshot at one explicit revision, or the ordinary main/newest lookup when revision is null.
+pub fn cachedSnapshotRev(a: Allocator, io: std.Io, hub: []const u8, repo: []const u8, revision: ?[]const u8) !?[]const u8 {
     const dir_name = try repoDirName(a, repo);
     const root = try std.fs.path.join(a, &.{ hub, dir_name });
+    const snapshots = try std.fs.path.join(a, &.{ root, "snapshots" });
+    if (revision) |requested| {
+        if (!revisionOk(requested)) return null;
+        if (readSmall(a, io, try std.fs.path.join(a, &.{ root, "refs", requested }))) |ref| {
+            const rev = std.mem.trim(u8, ref, " \r\n");
+            if (hexSha(rev)) {
+                const snapshot = try std.fs.path.join(a, &.{ snapshots, rev });
+                if (isDir(io, snapshot)) return snapshot;
+            }
+        }
+        const snapshot = try std.fs.path.join(a, &.{ snapshots, requested });
+        return if (isDir(io, snapshot)) snapshot else null;
+    }
     if (readSmall(a, io, try std.fs.path.join(a, &.{ root, "refs", "main" }))) |ref| {
         const rev = std.mem.trim(u8, ref, " \r\n");
         // The ref names the snapshot dir: only a 40-hex git sha is ever joined into a cache path.
@@ -100,7 +141,6 @@ pub fn cachedSnapshot(a: Allocator, io: std.Io, hub: []const u8, repo: []const u
             if (isDir(io, snapshot)) return snapshot;
         }
     }
-    const snapshots = try std.fs.path.join(a, &.{ root, "snapshots" });
     var dir = std.Io.Dir.cwd().openDir(io, snapshots, .{ .iterate = true }) catch return null;
     defer dir.close(io);
     var newest: ?[]const u8 = null;
@@ -148,7 +188,8 @@ pub fn modelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
     defer parsed.deinit();
     if (parsed.value != .object) return "unknown";
     const t = parsed.value.object.get("model_type") orelse return "unknown";
-    return if (t == .string) a.dupe(u8, t.string) catch "unknown" else "unknown";
+    if (t != .string) return "unknown";
+    return a.dupe(u8, @import("checkpoint_config").canonicalModelType(t.string)) catch "unknown";
 }
 
 const ConfigDetails = struct { is_bolt: bool, modelopt_formats: ?[]const []const u8 = null };
@@ -290,6 +331,19 @@ test "family detection matches the registry and refuses unknown types" {
     for (engines.families) |f| try std.testing.expect(family(f.model_type) != null);
     try std.testing.expect(family("gemma3n") == null);
     try std.testing.expect(family("unknown") == null);
+}
+
+test "qwen4_moe: the official model_type reads as qwen4_exp and resolves to Flash Next" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\": \"qwen4_moe\"}" });
+    try std.testing.expectEqualStrings("qwen4_exp", modelType(a, io, dir));
+    try std.testing.expectEqualStrings("Qwen3.8 Flash Next", family(modelType(a, io, dir)).?.title);
 }
 
 test "cache layout helpers read a synthetic cache" {

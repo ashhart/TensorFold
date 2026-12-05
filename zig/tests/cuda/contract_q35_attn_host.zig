@@ -28,7 +28,7 @@ const Trace = struct {
         attrs = .empty;
     }
     fn function(out: *cuda.abi.Function, _: cuda.abi.Module, name: [*:0]const u8) callconv(.c) cuda.abi.Result {
-        const names = [_][]const u8{ "tf_q35_attn_partial", "tf_q35_attn_rows", "tf_q35_attn_merge", "tf_q35_attn_partial8", "tf_q35_attn_rows8", "tf_q35_attn_rows8_mt2", "tf_q35_attn_rows8_mt2_whole" };
+        const names = [_][]const u8{ "tf_q35_attn_partial", "tf_q35_attn_rows", "tf_q35_attn_merge", "tf_q35_attn_partial8", "tf_q35_attn_rows8", "tf_q35_attn_rows8_mt2", "tf_q35_attn_rows8_mt2_whole", "tf_q35_attn_rows8_w2_whole" };
         for (names, 1..) |n, id| if (std.mem.eql(u8, n, std.mem.span(name))) {
             out.* = @ptrFromInt(id);
             return 0;
@@ -49,7 +49,7 @@ const Trace = struct {
     }
     fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, shared: c_uint, _: cuda.abi.Stream, a: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
         const id = @intFromPtr(f);
-        const long = id == 2 or id == 5 or id == 6 or id == 7;
+        const long = id == 2 or id == 5 or id == 6 or id == 7 or id == 8;
         var call: Call = .{ .id = id, .grid = .{ gx, gy, gz }, .block = .{ bx, by, bz }, .shared = shared, .geo = read(Geo, a, 0) };
         if (id == 3) {
             for (1..9) |i| call.args[i] = read(u64, a, i);
@@ -102,12 +102,13 @@ fn make(d: *cuda.Driver, form: adapter.Form, rows: usize, keys: usize) !adapter.
 fn partial(call: Call, form: adapter.Form, long: bool, rows: usize, first: usize, chunks: u32, p: [3]u64) !void {
     const cache = form.cache;
     const narrow = long and form.mt2;
-    if (narrow) try T.expectEqual(@as(usize, if (form.whole) 7 else 6), call.id) else try T.expectEqual(if (cache == .bf16) (if (long) @as(usize, 2) else 1) else if (long) @as(usize, 5) else 4, call.id);
+    const w2 = long and form.w2;
+    if (narrow) try T.expectEqual(@as(usize, if (form.whole) 7 else 6), call.id) else if (w2) try T.expectEqual(@as(usize, 8), call.id) else try T.expectEqual(if (cache == .bf16) (if (long) @as(usize, 2) else 1) else if (long) @as(usize, 5) else 4, call.id);
     // Engine: short rows each get a block, long rows pack 64/G rows, chunk is y and KV head is z.
     const tile: usize = if (narrow) 32 / 6 else 64 / 6;
     const groups = (rows + tile - 1) / tile;
     try T.expectEqual([3]u32{ @intCast(if (long) groups else rows), chunks, 4 }, call.grid);
-    try T.expectEqual([3]u32{ if (long and !narrow) 256 else 128, 1, 1 }, call.block);
+    try T.expectEqual([3]u32{ if (long and !narrow and !w2) 256 else 128, 1, 1 }, call.block);
     try T.expectEqual(@as(u32, if (cache == .bf16) 65536 else 0), call.shared);
     try T.expectEqualDeep(Geo{ .hid = 5120, .nk = 16, .nv = 48, .qh = 24, .kvh = 4, .nl = 1 }, call.geo);
     try T.expectEqualSlices(u64, &.{ 0x100000 + first * 24 * 256 * 2, 0x400000, 0x200000 + first * 4, 0x300000 + first * 16, 0, 0, @as(u32, @bitCast(@as(f32, 1.0 / 16.0))) }, call.args[1..8]);
@@ -162,11 +163,11 @@ test "q35 contract host: each-row replacement retains TC paths, offsets and long
     }
 }
 
-test "q35 contract host: MT2 replacement launches the unchanged MT4 baseline" {
+test "q35 contract host: MT2 and w2 replacements launch the unchanged MT4 baseline" {
     defer Trace.deinit();
     var d = driver();
     for (adapter.forms) |form| {
-        if (!form.mt2) continue;
+        if (!form.mt2 and !form.w2) continue;
         for ([_]usize{ 1, 5, 6, 16 }) |rows| {
             Trace.reset();
             var q = try make(&d, form, rows, 32768);
@@ -178,7 +179,7 @@ test "q35 contract host: MT2 replacement launches the unchanged MT4 baseline" {
                 try partial(Trace.calls.items[2 * row], baseline, false, 1, row, 64, q.base[0..3].*);
                 try partial(Trace.calls.items[2 * row + 1], baseline, true, 1, row, 64, q.base[0..3].*);
             }
-            try T.expect(q.form.mt2 and q.form.whole == form.whole);
+            try T.expect(q.form.mt2 == form.mt2 and q.form.w2 == form.w2 and q.form.whole == form.whole);
         }
     }
 }

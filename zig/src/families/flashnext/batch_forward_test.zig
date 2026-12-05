@@ -45,7 +45,7 @@ pub fn check(verify: Verify, keep: Keep) !void {
     const a = arena.allocator();
     mtl.allocator = a;
     var r: fz.Run = .{ .arena = a, .device = .{}, .queue = .{}, .serial = true, .xnew = true, .fused_xsum = true, .skip = 0xff & ~@as(u32, (1 << 2) | (1 << 6)), .argmax_pipe = .{ .name = "argmax" } };
-    const fsr = try @import("fsr_runtime.zig").Runtime.init(&r, "mtp", null, 42);
+    const fsr = try @import("fsr_runtime.zig").Runtime.init(&r, std.testing.io, "mtp", null, 42);
     defer fsr.deinit();
     try site(&r, "qa_embed_rows@embed");
     try site(&r, "qa_ple_lookup@ple");

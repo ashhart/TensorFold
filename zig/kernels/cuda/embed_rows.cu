@@ -2,6 +2,7 @@
 
 #include <cuda_bf16.h>
 #include <stdint.h>
+#include "qwen_bytehinge.cuh"
 
 namespace tf_embed {
 

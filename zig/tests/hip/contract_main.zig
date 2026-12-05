@@ -29,6 +29,7 @@ const argmax_k = @import("contract_argmax.zig");
 const pair_k = @import("contract_relu2_pair.zig");
 const heads_rows_k = @import("contract_heads_rows.zig");
 const dense_k = @import("contract_dense.zig");
+const nvfp4_k = @import("contract_nvfp4.zig");
 const dense12_k = @import("contract_dense_wmma12.zig");
 const silu_k = @import("contract_silu_fuse.zig");
 const gate_k = @import("contract_moe_gate.zig");
@@ -36,6 +37,7 @@ const router_k = @import("contract_router.zig");
 const route_k = @import("contract_route.zig");
 const kit = @import("contract_kit.zig");
 const item_k = @import("contract_wmma_item.zig");
+const affine12_k = @import("contract_affine_wmma12.zig");
 const embed_k = @import("contract_embed.zig");
 const columns_k = @import("contract_columns.zig");
 const vision_k = @import("contract_vision.zig");
@@ -149,7 +151,7 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     }
     var s = try hip.Stream.init(&r);
     defer s.deinit();
-    var l = try hip.Launcher.load(&r, .{}, hip.kernels.images);
+    var l = try hip.Launcher.load(&r, .{ .products = .{ .gfx12 = true } }, hip.kernels.images);
     defer l.unload();
     var ctl = try hip.Module.load(&r, &controls.bytes);
     defer ctl.unload();
@@ -180,6 +182,10 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
     for (&moes, [_]moe_k.Which{ .relu2, .combine, .combine_f32 }) |*m, w| m.* = .init(a, &r, s, &l, w);
     defer for (&moes) |*m| m.deinit();
     for (&moes) |*m| try kernels.append(a, m.kernel());
+    var products: [2]nvfp4_k.Product = undefined;
+    for (&products, std.enums.values(nvfp4_k.Which)) |*p, w| p.* = .init(a, &r, s, &l, w);
+    defer for (&products) |*p| p.deinit();
+    for (&products) |*p| try kernels.append(a, p.kernel());
     var wide = wide_k.Wide.init(a, &r, s, &l);
     defer wide.deinit();
     try kernels.append(a, wide.kernel());
@@ -346,6 +352,19 @@ fn run(a: std.mem.Allocator, io: std.Io) !usize {
         items[item_k.cases.len].planted = try ctl.function(item_k.control.symbol);
         for (&items) |*x| try kernels.append(a, x.kernel());
     }
+    // gfx12's matrix-core affine tiles: each width and block, then their controls (4-bit)
+    const plants = [_]affine12_k.Plant{ .unordered, .stale_sums, .kp_unordered, .kp_stale_sums };
+    var affine12: [affine12_k.cases.len + plants.len]affine12_k.Affine12 = undefined;
+    for (&affine12, 0..) |*x, i| x.* = .init(a, &r, s, &l, if (i < affine12_k.cases.len) i else plants[i - affine12_k.cases.len].case());
+    defer for (&affine12) |*x| x.deinit();
+    const wmma12 = if (hip.Caps.of(arch)) |v| v.matrix == .wmma12 else false;
+    if (wmma12) {
+        for (plants, affine12[affine12_k.cases.len..]) |p, *x| {
+            x.plant = p;
+            x.planted = try ctl.function(p.symbol());
+        }
+        for (&affine12) |*x| try kernels.append(a, x.kernel());
+    } else std.debug.print("N/A  hip affine_wmma12_gemm: not served off gfx12\n", .{});
     var embeds: [4]embed_k.Embed = undefined;
     var nembeds: usize = 0;
     defer for (embeds[0..nembeds]) |*x| x.deinit();

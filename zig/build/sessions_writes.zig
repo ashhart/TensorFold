@@ -2,8 +2,8 @@
 const std = @import("std");
 
 fn testModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
-    const imports: []const std.Build.Module.Import = &.{.{ .name = "sessions", .module = @import("sessions.zig").module(b, target, .ReleaseSafe) }};
-    return b.createModule(.{ .root_source_file = b.path("zig/sessions_writes_test.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = imports });
+    const imports: []const std.Build.Module.Import = &.{.{ .name = "sessions", .module = @import("sessions.zig").module(b, target, .debug) }};
+    return b.createModule(.{ .root_source_file = b.path("zig/sessions_writes_test.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = imports });
 }
 
 pub fn steps(b: *std.Build) void {

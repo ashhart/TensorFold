@@ -8,7 +8,7 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const k3_config = b.createModule(.{
         .root_source_file = b.path("zig/src/families/kimi_k3/config.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
     });
     const config_run = b.addRunArtifact(b.addTest(.{ .root_module = k3_config }));
     step.dependOn(&config_run.step);
@@ -16,7 +16,7 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const checkpoint = b.createModule(.{
         .root_source_file = b.path("zig/src/core/checkpoint_security_test.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
         .link_libc = true,
     });
     const host = b.addRunArtifact(b.addTest(.{ .root_module = checkpoint }));
@@ -25,19 +25,19 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const safetensors = b.createModule(.{
         .root_source_file = b.path("zig/src/core/safetensors.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
     });
     const kimi = b.createModule(.{
         .root_source_file = b.path("zig/src/families/kimi_k3/shard_header.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
         .imports = &.{.{ .name = "safetensors", .module = safetensors }},
     });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = kimi })).step);
     const npy = b.createModule(.{
         .root_source_file = b.path("zig/src/core/npy.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
     });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = npy })).step);
 }

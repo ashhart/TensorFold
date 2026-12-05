@@ -70,7 +70,8 @@ test "tfq3: planRuns merges contiguous KDA q/k/v, MLA q_b+wq_b, and Shared gate/
 
 test {
     _ = tfq3.check; // the file checks' refusal fixtures, also run off macOS by test-glm-tfq3-host
-    _ = @import("glm_tfq3_rows_test.zig"); // the fused KDA input and dense GLU at 1-, 8- and 16-row windows
+    _ = @import("glm_tfq3_rows_test.zig"); // fused KDA input and dense GLU at every width 1..16
+    _ = @import("glm_tfq3_sign_test.zig"); // standalone absolute rows and recorded fused-member sign boundaries
 }
 
 fn nonMoeFile() [32768 + 8192]u8 {
@@ -233,7 +234,7 @@ fn runDense(pipes: *const tfq3.Pipes, queue: anytype, b: [4]mtl.Buffer, y: mtl.B
     while (r0 < rows) : (r0 += batch) {
         const in: affine.Ref = .{ .buf = b[3], .off = @as(usize, r0) * sh.k * 2 };
         const out: affine.Ref = .{ .buf = y, .off = @as(usize, r0) * sh.n * 2 };
-        tfq3.dispatch.dense(pipes, enc, .{ .buf = b[0] }, .{ .buf = b[1] }, .{ .buf = b[2] }, sh.bits, in, out, sh.n, sh.k, batch, sh.k, sh.n, prompt);
+        tfq3.dispatch.dense(pipes, enc, .{ .buf = b[0] }, .{ .buf = b[1] }, .{ .buf = b[2] }, sh.bits, in, out, sh.n, sh.k, batch, sh.k, sh.n, prompt, @splat(0));
     }
     enc.end();
     cb.commit();
@@ -313,7 +314,7 @@ fn writeShard(a: std.mem.Allocator, dir: std.Io.Dir, name: []const u8, tensors: 
 }
 
 /// A one-Mac checkpoint: real-shaped 4/64 embedding and head, TFQ3 tables, one `record` of `rows` x `cols`.
-fn writeCheckpoint(a: std.mem.Allocator, dir: std.Io.Dir, record: []const u8, rows: u32, cols: u32) !void {
+fn writeCheckpoint(a: std.mem.Allocator, dir: std.Io.Dir, record: []const u8, rows: u32, cols: u32, absolute: bool) !void {
     const io = testing.io;
     const V: usize = 154880;
     const D: usize = 4096;
@@ -332,6 +333,10 @@ fn writeCheckpoint(a: std.mem.Allocator, dir: std.Io.Dir, record: []const u8, ro
     var tbl: [16384]u8 = @splat(0);
     std.mem.writeInt(u32, tbl[0..4], tfq3.magic_v3_tables, .little);
     std.mem.writeInt(u32, tbl[4..8], tfq3.format_version, .little);
+    if (absolute) {
+        std.mem.writeInt(u32, tbl[32..36], tfq3.check.row_signs.magic, .little);
+        std.mem.writeInt(u32, tbl[36..40], @backingInt(tfq3.check.row_signs.Encoding.absolute), .little);
+    }
     try dir.writeFile(io, .{ .sub_path = "pw_v3_tables.bin", .data = &tbl });
     // nonmoe.tffpw: records at 128, scales at 16384, weights on the next 16 KiB boundary (a hole past the header)
     const words: u64 = @as(u64, rows) * cols * 4 / 32;
@@ -367,13 +372,17 @@ test "tfq3: a dry load refuses a head record the model cannot read whole, before
     const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const one: tf.glm.config.Config = .{ .run = 0, .mtp = 0 };
     // E329b: a valid 128x128 lm_head record beside real-shaped 4/64 fallback tensors: refused by name, not copied
-    try writeCheckpoint(a, tmp.dir, "lm_head", 128, 128);
+    try writeCheckpoint(a, tmp.dir, "lm_head", 128, 128, false);
     try testing.expectError(error.Tfq3RecordShape, dryLoad(dir, one));
     // control: no head record, the ordinary 4/64 head
-    try writeCheckpoint(a, tmp.dir, "model.language_model.layers.0.mlp.down_proj", 4096, 12288);
+    try writeCheckpoint(a, tmp.dir, "model.language_model.layers.0.mlp.down_proj", 4096, 12288, false);
     try testing.expectEqual(@as(u16, 64), (try dryLoad(dir, one)).group);
-    // the head's own shape: mapped from nonmoe.tffpw, as planned
-    try writeCheckpoint(a, tmp.dir, "lm_head", 154880, 4096);
+    // The same large record without its declaration refuses before planning, including on TP2.
+    try writeCheckpoint(a, tmp.dir, "lm_head", 154880, 4096, false);
+    try testing.expectError(error.AmbiguousTfq3RowSigns, dryLoad(dir, one));
+    try testing.expectError(error.AmbiguousTfq3RowSigns, dryLoad(dir, .{ .run = 0, .mtp = 0, .tp = 2, .tp_rank = 1 }));
+    // The declared head's own shape: mapped from nonmoe.tffpw, as planned.
+    try writeCheckpoint(a, tmp.dir, "lm_head", 154880, 4096, true);
     try testing.expectEqual(@as(u16, 512), (try dryLoad(dir, one)).group);
     // TP2 would read rank 1's half of the head: refused before any plan
     try testing.expectError(error.Tfq3TensorParallel, dryLoad(dir, .{ .run = 0, .mtp = 0, .tp = 2, .tp_rank = 1 }));
@@ -419,7 +428,7 @@ test "tfq3: a stray pw_v3_tables.bin beside a non-TFQ3 checkpoint leaves main's 
     const a = arena.allocator();
     const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const one: tf.glm.config.Config = .{ .run = 0, .mtp = 0 };
-    try writeCheckpoint(a, tmp.dir, "model.language_model.layers.0.mlp.down_proj", 4096, 12288);
+    try writeCheckpoint(a, tmp.dir, "model.language_model.layers.0.mlp.down_proj", 4096, 12288, false);
     try tmp.dir.deleteFile(testing.io, "nonmoe.tffpw"); // no TFQ3 records: the tables file alone is stray
     const stray = try dryState(dir, one);
     try testing.expect(!stray.tfq3); // so engine.zig compiles no TFQ3 pipelines and allocates no TFQ3 scratch

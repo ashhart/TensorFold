@@ -34,7 +34,6 @@ test "Qwen4 admission: every unsupported semantic is refused by name" {
     try changed("attention_bias", .{ .bool = true }, "attention_bias");
     try changed("attn_output_gate", .{ .bool = false }, "attn_output_gate");
     try changed("num_experts", .{ .integer = 512 }, "num_experts");
-    try changed("mtp_num_hidden_layers", .{ .integer = 1 }, "mtp_num_hidden_layers");
     try changed("num_key_value_heads", .{ .integer = 3 }, "num_key_value_heads");
     try changed("indexer_kv_heads", .{ .integer = 2 }, "indexer_kv_heads");
     try changed("indexer_budget", .{ .integer = 7 }, "indexer_budget");
@@ -149,4 +148,74 @@ test "Qwen4 admission: generation stops never replace the text model's lexical E
     try root.put(mem, "text_config", text);
     try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = root }, .{}), &p));
     try std.testing.expectEqualStrings("text_config.eos_token_id", p.name());
+}
+const released = @embedFile("fixtures/released-dense.json");
+test "Qwen4 admission: the released schema has no lexical layers and keeps vision and MTP unread" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, released, &p);
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 0), c.ple_count);
+    try std.testing.expectEqual(@as(usize, 0), c.ngram);
+    try std.testing.expect(c.vision);
+    try std.testing.expectEqual(@as(usize, 1), c.mtp_layers);
+    try std.testing.expectEqual(@as(usize, 4), c.rotary);
+    try std.testing.expectEqual(@as(usize, 2), c.eos[0]);
+}
+fn releasedChanged(edit: []const u8, value: std.json.Value, wanted: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var doc = try std.json.parseFromSliceLeaky(std.json.Value, mem, released, .{});
+    var text = doc.object.get("text_config").?.object;
+    if (std.mem.eql(u8, edit, "mrope_section")) {
+        var rope = text.get("rope_parameters").?.object;
+        try rope.put(mem, edit, value);
+        try text.put(mem, "rope_parameters", .{ .object = rope });
+    } else if (std.mem.eql(u8, edit, "flat")) {
+        try text.put(mem, "vision_config", value);
+        doc = .{ .object = text };
+    } else try text.put(mem, edit, value);
+    if (!std.mem.eql(u8, edit, "flat")) try doc.object.put(mem, "text_config", .{ .object = text });
+    var p: cfg.Problem = .{};
+    const bytes = try std.json.Stringify.valueAlloc(mem, doc, .{});
+    try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, bytes, &p));
+    try std.testing.expectEqualStrings(wanted, p.name());
+}
+test "Qwen4 admission: malformed sections and flat vision refuse by name" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var two: std.json.Array = .init(arena.allocator());
+    for ([_]i64{ 1, 1 }) |w| try two.append(.{ .integer = w });
+    try releasedChanged("mrope_section", .{ .array = two }, "rope_parameters.mrope_section");
+    try releasedChanged("flat", .{ .object = .empty }, "vision_config");
+}
+
+test "Qwen4 packed experts select the routed graph and refuse different router semantics" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const doc = try std.json.parseFromSliceLeaky(std.json.Value, mem, tiny, .{});
+    var object = doc.object;
+    try object.put(mem, "model_type", .{ .string = "qwen4_moe" });
+    _ = object.swapRemove("intermediate_size");
+    const fields = [_][]const u8{ "num_experts", "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size" };
+    for (fields, [_]i64{ 256, 8, 512, 512 }) |key, value| try object.put(mem, key, .{ .integer = value });
+    var problem: cfg.Problem = .{};
+    const json = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = object }, .{});
+    var c = try cfg.parse(a, json, &problem);
+    defer c.deinit();
+    const graph = @import("graph.zig");
+    var layout: [2]graph.Layer = undefined;
+    for (try graph.layers(&c, &layout)) |l| try std.testing.expect(l.feed_forward == .routed);
+    _ = try graph.geometry(&c, &layout);
+    try std.testing.expectEqual(@as(usize, 512), c.intermediate);
+    try object.put(mem, "shared_expert_intermediate_size", .{ .integer = 1024 });
+    const unequal = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = object }, .{});
+    try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, unequal, &problem));
+    try std.testing.expectEqualStrings("shared_expert_intermediate_size", problem.name());
+    try object.put(mem, "shared_expert_intermediate_size", .{ .integer = 512 });
+    try object.put(mem, "norm_topk_prob", .{ .bool = false });
+    const altered = try std.json.Stringify.valueAlloc(mem, std.json.Value{ .object = object }, .{});
+    try std.testing.expectError(error.UnsupportedQwen4, cfg.parse(a, altered, &problem));
+    try std.testing.expectEqualStrings("norm_topk_prob", problem.name());
 }

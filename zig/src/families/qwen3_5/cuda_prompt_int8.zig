@@ -14,8 +14,12 @@ pub const State = struct {
     fell: u32 = 0, // this prompt chunk's projections that took bf16 (a non-finite input or a group's scale overflow)
     fallbacks: u64 = 0, // prompt chunks with any such projection
 
-    pub fn resolve(s: *State, m: cuda.Module) !void {
+    /// TF_QWEN_INT8_TILES lets a projection take a tile smaller than 128 x 128 on a card of `sms` multiprocessors.
+    pub fn resolve(s: *State, m: cuda.Module, sms: usize) !void {
         s.kernels = try cuda.w4a8.Kernels.resolve(m);
+        const env = @import("sys").environment;
+        s.kernels.smaller_tiles = env.value(bool, "TF_QWEN_INT8_TILES", @import("profile").lookup("TF_QWEN_INT8_TILES"), false) catch false;
+        s.kernels.sms = sms;
     }
 
     /// Enable prompt INT8; reserve its row workspace during the next startup warmup.
@@ -87,7 +91,13 @@ pub fn Allocation(comptime Engine: type) type {
         pub fn create(gpa: std.mem.Allocator) !*Engine {
             const e = try gpa.create(Engine);
             e.* = undefined;
-            e.int8 = .{};
+            // every declared default (create applies none); the caller sets the rest
+            const info = @typeInfo(Engine).@"struct";
+            inline for (info.field_names, info.field_types, info.field_attrs) |name, T, attrs| {
+                if (!attrs.@"comptime") if (attrs.defaultValue(T)) |v| {
+                    @field(e, name) = v;
+                };
+            }
             return e;
         }
     };

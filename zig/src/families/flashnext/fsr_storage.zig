@@ -9,6 +9,8 @@ const core = struct {
     const rows = @import("../../core/fsr/rows.zig");
 };
 const layout = @import("fsr_layout.zig");
+const host_pool = @import("host_pool.zig");
+const ple_read = @import("fsr_ple_read.zig");
 pub const Source = struct {
     files: []const core.file.File,
     pub fn fileSize(s: Source, which: usize) !u64 {
@@ -75,11 +77,12 @@ pub const Pool = struct {
 
 pub const Ple = struct {
     table: core.rows.Table,
+    pool: *host_pool.Pool,
     buffers: [3]fz.Buf,
     starts: fz.Buf,
     ids: fz.Buf,
 
-    pub fn init(r: *fz.Run, b: *Builder, width: ?[2]usize) !Ple {
+    pub fn init(r: *fz.Run, io: std.Io, b: *Builder, width: ?[2]usize) !Ple {
         const w = width orelse .{ 6, 32 };
         const shards = try core.catalog.ple(r.arena, b, r.ngram, 128, 160, w[0], w[1]);
         const maximum = fz.PMAX * 16;
@@ -90,8 +93,11 @@ pub const Ple = struct {
             buffer.* = .{ .b = try @import("fsr_buffer.zig").allocate(r, n) };
             slab.* = buffer.b.contents()[0..n];
         }
+        const pool = try host_pool.Pool.create(r.arena, io);
+        errdefer pool.destroy();
         return .{
             .table = try core.rows.Table.init(r.arena, shards, maximum, slabs),
+            .pool = pool,
             .buffers = buffers,
             .starts = .{ .b = try r.buffer(8 * 4) },
             .ids = .{ .b = try r.buffer(maximum * 4) },
@@ -101,7 +107,7 @@ pub const Ple = struct {
     /// The existing lookup kernel still executes its original code and all original rounding operations.
     pub fn gather(p: *Ple, source: Source, ids: fz.Buf, rows: usize) ![2 + 3 * fz.GROUPS]fz.Buf {
         const raw = @as([*]const u32, @ptrCast(@alignCast(ids.b.contents() + ids.off)))[0 .. rows * 16];
-        try p.table.gather(source, raw);
+        try p.table.gather(ple_read.Parallel(Source){ .source = source, .pool = p.pool }, raw);
         @memcpy(p.ids.b.slice(u32, rows * 16), p.table.inverse[0 .. rows * 16]);
         var tabs: [2 + 3 * fz.GROUPS]fz.Buf = undefined;
         tabs[0] = p.ids;
@@ -110,6 +116,11 @@ pub const Ple = struct {
             tabs[2 + 3 * g + i] = p.buffers[i];
         };
         return tabs;
+    }
+
+    pub fn deinit(p: *Ple) void {
+        p.table.deinit();
+        p.pool.destroy();
     }
 };
 

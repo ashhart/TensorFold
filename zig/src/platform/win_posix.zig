@@ -81,6 +81,7 @@ const ws = struct {
     extern "ws2_32" fn connect(s: isize, addr: *const anyopaque, len: c_int) callconv(.winapi) c_int;
     extern "ws2_32" fn accept(s: isize, addr: ?*anyopaque, len: ?*c_int) callconv(.winapi) isize;
     extern "ws2_32" fn getsockname(s: isize, addr: *anyopaque, len: *c_int) callconv(.winapi) c_int;
+    extern "ws2_32" fn getpeername(s: isize, addr: *anyopaque, len: *c_int) callconv(.winapi) c_int;
     extern "ws2_32" fn setsockopt(s: isize, level: c_int, opt: c_int, val: [*]const u8, len: c_int) callconv(.winapi) c_int;
     extern "ws2_32" fn shutdown(s: isize, how: c_int) callconv(.winapi) c_int;
     extern "ws2_32" fn closesocket(s: isize) callconv(.winapi) c_int;
@@ -155,6 +156,9 @@ pub const system = struct {
     }
     pub fn getsockname(fd: socket_t, addr: *anyopaque, len: *socklen_t) c_int {
         return if (ws.getsockname(fd, addr, len) != 0) failed() else 0;
+    }
+    pub fn getpeername(fd: socket_t, addr: *anyopaque, len: *socklen_t) c_int {
+        return if (ws.getpeername(fd, addr, len) != 0) failed() else 0;
     }
     pub fn shutdown(fd: socket_t, how: i32) c_int {
         return if (ws.shutdown(fd, how) != 0) failed() else 0;
@@ -235,12 +239,15 @@ pub fn read(fd: socket_t, buf: []u8) error{ ConnectionResetByPeer, WouldBlock }!
 
 // ---- processes ----
 
+pub const pid_t = ?std.process.Child.Id;
+
 extern "kernel32" fn TerminateProcess(process: *anyopaque, code: c_uint) callconv(.winapi) c_int;
 
 /// kill for a spawned child's handle: TERM ends it with exit code 1; HUP and the rest have no Windows equivalent.
-pub fn kill(process: std.os.windows.HANDLE, sig: SIG) error{ Unsupported, Unexpected }!void {
+pub fn kill(process: pid_t, sig: SIG) error{ Unsupported, Unexpected }!void {
     if (sig != .TERM) return error.Unsupported;
-    if (TerminateProcess(process, 1) == 0) return error.Unexpected;
+    const handle = process orelse return error.Unexpected;
+    if (TerminateProcess(handle, 1) == 0) return error.Unexpected;
 }
 
 // ---- signals: console control events ----
@@ -270,17 +277,23 @@ pub fn sigemptyset() sigset_t {
 var on_int: ?Handler = null;
 var on_term: ?Handler = null;
 var console_hooked = std.atomic.Value(bool).init(false);
+threadlocal var return_int_to_default = false;
 
 extern "kernel32" fn SetConsoleCtrlHandler(routine: ?*const fn (u32) callconv(.winapi) c_int, add: c_int) callconv(.winapi) c_int;
 
 /// Ctrl+C and Ctrl+Break are SIGINT; closing the console, logoff and shutdown are SIGTERM.
-fn consoleEvent(kind: u32) callconv(.winapi) c_int {
+pub fn consoleEvent(kind: u32) callconv(.winapi) c_int {
     const h = switch (kind) {
         0, 1 => on_int,
         else => on_term,
     } orelse return 0;
     if (h == SIG.IGN.?) return 1;
-    h(if (kind <= 1) .INT else .TERM);
+    const sig: SIG = if (kind <= 1) .INT else .TERM;
+    h(sig);
+    if (sig == .INT and return_int_to_default) {
+        return_int_to_default = false;
+        return 0; // The second benchmark Ctrl-C returns to the restored OS default.
+    }
     return 1;
 }
 
@@ -291,6 +304,11 @@ pub fn raise(sig: SIG) error{Unexpected}!void {
         .TERM => 2,
         else => return error.Unexpected,
     });
+}
+
+/// Marks only this console callback's second INT for a return to the OS default.
+pub fn returnIntToDefault() void {
+    return_int_to_default = true;
 }
 
 /// SIGINT and SIGTERM through console events; Windows has no SIGHUP or SIGPIPE (a closed socket fails the send).

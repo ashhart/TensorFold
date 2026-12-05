@@ -1,6 +1,7 @@
 //! Host-only Mini window, ring, tau and dispatch/ABI checks; no Metal import.
 const std = @import("std");
 const p = @import("attention_plan.zig");
+const rb = @import("relbias_plan.zig");
 const t = std.testing;
 
 fn tau(pos: usize) f64 {
@@ -17,6 +18,8 @@ test "inkling2 metal ABI matches the shaders" {
     try t.expectEqual(@as(usize, 24), @offsetOf(p.BatchedSeg, "p0"));
     try t.expectEqual(@as(usize, 28), @offsetOf(p.BatchedSeg, "ring"));
     try t.expectEqual(@as(usize, 36), @sizeOf(p.PrepArgs));
+    try t.expectEqual(@as(usize, 8), @sizeOf(rb.Args));
+    try t.expectEqual(@as(u32, 245761), rb.default_min_context);
     try t.expectEqual(@as(usize, 24), @sizeOf(p.MergeArgs));
     try t.expectEqual(@as(usize, 28), @sizeOf(p.PromptArgs));
     try t.expectEqual(@as(u32, 24), (p.Rows{ .rows = 1, .last_pos = 0 }).heads);
@@ -74,6 +77,27 @@ test "inkling2 metal decode and prompt dispatch geometry" {
     const prompt = try p.attend(.{ .rows = 130, .last_pos = 20000 }, gl, 2, 130 * 24 * 2);
     try t.expectEqual(p.Path.prompt, prompt.path);
     try t.expectEqual([3]u32{ 4, 8, 2 }, prompt.grid); // ceil(130 * 3 / 128)
+    const sl256 = p.Layer.sliding(1024, 256);
+    const s1 = try p.attend(.{ .rows = 1, .last_pos = 1024 }, sl, 5, 0);
+    try t.expectEqual(p.Path.decode, s1.path);
+    const sp2 = try p.attend(.{ .rows = 2, .last_pos = 1024 }, sl, 5, 0);
+    try t.expectEqual(p.Path.sliding_prompt, sp2.path);
+    try t.expectEqual([3]u32{ 1, 8, 5 }, sp2.grid);
+    try t.expectEqual(@as(u32, 0), sp2.c0);
+    try t.expectEqual(@as(u32, 256), sp2.threads);
+    const sp8 = try p.attend(.{ .rows = 8, .last_pos = 1024 }, sl, 5, 0);
+    try t.expectEqual(p.Path.sliding_prompt, sp8.path);
+    try t.expectEqual([3]u32{ 4, 8, 5 }, sp8.grid);
+    try t.expectEqual(@as(u32, 0), sp8.c0);
+    try t.expectEqual(@as(u32, 256), sp8.threads);
+    const sp256 = try p.attend(.{ .rows = 256, .last_pos = 2255 }, sl256, 5, 0);
+    try t.expectEqual(p.Path.sliding_prompt, sp256.path);
+    try t.expectEqual([3]u32{ 128, 8, 6 }, sp256.grid);
+    try t.expectEqual(@as(u32, 3), sp256.c0);
+    const sp_short = try p.attend(.{ .rows = 64, .last_pos = 500 }, p.Layer.sliding(1024, 64), 5, 0);
+    try t.expectEqual(p.Path.sliding_prompt, sp_short.path);
+    try t.expectEqual([3]u32{ 32, 8, 2 }, sp_short.grid);
+    try t.expectEqual(@as(u32, 0), sp_short.c0);
 }
 
 test "inkling2 metal GQA 3:1 guard, activeChunks, and batched segment planning" {
@@ -135,4 +159,18 @@ test "inkling2 metal GQA 3:1 guard, activeChunks, and batched segment planning" 
     try t.expectEqual(@as(u32, 2), gl_b.max_chunks);
     try t.expect(gl_b.tau);
     try t.expectEqual([3]u32{ 24, 2, 1 }, gl_b.grid);
+}
+
+test "inkling2 metal a prompt-kernel layer's tiles never cross its ring's wrap" {
+    var capacity: u32 = 1;
+    while (capacity <= 1 << 20) : (capacity = capacity * 3 / 2 + 7) {
+        const l = p.Layer.global(capacity);
+        try t.expect(p.tilesStayInRing(l));
+        try t.expect(l.ring >= capacity);
+        const r = p.Rows{ .rows = 256, .last_pos = capacity - 1 };
+        const stride = p.slotsFor(l, capacity);
+        if (p.usePrompt(r, l, stride, 0)) _ = try p.attend(r, l, stride, 0);
+    }
+    for ([_]u32{ 1, 16, 256, 1024 }) |rows| try t.expect(p.tilesStayInRing(p.Layer.sliding(1024, rows)));
+    try t.expect(!p.tilesStayInRing(.{ .window = 0, .ring = 1000, .chunk = p.global_chunk, .tau = true }));
 }

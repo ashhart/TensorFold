@@ -15,6 +15,7 @@ pub const In = union(enum) {
     bf16: u64,
     split: struct { qkv: cuda.qmmf.Weight, rest: u64 }, // MXFP8 [q | k | v] for the lane (FP4-Local's), bf16 the rest
     tfq3_split: struct { q: cuda.tfq3.DenseWeight, k: cuda.tfq3.DenseWeight, v: cuda.tfq3.DenseWeight, rest: u64 },
+    tfq5_split: struct { q: cuda.tfq5.DenseWeight, k: cuda.tfq5.DenseWeight, v: cuda.tfq5.DenseWeight, rest: u64 },
 };
 
 /// One KDA layer, `heads` heads: its input projection, f_b, g_b, o (bf16 or MXFP8), the chain's taps and norm.
@@ -122,9 +123,24 @@ pub fn project(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
         .tfq3_split => |sp| {
             const tk = set.tfq3 orelse return error.FormatNotLoaded;
             const one = rows == 1;
-            try tk.dense(stream, sp.q, x, x_stride, s.p, w, rows, false);
-            try tk.dense(stream, sp.k, x, x_stride, s.p + n * 2, w, rows, false);
-            try tk.dense(stream, sp.v, x, x_stride, s.p + 2 * n * 2, w, rows, false);
+            if (set.prompt and rows > 16) {
+                try tk.densePrompt(stream, sp.q, x, x_stride, s.p, w, rows, false);
+                try tk.densePrompt(stream, sp.k, x, x_stride, s.p + n * 2, w, rows, false);
+                try tk.densePrompt(stream, sp.v, x, x_stride, s.p + 2 * n * 2, w, rows, false);
+            } else {
+                try tk.dense(stream, sp.q, x, x_stride, s.p, w, rows, false);
+                try tk.dense(stream, sp.k, x, x_stride, s.p + n * 2, w, rows, false);
+                try tk.dense(stream, sp.v, x, x_stride, s.p + 2 * n * 2, w, rows, false);
+            }
+            try b16.matmul(selected, stream, x, x_stride, sp.rest, if (one) s.p + fa * 2 else s.tmp, s.mm_part, rows, w - fa, l.dims, false);
+            if (!one) try columns(set, stream, s.tmp, w - fa, s.p + fa * 2, w, rows);
+        },
+        .tfq5_split => |sp| {
+            const tk = set.tfq5 orelse return error.FormatNotLoaded;
+            const one = rows == 1;
+            try tk.dense(stream, sp.q, x, x_stride, s.p, w, rows, false, false, set.tfq5_prefill);
+            try tk.dense(stream, sp.k, x, x_stride, s.p + n * 2, w, rows, false, false, set.tfq5_prefill);
+            try tk.dense(stream, sp.v, x, x_stride, s.p + 2 * n * 2, w, rows, false, false, set.tfq5_prefill);
             try b16.matmul(selected, stream, x, x_stride, sp.rest, if (one) s.p + fa * 2 else s.tmp, s.mm_part, rows, w - fa, l.dims, false);
             if (!one) try columns(set, stream, s.tmp, w - fa, s.p + fa * 2, w, rows);
         },

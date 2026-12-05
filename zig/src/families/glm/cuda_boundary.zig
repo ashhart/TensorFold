@@ -36,3 +36,22 @@ pub fn resolve(f: *const Forward, rows: usize) !void {
 test "GLM owes a rank_fold over its tensor group" {
     try std.testing.expectEqual(contract.Contract.rank_fold, owes.contract);
 }
+
+/// True when the gather completed the identical post in its tail; otherwise the caller runs its old post.
+pub fn resolvePost(f: *const Forward, rows: usize) !bool {
+    if (f.ranks.len == 1 and !f.ranks[0].b.prefill and rows <= 32) switch (f.exchange) {
+        .local => {},
+        .nccl => |n| if (n.gather_post) |g| {
+            const r = f.ranks[0];
+            const c = &r.w.config;
+            if (c.dsa or c.hc == 4) {
+                const bytes = rows * c.hidden * 4;
+                const stamp = prof_mod.span(f.prof, f.stream, .all_gather);
+                defer stamp.end();
+                if (try g.gatherPost(f.stream.handle, r.b.gathered + r.w.share.rank * bytes, r.b.gathered, .{ .x = r.b.x, .out = r.b.x, .post = r.b.post, .comb = r.b.comb, .rows = rows, .dims = c.hidden, .hc = !c.dsa })) return true;
+            }
+        },
+    };
+    try resolve(f, rows);
+    return false;
+}

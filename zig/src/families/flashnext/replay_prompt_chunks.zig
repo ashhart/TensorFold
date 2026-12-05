@@ -41,7 +41,7 @@ pub fn classes(p: *Prompt, m: *Model, rows: usize) !void {
     for (names, 0..) |name, which| {
         const cb = r.queue.commandBuffer();
         r.begin(cb, if (r.serial) .serial else .concurrent);
-        errdefer if (r.fsr != null) r.abort();
+        errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
         for (0..48) |_| {
             switch (which) {
                 0 => {
@@ -164,6 +164,8 @@ pub fn chunkMarked(ps: []const *Prompt, m: *Model, gpa: std.mem.Allocator, token
     if (marks.len > MARKS or (marks.len > 0 and m.marks == null)) return error.Marks;
     if (N == 0 or N > segments.MAX) return error.Segments;
     const r = ps[0].r;
+    if (r.tp) |t| try t.sync.check();
+    if (r.tp != null and r.tp.?.sync.event != null and N != 1) return error.TpSyncSegmentsUnsupported;
     const n = tokens.len;
     if (n < N or n > N * PMAX) return error.ChunkSize;
     const a = m.state;
@@ -189,7 +191,9 @@ pub fn chunkMarked(ps: []const *Prompt, m: *Model, gpa: std.mem.Allocator, token
     const cin_old = m.ple.cin.b.contents()[m.ple.cin.off..];
     @memcpy(ps[0].b.cin.b.contents()[0 .. PLE_TAIL * WIDE * 2], cin_old[0 .. PLE_TAIL * WIDE * 2]);
     var hooks: Hooks = .{ .m = m, .segs = segs[0..N] };
-    if (r.fsr != null) try @import("fsr_prompt.zig").run(m, segs[0..N]) else m.gpu_seconds += try segments.run(r.device, queues[0..N], LAYERS, if (r.serial) .serial else .concurrent, &hooks);
+    if (r.tp != null and r.tp.?.sync.event != null) {
+        m.gpu_seconds += try @import("tp_sync_prompt.zig").run(r, &hooks, LAYERS);
+    } else if (r.fsr != null) try @import("fsr_prompt.zig").run(m, segs[0..N]) else m.gpu_seconds += try segments.run(r.device, queues[0..N], LAYERS, if (r.serial) .serial else .concurrent, &hooks);
     if (ps[0].wide) |wd| try wd.check(); // a weight the load left out of the width table fails the pass
     const sl = &segs[N - 1];
     m.state = if (N % 2 == 0) a else 1 - a; // each segment flipped it once
@@ -202,6 +206,7 @@ pub fn chunkMarked(ps: []const *Prompt, m: *Model, gpa: std.mem.Allocator, token
 
 pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const u32, tp: *Tp2, marks: []const u32) !u32 {
     const r = p.r;
+    if (r.tp) |t| try t.sync.check();
     const n = tokens.len;
     if (n < 2 or n > 2 * PMAX) return error.ChunkSize;
     if (marks.len > MARKS or (marks.len > 0 and m.marks == null)) return error.Marks;
@@ -224,7 +229,7 @@ pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const 
     if (k == 0) @memcpy(p.b.cin.b.contents()[0 .. PLE_TAIL * WIDE * 2], cin_old[0 .. PLE_TAIL * WIDE * 2]);
     var hooks: Hooks = .{ .m = m, .segs = &segs, .pair = &pr };
     if (tp.trace) std.debug.print("TP rank{d} chunk {d}: rows {d} at {d} (pos {d}), state slot {d}\n", .{ k, pr.call, rows, at, m.pos + at, a });
-    m.gpu_seconds += try segments.run(r.device, &.{r.queue}, LAYERS, if (r.serial) .serial else .concurrent, &hooks);
+    m.gpu_seconds += if (tp.sync.event != null) try @import("tp_sync_prompt.zig").run(r, &hooks, LAYERS) else try segments.run(r.device, &.{r.queue}, LAYERS, if (r.serial) .serial else .concurrent, &hooks);
     if (tp.trace) std.debug.print("TP rank{d} chunk {d}: GPU done, gave_up {d}\n", .{ k, pr.call, tp.gaveUp() });
     const t = &m.t;
     var pick: u32 = undefined;
@@ -260,7 +265,7 @@ pub fn chunkPair(p: *Prompt, m: *Model, gpa: std.mem.Allocator, tokens: []const 
         const pos1 = m.pos + rows0;
         const cb = r.queue.commandBuffer();
         r.begin(cb, if (r.serial) .serial else .concurrent);
-        errdefer if (r.fsr != null) r.abort();
+        errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
         for (0..LAYERS) |i| {
             const L = &m.layers[i];
             const slot = tpm.layerSlot(i);
@@ -307,7 +312,7 @@ pub fn pairMtp(p: *Prompt, m: *Model, tp: *Tp2, mine: [2]usize, theirs: [2]usize
     const w = tp.window();
     const cb = r.queue.commandBuffer();
     r.begin(cb, if (r.serial) .serial else .concurrent);
-    errdefer if (r.fsr != null) r.abort();
+    errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
     for (0..2) |hd| {
         p.copyWords(.{ .b = w, .off = tpm.MTP + hd * tpm.KV_HEAD }, .{ .b = h.keys.b, .off = h.keys.off + (hd * m.cap + theirs[0]) * 512 }, theirs[1] * 128);
         p.copyWords(.{ .b = w, .off = tpm.MTP + (2 + hd) * tpm.KV_HEAD }, .{ .b = h.vals.b, .off = h.vals.off + (hd * m.cap + theirs[0]) * 512 }, theirs[1] * 128);
@@ -331,7 +336,7 @@ pub fn mtpKeys(p: *Prompt, m: *Model, start: usize, nexts: []const u32, streams:
     b.n_add.b.slice(u32, 1)[0] = @intCast(n * WIDE);
     const cb = r.queue.commandBuffer();
     r.begin(cb, if (r.serial) .serial else .concurrent);
-    errdefer if (r.fsr != null) r.abort();
+    errdefer if (r.fsr != null or (r.tp != null and r.tp.?.sync.event != null)) r.abort();
     var ce: [2]variants.Const = undefined;
     try r.callRows("mtp:qa_embed_rows@embed", n, &.{ b.mids, m.embed[0], m.embed[1], m.embed[2] }, &.{b.emb}, try variants.oneRow(r, "mtp:qa_embed_rows@embed", variants.width(&ce, "BITS", "GS", m.embed_w)));
     try r.callRows("mtp:q4_rms_rows@mtp.enorm", n, &.{ b.emb, h.enorm, t.eps }, &.{b.branch}, null);

@@ -62,12 +62,18 @@ pub const Text = struct {
         t.arena = .init(gpa);
         errdefer t.arena.deinit();
         const a = t.arena.allocator();
-        const n = text_files.len + @intFromBool(override != null);
+        const release = try @import("qwen4_release_assets.zig").witnessFiles(a, io, dir);
+        const extra = if (release != null) release.?.labels.len else 0;
+        const n = text_files.len + extra + @intFromBool(override != null);
         const labels = try a.alloc([]const u8, n);
         const paths = try a.alloc([]const u8, n);
         for (text_files, 0..) |name, i| {
             labels[i] = name;
             paths[i] = try std.fs.path.join(a, &.{ dir, name });
+        }
+        if (release) |r| {
+            @memcpy(labels[text_files.len..][0..extra], &r.labels);
+            @memcpy(paths[text_files.len..][0..extra], &r.paths);
         }
         if (override) |path| {
             labels[n - 1] = "--chat-template";
@@ -129,6 +135,7 @@ pub fn preparation(a: Allocator, config: Config, text: model_text.Text) ![32]u8 
         field(&h, if (v) |x| try json.stringify(a, x, .{}) else "none");
     field(&h, text.templateSource());
     field(&h, std.mem.sliceAsBytes(text.eosIds()));
+    if (config.confidential) field(&h, "confidential"); // only when on, so every digest without it stays the same
     return h.finalResult();
 }
 

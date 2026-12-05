@@ -7,6 +7,8 @@
 #include "tiles/matrix_gemm.hpp"
 #include "quant/mlx_tiles.hpp"
 #include "quant/dense_tiles.hpp"
+#include "quant/nvfp4_tiles.hpp"
+#include "quant/fp8_tiles.hpp"  // ModelOpt FP8 and NVFP4 products, each a 64-row tile and a 16-row decode block
 
 namespace tf {
 namespace rocm {
@@ -369,7 +371,11 @@ using Dot = DotF16;
     TF_STREAM(BITS, 4, 2) TF_STREAM(BITS, 4, 4)                                               \
     TF_WMMA(BITS)                                                                             \
     template __global__ void affine_wmma_item<BITS, 4>(Affine);                               \
-    template __global__ void affine_wmma_skew<BITS>(Affine);
+    template __global__ void affine_wmma_skew<BITS>(Affine);                                  \
+    template __global__ void affine_wmma12_gemm<BITS>(Affine);                                 \
+    template __global__ void affine_wmma12_rows<BITS, 64>(Affine);                             \
+    template __global__ void affine_wmma12_rows<BITS, 32>(Affine);                             \
+    template __global__ void affine_wmma12_kp<BITS, W12AffineKp::W, W12AffineKp::TN>(Affine);
 
 TF_TILES(2)
 TF_TILES(3)

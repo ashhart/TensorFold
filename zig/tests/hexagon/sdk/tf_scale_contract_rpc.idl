@@ -1,0 +1,6 @@
+#include "remote.idl"
+
+interface tf_scale_contract_rpc : remote_handle64 {
+    long run(in sequence<float> input, rout sequence<float> output,
+             in float scale, in long variant, in long fault);
+};

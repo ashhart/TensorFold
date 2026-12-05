@@ -4,34 +4,21 @@ const mtl = @import("metal");
 const tf = @import("tensorfold");
 const contract = @import("contract");
 const sources = @import("kernel_sources");
+const limit_sources = @import("metal_limits_sources.zig");
 const topk_text = tf.bf16_topk_gpu.source;
-const rig_ = @import("rig.zig");
 
 const limits = contract.limits;
 const registry = contract.registry;
 
+const launch_helpers = @import("metal_launch_helpers.zig");
+
 /// A registered pipeline's declaration, function, source here and pre-M5 source (empty: the loader has none).
-pub const Launch = struct { decl: limits.MetalLaunch, function: []const u8, here: []const u8, pre_m5: []const u8 };
-
-/// The pre-M5 text of a source that includes nax.h (frags.source's branch for GPUs without tensor units).
-fn preM5(a: std.mem.Allocator, head: []const u8, text: []const u8) ![]u8 {
-    const body = try std.mem.replaceOwned(u8, a, text, "#include \"../nax.h\"", sources.nax);
-    defer a.free(body);
-    return std.mem.concat(a, u8, &.{ head, "#define TF_SIMD_FRAGS 1\n", body });
-}
-
-/// A Bolt op's source: a norm by its key beside Lightning's, else the engine's prefill op file its label names.
-fn boltSource(name: []const u8) ![]const u8 {
-    const in = std.mem.indexOf;
-    if (in(u8, name, " norm ") != null) {
-        const key = if (in(u8, name, " group norm ") != null) "group_norm_xs_bolt_16" else if (in(u8, name, "add_norm_moe") != null) "add_norm_moe_xs_bolt" else "add_norm_xs_bolt";
-        for (sources.nemotron.all) |k| if (std.mem.eql(u8, k.key, key)) return k.source;
-        return error.UnknownLaunch;
-    }
-    const file = if (in(u8, name, " gemv ") != null) "gemv_ops" else if (in(u8, name, " combine ") != null) "elementwise" else if (in(u8, name, " route ") != null) "route" else return error.UnknownLaunch;
-    for (sources.prefill) |f| if (std.mem.eql(u8, f.name, file)) return f.text;
-    return error.UnknownLaunch;
-}
+pub const Launch = launch_helpers.Launch;
+const preM5 = launch_helpers.preM5;
+const boltSource = launch_helpers.boltSource;
+const attentionLaunch = launch_helpers.attentionLaunch;
+const pagedLaunch = launch_helpers.pagedLaunch;
+pub const onThisGpu = launch_helpers.onThisGpu;
 
 /// Each registration's function is its label's last word; the label's words say which source it compiles.
 pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch) !Launch {
@@ -42,11 +29,17 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch)
 pub fn requireMapped(d: limits.MetalLaunch) !void {
     _ = try resolve(undefined, undefined, d, false);
 }
-
 /// Only launches the loader can build on this device enter the limits compiler; declarations are checked first.
 pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
     if (std.mem.eql(u8, d.name, "metal inkling2 vision ik2_gemm_bf16_nt_rows")) return !device.tensorUnits();
-    if (std.mem.startsWith(u8, d.name, "qwen27 prompt ")) return device.tensorUnits() == (std.mem.indexOf(u8, d.name, " m5 ") != null);
+    if (std.mem.startsWith(u8, d.name, "q27 cache ")) return device.tensorUnits();
+    if (std.mem.startsWith(u8, d.name, "qwen27 prompt ")) {
+        const units = std.mem.indexOf(u8, d.name, " m5 ") != null or std.mem.indexOf(u8, d.name, " tensor ") != null;
+        if (std.mem.indexOf(u8, d.name, " tensor ") != null and units) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+        return device.tensorUnits() == units;
+    }
+    if (std.mem.startsWith(u8, d.name, "q27 stack qk ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (std.mem.startsWith(u8, d.name, "q27 out sums ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "lfm2 masked prompt "))
         return @import("metal_support.zig").tensor(tf.lfm2_moe.source.optionalAvailable(device), d.name);
     if (std.mem.startsWith(u8, d.name, "hy4 units "))
@@ -60,6 +53,11 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
 
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+    if (std.mem.startsWith(u8, d.name, "q27 cache ") or std.mem.startsWith(u8, d.name, "q27 stack ") or std.mem.startsWith(u8, d.name, "q27 qk ") or std.mem.startsWith(u8, d.name, "q27 mixed ")) {
+        if (!assemble) return undefined;
+        const resolved = try @import("metal_q27_limits.zig").resolve(a, device, d.name, d.offline);
+        return .{ .decl = d, .function = fun, .here = resolved.here, .pre_m5 = resolved.pre_m5 };
+    }
     var text: []const u8 = undefined;
     var head: []const u8 = "";
     var frags = false;
@@ -69,11 +67,12 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "qwen27 prompt ")) {
         if (!assemble) return undefined;
-        const units = std.mem.indexOf(u8, d.name, " m5 ") != null;
+        const causal = std.mem.indexOf(u8, d.name, " tensor ") != null;
+        const units = std.mem.indexOf(u8, d.name, " m5 ") != null or causal;
         const paged = std.mem.indexOf(u8, d.name, " paged ") != null;
         const form = for (@import("contract").q27_prompt.forms) |f| {
             if (std.mem.indexOf(u8, d.name, f.tag) != null) break f;
-        } else return error.UnknownLaunch;
+        } else if (causal) @import("contract").q27_prompt.forms[0] else return error.UnknownLaunch;
         const text_here = try tf.qwen27.simd_attention.grouped(a, units, true, form.group, form.kv_heads, paged);
         return .{ .decl = d, .function = fun, .here = text_here, .pre_m5 = if (units) "" else text_here };
     }
@@ -190,8 +189,9 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "flashnext penalties ")) {
         if (!assemble) return undefined;
-        text = tf.metal_penalties.source;
-    } else if (std.mem.startsWith(u8, d.name, "flashnext FSR ")) {
+        return .{ .decl = d, .function = fun, .here = tf.metal_penalties.source, .pre_m5 = tf.metal_penalties.source };
+    }
+    if (std.mem.startsWith(u8, d.name, "flashnext FSR ")) {
         if (!assemble) return undefined;
         const fsr = try tf.flashnext_fsr_contract.source(a, fun);
         const pre = if (fsr.fragments) try preM5(a, "", fsr.text) else fsr.text;
@@ -221,103 +221,8 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const t = try @import("metal_flint.zig").limitsText(a, device, d.name);
         return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
     }
-    if (std.mem.startsWith(u8, d.name, "metal inkling2 vision ")) {
-        if (!assemble) return undefined;
-        const raw = @import("inkling2_metal").vision;
-        return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, raw), .pre_m5 = try preM5(a, "", raw) };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark ")) {
-        if (!assemble) return undefined;
-        const m = @import("inkling2_metal");
-        const here = if (device.tensorUnits()) m.inkling2_dspark else m.inkling2_dspark_pre_m5;
-        return .{ .decl = d, .function = fun, .here = here, .pre_m5 = m.inkling2_dspark_pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal inkling2 ")) {
-        if (!assemble) return undefined;
-        const body = if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark "))
-            @import("inkling2_metal").inkling2_dspark
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 runtime "))
-            @import("inkling2_metal").runtime
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 tree "))
-            @import("inkling2_metal").tree
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 loop "))
-            @import("inkling2_metal").loop
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 experts "))
-            @import("inkling2_metal").experts
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma tf_ink2_dense"))
-            @import("inkling2_metal").dense_mma
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 dense "))
-            @import("inkling2_metal").dense_tiled
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma tf_inkling2_loop"))
-            @import("inkling2_metal").loop_mma
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma "))
-            @import("inkling2_metal").experts_mma
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 glue "))
-            @import("inkling2_metal").glue
-        else if (std.mem.startsWith(u8, d.name, "metal inkling2 prompt "))
-            @import("inkling2_metal").prompt_attention
-        else
-            @import("inkling2_metal").attention;
-        const pre_m5 = if (std.mem.startsWith(u8, d.name, "metal inkling2 prompt ")) @import("inkling2_metal").prompt_attention_pre_m5 else body;
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "lfm2 masked prompt ")) {
-        if (!assemble) return undefined;
-        const body = try tf.lfm2_moe.source.prompt(device, a, true);
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal lfm2 ")) {
-        if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.lfm2, .pre_m5 = sources.lfm2 };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal ling route ")) {
-        if (!assemble) return undefined;
-        const body = @import("ling_metal").route;
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
-    }
-    if (std.mem.startsWith(u8, d.name, "metal ling mla ")) {
-        if (!assemble) return undefined;
-        const body = @import("ling_metal").mla;
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
-    }
-    if (std.mem.startsWith(u8, d.name, "nemotron paged ")) {
-        if (!assemble) return undefined;
-        return pagedLaunch(a, device, d, fun);
-    }
-    if (std.mem.startsWith(u8, d.name, "nemotron attention ")) {
-        if (!assemble) return undefined;
-        return attentionLaunch(a, device, d, fun);
-    }
-    if (std.mem.startsWith(u8, d.name, "minimax_m3 ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_minimax.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "uocr ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_uocr.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "ricursive ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_ricursive_all.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "spark25 attention ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_spark25_attention.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "gemma4 ") and has(d.name, " attention ")) {
-        if (!assemble) return undefined;
-        const t = try @import("metal_gemma4_attention.zig").limitsText(a, device, d.name);
-        return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
-    }
-    if (std.mem.startsWith(u8, d.name, "drama3 ")) {
-        if (!assemble) return undefined;
-        const text_d3 = try @import("metal_drama3.zig").source(a, d.name);
-        return .{ .decl = d, .function = fun, .here = text_d3, .pre_m5 = text_d3 };
-    }
+    if (@import("metal_limits_inkling2_exl3.zig").tryResolve(Launch, d, fun, assemble)) |r| return r;
+    if (try @import("metal_family_limits.zig").launchOf(a, device, d, fun, assemble)) |l| return l;
     if (std.mem.startsWith(u8, fun, "tf_ctl_")) {
         if (!assemble) return undefined;
         text = sources.core_contract_controls;
@@ -339,6 +244,9 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (std.mem.startsWith(u8, d.name, "h3 ")) {
         if (!assemble) return undefined;
         text = @import("h3_kernels").source;
+    } else if (std.mem.startsWith(u8, d.name, "glm mtp ")) {
+        if (!assemble) return undefined;
+        text = sources.glm_mtp_opt;
     } else if (std.mem.startsWith(u8, d.name, "glm gather ") or std.mem.startsWith(u8, d.name, "glm rows ") or std.mem.startsWith(u8, d.name, "glm moe rows ")) {
         if (!assemble) return undefined;
         text = tf.glm.wide.gather_source;
@@ -366,12 +274,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (std.mem.startsWith(u8, d.name, "glm tap ")) {
         if (!assemble) return undefined;
         text = sources.glm_glue;
-    } else if (std.mem.startsWith(u8, d.name, "glm ")) {
-        if (!assemble) return undefined;
-        const key = d.name[4..std.mem.indexOfScalarPos(u8, d.name, 4, ' ').?];
-        text = for (sources.glm.all) |k| {
-            if (std.mem.eql(u8, k.key, key)) break k.source;
-        } else return error.UnknownLaunch;
+    } else if (try limit_sources.core(a, d, assemble)) |t| {
+        text = if (assemble) t else return undefined;
+    } else if (try limit_sources.glm(d, assemble)) |t| {
+        text = if (assemble) t else return undefined;
     } else if (std.mem.startsWith(u8, d.name, "qwen vision ")) {
         if (!assemble) return undefined;
         text = sources.core_qwen_vision;
@@ -395,6 +301,9 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (!assemble) return undefined;
         text = sources.idol_decoder;
         frags = true;
+    } else if (std.mem.startsWith(u8, d.name, "idol birefnet ")) {
+        if (!assemble) return undefined;
+        text = sources.idol_birefnet;
     } else if (std.mem.startsWith(u8, d.name, "idol vae ")) {
         if (!assemble) return undefined;
         text = sources.idol_vae;
@@ -414,9 +323,12 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         // the tree source as kernels.zig compiles it below the M5, where Bolt is refused before load
         if (has(d.name, " mamba ")) head = "#define TF_SIMD_LAYOUT 1\n";
         text = if (has(d.name, " mamba ")) sources.nemotron_tree else try boltSource(d.name);
+    } else if (std.mem.startsWith(u8, d.name, "q27 out sums ")) {
+        if (!assemble) return undefined;
+        text = if (has(d.name, "tf_delta_gdn_post_sums")) sources.core_deltanet else try tf.qwen27.simd_attention.library(a, true, true);
     } else if (std.mem.startsWith(u8, d.name, "qwen27 ")) {
         if (!assemble) return undefined;
-        text = if (has(d.name, " copy ")) tf.qwen27.runtime_sources.copy else if (has(d.name, " moe rows ")) tf.qwen27.moe_gpu.rows_source else if (has(d.name, " moe ")) tf.qwen27.runtime_sources.moe else tf.qwen27.runtime_sources.glue;
+        text = if (has(d.name, " copy ")) tf.qwen27.runtime_sources.copy else if (has(d.name, " norm steer ")) try @import("metal_q27_limits.zig").specialize(a, tf.qwen27.runtime_sources.norm_steer, "constexpr int K=5120;") else if (has(d.name, " moe rows ")) tf.qwen27.moe_gpu.rows_source else if (has(d.name, " moe ")) tf.qwen27.runtime_sources.moe else tf.qwen27.runtime_sources.glue;
     } else if (std.mem.startsWith(u8, d.name, "metal pair ")) {
         if (!assemble) return undefined;
         text = sources.core_pair_rows;
@@ -478,76 +390,6 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         break :blk try std.mem.concat(a, u8, &.{ head, body });
     } else pre;
     return .{ .decl = d, .function = fun, .here = here, .pre_m5 = pre };
-}
-
-/// Main's Nemotron attention library as kernels.zig and prefill_kernels.zig build it here, and before the M5.
-fn attentionLaunch(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8) !Launch {
-    const tensor = device.tensorUnits();
-    std.debug.print("FORM limits {s}: {s}\n", .{ d.name, if (tensor) "tensor-op source as written" else "SIMD rewrite" });
-    if (std.mem.indexOf(u8, d.name, " partial ") != null or std.mem.indexOf(u8, d.name, " merge ") != null) {
-        const text = for (sources.nemotron.all) |k| {
-            if (std.mem.eql(u8, k.function, fun)) break k.source;
-        } else return error.UnknownLaunch;
-        const pre = if (std.mem.indexOf(u8, d.name, " partial ") != null) try tf.nemotron.simd_attention.layout(a, text) else text;
-        const here = if (tensor) text else if (std.mem.indexOf(u8, d.name, " partial ") != null) try tf.nemotron.simd_attention.forGeneration(a, device.generation(), text) else pre;
-        return .{ .decl = d, .function = fun, .here = here, .pre_m5 = pre };
-    }
-    if (std.mem.indexOf(u8, d.name, " tree ") != null) {
-        const pre = try std.mem.concat(a, u8, &.{ "#define TF_SIMD_LAYOUT 1\n", sources.nemotron_tree });
-        return .{ .decl = d, .function = fun, .here = if (tensor) sources.nemotron_tree else pre, .pre_m5 = pre };
-    }
-    if (std.mem.indexOf(u8, d.name, " prompt ") != null) {
-        const file = if (std.mem.indexOf(u8, fun, "kv_put") != null) "glue" else "attention_nax";
-        const text = for (sources.prefill) |f| {
-            if (std.mem.eql(u8, f.name, file)) break f.text;
-        } else return error.UnknownLaunch;
-        const pre = try preM5(a, "", text);
-        return .{ .decl = d, .function = fun, .here = if (tensor) try tf.frags.source(device, a, text) else pre, .pre_m5 = pre };
-    }
-    return .{ .decl = d, .function = fun, .here = sources.nemotron_glue, .pre_m5 = sources.nemotron_glue };
-}
-
-/// A Nemotron paged twin's library as its loader would build it here, and before the M5.
-fn pagedLaunch(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, fun: []const u8) !Launch {
-    const paged = sources.nemotron_paged;
-    const tensor = device.tensorUnits();
-    std.debug.print("FORM limits {s}: {s}\n", .{ d.name, if (tensor) "tensor-op source as written" else "SIMD rewrite" });
-    if (std.mem.indexOf(u8, d.name, " partial ") != null) {
-        const pre = try tf.nemotron.simd_attention.rewrite(a, paged.partial);
-        return .{ .decl = d, .function = fun, .here = if (tensor) paged.partial else pre, .pre_m5 = pre };
-    }
-    if (std.mem.indexOf(u8, d.name, " tail ") != null) {
-        const pre = try std.mem.concat(a, u8, &.{ "#define TF_SIMD_LAYOUT 1\n", paged.tree });
-        return .{ .decl = d, .function = fun, .here = if (tensor) paged.tree else pre, .pre_m5 = pre };
-    }
-    if (std.mem.indexOf(u8, d.name, " prompt ") != null) {
-        const pre = try preM5(a, "", paged.prefill);
-        return .{ .decl = d, .function = fun, .here = if (tensor) try tf.frags.source(device, a, paged.prefill) else pre, .pre_m5 = pre };
-    }
-    return .{ .decl = d, .function = fun, .here = paged.glue, .pre_m5 = paged.glue };
-}
-
-/// One launch on this GPU: the pipeline's own thread limit and threadgroup bytes against its declaration.
-pub fn onThisGpu(a: std.mem.Allocator, device: mtl.Device, l: Launch, control: bool) !usize {
-    if (std.mem.indexOf(u8, l.here, "TF_ATTN_PV_FP32") != null) {
-        const full = std.mem.indexOf(u8, l.here, tf.frags.precision.define) != null;
-        std.debug.print("PRECISION limits {s}: shared P x V library {s}\n", .{ l.decl.name, if (full) "fp32" else "legacy" });
-    }
-    const p = rig_.pipeline(device, l.here, l.function) catch |err| {
-        std.debug.print("{s} {s}: no pipeline on this GPU ({t})\n", .{ if (control) "RED " else "FAIL", l.decl.name, err });
-        return 1;
-    };
-    defer p.deinit();
-    _ = a;
-    const most = p.maxThreads();
-    const tg = rig_.tgMemory(p);
-    const cap = mtl.objc.msg(usize, device.id, "maxThreadgroupMemoryLength", .{});
-    var n: usize = 0;
-    if (most < l.decl.threads and !l.decl.adapts) n += 1;
-    if (tg > l.decl.tg_memory or tg + l.decl.dynamic > cap) n += 1;
-    const word = if (n == 0) "PASS" else if (control) "RED " else "FAIL";
-    std.debug.print("{s} limits here {s}: {d} threads launched, the pipeline takes {d}; {d} threadgroup bytes and {d} set (declared at most {d}, the GPU's most {d})\n", .{ word, l.decl.name, l.decl.threads, most, tg, l.decl.dynamic, l.decl.tg_memory, cap });
-    return n;
 }
 
 /// Gate 5: declarations against every family, each pipeline on this GPU, and offline M1/M2 compiles when asked.

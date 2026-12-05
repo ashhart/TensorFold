@@ -157,8 +157,8 @@ fn encodeParts(a: std.mem.Allocator, mine: canon.Range, slices: []const []const 
     return msg;
 }
 
-/// Every received part, copied into `arena` so it outlives the exchange's views.
-fn decodeParts(arena: std.mem.Allocator, got: []const []const u8, floats: usize) Error![]canon.Part {
+/// Every received part, copied into `arena`; parts that do not tile `units` are refused (`reduce` would never end).
+pub fn decodeParts(arena: std.mem.Allocator, got: []const []const u8, floats: usize, units: u32) Error![]canon.Part {
     var parts: std.ArrayList(canon.Part) = .empty;
     for (got) |g| {
         if (g.len < 4) return error.Corrupt;
@@ -173,6 +173,7 @@ fn decodeParts(arena: std.mem.Allocator, got: []const []const u8, floats: usize)
             p += 8 + floats * 4;
         }
     }
+    if (!canon.tiles(units, parts.items)) return error.Corrupt;
     return parts.items;
 }
 
@@ -185,7 +186,7 @@ pub fn allReduce(a: std.mem.Allocator, x: Exchange, units: u32, mine: canon.Rang
     for (chunks[0..x.size()]) |*ch| ch.* = msg;
     var got: [max_ranks][]const u8 = undefined;
     try x.exchange(chunks[0..x.size()], got[0..x.size()]);
-    canon.reduce(units, try decodeParts(arena.allocator(), got[0..x.size()], rows * width), out[0 .. rows * width]);
+    canon.reduce(units, try decodeParts(arena.allocator(), got[0..x.size()], rows * width, units), out[0 .. rows * width]);
 }
 
 /// Rank p's columns of the canonical sum, as `allReduce` would give them; then `allGather` makes the whole.
@@ -200,7 +201,7 @@ pub fn reduceScatter(a: std.mem.Allocator, x: Exchange, units: u32, mine: canon.
     var got: [max_ranks][]const u8 = undefined;
     try x.exchange(chunks[0..n], got[0..n]);
     const own = cols[x.rank()];
-    canon.reduce(units, try decodeParts(arena.allocator(), got[0..n], rows * own.len()), out[0 .. rows * own.len()]);
+    canon.reduce(units, try decodeParts(arena.allocator(), got[0..n], rows * own.len(), units), out[0 .. rows * own.len()]);
     return own;
 }
 
@@ -291,4 +292,26 @@ test "four threads exchange chunks, broadcast, gather and reduce to the same bit
     for (threads) |t| t.join();
     for (outs) |o| try std.testing.expectEqualSlices(u32, @ptrCast(&solo), @ptrCast(&o));
     try std.testing.expectEqual(@as(u64, 321), saw);
+}
+
+test "exchange parts: a peer's parts that leave a slice out, overlap or run past the units are refused" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // one part of two floats per message: count, begin, end, data
+    const Msg = [4 + 8 + 8]u8;
+    const msg = struct {
+        fn of(begin: u32, end: u32) Msg {
+            var m: Msg = @splat(0);
+            std.mem.writeInt(u32, m[0..4], 1, .little);
+            std.mem.writeInt(u32, m[4..8], begin, .little);
+            std.mem.writeInt(u32, m[8..12], end, .little);
+            return m;
+        }
+    }.of;
+    const whole = [_]Msg{ msg(0, 2), msg(2, 4) };
+    try std.testing.expectEqual(@as(usize, 2), (try decodeParts(a, &.{ &whole[0], &whole[1] }, 2, 4)).len);
+    for ([_][2]Msg{ .{ msg(0, 2), msg(0, 2) }, .{ msg(0, 2), msg(3, 4) }, .{ msg(0, 2), msg(2, 6) }, .{ msg(0, 4), msg(9, 9) } }) |pair| {
+        try std.testing.expectError(error.Corrupt, decodeParts(a, &.{ &pair[0], &pair[1] }, 2, 4));
+    }
 }

@@ -15,11 +15,7 @@ __device__ __forceinline__ float widen(uint16_t bits, int kind) {
 }
 
 // torch's argmax order: a NaN beats every value, then the larger value, then the lower index.
-__device__ __forceinline__ bool better(float a, int ia, float b, int ib) {
-    bool na = a != a, nb = b != b;
-    if (na || nb) return na && (!nb || ia < ib);
-    return a > b || (a == b && ia < ib);
-}
+__device__ __forceinline__ bool better(float a, int ia, float b, int ib) { return argmaxBetter(a, ia, b, ib); }
 
 extern "C" __global__ void tf_argmax(const uint16_t* logits, int kind, int n, int* out) {
     const uint16_t* row = logits + static_cast<long long>(blockIdx.x) * n;

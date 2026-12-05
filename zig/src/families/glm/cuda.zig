@@ -22,6 +22,7 @@ pub const dsa_block = @import("cuda_dsa_block.zig");
 pub const mlp = @import("cuda_mlp.zig");
 pub const shard = @import("cuda_shard.zig");
 pub const weights = @import("cuda_weights.zig");
+pub const tfq3_check = @import("tfq3_check.zig");
 pub const tile = @import("cuda_tile.zig");
 pub const forward = @import("cuda_forward.zig");
 pub const relay = @import("cuda_relay.zig");
@@ -41,6 +42,7 @@ pub const share = @import("cuda_share.zig");
 pub const open_owner = @import("cuda_open_owner.zig");
 pub const images = @import("cuda_images.zig");
 pub const follow = @import("cuda_follow.zig");
+pub const rank_meet = @import("cuda_rank_meet.zig");
 pub const lanes = @import("cuda_lanes.zig");
 pub const lane_costs = @import("cuda_lane_costs.zig");
 pub const native = @import("cuda_native.zig");
@@ -49,9 +51,11 @@ pub const snapshots = @import("cuda_snapshots.zig");
 pub const kv_host = @import("cuda_kv_host.zig");
 pub const pdl = @import("cuda_pdl.zig");
 pub const disk_image = @import("cuda_disk_image.zig");
+pub const page_disk = @import("cuda_page_disk.zig");
 pub const disk_ranks = @import("cuda_disk_ranks.zig");
 
 test {
+    _ = rank_meet;
     _ = lane_costs;
     _ = @import("cuda_formats_csf0_test.zig");
     _ = @import("cuda_tile.zig");
@@ -79,8 +83,11 @@ test {
     _ = @import("cuda_lanes_test.zig");
     _ = @import("cuda_prompt_cuts.zig");
     _ = @import("cuda_request_starts_test.zig");
+    _ = @import("cuda_window_graph_test.zig");
     _ = @import("dflash_load.zig");
     _ = @import("dflash.zig");
+    _ = @import("dflash_select.zig");
+    _ = @import("dflash_draw.zig");
     _ = prompt_solo;
     _ = @import("cuda_l2pf.zig");
     _ = prompt_pair;
@@ -128,6 +135,8 @@ test {
 }
 
 pub const dflash = @import("dflash.zig");
+pub const dflash_select = @import("dflash_select.zig");
+pub const dflash_draw = @import("dflash_draw.zig");
 pub const dflash_candidates = @import("dflash_candidates.zig");
 pub const dflash_load_owner = @import("dflash_load_owner.zig");
 pub const dflash_load = @import("dflash_load.zig");

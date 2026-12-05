@@ -44,6 +44,7 @@ export function registerMiscIpc(deps: MiscIpcDeps) {
   // Trust UI + review flow (VST-010): live scan with trust states, and the trust toggle —
   // operator-gated + audited (trusting repo content is a durable-behavior decision).
   handle('skills:project', async (_e, projectId: string): Promise<ProjectSkillView[]> => {
+    requireSecurityRole('operator', 'scan project skills')
     const project = store.projects.find((p) => p.id === projectId)
     if (!project) return []
     return projectSkills.scanProjectSkills(project)
@@ -58,15 +59,19 @@ export function registerMiscIpc(deps: MiscIpcDeps) {
   })
   // What accepting a suggestion would DO (VST-010) — the diff behind the review UI.
   handle('suggestions:diff', async (_e, id: string) => {
+    requireSecurityRole('operator', 'review suggestions')
     const suggestion = store.suggestions.find((s) => s.id === id)
     if (!suggestion) throw new Error('suggestion not found')
     return skillSuggestionDiff(store.skills, suggestion)
   })
 
   // ---- first-class artifacts (VST-011): list / preview / redact / export / delete ----
-  handle('artifacts:list', async (_e, threadId?: string) =>
-    threadId ? artifactsForThread(store.artifacts, threadId) : store.artifacts)
+  handle('artifacts:list', async (_e, threadId?: string) => {
+    requireSecurityRole('operator', 'list artifacts')
+    return threadId ? artifactsForThread(store.artifacts, threadId) : store.artifacts
+  })
   handle('artifacts:preview', async (_e, id: string) => {
+    requireSecurityRole('operator', 'preview artifacts')
     const artifact = store.artifacts.find((a) => a.id === id)
     if (!artifact) throw new Error('artifact not found')
     let content: string | null = null
@@ -111,6 +116,7 @@ export function registerMiscIpc(deps: MiscIpcDeps) {
     return next
   })
   handle('artifacts:export', async (_e, id: string) => {
+    requireSecurityRole('operator', 'export artifacts')
     const artifact = store.artifacts.find((a) => a.id === id)
     if (!artifact) throw new Error('artifact not found')
     let content: string | null = artifact.inlineText
@@ -133,11 +139,17 @@ export function registerMiscIpc(deps: MiscIpcDeps) {
   })
 
   // Observer hooks (VST-012): per-hook health + the recent-event ring for the doctor.
-  handle('observers:status', async () => ({ hooks: observerHub.status(), recent: observerHub.recent(50) }))
+  handle('observers:status', async () => {
+    requireSecurityRole('operator', 'read observer status')
+    return { hooks: observerHub.status(), recent: observerHub.recent(50) }
+  })
 
   // Provider rate-limit status (VST-037): the picker + doctor read the persisted per-provider
   // windows; live updates push over 'providerStatus:update'.
-  handle('providerStatus:get', async () => providerStatus.status())
+  handle('providerStatus:get', async () => {
+    requireSecurityRole('operator', 'read provider status')
+    return providerStatus.status()
+  })
   handle('agent:cancel', async (_e, threadId: string) => deps.cancelThreadRun(threadId))
   handle('agent:cue', async (_e, payload: CueRunPayload): Promise<CueRunResult> => deps.guideThreadRun(payload))
   handle('agent:start', async (_e, payload: StartRunPayload) => deps.startThreadRun(payload))

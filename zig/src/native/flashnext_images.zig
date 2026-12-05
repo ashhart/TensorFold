@@ -194,6 +194,21 @@ pub fn offer(v: *Vision, ctx: *anyopaque, prepare_image: @FieldType(api.Vision, 
     return o;
 }
 
+/// Info.vision's prepares, on the HTTP thread, for a host holding the tower in `vis` and its reader in `io`.
+pub fn Prepare(comptime Host: type) type {
+    return struct {
+        /// The tower's patches for an image's bytes.
+        pub fn image(ctx: *anyopaque, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
+            const h: *Host = @ptrCast(@alignCast(ctx));
+            return prepare(h.vis.?, h.io, a, bytes, max_tokens);
+        }
+        pub fn video(ctx: *anyopaque, a: Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
+            const h: *Host = @ptrCast(@alignCast(ctx));
+            return prepareVideo(h.vis.?, a, src, max_tokens, max_frames);
+        }
+    };
+}
+
 /// Info.vision's video prepare: a decoded video's frames to the tower's pairs (core/qwen_vl video), on the HTTP thread.
 pub fn prepareVideo(v: *const Vision, a: Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
     const Adapter = struct {

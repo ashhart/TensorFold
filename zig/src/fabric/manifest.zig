@@ -184,6 +184,19 @@ fn parseLayer(arena: Allocator, v: std.json.Value) Error!Layer {
         l.total_heads = try int(o, "total_heads");
         l.head_size = try int(o, "head_size");
     }
+    // a zero dimension makes the row empty wherever it is listed, so the order of the dims cannot decide the verdict
+    var empty = false;
+    for (shape, dims) |size, d| {
+        if (d != .block and size == 0) empty = true;
+    }
+    var row: u64 = if (empty) 0 else l.dtype.size();
+    if (!empty) {
+        // a page row's bytes, then the layer's, each fit u64 whatever the order (a zero block first cannot hide a wrap)
+        for (shape, dims) |size, d| if (d != .block) {
+            row = std.math.mul(u64, row, size) catch return error.BadManifest;
+        };
+        _ = std.math.mul(u64, row, l.rows()) catch return error.BadManifest;
+    }
     return l;
 }
 
@@ -237,4 +250,13 @@ test "manifests that break the schema are refused" {
     try std.testing.expectError(error.BadManifest, parse(a, "{\"protocol\": 2}"));
     const two_blocks = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [1, 1], \"dims\": [\"block\", \"block\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
     try std.testing.expectError(error.BadManifest, parse(a, two_blocks));
+    const wide = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [4, 1099511627776, 1099511627776], \"dims\": [\"block\", \"head\", \"head_dim\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
+    try std.testing.expectError(error.BadManifest, parse(a, wide)); // its rows' bytes would wrap u64
+    const empty_wide = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [0, 1099511627776, 1099511627776], \"dims\": [\"block\", \"head\", \"head_dim\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
+    try std.testing.expectError(error.BadManifest, parse(a, empty_wide)); // no rows, but rowBytes alone would wrap
+    // the same dims in two orders: a zero dimension makes the row empty wherever it is listed
+    const zero_last = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [4, 1099511627776, 1099511627776, 0], \"dims\": [\"block\", \"head\", \"kv\", \"token\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
+    _ = try parse(a, zero_last); // the two huge dims would wrap before the zero reached them in this order
+    const zero_first = "{\"protocol\": 1, \"handoff\": \"00000000000000000000000000000000\", \"model\": \"m\", \"prompt_tokens\": 1, \"first_token\": 0, \"token_sha256\": \"" ++ zeros64 ++ "\", \"block_size\": 16, \"tp_rank\": 0, \"tp_size\": 1, \"layers\": [{\"index\": 0, \"kind\": \"attention\", \"shape\": [4, 0, 1099511627776, 1099511627776], \"dims\": [\"block\", \"token\", \"head\", \"kv\"], \"dtype\": \"bfloat16\", \"heads\": 1, \"total_heads\": 1, \"head_size\": 1}], \"frames\": 1}";
+    _ = try parse(a, zero_first); // the same dims with the zero first: accepted before this change too
 }

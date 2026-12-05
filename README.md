@@ -17,49 +17,56 @@ Building with a coding agent? Have it load the [contributor skill](docs/recipes/
 
 ## Quick start
 
-Start with Qwen3.5-2B, a small 4-bit checkpoint. The commands below download its pinned revision, then serve it as
-`local-model`. Model weights have their own licenses.
+Each platform block is one invocation. It installs TensorFold, chooses a catalog model that fits the machine, downloads its
+pinned checkpoint after confirmation, serves it and sends one test prompt. Model weights have their own licenses.
+`--check` prints one reply and stops the server. To serve until Ctrl-C instead, use the same block without `--check` and set a
+nonempty `TENSORFOLD_API_KEY`; send that value as the bearer credential.
 
 ### Mac with Apple Silicon
 
-Install with Homebrew, then start the server:
-
 ```sh
-brew install ashhart/tensorfold/tensorfold
-tensorfold pull mlx-community/Qwen3.5-2B-MLX-4bit@93760be4f1f69842a46bc13dbdc0f19e291392a3
-tensorfold serve mlx-community/Qwen3.5-2B-MLX-4bit --name local-model --context 8192 --no-thinking
+brew install ashhart/tensorfold/tensorfold && tensorfold start --check
 ```
 
 ### Linux with an NVIDIA GPU
 
 Needs glibc 2.28 or newer and NVIDIA driver R580 or newer (CUDA 13.0). The [run guide](docs/run-guide.md#platform-setup)
-lists the archive's requirements; Windows has [its own guide](docs/WINDOWS.md).
+lists the archive's requirements.
 
 ```sh
-V=1.3.6
+sh -c 'set -e
+V=1.3.10
 case "$(uname -m)" in
   aarch64|arm64) PLATFORM=linux-aarch64 ;;
   x86_64) PLATFORM=linux-x86_64 ;;
-  *) echo 'No release archive for this CPU' >&2; exit 1 ;;
+  *) echo "No release archive for this CPU" >&2; exit 1 ;;
 esac
 curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$PLATFORM.tar.gz"
 curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-$PLATFORM.tar.gz.sha256"
 sha256sum -c "tensorfold-$V-$PLATFORM.tar.gz.sha256"
 tar -xzf "tensorfold-$V-$PLATFORM.tar.gz"
-export PATH="$PWD/tensorfold-$V-$PLATFORM/bin:$PATH"
-tensorfold() { command tensorfold-native "$@"; }
-tensorfold pull mlx-community/Qwen3.5-2B-MLX-4bit@93760be4f1f69842a46bc13dbdc0f19e291392a3
-tensorfold serve mlx-community/Qwen3.5-2B-MLX-4bit --name local-model --context 8192 --no-thinking
+"$PWD/tensorfold-$V-$PLATFORM/bin/tensorfold-native" start --check'
+```
+
+### Windows with an NVIDIA GPU
+
+From the x64 Native Tools Command Prompt with Zig 0.17.0 and CUDA 13.0 installed, pick `-Dsm` for the GPU as the
+[Windows guide](docs/WINDOWS.md) explains, then run this one `cmd.exe` invocation:
+
+```bat
+zig build native install -Dsm=89 -Dstrip=true ^
+  -Dnvcc="%CUDA_PATH%\bin\nvcc.exe" && zig-out\native\bin\tensorfold-native.exe start --check
 ```
 
 ### Send a request
 
-Leave the server running. In another terminal, on either platform:
+With the persistent server running, replace `<served-name>` with its name from `/v1/models` and run this from a POSIX shell:
 
 ```sh
 curl -fsS http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"local-model","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":128,"temperature":0}'
+  -H "Authorization: Bearer $TENSORFOLD_API_KEY" \
+  -d '{"model":"<served-name>","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":128,"temperature":0}'
 ```
 
 The API also serves completions, Responses and Anthropic Messages. `/v1/models` lists the served name.
@@ -81,6 +88,7 @@ See [the chat command](docs/chat.md) for its flags and the serve flags it passes
   Cortheon mode, every serve flag, the Mac app and TensorFold Starlight.
 - [Supported models](docs/supported-models.md): which checkpoints run on which machines, models on disk and model discovery.
 - [Living Weights (experimental)](docs/living-weights.md): teach a running model new facts in its own weights.
+- [Control vectors](docs/control-vectors.md): steer Qwen3.8-27B on Metal with `--glp FILE` and `--glp-alpha ALPHA`, the vector file's format and how one is brought.
 - [Installation runbook](RUNBOOK.md): macOS and CUDA installation, paired Metal serving and troubleshooting.
 - [Windows](docs/WINDOWS.md), [TensorFold Web](docs/web.md) and [the Mac app](app/README.md).
 - [API](docs/api.md), [Cortheon mode](docs/cortheon.md) and [known issues](docs/known-issues.md).

@@ -24,10 +24,12 @@ from .server_http import (
     REDEEM_BYTES,
     _host_of,
 )
+from .server_security import probes
 
 
 def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, gate, held_in_thread, links, logs_cookie, s, signals, start_lock, token, used, LOOPBACK_NAMES):
     @app.get("/api/engine")
+    @probes
     def engine_info():
         info = eng.info()
         # this machine's own signals say nothing about a remote engine's
@@ -75,6 +77,7 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
         return {"token": token}
 
     @app.get("/api/access")
+    @probes
     def access(request: Request):
         """How TensorFold Web and its engine can be reached, for the header and the security notes."""
 
@@ -98,6 +101,7 @@ def install(_start_held, app, bind_host, cat, checker, dl, eng, friendly_name, g
                 "posture": posture}
 
     @app.get("/api/engine/flags")
+    @probes
     def engine_flags():
         """The native engine's `serve` flags, for the extra flags field in Settings."""
 

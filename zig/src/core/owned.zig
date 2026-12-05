@@ -24,6 +24,10 @@ pub fn Owner(comptime Metal: type) type {
             };
         }
 
+        pub fn drainUsing(o: *const Self, waiter: anytype) !void {
+            for (o.entries.items) |item| if (item == .queue) try waiter.submit(item.queue.commandBuffer());
+        }
+
         pub fn release(o: *Self) void {
             var n = o.entries.items.len;
             while (n > 0) {

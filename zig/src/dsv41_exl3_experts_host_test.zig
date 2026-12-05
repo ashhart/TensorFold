@@ -1,6 +1,6 @@
 //! Metal-free bit oracle for DeepSeek-V4.1's routed EXL3 slot mapping, compensated dots and activation.
 const std = @import("std");
-const fmt = @import("core/exl3_format.zig");
+const fmt = @import("core").exl3_format;
 const decode = @import("core/exl3_projection_decode.zig");
 const row = @import("core/exl3_projection_row_ref.zig");
 const ref = @import("families/deepseek_v41/metal/experts_exl3_ref.zig");

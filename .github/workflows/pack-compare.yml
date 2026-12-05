@@ -12,6 +12,7 @@ on:
       - 'tools/zig/pack_compare.py'
       - 'tools/zig/pack_compare_test.py'
       - '.github/workflows/pack-compare.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

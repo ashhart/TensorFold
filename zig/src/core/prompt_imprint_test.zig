@@ -11,14 +11,14 @@ pub fn rmTree(root: []const u8) void {
     const d = platform.c.opendir(r) orelse return;
     while (platform.c.readdir(d)) |ent| {
         const name = std.mem.sliceTo(&ent.name, 0);
-        if (name[0] == '.') continue;
+        if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue; // a lock file (.tensorfold-lock) goes too
         var sub: [512]u8 = undefined;
         const p = std.fmt.bufPrintSentinel(&sub, "{s}/{s}", .{ root, name }, 0) catch continue;
         if (platform.c.unlink(p) == 0) continue;
         if (platform.c.opendir(p)) |s| {
             while (platform.c.readdir(s)) |f| {
                 const fname = std.mem.sliceTo(&f.name, 0);
-                if (fname[0] == '.') continue;
+                if (std.mem.eql(u8, fname, ".") or std.mem.eql(u8, fname, "..")) continue;
                 var fb: [600]u8 = undefined;
                 _ = platform.c.unlink(std.fmt.bufPrintSentinel(&fb, "{s}/{s}", .{ p, fname }, 0) catch continue);
             }

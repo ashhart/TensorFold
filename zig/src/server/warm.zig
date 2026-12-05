@@ -41,8 +41,9 @@ pub fn echoesReasoning(messages: Value) bool {
 }
 
 /// Prefill the conversation, the reply as its client will send it back and the next turn's opening (warm_turns).
-pub fn reply(srv: *Server, input: chat.Input, message: Value, reasoning: ?[]const u8, thinking: bool, effort: ?[]const u8, prompt_len: usize) void {
+pub fn reply(srv: *Server, input: chat.Input, message: Value, reasoning: ?[]const u8, thinking: bool, effort: ?[]const u8, prompt_len: usize, structured: bool) void {
     if (!srv.info.warm_turns or input.prompt != null or input.messages != .array) return;
+    if (structured and srv.info.structured_states == .own) return; // its next turn reads states this pass cannot keep
     start(srv, input, message, reasoning, thinking, effort, prompt_len) catch |e| log.line("next turn: no background prefill ({s})", .{@errorName(e)});
 }
 
@@ -64,7 +65,7 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
         message = .{ .object = copy };
     }
     const clear = input.fields.get("clear_thinking");
-    var cx: errors.Cx = .{ .a = a, .clear_thinking = if (clear != null and clear.? == .bool) clear.?.bool else null };
+    var cx: errors.Cx = .{ .a = a, .clear_thinking = if (clear != null and clear.? == .bool) clear.?.bool else null, .template_fields = input.fields };
     const asked = input.fields.get("reasoning_effort");
     cx.named_effort = @import("fields.zig").namedEffort(if (asked != null and asked.? == .string) asked.?.string else null, srv.effort_levels);
     const warm_prompt = try shared(srv, &cx, input, message, thinking, effort);
@@ -78,6 +79,7 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
     const system_len = prompt_mod.systemPrefixLen(srv, &cx, .{ .array = warm_prompt.messages }, input.tools, prompt, thinking, effort);
     // its states count as the reply's request's: they supersede none of that turn's own until a later turn does
     p.request = .{ .prompt = prompt, .max_tokens = 0, .background = true, .born = @intCast(prompt_len), .history_len = @intCast(prompt.len), .rewind_len = if (pictures != null or clips != null) 0 else @intCast(prompt_mod.rewindLen(srv, &cx, .{ .array = warm_prompt.messages }, input.messages.array.len, input.tools, prompt, thinking, effort)), .chunks = try srv.chunks.request(a, prompt, system_len), .decode_spans = try prompt_mod.replySpans(srv, &cx, prompt) };
+    p.request.scope = input.scope; // #2349: a scoped reply is kept in its own scope's store, never the shared one
     if (pictures) |x| {
         p.request.images = x.images;
         p.request.cache_key = x.cache_key;
@@ -97,13 +99,18 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
 
 /// The tokens every next user or tool turn shares: two renderings agree up to that turn's text.
 fn shared(srv: *Server, cx: *errors.Cx, input: chat.Input, message: Value, thinking: bool, effort: ?[]const u8) !struct { ids: []const u32, messages: []Value } {
-    const before = input.messages.array;
+    var before = input.messages.array;
+    var turn = message;
+    if (input.prefill) { // the next turn holds the continued message and the reply as one
+        before = before[0 .. before.len - 1];
+        turn = try @import("prefill.zig").joined(cx.a, input.messages.array[before.len], message);
+    }
     var ids: [2][]const u32 = undefined;
     var first: []Value = undefined;
     for ([_][]const u8{ "A", "B" }, &ids, 0..) |text, *out, i| {
         const list = try cx.a.alloc(Value, before.len + 2);
         @memcpy(list[0..before.len], before);
-        list[before.len] = message;
+        list[before.len] = turn;
         const user = try json.newObject(cx.a);
         try user.put(cx.a, "role", .{ .string = "user" });
         try user.put(cx.a, "content", .{ .string = text });

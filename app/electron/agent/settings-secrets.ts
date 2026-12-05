@@ -236,9 +236,17 @@ export function mergeSettingsSecrets(next: Settings, current: Settings): Setting
   }
 }
 
-export function mergeMcpServerSecrets(next: McpServerConfig, existing?: McpServerConfig | null): McpServerConfig {
-  if (!existing) return next
-  const previousEnv = existing.env ?? {}
+// `asked` is the save's own input: headers it leaves out count as the saved ones sent back masked.
+export function mergeMcpServerSecrets(next: McpServerConfig, existing?: McpServerConfig | null, asked?: Partial<McpServerConfig>): McpServerConfig {
+  const previousEnv = existing?.env ?? {}
   const env = Object.fromEntries(Object.entries(next.env ?? {}).map(([key, value]) => [key, isSecretMask(value) ? (previousEnv[key] ?? '') : value]))
-  return { ...next, env }
+  const same = !!existing && next.transport === existing.transport
+    && next.url === existing.url && next.allowPrivateNetwork === existing.allowPrivateNetwork
+  const saved = new Map(Object.entries(existing?.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]))
+  const sent = asked && asked.headers === undefined && existing ? Object.fromEntries(Object.keys(existing.headers ?? {}).map((key) => [key, SECRET_MASK])) : next.headers
+  const headers = Object.fromEntries(Object.entries(sent ?? {}).map(([key, value]) => {
+    if (isSecretMask(value) && !same) throw new Error('Re-enter MCP headers after changing the endpoint or network access.')
+    return [key, isSecretMask(value) ? saved.get(key.toLowerCase()) ?? '' : value]
+  }))
+  return { ...next, env, headers }
 }

@@ -107,7 +107,7 @@ pub const Dev = struct {
             .region_bytes = region_bytes,
             .regions = regions,
         };
-        const hold = if (std.c.getenv("TF_DSV41_GRAPH_FLOOR")) |v| std.mem.eql(u8, std.mem.span(v), "hold") else false;
+        const hold = (@import("sys").environment.read(u8, "TF_DSV41_GRAPH_FLOOR", 0) catch 0) == 1;
         x.cache = graphs.gc.Cache(u32).init(gpa, x.engine.engine(), .{ .on = true, .max = max, .min_keep = 2, .hold = hold });
         x.cache.agree = x.agreement.agree();
         x.cache.room = graphs.room;
@@ -134,6 +134,11 @@ pub const Dev = struct {
     /// The device path is on (candidates on the GPU); false: the host step.
     pub fn on(x: *const Dev) bool {
         return x.active != .host;
+    }
+
+    /// A pass's statics region bytes (int64 [n64], int32 [n32]), padded so each region starts int64-aligned.
+    pub fn regionBytes(n64: usize, n32: usize) usize {
+        return std.mem.alignForward(usize, 8 * n64 + 4 * n32, @alignOf(i64));
     }
 
     /// Region `g`'s statics staging (int64 [n64], int32 [n32]), no sync: uploadAsync clones it before returning.

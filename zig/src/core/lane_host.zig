@@ -23,7 +23,6 @@ const Engine = api.Engine;
 const Info = api.Info;
 const Reason = api.Reason;
 const Stats = api.Stats;
-
 pub const Rounds = rounds.Rounds;
 pub const Proposers = rounds.Proposers;
 const rounds = @import("lane_rounds.zig");
@@ -39,8 +38,7 @@ pub const LaneHost = struct {
     core: *lanes.Engine,
     info_: Info,
     min_match: i64 = 4,
-    /// A family's own copy proposer for each request (null: lanes.SuffixLookup at `min_match`)
-    proposers: ?Proposers = null,
+    proposers: ?Proposers = null, // a family's own copy proposer (null: lanes.SuffixLookup at `min_match`)
     mutex: std.Io.Mutex = .init,
     wake: std.Io.Condition = .init,
     queued: std.ArrayList(*Job) = .empty,
@@ -59,7 +57,9 @@ pub const LaneHost = struct {
     lone: ?api.Lone = null, // the backend's driver for a lone greedy stream; null: every stream in the lane core
     lone_job: ?*Job = null, // the job that driver holds now
     cache_at: i64 = 0, // wall-clock ms of the last full cache and disk copy (republished at 1 Hz at most)
+    page_disk: ?*@import("prompt_page_disk.zig").Tier = null,
     cache: ?*pc.Store = null, // kept prompt states (engine thread only); the backend restores and saves them
+    scoped: @import("handover_stores.zig").Stores = .{}, // #2349: each handover scope's own store (engine thread only)
     recall: ?*lanes.recall_store.Store = null, // Recall's record: drafts from earlier requests (lane_host_recall.zig)
     decoded_rows: bool = false, // the backend prefills Request.decode_spans with decoded rows' arithmetic, cache or not
     health: ?api.HealthSource = null,
@@ -105,15 +105,14 @@ pub const LaneHost = struct {
 
     pub fn init(gpa: Allocator, io: std.Io, core: *lanes.Engine, info_: Info) LaneHost {
         var shown = info_.ofLanes();
+        shown.draft_kv = shown.draft_kv orelse core.cfg.draft_kv;
         shown.draft_sources = shown.draft_sources.ofLanes(core.cfg, shown.lanes);
         return .{ .gpa = gpa, .io = io, .core = core, .info_ = shown, .share = fill.decodeShare.resolved(info_.decode_share, info_.default_decode_share), .decode_cap = fill.decodeShare.capped(info_.decode_share, info_.default_decode_share), .prefix = .fromEnv(), .priority_age_ns = @import("lane_host_admit.zig").ageFromEnv(), .pressure = .fromEnv(), .srpt = .fromEnv(), .kv = ledger.of(info_) };
     }
-
     /// A paged family's pool counts in this host's ledger, the only test its promises pass (#1943); before `start`.
     pub fn countPool(h: *LaneHost, pool: anytype) error{PoolHasHost}!void {
         return ledger.count(h, pool);
     }
-
     /// The pool counts on its own pages again (a host that never started).
     pub fn uncountPool(h: *LaneHost) void {
         ledger.uncount(h);
@@ -204,7 +203,8 @@ pub const LaneHost = struct {
 
     fn infoFn(ctx: *anyopaque) Info {
         var i = self(ctx).info_;
-        i.cache_salt = self(ctx).cache != null; // its store goes by the cache key, and Recall skips salted requests
+        // Its store uses the cache key; Recall skips salted requests.
+        i.cache_salt = self(ctx).cache != null or self(ctx).page_disk != null;
         return i;
     }
 
@@ -321,13 +321,17 @@ pub const LaneHost = struct {
         if (h.rounds) |rd| rd.vtable.left(rd.ctx, @intFromPtr(job));
         job.reported();
         job.cache_promise = .{};
+        if (job.scoped) |x| h.scoped.release(h.gpa, h.cache.?, x);
         h.gpa.free(job.marks);
         h.gpa.free(job.key);
         const s = &job.stream;
-        const stats: Stats = if (job.started) .{ .rounds = s.rounds, .grammar = if (s.grammar_time.windows > 0) s.grammar_time else null, .drafted = s.drafted, .accepted = s.accepted, .min_rows = s.min_rows, .prefill_widths = s.prefill_widths.items, .loop_period = s.loop_period, .gpu_seconds = s.gpu_seconds, .memory_version = job.memory_version, .prefill_seconds = if (job.prefilled) |done| @as(f64, @floatFromInt(@as(i64, @intCast(@max(0, done - job.began))))) / 1e9 else null } else .{};
+        const stats: Stats = if (job.started) .{ .rounds = s.rounds, .grammar = if (s.grammar_time.windows > 0) s.grammar_time else null, .drafted = s.drafted, .accepted = s.accepted, .min_rows = s.min_rows, .prefill_widths = s.prefill_widths.items, .loop_period = s.loop_period, .gpu_seconds = s.gpu_seconds, .memory_version = job.memory_version, .prefill_seconds = if (job.prefilled) |done| @as(f64, @floatFromInt(@as(i64, @intCast(@max(0, done - job.began))))) / 1e9 else null, .prompt_cache = if (h.cache != null) job.why.ended(job.stream.cached) else null } else .{};
         var told = if (job.started) recalls.finished(h, job, reason, stats) else stats;
         told.queued_seconds = if (job.admitted_ns) |at| @as(f64, @floatFromInt(@max(0, at - job.submitted))) / 1e9 else 0;
-        emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message } });
+        if (job.started and job.delivered > 0 and job.request.max_tokens > 0 and
+            !job.request.background and !job.request.untaught and (reason == .stop or reason == .length))
+            if (job.request.usage) |u| u.done(u.ctx, job.stream.pocket_usage);
+        emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message, .failure_code = if (reason == .failed and job.handover_refused) .handover_not_loaded else null } });
         if (job.started) {
             if (s.grammar) |g| g.deinit(h.gpa);
             s.deinit(h.gpa);
@@ -431,6 +435,7 @@ pub const LaneHost = struct {
         }
         load.calling(h, job);
         h.core.addStreamCommitted(&job.stream, .{ .ptr = job, .call = firstCommitted }) catch |e| return h.failedPass(job, e);
+        if (job.refusesHandover()) return h.drop(job, Job.refused_reason);
         h.prefilled(job, began);
         if (r.promptOnly()) return @import("lane_prompt_only.zig").complete(h, job, null);
         _ = h.deliver(job);
@@ -458,6 +463,7 @@ pub const LaneHost = struct {
 
     pub fn firstCommitted(ptr: *anyopaque) void {
         const job: *Job = @ptrCast(@alignCast(ptr));
+        if (job.refusesHandover()) return; // #2349: the pass's caller fails it; no token of a fresh prefill is sent
         job.host.prefilled(job, job.began);
         job.host.send(job);
     }
@@ -478,8 +484,8 @@ pub const LaneHost = struct {
         @import("lane_host_status.zig").publish(h); // the fill ends here
         rows_host.prefilled(h, filled_new, done - began);
         job.reported();
-        if (job.memory_snap == null) if (h.cache) |store| {
-            store.report(job.request.prompt.len, job.stream.cached, store.counts.kept - job.kept0);
+        if (job.memory_snap == null and job.request.scope == 0) if (h.cache) |store| {
+            store.report(job.request.prompt.len, job.stream.cached, store.counts.kept - job.kept0, done);
             if (job.request.promptOnly()) {
                 // never kept, so a repeat of it is not worth noting
             } else if (job.request.images.len == 0 and (job.request.cache_key.len == 0 or job.request.salted)) {
@@ -488,6 +494,7 @@ pub const LaneHost = struct {
                 store.repeat_log.note(store.gpa, store.rules.repeat_min, job.cacheKey());
             }
         };
+        @import("lane_host_progress.zig").filled(job); // a progress stream's last count, before its prefilled event
         emit(job, .{ .prefilled = if (job.memory_snap != null) 0 else job.stream.cached });
         if (job.stream.prompt_logprobs != null) emit(job, .{ .prompt_logprobs = job.stream.prompt_rows.items });
         recalls.prompted(h, job);
@@ -501,6 +508,12 @@ pub const LaneHost = struct {
     pub fn words(h: *const LaneHost, e: anyerror) []const u8 {
         const x = h.explain orelse return @errorName(e);
         return x.text(x.ctx, e) orelse @errorName(e);
+    }
+
+    /// A missing or lost handed-over state fails with its typed cause, never a fresh-prefill fallback.
+    pub fn dropHandover(h: *LaneHost, job: *Job, message: []const u8) bool {
+        job.handover_refused = true;
+        return h.drop(job, message);
     }
 
     pub fn drop(h: *LaneHost, job: *Job, message: []const u8) bool {

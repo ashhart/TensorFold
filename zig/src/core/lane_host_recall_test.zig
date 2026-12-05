@@ -26,6 +26,7 @@ const Box = struct {
         defer b.mutex.unlock(std.testing.io);
         switch (e.*) {
             .prefilled => |c| b.cached = c,
+            .progress => {},
             .logprobs, .prompt_logprobs, .audio => {},
             .tokens => |t| b.tokens.appendSlice(gpa, t) catch {},
             .finished => |f| {
@@ -415,4 +416,29 @@ test "a salted request neither drafts from Recall's record nor adds to it, and i
     defer plain.deinit();
     try std.testing.expectEqual(Reason.length, try s.run(&.{ .prompt = &p, .max_tokens = 120 }, 4, &plain));
     try std.testing.expect(plain.rounds < first.rounds); // the record serves an unsalted repeat, as before
+}
+
+test "a scoped request does not read the shared Recall record" {
+    const recalls = @import("lane_host_recall.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/recall", .{tmp.sub_path});
+    defer gpa.free(path);
+    const store = try openStore(path, false);
+    defer store.close();
+    var s: Served = undefined;
+    try s.init();
+    defer s.deinit();
+    recalls.attach(&s.host, store);
+    const p = prompt(200, 21);
+    const shared: Request = .{ .prompt = &p, .max_tokens = 4 };
+    var job0: LaneHost.Job = .{ .host = &s.host, .id = 1, .request = &shared, .sink = undefined };
+    defer recalls.release(&job0);
+    const reader0 = recalls.reader(&s.host, &job0);
+    try std.testing.expect(reader0 != null);
+    try std.testing.expect(job0.recall.reading);
+    const scoped: Request = .{ .prompt = &p, .max_tokens = 4, .scope = 1 };
+    var job1: LaneHost.Job = .{ .host = &s.host, .id = 2, .request = &scoped, .sink = undefined };
+    try std.testing.expect(recalls.reader(&s.host, &job1) == null);
+    try std.testing.expect(!job1.recall.reading);
 }

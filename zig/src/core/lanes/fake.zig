@@ -72,6 +72,8 @@ pub const Fake = struct {
     release_hook: ?*const fn (ctx: *anyopaque, s: *Stream) void = null, // after a stream's release, as a backend ending another
     release_hook_ctx: ?*anyopaque = null,
     refuse_sampled: bool = false, // prefill refuses a sampled stream with error.SamplingRefused
+    refuse_restores: bool = false, // a kept state is refused as a backend refuses one: reuse_failed, prefilled from 0
+    refuse_restore_at: ?u32 = null, // refuse a restore of this length; a shorter one of the same prompt still restores
     ranked: bool = false, // the head gives its held chain back (alternatives)
     memory_lanes: ?usize = null, // prefill past this many live lanes fails with error.LaneMemory (no room yet)
     reserve: ?Reserve = null, // a new lane's caches come from here first (LaneMemory: no room yet); release gives them back
@@ -349,6 +351,10 @@ pub const Fake = struct {
     fn seed(x: *Fake, l: *Lane, s: *Stream) !void {
         const saved = s.reuse.saved orelse return; // the host drops it once the pass has restored it
         if (l.history.items.len > 0) return;
+        if (x.refuse_restores or x.refuse_restore_at == s.reuse.at) {
+            s.reuse_failed = true;
+            return;
+        }
         const kept: *std.ArrayList(u32) = @ptrCast(@alignCast(saved));
         try l.history.appendSlice(x.gpa, kept.items);
         l.restored = s.reuse.at;

@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const options = @import("contract_options");
 const check = @import("check.zig");
+const shard = @import("contract_shard.zig");
 
 const contract = core.contract;
 const limits = contract.limits;
@@ -31,10 +32,14 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (@import("contract_deepseek_images.zig").image(name)) |bytes| return bytes;
     inline for (.{ "l2pf", "l2pace" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
+    if (std.mem.eql(u8, name, "qwen35_mhc")) return kk.qwen35_mhc;
     if (std.mem.eql(u8, name, "window_rows")) return kk.window_rows;
     if (std.mem.eql(u8, name, "joint_schema")) return kk.joint_schema;
     if (std.mem.eql(u8, name, "fp8_experts")) return kk.fp8_experts;
     if (std.mem.eql(u8, name, "mla")) return kk.mla;
+    if (std.mem.eql(u8, name, "ricursive_tp2")) return kk.ricursive_tp2;
+    if (std.mem.eql(u8, name, "ricursive_tp2_draft")) return kk.ricursive_tp2_draft;
+    if (std.mem.eql(u8, name, "roce_gather")) return kk.roce_gather;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
     if (std.mem.eql(u8, name, "h3_image_decoder")) return &h3_image_decoder.bytes;
@@ -42,24 +47,37 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     inline for (.{ "qwen4_projection", "qwen4_hc", "qwen4_gdn", "qwen4_ple", "gemma4_ple" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
     inline for (.{ "tree_round", "act_rows", "gdn_prep", "qk_rows", "norms", "moe", "experts", "qwen36_mtp", "nemotron_attention", "nemotron_route", "nemotron_latent", "qmm_group", "qmm_prefill", "lane_gemv", "prompt16", "qmmf", "ck_experts", "nvfp4_experts", "nvfp4_experts_tile", "nvfp4_experts32", "rank_sum", "prefill_attention", "vit", "embed_rows", "route_rows", "flashnext_gdn", "flashnext_batch", "flashnext_hc", "flashnext_attn", "flashnext_mtp", "qwen_vision", "exl3_linear", "exl3_experts", "exl3_candidate", "experts3", "experts3_prefill", "drama3", "drama3_fp8", "drama3_codec", "glm_mm", "glm_dflash", "glm_glue", "glm_ops", "glm_index", "nemotron_mamba", "sample", "qwen35", "qwen35_bf16_rows", "qwen35_keep", "qwen35_kv8", "w4a8_prefill", "qwen35_draft", "ck_lane", "gdn_train", "train_q4", "train_attn", "flashnext_train", "train", "attn_train", "qwen27_train", "tree_attention", "block_attention", "topk_rows", "sparse_index", "window_attention", "window_pages", "moe_glue", "dense_rows", "qmm", "flashnext_fact", "flashnext_hcf", "flashnext_fexp", "experts_rows", "nemotron_ops", "minimax_m3", "minimax_m3_attn", "experts_bf16", "experts_mxfp4", "nemo_audio", "moss_image", "glm_vision", "idol", "idol_decoder", "lfm3", "lfm2_moe", "lfm2", "dots_mocr", "muse_glue", "muse_attention", "muse_linear", "muse_experts2", "muse_dflash", "muse_dflash2", "ricursive", "ricursive_prep" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
-    inline for (.{ "inkling2_attn", "inkling2_pattn", "inkling2_ops", "inkling2_rows", "inkling2_experts", "inkling2_modelopt", "inkling2_loop_math", "inkling2_vision" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
+    inline for (.{ "inkling2_attn", "inkling2_pattn", "inkling2_ops", "inkling2_rows", "inkling2_experts", "inkling2_modelopt", "inkling2_loop_math", "inkling2_vision", "inkling2_dspark", "inkling2_dflash2" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     inline for (.{ "moss_image_decoder", "moss_image_encoder", "sparse_attention" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     inline for (.{ "zonos3", "zonos3_codec", "zonos3_encoder", "zonos3_teacher" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "ernie5_5_head")) return kk.ernie5_5_head;
+    if (std.mem.eql(u8, name, "ernie5_5_index")) return kk.ernie5_5_index;
+    if (std.mem.eql(u8, name, "ernie5_5_mhc")) return kk.ernie5_5_mhc;
+    if (std.mem.eql(u8, name, "ernie5_5_hca")) return kk.ernie5_5_hca;
+    if (std.mem.eql(u8, name, "ernie5_5_hca_attn")) return kk.ernie5_5_hca_attn;
+    if (std.mem.eql(u8, name, "ernie5_5_moe")) return kk.ernie5_5_moe;
     inline for (.{ "hy4_hc", "hy4_ihc_fused" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "tfq3")) return kk.tfq3;
     if (std.mem.eql(u8, name, "tfq3_moe")) return kk.tfq3_moe;
+    if (std.mem.eql(u8, name, "tfq4")) return kk.tfq4;
+    if (std.mem.eql(u8, name, "tfq5")) return kk.tfq5;
+    inline for (.{ "hy4_route", "hy4_rows", "hy4_dfly2_glue" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
+    if (std.mem.eql(u8, name, "fn_int4")) return kk.fn_int4;
+    if (std.mem.eql(u8, name, "hy4_engram_fp8")) return kk.hy4_engram_fp8;
+    inline for (.{ "hy4_mla_paged", "hy4_mla_attn_paged", "hy4_mla_c2" }) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
+    if (std.mem.eql(u8, name, "hy4_index_paged")) return kk.hy4_index_paged;
     if (std.mem.eql(u8, name, "contract_controls")) return if (options.controls) &controls.bytes else &.{};
     return error.UnknownContractImage;
 }
 
-/// Gate 5 on this GPU, each record against the loaded function; plain words in `only` pick launches, `-word`s keep all.
-pub fn live(gpu: check.Gpu, only: []const []const u8) !usize {
+/// Gate 5 on this GPU, each record of `sh`'s share against its loaded function; plain words pick, `-word`s keep all.
+pub fn live(gpu: check.Gpu, only: []const []const u8, sh: shard.Shard, coverage: *shard.Coverage) !usize {
     const after = @import("contract_after.zig");
     const full = !after.filtered(only);
     var n: usize = 0;
-    if (full) n = try registry.checkCuda(gpu.gpa, &registry.all_cuda, false);
-    if (full) std.debug.print("{s} limits: {d} registered CUDA launches against sm_80/86/89/120/121, {d} problems\n", .{ if (n == 0) "PASS" else "FAIL", registry.all_cuda.len, n });
+    const audits = full and sh.index == 0;
+    if (audits) n = try registry.checkCuda(gpu.gpa, &registry.all_cuda, false);
+    if (audits) std.debug.print("{s} limits: {d} registered CUDA launches against sm_80/86/89/120/121, {d} problems\n", .{ if (n == 0) "PASS" else "FAIL", registry.all_cuda.len, n });
     const sm: u32 = @intCast(try gpu.ctx.capability());
     const t = limits.target(sm) orelse {
         std.debug.print("N/A  limits live: sm_{d} is not a target the records cover\n", .{sm});
@@ -72,15 +90,18 @@ pub fn live(gpu: check.Gpu, only: []const []const u8) !usize {
         .{ "most shared bytes a block (opt-in)", .max_shared_memory_per_block_optin, t.smem_optin },
         .{ "threads a block", .max_threads_per_block, t.threads },
     };
-    for (dev) |d| {
+    if (sh.index == 0) for (dev) |d| {
         const got: u32 = @intCast(try gpu.ctx.attribute(d[1]));
         if (got != d[2]) n += 1;
         std.debug.print("{s} limits live sm_{d} {s}: the driver says {d}, the table {d}\n", .{ if (got == d[2]) "PASS" else "FAIL", sm, d[0], got, d[2] });
-    }
+    };
     var said: ?limits.Nvcc = null;
     for (registry.all_cuda ++ registry.cuda_controls) |r| {
         const control = std.mem.startsWith(u8, r.launch.name, "control");
         if (!full and !after.wanted(r.launch.name, only)) continue;
+        coverage.of += 1;
+        if (!sh.owns(coverage.of - 1)) continue;
+        coverage.ran += 1;
         if (!control and t.sm < r.launch.min_sm) continue;
         if (!control and at != null and registry.targetDecision(r, t, r.usage[at.?]) != .applicable) continue;
         const bytes = image(r.launch.image) catch |err| {

@@ -42,6 +42,8 @@ pub const Cx = struct {
     skip_request_log: bool = false,
     /// The request prompt-cache salt, retained by server-created compaction requests; 0: none.
     cache_salt: u64 = 0,
+    /// #2349: a handover refusal's own status (403, 404, 409 or 422), beside its code.
+    handover_status: ?u16 = null,
 
     pub fn fail(cx: *Cx, kind: Kind, comptime fmt: []const u8, args: anytype) Refused {
         cx.kind = kind;
@@ -61,6 +63,15 @@ pub const Cx = struct {
         return cx.fail(.capacity, fmt, args);
     }
 
+    /// A handover refused with its documented status and code (#2349).
+    pub fn handover(cx: *Cx, status_code: u16, code: []const u8, message: []const u8) Refused {
+        cx.kind = .request;
+        cx.handover_status = status_code;
+        cx.code = code;
+        cx.message = message;
+        return error.Refused;
+    }
+
     pub fn other(cx: *Cx, message: []const u8) Refused {
         cx.kind = .other;
         cx.message = message;
@@ -68,6 +79,7 @@ pub const Cx = struct {
     }
 
     pub fn status(cx: *const Cx) u16 {
+        if (cx.handover_status) |s| return s;
         return switch (cx.kind) {
             .unimplemented => 501,
             .capacity => 503,

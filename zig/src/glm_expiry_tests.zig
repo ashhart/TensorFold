@@ -1,5 +1,6 @@
 //! Model-free GLM expiry tests, including the real pool, slot invalidation, and cache ownership.
 const std = @import("std");
+pub const paced_read = @import("core/engine_api.zig").paced_read;
 
 test "GLM expiry: a counted deferred restore failure logs once without token text" {
     const pc = @import("core/prompt_cache.zig");

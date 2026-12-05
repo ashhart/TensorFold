@@ -5,7 +5,7 @@ const posix = std.posix;
 
 pub const Fd = c.fd_t;
 
-pub const Error = error{ SocketFailed, AddressUnresolved, AddressInUse, Timeout, Closed, Interrupted };
+pub const Error = error{ SocketFailed, AddressUnresolved, AddressInUse, AddressNotLocal, Timeout, Closed, Interrupted };
 
 pub fn nowNs() u64 {
     var ts: c.timespec = undefined;
@@ -31,18 +31,50 @@ fn tune(fd: Fd) void {
     _ = c.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPCNT, &cnt, @sizeOf(c_int));
 }
 
-/// Rank 0's listening socket on every IPv4 address at `port`.
-pub fn listen(port: u16) Error!Fd {
+/// Rank 0's listening socket on `host` (one of this machine's IPv4 addresses; "0.0.0.0": all of them) at `port`.
+pub fn listen(host: []const u8, port: u16) Error!Fd {
+    var addr = try resolve(host, port);
     const fd = c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
     if (fd < 0) return error.SocketFailed;
     _ = c.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC));
     errdefer _ = c.close(fd);
     const one: c_int = 1;
     _ = c.setsockopt(fd, posix.SOL.SOCKET, posix.SO.REUSEADDR, &one, @sizeOf(c_int));
-    var addr: posix.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, port), .addr = 0 };
-    if (c.bind(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.in)) != 0) return error.AddressInUse;
+    if (c.bind(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.in)) != 0)
+        return if (posix.errno(-1) == .ADDRNOTAVAIL) error.AddressNotLocal else error.AddressInUse;
     if (c.listen(fd, 64) != 0) return error.SocketFailed;
     return fd;
+}
+
+/// `host`'s first IPv4 address at `port`, as `connect` resolves it.
+fn resolve(host: []const u8, port: u16) Error!posix.sockaddr.in {
+    var name: [256]u8 = undefined;
+    if (host.len >= name.len) return error.AddressUnresolved;
+    @memcpy(name[0..host.len], host);
+    name[host.len] = 0;
+    const hints: c.addrinfo = .{ .flags = .{}, .family = posix.AF.INET, .socktype = posix.SOCK.STREAM, .protocol = 0, .addrlen = 0, .addr = null, .canonname = null, .next = null };
+    var res: ?*c.addrinfo = null;
+    if (@backingInt(c.getaddrinfo(name[0..host.len :0], null, &hints, &res)) != 0) return error.AddressUnresolved;
+    defer c.freeaddrinfo(res.?);
+    var addr: posix.sockaddr.in = @as(*const posix.sockaddr.in, @ptrCast(@alignCast(res.?.addr.?))).*;
+    addr.port = std.mem.nativeToBig(u16, port);
+    return addr;
+}
+
+/// Where rank 0 listens; `fallback`: every interface, because `master` was loopback without being written as one.
+pub const Listen = struct { host: []const u8, fallback: bool = false };
+
+/// TF_TP_LISTEN (`given`) as given, unresolved; else `master` as `pick` decides from its resolved address.
+pub fn listenHost(given: ?[]const u8, master: []const u8) Error!Listen {
+    if (given) |l| return .{ .host = l };
+    return pick(master, (try resolve(master, 0)).addr);
+}
+
+/// `master`, unless its address `addr` (network order) is loopback while `master` names no loopback itself.
+pub fn pick(master: []const u8, addr: u32) Listen {
+    const looped = std.mem.toBytes(addr)[0] == 127;
+    const written = std.mem.eql(u8, master, "localhost") or std.mem.startsWith(u8, master, "127.");
+    return if (looped and !written) .{ .host = "0.0.0.0", .fallback = true } else .{ .host = master };
 }
 
 /// One connection before `deadline_ns` (monotonic).
@@ -60,26 +92,18 @@ pub fn accept(fd: Fd, deadline_ns: u64) Error!Fd {
 
 /// Connects to `host:port`, retrying every 50 ms (the master may not listen yet) until `deadline_ns`.
 pub fn connect(host: []const u8, port: u16, deadline_ns: u64) Error!Fd {
-    var name: [256]u8 = undefined;
-    if (host.len >= name.len) return error.AddressUnresolved;
-    @memcpy(name[0..host.len], host);
-    name[host.len] = 0;
-    var service: [8]u8 = undefined;
-    const svc = std.fmt.bufPrintSentinel(&service, "{d}", .{port}, 0) catch unreachable;
-    const hints: c.addrinfo = .{ .flags = .{}, .family = posix.AF.INET, .socktype = posix.SOCK.STREAM, .protocol = 0, .addrlen = 0, .addr = null, .canonname = null, .next = null };
+    if (host.len >= 256) return error.AddressUnresolved;
     while (true) {
-        var res: ?*c.addrinfo = null;
-        if (@backingInt(c.getaddrinfo(name[0..host.len :0], svc, &hints, &res)) == 0) {
-            defer c.freeaddrinfo(res.?);
+        if (resolve(host, port)) |addr| {
             const fd = c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
             if (fd < 0) return error.SocketFailed;
             _ = c.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC));
-            if (connectBefore(fd, res.?.addr.?, res.?.addrlen, deadline_ns)) {
+            if (connectBefore(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.in), deadline_ns)) {
                 tune(fd);
                 return fd;
             }
             _ = c.close(fd);
-        }
+        } else |_| {}
         if (nowNs() >= deadline_ns) return error.Timeout;
         sleepNs(50 * std.time.ns_per_ms);
     }
@@ -186,7 +210,7 @@ pub fn hostId(out: *[64]u8) []const u8 {
 }
 
 test "a listener and a client trade bytes and see the hang-up" {
-    const l = try listen(0);
+    const l = try listen("127.0.0.1", 0);
     defer close(l);
     var addr: posix.sockaddr.in = undefined;
     var len: posix.socklen_t = @sizeOf(posix.sockaddr.in);
@@ -204,4 +228,52 @@ test "a listener and a client trade bytes and see the hang-up" {
     try std.testing.expectError(error.Timeout, recvExact(b, &got, nowNs() + 20 * std.time.ns_per_ms));
     hangup(a);
     try std.testing.expectError(error.Closed, recvExact(b, &got, deadline));
+}
+
+test "listen: the named address alone, every address only when asked, and an address this machine lacks refused" {
+    const one = try listen("127.0.0.1", 0);
+    defer close(one);
+    try std.testing.expectEqual(std.mem.nativeToBig(u32, 0x7f000001), boundAddr(one)); // not 0.0.0.0
+    const all = try listen("0.0.0.0", 0);
+    defer close(all);
+    try std.testing.expectEqual(@as(u32, 0), boundAddr(all));
+    try std.testing.expectError(error.AddressNotLocal, listen("192.0.2.1", 0)); // TEST-NET-1: on no machine
+    try std.testing.expectError(error.AddressUnresolved, listen("no-such-host.invalid", 0));
+}
+
+fn boundAddr(fd: Fd) u32 {
+    var addr: posix.sockaddr.in = undefined;
+    var len: posix.socklen_t = @sizeOf(posix.sockaddr.in);
+    std.debug.assert(c.getsockname(fd, @ptrCast(&addr), &len) == 0);
+    return addr.addr;
+}
+
+test "listen host: an IP master is the address, a hostname on loopback falls back to every interface, TF_TP_LISTEN wins" {
+    const ip = struct {
+        fn of(a: u8, b: u8, cc: u8, d: u8) u32 {
+            return @bitCast([4]u8{ a, b, cc, d });
+        }
+    }.of;
+    // an IP literal master is where rank 0 listens
+    try expectListen("192.0.2.7", false, pick("192.0.2.7", ip(192, 0, 2, 7)));
+    // a hostname /etc/hosts maps to 127.0.1.1 (Debian's default): every interface, and a fallback to warn about
+    try expectListen("0.0.0.0", true, pick("node0", ip(127, 0, 1, 1)));
+    // loopback written as loopback stays loopback: one machine's ranks
+    try expectListen("localhost", false, pick("localhost", ip(127, 0, 0, 1)));
+    try expectListen("127.0.0.1", false, pick("127.0.0.1", ip(127, 0, 0, 1)));
+    // a hostname on a link address is that address
+    try expectListen("node0", false, pick("node0", ip(10, 0, 0, 1)));
+    // TF_TP_LISTEN wins, unresolved and whatever master is
+    try expectListen("0.0.0.0", false, try listenHost("0.0.0.0", "no-such-host.invalid"));
+    try expectListen("192.0.2.9", false, try listenHost("192.0.2.9", "localhost"));
+    // resolved for real: localhost binds loopback and nothing else
+    const at = try listenHost(null, "localhost");
+    const l = try listen(at.host, 0);
+    defer close(l);
+    try std.testing.expectEqual(std.mem.nativeToBig(u32, 0x7f000001), boundAddr(l));
+}
+
+fn expectListen(host: []const u8, fallback: bool, got: Listen) !void {
+    try std.testing.expectEqualStrings(host, got.host);
+    try std.testing.expectEqual(fallback, got.fallback);
 }

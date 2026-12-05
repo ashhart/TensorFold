@@ -38,6 +38,7 @@ pub const affine4_host = @import("affine4_host.zig");
 pub const affine4_fold = @import("affine4_fold.zig");
 pub const shard_edit = @import("shard_edit.zig");
 pub const lora_merge = @import("lora_merge_dir.zig");
+pub const runtime_lora = @import("runtime_lora.zig"); // exact PEFT overlays, never merged; MOSS-Image serves them
 pub const quant = @import("quant/quant.zig");
 pub const nvfp4_rows = @import("nvfp4_rows.zig");
 pub const route_ref = @import("route_ref.zig");
@@ -67,6 +68,8 @@ pub const modelopt = @import("modelopt.zig");
 pub const picture = @import("picture/picture.zig");
 /// Qwen-VL image input every Qwen3.5-VL checkpoint shares: settings, geometry, M-RoPE positions, the tower's tables.
 pub const qwen_vl = @import("qwen_vl/qwen_vl.zig");
+/// Image placeholder spans of a prompt and the part of each a prompt pass takes, for every vision family.
+pub const image_rows = @import("image_rows.zig");
 pub const drafter_release = @import("drafter_release.zig");
 pub const drafter_layout = @import("drafter_layout.zig");
 pub const dspine = @import("dspine.zig");
@@ -77,8 +80,11 @@ pub const gdn_prep_ref = @import("gdn_prep_ref.zig");
 pub const qk_ref = @import("qk_ref.zig");
 pub const moe_ref = @import("moe_ref.zig");
 pub const dense_ref = @import("dense_ref.zig");
+pub const explain = @import("explain.zig");
 
 pub const checkpoint_weights = @import("checkpoint_weights.zig");
+pub const tfq6_format = @import("tfq3_format").tfq6;
+pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
 pub const audio = @import("audio.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
@@ -105,7 +111,7 @@ test {
     _ = shard_edit;
     _ = lora_merge;
     _ = quant;
-    _ = @import("runtime_lora.zig");
+    _ = runtime_lora;
     _ = quant.gptq;
     _ = nvfp4_rows;
     _ = route_ref;
@@ -154,6 +160,7 @@ test {
     _ = modelopt;
     _ = picture;
     _ = qwen_vl;
+    _ = image_rows;
     _ = @import("nvfp4_fixture_test.zig");
     _ = @import("drafter_release_test.zig");
     _ = kv_pool;

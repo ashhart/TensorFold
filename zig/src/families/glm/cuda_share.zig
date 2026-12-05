@@ -108,6 +108,8 @@ pub fn begin(e: *engine.Engine, s: *const Stream, owner: *Owner, adopt: *std.Arr
     defer e.gpa.free(ims);
     var q: kp.Query = .of(cacheKey(s) orelse return error.ImageCacheKeyRequired);
     q.images = ims;
+    q.salt = s.cache_salt;
+    q.starts = s.chunks;
     const plan = try prompts.begin(q, s.history_len, s.shared_prefixes, owner, adopt);
     defer prompts.free(plan.marks);
     const mine = e.gpa.dupe(u32, plan.marks) catch |err| { // the lane's own marks, freed by its allocator
@@ -122,6 +124,8 @@ pub fn begin(e: *engine.Engine, s: *const Stream, owner: *Owner, adopt: *std.Arr
 pub const Keeps = struct {
     e: *engine.Engine,
     slot: u32,
+    salt: ?u64 = null,
+    starts: []const u32 = &.{},
     prompt: []const u32,
     images: []const @import("lanes").stream.Image = &.{},
 
@@ -144,6 +148,8 @@ pub const Keeps = struct {
         defer k.e.gpa.free(ims);
         var q: kp.Query = .of(k.prompt);
         q.images = ims;
+        q.salt = k.salt;
+        q.starts = k.starts;
         var owner: Owner = .{};
         _ = prompts.keep(q, mark, &owner, ids[0..n], path);
     }
@@ -151,7 +157,7 @@ pub const Keeps = struct {
 
 /// The same content key names lookup and every completed or interrupted keep.
 pub fn marks(e: *engine.Engine, slot: u32, s: *const Stream, at: []const u32, keeps: *Keeps) ?engine.Marks {
-    keeps.* = .{ .e = e, .slot = slot, .prompt = cacheKey(s) orelse return null, .images = s.images };
+    keeps.* = .{ .e = e, .slot = slot, .prompt = cacheKey(s) orelse return null, .images = s.images, .salt = s.cache_salt, .starts = s.chunks };
     // A cancellation can keep its last completed cut even when no later mark was scheduled.
     return .{ .at = at, .ctx = keeps, .call = Keeps.at, .interrupted = Keeps.at };
 }

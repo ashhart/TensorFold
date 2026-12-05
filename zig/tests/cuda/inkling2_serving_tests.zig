@@ -152,6 +152,94 @@ fn crossPrompt(gpu: Gpu, loaded: *native.Loaded, ids: []const u32) !void {
     };
 }
 
+/// A history on the chunk grid is kept at its end and decoded on; after another prompt, its next turn resumed == fresh.
+fn turnAfterHistory(gpu: Gpu, loaded: *native.Loaded, ids: []const u32) !void {
+    const Saved = @TypeOf(loaded.target.model).Saved;
+    const Keeper = struct {
+        b: *Backend,
+        saved: ?*Saved = null,
+        fn at(ptr: *anyopaque, s: *lanes.Stream, mark: u32) void {
+            const k: *@This() = @ptrCast(@alignCast(ptr));
+            k.saved = k.b.saveState(s, mark) catch null;
+        }
+    };
+    const t = target(loaded);
+    const b = loaded.backend;
+    const history = native.prompt_rows;
+    var turn: [history + 16]u32 = undefined;
+    @memcpy(turn[0..history], ids[0..history]);
+    @memcpy(turn[history..], ids[6000..6016]);
+    var keeper: Keeper = .{ .b = t };
+    defer if (keeper.saved) |x| t.dropState(x);
+    {
+        var s = try lanes.Stream.init(gpu.gpa, .{ .id = "mini-history", .prompt = ids[0..history], .max_new = 24, .reuse = .{ .marks = &.{history} } });
+        defer s.deinit(gpu.gpa);
+        defer b.release(&s);
+        s.reuse.hook = .{ .ptr = &keeper, .at = Keeper.at };
+        try b.prefill(&s);
+        if (keeper.saved == null) return error.MiniSnapshotNotSaved;
+        var h = try b.first(&s, history);
+        for (0..23) |i| h = try b.queue(&s, .{ .handle = h }, history + i + 1);
+    }
+    for ([_]?lanes.Sampling{ null, sampled }, 0..) |sampling, case| {
+        var other = try trace(gpu, loaded, ids[3000 .. 3000 + history + 100], null, 2, false, .{});
+        other.deinit(gpu.gpa);
+        var resumed = try trace(gpu, loaded, &turn, sampling, 24, false, .{ .saved = keeper.saved.?, .at = history });
+        defer resumed.deinit(gpu.gpa);
+        if (resumed.cached != history or resumed.failed) return error.MiniSnapshotNotRestored;
+        var fresh = try trace(gpu, loaded, &turn, sampling, 24, false, .{});
+        defer fresh.deinit(gpu.gpa);
+        if (fresh.cached != 0) return error.MiniFreshTurnCached;
+        sameTrace(&fresh, &resumed) catch |err| {
+            std.debug.print("RESULT mini-serving turn after history case={d} mismatch={s}\n", .{ case, @errorName(err) });
+            return err;
+        };
+    }
+}
+
+/// A state saved from one capacity restores into a cache of another: each head's kept rows land at their positions.
+fn otherCapacity(gpu: Gpu, loaded: *native.Loaded) !void {
+    const Model = @TypeOf(loaded.target.model);
+    const ks = mini.kept_state;
+    const a = &loaded.target.model;
+    const s = loaded.target.stream;
+    a.slot = 0;
+    const window = a.w.c.text.window;
+    const from = try gpu.gpa.alloc(u8, a.layout.bytes);
+    defer gpu.gpa.free(from);
+    // At context 3500 B's sliding rings are A's and wrap by 3300, its global ones shorter; at 1500 all are shorter.
+    for ([_][2]u32{ .{ 3500, 3300 }, .{ 1500, 1400 } }) |case| {
+        var b = try Model.init(gpu.gpa, a.d, s, a.w, case[0]);
+        defer b.deinit();
+        const to = try gpu.gpa.alloc(u8, b.layout.bytes);
+        defer gpu.gpa.free(to);
+        var prng = std.Random.DefaultPrng.init(case[0]);
+        prng.random().bytes(from);
+        prng.random().bytes(to);
+        try cuda.copy_source.enqueue(a.d, a.slotBase(), from, s);
+        try cuda.copy_source.enqueue(a.d, b.slotBase(), to, s);
+        const saved = try a.save(s, case[1]);
+        defer a.drop(s, saved);
+        try b.restore(s, saved);
+        try s.synchronize();
+        try cuda.memory.download(a.d, b.slotBase(), to);
+        var va: [a.w.p.visits.len]ks.Visit = undefined;
+        var vb: [a.w.p.visits.len]ks.Visit = undefined;
+        const at = case[1];
+        for (a.keptVisits(&va), b.keptVisits(&vb), 0..) |x, y, visit| for (0..2) |side| for (0..x.heads) |h| {
+            for (at - ks.kept(x.global, window, at)..at) |p| {
+                const ra = (if (side == 0) x.k else x.v) - a.slotBase() + (h * x.ring + p % x.ring) * x.row;
+                const rb = (if (side == 0) y.k else y.v) - b.slotBase() + (h * y.ring + p % y.ring) * y.row;
+                if (!std.mem.eql(u8, from[ra..][0..x.row], to[rb..][0..y.row])) {
+                    std.debug.print("RESULT mini-serving other capacity {d}: visit {d} side {d} head {d} position {d} moved\n", .{ case[0], visit, side, h, p });
+                    return error.MiniKeptRowMoved;
+                }
+            }
+        };
+        if (!std.mem.eql(u8, from[a.layout.at(0).conv_offset..], to[b.layout.at(0).conv_offset..])) return error.MiniKeptConvMoved;
+    }
+}
+
 fn freshAndResumed(gpu: Gpu, loaded: *native.Loaded, prompt: []const u32) !void {
     for ([_]?lanes.Sampling{ null, sampled }, 0..) |sampling, case| {
         var fresh = try trace(gpu, loaded, prompt, sampling, 8, false, .{});
@@ -365,6 +453,78 @@ fn copiedDrafts(gpu: Gpu, loaded: *native.Loaded, prompt: []const u32) !void {
     }
 }
 
+/// A bf16-rounded logits row's log normalizer and best `k` ids (logit descending, ties to the lower id), on the host.
+fn hostRow(logits: []const f32, pick: u32, k: u8, out_ids: []u32, out_lp: []f64) f64 {
+    var most: f64 = -std.math.inf(f64);
+    for (logits) |x| most = @max(most, bf(x));
+    var sum: f64 = 0;
+    for (logits) |x| sum += @exp(bf(x) - most);
+    const lse = most + @log(sum);
+    var filled: usize = 0;
+    for (logits, 0..) |x, id| {
+        const y = bf(x);
+        if (filled == k and !(y > out_lp[k - 1] + lse)) continue;
+        var slot = @min(filled, k - 1);
+        while (slot > 0 and y > out_lp[slot - 1] + lse) : (slot -= 1) {
+            out_ids[slot] = out_ids[slot - 1];
+            out_lp[slot] = out_lp[slot - 1];
+        }
+        out_ids[slot] = @intCast(id);
+        out_lp[slot] = y - lse;
+        filled = @min(filled + 1, k);
+    }
+    return bf(logits[pick]) - lse;
+}
+
+fn bf(x: f32) f64 {
+    const u: u32 = @bitCast(x);
+    const r: u32 = (u +% 0x7fff +% ((u >> 16) & 1)) & 0xffff0000; // round to nearest even, as the draws' bf16 copy
+    return @as(f32, @bitCast(r));
+}
+
+fn sameRow(got: lanes.LogprobRow, logits: []const f32, pick: u32, k: u8) !void {
+    var ids: [lanes.logprob.max_top]u32 = undefined;
+    var lps: [lanes.logprob.max_top]f64 = undefined;
+    const lp = hostRow(logits, pick, k, ids[0..k], lps[0..k]);
+    if (got.token != pick or got.count != k) return error.MiniLogprobRowShape;
+    if (!std.mem.eql(u32, got.ids[0..k], ids[0..k])) return error.MiniLogprobIdsMismatch;
+    if (@abs(got.logprob - lp) > 1e-3) return error.MiniLogprobValueMismatch;
+    for (got.logprobs[0..k], lps[0..k]) |a, b| if (@abs(a - b) > 1e-3) return error.MiniLogprobValueMismatch;
+}
+
+/// With logprobs, first_row and verify rows equal the host's rows over the same logits; the tokens stay the same.
+fn logprobRows(gpu: Gpu, loaded: *native.Loaded, prompt: []const u32) !void {
+    const t = target(loaded);
+    const v = t.m.w.c.text.unpadded_vocab;
+    const b = loaded.backend;
+    const k: u8 = 5;
+    for ([_]?lanes.Sampling{ null, sampled }) |sampling| {
+        var plain = try trace(gpu, loaded, prompt, sampling, 6, false, .{});
+        defer plain.deinit(gpu.gpa);
+        var s = try lanes.Stream.init(gpu.gpa, .{ .id = "mini-logprobs", .prompt = prompt, .max_new = 6, .sampling = sampling, .logprobs = k });
+        defer s.deinit(gpu.gpa);
+        defer b.release(&s);
+        try b.prefill(&s);
+        const last = try gpu.gpa.alloc(f32, 5 * v);
+        defer gpu.gpa.free(last);
+        try download(t, try t.lastOf(&s), last[0..v]);
+        const h = try b.first(&s, prompt.len);
+        if (try b.read(h) != plain.ids[0]) return error.MiniLogprobsChangedFirst;
+        try sameRow(try b.firstRow(&s), last[0..v], plain.ids[0], k);
+        var positions: [4]u64 = undefined;
+        for (&positions, 0..) |*p, i| p.* = prompt.len + i + 1;
+        const window: lanes.backend.Window = .{ .stream = &s, .tokens = plain.ids[1..4], .parents = null, .positions = &positions, .pending = plain.ids[0], .held = 0 };
+        var picks: [4]u32 = undefined;
+        var drafts: [3]u32 = undefined;
+        var rows: [4]lanes.LogprobRow = undefined;
+        var out = [1]lanes.backend.Verified{.{ .sampled = &picks, .drafts = &drafts, .rows = &rows }};
+        try b.verify(&.{window}, &out);
+        if (!std.mem.eql(u32, &picks, plain.ids[1..5])) return error.MiniLogprobsChangedTokens;
+        try download(t, t.m.s.logits, last[0 .. 4 * v]);
+        for (rows, 0..) |r, i| try sameRow(r, last[i * v ..][0..v], picks[i], k);
+    }
+}
+
 fn readIds(gpu: Gpu, path: []const u8) ![]u32 {
     const text = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, gpu.gpa, .limited(1 << 26));
     defer gpu.gpa.free(text);
@@ -388,10 +548,16 @@ pub fn run(gpu: Gpu, model: []const u8, ids_path: []const u8) !void {
     check.pass("Mini CUDA fresh and resumed prompts produce identical logits and tokens", .{});
     try crossPrompt(gpu, &loaded, ids);
     check.pass("Mini CUDA a state resumed after another prompt resumed its prefix equals the fresh prompt", .{});
+    try turnAfterHistory(gpu, &loaded, ids);
+    check.pass("Mini CUDA a turn after a history kept at the chunk grid resumes equal to fresh, after another prompt", .{});
     try admission(gpu, &loaded, ids[0..257], ids[17..1042]);
     check.pass("Mini CUDA one-slot admission serializes concurrent requests without changing tokens", .{});
     try concurrent(gpu, &loaded, ids);
     check.pass("Mini CUDA four slots: concurrent greedy and seeded replies equal solo, a fifth is refused", .{});
     try copiedDrafts(gpu, &loaded, ids[0..64]);
     check.pass("Mini CUDA opt-in copy drafting preserves target tokens and rolls back exactly", .{});
+    try otherCapacity(gpu, &loaded);
+    check.pass("Mini CUDA a kept state restores each head's rows into a cache of another capacity", .{});
+    try logprobRows(gpu, &loaded, ids[0..300]);
+    check.pass("Mini CUDA logprob rows equal the host's over the same logits; tokens unchanged", .{});
 }

@@ -8,6 +8,7 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) void {
         // the constraint run reads lanes through `tensorfold`, as native_engines does; here that is lanes alone
         const tf = b.createModule(.{ .root_source_file = b.addWriteFiles().add("flashnext-constraint-tf.zig", "pub const lanes = @import(\"lanes\");\n"), .target = b.graph.host, .optimize = mode, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
         const tests = b.createModule(.{ .root_source_file = b.path("zig/src/native/flashnext_constraint_test.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true, .imports = &.{ .{ .name = "lanes", .module = lanes }, .{ .name = "engine_api", .module = api }, .{ .name = "tensorfold", .module = tf } } });
+        tests.addImport("stagger", b.createModule(.{ .root_source_file = b.path("zig/src/core/stagger.zig"), .target = b.graph.host, .optimize = mode }));
         constrained.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = tests })).step);
     }
     all.dependOn(constrained);

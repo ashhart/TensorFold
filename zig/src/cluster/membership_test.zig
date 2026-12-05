@@ -327,3 +327,43 @@ test "security: a peer's incarnation or epoch at the top of its range overflows 
         try std.testing.expectEqual(@as(u64, 100), at_a.leader);
     }
 }
+
+test "security: a body that does not parse under a valid CRC is dropped alone, and the cluster stays up" {
+    const gpa = std.testing.allocator;
+    const s = try Seat.init(gpa, false, true);
+    defer s.deinit(gpa);
+    try s.run(300 * ms);
+    const c = s.net.transport(Seat.c);
+    // a beat that names two entries and carries one (it would kill b), and a beat with a state byte no build knows
+    var o: wire.Out = .{ .buf = &s.buf };
+    try o.int(u16, 2);
+    for ([_]u64{ 110, 5, 0, 0, 0, 0 }) |v| try o.int(u64, v);
+    try o.int(u8, @backingInt(membership.State.dead));
+    try o.int(u8, 0);
+    try o.int(u16, 0);
+    try c.send(Seat.to_a, o.finish(.{ .kind = .beat, .from = 120 }));
+    o = .{ .buf = &s.buf };
+    try o.int(u16, 1);
+    for ([_]u64{ 120, 1, 99, 0, 0, 0 }) |v| try o.int(u64, v);
+    try o.int(u8, 9);
+    try o.int(u8, 0);
+    try o.int(u16, 0);
+    try c.send(Seat.to_a, o.finish(.{ .kind = .beat, .from = 120 }));
+    // a hello whose inventory stops after its first word, a goodbye without its incarnation, an inventory cut short
+    o = .{ .buf = &s.buf };
+    try o.int(u64, 1);
+    try o.int(u64, 120);
+    try c.send(Seat.to_a, o.finish(.{ .kind = .hello, .from = 120 }));
+    o = .{ .buf = &s.buf };
+    try c.send(Seat.to_a, o.finish(.{ .kind = .leave, .from = 120 }));
+    o = .{ .buf = &s.buf };
+    try o.int(u64, 120);
+    try c.send(Seat.to_a, o.finish(.{ .kind = .inventory, .from = 120, .to = 100 }));
+    try s.run(300 * ms); // main: a's step returns the body's parse error (Short), which fails the bring-up
+    const at_a = &s.nodes[Seat.a];
+    try std.testing.expectEqualSlices(u64, &.{ 100, 110, 120 }, at_a.ids.items);
+    try std.testing.expect(at_a.settled() and !Seat.lost(at_a));
+    try std.testing.expectEqual(membership.State.alive, at_a.find(110).?.entry.state);
+    try std.testing.expectEqualStrings("c", at_a.find(120).?.inv.name.str());
+    try std.testing.expectEqual(@as(u64, 5), at_a.malformed);
+}

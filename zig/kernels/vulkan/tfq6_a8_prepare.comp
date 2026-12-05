@@ -1,0 +1,74 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "tfq6_a8_common.glsl"
+
+layout(local_size_x = 128) in;
+
+#ifdef ACT_F32
+layout(set = 0, binding = 0, std430) readonly buffer Input { float values[]; } input_data;
+float inputValue(uint i) { return input_data.values[i]; }
+#else
+layout(set = 0, binding = 0, std430) readonly buffer Input { uint16_t values[]; } input_data;
+float inputValue(uint i) { return uintBitsToFloat(uint(input_data.values[i]) << 16u); }
+#endif
+layout(set = 0, binding = 1, std430) readonly buffer Calibrate { uint16_t values[]; } su_data;
+layout(set = 0, binding = 2, std430) writeonly buffer Quant { uint values[]; } quant_data;
+layout(set = 0, binding = 3, std430) writeonly buffer Scales { float values[]; } scales_data;
+
+// Launch groups = [cols / 128, rows, 1]. Output is four signed A8 bytes per u32.
+layout(push_constant, std430) uniform Params {
+    uint rows;
+    uint cols;
+    uint original_cols;
+    uint stride;
+    uint tensor_flags;
+    uint input_offset;
+    uint su_offset;
+    uint quant_offset;
+    uint scale_offset;
+} p;
+
+shared float magnitudes[128];
+shared float inverse_scale;
+shared uint quant_bytes[128];
+
+void main() {
+    uint row = gl_WorkGroupID.y;
+    uint group_id = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    uint input_cols = p.original_cols == 0u ? p.cols : p.original_cols;
+    if ((p.tensor_flags & 8u) == 0u || (p.tensor_flags & ~11u) != 0u || row >= p.rows || group_id >= p.cols / 128u ||
+        p.cols % 128u != 0u || input_cols > p.cols || p.stride < input_cols) return;
+    uint col = group_id * 128u + lane;
+    precise float value = col < input_cols ? inputValue(p.input_offset + row * p.stride + col) : 0.0;
+#ifndef TFQ6_CONTROL_SKIP_SU
+    if ((p.tensor_flags & 1u) != 0u) value *= tfq6_half(su_data.values[p.su_offset + col]);
+#endif
+    tfq6_transform(lane, value);
+
+    magnitudes[lane] = abs(tfq6_hadamard[lane]);
+    barrier();
+    for (uint step = 64u; step > 0u; step >>= 1u) {
+        if (lane < step) magnitudes[lane] = max(magnitudes[lane], magnitudes[lane + step]);
+        barrier();
+    }
+    if (lane == 0u) {
+        float scale = tfq6_divide_rte(magnitudes[0], 127.0);
+        scales_data.values[p.scale_offset + row * (p.cols / 128u) + group_id] = scale;
+        inverse_scale = magnitudes[0] > 0.0 ? tfq6_divide_rte(1.0, scale) : 0.0;
+    }
+    barrier();
+
+    precise float scaled = tfq6_hadamard[lane] * inverse_scale;
+    int q = isnan(scaled) ? -127 : int(clamp(roundEven(scaled), -127.0, 127.0));
+    quant_bytes[lane] = uint(q) & 255u;
+    barrier();
+    if ((lane & 3u) == 0u) {
+        quant_data.values[p.quant_offset + (row * p.cols + col) / 4u] =
+            quant_bytes[lane] | (quant_bytes[lane + 1u] << 8u) |
+            (quant_bytes[lane + 2u] << 16u) | (quant_bytes[lane + 3u] << 24u);
+    }
+}

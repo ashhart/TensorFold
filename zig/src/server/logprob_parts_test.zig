@@ -16,6 +16,46 @@ const rows_on = ",\"logprobs\":true,\"top_logprobs\":2";
 const call = "<tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call>";
 const named: @import("server.zig").Config = .{ .served_name = "test-model", .model_ids = &.{"test-model"}, .enable_thinking = false };
 
+test "logprob combinations: kept sets survive stops, reasoning and tool projection in whole and streamed replies" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]struct { text: []const u8, options: []const u8, thinking: bool = false }{
+        .{ .text = "HiENDtrailing", .options = ",\"stop\":[\"END\"]" },
+        .{ .text = "a" ++ call ++ "b", .options = tool },
+        .{ .text = "ab</think>\nHi", .options = ",\"thinking_budget\":5", .thinking = true },
+    }) |case| {
+        const ids = if (case.thinking) try a.dupe(u32, &.{ 'a', 'b', 300, '\n', 'H', 'i', 301 }) else try tokens(a, case.text);
+        const fields = try std.mem.concat(a, u8, &.{ ask, case.options, rows_on, ",\"temperature\":0" });
+        const off = try whole(a, ids, case.thinking, try std.mem.concat(a, u8, &.{ fields, "}" }));
+        const on = try whole(a, ids, case.thinking, try std.mem.concat(a, u8, &.{ fields, ",\"kept_probs\":true}" }));
+        try sameMessage(a, choice(off).get("message").?, choice(on).get("message").?);
+        try same(a, off.get("tensorfold").?.get("token_ids").?, on.get("tensorfold").?.get("token_ids").?);
+        const rows = choice(on).get("logprobs").?;
+        const stream = try joined(a, ids, case.thinking, try std.mem.concat(a, u8, &.{ fields, ",\"kept_probs\":true,\"stream\":true}" }));
+        try same(a, rows.get("content").?, stream.content);
+        try checkKept(rows.get("content").?);
+        if (case.thinking) {
+            try same(a, rows.get("reasoning_content").?, stream.reasoning);
+            try checkKept(stream.reasoning);
+        }
+        if (rows.get("tool_calls")) |groups| {
+            try same(a, groups, stream.calls.?);
+            for (groups.array) |group| try checkKept(group.get("content").?);
+        }
+    }
+}
+
+fn checkKept(rows: V) !void {
+    try std.testing.expect(rows.array.len > 0);
+    for (rows.array) |row| {
+        try std.testing.expectEqual(@as(usize, 2), row.get("top_logprobs").?.array.len);
+        const kept = row.get("kept_probs") orelse return error.NoKeptProbs;
+        try std.testing.expectEqual(@as(usize, 1), kept.array.len);
+        try std.testing.expectEqual(@as(f64, 1), kept.array[0].get("prob").?.float64().?);
+    }
+}
+
 /// `text` as byte tokens, then the end token.
 fn tokens(a: A, text: []const u8) ![]u32 {
     const ids = try a.alloc(u32, text.len + 1);
@@ -327,5 +367,44 @@ test "logprob combinations: Responses include alone asks for rows only where the
         try std.testing.expectEqualStrings("logprobs are not supported by this model or backend", err.strField("message").?);
         try std.testing.expect(err.get("param").? == .null and err.get("code").? == .null);
         try std.testing.expectEqual(@as(usize, 0), events.list.items.len);
+    }
+}
+
+test "logprob combinations: streamed reasoning entries arrive in the chunks that carry their tokens, not at the end" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // two replies, each laying out its reasoning range at index 0 while it streams, then answering
+    for ([_]struct { ids: []const u32, thought: []const u8 }{
+        .{ .ids = &.{ 'a', 'b', 'c', 300, '\n', 'H', 'i', 301 }, .thought = "abc" },
+        .{ .ids = &.{ 'x', 'y', ' ', 'z', 'w', 300, '\n', 'O', 'k', 301 }, .thought = "xy zw" },
+    }) |case| {
+        var got = try fixture.send(case.ids, true, .chat, ask ++ ",\"thinking_budget\":9" ++ rows_on ++ ",\"stream\":true}");
+        defer got.deinit();
+        var said: std.ArrayList(u8) = .empty;
+        var spelled: std.ArrayList(u8) = .empty;
+        var carrying: usize = 0; // chunks whose reasoning text came with its entries
+        var before_answer: usize = 0; // reasoning entries sent before the answer's first text
+        var answered = false;
+        for (got.events.items) |event| {
+            const cs = (try parse(a, try a.dupe(u8, event))).get("choices") orelse continue;
+            if (cs.array.len == 0) continue;
+            const delta = cs.array[0].get("delta").?;
+            if (delta.get("content")) |c| if (c == .string and c.string.len > 0) {
+                answered = true;
+            };
+            const thought = if (delta.get("reasoning_content")) |r| (if (r == .string) r.string else "") else "";
+            try said.appendSlice(a, thought);
+            const rows = cs.array[0].get("logprobs");
+            const entries: []const V = if (rows) |r| (if (r.get("reasoning_content")) |t| t.array else &.{}) else &.{};
+            for (entries) |row| for (row.get("bytes").?.array) |b| try spelled.append(a, @intCast(b.int64().?));
+            if (thought.len > 0 and entries.len > 0) carrying += 1;
+            if (!answered) before_answer += entries.len;
+            // after every chunk, the reasoning entries sent spell exactly the reasoning text sent
+            try std.testing.expectEqualStrings(said.items, spelled.items);
+        }
+        try std.testing.expectEqualStrings(case.thought, said.items);
+        try std.testing.expect(carrying >= 1);
+        try std.testing.expectEqual(case.thought.len, before_answer); // one byte token an entry
     }
 }

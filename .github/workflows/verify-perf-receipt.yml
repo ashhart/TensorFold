@@ -1,0 +1,77 @@
+name: Verify performance receipt
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+    paths:
+      - 'tools/perf_receipt.py'
+      - 'tools/receipt_prompts.json'
+      - 'tools/test_perf_receipt.py'
+      - '.github/workflows/verify-perf-receipt.yml'
+      - '.github/workflows/verify-perf-golden.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Run perf receipt verifier unit tests
+        run: python3 -m unittest discover -s tools -p "test_perf_receipt.py" -v
+      - name: Verify changed perf-receipt JSON files against PR head and merge-base
+        if: ${{ github.event_name == 'pull_request' }}
+        id: check
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          base_sha=$(git merge-base "$HEAD_SHA" "origin/$BASE_REF")
+          mapfile -t receipts < <(git diff --name-only --diff-filter=AM "$base_sha" "$HEAD_SHA" -- 'docs/receipts/perf-receipt*.json' 'docs/receipts/**/perf-receipt*.json')
+          is_perf=$(python3 -c 'import json,os; lbls={x.lower() for x in json.loads(os.environ["LABELS_JSON"])}; print("1" if ("perf" in lbls or "kind:perf" in lbls) else "0")')
+          if [ "${#receipts[@]}" -eq 0 ]; then
+            if [ "$is_perf" = "1" ]; then
+              echo "PR is labeled 'perf' but includes no docs/receipts/**/perf-receipt*.json for head $HEAD_SHA" >&2
+              exit 1
+            fi
+            echo "has_receipts=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/perf-receipts"
+          for path in "${receipts[@]}"; do
+            echo "== Verifying $path"
+            python3 tools/perf_receipt.py verify "$path" --expect-base "$base_sha" --expect-head "$HEAD_SHA"
+            cp "$path" "$RUNNER_TEMP/perf-receipts/$(basename "$path")"
+          done
+          python3 -c '
+          import json, os, sys
+          meta = {"pr": int(os.environ["PR_NUMBER"]), "head_sha": os.environ["HEAD_SHA"], "base_sha": sys.argv[1]}
+          with open(os.environ["RUNNER_TEMP"] + "/perf-receipts/meta.json", "w") as f:
+              json.dump(meta, f)
+          ' "$base_sha"
+          echo "has_receipts=true" >> "$GITHUB_OUTPUT"
+      - name: Upload verified receipt data for secret golden-hash check
+        if: ${{ github.event_name == 'pull_request' && steps.check.outputs.has_receipts == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: perf-receipt-bundle
+          path: ${{ runner.temp }}/perf-receipts/*.json
+          retention-days: 3

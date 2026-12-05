@@ -1,7 +1,7 @@
 import type { BrowserWindow as BrowserWindowType, session as sessionType } from 'electron'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { buildSessionCsp } from '../../agent/security'
+import { auditPreview, buildSessionCsp } from '../../agent/security'
 import { store } from '../state'
 import { clearTrustedRenderer, configureTrustedRenderer, isTrustedRendererUrl, validateSender } from './ipc'
 
@@ -161,7 +161,7 @@ export function createAppWindowRuntime(deps: AppWindowRuntimeDeps) {
       deps.onRendererFailure?.(`The interface process stopped (${details.reason}${details.exitCode != null ? `, exit ${details.exitCode}` : ''}).`)
     })
     appWindow.webContents.setWindowOpenHandler(({ url }) => {
-      openExternalSafely(url, { allowHttpLocalhost: true }).catch(() => {})
+      openExternalSafely(url, { allowHttpLocalhost: true }).catch((error) => console.warn('[window] a link was not opened:', auditPreview(url, 200), auditPreview(error instanceof Error ? error.message : error)))
       return { action: 'deny' }
     })
 

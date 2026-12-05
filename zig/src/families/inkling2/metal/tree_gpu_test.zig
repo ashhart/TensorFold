@@ -10,6 +10,7 @@ const tree = @import("tree.zig");
 const st = @import("state.zig");
 const backend_ = @import("backend.zig");
 const tp = @import("inkling2_tree_plan");
+const synthetic_model = @import("synthetic_model.zig");
 
 const gpa = std.testing.allocator;
 const taps_ids = [_]u32{ 5, 23, 41, 48 };
@@ -122,7 +123,7 @@ test "Cache beginTree and commitPath compact sliding-wrap KV and all 4 conv hist
     };
 }
 
-fn syntheticConfig() cfg.Config {
+pub fn syntheticConfig() cfg.Config {
     return .{
         .text = .{ .hidden = 2304, .layers = 24, .vocab = 201024, .unpadded_vocab = 200058, .local = .{ .q = 24, .kv = 8, .dim = 128 }, .global = .{ .q = 24, .kv = 8, .dim = 128 }, .window = 1024, .d_rel = 16, .rel_extent = 1024, .log_floor = 8192, .log_alpha = 0.1, .eps = 1e-6, .qk_clip = 22.627416997969522, .rel_clip = 8, .block = 6, .experts = 128, .topk = 8, .expert_inter = 1152, .route_scale = 8, .gate_cap = 4, .up_cap = 25, .logit_cap = 30, .max_context = 1048576, .loop = .{ .core_start = 6, .core_end = 18, .passes = 3, .gate_rank = 64 } },
         .vision = .{ .hidden = 0, .layers = 0, .heads = 0, .patch = 0, .merge = 0, .grid = 0, .mlp_ratio = 0, .proj_hidden = 0, .text_hidden = 0, .eps = 0 },
@@ -158,11 +159,11 @@ fn fillF32Rng(out: []f32, rng: std.Random, amp: f32, bias: f32) void {
     for (out) |*v| v.* = bias + (rng.float(f32) * 2 - 1) * amp;
 }
 
-fn buildSyntheticModel() !*model_.Model {
+pub fn buildSyntheticModel() !*model_.Model {
     const m = try gpa.create(model_.Model);
     errdefer gpa.destroy(m);
-    m.gpa = gpa;
-    m.config = syntheticConfig();
+    synthetic_model.init(m, syntheticConfig());
+    m.relbias_min = 0;
     m.device = try mtl.Device.init();
     errdefer m.device.deinit();
     m.queue = try m.device.queue();
@@ -174,6 +175,7 @@ fn buildSyntheticModel() !*model_.Model {
     m.weight_plan = try layer_plan.build(&m.config.text, &precisions);
     try m.initPipelines();
     errdefer {
+        m.sample.deinit();
         for (m.runtime) |p| p.deinit();
         m.norm.deinit();
         for (m.dense) |p| p.deinit();
@@ -280,6 +282,8 @@ fn buildSyntheticModel() !*model_.Model {
             .{ .weight = makeTensor(nv_buf, 0, .u8, &.{ 128, 2304, 576 }), .scale = makeTensor(nv_sc_buf, 0, .f8_e4m3, &.{ 128, 2304, 72 }), .amax = makeTensor(unit_f32, 0, .f32, &.{128}), .denominator = makeTensor(unit_f32, 0, .f32, &.{1}) }
         else
             .{ .weight = makeTensor(mx_buf, 0, .f8_e4m3, &.{ 128, 2304, 1152 }), .scale = makeTensor(mx_sc_buf, 0, .u8, &.{ 128, 2304, 36 }) };
+        l.tfq3 = null;
+        l.tfq5 = null;
         l.controllers = null;
         if (i >= 6 and i < 18) l.controllers = @splat(.{
             .down = makeTensor(dense_pool, 0, .bf16, &.{ 64, 4608 }),
@@ -291,7 +295,7 @@ fn buildSyntheticModel() !*model_.Model {
     return m;
 }
 
-fn expectLogitsBitsEqual(want: []const f32, got: []const f32) !void {
+pub fn expectLogitsBitsEqual(want: []const f32, got: []const f32) !void {
     try std.testing.expectEqual(want.len, got.len);
     for (want, got) |a, b| try std.testing.expectEqual(@as(u32, @bitCast(a)), @as(u32, @bitCast(b)));
 }

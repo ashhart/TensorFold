@@ -56,7 +56,8 @@ pub fn step(b: anytype, s: *Stream, max_rows: u32) !bool {
         while (p.reuse_next < s.reuse.marks.len and s.reuse.marks[p.reuse_next] <= p.at) p.reuse_next += 1;
         var end: u32 = @intCast(prompt.len);
         if (p.next < s.chunks.len) end = @min(end, s.chunks[p.next]);
-        if (p.reuse_next < s.reuse.marks.len) end = @min(end, s.reuse.marks[p.reuse_next]);
+        const past: usize = if (b.taps) @import("marks.zig").MARKS else 0; // marks a call keeps at without ending there
+        if (p.reuse_next + past < s.reuse.marks.len) end = @min(end, s.reuse.marks[p.reuse_next + past]);
         if (max_rows > 0) {
             end = @min(end, p.at + @min(max_rows, end - p.at)); // promptRows still bounds it by the prompt step
         } else if (b.decoding()) {
@@ -192,4 +193,34 @@ test "flashnext prefill: cancellation preserves the last canonical mark instead 
     try std.testing.expectError(error.Cancelled, step(&f, &s, 1));
     try std.testing.expectEqual(@as(u32, 4), kept.at);
     try std.testing.expect(!f.filling.contains(&s));
+}
+
+test "flashnext prefill: a backend that taps marks runs a call past up to MARKS of them; one that does not ends it there" {
+    const Fake = @import("prefill_test_engine.zig").Fake;
+    const Kept = struct {
+        at: std.ArrayList(u32) = .empty,
+        fn hit(ptr: *anyopaque, _: *Stream, at: u32) void {
+            const k: *@This() = @ptrCast(@alignCast(ptr));
+            k.at.append(std.testing.allocator, at) catch unreachable;
+        }
+    };
+    const a = std.testing.allocator;
+    const ids: [13]u32 = @splat(7);
+    for ([_]struct { bool, []const u32, []const [2]u32, []const u32 }{
+        .{ false, &.{ 4, 9 }, &.{ .{ 0, 4 }, .{ 4, 5 }, .{ 9, 4 } }, &.{ 4, 9 } },
+        .{ true, &.{ 4, 9 }, &.{.{ 0, 13 }}, &.{} }, // the Metal call keeps the two it ran past (prefill_metal.chunk)
+        .{ true, &.{ 1, 2, 3, 4, 5, 6 }, &.{ .{ 0, 5 }, .{ 5, 8 } }, &.{5} }, // the fifth ends the call
+    }) |c| {
+        var f: Fake = .{ .taps = c[0] };
+        defer f.deinit();
+        var kept: Kept = .{};
+        defer kept.at.deinit(a);
+        var s = try Stream.init(a, .{ .id = "taps", .prompt = &ids, .max_new = 4 });
+        defer s.deinit(a);
+        s.reuse.marks = c[1];
+        s.reuse.hook = .{ .ptr = &kept, .at = Kept.hit, .interrupted = Kept.hit };
+        while (!try step(&f, &s, 0)) {}
+        try std.testing.expectEqualSlices([2]u32, c[2], f.calls.items);
+        try std.testing.expectEqualSlices(u32, c[3], kept.at.items); // marks a call ends on
+    }
 }

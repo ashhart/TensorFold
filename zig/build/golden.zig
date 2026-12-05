@@ -32,6 +32,7 @@ pub fn step(b: *std.Build, target: std.Build.ResolvedTarget, server: *std.Build.
         if (std.mem.eql(u8, file, "security-cases.json")) b.step("test-security-golden-host", "Native HTTP key, host and origin security with the local fake server").dependOn(&run.step);
     }
     const security = b.step("test-server-security", "API authentication and hostile HTTP framing on the CPU");
+    security.dependOn(@import("nccl_auth_host.zig").step(b)); // NCCL opens only behind the rank key proof
     const wire = b.addSystemCommand(&.{"python3"});
     wire.addFileArg(b.path("zig/tests/server/security_check.py"));
     wire.addArtifactArg(fake_serve);

@@ -1,4 +1,4 @@
-// Inkling 2's grouped expert projections: exl3_grouped.cuh's arithmetic per output, launched without empty tiles.
+// Inkling 2's baseline grouped experts and Mini tensor-path epilogue helpers for the modelopt contract.
 #include <cstdint>
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
