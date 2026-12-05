@@ -138,6 +138,18 @@ pub fn traceSave(d: anytype, t: anytype, items: []const dr.Hold, contexts: []con
     }
 }
 
+fn hasHead2Bit(comptime E: type) bool {
+    return @hasField(E, "head2bit");
+}
+
+fn gpuSelectActive(d: anytype, items: []const dr.Hold, blk: usize) bool {
+    if (comptime !hasHead2Bit(@TypeOf(d.e.*))) return false;
+    const h2b = d.e.head2bit orelse return false;
+    if (!h2b.gpu_select or !d.chains or d.trace != null or blk == 16) return false;
+    for (items) |it| if (it.lanes != null) return false;
+    return true;
+}
+
 pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
     const c = d.c;
     const e = d.e;
@@ -165,8 +177,20 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
     try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(d.ids, st.ptr, B * 4, e.stream.handle), "cuMemcpyHtoDAsync");
     try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(d.segments, st.ptr + segments_at, items.len * @sizeOf(Segment), e.stream.handle), "cuMemcpyHtoDAsync");
     const rows = items.len * (blk - 1);
+    const gpu_sel = gpuSelectActive(d, items, blk);
+    if (comptime hasHead2Bit(@TypeOf(e.*))) {
+        if (gpu_sel) try e.head2bit.?.stageRules(e.stream, items);
+    }
     const mixed = mixedHeadPath(d, contexts);
     const spanned = try draft.graphs.hold(d, items.len, contexts, narrow(contexts), kernels);
+    if (comptime hasHead2Bit(@TypeOf(e.*))) {
+        if (gpu_sel) {
+            try e.head2bit.?.downloadHeld(e.stream, rows);
+            try e.stream.synchronize();
+            e.head2bit.?.publishHeld(blk, items, contexts);
+            return;
+        }
+    }
     if (!mixed) try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + words_at, d.words, rows * lp_words * 4, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + hp_at, d.hp, rows * c.rank * 2, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.stream.synchronize();
@@ -213,6 +237,16 @@ fn kernels(d: anytype, streams: usize, contexts: []const *draft.Ctx) !?u64 {
         masked = d.h2;
     }
     try d.norm(masked, d.w.final_norm, d.x, rows);
+    if (comptime hasHead2Bit(@TypeOf(e.*))) {
+        if (e.head2bit) |h2b| {
+            try h2b.projectTopk(e.stream, d.x, rows, c.hidden, c.vocab, narrow(contexts), shortlistOf(d), c.topk, d.words);
+            try d.proj(d.w.selector, d.x, d.hp, rows);
+            if (h2b.gpu_select and d.chains and d.trace == null and blk != 16) {
+                try h2b.launchSelect(e.stream, d.ids, d.words, d.hp, streams, blk, c.topk, c.rank);
+            }
+            return null;
+        }
+    }
     const mixed = mixedHeadPath(d, contexts);
     const spanned = if (mixed) blk_m: {
         try mixedHead(d, contexts, d.staged.bytes);

@@ -185,6 +185,22 @@ pub fn DraftOf(comptime E: type) type {
         return d.c.taps[0..d.c.n_taps];
     }
 
+    /// Re-measure `step_ms` after host-specific optimizations (CUDA graphs, 2-bit head, GPU selector) are enabled.
+    pub fn retimeHold(d: *Self) !void {
+        if (d.pool.items.len == 0) return;
+        const ctx = d.pool.items[0];
+        try d.absorb(ctx, d.taps_in, 0, 1, null, true);
+        var quickest: f64 = std.math.inf(f64);
+        for (0..6) |_| {
+            ctx.end = 1;
+            const t0 = std.Io.Clock.awake.now(d.io);
+            try d.hold(ctx, 0, 1, d.c.block - 1, null);
+            quickest = @min(quickest, @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(d.io)).toNanoseconds())) / 1e6);
+        }
+        d.step_ms = quickest / @as(f64, @floatFromInt(d.c.block - 1));
+        ctx.* = .{ .ring = ctx.ring, .trace_snapshot = ctx.trace_snapshot };
+    }
+
     /// The target's measured window cost, published after the complete reset-cache width sweep.
     pub fn setCost(d: *Self, rows: u32, ms: f64) void {
         if (platform.environment.read(bool, "TF_TIMING", false) catch false) std.debug.print("[timing] window {d} rows {d:.2} ms (a hold level {d:.2})\n", .{ rows, ms, d.step_ms });

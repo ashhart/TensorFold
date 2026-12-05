@@ -332,3 +332,6 @@ extern "C" __global__ void __launch_bounds__(256)
         emit_half(1, h1);
     }
 }
+
+#include "thor_draft_head2.cuh"
+

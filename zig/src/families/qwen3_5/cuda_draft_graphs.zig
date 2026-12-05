@@ -181,9 +181,73 @@ fn capture(d: anytype, ctx: anytype, ring: u64, start: u64, rows: usize, rs: ?[]
     return .{ .source = source, .exec = exec, .gather = gather.?, .ropes = ropes, .rings = rings };
 }
 
+fn hasDevAbsorb(comptime E: type) bool {
+    return @hasField(E, "head2bit");
+}
+
+fn absorbRowsDev(d: anytype, h2b: anytype, rows: usize) !void {
+    const e = d.e;
+    const c = d.c;
+    const args_ptr = h2b.absorb_dev.ptr;
+    try e.run(h2b.gather_dev_fn, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ args_ptr, @as(c_int, @intCast(e.tapRows())), @as(c_int, @intCast(c.n_taps * c.hidden)), d.taps_in });
+    try d.proj(d.w.fc, d.taps_in, d.th, rows);
+    try d.norm(d.th, d.w.hidden_norm, d.thn, rows);
+    for (d.w.layers, 0..) |l, i| {
+        const rope_a = .{ d.kabs, l.k_norm, d.kn, @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.kv_heads * c.head_dim)), args_ptr, c.eps, c.theta };
+        if (e.affine.pdl) {
+            try d.projManySums(&.{ l.k, l.v }, d.thn, &.{ d.kabs, d.vabs }, rows, false);
+            try e.run(h2b.norm_rope_dev_fn, .{ rows * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, rope_a);
+        } else if (e.affine.split != null and rows <= 16) {
+            try d.projManyAgain(&.{ l.k, l.v }, d.thn, &.{ d.kabs, d.vabs }, rows);
+            try e.run(h2b.norm_rope_dev_fn, .{ rows * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, rope_a);
+        } else {
+            try d.projAgain(l.k, d.thn, d.kabs, rows);
+            try e.run(h2b.norm_rope_dev_fn, .{ rows * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, rope_a);
+            try d.projAgain(l.v, d.thn, d.vabs, rows);
+        }
+        try e.run(h2b.ring_put_dev_fn, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ d.kn, d.vabs, args_ptr, @as(c_int, @intCast(i)), @as(c_int, @intCast(c.kvWidth())), @as(c_int, @intCast(c.ringRows())) });
+    }
+}
+
+fn captureDev(d: anytype, h2b: anytype, rows: usize) !?Absorb {
+    const stream = d.e.stream;
+    try graph.beginCapture(stream, .thread_local);
+    absorbRowsDev(d, h2b, rows) catch |err| {
+        var broken = graph.endCapture(stream) catch return err;
+        broken.deinit();
+        return err;
+    };
+    var source = try graph.endCapture(stream);
+    errdefer source.deinit();
+    const exec = source.instantiate() catch |err| {
+        if (err != error.GraphNotPermitted) return err;
+        source.deinit();
+        return null;
+    };
+    return .{ .source = source, .exec = exec, .gather = undefined, .ropes = &.{}, .rings = &.{} };
+}
+
 /// Runs one live chunk from its graph; false: run it eagerly (off, a prompt chunk, or a graph the driver refused).
 pub fn absorb(d: anytype, ctx: anytype, ring: u64, start: u64, rows: usize, rs: ?[]const u32, prompt: bool) !bool {
     if (prompt or rows > 16 or !live(d)) return false;
+    if (comptime hasDevAbsorb(@TypeOf(d.e.*))) {
+        if (d.e.head2bit) |h2b| {
+            // Device-arg absorb graph: ONE 96B H2D + ONE cuGraphLaunch (zero cuGraphExecKernelNodeSetParams_v2!).
+            const key: u32 = @intCast(rows | (1 << 16));
+            try h2b.stageAbsorb(d.e.stream, ring, ctx.ring.ptr, start, rs);
+            const gop = try d.graphs.absorbs.getOrPut(d.gpa, key);
+            if (!gop.found_existing) {
+                errdefer _ = d.graphs.absorbs.remove(key);
+                gop.value_ptr.* = (try captureDev(d, h2b, rows)) orelse {
+                    _ = d.graphs.absorbs.remove(key);
+                    d.graphs.on = false;
+                    return false;
+                };
+            }
+            try gop.value_ptr.exec.launchOn(d.e.stream);
+            return true;
+        }
+    }
     const key: u32 = @intCast(rows | @as(usize, @intFromBool(rs != null)) << 8);
     const gop = try d.graphs.absorbs.getOrPut(d.gpa, key);
     if (!gop.found_existing) {

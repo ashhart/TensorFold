@@ -106,6 +106,7 @@ pub const Draft = struct {
     /// The scores a sampled draw reads on the host (a window's rows, or the draft head's row).
     host: []u16,
     best_host: [max_rows * 4]f32 = undefined,
+    best_pin: ?cuda.HostBuffer = null,
     /// TF_FLASHNEXT_GRAPH_TAIL: set before verify when the next draws reduce the window's rows to their best.
     best_ahead: bool = false,
     /// TF_FLASHNEXT_GRAPH_TAIL: the verify queued that reduction after its pass, so draws skips its own.
@@ -208,6 +209,8 @@ pub const Draft = struct {
         while (made < linear_n) : (made += 1) d.spare[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
         d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
         errdefer gpa.free(d.host);
+        d.best_pin = cuda.HostBuffer.alloc(driver, max_rows * 16) catch null;
+        errdefer if (d.best_pin) |*p| p.free();
         errdefer cuda.completion.drain(driver, stream, "Flash Next draft fills did not drain before rollback");
         // zeroed on the compute stream, ahead of the passes that read them
         for ([_]cuda.DeviceBuffer{ d.kc, d.vc, d.ikc, d.pooled }) |b| try b.fill8(0, stream.handle);
@@ -258,6 +261,8 @@ pub const Draft = struct {
         std.debug.assert(at - block.ptr == bytes_in);
         d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
         errdefer gpa.free(d.host);
+        d.best_pin = cuda.HostBuffer.alloc(driver, max_rows * 16) catch null;
+        errdefer if (d.best_pin) |*p| p.free();
         errdefer cuda.completion.drain(driver, stream, "Flash Next draft fills did not drain before rollback");
         for ([_]cuda.DeviceBuffer{ d.kc, d.vc, d.ikc, d.pooled }) |b| try b.fill8(0, stream.handle);
         try stream.d.check(stream.d.api.cuMemsetD8Async(block.ptr, 0, bytes_in, stream.handle), "cuMemsetD8Async");
@@ -316,6 +321,7 @@ pub const Draft = struct {
         for (&d.spare) |*b| b.* = Carve.take(driver, &at, d.layout.state);
         std.debug.assert(at - base <= len);
         d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
+        d.best_pin = cuda.HostBuffer.alloc(driver, max_rows * 16) catch null;
         d.point();
         return d;
     }
@@ -342,6 +348,7 @@ pub const Draft = struct {
 
     pub fn deinit(d: *Draft) void {
         if (d.stream) |stream| cuda.completion.drain(stream.d, stream, "Flash Next draft work did not drain before release");
+        if (d.best_pin) |*p| p.free();
         d.gpa.free(d.host);
         for (&d.spare) |*b| b.free();
         if (d.log) |*b| b.free();

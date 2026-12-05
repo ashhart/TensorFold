@@ -9,6 +9,7 @@ const wt = @import("cuda_prompt_wt.zig");
 const gdn = @import("cuda_gdn.zig");
 const prompt = @import("cuda_prompt.zig");
 const Glue = @import("cuda_glue.zig").Glue;
+const head2bit_mod = @import("cuda_dflash_head2.zig");
 
 const draft = q35.draft;
 const Proj = q35.engine.Proj;
@@ -23,6 +24,7 @@ pub const Host = struct {
     draws: cuda.sample.Draws,
     fns: struct { sums: cuda.Function, norm: cuda.Function, mlp_act: cuda.Function },
     head: Proj,
+    head2bit: ?*head2bit_mod.Head2Bit = null,
     learning: ?*const anyopaque = null,
     pockets: struct {
         pub fn any(_: @This()) bool {
@@ -76,6 +78,7 @@ pub const Host = struct {
     }
 
     fn deinit(e: *Host) void {
+        if (e.head2bit) |h| h.deinit();
         e.affine.deinit();
         e.arena.free();
         for (&e.mods) |*m| m.unload();
@@ -172,10 +175,19 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
         loaded += 1;
     }
     const sms = try attribute(d, .multiprocessor_count);
-    const gb10 = try attribute(d, .compute_capability_major) == 12 and try attribute(d, .compute_capability_minor) == 1;
+    const cc_maj = try attribute(d, .compute_capability_major);
+    const cc_min = try attribute(d, .compute_capability_minor);
+    const gb10 = cc_maj == 12 and cc_min == 1;
+    const thor = cc_maj == 11 and cc_min == 0;
+    const h2b_env = if (std.c.getenv("TF_THOR_DFLASH_HEAD_2BIT")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+    const bf16_head: ?cuda.qmmf.Weight = if (model.head.native) |nw| (if (nw.mode == .bf16) nw else null) else null;
+    const use_head2bit = thor and h2b_env and bf16_head != null;
     var affine = try cuda.qlinear.Affine4Kernels.resolve(d, mods[0], mods[1], mods[2], mods[3], sms, gb10);
     errdefer affine.deinit();
-    var arena = try cuda.DeviceBuffer.alloc(d, draft.weights.packedBytes(wt.vocab, wt.dims) + 1024);
+    var arena = if (use_head2bit)
+        cuda.DeviceBuffer{ .d = d, .ptr = 0, .len = 0 }
+    else
+        try cuda.DeviceBuffer.alloc(d, draft.weights.packedBytes(wt.vocab, wt.dims) + 1024);
     errdefer arena.free();
     host.* = .{
         .d = d,
@@ -184,29 +196,34 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
         .affine = affine,
         .draws = try cuda.sample.Draws.resolve(mods[5]),
         .fns = .{ .sums = try mods[4].function("tf_q35_sums"), .norm = try mods[4].function("tf_q35_norm"), .mlp_act = try mods[4].function("tf_q35_mlp_act") },
-        .head = undefined,
+        .head = .{ .bf = .{ .w = 0, .n = wt.vocab, .k = wt.dims } },
         .mods = mods,
         .arena = arena,
         .glue = glue,
         .table = model.table_w,
         .ring_rows = ring_rows,
     };
+    errdefer if (host.head2bit) |h| h.deinit();
     {
-        // the language head's rows as the drafter's projections are held: MLX affine-4, groups of 64
         var store = try wt.Store.open(gpa, io, engine.model_dir);
         defer store.deinit();
         const t = try store.tensor("language_model.lm_head.weight");
         if (!t.is(.bf16, &.{ wt.vocab, wt.dims })) return error.UnsupportedDrafterFormat;
-        var stage = try cuda.DeviceBuffer.alloc(d, draft.weights.rawBytes(wt.vocab, wt.dims));
-        defer stage.free();
-        host.head = .{ .a4 = try draft.weights.linearRows(gpa, host, &stage, host, std.mem.bytesAsSlice(u16, t.bytes), wt.vocab, wt.dims) };
+        if (use_head2bit) {
+            const nw = bf16_head.?;
+            host.head2bit = try head2bit_mod.Head2Bit.init(gpa, d, stream, t.bytes, nw.codes, nw.scale, wt.vocab, wt.dims);
+        } else {
+            // fallback: MLX affine-4, groups of 64
+            var stage = try cuda.DeviceBuffer.alloc(d, draft.weights.rawBytes(wt.vocab, wt.dims));
+            defer stage.free();
+            host.head = .{ .a4 = try draft.weights.linearRows(gpa, host, &stage, host, std.mem.bytesAsSlice(u16, t.bytes), wt.vocab, wt.dims) };
+        }
     }
     const drafter = try Draft.init(gpa, io, host, dir);
     errdefer drafter.deinit();
     drafter.chains = true; // the target's verify takes a chain's rows alone
     drafter.target_taps = ring_rows * drafter.c.n_taps * wt.dims * 2;
     var shared_cap: u32 = 0;
-    const thor = try attribute(d, .compute_capability_major) == 11 and try attribute(d, .compute_capability_minor) == 0;
     if (thor and drafter.c.kind == .dflash2) {
         const env = @import("sys").environment;
         if (env.rawText("TF_DFLASH_GRAPH") == null) drafter.graphs.on = true;
@@ -216,19 +233,34 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
         const ctrim = if (std.c.getenv("TF_THOR_DFLASH_CAUSAL_TRIM")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
         drafter.causal_trim = ctrim and drafter.c.causal;
         const sl_raw = std.c.getenv("TF_THOR_DFLASH_VOCAB_SHORTLIST");
-        const sl_val: usize = if (sl_raw) |v| (std.fmt.parseInt(usize, std.mem.span(v), 10) catch 98304) else 98304;
+        const sl_default: usize = 98304;
+        const sl_val: usize = if (sl_raw) |v| (std.fmt.parseInt(usize, std.mem.span(v), 10) catch sl_default) else sl_default;
         if (sl_val == 0) {
-            drafter.shortlist_n = 98304;
+            drafter.shortlist_n = if (host.head2bit != null) wt.vocab else 98304;
             drafter.shortlist_rate = false;
         } else {
-            const clamped = @min(@max((sl_val / 128) * 128, 16384), 98304);
+            const sl_max: usize = if (host.head2bit != null) wt.vocab else 98304;
+            const clamped = @min(@max((sl_val / 128) * 128, 16384), sl_max);
             drafter.shortlist_n = clamped;
-            drafter.shortlist_rate = true;
+            drafter.shortlist_rate = clamped < 248032;
         }
+        const gpu_sel_env = if (std.c.getenv("TF_THOR_DFLASH_GPU_SELECT")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        if (host.head2bit) |h2b| {
+            if (gpu_sel_env and drafter.chains and drafter.trace == null and drafter.c.block == 8) {
+                try h2b.enableGpuSelect(drafter.w.predecessor, drafter.w.successor);
+                // Free host codebooks once uploaded to device (~254 MB host RAM saved).
+                gpa.free(drafter.w.predecessor);
+                gpa.free(drafter.w.successor);
+                drafter.w.predecessor = &.{};
+                drafter.w.successor = &.{};
+            }
+        }
+        try drafter.retimeHold();
         // Keep multi-stream causal DFlash2 inside the m16 verify + active_block=4 sweet spot and avoid graph shape thrashing.
         const default_cap: u32 = if (drafter.causal_trim and drafter.c.block == 8) 3 else 0;
         shared_cap = if (std.c.getenv("TF_THOR_DFLASH_SHARED_CAP")) |v| (std.fmt.parseInt(u32, std.mem.span(v), 10) catch default_cap) else default_cap;
-        std.log.info("flashnext(thor): DFlash2 shortlist={d} (rate={}), causal_trim={}, shared_cap={d}, wide_verify={}, graphs={}, absorb_batch={}", .{ drafter.shortlist_n, drafter.shortlist_rate, drafter.causal_trim, shared_cap, host.affine.wide_verify, drafter.graphs.on, drafter.absorb_batch });
+        const gsel_on = if (host.head2bit) |h2b| h2b.gpu_select else false;
+        std.log.info("flashnext(thor): DFlash2 head2bit={}, gpu_select={}, shortlist={d} (rate={}), causal_trim={}, shared_cap={d}, wide_verify={}, graphs={}, absorb_batch={}", .{ host.head2bit != null, gsel_on, drafter.shortlist_n, drafter.shortlist_rate, drafter.causal_trim, shared_cap, host.affine.wide_verify, drafter.graphs.on, drafter.absorb_batch });
     }
     const held = try gpa.create(Held);
     held.* = .{ .gpa = gpa, .host = host, .draft = drafter, .shared_cap = shared_cap };

@@ -168,9 +168,21 @@ pub fn draws(h: *const mtp.Head, st: cuda.Stream, gpa: std.mem.Allocator, d: *mt
     d.best_queued = false;
     if (bestFirst(sm, masks) and !queued) try h.best(st, d.logits.ptr, vocab, vocab, n, d.best.ptr);
     if (!mtp.isSampled(sm) and masks.len == 0) {
-        try st.synchronize();
-        if (@import("cuda_head2.zig").current) |h2| h2.report(st);
-        try checkBest(st, d, null);
+        if (d.best_pin) |pin| {
+            try st.d.check(st.d.api.cuMemcpyDtoHAsync_v2(pin.bytes.ptr, d.best.ptr, 4 * n * @sizeOf(f32), st.handle), "cuMemcpyDtoHAsync");
+            try st.synchronize();
+            if (@import("cuda_head2.zig").current) |h2| h2.report(st);
+            const src: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, pin.bytes[0 .. 4 * n * @sizeOf(f32)]));
+            @memcpy(d.best_host[0 .. 4 * n], src);
+            for (0..n) |r| _ = full.pickBest(d.best_host[r * 4 ..][0..4].*) catch |err| {
+                badVerify(d, r, d.best_host[r * 4 ..][0..4].*, null, false);
+                return err;
+            };
+        } else {
+            try st.synchronize();
+            if (@import("cuda_head2.zig").current) |h2| h2.report(st);
+            try checkBest(st, d, null);
+        }
         for (pending[0..n], 0..) |*t, r| t.* = try full.pickBest(d.best_host[r * 4 ..][0..4].*);
         @memcpy(out[0..n], pending[0..n]);
         return;
