@@ -2,7 +2,7 @@
 const std = @import("std");
 const config = @import("config.zig");
 
-/// A routed-expert layer's stored format; EXL3, TFQ3 TFPW, TFQ5 TFP5, and TFQ6 TFP6 tensors are validated by their readers.
+/// A routed-expert layer's stored format; each variant's reader validates its tensors.
 pub const Precision = enum { nvfp4, mxfp8, exl3, tfq3, tfq5, tfq6 };
 
 pub const Kind = enum { local, global };
