@@ -150,7 +150,7 @@ pub const ErgoDsparkConfig = struct {
         if (c.num_layers == 0 or c.num_layers > 16) return error.InvalidNumLayers;
         if (c.num_heads == 0 or c.num_kv_heads == 0 or (c.num_heads % c.num_kv_heads) != 0) return error.InvalidHeadGeometry;
         if (c.head_dim != 128) return error.UnsupportedHeadDim;
-        if (c.block_size < 2 or c.block_size > 16) return error.InvalidBlockSize;
+        if (c.block_size < 2 or c.block_size > 8) return error.InvalidBlockSize;
         if (c.sliding_window < c.block_size) return error.InvalidSlidingWindow;
         if (c.markov_rank > 512) return error.UnsupportedMarkovRank;
         return c;
@@ -274,8 +274,7 @@ pub const ErgoDspark = struct {
 
     ctx_begin: u64 = 0,
     ctx_end: u64 = 0,
-    committed_end: u64 = 0,
-
+    staged_count: u32 = 0,
     pub const max_ctx_batch: u32 = 64;
     pub const sums_stride: u32 = 64;
 
@@ -288,6 +287,7 @@ pub const ErgoDspark = struct {
 
     pub fn allocBuf(self: *ErgoDspark, len: usize) !Buffer {
         const b = try self.ctx.allocBuffer(@max(len, 64));
+        errdefer self.ctx.freeBuffer(b);
         try self.owned_bufs.append(self.a, b);
         return b;
     }
@@ -295,7 +295,7 @@ pub const ErgoDspark = struct {
     pub fn reset(self: *ErgoDspark) void {
         self.ctx_begin = 0;
         self.ctx_end = 0;
-        self.committed_end = 0;
+        self.staged_count = 0;
     }
 
     pub fn deinit(self: *ErgoDspark) void {

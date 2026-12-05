@@ -211,7 +211,7 @@ pub const Methods = struct {
             .row_off = 0,
             .k_off = 0,
         };
-        const use_gemv = (rows <= 8);
+        const use_gemv = (rows <= 9);
         if (use_gemv) {
             enc.setPipeline(tp.gemv_bf16);
         } else {

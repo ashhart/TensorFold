@@ -80,8 +80,9 @@ pub const Methods = struct {
         var ckpt = try st.Checkpoint.openDir(a, drafter_dir);
         defer ckpt.close();
 
+        var owned_by_d = false;
         const lib = try ctx.compileSource(shaders.ergo_dspark, .fast);
-        errdefer lib.deinit();
+        errdefer if (!owned_by_d) lib.deinit();
 
         const H: usize = cfg.hidden_size;
         const I: usize = cfg.intermediate_size;
@@ -92,7 +93,26 @@ pub const Methods = struct {
         const ring_sz: u32 = @max(cfg.block_size * 2, @min(raw_win, target.max_context));
 
         const layers = try a.alloc(DsparkLayer, cfg.num_layers);
-        errdefer a.free(layers);
+        errdefer if (!owned_by_d) a.free(layers);
+
+        const p_row_sums = try ctx.makePipeline(lib, "ergo_dspark_row_sums");
+        errdefer if (!owned_by_d) p_row_sums.deinit();
+        const p_rmsnorm_sums = try ctx.makePipeline(lib, "ergo_dspark_rmsnorm_sums");
+        errdefer if (!owned_by_d) p_rmsnorm_sums.deinit();
+        const p_qk_rope_store = try ctx.makePipeline(lib, "ergo_dspark_qk_rope_store");
+        errdefer if (!owned_by_d) p_qk_rope_store.deinit();
+        const p_sw_attn = try ctx.makePipeline(lib, "ergo_dspark_sw_attn");
+        errdefer if (!owned_by_d) p_sw_attn.deinit();
+        const p_swiglu_sums = try ctx.makePipeline(lib, "ergo_dspark_swiglu_sums");
+        errdefer if (!owned_by_d) p_swiglu_sums.deinit();
+        const p_add_bf16 = try ctx.makePipeline(lib, "ergo_dspark_add_bf16");
+        errdefer if (!owned_by_d) p_add_bf16.deinit();
+        const p_markov_stage1 = try ctx.makePipeline(lib, "ergo_dspark_markov_argmax_stage1");
+        errdefer if (!owned_by_d) p_markov_stage1.deinit();
+        const p_markov_stage2 = try ctx.makePipeline(lib, "ergo_dspark_markov_argmax_stage2");
+        errdefer if (!owned_by_d) p_markov_stage2.deinit();
+        const p_confidence = try ctx.makePipeline(lib, "ergo_dspark_confidence");
+        errdefer if (!owned_by_d) p_confidence.deinit();
 
         var d = ErgoDspark{
             .a = a,
@@ -105,15 +125,15 @@ pub const Methods = struct {
             .q_width = @intCast(Q),
             .kv_width = @intCast(KV),
             .lib = lib,
-            .p_row_sums = try ctx.makePipeline(lib, "ergo_dspark_row_sums"),
-            .p_rmsnorm_sums = try ctx.makePipeline(lib, "ergo_dspark_rmsnorm_sums"),
-            .p_qk_rope_store = try ctx.makePipeline(lib, "ergo_dspark_qk_rope_store"),
-            .p_sw_attn = try ctx.makePipeline(lib, "ergo_dspark_sw_attn"),
-            .p_swiglu_sums = try ctx.makePipeline(lib, "ergo_dspark_swiglu_sums"),
-            .p_add_bf16 = try ctx.makePipeline(lib, "ergo_dspark_add_bf16"),
-            .p_markov_stage1 = try ctx.makePipeline(lib, "ergo_dspark_markov_argmax_stage1"),
-            .p_markov_stage2 = try ctx.makePipeline(lib, "ergo_dspark_markov_argmax_stage2"),
-            .p_confidence = try ctx.makePipeline(lib, "ergo_dspark_confidence"),
+            .p_row_sums = p_row_sums,
+            .p_rmsnorm_sums = p_rmsnorm_sums,
+            .p_qk_rope_store = p_qk_rope_store,
+            .p_sw_attn = p_sw_attn,
+            .p_swiglu_sums = p_swiglu_sums,
+            .p_add_bf16 = p_add_bf16,
+            .p_markov_stage1 = p_markov_stage1,
+            .p_markov_stage2 = p_markov_stage2,
+            .p_confidence = p_confidence,
             .fc = undefined,
             .hidden_norm = undefined,
             .final_norm = undefined,
@@ -141,8 +161,8 @@ pub const Methods = struct {
             .out_val_buf = undefined,
             .conf_out_buf = undefined,
         };
+        owned_by_d = true;
         errdefer d.deinit();
-
         // 1. Small norm weights buffer
         {
             const hn = try ckpt.get("hidden_norm.weight");
@@ -236,7 +256,7 @@ pub const Methods = struct {
         const proj_max: usize = @max(Q + 2 * KV, 2 * I);
         const chunks: usize = (cfg.vocab_size + 1023) / 1024;
 
-        d.ring_buf = try d.allocBuf(@as(usize, ring_sz) * tap_w * 2);
+        d.ring_buf = try d.allocBuf(max_ctx * tap_w * 2);
         d.tokens_buf = try d.allocBuf(B * 4);
         d.h_buf = try d.allocBuf(B * H * 2);
         d.normed_buf = try d.allocBuf(B * H * 2);
@@ -255,7 +275,7 @@ pub const Methods = struct {
         d.logits_buf = try d.allocBuf(B * cfg.vocab_size * 2);
         d.argmax_val_buf = try d.allocBuf(B * chunks * 4);
         d.argmax_idx_buf = try d.allocBuf(B * chunks * 4);
-        d.out_tok_buf = try d.allocBuf(B * 4);
+        d.out_tok_buf = try d.allocBuf((B + 1) * 4);
         d.out_val_buf = try d.allocBuf(B * 4);
         d.conf_out_buf = try d.allocBuf(B * 4);
 

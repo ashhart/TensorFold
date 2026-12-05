@@ -223,7 +223,7 @@ kernel void ergo_dspark_qk_rope_store(
     v_dst[lane + 96u] = v_src[lane + 96u];
 }
 
-// Sliding-window context KV + bidirectional draft-block GQA FlashAttention (HD=128) + row sums.
+// Sliding-window context KV + causal draft-block GQA FlashAttention (HD=128) + row sums.
 // Grid: threadgroups(num_heads, block_rows, 1) of 128 threads (4 simdgroups).
 kernel void ergo_dspark_sw_attn(
     const device bfloat* q_block [[buffer(0)]],
@@ -256,7 +256,7 @@ kernel void ergo_dspark_sw_attn(
     ulong kv_stride = ulong(p.num_kv_heads) * DS_HD;
     ulong kh_off = ulong(kv_head) * DS_HD;
     uint ctx_len = (p.ctx_end > p.ctx_begin) ? (p.ctx_end - p.ctx_begin) : 0u;
-    uint total_k = ctx_len + p.block_rows;
+    uint total_k = ctx_len + row + 1u;
 
     for (uint ti = uint(sg); ti < total_k; ti += 4u) {
         const device bfloat* kp;
@@ -491,7 +491,7 @@ kernel void ergo_dspark_markov_argmax_stage2(
 }
 
 // DSpark confidence head: sigmoid(dot(w[:H], h) + dot(w[H:], markov_w1[prev]) + bias).
-// Grid: threadgroups(1, rows, 1) of 256 threads (rows = block_size - 1 masked positions).
+// Grid: threadgroups(1, rows, 1) of 256 threads (rows = block_size draft positions).
 kernel void ergo_dspark_confidence(
     const device bfloat* h       [[buffer(0)]],
     const device bfloat* conf_w  [[buffer(1)]],
