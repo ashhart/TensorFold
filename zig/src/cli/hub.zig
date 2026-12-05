@@ -44,8 +44,7 @@ pub fn family(model_type: []const u8) ?Family {
     return null;
 }
 
-// The cache-layout walk lives in core/hub_cache.zig, shared with the native
-// server's model resolution (server/hub.zig); the names stay reachable here.
+// The cache-layout walk lives in core/hub_cache.zig, shared with server/hub.zig; the names stay reachable here.
 const cache = @import("core").hub_cache;
 pub const envValue = cache.envValue;
 pub const homeDir = cache.homeDir;
