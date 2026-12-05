@@ -76,7 +76,7 @@ pub const ColumnProjection = struct {
 };
 
 pub const LayerW = struct {
-    tfq: ?@import("xpu_tfqultra.zig").Weights = null,
+    tfq: ?@import("xpu_tfq.zig").Weights = null,
     linear: bool,
     with_ple: bool,
     attn_hc: HcW,
@@ -453,7 +453,7 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         lw.ple_cw = try d.upload(pconv.bytes);
     }
 
-    if (d.model.format == .tfq_ultra) return lw;
+    if (d.model.format == .tfq) return lw;
     const first_e = rk * shp.local_e;
     if (d.model.qwen4()) {
         lw.routed_gate = try weights.experts(gpa, d, store, mlp_root, "gate_proj", d.model.expert_width, d.model.hidden, first_e, shp.local_e);
@@ -505,7 +505,7 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
     try store.detectNorms(model);
 
     var inv: [half]f32 = undefined;
-    if (model.format == .tfq_ultra) {
+    if (model.format == .tfq) {
         @import("core").rope_freq.inverseFrequencies(10_000_000.0, 2 * half, &inv);
     } else {
         for (0..half) |i| inv[i] = @floatCast(1.0 / std.math.pow(f64, 10_000_000.0, @as(f64, @floatFromInt(2 * i)) / 64.0));
@@ -534,14 +534,14 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
     for (0..model.layers) |l| {
         var root_buf: [96]u8 = undefined;
         const root = try std.fmt.bufPrint(&root_buf, "language_model.model.layers.{d}", .{l});
-        var packed_weights: [max_tp]@import("xpu_tfqultra.zig").Weights = undefined;
-        if (model.format == .tfq_ultra) try @import("xpu_tfqultra.zig").load(gpa, io, dir, l, devs, packed_weights[0..devs.len]);
+        var packed_weights: [max_tp]@import("xpu_tfq.zig").Weights = undefined;
+        if (model.format == .tfq) try @import("xpu_tfq.zig").load(gpa, io, dir, model.pack, l, devs, packed_weights[0..devs.len]);
         for (devs, 0..) |*d, rk| {
             out[rk].layers[l] = loadLayerRank(gpa, pool, d, &store, root, linearLayer(l), l == ple_layer, shp, rk) catch |err| {
                 if (model.qwen4()) std.log.err("Qwen4 rank {d}, layer {d}: {s}", .{ rk, l, @errorName(err) });
                 return err;
             };
-            if (model.format == .tfq_ultra) out[rk].layers[l].tfq = packed_weights[rk];
+            if (model.format == .tfq) out[rk].layers[l].tfq = packed_weights[rk];
         }
         store.release();
     }

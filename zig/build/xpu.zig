@@ -15,7 +15,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const dpas = b.option(bool, "xpu-dpas", "The device has DPAS (XMX); off: plain fallbacks (default off for Gen12LP: tgllp, rkl, adl-*, dg1)") orelse hasDpas(device);
     const ngen_include = b.option([]const u8, "ngen-include", "nGEN header directory (oneDNN)") orelse "ngen";
     const local_fp8 = b.option(bool, "xpu-qwen4-fp8-experimental", "Build the local Qwen4 FP8 XPU prototype") orelse false;
-    const include_ultra = b.option(bool, "xpu-qwen4-tfq-experimental", "Build the local Qwen4 TFQ Ultra XPU prototype") orelse false;
+    const include_ultra = b.option(bool, "xpu-qwen4-tfq-experimental", "Build the Qwen4 TFQ packed-weight XPU kernels") orelse false;
     const files = b.addWriteFiles();
     const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread";
     // the Gemma 4 prompt-rows attention: 128 registers a thread, twice the resident threads to hide latency

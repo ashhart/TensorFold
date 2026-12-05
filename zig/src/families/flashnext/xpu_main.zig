@@ -90,9 +90,9 @@ pub fn main(init: std.process.Init) !void {
 fn checkCheckpoint(io: std.Io, dir: []const u8) !void {
     const model = try eng.ld.geometry.read(gpa, io, dir);
     switch (model.format) {
-        .tfq_ultra => {
-            try @import("xpu_tfqultra.zig").checkCheckpoint(gpa, io, dir);
-            std.debug.print("TFQ Ultra pass: 40 pinned sidecars, 30,840 routed and shared expert projections\n", .{});
+        .tfq => {
+            try @import("xpu_tfq.zig").checkCheckpoint(gpa, io, dir, model.pack);
+            std.debug.print("{s} pass: 40 pinned sidecars, 30,840 routed and shared expert projections\n", .{model.pack.name()});
         },
         .fp8 => try checkFp8Experts(io, dir, model),
         .mlx_q4 => {},

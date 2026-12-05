@@ -81,7 +81,7 @@ pub const TpShape = struct {
     pub fn forModel(model: geometry.Shape, tp: usize) !TpShape {
         if (model.format == .fp8 and tp == 1) return error.Qwen4Fp8RequiresTp2Or4;
         if (tp != 1 and tp != 2 and tp != 4) return error.InvalidTpDegree;
-        const attention_tp = if (model.format == .tfq_ultra) 1 else tp;
+        const attention_tp = if (model.format == .tfq) 1 else tp;
         const nk = 16 / attention_tp;
         const nv = model.v_heads / attention_tp;
         const gdn_conv = 2 * nk * 128 + nv * 128;
@@ -119,7 +119,7 @@ pub const TpShape = struct {
     }
 
     pub fn reducesAttention(self: TpShape) bool {
-        return self.tp > 1 and self.model.format != .tfq_ultra;
+        return self.tp > 1 and self.model.format != .tfq;
     }
 
     pub fn pairedPartials(self: TpShape) bool {
@@ -188,7 +188,7 @@ pub const Dev = struct {
     g: ze.Gpu,
     list: ze.H,
     k: Kernels,
-    tfq: ?@import("xpu_tfqultra.zig").Kernels = null,
+    tfq: ?@import("xpu_tfq.zig").Kernels = null,
     staging: []u8 = &.{},
     staging_used: usize = 0,
     allocated: usize = 0,
@@ -199,7 +199,7 @@ pub const Dev = struct {
         const image: []const u8 = switch (model.format) {
             .mlx_q4 => &kbin.flashnext,
             .fp8 => &kbin.flashnext_fp8,
-            .tfq_ultra => if (@hasDecl(kbin, "flashnext_ultra")) &kbin.flashnext_ultra else return error.Qwen4TfqPrototypeDisabled,
+            .tfq => if (@hasDecl(kbin, "flashnext_ultra")) &kbin.flashnext_ultra else return error.Qwen4TfqPrototypeDisabled,
         };
         const m = try d.g.module(image);
         d.k = .{
@@ -229,7 +229,7 @@ pub const Dev = struct {
             .qsa_pool = try d.loadK(m, "fn_qsa_pool", 128),
             .qsa_scores = try d.loadK(m, "fn_qsa_scores", 256),
             .qsa_select = try d.loadK(m, "fn_qsa_select", 256),
-            .attn_sparse = try d.loadK(m, "fn_attn_sparse", if (model.format == .tfq_ultra) 128 else 16),
+            .attn_sparse = try d.loadK(m, "fn_attn_sparse", if (model.format == .tfq) 128 else 16),
             .attn_merge = try d.loadK(m, "fn_attn_merge", 16),
             .attn_gate = try d.loadK(m, "fn_attn_gate", 256),
             .router_1 = try d.loadK(m, "fn_router_dpas_1", 64),
@@ -250,7 +250,7 @@ pub const Dev = struct {
             .topk64_part = try d.loadK(m, "fn_topk64_part", 64),
             .bf16_to_f32 = try d.loadK(m, "fn_bf16_to_f32", 256),
         };
-        if (model.format == .tfq_ultra) {
+        if (model.format == .tfq) {
             if (!@hasDecl(kbin, "tfq6") or kbin.tfq6.len == 0) return error.Qwen4TfqPrototypeDisabled;
             const tm = try d.g.module(&kbin.tfq6);
             d.tfq = .{

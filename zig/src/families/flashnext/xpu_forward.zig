@@ -9,7 +9,7 @@ pub const st = @import("xpu_state.zig");
 pub const ops = @import("xpu_ops.zig");
 
 pub const has_qwen4_fp8 = kbin.flashnext_fp8.len != 0;
-pub const has_qwen4_ultra = @hasDecl(kbin, "tfq6") and kbin.tfq6.len != 0;
+pub const has_qwen4_tfq = @hasDecl(kbin, "tfq6") and kbin.tfq6.len != 0;
 
 pub const RankSeq = st.RankSeq;
 pub const Seq = st.Seq;
@@ -62,7 +62,7 @@ pub const Runner = struct {
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), ld.max_chunk_rows);
         const model = try ld.geometry.read(gpa, io, dir);
         const shp = try TpShape.forModel(model, tp);
-        if (model.format == .tfq_ultra and !has_qwen4_ultra) return error.Qwen4TfqPrototypeDisabled;
+        if (model.format == .tfq and !has_qwen4_tfq) return error.Qwen4TfqPrototypeDisabled;
         if (model.format == .fp8 and !has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
         if (model.qwen4() and max_len > 65536) return error.Qwen4Fp8ContextTooLarge;
         const want_drafts = want_mtp and !model.qwen4();
@@ -135,7 +135,7 @@ pub const Runner = struct {
         for (0..tp) |rk| {
             r.acts[rk] = try st.allocRankActs(&r.devs[rk], shp, rk, chunk_cap, nb_max, r.draft_ids.len, r.has_mtp);
         }
-        if (model.format == .tfq_ultra and tp > 1) {
+        if (model.format == .tfq and tp > 1) {
             for (r.devs[0..tp], 0..) |*d, rank| {
                 for (r.acts[0..tp], 0..) |*a, owner| {
                     if (rank != owner) try d.g.makeResident(a.tfq.?.down, chunk_cap * 9 * model.hidden * 2);

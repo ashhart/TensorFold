@@ -1,0 +1,124 @@
+const std = @import("std");
+
+pub const Pack = enum {
+    ultra,
+    pro,
+
+    pub fn name(pack: Pack) []const u8 {
+        return switch (pack) {
+            .ultra => "Qwen4-35B-A3B TFQ Ultra 4.50",
+            .pro => "Qwen4-35B-A3B TFQ Pro 4.00",
+        };
+    }
+
+    pub fn pins(pack: Pack) *const [40][]const u8 {
+        return switch (pack) {
+            .ultra => &ultra_sidecars,
+            .pro => &pro_sidecars,
+        };
+    }
+
+    // The size selects a candidate. The loader verifies every complete sidecar against that pack's SHA-256.
+    pub fn candidate(first_layer_bytes: u64) !Pack {
+        return switch (first_layer_bytes) {
+            508805120 => .ultra,
+            458276864 => .pro,
+            else => error.UnsupportedQwen4TfqPack,
+        };
+    }
+};
+
+test "TFQ releases keep distinct layer pins and refuse unknown sidecar sizes" {
+    try std.testing.expectEqual(Pack.ultra, try Pack.candidate(508805120));
+    try std.testing.expectEqual(Pack.pro, try Pack.candidate(458276864));
+    try std.testing.expectError(error.UnsupportedQwen4TfqPack, Pack.candidate(1));
+    for (Pack.ultra.pins(), Pack.pro.pins()) |u, p| try std.testing.expect(!std.mem.eql(u8, u, p));
+}
+
+// Hugging Face LFS SHA-256 at 76b5c11840f0abd833ff81c7cdd431837a848249.
+const ultra_sidecars = [_][]const u8{
+    "988d429070d15299adf5d654e67134ec65d74734c2f620a3a0b504a04783e479",
+    "0b61564c8eba95a0554baff55637625bec1b8d1d3315a2bbcec504fbd6967326",
+    "41530622d6b703ee94c9f0bf3fe5c4e5efa85d7cdb7d00fbee34cf0a120e12e3",
+    "562ead0d295a3e7fb939f850fa906e44baf600f46e8a70f9c882e325eccb0f48",
+    "b992557fa22fb07cc4e0e9a479685c0f96434b0b5ed09291355c63f42e5512bd",
+    "f7d5974757ab4a9aded3418c49121cf4b492775a5ea0d6aa590592150d6926f5",
+    "4fba6862ae38465dc4672cffb49b452f0c23658d78d7aa966a65cb145fa62321",
+    "bd60745dc2a9daff28736bd080025304ee1df61d39ed21ec18b73af33ea597e0",
+    "14d5a7947f8234a05c7f86d9eccfea8decfabefe260df8e941bf14cdab77d3a9",
+    "3cf51ecc6ac71eb3334495e8e3e841f2118d06b6a6ab5316df4a8b36d78aa4df",
+    "5192da6a570a272e7cce8e44d5f0fd44a654f2b4897b22d12513097cf3b1ae33",
+    "6e258e4114b4333ed3b134fb1572e06e2b070a2dc3e284af219723fd20f52e5f",
+    "9ccc7e61147c6ccc717d34b03c2a88e223437861c6d9e9d65b76f72102b6ac4b",
+    "0b71a8481a15e5ea6d2a62e133436bae336ea03aca8a553f89516c423a9654a8",
+    "d9c94c2f685783e304a26c1a29ffcdff310eaaa1c3173c9ad8e32dde065d3cf6",
+    "12e2b8352d58737faa6a8e1d9cc6481dfd32d47e1d361817daac595618a3d3db",
+    "c53064a29615245f2f95a4128cca858922e94f76f620164afacc12b37a9ebd04",
+    "9e2b4e14f7d8d7f33fbbeac58ece20423a50b3f38575e07b997d36ec0fab3869",
+    "88b3dfc557b4815cee5b1da000ac292d18e3de7e41576e56ae9d51125d71e3b5",
+    "31cb17cbfdb3fe2e1a99e6b20d5c352317b35c1695027a0c4dfd5a0c75cf8227",
+    "ad39780ee2a60611fc2beb4b91d573d7fb0eab716fbef26717e1232310d772ae",
+    "f1688855f684a9bde65e197a03ee9a01af16127225400e715e5c487d9a2d0bb0",
+    "92c086dc3add04985e85766bd3fccf65898b49541c4e69feb3350ca8813aa88c",
+    "f2279fb763fe0cd3b83a047ac30391c73b5ece716856afd814c413729dce5196",
+    "c301927cdc4a997a0709efaa5ab4e2d1a56379691360c523b28cbe8c46920e71",
+    "70d316f409bbfb9bf7e3ed6334dad5bbfb45eee3b6000b209b58fe104e2eb6e9",
+    "61f1bf092557531bbf0f7a43ea4210c40797f8a9062aee0e09a181334c64957d",
+    "1072222df522730d3987dda4c8ebac6f07ea06dd21d0fd7e57d0af0de092fa2d",
+    "7c64c6a6e6e8023cb6294e5c0bc007a57bd2af60b9ad7fef14a75831ff712f95",
+    "72a4d9eaf5c133fce75a593d29ef208f0e00b657e764e41841a5f17d3a1b07c7",
+    "59f002617f818049b412ed5cbfceacf65508a15e96366f020fabd24e37aa1759",
+    "9dfcbcdf8d6162fc69a794339a1258e825f3a29ee1e131c29e1b14f31869bea1",
+    "da8ccb9401a809270bdb1fea649c1e0f66a342374fce44e4159fdb6a6bd3bf79",
+    "083601a0fcd3273f7fd340d7e32828dbe97aa26fabadbc969532004b2b5c8a80",
+    "2a671291d84649902a38a2d616eaac48cb2a0473a49e7c05c7c99b9d87cbd300",
+    "0fb950c2b736474d0334c5b41a5bd73559a5568cbb737abd0a83360b83c4f947",
+    "dab71d1597464edad575095c8931b52c4943401c2f09094a3750ebf40d913a3d",
+    "aff6fcf59e1ca3dd54a0b6f0591ecdb4869cbafd29ef66cc54dd471cab5364ee",
+    "25429a005787a1288be9298f008fd237edd53669d9d348b9d1f159e3d8b0ade3",
+    "a9e9e40cc8667b0a5de7044d56c2cbf9286adcc87949e77949c3353c1975b2c0",
+};
+
+// Hugging Face LFS SHA-256 at 99f12739d577ac9166bbcf561efcfced893e08e8.
+const pro_sidecars = [_][]const u8{
+    "3097206c792366a5372e847fc2e6608c5bc3eeba990189f3778a77461c6e2f10",
+    "386f9cccc4fcc30b0315e476b8f1706ede94e4229fae3fa5d2aae65303115a81",
+    "a3f66f49b0946d72e4a46346c1501b5535eb7b0270d3cae36413d8c97ada2287",
+    "58301393b49b79466b5be374eb1dd8ac1cc258f40591e3e09539c69a0e2cc570",
+    "139aba974de5dd3588bb6f8d49d47bc3f9b3a515837f3a4b229ba8bd5e770e52",
+    "1aaad5ad3bb6e02bf40dd0701e6de315fa90c22204d304e046eb69bfe1c0f1c2",
+    "f2388b15d0a2f7d735f19e4ac513bc62e90324a4b2371207ea1b667a56d97910",
+    "852e0f566fc9fe434d2f3dd2c184bd4ba1d8651e8d38671a9aa45f002e2bb8cd",
+    "c62b10142730881c1532e135d4317514c0d8c5678cb7518c2d4632336717e0d5",
+    "e9432c0e8dcb68e72d638cb3fae8555cea01f60613cdeefff5851ed546310701",
+    "44c92efb730eb8df6da9be5a5bf105a55bf7ae0ee6d1165161f8df0d4dc5ab41",
+    "70a7b24f828c7c3dc5e5cde9840276a4a9b005d2fa3ebb72db8ddc8f4beedd99",
+    "43167823f64349b2dba52392ef0d3bca08ec83733138716866e133b5f5927b8d",
+    "6987f2d9ddc996f94fe20eb80a4e41a622cce25a97fd7cf0e3ae01b8d205adb6",
+    "776bf5fc83c1651dff23bea88d6ee949d0899ee323860cfc06759488844ed284",
+    "00fbfd5640acd1469a83789c7c969483e43e4a0be4b7fef64aff4cedd36d2da9",
+    "3df61abcfc0db0d72757d44130cad3cb191e89bacc2ce67856e28a7c4654a3e8",
+    "77372568f31fef843b408ded3d4d7e09cd32893786a16a45d63378ee4b708fdb",
+    "67695d613b352fff2a4bca1bd3442950e0cac63be7055ea7b9f9334ecef8931e",
+    "65d1457aceabbb992c669c63513b004b72f588fdfd231c3305db220e70d96b5f",
+    "64909d8d582a111cadb049c7d713e81ca7f1c3162855f73482e1b87bb6d9917d",
+    "742f48955f8ad5b7102b7b3b11cc86c7f7611afd9fe170f1054fa04b6fc8ffde",
+    "c41dbf18ee8c0ec1aa23f5e7787cd09bba0476897fc0ea79cb43d3cdef3150a3",
+    "163fd2765cc43189f9a62a40b9c8071f6c92287499c4eb80eb61ed3f6ddc4a5d",
+    "36555ad08ac903a404438b9effbc8ffd92de3365bdd8a5dd9831269b66f9a2e3",
+    "2ac3a5b62a6212ce4f91248f9f9de8af75f07b877455ed4b528f1d730d7618b6",
+    "85c38b7dc24c4e4fbd0269c099a11d2c1955c4fd708349389c538f78647f5218",
+    "05421d9215c7ea0e705524c1b0db581d7a1e9fe38a5d1d0db07b015fb29a2be7",
+    "5e03a58febe97b367ec3c914c2a069809ead5e72945d3147331bafc75fd419d1",
+    "87b928cfa2672e3f9e9f2c83551afe74da15316ddadd1478069ca2e6673427a8",
+    "f4c2abbe035808ece332df8debde5501af68d4a5e8eae61a28654285ec608e2e",
+    "d38e54f3c2a7070c76eaaa40dad97b6ec1258aada47911c31ccbf2f5a01b3079",
+    "a9cc954c4a87a467be749ce906cfc90744f4b784aff0062eefb7f356f84a25e7",
+    "8a42f12eaad6fc6148a5104db099eecacfac2f6aa3abb7824e33a70f9bd66bb1",
+    "c92d57a9ff4d2dcedbfc9b3fa36f2a241989583b259302e0ee6710d6357872d2",
+    "1c395b0b216cb52f5299a6e19b2fe39b84c80ec930a9bab99decad187b81e784",
+    "79e22e5de494f873f6bcf4cba617fcc8969d14d1f344124bf11bc972c4b3c527",
+    "7a0e73b0f342eb617b8563825f7a691d7f60ac2b039a3fa129e557493f3d82f4",
+    "5a14ce6c53d14c32950c8cc2ac6d9d14e67d4c2fbd25ec3be42e49448fd91e4e",
+    "d39b1c55d738963a8af015a1dacda3c2434ad058a47fbb689548e6e0fc65bcb6",
+};

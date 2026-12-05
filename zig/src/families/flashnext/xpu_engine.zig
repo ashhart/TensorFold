@@ -436,7 +436,7 @@ test "Qwen4 FP8 rank geometry" {
 
 test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the dense reduction order" {
     var model = ld.geometry.qwen4_fp8;
-    model.format = .tfq_ultra;
+    model.format = .tfq;
     for ([_]usize{ 1, 2, 4 }) |tp| {
         const shape = try ld.TpShape.forModel(model, tp);
         try std.testing.expectEqual(@as(usize, 256), shape.local_e * tp);

@@ -427,7 +427,7 @@ pub const Ngram = struct {
             };
             const expected_rows: usize = @intCast(g.hash.starts[shard + 1] - g.hash.starts[shard]);
             const weight_name = try partNameFor(&key, shard, nested, "weight", stored_hash);
-            if (format == .tfq_ultra) {
+            if (format == .tfq) {
                 const weight = try file.tensor(weight_name, .bf16);
                 if (!weight.is(.bf16, &.{ expected_rows, dh }) or weight.bytes.len != expected_rows * dh * 2 or g.scale != 1.0) return error.UnexpectedTensor;
                 g.w[shard] = weight.bytes;
@@ -512,7 +512,7 @@ pub const Ngram = struct {
         for (lo..hi) |i| {
             const loc = try g.hash.locate(ids[i]);
             const row = out[i * dh ..][0..dh];
-            if (g.format == .tfq_ultra) {
+            if (g.format == .tfq) {
                 @memcpy(std.mem.sliceAsBytes(row), g.w[loc.shard][loc.local * dh * 2 ..][0 .. dh * 2]);
             } else if (g.format == .fp8) {
                 try fp8Row(g.w[loc.shard], dh, loc.local, g.scale, row);

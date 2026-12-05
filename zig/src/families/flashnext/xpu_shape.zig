@@ -1,7 +1,9 @@
 //! Checkpoint geometry for the two Xe2 Flash Next kernel images.
 const std = @import("std");
 
-pub const Format = enum { mlx_q4, fp8, tfq_ultra };
+const Pack = @import("xpu_tfqpacks.zig").Pack;
+
+pub const Format = enum { mlx_q4, fp8, tfq };
 
 pub const Shape = struct {
     layers: usize,
@@ -13,6 +15,7 @@ pub const Shape = struct {
     q_heads: usize,
     v_heads: usize,
     format: Format = .mlx_q4,
+    pack: Pack = .ultra,
 
     pub fn qwen4(s: Shape) bool {
         return s.format != .mlx_q4;
@@ -22,7 +25,7 @@ pub const Shape = struct {
         return switch (s.format) {
             .mlx_q4 => "Qwen3.8 Flash Next",
             .fp8 => "Qwen4-35B-A3B FP8 W8A16",
-            .tfq_ultra => "Qwen4-35B-A3B TFQ Ultra 4.50",
+            .tfq => s.pack.name(),
         };
     }
 
@@ -57,18 +60,18 @@ pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Shape {
     defer gpa.free(bytes);
     const sidecar = try std.fs.path.join(gpa, &.{ dir, "moe_L00.tffp6" });
     defer gpa.free(sidecar);
-    const has_sidecar = if (std.Io.Dir.cwd().access(io, sidecar, .{})) true else |err| switch (err) {
-        error.FileNotFound => false,
+    const stat = std.Io.Dir.cwd().statFile(io, sidecar, .{}) catch |err| switch (err) {
+        error.FileNotFound => return parse(gpa, bytes),
         else => return err,
     };
-    return parseWithSidecar(gpa, bytes, has_sidecar);
+    return parseWithSidecar(gpa, bytes, try Pack.candidate(stat.size));
 }
 
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Shape {
-    return parseWithSidecar(gpa, bytes, false);
+    return parseWithSidecar(gpa, bytes, null);
 }
 
-fn parseWithSidecar(gpa: std.mem.Allocator, bytes: []const u8, has_sidecar: bool) !Shape {
+fn parseWithSidecar(gpa: std.mem.Allocator, bytes: []const u8, pack: ?Pack) !Shape {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.UnsupportedXpuFlashNextShape;
@@ -79,9 +82,10 @@ fn parseWithSidecar(gpa: std.mem.Allocator, bytes: []const u8, has_sidecar: bool
     if (!std.mem.eql(u8, tag.string, "qwen4_moe")) return error.UnsupportedXpuFlashNextShape;
 
     var s = qwen4_fp8;
-    if (has_sidecar) {
+    if (pack) |tier| {
+        s.pack = tier;
         if (root.contains("quantization_config")) return error.UnsupportedQwen4XpuFormat;
-        s.format = .tfq_ultra;
+        s.format = .tfq;
     } else {
         const quant = root.get("quantization_config") orelse return error.UnsupportedQwen4XpuFormat;
         if (quant != .object) return error.UnsupportedQwen4XpuFormat;
