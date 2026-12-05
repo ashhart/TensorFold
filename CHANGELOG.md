@@ -15,6 +15,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 Mini on Metal: refuse multi-segment passes containing a segment wider than a window (`Inkling2StagedSegments`) before any row is written, name the missing-stage invariant in `Scratch.staged`, and add host regression tests and M5 Ultra exactness receipt alongside the scratch-staged convolution taps (#4644, part of #5842). Thanks to @sethforprivacy.
 
 - ERNIE 5.5 on CUDA: `tensorfold-native serve` loads an `ernie5_5_moe` checkpoint at one rank, its DSA rows on the KV pool and its kept prompts in the prompt cache, with a built-in chat template matching the release's encoder and its tool calls read as DSML (#6648, refs #4926). Thanks to @Bizuayeu.
+- Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Pro 4.00 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6464, refs #6427). Thanks to @supernovae.
 
 - Server: `serve --workspace DIR --workspace-state DIR` (off by default) lets `POST /v1/completions` reuse a workspace's prompt tokens across revisions, each bound to its source file's bytes (#4425).
 
