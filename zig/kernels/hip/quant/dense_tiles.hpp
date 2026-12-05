@@ -47,7 +47,7 @@ __device__ __forceinline__ void dense_decode_wave_impl(Affine a) {
 #if TF_DEVICE_BF16_DOT2
     static_assert(R == 1 || R == 4, "dense_decode_wave specializes 1 or 4 rows");
     if (a.route.items != nullptr) return;
-    if (a.group != 128) __builtin_trap();
+    if (a.group != 128 || a.k <= 0 || a.k % 128 != 0) __builtin_trap();
     constexpr int kTileGroups = 8;   // 8 groups of 128 BF16s = 1024 elements = 2048 bytes per tile
     constexpr int kGroupQuads = 16;  // 16 x u32x4 = 256 bytes = 128 BF16s per group
     constexpr int kLdQuads = 17;     // 17 x 4 = 68 words (4 mod 32): 8 lanes hit 8 disjoint 4-bank groups (0 conflicts)
