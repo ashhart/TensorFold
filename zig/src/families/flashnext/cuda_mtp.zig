@@ -435,6 +435,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Format = mtp_bytes.Format;
         pub const Shared = mtp_bytes.Shared;
         pub const headBytes = mtp_bytes.headBytes;
+        pub const Routed = mtp_bytes.Routed;
 
         pub const Pick = @import("cuda_mtp_draft.zig").NS(S).Pick;
         pub const Chain = @import("cuda_mtp_draft.zig").NS(S).Chain;

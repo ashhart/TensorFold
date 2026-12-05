@@ -86,6 +86,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             nvfp4: cuda.experts.Nvfp4Experts,
             /// Block-FP8 routed experts (the MTP head of NVIDIA's NVFP4 checkpoint; cuda_moe_native.zig).
             fp8: cuda.experts.Fp8Experts,
+            /// Fused BF16 routed experts for the qwen4_moe MTP head.
+            bf16: ?cuda.experts.Bf16Experts = null,
             /// TFQ3 routed experts (3/4/5-bit 2D-FWHT) when serving a TFQ3 checkpoint.
             tfq3: ?cuda.tfq3.Kernels = null,
             /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
@@ -145,6 +147,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer k.nvfp4.unload();
                 k.fp8 = try cuda.experts.Fp8Experts.load(d, @intCast(sms));
                 errdefer k.fp8.unload();
+                k.bf16 = if (flashnext_geom.isQwen4Moe(S)) try cuda.experts.Bf16Experts.load(d, @intCast(sms)) else null;
+                errdefer if (k.bf16) |*b| b.unload();
                 if (tile_mode != .off) k.expert_tile = try cuda.experts_tile.Tile.load(d, @intCast(sms), tile_mode);
                 errdefer if (k.expert_tile) |*tile| tile.unload();
                 k.sum = try k.batch.function("fn_sum_slices");
@@ -203,6 +207,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (k.tfq5) |*t| t.unload();
                 if (k.tfq3) |*t| t.unload();
                 if (k.expert_tile) |*tile| tile.unload();
+                if (k.bf16) |*b| b.unload();
                 k.fp8.unload();
                 k.nvfp4.unload();
                 k.native_lane.unload();
