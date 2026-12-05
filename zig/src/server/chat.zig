@@ -18,6 +18,7 @@ const refusals = @import("refusals.zig");
 const server_mod = @import("server.zig");
 const Server = server_mod.Server;
 const Mailbox = @import("mailbox.zig").Mailbox;
+const copy_codec = @import("copy_codec.zig");
 const StopHook = @import("stop_hook.zig").StopHook;
 const engine_refusal = @import("engine_refusal.zig");
 const witness_reply = @import("witness_reply.zig");
@@ -398,6 +399,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
     if (srv.info.capability(.decides)) return cx.refuse("this model makes decisions and does not write text: use POST /v1/systemone");
     var stop_hook: StopHook = .{ .srv = srv, .stops = .{ .strings = stops_opt.strings } };
     if (stops_opt.strings.len > 0) request.stop = .{ .ctx = &stop_hook, .check = StopHook.check };
+    if (request.drafts) request.copy_codec = copy_codec.of(&srv.text);
     request.return_progress = request.return_progress and sink != null and sink.?.progress != null; // a stream that shows it
     var box: Mailbox = .{ .io = io, .gpa = srv.gpa };
     defer box.deinit();
