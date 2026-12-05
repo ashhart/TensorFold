@@ -64,6 +64,13 @@ pub fn steps(b: *std.Build, optimize: std.builtin.OptimizeMode, parent: *std.Bui
     b.step("compile-mlx-qwen4-macos", "Compile mlx_tf with Qwen4 on the native Metal engine for Apple silicon, without linking").dependOn(&object.step);
 
     if (host.result.os.tag != .macos) return;
+    // mlx_tf's own build root keeps its unit tests: `zig build test` there, so a nightly leg can name it
+    const own = std.Build.Step.Run.create(b, "zig build test in engines/mlx_tf");
+    own.addFileArg(.zig_exe);
+    own.addArgs(&.{ "build", "test" });
+    own.setCwd(b.path("engines/mlx_tf"));
+    own.has_side_effects = true;
+    b.step("test-mlx-tf-unit", "mlx_tf's own `zig build test` (engines/mlx_tf/build.zig) from the root build").dependOn(&own.step);
     const exe = b.addExecutable(.{ .name = "mlx_tf", .root_module = executable(b, host, optimize) });
     b.step("mlx-qwen4-build", "Build mlx_tf with Qwen4 on the native Metal engine into zig-out/bin").dependOn(&b.addInstallArtifact(exe, .{}).step);
 }
