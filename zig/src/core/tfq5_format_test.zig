@@ -414,3 +414,66 @@ test "TFQ5: two mixed-rate tensors' row-block tables may not partly share bytes;
     _ = try tfq5.mixed.validateRowblkMeta(inside, a_off + 8, 1024, 128, 256 * 52);
     try std.testing.expectError(error.Tfq5SharedTable, tfq5.validateTfp5Shard(inside));
 }
+
+/// Two 128-column dense tensors at rate 6: A first, B's words, scales, su and sv at the offsets given.
+fn twoDense(alloc: std.mem.Allocator, r: u32, b_word: u64, b_sc: u32, b_su: u32, b_sv: u32) ![]u8 {
+    const wc = try tfq5.tensorU32Words(r, 128, 6);
+    const sc = tfq5.matScales(r, 128);
+    const off_meta: u64 = 64;
+    const off_scales: u64 = tfq5.align_16k;
+    const off_su_sv: u64 = 2 * tfq5.align_16k;
+    const off_weights: u64 = 3 * tfq5.align_16k;
+    const total_w = @max(wc, b_word + wc);
+    const total_sc = @max(sc, @as(u64, b_sc) + sc);
+    const buf = try alloc.alloc(u8, @intCast(off_weights + total_w * 4));
+    @memset(buf, 0);
+    var prng = std.Random.DefaultPrng.init(0x54465135);
+    const rng = prng.random();
+    const words = @as([*]align(4) u32, @ptrCast(@alignCast(buf.ptr + @as(usize, @intCast(off_weights)))))[0..@intCast(total_w)];
+    for (words) |*w| w.* = rng.int(u32);
+    const hdr: tfq5.Tfp5Header = .{ .magic = tfq5.magic_tfp5, .version = tfq5.format_version, .num_tensors = 2, .flags = 0, .off_meta = off_meta, .off_scales = off_scales, .off_su_sv = off_su_sv, .off_weights = off_weights, .total_scale_halfs = total_sc, .total_weight_words = total_w };
+    @memcpy(buf[0..64], std.mem.asBytes(&hdr));
+    for ([_][]const u8{ "layers.0.a", "layers.0.b" }, [_]u64{ 0, b_word }, [_]u32{ 0, b_sc }, [_]u32{ 0, b_su }, [_]u32{ 128, b_sv }, 0..) |name, word, s, su, sv, i| {
+        var m: tfq5.Tfp5TensorMeta = std.mem.zeroes(tfq5.Tfp5TensorMeta);
+        @memcpy(m.name[0..name.len], name);
+        m.r = r;
+        m.c = 128;
+        m.orig_r = r;
+        m.orig_c = 128;
+        m.rate_x2 = 6;
+        m.flags = tfq5.flag_has_su | tfq5.flag_has_sv;
+        m.sc_off = s;
+        m.su_off = su;
+        m.sv_off = sv;
+        m.snr_db = 21.5;
+        m.word_off = word;
+        m.word_count = wc;
+        m.weight_xxh64 = std.hash.XxHash64.hash(0, std.mem.sliceAsBytes(words[@intCast(word)..][0..@intCast(wc)]));
+        m.block_meta_off = 0;
+        @memcpy(buf[@intCast(off_meta + 128 * i)..][0..128], std.mem.asBytes(&m));
+    }
+    return buf;
+}
+
+test "TFQ5: two tensors' weight words, scales or su/sv may not partly share; one exact copy is a dedup and stays" {
+    const alloc = std.testing.allocator;
+    const wc = try tfq5.tensorU32Words(128, 128, 6);
+    const wc256 = try tfq5.tensorU32Words(256, 128, 6);
+    const Case = struct { r: u32, word: u64, sc: u32, su: u32, sv: u32, ok: bool };
+    const cases = [_]Case{
+        .{ .r = 128, .word = wc, .sc = 1, .su = 128, .sv = 256, .ok = true }, // apart
+        .{ .r = 128, .word = 0, .sc = 0, .su = 0, .sv = 128, .ok = true }, // every range one exact copy: a dedup
+        .{ .r = 128, .word = 8, .sc = 1, .su = 128, .sv = 256, .ok = false }, // B's words start 8 words into A's
+        .{ .r = 256, .word = wc256, .sc = 1, .su = 128, .sv = 384, .ok = false }, // B's scales start 1 half into A's two
+        .{ .r = 128, .word = wc, .sc = 1, .su = 64, .sv = 256, .ok = false }, // B's su starts 64 halfs into A's
+    };
+    for (cases) |case| {
+        const buf = try twoDense(alloc, case.r, case.word, case.sc, case.su, case.sv);
+        defer alloc.free(buf);
+        if (case.ok) {
+            _ = try tfq5.validateTfp5Shard(buf);
+        } else if (tfq5.validateTfp5Shard(buf)) |_| {
+            return error.SharedPayloadAccepted;
+        } else |err| try std.testing.expectEqualStrings("Tfq5SharedRange", @errorName(err));
+    }
+}

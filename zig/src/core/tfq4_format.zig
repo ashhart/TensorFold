@@ -1,5 +1,6 @@
 //! TFQ4 (`PWV4` v4 + `TFP4` v4, 2.001/2.251 bpw 8D E8P) on-disk records, validators, and reference decoder.
 const std = @import("std");
+const ranges = @import("tfq_ranges.zig");
 
 pub const magic_tables: u32 = 0x34565750; // "PWV4": pw_v4_e8p_tables.bin
 pub const magic_tfp4: u32 = 0x34504654; // "TFP4": *.tffp4 dense shards
@@ -86,6 +87,7 @@ pub const Error = error{
     InvalidTfq4Geometry,
     Tfq4ChecksumMismatch,
     Tfq4Overflow,
+    Tfq4SharedRange, // two records' weight words or scales partly share their section's units
 };
 
 pub const PwV4TablesInfo = struct {
@@ -222,7 +224,17 @@ pub fn validateTfp4Shard(bytes: []const u8) Error!Tfp4Shard {
         }
         needs_e8p1024 = needs_e8p1024 or (m.b_bits == 225);
     }
+    if (ranges.firstShared(metas.len, metas, 2, recordRanges) != null) return error.Tfq4SharedRange;
     return .{ .header = h, .metas = metas, .needs_e8p1024 = needs_e8p1024 };
+}
+
+/// A record's weight words and scales, in their sections' units.
+fn recordRanges(metas: []align(1) const Tfp4TensorMeta, i: usize) [2]ranges.Range {
+    const m = &metas[i];
+    return .{
+        .{ .section = 0, .off = m.word_off, .len = m.word_count },
+        .{ .section = 1, .off = m.sc_off, .len = matScales(m.r, m.c) },
+    };
 }
 
 /// Normative 8D TFQ4 codeword decode (`b_bits == 2` or `225`, `table_kind == 0/1/2/3`) into `out[0..8]`.
@@ -450,6 +462,61 @@ test "TFQ4 format: a TFP4 shard with no tensors, so empty sections, is refused, 
     const h: Tfp4Header = .{ .magic = magic_tfp4, .version = format_version, .num_tensors = 0, .pad0 = 0, .off_meta = 64, .off_scales = section_align, .off_weights = 2 * section_align, .total_scale_halfs = 0, .total_weight_words = 0, .pad1 = 0 };
     @memcpy(buf[0..64], std.mem.asBytes(&h));
     try std.testing.expectError(error.InvalidTfq4Shard, validateTfp4Shard(&buf));
+}
+
+test "TFQ4 format: two records' weight words may not partly share; one exact copy is a dedup and stays" {
+    const t = std.testing;
+    const gpa = t.allocator;
+    const w_a = try tfq4MatWords(128, 128, 2);
+    const w_b = try tfq4MatWords(128, 128, 225);
+    for ([_]u64{ w_a, 8, 0 }) |b_word| {
+        const tot_w = @max(w_a, b_word + w_b);
+        const buf = try gpa.alloc(u8, 3 * section_align);
+        defer gpa.free(buf);
+        @memset(buf, 0);
+        var m0 = std.mem.zeroes(Tfp4TensorMeta);
+        @memcpy(m0.name[0..6], "proj_2");
+        m0.r = 128;
+        m0.c = 128;
+        m0.b_bits = 2;
+        m0.sc_off = 0;
+        m0.word_off = 0;
+        m0.word_count = w_a;
+        var m1 = std.mem.zeroes(Tfp4TensorMeta);
+        @memcpy(m1.name[0..8], "proj_225");
+        m1.r = 128;
+        m1.c = 128;
+        m1.b_bits = 225;
+        m1.sc_off = 1;
+        m1.word_off = b_word;
+        m1.word_count = w_b;
+        m1.pad = .{ 100, 120, 1 };
+        @memcpy(buf[64..192], std.mem.asBytes(&m0));
+        @memcpy(buf[192..320], std.mem.asBytes(&m1));
+        var h: Tfp4Header = .{
+            .magic = magic_tfp4,
+            .version = format_version,
+            .num_tensors = 2,
+            .pad0 = flag_xxh64_present,
+            .off_meta = 64,
+            .off_scales = section_align,
+            .off_weights = 2 * section_align,
+            .total_scale_halfs = 2,
+            .total_weight_words = tot_w,
+            .pad1 = 0,
+        };
+        var hasher = std.hash.XxHash64.init(0);
+        hasher.update(buf[64..320]);
+        hasher.update(buf[section_align .. section_align + 4]);
+        hasher.update(buf[2 * section_align .. 2 * section_align + @as(usize, @intCast(tot_w)) * 4]);
+        h.pad1 = hasher.final();
+        @memcpy(buf[0..64], std.mem.asBytes(&h));
+        if (b_word == w_a) {
+            _ = try validateTfp4Shard(buf);
+        } else if (validateTfp4Shard(buf)) |_| {
+            return error.SharedWordsAccepted;
+        } else |err| try t.expectEqualStrings("Tfq4SharedRange", @errorName(err));
+    }
 }
 
 test "TFQ4 format: True E8P decode produces E8 + 1/4 lattice vectors for b_bits=2 and b_bits=225" {
