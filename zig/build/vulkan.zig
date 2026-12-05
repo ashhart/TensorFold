@@ -137,6 +137,8 @@ pub const stage2_shaders_src =
 
 /// Stage 3's images: the ORACLE_QWEN35 rope variant, the causal multi-row SDPA decode arm, the output gate.
 pub const stage3_variants = [_]ShaderVariant{
+    .{ .name = "sdpa_global_bf16", .src = "zig/kernels/vulkan/sdpa_decode_native.comp", .defines = &.{"-DGLOBAL_SCORES"} },
+    .{ .name = "sdpa_global_f32", .src = "zig/kernels/vulkan/sdpa_decode_native.comp", .defines = &.{ "-DGLOBAL_SCORES", "-DF32_Q", "-DF32_OUT" } },
     .{ .name = "rope_bf16", .src = "zig/kernels/vulkan/fast_rope.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35" } },
     .{ .name = "sdpa_rows_bf16", .src = "zig/kernels/vulkan/sdpa_decode_native.comp", .defines = &.{ "-DBF16_IO", "-DSDPA_DIM=256", "-DSDPA_ROWS" } },
     .{ .name = "gate_bf16", .src = "zig/kernels/vulkan/attention_gate.comp", .defines = &.{} },
@@ -144,9 +146,17 @@ pub const stage3_variants = [_]ShaderVariant{
     .{ .name = "rope_f32_kcache", .src = "zig/kernels/vulkan/fast_rope.comp", .defines = &.{ "-DORACLE_QWEN35", "-DACT_OUT_BF16" } },
     .{ .name = "sdpa_rows_f32q", .src = "zig/kernels/vulkan/sdpa_decode_native.comp", .defines = &.{ "-DBF16_IO", "-DF32_Q", "-DF32_OUT", "-DSDPA_DIM=256", "-DSDPA_ROWS" } },
     .{ .name = "gate_f32", .src = "zig/kernels/vulkan/attention_gate.comp", .defines = &.{"-DACT_F32"} },
+    .{ .name = "prefill_scores", .src = "zig/kernels/vulkan/sdpa_prefill_tile.comp", .defines = &.{"-DTILE_SCORES"} },
+    .{ .name = "prefill_softmax", .src = "zig/kernels/vulkan/sdpa_prefill_tile.comp", .defines = &.{"-DTILE_SOFTMAX"} },
+    .{ .name = "prefill_values", .src = "zig/kernels/vulkan/sdpa_prefill_tile.comp", .defines = &.{"-DTILE_VALUES"} },
+    .{ .name = "prefill_scores_bad", .src = "zig/kernels/vulkan/sdpa_prefill_tile.comp", .defines = &.{ "-DTILE_SCORES", "-DTILE_CONTROL" } },
+    .{ .name = "prefill_softmax_bad", .src = "zig/kernels/vulkan/sdpa_prefill_tile.comp", .defines = &.{ "-DTILE_SOFTMAX", "-DTILE_CONTROL" } },
+    .{ .name = "prefill_values_bad", .src = "zig/kernels/vulkan/sdpa_prefill_tile.comp", .defines = &.{ "-DTILE_VALUES", "-DTILE_CONTROL" } },
 };
 
 pub const stage3_shaders_src =
+    \\pub const sdpa_global_bf16 align(4) = @embedFile("sdpa_global_bf16.spv").*;
+    \\pub const sdpa_global_f32 align(4) = @embedFile("sdpa_global_f32.spv").*;
     \\pub const rope_bf16 align(4) = @embedFile("rope_bf16.spv").*;
     \\pub const sdpa_rows_bf16 align(4) = @embedFile("sdpa_rows_bf16.spv").*;
     \\pub const gate_bf16 align(4) = @embedFile("gate_bf16.spv").*;
@@ -154,6 +164,12 @@ pub const stage3_shaders_src =
     \\pub const rope_f32_kcache align(4) = @embedFile("rope_f32_kcache.spv").*;
     \\pub const sdpa_rows_f32q align(4) = @embedFile("sdpa_rows_f32q.spv").*;
     \\pub const gate_f32 align(4) = @embedFile("gate_f32.spv").*;
+    \\pub const prefill_scores align(4) = @embedFile("prefill_scores.spv").*;
+    \\pub const prefill_softmax align(4) = @embedFile("prefill_softmax.spv").*;
+    \\pub const prefill_values align(4) = @embedFile("prefill_values.spv").*;
+    \\pub const prefill_scores_bad align(4) = @embedFile("prefill_scores_bad.spv").*;
+    \\pub const prefill_softmax_bad align(4) = @embedFile("prefill_softmax_bad.spv").*;
+    \\pub const prefill_values_bad align(4) = @embedFile("prefill_values_bad.spv").*;
 ;
 
 /// Stage 4's images: GDN conv, gate split, prefill scan, decode, RMSNorm epilogue and the bf16 copy, all -DUSE_BF16.

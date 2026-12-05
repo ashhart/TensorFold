@@ -5,8 +5,7 @@
 // Causal multi-row SDPA decode. One workgroup of 256 threads per
 // (query head, row): scores for keys 0..key_end-1 in shared memory,
 // softmax, then a per-dimension weighted V sum over 16-key blocks.
-// Shared usage: 7168*4 + 256*4 + 256*4 = 30720 bytes, at the host's
-// declared limit, so the served context is capped by kStreamKeys.
+// Shared scores use 30720 bytes; GLOBAL_SCORES keeps the same arithmetic with an explicit f32 workspace.
 
 const uint kStreamKeys = 7168u;
 
@@ -67,7 +66,23 @@ layout(set = 0, binding = 3, std430) writeonly buffer Y { float v[]; } ybuf;
 layout(set = 0, binding = 3, std430) writeonly buffer Y { uint16_t v[]; } ybuf;
 #endif
 
+#ifdef GLOBAL_SCORES
+layout(set = 0, binding = 4, std430) coherent buffer ScoreWorkspace { float v[]; } workspace;
+const uint score_limit = 8192u;
+float read_score(uint i) {
+    uint base = (gl_WorkGroupID.y * params.matrix_m + gl_WorkGroupID.x) * params.matrix_k;
+    return workspace.v[base + i];
+}
+void write_score(uint i, float value) {
+    uint base = (gl_WorkGroupID.y * params.matrix_m + gl_WorkGroupID.x) * params.matrix_k;
+    workspace.v[base + i] = value;
+}
+#else
 shared float scores[kStreamKeys];
+const uint score_limit = kStreamKeys;
+float read_score(uint i) { return scores[i]; }
+void write_score(uint i, float value) { scores[i] = value; }
+#endif
 shared float red[256];
 shared float qs[256];
 
@@ -79,7 +94,7 @@ void main() {
 
     // The causal bound the served shapes ride, capped by the shared score
     // buffer.
-    uint key_end = min(params.matrix_k - params.dims + row + 1u, kStreamKeys);
+    uint key_end = min(params.matrix_k - params.dims + row + 1u, score_limit);
     uint kv_head = head / (params.matrix_m / params.matrix_n);
     uint k_row_stride = params.shape[2];
     uint k_head_base = kv_head * params.shape[1];
@@ -101,10 +116,13 @@ void main() {
         for (uint d = 0u; d < D; ++d) {
             s += qs[d] * bf16_to_f32(uint(kbuf.v[kbase + d]));
         }
-        scores[index] = s;
+        write_score(index, s);
         lmax = nan_max(lmax, s);
     }
     red[thread] = lmax;
+#ifdef GLOBAL_SCORES
+    memoryBarrierBuffer();
+#endif
     barrier();
     for (uint stride = 128u; stride > 0u; stride >>= 1u) {
         if (thread < stride) red[thread] = nan_max(red[thread], red[thread + stride]);
@@ -128,11 +146,14 @@ void main() {
 
     float lsum = 0.0;
     for (uint index = thread; index < key_end; index += 256u) {
-        float w = exp(scores[index] - m);
-        scores[index] = w;
+        float w = exp(read_score(index) - m);
+        write_score(index, w);
         lsum += w;
     }
     red[thread] = lsum;
+#ifdef GLOBAL_SCORES
+    memoryBarrierBuffer();
+#endif
     barrier();
     for (uint stride = 128u; stride > 0u; stride >>= 1u) {
         if (thread < stride) red[thread] += red[thread + stride];
@@ -146,12 +167,12 @@ void main() {
     for (; key + 16u <= key_end; key += 16u) {
         float b = 0.0;
         for (uint j = 0u; j < 16u; ++j) {
-            b += scores[key + j] * bf16_to_f32(uint(vbuf.v[k_head_base + (key + j) * k_row_stride + thread]));
+            b += read_score(key + j) * bf16_to_f32(uint(vbuf.v[k_head_base + (key + j) * k_row_stride + thread]));
         }
         acc += b;
     }
     for (; key < key_end; ++key) {
-        acc += scores[key] * bf16_to_f32(uint(vbuf.v[k_head_base + key * k_row_stride + thread]));
+        acc += read_score(key) * bf16_to_f32(uint(vbuf.v[k_head_base + key * k_row_stride + thread]));
     }
 #if defined(F32_OUT)
     ybuf.v[obase] = acc / denom;
