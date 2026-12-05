@@ -23,6 +23,7 @@ pub const Sets = struct {
     ernie5_5_inv_rope: *@import("contract_ernie5_5_inv_rope.zig").Set,
     ernie5_5_out_gate: *@import("contract_ernie5_5_out_gate.zig").Set,
     ernie5_5_moe: *@import("contract_ernie5_5_moe.zig").Set,
+    ernie5_5_dsp_tap: *@import("contract_ernie5_5_dsp_tap.zig").Set,
     pocket: *@import("contract_pocket.zig").Set,
     minimax: *@import("contract_minimax.zig").Set,
     inkling2: *@import("contract_inkling2.zig").Set,
@@ -82,6 +83,8 @@ pub const Sets = struct {
         errdefer ernie5_5_out_gate.deinit();
         const ernie5_5_moe = try @import("contract_ernie5_5_moe.zig").Set.init(gpu, s, a, list);
         errdefer ernie5_5_moe.deinit();
+        const ernie5_5_dsp_tap = try @import("contract_ernie5_5_dsp_tap.zig").Set.init(gpu, s, a, list);
+        errdefer ernie5_5_dsp_tap.deinit();
         const pocket = try @import("contract_pocket.zig").Set.init(gpu, s, a, list);
         errdefer pocket.deinit();
         const minimax = try @import("contract_minimax.zig").Set.init(gpu, s, a, list);
@@ -182,6 +185,7 @@ pub const Sets = struct {
             .ernie5_5_inv_rope = ernie5_5_inv_rope,
             .ernie5_5_out_gate = ernie5_5_out_gate,
             .ernie5_5_moe = ernie5_5_moe,
+            .ernie5_5_dsp_tap = ernie5_5_dsp_tap,
             .pocket = pocket,
             .minimax = minimax,
             .inkling2 = inkling2,
@@ -260,6 +264,7 @@ pub const Sets = struct {
         sets.ernie5_5_inv_rope.deinit();
         sets.ernie5_5_out_gate.deinit();
         sets.ernie5_5_moe.deinit();
+        sets.ernie5_5_dsp_tap.deinit();
         sets.ernie5_5_hca.deinit();
         sets.ernie5_5_mhc.deinit();
         sets.nvfp4_round.deinit();

@@ -1025,6 +1025,12 @@ output must be within the float64 bound of the host's (`ernie5_5/mhc.zig`), from
 at 1/2 on one stream (`ernie5_5-mhc`; two controls: ERNIE's pre-side mix RMS 1 / (sqrt(mean) + eps), and the mixes
 without hc_head's scale).
 
+CUDA also checks ERNIE 5.5's DSpark tap (`ernie5_5/dspark.cu`, `tf_ernie55_dsp_tap`): a row's 4 mHC streams summed
+in stream order in fp32, divided by 4 and rounded to bf16 once, as vLLM-ERNIE's `mean(dim=1)` of a tapped layer's
+streams. Each output must be within the float64 bound of the streams' mean; gate 4 runs 4096 + a - 4096 + b with a, b
+on 2^-4, exact in fp32 in any order and past fp16's and bf16's ulp at 4096 (`ernie5_5-dsp-tap`; two controls: stream
+0 alone, and the sum not divided).
+
 CUDA also checks ERNIE 5.5's first-layer mHC pre (`ernie5_5/mhc.cu`, `tf_ernie55_mhc_pre_broadcast`): vLLM-ERNIE's
 broadcast, the embedding row e as each of the 4 streams, its 24 mixes with fn's 4 column blocks summed at load (a
 thread's 16 terms in one fma chain, then the warps' butterflies), the mix RMS over e's own 4096 squares, then the pre
