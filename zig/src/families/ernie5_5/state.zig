@@ -2,9 +2,11 @@
 const std = @import("std");
 const hca = @import("hca.zig");
 
-/// The compressed rows first, then a window key row a position, for up to `positions` positions.
+/// The compressed rows first (one a block, up to `positions`), then the window keys' ring; the compressor's ring apart.
 pub const Store = struct {
     positions: u32,
+    /// The most rows a call takes (0: `positions`); the rings keep what a call that wide reads.
+    chunk: u32 = 0,
 
     /// The compressed rows the store holds: one a full block.
     pub fn compressed(s: Store) u32 {
@@ -12,12 +14,30 @@ pub const Store = struct {
     }
 
     pub fn rows(s: Store) u32 {
-        return s.compressed() + s.positions;
+        return s.compressed() + s.windowRing();
+    }
+
+    /// Window key rows kept: a call's rows and the window's 127 before its first.
+    pub fn windowRing(s: Store) u32 {
+        if (s.chunk == 0) return s.positions;
+        return @intCast(@min(s.positions, @as(u64, s.chunk) + hca.window - 1));
+    }
+
+    /// Compressor rows kept (kv and score a position): whole blocks back to the one a call's first row is in.
+    pub fn stRing(s: Store) u32 {
+        if (s.chunk == 0) return s.positions;
+        const most = (@as(u64, s.chunk) + 2 * (hca.ratio - 1)) / hca.ratio * hca.ratio;
+        return if (most >= s.positions) s.positions else @intCast(most);
     }
 
     /// The store row of position p's window key.
     pub fn windowRow(s: Store, p: u64) u64 {
-        return s.compressed() + p;
+        return s.compressed() + p % s.windowRing();
+    }
+
+    /// The compressor's row of position p.
+    pub fn stRow(s: Store, p: u64) u64 {
+        return p % s.stRing();
     }
 
     /// The widest list a row of the store takes: a full window and every compressed row.
@@ -50,7 +70,84 @@ pub fn blocks(p0: u64, n: u64) struct { first: u64, count: u64 } {
     return .{ .first = p0 / hca.ratio, .count = (p0 + n) / hca.ratio - p0 / hca.ratio };
 }
 
+/// A run of a call's rows on a ring: its ring row, its first row in the call, how many.
+pub const Piece = struct { at: u64, off: u64, n: u64 };
+
+/// Positions p0 .. p0 + n - 1 on a ring of `ring` rows (n at most ring): the run to the ring's end, then the rest.
+pub fn pieces(p0: u64, n: u64, ring: u64) [2]Piece {
+    std.debug.assert(n <= ring);
+    const at = p0 % ring;
+    const first = @min(n, ring - at);
+    return .{ .{ .at = at, .off = 0, .n = first }, .{ .at = 0, .off = first, .n = n - first } };
+}
+
 const t = std.testing;
+
+test "the rings: a call up to chunk rows wide reads no row it or the window's last 127 overwrite" {
+    for ([_]u32{ 1, 2, 127, 128, 129, 255, 256, 300 }) |chunk| {
+        const s: Store = .{ .positions = 4096, .chunk = chunk };
+        try t.expect(s.windowRing() == chunk + 127 and s.stRing() % hca.ratio == 0 and s.stRing() >= chunk + 127);
+        try t.expect(s.stRing() < chunk + 127 + hca.ratio);
+        var seen = try t.allocator.alloc(u64, s.stRing());
+        defer t.allocator.free(seen);
+        for ([_]usize{ 0, 1, 126, 127, 128, 383, 1000, 2047, 4096 - chunk }) |p0| for ([_]usize{ 1, chunk -| 1, chunk }) |n| {
+            if (n == 0 or p0 + n > s.positions) continue;
+            const end = p0 + n;
+            // the window rows a call holds at once: its own, back to its first row's window start, each on its own row
+            @memset(seen, std.math.maxInt(u64));
+            for (@as(usize, @intCast(hca.windowStart(p0)))..end) |p| {
+                const r = s.windowRow(p) - s.compressed();
+                try t.expect(r < s.windowRing() and seen[@intCast(r)] == std.math.maxInt(u64));
+                seen[@intCast(r)] = p;
+            }
+            // the compressor rows: its own, back to the first block it finishes, each block's 128 in a row
+            @memset(seen, std.math.maxInt(u64));
+            const b = blocks(p0, n);
+            const b0: usize = @intCast(b.first);
+            for (b0 * hca.ratio..end) |p| {
+                const r = s.stRow(p);
+                try t.expect(r < s.stRing() and seen[@intCast(r)] == std.math.maxInt(u64));
+                seen[@intCast(r)] = p;
+            }
+            for (b0..b0 + @as(usize, @intCast(b.count))) |j| try t.expectEqual(s.stRow(j * hca.ratio) + hca.ratio - 1, s.stRow(j * hca.ratio + hca.ratio - 1));
+        };
+    }
+}
+
+test "the rings: chunk 0 and a chunk past every position keep every row, as before" {
+    for ([_]Store{ .{ .positions = 1000 }, .{ .positions = 1000, .chunk = 900 }, .{ .positions = 1000, .chunk = 2000 } }) |s| {
+        try t.expectEqual(@as(u32, 1000), s.windowRing());
+        try t.expectEqual(@as(u32, 1000), s.stRing());
+        try t.expectEqual(@as(u32, 7 + 1000), s.rows());
+        for (0..1000) |p| {
+            try t.expectEqual(@as(u64, 7 + p), s.windowRow(p));
+            try t.expectEqual(@as(u64, p), s.stRow(p));
+        }
+    }
+}
+
+test "a row's keys on the ring: its window's ring rows in position order, then the compressed rows" {
+    const s: Store = .{ .positions = 4096, .chunk = 64 }; // a window ring of 191 rows
+    var list: [hca.window + 4096 / hca.ratio]i32 = undefined;
+    for ([_]usize{ 0, 127, 190, 191, 300, 4095 }) |p| {
+        const n = try s.keys(p, &list);
+        try t.expectEqual(hca.keys(p), n);
+        const ws: usize = @intCast(hca.windowStart(p));
+        for (list[0 .. p + 1 - ws], ws..) |k, q| try t.expectEqual(@as(i32, @intCast(32 + q % 191)), k);
+        for (list[p + 1 - ws .. n], 0..) |k, j| try t.expectEqual(@as(i32, @intCast(j)), k);
+    }
+}
+
+test "pieces: a run to the ring's end, then the rest from its start, each position once" {
+    try t.expectEqual([2]Piece{ .{ .at = 5, .off = 0, .n = 3 }, .{ .at = 0, .off = 3, .n = 0 } }, pieces(5, 3, 10));
+    try t.expectEqual([2]Piece{ .{ .at = 8, .off = 0, .n = 2 }, .{ .at = 0, .off = 2, .n = 5 } }, pieces(18, 7, 10));
+    try t.expectEqual([2]Piece{ .{ .at = 0, .off = 0, .n = 10 }, .{ .at = 0, .off = 10, .n = 0 } }, pieces(20, 10, 10));
+    for (0..40) |p0| for (0..11) |n| {
+        const ps = pieces(p0, n, 10);
+        try t.expectEqual(@as(u64, n), ps[0].n + ps[1].n);
+        for (ps) |pc| for (0..@intCast(pc.n)) |i| try t.expectEqual((p0 + pc.off + i) % 10, pc.at + i);
+    };
+}
 
 test "a row's keys: its window from max(0, p - 127) and every block it has finished, as hca.keys counts them" {
     const s: Store = .{ .positions = 1000 };
