@@ -119,7 +119,8 @@ pub fn Engine(comptime G: type) type {
                 break :blk .{ .adapter = adp, .schedule = schedule, .layout = layout, .num_passes = num_passes, .weight_bytes = w_bytes, .scratch_bytes = s_bytes };
             } else null;
 
-            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
+            const use_exl3 = e.c.quant.mode == .exl3;
+            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !use_exl3 and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
             // A named packed shard must fail before opening the dense checkpoint.
             const packed_expert_bytes: ?usize = if (use_tfp6) blk: {
                 if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
@@ -131,12 +132,15 @@ pub fn Engine(comptime G: type) type {
             const placement = try Placed.measureFor(a, &e.reader, &e.c, o.embedding_residency, p);
             const bytes = placement.device;
             // EXLR8 routed experts come only through the core interface, after every other tensor is admitted.
-            const exlr8 = packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
+            const exlr8 = !use_exl3 and packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
             var units: ?@import("exlr8_experts.zig").Source = if (exlr8) try @import("exlr8_experts.zig").open(a, io, dir, o.variant, &e.c, p) else null;
             defer if (units) |*s| s.deinit();
             if (units) |s| e.expert_identity = s.identity;
             if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
-            const expert_bytes = packed_expert_bytes orelse if (units) |s| s.bytes else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            const expert_bytes = if (use_exl3) blk: {
+                if (!@hasDecl(G, "exl3Bytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.exl3Bytes(&e.reader, &e.c, try admission.maxBatchRows(o));
+            } else packed_expert_bytes orelse if (units) |s| s.bytes else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = o;
             placed_options.embedding = placement.embedding;
@@ -163,10 +167,14 @@ pub fn Engine(comptime G: type) type {
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;
-            if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            if (G.kind == .cuda and !use_exl3) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
-            if (e.c.experts > 0) {
+            if (use_exl3) {
+                if (!@hasDecl(G, "loadExl3")) return error.Qwen4RoutedLayer;
+                try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p);
+                @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            } else if (e.c.experts > 0) {
                 if (use_tfp6) {
                     if (!@hasDecl(G, "loadTfp6")) return error.Qwen4RoutedLayer;
                     try e.gpu.loadTfp6(a, io, dir, e.plan.rows, @intCast(e.plan.weights - bytes), p);
