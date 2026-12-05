@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: Myelin (all off by default): `--myelin` searches exact-only Qwen3.8-27B lane-projection schedules and takes admin-only Open-Kernel installs, and `--myelin-day0` serves dense BF16 models that no engine claims, refusing what it does not implement.
+
 - rows: slice write-behind gathers under a per-file staging cap (#5457). Thanks to @devopsfortunato.
 
 - Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
