@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- XPU: opt-in Qwen4-35B-A3B TFQ Ultra 4.50 serving on one, two or four Arc Pro B70 cards with packed experts and Engram (#6427).
+- deepseek_v41: a prefill memory refusal now states the priced need, the usable memory and the floor in GiB; issue #2444, reported by @beastllama (#6450). Thanks @laudney for the report.
 
 - Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
 
@@ -39,9 +39,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Build: the `-Ddist-mlx-tf-binary` help text and its missing-option message name the qualified Qwen4-enabled `mlx_tf` executable they need (#6392).
 - Native Metal Qwen4: `TF_QWEN4_PROFILE=N` logs each layer part's GPU and host-encode milliseconds per decode token every N tokens. It is off by default and diagnostic only: the same kernels run in the same order.
 
-- An experimental Xe2 build can load the official Qwen4-35B-A3B FP8 target with Engram and run its W8A16 expert projections. (#6424).
+- An experimental Xe2 build can load the official Qwen4-35B-A3B FP8 target with Engram and run its W8A16 expert projections, with the context capped at 65,536 tokens (`Qwen4Fp8ContextTooLarge` above it). (#6424).
 
 - The experimental Qwen4 FP8 XPU server shares plain decode across request lanes and can resume raw completion prefixes. (#6426).
+
+- XPU: opt-in Qwen4-35B-A3B TFQ Ultra 4.50 serving on one, two or four Arc Pro B70 cards with packed experts and Engram (#6454).
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
