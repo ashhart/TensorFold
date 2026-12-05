@@ -19,19 +19,11 @@ const checks = @import("metal_tfq6_check.zig");
 const block_names = [_][]const u8{ "tfq6_block_quant", "tfq6_block_dot", "tfq6_block_gate_up", "tfq6_block_down" };
 const block_threads = [block_names.len]usize{ 32, 128, 32, 32 };
 const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, hidden: u32, inter: u32, stage: u32 = 0, tiles: u32 = 0 };
-/// Bytes of the block plan's work buffers for `rows` rows: quantized rows, their scales, block dots.
-fn blockBytes(rows: usize, hidden: usize, inter: usize) [3]usize {
-    const units = rows * (moe.top + 1);
-    return .{
-        units * @max(2 * hidden, inter),
-        units * @max(2 * (hidden / 128), inter / 128) * 4,
-        units * @max(2 * inter * (hidden / 128), hidden * (inter / 128)) * 4,
-    };
-}
-/// Rows the block plan serves; wider passes keep the batched kernels.
-const block_rows = 32;
+const plan = @import("metal_tfq6_plan.zig");
+const blockBytes = plan.blockBytes;
+const block_rows = plan.block_rows;
 /// TF_QWEN4_EXPERT_BLOCKS: unset, blank or 1 is on; 0 keeps the batched kernels and q4_route.
-fn blocksEnabled() !bool {
+pub fn blocksEnabled() !bool {
     return @import("sys").environment.read(bool, "TF_QWEN4_EXPERT_BLOCKS", true);
 }
 
@@ -63,10 +55,9 @@ fn routedTiles(rows: usize) usize {
 pub fn scratchBytes(rows: usize) usize {
     return routedTiles(rows) * @sizeOf(Tile) + rows * moe.top * @sizeOf(u32);
 }
-/// The block plan's work buffers at the family's geometry, counted whether or not the chip takes the plan.
-pub fn blockScratch(hidden: usize, inter: usize, rows: usize) usize {
-    const sizes = blockBytes(@min(rows, block_rows), hidden, inter);
-    return sizes[0] + sizes[1] + sizes[2];
+/// The block plan's work buffers on a chip with or without tensor units: zero unless the plan will run.
+pub fn blockScratch(hidden: usize, inter: usize, rows: usize, tensor_units: bool) !usize {
+    return plan.scratch(hidden, inter, rows, plan.runs(try blocksEnabled(), tensor_units));
 }
 
 pub fn hasFirst(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
@@ -119,22 +110,24 @@ pub fn Experts(comptime M: type) type {
             try moe.geometry(g.c);
             if (rows == 0 or rows > 128 or g.c.hidden % 128 != 0 or g.c.intermediate % 128 != 0)
                 return problem.reject("TFP6 expert launch geometry");
-            const scratch = scratchBytes(rows) + blockScratch(g.c.hidden, g.c.intermediate, rows);
+            const device = g.backend.device;
+            const on = try blocksEnabled();
+            // One policy with tfp6Bytes: the block plan runs, and is charged, only with the switch on before M5.
+            const active = plan.runs(on, device.tensorUnits());
+            const scratch = scratchBytes(rows) + plan.scratch(g.c.hidden, g.c.intermediate, rows, active);
             if (scratch > budget) return error.Qwen4PathDoesNotFit;
             var remaining = budget - scratch;
-            const device = g.backend.device;
             const options = M.CompileOptions.mlx();
             var pipes: [names.len]M.Pipeline = undefined;
-            // NAX only with tensor units (M5+), as every NAX caller; any Metal 4 failure falls back to Metal 3.1
-            const on = try blocksEnabled();
+            // NAX only with tensor units (M5+); a Metal 4 failure falls back to the batched Metal 3.1 kernels
             var blocks: ?[block_names.len]M.Pipeline = null;
             errdefer if (blocks) |made| for (made) |pipe| pipe.deinit();
             if (!device.tensorUnits() or !naxPipes(device, options, pipes[0..4])) {
-                const lib = try M.Library.fromSource(device, if (on) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
+                const lib = try M.Library.fromSource(device, if (active) block_source else source, .{ .language = M.types.languageVersion(3, 1) });
                 defer lib.deinit();
                 try build(device, lib, 0, pipes[0..4], false);
                 errdefer for (pipes[0..4]) |pipe| pipe.deinit();
-                if (on) blocks = try blockPipes(device, lib);
+                if (active) blocks = try blockPipes(device, lib);
             }
             errdefer for (pipes[0..4]) |pipe| pipe.deinit();
             const route = try M.Library.fromSource(device, if (on) group_source else @import("limits_sources.zig").moe_source, options);

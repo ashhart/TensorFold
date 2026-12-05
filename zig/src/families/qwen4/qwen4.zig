@@ -64,6 +64,7 @@ pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
     _ = @import("moe_quant.zig");
+    _ = @import("metal_tfq6_plan.zig");
     _ = serve_context;
     _ = cuda_tfq6_pack;
     _ = qsa_backward;
