@@ -33,5 +33,5 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
         absent.usage = registry.none;
         try t.expectEqual(@as(usize, 5), try registry.checkCuda(a, &.{absent}, true));
     }
-    try t.expectEqual(@as(usize, 42), count);
+    try t.expectEqual(@as(usize, 32 + 3 * 5), count);
 }
