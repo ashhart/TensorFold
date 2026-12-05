@@ -175,7 +175,7 @@ pub const Model = struct {
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const weights.Weights, k: *const Kernels, rows: usize, positions: u32, split: bool) !Model {
         const c = &w.config;
-        var m: Model = .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .plan = plan.build(c), .rows = rows, .store = .{ .positions = positions }, .split = split };
+        var m: Model = .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .plan = plan.build(c), .rows = rows, .store = .{ .positions = positions, .chunk = @intCast(@min(rows, positions)) }, .split = split };
         errdefer m.deinit();
         if (w.layers.len != c.layers) return error.LayersCapped;
         const hidden: usize = c.hidden;
@@ -251,6 +251,7 @@ pub const Model = struct {
             .y = try m.buf(rows * g_wide * 2),
             .halves = try m.buf(2 * rows * hidden * 4),
             .parts = .{ .po = try m.buf(hca_part * hd * 4), .pm = try m.buf(hca_part * 4), .pl = try m.buf(hca_part * 4) },
+            .st_wrap = if (m.store.stRing() < positions) try m.buf(rows * 2 * hd * 4) else 0,
         };
         const dsa_part = (list + 511) / 512 * rows * ml.heads;
         m.db = .{
@@ -381,16 +382,15 @@ pub const Model = struct {
         };
     }
 
-    /// A stream's state for every layer, `store.positions` positions each.
+    /// A stream's state for every layer, `store.positions` positions each (HCA's window keys and compressor on rings).
     pub fn open(m: *Model) !Stream {
         const c = &m.w.config;
         var st: Stream = .{ .layers = try m.gpa.alloc(LayerState, c.layers) };
         errdefer m.close(&st);
         const p: usize = m.store.positions;
-        // cc-defer: compressor rows kept for every position (16 MB a layer at 4,096); a 128-row ring for long contexts
         for (st.layers, m.plan.layers[0..c.layers]) |*l, kind| {
             l.* = switch (kind.attention) {
-                .hca => .{ .hca = .{ .store = try streamBuf(m, &st, m.store.rows() * @as(usize, c.hca.head_dim) * 2), .st = try streamBuf(m, &st, p * 2 * @as(usize, c.hca.head_dim) * 4) } },
+                .hca => .{ .hca = .{ .store = try streamBuf(m, &st, m.store.rows() * @as(usize, c.hca.head_dim) * 2), .st = try streamBuf(m, &st, m.store.stRing() * 2 * @as(usize, c.hca.head_dim) * 4) } },
                 .dsa => .{ .dsa = .{ .cache = try streamBuf(m, &st, p * (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2), .ixk = try streamBuf(m, &st, p * @as(usize, c.index.dim) * 2) } },
             };
         }
