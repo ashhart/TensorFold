@@ -21,16 +21,23 @@ const Probe = struct {
     phase: ?*Phase = null,
 };
 
+fn sharedWidth(tensor_units: bool, slots: u32, window: u32, capacity: usize) ?usize {
+    if (slots <= 1) return null;
+    if (tensor_units and window < 64 and capacity > 64) return 64;
+    if (window < 32 and capacity > 32) return 32;
+    return null;
+}
+
 pub fn measure(b: anytype, io: std.Io) !void {
-    const has_shared = b.tensor_units and b.runner.slots > 1 and
-        ((b.window < 64 and b.runner.capacity > 64) or (b.window < 32 and b.runner.capacity > 32));
+    const shared_width = sharedWidth(b.tensor_units, b.runner.slots, b.window, b.runner.capacity);
+    const has_shared = shared_width != null;
     var phase: Phase = .{};
     const seed = lanes.cost_cache.keySeed(b.gpa, io, false) catch null;
     const probe: Probe = .{ .start_turn = has_shared, .seed = seed, .phase = &phase };
     defer if (phase.key) |key| lanes.cost_cache.save(u64, b.gpa, io, key, phase.turn.next());
     try narrow(b, io, probe);
-    if (!has_shared) return;
-    if (b.window < 64 and b.runner.capacity > 64) try shared(b, io, 64, seed, &phase) else try shared(b, io, 32, seed, &phase);
+    const width = shared_width orelse return;
+    if (width == 64) try shared(b, io, 64, seed, &phase) else try shared(b, io, 32, seed, &phase);
     if (phase.retryNarrow()) {
         const timed = b.timed;
         defer b.timed = timed;
@@ -136,11 +143,14 @@ fn sized(b: anytype, io: std.Io, comptime width: usize, kind: []const u8, probe:
         if (stats.lowered > 0) if (k) |key| lanes.cost_cache.save([width]lanes.config.Cost, b.gpa, io, key, b.costs[0..width].*);
         return;
     }
+    for (b.costs[0..probe.from], ms[0..probe.from]) |c, *m| m.* = c.ms;
+    var cold = timer;
+    cold.from = probe.from;
     try b.refill(prompt);
-    for (0..5) |_| _ = try timer.time(width - 1); // the widest window first, while the GPU's clocks ramp up
-    try lanes.cost_rule.serialWindows(timer, &ms);
+    for (0..5) |_| _ = try cold.time(width - probe.from - 1); // the widest window first, while the GPU's clocks ramp up
+    try lanes.cost_rule.serialWindows(cold, ms[probe.from..]);
     const ref = lanes.cost_cache.referenceKey(&parts);
-    if (lanes.cost_cache.load([width]f64, b.gpa, io, ref)) |reference| if (lanes.cost_rule.drifted(&ms, &reference)) try lanes.cost_rule.again(timer, &ms);
+    if (lanes.cost_cache.load([width]f64, b.gpa, io, ref)) |reference| if (lanes.cost_rule.drifted(&ms, &reference)) try lanes.cost_rule.again(cold, ms[probe.from..]);
     try resetProbe(b);
     for (b.costs[0..width], ms, 0..) |*cost, m, i| cost.* = .{ .width = @intCast(i + 1), .ms = m };
     b.timed = width;
@@ -334,4 +344,15 @@ test "qwen27 startup: no-fit shared turns still probe narrow on the same load" {
         try std.testing.expectEqual(@as(u64, load), narrow_cursor);
     }
     try std.testing.expectEqual(@as(u64, 0), shared_cursor);
+}
+
+test "qwen27 startup: shared width covers 17..32 on non-tensor devices and skips already-wide windows" {
+    try std.testing.expectEqual(@as(?usize, null), sharedWidth(false, 1, 16, 4096));
+    try std.testing.expectEqual(@as(?usize, 32), sharedWidth(false, 6, 16, 4096));
+    try std.testing.expectEqual(@as(?usize, null), sharedWidth(false, 6, 32, 4096));
+    try std.testing.expectEqual(@as(?usize, null), sharedWidth(false, 6, 64, 4096));
+    try std.testing.expectEqual(@as(?usize, 64), sharedWidth(true, 6, 16, 4096));
+    try std.testing.expectEqual(@as(?usize, 64), sharedWidth(true, 6, 32, 4096));
+    try std.testing.expectEqual(@as(?usize, 32), sharedWidth(true, 6, 16, 48));
+    try std.testing.expectEqual(@as(?usize, null), sharedWidth(true, 6, 16, 32));
 }
