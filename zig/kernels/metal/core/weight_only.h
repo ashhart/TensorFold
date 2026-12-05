@@ -36,6 +36,7 @@ TF_INLINE float tf_wo_weight(TF_DATA const unsigned char* w, TF_DATA const unsig
                             TF_DATA const unsigned char* b, TfWeightOnly p, int col, int k) {
     const TF_INDEX at = (TF_INDEX)col * p.k + k;
     if (p.format == 0) return tf_wo_bf(tf_wo_u16(w, at));
+    if (p.format == 5) return TF_HALF(tf_wo_u16(w, at));
     if (p.format == 3) return tf_wo_fp8(w[at]) * p.global_scale;
     if (p.format == 4) {
         const unsigned code = (w[at / 2] >> ((at & 1) * 4)) & 15;
