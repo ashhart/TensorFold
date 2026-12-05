@@ -173,7 +173,7 @@ pub const Kernels = struct {
         /// A plain matrix with no reg copy: tf_lane_pair, which reads weight_layout and writes tf_lane_reg's words.
         cooperative: bool,
     ) !std.AutoHashMapUnmanaged(Key, lane.Projection).GetOrPutResult {
-        const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6) and p.group == 64 and !cooperative;
+        const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64 and !cooperative;
         const key = Key{
             .kind = .projection,
             .n = p.n,
@@ -293,7 +293,7 @@ pub const Kernels = struct {
             try span.end();
             return;
         }
-        const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6) and p.group == 64;
+        const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64;
         if (!reg and (skip > 0 or cut[1] > 0)) return error.BadCoreProjectionRows;
         if (reg and p.plain and qk_rows and skip == 0 and cut[1] == 0) {
             try k.quantQk(e, p, x, xs, y, rows, sk);
