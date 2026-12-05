@@ -60,12 +60,14 @@ pub const Tfp6Store = struct {
         const su_sv_slice = map.memory[@intCast(h.off_su_sv)..@intCast(h.off_weights)];
         const w_slice = map.memory[@intCast(h.off_weights)..][0 .. @as(usize, @intCast(h.total_weight_words)) * 4];
 
+        // the buffers are this call's to free until store.buffers takes them; after that store.deinit frees them
+        var stored = false;
         var d_sc = try DeviceBuffer.fromHost(d, sc_slice);
-        errdefer d_sc.free();
+        errdefer if (!stored) d_sc.free();
         var d_susv: ?DeviceBuffer = if (su_sv_slice.len > 0) try DeviceBuffer.fromHost(d, su_sv_slice) else null;
-        errdefer if (d_susv) |*b| b.free();
+        errdefer if (!stored) if (d_susv) |*b| b.free();
         var d_w = try DeviceBuffer.fromHost(d, w_slice);
-        errdefer d_w.free();
+        errdefer if (!stored) d_w.free();
 
         var rb_host: std.ArrayList(u8) = .empty;
         defer rb_host.deinit(store.gpa);
@@ -82,17 +84,19 @@ pub const Tfp6Store = struct {
             } else rb_offs[mi] = .{ .r_off = 0, .o_off = 0 };
         }
         var d_rb: ?DeviceBuffer = if (rb_host.items.len > 0) try DeviceBuffer.fromHost(d, rb_host.items) else null;
-        errdefer if (d_rb) |*b| b.free();
+        errdefer if (!stored) if (d_rb) |*b| b.free();
 
         const sc_ptr = d_sc.ptr;
         const susv_ptr: u64 = if (d_susv) |b| b.ptr else 0;
         const w_ptr = d_w.ptr;
         const rb_ptr: u64 = if (d_rb) |b| b.ptr else 0;
         const add_b = d_sc.len + (if (d_susv) |b| b.len else 0) + d_w.len + (if (d_rb) |b| b.len else 0);
-        try store.buffers.append(store.gpa, d_sc);
-        if (d_susv) |b| try store.buffers.append(store.gpa, b);
-        try store.buffers.append(store.gpa, d_w);
-        if (d_rb) |b| try store.buffers.append(store.gpa, b);
+        try store.buffers.ensureUnusedCapacity(store.gpa, 4);
+        store.buffers.appendAssumeCapacity(d_sc);
+        if (d_susv) |b| store.buffers.appendAssumeCapacity(b);
+        store.buffers.appendAssumeCapacity(d_w);
+        if (d_rb) |b| store.buffers.appendAssumeCapacity(b);
+        stored = true;
         store.bytes += add_b;
 
         for (parsed.metas, 0..) |*m, mi| {
@@ -114,7 +118,9 @@ pub const Tfp6Store = struct {
                 .name = m.name,
             };
             const gop = try store.tensors.getOrPut(store.gpa, key);
-            if (gop.found_existing) store.gpa.free(key) else gop.key_ptr.* = key;
+            // a later shard must not silently replace an earlier shard's tensor
+            if (gop.found_existing) return error.DuplicateTfq6Tensor;
+            gop.key_ptr.* = key;
             gop.value_ptr.* = dw;
         }
     }

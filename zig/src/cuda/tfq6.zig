@@ -66,6 +66,8 @@ pub const DenseWeight = struct {
         if (w.k == 0 or (w.k % 128) != 0) return error.InvalidMatrixGeometry;
         const br0: u64 = rr.blockStart();
         const nbc: u64 = w.k >> 7;
+        // a slice through a padded last block keeps only the rows the checkpoint has
+        const kept = @min(rr.count, w.effN() -| rr.start);
         if (w.isMixed()) {
             return .{
                 .words = w.words,
@@ -76,7 +78,7 @@ pub const DenseWeight = struct {
                 .rowblk_word_offs = w.rowblk_word_offs + br0 * 8,
                 .n = rr.count,
                 .k = w.k,
-                .orig_n = rr.count,
+                .orig_n = kept,
                 .orig_k = w.effK(),
                 .rate_x2 = 0,
                 .flags = w.flags,
@@ -92,7 +94,7 @@ pub const DenseWeight = struct {
             .sv = if (w.sv != 0) w.sv + @as(u64, rr.start) * 2 else 0,
             .n = rr.count,
             .k = w.k,
-            .orig_n = rr.count,
+            .orig_n = kept,
             .orig_k = w.effK(),
             .rate_x2 = w.rate_x2,
             .flags = w.flags,
@@ -110,7 +112,7 @@ pub const GroupProj = struct {
 
 /// Picks Split-K factor in `1..8` to saturate SMs on low-batch decode while bounding partials.
 pub fn pickSplitK(n: u32, k: u32, rows: usize) u32 {
-    if (rows > 4 or n < 128 or k < 256) return 1;
+    if (rows == 0 or rows > 4 or n < 128 or k < 256) return 1;
     const nbr: u32 = n >> 7;
     const nbc: u32 = k >> 7;
     const active: u32 = nbr * @as(u32, @intCast(rows));
@@ -294,7 +296,7 @@ pub const Kernels = struct {
 
     fn requirePartials(k: *const Kernels, rows: usize, n: u32, split_k: u32) !u64 {
         if (split_k <= 1) return 0;
-        const need = try std.math.mul(usize, rows * @as(usize, n), split_k);
+        const need = try std.math.mul(usize, try std.math.mul(usize, rows, n), split_k);
         if (need > k.partials_floats) return error.Tfq6ScratchNotReserved;
         return (k.partials orelse return error.Tfq6ScratchNotReserved).ptr;
     }
@@ -388,17 +390,32 @@ pub const Kernels = struct {
     /// Shared-`su` grouped A8 dispatch: fuses optional RMSNorm+su+FWHT-128+A8 ONCE and reuses across all projections.
     pub fn runGroupA8(k: *const Kernels, stream: Stream, group: []const GroupProj, x: u64, ldx: usize, rows: usize, norm_w: u64, eps: f32, in_f32: bool, norm_w_bf16: bool, out_f32: bool) !void {
         if (rows == 0) return error.InvalidTfq6Geometry;
-        const shared = try validateSharedGroup(group);
+        _ = try validateSharedGroup(group);
         if (!group[0].w.prefersA8()) {
             if (norm_w != 0) return error.Tfq6A16FusedNormUnsupported;
             for (group) |p| try k.matvecDecodeA16(stream, p.w, x, ldx, p.out, p.ldo, rows, 0, in_f32, out_f32);
             return;
         }
+        return k.groupA8(stream, group, x, ldx, rows, norm_w, eps, in_f32, norm_w_bf16, out_f32);
+    }
+
+    /// runGroupA8's A8 half: no A16 fallback, so A16 decode -> denseA8 -> here makes no inferred-error-set loop.
+    fn groupA8(k: *const Kernels, stream: Stream, group: []const GroupProj, x: u64, ldx: usize, rows: usize, norm_w: u64, eps: f32, in_f32: bool, norm_w_bf16: bool, out_f32: bool) !void {
+        if (rows == 0) return error.InvalidTfq6Geometry;
+        const shared = try validateSharedGroup(group);
+        if (!group[0].w.prefersA8()) return error.Tfq6A8FlagRequired;
         if (ldx < shared.orig_k) return error.InvalidTfq6Geometry;
+        // the fused RMSNorm reads norm_w across the padded width, past a norm of orig_k entries
+        if (norm_w != 0 and shared.orig_k != shared.k) return error.Tfq6PaddedNormUnsupported;
         const x_i8 = k.x_i8 orelse return error.Tfq6ScratchNotReserved;
         const x_sc = k.x_sc orelse return error.Tfq6ScratchNotReserved;
         const cap_rows: usize = @min(@as(usize, 512), k.x_i8_elems / shared.k);
         if (cap_rows == 0) return error.Tfq6ScratchNotReserved;
+        // x and y move four elements at a time: later chunks' bases stay aligned only on strides of whole fours
+        if (rows > cap_rows) {
+            if (ldx % 4 != 0) return error.Tfq6UnalignedChunkStride;
+            for (group) |p| if (p.ldo % 4 != 0) return error.Tfq6UnalignedChunkStride;
+        }
         const in_elem: usize = if (in_f32) 4 else 2;
         const out_elem: usize = if (out_f32) 4 else 2;
 
@@ -425,7 +442,7 @@ pub const Kernels = struct {
 
     pub fn denseA8(k: *const Kernels, stream: Stream, w: DenseWeight, x: u64, ldx: usize, out: u64, ldo: usize, rows: usize, in_f32: bool, out_f32: bool) !void {
         const one = [_]GroupProj{.{ .w = w, .out = out, .ldo = ldo }};
-        return k.runGroupA8(stream, &one, x, ldx, rows, 0, 0.0, in_f32, false, out_f32);
+        return k.groupA8(stream, &one, x, ldx, rows, 0, 0.0, in_f32, false, out_f32);
     }
 
     pub fn moe(k: *const Kernels, stream: Stream, l: MoeLayer, x: u64, x_stride: usize, picks: u64, pick_stride: u32, ey: u64, out_slot_stride: u32, rows: usize, top_k: u32, lim: f32, mode: tfq6.MoeActMode, in_f32: bool, out_f32: bool) !void {

@@ -243,13 +243,14 @@ pub fn validateTfp6Shard(bytes: []const u8) Error!Tfp6Shard {
         if (m.r == 0 or m.c == 0 or (m.r % 128) != 0 or (m.c % 128) != 0) return error.InvalidTfq6Geometry;
         if (m.orig_r != 0 and (m.orig_r > m.r or m.r - m.orig_r >= 128)) return error.InvalidTfq6Geometry;
         if (m.orig_c != 0 and (m.orig_c > m.c or m.c - m.orig_c >= 128)) return error.InvalidTfq6Geometry;
+        // S_u and S_v start on four-half boundaries: the kernels read them four halves (8 bytes) at a time.
         if (m.hasSu()) {
-            if (m.su_off == no_vec or !checkRange(m.su_off, m.c, susv_cap_halfs)) return error.InvalidTfq6Shard;
+            if (m.su_off == no_vec or m.su_off % 4 != 0 or !checkRange(m.su_off, m.c, susv_cap_halfs)) return error.InvalidTfq6Shard;
             for (su_sv[m.su_off..][0..m.c]) |hv| if (!f16IsFinite(hv)) return error.InvalidTfq6Shard;
             max_susv_end = @max(max_susv_end, h.off_su_sv + (@as(u64, m.su_off) + m.c) * 2);
         }
         if (m.hasSv()) {
-            if (m.sv_off == no_vec or !checkRange(m.sv_off, m.r, susv_cap_halfs)) return error.InvalidTfq6Shard;
+            if (m.sv_off == no_vec or m.sv_off % 4 != 0 or !checkRange(m.sv_off, m.r, susv_cap_halfs)) return error.InvalidTfq6Shard;
             for (su_sv[m.sv_off..][0..m.r]) |hv| if (!f16IsFinite(hv)) return error.InvalidTfq6Shard;
             max_susv_end = @max(max_susv_end, h.off_su_sv + (@as(u64, m.sv_off) + m.r) * 2);
         }
@@ -547,4 +548,13 @@ test "TFQ format: shard validation, corruption refusal, and A16/A8 matvec agreem
     buf[@intCast(off_weights)] ^= 1;
     sc[0] = 0x7E00;
     try std.testing.expectError(error.InvalidTfq6Shard, validateTfp6Shard(buf));
+    sc[0] = @bitCast(@as(f16, 0.125));
+    _ = try validateTfp6Shard(buf);
+    // in range and finite, but not on a four-half boundary
+    for ([_]u32{ 2, 130 }, [_]bool{ true, false }) |off, su| {
+        var bad = meta;
+        if (su) bad.su_off = off else bad.sv_off = off;
+        @memcpy(buf[64..192], std.mem.asBytes(&bad));
+        try std.testing.expectError(error.InvalidTfq6Shard, validateTfp6Shard(buf));
+    }
 }

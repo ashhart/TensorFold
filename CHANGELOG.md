@@ -8,52 +8,21 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Kernel contract: adds exact sorted-combine/norm/tap comparisons and float64 BF16 SwiGLU bounds with planted controls for LFM2 (#1394). Thanks to @BlivionIaG.
 - Qwen4 Ultra, part 23 of 36: vulkan: Qwen4 hyper-connection, PLE and GDN shaders (#6358).
+- Build: the `-Ddist-mlx-tf-binary` help text and its missing-option message name the qualified Qwen4-enabled `mlx_tf` executable they need (#6392).
 
-- Qwen4 Ultra, part 22 of 36: vulkan: TFQ v6 A8 and Qwen4 projection and MoE shaders (#6357).
+- Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
-- Qwen4 Ultra, part 21 of 36: server: pinned Qwen4 Ultra tokenizer when the checkpoint has none (#6356).
+## 1.3.10
 
-- Qwen4 Ultra, part 20 of 36: qwen4: serve TFP6 experts on Metal (#6355).
-
-- Qwen4 Ultra, part 19 of 36: qwen4: serve TFP6 experts on CUDA (#6354).
-
-- Qwen4 Ultra, part 18 of 36: qwen4: TFP6 checkpoint layout in the shared family code (#6353).
-
-- Qwen4 Ultra, part 17 of 36: cuda: register the TFQ v6 host code and its tests (#6352).
-
-- Qwen4 Ultra, part 16 of 36: cuda: TFQ v6 expert launches and the dense store (#6351).
-
-- Qwen4 Ultra, part 15 of 36: cuda: TFQ v6 MoE layers and scratch (#6350).
-
-- Qwen4 Ultra, part 14 of 36: cuda: TFQ v6 dense runtime and activation flags (#6349).
-
-- Qwen4 Ultra, part 13 of 36: metal: TFQ v6 batched A8 expert kernels (#6348).
-
-- Qwen4 Ultra, part 12 of 36: metal: TFQ v6 expert gate/up, down and bucketing kernels (#6347).
-
-- Qwen4 Ultra, part 11 of 36: metal: TFQ v6 A8 decode and prefill kernels (#6346).
-
-- Qwen4 Ultra, part 10 of 36: metal: TFQ v6 A16 input and decode kernels (#6345).
-
-- Qwen4 Ultra, part 9 of 36: metal: TFQ v6 kernel prelude and fused A8 input kernel (#6344).
-
-- Qwen4 Ultra, part 8 of 36: cuda: build the tfq6 kernel image (#6343).
-
-- Qwen4 Ultra, part 7 of 36: cuda: TFQ v6 routed and shared expert kernels (#6342).
-
-- Qwen4 Ultra, part 6 of 36: cuda: TFQ v6 dense projection kernels (#6341).
-
-- Qwen4 Ultra, part 5 of 36: cuda: TFQ v6 common device helpers (#6340).
-
-- Qwen4 Ultra, part 4 of 36: core: TFQ v6 MoE layout, exported to the family cores (#6339).
-
-- Qwen4 Ultra, part 3 of 36: core: TFQ v6 format reader and its host checks (#6382).
+- **Qwen4 Ultra:** the published `TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw` serves on Metal, CUDA, `vulkan_tf` (Windows, AMD Radeon) and `mlx_tf` with the same greedy tokens. Its TFQ experts use int8 activations only where a tensor is flagged for them; the release ships the pinned Apache-2.0 Qwen4 tokenizer the checkpoint lacks (#6286, #6287, #6338-#6371). Thanks to @aakaash9 for the CUDA and Metal Qwen4-35B-A3B work.
 
 - cuda w4a8: smaller tiles of the int8 prompt GEMM where the 128x128 grid leaves SMs idle (TF_QWEN_INT8_TILES, default off) (#6098). Thanks to @jojomondag.
 
 - core: add video request and result contract (P1-1) (#6305). Thanks to @devopsfortunato.
 
 - Build: `zig build compile-kernels-all` compiles the registered CUDA images and assembled Metal libraries for every shipped GPU target without opening a GPU; per-entry compiler options and planted rejection controls are retained.
+
+## 1.3.9
 
 - Vulkan: split TFQ5 shader and weight-format modules while preserving the emitted shaders and public entry points (#6301).
 
@@ -73,15 +42,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Request limits in `/v1/models` (`capabilities.limits`), the startup banner, and `serve --check-request FILE`, a dry run that answers with the server's exact refusal.
 
-- Metal serves Qwen4-35B-A3B with TFQ5 packed experts and FP8 n-gram tables (#6287).
-
 - Inkling 2 Small EXL3 on Metal: native serving with the lane engine, prompt-cache snapshots and multi-stream batching, with refusals before load. Thanks @trozzelle.
 
 - Safetensors shards with malformed headers or tensor entries now return InvalidCheckpoint instead of crashing in the mlx and Vulkan loaders (#6101).
 
-- CUDA serves Qwen4-35B-A3B with TFQ5 packed experts and FP8 n-gram tables (#6286).
-
-- **Qwen4-MoE (day 0):** checkpoints with transformers' official `qwen4_moe` model type are served as Flash Next, which they are under a new name (#6263).
+- **Qwen4-MoE (day 0):** recognize the official `qwen4_moe` config name as Flash Next for supported checkpoint layouts (#6263).
 
 - Fixed integer overflow panics and out-of-bounds reads when decoding crafted images or packing patches with extreme dimensions (#6120).
 
@@ -109,15 +74,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - feat(hip): Inkling 2's short convolutions, rewind and router under named baselines (#5809). Thanks to @AbrahamCete.
 
-
-
 - The concurrent benchmark now counts each distinct prompt and seed once per concurrency level in `--serial` summaries. One-stream rows no longer report mismatches or draft counts from other seeds (#6209).
 
 - Metal: Qwen3.8-27B's startup memory warning counts reclaimable macOS pages and only suggests smaller settings when an estimate is below the current one; otherwise it says the settings fit and the pressure is elsewhere (#2886). Thanks to @garvrao80.
 
 - mlx_tf: the largest source files except model.zig are split below 600 lines; code moves only.
-
-
 
 - GLM-5.3-Flash on Metal: MTP embedding and preparation norms are fused, single-Mac greedy 4-bit/64 heads combine projection with argmax, and single-stream drafting reuses absorbed queries and indexer weights while preserving served tokens (#4254). Thanks to @gilby.
 
@@ -126,8 +87,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA: opt-in lossless ByteHinge embedding storage for Qwen3.8-27B NVFP4 (#6086). Thanks to @Maharajahu.
 
 - DFlash: a drafter config that omits `num_target_layers` takes the admitted target's layer count instead of being refused.
-
-
 
 - CI: cache stat-validated running-binary SHA-256 in file_identity, deduplicate test-host shards, and speed up dsv41/glm host gates (#6189)
 

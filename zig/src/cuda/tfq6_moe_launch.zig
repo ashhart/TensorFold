@@ -76,6 +76,8 @@ pub fn launchMoe(
     const can_batch = (l.prefers_a8 or rows >= 2) and l.experts <= max_batch_experts and k.moe_batch != null and k.moe_batch_slots >= top_k;
     if (l.prefers_a8 and !can_batch) return error.Tfq6ScratchNotReserved;
     const step_cap: usize = if (can_batch) @min(cap_rows, k.moe_batch_slots / top_k) else cap_rows;
+    // x moves four elements at a time from each chunk's base (y's rows are whole multiples of 128)
+    if (rows > step_cap and x_stride % 4 != 0) return error.Tfq6UnalignedChunkStride;
     const tiles_off: usize = if (can_batch) try tilesRegionBytes(k.moe_batch_slots) else 0;
     const in_elem: usize = if (in_f32) 4 else 2;
     const out_elem: usize = if (out_f32) 4 else 2;
@@ -209,6 +211,8 @@ pub fn launchMoeErgo(
     if (split_cap == 0) return error.Tfq6ScratchNotReserved;
     const can_batch = rows >= 2 and l.experts <= max_batch_experts and k.moe_batch != null and k.moe_batch_slots >= top_k;
     const step_cap: usize = if (can_batch) @min(split_cap, k.moe_batch_slots / top_k) else split_cap;
+    // x moves four elements at a time from each chunk's base; the finalize pass stores out one element at a time
+    if (rows > step_cap and x_stride % 4 != 0) return error.Tfq6UnalignedChunkStride;
     const tiles_off: usize = if (can_batch) try tilesRegionBytes(k.moe_batch_slots) else 0;
     const in_elem: usize = if (in_f32) 4 else 2;
     const out_elem: usize = if (out_f32) 4 else 2;

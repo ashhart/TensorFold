@@ -134,18 +134,23 @@ pub fn buildMoeMetas(
         const e = first + @as(u32, @intCast(li));
         const mu = parsed.find(std.fmt.bufPrint(&nbuf, "e{d:0>3}.up", .{e}) catch return error.InvalidTfq6Shard) orelse return error.InvalidTfq6Shard;
         const md = parsed.find(std.fmt.bufPrint(&nbuf, "e{d:0>3}.down", .{e}) catch return error.InvalidTfq6Shard) orelse return error.InvalidTfq6Shard;
-        if (mu.isMixed() or md.isMixed() or mu.r != inter or mu.c != dims or md.r != dims or md.c != inter) return error.InvalidTfq6Geometry;
+        // the MoE kernels take no original widths, so padded projections are refused as the backends' packers do
+        if (mu.isMixed() or md.isMixed() or mu.r != inter or mu.c != dims or md.r != dims or md.c != inter or padded(mu) or padded(md)) return error.InvalidTfq6Geometry;
         const mg = if (has_gate)
             parsed.find(std.fmt.bufPrint(&nbuf, "e{d:0>3}.gate", .{e}) catch return error.InvalidTfq6Shard) orelse return error.InvalidTfq6Shard
         else
             null;
-        if (mg) |m| if (m.isMixed() or m.r != inter or m.c != dims) return error.InvalidTfq6Geometry;
+        if (mg) |m| if (m.isMixed() or m.r != inter or m.c != dims or padded(m)) return error.InvalidTfq6Geometry;
         out[li] = expertMeta(mg, mu, md);
     }
     return out;
 }
 
 const Projection = *align(1) const tfq6.Tfp6TensorMeta;
+
+fn padded(m: Projection) bool {
+    return m.origR() != m.r or m.origC() != m.c;
+}
 
 /// Binds the S_u/S_v calibration, scales and rate for each projection in the native kernel ABI.
 pub fn expertMeta(gate: ?Projection, mu: Projection, md: Projection) tfq6.ExpertMeta {
@@ -191,6 +196,11 @@ pub const CompactedMoeSlice = struct {
         self.* = undefined;
     }
 };
+
+/// A compacted scale or S_u/S_v offset in halves; aliased checkpoint ranges can compact past the descriptor's u32.
+fn offset32(bytes: usize) !u32 {
+    return std.math.cast(u32, bytes / 2) orelse error.Tfq6Overflow;
+}
 
 /// Compacts rank-owned experts `[first..first+count)` on host, preserving shared `gate_su_off == up_su_off` aliasing.
 pub fn compactMoeSlice(
@@ -243,41 +253,41 @@ pub fn compactMoeSlice(
         try own_w.appendSlice(gpa, std.mem.sliceAsBytes(src_w[@intCast(em.down_word_off)..][0..d_wc]));
 
         if (em.hasGate()) {
-            nm.gate_sc_off = @intCast(own_sc.items.len / 2);
+            nm.gate_sc_off = try offset32(own_sc.items.len);
             try own_sc.appendSlice(gpa, std.mem.sliceAsBytes(src_sc[em.gate_sc_off..][0..sc_gu]));
         } else nm.gate_sc_off = 0;
-        nm.up_sc_off = @intCast(own_sc.items.len / 2);
+        nm.up_sc_off = try offset32(own_sc.items.len);
         try own_sc.appendSlice(gpa, std.mem.sliceAsBytes(src_sc[em.up_sc_off..][0..sc_gu]));
-        nm.down_sc_off = @intCast(own_sc.items.len / 2);
+        nm.down_sc_off = try offset32(own_sc.items.len);
         try own_sc.appendSlice(gpa, std.mem.sliceAsBytes(src_sc[em.down_sc_off..][0..sc_dn]));
 
         const shared_gu_su = em.hasGate() and (em.flags & 1) != 0 and (em.flags & 4) != 0 and em.gate_su_off == em.up_su_off;
         if (em.hasGate() and (em.flags & 1) != 0) {
-            nm.gate_su_off = @intCast(own_susv.items.len / 2);
+            nm.gate_su_off = try offset32(own_susv.items.len);
             try own_susv.appendSlice(gpa, std.mem.sliceAsBytes(src_susv[em.gate_su_off..][0..dims]));
         } else nm.gate_su_off = 0;
         if (em.hasGate() and (em.flags & 2) != 0) {
-            nm.gate_sv_off = @intCast(own_susv.items.len / 2);
+            nm.gate_sv_off = try offset32(own_susv.items.len);
             try own_susv.appendSlice(gpa, std.mem.sliceAsBytes(src_susv[em.gate_sv_off..][0..inter]));
         } else nm.gate_sv_off = 0;
         if ((em.flags & 4) != 0) {
             if (shared_gu_su) {
                 nm.up_su_off = nm.gate_su_off;
             } else {
-                nm.up_su_off = @intCast(own_susv.items.len / 2);
+                nm.up_su_off = try offset32(own_susv.items.len);
                 try own_susv.appendSlice(gpa, std.mem.sliceAsBytes(src_susv[em.up_su_off..][0..dims]));
             }
         }
         if ((em.flags & 8) != 0) {
-            nm.up_sv_off = @intCast(own_susv.items.len / 2);
+            nm.up_sv_off = try offset32(own_susv.items.len);
             try own_susv.appendSlice(gpa, std.mem.sliceAsBytes(src_susv[em.up_sv_off..][0..inter]));
         }
         if ((em.flags & 16) != 0) {
-            nm.down_su_off = @intCast(own_susv.items.len / 2);
+            nm.down_su_off = try offset32(own_susv.items.len);
             try own_susv.appendSlice(gpa, std.mem.sliceAsBytes(src_susv[em.down_su_off..][0..inter]));
         }
         if ((em.flags & 32) != 0) {
-            nm.down_sv_off = @intCast(own_susv.items.len / 2);
+            nm.down_sv_off = try offset32(own_susv.items.len);
             try own_susv.appendSlice(gpa, std.mem.sliceAsBytes(src_susv[em.down_sv_off..][0..dims]));
         }
         own_metas[li] = nm;

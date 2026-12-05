@@ -375,3 +375,56 @@ test "CUDA TFQ v6: shared-input load validation accepts uniform A8 and A16" {
     metas[1].flags &= ~tfq6.flag_a8_hadamard;
     try std.testing.expectError(error.Tfq6MixedA8Group, policy.validateDenseMetas("dense_L07.tffp6", &metas));
 }
+
+test "CUDA TFQ v6: launches refuse a padded fused norm and chunk strides that misalign later chunks" {
+    const scratch: @import("memory.zig").DeviceBuffer = .{ .d = undefined, .ptr = 0x100000, .len = 1 << 12 };
+    // the refusals come before any launch, so no module or stream is read
+    var k: base.Kernels = undefined;
+    k.x_i8 = scratch;
+    k.x_i8_elems = 256; // one row of k = 256 per chunk
+    k.x_sc = scratch;
+    k.x_sc_floats = 2;
+    k.moe_batch = null;
+    const w: base.DenseWeight = .{ .words = 0x200000, .scales = 0x300000, .su = 0x400000, .n = 128, .k = 256, .orig_k = 250, .rate_x2 = 9, .flags = tfq6.flag_a8_hadamard };
+    var one = [_]base.GroupProj{.{ .w = w, .out = 0x500000, .ldo = 128 }};
+    try std.testing.expectError(error.Tfq6PaddedNormUnsupported, k.runGroupA8(undefined, &one, 0x600000, 256, 1, 0x700000, 1e-6, false, true, false));
+    try std.testing.expectError(error.Tfq6UnalignedChunkStride, k.runGroupA8(undefined, &one, 0x600000, 250, 2, 0, 0, false, false, false));
+    one[0].ldo = 130;
+    try std.testing.expectError(error.Tfq6UnalignedChunkStride, k.runGroupA8(undefined, &one, 0x600000, 256, 2, 0, 0, false, false, false));
+
+    const l: moe.MoeLayer = .{ .words = 0x200000, .scales = 0x300000, .su_sv = 0x400000, .metas = 0x800000, .dims = 128, .inter = 128, .experts = 4 };
+    const act: @import("tfq6_moe_launch.zig").ActivationWorkspace = .{ .ptr = 0x900000, .elements = 2 * 128, .fp32 = false }; // one row of top 2
+    try std.testing.expectError(error.Tfq6UnalignedChunkStride, moe.launchMoe(&k, undefined, l, 0x600000, 130, 0xA00000, 2, 0xB00000, 2, 2, 2, .swiglu_plain, 0, 0, false, false, act));
+}
+
+test "CUDA TFQ v6: MoE metadata refuses padded projections, which the MoE kernels do not bound" {
+    const gpa = std.testing.allocator;
+    const raw = try buildTestMoeShard(gpa, 2, 128, 128, true, true, 0xA807);
+    defer gpa.free(raw);
+    const parsed = try tfq6.validateTfp6Shard(raw);
+    gpa.free(try moe.buildMoeMetas(gpa, parsed, 2, 128, 128, 0, 2));
+    const start: usize = @intCast(parsed.header.off_meta);
+    const metas = std.mem.bytesAsSlice(tfq6.Tfp6TensorMeta, raw[start..][0 .. parsed.metas.len * @sizeOf(tfq6.Tfp6TensorMeta)]);
+    for (metas) |*m| for ([_]bool{ true, false }) |rows| {
+        if (rows) m.orig_r = m.r - 1 else m.orig_c = m.c - 1;
+        try std.testing.expectError(error.InvalidTfq6Geometry, moe.buildMoeMetas(gpa, parsed, 2, 128, 128, 0, 2));
+        m.orig_r = m.r;
+        m.orig_c = m.c;
+    };
+}
+
+test "CUDA TFQ v6: the dense shard store is compiled with the host checks" {
+    // nothing else references it yet, and Zig compiles only what is referenced
+    std.testing.refAllDecls(@import("tfq6_store.zig").Tfp6Store);
+}
+
+test "CUDA TFQ v6: a Col-TP slice keeps a padded last block's checkpoint rows, and no rows take no Split-K" {
+    const w: base.DenseWeight = .{ .words = 0x100000, .scales = 0x200000, .n = 512, .k = 256, .orig_n = 500, .rate_x2 = 9 };
+    try std.testing.expectEqual(@as(u32, 128), (try w.sliceRows(256, 128)).effN());
+    try std.testing.expectEqual(@as(u32, 116), (try w.sliceRows(384, 128)).effN());
+    try std.testing.expectEqual(@as(u32, 244), (try w.sliceRows(256, 256)).effN());
+    var full = w;
+    full.orig_n = 0;
+    try std.testing.expectEqual(@as(u32, 128), (try full.sliceRows(384, 128)).effN());
+    try std.testing.expectEqual(@as(u32, 1), base.pickSplitK(4096, 14336, 0));
+}
