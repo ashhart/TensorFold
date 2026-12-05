@@ -27,6 +27,7 @@ a second BF16 matmul computes and copied into their columns after the lane's. Th
 block: a tail row is a zero code on the lane, so its product there is a zero that the copy replaces, and the
 packers zero and one-fill the rows past the projection's own. A projection storing an MXFP8 `weight_scale` or affine
 words is not this arm and takes the reader it took before.
+The scratch has capacity for up to 640 staging columns when a tail exists.
 
 ### NVIDIA's NVFP4 checkpoint on two GB10s
 
