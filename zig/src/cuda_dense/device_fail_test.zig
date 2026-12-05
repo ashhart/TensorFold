@@ -19,6 +19,8 @@ pub const Fake = struct {
     var fail_wait = false;
     var argmax: usize = 0;
     var drawn: usize = 0;
+    var launched: [16]usize = undefined;
+    var launches: usize = 0;
     pub const Copy = struct { dst: u64, src: u64, len: usize };
     pub var copies: [8]Copy = undefined; // the device-to-device copies, in order
     pub var copied: usize = 0;
@@ -30,6 +32,7 @@ pub const Fake = struct {
         fail_wait = false;
         argmax = 0;
         drawn = 0;
+        launches = 0;
         copied = 0;
     }
     fn alloc(out: *u64, len: usize) callconv(.c) c_int {
@@ -89,6 +92,8 @@ pub const Fake = struct {
         return 0;
     }
     fn launch(f: cuda.abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) c_int {
+        launched[launches] = @intFromPtr(f.?);
+        launches += 1;
         argmax += @intFromBool(f == @as(cuda.abi.Function, @ptrFromInt(1)));
         drawn += @intFromBool(f == @as(cuda.abi.Function, @ptrFromInt(2)));
         return 0;
@@ -211,4 +216,42 @@ test "a sampled row over NaN or an infinity is refused before any draw reads it,
     try x.tokens(0, &out);
     try t.expectEqualSlices(u32, &.{ 3, 4 }, &out);
     cuda.copy_source.dropSpares(&d, cuda.copy_source.current());
+}
+
+test "dense decode keeps the baseline chunk and merge arithmetic for every former attention switch value" {
+    const env = @import("sys").env;
+    const name = "TF_DENSE_FAST_ATTN";
+    const saved = if (std.c.getenv(name)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (saved) |v| {
+            _ = env.setenv(name, v, 1);
+            t.allocator.free(v);
+        } else _ = env.unsetenv(name);
+    }
+    var d = Fake.driver();
+    const s: cuda.Stream = .{ .d = &d, .handle = Fake.queue };
+    var g = tiny;
+    g.head_dim = 128;
+    var m: mdl.Model = .{ .gpa = t.allocator, .d = &d, .g = g, .context = 4096, .acc_width = 512, .part_bytes = 0 };
+    m.s = std.mem.zeroes(mdl.Scratch);
+    var k: kern.Kernels = undefined;
+    k.g = g;
+    k.kv_write = function(&d, 3);
+    k.chunk = function(&d, 4);
+    k.merge = function(&d, 5);
+    k.dense_kv_write = function(&d, 6);
+    k.dense_chunk = function(&d, 7);
+    k.dense_merge = function(&d, 8);
+    const pass = @import("pass.zig");
+    const R = @import("tiny_test.zig").Tiny;
+    var chains: [9]pass.Chain = undefined;
+    for (&chains, 0..) |*ch, i| ch.* = .{ .slot = i, .p0 = 2048, .tokens = &.{1} };
+    const p: pass.Pass(R) = .{ .m = &m, .k = &k, .own = undefined, .w = undefined, .s = s, .g = g, .chains = &chains, .rows = 9, .prompt = false };
+    for ([_]?[:0]const u8{ null, "0", "1" }) |value| {
+        if (value) |v| _ = env.setenv(name, v, 1) else _ = env.unsetenv(name);
+        Fake.launches = 0;
+        try p.attend(0, 0, 0, 0);
+        try t.expectEqual(@as(usize, 6), Fake.launches);
+        try t.expectEqualSlices(usize, &.{ 3, 4, 5, 3, 4, 5 }, Fake.launched[0..Fake.launches]);
+    }
 }
