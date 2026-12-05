@@ -25,6 +25,7 @@ pub const Context = struct {
     err: *std.Io.Writer,
     input: *std.Io.Reader,
     interactive: bool,
+    output_tty: bool = false,
     /// The invoking low-level executable, or a test's deliberately different current executable.
     self_exe: ?[]const u8 = null,
     /// The native serving executable, explicitly injected by CUDA's production route.
@@ -36,10 +37,10 @@ pub const Context = struct {
     pull: ?Pull = null,
 };
 
-/// A pull effect for tests; its output goes through the same privacy sink as production pulls.
+/// A pull effect for tests; ordinary output goes to the privacy sink, while byte progress stays visible.
 pub const Pull = struct {
     ctx: *anyopaque,
-    run: *const fn (*anyopaque, []const u8) anyerror!u8,
+    run: *const fn (*anyopaque, []const u8, *std.Io.Writer, *registry.pull.Progress) anyerror!u8,
 };
 
 const Args = struct { yes: bool = false, check: bool = false, startup_timeout: ?f64 = null, help: bool = false };
@@ -110,6 +111,7 @@ fn mainWithServeExe(init: std.process.Init, argv: []const []const u8, serve_exe:
         .err = &err.interface,
         .input = &in.interface,
         .interactive = std.Io.File.stdin().isTty(io) catch false,
+        .output_tty = std.Io.File.stdout().isTty(io) catch false,
         .serve_exe = serve_exe,
         .signals = true,
     };
@@ -168,12 +170,11 @@ fn run(ctx: *const Context, args: Args) !u8 {
 fn pull(ctx: *const Context, spec: []const u8) !u8 {
     try say(ctx.out, "Pulling {s}", .{spec});
     var buffer: [4 << 10]u8 = undefined;
-    const discard: std.Io.Writer.Discarding = .init(&buffer);
-    const saved = ctx.out.*;
-    ctx.out.* = discard.writer;
-    defer ctx.out.* = saved;
-    if (ctx.pull) |p| return p.run(p.ctx, spec);
-    return registry.pull.run(ctx.a, ctx.io, ctx.out, ctx.err, ctx.environ, ctx.override, spec);
+    var discard: std.Io.Writer.Discarding = .init(&buffer);
+    var progress: registry.pull.Progress = .{ .writer = ctx.out, .tty = ctx.output_tty };
+    defer progress.finish();
+    if (ctx.pull) |p| return p.run(p.ctx, spec, &discard.writer, &progress);
+    return registry.pull.runManaged(ctx.a, ctx.io, &discard.writer, ctx.err, ctx.environ, ctx.override, spec, &progress);
 }
 
 fn serve(ctx: *const Context, args: Args, choice: registry.Choice, caller_key: ?[]const u8) !u8 {

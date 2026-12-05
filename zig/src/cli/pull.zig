@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const Auth = @import("pull_auth.zig").Auth;
 const ranged = @import("pull_parts.zig");
+pub const Progress = @import("pull_progress.zig").Status;
 const single = @import("pull_file.zig");
 const Entry = single.Entry;
 const blobName = single.blobName;
@@ -46,12 +47,23 @@ fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, auth: Auth, pa
     return true;
 }
 
+/// Managed start suppresses pull's paths but passes this byte-only status to the invoking terminal.
+pub fn runManaged(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, progress: *Progress) !u8 {
+    return runWithProgress(a, io, out, err_out, env, override, spec, .{}, progress);
+}
+
 /// Conversion keeps the ordinary download checks while admitting unregistered model types.
 pub fn runForConversion(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8) !u8 {
     return runWith(a, io, out, err_out, env, override, spec, .{ .admission = .conversion });
 }
 
 pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, sizes: Sizes) !u8 {
+    var progress: Progress = .{ .writer = out };
+    defer progress.finish();
+    return runWithProgress(a, io, out, err_out, env, override, spec, sizes, &progress);
+}
+
+fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, sizes: Sizes, progress: *Progress) !u8 {
     const at = std.mem.indexOfScalar(u8, spec, '@');
     const repo = if (at) |i| spec[0..i] else spec;
     const revision = if (at) |i| spec[i + 1 ..] else "main";
@@ -169,7 +181,7 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
         };
         try linkIntoSnapshot(a, io, snapshot_dir, e.path, got);
     }
-    const fetched = fetchBig(a, io, &client, auth, out, err_out, blobs_dir, snapshot_dir, big.items, sizes.piece) catch |e| switch (e) {
+    const fetched = fetchBig(a, io, &client, auth, out, err_out, blobs_dir, snapshot_dir, big.items, sizes.piece, progress) catch |e| switch (e) {
         error.HubDenied => return auth.refuse(err_out, repo),
         else => return e,
     };
@@ -229,11 +241,11 @@ pub fn publishRefs(a: Allocator, io: std.Io, refs: []const u8, revision: []const
 }
 
 /// The large files as pieces on one queue; each matches its sha256 before it becomes a blob, else it comes once more.
-fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out: *std.Io.Writer, err_out: *std.Io.Writer, blobs_dir: []const u8, snapshot_dir: []const u8, big: []const Big, piece: u64) !bool {
+fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out: *std.Io.Writer, err_out: *std.Io.Writer, blobs_dir: []const u8, snapshot_dir: []const u8, big: []const Big, piece: u64, progress: *Progress) !bool {
     if (big.len == 0) return true;
     const files = try a.alloc(ranged.File, big.len);
     for (files, big) |*f, b| f.* = b.file;
-    ranged.fetch(a, io, files, piece, auth, out) catch |err| switch (err) {
+    ranged.fetch(a, io, files, piece, auth, progress) catch |err| switch (err) {
         error.RangeUnsupported => {
             for (big) |b| {
                 ranged.discard(a, io, b.file, piece); // the hub sent whole files: one stream each
@@ -257,7 +269,7 @@ fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     for (big) |b| {
         if (!try matches(a, io, b)) {
             ranged.discard(a, io, b.file, piece);
-            ranged.fetch(a, io, &.{b.file}, piece, auth, out) catch |err| {
+            ranged.fetch(a, io, &.{b.file}, piece, auth, progress) catch |err| {
                 if (err == error.HubDenied) return err;
                 try failed(io, err_out, b.entry.path, err);
                 return false;
