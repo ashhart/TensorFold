@@ -1,6 +1,11 @@
 //! Sampling and greedy picks reuse the maintained Metal kernels; metadata copies follow the inference queue.
 const std = @import("std");
 const edit = @import("../flashnext/geometry_source.zig");
+pub fn bytes(vocab: usize, rows: usize, streams: usize) !usize {
+    if (vocab == 0 or rows == 0 or rows > 128 or streams == 0 or streams > 128 or rows > std.math.maxInt(u32) / vocab) return error.Qwen4DrawShape;
+    return std.math.mul(usize, try std.math.add(usize, try std.math.mul(usize, rows, 1 + (vocab + 31) / 32), try std.math.add(usize, rows, streams)), 4);
+}
+
 pub fn source(a: std.mem.Allocator, index: usize, replay: []const u8) ![]u8 {
     return switch (index) {
         0 => a.dupe(u8, @embedFile("../../../kernels/metal/nemotron_sample.metal")),
@@ -23,12 +28,11 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
         count: usize = 0,
         buffers: usize = 0,
         pub fn bytes(vocab: usize, rows: usize, streams: usize) !usize {
-            if (vocab == 0 or rows == 0 or rows > 128 or streams == 0 or streams > 128 or rows > std.math.maxInt(u32) / vocab) return error.Qwen4DrawShape;
-            return std.math.mul(usize, try std.math.add(usize, try std.math.mul(usize, rows, 1 + (vocab + 31) / 32), try std.math.add(usize, rows, streams)), 4);
+            return @import("metal_draw.zig").bytes(vocab, rows, streams);
         }
         pub fn load(a: std.mem.Allocator, b: *B, vocab: usize, rows: usize, streams: usize) !Self {
             if (b.commands == null) return error.Qwen4CommandSessionMissing;
-            _ = try bytes(vocab, rows, streams);
+            _ = try Self.bytes(vocab, rows, streams);
             var out: Self = .{ .backend = b, .vocab = vocab, .rows = rows, .words = (vocab + 31) / 32 };
             errdefer out.deinitDrained();
             const names = [_][]const u8{ "tf_sample_full", "fz_argmax", "tf_grammar_mask" };

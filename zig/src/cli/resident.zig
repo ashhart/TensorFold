@@ -5,7 +5,6 @@ const st = @import("core").safetensors;
 
 /// Families whose per-layer n-gram tables stay memory-mapped (qwen4 device_weights `take` skips every table role).
 const mapped_families = [_][]const u8{ "qwen4", "qwen4_text" };
-const ngram_table = ".ple.ple_embedding.ngram_embedding.";
 
 /// The bytes of `dir`'s safetensors tensors that `model_type`'s engine leaves in their files; 0 for other families.
 pub fn mappedBytes(a: Allocator, io: std.Io, dir: []const u8, model_type: []const u8) !u64 {
@@ -23,10 +22,7 @@ pub fn mappedBytes(a: Allocator, io: std.Io, dir: []const u8, model_type: []cons
         defer a.free(path);
         var meta = st.Metadata.read(a, io, path) catch continue;
         defer meta.deinit();
-        var names = meta.names.iterator();
-        while (names.next()) |n| if (std.mem.indexOf(u8, n.key_ptr.*, ngram_table) != null) {
-            total += n.value_ptr.end - n.value_ptr.begin;
-        };
+        total = try std.math.add(u64, total, try st.mapped_tables.bytes(meta.names));
     }
     return total;
 }
