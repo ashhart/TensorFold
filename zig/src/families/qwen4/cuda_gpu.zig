@@ -80,7 +80,7 @@ pub fn Gpu(comptime C: type) type {
         pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
         }
-        pub fn tfp6Bytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
+        pub fn tfp6Bytes(_: anytype, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             return Tfp6.bytes(a, io, dir, c, rows, p);
         }
