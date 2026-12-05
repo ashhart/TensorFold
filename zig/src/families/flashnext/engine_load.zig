@@ -67,7 +67,7 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     var placement = try @import("fsr_layout.zig").ofForShape(admitted.shape, admitted.has_mtp, inventory, selected);
     inventory.raw = placement.raw;
     const home = if (platform.c.getenv("HOME")) |v| std.mem.span(v) else "";
-    const route = try @import("pack_route.zig").plan(gpa, io, model_dir, dump_dir, home);
+    const route = try @import("pack_route.zig").planFor(gpa, io, model_dir, dump_dir, home, admitted.has_mtp);
     defer route.deinit(gpa);
     var requested = try std.math.add(u64, try std.math.add(u64, selected.startup_extra, placement.extra), if (paired) fz.Tp2.startupBytes() else 0);
     const pool = mtl.objc.Pool.push();
@@ -110,7 +110,7 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     if (placement.pool) |p| std.log.info("flash next FSR plan: {d} expert slots, {d} stored bytes/slot, {d} pool bytes, {d} metadata bytes, {d} unused tail bytes; steady {d} bytes, ceiling {d}; uncached pread", .{ p.slots, p.stride, p.slabs, p.metadata + placement.extra, p.unused, startup.steady, load_limit });
     if (selected.ple_on_ssd) std.log.info("flash next FSR plan: PLE rows on SSD, bounded staging charge {d} bytes; uncached pread", .{placement.ple.?});
     // Pack construction has no engine buffers or numerical pipelines live beside its host work.
-    const built_dir = if (route.needs_build) try pack_cache.ensure(gpa, io, model_dir, route.root.?, route.identity, PackBuilder{}) else null;
+    const built_dir = if (route.needs_build) try pack_cache.ensure(gpa, io, model_dir, route.root.?, route.identity, PackBuilder{ .has_mtp = admitted.has_mtp }) else null;
     defer if (built_dir) |dir| gpa.free(dir);
     const pack_dir = route.dir orelse built_dir.?;
     const e = try gpa.create(Engine); // undefined memory: the literal below applies every declared default
@@ -537,6 +537,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
 }
 
 pub const PackBuilder = struct {
+    has_mtp: bool = true,
     pub fn build(_: PackBuilder, gpa: Allocator, io: Io, model_dir: []const u8, out_dir: []const u8, vocab_path: []const u8) !void {
         _ = try pack.build(gpa, io, model_dir, out_dir, vocab_path);
     }

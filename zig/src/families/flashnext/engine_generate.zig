@@ -358,7 +358,9 @@ fn decodeWithPlan(e: *Engine, prompt: []const u32, pick: u32, streams: Buf, max_
         w_sum += wr;
         const ub = (@as(usize, @intCast(T)) + w_sum) / 4 + 2;
         if (r.gsel) |*g| g.nb_ub = ub;
-        if (m.mtp.gsel) |*g| g.nb_ub = ub;
+        if (m.has_mtp) {
+            if (m.mtp.gsel) |*g| g.nb_ub = ub;
+        }
         r.limit = if (gt) |g| g.rows() else null;
         try m.windowEncode(wr, e.wids);
         r.limit = null;
