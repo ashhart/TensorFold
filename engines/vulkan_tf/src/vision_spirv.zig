@@ -268,7 +268,7 @@ pub fn buildVitAddBf16(a: std.mem.Allocator) ![]u32 {
     return try b.finish();
 }
 
-// Slots: 0=qkv_f32, 1=cos_f32, 2=sin_f32, 3=pack(seq_len, num_heads), 4=pack(head_dim, 0). Grid: (num_heads, seq_len, 1).
+// Slots 0..4: qkv_f32, cos_f32, sin_f32, pack(seq_len, heads), pack(head_dim, 0); grid=(heads, seq_len, 1).
 pub fn buildVitApplyRopeQk(a: std.mem.Allocator) ![]u32 {
     var b = Builder.init(a, 32, 1, 1);
     defer b.deinit();
