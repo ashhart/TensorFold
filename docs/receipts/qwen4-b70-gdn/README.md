@@ -29,3 +29,5 @@ The replacement contract runs 1, 17, 64, 1,024, 2,048 and 4,096 rows for both ra
 On BMG-G31 (0xe223) all 12 shapes matched and the old-grid control failed at 1×8×4, byte 128. The full XPU contract passed 28/28 kernel gates, 17/17 planted failures detected and zero launch-limit findings. Exit 0.
 
 [Updated standard prompt pack with logprobs](https://github.com/ashhart/TensorFold/pull/6433#issuecomment-7433282639)
+
+The [64-token served check](next-64.json) used cold prompts of 2,048 and 16,384 IDs. All 64 greedy output IDs matched between the FP8 reader and GDN change at TP=2 and TP=4, and between rank counts. The server reported zero cached tokens on every measured completion.
