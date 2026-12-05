@@ -50,7 +50,7 @@ pub fn loadErgoLinear(
     };
     const byte_len = align64(expected_n * expected_k * 2);
     const buf = try allocTracked(w, ctx, byte_len);
-    copyRawAsBf16(buf.ptr, t);
+    try copyRawAsBf16(buf.ptr, t);
     return .{ .bf16 = .{ .ref = buf.view(0), .n = @intCast(expected_n), .k = @intCast(expected_k) } };
 }
 
@@ -102,7 +102,7 @@ pub fn loadErgo(
         const fn_t = getPrefixedOpt(ckpt, prefix, "norm.weight") orelse try ckpt.get("norm.weight");
         const fnbuf = try allocTracked(w, ctx, align64(c.hidden_size * 4));
         var off: usize = 0;
-        w.final_norm = copyAsF32(fnbuf, &off, fn_t);
+        w.final_norm = try copyAsF32(fnbuf, &off, fn_t);
 
         const head_names = [_][]const u8{ "output.weight", "lm_head.weight" };
         w.lm_head = try loadErgoLinear(w, ctx, ckpt, t5_ptr, "output", &head_names, c.vocab_size, c.hidden_size);
@@ -147,14 +147,14 @@ pub fn loadErgo(
         const sbuf = try allocTracked(w, ctx, small_bytes);
         var soff: usize = 0;
 
-        el.attention_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention_norm.weight"));
-        el.q_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.q_norm.weight"));
-        el.k_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.k_norm.weight"));
-        el.post_attention_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_norm.weight"));
-        el.post_attention_residual_scale = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_residual.scale"));
-        el.ffn_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "ffn_norm.weight"));
-        el.post_ffn_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_norm.weight"));
-        el.post_ffn_residual_scale = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_residual.scale"));
+        el.attention_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention_norm.weight"));
+        el.q_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.q_norm.weight"));
+        el.k_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.k_norm.weight"));
+        el.post_attention_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_norm.weight"));
+        el.post_attention_residual_scale = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_residual.scale"));
+        el.ffn_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "ffn_norm.weight"));
+        el.post_ffn_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_norm.weight"));
+        el.post_ffn_residual_scale = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_residual.scale"));
 
         // Attention projections (`wqkv`, `wo` — standard [out, in])
         const wqkv_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.attention.wqkv", .{li}) catch return error.NameTooLong;
@@ -186,11 +186,11 @@ pub fn loadErgo(
             if (gk_t.rank == 2 and gk_t.shape[0] == H and gk_t.shape[1] == E) {
                 el.gate_kernel_t = loadErgoTransposedBf16(sbuf, &soff, gk_t, H, E);
             } else {
-                el.gate_kernel_t = copyTensorAsBf16Into(sbuf, &soff, gk_t);
+                el.gate_kernel_t = try copyTensorAsBf16Into(sbuf, &soff, gk_t);
             }
-            el.router_bias = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.router_bias"));
-            el.expert_output_norm = copyTensorAsBf16Into(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.expert_output_norm.scale"));
-            el.shared_output_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_expert_output_norm.scale"));
+            el.router_bias = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.router_bias"));
+            el.expert_output_norm = try copyTensorAsBf16Into(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.expert_output_norm.scale"));
+            el.shared_output_norm = try copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_expert_output_norm.scale"));
 
             // Shared expert (`shared_up_proj [H, S]` & `shared_down_proj [S, H]` — ALWAYS TRANSPOSE on load!)
             const sup_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj") orelse

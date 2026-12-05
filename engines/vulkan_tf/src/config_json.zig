@@ -60,6 +60,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
 
     const hidden_size = getUsize(tc, "hidden_size");
     const num_heads = getUsize(tc, "num_attention_heads");
+    if (num_heads == 0) return error.InvalidConfig;
     const q_lora_rank: usize = if (is_mla) getUsizeOr(tc, "q_lora_rank", 0) else 0;
     const kv_lora_rank: usize = if (is_mla) getUsizeOr(tc, "kv_lora_rank", 512) else 0;
     const qk_nope_head_dim: usize = if (is_mla) getUsizeOr(tc, "qk_nope_head_dim", 128) else 0;

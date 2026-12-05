@@ -184,7 +184,7 @@ pub const Methods = struct {
                 const head_bytes = measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
                 const head_buf = if (head_bytes > 0) try allocTracked(&w, ctx, head_bytes) else null;
                 var h_off: usize = 0;
-                w.lm_head = packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
+                w.lm_head = try packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
             }
         }
 
@@ -222,38 +222,38 @@ pub const Methods = struct {
             }
             const small_buf = try allocTracked(&w, ctx, small_bytes);
             var off: usize = 0;
-            w.final_norm = copyNormBf16(small_buf, &off, fn_t, norm_add_one);
+            w.final_norm = try copyNormBf16(small_buf, &off, fn_t, norm_add_one);
 
             var name_buf: [160]u8 = undefined;
             for (0..c.num_layers) |li| {
                 w.layers[li].kind = c.layer_kinds[li];
                 const in_n = getLayerOpt(&ckpt, &name_buf, prefix, li, "input_layernorm.weight") orelse
                     try getLayer(&ckpt, &name_buf, prefix, li, "operator_norm.weight");
-                w.layers[li].input_norm = copyNormBf16(small_buf, &off, in_n, norm_add_one);
+                w.layers[li].input_norm = try copyNormBf16(small_buf, &off, in_n, norm_add_one);
                 if (c.glm4_post_norms) {
                     // GLM-4 4-norm naming: post_self_attn_layernorm (after attn), post_attention_layernorm (before MLP), post_mlp_layernorm (after MLP)
                     const psa = try getLayer(&ckpt, &name_buf, prefix, li, "post_self_attn_layernorm.weight");
                     const pre_ff = try getLayer(&ckpt, &name_buf, prefix, li, "post_attention_layernorm.weight");
                     const post_ff = try getLayer(&ckpt, &name_buf, prefix, li, "post_mlp_layernorm.weight");
-                    w.layers[li].post_attn_norm = copyNormBf16(small_buf, &off, psa, false);
-                    w.layers[li].pre_ff_norm = copyNormBf16(small_buf, &off, pre_ff, false);
-                    w.layers[li].post_ff_norm = copyNormBf16(small_buf, &off, post_ff, false);
+                    w.layers[li].post_attn_norm = try copyNormBf16(small_buf, &off, psa, false);
+                    w.layers[li].pre_ff_norm = try copyNormBf16(small_buf, &off, pre_ff, false);
+                    w.layers[li].post_ff_norm = try copyNormBf16(small_buf, &off, post_ff, false);
                 } else if (c.has_post_norms) {
                     const pa_n = try getLayer(&ckpt, &name_buf, prefix, li, "post_attention_layernorm.weight");
                     const pre_ff = try getLayer(&ckpt, &name_buf, prefix, li, "pre_feedforward_layernorm.weight");
                     const post_ff = try getLayer(&ckpt, &name_buf, prefix, li, "post_feedforward_layernorm.weight");
-                    w.layers[li].post_attn_norm = copyNormBf16(small_buf, &off, pa_n, norm_add_one);
-                    w.layers[li].pre_ff_norm = copyNormBf16(small_buf, &off, pre_ff, norm_add_one);
-                    w.layers[li].post_ff_norm = copyNormBf16(small_buf, &off, post_ff, norm_add_one);
+                    w.layers[li].post_attn_norm = try copyNormBf16(small_buf, &off, pa_n, norm_add_one);
+                    w.layers[li].pre_ff_norm = try copyNormBf16(small_buf, &off, pre_ff, norm_add_one);
+                    w.layers[li].post_ff_norm = try copyNormBf16(small_buf, &off, post_ff, norm_add_one);
                 } else {
                     const pa_n = getLayerOpt(&ckpt, &name_buf, prefix, li, "post_attention_layernorm.weight") orelse
                         try getLayer(&ckpt, &name_buf, prefix, li, "ffn_norm.weight");
-                    w.layers[li].post_attn_norm = copyNormBf16(small_buf, &off, pa_n, norm_add_one);
+                    w.layers[li].post_attn_norm = try copyNormBf16(small_buf, &off, pa_n, norm_add_one);
                     w.layers[li].pre_ff_norm = small_buf.view(0);
                     w.layers[li].post_ff_norm = small_buf.view(0);
                 }
                 if (getLayerOpt(&ckpt, &name_buf, prefix, li, "layer_scalar")) |ls_t| {
-                    w.layers[li].layer_scalar = copyNormBf16(small_buf, &off, ls_t, false);
+                    w.layers[li].layer_scalar = try copyNormBf16(small_buf, &off, ls_t, false);
                     w.layers[li].has_layer_scalar = true;
                 } else {
                     w.layers[li].layer_scalar = small_buf.view(0);
@@ -266,7 +266,7 @@ pub const Methods = struct {
                     const dtb = try getLayer(&ckpt, &name_buf, prefix, li, "linear_attn.dt_bias");
                     const gn = try getLayer(&ckpt, &name_buf, prefix, li, "linear_attn.norm.weight");
                     w.layers[li].linear.conv_weight = copyInto(small_buf, &off, cw.bytes);
-                    w.layers[li].linear.a_log = copyAsF32(small_buf, &off, al);
+                    w.layers[li].linear.a_log = try copyAsF32(small_buf, &off, al);
                     w.layers[li].linear.dt_bias = copyInto(small_buf, &off, dtb.bytes);
                     w.layers[li].linear.gdn_norm = copyInto(small_buf, &off, gn.bytes);
                 } else if (c.layer_kinds[li] == .short_conv) {
@@ -284,32 +284,32 @@ pub const Methods = struct {
                         off += align64(c.hidden_size * c.conv_l_cache * 2);
                         w.layers[li].short_conv.conv_weight = small_buf.view(start);
                     } else {
-                        w.layers[li].short_conv.conv_weight = copyNormBf16(small_buf, &off, cw, false);
+                        w.layers[li].short_conv.conv_weight = try copyNormBf16(small_buf, &off, cw, false);
                     }
                     if (getLayerOpt(&ckpt, &name_buf, prefix, li, "conv.in_proj.bias")) |ib| {
-                        w.layers[li].short_conv.in_bias = copyNormBf16(small_buf, &off, ib, false);
+                        w.layers[li].short_conv.in_bias = try copyNormBf16(small_buf, &off, ib, false);
                     }
                     if (getLayerOpt(&ckpt, &name_buf, prefix, li, "conv.conv.bias")) |cb| {
-                        w.layers[li].short_conv.conv_bias = copyNormBf16(small_buf, &off, cb, false);
+                        w.layers[li].short_conv.conv_bias = try copyNormBf16(small_buf, &off, cb, false);
                     }
                     if (getLayerOpt(&ckpt, &name_buf, prefix, li, "conv.out_proj.bias")) |ob| {
-                        w.layers[li].short_conv.out_bias = copyNormBf16(small_buf, &off, ob, false);
+                        w.layers[li].short_conv.out_bias = try copyNormBf16(small_buf, &off, ob, false);
                     }
                 } else if (c.use_mla) {
                     w.layers[li].mla = .{ .has_q_lora = c.q_lora_rank > 0 };
                     if (c.q_lora_rank > 0) {
                         const qan = try getLayer(&ckpt, &name_buf, prefix, li, "self_attn.q_a_layernorm.weight");
-                        w.layers[li].mla.q_a_norm = copyNormBf16(small_buf, &off, qan, false);
+                        w.layers[li].mla.q_a_norm = try copyNormBf16(small_buf, &off, qan, false);
                         if (getLayerOpt(&ckpt, &name_buf, prefix, li, "self_attn.q_a_proj.bias")) |qab| {
-                            w.layers[li].mla.q_a_bias = copyNormBf16(small_buf, &off, qab, false);
+                            w.layers[li].mla.q_a_bias = try copyNormBf16(small_buf, &off, qab, false);
                         }
                     } else {
                         w.layers[li].mla.q_a_norm = small_buf.view(0);
                     }
                     const kvan = try getLayer(&ckpt, &name_buf, prefix, li, "self_attn.kv_a_layernorm.weight");
-                    w.layers[li].mla.kv_a_norm = copyNormBf16(small_buf, &off, kvan, false);
+                    w.layers[li].mla.kv_a_norm = try copyNormBf16(small_buf, &off, kvan, false);
                     if (getLayerOpt(&ckpt, &name_buf, prefix, li, "self_attn.kv_a_proj_with_mqa.bias")) |kvab| {
-                        w.layers[li].mla.kv_a_bias = copyNormBf16(small_buf, &off, kvab, false);
+                        w.layers[li].mla.kv_a_bias = try copyNormBf16(small_buf, &off, kvab, false);
                     }
                 } else {
                     if (c.has_qk_norm) {
@@ -317,8 +317,8 @@ pub const Methods = struct {
                             try getLayer(&ckpt, &name_buf, prefix, li, "self_attn.q_layernorm.weight");
                         const kn = getLayerOpt(&ckpt, &name_buf, prefix, li, "self_attn.k_norm.weight") orelse
                             try getLayer(&ckpt, &name_buf, prefix, li, "self_attn.k_layernorm.weight");
-                        w.layers[li].full.q_norm = copyNormBf16(small_buf, &off, qn, norm_add_one);
-                        w.layers[li].full.k_norm = copyNormBf16(small_buf, &off, kn, norm_add_one);
+                        w.layers[li].full.q_norm = try copyNormBf16(small_buf, &off, qn, norm_add_one);
+                        w.layers[li].full.k_norm = try copyNormBf16(small_buf, &off, kn, norm_add_one);
                     } else {
                         w.layers[li].full.q_norm = small_buf.view(0);
                         w.layers[li].full.k_norm = small_buf.view(0);
@@ -404,11 +404,11 @@ pub const Methods = struct {
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;
 
-                w.layers[li].linear.in_proj_all = packLinearInto(lbuf, &off, &in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
-                w.layers[li].linear.out_proj = packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
+                w.layers[li].linear.in_proj_all = try packLinearInto(lbuf, &off, &in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
+                w.layers[li].linear.out_proj = try packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
                 if (!is_moe_layer) {
-                    w.layers[li].gate_up = packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                    w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                    w.layers[li].gate_up = try packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                    w.layers[li].down_proj = try packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             } else if (c.layer_kinds[li] == .short_conv) {
                 const in_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size)};
@@ -419,11 +419,11 @@ pub const Methods = struct {
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;
 
-                w.layers[li].short_conv.in_proj = packLinearInto(lbuf, &off, &in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
-                w.layers[li].short_conv.out_proj = packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
+                w.layers[li].short_conv.in_proj = try packLinearInto(lbuf, &off, &in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
+                w.layers[li].short_conv.out_proj = try packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
                 if (!is_moe_layer) {
-                    w.layers[li].gate_up = packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                    w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                    w.layers[li].gate_up = try packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                    w.layers[li].down_proj = try packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             } else if (c.use_mla) {
                 const q_out = c.num_heads * c.mlaQHeadDim();
@@ -471,14 +471,14 @@ pub const Methods = struct {
                 var off: usize = 0;
 
                 if (c.q_lora_rank > 0) {
-                    w.layers[li].mla.q_a_proj = packLinearInto(lbuf, &off, &qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
-                    w.layers[li].mla.q_b_proj = packLinearInto(lbuf, &off, &qb_srcs, q_out, c.q_lora_rank, keep_bf16);
+                    w.layers[li].mla.q_a_proj = try packLinearInto(lbuf, &off, &qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
+                    w.layers[li].mla.q_b_proj = try packLinearInto(lbuf, &off, &qb_srcs, q_out, c.q_lora_rank, keep_bf16);
                 } else {
-                    w.layers[li].mla.q_proj = packLinearInto(lbuf, &off, &q_srcs, q_out, c.hidden_size, keep_bf16);
+                    w.layers[li].mla.q_proj = try packLinearInto(lbuf, &off, &q_srcs, q_out, c.hidden_size, keep_bf16);
                 }
-                w.layers[li].mla.kv_a_proj = packLinearInto(lbuf, &off, &kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
+                w.layers[li].mla.kv_a_proj = try packLinearInto(lbuf, &off, &kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
                 if (has_kv_b) {
-                    w.layers[li].mla.kv_b_proj = packLinearInto(lbuf, &off, &kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
+                    w.layers[li].mla.kv_b_proj = try packLinearInto(lbuf, &off, &kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
                 } else {
                     const start = off;
                     const dst_bf16: [*]u16 = @ptrCast(@alignCast(lbuf.?.ptr + start));
@@ -486,10 +486,10 @@ pub const Methods = struct {
                     off += align64(kv_b_out * c.kv_lora_rank * 2);
                     w.layers[li].mla.kv_b_proj = .{ .bf16 = .{ .ref = lbuf.?.view(start), .n = @intCast(kv_b_out), .k = @intCast(c.kv_lora_rank) } };
                 }
-                w.layers[li].mla.o_proj = packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, o_k, keep_bf16);
+                w.layers[li].mla.o_proj = try packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, o_k, keep_bf16);
                 if (!is_moe_layer) {
-                    w.layers[li].gate_up = packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                    w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                    w.layers[li].gate_up = try packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                    w.layers[li].down_proj = try packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             } else {
                 const l_q_out = c.layerQProjOut(li);
@@ -522,11 +522,11 @@ pub const Methods = struct {
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;
 
-                w.layers[li].full.qkv_proj = packLinearInto(lbuf, &off, qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
-                w.layers[li].full.o_proj = packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, l_o_k, keep_bf16);
+                w.layers[li].full.qkv_proj = try packLinearInto(lbuf, &off, qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
+                w.layers[li].full.o_proj = try packLinearInto(lbuf, &off, &o_srcs, c.hidden_size, l_o_k, keep_bf16);
                 if (!is_moe_layer) {
-                    w.layers[li].gate_up = packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                    w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                    w.layers[li].gate_up = try packLinearInto(lbuf, &off, gu_srcs, 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                    w.layers[li].down_proj = try packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             }
 
