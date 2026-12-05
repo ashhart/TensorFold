@@ -708,6 +708,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA: a host guard now fails a programmatic dependent launch, at each launch site it enumerates, of a kernel without its dependency wait, and DeepSeek's generic x3ld kernels wait first (#5381, after #5308).
 
+- Hy4-flash CUDA: DFly2's default top-k layout now includes the local window and all six causal draft columns, rounded to the kernel's four-column writes, so the not-yet-served draft path does not retain stale indices.
+
 - CI: the environment-names check passes again: the computed trace lookups, two new variables and the names `--confidential` refuses by presence are registered (#5373). Thanks @kotevcode.
 - Metal: Inkling 2 and LFM2 generated libraries are guarded against repeated or conflicting threadgroup-size attributes, and the checked Inkling Metal sources have one module owner (#5405).
 
