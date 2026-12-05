@@ -222,6 +222,11 @@ pub fn isQwen4Moe(s: Shape) bool {
     return s.experts == qwen4_moe.experts and s.dims == qwen4_moe.dims;
 }
 
+/// What the qwen4_moe shape serves: ModelOpt NVFP4 on one GPU with our own glue, text, images and video.
+pub fn qwen4MoeServes(modelopt: bool, tp: usize, slide: bool, captured: bool) bool {
+    return modelopt and tp == 1 and !slide and !captured;
+}
+
 comptime {
     flashnext.verify();
     qwen4_moe.verify();
@@ -264,4 +269,12 @@ test "admitsFp8 is true only for qwen4_moe" {
     try std.testing.expect(admitsFp8(qwen4_moe));
     try std.testing.expect(!isQwen4Moe(flashnext));
     try std.testing.expect(isQwen4Moe(qwen4_moe));
+}
+
+test "qwen4MoeServes admits ModelOpt NVFP4 on one GPU, images included, and nothing else" {
+    try std.testing.expect(qwen4MoeServes(true, 1, false, false));
+    try std.testing.expect(!qwen4MoeServes(false, 1, false, false));
+    try std.testing.expect(!qwen4MoeServes(true, 2, false, false));
+    try std.testing.expect(!qwen4MoeServes(true, 1, true, false));
+    try std.testing.expect(!qwen4MoeServes(true, 1, false, true));
 }

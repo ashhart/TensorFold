@@ -30,8 +30,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
             const checked = try config.read(gpa, io, dir);
             const mode = checked.mode;
-            if (flashnext_geom.isQwen4Moe(S) and (mode != .modelopt or o.tp != 1 or o.vision != null or o.slide or captured != null)) {
-                std.log.err("flashnext: the qwen4_moe shape serves ModelOpt NVFP4 text on one GPU with our own glue", .{});
+            if (flashnext_geom.isQwen4Moe(S) and !flashnext_geom.qwen4MoeServes(mode == .modelopt, o.tp, o.slide, captured != null)) {
+                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4 on one GPU with our own glue", .{});
                 return error.FlashNextQwen4MoeScope;
             }
             if (captured != null and !@import("cuda_widths.zig").NS(S).capturedServes(checked.widths)) {
@@ -135,7 +135,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (own.head) |h| {
                 stream_bytes += mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads);
             } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytes(window, 1, own.engine.chunk, own.engine.heads);
-            if (o.vision) |v| stream_bytes += @as(usize, v.image_tokens) * @import("cuda_prompt_wt.zig").NS(S).dims * 2 + 16 * o.context;
+            if (o.vision) |v| stream_bytes += images.maxRows(v) * @import("cuda_prompt_wt.zig").NS(S).dims * 2 + 16 * o.context;
             if (page_tokens > 0) {
                 // the lane's head runs at the engine's chunk: its cache on the stream's pages, its buffers in the run
                 own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = own.engine.chunk } else null;
