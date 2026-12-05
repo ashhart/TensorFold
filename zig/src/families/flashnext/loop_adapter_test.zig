@@ -177,3 +177,82 @@ test "a tiny synthetic overlay folds: alpha / rank, the pass gate and tanh land 
     ref.loraAdd(l.*, &.{ 1, 1, 0, 0 }, 4, &y, 2, 1);
     try tt.expectEqualSlices(f32, &.{ 3.5 + 8, 10.5 + 16 }, &y);
 }
+
+const tiny_geo: la.Geometry = .{ .layers = 1, .hidden = 1, .streams = 1 };
+const tiny_cfg: la.Config = .{ .core_start = 0, .core_end = 1, .coda_lora_layers = 0, .lora_alpha = 1 };
+const tiny_lora = "core_steps.0.layer.mlp.gate";
+
+fn putTensor(file: *la.File, name: []const u8, shape: []const usize, values: []const f32) !void {
+    const a = file.arena.allocator();
+    var tensor: la.Tensor = .{ .rank = @intCast(shape.len), .data = try a.dupe(f32, values) };
+    @memcpy(tensor.shape[0..shape.len], shape);
+    try file.map.put(a, try a.dupe(u8, name), tensor);
+}
+
+fn tinyOverlay() !la.File {
+    var file: la.File = .{ .arena = .init(tt.allocator) };
+    errdefer file.deinit();
+    inline for (.{ "norm_s.weight", "norm_a.weight", "g_state_base", "g_mix_base" }) |name|
+        try putTensor(&file, "workspace_entry." ++ name, &.{1}, &.{1});
+    try putTensor(&file, "workspace_entry.entry_a", &.{ 1, 2 }, &.{ 0, 0 });
+    try putTensor(&file, "workspace_entry.entry_b", &.{ 1, 1 }, &.{0});
+    inline for (.{ "norm.weight", "gamma", "delta_kappa" }) |name|
+        try putTensor(&file, "core_steps.0.mixer." ++ name, &.{1}, &.{1});
+    try putTensor(&file, "core_steps.0.mixer.mix_a", &.{ 1, 1 }, &.{0});
+    try putTensor(&file, "core_steps.0.mixer.mix_b", &.{ 1, 1 }, &.{0});
+    try putTensor(&file, tiny_lora ++ ".lora_a", &.{ 1, 1 }, &.{1});
+    try putTensor(&file, tiny_lora ++ ".lora_b", &.{ 1, 1 }, &.{1});
+    return file;
+}
+
+test "g_mix folds base + (pass + rem) without losing a unit baseline to cancellation" {
+    var file = try tinyOverlay();
+    defer file.deinit();
+    try putTensor(&file, "workspace_entry.g_mix_pass", &.{ 1, 1 }, &.{16777216});
+    try putTensor(&file, "workspace_entry.g_mix_rem", &.{ 1, 1 }, &.{-16777216});
+    var folded = try la.fold(tt.allocator, &file, tiny_cfg, tiny_geo, 2);
+    defer folded.deinit();
+    try tt.expectEqual(@as(u32, 0x3f800000), @as(u32, @bitCast(folded.entry.gm[0][0])));
+}
+
+test "LoRA pass and rem tables reject zero rows, wrong ranks and wrong widths before clamping" {
+    const bad = [_]struct { shape: []const usize, data: []const f32 }{
+        .{ .shape = &.{ 0, 1 }, .data = &.{} },
+        .{ .shape = &.{1}, .data = &.{0} },
+        .{ .shape = &.{ 1, 2 }, .data = &.{ 0, 0 } },
+    };
+    for (bad) |tensor| {
+        for ([_][]const u8{ ".pass_delta", ".rem_delta" }) |leaf| {
+            var file = try tinyOverlay();
+            defer file.deinit();
+            try putTensor(&file, tiny_lora ++ ".pass_delta", &.{ 1, 1 }, &.{0});
+            try putTensor(&file, tiny_lora ++ ".rem_delta", &.{ 1, 1 }, &.{0});
+            const name = try std.mem.concat(tt.allocator, u8, &.{ tiny_lora, leaf });
+            defer tt.allocator.free(name);
+            try putTensor(&file, name, tensor.shape, tensor.data);
+            try tt.expectError(error.BadLoopTensor, la.fold(tt.allocator, &file, tiny_cfg, tiny_geo, 2));
+        }
+    }
+}
+
+test "a lone malformed LoRA conditioning table is refused instead of being ignored" {
+    var file = try tinyOverlay();
+    defer file.deinit();
+    try putTensor(&file, tiny_lora ++ ".rem_delta", &.{ 0, 1 }, &.{});
+    try tt.expectError(error.BadLoopTensor, la.fold(tt.allocator, &file, tiny_cfg, tiny_geo, 2));
+}
+
+test "valid LoRA conditioning preserves folded words and missing-table identity" {
+    var file = try tinyOverlay();
+    defer file.deinit();
+    try putTensor(&file, tiny_lora ++ ".pass_delta", &.{ 2, 1 }, &.{ 2, 3 });
+    try putTensor(&file, tiny_lora ++ ".rem_delta", &.{ 2, 1 }, &.{ 5, 7 });
+    var folded = try la.fold(tt.allocator, &file, tiny_cfg, tiny_geo, 3);
+    defer folded.deinit();
+    try tt.expectEqual(@as(u32, 0x41200000), @as(u32, @bitCast(folded.lora(1, 0, .moe_gate).?.b_eff[0])));
+    try tt.expectEqual(@as(u32, 0x41100000), @as(u32, @bitCast(folded.lora(2, 0, .moe_gate).?.b_eff[0])));
+    _ = file.map.remove(tiny_lora ++ ".rem_delta");
+    var unconditioned = try la.fold(tt.allocator, &file, tiny_cfg, tiny_geo, 2);
+    defer unconditioned.deinit();
+    try tt.expectEqual(@as(u32, 0x3f800000), @as(u32, @bitCast(unconditioned.lora(1, 0, .moe_gate).?.b_eff[0])));
+}
