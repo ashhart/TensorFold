@@ -155,8 +155,7 @@ pub const DsaKernels = struct {
 
 /// A DSA call's device buffers: the stream's latent rows and index keys by position, positions, work rows for n rows.
 pub const DsaBufs = struct {
-    cache: u64, // bf16 [positions][kv_lora + rope]: a position's latent row, its rope dims turned (on pages: this
-    // layer's part of page 0, a position's row at window.onPages's)
+    cache: u64, // bf16 [positions][kv_lora + rope] latent rows, rope dims turned (on pages: its layer's part of page 0)
     pages: window.Pages = .{}, // the stream's table when its latent rows are on pool pages
     ids: []const u32 = &.{}, // the table's page ids on the host, for the rows a call writes
     pool_pages: usize = 0, // the pool's pages (page ids below it)
@@ -203,7 +202,7 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
     try k.mm(s, h, hidden, n, w.q_a, b.qr, .bf16);
     try k.mm(s, h, hidden, n, w.kv_a, b.kv, .bf16);
     try k.norms.rms(s, b.qr, .bf16, w.q_norm, b.qrn, .bf16, n, ql, eps);
-    // the latent rows: kv_a's first kv_lora normed, its last rope dims turned at the row's position (a page's run at a time)
+    // the latent rows: kv_a's first kv_lora normed, its rope dims turned at the row's position, a page's run at a time
     try k.copy2d(s, b.kv, row * 2, b.kvc, kl * 2, kl * 2, n);
     try k.norms.rms(s, b.kvc, .bf16, w.kv_norm, b.kvn, .bf16, n, kl, eps);
     const pg = b.pages;

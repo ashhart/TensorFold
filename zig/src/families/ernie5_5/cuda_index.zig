@@ -20,8 +20,7 @@ pub const Index = struct {
         x.mod.unload();
     }
 
-    /// topk_rows' out and picked, pos (row r at pos[0] + r) into tok i32 [rows, w] and cnt i32 [rows], as window.merge
-    /// (then window.onPages when `pages` has a table: ids below `pool_pages`).
+    /// topk_rows' out and picked, pos into tok and cnt as window.merge (window.onPages with a table, ids < pool_pages).
     pub fn merge(x: *const Index, s: cuda.Stream, picks: u64, picked: u64, pos: u64, tok: u64, cnt: u64, sh: window.Shape, pages: window.Pages, pool_pages: usize) !void {
         try launch(x.merge_fn, s, picks, picked, pos, tok, cnt, sh, pages, pool_pages);
     }
