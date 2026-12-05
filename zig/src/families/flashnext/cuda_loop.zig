@@ -46,6 +46,7 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving) !?*
         }
     }
     try cfg.check(geo);
+    if (cfg.deeperThanTrained(passes)) std.log.warn("flashnext: --loop-passes {d} is deeper than the {d} passes {s} was trained for; its pass and remaining slots past that were not trained, so answers may degrade", .{ passes, cfg.num_passes.?, path });
     var file = blk: {
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 32));
         defer gpa.free(bytes);

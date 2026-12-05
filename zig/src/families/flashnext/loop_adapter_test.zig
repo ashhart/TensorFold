@@ -16,9 +16,12 @@ test "the published sidecar reads nested under loop_config; Strata's flat keys r
     try tt.expectEqual(@as(usize, 32), c.core_end);
     try tt.expectEqual(@as(?usize, null), c.t_max);
     try tt.expectEqual(@as(?usize, null), c.maxSlot());
+    try tt.expectEqual(@as(?usize, 4), c.num_passes);
+    try tt.expect(!c.deeperThanTrained(4) and c.deeperThanTrained(5));
     const flat = try std.json.parseFromSlice(std.json.Value, tt.allocator, "{\"core_start\":8,\"core_end\":24,\"t_max\":3}", .{});
     defer flat.deinit();
     const c2 = try la.parseConfig(flat.value);
+    try tt.expect(!c2.deeperThanTrained(8)); // no num_passes: nothing to compare
     try tt.expectEqual(@as(usize, 8), c2.core_start);
     try tt.expectEqual(@as(?usize, 1), c2.maxSlot());
     const bad = try std.json.parseFromSlice(std.json.Value, tt.allocator, "{\"loop_config\":{\"mode\":\"anchor_reset\"}}", .{});
@@ -173,6 +176,20 @@ test "a tiny synthetic overlay folds: alpha / rank, the pass gate and tanh land 
     // gs = 0, gm = 1, delta = 0: the entry returns the anchor
     try ref.workspaceEntry(a, f.entry, 1, &x, &x, &out, 1, 4, 2);
     for (x, out) |xi, oi| try tt.expectEqual(xi, oi);
+    // T = 3 reads slot (pass - 1) and (T - 1 - pass) of the 2-slot tables: pass 1 (0, 1), pass 2 (1, 0)
+    var f3 = try la.fold(a, &file, cfg, geo, 3);
+    defer f3.deinit();
+    const s1 = f3.lora(1, 2, .moe_gate).?; // gate rank 0: 1 + 0.5 + 9, rank 1: 1 + 0 + 9; scale 2
+    try tt.expectEqualSlices(f32, &.{ 1 * 10.5 * 2, 2 * 10 * 2, 3 * 10.5 * 2, 4 * 10 * 2 }, s1.b_eff);
+    const s2 = f3.lora(2, 2, .moe_gate).?; // rank 0: 1 + 9 + 0.25, rank 1: 1 + 9 + 1
+    try tt.expectEqualSlices(f32, &.{ 1 * 10.25 * 2, 2 * 11 * 2, 3 * 10.25 * 2, 4 * 11 * 2 }, s2.b_eff);
+    try tt.expectEqual(@as(usize, 2), f3.entry.gs.len);
+    try tt.expect(f3.lora(3, 2, .moe_gate) == null); // past the passes
+    // T = 4 on a table of two slots clamps the third pass to the last slot rather than reading past it
+    var f4 = try la.fold(a, &file, cfg, geo, 4);
+    defer f4.deinit();
+    const s3 = f4.lora(3, 2, .moe_gate).?; // p_idx 2 -> 1, rem 0
+    try tt.expectEqualSlices(f32, &.{ 1 * 10.25 * 2, 2 * 11 * 2, 3 * 10.25 * 2, 4 * 11 * 2 }, s3.b_eff);
     var y = [_]f32{ 0, 0 };
     ref.loraAdd(l.*, &.{ 1, 1, 0, 0 }, 4, &y, 2, 1);
     try tt.expectEqualSlices(f32, &.{ 3.5 + 8, 10.5 + 16 }, &y);
