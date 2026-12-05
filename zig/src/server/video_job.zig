@@ -135,7 +135,11 @@ pub const Job = struct {
 
     fn cancelOnly(ctx: *anyopaque, _: api.VideoProgress) bool {
         const j: *Job = @ptrCast(@alignCast(ctx));
-        return !j.stop.load(.acquire) and !j.ended;
+        if (j.stop.load(.acquire)) return false;
+        const m = &j.srv.video_jobs;
+        m.mutex.lockUncancelable(j.srv.io);
+        defer m.mutex.unlock(j.srv.io);
+        return !j.ended and !j.stop.load(.acquire);
     }
 
     fn published(ctx: *anyopaque, progress: api.VideoProgress) bool {
@@ -206,7 +210,7 @@ pub const Job = struct {
         j.registered = true;
         const stopping = j.stop.load(.acquire) and !j.no_more_cancel;
         m.mutex.unlock(io);
-        if (stopping and !box.finished) j.srv.engine.cancel(j.engine_id); // submit registered after the first cancel
+        if (stopping and !finished(&box, io)) j.srv.engine.cancel(j.engine_id); // submit registered after the first cancel
         box.mutex.lockUncancelable(io);
         while (!box.finished) box.cond.waitUncancelable(io, &box.mutex);
         const reason = box.reason;
@@ -220,6 +224,12 @@ pub const Job = struct {
         if (j.stop.load(.acquire) or reason == .cancelled) return m.finish(j, .cancelled, "", "", true);
         if (reason == .failed) return m.finish(j, .failed, if (said.len > 0) said else "the video generation failed", "video_generation_failed", !budget.exceeded);
         return m.finish(j, .completed, "", "", !budget.exceeded);
+    }
+
+    fn finished(box: *Mailbox, io: std.Io) bool {
+        box.mutex.lockUncancelable(io);
+        defer box.mutex.unlock(io);
+        return box.finished;
     }
 
     fn submitProblem(e: api.VideoSubmitError) struct { message: []const u8, code: []const u8 } {
