@@ -84,6 +84,11 @@ pub fn State(comptime B: type) type {
             if (range.offset > s.layout.kv_bytes or range.bytes > s.layout.kv_bytes - range.offset) return error.Qwen4StateRange;
             return .{ .buffer = s.buffer, .offset = range.offset, .len = range.bytes };
         }
+        /// A drafter's cache goes back to `to` rows; later writes replace the rows and pooled blocks past it.
+        pub fn rewind(s: *Self, to: usize) !void {
+            if (s.phase != .ready or to > s.pos) return error.Qwen4StatePhase;
+            s.pos = to;
+        }
         pub fn canBegin(s: *const Self, rows: usize) !void {
             if (s.phase != .ready) return error.Qwen4StatePhase;
             if (rows == 0 or rows > s.window or rows > s.layout.capacity - s.pos) return error.Qwen4StateCapacity;
