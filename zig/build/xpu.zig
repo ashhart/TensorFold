@@ -117,17 +117,22 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     {
         const compile = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
         compile.addFileArg(b.path("zig/kernels/xpu/tfq6.cl"));
-        compile.addArgs(&.{ "-device", device, "-options", "-cl-std=CL3.0", "-output_no_suffix", "-output", "tfq6", "-out_dir" });
+        compile.addArgs(&.{ "-device", device, "-options", "-cl-std=CL3.0 -cl-fp32-correctly-rounded-divide-sqrt", "-output_no_suffix", "-output", "tfq6", "-out_dir" });
         const out = compile.addOutputDirectoryArg("ocloc-tfq6");
         const imgs = b.addWriteFiles();
         _ = imgs.addCopyFile(out.path(b, "tfq6.bin"), "tfq6.bin");
         const image = b.createModule(.{ .root_source_file = imgs.add("image.zig", "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;") });
-        const check = b.createModule(.{ .root_source_file = b.path("zig/xpu_tfq6_check.zig"), .target = target, .optimize = optimize, .link_libc = true });
-        check.addImport("ze", ze_mod);
-        check.addImport("device_id", device_id_mod);
-        check.addImport("image", image);
-        const exe = b.addExecutable(.{ .name = "tf-xpu-tfq6-check", .root_module = check });
-        b.step("xpu-tfq6-check", "Check published TFQ6 expert tiles on a Level Zero device").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        for ([_]struct { source: []const u8, name: []const u8, step: []const u8, description: []const u8 }{
+            .{ .source = "zig/xpu_tfq6_check.zig", .name = "tf-xpu-tfq6-check", .step = "xpu-tfq6-check", .description = "Check published TFQ6 expert tiles on a Level Zero device" },
+            .{ .source = "zig/xpu_tfq6_projection_check.zig", .name = "tf-xpu-tfq6-project", .step = "xpu-tfq6-project", .description = "Check complete TFQ6 expert projections from BF16 activations on a Level Zero device" },
+        }) |target_check| {
+            const check = b.createModule(.{ .root_source_file = b.path(target_check.source), .target = target, .optimize = optimize, .link_libc = true });
+            check.addImport("ze", ze_mod);
+            check.addImport("device_id", device_id_mod);
+            check.addImport("image", image);
+            const exe = b.addExecutable(.{ .name = target_check.name, .root_module = check });
+            b.step(target_check.step, target_check.description).dependOn(&b.addInstallArtifact(exe, .{}).step);
+        }
     }
     // one `core` for these trees: the Gemma 4 config, the safetensors readers, Nemotron, the CLI and server
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
