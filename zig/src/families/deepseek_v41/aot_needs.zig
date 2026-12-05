@@ -451,12 +451,7 @@ fn prompts(gpa: std.mem.Allocator, a: std.mem.Allocator, n: *Needs, cfg: *const 
         if (!(try seen.getOrPut(a, f)).found_existing) try starts.append(a, s);
     }
     for (starts.items) |s0| {
-        var rows: i64 = 1;
-        while (rows <= P and s0 + rows <= sv.o.limit) : (rows += 1) {
-            var pa = std.heap.ArenaAllocator.init(gpa);
-            defer pa.deinit();
-            _ = try n.program(try block_prefill.emitPrefill(pa.allocator(), cfg, w, sv.o, layers, rows, s0, true));
-        }
+        try @import("aot_sweep.zig").sweepPrefill(n, cfg, w, sv.o, layers, s0, @min(P, sv.o.limit - s0));
         try log.print("aot-needs: prefill from {d}, {d} programs, {d} variants\n", .{ s0, n.programs, n.keys.count() });
         try log.flush();
     }
@@ -525,12 +520,7 @@ fn images(gpa: std.mem.Allocator, n: *Needs, cfg: *const Config, w: *const block
     if (sv.image_bias) o.image_rows = -1;
     const P = sv.o.prefill_rows;
     for (starts) |s0| {
-        var rows: i64 = 1;
-        while (rows <= P and s0 + rows <= sv.o.limit) : (rows += 1) {
-            var pa = std.heap.ArenaAllocator.init(gpa);
-            defer pa.deinit();
-            _ = try n.program(try block_prefill.emitPrefill(pa.allocator(), cfg, w, o, layers, rows, s0, true));
-        }
+        try @import("aot_sweep.zig").sweepPrefill(n, cfg, w, o, layers, s0, @min(P, sv.o.limit - s0));
     }
     if (sv.replay) {
         const dec = layers[try ced.decoderStart(cfg)..];
@@ -596,4 +586,5 @@ pub fn main(gpa: std.mem.Allocator, io: std.Io, sigs_path: []const u8, out_path:
 
 test {
     _ = @import("aot_needs_test.zig");
+    _ = @import("aot_sweep.zig");
 }
