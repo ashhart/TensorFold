@@ -133,6 +133,9 @@ pub const Runner = struct {
         for (0..tp) |rk| {
             r.acts[rk] = try st.allocRankActs(&r.devs[rk], shp, rk, chunk_cap, nb_max, r.draft_ids.len, r.has_mtp);
         }
+        for (r.acts[0..tp], 0..) |a, owner| if (a.qsa_shard) |shard| {
+            for (0..tp) |rk| if (rk != owner) try r.devs[rk].g.makeResident(shard, qsa.shardBytes(chunk_cap, tp));
+        };
         // Make shard_logits and shard_dlogits P2P-resident on Rank 0 for cross-GPU DMA gather!
         if (tp > 1) {
             for (1..tp) |rk| {
@@ -178,7 +181,8 @@ pub const Runner = struct {
     pub const snapRestore = st.snapRestore;
     pub const snapDrop = st.snapDrop;
     pub const gdnRank = ops.gdnRank;
-    pub const attnRank = ops.attnRank;
+    const qsa = @import("xpu_qsa.zig");
+    pub const attnRank = qsa.attnRank;
     pub const moeRank = ops.moeRank;
     pub const pleRank = ops.pleRank;
     pub const gdnMultiRank = ops.gdnMultiRank;
@@ -262,7 +266,9 @@ pub const Runner = struct {
                 const lw = &r.weights[rk].layers[l];
                 try ops.hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, rows);
             }
-            for (0..r.tp) |rk| {
+            if (inplace and !ld.linearLayer(l) and qsa.useShards(r, pos0, rows)) {
+                try qsa.prefill(r, l, pos0, rows);
+            } else for (0..r.tp) |rk| {
                 const a = &r.acts[rk];
                 const lw = &r.weights[rk].layers[l];
                 const out_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;

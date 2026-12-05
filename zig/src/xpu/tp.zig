@@ -118,6 +118,18 @@ pub const TpComm = struct {
         }
     }
 
+    /// Publish each rank's preceding writes before peers consume them on the same ordered lists.
+    pub fn barrier(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H) !void {
+        if (c.step == MAX_PIPE_STEPS) try c.syncAll(gpus, lists);
+        var waits: [MAX_TP]ze.H = undefined;
+        for (gpus, lists, 0..) |*g, list, rk| {
+            waits[rk] = c.readyEv(c.step, rk);
+            try ze.check(g.api.zeCommandListAppendSignalEvent(list, waits[rk]));
+        }
+        c.step += 1;
+        for (gpus, lists) |*g, list| try ze.check(g.api.zeCommandListAppendBarrier(list, null, @intCast(c.tp), &waits));
+    }
+
     /// Queues an async cross-GPU FP16 AllReduce from `src_opt` (or `currentSendBuf(r)` if null) into `dst[r]`.
     pub fn allReduceF16(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H, src_opt: ?[]const *anyopaque, dst: []const *anyopaque, count_f16: usize) !void {
         if (c.tp == 1) {
