@@ -29,11 +29,19 @@ const Pack = struct {
     mem: std.heap.ArenaAllocator,
     path: []const u8,
     fn open(fields: []const u8, mtp: bool) !Pack {
+        return openWith(fields, mtp, &.{});
+    }
+    /// `swaps`: fixture key texts, each present once, replaced (the device's stream count and context).
+    fn openWith(fields: []const u8, mtp: bool, swaps: []const [2][]const u8) !Pack {
         var mem: std.heap.ArenaAllocator = .init(a);
         errdefer mem.deinit();
         var tmp = t.tmpDir(.{});
         errdefer tmp.cleanup();
-        const text = try @import("mtp_fixture.zig").native(mem.allocator(), fields);
+        var text = try @import("mtp_fixture.zig").native(mem.allocator(), fields);
+        for (swaps) |w| {
+            if (std.mem.count(u8, text, w[0]) != 1) return error.TestFixtureKey;
+            text = try std.mem.replaceOwned(u8, mem.allocator(), text, w[0], w[1]);
+        }
         var p: cfg.Problem = .{};
         var c = try cfg.parse(a, text, &p);
         defer c.deinit();
@@ -401,4 +409,126 @@ test "Qwen4 MTP drafter: pending prompt rows the ring no longer holds fail by na
     const holds = [_]L.drafter.Hold{.{ .stream = &s, .pending = 0, .position = 48, .depth = 1 }};
     const dv = head.drafter();
     try t.expectError(error.Qwen4FeatureRows, dv.vtable.hold(dv.ptr, &holds));
+}
+
+/// The device's shape: 4 streams (hc_count), room for 2048 prompt rows: a 128-row pass gives fc_hidden 512 rows.
+const device = [_][2][]const u8{ .{ "\"hc_count\":2", "\"hc_count\":4" }, .{ "\"max_position_embeddings\":64", "\"max_position_embeddings\":4096" } };
+const Served = struct { replies: [4]?[]u32 = @splat(null), most_rows: usize = 0, passes: u64 = 0 };
+
+/// `prompts` in turn on one slot, drafted (default 128-row head) or plain; `fail`: the first one fails in a head pass.
+fn served(pack: *const Pack, prompts: []const []const u32, drafts: bool, fail: bool) !Served {
+    var p: cfg.Problem = .{};
+    var b: support.B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 2112, .window = 8, .streams = 1, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    defer e.close() catch unreachable;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    const head = if (drafts) try M.load(a, e, &adapter, 4, M.prompt_rows, std.math.maxInt(u64), &p) else null;
+    defer if (head) |h| h.deinitDrained();
+    var wrap = if (head) |h| try L.drafted.Drafted.init(a, adapter.backend(), h.drafter()) else null;
+    defer if (wrap) |*w| w.deinit();
+    const backend = if (wrap) |*w| w.backend() else adapter.backend();
+    var config = try L.Config.init(a, if (wrap) |*w| w.facts(adapter.facts()) else adapter.facts(), 8, 7);
+    defer config.deinit(a);
+    config.timed = false;
+    var clock: L.backend.WallClock = .{ .io = t.io };
+    var core = L.Engine.init(a, &config, backend, clock.clock());
+    defer core.deinit();
+    var out: Served = .{};
+    errdefer for (out.replies) |r| if (r) |x| a.free(x);
+    if (fail) e.gpu.fail_rows = 9;
+    for (prompts, 0..) |prompt, i| {
+        var s = try L.Stream.init(a, .{ .id = "s", .prompt = prompt, .max_new = 12, .drafts = drafts });
+        defer s.deinit(a);
+        var first = true;
+        var failed: ?anyerror = null;
+        while (true) {
+            const done = core.fillStream(&s, first) catch |err| {
+                failed = err;
+                break;
+            };
+            if (done) break;
+            first = false;
+        }
+        if (failed) |err| {
+            if (!fail or i != 0 or err != error.PlantedProjection) return err;
+            backend.release(&s); // as the server's dropFailed: the slot goes back, the next request opens it
+            continue;
+        }
+        while (core.activeCount() > 0) try core.step();
+        out.replies[i] = try a.dupe(u32, s.emitted());
+    }
+    out.most_rows = e.gpu.project_rows;
+    if (head) |h| out.passes = h.prompt_passes;
+    return out;
+}
+
+fn freeServed(x: Served) void {
+    for (x.replies) |r| if (r) |o| a.free(o);
+}
+
+fn expectPlain(pack: *const Pack, prompt: []const u32, got: ?[]u32) !void {
+    const plain = try served(pack, &.{prompt}, false, false);
+    defer freeServed(plain);
+    try t.expectEqualSlices(u32, plain.replies[0].?, got orelse return error.TestRequestFailed);
+}
+
+test "Qwen4 MTP drafter: a fresh 2048-token prompt at 4 streams goes through 128-row head passes, replies equal plain" {
+    var pack = try Pack.openWith("\"mtp_num_hidden_layers\": 1", true, &device);
+    defer pack.close();
+    var buf: [2048]u32 = undefined;
+    const prompt = promptOf(&buf, 2048);
+    const x = try served(&pack, &.{prompt}, true, false);
+    defer freeServed(x);
+    try expectPlain(&pack, prompt, x.replies[0]);
+    try t.expectEqual(@as(usize, 128), x.most_rows); // fc_hidden's 512 rows went in 128-row slices
+    try t.expect(x.passes <= (2047 + 127) / 128 + 1);
+}
+
+test "Qwen4 MTP drafter: one slot serves a short prompt after a long one, then both again; replies equal plain" {
+    var pack = try Pack.openWith("\"mtp_num_hidden_layers\": 1", true, &device);
+    defer pack.close();
+    var long: [2048]u32 = undefined;
+    var short: [42]u32 = undefined;
+    const prompts = [_][]const u32{ promptOf(&long, 2048), promptOf(&short, 42), promptOf(&long, 2048), promptOf(&short, 42) };
+    const x = try served(&pack, &prompts, true, false);
+    defer freeServed(x);
+    for (prompts, x.replies) |prompt, r| try expectPlain(&pack, prompt, r);
+}
+
+test "Qwen4 MTP drafter: after a request fails in a head pass, the next ones on its slot serve and equal plain" {
+    var pack = try Pack.openWith("\"mtp_num_hidden_layers\": 1", true, &device);
+    defer pack.close();
+    var long: [2048]u32 = undefined;
+    var short: [42]u32 = undefined;
+    const prompts = [_][]const u32{ promptOf(&long, 2048), promptOf(&short, 42), promptOf(&long, 2048) };
+    const x = try served(&pack, &prompts, true, true);
+    defer freeServed(x);
+    try t.expect(x.replies[0] == null);
+    for (prompts[1..], x.replies[1..3]) |prompt, r| try expectPlain(&pack, prompt, r);
+}
+
+test "Qwen4 projection: rows past the kernel's 128 go in row slices; a shape no kernel takes is refused by name" {
+    var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
+    defer pack.close();
+    var p: cfg.Problem = .{};
+    var b: support.B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 64, .window = 8, .streams = 1, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    defer e.close() catch unreachable;
+    var sc: @import("arena.zig").Arena(support.B) = .{ .backend = &b, .buffer = try b.allocate(1 << 22), .capacity = 1 << 22 };
+    defer b.release(sc.buffer);
+    var o: @import("gpu_ops.zig").Ops(support.G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &sc, .host = a, .problem = &p };
+    const w = e.model.head;
+    const x = try sc.take(300, @intCast(w.params.k), .bf16);
+    e.gpu.project_rows = 0;
+    const before = e.gpu.projects;
+    const y = try o.project(w, x);
+    try t.expectEqual(@as(usize, 300), y.rows);
+    try t.expectEqual(@as(usize, 3), e.gpu.projects - before); // 128 + 128 + 44
+    try t.expectEqual(@as(usize, 128), e.gpu.project_rows);
+    var empty = x;
+    empty.rows = 0;
+    try t.expectError(error.Qwen4ProjectionShape, o.project(w, empty));
+    try t.expect(std.mem.startsWith(u8, p.name(), "projection of 0 rows x "));
 }

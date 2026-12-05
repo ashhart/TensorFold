@@ -13,9 +13,11 @@ pub const Params = extern struct {
     reserved1: c_int = 0,
     global_scale: f32 = 1,
 };
+/// The most rows one call takes; rows are independent, so a caller with more slices them.
+pub const max_rows = 128;
 pub const Sizes = struct { x: usize, weight: usize, scales: usize, biases: usize, out: usize };
 pub fn validate(p: Params) !Sizes {
-    if (p.rows < 1 or p.rows > 128 or p.n < 1 or p.k < 1 or p.reserved0 != 0 or p.reserved1 != 0) return error.WeightOnlyShape;
+    if (p.rows < 1 or p.rows > max_rows or p.n < 1 or p.k < 1 or p.reserved0 != 0 or p.reserved1 != 0) return error.WeightOnlyShape;
     if (!std.math.isFinite(p.global_scale)) return error.WeightOnlyScale;
     switch (p.format) {
         .mlx4, .mlx8 => if ((p.group != 32 and p.group != 64 and p.group != 128) or @mod(p.k, p.group) != 0) return error.WeightOnlyGroup,
