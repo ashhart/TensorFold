@@ -46,7 +46,8 @@ records, indices, checksums and error tables cannot be healed. Base files remain
 `node.slices` reads standalone and bundled packed TP slices. It checks cyclic `(U*expert + unit + layer) % TP`
 ownership, per-layer expert counts, store sizes, codebook ids, projection bounds and unit checksums. A standalone
 slice can take healed side vectors after its original unit verifies. A bundled slice retains its manifest's
-identity and tensor namespace.
+identity and tensor namespace. Use its `Layer.healedUnit` with the original base index: it checks original
+offsets, checksums, signs and side vectors before accepting the bundled healed vectors.
 
 ## Release coverage
 
