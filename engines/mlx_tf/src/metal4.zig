@@ -431,7 +431,7 @@ pub const Context = struct {
             return;
         }
         if (self.waited_tick == self.tick) return;
-        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, @as(u64, 30_000) });
+        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, @as(u64, 300_000) });
         if (!ok) return error.GpuTimeout;
         self.waited_tick = self.tick;
     }
