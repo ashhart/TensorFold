@@ -50,8 +50,11 @@ const Tensor = Arena.Tensor;
 pub const G = struct {
     pub const Storage = B;
     pub const kind: @import("native_admission.zig").Backend = if (@hasDecl(@import("root"), "metal_prefill_widths")) .metal else .cuda;
+    pub const projection_rows = @import("core").weight_only.max_rows;
     b: *B,
     project_rows: usize = 0,
+    projects: usize = 0,
+    fail_rows: usize = 0, // the first projection of at least this many rows fails (0: none)
     begins: usize = 0,
     submits: usize = 0,
     ops: usize = 0,
@@ -102,6 +105,15 @@ pub const G = struct {
     pub fn project(g: *G, w: Model.Matrix, x: Tensor, y: Tensor) !void {
         try t.expectEqual(@as(usize, @intCast(w.params.k)), x.width);
         try t.expectEqual(x.rows, y.rows);
+        if (x.rows < 1 or x.rows > projection_rows) { // the kernel's own check
+            std.debug.print("WeightOnlyShape: {d} rows x {d} into {d}\n", .{ x.rows, x.width, w.params.n });
+            return error.WeightOnlyShape;
+        }
+        g.projects += 1;
+        if (g.fail_rows != 0 and x.rows >= g.fail_rows) {
+            g.fail_rows = 0;
+            return error.PlantedProjection;
+        }
         g.project_rows = @max(g.project_rows, x.rows);
         g.op(1);
         try zero(y);
