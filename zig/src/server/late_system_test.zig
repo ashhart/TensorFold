@@ -145,7 +145,7 @@ pub fn exchange(srv: *server.Server, path: []const u8, body: []const u8) !Reply 
     return exchangeAs(srv, "POST", path, body);
 }
 
-fn exchangeAs(srv: *server.Server, method: []const u8, path: []const u8, body: []const u8) !Reply {
+pub fn exchangeAs(srv: *server.Server, method: []const u8, path: []const u8, body: []const u8) !Reply {
     return exchangeFrom(srv, method, path, body, "test");
 }
 
