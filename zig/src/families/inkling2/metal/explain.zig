@@ -84,7 +84,7 @@ pub fn expert(format: Precision, rows: usize, mma_loaded: bool, on: bool, writer
         .tfq5 => .tfq5,
         .tfq3 => .tfq3,
         .nvfp4, .mxfp8 => if (mma_loaded and rows >= 16) .mma else if (rows >= 2) .grouped else .scalar,
-        .exl3 => .scalar, // The existing loader rejects EXL3 before this selector is useful.
+        .exl3, .tfq6 => .scalar, // The existing loaders reject EXL3 and TFP6 before this selector is useful.
     };
     const key: core.Key = .{ .group = .inkling_metal_experts, .shape = .{
         .rows = core.rowClass(rows),

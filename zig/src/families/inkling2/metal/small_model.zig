@@ -16,6 +16,8 @@ const glue = @import("glue.zig");
 const dense_file = @import("dense.zig");
 const small_ops = @import("small_ops.zig");
 const small_state = @import("small_state.zig");
+const small_tfq6 = @import("small_tfq6.zig");
+const shards = @import("core").checkpoint_host;
 
 pub const Tensor = ck.Tensor;
 pub const DynamicConv = struct { static_w: Tensor, projection: Tensor };
@@ -368,6 +370,7 @@ pub const Model = struct {
     weights: Weights,
     weight_plan: layer_plan.Plan,
     expert_buffers: std.ArrayList(mtl.Buffer) = .empty,
+    tfq6: ?small_tfq6.Experts = null,
     pipes: Pipelines,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
@@ -391,12 +394,14 @@ pub const Model = struct {
     }
 
     fn loadDir(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, strict_small: bool) !*Model {
+        if (small_tfq6.hasFirst(gpa, io, dir)) return loadDirTfq6(gpa, io, dir);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.gpa = gpa;
         m.expert_buffers = .empty;
+        m.tfq6 = null;
 
         const single_manifest = try std.fs.path.join(gpa, &.{ dir, "experts", "checkpoint.json" });
         defer gpa.free(single_manifest);
@@ -548,9 +553,73 @@ pub const Model = struct {
         return m;
     }
 
+    /// TFP6 packs carry moe_L*.tffp6 routed-expert shards next to the dense safetensors.
+    /// They have no EXL3 manifest; the expert geometry comes from each shard's sidecar.
+    fn loadDirTfq6(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        const m = try gpa.create(Model);
+        errdefer gpa.destroy(m);
+        m.gpa = gpa;
+        m.expert_buffers = .empty;
+        m.tfq6 = null;
+
+        const flat_cfg = try std.fs.path.join(gpa, &.{ dir, "config.json" });
+        defer gpa.free(flat_cfg);
+        const aux_cfg = try std.fs.path.join(gpa, &.{ dir, "auxiliary", "config.json" });
+        defer gpa.free(aux_cfg);
+        const cfg_path = if (try fileExists(io, flat_cfg)) flat_cfg else aux_cfg;
+        const cfg_text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(1 << 24));
+        defer gpa.free(cfg_text);
+        var why: cfg.Why = .{};
+        m.config = cfg.parse(gpa, cfg_text, &why) catch |err| {
+            logWhy(&why);
+            return err;
+        };
+        if (m.config.quant != .tfq6) return error.UnsupportedQuant;
+        if (m.config.text.loop != null) return error.NotInkling2Small;
+        const ct = m.config.text;
+        if (ct.hidden != small_state.hidden or ct.experts != small_state.expert_count or
+            ct.expert_inter != small_state.intermediate or ct.layers == 0 or
+            ct.layers > small_state.layer_slots or ct.local.q != small_state.heads or
+            ct.local.kv != small_state.kv_heads or ct.global.q != small_state.heads or
+            ct.global.kv != small_state.kv_heads) return error.UnsupportedInkling2Geometry;
+        var precs: [small_state.layer_slots]layer_plan.Precision = @splat(.tfq6);
+        m.weight_plan = try layer_plan.build(&m.config.text, precs[0..ct.layers]);
+
+        m.device = try mtl.Device.init();
+        errdefer m.device.deinit();
+        m.queue = try m.device.queue();
+        errdefer m.queue.deinit();
+        m.checkpoint = ck.Checkpoint.init(gpa);
+        errdefer m.checkpoint.deinit();
+
+        const files = try shards.shardFiles(gpa, io, dir);
+        defer shards.freeShardFiles(gpa, files);
+        if (files.len == 0) return error.MissingDenseWeights;
+        for (files) |path| try m.checkpoint.addFileSelected(m.device, path, "", "model.llm.");
+
+        m.weights = try loadDenseWeights(gpa, &m.checkpoint, &m.config, &m.weight_plan);
+        errdefer {
+            gpa.free(m.weights.attn_queries);
+            gpa.free(m.weights.mlp_queries);
+            gpa.free(m.weights.layers);
+        }
+
+        m.tfq6 = try small_tfq6.Experts.load(gpa, io, m.device, dir, ct.layers, small_state.max_rows, m.config.text.gate_cap, m.config.text.up_cap);
+        errdefer if (m.tfq6) |*t| t.deinit(gpa);
+
+        m.pipes = try Pipelines.load(gpa, m.device);
+        return m;
+    }
+
     pub fn residentBytes(m: *const Model) u64 {
         var total: u64 = m.checkpoint.residentBytes();
+        if (m.tfq6) |*t| for (t.layers) |*l| {
+            total += l.residentBytes();
+        };
         for (m.expert_buffers.items) |b| total += b.length();
+        if (m.tfq6 != null) return total;
         for (m.weights.layers) |lw| {
             total += lw.experts.w13_descs.length();
             total += lw.experts.w2_descs.length();
@@ -560,7 +629,7 @@ pub const Model = struct {
 
     pub fn deinit(m: *Model) void {
         m.pipes.deinit();
-        for (m.weights.layers) |*lw| {
+        if (m.tfq6) |*t| t.deinit(m.gpa) else for (m.weights.layers) |*lw| {
             lw.experts.w13_descs.deinit();
             lw.experts.w2_descs.deinit();
             m.gpa.free(lw.experts.shard_ids);
