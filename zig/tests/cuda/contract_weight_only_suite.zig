@@ -63,7 +63,7 @@ pub const Suite = struct {
         self.qsa_attn_suite = attention;
     }
     pub fn openImages(self: *Suite, a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, projection: []const u8, activation: []const u8, out: *std.ArrayList(core.contract.gates.Kernel)) !void {
-        var weights = try probes.Kernels.load(gpu.d, projection, true);
+        var weights = try probes.Kernels.loadWithOptions(gpu.d, projection, true, .{ .fast = true });
         errdefer weights.close(stream) catch {};
         var gates = try hc.Kernels.load(gpu.d, activation, true);
         errdefer gates.close(stream) catch {};
