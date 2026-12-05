@@ -27,6 +27,8 @@ pub const Request = struct {
     /// Tokens that end the reply as ``stop`` (the token is delivered); empty when the request ignores EOS.
     eos: []const u32 = &.{},
     stop: ?Stop = null,
+    /// Optional text codec for shadow suffix copies (null: raw token suffix lookup only).
+    copy_codec: ?lanes.proposer.TextCodec = null,
     /// false: one token a round and no drafts, the serial reference drafted replies must equal.
     drafts: bool = true,
     /// Background work yields to foreground arrivals.

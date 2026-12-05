@@ -289,6 +289,7 @@ pub const HfText = struct {
             .template_source = sourceFn,
             .special = specialFn,
             .token_bytes = tokenBytesFn,
+            .token_piece = tokenPieceFn,
             .encode_plain = encodePlainFn,
             .encode_masked = encodeMaskedFn,
         } };
@@ -351,6 +352,9 @@ pub const HfText = struct {
 
     fn tokenBytesFn(ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 {
         return self(ctx).tok.tokenBytes(a, id) catch |e| if (e == error.OutOfMemory) error.OutOfMemory else null;
+    }
+    fn tokenPieceFn(ctx: *anyopaque, id: u32) ?[]const u8 {
+        return self(ctx).tok.id_to_token.get(id);
     }
 
     fn vocabFn(ctx: *anyopaque) u32 {
