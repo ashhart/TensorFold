@@ -1,5 +1,6 @@
 //! ERNIE 5.5's router (vLLM-ERNIE's ernie5_5_routing): two sigmoid scores, the top k of score + bias, weights scaled.
 const std = @import("std");
+const Config = @import("config.zig").Config;
 
 /// The released router: 512 experts, each scored from two logits (gate.weight's row, then weight_1's), top 10.
 pub const experts = 512;
@@ -14,6 +15,20 @@ pub const Shape = struct { rows: usize, k: usize = topk, ls: usize = 2 * experts
 pub fn check(sh: Shape) error{RouteShape}!void {
     if (sh.k == 0 or sh.k > most_topk or sh.ls < 2 * experts) return error.RouteShape;
     if (sh.rows > std.math.maxInt(i32)) return error.RouteShape;
+}
+
+/// The router call for a model's n rows: the config's top k, logit rows both of its routers wide.
+pub fn of(c: *const Config, rows: usize) Shape {
+    return .{ .rows = rows, .k = c.moe.topk, .ls = 2 * @as(usize, c.moe.experts) };
+}
+
+/// A model's router shape before allocation: null if dense-only, RouteShape unless 512 experts and top k 1..most_topk.
+pub fn admit(c: *const Config, rows: usize) error{RouteShape}!?Shape {
+    if (c.layers <= c.moe.dense_layers) return null;
+    if (c.moe.experts != experts) return error.RouteShape;
+    const sh = of(c, rows);
+    try check(sh);
+    return sh;
 }
 
 pub fn sigmoid(v: f64) f64 {

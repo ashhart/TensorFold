@@ -170,6 +170,7 @@ pub const Model = struct {
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const weights.Weights, k: *const Kernels, rows: usize, positions: u32, split: bool) !Model {
         const c = &w.config;
+        _ = try moe_cuda.route.admit(c, rows); // the router kernel's 512 experts and top k, before any allocation
         var m: Model = .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .plan = plan.build(c), .rows = rows, .store = .{ .positions = positions }, .split = split };
         errdefer m.deinit();
         if (w.layers.len != c.layers) return error.LayersCapped;
