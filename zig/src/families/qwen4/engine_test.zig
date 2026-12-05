@@ -10,6 +10,7 @@ pub const B = struct {
     allocs: usize = 0,
     fail_drain: bool = false,
     fail_alloc: usize = 0, // tests: the allocation that would be number `fail_alloc` fails (0: none)
+    copies: usize = 0,
     writes: usize = 0,
     mapped_bytes: usize = 0,
     maps: usize = 0,
@@ -48,7 +49,8 @@ pub const B = struct {
     pub fn zero(_: *B, to: Buffer, off: usize, n: usize) !void {
         @memset(to[off..][0..n], 0);
     }
-    pub fn copy(_: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
+    pub fn copy(b: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
+        b.copies += 1;
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
     pub fn read(_: *B, from: Buffer, off: usize, out: []u8) !void {
