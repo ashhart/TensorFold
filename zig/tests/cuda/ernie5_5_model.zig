@@ -75,8 +75,7 @@ fn same(x: []const f32, y: []const f32) bool {
     return std.mem.eql(u8, std.mem.sliceAsBytes(x), std.mem.sliceAsBytes(y));
 }
 
-/// Two streams' prompts fed `rows` at a time by turns, then their greedy draws by turns: each stream's run. The
-/// model's logits are its last fed row's, so a stream's are read right after its own feed.
+/// Two streams fed and drawn by turns; the logits are the last fed row's, so each is read right after its own feed.
 fn byTurns(a: std.mem.Allocator, m: *ernie.model.Model, ids: [2][]const u32, count: usize) ![2]Run {
     var st: [2]ernie.model.Stream = undefined;
     st[0] = try m.open();
@@ -158,8 +157,7 @@ pub fn run(gpu: check.Gpu) !void {
     @memcpy(taught_ids[0..prompt_len], ids);
     @memcpy(taught_ids[prompt_len..], whole.tokens[0..taught]);
     const tail = try generate(a, &m, taught_ids, &.{}, drawn - taught);
-    // on the pool: whole and in chunks on shuffled pages; two streams by turns (the second's prompt the first's
-    // reversed) against each alone; a third stream refused while the two hold their pages; the pool idle after
+    // on shuffled pool pages: whole, in chunks, two streams by turns (the second reversed), a third refused, then idle
     mp.shufflePages(1);
     const scattered = blk: {
         var st = try mp.open();

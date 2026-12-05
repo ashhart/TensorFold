@@ -9,8 +9,7 @@ const hh = ernie.hca_cuda.hca;
 /// The gate's device inputs the forward reads: h and YaRN's frequencies; its list width and chunks.
 pub const Inputs = struct { h: u64, freq: u64, rows: usize, w: usize, nch: usize };
 
-/// Rows `cuts` at a time from position 0, each call on fresh state with rings as wide as its widest call: bf16
-/// outputs that differ from `want`.
+/// Rows `cuts` at a time from 0 on fresh state, rings as wide as the widest call: bf16 outputs that differ from want.
 fn run(rig: *rig_.Rig, a: std.mem.Allocator, k: ernie.forward.Kernels, c: *const ernie.config.Config, w: *const ernie.weights.Hca, in: Inputs, posv: u64, cuts: []const usize, want: []const u8) !usize {
     const t = in.rows;
     const hd: usize = c.hca.head_dim;
@@ -67,8 +66,7 @@ fn run(rig: *rig_.Rig, a: std.mem.Allocator, k: ernie.forward.Kernels, c: *const
     return differ;
 }
 
-/// The forward whole, in chunks across both block ends, row by row (rings of 128) and 60 rows at a time (rings of 187
-/// and 256 rows, its last call wrapping the compressor's): each bf16 output against the pass's `want`.
+/// The forward whole, in chunks, row by row (rings of 128) and 60 rows at a time (187 and 256, wrapping): against want.
 pub fn compare(rig: *rig_.Rig, a: std.mem.Allocator, k: ernie.forward.Kernels, w: *const ernie.weights.Hca, in: Inputs, want: []const u8) ![4]usize {
     var p: ernie.config.Problem = .{};
     const c = try ernie.config.parse(a, ernie.load.config_edit.release_json, &p);
