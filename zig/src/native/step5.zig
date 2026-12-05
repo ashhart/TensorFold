@@ -6,6 +6,7 @@ const tf = @import("tensorfold");
 const s5 = tf.step5;
 const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
+const verifySharedFlag = @import("step5_verify_flag.zig").verifySharedFlag;
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -78,7 +79,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.io = io;
     h.model = model;
     h.resident = null;
-    h.metal = try s5.backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = @max(o.lanes, 1), .budget = budget });
+    const verify_shared = verifySharedFlag(gpa, h, model, @import("sys").environment.rawText("TF_STEP5_VERIFY_SHARED"), problem) orelse return null;
+    h.metal = try s5.backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = @max(o.lanes, 1), .budget = budget, .verify_shared = verify_shared });
     errdefer h.metal.deinit();
     try h.metal.warm();
     h.config = try lanes.Config.init(gpa, h.metal.facts(), s5.state.window_rows, s5.state.window_rows - 1);
