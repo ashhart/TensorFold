@@ -219,3 +219,12 @@ fn textDigest(io: std.Io, dir: []const u8, stop: *const parts.Stop) ![32]u8 {
     defer text.deinit();
     return text.digest(io, stop);
 }
+
+test "spill age storage flags: the default is accepted and an explicit override names the age flag" {
+    for ([_]f64{ 0, 0.5, 1, 8 }) |days| {
+        const flag = witness.excluded(.{ .spill_max_age_days = days }) orelse return error.TestExpectedEqual;
+        try std.testing.expectEqualStrings("--spill-max-age", flag);
+    }
+    try std.testing.expectEqual(@as(?[]const u8, null), witness.excluded(.{}));
+    try std.testing.expectEqual(@as(?[]const u8, null), witness.excluded(.{ .spill_max_age_days = 7 }));
+}

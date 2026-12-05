@@ -41,6 +41,7 @@ pub fn excluded(args: cli.Args) ?[]const u8 {
         .{ "--learn-conversations", args.learn_conversations },
         .{ "--learn", args.learn },
         .{ "--spill-gib", (args.spill_gib orelse 0) > 0 },
+        .{ "--spill-max-age", args.spill_max_age_days != 7 },
         .{ "--compact-at", args.compact_auto or args.compact_fraction != null },
         .{ "--compact-memory", args.compact_memory != null },
         .{ "--cortheon", args.cortheon },

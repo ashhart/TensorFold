@@ -160,6 +160,7 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-responses-background-host", "Background response completion, cancellation and ownership without sockets").dependOn(&background.step);
     const environment = b.step("test-environment-report-host", "Named environment discovery, new registry rows and startup reporting");
     environment.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "capability audit: environment", "stable profile:", "profile line:" } })).step);
+    b.step("test-spill-age-flags-host", "Retention flag admission and existing day-to-second parsing without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "spill age storage flags:", "--spill-max-age bounds" } })).step);
     const logprobs = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "logprobs_test", "kept_probs", "logprob combinations:", "completions echo:" } }));
     b.step("test-logprob-offers-host", "Logprob and kept-set refusals, entries across reply channels, and echo").dependOn(&logprobs.step);
     const limits = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"limit pins:"} }));
