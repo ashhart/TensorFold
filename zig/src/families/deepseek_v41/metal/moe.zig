@@ -25,6 +25,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, j: 
 /// The same for a block of another shape (a DSpark stage); `fin`: hc mixes whose sums ran beside the first wave.
 pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, sh: Shape, j: Join, fin: ?f.Mix) !void {
     const c = x.c;
+    if (sh.plan != null) try checkPlanTopk(sh.topk, c.topk);
     const s = x.s;
     const gp = &x.p.glue;
     const R = x.rows;
@@ -99,4 +100,26 @@ fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, in: c
         }
     };
     try x.projBatch(e, in, w1, s.sg, false, .{ .n = 2, .ws = d.of(w1.w, w3.w), .ss = d.of(w1.s, w3.s), .ys = d.of(s.sg, s.su) });
+}
+
+/// The fused route kernels are compiled with TF_DSV41_TOPK equal to the config's topk.
+pub fn checkPlanTopk(topk: u32, compiled_topk: u32) !void {
+    if (topk > compiled_topk) return error.BadRouteTopk;
+}
+
+test "fused route accepts the published Flash topk and refuses a larger count" {
+    const Config = @import("dsv41").config.Config;
+    const c: Config = .{};
+    try std.testing.expectEqual(@as(u32, 6), c.topk);
+    try checkPlanTopk(c.topk, c.topk);
+    try checkPlanTopk(c.dspark_topk, c.topk);
+    try std.testing.expectError(error.BadRouteTopk, checkPlanTopk(c.topk + 1, c.topk));
+    var x: Ctx = undefined;
+    x.c = &c;
+    try std.testing.expectError(error.BadRouteTopk, encodeWith(&x, undefined, undefined, .{
+        .experts = c.experts,
+        .topk = c.topk + 1,
+        .route = undefined,
+        .plan = .{ .id = @ptrFromInt(1) },
+    }, undefined, null));
 }
