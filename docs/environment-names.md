@@ -903,6 +903,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
+| `TF_X3_COPY_CAP` | release, tool, test | other |
 | `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |
 | `USERPROFILE` | release, tool, test | writes-content, loads |
