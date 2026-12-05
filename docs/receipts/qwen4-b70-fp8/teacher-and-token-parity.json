@@ -87,5 +87,49 @@
     "raw": 7,
     "chat": 3
   },
-  "official_accelerated_dynamic_fp8": "pending"
+  "official_accelerated_dynamic_fp8": {
+    "rows": 45,
+    "top1_equal": 41,
+    "misses": [
+      {
+        "step": 19,
+        "native_top": 8882,
+        "reference_top": 524,
+        "native_runner_up": 524,
+        "reference_runner_up": 8882,
+        "native_margin": 0.5,
+        "reference_margin": 0.125
+      },
+      {
+        "step": 33,
+        "native_top": 2624,
+        "reference_top": 12771,
+        "native_runner_up": 12771,
+        "reference_runner_up": 2624,
+        "native_margin": 0.125,
+        "reference_margin": 0.125
+      },
+      {
+        "step": 35,
+        "native_top": 1061,
+        "reference_top": 8618,
+        "native_runner_up": 8618,
+        "reference_runner_up": 1061,
+        "native_margin": 0.375,
+        "reference_margin": 0.125
+      },
+      {
+        "step": 44,
+        "native_top": 11,
+        "reference_top": 13,
+        "native_runner_up": 13,
+        "reference_runner_up": 11,
+        "native_margin": 0.125,
+        "reference_margin": 0.125
+      }
+    ],
+    "mean_abs_label_logit_gap": 0.25833333333333336,
+    "max_abs_label_logit_gap": 1.0,
+    "measured_rows": "transformers-xpu.json"
+  }
 }
