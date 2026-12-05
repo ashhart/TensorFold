@@ -25,6 +25,13 @@ pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Modu
     return .{ .pkg = pkg, .host = host };
 }
 
+fn publishedFixtures(b: *std.Build, pkg: *std.Build.Module) void {
+    pkg.addImport("dsv41_published", b.createModule(.{
+        .root_source_file = b.path("zig/tests/fixtures/dsv41_published.zig"),
+        .target = b.graph.host,
+    }));
+}
+
 /// The native server's engine over the package: metal/entry.zig, the family's own serving modules beside it.
 pub fn engine(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const p = package(b, metal, sources, optimize);
@@ -51,6 +58,7 @@ pub fn hostSteps(b: *std.Build) void {
     const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
     const p = package(b, metal, sources, .Debug);
+    publishedFixtures(b, p.pkg);
     const x3_host = b.createModule(.{
         .root_source_file = b.path("zig/src/dsv41_exl3_experts_host_test.zig"),
         .target = b.graph.host,
@@ -67,6 +75,7 @@ pub fn hostSteps(b: *std.Build) void {
 /// `test-dsv41-metal`: package, layer and forward checks on this GPU; `test-dsv41-metal-real`: a TF_DSV41_REAL layer.
 pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module, test_step: *std.Build.Step) void {
     const p = package(b, metal, sources, .Debug);
+    publishedFixtures(b, p.pkg);
     const tests = b.createModule(.{
         .root_source_file = b.path("zig/tests/dsv41_metal/layer_test.zig"),
         .target = b.graph.host,
@@ -78,6 +87,11 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const pkg_run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg }));
     test_step.dependOn(&pkg_run.step);
     b.step("test-dsv41-metal-host", "DeepSeek-V4.1 Metal: the package's host checks alone, no device run").dependOn(&pkg_run.step);
+    const published = b.addRunArtifact(b.addTest(.{
+        .root_module = p.pkg,
+        .filters = &.{"published admission:"},
+    }));
+    b.step("test-dsv41-published-host", "Published EXL3/FP8 metadata admission and varied refusals").dependOn(&published.step);
     const step = b.step("test-dsv41-metal", "DeepSeek-V4.1 Metal layer and forward: float64 stages, rows at once == one at a time");
     // serve_lanes over the CPU twin, checked here so no CUDA step has to depend on the neutral served engine
     const lanes_test = b.createModule(.{

@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const host = @import("dsv41");
 const weights = @import("weights.zig");
 const dspark_head = @import("dspark_head.zig");
+const admission = @import("load_admission.zig");
 
 const Config = host.config.Config;
 const Pack = host.pack.Pack;
@@ -96,7 +97,7 @@ fn readConf(a: std.mem.Allocator, io: std.Io, pack: *const Pack, name: []const u
 pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, pack: *const Pack, c: *const Config) !Weights {
     if (c.mtp_layers == 0 or c.dspark_targets.len == 0) return error.NoDspark;
     // the DSpark stages run the FP8 kernels; an EXL3 pack's trellis blocks are refused, not read as FP8
-    if (c.format == .exl3) return error.DsparkOnExl3;
+    try admission.checkDrafts(c, true);
     var w: Weights = undefined;
     w.a = a;
     w.stages = try a.alloc(weights.Layer, c.mtp_layers);
