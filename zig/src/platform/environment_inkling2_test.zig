@@ -1,4 +1,4 @@
-//! Validation tests for the 22 Inkling 2 Mini Metal EXL3 environment rules.
+//! Validation tests for Inkling 2 Mini CUDA and Metal environment rules.
 const std = @import("std");
 const e = @import("environment.zig");
 const ink_rules = @import("environment_inkling2_rules.zig");
@@ -15,7 +15,7 @@ const Env = struct {
 };
 
 test "environment: Inkling 2 Mini Metal EXL3 registers 22 metal-scoped rules with strict refusals" {
-    const rules = ink_rules.rules(e.Rule);
+    const rules = ink_rules.metalRules(e.Rule);
     try t.expectEqual(@as(usize, 22), rules.len);
     for (rules) |r| {
         try t.expectEqual(e.Scope.metal, r.scope);
@@ -37,6 +37,18 @@ test "environment: Inkling 2 Mini Metal EXL3 registers 22 metal-scoped rules wit
         }
         try t.expect((try e.refusal(a, Env{ .name = r.name, .raw = null }, .{ .metal = true })) == null);
     }
+}
+
+test "environment: CUDA static graph replay is opt-in and rejects malformed values" {
+    const name = "TF_INKLING2_STATIC_GRAPH";
+    try t.expectEqual(false, try e.value(bool, name, null, false));
+    try t.expectEqual(false, try e.value(bool, name, "0", false));
+    try t.expectEqual(true, try e.value(bool, name, "1", false));
+    const bad = Env{ .name = name, .raw = "2" };
+    try t.expect((try e.refusal(a, bad, .{ .metal = true })) == null);
+    const why = (try e.refusal(a, bad, .{ .cuda = true })).?;
+    defer a.free(why);
+    try t.expect(std.mem.indexOf(u8, why, name) != null);
 }
 
 test "environment: Inkling 2 Mini flag switches accept 0 or 1 and reject invalid values" {

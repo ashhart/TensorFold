@@ -75,9 +75,18 @@ pub fn runPrepared(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame
     const graphs = @import("loop_graphs.zig");
     var body = Body{ .m = m, .k = k, .f = f, .head0 = head0, .heads = heads, .record = record };
     const key = graphs.keyOf(f.parts[0..f.streams], head0, heads, record, m.s.taps != 0, m.taps != 0);
-    const fp = cuda.graph_cache.fingerprintOf(&.{ m.caches.ptr, m.s.ids, m.s.partial_a, m.s.taps, m.taps, @intFromPtr(k), @intFromPtr(m.w) });
+    var fp = cuda.graph_cache.fingerprintOf(&.{ m.caches.ptr, m.s.ids, m.s.partial_a, m.s.taps, m.taps, @intFromPtr(k), @intFromPtr(m.w) });
+    if (key != null and try m.graphs.staticReplay()) {
+        // The fingerprint covers the whole cache, including idle slots whose graphs can replay later.
+        fp = std.hash.Wyhash.hash(fp, std.mem.asBytes(&m.s));
+        for (m.slots[0..m.n_slots]) |*slot| {
+            fp = std.hash.Wyhash.hash(fp, std.mem.asBytes(&[3]u64{ slot.sites.ptr, slot.backup.ptr, slot.hist.ptr }));
+        }
+    }
     const supported = k.tfq3 == null and k.tfq5 == null;
     try m.graphs.run(m.gpa, m.d, s, if (supported) key else null, fp, .{ .ctx = &body, .run = Body.run });
+    // A replay does not execute the host body that marks rewind state.
+    for (f.parts[0..f.streams]) |p| m.recorded[p.slot] = record;
 }
 
 const Body = struct {
