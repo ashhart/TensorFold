@@ -34,6 +34,7 @@ pub fn split(rows: usize, s: usize) ?usize {
 
 /// 128 output columns over `blocks` input blocks of 128; block b's 64 tiles start at byte bases[base + b].
 pub const Job = extern struct {
+    /// Legacy mcg K2/K3/K4, or Trellis.gpuTag() carrying the codebook and twice the width.
     k: u32,
     blocks: u32,
     base: u32,
