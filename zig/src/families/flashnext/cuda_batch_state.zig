@@ -8,6 +8,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const gdn = @import("cuda_gdn.zig").NS(S);
         const ple = @import("cuda_ple.zig").NS(S);
         const wt = @import("cuda_prompt_wt.zig").NS(S);
+        const gather_lanes = @import("cuda_ple_gather_lanes.zig").NS(S);
         const tk = @import("cuda_tile_kernels.zig");
         const load = @import("cuda_prompt_load.zig").NS(S);
         const shared = @import("cuda_batch_side.zig").NS(S);
@@ -574,7 +575,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             lanes: []const Lane = &.{},
 
             pub fn main(g: *Gather) void {
-                @import("cuda_batch_gather.zig").NS(S).main(g);
+                const t0 = std.Io.Clock.awake.now(g.io).toNanoseconds();
+                defer g.ns = std.Io.Clock.awake.now(g.io).toNanoseconds() - t0;
+                if (g.lanes.len == 0) {
+                    g.ngram.rows(g.history, g.ids, g.emb, g.xs) catch |err| {
+                        g.failed = err;
+                    };
+                    return;
+                }
+                if (gather_lanes.early(g)) return;
+                var row0: usize = 0;
+                for (g.lanes) |l| {
+                    g.ngram.rows(l.seq.history[0..], g.ids[row0..][0..l.rows], g.emb[row0 * dims ..][0 .. l.rows * dims], g.xs[row0 * (dims / 32) ..][0 .. l.rows * (dims / 32)]) catch |err| {
+                        g.failed = err;
+                        return;
+                    };
+                    row0 += l.rows;
+                }
             }
         };
 

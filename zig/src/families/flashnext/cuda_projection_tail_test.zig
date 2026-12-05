@@ -127,7 +127,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(nt * k * 2, tail.len);
             try std.testing.expectEqualSlices(u8, m.tail[0], tail[0 .. rows[2] * k * 2]);
             try std.testing.expectEqualSlices(u8, m.tail[1], tail[rows[2] * k * 2 ..]);
-            // the load's own plane builder at the checkpoint's rows: accepted, and past the head zero codes and scale one
+            // plane builder at checkpoint rows: accepted, with zero codes and unit scale past the head
             var planes = try projection.fp8gPlanes(a, head.codes, head.sinv, head.n, k, nt);
             defer planes.deinit(a);
             try std.testing.expectEqual(cuda.fp8.padded(n) * k, planes.codes.len);

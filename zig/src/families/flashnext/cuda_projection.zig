@@ -31,6 +31,12 @@ pub const Projection = struct {
         return if (self.native) |nw| nw.n == 0 else false;
     }
 
+    /// BF16 tail carried beside a block-FP8 `native` (checks `native` first, like `isSplitParts`).
+    pub fn tailPart(self: Projection) ?Tail {
+        const nw = self.native orelse return null;
+        return if (nw.mode == .fp8g) self.tail else null;
+    }
+
     pub fn isNative(self: Projection) bool {
         return self.native != null or self.affine8 != null;
     }
@@ -39,7 +45,7 @@ pub const Projection = struct {
         self.w.free();
         self.s.free();
         self.b.free();
-        if (self.tail_w) |*tw| tw.free();
+        if (self.native) |nw| if (nw.mode == .fp8g) if (self.tail_w) |*tw| tw.free();
         if (self.isSplitParts()) {
             for (self.parts[0..self.parts_len]) |*part| {
                 part.w.free();

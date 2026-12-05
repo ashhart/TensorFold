@@ -9,7 +9,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const projection = @import("cuda_projection.zig");
 
-        /// Block-FP8 (e4m3 weight, fp32 weight_scale_inv per 128x128 block) parts of one projection, rows stacked in order.
+        /// Block-FP8 (e4m3 weight, fp32 weight_scale_inv per 128x128 block) parts of a projection, stacked.
         pub const Block8 = struct {
             n: usize,
             k: usize,
@@ -23,7 +23,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// Whether `{prefix}.weight_scale_inv` is there: the one tensor a block-FP8 projection carries and the rest do not.
+        /// Whether `{prefix}.weight_scale_inv` is present: unique to block-FP8 projections.
         pub fn isBlock8(store: anytype, prefix: []const u8) bool {
             var buf: [512]u8 = undefined;
             return store.has(std.fmt.bufPrint(&buf, "{s}.weight_scale_inv", .{prefix}) catch return false);
@@ -37,7 +37,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return heads;
         }
 
-        /// A projection's leading block-FP8 parts: e4m3 codes [n, k] and fp32 scales [n / 128, k / 128], stacked in order.
+        /// Leading block-FP8 parts: e4m3 codes [n, k] and fp32 scales [n / 128, k / 128], stacked in order.
         pub fn readBlock8(a: std.mem.Allocator, store: anytype, prefix: []const u8, names: []const []const u8, why: ?*core.modelopt.Why) !Block8 {
             var buf: [512]u8 = undefined;
             var n: usize = 0;
@@ -67,7 +67,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{ .n = n, .k = k, .codes = codes, .sinv = sinv };
         }
 
-        /// A projection's trailing BF16 parts [nt, k], stacked in order: the exact stored rows the tail's own matmul runs on.
+        /// Trailing BF16 parts [nt, k], stacked in order: the exact stored rows for the tail matmul.
         pub fn readTail(a: std.mem.Allocator, store: anytype, prefix: []const u8, names: []const []const u8, k: usize, nt: usize) ![]u8 {
             var buf: [512]u8 = undefined;
             const bytes = std.math.mul(usize, nt, k * 2) catch return error.UnexpectedTensor;
@@ -85,7 +85,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return out;
         }
 
-        /// A projection whose leading parts are block FP8 and whose trailing parts are BF16, as INT4-AutoRound's mixers are.
+        /// A projection with leading block-FP8 parts and trailing BF16 parts, as INT4-AutoRound mixers use.
         pub fn loadBlock8(a: std.mem.Allocator, d: *cuda.Driver, store: anytype, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !wt.Q4 {
             const heads = block8Parts(store, prefix, names);
             if (heads == 0) return error.UnexpectedTensor;
@@ -100,6 +100,5 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer a.free(tail);
             return projection.fp8g(a, d, head.codes, head.sinv, head.n, k, tail, nt);
         }
-
     };
 }

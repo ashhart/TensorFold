@@ -12,7 +12,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         const block_k = 256;
         const block_kb = block_k / 128;
-        /// The fixture's BF16 tail: more rows than wt.tail_n, so the loader's width guard can be told from a short read.
+        /// Fixture BF16 tail: wider than wt.tail_n so the width guard is distinct from a short read.
         const tail_rows = 768;
 
         /// e4m3 codes whose binary64 values are exact: 0x38 1.0, 0x3c 1.5, 0x40 2.0, 0x34 0.75, 0xb8 -1.0.
@@ -130,10 +130,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer a.free(tail);
             try std.testing.expectEqualSlices(u8, fake.tail, tail);
             // the scratch holds the widest tail a block-FP8 projection carries: the attention indexer's own rows
-            try std.testing.expectEqual(@as(usize, 640), @import("cuda_prompt_wt.zig").tail_n);
-            try std.testing.expect(@import("cuda_prompt_wt.zig").tail_n <= @import("cuda_prompt_wt.zig").proj_n);
+            try std.testing.expectEqual(@as(usize, 640), @import("cuda_prompt_wt.zig").NS(S).tail_n);
+            try std.testing.expect(@import("cuda_prompt_wt.zig").NS(S).tail_n <= @import("cuda_prompt_wt.zig").NS(S).proj_n);
 
-            // the lane's planes: the packed codes and per-64-input scale tiles of those stored rows, then the tail's zeros
+            // lane planes: packed codes and per-64-input scale tiles of stored rows, then the tail's zeros
             const n = 384 + tail_rows;
             const rows = try a.alloc(u8, n * block_k);
             defer a.free(rows);
@@ -258,7 +258,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectError(error.UnexpectedTensor, projection.fp8gPlanes(a, fake.parts[0].codes, fake.parts[0].inv, 256, 192, 0));
             try std.testing.expectError(error.UnexpectedTensor, projection.fp8gPlanes(a, fake.parts[0].codes[1..], fake.parts[0].inv, 256, block_k, 0));
             try std.testing.expectError(error.UnexpectedTensor, projection.fp8gPlanes(a, fake.parts[0].codes, fake.parts[0].inv[1..], 256, block_k, 0));
-            // 192 rows cannot lead a 128-row tail: the last head block would carry the tail's rows, and its scales are whole
+            // 192 rows cannot lead a 128-row tail: the last head block cannot share scales with tail rows
             try std.testing.expectError(error.UnexpectedTensor, projection.fp8gPlanes(a, fake.parts[0].codes[0 .. 192 * block_k], fake.parts[0].inv[0..4], 192, block_k, 128));
         }
 

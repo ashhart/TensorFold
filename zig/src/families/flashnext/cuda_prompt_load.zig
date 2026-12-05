@@ -95,7 +95,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// Whether any of the layer's stitched projections holds a BF16 tail (loadBlock8).
             pub fn carriesTail(self: *const Layer) bool {
-                return self.proj.tail != null or self.out.tail != null or self.key.tail != null or self.val.tail != null;
+                return self.proj.tailPart() != null or self.out.tailPart() != null or self.key.tailPart() != null or self.val.tailPart() != null;
             }
 
             pub fn free(self: *Layer, gpa: std.mem.Allocator) void {
