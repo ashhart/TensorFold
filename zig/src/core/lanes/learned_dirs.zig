@@ -165,6 +165,10 @@ pub fn fileBytes(file: [:0]const u8) !u64 {
     if (end < 0) return error.LearnedDirectoryRead;
     return @intCast(end);
 }
+/// TENSORFOLD_LEARN_RECLAIM_OTHERS=1 (--learn-reclaim-others): other identities count against --learn-gib and may go.
+pub fn reclaimOthers() bool {
+    return platform.environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false) catch false;
+}
 pub fn otherBytes(root: []const u8, keep: []const u8, id: u64) !u64 {
     if (isCurrent(keep, id)) return 0;
     var buf: [1100]u8 = undefined;

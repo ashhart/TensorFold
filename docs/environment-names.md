@@ -218,6 +218,7 @@ reports the setting's own value, does not count as logging.
 | `TENSORFOLD_KOLIBRI_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_KOLIBRI_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_LAUNCH_URL` | release, tool, test | other |
+| `TENSORFOLD_LEARN_RECLAIM_OTHERS` | release, tool, test | other |
 | `TENSORFOLD_LFM2_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_LFM3_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_LIBPDFIUM` | release, tool, test | loads |

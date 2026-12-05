@@ -122,6 +122,7 @@ test "restore selection: a state whose directory another identity's cap removed 
     const status = rows.read.resumable(&s, &prompt, &.{}, &.{});
     try t.expect(status.from == .disk and status.disk == 2600);
     var o = options(dir);
+    o.reclaim_others = true; // other identities count and go: the opt-in
     o.identity = 170;
     const other = try rows.Rows.open(a, family, o);
     defer other.deinit();

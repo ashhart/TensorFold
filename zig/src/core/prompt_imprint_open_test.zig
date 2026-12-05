@@ -376,6 +376,8 @@ test "a reopen with the lock file in the folder keeps it, and counts it in neith
 }
 
 test "a sweep past the cap keeps a held identity's lock file and removes an unheld identity's folder whole" {
+    _ = @import("sys").env.setenv("TENSORFOLD_LEARN_RECLAIM_OTHERS", "1", 1); // other identities count and go: the opt-in
+    defer _ = @import("sys").env.unsetenv("TENSORFOLD_LEARN_RECLAIM_OTHERS");
     const a = std.testing.allocator;
     var rb: [128]u8 = undefined;
     const root = try scratch(&rb, "lockfile-sweep");

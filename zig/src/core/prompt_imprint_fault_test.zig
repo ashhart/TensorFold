@@ -51,6 +51,8 @@ fn word(path: [:0]const u8, n: u64) !void {
     try imp.writeAll(fd, std.mem.asBytes(&n));
 }
 test "Imprint failed open releases each allocation once after another identity scan" {
+    _ = @import("sys").env.setenv("TENSORFOLD_LEARN_RECLAIM_OTHERS", "1", 1); // other identities count and go: the opt-in
+    defer _ = @import("sys").env.unsetenv("TENSORFOLD_LEARN_RECLAIM_OTHERS");
     const a = std.testing.allocator;
     var buf: [128]u8 = undefined;
     const root = try scratch(&buf, "ownership");

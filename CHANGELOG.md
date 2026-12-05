@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `--learn-gib` charges only the learned-state directory of the model and build being served: a new build or setting saves under the cap whatever older builds' directories under `--learn-dir` hold, and those directories are no longer removed to make room. `--learn-reclaim-others` (or `TENSORFOLD_LEARN_RECLAIM_OTHERS=1`) brings back counting and removing them, and with it the `OverCap` detail #6218 added names any directory it could not size or remove. Stored bytes and replies are unchanged (#6193).
+
 - Weight loaders in both engines now reject checkpoint tensors whose shapes disagree with the model configuration instead of silently uploading mismatched buffers (#6127).
 
 - Refuse unsupported safetensors tensor dtypes and non-qk4-divisible MoE dimensions with clear errors instead of panicking during weight loading (#6140).
