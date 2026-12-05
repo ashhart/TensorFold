@@ -6,6 +6,7 @@ const ckpt = @import("../../core/checkpoint_metal.zig");
 const shards = @import("../../core/checkpoint.zig");
 const weights = @import("weights.zig");
 const kernels = @import("kernels.zig");
+const twin = @import("twin.zig");
 
 /// The language model's tensors pack into their own buffer, not the file span between them that holds the vision tower.
 fn never(_: []const u8, _: usize) bool {
@@ -20,6 +21,7 @@ pub const Model = struct {
     checkpoint: ckpt.Checkpoint,
     weights: weights.Weights,
     kernels: kernels.Kernels,
+    twins: ?twin.Twins = null, // 1-2 row projections where core's scalar twin gives the tiles' bits
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         const config = try cfg.Config.read(gpa, io, dir);
@@ -38,10 +40,13 @@ pub const Model = struct {
         for (files) |path| try m.checkpoint.addFileSplit(m.device, path, "", "language_model.", never);
         m.weights = try weights.load(&m.checkpoint, config.tied);
         m.kernels = try kernels.load(m.device);
+        errdefer m.kernels.deinit();
+        m.twins = try twin.load(m.device, &m.kernels, &m.weights);
         return m;
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.twins) |*t| t.deinit();
         m.kernels.deinit();
         m.checkpoint.deinit();
         m.queue.deinit();
