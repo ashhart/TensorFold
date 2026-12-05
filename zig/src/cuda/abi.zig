@@ -34,6 +34,7 @@ pub const DeviceAttribute = enum(c_int) {
     clock_rate = 13,
     multiprocessor_count = 16,
     integrated = 18,
+    can_map_host_memory = 19,
     l2_cache_size = 38,
     compute_capability_major = 75,
     compute_capability_minor = 76,
@@ -263,6 +264,10 @@ test "CUDA device attribute matches the RDMA VMM capability ABI" {
     try @import("std").testing.expectEqual(@as(c_int, 110), @backingInt(
         DeviceAttribute.gpu_direct_rdma_with_cuda_vmm_supported,
     ));
+}
+
+test "CUDA device attribute matches host-mapping capability ABI" {
+    try @import("std").testing.expectEqual(@as(c_int, 19), @backingInt(DeviceAttribute.can_map_host_memory));
 }
 
 test "Memcpy2D has CUDA_MEMCPY2D's layout: each side's seven fields, then the copy's width and rows" {

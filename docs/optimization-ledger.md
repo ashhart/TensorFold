@@ -182,7 +182,7 @@ This is inference-time SSD read-ahead, separate from row 21's checkpoint load re
 | 38. Greedy readback | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | ? | ? | ? | ? |
 | 40. CPU KDA heads | n/a | n/a | n/a | done CPU, exact independent heads (Refs #1247) |
-| 41. Mapped host embeddings | ? | ? | ? | ? |
+| 41. Mapped host embeddings | yes | ? | ? | ? |
 | 42. Optional sampler probability output | ? | ? | ? | ? |
 
 q3.5 `qwen3_5` (C, M, H, X), fnext `flashnext` (C, M, H), glm `glm` (C, M), gem4 `gemma4` (C, M, X),

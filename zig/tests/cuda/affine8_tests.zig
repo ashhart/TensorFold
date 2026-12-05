@@ -133,7 +133,7 @@ fn width(r: *Rig, k_: Kernels, n: usize, k: usize, bits: u8) !void {
     const dx = try r.dev(std.mem.sliceAsBytes(x));
     const dxs = try r.dev(std.mem.sliceAsBytes(try sums(r, x, most, k)));
     const ref = try reference(r, x, most, m);
-    const counts = [_]usize{ 1, 3, 9, most };
+    const counts = [_]usize{ 1, 2, 3, 4, 8, 9, most };
     var outs: [counts.len]u64 = undefined;
     for (counts, &outs) |rows, *o| {
         o.* = try r.zeros(rows * n * 2);
@@ -143,6 +143,11 @@ fn width(r: *Rig, k_: Kernels, n: usize, k: usize, bits: u8) !void {
             try k_.an.decode(r.s, dx, dxs, .{ .w = t_own, .s = ts, .b = tb, .n = n, .k = k, .npad = npad, .bits = served }, o.*, rows);
         }
     }
+    if (bits == 6 or bits == 8) for (counts, outs) |rows, resident| {
+        const raw = try r.zeros(rows * n * 2);
+        try k_.an.decodeRaw(r.s, dx, dxs, .{ .w = own, .s = ds, .b = db, .n = n, .k = k, .bits = bits }, raw, rows);
+        try check.sameBytes(try std.fmt.bufPrint(&name, "{d}-bit raw [{d}, {d}], {d} rows: unchanged MLX tables equal tiled decode", .{ bits, n, k, rows }), try r.back(raw, rows * n * 2), try r.back(resident, rows * n * 2));
+    };
     // a narrow width's products: the same bits as its codes' on the 8-bit tiles, at every row count
     if (t_wide != 0) for (counts, outs) |rows, o| {
         const w8 = try r.zeros(rows * n * 2);
@@ -221,7 +226,7 @@ pub fn run(gpu: Gpu) !void {
     const sms: usize = @intCast(try gpu.ctx.attribute(.multiprocessor_count));
     var a4 = try qlinear.Affine4Kernels.resolve(gpu.d, mods[0], mods[1], mods[2], mods[3], sms, false);
     defer a4.deinit();
-    var an = try qlinear.AffineNKernels.resolve(gpu.d, mods[4], mods[5], mods[3], sms, false);
+    var an = try qlinear.AffineNKernels.resolveWithRawHead(gpu.d, mods[4], mods[5], mods[3], sms, false);
     defer an.deinit();
     const k_: Kernels = .{ .a4 = &a4, .an = &an };
     // shapes: one K slice and several (split-K), rows short of a tile, a 64-row tile past the 128 padding
