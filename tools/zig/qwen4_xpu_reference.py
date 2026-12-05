@@ -155,6 +155,18 @@ def model_load(path, ckpt, mode):
     return model.eval()
 
 
+def top_rows(logits, labels):
+    # Stable sort breaks exact ties toward the lower token ID, as the Xe2 reader does.
+    best = torch.argsort(logits, dim=1, descending=True, stable=True)[:, :2]
+    rows = []
+    for i, (label, pair) in enumerate(zip(labels, best.tolist(), strict=True)):
+        a, b = pair
+        x, y, label_logit = logits[i, [a, b, label]].tolist()
+        rows.append({"step": i, "label": label, "top": a, "runner_up": b,
+                     "logit": x, "next": y, "margin": x - y, "label_logit": label_logit})
+    return rows
+
+
 @torch.inference_mode()
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -178,14 +190,7 @@ def main():
         output = model(input_ids=torch.tensor([ids[:-1]]), use_cache=False).logits[0].float()
         logits = output[args.prompt_length - 1:]
         labels = ids[args.prompt_length:]
-        # Stable sort breaks exact ties toward the lower token ID, as the Xe2 reader does.
-        best = torch.argsort(logits, dim=1, descending=True, stable=True)[:, :2]
-        rows = []
-        for i, (label, pair) in enumerate(zip(labels, best.tolist(), strict=True)):
-            a, b = pair
-            x, y, label_logit = logits[i, [a, b, label]].tolist()
-            rows.append({"step": i, "label": label, "top": a, "runner_up": b,
-                         "logit": x, "next": y, "margin": x - y, "label_logit": label_logit})
+        rows = top_rows(logits, labels)
         args.out.write_text(json.dumps({"mode": args.mode, "rows": rows}, indent=2) + "\n")
 
 
