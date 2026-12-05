@@ -25,6 +25,7 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
     d.api.cuLaunchKernel = Fake.launch;
     const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
     var k: ops.Kernels = undefined;
+    k.prompt_64x16 = .{ .d = &d, .handle = @ptrFromInt(15) };
     k.rowdot = .{ .d = &d, .handle = @ptrFromInt(11) };
     k.rowdot_tiles = .{ .d = &d, .handle = @ptrFromInt(12) };
     k.rowdot_tiles_bf16 = .{ .d = &d, .handle = @ptrFromInt(13) };
@@ -37,6 +38,13 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
         .{ .rows = 129, .cols = 129, .symbol = 11 },  .{ .rows = 129, .x = 0x1002, .symbol = 11 },  .{ .rows = 129, .w = 0x2002, .symbol = 11 },
         .{ .rows = 32, .bf16 = false, .symbol = 12 }, .{ .rows = 31, .bf16 = false, .symbol = 11 },
     };
+    for ([_][2]usize{ .{ 3072, 2304 }, .{ 2304, 3072 } }) |shape| {
+        try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
+        try std.testing.expectEqual(@as(usize, 15), Fake.function);
+        try std.testing.expectEqual([3]u32{ 32, @intCast(shape[0] / 16), 1 }, Fake.grid);
+        try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, true);
+        try std.testing.expectEqual(@as(usize, 13), Fake.function);
+    }
     for (cases) |c| for ([_]bool{ false, true }) |sigmoid| {
         try ops.rowdot(&k, stream, c.x, c.w, 0x3000, c.rows, c.outs, c.cols, c.bf16, sigmoid);
         try std.testing.expectEqual(c.symbol, Fake.function);
