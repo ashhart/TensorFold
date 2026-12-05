@@ -300,6 +300,9 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.OutOfDeviceMemory => "insufficient device memory across ranks for this request's KV cache; retry when a stream finishes",
         error.NoHy4Vision => "this Hy4-flash checkpoint carries no vision_config (or server was started without --vision)",
         error.UnsupportedHy4Vision => "--vision: this checkpoint's vision_config differs from Hy4-flash's 27-layer 1152-wide ViT",
+        error.Hy4VisionRope2dPercent => "--vision: vision_config.rope_2d_percent must be 1.0",
+        error.Hy4VisionRope2dTheta => "--vision: vision_config.rope_2d_theta must be 10000.0",
+        error.Hy4VisionFullAttention => "--vision: vision_config.vision_full_attention must be false",
         error.Hy4VideoUnsupported => "video inputs are not served on Hy4-flash CUDA yet; send images or text",
         error.PastContext => "--context exceeds Hy4-flash's max_position_embeddings (1,048,576)",
         error.KvShareWithoutPages => "TF_KV_SHARE keeps Hy4-flash's prompts as pool pages, and TF_HY4_KV_PAGES=0 turns pages off: unset one of the two",
@@ -317,4 +320,13 @@ test "admit enforces sm_121 and world in {1, 2, 4}" {
     try std.testing.expectError(error.Hy4UnsupportedWorld, admit(121, 3, 0));
     try std.testing.expectError(error.BadRank, admit(121, 2, 2));
     std.testing.refAllDecls(@This());
+}
+
+test "a vision refusal's explanation names the field and the supported value" {
+    const t = std.testing;
+    try t.expectEqualStrings("--vision: vision_config.rope_2d_percent must be 1.0", explain(null, error.Hy4VisionRope2dPercent).?);
+    try t.expectEqualStrings("--vision: vision_config.rope_2d_theta must be 10000.0", explain(null, error.Hy4VisionRope2dTheta).?);
+    try t.expectEqualStrings("--vision: vision_config.vision_full_attention must be false", explain(null, error.Hy4VisionFullAttention).?);
+    // the ViT-size message keeps its own error
+    try t.expectEqualStrings("--vision: this checkpoint's vision_config differs from Hy4-flash's 27-layer 1152-wide ViT", explain(null, error.UnsupportedHy4Vision).?);
 }

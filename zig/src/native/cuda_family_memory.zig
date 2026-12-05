@@ -72,7 +72,10 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size this rank's weights ({s})", .{@errorName(err)});
         return null;
     } else whole;
-    return text + try @import("cuda_vision_offer.zig").weightBytes(F, a, io, o);
+    return text + (@import("cuda_vision_offer.zig").weightBytes(F, a, io, o) catch |err| {
+        problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size the vision tower ({s})", .{@errorName(err)});
+        return null;
+    });
 }
 
 /// `F.weightShare`, plain bytes or an error union (a family whose split settings can be refused).

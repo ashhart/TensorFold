@@ -88,12 +88,11 @@ pub const Config = struct {
         }
         if (!std.math.isFinite(c.eps) or c.eps <= 0) return error.BadVisionConfig;
         if (vc.get("hidden_act")) |ha| if (ha != .string or !std.mem.eql(u8, ha.string, "gelu")) return error.UnsupportedHy4Vision;
-        if (try optFloat(vc, "rope_2d_percent", 1.0) != 1.0 or try optFloat(vc, "rope_2d_theta", 10000.0) != 10000.0) {
-            return error.UnsupportedHy4Vision;
-        }
+        if (try optFloat(vc, "rope_2d_percent", 1.0) != 1.0) return error.Hy4VisionRope2dPercent;
+        if (try optFloat(vc, "rope_2d_theta", 10000.0) != 10000.0) return error.Hy4VisionRope2dTheta;
         if (vc.get("vision_full_attention")) |vfa| {
             if (vfa != .bool) return error.BadVisionConfig;
-            if (vfa.bool) return error.UnsupportedHy4Vision;
+            if (vfa.bool) return error.Hy4VisionFullAttention;
         }
 
         if (proc_txt) |pt| {
