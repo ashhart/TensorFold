@@ -10,6 +10,15 @@ const S = q.stage;
 const parallel = 2;
 const context = 8192;
 
+
+fn envLoops() ?u32 {
+    const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
+    return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;
+}
+fn envAdapter() ?[:0]const u8 {
+    return std.c.getenv("TF_Q35_LOOP_ADAPTER");
+}
+
 pub fn run(init: std.process.Init, a: std.mem.Allocator, dir: []const u8, out_path: []const u8, kv8: bool) !u8 {
     const config = try std.Io.Dir.cwd().readFileAlloc(init.io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 22));
     var driver = try cuda.Driver.open();
@@ -17,7 +26,7 @@ pub fn run(init: std.process.Init, a: std.mem.Allocator, dir: []const u8, out_pa
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
     if (std.c.getenv("TF_STAGE_RANK") == null) {
-        const e = try E.Engine.init(init.gpa, init.io, &ctx, dir, kv8, null, E.max_rows, null, null);
+        const e = try E.Engine.init(init.gpa, init.io, &ctx, dir, kv8, null, E.max_rows, envLoops(), envAdapter());
         defer e.deinit();
         var lead = try S.Lead.init(init.gpa, e, null, parallel, context, 1);
         defer lead.deinit(init.gpa);
@@ -29,7 +38,7 @@ pub fn run(init: std.process.Init, a: std.mem.Allocator, dir: []const u8, out_pa
     const layout = try parseLayout(std.mem.span(std.c.getenv("TF_STAGE_LAYOUT") orelse return error.MissingStageLayout), &ranges);
     if (layout.len != set.world) return error.BadStageLayout;
     const mine = layout[set.rank];
-    const e = try E.Engine.initStage(init.gpa, init.io, &ctx, dir, kv8, null, E.max_rows, .{ .first = mine.first, .end = mine.end, .heads = set.rank == 0 }, null, null);
+    const e = try E.Engine.initStage(init.gpa, init.io, &ctx, dir, kv8, null, E.max_rows, .{ .first = mine.first, .end = mine.end, .heads = set.rank == 0 }, envLoops(), envAdapter());
     defer e.deinit();
     const loaded = cuda.usage(false);
     std.debug.print("stage {d}/{d} layers [{d},{d}): {d:.2} GiB device, {d:.2} GiB pinned after load\n", .{ set.rank, set.world, mine.first, mine.end, gib(loaded.device), gib(loaded.host) });
