@@ -1,4 +1,4 @@
-//! Shared Ergo emitter constants, parameters and operations.
+//! Ergo shader layouts and shared emission helpers.
 const std = @import("std");
 const spv = @import("spv.zig");
 const Builder = spv.Builder;
@@ -40,6 +40,7 @@ pub const ErgoQkRopeParams = extern struct {
     norm_dtype: u32 = 2,
     rope_theta: f32 = 1_000_000.0,
     eps: f32 = 1e-12,
+    qk_scale: f32 = 1.0,
 };
 
 pub const ErgoRouterParams = extern struct {
@@ -61,6 +62,13 @@ pub const ErgoExpertSumParams = extern struct {
     round_bf16: u32 = 1,
     _pad0: u32 = 0,
 };
+
+comptime {
+    if (@sizeOf(ErgoResidualNormParams) != 32 or @offsetOf(ErgoResidualNormParams, "shared_scale_dtype") != 24) @compileError("ErgoResidualNormParams layout mismatch");
+    if (@sizeOf(ErgoQkRopeParams) != 44 or @offsetOf(ErgoQkRopeParams, "qk_scale") != 40) @compileError("ErgoQkRopeParams layout mismatch");
+    if (@sizeOf(ErgoRouterParams) != 24 or @offsetOf(ErgoRouterParams, "routed_scaling_factor") != 16) @compileError("ErgoRouterParams layout mismatch");
+    if (@sizeOf(ErgoExpertSumParams) != 32 or @offsetOf(ErgoExpertSumParams, "round_bf16") != 24) @compileError("ErgoExpertSumParams layout mismatch");
+}
 
 pub fn loadParamU32(b: *Builder, params_addr: u32, byte_off: u32) u32 {
     return b.loadU32(if (byte_off == 0) params_addr else b.addrOff(params_addr, b.constU64(byte_off)));
