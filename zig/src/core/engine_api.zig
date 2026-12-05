@@ -296,8 +296,10 @@ pub const Open = struct {
     learn: ?[]const u8 = null,
     /// --learn-min-free-gib: filesystem space kept free before any learned-state write.
     learn_min_free_gib: f64 = 4,
-    /// --learn-gib: what learned states may take on disk, every model and build together.
+    /// --learn-gib: what learned states may take on disk in the model's own identity directory.
     learn_gib: f64 = 32,
+    /// --learn-reclaim-others: other identities count too and go first when a save needs room.
+    learn_reclaim_others: bool = false,
     /// --learn-conversations: every kept state written behind to disk too, not only shared cuts (under `learn`).
     learn_conversations: bool = false,
     /// --learn-daily-gib: what learned states may write a day under the root, every model together.
