@@ -59,7 +59,7 @@ fn reply(pack: *const Pack, depth: ?u32) ![]u32 {
     defer s.deinit(a);
     var clock: L.backend.WallClock = .{ .io = t.io };
     if (depth) |k| {
-        const head = try M.load(a, e, &adapter, k, std.math.maxInt(u64), &p);
+        const head = try M.load(a, e, &adapter, k, e.o.window, std.math.maxInt(u64), &p);
         defer head.deinitDrained();
         var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
         defer wrap.deinit();
@@ -114,12 +114,12 @@ test "Qwen4 MTP drafter: a pack without the head, or with another head, names wh
         var adapter = try A.init(a, e, &d);
         defer adapter.deinitDrained();
         var why: cfg.Problem = .{};
-        try t.expectError(error.UnsupportedQwen4, M.load(a, e, &adapter, 3, std.math.maxInt(u64), &why));
+        try t.expectError(error.UnsupportedQwen4, M.load(a, e, &adapter, 3, e.o.window, std.math.maxInt(u64), &why));
         try t.expectEqualStrings(case.why, why.name());
     }
 }
 
-fn cachedReply(cut: u32, stepped: bool) !void {
+fn cachedReply(cut: u32, stepped: bool, absorb_rows: usize) !void {
     var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
     defer pack.close();
     var p: cfg.Problem = .{};
@@ -129,7 +129,7 @@ fn cachedReply(cut: u32, stepped: bool) !void {
     var d: D = .{};
     var adapter = try A.init(a, e, &d);
     defer adapter.deinitDrained();
-    const head = try M.load(a, e, &adapter, 3, std.math.maxInt(u64), &p);
+    const head = try M.load(a, e, &adapter, 3, absorb_rows, std.math.maxInt(u64), &p);
     defer head.deinitDrained();
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
     defer wrap.deinit();
@@ -185,15 +185,15 @@ fn cachedReply(cut: u32, stepped: bool) !void {
 }
 
 test "Qwen4 MTP cache resume: full native snapshot keeps position-keyed tokens" {
-    for ([_]bool{ false, true }) |stepped| cachedReply(11, stepped) catch |err| {
-        std.debug.print("full snapshot stepped={}: {s}\n", .{ stepped, @errorName(err) });
+    for ([_]usize{ 8, long_rows }) |rows| for ([_]bool{ false, true }) |stepped| cachedReply(11, stepped, rows) catch |err| {
+        std.debug.print("full snapshot stepped={} absorb_rows={d}: {s}\n", .{ stepped, rows, @errorName(err) });
         return err;
     };
 }
 
 test "Qwen4 MTP cache resume: partial native snapshot keeps position-keyed tokens" {
-    for ([_]bool{ false, true }) |stepped| cachedReply(7, stepped) catch |err| {
-        std.debug.print("partial snapshot stepped={}: {s}\n", .{ stepped, @errorName(err) });
+    for ([_]usize{ 8, long_rows }) |rows| for ([_]bool{ false, true }) |stepped| cachedReply(7, stepped, rows) catch |err| {
+        std.debug.print("partial snapshot stepped={} absorb_rows={d}: {s}\n", .{ stepped, rows, @errorName(err) });
         return err;
     };
 }
@@ -207,7 +207,7 @@ fn together(pack: *const Pack, streams: usize, lone_only: bool, shifted: *bool, 
     var d: D = .{};
     var adapter = try A.init(a, e, &d);
     defer adapter.deinitDrained();
-    const head = try M.load(a, e, &adapter, 4, std.math.maxInt(u64), &p);
+    const head = try M.load(a, e, &adapter, 4, e.o.window, std.math.maxInt(u64), &p);
     defer head.deinitDrained();
     head.lone_only = lone_only;
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
@@ -250,4 +250,155 @@ test "Qwen4 MTP drafter: by default a shared round runs no head pass and one str
         if (lone_only and streams > 1) try t.expect(shifted); // the default leaves a shared round's rows out
         if (streams == 1 or !lone_only) try t.expect(drafted > 0);
     };
+}
+
+/// The default's prompt pass in these tests: three of the engine's 8-row windows (the ring then holds 32 rows).
+const long_rows = 24;
+
+/// `len` prompt tokens inside the fixture's vocabulary.
+fn promptOf(buf: []u32, len: usize) []const u32 {
+    for (buf[0..len], 0..) |*x, i| x.* = @intCast((i * 7 + 3) % 31 + 1);
+    return buf[0..len];
+}
+
+/// Plain replies of `prompt` (12 new tokens) on the actual engine and adapter.
+fn plainOf(pack: *const Pack, prompt: []const u32) ![]u32 {
+    var p: cfg.Problem = .{};
+    var b: support.B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 64, .window = 8, .streams = 1, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    defer e.close() catch unreachable;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    var config = try L.Config.init(a, adapter.facts(), 8, 7);
+    defer config.deinit(a);
+    config.timed = false;
+    var clock: L.backend.WallClock = .{ .io = t.io };
+    var core = L.Engine.init(a, &config, adapter.backend(), clock.clock());
+    defer core.deinit();
+    var s = try L.Stream.init(a, .{ .id = "plain", .prompt = prompt, .max_new = 12 });
+    defer s.deinit(a);
+    var first = true;
+    while (!try core.fillStream(&s, first)) first = false;
+    while (core.activeCount() > 0) try core.step();
+    return a.dupe(u32, s.emitted());
+}
+
+/// Drafted replies of `prompt` per stream; `late`: others fill between rounds; `whole`: the first opens without steps.
+fn longReplies(pack: *const Pack, prompt: []const u32, streams: usize, absorb_rows: usize, late: bool, whole: bool, passes: *u64) ![][]u32 {
+    var p: cfg.Problem = .{};
+    var b: support.B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 64, .window = 8, .streams = streams, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    defer e.close() catch unreachable;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    const head = try M.load(a, e, &adapter, 4, absorb_rows, std.math.maxInt(u64), &p);
+    defer head.deinitDrained();
+    head.lone_only = true;
+    var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
+    defer wrap.deinit();
+    var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
+    defer config.deinit(a);
+    config.timed = false;
+    var clock: L.backend.WallClock = .{ .io = t.io };
+    var core = L.Engine.init(a, &config, wrap.backend(), clock.clock());
+    defer core.deinit();
+    var ss: [4]L.Stream = undefined;
+    for (ss[0..streams], 0..) |*s, i| s.* = try L.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = prompt, .max_new = 12, .drafts = true });
+    defer for (ss[0..streams]) |*s| s.deinit(a);
+    if (whole) {
+        try core.addStream(&ss[0]);
+    } else {
+        const stepped = wrap.backend();
+        while (!try stepped.vtable.prefill_step.?(stepped.ptr, &ss[0], 0)) {}
+        try core.opened(&ss[0]);
+    }
+    passes.* = head.prompt_passes; // the first prompt's passes
+    for (ss[1..streams]) |*s| {
+        var first = true;
+        while (!try core.fillStream(s, first)) {
+            first = false;
+            if (late and core.activeCount() > 0) try core.step();
+        }
+    }
+    while (core.activeCount() > 0) try core.step();
+    for (ss[0..streams]) |s| try t.expect(s.drafts);
+    const out = try a.alloc([]u32, streams);
+    for (out, ss[0..streams]) |*o, *s| o.* = try a.dupe(u32, s.emitted());
+    return out;
+}
+
+fn freeAll(out: [][]u32) void {
+    for (out) |o| a.free(o);
+    a.free(out);
+}
+
+test "Qwen4 MTP drafter: by default a prompt goes through the head in at most ceil(rows / absorb_rows) passes" {
+    var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
+    defer pack.close();
+    var buf: [64]u32 = undefined;
+    // around one pass (23 to 26 tokens), and past the 32-row ring (41, 49)
+    for ([_]usize{ 23, 24, 25, 26, 41, 49 }) |len| {
+        const prompt = promptOf(&buf, len);
+        const plain = try plainOf(&pack, prompt);
+        defer a.free(plain);
+        for ([_]bool{ false, true }) |whole| {
+            if (whole and len > long_rows + 8) continue; // a whole prompt's features come from the ring at once
+            var passes: u64 = 0;
+            const out = try longReplies(&pack, prompt, 1, long_rows, false, whole, &passes);
+            defer freeAll(out);
+            const rows = len - 1; // the last prompt row goes alone in the first round, with the token after it
+            errdefer std.debug.print("prompt {d}, whole {}: {d} head passes\n", .{ len, whole, passes });
+            try t.expect(passes <= (rows + long_rows - 1) / long_rows + 1);
+            try t.expectEqualSlices(u32, plain, out[0]);
+        }
+    }
+}
+
+test "Qwen4 MTP drafter: long prompt passes keep replies equal to plain at 1, 2 and 4 streams, joined late too" {
+    var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
+    defer pack.close();
+    var buf: [64]u32 = undefined;
+    for ([_]usize{ 23, 24, 25, 41 }) |len| {
+        const prompt = promptOf(&buf, len);
+        const plain = try plainOf(&pack, prompt);
+        defer a.free(plain);
+        for ([_]usize{ 1, 2, 4 }) |streams| for ([_]bool{ false, true }) |late| {
+            var passes: u64 = 0;
+            const out = try longReplies(&pack, prompt, streams, long_rows, late, false, &passes);
+            defer freeAll(out);
+            for (out) |o| t.expectEqualSlices(u32, plain, o) catch |err| {
+                std.debug.print("prompt {d}, {d} streams, late {}\n", .{ len, streams, late });
+                return err;
+            };
+        };
+    }
+}
+
+test "Qwen4 MTP drafter: pending prompt rows the ring no longer holds fail by name, never read other rows" {
+    var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
+    defer pack.close();
+    var p: cfg.Problem = .{};
+    var b: support.B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 64, .window = 8, .streams = 1, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    defer e.close() catch unreachable;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    const head = try M.load(a, e, &adapter, 4, long_rows, std.math.maxInt(u64), &p);
+    defer head.deinitDrained();
+    var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
+    defer wrap.deinit();
+    try t.expectEqual(@as(usize, long_rows + 8), e.featureRows());
+    var buf: [64]u32 = undefined;
+    var s = try L.Stream.init(a, .{ .id = "s", .prompt = promptOf(&buf, 49), .max_new = 4, .drafts = true });
+    defer s.deinit(a);
+    const drafted = wrap.backend();
+    try t.expect(!try drafted.vtable.prefill_step.?(drafted.ptr, &s, 0)); // rows 0..8 wait for a pass
+    const target = adapter.backend();
+    for (0..5) |_| _ = try target.vtable.prefill_step.?(target.ptr, &s, 0); // the target alone: rows to 48
+    const holds = [_]L.drafter.Hold{.{ .stream = &s, .pending = 0, .position = 48, .depth = 1 }};
+    const dv = head.drafter();
+    try t.expectError(error.Qwen4FeatureRows, dv.vtable.hold(dv.ptr, &holds));
 }
