@@ -43,6 +43,7 @@ pub const Half = struct {
     /// gate/up: signs.in; down: signs.out.
     signs: []const i8,
     checksum: u64,
+    base_verified: bool = false,
 
     pub fn rows(h: Half) usize {
         return if (h.proj == .down) 128 else h.dims;
@@ -60,6 +61,7 @@ pub const Half = struct {
 
     /// xxhash64 seed 0 of the trellis bytes, the 128 channel values, then the 48 block scales.
     pub fn verify(h: Half) bool {
+        if (h.base_verified) return true;
         var x = xxh.Hasher.init(0);
         x.update(h.trellis);
         x.update(std.mem.sliceAsBytes(h.chan));
@@ -111,6 +113,7 @@ pub fn widthPath(gpa: std.mem.Allocator, root: []const u8, number: u16, k: u8) !
     return std.fmt.allocPrint(gpa, "{s}/experts/exlr8-layer-{d:0>3}.k{d}.safetensors", .{ root, number, k });
 }
 
+pub const decodeUnit = @import("exlr8_unit_decode.zig").decode;
 pub const Layer = @import("exlr8_layer.zig").Layer;
 pub const Unit = @import("exlr8_layer.zig").Unit;
 

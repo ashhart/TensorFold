@@ -2,6 +2,8 @@
 
 const std = @import("std");
 const Io = std.Io;
+pub const File = @import("exlr8_profile_file.zig").File;
+pub const Overlay = @import("exlr8_qheal.zig").Overlay;
 pub const Document = @import("exlr8_profiles.zig").Document;
 
 pub const experts = 256;

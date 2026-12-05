@@ -81,22 +81,30 @@ pub fn parts(f: Format) []const []const u8 {
     };
 }
 
+pub const files = @import("exlr8_dense_files.zig");
 pub const decode = @import("exlr8_dense_decode.zig").decode;
 pub const Matrix = struct {
     record: Record,
     data: [3]st.Tensor,
     checksum: ?st.Tensor,
     book: codec.Trellis.Book = .mcg,
+    base_verified: bool = false,
 
     /// M.record and its data tensors, every shape checked against the record.
     pub fn get(f: *const st.File, name: []const u8) !Matrix {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
-        return fromView(try meta.View.parse(arena.allocator(), f.map.memory), arena.allocator(), name);
+        const view = try meta.View.parse(arena.allocator(), f.map.memory);
+        if (view.meta.contains("rows")) return (try files.Split.fromView(view, arena.allocator(), name)).matrix;
+        return fromView(view, arena.allocator(), name);
     }
     pub fn fromView(view: meta.View, arena: std.mem.Allocator, name: []const u8) !Matrix {
         var buf: [512]u8 = undefined;
         const rec = try descriptions.parse(view, arena, name, view.get(try std.fmt.bufPrint(&buf, "{s}.record", .{name})) orelse return error.MissingExlr8Tensor);
+        return fromRecord(view, arena, name, rec);
+    }
+    pub fn fromRecord(view: meta.View, arena: std.mem.Allocator, name: []const u8, rec: Record) !Matrix {
+        var buf: [512]u8 = undefined;
         var m: Matrix = .{ .record = rec, .data = undefined, .checksum = view.get(try std.fmt.bufPrint(&buf, "{s}.checksum", .{name})) };
         for (parts(rec.format), 0..) |part, i| {
             const full = try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, part });
@@ -227,6 +235,7 @@ pub const Matrix = struct {
 
     /// Every stored block checksum against xxhash64 of the bytes the format names; false on the first mismatch.
     pub fn verify(m: Matrix) !bool {
+        if (m.base_verified) return true;
         const c = m.checksum orelse return error.NoExlr8Checksums;
         const r = m.record;
         for (0..r.blocks()) |b| {
@@ -277,21 +286,25 @@ fn rowBytes(t: st.Tensor, row: usize, n: usize) []const u8 {
 pub fn plainNames(gpa: std.mem.Allocator, f: *const st.File) ![][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     errdefer out.deinit(gpa);
-    next: for (f.names.keys()) |k| {
-        if (std.mem.startsWith(u8, k, "__pad.")) continue;
-        const dot = std.mem.lastIndexOfScalar(u8, k, '.') orelse {
-            try out.append(gpa, k);
-            continue;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const view = try meta.View.parse(allocator, f.map.memory);
+    var excluded: std.StringHashMapUnmanaged(void) = .empty;
+    var buf: [512]u8 = undefined;
+    for (f.names.keys()) |key| if (std.mem.endsWith(u8, key, ".record")) {
+        const base = key[0 .. key.len - 7];
+        const matrix = if (view.meta.contains("rows")) (try files.Split.fromView(view, allocator, base)).matrix else try Matrix.fromView(view, allocator, base);
+        try excluded.put(allocator, key, {});
+        try excluded.put(allocator, try allocator.dupe(u8, try std.fmt.bufPrint(&buf, "{s}.checksum", .{base})), {});
+        for (parts(matrix.record.format), 0..) |_, i| for (f.names.keys()) |name| {
+            const tensor = f.get(name).?;
+            if (tensor.bytes.ptr == matrix.data[i].bytes.ptr and tensor.bytes.len == matrix.data[i].bytes.len)
+                try excluded.put(allocator, name, {});
         };
-        var buf: [256]u8 = undefined;
-        const rec = f.get(std.fmt.bufPrint(&buf, "{s}.record", .{k[0..dot]}) catch return error.BadExlr8Name);
-        if (rec) |r| {
-            const fmt = (Record.parse(r) catch return error.BadExlr8Record).format;
-            const suffix = k[dot + 1 ..];
-            if (std.mem.eql(u8, suffix, "record") or std.mem.eql(u8, suffix, "checksum")) continue :next;
-            for (parts(fmt)) |p| if (std.mem.eql(u8, suffix, p)) continue :next;
-        }
-        try out.append(gpa, k);
+    };
+    for (f.names.keys()) |key| {
+        if (!std.mem.startsWith(u8, key, "__pad.") and !excluded.contains(key)) try out.append(gpa, key);
     }
     return out.toOwnedSlice(gpa);
 }
