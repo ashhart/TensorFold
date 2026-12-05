@@ -307,6 +307,8 @@ pub const metal = joins.metal_before ++ [_]M{
     .{ .name = "lane projection q5 g64 reg sk8 tf_lane_reg", .threads = 256, .tg_memory = 14336, .offline = false },
     .{ .name = "lane projection q6 g64 reg sk1 tf_lane_reg", .threads = 32, .tg_memory = 0, .offline = false },
     .{ .name = "lane projection q6 g64 reg sk8 tf_lane_reg", .threads = 256, .tg_memory = 14336, .offline = false },
+    .{ .name = "lane projection q8 g64 reg sk1 tf_lane_reg", .threads = 32, .tg_memory = 0, .offline = false },
+    .{ .name = "lane projection q8 g64 reg sk8 tf_lane_reg", .threads = 256, .tg_memory = 14336, .offline = false },
     .{ .name = "tile_qmm q4 tf_tile_qmm_q4", .threads = 128, .tg_memory = 11008, .reserved = 128 },
     .{ .name = "tile_qmm grouped q4 tf_tile_qmm_grouped_q4", .threads = 128, .tg_memory = 11008, .reserved = 128 },
     .{ .name = "tile_qmm grouped glu q4 tf_tile_qmm_grouped_glu_q4", .threads = 128, .tg_memory = 11008, .reserved = 128 },
