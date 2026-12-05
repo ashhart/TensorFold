@@ -1,5 +1,6 @@
 //! Vulkan context and encoder host tests.
 const gpu = @import("gpu.zig");
+const gpu_pipeline = @import("gpu_pipeline.zig");
 const std = @import("std");
 const vk = @import("vk.zig");
 const Buffer = gpu.Buffer;
@@ -183,4 +184,42 @@ test "encoder indirect barrier and dispatchIndirect behavior" {
     try std.testing.expectEqual(vk.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | vk.VK_ACCESS_2_SHADER_READ_BIT | vk.VK_ACCESS_2_SHADER_WRITE_BIT, Mock.b2_dst_access);
     try std.testing.expectEqual(@as(u32, 2), ctx.stats.barriers);
     try std.testing.expect(!enc.dirty);
+}
+
+test "compute pipeline stage subgroup flags" {
+    const ctrl_caps = DeviceCaps{
+        .has_subgroup_size_ctrl = true,
+        .min_subgroup_size = 8,
+        .max_subgroup_size = 32,
+    };
+
+    const w32_full = gpu_pipeline.computeStageSubgroupConfig(ctrl_caps, true, true);
+    try std.testing.expectEqual(vk.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT, w32_full.flags);
+    try std.testing.expectEqual(@as(vk.VkPipelineShaderStageCreateFlags, 0), w32_full.flags & vk.VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT);
+    try std.testing.expect(w32_full.attach_required_wave32);
+
+    const w32_nofull = gpu_pipeline.computeStageSubgroupConfig(ctrl_caps, false, true);
+    try std.testing.expectEqual(@as(vk.VkPipelineShaderStageCreateFlags, 0), w32_nofull.flags);
+    try std.testing.expect(w32_nofull.attach_required_wave32);
+
+    const varying = gpu_pipeline.computeStageSubgroupConfig(ctrl_caps, true, false);
+    try std.testing.expectEqual(vk.VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT, varying.flags);
+    try std.testing.expect(!varying.attach_required_wave32);
+
+    const no_ctrl = gpu_pipeline.computeStageSubgroupConfig(DeviceCaps{}, true, false);
+    try std.testing.expectEqual(@as(vk.VkPipelineShaderStageCreateFlags, 0), no_ctrl.flags);
+    try std.testing.expect(!no_ctrl.attach_required_wave32);
+
+    const no_ctrl_w32 = gpu_pipeline.computeStageSubgroupConfig(DeviceCaps{}, true, true);
+    try std.testing.expectEqual(@as(vk.VkPipelineShaderStageCreateFlags, 0), no_ctrl_w32.flags);
+    try std.testing.expect(!no_ctrl_w32.attach_required_wave32);
+
+    const wave64_only = DeviceCaps{
+        .has_subgroup_size_ctrl = true,
+        .min_subgroup_size = 64,
+        .max_subgroup_size = 64,
+    };
+    const w32_unavail = gpu_pipeline.computeStageSubgroupConfig(wave64_only, true, true);
+    try std.testing.expectEqual(@as(vk.VkPipelineShaderStageCreateFlags, 0), w32_unavail.flags);
+    try std.testing.expect(!w32_unavail.attach_required_wave32);
 }
