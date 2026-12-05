@@ -66,6 +66,9 @@ const Driver = struct {
     cancel_before_failure: bool = false,
     fail_save: bool = false,
     fail_cancel: bool = false,
+    /// Rows a step takes, and whether the prompt's last row runs alone (the E4B's serial windows: 128, then 129).
+    rows: usize = 4,
+    lone_last: bool = false,
 
     fn of(ctx: *anyopaque) *Driver {
         return @ptrCast(@alignCast(ctx));
@@ -102,7 +105,8 @@ const Driver = struct {
             s.keepInterruptedPrefill(@intCast(h.items.len));
             return error.Cancelled;
         }
-        const end = @min(h.items.len + 4, s.prompt_len);
+        const last = s.prompt_len - 1;
+        const end = if (d.lone_last and h.items.len < last) @min(h.items.len + d.rows, last) else @min(h.items.len + d.rows, s.prompt_len);
         try h.appendSlice(a, s.prompt()[h.items.len..end]);
         s.fill_at.store(@intCast(end), .monotonic);
         if (d.stop_at == end and !d.fail_prefill) d.engine.cancel(d.id);
@@ -314,4 +318,88 @@ test "interrupted prefill: uncancelled whole and stepped paths do no retention w
 test "interrupted prefill: cancellation spends its unneeded future promise on completed progress" {
     try repeated(false, true);
     try repeated(true, true);
+}
+
+test "interrupted prefill: a planned pass cancelled off its resume grid keeps no state lookup rejects" {
+    const words: [130]u32 = @splat(3);
+    for ([_]bool{ false, true }) |stepped| for ([_]usize{ 128, 129 }) |stop| {
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+        defer cfg.deinit(a);
+        var target: lanes.fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        var vt = target.backend().vtable.*;
+        vt.prefill = Driver.prefill;
+        vt.prefill_step = if (stepped) Driver.step else null;
+        vt.cancel_prefill = Driver.cancelPrefill;
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, .{ .ptr = &target, .vtable = &vt }, clock.clock());
+        defer core.deinit();
+        var host = api.LaneHost.init(a, t.io, &core, .{ .lanes = 2 });
+        var driver: Driver = .{ .target = &target, .engine = host.engine(), .stop_at = stop, .rows = 128, .lone_last = true };
+        target.prefill_hook_ctx = &driver;
+        // gemma4.zig's E4B rules: resume and keep only on the 128-row grid
+        var store = pc.Store.init(a, .{ .ptr = &driver, .vtable = &snapshots }, .{ .planned = true, .grid = 128, .min_prompt = 0 }, 200);
+        defer store.deinit();
+        host.cache = &store;
+        try host.start();
+        defer host.stop();
+        const request: api.Request = .{ .prompt = &words, .max_tokens = 12 };
+        var stopped: Reply = .{};
+        defer stopped.ids.deinit(a);
+        try driver.submit(&request, &stopped);
+        try t.expectEqual(api.Reason.cancelled, try stopped.wait());
+        for (store.entries.items) |e| try t.expect(store.usable(e.at, &.{}));
+        try t.expectEqual(@as(usize, @intFromBool(stop == 128)), driver.saves);
+        driver.stop_at = null;
+        driver.id += 1;
+        var retry: Reply = .{};
+        defer retry.ids.deinit(a);
+        try driver.submit(&request, &retry);
+        try t.expectEqual(api.Reason.length, try retry.wait());
+        try t.expectEqual(@as(?u32, if (stop == 128) 128 else 0), retry.cached);
+        try retry.exact(&words);
+    };
+}
+
+test "interrupted prefill: a cancelled pass is kept where its own lookup resumes, for planned and unplanned families alike" {
+    const starts = [_]u32{ 4, 12 }; // the request's chunk starts; the fake steps every 4 rows, so 8 is a cut but no start
+    for ([_]bool{ false, true }) |planned| for ([_]bool{ false, true }) |stepped| for ([_]usize{ 4, 8, 12 }) |stop| {
+        var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+        defer cfg.deinit(a);
+        var target: lanes.fake.Fake = .{ .gpa = a };
+        defer target.deinit();
+        var vt = target.backend().vtable.*;
+        vt.prefill = Driver.prefill;
+        vt.prefill_step = if (stepped) Driver.step else null;
+        vt.cancel_prefill = Driver.cancelPrefill;
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, .{ .ptr = &target, .vtable = &vt }, clock.clock());
+        defer core.deinit();
+        var host = api.LaneHost.init(a, t.io, &core, .{ .lanes = 2 });
+        var driver: Driver = .{ .target = &target, .engine = host.engine(), .stop_at = stop };
+        target.prefill_hook_ctx = &driver;
+        var store = pc.Store.init(a, .{ .ptr = &driver, .vtable = &snapshots }, .{ .planned = planned, .grid = 128, .min_prompt = 0 }, 200);
+        defer store.deinit();
+        host.cache = &store;
+        try host.start();
+        defer host.stop();
+        const request: api.Request = .{ .prompt = &prompt, .max_tokens = 12, .chunks = &starts };
+        var stopped: Reply = .{};
+        defer stopped.ids.deinit(a);
+        try driver.submit(&request, &stopped);
+        try t.expectEqual(api.Reason.cancelled, try stopped.wait());
+        // the state is kept exactly when lookup would resume it: an unplanned store anywhere, a planned one at a start
+        const kept = !planned or stop != 8;
+        try t.expectEqual(kept, store.usable(@intCast(stop), &starts));
+        try t.expectEqual(@as(usize, @intFromBool(kept)), driver.saves);
+        try t.expectEqual(@as(usize, @intFromBool(kept)), store.entries.items.len);
+        driver.stop_at = null;
+        driver.id += 1;
+        var retry: Reply = .{};
+        defer retry.ids.deinit(a);
+        try driver.submit(&request, &retry);
+        try t.expectEqual(api.Reason.length, try retry.wait());
+        try t.expectEqual(@as(?u32, if (kept) @intCast(stop) else 0), retry.cached);
+        try retry.exact(&prompt);
+    };
 }
