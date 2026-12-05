@@ -3,11 +3,24 @@ const std = @import("std");
 const cuda = @import("cuda");
 const prof = @import("cuda_round_prof.zig");
 
-/// A driver whose events are counters: a boundary recorded after another is one millisecond later.
+/// Counter events one millisecond apart, each pending until a wait reaches it; elapsed refuses a pending one.
 const Fake = struct {
     var next: usize = 1;
     var fail_all = false;
     var fail_start: ?usize = null;
+    var fail_sync = false;
+    /// Stream order of each event's last record, and how far the stream is known complete.
+    var order: [4096]usize = @splat(0);
+    var recorded: usize = 0;
+    var completed: usize = 0;
+    /// The driver calls in order: 'r' record, 's' synchronize, 'e' elapsed (by its end event).
+    var log: [256]struct { op: u8, event: usize } = undefined;
+    var logged: usize = 0;
+
+    fn note(op: u8, event: usize) void {
+        if (logged < log.len) log[logged] = .{ .op = op, .event = event };
+        logged += 1;
+    }
 
     fn create(out: *cuda.abi.Event, _: c_uint) callconv(.c) cuda.abi.Result {
         out.* = @ptrFromInt(next);
@@ -15,8 +28,22 @@ const Fake = struct {
         return 0;
     }
 
-    fn record(_: cuda.abi.Event, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+    fn record(e: cuda.abi.Event, _: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+        recorded += 1;
+        order[@intFromPtr(e.?)] = recorded;
+        note('r', @intFromPtr(e.?));
         return 0;
+    }
+
+    fn sync(e: cuda.abi.Event) callconv(.c) cuda.abi.Result {
+        note('s', @intFromPtr(e.?));
+        if (fail_sync) return cuda.abi.error_not_ready; // any other code is logged, and a logged error fails the test
+        completed = @max(completed, order[@intFromPtr(e.?)]);
+        return 0;
+    }
+
+    fn pending(e: cuda.abi.Event) bool {
+        return order[@intFromPtr(e.?)] > completed;
     }
 
     fn destroy(_: cuda.abi.Event) callconv(.c) cuda.abi.Result {
@@ -24,7 +51,8 @@ const Fake = struct {
     }
 
     fn elapsed(out: *f32, start: cuda.abi.Event, end: cuda.abi.Event) callconv(.c) cuda.abi.Result {
-        if (fail_all or fail_start == @intFromPtr(start.?)) return cuda.abi.error_not_ready;
+        note('e', @intFromPtr(end.?));
+        if (fail_all or fail_start == @intFromPtr(start.?) or pending(start) or pending(end)) return cuda.abi.error_not_ready;
         out.* = @floatFromInt(@intFromPtr(end.?) - @intFromPtr(start.?));
         return 0;
     }
@@ -36,6 +64,7 @@ fn driver() cuda.Driver {
     d.api.cuEventRecord = Fake.record;
     d.api.cuEventDestroy_v2 = Fake.destroy;
     d.api.cuEventElapsedTime = Fake.elapsed;
+    d.api.cuEventSynchronize = Fake.sync;
     return d;
 }
 
@@ -122,4 +151,41 @@ test "round profiler: a dropped segment is counted without losing successful tim
     try std.testing.expectEqual(@as(usize, 1), p.total.dropped);
     try std.testing.expectEqual(@as(u64, 3000), p.total.total());
     try std.testing.expectEqual(@as(usize, 2), p.rounds);
+}
+
+test "round profiler: finish waits on its closing event before the first elapsed query" {
+    var d = driver();
+    var p = try prof.Prof.init(&d, streamOf(&d));
+    defer p.deinit();
+    p.begin();
+    p.mark(.input);
+    p.mark(.attn);
+    Fake.logged = 0;
+    p.finish(.head, 5, 6.5);
+    try std.testing.expectEqual(@as(usize, 0), p.round.dropped);
+    try std.testing.expectEqual(@as(u64, 3000), p.round.total());
+    const closing = @intFromPtr(p.ev[3].handle.?);
+    try std.testing.expect(Fake.logged >= 3 and Fake.logged <= Fake.log.len);
+    try std.testing.expect(Fake.log[0].op == 'r' and Fake.log[0].event == closing);
+    try std.testing.expect(Fake.log[1].op == 's' and Fake.log[1].event == closing);
+    for (Fake.log[2..Fake.logged]) |c| try std.testing.expectEqual(@as(u8, 'e'), c.op);
+}
+
+test "round profiler: a failed wait drops the closing segment and keeps the times the drained stream completed" {
+    var d = driver();
+    var p = try prof.Prof.init(&d, streamOf(&d));
+    defer p.deinit();
+    p.begin();
+    p.mark(.input);
+    p.mark(.attn);
+    try p.ev[2].synchronize(); // the caller drains the stream before finish
+    Fake.fail_sync = true;
+    defer Fake.fail_sync = false;
+    Fake.logged = 0;
+    p.finish(.head, 5, 6.5);
+    try std.testing.expectEqual(@as(usize, 2), p.round.marks);
+    try std.testing.expectEqual(@as(usize, 1), p.round.dropped);
+    try std.testing.expectEqual(@as(u64, 2000), p.round.total());
+    const closing = @intFromPtr(p.ev[3].handle.?);
+    for (Fake.log[0..Fake.logged]) |c| try std.testing.expect(!(c.op == 'e' and c.event == closing));
 }
