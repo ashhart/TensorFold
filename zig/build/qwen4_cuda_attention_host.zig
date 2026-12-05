@@ -2,7 +2,7 @@
 const std = @import("std");
 const edit = @import("../src/families/flashnext/geometry_source.zig");
 pub fn wire(b: *std.Build, module: *std.Build.Module) void {
-    const text = generate(b.allocator) catch @panic("Qwen4 CUDA attention source boundaries changed");
+    const text = generate(b.allocator) catch @panic("Qwen4 CUDA attention source boundaries changed; a stale CRLF checkout can read as changed");
     module.addIncludePath(b.path("zig/tests/qwen4"));
     module.addCSourceFile(.{ .file = b.addWriteFiles().add("qwen4_cuda_attention_host.cpp", text), .flags = &.{ "-std=c++20", "-fno-exceptions", "-fno-fast-math", "-ffp-contract=off", "-fno-strict-aliasing" } });
 }

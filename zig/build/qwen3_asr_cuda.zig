@@ -7,10 +7,11 @@ pub fn tool(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
     const family = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_asr/qwen3_asr_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "qwen3_pass", .module = pass } } });
     const main = b.createModule(.{ .root_source_file = b.path("zig/tests/qwen3_asr_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "qwen3_asr", .module = family }, .{ .name = "tokenizer", .module = tokenizer } } });
     const exe = b.addExecutable(.{ .name = "tf-qwen3-asr", .root_module = main });
-    b.installArtifact(exe);
+    // POSIX-only: qwen3_asr_cuda.zig reads CLOCK_MONOTONIC through std.c, which Windows lacks.
+    if (target.result.os.tag != .windows) b.installArtifact(exe);
     b.step("tf-qwen3-asr", "Build tf-qwen3-asr, Qwen3-ASR's CUDA tower and language model on a clip").dependOn(&b.addInstallArtifact(exe, .{}).step);
     const forced = b.createModule(.{ .root_source_file = b.path("zig/tests/qwen3_asr_forced.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "qwen3_asr", .module = family } } });
     const forced_exe = b.addExecutable(.{ .name = "tf-qwen3-asr-forced", .root_module = forced });
-    b.installArtifact(forced_exe);
+    if (target.result.os.tag != .windows) b.installArtifact(forced_exe);
     b.step("tf-qwen3-asr-forced", "Build tf-qwen3-asr-forced, a clip teacher-forced on a case under the tie rule").dependOn(&b.addInstallArtifact(forced_exe, .{}).step);
 }

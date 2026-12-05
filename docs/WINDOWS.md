@@ -57,6 +57,18 @@ floor) with Zig 0.17.0 from the portable zip, on main at 9d6f1d78c (2026-11-04):
   source build gets it.
 - The `python3` the tools' commands name may be the Microsoft Store alias on Windows; a python.org install is `python`.
 
+### Field notes
+
+- `tensorfold benchmark` is not supported on Windows; the command itself answers "not supported on Windows yet:
+  run tensorfold serve and a client against it". Measure with a client against `serve`.
+- Under WDDM the CUDA free-memory query does not count other processes' allocations: `tf-cuda-test info` reported
+  `16375 MiB total, 15111 MiB free` while another process held 6,337 MiB by `nvidia-smi`. When another GPU process
+  is running, size from `nvidia-smi`, not the reported free figure.
+- A clone made before `91e77c106` (`* text=auto eol=lf`, 2026-10-21) keeps CRLF in files unchanged since, because git
+  does not renormalise them. The build then panics at configure time with `... boundaries changed` (the panic text
+  now names line endings). `git add --renormalize .` alone updates only the index; the working tree needs
+  `git rm -r --cached . && git reset --hard` (which discards local edits) or a fresh clone.
+
 ### HIP
 
 Add `-Dhip=true -Dhip-arch=<arch>` and name a HIP compiler; the build takes `hipcc.exe` first and `hipcc.bat` second,
