@@ -34,3 +34,5 @@ I measured a 1.55 s reduction in time to first token in this pair. All 2,048 out
 | BLACKFURY Inkling2 Mini v1.0.1 | 459.75 | 319.61 | 204.92 | 12,040–12,088 |
 
 On the integrated native profile, changing the same two prompt tiles reduced cold coding prefill from 28.053 s to 26.457 s. The sampled code, JSONL and prose choices from the full native profile matched the saved TensorFold reference on these requests. The full BLACKFURY source build reproduced its own release token IDs, choices and DFlash2 counters on all three.
+
+The [TensorFold fixed-pack receipt](fixed-pack.json) checks short prompts outside this dispatch. The output hashes matched, and the draft-on comparison matched the plain greedy reference. ABBA aggregate decode was 120.635 tok/s on main and 119.707 on the patch (−0.77%). The default speed gate failed. The integrity and exactness check passed with `python tools/perf_receipt.py verify docs/receipts/inkling2-sm120-prompt-64x16/fixed-pack.json --allow-no-speedup`.
