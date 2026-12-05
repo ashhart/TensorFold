@@ -112,7 +112,7 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.rawText(name)"): ("TF_Q35_DFLASH_TRACE",),
     ("zig/src/families/liquid/cuda_native.zig", "@import(\"profile\").lookup(F.pages_env)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
-    ("zig/src/native/cuda_snaps.zig", ".profile.lookup(F.snap_tail)"): ("TF_GLM_PROMPT_TAIL",),
+    ("zig/src/native/snap_rules.zig", ".profile.lookup(F.snap_tail)"): ("TF_GLM_PROMPT_TAIL",),
     ("zig/src/native/cuda_snaps.zig", "@import(\"profile\").lookup(F.request_starts_switch)"):
         ("TF_GLM_REQUEST_STARTS", "TF_QWEN_REQUEST_STARTS"),
     ("zig/src/native/disk_identity.zig", "p.environment(member.name)"): "profile",
