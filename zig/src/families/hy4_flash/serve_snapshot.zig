@@ -1,0 +1,245 @@
+//! Exact Hy4 stream snapshots: owned KV/index prefixes, history, logits and DFly2 continuation metadata.
+const std = @import("std");
+const mtl = @import("metal");
+const api = @import("engine_api");
+const lanes = @import("lanes");
+const format = @import("serve_snapshot_layout.zig");
+const index = @import("metal_index.zig");
+const serve = @import("serve_metal.zig");
+
+/// One immutable state. Its shared buffer owns every serialized byte; no live cache buffer is borrowed.
+pub const State = struct {
+    at: u32,
+    buf: mtl.Buffer,
+    bytes: usize,
+    residency: ?mtl.ResidencySet.Follow = null,
+};
+
+pub fn spec(self: *const serve.Metal) format.Spec {
+    var sparse: u32 = 0;
+    for (self.sliding) |slide| sparse += @intFromBool(!slide);
+    return .{
+        .layers = @intCast(self.sliding.len),
+        .sparse = sparse,
+        .capacity = self.capacity,
+        .vocab = self.vocab,
+        .draft_width = self.draft.width,
+    };
+}
+
+pub fn bytes(self: *const serve.Metal, at: u32) u64 {
+    return (format.layout(spec(self), at) catch return std.math.maxInt(u64)).image;
+}
+
+/// Allocate a whole owned image, including complete group-index rows only. A partial group is rebuilt from token keys.
+pub fn blank(self: *serve.Metal, at: u32) !*State {
+    const l = try format.layout(spec(self), at);
+    const st = try self.gpa.create(State);
+    errdefer self.gpa.destroy(st);
+    st.* = .{
+        .at = at,
+        .buf = try self.device.buffer(l.image, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked),
+        .bytes = l.image,
+        .residency = self.follow,
+    };
+    errdefer st.buf.deinit();
+    if (st.residency) |f| f.join(f.ctx, st.buf);
+    @memset(st.buf.contents()[0..l.metadata], 0);
+    return st;
+}
+
+pub fn drop(self: *serve.Metal, st: *State) void {
+    if (st.residency) |f| f.leave(f.ctx, st.buf);
+    st.buf.deinit();
+    self.gpa.destroy(st);
+}
+
+fn metadata(self: *serve.Metal, c: *const serve.Cache, st: *State) !format.Layout {
+    const l = try format.encodeHeader(st.buf.contents()[0..st.bytes], spec(self), st.at, c.anchor, c.selected, c.held, c.nheld);
+    try format.putHistory(st.buf.contents()[0..st.bytes], l, c.hist.items, self.vocab);
+    try format.putLogits(st.buf.contents()[0..st.bytes], l, c.hist.items.len, c.logits);
+    return l;
+}
+
+/// Copy all used device rows between the live cache and the owned image in one waited blit.
+fn copy(self: *serve.Metal, c: *serve.Cache, st: *State, into_state: bool) !void {
+    const l = try format.layout(spec(self), st.at);
+    var off = l.metadata;
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const cb = self.queue.commandBuffer();
+    const e = cb.blit();
+    for (c.kv, c.token_keys, c.group_keys) |kv, token, group| {
+        if (into_state) e.copy(kv, 0, st.buf, off, l.kv) else e.copy(st.buf, off, kv, 0, l.kv);
+        off += l.kv;
+        if (token) |tokens| {
+            if (into_state) e.copy(tokens, 0, st.buf, off, l.token) else e.copy(st.buf, off, tokens, 0, l.token);
+            off += l.token;
+            const groups = group.?;
+            if (into_state) e.copy(groups, 0, st.buf, off, l.group) else e.copy(st.buf, off, groups, 0, l.group);
+            off += l.group;
+        }
+    }
+    e.end();
+    if (off != st.bytes) return error.SnapshotSize;
+    cb.commit();
+    cb.wait();
+    if (cb.failure() != null) return error.SnapshotGpuFailure;
+}
+pub fn decodeHeader(self: *const serve.Metal, st: *const State) !format.Header {
+    return format.decodeHeader(st.buf.contents()[0..st.bytes], spec(self), st.at);
+}
+
+/// Save exactly the committed prefix. KV beyond `at` and a rollback's partial group never enter the image.
+pub fn save(self: *serve.Metal, c: *serve.Cache, at: u32) !*State {
+    if (at == 0 or c.len != at or c.hist.items.len != at or c.anchor >= serve.prompt_rows or c.nheld >= self.draft.width) return error.SnapshotOutOfStep;
+    const st = try blank(self, at);
+    errdefer drop(self, st);
+    _ = try metadata(self, c, st);
+    try copy(self, c, st, true);
+    return st;
+}
+
+/// Refuse all foreign/truncated layouts before publishing anything, then restore host and device state together.
+pub fn restore(self: *serve.Metal, c: *serve.Cache, st: *State) !void {
+    const h = try format.decodeHeader(st.buf.contents()[0..st.bytes], spec(self), st.at);
+    if (st.bytes != h.image_bytes) return error.SnapshotSize;
+    try c.hist.ensureTotalCapacity(self.gpa, st.at);
+    try copy(self, c, st, false);
+    c.hist.items.len = st.at;
+    try format.getHistory(st.buf.contents()[0..st.bytes], st.at, c.hist.items);
+    try format.getLogits(st.buf.contents()[0..st.bytes], st.at, c.logits);
+    c.len = st.at;
+    c.anchor = h.anchor;
+    c.selected = h.flags & 1 != 0;
+    c.nheld = h.nheld;
+    c.held = h.held;
+}
+
+pub fn snapBytes(ptr: *anyopaque, at: u32) u64 {
+    const self: *serve.Metal = @ptrCast(@alignCast(ptr));
+    return bytes(self, at);
+}
+
+pub fn snapSave(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
+    const self: *serve.Metal = @ptrCast(@alignCast(ptr));
+    const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
+    const c = try self.cacheOf(s);
+    return @ptrCast(try save(self, c, at));
+}
+
+pub fn snapRestore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) anyerror!void {
+    return error.BackendRestores; // prefill restores into the stream's own cache before its first chunk
+}
+
+pub fn snapDrop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
+    const self: *serve.Metal = @ptrCast(@alignCast(ptr));
+    drop(self, @ptrCast(@alignCast(saved)));
+}
+
+/// The store's whole-image size and offsets, in exactly copy's layer order.
+pub fn appendParts(self: *const serve.Metal, at: u32, out: anytype, a: std.mem.Allocator) !void {
+    const l = try format.layout(spec(self), at);
+    try out.append(a, .{ .bytes = l.metadata });
+    for (self.sliding) |slide| {
+        try out.append(a, .{ .bytes = l.kv, .row = keyRow });
+        if (!slide) {
+            try out.append(a, .{ .bytes = l.token, .row = indexRow });
+            try out.append(a, .{ .bytes = l.group, .row = indexRow, .per = 4 });
+        }
+    }
+}
+
+pub fn prefill(self: *serve.Metal, s: *lanes.Stream) !void {
+    const ids = s.prompt();
+    if (ids.len == 0 or self.caches.contains(s)) return error.InvalidHy4Prompt;
+    if (ids.len + s.max_new + serve.max_window > self.capacity) return error.Hy4ContextFull;
+    // Reuse the parked allocation, never its state beside a store restore whose ownership differs.
+    var c: *serve.Cache = undefined;
+    if (self.kept) |k| {
+        c = k;
+        self.kept = null;
+    } else c = try self.newCache();
+    errdefer {
+        c.deinit(self.gpa);
+        self.gpa.destroy(c);
+    }
+    var reused: u32 = 0;
+    c.nheld = 0;
+    c.held = @splat(0);
+    if (s.reuse.saved) |saved| {
+        const st: *State = @ptrCast(@alignCast(saved));
+        var failed: ?anyerror = null;
+        c.len = 0;
+        c.hist.items.len = 0;
+        if (st.at >= ids.len) {
+            failed = error.SnapshotOutOfStep; // a restored pass runs at least one row, rebuilding DFly2's scratch exactly
+        } else {
+            restore(self, c, st) catch |err| {
+                failed = err;
+            };
+            if (failed == null and !std.mem.eql(u32, c.hist.items, ids[0..st.at])) failed = error.KeptWordsDiffer;
+        }
+        if (failed) |err| {
+            s.reuse_failed = true;
+            s.reuse_error = err;
+            c.len = 0;
+            c.hist.items.len = 0;
+        } else reused = st.at;
+        c.nheld = 0; // held drafts cannot cross the remaining prompt rows; the next draft pass rebuilds them
+        c.held = @splat(0);
+    } else {
+        // The established single in-memory keep: its longest exact prefix, leaving one prompt row to run.
+        var same: usize = 0;
+        const most = @min(c.hist.items.len, ids.len - 1);
+        while (same < most and c.hist.items[same] == ids[same]) same += 1;
+        if (same < 64) same = 0;
+        c.len = @intCast(same);
+        c.hist.items.len = same;
+        reused = @intCast(same);
+    }
+    try self.caches.put(self.gpa, s, c);
+    errdefer _ = self.caches.remove(s);
+    s.cached = reused;
+    var at: usize = reused;
+    while (at < ids.len) {
+        if (s.isCancelled()) {
+            s.keepInterruptedPrefill(@intCast(at));
+            return error.Cancelled;
+        }
+        var end = @min(ids.len, at + serve.prompt_rows);
+        for (s.reuse.marks) |mark| if (mark > at and mark < end) {
+            end = mark;
+            break;
+        };
+        try self.pass(c, ids[at..end], false);
+        lanes.prefill_widths.completed(self.gpa, s, end - at);
+        at = end;
+        s.fill_at.store(@intCast(at), .monotonic);
+        if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(at)) != null) if (s.reuse.hook) |hook| hook.at(hook.ptr, s, @intCast(at));
+    }
+}
+
+const keyRow: u32 = serve.key_width * @sizeOf(u16);
+const indexRow: u32 = index.width * @sizeOf(u16);
+
+pub fn sourceHash() u64 {
+    var h = std.hash.Wyhash.init(0x6879346b);
+    inline for (comptime std.meta.declarations(@import("kernel_sources"))) |d| {
+        const v = @field(@import("kernel_sources"), d);
+        const T = @TypeOf(v);
+        if (comptime T == type) continue;
+        switch (@typeInfo(T)) {
+            .pointer => |p| if (comptime p.child == u8 or (@typeInfo(p.child) == .array and @typeInfo(p.child).array.child == u8)) {
+                h.update(d);
+                h.update(v);
+            },
+            .array => |arr| if (comptime @typeInfo(arr.child) == .@"struct" and @hasField(arr.child, "text")) for (v) |f| {
+                h.update(f.name);
+                h.update(f.text);
+            },
+            else => {},
+        }
+    }
+    return h.final();
+}
