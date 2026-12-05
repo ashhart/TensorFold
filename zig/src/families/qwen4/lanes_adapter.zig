@@ -31,7 +31,26 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             return .{ .exact_width = @intCast(l.e.o.window), .hidden_rows = true, .batch_rows = @intCast(l.e.plan.rows), .max_streams = @intCast(l.lanes.len), .streams_exact = true, .copy_drafts = true };
         }
         pub fn backend(l: *Self) be.Backend {
-            return .{ .ptr = l, .vtable = &.{ .prefill = prefill, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true } };
+            return .{ .ptr = l, .vtable = &.{ .prefill = prefill, .prefill_step = step, .cancel_prefill = cancelPrefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .release = release, .reports_fill = true, .prepare_features = prepareFeatures, .features = features } };
+        }
+        /// The one tap a drafter may read: the final hyper-connection streams, past the last layer.
+        pub fn finalTap(l: *const Self) u32 {
+            return @intCast(l.e.c.layers);
+        }
+        fn prepareFeatures(p: *anyopaque, taps: []const u32) !void {
+            const l = self(p);
+            if (taps.len != 1 or taps[0] != l.finalTap()) return error.Qwen4FeatureTaps;
+            try l.e.keepFeatures();
+        }
+        /// Rows [start, start + count) must still be in the slot's ring; Qwen4's drafter reads them from the slot.
+        fn features(p: *anyopaque, s: *L.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
+            const l = self(p);
+            if (taps.len != 1 or taps[0] != l.finalTap()) return error.Qwen4FeatureTaps;
+            if (count == 0) return error.Qwen4FeatureRows;
+            const slot = (try l.find(s)).slot.?;
+            _ = try l.e.featureRow(slot, @intCast(start));
+            _ = try l.e.featureRow(slot, @intCast(start + count - 1));
+            return .{ .buffer = 0, .rows = count, .row_bytes = @intCast(l.e.c.wide() * 2), .space = .device, .dtype = .bf16 };
         }
         fn self(p: *anyopaque) *Self {
             return @ptrCast(@alignCast(p));
