@@ -118,4 +118,3 @@ __device__ __forceinline__ unsigned short tf_wo_c_epilogue(float total, int repe
     if (CONTROL == 2) total += float(repetition);
     return tf_wo_round(total);
 }
-
