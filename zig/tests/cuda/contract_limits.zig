@@ -11,6 +11,10 @@ const limits = contract.limits;
 const registry = contract.registry;
 const kk = cuda.kernels;
 
+const glm6251 = struct {
+    pub const bytes align(16) = @embedFile("fatbin_contract_glm6251").*;
+};
+
 const controls = struct {
     pub const bytes align(16) = @embedFile("fatbin_contract_controls").*;
 };
@@ -39,6 +43,8 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "mla")) return kk.mla;
     if (std.mem.eql(u8, name, "ricursive_tp2")) return kk.ricursive_tp2;
     if (std.mem.eql(u8, name, "ricursive_tp2_draft")) return kk.ricursive_tp2_draft;
+    if (std.mem.eql(u8, name, "hy4_mla_attention")) return kk.hy4_mla_attention;
+    if (std.mem.eql(u8, name, "contract_glm6251")) return &glm6251.bytes;
     if (std.mem.eql(u8, name, "roce_gather")) return kk.roce_gather;
     if (std.mem.eql(u8, name, "h3")) return &h3_image.bytes;
     if (std.mem.eql(u8, name, "flashnext_hcn")) return kk.flashnext_hcn;
