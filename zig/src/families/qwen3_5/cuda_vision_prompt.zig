@@ -44,20 +44,17 @@ pub const Media = struct {
             v: *vision.Vision,
             base: u64,
             width: usize,
-            fn run(t: @This(), run_images: []const Image, patches: usize, row: usize) !void {
+            fn run(t: @This(), run_images: []const Image, row: usize) !void {
                 const grids = try t.gpa.alloc(Grid, run_images.len);
                 defer t.gpa.free(grids);
                 for (run_images, grids) |img, *g| g.* = .{ .h = img.gh, .w = img.gw };
                 const out = t.base + row * t.width;
                 if (run_images.len == 1) return t.v.tower.encode(run_images[0].pixels, grids, out);
-                const px = try t.gpa.alloc(f32, patches * patch_width);
-                defer t.gpa.free(px);
-                var at: usize = 0;
-                for (run_images) |img| {
-                    @memcpy(px[at..][0..img.pixels.len], img.pixels);
-                    at += img.pixels.len;
-                }
-                try t.v.tower.encode(px, grids, out);
+                // the tower reads the images' patches where they are: no joined fp32 buffer to make or free
+                const slices = try t.gpa.alloc([]const f32, run_images.len);
+                defer t.gpa.free(slices);
+                for (run_images, slices) |img, *s| s.* = img.pixels;
+                try t.v.tower.encodeSlices(slices, grids, out);
             }
         };
         try runs(images, from, Tower{ .gpa = gpa, .v = v, .base = m.features.ptr, .width = c.out_hidden * 2 });
@@ -86,7 +83,7 @@ pub fn runs(images: []const Image, from: usize, enc: anytype) !void {
         }
         // a run ending by `from` is in the kept state; others keep a cold pass's members (cuBLASLt picks by shape)
         const last = images[j - 1];
-        if (@as(usize, last.at) + last.tokens > from) try enc.run(images[i..j], patches, done);
+        if (@as(usize, last.at) + last.tokens > from) try enc.run(images[i..j], done);
         for (images[i..j]) |img| done += img.tokens;
         i = j;
     }
@@ -157,7 +154,7 @@ const Runs = struct {
     firsts: [4]u32 = undefined,
     sizes: [4]usize = undefined,
 
-    fn run(r: *Runs, run_images: []const Image, _: usize, row: usize) !void {
+    fn run(r: *Runs, run_images: []const Image, row: usize) !void {
         r.firsts[r.calls] = run_images[0].at;
         r.sizes[r.calls] = run_images.len;
         r.calls += 1;

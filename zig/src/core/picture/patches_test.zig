@@ -1,6 +1,7 @@
 //! torchvision's processor backend, bit for bit: transformers 5.19's Lfm3VlImageProcessor and Qwen2VLImageProcessor.
 const std = @import("std");
 const patches = @import("patches.zig");
+const picture = @import("picture.zig");
 
 /// LiquidAI/LFM3-VL-2B (c823fade)'s processor: Qwen-VL geometry at patch 16, torchvision's resize, fused mean and std.
 const lfm3_vl: patches.Patches = .{
@@ -68,5 +69,78 @@ test "Pillow's resize or the unfused normalization each miss the processor's bit
         const p = try patches.prepareRgb(a, .{ .width = 300, .height = 217, .pixels = px }, 0, settings, 1 << 20);
         defer a.free(p.pixels);
         try std.testing.expect(!std.mem.eql(u8, cases[0].sha, &hash(p.pixels)));
+    }
+}
+
+/// The scalar normalization `patchify` computed a value at a time before its table.
+fn patchifyReference(gpa: std.mem.Allocator, img: picture.Rgb, p: patches.Patches) ![]f32 {
+    const gh = img.height / p.patch;
+    const gw = img.width / p.patch;
+    const out = try gpa.alloc(f32, gh * gw * p.width());
+    var at: usize = 0;
+    for (0..gh / p.merge) |block_y| for (0..gw / p.merge) |block_x| {
+        for (0..p.merge) |merge_y| for (0..p.merge) |merge_x| {
+            const top = (block_y * p.merge + merge_y) * p.patch;
+            const left = (block_x * p.merge + merge_x) * p.patch;
+            for (0..3) |channel| for (0..p.temporal) |_| {
+                for (0..p.patch) |y| for (0..p.patch) |x| {
+                    const v = img.pixels[((top + y) * img.width + left + x) * 3 + channel];
+                    out[at] = if (p.fused) blk: {
+                        const bias: f32 = @floatCast(@as(f64, p.mean[channel]) / p.rescale);
+                        const divisor: f32 = @floatCast(@as(f64, p.std[channel]) / p.rescale);
+                        const centered: f32 = @as(f32, @floatFromInt(v)) - bias;
+                        break :blk centered / divisor;
+                    } else blk: {
+                        const scaled: f32 = @floatCast(@as(f64, @floatFromInt(v)) * p.rescale);
+                        const centered: f32 = scaled - p.mean[channel];
+                        break :blk centered / p.std[channel];
+                    };
+                    at += 1;
+                };
+            };
+        };
+    };
+    return out;
+}
+
+test "every u8, fused and unfused: the table's patches are the scalar expression's bits" {
+    const a = std.testing.allocator;
+    const qwen: patches.Patches = .{
+        .patch = 14,
+        .temporal = 2,
+        .merge = 2,
+        .min_pixels = 4 * 28 * 28,
+        .max_pixels = 16384 * 28 * 28,
+        .rescale = 0.00392156862745098,
+        .mean = .{ 0.48145466, 0.4578275, 0.40821073 },
+        .std = .{ 0.26862954, 0.26130258, 0.27577711 },
+    };
+    // 0..255 once a channel: every value the table holds, at odd widths and heights a factor divides
+    const sizes = [_][2]usize{ .{ 56, 84 }, .{ 28, 28 }, .{ 84, 56 }, .{ 64, 96 }, .{ 96, 64 } };
+    for ([_]patches.Patches{ qwen, blk: {
+        var p = qwen;
+        p.fused = true;
+        break :blk p;
+    }, lfm3_vl }) |p| {
+        for (sizes) |wh| {
+            const w, const h = wh;
+            if (w % p.patch != 0 or h % p.patch != 0 or (w / p.patch) % p.merge != 0 or (h / p.patch) % p.merge != 0) continue;
+            const px = try a.alloc(u8, w * h * 3);
+            defer a.free(px);
+            for (px, 0..) |*b, i| b.* = @intCast((i * 7 + i / 3) % 256);
+            const img: picture.Rgb = .{ .width = w, .height = h, .pixels = px };
+            const got = try patches.patchify(a, img, p);
+            defer a.free(got);
+            const want = try patchifyReference(a, img, p);
+            defer a.free(want);
+            try std.testing.expectEqual(want.len, got.len);
+            try std.testing.expect(std.mem.eql(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(got)));
+            // a planted one-ULP change must fail the comparison the test above trusts
+            if (want.len > 0) {
+                const at = want.len / 2;
+                want[at] = @bitCast(@as(u32, @bitCast(want[at])) + 1);
+                try std.testing.expect(!std.mem.eql(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(got)));
+            }
+        }
     }
 }

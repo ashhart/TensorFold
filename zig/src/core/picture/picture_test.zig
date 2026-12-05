@@ -350,3 +350,56 @@ test "orientations transpose as Pillow's do" {
         for (w, 0..) |v, i| try std.testing.expectEqual(v, out.pixels[i * 3]);
     }
 }
+
+/// The per-pixel map `finish` ran before its identity path: orientation, then alpha over white.
+fn finishReference(a: std.mem.Allocator, s: picture.Samples) !picture.Rgb {
+    const w, const h = picture.orientedSize(s);
+    const out = try a.alloc(u8, w * h * 3);
+    for (0..h) |y| for (0..w) |x| {
+        const sx, const sy = picture.orientedFrom(s, x, y);
+        const px = s.data[(sy * s.width + sx) * s.channels ..][0..s.channels];
+        const alpha: u8 = if (s.channels == 4) px[3] else 255;
+        for (out[(y * w + x) * 3 ..][0..3], px[0..3]) |*c, v| c.* = picture.overWhite(v, alpha);
+    };
+    return .{ .width = w, .height = h, .pixels = out };
+}
+
+test "an unwarped RGB picture's bytes are the output, and every u8, size and alpha matches the pixel map" {
+    const a = std.testing.allocator;
+    const sizes = [_][2]usize{ .{ 0, 0 }, .{ 1, 1 }, .{ 2, 3 }, .{ 7, 5 } };
+    for (sizes) |wh| {
+        const w, const h = wh;
+        for ([_]usize{ 3, 4 }) |channels| {
+            const data = try a.alloc(u8, w * h * channels);
+            defer a.free(data);
+            for (data, 0..) |*b, i| b.* = @intCast((i * 37 + i / 3) % 256);
+            for ([_]u32{ 0, 1, 9, 10 }) |orientation| {
+                const s: picture.Samples = .{ .width = w, .height = h, .channels = channels, .data = data, .orientation = orientation };
+                var got = try picture.finish(a, s);
+                defer got.deinit(a);
+                var want = try finishReference(a, s);
+                defer want.deinit(a);
+                try std.testing.expectEqual(want.width, got.width);
+                try std.testing.expectEqual(want.height, got.height);
+                try std.testing.expect(std.mem.eql(u8, want.pixels, got.pixels));
+                if (channels == 3) try std.testing.expectEqualSlices(u8, data, got.pixels);
+                // every byte's value is reachable: a planted one-bit change must fail this comparison
+                if (got.pixels.len > 0) {
+                    got.pixels[got.pixels.len / 2] ^= 1;
+                    try std.testing.expect(!std.mem.eql(u8, want.pixels, got.pixels));
+                }
+            }
+        }
+    }
+    // all 256 values through the opaque path, one tile each, beside the pixel map's own arithmetic
+    var all: [256 * 3]u8 = undefined;
+    for (0..256) |v| for (0..3) |c| {
+        all[v * 3 + c] = @intCast(v);
+    };
+    const s: picture.Samples = .{ .width = 16, .height = 16, .channels = 3, .data = &all, .orientation = 1 };
+    var got = try picture.finish(a, s);
+    defer got.deinit(a);
+    var want = try finishReference(a, s);
+    defer want.deinit(a);
+    try std.testing.expect(std.mem.eql(u8, want.pixels, got.pixels));
+}
