@@ -32,6 +32,7 @@ const residualNormCpu = ergo.residualNormCpu;
 
 test {
     _ = @import("ergo_bounds_test.zig");
+    _ = @import("ergo_model_test.zig");
 }
 
 test "Ergo config.json parsing verifies all ErgoForCausalLM geometry and constants" {
