@@ -8,6 +8,7 @@ const affine_mm = @import("../../core/affine_mm.zig");
 const mm_groups = @import("mm_groups.zig");
 const hc = @import("../../core/hc.zig");
 const wide = @import("wide.zig");
+const moe_sh8 = @import("moe_sh8.zig");
 
 /// The route's shape (config.zig refuses other checkpoints).
 pub const route_shape: moe_route.Shape = .{ .hidden = 4096, .experts = 288, .topk = 8 };
@@ -63,6 +64,12 @@ pub const Kernels = struct {
     moe_down_0_one: mtl.Pipeline,
     moe_gateup_pick: mtl.Pipeline, // one row: each routed group replays the route select's picks, no select launch
     moe_down_pick: mtl.Pipeline, // and the down projections of the picks in pick order
+    moe_gateup_0_sh8: mtl.Pipeline, // 4/64 routed experts fused with an 8/64 shared expert
+    moe_down_0_sh8: mtl.Pipeline,
+    moe_gateup_0_sh8_one: mtl.Pipeline,
+    moe_down_0_sh8_one: mtl.Pipeline,
+    moe_gateup_sh8_pick: mtl.Pipeline,
+    moe_down_sh8_pick: mtl.Pipeline,
     combine_0: mtl.Pipeline, // their combine: the shared expert's row read from the last slot
     moe_gateup_2: mtl.Pipeline,
     moe_down_2: mtl.Pipeline,
@@ -263,17 +270,17 @@ pub fn instance(comptime key: []const u8, comptime params: []const u8, comptime 
 
 /// Generated kernel `key`'s source.
 pub fn generatedSource(comptime key: []const u8) []const u8 {
-    return kernelOf(key).source;
+    return comptime kernelOf(key).source;
 }
 
 /// Generated kernel `key`'s first function.
 pub fn generatedFunction(comptime key: []const u8) [:0]const u8 {
-    return kernelOf(key).functions[0];
+    return comptime kernelOf(key).functions[0];
 }
 
 fn kernelOf(comptime key: []const u8) sources.glm.Kernel {
     @setEvalBranchQuota(20000);
-    for (sources.glm.all) |k| if (comptime std.mem.eql(u8, k.key, key)) return k;
+    for (sources.glm.all) |k| if (std.mem.eql(u8, k.key, key)) return k;
     @compileError("no generated GLM kernel " ++ key);
 }
 
@@ -304,6 +311,8 @@ fn pickSources(gpa: std.mem.Allocator, route_core: []const u8, gu: []const u8, d
     errdefer gpa.free(gate_up);
     return .{ gate_up, try edit(gpa, down, member, by_pick) };
 }
+
+pub const sh8Source = moe_sh8.sh8Source;
 
 const m16_names = affine_mm.names ++ mm_groups.names;
 
@@ -357,7 +366,8 @@ fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: an
     k.wide = null;
     const m3_fast = !device.tensorUnits();
     k.m3_fast = m3_fast;
-    var jobs: [generated.len + 29]Job = undefined;
+    const m3_slot = generated.len + 34;
+    var jobs: [m3_slot + 1]Job = undefined;
     inline for (generated, 0..) |g, i| {
         const src = comptime kernelOf(g.key);
         const FT = @FieldType(Kernels, g.field);
@@ -470,12 +480,34 @@ fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: an
     jobs[generated.len + 24] = .{ .device = device, .source = softmax_rows_src, .names = &.{"glm_softmax_rows"}, .out = @as(*[1]mtl.Pipeline, &k.softmax_rows) };
     var mtp_out: [4]mtl.Pipeline = undefined;
     jobs[generated.len + 27] = .{ .device = device, .source = sources.glm_mtp_opt, .names = &.{ "glm_mtp_prep_4b", "glm_mtp_prep_8b", "glm_head_top1_4b_one", "glm_reduce_top1" }, .out = &mtp_out };
+    const gu_from = "4096, 2048, 4, 8, 16, 128, 0, 4, 16, 8";
+    const dn_from = "2048, 4096, 4, 8, 16, 128, 0, 4, 16, 8";
+    const gu_one_from = "4096, 2048, 2, 8, 16, 128, 0, 4, 16, 8";
+    const dn_one_from = "2048, 4096, 2, 8, 16, 128, 0, 4, 16, 8";
+    const gu_sh8 = try sh8Source(gpa, gu0_src, true, gu_from, "4096, 2048, 4, 8, 16, 128, 0, 8, 16, 16", "glm_moe_gateup_0_sh8");
+    defer gpa.free(gu_sh8);
+    const dn_sh8 = try sh8Source(gpa, down0_src, false, dn_from, "2048, 4096, 4, 8, 16, 128, 0, 8, 16, 16", "glm_moe_down_0_sh8");
+    defer gpa.free(dn_sh8);
+    const gu_sh8_one = try sh8Source(gpa, gu0_src, true, gu_from, "4096, 2048, 2, 8, 16, 128, 0, 8, 16, 16", "glm_moe_gateup_0_sh8_one");
+    defer gpa.free(gu_sh8_one);
+    const dn_sh8_one = try sh8Source(gpa, down0_src, false, dn_from, "2048, 4096, 2, 8, 16, 128, 0, 8, 16, 16", "glm_moe_down_0_sh8_one");
+    defer gpa.free(dn_sh8_one);
+    const gu_sh8_pick = try sh8Source(gpa, picks[0], true, gu_one_from, "4096, 2048, 2, 8, 16, 128, 0, 8, 16, 16", "glm_moe_gateup_0_sh8_pick");
+    defer gpa.free(gu_sh8_pick);
+    const dn_sh8_pick = try sh8Source(gpa, picks[1], false, dn_one_from, "2048, 4096, 2, 8, 16, 128, 0, 8, 16, 16", "glm_moe_down_0_sh8_pick");
+    defer gpa.free(dn_sh8_pick);
+    jobs[generated.len + 28] = .{ .device = device, .source = gu_sh8, .names = &.{"glm_moe_gateup_0_sh8"}, .out = @as(*[1]mtl.Pipeline, &k.moe_gateup_0_sh8) };
+    jobs[generated.len + 29] = .{ .device = device, .source = dn_sh8, .names = &.{"glm_moe_down_0_sh8"}, .out = @as(*[1]mtl.Pipeline, &k.moe_down_0_sh8) };
+    jobs[generated.len + 30] = .{ .device = device, .source = gu_sh8_one, .names = &.{"glm_moe_gateup_0_sh8_one"}, .out = @as(*[1]mtl.Pipeline, &k.moe_gateup_0_sh8_one) };
+    jobs[generated.len + 31] = .{ .device = device, .source = dn_sh8_one, .names = &.{"glm_moe_down_0_sh8_one"}, .out = @as(*[1]mtl.Pipeline, &k.moe_down_0_sh8_one) };
+    jobs[generated.len + 32] = .{ .device = device, .source = gu_sh8_pick, .names = &.{"glm_moe_gateup_0_sh8_pick"}, .out = @as(*[1]mtl.Pipeline, &k.moe_gateup_sh8_pick) };
+    jobs[generated.len + 33] = .{ .device = device, .source = dn_sh8_pick, .names = &.{"glm_moe_down_0_sh8_pick"}, .out = @as(*[1]mtl.Pipeline, &k.moe_down_sh8_pick) };
 
     const m3_src = if (m3_fast) try affine_mm.source(device, gpa, .{ .glm_m3_fast = true, .exact_nonfinite = true }) else try gpa.dupe(u8, "");
     defer gpa.free(m3_src);
     var m3_out: affine_mm.Pipes = undefined;
-    if (m3_fast) jobs[generated.len + 28] = .{ .device = device, .source = m3_src, .names = &affine_mm.names, .out = &m3_out };
-    const active_jobs = jobs[0 .. jobs.len - @intFromBool(!m3_fast)];
+    if (m3_fast) jobs[m3_slot] = .{ .device = device, .source = m3_src, .names = &affine_mm.names, .out = &m3_out };
+    const active_jobs = jobs[0 .. m3_slot + @intFromBool(m3_fast)];
     if (comptime @TypeOf(visitor) != void) {
         for (active_jobs, 0..) |j, i| {
             const origins: []const []const u8 = switch (i) {
@@ -483,7 +515,7 @@ fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: an
                 generated.len + 4 => &.{ sources.glm_attn, sources.nax },
                 generated.len + 5, generated.len + 6 => &.{ sources.core_moe_route, sources.glm_route_one },
                 generated.len + 7 => &.{ sources.core_affine_mm, sources.core_affine_nonfinite, sources.glm_mm_groups, sources.nax },
-                generated.len + 8, generated.len + 28 => &.{ sources.core_affine_mm, sources.core_affine_nonfinite, sources.nax },
+                generated.len + 8, m3_slot => &.{ sources.core_affine_mm, sources.core_affine_nonfinite, sources.nax },
                 generated.len + 9 => &.{ comptime kernelOf("kda_rows").source, sources.glm_kda_prompt, sources.glm_kda_window, sources.glm_kda_parts },
                 generated.len + 10, generated.len + 13 => &.{ sources.glm_sparse_nax, sources.nax },
                 generated.len + 11, generated.len + 14 => &.{ sources.glm_absorb_nax, sources.nax },
@@ -491,11 +523,11 @@ fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: an
                 generated.len + 15 => &.{ sources.glm_index_nax, sources.nax },
                 generated.len + 16 => &.{comptime kernelOf("moe_gateup_1").source},
                 generated.len + 17 => &.{comptime kernelOf("moe_down_1").source},
-                generated.len + 18, generated.len + 20 => &.{comptime kernelOf("moe_gateup_2").source},
-                generated.len + 19, generated.len + 21 => &.{comptime kernelOf("moe_down_2").source},
+                generated.len + 18, generated.len + 20, generated.len + 28, generated.len + 30 => &.{comptime kernelOf("moe_gateup_2").source},
+                generated.len + 19, generated.len + 21, generated.len + 29, generated.len + 31, generated.len + 33 => &.{comptime kernelOf("moe_down_2").source},
                 generated.len + 22 => &.{comptime kernelOf("moe_combine").source},
                 generated.len + 24 => &.{ sources.ops_softmax, sources.glm_softmax_rows },
-                generated.len + 25 => &.{ sources.core_moe_route, comptime kernelOf("moe_gateup_2").source },
+                generated.len + 25, generated.len + 32 => &.{ sources.core_moe_route, comptime kernelOf("moe_gateup_2").source },
                 generated.len + 26 => &.{comptime kernelOf("moe_down_2").source},
                 else => &.{j.source},
             };
