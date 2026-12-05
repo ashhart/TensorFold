@@ -38,7 +38,7 @@ test "the official Qwen4-35B-A3B FP8 config is admitted by the XPU geometry gate
     const s = try shape.parse(t.allocator, official);
     try t.expectEqual(@as(usize, 40), s.layers);
     try t.expectEqual(@as(u32, 2048), s.hidden);
-    try t.expect(s.fp8);
+    try t.expectEqual(shape.Format.fp8, s.format);
 }
 
 test "one wrong field of each kind is refused with its named error" {
@@ -93,7 +93,7 @@ test "the quantization block's presence and arity are part of the gate" {
     // a config without quantization_config takes the qwen4_exp shape path
     const qwen4_exp = "{\"model_type\":\"qwen4_exp\",\"text_config\":{\"hidden_size\":2560,\"num_hidden_layers\":48}}";
     const s = try shape.parse(t.allocator, qwen4_exp);
-    try t.expect(!s.fp8);
+    try t.expectEqual(shape.Format.mlx_q4, s.format);
     // a qwen4_moe config without it is refused by the quantization error
     const no_quant = try sub(t.allocator, ",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}", "");
     defer t.allocator.free(no_quant);
