@@ -1,11 +1,13 @@
 //! The preflight floor is checked before checkpoint buffers or shaders are made.
 const std = @import("std");
+pub const shape = @import("shape.zig");
+const s = shape.active;
 pub const prompt = @import("prompt_memory.zig");
 pub const weights_plan = @import("load_weights.zig");
 pub const tfq3_files = @import("tfq3_files.zig");
 const window = struct {
-    const trained = prompt.trained;
-    const maximum = 4 * prompt.trained + 64;
+    const trained = s.trained;
+    const maximum = 4 * s.trained + 64;
 };
 pub const trained = window.trained;
 pub const GiB: u64 = 1 << 30;
@@ -37,19 +39,19 @@ pub fn planFor(weights: u64, capacity: usize, second_prompt: bool) !Plan {
     if (capacity < prompt.PMAX or capacity > window.maximum or capacity % 4 != 0) return error.ContextTooLong;
     const cap: u64 = capacity;
     const planes: u64 = 1 + @as(u64, @intFromBool(second_prompt));
-    const so = 48 * 128 * 128 * 4;
+    const so = s.soRow();
     return .{
         .weights = weights,
         .prompts = planes * prompt.bytes(),
-        .attention = 13 * cap * (2304 + 64),
-        .states = 36 * (1 + 16 + 4) * (prompt.CS_ROW + so),
-        .selectors = planes * selector(prompt.PMAX, cap) + selector(16, cap) + 2 * (16 * cap + 16 * 2051 * 4 + 4096),
+        .attention = s.attn_planes * cap * s.attnRow(),
+        .states = s.gdn_layers * (1 + s.key_heads + s.hc_count) * (prompt.CS_ROW + so),
+        .selectors = planes * selector(prompt.PMAX, cap) + selector(16, cap) + 2 * (16 * cap + 16 * s.selectorIndex() * 4 + 4096),
     };
 }
 
 fn selector(rows: u64, cap: u64) u64 {
     const scores = @min(rows * (cap / 4), @max(@as(u64, prompt.PMAX) * (window.trained / 4), 16 * (cap / 4))) * 4;
-    return scores + rows * 2051 * 4 + 4 * @max(rows * 4, 64) + 13 * 256 + 5 * 64;
+    return scores + rows * s.selectorIndex() * 4 + 4 * @max(rows * 4, 64) + s.attn_planes * 256 + 5 * 64;
 }
 
 pub fn minimum(weights: u64, capacity: usize) !u64 {

@@ -24,10 +24,12 @@ pub const vis_prompt = @import("vis_prompt.zig");
 
 pub const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 
+const shape = @import("flashnext_memory").shape;
+const s = shape.active;
 pub const D = @import("flashnext_memory").prompt.D;
 pub const WIDE = @import("flashnext_memory").prompt.WIDE;
-pub const LAYERS = 48;
-pub const VOCAB = 248320;
+pub const LAYERS = s.layers;
+pub const VOCAB = s.vocab;
 pub const window_config = @import("window_config.zig");
 pub const WindowSettings = window_config.Settings;
 pub const TRAINED = window_config.trained;
@@ -39,7 +41,7 @@ pub const GROUPS = 8;
 pub const MAXR = 16; // a decode window's rows at most
 const HEAD_TILES = VOCAB / 32; // the vocabulary head's 32-column tiles
 pub const CS_ROW = @import("flashnext_memory").prompt.CS_ROW; // a DeltaNet conv state row (bytes)
-pub const SO_ROW = 48 * 128 * 128 * 4; // a DeltaNet recurrent state row (bytes)
+pub const SO_ROW = s.soRow(); // a DeltaNet recurrent state row (bytes)
 
 pub const Buf = struct {
     b: mtl.Buffer,

@@ -1,6 +1,7 @@
 //! Host admission runs before the Flash Next loader allocates or initializes a device.
 const std = @import("std");
 const config = @import("config.zig");
+const shape = @import("flashnext_memory").shape;
 const index = @import("index.zig");
 const widths = @import("widths.zig");
 const tfq3_files = @import("flashnext_memory").tfq3_files;
@@ -10,6 +11,8 @@ pub const problem = "Flash Next runtime kernels read MLX affine 2- to 8-bit weig
 pub const stored_problem = "the checkpoint's stored weights contradict the widths its config declares, or a layout one kernel reads at one width differs; the log names the first one";
 pub const speed_up_problem = "speed-up mode (two Macs) splits the 6-bit group-32 kernels only; serve this checkpoint on one Mac";
 pub const scale_problem = "an n-gram table scale must be one finite, nonzero value; the log names it";
+pub const shape_problem = "the checkpoint's config.json geometry matches no shape the Flash Next Metal runtime knows";
+pub const not_served_problem = "the checkpoint declares Qwen4-35B-A3B geometry; the Flash Next Metal runtime does not serve that shape yet";
 
 pub fn problemFor(err: anyerror) ?[]const u8 {
     return switch (err) {
@@ -21,6 +24,8 @@ pub fn problemFor(err: anyerror) ?[]const u8 {
         error.FsrNeedsSingleMetalDevice => "FSR SSD residency requires one Metal device; --speed-up and TF_FLASHNEXT_TP are unsupported",
         error.ExpertPoolTooSmall, error.ActiveUnionExceedsPool => "--ssd-experts must hold a complete layer union; raise its GiB budget",
         error.CacheBypassFailed => "FSR requires F_NOCACHE; the checkpoint could not enable page-cache-bypassing reads",
+        error.UnsupportedFlashNextShape => shape_problem,
+        error.FlashNextShapeNotServed => not_served_problem,
         else => null,
     };
 }
@@ -38,6 +43,7 @@ pub fn check(gpa: std.mem.Allocator, io: std.Io, directory: []const u8) !void {
 pub fn checkWith(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusal: *index.Refusal) !void {
     var c = try config.Config.read(gpa, io, directory);
     defer c.deinit();
+    _ = try shape.served(&c);
     var w = try widths.Widths.init(gpa, &c);
     defer w.deinit();
     // refused before the index

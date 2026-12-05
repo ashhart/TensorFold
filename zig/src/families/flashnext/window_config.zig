@@ -1,7 +1,8 @@
 //! One load owns its capacity and rotary policy; planning a later load changes no live engine.
 const std = @import("std");
-pub const trained: usize = @import("flashnext_memory").trained;
-pub const minimum: usize = @import("flashnext_memory").prompt.PMAX;
+const shape = @import("flashnext_memory").shape;
+pub const trained: usize = shape.active.trained;
+pub const minimum: usize = shape.active.pmax;
 pub const maximum: usize = 4 * trained + 64;
 pub const Settings = struct {
     capacity: usize = trained,

@@ -57,7 +57,8 @@ pub const MARGIN = 2 * MAXR;
 /// An MoE layer's expert projections in the engine's order: gate, up, shared gate, shared up, down, shared down.
 const expert_projs = [_][]const u8{ "switch_mlp.gate_proj", "switch_mlp.up_proj", "shared_expert.gate_proj", "shared_expert.up_proj", "switch_mlp.down_proj", "shared_expert.down_proj" };
 /// Bytes a conversation's next kept state usually adds (about 4k tokens of reply and tool output): the pool readies...
-pub const NEXT_TURN = 4096 * 13 * 2304;
+const shape = @import("flashnext_memory").shape;
+pub const NEXT_TURN = 4096 * shape.active.attn_planes * (shape.active.key_heads + shape.active.kv_heads) * shape.active.key_dim;
 
 /// Hash the shared token prefix through its lookahead token.
 pub fn keyOf(tokens: []const u32) u64 {
@@ -188,8 +189,8 @@ pub const Engine = struct {
 
     pub fn statesCopy(e: *Engine, states: bool) void { // the kept row of every DeltaNet layer's window output into its state
         const r = e.r;
-        if (states) r.copyKept(.{ .b = e.o_so }, .{ .b = e.g_so }, SO_ROW / 4, SO_ROW / 4, MAXR * SO_ROW / 4, SO_ROW / 4, 36, -1);
-        r.copyKept(.{ .b = e.o_cs }, .{ .b = e.g_cs }, CS_ROW / 4, CS_ROW / 4, MAXR * CS_ROW / 4, CS_ROW / 4, 36, -1);
+        if (states) r.copyKept(.{ .b = e.o_so }, .{ .b = e.g_so }, SO_ROW / 4, SO_ROW / 4, MAXR * SO_ROW / 4, SO_ROW / 4, shape.active.gdn_layers, -1);
+        r.copyKept(.{ .b = e.o_cs }, .{ .b = e.g_cs }, CS_ROW / 4, CS_ROW / 4, MAXR * CS_ROW / 4, CS_ROW / 4, shape.active.gdn_layers, -1);
     }
 
     /// A prompt call of up to `left` rows: one chunk, as two staggered segments once each gets SEG_MIN rows.
