@@ -20,6 +20,11 @@ pub const embedding_vector = @import("embedding_vector.zig");
 pub const load_ledger = @import("load_ledger.zig");
 pub const kv_ledger = @import("kv_ledger.zig");
 pub const execution_witness = @import("engine_witness.zig");
+pub const myelin_api = @import("myelin_api.zig");
+pub const MyelinMode = myelin_api.MyelinMode;
+pub const MyelinInstallSpec = myelin_api.MyelinInstallSpec;
+pub const MyelinApi = myelin_api.MyelinApi;
+pub const MyelinHook = myelin_api.MyelinHook;
 
 /// One image of a request (``Request.images``): the tower's input and the placeholder rows its output replaces.
 pub const Image = lanes.stream.Image;
@@ -71,12 +76,23 @@ pub const ImageObserver = @import("image_api.zig").ImageObserver;
 pub const LoraPick = @import("image_api.zig").LoraPick;
 pub const ImageSubmitError = error{ Closed, Busy, InvalidRequest, Unsupported };
 
+pub const VideoRequest = @import("video_api.zig").VideoRequest;
+pub const VideoResult = @import("video_api.zig").VideoResult;
+pub const VideoInfo = @import("video_api.zig").VideoInfo;
+pub const VideoProgress = @import("video_api.zig").VideoProgress;
+pub const VideoObserver = @import("video_api.zig").VideoObserver;
+pub const VideoError = @import("video_api.zig").VideoError;
+pub const VideoSubmitError = error{ Closed, Busy, InvalidRequest, Unsupported };
+
 pub const Reason = enum { stop, length, cancelled, failed, silence };
 pub const speech_guard = @import("speech_guard.zig");
 
 pub const Stats = @import("engine_stats.zig").Stats;
 /// ``done`` of a prompt's ``total`` rows are in the cache, ``cached`` of them restored from a kept prefix.
 pub const Progress = struct { done: u32, total: u32, cached: u32 };
+
+/// A failed reply's machine-readable cause, independent of its human-facing message.
+pub const FailureCode = enum { handover_not_loaded };
 
 pub const Event = union(enum) {
     /// The prompt is in the cache: ``cached`` of its tokens came from a kept prefix.
@@ -91,7 +107,7 @@ pub const Event = union(enum) {
     tokens: []const u32,
     audio: usize,
     /// The reply ended; nothing follows. ``message`` says why a failed reply failed.
-    finished: struct { reason: Reason, stats: Stats = .{}, message: []const u8 = "" },
+    finished: struct { reason: Reason, stats: Stats = .{}, message: []const u8 = "", failure_code: ?FailureCode = null },
 };
 
 /// Where a request's events go. Called on the engine's thread: it must return at once and not re-enter the engine.
@@ -101,18 +117,7 @@ pub const Benchmark = @import("benchmark_info.zig").Snapshot;
 /// A reranker's label tokens: a prompt's relevance score is sigmoid(yes - no) of their last-row logits.
 pub const Rerank = struct { yes: u32, no: u32 };
 
-/// Free bytes are sampled at different phases: before pool allocation, then with the old pool still resident.
-pub const CudaPoolSizing = struct {
-    estimated_free_bytes: u64,
-    measured_free_bytes: u64,
-    final_free_bytes: u64,
-    reserve_bytes: u64,
-    growth_room_bytes: u64,
-    estimated_pages: u64,
-    measured_pages: u64,
-    page_bytes: u64,
-    page_tokens: u32,
-};
+pub const CudaPoolSizing = @import("cuda_pool_sizing.zig").CudaPoolSizing;
 
 pub const DraftKv = lanes.config.DraftKv;
 
@@ -130,6 +135,8 @@ pub const Info = struct {
     speech: ?SpeechInfo = null,
     /// The engine serves one picture a request through `submit_image`; null: no image capability.
     image: ?ImageInfo = null,
+    /// The engine serves one clip a request through `submit_video`; null: no video capability.
+    video: ?VideoInfo = null,
     lanes: u32 = 1,
     /// Server preflight prompt-plus-reply limit (0: the engine owns admission).
     context_window: u32 = 0,
@@ -334,6 +341,12 @@ pub const Open = struct {
     vision: ?VisionOpen = null,
     /// --loops: passes over a looped model's recurrent block (Dory's; null: the checkpoint's own count).
     loops: ?u32 = null,
+    /// --myelin: live self-evolving Metal 4 kernel synthesis, 0-ULP verification, and hot-swap runtime.
+    myelin: bool = false,
+    myelin_cache_dir: ?[]const u8 = null,
+    myelin_no_cache: bool = false,
+    /// --myelin-day0: Day-0 serves a model type no Metal engine claims, if its config and tensors pass day0_admit.zig.
+    myelin_day0: bool = false,
 };
 
 pub const Decision = @import("engine_decision.zig").Decision;
@@ -397,6 +410,8 @@ pub const Engine = struct {
         submit: *const fn (ctx: *anyopaque, id: Id, request: *const Request, sink: Sink) SubmitError!void,
         submit_speech: ?*const fn (*anyopaque, Id, *const SpeechRequest, Sink) SpeechSubmitError!void = null,
         submit_image: ?*const fn (*anyopaque, Id, *const ImageRequest, Sink) ImageSubmitError!void = null,
+        /// One clip a request; a `finished` (cancelled) event follows an observer's false or `cancel`.
+        submit_video: ?*const fn (*anyopaque, Id, *const VideoRequest, Sink) VideoSubmitError!void = null,
         /// Ends a request between rounds; its ``finished`` (cancelled) still arrives. Unknown ids are ignored.
         cancel: *const fn (ctx: *anyopaque, id: Id) void,
         status: *const fn (ctx: *anyopaque, out: *Status, stream_tokens: []u32) void,
@@ -424,10 +439,15 @@ pub const Engine = struct {
         encode_voice: ?*const fn (ctx: *anyopaque, gpa: Allocator, wav: []const u8) EncodeVoiceError![][10]i32 = null,
         /// Folded Memory Weights v3 synchronous op on the engine thread; null when not attached.
         memory_op: ?*const fn (ctx: *anyopaque, op: *const MemoryOp) MemoryResult = null,
+        /// TensorFold Myelin live telemetry and control API when opened with --myelin; null otherwise.
+        myelin: ?*const fn (ctx: *anyopaque) ?MyelinApi = null,
     };
 
     pub fn info(e: Engine) Info {
-        return e.vtable.info(e.ctx);
+        var out = e.vtable.info(e.ctx);
+        // A video advertisement is real only for a serving engine with usable bounds.
+        if (out.video) |v| out.video = v.advertised(e.vtable.submit_video != null);
+        return out;
     }
     pub fn submit(e: Engine, id: Id, request: *const Request, sink: Sink) SubmitError!void {
         try @import("cache_modes.zig").validate(request.decode_spans);
@@ -451,6 +471,13 @@ pub const Engine = struct {
     /// The image hook, or Unsupported when this engine serves no picture.
     pub fn submitImage(e: Engine, id: Id, request: *const ImageRequest, sink: Sink) ImageSubmitError!void {
         const f = e.vtable.submit_image orelse return error.Unsupported;
+        return f(e.ctx, id, request, sink);
+    }
+    /// The video hook with the engine's stated bounds enforced, or Unsupported when it serves no usable video.
+    pub fn submitVideo(e: Engine, id: Id, request: *const VideoRequest, sink: Sink) VideoSubmitError!void {
+        const f = e.vtable.submit_video orelse return error.Unsupported;
+        const bounds = e.info().video orelse return error.Unsupported;
+        bounds.admit(request) catch return error.InvalidRequest;
         return f(e.ctx, id, request, sink);
     }
     pub fn cancel(e: Engine, id: Id) void {
@@ -513,6 +540,12 @@ pub const Engine = struct {
     pub fn memoryOp(e: Engine, op: *const MemoryOp) MemoryResult {
         const f = e.vtable.memory_op orelse return .{ .err = "folded memory weights are not supported by this engine" };
         return f(e.ctx, op);
+    }
+
+    /// TensorFold Myelin telemetry and live control interface when --myelin is active; null otherwise.
+    pub fn myelinApi(e: Engine) ?MyelinApi {
+        const f = e.vtable.myelin orelse return null;
+        return f(e.ctx);
     }
 };
 

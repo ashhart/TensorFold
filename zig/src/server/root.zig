@@ -29,6 +29,7 @@ test {
     _ = @import("kimi_http_test.zig");
     _ = @import("inkling2_chat_test.zig");
     _ = @import("inkling2_call_ids_test.zig");
+    _ = @import("inkling2_template_override_test.zig");
     _ = @import("inkling2_reply_test.zig");
     _ = @import("inkling2_boundary_test.zig");
     _ = @import("inkling2_ks51_test.zig");
@@ -73,6 +74,7 @@ test {
     _ = @import("fields.zig");
     _ = @import("reply_code.zig");
     _ = @import("reply_text.zig");
+    _ = @import("reply_stops.zig");
     _ = @import("reply_incremental_test.zig");
     _ = @import("recipient_reply_test.zig");
     _ = @import("recipient_cut_test.zig");
@@ -255,6 +257,7 @@ test {
     }
     _ = @import("slide_writer_test.zig");
     _ = @import("slide.zig");
+    _ = @import("myelin.zig");
     _ = @import("slide_cli.zig");
     _ = @import("slide_audit.zig");
     _ = @import("slide_audit_cli.zig");
@@ -285,6 +288,8 @@ test {
     _ = @import("slide_metrics_test.zig");
     _ = @import("slide_metrics_off_test.zig");
     _ = @import("cli_slide_drift_test.zig");
+    _ = @import("myelin_test.zig");
+    _ = @import("myelin_route_test.zig");
     _ = @import("slide_whom.zig");
     _ = @import("slide_subject.zig");
     _ = @import("slide_span.zig");

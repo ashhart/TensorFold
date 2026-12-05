@@ -251,3 +251,38 @@ test "a malformed DSML block's header stands: its nested XML is argument text an
         try std.testing.expectEqualStrings("{\"q\":\"<tool_call><function=lookup></function></tool_call>\"{}", try sentArguments(a, out.items));
     }
 }
+
+test "text a streamed call's closer did not expect ends the envelope, and the next call still streams" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]")).ok.array;
+    const first = "<tool_call>\n<function=lookup>\n<parameter=q>\nfast cars\n</parameter>\n</function>";
+    const second = "<tool_call>\n<function=lookup>\n<parameter=q>\nslow trains\n</parameter>\n</function>\n</tool_call>";
+    // junk before the closer, and no closer at all before the next call, leave the envelope unclosed
+    for ([_][]const u8{ "note\n</tool_call>\n", "\n" }) |middle| {
+        const deltas = try streamed(a, tools, &.{try std.mem.concat(a, u8, &.{ first, middle, second })});
+        var calls: usize = 0;
+        for (deltas) |delta| for (delta.get("tool_calls").?.array) |call| {
+            calls += @intFromBool(call.get("id") != null);
+        };
+        try std.testing.expectEqual(@as(usize, 2), calls);
+        try std.testing.expectEqualStrings("{\"q\":\"fast cars\"}{\"q\":\"slow trains\"}", try sentArguments(a, deltas));
+    }
+}
+
+test "junk between a streamed call's parameters ends the envelope, and the next call still streams" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]")).ok.array;
+    const first = "<tool_call>\n<function=lookup>\n<parameter=q>\nfast cars\n</parameter>\nnote\n<parameter=w>\nlater\n</parameter>\n</function>\n</tool_call>";
+    const second = "<tool_call>\n<function=lookup>\n<parameter=q>\nslow trains\n</parameter>\n</function>\n</tool_call>";
+    const deltas = try streamed(a, tools, &.{first ++ second});
+    var calls: usize = 0;
+    for (deltas) |delta| for (delta.get("tool_calls").?.array) |call| {
+        calls += @intFromBool(call.get("id") != null);
+    };
+    try std.testing.expectEqual(@as(usize, 2), calls);
+    try std.testing.expectEqualStrings("{\"q\":\"fast cars\"}{\"q\":\"slow trains\"}", try sentArguments(a, deltas));
+}

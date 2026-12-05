@@ -12,6 +12,7 @@ const layout = @import("fsr_layout.zig");
 const host_pool = @import("host_pool.zig");
 const ple_read = @import("fsr_ple_read.zig");
 pub const Source = struct {
+    pub const rolling_reads = true;
     files: []const core.file.File,
     pub fn fileSize(s: Source, which: usize) !u64 {
         if (which >= s.files.len) return error.NoFile;

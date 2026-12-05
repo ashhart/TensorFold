@@ -1,0 +1,159 @@
+//! Text generation interface used by the standalone vulkan_tf executable.
+const std = @import("std");
+const vk = @import("vulkan");
+const native = @import("src/families/qwen4/vulkan_gpu.zig");
+const Gpu = native.Gpu;
+const cfg = @import("src/families/qwen4/config.zig");
+const image = @import("qwen4_spirv");
+pub const Text = @import("vulkan_qwen4_text.zig").Text;
+
+const images: native.Images = .{
+    .dense = &image.dense,
+    .hc = .init(.{ .sum = &image.hc_sum, .norm = &image.hc_norm, .mix = &image.hc_mix, .activation = &image.hc_activation, .writeback = &image.hc_writeback, .swiglu = &image.hc_swiglu }),
+    .ple = .{ .gate = &image.ple_gate, .conv = &image.ple_conv },
+    .gdn = .{ .prepare = &image.gdn_prepare, .recurrence = &image.gdn_recurrence, .output = &image.gdn_output },
+    .qsa = .init(.{ .prepare = &image.qsa_prepare, .pool = &image.qsa_pool, .score = &image.qsa_score, .select = &image.qsa_select, .parts = &image.qsa_parts, .merge = &image.qsa_merge }),
+    .experts = .{
+        .tfq6 = .{ .prepare_bf16 = &image.tfq6_prepare_bf16, .prepare_f32 = &image.tfq6_prepare_f32, .project_bf16 = &image.tfq6_project_bf16, .project_f32 = &image.tfq6_project_f32 },
+        .route = &image.route,
+        .mix = &image.mix,
+        .act = &image.expert_act,
+    },
+    .greedy = .{ .finite_logits = &image.finite_logits, .argreduce_chunk = &image.argreduce_chunk, .argreduce_combine = &image.argreduce_combine },
+};
+
+pub const Problem = cfg.Problem;
+
+pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+    const config = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
+    defer a.free(config);
+    const text = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(1 << 20)) catch return false;
+    defer a.free(text);
+    const document = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return false;
+    defer document.deinit();
+    if (document.value != .object) return false;
+    const model_type = document.value.object.get("model_type") orelse return false;
+    if (model_type != .string or !std.mem.eql(u8, model_type.string, "qwen4_moe")) return false;
+    const member = std.fs.path.join(a, &.{ dir, "moe_L00.tffp6" }) catch return false;
+    defer a.free(member);
+    std.Io.Dir.cwd().access(io, member, .{}) catch return false;
+    return true;
+}
+
+pub const Options = struct {
+    context: usize,
+    max_tokens: usize,
+    device: ?u32,
+    budget: ?u64,
+};
+
+pub const Stats = struct {
+    generated: u32 = 0,
+    prefill_ms: f64 = 0,
+    decode_ms: f64 = 0,
+};
+
+/// A stable Vulkan and model owner. The HTTP listener serializes requests onto its one lane.
+pub const Session = struct {
+    a: std.mem.Allocator,
+    io: std.Io,
+    capacity: usize,
+    runtime: vk.Runtime,
+    device: vk.Device,
+    commands: vk.Commands,
+    staging: vk.Buffer,
+    storage: Gpu.Storage,
+    engine: *Gpu.Engine,
+
+    pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, opts: Options, p: *Problem) !*Session {
+        if (opts.context == 0) return error.Qwen4VulkanPromptLength;
+        const s = try a.create(Session);
+        errdefer a.destroy(s);
+        s.a = a;
+        s.io = io;
+        s.capacity = opts.context;
+        s.runtime = try vk.Runtime.open();
+        errdefer s.runtime.close();
+        s.device = try vk.Device.open(&s.runtime, .{ .index = opts.device, .features = .{ .storage16 = true, .int16 = true } });
+        errdefer s.device.close();
+        var local: u64 = 0;
+        for (s.device.memory.memoryHeaps[0..s.device.memory.memoryHeapCount]) |h| {
+            if (h.flags & vk.c.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT != 0) local = @max(local, h.size);
+        }
+        const staging_bytes: u64 = 64 << 20;
+        const budget = @min(opts.budget orelse (local / 10 * 9), local) -| staging_bytes;
+        s.commands = try vk.Commands.init(&s.device);
+        errdefer s.commands.deinit();
+        s.staging = try vk.Buffer.init(&s.device, .staging, staging_bytes);
+        errdefer s.staging.deinit();
+        s.storage = .{ .dev = &s.device, .commands = &s.commands, .staging = s.staging, .timeout_ns = 120 * std.time.ns_per_s };
+        s.engine = try Gpu.Engine.open(a, io, dir, &s.storage, .{ .capacity = opts.context, .window = @min(8, opts.context), .budget = budget }, p, Gpu.Loader{ .images = images });
+        return s;
+    }
+
+    pub fn close(s: *Session) void {
+        // Keep every GPU resource alive if draining fails. Timeout and unknown fence states terminate through orExit.
+        s.engine.close() catch |err| {
+            std.log.err("Vulkan Qwen4 close: {s}", .{@errorName(err)});
+            return;
+        };
+        s.staging.deinit();
+        s.commands.deinit();
+        s.device.close();
+        s.runtime.close();
+        s.a.destroy(s);
+    }
+
+    pub fn name(s: *const Session) []const u8 {
+        return std.mem.sliceTo(&s.device.properties.deviceName, 0);
+    }
+
+    pub fn integrated(s: *const Session) bool {
+        return s.device.properties.deviceType == vk.c.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    }
+
+    pub fn healthy(s: *const Session) bool {
+        return s.engine.healthy();
+    }
+
+    fn elapsed(s: *Session, from: std.Io.Timestamp) f64 {
+        return @as(f64, @floatFromInt(from.durationTo(std.Io.Clock.awake.now(s.io)).toNanoseconds())) / 1e6;
+    }
+
+    pub fn generate(s: *Session, tokens: []const u32, max_tokens: usize, p: *Problem, downstream: anytype) !Stats {
+        if (tokens.len == 0 or tokens.len >= s.capacity) return error.Qwen4VulkanPromptLength;
+        if (max_tokens == 0) return .{};
+        const engine = s.engine;
+        const start = std.Io.Clock.awake.now(s.io);
+        const slot = try engine.lease();
+        defer engine.release(slot) catch engine.fail();
+        const window = @min(8, s.capacity);
+        var used: usize = 0;
+        while (used < tokens.len) {
+            const n = @min(window, tokens.len - used);
+            try engine.forward(&.{.{ .state = &slot.state, .tokens = tokens[used..][0..n] }}, Gpu.Engine.NoDraw{}, p);
+            try engine.keep(slot, n);
+            used += n;
+        }
+        var result: Stats = .{ .prefill_ms = s.elapsed(start) };
+        const decode = std.Io.Clock.awake.now(s.io);
+        const limit = @min(max_tokens, s.capacity - used);
+        for (0..limit) |i| {
+            const id = try engine.gpu.selectLast(slot, engine.c.vocab);
+            if (std.mem.indexOfScalar(u32, engine.c.eos[0..engine.c.eos_count], id) != null or !try downstream.token(id)) break;
+            result.generated += 1;
+            if (i + 1 == limit) break;
+            try engine.forward(&.{.{ .state = &slot.state, .tokens = &.{id} }}, Gpu.Engine.NoDraw{}, p);
+            try engine.keep(slot, 1);
+        }
+        result.decode_ms = s.elapsed(decode);
+        return result;
+    }
+};
+
+pub fn generate(a: std.mem.Allocator, io: std.Io, dir: []const u8, tokens: []const u32, opts: Options, p: *Problem, downstream: anytype) !void {
+    if (tokens.len == 0 or tokens.len >= opts.context or opts.max_tokens == 0) return error.Qwen4VulkanPromptLength;
+    const s = try Session.open(a, io, dir, opts, p);
+    defer s.close();
+    _ = try s.generate(tokens, opts.max_tokens, p, downstream);
+}

@@ -10,6 +10,7 @@ const gpu = @import("gpu.zig");
 pub const ink2PrefixReuseLen = @import("server_inkling.zig").ink2PrefixReuseLen;
 const inkling2 = @import("inkling2.zig");
 const net = @import("server_net.zig").net;
+const qwen4 = @import("server_qwen4.zig");
 const os = @import("os.zig");
 const parseContentLength = @import("server_http.zig").parseContentLength;
 pub const parseInkling2ToolPayload = @import("server_request.zig").parseInkling2ToolPayload;
@@ -31,11 +32,12 @@ pub const ServerOptions = struct {
 pub const Backend = union(enum) {
     standard: *Model,
     inkling2: *inkling2.Inkling2Model,
+    qwen4: qwen4.Backend,
 };
 
 pub const ServerEngine = struct {
     a: std.mem.Allocator,
-    ctx: *gpu.Context,
+    ctx: ?*gpu.Context = null,
     backend: Backend,
     tok: *Tokenizer,
     model_name: []const u8,
@@ -94,12 +96,16 @@ pub const ServerEngine = struct {
         };
     }
 
+    pub fn initQwen4(a: std.mem.Allocator, backend: qwen4.Backend, tok: *Tokenizer, model_name: []const u8) ServerEngine {
+        return .{ .a = a, .backend = .{ .qwen4 = backend }, .tok = tok, .model_name = model_name, .enable_prefix_cache = false };
+    }
+
     pub fn deinit(self: *ServerEngine) void {
         self.ink2_prev_tokens.deinit(self.a);
         if (self.ink2_snaps.disk_path) |path| self.a.free(path);
         for (&self.ink2_snaps.entries) |*slot| {
             if (slot.*) |*sn| {
-                sn.deinit(self.a, self.ctx);
+                sn.deinit(self.a, self.ctx.?);
                 slot.* = null;
             }
         }
@@ -121,6 +127,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| @tagName(m.c.arch),
             .inkling2 => "inkling2_loop",
+            .qwen4 => "qwen4_moe",
         };
     }
 
@@ -128,6 +135,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| m.max_context,
             .inkling2 => |m| m.max_context,
+            .qwen4 => |m| m.context,
         };
     }
 
@@ -135,6 +143,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| m.use_wmma,
             .inkling2 => |m| m.use_wmma,
+            .qwen4 => false,
         };
     }
 
@@ -142,6 +151,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => self.drafter != null,
             .inkling2 => |m| m.hasDSpark(),
+            .qwen4 => false,
         };
     }
 
@@ -149,6 +159,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| self.enable_prefix_cache and m.c.numShortConvLayers() == 0,
             .inkling2 => self.enable_prefix_cache,
+            .qwen4 => false,
         };
     }
 
@@ -156,6 +167,7 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| m.w.qk4_packed_tensors > 0,
             .inkling2 => |m| !m.use_tfq3,
+            .qwen4 => false,
         };
     }
 
@@ -163,7 +175,16 @@ pub const ServerEngine = struct {
         return switch (self.backend) {
             .standard => |m| m.w.tfq3_tensors > 0,
             .inkling2 => |m| m.use_tfq3,
+            .qwen4 => false,
         };
+    }
+
+    fn deviceName(self: *const ServerEngine) []const u8 {
+        return if (self.backend == .qwen4) self.backend.qwen4.device else self.ctx.?.deviceName();
+    }
+
+    fn isUma(self: *const ServerEngine) bool {
+        return if (self.backend == .qwen4) self.backend.qwen4.uma else self.ctx.?.caps.is_uma;
     }
 
     pub fn serve(self: *ServerEngine, port: u16) !void {
@@ -178,7 +199,7 @@ pub const ServerEngine = struct {
                     self.ink2_snaps.disk_path = model.sharedPrefixDiskPath(self.a, dir) catch null;
                     if (self.ink2_snaps.disk_path) |path| {
                         if (model.readSharedPrefixSnapshot(path)) |snap| {
-                            self.ink2_snaps.storeShared(self.a, self.ctx, snap);
+                            self.ink2_snaps.storeShared(self.a, self.ctx.?, snap);
                             var line: [112]u8 = undefined;
                             if (std.fmt.bufPrint(&line, "[PREFIX] Restored {d} shared Inkling tokens from disk\n", .{snap.pos})) |msg| {
                                 os.writeStderr(msg);
@@ -199,10 +220,10 @@ pub const ServerEngine = struct {
             host,
             port,
             self.model_name,
-            self.ctx.deviceName(),
+            self.deviceName(),
             self.archName(),
             self.useWmma(),
-            self.ctx.caps.is_uma,
+            self.isUma(),
             self.vision != null,
             self.hasSpeculative(),
             self.maxContext(),
@@ -223,7 +244,7 @@ pub const ServerEngine = struct {
     pub fn ensurePrefixCache(self: *ServerEngine) ?*pcache_mod.HybridPrefixCache {
         const m = switch (self.backend) {
             .standard => |sm| sm,
-            .inkling2 => return null,
+            .inkling2, .qwen4 => return null,
         };
         if (!self.enable_prefix_cache or m.c.numShortConvLayers() > 0) return null;
         if (self.prefix_cache == null) {
@@ -245,7 +266,7 @@ pub const ServerEngine = struct {
     pub fn ensureWaveRunner(self: *ServerEngine) ?*batch_mod.WaveRunner {
         const m = switch (self.backend) {
             .standard => |sm| sm,
-            .inkling2 => return null,
+            .inkling2, .qwen4 => return null,
         };
         if (self.wave_unsupported) return null;
         if (self.wave_runner == null) {
@@ -276,15 +297,21 @@ pub const ServerEngine = struct {
                     content_len = parseContentLength(req_buf.items[0..pos]);
                 }
             }
+            if (self.backend == .qwen4 and
+                (req_buf.items.len > qwen4.max_request_bytes or content_len > qwen4.max_request_bytes -| (header_end orelse 0)))
+            {
+                sendError(sock, 413, "invalid_request_error", "Qwen4 Ultra request exceeds 1 MiB");
+                return;
+            }
             if (header_end) |he| {
-                if (req_buf.items.len >= he + content_len) break;
+                if (req_buf.items.len - he >= content_len) break;
             }
             if (req_buf.items.len > 32 * 1024 * 1024) return error.RequestTooLarge;
         }
 
         const he = header_end orelse return;
         const header_text = req_buf.items[0..he];
-        const body = req_buf.items[he..@min(req_buf.items.len, he + content_len)];
+        const body = req_buf.items[he..][0..@min(req_buf.items.len - he, content_len)];
 
         const line_end = std.mem.indexOf(u8, header_text, "\r\n") orelse return;
         const first_line = header_text[0..line_end];
@@ -299,13 +326,17 @@ pub const ServerEngine = struct {
         }
 
         if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/health")) {
+            if (self.backend == .qwen4 and !self.backend.qwen4.available(self.backend.qwen4.ctx)) {
+                sendError(sock, 503, "engine_unavailable", "Qwen4 Ultra inference is unavailable");
+                return;
+            }
             const txt = try std.fmt.allocPrint(self.a, "{{\"status\":\"ok\",\"engine\":\"tensorfold-vulkan_tf\",\"version\":\"0.1.0\",\"device\":\"{s}\",\"arch\":\"{s}\",\"chat_style\":\"{s}\",\"wmma\":{},\"uma\":{},\"ray_query\":{},\"vision\":{},\"speculative\":{},\"prefix_cache\":{},\"paged_kv\":{},\"qk4_packed\":{},\"tfq3\":{},\"model\":\"{s}\",\"max_context\":{d}}}", .{
-                self.ctx.deviceName(),
+                self.deviceName(),
                 self.archName(),
                 @tagName(self.tok.chat_style),
                 self.useWmma(),
-                self.ctx.caps.is_uma,
-                self.ctx.caps.has_ray_query,
+                self.isUma(),
+                if (self.ctx) |ctx| ctx.caps.has_ray_query else false,
                 self.vision != null,
                 self.hasSpeculative(),
                 self.hasPrefixCache(),

@@ -16,6 +16,10 @@ const std = @import("std");
 
 pub const Methods = struct {
     pub fn handleStreamParallel(self: *ServerEngine, sock: net.Socket, body: []const u8) !void {
+        if (self.backend == .qwen4) {
+            sendError(sock, 400, "invalid_request_error", "Qwen4 Ultra Vulkan runs one request at a time");
+            return;
+        }
         const parsed = std.json.parseFromSlice(std.json.Value, self.a, body, .{}) catch {
             sendError(sock, 400, "invalid_request_error", "invalid JSON body");
             return;
@@ -255,6 +259,7 @@ pub const Methods = struct {
                 };
                 var sctx = SeqCtx{ .emit = &emit, .sid = sid };
                 const st = switch (self.backend) {
+                    .qwen4 => unreachable,
                     .standard => |m| try m.generate(full_ids.items, .{
                         .max_tokens = specs[sid].max_tokens,
                         .sampling = specs[sid].sampling,

@@ -23,6 +23,7 @@ pub const Kernels = struct {
 pub const TpComm = struct {
     tp: usize,
     max_bytes: usize,
+    paired_f32: bool = false,
     send_buf: [MAX_TP][RING_SLOTS]*anyopaque = undefined,
     rs_buf: [MAX_TP][RING_SLOTS]*anyopaque = undefined,
     k: [MAX_TP]Kernels = undefined,
@@ -31,17 +32,25 @@ pub const TpComm = struct {
     step: usize = 0,
 
     pub fn init(gpus: []ze.Gpu, tp_bin: []const u8, max_bytes: usize) !TpComm {
+        return initPartitions(gpus, tp_bin, max_bytes, false);
+    }
+
+    /// Two physical ranks may each publish two contiguous FP32 partials for the four-rank summation order.
+    pub fn initPartitions(gpus: []ze.Gpu, tp_bin: []const u8, max_bytes: usize, paired_f32: bool) !TpComm {
         if (gpus.len != 1 and gpus.len != 2 and gpus.len != 4) return error.InvalidTpDegree;
+        if (paired_f32 and gpus.len != 2) return error.InvalidTpDegree;
         var c: TpComm = .{
             .tp = gpus.len,
             .max_bytes = (max_bytes + 4095) / 4096 * 4096,
+            .paired_f32 = paired_f32,
         };
         if (c.tp == 1) return c;
 
+        const send_bytes = c.max_bytes * @as(usize, if (paired_f32) 2 else 1);
         const rs_cap = (c.max_bytes / c.tp + 4095) / 4096 * 4096;
         for (gpus, 0..) |*g, r| {
             for (0..RING_SLOTS) |s| {
-                c.send_buf[r][s] = try g.deviceAlloc(c.max_bytes);
+                c.send_buf[r][s] = try g.deviceAlloc(send_bytes);
                 c.rs_buf[r][s] = try g.deviceAlloc(rs_cap);
             }
             const m = try g.module(tp_bin);
@@ -61,7 +70,7 @@ pub const TpComm = struct {
         for (gpus) |*g_dst| {
             for (0..c.tp) |r_src| {
                 for (0..RING_SLOTS) |s| {
-                    try g_dst.makeResident(c.send_buf[r_src][s], c.max_bytes);
+                    try g_dst.makeResident(c.send_buf[r_src][s], send_bytes);
                     try g_dst.makeResident(c.rs_buf[r_src][s], rs_cap);
                 }
             }
@@ -80,6 +89,11 @@ pub const TpComm = struct {
     /// Rank `r`'s current P2P send buffer so the preceding GEMM can write directly into it without an extra copy.
     pub fn currentSendBuf(c: *const TpComm, r: usize) *anyopaque {
         return c.send_buf[r][c.step % RING_SLOTS];
+    }
+
+    pub fn secondSendBuf(c: *const TpComm, r: usize) *anyopaque {
+        std.debug.assert(c.paired_f32);
+        return @ptrFromInt(@intFromPtr(c.currentSendBuf(r)) + c.max_bytes);
     }
 
     fn readyEv(c: *TpComm, s: usize, r: usize) ze.H {
@@ -201,6 +215,7 @@ pub const TpComm = struct {
 
     /// Queues an asynchronous cross-GPU deterministic FP32 AllReduce (used by FlashNext / FP32 partials).
     pub fn allReduceF32(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H, src_opt: ?[]const *anyopaque, dst: []const *anyopaque, count_f32: usize) !void {
+        if (c.paired_f32 and src_opt != null) return error.InvalidAllReduceSize;
         if (c.tp == 1) {
             if (src_opt) |src| if (src[0] != dst[0]) {
                 try ze.check(gpus[0].api.zeCommandListAppendMemoryCopy(lists[0], dst[0], src[0], count_f32 * 4, null, 0, null));
@@ -232,7 +247,7 @@ pub const TpComm = struct {
             const groups: ze.GroupCount = .{ .x = (n4 + 255) / 256 };
             for (0..c.tp) |r| {
                 const g = &gpus[r];
-                if (c.tp == 2) {
+                if (c.tp == 2 and !c.paired_f32) {
                     const k = c.k[r].ar2_f32;
                     try g.arg(k, 0, c.send_buf[0][slot]);
                     try g.arg(k, 1, c.send_buf[1][slot]);
@@ -241,13 +256,16 @@ pub const TpComm = struct {
                     try ze.check(g.api.zeCommandListAppendLaunchKernel(lists[r], k, &groups, null, 2, &waits));
                 } else {
                     const k = c.k[r].ar4_f32;
-                    try g.arg(k, 0, c.send_buf[0][slot]);
-                    try g.arg(k, 1, c.send_buf[1][slot]);
-                    try g.arg(k, 2, c.send_buf[2][slot]);
-                    try g.arg(k, 3, c.send_buf[3][slot]);
+                    const a = c.send_buf[0][slot];
+                    const b = c.send_buf[1][slot];
+                    const parts: [4]*anyopaque = if (c.paired_f32)
+                        .{ a, @ptrFromInt(@intFromPtr(a) + c.max_bytes), b, @ptrFromInt(@intFromPtr(b) + c.max_bytes) }
+                    else
+                        .{ a, b, c.send_buf[2][slot], c.send_buf[3][slot] };
+                    for (parts, 0..) |part, idx| try g.arg(k, @intCast(idx), part);
                     try g.arg(k, 4, dst[r]);
                     try g.arg(k, 5, @as(i32, @intCast(n4)));
-                    try ze.check(g.api.zeCommandListAppendLaunchKernel(lists[r], k, &groups, null, 4, &waits));
+                    try ze.check(g.api.zeCommandListAppendLaunchKernel(lists[r], k, &groups, null, @intCast(c.tp), &waits));
                 }
             }
         } else {

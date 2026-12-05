@@ -4,6 +4,103 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(studio): remove the redundant Reading preview landmark (#6461). Thanks to @garvrao80.
+
+- Execution witness: GLM-5.3-Flash on CUDA attests at 2, 4 or 8 ranks on one host with EXL3 4-bit experts and no drafting (`glm5_3-flash/cuda/tpN/exl3-4bpw/text`); a loaded MTP head or drafter reads `feature_excluded`, and `--tp` above 1 is no longer excluded for every engine (#6463, refs #5177).
+
+- Flash Next on Metal: faster SSD-backed experts; `TF_FN_SSD_FORECAST=0` turns off next-layer expert prediction and its speculative reads (#5879, thanks @jamesadcock).
+
+- `tensorfold pull` follows symlinked cache folders and snapshot links (#6235, fixes #6225, thanks @lxman).
+
+- vulkan_tf: malformed config.json documents now return InvalidConfig or fall back to defaults instead of panicking (#6114).
+
+
+
+- Refuse malformed MLA scale/weight tensor shapes in kv_b assembly instead of panicking (#6128).
+
+- `tensorfold device` fits a Qwen4 pack by the bytes it holds in GPU memory, so the Qwen4-35B-A3B TFQ packs read as fitting on a 64 GB Mac (#6477)
+
+- Validate qk-pack source tensor shapes before packing so malformed checkpoints fail with InvalidCheckpoint instead of reading out of bounds (#6131).
+
+- XPU: the published Qwen4-35B-A3B FP8 config is part of the host checks, and the checkpoint check lives in its own file (#6372).
+
+- Metal: Myelin (all off by default): `--myelin` searches exact-only Qwen3.8-27B lane-projection schedules and takes admin-only Open-Kernel installs, and `--myelin-day0` serves dense BF16 models that no engine claims, refusing what it does not implement.
+
+- rows: slice write-behind gathers under a per-file staging cap (#5457). Thanks to @devopsfortunato.
+
+
+
+- XPU: the experimental Qwen4 FP8 server shares plain decode across request lanes and can resume raw completion prefixes (#6426).
+
+- engines: check a TFQ5 header's u64 range sums without wrapping adds (#6072). Thanks to @joshuaswarren.
+
+- Fix zig_cache_restat --prune global cache root, parallelize CPU contract and AOT prefill sweeps, and shard slow host test suites (#6402).
+
+- server: POST /v1/slide/consolidate drops its body before refusing without --slide (#6459). Thanks to @leo-dcfa.
+
+- server: DELETE /v1/imprint/handover reads its body once (#6457). Thanks to @leo-dcfa.
+
+- deepseek_v41: a prefill memory refusal now states the priced need, the usable memory and the floor in GiB; issue #2444, reported by @beastllama (#6450). Thanks @laudney for the report.
+
+- Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
+
+- Prompt cache: a failed lookup is logged by its error and counted instead of being swallowed, and no longer reports a false keep count (#6133).
+
+- Zero-valued attention head counts and patch sizes in model configs are now rejected with a clear error instead of crashing during load (#6129).
+
+- Nemotron on Metal: with `TF_KV_SHARE` set, prompt states are kept as core pool pages, as on CUDA, so a shared prefix's attention rows are held once and a kept state holds only its Mamba states, at marks on the prompt chunk grid; unset or 0 keeps the host prompt cache (#1850, part of #1293). Thanks to @jschmied.
+
+- HIP on gfx12: `TF_HIP_GFX12_WMMA=1` (opt-in, off by default) runs MLX affine prompt products on the matrix cores. Its summation order differs, so its tokens can differ from the default path (#4687).
+
+- server: stream logprob entries incrementally as the reply settles (#5994). Thanks to @joshuaswarren.
+
+- Weight loaders in both engines now reject checkpoint tensors whose shapes disagree with the model configuration instead of silently uploading mismatched buffers (#6127).
+
+- Refuse unsupported safetensors tensor dtypes and non-qk4-divisible MoE dimensions with clear errors instead of panicking during weight loading (#6140).
+
+- perf_receipt: forward pack logprobs fields and warm each arm's server (#6213). Thanks to @joshuaswarren.
+
+- CUDA: Ripple-65B-Preview drafts with the publisher's DFlash2 drafter on the two-GPU `--tp 2` path (`--drafter <dir>` on both ranks, BF16 weights as published, `--drafter-bits 0`; every other value is refused by name) (#2523). Thanks to @ajensenwaud.
+
+- Fixed MiniMax and LFM2 tool-call parsing dropping a valid call that follows a junk opener (#6141).
+
+- Fixed streamed tool-call parsing dropping subsequent calls when an envelope contained unexpected text (#6106).
+
+- GET /api/show no longer reads a request body twice, so GETs with a body answer immediately and the next request on a kept-alive connection arrives intact (#6331).
+
+- XPU checkpoint inspection validates the Qwen4 causal DFlash2 tensor layout and its borrowed target embeddings. (#6423).
+
+- A refused handover's 409 now comes from a typed failure code instead of matching the failure message text, so unrelated failures with similar text no longer (#6239).
+
+- Build: the `-Ddist-mlx-tf-binary` help text and its missing-option message name the qualified Qwen4-enabled `mlx_tf` executable they need (#6392).
+- Native Metal Qwen4: `TF_QWEN4_PROFILE=N` logs each layer part's GPU and host-encode milliseconds per decode token every N tokens. It is off by default and diagnostic only: the same kernels run in the same order.
+
+- An experimental Xe2 build can load the official Qwen4-35B-A3B FP8 target with Engram and run its W8A16 expert projections, with the context capped at 65,536 tokens (`Qwen4Fp8ContextTooLarge` above it). (#6424).
+
+- Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
+
+## 1.3.10
+
+- **Qwen4 Ultra:** the published `TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw` serves on Metal, CUDA, `vulkan_tf` (Windows, AMD Radeon) and `mlx_tf` with the same greedy tokens. Its TFQ experts use int8 activations only where a tensor is flagged for them; the release ships the pinned Apache-2.0 Qwen4 tokenizer the checkpoint lacks (#6286, #6287, #6338-#6371). Thanks to @aakaash9 for the CUDA and Metal Qwen4-35B-A3B work.
+
+- cuda w4a8: smaller tiles of the int8 prompt GEMM where the 128x128 grid leaves SMs idle (TF_QWEN_INT8_TILES, default off) (#6098). Thanks to @jojomondag.
+
+- core: add video request and result contract (P1-1) (#6305). Thanks to @devopsfortunato.
+
+- Build: `zig build compile-kernels-all` compiles the registered CUDA images and assembled Metal libraries for every shipped GPU target without opening a GPU; per-entry compiler options and planted rejection controls are retained.
+
+## 1.3.9
+
+- Vulkan: split TFQ5 shader and weight-format modules while preserving the emitted shaders and public entry points (#6301).
+
+- Qwen3.6-35B-A3B on M1 to M4 Macs: `--mtp-drafts N` drafts with the checkpoint's own MTP head; drafted replies equal plain ones, token for token. Thanks to @jd-psgi.
+
+- Inkling 2 retains native reply handling with a custom chat template (#6062).
+
+- Tests: the paced-read copy test replays a recorded memory gauge, so it passes on hosts with little free memory (#6029). Thanks to @joshuaswarren.
+
+- Molmo3-4B has native host config and F32 tensor layout checks (#6292).
+
 - `pull` and `start` name the path and the setting (HF_HUB_CACHE, HF_HOME or the default) when part of the model cache folder is a file, instead of a bare NotDir.
 
 - macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
@@ -16,7 +113,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Safetensors shards with malformed headers or tensor entries now return InvalidCheckpoint instead of crashing in the mlx and Vulkan loaders (#6101).
 
-- **Qwen4-MoE (day 0):** checkpoints with transformers' official `qwen4_moe` model type are served as Flash Next, which they are under a new name (#6263).
+- **Qwen4-MoE (day 0):** recognize the official `qwen4_moe` config name as Flash Next for supported checkpoint layouts (#6263).
 
 - Fixed integer overflow panics and out-of-bounds reads when decoding crafted images or packing patches with extreme dimensions (#6120).
 
@@ -44,15 +141,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - feat(hip): Inkling 2's short convolutions, rewind and router under named baselines (#5809). Thanks to @AbrahamCete.
 
-
-
-- Serial comparison summaries in the concurrent benchmark now count each level's own distinct reference pairs, so one-stream rows no longer inherit another seed's (#6209).
+- The concurrent benchmark now counts each distinct prompt and seed once per concurrency level in `--serial` summaries. One-stream rows no longer report mismatches or draft counts from other seeds (#6209).
 
 - Metal: Qwen3.8-27B's startup memory warning counts reclaimable macOS pages and only suggests smaller settings when an estimate is below the current one; otherwise it says the settings fit and the pressure is elsewhere (#2886). Thanks to @garvrao80.
 
 - mlx_tf: the largest source files except model.zig are split below 600 lines; code moves only.
-
-
 
 - GLM-5.3-Flash on Metal: MTP embedding and preparation norms are fused, single-Mac greedy 4-bit/64 heads combine projection with argmax, and single-stream drafting reuses absorbed queries and indexer weights while preserving served tokens (#4254). Thanks to @gilby.
 
@@ -61,8 +154,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA: opt-in lossless ByteHinge embedding storage for Qwen3.8-27B NVFP4 (#6086). Thanks to @Maharajahu.
 
 - DFlash: a drafter config that omits `num_target_layers` takes the admitted target's layer count instead of being refused.
-
-
 
 - CI: cache stat-validated running-binary SHA-256 in file_identity, deduplicate test-host shards, and speed up dsv41/glm host gates (#6189)
 
@@ -144,7 +235,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: the Inkling 2 Metal host tests build on Zig 0.17 again.
 
-- Keyboard users can now Tab to an overflowing conversation transcript in Studio and scroll it with the keyboard, with a visible focus outline; transcripts that (#6057).
+- Keyboard users can now Tab to an overflowing conversation transcript in Studio and scroll it with the keyboard, with a visible focus outline. Transcripts that fit add no tab stop (#6057).
 
 - Contributing: the pull request template asks speedup PRs for a tools/perf_receipt.py receipt.
 
@@ -584,6 +675,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: with slot drafts, every pass's DSpark statics staging region starts int64-aligned, so 13 or 14 live requests at 16 slots no longer stop both ranks with `incorrect alignment`; with 12 or fewer live requests nothing moves (#3446). Thanks to @jayleaton.
 
 - CUDA kernels: ERNIE 5.5's DSA key lists (`tf_ernie55_window_merge`, in a new `ernie5_5_index` image): each row's indexer top-k picks, then its 128-position sliding window, with the row's count, as the sparse MLA reads them; under the kernel contract against the host's lists; nothing launches it yet, so served output is unchanged (#5211, part of #4926). Thanks to @Bizuayeu.
+
+- CUDA: Qwen with `--kv-cache fp8` gives the same tokens with the default `TF_QWEN_PDL` on as with it off; the FP8 RoPE kernel no longer starts before its head norms finish (#PR, fixes #5308). Thanks to @jojomondag for the report.
 
 - DeepSeek-V4.1 on CUDA: `tf-dsv41 follow` and `tf-dsv41 generate` catch SIGTERM and SIGINT once the model has loaded and take the fail-fast path, so the stopped rank aborts its own collectives, every rank gets the reason and exits with code 70; a second stop signal takes the default action (#3232).
 

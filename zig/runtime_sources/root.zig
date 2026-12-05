@@ -1,6 +1,7 @@
 //! Assemble production Metal libraries without a device, command queue or dispatch.
 const std = @import("std");
 const mtl = @import("metal");
+pub const emit_args = @import("emit_args.zig");
 pub const Set = @import("set.zig").Set;
 pub fn generate(a: std.mem.Allocator, units: bool, generation: u32) !Set {
     return generateInternal(a, units, generation, null);

@@ -7,6 +7,7 @@ const parts = @import("prompt_radix_parts.zig");
 const make_mod = @import("prompt_radix_make.zig");
 const tail_mod = @import("prompt_radix_tail.zig");
 const evict_mod = @import("prompt_radix_evict.zig");
+const flush_mod = @import("prompt_radix_flush.zig");
 const sched = @import("prompt_radix_query.zig").Schedule(Query);
 const Allocator = std.mem.Allocator;
 
@@ -108,6 +109,8 @@ pub const Query = struct {
         return q;
     }
 };
+/// What a `clear` dropped: the states and the bytes of their pages and snapshots.
+pub const Cleared = flush_mod.Cleared;
 /// A paged store's `keep`: whether the mark holds a state, and how many leading ids the stream swaps for the store's.
 pub const Kept = struct { held: bool, shared: usize };
 
@@ -202,6 +205,11 @@ pub const Store = struct {
         s.shared_keys.deinit(s.tree.gpa);
         s.tree.deinit();
     }
+
+    /// Flushes (prompt_radix_flush.zig): `clear` drops every state, `flush` keeps the newest, `canFlush` asks first.
+    pub const clear = flush_mod.clear;
+    pub const canFlush = flush_mod.canFlush;
+    pub const flush = flush_mod.flush;
 
     /// The tree may hold `limits` from now on: what passes them goes first.
     pub fn limit(s: *Store, limits: Limits) void {

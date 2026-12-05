@@ -4,6 +4,7 @@ const copyRawAsBf16 = weights.copyRawAsBf16;
 const dispatch_apply_f = weights.dispatch_apply_f;
 const dispatch_get_global_queue = weights.dispatch_get_global_queue;
 const mtl = @import("metal4.zig");
+const pack_validate = @import("pack_validate.zig");
 const st = @import("safetensors.zig");
 const std = @import("std");
 const tfq3_mod = @import("tfq3.zig");
@@ -80,14 +81,18 @@ pub fn packExpertTileWorker(raw_ctx: ?*anyopaque, task_idx: usize) callconv(.c) 
     }
 }
 
-pub fn packQkExperts(dst: [*]u8, w_t: st.Tensor, s_opt: ?st.Tensor, b_opt: ?st.Tensor, n_experts: usize, n: usize, k: usize, expert_stride: usize) void {
+/// Pack E stacked experts (E*n rows of one source) after checking the source covers every row the worker reads.
+pub fn packQkExperts(dst: [*]u8, w_t: st.Tensor, s_opt: ?st.Tensor, b_opt: ?st.Tensor, n_experts: usize, n: usize, k: usize, expert_stride: usize) !void {
     const tiles = n / qk_nt;
     const groups = k / qk_gs;
+    const rows = std.math.mul(usize, n_experts, n) catch return error.InvalidCheckpoint;
+    try pack_validate.validate(&.{.{ .w = w_t, .s = s_opt, .b = b_opt, .n = rows }}, rows, groups, k);
+    const has_sb = s_opt != null and b_opt != null;
     var job = ExpertPackJob{
         .dst = dst,
         .w_bytes = w_t.bytes.ptr,
-        .s_u16 = if (s_opt) |s| s.asSlice(u16).ptr else null,
-        .b_u16 = if (b_opt) |b| b.asSlice(u16).ptr else null,
+        .s_u16 = if (has_sb) s_opt.?.asSlice(u16).ptr else null,
+        .b_u16 = if (has_sb) b_opt.?.asSlice(u16).ptr else null,
         .n = n,
         .tiles = tiles,
         .groups = groups,
@@ -162,8 +167,8 @@ pub fn loadSwigluMoeLayer(
     const meta_buf = try allocTracked(w, ctx, meta_bytes + sh_gu_bytes + sh_dn_bytes);
     var moff: usize = 0;
     var out = SwigluMoeWeights{
-        .gate_weight = copyTensorAsBf16Into(meta_buf, &moff, gate_t),
-        .gate_bias = if (bias_t) |bt| copyAsF32(meta_buf, &moff, bt) else null,
+        .gate_weight = try copyTensorAsBf16Into(meta_buf, &moff, gate_t),
+        .gate_bias = if (bias_t) |bt| try copyAsF32(meta_buf, &moff, bt) else null,
         .gate_codes = meta_buf.view(0),
         .gate_scales = meta_buf.view(0),
         .gate_biases = meta_buf.view(0),
@@ -174,11 +179,11 @@ pub fn loadSwigluMoeLayer(
         .down_scales = meta_buf.view(0),
         .down_biases = meta_buf.view(0),
         .has_shared = (sh_mod != null),
-        .shared_gate_vec = if (sh_gate_t) |sgt| copyTensorAsBf16Into(meta_buf, &moff, sgt) else null,
+        .shared_gate_vec = if (sh_gate_t) |sgt| try copyTensorAsBf16Into(meta_buf, &moff, sgt) else null,
     };
     if (sh_mod != null) {
-        out.shared_gate_up = packLinearInto(meta_buf, &moff, &sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
-        out.shared_down = packLinearInto(meta_buf, &moff, &sh_dn_srcs, H, sh_inter, keep_bf16);
+        out.shared_gate_up = try packLinearInto(meta_buf, &moff, &sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
+        out.shared_down = try packLinearInto(meta_buf, &moff, &sh_dn_srcs, H, sh_inter, keep_bf16);
     }
 
     // 2. Routed experts — detect Layout A (3D switch_mlp), Layout B (3D fused gate_up_proj), or Layout C (per-expert)
@@ -210,13 +215,13 @@ pub fn loadSwigluMoeLayer(
                 out.gu_code_stride = gu_stride;
                 out.dn_code_stride = dn_stride;
                 out.gate_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_gw, sw_gs, sw_gb, E, I, H, gu_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_gw, sw_gs, sw_gb, E, I, H, gu_stride);
                 eoff += E * gu_stride;
                 out.up_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_uw, sw_us, sw_ub, E, I, H, gu_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_uw, sw_us, sw_ub, E, I, H, gu_stride);
                 eoff += E * gu_stride;
                 out.down_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_dw, sw_ds, sw_db, E, H, I, dn_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_dw, sw_ds, sw_db, E, H, I, dn_stride);
             } else {
                 const total = align64(sw_gw.bytes.len) + align64(sw_gs.?.bytes.len) + align64(sw_gb.?.bytes.len) +
                     align64(sw_uw.bytes.len) + align64(sw_us.?.bytes.len) + align64(sw_ub.?.bytes.len) +
@@ -253,13 +258,13 @@ pub fn loadSwigluMoeLayer(
                 out.gu_code_stride = gu_stride;
                 out.dn_code_stride = dn_stride;
                 out.gate_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_gw, null, null, E, I, H, gu_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_gw, null, null, E, I, H, gu_stride);
                 eoff += E * gu_stride;
                 out.up_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_uw, null, null, E, I, H, gu_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_uw, null, null, E, I, H, gu_stride);
                 eoff += E * gu_stride;
                 out.down_codes = ebuf.view(eoff);
-                packQkExperts(ebuf.ptr + eoff, sw_dw, null, null, E, H, I, dn_stride);
+                try packQkExperts(ebuf.ptr + eoff, sw_dw, null, null, E, H, I, dn_stride);
             } else {
                 const gu_bytes = E * I * H * 2;
                 const dn_bytes = E * H * I * 2;
@@ -268,9 +273,9 @@ pub fn loadSwigluMoeLayer(
                 out.storage = .bf16;
                 out.gu_code_stride = I * H * 2;
                 out.dn_code_stride = H * I * 2;
-                out.gate_codes = copyTensorAsBf16Into(ebuf, &eoff, sw_gw);
-                out.up_codes = copyTensorAsBf16Into(ebuf, &eoff, sw_uw);
-                out.down_codes = copyTensorAsBf16Into(ebuf, &eoff, sw_dw);
+                out.gate_codes = try copyTensorAsBf16Into(ebuf, &eoff, sw_gw);
+                out.up_codes = try copyTensorAsBf16Into(ebuf, &eoff, sw_uw);
+                out.down_codes = try copyTensorAsBf16Into(ebuf, &eoff, sw_dw);
             }
             return out;
         }
@@ -293,19 +298,19 @@ pub fn loadSwigluMoeLayer(
             gt.bytes = gu_3d.bytes[e * 2 * single_gu_src ..][0..single_gu_src];
             gt.shape = .{ I, H, 0, 0, 0, 0 };
             gt.rank = 2;
-            copyRawAsBf16(ebuf.ptr + g_off + e * I * H * 2, gt);
+            try copyRawAsBf16(ebuf.ptr + g_off + e * I * H * 2, gt);
 
             var ut = gu_3d;
             ut.bytes = gu_3d.bytes[(e * 2 + 1) * single_gu_src ..][0..single_gu_src];
             ut.shape = .{ I, H, 0, 0, 0, 0 };
             ut.rank = 2;
-            copyRawAsBf16(ebuf.ptr + u_off + e * I * H * 2, ut);
+            try copyRawAsBf16(ebuf.ptr + u_off + e * I * H * 2, ut);
 
             var dt = dn_3d;
             dt.bytes = dn_3d.bytes[e * single_dn_src ..][0..single_dn_src];
             dt.shape = .{ H, I, 0, 0, 0, 0 };
             dt.rank = 2;
-            copyRawAsBf16(ebuf.ptr + d_off + e * H * I * 2, dt);
+            try copyRawAsBf16(ebuf.ptr + d_off + e * H * I * 2, dt);
         }
         out.storage = .bf16;
         out.gu_code_stride = I * H * 2;
@@ -348,17 +353,17 @@ pub fn loadSwigluMoeLayer(
                 const gw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
                 const gs = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
                 const gb = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
-                packQkConcat(ebuf.ptr + g_base + e * gu_stride, &.{.{ .w = gw, .s = gs, .b = gb, .n = I }}, I, H);
+                try packQkConcat(ebuf.ptr + g_base + e * gu_stride, &.{.{ .w = gw, .s = gs, .b = gb, .n = I }}, I, H);
 
                 const uw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
                 const us = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
                 const ub = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
-                packQkConcat(ebuf.ptr + u_base + e * gu_stride, &.{.{ .w = uw, .s = us, .b = ub, .n = I }}, I, H);
+                try packQkConcat(ebuf.ptr + u_base + e * gu_stride, &.{.{ .w = uw, .s = us, .b = ub, .n = I }}, I, H);
 
                 const dw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
                 const ds = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.scales", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
                 const db = getLayerOpt(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.biases", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
-                packQkConcat(ebuf.ptr + d_base + e * dn_stride, &.{.{ .w = dw, .s = ds, .b = db, .n = H }}, H, I);
+                try packQkConcat(ebuf.ptr + d_base + e * dn_stride, &.{.{ .w = dw, .s = ds, .b = db, .n = H }}, H, I);
             }
             out.storage = .qk4;
             out.gu_code_stride = gu_stride;
@@ -445,11 +450,11 @@ pub fn loadSwigluMoeLayer(
         const d_base: usize = u_base + E * gu_stride;
         for (0..E) |e| {
             const gw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
-            packQkConcat(ebuf.ptr + g_base + e * gu_stride, &.{.{ .w = gw, .s = null, .b = null, .n = I }}, I, H);
+            try packQkConcat(ebuf.ptr + g_base + e * gu_stride, &.{.{ .w = gw, .s = null, .b = null, .n = I }}, I, H);
             const uw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
-            packQkConcat(ebuf.ptr + u_base + e * gu_stride, &.{.{ .w = uw, .s = null, .b = null, .n = I }}, I, H);
+            try packQkConcat(ebuf.ptr + u_base + e * gu_stride, &.{.{ .w = uw, .s = null, .b = null, .n = I }}, I, H);
             const dw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
-            packQkConcat(ebuf.ptr + d_base + e * dn_stride, &.{.{ .w = dw, .s = null, .b = null, .n = H }}, H, I);
+            try packQkConcat(ebuf.ptr + d_base + e * dn_stride, &.{.{ .w = dw, .s = null, .b = null, .n = H }}, H, I);
         }
         out.storage = .qk4;
         out.gu_code_stride = gu_stride;
@@ -466,11 +471,11 @@ pub fn loadSwigluMoeLayer(
         const d_base: usize = u_base + align64(E * gu_s);
         for (0..E) |e| {
             const gw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, g_name }) catch return error.NameTooLong);
-            copyRawAsBf16(ebuf.ptr + g_base + e * gu_s, gw);
+            try copyRawAsBf16(ebuf.ptr + g_base + e * gu_s, gw);
             const uw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, u_name }) catch return error.NameTooLong);
-            copyRawAsBf16(ebuf.ptr + u_base + e * gu_s, uw);
+            try copyRawAsBf16(ebuf.ptr + u_base + e * gu_s, uw);
             const dw = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b1, "{s}experts.{d}.{s}.weight", .{ moe_pfx, e, d_name }) catch return error.NameTooLong);
-            copyRawAsBf16(ebuf.ptr + d_base + e * dn_s, dw);
+            try copyRawAsBf16(ebuf.ptr + d_base + e * dn_s, dw);
         }
         out.storage = .bf16;
         out.gu_code_stride = gu_s;

@@ -13,6 +13,8 @@ const tp_k = @import("contract_tp.zig");
 const controls_k = @import("contract_controls.zig");
 const attn_k = @import("contract_attn.zig");
 const merge_k = @import("contract_merge.zig");
+const flashnext_partials = @import("contract_flashnext_partials.zig");
+const flashnext_fp8 = @import("contract_flashnext_fp8.zig");
 
 const g = core.gates;
 
@@ -79,6 +81,26 @@ pub fn main(init: std.process.Init) !u8 {
     for (&merges, std.enums.values(merge_k.Variant)) |*x, v| x.* = try merge_k.Merge.init(a, &dev, v);
     defer for (&merges) |*x| x.deinit();
     for (&merges) |*x| try kernels.append(a, x.kernel());
+    var columns = try flashnext_partials.Columns.init(a, &dev, false);
+    defer columns.deinit();
+    try kernels.append(a, columns.kernel());
+    var columns_control = try flashnext_partials.Columns.init(a, &dev, true);
+    defer columns_control.deinit();
+    try kernels.append(a, columns_control.kernel());
+    var combine = try flashnext_partials.Combine.init(a, &dev, false);
+    defer combine.deinit();
+    try kernels.append(a, combine.kernel());
+    var combine_control = try flashnext_partials.Combine.init(a, &dev, true);
+    defer combine_control.deinit();
+    try kernels.append(a, combine_control.kernel());
+    var fp8_down: [std.enums.values(flashnext_fp8.Variant).len]flashnext_fp8.Down = undefined;
+    for (&fp8_down, std.enums.values(flashnext_fp8.Variant)) |*x, v| x.* = try flashnext_fp8.Down.init(a, &dev, v);
+    defer for (&fp8_down) |*x| x.deinit();
+    for (&fp8_down) |*x| try kernels.append(a, x.kernel());
+    var fp8_up: [std.enums.values(flashnext_fp8.Variant).len]flashnext_fp8.Up = undefined;
+    for (&fp8_up, std.enums.values(flashnext_fp8.Variant)) |*x, v| x.* = try flashnext_fp8.Up.init(a, &dev, v);
+    defer for (&fp8_up) |*x| x.deinit();
+    for (&fp8_up) |*x| try kernels.append(a, x.kernel());
     var controls: [std.enums.values(controls_k.Which).len]controls_k.Control = undefined;
     for (&controls, std.enums.values(controls_k.Which)) |*x, w| x.* = try controls_k.Control.init(a, &dev, w);
     defer for (&controls) |*x| x.deinit();

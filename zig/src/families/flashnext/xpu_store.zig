@@ -5,20 +5,22 @@ const core = @import("core");
 const norms = @import("cuda_norms.zig");
 const kbin = @import("xpu_flashnext_kernels");
 
-pub const layers_n: usize = 48;
-pub const linear_n: usize = 36;
-pub const attn_n: usize = 12;
-pub const dims: usize = 2560;
+pub const geometry = @import("xpu_shape.zig");
+
+pub const layers_n: usize = geometry.flash_next.layers;
+pub const linear_n: usize = geometry.flash_next.linear();
+pub const attn_n: usize = geometry.flash_next.attention();
+pub const dims: usize = geometry.flash_next.hidden;
 pub const streams: usize = 4;
 pub const wide: usize = streams * dims; // 10240
-pub const low: usize = 320;
+pub const low: usize = geometry.flash_next.low;
 pub const eps: f32 = 1e-6;
 pub const vocab: usize = 248320;
-pub const experts_n: usize = 512;
-pub const topk: usize = 10;
+pub const experts_n: usize = geometry.flash_next.experts;
+pub const topk: usize = geometry.flash_next.topk;
 pub const slots: usize = 11;
-pub const moe_w: usize = 640;
-pub const q_heads: usize = 24;
+pub const moe_w: usize = geometry.flash_next.expert_width;
+pub const q_heads: usize = geometry.flash_next.q_heads;
 pub const kv_heads: usize = 2;
 pub const head_dim: usize = 256;
 pub const index_heads: usize = 4;
@@ -57,6 +59,7 @@ pub fn promote(bits: u16) f32 {
 }
 
 pub const TpShape = struct {
+    model: geometry.Shape,
     tp: usize,
     nk: usize,
     nv: usize,
@@ -72,17 +75,23 @@ pub const TpShape = struct {
     vocab_per: usize,
 
     pub fn forTp(tp: usize) !TpShape {
+        return forModel(geometry.flash_next, tp);
+    }
+
+    pub fn forModel(model: geometry.Shape, tp: usize) !TpShape {
+        if (model.fp8 and tp == 1) return error.Qwen4Fp8RequiresTp2Or4;
         if (tp != 1 and tp != 2 and tp != 4) return error.InvalidTpDegree;
         const nk = 16 / tp;
-        const nv = 48 / tp;
+        const nv = model.v_heads / tp;
         const gdn_conv = 2 * nk * 128 + nv * 128;
         const gdn_vdim = nv * 128;
         const gdn_pw = gdn_conv + gdn_vdim + 2 * nv;
-        const nq = 24 / tp;
+        const nq = model.q_heads / tp;
         const nkv: usize = if (tp == 1) 2 else 1;
         const attn_pw = nq * 512 + 2 * nkv * 256 + 640;
         const attn_odim = nq * 256;
         return .{
+            .model = model,
             .tp = tp,
             .nk = nk,
             .nv = nv,
@@ -93,10 +102,23 @@ pub const TpShape = struct {
             .nkv = nkv,
             .attn_pw = attn_pw,
             .attn_odim = attn_odim,
-            .local_e = experts_n / tp,
-            .sh_w = moe_w / tp,
+            .local_e = model.experts / tp,
+            .sh_w = model.expert_width / tp,
             .vocab_per = vocab / tp,
         };
+    }
+
+    /// Lower bound before buffer allocation. Includes resident experts, embedding and output head.
+    pub fn fp8WeightFloor(self: TpShape) usize {
+        const model = self.model;
+        const expert_values = @as(usize, model.hidden) * model.expert_width;
+        const experts = model.layers * self.local_e * 3 * (expert_values + expert_values / (128 * 128) * 4);
+        const embedding_and_head = (vocab + self.vocab_per) * model.hidden * 2;
+        return experts + embedding_and_head;
+    }
+
+    pub fn pairedPartials(self: TpShape) bool {
+        return self.model.fp8 and self.tp == 2;
     }
 
     pub fn draftSlice(self: TpShape, rk: usize, total: usize) struct { lo: usize, len: usize } {
@@ -148,6 +170,8 @@ pub const Kernels = struct {
     moe_sh_up_1: ze.H,
     moe_sh_up_dpas: ze.H,
     moe_combine: ze.H,
+    moe_combine_pair: ze.H,
+    split_columns: ze.H,
     logits_part: ze.H,
     logits_best: ze.H,
     topk64_part: ze.H,
@@ -155,6 +179,7 @@ pub const Kernels = struct {
 };
 
 pub const Dev = struct {
+    model: geometry.Shape,
     g: ze.Gpu,
     list: ze.H,
     k: Kernels,
@@ -162,10 +187,10 @@ pub const Dev = struct {
     staging_used: usize = 0,
     allocated: usize = 0,
 
-    pub fn initFromGpu(g: ze.Gpu) !Dev {
-        var d: Dev = .{ .g = g, .list = null, .k = undefined };
+    pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape) !Dev {
+        var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined };
         d.list = try d.g.immediate(0, 0);
-        const m = try d.g.module(&kbin.flashnext);
+        const m = try d.g.module(if (model.fp8) &kbin.flashnext_fp8 else &kbin.flashnext);
         d.k = .{
             .embed_q4 = try d.loadK(m, "fn_embed_q4", 256),
             .embed_bf16 = try d.loadK(m, "fn_embed_bf16", 256),
@@ -207,6 +232,8 @@ pub const Dev = struct {
             .moe_sh_up_1 = try d.loadK(m, "fn_moe_sh_up_1", 64),
             .moe_sh_up_dpas = try d.loadK(m, "fn_moe_sh_up_dpas", 128),
             .moe_combine = try d.loadK(m, "fn_moe_combine", 256),
+            .moe_combine_pair = if (model.fp8) try d.loadK(m, "fn_moe_combine_pair", 256) else null,
+            .split_columns = if (model.fp8) try d.loadK(m, "fn_split_columns", 256) else null,
             .logits_part = try d.loadK(m, "fn_logits_part", 256),
             .logits_best = try d.loadK(m, "fn_logits_best", 256),
             .topk64_part = try d.loadK(m, "fn_topk64_part", 64),
@@ -387,14 +414,14 @@ pub const Store = struct {
         self.parsed.deinit();
     }
 
-    pub fn detectNorms(self: *Store) !void {
+    pub fn detectNorms(self: *Store, model: geometry.Shape) !void {
         var means: [layers_n]f64 = undefined;
         var buf: [160]u8 = undefined;
-        for (0..layers_n) |i| {
+        for (0..model.layers) |i| {
             const name = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.attn_hyper_connection.hc_norm.weight", .{i});
             const values = try asF32(self.gpa, try self.tensor(name));
             defer self.gpa.free(values);
-            if (values.len != wide) return error.UnexpectedTensor;
+            if (values.len != model.wide()) return error.UnexpectedTensor;
             var sum: f64 = 0;
             for (values) |v| {
                 if (!std.math.isFinite(v)) return error.InvalidNormConvention;
@@ -402,7 +429,7 @@ pub const Store = struct {
             }
             means[i] = sum / @as(f64, @floatFromInt(values.len));
         }
-        self.norm_offset = try norms.offset(layers_n, means);
+        self.norm_offset = if (model.fp8) try norms.offset(40, means[0..40].*) else try norms.offset(layers_n, means);
     }
 
     pub fn normScale(self: *const Store, gpa: std.mem.Allocator, t: Tensor) ![]f32 {
@@ -462,6 +489,8 @@ pub const Store = struct {
         defer self.gpa.free(path);
         return .{ .rel = rel, .file = try Shard.load(self.gpa, self.io, path) };
     }
+
+    pub const get = hold;
 
     pub fn hold(self: *Store, requested: []const u8) !Tensor {
         var mapped: [512]u8 = undefined;

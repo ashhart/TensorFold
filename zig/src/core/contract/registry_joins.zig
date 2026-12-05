@@ -71,6 +71,7 @@ pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_de
     @import("qwen_decode_w2_records.zig").records ++
     @import("qwen_prompt_split_records.zig").records ++
     @import("qwen_prompt_coop_records.zig").records ++
+    @import("qwen_int8_tiles_records.zig").records ++
     @import("flashnext_tile_records.zig").pending ++
     @import("int4_records.zig").records ++
     @import("exl3_prompt_pending.zig").records ++
@@ -81,6 +82,7 @@ pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_de
     @import("weight_only_records.zig").cuda ++
     @import("hc_activation_records.zig").cuda ++
     @import("qwen4_records.zig").cuda ++
+    @import("qwen4_moe_records.zig").cuda ++
     @import("ricursive_cuda_records.zig").cuda ++
     @import("ricursive_prep_records.zig").cuda ++
     @import("ricursive_attn_records.zig").cuda ++
@@ -160,6 +162,8 @@ pub const all_metal = @import("penalties_records.zig").records ++
     @import("ricursive_records.zig").records;
 pub const landed_cuda = registry.cuda ++ @import("muse_cuda_records.zig").cuda ++
     @import("dory_cuda_records.zig").cuda ++
+    @import("ricursive_tp2_records.zig").cuda ++
+    @import("ricursive_tp2_draft_records.zig").cuda ++
     registry.gradient_pending ++
     registry.qwen_learning_pending ++
     @import("paging_pending.zig").extra ++

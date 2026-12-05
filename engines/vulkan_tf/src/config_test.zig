@@ -483,3 +483,66 @@ test "config refuses unusable MoE expert dims" {
         }
     }
 }
+
+test "config with zero attention heads is refused" {
+    const a = std.testing.allocator;
+    const body = "{\"model_type\":\"llama\",\"hidden_size\":1024,\"intermediate_size\":2816,\"num_hidden_layers\":4,\"vocab_size\":32000,\"num_attention_heads\":0,\"num_key_value_heads\":0}";
+    try std.testing.expectError(error.InvalidConfig, ModelConfig.parseJsonBytes(a, body));
+}
+
+test "config.json malformed shapes refuse or tolerate instead of panicking" {
+    const a = std.testing.allocator;
+
+    // A minimal well-formed config parses end to end.
+    const good = "{\"model_type\":\"qwen3\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000}";
+    const cfg = try ModelConfig.parseJsonBytes(a, good);
+    try std.testing.expectEqual(@as(usize, 2), cfg.num_layers);
+    try std.testing.expectEqual(@as(usize, 128), cfg.hidden_size);
+
+    const req = "\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000";
+    const bad = [_][]const u8{
+        // Top level is not an object.
+        "[1,2,3]",
+        // text_config present but not an object.
+        "{\"text_config\":\"x\"}",
+        // model_type present but not a string.
+        "{\"model_type\":42," ++ req ++ "}",
+        // Required numeric keys missing, wrong-typed, negative, or zero.
+        "{\"model_type\":\"qwen3\",\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000}",
+        "{\"model_type\":\"qwen3\",\"num_hidden_layers\":\"2\",\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000}",
+        "{\"model_type\":\"qwen3\",\"num_hidden_layers\":-2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000}",
+        "{\"model_type\":\"qwen3\",\"num_hidden_layers\":0,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000}",
+        "{\"model_type\":\"qwen3\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":0,\"vocab_size\":1000}",
+        "{\"model_type\":\"qwen3\",\"num_hidden_layers\":2,\"hidden_size\":0.5,\"num_attention_heads\":4,\"vocab_size\":1000}",
+        // Gemma 3/4 sliding-window pattern of zero would be a modulo by zero.
+        "{\"model_type\":\"gemma3\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"sliding_window_pattern\":0}",
+        "{\"model_type\":\"gemma4\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"sliding_window_pattern\":0}",
+        // Shared-expert default product that overflows usize.
+        "{\"model_type\":\"qwen3_moe\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"intermediate_size\":9223372036854775807,\"n_shared_experts\":9223372036854775807}",
+    };
+    for (bad) |body| {
+        const r = ModelConfig.parseJsonBytes(a, body);
+        try std.testing.expectError(error.InvalidConfig, r);
+    }
+
+    // Wrong-typed or oversized optional fields are tolerated, not crashes.
+    const tolerated = [_][]const u8{
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"layer_types\":{\"x\":1}}",
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"layer_types\":[5]}",
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"eos_token_id\":-3}",
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"eos_token_id\":[1,-2,\"x\"]}",
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"bos_token_id\":-5}",
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"num_experts\":\"8\"}",
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"full_attention_interval\":0}",
+        "{\"model_type\":\"qwen3_moe\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"mlp_only_layers\":[0.5,-1,\"x\"]}",
+        "{\"model_type\":\"nemotron_h\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"layers_block_type\":\"x\"}",
+        "{\"model_type\":\"lfm2\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"block_auto_adjust_ff_dim\":true,\"block_ffn_dim_multiplier\":1e300,\"block_ff_dim\":18446744073709551615}",
+        "{\"model_type\":\"deepseek_v3\",\"num_hidden_layers\":2,\"hidden_size\":128,\"num_attention_heads\":4,\"vocab_size\":1000,\"qk_nope_head_dim\":18446744073709551615,\"qk_rope_head_dim\":18446744073709551615}",
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"partial_rotary_factor\":1e30}",
+        "{\"model_type\":\"qwen3\"," ++ req ++ ",\"tie_word_embeddings\":\"yes\",\"attn_output_gate\":1}",
+    };
+    for (tolerated) |body| {
+        var c = try ModelConfig.parseJsonBytes(a, body);
+        _ = &c;
+    }
+}

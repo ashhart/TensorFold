@@ -94,6 +94,8 @@ pub const Out = struct {
     marked: ?*const fn (ctx: *anyopaque, at: usize) void = null,
     /// A sampled reply (a temperature above 0): each token drawn on the GPU by tf_sample_full; null: greedy.
     sampling: ?lanes.Sampling = null,
+    /// Retain prompt MTP history for snapshots and later drafted continuation.
+    retain_prompt_mtp: bool = true,
 };
 
 pub const Engine = struct {
@@ -102,6 +104,7 @@ pub const Engine = struct {
 
     gpa: Allocator,
     arena_state: std.heap.ArenaAllocator,
+    ssd_depth: @import("drafts_cost.zig").SsdDepth,
     r: *Run,
     m: *Model,
     pr: *Prompt,

@@ -79,7 +79,9 @@ pub fn full(w: *Writer, doc: profile.Doc, s: Support, version: []const u8, fits:
     } else try w.print("Not supported by tensorfold-native {s}: {s}\n", .{ version, s.reason });
     try w.writeAll(if (fits.len > 0) "Models on disk:\n" else "Models on disk: none in the Hugging Face cache that this build serves\n");
     for (fits) |f| {
-        try w.print("  {s}: {s} ({s}), {d:.1} GiB: ", .{ f.repo, f.title, f.model_type, gibs(f.bytes) });
+        try w.print("  {s}: {s} ({s}), {d:.1} GiB", .{ f.repo, f.title, f.model_type, gibs(f.bytes) });
+        if (f.resident) |held| if (held < f.bytes) try w.print(" ({d:.1} GiB in GPU memory; its lookup tables stay on disk)", .{gibs(held)});
+        try w.writeAll(": ");
         try w.writeAll(switch (f.verdict) {
             .fits => "fits\n",
             .too_large => "larger than the memory for weights\n",
@@ -90,8 +92,8 @@ pub fn full(w: *Writer, doc: profile.Doc, s: Support, version: []const u8, fits:
     try w.print("Profile: ~/.tensorfold/device.json, {s} scan at {s}; rescanned when the hardware or this binary changes, or with --rescan\n", .{ @tagName(doc.scan), doc.scanned_at });
 }
 
-/// One checkpoint on disk and whether it serves here.
-pub const Fit = struct { repo: []const u8, title: []const u8, model_type: []const u8, bytes: u64, verdict: support.Verdict };
+/// One checkpoint on disk, the bytes its engine holds in GPU memory when fewer, and whether it serves here.
+pub const Fit = struct { repo: []const u8, title: []const u8, model_type: []const u8, bytes: u64, resident: ?u64 = null, verdict: support.Verdict };
 
 pub fn backendName(b: []const u8) []const u8 {
     const names = [_][2][]const u8{ .{ "metal", "Metal" }, .{ "cuda", "CUDA" }, .{ "hip", "HIP" }, .{ "xpu", "XPU" }, .{ "vulkan", "Vulkan" } };

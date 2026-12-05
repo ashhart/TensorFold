@@ -1,0 +1,158 @@
+//! Vision tower configs read from config.json: Qwen ViT and Gemma 3 SigLIP geometry, refused when a divisor is zero.
+
+const std = @import("std");
+const st = @import("safetensors.zig");
+
+pub const VisionKind = enum {
+    none,
+    qwen35_vl,
+    gemma3_siglip,
+};
+
+pub const VisionConfig = struct {
+    kind: VisionKind = .none,
+    hidden_size: usize = 768,
+    intermediate_size: usize = 3072,
+    depth: usize = 12,
+    num_heads: usize = 12,
+    patch_size: usize = 16,
+    temporal_patch_size: usize = 2,
+    spatial_merge_size: usize = 2,
+    num_position_embeddings: usize = 2304,
+    image_size: usize = 896, // SigLIP fixed square size
+    mm_tokens_per_image: usize = 256, // SigLIP pooled tokens
+    out_hidden_size: usize = 1024,
+    layer_norm_eps: f32 = 1e-6,
+    image_token_id: u32 = 248056,
+    vision_start_token_id: u32 = 248053,
+    vision_end_token_id: u32 = 248054,
+    min_pixels: u64 = 65536,
+    max_pixels: u64 = 1_048_576, // default cap ~1024x1024 for fast, sharp local inference
+
+    pub fn headDim(self: VisionConfig) usize {
+        return self.hidden_size / self.num_heads;
+    }
+
+    pub fn load(a: std.mem.Allocator, model_dir: []const u8) !?VisionConfig {
+        const cfg_path = try std.fs.path.join(a, &.{ model_dir, "config.json" });
+        defer a.free(cfg_path);
+        const raw = st.mapFile(a, cfg_path) catch return null;
+        defer st.unmapFile(raw);
+
+        const parsed = std.json.parseFromSlice(std.json.Value, a, raw, .{}) catch return null;
+        defer parsed.deinit();
+        if (parsed.value != .object) return null;
+        const root = parsed.value.object;
+
+        const vc_val = root.get("vision_config") orelse return null;
+        if (vc_val != .object) return null;
+        const vc = vc_val.object;
+
+        const root_mt = if (root.get("model_type")) |v| (if (v == .string) v.string else "") else "";
+        const vis_mt = if (vc.get("model_type")) |v| (if (v == .string) v.string else "") else "";
+
+        const kind: VisionKind = if (std.mem.indexOf(u8, vis_mt, "siglip") != null or std.mem.indexOf(u8, root_mt, "gemma3") != null)
+            .gemma3_siglip
+        else if (std.mem.indexOf(u8, vis_mt, "qwen") != null or std.mem.indexOf(u8, root_mt, "qwen3_5") != null or std.mem.indexOf(u8, root_mt, "qwen3_vl") != null)
+            .qwen35_vl
+        else
+            return null;
+
+        const tc_obj: ?std.json.ObjectMap = if (root.get("text_config")) |tv| (if (tv == .object) tv.object else null) else null;
+        const text_hidden = if (tc_obj) |tc| getUsize(tc, "hidden_size", 1024) else getUsize(root, "hidden_size", 1024);
+
+        var out = VisionConfig{ .kind = kind };
+        if (kind == .qwen35_vl) {
+            out.hidden_size = getUsize(vc, "hidden_size", 768);
+            out.intermediate_size = getUsize(vc, "intermediate_size", 3072);
+            out.depth = getUsize(vc, "depth", getUsize(vc, "num_hidden_layers", 12));
+            out.num_heads = getUsize(vc, "num_heads", getUsize(vc, "num_attention_heads", 12));
+            out.patch_size = getUsize(vc, "patch_size", 16);
+            out.temporal_patch_size = getUsize(vc, "temporal_patch_size", 2);
+            out.spatial_merge_size = getUsize(vc, "spatial_merge_size", 2);
+            out.num_position_embeddings = getUsize(vc, "num_position_embeddings", 2304);
+            out.out_hidden_size = getUsize(vc, "out_hidden_size", text_hidden);
+            out.layer_norm_eps = getF32(vc, "layer_norm_eps", 1e-6);
+            out.image_token_id = @intCast(getUsize(root, "image_token_id", 248056));
+            out.vision_start_token_id = @intCast(getUsize(root, "vision_start_token_id", 248053));
+            out.vision_end_token_id = @intCast(getUsize(root, "vision_end_token_id", 248054));
+
+            // Optional preprocessor_config.json for min_pixels
+            const pp_path = try std.fs.path.join(a, &.{ model_dir, "preprocessor_config.json" });
+            defer a.free(pp_path);
+            if (st.mapFile(a, pp_path)) |pp_raw| {
+                defer st.unmapFile(pp_raw);
+                if (std.json.parseFromSlice(std.json.Value, a, pp_raw, .{})) |pp_p| {
+                    defer pp_p.deinit();
+                    if (pp_p.value == .object) {
+                        if (pp_p.value.object.get("size")) |sz| {
+                            if (sz == .object) {
+                                const se = getUsize(sz.object, "shortest_edge", 65536);
+                                if (se > 0) out.min_pixels = se;
+                            }
+                        }
+                    }
+                } else |_| {}
+            } else |_| {}
+        } else {
+            // Gemma 3-VL SigLIP
+            out.hidden_size = getUsize(vc, "hidden_size", 1152);
+            out.intermediate_size = getUsize(vc, "intermediate_size", 4304);
+            out.depth = getUsize(vc, "num_hidden_layers", getUsize(vc, "depth", 27));
+            out.num_heads = getUsize(vc, "num_attention_heads", getUsize(vc, "num_heads", 16));
+            out.patch_size = getUsize(vc, "patch_size", 14);
+            out.image_size = getUsize(vc, "image_size", 896);
+            out.mm_tokens_per_image = getUsize(root, "mm_tokens_per_image", 256);
+            out.out_hidden_size = text_hidden;
+            out.layer_norm_eps = getF32(vc, "layer_norm_eps", 1e-6);
+            out.image_token_id = @intCast(getUsize(root, "image_token_index", getUsize(root, "image_token_id", 262144)));
+            out.vision_start_token_id = @intCast(getUsize(root, "boi_token_index", 255999));
+            out.vision_end_token_id = @intCast(getUsize(root, "eoi_token_index", 256000));
+        }
+
+        if (out.num_heads == 0 or out.patch_size == 0) return null;
+
+        return out;
+    }
+};
+
+fn getUsize(obj: std.json.ObjectMap, key: []const u8, default: usize) usize {
+    const v = obj.get(key) orelse return default;
+    return switch (v) {
+        .integer => |i| if (i >= 0) @intCast(i) else default,
+        .float => |f| if (f >= 0) @intFromFloat(f) else default,
+        else => default,
+    };
+}
+
+fn getF32(obj: std.json.ObjectMap, key: []const u8, default: f32) f32 {
+    const v = obj.get(key) orelse return default;
+    return switch (v) {
+        .float => |f| @floatCast(f),
+        .integer => |i| @floatFromInt(i),
+        else => default,
+    };
+}
+
+test "vision config with zero head or patch dims is refused" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"}}" });
+    try std.testing.expect((try VisionConfig.load(a, dir)) != null);
+
+    const bad = [_][]const u8{
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"num_heads\":0}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"patch_size\":0}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"num_attention_heads\":0}}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\",\"patch_size\":0}}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        try std.testing.expect((try VisionConfig.load(a, dir)) == null);
+    }
+}

@@ -1,6 +1,7 @@
 //! A checkpoint folder's text files: its JSON documents, the tokenizer they configure and its special tokens.
 const std = @import("std");
 const tokenizer = @import("tokenizer");
+const qwen4_assets = @import("qwen4_release_assets.zig");
 const Allocator = std.mem.Allocator;
 
 pub fn readJson(io: std.Io, a: Allocator, dir: []const u8, name: []const u8) std.json.Value {
@@ -25,11 +26,39 @@ pub fn readEosJson(io: std.Io, a: Allocator, dir: []const u8, name: []const u8, 
 pub fn openTokenizer(io: std.Io, a: Allocator, gpa: Allocator, dir: []const u8, path: *[]const u8) !tokenizer.Tokenizer {
     path.* = dir;
     return tokenizer.loadTokenizer(io, gpa, dir) catch |e| {
-        if (e != error.FileNotFound) return e;
+        // UnsupportedModel: no root tokenizer.json, and the root config names a slow class we do not convert
+        if (e != error.FileNotFound and e != error.UnsupportedModel) return e;
         // the join lives in the caller's arena, so the fallback costs no allocation of its own
-        path.* = try std.fs.path.join(a, &.{ dir, "tokenizer" });
-        return tokenizer.loadTokenizer(io, gpa, path.*);
+        const sub = try std.fs.path.join(a, &.{ dir, "tokenizer" });
+        if (tokenizer.loadTokenizer(io, gpa, sub)) |tok| {
+            path.* = sub;
+            return tok;
+        } else |f| {
+            // with no tokenizer/ either, the root's own refusal is the answer
+            if (e == error.UnsupportedModel and f == error.FileNotFound) return e;
+            path.* = sub;
+            return f;
+        }
     };
+}
+
+const Opened = struct { tok: tokenizer.Tokenizer, release: ?qwen4_assets.Bundle = null };
+
+/// Select the pinned release bundle only for a Qwen4 model whose ordinary tokenizer files are absent.
+pub fn openTextTokenizer(io: std.Io, a: Allocator, gpa: Allocator, lookup_dir: []const u8, model_dir: []const u8, probe: std.json.Value, pa: Allocator, problem: *[]const u8) !Opened {
+    var path: []const u8 = model_dir;
+    if (openTokenizer(io, a, gpa, lookup_dir, &path)) |tok| return .{ .tok = tok } else |e| {
+        if ((e == error.FileNotFound or e == error.UnsupportedModel) and qwen4_assets.family(probe)) {
+            const bundle = qwen4_assets.load(a, io, model_dir) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                problem.* = try std.fmt.allocPrint(pa, "cannot load pinned Qwen4 Ultra release tokenizer assets ({s})", .{@errorName(err)});
+                return error.Load;
+            };
+            if (bundle) |b| return .{ .tok = try tokenizer.parse(gpa, b.json), .release = b };
+        }
+        problem.* = try std.fmt.allocPrint(pa, "cannot read {s}/tokenizer.json ({s})", .{ path, @errorName(e) });
+        return error.Load;
+    }
 }
 
 /// Every ``*_token`` string (or ``{"content": ...}``) in tokenizer_config.json, as apply_chat_template passes them.
@@ -81,6 +110,26 @@ test "tokenizer.json: a folder holding only tokenizer/ is opened there and `path
     try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer/tokenizer.json", .data = mini });
     const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
     var path: []const u8 = "";
+    var t = try openTokenizer(io, a, std.testing.allocator, dir, &path);
+    defer t.deinit();
+    try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ dir, "tokenizer" }), path);
+}
+
+test "tokenizer.json: a root config naming a slow class we do not convert still opens tokenizer/" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer_config.json", .data = "{\"tokenizer_class\":\"Qwen4Tokenizer\"}" });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    var path: []const u8 = "";
+    // no tokenizer/ yet: the root's UnsupportedModel stands and `path` names the root
+    try std.testing.expectError(error.UnsupportedModel, openTokenizer(io, a, std.testing.allocator, dir, &path));
+    try std.testing.expectEqualStrings(dir, path);
+    try tmp.dir.createDirPath(io, "tokenizer");
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer/tokenizer.json", .data = mini });
     var t = try openTokenizer(io, a, std.testing.allocator, dir, &path);
     defer t.deinit();
     try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ dir, "tokenizer" }), path);

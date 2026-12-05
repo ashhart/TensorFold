@@ -43,11 +43,10 @@ fn sharedInventoryTest(b: *std.Build, inventory: *std.Build.Module) *std.Build.S
     });
 }
 
-fn coverageSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step.Run {
-    const run = b.addRunArtifact(inventory_test);
-    host_tests.dependOn(&run.step);
-    b.step("test-metal-source-registry-host", "Every exported Metal source is assembled or explicitly excluded").dependOn(&run.step);
-    return run;
+fn coverageSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step {
+    const reg = b.step("test-metal-source-registry-host", "Every exported Metal source is assembled or explicitly excluded");
+    for (@import("shard_helper.zig").attach(b, reg, inventory_test, 4)) |run| host_tests.dependOn(&run.step);
+    return reg;
 }
 
 fn modeSteps(b: *std.Build, inventory_test: *std.Build.Step.Compile, host_tests: *std.Build.Step) *std.Build.Step.Run {
@@ -109,7 +108,7 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module,
     const step = b.step("test-metal-runtime-sources", "Compile every family's runtime source libraries; device required, no dispatch");
     step.dependOn(&loader.run.step);
     step.dependOn(&mode_run.step);
-    step.dependOn(&coverage_run.step);
+    step.dependOn(coverage_run);
     step.dependOn(&run.step);
     b.step("test-metal-compile", "Compile every runtime Metal source with a planted compiler-error control").dependOn(step);
     b.step("test-nemotron-prefill-metal-sources", "Alias for the complete runtime Metal source compiler gate").dependOn(step);
@@ -129,11 +128,56 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module,
     });
     const emit = b.addExecutable(.{ .name = "tf-metal-runtime-sources", .root_module = emit_root });
     const emit_run = b.addRunArtifact(emit);
-    emit_run.addArgs(b.option([]const []const u8, "source-args", "Output directory and tensor-unit mode") orelse &.{ "zig-out/runtime-metal-sources", "0" });
+    emit_run.addArgs(b.option([]const []const u8, "source-args", "DIR UNITS (0|1), optional gen=N and os=N in either order") orelse &.{ "zig-out/runtime-metal-sources", "0" });
     b.step("emit-metal-runtime-sources", "Write the assembled runtime libraries without opening a device").dependOn(&emit_run.step);
+    attachOffline(b, metal, engine);
 }
 
-fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.Step.Run, host_tests: *std.Build.Step) void {
+fn offlineSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, all: *std.Build.Step) void {
+    const target = metal.resolved_target orelse b.graph.host;
+    const inventory = inventoryModule(b, metal, engine);
+    const emit_root = b.createModule(.{
+        .root_source_file = b.path("zig/metal_runtime_sources_emit.zig"),
+        .target = target,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "inventory", .module = inventory }},
+    });
+    const emitter = b.addExecutable(.{ .name = "tf-metal-runtime-compile-sources", .root_module = emit_root });
+    const version = @import("metal_targets.zig").mlxMetalStd(b);
+    for (@import("gpu_targets.zig").apple) |gpu| {
+        const directory = b.pathJoin(&.{ "zig-out/compile-kernels", gpu.name });
+        const emit = b.addRunArtifact(emitter);
+        emit.has_side_effects = true;
+        emit.addArgs(&.{ directory, if (gpu.tensor_units) "1" else "0", b.fmt("gen={d}", .{gpu.generation}) });
+        const compile = b.addSystemCommand(&.{ "python3", "tools/zig/gpu_compile.py", "metal", gpu.name, directory });
+        compile.has_side_effects = true;
+        compile.step.dependOn(&emit.step);
+        all.dependOn(&compile.step);
+        const control = b.addSystemCommand(&.{
+            "python3",                     "tools/zig/gpu_compile.py", "expect-failure",                   "zig/tests/gpu_compile_control.metal", gpu.name,
+            "--",                          "xcrun",                    "-sdk",                             "macosx",                              "metal",
+            b.fmt("-std={s}", .{version}), "-fmetal-math-mode=safe",   "-fmetal-math-fp32-functions=fast", "-c",
+        });
+        control.addFileArg(b.path("zig/tests/gpu_compile_control.metal"));
+        control.addArg("-o");
+        _ = control.addOutputFileArg(b.fmt("planted-{s}.air", .{gpu.name})); // its directory made by the build
+        control.has_side_effects = true;
+        all.dependOn(&control.step);
+    }
+}
+
+fn attachOffline(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module) void {
+    const all = b.top_level_steps.get("compile-kernels-all") orelse @panic("compile-kernels-all must be registered before Metal setup");
+    if (b.graph.host.result.os.tag != .macos) return;
+    if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "-f", "metal" }, .{ .stderr_behavior = .ignore }) != .success) {
+        all.step.dependOn(&b.addSystemCommand(&.{ "python3", "tools/zig/gpu_compile.py", "skip", "Metal: macOS metal compiler not found" }).step);
+        return;
+    }
+    offlineSteps(b, metal, engine, &all.step);
+}
+
+fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.Step, host_tests: *std.Build.Step) void {
     const python = @import("python.zig").find(b);
     const root = b.createModule(.{ .root_source_file = b.path("zig/metal_runtime_sources_emit.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "inventory", .module = inventory }} });
     const emit = b.addExecutable(.{ .name = "tf-metal-lint-sources", .root_module = root });
@@ -154,13 +198,13 @@ fn lintSteps(b: *std.Build, inventory: *std.Build.Module, coverage: *std.Build.S
     inline for (.{ .{ "0", "26" }, .{ "1", "26" }, .{ "1", "27" } }) |mode| {
         const run = b.addRunArtifact(emit);
         const directory = run.addOutputDirectoryArg(b.fmt("metal-lint-{s}-{s}", .{ mode[0], mode[1] }));
-        run.addArgs(&.{ mode[0], mode[1] });
+        run.addArgs(&.{ mode[0], b.fmt("os={s}", .{mode[1]}) });
         check.addDirectoryArg(directory);
     }
     check.addArg("--report");
     _ = check.addOutputFileArg("metal-lint.json");
     const gate = b.step("test-metal-lint-host", "Lint all assembled runtime Metal libraries without an Apple compiler or GPU");
-    gate.dependOn(&coverage.step);
+    gate.dependOn(coverage);
     gate.dependOn(&check.step);
     host_tests.dependOn(gate);
 }

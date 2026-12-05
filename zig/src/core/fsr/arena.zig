@@ -26,6 +26,7 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
         jobs: []Job,
         job_count: usize = 0,
         ahead: []Job, // a forecast's reads, which its worker takes in turn
+        forecast_limit: ?usize = null, // adaptive readers cap reservations for the next forecast
         ahead_count: usize = 0,
         ahead_taken: usize = 0, // of them, what the worker had when demand stopped it
         ahead_settled: usize = 0, // of them, what the owner has published or given back
@@ -107,6 +108,12 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
         fn stopAhead(s: *Self) !void {
             if (s.stopped) return;
             s.stopped = true;
+            const completed = s.finished.load(.acquire);
+            if (s.forecast_limit) |limit| {
+                if (completed < s.ahead_count) {
+                    s.forecast_limit = completed + 1;
+                } else if (completed == limit) s.forecast_limit = limit +| 1;
+            }
             s.ahead_taken = @min(s.next.swap(s.ahead_count, .acq_rel), s.ahead_count);
             for (s.ahead[s.ahead_taken..s.ahead_count]) |job| {
                 try s.clock.giveBack(job.ticket);
@@ -223,6 +230,7 @@ pub fn ArenaOf(comptime Reader: type, comptime component_count: usize) type {
                 } orelse continue;
                 s.ahead[count] = .{ .ticket = ticket };
                 count += 1;
+                if (count == s.forecast_limit) break;
             }
             if (count == 0) return;
             s.forecast_misses += count;
