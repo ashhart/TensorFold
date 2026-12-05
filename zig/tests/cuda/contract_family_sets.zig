@@ -12,6 +12,7 @@ const Grouped = @import("contract_gb10_many.zig").Registrations;
 pub const Sets = struct {
     gpa: std.mem.Allocator,
     bf16_experts: *@import("contract_experts_bf16.zig").Set,
+    nvfp4_round: *@import("contract_nvfp4_round.zig").Set,
     mxfp4_experts: *@import("contract_experts_mxfp4.zig").Set,
     ernie5_5_head: *@import("contract_ernie5_5_head.zig").Set,
     ernie5_5_index: *@import("contract_ernie5_5_index.zig").Set,
@@ -53,11 +54,14 @@ pub const Sets = struct {
     hy4_index_paged: *@import("contract_hy4_index_paged.zig").Set,
     ripple: *@import("contract_ricursive_tp2.zig").Set,
     ripple_draft: *@import("contract_ricursive_tp2_draft.zig").Set,
+    sparse_rows: *@import("contract_sparse_rows.zig").Set,
 
     /// Each set's kernels appended to `list`, in this order.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
         errdefer bf16_experts.deinit();
+        const nvfp4_round = try @import("contract_nvfp4_round.zig").Set.init(gpu, s, a, list);
+        errdefer nvfp4_round.deinit();
         const mxfp4_experts = try @import("contract_experts_mxfp4.zig").Set.init(gpu, s, a, list);
         errdefer mxfp4_experts.deinit();
         const ernie5_5_head = try @import("contract_ernie5_5_head.zig").Set.init(gpu, s, a, list);
@@ -162,9 +166,12 @@ pub const Sets = struct {
         const ripple = try @import("contract_ricursive_tp2.zig").Set.init(gpu, s, a, list);
         errdefer ripple.deinit();
         const ripple_draft = try @import("contract_ricursive_tp2_draft.zig").Set.init(gpu, s, a, list);
+        errdefer ripple_draft.deinit();
+        const sparse_rows = try @import("contract_sparse_rows.zig").Set.init(gpu, s, a, list);
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
+            .nvfp4_round = nvfp4_round,
             .mxfp4_experts = mxfp4_experts,
             .ernie5_5_head = ernie5_5_head,
             .ernie5_5_index = ernie5_5_index,
@@ -206,10 +213,12 @@ pub const Sets = struct {
             .hy4_index_paged = hy4_index_paged,
             .ripple = ripple,
             .ripple_draft = ripple_draft,
+            .sparse_rows = sparse_rows,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.sparse_rows.deinit();
         sets.hy4_mla_paged.deinit();
         sets.hy4_index_paged.deinit();
         sets.hy4_route_rows.deinit();
@@ -253,6 +262,7 @@ pub const Sets = struct {
         sets.ernie5_5_moe.deinit();
         sets.ernie5_5_hca.deinit();
         sets.ernie5_5_mhc.deinit();
+        sets.nvfp4_round.deinit();
         sets.bf16_experts.deinit();
         sets.mxfp4_experts.deinit();
     }

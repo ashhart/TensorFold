@@ -6,8 +6,8 @@ const wts = @import("weights.zig");
 const kern = @import("kernels.zig");
 const tree = @import("tree.zig");
 const paging = @import("paging.zig");
+const indexed = @import("indexed.zig");
 
-const DeviceBuffer = cuda.DeviceBuffer;
 const grouped = cuda.grouped;
 const experts = cuda.experts;
 const TreeAttention = cuda.tree_attention.TreeAttention;
@@ -21,7 +21,6 @@ pub fn elementsFrom(origin: u64, at: u64) i64 {
 pub const prompt_rows = 8192;
 /// Decode rows a forward takes over every stream's window.
 pub const round_rows = 64;
-const key_block = 64; // the window kernels' key tile
 /// Positions a full layer's page holds: tree attention's key group (512), whole prompt tiles (64) and step rows (1).
 pub const page_tokens = cuda.tree_attention.span;
 /// Prompt rows a forward of a `context`-position model takes at most: the chunk grid, or the whole context if less.
@@ -30,7 +29,7 @@ pub fn rowsFor(context: usize) usize {
 }
 /// Keys a sliding layer keeps: a chunk's rows written before its first row reads back its window.
 pub fn ringSize(rows: usize, window: usize) usize {
-    return (rows + window + key_block - 1) / key_block * key_block;
+    return (rows + window + 63) / 64 * 64; // 64: the window kernels' key tile
 }
 
 /// A stream's rows in one forward: its cache slot, first position, tokens.
@@ -61,20 +60,23 @@ pub const Model = struct {
     sin: u64,
     origin: u64, // the bf16 base tree attention's cache offsets count from
     s: Scratch,
-    buffers: std.ArrayList(DeviceBuffer) = .empty,
+    buffers: std.ArrayList(cuda.DeviceBuffer) = .empty,
     planned: ?usize = null, // a plan: the bytes counted, nothing allocated
     routes: ?Routes = null, // checks only: each layer's picks copied out after its route
+    ix: ?indexed.Indexed = null, // 1.1 past every-key attention: indexed layers attend their owner's selection
+    tap: ?@import("audit.zig").Tap = null, // a check's hook between a forward's stages (audit.zig); null serving
+
     /// Where `launch` copies the picks: int32 [layer][rows][top_k + 1], this call's rows from row `at`.
     pub const Routes = struct { buf: u64, rows: usize, at: usize };
 
     const Scratch = struct { ids: u64, pos: u64, slot: u64, res: u64, x: u64, qkv: u64, q: u64, kn: u64, vn: u64, att: u64, o: u64, part: u64, logits_e: u64, pick: u64, wts: u64, plan: grouped.Plan, act: u64, y: u64, mo: u64, flat: u64, paths: u64, depths: u64, offs: u64, sel: u64, win: u64, tree: u64, ctab: u64 };
 
-    fn alloc(m: *Model, bytes: usize) !u64 {
+    pub fn alloc(m: *Model, bytes: usize) !u64 {
         if (m.planned) |*p| {
             p.* += @max(bytes, 256);
             return 0;
         }
-        const b = try DeviceBuffer.alloc(m.d, @max(bytes, 256));
+        const b = try cuda.DeviceBuffer.alloc(m.d, @max(bytes, 256));
         errdefer {
             var x = b;
             x.free();
@@ -229,6 +231,7 @@ pub const Model = struct {
         try m.rope(s);
         m.origin = try m.zeros(s, 256);
         try m.scratch(s, k);
+        if (indexed.wanted(c, m.context)) m.ix = try indexed.Indexed.init(m);
         if (m.planned == null) try s.synchronize();
     }
 
@@ -241,6 +244,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.ix) |*x| x.deinit(m);
         m.gpa.free(m.rows_k);
         m.gpa.free(m.rows_v);
         for (m.buffers.items) |*b| b.free();
@@ -418,6 +422,7 @@ pub const Model = struct {
         try m.upload(s, m.s.ids, std.mem.sliceAsBytes(host[0..n]));
         try m.upload(s, m.s.pos, std.mem.sliceAsBytes(host[n .. 2 * n]));
         try m.upload(s, m.s.slot, std.mem.sliceAsBytes(host[2 * n ..]));
+        if (m.ix) |*x| x.now = try indexed.Split.of(x.cap, chains);
         if (prompt) return .{ .n = n };
         const windows = try gpa.alloc(tree.Window, chains.len);
         defer gpa.free(windows);
@@ -449,19 +454,7 @@ pub const Model = struct {
         try m.upload(s, m.s.ctab, std.mem.sliceAsBytes(rows));
     }
 
-    /// Each full layer's cache offsets a chain, K then V, in bf16 elements from `origin`: [layer][chain][2].
-    fn offsets(m: *Model, s: cuda.Stream, chains: []const Chain, dst: u64) !void {
-        const c = m.c;
-        const per = m.context * c.kv_heads * c.head_dim * 2;
-        const offs = try m.gpa.alloc(i64, c.layers * 2 * chains.len);
-        defer m.gpa.free(offs);
-        for (0..c.layers) |i| for (chains, 0..) |ch, j| {
-            const at = if (m.paged and c.full[i]) 0 else ch.slot * per; // paged: the layer's region, the table's rows
-            offs[(i * chains.len + j) * 2] = elementsFrom(m.origin, m.k[i] + at);
-            offs[(i * chains.len + j) * 2 + 1] = elementsFrom(m.origin, m.v[i] + at);
-        };
-        try m.upload(s, dst, std.mem.sliceAsBytes(offs));
-    }
+    const offsets = paging.offsets;
 
     /// The layers over staged inputs, no host copies (a graph can hold them); `prompt_chain` set: a prompt chunk.
     pub fn launch(m: *Model, o: kern.Ops, n: usize, prompt_chain: ?Chain, t: ?cuda.tree_attention.Rows, streams: usize, ng: usize, cap: usize, pick: []const usize, out: u64) !void {
@@ -472,7 +465,6 @@ pub const Model = struct {
         const h = c.heads;
         const hk = c.kv_heads;
         const dh = c.head_dim;
-        const lin: cuda.qlinear.Linear = .{ .lane = &o.k.lane };
         // before any layer is launched (forward has staged the inputs)
         if (m.routes) |r| if (r.at + n > r.rows) return error.RoutesOutOfRange;
         try o.embed(w.embed, m.s.ids, n, c.hidden, m.s.x, m.s.res);
@@ -481,9 +473,9 @@ pub const Model = struct {
         const pairs = n * slots_e;
         const tile = if (prompt) experts.promptTile(.fp8g) else 16;
         const items = grouped.maxItems(pairs, c.experts + 1, tile);
-        const gx: experts.Grouped = .{ .fp8g = &o.k.fp8x };
         for (w.layers, 0..) |L, i| {
-            try (if (prompt) lin.prompt(s, L.qkv, .{ .x = m.s.x, .part = m.s.part }, m.s.qkv, n) else lin.decode(s, L.qkv, .{ .x = m.s.x, .part = m.s.part }, m.s.qkv, n));
+            try @import("audit.zig").at(m, i, n, .input);
+            try o.proj(.proj_qkv, prompt, L.qkv, .{ .x = m.s.x, .part = m.s.part }, m.s.qkv, n);
             const len = if (c.full[i]) m.context else m.ring;
             const paged = c.full[i] and m.paged; // the rows kernel writes no cache: `put` copies its k and v rows' bits
             const kn = m.rows_k[i];
@@ -492,6 +484,8 @@ pub const Model = struct {
                 try o.qOnly(m.s.qkv, m.norms[i], m.s.pos, m.s.q, n, h, dh, c.eps);
             } else {
                 try o.qkv(.{ .rows = m.s.qkv, .norms = m.norms[i], .cos = m.cos, .sin = m.sin, .pos = m.s.pos, .slots = m.s.slot, .q = m.s.q, .k = kn, .v = vn, .kc = if (paged) 0 else m.k[i], .vc = if (paged) 0 else m.v[i], .len = len }, n, h, hk, dh, c.eps, !c.full[i]);
+                // Kolibri 1.1: an indexed layer keeps its K and V as NVFP4 (the reference, at every length)
+                if (c.v11 and c.full[i]) try o.fp4(kn, vn, if (paged) 0 else m.k[i], if (paged) 0 else m.v[i], m.s.slot, m.s.pos, n, hk * dh, len);
                 if (paged) {
                     var pw = m.window();
                     pw.win = 0;
@@ -499,7 +493,8 @@ pub const Model = struct {
                     try o.put(kn, vn, m.k[i], m.v[i], m.s.pos, m.s.slot, pw, n);
                 }
             }
-            if (prompt_chain) |ch| {
+            const sel = m.ix != null and c.full[i]; // rows under the capacity: every key, as slice A; past it: lists
+            if (sel and !m.ix.?.now.dense) {} else if (prompt_chain) |ch| { // every row past the capacity: lists, below
                 const per = if (paged) 0 else len * hk * dh * 2; // a stream's rows (paged: pages)
                 var win = m.window();
                 if (c.full[i]) {
@@ -507,7 +502,9 @@ pub const Model = struct {
                     win.ring = m.context;
                     win.pg = m.pagesFor(ch.slot);
                 }
-                try o.promptRows(m.s.q, m.k[i] + ch.slot * per, m.v[i] + ch.slot * per, m.s.att, ch.p0, n, win);
+                // an indexed layer's rows past the capacity attend lists below: only the rows under it attend every key
+                const every = if (sel) @min(n, m.ix.?.cap -| ch.p0) else n;
+                try o.promptRows(m.s.q, m.k[i] + ch.slot * per, m.v[i] + ch.slot * per, m.s.att, ch.p0, every, win);
             } else if (!c.full[i]) {
                 try o.sliding(m.s.q, m.k[i], m.v[i], m.s.att, m.s.pos, m.s.slot, n, m.window(), m.s.win);
             } else {
@@ -515,8 +512,10 @@ pub const Model = struct {
                 rows.offs += i * streams * 16;
                 try o.full(m.s.q, kn, vn, rows, m.s.tree, cap, ng, m.s.att, n, h, hk, dh, scale(c));
             }
-            try (if (prompt) lin.prompt(s, L.o, .{ .x = m.s.att, .part = m.s.part }, m.s.o, n) else lin.decode(s, L.o, .{ .x = m.s.att, .part = m.s.part }, m.s.o, n));
+            if (sel) try m.ix.?.attend(s, m, i, scale(c));
+            try o.proj(.proj_o, prompt, L.o, .{ .x = m.s.att, .part = m.s.part }, m.s.o, n);
             try o.addRms(m.s.o, m.s.res, L.post_attn_norm, L.pre_moe_norm, m.s.x, n, c.hidden, c.eps);
+            try @import("audit.zig").at(m, i, n, .attn);
             // routed experts by sigmoid + bias, the shared one at weight 1; a dense layer: its MLP alone at weight 1
             const dense = c.dense[i];
             const sl = if (dense) 1 else slots_e;
@@ -529,30 +528,28 @@ pub const Model = struct {
                 try o.topk(m.s.logits_e, L.bias, m.s.pick, m.s.wts, n, c.experts, c.top_k);
                 if (m.routes) |r| try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(r.buf + (i * r.rows + r.at) * slots_e * 4, m.s.pick, n * slots_e * 4, s.handle), "cuMemcpyDtoDAsync");
             }
-            try o.k.router.route(s, pk, np, L.experts.experts, tile, m.s.plan);
+            try o.route(pk, np, L.experts.experts, tile, m.s.plan);
             const up_in: experts.Rows = .{ .x = m.s.x, .stride = c.hidden, .slots = sl };
             const down_in: experts.Rows = .{ .x = m.s.act, .stride = L.experts.width };
-            if (prompt) {
-                try gx.prompt(s, .up, up_in, L.experts, m.s.plan, m.s.act, its, np, tile, -1);
-                try gx.prompt(s, .down_bf16, down_in, L.experts, m.s.plan, m.s.y, its, np, tile, -1);
-            } else {
-                try gx.decode(s, .up, up_in, L.experts, m.s.plan, m.s.act, its, np, tile, -1);
-                try gx.decode(s, .down_f32, down_in, L.experts, m.s.plan, m.s.y, its, np, tile, -1);
-            }
+            try o.experts(prompt, .up, up_in, L.experts, m.s.plan, m.s.act, its, np, tile);
+            try o.experts(prompt, if (prompt) .down_bf16 else .down_f32, down_in, L.experts, m.s.plan, m.s.y, its, np, tile);
             try o.combine(m.s.y, prompt, wt, m.s.mo, n, sl, c.hidden);
             const after = if (i + 1 < w.layers.len) w.layers[i + 1].input_norm else w.norm;
             try o.addRms(m.s.mo, m.s.res, L.post_moe_norm, after, m.s.x, n, c.hidden, c.eps);
+            try @import("audit.zig").at(m, i, n, .out);
         }
         for (pick, 0..) |r, j| try m.d.check(m.d.api.cuMemcpyDtoDAsync_v2(m.s.sel + j * c.hidden * 2, m.s.x + r * c.hidden * 2, c.hidden * 2, s.handle), "cuMemcpyDtoDAsync");
         try o.dense(m.s.sel, c.hidden, w.head, out, pick.len, c.hidden, c.vocab);
     }
 
     /// One stream's one-row step as a CUDA graph: its stream row, paths and offsets fixed; a step writes token and row.
-    pub const Step = struct { exec: cuda.graph.Exec, slot: usize, flat: u64, logits: u64 };
+    pub const Step = struct { exec: cuda.graph.Exec, slot: usize, flat: u64, logits: u64, past: bool = false };
 
-    pub fn captureStep(m: *Model, o: kern.Ops, slot: usize) !Step {
+    /// `past`: the row sees more keys than an indexed model's capacity (its graph attends lists there).
+    pub fn captureStep(m: *Model, o: kern.Ops, slot: usize, past: bool) !Step {
         const c = m.c;
         const s = o.s;
+        if (m.ix) |*x| x.now = indexed.Split.lone(past) else if (past) return error.NoSelection;
         const p = try tree.build(m.gpa, &.{.{ .rows = 1, .committed = 0 }});
         defer m.gpa.free(p.flat);
         const flat = try m.alloc(p.flat.len * 4);
@@ -575,7 +572,7 @@ pub const Model = struct {
         };
         var g = try cuda.graph.endCapture(s);
         defer g.deinit();
-        return .{ .exec = try g.instantiate(), .slot = slot, .flat = flat, .logits = logits };
+        return .{ .exec = try g.instantiate(), .slot = slot, .flat = flat, .logits = logits, .past = past };
     }
 
     /// The step: `token` at position `p0` (the cache length before it) through the captured graph.
@@ -583,6 +580,7 @@ pub const Model = struct {
         const s = o.s;
         if (p0 + 1 > m.context) return error.PastContext;
         if (m.paged and p0 + 1 > m.caps[g.slot]) return error.PastPages;
+        if (g.past != indexed.pastCap(m, p0)) return error.StepGraphSplit;
         const staged = [3]i32{ @intCast(token), @intCast(p0), @intCast(g.slot) };
         try m.upload(s, m.s.ids, std.mem.asBytes(&staged[0]));
         try m.upload(s, m.s.pos, std.mem.asBytes(&staged[1]));

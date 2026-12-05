@@ -168,10 +168,12 @@ pub const kv_prompts = @import("core/kv_prompts.zig");
 pub const rope_freq = @import("core/rope_freq.zig");
 
 pub const shared_attention = @import("core/shared_attention.zig");
-/// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue.
+/// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue, NVFP4.
 pub const block_rows = @import("core/block_rows.zig");
 pub const moe_sigmoid = @import("core/moe_sigmoid.zig");
 pub const row_glue = @import("core/row_glue.zig");
+pub const nvfp4_round_metal = @import("core/nvfp4_round_metal.zig");
+pub const sparse_rows_metal = @import("core/sparse_rows_metal.zig");
 
 pub const tile_qmm = @import("core/tile_qmm.zig");
 

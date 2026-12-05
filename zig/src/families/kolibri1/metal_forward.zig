@@ -1,15 +1,17 @@
-//! Kolibri-1's layer graph on Metal, one stream: core blocks only (row glue, block products, attention, MoE).
+//! Kolibri-1's and Kolibri 1.1's layer graph on Metal, one stream: core blocks only (glue, products, attention, MoE).
 const std = @import("std");
 const mtl = @import("metal");
 const blocks = @import("metal_blocks");
 const Config = @import("config.zig").Config;
 const wts = @import("metal_weights.zig");
+const msel = @import("metal_sel.zig");
 
 const Ref = blocks.block_rows.Ref;
 const glue = blocks.row_glue;
 const br = blocks.block_rows;
 const moe = blocks.moe_sigmoid;
 const attn = blocks.shared_attention;
+const fp4 = blocks.nvfp4_round_metal;
 
 /// Keys a sliding layer's ring holds: a call's rows written before its first row reads back its window, whole 64s.
 pub fn ringSize(rows: usize, window: usize) usize {
@@ -20,7 +22,10 @@ pub fn ringSize(rows: usize, window: usize) usize {
 pub var live: usize = 0;
 
 /// Residuals after each layer's attention and MoE halves, fp32 [layers][2][n][D] (n: the call's rows), when given.
-pub const Taps = struct { buf: ?mtl.Buffer = null, picks: ?Picks = null };
+pub const Taps = struct { buf: ?mtl.Buffer = null, picks: ?Picks = null, top: ?Top = null };
+
+/// Rows past the capacity: picks i32 [layers][past][topk]; keep_scores: scores f32 [..][context], q bf16 [..][qd].
+pub const Top = struct { buf: mtl.Buffer, past: usize, scores: ?mtl.Buffer = null, q: ?mtl.Buffer = null };
 
 /// Routes u32 [layers][rows][slots]: this call's rows land from row `at` of each layer's `rows`.
 pub const Picks = struct { buf: mtl.Buffer, rows: usize, at: usize };
@@ -40,7 +45,8 @@ pub const Model = struct {
     moe: moe.Pipes,
     att: attn.Attention,
     route: moe.Route,
-    k: []mtl.Buffer, // per layer: sliding [ring][HK][Dh], full [context][HK][Dh], bf16
+    fp4: fp4.Pipe,
+    k: []mtl.Buffer, // per layer: sliding [ring][HK][Dh], full [context][HK][Dh], bf16; a reader: its source's
     v: []mtl.Buffer,
     cos: mtl.Buffer,
     sin: mtl.Buffer,
@@ -49,11 +55,12 @@ pub const Model = struct {
     owned: std.ArrayList(mtl.Buffer) = .empty,
     held: []u32 = &.{}, // per sliding ring slot: the position + 1 its keys belong to (0: none since init)
     fail_after: usize = 0, // tests: the n-th buffer fails with error.Injected (0: never)
+    sel: ?msel.Sel = null, // 1.1 past the capacity: indexed layers attend their own selection
 
-    const Scratch = struct { ids: mtl.Buffer, pos: mtl.Buffer, res: mtl.Buffer, x: mtl.Buffer, qkv: mtl.Buffer, q: mtl.Buffer, att: mtl.Buffer, o: mtl.Buffer, mo: mtl.Buffer, mask: mtl.Buffer, logits: mtl.Buffer, moe: [9]mtl.Buffer };
+    const Scratch = struct { ids: mtl.Buffer, pos: mtl.Buffer, res: mtl.Buffer, x: mtl.Buffer, qkv: mtl.Buffer, q: mtl.Buffer, att: mtl.Buffer, o: mtl.Buffer, mo: mtl.Buffer, mask: mtl.Buffer, logits: mtl.Buffer, moe: [9]mtl.Buffer, one_pick: mtl.Buffer, one_wts: mtl.Buffer };
 
     /// Every buffer the model made (caches, tables, scratch), freed together; `live` counts them across models.
-    fn buffer(m: *Model, bytes: usize) !mtl.Buffer {
+    pub fn buffer(m: *Model, bytes: usize) !mtl.Buffer {
         if (m.fail_after != 0 and m.owned.items.len + 1 == m.fail_after) return error.Injected;
         const b = try m.device.buffer(@max(bytes, 16), mtl.ResourceOptions.shared);
         m.owned.append(m.gpa, b) catch |e| {
@@ -62,6 +69,15 @@ pub const Model = struct {
         };
         live += 1;
         return b;
+    }
+
+    /// True when every reader holds its source's K and V buffers, the ones its attention reads (false under kv:1).
+    pub fn readersShareSource(m: *const Model) bool {
+        for (m.c.kv_from, 0..) |src, i| {
+            const s = src orelse continue;
+            if (m.k[i].id != m.k[s].id or m.v[i].id != m.v[s].id) return false;
+        }
+        return true;
     }
 
     fn freeOwned(m: *Model) void {
@@ -76,7 +92,8 @@ pub const Model = struct {
         const c = w.config;
         const route: moe.Route = .{ .experts = c.experts, .topk = c.top_k, .shared = true };
         try route.check();
-        var m: Model = .{ .gpa = gpa, .device = device, .queue = undefined, .w = w, .c = c, .context = context, .max_rows = max_rows, .ring = ringSize(max_rows, c.window), .glue = undefined, .rows = undefined, .rows16 = undefined, .moe = undefined, .att = undefined, .route = route, .k = &.{}, .v = &.{}, .cos = undefined, .sin = undefined, .s = undefined, .fail_after = ctl.fail_after };
+        if (c.max_context != 0 and context > c.max_context) return error.PastIndexPool; // 1.1: one scoring stage
+        var m: Model = .{ .gpa = gpa, .device = device, .queue = undefined, .w = w, .c = c, .context = context, .max_rows = max_rows, .ring = ringSize(max_rows, c.window), .glue = undefined, .rows = undefined, .rows16 = undefined, .moe = undefined, .att = undefined, .route = route, .k = &.{}, .v = &.{}, .cos = undefined, .sin = undefined, .s = undefined, .fp4 = undefined, .fail_after = ctl.fail_after };
         m.held = try gpa.alloc(u32, m.ring);
         @memset(m.held, 0);
         errdefer m.freeOwned();
@@ -91,6 +108,8 @@ pub const Model = struct {
         m.moe = try moe.Pipes.init(gpa, device, ctl.moe);
         errdefer m.moe.deinit();
         const cap = @max(m.ring, context);
+        m.fp4 = try fp4.Pipe.init(gpa, device, ctl.fp4);
+        errdefer m.fp4.deinit();
         m.att = try attn.Attention.init(gpa, device, .{ .query_heads = c.heads, .kv_heads = c.kv_heads, .head_dim = c.head_dim, .capacity = cap, .output = .bf16 });
         errdefer m.att.deinit();
         m.k = try gpa.alloc(mtl.Buffer, c.layers);
@@ -99,6 +118,12 @@ pub const Model = struct {
         errdefer gpa.free(m.v);
         const kvd = c.kv_heads * c.head_dim;
         for (0..c.layers) |i| {
+            if (c.kv_from[i]) |src0| { // an earlier layer's own cache (config_v11.zig), the same buffers
+                const src = if (ctl.kv != 0) i - 1 else src0; // kv:1 plants a reader on the layer before it
+                m.k[i] = m.k[src];
+                m.v[i] = m.v[src];
+                continue;
+            }
             const len = if (c.full[i]) context else m.ring;
             m.k[i] = try m.buffer(len * kvd * 2);
             m.v[i] = try m.buffer(len * kvd * 2);
@@ -107,17 +132,23 @@ pub const Model = struct {
         const r = max_rows;
         const d = c.hidden;
         const z = moe.bytes(m.route, r, d, c.moe_width);
+        const act = @max(z.act, moe.bytes(dense_route, r, d, c.dense_width).act);
         var ms: [9]mtl.Buffer = undefined;
-        for (&ms, [_]usize{ z.logits, z.pick, z.wts, z.bucket, z.members, z.items, z.count, z.act, z.y }) |*b, n| b.* = try m.buffer(n);
-        m.s = .{ .ids = try m.buffer(r * 4), .pos = try m.buffer(r * 4), .res = try m.buffer(r * d * 4), .x = try m.buffer(r * d * 2), .qkv = try m.buffer(r * c.qkvDim() * 2), .q = try m.buffer(r * c.heads * c.head_dim * 2), .att = try m.buffer(r * c.heads * c.head_dim * 2), .o = try m.buffer(r * d * 2), .mo = try m.buffer(r * d * 2), .mask = try m.buffer(2 * r * cap), .logits = try m.buffer(r * c.vocab * 4), .moe = ms };
+        for (&ms, [_]usize{ z.logits, z.pick, z.wts, z.bucket, z.members, z.items, z.count, act, z.y }) |*b, n| b.* = try m.buffer(n);
+        m.s = .{ .ids = try m.buffer(r * 4), .pos = try m.buffer(r * 4), .res = try m.buffer(r * d * 4), .x = try m.buffer(r * d * 2), .qkv = try m.buffer(r * c.qkvDim() * 2), .q = try m.buffer(r * c.heads * c.head_dim * 2), .att = try m.buffer(r * c.heads * c.head_dim * 2), .o = try m.buffer(r * d * 2), .mo = try m.buffer(r * d * 2), .mask = try m.buffer(2 * r * cap), .logits = try m.buffer(r * c.vocab * 4), .moe = ms, .one_pick = try m.buffer(r * 4), .one_wts = try m.buffer(r * 4) };
+        @memset(m.s.one_pick.slice(u32, r), 0); // a dense layer: every row's one pick is its MLP, at weight 1
+        @memset(m.s.one_wts.slice(f32, r), 1);
+        if (msel.wanted(c, context)) m.sel = try msel.Sel.init(&m, ctl.sel, ctl.policy);
         return m;
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.sel) |*x| x.deinit(m.gpa);
         m.freeOwned();
         m.gpa.free(m.k);
         m.gpa.free(m.v);
         m.att.deinit();
+        m.fp4.deinit();
         m.moe.deinit();
         m.rows.deinit();
         m.rows16.deinit();
@@ -164,6 +195,7 @@ pub const Model = struct {
         if (taps) |t| {
             if (t.buf) |b| if (b.length() < c.layers * 2 * n * c.hidden * 4) return error.TapsTooSmall;
             if (t.picks) |pk| if (pk.at + n > pk.rows or pk.buf.length() < c.layers * pk.rows * slots * 4) return error.TapsTooSmall;
+            if (t.top) |tp| if (m.sel) |x| if (m.p + n -| x.cap > tp.past or tp.buf.length() < c.layers * tp.past * x.p.topk * 4) return error.TapsTooSmall;
         }
         const cb = m.queue.commandBuffer();
         var e = cb.compute(.serial);
@@ -182,21 +214,37 @@ pub const Model = struct {
         const sc: moe.Scratch = .{ .logits = .{ .buf = z[0] }, .pick = .{ .buf = z[1] }, .wts = .{ .buf = z[2] }, .bucket = .{ .buf = z[3] }, .members = .{ .buf = z[4] }, .items = .{ .buf = z[5] }, .count = .{ .buf = z[6] }, .act = .{ .buf = z[7] }, .y = .{ .buf = z[8] } };
         for (m.w.layers, 0..) |L, i| {
             try m.attention(e, L, i, n);
+            if (taps) |t| if (t.top) |tp| if (m.sel) |x| if (c.full[i] and x.first(m.p, n) < n) {
+                const from = x.first(m.p, n);
+                const k = x.p.topk;
+                const row = i * tp.past + m.p + from - x.cap; // the tap's row of this call's first row past it
+                e = tap(cb, e, x.top, from * k * 4, tp.buf, row * k * 4, (n - from) * k * 4);
+                const qd = c.heads * c.head_dim;
+                if (tp.scores) |b| e = tap(cb, e, x.scores, from * m.context * 4, b, row * m.context * 4, (n - from) * m.context * 4);
+                if (tp.q) |b| e = tap(cb, e, m.s.q, from * qd * 2, b, row * qd * 2, (n - from) * qd * 2);
+            };
             m.glue.addRms(e, .{ .buf = m.s.o }, .{ .buf = m.s.res }, L.post_attn_norm, L.pre_moe_norm, .{ .buf = m.s.x }, ga);
             e.barrier();
             if (taps) |t| if (t.buf) |b| {
-                e = tap(cb, e, m.s.res, b, i * 2 * n * d * 4, n * d * 4);
+                e = tap(cb, e, m.s.res, 0, b, i * 2 * n * d * 4, n * d * 4);
             };
-            try moe.encode(e, m.moe, m.rows, m.route, .{ .buf = m.s.x }, d, n, L.router, L.bias, L.experts, sc, .{ .buf = m.s.mo });
+            if (L.router) |router| {
+                try moe.encode(e, m.moe, m.rows, m.route, .{ .buf = m.s.x }, d, n, router, L.bias.?, L.experts, sc, .{ .buf = m.s.mo });
+            } else {
+                var one = sc;
+                one.pick = .{ .buf = m.s.one_pick };
+                one.wts = .{ .buf = m.s.one_wts };
+                try moe.apply(e, m.moe, m.rows, dense_route, .{ .buf = m.s.x }, d, n, L.experts, one, .{ .buf = m.s.mo });
+            }
             e.barrier();
             const next = if (i + 1 < m.w.layers.len) m.w.layers[i + 1].input_norm else m.w.norm;
             m.glue.addRms(e, .{ .buf = m.s.mo }, .{ .buf = m.s.res }, L.post_moe_norm, next, .{ .buf = m.s.x }, ga);
             e.barrier();
             if (taps) |t| if (t.buf) |b| {
-                e = tap(cb, e, m.s.res, b, (i * 2 + 1) * n * d * 4, n * d * 4);
+                e = tap(cb, e, m.s.res, 0, b, (i * 2 + 1) * n * d * 4, n * d * 4);
             };
-            if (taps) |t| if (t.picks) |pk| {
-                e = tap(cb, e, z[1], pk.buf, (i * pk.rows + pk.at) * slots * 4, n * slots * 4);
+            if (taps) |t| if (t.picks) |pk| if (L.router != null) { // a dense layer: rows stay as given
+                e = tap(cb, e, z[1], 0, pk.buf, (i * pk.rows + pk.at) * slots * 4, n * slots * 4);
             };
         }
         const first = if (all) 0 else n - 1;
@@ -214,10 +262,10 @@ pub const Model = struct {
     }
 
     /// The residual's rows copied into the taps between two compute passes of the same command buffer.
-    fn tap(cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, from: mtl.Buffer, to: mtl.Buffer, at: usize, bytes: usize) mtl.ComputeEncoder {
+    fn tap(cb: mtl.CommandBuffer, e: mtl.ComputeEncoder, from: mtl.Buffer, from_at: usize, to: mtl.Buffer, at: usize, bytes: usize) mtl.ComputeEncoder {
         e.end();
         const b = cb.blit();
-        b.copy(from, 0, to, at, bytes);
+        b.copy(from, from_at, to, at, bytes);
         b.end();
         return cb.compute(.serial);
     }
@@ -231,16 +279,24 @@ pub const Model = struct {
         const kvd = c.kv_heads * dh;
         const ld = c.qkvDim();
         try m.dense16(e, .{ .buf = m.s.x }, L.q, .{ .buf = m.s.qkv }, n, d, qd, ld);
-        try m.dense16(e, .{ .buf = m.s.x }, L.k, .{ .buf = m.s.qkv, .off = qd * 2 }, n, d, kvd, ld);
-        try m.dense16(e, .{ .buf = m.s.x }, L.v, .{ .buf = m.s.qkv, .off = (qd + kvd) * 2 }, n, d, kvd, ld);
+        if (L.k) |k| try m.dense16(e, .{ .buf = m.s.x }, k, .{ .buf = m.s.qkv, .off = qd * 2 }, n, d, kvd, ld);
+        if (L.v) |v| try m.dense16(e, .{ .buf = m.s.x }, v, .{ .buf = m.s.qkv, .off = (qd + kvd) * 2 }, n, d, kvd, ld);
         e.barrier();
         const full = c.full[i];
-        try m.glue.qk(e, .{ .qkv = .{ .buf = m.s.qkv }, .q_norm = L.q_norm, .k_norm = L.k_norm, .cos = .{ .buf = m.cos }, .sin = .{ .buf = m.sin }, .pos = .{ .buf = m.s.pos }, .q = .{ .buf = m.s.q }, .k_cache = .{ .buf = m.k[i] }, .v_cache = .{ .buf = m.v[i] } }, .{ .rows = @intCast(n), .heads = @intCast(c.heads), .kv_heads = @intCast(c.kv_heads), .dim = @intCast(dh), .rope = @intFromBool(!full), .ring = if (full) 0 else @intCast(m.ring), .eps = c.eps });
+        const b: glue.Pipes.Qk = .{ .qkv = .{ .buf = m.s.qkv }, .q_norm = L.q_norm, .k_norm = L.k_norm orelse L.q_norm, .cos = .{ .buf = m.cos }, .sin = .{ .buf = m.sin }, .pos = .{ .buf = m.s.pos }, .q = .{ .buf = m.s.q }, .k_cache = .{ .buf = m.k[i] }, .v_cache = .{ .buf = m.v[i] } };
+        const qa: glue.QkArgs = .{ .rows = @intCast(n), .heads = @intCast(c.heads), .kv_heads = @intCast(c.kv_heads), .dim = @intCast(dh), .rope = @intFromBool(!full), .ring = if (full) 0 else @intCast(m.ring), .eps = c.eps };
+        if (L.k == null) try m.glue.qOnly(e, b, qa) else try m.glue.qk(e, b, qa);
         e.barrier();
+        if (c.v11 and full and L.k != null) { // 1.1: an indexed layer's new K, V rows as NVFP4
+            for ([_]mtl.Buffer{ m.k[i], m.v[i] }) |buf| try m.fp4.rows(e, .{ .buf = buf, .off = m.p * kvd * 2 }, n * kvd);
+            e.barrier();
+        }
         const last = m.p + n - 1;
         const keys = if (full) last + 1 else m.slidingKeys(last);
         const scale: f32 = @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(dh))));
         const base = if (full) n * m.ring else 0;
+        // past the capacity an indexed layer's rows attend their own lists: their mask rows rewritten
+        if (full) if (m.sel) |*x| try x.rows(e, m, i, n, .{ .buf = m.s.mask, .off = base }, keys);
         var at: usize = 0;
         while (at < n) : (at += 16) {
             const r = @min(16, n - at);
@@ -256,7 +312,7 @@ pub const Model = struct {
     }
 
     fn dense16(m: *Model, e: mtl.ComputeEncoder, x: Ref, w: [2]Ref, out: Ref, n: usize, k: usize, cols: usize, ldy: usize) !void {
-        try project(e, m.rows16, 2, x, w, out, n, k, cols, ldy, false);
+        try project(e, m.rows16, 2, x, w, out, n, k, cols, ldy, m.c.v11); // 1.1: bf16 attention projections
     }
 };
 
@@ -269,8 +325,11 @@ fn project(e: mtl.ComputeEncoder, p: br.Pipes, elt: usize, x: Ref, w: [2]Ref, ou
     }
 }
 
-/// Planted faults by block (0: none), for the selftest's whole-forward controls; fail_after: an injected late error.
-pub const Ctl = struct { glue: u8 = 0, rows: u8 = 0, moe: u8 = 0, fail_after: usize = 0 };
+/// Planted faults by block (0: none; sel: sparse_rows.metal, policy: metal_sel.zig); fail_after: a late error.
+pub const Ctl = struct { glue: u8 = 0, rows: u8 = 0, moe: u8 = 0, fp4: u8 = 0, kv: u8 = 0, sel: u8 = 0, policy: u8 = 0, fail_after: usize = 0 };
+
+/// A dense layer's MLP as a one-expert route: picks 0 at weight 1, through the same plan, products and combine.
+const dense_route: moe.Route = .{ .experts = 1, .topk = 1, .shared = false };
 
 /// Whether a ring whose slots hold `held` (position + 1) still has every key row p's window reads before p.
 pub fn windowHeld(held: []const u32, p: usize, window: usize) bool {

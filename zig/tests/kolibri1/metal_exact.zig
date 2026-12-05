@@ -9,16 +9,24 @@ const fwd = k1.forward;
 /// Host plants on a copy of Metal's outputs: one row's winner moved, or one row's route reordered.
 pub const Plant = enum { none, swap, route };
 
+/// against's cache:1: each call past position 0 then flips the low bit of its first new K value on layer 0.
+pub var plant_cache = false;
+
 /// `ids` through `m` in calls of `chunk` rows (one row at a time from `singles` on): every row's logits.
-pub fn run(a: std.mem.Allocator, m: *fwd.Model, ids: []const u32, chunk: usize, singles: usize, res: ?mtl.Buffer, picks: ?mtl.Buffer) ![]f32 {
+pub fn run(a: std.mem.Allocator, m: *fwd.Model, ids: []const u32, chunk: usize, singles: usize, res: ?mtl.Buffer, picks: ?mtl.Buffer, top: ?fwd.Top) ![]f32 {
     const v = m.c.vocab;
     const out = try a.alloc(f32, ids.len * v);
     var at: usize = 0;
     while (at < ids.len) {
         const n = if (at >= singles) 1 else @min(chunk, singles - at);
-        const t: fwd.Taps = .{ .buf = if (at == 0 and n == ids.len) res else null, .picks = if (picks) |b| .{ .buf = b, .rows = ids.len, .at = at } else null };
+        const t: fwd.Taps = .{ .buf = if (at == 0 and n == ids.len) res else null, .picks = if (picks) |b| .{ .buf = b, .rows = ids.len, .at = at } else null, .top = top };
         const lg = try m.forward(ids[at..][0..n], true, t);
         @memcpy(out[at * v ..][0 .. n * v], lg);
+        if (plant_cache and m.p > n) { // later calls read it; a whole prompt in one call never does
+            const kvd = m.c.kv_heads * m.c.head_dim;
+            const slot = if (m.c.full[0]) m.p - n else (m.p - n) % m.ring;
+            m.k[0].slice(u16, (slot + 1) * kvd)[slot * kvd] ^= 1;
+        }
         at += n;
     }
     return out;
@@ -109,7 +117,7 @@ pub fn gate(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, device: mt
     for ([_]struct { name: []const u8, chunk: usize, singles: usize }{ .{ .name = "A one call", .chunk = n, .singles = n }, .{ .name = "B 16-row calls, 1-row from 592", .chunk = 16, .singles = 592 } }) |arm| {
         var model = try fwd.Model.init(gpa, device, &w, n, arm.chunk, ctl);
         defer model.deinit();
-        const got = try run(a, &model, ids, arm.chunk, arm.singles, null, picks_buf);
+        const got = try run(a, &model, ids, arm.chunk, arm.singles, null, picks_buf, null);
         const picks = try a.dupe(u32, picks_buf.slice(u32, c.layers * n * slots));
         if (plant == .swap) { // row 0's second-best token lifted past its winner
             const row = got[0..c.vocab];
