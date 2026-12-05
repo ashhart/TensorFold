@@ -37,9 +37,14 @@ pub const Costs = struct {
     step_ms: f64 = 0,
 };
 
-/// The model's facts with the lane prices a load measured; unpriced, main's node-chance rule keeps its grants.
-pub fn facts(drafting: bool, measured: ?*const Costs, depth: usize, greedy: usize, batched: bool) lanes.Model {
-    const priced: ?*const Costs = if (drafting) (if (measured) |m| (if (valid(m)) m else null) else null) else null;
+/// TF_FLASHNEXT_LANE_PRICES=1 lets measured prices schedule the lanes; off (the default), nothing is measured.
+pub fn pricesOn() bool {
+    return @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PRICES", false) catch false;
+}
+
+/// The model's facts; with `priced_on` and valid measured prices they price the rounds, else the node-chance rule.
+pub fn facts(drafting: bool, priced_on: bool, measured: ?*const Costs, depth: usize, greedy: usize, batched: bool) lanes.Model {
+    const priced: ?*const Costs = if (drafting and priced_on) (if (measured) |m| (if (valid(m)) m else null) else null) else null;
     return .{
         .exact_width = if (drafting) @intCast(mtp.window()) else 2,
         .first_copy_rows = if (drafting) mtp.max_chain + 1 else 0,
