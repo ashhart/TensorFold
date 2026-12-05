@@ -30,7 +30,7 @@ pub const Methods = struct {
             const n = @min(prompt.len - off, 128);
             const is_last = (off + n == prompt.len);
             pending = try m.forwardCommitChain(prompt[off .. off + n], is_last, is_last);
-            self.drafter.absorbContiguous(n);
+            try self.drafter.absorbContiguous(n);
             off += n;
         }
 
@@ -47,7 +47,7 @@ pub const Methods = struct {
             const rem_ctx: usize = @as(usize, m.max_context) - m.pos;
             if (rem_toks <= 1 or rem_ctx < 2) {
                 pending = try m.step(pending);
-                self.drafter.absorbContiguous(1);
+                try self.drafter.absorbContiguous(1);
                 stats.rounds += 1;
                 if (stop_on_eos and m.c.isEos(pending)) break;
                 if (out_tokens) |lst| try lst.append(alloc, pending);
@@ -71,7 +71,7 @@ pub const Methods = struct {
             const keep_len = accepted_drafts + 1;
             for (0..keep_len) |i| keep_rows[i] = @intCast(i);
             try m.commitKeep(keep_rows[0..keep_len]);
-            self.drafter.absorbContiguous(keep_len);
+            try self.drafter.absorbContiguous(keep_len);
 
             var hit_eos = false;
             for (0..keep_len) |i| {
@@ -121,7 +121,7 @@ pub const Methods = struct {
             const n = @min(prompt.len - off, 128);
             const is_last = (off + n == prompt.len);
             _ = try m.forwardCommitChain(prompt[off .. off + n], is_last, is_last);
-            self.drafter.absorbContiguous(n);
+            try self.drafter.absorbContiguous(n);
             off += n;
         }
         var pending = try m.sampleRow(0, sp, &rng);
@@ -140,7 +140,7 @@ pub const Methods = struct {
             const rem_ctx: usize = @as(usize, m.max_context) - m.pos;
             if (rem_toks <= 1 or rem_ctx < 2) {
                 _ = try m.stepWithLogits(pending);
-                self.drafter.absorbContiguous(1);
+                try self.drafter.absorbContiguous(1);
                 pending = try m.sampleRow(0, sp, &rng);
                 stats.rounds += 1;
                 if (stop_on_eos and m.c.isEos(pending)) break;
@@ -195,7 +195,7 @@ pub const Methods = struct {
             const keep_len = accepted_drafts + 1;
             for (0..keep_len) |i| keep_rows[i] = @intCast(i);
             try m.commitKeep(keep_rows[0..keep_len]);
-            self.drafter.absorbContiguous(keep_len);
+            try self.drafter.absorbContiguous(keep_len);
 
             var hit_eos = false;
             for (0..n_emit) |i| {

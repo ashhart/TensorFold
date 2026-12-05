@@ -210,6 +210,11 @@ test "ErgoDsparkConfig parses published Amazon-FMR/Ergo-dspark config and refuse
     ;
     try std.testing.expectError(error.InvalidBlockSize, dspark_mod.ErgoDsparkConfig.parseJson(a, bad_block));
 
+    const bad_block_hi =
+        \\{"hidden_size":8192,"intermediate_size":16384,"num_hidden_layers":5,"num_attention_heads":64,"num_key_value_heads":8,"head_dim":128,"block_size":9,"sliding_window":32}
+    ;
+    try std.testing.expectError(error.InvalidBlockSize, dspark_mod.ErgoDsparkConfig.parseJson(a, bad_block_hi));
+
     const bad_hd =
         \\{"hidden_size":8192,"intermediate_size":16384,"num_hidden_layers":5,"num_attention_heads":64,"num_key_value_heads":8,"head_dim":64,"block_size":8,"sliding_window":32}
     ;
@@ -332,15 +337,15 @@ test "ErgoDspark VanillaMarkov chain and confidence head match exact CPU referen
 
     const prompt = [_]u32{ 2, 11, 27, 43, 59, 71 };
     const pending = try m.prefill(&prompt, 16);
-    dr.absorbContiguous(prompt.len);
+    try dr.absorbContiguous(prompt.len);
 
     const prop = try dr.proposeBlock(pending, 0.0);
     const B: usize = dr.c.block_size;
-    const gamma: usize = B - 1;
+    const gamma: usize = B;
     const V: usize = dr.c.vocab_size;
     const H: usize = dr.c.hidden_size;
     const R: usize = dr.c.markov_rank;
-    try std.testing.expectEqual(B, prop.len);
+    try std.testing.expectEqual(B + 1, prop.len);
     try std.testing.expectEqual(pending, prop.tokens[0]);
 
     const logits = dr.logits_buf.slice(u16, gamma * V);
@@ -387,4 +392,39 @@ test "ErgoDspark VanillaMarkov chain and confidence head match exact CPU referen
         prev = best_i;
     }
     try std.testing.expect(flipped_from_unary > 0);
+}
+
+test "ErgoDspark init error cleans up without double-free or leaks" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var ctx = mtl.Context.init(64) catch return;
+    defer ctx.deinit();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+
+    const tgt_dir = try std.fmt.allocPrint(a, "{s}/ergo_tgt_err", .{root});
+    defer a.free(tgt_dir);
+    try ergo_model_test.buildSyntheticErgoDir(a, io, tmp.dir, "ergo_tgt_err", .{ .shared_in_tfq5 = true });
+
+    // Valid config + empty safetensors triggers failure after `d` is constructed (missing hidden_norm.weight).
+    try tmp.dir.createDirPath(io, "ergo_dr_broken");
+    {
+        var sub = try tmp.dir.openDir(io, "ergo_dr_broken", .{});
+        defer sub.close(io);
+        const cfg_json =
+            \\{"hidden_size":128,"intermediate_size":256,"num_hidden_layers":2,"num_attention_heads":2,"num_key_value_heads":1,"head_dim":128,"vocab_size":256,"rms_norm_eps":1e-12,"rope_theta":1000000,"block_size":8,"sliding_window":32,"markov_rank":32,"enable_confidence_head":false,"dflash_config":{"mask_token_id":4,"target_layer_ids":[0,1,2,3]}}
+        ;
+        try sub.writeFile(io, .{ .sub_path = "config.json", .data = cfg_json });
+        const empty_st = [_]u8{ 2, 0, 0, 0, 0, 0, 0, 0, '{', '}' };
+        try sub.writeFile(io, .{ .sub_path = "model.safetensors", .data = &empty_st });
+    }
+    const dr_dir = try std.fmt.allocPrint(a, "{s}/ergo_dr_broken", .{root});
+    defer a.free(dr_dir);
+
+    var m = try model_mod.Model.init(a, &ctx, tgt_dir, .{ .max_context = 64, .max_rows = 16, .capture_taps = true });
+    defer m.deinit();
+    try std.testing.expectError(error.MissingTensor, dspark_mod.ErgoDspark.init(a, &ctx, &m, dr_dir, .{}));
 }
