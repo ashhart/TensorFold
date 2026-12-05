@@ -136,6 +136,7 @@ pub fn run(gpu: check.Gpu) !void {
     }
     var g = try cuda.route_rows.RouteRows.load(gpu.d);
     defer g.unload();
+    try @import("route_rows_exceptional_tests.zig").run(gpu, &g);
     try logits(&r, &g, 2560, 513); // Flash Next: 512 experts and the shared expert's gate row
     try logits(&r, &g, 2688, 128);
     try logits(&r, &g, 1040, 37); // a K tail past the staged 256s, and experts past a block
