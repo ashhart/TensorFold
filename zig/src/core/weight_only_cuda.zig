@@ -4,3 +4,7 @@ pub const Control = A.Control;
 pub const View = A.View;
 pub const Kernels = A.Kernels;
 pub const names = A.names;
+
+pub const fast_names = A.fast_names;
+pub const fast_bases = A.fast_bases;
+pub const layout = A.layout;

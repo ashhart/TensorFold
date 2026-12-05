@@ -2,6 +2,9 @@
 const std = @import("std");
 pub fn Adapter(comptime wo: type, comptime cuda: type) type {
     return struct {
+        pub const layout = @import("weight_only_cuda_plan.zig");
+        pub const fast_bases = layout.fast_bases;
+        pub const fast_names = layout.fast_names;
         pub const Control = enum(u3) { production, nan, repeat, tail, sums };
         pub const names = [_][:0]const u8{
             "tf_qwen4_projection",          "tf_qwen4_projection_bad_nan",  "tf_qwen4_projection_bad_repeat",
