@@ -115,6 +115,7 @@ pub const Pass = struct {
             .later => return p.x.propose(asks, ys[0..out.len]),
             .chain => {
                 const e = p.early.?;
+                try e.testDrain();
                 // a chain settled since (the target drained it): its rows are the host's now, the pass runs here
                 if (e.chain != null and e.chain.?.begun) return e.collect(ys[0..out.len]);
                 try p.chainDone();
