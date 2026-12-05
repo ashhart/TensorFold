@@ -15,8 +15,9 @@ fn envLoops() ?u32 {
     const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
     return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;
 }
-fn envAdapter() ?[:0]const u8 {
-    return std.c.getenv("TF_Q35_LOOP_ADAPTER");
+fn envAdapter() ?[]const u8 {
+    const v = std.c.getenv("TF_Q35_LOOP_ADAPTER") orelse return null;
+    return std.mem.span(v);
 }
 
 pub fn run(init: std.process.Init, a: std.mem.Allocator, dir: []const u8, out_path: []const u8, kv8: bool) !u8 {

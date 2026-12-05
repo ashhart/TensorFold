@@ -329,8 +329,9 @@ fn envLoops() ?u32 {
     const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
     return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;
 }
-fn envAdapter() ?[:0]const u8 {
-    return std.c.getenv("TF_Q35_LOOP_ADAPTER");
+fn envAdapter() ?[]const u8 {
+    const v = std.c.getenv("TF_Q35_LOOP_ADAPTER") orelse return null;
+    return std.mem.span(v);
 }
 
 fn envCount(name: [:0]const u8) !usize {
