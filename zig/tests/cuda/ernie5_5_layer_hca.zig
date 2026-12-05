@@ -250,8 +250,9 @@ pub fn run(gpu: check.Gpu) !void {
     check.pass("ernie5_5-layer-hca: {d} tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and six stages, its control (no all-reduce of z) off in {d} outputs; against float64 at the vendor's roundings {d} of {d} bf16 outputs equal, |error| / row RMS mean {e:.3} max {e:.3}", .{ T, ctl, same, out.len, sum / @as(f64, @floatFromInt(out.len)), worst });
     try ref.stages(a, &w, &rig, d, h, &freq, scale);
 
-    // the forward again on fresh state: whole, in chunks across both block ends and row by row, against the pass
-    const cuts = try family.compare(&rig, a, k, &fw, .{ .h = d.h, .tok = d.tok, .cnt = d.cnt, .freq = d.freq, .rows = T, .w = kw, .nch = nch }, first);
-    std.debug.print("the forward on fresh state against the pass: {d}, {d} and {d} of {d} bf16 outputs differ whole, in chunks and row by row\n", .{ cuts[0], cuts[1], cuts[2], T * hidden });
-    try check.expect(cuts[0] == 0 and cuts[1] == 0 and cuts[2] == 0, "ernie5_5-layer-hca: the forward in chunks or rows differs from the pass", .{});
+    // the forward again on fresh state: whole, in chunks across both block ends, row by row and 60 rows at a time
+    // (the last two on rings), against the pass
+    const cuts = try family.compare(&rig, a, k, &fw, .{ .h = d.h, .freq = d.freq, .rows = T, .w = kw, .nch = nch }, first);
+    std.debug.print("the forward on fresh state against the pass: {d}, {d}, {d} and {d} of {d} bf16 outputs differ whole, in chunks, row by row and 60 rows at a time\n", .{ cuts[0], cuts[1], cuts[2], cuts[3], T * hidden });
+    try check.expect(cuts[0] == 0 and cuts[1] == 0 and cuts[2] == 0 and cuts[3] == 0, "ernie5_5-layer-hca: the forward in chunks or rows differs from the pass", .{});
 }
