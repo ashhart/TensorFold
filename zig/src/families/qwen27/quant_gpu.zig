@@ -47,6 +47,8 @@ pub const Kernels = struct {
     half_twins: std.AutoHashMapUnmanaged([2]usize, bool) = .empty,
     /// Per [n, k]: whether chunk pairs on tf_sq_prep_s's sums give simd_qmm's tiles' bits (checked once on this chip).
     sum_twins: std.AutoHashMapUnmanaged([2]usize, bool) = .empty,
+    /// Per [n, k]: whether chunk pairs through half operands give simd_qmm's tiles' bits (checked once on this chip).
+    pair_half_twins: std.AutoHashMapUnmanaged([2]usize, bool) = .empty,
     /// The last norm's output, its tf_sq_fits words and tf_sq_prep_h output, while no later norm writes over it.
     fits: ?Fits = null,
     fits_words: ?mtl.Buffer = null,
@@ -85,6 +87,7 @@ pub const Kernels = struct {
         k.pair_twins.deinit(k.allocator);
         k.half_twins.deinit(k.allocator);
         k.sum_twins.deinit(k.allocator);
+        k.pair_half_twins.deinit(k.allocator);
         if (k.fits_words) |b| b.deinit();
         if (k.prep_words) |b| b.deinit();
         if (k.sum_words) |b| b.deinit();
@@ -270,9 +273,15 @@ pub const Kernels = struct {
                     row.simd.encodeHalf(e, half, m, x.buffer, x.offset, y.buffer, y.offset, k.fits_words.?, 0, k.prep_words.?, 0);
                 } else {
                     const c = try row.simd.call(&k.simd.?, raw.n, raw.k, rows, scalar, paired, gn);
-                    if (try k.sumsCall(m, c, rows)) |summed| {
+                    if (try k.pairHalfCall(m, c, x, rows)) |ph| {
+                        if (!ph.reuse) {
+                            row.simd.encodePrepHalf(e, &k.simd.?, raw.k, rows, x.buffer, x.offset, k.fits_words.?, 0, k.prep_words.?, 0);
+                            e.barrier();
+                        }
+                        row.simd.encodeHalf(e, ph.call, m, x.buffer, x.offset, y.buffer, y.offset, k.fits_words.?, 0, k.prep_words.?, 0);
+                    } else if (try k.sumsCall(m, c, rows)) |summed| {
                         // prompt rows' chunk pairs read their group sums from a prepass, not each tile's shuffles
-                        row.simd.encodePrep(e, &k.simd.?, raw.k, rows, false, x.buffer, x.offset, k.sum_words.?, 0);
+                        row.simd.encodePrep(e, &k.simd.?, raw.k, rows, x.buffer, x.offset, k.sum_words.?, 0);
                         e.barrier();
                         row.simd.encodeSums(e, summed, m, x.buffer, x.offset, y.buffer, y.offset, k.sum_words.?, 0);
                     } else row.simd.encode(e, c, m, x.buffer, x.offset, y.buffer, y.offset);
@@ -424,6 +433,35 @@ pub const Kernels = struct {
         return ok;
     }
 
+    fn ensureBuf(k: *Kernels, slot: *?mtl.Buffer, bytes: usize) !void {
+        if (slot.* != null and slot.*.?.length() >= bytes) return;
+        if (slot.*) |b| b.deinit();
+        slot.* = null;
+        slot.* = try k.device.buffer(bytes, mtl.ResourceOptions.private);
+    }
+
+    const PairHalf = struct { call: row.simd.Call, reuse: bool };
+
+    /// `c` through half operands on prompt rows (`half_rows` or more) where exact; reuses `k.fits` or sizes scratch.
+    fn pairHalfCall(k: *Kernels, m: row.simd.Matrix, c: row.simd.Call, x: Ref, rows: u32) !?PairHalf {
+        if (rows < half_rows) return null;
+        const ph = row.simd.callPairedHalf(&k.simd.?, c) orelse return null;
+        const ok = k.pair_half_twins.get(.{ m.n, m.k }) orelse blk: {
+            const exact = try row.simd.pairedHalfExact(&k.simd.?, k.device, m);
+            if (!exact) std.log.info("qwen27: {d}x{d} rows keep fp32 chunk pairs (half operands' bits differ on this chip)", .{ m.n, m.k });
+            try k.pair_half_twins.put(k.allocator, .{ m.n, m.k }, exact);
+            break :blk exact;
+        };
+        if (!ok) return null;
+        const reuse = if (k.fits) |f| std.meta.eql(f.x.buffer, x.buffer) and f.x.offset == x.offset and f.rows == rows and f.k == m.k else false;
+        if (!reuse) {
+            k.fits = null;
+            try k.ensureBuf(&k.fits_words, row.simd.fitsBytes(m.k, rows));
+            try k.ensureBuf(&k.prep_words, row.simd.prepBytes(m.k, rows, true));
+        }
+        return .{ .call = ph, .reuse = reuse };
+    }
+
     /// `c` on tf_sq_prep_s's sums for prompt rows (`half_rows` or more) where it keeps the bits; sizes `sum_words`.
     fn sumsCall(k: *Kernels, m: row.simd.Matrix, c: row.simd.Call, rows: u32) !?row.simd.Call {
         if (rows < half_rows) return null;
@@ -435,12 +473,7 @@ pub const Kernels = struct {
             break :blk exact;
         };
         if (!ok) return null;
-        const bytes = row.simd.prepBytes(m.k, @import("gpu_frame.zig").max_rows, false);
-        if (k.sum_words == null or k.sum_words.?.length() < bytes) {
-            if (k.sum_words) |b| b.deinit();
-            k.sum_words = null;
-            k.sum_words = try k.device.buffer(bytes, mtl.ResourceOptions.private);
-        }
+        try k.ensureBuf(&k.sum_words, row.simd.prepBytes(m.k, @import("gpu_frame.zig").max_rows, false));
         return summed;
     }
 
@@ -478,20 +511,10 @@ pub const Kernels = struct {
         // tf_sq_fits's words and tf_sq_prep_h's sums and halves for this output: its prompt rows may take half operands
         if (k.raw_tiles and rows >= half_rows) {
             if (k.simd == null) k.simd = try row.simd.Pipelines.load(k.device);
-            const bytes = row.simd.fitsBytes(width, rows);
-            if (k.fits_words == null or k.fits_words.?.length() < bytes) {
-                if (k.fits_words) |b| b.deinit();
-                k.fits_words = null;
-                k.fits_words = try k.device.buffer(row.simd.fitsBytes(width, @import("gpu_frame.zig").max_rows), mtl.ResourceOptions.private);
-            }
-            if (k.prep_words == null or k.prep_words.?.length() < row.simd.prepBytes(width, rows, true)) {
-                if (k.prep_words) |b| b.deinit();
-                k.prep_words = null;
-                k.prep_words = try k.device.buffer(row.simd.prepBytes(width, @import("gpu_frame.zig").max_rows, true), mtl.ResourceOptions.private);
-            }
+            try k.ensureBuf(&k.fits_words, row.simd.fitsBytes(width, @import("gpu_frame.zig").max_rows));
+            try k.ensureBuf(&k.prep_words, row.simd.prepBytes(width, @import("gpu_frame.zig").max_rows, true));
             e.barrier();
-            row.simd.encodeFits(e, &k.simd.?, width, rows, out.buffer, out.offset, k.fits_words.?, 0);
-            row.simd.encodePrep(e, &k.simd.?, width, rows, true, out.buffer, out.offset, k.prep_words.?, 0);
+            row.simd.encodePrepHalf(e, &k.simd.?, width, rows, out.buffer, out.offset, k.fits_words.?, 0, k.prep_words.?, 0);
             e.barrier();
             k.fits = .{ .x = out, .rows = rows, .k = width };
         }
