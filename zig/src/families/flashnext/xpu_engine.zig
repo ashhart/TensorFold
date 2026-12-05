@@ -448,3 +448,8 @@ test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the d
         try std.testing.expect(!shape.pairedPartials());
     }
 }
+
+test {
+    _ = @import("xpu_shape_test.zig");
+    _ = @import("xpu_checkpoint_test.zig");
+}

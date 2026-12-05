@@ -209,7 +209,7 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const fc1_s = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.mixer.switch_mlp.fc1.scales", .{ prefix, li }) catch return error.NameTooLong);
                 const fc1_b = ckpt.getOptional(std.fmt.bufPrint(&b2, "{s}layers.{d}.mixer.switch_mlp.fc1.biases", .{ prefix, li }) catch return error.NameTooLong);
                 const fc1_off = off;
-                packQkExperts(lbuf.ptr + fc1_off, fc1_w, fc1_s, fc1_b, c.n_routed_experts, c.moe_intermediate_size, c.hidden_size, fc1_stride);
+                try packQkExperts(lbuf.ptr + fc1_off, fc1_w, fc1_s, fc1_b, c.n_routed_experts, c.moe_intermediate_size, c.hidden_size, fc1_stride);
                 off += fc1_total;
                 w.layers[li].moe.fc1_experts = lbuf.view(fc1_off);
                 w.layers[li].moe.fc1_expert_stride = fc1_stride;
@@ -218,7 +218,7 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const fc2_s = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.mixer.switch_mlp.fc2.scales", .{ prefix, li }) catch return error.NameTooLong);
                 const fc2_b = ckpt.getOptional(std.fmt.bufPrint(&b2, "{s}layers.{d}.mixer.switch_mlp.fc2.biases", .{ prefix, li }) catch return error.NameTooLong);
                 const fc2_off = off;
-                packQkExperts(lbuf.ptr + fc2_off, fc2_w, fc2_s, fc2_b, c.n_routed_experts, c.hidden_size, c.moe_intermediate_size, fc2_stride);
+                try packQkExperts(lbuf.ptr + fc2_off, fc2_w, fc2_s, fc2_b, c.n_routed_experts, c.hidden_size, c.moe_intermediate_size, fc2_stride);
                 off += fc2_total;
                 w.layers[li].moe.fc2_experts = lbuf.view(fc2_off);
                 w.layers[li].moe.fc2_expert_stride = fc2_stride;
