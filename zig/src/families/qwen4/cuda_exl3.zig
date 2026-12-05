@@ -30,8 +30,7 @@ pub fn Weights(comptime C: type) type {
             }
             // The stacked launches add one width and one address per expert and projection.
             const tables = c.layers * c.experts * shape.expert_projections.len * (4 + 8);
-            // The uploader packs buffers of up to half a slab and allocates larger ones directly.
-            // Every completed slab is over half full. Charge the open slab and dense scratch too.
+            // Completed upload slabs are over half full.
             return 2 * (resident + tables) + slab + try E.scratchBytes(geometry(c), rows, c.top_k) + denseRoom(c);
         }
 
