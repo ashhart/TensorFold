@@ -19,6 +19,24 @@ kernel void tf_exlr8_prompt(const device float* X [[buffer(0)]], const device uc
   // member jobs map their rows; others take rows [32 tg.y, +32) of the window
   const TfExlr8Job j = jobs[tg.x];
   const uint row0 = j.count ? 0u : TF_PR * tg.y, rows = min(j.count ? j.count : a.rows - row0, uint(TF_PR));
+  // New codebooks retain FP32 decoded values and activations through the existing fixed-order lane body.
+  if (j.k & 65536u) {
+    for (uint first = 0; first < rows; first += 16) {
+      TfExlr8Rows b = a;
+      b.rows = min(16u, rows - first);
+      TfExlr8Job q = j;
+      const device float* x = X;
+      device uchar* y = Y;
+      if (j.count) { q.members += first; q.count = b.rows; }
+      else {
+        x += ulong(row0 + first) * a.x_stride;
+        y += ulong(row0 + first) * a.y_stride * (j.raw || a.y_f32 ? 4u : 2u);
+      }
+      tf_exlr8_job<0, 16>(x, W, bases, halves, signs, b, q, y, members, sg, lane, tid, zs, zs + 16 * 128);
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    return;
+  }
   const short2 home = tfp::frag_home(ushort(lane));
   threadgroup bfloat* w16 = ws + sg * 16 * TF_WLD;
   tfp::frag<float> total[2] = {tfp::frag<float>(0.0f), tfp::frag<float>(0.0f)};

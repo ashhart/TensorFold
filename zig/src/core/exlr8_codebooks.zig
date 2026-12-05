@@ -96,6 +96,11 @@ pub const Trellis = struct {
     pub fn tileBytes(t: Trellis) usize {
         return 16 * @as(usize, t.halves);
     }
+    pub fn gpuTag(t: Trellis) u32 {
+        if (t.book == .mcg and t.halves >= 4 and t.halves <= 8 and t.halves & 1 == 0)
+            return t.halves / 2;
+        return 65536 | @as(u32, t.halves) | (@as(u32, @backingInt(t.book)) << 8);
+    }
     pub fn state(t: Trellis, tile: []const u8, p: usize) u32 {
         const ring = 128 * @as(usize, t.halves);
         const count: usize = if (t.book.pair()) 20 else 16;

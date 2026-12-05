@@ -5,8 +5,8 @@ const exl3 = @import("exl3_format.zig");
 pub const Trellis = @import("exlr8_codebooks.zig").Trellis;
 
 /// Bytes of one 16x16 tile at width k: 256 values of k bits.
-pub fn tileBytes(k: u8) usize {
-    return 32 * @as(usize, k);
+pub fn tileBytes(k: u32) usize {
+    return if (k & 65536 != 0) 16 * @as(usize, k & 255) else 32 * @as(usize, k);
 }
 
 /// OCP E4M3 (float8_e4m3fn): nearest even, saturating at 448; NaN keeps its sign as 0x7F.

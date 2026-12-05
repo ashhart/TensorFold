@@ -27,7 +27,7 @@ pub const Rows = struct { job: u32, in: u32, out: u32 };
 pub const Linear = union(enum) { rows: Rows, trellis: Trellis };
 
 /// Where an expert half's bytes and side data went: its tiles, then its 128 channel scales and 48 block scales.
-pub const Half = struct { at: u64, k: u8, chan: u32, block: u32 };
+pub const Half = struct { at: u64, k: u32, chan: u32, block: u32 };
 
 pub const Pack = struct {
     gpa: std.mem.Allocator,
@@ -167,7 +167,7 @@ pub const Pack = struct {
         for (h.chan) |c| try p.halves.append(p.gpa, c);
         const block: u32 = @intCast(p.halves.items.len);
         for (h.block) |b| try p.halves.append(p.gpa, b);
-        return .{ .at = at, .k = h.k, .chan = chan, .block = block };
+        return .{ .at = at, .k = (try h.spec()).gpuTag(), .chan = chan, .block = block };
     }
 
     /// The layer's signs.in then signs.out (6144 each); returns where signs.in starts.

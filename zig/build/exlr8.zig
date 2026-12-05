@@ -13,6 +13,7 @@ pub fn hostTests(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *s
         .optimize = .ReleaseSafe,
     }) });
     const run = b.addRunArtifact(tests);
+    tests.root_module.addCSourceFile(.{ .file = b.path("zig/tests/exlr8_codebooks_host.cpp"), .flags = &.{ "-std=c++17", "-O2", "-ffp-contract=off", "-fno-exceptions", "-fno-rtti" } });
     run.setCwd(b.path("."));
     b.step("test-exlr8", "EXLR8 reader and decoder against the reference loader's layer fixtures").dependOn(&run.step);
     host_tests.dependOn(&run.step);
