@@ -1,0 +1,1 @@
+- mlx_tf: a config.json whose model_type the engine does not know is refused by name at parse time instead of being served as a Qwen3.5 hybrid; the recognised aliases, including the qwen3_vl and qwen3_5_vl text towers beside a vision_config, keep their route (#6503, fixes #6501).
