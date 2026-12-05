@@ -126,9 +126,12 @@ fn hint(out: *std.Io.Writer, in: Inputs, mem: budget.MemInfo, reserve: u64, limi
 pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.process.Environ.Map, model: []const u8, o: Options) !u8 {
     const dir: []const u8 = blk: {
         if (hub.isDir(io, model)) break :blk model;
-        if (hub.isRepoIdLike(model)) {
+        const at = std.mem.indexOfScalar(u8, model, '@');
+        const repo = if (at) |i| model[0..i] else model;
+        const revision: ?[]const u8 = if (at) |i| model[i + 1 ..] else null;
+        if (hub.isRepoIdLike(repo)) {
             const root = try hub.cacheDir(a, env, null);
-            if (try hub.cachedSnapshot(a, io, root, model)) |snapshot| break :blk snapshot;
+            if (try hub.cachedSnapshotRev(a, io, root, repo, revision)) |snapshot| break :blk snapshot;
             try out.print("{s} is not in the Hugging Face cache; run: tensorfold pull {s}\n", .{ model, model });
             return 1;
         }
