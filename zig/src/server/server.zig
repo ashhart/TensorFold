@@ -85,6 +85,8 @@ pub const Server = struct {
     load: api.load_ledger.Ledger,
     store: responses.Store,
     background_jobs: @import("responses_background.zig").Manager = .{}, // background: true responses still running
+    /// The bounded async /v1/videos job store; limits come from Config at init.
+    video_jobs: @import("video_jobs.zig").Manager = .{},
     ws_cache_bytes: std.atomic.Value(usize) = .init(0), // Responses socket cache bytes (ws_cache.zig)
     tool_ids: @import("ids.zig").Key, // every tool-call id's and cache salt's key: the config's, else this server's own
     next_id: std.atomic.Value(u64) = .init(1),
@@ -135,6 +137,7 @@ pub const Server = struct {
         const srv = try gpa.create(Server);
         srv.* = .{ .tool_ids = tool_ids, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = .init(gpa, io, config.slide_graph), .teacher = .init(gpa) };
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy
+        srv.video_jobs.setLimits(config);
         errdefer srv.deinit(); // a later step's failure stops the keepalive before the caller closes the engine
         @import("stale_temps.zig").discard(io, config); // a crash's temporaries beside the note and the graph
         if (srv.info.embeddings != null and srv.info.capability(.text_generation)) return error.InvalidEmbeddingCapabilities;
@@ -214,6 +217,7 @@ pub const Server = struct {
     pub fn deinit(srv: *Server) void {
         srv.inflight.shutdown(); // drain any pending in-flight chat learning before engine/slide tear down
         srv.background_jobs.shutdown(srv); // they stop and end before the engine, store and counts they use go
+        srv.video_jobs.shutdown(srv); // every queued or running clip stops before the engine goes
         srv.handovers.deinit(srv.gpa); // once nothing in flight can check a handover; the rest leaves srv unusable
         srv.load.detach(false); // an engine still attached is still open: it stops writing before anything here frees
         srv.stopKeepalive();
