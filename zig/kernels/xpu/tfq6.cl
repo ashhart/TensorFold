@@ -28,7 +28,7 @@ static uint unpack_four(__global const uint *words, uint step, uint coarse_bits,
     return (coarse * coarse_mul + fine * (2 * fine_mul) + bias * 0x01010101u) ^ 0x80808080u;
 }
 
-__attribute__((reqd_work_group_size(64, 1, 1)))
+__attribute__((intel_reqd_sub_group_size(32), reqd_work_group_size(64, 1, 1)))
 __kernel void tfq6_unpack_tile(__global const uint *words, __global uint *decoded, uint coarse_bits,
                                uint fine_bits, uint coarse_mul, uint fine_mul, uint bias) {
     uint step = get_local_id(0);
@@ -76,7 +76,7 @@ static void prepare_block(__global const ushort *input, __global const half *su,
     q[col] = isnan(scaled) ? -127 : convert_char_rte(clamp(scaled, -127.0f, 127.0f));
 }
 
-__attribute__((reqd_work_group_size(128, 1, 1)))
+__attribute__((intel_reqd_sub_group_size(32), reqd_work_group_size(128, 1, 1)))
 __kernel void tfq6_a8_prepare(__global const ushort *input, __global const half *su,
                               __global char *q, __global float *scales, uint has_su) {
     __local float values[128], magnitudes[128], inverse;
@@ -114,7 +114,7 @@ static float project_value(__global const uint *weights, __global const half *we
     return has_sv ? y * vload_half(row, sv) : y;
 }
 
-__attribute__((reqd_work_group_size(128, 1, 1)))
+__attribute__((intel_reqd_sub_group_size(32), reqd_work_group_size(128, 1, 1)))
 __kernel void tfq6_a8_project(__global const uint *weights, __global const half *weight_scales,
                               __global const char *activations, __global const float *activation_scales,
                               __global const half *sv, __global float *output, uint blocks, uint tile_words,
@@ -145,7 +145,7 @@ static int local_expert(__global const int *picks, uint slot, int first, int cou
     return id >= first && id < first + count ? id - first : -1;
 }
 
-__attribute__((reqd_work_group_size(128, 1, 1)))
+__attribute__((intel_reqd_sub_group_size(32), reqd_work_group_size(128, 1, 1)))
 __kernel void tfq6_slot_prepare(__global const uchar *packed, __global const tfq_desc *table,
         __global const int *picks, __global const ushort *input, __global char *codes,
         __global float *scales, int first, int count, uint role) {
@@ -159,7 +159,7 @@ __kernel void tfq6_slot_prepare(__global const uchar *packed, __global const tfq
                   codes + slot * cols, scales + slot * (cols / 128), 1, values, mags, &inverse);
 }
 
-__attribute__((reqd_work_group_size(128, 1, 1)))
+__attribute__((intel_reqd_sub_group_size(32), reqd_work_group_size(128, 1, 1)))
 __kernel void tfq6_slot_project(__global const uchar *packed, __global const tfq_desc *table,
         __global const int *picks, __global const char *codes, __global const float *scales,
         __global float *gate, __global ushort *activation, __global ushort *down,
@@ -181,11 +181,12 @@ __kernel void tfq6_slot_project(__global const uchar *packed, __global const tfq
     if (role == 0) gate[at] = y;
     else if (role == 1) {
         float g = gate[at];
-        activation[at] = narrow((g / (1.0f + exp(-g))) * y);
+        // Keep the two FP32 products around the device reciprocal until the BF16 store.
+        activation[at] = narrow((g * native_recip(1.0f + native_exp(-g))) * y);
     } else down[slot * 2048 + col] = narrow(y);
 }
 
-__attribute__((reqd_work_group_size(128, 1, 1)))
+__attribute__((intel_reqd_sub_group_size(32), reqd_work_group_size(128, 1, 1)))
 __kernel void tfq6_routed_sum(__global const ushort *down, __global const float *w, __global float *out) {
     uint c = get_global_id(0), r = get_group_id(1);
     float acc = 0.0f;
@@ -194,7 +195,7 @@ __kernel void tfq6_routed_sum(__global const ushort *down, __global const float 
     out[r * 2048 + c] = acc;
 }
 
-__attribute__((reqd_work_group_size(128, 1, 1)))
+__attribute__((intel_reqd_sub_group_size(32), reqd_work_group_size(128, 1, 1)))
 __kernel void tfq6_add_shared(__global const ushort *down, __global const float *w, __global float *out) {
     uint c = get_global_id(0), r = get_group_id(1);
     float shared = as_float((uint)down[(r * 9 + 8) * 2048 + c] << 16);

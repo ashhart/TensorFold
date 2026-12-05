@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, flashnext35_ctrlfast, flashnext_ultra, tfq6, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -24,6 +24,8 @@ pub fn blob(i: Image) []const u8 {
         .flashnext_fp8 => &images.flashnext_fp8,
         .flashnext35_gdnexact => &images.flashnext35_gdnexact,
         .flashnext35_ctrlfast => &images.flashnext35_ctrlfast,
+        .flashnext_ultra => &images.flashnext_ultra,
+        .tfq6 => &images.tfq6,
         .inkling2 => &images.inkling2,
         .inkling2_upstream => &images.inkling2_upstream,
         .inkling2_controls => &images.inkling2_controls,
@@ -49,6 +51,8 @@ pub const Dev = struct {
     flashnext_fp8: xpu.Module,
     flashnext35_gdnexact: xpu.Module,
     flashnext35_ctrlfast: xpu.Module,
+    flashnext_ultra: xpu.Module,
+    tfq6: xpu.Module,
     inkling2: xpu.Module,
     inkling2_upstream: xpu.Module,
     inkling2_controls: xpu.Module,
@@ -74,6 +78,8 @@ pub const Dev = struct {
         self.flashnext_fp8 = try self.load(.flashnext_fp8);
         self.flashnext35_gdnexact = try self.load(.flashnext35_gdnexact);
         self.flashnext35_ctrlfast = try self.load(.flashnext35_ctrlfast);
+        self.flashnext_ultra = try self.load(.flashnext_ultra);
+        self.tfq6 = try self.load(.tfq6);
         self.inkling2 = try self.load(.inkling2);
         self.inkling2_upstream = try self.load(.inkling2_upstream);
         self.inkling2_controls = try self.load(.inkling2_controls);
@@ -94,6 +100,8 @@ pub const Dev = struct {
         self.flashnext35_ctrlfast.unload();
         self.flashnext35_gdnexact.unload();
         self.flashnext_fp8.unload();
+        self.flashnext_ultra.unload();
+        self.tfq6.unload();
         self.prep_sqrt.unload();
         self.prep_rsqrt.unload();
         self.builtins.unload();
@@ -124,6 +132,8 @@ pub const Dev = struct {
             .flashnext_fp8 => &self.flashnext_fp8,
             .flashnext35_gdnexact => &self.flashnext35_gdnexact,
             .flashnext35_ctrlfast => &self.flashnext35_ctrlfast,
+            .flashnext_ultra => &self.flashnext_ultra,
+            .tfq6 => &self.tfq6,
             .inkling2 => &self.inkling2,
             .inkling2_upstream => &self.inkling2_upstream,
             .inkling2_controls => &self.inkling2_controls,

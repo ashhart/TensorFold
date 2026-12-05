@@ -29,19 +29,24 @@ static inline float bf(ushort h) { return as_float((uint)h << 16); }
 static inline ushort to_bf(float f) { return intel_convert_bfloat16_as_ushort(f); }
 static inline float rbf(float f) { return bf(to_bf(f)); }
 #ifdef FN_QWEN4_TFQ_ULTRA
+#pragma OPENCL FP_CONTRACT OFF
+#define FN_RED(n) ((n) * 16)
+// Xe2 Vulkan lowers these transcendental operations to the EU math units.
+static inline float ultra_exp(float x) { return native_exp2(x * 1.4426950408889634f); }
 static inline float tf_silu(float x) {
-  float e = exp(-fabs(x));
-  return (x < 0.0f ? x * e : x) / (1.0f + e);
+  const float e = ultra_exp(-fabs(x));
+  return (x < 0.0f ? x * e : x) * native_recip(1.0f + e);
 }
 static inline float tf_sigmoid(float x) {
-  float e = exp(-fabs(x));
-  return (x < 0.0f ? e : 1.0f) / (1.0f + e);
+  const float e = ultra_exp(-fabs(x));
+  return (x < 0.0f ? e : 1.0f) * native_recip(1.0f + e);
 }
 // The packed Qwen4 graph rounds the injected branch product before residual addition.
 static inline float inject_branch(float branch, float gain, float residual) {
   return rbf(residual + rbf(branch * gain));
 }
 #else
+#define FN_RED(n) (n)
 static inline float tf_silu(float x) { return x / (1.0f + exp(-x)); }
 static inline float tf_sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
 static inline float inject_branch(float branch, float gain, float residual) {
@@ -50,10 +55,39 @@ static inline float inject_branch(float branch, float gain, float residual) {
 #endif
 static inline float bsilu(float x) { return rbf(tf_silu(x)); }
 static inline float bsig(float x) { return rbf(tf_sigmoid(x)); }
-static inline float softplus_f(float x) { return x > 20.0f ? x : log(1.0f + exp(x)); }
+#ifdef FN_QWEN4_TFQ_ULTRA
+// Keep log1p(exp(x)) in the Xe2 reference's base-two evaluation order.
+// The BF16 recurrence output can change after many steps if decay moves by one ULP.
+static inline float ultra_decay(float a_log, float x) {
+  const float log2e = 1.4426950408889634f;
+  float softplus = x;
+  if (x <= 20.0f) {
+    const float scaled = x * log2e, z = native_exp2(scaled), u = 1.0f + z;
+    const float log_u = native_log2(u) * 0.6931471805599453f;
+    softplus = u == 1.0f ? z : (log_u * native_exp2(-scaled)) * z;
+  }
+  return native_exp2(-((native_exp2(a_log * log2e) * log2e) * softplus));
+}
+#else
+static inline float softplus_f(float x) {
+  return x > 20.0f ? x : log(1.0f + exp(x));
+}
+#endif
 
 // Deterministic work-group sum over N threads (N a multiple of 16, up to 1024).
 static inline float wg_sum(float v, local float *red, int nsg) {
+#ifdef FN_QWEN4_TFQ_ULTRA
+  const uint lid = get_local_id(0);
+  red[lid] = v;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  for (uint step=16; step; step>>=1) {
+    if ((lid % 32) < step) red[lid] += red[lid+step];
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+  float tot = 0.0f;
+  for (int i=0; i<nsg/2; ++i) tot += red[i*32];
+  barrier(CLK_LOCAL_MEM_FENCE);
+#else
   const float s = sub_group_reduce_add(v);
   const int sg = get_sub_group_id();
   if (get_sub_group_local_id() == 0) red[sg] = s;
@@ -61,6 +95,7 @@ static inline float wg_sum(float v, local float *red, int nsg) {
   float tot = 0.0f;
   for (int i = 0; i < nsg; i++) tot += red[i];
   barrier(CLK_LOCAL_MEM_FENCE);
+#endif
   return tot;
 }
 
@@ -95,7 +130,7 @@ KERNEL(256) void fn_embed_bf16(global const int *IDS, global const ushort *W, gl
 // Whole-row RMSNorm (used by MTP pre_fc_norm_embedding [D=2560] and pre_fc_norm_hidden [wide=10240]).
 KERNEL(256) void fn_rmsnorm_rows(global const ushort *X, int x_stride, global const float *W, global ushort *OUT,
                                  float eps, int K) {
-  local float red[16];
+  local float red[FN_RED(16)];
   const int r = get_group_id(0), lid = get_local_id(0);
   const global ushort *xr = X + (long)r * x_stride;
   float ss = 0.0f;
@@ -125,7 +160,7 @@ KERNEL(256) void fn_add_streams(global const ushort *E, global const ushort *HS,
 // Stream-parallel hc_writeback + normalize for D=2560, S=4 (WIDE=10240): grid (4, rows), WG = 256.
 KERNEL(256) void fn_hc_writeback_norm(global ushort *H, global const float *BR, global const ushort *INJ,
                                       global const float *SCALE, global ushort *NORM, float eps, int has_br) {
-  local float red[16];
+  local float red[FN_RED(16)];
   const int s = get_group_id(0), r = get_group_id(1), lid = get_local_id(0);
   const int D = FN_HIDDEN;
   const float inj_v = has_br ? bf(INJ[(long)r * 4 + s]) : 0.0f;
@@ -141,10 +176,20 @@ KERNEL(256) void fn_hc_writeback_norm(global ushort *H, global const float *BR, 
       H[base + d] = to_bf(v);
     }
     hv[c] = v;
+#ifdef FN_QWEN4_TFQ_ULTRA
+    ss += wg_sum(v*v, red, 16);
+#else
     ss = fma(v, v, ss);
+#endif
   }
+#ifdef FN_QWEN4_TFQ_ULTRA
+  // Keep both Xe2 math instructions. Folding this to rsqrt changes BF16 rounding.
+  volatile float root = native_sqrt(ss / (float)D + eps);
+  const float rinv = native_recip(root);
+#else
   const float tot = wg_sum(ss, red, 16);
   const float rinv = rsqrt(tot / (float)D + eps);
+#endif
   for (int c = 0; c < FN_HIDDEN / 256; c++) {
     const int d = c * 256 + lid;
     NORM[base + d] = to_bf((hv[c] * rinv) * SCALE[s * D + d]);
@@ -292,3 +337,60 @@ KERNEL(256) void fn_bf16_to_f32(global const ushort *IN, global float *OUT, int 
 #include "fn_dpas.cl"
 #include "fn_mixers.cl"
 #include "fn_moe_head.cl"
+
+#ifdef FN_QWEN4_TFQ_ULTRA
+// The Ultra dense reference accumulates a 64-column block as 32 pairs and
+// a fixed five-level sum. Each SIMD lane here owns one output column.
+static inline float ultra_dot(global const ushort *x, global const uint *w, uint col, uint k) {
+  const uint group = col / 16;
+  w += group * (k / 2) * 16 + col % 16;
+  float total = 0.0f;
+  for (uint start = 0; start < k; start += 64) {
+    float part[32];
+    #pragma unroll
+    for (uint j = 0; j < 16; ++j) {
+      uint a = w[j * 16], b = w[(16+j) * 16];
+      part[2*j] = fma(bf(x[start+32+2*j]), bf((ushort)b), bf(x[start+2*j]) * bf((ushort)a));
+      part[2*j+1] = fma(bf(x[start+33+2*j]), bf((ushort)(b>>16)), bf(x[start+2*j+1]) * bf((ushort)(a>>16)));
+    }
+    #pragma unroll
+    for (uint step = 16; step; step >>= 1) {
+      #pragma unroll
+      for (uint j = 0; j < step; ++j) part[j] += part[j+step];
+    }
+    total += part[0];
+    w += 32 * 16;
+  }
+  return rbf(total);
+}
+
+KERNEL(64) void fn_ultra_dense(global const ushort *x, global const uint *w, global uchar *out, uint k, uint n, uint f32_out) {
+  const uint col = get_global_id(0), r = get_group_id(1);
+  if (col >= n) return;
+  float value = ultra_dot(x + r*k, w, col, k);
+  if (f32_out) ((global float *)out)[r*n+col] = value;
+  else ((global ushort *)out)[r*n+col] = to_bf(value);
+}
+
+// The input mix projection and the block injection share their input row.
+KERNEL(64) void fn_ultra_hc_down(global const ushort *norm, global const uint *w, global ushort *act,
+                                 global ushort *inj, uint n) {
+  const uint col = get_global_id(0), r = get_group_id(1);
+  if (col >= n) return;
+  const float y = rbf(ultra_dot(norm+r*FN_WIDE,w,col,FN_WIDE) * 0.25f);
+  if (col < FN_HC_RANK) act[r*FN_HC_RANK+col] = to_bf(bsilu(y));
+  else inj[r*4+col-FN_HC_RANK] = to_bf(2.0f * bsig(y));
+}
+
+KERNEL(64) void fn_ultra_hc_upmix(global const ushort *act, global const ushort *norm,
+                                  global const uint *w, global ushort *mixed) {
+  const uint col = get_global_id(0), r = get_group_id(1);
+  float total = 0.0f;
+  for (uint s = 0; s < 4; ++s) {
+    const uint j = s*FN_HIDDEN+col;
+    const float gate = bsig(ultra_dot(act+r*FN_HC_RANK,w,j,FN_HC_RANK));
+    total += rbf(gate * bf(norm[r*FN_WIDE+j]));
+  }
+  mixed[r*FN_HIDDEN+col] = to_bf(total * 0.25f);
+}
+#endif

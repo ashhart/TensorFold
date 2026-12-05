@@ -37,6 +37,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const ctl_dir = ctl.addOutputDirectoryArg("ocloc-controls");
     _ = files.addCopyFile(ctl_dir.path(b, "contract_controls.bin"), b.fmt("{s}/contract_controls.bin", .{device}));
     _ = files.addCopyFile(flashnextFp8(b, ocloc, device), b.fmt("{s}/flashnext_fp8.bin", .{device}));
+    _ = files.addCopyFile(tfq6Image(b, ocloc, device), b.fmt("{s}/tfq6.bin", .{device}));
+    _ = files.addCopyFile(qwen4Image(b, ocloc, device, true), b.fmt("{s}/flashnext_ultra.bin", .{device}));
     for (contract_images) |src| {
         _ = files.addCopyFile(object(b, ocloc, device, src), b.fmt("{s}/{s}.bin", .{ device, src.name }));
     }
@@ -69,7 +71,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     // one inventory for generation, the prebuilt copy and the embedded module: a mismatch fails a host test
-    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt" };
+    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "flashnext_ultra", "tfq6", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt" };
     if (prebuilt) |dir| {
         for (embedded) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
@@ -78,6 +80,8 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         _ = files.addCopyFile(flashnextFp8(b, ocloc, device), "flashnext_fp8.bin");
         _ = files.addCopyFile(flashnextGdnExact35(b, ocloc, device), "flashnext35_gdnexact.bin");
         _ = files.addCopyFile(flashnextCtrlFast35(b, ocloc, device), "flashnext35_ctrlfast.bin");
+        _ = files.addCopyFile(tfq6Image(b, ocloc, device), "tfq6.bin");
+        _ = files.addCopyFile(qwen4Image(b, ocloc, device, true), "flashnext_ultra.bin");
         const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread";
         const glue = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
         glue.addFileArg(b.path("zig/kernels/xpu/qwen27/glue.cl"));
@@ -114,6 +118,8 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const flashnext_fp8 align(8) = @embedFile("flashnext_fp8.bin").*;
         \\pub const flashnext35_gdnexact align(8) = @embedFile("flashnext35_gdnexact.bin").*;
         \\pub const flashnext35_ctrlfast align(8) = @embedFile("flashnext35_ctrlfast.bin").*;
+        \\pub const flashnext_ultra align(8) = @embedFile("flashnext_ultra.bin").*;
+        \\pub const tfq6 align(8) = @embedFile("tfq6.bin").*;
         \\pub const inkling2 align(8) = @embedFile("inkling2_attention.bin").*;
         \\pub const inkling2_upstream align(8) = @embedFile("contract_inkling2_upstream.bin").*;
         \\pub const inkling2_controls align(8) = @embedFile("contract_inkling2_controls.bin").*;
@@ -147,6 +153,13 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     b.step("tf-xpu-contract-run", "Build the XPU kernel-contract runner: gates 1 to 4 and gate 5 live on a card").dependOn(&b.addInstallArtifact(exe, .{}).step);
     const run = b.addRunArtifact(exe);
     b.step("xpu-contract-run", "Run the XPU kernel contract on this card (tf-xpu-contract-run [--device N])").dependOn(&run.step);
+}
+
+pub fn tfq6Image(b: *std.Build, ocloc: []const u8, device: []const u8) std.Build.LazyPath {
+    const run = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
+    run.addFileArg(b.path("zig/kernels/xpu/tfq6.cl"));
+    run.addArgs(&.{ "-device", device, "-options", "-cl-std=CL3.0 -cl-fp32-correctly-rounded-divide-sqrt", "-output_no_suffix", "-output", "tfq6", "-out_dir" });
+    return run.addOutputDirectoryArg("ocloc-tfq6").path(b, "tfq6.bin");
 }
 
 pub fn flashnextFp8(b: *std.Build, ocloc: []const u8, device: []const u8) std.Build.LazyPath {
