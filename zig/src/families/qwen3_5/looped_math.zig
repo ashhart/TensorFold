@@ -1,17 +1,8 @@
-// Loop adapter forward math for the qwen3_5 CUDA engine.
-//
-// Mirrors jasontitus/loopedqwen (patches/mlx-serve-looped-qwen38/looped.zig,
-// plugins/looped_qwen38/plugin.zig), the published forward reference for the
-// Looped Qwen3.8-27B adapter checkpoint. Every extra core pass p in 0..T-2
-// (schedule passes 2..T):
-//
-//   h        = workspaceEntry(anchor, m_prev, pass_gate(p))
-//   per core step j: h = crossPassMixer(h, m_prev, mixer_gate(p, j)); then the
-//   frozen layer runs with its pass-gated LoRA on every projection.
-//   m_prev   = previous pass's output at the last core step (same for all j).
-//
-// anchor is the hidden state entering the core on pass 1 and is reused every
-// pass. Coda LoRAs are ungated (scale only). All adapter math is F32.
+// Loop adapter forward math, transcribed from the published jasontitus/loopedqwen reference (MIT).
+
+// Each extra core pass runs workspaceEntry once at its start and crossPassMixer before every core layer.
+
+// m_prev is the previous pass's core-exit output for every layer in the pass; anchor is pass 1's core entry.
 
 const std = @import("std");
 
@@ -20,8 +11,7 @@ pub const rms_eps: f32 = 1e-5;
 /// Epsilon under the s_hat RMS ratio (src_rms, ref_rms) in workspaceEntry.
 pub const ratio_eps: f32 = 1e-6;
 
-/// Rem index for extra pass p_idx of n_extra extra passes. The reference
-/// counts the pass index up and the rem index down.
+/// Rem index for extra pass p_idx of n_extra extra passes: pass counts up, rem counts down.
 pub fn remIndex(n_extra: usize, p_idx: usize) usize {
     std.debug.assert(p_idx < n_extra);
     return n_extra - 1 - p_idx;
@@ -42,8 +32,7 @@ fn rmsScalar(x: []const f32) f32 {
     return @sqrt(ss / @as(f32, @floatFromInt(x.len)) + ratio_eps);
 }
 
-/// out = a @ b where a is [k], b is [k, n] row-major; scratch has room for k.
-/// out must not alias b.
+/// out = a @ b where a is [k] and b is [k, n] row-major.
 pub fn matVecRow(a: []const f32, b: []const f32, out: []f32) void {
     const k = a.len;
     const n = out.len;
@@ -55,10 +44,7 @@ pub fn matVecRow(a: []const f32, b: []const f32, out: []f32) void {
     }
 }
 
-/// Folded workspace-entry gates for extra pass p_idx:
-///   gs_eff = tanh(g_state_base + g_state_pass[p_idx] + g_state_rem[remIndex])
-///   gm_eff = g_mix_base + g_mix_pass[p_idx] + g_mix_rem[remIndex]
-/// Tables are [n_extra, h] row-major (rows beyond n_extra are unused).
+/// Entry gates: gs=tanh(gs_base+gs_pass[p]+gs_rem[rem]) and gm=gm_base+gm_pass[p]+gm_rem[rem]; tables [n_extra,h].
 pub fn entryGates(
     g_state_base: []const f32,
     g_state_pass: []const f32,
@@ -79,9 +65,7 @@ pub fn entryGates(
     }
 }
 
-/// Folded cross-pass-mixer gates for extra pass p_idx (rem = remIndex):
-///   one_plus_dk = 1 + delta_kappa + dkappa_pass[p_idx] + dkappa_rem[rem]
-///   g_eff       = gamma + gamma_pass[p_idx] + gamma_rem[rem]
+/// Mixer gates: one_plus_dk=1+dk+dkp[p]+dkr[rem] and g_eff=gamma+gamma_pass[p]+gamma_rem[rem]; rem counts down.
 pub fn mixerGates(
     delta_kappa: []const f32,
     dkappa_pass: []const f32,
@@ -102,9 +86,7 @@ pub fn mixerGates(
     }
 }
 
-/// Per-rank LoRA factor for extra pass p_idx (rem = remIndex):
-///   factor[j] = (alpha / rank) * (1 + pass_delta[p_idx][j] + rem_delta[rem][j])
-/// Ungated coda LoRAs use factor[j] = alpha / rank.
+/// Per-rank LoRA factor scale*(1+pass_delta[p]+rem_delta[rem]); ungated coda LoRAs use scale only.
 pub fn loraGate(
     scale: f32,
     pass_delta: []const f32,
@@ -120,11 +102,7 @@ pub fn loraGate(
     }
 }
 
-/// ns = rmsNorm(s_prev, norm_s); na = rmsNorm(anchor, norm_a)
-/// s_hat = ns * rms(anchor) / rms(ns)  (scalar ratio, ratio_eps)
-/// delta = ([ns | na] @ entry_a_t) @ entry_b_t   entry_a_t [2h, r], entry_b_t [r, h]
-/// out = anchor + gs_eff * (s_hat - anchor) + gm_eff * delta
-/// scratch needs room for 2h + r + h floats laid out as [ns | na | tmp_r | delta].
+/// out = anchor + gs*(ns*rms(anchor)/rms(ns) - anchor) + gm*delta; delta=([ns|na]@a_t)@b_t; scratch 2h+r+h.
 pub fn workspaceEntry(
     anchor: []const f32,
     s_prev: []const f32,
@@ -158,9 +136,7 @@ pub fn workspaceEntry(
     }
 }
 
-/// u = rmsNorm(m_prev, norm); delta = (u @ mix_a_t) @ mix_b_t
-/// out = x * one_plus_dk + g_eff * delta
-/// mix_a_t [h, r], mix_b_t [r, h]; scratch needs h + r + h floats.
+/// out = x*one_plus_dk + g_eff*delta where delta=(rmsNorm(m_prev,norm)@a_t)@b_t; scratch h+r+h floats.
 pub fn crossPassMixer(
     x: []const f32,
     m_prev: []const f32,
