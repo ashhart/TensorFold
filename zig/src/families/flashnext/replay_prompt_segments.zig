@@ -1,5 +1,7 @@
 //! Flash Next replay internals split along ownership and dispatch boundaries.
 const fz = @import("replay.zig");
+const shape = fz.shape;
+const act = shape.active;
 const std = @import("std");
 const mtl = @import("metal");
 const ks = @import("kernel_sources");
@@ -96,7 +98,7 @@ pub fn segPre(s: *Seg, m: *Model, i: usize) !void {
     const rows = s.rows;
     const L = &m.layers[i];
     if (i == 1) {
-        if (s.pending) try r.callRows("q4_hc_norm_grouped#[10240]", rows, &.{ b.h[s.cur], b.inj_m, b.ydown, b.wts, b.lg }, &.{ b.h[1 - s.cur], b.ssp }, null);
+        if (s.pending) try r.callRows(shape.site("q4_hc_norm_grouped", act.wide()), rows, &.{ b.h[s.cur], b.inj_m, b.ydown, b.wts, b.lg }, &.{ b.h[1 - s.cur], b.ssp }, null);
         if (s.pending) s.cur = 1 - s.cur;
         s.pending = false;
         const pp = &m.ple;
@@ -110,14 +112,14 @@ pub fn segPre(s: *Seg, m: *Model, i: usize) !void {
         var cp: [2]variants.Const = undefined;
         try r.callRows("qa_ple_lookup@ple", rows, &tabs, &.{b.emb}, try variants.oneRow(r, "qa_ple_lookup@ple", variants.width(&cp, "BITS", "GS", pp.w)));
         if (pp.scale) |sc| sc.apply(r.enc, b.emb, rows * D, r.serial);
-        p.qmm(b.emb, p.ple_kv, D, 12800, rows, b.kvp, 0);
+        p.qmm(b.emb, p.ple_kv, D, act.kvpWidth(), rows, b.kvp, 0);
         try r.callRows("q4_ple_gate@ple", rows, &.{ b.kvp, b.h[s.cur], pp.ks, pp.qs, pp.cs, t.eps }, &.{ b.gated, .{ .b = b.cin.b, .off = PLE_TAIL * WIDE * 2 } }, null);
         try r.callRows("q4_ple_conv@ple", rows, &.{ b.cin, pp.conv, b.gated, b.h[s.cur] }, &.{b.hout}, null);
-        try r.callRows("q4_hc_norm_none#[10240]", rows, &.{b.hout}, &.{ b.h[1 - s.cur], b.ssp }, null);
+        try r.callRows(shape.site("q4_hc_norm_none", act.wide()), rows, &.{b.hout}, &.{ b.h[1 - s.cur], b.ssp }, null);
     } else if (!s.pending) {
-        try r.callRows("q4_hc_norm_none#[10240]", rows, &.{b.h[s.cur]}, &.{ b.h[1 - s.cur], b.ssp }, null);
+        try r.callRows(shape.site("q4_hc_norm_none", act.wide()), rows, &.{b.h[s.cur]}, &.{ b.h[1 - s.cur], b.ssp }, null);
     } else {
-        try r.callRows("q4_hc_norm_grouped#[10240]", rows, &.{ b.h[s.cur], b.inj_m, b.ydown, b.wts, b.lg }, &.{ b.h[1 - s.cur], b.ssp }, null);
+        try r.callRows(shape.site("q4_hc_norm_grouped", act.wide()), rows, &.{ b.h[s.cur], b.inj_m, b.ydown, b.wts, b.lg }, &.{ b.h[1 - s.cur], b.ssp }, null);
     }
     s.cur = 1 - s.cur;
     p.hc(m, b.h[s.cur], L.ahc, rows, b.inj_a);
@@ -131,7 +133,7 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
     const rows = s.rows;
     const L = &m.layers[i];
     if (L.linear) {
-        p.qmm(b.mixed, p.proj[i], D, 16480, rows, b.p, 0);
+        p.qmm(b.mixed, p.proj[i], D, act.pw_gdn, rows, b.p, 0);
         const cs_in: Buf = .{ .b = L.cs[s.ra].b, .off = L.cs[s.ra].off + s.rr * CS_ROW };
         const so_in: Buf = .{ .b = L.so[s.ra].b, .off = L.so[s.ra].off + s.rr * SO_ROW };
         if (p.skip & 2 == 0) {
@@ -159,9 +161,9 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
             r.enc.dispatchThreads(mtl.Size.of(48 * 128, rows, 1), mtl.Size.of(128, 1, 1));
             p.barrier();
         }
-        p.qmm(b.gout, p.out[i], 6144, D, rows, b.branch, 0);
+        p.qmm(b.gout, p.out[i], act.qWidth(), D, rows, b.branch, 0);
     } else {
-        p.qmm(b.mixed, p.proj[i], D, 13952, rows, b.p, 0);
+        p.qmm(b.mixed, p.proj[i], D, act.pw_attn, rows, b.p, 0);
         if (m.vis != null and s.pos < m.vis.?.frame_end) { // rows up to the last image's end: three positions a row
             r.enc.setPipeline(m.vis.?.prep);
             for ([_]Buf{ b.p, b.pos3, L.qn, L.kn, L.iqn, t.eps, t.log2base, b.q, b.kout, b.iq }, 0..) |bb, j| r.enc.setBuffer(bb.b, bb.off, j);
@@ -169,7 +171,7 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
             if (!r.serial) r.enc.barrier();
         } else try r.callRows("q4_attn_prep@att", rows, &.{ b.p, b.pos, L.qn, L.kn, L.iqn, t.eps, t.log2base }, &.{ b.q, b.kout, b.iq }, null);
         p.bind(r.kv_pipe, &.{ b.kout, b.p, L.keys, L.vals, L.raw, b.kvmeta });
-        r.enc.dispatchThreads(mtl.Size.of(512 * rows, 1, 1), mtl.Size.of(256, 1, 1));
+        r.enc.dispatchThreads(mtl.Size.of(act.kvRow() * rows, 1, 1), mtl.Size.of(256, 1, 1));
         p.barrier();
         const sparse = p.sel != null and p.sel.?.meta(s.pos, rows);
         if (sparse and p.skip & 1024 != 0) {
@@ -193,9 +195,9 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
             try p.partials();
             const dense_ids = r.shapes.get("IDS_shape").?;
             try r.shapes.put(r.arena, "IDS_shape", sl.ids_shape);
-            try r.callRows("q4_attn_parts#[24, 256]", rows, &.{ b.q, L.keys, L.vals, sl.keys, sl.counts, sl.sparse, t.scale }, &.{ b.po, b.pm }, null);
+            try r.callRows(shape.site("q4_attn_parts", .{ act.heads, act.head_dim }), rows, &.{ b.q, L.keys, L.vals, sl.keys, sl.counts, sl.sparse, t.scale }, &.{ b.po, b.pm }, null);
             try r.shapes.put(r.arena, "IDS_shape", dense_ids);
-            try r.callRows("q4_attn_merge_gate#[24, 16, 256]", rows, &.{ b.po, b.pm, b.p }, &.{b.aout}, null);
+            try r.callRows(shape.site("q4_attn_merge_gate", .{ act.heads, act.key_heads, act.head_dim }), rows, &.{ b.po, b.pm, b.p }, &.{b.aout}, null);
         } else if (p.skip & 4 == 0) {
             p.bind(p.attn256, &.{ b.q, L.keys, L.vals, b.p });
             const ap = [4]i32{ @intCast(rows), @intCast(s.pos + rows), @intCast(s.pos), @intCast(m.cap) };
@@ -205,7 +207,7 @@ pub fn segMixer(s: *Seg, m: *Model, i: usize) !void {
             r.enc.dispatchThreads(mtl.Size.of(((rows + 63) / 64) * 128, 24, 1), mtl.Size.of(128, 1, 1));
             p.barrier();
         }
-        p.qmm(b.aout, p.out[i], 6144, D, rows, b.branch, 0);
+        p.qmm(b.aout, p.out[i], act.qWidth(), D, rows, b.branch, 0);
     }
 }
 
@@ -213,7 +215,7 @@ pub fn segPost(s: *Seg, m: *Model, i: usize) !void {
     const p = s.p;
     const b = &p.b;
     const L = &m.layers[i];
-    try p.r.callRows("q4_hc_norm_plain#[10240]", s.rows, &.{ b.h[s.cur], b.inj_a, b.branch }, &.{ b.h[1 - s.cur], b.ssp }, null);
+    try p.r.callRows(shape.site("q4_hc_norm_plain", act.wide()), s.rows, &.{ b.h[s.cur], b.inj_a, b.branch }, &.{ b.h[1 - s.cur], b.ssp }, null);
     s.cur = 1 - s.cur;
     p.hc(m, b.h[s.cur], L.mhc, s.rows, b.inj_m);
     try p.moe(L, s.rows, i);
@@ -244,8 +246,8 @@ pub fn pairSend(pr: *const Pair, m: *Model, s: *Seg, i: usize) !void {
         n = 2;
     } else {
         for (0..2) |hd| {
-            ws[n] = .{ .src = bytesOf(L.keys) + (hd * m.cap + pr.pos0) * 512, .len = pr.rows0 * 512, .dst = slot + hd * tpm.KV_HEAD };
-            ws[n + 1] = .{ .src = bytesOf(L.vals) + (hd * m.cap + pr.pos0) * 512, .len = pr.rows0 * 512, .dst = slot + (2 + hd) * tpm.KV_HEAD };
+            ws[n] = .{ .src = bytesOf(L.keys) + (hd * m.cap + pr.pos0) * act.kvRow(), .len = pr.rows0 * act.kvRow(), .dst = slot + hd * tpm.KV_HEAD };
+            ws[n + 1] = .{ .src = bytesOf(L.vals) + (hd * m.cap + pr.pos0) * act.kvRow(), .len = pr.rows0 * act.kvRow(), .dst = slot + (2 + hd) * tpm.KV_HEAD };
             n += 2;
         }
         ws[n] = .{ .src = bytesOf(L.raw) + pr.pos0 * 256, .len = pr.rows0 * 256, .dst = slot + 4 * tpm.KV_HEAD };
@@ -269,8 +271,8 @@ pub fn pairTake(pr: *const Pair, m: *Model, s: *Seg, i: usize) !void {
         p.copyWords(.{ .b = w, .off = slot + CS_ROW }, L.so[1 - pr.a], SO_ROW / 4);
     } else {
         for (0..2) |hd| {
-            p.copyWords(.{ .b = w, .off = slot + hd * tpm.KV_HEAD }, .{ .b = L.keys.b, .off = L.keys.off + (hd * m.cap + pr.pos0) * 512 }, pr.rows0 * 128);
-            p.copyWords(.{ .b = w, .off = slot + (2 + hd) * tpm.KV_HEAD }, .{ .b = L.vals.b, .off = L.vals.off + (hd * m.cap + pr.pos0) * 512 }, pr.rows0 * 128);
+            p.copyWords(.{ .b = w, .off = slot + hd * tpm.KV_HEAD }, .{ .b = L.keys.b, .off = L.keys.off + (hd * m.cap + pr.pos0) * act.kvRow() }, pr.rows0 * (act.head_dim / 2));
+            p.copyWords(.{ .b = w, .off = slot + (2 + hd) * tpm.KV_HEAD }, .{ .b = L.vals.b, .off = L.vals.off + (hd * m.cap + pr.pos0) * act.kvRow() }, pr.rows0 * (act.head_dim / 2));
         }
         p.copyWords(.{ .b = w, .off = slot + 4 * tpm.KV_HEAD }, .{ .b = L.raw.b, .off = L.raw.off + pr.pos0 * 256 }, pr.rows0 * 64);
     }
@@ -335,7 +337,7 @@ pub const Hooks = struct {
         const b = &p.b;
         const m = h.m;
         const t = &m.t;
-        try r.callRows("q4_hc_norm_grouped#[10240]", s.rows, &.{ b.h[s.cur], b.inj_m, b.ydown, b.wts, b.lg }, &.{ b.h[1 - s.cur], b.ssp }, null);
+        try r.callRows(shape.site("q4_hc_norm_grouped", act.wide()), s.rows, &.{ b.h[s.cur], b.inj_m, b.ydown, b.wts, b.lg }, &.{ b.h[1 - s.cur], b.ssp }, null);
         s.cur = 1 - s.cur;
         p.last = b.h[s.cur];
         if (l.k + 1 < h.segs.len) return;

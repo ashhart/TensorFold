@@ -2,6 +2,8 @@
 const std = @import("std");
 const mtl = @import("metal");
 const fz = @import("replay.zig");
+const shape = fz.shape;
+const act = shape.active;
 const variants = @import("variants.zig");
 const gx_mod = @import("gx.zig");
 const tfq3 = @import("tfq3.zig");
@@ -27,7 +29,7 @@ pub fn encode(e: *Engine, segs: []const Seg, rows: usize, ids: Buf, masks: ?*con
     try variants.callAs(r, "qa_embed_rows@embed", rows, &.{ ids, m.embed[0], m.embed[1], m.embed[2] }, &.{t.h[0]}, variants.width(&ce, "BITS", "GS", m.embed_w));
     for (0..fz.LAYERS) |i| {
         const l = &m.layers[i];
-        if (i > 0) try m.grouped(t.h[cur], t.h[1 - cur]) else try r.call("q4_hc_norm_none#[10240]", &.{t.h[cur]}, &.{ t.h[1 - cur], t.ssp });
+        if (i > 0) try m.grouped(t.h[cur], t.h[1 - cur]) else try r.call(shape.site("q4_hc_norm_none", act.wide()), &.{t.h[cur]}, &.{ t.h[1 - cur], t.ssp });
         cur = 1 - cur;
         if (i == 1) {
             const p = &m.ple;
@@ -61,7 +63,7 @@ pub fn encode(e: *Engine, segs: []const Seg, rows: usize, ids: Buf, masks: ?*con
                 apartEnd(r);
             }
             r.rows = rows;
-            try r.call("q4_hc_norm_none#[10240]", &.{t.hout}, &.{ t.h[1 - cur], t.ssp });
+            try r.call(shape.site("q4_hc_norm_none", act.wide()), &.{t.hout}, &.{ t.h[1 - cur], t.ssp });
             cur = 1 - cur;
         }
         try m.hcProject(t.h[cur], l.ahc, "qa_hc_down@ahc", "qa_hc_up@ahc", t.inj_a);
@@ -87,11 +89,11 @@ pub fn encode(e: *Engine, segs: []const Seg, rows: usize, ids: Buf, masks: ?*con
             try r.call("q4_attn_prep@att", &.{ t.p, t.pos8, l.qn, l.kn, l.iqn, t.eps, t.log2base }, &.{ t.q, t.kout, t.iq });
             for (segs) |g| try attention(e, g, i);
             r.rows = rows;
-            try r.call("q4_attn_merge_gate#[24, 16, 256]", &.{ t.po, t.pm, t.p }, &.{t.aout});
+            try r.call(shape.site("q4_attn_merge_gate", .{ act.heads, act.key_heads, act.head_dim }), &.{ t.po, t.pm, t.p }, &.{t.aout});
         }
         r.rows = rows;
-        try m.lane(if (l.linear) t.gout else t.aout, 6144, l.out, if (l.linear) "lane_qmm_bytes_grouped@gdn.out" else "lane_qmm_bytes_grouped@att.o", t.branch);
-        try r.call("q4_hc_norm_plain#[10240]", &.{ t.h[cur], t.inj_a, t.branch }, &.{ t.h[1 - cur], t.ssp });
+        try m.lane(if (l.linear) t.gout else t.aout, act.qWidth(), l.out, if (l.linear) "lane_qmm_bytes_grouped@gdn.out" else "lane_qmm_bytes_grouped@att.o", t.branch);
+        try r.call(shape.site("q4_hc_norm_plain", act.wide()), &.{ t.h[cur], t.inj_a, t.branch }, &.{ t.h[1 - cur], t.ssp });
         cur = 1 - cur;
         r.touch(l.router);
         try m.hcProject(t.h[cur], l.mhc, "qa_hc_down@mhc", "qa_hc_up@mhc", t.inj_m);
@@ -134,14 +136,14 @@ fn apartEnd(r: *fz.Run) void {
 fn attention(e: *Engine, g: Seg, i: usize) !void {
     const r = e.r;
     var t = view(e.m.t, g.row0);
-    t.p = e.m.t.p.at(g.row0 * 13952 * 2);
+    t.p = e.m.t.p.at(g.row0 * act.pw_attn * 2);
     const sl = &g.s.m.layers[i];
     const st = &g.s.m.t;
     r.rows = g.rows;
     r.enc.setPipeline(r.kv_pipe);
     for ([_]Buf{ t.kout, t.p, sl.keys, sl.vals, sl.raw, st.kvmeta }, 0..) |b, j|
         r.enc.setBuffer(b.b, b.off, j);
-    r.enc.dispatchThreads(mtl.Size.of(512 * g.rows, 1, 1), mtl.Size.of(256, 1, 1));
+    r.enc.dispatchThreads(mtl.Size.of(act.kvRow() * g.rows, 1, 1), mtl.Size.of(256, 1, 1));
     if (!r.serial) r.enc.barrier();
     const old_shape = r.shapes.get("Kc_shape").?;
     const old_ids = r.shapes.get("IDS_shape").?;
@@ -152,25 +154,25 @@ fn attention(e: *Engine, g: Seg, i: usize) !void {
         if (sel.meta(g.s.m.pos, g.rows)) {
             try sel.encodeAt(r, sl, t.iq, t.eps, t.log2base, g.s.m.pos, g.rows, g.s.m.bpos);
             try r.shapes.put(r.arena, "IDS_shape", sel.ids_shape);
-            try r.call("q4_attn_parts#[24, 256]", &.{ t.q, sl.keys, sl.vals, sel.keys, sel.counts, sel.sparse, t.scale }, &.{ t.po, t.pm });
+            try r.call(shape.site("q4_attn_parts", .{ act.heads, act.head_dim }), &.{ t.q, sl.keys, sl.vals, sel.keys, sel.counts, sel.sparse, t.scale }, &.{ t.po, t.pm });
             return;
         }
     }
-    try r.call("q4_attn_parts#[24, 256]", &.{ t.q, sl.keys, sl.vals, t.ids81, st.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
+    try r.call(shape.site("q4_attn_parts", .{ act.heads, act.head_dim }), &.{ t.q, sl.keys, sl.vals, t.ids81, st.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
 }
 
 fn view(t: fz.Tmp, row: usize) fz.Tmp {
     var v = t;
     v.h = .{ t.h[0].at(row * fz.WIDE * 2), t.h[1].at(row * fz.WIDE * 2) };
-    v.kvp = t.kvp.at(row * 12800 * 2);
+    v.kvp = t.kvp.at(row * act.kvpWidth() * 2);
     v.gated = t.gated.at(row * fz.WIDE * 2);
     v.hout = t.hout.at(row * fz.WIDE * 2);
-    v.p = t.p.at(row * 16480 * 2);
-    v.gout = t.gout.at(row * 6144 * 2);
-    v.q = t.q.at(row * 24 * 256 * 2);
+    v.p = t.p.at(row * act.pw_gdn * 2);
+    v.gout = t.gout.at(row * act.qWidth() * 2);
+    v.q = t.q.at(row * act.qWidth() * 2);
     v.kout = t.kout.at(row * 2 * 256 * 2);
-    v.iq = t.iq.at(row * 4 * 128 * 2);
-    v.po = t.po.at(row * 24 * 16 * 256 * 4);
-    v.pm = t.pm.at(row * 24 * 16 * 2 * 4);
+    v.iq = t.iq.at(row * act.indexWidth() * 2);
+    v.po = t.po.at(row * act.heads * act.key_heads * act.head_dim * 4);
+    v.pm = t.pm.at(row * act.heads * act.key_heads * 2 * 4);
     return v;
 }
