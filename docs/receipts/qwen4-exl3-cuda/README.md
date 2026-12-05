@@ -27,6 +27,21 @@ python3 tools/zig/qwen4_exl3_fidelity.py compare "$EVIDENCE"
 
 The test requires identical greedy continuations. At each teacher-forced step both engines receive the reference prefix. The comparison reports the maximum absolute logit error across the vocabulary and the top-token agreement for reference margins above 1.0. The absolute error limit of 0.5 and margin threshold were selected before the run. A failed gate produces exit status 1.
 
+### Repeat the reference in fresh processes
+
+The [repeatability measurements](reference-controls.json) cover the same four prompts and checkpoint on GB10. Two default ExLlamaV3 runs returned different fifth tokens for the code prompt (63 and 760). The largest score difference on their common histories was 4.14453125. The arithmetic and geography scores matched byte for byte across the two runs. TensorFold exceeded the 0.5 limit on both of those prompts.
+
+The reference tool also supports a fixed prefill chunk size for diagnosis. Each invocation below starts a fresh reference process. Both keep the 1,048,576-token cache and use the original prompts and decoding settings.
+
+```sh
+python3 tools/zig/qwen4_exl3_fidelity.py reference "$SNAPSHOT" "$EVIDENCE/chunk-run-1" --prefill-chunk 16
+python3 tools/zig/qwen4_exl3_fidelity.py reference "$SNAPSHOT" "$EVIDENCE/chunk-run-2" --prefill-chunk 16
+```
+
+Three runs of the standalone 16-token diagnostic produced identical scores across 25 steps and 248,320 vocabulary entries. Two runs of the command above disagreed on the fifth code token and differed by up to 4.845703125 on common histories. Against the standalone fixture, the CUDA server matched all four greedy continuations and all 25 teacher-forced choices. Its maximum absolute error was 5.28125. The original single-call qualification and its limits remain the review criteria.
+
+A separate control rounded the attention and MLP inputs through BF16 inside ExLlamaV3 while keeping the token histories fixed. Rounding just the first block changed a final logit by 4.0546875. Rounding all 40 blocks changed a code token and produced a maximum error of 5.08203125. Repeating the unmodified forward in that same process reproduced every score. This isolates one precision loss in the native path, where these boundaries currently carry BF16.
+
 ## Existing formats and long retrieval
 
 The TFQ5 and TFP6 checks replayed the same four input token sequences on the base and candidate builds. Each request used its reference continuation length as the token budget. The receipt includes the output of both builds for each checkpoint.
