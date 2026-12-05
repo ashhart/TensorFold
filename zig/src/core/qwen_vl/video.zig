@@ -145,6 +145,47 @@ pub fn prepare(a: std.mem.Allocator, s: Source, c: Config, max_tokens: u32, most
     return .{ .groups = try patchify(a, p, frames, c), .times = p.times };
 }
 
+fn fillPair(p: Plan, frames: []const u8, c: Config, lut: *const [3][256]f32, pair: *Pair, g: usize) void {
+    const P = c.patch;
+    const M = c.merge;
+    const gh = p.h / P;
+    const gw = p.w / P;
+    const width = c.patchWidth();
+    const fbytes = p.frameBytes();
+    var slot: [2]usize = undefined;
+    for (&slot, 0..) |*k, t| k.* = std.mem.indexOfScalar(u32, p.distinct, p.indices[@min(2 * g + t, p.indices.len - 1)]).?;
+    const f0 = frames[slot[0] * fbytes ..][0..fbytes];
+    const f1 = frames[slot[1] * fbytes ..][0..fbytes];
+    const px = pair.pixels;
+    var row: usize = 0;
+    for (0..gh / M) |wy| for (0..gw / M) |wx| for (0..M) |my| for (0..M) |mx| {
+        const dst = px[row * width ..][0..width];
+        const y0 = (wy * M + my) * P;
+        const x0 = (wx * M + mx) * P;
+        for (0..3) |ch| {
+            const ch_lut = &lut[ch];
+            for (0..c.temporal) |t| {
+                const fr = if (t == 0) f0 else f1;
+                const base = (ch * c.temporal + t) * P * P;
+                for (0..P) |dy| {
+                    var src_i = ((y0 + dy) * p.w + x0) * 3 + ch;
+                    const dst_row = dst[base + dy * P ..][0..P];
+                    for (0..P) |dx| {
+                        dst_row[dx] = ch_lut[fr[src_i]];
+                        src_i += 3;
+                    }
+                }
+            }
+        }
+        row += 1;
+    };
+    pair.hash = picture.identity.withGrid(picture.identity.ofBytes(0x9e1d, std.mem.sliceAsBytes(px)), .{ gh, gw });
+}
+
+fn fillPairsRange(p: Plan, frames: []const u8, c: Config, lut: *const [3][256]f32, out: []Pair, g0: usize, g1: usize) void {
+    for (g0..g1) |g| fillPair(p, frames, c, lut, &out[g], g);
+}
+
 /// Each pair's patches in merge order, [channel, frame, y, x], normalized by the fused rescale; odd last frame twice.
 pub fn patchify(a: std.mem.Allocator, p: Plan, frames: []const u8, c: Config) Error![]Pair {
     const P = c.patch;
@@ -153,27 +194,30 @@ pub fn patchify(a: std.mem.Allocator, p: Plan, frames: []const u8, c: Config) Er
     const gw = p.w / P;
     const width = c.patchWidth();
     const lut = picture.normalize.table(.fused, c.rescale, c.mean, c.std); // the fast processors' fused rescale
-    const out = try a.alloc(Pair, p.pairs());
-    for (out, 0..) |*pair, g| {
-        var slot: [2]usize = undefined; // each of the pair's frames' place among the decoded ones
-        for (&slot, 0..) |*k, t| k.* = std.mem.indexOfScalar(u32, p.distinct, p.indices[@min(2 * g + t, p.indices.len - 1)]).?;
+    const npairs = p.pairs();
+    const out = try a.alloc(Pair, npairs);
+    for (out) |*pair| {
         const px = try a.alloc(f32, @as(usize, gh) * gw * width);
-        var row: usize = 0;
-        for (0..gh / M) |wy| for (0..gw / M) |wx| for (0..M) |my| for (0..M) |mx| {
-            const dst = px[row * width ..][0..width];
-            for (0..3) |ch| for (0..c.temporal) |t| {
-                const frame = frames[slot[@min(t, 1)] * p.frameBytes() ..][0..p.frameBytes()];
-                for (0..P) |dy| for (0..P) |dx| {
-                    const y = (wy * M + my) * P + dy;
-                    const x = (wx * M + mx) * P + dx;
-                    dst[((ch * c.temporal + t) * P + dy) * P + dx] = lut[ch][frame[(y * p.w + x) * 3 + ch]];
-                };
-            };
-            row += 1;
-        };
-        const id = picture.identity.withGrid(picture.identity.ofBytes(0x9e1d, std.mem.sliceAsBytes(px)), .{ gh, gw });
-        pair.* = .{ .pixels = px, .gh = gh, .gw = gw, .tokens = gh * gw / (M * M), .hash = id };
+        pair.* = .{ .pixels = px, .gh = gh, .gw = gw, .tokens = gh * gw / (M * M), .hash = 0 };
     }
+    if (npairs <= 1 or @as(usize, gh) * gw < 512) {
+        fillPairsRange(p, frames, c, &lut, out, 0, npairs);
+        return out;
+    }
+    const nw: usize = @min(@as(usize, 8), npairs);
+    var threads: [7]?std.Thread = @splat(null);
+    const chunk = (npairs + nw - 1) / nw;
+    for (1..nw) |wi| {
+        const g0 = wi * chunk;
+        const g1 = @min(npairs, g0 + chunk);
+        if (g0 >= g1) continue;
+        threads[wi - 1] = std.Thread.spawn(.{}, fillPairsRange, .{ p, frames, c, &lut, out, g0, g1 }) catch blk: {
+            fillPairsRange(p, frames, c, &lut, out, g0, g1);
+            break :blk null;
+        };
+    }
+    fillPairsRange(p, frames, c, &lut, out, 0, @min(npairs, chunk));
+    for (threads) |th| if (th) |x| x.join();
     return out;
 }
 

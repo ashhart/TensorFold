@@ -109,23 +109,68 @@ fn normalized(value: u8, channel: usize, p: Patches) f32 {
     return centered / p.std[channel];
 }
 
+fn patchifyRows(img: picture.Rgb, p: Patches, lut: *const [3][256]f32, out: []f32, by0: usize, by1: usize) void {
+    const gw = img.width / p.patch;
+    const pw = p.width();
+    const bw = gw / p.merge;
+    const row_patches = bw * p.merge * p.merge;
+    for (by0..by1) |block_y| {
+        var at: usize = block_y * row_patches * pw;
+        for (0..bw) |block_x| {
+            for (0..p.merge) |merge_y| for (0..p.merge) |merge_x| {
+                const top = (block_y * p.merge + merge_y) * p.patch;
+                const left = (block_x * p.merge + merge_x) * p.patch;
+                const frame_stride = @as(usize, p.patch) * p.patch;
+                for (0..3) |channel| {
+                    const ch_lut = &lut[channel];
+                    const dst0 = out[at..][0..frame_stride];
+                    var k: usize = 0;
+                    for (0..p.patch) |y| {
+                        var px_i = ((top + y) * img.width + left) * 3 + channel;
+                        for (0..p.patch) |_| {
+                            dst0[k] = ch_lut[img.pixels[px_i]];
+                            px_i += 3;
+                            k += 1;
+                        }
+                    }
+                    at += frame_stride;
+                    for (1..p.temporal) |_| {
+                        @memcpy(out[at..][0..frame_stride], dst0);
+                        at += frame_stride;
+                    }
+                }
+            };
+        }
+    }
+}
+
 pub fn patchify(gpa: std.mem.Allocator, img: picture.Rgb, p: Patches) error{OutOfMemory}![]f32 {
     const gh = img.height / p.patch;
     const gw = img.width / p.patch;
     const out = try gpa.alloc(f32, gh * gw * p.width());
-    var at: usize = 0;
-    for (0..gh / p.merge) |block_y| for (0..gw / p.merge) |block_x| {
-        for (0..p.merge) |merge_y| for (0..p.merge) |merge_x| {
-            const top = (block_y * p.merge + merge_y) * p.patch;
-            const left = (block_x * p.merge + merge_x) * p.patch;
-            for (0..3) |channel| for (0..p.temporal) |_| {
-                for (0..p.patch) |y| for (0..p.patch) |x| {
-                    out[at] = normalized(img.pixels[((top + y) * img.width + left + x) * 3 + channel], channel, p);
-                    at += 1;
-                };
-            };
-        };
+    var lut: [3][256]f32 = undefined;
+    for (0..3) |ch| for (0..256) |v| {
+        lut[ch][v] = normalized(@intCast(v), ch, p);
     };
+    const bh = gh / p.merge;
+    if (gh * gw < 2048 or bh < 4) {
+        patchifyRows(img, p, &lut, out, 0, bh);
+        return out;
+    }
+    const nw: usize = @min(@as(usize, 8), bh / 2);
+    var threads: [7]?std.Thread = @splat(null);
+    const chunk = (bh + nw - 1) / nw;
+    for (1..nw) |wi| {
+        const y0 = wi * chunk;
+        const y1 = @min(bh, y0 + chunk);
+        if (y0 >= y1) continue;
+        threads[wi - 1] = std.Thread.spawn(.{}, patchifyRows, .{ img, p, &lut, out, y0, y1 }) catch blk: {
+            patchifyRows(img, p, &lut, out, y0, y1);
+            break :blk null;
+        };
+    }
+    patchifyRows(img, p, &lut, out, 0, @min(bh, chunk));
+    for (threads) |th| if (th) |x| x.join();
     return out;
 }
 

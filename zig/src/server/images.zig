@@ -177,6 +177,58 @@ pub fn expand(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx
     return expandWith(vision, fetch, text, cx, messages, ids, history_len, .{});
 }
 
+const LockedAllocator = struct {
+    child: std.mem.Allocator,
+    mu: std.atomic.Mutex = .unlocked,
+
+    fn allocator(self: *LockedAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn lock(self: *LockedAllocator) void {
+        while (!self.mu.tryLock()) std.atomic.spinLoopHint();
+    }
+    fn alloc(ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *LockedAllocator = @ptrCast(@alignCast(ptr));
+        self.lock();
+        defer self.mu.unlock();
+        return self.child.rawAlloc(len, alignment, ret_addr);
+    }
+    fn resize(ptr: *anyopaque, buf: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *LockedAllocator = @ptrCast(@alignCast(ptr));
+        self.lock();
+        defer self.mu.unlock();
+        return self.child.rawResize(buf, alignment, new_len, ret_addr);
+    }
+    fn remap(ptr: *anyopaque, buf: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *LockedAllocator = @ptrCast(@alignCast(ptr));
+        self.lock();
+        defer self.mu.unlock();
+        return self.child.rawRemap(buf, alignment, new_len, ret_addr);
+    }
+    fn free(ptr: *anyopaque, buf: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *LockedAllocator = @ptrCast(@alignCast(ptr));
+        self.lock();
+        defer self.mu.unlock();
+        self.child.rawFree(buf, alignment, ret_addr);
+    }
+};
+
+const ImgJob = struct {
+    bytes: []const u8,
+    cap: u32,
+    out: api.PreparedImage = undefined,
+    err: ?anyerror = null,
+};
+
+fn prepareImageRange(v: api.Vision, alloc: std.mem.Allocator, jobs: []ImgJob, start: usize, end: usize) void {
+    for (start..end) |i| {
+        jobs[i].out = v.prepare(v.ctx, alloc, jobs[i].bytes, jobs[i].cap) catch |e| {
+            jobs[i].err = e;
+            continue;
+        };
+    }
+}
+
 /// `expand` with the request's own encoded-byte limits in place of chat's.
 pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits) errors.Refused!?Expanded {
     const v = vision orelse return null;
@@ -215,27 +267,66 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
     // every URL's download inside one request's seconds (images.py total_timeout_seconds, videos.py's)
     const deadline: std.Io.Timestamp = if (fetch) |f| std.Io.Clock.awake.now(f.io).addDuration(.fromSeconds(media_fetch.total_s)) else .{ .nanoseconds = 0 };
     var video_budget: videos.Budget = .{ .deadline = if (fetch) |f| std.Io.Clock.awake.now(f.io).addDuration(.fromSeconds(videos.total_s)) else .{ .nanoseconds = 0 } };
-    var ii: usize = 0;
-    var vi: usize = 0;
-    for (ps) |p| {
-        if (p.video) {
-            const o = v.video.?;
-            clips[vi] = try videos.prepare(cx, o, v.ctx, fetch, p.url, vi, o.video_tokens / @as(u32, @intCast(n_videos)), &video_budget);
-            vi += 1;
-            continue;
+    if (n_images >= 2 and n_videos == 0) {
+        // Sequential byte fetch & format validation keeps exact byte-limit/order refusals; decode/resize/patchify in parallel!
+        const jobs = try cx.a.alloc(ImgJob, n_images);
+        var ii: usize = 0;
+        for (ps) |p| {
+            const i = ii;
+            ii += 1;
+            const bytes = try sourceBytes(cx, fetch, p.url, limits, bytes_total, deadline);
+            bytes_total += bytes.len;
+            switch (sniff(bytes)) {
+                .png, .jpeg, .webp => {},
+                .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
+            }
+            jobs[i] = .{ .bytes = bytes, .cap = if (p.low) @min(budget, low_detail_tokens) else budget };
         }
-        const i = ii;
-        ii += 1;
-        const bytes = try sourceBytes(cx, fetch, p.url, limits, bytes_total, deadline);
-        bytes_total += bytes.len;
-        switch (sniff(bytes)) { // the Python frontend's formats (images.py: JPEG, PNG, WebP)
-            .png, .jpeg, .webp => {},
-            .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
+        var locked: LockedAllocator = .{ .child = cx.a };
+        const alloc = locked.allocator();
+        const nw: usize = @min(@as(usize, 8), n_images);
+        var threads: [7]?std.Thread = @splat(null);
+        const chunk = (n_images + nw - 1) / nw;
+        for (1..nw) |wi| {
+            const start = wi * chunk;
+            const end = @min(n_images, start + chunk);
+            if (start >= end) continue;
+            threads[wi - 1] = std.Thread.spawn(.{}, prepareImageRange, .{ v, alloc, jobs, start, end }) catch blk: {
+                prepareImageRange(v, alloc, jobs, start, end);
+                break :blk null;
+            };
         }
-        const cap = if (p.low) @min(budget, low_detail_tokens) else budget;
-        prepared[i] = v.prepare(v.ctx, cx.a, bytes, cap) catch |e| return refusal(cx, v, i, limits.each, e);
-        if (prepared[i].tokens == 0 or prepared[i].tokens > cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
-        frames[i] = prepared[i].frame;
+        prepareImageRange(v, alloc, jobs, 0, @min(n_images, chunk));
+        for (threads) |th| if (th) |x| x.join();
+        for (jobs, 0..) |j, i| {
+            if (j.err) |e| return refusal(cx, v, i, limits.each, e);
+            prepared[i] = j.out;
+            if (prepared[i].tokens == 0 or prepared[i].tokens > j.cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
+            frames[i] = prepared[i].frame;
+        }
+    } else {
+        var ii: usize = 0;
+        var vi: usize = 0;
+        for (ps) |p| {
+            if (p.video) {
+                const o = v.video.?;
+                clips[vi] = try videos.prepare(cx, o, v.ctx, fetch, p.url, vi, o.video_tokens / @as(u32, @intCast(n_videos)), &video_budget);
+                vi += 1;
+                continue;
+            }
+            const i = ii;
+            ii += 1;
+            const bytes = try sourceBytes(cx, fetch, p.url, limits, bytes_total, deadline);
+            bytes_total += bytes.len;
+            switch (sniff(bytes)) { // the Python frontend's formats (images.py: JPEG, PNG, WebP)
+                .png, .jpeg, .webp => {},
+                .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
+            }
+            const cap = if (p.low) @min(budget, low_detail_tokens) else budget;
+            prepared[i] = v.prepare(v.ctx, cx.a, bytes, cap) catch |e| return refusal(cx, v, i, limits.each, e);
+            if (prepared[i].tokens == 0 or prepared[i].tokens > cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
+            frames[i] = prepared[i].frame;
+        }
     }
     var out_ids: std.ArrayList(u32) = .empty;
     var key: std.ArrayList(u32) = .empty;

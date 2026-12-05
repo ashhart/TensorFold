@@ -75,6 +75,135 @@ pub fn into(a: Allocator, kind: Kind, src: View, w: usize, h: usize, out: []u8) 
     return intoWith(a, kind, .bicubic, src, w, h, out);
 }
 
+/// Global worker slot budget so parallel multi-image prepares never oversubscribe CPU cores.
+var worker_slots: std.atomic.Value(usize) = .init(0);
+const max_workers: usize = 8;
+
+fn acquireWorkers(work_items: usize, min_per_worker: usize) usize {
+    if (work_items < min_per_worker * 2) return 1;
+    const want = @min(max_workers, work_items / min_per_worker);
+    if (want <= 1) return 1;
+    var cur = worker_slots.load(.monotonic);
+    while (cur < max_workers) {
+        const avail = max_workers - cur;
+        const extra = @min(want - 1, avail);
+        if (extra == 0) return 1;
+        if (worker_slots.cmpxchgWeak(cur, cur + extra, .acquire, .monotonic)) |now| {
+            cur = now;
+        } else {
+            return 1 + extra;
+        }
+    }
+    return 1;
+}
+
+fn releaseWorkers(n: usize) void {
+    if (n > 1) _ = worker_slots.fetchSub(n - 1, .release);
+}
+
+fn horizRows(src: View, dst: []u8, w: usize, t: *const Taps, y0: usize, y1: usize) void {
+    const ch = src.channels;
+    const use_i32 = t.bits <= 15;
+    if (ch == 3 and use_i32) {
+        const half32: i32 = @intCast(t.half());
+        const sh: u5 = t.bits;
+        for (y0..y1) |y| {
+            const row = src.pixels[y * src.stride ..][0 .. src.width * 3];
+            const to = dst[y * w * 3 ..][0 .. w * 3];
+            for (0..w) |x| {
+                const first, const k = t.at(x);
+                var a0: i32 = half32;
+                var a1: i32 = half32;
+                var a2: i32 = half32;
+                var src_i = first * 3;
+                for (k) |kv| {
+                    a0 += @as(i32, row[src_i]) * kv;
+                    a1 += @as(i32, row[src_i + 1]) * kv;
+                    a2 += @as(i32, row[src_i + 2]) * kv;
+                    src_i += 3;
+                }
+                to[x * 3] = @intCast(std.math.clamp(a0 >> sh, 0, 255));
+                to[x * 3 + 1] = @intCast(std.math.clamp(a1 >> sh, 0, 255));
+                to[x * 3 + 2] = @intCast(std.math.clamp(a2 >> sh, 0, 255));
+            }
+        }
+        return;
+    }
+    for (y0..y1) |y| {
+        const row = src.pixels[y * src.stride ..][0 .. src.width * ch];
+        const to = dst[y * w * ch ..][0 .. w * ch];
+        for (0..w) |x| {
+            const first, const k = t.at(x);
+            for (0..ch) |c| {
+                var acc = t.half();
+                for (k, 0..) |kv, j| acc += @as(i64, row[(first + j) * ch + c]) * kv;
+                to[x * ch + c] = t.round(acc);
+            }
+        }
+    }
+}
+
+fn vertRows(mid: View, out: []u8, row_bytes: usize, t: *const Taps, y0: usize, y1: usize) void {
+    const use_i32 = t.bits <= 15;
+    if (use_i32) {
+        const half_v: @Vector(16, i32) = @splat(@as(i32, @intCast(t.half())));
+        const zero_v: @Vector(16, i32) = @splat(0);
+        const max_v: @Vector(16, i32) = @splat(255);
+        const sh_v: @Vector(16, u5) = @splat(t.bits);
+        const half32: i32 = @intCast(t.half());
+        const sh: u5 = t.bits;
+        for (y0..y1) |y| {
+            const first, const k = t.at(y);
+            const to = out[y * row_bytes ..][0..row_bytes];
+            var i: usize = 0;
+            while (i + 16 <= row_bytes) : (i += 16) {
+                var acc = half_v;
+                for (k, 0..) |kv, j| {
+                    const p: @Vector(16, u8) = mid.pixels[(first + j) * mid.stride + i ..][0..16].*;
+                    const pv: @Vector(16, i32) = p;
+                    const kv_v: @Vector(16, i32) = @splat(kv);
+                    acc += pv * kv_v;
+                }
+                const shifted = std.math.clamp(acc >> sh_v, zero_v, max_v);
+                const res: @Vector(16, u8) = @intCast(shifted);
+                to[i..][0..16].* = res;
+            }
+            while (i < row_bytes) : (i += 1) {
+                var acc: i32 = half32;
+                for (k, 0..) |kv, j| acc += @as(i32, mid.pixels[(first + j) * mid.stride + i]) * kv;
+                to[i] = @intCast(std.math.clamp(acc >> sh, 0, 255));
+            }
+        }
+        return;
+    }
+    const half_v: @Vector(8, i64) = @splat(t.half());
+    const zero_v: @Vector(8, i64) = @splat(0);
+    const max_v: @Vector(8, i64) = @splat(255);
+    const sh_v: @Vector(8, u6) = @splat(t.bits);
+    for (y0..y1) |y| {
+        const first, const k = t.at(y);
+        const to = out[y * row_bytes ..][0..row_bytes];
+        var i: usize = 0;
+        while (i + 8 <= row_bytes) : (i += 8) {
+            var acc = half_v;
+            for (k, 0..) |kv, j| {
+                const p: @Vector(8, u8) = mid.pixels[(first + j) * mid.stride + i ..][0..8].*;
+                const pv: @Vector(8, i64) = p;
+                const kv_v: @Vector(8, i64) = @splat(kv);
+                acc += pv * kv_v;
+            }
+            const shifted = std.math.clamp(acc >> sh_v, zero_v, max_v);
+            const res: @Vector(8, u8) = @intCast(shifted);
+            to[i..][0..8].* = res;
+        }
+        while (i < row_bytes) : (i += 1) {
+            var acc = t.half();
+            for (k, 0..) |kv, j| acc += @as(i64, mid.pixels[(first + j) * mid.stride + i]) * kv;
+            to[i] = t.round(acc);
+        }
+    }
+}
+
 /// `into` with `filter`'s kernel.
 pub fn intoWith(a: Allocator, kind: Kind, filter: Filter, src: View, w: usize, h: usize, out: []u8) Allocator.Error!void {
     const ch = src.channels;
@@ -89,31 +218,49 @@ pub fn intoWith(a: Allocator, kind: Kind, filter: Filter, src: View, w: usize, h
         };
         var t = try Taps.init(a, kind, filter, src.width, w);
         defer t.deinit(a);
-        for (0..src.height) |y| {
-            const row = src.pixels[y * src.stride ..][0 .. src.width * ch];
-            const to = dst[y * w * ch ..][0 .. w * ch];
-            for (0..w) |x| {
-                const first, const k = t.at(x);
-                for (0..ch) |c| {
-                    var acc = t.half();
-                    for (k, 0..) |kv, j| acc += @as(i64, row[(first + j) * ch + c]) * kv;
-                    to[x * ch + c] = t.round(acc);
-                }
+        const nw = if (src.height * w >= 262144) acquireWorkers(src.height, 64) else 1;
+        defer releaseWorkers(nw);
+        if (nw == 1) {
+            horizRows(src, dst, w, &t, 0, src.height);
+        } else {
+            var threads: [max_workers - 1]?std.Thread = @splat(null);
+            const chunk = (src.height + nw - 1) / nw;
+            for (1..nw) |wi| {
+                const y0 = wi * chunk;
+                const y1 = @min(src.height, y0 + chunk);
+                if (y0 >= y1) continue;
+                threads[wi - 1] = std.Thread.spawn(.{}, horizRows, .{ src, dst, w, &t, y0, y1 }) catch blk: {
+                    horizRows(src, dst, w, &t, y0, y1);
+                    break :blk null;
+                };
             }
+            horizRows(src, dst, w, &t, 0, @min(src.height, chunk));
+            for (threads) |th| if (th) |x| x.join();
         }
         mid = View.ofChannels(dst, w, src.height, ch);
     }
     if (h != src.height) {
         var t = try Taps.init(a, kind, filter, src.height, h);
         defer t.deinit(a);
-        for (0..h) |y| {
-            const first, const k = t.at(y);
-            const to = out[y * w * ch ..][0 .. w * ch];
-            for (to, 0..) |*o, i| {
-                var acc = t.half();
-                for (k, 0..) |kv, j| acc += @as(i64, mid.pixels[(first + j) * mid.stride + i]) * kv;
-                o.* = t.round(acc);
+        const row_bytes = w * ch;
+        const nw = if (h * w >= 262144) acquireWorkers(h, 64) else 1;
+        defer releaseWorkers(nw);
+        if (nw == 1) {
+            vertRows(mid, out, row_bytes, &t, 0, h);
+        } else {
+            var threads: [max_workers - 1]?std.Thread = @splat(null);
+            const chunk = (h + nw - 1) / nw;
+            for (1..nw) |wi| {
+                const y0 = wi * chunk;
+                const y1 = @min(h, y0 + chunk);
+                if (y0 >= y1) continue;
+                threads[wi - 1] = std.Thread.spawn(.{}, vertRows, .{ mid, out, row_bytes, &t, y0, y1 }) catch blk: {
+                    vertRows(mid, out, row_bytes, &t, y0, y1);
+                    break :blk null;
+                };
             }
+            vertRows(mid, out, row_bytes, &t, 0, @min(h, chunk));
+            for (threads) |th| if (th) |x| x.join();
         }
     } else if (w == src.width) {
         for (0..h) |y| @memcpy(out[y * w * ch ..][0 .. w * ch], src.pixels[y * src.stride ..][0 .. w * ch]);
