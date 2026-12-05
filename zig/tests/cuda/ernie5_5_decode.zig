@@ -65,6 +65,53 @@ fn oneRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, c: Case, max_rows: ?
     return .{ .out = try gpa.dupe(u32, s.emitted()), .failed = s.reuse_failed, .cached = s.cached };
 }
 
+/// Copies of a plain run's own next tokens, the third of each planted wrong: rows land and windows roll back.
+const Oracle = struct {
+    want: []const u32,
+    prompt: usize,
+    vocab: u32,
+    buf: [8]u32 = undefined,
+
+    fn propose(ptr: *anyopaque, context: []const u32, most: i64) anyerror![]const u32 {
+        const o: *Oracle = @ptrCast(@alignCast(ptr));
+        const e = context.len - o.prompt;
+        const n = @min(@as(usize, @intCast(@max(most, 0))), o.want.len -| e, o.buf.len);
+        for (o.buf[0..n], 0..) |*t, i| t.* = if (i == 2) (o.want[e + i] + 1) % o.vocab else o.want[e + i];
+        return o.buf[0..n];
+    }
+
+    fn match(_: *anyopaque) i64 {
+        return 64;
+    }
+
+    const vtable: lanes.proposer.Proposer.VTable = .{ .propose = propose, .last_match = match, .priced = true };
+};
+
+/// Streams together, each with an Oracle over its plain run's tokens (drafts on) or none: tokens and drafts each.
+fn oracleRuns(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, cases: []const Case, wants: []const []const u32, drafted: bool) ![]Result {
+    const fx = kb.facts();
+    var cfg = try lanes.Config.init(gpa, fx, fx.exact_width, fx.exact_width - 1);
+    defer cfg.deinit(gpa);
+    cfg.timed = false;
+    var clock: lanes.fake.FixedClock = .{};
+    var engine = lanes.Engine.init(gpa, &cfg, kb.backend(), clock.clock());
+    defer engine.deinit();
+    const oracles = try gpa.alloc(Oracle, cases.len);
+    const streams = try gpa.alloc(lanes.Stream, cases.len);
+    for (cases, wants, oracles, streams) |c, wt, *o, *s| {
+        o.* = .{ .want = wt, .prompt = c.prompt.len, .vocab = kb.m.w.config.vocab };
+        s.* = try lanes.Stream.init(gpa, .{ .id = "o", .prompt = c.prompt, .max_new = drawn, .sampling = c.sampling, .drafts = drafted, .proposer = .{ .ptr = o, .vtable = &Oracle.vtable } });
+    }
+    defer for (streams) |*s| s.deinit(gpa);
+    for (streams) |*s| try engine.addStream(s);
+    while (engine.activeCount() > 0) try engine.step();
+    const out = try gpa.alloc(Result, cases.len);
+    for (out, streams) |*r, *s| r.* = .{ .out = try gpa.dupe(u32, s.emitted()), .accepted = s.accepted, .drafted = s.drafted };
+    return out;
+}
+
+const Result = struct { out: []u32, accepted: u64, drafted: u64 };
+
 /// One stream with the lane core's copied drafts (windows as wide as the backend's) or without: its tokens and drafts.
 fn copyRun(gpa: std.mem.Allocator, kb: *ernie.backend.Ernie, c: Case, drafted: bool) !struct { out: []u32, accepted: u64, drafted: u64 } {
     const fx = kb.facts();
@@ -210,5 +257,24 @@ pub fn run(gpu: check.Gpu) !void {
     std.debug.print("ernie5_5-decode: copied drafts accepted greedy {d} of {d}, sampled {d} of {d}\n", .{ accepted[0], offered[0], accepted[1], offered[1] });
     try check.expect(copy_differ == 0 and plain_drafted == 0, "ernie5_5-decode: with copied drafts {d} of 6 runs differ from \"draft\": false (which drafted {d})", .{ copy_differ, plain_drafted });
     try check.expect(accepted[0] > 0, "ernie5_5-decode: no copied draft accepted greedy ({d} offered)", .{offered[0]});
-    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw the same and leave it idle; the prompt in prefill steps of 100 rows draws the same, a pass saved at its mark (1,000) and requests resumed there (cached 1,000, sampled and greedy in prefill steps) draw as fresh ones, and one whose position misses refills from 0, unsplit, on two virtual ranks and on pages; with the lane core's copied drafts in windows of up to {d} rows, greedy and sampled, unsplit, on two virtual ranks and on pages, the draws equal \"draft\": false's, {d} greedy copies accepted", .{ w.config.vocab, drawn, kb.facts().exact_width, accepted[0] });
+    // copies of the plain runs' tokens, each third wrong: windows land in part and roll back, alone and in pairs
+    var oracle_differ: usize = 0;
+    var landed = [2]u64{ 0, 0 };
+    var refused = [2]u64{ 0, 0 };
+    const pair = [_]Case{ .{ .prompt = long }, .{ .prompt = long, .sampling = sampled } };
+    const pair_want = [_][]const u32{ plain, s1 };
+    for ([_]*ernie.backend.Ernie{ &kb, &kv, &kp }) |b| {
+        for (pair, pair_want, 0..) |c, wt, i| {
+            const r = (try oracleRuns(a, b, &.{c}, &.{wt}, true))[0];
+            oracle_differ += @intFromBool(!std.mem.eql(u32, r.out, wt));
+            landed[i] += r.accepted;
+            refused[i] += r.drafted - r.accepted;
+        }
+        const both = try oracleRuns(a, b, &pair, &pair_want, true);
+        for (both, pair_want) |r, wt| oracle_differ += @intFromBool(!std.mem.eql(u32, r.out, wt));
+    }
+    std.debug.print("ernie5_5-decode: planted copies landed greedy {d} (refused {d}), sampled {d} (refused {d})\n", .{ landed[0], refused[0], landed[1], refused[1] });
+    try check.expect(oracle_differ == 0, "ernie5_5-decode: with planted copies {d} of 12 streams differ from their plain runs", .{oracle_differ});
+    try check.expect(landed[0] > 0 and refused[0] > 0 and landed[1] > 0 and refused[1] > 0, "ernie5_5-decode: planted copies landed {any} and refused {any} (greedy, sampled): each needs both", .{ landed, refused });
+    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw the same and leave it idle; the prompt in prefill steps of 100 rows draws the same, a pass saved at its mark (1,000) and requests resumed there (cached 1,000, sampled and greedy in prefill steps) draw as fresh ones, and one whose position misses refills from 0, unsplit, on two virtual ranks and on pages; with the lane core's copied drafts in windows of up to {d} rows, greedy and sampled, unsplit, on two virtual ranks and on pages, the draws equal \"draft\": false's, {d} greedy copies accepted; copies of the plain runs' tokens planted wrong in places land in part and roll back ({d} and {d} rows landed, greedy and sampled), alone and two streams together, as the plain runs", .{ w.config.vocab, drawn, kb.facts().exact_width, accepted[0], landed[0], landed[1] });
 }
