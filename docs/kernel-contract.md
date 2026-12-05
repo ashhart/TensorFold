@@ -561,6 +561,13 @@ HIP also checks DeepSeek-V4.1's indexer top-512 (`deepseek_v41/topk512.hip`, Met
 `contract_dsv41_topk512.zig`, records in `hip_records_dsv41.zig`) at Metal's served shapes, rows and rule, each row against
 the CPU's stable sort. Four controls, as on Metal: NaN ranked above +inf (`nonfinite`), ties going to the higher index
 and the last visible score dropped (`shapes`), and a write into its input (`repeat`).
+HIP also checks DeepSeek-V4.1's MoE route select (`deepseek_v41/route.hip`, `route.metal`'s `tf_dsv41_route_select`
+arithmetic, a wave a row and eight rows a block: `contract_dsv41_route.zig`, records in `hip_records_dsv41.zig`) for the
+backbone (`tf_dsv41_route_select_backbone`, 384 experts, 6 picks) and the drafter (`_drafter`, 128 and 3) at Metal's
+served shapes, rows and rule: a NaN logit or bias is never picked, ties go to the lower id, and each weight is its
+unbiased score over the picks' sum. Four controls a width, as on Metal: a tie going to the higher id and the bias added
+to the weight (`shapes`), a NaN key winning (`nonfinite`), and a weight written past the last row's picks (`repeat`).
+The decode launch that fuses the gate, the route and the plan (`tf_dsv41_route_gate_plan`) has no HIP port yet.
 
 HIP also checks Inkling 2's attention at Mini's 24 query and 8 key heads and at tiny-inkling2-mini's 4 and 2
 (`inkling2/attention.hip`, `contract_inkling2*.zig`, records in `hip_records_inkling2.zig`;
