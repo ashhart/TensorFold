@@ -152,6 +152,18 @@ pub fn main(init: std.process.Init) !u8 {
         made_tables += 1;
         try kernels.append(a, tables[made_tables - 1].kernel());
     }
+    const dense = @import("contract_ultra_dense.zig");
+    var projections: [std.enums.values(dense.Op).len * 2]dense.Projection = undefined;
+    var initialized: usize = 0;
+    defer for (projections[0..initialized]) |*projection| projection.deinit();
+    for (std.enums.values(dense.Op)) |op| {
+        for ([_]bool{ false, true }) |control| {
+            const p = &projections[initialized];
+            p.* = try dense.Projection.init(a, &dev, op, control);
+            initialized += 1;
+            try kernels.append(a, p.kernel());
+        }
+    }
     var ultra = try @import("contract_tfqultra.zig").Combine.init(a, &dev, false);
     defer ultra.deinit();
     try kernels.append(a, ultra.kernel());
