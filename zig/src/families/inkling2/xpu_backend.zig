@@ -16,8 +16,6 @@ pub const window_rows = glue.log_window;
 pub const round_rows = attention.decode_rows;
 
 /// The saved state a prompt cache holds: a state slot at `snap.at` tokens.
-const draws = @import("xpu_draw.zig");
-
 pub const Saved = struct { snap: state.Snap };
 
 /// Dev as the forward takes it (with its `Pool`); `Loaded` the weights `xpu_weights` made.
@@ -83,12 +81,6 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         /// Rows of one prompt chunk: the scratch's.
         pub fn promptRows(b: *const Self) u32 {
             return b.p.x.rows;
-        }
-
-        /// Whether a stream of `prompt` tokens and `max_new` more has a free state slot and fits the context.
-        pub fn admits(b: *const Self, prompt: usize, max_new: usize) bool {
-            for (b.p.pool.used[0..b.p.pool.nslots]) |u| if (!u) return prompt <= b.p.context and max_new <= b.p.context - prompt;
-            return false;
         }
 
         fn self(ptr: *anyopaque) *Self {
@@ -458,11 +450,6 @@ pub fn Backend(comptime Dev: type, comptime Loaded: type) type {
         /// What a kept state takes on the card: a whole pool slot, whatever its position.
         pub fn snapBytes(b: *const Self, _: u32) u64 {
             return b.p.pool.shape.slotBytes();
-        }
-
-        /// Pool slots for `streams` live streams and a prompt cache of `cache_bytes` (a kept state takes a slot).
-        pub fn poolSlots(slot_bytes: u64, streams: u32, cache_bytes: u64) u32 {
-            return @intCast(@min(state.max_slots, streams + cache_bytes / @max(slot_bytes, 1)));
         }
 
         /// Kept states the pool holds now: the slots no stream owns and no one has free.
