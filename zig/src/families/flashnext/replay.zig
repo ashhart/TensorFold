@@ -24,7 +24,7 @@ pub const vis_prompt = @import("vis_prompt.zig");
 
 pub const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 
-const shape = @import("flashnext_memory").shape;
+pub const shape = @import("flashnext_memory").shape;
 const s = shape.active;
 pub const D = @import("flashnext_memory").prompt.D;
 pub const WIDE = @import("flashnext_memory").prompt.WIDE;

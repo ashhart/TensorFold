@@ -1,5 +1,7 @@
 //! Flash Next replay internals split along ownership and dispatch boundaries.
 const fz = @import("replay.zig");
+const shape = fz.shape;
+const act = shape.active;
 const std = @import("std");
 const mtl = @import("metal");
 const dense = fz.dense;
@@ -71,25 +73,25 @@ pub fn mtpLayer(m: *Model, sl: *Slot, rows: usize, ids: Buf, streams: Buf, out: 
     var ce: [2]variants.Const = undefined;
     try variants.callAs(r, "mtp:qa_embed_rows@embed", rows, &.{ ids, m.embed[0], m.embed[1], m.embed[2] }, &.{h.emb}, variants.width(&ce, "BITS", "GS", m.embed_w));
     try r.call("mtp:q4_rms_rows@mtp.enorm", &.{ h.emb, h.enorm, t.eps }, &.{h.en});
-    if (!r.fused_xsum) try r.call("mtp:lane_qmm_xsum#[2560]", &.{ h.en, sl.md }, &.{t.xs});
+    if (!r.fused_xsum) try r.call(shape.site("mtp:lane_qmm_xsum", act.d), &.{ h.en, sl.md }, &.{t.xs});
     try m.mtpLane(h.fce, "mtp:lane_qmm_bytes_grouped@mtp.fce", h.en, sl.md, rows, D, h.e);
     try r.call("mtp:q4_rms_rows@mtp.hnorm", &.{ streams, h.hnorm, t.eps }, &.{h.hn});
-    if (!r.fused_xsum) try r.call("mtp:lane_qmm_xsum#[4R, 2560]", &.{ h.hn, sl.md4 }, &.{t.xs});
+    if (!r.fused_xsum) try r.call(shape.site("mtp:lane_qmm_xsum", .{ "4R", act.d }), &.{ h.hn, sl.md4 }, &.{t.xs});
     try m.mtpLane(h.fch, "mtp:lane_qmm_bytes_grouped@mtp.fch", h.hn, sl.md4, 4 * rows, D, h.hs);
     r.enc.setPipeline(r.add_pipe);
     for ([_]Buf{ h.e, h.hs, h.h[0], sl.n_add }, 0..) |b, j| r.enc.setBuffer(b.b, b.off, j);
     r.enc.dispatchThreads(mtl.Size.of(rows * WIDE, 1, 1), mtl.Size.of(256, 1, 1));
     if (!r.serial) r.enc.barrier();
-    try r.call("mtp:q4_hc_norm_none#[10240]", &.{h.h[0]}, &.{ h.h[1], t.ssp });
+    try r.call(shape.site("mtp:q4_hc_norm_none", act.wide()), &.{h.h[0]}, &.{ h.h[1], t.ssp });
     const down = [_][]const u8{ "mtp:qa_hc_down@mtp.ahc", "mtp:qa_hc_down@mtp.mhc", "mtp:qa_hc_down@mtp.mix" };
     const up = [_][]const u8{ "mtp:qa_hc_up@mtp.ahc", "mtp:qa_hc_up@mtp.mhc", "mtp:qa_hc_up@mtp.mix" };
     try m.mtpProject(h.h[1], h.ahc, down[0], up[0], t.inj_a, sl.rows);
-    if (!r.fused_xsum) try r.call("mtp:lane_qmm_xsum#[2560]", &.{ t.mixed, sl.md }, &.{t.xs});
+    if (!r.fused_xsum) try r.call(shape.site("mtp:lane_qmm_xsum", act.d), &.{ t.mixed, sl.md }, &.{t.xs});
     try m.mtpLane(h.proj, "mtp:lane_qmm_bytes_grouped@mtp.att.proj", t.mixed, sl.md, rows, D, t.p);
     try r.call("mtp:q4_attn_prep@mtp.att", &.{ t.p, sl.pos8, h.qn, h.kn, h.iqn, t.eps, t.log2base }, &.{ t.q, t.kout, t.iq });
     r.enc.setPipeline(r.kv_pipe);
     for ([_]Buf{ t.kout, t.p, h.keys, h.vals, h.raw, sl.kvmeta }, 0..) |b, j| r.enc.setBuffer(b.b, b.off, j);
-    r.enc.dispatchThreads(mtl.Size.of(512 * rows, 1, 1), mtl.Size.of(256, 1, 1));
+    r.enc.dispatchThreads(mtl.Size.of(act.kvRow() * rows, 1, 1), mtl.Size.of(256, 1, 1));
     if (!r.serial) r.enc.barrier();
     if (r.gpu_round and h.gsel != null) { // the call's selection on the GPU, from its own first position
         const g = &h.gsel.?;
@@ -118,17 +120,17 @@ pub fn mtpLayer(m: *Model, sl: *Slot, rows: usize, ids: Buf, streams: Buf, out: 
         if (!r.serial) r.enc.barrier();
         const dense_ids = r.shapes.get("IDS_shape").?;
         try r.shapes.put(r.arena, "IDS_shape", g.ids_shape[rows]);
-        try r.attnParts("mtp:q4_attn_parts#[24, 256]", r.attn2_mtp, &.{ t.q, h.keys, h.vals, g.keys, g.view(2 * MAXR), g.view(3 * MAXR), t.scale }, &.{ t.po, t.pm });
+        try r.attnParts(shape.site("mtp:q4_attn_parts", .{ act.heads, act.head_dim }), r.attn2_mtp, &.{ t.q, h.keys, h.vals, g.keys, g.view(2 * MAXR), g.view(3 * MAXR), t.scale }, &.{ t.po, t.pm });
         try r.shapes.put(r.arena, "IDS_shape", dense_ids);
     } else if (r.sel != null and !r.gpu_round and r.sel.?.meta(h.pos, rows)) { // one call a command buffer
         var ss = &r.sel.?;
         try ss.encode(r, h, t.iq, t.eps, t.log2base, h.pos, rows);
         const dense_ids = r.shapes.get("IDS_shape").?;
         try r.shapes.put(r.arena, "IDS_shape", ss.ids_shape);
-        try r.attnParts("mtp:q4_attn_parts#[24, 256]", r.attn2_mtp, &.{ t.q, h.keys, h.vals, ss.keys, ss.counts, ss.sparse, t.scale }, &.{ t.po, t.pm });
+        try r.attnParts(shape.site("mtp:q4_attn_parts", .{ act.heads, act.head_dim }), r.attn2_mtp, &.{ t.q, h.keys, h.vals, ss.keys, ss.counts, ss.sparse, t.scale }, &.{ t.po, t.pm });
         try r.shapes.put(r.arena, "IDS_shape", dense_ids);
-    } else try r.attnParts("mtp:q4_attn_parts#[24, 256]", r.attn2_mtp, &.{ t.q, h.keys, h.vals, t.ids81, sl.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
-    try r.call("mtp:q4_attn_merge_gate#[24, 16, 256]", &.{ t.po, t.pm, t.p }, &.{t.aout});
+    } else try r.attnParts(shape.site("mtp:q4_attn_parts", .{ act.heads, act.head_dim }), r.attn2_mtp, &.{ t.q, h.keys, h.vals, t.ids81, sl.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
+    try r.call(shape.site("mtp:q4_attn_merge_gate", .{ act.heads, act.key_heads, act.head_dim }), &.{ t.po, t.pm, t.p }, &.{t.aout});
     if (rows > 1) { // only the kept row goes on: the host's last row, or the row the GPU's verdict kept, into row 0
         const keep: Buf = if (r.gpu_round) r.ar else sl.rows;
         r.enc.setPipeline(r.take_pipe);
@@ -138,18 +140,18 @@ pub fn mtpLayer(m: *Model, sl: *Slot, rows: usize, ids: Buf, streams: Buf, out: 
     }
     r.rows = 1;
     const md1 = r.head_md1 orelse h.md1; // a gated chain step's (gate.zig)
-    if (!r.fused_xsum) try r.call("mtp:lane_qmm_xsum#[6144]", &.{ t.aout, md1 }, &.{t.xs});
-    try m.mtpLane(h.out, "mtp:lane_qmm_bytes_grouped@mtp.att.o", t.aout, md1, 1, 6144, t.branch);
-    try r.call("mtp:q4_hc_norm_plain#[10240]", &.{ h.h[1], t.inj_a, t.branch }, &.{ h.h[0], t.ssp });
+    if (!r.fused_xsum) try r.call(shape.site("mtp:lane_qmm_xsum", act.qWidth()), &.{ t.aout, md1 }, &.{t.xs});
+    try m.mtpLane(h.out, "mtp:lane_qmm_bytes_grouped@mtp.att.o", t.aout, md1, 1, act.qWidth(), t.branch);
+    try r.call(shape.site("mtp:q4_hc_norm_plain", act.wide()), &.{ h.h[1], t.inj_a, t.branch }, &.{ h.h[0], t.ssp });
     try m.mtpProject(h.h[0], h.mhc, down[1], up[1], t.inj_m, md1);
     try r.router("mtp:q4_router_float@mtp.moe", t.mixed, h.router, md1, t.lg, 1);
     if (r.fsr) |stream| try stream.prepare(r, fz.LAYERS, t.lg, md1, t.pick, t.wts, 1, t.mixed, null, @import("fsr_runtime.zig").guarded(h.xw));
     if (h.tfq3) |*tl| tfq3.dispatch.moeDecode(r.tfq3.?, r, tl, t.mixed, t.lg, h.ex, t.act, t.pick, t.wts, md1, t.ydown, 1, h.xw) else if (h.xw) |w| try variants.experts(r, "mtp:qa_expert_gateup@mtp.moe.gate", "mtp:qa_expert_down_y@mtp.moe.down", t.mixed, t.lg, h.ex, t.act, t.pick, t.wts, md1, t.ydown, w) else try r.experts("mtp:qa_expert_gateup@mtp.moe.gate", "mtp:qa_expert_down_y@mtp.moe.down", t.mixed, t.lg, h.ex, t.act, t.pick, t.wts, md1, t.ydown);
-    try r.call("mtp:q4_hc_norm_grouped#[10240]", &.{ h.h[0], t.inj_m, t.ydown, t.wts, t.lg }, &.{ h.h[1], t.ssp });
+    try r.call(shape.site("mtp:q4_hc_norm_grouped", act.wide()), &.{ h.h[0], t.inj_m, t.ydown, t.wts, t.lg }, &.{ h.h[1], t.ssp });
     h.last = h.h[1];
     try m.mtpProject(h.h[1], h.mix, down[2], up[2], t.inj_a, md1);
     const x = t.mixed;
-    if (!r.fused_xsum) try r.call("mtp:lane_qmm_xsum#[2560]", &.{ x, md1 }, &.{t.xs});
+    if (!r.fused_xsum) try r.call(shape.site("mtp:lane_qmm_xsum", act.d), &.{ x, md1 }, &.{t.xs});
     // TP: this Mac's half of the draft vocabulary's tiles, then one exact argmax swap
     if (r.tp != null and r.dense and h.draft.w == null) {
         const tp = r.tp.?;

@@ -65,7 +65,32 @@ pub const Shape = struct {
     pub fn csRow(s: Shape) usize {
         return 3 * s.wide() * 2;
     }
+    pub fn qWidth(s: Shape) usize {
+        return s.heads * s.head_dim;
+    }
+    pub fn kvRow(s: Shape) usize {
+        return s.kv_heads * s.head_dim;
+    }
+    pub fn indexWidth(s: Shape) usize {
+        return s.index_heads * s.index_dim;
+    }
 };
+
+/// The launch-site name `role#[w]` the role table records for a kernel at those function-constant widths.
+pub fn site(comptime role: []const u8, comptime widths: anytype) []const u8 {
+    return comptime blk: {
+        var name: []const u8 = role ++ "#[";
+        const ws = if (@TypeOf(widths) == usize) .{widths} else widths;
+        for (ws, 0..) |w, i| {
+            if (i > 0) name = name ++ ", ";
+            name = name ++ switch (@typeInfo(@TypeOf(w))) {
+                .int, .comptime_int => std.fmt.comptimePrint("{d}", .{w}),
+                else => std.fmt.comptimePrint("{s}", .{w}),
+            };
+        }
+        break :blk name ++ "]";
+    };
+}
 
 pub const flashnext_125b: Shape = .{
     .trained = 262144,
@@ -188,6 +213,15 @@ test "Flash Next shape: the served row is the 125B table and every derived width
     try std.testing.expectEqual(@as(usize, 2051), s.selectorIndex());
     try std.testing.expectEqual(@as(usize, 3 * 10240 * 2), s.csRow());
     try std.testing.expectEqual(@as(usize, 48 * 128 * 128 * 4), s.soRow());
+    try std.testing.expectEqual(@as(usize, 6144), s.qWidth());
+    try std.testing.expectEqual(@as(usize, 512), s.kvRow());
+    try std.testing.expectEqualStrings("q4_hc_norm_none#[10240]", site("q4_hc_norm_none", s.wide()));
+    try std.testing.expectEqualStrings("lane_qmm_xsum#[2560]", site("lane_qmm_xsum", s.d));
+    try std.testing.expectEqualStrings("lane_qmm_xsum#[6144]", site("lane_qmm_xsum", s.qWidth()));
+    try std.testing.expectEqualStrings("q4_attn_merge_gate#[24, 16, 256]", site("q4_attn_merge_gate", .{ s.heads, s.key_heads, s.head_dim }));
+    try std.testing.expectEqualStrings("q4_attn_parts#[24, 256]", site("q4_attn_parts", .{ s.heads, s.head_dim }));
+    try std.testing.expectEqualStrings("mtp:q4_hc_norm_none#[10240]", site("mtp:q4_hc_norm_none", s.wide()));
+    try std.testing.expectEqualStrings("mtp:lane_qmm_xsum#[4R, 2560]", site("mtp:lane_qmm_xsum", .{ "4R", s.d }));
 }
 
 test "Flash Next shape: the 35B row carries the issue's geometry and differs only where the config differs" {

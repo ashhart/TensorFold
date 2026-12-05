@@ -1,5 +1,7 @@
 //! Flash Next replay internals split along ownership and dispatch boundaries.
 const fz = @import("replay.zig");
+const shape = fz.shape;
+const act = shape.active;
 const std = @import("std");
 const mtl = @import("metal");
 const ks = @import("kernel_sources");
@@ -86,7 +88,7 @@ pub const Model = struct {
         const six = try l.recorded();
         if (m.r.dense_target) return m.r.denseRows(x, k, six, m.r.rows, y);
         if (m.r.lane_new) return dense.lane(m.r, role, x, six, m.t.mdims, y);
-        if (!m.r.fused_xsum) try m.r.call(if (k == D) "lane_qmm_xsum#[2560]" else "lane_qmm_xsum#[6144]", &.{ x, m.t.mdims }, &.{m.t.xs});
+        if (!m.r.fused_xsum) try m.r.call(if (k == D) shape.site("lane_qmm_xsum", act.d) else shape.site("lane_qmm_xsum", act.qWidth()), &.{ x, m.t.mdims }, &.{m.t.xs});
         try m.r.call(role, &.{ x, m.t.xs, six.wq, six.sbt, m.t.mdims }, &.{y});
     }
 
@@ -113,7 +115,7 @@ pub const Model = struct {
     pub fn grouped(m: *Model, h: Buf, out: Buf) !void {
         const t = &m.t;
         if (m.r.tp) |tp| return if (m.r.skip & TP_CLASS == 0) try tp.combine(&m.r.enc, h, t.inj_m, out, t.ssp, t.rows, m.r.rows); // TP: each rank's rows' branches
-        try m.r.call("q4_hc_norm_grouped#[10240]", &.{ h, t.inj_m, t.ydown, t.wts, t.lg }, &.{ out, t.ssp });
+        try m.r.call(shape.site("q4_hc_norm_grouped", act.wide()), &.{ h, t.inj_m, t.ydown, t.wts, t.lg }, &.{ out, t.ssp });
     }
 
     /// The window's n-gram row ids [rows, 16] after the history (NGramEmbedding.ids on [history, tokens]).
@@ -259,9 +261,9 @@ pub const Model = struct {
                 try m.lane(t.emb, D, p.kv, "lane_qmm_bytes_grouped@ple.kv", t.kvp);
                 try r.call("q4_ple_gate@ple", &.{ t.kvp, t.h[cur], p.ks, p.qs, p.cs, t.eps }, &.{ t.gated, .{ .b = p.cin.b, .off = PLE_TAIL * WIDE * 2 } });
                 if (r.tree) |tr| try tr.pleConv(r, &.{ p.cin, p.conv, t.gated, t.h[cur] }, &.{t.hout}) else try r.call("q4_ple_conv@ple", &.{ p.cin, p.conv, t.gated, t.h[cur] }, &.{t.hout});
-                try r.call("q4_hc_norm_none#[10240]", &.{t.hout}, &.{ t.h[1 - cur], t.ssp });
+                try r.call(shape.site("q4_hc_norm_none", act.wide()), &.{t.hout}, &.{ t.h[1 - cur], t.ssp });
             } else if (pending == .none) {
-                try r.call("q4_hc_norm_none#[10240]", &.{t.h[cur]}, &.{ t.h[1 - cur], t.ssp });
+                try r.call(shape.site("q4_hc_norm_none", act.wide()), &.{t.h[cur]}, &.{ t.h[1 - cur], t.ssp });
             } else {
                 try m.grouped(t.h[cur], t.h[1 - cur]);
             }
@@ -271,7 +273,7 @@ pub const Model = struct {
             if (L.linear and r.tp != null) { // TP: this Mac's 8 key heads and 24 value heads, then one partial-sum exchange
                 const tp = r.tp.?;
                 const k0: usize = tp.rank;
-                if (!r.fused_xsum) try r.call("lane_qmm_xsum#[2560]", &.{ t.mixed, t.mdims }, &.{t.xs});
+                if (!r.fused_xsum) try r.call(shape.site("lane_qmm_xsum", act.d), &.{ t.mixed, t.mdims }, &.{t.xs});
                 // [q 64 tiles | k 64 | v 192 | z 192 | b, a 3]: this Mac's q, k, v and z heads, b and a whole, 8 K...
                 const cols = [_][2]usize{ .{ 32 * k0, 32 }, .{ 64 + 32 * k0, 32 }, .{ 128 + 96 * k0, 96 }, .{ 320 + 96 * k0, 96 }, .{ 512, 3 } };
                 const pj = try L.proj.recorded();
@@ -305,7 +307,7 @@ pub const Model = struct {
                     const li = i - i / 4;
                     gdn_step.stepKept(r, r.gdn_kept.?, &gins, gouts[0..2], recs[1 - m.rec_slot].at(li * gdn_step.RECORD), recs[m.rec_slot].at(li * gdn_step.RECORD), r.ar, 0, 48);
                 } else if (r.gdn_pipe) |pipe| gdn_step.step(r, pipe, &gins, &gouts, 0, 48) else try r.callAs("q4_gdn@gdn", if (r.gdn_step and rows > 1) 8 else rows, &gins, &gouts);
-                try m.lane(t.gout, 6144, L.out, "lane_qmm_bytes_grouped@gdn.out", t.branch);
+                try m.lane(t.gout, act.qWidth(), L.out, "lane_qmm_bytes_grouped@gdn.out", t.branch);
             } else {
                 try m.lane(t.mixed, D, L.proj, "lane_qmm_bytes_grouped@att.proj", t.p);
                 lane_w.touch(r, L.out);
@@ -313,7 +315,7 @@ pub const Model = struct {
                 if (r.skip & (1 << 5) == 0) {
                     r.enc.setPipeline(r.kv_pipe);
                     for ([_]Buf{ t.kout, t.p, L.keys, L.vals, L.raw, t.kvmeta }, 0..) |b, j| r.enc.setBuffer(b.b, b.off, j);
-                    r.enc.dispatchThreads(mtl.Size.of(512 * rows, 1, 1), mtl.Size.of(256, 1, 1));
+                    r.enc.dispatchThreads(mtl.Size.of(act.kvRow() * rows, 1, 1), mtl.Size.of(256, 1, 1));
                 }
                 if (!r.serial) r.enc.barrier();
                 if (r.gpu_round and r.gsel != null) { // the round's selection, all on the GPU
@@ -334,22 +336,22 @@ pub const Model = struct {
                     if (!r.serial) r.enc.barrier();
                     const dense_ids = r.shapes.get("IDS_shape").?;
                     try r.shapes.put(r.arena, "IDS_shape", g.ids_shape[rows]);
-                    try r.attnParts("q4_attn_parts#[24, 256]", r.attn2, &.{ t.q, L.keys, L.vals, g.keys, g.view(2 * MAXR), g.view(3 * MAXR), t.scale }, &.{ t.po, t.pm });
+                    try r.attnParts(shape.site("q4_attn_parts", .{ act.heads, act.head_dim }), r.attn2, &.{ t.q, L.keys, L.vals, g.keys, g.view(2 * MAXR), g.view(3 * MAXR), t.scale }, &.{ t.po, t.pm });
                     try r.shapes.put(r.arena, "IDS_shape", dense_ids);
                 } else if (r.sel != null and !r.gpu_round and r.sel.?.meta(m.pos, rows)) {
                     var sl = &r.sel.?;
                     try sl.encode(r, L, t.iq, t.eps, t.log2base, m.pos, rows);
                     const dense_ids = r.shapes.get("IDS_shape").?;
                     try r.shapes.put(r.arena, "IDS_shape", sl.ids_shape);
-                    try r.attnParts("q4_attn_parts#[24, 256]", r.attn2, &.{ t.q, L.keys, L.vals, sl.keys, sl.counts, sl.sparse, t.scale }, &.{ t.po, t.pm });
+                    try r.attnParts(shape.site("q4_attn_parts", .{ act.heads, act.head_dim }), r.attn2, &.{ t.q, L.keys, L.vals, sl.keys, sl.counts, sl.sparse, t.scale }, &.{ t.po, t.pm });
                     try r.shapes.put(r.arena, "IDS_shape", dense_ids);
                 } else if (r.tree) |tr| {
                     try tr.attnParts(r, &.{ t.q, L.keys, L.vals, t.ids81, t.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
-                } else try r.attnParts("q4_attn_parts#[24, 256]", r.attn2, &.{ t.q, L.keys, L.vals, t.ids81, t.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
-                try r.call("q4_attn_merge_gate#[24, 16, 256]", &.{ t.po, t.pm, t.p }, &.{t.aout});
-                try m.lane(t.aout, 6144, L.out, "lane_qmm_bytes_grouped@att.o", t.branch);
+                } else try r.attnParts(shape.site("q4_attn_parts", .{ act.heads, act.head_dim }), r.attn2, &.{ t.q, L.keys, L.vals, t.ids81, t.nk8, t.zero8, t.scale }, &.{ t.po, t.pm });
+                try r.call(shape.site("q4_attn_merge_gate", .{ act.heads, act.key_heads, act.head_dim }), &.{ t.po, t.pm, t.p }, &.{t.aout});
+                try m.lane(t.aout, act.qWidth(), L.out, "lane_qmm_bytes_grouped@att.o", t.branch);
             }
-            if (!plain) try r.call("q4_hc_norm_plain#[10240]", &.{ t.h[cur], t.inj_a, t.branch }, &.{ t.h[1 - cur], t.ssp });
+            if (!plain) try r.call(shape.site("q4_hc_norm_plain", act.wide()), &.{ t.h[cur], t.inj_a, t.branch }, &.{ t.h[1 - cur], t.ssp });
             cur = 1 - cur;
             r.touch(L.router);
             try m.hcProject(t.h[cur], L.mhc, "qa_hc_down@mhc", "qa_hc_up@mhc", t.inj_m);
@@ -371,7 +373,7 @@ pub const Model = struct {
         try m.hcProject(t.h[cur], m.mix, "qa_hc_down@mix", "qa_hc_up@mix", t.inj_a);
         if (r.tp) |tp| { // TP: this Mac's half of the vocabulary (the same kernel, half its tiles), then one swap
             const half = HEAD_TILES / 2;
-            if (!r.fused_xsum) try r.call("lane_qmm_xsum#[2560]", &.{ t.mixed, t.mdims }, &.{t.xs});
+            if (!r.fused_xsum) try r.call(shape.site("lane_qmm_xsum", act.d), &.{ t.mixed, t.mdims }, &.{t.xs});
             const hd = try m.head.recorded();
             try split.laneTiles(r, "lane_qmm_bytes_grouped@head", &.{ t.mixed, t.xs, hd.wq, hd.sbt, t.mdims }, t.logits, &.{.{ half * tp.rank, half }}, 1, null);
             if (r.skip & TP_CLASS == 0) try tp.argmax(&r.enc, t.logits, HEAD_TILES * 32, half * 32 * tp.rank, half * 32, t.picks, t.rows, rows);
