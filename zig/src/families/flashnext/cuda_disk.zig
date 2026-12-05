@@ -82,14 +82,10 @@ pub fn Kept(comptime F: type) type {
             try copy(of(ptr), @ptrCast(@alignCast(saved)), ranges, @constCast(in), false);
         }
 
-        /// A device buffer for `at` tokens with the head's rows if this server drafts, filled by `scatter`.
+        /// A state for `at` tokens (the head's rows if this server drafts), placed as kept states; `scatter` fills it.
         fn blank(ptr: *anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
             const c = of(ptr);
-            const head = c.head != null;
-            const st = try c.gpa.create(snap.Snap);
-            errdefer c.gpa.destroy(st);
-            st.* = .{ .buf = try cuda.DeviceBuffer.alloc(c.engine.driver, snap.bytes(at, head, .full)), .at = at, .history = .{ 0, 0 }, .head = head };
-            return @ptrCast(st);
+            return @ptrCast(try snap.blank(c.gpa, c.engine.driver, at, c.head != null));
         }
 
         /// A state from a stream that did not draft lacks the head's rows this server's parts name: it stays off disk.
