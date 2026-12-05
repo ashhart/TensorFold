@@ -177,7 +177,7 @@ test "dsv41 metal early picks: filtered picker matches host across greedy, raced
         const want: u32 = if (c) |s| blk: {
             for (vals, row) |*o, v| o.* = v;
             break :blk @intCast(try lanes.sampling.choose(a, vals, ids, 77 + r, s));
-        } else pkg.target.Target.argmax(row);
+        } else pkg.pick.argmax(row);
         try testing.expectEqual(want, got[r]);
     }
 }
@@ -273,6 +273,63 @@ test "dsv41 metal early picks: boundaries (min_p around 0, top_k 256/257, nucleu
             const row = logits[r * vocab ..][0..vocab];
             for (vals, row) |*o, v| o.* = v;
             const want: u32 = @intCast(try lanes.sampling.choose(a, vals, ids, 500 + d * 17 + r, c));
+            try testing.expectEqual(want, got[r]);
+        }
+    }
+}
+
+test "dsv41 metal early picks: a top_k of the whole vocabulary or more launches and matches the host, with and without nucleus" {
+    const a = testing.allocator;
+    const device = try mtl.Device.init();
+    const queue = try device.queue();
+    var picks = try pkg.early_picks.Picks.init(device);
+    defer picks.deinit();
+    const vocab: u32 = 257;
+    const cases = [_]lanes.Sampling{
+        .{ .seed = 31, .temperature = 0.8, .top_k = 257, .top_p = 1.0 },
+        .{ .seed = 32, .temperature = 0.8, .top_k = 258, .top_p = 1.0 },
+        .{ .seed = 33, .temperature = 0.8, .top_k = 257, .top_p = 0.95 },
+        .{ .seed = 34, .temperature = 0.8, .top_k = 258, .top_p = 0.95 },
+    };
+    for (cases) |c| try testing.expect(pkg.early_picks.supported(c, vocab));
+    const rows: u32 = cases.len;
+    const lg = try device.buffer(rows * @as(usize, vocab) * 4, mtl.ResourceOptions.shared);
+    defer lg.deinit();
+    const out = try device.buffer(rows * 4, mtl.ResourceOptions.shared);
+    defer out.deinit();
+    const specs_buf = try device.buffer(rows * @sizeOf(pkg.early_picks.Row), mtl.ResourceOptions.shared);
+    defer specs_buf.deinit();
+    var prng = std.Random.DefaultPrng.init(4257);
+    const rnd = prng.random();
+    const logits = lg.slice(f32, rows * vocab);
+    for (0..rows) |r| {
+        const row = logits[r * vocab ..][0..vocab];
+        for (row) |*v| v.* = rnd.floatNorm(f32) * 1.5 - 6.0;
+        // peaked top logits so the nucleus rows stay well inside 256 tokens
+        for (0..12) |k| row[(r * 31 + k * 97) % vocab] = 4.0 - @as(f32, @floatFromInt(k)) * 0.45;
+    }
+    const ids = try a.alloc(u64, vocab);
+    defer a.free(ids);
+    for (ids, 0..) |*id, i| id.* = i;
+    const vals = try a.alloc(f64, vocab);
+    defer a.free(vals);
+    const specs: []pkg.early_picks.Row = @alignCast(std.mem.bytesAsSlice(pkg.early_picks.Row, specs_buf.contents()[0 .. rows * @sizeOf(pkg.early_picks.Row)]));
+    for (0..32) |d| {
+        for (cases, 0..) |c, r| specs[r] = pkg.early_picks.Row.of(c, 900 + d * 13 + r);
+        {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const cb = queue.commandBuffer();
+            const e = cb.compute(.serial);
+            picks.encodeRows(e, .{ .buf = lg }, .{ .buf = out }, .{ .buf = specs_buf }, rows, vocab);
+            e.end();
+            cb.commit();
+            cb.wait();
+        }
+        const got = out.slice(u32, rows);
+        for (cases, 0..) |c, r| {
+            for (vals, logits[r * vocab ..][0..vocab]) |*o, v| o.* = v;
+            const want: u32 = @intCast(try lanes.sampling.choose(a, vals, ids, 900 + d * 13 + r, c));
             try testing.expectEqual(want, got[r]);
         }
     }
