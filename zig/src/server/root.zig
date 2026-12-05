@@ -463,4 +463,5 @@ test {
 
 test {
     _ = @import("slide_usage_live_test.zig");
+    _ = @import("copy_codec.zig");
 }

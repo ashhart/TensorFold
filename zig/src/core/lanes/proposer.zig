@@ -1,6 +1,15 @@
 //! Copy proposals from a stream's own context (Python SuffixLookupProposer) behind a small proposer interface.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_copy = @import("json_copy.zig");
+
+/// Optional text-level codec for shadow suffix copies (valid while the proposer lives).
+pub const TextCodec = struct {
+    ctx: *anyopaque,
+    decode: *const fn (ctx: *anyopaque, gpa: Allocator, ids: []const u32) anyerror![]u8,
+    encode: *const fn (ctx: *anyopaque, gpa: Allocator, text: []const u8) anyerror![]u32,
+    piece: ?*const fn (ctx: *anyopaque, id: u32) ?[]const u8 = null,
+};
 
 /// What the round loop asks of a proposer: a copied continuation, its evidence, and how it fared.
 pub const Proposer = struct {
@@ -59,6 +68,8 @@ pub const Params = struct {
     silence_rounds: i64 = 16,
     window: usize = 4,
     confident_match: i64 = 24,
+    codec: ?TextCodec = null,
+    prompt_len: usize = 0,
 };
 
 /// Continuations backed by enough matching context; silent for `silence_rounds` asks (not rounds) after rejections.
@@ -79,16 +90,19 @@ pub const SuffixLookup = struct {
     last_match: i64 = 0,
     last_confident: bool = false,
     last_end: usize = 0, // the history index the last match's continuation starts at
+    last_source: enum { none, raw, json } = .none,
+    json: json_copy.JsonCopy,
 
     pub fn init(gpa: Allocator, params: Params) !SuffixLookup {
         if (params.ngram < 1 or params.ngram > max_ngram) return error.BadNgram;
         if (params.min_match < @as(i64, @intCast(params.ngram))) return error.MinMatchBelowNgram;
         var p = params;
         p.window = @max(1, p.window);
-        return .{ .gpa = gpa, .params = p };
+        return .{ .gpa = gpa, .params = p, .json = .init(gpa) };
     }
 
     pub fn deinit(s: *SuffixLookup) void {
+        s.json.deinit();
         s.clearIndex();
         s.index.deinit(s.gpa);
         s.recent.deinit(s.gpa);
@@ -155,29 +169,22 @@ pub const SuffixLookup = struct {
         return s.proposeAfter(history, &.{}, max_draft);
     }
 
-    /// Match history followed by a drafted tail; only history supplies candidates and copied tokens.
-    pub fn proposeAfter(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) ![]const u32 {
+    const RawMatch = struct { len: i64 = 0, end: usize = 0, count: usize = 0 };
+
+    fn matchRaw(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) !RawMatch {
         const n = s.params.ngram;
-        s.out.clearRetainingCapacity();
-        s.last_match = 0;
-        s.last_confident = false;
-        const changed = s.indexed > history.len or (s.indexed != 0 and !std.mem.eql(u32, &s.keyAt(history, s.indexed), &s.last_key));
-        if (changed) {
-            s.clearIndex();
-            s.indexed = 0;
-        }
-        if (max_draft <= 0 or history.len < n + 1) return s.out.items;
+        if (history.len < n + 1) return .{};
         if (s.silent_for > 0) {
             s.silent_for -= 1;
             s.silenced_rounds += 1;
-            return s.out.items;
+            return .{};
         }
         try s.extend(history);
         s.last_key = s.keyAt(history, s.indexed);
         const len = std.math.add(usize, history.len, tail.len) catch return error.ContextTooLong;
         var key: Key = @splat(0xFFFF_FFFF);
         for (key[0..n], len - n..) |*k, i| k.* = joined(history, tail, i);
-        const positions = (s.index.get(key) orelse return s.out.items).items;
+        const positions = (s.index.get(key) orelse return .{}).items;
         var best_end: usize = 0;
         var best_len: i64 = 0;
         var i = positions.len;
@@ -193,16 +200,63 @@ pub const SuffixLookup = struct {
                 if (length >= s.params.max_extension) break;
             }
         }
-        s.last_match = best_len;
-        s.last_end = best_end;
-        if (best_len < s.params.min_match) return s.out.items;
-        s.last_confident = best_len >= s.params.confident_match;
-        const count = @min(history.len - best_end, @as(usize, @intCast(max_draft)));
-        try s.out.appendSlice(s.gpa, history[best_end..][0..count]);
-        if (s.out.items.len > 0) {
-            s.proposals += 1;
-            s.proposed_tokens += @intCast(s.out.items.len);
+        const count = if (best_len >= s.params.min_match) @min(history.len - best_end, @as(usize, @intCast(max_draft))) else 0;
+        return .{ .len = best_len, .end = best_end, .count = count };
+    }
+
+    /// Match history followed by a drafted tail; only history supplies candidates and copied tokens.
+    pub fn proposeAfter(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) ![]const u32 {
+        const n = s.params.ngram;
+        s.out.clearRetainingCapacity();
+        s.last_match = 0;
+        s.last_confident = false;
+        s.last_end = 0;
+        s.last_source = .none;
+        const changed = s.indexed > history.len or (s.indexed != 0 and !std.mem.eql(u32, &s.keyAt(history, s.indexed), &s.last_key));
+        if (changed) {
+            s.clearIndex();
+            s.indexed = 0;
+            s.json.deinit();
+            s.json = .init(s.gpa);
         }
+        if (max_draft <= 0) return s.out.items;
+        const raw = try s.matchRaw(history, tail, max_draft);
+        const want_len: usize = @intCast(max_draft);
+        if (raw.count >= want_len and raw.len >= s.params.confident_match) return s.emitRaw(history, raw);
+        if (s.params.codec) |codec| {
+            const prompt_end = @min(s.params.prompt_len, history.len);
+            if (!s.json.built and s.json.checkCue(codec, history, tail, prompt_end)) {
+                s.json.build(codec, history[0..prompt_end], n);
+            }
+            if (s.json.built) {
+                const jm = s.json.match(history, tail, n, s.params.min_match, s.params.max_extension);
+                if (jm.len >= s.params.min_match and (raw.count == 0 or jm.len > raw.len)) {
+                    const count = @min(s.json.tokens.len - jm.end, want_len);
+                    if (count > 0) {
+                        try s.out.appendSlice(s.gpa, s.json.tokens[jm.end..][0..count]);
+                        s.last_source = .json;
+                        s.last_match = jm.len;
+                        s.last_confident = jm.len >= s.params.confident_match;
+                        s.last_end = @min(jm.end, prompt_end);
+                        s.proposals += 1;
+                        s.proposed_tokens += @intCast(count);
+                        return s.out.items;
+                    }
+                }
+            }
+        }
+        return s.emitRaw(history, raw);
+    }
+
+    fn emitRaw(s: *SuffixLookup, history: []const u32, raw: RawMatch) ![]const u32 {
+        s.last_match = raw.len;
+        s.last_end = raw.end;
+        if (raw.count == 0) return s.out.items;
+        s.last_source = .raw;
+        s.last_confident = raw.len >= s.params.confident_match;
+        try s.out.appendSlice(s.gpa, history[raw.end..][0..raw.count]);
+        s.proposals += 1;
+        s.proposed_tokens += @intCast(raw.count);
         return s.out.items;
     }
 
@@ -214,6 +268,10 @@ pub const SuffixLookup = struct {
         s.judged_tokens += proposed;
         s.accepted_tokens += accepted;
         if (proposed <= 0) return;
+        if (s.last_source == .json) {
+            s.json.observe(proposed, accepted, s.params.window, s.params.silence_rounds);
+            return;
+        }
         try s.recent.append(s.gpa, accepted);
         if (s.recent.items.len > s.params.window) {
             const drop = s.recent.items.len - s.params.window;
