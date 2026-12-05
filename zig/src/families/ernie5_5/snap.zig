@@ -7,7 +7,7 @@ const hca = @import("hca.zig");
 const Paging = @import("pages.zig").Paging;
 
 /// The rows a later row reads, copied out: every layer's in `runs` order.
-pub const Saved = struct { at: usize, bytes: []u8 };
+pub const Saved = struct { at: usize, bytes: []u8, id: u64 = 0 }; // id: the other rank's copy (backend.save), 0 alone
 
 /// A device run of a stream's state.
 const Run = struct { ptr: u64, len: usize };

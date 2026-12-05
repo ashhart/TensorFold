@@ -133,5 +133,25 @@ pub fn run(gpu: check.Gpu) !void {
     std.debug.print("ernie5_5-drafted: with copies beside the draft, four together: {d} of {d} drafts accepted\n", .{ copy_accepted, copy_drafted });
     try check.expect(copy_differ == 0, "ernie5_5-drafted: {d} of 4 runs with copies beside the draft differ from plain", .{copy_differ});
     try check.expect(copy_accepted > 2 * accepted, "ernie5_5-drafted: copies landed {d} drafts, the draft alone {d}: few windows land several rows", .{ copy_accepted, accepted });
-    check.pass("ernie5_5-drafted: the bundled DSpark draft through lanes.drafted on ernie5_5-model's folder: greedy and sampled, prompts of 600 and 100, each drafted run's {d} tokens equal its plain run's, four together equal each alone; {d} of {d} drafts accepted, and with copies beside it {d} of {d} (windows landing several rows) equal plain too", .{ drawn, accepted, drafted, copy_accepted, copy_drafted });
+    // the target on two virtual ranks, as a served rank of two runs it: the draft, unsplit on its buffers, the same
+    var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, 256, 4096, true);
+    defer mv.deinit();
+    var vb = try ernie.backend.Ernie.init(gpu.gpa, &mv, 4);
+    defer vb.deinit();
+    const vd = try ernie.drafter.Drafter.init(gpu.gpa, &mv);
+    defer vd.deinit();
+    var vw = try lanes.drafted.Drafted.init(gpu.gpa, vb.backend(), vd.drafter());
+    defer vw.deinit();
+    const split = try runs(a, vw.backend(), vw.facts(vb.facts()), &cases, true);
+    var split_differ: usize = 0;
+    var split_accepted: u64 = 0;
+    var together_accepted: u64 = 0;
+    for (split, together, wants) |r, t, want| {
+        split_differ += @intFromBool(!std.mem.eql(u32, r.out, want));
+        split_accepted += r.accepted;
+        together_accepted += t.accepted;
+    }
+    std.debug.print("ernie5_5-drafted: on two virtual ranks, four together: {d} drafts accepted (unsplit {d})\n", .{ split_accepted, together_accepted });
+    try check.expect(split_differ == 0 and split_accepted == together_accepted, "ernie5_5-drafted: on two virtual ranks {d} of 4 drafted runs differ from plain, {d} drafts accepted against {d} unsplit", .{ split_differ, split_accepted, together_accepted });
+    check.pass("ernie5_5-drafted: the bundled DSpark draft through lanes.drafted on ernie5_5-model's folder: greedy and sampled, prompts of 600 and 100, each drafted run's {d} tokens equal its plain run's, four together equal each alone; {d} of {d} drafts accepted, and with copies beside it {d} of {d} (windows landing several rows) equal plain too; on two virtual ranks the same", .{ drawn, accepted, drafted, copy_accepted, copy_drafted });
 }
