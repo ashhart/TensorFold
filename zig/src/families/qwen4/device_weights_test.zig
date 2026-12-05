@@ -201,3 +201,38 @@ test "Qwen4 placement: original F32 convolution and norm storage survive exact p
     const prepared = std.mem.bytesAsSlice(f32, model.layers[0].attention.norm.buffer);
     for (raw, prepared) |v, actual| try std.testing.expectEqual(@as(f32, 1) + v, actual);
 }
+test "Qwen4 placement: an EXLR8 release folder uploads the same matrices, rows and PLE rows as a plain folder" {
+    const exlr8 = @import("exlr8_fixture.zig");
+    for ([_]@import("weights.zig").PackedPle{ .scaled_fp8, .bf16 }) |ple| {
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        var problem: cfg.Problem = .{};
+        var c = try exlr8.config(&problem);
+        defer c.deinit();
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const f = try exlr8.folders(tmp, arena.allocator(), &c, ple);
+        var readers: [2]Reader = .{ try Reader.open(a, std.testing.io, f.plain, &c, &problem), undefined };
+        defer readers[0].close();
+        readers[1] = try Reader.open(a, std.testing.io, f.release, &c, &problem);
+        defer readers[1].close();
+        var backends: [2]Recording = .{ .{}, .{} };
+        var placed: [2]Placed(Recording) = .{ try Placed(Recording).open(a, &backends[0], &readers[0], &c, std.math.maxInt(u64), &problem), undefined };
+        defer placed[0].close() catch unreachable;
+        placed[1] = try Placed(Recording).open(a, &backends[1], &readers[1], &c, std.math.maxInt(u64), &problem);
+        defer placed[1].close() catch unreachable;
+        try std.testing.expectEqual(placed[0].bytes, placed[1].bytes);
+        try std.testing.expectEqual(placed[0].matrices.count(), placed[1].matrices.count());
+        var it = placed[0].matrices.iterator();
+        while (it.next()) |e| try std.testing.expectEqualSlices(u8, e.value_ptr.weight, placed[1].matrices.get(e.key_ptr.*).?.weight);
+        const table = "model.language_model.layers.0.ple.ple_embedding.ngram_embedding";
+        var rows: [2][16]u16 = undefined;
+        const last = readers[0].header.get(table ++ ".shard_0.weight").?.shape[0] * c.ngram_parts - 1;
+        for ([_]usize{ 0, 1, last }) |id| {
+            for (&placed, &rows) |*w, *row| try w.lookup(table, id, row[0..4], &problem);
+            try std.testing.expectEqualSlices(u16, rows[0][0..4], rows[1][0..4]);
+            for (&placed, &rows) |*w, *row| try w.lookup("model.language_model.embed_tokens", id % c.vocab, row, &problem);
+            try std.testing.expectEqualSlices(u16, &rows[0], &rows[1]);
+        }
+    }
+}
