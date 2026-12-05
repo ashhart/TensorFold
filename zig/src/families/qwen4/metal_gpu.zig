@@ -21,6 +21,7 @@ pub fn Gpu(comptime M: type) type {
         const Self = @This();
         pub const Storage = B;
         pub const kind: @import("native_admission.zig").Backend = .metal;
+        pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
         experts: ?Routed = null,
         tfp6: ?Tfp6 = null,
         backend: *B,
