@@ -553,7 +553,3 @@ test {
         _ = @import("qwen27_handoff_test.zig"); // "qwen27 hand-off:", run on macOS by test-qwen27-reply-cache-host
     }
 }
-
-test {
-    _ = @import("qwen27_handoff_test.zig"); // "qwen27 hand-off:", run by test-qwen27-reply-cache-host
-}
