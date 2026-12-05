@@ -228,9 +228,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = "INKLING2_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
         return null;
     };
-    const streams = @import("automatic_lanes").fitting(budget, 0, min_window, requested_streams, o.lanes_fixed, st.cacheBytes(min_window) + draft_fixed, draft_token, draft_shared_token);
-    const fits = longest(budget, model.config.text.max_context, streams, draft_fixed, draft_token, draft_shared_token);
-    const window: i64 = o.context orelse @intCast(fits);
+    const selected = admission.plan(budget, model.config.text.max_context, o, draft_fixed, draft_token, draft_shared_token);
+    const streams = selected.streams;
+    const fits = selected.fits;
+    const window = selected.window;
     if (contextProblem(window, fits)) |why| {
         if (tower) |t| t.deinit();
         if (drafter) |d| d.deinit();
@@ -311,21 +312,9 @@ pub fn cacheBudget(ram: u64, working_set: u64, text: ?[]const u8, resident: u64)
     return if (limit > resident + margin) limit - resident - margin else 0;
 }
 
-fn contextStateBytes(window: usize, streams: u64, draft_fixed: u64, draft_token: u64, draft_shared_token: u64) u64 {
-    const tokens: u64 = @intCast(window);
-    return streams * (st.cacheBytes(window) + draft_fixed + draft_token * tokens) + draft_shared_token * tokens;
-}
-
-fn longest(bytes: u64, most: u32, streams: u64, draft_fixed: u64, draft_token: u64, draft_shared_token: u64) usize {
-    if (streams == 0 or contextStateBytes(1, streams, draft_fixed, draft_token, draft_shared_token) > bytes) return 0;
-    var lo: usize = 1;
-    var hi: usize = most;
-    while (lo < hi) {
-        const mid = lo + (hi - lo + 1) / 2;
-        if (contextStateBytes(mid, streams, draft_fixed, draft_token, draft_shared_token) <= bytes) lo = mid else hi = mid - 1;
-    }
-    return lo;
-}
+const admission = @import("inkling2_admission.zig");
+const contextStateBytes = admission.contextStateBytes;
+const longest = admission.longest;
 
 fn promptCacheCap(prompt_cache_gib: ?f64, budget: u64) u64 {
     return if (prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
@@ -487,22 +476,6 @@ test "Inkling native automatic admission reduces DFlash2 streams to the complete
     const explicit = @import("automatic_lanes").fitting(budget, 0, 1, 64, true, st.cacheBytes(1) + df.streamFixed(), df.streamToken(), df.sharedToken());
     try std.testing.expectEqual(@as(u64, 64), explicit);
     try std.testing.expectEqual(@as(usize, 0), longest(budget, 256, explicit, df.streamFixed(), df.streamToken(), df.sharedToken()));
-}
-
-test "Inkling native automatic admission prices every target cache" {
-    const target = st.cacheBytes(128);
-    const budget = 8 * target;
-    const automatic = @import("automatic_lanes").fitting(budget, 0, 128, 64, false, target, 0, 0);
-    try std.testing.expectEqual(@as(u64, 8), automatic);
-    try std.testing.expectEqual(budget, contextStateBytes(128, automatic, 0, 0, 0));
-    try std.testing.expectEqual(@as(usize, 128), longest(budget, 256, 8, 0, 0, 0));
-    try std.testing.expectEqual(@as(usize, 0), longest(budget, 256, 9, 0, 0, 0));
-    const explicit = @import("automatic_lanes").fitting(budget, 0, 128, 64, true, target, 0, 0);
-    try std.testing.expectEqual(@as(u64, 64), explicit);
-    try std.testing.expectEqual(@as(usize, 0), longest(budget, 256, explicit, 0, 0, 0));
-    const none = @import("automatic_lanes").fitting(target - 1, 0, 128, 64, false, target, 0, 0);
-    try std.testing.expectEqual(@as(u64, 0), none);
-    try std.testing.expectEqual(@as(usize, 0), longest(target - 1, 256, none, 0, 0, 0));
 }
 
 test "Inkling native DFlash2 reservation, prompt_cache_gib bounds, and fitCache eviction" {

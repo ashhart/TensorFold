@@ -66,7 +66,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const text: ?[]const u8 = if (std.c.getenv("SPARK_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     // the decode window's and the prompt chunk's buffers
     const scratch: u64 = fl.state.scratchBytes(fl.state.batch_rows) + fl.state.scratchBytes(fl.state.prompt_rows);
-    const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, model.checkpoint.residentBytes() + scratch) catch {
+    const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, retainedBytes(model.checkpoint.residentBytes(), model.weights.stacked.items, model.inv) + scratch) catch {
         model.deinit();
         problem.* = "SPARK_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
         return null;
@@ -232,3 +232,5 @@ test "Metal capabilities: Spark25 admission reduces automatic streams and refuse
     try std.testing.expectEqual(@as(?u32, null), explicit);
     try std.testing.expect(std.mem.indexOf(u8, why, "--parallel 2") != null);
 }
+
+const retainedBytes = @import("spark25_admission.zig").retainedBytes;
