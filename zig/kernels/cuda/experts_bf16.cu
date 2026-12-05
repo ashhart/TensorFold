@@ -19,11 +19,13 @@ __device__ __forceinline__ void body(const __nv_bfloat16* __restrict__ X, int x_
                                      void* __restrict__ out, int N, int skip) {
   const int lane = threadIdx.x & 31, gq = lane >> 2, t = lane & 3;
   const int units = __ldg(counts) * NB;
+  constexpr int M = EPI == 2 ? 2 : 1;
+  const size_t matrix = (size_t)NB * KG * (32 * WV);
   for (int unit = blockIdx.x * WARPS + (threadIdx.x >> 5); unit < units; unit += gridDim.x * WARPS) {
     const int it = unit / NB, cb = unit - it * NB;
     const int e = __ldg(items + 3 * it), first = __ldg(items + 3 * it + 1), cnt = __ldg(items + 3 * it + 2);
     if (e == skip) continue;
-    const uint4* blk = W + ((size_t)e * NB + cb) * (size_t)KG * (32 * WV) + lane;
+    const uint4* blk = W + ((size_t)e * M * NB + cb) * (size_t)KG * (32 * WV) + lane;
     for (int r0 = 0; r0 < cnt; r0 += 16 * RT) {
       bool v[RT][2];
       int pr[RT][2];
@@ -37,16 +39,20 @@ __device__ __forceinline__ void body(const __nv_bfloat16* __restrict__ X, int x_
           pr[r][h] = v[r][h] ? __ldg(members + first + i) : 0;
           x[r][h] = X + (size_t)(slots ? pr[r][h] / slots : pr[r][h]) * x_stride + 4 * t;
         }
-      float acc[1][RT][NTW][4];
+      float acc[M][RT][NTW][4];
 #pragma unroll
-      for (int r = 0; r < RT; ++r)
+      for (int m = 0; m < M; ++m)
 #pragma unroll
-        for (int j = 0; j < NTW; ++j) acc[0][r][j][0] = acc[0][r][j][1] = acc[0][r][j][2] = acc[0][r][j][3] = 0.f;
+        for (int r = 0; r < RT; ++r)
+#pragma unroll
+          for (int j = 0; j < NTW; ++j) acc[m][r][j][0] = acc[m][r][j][1] = acc[m][r][j][2] = acc[m][r][j][3] = 0.f;
       const uint2 zero = make_uint2(0u, 0u);
       for (int g = 0; g < KG; ++g) {
-        uint4 w[NTW];
+        uint4 w[M][NTW];
 #pragma unroll
-        for (int j = 0; j < NTW; ++j) w[j] = ld_w(blk + (size_t)g * (32 * WV) + 32 * j);
+        for (int m = 0; m < M; ++m)
+#pragma unroll
+          for (int j = 0; j < NTW; ++j) w[m][j] = ld_w(blk + m * matrix + (size_t)g * (32 * WV) + 32 * j);
 #pragma unroll
         for (int r = 0; r < RT; ++r) {
           uint2 xa[2], xb[2];
@@ -56,15 +62,17 @@ __device__ __forceinline__ void body(const __nv_bfloat16* __restrict__ X, int x_
             xb[q] = v[r][1] ? __ldg(reinterpret_cast<const uint2*>(x[r][1] + 32 * g + 16 * q)) : zero;
           }
 #pragma unroll
-          for (int q = 0; q < 2; ++q)
+          for (int m = 0; m < M; ++m)
 #pragma unroll
-            for (int j = 0; j < NTW; ++j)
-              mma(acc[0][r][j], xa[q].x, xb[q].x, xa[q].y, xb[q].y, q ? w[j].z : w[j].x, q ? w[j].w : w[j].y);
+            for (int q = 0; q < 2; ++q)
+#pragma unroll
+              for (int j = 0; j < NTW; ++j)
+                mma(acc[m][r][j], xa[q].x, xb[q].x, xa[q].y, xb[q].y, q ? w[m][j].z : w[m][j].x, q ? w[m][j].w : w[m][j].y);
         }
       }
 #pragma unroll
       for (int r = 0; r < RT; ++r)
-        epilogue<EPI, 1, RT>(acc, r, out, N, cb * COLS + 2 * t, pr[r][0], pr[r][1], v[r][0], v[r][1], 0.f);
+        epilogue<EPI, M, RT>(acc, r, out, N, cb * COLS + 2 * t, pr[r][0], pr[r][1], v[r][0], v[r][1], 0.f);
     }
   }
 }
@@ -85,6 +93,8 @@ TF_BF16_EXPERTS(tf_bf16_experts_down_bf16, 3, 1, 4)
 TF_BF16_EXPERTS(tf_bf16_experts_prompt_up, 1, 4, 4)
 TF_BF16_EXPERTS(tf_bf16_experts_prompt_down_f32, 0, 4, 4)
 TF_BF16_EXPERTS(tf_bf16_experts_prompt_down_bf16, 3, 4, 4)
+TF_BF16_EXPERTS(tf_bf16_experts_swiglu, 2, 1, 4)
+TF_BF16_EXPERTS(tf_bf16_experts_prompt_swiglu, 2, 4, 4)
 
 // The repack, one thread a uint4: matrix e's [k][n] (in_out, x @ W) or [n][k] (nn.Linear) rows into its blocks.
 extern "C" __global__ void tf_bf16_experts_pack(const __nv_bfloat16* __restrict__ src, long long e_stride, int ld,
