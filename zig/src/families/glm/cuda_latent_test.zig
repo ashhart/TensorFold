@@ -16,6 +16,7 @@ const Seen = struct { id: usize, grid: [3]u32, block: u32, shared: u32, args: [1
 fn sizes(id: usize) []const u8 {
     return switch (id) {
         ids.chunks_16, ids.chunks_32, mla_ids.chunks => "888888888884488",
+        ids.chunks_16_fused, ids.chunks_32_fused => "8888888844",
         ids.merge => "888888844",
         ids.lat_write => "8888888",
         ids.absorb_q, ids.expand_v => "888888",
@@ -42,6 +43,7 @@ const Launch = struct {
             s.args[i] = if (size == '8') @as(*const u64, @ptrCast(@alignCast(at))).* else @as(*const u32, @ptrCast(@alignCast(at))).*;
         }
         if (simulate_merges and id == ids.merge) mergeWrites(s);
+        if (simulate_merges and (id == ids.chunks_16_fused or id == ids.chunks_32_fused)) fusedWrites(s);
         seen[n] = s;
         n += 1;
         return 0;
@@ -58,6 +60,18 @@ const Launch = struct {
         for (0..rows) |r| {
             if (sparse and counts[r] == 0) continue;
             @memset(out[r * stride ..][0..stride], if (sparse) 0x5a else 0xd3);
+        }
+    }
+
+    fn fusedWrites(s: Seen) void {
+        const rows: usize = @intCast(s.args[5]);
+        const heads: usize = @intCast(s.args[6]);
+        const stride = heads * latent.latent_width * 2;
+        const counts: [*]const u32 = @ptrFromInt(s.args[3]);
+        const out: [*]u8 = @ptrFromInt(s.args[4]);
+        for (0..rows) |r| {
+            if (counts[r] == 0) continue;
+            @memset(out[r * stride ..][0..stride], 0x5a);
         }
     }
 
@@ -79,6 +93,8 @@ const ids = struct {
     const lat_write = fieldId("lat_write");
     const chunks_16 = fieldId("chunks_16");
     const chunks_32 = fieldId("chunks_32");
+    const chunks_16_fused = fieldId("chunks_16_fused");
+    const chunks_32_fused = fieldId("chunks_32_fused");
     const merge = fieldId("merge");
     const rmsnorm_512 = fieldId("rmsnorm_512");
     const rmsnorm_1536 = fieldId("rmsnorm_1536");
@@ -164,6 +180,13 @@ test "GLM latent: GLM-5.3-Flash's absorb, chunks and merge keep their kernels, g
     try t.expectEqual(ids.chunks_32, Launch.seen[0].id); // 64 rows: 32 heads a block
     try t.expectEqual([3]u32{ 64, 1, 5 }, Launch.seen[0].grid);
     try t.expectEqual(@as(u64, 1), Launch.seen[0].args[12]);
+    Launch.n = 0;
+    const pf: latent.Partials = .{ .po = 0x70, .pm = 0x71, .pl = 0x72, .rows = 256 };
+    try latent.sparseAttention(set, f.stream(), 0x40, 0x50, .{}, 0xa0, 0xb0, 2051, pf, 0x80, 64, 32, 512, 0.0625);
+    try t.expectEqual(@as(usize, 1), Launch.n);
+    try t.expectEqual(ids.chunks_32_fused, Launch.seen[0].id); // 64 * 5 > 256: fused 32-head kernel, no merge
+    try t.expectEqual([3]u32{ 64, 1, 1 }, Launch.seen[0].grid);
+    try t.expectEqual(@as(u64, 5), Launch.seen[0].args[9]);
 }
 
 test "GLM latent: full GLM-5.3's 576-wide rows take cuda.mla's absorb_q_192 and 16-head roped tiles, the same merge" {

@@ -119,7 +119,6 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const rules_about = "Qwen3.5's computed-part rows through every backend's config entry point without devices";
     b.step("test-qwen35-rules-host", rules_about).dependOn(&rules_run.step);
     step.dependOn(&rules_run.step);
-    @import("glm_contract_host.zig").host(b, cuda, mods.core, step);
     @import("ricursive_tp2.zig").hostTests(b, cuda, mods.core, mods.lanes, step);
     @import("dory.zig").host(b, @import("dory.zig").module(b, host, .debug, cuda, mods.core, mods.lanes), step);
     @import("muse.zig").host(b, @import("muse.zig").module(b, host, .debug, cuda, mods.core, mods.lanes), step);

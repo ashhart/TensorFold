@@ -527,6 +527,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer for (&glm_routers) |*x| x.deinit();
     for (&glm_routers) |*x| try kernels.append(a, x.kernel());
     const glm_fns = try glm.glue.Kernels.load(glm_glue);
+    const glm6251 = try @import("contract_glm6251.zig").Group.create(a, gpu, s, glm_glue, &kernels);
+    defer glm6251.destroy();
     const glm_wide = try @import("contract_glm_wide_expert.zig").Suite.create(gpu, s, &kernels);
     defer glm_wide.destroy();
     var glm_lat = glm_pages_k.LatWrite{ .rig = .{ .gpu = gpu, .s = s }, .f = glm_fns.lat_write };

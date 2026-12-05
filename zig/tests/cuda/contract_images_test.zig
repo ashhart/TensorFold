@@ -59,3 +59,8 @@ test "contract image: every registered CUDA launch and control selects its own i
     for (registry.all_cuda ++ registry.cuda_controls) |r|
         try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
 }
+
+test "contract image: latent replacement baselines and shared Hy4 chunks select their own images" {
+    try std.testing.expectEqualStrings("contract_glm6251", try resolve("contract_glm6251"));
+    try std.testing.expectEqualStrings("hy4_mla_attention", try resolve("hy4_mla_attention"));
+}
