@@ -28,9 +28,11 @@ pub const SchedHost = struct {
     prefills: kv.progress.Prefills = .{},
     /// the pages the last pool decision wanted (an admission wait's line)
     want: u32 = 0,
+    /// this admission pass's refusal words (the lane host sends them after the pass; reset when the next begins)
+    said: std.heap.ArenaAllocator,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, gt: *target.GpuTarget, s: sched.Settings) SchedHost {
-        return .{ .gpa = gpa, .io = io, .p = sched.Planner.init(gpa, s), .gt = gt };
+        return .{ .gpa = gpa, .io = io, .p = sched.Planner.init(gpa, s), .gt = gt, .said = .init(gpa) };
     }
 
     pub fn deinit(h: *SchedHost) void {
@@ -41,6 +43,7 @@ pub const SchedHost = struct {
         h.finals.deinit(h.gpa);
         h.waits.deinit(h.gpa);
         h.prefills.deinit(h.gpa);
+        h.said.deinit();
     }
 
     /// The batcher's settings; the rows a round are the forward's prefill segment.
@@ -80,6 +83,7 @@ pub const SchedHost = struct {
         const h = self(ctx);
         h.round.deinit(h.gpa);
         h.round = h.p.beginAdmit();
+        _ = h.said.reset(.retain_capacity);
     }
 
     fn admit(ctx: *anyopaque, ask: api.Rounds.Ask, words: *[]const u8) api.Rounds.Verdict {
@@ -101,7 +105,7 @@ pub const SchedHost = struct {
                 };
                 return .admit;
             },
-            .wait, .skip, .refuse => return @import("sched_verdict.zig").held(v, before, h.p.counts, words),
+            .wait, .skip, .refuse => return @import("sched_verdict.zig").held(v, before, h.p.counts, h.said.allocator(), words),
         }
     }
 
