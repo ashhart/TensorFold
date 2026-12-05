@@ -71,6 +71,7 @@ fn rowsOf(w: anytype) f64 {
     return @floatFromInt(@max(1, w.granted orelse 1));
 }
 
+// Past the table, the widest measured price is a lower bound on the true cost of more rows.
 fn lookupClamped(costs: *const Table, rows: i64) ?f64 {
     if (costs.slots.len == 0) return null;
     var idx = @min(rows, @as(i64, @intCast(costs.slots.len - 1)));
