@@ -1,10 +1,13 @@
-//! Opt-in load-time Block-64 Random Hadamard Transform (RHT) + NVFP4 dense & HC quantization (Thor Stage 4A).
+//! Opt-in load-time Block-64 Random Hadamard Transform (RHT) + NVFP4 dense & HC quantization (Thor Stage 4A / EAQ v2).
 //! Production flags (all default OFF = 0; --exact and --mxfp8 stay 100% bit-identical when unset):
-//!   - TF_THOR_DENSE_RHT4=1     -> quantize decoder linear_attn + mlp.shared_expert to RHT-NVFP4 (0.5625 B/p)
-//!   - TF_THOR_HC_RHT4=1        -> quantize decoder hyper-connections (inject=true; never final mixer) to RHT-NVFP4
+//!   - TF_THOR_DENSE_RHT4=1     -> quantize decoder linear_attn.in_proj (12352x2048) + target-lossless MTP to RHT-NVFP4 (0.5625 B/p)
+//!   - TF_THOR_HC_RHT4=1        -> quantize decoder hc_down (input_mix_weight_down + block_inject_weight, inject=true) to RHT-NVFP4
+//!   - TF_THOR_HC_UP_RHT4=1     -> opt-in also quantize hc_up (8192x256 bottleneck; default OFF per EAQ KL attribution)
+//!   - TF_THOR_LIN_OUT_RHT4=1   -> opt-in also quantize linear_attn.out_proj (default OFF per EAQ KL attribution)
+//!   - TF_THOR_SHARED_RHT4=1    -> opt-in also quantize mlp.shared_expert (default OFF per EAQ KL/speed attribution)
 //!   - TF_THOR_SELF_ATTN_RHT4=1 -> opt-in also quantize 10L self_attn (default OFF per Step 4A.0 G-B winner)
-//!   - TF_THOR_MTP_RHT4=1       -> opt-in also quantize MTP draft dense/HC projections (default OFF)
-//!   - TF_THOR_RHT4_MSE=N       -> discrete E4M3 MSE scale search steps (default 4 per Step 4A.0 G-B winner)
+//!   - TF_THOR_MTP_RHT4=0       -> disable target-lossless MTP draft dense/HC RHT4 (default ON when TF_THOR_DENSE_RHT4=1)
+//!   - TF_THOR_RHT4_MSE=N       -> discrete E4M3 MSE scale search range [e0-N .. e0+1] (default 10 per EAQ sweep)
 //! Also retains Step 4A.0 simulation harness (`TF_THOR_RHT4_SIM`, default OFF) for reproducibility.
 const std = @import("std");
 const core = @import("core");
@@ -15,7 +18,7 @@ const f32ToE2m1 = mtp_exp.f32ToE2m1;
 const f32ToE4m3 = mtp_exp.f32ToE4m3;
 
 pub const block_size: usize = 64;
-pub const default_mse_steps: usize = 4;
+pub const default_mse_steps: usize = 10;
 
 pub const e2m1_lut = [16]f32{
     0.0,  0.5,  1.0,  1.5,  2.0,  3.0,  4.0,  6.0,
@@ -32,6 +35,14 @@ fn flag(name: [*:0]const u8) bool {
     return std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true");
 }
 
+fn flagDefault(name: [*:0]const u8, default_val: bool) bool {
+    const raw = std.c.getenv(name) orelse return default_val;
+    const s = std.mem.span(raw);
+    if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) return false;
+    if (std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true")) return true;
+    return default_val;
+}
+
 pub fn denseEnabled() bool {
     return flag("TF_THOR_DENSE_RHT4");
 }
@@ -40,12 +51,24 @@ pub fn hcEnabled() bool {
     return flag("TF_THOR_HC_RHT4");
 }
 
+pub fn hcUpEnabled() bool {
+    return flagDefault("TF_THOR_HC_UP_RHT4", false);
+}
+
+pub fn linOutEnabled() bool {
+    return flagDefault("TF_THOR_LIN_OUT_RHT4", false);
+}
+
+pub fn sharedEnabled() bool {
+    return flagDefault("TF_THOR_SHARED_RHT4", false);
+}
+
 pub fn selfAttnEnabled() bool {
     return flag("TF_THOR_SELF_ATTN_RHT4");
 }
 
 pub fn mtpRht4Enabled() bool {
-    return denseEnabled() and flag("TF_THOR_MTP_RHT4");
+    return denseEnabled() and flagDefault("TF_THOR_MTP_RHT4", true);
 }
 
 pub fn mseSteps() usize {
@@ -58,8 +81,11 @@ pub fn isMtp(name: []const u8) bool {
 }
 
 pub fn isDenseTarget(name: []const u8) bool {
-    if (std.mem.indexOf(u8, name, ".linear_attn") != null) return true;
-    if (std.mem.indexOf(u8, name, ".mlp.shared_expert") != null) return true;
+    if (std.mem.indexOf(u8, name, ".linear_attn") != null) {
+        if (std.mem.indexOf(u8, name, ".out_proj") != null) return linOutEnabled();
+        return true;
+    }
+    if (std.mem.indexOf(u8, name, ".mlp.shared_expert") != null) return sharedEnabled();
     if (selfAttnEnabled() and std.mem.indexOf(u8, name, ".self_attn") != null) return true;
     return false;
 }
@@ -70,8 +96,10 @@ pub fn isMtpDenseTarget(name: []const u8) bool {
 }
 
 pub fn isHcTargetName(name: []const u8) bool {
-    return std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_") != null or
-        std.mem.indexOf(u8, name, "_hyper_connection.block_inject_weight") != null;
+    if (std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_down") != null or
+        std.mem.indexOf(u8, name, "_hyper_connection.block_inject_weight") != null) return true;
+    if (hcUpEnabled() and std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_up") != null) return true;
+    return false;
 }
 
 /// Whether dense projection `prefix` should be packed as RHT-NVFP4 on load.
@@ -79,23 +107,34 @@ pub fn shouldQuantizeDense(prefix: []const u8) bool {
     if (!denseEnabled()) return false;
     if (isMtp(prefix)) {
         if (!mtpRht4Enabled()) return false;
-        return isDenseTarget(prefix) or isMtpDenseTarget(prefix);
+        return std.mem.indexOf(u8, prefix, ".linear_attn") != null or
+            std.mem.indexOf(u8, prefix, ".self_attn") != null or
+            std.mem.indexOf(u8, prefix, ".mlp.shared_expert") != null or
+            isMtpDenseTarget(prefix);
     }
     return isDenseTarget(prefix);
 }
 
 /// Whether HC projection `prefix` (`inject == true` excludes final hyper_connection_mixer) should be packed as RHT-NVFP4.
-pub fn shouldQuantizeHc(prefix: []const u8, inject: bool) bool {
+pub fn shouldQuantizeHc(prefix: []const u8, inject: bool, is_up: bool) bool {
     if (!inject or !hcEnabled()) return false;
-    if (isMtp(prefix) and !mtpRht4Enabled()) return false;
+    if (isMtp(prefix)) return mtpRht4Enabled();
+    if (is_up and !hcUpEnabled()) return false;
     return true;
 }
 
 /// Memory estimator helper for raw checkpoint tensor names.
 pub fn shouldQuantizeTensorName(name: []const u8) bool {
-    if (isMtp(name) and !mtpRht4Enabled()) return false;
-    return (denseEnabled() and (isDenseTarget(name) or (mtpRht4Enabled() and isMtpDenseTarget(name)))) or
-        (hcEnabled() and isHcTargetName(name));
+    if (isMtp(name)) {
+        if (!mtpRht4Enabled()) return false;
+        return std.mem.indexOf(u8, name, ".linear_attn") != null or
+            std.mem.indexOf(u8, name, ".self_attn") != null or
+            std.mem.indexOf(u8, name, ".mlp.shared_expert") != null or
+            isMtpDenseTarget(name) or
+            std.mem.indexOf(u8, name, "_hyper_connection.input_mix_weight_") != null or
+            std.mem.indexOf(u8, name, "_hyper_connection.block_inject_weight") != null;
+    }
+    return (denseEnabled() and isDenseTarget(name)) or (hcEnabled() and isHcTargetName(name));
 }
 
 /// Deterministic 32-bit Rademacher sign mask (bit-exact to common/rht4.cuh `tf_rht4::sign_mask32`).
@@ -108,10 +147,8 @@ pub fn rhtSignMask32(blk: u32) u32 {
 }
 
 inline fn signAt(block: usize, blk_idx: usize, j: usize) f32 {
-    const mask: u32 = if (block == 64)
-        rhtSignMask32(@intCast(blk_idx * 2 + (j >> 5)))
-    else
-        rhtSignMask32(@intCast(blk_idx));
+    const words = @max(@as(usize, 1), block / 32);
+    const mask: u32 = rhtSignMask32(@intCast(blk_idx * words + (j >> 5)));
     const bit: u5 = @intCast(j & 31);
     return if (((mask >> bit) & 1) != 0) -1.0 else 1.0;
 }
@@ -135,6 +172,8 @@ fn fwhtInPlace(v: []f32) void {
         16 => 0.25,
         32 => 0.17677669529663689,
         64 => 0.125,
+        128 => 0.08838834764831845,
+        256 => 0.0625,
         else => 1.0 / @sqrt(@as(f32, @floatFromInt(n))),
     };
     for (v) |*x| x.* *= inv_sqrt;
@@ -188,9 +227,10 @@ fn quantGroup16(sl: []const f32, global: f32, mse_steps: usize, dst_codes: []u8)
     var best_e: u8 = e0;
     if (mse_steps > 0 and e0 > 1) {
         var best_err: f32 = std.math.inf(f32);
-        const max_d = @min(mse_steps, @as(usize, e0 - 1));
-        for (0..max_d + 1) |d| {
-            const cand_e: u8 = e0 - @as(u8, @intCast(d));
+        const e_hi: u8 = if (e0 < 126) e0 + 1 else e0;
+        const e_lo: u8 = if (e0 > mse_steps + 1) e0 - @as(u8, @intCast(mse_steps)) else 1;
+        var cand_e: u8 = e_lo;
+        while (cand_e <= e_hi) : (cand_e += 1) {
             const eff = e4m3ToF32(cand_e) * global;
             if (eff == 0) continue;
             const inv = 1.0 / eff;
@@ -365,10 +405,16 @@ pub fn uploadAsRht4(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safeten
     const mse = mseSteps();
     if (is_hc) {
         if (!logged_hc.swap(true, .acq_rel))
-            std.log.info("flashnext(thor): TF_THOR_HC_RHT4=1 packing decoder HC projections to Block-64 RHT-NVFP4 (MSE={d}, 0.5625 B/p)", .{mse});
+            std.log.info("flashnext(thor): TF_THOR_HC_RHT4=1 packing decoder HC (down=rht4, up={s}, MSE={d}, 0.5625 B/p)", .{ if (hcUpEnabled()) "rht4" else "mxfp8", mse });
     } else {
         if (!logged_dense.swap(true, .acq_rel))
-            std.log.info("flashnext(thor): TF_THOR_DENSE_RHT4=1 packing dense projections (linear_attn/shared_expert, self_attn={s}, MSE={d}, 0.5625 B/p)", .{ if (selfAttnEnabled()) "on" else "mxfp8", mse });
+            std.log.info("flashnext(thor): TF_THOR_DENSE_RHT4=1 packing dense (lin_in=rht4, lin_out={s}, shared={s}, self_attn={s}, mtp={s}, MSE={d}, 0.5625 B/p)", .{
+                if (linOutEnabled()) "rht4" else "mxfp8",
+                if (sharedEnabled()) "rht4" else "mxfp8",
+                if (selfAttnEnabled()) "rht4" else "mxfp8",
+                if (mtpRht4Enabled()) "rht4" else "mxfp8",
+                mse,
+            });
     }
     const npad = cuda.nvfp4.padded(n);
     const codes = try a.alloc(u8, count / 2);
@@ -409,8 +455,44 @@ pub fn uploadAsRht4(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safeten
 // ---- Step 4A.0 exact quality simulator (TF_THOR_RHT4_SIM, default OFF) ----
 
 pub const SimFmt = enum { nvfp4_row, nvfp4_tensor, fp16_g16, fp16_g32, mxfp4 };
-pub const SimMask = enum { all, no_sa, no_hc, lin_sh, lin_only, hc_only, all_no_hcup, no_sa_no_hcup, all_no_sa_in };
-pub const SimCfg = struct { block: usize = 64, fmt: SimFmt = .nvfp4_row, mse: usize = 4, mask: SimMask = .no_sa };
+pub const SimMask = enum {
+    all,
+    no_sa,
+    no_hc,
+    lin_sh,
+    lin_only,
+    hc_only,
+    all_no_hcup,
+    no_sa_no_hcup,
+    all_no_sa_in,
+    drop_sh,
+    drop_hcdown,
+    drop_lin_out,
+    drop_lin_in,
+    lin_in_only,
+    drop_sh_hcup,
+    drop_sh_hcdown,
+    drop_sh_linout,
+    drop_L0_1,
+    drop_L38_39,
+    drop_ends_2,
+    drop_ends_4,
+    drop_lin_ab,
+    drop_hc_inj,
+    sh_only,
+    hcup_only,
+    hcdown_only,
+    lin_out_only,
+};
+pub const SimCfg = struct {
+    block: usize = 64,
+    fmt: SimFmt = .nvfp4_row,
+    mse: usize = 4,
+    mask: SimMask = .no_sa,
+    qmode: usize = 0, // 0=orig, 1=search e0+1..e0-12, 2=row-scale lattice opt + e0+1..e0-10
+    min_layer: usize = 0,
+    max_layer: usize = 99,
+};
 
 pub fn simConfig() ?SimCfg {
     const raw = std.c.getenv("TF_THOR_RHT4_SIM") orelse return null;
@@ -430,37 +512,112 @@ pub fn simConfig() ?SimCfg {
             cfg.fmt = std.meta.stringToEnum(SimFmt, v) orelse .nvfp4_row;
         } else if (std.mem.eql(u8, k, "MASK")) {
             cfg.mask = std.meta.stringToEnum(SimMask, v) orelse .no_sa;
+        } else if (std.mem.eql(u8, k, "Q")) {
+            cfg.qmode = std.fmt.parseInt(usize, v, 10) catch 0;
+        } else if (std.mem.eql(u8, k, "L0")) {
+            cfg.min_layer = std.fmt.parseInt(usize, v, 10) catch 0;
+        } else if (std.mem.eql(u8, k, "L1")) {
+            cfg.max_layer = std.fmt.parseInt(usize, v, 10) catch 99;
         }
     }
     return cfg;
 }
 
+pub fn parseLayerIdx(prefix: []const u8) ?usize {
+    const needle = ".layers.";
+    const pos = std.mem.indexOf(u8, prefix, needle) orelse return null;
+    const rest = prefix[pos + needle.len ..];
+    const dot = std.mem.indexOfScalar(u8, rest, '.') orelse rest.len;
+    return std.fmt.parseInt(usize, rest[0..dot], 10) catch null;
+}
+
+fn layerAllowed(cfg: SimCfg, prefix: []const u8) bool {
+    const li = parseLayerIdx(prefix) orelse return true;
+    if (li < cfg.min_layer or li > cfg.max_layer) return false;
+    return switch (cfg.mask) {
+        .drop_L0_1 => li >= 2,
+        .drop_L38_39 => li <= 37,
+        .drop_ends_2 => li >= 2 and li <= 37,
+        .drop_ends_4 => li >= 4 and li <= 35,
+        else => true,
+    };
+}
+
 pub fn simMatchesDense(cfg: SimCfg, prefix: []const u8) bool {
+    if (!layerAllowed(cfg, prefix)) return false;
     const is_lin = std.mem.indexOf(u8, prefix, ".linear_attn") != null;
+    const is_lin_out = is_lin and std.mem.indexOf(u8, prefix, ".out_proj") != null;
+    const is_lin_in = is_lin and !is_lin_out;
     const is_sa = std.mem.indexOf(u8, prefix, ".self_attn") != null;
     const is_sa_out = is_sa and std.mem.indexOf(u8, prefix, ".o_proj") != null;
     const is_sh = std.mem.indexOf(u8, prefix, ".mlp.shared_expert") != null;
     return switch (cfg.mask) {
         .all, .no_hc, .all_no_hcup => is_lin or is_sa or is_sh,
-        .no_sa, .lin_sh, .no_sa_no_hcup => is_lin or is_sh,
-        .lin_only => is_lin,
-        .hc_only => false,
+        .no_sa, .lin_sh, .no_sa_no_hcup, .drop_hcdown, .drop_L0_1, .drop_L38_39, .drop_ends_2, .drop_ends_4, .drop_lin_ab, .drop_hc_inj => is_lin or is_sh,
+        .drop_sh, .drop_sh_hcup, .drop_sh_hcdown, .lin_only => is_lin,
+        .drop_lin_out => is_lin_in or is_sh,
+        .drop_lin_in => is_lin_out or is_sh,
+        .lin_in_only, .drop_sh_linout => is_lin_in,
+        .lin_out_only => is_lin_out,
+        .sh_only => is_sh,
+        .hc_only, .hcup_only, .hcdown_only => false,
         .all_no_sa_in => is_lin or is_sa_out or is_sh,
     };
 }
 
-pub fn simMatchesHc(cfg: SimCfg, inject: bool, is_up: bool) bool {
-    if (!inject) return false;
+pub fn simMatchesHc(cfg: SimCfg, prefix: []const u8, inject: bool, is_up: bool) bool {
+    if (!inject or !layerAllowed(cfg, prefix)) return false;
     return switch (cfg.mask) {
-        .all, .no_sa, .hc_only, .all_no_sa_in => true,
-        .all_no_hcup, .no_sa_no_hcup => !is_up,
-        .no_hc, .lin_sh, .lin_only => false,
+        .all, .no_sa, .hc_only, .all_no_sa_in, .drop_sh, .drop_lin_out, .drop_lin_in, .drop_sh_linout, .drop_L0_1, .drop_L38_39, .drop_ends_2, .drop_ends_4, .drop_lin_ab, .drop_hc_inj => true,
+        .all_no_hcup, .no_sa_no_hcup, .drop_sh_hcup, .hcdown_only => !is_up,
+        .drop_hcdown, .drop_sh_hcdown, .hcup_only => is_up,
+        .no_hc, .lin_sh, .lin_only, .lin_in_only, .sh_only, .lin_out_only => false,
     };
 }
 
-fn quantDequantBlockNvfp4(sl: []f32, global: f32, mse_steps: usize) void {
+fn quantGroup16Ext(sl: []const f32, global: f32, mse_down: usize, try_up: bool, dst_codes: []u8, err_out: ?*f32) u8 {
+    var gmax: f32 = 0;
+    for (sl) |v| gmax = @max(gmax, @abs(v));
+    if (gmax == 0 or global == 0 or !std.math.isFinite(gmax)) {
+        @memset(dst_codes, 0);
+        if (err_out) |eo| eo.* = 0;
+        return 0;
+    }
+    const e0 = f32ToE4m3(gmax / (6.0 * global));
+    var best_e: u8 = e0;
+    var best_err: f32 = std.math.inf(f32);
+    const e_hi: u8 = if (try_up and e0 < 126) e0 + 1 else e0;
+    const e_lo: u8 = if (e0 > mse_down + 1) e0 - @as(u8, @intCast(mse_down)) else 1;
+    var cand_e: u8 = e_lo;
+    while (cand_e <= e_hi) : (cand_e += 1) {
+        const eff = e4m3ToF32(cand_e) * global;
+        if (eff == 0) continue;
+        const inv = 1.0 / eff;
+        var err: f32 = 0;
+        for (sl) |v| {
+            const q = e2m1_lut[f32ToE2m1(v * inv)] * eff;
+            const diff = v - q;
+            err += diff * diff;
+        }
+        if (err < best_err) {
+            best_err = err;
+            best_e = cand_e;
+        }
+    }
+    const eff = e4m3ToF32(best_e) * global;
+    const inv: f32 = if (eff > 0) 1.0 / eff else 0.0;
+    for (0..8) |j| {
+        const lo = f32ToE2m1(sl[2 * j] * inv);
+        const hi = f32ToE2m1(sl[2 * j + 1] * inv);
+        dst_codes[j] = (lo & 0xF) | ((hi & 0xF) << 4);
+    }
+    if (err_out) |eo| eo.* = best_err;
+    return best_e;
+}
+
+fn quantDequantBlockNvfp4(sl: []f32, global: f32, mse_steps: usize, try_up: bool) void {
     var dst: [8]u8 = undefined;
-    const best_e = quantGroup16(sl, global, mse_steps, &dst);
+    const best_e = quantGroup16Ext(sl, global, mse_steps, try_up, &dst, null);
     const eff = e4m3ToF32(best_e) * global;
     for (0..8) |j| {
         sl[2 * j] = e2m1_lut[dst[j] & 0xF] * eff;
@@ -474,22 +631,50 @@ const SimWork = struct {
     k: usize,
     r0: usize,
     r1: usize,
+    skip_tail_from: usize,
     cfg: SimCfg,
 
     fn run(w: *const SimWork) void {
         var row_buf: [8192]f32 = undefined;
         const row = row_buf[0..w.k];
+        const alphas = [_]f32{ 1.00, 1.02, 1.04, 1.06, 1.08, 1.10, 1.12, 0.96, 0.92, 0.88 };
         for (w.r0..w.r1) |r| {
             const src_row = w.src[r * w.k * 2 ..][0 .. w.k * 2];
+            const dst_row = w.dst[r * w.k * 2 ..][0 .. w.k * 2];
+            if (r >= w.skip_tail_from) {
+                @memcpy(dst_row, src_row);
+                continue;
+            }
             for (0..w.k) |c| row[c] = bf16ToF32(src_row, c);
             forwardRht(row, w.cfg.block);
             var rmax: f32 = 0;
             for (row) |v| rmax = @max(rmax, @abs(v));
-            const g: f32 = if (rmax > 0) rmax / (448.0 * 6.0) else 1.0;
+            var g: f32 = if (rmax > 0) rmax / (448.0 * 6.0) else 1.0;
+            const try_up = w.cfg.qmode >= 1;
+            const mse_down: usize = if (w.cfg.qmode >= 1) @max(w.cfg.mse, 10) else w.cfg.mse;
+            if (w.cfg.qmode >= 2 and rmax > 0) {
+                var best_g = g;
+                var best_tot: f64 = std.math.inf(f64);
+                var tmp_dst: [8]u8 = undefined;
+                for (alphas) |a| {
+                    const cg = g * a;
+                    var tot: f64 = 0;
+                    var off: usize = 0;
+                    while (off < w.k) : (off += 16) {
+                        var ge: f32 = 0;
+                        _ = quantGroup16Ext(row[off..][0..16], cg, mse_down, true, &tmp_dst, &ge);
+                        tot += @as(f64, ge);
+                    }
+                    if (tot < best_tot) {
+                        best_tot = tot;
+                        best_g = cg;
+                    }
+                }
+                g = best_g;
+            }
             var off: usize = 0;
-            while (off < w.k) : (off += 16) quantDequantBlockNvfp4(row[off..][0..16], g, w.cfg.mse);
+            while (off < w.k) : (off += 16) quantDequantBlockNvfp4(row[off..][0..16], g, mse_down, try_up);
             inverseRht(row, w.cfg.block);
-            const dst_row = w.dst[r * w.k * 2 ..][0 .. w.k * 2];
             for (0..w.k) |c| std.mem.writeInt(u16, dst_row[c * 2 ..][0..2], core.bf16_round.bits(row[c]), .little);
         }
     }
@@ -503,13 +688,16 @@ pub fn uploadSimBf16(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safete
     const count = try std.math.mul(usize, n, k);
     if (t.bytes.len != try std.math.mul(usize, count, 2)) return error.UnexpectedTensor;
     if (!logged_sim.swap(true, .acq_rel)) {
-        std.log.info("flashnext(thor): TF_THOR_RHT4_SIM active (B={d}, FMT={s}, MSE={d}, MASK={s})", .{ cfg.block, @tagName(cfg.fmt), cfg.mse, @tagName(cfg.mask) });
+        std.log.info("flashnext(thor): TF_THOR_RHT4_SIM active (B={d}, FMT={s}, MSE={d}, Q={d}, MASK={s}, L={d}..{d})", .{ cfg.block, @tagName(cfg.fmt), cfg.mse, cfg.qmode, @tagName(cfg.mask), cfg.min_layer, cfg.max_layer });
     }
+    var skip_tail: usize = n;
+    if (cfg.mask == .drop_lin_ab and n == 12352 and k == 2048) skip_tail = n - 64;
+    if (cfg.mask == .drop_hc_inj and n == 260 and k == 8192) skip_tail = 256;
     const dst = try a.alloc(u8, t.bytes.len);
     defer a.free(dst);
     const n_threads: usize = if (n * k >= 65_536) @min(@as(usize, 12), n) else 1;
     if (n_threads <= 1) {
-        const w: SimWork = .{ .src = t.bytes, .dst = dst, .k = k, .r0 = 0, .r1 = n, .cfg = cfg };
+        const w: SimWork = .{ .src = t.bytes, .dst = dst, .k = k, .r0 = 0, .r1 = n, .skip_tail_from = skip_tail, .cfg = cfg };
         w.run();
     } else {
         const per = (n + n_threads - 1) / n_threads;
@@ -518,7 +706,7 @@ pub fn uploadSimBf16(a: std.mem.Allocator, d: *const cuda.Driver, t: core.safete
         for (0..n_threads) |ti| {
             const r0 = @min(n, ti * per);
             const r1 = @min(n, (ti + 1) * per);
-            works[ti] = .{ .src = t.bytes, .dst = dst, .k = k, .r0 = r0, .r1 = r1, .cfg = cfg };
+            works[ti] = .{ .src = t.bytes, .dst = dst, .k = k, .r0 = r0, .r1 = r1, .skip_tail_from = skip_tail, .cfg = cfg };
             handles[ti] = if (r0 < r1) (std.Thread.spawn(.{}, SimWork.run, .{&works[ti]}) catch blk: {
                 works[ti].run();
                 break :blk null;

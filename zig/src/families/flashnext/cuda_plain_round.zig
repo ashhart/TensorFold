@@ -192,16 +192,16 @@ test "chooseHeadK: greedy, matching top_k, mixed and masked" {
     const S = lanes.Stream;
     var s_g = try S.init(std.testing.allocator, .{ .id = "g", .prompt = &.{1}, .max_new = 4 });
     defer s_g.deinit(std.testing.allocator);
-    var s_k20 = try S.init(std.testing.allocator, .{ .id = "k20", .prompt = &.{1}, .max_new = 4, .sampling = .{ .temperature = 0.7, .top_k = 20 } });
+    var s_k20 = try S.init(std.testing.allocator, .{ .id = "k20", .prompt = &.{1}, .max_new = 4, .sampling = .{ .temperature = 0.7, .top_k = 20, .seed = 1 } });
     defer s_k20.deinit(std.testing.allocator);
-    var s_k40 = try S.init(std.testing.allocator, .{ .id = "k40", .prompt = &.{1}, .max_new = 4, .sampling = .{ .temperature = 0.7, .top_k = 40 } });
+    var s_k40 = try S.init(std.testing.allocator, .{ .id = "k40", .prompt = &.{1}, .max_new = 4, .sampling = .{ .temperature = 0.7, .top_k = 40, .seed = 1 } });
     defer s_k40.deinit(std.testing.allocator);
     const mask = [_]u32{1};
     const wins = [_]be.Window{
-        .{ .stream = &s_g, .pending = 1, .tokens = &.{}, .positions = &.{1} },
-        .{ .stream = &s_k20, .pending = 1, .tokens = &.{}, .positions = &.{1} },
-        .{ .stream = &s_k40, .pending = 1, .tokens = &.{}, .positions = &.{1} },
-        .{ .stream = &s_g, .pending = 1, .tokens = &.{}, .positions = &.{1}, .masks = &mask },
+        .{ .stream = &s_g, .pending = 1, .tokens = &.{}, .positions = &.{1}, .held = 0, .parents = &.{} },
+        .{ .stream = &s_k20, .pending = 1, .tokens = &.{}, .positions = &.{1}, .held = 0, .parents = &.{} },
+        .{ .stream = &s_k40, .pending = 1, .tokens = &.{}, .positions = &.{1}, .held = 0, .parents = &.{} },
+        .{ .stream = &s_g, .pending = 1, .tokens = &.{}, .positions = &.{1}, .held = 0, .parents = &.{}, .masks = &mask },
     };
     try std.testing.expectEqual(@as(u8, 1), chooseHeadK(&wins, &.{0}, false));
     try std.testing.expectEqual(@as(u8, 0), chooseHeadK(&wins, &.{1}, false));

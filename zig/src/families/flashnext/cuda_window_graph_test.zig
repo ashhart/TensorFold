@@ -366,7 +366,7 @@ fn sharedKey(lanes: []const parts.Lane) wg.SharedKey {
     var s: parts.Scratch = undefined;
     s.h = 0x3000;
     s.cap = 64;
-    return .init(lanes, &s, 0x5000, 0x4000, 0x6000, false);
+    return .init(lanes, &s, 0x5000, 0x4000, 0x6000, false, 0);
 }
 
 test "shared window keys: any lane's layer at a new address is a new key on the same slot; equal tables equal keys" {

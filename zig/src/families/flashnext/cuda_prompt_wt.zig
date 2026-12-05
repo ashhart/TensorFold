@@ -556,11 +556,12 @@ fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, pref
     }
     const mx_hc = (inject and mx.hcEnabled()) or (mx.mtpMxfp8Enabled() and std.mem.indexOf(u8, prefix, ".mtp.hyper_connection_mixer") != null);
     const rht4 = @import("cuda_bf16_rht4.zig");
-    const rht4_hc = rht4.shouldQuantizeHc(prefix, inject);
+    const rht4_hc_down = rht4.shouldQuantizeHc(prefix, inject, false);
+    const rht4_hc_up = rht4.shouldQuantizeHc(prefix, inject, true);
     const down_t: core.safetensors.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wide, 1, 1, 1 }, .bytes = data };
     var dq = if (rht4.simConfig()) |sc|
-        (if (rht4.simMatchesHc(sc, inject, false)) try rht4.uploadSimBf16(gpa, driver, down_t, sc) else try mx.uploadOrDense(gpa, driver, down_t, mx_hc, true))
-    else if (rht4_hc)
+        (if (rht4.simMatchesHc(sc, prefix, inject, false)) try rht4.uploadSimBf16(gpa, driver, down_t, sc) else try mx.uploadOrDense(gpa, driver, down_t, mx_hc, true))
+    else if (rht4_hc_down)
         try rht4.uploadAsRht4(gpa, driver, down_t, true)
     else
         try mx.uploadOrDense(gpa, driver, down_t, mx_hc, true);
@@ -568,8 +569,8 @@ fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, pref
     const up = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up.weight", .{prefix}));
     if (!up.is(.bf16, &.{ wide, low })) return error.UnexpectedTensor;
     var uq = if (rht4.simConfig()) |sc|
-        (if (rht4.simMatchesHc(sc, inject, true)) try rht4.uploadSimBf16(gpa, driver, up, sc) else try mx.uploadOrDense(gpa, driver, up, mx_hc, true))
-    else if (rht4_hc)
+        (if (rht4.simMatchesHc(sc, prefix, inject, true)) try rht4.uploadSimBf16(gpa, driver, up, sc) else try mx.uploadOrDense(gpa, driver, up, mx_hc, true))
+    else if (rht4_hc_up)
         try rht4.uploadAsRht4(gpa, driver, up, true)
     else
         try mx.uploadOrDense(gpa, driver, up, mx_hc, true);
