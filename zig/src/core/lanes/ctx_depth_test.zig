@@ -520,3 +520,44 @@ test "lone_costs seedCopies: always tags state.ms_bucket from stream context" {
     try lone_costs.seedCopies(a, kept_no_ms, &s2);
     try t.expectEqual(@as(u8, 3), s2.depth.?.ms_bucket);
 }
+
+test "ctx mixed round: averaged position pricing grants no deeper draft than either stream alone" {
+    const positions = [_]u64{ 4096, 131072 };
+    const short = ctx.of(positions[0]);
+    const long = ctx.of(positions[1]);
+    const mixed = ctx.of((positions[0] + positions[1]) / 2);
+    try t.expectEqual(@as(u8, 3), mixed);
+    try t.expect(mixed != (short + long) / 2);
+    var table: Table = .{};
+    defer table.deinit(a);
+    for (1..25) |width| try table.put(a, @intCast(width), 20.0);
+    const prior = [_]f64{ 0.7, 0.7, 0.7, 0.7 };
+    var rule: depth.Rule = .{ .gpa = a, .prior = &prior, .most_drafts = 4, .family_costs = &table, .shared_costs = &table, .mtp_step_ms = 0, .plain_guard = true, .node_probabilities = false, .batch_rows = 24 };
+    defer rule.deinit();
+    for (0..8) |_| {
+        try rule.observeSharedAt(2, 2, 2, 22.0, false, 0, true, false);
+        try rule.observeSharedAt(2, 2, 10, 26.0, false, 0, false, false);
+        try rule.observeSharedAt(2, mixed, 2, 22.0, false, 0, true, false);
+        try rule.observeSharedAt(2, mixed, 10, 118.0, false, 0, false, false);
+    }
+    var states: [4]?depth.State = @splat(null);
+    defer for (&states) |*state| if (state.*) |*value| value.deinit(a);
+    var whos: [4]depth.Who = undefined;
+    for (&whos, 0..) |*who, i| who.* = .{ .state = &states[i], .draft_room = 64, .finished = false, .forced = false, .ctx_pos = positions[i % 2], .ctx_bucket = ctx.of(positions[i % 2]) };
+    try t.expectEqual(mixed, ctx.ofWhos(whos[2..]));
+    var unused: u8 = 0;
+    const probe: depth.Probe = .{ .ptr = &unused, .copy = noCopy };
+    for (0..5) |drafts| {
+        try rule.observeCost(@intCast(drafts), 20.0 + @as(f64, @floatFromInt(drafts)), false, whos[0]);
+        try rule.observeCost(@intCast(drafts), 20.0 + 12.0 * @as(f64, @floatFromInt(drafts)), false, whos[1]);
+    }
+    const alone = [_]i64{ try rule.depth(whos[0]), try rule.depth(whos[1]) };
+    var together: [2]i64 = undefined;
+    try rule.budgets(whos[2..], probe, false, &together);
+    try t.expectEqual(@as(i64, 4), alone[0]);
+    try t.expectEqual(@as(i64, 1), alone[1]);
+    for (together) |draft| {
+        try t.expect(draft <= alone[0] and draft <= alone[1]);
+        try t.expectEqual(@as(i64, 0), draft);
+    }
+}
