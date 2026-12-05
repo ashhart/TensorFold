@@ -8,8 +8,14 @@ const seq_parts = @import("cuda_seq_parts.zig");
 // Virtual device addresses; the callbacks never open CUDA or touch device memory (restore_test's Device).
 var next: u64 = 0x100000;
 var fills: usize = 0;
+var alloc_budget: ?usize = null; // allocations left before cuMemAlloc fails; null: never fails
 
 fn alloc(out: *u64, n: usize) callconv(.c) c_int {
+    if (alloc_budget) |*left| {
+        // NOT_READY fails the call without the error log line, which the test runner counts as a failure
+        if (left.* == 0) return cuda.abi.error_not_ready;
+        left.* -= 1;
+    }
     out.* = next;
     next += n + 256;
     return 0;
@@ -197,4 +203,35 @@ test "carved planes: the owner gives them back once; a second give changes nothi
     try std.testing.expectEqual(held, carve.freeBytes());
     next_owner.give();
     try std.testing.expectEqual(carve.bytes(), carve.freeBytes());
+}
+
+test "carved planes: a failed buffer after take gives every carved plane back" {
+    const a = std.testing.allocator;
+    var d = driver();
+    var stream: cuda.Stream = .{ .d = &d, .handle = null };
+    var engine: prompt.Engine = undefined;
+    engine.gpa = a;
+    engine.driver = &d;
+    engine.stream = &stream;
+    engine.eos = 7;
+    engine.chunk = 16;
+    engine.round_graph = .{};
+    engine.heads = .full;
+    // a carveout too small for every layer's plane: the rest must be allocated, and that is what fails
+    const host = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), 8 << 20);
+    defer a.free(host);
+    var carve = carveout(&d, host, 8 << 20);
+    const plan = carve_mod.Plan.of(&carve, 2048, engine.heads);
+    try std.testing.expect(plan.n[0] > 0 and plan.n[0] < 12);
+    engine.carve = plan;
+    var block = try cuda.DeviceBuffer.alloc(&d, seq_parts.seqPartsBytes(engine.heads));
+    defer block.free();
+    alloc_budget = 0; // every device allocation from here fails, so the first uncarved plane fails the cache
+    defer alloc_budget = null;
+    if (seq_parts.newSeqIn(&engine, 512, block)) |*seq| {
+        var s = seq.*;
+        s.deinit(a);
+        return error.TestUnexpectedResult;
+    } else |_| {}
+    try std.testing.expectEqual(carve.bytes(), carve.freeBytes()); // nothing stays out of the carveout
 }
