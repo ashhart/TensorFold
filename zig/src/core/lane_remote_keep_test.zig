@@ -62,6 +62,22 @@ test "kept remote states: an exact keep hides the remote copy, and a remote keep
     try t.expectEqual(@as(u64, 2), store.counts.kept);
 }
 
+test "kept remote states: an exact keep under another salt leaves that salt's remote copy" {
+    var none: u8 = 0;
+    var store = pc.Store.init(t.allocator, .{ .ptr = &none, .vtable = &.{ .bytes = Kept.bytes, .save = Kept.save, .restore = Kept.restore, .drop = Kept.drop } }, .{ .min_prompt = 0 }, 1 << 20);
+    defer store.deinit();
+    store.salt = 1;
+    store.keep_remote = true;
+    try t.expect(store.keep(&six, 4, null, &.{}, &.{}));
+    store.keep_remote = false;
+    store.salt = 2;
+    try t.expect(store.keep(&six, 4, null, &.{}, &.{})); // salt 2's own copy: it serves none of salt 1's lookups
+    try t.expect(!store.find(&six, &.{}, &.{}).?.remote);
+    store.salt = 1;
+    const kept = store.find(&six, &.{}, &.{}) orelse return error.RemoteCopyRetired;
+    try t.expect(kept.remote and !kept.expired);
+}
+
 test "remote prefix kept: a warm pass resuming a kept remote state keeps its end remote and off disk, and the next turn is remote" {
     var buf: [64]u8 = undefined;
     const root = try std.fmt.bufPrint(&buf, "/tmp/tf-remote-warm-{d}", .{platform.c.getpid()});
