@@ -171,6 +171,7 @@ pub const Sets = struct {
         const sparse_rows = try @import("contract_sparse_rows.zig").Set.init(gpu, s, a, list);
         errdefer sparse_rows.deinit();
         const flashnext_exl3 = try @import("contract_flashnext_exl3.zig").Set.init(gpu, s, a, list);
+        errdefer flashnext_exl3.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
