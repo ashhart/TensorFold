@@ -20,3 +20,19 @@ zig-out/bin/tf-xpu-tfq6-check "$ULTRA_DIR" "$PRO_DIR" "$BALANCED_DIR" "$COMPACT_
 ```
 
 `pack-geometry.json` records the five pinned revisions and the number of 128-row blocks at each stored rate. The kernel arguments take their rate parameters from the canonical TFQ6 table.
+
+## Ultra serving qualification
+
+For a fresh 512-token XPU server with four request slots, the greedy fixture compares the release chat reply
+and five distinct completion prompts with the independent Vulkan Ultra engine at `2a55485618e2`. Each
+completion is repeated to check exact cache reuse. The four-stream repeat must show a positive interval
+with all requests decoding together. The receipt includes per-request token hashes, cold and resumed
+TTFT, token rates and overlap.
+
+```sh
+python3 tools/bench_qwen4_tfq_ultra.py http://127.0.0.1:8080 b70-ultra --output ultra-tp1.json
+```
+
+Restart the server for each rank count to clear its prefix cache. The program exits unsuccessfully when
+a stream differs from the reference, misses its expected cache state or fails to overlap on the four-stream
+repeat. The fixture records the checkpoint revision, input-token hashes and exact generated IDs.
