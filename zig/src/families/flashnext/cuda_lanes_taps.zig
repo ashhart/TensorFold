@@ -4,6 +4,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const wt = @import("cuda_prompt_wt.zig");
+const prompt = @import("cuda_prompt.zig");
 const taps = @import("cuda_batch_taps.zig");
 const be = lanes.backend;
 
@@ -103,13 +104,100 @@ pub fn openDrafter(comptime Cuda: type) fn (std.mem.Allocator, std.Io, *anyopaqu
             if (own.ranks != null or own.head == null) return error.FlashNextDrafterNeedsOneRankAndHead;
             const opened = try @import("cuda_dflash.zig").open(gpa, io, own.engine, own.stream, &own.glue, ringRows(own.engine.chunk), dir, bits);
             errdefer opened.close(opened.ctx);
-            // the depth rule prices a window by its rows: one row and eight timed here, the rest on their line
-            const one = try windowMs(own, io, 1);
-            const eight = try windowMs(own, io, 8);
-            @import("cuda_dflash.zig").setCosts(opened.ctx, one, @max(0, eight - one) / 7.0);
+            // Thor: time the actual Head2 + graphed window curve across 1..32 rows (TF_THOR_DFLASH_COST_CAL=0: legacy 1/8 line).
+            if (own.engine.batch_k.thor != null and thorCostCalEnabled()) {
+                try calibrateThorCosts(own, io, opened.ctx);
+            } else {
+                // the depth rule prices a window by its rows: one row and eight timed here, the rest on their line
+                const one = try windowMs(own, io, 1);
+                const eight = try windowMs(own, io, 8);
+                @import("cuda_dflash.zig").setCosts(opened.ctx, one, @max(0, eight - one) / 7.0);
+            }
             return opened;
         }
     }.open;
+}
+
+fn thorCostCalEnabled() bool {
+    const raw = std.c.getenv("TF_THOR_DFLASH_COST_CAL") orelse return true;
+    return !std.mem.eql(u8, std.mem.span(raw), "0");
+}
+
+fn calibrateThorCosts(own: anytype, io: std.Io, ctx: *anyopaque) !void {
+    defer own.engine.graphs.clear(own.gpa);
+    const dflash = @import("cuda_dflash.zig");
+    const head_k: u8 = if (own.engine.head2 != null) 1 else 0;
+    // Warm up GPU clocks and JIT caches before timing width 1.
+    _ = try windowMsHead2(own, io, 1, head_k);
+    const solo_widths = [_]u32{ 1, 2, 4, 8, 12, 16 };
+    var points: [9]dflash.CostPoint = undefined;
+    var n: usize = 0;
+    var solo_16: f64 = 0;
+    for (solo_widths) |w| {
+        const ms = try windowMsHead2(own, io, w, head_k);
+        const floor = if (n > 0) points[n - 1].ms + 0.05 * @as(f64, @floatFromInt(w - points[n - 1].width)) else ms;
+        const clamped = @max(floor, ms);
+        points[n] = .{ .width = w, .ms = clamped };
+        n += 1;
+        if (w == 16) solo_16 = clamped;
+    }
+    const sh_16 = try sharedWindowMs(own, io, 16, head_k);
+    for ([_]u32{ 20, 24, 32 }) |w| {
+        const sh_ms = try sharedWindowMs(own, io, w, head_k);
+        const floor = points[n - 1].ms + 0.05 * @as(f64, @floatFromInt(w - points[n - 1].width));
+        const ms = @max(floor, solo_16 + @max(0.0, sh_ms - sh_16));
+        points[n] = .{ .width = w, .ms = ms };
+        n += 1;
+    }
+    dflash.setCostsTable(ctx, points[0..n]);
+}
+
+/// Graphed + Head2 solo pass of `rows` rows (1..16); iter 0 captures the graph, min of iters 1..3 returned.
+fn windowMsHead2(own: anytype, io: std.Io, rows: usize, head_k: u8) !f64 {
+    var seq = try own.engine.newSeq(128);
+    defer seq.deinit(own.gpa);
+    var ids: [16]u32 = undefined;
+    for (&ids, 0..) |*id, i| id.* = @intCast(1000 + i * 97);
+    const hooks: prompt.batch.Hooks = .{ .logits = .all, .logits_out = own.logits.ptr, .host_logits = false, .head_k = head_k };
+    var best: f64 = std.math.inf(f64);
+    for (0..4) |it| {
+        try own.stream.synchronize();
+        const t0 = std.Io.Clock.awake.now(io);
+        try own.engine.forward(@TypeOf(own.tri()), own.tri(), &seq, ids[0..rows], hooks);
+        try own.stream.synchronize();
+        const ms = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+        if (it > 0) best = @min(best, ms);
+    }
+    return best;
+}
+
+/// Graphed + Head2 4-stream shared verify pass of `rows` total rows (multiple of 4, <= 32).
+fn sharedWindowMs(own: anytype, io: std.Io, rows: usize, head_k: u8) !f64 {
+    const per = rows / 4;
+    var seqs: [4]prompt.Seq = undefined;
+    var made: usize = 0;
+    errdefer for (seqs[0..made]) |*s| s.deinit(own.gpa);
+    for (&seqs) |*s| {
+        s.* = try own.engine.newSeq(64);
+        made += 1;
+    }
+    defer for (&seqs) |*s| s.deinit(own.gpa);
+    var ids: [32]u32 = undefined;
+    for (&ids, 0..) |*id, i| id.* = @intCast(1000 + i * 97);
+    var wins: [4]prompt.Engine.Window = undefined;
+    for (&wins, &seqs, 0..) |*w, *s, i| {
+        w.* = .{ .seq = s, .ids = ids[i * per ..][0..per], .head_k = head_k };
+    }
+    var best: f64 = std.math.inf(f64);
+    for (0..4) |it| {
+        try own.stream.synchronize();
+        const t0 = std.Io.Clock.awake.now(io);
+        try own.engine.windows(@TypeOf(own.tri()), own.tri(), &wins, own.logits.ptr);
+        try own.stream.synchronize();
+        const ms = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+        if (it > 0) best = @min(best, ms);
+    }
+    return best;
 }
 
 /// The quickest of three passes of `rows` rows on a scratch sequence, in ms.

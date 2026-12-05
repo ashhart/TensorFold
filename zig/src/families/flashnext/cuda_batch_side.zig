@@ -54,7 +54,7 @@ pub fn down(pass: anytype, st: cuda.Stream, input: u64, native: anytype, n: usiz
     const w = native.shared[2].native.?;
     if (@import("cuda_thor_pass.zig").wantsSharedDirect(pass, st, native.world, n)) {
         try pass.k.nativeMatmul(st, input, native.shared_width, n, w, s.shared_out, s.native_part, .f32);
-        pass.shared_direct = true;
+        if (comptime @hasField(@TypeOf(pass.*), "shared_direct")) pass.shared_direct = true;
         return;
     }
     if (w.n == dims and cuda.qmmf_shared.eligible(pass.k.native_lane, n, w, native.shared_width, s.slots * dims))

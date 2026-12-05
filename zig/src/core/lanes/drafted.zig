@@ -129,10 +129,10 @@ pub const Drafted = struct {
         if (d.tree_nodes > 0) {
             // the drafter grows its own trees, best first, and prices their nodes
             m.drafts = @min(d.tree_nodes, if (target.exact_width > 1) target.exact_width - 1 else 0);
-            if (d.shared_cap > 0) m.shared_mtp_cap = if (m.shared_mtp_cap > 0) @min(m.shared_mtp_cap, d.shared_cap) else d.shared_cap;
             m.draft_probabilities = x.drafter.vtable.chances != null;
             m.head_trees = false;
         }
+        if (d.shared_cap > 0) m.shared_mtp_cap = if (m.shared_mtp_cap > 0) @min(m.shared_mtp_cap, d.shared_cap) else d.shared_cap;
         m.limit_shared_drafts = (target.limit_shared_drafts or d.limit_shared_drafts) and
             !m.draft_probabilities and m.draft_confidence == null;
         if (d.copy_match > 0) m.copy_match = d.copy_match;

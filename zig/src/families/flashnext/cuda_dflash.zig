@@ -100,6 +100,7 @@ const Held = struct {
     gpa: std.mem.Allocator,
     host: *Host,
     draft: *Draft,
+    shared_cap: u32 = 0,
     stats: Stats = .{},
     table: lanes.drafter.Drafter.VTable = undefined,
     inner: lanes.drafter.Drafter = undefined,
@@ -111,7 +112,10 @@ const Held = struct {
         return of(p).inner.taps();
     }
     fn facts(p: *anyopaque) lanes.drafter.Facts {
-        return of(p).inner.facts();
+        const h = of(p);
+        var f = h.inner.facts();
+        if (h.shared_cap > 0) f.shared_cap = h.shared_cap;
+        return f;
     }
     fn openStream(p: *anyopaque, s: *lanes.Stream) anyerror!void {
         return of(p).inner.open(s);
@@ -201,6 +205,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
     errdefer drafter.deinit();
     drafter.chains = true; // the target's verify takes a chain's rows alone
     drafter.target_taps = ring_rows * drafter.c.n_taps * wt.dims * 2;
+    var shared_cap: u32 = 0;
     const thor = try attribute(d, .compute_capability_major) == 11 and try attribute(d, .compute_capability_minor) == 0;
     if (thor and drafter.c.kind == .dflash2) {
         const env = @import("sys").environment;
@@ -220,21 +225,57 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
             drafter.shortlist_n = clamped;
             drafter.shortlist_rate = true;
         }
-        std.log.info("flashnext(thor): DFlash2 shortlist={d} (rate={}), causal_trim={}, wide_verify={}, graphs={}, absorb_batch={}", .{ drafter.shortlist_n, drafter.shortlist_rate, drafter.causal_trim, host.affine.wide_verify, drafter.graphs.on, drafter.absorb_batch });
+        // Keep multi-stream causal DFlash2 inside the m16 verify + active_block=4 sweet spot and avoid graph shape thrashing.
+        const default_cap: u32 = if (drafter.causal_trim and drafter.c.block == 8) 3 else 0;
+        shared_cap = if (std.c.getenv("TF_THOR_DFLASH_SHARED_CAP")) |v| (std.fmt.parseInt(u32, std.mem.span(v), 10) catch default_cap) else default_cap;
+        std.log.info("flashnext(thor): DFlash2 shortlist={d} (rate={}), causal_trim={}, shared_cap={d}, wide_verify={}, graphs={}, absorb_batch={}", .{ drafter.shortlist_n, drafter.shortlist_rate, drafter.causal_trim, shared_cap, host.affine.wide_verify, drafter.graphs.on, drafter.absorb_batch });
     }
     const held = try gpa.create(Held);
-    held.* = .{ .gpa = gpa, .host = host, .draft = drafter };
+    held.* = .{ .gpa = gpa, .host = host, .draft = drafter, .shared_cap = shared_cap };
     std.log.info("flashnext: DFlash2 drafter, block {d}, {s} block attention, a hold level {d:.2} ms", .{ drafter.c.block, if (drafter.c.causal) "causal" else "whole", drafter.step_ms });
     held.inner = drafter.drafter();
     held.table = .{ .taps = Held.taps, .facts = Held.facts, .open = Held.openStream, .absorb = Held.absorb, .hold = Held.hold, .held = Held.held, .release = Held.release };
     return .{ .drafter = .{ .kind = "DFlash2", .ptr = held, .vtable = &held.table }, .ctx = held, .close = close, .reserve = reserve };
 }
 
+pub const CostPoint = struct { width: u32, ms: f64 };
+
 /// The target's window ms for the depth rule: `one` for a row and `row` for each more, up to two blocks of rows.
 pub fn setCosts(p: *anyopaque, one: f64, row: f64) void {
     const h: *Held = @ptrCast(@alignCast(p));
     for (1..2 * h.draft.c.block + 1) |rows| h.draft.setCost(@intCast(rows), one + row * @as(f64, @floatFromInt(rows - 1)));
     std.log.info("flashnext: a window of one row takes {d:.1} ms, {d:.2} ms a row more", .{ one, row });
+}
+
+/// Piecewise-linear window ms across 1..max_width from measured anchor points (must be sorted by width, starting at 1).
+pub fn setCostsTable(p: *anyopaque, points: []const CostPoint) void {
+    const h: *Held = @ptrCast(@alignCast(p));
+    if (points.len == 0) return;
+    const max_w = points[points.len - 1].width;
+    var seg: usize = 0;
+    var w: u32 = 1;
+    while (w <= max_w) : (w += 1) {
+        while (seg + 1 < points.len and points[seg + 1].width < w) seg += 1;
+        const ms = if (w <= points[0].width)
+            points[0].ms
+        else if (seg + 1 >= points.len)
+            points[points.len - 1].ms
+        else blk: {
+            const a = points[seg];
+            const b = points[seg + 1];
+            const span: f64 = @floatFromInt(b.width - a.width);
+            break :blk a.ms + (b.ms - a.ms) * @as(f64, @floatFromInt(w - a.width)) / span;
+        };
+        h.draft.setCost(w, ms);
+    }
+    std.log.info("flashnext(thor): Head2+graph window costs calibrated: 1:{d:.2}ms 4:{d:.2}ms 8:{d:.2}ms 16:{d:.2}ms {d}:{d:.2}ms", .{
+        costAt(points, 1), costAt(points, 4), costAt(points, 8), costAt(points, 16), max_w, points[points.len - 1].ms,
+    });
+}
+
+fn costAt(points: []const CostPoint, w: u32) f64 {
+    for (points) |pt| if (pt.width == w) return pt.ms;
+    return points[points.len - 1].ms;
 }
 
 fn reserve(p: *anyopaque, streams: u32) anyerror!void {
