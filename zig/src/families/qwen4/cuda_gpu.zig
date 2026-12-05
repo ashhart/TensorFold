@@ -34,6 +34,8 @@ pub fn Gpu(comptime C: type) type {
         gdn: ?Gdn = null,
         attention: ?Attention = null,
         lexical: ?Ple = null,
+        /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
+        ple_readahead: bool = true,
         rope: ?C.DeviceBuffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, images: Images, rounding: core.hc_pointwise.Rounding) !Self {

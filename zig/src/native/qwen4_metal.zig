@@ -35,6 +35,7 @@ const P = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
             var g = try G.load(a, b, c, problem, .hf);
             if (profileEvery()) |every| g.profile = .{ .every = every };
+            g.ple_readahead = pleReadahead();
             return g;
         }
     };
@@ -56,6 +57,10 @@ const P = struct {
     }
 };
 pub const Native = F.native_host.Host(P, Api, L);
+/// TF_PLE_READAHEAD: 0 keeps PLE rows' pages unadvised; the startup check refuses any text but 0 or 1.
+fn pleReadahead() bool {
+    return @import("sys").environment.read(bool, "TF_PLE_READAHEAD", true) catch true;
+}
 /// TF_QWEN4_PROFILE's decode tokens between log reports, or null (off); the Metal startup check refuses bad text.
 fn profileEvery() ?u64 {
     return F.profile.every(@import("sys").environment.read(u64, "TF_QWEN4_PROFILE", 0) catch return null);

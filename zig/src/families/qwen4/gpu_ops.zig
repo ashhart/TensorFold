@@ -271,27 +271,26 @@ pub fn Ops(comptime G: type) type {
             try o.note(layer, "ple", "residual", h);
             return h;
         }
+        /// One window's rows into `embedding`, written once; ple_readahead (TF_PLE_READAHEAD) advises their pages first.
         fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
             const c = o.model.c;
-            const heads = (c.ngram - 1) * c.ngram_heads;
-            const width = c.ple_dim / heads;
-            const ids = try o.host.alloc(usize, heads);
-            defer o.host.free(ids);
-            const tail = try o.host.alloc(u32, c.ngram - 1);
-            defer o.host.free(tail);
-            @memset(tail, @intCast(c.ple_eos));
-            const kept = @min(tail.len, history.len);
-            @memcpy(tail[tail.len - kept ..], history[history.len - kept ..]);
-            const row = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, c.ple_dim));
-            defer o.host.free(row);
-            for (tokens, 0..) |token, r| {
-                try w.policy.step(tail, token, ids);
-                for (ids, 0..) |id, j| {
-                    try o.model.weights.lookup(w.table, id, row[r * c.ple_dim + j * width ..][0..width], o.problem);
-                }
-            }
-            try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(row));
+            const width = c.ple_dim / ((c.ngram - 1) * c.ngram_heads);
+            const segment = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, c.ple_dim));
+            defer o.host.free(segment);
+            const sink: Staged = .{ .segment = segment, .dim = c.ple_dim, .width = width };
+            const ahead = @hasField(G, "ple_readahead") and o.gpu.ple_readahead;
+            try @import("ple_rows.zig").stage(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
+            try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(segment));
         }
+        /// Copies each (token, head) row into the window's host segment; lexicalRows writes the segment once.
+        const Staged = struct {
+            segment: []u16,
+            dim: usize,
+            width: usize,
+            pub fn put(s: Staged, r: usize, j: usize, row: []const u16) !void {
+                @memcpy(s.segment[r * s.dim + j * s.width ..][0..s.width], row);
+            }
+        };
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
             const y = try o.project(o.model.head, x);
