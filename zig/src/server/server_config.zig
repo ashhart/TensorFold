@@ -98,4 +98,9 @@ pub const Config = struct {
     environ: ?*const std.process.Environ.Map = null,
     /// TENSORFOLD_TOOL_ID_KEY_FILE's key (tool_id_key.zig), which `Server.init` takes and zeroes; null: a random key.
     tool_id_key: ?*@import("ids.zig").Key = null,
+    /// The bounded async video store: retained artifact bytes, finished-job TTL and queue depth.
+    video_store_mib: u64 = 512,
+    video_ttl_seconds: u64 = 3600,
+    video_max_jobs: u32 = 32,
+    video_queue_depth: u32 = 4,
 };
