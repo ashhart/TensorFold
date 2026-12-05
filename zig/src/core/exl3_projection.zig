@@ -243,6 +243,8 @@ pub const row_groups = [_]RowGroup{ .{ .rp = 1, .q = 2 }, .{ .rp = 1, .q = 4 }, 
 pub fn rowsGroup(count: usize) usize {
     return std.math.log2_int_ceil(usize, count) - 1;
 }
+
+/// The projection kernels' constant args; public so device tests can launch route32 directly.
 pub const Args = extern struct {
     k: u32,
     n: u32,
@@ -503,7 +505,7 @@ test "invalid and overflowing extents fail before storage arithmetic can wrap" {
 }
 test {
     _ = decoder;
-    _ = @import("exl3_rect_test.zig");
+    _ = @import("exl3_stages_test.zig");
     _ = row_ref;
 }
 
