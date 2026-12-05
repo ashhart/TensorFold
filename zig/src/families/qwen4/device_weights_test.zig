@@ -167,3 +167,27 @@ test "Qwen4 placement: original F32 convolution and norm storage survive exact p
     const prepared = std.mem.bytesAsSlice(f32, model.layers[0].attention.norm.buffer);
     for (raw, prepared) |v, actual| try std.testing.expectEqual(@as(f32, 1) + v, actual);
 }
+
+test "Qwen4 placement: rowBytes names the stored bytes lookup reads, and nothing past the table" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var problem: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &problem);
+    defer c.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture.writeNonzero(tmp, mem, &c);
+    var reader = try Reader.open(a, std.testing.io, try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path}), &c, &problem);
+    defer reader.close();
+    var backend: Recording = .{};
+    var weights = try Placed(Recording).open(a, &backend, &reader, &c, std.math.maxInt(u64), &problem);
+    defer weights.close() catch {};
+    var rows: [2][16]u16 = undefined;
+    for (&rows, 3..) |*row, id| {
+        try weights.lookup("model.embed_tokens", id, row, &problem);
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(row), (try weights.rowBytes("model.embed_tokens", id, row.len, &problem)).?);
+    }
+    try std.testing.expect(!std.mem.eql(u16, &rows[0], &rows[1])); // the fixture's rows differ, so a wrong row is seen
+    try std.testing.expect((try weights.rowBytes("model.embed_tokens", 32, 16, &problem)) == null);
+}
