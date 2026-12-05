@@ -81,6 +81,12 @@ pub fn main(init: std.process.Init) !u8 {
     for (&merges, std.enums.values(merge_k.Variant)) |*x, v| x.* = try merge_k.Merge.init(a, &dev, v);
     defer for (&merges) |*x| x.deinit();
     for (&merges) |*x| try kernels.append(a, x.kernel());
+    var selector = try @import("contract_qsa_select.zig").Selector.init(a, &dev, false);
+    defer selector.deinit();
+    try kernels.append(a, selector.kernel());
+    var selector_control = try @import("contract_qsa_select.zig").Selector.init(a, &dev, true);
+    defer selector_control.deinit();
+    try kernels.append(a, selector_control.kernel());
     var columns = try flashnext_partials.Columns.init(a, &dev, false);
     defer columns.deinit();
     try kernels.append(a, columns.kernel());
