@@ -215,8 +215,8 @@ fn freeRun(a: std.mem.Allocator, r: Run) void {
     a.free(r.greedy);
 }
 
-/// `exact`: the same bytes and greedy ids (deep chunks against the batched pass), else the same real-margin top-1.
-fn compare(what: []const u8, n: usize, ref: []const u16, got: []const u16, ref_g: []const u32, got_g: []const u32, exact: bool) bool {
+/// The same last-row logits bytes and greedy ids: deep against batched, and TP2 against TP1 (FP64 gives the same bits).
+fn compare(what: []const u8, n: usize, ref: []const u16, got: []const u16, ref_g: []const u32, got_g: []const u32) bool {
     var dmax: f32 = 0;
     var peak: f32 = 0;
     var same: usize = 0;
@@ -245,8 +245,7 @@ fn compare(what: []const u8, n: usize, ref: []const u16, got: []const u16, ref_g
         };
         std.debug.print("    reference: logit[{d}] {d:.4}, logit[{d}] {d:.4}; ours: logit[{d}] {d:.4}, logit[{d}] {d:.4}; top-5 overlap {d}/5 (reference {any}, ours {any})\n", .{ a_, promote(ref[a_]), b_, promote(ref[b_]), a_, promote(got[a_]), b_, promote(got[b_]), overlap, r5, g5 });
     }
-    if (exact) return same == vocab and first == null;
-    return t_eq or margin(ref) < 0.25;
+    return same == vocab and first == null;
 }
 
 /// `--greedy N` (default 16) and `--both-max N` (default: every size): the options after the ten positional words.
@@ -322,7 +321,7 @@ pub fn run(gpu: Gpu, rest: []const [:0]const u8) !void {
             const b = try once(g, ids, false, rows, steps);
             defer freeRun(a, b);
             std.debug.print("PREFILL rank {d}/{d} {d:6} tokens batched: {d:9.1} ms = {d:7.1} rows/s; decode after {d:.2} ms/token\n", .{ rank, world, n, b.ms, @as(f64, @floatFromInt(n)) / (b.ms / 1e3), b.decode_ms });
-            if (rank == 0) all_ok = compare("deep vs batched (same world)", n, b.logits, d.logits, b.greedy, d.greedy, true) and all_ok;
+            if (rank == 0) all_ok = compare("deep vs batched (same world)", n, b.logits, d.logits, b.greedy, d.greedy) and all_ok;
         }
         // both ranks hold the same logits and greedy ids
         const h = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(d.logits)), std.mem.sliceAsBytes(d.greedy));
@@ -357,7 +356,7 @@ pub fn run(gpu: Gpu, rest: []const [:0]const u8) !void {
         const rg = try a.alloc(u32, d.greedy.len);
         defer a.free(rg);
         @memcpy(std.mem.sliceAsBytes(rg), ref[vocab * 2 ..]);
-        all_ok = compare("tp=2 deep vs tp=1 deep", n, rl, d.logits, rg, d.greedy, false) and all_ok;
+        all_ok = compare("tp=2 deep vs tp=1 deep", n, rl, d.logits, rg, d.greedy) and all_ok;
     }
     const both_ok = try g.swap(@intFromBool(all_ok));
     try check.expect(all_ok and both_ok == 1, "rank {d}: a top-1 differs past bf16 noise or the ranks disagree", .{rank});
