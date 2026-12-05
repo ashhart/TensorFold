@@ -5,14 +5,15 @@ const ex = struct {
     pub const job = @import("exlr8_job.zig");
 };
 const T = ex.codec.Trellis;
-pub const DenseCase = struct { format: @import("exlr8_dense.zig").Format, group: u8 = 32, input: bool = false };
+pub const DenseCase = struct { format: @import("exlr8_dense.zig").Format, group: u8 = 32, input: bool = false, native_mxfp4: bool = false };
 pub const dense_cases = [_]DenseCase{
     .{ .format = .int8, .group = 16 },                .{ .format = .int8, .group = 32 },
     .{ .format = .int8, .group = 64 },                .{ .format = .int8, .group = 128 },
     .{ .format = .int8, .group = 16, .input = true }, .{ .format = .int8, .group = 32, .input = true },
     .{ .format = .int8, .group = 64, .input = true }, .{ .format = .int8, .group = 128, .input = true },
     .{ .format = .fp8_b32 },                          .{ .format = .fp8_b32, .input = true },
-    .{ .format = .bf16 },                             .{ .format = .row_trellis },
+    .{ .format = .bf16, .native_mxfp4 = true },       .{ .format = .row_trellis },
+    .{ .format = .mxfp8 },
 };
 pub const Data = struct {
     a: std.mem.Allocator,
@@ -51,7 +52,7 @@ pub const Data = struct {
         errdefer result.deinit();
         const dense = @import("exlr8_dense.zig");
         const ins = blocks * 128;
-        if (kind.format == .bf16) {
+        if (kind.native_mxfp4) {
             const bytes = try a.alloc(u8, 68 * ins);
             defer a.free(bytes);
             const code_bytes = 64 * ins;
@@ -85,12 +86,17 @@ pub const Data = struct {
             for (0..scales.len / 2) |i| std.mem.writeInt(u16, scales[2 * i ..][0..2], @bitCast(@as(f16, 0.03125) * @as(f16, @floatFromInt(i % 7 + 1))), .little);
             m.data[0] = tensor(.i8, if (kind.input) &.{ blocks, 128, 128 } else &.{ 128, ins }, codes);
             m.data[1] = tensor(.f16, if (kind.input) &.{ blocks, 128, 128 / @as(usize, kind.group) } else &.{ 128, ins / @as(usize, kind.group) }, scales);
-        } else if (kind.format == .fp8_b32) {
+        } else if (kind.format == .fp8_b32 or kind.format == .mxfp8) {
             for (codes, 0..) |*v, i| v.* = @intCast(i % 120);
-            scales = try a.alloc(u8, 4 * ins / 32);
+            scales = try a.alloc(u8, (if (kind.format == .mxfp8) @as(usize, 128) else 4) * ins / 32);
             for (scales, 0..) |*v, i| v.* = @intCast(125 + i % 5);
+            if (kind.format == .mxfp8) {
+                scales[0] = 0;
+                scales[1] = 1;
+                scales[2] = 2;
+            }
             m.data[0] = tensor(.u8, if (kind.input) &.{ blocks, 128, 128 } else &.{ 128, ins }, codes);
-            m.data[1] = tensor(.u8, if (kind.input) &.{ blocks, 4, 4 } else &.{ 4, ins / 32 }, scales);
+            m.data[1] = tensor(.u8, if (kind.format == .mxfp8) &.{ 128, ins / 32 } else if (kind.input) &.{ blocks, 4, 4 } else &.{ 4, ins / 32 }, scales);
         } else if (kind.format == .row_trellis) {
             m.record.halves = t.halves;
             m.record.channels = 1;
@@ -173,6 +179,8 @@ pub fn Context(comptime contract: type, comptime Backend: type) type {
         const c = contract.spec;
         const g = contract.gates;
         const vtable = g.hooks(Self);
+        const served16 = [_]c.Shape{ .{ .rows = 16, .n = 128, .k = 2048 }, .{ .rows = 4, .n = 128, .k = 512 }, .{ .rows = 1, .n = 128, .k = 6144 }, .{ .rows = 1, .n = 128, .k = 8192 } };
+        const served32 = [_]c.Shape{ .{ .rows = 32, .n = 128, .k = 2048 }, .{ .rows = 4, .n = 128, .k = 512 }, .{ .rows = 32, .n = 128, .k = 6144 }, .{ .rows = 32, .n = 128, .k = 8192 } };
         rig: Backend,
         t: T,
         name: []const u8,
@@ -180,16 +188,20 @@ pub fn Context(comptime contract: type, comptime Backend: type) type {
         shape: c.Shape = undefined,
         control: ?c.Gate = null,
         dense: ?DenseCase = null,
+        max_rows: usize = 16,
         calls: usize = 0,
         baseline: []f32 = &.{},
         pub fn kernel(self: *Self) g.Kernel {
-            return .{ .spec = .{ .name = self.name, .accum = .f32, .depth = depth, .ops = 2, .out = .f32, .replaces = "EXLR8 ordered FP32 lane reference", .served = &.{ .{ .rows = 16, .n = 128, .k = 2048 }, .{ .rows = 4, .n = 128, .k = 512 } }, .tiles = .{ .{ .size = 4 }, .{}, if (self.dense != null and self.dense.?.format == .row_trellis) c.Tile{ .size = 256, .step = 256, .min = 256 } else c.Tile{ .size = 128, .step = 128, .min = 128 } }, .sums = .{ .f16 = 4, .bf16 = 4, .exact = false, .why = "decoded codebook products need FP32 rounding; stress stays inside the derived FP32 bound" } }, .ctx = self, .vt = &vtable, .control = self.control };
+            return .{ .spec = .{ .name = self.name, .accum = .f32, .depth = if (self.dense == null) trellisDepth else denseDepth, .ops = 2, .out = .f32, .replaces = "EXLR8 ordered FP32 lane reference", .served = if (self.max_rows == 32) &served32 else &served16, .tiles = .{ .{ .size = if (self.max_rows == 32) 32 else 4 }, .{}, if (self.dense != null and self.dense.?.format == .row_trellis) c.Tile{ .size = 256, .step = 256, .min = 256 } else c.Tile{ .size = 128, .step = 128, .min = 128 } }, .sums = .{ .f16 = 4, .bf16 = 4, .exact = false, .why = "sixteen finite terms keep every FP32 simulation inside the live lane depth bound" } }, .ctx = self, .vt = &vtable, .control = self.control };
         }
-        fn depth(shape: c.Shape) usize {
-            return shape.k + shape.k / 128 + 4;
+        fn trellisDepth(shape: c.Shape) usize {
+            return shape.k / 128 + 34;
+        }
+        fn denseDepth(shape: c.Shape) usize {
+            return shape.k / 32 + 5;
         }
         pub fn prepare(self: *Self, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-            if (shape.rows == 0 or shape.rows > 16 or shape.n != 128 or shape.k == 0 or shape.k > 2048 or shape.k % 128 != 0) return false;
+            if (shape.rows == 0 or shape.rows > self.max_rows or shape.n != 128 or shape.k == 0 or shape.k > 8192 or shape.k % 128 != 0) return false;
             self.rig.reset();
             if (self.data) |d| d.deinit();
             self.data = null;
@@ -198,13 +210,14 @@ pub fn Context(comptime contract: type, comptime Backend: type) type {
             self.calls = 0;
             const d = &self.data.?;
             var random = std.Random.DefaultPrng.init(seed);
-            for (d.x, 0..) |*v, index| {
-                if (fill == .stress) {
-                    const i = index % shape.k;
-                    const weight = d.values[i / 128 * 16384 + i % 128 * 128] * @as(f32, d.scales[i / 128]);
-                    const target: f32 = if (i % 32 == 0) 30000 else 1;
-                    v.* = if (weight == 0) 0 else target / weight;
-                } else v.* = random.random().float(f32) * 2 - 1;
+            for (d.x) |*v| v.* = if (fill == .stress) 0 else random.random().float(f32) * 2 - 1;
+            if (fill == .stress) {
+                // Sixteen finite terms need at most 48 product/sum roundings, below either live lane depth.
+                for (0..32) |row| for (0..16) |j| {
+                    const segment = shape.k / 16;
+                    const i = j * segment + (37 * j + 11) % segment;
+                    d.x[row * shape.k + i] = 0x1p26 * (1 + @as(f32, @floatFromInt(j)) * 0.037139);
+                };
             }
             if (fill == .nonfinite) {
                 d.x[0] = std.math.nan(f32);

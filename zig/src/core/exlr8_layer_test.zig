@@ -31,6 +31,9 @@ fn qwen() !void {
         for ([_]ex.Proj{ .gate, .up, .down }) |p| {
             const half = try layer.half(0, p, 0, 4);
             try std.testing.expect(half.verify());
+            var packed_weights = @import("exlr8_pack.zig").Pack.init(a);
+            defer packed_weights.deinit();
+            _ = try packed_weights.half(half);
             try std.testing.expectEqual(@as(usize, 16), half.block.len);
             try std.testing.expectEqual(@as(usize, 128), half.chan.len);
             try std.testing.expectEqual(book, half.book);
@@ -98,5 +101,39 @@ fn corruption() !void {
         if (wrong_projection) {
             try std.testing.expectError(error.BadExlr8Offset, layer.half(0, .gate, 0, 4));
         } else try std.testing.expectError(error.Exlr8ChecksumMismatch, layer.half(0, .gate, 0, 4));
+    }
+}
+test "EXLR8 expert files: mixed ids bind the full reader checksum and native stores ignore trellis padding" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture.layerBooks(gpa, tmp.dir, 128, 128, 2, try codec.Trellis.init(8, .mcg), true);
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    var id_offset: usize = undefined;
+    {
+        var layer = try ex.Layer.open(a, io, root, 0);
+        defer layer.close(io);
+        try std.testing.expectEqual(codec.Trellis.Book.mcg, (try layer.half(0, .gate, 0, 4)).book);
+        try std.testing.expectEqual(codec.Trellis.Book.pmcgx, (try layer.half(1, .down, 0, 4)).book);
+        const selection = layer.selections[8][0][0].?;
+        id_offset = @intFromPtr(selection.ids.?.ptr) - @intFromPtr(layer.files[8].?.map.memory.ptr);
+    }
+    const file = try tmp.dir.openFile(io, "experts/exlr8-layer-000.k4.safetensors", .{ .mode = .read_write });
+    defer file.close(io);
+    try file.writePositionalAll(io, &.{1}, id_offset);
+    var corrupt = try ex.Layer.open(a, io, root, 0);
+    defer corrupt.close(io);
+    try std.testing.expectError(error.Exlr8ChecksumMismatch, corrupt.half(0, .gate, 0, 4));
+    for ([_]@import("exlr8_metadata.zig").Store{ .mxfp4, .fp8b32 }) |store| {
+        var native_tmp = std.testing.tmpDir(.{});
+        defer native_tmp.cleanup();
+        try fixture.native(gpa, native_tmp.dir, store);
+        const native_root = try native_tmp.dir.realPathFileAlloc(io, ".", gpa);
+        var native_layer = try ex.Layer.open(a, io, native_root, 0);
+        defer native_layer.close(io);
+        try std.testing.expectEqual(@as(usize, 0), native_layer.signs_in.len);
+        for ([_]ex.Proj{ .gate, .up, .down }) |proj| try std.testing.expect((try native_layer.unit(1, proj, 0, store)).native.verify());
     }
 }
