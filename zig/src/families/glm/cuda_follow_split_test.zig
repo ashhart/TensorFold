@@ -110,6 +110,8 @@ fn lead(r: *Rank, owner: u32) ![]const u32 {
 }
 
 test "GLM KV split: the pool step carries the switch and begin the owner, through the link's Header to a follower" {
+    // follow() sleeps while a liveness line is open (an earlier meet test leaves one): test-glm-regions-host runs it
+    if (cuda.tp_watch.open()) return error.SkipZigTest;
     for ([_]bool{ true, false }) |split| {
         Wire.reset();
         defer Wire.reset();
@@ -145,6 +147,8 @@ test "GLM KV split: the pool step carries the switch and begin the owner, throug
 }
 
 test "GLM KV split: a begin whose owner on the wire is not its ids' class is refused by the follower, mapping nothing" {
+    // follow() sleeps while a liveness line is open (an earlier meet test leaves one): test-glm-regions-host runs it
+    if (cuda.tp_watch.open()) return error.SkipZigTest;
     Wire.reset();
     defer Wire.reset();
     var r0: Rank = undefined;
@@ -165,6 +169,8 @@ test "GLM KV split: a begin whose owner on the wire is not its ids' class is ref
 }
 
 test "GLM KV split: a follower started without the switch refuses rank 0's pool step, and makes no pool" {
+    // follow() sleeps while a liveness line is open (an earlier meet test leaves one): test-glm-regions-host runs it
+    if (cuda.tp_watch.open()) return error.SkipZigTest;
     Wire.reset();
     defer Wire.reset();
     var r0: Rank = undefined;
