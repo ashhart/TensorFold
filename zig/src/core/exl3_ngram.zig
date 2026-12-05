@@ -2,8 +2,7 @@
 const std = @import("std");
 const format = @import("exl3_format.zig");
 
-/// A little-endian FP16 scale followed by one byte per value. The previous byte,
-/// wrapping at the beginning of the row, supplies the high bits of the trellis state.
+/// Decode a little-endian FP16 scale and a ring of byte symbols.
 pub fn decode8(packed_row: []const u8, head_bias: []const u8, out: []f16) !void {
     if (out.len == 0 or packed_row.len < 2 or packed_row.len - 2 != out.len or
         head_bias.len % 2 != 0 or head_bias.len / 2 != out.len) return error.BadExl3NgramRow;
