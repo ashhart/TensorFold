@@ -260,3 +260,21 @@ test "looped adapter tensors: check runs on core's parsed safetensors header" {
     const small = try safetensors.parseHeader(arena.allocator(), "{\"x\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]}}", 8);
     try t.expectError(error.MissingAdapterTensor, adapter.check(a, .{}, &small));
 }
+
+test "looped adapter pass index: head, core passes and tail steps" {
+    const a = try published(); // core 24..40 of 64, so logical 24 + loops*16 + 24
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 3, 0));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 23 }, config.passIndex(a, 3, 23));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 3, 24));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 15 }, config.passIndex(a, 3, 39));
+    try t.expectEqual(config.PassIndex{ .pass = 2, .rem = 0 }, config.passIndex(a, 3, 40));
+    try t.expectEqual(config.PassIndex{ .pass = 2, .rem = 15 }, config.passIndex(a, 3, 55));
+    try t.expectEqual(config.PassIndex{ .pass = 3, .rem = 0 }, config.passIndex(a, 3, 56));
+    try t.expectEqual(config.PassIndex{ .pass = 3, .rem = 15 }, config.passIndex(a, 3, 71));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 3, 72));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 23 }, config.passIndex(a, 3, 95));
+    // loops 1 is plain Qwen: the core runs once on pass 1 and the tail follows at step 40.
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 1, 24));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 1, 40));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 23 }, config.passIndex(a, 1, 63));
+}
