@@ -651,6 +651,7 @@ reports the setting's own value, does not count as logging.
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
 | `TF_HEAT_ROOT` | release, tool, test | loads |
+| `TF_HIP_GFX12_WMMA` | tool, test | other |
 | `TF_HY4_COPIES` | release, tool, test | other |
 | `TF_HY4_DFLY` | release, tool, test | other |
 | `TF_HY4_DFLY_FP8_HEAD` | release, tool, test | other |

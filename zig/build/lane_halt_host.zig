@@ -35,6 +35,8 @@ pub fn steps(b: *std.Build) void {
         spares.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"queued cache: spares:"} })).step);
     }
     b.step("test-conversation-cache-host", "Returning conversation eviction and queued-resume regressions without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{ "newest cache:", "queued cache:" } })).step);
+    const lookup_failure = b.createModule(.{ .root_source_file = b.path("zig/src/core/lane_cache_lookup_fail_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    b.step("test-cache-lookup-failure-host", "A failed prompt-cache lookup runs cold, named and counted once; planners free on failure").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lookup_failure, .filters = &.{"prompt cache lookup failure:"} })).step);
     b.step("test-cache-progress-host", "One-state follow-ups and new conversations keep their next endpoint").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"queued cache: progress"} })).step);
     b.step("test-snapshot-index-host", "Prompt-cache lookup index against the whole-store scan, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"snapshot index:"} })).step);
     b.step("test-rows-prefetch-host", "Disk states read ahead for queued requests: equality, cancellation, fallbacks").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"prefetch:"} })).step);

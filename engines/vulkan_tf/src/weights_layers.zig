@@ -25,6 +25,7 @@ const readScalarF32 = weights.readScalarF32;
 const tensorAsScaleU16Bytes = weights.tensorAsScaleU16Bytes;
 
 pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt: ?st.Tensor, vocab: usize, hidden: usize) !EmbedWeight {
+    if (ew.rank != 0 and ew.shape[0] != vocab) return error.ShapeMismatch;
     if (es_opt != null and eb_opt != null) {
         const es = es_opt.?;
         const eb = eb_opt.?;
@@ -70,6 +71,8 @@ pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt:
         };
     }
 
+    const want_elems = std.math.mul(usize, vocab, hidden) catch return error.ShapeMismatch;
+    if (ew.elemCount() != want_elems) return error.ShapeMismatch;
     if (ew.dtype == .bf16) return .{ .codes = try arena.uploadRaw(ew.bytes), .mode = .bf16 };
     if (ew.dtype == .f16) return .{ .codes = try arena.uploadRaw(ew.bytes), .mode = .f16 };
     if (ew.dtype == .f32) {
@@ -93,6 +96,7 @@ pub fn loadLinearFromTensors(
     expected_n: usize,
     expected_k: usize,
 ) !LinearWeight {
+    if (w_t.rank != 0 and w_t.shape[0] != expected_n) return error.ShapeMismatch;
     const n: u32 = @intCast(expected_n);
     const k: u32 = @intCast(expected_k);
 
@@ -179,6 +183,8 @@ pub fn loadLinearFromTensors(
         };
     }
 
+    const want_elems = std.math.mul(usize, expected_n, expected_k) catch return error.ShapeMismatch;
+    if (w_t.elemCount() != want_elems) return error.ShapeMismatch;
     if (w_t.dtype == .f16) return .{ .kind = .f16, .w = try arena.uploadRaw(w_t.bytes), .n = n, .k = k };
     if (w_t.dtype == .bf16) return .{ .kind = .bf16, .w = try arena.uploadRaw(w_t.bytes), .n = n, .k = k };
     if (w_t.dtype == .f32) {
