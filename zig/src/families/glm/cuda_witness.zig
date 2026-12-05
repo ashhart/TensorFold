@@ -51,7 +51,10 @@ pub fn uniformBits(gpa: std.mem.Allocator, config_json: []const u8) ?u32 {
 }
 
 /// This rank's facts; a part it cannot read stays zero, and a zero boot or folder gives no witness.
-pub fn mine(a: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8) Peer {
+pub fn mine(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8) Peer {
+    var arena: std.heap.ArenaAllocator = .init(gpa); // the boot id and real paths live only until they are hashed
+    defer arena.deinit();
+    const a = arena.allocator();
     var p: Peer = .{};
     if (bootId(a, io)) |id| {
         const t = std.mem.trim(u8, id, " \r\n\t");
