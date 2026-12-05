@@ -11,6 +11,7 @@ fn Backend(comptime group: bool) type {
         pub const name = if (group) "metal group" else "metal";
         pub const Rig = rig.Rig;
         pipe: metal.Pipeline,
+        expert_bytes: usize = 2,
         buffers: [5]rig.Ref = undefined,
         threads: usize = 1024,
 
@@ -49,7 +50,7 @@ fn Backend(comptime group: bool) type {
                 const dims: family.metal_experts.Mix = .{
                     .width = @intCast(shape.n),
                     .rows = @intCast(shape.rows),
-                    .experts = b.elements(0, 2),
+                    .experts = b.elements(0, b.expert_bytes),
                     .weights = b.elements(1, 2),
                     .shared = b.elements(2, 2),
                     .gate = b.elements(3, 2),
@@ -103,12 +104,15 @@ fn rejectInvalidDispatches(r: *rig.Rig, pipe: metal.Pipeline, comptime kind: com
 }
 const Case = common.Case(ct, Backend(false));
 const GroupCase = common.Case(ct, Backend(true));
+const Exl3Case = @import("metal_qwen4_exl3_mix.zig").Case(Backend(false));
 pub const Suite = struct {
     a: std.mem.Allocator,
     cases: [10]Case = undefined,
     made: usize = 0,
     groups: [5]GroupCase = undefined,
     grouped: usize = 0,
+    exl3: [5]Exl3Case = undefined,
+    exl3_made: usize = 0,
     pub fn create(a: std.mem.Allocator, device: metal.Device, queue: metal.Queue, out: *std.ArrayList(ct.gates.Kernel), only: ?[]const u8) !*Suite {
         const s = try a.create(Suite);
         s.* = .{ .a = a };
@@ -118,6 +122,14 @@ pub const Suite = struct {
             defer a.free(source);
             const lib = try metal.Library.fromSource(device, source, metal.CompileOptions.mlx());
             defer lib.deinit();
+            const label = "metal Qwen4 MoE q4_mix_exl3 " ++ @tagName(control);
+            if (only == null or std.mem.indexOf(u8, label, only.?) != null) {
+                const case = &s.exl3[s.exl3_made];
+                const pipe = try metal.Pipeline.init(device, lib, "q4_mix_exl3", false);
+                case.* = .{ .rig = .{ .a = a, .device = device, .queue = queue }, .backend = .{ .pipe = pipe, .expert_bytes = 4 }, .control = control };
+                s.exl3_made += 1;
+                try out.append(a, case.kernel(label));
+            }
             inline for (std.enums.values(common.Kind)) |kind| {
                 const pipe = try metal.Pipeline.init(device, lib, "q4_" ++ @tagName(kind), false);
                 const case = &s.cases[s.made];
@@ -143,6 +155,7 @@ pub const Suite = struct {
         return s;
     }
     pub fn destroy(s: *Suite) void {
+        for (s.exl3[0..s.exl3_made]) |*x| x.deinit();
         for (s.cases[0..s.made]) |*x| {
             x.deinit();
             x.backend.pipe.deinit();
