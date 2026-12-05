@@ -118,4 +118,3 @@ inline ushort tf_wo_m_epilogue(float total, int repetition) {
     if (CONTROL == 2) total += float(repetition);
     return tf_wo_round(total);
 }
-
