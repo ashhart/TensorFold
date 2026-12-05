@@ -1,7 +1,9 @@
-//! `ernie5_5-tfq6`: TFQ v6 routed experts at ERNIE 5.5's widths through `launchMoe`, the paths ERNIE's runs lean on.
+//! `ernie5_5-tfq6`: TFQ v6 routed experts at ERNIE 5.5's widths through `launchMoe`, and a model folder that has them.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
+const aref = @import("core").act_ref;
+const ernie = @import("ernie5_5");
 
 const tfq6 = cuda.tfq6_format;
 const moe = cuda.tfq6.moe_rt;
@@ -9,17 +11,17 @@ const moe = cuda.tfq6.moe_rt;
 const dims = 2048; // the latent
 const inter = 2048;
 const experts = 512;
-const topk = 8;
+const topk = 10; // the release's picks a token
 const rows = 256;
 const rate_x2 = 8; // 4 bits a weight, as the uniform 4.0 builds
 const beta = 4.0;
 const lin = 25.0;
 
-/// A shard of `experts` gated experts in random codes, its own su and sv per matrix, flagged A8 or not.
-fn shard(a: std.mem.Allocator, a8: bool, seed: u64) ![]u8 {
+/// A shard of `count` gated experts in random codes, its own su and sv per matrix, flagged A8 or not.
+fn shard(a: std.mem.Allocator, a8: bool, seed: u64, count: usize) ![]u8 {
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
-    const total = experts * 3;
+    const total = count * 3;
     const metas = try a.alloc(tfq6.Tfp6TensorMeta, total);
     // every matrix is dims x inter: the same words, scales and su + sv for each
     const wc: usize = @intCast(try tfq6.tensorU32Words(dims, inter, rate_x2));
@@ -28,7 +30,7 @@ fn shard(a: std.mem.Allocator, a8: bool, seed: u64) ![]u8 {
     const scales = try a.alloc(u16, total * sc_n);
     const susv = try a.alloc(u16, total * (dims + inter));
     const flags = tfq6.flag_has_su | tfq6.flag_has_sv | (if (a8) tfq6.flag_a8_hadamard else 0);
-    for (0..experts) |e| for ([3][]const u8{ "gate", "up", "down" }, 0..) |suffix, j| {
+    for (0..count) |e| for ([3][]const u8{ "gate", "up", "down" }, 0..) |suffix, j| {
         const r: u32 = if (j == 2) dims else inter;
         const c: u32 = if (j == 2) inter else dims;
         const i = e * 3 + j;
@@ -64,7 +66,7 @@ fn shard(a: std.mem.Allocator, a8: bool, seed: u64) ![]u8 {
     const hdr: tfq6.Tfp6Header = .{
         .magic = tfq6.magic_tfp6,
         .version = tfq6.format_version,
-        .num_tensors = total,
+        .num_tensors = @intCast(total),
         .flags = if (a8) tfq6.flag_a8_hadamard else 0,
         .off_meta = off_meta,
         .off_scales = off_scales,
@@ -113,23 +115,85 @@ fn part(l: cuda.tfq6.MoeLayer, first: u32, count: u32) cuda.tfq6.MoeLayer {
 
 const Bufs = struct { x: cuda.DeviceBuffer, picks: cuda.DeviceBuffer, ey: cuda.DeviceBuffer, act: cuda.DeviceBuffer };
 
-/// `n` rows from `at` through `launchMoe` with SiTU (the softcap mode), `step` rows a call, into ey's rows.
-fn runRows(k: *const cuda.tfq6.Kernels, s: cuda.Stream, l: cuda.tfq6.MoeLayer, b: Bufs, picks: u64, step: usize) !void {
+/// The rows through `launchMoe` in `mode` (SiTU is the softcap mode), `step` rows a call, into ey's rows.
+fn runRows(k: *const cuda.tfq6.Kernels, s: cuda.Stream, l: cuda.tfq6.MoeLayer, b: Bufs, picks: u64, step: usize, mode: tfq6.MoeActMode) !void {
     var at: usize = 0;
+    const p0: f32, const p1: f32 = if (mode == .swiglu_softcap) .{ beta, lin } else .{ 0, 0 };
     while (at < rows) : (at += step) {
         const n = @min(step, rows - at);
-        try moe.launchMoe(k, s, l, b.x.ptr + at * dims * 2, dims, picks + at * topk * 4, topk, b.ey.ptr + at * topk * dims * 4, topk, n, topk, .swiglu_softcap, beta, lin, false, true, .{ .ptr = b.act.ptr, .elements = rows * topk * inter, .fp32 = false });
+        try moe.launchMoe(k, s, l, b.x.ptr + at * dims * 2, dims, picks + at * topk * 4, topk, b.ey.ptr + at * topk * dims * 4, topk, n, topk, mode, p0, p1, false, true, .{ .ptr = b.act.ptr, .elements = rows * topk * inter, .fp32 = false });
     }
 }
 
 /// The ey rows of one run, ey cleared first.
 fn outputs(a: std.mem.Allocator, k: *const cuda.tfq6.Kernels, s: cuda.Stream, l: cuda.tfq6.MoeLayer, b: Bufs, picks: u64, step: usize) ![]f32 {
+    return outputsIn(a, k, s, l, b, picks, step, .swiglu_softcap);
+}
+
+fn outputsIn(a: std.mem.Allocator, k: *const cuda.tfq6.Kernels, s: cuda.Stream, l: cuda.tfq6.MoeLayer, b: Bufs, picks: u64, step: usize, mode: tfq6.MoeActMode) ![]f32 {
     try b.ey.fill8(0, s.handle);
-    try runRows(k, s, l, b, picks, step);
+    try runRows(k, s, l, b, picks, step, mode);
     try s.synchronize();
     const out = try a.alloc(f32, rows * topk * dims);
     try b.ey.download(0, std.mem.sliceAsBytes(out));
     return out;
+}
+
+/// x rounded to bf16 (to nearest, ties to even), as the kernels round g, u and the stored activations.
+fn bfr(x: f64) f64 {
+    const b: u32 = @bitCast(@as(f32, @floatCast(x)));
+    return @as(f32, @bitCast((b +% 0x7fff +% ((b >> 16) & 1)) & 0xffff0000));
+}
+
+/// One matrix of the shard on x by float64 (tfq6_format.matvecRef, int8 rows at A8).
+fn proj(p: tfq6.Tfp6Shard, e: usize, which: []const u8, x: []const f32, a8: bool, y: []f64) !void {
+    var nb: [32]u8 = undefined;
+    const m = p.find(try std.fmt.bufPrint(&nb, "e{d:0>3}.{s}", .{ e, which })) orelse return error.NoTensor;
+    try tfq6.matvecRef(p.tensorWords(m), p.scales[m.sc_off..], m.r, m.c, m.rate_x2, p.su_sv[m.su_off..][0..m.c], p.su_sv[m.sv_off..][0..m.r], x, a8, y);
+}
+
+/// Expert e on x by float64: gate and up, SiTU on their bf16, the activations bf16, down.
+fn reference(a: std.mem.Allocator, p: tfq6.Tfp6Shard, e: usize, x: []const f32, a8: bool) ![]f64 {
+    const g = try a.alloc(f64, inter);
+    const u = try a.alloc(f64, inter);
+    const act = try a.alloc(f32, inter);
+    const y = try a.alloc(f64, dims);
+    try proj(p, e, "gate", x, a8, g);
+    try proj(p, e, "up", x, a8, u);
+    for (act, g, u) |*o, gv, uv| o.* = @floatCast(bfr(aref.situ(bfr(gv), bfr(uv), beta, lin)));
+    try proj(p, e, "down", act, a8, y);
+    return y;
+}
+
+/// The largest |out - ref| over the largest |ref|.
+fn gap(out: []const f32, ref: []const f64) f64 {
+    var d: f64 = 0;
+    var r: f64 = 0;
+    for (out, ref) |o, v| {
+        d = @max(d, @abs(@as(f64, o) - v));
+        r = @max(r, @abs(v));
+    }
+    return d / r;
+}
+
+/// The wiring against float64 on the first rows' slots: the right expert and SiTU near, a wrong mode and expert far.
+fn wiring(a: std.mem.Allocator, bytes: []const u8, xs: []const u16, ids: []const i32, whole: []const f32, plain: []const f32, a8: bool) !void {
+    const p = try tfq6.validateTfp6Shard(bytes);
+    const x = try a.alloc(f32, dims);
+    var near: f64 = 0;
+    var far: f64 = std.math.inf(f64);
+    for (0..4 * topk) |slot| {
+        for (x, xs[slot / topk * dims ..][0..dims]) |*o, v| o.* = @bitCast(@as(u32, v) << 16);
+        const e: usize = @intCast(ids[slot]);
+        const out = whole[slot * dims ..][0..dims];
+        near = @max(near, gap(out, try reference(a, p, e, x, a8)));
+        far = @min(far, gap(out, try reference(a, p, (e + 1) % experts, x, a8)));
+        far = @min(far, gap(plain[slot * dims ..][0..dims], try reference(a, p, e, x, a8)));
+    }
+    const name = if (a8) "A8" else "A16";
+    // a wiring check, not a bound: the planted wrong mode and expert must sit at least 64 times further off
+    try check.expect(near * 64 < far, "ernie5_5-tfq6: {s}: against float64 the run is {e:.3} off, a wrong mode or expert {e:.3}", .{ name, near, far });
+    check.pass("ernie5_5-tfq6: {s}: against float64 on the codes (4 rows, {d} slots), at most {e:.3} of the largest output off; its controls (SwiGLU for SiTU, the next expert's codes) at least {e:.3}", .{ name, 4 * topk, near, far });
 }
 
 fn differ(x: []const f32, y: []const f32) usize {
@@ -139,8 +203,9 @@ fn differ(x: []const f32, y: []const f32) usize {
 }
 
 /// One flag's paths: one call, steps of 4 (mid-M) and of 1 (solo at A16), each half on its own: the same bits.
-fn paths(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool, ids: []const i32) ![]f32 {
-    var owned = try upload(gpa, d, try shard(a, a8, 0x7466_7136));
+fn paths(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool, xs: []const u16, ids: []const i32) ![]f32 {
+    const bytes = try shard(a, a8, 0x7466_7136, experts);
+    var owned = try upload(gpa, d, bytes);
     defer owned.deinit();
     const l = owned.layer;
     try check.expect(l.prefers_a8 == a8, "ernie5_5-tfq6: the layer's A8 is {}, the shard's flag {}", .{ l.prefers_a8, a8 });
@@ -163,6 +228,8 @@ fn paths(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k:
     for (whole) |v| finite = finite and std.math.isFinite(v);
     try check.expect(finite, "ernie5_5-tfq6: {s}: a non-finite output", .{name});
     check.pass("ernie5_5-tfq6: {s}: {d} rows x {d} picks of {d} experts ({d} x {d}, 4 bits): one call, steps of 4 and of 1, and each half of the experts on its own, byte-identical in {d} outputs", .{ name, rows, topk, experts, dims, inter, whole.len });
+    try b.picks.upload(0, std.mem.sliceAsBytes(ids));
+    try wiring(a, bytes, xs, ids, whole, try outputsIn(a, k, s, l, b, b.picks.ptr, rows, .swiglu_plain), a8);
     return whole;
 }
 
@@ -203,9 +270,116 @@ pub fn run(gpu: check.Gpu) !void {
     }
     try b.picks.upload(0, std.mem.sliceAsBytes(ids));
 
-    const a16 = try paths(a, gpu.gpa, gpu.d, &k, s, b, false, ids);
-    try b.picks.upload(0, std.mem.sliceAsBytes(ids));
-    const a8 = try paths(a, gpu.gpa, gpu.d, &k, s, b, true, ids);
+    const cwd = std.Io.Dir.cwd();
+    cwd.deleteTree(gpu.io, folder) catch {};
+    defer cwd.deleteTree(gpu.io, folder) catch {};
+    var dir = try cwd.createDirPathOpen(gpu.io, folder, .{});
+    try ernie.load.fixture.write(gpu.gpa, gpu.io, dir, try ernie.load.config_edit.edited(a, &edits), true);
+    dir.close(gpu.io);
+
+    const a16 = try paths(a, gpu.gpa, gpu.d, &k, s, b, false, xs, ids);
+    const a8 = try paths(a, gpu.gpa, gpu.d, &k, s, b, true, xs, ids);
     try check.expect(differ(a16, a8) > 0, "ernie5_5-tfq6: the A8 flag changes no output", .{});
     check.pass("ernie5_5-tfq6: the same codes flagged A8 take the int8 route: {d} of {d} outputs differ from A16", .{ differ(a16, a8), a16.len });
+    const m16 = try model(gpu, a, false);
+    const m8 = try model(gpu, a, true);
+    try check.expect(!same(m16, m8), "ernie5_5-tfq6: the model's logits are the same at A8 and A16", .{});
+}
+
+/// The model's folder: dense, then MoE with HCA and with DSA, 64 experts, vocab 2,048 (ernie5_5-model's, fewer experts).
+const edits = [_]ernie.load.config_edit.Edit{
+    .{ "num_hidden_layers", "3" },         .{ "compress_ratios", "[128, 128, -2]" },
+    .{ "first_k_dense_replace", "1" },     .{ "vocab_size", "2048" },
+    .{ "dspark_target_layer_ids", "[2]" }, .{ "n_routed_experts", "64" },
+};
+const folder = ".zig-cache/tmp/ernie5_5-tfq6";
+const model_rows = 256;
+const positions = 1024;
+const prompt_len = 300;
+const drawn = 8;
+/// Chunks across one row (solo at A16), a mid-M call, then the rest.
+const cuts = [_]usize{ 1, 7, 1, 127 };
+
+const Run = struct { tokens: []u32, logits: []f32 };
+
+fn argmax(xs: []const f32) u32 {
+    var best: usize = 0;
+    for (xs, 0..) |v, i| if (v > xs[best]) {
+        best = i;
+    };
+    return @intCast(best);
+}
+
+/// The prompt fed in `cut` (the rest whole), then `drawn` greedy draws, each step's logits kept.
+fn generate(a: std.mem.Allocator, m: *ernie.model.Model, ids: []const u32, cut: []const usize) !Run {
+    var st = try m.openFor(ids.len + drawn);
+    defer m.close(&st);
+    var at: usize = 0;
+    for (cut) |n| {
+        try m.feed(&st, ids[at..][0..n]);
+        at += n;
+    }
+    try m.feed(&st, ids[at..]);
+    const v: usize = m.w.config.vocab;
+    var r: Run = .{ .tokens = try a.alloc(u32, drawn), .logits = try a.alloc(f32, drawn * v) };
+    for (r.tokens, 0..) |*tk, i| {
+        const row = r.logits[i * v ..][0..v];
+        try m.readLogits(row);
+        tk.* = argmax(row);
+        if (i + 1 < drawn) try m.feed(&st, &.{tk.*});
+    }
+    return r;
+}
+
+fn same(x: Run, y: Run) bool {
+    return std.mem.eql(u32, x.tokens, y.tokens) and std.mem.eql(u8, std.mem.sliceAsBytes(x.logits), std.mem.sliceAsBytes(y.logits));
+}
+
+/// The folder with TFQ v6 shards for both MoE layers, flagged A8 or not: refused without the module, then whole,
+/// in chunks, on two virtual ranks and on shuffled pool pages, every step's logits byte-identical.
+fn model(gpu: check.Gpu, a: std.mem.Allocator, a8: bool) !Run {
+    const cwd = std.Io.Dir.cwd();
+    var dir = try cwd.openDir(gpu.io, folder, .{});
+    defer dir.close(gpu.io);
+    for ([_][]const u8{ "moe_L01.tffp6", "moe_L02.tffp6" }, 0..) |name, i| {
+        var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+        defer arena.deinit();
+        try dir.writeFile(gpu.io, .{ .sub_path = name, .data = try shard(arena.allocator(), a8, 0x4c01 + i, 64) });
+    }
+    var w = try ernie.weights.load(gpu.gpa, gpu.io, gpu.d, folder, null);
+    defer w.deinit();
+    const name = if (a8) "A8" else "A16";
+    try check.expect(w.tfq6Layers() == 2, "ernie5_5-tfq6: {s}: {d} MoE layers on TFQ v6, not both", .{ name, w.tfq6Layers() });
+    var k = try ernie.model.Kernels.load(gpu.d, (try gpu.ctx.capability()) / 10);
+    defer k.unload();
+    var s = try cuda.Stream.init(gpu.d, false);
+    defer s.deinit();
+    // planted: the kernels without TFQ v6's module refuse the model
+    if (ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, model_rows, positions, false)) |bad| {
+        var x = bad;
+        x.deinit();
+        try check.expect(false, "ernie5_5-tfq6: {s}: a model on TFQ v6 experts opened without the module", .{name});
+    } else |e| try check.expect(e == error.Tfq6Kernels, "ernie5_5-tfq6: {s}: without the module: {s}", .{ name, @errorName(e) });
+    try k.withTfq6(gpu.d, model_rows * w.config.moe.topk);
+    var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, model_rows, positions, false);
+    defer m.deinit();
+    var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, model_rows, positions, true);
+    defer mv.deinit();
+    var mp = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, model_rows, positions, false);
+    defer mp.deinit();
+    try mp.page(ernie.model.Paging.pages(positions) + 3);
+
+    var prng = std.Random.DefaultPrng.init(0x7466_7136);
+    const ids = try a.alloc(u32, prompt_len);
+    for (ids) |*x| x.* = prng.random().uintLessThan(u32, w.config.vocab);
+    const whole = try generate(a, &m, ids, &.{});
+    const cut = try generate(a, &m, ids, &cuts);
+    const virt = try generate(a, &mv, ids, &.{});
+    mp.shufflePages(1);
+    const paged = try generate(a, &mp, ids, &.{});
+    var finite = true;
+    for (whole.logits) |v| finite = finite and std.math.isFinite(v);
+    try check.expect(finite and same(whole, cut) and same(whole, virt) and same(whole, paged) and mp.paging.?.pool.idle(), "ernie5_5-tfq6: {s}: the model: finite {}, in chunks {}, two virtual ranks {}, on pages {} (idle {})", .{ name, finite, same(whole, cut), same(whole, virt), same(whole, paged), mp.paging.?.pool.idle() });
+    check.pass("ernie5_5-tfq6: {s}: a folder with moe_L01 and moe_L02 (64 experts, 4 bits): refused without the module; a {d}-token prompt and {d} greedy draws {any}, every step's logits byte-identical whole, in chunks, on two virtual ranks and on shuffled pool pages", .{ name, prompt_len, drawn, whole.tokens });
+    return whole;
 }
