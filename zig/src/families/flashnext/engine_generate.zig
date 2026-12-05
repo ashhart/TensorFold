@@ -40,9 +40,13 @@ const DecodePlan = struct {
     depth: ?usize,
     started: u64 = 0,
 
+    fn adapts(requested: ?usize, handoff: bool, pooled: bool, tree: bool, gate: bool, max_tokens: usize) bool {
+        return requested == null and !handoff and pooled and !tree and !gate and max_tokens >= 32;
+    }
+
     fn select(e: *Engine, requested: ?usize, max_tokens: usize, handoff: ?*Handoff) DecodePlan {
-        const adaptive = requested == null and handoff == null and e.r.fsr != null and e.r.fsr.?.pool != null and
-            e.tree == null and e.gate == null and max_tokens >= 32;
+        const pooled = e.r.fsr != null and e.r.fsr.?.pool != null;
+        const adaptive = adapts(requested, handoff != null, pooled, e.tree != null, e.gate != null, max_tokens);
         const arm = if (adaptive) e.ssd_depth.pick() else 0;
         return .{
             .adaptive = adaptive,
@@ -533,4 +537,16 @@ test "FSR native prompt MTP keys are retained for reusable and drafted requests"
     const automatic: DecodePlan = .{ .adaptive = true, .arm = 2, .depth = null };
     try std.testing.expect(head.promptKeys(false, 0, 0, false));
     try std.testing.expect(automatic.promptKeys(false, 0, 0, false));
+}
+
+test "FSR native SSD depth adapts only for unconstrained pooled replies of 32 tokens or more" {
+    const adapts = DecodePlan.adapts;
+    try std.testing.expect(adapts(null, false, true, false, false, 32));
+    try std.testing.expect(!adapts(null, false, true, false, false, 31));
+    try std.testing.expect(!adapts(0, false, true, false, false, 32));
+    try std.testing.expect(!adapts(2, false, true, false, false, 4096));
+    try std.testing.expect(!adapts(null, true, true, false, false, 32));
+    try std.testing.expect(!adapts(null, false, false, false, false, 32));
+    try std.testing.expect(!adapts(null, false, true, true, false, 32));
+    try std.testing.expect(!adapts(null, false, true, false, true, 32));
 }
