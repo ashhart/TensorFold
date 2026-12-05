@@ -39,7 +39,7 @@ pub const Pipelines = struct {
 
 /// Bounds a row of `width` scores keeps.
 pub fn chunksOf(width: u32) u32 {
-    return (width + chunk - 1) / chunk;
+    return @intCast((@as(u64, width) + chunk - 1) / chunk);
 }
 
 /// tf_topk512's selected [rows][512] of scores [rows][width], visible[row] keys a row; bounds [rows][chunksOf(width)].
@@ -60,4 +60,6 @@ test "a row's bounds cover its keys a chunk of 32 at a time, and a long row has 
     try std.testing.expectEqual(@as(u32, 2), chunksOf(33));
     try std.testing.expectEqual(@as(u32, 513), chunksOf(long + 1));
     try std.testing.expectEqual(@as(u32, 32768), chunksOf(1048576));
+    try std.testing.expectEqual(@as(u32, 0), chunksOf(0));
+    try std.testing.expectEqual(@as(u32, 134_217_728), chunksOf(std.math.maxInt(u32)));
 }
