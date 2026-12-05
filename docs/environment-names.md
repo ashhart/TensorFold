@@ -645,6 +645,8 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_VISION_HOST` | release, tool, test | other |
 | `TF_GLM_WIDE_EXPERT_TILE` | release, tool, test | other |
 | `TF_GLM_WORLD` | release, tool, test | other |
+| `TF_GRAMMAR_HEAD_SUBSET` | release, tool, test | other |
+| `TF_GRAMMAR_HEAD_SUBSET_MAX` | release, tool, test | other |
 | `TF_GRAPH_CACHE` | release, tool, test | other |
 | `TF_GRAPH_LOG` | release, tool, test | logs |
 | `TF_HEAD_GEOMETRY` | release, tool, test | other |
