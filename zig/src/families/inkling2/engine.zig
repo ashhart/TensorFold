@@ -119,7 +119,8 @@ pub const Engine = struct {
             };
         } else {
             for (e.w.layers) |l| for ([_]weights.Linear{ l.attn.q, l.attn.k, l.attn.v, l.attn.r, l.attn.gate, l.attn.o }) |x| try e.m.dense.reserve(stream, x.exl3);
-            try e.m.dense.reserve(stream, e.w.head.exl3); // scratch grown now, so nothing allocates inside a graph capture
+            // scratch grown now, so nothing allocates inside a graph capture
+            try e.m.dense.reserve(stream, e.w.head.exl3);
             // without cuBLASLt, prompt rows keep the decode kernels
             e.m.prompt = @import("prompt_dense.zig").Prompt.of(gpa, d, e.m.ops.prompt_tail, prompt_rows, e.w.layers) catch |err| blk: {
                 std.log.warn("inkling2: prompt projections on the decode kernels ({s})", .{@errorName(err)});
