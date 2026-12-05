@@ -91,8 +91,15 @@ pub fn step(h: *LaneHost) void {
     _ = rows.write.stepBudget(h.cache.?.disk.?, rows.write.slice.idle_slice_ns);
 }
 
-/// The engine loop's idle turn (under the lock): when `ready`, the lock let go and one block written; true if so.
+/// The engine idle turn (under the lock): unlock for one due expiry sweep or writer step.
 pub fn idle(h: *LaneHost) bool {
+    if (h.cache) |store| if (store.disk) |r| {
+        if (@import("rows_expiry.zig").due(r)) {
+            h.unlock();
+            r.expire(false);
+            return true;
+        }
+    };
     if (!ready(h)) return false;
     h.unlock();
     step(h);
