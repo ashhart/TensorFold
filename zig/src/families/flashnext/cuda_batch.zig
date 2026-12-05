@@ -18,6 +18,8 @@ const moe_native = @import("cuda_moe_native.zig");
 const zs = @import("cuda_zero_slice.zig");
 const ops = @import("cuda_batch_ops.zig");
 const split_lane = @import("cuda_split_lane.zig");
+const gdn_launch = @import("cuda_batch_gdn_launch.zig");
+const loop_pass = @import("cuda_loop_pass.zig");
 
 const layers_n = wt.layers_n;
 const linear_n = wt.linear_n;
@@ -120,6 +122,8 @@ pub fn Pass(comptime Tri: type) type {
         staged: bool = false,
         /// This round's lanes take their attention in one launch a kernel (batch_lanes, TF_FLASHNEXT_ATTN_LANES).
         lanes_attn: bool = false,
+        /// The looped overlay's LoRAs on the step this pass runs (cuda_loop_pass.zig); null: none, the stock blocks.
+        lora: ?@import("cuda_loop_state.zig").At = null,
 
         // ---- launches ----------------------------------------------------------------------------------------
 
@@ -249,6 +253,7 @@ pub fn Pass(comptime Tri: type) type {
             const pw = h.projWidth();
             const cd = h.convDim();
             _ = try self.lane(s.mixed, s.xsm, lw.proj, s.proj, s.dummy, n, 1);
+            if (self.lora) |at| try loop_pass.gdnProj(self, at, pw);
             // a lone pass keeps its projection and conv window; a shared pass keeps each lane's own
             if (self.lanes.len == 0) {
                 try self.copy(keep.proj, s.proj, n * pw * 2);
@@ -268,8 +273,8 @@ pub fn Pass(comptime Tri: type) type {
                 try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
                 try late.chain(self.k, self.stream, s.gq, keep, self.seq.state[li].ptr, n, s.ys);
             } else if (self.lanes.len == 0) {
-                try self.gdnFront(g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
-                try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
+                try gdn_launch.front(self, g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
+                try gdn_launch.chain(self, g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
             } else if (!try gdn_lanes.once(self, lw, layer, li)) {
                 // shared rounds: each lane's rows kept, fronted and chained on its own conv window and state
                 var row0: usize = 0;
@@ -285,8 +290,8 @@ pub fn Pass(comptime Tri: type) type {
                         try late.front(self.k, self.stream, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, lk);
                         try late.chain(self.k, self.stream, s.gq + qk, lk, l.seq.state[li].ptr, l.rows, s.ys + v);
                     } else {
-                        try self.gdnFront(g, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb);
-                        try self.gdnChain(g, h, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb, l.seq.state[li].ptr, lk.state_out, l.rows, s.ys + v);
+                        try gdn_launch.front(self, g, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb);
+                        try gdn_launch.chain(self, g, h, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb, l.seq.state[li].ptr, lk.state_out, l.rows, s.ys + v);
                     }
                     // the lane's conv window moves on now: the gated norm below reads none of it
                     try self.shiftWindow(l.seq.conv[li].ptr, proj, pw, l.rows, gdn.taps - 1, cd);
@@ -296,43 +301,7 @@ pub fn Pass(comptime Tri: type) type {
             if (!fused) try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
             if (self.lanes.len == 0) try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, n, gdn.taps - 1, cd);
             self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
-        }
-
-        /// fn_gdn_front over `rows` projection rows after the conv window `conv`.
-        fn gdnFront(self: *Self, g: *const Gdn, lw: *const Layer, proj: u64, conv: u64, rows: usize, gq: u64, gk: u64, gv: u64, ggb: u64) !void {
-            var f: cuda.Args = .{};
-            f.add(proj);
-            f.add(conv);
-            f.add(lw.cw.ptr);
-            f.add(lw.a_log.ptr);
-            f.add(lw.dt.ptr);
-            f.add(gq);
-            f.add(gk);
-            f.add(gv);
-            f.add(ggb);
-            try cuda.launch.launch(g.front, .{ .grid = .{ .x = @intCast(rows), .y = lw.heads.nk + lw.heads.nv }, .block = .{ .x = 256 } }, self.stream, &f);
-        }
-
-        /// fn_gdn_rows over `rows` rows from `state`, in place or (state_out) to fn_gdn_rows_to's; readouts into ys.
-        fn gdnChain(self: *Self, g: *const Gdn, h: Heads, gq: u64, gk: u64, gv: u64, ggb: u64, state: u64, state_out: u64, rows: usize, ys: u64) !void {
-            var a: cuda.Args = .{};
-            a.add(gq);
-            a.add(gk);
-            a.add(gv);
-            a.add(ggb);
-            a.add(state);
-            const form = gdn.chainForm(rows, state_out, self.k.forms.gdn_chain_tpr);
-            if (form == .chain_tpr) {
-                // two threads a state row (fn_gdn_chain_tpr), fn_gdn_rows' bits; in place without a rollback copy
-                a.add(if (state_out != 0) state_out else state);
-                a.add(cint(rows));
-                a.add(ys);
-                return cuda.launch.launch(g.chain_tpr, .{ .grid = .{ .x = h.nv }, .block = .{ .x = 256 }, .shared = parts.chain_tpr_smem }, self.stream, &a);
-            }
-            if (state_out != 0) a.add(state_out);
-            a.add(cint(rows));
-            a.add(ys);
-            try cuda.launch.launch(if (form == .chain_to) g.chain_to else g.chain, .{ .grid = .{ .x = h.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, self.stream, &a);
+            if (self.lora) |at| try loop_pass.outProj(self, at, s.gout, true);
         }
 
         pub fn attnBlock(self: *Self, lw: *const Layer, ai: usize) !void {
@@ -352,6 +321,7 @@ pub fn Pass(comptime Tri: type) type {
             const h = lw.heads;
             const pn = h.projN();
             _ = try self.lane(s.mixed, s.xsm, lw.proj, pa, s.dummy, n, 1);
+            if (self.lora) |at| try loop_pass.attnProj(self, at, pn);
             const qw2 = h.q * 2 * head_dim;
             const kw = h.kv * head_dim;
             try self.copyCols(pa, pn, keep.pq, qw2, qw2, n);
@@ -378,6 +348,7 @@ pub fn Pass(comptime Tri: type) type {
             const gated = if (keep.gated != 0) keep.gated else s.gated;
             try self.tri.attnGate(s.ao, pa, gated, s.gxs_attn, n, pn, h.q, head_dim);
             self.out_slices = try split_lane.out(self, gated, s.gxs_attn, lw);
+            if (self.lora) |at| try loop_pass.outProj(self, at, gated, false);
         }
 
         /// Where attnRows reads its rows' positions (16 bytes apart) and writes queries, indexer queries and outputs.
@@ -447,6 +418,7 @@ pub fn Pass(comptime Tri: type) type {
             const pairs = n * s.slots;
             try self.copy(keep.moe_x, s.mixed, n * dims * 2);
             try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
+            if (self.lora) |at| try loop_pass.router(self, at);
             try self.tri.topkMany(s.router_l, s.picks, s.wts, n, s.slots);
             try self.copy(keep.moe_ids, s.picks, pairs * 4);
             try self.copy(keep.moe_wts, s.wts, pairs * 4);
@@ -521,7 +493,7 @@ pub fn Pass(comptime Tri: type) type {
                 try self.tri.embed(s.ids, self.m.table_w, self.m.table_s, self.m.table_b, s.h, dims, streams, n);
             }
             try @import("cuda_media.zig").inject(self.seq.media, self.lanes, self.stream, s.h, self.pos0, n);
-            for (self.m.layers, 0..) |*lw, layer| {
+            if (self.m.loop) |lp| try loop_pass.layers(self, lp, ids, &gather, &thread) else for (self.m.layers, 0..) |*lw, layer| {
                 const keep: LayerKeep = if (self.hooks.keep) |kp| kp.layers[layer] else .{};
                 if (layer == ple_layer) {
                     if (thread) |th| th.join();

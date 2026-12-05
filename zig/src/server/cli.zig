@@ -143,6 +143,8 @@ pub const flags = [_]Flag{
     .{ .name = "--device", .native = cuda_build },
     .{ .name = "--segments", .native = cuda_build },
     .{ .name = "--loops", .native = cuda_build }, // a looped model's recurrent passes (Dory: 1 to 4)
+    .{ .name = "--loop-adapter", .path = true, .native = cuda_build }, // Flash Next: a Looped overlay (ckpt .safetensors)
+    .{ .name = "--loop-passes", .native = cuda_build }, // its passes over the core (default 2; 1: the stock model)
     // the native server's own: shared prompt states (a harness) kept on disk for later sessions and servers
     .{ .name = "--learn", .kind = .store_true, .native = true },
     .{ .name = "--learn-dir", .path = true, .native = true },
@@ -464,6 +466,8 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .device = args.device,
         .segments = args.segments,
         .loops = args.loops,
+        .loop_adapter = args.loop_adapter,
+        .loop_passes = args.loop_passes,
         .precision = args.precision,
         .embedding_residency = args.embedding_residency,
         .mtp_drafts = args.mtp_drafts,
