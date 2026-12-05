@@ -66,6 +66,7 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, tokens: usize) !void {
     defer w.deinit();
     var k = try ernie.model.Kernels.load(gpu.d, (try gpu.ctx.capability()) / 10);
     defer k.unload();
+    if (w.tfq6Layers() > 0) try k.withTfq6(gpu.d, rows * w.config.moe.topk); // a folder with moe_L{NN}.tffp6
     var s = try cuda.Stream.init(gpu.d, false);
     defer s.deinit();
     const positions: u32 = @intCast(tokens + drawn);
