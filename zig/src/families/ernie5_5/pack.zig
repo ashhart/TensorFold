@@ -66,6 +66,12 @@ fn named(buf: []u8, pre: []const u8, tail: []const u8) ![]const u8 {
     return std.fmt.bufPrint(buf, "{s}{s}", .{ pre, tail });
 }
 
+/// Layer `layer`'s name for `tail`: the target's `model.layers.{i}.`, then the draft's after them (vLLM's numbering).
+pub fn at(buf: []u8, c: *const Config, layer: usize, tail: []const u8) ![]const u8 {
+    if (layer < c.layers) return std.fmt.bufPrint(buf, "model.layers.{d}.{s}", .{ layer, tail });
+    return std.fmt.bufPrint(buf, "model.mtp.{d}.{s}", .{ layer - c.layers, tail });
+}
+
 /// A bf16 vector of `count` widened to fp32, exactly.
 fn widen(a: std.mem.Allocator, ck: *Checkpoint, name: []const u8, count: usize) ![]f32 {
     const bytes = try stored(ck, name, .bf16, count);
@@ -84,38 +90,45 @@ pub const Hca = struct {
     wb: [2]Fp8, // o_proj's inputs of the first half of the groups, then the second: the two ranks' fp32 halves
     q_up_ranks: [2]Fp8, // at world 2, each rank's heads' rows of q_up and its groups' rows of the gate
     gate_ranks: [2]Fp8,
-    ckv: []u16, // the compressor's linear_wkv then linear_wgate rows, bf16 in the lane's layout
+    ckv: []u16, // the compressor's linear_wkv then linear_wgate rows, bf16 in the lane's layout; a draft layer's: none
     q_norm: []f32,
     kv_norm: []f32,
-    c_norm: []const u8, // bf16 as stored, as the ones below
+    c_norm: []const u8, // bf16 as stored, as the ones below; none in a draft layer, as ape
     ape: []const u8, // fp32 [ratio, head_dim]
     sinks: []const u8, // fp32 [heads]
     u: []const u8,
     v: []const u8,
 };
 
-/// Layer `layer`'s HCA attention from the folder.
+/// Layer `layer`'s HCA attention from the folder; a draft layer's (layer >= c.layers) has no compressor.
 pub fn hca(a: std.mem.Allocator, ck: *Checkpoint, c: *const Config, layer: usize) !Hca {
     const h = c.hca;
     const hidden: usize = c.hidden;
     const hd: usize = h.head_dim;
     const grouped: usize = @as(usize, h.o_groups) * h.o_lora;
     var buf: [320]u8 = undefined;
-    const pre = try std.fmt.bufPrint(&buf, "model.layers.{d}.self_attn.", .{layer});
+    const pre = try at(&buf, c, layer, "self_attn.");
     var nb: [320]u8 = undefined;
     const wa = try a.alloc(Fp8, h.o_groups);
     for (wa, 0..) |*g, i| g.* = try slice(a, ck, try named(&nb, pre, "linear_o_group_proj"), i * h.o_lora, h.o_lora, 0, h.heads / h.o_groups * hd);
     var wb: [2]Fp8 = undefined;
     for (&wb, 0..) |*x, i| x.* = try slice(a, ck, try named(&nb, pre, "o_proj.weight"), 0, hidden, i * grouped / 2, grouped / 2);
     if (hidden % fp8.group != 0) return error.LaneShape;
-    const both = try a.alloc(u16, 2 * hd * hidden);
-    defer a.free(both);
-    inline for (.{ "linear_wkv", "linear_wgate" }, 0..) |w, i|
-        @memcpy(std.mem.sliceAsBytes(both[i * hd * hidden ..][0 .. hd * hidden]), try stored(ck, try named(&nb, pre, "core_attention.compressor." ++ w ++ ".weight"), .bf16, hd * hidden));
-    const ckv = try a.alloc(u16, fp8.padded(2 * hd) * hidden);
-    cuda.qmmf.packBf16(ckv, both, 2 * hd, hidden);
-    const ape = try ck.get(try named(&nb, pre, "core_attention.compressor.ape"));
-    if (ape.rank != 2) return error.UnexpectedTensor;
+    var ckv: []u16 = &.{};
+    var c_norm: []const u8 = &.{};
+    var ape: []const u8 = &.{};
+    if (layer < c.layers) {
+        const both = try a.alloc(u16, 2 * hd * hidden);
+        defer a.free(both);
+        inline for (.{ "linear_wkv", "linear_wgate" }, 0..) |w, i|
+            @memcpy(std.mem.sliceAsBytes(both[i * hd * hidden ..][0 .. hd * hidden]), try stored(ck, try named(&nb, pre, "core_attention.compressor." ++ w ++ ".weight"), .bf16, hd * hidden));
+        ckv = try a.alloc(u16, fp8.padded(2 * hd) * hidden);
+        cuda.qmmf.packBf16(ckv, both, 2 * hd, hidden);
+        const t = try ck.get(try named(&nb, pre, "core_attention.compressor.ape"));
+        if (t.rank != 2) return error.UnexpectedTensor;
+        ape = try stored(ck, try named(&nb, pre, "core_attention.compressor.ape"), .f32, t.shape[0] * hd);
+        c_norm = try stored(ck, try named(&nb, pre, "core_attention.compressor.norm.weight"), .bf16, hd);
+    }
     return .{
         .q_down = try whole(a, ck, try named(&nb, pre, "linear_q_down_proj.weight")),
         .kv = try whole(a, ck, try named(&nb, pre, "linear_kv_proj.weight")),
@@ -128,8 +141,8 @@ pub fn hca(a: std.mem.Allocator, ck: *Checkpoint, c: *const Config, layer: usize
         .ckv = ckv,
         .q_norm = try widen(a, ck, try named(&nb, pre, "q_layernorm.weight"), h.q_lora),
         .kv_norm = try widen(a, ck, try named(&nb, pre, "kv_layernorm.weight"), hd),
-        .c_norm = try stored(ck, try named(&nb, pre, "core_attention.compressor.norm.weight"), .bf16, hd),
-        .ape = try stored(ck, try named(&nb, pre, "core_attention.compressor.ape"), .f32, ape.shape[0] * hd),
+        .c_norm = c_norm,
+        .ape = ape,
         .sinks = try stored(ck, try named(&nb, pre, "core_attention.attn_sink"), .f32, h.heads),
         .u = try rowsOf(ck, try named(&nb, pre, "vha_postmix_U"), h.heads),
         .v = try rowsOf(ck, try named(&nb, pre, "vha_postmix_V"), h.heads),
@@ -268,7 +281,7 @@ pub const Moe = struct {
 pub fn moe(a: std.mem.Allocator, ck: *Checkpoint, c: *const Config, layer: usize) !Moe {
     const m = c.moe;
     var buf: [320]u8 = undefined;
-    const pre = try std.fmt.bufPrint(&buf, "model.layers.{d}.block_sparse_moe.", .{layer});
+    const pre = try at(&buf, c, layer, "block_sparse_moe.");
     var nb: [320]u8 = undefined;
     const rows: usize = 2 * @as(usize, m.experts);
     const both = try a.alloc(u16, rows * c.hidden);
@@ -305,7 +318,8 @@ pub fn expert(ck: *Checkpoint, c: *const Config, layer: usize, e: usize, mat: Ma
     const n: usize = if (mat == .w2) c.moe.latent else c.moe.inter;
     const k: usize = if (mat == .w2) c.moe.inter else c.moe.latent;
     var buf: [320]u8 = undefined;
-    const name = try std.fmt.bufPrint(&buf, "model.layers.{d}.block_sparse_moe.experts.{d}.{s}.weight", .{ layer, e, @tagName(mat) });
+    var tb: [96]u8 = undefined;
+    const name = try at(&buf, c, layer, try std.fmt.bufPrint(&tb, "block_sparse_moe.experts.{d}.{s}.weight", .{ e, @tagName(mat) }));
     var sb: [336]u8 = undefined;
     return .{ .codes = try stored(ck, name, .i8, n * k / 2), .scales = try stored(ck, try named(&sb, name, "_scale_inv"), .f8_e8m0, n * k / 32) };
 }
@@ -341,22 +355,22 @@ pub fn hyper(a: std.mem.Allocator, ck: *Checkpoint, c: *const Config, layer: usi
     const wide = s * c.hidden;
     const mixes = 2 * s + s * s;
     var buf: [320]u8 = undefined;
-    const pre = try std.fmt.bufPrint(&buf, "model.layers.{d}.{s}.", .{ layer, switch (side) {
-        .attention => "self_attention_hyper_connection",
-        .mlp => "mlp_hyper_connection",
-    } });
+    const pre = try at(&buf, c, layer, switch (side) {
+        .attention => "self_attention_hyper_connection.",
+        .mlp => "mlp_hyper_connection.",
+    });
     var nb: [320]u8 = undefined;
     var scale: [3]f32 = undefined;
     inline for (.{ "alpha_pre", "alpha_post", "alpha_res" }, 0..) |m, i| scale[i] = try scalar(ck, try named(&nb, pre, m));
     var mb: [320]u8 = undefined;
-    const norm = try std.fmt.bufPrint(&mb, "model.layers.{d}.{s}.weight", .{ layer, switch (side) {
-        .attention => "input_layernorm",
-        .mlp => "post_attention_layernorm",
-    } });
+    const norm = try at(&mb, c, layer, switch (side) {
+        .attention => "input_layernorm.weight",
+        .mlp => "post_attention_layernorm.weight",
+    });
     const fnw = try turned(a, ck, try named(&nb, pre, "mapping_proj.weight"), wide, mixes);
     // layer 0's broadcast reads fnb [mixes][hidden]: the stream blocks added in fp32, s = 0 .. (vLLM-ERNIE's torch sum)
     var fnb: []f32 = &.{};
-    if (layer == 0 and side == .attention) {
+    if ((layer == 0 or layer == c.layers) and side == .attention) { // and the draft's first: embedded rows on 4 streams
         fnb = try a.alloc(f32, mixes * c.hidden);
         for (0..mixes) |m| for (0..c.hidden) |d| {
             var acc: f32 = 0;
@@ -404,5 +418,41 @@ pub fn ends(a: std.mem.Allocator, ck: *Checkpoint, c: *const Config) !Ends {
         .fold_fnw = try turned(a, ck, "model.mhc_contract.hc_head_fn", s * c.hidden, s),
         .fold_base = try stored(ck, "model.mhc_contract.hc_head_base", .f32, s),
         .fold_scale = try scalar(ck, "model.mhc_contract.hc_head_scale"),
+    };
+}
+
+/// The DSpark draft's own ends: the taps' projection and norm, its streams' fold and norm, the Markov head.
+pub const DraftEnds = struct {
+    proj: Fp8, // feature_projection [hidden][taps x hidden]
+    proj_norm: []f32, // feature_norm, as norm
+    norm: []f32,
+    fold_fnw: []f32, // the draft's hc_head_fn as [streams][streams x hidden], as Ends'
+    fold_base: []const u8,
+    fold_scale: f32,
+    w1: []u16, // markov_w1 [rank][vocab] turned [vocab][rank]: a token's row is its column
+    w2: []u16, // markov_w2 [vocab][rank] in the lane's bf16 layout
+    confidence: []const u8, // confidence_head [1][hidden + rank] bf16 as stored; empty when the folder has none
+};
+
+pub fn draftEnds(a: std.mem.Allocator, ck: *Checkpoint, c: *const Config) !DraftEnds {
+    const s: usize = c.hc.streams;
+    const v: usize = c.vocab;
+    const r: usize = c.dspark.rank;
+    const w1 = try stored(ck, "model.mtp.markov_head.markov_w1.weight", .bf16, r * v);
+    const turned_w1 = try a.alloc(u16, v * r);
+    for (0..r) |i| for (0..v) |j| {
+        turned_w1[j * r + i] = std.mem.readInt(u16, w1[2 * (i * v + j) ..][0..2], .little);
+    };
+    const conf = "model.mtp.confidence_head.projection.weight";
+    return .{
+        .proj = try whole(a, ck, "model.mtp.feature_projection.weight"),
+        .proj_norm = try widen(a, ck, "model.mtp.feature_norm.weight", c.hidden),
+        .norm = try widen(a, ck, "model.mtp.norm.weight", c.hidden),
+        .fold_fnw = try turned(a, ck, "model.mtp.mhc_contract.hc_head_fn", s * c.hidden, s),
+        .fold_base = try stored(ck, "model.mtp.mhc_contract.hc_head_base", .f32, s),
+        .fold_scale = try scalar(ck, "model.mtp.mhc_contract.hc_head_scale"),
+        .w1 = turned_w1,
+        .w2 = try bf16Lane(a, ck, "model.mtp.markov_head.markov_w2.weight", v, r),
+        .confidence = if (ck.has(conf)) try stored(ck, conf, .bf16, c.hidden + r) else &.{},
     };
 }

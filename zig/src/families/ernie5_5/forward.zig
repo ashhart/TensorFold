@@ -24,7 +24,7 @@ pub const Kernels = struct {
     hca: *const hca_cuda.Hca,
     part: u64,
 
-    fn mm(k: Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: cuda.qmmf.Weight, y: u64, out: cuda.qmmf.Out) !void {
+    pub fn mm(k: Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: cuda.qmmf.Weight, y: u64, out: cuda.qmmf.Out) !void {
         try k.lane.matmulOut(s, x, ldx, m, w, y, out, k.part);
     }
 
@@ -115,6 +115,12 @@ pub fn hcaShared(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weights
 
 /// An HCA block over h (bf16 [n][hidden]) into out (bf16 [n][hidden]), the stream's store and st updated by position.
 pub fn hcaAttention(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weights.Hca, store: state.Store, b: HcaBufs, h: u64, out: u64, p0: u64, n: usize, l: Lists) !void {
+    try hcaShared(k, s, c, w, store, b, h, p0, n);
+    try hcaAttend(k, s, c, w, b, out, n, l);
+}
+
+/// After the shared rows (qrn): q, the attention over each row's list of the store's keys, then the output side.
+pub fn hcaAttend(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weights.Hca, b: HcaBufs, out: u64, n: usize, l: Lists) !void {
     const a = c.hca;
     const hidden: usize = c.hidden;
     const hd: usize = a.head_dim;
@@ -123,7 +129,6 @@ pub fn hcaAttention(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weig
     const groups: usize = a.o_groups;
     const ol: usize = a.o_lora;
     const eps: f32 = @floatCast(c.eps);
-    try hcaShared(k, s, c, w, store, b, h, p0, n);
     try k.mm(s, b.qrn, ql, n, w.q_up, b.q, .bf16);
     // q: each head's weightless RMSNorm (bf16), then its dims 448 .. 511 turned at its position (bf16 again)
     try k.norms.rms(s, b.q, .bf16, null, b.qn, .bf16, n * heads, hd, eps);

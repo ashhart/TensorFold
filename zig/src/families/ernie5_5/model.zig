@@ -39,6 +39,9 @@ pub const Stream = struct {
 /// The DSA layers' latent rows on a pool's pages (pages.zig).
 pub const Paging = @import("pages.zig").Paging;
 
+/// A drafter's taps: its layers' averaged streams for a call's rows (taps.zig).
+pub const Taps = @import("taps.zig").Taps;
+
 /// A real rank of world 2: it runs its own half and gathers the other's fp32 partials before each sum.
 pub const Peer = struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: usize };
 
@@ -76,6 +79,8 @@ pub const Model = struct {
     peer: ?Peer = null,
     /// The DSA layers' latent rows on a pool's pages (page); none: each stream's own buffer.
     paging: ?Paging = null,
+    /// A drafter's taps (tap); none: no call writes them.
+    taps: ?Taps = null,
     sk: forward.SplitKernels = undefined,
     sb: forward.SplitBufs = undefined,
     hr: [2]forward.HcaRankBufs = undefined,
@@ -291,6 +296,14 @@ pub const Model = struct {
         m.paging = try Paging.init(m.gpa, m.d, layers, (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2, count);
     }
 
+    /// From here on each call writes `layers`' averaged streams for its rows, in that order (Taps); once a model.
+    pub fn tap(m: *Model, layers: []const u32) !void {
+        if (m.taps) |t| return if (t.same(layers)) {} else error.Tapped;
+        var t = try Taps.init(layers, m.w.config.layers, m.w.config.hidden, 0);
+        t.buf = try m.buf(m.rows * t.rowBytes());
+        m.taps = t;
+    }
+
     /// A stream's memory as a pool admits it (pages.layout): fixed at the model's positions, DSA rows on pages.
     pub fn layout(m: *const Model) core.kv_pool.Layout {
         return @import("pages.zig").layout(&m.w.config, &m.plan, m.store);
@@ -398,12 +411,12 @@ pub const Model = struct {
         return b.ptr;
     }
 
-    fn moeKernels(m: *const Model) forward.MoeKernels {
+    pub fn moeKernels(m: *const Model) forward.MoeKernels {
         const k = m.k;
         return .{ .moe = &k.moe, .glue = &k.glue, .ex = .{ .mxfp4 = &k.mx }, .plan = k.router };
     }
 
-    fn kernels(m: *const Model) forward.Kernels {
+    pub fn kernels(m: *const Model) forward.Kernels {
         const k = m.k;
         return .{ .d = m.d, .lane = &k.lane, .norms = &k.norms, .mla = &k.mla, .attn = &k.attn, .hca = &k.hca, .act = &k.act, .mhc = &k.mhc, .part = m.part };
     }
@@ -537,6 +550,10 @@ pub const Model = struct {
             }
             try forward.mhcPost(k, s, m.mix, m.x, m.res[cur], m.res[1 - cur], n);
             cur = 1 - cur;
+            if (m.taps) |t| if (t.slot(li)) |j| try m.k.dsp.tap(s, m.res[cur], wide * 2, t.buf + j * hidden * 2, t.rowBytes(), n, hidden, c.hc.streams);
+        }
+        if (m.taps) |*t| {
+            t.start, t.rows = .{ p0, n };
         }
         st.len += n;
         if (logit_rows == 0) return;
