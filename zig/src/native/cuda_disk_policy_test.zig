@@ -182,6 +182,9 @@ test "disk identity: Flash Next CUDA resolved prompt rows, kernel forms and expe
     k.forms.readout_fused = false; // TF_FLASHNEXT_READOUT_FUSED=0: the five launches, as main ran them
     try changed.append(t.allocator, try flashKey(&x, &c));
     k.forms.readout_fused = true;
+    k.forms.tfq3_mma = true; // TF_FLASHNEXT_TFQ3_MMA=1: grouped FP16 MMA routed MoE prefill
+    try changed.append(t.allocator, try flashKey(&x, &c));
+    k.forms.tfq3_mma = false;
     k.expert_tile = .{ .mod = undefined, .fns = undefined, .resident = .{ 64, 64 }, .selection = .up };
     const up = try flashKey(&x, &c);
     k.expert_tile.?.selection = .both; // the same grids: the selection alone moves the key
@@ -222,7 +225,7 @@ test "disk identity: Flash Next CUDA prompt forms take each setting's value at l
     const env = @import("sys").env;
     const Engine = @typeInfo(@FieldType(flash.Cuda, "engine")).pointer.child;
     const Forms = @FieldType(@FieldType(Engine, "batch_k"), "forms");
-    const names = [_][:0]const u8{ "TF_FLASHNEXT_GDN_FUSED", "TF_FLASHNEXT_GDN_CHAIN_TPR", "TF_FLASHNEXT_HC_FUSE", "TF_FLASHNEXT_KEEP_INPASS", "TF_FLASHNEXT_READOUT_ROWS", "TF_FLASHNEXT_FACT_ROWS", "TF_FLASHNEXT_READOUT_FUSED" };
+    const names = [_][:0]const u8{ "TF_FLASHNEXT_GDN_FUSED", "TF_FLASHNEXT_GDN_CHAIN_TPR", "TF_FLASHNEXT_HC_FUSE", "TF_FLASHNEXT_KEEP_INPASS", "TF_FLASHNEXT_READOUT_ROWS", "TF_FLASHNEXT_FACT_ROWS", "TF_FLASHNEXT_READOUT_FUSED", "TF_FLASHNEXT_TFQ3_MMA" };
     for (names) |n| _ = env.unsetenv(n);
     defer for (names) |n| {
         _ = env.unsetenv(n);
@@ -231,7 +234,7 @@ test "disk identity: Flash Next CUDA prompt forms take each setting's value at l
     try t.expect(Forms.resolve().readout_fused); // TF_FLASHNEXT_READOUT_FUSED is on unless set to 0
     for (names) |n| _ = env.setenv(n, "0", 1);
     const never = std.math.maxInt(usize);
-    try t.expectEqualDeep(Forms{ .gdn_fused = false, .hc_fuse = false, .in_pass = false, .readout_rows = never, .fact_rows = never, .readout_fused = false }, Forms.resolve());
+    try t.expectEqualDeep(Forms{ .gdn_fused = false, .hc_fuse = false, .in_pass = false, .readout_rows = never, .fact_rows = never, .readout_fused = false, .tfq3_mma = false }, Forms.resolve());
     _ = env.setenv("TF_FLASHNEXT_READOUT_ROWS", "128", 1);
     _ = env.setenv("TF_FLASHNEXT_FACT_ROWS", "32", 1);
     try t.expectEqual(@as(usize, 128), Forms.resolve().readout_rows);
@@ -240,6 +243,8 @@ test "disk identity: Flash Next CUDA prompt forms take each setting's value at l
     try t.expect(Forms.resolve().readout_fused);
     _ = env.setenv("TF_FLASHNEXT_GDN_CHAIN_TPR", "1", 1);
     try t.expect(Forms.resolve().gdn_chain_tpr);
+    _ = env.setenv("TF_FLASHNEXT_TFQ3_MMA", "1", 1);
+    try t.expect(Forms.resolve().tfq3_mma);
 }
 
 test "disk identity: the fused read-out is on unless TF_FLASHNEXT_READOUT_FUSED is 0" {
