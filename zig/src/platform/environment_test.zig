@@ -109,7 +109,6 @@ const valid = [_]Case{
     .{ .name = "TF_FLASHNEXT_EXL3_LAYER_TELEMETRY", .raw = "0", .n = 0 },
     .{ .name = "TF_FLASHNEXT_SNAP_HOST", .raw = "0", .n = 0 },
     .{ .name = "TF_FLASHNEXT_EXL3_ARCH", .raw = "unqualified", .n = 0 },
-    .{ .name = "TENSORFOLD_MEMORY_RESERVE_GIB", .raw = " 0.5 ", .n = @bitCast(@as(f64, 0.5)) },
     .{ .name = "TF_FLASHNEXT_EXL3_LINE_DELTAS", .raw = "20:+1,15:-1", .n = 0 },
     .{ .name = "TF_FLASHNEXT_EXL3_PROFILE_SIZING", .raw = "1", .n = 1 },
     .{ .name = "TF_FLASHNEXT_EXL3_STREAMS", .raw = "8", .n = 8 },
@@ -247,6 +246,7 @@ test "environment: Flash Next EXL3 rows keep their bounds, exact words and exact
         .{ "TF_FLASHNEXT_EXL3_ROUTED", "DEVICE" },
         .{ "TF_FLASHNEXT_EXL3_ARCH", "1" },
         .{ "TENSORFOLD_MEMORY_RESERVE_GIB", "-0.5" },
+        .{ "TENSORFOLD_MEMORY_RESERVE_GIB", " 0.5 " },
     }) |c| try t.expectError(error.InvalidEnvironment, e.parse(c[0], c[1]));
     try t.expectEqual(@as(?u64, 0), try e.parse("TF_FLASHNEXT_EXL3_ROUTED", "host"));
     try t.expectEqual(@as(?u64, 0), try e.parse("TF_FLASHNEXT_PLE_READ", "map"));
