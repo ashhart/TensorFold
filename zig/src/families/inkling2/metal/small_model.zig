@@ -460,7 +460,7 @@ pub const Model = struct {
             logWhy(&why);
             return err;
         };
-        if (m.config.quant != .tfq6) return error.UnsupportedQuant;
+        if (!small_tfq6.admitsQuant(m.config.quant)) return error.UnsupportedQuant;
         if (m.config.text.loop != null) return error.NotInkling2Small;
         const ct = m.config.text;
         if (ct.hidden != small_state.hidden or ct.experts != small_state.expert_count or
