@@ -425,10 +425,10 @@ pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
             const a = &r.acts[rk];
             const lw = &r.weights[rk].layers[0];
             try hcReadout(d, a, lw.attn_hc, a.h, a.dummy, a.dummy, 0, total);
-            const out_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
+            const out_dst = if (r.shp.reducesAttention()) r.comm.currentSendBuf(rk) else a.branch;
             try r.gdnMultiRank(rk, lw, 0, seqs, wins, total, out_dst);
         }
-        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], total * r.shp.model.hidden);
+        if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], total * r.shp.model.hidden);
         for (0..r.tp) |rk| {
             const d = &r.devs[rk];
             const a = &r.acts[rk];
@@ -490,14 +490,14 @@ pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
             const a = &r.acts[rk];
             const lw = &r.weights[rk].layers[l];
             try hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, total);
-            const out_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
+            const out_dst = if (r.shp.reducesAttention()) r.comm.currentSendBuf(rk) else a.branch;
             if (lw.linear) {
                 try r.gdnMultiRank(rk, lw, ld.linearIndex(l), seqs, wins, total, out_dst);
             } else {
                 try r.attnMultiRank(rk, lw, ld.attnIndex(l), seqs, wins, total, out_dst);
             }
         }
-        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], total * r.shp.model.hidden);
+        if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], total * r.shp.model.hidden);
         for (0..r.tp) |rk| {
             const d = &r.devs[rk];
             const a = &r.acts[rk];

@@ -15,6 +15,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const dpas = b.option(bool, "xpu-dpas", "The device has DPAS (XMX); off: plain fallbacks (default off for Gen12LP: tgllp, rkl, adl-*, dg1)") orelse hasDpas(device);
     const ngen_include = b.option([]const u8, "ngen-include", "nGEN header directory (oneDNN)") orelse "ngen";
     const local_fp8 = b.option(bool, "xpu-qwen4-fp8-experimental", "Build the local Qwen4 FP8 XPU prototype") orelse false;
+    const include_ultra = b.option(bool, "xpu-qwen4-tfq-experimental", "Build the local Qwen4 TFQ Ultra XPU prototype") orelse false;
     const files = b.addWriteFiles();
     const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread";
     // the Gemma 4 prompt-rows attention: 128 registers a thread, twice the resident threads to hide latency
@@ -111,9 +112,11 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     compile.addFileArg(b.path("zig/kernels/xpu/tfq6.cl"));
     compile.addArgs(&.{ "-device", device, "-options", "-cl-std=CL3.0 -cl-fp32-correctly-rounded-divide-sqrt", "-output_no_suffix", "-output", "tfq6", "-out_dir" });
     const out = compile.addOutputDirectoryArg("ocloc-tfq6");
-    const include_ultra = b.option(bool, "xpu-qwen4-tfq-experimental", "Build the local Qwen4 TFQ Ultra XPU prototype") orelse false;
-    if (include_ultra) _ = files.addCopyFile(out.path(b, "tfq6.bin"), "tfq6.bin");
-    const ultra_image = if (include_ultra) "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;" else "pub const tfq6 = [_]u8{};";
+    if (include_ultra) {
+        _ = files.addCopyFile(out.path(b, "tfq6.bin"), "tfq6.bin");
+        _ = files.addCopyFile(xpu_contract.qwen4Image(b, ocloc, device, true), "flashnext_ultra.bin");
+    }
+    const ultra_image = if (include_ultra) "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;\npub const flashnext_ultra align(8) = @embedFile(\"flashnext_ultra.bin\").*;" else "pub const tfq6 = [_]u8{};";
     const fp8_image = if (local_fp8)
         "pub const flashnext_fp8 align(8) = @embedFile(\"flashnext_fp8.bin\").*;"
     else

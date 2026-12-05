@@ -7,7 +7,12 @@ KERNEL(128) void fn_route_topk(global const float *L, global int *PICK, global f
   const int r = get_group_id(0), t = get_local_id(0), sg = get_sub_group_id(), lane = get_sub_group_local_id();
   global const float *row = L + (long)r * FN_ROUTER_WIDTH;
   float v[FN_EXPERTS / 128];
-  for (int j = 0; j < FN_EXPERTS / 128; j++) v[j] = row[t + j * 128];
+  for (int j = 0; j < FN_EXPERTS / 128; j++) {
+    v[j] = row[t + j * 128];
+#ifdef FN_QWEN4_TFQ_ULTRA
+    v[j] = rbf(v[j]); // The packed target routes from BF16 logits, including ties.
+#endif
+  }
   float top = 0.0f, total = 0.0f, mine = 0.0f;
   int my_pick = 0;
   for (int k = 0; k < FN_TOPK; k++) {

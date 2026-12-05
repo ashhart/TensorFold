@@ -9,6 +9,7 @@ pub const st = @import("xpu_state.zig");
 pub const ops = @import("xpu_ops.zig");
 
 pub const has_qwen4_fp8 = kbin.flashnext_fp8.len != 0;
+pub const has_qwen4_ultra = @hasDecl(kbin, "tfq6") and kbin.tfq6.len != 0;
 
 pub const RankSeq = st.RankSeq;
 pub const Seq = st.Seq;
@@ -61,7 +62,8 @@ pub const Runner = struct {
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), ld.max_chunk_rows);
         const model = try ld.geometry.read(gpa, io, dir);
         const shp = try TpShape.forModel(model, tp);
-        if (model.qwen4() and !has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
+        if (model.format == .tfq_ultra and !has_qwen4_ultra) return error.Qwen4TfqPrototypeDisabled;
+        if (model.format == .fp8 and !has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
         if (model.qwen4() and max_len > 65536) return error.Qwen4Fp8ContextTooLarge;
         const want_drafts = want_mtp and !model.qwen4();
         const r = try gpa.create(Runner);
@@ -229,10 +231,10 @@ pub const Runner = struct {
                 const a = &r.acts[rk];
                 const lw = &r.weights[rk].layers[0];
                 try ops.hcReadout(d, a, lw.attn_hc, a.h, a.dummy, a.dummy, 0, rows);
-                const out_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
+                const out_dst = if (r.shp.reducesAttention()) r.comm.currentSendBuf(rk) else a.branch;
                 try r.gdnRank(rk, lw, 0, &s.ranks[rk], rows, inplace, out_dst);
             }
-            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
+            if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
@@ -270,7 +272,7 @@ pub const Runner = struct {
             for (0..r.tp) |rk| {
                 const a = &r.acts[rk];
                 const lw = &r.weights[rk].layers[l];
-                const out_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
+                const out_dst = if (r.shp.reducesAttention()) r.comm.currentSendBuf(rk) else a.branch;
                 if (lw.linear) {
                     try r.gdnRank(rk, lw, ld.linearIndex(l), &s.ranks[rk], rows, inplace, out_dst);
                 } else {
@@ -279,7 +281,7 @@ pub const Runner = struct {
                     try r.attnRank(rk, lw, rs.kc[ai], rs.vc[ai], rs.ikc[ai], rs.pooled[ai], pos0, rows, out_dst);
                 }
             }
-            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
+            if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
@@ -461,10 +463,10 @@ pub const Runner = struct {
             // 4. MTP Attention sub-block over `m` rows at `mtp_pos0`
             try ops.hcReadout(d, a, mw.layer.attn_hc, a.h, a.dummy, a.dummy, 0, m);
             const rs = &r.cur.ranks[rk];
-            const out_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
+            const out_dst = if (r.shp.reducesAttention()) r.comm.currentSendBuf(rk) else a.branch;
             try r.attnRank(rk, &mw.layer, rs.mtp_kc.?, rs.mtp_vc.?, rs.mtp_ikc.?, rs.mtp_pooled.?, mtp_pos0, m, out_dst);
         }
-        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], m * r.shp.model.hidden);
+        if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], m * r.shp.model.hidden);
 
         if (!last) {
             try r.syncAll();

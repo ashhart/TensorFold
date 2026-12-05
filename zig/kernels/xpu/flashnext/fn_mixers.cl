@@ -27,6 +27,9 @@ KERNEL(512) void fn_ple_gate(global const ushort *KEYS, global const ushort *VAL
       dot += rbf(kn * qn);
     }
     dot = wg_sum(dot, red, 32);
+#ifdef FN_QWEN4_TFQ_ULTRA
+    dot = rbf(dot);
+#endif
     float gate = rbf(dot / sqrt(fd));
     const float mag = sqrt(fmax(fabs(gate), 1e-6f));
     gate = rbf(gate > 0.0f ? mag : (gate < 0.0f ? -mag : 0.0f));
@@ -95,7 +98,11 @@ static inline float gdn_conv_act(global const ushort *P, global const ushort *cs
     const float x = at < 3 ? bf(cs[(long)at * C + c]) : bf(P[(long)(at - 3) * PW + c]);
     acc += bf(cw[(long)c * 4 + tap]) * x;
   }
+#ifdef FN_QWEN4_TFQ_ULTRA
+  return bsilu(rbf(acc));
+#else
   return rbf(acc * tf_sigmoid(acc));
+#endif
 }
 
 // Grid: (R, NK + NV), WG = 256.
@@ -479,7 +486,11 @@ KERNEL(256) void fn_attn_gate(global const ushort *AO, global const ushort *P, g
   const int r = get_group_id(0), h = get_group_id(1), d = get_local_id(0);
   const float o = bf(AO[((long)r * NQ + h) * 256 + d]);
   const float g = bf(P[(long)r * PW + h * 512 + 256 + d]);
+#ifdef FN_QWEN4_TFQ_ULTRA
+  OUT[(long)r * (NQ * 256) + h * 256 + d] = to_bf(o * bsig(g));
+#else
   OUT[(long)r * (NQ * 256) + h * 256 + d] = to_bf(o * tf_sigmoid(g));
+#endif
 }
 
 // 7. MoE Router + TP-Sharded Routed Experts & Shared Expert

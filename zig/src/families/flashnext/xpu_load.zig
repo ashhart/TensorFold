@@ -352,6 +352,7 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         .shared_down = .{},
     };
 
+    const attention_rank = if (shp.reducesAttention()) rk else 0;
     if (linear) {
         var lp_buf: [160]u8 = undefined;
         const lp = try std.fmt.bufPrint(&lp_buf, "{s}.linear_attn", .{root});
@@ -361,12 +362,12 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         const full_v = d.model.v_heads * 128;
         const full_conv = 2 * full_qk + full_v;
         const qkv_spans = [_]Span{
-            .{ .from = rk * qk, .len = qk },
-            .{ .from = full_qk + rk * qk, .len = qk },
-            .{ .from = 2 * full_qk + rk * v, .len = v },
+            .{ .from = attention_rank * qk, .len = qk },
+            .{ .from = full_qk + attention_rank * qk, .len = qk },
+            .{ .from = 2 * full_qk + attention_rank * v, .len = v },
         };
-        const z_spans = [_]Span{.{ .from = rk * v, .len = v }};
-        const ba_spans = [_]Span{.{ .from = rk * shp.nv, .len = shp.nv }};
+        const z_spans = [_]Span{.{ .from = attention_rank * v, .len = v }};
+        const ba_spans = [_]Span{.{ .from = attention_rank * shp.nv, .len = shp.nv }};
         lw.proj = try uploadStitched(gpa, pool, d, store, lp, d.model.hidden, &.{
             .{ .suffix = ".in_proj_qkv", .full_n = full_conv, .spans = &qkv_spans },
             .{ .suffix = ".in_proj_z", .full_n = full_v, .spans = &z_spans },
@@ -374,7 +375,7 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
             .{ .suffix = ".in_proj_a", .full_n = d.model.v_heads, .spans = &ba_spans },
         });
         const out_key = try std.fmt.bufPrint(&pbuf, "{s}.out_proj", .{lp});
-        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, full_v, rk, shp.gdn_vdim, shp.pairedPartials());
+        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, full_v, attention_rank, shp.gdn_vdim, shp.pairedPartials());
 
         const conv_t = try store.hold(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{lp}));
         if (conv_t.dtype != .bf16 or conv_t.dim(0) != full_conv or conv_t.bytes.len != full_conv * gdn_taps * 2) return error.UnexpectedTensor;
@@ -393,8 +394,8 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         const dt_all = try asF32(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.dt_bias", .{lp})));
         defer gpa.free(dt_all);
         if (a_all.len != d.model.v_heads or dt_all.len != d.model.v_heads) return error.UnexpectedTensor;
-        lw.a_log = try d.upload(std.mem.sliceAsBytes(a_all[rk * shp.nv ..][0..shp.nv]));
-        lw.dt = try d.upload(std.mem.sliceAsBytes(dt_all[rk * shp.nv ..][0..shp.nv]));
+        lw.a_log = try d.upload(std.mem.sliceAsBytes(a_all[attention_rank * shp.nv ..][0..shp.nv]));
+        lw.dt = try d.upload(std.mem.sliceAsBytes(dt_all[attention_rank * shp.nv ..][0..shp.nv]));
 
         const nw_t = try store.hold(try std.fmt.bufPrint(&buf, "{s}.norm.weight", .{lp}));
         if (!nw_t.is(.bf16, &.{128})) return error.UnexpectedTensor;
@@ -404,8 +405,8 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         const ap = try std.fmt.bufPrint(&ap_buf, "{s}.self_attn", .{root});
         const q_rows = shp.nq * 512;
         const kv_rows = shp.nkv * 256;
-        const kv_idx = if (shp.tp == 1) 0 else (rk * 2) / shp.tp;
-        const q_spans = [_]Span{.{ .from = rk * q_rows, .len = q_rows }};
+        const kv_idx = if (shp.tp == 1) 0 else (attention_rank * 2) / shp.tp;
+        const q_spans = [_]Span{.{ .from = attention_rank * q_rows, .len = q_rows }};
         const kv_spans = [_]Span{.{ .from = kv_idx * 256, .len = kv_rows }};
         const idx_spans = [_]Span{.{ .from = 0, .len = 640 }};
         lw.proj = try uploadStitched(gpa, pool, d, store, ap, d.model.hidden, &.{
@@ -415,7 +416,7 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
             .{ .suffix = ".indexer.index_qk_proj", .full_n = 640, .spans = &idx_spans },
         });
         const out_key = try std.fmt.bufPrint(&pbuf, "{s}.o_proj", .{ap});
-        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, d.model.q_heads * 256, rk, shp.attn_odim, shp.pairedPartials());
+        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, d.model.q_heads * 256, attention_rank, shp.attn_odim, shp.pairedPartials());
 
         const qn = try store.normScale(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.q_norm.weight", .{ap})));
         defer gpa.free(qn);

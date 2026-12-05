@@ -89,7 +89,14 @@ pub fn main(init: std.process.Init) !void {
 
 fn checkCheckpoint(io: std.Io, dir: []const u8) !void {
     const model = try eng.ld.geometry.read(gpa, io, dir);
-    if (model.format == .fp8) try checkFp8Experts(io, dir, model);
+    switch (model.format) {
+        .tfq_ultra => {
+            try @import("xpu_tfqultra.zig").checkCheckpoint(gpa, io, dir);
+            std.debug.print("TFQ Ultra pass: 40 pinned sidecars, 30,840 routed and shared expert projections\n", .{});
+        },
+        .fp8 => try checkFp8Experts(io, dir, model),
+        .mlx_q4 => {},
+    }
     var ngram = try eng.ple.Ngram.initWithFormat(gpa, io, dir, model.format);
     defer ngram.deinit();
     if (ngram.width() != model.hidden or ngram.hash.n != 3) return error.UnexpectedCheckpointPle;

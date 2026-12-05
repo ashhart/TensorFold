@@ -81,13 +81,14 @@ pub const TpShape = struct {
     pub fn forModel(model: geometry.Shape, tp: usize) !TpShape {
         if (model.format == .fp8 and tp == 1) return error.Qwen4Fp8RequiresTp2Or4;
         if (tp != 1 and tp != 2 and tp != 4) return error.InvalidTpDegree;
-        const nk = 16 / tp;
-        const nv = model.v_heads / tp;
+        const attention_tp = if (model.format == .tfq_ultra) 1 else tp;
+        const nk = 16 / attention_tp;
+        const nv = model.v_heads / attention_tp;
         const gdn_conv = 2 * nk * 128 + nv * 128;
         const gdn_vdim = nv * 128;
         const gdn_pw = gdn_conv + gdn_vdim + 2 * nv;
-        const nq = model.q_heads / tp;
-        const nkv: usize = if (tp == 1) 2 else 1;
+        const nq = model.q_heads / attention_tp;
+        const nkv: usize = if (attention_tp == 1) 2 else 1;
         const attn_pw = nq * 512 + 2 * nkv * 256 + 640;
         const attn_odim = nq * 256;
         return .{
@@ -115,6 +116,10 @@ pub const TpShape = struct {
         const experts = model.layers * self.local_e * 3 * (expert_values + expert_values / (128 * 128) * 4);
         const embedding_and_head = (vocab + self.vocab_per) * model.hidden * 2;
         return experts + embedding_and_head;
+    }
+
+    pub fn reducesAttention(self: TpShape) bool {
+        return self.tp > 1 and self.model.format != .tfq_ultra;
     }
 
     pub fn pairedPartials(self: TpShape) bool {
@@ -191,7 +196,12 @@ pub const Dev = struct {
     pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape) !Dev {
         var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined };
         d.list = try d.g.immediate(0, 0);
-        const m = try d.g.module(if (model.qwen4()) &kbin.flashnext_fp8 else &kbin.flashnext);
+        const image: []const u8 = switch (model.format) {
+            .mlx_q4 => &kbin.flashnext,
+            .fp8 => &kbin.flashnext_fp8,
+            .tfq_ultra => if (@hasDecl(kbin, "flashnext_ultra")) &kbin.flashnext_ultra else return error.Qwen4TfqPrototypeDisabled,
+        };
+        const m = try d.g.module(image);
         d.k = .{
             .embed_q4 = try d.loadK(m, "fn_embed_q4", 256),
             .embed_bf16 = try d.loadK(m, "fn_embed_bf16", 256),

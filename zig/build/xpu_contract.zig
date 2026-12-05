@@ -125,16 +125,22 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 }
 
 pub fn flashnextFp8(b: *std.Build, ocloc: []const u8, device: []const u8) std.Build.LazyPath {
+    return qwen4Image(b, ocloc, device, false);
+}
+
+pub fn qwen4Image(b: *std.Build, ocloc: []const u8, device: []const u8, ultra: bool) std.Build.LazyPath {
     const dir = "zig/kernels/xpu/flashnext";
-    const opts = "-cl-std=CL3.0 -cl-intel-128-GRF-per-thread -DFN_QWEN4_FP8 -I " ++ dir;
+    const image = if (ultra) "flashnext_ultra" else "flashnext_fp8";
+    const extra = if (ultra) "-DFN_QWEN4_TFQ_ULTRA -cl-fp32-correctly-rounded-divide-sqrt " else "";
+    const opts = b.fmt("-cl-std=CL3.0 -cl-intel-128-GRF-per-thread -DFN_QWEN4_FP8 {s}-I {s}", .{ extra, dir });
     const run = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
     run.addFileArg(b.path(dir ++ "/flashnext.cl"));
-    run.addArgs(&.{ "-device", device, "-options", opts, "-output_no_suffix", "-output", "flashnext_fp8", "-out_dir" });
+    run.addArgs(&.{ "-device", device, "-options", opts, "-output_no_suffix", "-output", image, "-out_dir" });
     run.setCwd(b.path("."));
     for ([_][]const u8{ "fn_dpas.cl", "fn_mixers.cl", "fn_moe_head.cl" }) |part| {
         run.addFileInput(b.path(b.fmt("{s}/{s}", .{ dir, part })));
     }
-    return run.addOutputDirectoryArg("ocloc-flashnext_fp8").path(b, "flashnext_fp8.bin");
+    return run.addOutputDirectoryArg(b.fmt("ocloc-{s}", .{image})).path(b, b.fmt("{s}.bin", .{image}));
 }
 
 const Source = struct { name: []const u8, path: []const u8 };

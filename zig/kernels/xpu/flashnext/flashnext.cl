@@ -28,8 +28,26 @@
 static inline float bf(ushort h) { return as_float((uint)h << 16); }
 static inline ushort to_bf(float f) { return intel_convert_bfloat16_as_ushort(f); }
 static inline float rbf(float f) { return bf(to_bf(f)); }
+#ifdef FN_QWEN4_TFQ_ULTRA
+static inline float tf_silu(float x) {
+  float e = exp(-fabs(x));
+  return (x < 0.0f ? x * e : x) / (1.0f + e);
+}
+static inline float tf_sigmoid(float x) {
+  float e = exp(-fabs(x));
+  return (x < 0.0f ? e : 1.0f) / (1.0f + e);
+}
+// The packed Qwen4 graph rounds the injected branch product before residual addition.
+static inline float inject_branch(float branch, float gain, float residual) {
+  return rbf(residual + rbf(branch * gain));
+}
+#else
 static inline float tf_silu(float x) { return x / (1.0f + exp(-x)); }
 static inline float tf_sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
+static inline float inject_branch(float branch, float gain, float residual) {
+  return rbf(fma(branch, gain, residual));
+}
+#endif
 static inline float bsilu(float x) { return rbf(tf_silu(x)); }
 static inline float bsig(float x) { return rbf(tf_sigmoid(x)); }
 static inline float softplus_f(float x) { return x > 20.0f ? x : log(1.0f + exp(x)); }
@@ -119,7 +137,7 @@ KERNEL(256) void fn_hc_writeback_norm(global ushort *H, global const float *BR, 
     float v = bf(H[base + d]);
     if (has_br) {
       const float branch = rbf(BR[(long)r * D + d]);
-      v = rbf(fma(branch, inj_v, v));
+      v = inject_branch(branch, inj_v, v);
       H[base + d] = to_bf(v);
     }
     hv[c] = v;
@@ -141,7 +159,7 @@ KERNEL(256) void fn_hc_writeback_only(global ushort *H, global const float *BR, 
   const float branch = rbf(BR[(long)r * D + d]);
   for (int s = 0; s < 4; s++) {
     const long at = (long)r * (4 * D) + (long)s * D + d;
-    const float v = rbf(fma(branch, bf(INJ[(long)r * 4 + s]), bf(H[at])));
+    const float v = inject_branch(branch, bf(INJ[(long)r * 4 + s]), bf(H[at]));
     H[at] = to_bf(v);
   }
 }
