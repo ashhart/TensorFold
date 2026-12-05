@@ -141,6 +141,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: the GLM page-disk same-size rewrite test sets a later modification time explicitly, so it no longer flakes on Windows.
 
+- Learned prompt states: a save skipped as `OverCap` now says why on the log: the MiB in other identity directories, this identity's and the new save's against the `--learn-gib` cap, the other identity the sweep could not size or remove and its error, and when nothing of its own was left to evict (#6218, refs #6193).
+
 - CUDA (GB10): `TF_CUDA_CARVEOUT_SOURCE=daemon` takes the display carveout from a display-memory daemon that lends it in 2 MiB slices, for a box whose driver refuses a DRM dumb buffer; `drm` stays the default, nothing changes with the carveout off, and a daemon that does not answer, a refused claim or a bad key file stops the load with the cause named (#2762, closes #2747). Thanks to @bertholomus.
 
 - CI: a performance receipt committed after the commit it measured passes when only `docs/receipts/` changed since.
