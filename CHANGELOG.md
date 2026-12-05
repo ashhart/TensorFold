@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Micro 2.00 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6479, closes #6427). Thanks to @supernovae.
+
 - Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Compact 2.50 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6476, refs #6427). Thanks to @supernovae.
 
 - Tensor Parallel & Build: stream executable SHA-256 in Flash Next and Hy4-flash rank identity so >= 256 MiB release binaries start under `--tp` without `error.StreamTooLong`, and pre-configure the TP mailbox module in `-Dgpu=<gpu>` product builds so `-Dgpu=spark -Dnvcc=...` no longer panics with `option "nvcc" declared twice` (#7096, closes #7088). Thanks to @jetnet.
