@@ -19,7 +19,8 @@ pub const Modules = struct {
     attn: kernels.Kernels,
     ops: ops.Kernels,
     side: Side,
-    prompt: ?prompt_dense.Prompt = null, // prompt rows' EXL3 dense projections (Engine.init sets it once the weights load)
+    // prompt rows' EXL3 dense projections (Engine.init sets it once the weights load)
+    prompt: ?prompt_dense.Prompt = null,
     bf16_gemm: ?bf16_prompt.Bf16Prompt = null, // prompt rows' BF16 dense projections via cuBLASLt
 
     pub fn load(d: *const cuda.Driver) !Modules {
