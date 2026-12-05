@@ -1,4 +1,6 @@
 //! Sparse attention over a rank's query heads and row-sharded Qwen4 prefill indices.
+const std = @import("std");
+const images = @import("xpu_flashnext_kernels");
 const ld = @import("xpu_load.zig");
 const ops = @import("xpu_ops.zig");
 const Runner = @import("xpu_forward.zig").Runner;
@@ -8,7 +10,13 @@ const eps = ld.eps;
 const off = ld.off;
 const index_ratio = ld.index_ratio;
 const tile = ld.attn_tile_rows;
-const tile_bytes = tile * (ld.index_idw + 2) * @sizeOf(u32);
+const exchange = @import("xpu_qsa_exchange.zig");
+const tile_bytes = exchange.tile_bytes;
+const tileOffset = exchange.tileOffset;
+pub const shardBytes = exchange.shardBytes;
+comptime {
+    if (tile != exchange.tile_rows or ld.index_idw != exchange.id_width) @compileError("QSA exchange shape differs from selector");
+}
 
 const Index = struct {
     ids: *anyopaque,
@@ -24,19 +32,6 @@ const Index = struct {
         return .{ .ids = p, .nkr = counts, .spr = off(counts, tile * 4) };
     }
 };
-
-// A complete tile belongs to one rank. Its slot can be reused after the layer's output all-reduce.
-fn tileOffset(row: usize, tp: usize) usize {
-    return row / (tile * tp) * tile_bytes;
-}
-
-fn ownerTiles(rows: usize, tp: usize) usize {
-    return (rows + tile * tp - 1) / (tile * tp);
-}
-
-pub fn shardBytes(rows: usize, tp: usize) usize {
-    return (ownerTiles(rows, tp) + 1) * tile_bytes;
-}
 
 pub fn useShards(r: *const Runner, pos: usize, rows: usize) bool {
     // The replicated indexer is cheaper than exchanging its results on short prefixes.
@@ -126,31 +121,60 @@ pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *a
     try ops.outputPartials(r, rk, lw.out, r.acts[rk].agated, out_f32, rows);
 }
 
+fn compareTile(r: *Runner, rk: usize, pool: *anyopaque, pos: usize, row: usize, sub: usize, received: *anyopaque, host: *anyopaque) !usize {
+    const dev = &r.devs[rk];
+    const oracle = Index.local(&r.acts[rk]);
+    try select(r, rk, pool, pos, row, sub, oracle);
+    try dev.copy(host, received, tile_bytes);
+    const golden = off(host, tile_bytes);
+    try dev.copy(golden, oracle.ids, sub * ld.index_idw * 4);
+    try dev.copy(Index.at(golden).nkr, oracle.nkr, sub * 4);
+    try dev.copy(Index.at(golden).spr, oracle.spr, sub * 4);
+    try dev.sync();
+    const a: [*]const u32 = @ptrCast(@alignCast(host));
+    const b: [*]const u32 = @ptrCast(@alignCast(golden));
+    var checked: usize = 0;
+    for (0..sub) |j| {
+        const nk = tile * ld.index_idw + j;
+        if (a[nk] != b[nk] or a[nk + tile] != b[nk + tile]) return error.IndexFlagsDiffer;
+        if (a[nk + tile] == 0) continue;
+        if (a[nk] > ld.index_idw) return error.InvalidSelectedCount;
+        const start = j * ld.index_idw;
+        if (!std.mem.eql(u32, a[start..][0..a[nk]], b[start..][0..a[nk]])) return error.SelectedOrderDiffers;
+        checked += a[nk];
+    }
+    return checked;
+}
+
 pub fn prefill(r: *Runner, layer: usize, pos: usize, rows: usize) !void {
     const ai = ld.attnIndex(layer);
+    const audit = @hasDecl(images, "check_qsa_indices") and images.check_qsa_indices;
+    const host: ?*anyopaque = if (audit) try r.devs[0].g.hostAlloc(tile_bytes * 2) else null;
+    defer if (host) |ptr| r.devs[0].g.free(ptr);
+    var checked: usize = 0;
+    var shards: [ld.max_tp]*anyopaque = undefined;
     for (0..r.tp) |rk| {
         const rs = &r.cur.ranks[rk];
         try prepare(r, rk, &r.weights[rk].layers[layer], rs.kc[ai], rs.vc[ai], rs.ikc[ai], rs.pooled[ai], pos, rows);
+        shards[rk] = r.acts[rk].qsa_shard.?;
         var row = rk * tile;
         while (row < rows) : (row += tile * r.tp) {
-            const dst = off(r.acts[rk].qsa_shard.?, tileOffset(row, r.tp));
+            const dst = off(shards[rk], tileOffset(row, r.tp));
             try select(r, rk, rs.pooled[ai], pos, row, @min(tile, rows - row), Index.at(dst));
         }
     }
     try r.comm.barrier(r.gpus[0..r.tp], r.lists[0..r.tp]);
     for (0..r.tp) |rk| {
         const rs = &r.cur.ranks[rk];
-        const scratch = off(r.acts[rk].qsa_shard.?, ownerTiles(r.chunk_cap, r.tp) * tile_bytes);
         var row: usize = 0;
         while (row < rows) : (row += tile) {
-            const owner = row / tile % r.tp;
-            const src = off(r.acts[owner].qsa_shard.?, tileOffset(row, r.tp));
-            const dst = if (rk == owner) src else scratch;
-            if (rk != owner) try r.devs[rk].copy(dst, src, tile_bytes);
+            const dst = try exchange.pull(&r.devs[rk], shards[0..r.tp], rk, row, r.chunk_cap);
+            if (host) |ptr| checked += try compareTile(r, rk, rs.pooled[ai], pos, row, @min(tile, rows - row), dst, ptr);
             try attend(r, rk, rs.kc[ai], rs.vc[ai], pos, row, @min(tile, rows - row), Index.at(dst));
         }
         try ops.outputPartials(r, rk, r.weights[rk].layers[layer].out, r.acts[rk].agated, r.comm.currentSendBuf(rk), rows);
     }
+    if (audit) std.debug.print("QSA_EXACT layer={d} pos={d} rows={d} ranks={d} indices={d} flags=match order=match\n", .{ layer, pos, rows, r.tp, checked });
 }
 
 test "sharded prefill tiles fit before the receive buffer including a partial final tile" {
