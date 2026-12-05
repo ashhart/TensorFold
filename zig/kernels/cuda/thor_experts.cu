@@ -1,6 +1,8 @@
-// Thor (sm_110a) routed NVFP4 experts on tcgen05 (W4A16): active serving and kill-switch entries.
+// Thor (sm_110a) routed NVFP4 experts on tcgen05 (W4A16 + expert-persistent W4A16 + native W4A4).
 #include "thor_experts_ops.cuh"
 #include "thor_experts_body.cuh"
+#include "thor_experts_exp.cuh"
+#include "thor_experts_w4a4.cuh"
 
 using namespace tf_thor;
 
@@ -65,3 +67,61 @@ TF_THOR_ENTRY_A(tf_thor_down64_p1_eb16, false, 64, 6, 1, V_CVT | V_EPI | V_ELECT
 TF_THOR_ENTRY_A(tf_thor_down64_p1_ea16p, false, 64, 7, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_Y16 | V_P2)
 TF_THOR_ENTRY_A(tf_thor_down64_p1_eb16p, false, 64, 6, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_T2 | V_Y16 | V_P2)
 TF_THOR_ENTRY_A(tf_thor_up64_p1_ekp, true, 64, 6, 1, V_CVT | V_EPI | V_ELECT | V_TMA | V_T2 | V_KA | V_P2)
+
+// Expert-persistent lossless W4A16 prompt entries (TPU=4 N=96 UP, TPU=8 N=128 DOWN, L2-cached W)
+extern "C" __global__ void __launch_bounds__(tf_thor_exp::EXP_THREADS, 1)
+tf_thor_up_exp(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W,
+               const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+               const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N,
+               float limit, int skip, int n_items, const __grid_constant__ CUtensorMap tmx) {
+  tf_thor_exp::body_up_exp(X, x_stride, slots, W, scale, KG, NB, items, counts, members, out, N, limit, skip, n_items,
+                           &tmx);
+}
+extern "C" __global__ void __launch_bounds__(tf_thor_exp::EXP_THREADS, 1)
+tf_thor_down_exp(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W,
+                 const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+                 const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N,
+                 float limit, int skip, int n_items, const __grid_constant__ CUtensorMap tmx) {
+  tf_thor_exp::body_down_exp<false>(X, x_stride, slots, W, scale, KG, NB, items, counts, members, out, N, limit, skip,
+                                    n_items, &tmx);
+}
+extern "C" __global__ void __launch_bounds__(tf_thor_exp::EXP_THREADS, 1)
+tf_thor_down_exp16(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W,
+                   const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+                   const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N,
+                   float limit, int skip, int n_items, const __grid_constant__ CUtensorMap tmx) {
+  tf_thor_exp::body_down_exp<true>(X, x_stride, slots, W, scale, KG, NB, items, counts, members, out, N, limit, skip,
+                                   n_items, &tmx);
+}
+
+// Native sm_110a tcgen05 W4A4 (kind::mxf4nvf4.block_scale.block16, 1,030 TFLOPS) prompt entries
+extern "C" __global__ void __launch_bounds__(128)
+tf_thor_quant_nvfp4_rows(const __nv_bfloat16* __restrict__ X, int x_stride, int M, int K, uint8_t* __restrict__ XQ,
+                         uint8_t* __restrict__ XSF, float* __restrict__ XINVGS) {
+  tf_thor_w4a4::quant_rows_impl(X, x_stride, M, K, XQ, XSF, XINVGS);
+}
+extern "C" __global__ void __launch_bounds__(tf_thor_w4a4::W4_UP_THREADS, 1)
+tf_thor_up_w4a4(const uint8_t* __restrict__ XSF, const float* __restrict__ XINVGS, int sf_stride, int slots,
+                const uint8_t* __restrict__ W, const float* __restrict__ scale, int KG, int NB,
+                const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,
+                uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int N, float limit, int skip, int n_items,
+                const __grid_constant__ CUtensorMap tmx_fp4) {
+  tf_thor_w4a4::body_up_w4a4(XSF, XINVGS, sf_stride, slots, W, scale, KG, NB, items, counts, members, out_q, out_sf, N,
+                             limit, skip, n_items, &tmx_fp4);
+}
+extern "C" __global__ void __launch_bounds__(tf_thor_w4a4::W4_THREADS, 1)
+tf_thor_down_w4a4(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W,
+                  const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+                  const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N,
+                  int skip, int n_items, const __grid_constant__ CUtensorMap tmx_fp4) {
+  tf_thor_w4a4::body_down_w4a4<false>(XSF, sf_stride, W, scale, KG, NB, items, counts, members, out, N, skip, n_items,
+                                      &tmx_fp4);
+}
+extern "C" __global__ void __launch_bounds__(tf_thor_w4a4::W4_THREADS, 1)
+tf_thor_down_w4a4_16(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W,
+                     const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+                     const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N,
+                     int skip, int n_items, const __grid_constant__ CUtensorMap tmx_fp4) {
+  tf_thor_w4a4::body_down_w4a4<true>(XSF, sf_stride, W, scale, KG, NB, items, counts, members, out, N, skip, n_items,
+                                     &tmx_fp4);
+}

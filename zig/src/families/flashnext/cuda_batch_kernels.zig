@@ -220,6 +220,8 @@ pub const Kernels = struct {
             std.log.info("routed NVFP4 experts: thor tcgen05 W4A16, {d} D parts, variant {s} ({s}=0 keeps portable)", .{ t.parts, @tagName(t.variant), cuda.thor_experts.Thor.env });
             if (t.one != null) std.log.info("thor experts: two tiles/unit from {d} rows, one below ({s})", .{ two_rows, cuda.thor_experts.Thor.two_rows_env });
             if (t.ek_store) |es| std.log.info("thor experts: gate-up SwiGLU store {s} ({s}=cols kill switch)", .{ @tagName(es), cuda.thor_experts.Thor.ek_store_env });
+            if (t.w4a4 != null) std.log.info("thor experts: native tcgen05 W4A4 from {d} rows ({s}=0 disables)", .{ cuda.thor_experts.Thor.w4a4_min_rows, cuda.thor_experts.Thor.w4a4_env });
+            if (t.exp != null) std.log.info("thor experts: expert-persistent lossless W4A16 from {d} rows ({s}=0 disables)", .{ cuda.thor_experts.Thor.exp_min_rows, cuda.thor_experts.Thor.exp_env });
         }
         k.thor_gdn = try thor_gdn.ThorGdn.load(d);
         errdefer if (k.thor_gdn) |*t| t.unload();

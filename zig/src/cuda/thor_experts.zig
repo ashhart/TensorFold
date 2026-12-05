@@ -34,6 +34,29 @@ pub const Thor = struct {
     y16_store: Y16Store = default_y16_store,
     /// useEkStore: the store of the two-tile gate-up entry in `fns` (mek: _ekp or _ek); null: the variant's own entry.
     ek_store: ?EkStore = null,
+    /// Expert-persistent lossless W4A16 entries (chunked per-expert items, TPU=4 N=96 UP, TPU=8 N=128 DOWN, L2-cached W).
+    exp: ?Exp = null,
+    /// Native sm_110a tcgen05 W4A4 entries (kind::mxf4nvf4.block_scale.block16, 1,030 TFLOPS); gated on --mxfp8 / TF_THOR_MOE_W4A4.
+    w4a4: ?W4A4 = null,
+    /// Max tokens per grouped expert item for Exp/W4A4 (caps Zipfian hot-expert tail stragglers; default 384 = lcm(64,96,128)).
+    exp_tile: usize = default_exp_tile,
+
+    pub const Exp = struct { up: Function, down: Function, down16: Function };
+    pub const W4A4 = struct { quant: Function, up: Function, down: Function, down16: Function };
+
+    pub const exp_env = "TF_THOR_EXPERTS_EXP";
+    pub const w4a4_env = "TF_THOR_MOE_W4A4";
+    pub const exp_tile_env = "TF_THOR_EXP_TILE";
+    pub const default_exp_tile: usize = 384;
+    pub const exp_min_rows: usize = 2048;
+    pub const w4a4_min_rows: usize = 1024;
+    pub const exp_threads: u32 = 608;
+    pub const exp_up_smem: u32 = 172032; // 8 * 12288 + 16 * 4608
+    pub const exp_dn_smem: u32 = 204800; // 8 * 16384 + 16 * 4608
+    pub const w4_up_threads: u32 = 768;
+    pub const w4_dn_threads: u32 = 480;
+    pub const w4_up_smem: u32 = 227328; // 8 * 16384 + 3 * 18432 + 2 * 18432 + 2 * 2048
+    pub const w4_dn_smem: u32 = 184320; // 2 * 2 * 18432 + 2 * 18432 + 4 * 18432
 
     /// The entries of a variant: D parts a stage (1: the tensor core sums 128 inputs a part, 2: 64).
     pub fn symbols(parts: usize) [4][:0]const u8 {
@@ -203,6 +226,33 @@ pub const Thor = struct {
         return m;
     }
 
+    pub fn rowsMapFp4(enc: Encode, xq: u64, row_bytes: usize) !TensorMap {
+        var m: TensorMap = undefined;
+        const dims = [2]u64{ row_bytes, map_rows };
+        const strides = [1]u64{row_bytes};
+        const box = [2]u32{ 128, 1 };
+        const step = [2]u32{ 1, 1 };
+        // CU_TENSOR_MAP_DATA_TYPE_UINT8 0, INTERLEAVE_NONE 0, SWIZZLE_128B 3, L2_PROMOTION_L2_256B 3, OOB_FILL_NONE 0
+        if (enc(&m, 0, 2, @ptrFromInt(xq), &dims, &strides, &box, &step, 0, 3, 3, 0) != 0) return error.TensorMapRefused;
+        return m;
+    }
+
+    pub fn w4a4Wanted() bool {
+        if (std.c.getenv(w4a4_env)) |v| return enabled(std.mem.span(v));
+        // Default ON when --mxfp8 (TF_THOR_DENSE_MXFP8=1), OFF on --exact (strictly lossless BF16/W4A16).
+        const mx = if (std.c.getenv("TF_THOR_DENSE_MXFP8")) |v| std.mem.span(v) else return false;
+        return enabled(mx) and !std.mem.eql(u8, mx, "");
+    }
+
+    fn align256(x: usize) usize {
+        return (x + 255) & ~@as(usize, 255);
+    }
+
+    pub fn w4ScratchBytes(n: usize, pairs: usize, dims: usize, width: usize) usize {
+        return align256(pairs * (width / 2)) + align256(pairs * (width / 16)) +
+            align256(n * (dims / 2)) + align256(n * (dims / 16)) + align256(n * 4);
+    }
+
     pub fn variantSmem16(v: Variant) u32 {
         return switch (v) {
             .g, .gm, .ge, .gme => 8 * (4 * 8 * 576 + 16 * 8 * 64),
@@ -242,6 +292,40 @@ pub const Thor = struct {
             try t.keepOne();
             _ = try t.useEkStore(try ekStoreFrom(if (std.c.getenv(ek_store_env)) |x| std.mem.span(x) else null));
         }
+        if (v == .mek and t.rows_map != null) {
+            if (std.c.getenv(exp_tile_env)) |x| {
+                const parsed = std.fmt.parseInt(usize, std.mem.span(x), 10) catch default_exp_tile;
+                t.exp_tile = @max(@as(usize, 64), parsed);
+            }
+            if (enabled(if (std.c.getenv(exp_env)) |x| std.mem.span(x) else null)) {
+                if (t.mod.function("tf_thor_up_exp")) |up_f| {
+                    if (t.mod.function("tf_thor_down_exp")) |dn_f| {
+                        if (t.mod.function("tf_thor_down_exp16")) |dn16_f| {
+                            var e: Exp = .{ .up = up_f, .down = dn_f, .down16 = dn16_f };
+                            try e.up.allowDynamicShared(exp_up_smem);
+                            try e.down.allowDynamicShared(exp_dn_smem);
+                            try e.down16.allowDynamicShared(exp_dn_smem);
+                            t.exp = e;
+                        } else |_| {}
+                    } else |_| {}
+                } else |_| {}
+            }
+            if (w4a4Wanted()) {
+                if (t.mod.function("tf_thor_quant_nvfp4_rows")) |q_f| {
+                    if (t.mod.function("tf_thor_up_w4a4")) |up_f| {
+                        if (t.mod.function("tf_thor_down_w4a4")) |dn_f| {
+                            if (t.mod.function("tf_thor_down_w4a4_16")) |dn16_f| {
+                                var w4: W4A4 = .{ .quant = q_f, .up = up_f, .down = dn_f, .down16 = dn16_f };
+                                try w4.up.allowDynamicShared(w4_up_smem);
+                                try w4.down.allowDynamicShared(w4_dn_smem);
+                                try w4.down16.allowDynamicShared(w4_dn_smem);
+                                t.w4a4 = w4;
+                            } else |_| {}
+                        } else |_| {}
+                    } else |_| {}
+                } else |_| {}
+            }
+        }
         return t;
     }
 
@@ -280,6 +364,131 @@ pub const Thor = struct {
     pub fn runY16(t: *const Thor, s: Stream, in: experts.Rows, l: experts.Layer, p: grouped.Plan, out: u64, items: usize, skip: i32, tile: usize) !void {
         if (t.y16 == null or tile != 64) return error.OptionNotBuilt;
         return t.call(s, .down_f32, in, l, p, out, items, skip, tile, true);
+    }
+
+    pub fn takesExp(t: *const Thor, l: experts.Layer, n: usize) bool {
+        return t.exp != null and t.rows_map != null and n >= exp_min_rows and takes(l, .up) and
+            l.dims <= 2048 and l.width <= 512 and l.width % 256 == 0 and l.dims % 128 == 0;
+    }
+
+    pub fn takesW4A4(t: *const Thor, l: experts.Layer, n: usize, slots: usize) bool {
+        if (t.w4a4 == null or t.rows_map == null or n < w4a4_min_rows or !takes(l, .up)) return false;
+        if (l.dims > 2048 or l.width > 512 or l.dims % 256 != 0 or l.width % 256 != 0) return false;
+        return w4ScratchBytes(n, n * slots, l.dims, l.width) <= n * slots * l.width * 2;
+    }
+
+    pub fn runExp(t: *const Thor, s: Stream, epi: experts.Epi, in: experts.Rows, l: experts.Layer, p: grouped.Plan, out: u64, items: usize, skip: i32, y16: bool) !void {
+        const exp = t.exp orelse return error.OptionNotBuilt;
+        const enc = t.rows_map orelse return error.OptionNotBuilt;
+        const gate = epi == .up;
+        const nb = (if (gate) l.width else l.dims) / 32;
+        const kg = (if (gate) l.dims else l.width) / 32;
+        const tiles = if (gate) nb / 2 else nb / 4;
+        const per: usize = if (gate) 4 else 8;
+        const units = items * ((tiles + per - 1) / per);
+        if (units == 0) return;
+        var a: launch_.Args = .{};
+        a.add(in.x);
+        a.add(@as(i32, @intCast(in.stride)));
+        a.add(@as(i32, @intCast(if (gate) in.slots else 0)));
+        a.add(if (gate) l.up else l.down);
+        a.add(if (gate) l.up_scale else l.down_scale);
+        a.add(@as(i32, @intCast(kg)));
+        a.add(@as(i32, @intCast(nb)));
+        a.add(p.items);
+        a.add(p.counts);
+        a.add(p.members);
+        a.add(out);
+        a.add(@as(i32, @intCast(if (gate) l.width else l.dims)));
+        a.add(@as(f32, 0.0));
+        a.add(skip);
+        a.add(@as(i32, @intCast(items)));
+        a.add(try rowsMap(enc, in.x, in.stride, @as(usize, kg) * 32));
+        const grid: u32 = @intCast(@min(units, t.sms));
+        const cfg: launch_.Config = .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = exp_threads, .y = 1, .z = 1 }, .shared = if (gate) exp_up_smem else exp_dn_smem };
+        const f = if (gate) exp.up else if (y16) exp.down16 else exp.down;
+        try launch_.launch(f, cfg, s, &a);
+    }
+
+    pub fn runW4A4(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, out_y: u64, n: usize, slots: usize, items: usize, skip: i32, y16: bool) !void {
+        const w4 = t.w4a4 orelse return error.OptionNotBuilt;
+        const enc = t.rows_map orelse return error.OptionNotBuilt;
+        const pairs = n * slots;
+        const act_q = moe_act_scratch;
+        const act_sf = act_q + align256(pairs * (l.width / 2));
+        const x_q = act_sf + align256(pairs * (l.width / 16));
+        const x_sf = x_q + align256(n * (l.dims / 2));
+        const x_invgs = x_sf + align256(n * (l.dims / 16));
+
+        // 1. Per-row dynamic NVFP4 quantization of X [n, dims] -> (x_q, x_sf, x_invgs)
+        {
+            var qa: launch_.Args = .{};
+            qa.add(x_bf16);
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(@as(i32, @intCast(n)));
+            qa.add(@as(i32, @intCast(l.dims)));
+            qa.add(x_q);
+            qa.add(x_sf);
+            qa.add(x_invgs);
+            const qgrid: u32 = @intCast((n + 3) / 4);
+            try launch_.launch(w4.quant, .{ .grid = .{ .x = qgrid, .y = 1, .z = 1 }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &qa);
+        }
+        // 2. Native tcgen05 W4A4 UP (SMEM+TMEM-resident W, fused SwiGLU + contiguous permuted NVFP4 out)
+        {
+            const nb = l.width / 32;
+            const kg = l.dims / 32;
+            const units = items * (nb / 2);
+            if (units > 0) {
+                var ua: launch_.Args = .{};
+                ua.add(x_sf);
+                ua.add(x_invgs);
+                ua.add(@as(i32, @intCast(l.dims / 16)));
+                ua.add(@as(i32, @intCast(slots)));
+                ua.add(l.up);
+                ua.add(l.up_scale);
+                ua.add(@as(i32, @intCast(kg)));
+                ua.add(@as(i32, @intCast(nb)));
+                ua.add(p.items);
+                ua.add(p.counts);
+                ua.add(p.members);
+                ua.add(act_q);
+                ua.add(act_sf);
+                ua.add(@as(i32, @intCast(l.width)));
+                ua.add(@as(f32, 0.0));
+                ua.add(skip);
+                ua.add(@as(i32, @intCast(items)));
+                ua.add(try rowsMapFp4(enc, x_q, l.dims / 2));
+                const ugrid: u32 = @intCast(@min(units, t.sms));
+                try launch_.launch(w4.up, .{ .grid = .{ .x = ugrid, .y = 1, .z = 1 }, .block = .{ .x = w4_up_threads, .y = 1, .z = 1 }, .shared = w4_up_smem }, s, &ua);
+            }
+        }
+        // 3. Native tcgen05 W4A4 DOWN (TPU=8, double-buffered contiguous B_fp4, Y16 streaming stores)
+        {
+            const nb = l.dims / 32;
+            const kg = l.width / 32;
+            const tiles = nb / 4;
+            const units = items * ((tiles + 7) / 8);
+            if (units > 0) {
+                var da: launch_.Args = .{};
+                da.add(act_sf);
+                da.add(@as(i32, @intCast(l.width / 16)));
+                da.add(l.down);
+                da.add(l.down_scale);
+                da.add(@as(i32, @intCast(kg)));
+                da.add(@as(i32, @intCast(nb)));
+                da.add(p.items);
+                da.add(p.counts);
+                da.add(p.members);
+                da.add(out_y);
+                da.add(@as(i32, @intCast(l.dims)));
+                da.add(skip);
+                da.add(@as(i32, @intCast(items)));
+                da.add(try rowsMapFp4(enc, act_q, l.width / 2));
+                const dgrid: u32 = @intCast(@min(units, t.sms));
+                const df = if (y16) w4.down16 else w4.down;
+                try launch_.launch(df, .{ .grid = .{ .x = dgrid, .y = 1, .z = 1 }, .block = .{ .x = w4_dn_threads, .y = 1, .z = 1 }, .shared = w4_dn_smem }, s, &da);
+            }
+        }
     }
 
     fn call(t: *const Thor, s: Stream, epi: experts.Epi, in: experts.Rows, l: experts.Layer, p: grouped.Plan, out: u64, items: usize, skip: i32, tile: usize, y16: bool) !void {

@@ -58,14 +58,31 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
     const side = try shared.fork(self, native, n);
     switch (owned.format) {
         .nvfp4 => {
-            const pt = nvfp4_tile.size(self.k, n);
-            try self.k.router.route(self.stream, picks, pairs, e, pt, plan);
-            const items = cuda.grouped.maxItems(pairs, e, pt);
-            try nvfp4_tile.run(self.k, pt, self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, owned.view(), plan, s.moe_act, items, skip);
-            if (@import("cuda_thor_pass.zig").wantsY16(self, native.world, n, pt, owned.view())) {
-                try self.k.thor.?.runY16(self.stream, .{ .x = s.moe_act, .stride = owned.width }, owned.view(), plan, s.y, items, skip, pt);
-                self.y16 = true;
-            } else try nvfp4_tile.run(self.k, pt, self.stream, .down_f32, .{ .x = s.moe_act, .stride = owned.width }, owned.view(), plan, s.y, items, skip);
+            const view = owned.view();
+            const use_w4 = if (self.k.thor) |*th| th.takesW4A4(view, n, s.slots) else false;
+            const use_exp = !use_w4 and (if (self.k.thor) |*th| th.takesExp(view, n) else false);
+            if (use_w4 or use_exp) {
+                const pt = self.k.thor.?.exp_tile;
+                try self.k.router.route(self.stream, picks, pairs, e, pt, plan);
+                const items = cuda.grouped.maxItems(pairs, e, pt);
+                const y16 = @import("cuda_thor_pass.zig").wantsY16(self, native.world, n, pt, view);
+                if (use_w4) {
+                    try self.k.thor.?.runW4A4(self.stream, s.mixed, view, plan, s.moe_act, s.y, n, s.slots, items, skip, y16);
+                } else {
+                    try self.k.thor.?.runExp(self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, view, plan, s.moe_act, items, skip, false);
+                    try self.k.thor.?.runExp(self.stream, .down_f32, .{ .x = s.moe_act, .stride = owned.width }, view, plan, s.y, items, skip, y16);
+                }
+                if (y16) self.y16 = true;
+            } else {
+                const pt = nvfp4_tile.size(self.k, n);
+                try self.k.router.route(self.stream, picks, pairs, e, pt, plan);
+                const items = cuda.grouped.maxItems(pairs, e, pt);
+                try nvfp4_tile.run(self.k, pt, self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, view, plan, s.moe_act, items, skip);
+                if (@import("cuda_thor_pass.zig").wantsY16(self, native.world, n, pt, view)) {
+                    try self.k.thor.?.runY16(self.stream, .{ .x = s.moe_act, .stride = owned.width }, view, plan, s.y, items, skip, pt);
+                    self.y16 = true;
+                } else try nvfp4_tile.run(self.k, pt, self.stream, .down_f32, .{ .x = s.moe_act, .stride = owned.width }, view, plan, s.y, items, skip);
+            }
         },
         .fp8g => try fp8(self.k, self.stream, s.picks, s.mixed, owned.view(), plan, pairs, n, s.y, s.moe_act, s.slots),
         else => return error.UnsupportedQuantization,

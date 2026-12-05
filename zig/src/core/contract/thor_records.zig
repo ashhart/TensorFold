@@ -9,6 +9,10 @@ fn experts(comptime symbol: []const u8, dynamic: u32) CudaRecord {
     return .{ .launch = .{ .name = "thor_experts " ++ symbol, .symbol = symbol, .image = "thor_experts", .threads = 896, .dynamic = dynamic, .opt_in = true, .only_sm = 110 }, .usage = registry.none };
 }
 
+fn expertsT(comptime symbol: []const u8, threads: u32, dynamic: u32) CudaRecord {
+    return .{ .launch = .{ .name = "thor_experts " ++ symbol, .symbol = symbol, .image = "thor_experts", .threads = threads, .dynamic = dynamic, .opt_in = dynamic > 48 * 1024, .only_sm = 110 }, .usage = registry.none };
+}
+
 fn lane(comptime symbol: []const u8) CudaRecord {
     return .{ .launch = .{ .name = "thor_lane " ++ symbol, .symbol = symbol, .image = "thor_lane", .threads = 256, .only_sm = 110 }, .usage = registry.none };
 }
@@ -80,6 +84,13 @@ pub const cuda = [_]CudaRecord{
     experts("tf_thor_down64_p1_eb16", 208896),
     experts("tf_thor_down64_p1_ea16p", 179200),
     experts("tf_thor_down64_p1_eb16p", 208896),
+    expertsT("tf_thor_up_exp", 608, 172032),
+    expertsT("tf_thor_down_exp", 608, 204800),
+    expertsT("tf_thor_down_exp16", 608, 204800),
+    expertsT("tf_thor_quant_nvfp4_rows", 128, 0),
+    expertsT("tf_thor_up_w4a4", 768, 227328),
+    expertsT("tf_thor_down_w4a4", 480, 184320),
+    expertsT("tf_thor_down_w4a4_16", 480, 184320),
     lane("tf_thor_lane_unpack_mxfp8"),
     lane("tf_thor_lane_unpack_bf16"),
     lane("tf_thor_lane_repack_mxfp8"),
