@@ -76,6 +76,7 @@ pub const LogprobRow = logprob.Row;
 pub const Trim = trim.Trim;
 
 test {
+    _ = @import("copy_cap_test.zig");
     std.testing.refAllDecls(@This());
     _ = @import("engine_test.zig");
     _ = @import("round_receipt.zig");
