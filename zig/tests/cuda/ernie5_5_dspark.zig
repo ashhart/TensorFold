@@ -1,0 +1,192 @@
+//! `ernie5_5-dspark [CKPT]`: the bundled draft (a fixture's, or CKPT's): context keys from the taps, a block's drafts.
+const std = @import("std");
+const cuda = @import("cuda");
+const ernie = @import("ernie5_5");
+const check = @import("check.zig");
+
+/// ernie5_5-model's folder with every layer tapped (three draft layers): HCA, then HCA and DSA with MoE, decisive.
+const edits = [_]ernie.load.config_edit.Edit{
+    .{ "num_hidden_layers", "3" },         .{ "compress_ratios", "[128, 128, -2]" },
+    .{ "first_k_dense_replace", "1" },     .{ "vocab_size", "2048" },
+    .{ "dspark_target_layer_ids", "[2, 0, 1]" },
+};
+const dir = ".zig-cache/tmp/ernie5_5-dspark";
+/// The context, the bonus, the drafts, the head rows and the taps, for the float64 reference (ernie5_5_ref_dspark.py).
+const out_file = ".zig-cache/tmp/ernie5_5-dspark.out";
+const cut_file = ".zig-cache/tmp/ernie5_5-dspark-cut.out";
+/// Past the draft's window (128) and over two calls.
+const context_len = 300;
+const rows = 256;
+const positions = 1024;
+/// Calls across the window's first edge and a block's end; the rest `rows` a call.
+const cuts = [_]usize{ 1, 127, 1, 100 };
+
+const Got = struct { drafts: []u32, head: []u16, taps: []u16 = &.{}, hold_us: [5]u64 = @splat(0) };
+
+/// The context in calls of `calls` (then `rows`), taps from `from` on absorbed (a kept prompt's), then the block.
+fn drafted(a: std.mem.Allocator, m: *ernie.model.Model, x: *ernie.dspark.Draft, ids: []const u32, bonus: u32, calls: []const usize, from: usize) !Got {
+    return draftedKept(a, m, x, ids, bonus, calls, from, null);
+}
+
+/// As drafted, every row's taps read back when `keep` (for the reference's own).
+fn draftedKept(a: std.mem.Allocator, m: *ernie.model.Model, x: *ernie.dspark.Draft, ids: []const u32, bonus: u32, calls: []const usize, from: usize, timed: ?std.Io) !Got {
+    const keep = timed != null;
+    const width = m.taps.?.rowBytes() / 2;
+    const kept: []u16 = if (keep) try a.alloc(u16, ids.len * width) else &.{};
+    var st = try m.open();
+    defer m.close(&st);
+    var ctx = try ernie.dspark.Context.init(m.d, x.w.layers.len, x.rows);
+    defer ctx.deinit();
+    var at: usize = 0;
+    var i: usize = 0;
+    while (at < ids.len) : (i += 1) {
+        const n = if (i < calls.len) calls[i] else @min(rows, ids.len - at);
+        try m.feed(&st, ids[at..][0..n]);
+        if (keep) {
+            try m.s.synchronize();
+            const b: cuda.DeviceBuffer = .{ .d = m.d, .ptr = m.taps.?.buf, .len = n * width * 2, .borrowed = true };
+            try b.download(0, std.mem.sliceAsBytes(kept[at * width ..][0 .. n * width]));
+        }
+        if (at + n > from) {
+            const skip = if (from > at) from - at else 0;
+            try x.absorb(&ctx, m.taps.?.buf + skip * m.taps.?.rowBytes(), at + skip, n - skip);
+        }
+        at += n;
+    }
+    const drafts = try a.alloc(u32, x.rows);
+    try x.block(&ctx, bonus, drafts);
+    var got: Got = .{ .drafts = drafts, .head = try a.dupe(u16, x.head), .taps = kept };
+    // a hold's time: the same block again, each after the last finished (its host loop reads the logits back)
+    if (timed) |io| for (&got.hold_us) |*t| {
+        const t0 = std.Io.Clock.awake.now(io);
+        try x.block(&ctx, bonus, drafts);
+        t.* = @intCast(@divTrunc(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds, 1000));
+    };
+    return got;
+}
+
+/// Two streams' contexts fed by turns, each absorbing its own call's taps, then each block.
+fn byTurns(a: std.mem.Allocator, m: *ernie.model.Model, x: *ernie.dspark.Draft, ids: [2][]const u32, bonus: [2]u32) ![2]Got {
+    var st: [2]ernie.model.Stream = .{ try m.open(), undefined };
+    defer m.close(&st[0]);
+    st[1] = try m.open();
+    defer m.close(&st[1]);
+    var ctx: [2]ernie.dspark.Context = .{ try ernie.dspark.Context.init(m.d, x.w.layers.len, x.rows), undefined };
+    defer ctx[0].deinit();
+    ctx[1] = try ernie.dspark.Context.init(m.d, x.w.layers.len, x.rows);
+    defer ctx[1].deinit();
+    var at: [2]usize = .{ 0, 0 };
+    while (at[0] < ids[0].len or at[1] < ids[1].len) for (0..2) |i| if (at[i] < ids[i].len) {
+        const n = @min(rows / 2, ids[i].len - at[i]);
+        try m.feed(&st[i], ids[i][at[i]..][0..n]);
+        try x.absorb(&ctx[i], m.taps.?.buf, at[i], n);
+        at[i] += n;
+    };
+    var got: [2]Got = undefined;
+    for (&got, 0..) |*g, i| {
+        g.drafts = try a.alloc(u32, x.rows);
+        try x.block(&ctx[i], bonus[i], g.drafts);
+        g.head = try a.dupe(u16, x.head);
+    }
+    return got;
+}
+
+fn same(p: Got, q: Got) bool {
+    return std.mem.eql(u32, p.drafts, q.drafts) and std.mem.eql(u16, p.head, q.head);
+}
+
+/// |x - y| / |x| of two bf16 vectors.
+fn rel(x: []const u16, y: []const u16) f64 {
+    var d: f64 = 0;
+    var n: f64 = 0;
+    for (x, y) |p, q| {
+        const u: f64 = @as(f32, @bitCast(@as(u32, p) << 16));
+        const v: f64 = @as(f32, @bitCast(@as(u32, q) << 16));
+        d += (u - v) * (u - v);
+        n += u * u;
+    }
+    return @sqrt(d / n);
+}
+
+pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cwd = std.Io.Dir.cwd();
+    const folder_path = ckpt orelse dir;
+    if (ckpt == null) {
+        cwd.deleteTree(gpu.io, dir) catch {};
+        var folder = try cwd.createDirPathOpen(gpu.io, dir, .{});
+        try ernie.load.fixture.write(gpu.gpa, gpu.io, folder, try ernie.load.config_edit.edited(a, &edits), true);
+        folder.close(gpu.io);
+    }
+    defer if (ckpt == null) cwd.deleteTree(gpu.io, dir) catch {};
+    var w = try ernie.weights.load(gpu.gpa, gpu.io, gpu.d, folder_path, null);
+    defer w.deinit();
+    try w.loadDraft(gpu.io, gpu.d, folder_path);
+    const c = &w.config;
+    var k = try ernie.model.Kernels.load(gpu.d, (try gpu.ctx.capability()) / 10);
+    defer k.unload();
+    var s = try cuda.Stream.init(gpu.d, false);
+    defer s.deinit();
+    const taps = c.dspark.taps[0..c.dspark.taps_n];
+    var m = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, false);
+    defer m.deinit();
+    try m.tap(taps);
+    var x = try ernie.dspark.Draft.init(gpu.gpa, &m);
+    defer x.deinit();
+    // two virtual ranks under the target; the draft runs whole on rank 0's rows
+    var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
+    defer mv.deinit();
+    try mv.tap(taps);
+    var xv = try ernie.dspark.Draft.init(gpu.gpa, &mv);
+    defer xv.deinit();
+
+    var prng = std.Random.DefaultPrng.init(0x6473_7061);
+    const ids = try a.alloc(u32, context_len);
+    for (ids) |*t| t.* = prng.random().uintLessThan(u32, c.vocab);
+    const bonus = prng.random().uintLessThan(u32, c.vocab);
+    const t0 = std.Io.Clock.awake.now(gpu.io);
+    const whole = try draftedKept(a, &m, &x, ids, bonus, &.{}, 0, gpu.io);
+    const ms = @divTrunc(t0.durationTo(std.Io.Clock.awake.now(gpu.io)).nanoseconds, 1_000_000);
+    const cut = try drafted(a, &m, &x, ids, bonus, &cuts, 0);
+    const ones = try a.alloc(usize, context_len);
+    @memset(ones, 1);
+    const by_row = try drafted(a, &m, &x, ids, bonus, ones, 0);
+    const virt = try drafted(a, &mv, &xv, ids, bonus, &.{}, 0);
+    const rev = try a.dupe(u32, ids);
+    std.mem.reverse(u32, rev);
+    const alone = try drafted(a, &m, &x, rev, bonus ^ 1, &.{}, 0);
+    const turns = try byTurns(a, &m, &x, .{ ids, rev }, .{ bonus, bonus ^ 1 });
+    // a context past the window from its start equals the whole's: the draft reads only its last 128 rows
+    const late = try drafted(a, &m, &x, ids, bonus, &.{}, context_len - ernie.dspark.window);
+    // planted: a context of its last 50 rows (a kept state's gap) and another bonus each move the head rows
+    const short = try drafted(a, &m, &x, ids, bonus, &.{}, context_len - 50);
+    const other = try drafted(a, &m, &x, ids, bonus ^ 1, &.{}, 0);
+    {
+        var f = try cwd.createFile(gpu.io, if (ckpt == null) out_file else cut_file, .{});
+        defer f.close(gpu.io);
+        var buf: [4096]u8 = undefined;
+        var fw = f.writer(gpu.io, &buf);
+        const wr = &fw.interface;
+        for ([_]usize{ context_len, x.rows, c.hidden, bonus, taps.len }) |n| try wr.writeInt(u32, @intCast(n), .little);
+        for (taps) |t| try wr.writeInt(u32, t, .little);
+        for (ids) |t| try wr.writeInt(u32, t, .little);
+        for (whole.drafts) |t| try wr.writeInt(u32, t, .little);
+        try wr.writeAll(std.mem.sliceAsBytes(whole.head));
+        try wr.writeAll(std.mem.sliceAsBytes(whole.taps));
+        try wr.flush();
+    }
+    var holds = whole.hold_us;
+    std.mem.sort(u64, &holds, {}, std.sort.asc(u64));
+    std.debug.print("ernie5_5-dspark: a hold ({d} draft layers, {d} rows, vocab {d}): median {d} us of 5 (from {d} to {d})\n", .{ x.w.layers.len, x.rows, c.vocab, holds[2], holds[0], holds[4] });
+    std.debug.print("ernie5_5-dspark: the head rows move |whole - short| / |whole| {e:.3} with a 50-row context, {e:.3} with another bonus\n", .{ rel(whole.head, short.head), rel(whole.head, other.head) });
+    std.debug.print("ernie5_5-dspark: bonus {d}, drafts {any}; short context {any}; another bonus {any}; the context and the block in {d} ms\n", .{ bonus, whole.drafts, short.drafts, other.drafts, ms });
+    try check.expect(same(whole, cut) and same(whole, by_row), "ernie5_5-dspark: the drafts or head rows differ in calls ({}) or by row ({})", .{ !same(whole, cut), !same(whole, by_row) });
+    try check.expect(same(whole, virt), "ernie5_5-dspark: the drafts or head rows differ under two virtual ranks", .{});
+    try check.expect(same(whole, turns[0]) and same(alone, turns[1]), "ernie5_5-dspark: a stream's drafts differ by turns with another ({}, {})", .{ !same(whole, turns[0]), !same(alone, turns[1]) });
+    try check.expect(same(whole, late), "ernie5_5-dspark: a context of the last {d} rows differs from the whole's", .{ernie.dspark.window});
+    try check.expect(!std.mem.eql(u16, whole.head, short.head), "ernie5_5-dspark: planted: a context of the last 50 rows gives the whole's head rows", .{});
+    try check.expect(!std.mem.eql(u16, whole.head, other.head), "ernie5_5-dspark: planted: another bonus gives the same head rows", .{});
+    check.pass("ernie5_5-dspark: {s}: a {d}-token context through the target's taps {any} into the draft's window, a {d}-row block through {d} draft layers: drafts {any}; byte-identical in calls across 128, row by row, under two virtual ranks, by turns with another stream and from the window's first row; a 50-row context and another bonus move the head rows", .{ if (ckpt == null) "the fixture" else "the checkpoint", context_len, taps, x.rows, x.w.layers.len, whole.drafts });
+}

@@ -102,6 +102,20 @@ pub const Layer = struct {
     hyper: [2]Hyper, // the attention side's, then the feed-forward's
 };
 
+/// The bundled DSpark draft: its layers (HCA attention without a compressor, MoE) and its ends (pack.DraftEnds).
+pub const Draft = struct {
+    layers: []Layer,
+    proj: Weight, // feature_projection [hidden][taps x hidden]
+    proj_norm: u64, // fp32 [hidden], as norm
+    norm: u64,
+    fold_fnw: u64, // its hc_head_fn as [streams][streams x hidden], fp32
+    fold_base: u64,
+    fold_scale: f32,
+    w1: u64, // markov_w1 as [vocab][rank] bf16: a token's row
+    w2: Weight, // markov_w2 [vocab][rank], bf16 in the lane's layout
+    confidence: u64, // bf16 [hidden + rank]; 0: none
+};
+
 pub const Weights = struct {
     gpa: std.mem.Allocator,
     config: folder.config.Config,
@@ -114,6 +128,7 @@ pub const Weights = struct {
     fold_fnw: u64 = 0, // hc_head_fn as [streams][streams x hidden], fp32
     fold_base: u64 = 0,
     fold_scale: f32 = 0,
+    draft: ?Draft = null, // loadDraft
     buffers: std.ArrayList(DeviceBuffer) = .empty,
 
     pub fn deinit(w: *Weights) void {
@@ -121,7 +136,52 @@ pub const Weights = struct {
         w.buffers.deinit(w.gpa);
         for (w.layers) |l| if (l.attention == .hca) w.gpa.free(l.attention.hca.wa);
         w.gpa.free(w.layers);
+        if (w.draft) |x| {
+            for (x.layers) |l| if (l.attention == .hca) w.gpa.free(l.attention.hca.wa);
+            w.gpa.free(x.layers);
+        }
         w.* = undefined;
+    }
+
+    /// The bundled draft from the folder at `dir`: its layers as the target's (pack.at numbers them after), its ends.
+    pub fn loadDraft(w: *Weights, io: std.Io, d: *const cuda.Driver, dir: []const u8) !void {
+        if (w.draft != null) return error.DraftLoaded;
+        var f = try folder.open(w.gpa, io, dir);
+        defer f.close();
+        const c = &w.config;
+        const n: usize = plan.build(c).draft_layers;
+        if (n == 0) return error.NoDraftHead;
+        const layers = try w.gpa.alloc(Layer, n);
+        var made: usize = 0;
+        errdefer {
+            for (layers[0..made]) |l| w.gpa.free(l.attention.hca.wa);
+            w.gpa.free(layers);
+        }
+        for (layers, 0..) |*out, j| {
+            var arena: std.heap.ArenaAllocator = .init(w.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const i = c.layers + j;
+            out.attention = .{ .hca = try w.hca(d, try pack.hca(a, &f.ck, c, i)) };
+            made += 1;
+            out.ffn = .{ .moe = try w.moe(d, &f.ck, c, i, try pack.moe(a, &f.ck, c, i)) };
+            out.hyper = .{ try w.hyper(d, try pack.hyper(a, &f.ck, c, i, .attention)), try w.hyper(d, try pack.hyper(a, &f.ck, c, i, .mlp)) };
+        }
+        var arena: std.heap.ArenaAllocator = .init(w.gpa);
+        defer arena.deinit();
+        const e = try pack.draftEnds(arena.allocator(), &f.ck, c);
+        w.draft = .{
+            .layers = layers,
+            .proj = try w.lane(d, e.proj),
+            .proj_norm = try w.upload(d, std.mem.sliceAsBytes(e.proj_norm)),
+            .norm = try w.upload(d, std.mem.sliceAsBytes(e.norm)),
+            .fold_fnw = try w.upload(d, std.mem.sliceAsBytes(e.fold_fnw)),
+            .fold_base = try w.upload(d, e.fold_base),
+            .fold_scale = e.fold_scale,
+            .w1 = try w.upload(d, std.mem.sliceAsBytes(e.w1)),
+            .w2 = try w.bf16(d, e.w2, c.vocab, c.dspark.rank),
+            .confidence = if (e.confidence.len == 0) 0 else try w.upload(d, e.confidence),
+        };
     }
 
     fn upload(w: *Weights, d: *const cuda.Driver, bytes: []const u8) !u64 {
@@ -166,11 +226,12 @@ pub const Weights = struct {
             .q_up_ranks = try w.rankLanes(d, h.q_up_ranks, q_up),
             .gate_ranks = try w.rankLanes(d, h.gate_ranks, gate),
             .wb = .{ try w.lane(d, h.wb[0]), try w.lane(d, h.wb[1]) },
-            .ckv = try w.bf16(d, h.ckv, 2 * @as(usize, c.head_dim), w.config.hidden),
+            // a draft layer has no compressor: no ckv, c_norm or ape
+            .ckv = if (h.ckv.len == 0) .{ .mode = .bf16, .codes = 0, .scales = 0, .n = 0, .k = 0, .npad = 0 } else try w.bf16(d, h.ckv, 2 * @as(usize, c.head_dim), w.config.hidden),
             .q_norm = try w.upload(d, std.mem.sliceAsBytes(h.q_norm)),
             .kv_norm = try w.upload(d, std.mem.sliceAsBytes(h.kv_norm)),
-            .c_norm = try w.upload(d, h.c_norm),
-            .ape = try w.upload(d, h.ape),
+            .c_norm = if (h.c_norm.len == 0) 0 else try w.upload(d, h.c_norm),
+            .ape = if (h.ape.len == 0) 0 else try w.upload(d, h.ape),
             .sinks = try w.upload(d, h.sinks),
             .u = try w.upload(d, h.u),
             .v = try w.upload(d, h.v),
