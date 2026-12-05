@@ -4,6 +4,7 @@ test {
     _ = @import("stage_range.zig");
     _ = @import("stage_cache.zig");
     _ = @import("front_sync.zig");
+    _ = @import("target_cache_test.zig");
     _ = @import("load_test.zig");
     _ = @import("load_chunk_test.zig");
     _ = @import("named.zig");
