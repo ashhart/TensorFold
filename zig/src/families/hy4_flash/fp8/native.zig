@@ -76,12 +76,13 @@ pub fn admit(sm: u32, world: usize, rank: usize) !void {
     if (rank >= world) return error.BadRank;
 }
 
-/// Rank-sliced GPU weight bytes (`74.80 GiB` @ TP=2, `38.40 GiB` @ TP=4; adds `15.37 GiB` when Engram is resident).
+/// Rank-sliced GPU weight bytes (W8A16: `74.80 GiB` @ TP=2, `38.40 GiB` @ TP=4; resident Engram adds `15.37 GiB`).
 pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, _: bool) !u64 {
     if (world != 1 and world != 2 and world != 4) return error.Hy4UnsupportedWorld;
     if (rank >= world) return error.BadRank;
     const c = config.Config.read(gpa, io, dir) catch return 0;
-    const w_bytes: u64 = memory.weightBytes(c, rank, world, .packed_) catch return 0;
+    const stored = memory.Stored.read(gpa, io, dir) catch return 0;
+    const w_bytes: u64 = memory.weightBytes(c, rank, world, .packed_, stored) catch return 0;
     const mode = fwd.parseEngramMode() catch .nvme;
     const e_bytes: u64 = if (mode == .resident) (memory.engramTableBytes(c, rank, world, if (c.engram_fp8_embedding) .packed_ else .stored) catch 0) else 0;
     return w_bytes + e_bytes;
@@ -120,7 +121,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     }
     errdefer if (own.tp_sess) |ts| ts.close();
 
-    own.k = try fwd.AllKernels.load(ctx);
+    own.k = try fwd.AllKernels.load(ctx, try @import("../fp8_weights.zig").Stored.read(gpa, io, dir));
     errdefer own.k.deinit();
     own.s = try cuda.Stream.init(ctx.d, false);
     errdefer own.s.deinit();
@@ -274,6 +275,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.Hy4RequiresSm121 => "Hy4-flash on CUDA targets GB10 (sm_121) only",
         error.Hy4UnsupportedWorld => "--tp: Hy4-flash on CUDA supports 1, 2 or 4 tensor-parallel ranks (--tp 2 or --tp 4)",
+        error.Fp8EngramNeedsPack => "this build's Engram tables are e4m3 rows (an NVFP4 build): pack them with tf-hy4-engram-pack and set TF_HY4_ENGRAM_DIR; engram_fp8_embedding false reads bf16 tables only",
         error.MissingEngramPackDir => "Hy4-flash requires packed Engram files (engram_layer{1,11,21,31}.hy4e): build with zig build hy4-engram-pack, run tf-hy4-engram-pack pack, and set TF_HY4_ENGRAM_DIR",
         error.BadCheckpointDigest => "TENSORFOLD_CHECKPOINT_SHA256 must be a 64-character hex SHA-256 digest",
         error.RankIdentityMismatch => "Hy4-flash TP ranks disagree on checkpoint digest, config, binary, context, or Engram mode",
