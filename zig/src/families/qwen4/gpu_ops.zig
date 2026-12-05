@@ -17,6 +17,10 @@ pub fn Ops(comptime G: type) type {
         scratch: *Scratch,
         host: std.mem.Allocator,
         problem: *cfg.Problem,
+        /// A decode round's rows stay on the GPU: the ANE share must not make tokens depend on co-batched rows.
+        share_min_rows: usize = 1,
+        /// The running layer's share handoff, when gate's denseProject started one.
+        ane: ?AnePending = null,
         hidden: ?Tensor = null,
         layer_mark: usize = 0,
         trace: ?@import("node_trace.zig").Sink(B) = null,
@@ -43,6 +47,15 @@ pub fn Ops(comptime G: type) type {
         }
         fn take(o: *Self, rows: usize, width: usize) !Tensor {
             return o.scratch.take(rows, width, .bf16);
+        }
+        /// The layer's share handoff: the event pair and the columns the GPU tail skips.
+        const AnePending = struct { pair: [2]u64, columns: usize, layer: usize };
+        /// Rows [skip, n) of a projection: the share's GPU tail, packed to width n - skip.
+        fn projectTail(o: *Self, matrix: Model.Matrix, skip: usize, x: Tensor) !Tensor {
+            if (x.width != matrix.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
+            const y = try o.take(x.rows, @as(usize, @intCast(matrix.params.n)) - skip);
+            try o.gpu.projectTail(matrix, skip, x, y);
+            return y;
         }
         pub fn project(o: *Self, matrix: Model.Matrix, x: Tensor) !Tensor {
             if (x.width != matrix.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
@@ -129,17 +142,37 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn denseProject(o: *Self, layer: usize, p: graph.Projection, x: Tensor) !Tensor {
             const d = o.model.layers[layer].dense orelse return error.Qwen4ProjectionRole;
-            const out = try o.project(switch (p) {
+            const matrix = switch (p) {
                 .gate => d.gate,
                 .value => d.up,
                 .output => d.down,
                 else => return error.Qwen4ProjectionRole,
-            }, x);
+            };
+            // The ANE owns raw gate/up columns [0,columns); the GPU keeps the tail, fp32 products and down.
+            const out = if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) out: {
+                var columns: usize = 0;
+                if (p == .gate and o.gpu.share != null and x.width == o.model.c.hidden and x.rows > o.share_min_rows and x.rows <= @import("ane_share.zig").width) {
+                    if (try o.gpu.shareStart(layer, x)) |pair| {
+                        o.ane = .{ .pair = pair, .columns = @intCast(o.gpu.share.?.columns), .layer = layer };
+                        columns = o.ane.?.columns;
+                    }
+                } else if (p == .value and o.ane != null and o.ane.?.layer == layer) columns = o.ane.?.columns;
+                break :out try if (columns == 0) o.project(matrix, x) else o.projectTail(matrix, columns, x);
+            } else try o.project(matrix, x);
             try o.note(layer, "mlp", if (p == .value) "up" else @tagName(p), out);
             return out;
         }
         pub fn swiglu(o: *Self, gate: Tensor, up: Tensor) !Tensor {
             if (gate.rows != up.rows or gate.width != up.width) return error.Qwen4DenseShape;
+            if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
+                if (o.ane) |pending| {
+                    o.ane = null;
+                    const out = try o.take(gate.rows, gate.width + pending.columns);
+                    try o.gpu.shareMerge(pending.pair, gate, up, out);
+                    try o.note(o.trace_layer, "mlp", "act", out);
+                    return out;
+                }
+            }
             const out = try o.take(gate.rows, gate.width);
             try o.gpu.swiglu(gate, up, out);
             try o.note(o.trace_layer, "mlp", "act", out);
@@ -306,6 +339,7 @@ pub fn Ops(comptime G: type) type {
         pub fn finishLayer(o: *Self, h: Tensor) !void {
             const live = o.hidden orelse return error.Qwen4ResidualMissing;
             if (h.offset != live.offset or h.width != live.width or h.rows != live.rows) return error.Qwen4ResidualMoved;
+            o.ane = null;
             try o.scratch.rewind(o.layer_mark);
         }
     };
