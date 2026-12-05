@@ -58,7 +58,14 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 const wa = @as(usize, @intCast(w.buffer.gpuAddress())) +% w.offset;
                 return if (fits(p.k, xa, wa)) .wide else .scalar;
             }
+            pub fn supportsFusedArgmax(k: *const Kernels, p: wo.Params) bool {
+                return k.scalar.supportsFusedArgmax(p);
+            }
+            pub fn encodeArgmax(k: *const Kernels, enc: mtl.ComputeEncoder, p: wo.Params, x: View, w: View, parts: View, out: View) !void {
+                return k.scalar.encodeArgmax(enc, p, x, w, parts, out);
+            }
             pub fn encode(k: *const Kernels, enc: mtl.ComputeEncoder, body: Body, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
+                if (k.scalar.fast_enabled and p.format != .f16) return k.scalar.testEncodeFast(enc, p, x, w, s, b, out, .production, 0);
                 return k.testEncode(enc, body, p, x, w, s, b, out, .production, 0);
             }
             pub fn testEncode(k: *const Kernels, enc: mtl.ComputeEncoder, body: Body, p: wo.Params, x: View, w: View, s: View, b: View, out: View, control: Control, repetition: c_int) !void {

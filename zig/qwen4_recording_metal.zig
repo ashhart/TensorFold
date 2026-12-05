@@ -1,4 +1,4 @@
-//! Owned recording Metal objects execute only the common scalar test body, never a Metal API.
+//! Owned recording Metal objects execute only the common scalar or wide test body, never a Metal API.
 const std = @import("std");
 const real = @import("real_metal");
 const Params = extern struct { rows: c_int, n: c_int, k: c_int, format: c_int, group: c_int, scale_kind: c_int, reserved0: c_int, reserved1: c_int, global_scale: f32 };
@@ -7,6 +7,7 @@ pub const Size = real.Size;
 extern fn tf_weight_only_cpu([*]const u16, [*]const u8, [*]const u8, [*]const u8, [*]u16, Params, c_int, c_int) void;
 extern fn tf_weight_only_fast_cpu([*]const u16, [*]const u8, [*]const u8, [*]const u8, [*]u16, Params, c_int, c_int, c_int) void;
 extern fn tf_weight_only_argmax_metal_fused_cpu([*]const u16, [*]const u8, [*]u32, Params, c_int) void;
+extern fn tf_weight_only_wide_cpu([*]const u16, [*]const u8, [*]const u8, [*]const u8, [*]u16, Params, c_int, c_int) void;
 pub var live: usize = 0;
 pub var fail_pipe: ?usize = null;
 pub var calls: usize = 0;
@@ -23,8 +24,8 @@ var argmax_meta: ArgmaxMeta = undefined;
 const HcParams = extern struct { rows: c_int, cols: c_int, streams: c_int, injection: c_int, repeat: c_int };
 extern fn tf_hc_activation_cpu([*]const u16, [*]u16, c_int, c_int, c_int, c_int, c_int) void;
 var hc_params: HcParams = undefined;
-const Op = enum { projection, hc, fast_projection, argmax_part, argmax_join };
-var selected_op: Op = .projection;
+pub const Op = enum { projection, hc, fast_projection, argmax_part, argmax_join, wide };
+pub var selected_op: Op = .projection;
 pub const View = struct { b: Buffer, off: usize };
 pub const Buffer = struct {
     bytes: []u8,
@@ -81,13 +82,13 @@ pub const Pipeline = struct {
             live += 1;
             return .{ .variant = 0, .op = .argmax_join };
         }
-        const prefix = if (std.mem.startsWith(u8, name, "qwen4_hc_activation")) "qwen4_hc_activation" else "tf_weight_only_projection";
+        const prefix = if (std.mem.startsWith(u8, name, "qwen4_hc_activation")) "qwen4_hc_activation" else if (std.mem.startsWith(u8, name, "tf_weight_only_wide")) "tf_weight_only_wide" else "tf_weight_only_projection";
         if (!std.mem.startsWith(u8, name, prefix)) return error.BadOwnedSymbol;
         for (suffixes, 0..) |suffix, i| {
             if (!std.mem.eql(u8, name[prefix.len..], suffix)) continue;
             if (fail_pipe == i) return error.PlantedPipelineFailure;
             live += 1;
-            return .{ .variant = i, .op = if (std.mem.eql(u8, prefix, "qwen4_hc_activation")) .hc else .projection };
+            return .{ .variant = i, .op = if (std.mem.eql(u8, prefix, "qwen4_hc_activation")) .hc else if (std.mem.eql(u8, prefix, "tf_weight_only_wide")) .wide else .projection };
         }
         return error.BadOwnedSymbol;
     }
@@ -145,7 +146,8 @@ pub const ComputeEncoder = struct {
             tf_weight_only_argmax_metal_fused_cpu(@ptrCast(@alignCast(argmax_x.b.bytes[argmax_x.off..].ptr)), argmax_w.b.bytes[argmax_w.off..].ptr, @ptrCast(@alignCast(bindings[1].b.bytes[bindings[1].off..].ptr)), argmax_params, argmax_meta.cols_per_tg);
             return;
         }
-        tf_weight_only_cpu(@ptrCast(@alignCast(bindings[0].b.bytes[bindings[0].off..].ptr)), bindings[1].b.bytes[bindings[1].off..].ptr, bindings[2].b.bytes[bindings[2].off..].ptr, bindings[3].b.bytes[bindings[3].off..].ptr, @ptrCast(@alignCast(bindings[4].b.bytes[bindings[4].off..].ptr)), params, selected, repetition);
+        const body = if (selected_op == .wide) &tf_weight_only_wide_cpu else &tf_weight_only_cpu;
+        body(@ptrCast(@alignCast(bindings[0].b.bytes[bindings[0].off..].ptr)), bindings[1].b.bytes[bindings[1].off..].ptr, bindings[2].b.bytes[bindings[2].off..].ptr, bindings[3].b.bytes[bindings[3].off..].ptr, @ptrCast(@alignCast(bindings[4].b.bytes[bindings[4].off..].ptr)), params, selected, repetition);
     }
     pub fn barrier(_: ComputeEncoder) void {
         calls += 1;
