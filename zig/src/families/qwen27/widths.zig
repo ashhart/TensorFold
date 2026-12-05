@@ -282,7 +282,7 @@ fn check(chip: Chip, n: usize, k: usize, w: Width) !void {
     _ = try @import("projection.zig").split(n, k);
     // The lane sums and odd word counts assume group 64 off the 4-bit kernel.
     if (chip.tensor_units and w.bits != 4 and w.group != 64) return error.UnsupportedLaneGroup;
-    const reg = (w.bits == 4 or w.bits == 5 or w.bits == 6) and w.group == 64;
+    const reg = (w.bits == 4 or w.bits == 5 or w.bits == 6 or w.bits == 8) and w.group == 64;
     if (chip.tensor_units and n % 32 == 0) return (lane.Layout{ .n = n, .k = k, .format = .{ .bits = w.bits, .group = w.group }, .precompute_sums = reg or (w.bits == 8 and w.group == 64), .reg = reg }).validate();
     if (isUniform(w) and n % 8 == 0) return;
     if (std.mem.indexOfScalar(u8, chip.row_bits, w.bits) == null) return error.UnsupportedRowBits;
