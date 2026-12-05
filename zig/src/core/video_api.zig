@@ -68,7 +68,7 @@ pub const VideoInfo = struct {
         if (pixels > v.max_pixel_frames) return error.PixelFrames;
         if (r.prompt.len > @as(usize, v.max_prompt_tokens)) return error.PromptTokens;
         if (r.negative.len > @as(usize, v.max_negative_tokens)) return error.NegativeTokens;
-        if (r.observer != null and !v.progress) return error.Observer;
+        if (r.observer != null and !v.progress and !r.observer.?.cancel_only) return error.Observer;
         if (r.loras.len != 0 and !v.loras) return error.Loras;
         if (r.first_frame != null and !v.image_to_video) return error.ImageToVideo;
     }
@@ -84,6 +84,8 @@ pub const VideoProgress = struct { frames: u32, total: u32 };
 pub const VideoObserver = struct {
     ctx: *anyopaque,
     publish: *const fn (*anyopaque, VideoProgress) bool,
+    /// A cancellation-only observer for an engine without progress: it never sees progress reports.
+    cancel_only: bool = false,
 };
 
 /// The one clip a request carries, caller-owned with every slice it points to until `finished`.

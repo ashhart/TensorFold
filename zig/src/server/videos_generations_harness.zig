@@ -73,6 +73,7 @@ pub const Stub = struct {
     register_gate: bool = false,
     drop_early_cancel: bool = false,
     late: bool = false,
+    async: bool = false,
     release: std.atomic.Value(bool) = .init(false),
     cancelled: std.atomic.Value(bool) = .init(false),
     registered: std.atomic.Value(bool) = .init(false),
@@ -112,6 +113,11 @@ pub const Stub = struct {
             s.registered.store(true, .release);
             if (s.drop_early_cancel) s.cancelled.store(false, .release);
         }
+        if (!s.async) return loop(s, id, request, sink);
+        const thread = std.Thread.spawn(.{}, loop, .{ s, id, request, sink }) catch return error.Busy;
+        thread.detach();
+    }
+    fn loop(s: *Stub, id: api.Id, request: *const api.VideoRequest, sink: api.Sink) void {
         var frame: u32 = 0;
         while (frame < request.frames) {
             frame += 1;

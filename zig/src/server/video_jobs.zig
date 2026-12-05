@@ -18,9 +18,29 @@ pub const Content = types.Content;
 pub const validId = types.validId;
 pub const contentType = types.contentType;
 
+/// Validate the CLI's store settings before `Server.init` consumes a key or allocates the server.
+pub fn validateLimits(config: Config) error{InvalidLimits}!void {
+    _ = try limitsFor(config);
+}
+
+fn limitsFor(config: Config) error{InvalidLimits}!Limits {
+    if (config.video_store_mib == 0 or config.video_ttl_seconds == 0 or config.video_max_jobs == 0 or config.video_queue_depth == 0)
+        return error.InvalidLimits;
+    const bytes = std.math.mul(u64, config.video_store_mib, 1 << 20) catch return error.InvalidLimits;
+    const exact = std.math.cast(usize, bytes) orelse return error.InvalidLimits;
+    return .{
+        .bytes = exact,
+        .ttl_ns = @as(i96, @intCast(config.video_ttl_seconds)) * std.time.ns_per_s,
+        .max_retained = config.video_max_jobs,
+        .queue_depth = config.video_queue_depth,
+    };
+}
+
 const job_mod = @import("video_job.zig");
 
 pub const Job = job_mod.Job;
+
+const CancelPin = struct { engine: api.Engine, id: api.Id, job: *Job };
 
 /// The jobs not yet deleted, the one worker, and the accounting every route reads under its mutex.
 pub const Manager = struct {
@@ -38,15 +58,7 @@ pub const Manager = struct {
     worker: ?std.Thread = null,
 
     pub fn setLimits(m: *Manager, config: Config) error{InvalidLimits}!void {
-        if (config.video_store_mib == 0 or config.video_ttl_seconds == 0 or config.video_max_jobs == 0 or config.video_queue_depth == 0)
-            return error.InvalidLimits;
-        const bytes = std.math.mul(usize, @intCast(config.video_store_mib), 1 << 20) catch return error.InvalidLimits;
-        m.limits = .{
-            .bytes = bytes,
-            .ttl_ns = @as(i96, @intCast(config.video_ttl_seconds)) * std.time.ns_per_s,
-            .max_retained = config.video_max_jobs,
-            .queue_depth = config.video_queue_depth,
-        };
+        m.limits = try limitsFor(config);
     }
 
     fn ownerEql(a: ?[32]u8, b: ?[32]u8) bool {
@@ -66,26 +78,58 @@ pub const Manager = struct {
     }
 
     fn release(m: *Manager, j: *Job) void {
+        if (j.artifact) |a| {
+            std.debug.assert(m.bytes >= a.bytes.len);
+            m.bytes -= a.bytes.len;
+            a.unpin();
+            j.artifact = null;
+        }
         if (j.counted) {
             std.debug.assert(m.retained > 0);
             m.retained -= 1;
             j.counted = false;
         }
-        if (j.artifact) |bytes| {
-            std.debug.assert(m.bytes >= bytes.len);
-            m.bytes -= bytes.len;
-            j.srv.gpa.free(bytes);
-            j.artifact = null;
-        }
         j.artifact_bytes = 0;
         j.clip.clearAndFree(j.srv.gpa);
+    }
+
+    /// The last unpin of a download frees its bytes; the job may already be gone from the list.
+    pub fn unpin(m: *Manager, srv: *Server, a: *types.Artifact) void {
+        m.mutex.lockUncancelable(srv.io);
+        a.unpin();
+        m.mutex.unlock(srv.io);
+    }
+
+    /// The worker waits out external engine.cancel calls before it drops the engine lease.
+    pub fn settleCancel(m: *Manager, j: *Job) void {
+        const io = j.srv.io;
+        m.mutex.lockUncancelable(io);
+        j.no_more_cancel = true;
+        while (j.cancel_in_flight > 0) m.changed.waitUncancelable(io, &m.mutex);
+        m.mutex.unlock(io);
+    }
+
+    fn pinCancel(m: *Manager, j: *Job) ?CancelPin {
+        _ = m;
+        if (j.ended or j.no_more_cancel or !j.submitted) return null;
+        j.cancel_in_flight += 1;
+        return .{ .engine = j.srv.engine, .id = j.engine_id, .job = j };
+    }
+
+    fn unpinCancel(m: *Manager, pin: CancelPin) void {
+        const io = pin.job.srv.io;
+        m.mutex.lockUncancelable(io);
+        std.debug.assert(pin.job.cancel_in_flight > 0);
+        pin.job.cancel_in_flight -= 1;
+        m.changed.broadcast(io);
+        m.mutex.unlock(io);
     }
 
     fn sweepAt(m: *Manager, now: i96) void {
         var i: usize = 0;
         while (i < m.jobs.items.len) {
             const j = m.jobs.items[i];
-            if (j.ended and !j.deleted and j.expires_mono != null and now >= j.expires_mono.?) {
+            if (j.ended and !j.deleted and !j.worker_active and j.expires_mono != null and now >= j.expires_mono.?) {
                 _ = m.jobs.orderedRemove(i);
                 m.release(j);
                 j.deinit();
@@ -100,7 +144,7 @@ pub const Manager = struct {
             var victim: ?*Job = null;
             var at: usize = 0;
             for (m.jobs.items, 0..) |j, i| {
-                if (!j.ended or j.deleted or j == keep) continue;
+                if (!j.ended or j.deleted or j.worker_active or j == keep) continue;
                 if (victim == null or j.recency < victim.?.recency) {
                     victim = j;
                     at = i;
@@ -114,7 +158,7 @@ pub const Manager = struct {
     }
 
     fn queued(m: *Manager) ?*Job {
-        for (m.jobs.items) |j| if (!j.ended and !j.deleted and !j.submitted) return j;
+        for (m.jobs.items) |j| if (!j.ended and !j.deleted and !j.worker_active and !j.submitted) return j;
         return null;
     }
 
@@ -129,8 +173,16 @@ pub const Manager = struct {
                 return;
             }
             if (m.queued()) |j| {
+                j.worker_active = true;
+                j.status = .in_progress;
                 m.mutex.unlock(io);
                 j.run();
+                m.mutex.lockUncancelable(io);
+                j.worker_active = false;
+                if (j.deleted) m.detach(j) else m.evict(j);
+                const free = j.deleted;
+                m.mutex.unlock(io);
+                if (free) j.deinit();
                 continue;
             }
             const timeout = m.idleTimeout(io);
@@ -175,6 +227,7 @@ pub const Manager = struct {
             return .{ .unavailable = "out of memory" };
         };
         m.active += 1;
+        j.listed = true;
         const snap = j.snapshot(a) catch {
             _ = m.jobs.pop();
             m.active -= 1;
@@ -212,27 +265,31 @@ pub const Manager = struct {
     }
 
     pub fn content(m: *Manager, io: std.Io, a: std.mem.Allocator, id: []const u8, owner: ?[32]u8) Content {
+        _ = a;
         m.mutex.lockUncancelable(io);
         defer m.mutex.unlock(io);
         m.sweepAt(m.clock.mono(io));
         const j = m.find(id, owner) orelse return .not_found;
         j.recency = m.nextTick();
-        if (j.status != .completed or j.artifact == null or j.artifact.?.len == 0) return .{ .not_ready = j.status };
-        const bytes = a.dupe(u8, j.artifact.?) catch return .{ .not_ready = j.status };
-        return .{ .ok = .{ .bytes = bytes, .mime = types.contentType(bytes) } };
+        const artifact = j.artifact orelse return .{ .not_ready = j.status };
+        if (j.status != .completed or artifact.bytes.len == 0) return .{ .not_ready = j.status };
+        artifact.pin();
+        return .{ .ok = .{ .artifact = artifact, .mime = types.contentType(artifact.bytes) } };
     }
 
     /// Cancels a queued job at once and a running one cooperatively, with one absolute deadline.
     pub fn cancel(m: *Manager, srv: *Server, a: std.mem.Allocator, id: []const u8, owner: ?[32]u8) ?json.Value {
         const io = srv.io;
+        const deadline = std.Io.Clock.awake.now(io).toNanoseconds() + 2 * std.time.ns_per_s;
         m.mutex.lockUncancelable(io);
         m.sweepAt(m.clock.mono(io));
         var j = m.find(id, owner) orelse {
             m.mutex.unlock(io);
             return null;
         };
-        if (!j.ended and !j.submitted) {
+        if (!j.ended and !j.worker_active and !j.submitted) {
             m.finalizeQueued(j, .cancelled);
+            m.changed.broadcast(io);
             const snap = j.snapshot(a) catch null;
             const held = j.held;
             j.held = null;
@@ -243,15 +300,18 @@ pub const Manager = struct {
             }
             return snap;
         }
-        var engine_id: ?api.Id = null;
+        var pin: ?CancelPin = null;
         if (!j.ended) {
             j.stop.store(true, .release);
-            engine_id = j.engine_id;
+            pin = m.pinCancel(j);
         }
+        m.changed.broadcast(io);
         m.mutex.unlock(io);
-        if (engine_id) |eid| srv.engine.cancel(eid);
+        if (pin) |p| {
+            p.engine.cancel(p.id);
+            m.unpinCancel(p);
+        }
         m.mutex.lockUncancelable(io);
-        const deadline = std.Io.Clock.awake.now(io).toNanoseconds() + 2 * std.time.ns_per_s;
         while (true) {
             j = m.find(id, owner) orelse break;
             if (j.ended) break;
@@ -275,22 +335,27 @@ pub const Manager = struct {
         };
         j.deleted = true;
         j.stop.store(true, .release);
-        var engine_id: ?api.Id = null;
+        var pin: ?CancelPin = null;
         var held: ?gate.Held = null;
         var free = false;
-        if (!j.ended and !j.submitted) {
+        if (!j.ended and !j.worker_active and !j.submitted) {
             m.finalizeQueued(j, .cancelled);
             held = j.held;
             j.held = null;
             m.detach(j);
             free = true;
-        } else if (j.ended) {
+        } else if (j.ended and !j.worker_active) {
             m.detach(j);
             free = true;
-        } else engine_id = j.engine_id;
+        } else if (!j.ended) {
+            pin = m.pinCancel(j);
+        }
         m.changed.broadcast(io);
         m.mutex.unlock(io);
-        if (engine_id) |eid| srv.engine.cancel(eid);
+        if (pin) |p| {
+            p.engine.cancel(p.id);
+            m.unpinCancel(p);
+        }
         if (held) |h| {
             var taken = h;
             taken.release();
@@ -304,16 +369,13 @@ pub const Manager = struct {
         const io = srv.io;
         m.mutex.lockUncancelable(io);
         m.closed = true;
-        var active = std.ArrayList(api.Id).empty;
-        defer active.deinit(srv.gpa);
-        var released = std.ArrayList(gate.Held).empty;
-        defer released.deinit(srv.gpa);
-        for (m.jobs.items) |j| {
-            if (j.ended) continue;
-            j.stop.store(true, .release);
-            if (j.submitted) {
-                active.append(srv.gpa, j.engine_id) catch {};
-            } else {
+        var pin: ?CancelPin = null;
+        while (true) {
+            var held: ?gate.Held = null;
+            var found = false;
+            for (m.jobs.items) |j| {
+                if (j.ended or j.worker_active or j.submitted) continue;
+                j.stop.store(true, .release);
                 j.status = .cancelled;
                 j.ended = true;
                 j.completed_wall = m.clock.wall(io);
@@ -321,19 +383,32 @@ pub const Manager = struct {
                 j.freeInputs();
                 j.clip.clearAndFree(srv.gpa);
                 if (m.active > 0) m.active -= 1;
-                if (j.held) |h| {
-                    released.append(srv.gpa, h) catch {};
-                    j.held = null;
-                }
+                held = j.held;
+                j.held = null;
+                found = true;
+                break;
             }
+            if (!found) break;
+            m.changed.broadcast(io);
+            m.mutex.unlock(io);
+            if (held) |h| {
+                var taken = h;
+                taken.release();
+            }
+            m.mutex.lockUncancelable(io);
+        }
+        for (m.jobs.items) |j| {
+            if (j.ended or !j.worker_active) continue;
+            j.stop.store(true, .release);
+            pin = m.pinCancel(j);
+            break;
         }
         m.changed.broadcast(io);
         m.mutex.unlock(io);
-        for (released.items) |h| {
-            var taken = h;
-            taken.release();
+        if (pin) |p| {
+            p.engine.cancel(p.id);
+            m.unpinCancel(p);
         }
-        for (active.items) |eid| srv.engine.cancel(eid);
         if (m.worker) |thread| thread.join();
         m.worker = null;
         m.mutex.lockUncancelable(io);
@@ -347,6 +422,7 @@ pub const Manager = struct {
         stop(m, srv);
         const io = srv.io;
         m.mutex.lockUncancelable(io);
+        for (m.jobs.items) |j| m.release(j);
         var jobs = m.jobs;
         m.jobs = .empty;
         m.bytes = 0;
@@ -381,10 +457,12 @@ pub const Manager = struct {
     }
 
     fn detach(m: *Manager, j: *Job) void {
+        if (!j.listed) return;
         for (m.jobs.items, 0..) |x, i| if (x == j) {
             _ = m.jobs.orderedRemove(i);
             break;
         };
+        j.listed = false;
         m.release(j);
     }
 
@@ -429,7 +507,16 @@ pub const Manager = struct {
                 m.mutex.unlock(io);
                 return;
             }
-            j.artifact = owned;
+            j.artifact = types.Artifact.init(j.srv.gpa, owned) catch {
+                j.srv.gpa.free(owned);
+                j.status = .failed;
+                j.message = "out of memory finalizing the clip";
+                j.code = "out_of_memory";
+                j.clip.clearAndFree(j.srv.gpa);
+                m.finishLocked(j);
+                m.mutex.unlock(io);
+                return;
+            };
             j.artifact_bytes = owned.len;
             m.bytes += owned.len;
         } else {
@@ -449,7 +536,6 @@ pub const Manager = struct {
         m.changed.broadcast(j.srv.io);
         if (j.deleted) {
             m.detach(j);
-            j.deinit();
             return;
         }
         j.counted = true;
