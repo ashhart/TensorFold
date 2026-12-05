@@ -116,8 +116,8 @@ pub fn plan(a: std.mem.Allocator, s: Source, c: Config, max_tokens: u32, most: u
     const indices = try sample(a, s, most);
     // a pair's token is `temporal` frames of factor x factor pixels: the budget caps the clip's pixels
     const per_token: u64 = @as(u64, c.temporal) * c.factor() * c.factor();
-    const top = @min(c.max_pixels, @as(u64, max_tokens) * per_token);
-    const size = try smartResize(indices.len, s.height, s.width, c.factor(), c.temporal, @min(c.min_pixels, top), top);
+    const top = @min(c.video_max_pixels orelse c.max_pixels, @as(u64, max_tokens) * per_token);
+    const size = try smartResize(indices.len, s.height, s.width, c.factor(), c.temporal, @min(c.video_min_pixels orelse c.min_pixels, top), top);
     var distinct: std.ArrayList(u32) = .empty;
     for (indices) |i| if (distinct.items.len == 0 or distinct.items[distinct.items.len - 1] != i) try distinct.append(a, i);
     const times = try a.alloc(f64, (indices.len + 1) / 2);
