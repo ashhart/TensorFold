@@ -45,35 +45,7 @@ pub const Plan = struct {
         if (o.window == 0 or o.window > 16) return p.reject("--window");
         if (o.streams == 0 or o.streams > 128) return p.reject("--parallel");
         const rows = try maxBatchRows(o);
-        // Temporary tensors are bounded for one layer; finishLayer reuses them only after its residual write.
-        var columns = try std.math.mul(usize, c.wide(), 64);
-        for ([_]usize{ c.intermediate, c.lowrank, c.ple_dim, c.valueWidth(), c.convWidth(), g.projectionWidth() }) |n| columns = try std.math.add(usize, columns, try std.math.mul(usize, n, 8));
-        columns = try std.math.add(usize, columns, c.vocab);
-        var scratch = try std.math.mul(usize, try std.math.mul(usize, rows, columns), 2);
-        if (c.experts > 0) {
-            const slots = try std.math.mul(usize, rows, c.top_k);
-            const expert_width = try std.math.add(usize, c.hidden, c.intermediate);
-            // Each slot has an i32 ID, BF16 weight, BF16 SwiGLU intermediate and BF16 expert output.
-            const slot_bytes = try std.math.add(usize, 6, try std.math.mul(usize, expert_width, 2));
-            // Dense FFN storage covers the shared expert. Add router logits, shared gate and mixed output y.
-            const route_columns = try std.math.add(usize, c.experts + 1, c.hidden);
-            const route_bytes = try std.math.mul(usize, rows, try std.math.mul(usize, route_columns, 2));
-            scratch = try std.math.add(usize, scratch, try std.math.mul(usize, slots, slot_bytes));
-            scratch = try std.math.add(usize, scratch, try std.math.add(usize, route_bytes, 7 * 15));
-        }
-        if (c.ple_count > 0) {
-            const tail = try std.math.mul(usize, c.ple_conv - 1, c.ngram);
-            const count = try std.math.mul(usize, try std.math.mul(usize, @min(o.streams, rows), tail), c.wide());
-            scratch = try std.math.add(usize, scratch, try std.math.mul(usize, count, 2));
-        }
-        const call: qsa.Call = .{ .rows = @min(o.window, o.capacity), .start = 0, .capacity = o.capacity, .eps = c.eps };
-        if (backend != .cuda) {
-            const z = try @import("metal_attention.zig").sizes(g, call);
-            for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
-        } else {
-            const z = try qsa.sizes(g, call);
-            for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
-        }
+        const scratch = try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = @min(o.window, o.capacity), .logit_rows = rows, .streams = o.streams, .capacity = o.capacity });
         const layout = try @import("state_layout.zig").Layout.of(c, o.capacity);
         const state = try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);
@@ -87,6 +59,42 @@ pub const Plan = struct {
         return .{ .rows = rows, .scratch = scratch, .state = state, .last_logits = logits, .auxiliary = auxiliary, .weights = weights, .device = total };
     }
 };
+
+/// Rows of one forward's temporaries, the rows of each attention call, rows given logits, and the streams it serves.
+pub const ScratchShape = struct { rows: usize, call_rows: usize, logit_rows: usize, streams: usize, capacity: usize };
+
+/// Scratch for one layer's temporaries over `s.rows` rows (finishLayer reuses them only after its residual write).
+pub fn scratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: Backend, s: ScratchShape) !usize {
+    var columns = try std.math.mul(usize, c.wide(), 64);
+    for ([_]usize{ c.intermediate, c.lowrank, c.ple_dim, c.valueWidth(), c.convWidth(), g.projectionWidth() }) |n| columns = try std.math.add(usize, columns, try std.math.mul(usize, n, 8));
+    var scratch = try std.math.mul(usize, try std.math.mul(usize, s.rows, columns), 2);
+    scratch = try std.math.add(usize, scratch, try std.math.mul(usize, try std.math.mul(usize, s.logit_rows, c.vocab), 2));
+    if (c.experts > 0) {
+        const slots = try std.math.mul(usize, s.rows, c.top_k);
+        const expert_width = try std.math.add(usize, c.hidden, c.intermediate);
+        // Each slot has an i32 ID, BF16 weight, BF16 SwiGLU intermediate and BF16 expert output.
+        const slot_bytes = try std.math.add(usize, 6, try std.math.mul(usize, expert_width, 2));
+        // Dense FFN storage covers the shared expert. Add router logits, shared gate and mixed output y.
+        const route_columns = try std.math.add(usize, c.experts + 1, c.hidden);
+        const route_bytes = try std.math.mul(usize, s.rows, try std.math.mul(usize, route_columns, 2));
+        scratch = try std.math.add(usize, scratch, try std.math.mul(usize, slots, slot_bytes));
+        scratch = try std.math.add(usize, scratch, try std.math.add(usize, route_bytes, 7 * 15));
+    }
+    if (c.ple_count > 0) {
+        const tail = try std.math.mul(usize, c.ple_conv - 1, c.ngram);
+        const count = try std.math.mul(usize, try std.math.mul(usize, @min(s.streams, s.rows), tail), c.wide());
+        scratch = try std.math.add(usize, scratch, try std.math.mul(usize, count, 2));
+    }
+    const call: qsa.Call = .{ .rows = s.call_rows, .start = 0, .capacity = s.capacity, .eps = c.eps };
+    if (backend != .cuda) {
+        const z = try @import("metal_attention.zig").sizes(g, call);
+        for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
+    } else {
+        const z = try qsa.sizes(g, call);
+        for ([_]usize{ 1, 7, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));
+    }
+    return scratch;
+}
 
 test "Qwen4 native admission: named geometry refusals and the complete device path precede allocation" {
     const t = std.testing;
