@@ -68,7 +68,8 @@ fn admissionRequest(comptime F: type, o: api.Open) !api.Open {
 
 /// The family's streams in `b.room`; null with `problem` set when none fit or --parallel asks for more than fit.
 pub fn count(comptime F: type, a: Allocator, loaded: anytype, o: api.Open, b: Budget, problem: *[]const u8) !?Count {
-    const request = try admissionRequest(F, o);
+    var request = try admissionRequest(F, o);
+    if (comptime @hasDecl(F, "allocatedLanes")) request.lanes = try F.allocatedLanes(request.lanes, request.lanes_fixed, loaded.free_streams);
     const free = loaded.free_streams;
     const grow = budget.growRoom(b.room, !@hasField(F.Options, "lanes"));
     const wrapped = kv_pages.wrapped(F, loaded, free, b.stream_bytes, b.room);
@@ -125,6 +126,9 @@ test "CUDA cache default: Muse automatic admission and host lanes fit its 32 slo
     var problem: []const u8 = "";
     const automatic = (try count(F, std.testing.allocator, loaded, .{ .dir = "", .model_type = F.model_type, .lanes = 64 }, b, &problem)).?;
     try std.testing.expectEqual(@as(u32, 32), automatic.streams);
+    const small = .{ .free_streams = @as(u32, 3), .stream_bytes = @as(u64, 0) };
+    const fitted = (try count(F, std.testing.allocator, small, .{ .dir = "", .model_type = F.model_type, .lanes = 64 }, b, &problem)).?;
+    try std.testing.expectEqual(@as(u32, 3), fitted.streams);
     var cfg = try lanes.Config.init(std.testing.allocator, .{ .exact_width = 8 }, 8, 7);
     defer cfg.deinit(std.testing.allocator);
     var target: lanes.fake.Fake = .{ .gpa = std.testing.allocator };
