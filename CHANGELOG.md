@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - HIP on gfx12: `TF_HIP_GFX12_WMMA=1` (opt-in, off by default) runs MLX affine prompt products on the matrix cores. Its summation order differs, so its tokens can differ from the default path (#4687).
 
+
+
 - server: stream logprob entries incrementally as the reply settles (#5994). Thanks to @joshuaswarren.
 
 - Weight loaders in both engines now reject checkpoint tensors whose shapes disagree with the model configuration instead of silently uploading mismatched buffers (#6127).
