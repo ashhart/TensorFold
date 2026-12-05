@@ -1,0 +1,1 @@
+- mlx_tf: a `model_type` the Metal engine does not know is refused with `UnsupportedModelType` instead of being served as a Qwen3.5 hybrid; the absent-key default and every recognised type, including the `qwen3_vl*` spellings vision configs carry, are unchanged (#6504, refs #6298).
