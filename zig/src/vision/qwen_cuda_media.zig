@@ -84,7 +84,8 @@ pub fn placeholders(a: std.mem.Allocator, c: vision.Config, ids: []const u32, im
         if (j < p.runs.len and at == p.runs[j].at) {
             const r = p.runs[j];
             const im = images[j];
-            if (im.tokens != r.tokens() or im.pixels.len != r.patches() * vision.patch_width) return error.BadImagePatches;
+            if (im.tokens != r.tokens()) return error.BadImagePatches;
+            if (im.raw == null and im.pixels.len != r.patches() * vision.patch_width) return error.BadImagePatches;
             if (ids[at - 1] != c.vision_start or ids[at + r.tokens()] != c.vision_end) return error.BadImagePlaceholders;
             // an image group's rows are <|image_pad|>; a video group's are <|video_pad|>
             const mark = ids[at];
@@ -139,6 +140,7 @@ pub const Encoder = struct {
     splice: cuda.Function,
     encode: *const fn (*anyopaque, []const f32, []const vision.Grid, u64) anyerror!void,
     encode_batch: ?*const fn (*anyopaque, []const []const f32, []const vision.Grid, u64) anyerror!void = null,
+    encode_batch_images: ?*const fn (*anyopaque, []const lanes.stream.Image, u64) anyerror!void = null,
 };
 pub const View = struct {
     features: u64,
@@ -189,7 +191,35 @@ pub const Media = struct {
         var m = try allocate(plan, enc);
         errdefer m.deinit();
         errdefer @import("qwen_completion.zig").drain(enc.driver, enc.stream);
-        if (enc.encode_batch) |batch_fn| {
+        if (enc.encode_batch_images) |batch_img_fn| {
+            // Pack consecutive uncached images / video frame pairs up to max_patches (16,384) into one tower call,
+            // preserving raw JPEG/RGB payloads for GPU hardware decode + bit-exact fused resize/patchify.
+            var batch: std.ArrayList(lanes.stream.Image) = .empty;
+            defer batch.deinit(a);
+            var row: usize = 0;
+            var batch_row0: usize = 0;
+            var batch_patches: usize = 0;
+            for (images) |im| {
+                const keep = @as(usize, im.at) + im.tokens > from;
+                const im_patches = @as(usize, im.gh) * im.gw;
+                if (!keep or (batch.items.len > 0 and batch_patches + im_patches > vision.max_patches)) {
+                    if (batch.items.len > 0) {
+                        try batch_img_fn(enc.ctx, batch.items, m.features.ptr + batch_row0 * m.width * 2);
+                        batch.clearRetainingCapacity();
+                        batch_patches = 0;
+                    }
+                }
+                if (keep) {
+                    if (batch.items.len == 0) batch_row0 = row;
+                    try batch.append(a, im);
+                    batch_patches += im_patches;
+                }
+                row += im.tokens;
+            }
+            if (batch.items.len > 0) {
+                try batch_img_fn(enc.ctx, batch.items, m.features.ptr + batch_row0 * m.width * 2);
+            }
+        } else if (enc.encode_batch) |batch_fn| {
             // Pack consecutive uncached images / video frame pairs up to max_patches (16,384) into one tower call.
             var chunks: std.ArrayList([]const f32) = .empty;
             defer chunks.deinit(a);

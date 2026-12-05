@@ -13,7 +13,8 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
         fn f(ctx: *anyopaque, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
             const t: *T = @ptrCast(@alignCast(ctx));
             const p = try t.prepare(a, bytes, max_tokens);
-            return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+            const raw = if (@hasField(@TypeOf(p), "raw")) p.raw else null;
+            return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash, .raw = raw };
         }
     }.f;
     if (comptime T == qwen35.native.vision.Vision) {
@@ -70,7 +71,13 @@ fn Video(comptime T: type) type {
             const s: T.video.Source = .{ .frames = src.frames, .rate_num = src.rate_num, .rate_den = src.rate_den, .width = src.width, .height = src.height, .ctx = &ad, .decode = decode };
             const p = try t.prepareVideo(a, s, max_tokens, max_frames);
             const groups = try a.alloc(api.PreparedImage, p.groups.len);
-            for (groups, p.groups) |*g, q| g.* = .{ .pixels = q.pixels, .gh = q.gh, .gw = q.gw, .tokens = q.tokens, .hash = q.hash };
+            for (groups, p.groups) |*g, q| {
+                const raw: ?@import("lanes").stream.RawImage = if (@hasField(@TypeOf(q), "raw_f0"))
+                    if (q.raw_f0) |f0| .{ .rgb = .{ .frame0 = f0, .frame1 = q.raw_f1, .width = q.raw_w, .height = q.raw_h, .stride = q.raw_stride } } else null
+                else
+                    null;
+                g.* = .{ .pixels = q.pixels, .gh = q.gh, .gw = q.gw, .tokens = q.tokens, .hash = q.hash, .raw = raw };
+            }
             return .{ .groups = groups, .times = p.times };
         }
     };

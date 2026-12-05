@@ -50,7 +50,7 @@ pub const Vision = struct {
         var module: ?cuda.Module = if (t == null) try cuda.Module.load(d, cuda.kernels.qwen_vision) else null;
         errdefer if (module) |*m| m.unload();
         const splice = try (if (t) |x| &x.mod else &module.?).function("tf_qv_splice");
-        self.* = .{ .a = a, .io = io, .tower = t, .processor = settings.processor, .module = module, .limits = limits, .marks = .{ .open = c.vision_start, .image = c.image_token, .close = c.vision_end }, .mark_ids = .{ c.vision_start, c.image_token, c.vision_end }, .video_ids = if (c.video_token) |vt| [3]u32{ c.vision_start, vt, c.vision_end } else null, .prep = prep, .pool = pool, .prep_paged = prep_paged, .pool_paged = pool_paged, .encoder = .{ .ctx = self, .config = c, .driver = d, .stream = s, .splice = splice, .encode = encode, .encode_batch = encodeBatch } };
+        self.* = .{ .a = a, .io = io, .tower = t, .processor = settings.processor, .module = module, .limits = limits, .marks = .{ .open = c.vision_start, .image = c.image_token, .close = c.vision_end }, .mark_ids = .{ c.vision_start, c.image_token, c.vision_end }, .video_ids = if (c.video_token) |vt| [3]u32{ c.vision_start, vt, c.vision_end } else null, .prep = prep, .pool = pool, .prep_paged = prep_paged, .pool_paged = pool_paged, .encoder = .{ .ctx = self, .config = c, .driver = d, .stream = s, .splice = splice, .encode = encode, .encode_batch = encodeBatch, .encode_batch_images = encodeBatchImages } };
         return self;
     }
     fn encode(ptr: *anyopaque, pixels: []const f32, grids: []const shared.Grid, out: u64) anyerror!void {
@@ -60,6 +60,10 @@ pub const Vision = struct {
     fn encodeBatch(ptr: *anyopaque, chunks: []const []const f32, grids: []const shared.Grid, out: u64) anyerror!void {
         const self: *Vision = @ptrCast(@alignCast(ptr));
         try (self.tower orelse return error.FollowerCannotEncode).encodeBatch(chunks, grids, out);
+    }
+    fn encodeBatchImages(ptr: *anyopaque, images: []const @import("lanes").stream.Image, out: u64) anyerror!void {
+        const self: *Vision = @ptrCast(@alignCast(ptr));
+        try (self.tower orelse return error.FollowerCannotEncode).encodeBatchImages(images, out);
     }
     pub fn deinit(v: *Vision) void {
         if (v.tower) |t| t.deinit();
@@ -72,14 +76,54 @@ pub const Vision = struct {
         gw: u32,
         tokens: u32,
         hash: u64,
+        raw: ?@import("lanes").stream.RawImage = null,
     } {
         if (max_tokens == 0 or max_tokens > v.limits.image_tokens) return error.BadImageLimits;
+        if (v.tower) |tw| if (tw.gpuPrepOn()) {
+            const cap = @min(max_tokens, shared.max_patches / (shared.merge * shared.merge));
+            const patch_cfg = v.processor.patches();
+            const pic = core.picture;
+            const lims = pic.patches.bounds(patch_cfg, cap);
+            const bytes_hash = pic.identity.ofBytes(0x51e7, bytes);
+            // Fast header-only path for baseline 3-channel orientation-1 JPEGs when hardware nvJPEG is active.
+            if (tw.nvjpegOn() and pic.sniff(bytes) == .jpeg) {
+                const hdr = try pic.jpeg.probeWithLimits(a, bytes, .{});
+                if (hdr.baseline and hdr.components == 3 and (hdr.orientation < 2 or hdr.orientation > 8)) {
+                    const sz = try pic.patches.smartResize(@intCast(hdr.height), @intCast(hdr.width), patch_cfg.factor(), lims[0], lims[1]);
+                    const grid = [2]u32{ sz.h / patch_cfg.patch, sz.w / patch_cfg.patch };
+                    return .{
+                        .pixels = &.{},
+                        .gh = grid[0],
+                        .gw = grid[1],
+                        .tokens = grid[0] * grid[1] / (patch_cfg.merge * patch_cfg.merge),
+                        .hash = pic.identity.withGrid(bytes_hash, grid),
+                        .raw = .{ .jpeg = .{ .bytes = try a.dupe(u8, bytes), .width = @intCast(hdr.width), .height = @intCast(hdr.height) } },
+                    };
+                }
+            }
+            // Bit-exact CPU decode -> GPU bicubic resize + fused normalize + merge-order patchify (PNG, WebP, --exact JPEG).
+            const rgb = try pic.decode(v.io, a, bytes);
+            errdefer a.free(rgb.pixels);
+            const sz = try pic.patches.smartResize(@intCast(rgb.height), @intCast(rgb.width), patch_cfg.factor(), lims[0], lims[1]);
+            const grid = [2]u32{ sz.h / patch_cfg.patch, sz.w / patch_cfg.patch };
+            return .{
+                .pixels = &.{},
+                .gh = grid[0],
+                .gw = grid[1],
+                .tokens = grid[0] * grid[1] / (patch_cfg.merge * patch_cfg.merge),
+                .hash = pic.identity.withGrid(bytes_hash, grid),
+                .raw = .{ .rgb = .{ .frame0 = rgb.pixels, .frame1 = null, .width = @intCast(rgb.width), .height = @intCast(rgb.height), .stride = rgb.width * 3 } },
+            };
+        };
         const settings: shared.Settings = .{ .tower = v.encoder.config, .processor = v.processor };
         const p = try settings.prepare(v.io, a, bytes, max_tokens);
         return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
     }
     /// Info.vision's video prepare: the decoded frames to the tower's pairs, on the HTTP thread.
     pub fn prepareVideo(v: *Vision, a: std.mem.Allocator, s: video.Source, max_tokens: u32, max_frames: u32) anyerror!video.Prepared {
+        if (v.tower) |tw| if (tw.gpuPrepOn()) {
+            return video.prepareRaw(a, s, v.processor, max_tokens, max_frames);
+        };
         return video.prepare(a, s, v.processor, max_tokens, max_frames);
     }
     pub fn state(v: *Vision, ids: []const u32, images: []const @import("lanes").stream.Image, from: usize) !media.State {

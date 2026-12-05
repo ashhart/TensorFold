@@ -26,17 +26,30 @@ pub const Source = struct {
     }
 };
 
-/// Where decoded frames go: each resized to the plan's size.
+/// Where decoded frames go: each resized to the plan's size, or copied raw at native resolution for GPU resize.
 pub const Sink = struct {
     plan: *const Plan,
-    frames: []u8, // [distinct frames, h, w, 3]
+    frames: []u8, // [distinct frames, h, w, 3] or [distinct frames, height, width, 3] when raw_copy
     scratch: std.mem.Allocator,
     got: usize = 0,
+    raw_copy: bool = false,
 
     /// The plan's next distinct frame, `w` x `h` RGB rows `stride` bytes apart.
     pub fn take(s: *Sink, k: usize, rgb: []const u8, w: u32, h: u32, stride: usize) Error!void {
         const p = s.plan;
         if (k != s.got or k >= p.distinct.len or w != p.width or h != p.height) return error.BadVideo;
+        if (s.raw_copy) {
+            const row_b = @as(usize, w) * 3;
+            const fbytes = @as(usize, h) * row_b;
+            const dst = s.frames[k * fbytes ..][0..fbytes];
+            if (stride == row_b) {
+                @memcpy(dst, rgb[0..fbytes]);
+            } else {
+                for (0..h) |y| @memcpy(dst[y * row_b ..][0..row_b], rgb[y * stride ..][0..row_b]);
+            }
+            s.got += 1;
+            return;
+        }
         const dst = s.frames[k * p.frameBytes() ..][0..p.frameBytes()];
         // torchvision's uint8 resize
         try picture.resample.into(s.scratch, .torch, .{ .pixels = rgb, .width = w, .height = h, .stride = stride }, p.w, p.h, dst);
@@ -130,7 +143,18 @@ pub fn plan(a: std.mem.Allocator, s: Source, c: Config, max_tokens: u32, most: u
 }
 
 /// One pair of frames ready for the tower.
-pub const Pair = struct { pixels: []f32, gh: u32, gw: u32, tokens: u32, hash: u64 };
+pub const Pair = struct {
+    pixels: []f32,
+    gh: u32,
+    gw: u32,
+    tokens: u32,
+    hash: u64,
+    raw_f0: ?[]const u8 = null,
+    raw_f1: ?[]const u8 = null,
+    raw_w: u32 = 0,
+    raw_h: u32 = 0,
+    raw_stride: usize = 0,
+};
 pub const Prepared = struct { groups: []Pair, times: []f64 };
 
 /// `s` decoded, resized as it decodes, then normalized and cut into pairs (allocated in `a`).
@@ -143,6 +167,82 @@ pub fn prepare(a: std.mem.Allocator, s: Source, c: Config, max_tokens: u32, most
     try s.decode(s.ctx, p.distinct, &sink);
     if (sink.got != p.distinct.len) return error.BadVideo;
     return .{ .groups = try patchify(a, p, frames, c), .times = p.times };
+}
+
+fn hashFramesRange(frames: []const u8, fbytes: usize, hashes: []u64, k0: usize, k1: usize) void {
+    for (k0..k1) |k| {
+        hashes[k] = picture.identity.ofBytes(0x9e1d, frames[k * fbytes ..][0..fbytes]);
+    }
+}
+
+/// Fast GPU-preprocess video path: skips CPU bicubic resize and CPU f32 patchify, keeping packed RGB u8 frames.
+pub fn prepareRaw(a: std.mem.Allocator, s: Source, c: Config, max_tokens: u32, most: u32) anyerror!Prepared {
+    const p = try plan(a, s, c, max_tokens, most);
+    const raw_fbytes: u64 = @as(u64, p.width) * p.height * 3;
+    const total_raw: u64 = raw_fbytes * p.distinct.len;
+    // Cap raw host frame buffer at 512 MB; larger multi-minute 4K clips fall back to resized CPU frames.
+    if (total_raw > 512 << 20) {
+        const frames = try a.alloc(u8, p.distinct.len * p.frameBytes());
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        var sink: Sink = .{ .plan = &p, .frames = frames, .scratch = arena.allocator() };
+        try s.decode(s.ctx, p.distinct, &sink);
+        if (sink.got != p.distinct.len) return error.BadVideo;
+        return .{ .groups = try patchify(a, p, frames, c), .times = p.times };
+    }
+    const frames = try a.alloc(u8, @intCast(total_raw));
+    var sink: Sink = .{ .plan = &p, .frames = frames, .scratch = a, .raw_copy = true };
+    try s.decode(s.ctx, p.distinct, &sink);
+    if (sink.got != p.distinct.len) return error.BadVideo;
+    const P = c.patch;
+    const M = c.merge;
+    const gh = p.h / P;
+    const gw = p.w / P;
+    const npairs = p.pairs();
+    const fbytes: usize = @intCast(raw_fbytes);
+    const ndist = p.distinct.len;
+    const frame_hashes = try a.alloc(u64, ndist);
+    if (ndist <= 1 or fbytes < 131072) {
+        hashFramesRange(frames, fbytes, frame_hashes, 0, ndist);
+    } else {
+        const nw: usize = @min(@as(usize, 12), ndist);
+        var threads: [11]?std.Thread = @splat(null);
+        const chunk = (ndist + nw - 1) / nw;
+        for (1..nw) |wi| {
+            const k0 = wi * chunk;
+            const k1 = @min(ndist, k0 + chunk);
+            if (k0 >= k1) continue;
+            threads[wi - 1] = std.Thread.spawn(.{}, hashFramesRange, .{ frames, fbytes, frame_hashes, k0, k1 }) catch blk: {
+                hashFramesRange(frames, fbytes, frame_hashes, k0, k1);
+                break :blk null;
+            };
+        }
+        hashFramesRange(frames, fbytes, frame_hashes, 0, @min(ndist, chunk));
+        for (threads) |th| if (th) |x| x.join();
+    }
+    const out = try a.alloc(Pair, npairs);
+    for (out, 0..) |*pair, g| {
+        const slot0 = std.mem.indexOfScalar(u32, p.distinct, p.indices[2 * g]).?;
+        const slot1 = std.mem.indexOfScalar(u32, p.distinct, p.indices[@min(2 * g + 1, p.indices.len - 1)]).?;
+        const f0 = frames[slot0 * fbytes ..][0..fbytes];
+        const f1 = frames[slot1 * fbytes ..][0..fbytes];
+        const h0 = frame_hashes[slot0];
+        const h1 = frame_hashes[slot1];
+        const h = picture.identity.withGrid(h0 ^ (h1 *% 0x9e3779b97f4a7c15), .{ gh, gw });
+        pair.* = .{
+            .pixels = &.{},
+            .gh = gh,
+            .gw = gw,
+            .tokens = gh * gw / (M * M),
+            .hash = h,
+            .raw_f0 = f0,
+            .raw_f1 = if (slot1 == slot0) null else f1,
+            .raw_w = p.width,
+            .raw_h = p.height,
+            .raw_stride = @as(usize, p.width) * 3,
+        };
+    }
+    return .{ .groups = out, .times = p.times };
 }
 
 fn fillPair(p: Plan, frames: []const u8, c: Config, lut: *const [3][256]f32, pair: *Pair, g: usize) void {

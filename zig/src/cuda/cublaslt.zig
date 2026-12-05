@@ -47,8 +47,8 @@ pub const layout_cols: c_int = 3;
 pub const algo_config_splitk: c_int = 2;
 pub const algo_config_reduction: c_int = 3;
 
-/// What D gets after the product: nothing, or a bias over its columns added in f32 before D's one rounding.
-pub const Epilogue = enum(u32) { none = 1, bias = 4 };
+/// What D gets after the product: nothing, a bias, or fused tanh-GELU + bias in f32 before D's one rounding.
+pub const Epilogue = enum(u32) { none = 1, bias = 4, gelu_bias = 36 };
 
 pub const Error = platform.optional_libraries.Failure || error{ LibraryUnavailable, MissingSymbol, CublasFailed, NoAlgorithm, Invalid };
 

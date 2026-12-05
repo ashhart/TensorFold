@@ -327,14 +327,14 @@ pub const Weights = struct {
 };
 
 /// Each destination index's first source index and fixed-point weights, from one axis's sizes.
-const Taps = struct {
+pub const Taps = struct {
     first: []usize,
     count: []usize,
     weights: []i32, // `size` slots a destination index, the first `count` in use
     size: usize,
     bits: u5,
 
-    fn init(a: Allocator, kind: Kind, filter: Filter, in: usize, out: usize) Allocator.Error!Taps {
+    pub fn init(a: Allocator, kind: Kind, filter: Filter, in: usize, out: usize) Allocator.Error!Taps {
         const f = try Weights.init(a, filter, in, out);
         errdefer a.free(f.first);
         errdefer a.free(f.count);
@@ -359,7 +359,7 @@ const Taps = struct {
         return .{ .first = first, .count = count, .weights = weights, .size = size, .bits = bits };
     }
 
-    fn deinit(t: *Taps, a: Allocator) void {
+    pub fn deinit(t: *Taps, a: Allocator) void {
         a.free(t.first);
         a.free(t.count);
         a.free(t.weights);
