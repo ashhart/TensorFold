@@ -176,12 +176,6 @@ card's results catch every fault as the checker requires, and that each hand-bui
 fitted and the vectors made on an Arc Pro B70 (BMG-G31) with compute runtime 26.35.39758.21 and IGC 2.41.5; a driver or
 IGC change is re-validated by running the checker, and a mismatch there means the baseline moved with the driver.
 
-The Qwen4 TFQ Ultra combine registration runs `tfq6_routed_sum` and `tfq6_add_shared` on the B70. The
-host reference rounds each weighted routed slot to BF16, accumulates in FP32, rounds the sum, then adds the
-rounded, gated shared expert. The output bytes must agree for every row. A control omits the shared expert.
-The limits audit also checks the serving and projection zebins' workgroup, subgroup, shared memory and register
-usage. The packed projection checker reads the release weights for independent A8 and FP32 comparisons.
-
 The decode attention registration runs `attn_decode` followed by `attn_merge` as one operator: bf16 query rows,
 bf16 K/V cache and a tree table to bf16 attention rows. Gate 3 requires the bytes of the upstream `1a5644892` pair,
 whose decode grid is retained in `zig/kernels/xpu/contract_attn_upstream.cl`. It covers single rows and branching
