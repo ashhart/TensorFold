@@ -120,7 +120,7 @@ inline void tf_exlr8_job(const device float* X, const device uchar* W, const dev
     for (uint i = tid; i < R * 128; i += 256) {
       const uint rr = i / 128;
       tile[i] = rr < rows
-          ? X[ulong(j.count ? members[j.members + rr] >> 16 : rr) * a.x_stride + j.x_col + ib * 128 + i % 128]
+          ? tf_exlr8_v4_activation(j.k, X[ulong(j.count ? members[j.members + rr] >> 16 : rr) * a.x_stride + j.x_col + ib * 128 + i % 128])
           : 0.0f;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -196,7 +196,7 @@ inline void tf_exlr8_split(const device float* X, const device uchar* W, const d
   for (uint ib0 = 0; ib0 < j.blocks; ib0 += S) {
     for (uint i = tid; i < S * R * 128; i += S * 256) {
       const uint b = min(ib0 + i / (R * 128), j.blocks - 1), rr = (i / 128) % R;
-      xs[i] = rr < rows ? X[ulong(j.count ? members[j.members + rr] >> 16 : rr) * a.x_stride + j.x_col + b * 128 + i % 128] : 0.0f;
+      xs[i] = rr < rows ? tf_exlr8_v4_activation(j.k, X[ulong(j.count ? members[j.members + rr] >> 16 : rr) * a.x_stride + j.x_col + b * 128 + i % 128]) : 0.0f;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = 0; i < R; ++i) part[0][i] = part[1][i] = 0.0f;
