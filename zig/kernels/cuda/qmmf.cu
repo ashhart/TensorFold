@@ -146,6 +146,21 @@ __global__ void reduce_kernel(const float* __restrict__ part, void* __restrict__
     else reinterpret_cast<__nv_bfloat16*>(out)[i] = __float2bfloat16_rn(acc);
 }
 
+// reduce_kernel<false> sums written strided (ldy elements apart) directly into stitched columns; identical bits.
+extern "C" __global__ void tf_qmmf_reduce_cols(const float* __restrict__ part, __nv_bfloat16* __restrict__ out, int M, int N,
+                                               int SK, float scale, long long ldy) {
+    const int col = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (col >= N) return;
+    const long long total = static_cast<long long>(M) * N;
+    for (int row = static_cast<int>(blockIdx.y); row < M; row += static_cast<int>(gridDim.y)) {
+        const long long i = static_cast<long long>(row) * N + col;
+        float acc = part[i];
+        for (int s = 1; s < SK; ++s) acc = acc + part[s * total + i];
+        acc = acc * scale;
+        out[static_cast<long long>(row) * ldy + col] = __float2bfloat16_rn(acc);
+    }
+}
+
 template __global__ void qmmf_kernel<MXFP8, 16, 64, 1, 4, 4, false, false, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
 template __global__ void qmmf_kernel<MXFP8, 16, 64, 1, 4, 4, false, true, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
 template __global__ void qmmf_kernel<MXFP8, 32, 64, 1, 4, 4, false, false, false>(const __nv_bfloat16* __restrict__, const unsigned char* __restrict__, const uint8_t* __restrict__, float, void* __restrict__, float* __restrict__, int, int, int, int, int, int, int);
@@ -426,3 +441,5 @@ extern "C" __global__ void tf_qmmf_native_fp4_check(unsigned long long* __restri
 #endif
 }
 #endif
+
+#include "qmmf_bf16_tails.cuh"
