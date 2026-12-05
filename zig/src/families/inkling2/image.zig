@@ -3,7 +3,7 @@ const std = @import("std");
 const core = @import("core");
 
 const picture = core.picture;
-const b16 = core.bf16_round;
+const b16 = @import("bf16_round"); // the build gives every module this name; the Metal engine's core has no such member
 
 pub const side = 40; // pixels a decoder token covers: the native 20-pixel patch, 2 x 2 merged
 pub const patch = 20;
