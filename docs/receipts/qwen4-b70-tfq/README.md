@@ -65,6 +65,12 @@ resumed solo tok/s. Four resumed requests delivered 31.8 and 31.3 tok/s aggregat
 single observations at temperature zero with 16 output tokens. The raw receipts include all durations
 and token hashes. [Two cards](ultra-grid-2-warm-2048-8192-16384.json) · [Four cards](ultra-grid-4-warm-2048-8192.json)
 
+The Qwen4 TFQ Ultra combine registration runs `tfq6_routed_sum` and `tfq6_add_shared` on the B70. The
+host reference rounds each weighted routed slot to BF16, accumulates in FP32, rounds the sum, then adds the
+rounded, gated shared expert. The output bytes must agree for every row. A control omits the shared expert.
+The limits audit also checks the serving and projection zebins' workgroup, subgroup, shared memory and register
+usage. The packed projection checker reads the release weights for independent A8 and FP32 comparisons.
+
 The live B70 kernel contract includes separate float and BF16 dense stores, hyperconnection down,
 four-stream upmix, and the routed and shared combine. The controls shift the source weight column
 or omit the shared contribution. The release projection checker also perturbs the A8 code and each
@@ -87,3 +93,14 @@ At 608 GB/s per card, those reads alone take about 6.64, 5.80 and 5.39 ms. The c
 routed and shared experts, other projections, KV reads, intermediates, peer traffic and dispatch time.
 It is a streaming traffic estimate for this placement. The timing receipts measure the actual endpoint.
 [Intel Arc Pro B70 specifications](https://www.intel.com/content/www/us/en/products/sku/245797/intel-arc-pro-b70-graphics/specifications.html)
+
+### Standard decode benchmarks on four cards
+
+The repository clients ran at temperature zero, 256 requested output tokens and three repetitions.
+Solo median decode reached 18.78 tok/s on the raw Fibonacci completion and 18.81 tok/s on chat.
+Four code requests delivered 57.4 tok/s aggregate and four chat requests delivered 58.0 tok/s.
+All 30 comparisons with independently issued solo requests matched. The four-request steady overlap
+lasted 17.10 s for code and 17.04 s for chat. At 16,384 input tokens, the shorter 16-output context
+test measured 104.77 s cold TTFT (156.4 input tok/s), 18.45 tok/s resumed solo and 29.98 tok/s
+aggregate across four resumed requests, including a steady overlap at 54.04 tok/s.
+[Standard decode](ultra-tp4-standard-decode.json) · [Standard concurrency](ultra-tp4-standard-concurrent.json) · [16K context](ultra-grid-4-warm-16384.json)
