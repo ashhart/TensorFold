@@ -518,6 +518,7 @@ pub const factsCopyMatch = support.factsCopyMatch;
 pub const timing = support.timing;
 
 test {
+    _ = weights;
     _ = @import("cuda_draft_support.zig");
     _ = @import("cuda_draft_head_test.zig");
     _ = frame;
