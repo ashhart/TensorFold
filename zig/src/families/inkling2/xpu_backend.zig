@@ -5,10 +5,10 @@ const fwd = @import("xpu_forward.zig");
 const glue = @import("xpu_glue.zig");
 const attention = @import("xpu_attention.zig");
 const state = @import("xpu_state.zig");
-const logrow = @import("xpu_logrow.zig");
-const maskm = @import("xpu_mask.zig");
 const dsr = @import("xpu_dspark_run.zig");
 const dsp = @import("xpu_dspark.zig");
+const logrow = @import("xpu_logrow.zig");
+const maskm = @import("xpu_mask.zig");
 
 const be = lanes.backend;
 /// Tokens a handle can still name.
