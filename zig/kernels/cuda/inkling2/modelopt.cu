@@ -409,7 +409,7 @@ extern "C" __global__ void __launch_bounds__(128) tf_ink2moe_up(const __nv_bfloa
 extern "C" __global__ void __launch_bounds__(128) tf_ink2moe_prompt_up(const __nv_bfloat16* __restrict__ X,
     int x_stride, int slots, ink2o::Weight w, int KG, int NB, const int* __restrict__ items,
     const int* __restrict__ item_count, const int* __restrict__ members, void* __restrict__ out, int N, int skip) {
-  ink2o::body_prompt(X, x_stride, slots, w, KG, NB, items, item_count, members, out, N, skip);
+  ink2o::body_prompt<8>(X, x_stride, slots, w, KG, NB, items, item_count, members, out, N, skip);
 }
 extern "C" __global__ void __launch_bounds__(256) tf_ink2moe_act(const __nv_bfloat16* g, const __nv_bfloat16* u, __nv_bfloat16* o, int n, float gc, float uc) {
   ink2o::act(g, u, o, n, gc, uc);

@@ -166,7 +166,7 @@ pub fn run(k: *const Kernels, s: cuda.Stream, l: Layer, caps: experts.Caps, x: u
     const pairs = rows * slots;
     const b = layout(scratch, rows, slots, hidden, intermediate);
     const listed = rows >= 32;
-    const tile: usize = if (listed) 64 else 16;
+    const tile: usize = if (listed) 128 else 16; // a prompt item is one pass of the prompt kernel's 128 rows
     const item_bound = (pairs + tile - 1) / tile + @min(pairs, @as(usize, l.experts));
 
     var g: cuda.Args = .{};

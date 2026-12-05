@@ -93,11 +93,13 @@ __device__ __forceinline__ uint4 decode_p(const Weight& w, const Raw& r, float o
   return o;
 }
 
+// RT row tiles of 16 a pass: every row's mma chain and epilogue are the same at any RT; dead row tiles skip their mma.
+template <int RT>
 __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, Weight w,
                                             int KG, int NB, const int* __restrict__ items,
                                             const int* __restrict__ item_count, const int* __restrict__ members,
                                             void* __restrict__ out, int N, int skip) {
-  constexpr int RT = 4;
+  constexpr int SI = RT / 2;  // 16-byte input chunks a thread stages a step
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, gq = lane >> 2, t = lane & 3;
   const int nb4 = (NB + 3) / 4, units = __ldg(item_count) * nb4;
   const int tw = w.format ? 2 : 4;  // steps a weight tile
@@ -112,10 +114,10 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
     if (e == skip) continue;
     const float outer = outer_of(w, e);
     for (int r0 = 0; r0 < cnt; r0 += 16 * RT) {
-      const __nv_bfloat16* src[2];
-      bool rd[2];
+      const __nv_bfloat16* src[SI];
+      bool rd[SI];
 #pragma unroll
-      for (int i = 0; i < 2; ++i) {
+      for (int i = 0; i < SI; ++i) {
         const int idx = r0 + ((tid + 128 * i) >> 2);
         rd[i] = idx < cnt;
         const int pr = rd[i] ? __ldg(members + first + idx) : 0;
@@ -123,7 +125,7 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
       }
       auto stage = [&](int g) {
 #pragma unroll
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < SI; ++i) {
           const int lr = (tid + 128 * i) >> 2;
           uint8_t* d = &xs[g % kXStages][xslot(lr, tid & 3)];
           const __nv_bfloat16* p = src[i] + (rd[i] ? 32 * g : 0);
@@ -178,6 +180,7 @@ __device__ __forceinline__ void body_prompt(const __nv_bfloat16* __restrict__ X,
           ww[j] = decode_p(w, staged_prompt(w, wc[warp][tile & 1], wsc[warp][tile & 1], gg, lane, j), outer);
 #pragma unroll
         for (int r = 0; r < RT; ++r) {
+          if (RT > 4 && r0 + 16 * r >= cnt) continue;
           uint2 xa[2], xb[2];
 #pragma unroll
           for (int q = 0; q < 2; ++q) {
