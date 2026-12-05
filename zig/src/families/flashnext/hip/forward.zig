@@ -246,6 +246,15 @@ pub fn send(o: Ops, host: *Host, s: Staged) !Inputs {
     };
 }
 
+/// Maps a PLE table scale/bias dtype (`bf16` or `f16`) to the `tf_embed_rows` kernel kind.
+fn tableKind(dtype: @TypeOf(@as(tables.Rows, undefined).table_dtype)) !Kind {
+    return switch (dtype) {
+        .bf16 => .bf16,
+        .f16 => .f16,
+        else => error.UnexpectedNgramTable,
+    };
+}
+
 /// The n-gram layer over a segment's rows (from the forward's row `row0`): h += gated + silu(conv) over `cin`.
 fn ple(
     o: Ops,
@@ -265,11 +274,12 @@ fn ple(
     defer o.arena.release(mark);
     const emb = try take(o, m.act, rows * d.ple_dim);
     const first = row0 * ngram.heads;
+    const scale_kind = try tableKind(t.rows.table_dtype);
     try o.l.tf_embed_rows(
         @ptrFromInt(in.words + first * t.wordBytes()),
         @ptrFromInt(in.scales + first * t.tableBytes()),
         @ptrFromInt(in.biases + first * t.tableBytes()),
-        @backingInt(Kind.bf16),
+        @backingInt(scale_kind),
         @ptrFromInt(in.local),
         @intCast(rows * ngram.heads),
         t.rows.bits,
@@ -411,3 +421,9 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
 
 /// Streams a forward takes at once at most.
 pub const max_segs = 64;
+
+test "tableKind maps bf16 and f16 PLE scale dtypes and refuses unsupported dtypes" {
+    try std.testing.expectEqual(Kind.bf16, try tableKind(.bf16));
+    try std.testing.expectEqual(Kind.f16, try tableKind(.f16));
+    try std.testing.expectError(error.UnexpectedNgramTable, tableKind(.f32));
+}

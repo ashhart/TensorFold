@@ -19,6 +19,10 @@ const Error = error{ StagingTooSmall, NgramRowOutOfRange };
 const max_parts = pool.max_parts;
 const rows_per_part = 2;
 
+fn orderUsize(x: usize, y: usize) std.math.Order {
+    return std.math.order(x, y);
+}
+
 /// The shards' rows as mapped: what a gather reads, apart from the hasher that names the rows.
 pub const Rows = struct {
     shards: []const Shard,
@@ -31,6 +35,8 @@ pub const Rows = struct {
     dims: usize,
     bits: u8,
     group: usize,
+    /// Element type of each shard's scales and biases (`bf16` or `f16`).
+    table_dtype: core.checkpoint.DType = .bf16,
 
     /// Bytes of a row's packed words, and of its scales (as of its biases).
     pub fn wordBytes(r: *const Rows) usize {
@@ -38,7 +44,7 @@ pub const Rows = struct {
     }
 
     pub fn tableBytes(r: *const Rows) usize {
-        return r.dims / r.group * 2;
+        return r.dims / r.group * r.table_dtype.size();
     }
 
     /// The shard sizes the reference splits rows into: `wide` rows for the first `extra` shards, then `narrow`.
@@ -68,11 +74,7 @@ pub const Rows = struct {
             if (at < first) return .{ .shard = at / r.wide, .row = at % r.wide };
             return .{ .shard = r.extra + (at - first) / r.narrow, .row = (at - first) % r.narrow };
         }
-        const s = std.sort.upperBound(usize, r.starts, at, struct {
-            fn order(x: usize, y: usize) std.math.Order {
-                return std.math.order(x, y);
-            }
-        }.order) - 1;
+        const s = std.sort.upperBound(usize, r.starts, at, orderUsize) - 1;
         return .{ .shard = s, .row = at - r.starts[s] };
     }
 
@@ -195,64 +197,69 @@ pub const Tables = struct {
         return t.rows.tableBytes();
     }
 
-    /// The tables of PLE layer `layer` as the reference splits them, with the gather's workers and page advice.
-    pub fn init(
-        a: std.mem.Allocator,
-        ck: *core.checkpoint.Checkpoint,
-        io: std.Io,
-        c: *const config.Config,
-        layer: usize,
-        spelling: []const u8,
-    ) !Tables {
+    /// Scale and bias dtype (`bf16` or `f16`), checked to match each other and any earlier shard.
+    pub fn tableDType(expected: ?core.checkpoint.DType, scales: core.checkpoint.DType, biases: core.checkpoint.DType) !core.checkpoint.DType {
+        if ((scales != .bf16 and scales != .f16) or scales != biases) return error.UnexpectedNgramTable;
+        if (expected) |want| if (scales != want) return error.UnexpectedNgramTable;
+        return scales;
+    }
+
+    /// Validates one n-gram shard's rank, dtypes, exact dimensions, and byte lengths before any worker runs.
+    pub fn validateShard(w: core.checkpoint.Tensor, sc: core.checkpoint.Tensor, bi: core.checkpoint.Tensor, rows: usize, dims: usize, spec: @import("../spec.zig").Spec, expected_dtype: ?core.checkpoint.DType) !core.checkpoint.DType {
+        const dtype = try tableDType(expected_dtype, sc.dtype, bi.dtype);
+        if (dims % spec.group != 0 or (dims * spec.bits) % 32 != 0) return error.UnexpectedNgramTable;
+        const w_cols = dims * spec.bits / 32;
+        const t_cols = dims / spec.group;
+        if ((w.dtype != .u32 and w.dtype != .i32) or w.rank != 2 or sc.rank != 2 or bi.rank != 2) return error.UnexpectedNgramTable;
+        if (w.shape[0] != rows or sc.shape[0] != rows or bi.shape[0] != rows) return error.UnexpectedNgramTable;
+        if (w.shape[1] != w_cols or sc.shape[1] != t_cols or bi.shape[1] != t_cols) return error.UnexpectedNgramTable;
+        const t_bytes = rows * t_cols * dtype.size();
+        if (w.bytes.len != rows * w_cols * 4 or sc.bytes.len != t_bytes or bi.bytes.len != t_bytes) return error.UnexpectedNgramTable;
+        return dtype;
+    }
+
+    /// The tables of PLE layer `layer` (sharded or per-head), with the gather's workers and page advice.
+    pub fn init(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, io: std.Io, c: *const config.Config, layer: usize, spelling: []const u8, layout: @import("../index.zig").NgramLayout) !Tables {
         const heads = try c.ngramHeadCount();
+        const dims = c.ple_dim / heads;
         const ref = try config.pleRef(c);
         var total: usize = 0;
         for (ref.sizes) |s| total += @intCast(s);
-        const rows = try std.math.divCeil(usize, total, c.ngram_divisor) * c.ngram_divisor;
-        const base = rows / c.ngram_shards;
-        const extra = rows % c.ngram_shards;
-        const shards = try a.alloc(Shard, c.ngram_shards);
-        const starts = try a.alloc(usize, c.ngram_shards + 1);
+        const padded = try std.math.divCeil(usize, total, c.ngram_divisor) * c.ngram_divisor;
+        const base = padded / c.ngram_shards;
+        const extra = padded % c.ngram_shards;
+        const count: usize = if (layout == .per_head) heads else c.ngram_shards;
+        const shards = try a.alloc(Shard, count);
+        const starts = try a.alloc(usize, count + 1);
         starts[0] = 0;
+        const prefix = try tensors.Prefix.detect(ck);
         var spec: ?@import("../spec.zig").Spec = null;
+        var table_dtype: ?core.checkpoint.DType = null;
         for (shards, 0..) |*s, i| {
             var lb: [128]u8 = undefined;
             var nb: [256]u8 = undefined;
-            const stem = try a.dupe(u8, try tensors.ple.table(&nb, try tensors.layer(&lb, layer), spelling, i));
-            const n = base + @intFromBool(i < extra);
+            const stem = try a.dupe(u8, try tensors.ple.table(&nb, try prefix.layerName(&lb, layer), spelling, i));
+            const n: usize = if (layout == .per_head) @intCast(ref.sizes[i]) else base + @intFromBool(i < extra);
+            if (layout == .per_head and starts[i] != @as(usize, @intCast(ref.offsets[i]))) return error.UnexpectedNgramTable;
             starts[i + 1] = starts[i] + n;
             const w = try ck.get(try std.fmt.allocPrint(a, "{s}.weight", .{stem}));
             const sc = try ck.get(try std.fmt.allocPrint(a, "{s}.scales", .{stem}));
             const bi = try ck.get(try std.fmt.allocPrint(a, "{s}.biases", .{stem}));
-            if (spec == null)
-                spec = (try c.declared(stem, core.quant.keys.canonical)) orelse return error.UnsupportedQuantization;
-            if (w.shape[0] != n or sc.dtype != .bf16 or bi.dtype != .bf16) return error.UnexpectedNgramTable;
+            const cur = (try c.declared(stem, core.quant.keys.canonical)) orelse return error.UnsupportedQuantization;
+            if (spec) |want| {
+                if (cur.bits != want.bits or cur.group != want.group) return error.UnexpectedNgramTable;
+            } else spec = cur;
+            table_dtype = try validateShard(w, sc, bi, n, dims, spec.?, table_dtype);
             // a gather reads these rows in no order: readahead per row would fetch a window for it
             for ([_][]const u8{ "weight", "scales", "biases" }) |part|
                 try ck.adviseRandom(try std.fmt.allocPrint(a, "{s}.{s}", .{ stem, part }));
             s.* = .{ .words = w.bytes, .scales = sc.bytes, .biases = bi.bytes };
         }
-        const dims = c.ple_dim / heads;
-        if (shards[0].words.len != (starts[1] - starts[0]) * dims * spec.?.bits / 8) return error.UnexpectedNgramTable;
         const sizes = Rows.split(starts);
-        var r: Rows = .{
-            .shards = shards,
-            .starts = starts,
-            .wide = sizes.wide,
-            .narrow = sizes.narrow,
-            .extra = sizes.extra,
-            .dims = dims,
-            .bits = spec.?.bits,
-            .group = spec.?.group,
-        };
+        const r: Rows = .{ .shards = shards, .starts = starts, .wide = sizes.wide, .narrow = sizes.narrow, .extra = sizes.extra, .dims = dims, .bits = (spec orelse return error.UnexpectedNgramTable).bits, .group = spec.?.group, .table_dtype = table_dtype orelse return error.UnexpectedNgramTable };
         const live = try r.spans(a);
         errdefer a.free(live);
-        var t: Tables = .{
-            .rows = r,
-            .hasher = try ngram.Hasher.init(c),
-            .workers = .{ .warmer = try host_pages.Warmer.init(a, live) },
-            .live = live,
-        };
+        var t: Tables = .{ .rows = r, .hasher = try ngram.Hasher.init(c), .workers = .{ .warmer = try host_pages.Warmer.init(a, live) }, .live = live };
         errdefer t.workers.warmer.deinit(a);
         t.workers.pool = try pool.Pool.create(a, io);
         return t;
@@ -284,11 +291,7 @@ fn searchedGather(r: *const Rows, ids: []const u32, words: []u8, scales: []u8, b
     if (words.len < ids.len * wb or scales.len < ids.len * tb or biases.len < ids.len * tb)
         return error.StagingTooSmall;
     for (ids, 0..) |id, i| {
-        const s = std.sort.upperBound(usize, r.starts, @as(usize, id), struct {
-            fn order(x: usize, y: usize) std.math.Order {
-                return std.math.order(x, y);
-            }
-        }.order) - 1;
+        const s = std.sort.upperBound(usize, r.starts, @as(usize, id), orderUsize) - 1;
         if (s >= r.shards.len) return error.NgramRowOutOfRange;
         const row = id - r.starts[s];
         const sh = r.shards[s];
@@ -340,16 +343,7 @@ const Fake = struct {
             };
         }
         const split = Rows.split(f.starts);
-        f.rows = .{
-            .shards = f.shards,
-            .starts = f.starts,
-            .wide = split.wide,
-            .narrow = split.narrow,
-            .extra = split.extra,
-            .dims = dims,
-            .bits = bits,
-            .group = group,
-        };
+        f.rows = .{ .shards = f.shards, .starts = f.starts, .wide = split.wide, .narrow = split.narrow, .extra = split.extra, .dims = dims, .bits = bits, .group = group };
         f.spans = try f.rows.spans(a);
         f.workers = .{ .warmer = try host_pages.Warmer.init(a, f.spans) };
         if (threads) |io| f.workers.pool = try pool.Pool.create(a, io);
@@ -366,15 +360,16 @@ const Fake = struct {
     }
 
     fn gathered(f: *Fake, a: std.mem.Allocator, ids: []const u32) !Staging {
-        const s: Staging = .{
-            .words = try a.alloc(u8, ids.len * f.rows.wordBytes()),
-            .scales = try a.alloc(u8, ids.len * f.rows.tableBytes()),
-            .biases = try a.alloc(u8, ids.len * f.rows.tableBytes()),
-        };
-        @memset(s.words, 0);
-        @memset(s.scales, 0);
-        @memset(s.biases, 0);
+        const s = try Staging.alloc(a, &f.rows, ids.len);
+        errdefer s.deinit(a);
         try f.rows.gather(&f.workers, ids, s.words, s.scales, s.biases);
+        return s;
+    }
+
+    fn expected(f: *Fake, a: std.mem.Allocator, ids: []const u32) !Staging {
+        const s = try Staging.alloc(a, &f.rows, ids.len);
+        errdefer s.deinit(a);
+        try searchedGather(&f.rows, ids, s.words, s.scales, s.biases);
         return s;
     }
 
@@ -382,10 +377,26 @@ const Fake = struct {
         words: []u8,
         scales: []u8,
         biases: []u8,
+
+        fn alloc(a: std.mem.Allocator, r: *const Rows, n: usize) !Staging {
+            const words = try a.alloc(u8, n * r.wordBytes());
+            errdefer a.free(words);
+            const scales = try a.alloc(u8, n * r.tableBytes());
+            errdefer a.free(scales);
+            const biases = try a.alloc(u8, n * r.tableBytes());
+            const s: Staging = .{ .words = words, .scales = scales, .biases = biases };
+            for ([_][]u8{ s.words, s.scales, s.biases }) |b| @memset(b, 0);
+            return s;
+        }
+
+        fn expectEqual(want: Staging, got: Staging) !void {
+            try std.testing.expectEqualSlices(u8, want.words, got.words);
+            try std.testing.expectEqualSlices(u8, want.scales, got.scales);
+            try std.testing.expectEqualSlices(u8, want.biases, got.biases);
+        }
+
         fn deinit(s: *const Staging, a: std.mem.Allocator) void {
-            a.free(s.words);
-            a.free(s.scales);
-            a.free(s.biases);
+            for ([_][]u8{ s.words, s.scales, s.biases }) |b| a.free(b);
         }
     };
 };
@@ -395,22 +406,17 @@ test "a row's shard comes from the sizes alone: every id of a remainder split fi
     // 128 shards of 250 rows with 3 of 251, as a checkpoint's padded row count splits
     var sizes: [128]usize = @splat(250);
     for (sizes[0..3]) |*n| n.* = 251;
-    var ids: std.ArrayList(u32) = .empty;
-    defer ids.deinit(a);
-    var total: usize = 0;
-    for (sizes) |n| total += n;
-    for (0..total) |id| try ids.append(a, @intCast(id));
     var f = try Fake.init(a, &sizes, 160, 4, 32);
     defer f.deinit(a);
     try std.testing.expectEqual(@as(usize, 251), f.rows.wide);
     try std.testing.expectEqual(@as(usize, 250), f.rows.narrow);
     try std.testing.expectEqual(@as(usize, 3), f.rows.extra);
     var shard: usize = 0;
-    for (ids.items) |id| {
-        const at = try f.rows.locate(id);
+    for (0..f.starts[128]) |id| {
+        const at = try f.rows.locate(@intCast(id));
         if (id == f.starts[shard + 1]) shard += 1;
         try std.testing.expectEqual(shard, at.shard);
-        try std.testing.expectEqual(@as(usize, id) - f.starts[shard], at.row);
+        try std.testing.expectEqual(id - f.starts[shard], at.row);
     }
     try std.testing.expectError(error.NgramRowOutOfRange, f.rows.locate(@intCast(f.starts[128])));
 }
@@ -433,18 +439,11 @@ test "gather: the sizes' fast path copies the same bytes as a shard search for e
         while (n < ids.len and n < total) : (n += 1) ids[n] = @intCast((n * 37) % total);
         var f = try Fake.init(a, sizes, 160, 4, 32);
         defer f.deinit(a);
-        const want = try a.alloc(u8, n * f.rows.wordBytes());
-        defer a.free(want);
-        const want_scales = try a.alloc(u8, n * f.rows.tableBytes());
-        defer a.free(want_scales);
-        const want_biases = try a.alloc(u8, n * f.rows.tableBytes());
-        defer a.free(want_biases);
-        try searchedGather(&f.rows, ids[0..n], want, want_scales, want_biases);
+        const want = try f.expected(a, ids[0..n]);
+        defer want.deinit(a);
         const got = try f.gathered(a, ids[0..n]);
         defer got.deinit(a);
-        try std.testing.expectEqualSlices(u8, want, got.words);
-        try std.testing.expectEqualSlices(u8, want_scales, got.scales);
-        try std.testing.expectEqualSlices(u8, want_biases, got.biases);
+        try want.expectEqual(got);
     }
 }
 
@@ -458,26 +457,16 @@ test "gather: rows copied by several threads equal one thread's, and a bad row o
     for (&ids, 0..) |*id, i| id.* = @intCast((i * 7919) % total);
     var f = try Fake.init(a, &sizes, 160, 4, 32);
     defer f.deinit(a);
-    const want = try a.alloc(u8, ids.len * f.rows.wordBytes());
-    defer a.free(want);
-    const want_scales = try a.alloc(u8, ids.len * f.rows.tableBytes());
-    defer a.free(want_scales);
-    const want_biases = try a.alloc(u8, ids.len * f.rows.tableBytes());
-    defer a.free(want_biases);
-    try searchedGather(&f.rows, &ids, want, want_scales, want_biases);
+    const want = try f.expected(a, &ids);
+    defer want.deinit(a);
     const got = try f.gathered(a, &ids);
     defer got.deinit(a);
-    try std.testing.expectEqualSlices(u8, want, got.words);
-    try std.testing.expectEqualSlices(u8, want_scales, got.scales);
-    try std.testing.expectEqualSlices(u8, want_biases, got.biases);
+    try want.expectEqual(got);
     // an id past the last row, and staging that cannot hold the rows the ids ask for
     var past = ids;
     past[0] = @intCast(f.starts[sizes.len]);
-    const small = try a.alloc(u8, ids.len * f.rows.wordBytes());
-    defer a.free(small);
-    try std.testing.expectError(error.NgramRowOutOfRange, f.rows.gather(&f.workers, &past, small, want_scales, want_biases));
-    const short = small[0 .. small.len - 1];
-    try std.testing.expectError(error.StagingTooSmall, f.rows.gather(&f.workers, &ids, short, want_scales, want_biases));
+    try std.testing.expectError(error.NgramRowOutOfRange, f.rows.gather(&f.workers, &past, got.words, want.scales, want.biases));
+    try std.testing.expectError(error.StagingTooSmall, f.rows.gather(&f.workers, &ids, got.words[0 .. got.words.len - 1], want.scales, want.biases));
 }
 
 test "gather: the parked pool's parts copy the same bytes as one thread for every id count" {
@@ -494,22 +483,13 @@ test "gather: the parked pool's parts copy the same bytes as one thread for ever
     defer many.deinit(a);
     for ([_]usize{ 0, 1, 16, 17, 256, 4096, 8192 }) |n| {
         const ids = all[0..n];
-        // the pool's copy, with a fresh seen set each call so every row's pages are asked for
         many.workers.warmer.deinit(a);
         many.workers.warmer = try host_pages.Warmer.init(a, many.spans);
         const got = try many.gathered(a, ids);
         defer got.deinit(a);
-        // one thread's, on a warmer that never asks
-        const want = try a.alloc(u8, n * one.rows.wordBytes());
-        defer a.free(want);
-        const want_scales = try a.alloc(u8, n * one.rows.tableBytes());
-        defer a.free(want_scales);
-        const want_biases = try a.alloc(u8, n * one.rows.tableBytes());
-        defer a.free(want_biases);
-        try searchedGather(&one.rows, ids, want, want_scales, want_biases);
-        try std.testing.expectEqualSlices(u8, want, got.words);
-        try std.testing.expectEqualSlices(u8, want_scales, got.scales);
-        try std.testing.expectEqualSlices(u8, want_biases, got.biases);
+        const want = try one.expected(a, ids);
+        defer want.deinit(a);
+        try want.expectEqual(got);
     }
     try std.testing.expectEqual(@as(usize, max_parts - 1), many.workers.pool.?.spawned);
 }
@@ -521,38 +501,23 @@ test "gather: a cold call wakes the pool and the same ids gathered again stay on
     for (&ids, 0..) |*id, i| id.* = @intCast(i * 7919 % 1200);
     var f = try Fake.initOn(a, &sizes, 160, 4, 32, std.testing.io);
     defer f.deinit(a);
-    var got: Fake.Staging = .{
-        .words = try a.alloc(u8, ids.len * f.rows.wordBytes()),
-        .scales = try a.alloc(u8, ids.len * f.rows.tableBytes()),
-        .biases = try a.alloc(u8, ids.len * f.rows.tableBytes()),
-    };
+    const got = try Fake.Staging.alloc(a, &f.rows, ids.len);
     defer got.deinit(a);
-    const want = try a.alloc(u8, ids.len * f.rows.wordBytes());
-    defer a.free(want);
-    const want_scales = try a.alloc(u8, ids.len * f.rows.tableBytes());
-    defer a.free(want_scales);
-    const want_biases = try a.alloc(u8, ids.len * f.rows.tableBytes());
-    defer a.free(want_biases);
-    try searchedGather(&f.rows, &ids, want, want_scales, want_biases);
+    const want = try f.expected(a, &ids);
+    defer want.deinit(a);
     try std.testing.expect(f.workers.cold(&f.rows, &ids));
     try f.rows.gather(&f.workers, &ids, got.words, got.scales, got.biases);
     try std.testing.expect(!f.workers.cold(&f.rows, &ids));
-    try std.testing.expectEqualSlices(u8, want, got.words);
-    try std.testing.expectEqualSlices(u8, want_scales, got.scales);
-    try std.testing.expectEqualSlices(u8, want_biases, got.biases);
+    try want.expectEqual(got);
     const cold_calls = f.workers.pool.?.calls.load(.monotonic);
     try std.testing.expect(cold_calls >= 1);
     try f.rows.gather(&f.workers, &ids, got.words, got.scales, got.biases);
-    try std.testing.expectEqualSlices(u8, want, got.words);
-    try std.testing.expectEqualSlices(u8, want_scales, got.scales);
-    try std.testing.expectEqualSlices(u8, want_biases, got.biases);
+    try want.expectEqual(got);
     try std.testing.expectEqual(cold_calls, f.workers.pool.?.calls.load(.monotonic));
 }
 
 test "spans: one byte range for each of the three tensors of every shard" {
     const a = std.testing.allocator;
-    var ids: [4]u32 = undefined;
-    for (&ids, 0..) |*id, i| id.* = @intCast(i);
     var f = try Fake.init(a, &.{ 2, 2, 2 }, 160, 4, 32);
     defer f.deinit(a);
     const ranges = try f.rows.spans(a);
@@ -566,4 +531,46 @@ test "spans: one byte range for each of the three tensors of every shard" {
             else => shard.biases.ptr,
         });
     }
+}
+
+test "per-head prime sizes locate via binary search and validateShard checks every tensor shape and length" {
+    const a = std.testing.allocator;
+    const primes = [_]usize{ 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83 };
+    var f = try Fake.init(a, &primes, 128, 4, 64);
+    defer f.deinit(a);
+    try std.testing.expectEqual(@as(usize, 0), f.rows.wide);
+    for (primes, 0..) |n, h| {
+        const first = try f.rows.locate(@intCast(f.starts[h]));
+        const last = try f.rows.locate(@intCast(f.starts[h] + n - 1));
+        try std.testing.expectEqual(h, first.shard);
+        try std.testing.expectEqual(@as(usize, 0), first.row);
+        try std.testing.expectEqual(h, last.shard);
+        try std.testing.expectEqual(n - 1, last.row);
+    }
+    try std.testing.expectError(error.NgramRowOutOfRange, f.rows.locate(@intCast(f.starts[16])));
+    const spec = try @import("../spec.zig").Spec.init(4, 64);
+    const wbuf: [3 * 16 * 4]u8 = @splat(0);
+    const tbuf: [3 * 2 * 2]u8 = @splat(0);
+    const w: core.checkpoint.Tensor = .{ .dtype = .u32, .rank = 2, .shape = .{ 3, 16, 1, 1, 1 }, .bytes = &wbuf };
+    const sc: core.checkpoint.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 3, 2, 1, 1, 1 }, .bytes = &tbuf };
+    const bi: core.checkpoint.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 3, 2, 1, 1, 1 }, .bytes = &tbuf };
+    try std.testing.expectEqual(core.checkpoint.DType.bf16, try Tables.validateShard(w, sc, bi, 3, 128, spec, null));
+    try std.testing.expectError(error.UnexpectedNgramTable, Tables.validateShard(w, sc, bi, 3, 128, spec, .f16));
+    var bad_sc = sc;
+    bad_sc.shape[1] = 1;
+    try std.testing.expectError(error.UnexpectedNgramTable, Tables.validateShard(w, bad_sc, bi, 3, 128, spec, null));
+    bad_sc = sc;
+    bad_sc.bytes = tbuf[0 .. tbuf.len - 2];
+    try std.testing.expectError(error.UnexpectedNgramTable, Tables.validateShard(w, bad_sc, bi, 3, 128, spec, null));
+    var bad_w = w;
+    bad_w.dtype = .i32;
+    try std.testing.expectEqual(core.checkpoint.DType.bf16, try Tables.validateShard(bad_w, sc, bi, 3, 128, spec, null));
+    bad_w.dtype = .f32;
+    try std.testing.expectError(error.UnexpectedNgramTable, Tables.validateShard(bad_w, sc, bi, 3, 128, spec, null));
+    bad_w = w;
+    bad_w.shape[1] = 15;
+    try std.testing.expectError(error.UnexpectedNgramTable, Tables.validateShard(bad_w, sc, bi, 3, 128, spec, null));
+    try std.testing.expectEqual(core.checkpoint.DType.f16, try Tables.tableDType(null, .f16, .f16));
+    try std.testing.expectError(error.UnexpectedNgramTable, Tables.tableDType(null, .f32, .f32));
+    try std.testing.expectError(error.UnexpectedNgramTable, Tables.tableDType(null, .bf16, .f16));
 }

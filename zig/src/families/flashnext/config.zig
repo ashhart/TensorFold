@@ -396,3 +396,74 @@ test "qwen4_moe: transformers' official name for qwen4_exp parses to the same Co
     defer a.free(other);
     try std.testing.expectError(error.NotFlashNext, parse(a, other));
 }
+
+test "qwen4_moe 35B-A3B root-level config with group-64 MLX quantization parses every dimension" {
+    const a = std.testing.allocator;
+    const cfg_35b =
+        \\{
+        \\  "model_type": "qwen4_moe",
+        \\  "hidden_size": 2048,
+        \\  "num_hidden_layers": 40,
+        \\  "layer_types": [
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention",
+        \\    "linear_attention","linear_attention","linear_attention","full_attention"
+        \\  ],
+        \\  "rms_norm_eps": 1e-06,
+        \\  "num_attention_heads": 16,
+        \\  "num_key_value_heads": 2,
+        \\  "head_dim": 256,
+        \\  "linear_num_key_heads": 16,
+        \\  "linear_num_value_heads": 32,
+        \\  "linear_key_head_dim": 128,
+        \\  "linear_value_head_dim": 128,
+        \\  "linear_conv_kernel_dim": 4,
+        \\  "num_experts": 256,
+        \\  "num_experts_per_tok": 8,
+        \\  "moe_intermediate_size": 512,
+        \\  "shared_expert_intermediate_size": 512,
+        \\  "hc_count": 4,
+        \\  "hc_lowrank": 256,
+        \\  "ple_embed_dim": 2048,
+        \\  "ple_layer_ids": [2],
+        \\  "ngram_size": 3,
+        \\  "heads_per_ngram": 8,
+        \\  "vocab_size": 248320,
+        \\  "quantization": {"bits": 4, "group_size": 64, "mode": "affine"}
+        \\}
+    ;
+    var c = try parse(a, cfg_35b);
+    defer c.deinit();
+    try std.testing.expectEqual(@as(usize, 2048), c.hidden);
+    try std.testing.expectEqual(@as(usize, 40), c.layers);
+    try std.testing.expectEqual(@as(usize, 256), c.experts);
+    try std.testing.expectEqual(@as(usize, 8), c.topk);
+    try std.testing.expectEqual(@as(usize, 512), c.expert_width);
+    try std.testing.expectEqual(@as(usize, 512), c.shared_width);
+    try std.testing.expectEqual(@as(usize, 16), c.heads);
+    try std.testing.expectEqual(@as(usize, 2), c.kv_heads);
+    try std.testing.expectEqual(@as(usize, 256), c.head_dim);
+    try std.testing.expectEqual(@as(usize, 64), c.rotary_dim);
+    try std.testing.expectEqual(@as(usize, 16), c.key_heads);
+    try std.testing.expectEqual(@as(usize, 32), c.value_heads);
+    try std.testing.expectEqual(@as(usize, 256), c.hc_lowrank);
+    try std.testing.expectEqual(@as(usize, 2048), c.ple_dim);
+    try std.testing.expectEqual(@as(usize, 3), c.ngram);
+    try std.testing.expectEqual(@as(usize, 8), c.ngram_heads);
+    try std.testing.expectEqual(@as(usize, 16), try c.ngramHeadCount());
+    try std.testing.expectEqual(@as(usize, 248320), c.vocab);
+    try std.testing.expectEqual(@as(u8, 4), c.global_affine.bits);
+    try std.testing.expectEqual(@as(usize, 64), c.global_affine.group);
+    try std.testing.expectEqual(@as(usize, 0), c.mtp.layers);
+    try std.testing.expectEqual(@as(usize, 1), c.ple_count);
+    try std.testing.expect(c.ple[1] and !c.ple[0]);
+    try std.testing.expectEqual(@as(usize, 30), std.mem.count(Kind, c.kinds[0..c.layers], &.{.linear_attention}));
+    try std.testing.expectEqual(@as(usize, 10), std.mem.count(Kind, c.kinds[0..c.layers], &.{.sparse_attention}));
+}

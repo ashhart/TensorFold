@@ -1,8 +1,15 @@
 //! Flash Next's bytes on one HIP rank: the weights as tensor parallelism splits them, a token's keys, a stream's state.
 const std = @import("std");
 const config = @import("../config.zig");
+const index = @import("../index.zig");
 const Spec = @import("../spec.zig").Spec;
 const Config = config.Config;
+
+/// Checkpoint layout flags resolved from the index when planning weights and cache bytes.
+pub const Layout = struct {
+    has_mtp: bool = true,
+    ngram: index.NgramLayout = .sharded,
+};
 
 /// Where a checkpoint's text weights live on a rank of `world`.
 pub const Weights = struct {
@@ -64,6 +71,11 @@ fn layer(c: *const Config, s: Spec, kind: config.Kind, world: u32, w: *Weights) 
 
 /// The weights of `c` with every matrix at `s` on one rank of `world` (none of the vision tower).
 pub fn weights(c: *const Config, s: Spec, world: u32) !Weights {
+    return weightsWith(c, s, world, .{ .has_mtp = c.mtp.layers > 0, .ngram = .sharded });
+}
+
+/// The weights of `c` under explicit MTP presence and n-gram table layout (`sharded` or `per_head`).
+pub fn weightsWith(c: *const Config, s: Spec, world: u32, layout: Layout) !Weights {
     var w: Weights = .{};
     const d: u64 = c.hidden;
     const wide: u64 = try c.wide();
@@ -73,13 +85,22 @@ pub fn weights(c: *const Config, s: Spec, world: u32) !Weights {
         try layer(c, s, try c.kind(i), world, &w);
         if (!c.ple[i]) continue;
         const heads: u64 = try c.ngramHeadCount();
+        const cols: u64 = c.ple_dim / heads;
         w.replicated += affine(s, wide, c.ple_dim) + affine(s, d, c.ple_dim) + 3 * wide * bf16 + wide * c.ple_conv * bf16 + (3 + 2 * heads) * 8;
-        const rows = try tableRows(c);
-        const base = rows / c.ngram_shards;
-        const extra = rows % c.ngram_shards;
-        w.host += (c.ngram_shards - extra) * affine(s, base, c.ple_dim / heads) + extra * affine(s, base + 1, c.ple_dim / heads);
+        switch (layout.ngram) {
+            .sharded => {
+                const rows = try tableRows(c);
+                const base = rows / c.ngram_shards;
+                const extra = rows % c.ngram_shards;
+                w.host += (c.ngram_shards - extra) * affine(s, base, cols) + extra * affine(s, base + 1, cols);
+            },
+            .per_head => {
+                const ref = try config.pleRef(c);
+                for (ref.sizes) |n| w.host += affine(s, @intCast(n), cols);
+            },
+        }
     }
-    if (c.mtp.layers > 0) {
+    if (layout.has_mtp and c.mtp.layers > 0) {
         w.replicated += 2 * affine(s, d, d) + (d + wide) * bf16 + 2 * affine(s, c.hc_lowrank, wide) + wide * bf16;
         for (c.mtp.kinds[0..c.mtp.layers]) |kind| try layer(c, s, kind, world, &w);
     }
@@ -96,11 +117,16 @@ pub fn tableRows(c: *const Config) !u64 {
 
 /// A position's cache bytes on one rank: keys and values (kv_dtype bytes), the indexer's raw and pooled keys (bf16).
 pub fn tokenBytes(c: *const Config, world: u32, kv_dtype: u64) !u64 {
-    var layers: u64 = c.mtp.layers;
+    return tokenBytesWith(c, world, kv_dtype, c.mtp.layers > 0);
+}
+
+/// A position's cache bytes on one rank with explicit MTP presence.
+pub fn tokenBytesWith(c: *const Config, world: u32, kv_dtype: u64, has_mtp: bool) !u64 {
+    var layers: u64 = if (has_mtp) c.mtp.layers else 0;
     for (0..c.layers) |i| layers += @intFromBool(try c.kind(i) == .sparse_attention);
     const kv: u64 = c.kv_heads / @min(world, c.kv_heads);
-    const index: u64 = c.index_kv_heads * c.index_dim * bf16;
-    return layers * (2 * kv * c.head_dim * kv_dtype + index + index / c.index_ratio);
+    const index_bytes: u64 = c.index_kv_heads * c.index_dim * bf16;
+    return layers * (2 * kv * c.head_dim * kv_dtype + index_bytes + index_bytes / c.index_ratio);
 }
 
 /// A stream's state on one rank: the DeltaNet recurrences (fp32) and conv tails, the PLE conv tail and history.
@@ -126,7 +152,7 @@ pub const Fit = struct {
     /// Positions one stream may hold in what the weights and `scratch` leave of `room`, or 0.
     pub fn window(room: u64, weights_bytes: u64, scratch: u64, token: u64, stream: u64) u64 {
         const fixed = weights_bytes + scratch + stream;
-        return if (fixed >= room) 0 else (room - fixed) / token;
+        return if (fixed >= room or token == 0) 0 else (room - fixed) / token;
     }
 };
 
@@ -174,4 +200,21 @@ test "a 4-bit checkpoint fits four 30 GiB cards at the model's window; 4-bit on 
     // the KV and indexer bytes of a position: 13 attention layers (12 and the MTP head's), one kv head a rank past one
     try std.testing.expectEqual(@as(u64, 13 * (2 * 2 * 256 * 2 + 256 + 64)), try tokenBytes(&c, 1, 2));
     try std.testing.expectEqual(@as(u64, 13 * (2 * 1 * 256 * 2 + 256 + 64)), try tokenBytes(&c, 4, 2));
+}
+
+test "weightsWith and tokenBytesWith omit absent MTP and charge unpadded per-head n-gram tables" {
+    var c = try config.parse(std.testing.allocator, @embedFile("../fixtures/config.json"));
+    defer c.deinit();
+    const q4 = try Spec.init(4, 32);
+    const with_mtp = try weightsWith(&c, q4, 1, .{ .has_mtp = true, .ngram = .sharded });
+    const no_mtp = try weightsWith(&c, q4, 1, .{ .has_mtp = false, .ngram = .per_head });
+    try std.testing.expect(no_mtp.device(0) < with_mtp.device(0));
+    // per-head tables omit the divisor padding charged by the sharded layout
+    const ref = try config.pleRef(&c);
+    var unpadded: u64 = 0;
+    for (ref.sizes) |n| unpadded += @intCast(n);
+    try std.testing.expectEqual(unpadded * (160 * 4 / 8 + 4 * (160 / 32)), no_mtp.host);
+    try std.testing.expect(no_mtp.host <= with_mtp.host);
+    // without MTP, tokenBytesWith counts only the 12 target sparse attention layers
+    try std.testing.expectEqual(@as(u64, 12 * (2 * 2 * 256 * 2 + 256 + 64)), try tokenBytesWith(&c, 1, 2, false));
 }

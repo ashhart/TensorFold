@@ -43,8 +43,10 @@ const Loader = struct {
     rank: ?Rank,
     /// The checkpoint stores centred norms as gamma (true) or as gamma - 1 (false).
     around_one: bool,
-    /// Where the index keeps the MTP head: `language_model.mtp` (mlx-lm), else oMLX's top-level `mtp`.
-    mtp_root: []const u8,
+    /// Where the checkpoint keeps the text model (`language_model.` or top-level `""`).
+    prefix: tensors.Prefix,
+    /// Where the index keeps the MTP head (`language_model.mtp` or `mtp`), or null when the checkpoint ships no MTP.
+    mtp_root: ?[]const u8,
 
     fn key(l: *const Loader, comptime fmt: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(l.a, fmt, args);
@@ -53,12 +55,14 @@ const Loader = struct {
     /// A projection, its rows and inputs checked against the model's description where it gives them.
     fn proj(l: *const Loader, k: []const u8) !Host {
         const h = try quant.read(l.a, l.t, k);
-        const want = (try tensors.shape(l.t.cfg, k)) orelse return h;
-        const n, const width = switch (h) {
-            .mlx => |m| .{ m.words.shape[0], m.scales.shape[1] * m.group },
-            else => return h,
-        };
-        if (n != want.n or width != want.k) return error.UnexpectedShape;
+        if (try tensors.shape(l.t.cfg, k)) |want| try checkShape(h, want);
+        return h;
+    }
+
+    /// A projection checked against an explicit `(n, k)` shape.
+    fn projShaped(l: *const Loader, k: []const u8, want: tensors.Shape) !Host {
+        const h = try quant.read(l.a, l.t, k);
+        try checkShape(h, want);
         return h;
     }
 
@@ -115,14 +119,26 @@ const Loader = struct {
         return quant.sliceCols(l.a, h, r, what);
     }
 
-    /// The down projection with the inject rows stacked under it: one product gives the low rank and the gates.
+    /// The down projection with the inject rows stacked under it (or already fused into `input_mix_weight_down`).
     fn hc(l: *const Loader, base: []const u8, inject: bool) !model.Hc {
-        var down = try l.proj(try l.named(base, tensors.hc.down));
-        if (inject) down = try stackRows(l.a, down, try l.proj(try l.named(base, tensors.hc.inject)));
+        const down_key = try l.named(base, tensors.hc.down);
+        const inject_key = try l.named(base, tensors.hc.inject);
+        const has_inject = inject and (l.t.has(try l.key("{s}.weight", .{inject_key})) or
+            l.t.has(try l.key("{s}.scales", .{inject_key})) or
+            l.t.has(try l.key("{s}.biases", .{inject_key})));
+        var down = try l.projShaped(down_key, try tensors.hcDownShape(l.t.cfg, inject and !has_inject));
+        try hcSupported(down);
+        if (has_inject) {
+            const inj = try l.proj(inject_key);
+            try hcSupported(inj);
+            down = try stackRows(l.a, down, inj);
+        }
+        const up = try l.proj(try l.named(base, tensors.hc.up));
+        try hcSupported(up);
         return .{
             .scale = try l.scale(try l.named(base, tensors.hc.norm)),
             .down = try l.put(down, false),
-            .up = try l.put(try l.proj(try l.named(base, tensors.hc.up)), false),
+            .up = try l.put(up, false),
         };
     }
 
@@ -223,7 +239,7 @@ const Loader = struct {
 
     fn ple(l: *const Loader, index: usize) !model.Ple {
         var buf: [128]u8 = undefined;
-        const base = try tensors.layer(&buf, index);
+        const base = try l.prefix.layerName(&buf, index);
         const t = tensors.ple;
         const kv = try stackRows(l.a, try l.proj(try l.named(base, t.key)), try l.proj(try l.named(base, t.value)));
         var conv = try l.float(try l.named(base, t.conv), null);
@@ -239,6 +255,30 @@ const Loader = struct {
     }
 };
 
+/// Verifies `h` matches the expected `(n, k)` projection shape for both affine and dense matrices.
+fn checkShape(h: Host, want: tensors.Shape) error{UnexpectedShape}!void {
+    const n, const width = switch (h) {
+        .mlx => |m| .{ m.words.shape[0], m.scales.shape[1] * m.group },
+        .dense => |d| blk: {
+            if (d.weight.rank != 2) return error.UnexpectedShape;
+            break :blk .{ d.weight.shape[0], d.weight.shape[1] };
+        },
+        .bf16 => |b| blk: {
+            if (b.weight.rank != 2) return error.UnexpectedShape;
+            break :blk .{ b.weight.shape[0], b.weight.shape[1] };
+        },
+    };
+    if (n != want.n or width != want.k) return error.UnexpectedShape;
+}
+
+/// Refuses hyper-connection formats that `forward.hcPre`'s FP32-output projection cannot dispatch.
+fn hcSupported(h: Host) error{UnsupportedFormat}!void {
+    switch (h) {
+        .mlx => {},
+        .dense, .bf16 => return error.UnsupportedFormat,
+    }
+}
+
 /// An fp32 tensor's values copied out (its bytes may sit at any alignment).
 fn floats(a: Allocator, t: Tensor) ![]f32 {
     const v = try a.alloc(f32, t.bytes.len / 4);
@@ -246,18 +286,24 @@ fn floats(a: Allocator, t: Tensor) ![]f32 {
     return v;
 }
 
-/// Rows of `under` stacked below `top` (one product for both): same K, bits and group.
+/// Rows of `under` stacked below `top` (one product for both): same format, K and quantization parameters.
 fn stackRows(a: Allocator, top: Host, under: Host) !Host {
-    const t = top.mlx;
-    const u = under.mlx;
-    if (t.bits != u.bits or t.group != u.group or t.words.shape[1] != u.words.shape[1]) return error.UnexpectedTensor;
-    return .{ .mlx = .{
-        .words = try join(a, t.words, u.words),
-        .scales = try join(a, t.scales, u.scales),
-        .biases = try join(a, t.biases, u.biases),
-        .bits = t.bits,
-        .group = t.group,
-    } };
+    if (std.meta.activeTag(top) != std.meta.activeTag(under)) return error.UnexpectedTensor;
+    return switch (top) {
+        .mlx => |t| blk: {
+            const u = under.mlx;
+            if (t.bits != u.bits or t.group != u.group or t.words.shape[1] != u.words.shape[1]) return error.UnexpectedTensor;
+            break :blk .{ .mlx = .{
+                .words = try join(a, t.words, u.words),
+                .scales = try join(a, t.scales, u.scales),
+                .biases = try join(a, t.biases, u.biases),
+                .bits = t.bits,
+                .group = t.group,
+            } };
+        },
+        .dense => |t| .{ .dense = .{ .weight = try join(a, t.weight, under.dense.weight) } },
+        .bf16 => return error.UnexpectedTensor,
+    };
 }
 
 fn join(a: Allocator, x: Tensor, y: Tensor) !Tensor {
@@ -272,14 +318,14 @@ fn join(a: Allocator, x: Tensor, y: Tensor) !Tensor {
 }
 
 /// Whether the centred norms are stored as gamma, from every layer's attention hc norm mean (tensors.normsAroundOne).
-fn aroundOne(a: Allocator, t: *const Tables, layers: usize) !bool {
+fn aroundOne(a: Allocator, t: *const Tables, prefix: tensors.Prefix, layers: usize) !bool {
     const means = try a.alloc(f64, layers);
     for (means, 0..) |*m, i| {
         var buf: [128]u8 = undefined;
         const k = try std.fmt.allocPrint(
             a,
             "{s}.{s}.{s}",
-            .{ try tensors.layer(&buf, i), tensors.hc.attn, tensors.hc.norm },
+            .{ try prefix.layerName(&buf, i), tensors.hc.attn, tensors.hc.norm },
         );
         const v = try floats(a, try quant.convert.float32(a, try t.get(k)));
         var sum: f64 = 0;
@@ -391,19 +437,19 @@ test "the MTP head's HIP names follow the index's root, so oMLX's top-level mtp.
     try std.testing.expectEqualStrings("mtp.hyper_connection_mixer", om.mixer);
 }
 
-/// One rank's weights (`rank` null: the whole model) from `ck`; rank 0 also holds the MTP head under `mtp_root`.
-pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: []const u8) !Weights {
+/// One rank's weights (`rank` null: the whole model) from `ck`; rank 0 also holds the MTP head when `mtp_root` is set.
+pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: ?[]const u8) !Weights {
     try @import("../readout_fused.zig").refuse("HIP", @import("../readout_fused.zig").requested());
     try @import("../fused_split.zig").refuse("HIP", try @import("../fused_split.zig").on());
     var w: Weights = .{ .gpa = gpa };
     errdefer w.deinit();
     const tables: Tables = .{ .ck = ck, .cfg = c };
+    const prefix = try tensors.Prefix.detect(ck);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const l: Loader = .{ .a = arena.allocator(), .t = &tables, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .rank = rank, .around_one = try aroundOne(arena.allocator(), &tables, c.layers), .mtp_root = mtp_root };
+    const l: Loader = .{ .a = arena.allocator(), .t = &tables, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .rank = rank, .around_one = try aroundOne(arena.allocator(), &tables, prefix, c.layers), .prefix = prefix, .mtp_root = mtp_root };
     const world_n: usize = if (rank) |r| r.world else 1;
     const dims = try model.Dims.of(c, world_n);
-    const head = try l.proj(tensors.lm_head);
     w.layers = try gpa.alloc(model.Layer, c.layers);
     var ple: ?model.Ple = null;
     // each layer read past the page cache by threads, the next while one uploads; the n-gram tables stay mapped
@@ -413,32 +459,32 @@ pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
         _ = arena.reset(.retain_capacity);
         var buf: [128]u8 = undefined;
         var at: [2][136]u8 = undefined;
-        const name = try tensors.layer(&buf, i);
+        const name = try prefix.layerName(&buf, i);
         if (c.ple[i]) direct.mapped() else try direct.enter(
             try std.fmt.bufPrint(&at[0], "{s}.", .{name}),
-            if (i + 1 < c.layers and !c.ple[i + 1]) try std.fmt.bufPrint(&at[1], "{s}.", .{try tensors.layer(&buf, i + 1)}) else null,
+            if (i + 1 < c.layers and !c.ple[i + 1]) try std.fmt.bufPrint(&at[1], "{s}.", .{try prefix.layerName(&buf, i + 1)}) else null,
         );
-        w.layers[i] = try l.layer(try tensors.layer(&buf, i), c, try c.kind(i), false);
+        w.layers[i] = try l.layer(try prefix.layerName(&buf, i), c, try c.kind(i), false);
         if (c.ple[i]) ple = try l.ple(i);
     }
     direct.mapped();
     _ = arena.reset(.retain_capacity);
-    const embed = try l.proj(tensors.embed);
-    if (embed.rows() != c.vocab) return error.UnexpectedShape; // `proj` checks MLX tables alone; a float table is read by id too
+    const embed = try l.proj(prefix.embedName());
+    const head = try l.proj(prefix.headName());
     w.model = .{
         .dims = dims,
         .act = act,
         .embed = try l.put(embed, false),
         .layers = w.layers,
-        .mix = try l.hc(tensors.mixer, false),
+        .mix = try l.hc(prefix.mixerName(), false),
         .head = try l.put(try l.rows(head, &.{c.vocab}), false),
         .ple = ple orelse return error.NoPleLayer,
     };
     const drafts = if (rank) |r| r.rank == 0 else true;
-    if (drafts and c.mtp.layers > 0) {
+    if (drafts and c.mtp.layers > 0) if (l.mtp_root) |root| {
+        const draft_proj = try l.put(try quant.sliceRows(l.a, head, try draftSpans(l.a)), false);
         _ = arena.reset(.retain_capacity);
-        const draft_rows = try quant.sliceRows(l.a, head, try draftSpans(l.a));
-        const nm = try mtpNames(l.a, l.mtp_root);
+        const nm = try mtpNames(l.a, root);
         w.model.mtp = .{
             .e_norm = try l.scale(nm.norm_embedding),
             .h_norm = try l.scale(nm.norm_hidden),
@@ -447,8 +493,63 @@ pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
             .layer = try l.layer(nm.layer0, c, c.mtp.kinds[0], true),
             .mix = try l.hc(nm.mixer, false),
             .dims = try model.Dims.of(c, 1),
-            .draft = try l.put(draft_rows, false),
+            .draft = draft_proj,
         };
-    }
+    };
     return w;
+}
+
+test "stackRows stacks dense float weights and refuses mismatched tags or shapes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const top_vals = [_]f32{ 1, 2, 3, 4 };
+    const bot_vals = [_]f32{ 5, 6, 7, 8 };
+    const d_top: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&top_vals) } } };
+    const d_bot: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bot_vals) } } };
+    const stacked = try stackRows(a, d_top, d_bot);
+    try std.testing.expectEqual(@as(usize, 2), stacked.dense.weight.shape[0]);
+    try std.testing.expectEqual(@as(usize, 4), stacked.dense.weight.shape[1]);
+    const want_vals = [_]f32{ 1, 2, 3, 4, 5, 6, 7, 8 };
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want_vals), stacked.dense.weight.bytes);
+    // mismatched dtype or width is refused
+    const bad_dtype: Host = .{ .dense = .{ .weight = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bot_vals)[0..8] } } };
+    try std.testing.expectError(error.UnexpectedTensor, stackRows(a, d_top, bad_dtype));
+    const bad_width: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 2, 2, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bot_vals) } } };
+    try std.testing.expectError(error.UnexpectedTensor, stackRows(a, d_top, bad_width));
+    // mismatched Host union tags (.mlx vs .dense) are refused cleanly
+    const words = [_]i32{ 0, 1, 2, 3 };
+    const scales = [_]u16{0x3f80};
+    const mlx_host: Host = .{ .mlx = .{
+        .words = .{ .dtype = .i32, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&words) },
+        .scales = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&scales) },
+        .biases = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&scales) },
+        .bits = 4,
+        .group = 64,
+    } };
+    try std.testing.expectError(error.UnexpectedTensor, stackRows(a, d_top, mlx_host));
+    try std.testing.expectError(error.UnexpectedTensor, stackRows(a, mlx_host, d_bot));
+}
+
+test "checkShape validates dense widths and ranks; hcSupported refuses non-dispatchable dense HC matrices" {
+    const empty: []const u8 = &.{};
+    const dense_ok: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 248320, 2048, 1, 1, 1 }, .bytes = empty } } };
+    const dense_wide: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 248320, 2049, 1, 1, 1 }, .bytes = empty } } };
+    const dense_1d: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 1, .shape = .{ 248320, 2048, 1, 1, 1 }, .bytes = empty } } };
+    try checkShape(dense_ok, .{ .n = 248320, .k = 2048 });
+    try std.testing.expectError(error.UnexpectedShape, checkShape(dense_wide, .{ .n = 248320, .k = 2048 }));
+    try std.testing.expectError(error.UnexpectedShape, checkShape(dense_1d, .{ .n = 248320, .k = 2048 }));
+    const mlx_hc: Host = .{ .mlx = .{
+        .words = .{ .dtype = .i32, .rank = 2, .shape = .{ 260, 1024, 1, 1, 1 }, .bytes = empty },
+        .scales = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 128, 1, 1, 1 }, .bytes = empty },
+        .biases = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 128, 1, 1, 1 }, .bytes = empty },
+        .bits = 4,
+        .group = 64,
+    } };
+    try checkShape(mlx_hc, .{ .n = 260, .k = 8192 });
+    try std.testing.expectError(error.UnexpectedShape, checkShape(mlx_hc, .{ .n = 256, .k = 8192 }));
+    try hcSupported(mlx_hc);
+    try std.testing.expectError(error.UnsupportedFormat, hcSupported(dense_ok));
+    const dense_bf16: Host = .{ .dense = .{ .weight = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 8192, 1, 1, 1 }, .bytes = empty } } };
+    try std.testing.expectError(error.UnsupportedFormat, hcSupported(dense_bf16));
 }

@@ -13,6 +13,38 @@ pub fn layer(buf: []u8, i: usize) ![]const u8 {
     return std.fmt.bufPrint(buf, "language_model.model.layers.{d}", .{i});
 }
 
+/// A checkpoint's text tensor prefix: `"language_model."` (multimodal) or `""` (`model.*` / `lm_head.*`).
+pub const Prefix = struct {
+    root: []const u8 = root,
+
+    /// Detects the checkpoint's text prefix from `embed_tokens.weight`, refusing missing embeddings.
+    pub fn detect(ck: anytype) error{MissingFlashTensor}!Prefix {
+        if (ck.has("language_model.model.embed_tokens.weight")) return .{ .root = "language_model." };
+        if (ck.has("model.embed_tokens.weight")) return .{ .root = "" };
+        return error.MissingFlashTensor;
+    }
+
+    /// Embedding tensor stem under this prefix.
+    pub fn embedName(p: Prefix) []const u8 {
+        return if (p.root.len == 0) "model.embed_tokens" else embed;
+    }
+
+    /// Output projection (`lm_head`) stem under this prefix.
+    pub fn headName(p: Prefix) []const u8 {
+        return if (p.root.len == 0) "lm_head" else lm_head;
+    }
+
+    /// Hyper-connection mixer stem under this prefix.
+    pub fn mixerName(p: Prefix) []const u8 {
+        return if (p.root.len == 0) "model.hyper_connection_mixer" else mixer;
+    }
+
+    /// Decoder layer `i`'s stem under this prefix.
+    pub fn layerName(p: Prefix, buf: []u8, i: usize) ![]const u8 {
+        return std.fmt.bufPrint(buf, "{s}model.layers.{d}", .{ p.root, i });
+    }
+};
+
 /// The MTP head's tensors (one decoder layer, `layer0`) as suffixes under the root `index.mtpRoot` names.
 pub const mtp = struct {
     pub const layer0 = "layers.0";
@@ -107,6 +139,11 @@ pub const ple = struct {
 /// A projection's output rows and input width.
 pub const Shape = struct { n: usize, k: usize };
 
+/// Shape of `input_mix_weight_down`: `hc_lowrank + hc_count` rows when inject is fused, else `hc_lowrank`.
+pub fn hcDownShape(c: *const Config, fused: bool) !Shape {
+    return .{ .n = if (fused) c.hc_lowrank + c.hc_count else c.hc_lowrank, .k = try c.wide() };
+}
+
 /// The shape of the projection named `suffix` (one of the names above), or null for a name this table does not size.
 pub fn shape(c: *const Config, suffix: []const u8) !?Shape {
     const wide = try c.wide();
@@ -128,8 +165,8 @@ pub fn shape(c: *const Config, suffix: []const u8) !?Shape {
         .{ sparse.index, .{ .n = (c.index_heads + c.index_kv_heads) * c.index_dim, .k = c.hidden } },
         .{ ple.key, .{ .n = wide, .k = c.ple_dim } },
         .{ ple.value, .{ .n = c.hidden, .k = c.ple_dim } },
-        .{ embed, .{ .n = c.vocab, .k = c.hidden } },
-        .{ lm_head, .{ .n = c.vocab, .k = c.hidden } },
+        .{ "model.embed_tokens", .{ .n = c.vocab, .k = c.hidden } },
+        .{ "lm_head", .{ .n = c.vocab, .k = c.hidden } },
         .{ mtp.fc_embedding, .{ .n = c.hidden, .k = c.hidden } },
         .{ mtp.fc_hidden, .{ .n = c.hidden, .k = c.hidden } },
     };
@@ -203,4 +240,38 @@ test "norm storage: gamma near one, gamma - 1 near zero, a mix refused, few laye
     try std.testing.expect(!try normsAroundOne(&few));
     try std.testing.expectEqual(@as(f32, 2.25), centred(1.25, false));
     try std.testing.expectEqual(@as(f32, 1.25), centred(1.25, true));
+}
+
+test "prefix detection resolves both language_model.model.* and top-level model.*/lm_head.* names and shapes" {
+    const Fake = struct {
+        target: []const u8,
+        pub fn has(self: @This(), key: []const u8) bool {
+            return std.mem.eql(u8, self.target, key);
+        }
+    };
+    const prefixed = try Prefix.detect(Fake{ .target = "language_model.model.embed_tokens.weight" });
+    try std.testing.expectEqualStrings("language_model.", prefixed.root);
+    try std.testing.expectEqualStrings("language_model.model.embed_tokens", prefixed.embedName());
+    try std.testing.expectEqualStrings("language_model.lm_head", prefixed.headName());
+    try std.testing.expectEqualStrings("language_model.model.hyper_connection_mixer", prefixed.mixerName());
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("language_model.model.layers.1", try prefixed.layerName(&buf, 1));
+
+    const bare = try Prefix.detect(Fake{ .target = "model.embed_tokens.weight" });
+    try std.testing.expectEqualStrings("", bare.root);
+    try std.testing.expectEqualStrings("model.embed_tokens", bare.embedName());
+    try std.testing.expectEqualStrings("lm_head", bare.headName());
+    try std.testing.expectEqualStrings("model.hyper_connection_mixer", bare.mixerName());
+    const l1 = try bare.layerName(&buf, 1);
+    try std.testing.expectEqualStrings("model.layers.1", l1);
+    var tbuf: [160]u8 = undefined;
+    try std.testing.expectEqualStrings("model.layers.1.ple.ple_embedding.ngram_embedding.0", try ple.table(&tbuf, l1, "", 0));
+    try std.testing.expectError(error.MissingFlashTensor, Prefix.detect(Fake{ .target = "other.weight" }));
+
+    var c = try @import("../config.zig").parse(std.testing.allocator, @embedFile("../fixtures/config.json"));
+    defer c.deinit();
+    try std.testing.expectEqual(Shape{ .n = 248320, .k = 2560 }, (try shape(&c, "model.embed_tokens")).?);
+    try std.testing.expectEqual(Shape{ .n = 248320, .k = 2560 }, (try shape(&c, "lm_head")).?);
+    try std.testing.expectEqual(Shape{ .n = 320, .k = 10240 }, try hcDownShape(&c, false));
+    try std.testing.expectEqual(Shape{ .n = 324, .k = 10240 }, try hcDownShape(&c, true));
 }
