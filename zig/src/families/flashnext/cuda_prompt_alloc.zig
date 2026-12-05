@@ -9,7 +9,7 @@ pub fn buffers(gpa: std.mem.Allocator, driver: *cuda.Driver, n: usize, len: usiz
         len: usize,
         carved: []const cuda.DeviceBuffer,
         next: *usize,
-        fn make(a: @This()) !cuda.DeviceBuffer {
+        pub fn make(a: @This()) !cuda.DeviceBuffer {
             if (a.next.* < a.carved.len) {
                 a.next.* += 1;
                 return a.carved[a.next.* - 1];
@@ -32,14 +32,14 @@ pub fn zeros(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, 
         pub fn drain(z: @This()) void {
             cuda.completion.drain(z.driver, z.stream, "Flash Next sequence fills did not drain before rollback");
         }
-        fn make(z: @This()) !cuda.DeviceBuffer {
+        pub fn make(z: @This()) !cuda.DeviceBuffer {
             if (z.next.* < z.carved.len) {
                 z.next.* += 1;
                 return z.carved[z.next.* - 1];
             }
             return cuda.DeviceBuffer.alloc(z.driver, z.len);
         }
-        fn fill(z: @This(), b: *cuda.DeviceBuffer) !void {
+        pub fn fill(z: @This(), b: *cuda.DeviceBuffer) !void {
             if (b.borrowed) return;
             try b.fill8(0, z.stream.handle);
         }
@@ -65,11 +65,11 @@ test "a failed fill frees the buffer it was filling and every one before it" {
         live: *usize,
         fills: *usize,
         fail_at: usize,
-        fn make(s: @This()) !Fake {
+        pub fn make(s: @This()) !Fake {
             s.live.* += 1;
             return .{ .live = s.live };
         }
-        fn fill(s: @This(), _: *Fake) !void {
+        pub fn fill(s: @This(), _: *Fake) !void {
             s.fills.* += 1;
             if (s.fills.* == s.fail_at) return error.FillFailed;
         }
