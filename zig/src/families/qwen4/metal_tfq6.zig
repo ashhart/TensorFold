@@ -26,7 +26,7 @@ const Params = extern struct {
     orig_k: u32,
     add_res: u32 = 0,
     eps: f32 = 0,
-    act_mode: u32 = @intFromEnum(tfq6_fmt.MoeActMode.swiglu_plain),
+    act_mode: u32 = @backingInt(tfq6_fmt.MoeActMode.swiglu_plain),
     cap0: f32 = 0,
     cap1: f32 = 0,
 };

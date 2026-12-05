@@ -165,9 +165,7 @@ struct Tfq6MoeParams {
     float cap1;      // up cap (mode 2)
 };
 
-// Routed-expert SwiGLU modes; mirrors tfq5m_activate in core/tfq5_moe.metal and
-// tfq6_activate in cuda/tfq6_common.cuh (same mode numbers, bf16-rounded gate/up,
-// precise ops for CUDA bit-parity).
+// Routed-expert SwiGLU modes; mirrors tfq5m_activate and cuda tfq6_activate for bit-parity.
 inline float tfq6m_activate(float g, float u, uint mode, float c0, float c1) {
   if (mode == 2u) {
     const float raw = float(bfloat(g));

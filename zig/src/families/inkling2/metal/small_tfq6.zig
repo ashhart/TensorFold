@@ -1,6 +1,4 @@
-//! Inkling 2 Small TFP6 expert bridge over the shared TFQ6 Metal kernels (issue #5948).
-//! Routed experts only: Small has no shared expert, and its router plus weighted combine
-//! already run in the fused forward. The activation is SwiGLU softcap (gate 4, up 25).
+//! Inkling 2 Small TFP6 routed-expert bridge over the shared TFQ6 Metal kernels (issue #5948).
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
@@ -30,7 +28,7 @@ const Params = extern struct {
     orig_k: u32,
     add_res: u32 = 0,
     eps: f32 = 0,
-    act_mode: u32 = @intFromEnum(format.MoeActMode.swiglu_plain),
+    act_mode: u32 = @backingInt(format.MoeActMode.swiglu_plain),
     cap0: f32 = 0,
     cap1: f32 = 0,
 };
@@ -107,7 +105,7 @@ pub const Layer = struct {
     words_offset: usize,
 
     fn offset(_: Layer, comptime proj: Projection) usize {
-        return @intFromEnum(proj) * expert_count * @sizeOf(ExpertDesc);
+        return @backingInt(proj) * expert_count * @sizeOf(ExpertDesc);
     }
 
     fn residentBytes(self: *const Layer) usize {
@@ -136,9 +134,9 @@ pub const Layer = struct {
         errdefer descs.deinit();
         const slots = descs.slice(ExpertDesc, projections * expert_count);
         for (views.routed, 0..) |expert, i| {
-            slots[@intFromEnum(Projection.gate) * expert_count + i] = try descriptor(expert.gate);
-            slots[@intFromEnum(Projection.up) * expert_count + i] = try descriptor(expert.up);
-            slots[@intFromEnum(Projection.down) * expert_count + i] = try descriptor(expert.down);
+            slots[@backingInt(Projection.gate) * expert_count + i] = try descriptor(expert.gate);
+            slots[@backingInt(Projection.up) * expert_count + i] = try descriptor(expert.up);
+            slots[@backingInt(Projection.down) * expert_count + i] = try descriptor(expert.down);
         }
         const sidecar = try device.bufferNoCopy(map.memory.ptr, map.memory.len, mtl.ResourceOptions.shared);
         errdefer sidecar.deinit();
@@ -236,8 +234,7 @@ pub const Experts = struct {
         e.setBuffer(layer.sidecar, 0, 4);
     }
 
-    /// Bucket the routing, run gate/up (softcap SwiGLU) and down, leaving expert_out in `out`.
-    /// x is the normed hidden input, ids the router's picks; combine runs in the caller.
+    /// Run gate/up (softcap SwiGLU) + down on the router's picks; combine stays in the caller.
     pub fn encode(self: *const Experts, e: mtl.ComputeEncoder, layer: usize, x: Ref, ids: Ref, acts: Ref, out: Ref, rows: usize) !void {
         if (rows == 0 or rows > self.rows or layer >= self.layers.len) return error.Tfq6RouterShape;
         const hidden = state.hidden;
@@ -261,7 +258,7 @@ pub const Experts = struct {
             .k = @intCast(hidden),
             .orig_n = @intCast(inter),
             .orig_k = @intCast(hidden),
-            .act_mode = @intFromEnum(format.MoeActMode.swiglu_softcap),
+            .act_mode = @backingInt(format.MoeActMode.swiglu_softcap),
             .cap0 = self.gate_cap,
             .cap1 = self.up_cap,
         };
