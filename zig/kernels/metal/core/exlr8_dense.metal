@@ -26,6 +26,11 @@ inline float tf_e4m3(uint code) {
 // Lane `lane`'s four weights of matrix row o at chunk inputs 4 lane .. 4 lane + 3, chunk c (128 inputs from in0).
 inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c, uint lane, thread float (&w)[4]) {
   const uint i = j.in0 + 128 * c + 4 * lane;
+  if ((j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
+    for (uint n = 0; n < 4; ++n)
+      w[n] = tf_e8_dense_v4(W, j.format, o, i + n, j.out_total, j.in_total, j.w, j.s, j.pad0);
+    return;
+  }
   switch (j.format) {
     case TF_INT4: {
       const ushort q = *reinterpret_cast<const device ushort*>(W + j.w + ulong(o) * (j.in_total / 2) + i / 2);

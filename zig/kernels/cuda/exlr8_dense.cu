@@ -2,6 +2,8 @@
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <stdint.h>
+#include "../metal/core/exlr8_codebooks.h"
+#include "../metal/core/exlr8_dense_v4.h"
 #include "common/reduce.cuh"
 
 #define TF_FULL 0xFFFFFFFFu
@@ -30,6 +32,11 @@ __device__ __forceinline__ float tf_e4m3(unsigned code) {
 // Lane `lane`'s four weights of matrix row o at chunk inputs 4 lane .. 4 lane + 3, chunk c (128 inputs from in0).
 __device__ __forceinline__ void tf_dense_weights(const uint8_t* W, const TfDenseJob& j, unsigned o, unsigned c, unsigned lane, float (&w)[4]) {
   const unsigned i = j.in0 + 128 * c + 4 * lane;
+  if ((j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
+    for (unsigned n = 0; n < 4; ++n)
+      w[n] = tf_e8_dense_v4(W, j.format, o, i + n, j.out_total, j.in_total, j.w, j.s, j.pad0);
+    return;
+  }
   switch (j.format) {
     case TF_INT4: {
       const unsigned short q = *reinterpret_cast<const unsigned short*>(W + j.w + (uint64_t)o * (j.in_total / 2) + i / 2);
