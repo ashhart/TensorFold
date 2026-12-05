@@ -91,6 +91,9 @@ fn bf16(h: u16) f32 {
 // round to nearest even, as the device does
 const toBf16 = core.bf16_round.bits;
 
+/// Bump for every change to quantize or affine table preparation; old prepared-weight caches must miss.
+pub const affine_prepare_version: u32 = 1;
+
 /// MLX affine-4, group 64: scale bf16((max - min) / 15), bias bf16(min), nibbles round((w - bias) / scale), low first.
 fn quantize(gpa: std.mem.Allocator, w: []align(1) const u16, n: usize, k: usize) !struct { words: []u32, scales: []u16, biases: []u16 } {
     const groups = k / 64;
@@ -192,7 +195,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8, s: 
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer core.checkpoint.cache.close(&ck);
     var qkey: [32]u8 = undefined;
-    var qc = try quant_cache.open(gpa, dir, s, &qkey);
+    var qc = try quant_cache.open(gpa, io, dir, s, affine_prepare_version, &qkey);
     defer if (qc) |*c| c.deinit();
     const qcp: ?*quant_cache.Cache = if (qc) |*c| c else null;
     var w: Weights = .{ .fc = undefined, .hidden_norm = 0, .final_norm = 0, .selector = none, .predecessor = &.{}, .successor = &.{}, .layers = &.{}, .arena = try DeviceBuffer.alloc(e.d, total(s)) };
