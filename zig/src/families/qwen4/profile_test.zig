@@ -51,6 +51,8 @@ test "Qwen4 profile: off by default; a decode token splits at every part and que
     try t.expect(e.gpu.profile == null);
     try e.forward(&.{.{ .state = &plain.state, .tokens = &.{3} }}, E.NoDraw{}, &p);
     try t.expectEqual(@as(usize, 0), e.gpu.cut_count);
+    // Unprofiled, each layer commits once at the recording backend's interval of one layer.
+    try t.expectEqual(c.layers, e.gpu.flushes);
     const ops = e.gpu.ops;
     const order = e.gpu.order;
     e.gpu.ops = 0;
@@ -59,6 +61,7 @@ test "Qwen4 profile: off by default; a decode token splits at every part and que
     try e.forward(&.{.{ .state = &timed.state, .tokens = &.{3} }}, E.NoDraw{}, &p);
     try t.expectEqual(ops, e.gpu.ops);
     try t.expectEqual(order, e.gpu.order);
+    try t.expectEqual(c.layers, e.gpu.flushes);
     var want: [64]Group = undefined;
     try t.expectEqualSlices(Group, expected(&c, &want), e.gpu.cuts[0..e.gpu.cut_count]);
     try t.expectEqual(@as(usize, 2), e.gpu.submits);
