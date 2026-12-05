@@ -58,6 +58,7 @@ pub fn steps(b: *std.Build) void {
     const planner = module(b, b.graph.host, "cuda_test.zig", false);
     b.step("test-dsv41-bounds-host", "DeepSeek resource bounds and real wrapper controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"DeepSeek bounds:"} })).step);
     b.step("test-dsv41-receipts-host", "CUDA prompt receipts through the actual target without device calls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"CUDA target reports"} })).step);
+    b.step("test-dsv41-default-host", "Main no-file program, buffer, receipt and startup contracts without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{ "default path:", "CUDA target reports" } })).step);
     const binding_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("dsv41_kernels").? }));
     const common_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("cuda").? }));
     const host = b.addRunArtifact(b.addTest(.{ .root_module = planner }));

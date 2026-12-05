@@ -220,7 +220,9 @@ pub const Model = struct {
         const world: u32 = @intCast(comm.world());
         var load_cache = @import("core").checkpoint.cache.Load.begin(io, world > 1);
         defer load_cache.deinit();
-        try @import("session_protocol.zig").preflight(&m.session.plan);
+        if (o.glp != null) {
+            try @import("session_protocol.zig").preflightGlp(&m.session.plan);
+        } else try @import("session_protocol.zig").preflight(&m.session.plan);
         var so = try sg.optionsFromEnv();
         // rank 0's --prompt-cache-gib (or variable) on every rank: one resident limit, the same evictions
         so.resident_bytes = try @import("session_budget.zig").agree(&m.session.plan, so.resident_bytes, o.prompt_cache_gib);
@@ -232,7 +234,7 @@ pub const Model = struct {
         }
         try @import("block_admission.zig").serving(&m.cfg, world);
         if (o.own_prefill) try @import("block_admission.zig").nativePrefill(&m.cfg, world);
-        try glp_boot.open(m, a, o.glp, o.layers != null);
+        if (o.glp != null) try glp_boot.open(m, a, o.glp, o.layers != null);
         m.pack = try Pack.open(gpa, io, pack_dir);
         const backbone = if (o.layers) |ls| try a.dupe(u32, ls) else blk: {
             const all = try a.alloc(u32, m.cfg.layers);
