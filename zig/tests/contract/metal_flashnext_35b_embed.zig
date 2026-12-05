@@ -5,6 +5,7 @@ const contract = @import("contract");
 const src = @import("metal_flashnext_35b_source.zig");
 const P = @import("metal_flashnext_35b_probe.zig");
 const er = @import("metal_flashnext_35b_err.zig");
+const lk = @import("metal_flashnext_35b_lookup.zig");
 const c = contract.spec;
 const g = contract.gates;
 const E = er.E;
@@ -28,6 +29,8 @@ pub fn Lookup(comptime which: Which) type {
         const Self = @This();
         pub const parts = [_]u8{0};
         pub const gate: g.Gate = .shapes;
+        /// Gates 1 and 3 compare output words byte for byte with `check`, not within the float64 allowance.
+        pub const exact = true;
         a: std.mem.Allocator,
         rig: P.Rig,
         pipe: mtl.Pipeline,
@@ -152,6 +155,11 @@ pub fn Lookup(comptime which: Which) type {
 
         pub fn bounds(p: *Self, _: []const f64, _: []const f64, allow: []f64) !void {
             @memcpy(allow, p.err);
+        }
+
+        pub fn check(p: *Self, _: g.Gate) !?[]const u8 {
+            const t: lk.Table = .{ .ids = p.ids, .codes = p.codes, .scales = p.scales, .biases = p.biases, .dims = dims, .copies = copies, .ple = ple };
+            return lk.mismatch(t, try p.rig.outputBytes(), p.count());
         }
     };
 }
