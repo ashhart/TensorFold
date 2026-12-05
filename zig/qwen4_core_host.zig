@@ -2,6 +2,8 @@
 pub const safetensors = @import("src/core/safetensors.zig");
 pub const checkpoint = @import("src/core/checkpoint.zig");
 pub const Checkpoint = checkpoint.Checkpoint;
+pub const checkpoint_host = checkpoint; // the DFlash2 drafter binding reads it under the engine module's name
+pub const rope_yarn = @import("src/core/rope_yarn.zig");
 pub const quant = @import("src/core/quant/quant.zig");
 pub const replay_glue = @import("src/families/flashnext/replay_glue_source.zig").text;
 pub const api = @import("engine_api");

@@ -263,3 +263,27 @@ test "Qwen4 MTP cache resume: drafts off and missing-head replies keep fresh tok
         try cachedMtpReply(cut, true, false);
     }
 }
+
+test "Qwen4 native host: --drafter is bound at startup and refused by name, not by the option list" {
+    const H = @import("native_host.zig").Host(P, Api, L);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(a, text, &p);
+    defer c.deinit();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, true);
+    try tmp.dir.createDirPath(t.io, "draft");
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const draft = try std.fmt.allocPrint(arena.allocator(), "{s}/draft", .{path});
+    const o: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .drafter = draft };
+    try t.expect(@import("native_host.zig").refusal(o) == null);
+    try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
+    try t.expectEqualStrings("DFlash2 config.json", p.name());
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = "{\"model_type\":\"qwen3\"}" });
+    try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
+    try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json ("));
+}
