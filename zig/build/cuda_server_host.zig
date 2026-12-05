@@ -130,7 +130,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     salts.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.api, .filters = &.{ "one salt keeps", "the disk store keeps salted", "a salted request neither" } })).step);
     b.step("test-ocr-host", "OCR route readers, shared page steps and dialects without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"ocr "} })).step);
     const server_bin = b.addTest(.{ .root_module = server_tests });
-    var server_runs: [4]*std.Build.Step.Run = undefined;
+    var server_runs: [8]*std.Build.Step.Run = undefined;
     inline for (0..server_runs.len) |shard_i| {
         const run = b.addRunArtifact(server_bin);
         run.addArg(std.fmt.comptimePrint("--tf-shard={d}/{d}", .{ shard_i, server_runs.len }));
