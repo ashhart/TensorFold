@@ -43,6 +43,20 @@ fn runs(m: *const model.Model, st: *const model.Stream, at: usize, out: *std.Arr
     };
 }
 
+/// The bytes `save` copies at `at`: `runs`' lengths, without a stream.
+pub fn bytes(m: *const model.Model, at: usize) u64 {
+    const c = &m.w.config;
+    const key: usize = @as(usize, c.hca.head_dim) * 2;
+    const comp: usize = 2 * @as(usize, c.hca.head_dim) * 4;
+    const row: usize = (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2;
+    var n: usize = 0;
+    for (m.plan.layers[0..c.layers]) |l| n += switch (l.attention) {
+        .hca => (at / hca.ratio + @min(at, hca.window - 1)) * key + at % hca.ratio * comp,
+        .dsa => at * (row + @as(usize, c.index.dim) * 2),
+    };
+    return n;
+}
+
 /// `st`'s first `at` positions (all it holds) on the host, after its work.
 pub fn save(gpa: std.mem.Allocator, m: *model.Model, st: *const model.Stream, at: usize) !*Saved {
     if (at == 0 or at != st.len) return error.SnapPosition;
@@ -51,6 +65,7 @@ pub fn save(gpa: std.mem.Allocator, m: *model.Model, st: *const model.Stream, at
     try runs(m, st, at, &list, gpa);
     var total: usize = 0;
     for (list.items) |r| total += r.len;
+    if (total != bytes(m, at)) return error.SnapShape;
     const k = try gpa.create(Saved);
     errdefer gpa.destroy(k);
     k.* = .{ .at = at, .bytes = try gpa.alloc(u8, total) };

@@ -120,13 +120,20 @@ pub const Ernie = struct {
         return h;
     }
 
+    /// The positions a stream opens for: its prompt and reply, and a verify window's drafts past them.
+    pub fn positions(prompt: usize, max_new: usize) usize {
+        return prompt + max_new + model.window_rows - 1;
+    }
+
     /// A stream's lane, its state and its rule, before any prompt row: from a kept state when it restores.
     fn opening(x: *Ernie, s: *Stream) !*Lane {
         if (x.lanes.contains(s)) return error.StreamOpen;
         if (x.lanes.count() >= x.max_streams) return error.NoFreeSlot;
         s.cached = 0;
-        // its prompt and reply: on a pool, those positions' pages (LaneMemory when they are not free yet)
-        var l: Lane = .{ .st = try x.m.openFor(s.prompt_len + s.max_new), .last = undefined };
+        const cap = positions(s.prompt_len, s.max_new);
+        if (cap > x.m.store.positions) return error.PromptTooLong;
+        // on a pool, those positions' pages (LaneMemory when they are not free yet)
+        var l: Lane = .{ .st = try x.m.openFor(cap), .last = undefined };
         errdefer x.m.close(&l.st);
         l.last = try DeviceBuffer.alloc(x.m.d, @as(usize, x.m.w.config.vocab) * 4);
         errdefer l.last.free();
