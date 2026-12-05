@@ -186,6 +186,7 @@ pub fn Case(comptime contract: type, comptime B: type) type {
                 .sums => .sums,
             }, .spec = .{
                 .name = label,
+                .replaces = if (@hasDecl(B, "replaced")) "tf_qwen4_projection" else null,
                 .accum = .f32,
                 .out = .bf16,
                 .depth = depth,
@@ -198,7 +199,11 @@ pub fn Case(comptime contract: type, comptime B: type) type {
                 },
             } };
         }
-        const vt = g.hooks(Self);
+        const vt = blk: {
+            var hooks = g.hooks(Self);
+            if (!@hasDecl(B, "replaced")) hooks.replaced = null;
+            break :blk hooks;
+        };
         pub fn prepare(self: *Self, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
             const step: usize = switch (self.format) {
                 .mlx4, .mlx8 => @intCast(self.group),
@@ -221,6 +226,10 @@ pub fn Case(comptime contract: type, comptime B: type) type {
         pub fn run(self: *Self) !void {
             try self.backend.launch(&self.rig, self.fixture.p, self.control, self.repetition);
             self.repetition += 1;
+        }
+        pub fn replaced(self: *Self) ![]const u8 {
+            if (@hasDecl(B, "replaced")) return self.backend.replaced(&self.rig, self.fixture.p);
+            return error.WeightOnlyReplacementUnavailable;
         }
         pub fn reference(self: *Self, want: []f64, magnitude: []f64) !void {
             self.fixture.reference(want, magnitude);

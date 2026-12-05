@@ -404,3 +404,18 @@ test "environment: a malformed calibration setting stops a Metal start naming th
         try t.expect((try e.refusal(a, Env{ .name = c.name, .raw = c.raw }, .{ .cuda = true })) == null);
     }
 }
+
+test "environment: CUDA Qwen4 projections default to wide and accept only scalar as override" {
+    const name = "TF_QWEN4_CUDA_PROJECTION";
+    try t.expectEqual(e.Scope.cuda, e.rule(name).scope);
+    try t.expectEqual(@as(u8, 1), try e.value(u8, name, null, 1));
+    try t.expectEqual(@as(u8, 1), try e.value(u8, name, "", 1));
+    try t.expectEqual(@as(u8, 0), try e.value(u8, name, "scalar", 1));
+    for ([_][]const u8{ "wide", "0", "1", "SCALAR", " scalar", "scalar " }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.value(u8, name, raw, 1));
+        const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .cuda = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.indexOf(u8, why, name) != null);
+        try t.expect((try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .metal = true })) == null);
+    }
+}

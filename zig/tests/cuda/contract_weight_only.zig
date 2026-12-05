@@ -22,6 +22,10 @@ const Backend = struct {
         const size = (try core.weight_only.validate(f.p)).out;
         b.view(4, r, try r.output(size), size);
     }
+    pub fn replaced(b: *Backend, r: *Rig, p: core.weight_only.Params) ![]const u8 {
+        try b.kernels.testEncodeScalar(r.s, p, b.views[0], b.views[1], b.views[2], b.views[3], b.views[4], .production, 0);
+        return r.bytes(b.buffers[4].ptr, b.buffers[4].len);
+    }
     pub fn launch(b: *Backend, r: *Rig, p: core.weight_only.Params, control: common.Control, repetition: c_int) !void {
         try b.kernels.testEncode(r.s, p, b.views[0], b.views[1], b.views[2], b.views[3], b.views[4], @fromBackingInt(@backingInt(control)), repetition);
         try r.s.synchronize();

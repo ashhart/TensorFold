@@ -2,6 +2,7 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 const core = @import("core");
+const environment = @import("sys").environment;
 pub fn Gpu(comptime C: type) type {
     const B = @import("cuda_storage.zig").Backend(C);
     const Model = @import("model.zig").Model(B);
@@ -41,7 +42,7 @@ pub fn Gpu(comptime C: type) type {
             _ = try @import("native_admission.zig").check(c, .cuda, p);
             var out: Self = .{ .backend = b, .c = c, .rounding = rounding };
             errdefer out.drop();
-            out.projection = try Projection.Kernels.load(b.driver, images.projection, false);
+            out.projection = try Projection.Kernels.loadWithScalar(b.driver, images.projection, false, (try environment.read(u8, "TF_QWEN4_CUDA_PROJECTION", 1)) == 0);
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
             out.pointwise = try Pointwise.Kernels.load(b.driver, images.hc_scalar, false);
             out.hc = try Hc.load(b.driver, images.hc, .{ .hidden = c.hidden, .streams = c.streams });
