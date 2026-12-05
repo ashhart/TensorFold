@@ -20,9 +20,16 @@ constexpr int BT = 64;             // 64 union keys per tile
 constexpr int UMAX = 8208;         // 16 * 513, multiple of 16 blocks (64 keys)
 constexpr int BW = 1028;           // uint32 mask words per row (>= UMAX / 8 = 1026, even for aligned uint2)
 constexpr int T_UNION = 512;
-constexpr int WPT = 4;
-constexpr int MW = T_UNION * WPT;  // 2048 words = 65536 blocks = 262144 keys
-constexpr int UNION_SMEM = MW * 4 + MW * 4 + GR * BW * 4 + (T_UNION / 32) * 4;  // 82,240 B
+constexpr int WPT = 16;
+constexpr int MW = T_UNION * WPT;  // 8192 words = 262144 blocks = 1,048,576 keys (full 1M context)
+constexpr int UNION_SMEM = MW * 4 + MW * 4 + GR * BW * 4 + (T_UNION / 32) * 4;  // 131,392 B < 227 KiB
+constexpr int KV4_B = 144;         // NVFP4 KV: 128B E2M1 codes + 16B E4M3 scales per head per token
+
+struct Pg {
+  const int* pt;
+  long long ps;
+  int ptok;
+};
 
 // Forward kernel geometry (1 CTA/SM, 288 threads = 4 softmax + 4 cp.async loader + 1 MMA warp)
 constexpr int KS = 3;              // 3 K stages (96 KiB)
@@ -36,8 +43,11 @@ constexpr int S_P = S_V + VS * V_STG;
 constexpr int S_BAR = S_P + 2 * P_BUF;
 constexpr int NBAR = 19;
 constexpr int FWD_SMEM = S_BAR + NBAR * 8 + 16;  // 196,776 B < 227 KiB
+constexpr int RAW_STG = BT * KV4_B;              // 64 * 144 = 9,216 B per raw NVFP4 staging buffer
+constexpr int S_RAW = (FWD_SMEM + 127) & ~127;   // 196,864 B (128B aligned)
+constexpr int FWD_KV4_SMEM = S_RAW + 2 * RAW_STG;  // 215,296 B < 227 KiB
 constexpr int FWD_THREADS = 288;
-static_assert(FWD_SMEM + 1024 <= 227 * 1024, "one d8 tcgen05 attention CTA per SM");
+static_assert(FWD_KV4_SMEM + 1024 <= 227 * 1024, "one d8 tcgen05 kv4 attention CTA per SM");
 
 // TMEM allocation (512 cols exact): O[256] + S0[64] + S1[64] + Q[128]
 constexpr uint32_t T_O = 0;
@@ -128,6 +138,20 @@ __device__ __forceinline__ float ex2_approx(float x) {
   return y;
 }
 __device__ __forceinline__ float texp(float x) { return ex2_approx(__fmul_rn(x, 1.4426950408889634f)); }
+__device__ __forceinline__ void kv4_unpack8_bf16(uint32_t qword, uint8_t sf8, uint32_t& b0, uint32_t& b1,
+                                                 uint32_t& b2, uint32_t& b3) {
+  const uint16_t sh = static_cast<uint16_t>(sf8) | (static_cast<uint16_t>(sf8) << 8);
+  uint32_t sbf2;
+  asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(sbf2) : "h"(sh));
+  asm("{\n\t.reg .b8 q0, q1, q2, q3;\n\tmov.b32 {q0, q1, q2, q3}, %4;\n\t"
+      "cvt.rn.bf16x2.e2m1x2 %0, q0;\n\tcvt.rn.bf16x2.e2m1x2 %1, q1;\n\t"
+      "cvt.rn.bf16x2.e2m1x2 %2, q2;\n\tcvt.rn.bf16x2.e2m1x2 %3, q3;\n\t}"
+      : "=r"(b0), "=r"(b1), "=r"(b2), "=r"(b3) : "r"(qword));
+  asm("mul.rn.bf16x2 %0, %0, %1;" : "+r"(b0) : "r"(sbf2));
+  asm("mul.rn.bf16x2 %0, %0, %1;" : "+r"(b1) : "r"(sbf2));
+  asm("mul.rn.bf16x2 %0, %0, %1;" : "+r"(b2) : "r"(sbf2));
+  asm("mul.rn.bf16x2 %0, %0, %1;" : "+r"(b3) : "r"(sbf2));
+}
 #endif
 
 __device__ __forceinline__ void union_impl(const int* __restrict__ IDS, const int* __restrict__ NKR,
@@ -163,15 +187,9 @@ __device__ __forceinline__ void union_impl(const int* __restrict__ IDS, const in
   }
   __syncthreads();
   const int w0 = tid * WPT;
-  uint32_t mws[WPT];
-  int cs[WPT];
   int c = 0;
 #pragma unroll
-  for (int u = 0; u < WPT; ++u) {
-    mws[u] = bm[w0 + u];
-    cs[u] = __popc(mws[u]);
-    c += cs[u];
-  }
+  for (int u = 0; u < WPT; ++u) c += __popc(bm[w0 + u]);
   int x = c;
 #pragma unroll
   for (int o = 1; o < 32; o <<= 1) {
@@ -196,13 +214,14 @@ __device__ __forceinline__ void union_impl(const int* __restrict__ IDS, const in
 #pragma unroll
   for (int u = 0; u < WPT; ++u) {
     pre[w0 + u] = run;
-    uint32_t m = mws[u];
+    uint32_t m = bm[w0 + u];
+    const int cu = __popc(m);
     int k = run;
     while (m) {
       pt[k++] = 32 * (w0 + u) + __ffs(m) - 1;
       m &= m - 1;
     }
-    run += cs[u];
+    run += cu;
   }
   const int pad = min(UMAX, ((U + 15) & ~15));
   for (int k = U + tid; k < pad; k += T_UNION) pt[k] = 0;
@@ -235,11 +254,12 @@ __device__ __forceinline__ void union_impl(const int* __restrict__ IDS, const in
   if (tid == 0) SEQK[g] = 4 * U;
 }
 
-__device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, const __nv_bfloat16* __restrict__ KC,
-                                         const __nv_bfloat16* __restrict__ VC, const int* __restrict__ PT,
+template <bool KV4, bool PAGED>
+__device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, const void* __restrict__ KC_raw,
+                                         const void* __restrict__ VC_raw, const int* __restrict__ PT,
                                          const int* __restrict__ SEQK, const uint32_t* __restrict__ BITS,
                                          __nv_bfloat16* __restrict__ OUT, int rows, int H, int HK, float SCALE,
-                                         int cap) {
+                                         int cap, Pg pg = {}) {
 #if TF_TA_TC
   extern __shared__ __align__(1024) unsigned char sm_f[];
   const int grp = blockIdx.x, hk = blockIdx.y;
@@ -411,54 +431,135 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
   } else if (warp < 8) {
     const int lw = warp - 4;
     const int kc = lane >> 3, col8 = lane & 7;
-    const size_t kstride = static_cast<size_t>(HK) * HD * 2;
-    const unsigned char* kbase = reinterpret_cast<const unsigned char*>(KC + hk * HD + kc * 64 + col8 * 8);
-    const unsigned char* vbase = reinterpret_cast<const unsigned char*>(VC + hk * HD + kc * 64 + col8 * 8);
-    auto issue_kv = [&](const unsigned char* src_base, uint32_t dst_stage, int tile_idx, const int (&blk)[4]) {
-      const uint32_t dst_base = dst_stage + kc * 8192;
+    if constexpr (!KV4) {
+      const __nv_bfloat16* KC = reinterpret_cast<const __nv_bfloat16*>(KC_raw);
+      const __nv_bfloat16* VC = reinterpret_cast<const __nv_bfloat16*>(VC_raw);
+      const size_t kstride = static_cast<size_t>(HK) * HD * 2;
+      const unsigned char* kbase = reinterpret_cast<const unsigned char*>(KC + hk * HD + kc * 64 + col8 * 8);
+      const unsigned char* vbase = reinterpret_cast<const unsigned char*>(VC + hk * HD + kc * 64 + col8 * 8);
+      auto issue_kv = [&](const unsigned char* src_base, uint32_t dst_stage, int tile_idx, const int (&blk)[4]) {
+        const uint32_t dst_base = dst_stage + kc * 8192;
 #pragma unroll
-      for (int b = 0; b < 4; ++b) {
-        const int key0 = blk[b] * 4;
+        for (int b = 0; b < 4; ++b) {
+          const int key0 = blk[b] * 4;
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-          const int n = lw * 16 + b * 4 + j;
+          for (int j = 0; j < 4; ++j) {
+            const int n = lw * 16 + b * 4 + j;
+            const int kid = key0 + j;
+            const bool ok = (tile_idx * BT + n < seqk) && (kid < cap);
+            cp16z(dst_base + n * 128 + ((col8 ^ (n & 7)) << 4),
+                  src_base + static_cast<size_t>(ok ? kid : 0) * kstride, ok);
+          }
+        }
+        cp_commit();
+      };
+      int blk_cur[4];
+#pragma unroll
+      for (int b = 0; b < 4; ++b) blk_cur[b] = __ldg(pt + lw * 4 + b);
+      bar_wait(b_ke + 0, 1);
+      issue_kv(kbase, base + S_K, 0, blk_cur);
+      for (int tile = 0; tile < ntiles; ++tile) {
+        const int k_slot = tile % KS;
+        const int v_slot = tile % VS;
+        bar_wait(b_ve + 8 * v_slot, ((tile / VS) & 1) ^ 1);
+        issue_kv(vbase, base + S_V + v_slot * V_STG, tile, blk_cur);
+        cp_wait1();
+        proxy_fence();
+        __syncwarp();
+        if (lane == 0) bar_arrive(b_kf + 8 * k_slot);
+
+        if (tile + 1 < ntiles) {
+          const int nt = tile + 1;
+          const int nk_slot = nt % KS;
+#pragma unroll
+          for (int b = 0; b < 4; ++b) blk_cur[b] = __ldg(pt + nt * 16 + lw * 4 + b);
+          bar_wait(b_ke + 8 * nk_slot, ((nt / KS) & 1) ^ 1);
+          issue_kv(kbase, base + S_K + nk_slot * K_STG, nt, blk_cur);
+          cp_wait1();
+        } else {
+          cp_wait0();
+        }
+        proxy_fence();
+        __syncwarp();
+        if (lane == 0) bar_arrive(b_vf + 8 * v_slot);
+      }
+    } else {
+      // Double-buffered cp.async raw NVFP4 SMEM (2 x 9 KiB) overlapped with inline sm_110a unpack -> 128B-swizzled BF16.
+      const unsigned char* KC = reinterpret_cast<const unsigned char*>(KC_raw);
+      const unsigned char* VC = reinterpret_cast<const unsigned char*>(VC_raw);
+      const size_t kstride = static_cast<size_t>(HK) * KV4_B;
+      const size_t hk_off = static_cast<size_t>(hk) * KV4_B;
+      const size_t pg_stride = PAGED ? static_cast<size_t>(pg.ps) * 2 : 0;
+      const int sf_idx = 128 + (lane >> 1);
+      const uint32_t raw0_a = base + S_RAW + lw * 16 * KV4_B;
+      const uint32_t raw1_a = base + S_RAW + RAW_STG + lw * 16 * KV4_B;
+      unsigned char* const raw0_p = sm_f + S_RAW + lw * 16 * KV4_B;
+      unsigned char* const raw1_p = sm_f + S_RAW + RAW_STG + lw * 16 * KV4_B;
+
+      auto issue_raw = [&](const unsigned char* src_base, uint32_t dst_raw_a, int tile_idx) {
+        const int* const pt_tile = pt + tile_idx * 16 + lw * 4;
+#pragma unroll
+        for (int e = lane; e < 16 * 9; e += 32) {
+          const int idx = (e * 7282) >> 16;  // exact e / 9 for 0 <= e < 144
+          const int ch = e - idx * 9;
+          const int b = idx >> 2, j = idx & 3;
+          const int n = lw * 16 + idx;
+          const int key0 = __ldg(pt_tile + b) * 4;
           const int kid = key0 + j;
           const bool ok = (tile_idx * BT + n < seqk) && (kid < cap);
-          cp16z(dst_base + n * 128 + ((col8 ^ (n & 7)) << 4),
-                src_base + static_cast<size_t>(ok ? kid : 0) * kstride, ok);
+          size_t off;
+          if constexpr (PAGED) {
+            const int safe0 = (key0 < cap) ? key0 : 0;
+            off = static_cast<size_t>(__ldg(pg.pt + safe0 / pg.ptok)) * pg_stride +
+                  static_cast<size_t>(safe0 % pg.ptok + j) * kstride + hk_off;
+          } else {
+            off = static_cast<size_t>(ok ? kid : 0) * kstride + hk_off;
+          }
+          cp16z(dst_raw_a + idx * KV4_B + ch * 16, src_base + off + ch * 16, ok);
         }
-      }
-      cp_commit();
-    };
-    int blk_cur[4];
-#pragma unroll
-    for (int b = 0; b < 4; ++b) blk_cur[b] = __ldg(pt + lw * 4 + b);
-    bar_wait(b_ke + 0, 1);
-    issue_kv(kbase, base + S_K, 0, blk_cur);
-    for (int tile = 0; tile < ntiles; ++tile) {
-      const int k_slot = tile % KS;
-      const int v_slot = tile % VS;
-      bar_wait(b_ve + 8 * v_slot, ((tile / VS) & 1) ^ 1);
-      issue_kv(vbase, base + S_V + v_slot * V_STG, tile, blk_cur);
-      cp_wait1();
-      proxy_fence();
-      __syncwarp();
-      if (lane == 0) bar_arrive(b_kf + 8 * k_slot);
+        cp_commit();
+      };
 
-      if (tile + 1 < ntiles) {
-        const int nt = tile + 1;
-        const int nk_slot = nt % KS;
+      auto unpack_raw = [&](const unsigned char* src_raw_p, uint32_t dst_stage_off) {
+        unsigned char* const dst_base = sm_f + dst_stage_off + kc * 8192;
 #pragma unroll
-        for (int b = 0; b < 4; ++b) blk_cur[b] = __ldg(pt + nt * 16 + lw * 4 + b);
-        bar_wait(b_ke + 8 * nk_slot, ((nt / KS) & 1) ^ 1);
-        issue_kv(kbase, base + S_K + nk_slot * K_STG, nt, blk_cur);
+        for (int idx = 0; idx < 16; ++idx) {
+          const unsigned char* rp = src_raw_p + idx * KV4_B;
+          const uint32_t qw = *reinterpret_cast<const uint32_t*>(rp + lane * 4);
+          const uint8_t sf8 = rp[sf_idx];
+          uint32_t b0, b1, b2, b3;
+          kv4_unpack8_bf16(qw, sf8, b0, b1, b2, b3);
+          const int n = lw * 16 + idx;
+          *reinterpret_cast<uint4*>(dst_base + n * 128 + ((col8 ^ (n & 7)) << 4)) = make_uint4(b0, b1, b2, b3);
+        }
+      };
+
+      issue_raw(KC, raw0_a, 0);
+      for (int tile = 0; tile < ntiles; ++tile) {
+        const int k_slot = tile % KS;
+        const int v_slot = tile % VS;
+        issue_raw(VC, raw1_a, tile);
         cp_wait1();
-      } else {
-        cp_wait0();
+        __syncwarp();
+        bar_wait(b_ke + 8 * k_slot, ((tile / KS) & 1) ^ 1);
+        unpack_raw(raw0_p, S_K + k_slot * K_STG);
+        proxy_fence();
+        __syncwarp();
+        if (lane == 0) bar_arrive(b_kf + 8 * k_slot);
+
+        if (tile + 1 < ntiles) {
+          issue_raw(KC, raw0_a, tile + 1);
+          cp_wait1();
+        } else {
+          cp_wait0();
+        }
+        __syncwarp();
+        bar_wait(b_ve + 8 * v_slot, ((tile / VS) & 1) ^ 1);
+        unpack_raw(raw1_p, S_V + v_slot * V_STG);
+        proxy_fence();
+        __syncwarp();
+        if (lane == 0) bar_arrive(b_vf + 8 * v_slot);
       }
-      proxy_fence();
-      __syncwarp();
-      if (lane == 0) bar_arrive(b_vf + 8 * v_slot);
     }
   } else {
     const uint32_t id_qk = idesc_bf16(BT, 0);
@@ -537,5 +638,22 @@ extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_THREADS, 1)
                        const __nv_bfloat16* __restrict__ VC, const int* __restrict__ PT,
                        const int* __restrict__ SEQK, const uint32_t* __restrict__ BITS,
                        __nv_bfloat16* __restrict__ OUT, int rows, int H, int HK, float SCALE, int cap) {
-  thor_attn_d8::fwd_impl(Q, KC, VC, PT, SEQK, BITS, OUT, rows, H, HK, SCALE, cap);
+  thor_attn_d8::fwd_impl<false, false>(Q, KC, VC, PT, SEQK, BITS, OUT, rows, H, HK, SCALE, cap);
+}
+
+extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_THREADS, 1)
+    tf_thor_attn_tc_d8_kv4(const __nv_bfloat16* __restrict__ Q, const unsigned char* __restrict__ KC,
+                           const unsigned char* __restrict__ VC, const int* __restrict__ PT,
+                           const int* __restrict__ SEQK, const uint32_t* __restrict__ BITS,
+                           __nv_bfloat16* __restrict__ OUT, int rows, int H, int HK, float SCALE, int cap) {
+  thor_attn_d8::fwd_impl<true, false>(Q, KC, VC, PT, SEQK, BITS, OUT, rows, H, HK, SCALE, cap);
+}
+
+extern "C" __global__ void __launch_bounds__(thor_attn_d8::FWD_THREADS, 1)
+    tf_thor_attn_tc_d8_kv4_paged(const __nv_bfloat16* __restrict__ Q, const unsigned char* __restrict__ KC,
+                                 const unsigned char* __restrict__ VC, const int* __restrict__ PT,
+                                 const int* __restrict__ SEQK, const uint32_t* __restrict__ BITS,
+                                 __nv_bfloat16* __restrict__ OUT, int rows, int H, int HK, float SCALE, int cap,
+                                 thor_attn_d8::Pg pg) {
+  thor_attn_d8::fwd_impl<true, true>(Q, KC, VC, PT, SEQK, BITS, OUT, rows, H, HK, SCALE, cap, pg);
 }

@@ -334,4 +334,5 @@ extern "C" __global__ void __launch_bounds__(256)
 }
 
 #include "thor_draft_head2.cuh"
+#include "thor_kv_nvfp4.cuh"
 
