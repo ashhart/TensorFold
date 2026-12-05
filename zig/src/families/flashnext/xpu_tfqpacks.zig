@@ -3,6 +3,7 @@ const std = @import("std");
 pub const Pack = enum {
     ultra,
     pro,
+    micro,
     compact,
     balanced,
 
@@ -10,6 +11,7 @@ pub const Pack = enum {
         return switch (pack) {
             .ultra => "Qwen4-35B-A3B TFQ Ultra 4.50",
             .pro => "Qwen4-35B-A3B TFQ Pro 4.00",
+            .micro => "Qwen4-35B-A3B TFQ Micro 2.00",
             .compact => "Qwen4-35B-A3B TFQ Compact 2.50",
             .balanced => "Qwen4-35B-A3B TFQ Balanced 3.00",
         };
@@ -19,6 +21,7 @@ pub const Pack = enum {
         return switch (pack) {
             .ultra => &ultra_sidecars,
             .pro => &pro_sidecars,
+            .micro => &micro_sidecars,
             .compact => &compact_sidecars,
             .balanced => &balanced_sidecars,
         };
@@ -29,6 +32,7 @@ pub const Pack = enum {
         return switch (first_layer_bytes) {
             508805120 => .ultra,
             458276864 => .pro,
+            256557056 => .micro,
             307085312 => .compact,
             357613568 => .balanced,
             else => error.UnsupportedQwen4TfqPack,
@@ -41,6 +45,7 @@ test "TFQ releases keep distinct layer pins and refuse unknown sidecar sizes" {
     try std.testing.expectEqual(Pack.pro, try Pack.candidate(458276864));
     try std.testing.expectEqual(Pack.balanced, try Pack.candidate(357613568));
     try std.testing.expectEqual(Pack.compact, try Pack.candidate(307085312));
+    try std.testing.expectEqual(Pack.micro, try Pack.candidate(256557056));
     try std.testing.expectError(error.UnsupportedQwen4TfqPack, Pack.candidate(1));
     for (Pack.ultra.pins(), Pack.pro.pins()) |u, p| try std.testing.expect(!std.mem.eql(u8, u, p));
 }
@@ -219,4 +224,48 @@ const compact_sidecars = [_][]const u8{
     "126e98ee0cf518b53cb53613e01e3f7035967a43512b173abf1ec891ed9821b2",
     "15701f4510c548f68f9458dc7607b996b47f1dfd70a59dc4fc85a6d96f694ec5",
     "20f72a1fd57f77e56cad786333fce00f14fcf45b7f6476d4bf8498ef8f9713f2",
+};
+
+// Hugging Face LFS SHA-256 at 4af0201b33ef8c7b49cba7675bf9d240553a2b5f.
+const micro_sidecars = [_][]const u8{
+    "bd5141f232dc87ba0b68f15aec2ffcf477253604efae039b7a5a24e2de55ec99",
+    "404182efad8e4e90353f921c8de82450fbb5f79dc6772584d4b6b8696bb128a2",
+    "de4d82fa45ba7303487f010b5a1b37572bcc1dbe8ec03aea70bb50f4352b5738",
+    "057b1678a4d90c1b39757b4dd5fba5e3ca0ae895ee14f579ab1f83ff58e847b1",
+    "867e7394c9f91092df9acdf856fa2691c7a324bbc3829b2ca4f75fb64f883323",
+    "e1516e577daf5e1f61ef1a025078724ab0d605f3a96f5ddf8927b19011382e84",
+    "e402b8b93f7272efa673a8c861f0f2cf84f772d64e9425a0ceef895f3ab179f5",
+    "0fd49aaee14161136b64736163d1ff820c611bd260623891194196b6eda57a5c",
+    "71e6b480f06d977236bcddb75ba170def3aae0468664c634b3fc5aa7731afd02",
+    "8e53038d7a98555ffd7eca6fd547117f9ecdf6911bb6c8ad591a26ef00d3d996",
+    "ee7033b1de8f4872559bfb5df1798ed5c0dabcf75c2f1526f3885f2a3e8b79e2",
+    "20c7cb2551c92c10b8d67e23f7751561d5a28a6098eea7843f4bc2585fdd4b31",
+    "55048c1b8e730017f6e0bede8596616d296b90b37fe62e1b4c9a644675eb160d",
+    "afbbe38f21f1b1a0c0e878118f6345455f0af877a6d81e6b0b7f79ff832d2c61",
+    "f54b21d802720fc07a97ff02d3769d8a44fe68efb29b55802cea39e9bdc8fc37",
+    "ac0dbc84ed4b630c8c923918243df9edcee7e5fbc5ecb1951e1029f7b8110494",
+    "4d2a36578d0ad45d7c2b73dc8cdb2d35776f9833475463de0f55c2643630c78b",
+    "ec22ddd11a88713a056f7780f89dcbe1bc67f9976059ed215eb21748f67e386a",
+    "4a78be31f725af52fab1d8778c140f32e2f6e23b28c8098e75eb9f3ce45e0ace",
+    "ed81c9b12cd2a5cd656bb6c4c5f8d9ef2bcf462b8a2dc9b2869fec9b4962cba2",
+    "f28e14e2e208668223074a4ee958211f3475d02cd8630c2b10c45b70ce496f6f",
+    "af93b3bc2eaf01a5f6950564d03c81a2474b515fd0a786a8f7f039edddf45274",
+    "9c349e17a5c41e6dc253e4d07afc14c1749335cf2c68af27e84580557278e075",
+    "a26803e70f11344f1e71d74873b1b5454889c72d2707be7d7ce1616be9401229",
+    "6794c13965095ae4d23b5250d1c21f6af6a5a5fb710e7d5cb681819e92026909",
+    "8ff995eaeab697e3299eb66782ab2c98fdf351f4acbae7221eaf23c24ea62547",
+    "878c8bdf6bfcfbf60669390abd892e234e2f919fb6da7438c927053d218365d7",
+    "879bbfaba07214180e7005b5d8f84409c043cb19dd3eb2d2c75e1d5433e5ae9a",
+    "52be05fdb65fb18934f5dbd6ed1bc1023eabd86f57436de463da019d1877c0d6",
+    "068895ab2676cccc31e19929247ed3893010bead0a33494c0c4fd6bdcda1c4e4",
+    "9373bbfcac4a3746b6ae9c52df7dcd8269963f3b2ee83d0741337ecda2bc90c7",
+    "942319a438784ed3e11908a9b527ff84222873c503f52810e83513afdcb15ed4",
+    "e41816d5861cf60d80d9a34d2d9f82a3ec45d7dd15032fa7c103d98d247930a9",
+    "08250a77016100ffacd546610bfcc3c438e8067d8ce7a10ca7c17b7747632b0c",
+    "5616ebf4b1faf0118b3141ccea01a5996329bb6c3bb5bc4855dbd313978862d4",
+    "ffc3f170bfec15f93a42d32ae33f8f489d407ffef8bf591ddaf0f76b8b9b9b8d",
+    "06a050d27d0bc197f9818170ed52b203570f7234749cd3374947294d0ca1a87a",
+    "1a6da857d687826af4cfc8b656173f1df7d0e0196dacb9c70b1ed919e8f01118",
+    "5c1abd47d70b87ff3b9518a6a7cd81e03af1f6130aa5f9a8f55c824a23e514ca",
+    "c97a70e750daed074e50a52b76212934f72e404ea0602ed33a19ff728ac0a159",
 };
