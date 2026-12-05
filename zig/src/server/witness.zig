@@ -50,7 +50,6 @@ pub fn excluded(args: cli.Args) ?[]const u8 {
         .{ "--record", args.record != null },
         .{ "--glp", args.glp != null },
         .{ "--vision", args.vision },
-        .{ "--tp", args.tp > 1 },
         .{ "--speed-up", args.speed_up != null },
         .{ "--kv-cache", !std.mem.eql(u8, args.kv_cache, "bf16") },
         .{ "--prompt-precision", !std.mem.eql(u8, args.prompt_precision, "bf16") },

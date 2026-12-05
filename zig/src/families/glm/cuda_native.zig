@@ -83,7 +83,13 @@ pub const Loaded = struct {
     layout: ?kv.Layout = null, // every stream's memory as one pool of KV pages (null: a window each, by TF_KV_PAGES)
     engine_paged: bool = false, // with a layout, the engine's own sequence takes pages too: the plan sets a window aside
     host_snaps: bool = false, // TF_GLM_HOST_CACHE: kept states in pinned host memory, --prompt-cache-gib of it
+    witness_ranks: ?WitnessRanks = null, // rank 0: every rank on its host and folder (cuda_witness.agree); null: not
 };
+
+/// The ranks' gathered facts the execution witness binds, and how many there are.
+pub const WitnessRanks = struct { peers: [32]u8, world: usize };
+/// The execution witness's GLM-5.3-Flash path (native/cuda_witness reads it by this name).
+pub const witness = @import("cuda_witness.zig");
 
 pub fn benchmark(p: *anyopaque) struct { ranks: ?u32, group: ?[]const u8 } {
     const own: *Owned = @ptrCast(@alignCast(p));
@@ -284,6 +290,8 @@ fn openRank(a: StartArgs, set: ranks.Settings) !Loaded {
         .cap = cap,
         .roce_bytes = roce_bytes,
         .load_cache = &load_cache,
+        .dir = dir,
+        .kernels = a.kernels,
     }, finishRank);
 }
 
@@ -296,6 +304,8 @@ const OpenArgs = struct {
     p: Place,
     cap: usize,
     roce_bytes: usize,
+    dir: []const u8,
+    kernels: ?[]const u8,
 };
 
 fn finishRank(a: OpenArgs) !Loaded {
@@ -333,6 +343,7 @@ fn finishRank(a: OpenArgs) !Loaded {
     for (rooms[1..], 1..) |r, q| if (peer == null or r < peer.?.bytes) {
         peer = .{ .bytes = r, .rank = q };
     };
+    const peers = if (p.world > 1) try witness.gather(gpa, witness.mine(gpa, io, ctx, a.dir, a.kernels), ctx.d, &own.group.lib, own.group.comm, own.e.stream, p.rank, p.world) else null;
     own.benchmark_group = try @import("core").benchmark_group.cuda(gpa, io, ctx, &own.group, own.e.stream);
     errdefer if (own.benchmark_group) |b| gpa.free(b);
     // every rank loaded and agreed (cuda_ranks) before the first step; the digest names what they agreed on
@@ -380,6 +391,7 @@ fn finishRank(a: OpenArgs) !Loaded {
         .layout = own.layout,
         .engine_paged = set.pages,
         .host_snaps = try snapshots.pages.onHost(),
+        .witness_ranks = if (peers) |d| .{ .peers = d, .world = p.world } else null,
     };
 }
 
