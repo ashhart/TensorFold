@@ -576,4 +576,5 @@ pub fn artifact(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
 }
 test {
     _ = @import("cuda_rank_settings_test.zig");
+    _ = @import("cuda_ranks_split_test.zig"); // TF_GLM_KV_SPLIT's reading and agreement
 }
