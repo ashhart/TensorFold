@@ -87,9 +87,9 @@ pub const VisionConfig = struct {
             out.num_position_embeddings = getUsize(vc, "num_position_embeddings", 2304);
             out.out_hidden_size = getUsize(vc, "out_hidden_size", text_hidden);
             out.layer_norm_eps = getF32(vc, "layer_norm_eps", 1e-6);
-            out.image_token_id = @intCast(getUsize(root, "image_token_id", 248056));
-            out.vision_start_token_id = @intCast(getUsize(root, "vision_start_token_id", 248053));
-            out.vision_end_token_id = @intCast(getUsize(root, "vision_end_token_id", 248054));
+            if (std.math.cast(u32, getUsize(root, "image_token_id", 248056))) |id| out.image_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "vision_start_token_id", 248053))) |id| out.vision_start_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "vision_end_token_id", 248054))) |id| out.vision_end_token_id = id;
 
             // Optional preprocessor_config.json for min_pixels
             const pp_path = try std.fs.path.join(a, &.{ model_dir, "preprocessor_config.json" });
@@ -119,9 +119,9 @@ pub const VisionConfig = struct {
             out.mm_tokens_per_image = getUsize(root, "mm_tokens_per_image", 256);
             out.out_hidden_size = text_hidden;
             out.layer_norm_eps = getF32(vc, "layer_norm_eps", 1e-6);
-            out.image_token_id = @intCast(getUsize(root, "image_token_index", getUsize(root, "image_token_id", 262144)));
-            out.vision_start_token_id = @intCast(getUsize(root, "boi_token_index", 255999));
-            out.vision_end_token_id = @intCast(getUsize(root, "eoi_token_index", 256000));
+            if (std.math.cast(u32, getUsize(root, "image_token_index", getUsize(root, "image_token_id", 262144)))) |id| out.image_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "boi_token_index", 255999))) |id| out.vision_start_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "eoi_token_index", 256000))) |id| out.vision_end_token_id = id;
         }
 
         return out;
@@ -131,8 +131,8 @@ pub const VisionConfig = struct {
 fn getUsize(obj: std.json.ObjectMap, key: []const u8, default: usize) usize {
     const v = obj.get(key) orelse return default;
     return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else default,
-        .float => |f| if (f >= 0) @intFromFloat(f) else default,
+        .integer => |i| std.math.cast(usize, i) orelse default,
+        .float => |f| if (f >= 0 and f < 1.8446744073709552e19) @intFromFloat(f) else default,
         else => default,
     };
 }
@@ -528,4 +528,38 @@ pub fn buildMultimodalPrompt(
     }
 
     return ids.toOwnedSlice(a);
+}
+
+test "vision config out-of-range numeric fields fall back instead of panicking" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    // Token ids within u32 parse normally.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"image_token_id\":12345}" });
+    const ok = (try VisionConfig.load(a, dir)).?;
+    try std.testing.expectEqual(@as(u32, 12345), ok.image_token_id);
+
+    const bad = [_][]const u8{
+        // Token ids wider than u32 keep their defaults.
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"image_token_id\":5000000000}",
+        // Integers beyond usize on narrower targets fall back too.
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":5000000000}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"vision_start_token_id\":5000000000}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"vision_end_token_id\":5000000000}",
+        // Gemma3 spellings.
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\"},\"image_token_index\":5000000000}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\"},\"boi_token_index\":1e300}",
+        // Numeric fields carrying out-of-range floats keep their defaults.
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":1e300}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"hidden_size\":1e300}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        const cfg = (try VisionConfig.load(a, dir)).?;
+        try std.testing.expect(cfg.kind != .none);
+    }
 }
