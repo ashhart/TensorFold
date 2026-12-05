@@ -129,11 +129,16 @@ test "video_jobs_test. shutdown joins a deleted in-flight job beside a retained 
     try t.expectEqual(@as(usize, 1), srv.video_jobs.stats(srv.io).retained);
     stub.gate_frame = 2;
     const running = try create(srv, a);
+    var reached = false;
     for (0..200) |_| {
         const job = srv.video_jobs.poll(srv.io, a, running, null) orelse return error.NotFound;
-        if (std.mem.eql(u8, job.get("status").?.str().?, "in_progress") and (job.get("progress_frames").?.int64() orelse 0) >= 2) break;
+        if (std.mem.eql(u8, job.get("status").?.str().?, "in_progress") and (job.get("progress_frames").?.int64() orelse 0) >= 2) {
+            reached = true;
+            break;
+        }
         std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
     }
+    try t.expect(reached);
     try t.expectEqual(jobs.Deleted.deleted, srv.video_jobs.remove(srv, running, null));
     srv.video_jobs.stop(srv);
     srv.deinit();
