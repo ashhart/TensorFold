@@ -160,7 +160,30 @@ struct Tfq6MoeParams {
     uint  orig_k;    // unpadded input dim
     uint  add_res;   // 1 = OUT += sum, 0 = OUT = sum
     float eps;
+    uint  act_mode;  // Tfq6 MoeActMode: 0=clamp, 1=plain silu, 2=Inkling softcap
+    float cap0;      // clamp limit (mode 0) / gate cap (mode 2)
+    float cap1;      // up cap (mode 2)
 };
+
+// Routed-expert SwiGLU modes; mirrors tfq5m_activate in core/tfq5_moe.metal and
+// tfq6_activate in cuda/tfq6_common.cuh (same mode numbers, bf16-rounded gate/up,
+// precise ops for CUDA bit-parity).
+inline float tfq6m_activate(float g, float u, uint mode, float c0, float c1) {
+  if (mode == 2u) {
+    const float raw = float(bfloat(g));
+    const float up = float(bfloat(u));
+    const float gc = c0 * metal::precise::tanh(metal::precise::divide(raw, c0));
+    const float uc = c1 * metal::precise::tanh(metal::precise::divide(up, c1));
+    const float sig = metal::precise::divide(1.0f, 1.0f + metal::precise::exp(-raw));
+    return (gc * sig) * uc;
+  }
+  float gv = g, uv = u;
+  if (mode == 0u && c0 > 0.0f) {
+    gv = min(gv, c0);
+    uv = clamp(uv, -c0, c0);
+  }
+  return (gv / (1.0f + exp(-gv))) * uv;
+}
 
 union Tfq6NaxTg16 {
     int8_t sm_b[128 * 128]; // 16 KiB
