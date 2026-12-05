@@ -26,6 +26,8 @@ fn qwen() !void {
             const entry = try layer.entry(e, .gate, u, 4);
             try std.testing.expectEqual(@as(usize, 131072), entry.len);
         };
+        const document = try @import("exlr8_manifest.zig").Document.parse(arena.allocator(), "{\"format\":\"exlr8-v2-manifest\",\"name\":\"k4\",\"layers\":{\"0\":{\"gate\":4,\"up\":4,\"down\":4}}}");
+        try std.testing.expectEqual(book, (try layer.selected(document, 255, .down, 3)).trellis.book);
         for ([_]ex.Proj{ .gate, .up, .down }) |p| {
             const half = try layer.half(0, p, 0, 4);
             try std.testing.expect(half.verify());

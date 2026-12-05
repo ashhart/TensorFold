@@ -83,3 +83,37 @@ fn descriptions() !void {
     try view.meta.put(gpa, "matrices", .{ .string = "{}" });
     try std.testing.expectError(error.MissingExlr8Description, d.Matrix.fromView(view, gpa, "table"));
 }
+test "EXLR8 dense files: multi-width selection binds shape and split records preserve row ranges" {
+    if (comptime @hasDecl(d, "files")) try files() else return error.MissingExlr8DenseWidthSelection;
+}
+fn files() !void {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const rec = try f.record(gpa, .{ 6, 300, 128, 0, 0, 0, 0, 0 });
+    const data: [128 * 128]u16 = @splat(0x3f80);
+    const sum: [1]u64 = .{xxh.hash(0, std.mem.sliceAsBytes(&data))};
+    const view = try f.view(gpa, .{ .format = "exlr8-v4", .rows = "128-256", .parts = "3" }, &.{
+        .{ .name = "table.record", .dtype = "I64", .shape = &.{8}, .bytes = rec },
+        .{ .name = "table.bf16", .dtype = "BF16", .shape = &.{ 128, 128 }, .bytes = std.mem.sliceAsBytes(&data) },
+        .{ .name = "table.checksum", .dtype = "U64", .shape = &.{1}, .bytes = std.mem.sliceAsBytes(&sum) },
+    });
+    const split = try d.files.Split.fromView(view, gpa, "table");
+    try std.testing.expectEqual(@as(usize, 300), split.full.out);
+    try std.testing.expectEqual(@as(usize, 128), split.first);
+    try std.testing.expect(try split.matrix.verify());
+    const scales: [128]f16 = @splat(1);
+    var items: std.ArrayList(f.Item) = .empty;
+    for ([_]u8{ 2, 3 }) |k| {
+        const r = try f.record(gpa, .{ 1, 128, 128, k, 1, 128, 0, 0 });
+        const bytes = try gpa.alloc(u8, 2048 * @as(usize, k));
+        @memset(bytes, 0);
+        for ([_][]const u8{ "record", "trellis", "suh", "svh" }, 0..) |suffix, index| {
+            try items.append(gpa, .{ .name = try std.fmt.allocPrint(gpa, "m.k{d}.{s}", .{ k, suffix }), .dtype = if (index == 0) "I64" else if (index == 1) "U8" else "F16", .shape = if (index == 0) &.{8} else if (index == 1) try gpa.dupe(usize, &.{ 1, bytes.len }) else &.{128}, .bytes = if (index == 0) r else if (index == 1) bytes else std.mem.sliceAsBytes(&scales) });
+        }
+    }
+    const widths = try f.view(gpa, .{ .format = "exlr8-v2" }, items.items);
+    const document = try @import("exlr8_manifest.zig").Document.parse(gpa, "{\"format\":\"exlr8-v2-manifest\",\"name\":\"bit\",\"layers\":{},\"dense\":{\"0\":{\"m\":3}}}");
+    try std.testing.expectEqual(@as(u8, 3), (try d.files.selected(widths, gpa, "m", document, 0)).record.k);
+    try std.testing.expectError(error.MissingExlr8DenseWidth, d.files.selected(widths, gpa, "m", document, 1));
+}
