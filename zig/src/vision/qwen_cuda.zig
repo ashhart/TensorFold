@@ -300,26 +300,29 @@ pub const Tower = struct {
         return t.encodeSlicesWith(images, grids, out, Gemms);
     }
 
-    /// `encode` over `Matmuls`, cuBLASLt's or a test's; a failure drains the stream before an upload's source is freed.
+    /// `encode` over `Matmuls`, cuBLASLt's or a test's; `pixels` holds every grid's patches in grid order.
     pub fn encodeWith(t: *Tower, pixels: []const f32, grids: []const Grid, out: u64, comptime Matmuls: type) !void {
+        const n = try gridPatches(grids);
+        if (pixels.len != n * patch_width) return error.BadImagePatches;
         const one = [_][]const f32{pixels};
-        return t.encodeSlicesWith(&one, grids, out, Matmuls);
+        return t.encodePatches(&one, grids, n, out, Matmuls);
     }
 
     /// `encodeWith` over images kept apart: one slice a grid, joined into bf16 patches as they are uploaded.
     pub fn encodeSlicesWith(t: *Tower, images: []const []const f32, grids: []const Grid, out: u64, comptime Matmuls: type) !void {
-        var n: usize = 0;
-        for (grids) |g| {
-            if (g.h == 0 or g.w == 0 or g.h % merge != 0 or g.w % merge != 0) return error.BadImageGrid;
-            n += @as(usize, g.h) * g.w;
-        }
+        const n = try gridPatches(grids);
         if (images.len != grids.len) return error.BadImagePatches;
-        var total: usize = 0;
+        // each grid's own length: bounded by `n` (`gridPatches` admitted it), and checked again for defense
         for (images, grids) |px, g| {
-            if (px.len != @as(usize, g.h) * g.w * patch_width) return error.BadImagePatches;
-            total += px.len;
+            const count = std.math.mul(usize, g.h, g.w) catch return error.BadImagePatches;
+            const len = std.math.mul(usize, count, patch_width) catch return error.BadImagePatches;
+            if (px.len != len) return error.BadImagePatches;
         }
-        if (n == 0 or n > max_patches or total != n * patch_width) return error.BadImagePatches;
+        return t.encodePatches(images, grids, n, out, Matmuls);
+    }
+
+    /// An admitted call's host rows and uploads; a failure drains the stream before its sources are freed.
+    fn encodePatches(t: *Tower, images: []const []const f32, grids: []const Grid, n: usize, out: u64, comptime Matmuls: type) !void {
         const gpa = t.gpa;
         const c = t.c;
         const out_hidden = c.out_hidden;
@@ -458,6 +461,19 @@ pub fn patchesBf16(px16: []u16, images: []const []const f32) void {
         for (px16[at..][0..px.len], px) |*o, v| o.* = bf16(v);
         at += px.len;
     }
+}
+
+/// The patches `grids` cover, each grid whole merge blocks; a zero side, overflow or past-max_patches count is refused.
+fn gridPatches(grids: []const Grid) error{ BadImageGrid, BadImagePatches }!usize {
+    var n: usize = 0;
+    for (grids) |g| {
+        if (g.h == 0 or g.w == 0 or g.h % merge != 0 or g.w % merge != 0) return error.BadImageGrid;
+        const len = std.math.mul(usize, g.h, g.w) catch return error.BadImagePatches;
+        n = std.math.add(usize, n, len) catch return error.BadImagePatches;
+        if (n > max_patches) return error.BadImagePatches;
+    }
+    if (n == 0) return error.BadImagePatches;
+    return n;
 }
 
 /// The axial rotary's frequencies: 1 / 10000 ** (i / (head_dim / 2)) for even i, in fp32 as torch computes them.
