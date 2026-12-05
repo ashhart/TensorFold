@@ -20,6 +20,9 @@ pub const profile = @import("profile.zig");
 pub const cuda_draw = @import("cuda_draw.zig");
 pub const metal_draw = @import("metal_draw.zig");
 pub const metal_tfq6 = @import("metal_tfq6.zig");
+pub const metal_tfq6_block_controls = @import("metal_tfq6_block_controls.zig");
+pub const metal_tfq6_sources = @import("metal_tfq6_sources.zig");
+pub const metal_tfq6_plan = @import("metal_tfq6_plan.zig");
 pub const metal_tfq6_layout = @import("metal_tfq6_layout.zig");
 pub const metal_experts = @import("metal_experts.zig");
 pub const metal_gpu = @import("metal_gpu.zig");
@@ -66,6 +69,7 @@ test {
     _ = @import("moe_quant.zig");
     _ = @import("metal_tfq6_plan.zig");
     _ = limits_sources;
+    _ = metal_tfq6_block_controls;
     _ = serve_context;
     _ = cuda_tfq6_pack;
     _ = qsa_backward;
