@@ -114,6 +114,21 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const tp_mod = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/tp.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const device_id_mod = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/device_id.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "ze", .module = ze_mod }} });
     tp_mod.addImport("ze", ze_mod);
+    {
+        const compile = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
+        compile.addFileArg(b.path("zig/kernels/xpu/tfq6.cl"));
+        compile.addArgs(&.{ "-device", device, "-options", "-cl-std=CL3.0", "-output_no_suffix", "-output", "tfq6", "-out_dir" });
+        const out = compile.addOutputDirectoryArg("ocloc-tfq6");
+        const imgs = b.addWriteFiles();
+        _ = imgs.addCopyFile(out.path(b, "tfq6.bin"), "tfq6.bin");
+        const image = b.createModule(.{ .root_source_file = imgs.add("image.zig", "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;") });
+        const check = b.createModule(.{ .root_source_file = b.path("zig/xpu_tfq6_check.zig"), .target = target, .optimize = optimize, .link_libc = true });
+        check.addImport("ze", ze_mod);
+        check.addImport("device_id", device_id_mod);
+        check.addImport("image", image);
+        const exe = b.addExecutable(.{ .name = "tf-xpu-tfq6-check", .root_module = check });
+        b.step("xpu-tfq6-check", "Check published TFQ6 expert tiles on a Level Zero device").dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
     // one `core` for these trees: the Gemma 4 config, the safetensors readers, Nemotron, the CLI and server
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
     core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
