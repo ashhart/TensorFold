@@ -10,6 +10,7 @@ const attention = @import("cuda_attention.zig");
 const hooks = @import("cuda_learn_hooks.zig");
 const geometry = @import("cuda_geometry.zig");
 const modelopt = @import("cuda_modelopt.zig");
+const merge_wide = @import("cuda_merge_wide.zig");
 const explain = @import("cuda_explain.zig");
 const head_dim = geometry.head_dim;
 const max_chunks = 64;
@@ -155,7 +156,9 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                         if (!rows_only) try shared(e, if (shape.paged) e.fns.attn_partial else e.fns.attn_partial_whole, sig.attn_partial, .{ total, max_chunks, g.kv_heads }, 128, args);
                         try shared(e, if (shape.join) e.fns.attn_rows_join else if (shape.paged) e.fns.attn_rows else e.fns.attn_rows_whole, sig.attn_rows, .{ groups, max_chunks, g.kv_heads }, 256, bf16_rows_args);
                     }
-                    try launch(e, e.fns.attn_merge, sig.attn_merge, .{ g.q_heads, total, 1 }, .{ 32, 1, 1 }, .{ geo, e.pm, e.pl, e.po, t_segs, t_rows, t_anc, t_params, e.y });
+                    const wide = merge_wide.on();
+                    const merge_fn = merge_wide.kernel(wide, e.fns.attn_merge, e.fns.attn_merge_wide);
+                    try launch(e, merge_fn, sig.attn_merge, .{ g.q_heads, total, 1 }, .{ merge_wide.threads(wide), 1, 1 }, .{ geo, e.pm, e.pl, e.po, t_segs, t_rows, t_anc, t_params, e.y });
                 }
                 // the tail's rows from their own pointers, so no device row count (0: the launch's rows are real)
                 const gp: u64 = if (tail) 0 else t_params;
