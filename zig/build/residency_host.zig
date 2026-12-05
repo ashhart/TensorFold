@@ -4,7 +4,7 @@ const std = @import("std");
 pub fn steps(b: *std.Build) void {
     const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) metal.linkSystemLibrary("objc", .{});
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling" } }));
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling", "parts:" } }));
     b.step("test-metal-residency-host", "Unique residency allocations, limits, flags and lifetimes without devices").dependOn(&run.step);
     const timeline_module = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_timeline.zig"), .target = b.graph.host, .link_libc = true });
     const timeline = b.addRunArtifact(b.addTest(.{ .root_module = timeline_module, .filters = &.{ "timeline stage records:", "timeline rounds:", "timeline init:", "timeline kernels:", "timeline labels:" } }));

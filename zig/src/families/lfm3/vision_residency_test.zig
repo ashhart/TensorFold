@@ -47,7 +47,7 @@ const Held = metal.resident.Held(Set, FakeBuffer);
 
 /// A served model holding `weights` and its scratch, 256 GiB of RAM: the set may hold 70% of it.
 fn serving(record: *Record, ids: []const u8, weights: u64) !Owner {
-    const held = (try Held.init(std.testing.allocator, std.testing.io, .{ .record = record }, &.{.{ .id = &ids[0], .len = weights }}, .{ .id = &ids[1], .len = 64 }, "lfm3", 256 * GiB)).?;
+    const held = (try Held.init(std.testing.allocator, std.testing.io, .one(.{ .record = record }), &.{.{ .id = &ids[0], .len = weights }}, .{ .id = &ids[1], .len = 64 }, "lfm3", 256 * GiB)).?;
     return .{ .held = held, .io = std.testing.io, .work = .{}, .scratch = .{ .id = &ids[1], .len = 64 } };
 }
 

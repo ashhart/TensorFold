@@ -27,14 +27,14 @@ pub const Binding = struct {
     references: usize,
     tags: []const i32,
 
-    pub fn init(gpa: std.mem.Allocator, folder: *const image_tool.Folder, case: *const image_tool.Case, tags: []const i32, weights: ?mtl.ResidencySet) !Binding {
+    pub fn init(gpa: std.mem.Allocator, folder: *const image_tool.Folder, case: *const image_tool.Case, tags: []const i32, weights: []const mtl.ResidencySet) !Binding {
         const arena = try gpa.create(std.heap.ArenaAllocator);
         errdefer gpa.destroy(arena);
         arena.* = .init(gpa);
         errdefer arena.deinit();
         const model = try folder.bind(arena.allocator(), arena.allocator(), case);
         errdefer model.release();
-        if (weights) |set| model.queue.addResidencySet(set);
+        for (weights) |set| model.queue.addResidencySet(set);
         return .{ .arena = arena, .model = model, .canvas = case.canvas, .rows = case.rows, .references = case.layout.references.len, .tags = try arena.allocator().dupe(i32, tags) };
     }
 
@@ -52,7 +52,7 @@ pub const Binding = struct {
 };
 
 /// `binding` for `case`: its text rows replaced when the layout fits, else released and bound anew; true when reused.
-fn rebind(gpa: std.mem.Allocator, folder: *const image_tool.Folder, binding: *?Binding, case: *const image_tool.Case, tags: []const i32, weights: mtl.ResidencySet) !bool {
+fn rebind(gpa: std.mem.Allocator, folder: *const image_tool.Folder, binding: *?Binding, case: *const image_tool.Case, tags: []const i32, weights: []const mtl.ResidencySet) !bool {
     if (binding.*) |*b| if (b.fits(case, tags)) {
         try b.model.retext(case.file);
         return true;
@@ -98,7 +98,7 @@ pub fn main(init: std.process.Init) !u8 {
     try buffers.append(a, vae.d.weights);
     var resident = try holdWeights(init, buffers.items, encoder.device, encoder.runner.queue, null);
     defer resident.deinit();
-    vae.d.queue.addResidencySet(resident.held.set);
+    for (resident.sets()) |set| vae.d.queue.addResidencySet(set);
     std.debug.print("{d:.1} GiB of weights held resident\n", .{mtl.ResidencySet.gibs(resident.held.bytes)});
     var warm: mtl.keepalive.Target = undefined;
     const ticker = try warmStart(init, init.gpa, &resident, &warm);
@@ -122,7 +122,7 @@ pub fn main(init: std.process.Init) !u8 {
         defer request.deinit();
         ticker.begin();
         defer ticker.end();
-        serve(init, request.allocator(), &encoder, &folder, &vae, &binding, resident.held.set, fields) catch |err| {
+        serve(init, request.allocator(), &encoder, &folder, &vae, &binding, resident.sets(), fields) catch |err| {
             std.debug.print("request failed: {s}\n", .{@errorName(err)});
         };
     }
@@ -150,7 +150,7 @@ fn nextLine(in: *std.Io.Reader) !?[]const u8 {
 }
 
 /// One request line: its prompt's case, the six steps on the bound (or a new) transformer, its PNG, a timing line.
-fn serve(init: std.process.Init, a: std.mem.Allocator, encoder: *prompt_tool.Encoder, folder: *const image_tool.Folder, vae: *const decoder_tool.Vae, binding: *?Binding, weights: mtl.ResidencySet, line: []const u8) !void {
+fn serve(init: std.process.Init, a: std.mem.Allocator, encoder: *prompt_tool.Encoder, folder: *const image_tool.Folder, vae: *const decoder_tool.Vae, binding: *?Binding, weights: []const mtl.ResidencySet, line: []const u8) !void {
     var it = std.mem.tokenizeAny(u8, line, " \t");
     const size = try prompt_tool.size(it.next() orelse return error.BadRequest);
     const seed = try std.fmt.parseInt(u64, it.next() orelse return error.BadRequest, 10);
@@ -324,12 +324,12 @@ fn buildCase(init: std.process.Init, a: std.mem.Allocator, dir: std.Io.Dir, dir_
 }
 
 fn freshLatent(a: std.mem.Allocator, folder: *const image_tool.Folder, case: *const image_tool.Case, tags: []const i32, prefix: []const u8) ![]f32 {
-    var b = try Binding.init(testing.allocator, folder, case, tags, null);
+    var b = try Binding.init(testing.allocator, folder, case, tags, &.{});
     defer b.release();
     return (try image_tool.free(a, b.model, folder, case, prefix)).latent;
 }
 
-fn residentLatent(a: std.mem.Allocator, folder: *const image_tool.Folder, binding: *?Binding, case: *const image_tool.Case, tags: []const i32, weights: mtl.ResidencySet, prefix: []const u8) ![]f32 {
+fn residentLatent(a: std.mem.Allocator, folder: *const image_tool.Folder, binding: *?Binding, case: *const image_tool.Case, tags: []const i32, weights: []const mtl.ResidencySet, prefix: []const u8) ![]f32 {
     _ = try rebind(testing.allocator, folder, binding, case, tags, weights);
     return (try image_tool.free(a, binding.*.?.model, folder, case, prefix)).latent;
 }
@@ -394,7 +394,7 @@ test "resident binding, its weights held resident, matches fresh bindings across
     for (f.folder.ck.shards) |shard| try buffers.append(a, shard.buffer);
     var held = (try mtl.resident.Resident.hold(testing.allocator, init.io, device, try device.queue(), buffers.items, "h3 image test")) orelse return error.SkipZigTest;
     defer held.deinit();
-    const weights = held.held.set;
+    const weights = held.sets();
     var warm = held.target();
     idle_ticks.store(0, .release);
     var ticker = try keepalive.Keepalive.startEvery(testing.allocator, std.testing.io, .{ .ctx = &warm, .tick = countedTick }, std.time.ns_per_s, 10 * std.time.ns_per_ms);
@@ -469,7 +469,7 @@ test "a failed bind releases every Metal object it made" {
     try testing.expect(device.allocated() <= ceiling);
 
     var binding_alloc = std.testing.FailingAllocator.init(testing.allocator, .{ .resize_fail_index = 0 });
-    var bound = try Binding.init(binding_alloc.allocator(), &f.folder, &f.cases[0].case, &.{}, null);
+    var bound = try Binding.init(binding_alloc.allocator(), &f.folder, &f.cases[0].case, &.{}, &.{});
     const tag_count = bound.arena.queryCapacity() / @sizeOf(i32) + 1;
     bound.release();
     try testing.expect(device.allocated() <= ceiling);
@@ -481,7 +481,7 @@ test "a failed bind releases every Metal object it made" {
         .fail_index = binding_alloc.alloc_index,
         .resize_fail_index = 0,
     });
-    try testing.expectError(error.OutOfMemory, Binding.init(tag_alloc.allocator(), &f.folder, &f.cases[0].case, tags, null));
+    try testing.expectError(error.OutOfMemory, Binding.init(tag_alloc.allocator(), &f.folder, &f.cases[0].case, tags, &.{}));
     try testing.expect(tag_alloc.has_induced_failure);
     try testing.expectEqual(tag_alloc.allocated_bytes, tag_alloc.freed_bytes);
     try testing.expect(device.allocated() <= ceiling);
