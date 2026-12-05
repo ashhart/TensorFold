@@ -30,6 +30,14 @@ fn native() !void {
                 if (hidden == case[0] and down == case[1] and std.mem.eql(u8, @tagName(store), case[2]))
                     try std.testing.expectEqualStrings(case[3], &hex);
             }
+            var p = @import("exlr8_pack.zig").Pack.init(a);
+            defer p.deinit();
+            const native_rows = try p.native(n);
+            const job = p.dense_jobs.items[native_rows.job];
+            const actual = try a.alloc(f32, out.len);
+            defer a.free(actual);
+            tf_exlr8_v4_host_dense(p.bytes.items.ptr, job.format, job.outs, job.ins, job.w, job.s, job.pad0, actual.ptr);
+            try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(out), std.mem.sliceAsBytes(actual));
             bytes[0] ^= 1;
             try std.testing.expect(!n.verify());
             var invalid = n;
@@ -58,3 +66,5 @@ test "EXLR8 half: dynamic hidden width and mixed codebook id participate in its 
     wrong.codebook_id = 0;
     try std.testing.expect(!wrong.verify());
 }
+
+extern fn tf_exlr8_v4_host_dense(bytes: [*]const u8, format: c_uint, outs: c_uint, ins: c_uint, w: u64, s: u64, tag: c_uint, out: [*]f32) void;
