@@ -1,0 +1,552 @@
+{
+  "setup": {
+    "base_commit": "133d92c12ff9310e16953cbef14941b0bb21e247",
+    "tested_implementation": "d8be5c5fe4969e67b3194fcd6a5b159848dd9335",
+    "cuda_binary_sha256": "faaac968253bb1ae396709188fba543e3f6711150dfc69c85b4e516362b2513e",
+    "device": "NVIDIA GB10, SM 121, 128 GB unified memory",
+    "nvcc": "13.0",
+    "zig": "0.17.0",
+    "model": "stock Qwen4-35B-A3B EXL3 5.05 bpw, 8-bit n-gram sidecar",
+    "checkpoint_revision": "b1c8344a05564718abe9651296f5f94c9dcec5fe",
+    "exllamav3_commit": "56e52987512477e61531ea52b9faaf2b885b0f8f",
+    "pytorch": "2.13.0+cu130",
+    "exllamav3_environment": "Inference source at the pinned commit. The checkout also contained an opt-in GB10 quantizer-only change. The comparison did not invoke weight encoding.",
+    "context": 1048576,
+    "parallel": 1,
+    "drafts": false,
+    "temperature": 0,
+    "tf_activation_dtype": "bfloat16",
+    "tf_kv_dtype": "bfloat16",
+    "exl3_plain_linear_storage": "float16",
+    "fp16_device_check": {
+      "production_projection_fatbin_sha256": "b1023374d64de6efc61b56da2c9d9999bbc63f9721f5c225266d361ea8fdded1",
+      "rows": 16,
+      "input_width": 2048,
+      "output_width": 256,
+      "input": "Two active BF16 entries are both +1 or both -1 by row. Each FP16 weight row has +(1+2^-10) and -1, or the signs reversed. Other entries are zero.",
+      "stored_fp16": "4096/4096 outputs equal the expected signed 2^-10.",
+      "prerounded_bf16_control": "4096/4096 outputs equal zero when the same weights round to BF16 before projection."
+    }
+  },
+  "same_checkpoint_fidelity": {
+    "max_absolute_logit_bound": 0.5,
+    "large_margin_threshold": 1.0,
+    "passed": false,
+    "cases": {
+      "arithmetic": {
+        "positions": 3,
+        "vocabulary": 248320,
+        "reference_tokens": [
+          19,
+          17,
+          248046
+        ],
+        "native_served_tokens": [
+          19,
+          17,
+          248046
+        ],
+        "greedy_equal": true,
+        "native_teacher_forced_tokens": [
+          19,
+          17,
+          248046
+        ],
+        "reference_margins": [
+          7.4921875,
+          9.4375,
+          6.828125
+        ],
+        "top1_equal": 3,
+        "large_margin_positions": 3,
+        "large_margin_mismatches": 0,
+        "max_abs_error": 3.8125,
+        "rmse": 0.6487266826318105,
+        "prompt": "What is 19 + 23? Reply with only the number.",
+        "prompt_ids": [
+          248045,
+          846,
+          198,
+          3710,
+          369,
+          220,
+          16,
+          24,
+          478,
+          220,
+          17,
+          18,
+          30,
+          17308,
+          440,
+          1132,
+          279,
+          1324,
+          13,
+          248046,
+          198,
+          248045,
+          74455,
+          198,
+          248068,
+          271,
+          248069,
+          271
+        ]
+      },
+      "geography": {
+        "positions": 2,
+        "vocabulary": 248320,
+        "reference_tokens": [
+          57590,
+          248046
+        ],
+        "native_served_tokens": [
+          57590,
+          248046
+        ],
+        "greedy_equal": true,
+        "native_teacher_forced_tokens": [
+          57590,
+          248046
+        ],
+        "reference_margins": [
+          5.71875,
+          4.59375
+        ],
+        "top1_equal": 2,
+        "large_margin_positions": 2,
+        "large_margin_mismatches": 0,
+        "max_abs_error": 4.10302734375,
+        "rmse": 0.7444666533759153,
+        "prompt": "What is the capital of France? Reply with only the city name.",
+        "prompt_ids": [
+          248045,
+          846,
+          198,
+          3710,
+          369,
+          279,
+          6511,
+          314,
+          9338,
+          30,
+          17308,
+          440,
+          1132,
+          279,
+          3177,
+          803,
+          13,
+          248046,
+          198,
+          248045,
+          74455,
+          198,
+          248068,
+          271,
+          248069,
+          271
+        ]
+      },
+      "retrieval": {
+        "positions": 8,
+        "vocabulary": 248320,
+        "reference_tokens": [
+          1354,
+          9269,
+          12,
+          18,
+          22,
+          20,
+          24,
+          248046
+        ],
+        "native_served_tokens": [
+          1354,
+          9269,
+          12,
+          18,
+          22,
+          20,
+          24,
+          248046
+        ],
+        "greedy_equal": true,
+        "native_teacher_forced_tokens": [
+          1354,
+          9269,
+          12,
+          18,
+          22,
+          20,
+          24,
+          248046
+        ],
+        "reference_margins": [
+          3.578125,
+          11.359375,
+          11.1875,
+          11.515625,
+          13.4140625,
+          11.296875,
+          9.078125,
+          3.734375
+        ],
+        "top1_equal": 8,
+        "large_margin_positions": 8,
+        "large_margin_mismatches": 0,
+        "max_abs_error": 5.51953125,
+        "rmse": 0.6552039785575973,
+        "prompt": "The archival key for record KESTREL is AMBER-3759. Repeat only the key.",
+        "prompt_ids": [
+          248045,
+          846,
+          198,
+          760,
+          90702,
+          1328,
+          364,
+          3150,
+          710,
+          5012,
+          47407,
+          369,
+          6556,
+          9269,
+          12,
+          18,
+          22,
+          20,
+          24,
+          13,
+          43311,
+          1132,
+          279,
+          1328,
+          13,
+          248046,
+          198,
+          248045,
+          74455,
+          198,
+          248068,
+          271,
+          248069,
+          271
+        ]
+      },
+      "code": {
+        "positions": 12,
+        "vocabulary": 248320,
+        "reference_tokens": [
+          332,
+          19,
+          332,
+          271,
+          760,
+          1103,
+          74988,
+          17,
+          11,
+          220,
+          18,
+          11
+        ],
+        "native_served_tokens": [
+          332,
+          19,
+          332,
+          271,
+          63,
+          2798,
+          2477,
+          17,
+          11,
+          220,
+          18,
+          11
+        ],
+        "greedy_equal": false,
+        "native_teacher_forced_tokens": [
+          332,
+          19,
+          332,
+          271,
+          63,
+          1103,
+          74988,
+          17,
+          11,
+          220,
+          18,
+          11
+        ],
+        "reference_margins": [
+          0.859375,
+          4.09375,
+          10.953125,
+          6.734375,
+          0.859375,
+          1.28125,
+          4.703125,
+          13.953125,
+          13.8828125,
+          14.65625,
+          12.2265625,
+          14.6875
+        ],
+        "top1_equal": 11,
+        "large_margin_positions": 10,
+        "large_margin_mismatches": 0,
+        "max_abs_error": 3.71728515625,
+        "rmse": 0.36070784965918423,
+        "prompt": "Complete this Python expression with one integer: len([2, 3, 5, 7]) ==",
+        "prompt_ids": [
+          248045,
+          846,
+          198,
+          12188,
+          411,
+          12654,
+          7258,
+          440,
+          799,
+          7308,
+          25,
+          2343,
+          2477,
+          17,
+          11,
+          220,
+          18,
+          11,
+          220,
+          20,
+          11,
+          220,
+          22,
+          2387,
+          606,
+          248046,
+          198,
+          248045,
+          74455,
+          198,
+          248068,
+          271,
+          248069,
+          271
+        ]
+      }
+    },
+    "mismatch_top_two": {
+      "case": "code",
+      "generated_position_one_based": 5,
+      "reference": {
+        "reference": {
+          "id": 760,
+          "rank": 1,
+          "logit": 24.96875
+        },
+        "native": {
+          "id": 63,
+          "rank": 2,
+          "logit": 24.109375
+        }
+      },
+      "native": {
+        "reference": {
+          "id": 760,
+          "rank": 2,
+          "logit": 24.625
+        },
+        "native": {
+          "id": 63,
+          "rank": 1,
+          "logit": 24.75
+        }
+      }
+    }
+  },
+  "checkpoint_regressions": {
+    "TFQ5": {
+      "checkpoint": "aakaashj/Qwen4-35B-A3B-TFQ-Ultra",
+      "revision": "0af8c5821b3f428dc3a5dce9c856ad9da8c14777",
+      "base": {
+        "arithmetic": [
+          19,
+          17,
+          248046
+        ],
+        "geography": [
+          57590,
+          248046
+        ],
+        "retrieval": [
+          1354,
+          9269,
+          12,
+          18,
+          22,
+          20,
+          24,
+          248046
+        ],
+        "code": [
+          760,
+          1510,
+          2798,
+          52434,
+          709,
+          4523,
+          279,
+          1324,
+          314,
+          3470,
+          303,
+          264
+        ]
+      },
+      "head": {
+        "arithmetic": [
+          19,
+          17,
+          248046
+        ],
+        "geography": [
+          57590,
+          248046
+        ],
+        "retrieval": [
+          1354,
+          9269,
+          12,
+          18,
+          22,
+          20,
+          24,
+          248046
+        ],
+        "code": [
+          760,
+          1510,
+          2798,
+          52434,
+          709,
+          4523,
+          279,
+          1324,
+          314,
+          3470,
+          303,
+          264
+        ]
+      },
+      "passed": true
+    },
+    "TFP6": {
+      "checkpoint": "TensorFold/Qwen4-35B-A3B-TFQ-Micro-2.00bpw",
+      "revision": "4af0201b33ef8c7b49cba7675bf9d240553a2b5f",
+      "base": {
+        "arithmetic": [
+          19,
+          17,
+          248046
+        ],
+        "geography": [
+          57590,
+          248046
+        ],
+        "retrieval": [
+          1354,
+          9269,
+          12,
+          18,
+          22,
+          20,
+          24,
+          248046
+        ],
+        "code": [
+          550,
+          21134,
+          271,
+          760,
+          7258,
+          1510,
+          2798,
+          2477,
+          17,
+          11,
+          220,
+          18
+        ]
+      },
+      "head": {
+        "arithmetic": [
+          19,
+          17,
+          248046
+        ],
+        "geography": [
+          57590,
+          248046
+        ],
+        "retrieval": [
+          1354,
+          9269,
+          12,
+          18,
+          22,
+          20,
+          24,
+          248046
+        ],
+        "code": [
+          550,
+          21134,
+          271,
+          760,
+          7258,
+          1510,
+          2798,
+          2477,
+          17,
+          11,
+          220,
+          18
+        ]
+      },
+      "passed": true
+    }
+  },
+  "long_retrieval": [
+    {
+      "target": 132096,
+      "key": "SPRUCE-4162",
+      "reply": "SPRUCE-4162",
+      "prompt_tokens": 132096,
+      "exact_text": true,
+      "recovered": true,
+      "finish": "stop",
+      "seconds": 813.141,
+      "usage": {
+        "prompt_tokens": 132096,
+        "completion_tokens": 9,
+        "total_tokens": 132105,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "passed": true
+    },
+    {
+      "target": 1048064,
+      "status": "pending"
+    }
+  ]
+}
