@@ -274,6 +274,13 @@ pub const Affine4Kernels = struct {
     pub fn verify(a: *const Affine4Kernels, s: Stream, x: u64, xs: u64, weight: Affine4, out: u64, rows: usize) !void {
         if (rows == 0 or rows > a.verifyRows()) return error.WindowTooWide;
         if (rows <= max_rows) return a.decode(s, x, xs, weight, out, rows);
+        if (!a.pdl and a.split != null and splitK(weight.n, weight.k) > 1) {
+            var at: usize = 0;
+            while (at < rows) : (at += max_rows) {
+                try a.decode(s, x + at * weight.k * 2, xs + at * (weight.k / 64) * 4, weight, out + at * weight.n * 2, @min(max_rows, rows - at));
+            }
+            return;
+        }
         if (rows <= 32) return a.cluster32(s, x, xs, weight, out, rows);
         if (rows <= 64) return a.wide(a.verify64_fn, linear.verify64_smem, 64, s, x, xs, weight, out, rows);
         return a.wide(a.verify128_fn, linear.verify128_smem, 128, s, x, xs, weight, out, rows);

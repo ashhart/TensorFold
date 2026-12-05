@@ -15,7 +15,7 @@ pub fn statsEnabled() bool {
     return platform.environment.read(bool, "TF_QWEN_GRAPH_STATS", false) catch false;
 }
 
-const HoldKey = struct { streams: u8, narrow: bool, projection_role: u8, width_mask: u128 };
+const HoldKey = struct { streams: u8, narrow: bool, projection_role: u8, block: u8 = 0, width_mask: u128 };
 const Hold = struct { exec: graph.Exec, spanned: ?u64 };
 
 const Count = struct { captured: usize = 0, replayed: usize = 0, eager: usize = 0, key_miss: usize = 0, eviction: usize = 0, width_not_graphable: usize = 0 };
@@ -114,6 +114,9 @@ pub fn absorbRows(d: anytype, ctx: anytype, ring: u64, start: u64, rows: usize, 
         if (e.affine.pdl) {
             try d.projManySums(&.{ l.k, l.v }, d.thn, &.{ d.kabs, d.vabs }, rows, false);
             try e.run(d.fns.norm_rope, .{ rows * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, ropeArgs(d, l.k_norm, start));
+        } else if (e.affine.split != null and rows <= 16) {
+            try d.projManyAgain(&.{ l.k, l.v }, d.thn, &.{ d.kabs, d.vabs }, rows);
+            try e.run(d.fns.norm_rope, .{ rows * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, ropeArgs(d, l.k_norm, start));
         } else {
             try d.projAgain(l.k, d.thn, d.kabs, rows);
             try e.run(d.fns.norm_rope, .{ rows * c.kv_heads, 1, 1 }, .{ 32, 1, 1 }, ropeArgs(d, l.k_norm, start));
@@ -203,14 +206,14 @@ pub fn absorb(d: anytype, ctx: anytype, ring: u64, start: u64, rows: usize, rs: 
     try a.exec.launchOn(d.e.stream);
     return true;
 }
-/// The launches and captured host-copy destinations vary with every stream's width class.
-fn holdKey(streams: usize, contexts: anytype, narrow: bool, projection_role: u8) !HoldKey {
+/// The launches and captured host-copy destinations vary with every stream's width class and active block.
+fn holdKey(streams: usize, contexts: anytype, narrow: bool, projection_role: u8, block: usize) !HoldKey {
     if (streams != contexts.len or streams > 128) return error.BadDraftGraph;
     var width_mask: u128 = 0;
     for (contexts, 0..) |ctx, i| {
         if (ctx.wide) width_mask |= @as(u128, 1) << @intCast(i);
     }
-    return .{ .streams = @intCast(streams), .narrow = narrow, .projection_role = projection_role, .width_mask = width_mask };
+    return .{ .streams = @intCast(streams), .narrow = narrow, .projection_role = projection_role, .block = @intCast(block), .width_mask = width_mask };
 }
 
 /// Eight resident variants per stream count bound graph memory; a ninth evicts one.
@@ -231,11 +234,12 @@ fn boundHolds(g: *Graphs, streams: u8) ?HoldKey {
 
 /// A hold frame's kernels from their graph, keyed by what changes them; returns the packed logits when spanned.
 pub fn hold(d: anytype, streams: usize, contexts: anytype, narrow: bool, comptime body: anytype) !?u64 {
+    const blk = if (@hasDecl(@TypeOf(d.*), "activeBlock")) d.activeBlock() else d.c.block;
     if (!live(d)) {
-        if (d.graphs.stats.on) try d.graphs.stats.note(d.gpa, try holdKey(streams, contexts, narrow, @backingInt(d.projection_role)), "eager");
+        if (d.graphs.stats.on) try d.graphs.stats.note(d.gpa, try holdKey(streams, contexts, narrow, @backingInt(d.projection_role), blk), "eager");
         return body(d, streams, contexts);
     }
-    const key = try holdKey(streams, contexts, narrow, @backingInt(d.projection_role));
+    const key = try holdKey(streams, contexts, narrow, @backingInt(d.projection_role), blk);
     if (d.graphs.holds.get(key)) |h| {
         try d.graphs.stats.note(d.gpa, key, "replayed");
         try h.exec.launchOn(d.e.stream);

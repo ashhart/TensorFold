@@ -109,6 +109,15 @@ pub fn DraftOf(comptime E: type) type {
     graphs: graphs.Graphs = .{},
     /// The target verifies chains alone (a host that takes no tree windows sets it).
     chains: bool = false,
+    /// FR-Spec / VocabTrim draft-only lm_head first-span width (multiple of 128, <= 98304) and miss-rate widening.
+    shortlist_n: usize = 98304,
+    shortlist_rate: bool = false,
+    /// Causal block truncation (active_block in {4, 8} when causal and max_depth <= 3).
+    causal_trim: bool = false,
+    active_block: usize = 0,
+    pub fn activeBlock(d: *const Self) usize {
+        return if (d.active_block != 0) d.active_block else d.c.block;
+    }
     pub const TapRows = @import("cuda_draft.zig").TapRows;
     /// all: every stream is a pool lane (TF_QWEN_KV_PAGES_ALL), so the drafter keeps no ring of its own.
     pub const RingOf = struct { ctx: *anyopaque, ring: *const fn (*anyopaque, *Stream) ?u64, all: bool = false };
@@ -308,6 +317,10 @@ pub fn DraftOf(comptime E: type) type {
         return d.projManyInner(ls, x, outs, rows, sums, false);
     }
 
+    pub fn projManyAgain(d: *Self, ls: []const cuda.qlinear.Affine4, x: u64, outs: []const u64, rows: usize) !void {
+        return d.projManyInner(ls, x, outs, rows, false, true);
+    }
+
     fn projManyInner(d: *Self, ls: []const cuda.qlinear.Affine4, x: u64, outs: []const u64, rows: usize, sums: bool, segmented: bool) !void {
         const e = d.e;
         if (ls.len == 0 or ls.len != outs.len) return error.UnexpectedTensor;
@@ -394,17 +407,18 @@ pub fn DraftOf(comptime E: type) type {
     }
 
     pub fn selectHold(d: *Self, ctx: *Ctx, it: dr.Hold) !void {
-        const rows = d.c.block - 1;
+        const blk = d.activeBlock();
+        const rows = blk - 1;
         ctx.grown = 0;
         // a sampled hold's candidates ranked as its target draw ranks them (its seed, each draft's position)
         d.drawn = .{ .sampling = it.sampling, .position = it.position };
         defer d.drawn = .{};
         if (it.lanes) |shape| return d.selectLanes(ctx, it.pending, rows, shape);
-        const limit = if (d.c.block == 16) d.tree_nodes else 0;
+        const limit = if (blk == 16) d.tree_nodes else 0;
         if (limit > 0) {
             // the whole budget whenever drafts are asked: the block's forward costs the same at any depth
             const n = if (it.depth == 0) 0 else limit;
-            const capture: ?*tree.GrowTrace = if (d.trace == null or d.trace.?.captures.len == 0) null else &d.trace.?.captures[ctx.trace_base / (d.c.block - 1)];
+            const capture: ?*tree.GrowTrace = if (d.trace == null or d.trace.?.captures.len == 0) null else &d.trace.?.captures[ctx.trace_base / (blk - 1)];
             ctx.grown = tree.growTraced(d.candidates(rows), it.pending, rows, n, &ctx.held, &ctx.parents, &ctx.own, capture);
             ctx.held_n = ctx.grown;
         } else {
@@ -465,7 +479,7 @@ pub fn DraftOf(comptime E: type) type {
         var contexts: [frame.max_streams]*Ctx = undefined;
         for (items, contexts[0..items.len]) |it, *ctx| {
             ctx.* = d.streams.get(it.stream) orelse return error.UnknownStream;
-            frame.scan(ctx.*, it.tokens);
+            frame.scanFor(ctx.*, it.tokens, d.shortlist_n, d.shortlist_rate);
         }
         // a hold lands whole or not at all: any failed frame clears every context's drafts
         errdefer frame.clearDrafts(contexts[0..items.len]);

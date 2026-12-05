@@ -203,8 +203,24 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
     drafter.target_taps = ring_rows * drafter.c.n_taps * wt.dims * 2;
     const thor = try attribute(d, .compute_capability_major) == 11 and try attribute(d, .compute_capability_minor) == 0;
     if (thor and drafter.c.kind == .dflash2) {
-        if (@import("sys").environment.rawText("TF_DFLASH_GRAPH") == null) drafter.graphs.on = true;
-        if (@import("sys").environment.rawText("TF_Q35_DFLASH_ABSORB_BATCH") == null) drafter.absorb_batch = true;
+        const env = @import("sys").environment;
+        if (env.rawText("TF_DFLASH_GRAPH") == null) drafter.graphs.on = true;
+        if (env.rawText("TF_Q35_DFLASH_ABSORB_BATCH") == null) drafter.absorb_batch = true;
+        const wide_v = if (std.c.getenv("TF_THOR_DFLASH_WIDE_VERIFY")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        host.affine.wide_verify = wide_v;
+        const ctrim = if (std.c.getenv("TF_THOR_DFLASH_CAUSAL_TRIM")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        drafter.causal_trim = ctrim and drafter.c.causal;
+        const sl_raw = std.c.getenv("TF_THOR_DFLASH_VOCAB_SHORTLIST");
+        const sl_val: usize = if (sl_raw) |v| (std.fmt.parseInt(usize, std.mem.span(v), 10) catch 98304) else 98304;
+        if (sl_val == 0) {
+            drafter.shortlist_n = 98304;
+            drafter.shortlist_rate = false;
+        } else {
+            const clamped = @min(@max((sl_val / 128) * 128, 16384), 98304);
+            drafter.shortlist_n = clamped;
+            drafter.shortlist_rate = true;
+        }
+        std.log.info("flashnext(thor): DFlash2 shortlist={d} (rate={}), causal_trim={}, wide_verify={}, graphs={}, absorb_batch={}", .{ drafter.shortlist_n, drafter.shortlist_rate, drafter.causal_trim, host.affine.wide_verify, drafter.graphs.on, drafter.absorb_batch });
     }
     const held = try gpa.create(Held);
     held.* = .{ .gpa = gpa, .host = host, .draft = drafter };

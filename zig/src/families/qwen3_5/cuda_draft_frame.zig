@@ -30,8 +30,20 @@ pub fn stagedLen(rank: usize) usize {
 pub fn segments(st: []u8) []Segment {
     return @alignCast(std.mem.bytesAsSlice(Segment, st[segments_at..words_at]));
 }
+pub fn blockOf(d: anytype) usize {
+    return if (@hasField(@TypeOf(d.*), "active_block") and d.active_block != 0) d.active_block else d.c.block;
+}
+pub fn shortlistOf(d: anytype) usize {
+    return if (@hasField(@TypeOf(d.*), "shortlist_n")) d.shortlist_n else spans[0][1];
+}
+pub fn spanWidthFor(first_n: usize) usize {
+    return first_n + (spans[1][1] - spans[1][0]);
+}
 pub fn stage(c: draft.Config, items: []const dr.Hold, contexts: []const *draft.Ctx, st: []u8) !void {
-    if (items.len == 0 or items.len > max_streams or contexts.len != items.len or (c.block != 8 and c.block != 16) or st.len < try stagedBytes(c.rank) or @intFromPtr(st.ptr) % 8 != 0) return error.BadDraftFrame;
+    return stageBlock(c, c.block, items, contexts, st);
+}
+pub fn stageBlock(c: draft.Config, blk: usize, items: []const dr.Hold, contexts: []const *draft.Ctx, st: []u8) !void {
+    if (items.len == 0 or items.len > max_streams or contexts.len != items.len or (c.block != 8 and c.block != 16) or blk < 2 or blk > c.block or st.len < try stagedBytes(c.rank) or @intFromPtr(st.ptr) % 8 != 0) return error.BadDraftFrame;
     for (items, contexts, 0..) |it, ctx, index| {
         if (it.position == 0 or it.position > std.math.maxInt(i64) - c.block or ctx.end != it.position - 1 or ctx.begin > ctx.end) return error.DraftContextBehind;
         // a chain drafts a row a depth; a grown tree's depth is its node budget (tree.nodes(), up to the window)
@@ -45,11 +57,11 @@ pub fn stage(c: draft.Config, items: []const dr.Hold, contexts: []const *draft.C
             }
         }
     }
-    const ids = std.mem.bytesAsSlice(u32, st[0 .. c.block * items.len * 4]);
+    const ids = std.mem.bytesAsSlice(u32, st[0 .. blk * items.len * 4]);
     const sg = segments(st);
     for (items, contexts, 0..) |it, ctx, i| {
-        ids[i * c.block] = it.pending;
-        @memset(ids[i * c.block + 1 ..][0 .. c.block - 1], c.mask);
+        ids[i * blk] = it.pending;
+        @memset(ids[i * blk + 1 ..][0 .. blk - 1], c.mask);
         sg[i] = .{ .ring = ctx.ring.ptr, .begin = @intCast(ctx.begin), .position = @intCast(ctx.end) };
     }
 }
@@ -59,23 +71,24 @@ fn launch(d: anytype, f: cuda.Function, comptime s: sig.Sig, grid: [3]usize, blo
     return d.e.run(f, grid, block, args);
 }
 fn conv(d: anytype, x: u64, base: u64, res: u64, out: u64, rows: usize, branch: c_int) !void {
-    try d.e.run(d.fns.dyn_conv_batch, .{ rows, (d.c.hidden + 255) / 256, 1 }, .{ 256, 1, 1 }, .{ x, d.dyn, base, res, out, @as(c_int, @intCast(d.c.hidden)), @as(c_int, @intCast(d.c.group)), branch, @as(c_int, @intCast(d.c.block)) });
+    try d.e.run(d.fns.dyn_conv_batch, .{ rows, (d.c.hidden + 255) / 256, 1 }, .{ 256, 1, 1 }, .{ x, d.dyn, base, res, out, @as(c_int, @intCast(d.c.hidden)), @as(c_int, @intCast(d.c.group)), branch, @as(c_int, @intCast(blockOf(d))) });
 }
 pub fn rope(d: anytype, x: u64, w: u64, out: u64, rows: usize, heads: usize) !void {
-    try d.e.run(d.fns.norm_rope_batch, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * 128)), d.segments, @as(c_int, @intCast(d.c.block)), d.c.eps, d.c.theta });
+    try d.e.run(d.fns.norm_rope_batch, .{ rows * heads, 1, 1 }, .{ 32, 1, 1 }, .{ x, w, out, @as(c_int, @intCast(heads)), @as(c_int, @intCast(heads * 128)), d.segments, @as(c_int, @intCast(blockOf(d))), d.c.eps, d.c.theta });
 }
 pub fn attention(d: anytype, rows: usize, layer: usize) !void {
     const c = d.c;
     // causal: DSpine's block rows see the rows up to their own; DFlash2's see the whole block
-    const partial = .{ d.q, d.kb, d.vb, d.segments, @as(c_int, @intCast(c.block)), @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.ringRows())), @as(c_int, @intCast(c.window)), @as(c_int, @intCast(layer)), @as(c_int, @intCast(c.chunks())), @as(c_int, @intFromBool(c.kind == .dspine or (@hasField(@TypeOf(c), "causal") and c.causal))), d.pm, d.pl, d.po };
+    const partial = .{ d.q, d.kb, d.vb, d.segments, @as(c_int, @intCast(blockOf(d))), @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.kv_heads)), @as(c_int, @intCast(c.ringRows())), @as(c_int, @intCast(c.window)), @as(c_int, @intCast(layer)), @as(c_int, @intCast(c.chunks())), @as(c_int, @intFromBool(c.kind == .dspine or (@hasField(@TypeOf(c), "causal") and c.causal))), d.pm, d.pl, d.po };
     try launch(d, d.fns.attn_partial, sig.draft_partial, .{ rows, c.heads, c.chunks() }, .{ 128, 1, 1 }, partial);
     const merge = .{ d.pm, d.pl, d.po, @as(c_int, @intCast(c.heads)), @as(c_int, @intCast(c.chunks())), d.att };
     try launch(d, d.fns.attn_merge, sig.draft_merge, .{ rows, c.heads, 1 }, .{ 32, 1, 1 }, merge);
 }
 pub fn publish(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
     defer d.selection_base = 0;
+    const per = blockOf(d) - 1;
     for (items, contexts, 0..) |it, ctx, i| {
-        d.selection_base = i * (d.c.block - 1);
+        d.selection_base = i * per;
         try d.selectHold(ctx, it);
     }
 }
@@ -128,9 +141,22 @@ pub fn traceSave(d: anytype, t: anytype, items: []const dr.Hold, contexts: []con
 pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
     const c = d.c;
     const e = d.e;
-    const B = items.len * c.block;
+    // Causal DFlash2: row r attends only to 0..r, so frames with max_depth <= 3 need only a 4-row block.
+    const saved_block = d.active_block;
+    defer d.active_block = saved_block;
+    if (d.causal_trim and c.kind == .dflash2 and c.causal and c.block == 8) {
+        var max_depth: usize = 0;
+        var has_lanes = false;
+        for (items) |it| {
+            if (it.lanes != null) has_lanes = true;
+            max_depth = @max(max_depth, it.depth);
+        }
+        d.active_block = if (!has_lanes and max_depth <= 3) 4 else 8;
+    }
+    const blk = blockOf(d);
+    const B = items.len * blk;
     const st = d.staged.bytes;
-    try stage(c, items, contexts, st);
+    try stageBlock(c, blk, items, contexts, st);
     for (contexts) |ctx| {
         ctx.held_n = 0;
         ctx.grown = 0;
@@ -138,17 +164,18 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
     errdefer cuda.completion.drain(e.d, e.stream, "a failed DFlash frame did not drain before its pinned staging was reused");
     try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(d.ids, st.ptr, B * 4, e.stream.handle), "cuMemcpyHtoDAsync");
     try e.d.check(e.d.api.cuMemcpyHtoDAsync_v2(d.segments, st.ptr + segments_at, items.len * @sizeOf(Segment), e.stream.handle), "cuMemcpyHtoDAsync");
-    const rows = items.len * (c.block - 1);
+    const rows = items.len * (blk - 1);
     const mixed = mixedHeadPath(d, contexts);
     const spanned = try draft.graphs.hold(d, items.len, contexts, narrow(contexts), kernels);
     if (!mixed) try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + words_at, d.words, rows * lp_words * 4, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + hp_at, d.hp, rows * c.rank * 2, e.stream.handle), "cuMemcpyDtoHAsync");
     try e.stream.synchronize();
+    const first_n = shortlistOf(d);
     if (spanned != null or mixed) for (contexts, 0..) |ctx, i| if (spanned != null or !ctx.wide) {
-        for (0..c.block - 1) |r| {
-            const row = i * (c.block - 1) + r;
+        for (0..blk - 1) |r| {
+            const row = i * (blk - 1) + r;
             const w = std.mem.bytesAsSlice(u32, st[words_at + row * lp_words * 4 ..][0 .. lp_words * 4]);
-            for (w[2..][0..c.topk]) |*id| id.* = columnId(id.*);
+            for (w[2..][0..c.topk]) |*id| id.* = columnIdFor(id.*, first_n);
         }
     };
     try publish(d, items, contexts);
@@ -158,7 +185,8 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
 fn kernels(d: anytype, streams: usize, contexts: []const *draft.Ctx) !?u64 {
     const c = d.c;
     const e = d.e;
-    const B = streams * c.block;
+    const blk = blockOf(d);
+    const B = streams * blk;
     try e.embed(d.ids, d.h, B, 0);
     for (d.w.layers, 0..) |l, i| {
         try d.norm(d.h, l.input_norm, d.x, B);
@@ -173,24 +201,25 @@ fn kernels(d: anytype, streams: usize, contexts: []const *draft.Ctx) !?u64 {
         try d.norm(d.h2, l.post_norm, d.x, B);
         try d.projAgain(l.mlp_conv, d.x, d.dyn, B);
         try conv(d, d.x, l.mlp_base, 0, d.xin, B, 0);
-        try d.projManySums(&.{ l.gate, l.up }, d.xin, &.{ d.gate, d.up }, B, true);
+        try d.projMany(&.{ l.gate, l.up }, d.xin, &.{ d.gate, d.up }, B);
         try e.run(e.fns.mlp_act, .{ (B * c.intermediate + 1023) / 1024, 1, 1 }, .{ 256, 1, 1 }, .{ d.gate, d.up, d.act, @as(c_longlong, @intCast(B * c.intermediate)), @as(u64, 0), @as(c_int, @intCast(c.intermediate)), d.xs });
         try d.projAgain(l.down, d.act, d.o, B);
         try conv(d, d.o, l.mlp_base, d.h2, d.h, B, 1);
     }
-    const rows = streams * (c.block - 1);
+    const rows = streams * (blk - 1);
     var masked = d.h + c.hidden * 2;
     if (streams > 1) {
-        try e.run(d.fns.mask_rows, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ d.h, d.h2, @as(c_int, @intCast(c.hidden)), @as(c_int, @intCast(c.block)) });
+        try e.run(d.fns.mask_rows, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ d.h, d.h2, @as(c_int, @intCast(c.hidden)), @as(c_int, @intCast(blk)) });
         masked = d.h2;
     }
     try d.norm(masked, d.w.final_norm, d.x, rows);
     const mixed = mixedHeadPath(d, contexts);
-    const spanned = if (mixed) blk: {
+    const spanned = if (mixed) blk_m: {
         try mixedHead(d, contexts, d.staged.bytes);
-        break :blk null;
+        break :blk_m null;
     } else try logitsOf(d, contexts, d.x, d.logits, rows);
-    if (!mixed) try e.draws.topkRows(e.stream, spanned orelse d.logits, if (spanned != null) span_width else c.vocab, @intCast(c.topk), d.parts, d.words, rows);
+    const sp_w = spanWidthFor(shortlistOf(d));
+    if (!mixed) try e.draws.topkRows(e.stream, spanned orelse d.logits, if (spanned != null) sp_w else c.vocab, @intCast(c.topk), d.parts, d.words, rows);
     try d.proj(d.w.selector, d.x, d.hp, rows);
     return spanned;
 }
@@ -242,9 +271,10 @@ pub fn rebuildProjectionSums(d: anytype, x: u64, rows: usize) !void {
 pub fn mixedHead(d: anytype, contexts: []const *draft.Ctx, st: []u8) !void {
     const e = d.e;
     const c = d.c;
-    const per = c.block - 1;
+    const per = blockOf(d) - 1;
     const input_bytes = per * c.hidden * 2;
     const word_bytes = per * lp_words * 4;
+    const sp_w = spanWidthFor(shortlistOf(d));
     for ([_]bool{ false, true }) |wide| {
         var indices: [max_streams]usize = undefined;
         const group = headGroup(contexts, wide, &indices);
@@ -252,7 +282,7 @@ pub fn mixedHead(d: anytype, contexts: []const *draft.Ctx, st: []u8) !void {
         const rows = group.len * per;
         try rebuildProjectionSums(d, d.h2, rows);
         const spanned = if (wide) try full(d, d.h2, d.logits, rows) else try head(d, d.h2, d.logits, rows);
-        try e.draws.topkRows(e.stream, spanned orelse d.logits, if (spanned != null) span_width else c.vocab, @intCast(c.topk), d.parts, d.words, rows);
+        try e.draws.topkRows(e.stream, spanned orelse d.logits, if (spanned != null) sp_w else c.vocab, @intCast(c.topk), d.parts, d.words, rows);
         for (group, 0..) |i, at| try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(st.ptr + words_at + i * word_bytes, d.words + at * word_bytes, word_bytes, e.stream.handle), "cuMemcpyDtoHAsync");
     }
 }
@@ -389,11 +419,29 @@ test "DFlash mixed EXL3 head projects both spans and restores reversed stream or
 
 /// A lane stream's prompt and reply tokens since the last scan: one outside the spans marks the stream wide.
 pub fn scan(ctx: *draft.Ctx, toks: []const u32) void {
-    if (!ctx.wide) for (toks[@min(ctx.scanned, toks.len)..]) |t| if (t >= spans[0][1] and t < spans[1][0]) {
-        ctx.wide = true;
-        break;
-    };
-    ctx.scanned = toks.len;
+    scanFor(ctx, toks, spans[0][1], false);
+}
+
+/// FR-Spec/VocabTrim scan: strict 1-token widen when !rate_mode, else widen only when >=12.5% (and >=16 tokens) fall outside.
+pub fn scanFor(ctx: *draft.Ctx, toks: []const u32, first_n: usize, rate_mode: bool) void {
+    if (!ctx.wide) {
+        const start = @min(ctx.scanned, toks.len);
+        for (toks[start..]) |t| {
+            if (t >= first_n and t < spans[1][0]) {
+                if (!rate_mode) {
+                    ctx.wide = true;
+                    break;
+                }
+                ctx.seen_outside += 1;
+            }
+        }
+        ctx.scanned = toks.len;
+        if (rate_mode and ctx.scanned >= 16 and ctx.seen_outside * 8 >= ctx.scanned) {
+            ctx.wide = true;
+        }
+    } else {
+        ctx.scanned = toks.len;
+    }
 }
 
 /// The rows' draft logits of x into `logits`: over the spans when every stream keeps to them (the packed rows).
@@ -403,7 +451,11 @@ pub fn logitsOf(d: anytype, contexts: []const *draft.Ctx, x: u64, logits: u64, r
 
 /// A top-k column's token id: past the first span, the tail's.
 pub fn columnId(column: u32) u32 {
-    return if (column >= spans[0][1]) column + @as(u32, @intCast(spans[1][0] - spans[0][1])) else column;
+    return columnIdFor(column, spans[0][1]);
+}
+
+pub fn columnIdFor(column: u32, first_n: usize) u32 {
+    return if (column >= first_n) column + @as(u32, @intCast(spans[1][0] - first_n)) else column;
 }
 
 /// The column split and id shift a kernel maps spanned columns with (0: the whole head, ids are columns).
@@ -433,45 +485,47 @@ pub fn x3Views(q: cuda.exl3.Weight) !struct { first: cuda.exl3.Weight, tail: cud
 /// The rows' draft logits over the spans' columns, packed in d.logits after the two projections (null: not this head).
 fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
     const e = d.e;
+    const first_n = shortlistOf(d);
+    const sp_w = spanWidthFor(first_n);
     // the head's first span and the whole tiles holding its tail span, as views of the stored matrix
     const first: layers.Proj, const tail: layers.Proj, const tail_at: usize = switch (e.head) {
         .a4 => |q| blk: {
-            if (q.n != spans[1][1] or q.k % 64 != 0) return full(d, x, logits, rows);
+            if (q.n != spans[1][1] or q.k % 64 != 0 or first_n > spans[0][1] or first_n % 64 != 0) return full(d, x, logits, rows);
             break :blk .{
-                .{ .a4 = .{ .w = q.w, .s = q.s, .b = q.b, .n = spans[0][1], .k = q.k, .npad = q.npad } },
+                .{ .a4 = .{ .w = q.w, .s = q.s, .b = q.b, .n = first_n, .k = q.k, .npad = q.npad } },
                 .{ .a4 = .{ .w = q.w + tail_tile * q.k / 2, .s = q.s + tail_tile * 2, .b = q.b + tail_tile * 2, .n = q.n - tail_tile, .k = q.k, .npad = q.npad } },
                 tail_tile,
             };
         },
         .x3 => |q| blk: {
-            if (q.n != spans[1][1] or q.k % 128 != 0) return full(d, x, logits, rows);
+            if (q.n != spans[1][1] or q.k % 128 != 0 or first_n != spans[0][1]) return full(d, x, logits, rows);
             const v = try x3Views(q);
             break :blk .{ .{ .x3 = v.first }, .{ .x3 = v.tail }, x3_tail_at };
         },
         .ql => |w| blk: {
-            if (!ql_span.enabled()) return full(d, x, logits, rows);
-            const v = ql_span.views(w, spans[0][1], tail_tile, spans[1][1]) orelse return full(d, x, logits, rows);
+            if (!ql_span.enabled() or first_n > spans[0][1]) return full(d, x, logits, rows);
+            const v = ql_span.views(w, first_n, tail_tile, spans[1][1]) orelse return full(d, x, logits, rows);
             break :blk .{ .{ .ql = v.first }, .{ .ql = v.tail }, tail_tile };
         },
         .tfq3 => |q| blk: {
-            if (q.n != spans[1][1] or q.k % 128 != 0) return full(d, x, logits, rows);
+            if (q.n != spans[1][1] or q.k % 128 != 0 or first_n > spans[0][1] or first_n % 128 != 0) return full(d, x, logits, rows);
             const tfq3_tail_at: u32 = @intCast(spans[1][0] / 128 * 128);
-            const first_w = q.sliceRows(0, @intCast(spans[0][1])) catch return full(d, x, logits, rows);
+            const first_w = q.sliceRows(0, @intCast(first_n)) catch return full(d, x, logits, rows);
             const tail_w = q.sliceRows(tfq3_tail_at, @intCast(spans[1][1] - tfq3_tail_at)) catch return full(d, x, logits, rows);
             break :blk .{ .{ .tfq3 = first_w }, .{ .tfq3 = tail_w }, tfq3_tail_at };
         },
         .tfq5 => |q| blk: {
-            if (q.n != spans[1][1] or q.k % 128 != 0) return full(d, x, logits, rows);
+            if (q.n != spans[1][1] or q.k % 128 != 0 or first_n > spans[0][1] or first_n % 128 != 0) return full(d, x, logits, rows);
             const tfq5_tail_at: u32 = @intCast(spans[1][0] / 128 * 128);
-            const first_w = q.sliceRows(0, @intCast(spans[0][1])) catch return full(d, x, logits, rows);
+            const first_w = q.sliceRows(0, @intCast(first_n)) catch return full(d, x, logits, rows);
             const tail_w = q.sliceRows(tfq5_tail_at, @intCast(spans[1][1] - tfq5_tail_at)) catch return full(d, x, logits, rows);
             break :blk .{ .{ .tfq5 = first_w }, .{ .tfq5 = tail_w }, tfq5_tail_at };
         },
         .an, .bf => return full(d, x, logits, rows),
     };
     const tail_n = spans[1][1] - tail_at;
-    const a = logits; // rows x 98,304, then rows x the tail's columns, then the packed rows x 98,592
-    const b = a + rows * spans[0][1] * 2;
+    const a = logits; // rows x first_n, then rows x the tail's columns, then the packed rows x sp_w
+    const b = a + rows * first_n * 2;
     const out = b + rows * tail_n * 2;
     if (e.affine.pdl and first == .a4 and tail == .a4) {
         try e.projManySums(&.{ first, tail }, x, d.xs, &.{ a, b }, rows, false, 0);
@@ -481,8 +535,8 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
     }
     const skip = spans[1][0] - tail_at;
     const copies = [2]cuda.abi.Memcpy2D{
-        .{ .src = a, .src_pitch = spans[0][1] * 2, .dst = out, .dst_pitch = span_width * 2, .width = spans[0][1] * 2, .height = rows },
-        .{ .src = b + skip * 2, .src_pitch = tail_n * 2, .dst = out + spans[0][1] * 2, .dst_pitch = span_width * 2, .width = (tail_n - skip) * 2, .height = rows },
+        .{ .src = a, .src_pitch = first_n * 2, .dst = out, .dst_pitch = sp_w * 2, .width = first_n * 2, .height = rows },
+        .{ .src = b + skip * 2, .src_pitch = tail_n * 2, .dst = out + first_n * 2, .dst_pitch = sp_w * 2, .width = (tail_n - skip) * 2, .height = rows },
     };
     for (&copies) |*m| try e.d.check(e.d.api.cuMemcpy2DAsync_v2(m, e.stream.handle), "cuMemcpy2DAsync");
     return out;
