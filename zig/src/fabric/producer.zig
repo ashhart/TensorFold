@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 
 /// One request's exported pages; `sources[i]` holds `layers[i]`'s rows.
 pub const Export = struct {
+    backend: ?manifest.Backend = null,
     handoff: [16]u8,
     tokens: []const u32,
     first_token: u64,
@@ -24,7 +25,7 @@ pub const Export = struct {
     }
 
     pub fn toManifest(e: *const Export, model: []const u8, tp_rank: u64, tp_size: u64) manifest.Manifest {
-        return .{ .protocol = e.protocol(), .handoff = e.handoff, .model = model, .prompt_tokens = e.tokens.len, .first_token = e.first_token, .token_sha256 = wire.tokenSha256(e.tokens), .block_size = e.tokens_per_row, .tp_rank = tp_rank, .tp_size = tp_size, .layers = e.layers, .frames = e.frames.len };
+        return .{ .backend = e.backend, .protocol = e.protocol(), .handoff = e.handoff, .model = model, .prompt_tokens = e.tokens.len, .first_token = e.first_token, .token_sha256 = wire.tokenSha256(e.tokens), .block_size = e.tokens_per_row, .tp_rank = tp_rank, .tp_size = tp_size, .layers = e.layers, .frames = e.frames.len };
     }
 };
 
