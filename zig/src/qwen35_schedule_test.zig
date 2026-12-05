@@ -17,7 +17,7 @@ const Fixture = struct {
 
     fn init(f: *Fixture) !void {
         const device: mtl.Device = .{ .allocations = &f.allocations };
-        f.model = .{ .gpa = a, .device = device, .queue = .{ .recorder = &f.recorder }, .config = undefined, .checkpoint = undefined, .kernels = undefined, .weights = undefined };
+        f.model = .{ .gpa = a, .device = device, .queue = .{ .recorder = &f.recorder }, .fence = .{}, .config = undefined, .checkpoint = undefined, .kernels = undefined, .weights = undefined };
         f.model.kernels = try family.kernels.load(device);
         f.model.weights.embedding = try f.linear(c.vocab, c.hidden);
         f.model.weights.separate_head = null;
@@ -124,9 +124,14 @@ test "Qwen Metal schedule: fused concurrent launches, serial opt-out, piecewise 
     const picks = [_]bool{ true, false };
 
     reset(&f, &caches, null);
+    // the second stream's last row: its state is what that stream's cache must hold after the pass
+    @memset(s.snapshots[0].?.recurrence.contents()[4 * st.delta_bytes ..][0..st.delta_bytes], 7);
     try fwd.run(&f.model, &s, &segments, &ids, true, .all, true, &picks);
     if (f.recorder.bad_event) |bad| std.debug.print("first hazard: {s} -> {s}\n", .{ f.recorder.events[f.recorder.bad_previous].name, f.recorder.events[bad].name });
     try std.testing.expectEqual(@as(usize, 0), f.recorder.unsafe);
+    // each delta layer's recurrence and conv window, for both streams, copied on the GPU after the fenced kernels
+    try std.testing.expectEqual(2 * 2 * (c.layers - st.attention_layers), count(&f, "blit_copy"));
+    try std.testing.expect(std.mem.allEqual(u8, caches[1].blocks[0].delta.recurrence.contents()[0..st.delta_bytes], 7));
     try std.testing.expect(f.recorder.concurrent);
     try std.testing.expectEqual(@as(usize, 2), caches[0].len);
     try std.testing.expectEqual(@as(usize, 3), caches[1].len);
@@ -158,6 +163,12 @@ test "Qwen Metal schedule: fused concurrent launches, serial opt-out, piecewise 
     reset(&f, &caches, missing);
     try fwd.run(&f.model, &s, &segments, &ids, true, .all, true, &picks);
     try std.testing.expect(f.recorder.unsafe > 0);
+
+    reset(&f, &caches, null);
+    f.recorder.drop_fence = true; // planted: the state copies no longer wait for the kernels
+    defer f.recorder.drop_fence = false;
+    try fwd.run(&f.model, &s, &segments, &ids, true, .all, true, &picks);
+    try std.testing.expectEqual(2 * 2 * (c.layers - st.attention_layers), f.recorder.unsafe);
 }
 
 test "Qwen greedy: the switch, sampling, logprobs and grammar keep host selection" {

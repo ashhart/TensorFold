@@ -236,6 +236,11 @@ pub const BlitEncoder = struct {
         objc.msg(void, self.id, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", .{ from.id, from_offset, to.id, to_offset, size });
     }
 
+    pub fn waitForFence(self: BlitEncoder, fence: Id) void {
+        if (self.slot() != null) return metal4.waitForFence(self.id, fence);
+        objc.msg(void, self.id, "waitForFence:", .{fence});
+    }
+
     pub fn fill(self: BlitEncoder, buffer: Buffer, offset: usize, size: usize, value: u8) void {
         // A single large fill can silently leave bytes above 4 GiB untouched on Apple GPUs.
         var remaining: types.Range = .{ .location = offset, .length = size };

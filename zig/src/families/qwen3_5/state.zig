@@ -105,15 +105,21 @@ pub const Cache = struct {
         self.memory.deinit();
     }
 
-    pub fn commit(self: *Cache, scratch: *const Scratch, base: usize, rows: usize, record: bool) void {
+    /// The pass's last row of each delta layer into this stream's state, copied on the GPU after the pass's kernels.
+    pub fn publish(self: *const Cache, scratch: *const Scratch, bl: mtl.BlitEncoder, base: usize, rows: usize, record: bool) void {
         for (&self.blocks, scratch.snapshots) |*b, snapshot| {
             if (b.* == .delta) {
                 const d = b.delta;
+                // a recurrence a row only when recorded, else just the last at slot 0; a conv window every row
                 const saved = if (record) base + rows - 1 else 0;
-                @memcpy(d.recurrence.contents()[0..delta_bytes], (snapshot.?.recurrence.contents() + saved * delta_bytes)[0..delta_bytes]);
-                @memcpy(d.conv.contents()[0..conv_bytes], (snapshot.?.conv.contents() + (base + rows - 1) * conv_bytes)[0..conv_bytes]);
+                bl.copy(snapshot.?.recurrence, saved * delta_bytes, d.recurrence, 0, delta_bytes);
+                bl.copy(snapshot.?.conv, (base + rows - 1) * conv_bytes, d.conv, 0, conv_bytes);
             }
         }
+    }
+
+    /// After the pass whose `publish` ran: the length, and the rows `keep` may still choose among.
+    pub fn commit(self: *Cache, base: usize, rows: usize, record: bool) void {
         if (record) self.last = .{ .start = self.len, .base = base, .rows = rows } else self.last = null;
         self.len += rows;
     }
