@@ -9,6 +9,7 @@
 #include "common/glue_math.cuh"
 #include "common/qmm_frag.cuh"
 #include "common/router_mma.cuh"
+#include "route_topk_exceptional.cuh"
 
 using namespace tf_glue;
 
@@ -295,35 +296,42 @@ extern "C" __global__ void __launch_bounds__(NT) tf_route_topk_warp(const float*
     const int r = blockIdx.x * (NT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (r >= M) return;  // (warp-uniform)
     const float* row = L + static_cast<long long>(r) * NL;
+    bool exceptional = false;
     unsigned kv[WV];  // 0: no expert or taken (below every float's key)
 #pragma unroll
     for (int j = 0; j < WV; ++j) {
         const int i = lane + 32 * j;
-        kv[j] = i < NE ? order_key(row[i]) : 0u;
+        const float v = i < NE ? row[i] : 0.0f;
+        exceptional |= i < NE && topk_nonfinite(v);
+        kv[j] = i < NE ? order_key(v) : 0u;
     }
     float top = 0.0f, mv = 0.0f;
     int pick = 0;
-    for (int k = 0; k < TOPK; ++k) {
-        unsigned bk = 0u;
-        int bj = 0;
+    if (__any_sync(0xffffffffu, exceptional)) {
+        topk_exceptional(row, NE, TOPK, lane, top, mv, pick);
+    } else {
+        for (int k = 0; k < TOPK; ++k) {
+            unsigned bk = 0u;
+            int bj = 0;
 #pragma unroll
-        for (int j = 0; j < WV; ++j)  // ascending ids: the first of equal keys stays
-            if (kv[j] > bk) {
-                bk = kv[j];
-                bj = j;
+            for (int j = 0; j < WV; ++j)  // ascending ids: the first of equal keys stays
+                if (kv[j] > bk) {
+                    bk = kv[j];
+                    bj = j;
+                }
+            const int bi = bk != 0u ? lane + 32 * bj : 0x7fffffff;
+            // the warp's largest key, the lower id on ties (block_best's rule within a warp)
+            const unsigned most = __reduce_max_sync(0xffffffffu, bk);
+            const int wi = static_cast<int>(__reduce_min_sync(0xffffffffu, bk == most ? static_cast<unsigned>(bi) : 0xffffffffu));
+            const float bv = __uint_as_float((most & 0x80000000u) ? (most & 0x7fffffffu) : ~most);  // the key's float
+            if (k == 0) top = bv;
+#pragma unroll
+            for (int j = 0; j < WV; ++j)
+                if (lane + 32 * j == wi) kv[j] = 0u;
+            if (lane == k) {
+                mv = bv;
+                pick = wi;
             }
-        const int bi = bk != 0u ? lane + 32 * bj : 0x7fffffff;
-        // the warp's largest key, the lower id on ties (block_best's rule within a warp)
-        const unsigned most = __reduce_max_sync(0xffffffffu, bk);
-        const int wi = static_cast<int>(__reduce_min_sync(0xffffffffu, bk == most ? static_cast<unsigned>(bi) : 0xffffffffu));
-        const float bv = __uint_as_float((most & 0x80000000u) ? (most & 0x7fffffffu) : ~most);  // the key's float
-        if (k == 0) top = bv;
-#pragma unroll
-        for (int j = 0; j < WV; ++j)
-            if (lane + 32 * j == wi) kv[j] = 0u;
-        if (lane == k) {
-            mv = bv;
-            pick = wi;
         }
     }
     // the picks' exponentials after the selection, summed in pick order as tf_route_topk's
@@ -362,80 +370,87 @@ __device__ __forceinline__ void topk_warp_fused(const float* row, int NE, int TO
                                                 int SLOTS, int shared, int r, uint64_t* sc) {
     constexpr int WV = 16;
     const int lane = threadIdx.x & 31;
+    bool exceptional = false;
     unsigned kv[WV];
     unsigned lmax = 0u;
 #pragma unroll
     for (int j = 0; j < WV; ++j) {
         const int i = lane + 32 * j;
-        const unsigned k = i < NE ? order_key(__ldcg(row + i)) : 0u;
+        const float v = i < NE ? __ldcg(row + i) : 0.0f;
+        exceptional |= i < NE && topk_nonfinite(v);
+        const unsigned k = i < NE ? order_key(v) : 0u;
         kv[j] = k;
         if (k > lmax) lmax = k;
     }
-    unsigned sm = lmax;
-#pragma unroll
-    for (int k = 2; k <= 32; k <<= 1) {
-        const bool asc = (lane & k) != 0;
-#pragma unroll
-        for (int j = k >> 1; j > 0; j >>= 1) {
-            const unsigned o = __shfl_xor_sync(0xffffffffu, sm, j);
-            const bool take_max = (((lane & j) == 0) != asc);
-            sm = take_max ? (sm > o ? sm : o) : (sm < o ? sm : o);
-        }
-    }
-    // K-th of 32 disjoint lane maxima <= global K-th key; keeping >= thresh (with >32 fallback) never prunes top-K.
-    const unsigned thresh = __shfl_sync(0xffffffffu, sm, TOPK - 1);
-    int total_cands = 0;
-    bool overflow = false;
-#pragma unroll
-    for (int j = 0; j < WV; ++j) {
-        const bool hit = (kv[j] >= thresh) && (kv[j] != 0u);
-        const unsigned mask = __ballot_sync(0xffffffffu, hit);
-        if (mask) {
-            const int cnt = __popc(mask);
-            if (total_cands + cnt > 32) {
-                overflow = true;
-                break;
-            }
-            if (hit) {
-                const int pos = total_cands + __popc(mask & ((1u << lane) - 1u));
-                sc[pos] = (static_cast<uint64_t>(kv[j]) << 32) | static_cast<uint64_t>(0xffffffffu - static_cast<uint32_t>(lane + 32 * j));
-            }
-            total_cands += cnt;
-        }
-    }
     float top = 0.0f, mv = 0.0f;
     int pick = 0;
-    if (!overflow && total_cands >= TOPK) {
-        __syncwarp();
-        // total_cands is warp-uniform; lanes >= total_cands take 0ull (below every non-NaN key) without reading sc.
-        uint64_t v = (lane < total_cands) ? sc[lane] : 0ull;
-        bitonic_sort32_desc(v, lane);
-        const unsigned key = static_cast<unsigned>(v >> 32);
-        const float bv = __uint_as_float((key & 0x80000000u) ? (key & 0x7fffffffu) : ~key);
-        top = __shfl_sync(0xffffffffu, bv, 0);
-        mv = bv;
-        pick = static_cast<int>(0xffffffffu - static_cast<uint32_t>(v));
+    if (__any_sync(0xffffffffu, exceptional)) {
+        topk_exceptional(row, NE, TOPK, lane, top, mv, pick);
     } else {
-        for (int k = 0; k < TOPK; ++k) {
-            unsigned bk = 0u;
-            int bj = 0;
+        unsigned sm = lmax;
 #pragma unroll
-            for (int j = 0; j < WV; ++j)
-                if (kv[j] > bk) {
-                    bk = kv[j];
-                    bj = j;
+        for (int k = 2; k <= 32; k <<= 1) {
+            const bool asc = (lane & k) != 0;
+#pragma unroll
+            for (int j = k >> 1; j > 0; j >>= 1) {
+                const unsigned o = __shfl_xor_sync(0xffffffffu, sm, j);
+                const bool take_max = (((lane & j) == 0) != asc);
+                sm = take_max ? (sm > o ? sm : o) : (sm < o ? sm : o);
+            }
+        }
+        // K-th of 32 disjoint lane maxima <= global K-th key; keeping >= thresh (with >32 fallback) never prunes top-K.
+        const unsigned thresh = __shfl_sync(0xffffffffu, sm, TOPK - 1);
+        int total_cands = 0;
+        bool overflow = false;
+#pragma unroll
+        for (int j = 0; j < WV; ++j) {
+            const bool hit = (kv[j] >= thresh) && (kv[j] != 0u);
+            const unsigned mask = __ballot_sync(0xffffffffu, hit);
+            if (mask) {
+                const int cnt = __popc(mask);
+                if (total_cands + cnt > 32) {
+                    overflow = true;
+                    break;
                 }
-            const int bi = bk != 0u ? lane + 32 * bj : 0x7fffffff;
-            const unsigned most = __reduce_max_sync(0xffffffffu, bk);
-            const int wi = static_cast<int>(__reduce_min_sync(0xffffffffu, bk == most ? static_cast<unsigned>(bi) : 0xffffffffu));
-            const float bv = __uint_as_float((most & 0x80000000u) ? (most & 0x7fffffffu) : ~most);
-            if (k == 0) top = bv;
+                if (hit) {
+                    const int pos = total_cands + __popc(mask & ((1u << lane) - 1u));
+                    sc[pos] = (static_cast<uint64_t>(kv[j]) << 32) | static_cast<uint64_t>(0xffffffffu - static_cast<uint32_t>(lane + 32 * j));
+                }
+                total_cands += cnt;
+            }
+        }
+        if (!overflow && total_cands >= TOPK) {
+            __syncwarp();
+            // total_cands is warp-uniform; lanes >= total_cands take 0ull (below every non-NaN key) without reading sc.
+            uint64_t v = (lane < total_cands) ? sc[lane] : 0ull;
+            bitonic_sort32_desc(v, lane);
+            const unsigned key = static_cast<unsigned>(v >> 32);
+            const float bv = __uint_as_float((key & 0x80000000u) ? (key & 0x7fffffffu) : ~key);
+            top = __shfl_sync(0xffffffffu, bv, 0);
+            mv = bv;
+            pick = static_cast<int>(0xffffffffu - static_cast<uint32_t>(v));
+        } else {
+            for (int k = 0; k < TOPK; ++k) {
+                unsigned bk = 0u;
+                int bj = 0;
 #pragma unroll
-            for (int j = 0; j < WV; ++j)
-                if (lane + 32 * j == wi) kv[j] = 0u;
-            if (lane == k) {
-                mv = bv;
-                pick = wi;
+                for (int j = 0; j < WV; ++j)
+                    if (kv[j] > bk) {
+                        bk = kv[j];
+                        bj = j;
+                    }
+                const int bi = bk != 0u ? lane + 32 * bj : 0x7fffffff;
+                const unsigned most = __reduce_max_sync(0xffffffffu, bk);
+                const int wi = static_cast<int>(__reduce_min_sync(0xffffffffu, bk == most ? static_cast<unsigned>(bi) : 0xffffffffu));
+                const float bv = __uint_as_float((most & 0x80000000u) ? (most & 0x7fffffffu) : ~most);
+                if (k == 0) top = bv;
+#pragma unroll
+                for (int j = 0; j < WV; ++j)
+                    if (lane + 32 * j == wi) kv[j] = 0u;
+                if (lane == k) {
+                    mv = bv;
+                    pick = wi;
+                }
             }
         }
     }

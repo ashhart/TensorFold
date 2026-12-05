@@ -61,8 +61,10 @@ zig/kernels/cuda/qmmf.cu	d956f9ce0a6e6b7b8a3e87572cfd3957a418bd8fc2a36d6fbe35299
 zig/kernels/cuda/qwen_bytehinge.cuh	9eec0654d9639914c7e7f01862326f335626b5c725120b58efe38a5cfe2b9251	raw	#6086: lossless Qwen BF16 embedding storage and row lookup
 zig/kernels/cuda/qwen_vision.cu	53c43cef05e82c95d2862642bb24537ef4633414d5f8bd3f24df7ab51400d15e	raw	#3143 BF16 K/V tiles; CUDA byte-equality and timing gates pending
 zig/kernels/cuda/rank_sum.cu	3781c3a4441cfef903c1d0712240ad4d7ab4aaf2d3fb18b323597bcec3587909	raw
-zig/kernels/cuda/route_rows.cu	831d9adff0852808a79425358d55270a766c3414009f27b0181025f551d81fec	raw	#6278: 99 KiB slice/mid logits, warp top-k, and fused decode kernels
+zig/kernels/cuda/route_rows.cu	639dcd4f4d5994763ffd37c6a0a14f60f7dc5e8a0473c4b560349362c842bf7e	raw	#6278: 99 KiB slice/mid logits, warp top-k, and fused decode kernels
 zig/kernels/cuda/sample.cu	29fd39afb77b72a142df2c3d4e52fa03647caecb619369771aee0e7633180449	raw	series patches 02-cuda-rounds.patch; HELD: must be re-qualified by the LW device gates on the 1.1.1 candidate; #4099 (the fallback shortlist sized to top_k, same tokens); #3713 radix-search nucleus extension; GB10 CUDA parity and performance qualification pending; multi-row top-k merge kernel tf_topk_merge_rows
+zig/kernels/cuda/route_fused_v2.cuh	bed792da05ee021ce52cda9bb4b053df1d6b2e3284d1d5c601b05dfa305e7835	raw	#6278: exceptional top-k fallback matches the padded block rule
+zig/kernels/cuda/route_topk_exceptional.cuh	df4da50111d0b00864adb0453a51c8e830a645dea3b277d35ef3a42878cd3265	raw	#6278: exceptional top-k fallback matches the padded block rule
 zig/kernels/cuda/sample_nucleus.cuh	e0ec81da8c5c3c583182e2835c6029d3ab121beda154210efe83957983a81e48	raw	#3713 radix-search nucleus helper; GB10 CUDA parity and performance qualification pending
 zig/kernels/cuda/scan_rows.cu	d1a379a98cf7504a7ed3b3f2d24c8ab6a39fe5511bcded6449e598ce5c3c79e7	raw
 zig/kernels/cuda/torch_ops/argmax.cu	c87ab27188397298dce89ae80bb524b55a1d5c4f6aaa54627cba01d926da9ecf	raw
