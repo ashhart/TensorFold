@@ -165,7 +165,6 @@ pub const Lanes = struct {
     }
 
     const ingest = @import("lane_ingest.zig").ingest;
-
     fn prefill(ptr: *anyopaque, s: *Stream) anyerror!void {
         const x = self(ptr);
         if (x.streams.get(s) != null) return error.StreamLive;
@@ -191,6 +190,7 @@ pub const Lanes = struct {
         try x.target.firstMask(slot, try first_mask.take(x, st, s));
         st.first = try x.target.prefill(slot, ids, s.sampling, ids.len);
         s.cached = @intCast(x.target.resumedRows(slot));
+        if (x.target.lastMiss(slot)) |m| s.cache_why = iface.Target.missWhy(m);
         st.len = ids.len;
         _ = x.scratch.reset(.retain_capacity);
         // the taps hold the prompt's last rows (after a verify-tail prompt only that row), at their positions
@@ -226,7 +226,7 @@ pub const Lanes = struct {
         const b = try x.target.begin(slot, s.prompt());
         try x.streams.put(x.gpa, s, st);
         x.by_slot[slot] = st;
-        return .{ .cached = b.at, .damaged = b.damaged };
+        return .{ .cached = b.at, .damaged = b.damaged, .why = if (b.miss) |m| iface.Target.missWhy(m) else null };
     }
 
     fn piece(ptr: *anyopaque, s: *Stream, start: u64, end: u64, save: bool) anyerror!void {

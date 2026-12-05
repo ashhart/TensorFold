@@ -12,6 +12,7 @@ const disk_mod = @import("disk.zig");
 const Disk = disk_mod.Disk;
 const jobs = @import("jobs.zig");
 const Job = jobs.Job;
+const miss = @import("store_miss.zig");
 
 pub const none = prefix.none;
 
@@ -67,6 +68,15 @@ const Index = prefix.Index(Extra);
 
 pub const Hit = struct { id: u32, ram: bool, pos: u64 };
 
+/// Why a `find` resumed no further (#3686); the names map onto the shared prompt-cache reasons.
+pub const Reason = miss.Reason;
+
+/// A removed entry's identity; a later lookup recomputes its key over the prompt to name it.
+pub const Gone = miss.Gone;
+
+/// The last `find`'s account: `shared` the deepest stored-or-removed shared prefix, `resumed` the hit's pos.
+pub const Miss = miss.Miss;
+
 pub const Stats = struct {
     saves: u64 = 0,
     dups: u64 = 0,
@@ -100,6 +110,11 @@ pub const Store = struct {
     pending: std.ArrayList(*Job) = .empty,
     scratch: std.ArrayList(Digest) = .empty,
     stats: Stats = .{},
+    /// Entries removed lately, oldest overwritten: a later `find` names them instead of `prompt_changed`.
+    removed: [64]Gone = @splat(.{}),
+    removed_next: u8 = 0,
+    /// The last `find`'s miss account; a request attaches it to its reply.
+    last: Miss = .{},
 
     pub fn init(gpa: std.mem.Allocator, io: Io, pool: *Pool, pages: PageStore, d: ?*Disk, policy: Policy) !Store {
         var s: Store = .{ .gpa = gpa, .io = io, .pool = pool, .pages = pages, .index = Index.init(gpa, pool.page), .disk = d, .policy = policy };
@@ -147,7 +162,9 @@ pub const Store = struct {
     /// The longest stored entry (RAM or NVMe) whose ids strictly prefix prompt, with the same tag.
     pub fn find(s: *Store, tag: u32, prompt: []const i32) !?Hit {
         const d = try s.digests(tag, prompt);
-        const id = s.index.find(tag, prompt, d, .any) orelse return null;
+        const l = s.index.look(tag, prompt, d, .any);
+        s.last = miss.missOf(s, tag, prompt, d, l);
+        const id = l.best orelse return null;
         const e = s.index.get(id);
         return .{ .id = id, .ram = e.ram, .pos = e.pos };
     }
@@ -375,7 +392,10 @@ pub const Store = struct {
         s.unlink(id);
         s.ram_count -= 1;
         try s.index.setRam(id, false, null);
-        if (!e.extra.file) s.index.remove(id);
+        if (!e.extra.file) {
+            miss.note(s, e.pos, e.key, .evicted);
+            s.index.remove(id);
+        }
     }
 
     /// An entry whose file could not be read back: the file deleted, the entry gone unless RAM holds it (every rank).
@@ -388,7 +408,10 @@ pub const Store = struct {
             d.remove(e.key) catch |err| return if (err == error.HasDependents) {} else err;
             e.extra.file = false;
         };
-        if (!e.ram) s.index.remove(id);
+        if (!e.ram) {
+            miss.note(s, e.pos, e.key, .expired);
+            s.index.remove(id);
+        }
     }
 
     /// Drops an entry from RAM without writing it.
@@ -402,7 +425,10 @@ pub const Store = struct {
         const e = s.index.get(id);
         if (e.extra.job != null) return null;
         if (s.policy.skip_covered and (e.extra.covered_by or s.index.covered(id, .any))) {
+            const pos = e.pos;
+            const key = e.key;
             try s.drop(id);
+            miss.note(s, pos, key, .not_kept);
             s.stats.covered_drops += 1;
             return null;
         }
@@ -432,8 +458,12 @@ pub const Store = struct {
         defer gone.deinit(s.gpa);
         try d.trim(&gone);
         for (gone.items) |k| if (s.index.lookup(k)) |id| {
-            s.index.get(id).extra.file = false;
-            if (!s.index.get(id).ram) s.index.remove(id);
+            const e = s.index.get(id);
+            e.extra.file = false;
+            if (!e.ram) {
+                miss.note(s, e.pos, e.key, .evicted);
+                s.index.remove(id);
+            }
         };
     }
 

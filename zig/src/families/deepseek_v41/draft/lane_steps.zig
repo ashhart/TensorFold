@@ -28,6 +28,7 @@ pub fn prefillStep(ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool {
 fn begin(x: *ln.Lanes, s: *Stream) !*ln.St {
     const b = try ln.Lanes.begin(x, s);
     s.cached = @intCast(b.cached);
+    s.cache_why = b.why;
     const st = x.state(s).?;
     st.len = b.cached;
     s.fill_at.store(@intCast(b.cached), .monotonic);

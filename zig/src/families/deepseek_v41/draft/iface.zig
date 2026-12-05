@@ -2,6 +2,7 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const dspark = @import("dspark.zig");
+const sessions = @import("kv").sessions;
 
 /// One slot's verify rows: row 0 the pending token at `start`; row r attends cache + `parents`, keyed at `draws[r]`.
 pub const Segment = struct {
@@ -53,6 +54,8 @@ pub const Target = struct {
         first_mask: ?*const fn (ptr: *anyopaque, slot: u32, bits: []const u32) void = null,
         /// After `prefill`: the prompt rows the slot took from kept state (its first row computed is this one).
         resumed: ?*const fn (ptr: *anyopaque, slot: u32) u64 = null,
+        /// After `prefill`: why the slot's prompt resumed no deeper (null: none, or the target does not say).
+        missed: ?*const fn (ptr: *anyopaque, slot: u32) ?sessions.store.Miss = null,
         /// Committed rows' taps for positions [start, start + rows), in order; null: not kept. null fn: none kept.
         history: ?*const fn (ptr: *anyopaque, slot: u32, start: u64, rows: u32) ?Taps = null,
     };
@@ -76,6 +79,11 @@ pub const Target = struct {
         return if (t.vtable.resumed) |f| f(t.ptr, slot) else 0;
     }
 
+    /// The miss account of the slot's last `prefill` (null: none, or a target that does not say).
+    pub fn lastMiss(t: Target, slot: u32) ?sessions.store.Miss {
+        return if (t.vtable.missed) |f| f(t.ptr, slot) else null;
+    }
+
     /// A slot's whole prompt whose rows but the last are in (its `finish` / `tail` follows).
     pub const Final = struct { slot: u32, ids: []const u32 };
 
@@ -86,7 +94,22 @@ pub const Target = struct {
         if (t.vtable.warm) |f| f(t.ptr, asks);
     }
 
-    pub const Begun = struct { at: u64 = 0, damaged: bool = false };
+    /// `at` the rows kept state resumed, `damaged` its entry failed to restore, `miss` why it resumed no deeper.
+    pub const Begun = struct { at: u64 = 0, damaged: bool = false, miss: ?sessions.store.Miss = null };
+
+    /// The session store's miss account as the lanes reason set the reply reports (#3686).
+    pub fn missWhy(m: sessions.store.Miss) lanes.why.Why {
+        return .{ .reason = switch (m.reason) {
+            .none => .none,
+            .cold => .cold,
+            .prompt_changed => .prompt_changed,
+            .ends_inside => .ends_inside,
+            .between_marks => .between_marks,
+            .evicted => .evicted,
+            .expired => .expired,
+            .not_kept => .not_kept,
+        }, .shared = m.shared, .resumed = m.resumed };
+    }
 
     pub fn admit(t: Target, slot: u32, max_new: u64) void {
         if (t.vtable.admit) |f| f(t.ptr, slot, max_new);
