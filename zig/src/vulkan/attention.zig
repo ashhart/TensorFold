@@ -18,6 +18,7 @@ pub const Error = dispatch.Error || error{ContextTooLong};
 const View = tensor.View;
 const Ops = ops_mod.Ops;
 pub const score_storage = @import("attention_scores.zig");
+pub const prefill = @import("attention_prefill.zig");
 
 pub const query_heads: u64 = 8;
 pub const kv_heads: u64 = 2;
@@ -43,6 +44,7 @@ pub const Shaders = struct {
     rope_f32_kcache: []align(4) const u8,
     sdpa_rows_f32q: []align(4) const u8,
     gate_f32: []align(4) const u8,
+    prefill: ?prefill.Shaders = null,
 };
 
 /// attention_gate.comp's own one-word push block.
@@ -70,9 +72,15 @@ pub const Attention = struct {
     gate_f32: dispatch.Pipeline,
     // The i32 base position is read by each rope dispatch; setBasePosition writes it between operations.
     offsets: Buffer,
+    prefill: ?prefill.Pipelines = null,
 
     // Builds three pipelines; checks bf16 features, shared memory, and Pipeline.init’s 1024-thread workgroup limit.
     pub fn init(dev: *const Device, shaders: Shaders, ops: *Ops) Error!Attention {
+        return initForCapacity(dev, shaders, ops, max_visible_keys);
+    }
+
+    pub fn initForCapacity(dev: *const Device, shaders: Shaders, ops: *Ops, capacity: u64) Error!Attention {
+        if (capacity == 0 or capacity > max_visible_keys) return error.Invalid;
         if (!dev.features.storage16 or !dev.features.int16) return error.MissingFeature;
         if (dev.properties.limits.maxComputeSharedMemorySize < sdpa_shared_bytes) return error.MissingFeature;
         var a: Attention = .{
@@ -104,6 +112,10 @@ pub const Attention = struct {
         if (shaders.long_scores) |sh| a.long_scores = try score_storage.Pipelines.init(dev, sh);
         errdefer if (a.long_scores) |*p| p.deinit();
         a.gate_f32 = try dispatch.Pipeline.init(dev, shaders.gate_f32, .{ .bindings = 3, .push_bytes = gate_push_bytes, .writes = 1 << 2 });
+        errdefer a.gate_f32.deinit();
+        if (capacity > 1) {
+            if (shaders.prefill) |sh| a.prefill = try prefill.Pipelines.init(dev, sh, capacity);
+        }
         return a;
     }
 
@@ -117,6 +129,7 @@ pub const Attention = struct {
         a.sdpa_f32q.deinit();
         if (a.long_scores) |*p| p.deinit();
         a.gate_f32.deinit();
+        if (a.prefill) |*p| p.deinit();
         a.offsets.deinit();
     }
 
@@ -181,11 +194,17 @@ pub const Attention = struct {
         return a.attendWithScores(cmds, y, queries, cache_keys, cache_values, null, prefix, rows, capacity, timeout_ns);
     }
 
+    pub fn usesPrefill(a: *const Attention, kind: tensor.Kind, rows: u64) bool {
+        return a.prefill != null and prefill.selects(kind, rows);
+    }
+
     /// A supplied score view selects global storage, including overlap cases used by the byte-parity contract.
     pub fn attendWithScores(a: *Attention, cmds: *Commands, y: View, queries: View, cache_keys: View, cache_values: View, scores: ?View, prefix: u64, rows: u64, capacity: u64, timeout_ns: u64) Error!void {
         const plan = try attendPlan(prefix, rows, capacity, queries.elements, y.elements, cache_keys.elements, cache_values.elements);
         try attendKinds(y, queries, cache_keys, cache_values);
         if (y.overlaps(queries) or y.overlaps(cache_keys) or y.overlaps(cache_values)) return error.Aliased;
+        if (scores == null and prefill.selects(queries.kind, rows)) if (a.prefill) |*p|
+            return p.run(cmds, y, queries, cache_keys, cache_values, plan.rows, plan.total_keys, capacity, timeout_ns);
         const pipe = if (scores) |s| blk: {
             const p = if (a.long_scores) |*p| p else return error.MissingFeature;
             break :blk try p.bind(y, queries, cache_keys, cache_values, s, rows, plan.total_keys);

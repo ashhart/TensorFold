@@ -106,6 +106,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .rope_f32_kcache = &shaders.rope_f32_kcache,
         .sdpa_rows_f32q = &shaders.sdpa_rows_f32q,
         .gate_f32 = &shaders.gate_f32,
+        .prefill = .{ .scores = &shaders.prefill_scores, .softmax = &shaders.prefill_softmax, .values = &shaders.prefill_values },
     }, &ops);
     defer attn.deinit();
     var composed = try ComposedSdpa.init(&dev);
@@ -125,6 +126,9 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         total += 1;
         passed += @intFromBool(try sdpaF32Gate(a, clock, &dev, &cmds, staging, &attn, &composed, case, 0x5df320 + @as(u64, i), timeout));
     }
+    const added = try @import("contract_attention_prefill.zig").run(a, &dev, &cmds, staging, &ops, &attn, timeout);
+    passed += added.passed;
+    total += added.total;
     std.debug.print("RESULT attention-contract elapsed_ms={d} on \"{s}\": passed={d} total={d}\n", .{ clock.ms(), name, passed, total });
     return passed == total;
 }
@@ -342,7 +346,7 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
     var score_buffer = try vk.Buffer.init(dev, .device, score_words * 4);
     defer score_buffer.deinit();
     const scores = try vk.tensor.View.init(&score_buffer, .f32, 0, score_words);
-    const selected_scores: ?vk.tensor.View = if (case.prefix + case.rows > vk.attention.shared_visible_keys) scores else null;
+    const selected_scores: ?vk.tensor.View = if (case.prefix + case.rows > vk.attention.shared_visible_keys and !attn.usesPrefill(.bf16, case.rows)) scores else null;
     defer f.deinit();
     var q = try upload16(dev, cmds, staging, f.q_bits, timeout);
     defer q.deinit();

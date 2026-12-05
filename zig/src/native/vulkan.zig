@@ -114,6 +114,7 @@ fn bundle() fam.engine.ShaderBundle {
             .rope_f32_kcache = &sh.rope_f32_kcache,
             .sdpa_rows_f32q = &sh.sdpa_rows_f32q,
             .gate_f32 = &sh.gate_f32,
+            .prefill = .{ .scores = &sh.prefill_scores, .softmax = &sh.prefill_softmax, .values = &sh.prefill_values },
         },
         .gdn = .{
             .conv_dw1d_bf16 = &sh.conv_dw1d_bf16,

@@ -141,7 +141,7 @@ pub const Engine = struct {
         errdefer e.ops.deinit();
         e.norm = try vk.norm_mlp.NormMlp.init(e.dev, bundle.norm);
         errdefer e.norm.deinit();
-        e.attn = try vk.Attention.init(e.dev, bundle.attention, &e.ops);
+        e.attn = try vk.Attention.initForCapacity(e.dev, bundle.attention, &e.ops, cap);
         errdefer e.attn.deinit();
         e.gdn = try vk.Gdn.init(e.dev, bundle.gdn);
         errdefer e.gdn.deinit();

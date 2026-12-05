@@ -238,6 +238,7 @@ fn bundle() engine_mod.ShaderBundle {
             .rope_f32_kcache = &q35s.rope_f32_kcache,
             .sdpa_rows_f32q = &q35s.sdpa_rows_f32q,
             .gate_f32 = &q35s.gate_f32,
+            .prefill = .{ .scores = &q35s.prefill_scores, .softmax = &q35s.prefill_softmax, .values = &q35s.prefill_values },
         },
         .gdn = .{
             .conv_dw1d_bf16 = &q35s.conv_dw1d_bf16,

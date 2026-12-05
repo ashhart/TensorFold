@@ -434,3 +434,7 @@ test "depth derivation is pinned to the shader source this contract reads" {
     // The shared-memory bound that caps the served context.
     try testing.expect(std.mem.indexOf(u8, src, "kStreamKeys = 7168u") != null);
 }
+
+test {
+    _ = @import("contract_attention_served.zig");
+}
