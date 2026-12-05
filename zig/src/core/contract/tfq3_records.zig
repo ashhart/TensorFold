@@ -8,6 +8,12 @@ const measured = [_]struct { []const u8, U }{
     .{ "tf_tfq3_moe_gu_swiglu", .{ .{ .regs = 32, .static = 1024, .bound = 0 }, .{ .regs = 40, .static = 1024, .bound = 0 }, .{ .regs = 40, .static = 1024, .bound = 0 }, .{ .regs = 46, .static = 1024, .bound = 0 }, .{ .regs = 46, .static = 1024, .bound = 0 } } },
     .{ "tf_tfq3_moe_gu_softcap", .{ .{ .regs = 32, .static = 1024, .bound = 0 }, .{ .regs = 40, .static = 1024, .bound = 0 }, .{ .regs = 40, .static = 1024, .bound = 0 }, .{ .regs = 43, .static = 1024, .bound = 0 }, .{ .regs = 43, .static = 1024, .bound = 0 } } },
     .{ "tf_tfq3_moe_down", .{ .{ .regs = 40, .static = 512, .bound = 0 }, .{ .regs = 43, .static = 512, .bound = 0 }, .{ .regs = 43, .static = 512, .bound = 0 }, .{ .regs = 43, .static = 512, .bound = 0 }, .{ .regs = 43, .static = 512, .bound = 0 } } },
+    .{ "tf_tfq3_moe_gu_swiglu_mma16", .{ .{ .regs = 64, .static = 16512, .bound = 0 }, .{ .regs = 64, .static = 16512, .bound = 0 }, .{ .regs = 64, .static = 16512, .bound = 0 }, .{ .regs = 64, .static = 16512, .bound = 0 }, .{ .regs = 64, .static = 16512, .bound = 0 } } },
+    .{ "tf_tfq3_moe_gu_swiglu_mma32", .{ .{ .regs = 96, .static = 33024, .bound = 0 }, .{ .regs = 96, .static = 33024, .bound = 0 }, .{ .regs = 96, .static = 33024, .bound = 0 }, .{ .regs = 102, .static = 33024, .bound = 0 }, .{ .regs = 102, .static = 33024, .bound = 0 } } },
+    .{ "tf_tfq3_moe_gu_swiglu_mma64", .{ .{ .regs = 128, .static = 40448, .bound = 256 }, .{ .regs = 128, .static = 40448, .bound = 256 }, .{ .regs = 128, .static = 40448, .bound = 256 }, .{ .regs = 128, .static = 40448, .bound = 256 }, .{ .regs = 128, .static = 40448, .bound = 256 } } },
+    .{ "tf_tfq3_moe_down_mma16", .{ .{ .regs = 56, .static = 10560, .bound = 0 }, .{ .regs = 56, .static = 10560, .bound = 0 }, .{ .regs = 56, .static = 10560, .bound = 0 }, .{ .regs = 56, .static = 10560, .bound = 0 }, .{ .regs = 56, .static = 10560, .bound = 0 } } },
+    .{ "tf_tfq3_moe_down_mma32", .{ .{ .regs = 72, .static = 16512, .bound = 0 }, .{ .regs = 72, .static = 16512, .bound = 0 }, .{ .regs = 72, .static = 16512, .bound = 0 }, .{ .regs = 70, .static = 16512, .bound = 0 }, .{ .regs = 70, .static = 16512, .bound = 0 } } },
+    .{ "tf_tfq3_moe_down_mma64", .{ .{ .regs = 128, .static = 33024, .bound = 0 }, .{ .regs = 128, .static = 33024, .bound = 0 }, .{ .regs = 128, .static = 33024, .bound = 0 }, .{ .regs = 102, .static = 33024, .bound = 0 }, .{ .regs = 102, .static = 33024, .bound = 0 } } },
     .{ "tf_tfq3_glu_contract", .{ .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 }, .{ .regs = 8, .static = 0, .bound = 0 } } },
     .{ "tf_tfq3_wmma_sk8_3b", .{ .{ .regs = 60, .static = 7424, .bound = 0 }, .{ .regs = 48, .static = 7424, .bound = 0 }, .{ .regs = 48, .static = 7424, .bound = 0 }, .{ .regs = 40, .static = 7424, .bound = 0 }, .{ .regs = 40, .static = 7424, .bound = 0 } } },
     .{ "tf_tfq3_wmma_fused_3b", .{ .{ .regs = 47, .static = 10496, .bound = 0 }, .{ .regs = 47, .static = 10496, .bound = 0 }, .{ .regs = 47, .static = 10496, .bound = 0 }, .{ .regs = 48, .static = 10496, .bound = 0 }, .{ .regs = 48, .static = 10496, .bound = 0 } } },
@@ -27,17 +33,24 @@ const measured = [_]struct { []const u8, U }{
     .{ "tf_tfq4_moe_down", .{ .{ .regs = 56, .static = 18240, .bound = 0 }, .{ .regs = 52, .static = 18240, .bound = 0 }, .{ .regs = 52, .static = 18240, .bound = 0 }, .{ .regs = 50, .static = 18240, .bound = 0 }, .{ .regs = 50, .static = 18240, .bound = 0 } } },
 };
 fn usage(comptime symbol: []const u8) U {
+    @setEvalBranchQuota(4000);
     for (measured) |m| if (std.mem.eql(u8, m[0], symbol)) return m[1];
     @compileError("no measured TFQ3 usage for " ++ symbol);
 }
 pub const cuda = blk: {
-    var out: [22]reg.CudaRecord = undefined;
+    var out: [28]reg.CudaRecord = undefined;
     const fixed = .{
         .{ "tf_tfq3_fwht_x", "tfq3", 32 },
         .{ "tf_tfq3_fwht_y", "tfq3", 32 },
         .{ "tf_tfq3_moe_gu_swiglu", "tfq3_moe", 256 },
         .{ "tf_tfq3_moe_gu_softcap", "tfq3_moe", 256 },
         .{ "tf_tfq3_moe_down", "tfq3_moe", 256 },
+        .{ "tf_tfq3_moe_gu_swiglu_mma16", "tfq3_moe", 256 },
+        .{ "tf_tfq3_moe_gu_swiglu_mma32", "tfq3_moe", 256 },
+        .{ "tf_tfq3_moe_gu_swiglu_mma64", "tfq3_moe", 256 },
+        .{ "tf_tfq3_moe_down_mma16", "tfq3_moe", 256 },
+        .{ "tf_tfq3_moe_down_mma32", "tfq3_moe", 256 },
+        .{ "tf_tfq3_moe_down_mma64", "tfq3_moe", 256 },
         .{ "tf_tfq3_glu_contract", "tfq3_moe", 32 },
         .{ "tf_tfq4_fwht_x", "tfq4", 32 },
         .{ "tf_tfq4_e8p_dense_trained", "tfq4", 256 },
