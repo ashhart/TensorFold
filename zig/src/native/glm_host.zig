@@ -79,8 +79,8 @@ fn readMemory(ctx: ?*anyopaque, reset_peak: bool) ?api.Memory {
 }
 
 /// Learned states under `root` by checkpoint, split, chip, OS build, kernel sources and a probe's prompt-pass bits.
-fn learnedStates(gpa: Allocator, io: std.Io, dir: []const u8, eng: *const ge.Engine, sl: *glm.slots.Slots, root: []const u8, cap: u64) !api.prompt_imprint.Imprint {
-    const m = try api.prompt_imprint.Imprint.open(gpa, root, (try glm_disk.identity(gpa, io, dir, eng, sl)).id, cap);
+fn learnedStates(gpa: Allocator, io: std.Io, dir: []const u8, eng: *const ge.Engine, sl: *glm.slots.Slots, root: []const u8, cap: u64, reclaim: bool) !api.prompt_imprint.Imprint {
+    const m = try api.prompt_imprint.Imprint.openReclaiming(gpa, root, (try glm_disk.identity(gpa, io, dir, eng, sl)).id, cap, reclaim);
     std.log.info("glm: learned prompt states in {s} ({d} known, {d} of {d} MiB)", .{ m.dir, m.metas.items.len, m.total() >> 20, cap >> 20 });
     return m;
 }
@@ -171,10 +171,11 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
             r.prefill_rate = id.rate;
         }
     } else {
-        h.learned = try learnedStates(gpa, io, dir, eng, &h.slots, l.root, l.cap);
+        h.learned = try learnedStates(gpa, io, dir, eng, &h.slots, l.root, l.cap, l.reclaim_others);
         h.learned.?.admission.floor = l.floor;
         h.slots.disk.admission.floor = l.floor;
         h.slots.disk.cap = l.cap;
+        h.slots.disk.reclaim_others = l.reclaim_others;
         h.slots.learned = h.learned.?.dir;
         if (h.cache) |*store| store.imprint = &h.learned.?;
     };
@@ -248,7 +249,7 @@ fn follow(h: *Host) void {
 }
 
 /// --learn's settings: the root, cap, free-disk floor and daily writes, and whether conversations go to disk too.
-pub const Learn = struct { root: []const u8, cap: u64, floor: u64, daily: u64, conversations: bool, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
+pub const Learn = struct { root: []const u8, cap: u64, floor: u64, daily: u64, reclaim_others: bool = false, conversations: bool, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
 
 pub fn close(ctx: *anyopaque) void {
     const h: *Host = @ptrCast(@alignCast(ctx));

@@ -257,7 +257,7 @@ test "Flash Next disk: the served window sizes the eviction allowance past the d
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
-    const learn = .{ .root = root, .cap = @as(u64, 1) << 34, .floor = @as(u64, 0), .daily = @as(u64, 1) << 34, .spill = rows.Spill.finish, .slots = @as(u32, 4), .max_age_s = @as(u64, 0) };
+    const learn = .{ .root = root, .cap = @as(u64, 1) << 34, .floor = @as(u64, 0), .daily = @as(u64, 1) << 34, .spill = rows.Spill.finish, .slots = @as(u32, 4), .max_age_s = @as(u64, 0), .reclaim_others = false };
     const open_id: ?struct { id: u64, rate: f64 } = .{ .id = 7, .rate = 1 };
     const r = (attach(std.testing.allocator, &store, open_id, learn, longest) catch |err| {
         store.deinit();

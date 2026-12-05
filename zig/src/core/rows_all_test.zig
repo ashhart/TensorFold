@@ -30,6 +30,7 @@ test {
     _ = @import("rows_prefetch.zig");
     _ = @import("rows_prefetch_stack_test.zig");
     _ = @import("rows_refusal_test.zig");
+    _ = @import("rows_reclaim_test.zig");
     _ = @import("rows_startup_fault_test.zig");
     _ = @import("rows_drop_test.zig");
     _ = @import("cache_salt_key.zig"); // and its disk test

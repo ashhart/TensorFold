@@ -294,7 +294,7 @@ test "other-identity cap pressure is planned before a current-identity write" {
         defer old.deinit();
         try put(old.dir, "state.bin", 300);
     }
-    var im = try Imprint.open(a, r, 2, 440);
+    var im = try Imprint.openReclaiming(a, r, 2, 440, true);
     defer im.deinit();
     try std.testing.expectEqual(@as(u64, 308), im.others);
     im.admission = .{ .floor = 0, .free = Disk.free, .clock = Disk.clock };
@@ -436,7 +436,7 @@ test "Store learns after old zero-byte and torn used stamps under cap pressure" 
             try put(old.dir, "state.bin", 300);
             try put(old.dir, "used", length);
         }
-        var im = try Imprint.open(a, r, 2, 440);
+        var im = try Imprint.openReclaiming(a, r, 2, 440, true);
         defer im.deinit();
         im.admission = .{ .floor = 0, .free = Disk.free, .clock = Disk.clock };
         var f: Fake = .{ .gpa = a, .at = 5 };
