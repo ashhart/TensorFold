@@ -1,4 +1,4 @@
-"""Compare a freshly started Ultra server's greedy streams with the same-format Vulkan fixture."""
+"""Compare a freshly started TFQ server's greedy streams with the same-format Vulkan fixture."""
 import argparse
 import hashlib
 import json
@@ -38,8 +38,9 @@ def main():
     parser.add_argument("base", help="base URL for a fresh native HTTP server")
     parser.add_argument("model", help="served model name")
     parser.add_argument("--output", required=True, type=Path, help="JSON receipt path")
+    parser.add_argument("--fixture", type=Path, default=FIXTURE, help="checked-in Vulkan token fixture for the served pack")
     args = parser.parse_args()
-    fixture = json.loads(FIXTURE.read_text())
+    fixture = json.loads(args.fixture.read_text())
     cases = fixture["cases"]
     runs = {}
     for workload, selected, cached in (
