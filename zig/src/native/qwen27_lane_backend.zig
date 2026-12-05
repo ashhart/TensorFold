@@ -37,23 +37,50 @@ pub fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
 pub fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
     const b = self(ptr);
     try b.gpu_ring.drain();
-    _ = try b.slotFor(s);
+    const slot = try b.slotFor(s);
     const vocab: u32 = @intCast(b.runner.model.config.vocab);
-    if (b.runner.reduce == null and gpu_ring_mod.State.canDrawGpu(s, vocab)) {
+    if (s.logprobs == null and b.runner.reduce == null and gpu_ring_mod.State.canDrawGpu(s, vocab)) {
         return try gpu_ring_mod.State.drawFirstGpu(b, s, position);
     }
     var token: [1]u32 = undefined;
     try b.draw(s, 0, 1, &.{position}, &token, &.{}, false); // a reply's first token: no count yet
+    try saveFirstRow(b, s, slot, token[0]);
     return b.push(token[0]);
 }
 
 pub fn firstMaskedFn(ptr: *anyopaque, s: *lanes.Stream, position: u64, mask: []const u32) anyerror!u64 {
     const b = self(ptr);
     try b.gpu_ring.drain();
-    _ = try b.slotFor(s);
+    const slot = try b.slotFor(s);
     var token: [1]u32 = undefined;
     try b.draw(s, 0, 1, &.{position}, &token, mask, false);
+    try saveFirstRow(b, s, slot, token[0]);
     return b.push(token[0]);
+}
+
+/// The prompt's last row for a logprobs stream: the saved copy the first token was drawn from.
+pub fn firstRowFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!lanes.LogprobRow {
+    const b = self(ptr);
+    const slot = try b.slotFor(s);
+    const saved = b.first_logits[slot] orelse return error.NoLogits;
+    return lanes.logprob.bf16Row(saved, b.first_pick[slot], s.logprobs orelse 0);
+}
+
+/// Keep the prompt's last logits row and the drawn token on the slot (a later round overwrites the frame).
+pub fn saveFirstRow(b: *Metal, s: *const lanes.Stream, slot: u32, token: u32) !void {
+    if (s.logprobs == null) return;
+    const logits = b.runner.model.frame.get(.logits);
+    const vocab: usize = @intCast(b.runner.model.config.vocab);
+    const words: [*]const u16 = @ptrCast(@alignCast(logits.buffer.contents() + logits.offset));
+    const keep = b.first_logits[slot] orelse try b.gpa.alloc(u16, vocab);
+    @memcpy(keep, words[0..vocab]);
+    b.first_logits[slot] = keep;
+    b.first_pick[slot] = token;
+}
+
+pub fn dropFirstRow(b: *Metal, slot: u32) void {
+    if (b.first_logits[slot]) |row| b.gpa.free(row);
+    b.first_logits[slot] = null;
 }
 
 pub fn queueFn(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, position: u64) anyerror!u64 {
@@ -168,6 +195,11 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     b.advanced = plain;
     b.rows = total;
     if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw) try b.argmaxRows(0, total);
+    const lp_logits = if (out[0].rows.len > 0 or (windows.len > 0 and windows[0].stream.logprobs != null)) blk: {
+        const l = b.runner.model.frame.get(.logits);
+        const words: [*]const u16 = @ptrCast(@alignCast(l.buffer.contents() + l.offset));
+        break :blk words;
+    } else null;
     for (windows, out, b.round.?.firsts) |w, o, first| {
         const rows = w.rows();
         const pens = w.stream.penalties.active();
@@ -177,6 +209,9 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
         };
         if (all_gpu) try b.picked(first, rows, o.sampled) else try b.draw(w.stream, first, rows, w.positions, o.sampled, w.masks, pens);
         @memcpy(o.drafts, b.ids[first + 1 ..][0 .. rows - 1]);
+        if (o.rows.len == rows) for (o.rows, 0..) |*lp, i| {
+            lp.* = lanes.logprob.bf16Row(lp_logits.?[(first + i) * b.runner.model.config.vocab ..][0..@intCast(b.runner.model.config.vocab)], o.sampled[i], w.stream.logprobs orelse 0);
+        };
     }
     trace_complete = true;
     if (windows.len == 1) @memcpy(b.sampled[0..b.rows], out[0].sampled);
@@ -250,7 +285,10 @@ pub fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []cons
 pub fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
     const b = self(ptr);
     b.gpu_ring.drain() catch {};
-    if (b.slotOf(s)) |slot| b.features_state.clearSlot(slot);
+    if (b.slotOf(s)) |slot| {
+        b.features_state.clearSlot(slot);
+        dropFirstRow(b, slot);
+    }
     slots.endFill(b, s);
     b.unbind(s);
 }
