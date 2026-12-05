@@ -1,7 +1,4 @@
-//! The Neural Engine on Linux through the omarchy-ane driver's ABI-2 accel surface:
-//! /dev/accel/accelN, BO_INIT/BO_FREE buffers, PROG_LOAD/PROC_CREATE/EXEC programs,
-//! and the owner-voluntary PROG_RELEASE on close so multi-model sessions never pin
-//! the firmware's 250-slot program table. The macOS counterpart is zig/src/metal/ane.zig.
+//! The Neural Engine on Linux via omarchy-ane's ABI-2 accel surface; macOS counterpart: zig/src/metal/ane.zig.
 const std = @import("std");
 const ane_format = @import("ane_format.zig");
 
@@ -152,8 +149,7 @@ fn ioctl(fd: std.posix.fd_t, request: usize, arg: ?*anyopaque) !void {
     }
 }
 
-/// One open accel node. Enumerate with `devices`; an M6-style dual-ANE board
-/// shows two minors and each Device binds one independently.
+/// One open accel node; enumerate with `devices` (a dual-ANE board shows two minors, each bound independently).
 pub const Device = struct {
     fd: std.posix.fd_t,
     path: [:0]const u8,
@@ -200,8 +196,7 @@ pub const Device = struct {
         _ = linux.close(d.fd);
     }
 
-    /// The firmware program-table slot this binding releases on deinit, if it
-    /// loaded one. The driver unloads at the last reference; see #638.
+    /// The firmware program-table slot this binding releases on deinit (driver unloads at last ref; see #638).
     pub fn init(gpa: std.mem.Allocator, minor: u8) Error!Device {
         const path = try std.fmt.allocPrintSentinel(gpa, node_prefix ++ "{d}", .{minor}, 0);
         errdefer gpa.free(path);
@@ -221,8 +216,7 @@ pub const Device = struct {
     }
 };
 
-/// A device-backed tensor: an ioctl BO mapped read-write. The macOS Surface
-/// counterpart wraps an IOSurface; here the driver BO is the shared pages.
+/// A device-backed tensor: an ioctl BO mapped read-write; the driver BO is the shared pages (macOS: IOSurface).
 pub const Buffer = struct {
     device: *const Device,
     handle: u32,
@@ -250,16 +244,13 @@ pub const Buffer = struct {
     }
 };
 
-/// A loaded program: sections resident in the firmware, one process attached.
-/// deinit releases the binding's reference through DRM_ANE_PROG_RELEASE.
+/// A loaded program: sections resident in the firmware, one process; deinit releases via DRM_ANE_PROG_RELEASE.
 pub const Program = struct {
     device: *const Device,
     prog_id: u32,
     proc_id: u32,
 
-    /// Loads `model`'s sections (deduplicated by the driver on the digest) and
-    /// creates its process. Weight bytes are copied into section BOs first, so
-    /// caller-owned storage is free to move afterwards.
+    /// Loads `model`'s sections (dedup on digest) and creates its process; weight bytes are copied, not borrowed.
     pub fn init(gpa: std.mem.Allocator, device: *const Device, model: *const ane_format.Model) Error!Program {
         var secs: [max_load_secs]DrmAneSection = undefined;
         var sec_bos: [max_load_secs]Buffer = undefined;
@@ -300,8 +291,7 @@ pub const Program = struct {
             .prog_id_out = 0,
             .pad = 0,
         };
-        // The digest lookup first: a resident program keeps its identity and
-        // the reload costs one PROC_CREATE instead of a full section copy.
+        // Digest lookup first: a resident program keeps its identity and the reload is only a PROC_CREATE.
         const d = try ane_format.digest(gpa, model.sections);
         var lookup = DrmAneProgLookup{
             .digest_ptr = @intFromPtr(&d),
@@ -327,8 +317,7 @@ pub const Program = struct {
         ioctl(p.device.fd, iowr(DRM_ANE_PROG_RELEASE, @sizeOf(DrmAneProgRelease)), &rel) catch {};
     }
 
-    /// Builds the exec_io list for `buffers` in the model's io order and runs
-    /// the program once; returns after the firmware has written every output.
+    /// Builds the exec_io list in the model's io order and runs once; returns after the firmware wrote every output.
     pub fn run(p: *const Program, buffers: []const *const Buffer, model: *const ane_format.Model) Error!void {
         if (buffers.len != model.io.len or buffers.len > max_binds) return Error.Exec;
         var ios: [max_binds]DrmAneExecIo = undefined;
@@ -368,8 +357,7 @@ test "digest matches the driver framing over ascending sections" {
         .{ .id = 1, .bytes = &one },
     };
     const d = try ane_format.digest(a, &sections);
-    // The driver (ane_t6021_rtclient_main.c) hashes {u64 id, u64 size, bytes}
-    // per section, in the caller's order; digest() sorts ascending id first.
+    // The driver hashes {u64 id, u64 size, bytes} per section in caller order; digest() sorts ascending id first.
     var want: [32]u8 = undefined;
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     var hdr: [16]u8 = undefined;
@@ -395,8 +383,7 @@ test "device enumeration opens ABI-2 nodes or reports none" {
         try std.testing.expect(devs.len >= 1);
         for (devs) |d| d.deinit();
     } else |err| {
-        // No accel nodes at all, or only non-ABI-2 ones: an ABI-1 t8103
-        // driver reports major 1 and is correctly filtered out.
+        // No accel nodes, or only non-ABI-2 ones (an ABI-1 t8103 reports major 1 and is filtered out).
         try std.testing.expectEqual(Error.NoNeuralEngine, err);
     }
 }
