@@ -115,14 +115,12 @@ test "newSeqIn with no carve plan: no carved planes, every buffer its own" {
 }
 
 test "carveout.open refuses tp 2 before it touches the context" {
-    const env = @import("sys").env;
-    _ = env.setenv("TF_CUDA_CARVEOUT", "1", 1);
-    defer _ = env.unsetenv("TF_CUDA_CARVEOUT");
-    _ = env.setenv("TF_CUDA_CARVEOUT_MIB", "64", 1);
-    defer _ = env.unsetenv("TF_CUDA_CARVEOUT_MIB");
-    // A context pointer the refusal path never dereferences: open() checks tp first.
+    // A context pointer neither path dereferences: off returns first, and on checks tp before the context.
     var ctx: cuda.Context = undefined;
-    try std.testing.expectError(error.FlashNextCarveoutUnsupported, carve_mod.open(std.testing.allocator, &ctx, 2));
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.FlashNextCarveoutUnsupported, carve_mod.openWith(.{ .on = "1", .mib = "64" }, a, &ctx, 2));
+    try std.testing.expectEqual(@as(?*cuda.Carveout, null), try carve_mod.openWith(.{ .on = "0", .mib = "64" }, a, &ctx, 2));
+    try std.testing.expectError(error.InvalidEnvironment, carve_mod.openWith(.{ .on = "yes" }, a, &ctx, 1));
 }
 
 test "the open path opens the carveout before the glue, the engine or any weight loads" {
@@ -135,4 +133,68 @@ test "the open path opens the carveout before the glue, the engine or any weight
         try std.testing.expect(opened < at);
     }
     try std.testing.expectEqual(@as(?usize, null), std.mem.indexOfPos(u8, source, opened + 1, "carve.open("));
+}
+
+/// A whole free carveout of `size` bytes over `host` on the mock driver.
+fn carveout(d: *const cuda.Driver, host: []align(std.heap.page_size_min) u8, size: usize) cuda.Carveout {
+    return .{ .d = d, .fd = -1, .handle = 0, .host = host, .dev = 0x7000000000, .flags = 0, .spans = .{ .size = size } };
+}
+
+test "carved planes: a carveout another cache holds hands out none" {
+    const a = std.testing.allocator;
+    var d = driver();
+    const host = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), 64 << 20);
+    defer a.free(host);
+    var carve = carveout(&d, host, 64 << 20);
+    const plan = carve_mod.Plan.of(&carve, 2048, .full);
+    var first: carve_mod.Carved = .{};
+    try plan.take(&first, 512);
+    try std.testing.expect(first.carve != null and first.of(.key).len > 0);
+    const held = carve.freeBytes();
+    var second: carve_mod.Carved = .{};
+    try plan.take(&second, 512);
+    try std.testing.expect(second.carve == null and second.of(.key).len == 0);
+    try std.testing.expectEqual(held, carve.freeBytes());
+    first.give();
+    try std.testing.expectEqual(carve.bytes(), carve.freeBytes());
+}
+
+test "carved planes: a value plane that does not fit gives its key back; the planes taken free the whole carveout" {
+    const a = std.testing.allocator;
+    var d = driver();
+    const key = std.mem.alignForward(usize, carve_mod.planeBytes(.key, 512, .full), cuda.carveout.alignment);
+    const value = std.mem.alignForward(usize, carve_mod.planeBytes(.value, 512, .full), cuda.carveout.alignment);
+    const room = 2 * key + value; // one layer's pair, then a second key with no room for its value
+    const host = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), room);
+    defer a.free(host);
+    var carve = carveout(&d, host, room);
+    const plan: carve_mod.Plan = .{ .carve = &carve, .n = .{ 2, 2, 0, 0 }, .heads = .full };
+    var into: carve_mod.Carved = .{};
+    try plan.take(&into, 512);
+    try std.testing.expect(into.of(.key).len == 1 and into.of(.value).len == 1);
+    try std.testing.expectEqual(room - key - value, carve.freeBytes()); // the second key went back
+    into.give();
+    try std.testing.expectEqual(carve.bytes(), carve.freeBytes());
+}
+
+test "carved planes: the owner gives them back once; a second give changes nothing" {
+    const a = std.testing.allocator;
+    var d = driver();
+    const host = try a.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), 64 << 20);
+    defer a.free(host);
+    var carve = carveout(&d, host, 64 << 20);
+    const plan = carve_mod.Plan.of(&carve, 2048, .full);
+    var owner: carve_mod.Carved = .{};
+    try plan.take(&owner, 512);
+    owner.give();
+    try std.testing.expect(owner.carve == null and owner.of(.key).len == 0);
+    // another cache takes the freed carveout; the old owner's second give must not release its planes
+    var next_owner: carve_mod.Carved = .{};
+    try plan.take(&next_owner, 512);
+    const held = carve.freeBytes();
+    try std.testing.expect(held < carve.bytes());
+    owner.give();
+    try std.testing.expectEqual(held, carve.freeBytes());
+    next_owner.give();
+    try std.testing.expectEqual(carve.bytes(), carve.freeBytes());
 }
