@@ -1,0 +1,9 @@
+{
+  "thinkingmachines/Inkling-2-Mini@1fb4134b9a74f9681054f4ef82e4bf1f458a2337": {
+    "prose_greedy": null,
+    "code_greedy": null,
+    "reasoning_greedy": null,
+    "prose_seeded": null,
+    "logprobs_long": null
+  }
+}
