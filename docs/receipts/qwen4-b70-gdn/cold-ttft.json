@@ -1,0 +1,48 @@
+{
+  "checkpoint": "Qwen/Qwen4-35B-A3B-FP8@4d35041fcd017a5608bd83bb65388757919d029c",
+  "base": "44066a80f09151b8e4367d7c8928ebff909ab5ed",
+  "candidate": "ffccd6c81bdb2c6ccc683d503edef53e688b6369",
+  "tp": 4,
+  "chip": "Intel Arc Pro B70",
+  "context": 65536,
+  "chunk": 2048,
+  "parallel": 4,
+  "draft": false,
+  "prompt_cache_gib": 0,
+  "temperature": 0,
+  "seed": 1234,
+  "rows": [
+    {
+      "prompt_tokens": 2048,
+      "base_ttft_s": 0.6593690960435197,
+      "candidate_ttft_s": 0.6610631119692698,
+      "effective_prompt_tok_s": 3098.0400553573822,
+      "decoded_tokens": 256,
+      "token_sha256": "742bfe04d3cacc91352251a670c805a00d34d9a9a6937154b1c611031b915b35"
+    },
+    {
+      "prompt_tokens": 16384,
+      "base_ttft_s": 5.696409374999348,
+      "candidate_ttft_s": 5.192358006024733,
+      "effective_prompt_tok_s": 3155.4064609931593,
+      "decoded_tokens": 256,
+      "token_sha256": "42165a8dd6a419b20fdcdd7d40add8e396930adffae10b4764706b7950e1d5da"
+    },
+    {
+      "prompt_tokens": 32768,
+      "base_ttft_s": 11.820310368028004,
+      "candidate_ttft_s": 10.791013984009624,
+      "effective_prompt_tok_s": 3036.6006427715124,
+      "decoded_tokens": 256,
+      "token_sha256": "42165a8dd6a419b20fdcdd7d40add8e396930adffae10b4764706b7950e1d5da"
+    },
+    {
+      "prompt_tokens": 65152,
+      "base_ttft_s": 24.84252364601707,
+      "candidate_ttft_s": 22.848390872997697,
+      "effective_prompt_tok_s": 2851.4918342453975,
+      "decoded_tokens": 256,
+      "token_sha256": "ecc15988982b86fbc6de2a4c230bf7bded7694f032a53719900a900f30f7c594"
+    }
+  ]
+}

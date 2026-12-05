@@ -283,6 +283,8 @@ Not in the table: `h3` (MiniMax H3 denoising blocks), `drama3` (speech), `moss_i
 the HIP OCR families `dots_mocr` and `glm_ocr`. They are not autoregressive text servers on the lane host, so few rows
 apply.
 
+The Qwen4 FP8 B70 prefill dispatch computes two Gated DeltaNet value tiles per workgroup. [#6433](https://github.com/ashhart/TensorFold/pull/6433)
+
 ## Rough gain
 
 A rough size of each optimization's effect where it applies, before measuring a family: `low` under 3 %, `medium`

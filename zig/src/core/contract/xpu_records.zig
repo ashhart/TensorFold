@@ -23,6 +23,7 @@ pub const records = [_]Record{
     flashnextRecord("fn_moe_up_dpas", 256, 8320),
     flashnextRecord("fn_moe_down_1", 64, 256),
     flashnextRecord("fn_moe_down_dpas", 128, 8192),
+    flashnextRecord("fn_gdn_rows_prefill", 16, 0),
     flashnextRecord("fn_split_columns", 256, 0),
     flashnextRecord("fn_moe_combine_pair", 256, 0),
     .{

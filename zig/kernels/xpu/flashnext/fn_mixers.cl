@@ -140,47 +140,54 @@ KERNEL(256) void fn_gdn_front(global const ushort *P, global const ushort *cs, g
   }
 }
 
-// Recurrence over `rows` tokens: 1 subgroup (16 lanes) per (8 V-rows, V-head), 8 K-cols/lane. Grid: (16, NV).
-KERNEL(16) void fn_gdn_rows(global const float *qn, global const float *kn, global const float *v,
-                            global const float *gb, global const float *state_in, global float *state_out,
-                            int rows, global float *ys_out, int NK, int NV) {
-  const int vb = get_group_id(0), hv = get_group_id(1), lane = get_sub_group_local_id();
-  const int hk = hv / (NV / NK), v0 = vb * 8;
-  const long sbase = (long)hv * (128 * 128);
-  float s[8][8];
-  for (int j = 0; j < 8; j++)
-    for (int i = 0; i < 8; i++)
-      s[j][i] = state_in[sbase + (long)(v0 + j) * 128 + i * 16 + lane];
-
-  for (int r = 0; r < rows; r++) {
-    float q8[8], k8[8];
-    for (int i = 0; i < 8; i++) {
-      q8[i] = qn[((long)r * NK + hk) * 128 + i * 16 + lane];
-      k8[i] = kn[((long)r * NK + hk) * 128 + i * 16 + lane];
-    }
-    const float g = gb[((long)r * NV + hv) * 2 + 0];
-    const float beta = gb[((long)r * NV + hv) * 2 + 1];
-    for (int j = 0; j < 8; j++) {
-      float kv = 0.0f;
-      for (int i = 0; i < 8; i++) {
-        s[j][i] *= g;
-        kv += s[j][i] * k8[i];
-      }
-      kv = sub_group_reduce_add(kv);
-      const float delta = (v[((long)r * NV + hv) * 128 + v0 + j] - kv) * beta;
-      float o = 0.0f;
-      for (int i = 0; i < 8; i++) {
-        s[j][i] += k8[i] * delta;
-        o += s[j][i] * q8[i];
-      }
-      o = rbf(sub_group_reduce_add(o));
-      if (lane == 0) ys_out[((long)r * NV + hv) * 128 + v0 + j] = o;
-    }
-  }
-  for (int j = 0; j < 8; j++)
-    for (int i = 0; i < 8; i++)
-      state_out[sbase + (long)(v0 + j) * 128 + i * 16 + lane] = s[j][i];
+// One subgroup owns TILE independent value channels and preserves their recurrent update order.
+#define GDN_ROWS(NAME, TILE) \
+KERNEL(16) void NAME(global const float *qn, global const float *kn, global const float *v, \
+                            global const float *gb, global const float *state_in, global float *state_out, \
+                            int rows, global float *ys_out, int NK, int NV) { \
+  const int vb = get_group_id(0), hv = get_group_id(1), lane = get_sub_group_local_id(); \
+  const int hk = hv / (NV / NK), v0 = vb * TILE; \
+  const long sbase = (long)hv * (128 * 128); \
+  float s[TILE][8]; \
+  for (int j = 0; j < TILE; j++) \
+    for (int i = 0; i < 8; i++) \
+      s[j][i] = state_in[sbase + (long)(v0 + j) * 128 + i * 16 + lane]; \
+ \
+  for (int r = 0; r < rows; r++) { \
+    float q8[8], k8[8]; \
+    for (int i = 0; i < 8; i++) { \
+      q8[i] = qn[((long)r * NK + hk) * 128 + i * 16 + lane]; \
+      k8[i] = kn[((long)r * NK + hk) * 128 + i * 16 + lane]; \
+    } \
+    const float g = gb[((long)r * NV + hv) * 2 + 0]; \
+    const float beta = gb[((long)r * NV + hv) * 2 + 1]; \
+    for (int j = 0; j < TILE; j++) { \
+      float kv = 0.0f; \
+      for (int i = 0; i < 8; i++) { \
+        s[j][i] *= g; \
+        kv += s[j][i] * k8[i]; \
+      } \
+      kv = sub_group_reduce_add(kv); \
+      const float delta = (v[((long)r * NV + hv) * 128 + v0 + j] - kv) * beta; \
+      float o = 0.0f; \
+      for (int i = 0; i < 8; i++) { \
+        s[j][i] += k8[i] * delta; \
+        o += s[j][i] * q8[i]; \
+      } \
+      o = rbf(sub_group_reduce_add(o)); \
+      if (lane == 0) ys_out[((long)r * NV + hv) * 128 + v0 + j] = o; \
+    } \
+  } \
+  for (int j = 0; j < TILE; j++) \
+    for (int i = 0; i < 8; i++) \
+      state_out[sbase + (long)(v0 + j) * 128 + i * 16 + lane] = s[j][i]; \
 }
+
+GDN_ROWS(fn_gdn_rows, 8)
+#ifdef FN_QWEN4_FP8
+GDN_ROWS(fn_gdn_rows_prefill, 2)
+#endif
+#undef GDN_ROWS
 
 // GDN output RMSNorm + sigmoid(z) gate (FlashNext output_gate_type = "sigmoid"!): Grid: (R, NV), WG = 128 (8
 KERNEL(128) void fn_gdn_norm(global const float *ys_in, global const ushort *P, global const ushort *norm_w,

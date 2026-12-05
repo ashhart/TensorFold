@@ -14,6 +14,7 @@ const controls_k = @import("contract_controls.zig");
 const attn_k = @import("contract_attn.zig");
 const merge_k = @import("contract_merge.zig");
 const flashnext_partials = @import("contract_flashnext_partials.zig");
+const flashnext_gdn = @import("contract_flashnext_gdn.zig");
 const flashnext_fp8 = @import("contract_flashnext_fp8.zig");
 
 const g = core.gates;
@@ -101,6 +102,12 @@ pub fn main(init: std.process.Init) !u8 {
     for (&fp8_up, std.enums.values(flashnext_fp8.Variant)) |*x, v| x.* = try flashnext_fp8.Up.init(a, &dev, v);
     defer for (&fp8_up) |*x| x.deinit();
     for (&fp8_up) |*x| try kernels.append(a, x.kernel());
+    var gdn = try flashnext_gdn.Gdn.init(a, &dev, false);
+    defer gdn.deinit();
+    try kernels.append(a, gdn.kernel());
+    var gdn_control = try flashnext_gdn.Gdn.init(a, &dev, true);
+    defer gdn_control.deinit();
+    try kernels.append(a, gdn_control.kernel());
     var controls: [std.enums.values(controls_k.Which).len]controls_k.Control = undefined;
     for (&controls, std.enums.values(controls_k.Which)) |*x, w| x.* = try controls_k.Control.init(a, &dev, w);
     defer for (&controls) |*x| x.deinit();
