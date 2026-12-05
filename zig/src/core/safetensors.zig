@@ -1,6 +1,7 @@
 //! safetensors: the JSON header's names, dtypes, shapes and byte ranges (every backend's index), and read-only maps.
 
 const std = @import("std");
+pub const mapped_tables = @import("mapped_tables.zig");
 const Io = std.Io;
 pub const index = @import("checkpoint_index.zig");
 /// Rows a lookup reads from a mapped tensor, advised to the OS ahead of the reads (see mapped_rows.zig).
