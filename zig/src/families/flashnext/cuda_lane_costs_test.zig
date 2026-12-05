@@ -17,14 +17,14 @@ fn priced(c: *Costs, windows: usize, shareds: usize, step: f64) void {
 test "measured prices reach the lane facts and the setup tables" {
     var c: Costs = undefined;
     priced(&c, 8, 8, 0.35);
-    const m = costs.facts(true, &c, 6, 8, false);
+    const m = costs.facts(true, true, &c, 6, 8, false);
     try std.testing.expectEqual(@as(usize, 8), m.window_costs.len);
     try std.testing.expectEqual(@as(usize, 8), m.shared_costs.len);
     try std.testing.expectEqual(@as(f64, 0.35), m.mtp_step_ms);
     try std.testing.expectEqual(@as(f64, 0), m.draft_step_ms); // a lone head pass drafts one chain a step
     try std.testing.expect(!m.draft_probabilities); // priced rounds choose their depth from the tables
-    try std.testing.expectEqual(@as(f64, 0.35), costs.facts(true, &c, 6, 8, true).draft_step_ms);
-    try std.testing.expect(costs.facts(true, &c, 6, 8, true).draft_probabilities == false);
+    try std.testing.expectEqual(@as(f64, 0.35), costs.facts(true, true, &c, 6, 8, true).draft_step_ms);
+    try std.testing.expect(costs.facts(true, true, &c, 6, 8, true).draft_probabilities == false);
     var cfg = try lanes.Config.init(test_alloc, m, m.exact_width, m.drafts);
     defer cfg.deinit(test_alloc);
     try std.testing.expectEqual(@as(?f64, 11.6), cfg.family_costs.get(8));
@@ -33,7 +33,7 @@ test "measured prices reach the lane facts and the setup tables" {
 }
 
 test "no measured prices leave every table empty and keep main's node-chance path" {
-    const plain = costs.facts(true, null, 6, 8, false);
+    const plain = costs.facts(true, true, null, 6, 8, false);
     try std.testing.expectEqual(@as(usize, 0), plain.window_costs.len);
     try std.testing.expectEqual(@as(usize, 0), plain.shared_costs.len);
     try std.testing.expectEqual(@as(f64, 0), plain.mtp_step_ms);
@@ -45,7 +45,7 @@ test "no measured prices leave every table empty and keep main's node-chance pat
     try std.testing.expect(cfg.shared_costs.empty());
     var c: Costs = undefined;
     priced(&c, 8, 8, 0.35);
-    const warm = costs.facts(true, &c, 6, 8, false);
+    const warm = costs.facts(true, true, &c, 6, 8, false);
     try std.testing.expect(warm.window_costs.len != plain.window_costs.len);
     try std.testing.expect(warm.mtp_step_ms > plain.mtp_step_ms);
     var setup = try lanes.Config.init(test_alloc, warm, warm.exact_width, warm.drafts);
@@ -61,14 +61,14 @@ test "a zero, negative, non-finite or out-of-order entry refuses the whole table
         var window = c;
         window.window[1].ms = bad;
         try std.testing.expect(!costs.valid(&window));
-        try std.testing.expectEqual(@as(usize, 0), costs.facts(true, &window, 6, 8, false).window_costs.len);
+        try std.testing.expectEqual(@as(usize, 0), costs.facts(true, true, &window, 6, 8, false).window_costs.len);
         var shared = c;
         shared.shared[3].ms = bad;
         try std.testing.expect(!costs.valid(&shared));
         var step = c;
         step.step_ms = bad;
         try std.testing.expect(!costs.valid(&step));
-        try std.testing.expectEqual(@as(f64, 0), costs.facts(true, &step, 6, 8, false).mtp_step_ms);
+        try std.testing.expectEqual(@as(f64, 0), costs.facts(true, true, &step, 6, 8, false).mtp_step_ms);
     }
     var order = c;
     order.window[2].width = 9; // a width out of order prices rows no round asks for
@@ -84,8 +84,8 @@ test "a zero, negative, non-finite or out-of-order entry refuses the whole table
 test "shared lane policy: measured windows turn the depth rule from a guess into a priced pick" {
     var c: Costs = undefined;
     priced(&c, 24, 24, 0.1);
-    const chosen = costs.facts(true, &c, 6, 8, false);
-    const plain = costs.facts(true, null, 6, 8, false);
+    const chosen = costs.facts(true, true, &c, 6, 8, false);
+    const plain = costs.facts(true, true, null, 6, 8, false);
     const guess = try pick(plain);
     const chose = try pick(chosen);
     try std.testing.expectEqual(@as(i64, 2), guess); // main's heuristic for a first draft landing 85% of the time
@@ -112,7 +112,7 @@ fn pick(model: lanes.Model) !i64 {
 test "shared lane policy: a chained step priced at the load sizes a shared round's budgets" {
     var c: Costs = undefined;
     priced(&c, 32, 32, 0.1);
-    const base = costs.facts(true, &c, 6, 8, true);
+    const base = costs.facts(true, true, &c, 6, 8, true);
     var cheap = base;
     cheap.mtp_step_ms = 0.05;
     cheap.draft_step_ms = 0.05;
@@ -153,7 +153,7 @@ fn budget(model: lanes.Model) !i64 {
 test "shared lane policy: measured shared rows price a round's fixed overhead where an empty table leaves the default" {
     var c: Costs = undefined;
     priced(&c, 32, 32, 0.1);
-    const priced_model = costs.facts(true, &c, 6, 8, false);
+    const priced_model = costs.facts(true, true, &c, 6, 8, false);
     var plain = priced_model;
     plain.shared_costs = &.{};
     try std.testing.expectEqual(@as(f64, 8), try overhead(plain));
@@ -285,8 +285,8 @@ test "mock driver: a failed pass still runs the caller's cleanup" {
 test "measured lane prices keep every stream's tokens the same, alone and shared, greedy and keyed" {
     var c: Costs = undefined;
     priced(&c, 24, 24, 0.2);
-    const drafted = costs.facts(true, &c, 6, 8, false);
-    const unpriced = costs.facts(true, null, 6, 8, false);
+    const drafted = costs.facts(true, true, &c, 6, 8, false);
+    const unpriced = costs.facts(true, true, null, 6, 8, false);
     for ([_]?u64{ null, 1234 }) |seed| {
         const got = try tokens(drafted, seed);
         defer test_alloc.free(got);
@@ -329,4 +329,45 @@ fn tokens(model: lanes.Model, seed: ?u64) ![]u32 {
         @memcpy(out[i * 24 ..][0..24], s.emitted());
     }
     return out;
+}
+
+/// Every fact equal; a table by its length (the parent's are all empty).
+fn same(a: lanes.Model, b: lanes.Model) !void {
+    inline for (@typeInfo(lanes.Model).@"struct".field_names) |name| {
+        const x = @field(a, name);
+        const y = @field(b, name);
+        switch (@typeInfo(@TypeOf(x))) {
+            .pointer => try std.testing.expectEqual(x.len, y.len),
+            else => try std.testing.expectEqual(x, y),
+        }
+    }
+}
+
+test "lane prices: off by default the facts are the parent's exactly; the switch lets valid prices change them" {
+    const mtp = @import("cuda_mtp.zig");
+    var c: Costs = .{};
+    priced(&c, 16, 32, 0.35);
+    try std.testing.expect(costs.valid(&c));
+    for ([_]bool{ false, true }) |batched| {
+        // The parent's facts, as cuda_lanes.zig built them before prices.
+        const parent: lanes.Model = .{
+            .exact_width = @intCast(mtp.window()),
+            .first_copy_rows = mtp.max_chain + 1,
+            .gpu_tokens = false,
+            .mtp = true,
+            .speculate = true,
+            .speculate_early = false,
+            .drafts = 8,
+            .draft_probabilities = true,
+            .streams_exact = true,
+            .hidden_rows = true,
+            .batch_rows = mtp.round_rows,
+            .max_streams = 32,
+            .draft_streams = batched,
+        };
+        try same(parent, costs.facts(true, false, &c, 6, 8, batched));
+        const on = costs.facts(true, true, &c, 6, 8, batched);
+        try std.testing.expect(!on.draft_probabilities and on.window_costs.len == 16 and on.shared_costs.len == 32);
+        try std.testing.expectEqual(@as(f64, 0.35), on.mtp_step_ms);
+    }
 }
