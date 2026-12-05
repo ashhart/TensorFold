@@ -4,8 +4,8 @@ const builtin = @import("builtin");
 const linux = std.os.linux;
 
 const magic = "TFXDQ01\n";
-/// Bump when quantize's arithmetic or the entry layout changes: old files then miss.
-const version = "x-start draft quant: MLX affine-4 group 64, scale bf16((max-min)/15) RNE, bias bf16(min), nibble round((w-bias)*(1/scale)) clamp 0..15, low first; entry (n u64, k u64, words, scales, biases)";
+/// Bump for entry layout changes; the caller supplies the affine quantizer version.
+const layout_version = "x-start draft quant: MLX affine-4 group 64, scale bf16((max-min)/15) RNE, bias bf16(min), nibble round((w-bias)*(1/scale)) clamp 0..15, low first; entry (n u64, k u64, words, scales, biases)";
 const block = 16 << 20;
 const Header = extern struct { magic: [8]u8, key: [32]u8, entries: u64, payload: u64, blocks: u64 };
 
@@ -113,17 +113,6 @@ pub const Cache = struct {
     }
 };
 
-fn identity(h: *std.crypto.hash.sha2.Sha256, file: [:0]const u8) !void {
-    var st: linux.Statx = undefined;
-    const mask: linux.STATX = .{ .INO = true, .SIZE = true, .MTIME = true, .CTIME = true };
-    if (linux.errno(linux.statx(linux.AT.FDCWD, file, 0, mask, &st)) != .SUCCESS) return error.StatFailed;
-    if (!st.mask.INO or !st.mask.SIZE or !st.mask.MTIME or !st.mask.CTIME) return error.StatFailed;
-    var buf: [128]u8 = undefined;
-    const line = try std.fmt.bufPrint(&buf, "{d}:{d} {d} {d} {d}.{d} {d}.{d}", .{ st.dev_major, st.dev_minor, st.ino, st.size, st.mtime.sec, st.mtime.nsec, st.ctime.sec, st.ctime.nsec });
-    part(h, file);
-    part(h, line);
-}
-
 fn part(h: *std.crypto.hash.sha2.Sha256, bytes: []const u8) void {
     var len: [8]u8 = undefined;
     std.mem.writeInt(u64, &len, bytes.len, .little);
@@ -131,27 +120,28 @@ fn part(h: *std.crypto.hash.sha2.Sha256, bytes: []const u8) void {
     h.update(bytes);
 }
 
-/// The cache of folder `dir` and shape `shape`, or null when the switch is off or the folder has no model.safetensors.
-pub fn open(gpa: std.mem.Allocator, dir: []const u8, shape: anytype, key_out: *[32]u8) !?Cache {
+/// The cache for the loader-selected checkpoint and shape; off before any identity work when the switch is unset.
+pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, shape: anytype, quantizer_version: u32, key_out: *[32]u8) !?Cache {
     if (builtin.os.tag != .linux or !try flag()) return null;
-    return openInner(gpa, dir, shape, key_out) catch |err| {
+    return openInner(gpa, io, dir, shape, quantizer_version, key_out, null) catch |err| {
         std.log.warn("x-start: drafter quant cache off for this start: {s}", .{@errorName(err)});
         return null;
     };
 }
 
-fn openInner(gpa: std.mem.Allocator, dir: []const u8, shape: anytype, key_out: *[32]u8) !Cache {
-    const model = try std.fmt.allocPrintSentinel(gpa, "{s}/model.safetensors", .{dir}, 0);
-    defer gpa.free(model);
+fn openInner(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, shape: anytype, quantizer_version: u32, key_out: *[32]u8, cache_root: ?[]const u8) !Cache {
     var h = std.crypto.hash.sha2.Sha256.init(.{});
-    part(&h, version);
-    try identity(&h, model);
+    part(&h, layout_version);
+    var version: [4]u8 = undefined;
+    std.mem.writeInt(u32, &version, quantizer_version, .little);
+    part(&h, &version);
+    try @import("core").disk_checkpoint_identity.forLoader(&h, gpa, io, dir);
     var sbuf: [512]u8 = undefined;
     part(&h, try std.fmt.bufPrint(&sbuf, "{any}", .{shape}));
     const key = h.finalResult();
     key_out.* = key;
     var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}.bin", .{ try rootDir(&root_buf), std.fmt.bytesToHex(key, .lower) }, 0);
+    const path = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}.bin", .{ cache_root orelse try rootDir(&root_buf), std.fmt.bytesToHex(key, .lower) }, 0);
     errdefer gpa.free(path);
     var c: Cache = .{ .gpa = gpa, .path = path };
     if (Cache.readFile(gpa, path, key)) |hit| {
@@ -277,4 +267,19 @@ test "drafter quant cache: every checksummed payload block is verified" {
     payload[payload.len - 1] ^= 1;
     sums[0] ^= 1;
     try t.expect(!verify(payload, &sums));
+}
+
+test "drafter quant cache: indexed shards invalidate, unused files hit and quantizer versions miss" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    try @import("cuda_draft_quant_cache_test.zig").indexed(openInner);
+}
+
+test "drafter quant cache: unindexed file and config changes invalidate prepared weights" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    try @import("cuda_draft_quant_cache_test.zig").single(openInner);
+}
+
+test "drafter quant cache: default off touches no identity and unavailable identity disables the load cache" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    try @import("cuda_draft_quant_cache_test.zig").boundary(open);
 }
