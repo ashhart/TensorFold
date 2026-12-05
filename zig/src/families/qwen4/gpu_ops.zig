@@ -87,12 +87,15 @@ pub fn Ops(comptime G: type) type {
                 o.layer_mark = o.scratch.used;
                 return h;
             }
-            const row = try o.host.alloc(u16, hidden);
-            defer o.host.free(row);
+            // Every stream's copy of every row goes up in one staged write.
+            const rows = try o.host.alloc(u16, tokens.len * streams * hidden);
+            defer o.host.free(rows);
             for (tokens, 0..) |token, r| {
-                try o.model.weights.lookup(o.model.embedding, token, row, o.problem);
-                for (0..streams) |s| try o.scratch.backend.write(h.buffer, h.offset + (r * streams + s) * hidden * 2, std.mem.sliceAsBytes(row));
+                const first = rows[r * streams * hidden ..][0..hidden];
+                try o.model.weights.lookup(o.model.embedding, token, first, o.problem);
+                for (1..streams) |s| @memcpy(rows[(r * streams + s) * hidden ..][0..hidden], first);
             }
+            try o.scratch.backend.write(h.buffer, h.offset, std.mem.sliceAsBytes(rows));
             try o.note(null, "", "embed", h);
             o.hidden = h;
             o.layer_mark = o.scratch.used;
@@ -196,6 +199,17 @@ pub fn Ops(comptime G: type) type {
             var width: usize = 0;
             for (matrices) |m| width = try std.math.add(usize, width, @intCast(m.params.n));
             const out = try o.take(x.rows, width);
+            // One row's columns are contiguous, so on Metal and CUDA each product is written into its own slice.
+            if (x.rows == 1 and G.kind != .vulkan) {
+                var col: usize = 0;
+                for (matrices) |m| {
+                    if (x.width != m.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
+                    const n: usize = @intCast(m.params.n);
+                    try o.gpu.project(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16 });
+                    col += n;
+                }
+                return out;
+            }
             const mark = o.scratch.used;
             var col: usize = 0;
             for (matrices) |m| {
