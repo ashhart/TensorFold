@@ -146,6 +146,16 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen 3.5: the looped Qwen3.8-27B adapter's sidecar and tensor headers are checked on load, including a scale that narrows to zero (#5876). Thanks to @philip-pentatonic.
 
+- Flash Next on CUDA: adds Looped WorkspaceEntry, core-exit mixer and BF16 LoRA kernels with deterministic FP32 reductions, explicit intermediate rounding, independent contract fixtures and a half-accumulator control (refs #6159).
+
+- Flash Next on CUDA: evaluates the Looped v3 WorkspaceEntry, core-exit mixers and pass-gated LoRA in FP32 on the host, with independent numerical fixtures; device execution is not wired yet (refs #6159).
+
+- Flash Next on CUDA: prices Looped sequence and prompt-snapshot storage by execution count, preserving the stock `T=1` byte layout exactly and adding only the extra core state (refs #6159).
+
+- Flash Next on CUDA: constructs the Looped execution schedule with independent per-pass GDN/QSA state slots and an exact stock `T=1` identity; the schedule is not called by serving yet (refs #6159).
+
+- Flash Next on CUDA: reads the Looped Qwen3.8-Flash-Next v3 adapter's settings and checks all 863 tensor names, dtypes, shapes and parameter counts on the header, with a bounded loop count; nothing loads or runs the adapter yet (refs #6159).
+
 - Inkling 2 Mini on Metal: the prompt kernel reads its key tiles from the cache on M5 (a round at 96K context 28.6 to 21.5 ms, a 45K prompt 1,892 to 2,078 tok/s) (#4645). Thanks to @sethforprivacy.
 
 - Build: the host grammar checks reuse the target grammar library only when the CPU model and features match, so an AVX-512 build no longer crashes the checks on a host without it.
