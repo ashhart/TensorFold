@@ -821,6 +821,7 @@ reports the setting's own value, does not count as logging.
 | `TF_SLIDE_TAP_CHECK` | release, tool, test | logs |
 | `TF_SLIDE_TRACE` | release, tool, test | logs-content |
 | `TF_SPARK_COPIES` | release, tool, test | other |
+| `TF_SSE_KEEPALIVE_DELTA` | release, tool, test | other |
 | `TF_SSE_KEEPALIVE_S` | release, tool, test | other |
 | `TF_STAGE_PEERS` | release, tool, test | other |
 | `TF_STAGE_RANK` | release, tool, test | other |

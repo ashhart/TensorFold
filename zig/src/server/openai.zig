@@ -58,7 +58,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, is_chat: bool) void {
     };
     if (@import("auth_scope.zig").witnessDenial(conn.key_scopes, body)) |why| return @import("auth_scope_reply.zig").deny(conn, false, why);
     var client: ClientOut = .{ .conn = conn, .a = a, .startup_at = startup_at };
-    run(srv, a, client.out(), .{ .conn = conn }, is_chat, body);
+    run(srv, a, client.out(), .{ .conn = conn, .delta = is_chat and srv.config.sse_keepalive_delta }, is_chat, body);
 }
 
 /// Whether the client has gone, read between rounds (Python's socket_cancellation).
@@ -521,6 +521,8 @@ pub const Run = struct {
         live.out = r.out;
         live.opened = &sink_state.opened;
         live.every_ns = @intFromFloat(r.srv.config.sse_keepalive_s * std.time.ns_per_s);
+        var beat: @import("keepalive_delta.zig").Beat(Out) = .{ .to = r.out, .a = a, .id = r.id, .created = r.created, .model = r.plan.named };
+        if (gone.delta) live.out = beat.out();
         var reply = (if (r.turn) |t| cortheon.loop.stream(t, r.srv, &cx, &r.plan.input, prepared, sink, live) else chat.generate(r.srv, &cx, prepared, sink, live)) catch |e| {
             if (!sink_state.opened) {
                 if (e == error.Refused and cx.kind == .context_length) return r.streamedContext(&cx, tools, field);
