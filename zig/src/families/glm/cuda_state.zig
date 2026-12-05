@@ -16,7 +16,7 @@ const glue = @import("cuda_glue.zig");
 const mlp = @import("cuda_mlp.zig");
 const kda_block = @import("cuda_kda_block.zig");
 
-/// A prompt chunk's rows (decode.PREFILL_ROWS).
+/// The fixed upper bound for a regular prompt chunk (decode.PREFILL_ROWS).
 pub const prefill_rows = 2048;
 /// A decode window's rows (Engine's max_rows).
 pub const window_rows = 32;
@@ -231,7 +231,7 @@ pub const Buffers = struct {
     /// The DSA token lists and counts (dsa.tokens, dsa.counts): a shared indexer layer reads its chunk's sites later.
     const twin_lists = [_]usize{ 40, 41 };
     /// make's size count when twin_at's indexes were last checked: adding or removing a size fails the build.
-    const twin_checked = 76;
+    const twin_checked = 77;
 
     /// Whether a twin holds size `i` apart: the regular and joint ones; with `lists` (full GLM-5.3) the token lists.
     fn twinHolds(i: usize, joint: bool, lists: bool) bool {
@@ -253,6 +253,7 @@ pub const Buffers = struct {
         const sh = s.shared.len();
         const slots: usize = c.topk + 1;
         const pairs = rows * slots;
+        const remap_pairs = if (prefill and w.tfq3 != null) pairs else 0;
         const plan_pairs = if (joint) 2 * pairs else pairs;
         const count: usize = c.experts;
         const lw: usize = c.kv_lora;
@@ -312,6 +313,7 @@ pub const Buffers = struct {
             rows * D * 4, // part: this rank's fp32 partial rows a split exchange sends from
             x3[0], x3[1], x3[2], x3[3], // EXL3 experts: prompt rotations and activations, or compact decode picks and partials
             if (split) rows * @max(3 * n, kw - 3 * n) * 2 else 4, // a split KDA stack's part rows
+            remap_pairs * @sizeOf(i32), // TFQ3 prefill's local expert picks
         };
         var held = sizes;
         if (twin != null) for (&held, 0..) |*bytes, i| { // a twin allocates its own rows only
@@ -371,6 +373,7 @@ pub const Buffers = struct {
         };
         out.moe.x3 = .{ .picks = p[71], .xg = p[72], .xu = p[73], .z = p[74] };
         out.kda.tmp = p[75];
+        out.moe.remapped_picks = .{ .ptr = p[76], .len = remap_pairs };
         if (twin) |of| {
             var t = of.*;
             t.arena = out.arena;

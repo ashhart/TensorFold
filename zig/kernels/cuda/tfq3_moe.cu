@@ -1,5 +1,6 @@
 // TensorFold TFQ3 (3/4/5-bit HeatAlloc TFPW) Routed MoE CUDA Kernels (GLM-5.3-Flash & Qwen3.8-Flash-Next).
 #include "tfq3_common.cuh"
+#include "tfq3_moe_prompt.cuh"
 
 __device__ __forceinline__ void tfq3_mv1_dispatch(
     uint32_t bits, const uint32_t* __restrict__ w_base, const __half* __restrict__ sc_base,

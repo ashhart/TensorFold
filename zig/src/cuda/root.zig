@@ -231,6 +231,7 @@ pub const qwen35_bf16_rows = @import("qwen35_bf16_rows.zig");
 
 test {
     _ = @import("tfq3_lifecycle_test.zig");
+    _ = @import("tfq3_prompt.zig");
 }
 
 test {

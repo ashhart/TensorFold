@@ -9,7 +9,9 @@ pub fn lookup(name: []const u8, release: limits.Nvcc) ?[limits.sms.len]limits.Us
             if (std.mem.eql(u8, r.name, name)) return r.usage;
     }
     if (release.major == 13 and release.minor == 3) {
-        for (@import("measurements/qwen_lanes_133.zig").records ++ @import("measurements/pending_133.zig").records) |r|
+        const measured = @import("measurements/qwen_lanes_133.zig").records ++
+            @import("measurements/pending_133.zig").records ++ @import("glm_tfq3_prompt_records.zig").cuda_133;
+        for (measured) |r|
             if (std.mem.eql(u8, r.name, name)) return r.usage;
     }
     if (release.major < 13 or (release.major == 13 and release.minor < 2)) return null;
