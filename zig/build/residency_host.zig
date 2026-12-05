@@ -25,6 +25,10 @@ pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
     // the prompt cache's budget over the same residency limits, so its no-footprint branch runs off macOS too
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const admission = b.step("test-native-metal-admission-host", "Spark retained buffers and Inkling default contexts without devices");
+    const admission_module = b.createModule(.{ .root_source_file = b.path("zig/src/native_admission_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "engine_api", .module = api }, .{ .name = "automatic_lanes", .module = automatic_lanes } } });
+    b.top_level_steps.get("test-automatic-lanes-host").?.step.dependOn(admission);
+    admission.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission_module, .filters = &.{ "Metal capabilities:", "Inkling native" } })).step);
     const fit = b.createModule(.{ .root_source_file = b.path("zig/src/native/cache_fit.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "engine_api", .module = api } } });
     b.step("test-cache-fit-host", "Prompt-cache budgets, load ceilings and host memory counts without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fit })).step);
     b.step("test-cache-maximum-host", "Automatic cache maximum with and without OS readings").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fit, .filters = &.{"cache maximum:"} })).step);
@@ -60,7 +64,7 @@ pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     @import("qwen4.zig").metalNative(b, b.graph.host, host);
     host.addImport("kimi_k3", @import("metal_targets.zig").kimiModule(b, b.graph.host, .Debug, metal, engine, lanes));
     host.addImport("kimi_metallib", bytes);
-    b.step("test-metal-formats-host", "Actual Metal format offers with inert images and no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{"Metal capabilities:"} })).step);
+    b.step("test-metal-formats-host", "Actual Metal format offers with inert images and no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{ "Metal capabilities:", "Inkling native" } })).step);
     const root = b.createModule(.{ .root_source_file = b.path("zig/residency_native_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "host", .module = host }} });
     const object = b.addObject(.{ .name = "metal-residency-native", .root_module = root });
     _ = object.getEmittedBin();
