@@ -10,6 +10,11 @@ pub const valid = [_]Case{
     .{ .name = "TF_X_DRAFT_CACHE_DIR", .raw = "cache/fixture tables", .n = 0 },
     .{ .name = "TF_X_DRAFT_CACHE", .raw = "0", .n = 0 },
     .{ .name = "TF_X_DRAFT_CACHE", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN4_FAST_PROJ", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN4_FAST_PROJ", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN4_FUSED_ARGMAX", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN4_FUSED_ARGMAX", .raw = "1", .n = 1 },
+
     .{ .name = "TF_TP_HOST_SYNC", .raw = "0", .n = 0 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "0", .n = 0 },

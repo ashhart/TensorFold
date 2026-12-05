@@ -62,4 +62,31 @@ TF_INLINE float tf_wo_partial(TF_DATA const unsigned short* x, TF_DATA const uns
     }
     return sum;
 }
+TF_INLINE float tf_wo_bf_lo(unsigned u) { return TF_FROM_BITS(u << 16); }
+TF_INLINE float tf_wo_bf_hi(unsigned u) { return TF_FROM_BITS(u & 0xffff0000u); }
+TF_INLINE float tf_wo_bf16_tail_lane(TF_DATA const unsigned short* x_row, TF_DATA const unsigned char* w_col,
+                                     int k_len, int first, int lane, int control) {
+    float sum = 0.0f;
+    const int end = first + 64 < k_len ? first + 64 : k_len;
+    for (int k = first + lane; k < end; k += 32) {
+        if (control == 3 && k == k_len - 1) continue;
+        const float a = tf_wo_bf(x_row[k]);
+        const float weight = tf_wo_bf(tf_wo_u16(w_col, (TF_INDEX)k));
+        sum = TF_FMA(a, weight, sum);
+        if (control == 4) sum = tf_wo_bf(tf_wo_round(sum));
+    }
+    return sum;
+}
+TF_INLINE float tf_wo_nvfp4_elem(TF_DATA const unsigned char* w, TF_DATA const unsigned char* s,
+                                 int k_len, int col, int k, float global_scale) {
+    const TF_INDEX at = (TF_INDEX)col * k_len + k;
+    const unsigned code = (w[at / 2] >> ((at & 1) * 4)) & 15;
+    const float local_scale = tf_wo_fp8(s[(TF_INDEX)col * (k_len / 16) + k / 16]);
+    return (tf_wo_fp4(code) * local_scale) * global_scale;
+}
+TF_INLINE float tf_wo_mlx_elem(TF_DATA const unsigned char* w, int bits, TF_INDEX at, float scale, float bias) {
+    const TF_INDEX byte = at * bits / 8;
+    const unsigned code = (w[byte] >> ((at * bits) & 7)) & ((1u << bits) - 1);
+    return TF_FMA(float(code), scale, bias);
+}
 #endif
