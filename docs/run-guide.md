@@ -138,7 +138,7 @@ The GLP flags are left out where the build cannot serve them (everything but Met
 | `--rope-yarn F` | YaRN context extension with this factor over the checkpoint's trained window, for Qwen3.5 and 3.6 on a CUDA build; other builds refuse the flag. |
 | `--loops N` | Passes over a looped model's recurrent block, from 1; without it the checkpoint's own count runs. Other builds refuse the flag. |
 | `--loop-adapter FILE` | Flash Next on CUDA: a Looped Qwen3.8-Flash-Next overlay (`.safetensors`, its `.json` sidecar beside it when present) whose core layers repeat `--loop-passes` times, each extra pass on its own DeltaNet and attention states, which prompt-cache states keep too (in memory only: `--learn-conversations` is refused at two passes or more). Other builds refuse the flag. |
-| `--loop-passes T` | The overlay's passes over its core layers, 1 to 8 (default 2). `1` does not load the overlay and serves the stock model's tokens. |
+| `--loop-passes T` | The overlay's passes over its core layers, 1 to 8 (default 2). `1` does not load the overlay and serves the stock model's tokens. Passes deeper than the sidecar's `num_passes` (the published overlay: 4) load with a warning: its pass and remaining conditioning slots past the trained depth were not trained. |
 | `--speed-up FILE` | Rank and link settings for two-Mac Flash Next or GLM serving. |
 | `--max-tokens N` | Default reply limit, 4096; requests can override it. |
 | `--temperature T` | Sampling temperature; zero requests greedy decoding. |
