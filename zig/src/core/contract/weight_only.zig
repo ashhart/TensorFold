@@ -190,7 +190,7 @@ pub fn Case(comptime contract: type, comptime B: type) type {
                 .out = .bf16,
                 .depth = depth,
                 .tiles = .{ .{ .size = 8 }, .{ .size = 4 }, .{ .size = @max(64, step), .step = step, .min = step } },
-                .served = comptime blk: {
+                .served = if (@hasDecl(B, "served")) B.served else comptime blk: {
                     var shapes: [served.len]c.Shape = undefined;
                     for (served, 0..) |s, i| shapes[i] = .{ .rows = s.rows, .n = s.n, .k = s.k };
                     const held = shapes;

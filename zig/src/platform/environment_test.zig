@@ -136,6 +136,7 @@ test "environment: range, enum, whitespace and native prompt geometry refusals a
         .{ "TF_QWEN_KV_PAGE_TEST", "2147483648" },                .{ "TF_QWEN_KV_PAGE_TEST", "0" },
         .{ "TF_Q27_GEMM", "wide" },                               .{ "TF_Q27_GEMM", "NARROW" },
         .{ "TF_Q27_TAIL", "on" },                                 .{ "TF_Q27_TAIL", "OFF" },
+        .{ "TF_QWEN4_METAL_PROJECTION", "wide" },                 .{ "TF_QWEN4_METAL_PROJECTION", "SCALAR" },
         .{ "TF_Q27_POCKET_OFF", "no\ncontrol" },                  .{ "TF_QWEN_KEEP_LATE", "2" },
         .{ "TF_TIMING", "2" },                                    .{ "TF_NO_TREES", "true" },
         .{ "TF_GEMMA4_ARGMAX_GRAPH", "2" },                       .{ "TF_GEMMA4_ARGMAX_GRAPH", "on" },

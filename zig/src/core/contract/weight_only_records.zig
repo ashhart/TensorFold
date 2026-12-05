@@ -1,4 +1,4 @@
-//! Weight-only projections reserve 128 threads on Metal; nvcc 13.0 CUDA resources are measured only on sm_121.
+//! Weight-only projections, scalar and wide, reserve 128 threads on Metal; CUDA nvcc 13.0 is measured only on sm_121.
 const std = @import("std");
 const registry = @import("registry.zig");
 const receipts = @import("measurements/qwen4_130_sm121.zig");
@@ -14,8 +14,11 @@ pub const cuda = blk: {
     break :blk records;
 };
 pub const metal = blk: {
-    var records: [suffixes.len]limits.MetalLaunch = undefined;
-    for (suffixes, 0..) |suffix, i| records[i] = .{ .name = "weight-only tf_weight_only_projection" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
+    var records: [2 * suffixes.len]limits.MetalLaunch = undefined;
+    for (suffixes, 0..) |suffix, i| {
+        records[i] = .{ .name = "weight-only tf_weight_only_projection" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
+        records[suffixes.len + i] = .{ .name = "weight-only-wide tf_weight_only_wide" ++ suffix, .threads = 128, .tg_memory = 0, .reserved = 128 };
+    }
     break :blk records;
 };
 test "weight-only limits: unmeasured CUDA compiles never count as a pass" {
