@@ -30,6 +30,10 @@ pub const window_rows: u32 = be.max_window;
 pub const takes_drafter = false;
 pub const drafter_refusal = "--drafter: Hy4-flash on CUDA loads no external drafter; serve without --drafter";
 pub const explains_open = true;
+pub fn requestedLanes(count: u32, fixed: bool) error{Hy4TooManyStreams}!u32 {
+    if (fixed and count > fwd.max_slots) return error.Hy4TooManyStreams;
+    return @min(count, fwd.max_slots);
+}
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
 
 pub const Options = struct {
@@ -274,6 +278,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
         error.Hy4RequiresSm121 => "Hy4-flash on CUDA targets GB10 (sm_121) only",
         error.Hy4UnsupportedWorld => "--tp: Hy4-flash on CUDA supports 1, 2 or 4 tensor-parallel ranks (--tp 2 or --tp 4)",
+        error.Hy4TooManyStreams => "--parallel: Hy4-flash on CUDA holds at most 32 streams; serve --parallel 32 or fewer",
         error.MissingEngramPackDir => "Hy4-flash requires packed Engram files (engram_layer{1,11,21,31}.hy4e): build with zig build hy4-engram-pack, run tf-hy4-engram-pack pack, and set TF_HY4_ENGRAM_DIR",
         error.BadCheckpointDigest => "TENSORFOLD_CHECKPOINT_SHA256 must be a 64-character hex SHA-256 digest",
         error.RankIdentityMismatch => "Hy4-flash TP ranks disagree on checkpoint digest, config, binary, context, or Engram mode",
