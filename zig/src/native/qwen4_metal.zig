@@ -25,6 +25,11 @@ const P = struct {
         p.storage = .{ .device = device, .queue = queue, .commands = &p.commands };
         return p;
     }
+    /// TFQ-expert packs start at the CUDA window without --context; the trained window costs a 26 GB stream state.
+    pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
+        if (c.experts > 0 and G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
+        return c.context;
+    }
     pub fn room(p: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
         // Stay within the GPU recommendation, with the same fixed driver/staging reserve as other native engines.
         const ceiling = p.storage.device.maxWorkingSet();
