@@ -3,7 +3,8 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
-    b.step("test-lone-copy-host", "Lone-copy pricing and all existing lane depth/verification regressions without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes })).step);
+    const lone_copy = b.step("test-lone-copy-host", "Lone-copy pricing and all existing lane depth/verification regressions without devices");
+    _ = @import("shard_helper.zig").attach(b, lone_copy, b.addTest(.{ .root_module = lanes }), 4);
     b.step("test-draft-replay-host", "MTP and DFlash2-style drafting replayed from kept states mid-reply, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft replay:"} })).step);
     b.step("test-metal-cost-host", "Metal window timing and retained-price healing without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"Metal window prices:"} })).step);
     b.step("test-metal-cost-review-host", "Warm-budget and tile-edge regression controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"Metal review:"} })).step);
@@ -26,7 +27,8 @@ pub fn steps(b: *std.Build) void {
     const halt = b.addTest(.{ .root_module = api, .filters = &.{ "halt (", "halt fails" } });
     b.step("test-lane-halt-host", "Halt ordering with a fake backend and no GPU dependencies").dependOn(&b.addRunArtifact(halt).step);
     b.step("test-lane-lone-host", "Existing lone-driver handoff and reclaim with a fake backend").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"lone driver"} })).step);
-    b.step("test-lane-api-host", "Shared lane host and engine API CPU regressions").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api })).step);
+    const lane_api = b.step("test-lane-api-host", "Shared lane host and engine API CPU regressions");
+    _ = @import("shard_helper.zig").attach(b, lane_api, b.addTest(.{ .root_module = api }), 4);
     b.step("test-shared-price-learning-host", "Independent plain prices and signed row learning together without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "shared combined prices:", "shared price modes:" } })).step);
     b.step("test-wait-reasons-host", "Stored wait reasons in the load ledger with a fake backend and planner").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"wait reason ledger:"} })).step);
     const spares = b.step("test-cache-spares-host", "Fallback and guarded keeps preserve cache retention");
