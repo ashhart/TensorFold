@@ -81,17 +81,12 @@ pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
     const route = routePath(raw_path);
     if (std.mem.eql(u8, method, "GET")) {
         if ((scopes.inference or scopes.read) and (oneOf(route, &listing) or modelId(route) != null)) return true;
-        if (scopes.inference and videoRoute(route)) return true;
+        if (scopes.inference and @import("video_route.zig").allowed(method, route)) return true;
         return scopes.read and oneOf(route, &reading);
     }
-    if (std.mem.eql(u8, method, "DELETE")) return scopes.inference and videoRoute(route);
-    if (std.mem.eql(u8, method, "POST")) return scopes.inference and (oneOf(route, &inferring) or videoRoute(route));
+    if (std.mem.eql(u8, method, "DELETE")) return scopes.inference and @import("video_route.zig").allowed(method, route);
+    if (std.mem.eql(u8, method, "POST")) return scopes.inference and (oneOf(route, &inferring) or @import("video_route.zig").allowed(method, route));
     return scopes.inference and std.mem.eql(u8, method, "PUT") and putRoute(route);
-}
-
-/// Every `/v1/videos` route: the job's own reads, cancel and delete sit under inference scope.
-fn videoRoute(route: []const u8) bool {
-    return std.mem.eql(u8, route, "/v1/videos") or std.mem.startsWith(u8, route, "/v1/videos/");
 }
 
 /// The id in GET /v1/models/{id} or /models/{id}, still escaped; a path ending in /models stays the listing's alias.
