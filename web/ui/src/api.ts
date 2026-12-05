@@ -115,6 +115,9 @@ export type Settings = {
   extra_args: string[]
   share: boolean
   cortheon: boolean
+  myelin?: boolean
+  myelin_hive?: boolean
+  myelin_hive_publishers?: string[]
   api_key: string | null
   api_key_set: boolean
   theme: 'system' | 'light' | 'dark'
