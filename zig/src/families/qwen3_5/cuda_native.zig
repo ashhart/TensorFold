@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const c = @import("config.zig");
 const E = @import("cuda_engine.zig");
+const looped_file = @import("looped_file.zig");
 pub const warm = @import("cuda_warm.zig");
 pub const reservation = @import("cuda_reserve.zig");
 pub const window_costs = @import("cuda_window_costs.zig");
@@ -78,7 +79,7 @@ pub const explains_open = true;
 /// The server's reading of the room left now; null if unreadable.
 pub const Room = @import("cuda_mtp.zig").Room;
 /// `room`, speculative mode and embedding residency size EXL3/ModelOpt loads before weights are allocated.
-pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null };
+pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null, loop_adapter: ?[]const u8 = null };
 /// The window --context may ask for: the config's, or the YaRN window its block or --rope-yarn makes.
 pub const contextCeiling = plan.contextCeiling;
 
@@ -191,10 +192,12 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     if (kv_host_mod.onHost()) try kv_host_mod.checkDevice(try ctx.attribute(.integrated) != 0, page_tokens, engine_paged);
     const share_snaps = try prefix_mod.sharing();
     if (kv_host_mod.onHost()) try kv_host_mod.checkShared(share_snaps);
+    var adapter: ?looped_file.Opened = if (o.loop_adapter) |adir| try looped_file.open(gpa, io, adir) else null;
+    errdefer if (adapter) |*a| a.close(io);
     // shared save marks are page edges and become cold-pass cuts independent of the compute chunk grid
     if (share_snaps > 0 and page_tokens == 0) return error.QwenShareNeedsPages;
     if (kv_host_mod.onHost() and share_snaps == 0) std.log.warn("TF_QWEN_KV_HOST pins the KV pages in host memory; the prompt cache would pin more beside them: set --prompt-cache-gib to bound it", .{});
-    const e = try E.Engine.init(gpa, io, ctx, dir, o.kv8, fitOf(o), o.context, o.loops);
+    const e = try E.Engine.init(gpa, io, ctx, dir, o.kv8, fitOf(o), o.context, o.loops, if (adapter) |*a| a else null);
     e.rollback_capable = o.slide;
     errdefer e.deinit();
     if (o.rope_yarn) |f| { // --rope-yarn over the downloaded config: its table, and the window it allows
@@ -218,6 +221,8 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     errdefer if (trace) |x| gpa.destroy(x);
     const l = try gpa.create(Lanes);
     l.* = .{ .gpa = gpa, .io = io, .e = e, .capacity = o.context, .mtp_drafts = o.mtp_drafts, .page_tokens = page_tokens, .engine_paged = engine_paged, .page_test = page_test, .share_snaps = share_snaps, .cost_context = ctx, .room = o.room, .startup = e.startup, .vision = v, .target = undefined, .timing_on = timing_on, .trace = trace };
+    l.loop_adapter = adapter;
+    adapter = null; // the lanes own it from here
     try @import("cuda_lane_startup.zig").open(l, ctx);
     errdefer gpa.destroy(l);
     return .{
@@ -273,6 +278,8 @@ pub const Lanes = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     e: *E.Engine,
+    /// --loop-adapter's open directory: its tensors map stays live for the forward slice.
+    loop_adapter: ?looped_file.Opened = null,
     capacity: usize,
     /// TF_QWEN_KV_PAGES's positions a page (0: no pool) and the pool `attach` made.
     page_tokens: usize = 0,
@@ -331,6 +338,7 @@ pub const Lanes = struct {
         if (self.pages) |p| p.deinit();
         if (self.vision) |v| v.deinit();
         self.target.spares.deinit(); // after the host closed the prompt cache, the last to give buffers back
+        if (self.loop_adapter) |*a| a.close(self.io);
         self.e.deinit();
         @import("cuda_prefill_trace.zig").close();
         if (self.trace) |x| self.gpa.destroy(x);

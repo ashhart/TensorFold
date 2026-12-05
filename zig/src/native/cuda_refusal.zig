@@ -156,7 +156,8 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     if (o.learn_conversations and o.tp > 1) if (@import("cuda_disk.zig").keptDisk(F)) |K| if (@hasDecl(K, "one_rank") and K.one_rank) return "--learn-conversations keeps one rank's states on disk for this CUDA family: serve without --tp or without --learn-conversations";
     if (o.kv8 and !(@hasDecl(F, "Options") and @hasField(F.Options, "kv8"))) return "--kv-cache fp8: this CUDA family keeps bf16 caches; serve without it";
     if (o.prompt_int8 and !(@hasDecl(F, "Options") and @hasField(F.Options, "prompt_int8"))) return "--prompt-precision int8: this CUDA family's prompt matmuls take bf16 inputs; serve without it";
-    if (o.loops != null and (F == qwen35.native or F == qwen35.native_moe)) return "--loops: this Qwen checkpoint has no recurrent loop";
+    if (o.loop_adapter != null and F != qwen35.native) return "--loop-adapter attaches a looped adapter to the dense Qwen3.5 CUDA family: serve without it";
+    if (o.loops != null and (F == qwen35.native_moe or (F == qwen35.native and o.loop_adapter == null))) return "--loops: this Qwen checkpoint has no recurrent loop";
     if (o.loops != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loops"))) return "--loops sets a looped model's recurrent passes (Dory's): this CUDA family has none; serve without it";
     if ((o.prompt_cache_gib orelse 0) > 0 and @import("cuda_kv_pool.zig").keepsNoPrompts(F)) return no_prompts;
     return null;
@@ -583,4 +584,16 @@ test "SenseNova loop: CUDA rejects unsupported modes" {
 
 test "SenseNova loop: drafter refusal uses the live family context and clears the startup callback" {
     try @import("cuda_drafted.zig").checkLoopDrafterRefusal();
+}
+
+test "Qwen3.5 loop adapter: --loop-adapter opens --loops on the dense family only" {
+    // a looped adapter on the dense family admits --loops; anywhere else each flag keeps its refusal
+    try std.testing.expect(family(qwen35.native, .{ .dir = "d", .model_type = "qwen3_5", .loops = 3, .loop_adapter = "a" }) == null);
+    try std.testing.expect(family(qwen35.native, .{ .dir = "d", .model_type = "qwen3_5", .loop_adapter = "a" }) == null);
+    try std.testing.expectStringStartsWith(family(qwen35.native, .{ .dir = "d", .model_type = "qwen3_5", .loops = 2 }) orelse "", "--loops: this Qwen checkpoint has no recurrent loop");
+    try std.testing.expectStringStartsWith(family(qwen35.native_moe, .{ .dir = "d", .model_type = "qwen3_5_moe", .loop_adapter = "a" }) orelse "", "--loop-adapter");
+    const Plain = struct {
+        pub const Options = struct { context: usize };
+    };
+    try std.testing.expectStringStartsWith(family(Plain, .{ .dir = "d", .model_type = "m", .loop_adapter = "a" }) orelse "", "--loop-adapter");
 }
