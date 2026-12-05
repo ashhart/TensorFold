@@ -45,3 +45,27 @@ python3 tools/bench_qwen4_tfq_ultra.py http://127.0.0.1:8080 b70-compact \
 ```
 
 [Vulkan token IDs](compact-vulkan-greedy.json) · [One card](compact-tp1.json) · [Two cards](compact-tp2.json) · [Four cards](compact-tp4.json)
+
+## Extended TP4 benchmarks
+
+The repository clients requested up to 256 generated tokens at temperature zero, three repetitions, four slots and a 4,096-token context. The independent solo comparisons matched all 30 shared or single-stream replies.
+
+| Workload | Solo median decode (tok/s) | Four-request aggregate (tok/s) | Steady overlap (tok/s) |
+|---|---:|---:|---:|
+| code | 19.48 | 59.30 | 61.50 |
+| chat | 19.53 | 59.70 | 61.70 |
+
+The standard clients ran the combined five-pack native binary at `d491e54b4f7aac14b75e118ddf0fb4d87357759c`. Its release chat returned the independently recorded token IDs. [Combined build check](compact-combined-build-smoke.json)
+
+[Standard decode](compact-tp4-standard-decode.json) · [Standard concurrency](compact-tp4-standard-concurrent.json)
+
+Fresh KV, disabled prefix cache, one request slot, a 65,536-token context and 16 generated tokens. Effective input rate includes time to the first generated token.
+
+| Input tokens | Cold TTFT (s) | Effective input (tok/s) | Decode (tok/s) |
+|---:|---:|---:|---:|
+| 2,048 | 11.61 | 176.4 | 18.36 |
+| 8,192 | 47.25 | 173.4 | 18.08 |
+| 32,768 | 192.61 | 170.1 | 19.06 |
+| 65,504 | 377.37 | 173.6 | 17.94 |
+
+[Raw context results](compact-tp4-cold-context.json)
