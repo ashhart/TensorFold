@@ -129,11 +129,15 @@ pub const Live = struct {
                 resume_at = visible.len -| (split.answer.len -| stray);
             }
         }
+        // a stop cut can freeze `visible` short of a range end set on longer text
+        for (l.ranges.items) |*r| r.end = @min(r.end, visible.len);
         if (shown.reasoning) |r| if (r.len > 0) {
             var at: ?usize = null;
             if (l.reasoning_at) |p| {
-                // `r` only extends since `p` was found and `visible` is frozen there: check the new tail
-                if (r.len >= l.reasoning_len and p + r.len <= visible.len and std.mem.eql(u8, visible[p + l.reasoning_len .. p + r.len], r[l.reasoning_len..])) at = p else l.reasoning_at = null;
+                // `r` only extends since `p` was found; a stop cut can freeze `visible` short of
+                // `p + r.len`, so only the tail that still fits inside `visible` can be re-verified
+                const fit = @min(p + r.len, visible.len);
+                if (p + l.reasoning_len <= fit and std.mem.eql(u8, visible[p + l.reasoning_len .. fit], r[l.reasoning_len .. fit - p])) at = p else l.reasoning_at = null;
             }
             if (at == null) {
                 if (std.mem.indexOfPos(u8, visible, reasoning_from, r)) |f| {
@@ -142,14 +146,14 @@ pub const Live = struct {
             }
             if (at) |p| {
                 l.reasoning_at = p;
-                l.reasoning_len = r.len;
+                l.reasoning_len = @min(r.len, visible.len - p); // the share of `r` `visible` still shows
                 if (l.held == 0) {
-                    try l.ranges.insert(a, 0, .{ .start = p, .end = p + r.len, .channel = .reasoning, .open = !closed });
+                    try l.ranges.insert(a, 0, .{ .start = p, .end = @min(p + r.len, visible.len), .channel = .reasoning, .open = !closed });
                     // content's ranges each moved one; reasoning's frontier stays at 0, where its range now is
                     l.tail[0].range += 1;
                     l.held = 1;
                 }
-                l.ranges.items[0].end = p + r.len;
+                l.ranges.items[0].end = @min(p + r.len, visible.len);
                 l.ranges.items[0].open = !closed;
             }
         };
@@ -198,7 +202,9 @@ fn fresh(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, sent:
     const at = if (end < all.len) all[end] else batch[batch.len - 1]; // first un-emitted, else the edge of what was sent
     tail.* = .{ .range = at.range, .token = at.token, .skip = 0 };
     for (all[0..end]) |p| tail.skip += @intFromBool(p.range == at.range and p.token == at.token);
-    if (end == all.len and at.hi == s.ends.items[at.token]) {
+    if (end == all.len and at.hi == s.ends.items[at.token] and !ranges[at.range].open) {
+        // an open range may still grow past this piece — keep the frontier on it so the
+        // next chunk re-derives the token instead of trusting a range-edge `hi`
         tail.token += 1;
         tail.skip = 0;
     }
@@ -427,4 +433,78 @@ fn toolRanges(a: A, answer: []const u8, tools: []const V, count: usize, offset_a
         const normalized = try @import("tool_lfm2.zig").dsml(a, answer, tools, true);
         if ((try tp.parse(a, normalized, tools, null)).calls != null) try out.append(a, .{ .start = offset_at, .end = offset_at + answer.len, .channel = .tool });
     }
+}
+
+test "fresh: the tail frontier holds on a token-edge piece in an open range" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Spelled = .{};
+    try s.raw.appendSlice(a, "abcdef");
+    try s.ends.append(a, 3); // token 0: "abc"
+    try s.ends.append(a, 6); // token 1: "def"
+
+    // every byte emitted, but the only range is still open — the frontier stays on the edge
+    var sent: usize = 0;
+    var tail: Tail = .{};
+    const open = [_]Range{.{ .start = 0, .end = 6, .channel = .content, .open = true }};
+    const batch = try fresh(a, &s, &open, .content, &sent, &tail);
+    try std.testing.expectEqual(@as(usize, 2), batch.len);
+    try std.testing.expectEqual(@as(usize, 1), tail.token);
+    try std.testing.expectEqual(@as(usize, 1), tail.skip);
+
+    // a closed range lets the frontier step past a token-edge piece
+    var sent2: usize = 0;
+    var tail2: Tail = .{};
+    const shut = [_]Range{.{ .start = 0, .end = 6, .channel = .content }};
+    _ = try fresh(a, &s, &shut, .content, &sent2, &tail2);
+    try std.testing.expectEqual(@as(usize, 2), sent2);
+    try std.testing.expectEqual(@as(usize, 2), tail2.token);
+    try std.testing.expectEqual(@as(usize, 0), tail2.skip);
+
+    // the parked frontier re-derives, skips what was sent, and emits only what is new
+    try s.raw.appendSlice(a, "ghi");
+    try s.ends.append(a, 9); // token 2 lands as the open range grows
+    const grown = [_]Range{.{ .start = 0, .end = 9, .channel = .content, .open = true }};
+    const third = try fresh(a, &s, &grown, .content, &sent, &tail);
+    try std.testing.expectEqual(@as(usize, 1), third.len);
+    try std.testing.expectEqual(@as(usize, 2), third[0].token);
+    try std.testing.expectEqual(@as(usize, 3), sent);
+}
+
+test "live ranges: a stop-frozen visible never leaves an end past its edge" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var live: Live = .{};
+    const srv: *Server = undefined; // thinking=false never dereferences it
+
+    // chunk 1: reasoning found whole inside visible
+    try live.liveRanges(srv, a, "prose DEEP THOUGHT more", &.{}, false, .{
+        .content = "prose DEEP THOUGHT more",
+        .reasoning = "DEEP THOUGHT",
+    });
+    try std.testing.expectEqual(@as(usize, 18), live.ranges.items[0].end);
+
+    // chunk 2: a stop cut froze visible inside the reasoning growth — `r` ran past it
+    try live.liveRanges(srv, a, "prose DEEP THOUGHT END", &.{}, false, .{
+        .content = "prose DEEP THOUGHT END",
+        .reasoning = "DEEP THOUGHT ENDS",
+    });
+    try std.testing.expectEqual(@as(usize, 22), live.ranges.items[0].end); // clamped, not 23
+    try std.testing.expectEqual(@as(?usize, 6), live.reasoning_at); // tail still verified to the edge
+
+    // chunk 3: the cut froze deeper — inside the old reasoning end
+    try live.liveRanges(srv, a, "prose DE", &.{}, false, .{
+        .content = "prose DE",
+        .reasoning = "DEEP THOUGHT ENDS",
+    });
+    try std.testing.expectEqual(@as(usize, 8), live.ranges.items[0].end);
+
+    // pieces never reach past the frozen edge
+    var s: Spelled = .{};
+    try s.raw.appendSlice(a, "prose DEEP THOUGHT ENDS tail");
+    try s.ends.appendSlice(a, &.{ 5, 9, 16, 21, 26 });
+    const list = try pieces(a, &s, live.ranges.items, .reasoning, 0, .{});
+    for (list) |p| try std.testing.expect(p.hi <= 8);
 }
