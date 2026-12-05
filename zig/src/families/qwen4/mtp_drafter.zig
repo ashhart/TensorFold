@@ -4,8 +4,8 @@ const cfg = @import("config.zig");
 const graph = @import("graph.zig");
 const hybrid = @import("hybrid_graph");
 const host = @import("mtp_host.zig");
-const dr = @import("core").lanes.drafter;
-pub fn Drafter(comptime E: type, comptime A: type) type {
+pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
+    const dr = L.drafter;
     const G = E.Gpu;
     const B = E.Storage;
     const Model = @import("model.zig").Model(B);
@@ -90,19 +90,19 @@ pub fn Drafter(comptime E: type, comptime A: type) type {
             const d = self(p);
             return .{ .depth = d.depth, .step_ms = 2, .stream_bytes = d.lanes[0].state.bytes + d.e.c.wide() * 2 };
         }
-        fn laneOf(d: *Self, s: *@import("core").lanes.Stream) !struct { lane: *Lane, slot: *E.Slot } {
+        fn laneOf(d: *Self, s: *L.Stream) !struct { lane: *Lane, slot: *E.Slot } {
             const slot = (try d.adapter.find(s)).slot orelse return error.Qwen4ForeignStream;
             const i = (@intFromPtr(slot) - @intFromPtr(d.e.slots.ptr)) / @sizeOf(E.Slot);
             return .{ .lane = &d.lanes[i], .slot = slot };
         }
-        fn open(p: *anyopaque, s: *@import("core").lanes.Stream) !void {
+        fn open(p: *anyopaque, s: *L.Stream) !void {
             const d = self(p);
             const x = try d.laneOf(s);
             try x.lane.state.reset();
             x.lane.absorbed = false;
             x.lane.count = 0;
         }
-        fn release(_: *anyopaque, _: *@import("core").lanes.Stream) void {}
+        fn release(_: *anyopaque, _: *L.Stream) void {}
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = self(p);
             for (items) |item| {
@@ -133,7 +133,7 @@ pub fn Drafter(comptime E: type, comptime A: type) type {
                 x.lane.count = depth;
             }
         }
-        fn held(p: *anyopaque, streams: []const *@import("core").lanes.Stream, out: []const []u32) !void {
+        fn held(p: *anyopaque, streams: []const *L.Stream, out: []const []u32) !void {
             const d = self(p);
             for (streams, out) |s, o| {
                 const x = try d.laneOf(s);

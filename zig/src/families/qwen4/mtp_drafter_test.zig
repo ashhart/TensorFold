@@ -22,7 +22,7 @@ const D = struct {
     }
 };
 const A = @import("lanes_adapter.zig").Adapter(E, D, L);
-const M = @import("mtp_drafter.zig").Drafter(E, A);
+const M = @import("mtp_drafter.zig").Drafter(E, A, L);
 
 const Pack = struct {
     tmp: t.TmpDir,
