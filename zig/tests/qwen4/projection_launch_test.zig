@@ -12,6 +12,8 @@ const Trace = struct {
     var fail_at: ?usize = null;
     var calls: usize = 0;
     var sync_fail = false;
+    var last_function: usize = 0;
+    var last_grid: [3]u32 = undefined;
     var last_params: wo.Params = undefined;
     fn load(out: *cu.abi.Module, _: ?*const anyopaque) callconv(.c) cu.abi.Result {
         live += 1;
@@ -25,6 +27,10 @@ const Trace = struct {
     fn function(out: *cu.abi.Function, _: cu.abi.Module, name: [*:0]const u8) callconv(.c) cu.abi.Result {
         for (C.names, 0..) |n, i| if (std.mem.eql(u8, n, std.mem.span(name))) {
             out.* = @ptrFromInt(i + 1);
+            return 0;
+        };
+        for (C.fast_names, 0..) |n, i| if (std.mem.eql(u8, n, std.mem.span(name))) {
+            out.* = @ptrFromInt(C.names.len + i + 1);
             return 0;
         };
         return cu.abi.error_not_found;
@@ -42,9 +48,19 @@ const Trace = struct {
     fn launch(f: cu.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, shared: c_uint, _: cu.abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cu.abi.Result {
         const p = read(wo.Params, args, 5);
         last_params = p;
-        std.debug.assert(gx == (@as(u32, @intCast(p.n)) + 3) / 4 and gy == p.rows and gz == 1 and bx == 128 and by == 1 and bz == 1 and shared == 0);
+        const fi = @intFromPtr(f) - 1;
+        last_function = fi;
+        last_grid = .{ gx, gy, bx };
+        const fast = fi >= C.names.len;
+        if (fast) {
+            const x = read(u64, args, 0);
+            const w = read(u64, args, 1);
+            const plan = C.layout.fastPlan(p, .{ .address = @intCast(x), .len = 0 }, .{ .address = @intCast(w), .len = 0 });
+            std.debug.assert(fi - C.names.len == @backingInt(plan.kind) + (fi - C.names.len) / C.fast_bases.len * C.fast_bases.len);
+            std.debug.assert(gx == plan.grid_x and gy == plan.grid_y and bx == plan.threads);
+        } else std.debug.assert(gx == (@as(u32, @intCast(p.n)) + 3) / 4 and gy == p.rows and gz == 1 and bx == 128 and by == 1 and bz == 1 and shared == 0);
         calls += 1;
-        tf_weight_only_cpu(@ptrFromInt(read(u64, args, 0)), @ptrFromInt(read(u64, args, 1)), @ptrFromInt(read(u64, args, 2)), @ptrFromInt(read(u64, args, 3)), @ptrFromInt(read(u64, args, 4)), p, @intCast(@intFromPtr(f) - 1), read(c_int, args, 6));
+        tf_weight_only_cpu(@ptrFromInt(read(u64, args, 0)), @ptrFromInt(read(u64, args, 1)), @ptrFromInt(read(u64, args, 2)), @ptrFromInt(read(u64, args, 3)), @ptrFromInt(read(u64, args, 4)), p, @intCast(if (fast) (fi - C.names.len) / C.fast_bases.len else fi), read(c_int, args, 6));
         return 0;
     }
 };
@@ -132,4 +148,40 @@ test "weight-only launch: Metal real encoder path and constructor prefix cleanup
     try T.expectError(error.PlantedPipelineFailure, M.Kernels.load(.{}, text, true));
     metal.fail_pipe = null;
     try T.expectEqual(@as(usize, 0), metal.live);
+}
+
+test "weight-only launch: CUDA wide default, scalar comparison, row tiles and constructor cleanup" {
+    var d = driver();
+    const stream = cu.Stream.borrowed(&d, null);
+    const image: [8]u8 align(8) = @splat(1);
+    var x: [3 * 512]u16 align(16) = @splat(0x3f80);
+    var w: [521 * 512]u16 align(16) = @splat(0x3f80);
+    var out: [3 * 521]u16 align(16) = @splat(0);
+    var dummy: [1]u8 = @splat(0);
+    const sb = buf(&d, &dummy);
+    for ([_]bool{ false, true }) |scalar| {
+        var k = if (scalar) try C.Kernels.loadWithScalar(&d, &image, true, true) else try C.Kernels.load(&d, &image, true);
+        defer k.close(stream) catch unreachable;
+        try T.expectEqual(scalar, k.scalar);
+        try T.expectEqual(@as(usize, if (scalar) 0 else C.fast_names.len), k.fast_count);
+        for ([_]c_int{ 1, 3 }) |rows| for ([_]c_int{ 9, 521 }) |n| for ([_]c_int{ 256, 512 }) |width| {
+            const p: wo.Params = .{ .rows = rows, .n = n, .k = width, .format = .bf16, .group = 64, .scale_kind = .bf16 };
+            const sizes = try wo.validate(p);
+            const xb = buf(&d, std.mem.sliceAsBytes(&x)[0..sizes.x]);
+            const wb = buf(&d, std.mem.sliceAsBytes(&w)[0..sizes.weight]);
+            const ob = buf(&d, std.mem.sliceAsBytes(&out)[0..sizes.out]);
+            for (std.enums.values(C.Control)) |control| {
+                try k.testEncode(stream, p, view(&xb), view(&wb), view(&sb), view(&sb), view(&ob), control, 5);
+                if (scalar) try T.expectEqual(@as(usize, @backingInt(control)), Trace.last_function) else {
+                    const plan = C.layout.fastPlan(p, .{ .address = @intFromPtr(&x), .len = sizes.x }, .{ .address = @intFromPtr(&w), .len = sizes.weight });
+                    try T.expectEqual(C.names.len + @backingInt(control) * C.fast_bases.len + @backingInt(plan.kind), Trace.last_function);
+                    try T.expectEqualDeep([_]u32{ @intCast(plan.grid_x), @intCast(plan.grid_y), @intCast(plan.threads) }, Trace.last_grid);
+                }
+            }
+        };
+    }
+    Trace.fail_at = C.names.len + C.fast_bases.len - 1;
+    try T.expectError(error.WeightOnlyThreads, C.Kernels.load(&d, &image, false));
+    Trace.fail_at = null;
+    try T.expectEqual(@as(usize, 0), Trace.live);
 }

@@ -54,6 +54,7 @@ const served = [_]back.Suite{
     back.entry("fn-lanes", @import("contract_fn_lanes.zig").run),
     back.entry("prompt-swiglu", @import("contract_prompt_swiglu.zig").run),
     back.entry("int4-skipped", @import("contract_int4_run.zig").skippedAlone),
+    back.entry("qwen4-wide-projection", @import("contract_weight_only_wide.zig").run),
 };
 
 pub const Part = enum { back, after };
