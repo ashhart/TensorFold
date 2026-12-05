@@ -12,6 +12,10 @@ struct Tfq6Blocks {
     uint tiles;    // bucketed routed tiles to run; 0: every unit is its own job (one row)
 };
 inline uint tfq6_block_units(constant Tfq6Blocks& p) { return p.rows * (p.top + 1u); }
+// A launch other than the grid blockPass dispatches writes nothing.
+inline bool tfq6_block_grid(uint3 groups, uint3 size, uint3 want, uint threads) {
+    return all(groups == want) && size.x == threads && size.y == 1u && size.z == 1u;
+}
 inline uint tfq6_block_expert(const device int* picks, constant Tfq6Blocks& p, uint unit) {
     if (unit >= p.rows * p.top) return unit < tfq6_block_units(p) ? p.shared : TFQ6_BLOCK_NONE;
     uint e = uint(picks[unit]);
@@ -41,9 +45,12 @@ kernel void tfq6_block_quant(
     device float* XSC                    [[buffer(7)]],
     constant Tfq6Blocks& P                   [[buffer(8)]],
     uint2 gid                            [[threadgroup_position_in_grid]],
-    ushort lane                          [[thread_index_in_simdgroup]]
+    ushort lane                          [[thread_index_in_simdgroup]],
+    uint2 groups                         [[threadgroups_per_grid]],
+    uint2 size                           [[threads_per_threadgroup]]
 ) {
     const uint projs = P.stage == 0u ? 2u : 1u, k = P.stage == 0u ? P.hidden : P.inter;
+    if (P.stage > 1u || !tfq6_block_grid(uint3(groups, 1u), uint3(size, 1u), uint3(k >> 7, tfq6_block_units(P) * projs, 1u), 32u)) return;
     const uint bc = gid.x, unit = gid.y / projs, proj = gid.y % projs, routed = P.rows * P.top;
     const uint expert = tfq6_block_expert(picks, P, unit);
     if (expert == TFQ6_BLOCK_NONE) return;
@@ -83,10 +90,14 @@ kernel void tfq6_block_dot(
     device float* DOT                    [[buffer(7)]],
     constant Tfq6Blocks& P                   [[buffer(8)]],
     uint3 gid                            [[threadgroup_position_in_grid]],
-    ushort tid                           [[thread_index_in_threadgroup]]
+    ushort tid                           [[thread_index_in_threadgroup]],
+    uint3 groups                         [[threadgroups_per_grid]],
+    uint3 size                           [[threads_per_threadgroup]]
 ) {
     const uint projs = P.stage == 0u ? 2u : 1u;
     const uint k = P.stage == 0u ? P.hidden : P.inter, n = P.stage == 0u ? P.inter : P.hidden;
+    const uint jobs = P.tiles == 0u ? tfq6_block_units(P) : P.tiles + (P.rows + TFQ6_MOE_TILE_BM - 1u) / TFQ6_MOE_TILE_BM;
+    if (P.stage > 1u || !tfq6_block_grid(groups, size, uint3(k >> 7, n >> 7, jobs * projs), 128u)) return;
     const uint bc = gid.x, rb = gid.y, job = gid.z / projs, proj = gid.z % projs, routed = P.rows * P.top;
     uint expert, nb, first;
     bool bucketed = false;
@@ -145,8 +156,11 @@ kernel void tfq6_block_gate_up(
     device bfloat* ACT_SHARED               [[buffer(8)]],
     constant Tfq6Blocks& P                      [[buffer(9)]],
     uint2 gid                               [[threadgroup_position_in_grid]],
-    ushort lane                             [[thread_index_in_simdgroup]]
+    ushort lane                             [[thread_index_in_simdgroup]],
+    uint2 groups                            [[threadgroups_per_grid]],
+    uint2 size                              [[threads_per_threadgroup]]
 ) {
+    if (!tfq6_block_grid(uint3(groups, 1u), uint3(size, 1u), uint3(P.inter >> 7, tfq6_block_units(P), 1u), 32u)) return;
     const uint rb = gid.x, unit = gid.y, r0 = rb * 128u, n = P.inter, n_bc = P.hidden >> 7, routed = P.rows * P.top;
     const uint expert = tfq6_block_expert(picks, P, unit);
     if (expert == TFQ6_BLOCK_NONE) return;
@@ -210,8 +224,11 @@ kernel void tfq6_block_down(
     device bfloat* Y_SHARED            [[buffer(7)]],
     constant Tfq6Blocks& P                 [[buffer(8)]],
     uint2 gid                          [[threadgroup_position_in_grid]],
-    ushort lane                        [[thread_index_in_simdgroup]]
+    ushort lane                        [[thread_index_in_simdgroup]],
+    uint2 groups                       [[threadgroups_per_grid]],
+    uint2 size                         [[threads_per_threadgroup]]
 ) {
+    if (!tfq6_block_grid(uint3(groups, 1u), uint3(size, 1u), uint3(P.hidden >> 7, tfq6_block_units(P), 1u), 32u)) return;
     const uint rb = gid.x, unit = gid.y, r0 = rb * 128u, n = P.hidden, n_bc = P.inter >> 7, routed = P.rows * P.top;
     const uint expert = tfq6_block_expert(picks, P, unit);
     if (expert == TFQ6_BLOCK_NONE) return;
