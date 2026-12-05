@@ -14,7 +14,8 @@ pub const Imprint = struct {
     gpa: Allocator,
     root: []u8,
     dir: [:0]u8, // root/<identity>: the index, the last-open stamp and each state's files (the family's)
-    cap: u64, // bytes of learned states this Mac keeps under `root`, every identity together
+    cap: u64, // bytes of learned states this Mac keeps under `root` in the identity's own directory
+    reclaim_others: bool = false, // --learn-reclaim-others: other identities charge the cap and go oldest first
     admission: @import("lanes").learned_disk.Admission = .{},
     others: u64 = 0, // bytes other identities under `root` still hold
     metas: std.ArrayList(Meta) = .empty,
@@ -121,8 +122,9 @@ pub const Imprint = struct {
         return @intCast(end);
     }
 
-    /// Whether `bytes` more fit under the cap; other identities give room first, least recently opened first.
+    /// Whether `bytes` more fit under the cap; --learn-reclaim-others charges other identities, which give room first.
     pub fn fits(m: *Imprint, bytes: u64) bool {
+        if (!m.reclaim_others) return m.total() + bytes <= m.cap;
         if (m.others + m.total() + bytes > m.cap) m.others = sweep(m.gpa, m.root, m.dir, m.cap -| (m.total() + bytes));
         return m.others + m.total() + bytes <= m.cap;
     }

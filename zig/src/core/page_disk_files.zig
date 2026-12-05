@@ -7,7 +7,7 @@ const dirs = @import("lanes").learned_dirs;
 const disk = @import("lanes").learned_disk;
 pub const a = std.heap.page_allocator;
 pub const magic: u32 = 0x50474431;
-pub const Limits = struct { cap: u64, daily: u64, floor: u64, staging: u64 = 1 << 30, reads: u64 = 16 << 30 };
+pub const Limits = struct { cap: u64, daily: u64, floor: u64, staging: u64 = 1 << 30, reads: u64 = 16 << 30, reclaim_others: bool = false };
 pub const Reason = enum { no_page, key_mismatch, budget, corrupt, io };
 pub const Data = struct {
     bytes: file.Stage,
@@ -132,7 +132,9 @@ pub fn write(root: [:0]const u8, dir: [:0]const u8, limits: Limits, name: chain.
         if (old.len == payload.len and old.at == at and std.mem.eql(u8, old.bytes[0..old.len], payload) and std.mem.eql(u8, old.meta, meta)) return;
     } else |_| {}
     const needed = try std.math.add(u64, payload.len + meta.len, @sizeOf(file.Trailer));
-    if (needed > limits.cap -| try dirs.total(root)) return error.Budget;
+    // --learn-gib counts the identity's own directory; --learn-reclaim-others counts every identity under the root.
+    const on_disk = if (limits.reclaim_others) try dirs.total(root) else try dirs.bytes(dir);
+    if (needed > limits.cap -| on_disk) return error.Budget;
     var admission: disk.Admission = .{ .floor = limits.floor };
     if (admission.reserve(dir, needed) != .ready) return error.Budget;
     const used_path = try std.fmt.bufPrintSentinel(&path, "{s}/written", .{root}, 0);

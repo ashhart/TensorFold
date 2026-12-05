@@ -59,9 +59,10 @@ pub const Spill = enum { off, evicted, finish };
 pub const Options = struct {
     root: []const u8,
     identity: u64, // the family's identity (weights, arithmetic, build); the store's directory is its own hash of it
-    cap: u64, // --learn-gib: bytes under the root, every identity together
+    cap: u64, // --learn-gib: bytes under the identity's own directory
     floor: u64, // --learn-min-free-gib
     daily: u64, // --learn-daily-gib: bytes written a day under the root
+    reclaim_others: bool = false, // --learn-reclaim-others: other identities charge the cap and go oldest first
     lookahead: u32 = 0,
     planned: bool = false,
     grid: u32 = 0, // a planned family's zero-anchored chunk rows: its starts where a request names none
@@ -99,6 +100,7 @@ pub const Rows = struct {
     grid: u32 = 0,
     cap: u64,
     daily: u64,
+    reclaim_others: bool = false, // --learn-reclaim-others: other identities charge the cap and go oldest first
     admission: Admission = .{},
     states: std.ArrayList(State) = .empty,
     blocks: std.AutoHashMapUnmanaged(chain.Stem, Block) = .empty,
@@ -154,7 +156,7 @@ pub const Rows = struct {
         const root = try gpa.dupe(u8, o.root);
         errdefer gpa.free(root);
         const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ o.root, id }, 0);
-        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .admission = .{ .floor = o.floor }, .spill = o.spill };
+        r.* = .{ .gpa = gpa, .family = family, .img = img, .root = root, .dir = dir, .keying = .{ .identity = id, .block = block_tokens, .lookahead = o.lookahead, .planned = o.planned }, .grid = o.grid, .identity = o.identity, .cap = o.cap, .daily = o.daily, .reclaim_others = o.reclaim_others, .admission = .{ .floor = o.floor }, .spill = o.spill };
         return r;
     }
 
@@ -306,30 +308,32 @@ pub const Rows = struct {
         r.states.items[i].used = r.clock;
     }
 
-    /// Room for `bytes` more under the cap: other identities first (least recently opened), then this one's by value.
+    /// Room for `bytes` more under the cap: this identity's states by value; --learn-reclaim-others charges others too.
     pub fn room(r: *Rows, bytes: u64) bool {
-        const others = dirs.totalOthers(r.root, r.dir) catch return false;
+        const others = if (r.reclaim_others) dirs.totalOthers(r.root, r.dir) catch return false else 0;
         var over = (others + r.held() + bytes) -| r.cap;
         if (over == 0) return true;
-        const Old = struct { id: u64, used: u64 };
-        var olds: std.ArrayList(Old) = .empty;
-        defer olds.deinit(r.gpa);
-        var cursor: ?u64 = null;
-        while (dirs.next(r.root, r.dir, cursor) catch null) |id| {
-            olds.append(r.gpa, .{ .id = id, .used = dirs.used(r.root, id) catch 0 }) catch return false;
-            cursor = id;
-        }
-        std.mem.sort(Old, olds.items, {}, struct {
-            fn older(_: void, x: Old, y: Old) bool {
-                return x.used < y.used;
+        if (r.reclaim_others) {
+            const Old = struct { id: u64, used: u64 };
+            var olds: std.ArrayList(Old) = .empty;
+            defer olds.deinit(r.gpa);
+            var cursor: ?u64 = null;
+            while (dirs.next(r.root, r.dir, cursor) catch null) |id| {
+                olds.append(r.gpa, .{ .id = id, .used = dirs.used(r.root, id) catch 0 }) catch return false;
+                cursor = id;
             }
-        }.older);
-        for (olds.items) |o| {
-            if (over == 0) break;
-            const b = dirs.otherBytes(r.root, r.dir, o.id) catch continue;
-            write.fence(r);
-            dirs.removeOther(r.root, r.dir, o.id) catch continue;
-            over -|= b;
+            std.mem.sort(Old, olds.items, {}, struct {
+                fn older(_: void, x: Old, y: Old) bool {
+                    return x.used < y.used;
+                }
+            }.older);
+            for (olds.items) |o| {
+                if (over == 0) break;
+                const b = dirs.otherBytes(r.root, r.dir, o.id) catch continue;
+                write.fence(r);
+                dirs.removeOther(r.root, r.dir, o.id) catch continue;
+                over -|= b;
+            }
         }
         while (over > 0) {
             const i = r.victim() orelse return false;

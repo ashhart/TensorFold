@@ -5,12 +5,14 @@ const disk = @import("lanes").learned_disk;
 pub const State = struct {
     admission: disk.Admission = .{},
     cap: u64 = std.math.maxInt(u64),
+    reclaim_others: bool = false, // --learn-reclaim-others: other identities charge the cap and go oldest first
     pending: ?struct { key: u64, bytes: u64 } = null,
     pub fn need(s: *const State, dir: [:0]const u8, payload: u64, extra: u64) u64 {
         if (s.pending != null or s.admission.waiting(dir)) return std.math.maxInt(u64);
         const bytes = std.math.add(u64, payload, extra) catch return std.math.maxInt(u64);
         const floor_need = s.admission.shortfall(dir, bytes) orelse return std.math.maxInt(u64);
-        const used_bytes = @import("lanes").learned_dirs.total(@import("lanes").learned_dirs.rootOf(dir)) catch return std.math.maxInt(u64);
+        const dirs = @import("lanes").learned_dirs;
+        const used_bytes = if (s.reclaim_others) dirs.total(dirs.rootOf(dir)) catch return std.math.maxInt(u64) else dirs.bytes(dir) catch return std.math.maxInt(u64);
         return @max(floor_need, (std.math.add(u64, used_bytes, bytes) catch return std.math.maxInt(u64)) -| s.cap);
     }
     pub fn reserve(s: *State, dir: [:0]const u8, key: u64, payload: u64, extra: u64) !void {
