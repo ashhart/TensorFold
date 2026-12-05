@@ -218,25 +218,121 @@ test "video_jobs_test. a synchronous no-progress backend stops via the cancel ob
     try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
 }
 
-test "video_jobs_test. a pinned download survives delete and frees only when unpinned" {
+/// Counts frees of the watched artifact buffers; every other call passes straight to the child.
+const FreeCount = struct {
+    child: std.mem.Allocator = gpa,
+    watched: [8]std.atomic.Value(usize) = @splat(.init(0)),
+    frees: [8]std.atomic.Value(usize) = @splat(.init(0)),
+
+    fn allocator(f: *FreeCount) std.mem.Allocator {
+        return .{ .ptr = f, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn of(ctx: *anyopaque) *FreeCount {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn alloc(ctx: *anyopaque, n: usize, al: std.mem.Alignment, ra: usize) ?[*]u8 {
+        return of(ctx).child.rawAlloc(n, al, ra);
+    }
+    fn resize(ctx: *anyopaque, old: []u8, al: std.mem.Alignment, n: usize, ra: usize) bool {
+        return of(ctx).child.rawResize(old, al, n, ra);
+    }
+    fn remap(ctx: *anyopaque, old: []u8, al: std.mem.Alignment, n: usize, ra: usize) ?[*]u8 {
+        return of(ctx).child.rawRemap(old, al, n, ra);
+    }
+    fn free(ctx: *anyopaque, old: []u8, al: std.mem.Alignment, ra: usize) void {
+        const f = of(ctx);
+        for (&f.watched, &f.frees) |*w, *n| if (w.load(.acquire) == @intFromPtr(old.ptr)) {
+            _ = n.fetchAdd(1, .acq_rel);
+        };
+        f.child.rawFree(old, al, ra);
+    }
+    fn watch(f: *FreeCount, slot: usize, bytes: []const u8) void {
+        f.watched[slot].store(@intFromPtr(bytes.ptr), .release);
+    }
+    fn count(f: *FreeCount, slot: usize) usize {
+        return f.frees[slot].load(.acquire);
+    }
+};
+
+fn pinned(srv: *@import("server.zig").Server, id: []const u8, a: std.mem.Allocator) !*@import("video_jobs_types.zig").Artifact {
+    return switch (srv.video_jobs.content(srv.io, a, id, null)) {
+        .ok => |file| file.artifact,
+        else => error.NotReady,
+    };
+}
+
+test "video_jobs_test. a pinned download survives delete and stays charged until its final unpin" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
+    var counter: FreeCount = .{};
     var stub: h.Stub = .{ .clip_len = 8 };
     const srv = try h.start(&stub, h.defaults());
     defer srv.deinit();
+    srv.gpa = counter.allocator();
     const id = try create(srv, a);
     h.waitRetained(srv, 1);
-    const got = srv.video_jobs.content(srv.io, a, id, null);
-    const artifact = switch (got) {
-        .ok => |file| file.artifact,
-        else => return error.NotReady,
-    };
+    const artifact = try pinned(srv, id, a);
+    counter.watch(0, artifact.bytes);
     try t.expectEqual(jobs.Deleted.deleted, srv.video_jobs.remove(srv, id, null));
+    try t.expectError(error.NotFound, status(srv, id, a));
     try t.expectEqual(@as(usize, 8), artifact.bytes.len);
     try t.expectEqualStrings("YUV4MPEG", artifact.bytes[0..8]);
-    try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
+    try t.expectEqual(@as(usize, 8), srv.video_jobs.stats(srv.io).bytes);
+    try t.expectEqual(@as(usize, 0), counter.count(0));
     srv.video_jobs.unpin(srv, artifact);
+    try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
+    try t.expectEqual(@as(usize, 1), counter.count(0));
+}
+
+test "video_jobs_test. pinned deleted clips keep the store budget: a new clip evicts unpinned LRU data or is refused" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var counter: FreeCount = .{};
+    const len = 100;
+    var stub: h.Stub = .{ .clip_len = len };
+    const srv = try h.start(&stub, h.defaults());
+    defer srv.deinit();
+    srv.gpa = counter.allocator();
+    srv.video_jobs.limits.bytes = 3 * len;
+    var held: [3]*@import("video_jobs_types.zig").Artifact = undefined;
+    for (&held, 0..) |*slot, i| { // three clips, each read by a stalled download and then deleted
+        const id = try create(srv, a);
+        h.waitIdle(srv);
+        slot.* = try pinned(srv, id, a);
+        counter.watch(i, slot.*.bytes);
+        try t.expectEqual(jobs.Deleted.deleted, srv.video_jobs.remove(srv, id, null));
+        try t.expectEqual((i + 1) * len, srv.video_jobs.stats(srv.io).bytes);
+    }
+    const refused = try create(srv, a); // nothing reclaimable: the clip is not retained
+    h.waitIdle(srv);
+    const job = try status(srv, refused, a);
+    try t.expectEqualStrings("failed", job.get("status").?.str().?);
+    try t.expectEqualStrings("video_store_full", job.get("error").?.get("code").?.str().?);
+    try t.expectEqual(@as(usize, 3 * len), srv.video_jobs.stats(srv.io).bytes);
+    for (0..3) |i| try t.expectEqual(@as(usize, 0), counter.count(i));
+    srv.video_jobs.unpin(srv, held[0]);
+    try t.expectEqual(@as(usize, 2 * len), srv.video_jobs.stats(srv.io).bytes);
+    try t.expectEqual(@as(usize, 1), counter.count(0));
+    const first = try create(srv, a); // fits in the freed room
+    h.waitIdle(srv);
+    try t.expectEqualStrings("completed", (try status(srv, first, a)).get("status").?.str().?);
+    const first_bytes = try pinned(srv, first, a);
+    counter.watch(3, first_bytes.bytes);
+    srv.video_jobs.unpin(srv, first_bytes);
+    const second = try create(srv, a); // replaces the unpinned LRU clip
+    h.waitIdle(srv);
+    try t.expectEqualStrings("completed", (try status(srv, second, a)).get("status").?.str().?);
+    try t.expectError(error.NotFound, status(srv, first, a));
+    try t.expectEqual(@as(usize, 1), counter.count(3));
+    try t.expectEqual(@as(usize, 3 * len), srv.video_jobs.stats(srv.io).bytes);
+    srv.video_jobs.unpin(srv, held[1]);
+    srv.video_jobs.unpin(srv, held[2]);
+    try t.expectEqual(@as(usize, len), srv.video_jobs.stats(srv.io).bytes);
+    try t.expectEqual(jobs.Deleted.deleted, srv.video_jobs.remove(srv, second, null));
+    try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
+    for (0..4) |i| try t.expectEqual(@as(usize, 1), counter.count(i));
 }
 
 test "video_jobs_test. the artifact's container chooses its content type" {
