@@ -56,8 +56,7 @@ static inline float inject_branch(float branch, float gain, float residual) {
 static inline float bsilu(float x) { return rbf(tf_silu(x)); }
 static inline float bsig(float x) { return rbf(tf_sigmoid(x)); }
 #ifdef FN_QWEN4_TFQ_ULTRA
-// Keep log1p(exp(x)) in the Xe2 reference's base-two evaluation order.
-// The BF16 recurrence output can change after many steps if decay moves by one ULP.
+// Preserve the base-two softplus order because one ULP in the decay can change the BF16 recurrence.
 static inline float ultra_decay(float a_log, float x) {
   const float log2e = 1.4426950408889634f;
   float softplus = x;
@@ -336,11 +335,11 @@ KERNEL(256) void fn_bf16_to_f32(global const ushort *IN, global float *OUT, int 
 
 #include "fn_dpas.cl"
 #include "fn_mixers.cl"
+#include "fn_qsa.cl"
 #include "fn_moe_head.cl"
 
 #ifdef FN_QWEN4_TFQ_ULTRA
-// The Ultra dense reference accumulates a 64-column block as 32 pairs and
-// a fixed five-level sum. Each SIMD lane here owns one output column.
+// Match the reference reduction of 32 pairs per 64-column panel.
 static inline float ultra_dot(global const ushort *x, global const uint *w, uint col, uint k) {
   const uint group = col / 16;
   w += group * (k / 2) * 16 + col % 16;
