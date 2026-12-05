@@ -48,8 +48,9 @@ pub const Kernels = struct {
 
 /// An HCA call's device buffers: the stream's state, the positions and key lists, and work rows for n rows.
 pub const HcaBufs = struct {
-    store: u64, // bf16 [store.rows()][512]: the compressed rows, then a window key row a position
-    st: u64, // fp32 [store.positions][2 x 512]: the compressor's kv and score a position
+    store: u64, // bf16 [store.rows()][512]: the compressed rows, then the window keys' ring (state.Store.windowRow)
+    st: u64, // fp32 [store.stRing()][2 x 512]: the compressor's kv and score, a ring row a position (state.Store.stRow)
+    st_wrap: u64 = 0, // fp32 [n][2 x 512]: the compressor's rows of a call that wraps its ring, before they go there
     pos: u64, // i32: p0, the first row's position
     block_pos: u64, // i32: the first finished block's first position, 128 state.blocks(p0, n).first
     tok: u64, // i32 [n][w]: each row's keys (state.Store.lists), counts in cnt
@@ -81,20 +82,35 @@ pub fn hcaShared(k: Kernels, s: cuda.Stream, c: *const Config, w: *const weights
     const hidden: usize = c.hidden;
     const hd: usize = a.head_dim;
     const eps: f32 = @floatCast(c.eps);
-    if (hd != hca.head_dim or p0 + n > store.positions) return error.HcaShape;
+    if (hd != hca.head_dim or p0 + n > store.positions or (store.chunk != 0 and n > store.chunk)) return error.HcaShape;
     try k.mm(s, h, hidden, n, w.q_down, b.qr, .bf16);
     try k.mm(s, h, hidden, n, w.kv, b.kv, .bf16);
     try k.norms.rms(s, b.qr, .bf16, w.q_norm, b.qrn, .bf16, n, a.q_lora, eps);
     try k.norms.rms(s, b.kv, .bf16, w.kv_norm, b.kvn, .bf16, n, hd, eps);
-    // the window's keys: kvn's rows at their positions' store rows, their rope dims turned
-    const win = b.store + store.windowRow(p0) * hd * 2;
-    try k.copy2d(s, b.kvn, n * hd * 2, win, n * hd * 2, n * hd * 2, 1);
-    try k.mla.rope(s, .{ .x = win + hca.nope * 2, .x_row = hd, .x_head = 0, .out = win + hca.nope * 2, .o_row = hd, .o_head = 0 }, n, 1, b.pos, b.freq, 1);
-    // the compressor: kv and score in fp32 at their positions, then each block the rows finish
-    try k.mm(s, h, hidden, n, w.ckv, b.st + p0 * 2 * hd * 4, .f32);
+    // the window's keys: kvn's rows at their positions' ring rows, their rope dims turned
+    for (state.pieces(p0, n, store.windowRing())) |pc| {
+        if (pc.n == 0) continue;
+        const win = b.store + (store.compressed() + pc.at) * hd * 2;
+        try k.copy2d(s, b.kvn + pc.off * hd * 2, pc.n * hd * 2, win, pc.n * hd * 2, pc.n * hd * 2, 1);
+        try k.mla.rope(s, .{ .x = win + hca.nope * 2, .x_row = hd, .x_head = 0, .out = win + hca.nope * 2, .o_row = hd, .o_head = 0 }, pc.n, 1, b.pos + pc.off * 4, b.freq, 1);
+    }
+    // the compressor: kv and score in fp32 at their positions' ring rows (one product, its rows moved if they wrap)
+    const row = 2 * hd * 4;
+    const sp = state.pieces(p0, n, store.stRing());
+    if (sp[1].n == 0) {
+        try k.mm(s, h, hidden, n, w.ckv, b.st + sp[0].at * row, .f32);
+    } else {
+        if (b.st_wrap == 0) return error.HcaShape;
+        try k.mm(s, h, hidden, n, w.ckv, b.st_wrap, .f32);
+        for (sp) |pc| try k.copy2d(s, b.st_wrap + pc.off * row, pc.n * row, b.st + pc.at * row, pc.n * row, pc.n * row, 1);
+    }
+    // each block the rows finish, from its 128 ring rows (whole blocks lie in a row: the ring is whole blocks)
     const done = state.blocks(p0, n);
-    const first = done.first * hca.ratio;
-    try k.hca.compress(s, b.st + first * 2 * hd * 4, w.ape, w.c_norm, b.freq, b.block_pos, b.store + done.first * hd * 2, .{ .rows = done.count }, eps);
+    for (state.pieces(done.first * hca.ratio, done.count * hca.ratio, store.stRing())) |pc| {
+        if (pc.n == 0) continue;
+        const j = pc.off / hca.ratio;
+        try k.hca.compress(s, b.st + pc.at * row, w.ape, w.c_norm, b.freq, b.block_pos + pc.off * 4, b.store + (done.first + j) * hd * 2, .{ .rows = pc.n / hca.ratio }, eps);
+    }
 }
 
 /// An HCA block over h (bf16 [n][hidden]) into out (bf16 [n][hidden]), the stream's store and st updated by position.
