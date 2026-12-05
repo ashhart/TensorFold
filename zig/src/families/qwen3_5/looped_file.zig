@@ -6,8 +6,8 @@ const adapter = @import("looped_adapter.zig");
 const shard = @import("weights/shard.zig");
 
 /// The published adapter's file names inside its directory.
-pub const sidecar_name = "ckpt_final.json";
-pub const tensors_name = "ckpt_final.safetensors";
+pub const sidecar_name = "v3.1/ckpt_200.json";
+pub const tensors_name = "v3.1/ckpt_200.safetensors";
 /// The sidecar is a small JSON object; a larger file is refused, not truncated.
 pub const sidecar_limit = 64 << 10;
 
