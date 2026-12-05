@@ -38,7 +38,12 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
     defer rig.deinit();
     const c = rig.m.c;
     const ix = rig.m.ix orelse return error.NoSelection;
-    const want_p = sparse.policy(try pinned(gpu, model)); // the rule from config.json, apart from the model's own
+    const want_c = try pinned(gpu, model);
+    const want_p = sparse.policy(want_c); // the rule from config.json, apart from the model's own
+    // the exact list's policy, heads and scale from that config alone: a plant moves the device's list, never this one
+    const want: core.index_rows.Policy = .{ .sink = want_p.sink, .k = want_p.topk, .local = want_p.local };
+    const want_heads = try sparse.indexHeads(want_c);
+    const want_scale = 1.0 / @as(f32, @floatFromInt(want_heads));
     const n = 6000;
     const logits = try rig.prompt(0, ids[0..n]);
     gpu.gpa.free(logits);
@@ -78,28 +83,16 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
         const query: si.Query = .{ .q = qf, .heads = heads, .layer = 4 };
         var sel = try si.select(a, want_p, query, .{ .k = keys[0 .. (t + 1) * dh], .dim = dh }, t, null);
         defer sel.deinit(a);
+        // The decisive check: the device's list (live policy, picks) vs the exact rule under config.json's policy
+        const live: core.index_rows.Policy = .{ .sink = ix.p.sink, .k = k, .local = ix.p.local };
+        const listed = try a.alloc(i32, live.sink + live.k + live.local);
+        defer a.free(listed);
+        const g = try core.index_rows.gate(a, q[t * h * dh ..][0 .. want_heads * dh], want_heads, kc, c.kv_heads * dh, t, live, top[t * k ..][0..k], @intCast(picked[t]), want, want_scale, listed);
         var dev: std.ArrayList(u32) = .empty;
         defer dev.deinit(a);
-        const cap = sparse.capacity(c);
-        if (t + 1 <= cap) {
-            for (0..t + 1) |p| try dev.append(a, @intCast(p));
-        } else {
-            for (0..ix.p.sink) |p| try dev.append(a, @intCast(p));
-            for (top[t * k ..][0..@intCast(picked[t])]) |p| try dev.append(a, @intCast(@as(usize, @intCast(p)) + ix.p.sink));
-            for (t + 1 - ix.p.local..t + 1) |p| try dev.append(a, @intCast(p));
-        }
-        std.mem.sort(u32, dev.items, {}, std.sort.asc(u32));
-        // The decisive check: TensorFold's own rule on the same bf16 rows (fp32 fma chains, lower ID on ties).
-        const exact = try a.alloc(i32, sparse.capacity(c));
-        defer a.free(exact);
-        const scale = 1.0 / @as(f32, @floatFromInt(heads));
-        const len = try core.index_rows.exactList(a, q[t * h * dh ..][0 .. heads * dh], heads, kc, c.kv_heads * dh, t, ix.p.sink, ix.p.local, k, scale, exact);
-        var same = len == dev.items.len;
-        if (same) for (dev.items, exact[0..len]) |x, y| {
-            same = same and x == @as(u32, @intCast(y));
-        };
-        if (!same) {
-            std.debug.print("RESULT kolibri11 selection row {d}: the device's {d} keys are not the exact rule's {d}\n", .{ t, dev.items.len, len });
+        for (listed[0..g.len]) |p| try dev.append(a, @intCast(p));
+        if (!g.exact) {
+            std.debug.print("RESULT kolibri11 selection row {d}: the device's {d} keys are not the exact rule's {d}\n", .{ t, g.len, g.want_len });
             bad += 1;
             continue;
         }
