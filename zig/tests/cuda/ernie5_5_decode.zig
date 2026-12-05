@@ -176,9 +176,10 @@ pub fn run(gpu: check.Gpu) !void {
     defer kv.deinit();
     // the backend on a pool just wide enough for the four streams below, each lane opened for its prompt and reply
     const P = ernie.model.Paging;
+    const cap = ernie.backend.Ernie.positions;
     var mp = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, 256, 4096, false);
     defer mp.deinit();
-    try mp.page(2 * P.pages(2400 + drawn) + 2 * P.pages(300 + drawn));
+    try mp.page(2 * P.pages(cap(2400, drawn)) + 2 * P.pages(cap(300, drawn)));
     var kp = try ernie.backend.Ernie.init(gpu.gpa, &mp, 4);
     defer kp.deinit();
 
