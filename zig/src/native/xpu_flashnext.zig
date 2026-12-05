@@ -11,6 +11,7 @@ const default_context: i64 = 16384;
 const max_context: i64 = 262144;
 
 const Spec = struct {
+    pub const logprobs = true;
     pub const model_type = "qwen4_exp";
     pub const name = "flashnext-xpu";
     pub const Engine = fn_xpu.Engine;
@@ -211,6 +212,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .context_window = @intCast(window),
         .context_fitted = true,
         .startup = h.startup,
+        .logprobs = engine.r.shp.model.fp8,
     });
 
     const left_after_streams = mem_free -| (@as(u64, extra) * per_seq);
