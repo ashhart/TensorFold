@@ -40,6 +40,7 @@ const Checker = struct {
         "kernel_sources.minimax_m3_dflash2",
         "kernel_sources.minimax_m3_glue",
         "kernel_sources.qwen3_heads",
+        "kernel_sources.mistral_contrastive_ops",
         "kernel_sources.ricursive_dflash2",
         "kernel_sources.ricursive_fp4",
         "kernel_sources.ricursive_glue",

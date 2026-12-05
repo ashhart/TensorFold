@@ -94,6 +94,7 @@ pub const step5 = @import("families/step5/step5.zig");
 pub const spark25_metal = @import("families/spark25/metal.zig");
 pub const minimax_m3 = @import("families/minimax_m3/minimax_m3.zig");
 pub const hy4_flash = @import("families/hy4_flash/serve_metal.zig");
+pub const mistral_contrastive = @import("families/mistral_contrastive/mistral_contrastive.zig");
 pub const hy4_contract = @import("families/hy4_flash/contract_exports.zig");
 pub const qwen3_metal = @import("families/qwen3/metal/metal.zig");
 pub const llama = @import("families/llama/llama.zig");
@@ -153,6 +154,7 @@ test {
     _ = @import("families/inkling2/metal/small_oracle_test.zig");
     _ = @import("families/inkling2/metal/small_backend_test.zig");
     _ = @import("native/inkling2_small.zig");
+    _ = mistral_contrastive;
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");
