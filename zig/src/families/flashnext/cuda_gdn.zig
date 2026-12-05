@@ -6,8 +6,8 @@ const embed = @import("cuda_embed.zig");
 const hc = @import("cuda_hc.zig");
 const qmm = @import("cuda_qmm.zig");
 
-pub const nk: usize = 16;
-pub const nv: usize = 48;
+pub const nk: usize = @import("geometry.zig").today.key_heads;
+pub const nv: usize = @import("geometry.zig").today.value_heads;
 pub const dk: usize = 128;
 pub const dv: usize = 128;
 pub const taps: usize = 4;
