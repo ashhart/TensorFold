@@ -8,6 +8,7 @@ pub const B = struct {
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
+    writes: usize = 0,
     pub fn allocationBytes(n: usize) !u64 {
         return n;
     }
@@ -35,7 +36,8 @@ pub const B = struct {
     pub fn copy(_: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
-    pub fn write(_: *B, to: Buffer, off: usize, bytes: []const u8) !void {
+    pub fn write(b: *B, to: Buffer, off: usize, bytes: []const u8) !void {
+        b.writes += 1;
         @memcpy(to[off..][0..bytes.len], bytes);
     }
 };
