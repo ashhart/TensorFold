@@ -10,6 +10,7 @@ const plan = @import("plan.zig");
 const hca_cuda = @import("cuda_hca.zig");
 const index_cuda = @import("cuda_index.zig");
 const head_cuda = @import("cuda_head.zig");
+const route = @import("route.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 const window = index_cuda.window;
@@ -111,6 +112,8 @@ pub const Model = struct {
         var m: Model = .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .plan = plan.build(c), .rows = rows, .store = .{ .positions = positions, .chunk = @intCast(@min(rows, positions)) }, .split = split };
         errdefer m.deinit();
         if (w.layers.len != c.layers) return error.LayersCapped;
+        // the router's kernel reads the release's rows, two logits for each of its 512 experts
+        if (c.layers > c.moe.dense_layers and c.moe.experts != route.experts) return error.RouteShape;
         const hidden: usize = c.hidden;
         const wide = hidden * c.hc.streams;
         const a = c.hca;
