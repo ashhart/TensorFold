@@ -175,11 +175,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .not_mine => {},
         .opened => |engine| return engine,
     }
-    // a family taking another family's model_type by its own check goes first (two-rank Inkling 2 Mini)
-    inline for (registry) |F| if (open_family.ranked(F, o) and @import("cuda_alias.zig").claims(F, a, io, o.model_type, o.dir)) return openWith(F, a, gpa, io, o, problem);
-    inline for (registry) |F| if (std.mem.eql(u8, o.model_type, F.model_type) and open_family.ranked(F, o)) return openWith(F, a, gpa, io, o, problem);
-    const at = @import("cuda_alias.zig").which(o.model_type);
-    inline for (registry, 0..) |F, i| if (at == i and open_family.ranked(F, o)) return openWith(F, a, gpa, io, o, problem);
+    // a family's own claim first (two-rank Inkling 2 Mini), then the model_type, then an alias; each at the asked ranks
+    if (open_family.select(registry, a, io, o)) |n| inline for (registry, 0..) |F, i| if (n == i) return openWith(F, a, gpa, io, o, problem);
     inline for (registry) |F| if (comptime @hasDecl(F, "ranks")) if (std.mem.eql(u8, o.model_type, F.model_type)) {
         problem.* = F.ranks_refusal; // a family that serves only at its own --tp, and no other family took this one
         return null;
@@ -516,6 +513,7 @@ const familyInfo = @import("cuda_family_info.zig").familyInfo;
 test {
     _ = @import("cuda_qwen_host_test.zig");
     _ = @import("cuda_family_info.zig");
+    _ = @import("cuda_alias.zig");
     _ = @import("moss_image_host_test.zig");
     _ = @import("draft_sources_cuda_test.zig");
     _ = @import("copy_drafts_nemotron_test.zig");
