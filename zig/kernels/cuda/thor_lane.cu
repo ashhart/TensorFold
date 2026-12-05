@@ -9,6 +9,8 @@
 #include <cuda_fp8.h>
 #include <stdint.h>
 
+#include "common/rht4.cuh"
+
 #if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL) || \
     defined(__CUDA_ARCH_FEAT_SM110_ALL) || defined(__CUDA_ARCH_FEAT_SM120_ALL) || defined(__CUDA_ARCH_FEAT_SM121_ALL)
 #define TF_TL_F2FP 1
@@ -243,5 +245,90 @@ extern "C" __global__ void __launch_bounds__(256)
                            static_cast<uint32_t>(p2) | (static_cast<uint32_t>(p3) << 16));
         }
         if (q == 0) out_sf[sf_swizzle_off(row, col, cp)] = static_cast<uint8_t>(e);
+    }
+}
+
+// Unpack RHT-NVFP4 (codes [npad/64][k/64][8][32][2] uint32, scales [npad/64][k/64][64][4] uint8, row_scales [npad])
+// with in-register 64-pt inverse RHT + 4x4 transpose -> coalesced row-major BF16 [n, k] for cuBLASLt prefill.
+// runs = npad * (k / 64) * 4 (4 consecutive lanes per (row, g); every warp covers 8 rows x 64 K elements).
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_lane_unpack_rht4_bf16(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales,
+                                  const float* __restrict__ row_scales, __nv_bfloat16* __restrict__ out,
+                                  int n, int k, long long runs) {
+    using namespace thor_lane;
+    const int kg = k / G;
+    for (long long r = blockIdx.x * (long long)blockDim.x + threadIdx.x; r < runs; r += (long long)gridDim.x * blockDim.x) {
+        const int lane = static_cast<int>(r & 31);
+        const int c = lane & 3;
+        const int a = static_cast<int>((r >> 5) & 7);
+        const long long tg = r >> 8;
+        const int g = static_cast<int>(tg % kg);
+        const long long t = tg / kg;
+        const long long row = t * 64 + a * 8 + (lane >> 2);
+        const uint2 w = reinterpret_cast<const uint2*>(codes)[r];
+        const uint32_t sc4 = reinterpret_cast<const uint32_t*>(scales)[tg * 64 + (row & 63)];
+        const float rs = (row < n) ? row_scales[row] : 0.0f;
+        uint4 out0, out1;
+        tf_rht4::unpack_inv_rht64_4lane_bf16(w, sc4, rs, g, c, out0, out1);
+        if (row < n) {
+            *reinterpret_cast<uint4*>(out + row * k + g * G + c * 8) = out0;
+            *reinterpret_cast<uint4*>(out + row * k + g * G + 32 + c * 8) = out1;
+        }
+    }
+}
+
+// Repack RHT-NVFP4 with in-register 64-pt inverse RHT directly into row-major E4M3 [n, k] + swizzled 128x4 UE8M0
+// for native Blackwell cuBLASLt block-scaled MXFP8xMXFP8 prefill on wide N >= 4096 (half the weight read bandwidth!).
+// runs = npad * (k / 64) * 4 (npad is already a multiple of 128 == rp(n)).
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_lane_repack_rht4_mx8(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales,
+                                 const float* __restrict__ row_scales, uint8_t* __restrict__ out_q,
+                                 uint8_t* __restrict__ out_sf, int n, int k, long long runs) {
+    using namespace thor_lane;
+    const int kg = k / G;
+    const int cp = ((k >> 5) + 3) & ~3;
+    const unsigned full = 0xffffffffu;
+    for (long long r = blockIdx.x * (long long)blockDim.x + threadIdx.x; r < runs; r += (long long)gridDim.x * blockDim.x) {
+        const int lane = static_cast<int>(r & 31);
+        const int c = lane & 3;
+        const int a = static_cast<int>((r >> 5) & 7);
+        const long long tg = r >> 8;
+        const int g = static_cast<int>(tg % kg);
+        const long long t = tg / kg;
+        const long long row = t * 64 + a * 8 + (lane >> 2);
+        const bool valid = row < n;
+        const uint2 w = reinterpret_cast<const uint2*>(codes)[r];
+        const uint32_t sc4 = reinterpret_cast<const uint32_t*>(scales)[tg * 64 + (row & 63)];
+        const float rs = valid ? row_scales[row] : 0.0f;
+        float h0[8], h1[8];
+        tf_rht4::unpack_inv_rht64_4lane(w, sc4, rs, g, c, h0, h1);
+        auto emit_half = [&](int h, const float (&f)[8]) {
+            float amax = fmaxf(fmaxf(fmaxf(fabsf(f[0]), fabsf(f[1])), fmaxf(fabsf(f[2]), fabsf(f[3]))),
+                               fmaxf(fmaxf(fabsf(f[4]), fabsf(f[5])), fmaxf(fabsf(f[6]), fabsf(f[7]))));
+            amax = fmaxf(amax, __shfl_xor_sync(full, amax, 1));
+            amax = fmaxf(amax, __shfl_xor_sync(full, amax, 2));
+            uint32_t e = 127u;
+            float inv_scale = 1.0f;
+            if (valid && amax > 0.0f) {
+                const float ratio = amax * (1.0f / 448.0f);
+                const uint32_t bits = __float_as_uint(ratio);
+                e = ((bits + 0x007FFFFFu) >> 23) & 0xFFu;
+                if (e < 1u) e = 1u;
+                if (e > 254u) e = 254u;
+                inv_scale = (e <= 253u) ? __uint_as_float((254u - e) << 23) : ldexpf(1.0f, -127);
+            }
+            if (valid) {
+                const uint16_t p0 = f2_to_e4m3x2(f[0] * inv_scale, f[1] * inv_scale);
+                const uint16_t p1 = f2_to_e4m3x2(f[2] * inv_scale, f[3] * inv_scale);
+                const uint16_t p2 = f2_to_e4m3x2(f[4] * inv_scale, f[5] * inv_scale);
+                const uint16_t p3 = f2_to_e4m3x2(f[6] * inv_scale, f[7] * inv_scale);
+                *reinterpret_cast<uint2*>(out_q + row * k + g * G + h * 32 + c * 8) =
+                    make_uint2(static_cast<uint32_t>(p0) | (static_cast<uint32_t>(p1) << 16),
+                               static_cast<uint32_t>(p2) | (static_cast<uint32_t>(p3) << 16));
+            }
+            if (c == 0) out_sf[sf_swizzle_off(row, g * 2 + h, cp)] = static_cast<uint8_t>(e);
+        };
+        emit_half(0, h0);
+        emit_half(1, h1);
     }
 }

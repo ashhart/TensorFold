@@ -116,7 +116,9 @@ pub const Thor = struct {
     mod: Module,
     unpack_mx: Function,
     unpack_bf: Function,
+    unpack_rht4: ?Function = null,
     repack_mx: ?Function = null,
+    repack_rht4: ?Function = null,
     quant_mx: ?Function = null,
     mx8_gemm: bool = false,
     mx8_min_n: usize = default_mx8_min_n,
@@ -165,7 +167,9 @@ pub const Thor = struct {
         var scratch = try DeviceBuffer.alloc(d, scratch_bytes);
         errdefer scratch.free();
         const workspace = try DeviceBuffer.alloc(d, workspace_bytes);
+        const unpack_rht4 = mod.function("tf_thor_lane_unpack_rht4_bf16") catch null;
         const repack_mx = if (mx8_wanted) mod.function("tf_thor_lane_repack_mxfp8") catch null else null;
+        const repack_rht4 = if (mx8_wanted) mod.function("tf_thor_lane_repack_rht4_mx8") catch null else null;
         const quant_mx = if (mx8_wanted) mod.function("tf_thor_lane_quant_mxfp8") catch null else null;
         const mx8_on = mx8_wanted and repack_mx != null and quant_mx != null;
         t.* = .{
@@ -175,7 +179,9 @@ pub const Thor = struct {
             .mod = mod,
             .unpack_mx = try mod.function("tf_thor_lane_unpack_mxfp8"),
             .unpack_bf = try mod.function("tf_thor_lane_unpack_bf16"),
+            .unpack_rht4 = unpack_rht4,
             .repack_mx = repack_mx,
+            .repack_rht4 = repack_rht4,
             .quant_mx = quant_mx,
             .mx8_gemm = mx8_on,
             .mx8_min_n = mx8_min_n,
@@ -211,7 +217,8 @@ pub const Thor = struct {
     /// on `x` and `y` (device scratch of min_rows rows of the widest k, and of the widest n in fp32) so its algorithm,
     /// plans and cuBLASLt kernel exist before any request. False: the weight stays on qmmf.cu.
     pub fn prepare(t: *Thor, s: Stream, w: qmmf.Weight, scales: ?[]const u8, x: u64, y: u64) !bool {
-        if (w.mode != .mxfp8 and w.mode != .bf16) return false;
+        if (w.mode != .mxfp8 and w.mode != .bf16 and w.mode != .rht4) return false;
+        if (w.mode == .rht4 and (t.unpack_rht4 == null or w.row_scales == 0)) return false;
         const k: usize = w.k;
         if (k % qmmf.group != 0 or w.n % 4 != 0 or @as(usize, w.npad) * k * 2 > scratch_bytes) return false;
         if (w.mode == .mxfp8 and !exactScales(scales orelse return false, w.n, w.k)) return false;
@@ -243,7 +250,8 @@ pub const Thor = struct {
     /// Whether this call uses native Blackwell block-scaled MXFP8 x MXFP8 cuBLASLt instead of BF16 unpack.
     /// Exact BF16 weights (`w.mode == .bf16`) are 100% untouched; narrow N stays on BF16 where standalone X quant loses.
     fn useMx8(t: *const Thor, m: usize, w: qmmf.Weight) bool {
-        if (!t.mx8_gemm or w.mode != .mxfp8) return false;
+        const ok_mode = w.mode == .mxfp8 or (w.mode == .rht4 and t.repack_rht4 != null and w.row_scales != 0);
+        if (!t.mx8_gemm or !ok_mode) return false;
         if (w.n < t.mx8_min_n or w.k < 1024 or w.n % 16 != 0 or w.k % 128 != 0) return false;
         return Mx8Layout.of(m, w.n, w.k).total <= scratch_bytes;
     }
@@ -271,6 +279,23 @@ pub const Thor = struct {
     }
 
     fn repackMx8(t: *Thor, s: Stream, w: qmmf.Weight, out_q: u64, out_sf: u64) !void {
+        if (w.mode == .rht4) {
+            const runs: usize = @as(usize, w.npad) * (w.k / 64) * 4;
+            var a: launch_.Args = .{};
+            a.add(w.codes);
+            a.add(w.scales);
+            a.add(w.row_scales);
+            a.add(out_q);
+            a.add(out_sf);
+            a.add(@as(i32, @intCast(w.n)));
+            a.add(@as(i32, @intCast(w.k)));
+            a.add(@as(i64, @intCast(runs)));
+            const blocks = @min((runs + 255) / 256, t.sms * 16);
+            return launch_.launch(t.repack_rht4.?, .{
+                .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 },
+                .block = .{ .x = 256, .y = 1, .z = 1 },
+            }, s, &a);
+        }
         const rp_n = (@as(usize, w.n) + 127) & ~@as(usize, 127);
         const runs: usize = rp_n * w.k / 8;
         var a: launch_.Args = .{};
@@ -368,6 +393,22 @@ pub const Thor = struct {
 
     /// w's packed bytes to row-major bf16 [n, k] in the scratch buffer, on `s`.
     pub fn unpack(t: *Thor, s: Stream, w: qmmf.Weight) !void {
+        if (w.mode == .rht4) {
+            const runs: usize = @as(usize, w.npad) * (w.k / 64) * 4;
+            var a: launch_.Args = .{};
+            a.add(w.codes);
+            a.add(w.scales);
+            a.add(w.row_scales);
+            a.add(t.scratch.ptr);
+            a.add(@as(i32, @intCast(w.n)));
+            a.add(@as(i32, @intCast(w.k)));
+            a.add(@as(i64, @intCast(runs)));
+            const blocks = @min((runs + 255) / 256, t.sms * 16);
+            return launch_.launch(t.unpack_rht4.?, .{
+                .grid = .{ .x = @intCast(blocks), .y = 1, .z = 1 },
+                .block = .{ .x = 256, .y = 1, .z = 1 },
+            }, s, &a);
+        }
         const per: usize = if (w.mode == .mxfp8) 8 else 4;
         const runs: usize = @as(usize, w.npad) * w.k / per;
         var a: launch_.Args = .{};

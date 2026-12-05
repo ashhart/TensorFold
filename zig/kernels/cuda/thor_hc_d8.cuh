@@ -3,6 +3,8 @@
 // Included in place by thor_hc.cu (one fatbin image).
 #pragma once
 
+#include "common/rht4.cuh"
+
 namespace th_d8 {
 using th::bsig;
 using th::hi;
@@ -226,6 +228,57 @@ __device__ __forceinline__ void tile_mx8_impl(const uint8_t* __restrict__ CODES,
   const uint32_t v1 = __shfl_xor_sync(mask, (q & 2) ? r1 : r3, 2);
   if (q & 2) { r0 = v0; r1 = v1; } else { r2 = v0; r3 = v1; }
   OUT[out_idx] = valid ? make_uint4(r0, r1, r2, r3) : make_uint4(0u, 0u, 0u, 0u);
+#else
+  __trap();
+#endif
+}
+
+__device__ __forceinline__ void tile_rht4_impl(const uint8_t* __restrict__ CODES, const uint8_t* __restrict__ SCALES,
+                                               const float* __restrict__ ROW_SCALES, uint4* __restrict__ OUT,
+                                               int up, int n_rows) {
+#if TF_TH_TC
+  const int id = blockIdx.x * blockDim.x + threadIdx.x;
+  const int c = id & 3, grp4 = id >> 2;
+  int kb, n, KG;
+  long long out0_idx, out1_idx;
+  if (!up) {
+    constexpr int GRP_PER_KB = TN0 + TN1;  // 272 rows per K block (multiple of 8 -> exact warp multiple)
+    if (grp4 >= NKB * GRP_PER_KB) return;
+    kb = grp4 / GRP_PER_KB;
+    n = grp4 - kb * GRP_PER_KB;
+    KG = NKB;
+    if (n < TN0) {
+      out0_idx = (long long)kb * (TN0 + TN1) * 8 + (long long)c * TN0 + n;
+      out1_idx = (long long)kb * (TN0 + TN1) * 8 + (long long)(c + 4) * TN0 + n;
+    } else {
+      const int n1 = n - TN0;
+      out0_idx = (long long)kb * (TN0 + TN1) * 8 + (long long)TN0 * 8 + (long long)c * TN1 + n1;
+      out1_idx = (long long)kb * (TN0 + TN1) * 8 + (long long)TN0 * 8 + (long long)(c + 4) * TN1 + n1;
+    }
+  } else {
+    constexpr int TOTAL_GRP = UP_TILES * S * DB;  // 32,768 groups of 4 threads
+    if (grp4 >= TOTAL_GRP) return;
+    const int t = grp4 >> 6, r = grp4 & 63;
+    const int s = t & 3, jk = t >> 2;
+    kb = jk & 3;
+    const int jt = jk >> 2;
+    n = s * D + jt * DB + r;
+    KG = UKB;
+    out0_idx = (long long)t * 512 + (long long)c * DB + r;
+    out1_idx = (long long)t * 512 + (long long)(c + 4) * DB + r;
+  }
+  const bool valid = n < n_rows;
+  const int ns = valid ? n : 0;
+  const int ntile = ns >> 6, a = (ns >> 3) & 7, rr = ns & 7, lane = rr * 4 + c;
+  const long long tg = (long long)ntile * KG + kb;
+  const long long code_idx = (tg * 8 + a) * 32 + lane;
+  const uint2 w = reinterpret_cast<const uint2*>(CODES)[code_idx];
+  const uint32_t sc4 = reinterpret_cast<const uint32_t*>(SCALES)[tg * 64 + (ns & 63)];
+  const float rs = valid ? ROW_SCALES[ns] : 0.0f;
+  uint4 out0, out1;
+  tf_rht4::unpack_inv_rht64_4lane_bf16(w, sc4, rs, kb, c, out0, out1);
+  OUT[out0_idx] = valid ? out0 : make_uint4(0u, 0u, 0u, 0u);
+  OUT[out1_idx] = valid ? out1 : make_uint4(0u, 0u, 0u, 0u);
 #else
   __trap();
 #endif
@@ -594,6 +647,12 @@ extern "C" __global__ void __launch_bounds__(256)
     tf_thor_hc_tile_d8_mx8(const uint8_t* __restrict__ CODES, const uint8_t* __restrict__ SCALES,
                            uint4* __restrict__ OUT, int up, int n_rows) {
   th_d8::tile_mx8_impl(CODES, SCALES, OUT, up, n_rows);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_hc_tile_d8_rht4(const uint8_t* __restrict__ CODES, const uint8_t* __restrict__ SCALES,
+                            const float* __restrict__ ROW_SCALES, uint4* __restrict__ OUT, int up, int n_rows) {
+  th_d8::tile_rht4_impl(CODES, SCALES, ROW_SCALES, OUT, up, n_rows);
 }
 
 extern "C" __global__ void __launch_bounds__(th_d8::D_THREADS, 1)

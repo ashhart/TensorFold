@@ -16,8 +16,8 @@ pub const fused_rows = 256; // rows from which a projection's K slices meet in o
 const bn = 64;
 const threads = 128; // WM 1 x WN 4 warps
 
-/// The packed formats (qmmf.cu Mode): FP4 with e4m3 scales a 16, e4m3 with one scale or fp32 a 64, and bf16.
-pub const Mode = enum(u3) { fp4 = 0, fp8 = 1, mxfp8 = 2, fp8g = 3, bf16 = 4 };
+/// The packed formats (qmmf.cu Mode): FP4, FP8, MXFP8, FP8G, BF16, and opt-in RHT-NVFP4 (qmmf_rht4.cuh).
+pub const Mode = enum(u3) { fp4 = 0, fp8 = 1, mxfp8 = 2, fp8g = 3, bf16 = 4, rht4 = 5 };
 
 const modes = [_]Mode{ .fp4, .fp8, .mxfp8, .fp8g, .bf16 };
 
@@ -28,11 +28,11 @@ fn modeIndex(mode: Mode) usize {
 /// The dynamic shared bytes of a BM-row tile (qmmf.cu Tile<MODE, BM, 64, 1, 4, 4>::SMEM).
 pub fn sharedBytes(mode: Mode, bm: u32) u32 {
     const w: u32 = switch (mode) {
-        .fp4 => bn * group / 2,
+        .fp4, .rht4 => bn * group / 2,
         .fp8, .mxfp8, .fp8g => bn * group,
         .bf16 => bn * group * 2,
     };
-    const s: u32 = if (mode == .fp4 or mode == .fp8g) bn * 4 else if (mode == .mxfp8) bn * 2 else 0;
+    const s: u32 = if (mode == .fp4 or mode == .fp8g or mode == .rht4) bn * 4 else if (mode == .mxfp8) bn * 2 else 0;
     const stage = (bm * group * 2 + w + s + 127) / 128 * 128;
     const partials = (bm / 16) * 2 * 4 * threads * 4;
     return @max(4 * stage, partials);
@@ -52,8 +52,8 @@ pub fn bucket(m: usize) u32 {
     return if (m <= 16) 16 else if (m <= 32) 32 else 64;
 }
 
-/// A packed projection on the device: codes or words, scale tiles, the tensor scale, its shape, its input scale (act).
-pub const Weight = struct { mode: Mode, codes: u64, scales: u64, scale: f32 = 1.0, n: u32, k: u32, npad: u32, act: f32 = 0, sk: u32 = 0 };
+/// A packed projection on the device: codes or words, scale tiles, optional per-row fp32 scales, tensor scale, shape.
+pub const Weight = struct { mode: Mode, codes: u64, scales: u64, row_scales: u64 = 0, scale: f32 = 1.0, n: u32, k: u32, npad: u32, act: f32 = 0, sk: u32 = 0 };
 
 pub const Many = @import("qmmf_many.zig").Many;
 /// Whether matmulMany takes `parts` in one grouped launch rather than one matmulOut each.
@@ -112,8 +112,8 @@ pub fn halfSymbol(comptime mode: Mode, comptime cluster: bool, comptime wide: bo
 
 /// Dynamic shared bytes of the half tile: a stage holds half the weights (and scales) of the 64-column tile's.
 pub fn halfShared(mode: Mode) u32 {
-    const w: u32 = if (mode == .bf16) 32 * group * 2 else if (mode == .fp4) 32 * group / 2 else 32 * group;
-    const s: u32 = if (mode == .mxfp8) 32 * 2 else if (mode == .fp4 or mode == .fp8g) 32 * 4 else 0;
+    const w: u32 = if (mode == .bf16) 32 * group * 2 else if (mode == .fp4 or mode == .rht4) 32 * group / 2 else 32 * group;
+    const s: u32 = if (mode == .mxfp8) 32 * 2 else if (mode == .fp4 or mode == .fp8g or mode == .rht4) 32 * 4 else 0;
     const stage = (16 * group * 2 + w + s + 127) / 128 * 128;
     const partials = 1 * 1 * 4 * threads * 4;
     return @max(4 * stage, partials);
@@ -187,6 +187,7 @@ pub const Lane = struct {
     half: [2][2][2]Function, // by halfModeIndex, Out, then plain / cluster
     half_n: ?@import("qmmf_half.zig").Set = null, // TF_QMMF_HALF_BN: FP4, FP8 and FP8G half tiles too
     bm48: ?@import("qmmf_bm48.zig").Set = null, // TF_THOR_QMMF_BM48: 48-row MXFP8/BF16 decode tile (M in 33..48)
+    rht4: ?@import("qmmf_rht4.zig").Set = null, // TF_THOR_{DENSE,HC}_RHT4: fused B=64 RHT + NVFP4 decode kernels
     half_below: usize = half_below_default,
     shared_down: [4]Function = undefined,
     /// Output columns from which this lane fuses a split-K cluster call; 0 keeps its original schedule.
@@ -238,6 +239,7 @@ pub const Lane = struct {
         l.half_below = try halfBelow();
         try @import("qmmf_half.zig").apply(&l, d);
         @import("qmmf_bm48.zig").apply(&l, d);
+        @import("qmmf_rht4.zig").apply(&l, d);
         return l;
     }
 
@@ -260,13 +262,12 @@ pub const Lane = struct {
         try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
         var sms: c_int = 0;
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
-        l.prompt = prompt;
-        l.prompt_k32 = k32;
-        l.prompt_sms = @intCast(@max(sms, 1));
+        l.prompt = prompt; l.prompt_k32 = k32; l.prompt_sms = @intCast(@max(sms, 1));
     }
 
     pub fn unload(l: *Lane) void {
         if (l.thor) |t| t.unload();
+        if (l.rht4) |*r| r.deinit();
         l.mod.unload();
     }
     /// Slice partials a call needs (fp32 [sk][m][n]) when it reduces them, else 0.
@@ -292,7 +293,8 @@ pub const Lane = struct {
     }
     /// matmul() writing y as `out` says: bf16, or fp32.
     pub fn matmulOut(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, out: Out, part: u64) !void {
-        if (m >= 64 and (w.mode == .mxfp8 or w.mode == .bf16)) if (l.thor) |t| if (t.takesOut(s, m, w, if (m == 1) w.k else ldx, out)) return t.run(s, x, if (m == 1) w.k else ldx, m, w, y, out);
+        if (m >= 64 and (w.mode == .mxfp8 or w.mode == .bf16 or w.mode == .rht4)) if (l.thor) |t| if (t.takesOut(s, m, w, if (m == 1) w.k else ldx, out)) return t.run(s, x, if (m == 1) w.k else ldx, m, w, y, out);
+        if (w.mode == .rht4) return @import("qmmf_rht4.zig").matmulOut(l, s, x, ldx, m, w, y, out, part);
         const p = planFor(m, w, l.clusters);
         if (p.reduce and part == 0) return error.MissingLanePart;
         const set = (if (out == .f32) l.f32_fns else l.fns)[modeIndex(w.mode)];
@@ -595,6 +597,4 @@ test "a cut weight pinned to the whole weight's K slices plans as the whole one 
     try std.testing.expectEqual(@as(u32, 4), (try pinned(cut, 4)).sk); // 40 groups: 10 a slice
     for ([_]u32{ 0, 3, 8, 16 }) |bad| try std.testing.expectError(error.BadSplit, pinned(cut, bad)); // 8: 5 a slice
 }
-test {
-    _ = @import("qmmf_many.zig");
-}
+test { _ = @import("qmmf_many.zig"); _ = @import("qmmf_rht4.zig"); }

@@ -43,6 +43,7 @@ pub const qmmf_part_bytes = @import("qmmf_part_bytes.zig");
 pub const qmmf_group = @import("qmmf_group.zig");
 pub const qmmf_half = @import("qmmf_half.zig");
 pub const qmmf_bm48 = @import("qmmf_bm48.zig");
+pub const qmmf_rht4 = @import("qmmf_rht4.zig");
 pub const fp8 = @import("fp8.zig");
 pub const mxfp8 = @import("mxfp8.zig");
 pub const exlr8 = @import("exlr8.zig");
@@ -155,6 +156,7 @@ test {
     _ = @import("qmmf_shared.zig");
     _ = @import("qmmf_group.zig");
     _ = @import("qmmf_half.zig");
+    _ = @import("qmmf_rht4.zig");
     _ = @import("fp8.zig");
     _ = @import("mxfp8.zig");
     _ = carveout;

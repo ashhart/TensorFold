@@ -4,16 +4,18 @@ const launch = @import("launch.zig");
 const Stream = @import("stream.zig").Stream;
 pub const symbols = [4][:0]const u8{ "tf_qmmf_shared16_half", "tf_qmmf_shared16", "tf_qmmf_shared32", "tf_qmmf_shared64" };
 
-/// The launch takes it: BF16 (or MXFP8 when shared_mx is loaded), one K slice, a shape and strides it addresses; else fall back.
+/// The launch takes it: BF16, MXFP8 (when shared_mx loaded), or RHT4 (when rht4 loaded), one K slice; else fall back.
 pub fn eligible(l: q.Lane, m: usize, w: q.Weight, ldx: usize, ldy: usize) bool {
     if (m == 0 or w.n == 0 or w.k == 0 or w.k % q.group != 0 or w.npad < w.n or w.npad % 128 != 0) return false;
     if (ldy < w.n or ldx < w.k or (m > 1 and ldx % 8 != 0)) return false; // rows of x load as 16-byte copies
-    const ok_mode = w.mode == .bf16 or (w.mode == .mxfp8 and l.bm48 != null and l.bm48.?.shared_mx != null);
-    return ok_mode and q.planFor(m, w, l.clusters).sk == 1;
+    const ok_mode = w.mode == .bf16 or (w.mode == .mxfp8 and l.bm48 != null and l.bm48.?.shared_mx != null) or
+        (w.mode == .rht4 and l.rht4 != null and w.row_scales != 0);
+    return ok_mode and (if (w.mode == .rht4) @import("qmmf_rht4.zig").slices(w) else q.planFor(m, w, l.clusters).sk) == 1;
 }
 
 pub fn matmulF32Strided(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q.Weight, y: u64, ldy: usize) !void {
     if (!eligible(l, m, w, ldx, ldy)) return error.StridedLaneNotSupported;
+    if (w.mode == .rht4) return @import("qmmf_rht4.zig").matmulF32Strided(l, s, x, ldx, m, w, y, ldy);
     const is_mx = w.mode == .mxfp8;
     const use48 = is_mx and m > 32 and m <= 48;
     const bm: usize = if (use48) 48 else q.bucket(m);
@@ -65,6 +67,7 @@ test "shared down stride: geometry, output address and stride match the contiguo
     l.pdl = false;
     l.half_below = 96;
     l.bm48 = null;
+    l.rht4 = null;
     for (&l.shared_down, 0..) |*f, i| f.* = .{ .d = &d, .handle = @ptrFromInt(101 + i) };
     const s: Stream = .{ .d = &d, .handle = null };
     const w: q.Weight = .{ .mode = .bf16, .codes = 11, .scales = 0, .n = 2560, .k = 640, .npad = 2560 };
