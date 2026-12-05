@@ -14,33 +14,12 @@ pub fn supported(kind: g.TensorKind) !void {
 }
 pub fn decodeBlock(kind: g.TensorKind, src: []const u8, output: []f32) !void {
     return switch (kind) {
-        .q4_k => decodeKnown(.q4_k, src, output),
-        .q6_k => decodeKnown(.q6_k, src, output),
-        .q5_0 => decodeKnown(.q5_0, src, output),
+        inline .q4_k, .q6_k, .q5_0 => |quant| g.affine.decodeBlock(quant, src, output) catch |err| switch (err) {
+            error.InvalidBlockLength => error.BadLingGgufBlock,
+            else => err,
+        },
         else => error.UnsupportedLingGgufQuant,
     };
-}
-fn decodeKnown(comptime kind: g.TensorKind, src: []const u8, output: []f32) !void {
-    const block = comptime kind.block();
-    if (src.len != block.bytes or output.len != block.values) return error.BadLingGgufBlock;
-    const layout = comptime g.affine.layout(kind, kind.block().bytes) catch unreachable;
-    var words: [48]u32 = undefined;
-    var scales: [16]f32 = undefined;
-    var biases: [16]f32 = undefined;
-    try g.affine.into(kind, src, words[0..layout.words], scales[0..layout.groups], biases[0..layout.groups]);
-    const bits = layout.format.bits;
-    for (output, 0..) |*v, i| {
-        const at = i * bits;
-        const shift: u5 = @intCast(at % 32);
-        var code = words[at / 32] >> shift;
-        if (@as(usize, shift) + bits > 32) code |= words[at / 32 + 1] << @intCast(32 - @as(usize, shift));
-        code &= (@as(u32, 1) << @intCast(bits)) - 1;
-        const group = i / layout.format.group;
-        const centered: i32 = @as(i32, @intCast(code)) - (if (kind == .q6_k) @as(i32, 32) else if (kind == .q5_0) @as(i32, 16) else 0);
-        // Centered multiplication retains negative zero from a negative source scale.
-        v.* = scales[group] * @as(f32, @floatFromInt(centered));
-        if (kind == .q4_k) v.* += biases[group];
-    }
 }
 pub fn decodeTensor(t: g.Tensor, output: []f32) !void {
     var elements: usize = 1;
