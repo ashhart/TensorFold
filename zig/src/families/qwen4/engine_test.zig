@@ -8,6 +8,8 @@ pub const B = struct {
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
+    copies: usize = 0,
+    writes: usize = 0,
     pub fn allocationBytes(n: usize) !u64 {
         return n;
     }
@@ -32,10 +34,12 @@ pub const B = struct {
     pub fn zero(_: *B, to: Buffer, off: usize, n: usize) !void {
         @memset(to[off..][0..n], 0);
     }
-    pub fn copy(_: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
+    pub fn copy(b: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
+        b.copies += 1;
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
-    pub fn write(_: *B, to: Buffer, off: usize, bytes: []const u8) !void {
+    pub fn write(b: *B, to: Buffer, off: usize, bytes: []const u8) !void {
+        b.writes += 1;
         @memcpy(to[off..][0..bytes.len], bytes);
     }
 };
@@ -55,6 +59,7 @@ pub const G = struct {
     cuts: [64]@import("profile.zig").Group = undefined,
     cut_count: usize = 0,
     clock: f64 = 0,
+    flushes: usize = 0,
     /// Each queued operation folds its kind into an order hash, so a split forward must repeat the same sequence.
     fn op(g: *G, id: u64) void {
         g.ops += 1;
@@ -68,6 +73,10 @@ pub const G = struct {
         g.cuts[g.cut_count] = g.profile.?.current.?;
         g.cut_count += 1;
         return 0.5;
+    }
+    pub const flush_every = 1;
+    pub fn flush(g: *G) !void {
+        g.flushes += 1;
     }
     pub fn deinitDrained(_: *G) void {}
     pub fn begin(g: *G) !void {

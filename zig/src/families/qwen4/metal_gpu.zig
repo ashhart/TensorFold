@@ -121,6 +121,13 @@ pub fn Gpu(comptime M: type) type {
         pub fn submit(g: *Self) !void {
             try g.backend.commands.?.submit();
         }
+        /// Layers per committed buffer within one forward; queue order keeps every kernel in sequence.
+        pub const flush_every = 4;
+        pub fn flush(g: *Self) !void {
+            const s = g.backend.commands orelse return error.Qwen4CommandSessionMissing;
+            try s.submit();
+            try s.begin();
+        }
         pub fn discard(g: *Self) void {
             g.backend.commands.?.discard();
         }

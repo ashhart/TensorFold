@@ -51,6 +51,8 @@ test "Qwen4 profile: off by default; a decode token splits at every part and que
     try t.expect(e.gpu.profile == null);
     try e.forward(&.{.{ .state = &plain.state, .tokens = &.{3} }}, E.NoDraw{}, &p);
     try t.expectEqual(@as(usize, 0), e.gpu.cut_count);
+    // Unprofiled, each layer commits once at the recording backend's interval of one layer.
+    try t.expectEqual(c.layers, e.gpu.flushes);
     const ops = e.gpu.ops;
     const order = e.gpu.order;
     e.gpu.ops = 0;
@@ -59,6 +61,7 @@ test "Qwen4 profile: off by default; a decode token splits at every part and que
     try e.forward(&.{.{ .state = &timed.state, .tokens = &.{3} }}, E.NoDraw{}, &p);
     try t.expectEqual(ops, e.gpu.ops);
     try t.expectEqual(order, e.gpu.order);
+    try t.expectEqual(c.layers, e.gpu.flushes);
     var want: [64]Group = undefined;
     try t.expectEqualSlices(Group, expected(&c, &want), e.gpu.cuts[0..e.gpu.cut_count]);
     try t.expectEqual(@as(usize, 2), e.gpu.submits);
@@ -85,6 +88,10 @@ const Clock = struct {
     now: f64 = 0,
     cut: f64 = 0.25,
     fail: bool = false,
+    starts: usize = 0,
+    pub fn profileStart(k: *Clock) !void {
+        k.starts += 1;
+    }
     pub fn profileNow(k: *Clock) f64 {
         k.now += 1;
         return k.now;
@@ -118,6 +125,7 @@ test "Qwen4 profile: parts sum host and GPU time, wall counts between token star
     try t.expectEqual(@as(u64, 2), p.spans[@backingInt(Group.embed)]);
     try t.expectEqual(@as(f64, 2), p.host[@backingInt(Group.embed)]);
     try t.expect(p.current == null and p.last == null);
+    try t.expectEqual(@as(usize, 7), k.starts); // each part's start; the failed cut opened none
 }
 
 test "Qwen4 profile: TF_QWEN4_PROFILE is off at 0, every 64 tokens at 1, else every N" {
@@ -125,4 +133,32 @@ test "Qwen4 profile: TF_QWEN4_PROFILE is off at 0, every 64 tokens at 1, else ev
     try t.expectEqual(@as(?u64, null), every(0));
     try t.expectEqual(@as(?u64, 64), every(1));
     try t.expectEqual(@as(?u64, 256), every(256));
+}
+
+test "Qwen4 engine: a one-row forward stages host rows once and writes packed projections without copies" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const text = @embedFile("fixtures/native-dense.json");
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, text, &p);
+    defer c.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").write(tmp, mem, &c, false);
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var b: fake.B = .{};
+    const o: @import("native_admission.zig").Options = .{ .capacity = 32, .window = 4, .streams = 1, .budget = std.math.maxInt(u64) };
+    const e = try E.open(a, std.testing.io, path, &b, o, &p, fake.Loader{});
+    defer e.close() catch unreachable;
+    const slot = try e.lease();
+    b.copies = 0;
+    b.writes = 0;
+    try e.forward(&.{.{ .state = &slot.state, .tokens = &.{3} }}, E.NoDraw{}, &p);
+    // The state base, last-logits and recording mixers' row copies remain; the embedding and each PLE layer write once.
+    var copies: usize = 2;
+    for (0..c.layers) |i| copies += @as(usize, if (c.kinds[i] == .linear_attention) 2 else 0) + @intFromBool(c.ple[i]);
+    try t.expectEqual(copies, b.copies);
+    try t.expectEqual(1 + c.ple_count, b.writes);
 }

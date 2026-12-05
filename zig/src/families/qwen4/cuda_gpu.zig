@@ -35,6 +35,8 @@ pub fn Gpu(comptime C: type) type {
         lexical: ?Ple = null,
         rope: ?C.DeviceBuffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
+        profile: ?@import("profile.zig").Profile = null,
+        marks: ?[2]C.Event = null, // TF_QWEN4_PROFILE's part start and end on the inference stream
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, images: Images, rounding: core.hc_pointwise.Rounding) !Self {
             try b.enter();
             if (b.stream.d != b.driver) return error.Qwen4DeviceContext;
@@ -99,6 +101,7 @@ pub fn Gpu(comptime C: type) type {
                 k.attention.unload();
             }
             if (g.rope) |b| g.backend.release(b);
+            if (g.marks) |*m| for (m) |*e| e.deinit();
             g.* = undefined;
         }
         pub fn close(g: *Self) !void {
@@ -112,6 +115,28 @@ pub fn Gpu(comptime C: type) type {
             try g.backend.enter();
         }
         pub fn submit(_: *Self) !void {}
+        pub fn profileNow(_: *Self) f64 {
+            const c = @import("sys").c;
+            var ts: c.timespec = undefined;
+            if (c.clock_gettime(c.CLOCK.MONOTONIC, &ts) != 0) return 0;
+            return @as(f64, @floatFromInt(ts.sec)) + @as(f64, @floatFromInt(ts.nsec)) * 1e-9;
+        }
+        /// TF_QWEN4_PROFILE only: a timing event where a part's launches begin.
+        pub fn profileStart(g: *Self) !void {
+            if (g.marks == null) {
+                var start = try C.Event.init(g.backend.driver, true);
+                errdefer start.deinit();
+                g.marks = .{ start, try C.Event.init(g.backend.driver, true) };
+            }
+            try g.marks.?[0].record(g.backend.stream);
+        }
+        /// TF_QWEN4_PROFILE only: the part's stream seconds, after waiting for its last launch.
+        pub fn profileCut(g: *Self) !f64 {
+            const m = g.marks orelse return error.Qwen4ProfileStart;
+            try m[1].record(g.backend.stream);
+            try m[1].synchronize();
+            return @as(f64, try C.Event.elapsedMs(m[0], m[1])) * 1e-3;
+        }
         pub fn discard(_: *Self) void {}
         fn view(comptime V: type, t: *const Tensor) !V {
             return .{ .buffer = &t.buffer, .offset = t.offset, .len = try t.bytes() };

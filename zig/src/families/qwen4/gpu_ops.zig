@@ -24,6 +24,7 @@ pub fn Ops(comptime G: type) type {
         trace_scope: []const u8 = "",
         profile: ?*Profile = null,
         part: Group = .hc_attention,
+        finished: usize = 0,
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
@@ -53,12 +54,15 @@ pub fn Ops(comptime G: type) type {
         pub fn embed(o: *Self, tokens: []const u32, hidden: usize, streams: usize) !Tensor {
             try o.at(.embed);
             const h = try o.take(tokens.len, hidden * streams);
-            const row = try o.host.alloc(u16, hidden);
-            defer o.host.free(row);
+            // Every stream's copy of every row goes up in one staged write.
+            const rows = try o.host.alloc(u16, tokens.len * streams * hidden);
+            defer o.host.free(rows);
             for (tokens, 0..) |token, r| {
-                try o.model.weights.lookup(o.model.embedding, token, row, o.problem);
-                for (0..streams) |s| try o.scratch.backend.write(h.buffer, h.offset + (r * streams + s) * hidden * 2, std.mem.sliceAsBytes(row));
+                const first = rows[r * streams * hidden ..][0..hidden];
+                try o.model.weights.lookup(o.model.embedding, token, first, o.problem);
+                for (1..streams) |s| @memcpy(rows[(r * streams + s) * hidden ..][0..hidden], first);
             }
+            try o.scratch.backend.write(h.buffer, h.offset, std.mem.sliceAsBytes(rows));
             try o.note(null, "", "embed", h);
             o.hidden = h;
             o.layer_mark = o.scratch.used;
@@ -150,6 +154,17 @@ pub fn Ops(comptime G: type) type {
             var width: usize = 0;
             for (matrices) |m| width = try std.math.add(usize, width, @intCast(m.params.n));
             const out = try o.take(x.rows, width);
+            // One row's columns are contiguous, so on Metal and CUDA each product is written into its own slice.
+            if (x.rows == 1 and G.kind != .vulkan) {
+                var col: usize = 0;
+                for (matrices) |m| {
+                    if (x.width != m.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
+                    const n: usize = @intCast(m.params.n);
+                    try o.gpu.project(m, x, .{ .buffer = out.buffer, .offset = out.offset + col * 2, .rows = 1, .width = n, .kind = .bf16 });
+                    col += n;
+                }
+                return out;
+            }
             const mark = o.scratch.used;
             var col: usize = 0;
             for (matrices) |m| {
@@ -253,15 +268,14 @@ pub fn Ops(comptime G: type) type {
             @memset(tail, @intCast(c.ple_eos));
             const kept = @min(tail.len, history.len);
             @memcpy(tail[tail.len - kept ..], history[history.len - kept ..]);
-            const row = try o.host.alloc(u16, width);
-            defer o.host.free(row);
+            // The segment's rows are contiguous: every head's lookup of every token goes up in one staged write.
+            const rows = try o.host.alloc(u16, tokens.len * c.ple_dim);
+            defer o.host.free(rows);
             for (tokens, 0..) |token, r| {
                 try w.policy.step(tail, token, ids);
-                for (ids, 0..) |id, j| {
-                    try o.model.weights.lookup(w.table, id, row, o.problem);
-                    try o.scratch.backend.write(embedding.buffer, embedding.offset + ((r + offset) * c.ple_dim + j * width) * 2, std.mem.sliceAsBytes(row));
-                }
+                for (ids, 0..) |id, j| try o.model.weights.lookup(w.table, id, rows[r * c.ple_dim + j * width ..][0..width], o.problem);
             }
+            try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(rows));
         }
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
@@ -307,6 +321,9 @@ pub fn Ops(comptime G: type) type {
             const live = o.hidden orelse return error.Qwen4ResidualMissing;
             if (h.offset != live.offset or h.width != live.width or h.rows != live.rows) return error.Qwen4ResidualMoved;
             try o.scratch.rewind(o.layer_mark);
+            o.finished += 1;
+            // A commit every few layers starts the device while later layers encode; the profile makes its own splits.
+            if (comptime @hasDecl(G, "flush_every")) if (o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
         }
     };
 }
