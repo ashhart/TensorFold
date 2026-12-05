@@ -6,6 +6,7 @@
 // BF16: the packed words are the checkpoint's own bits, only moved.
 
 #include <cuda_bf16.h>
+#include <cuda_fp8.h>
 #include <stdint.h>
 
 #if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL) || \
@@ -131,5 +132,116 @@ extern "C" __global__ void __launch_bounds__(256) tf_thor_lane_unpack_bf16(const
         o[1] = static_cast<uint16_t>(w.x >> 16);      // e = 1
         o[8] = static_cast<uint16_t>(w.y & 0xFFFFu);  // e = 2
         o[9] = static_cast<uint16_t>(w.y >> 16);      // e = 3
+    }
+}
+
+namespace thor_lane {
+
+// Swizzled 128x4 scale-factor byte offset matching cuBLASLt VEC32_UE8M0 / CUTLASS SfAtom layout.
+__device__ __forceinline__ size_t sf_swizzle_off(long long row, int col, int cp) {
+    return ((((size_t)(row >> 7) * (size_t)(cp >> 2) + (size_t)(col >> 2)) << 9) +
+            ((size_t)(row & 31) << 4) + ((size_t)((row >> 5) & 3) << 2) + (size_t)(col & 3));
+}
+
+__device__ __forceinline__ uint16_t f2_to_e4m3x2(float a, float b) {
+    return static_cast<uint16_t>(__nv_cvt_float2_to_fp8x2(make_float2(a, b), __NV_SATFINITE, __NV_E4M3));
+}
+
+}  // namespace thor_lane
+
+// Repack qmmf-packed MXFP8 weights (codes + scales) into row-major E4M3 [n, k] + swizzled 128x4 UE8M0 scales
+// for native Blackwell cuBLASLt block-scaled MXFP8xMXFP8 matmul (half the output bytes, zero FP dequant).
+// Caller launches runs = rp(n) * k / 8 where rp(n) = (n + 127) & ~127; rows >= npad only fill scale padding (127).
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_lane_repack_mxfp8(const uint8_t* __restrict__ codes, const uint8_t* __restrict__ scales,
+                              uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int n, int npad, int k,
+                              long long runs) {
+    using namespace thor_lane;
+    const int kg = k / G;
+    const int cp = ((k >> 5) + 3) & ~3;
+    const unsigned mask = 0xffffffffu;
+    for (long long r = blockIdx.x * (long long)blockDim.x + threadIdx.x; r < runs; r += (long long)gridDim.x * blockDim.x) {
+        const int h = static_cast<int>(r & 1);
+        const int lane = static_cast<int>((r >> 1) & 31);
+        const int a = static_cast<int>((r >> 6) & 7);
+        const long long tg = r >> 9;
+        const int g = static_cast<int>(tg % kg);
+        const long long t = tg / kg;
+        const long long row = t * 64 + a * 8 + (lane >> 2);
+        const int q = lane & 3;
+        // All 32 lanes of a warp share the same 8-row block inside tile t (npad is a multiple of 64), so warp-uniform.
+        if (row >= npad) {
+            if (q == 0) out_sf[sf_swizzle_off(row, g * 2 + h, cp)] = static_cast<uint8_t>(127u);
+            continue;
+        }
+        const uint2 w = reinterpret_cast<const uint2*>(codes)[r];
+        uint32_t p0 = w.x & 0xFFFFu, p1 = w.x >> 16;
+        uint32_t p2 = w.y & 0xFFFFu, p3 = w.y >> 16;
+        // 4x4 transpose across q = lane & 3 (adjacent q are 2 threads apart because h is bit 0)
+        const uint32_t t0 = __shfl_xor_sync(mask, (q & 1) ? p0 : p1, 2);
+        const uint32_t t2 = __shfl_xor_sync(mask, (q & 1) ? p2 : p3, 2);
+        if (q & 1) { p0 = t0; p2 = t2; } else { p1 = t0; p3 = t2; }
+        uint32_t w_lo = p0 | (p1 << 16);
+        uint32_t w_hi = p2 | (p3 << 16);
+        const uint32_t u = __shfl_xor_sync(mask, (q & 2) ? w_lo : w_hi, 4);
+        if (q & 2) { w_lo = u; } else { w_hi = u; }
+        if (row < n) {
+            *reinterpret_cast<uint2*>(out_q + row * k + g * G + h * 32 + q * 8) = make_uint2(w_lo, w_hi);
+        }
+        if (q == 0) {
+            const uint8_t e = (row < n) ? scales[((tg * 64) + (row & 63)) * 2 + h] : static_cast<uint8_t>(127u);
+            out_sf[sf_swizzle_off(row, g * 2 + h, cp)] = e;
+        }
+    }
+}
+
+// Dynamic MXFP8 activation quantization: BF16 X [m, k] (stride ldx) -> row-major E4M3 [m, k] + swizzled 128x4 UE8M0.
+// 4 consecutive lanes process one 32-element block (8 bf16 = 1 uint4 load -> 8 e4m3 = 1 uint2 store per thread).
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_lane_quant_mxfp8(const __nv_bfloat16* __restrict__ x, uint8_t* __restrict__ out_q,
+                             uint8_t* __restrict__ out_sf, int m, int k, int ldx) {
+    using namespace thor_lane;
+    const int k32 = k >> 5;
+    const int cp = (k32 + 3) & ~3;
+    const int rp = (m + 127) & ~127;
+    const long long total_threads = static_cast<long long>(rp) * k32 * 4;
+    const unsigned mask = 0xffffffffu;
+    for (long long tid = blockIdx.x * (long long)blockDim.x + threadIdx.x; tid < total_threads;
+         tid += (long long)gridDim.x * blockDim.x) {
+        const int q = static_cast<int>(tid & 3);
+        const long long blk = tid >> 2;
+        const int col = static_cast<int>(blk % k32);
+        const long long row = blk / k32;
+        const bool valid = row < m;
+        const uint4 raw = valid ? *reinterpret_cast<const uint4*>(x + row * ldx + col * 32 + q * 8) : make_uint4(0u, 0u, 0u, 0u);
+        float f[8];
+        f[0] = __uint_as_float(raw.x << 16);        f[1] = __uint_as_float(raw.x & 0xFFFF0000u);
+        f[2] = __uint_as_float(raw.y << 16);        f[3] = __uint_as_float(raw.y & 0xFFFF0000u);
+        f[4] = __uint_as_float(raw.z << 16);        f[5] = __uint_as_float(raw.z & 0xFFFF0000u);
+        f[6] = __uint_as_float(raw.w << 16);        f[7] = __uint_as_float(raw.w & 0xFFFF0000u);
+        float amax = fmaxf(fmaxf(fmaxf(fabsf(f[0]), fabsf(f[1])), fmaxf(fabsf(f[2]), fabsf(f[3]))),
+                           fmaxf(fmaxf(fabsf(f[4]), fabsf(f[5])), fmaxf(fabsf(f[6]), fabsf(f[7]))));
+        amax = fmaxf(amax, __shfl_xor_sync(mask, amax, 1));
+        amax = fmaxf(amax, __shfl_xor_sync(mask, amax, 2));
+        uint32_t e = 127u;
+        float inv_scale = 1.0f;
+        if (valid && amax > 0.0f) {
+            const float ratio = amax * (1.0f / 448.0f);
+            const uint32_t bits = __float_as_uint(ratio);
+            e = ((bits + 0x007FFFFFu) >> 23) & 0xFFu;
+            if (e < 1u) e = 1u;
+            if (e > 254u) e = 254u;
+            inv_scale = (e <= 253u) ? __uint_as_float((254u - e) << 23) : ldexpf(1.0f, -127);
+        }
+        if (valid) {
+            const uint16_t p0 = f2_to_e4m3x2(f[0] * inv_scale, f[1] * inv_scale);
+            const uint16_t p1 = f2_to_e4m3x2(f[2] * inv_scale, f[3] * inv_scale);
+            const uint16_t p2 = f2_to_e4m3x2(f[4] * inv_scale, f[5] * inv_scale);
+            const uint16_t p3 = f2_to_e4m3x2(f[6] * inv_scale, f[7] * inv_scale);
+            *reinterpret_cast<uint2*>(out_q + row * k + col * 32 + q * 8) =
+                make_uint2(static_cast<uint32_t>(p0) | (static_cast<uint32_t>(p1) << 16),
+                           static_cast<uint32_t>(p2) | (static_cast<uint32_t>(p3) << 16));
+        }
+        if (q == 0) out_sf[sf_swizzle_off(row, col, cp)] = static_cast<uint8_t>(e);
     }
 }

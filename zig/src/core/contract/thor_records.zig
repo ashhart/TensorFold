@@ -82,6 +82,8 @@ pub const cuda = [_]CudaRecord{
     experts("tf_thor_down64_p1_eb16p", 208896),
     lane("tf_thor_lane_unpack_mxfp8"),
     lane("tf_thor_lane_unpack_bf16"),
+    lane("tf_thor_lane_repack_mxfp8"),
+    lane("tf_thor_lane_quant_mxfp8"),
     gdn("tf_thor_gdn"),
     gdnPre("tf_thor_gdn_qk"),
     gdn("tf_thor_gdn_trace"),
