@@ -8,6 +8,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     b.step("check-qwen35-draft-cache-bodies", "Emit the real modified drafter startup without GPU execution").dependOn(&adopt_bodies.step);
 
     b.step("test-qwen35-draft-cache-host", "Actual drafter quantization cache byte parity and refusal controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"drafter quant cache:"} })).step);
+    const adopt_bodies = b.addObject(.{ .name = "qwen35-adopt-tap-gather", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen35_adopt_tap_gather_bodies.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "qwen35", .module = mods.qwen35 }, .{ .name = "cuda", .module = cuda }, .{ .name = "lanes", .module = mods.lanes } } }) });
+    _ = adopt_bodies.getEmittedBin();
+    b.step("check-qwen35-tap-gather-bodies", "Emit the real modified drafter startup without GPU execution").dependOn(&adopt_bodies.step);
+
     const head_prune = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"DFlash head pruning:"} }));
     head_prune.has_side_effects = true;
     b.step("test-qwen35-draft-head-host", "Bounded draft trees retain identical ids, parents and chances").dependOn(&head_prune.step);
