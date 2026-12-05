@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "common/cp_async.cuh"
 #include "exl3_candidate.cuh"
 
 namespace ink2r {
@@ -92,21 +93,20 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot_bf16_64x16(
             const uint16_t* src = r < R ? x + size_t(rx + r) * cols + col + off
                                          : weights + size_t(jx + r - R) * cols + col + off;
 #if __CUDA_ARCH__ >= 800
-            const unsigned addr = static_cast<unsigned>(__cvta_generic_to_shared(&tiles[slot][r][off]));
-            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(addr), "l"(src) : "memory");
+            tf_common::cp16(&tiles[slot][r][off], src);
 #else
             *reinterpret_cast<uint4*>(&tiles[slot][r][off]) = *reinterpret_cast<const uint4*>(src);
 #endif
         }
 #if __CUDA_ARCH__ >= 800
-        asm volatile("cp.async.commit_group;" ::: "memory");
+        tf_common::cp_commit();
 #endif
     };
     stage(0, 0);
     for (int col = 0; col < cols; col += K) {
         const int slot = (col / K) & 1;
 #if __CUDA_ARCH__ >= 800
-        asm volatile("cp.async.wait_group 0;" ::: "memory");
+        tf_common::cp_wait<0>();
 #endif
         __syncthreads();
         if (col + K < cols) stage(slot ^ 1, col + K);
