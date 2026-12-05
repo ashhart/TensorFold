@@ -36,7 +36,10 @@ pub fn enabled() !bool {
 pub fn applies(store: anytype, world: usize) !bool {
     if (world != 2 or !try enabled()) return false;
     for (deciders) |name| if (!store.has(name)) return false;
-    for (deciders) |name| if ((try store.tensor(name)).dtype != .bf16) return false;
+    for (deciders) |name| {
+        const dt = (try store.tensor(name)).dtype;
+        if (dt != .bf16 and dt != .f8_e4m3 and dt != .u8) return false;
+    }
     return true;
 }
 
@@ -120,16 +123,19 @@ test "the dense split setting is on unless 0 and refuses any other value" {
     try std.testing.expectError(error.InvalidEnvironment, setting("on"));
 }
 
-test "the dense split applies at two ranks to BF16 layers only, and world 1 never reads the setting" {
+test "the dense split applies at two ranks to BF16, MXFP8 and NVFP4 layers, and world 1 never reads the setting" {
     const env = @import("sys").env;
     defer _ = env.unsetenv("TF_FLASHNEXT_SPLIT_DENSE");
     _ = env.unsetenv("TF_FLASHNEXT_SPLIT_DENSE");
     const bf16: Fake = .{ .dtypes = .{ .bf16, .bf16 } };
     try std.testing.expect(try applies(&bf16, 2));
     try std.testing.expect(!try applies(&bf16, 1));
-    try std.testing.expect(!try applies(&Fake{ .dtypes = .{ .f8_e4m3, .f8_e4m3 } }, 2));
-    try std.testing.expect(!try applies(&Fake{ .dtypes = .{ .bf16, .f8_e4m3 } }, 2));
-    try std.testing.expect(!try applies(&Fake{ .dtypes = .{ .f8_e4m3, .bf16 } }, 2));
+    try std.testing.expect(try applies(&Fake{ .dtypes = .{ .f8_e4m3, .f8_e4m3 } }, 2));
+    try std.testing.expect(try applies(&Fake{ .dtypes = .{ .u8, .u8 } }, 2));
+    try std.testing.expect(try applies(&Fake{ .dtypes = .{ .bf16, .f8_e4m3 } }, 2));
+    try std.testing.expect(!try applies(&Fake{ .dtypes = .{ .u32, .u32 } }, 2));
+    try std.testing.expect(!try applies(&Fake{ .dtypes = .{ .bf16, .u32 } }, 2));
+    try std.testing.expect(!try applies(&Fake{ .dtypes = .{ .u32, .bf16 } }, 2));
     try std.testing.expect(!try applies(&Fake{ .dtypes = .{ .bf16, .bf16 }, .present = false }, 2));
     _ = env.setenv("TF_FLASHNEXT_SPLIT_DENSE", "0", 1);
     try std.testing.expect(!try applies(&bf16, 2));
@@ -154,7 +160,9 @@ test "every model layer's heads: whole at one rank (the MTP head's too), half ea
     // the MTP head's layer loads at world 1 (cuda_prompt_load.zig loadLayerAt), so its heads are the whole layer's
     try std.testing.expect((try heads(&bf16, 1)).eql(.full));
     try std.testing.expect((try heads(&bf16, 2)).eql(.half));
-    try std.testing.expect((try heads(&Fake{ .dtypes = .{ .f8_e4m3, .f8_e4m3 } }, 2)).eql(.full));
+    try std.testing.expect((try heads(&Fake{ .dtypes = .{ .f8_e4m3, .f8_e4m3 } }, 2)).eql(.half));
+    try std.testing.expect((try heads(&Fake{ .dtypes = .{ .u8, .u8 } }, 2)).eql(.half));
+    try std.testing.expect((try heads(&Fake{ .dtypes = .{ .u32, .u32 } }, 2)).eql(.full));
     _ = env.setenv("TF_FLASHNEXT_SPLIT_DENSE", "0", 1);
     try std.testing.expect((try heads(&bf16, 2)).eql(.full));
     try std.testing.expect((try heads(&bf16, 1)).eql(.full));
