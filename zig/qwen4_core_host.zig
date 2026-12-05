@@ -4,6 +4,9 @@ pub const checkpoint = @import("src/core/checkpoint.zig");
 pub const Checkpoint = checkpoint.Checkpoint;
 pub const quant = @import("src/core/quant/quant.zig");
 pub const replay_glue = @import("src/families/flashnext/replay_glue_source.zig").text;
+pub const flashnext_replay = struct {
+    pub const glue_source = replay_glue;
+};
 pub const api = @import("engine_api");
 pub const lanes = @import("lanes");
 pub const lanes_sampling = lanes.sampling;
