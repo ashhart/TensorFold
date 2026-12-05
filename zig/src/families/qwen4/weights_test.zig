@@ -150,3 +150,29 @@ test "Qwen4 weights admit split shared projections and retain the separate route
     try std.testing.expectError(error.UnsupportedQwen4, weights.admitLayout(a, &c, .causal, sink.map, .tfp6, &p));
     try std.testing.expectEqualStrings(gate, p.name());
 }
+
+test "Qwen4 weights: the published checkpoint's conditional namespace admits packed TFP6 experts" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/released-dense.json"), &p);
+    defer c.deinit();
+    c.experts = 256;
+    var sink = Sink{ .a = mem };
+    try weights.walkLayout(&c, .conditional, .bf16, .tfp6, &sink, &p);
+    const layer0 = "model.language_model.layers.0.mlp.";
+    // Routed experts and the shared expert's own projections live in moe_L*.tffp6, not in safetensors.
+    try std.testing.expect(sink.map.get(layer0 ++ "shared_expert.gate_proj.weight") == null);
+    try std.testing.expect(sink.map.get(layer0 ++ "shared_expert_gate.weight") != null);
+    // The published index's vision tower and MTP draft layers stay unread.
+    try sink.map.put(mem, "model.visual.blocks.0.attn.qkv.weight", entry(.bf16, &.{ 24, 8 }));
+    try sink.map.put(mem, "mtp.layers.0.mlp.gate_proj.weight", entry(.bf16, &.{ 32, 16 }));
+    const stats = try weights.admitLayout(a, &c, .conditional, sink.map, .tfp6, &p);
+    try std.testing.expectEqual(weights.SharedExpert.tfp6, stats.shared_expert);
+    // A routed-expert tensor in safetensors is refused: routed weights must be packed.
+    const routed = layer0 ++ "experts.0.gate_proj.weight";
+    try sink.map.put(mem, routed, entry(.bf16, &.{ 16, 32 }));
+    try std.testing.expectError(error.UnsupportedQwen4, weights.admitLayout(a, &c, .conditional, sink.map, .tfp6, &p));
+    try std.testing.expectEqualStrings(routed, p.name());
+}
