@@ -17,6 +17,10 @@ fn asBytes(bits: []const u16) []const u8 {
 fn source(p: wo.Params, w: []u8, s: []u8, b: []u8) void {
     switch (p.format) {
         .bf16 => for (0..w.len / 2) |i| std.mem.writeInt(u16, w[2 * i ..][0..2], bit(@as(f32, @floatFromInt(@as(i32, @intCast(i % 13)) - 6)) / 16), .little),
+        .f16 => for (0..w.len / 2) |i| {
+            const value = @as(f32, @floatFromInt(@as(i32, @intCast(i % 127)) - 63)) / 1024.0 + 1;
+            std.mem.writeInt(u16, w[2 * i ..][0..2], @bitCast(@as(f16, @floatCast(value))), .little);
+        },
         .mlx4, .mlx8 => {
             @memset(w, 0x72);
             for (0..s.len / 2) |i| {
@@ -40,6 +44,7 @@ fn weight(p: wo.Params, w: []const u8, s: []const u8, b: []const u8, col: usize,
     const at = col * width + k;
     return switch (p.format) {
         .bf16 => fp(std.mem.readInt(u16, w[2 * at ..][0..2], .little)),
+        .f16 => @as(f16, @bitCast(std.mem.readInt(u16, w[2 * at ..][0..2], .little))),
         .fp8 => q.fp8.e4m3(w[at]) * @as(f64, p.global_scale),
         .nvfp4 => q.nvfp4.e2m1(@as(u4, @truncate(w[at / 2] >> @as(u3, @intCast((at % 2) * 4))))) * q.fp8.e4m3(s[col * (width / 16) + k / 16]) * @as(f64, p.global_scale),
         .mlx4, .mlx8 => blk: {
