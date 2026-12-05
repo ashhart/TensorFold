@@ -172,6 +172,7 @@ pub const Methods = struct {
             getUsizeOr(tc, "num_experts_per_tok", 2)
         else
             0;
+        if (n_routed > 0 and (top_k == 0 or top_k > n_routed)) return error.InvalidConfig;
         // The router kernels' threadgroup arrays hold this many experts and picks; a wider config writes past them.
         if (is_ergo and n_routed > shaders.ergo_max_router_experts) return error.TooManyRouterExperts;
         if (is_ergo and top_k > shaders.ergo_max_router_topk) return error.RouterTopKTooLarge;
