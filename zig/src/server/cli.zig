@@ -4,29 +4,11 @@ const builtin = @import("builtin");
 const api = @import("engine_api");
 const glp_startup = @import("glp_startup.zig");
 const Allocator = std.mem.Allocator;
-pub const Kind = enum {
-    value, // --flag VALUE or --flag=VALUE
-    store_true, // --flag
-    append, // repeatable --flag VALUE
-};
-
-pub const Flag = struct {
-    name: []const u8,
-    kind: Kind = .value,
-    /// argparse's choices; empty: any value of the flag's type.
-    choices: []const []const u8 = &.{},
-    /// This binary honours the flag (and lists it in ``capabilities``); the rest are refused as unsupported.
-    native: bool = false,
-    /// The values it honours when only some of the choices.
-    native_values: ?[]const []const u8 = null,
-    /// The value names a file or folder: a config file's relative one is read from that file's folder (cli_config.zig).
-    path: bool = false,
-const backend_values: []const []const u8 = if (builtin.os.tag == .macos) &.{ "auto", "mlx" } else if (served("--backend=vulkan")) &.{ "auto", "vulkan" } else if (served("--backend=rocm")) &.{ "auto", "rocm" } else &.{ "auto", "cuda" };
-
 /// The serve flag table and its sub-tables (glp_startup.zig) concatenate, so there is one shape only.
 const cli_flag = @import("cli_flag.zig");
 pub const Kind = cli_flag.Kind;
 pub const Flag = cli_flag.Flag;
+const backend_values: []const []const u8 = if (builtin.os.tag == .macos) &.{ "auto", "mlx" } else if (served("--backend=vulkan")) &.{ "auto", "vulkan" } else if (served("--backend=rocm")) &.{ "auto", "rocm" } else &.{ "auto", "cuda" };
 /// The flags past the common ones the binary's backend serves, from its root's `serves` (test roots: none).
 const native_serves: []const []const u8 = if (@hasDecl(@import("root"), "serves")) @import("root").serves else &.{};
 
@@ -143,8 +125,7 @@ pub const flags = [_]Flag{
     .{ .name = "--ple-on-ssd", .kind = .store_true, .native = builtin.os.tag == .macos },
     .{ .name = "--fsr-route-trace", .path = true, .native = builtin.os.tag == .macos },
     .{ .name = "--no-update-check", .kind = .store_true, .native = true },
-    .{ .name = "--backend", .choices = &.{ "auto", "mlx", "cuda", "rocm" }, .native = true, .native_values = backend_values },
-    .{ .name = "--tp", .choices = &.{ "1", "2", "4", "8" }, .native = served("--tp") },
+    .{ .name = "--backend", .choices = &.{ "auto", "mlx", "cuda", "rocm", "vulkan" }, .native = true, .native_values = backend_values },
     .{ .name = "--tp", .native = served("--tp") }, // 1 to 64; each family admits its own worlds
     .{ .name = "--pp", .native = served("--tp") }, // 1 until pipeline stages serve (#2005)
     .{ .name = "--rank", .native = served("--tp") },
@@ -437,8 +418,9 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.vision_max_videos = @intCast(n);
     } else if (is(name, "--vision-video-tokens")) {
         const n = try int(u, a, name, v);
-        if (n < 64 or n > 262144) return fail(u, a, "argument --vision-video-tokens: expected 64 to 262144 tokens: '{s}'", .{v});
+        if (n < video_floor or n > 262144) return fail(u, a, "argument --vision-video-tokens: expected 64 to 262144 tokens: '{s}'", .{v});
         out.vision_video_tokens = @intCast(n);
+        out.vision_video_tokens_set = true;
     } else if (is(name, "--vision-image-tokens")) {
         const n = try int(u, a, name, v);
         if (n < 16 or n > 262144) return fail(u, a, "argument --vision-image-tokens: expected 16 to 262144 tokens: '{s}'", .{v});
@@ -512,6 +494,13 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .myelin_no_cache = args.myelin_no_cache,
         .myelin_day0 = args.myelin_day0,
     });
+}
+/// --vision-video-tokens' floor: the fewest visual tokens a request's videos may share.
+pub const video_floor: u32 = 64;
+
+/// The video tokens a serve takes: the flag when given or a video library loads, else the floor (no rows for videos).
+pub fn videoTokens(args: Args, library: bool) u32 {
+    return if (args.vision_video_tokens_set or library) args.vision_video_tokens else video_floor;
 }
 /// ``capabilities --json`` (cli_capabilities.zig): the engine side, then the table's native flags and variables.
 pub const Engines = @import("cli_capabilities.zig").Engines;
