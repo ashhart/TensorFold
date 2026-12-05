@@ -382,7 +382,6 @@ pub const Methods = struct {
         // Per-layer sliding vs global attention schedule & Gemma 4 per-layer head_dim/kv_heads/k_eq_v
         const k_eq_v_global = if (tc.get("attention_k_eq_v")) |v| (v == .bool and v.bool) else false;
         const sw_pattern = getUsizeOr(tc, "sliding_window_pattern", if (is_gemma2) 2 else 6);
-        if (sw_pattern == 0) return error.InvalidConfig;
         for (0..num_layers) |li| {
             cfg.layer_head_dim[li] = head_dim;
             cfg.layer_kv_heads[li] = num_kv_h;
@@ -394,8 +393,10 @@ pub const Methods = struct {
                     (lt == .array and li < lt.array.items.len and lt.array.items[li] == .string and std.mem.eql(u8, lt.array.items[li].string, "sliding_attention"))
                 else if (is_gemma2)
                     (li % 2 == 0)
-                else
-                    ((li + 1) % sw_pattern != 0);
+                else blk: {
+                    if (sw_pattern == 0) return error.InvalidConfig;
+                    break :blk ((li + 1) % sw_pattern != 0);
+                };
                 cfg.layer_is_sliding[li] = is_sliding;
                 if (is_gemma4 and !is_sliding) {
                     cfg.layer_head_dim[li] = global_hd;
