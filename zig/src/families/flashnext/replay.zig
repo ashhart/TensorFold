@@ -170,3 +170,8 @@ pub const vision_memory = @import("vision_memory.zig");
 test "glue source's served geometry is the active shape row's" {
     try std.testing.expectEqualDeep(glue_src.served, glue_src.geometry(s));
 }
+
+test "expert and hc sources' served geometry is the active shape row's" {
+    try std.testing.expectEqualDeep(expert_src.served, expert_src.geometry(s));
+    try std.testing.expectEqualDeep(hc_src.served, hc_src.geometry(s));
+}
