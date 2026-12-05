@@ -2,6 +2,7 @@
 const std = @import("std");
 const admission = @import("load_admission.zig");
 const config = @import("config.zig");
+const shape = @import("flashnext_memory").shape;
 const a = std.testing.allocator;
 const io = std.testing.io;
 const checked_config = @embedFile("fixtures/config.json");
@@ -200,4 +201,34 @@ fn admissionFirst(source: []const u8) bool {
     if (!std.mem.startsWith(u8, body, validation)) return false;
     body = std.mem.trimStart(u8, body[validation.len..], " \t\r\n");
     return std.mem.startsWith(u8, body, "try load_admission.check(gpa, io, model_dir);");
+}
+
+test "the shipped fixture config classifies as the served shape, a mixed geometry is refused" {
+    var c = try config.parse(a, checked_config);
+    defer c.deinit();
+    try std.testing.expectEqual(shape.Id.flashnext_125b, try shape.detect(&c));
+    try std.testing.expectEqual(shape.Id.flashnext_125b, try shape.served(&c));
+    c.experts = 384; // between the two rows: every other field still declares 125B
+    try std.testing.expectError(error.UnsupportedFlashNextShape, shape.detect(&c));
+    try std.testing.expectError(error.UnsupportedFlashNextShape, shape.served(&c));
+}
+
+test "a parsed config re-declared at Qwen4-35B-A3B dimensions classifies, then refuses before allocation" {
+    var c = try config.parse(a, checked_config);
+    defer c.deinit();
+    const b = shape.qwen4_35b;
+    c.hidden = b.d;
+    c.layers = b.layers;
+    c.experts = b.experts;
+    c.topk = b.topk;
+    c.expert_width = b.expert_width;
+    c.shared_width = b.shared_width;
+    c.heads = b.heads;
+    c.value_heads = b.value_heads;
+    c.hc_lowrank = b.hc_lowrank;
+    var kinds: [config.max_layers]config.Kind = @splat(.linear_attention);
+    for (0..b.qsa_layers) |i| kinds[b.layers - 1 - i] = .sparse_attention;
+    c.kinds = kinds;
+    try std.testing.expectEqual(shape.Id.qwen4_35b, try shape.detect(&c));
+    try std.testing.expectError(error.FlashNextShapeNotServed, shape.served(&c));
 }
