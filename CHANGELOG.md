@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: on SM120 GPUs with 82 SMs (RTX 5090 Laptop), small FP8 prompt projections (K 5120, N 1024, 17 to 128 rows) use a 16x128 tile with byte-identical output; `TF_QMMF_PROMPT16_SMALLM=0` keeps the classic tile (#5244).
+
 - Weight loaders in both engines now reject checkpoint tensors whose shapes disagree with the model configuration instead of silently uploading mismatched buffers (#6127).
 
 - CUDA: Ripple-65B-Preview drafts with the publisher's DFlash2 drafter on the two-GPU `--tp 2` path (`--drafter <dir>` on both ranks, BF16 weights as published, `--drafter-bits 0`; every other value is refused by name) (#2523). Thanks to @ajensenwaud.
