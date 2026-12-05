@@ -8,13 +8,12 @@ pub const Status = struct {
 
     pub fn update(self: *Status, done: u64, total: u64, elapsed_ns: i96) void {
         const valid_done = @min(done, total);
-        const fraction = if (total == 0) 1.0 else @as(f64, @floatFromInt(valid_done)) / @as(f64, @floatFromInt(total));
-        const filled: usize = @intFromFloat(@floor(fraction * 20));
+        const filled: usize = @intCast(if (total == 0) 20 else (@as(u128, valid_done) * 20) / @as(u128, total));
         var bar: [20]u8 = @splat('-');
         @memset(bar[0..filled], '#');
         const seconds = @as(f64, @floatFromInt(@max(0, elapsed_ns))) / std.time.ns_per_s;
         const rate = if (seconds > 0) @as(f64, @floatFromInt(valid_done)) / seconds else 0;
-        const percent: u8 = @intFromFloat(@floor(fraction * 100));
+        const percent: u8 = @intCast(if (total == 0) 100 else (@as(u128, valid_done) * 100) / @as(u128, total));
         const done_gib = @as(f64, @floatFromInt(valid_done)) / (1 << 30);
         const total_gib = @as(f64, @floatFromInt(total)) / (1 << 30);
         const prefix = if (self.tty) "\r\x1b[K" else "";
@@ -57,4 +56,16 @@ test "pull progress: numeric status has ETA and terminal updates stay on one lin
     try std.testing.expect(std.mem.startsWith(u8, lines.written(), "\r\x1b[K"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, lines.written(), "\n"));
     try std.testing.expect(std.mem.indexOf(u8, lines.written(), "ETA 0s") != null);
+}
+
+test "pull progress: a nearly complete maximum-size transfer stays below 100 percent" {
+    var lines: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer lines.deinit();
+    var status: Status = .{ .writer = &lines.writer };
+    const total = std.math.maxInt(u64);
+    status.update(total - 1, total, std.time.ns_per_s);
+    try std.testing.expect(std.mem.indexOf(u8, lines.written(), "[###################-]  99%") != null);
+    lines.clearRetainingCapacity();
+    status.update(0, 0, 0);
+    try std.testing.expect(std.mem.indexOf(u8, lines.written(), "[####################] 100%") != null);
 }
