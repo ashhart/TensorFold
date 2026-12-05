@@ -491,3 +491,11 @@ export fn qwen4NativeMetalQsaAttnSuiteOpen(device: *const metal.Device, queue: *
 export fn qwen4NativeMetalQsaAttnSuiteClose(s: *MetalQsaAttnSuite) void {
     s.destroy();
 }
+
+export fn qwen4FastMetalProjectionChecks(device: *const metal.Device, queue: *const metal.Queue) bool {
+    return (@import("tests/contract/metal_weight_only_fast.zig").run(std.heap.page_allocator, device.*, queue.*, null) catch return false) == 0;
+}
+export fn qwen4FastCudaProjectionChecks(gpu: *const @import("tests/cuda/check.zig").Gpu) bool {
+    @import("tests/cuda/contract_weight_only_fast.zig").run(gpu.*) catch return false;
+    return true;
+}
