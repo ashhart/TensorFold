@@ -3,6 +3,7 @@ const std = @import("std");
 const q = @import("tensorfold").qwen27;
 const hs = @import("fabric").hybrid_state;
 const imp = @import("import.zig");
+const compare = @import("exact_compare.zig");
 
 /// One step's two best raw logits (bf16 widened, before any sampling or temperature) and their token ids.
 pub const Top2 = struct { id1: u32, logit1: f32, id2: u32, logit2: f32 };
@@ -24,13 +25,14 @@ fn top2(xs: []const f32) Top2 {
 }
 
 /// `n` steps: free-running greedy (forced null) or fed `forced`; each step's top two and the taken token's logit.
-const Run = struct { tokens: []u32, top: []Top2, taken: []f32 };
+const Run = struct { tokens: []u32, top: []Top2, taken: []f32, rows: [][]const f32, positions: []u32 };
 
 fn run(a: std.mem.Allocator, r: *q.decode_round.Runner, n: usize, forced: ?[]const u32) !Run {
-    const out: Run = .{ .tokens = try a.alloc(u32, n), .top = try a.alloc(Top2, n), .taken = try a.alloc(f32, n) };
+    const out: Run = .{ .tokens = try a.alloc(u32, n), .top = try a.alloc(Top2, n), .taken = try a.alloc(f32, n), .rows = try a.alloc([]const f32, n), .positions = try a.alloc(u32, n) };
     for (0..n) |i| {
         const l = try imp.logits(a, r);
-        defer a.free(l);
+        out.rows[i] = l;
+        out.positions[i] = r.offsets[0];
         out.top[i] = top2(l);
         out.tokens[i] = if (forced) |f| f[i] else out.top[i].id1;
         out.taken[i] = l[out.tokens[i]];
@@ -43,7 +45,7 @@ fn run(a: std.mem.Allocator, r: *q.decode_round.Runner, n: usize, forced: ?[]con
 const Source = union(enum) { file: []const u8, remote: struct { url: []const u8, link: []const u8, dir: []const u8 } };
 
 /// The restored state over slot 0 with the prompt's tail prefilled, and the sha256 of its bytes as restored.
-fn restore(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []const u32, src: Source) !struct { at: u32, sha: [32]u8 } {
+fn restore(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []const u32, src: Source) !struct { at: u32, sha: [32]u8, body: []const u8 } {
     var st: *q.snapshot.State = undefined;
     var at: u32 = 0;
     switch (src) {
@@ -71,10 +73,11 @@ fn restore(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []c
     defer q.snapshot.drop(a, st);
     var sha: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(st.buf.contents()[0..@intCast(hs.qwen27.bytes(at))], &sha, .{});
+    const body = try a.dupe(u8, st.buf.contents()[0..@intCast(hs.qwen27.bytes(at))]);
     try r.reset(0);
     try q.snapshot.restoreSlot(a, r, 0, null, st);
     try imp.feed(r, ids[at..], true);
-    return .{ .at = at, .sha = sha };
+    return .{ .at = at, .sha = sha, .body = body };
 }
 
 /// `agree SOURCE N OUT.json`: the Mac's N greedy tokens, a restored state fed them, then two free-running restores.
@@ -143,13 +146,17 @@ pub fn agree(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: [
     try j.write(div1);
     try j.objectField("free_runs_first_divergence");
     try j.write(repeat);
+    const same_bytes = first.at == again.at and again.at == third.at and std.mem.eql(u8, first.body, again.body) and std.mem.eql(u8, again.body, third.body);
+    const all_equal = same_bytes and compare.runsEqual(mac, forced) and compare.runsEqual(mac, free1) and compare.runsEqual(free1, free2);
+    try j.objectField("all_bit_equal");
+    try j.write(all_equal);
     try j.endObject();
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = w.written() });
-    const same_bytes = std.mem.eql(u8, &first.sha, &again.sha) and std.mem.eql(u8, &again.sha, &third.sha);
     std.debug.print("RESULT agree: restored {d} of {d} tokens; forced over {d} steps: {d} positions differ; free run from {s}; repeat restores {s}, their tokens {s}; to {s}\n", .{
         first.at,                                                                               ids.len,                                           n,                                                differ,
         if (div1) |d| try std.fmt.allocPrint(a, "step {d}", .{d}) else "nowhere (same tokens)", if (same_bytes) "byte-identical" else "DIFFERENT", if (repeat == null) "identical" else "DIFFERENT", out_path,
     });
+    try compare.require(all_equal);
 }
 
 fn firstDiff(x: []const u32, y: []const u32) ?usize {
@@ -159,6 +166,12 @@ fn firstDiff(x: []const u32, y: []const u32) ?usize {
 
 fn writeRun(j: *std.json.Stringify, x: Run) !void {
     try j.beginObject();
+    try j.objectField("positions");
+    try j.write(x.positions);
+    var sha = std.crypto.hash.sha2.Sha256.init(.{});
+    for (x.rows) |row| sha.update(std.mem.sliceAsBytes(row));
+    try j.objectField("logits_sha256");
+    try j.write(std.fmt.bytesToHex(sha.finalResult(), .lower));
     try j.objectField("tokens");
     try j.write(x.tokens);
     try j.objectField("top2");
