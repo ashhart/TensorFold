@@ -1,0 +1,86 @@
+{#- ERNIE 5.5's chat as the release's encoding_ernie.py renders it; reasoning_effort is one of "low", "medium", "high" -#}
+{%- set thinking_off = enable_thinking is defined and (enable_thinking == false or enable_thinking == 'false') -%}
+{%- set effort = reasoning_effort if reasoning_effort is defined and reasoning_effort is not none else 'high' -%}
+{%- if not thinking_off and effort not in ['low', 'medium', 'high'] -%}
+{{- raise_exception('reasoning_effort must be one of "low", "medium", "high"') -}}
+{%- endif -%}
+{{- '<|ERNIE_MASK|><|ernie:im_start|>system\n' -}}
+{%- if messages and messages[0].role == 'system' -%}
+{{- '<ernie:system_setting>' -}}
+{%- if messages[0].content is string -%}
+{{- '\n' -}}{{- messages[0].content -}}
+{%- endif -%}
+{{- '\n</ernie:system_setting>\n' -}}
+{%- endif -%}
+{{- '<ernie:global_setting>' -}}
+{%- if not thinking_off -%}
+{{- '\nreasoning_effort=' -}}{{- effort -}}
+{%- endif -%}
+{%- if tools -%}
+{{- '\nparallel_tool_calls=True' -}}
+{%- endif -%}
+{{- '\n</ernie:global_setting>' -}}
+{%- if tools -%}
+{{- '\n<ernie:tool_list>\n[' -}}
+{%- for tool in tools -%}
+{%- if not loop.first -%}{{- ', ' -}}{%- endif -%}
+{{- tool | tojson(sort_keys=true) -}}
+{%- endfor -%}
+{{- ']\n</ernie:tool_list>' -}}
+{%- endif -%}
+{{- '<|ernie:im_end|>\n' -}}
+{%- for m in messages -%}
+{%- set i = loop.index0 -%}
+{%- if m.role not in ['system', 'user', 'assistant', 'tool'] -%}
+{{- raise_exception('ERNIE 5.5 takes system, user, assistant and tool messages') -}}
+{%- elif m.role == 'system' and i == 0 -%}
+{%- elif m.role == 'user' or m.role == 'system' -%}
+{{- '<|ernie:im_start|>' + m.role + '\n' -}}{{- m.content -}}{{- '<|ernie:im_end|>' -}}
+{%- if not loop.last -%}{{- '\n' -}}{%- endif -%}
+{%- elif m.role == 'assistant' -%}
+{%- set ns = namespace(reasoning=none, content=m.content if m.content is string else '') -%}
+{%- if m.reasoning_content is string -%}
+{%- set ns.reasoning = m.reasoning_content -%}
+{%- elif '</ernie:think>' in ns.content -%}
+{%- set first = ns.content.find('</ernie:think>') -%}
+{%- set start = ns.content.rfind('<ernie:think>', 0, first) -%}
+{%- set lead = start + 13 if start >= 0 else 0 -%}
+{%- set ns.reasoning = ns.content[lead:first] -%}
+{%- set ns.content = ns.content[ns.content.rfind('</ernie:think>') + 14:] -%}
+{%- endif -%}
+{{- '<|ernie:im_start|>assistant\n<ernie:think>' -}}
+{%- if not thinking_off and ns.reasoning is string and ns.reasoning.strip() -%}{{- ns.reasoning -}}{%- endif -%}
+{{- '</ernie:think>' -}}{{- ns.content -}}
+{%- if m.tool_calls -%}
+{{- '<ernie:tool_call>\n' -}}
+{%- for call in m.tool_calls -%}
+{%- set f = call.function if call.function is defined else call -%}
+{%- set args = f.arguments | fromjson if f.arguments is string else f.arguments -%}
+{%- if args is not mapping -%}
+{{- raise_exception('tool call arguments must be a JSON object or its JSON string') -}}
+{%- endif -%}
+{{- '<invoke name="' -}}{{- f.name -}}{{- '">' -}}
+{%- for key, value in args | dictsort(true) -%}
+{{- '<parameter name="' -}}{{- key -}}{{- '">' -}}
+{%- if value is string -%}{{- value -}}{%- else -%}{{- value | tojson(sort_keys=true) -}}{%- endif -%}
+{{- '</parameter>' -}}
+{%- endfor -%}
+{{- '</invoke>\n' -}}
+{%- endfor -%}
+{{- '</ernie:tool_call>' -}}
+{%- endif -%}
+{{- '<|ernie:im_end|>' -}}
+{%- if not loop.last -%}{{- '\n' -}}{%- endif -%}
+{%- else -%}
+{%- if i == 0 or messages[i - 1].role != 'tool' -%}{{- '<|ernie:im_start|>tool' -}}{%- endif -%}
+{{- '\n<ernie:tool_output>' -}}{{- m.content -}}{{- '</ernie:tool_output>' -}}
+{%- if loop.last or messages[i + 1].role != 'tool' -%}
+{{- '<|ernie:im_end|>' -}}
+{%- if not loop.last -%}{{- '\n' -}}{%- endif -%}
+{%- endif -%}
+{%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+{{- '\n<|ernie:im_start|>assistant\n<ernie:think>' -}}
+{%- if thinking_off -%}{{- '</ernie:think>' -}}{%- endif -%}
+{%- endif -%}
