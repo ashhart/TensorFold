@@ -579,6 +579,7 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_SPLIT_DENSE` | release, tool, test | other |
 | `TF_FLASHNEXT_TABLE_WARM` | release, tool, test | other |
 | `TF_FLASHNEXT_TEMPERATURE` | release, tool, test | other |
+| `TF_FLASHNEXT_TFQ3_MMA` | release, tool, test | other |
 | `TF_FLASHNEXT_TOP_K` | release, tool, test | other |
 | `TF_FLASHNEXT_TOP_P` | release, tool, test | other |
 | `TF_FLASHNEXT_TP` | release, tool, test | loads |
