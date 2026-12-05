@@ -98,7 +98,7 @@ fn meet(gpu: check.Gpu, lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, s: 
     try check.expect(std.mem.eql(u8, both[0..mine.len], both[mine.len..]), "ernie5_5-tp: the two ranks' runs differ", .{});
 }
 
-/// World 1 holds unsplit against two virtual ranks, world 2 against the real split on each rank and across the two.
+/// Unsplit against two virtual ranks (world 1) or the real split (world 2), off and on shuffled pool pages.
 pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     try check.expect((world == 1 and rank == 0) or (world == 2 and (rank == 0 or rank == 1)), "ernie5_5-tp: rank {d} of world {d}: worlds 1 and 2", .{ rank, world });
     var arena = std.heap.ArenaAllocator.init(gpu.gpa);
@@ -123,6 +123,14 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
     defer mv.deinit();
     if (lib) |*l| mv.peer = .{ .lib = l, .comm = comm, .rank = @intCast(rank) };
+    const pool = ernie.model.Paging.pages(positions) + 3;
+    var mp = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, false);
+    defer mp.deinit();
+    try mp.page(pool);
+    var mvp = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
+    defer mvp.deinit();
+    try mvp.page(pool);
+    if (lib) |*l| mvp.peer = .{ .lib = l, .comm = comm, .rank = @intCast(rank) };
     const split = if (world == 2) "the real split" else "two virtual ranks";
 
     var prng = std.Random.DefaultPrng.init(0x6572_6e69);
@@ -132,12 +140,25 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     const gv = try generate(a, &mv, ids, drawn, greedy);
     const p = try generate(a, &m, ids, drawn, sampled);
     const pv = try generate(a, &mv, ids, drawn, sampled);
+    mp.shufflePages(1);
+    const gp = try generate(a, &mp, ids, drawn, greedy);
+    mvp.shufflePages(2);
+    const gvp = try generate(a, &mvp, ids, drawn, greedy);
+    mp.shufflePages(3);
+    const pp = try generate(a, &mp, ids, drawn, sampled);
+    mvp.shufflePages(4);
+    const pvp = try generate(a, &mvp, ids, drawn, sampled);
+    const idle = mp.paging.?.pool.idle() and mvp.paging.?.pool.idle();
     std.debug.print("ernie5_5-tp: rank {d} of world {d}: {d} layers, vocab {d}, loaded in {d} ms; a {d}-token prompt, then {d} draws\n", .{ rank, world, w.config.layers, w.config.vocab, load_ms, prompt_len, drawn });
     const hg, const hp, const hgv, const hpv = .{ hash(g), hash(p), hash(gv), hash(pv) };
     std.debug.print("ernie5_5-tp: rank {d} of world {d} unsplit greedy {s} {any}\n", .{ rank, world, &hg, g.tokens });
     std.debug.print("ernie5_5-tp: rank {d} of world {d} unsplit sampled {s} {any}\n", .{ rank, world, &hp, p.tokens });
     std.debug.print("ernie5_5-tp: rank {d} of world {d} {s} greedy {s}, sampled {s}\n", .{ rank, world, split, &hgv, &hpv });
-    if (lib) |*l| try meet(gpu, l, comm, s, &.{ g, gv, p, pv });
+    const hgp, const hpp, const hgvp, const hpvp = .{ hash(gp), hash(pp), hash(gvp), hash(pvp) };
+    std.debug.print("ernie5_5-tp: rank {d} of world {d} on shuffled pages: unsplit greedy {s}, sampled {s}; {s} greedy {s}, sampled {s}\n", .{ rank, world, &hgp, &hpp, split, &hgvp, &hpvp });
+    if (lib) |*l| try meet(gpu, l, comm, s, &.{ g, gv, p, pv, gp, gvp, pp, pvp });
     try check.expect(same(g, gv) and same(p, pv), "ernie5_5-tp: {s} differs from the unsplit run (greedy {}, sampled {})", .{ split, !same(g, gv), !same(p, pv) });
-    check.pass("ernie5_5-tp: rank {d} of world {d}, {d} layers of the release, vocab {d}: a {d}-token prompt and {d} greedy and {d} sampled draws, every step's logits byte-identical unsplit and on {s}{s}", .{ rank, world, w.config.layers, w.config.vocab, prompt_len, drawn, drawn, split, if (lib != null) ", the same on both ranks" else "" });
+    try check.expect(same(g, gp) and same(p, pp) and same(g, gvp) and same(p, pvp), "ernie5_5-tp: on pages the run differs (unsplit greedy {}, sampled {}; {s} greedy {}, sampled {})", .{ !same(g, gp), !same(p, pp), split, !same(g, gvp), !same(p, pvp) });
+    try check.expect(idle, "ernie5_5-tp: a pool is not idle after its streams", .{});
+    check.pass("ernie5_5-tp: rank {d} of world {d}, {d} layers of the release, vocab {d}: a {d}-token prompt and {d} greedy and {d} sampled draws, every step's logits byte-identical unsplit and on {s}, off and on shuffled pool pages{s}; the pools idle after", .{ rank, world, w.config.layers, w.config.vocab, prompt_len, drawn, drawn, split, if (lib != null) ", the same on both ranks" else "" });
 }
