@@ -43,6 +43,7 @@ pub const grammar = lanes.grammar;
 pub const pocket_usage = lanes.pocket_usage;
 pub const Request = @import("engine_request.zig").Request;
 pub const Stop = @import("engine_request.zig").Stop;
+pub const CopyCodec = lanes.proposer.TextCodec;
 
 /// Image and video input an engine serves, and --vision's limits (engine_vision.zig).
 const vision_types = @import("engine_vision.zig");
