@@ -17,7 +17,7 @@ const Fixture = struct {
 
     fn init(f: *Fixture) !void {
         const device: mtl.Device = .{ .allocations = &f.allocations };
-        f.model = .{ .gpa = a, .device = device, .queue = .{ .recorder = &f.recorder }, .config = undefined, .checkpoint = undefined, .kernels = undefined, .weights = undefined };
+        f.model = .{ .gpa = a, .device = device, .queue = .{ .recorder = &f.recorder }, .ane = null, .config = undefined, .checkpoint = undefined, .kernels = undefined, .weights = undefined };
         f.model.kernels = try family.kernels.load(device);
         f.model.weights.embedding = try f.linear(c.vocab, c.hidden);
         f.model.weights.separate_head = null;
