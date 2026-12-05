@@ -342,6 +342,10 @@ pub fn learnBackground(srv: *Server, text: []const u8, source: []const u8, opts:
 /// Sleep-time consolidation endpoint (`POST /v1/slide/consolidate`).
 pub fn consolidate(srv: *Server, conn: *Conn, a: Allocator) void {
     if (!srv.info.folded_memory) {
+        // refused before the body: a small one is taken to keep the connection in step, a larger one closes it unread
+        _ = http_body.read(conn, a, http_body.unread_limit) catch {
+            conn.close = true;
+        };
         return slide.refuse(conn, a, 501, "consolidation requires Folded Memory Weights (--slide)");
     }
     const raw = switch (http_body.read(conn, a, http_body.limit) catch return) {

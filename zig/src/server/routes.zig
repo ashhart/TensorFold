@@ -43,8 +43,10 @@ const voice_path = "/v1/voices/";
 pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
     const m = conn.method;
     const path = auth.routePath(conn.path);
+    // DELETE routes that read their own body: the dispatch must leave it on the connection for them
     const delete_body = std.mem.eql(u8, m, "DELETE") and
-        (std.mem.eql(u8, path, "/v1/slide/facts") or std.mem.startsWith(u8, path, fact_path));
+        (std.mem.eql(u8, path, "/v1/slide/facts") or std.mem.startsWith(u8, path, fact_path) or
+            (srv.config.handover and std.mem.eql(u8, path, handover_routes.delete_path)));
     // SGLang takes its rerank route by PUT as well as POST: the same handler, admission and key scope
     const put_rerank = std.mem.eql(u8, m, "PUT") and auth_scope.putRoute(path);
     if (!std.mem.eql(u8, m, "POST") and !put_rerank and !delete_body and !consumeBody(conn, a)) return;
