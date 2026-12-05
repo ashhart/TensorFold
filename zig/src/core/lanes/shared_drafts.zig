@@ -30,7 +30,7 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
             pr.* = try alloc.chainProbabilities(a, &.{rate}, copy.tokens.len);
             continue;
         }
-        if (!s.drafts) continue;
+        if (!s.drafts or !e.cfg.shared_heads) continue; // Model.shared_heads: no head drafts in a shared round
         const cap = if (e.backend.vtable.draft_capacity) |f| f(e.backend.ptr, s) else e.cfg.most_drafts;
         const shared = if (e.cfg.shared_drafts > 0) e.cfg.shared_drafts else e.cfg.most_drafts; // Model.shared_drafts
         const chain = if (e.cfg.shared_mtp_cap > 0) e.cfg.shared_mtp_cap else e.cfg.most_drafts; // Model.shared_mtp_cap
