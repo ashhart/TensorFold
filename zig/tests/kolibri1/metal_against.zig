@@ -355,8 +355,7 @@ fn picks(a: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, case
         const my = mine[r * k ..][0..k];
         const s = sc[r * ctx ..][0..ctx];
         const n = cap + r % t.past + 1 - c.index.sink - c.index.local; // keys the config scores at this position
-        _ = try core.index_rows.topk(a, s[0..n], k, .exact, want);
-        if (!std.mem.eql(i32, my, want)) {
+        if (!try core.index_rows.ownPicks(a, s[0..n], my, want)) {
             if (own_rows == 0) std.debug.print("  layer {d} position {d}: Metal's picks are not the top-k of its scores\n", .{ l, cap + r % t.past });
             own_rows += 1;
             continue;
@@ -398,8 +397,9 @@ fn picks(a: std.mem.Allocator, io: std.Io, dd: std.Io.Dir, man: []const u8, case
     }
     const rows = diffs.items.len;
     const pass = own_rows == 0 and far == 0 and rows > 0;
-    std.debug.print("{s} {s} {s} picks Metal vs CUDA: {d} rows x layers; {d} not the top-k of Metal's own scores; {d} differing picks off a near tie ({d} with no earlier route flip at their position); picks differing a row median {d} max {d} (CUDA's own A vs B: median {d} max {d})\n", .{ if (!gate) "info" else if (pass) "PASS" else "FAIL", case, arm, rows + own_rows, own_rows, far, bare, median(diffs.items), if (rows > 0) diffs.items[rows - 1] else 0, median(cuda.items), if (rows > 0) cuda.items[rows - 1] else 0 });
-    return pass or !gate;
+    std.debug.print("{s} {s} {s} picks Metal vs CUDA: {d} rows x layers; {d} not the top-k of Metal's own scores; {d} differing picks off a near tie ({d} with no earlier route flip at their position); picks differing a row median {d} max {d} (CUDA's own A vs B: median {d} max {d})\n", .{ if (own_rows > 0) "FAIL" else if (!gate) "info" else if (pass) "PASS" else "FAIL", case, arm, rows + own_rows, own_rows, far, bare, median(diffs.items), if (rows > 0) diffs.items[rows - 1] else 0, median(cuda.items), if (rows > 0) cuda.items[rows - 1] else 0 });
+    // Metal's own top-k is exact on every fixture; only the cross-backend near-tie distances are informational.
+    return own_rows == 0 and (pass or !gate);
 }
 
 fn sparse_scale(c: k1.config.Config) f64 {

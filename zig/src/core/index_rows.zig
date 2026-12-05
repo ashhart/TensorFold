@@ -84,6 +84,12 @@ pub fn list(pos: usize, top: []const i32, picked: usize, k: usize, sink: usize, 
     return n;
 }
 
+/// `picks` is exactly the top `picks.len` of `s` (lower ID on ties, ascending); `want` is scratch of the same length.
+pub fn ownPicks(a: std.mem.Allocator, s: []const f32, picks: []const i32, want: []i32) !bool {
+    _ = try topk(a, s, picks.len, .exact, want[0..picks.len]);
+    return std.mem.eql(i32, picks, want[0..picks.len]);
+}
+
 /// Row at `pos`'s exact key list from bf16 queries and keys: scores, the top `k` (lower ID on ties), then the list.
 pub fn exactList(a: std.mem.Allocator, q: []const u16, heads: usize, keys: []const u16, ks: usize, pos: usize, sink: usize, local: usize, k: usize, scale: f32, out: []i32) !usize {
     const s = try a.alloc(f32, count(pos, sink, local, std.math.maxInt(usize)));
@@ -135,4 +141,12 @@ test "index rows: scores one ulp apart are not a tie; the exact list keeps the h
     var swapped: [8]i32 = undefined;
     const m = list(5, &.{1}, 1, 1, 1, 2, &swapped); // the lower of the two near scores
     try std.testing.expect(!std.mem.eql(i32, want[0..n], swapped[0..m]));
+}
+
+test "index rows: own picks are the exact top-k of their own scores; one corrupted pick fails on any fixture" {
+    const s = [_]f32{ 0.5, 3, 2, std.math.nextAfter(f32, 2, 3), -1, 0 };
+    var want: [3]i32 = undefined;
+    try std.testing.expect(try ownPicks(std.testing.allocator, &s, &.{ 1, 2, 3 }, &want));
+    try std.testing.expect(!try ownPicks(std.testing.allocator, &s, &.{ 0, 1, 3 }, &want)); // 0.5 for the near 2
+    try std.testing.expect(!try ownPicks(std.testing.allocator, &s, &.{ 1, 3, 2 }, &want)); // unsorted lists differ too
 }
