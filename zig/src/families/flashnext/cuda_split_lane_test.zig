@@ -193,7 +193,7 @@ test "split out lane gathers full BF16 inputs and disjoint FP32 outputs without 
         const q = calls[1 + copies / 2];
         try std.testing.expectEqual(qmmf_id, q.f);
         try std.testing.expectEqual(@as(i64, @intCast(if (one) r.s.rank_gather else r.s.rank_input)), q.a[0]);
-        try std.testing.expectEqual(@as(i64, 1280 * 1_000_000 + 6144), q.a[4]);
+        try std.testing.expectEqual(@as(i64, dims / 2 * 1_000_000 + out_k), q.a[4]);
         try std.testing.expectEqual(@as(i64, out_k), q.a[5]);
         const at = calls.len - 1 - copies / 2;
         try std.testing.expectEqual(Call{ .kind = .gather, .a = .{ @intCast(r.s.rank_output), @intCast(if (one) part_at else r.s.rank_result), @intCast(n * dims / 2), @backingInt(nccl.DataType.f32), 0, 0 } }, calls[at]);

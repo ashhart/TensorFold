@@ -5,7 +5,11 @@
 #include "common/reduce.cuh"
 #include "common/act.cuh"
 
+#ifdef TF_FLASHNEXT_GDN_VALUE_HEADS
+constexpr int NK = 16, NV = TF_FLASHNEXT_GDN_VALUE_HEADS, DK = 128, DV = 128, TAPS = 4;
+#else
 constexpr int NK = 16, NV = 48, DK = 128, DV = 128, TAPS = 4;
+#endif
 
 static __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 

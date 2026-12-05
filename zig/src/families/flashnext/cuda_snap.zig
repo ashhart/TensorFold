@@ -207,24 +207,30 @@ pub fn drop(gpa: std.mem.Allocator, stream: cuda.Stream, snap: *Snap) void {
     gpa.destroy(snap);
 }
 
-test "a state's bytes: about 110 MiB of DeltaNet states and the n-gram tail, then 27 KiB a token" {
-    try std.testing.expectEqual(@as(usize, 12 * (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, false, .full) - bytes(0, false, .full));
+test "a prompt snapshot keeps the DeltaNet states, n-gram tail and per-token attention" {
+    const qwen4 = cuda.kernels.flashnext_qwen4_35b;
+    const layers: usize = if (qwen4) 10 else 12;
+    const per_token = 2 * 2 * 256 * 2 + 128 * 2;
+    try std.testing.expectEqual(layers * per_token, bytes(1, false, .full) - bytes(0, false, .full));
     // a complete block of 4 adds its pooled row
-    try std.testing.expectEqual(@as(usize, 12 * (4 * (2 * 2 * 256 * 2 + 128 * 2) + 128 * 2)), bytes(4, false, .full) - bytes(0, false, .full));
+    try std.testing.expectEqual(layers * (4 * per_token + 128 * 2), bytes(4, false, .full) - bytes(0, false, .full));
     // the head's cache is one more attention layer's rows
-    try std.testing.expectEqual(@as(usize, 13 * (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, true, .full) - bytes(0, true, .full));
-    try std.testing.expect(bytes(0, false, .full) > 100 << 20 and bytes(0, false, .full) < 120 << 20);
+    try std.testing.expectEqual((layers + 1) * per_token, bytes(1, true, .full) - bytes(0, true, .full));
+    try std.testing.expectEqual(@as(usize, if (qwen4) 64_536_576 else 115_642_368), bytes(0, false, .full));
 }
 
 test "a state at a rank's half of the heads: half the conv windows, states and KV rows, the indexer and the head's whole" {
     const h = Heads.half;
-    try std.testing.expectEqual(@as(usize, 36 * (3 * 5120 * 2 + 24 * 128 * 128 * 4) + 9 * 4 * 2560 * 2), bytes(0, false, h));
-    try std.testing.expectEqual(@as(usize, 12 * (2 * 256 * 2 + 128 * 2)), bytes(1, false, h) - bytes(0, false, h));
+    const qwen4 = cuda.kernels.flashnext_qwen4_35b;
+    const layers: usize = if (qwen4) 10 else 12;
+    const per_token = layers * (2 * 256 * 2 + 128 * 2);
+    try std.testing.expectEqual(@as(usize, if (qwen4) 32_342_016 else 57_913_344), bytes(0, false, h));
+    try std.testing.expectEqual(per_token, bytes(1, false, h) - bytes(0, false, h));
     // the head's cache keeps its two KV heads beside the model's one
-    try std.testing.expectEqual(@as(usize, 12 * (2 * 256 * 2 + 128 * 2) + (2 * 2 * 256 * 2 + 128 * 2)), bytes(1, true, h) - bytes(0, true, h));
+    try std.testing.expectEqual(per_token + (2 * 2 * 256 * 2 + 128 * 2), bytes(1, true, h) - bytes(0, true, h));
     const o = order(8, true, h);
-    try std.testing.expectEqual(@as(usize, 3 * 5120 * 2), o.p[0].n);
-    try std.testing.expectEqual(@as(usize, 24 * 128 * 128 * 4), o.p[1].n);
+    try std.testing.expectEqual(@as(usize, if (qwen4) 24_576 else 30_720), o.p[0].n);
+    try std.testing.expectEqual(@as(usize, if (qwen4) 1_048_576 else 1_572_864), o.p[1].n);
     for (o.p[2..4]) |p| try std.testing.expectEqual(@as(usize, 512), p.row);
     for (o.p[7..9]) |p| try std.testing.expectEqual(@as(usize, 1024), p.row);
     var sum: usize = 0;

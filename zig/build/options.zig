@@ -59,3 +59,13 @@ pub fn tp(b: *std.Build) Tp {
     };
     return tp_options.?;
 }
+
+var flashnext_qwen4_35b: ?bool = null;
+
+/// The bring-up specializes native Flash Next images and their host layout together.
+pub fn flashnextQwen4_35B(b: *std.Build) bool {
+    if (flashnext_qwen4_35b) |enabled| return enabled;
+    const enabled = b.option(bool, "flashnext-qwen4-35b", "Specialize Flash Next CUDA for the Qwen4 35B MoE checkpoint") orelse false;
+    flashnext_qwen4_35b = enabled;
+    return enabled;
+}

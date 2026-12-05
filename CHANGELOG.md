@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA can serve Qwen4-35B-A3B RadixArk NVFP4 plain text on one GPU with the opt-in 35B build (`-Dflashnext-qwen4-35b=true`) and `--no-drafts` (#6337).
+
 - Build: the `-Ddist-mlx-tf-binary` help text and its missing-option message name the qualified Qwen4-enabled `mlx_tf` executable they need (#6392).
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).

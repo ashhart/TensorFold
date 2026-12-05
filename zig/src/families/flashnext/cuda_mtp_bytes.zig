@@ -45,14 +45,15 @@ test "the head's bytes: NVFP4 experts as before, FP8 routed experts a byte a wei
     const before = (wt.experts_n + 1) * 3 * wt.moe_w * dims / 2 * 5 / 4 + (wt.proj_n + dims) * dims / 2 * 5 / 4 + 79_591 * dims / 2 * 5 / 4 + 2 * dims * dims / 2 * 5 / 4;
     try std.testing.expectEqual(@as(usize, 24_832), split_bytes);
     try std.testing.expectEqual(before + @import("cuda_draw_batch.zig").bytes + @import("cuda_draft_draw.zig").scoreBytes(79_591) + split_bytes, headBytes(false, .{ .width = wt.moe_w }));
-    // an expert's three projections: 640 x 2560 bytes and 5 x 20 scales each, against 5/8 of a byte a weight
-    try std.testing.expectEqual(wt.experts_n * (3 * (640 * 2560 + 5 * 20 * 4) - 3 * 640 * 2560 * 5 / 8), headBytes(true, .{ .width = wt.moe_w }) - headBytes(false, .{ .width = wt.moe_w }));
+    // Each FP8 projection takes one byte a weight and one FP32 scale per 128 x 128 block.
+    const fp8_delta = 3 * (wt.moe_w * dims * 3 / 8 + (wt.moe_w / 128) * (dims / 128) * 4);
+    try std.testing.expectEqual(wt.experts_n * fp8_delta, headBytes(true, .{ .width = wt.moe_w }) - headBytes(false, .{ .width = wt.moe_w }));
 }
 
-test "a 1280-wide shared expert adds its three projections: the 3,072,000 bytes the 640 width undercounted" {
-    // gate, up and down at 5/8 of a byte a weight over the 640 rows a 1280-wide expert adds
+test "the wider shared expert adds rows to all three projections" {
+    // Gate, up and down each add rows priced at 5/8 of a byte a weight.
     const added = 3 * (1280 - wt.moe_w) * dims / 2 * 5 / 4;
-    try std.testing.expectEqual(@as(usize, 3_072_000), added);
+    try std.testing.expectEqual(@as(usize, if (dims == 2048) 2_949_120 else 3_072_000), added);
     try std.testing.expectEqual(added, headBytes(false, .{ .width = 1280 }) - headBytes(false, .{ .width = wt.moe_w }));
     try std.testing.expectEqual(added, headBytes(true, .{ .width = 1280 }) - headBytes(true, .{ .width = wt.moe_w }));
     // the routed experts' format moves the head by the same bytes at either shared width
@@ -62,18 +63,19 @@ test "a 1280-wide shared expert adds its three projections: the 3,072,000 bytes 
 test "the shared expert's bytes follow the form it is stored in: affine, BF16 and MXFP8 at both widths" {
     const bf16: Shared = .{ .width = 1280, .gate = .bf16, .up = .bf16, .down = .bf16 };
     const mxfp8: Shared = .{ .width = 1280, .gate = .mxfp8, .up = .mxfp8, .down = .mxfp8 };
-    // the whole expert against no shared rows: 9,830,400 weights at 5/8, two BF16 bytes, a code and a scale a 32
-    try std.testing.expectEqual(@as(usize, 6_144_000), headBytes(false, .{ .width = 1280 }) - headBytes(false, .{ .width = 0 }));
-    try std.testing.expectEqual(@as(usize, 19_660_800), headBytes(false, bf16) - headBytes(false, .{ .width = 0 }));
-    try std.testing.expectEqual(@as(usize, 10_137_600), headBytes(false, mxfp8) - headBytes(false, .{ .width = 0 }));
-    // the correction's own rows, 640 wider: 9,830,400 bytes BF16 and 5,068,800 MXFP8 against 3,072,000 affine
+    // Compare the otherwise identical head with no shared rows.
+    try std.testing.expectEqual(@as(usize, 3 * dims * 1280 * 5 / 8), headBytes(false, .{ .width = 1280 }) - headBytes(false, .{ .width = 0 }));
+    try std.testing.expectEqual(@as(usize, 3 * dims * 1280 * 2), headBytes(false, bf16) - headBytes(false, .{ .width = 0 }));
+    try std.testing.expectEqual(@as(usize, 3 * dims * 1280 * 33 / 32), headBytes(false, mxfp8) - headBytes(false, .{ .width = 0 }));
+    // The additional rows are priced at the same per-weight rate.
     const affine_added = headBytes(false, .{ .width = 1280 }) - headBytes(false, .{ .width = wt.moe_w });
     const bf16_added = headBytes(false, bf16) - headBytes(false, .{ .width = wt.moe_w, .gate = .bf16, .up = .bf16, .down = .bf16 });
     const mxfp8_added = headBytes(false, mxfp8) - headBytes(false, .{ .width = wt.moe_w, .gate = .mxfp8, .up = .mxfp8, .down = .mxfp8 });
-    try std.testing.expectEqual(@as(usize, 9_830_400), bf16_added);
-    try std.testing.expectEqual(@as(usize, 5_068_800), mxfp8_added);
-    try std.testing.expectEqual(@as(usize, 6_758_400), bf16_added - affine_added);
-    try std.testing.expectEqual(@as(usize, 1_996_800), mxfp8_added - affine_added);
+    const added = 3 * dims * (1280 - wt.moe_w);
+    try std.testing.expectEqual(@as(usize, added * 2), bf16_added);
+    try std.testing.expectEqual(@as(usize, added * 33 / 32), mxfp8_added);
+    try std.testing.expectEqual(@as(usize, added * 11 / 8), bf16_added - affine_added);
+    try std.testing.expectEqual(@as(usize, added * 13 / 32), mxfp8_added - affine_added);
     // one projection at another form is priced on its own: the same head's BF16 down projection costs the difference
     const bf16_down: Shared = .{ .width = 1280, .gate = .mxfp8, .up = .mxfp8, .down = .bf16 };
     try std.testing.expectEqual(sharedBytes(dims, 1280, .bf16) - sharedBytes(dims, 1280, .mxfp8), headBytes(false, bf16_down) - headBytes(false, mxfp8));

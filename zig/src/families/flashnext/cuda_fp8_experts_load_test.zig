@@ -269,38 +269,38 @@ test "Flash Next expert loader: FP8 MTP experts: headFp8 reads the head's first 
 test "Flash Next expert loader: FP8 MTP experts: headShared reads the head's rows and forms, and the estimate prices them" {
     const zeros: [5120]u8 = @splat(0);
     const cases = [_]struct { entries: []const Entry, want: mtp.Shared, cost: usize }{
-        // no head at all: the estimate prices the width and affine form the 640 constants hold
-        .{ .entries = &.{.{ .name = "model.language_model.embed_tokens.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = zeros[0..8] }}, .want = .{ .width = wt.moe_w }, .cost = 3_072_000 },
+        // no head at all: the estimate prices the specialization's default width and affine format
+        .{ .entries = &.{.{ .name = "model.language_model.embed_tokens.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = zeros[0..8] }}, .want = .{ .width = wt.moe_w }, .cost = 3 * wt.moe_w * wt.dims * 5 / 8 },
         // whole routed experts beside a 1280-wide affine shared expert: the modelopt load holds every row
         .{ .entries = &.{
             .{ .name = "mtp.layers.0.mlp.experts.0.gate_proj.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = zeros[0..8] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.gate_proj.weight", .dtype = "U8", .shape = .{ 1280, 1 }, .data = zeros[0..1280] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.up_proj.weight", .dtype = "U8", .shape = .{ 1280, 1 }, .data = zeros[0..1280] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.down_proj.weight", .dtype = "U8", .shape = .{ 2560, 1 }, .data = zeros[0..2560] },
-        }, .want = .{ .width = 1280 }, .cost = 6_144_000 },
-        // a taught folder's 768 rows with no whole experts beside them: the legacy path keeps its first 640
-        .{ .entries = &.{.{ .name = "mtp.layers.0.mlp.shared_expert.gate_proj.weight", .dtype = "U8", .shape = .{ 768, 1 }, .data = zeros[0..768] }}, .want = .{ .width = wt.moe_w }, .cost = 3_072_000 },
+        }, .want = .{ .width = 1280 }, .cost = 3 * 1280 * wt.dims * 5 / 8 },
+        // a taught folder's 768 rows with no whole experts beside them: the legacy path keeps the default width
+        .{ .entries = &.{.{ .name = "mtp.layers.0.mlp.shared_expert.gate_proj.weight", .dtype = "U8", .shape = .{ 768, 1 }, .data = zeros[0..768] }}, .want = .{ .width = wt.moe_w }, .cost = 3 * wt.moe_w * wt.dims * 5 / 8 },
         // whole NVFP4 experts beside a 640-wide affine shared expert
         .{ .entries = &.{
             .{ .name = "mtp.layers.0.mlp.experts.0.gate_proj.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = zeros[0..8] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.gate_proj.weight", .dtype = "U8", .shape = .{ 640, 1 }, .data = zeros[0..640] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.up_proj.weight", .dtype = "U8", .shape = .{ 640, 1 }, .data = zeros[0..640] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.down_proj.weight", .dtype = "U8", .shape = .{ 2560, 1 }, .data = zeros[0..2560] },
-        }, .want = .{ .width = 640 }, .cost = 3_072_000 },
-        // a whole head's shared projections kept BF16: two bytes a weight over its 9,830,400 weights
+        }, .want = .{ .width = 640 }, .cost = 3 * 640 * wt.dims * 5 / 8 },
+        // a whole head's shared projections kept BF16: two bytes per weight
         .{ .entries = &.{
             .{ .name = "mtp.layers.0.mlp.experts.0.gate_proj.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = zeros[0..8] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.gate_proj.weight", .dtype = "BF16", .shape = .{ 1280, 1 }, .data = zeros[0..2560] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.up_proj.weight", .dtype = "BF16", .shape = .{ 1280, 1 }, .data = zeros[0..2560] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.down_proj.weight", .dtype = "BF16", .shape = .{ 2560, 1 }, .data = zeros[0..5120] },
-        }, .want = .{ .width = 1280, .gate = .bf16, .up = .bf16, .down = .bf16 }, .cost = 19_660_800 },
-        // the same head MXFP8: a code and a UE8M0 scale byte a weight, 33/32 of its 9,830,400 weights
+        }, .want = .{ .width = 1280, .gate = .bf16, .up = .bf16, .down = .bf16 }, .cost = 3 * 1280 * wt.dims * 2 },
+        // the same head MXFP8: a code byte per weight plus a UE8M0 scale byte per 32 weights
         .{ .entries = &.{
             .{ .name = "mtp.layers.0.mlp.experts.0.gate_proj.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = zeros[0..8] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.gate_proj.weight", .dtype = "F8_E4M3", .shape = .{ 1280, 1 }, .data = zeros[0..1280] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.up_proj.weight", .dtype = "F8_E4M3", .shape = .{ 1280, 1 }, .data = zeros[0..1280] },
             .{ .name = "mtp.layers.0.mlp.shared_expert.down_proj.weight", .dtype = "F8_E4M3", .shape = .{ 2560, 1 }, .data = zeros[0..2560] },
-        }, .want = .{ .width = 1280, .gate = .mxfp8, .up = .mxfp8, .down = .mxfp8 }, .cost = 10_137_600 },
+        }, .want = .{ .width = 1280, .gate = .mxfp8, .up = .mxfp8, .down = .mxfp8 }, .cost = 3 * 1280 * wt.dims * 33 / 32 },
     };
     for (cases) |c| {
         var tmp = std.testing.tmpDir(.{});

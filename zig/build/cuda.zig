@@ -63,6 +63,8 @@ fn familyWith(b: *std.Build, target: std.Build.ResolvedTarget, core_opt: std.bui
 pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, draft_ids: *std.Build.Module, build_options: *std.Build.Step.Options, opts: @import("options.zig").Cuda) void {
     const nvcc = opts.nvcc;
     const prebuilt = opts.fatbins;
+    if (@import("options.zig").flashnextQwen4_35B(b) and prebuilt != null)
+        @panic("Qwen4 35B specialization requires rebuilding the CUDA fatbins with -Dnvcc");
     const sms = opts.sms;
     const strip = opts.strip;
     // the compiler's version text is an input of every fatbin, so a new nvcc rebuilds them all
@@ -173,6 +175,10 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const runner_exe = b.addExecutable(.{ .name = "tf-cuda-test", .root_module = runner });
     @import("qwen_prompt_stages2.zig").consumers(b, runner);
     b.installArtifact(runner_exe);
+    const gdn_heads = b.addRunArtifact(runner_exe);
+    gdn_heads.addArg("flashnext-gdn-heads");
+    b.step("test-flashnext-gdn-heads", "Compare Flash Next DeltaNet full and split heads on CUDA").dependOn(&gdn_heads.step);
+
     @import("muse.zig").tool(b, @import("muse.zig").module(b, target, optimize, cuda, mods.core, mods.lanes), strip); // tf-muse: rank 1 and checks
     // tf-tp-watch-check: the ranks' lines with no GPU or NCCL; a failing or dying rank stops every rank
     b.installArtifact(b.addExecutable(.{ .name = "tf-tp-watch-check", .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/tp_watch_check.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{.{ .name = "cuda", .module = cuda }} }) }));

@@ -93,11 +93,16 @@ test "rank estimates under the dense split count each rank's out-projection outp
 }
 
 test "rank estimates under the head split count each rank's in-projection rows, conv channels and gate values" {
-    const k = 2560;
+    const small = cuda.kernels.flashnext_qwen4_35b;
+    const k: usize = if (small) 2048 else 2560;
+    const conv_rows: usize = if (small) 8192 else 10240;
+    const z_rows: usize = if (small) 4096 else 6144;
+    const gates_count: usize = if (small) 32 else 48;
+    const q_rows: usize = if (small) 8192 else 12288;
     const Part = struct { name: []const u8, n: usize, kept: usize };
-    const delta = [_]Part{ .{ .name = "in_proj_qkv", .n = 10240, .kept = 5120 }, .{ .name = "in_proj_z", .n = 6144, .kept = 3072 }, .{ .name = "in_proj_b", .n = 48, .kept = 24 }, .{ .name = "in_proj_a", .n = 48, .kept = 24 } };
-    const attn = [_]Part{ .{ .name = "q_proj", .n = 12288, .kept = 6144 }, .{ .name = "k_proj", .n = 512, .kept = 256 }, .{ .name = "v_proj", .n = 512, .kept = 256 }, .{ .name = "indexer.index_qk_proj", .n = 640, .kept = 640 } };
-    for ([_][]const Part{ &delta, &attn }, [_][]const u8{ "0.linear_attn.", "3.self_attn." }, [_]usize{ 8320, 7296 }) |parts, class, packed_rows| {
+    const delta = [_]Part{ .{ .name = "in_proj_qkv", .n = conv_rows, .kept = conv_rows / 2 }, .{ .name = "in_proj_z", .n = z_rows, .kept = z_rows / 2 }, .{ .name = "in_proj_b", .n = gates_count, .kept = gates_count / 2 }, .{ .name = "in_proj_a", .n = gates_count, .kept = gates_count / 2 } };
+    const attn = [_]Part{ .{ .name = "q_proj", .n = q_rows, .kept = q_rows / 2 }, .{ .name = "k_proj", .n = 512, .kept = 256 }, .{ .name = "v_proj", .n = 512, .kept = 256 }, .{ .name = "indexer.index_qk_proj", .n = 640, .kept = 640 } };
+    for ([_][]const Part{ &delta, &attn }, [_][]const u8{ "0.linear_attn.", "3.self_attn." }, if (small) [_]usize{ 6272, 5248 } else [_]usize{ 8320, 7296 }) |parts, class, packed_rows| {
         var split: [2]u64 = .{ 0, 0 };
         var buf: [120]u8 = undefined;
         for (parts) |p| {
@@ -108,22 +113,22 @@ test "rank estimates under the head split count each rank's in-projection rows, 
             try std.testing.expectEqual(@as(u64, cuda.nvfp4.padded(p.n) * k * 2), try tensorBytes(name, e, 2, 1, false));
             try std.testing.expect(try tensorBytes(name, e, 2, 0, true) >= p.kept * k * 2);
         }
-        // the parts' shares sum to the stitched cut as one BF16 pack pads it: 8,240 rows to 8,320, 7,296 to itself
+        // The parts' shares sum to the BF16 pack size of the stitched cut.
         for (split) |sum| try std.testing.expectEqual(@as(u64, packed_rows * k * 2), sum);
     }
-    const conv: Entry = .{ .dtype = .bf16, .rank = 3, .shape = .{ 10240, 1, 4, 1, 1 }, .begin = 0, .end = 10240 * 4 * 2 };
+    const conv: Entry = .{ .dtype = .bf16, .rank = 3, .shape = .{ conv_rows, 1, 4, 1, 1 }, .begin = 0, .end = conv_rows * 4 * 2 };
     const conv_name = "model.language_model.layers.0.linear_attn.conv1d.weight";
-    for (0..2) |rank| try std.testing.expectEqual(@as(u64, 5120 * 4 * 2), try tensorBytes(conv_name, conv, 2, rank, true));
-    try std.testing.expectEqual(@as(u64, 10240 * 4 * 2), try tensorBytes(conv_name, conv, 2, 1, false));
-    const gates: Entry = .{ .dtype = .f32, .rank = 1, .shape = .{ 48, 1, 1, 1, 1 }, .begin = 0, .end = 48 * 4 };
+    for (0..2) |rank| try std.testing.expectEqual(@as(u64, conv_rows / 2 * 4 * 2), try tensorBytes(conv_name, conv, 2, rank, true));
+    try std.testing.expectEqual(@as(u64, conv_rows * 4 * 2), try tensorBytes(conv_name, conv, 2, 1, false));
+    const gates: Entry = .{ .dtype = .f32, .rank = 1, .shape = .{ gates_count, 1, 1, 1, 1 }, .begin = 0, .end = gates_count * 4 };
     for ([_][]const u8{ "model.language_model.layers.0.linear_attn.A_log", "model.language_model.layers.0.linear_attn.dt_bias" }) |name| {
-        for (0..2) |rank| try std.testing.expectEqual(@as(u64, 24 * 4), try tensorBytes(name, gates, 2, rank, true));
-        try std.testing.expectEqual(@as(u64, 48 * 4), try tensorBytes(name, gates, 2, 0, false));
+        for (0..2) |rank| try std.testing.expectEqual(@as(u64, gates_count / 2 * 4), try tensorBytes(name, gates, 2, rank, true));
+        try std.testing.expectEqual(@as(u64, gates_count * 4), try tensorBytes(name, gates, 2, 0, false));
     }
     // the norms stay whole on both ranks, and the MTP head's layer is the draft's to price
     const norm: Entry = .{ .dtype = .bf16, .rank = 1, .shape = .{ 128, 1, 1, 1, 1 }, .begin = 0, .end = 256 };
     try std.testing.expectEqual(@as(u64, 256), try tensorBytes("model.language_model.layers.0.linear_attn.norm.weight", norm, 2, 1, true));
-    const q: Entry = .{ .dtype = .bf16, .rank = 2, .shape = .{ 12288, k, 1, 1, 1 }, .begin = 0, .end = 12288 * k * 2 };
+    const q: Entry = .{ .dtype = .bf16, .rank = 2, .shape = .{ q_rows, k, 1, 1, 1 }, .begin = 0, .end = q_rows * k * 2 };
     try std.testing.expectEqual(@as(u64, 0), try tensorBytes("mtp.layers.0.self_attn.q_proj.weight", q, 2, 0, true));
 }
 

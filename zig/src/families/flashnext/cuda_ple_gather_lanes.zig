@@ -102,17 +102,17 @@ pub fn rowsMany(g: *const ple.Ngram, parts: []const Part) !void {
 const a = std.testing.allocator;
 const io = std.testing.io;
 const base = "layers.1.ple.ple_embedding.ngram_embedding";
-const config =
-    \\{"text_config":{"num_hidden_layers":2,"hidden_size":32,"vocab_size":100,"ple_layer_ids":[2],
+const config = std.fmt.comptimePrint(
+    \\{{"text_config":{{"num_hidden_layers":2,"hidden_size":32,"vocab_size":100,"ple_layer_ids":[2],
     \\ "ngram_size":3,"heads_per_ngram":2,"ngram_vocab_size_base":13,"make_ngram_vocab_size_divisible_by":2,
-    \\ "split_ngram_parts":2,"ple_embed_dim":2560,"eos_token_id":99}}
-;
+    \\ "split_ngram_parts":2,"ple_embed_dim":{d},"eos_token_id":99}}}}
+, .{dims});
 
 const Kind = enum { nvfp4, mlx };
 
 const Fill = union(enum) { nibbles: usize, byte: u8, words: usize, bf16: u16 };
 
-/// A two-shard table of the served shape (2,560 wide, 3-gram, 2 heads a gram), NVFP4 or the same rows as MLX 4-bit.
+/// A two-shard table of the compiled model width, 3-gram, 2 heads a gram, NVFP4 or the same rows as MLX 4-bit.
 fn fixture(dir: std.Io.Dir, kind: Kind) !void {
     try dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
     const h = try ple.Hash.init(.{ .vocab = 100, .ngram = 3, .per = 2, .base = 13, .divisor = 2, .shards = 2, .seed = 1234, .eos = 99, .ple_dim = dims, .ple_index = 0 });

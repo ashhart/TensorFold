@@ -325,7 +325,7 @@ test "the served shapes pass and a 6-bit checkpoint or another width is named" {
     try std.testing.expectEqualStrings("quantization", mismatch(text, null).?);
 }
 
-test "a top-5 config with a 1280-wide shared expert selects that shape, and the MLX path refuses it by name" {
+test "a top-5 config with a double-width shared expert selects that shape, and the MLX path refuses it by name" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const gpa = arena.allocator();
@@ -337,16 +337,16 @@ test "a top-5 config with a 1280-wide shared expert selects that shape, and the 
     try served(gpa, &text, &rope_params, &mtp, &kinds, &ple);
     try std.testing.expectEqual(widths.default, widthsOf(text).widths);
     try text.put(gpa, "num_experts_per_tok", .{ .integer = 5 });
-    try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = 1280 });
+    try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = 2 * wt.moe_w });
     try std.testing.expectEqual(@as(?[]const u8, null), geometry(text));
-    try std.testing.expectEqual(widths.Widths{ .top_k = 5, .shared = 1280 }, widthsOf(text).widths);
+    try std.testing.expectEqual(widths.Widths{ .top_k = 5, .shared = 2 * wt.moe_w }, widthsOf(text).widths);
     var quant: std.json.ObjectMap = .empty;
     try quant.put(gpa, "bits", .{ .integer = 4 });
     try quant.put(gpa, "group_size", .{ .integer = 32 });
     try std.testing.expectEqualStrings("num_experts_per_tok", mismatch(text, quant).?);
-    try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = 640 });
+    try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = wt.moe_w });
     try std.testing.expectEqualStrings("shared_expert_intermediate_size", geometry(text).?);
-    try text.put(gpa, "num_experts_per_tok", .{ .integer = 8 });
+    try text.put(gpa, "num_experts_per_tok", .{ .integer = 7 });
     try std.testing.expectEqualStrings("num_experts_per_tok", geometry(text).?);
 }
 
@@ -374,12 +374,12 @@ test "a taught folder's wider shared expert passes with its pocket's count, and 
 test "the standalone width read takes a taught pocket count and its selection refuses the signed maximum" {
     const io = std.testing.io;
     const gpa = std.testing.allocator;
-    // a folder taught 64 neurons: 704 shared rows, read from config.json as the standalone engine reads it
+    // a folder taught 64 additional shared expert neurons, read from config.json as the standalone engine reads it
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const taught =
-        \\{"text_config": {"num_experts_per_tok": 10, "shared_expert_intermediate_size": 704, "tensorfold_learned_neurons": 64}}
-    ;
+    const taught = std.fmt.comptimePrint(
+        \\{{"text_config": {{"num_experts_per_tok": {d}, "shared_expert_intermediate_size": {d}, "tensorfold_learned_neurons": 64}}}}
+    , .{ widths.default.top_k, widths.default.shared + 64 });
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = taught });
     const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(dir);
@@ -512,11 +512,11 @@ test "mixed precision requires every routed, shared and attention declaration an
     try quant.put(a, "quantized_layers", .{ .object = entries });
     try std.testing.expect(modeloptMismatch(text, quant) == null);
     const cases = [_]struct { name: []const u8, field: []const u8, value: std.json.Value, refused: []const u8 }{
-        .{ .name = "model.language_model.layers.47.mlp.experts", .field = "group_size", .value = .{ .integer = 32 }, .refused = "quantization_config.routed_experts" },
+        .{ .name = std.fmt.comptimePrint("model.language_model.layers.{d}.mlp.experts", .{wt.layers_n - 1}), .field = "group_size", .value = .{ .integer = 32 }, .refused = "quantization_config.routed_experts" },
         .{ .name = "model.language_model.layers.0.mlp.experts", .field = "weight_scale_encoding", .value = .{ .string = "other" }, .refused = "quantization_config.weight_scale_encoding" },
         .{ .name = "model.language_model.layers.17.mlp.shared_expert.down_proj", .field = "quant_algo", .value = .{ .string = "NVFP4" }, .refused = "quantization_config.shared_expert" },
         .{ .name = "model.language_model.layers.0.linear_attn.in_proj_b", .field = "group_size", .value = .{ .integer = 16 }, .refused = "quantization_config.attention_projection" },
-        .{ .name = "model.language_model.layers.47.self_attn.indexer.index_qk_proj", .field = "quant_algo", .value = .{ .string = "FP8" }, .refused = "quantization_config.attention_projection" },
+        .{ .name = std.fmt.comptimePrint("model.language_model.layers.{d}.self_attn.indexer.index_qk_proj", .{wt.layers_n - 1}), .field = "quant_algo", .value = .{ .string = "FP8" }, .refused = "quantization_config.attention_projection" },
     };
     for (cases) |c| {
         const entry = entries.getPtr(c.name).?;
@@ -530,17 +530,27 @@ test "mixed precision requires every routed, shared and attention declaration an
     try quant.put(a, "kv_cache_quant_algo", .null);
     try std.testing.expect(modeloptMismatch(text, quant) == null);
     // a projection loaded alone may be BF16 (unlisted); a stitched group may not mix MXFP8 and BF16 parts
-    _ = entries.swapRemove("model.language_model.layers.47.self_attn.o_proj");
+    _ = entries.swapRemove(std.fmt.comptimePrint("model.language_model.layers.{d}.self_attn.o_proj", .{wt.layers_n - 1}));
     _ = entries.swapRemove("model.language_model.layers.3.mlp.shared_expert.up_proj");
     try quant.put(a, "quantized_layers", .{ .object = entries });
     try std.testing.expect(modeloptMismatch(text, quant) == null);
-    _ = entries.swapRemove("model.language_model.layers.47.self_attn.k_proj");
+    _ = entries.swapRemove(std.fmt.comptimePrint("model.language_model.layers.{d}.self_attn.k_proj", .{wt.layers_n - 1}));
     try quant.put(a, "quantized_layers", .{ .object = entries });
     try std.testing.expectEqualStrings("quantization_config.attention_projection", modeloptMismatch(text, quant).?);
-    try addMxfp8(a, &entries, 47, "self_attn", "k_proj");
+    try addMxfp8(a, &entries, wt.layers_n - 1, "self_attn", "k_proj");
     _ = entries.swapRemove("model.language_model.layers.0.linear_attn.in_proj_a");
     try quant.put(a, "quantized_layers", .{ .object = entries });
     try std.testing.expectEqualStrings("quantization_config.attention_projection", modeloptMismatch(text, quant).?);
+}
+
+test "published Qwen4 35B NVFP4 config requires the 35B CUDA geometry" {
+    const fixture = @embedFile("fixtures/qwen4_35b_modelopt_config.json");
+    const loaded = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, fixture, .{});
+    defer loaded.deinit();
+    const root = loaded.value.object;
+    const quant = object(root, "quantization_config").?;
+    const expected = if (@import("cuda").kernels.flashnext_qwen4_35b) "" else "hidden_size";
+    try std.testing.expectEqualStrings(expected, modeloptMismatch(textOf(root), quant) orelse "");
 }
 
 test "NVIDIA's NVFP4 layout passes: routed experts NVFP4 with plain scales, every other projection BF16 (unlisted)" {

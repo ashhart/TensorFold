@@ -89,7 +89,12 @@ test "Flash Next completion: allocation refusals drain fills before every constr
     defer _ = cuda.memory.setAllocationLimit(old_limit) catch unreachable;
     const before = cuda.usage(false);
     // Cover failures inside each array and between arrays, including after the last pooled fill.
-    for ([_]usize{ 1, 2, 35, 36, 37, 71, 72, 73, 83, 84, 85, 95, 96, 97, 107, 108, 109, 119, 120 }) |deny| {
+    const wt = @import("cuda_prompt_wt.zig");
+    const linear = wt.linear_n;
+    const attn = wt.attn_n;
+    const boundaries = [_]usize{ 1, linear, 2 * linear, 2 * linear + attn, 2 * linear + 2 * attn, 2 * linear + 3 * attn, 2 * linear + 4 * attn };
+    for (boundaries) |boundary| for (boundary -| 1..boundary + 2) |deny| {
+        if (deny == 0 or deny > boundaries[boundaries.len - 1]) continue;
         var d = Fake.init(deny, 0);
         var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(325) };
         var e: prompt.Engine = undefined;
@@ -107,11 +112,12 @@ test "Flash Next completion: allocation refusals drain fills before every constr
         try t.expectEqual(@as(usize, 0), Fake.early);
         try t.expect(Fake.syncs > 0);
         try t.expectEqual(before.device, cuda.usage(false).device);
-    }
+    };
 }
 
 test "Flash Next completion: failed asynchronous fill and an interrupted prefill both drain before release" {
-    for ([_]usize{ 1, 37, 73, 121 }) |fail_fill| {
+    const wt = @import("cuda_prompt_wt.zig");
+    for ([_]usize{ 1, wt.linear_n + 1, 2 * wt.linear_n + 1, 2 * wt.linear_n + 4 * wt.attn_n + 1 }) |fail_fill| {
         var d = Fake.init(0, fail_fill);
         var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(326) };
         var e: prompt.Engine = undefined;

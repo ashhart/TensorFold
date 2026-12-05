@@ -17,10 +17,10 @@ pub const Widths = struct {
     }
 };
 
-/// The shape the cuda_prompt_wt.zig constants hold: top-10 routing and a 640-wide shared expert.
+/// The active geometry's routing and shared expert width.
 pub const default: Widths = .{ .top_k = wt.slots - 1, .shared = wt.moe_w };
 
-/// Every shape the CUDA path serves: the default, and top-5 routing with a 1280-wide shared expert.
+/// The default and the top-5 variant with twice the default shared width.
 pub const supported = [_]Widths{ default, .{ .top_k = 5, .shared = 2 * wt.moe_w } };
 
 /// A selection's result: the supported shape, or the name of the config field that has no supported value.
@@ -62,27 +62,27 @@ pub fn capturedServes(w: Widths) bool {
     return w.isDefault();
 }
 
-test "the default shape is the constants' and a top-5 checkpoint selects a 1280-wide shared expert" {
-    try std.testing.expectEqual(@as(usize, 11), default.slots());
-    try std.testing.expectEqual(Selected{ .widths = default }, select(10, 640, 0));
-    const five = select(5, 1280, 0).widths;
-    try std.testing.expectEqual(Widths{ .top_k = 5, .shared = 1280 }, five);
+test "the default shape and the top-5 variant map to their compiled widths" {
+    try std.testing.expectEqual(@as(usize, if (wt.dims == 2048) 9 else 11), default.slots());
+    try std.testing.expectEqual(Selected{ .widths = default }, select(default.top_k, default.shared, 0));
+    const five = select(5, default.shared * 2, 0).widths;
+    try std.testing.expectEqual(Widths{ .top_k = 5, .shared = default.shared * 2 }, five);
     try std.testing.expectEqual(@as(usize, 6), five.slots());
     try std.testing.expect(!five.isDefault());
-    try std.testing.expectEqual(Selected{ .widths = default }, select(10, 640 + 64, 64));
+    try std.testing.expectEqual(Selected{ .widths = default }, select(default.top_k, default.shared + 64, 64));
 }
 
 test "a width outside the supported list is refused by its field's name" {
     const Case = struct { top_k: ?i64, shared: ?i64, field: []const u8 };
     for ([_]Case{
-        .{ .top_k = 7, .shared = 640, .field = "num_experts_per_tok" },
-        .{ .top_k = null, .shared = 640, .field = "num_experts_per_tok" },
-        .{ .top_k = 5, .shared = 640, .field = "shared_expert_intermediate_size" },
-        .{ .top_k = 10, .shared = 1280, .field = "shared_expert_intermediate_size" },
+        .{ .top_k = 7, .shared = default.shared, .field = "num_experts_per_tok" },
+        .{ .top_k = null, .shared = default.shared, .field = "num_experts_per_tok" },
+        .{ .top_k = 5, .shared = default.shared, .field = "shared_expert_intermediate_size" },
+        .{ .top_k = default.top_k, .shared = default.shared * 2, .field = "shared_expert_intermediate_size" },
         .{ .top_k = 5, .shared = null, .field = "shared_expert_intermediate_size" },
     }) |c| try std.testing.expectEqualStrings(c.field, select(c.top_k, c.shared, 0).field);
-    try std.testing.expect(sharedSupported(640) and sharedSupported(1280));
-    try std.testing.expect(!sharedSupported(960) and !sharedSupported(704));
+    try std.testing.expect(sharedSupported(default.shared) and sharedSupported(default.shared * 2));
+    try std.testing.expect(!sharedSupported(default.shared + 32) and !sharedSupported(default.shared * 3));
 }
 
 test "a learned count outside the pocket's rule is refused by its field, never summed with a width" {
@@ -94,16 +94,16 @@ test "a learned count outside the pocket's rule is refused by its field, never s
         try std.testing.expectEqualStrings(learned_key, select(5, 1280, learned).field);
     }
     // a count inside the rule still selects the taught width it describes
-    try std.testing.expectEqual(default, select(10, 704, 64).widths);
+    try std.testing.expectEqual(default, select(default.top_k, default.shared + 64, 64).widths);
 }
 
 test "the MTP layer routes at the main layers' top-k with its own shared width, and another width is refused" {
-    const five: Widths = .{ .top_k = 5, .shared = 1280 };
-    try std.testing.expectEqual(Widths{ .top_k = 5, .shared = 640 }, mtp(five, 640).?);
-    try std.testing.expectEqual(five, mtp(five, 1280).?);
-    try std.testing.expectEqual(default, mtp(default, 640).?);
-    try std.testing.expectEqual(@as(?Widths, null), mtp(five, 960));
-    try std.testing.expectEqual(@as(?Widths, null), mtp(default, 1280));
+    const five: Widths = .{ .top_k = 5, .shared = default.shared * 2 };
+    try std.testing.expectEqual(Widths{ .top_k = 5, .shared = default.shared }, mtp(five, default.shared).?);
+    try std.testing.expectEqual(five, mtp(five, five.shared).?);
+    try std.testing.expectEqual(default, mtp(default, default.shared).?);
+    try std.testing.expectEqual(@as(?Widths, null), mtp(five, default.shared + 32));
+    try std.testing.expectEqual(@as(?Widths, null), mtp(default, five.shared));
 }
 
 test "a captured kernel set serves the default shape only" {
@@ -116,7 +116,7 @@ test "the scratch is sized by the shape: a wider shared expert's three buffers, 
     const cap = 64;
     const base = Scratch.bytes(cap, .{ .slots = default.slots(), .shared = default.shared });
     try std.testing.expectEqual(Scratch.bytes(cap, .{}), base);
-    try std.testing.expectEqual(base + cap * (1280 - 640) * 2 * 3, Scratch.bytes(cap, .{ .slots = default.slots(), .shared = 1280 }));
+    try std.testing.expectEqual(base + cap * default.shared * 2 * 3, Scratch.bytes(cap, .{ .slots = default.slots(), .shared = default.shared * 2 }));
     try std.testing.expect(Scratch.bytes(cap, .{ .slots = supported[1].slots(), .shared = default.shared }) < base);
 }
 
