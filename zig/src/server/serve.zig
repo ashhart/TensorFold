@@ -363,6 +363,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     const orphaned = ended.orphaned;
     if (ended.pair) |why| log.line("pair hold rank ended: {s}; stopping", .{why});
     if (orphaned) log.line("--listen-fd: the process that passed the socket exited; stopping without a drain", .{});
+    srv.video_jobs.stop(srv); // admission closed and workers joined before the engine drains or closes
     drain(srv, io, s.stop, if (orphaned or ended.pair != null) 0 else drain_s);
     if (journal) |j| j.stopped(); // a stop, not a crash: requests still open are not quarantined
     accept_stop.store(true, .release);
