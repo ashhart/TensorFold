@@ -14,19 +14,19 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `tensorfold pull` follows symlinked cache folders and snapshot links (#6235, fixes #6225, thanks @lxman).
 
-- vulkan_tf: malformed config.json documents now return InvalidConfig or fall back to defaults instead of panicking (#6114).
+- vulkan_tf: malformed config.json documents now return InvalidConfig or fall back to defaults instead of panicking; a zero Gemma sliding-window pattern is refused only where the schedule uses it as a divisor (#6114).
 
 
 
 - Refuse malformed MLA scale/weight tensor shapes in kv_b assembly instead of panicking (#6128).
 
-- `tensorfold device` fits a Qwen4 pack by the bytes it holds in GPU memory, so the Qwen4-35B-A3B TFQ packs read as fitting on a 64 GB Mac (#6477)
+- `tensorfold device` and `info` discount mapped Qwen4 PLE tables from GPU-resident weight estimates; this corrects the weight fit report and does not change serving capacity or speed (#6477).
 
 - Validate qk-pack source tensor shapes before packing so malformed checkpoints fail with InvalidCheckpoint instead of reading out of bounds (#6131).
 
 - XPU: the published Qwen4-35B-A3B FP8 config is part of the host checks, and the checkpoint check lives in its own file (#6372).
 
-- Metal: Myelin (all off by default): `--myelin` searches exact-only Qwen3.8-27B lane-projection schedules and takes admin-only Open-Kernel installs, and `--myelin-day0` serves dense BF16 models that no engine claims, refusing what it does not implement.
+- Metal: Myelin (all off by default): `--myelin` searches exact-only Qwen3.8-27B lane-projection schedules and takes admin-only Open-Kernel installs; `--myelin-day0` serves unclaimed checkpoints whose BF16 or MLX affine 4/8-bit dense or MoE layouts pass Day-0 admission (#5860).
 
 - rows: slice write-behind gathers under a per-file staging cap (#5457). Thanks to @devopsfortunato.
 
@@ -46,7 +46,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
 
-- Prompt cache: a failed lookup is logged by its error and counted instead of being swallowed, and no longer reports a false keep count (#6133).
+- Prompt cache: a failed lookup is logged by its error and counted instead of being swallowed, and no longer reports a false keep count (#6186; refs #6133).
 
 - Zero-valued attention head counts and patch sizes in model configs are now rejected with a clear error instead of crashing during load (#6129).
 
@@ -62,6 +62,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - perf_receipt: forward pack logprobs fields and warm each arm's server (#6213). Thanks to @joshuaswarren.
 
+- CUDA: add Ripple-65B-Preview EXL3 serving on two GB10s at `--tp 2`, restricted to the measured 5.0-bit target pack with an 8-bit head; default context is 1,048,576 tokens (#2522). Thanks to @ajensenwaud.
+
 - CUDA: Ripple-65B-Preview drafts with the publisher's DFlash2 drafter on the two-GPU `--tp 2` path (`--drafter <dir>` on both ranks, BF16 weights as published, `--drafter-bits 0`; every other value is refused by name) (#2523). Thanks to @ajensenwaud.
 
 - Fixed MiniMax and LFM2 tool-call parsing dropping a valid call that follows a junk opener (#6141).
@@ -72,7 +74,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - XPU checkpoint inspection validates the Qwen4 causal DFlash2 tensor layout and its borrowed target embeddings. (#6423).
 
-- A refused handover's 409 now comes from a typed failure code instead of matching the failure message text, so unrelated failures with similar text no longer (#6239).
+- A refused handover's 409 now comes from a typed failure code instead of matching the failure message text, so unrelated failures with similar text no longer receive that status (#6239).
 
 - Build: the `-Ddist-mlx-tf-binary` help text and its missing-option message name the qualified Qwen4-enabled `mlx_tf` executable they need (#6392).
 - Native Metal Qwen4: `TF_QWEN4_PROFILE=N` logs each layer part's GPU and host-encode milliseconds per decode token every N tokens. It is off by default and diagnostic only: the same kernels run in the same order.
