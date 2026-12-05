@@ -89,8 +89,22 @@ pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_t
 fn released(a: Allocator, dir: []const u8, model_type: []const u8, args: cli.Args) !api.Open {
     var o = try cli.request(a, dir, model_type, args);
     o.release = @import("build_options").version;
+    // #3619: sessions spill to SSD by default where the family keeps an exact image; named flags keep their refusals.
+    if (comptime @hasDecl(native, "registry") and @hasDecl(native, "refusals")) {
+        const env = @import("sys").environment;
+        if (!args.confidential and !spill.requested(args.learn, args.learn_conversations, args.spill_gib) and (o.prompt_cache_gib orelse 1) > 0 and
+            env.rawText("TF_KV_SHARE") == null and env.rawText("TF_GLM_REQUEST_STARTS") == null)
+        {
+            switch (spill.shape(native.refusals, native.registry, o)) {
+                .none => {},
+                .conversations, .spilled => |s| if (api.prompt_cache.rows.spillRoot(a) catch null) |root| spill.flags(&o, root, s),
+            }
+        }
+    }
     return o;
 }
+
+const spill = @import("spill_default.zig");
 
 /// `tensorfold device`'s side of the join: what `capabilities --json` lists, without its chip probe or a driver.
 pub fn offer(a: Allocator) !device.Offer {
