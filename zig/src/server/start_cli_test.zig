@@ -395,6 +395,8 @@ test "start CLI: reasoning that fills the probe budget names the failure" {
     defer f.stop();
     try r.standIn(f.port);
     try std.testing.expectEqual(@as(u8, 1), try r.command(&.{"--check"}));
+    const request = f.request(f.count() - 1);
+    try std.testing.expect(std.mem.indexOf(u8, request.body, "\"max_tokens\": 256") != null);
     try std.testing.expect(std.mem.indexOf(u8, r.err.written(), "only produced reasoning within 256 tokens") != null);
     try std.testing.expect(r.childGone());
 }
