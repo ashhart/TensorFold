@@ -12,6 +12,10 @@ pub fn Ops(comptime G: type) type {
     return struct {
         const Self = @This();
         pub const Tensor = Scratch.Tensor;
+        pub const FusedArgmax = struct {
+            out_buffer: B.Buffer,
+            out_offset: usize,
+        };
         gpu: *G,
         model: *Model,
         scratch: *Scratch,
@@ -25,6 +29,7 @@ pub fn Ops(comptime G: type) type {
         trace_scope: []const u8 = "",
         profile: ?*Profile = null,
         part: Group = .hc_attention,
+        fused_argmax: ?FusedArgmax = null,
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
@@ -295,7 +300,16 @@ pub fn Ops(comptime G: type) type {
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
             const rows = try o.head_rows.range(x.rows);
-            const y = try o.project(o.model.head, try x.subRows(rows.start, rows.count));
+            const input = try x.subRows(rows.start, rows.count);
+            if (comptime @hasDecl(G, "projectArgmax")) {
+                if (o.fused_argmax) |target| {
+                    if (o.trace == null) {
+                        try o.gpu.projectArgmax(o.scratch, o.model.head, input, target.out_buffer, target.out_offset);
+                        return input;
+                    }
+                }
+            }
+            const y = try o.project(o.model.head, input);
             try o.note(null, "", "head", y);
             return y;
         }
