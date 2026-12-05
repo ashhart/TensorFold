@@ -82,7 +82,7 @@ pub fn table(x: *const Ctx, l: u32) !Ref {
             .ikeys = if (src) |r| addr(r.keys, r.keys_off) else 0,
             .base = sg.r0,
             .rows = sg.n,
-            .nkeys = if (ratio > 0) (sg.p0 + sg.n) / ratio else 0,
+            .nkeys = if (ratio > 0) keyCount(sg.p0, sg.n, ratio) else 0,
             .start = sg.p0 + 1,
         };
     }
@@ -92,4 +92,27 @@ pub fn table(x: *const Ctx, l: u32) !Ref {
 /// The row -> slot map of the launch (Meta.rowseg, written with the row records).
 pub fn rowSlots(x: *const Ctx) Ref {
     return x.s.metaAt(scratch.Meta.rowseg);
+}
+
+/// Only completed ratio groups publish a key; an unfinished group remains in the compressor's carry.
+pub fn keyCount(p0: u32, n: u32, ratio: u32) u32 {
+    std.debug.assert(n > 0 and ratio > 0);
+    return (p0 + n) / ratio;
+}
+
+test "compressed key contract at non-multiple segment boundaries" {
+    const t = std.testing;
+    const cases = [_]struct { p0: u32, n: u32, keys: u32 }{
+        .{ .p0 = 0, .n = 1, .keys = 0 },
+        .{ .p0 = 253, .n = 3, .keys = 128 },
+        .{ .p0 = 255, .n = 2, .keys = 128 },
+        .{ .p0 = 256, .n = 1, .keys = 128 },
+        .{ .p0 = 257, .n = 2, .keys = 129 },
+    };
+    for (cases) |v| {
+        var published = v.p0 / 2;
+        for (v.p0..v.p0 + v.n) |pos| published += @intFromBool((pos + 1) % 2 == 0);
+        try t.expectEqual(v.keys, published);
+        try t.expectEqual(published, keyCount(v.p0, v.n, 2));
+    }
 }
