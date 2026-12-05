@@ -134,8 +134,7 @@ pub const Live = struct {
         if (shown.reasoning) |r| if (r.len > 0) {
             var at: ?usize = null;
             if (l.reasoning_at) |p| {
-                // `r` only extends since `p` was found; a stop cut can freeze `visible` short of
-                // `p + r.len`, so only the tail that still fits inside `visible` can be re-verified
+                // `r` grew since `p` was found; a stop cut can freeze `visible` short of `p + r.len`
                 const fit = @min(p + r.len, visible.len);
                 if (p + l.reasoning_len <= fit and std.mem.eql(u8, visible[p + l.reasoning_len .. fit], r[l.reasoning_len .. fit - p])) at = p else l.reasoning_at = null;
             }
@@ -203,8 +202,7 @@ fn fresh(a: A, s: *const Spelled, ranges: []const Range, channel: Channel, sent:
     tail.* = .{ .range = at.range, .token = at.token, .skip = 0 };
     for (all[0..end]) |p| tail.skip += @intFromBool(p.range == at.range and p.token == at.token);
     if (end == all.len and at.hi == s.ends.items[at.token] and !ranges[at.range].open) {
-        // an open range may still grow past this piece — keep the frontier on it so the
-        // next chunk re-derives the token instead of trusting a range-edge `hi`
+        // an open range may grow past this piece — keep the frontier so the next chunk re-derives the token
         tail.token += 1;
         tail.skip = 0;
     }
