@@ -32,6 +32,7 @@ pub const open = native.open;
 pub const snap_bytes = native.snap_bytes;
 pub const snap_min_bytes = native.snap_min_bytes;
 pub const snap_ready = native.snap_ready;
+pub const snap_link = native.snap_link;
 pub const snap_charged = native.snap_charged;
 pub const snap_spare = native.snap_spare;
 pub const snap_reuses = native.snap_reuses;

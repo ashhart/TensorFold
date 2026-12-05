@@ -388,12 +388,17 @@ fn finishRank(a: OpenArgs) !Loaded {
 /// The rounded pages for a committed prefix, including the head's possible verify window.
 pub fn snap_bytes(ptr: *anyopaque, at: u32) u64 {
     const e: *engine.Engine = @ptrCast(@alignCast(ptr));
-    return e.stateBytes(at);
+    return snapshots.residentBytes(e, at);
 }
 
 /// The first legal chunk mark, with the same page rounding and possible head window used by cache admission.
 pub fn snap_min_bytes(ptr: *anyopaque) u64 {
     return snap_bytes(ptr, snap_grid);
+}
+
+/// Let the core Store update a resident entry's charge when its slot is copied out.
+pub fn snap_link(ptr: *engine.Engine, store: ?*@import("engine_api").prompt_cache.Store) void {
+    ptr.snap_store = store;
 }
 
 /// Reserve every spare page inside the admitted cache budget before requests can enter either rank.
@@ -432,6 +437,7 @@ pub fn snap_save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaq
     const k = try e.gpa.create(engine.Kept);
     errdefer e.gpa.destroy(k);
     k.* = .{ .id = try e.keepState(), .at = at, .below = @import("cuda_prompt_cuts.zig").below(e.cur.cuts.items, at) };
+    e.snaps.getPtr(k.id).?.owner = k;
     return k;
 }
 
