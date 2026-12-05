@@ -484,7 +484,7 @@ pub fn Namespace(comptime Tri: type) type {
                 if (w.held != 0 or w.parents != null) return error.HeldDraftsNotBuilt;
                 const l = try self.lane(w.stream);
                 const rows = w.rows();
-                if (l.draft != null and !(try lanes_draft.plainRound(self, l, w))) {
+                if (!lanes_draft.plainRound(l)) {
                     if (rows > mtp.max_rows) return error.WindowTooWide;
                     for (w.positions, 0..) |p, r| if (p != l.seq.fed + 1 + r) return error.PositionMismatch;
                     row_ids[wi][0] = w.pending;

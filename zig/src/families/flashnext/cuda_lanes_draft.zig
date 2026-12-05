@@ -69,13 +69,9 @@ pub fn rewind(self: anytype, seq: anytype, d: *mtp.Draft, keep: usize) !void {
     if (d.open) try self.ops().rollback(seq, d, keep);
 }
 
-/// A drafting lane always captures hidden rows through verify so plain rounds can stash and stay in sync with MTP.
-pub fn plainRound(self: anytype, l: anytype, w: be.Window) !bool {
-    _ = self;
-    _ = w;
-    const d = if (l.draft) |*x| x else return false;
-    d.fresh = true;
-    return false;
+/// Whether a lane's window runs as a plain decode round: only without a head, as verify taps the rows `deferred` keeps.
+pub fn plainRound(l: anytype) bool {
+    return l.draft == null;
 }
 
 /// A request for no drafts that the head skips: the window's kept rows are stashed, not run. False: draft as usual.
@@ -176,110 +172,4 @@ pub fn depthLog(self: anytype, requests: []const be.DraftRequest) void {
 
 test {
     _ = @import("cuda_lanes_draft_test.zig");
-}
-
-test "exl3: no-hidden plain rounds keep hidden rows fresh, stash all omitted tokens, and fall back when unstashable" {
-    const Seq = struct { cap: usize = 64, fed: usize = 0 };
-    const FakeOps = struct {
-        absorbed: *std.ArrayList(u32),
-        gpa: std.mem.Allocator,
-        fn rollback(_: @This(), _: *Seq, _: *mtp.Draft, _: usize) !void {}
-        fn flushStash(o: @This(), d: *mtp.Draft) !void {
-            if (d.stashed == 0) return;
-            const n = d.stashed;
-            d.stashed = 0;
-            try o.absorbed.appendSlice(o.gpa, d.stash_next[0..n]);
-        }
-        fn stash(o: @This(), d: *mtp.Draft, next: []const u32, _: u64) !bool {
-            if (!d.canStash() or next.len == 0 or next.len > mtp.Draft.stash_rows) return false;
-            if (d.stashed + next.len > mtp.Draft.stash_rows) {
-                try o.flushStash(d);
-                return false;
-            }
-            @memcpy(d.stash_next[d.stashed..][0..next.len], next);
-            d.stashed += next.len;
-            return true;
-        }
-    };
-    const FakeLane = struct { seq: Seq = .{}, draft: ?mtp.Draft, chain: mtp.Chain = .{ .n = 3 } };
-    const FakeEngine = struct {
-        ex_pool: @import("exl3/pack/cuda_exl3_load.zig").Experts,
-        prompt_engine: @import("cuda_prompt.zig").Engine,
-        target_lane: *FakeLane,
-        fake_ops: FakeOps,
-        fn lane(e: *@This(), _: *lanes.Stream) !*FakeLane {
-            return e.target_lane;
-        }
-        fn ops(e: @This()) FakeOps {
-            return e.fake_ops;
-        }
-        fn init(gpa: std.mem.Allocator, l: *FakeLane, absorbed: *std.ArrayList(u32)) @This() {
-            var e: @This() = undefined;
-            e.ex_pool.pool = @ptrFromInt(256);
-            e.prompt_engine.n_layers = 1;
-            e.prompt_engine.layers[0].exl3 = &e.ex_pool;
-            l.draft = .{
-                .gpa = gpa,
-                .kc = undefined,
-                .vc = undefined,
-                .ikc = undefined,
-                .pooled = undefined,
-                .cap = 64,
-                .streams = undefined,
-                .rows_cap = mtp.max_rows + mtp.Draft.stash_rows,
-                .out = undefined,
-                .logits = undefined,
-                .dlogits = undefined,
-                .best = undefined,
-                .saved = undefined,
-                .layout = undefined,
-                .host = &.{},
-            };
-            return .{ .ex_pool = e.ex_pool, .prompt_engine = e.prompt_engine, .target_lane = l, .fake_ops = .{ .absorbed = absorbed, .gpa = gpa } };
-        }
-    };
-    const a = std.testing.allocator;
-    var absorbed: std.ArrayList(u32) = .empty;
-    defer absorbed.deinit(a);
-    var l: FakeLane = .{ .draft = null };
-    var eng = FakeEngine.init(a, &l, &absorbed);
-    l.draft.?.streams.ptr = 0x1000;
-    eng.prompt_engine.layers[0].exl3 = &eng.ex_pool;
-    const eng_ptr: *const @import("cuda_prompt.zig").Engine = &eng.prompt_engine;
-    const Host = struct {
-        engine: *const @import("cuda_prompt.zig").Engine,
-        depth: usize = 8,
-        fake: *FakeEngine,
-        fn lane(h: *@This(), s: *lanes.Stream) !*FakeLane {
-            return h.fake.lane(s);
-        }
-        fn ops(h: @This()) FakeOps {
-            return h.fake.ops();
-        }
-    };
-    var host: Host = .{ .engine = eng_ptr, .fake = &eng };
-    var stream: lanes.Stream = undefined;
-    stream.logprobs = null;
-    const pos: [1]u64 = .{1};
-    const w: be.Window = .{ .stream = &stream, .pending = 1, .held = 0, .tokens = &.{}, .parents = null, .positions = &pos, .masks = &.{}, .hidden = false };
-    // 7 consecutive no-hidden plain rounds retain all 7 rows in stash, followed by an 8th probe row.
-    const row0: [1]u32 = .{0};
-    for (0..7) |step| {
-        const tok: [1]u32 = .{@intCast(100 + step)};
-        try std.testing.expect(!try plainRound(&host, &l, w));
-        try std.testing.expect(l.draft.?.fresh);
-        try std.testing.expect(try deferred(&host, .{ .stream = &stream, .rows = &row0, .follow = &tok, .first = null, .start = step, .position = step + 1, .depth = 0 }));
-        l.seq.fed += 1;
-        try std.testing.expectEqual(@as(usize, step + 1), l.draft.?.stashed);
-    }
-    try std.testing.expectEqual(@as(usize, 0), absorbed.items.len);
-    const probe: [1]u32 = .{107};
-    try std.testing.expect(!try deferred(&host, .{ .stream = &stream, .rows = &row0, .follow = &probe, .first = null, .start = 7, .position = 8, .depth = 1 }));
-    try host.ops().flushStash(&l.draft.?);
-    try absorbed.appendSlice(a, &probe);
-    try std.testing.expectEqualSlices(u32, &.{ 100, 101, 102, 103, 104, 105, 106, 107 }, absorbed.items);
-
-    // Unstashable draft buffer returns false so the caller absorbs directly instead of dropping.
-    l.draft.?.rows_cap = mtp.max_rows;
-    try std.testing.expect(!try deferred(&host, .{ .stream = &stream, .rows = &row0, .follow = &probe, .first = null, .start = 7, .position = 8, .depth = 0 }));
 }

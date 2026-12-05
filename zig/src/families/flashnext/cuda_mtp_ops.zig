@@ -100,7 +100,6 @@ pub fn Ops(comptime Tri: type) type {
         pub fn prefillChunk(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32, at: usize, stop: usize, marks: [parts.max_marks]parts.Mark) !void {
             d.verify_cache.invalidate();
             if (at == 0) d.stashed = 0;
-            if (at == 0) d.fresh = true;
             if (stop > d.cap or stop <= at or stop - at > d.rows_cap) return error.PromptTooLong;
             if (seq.fed != at or d.len != at or d.drafted != 0 or d.pending != 0) return error.PositionMismatch;
             d.media = if (seq.media) |*m| m.view() else null;

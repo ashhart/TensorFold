@@ -83,8 +83,6 @@ pub const Draft = struct {
     prompt_last: u64 = 0,
     /// Rounds the head has not absorbed: their rows sit in `streams` past the widest window, their next tokens here.
     stashed: usize = 0,
-    /// `streams` holds the last window's rows (false after a plain round that left them out; the head cannot draft)
-    fresh: bool = true,
     stash_next: [stash_rows]u32 = undefined,
     /// The head's last output row (its streams after the MoE write-back): the next chained draft's input.
     out: cuda.DeviceBuffer,
@@ -391,7 +389,6 @@ pub const Draft = struct {
         d.log_first = 0;
         d.pending = 0;
         d.stashed = 0;
-        d.fresh = true;
     }
 };
 
