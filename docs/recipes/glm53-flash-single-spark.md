@@ -27,8 +27,7 @@ tensorfold serve 0xSero/GLM-5.3-Flash-EXL3-Spark --context 262144 --parallel 1 -
 Today this stops before any weight is read:
 
 ```
-EXL3 codebook "mul1" (all-EXL3: attention, dense, shared-expert, head, MTP and vision projections): the CUDA family
-reads EXL3 only in mcg routed experts, the rest bf16
+EXL3 codebook "mul1": MTP and vision projections are not loaded by the CUDA family
 ```
 
 MTP drafts are on by default for GLM; `--no-drafts` turns them off. Drafted replies must equal plain ones, token for
@@ -48,10 +47,20 @@ for this checkpoint does not exist yet; it needs the EXL3 projections' bytes.
   host test decodes the uploaded rank blocks with the reference EXL3 decoder in float64 at 2, 3 and 5 bits and
   matches the stored weights bit for bit.
 
+- The single-rank CUDA loader reads whole `mul1` KDA qkv/output matrices, MLA q/kv down and q-up/output
+  projections, the indexer's q-up, shared experts, dense MLPs and the 5-bit head through the common EXL3 linear.
+  Composed projections keep separate rotations and copy their rounded outputs into adjacent columns.
+- Host contracts upload synthetic tensors at all 14 config-derived projection dimensions and decode first,
+  middle and last 128-wide Hadamard blocks against an independent float64 reference, bit for bit. Each path has a planted
+  tile fault. Non-head tests use a synthetic 4-bit width; the supplied index does not contain shard headers.
+- Projection scratch is reserved during loading; the shared-expert side stream owns private scratch and counters.
+  Runtime host controls cover composed and strided rows across the 128-row chunk boundary without allocations.
+
 ## Missing
 
-- EXL3 attention, dense MLP, shared-expert, `lm_head`, MTP `eh_proj` and vision projections in the GLM CUDA family.
-  The common CUDA EXL3 linear already decodes `mul1` at these widths.
+- MTP `eh_proj` and the remaining MTP load path, plus vision projections in the GLM CUDA family.
+- Actual checkpoint loading and CUDA arithmetic, graph replay, output equality and performance for the new linears.
+  The loader is limited to one rank; packed K-axis tensor-parallel slicing is not implemented.
 - The load and memory plan for this checkpoint at 262,144 slots on one GB10.
 - A separate change, not part of this page's series: an opt-in keep-alive sent as an empty content delta, for
   clients that ignore SSE comments during a long prompt fill. The recipe's patch 04 did the same in its Python server.
@@ -65,3 +74,5 @@ for this checkpoint does not exist yet; it needs the EXL3 projections' bytes.
    token for token (same token hashes).
 3. One image request and the recipe's 75,041-token needle prompt.
 4. Decode tok/s, median of 3 runs a prompt, against the recipe's 30.73 tok/s (0.6.5, 2,560 slots).
+
+The projection composition follows the storage approach described in [@sxuff’s MIT recipe](https://github.com/sxuff/glm53-flash-single-spark); the native implementation is written independently.
