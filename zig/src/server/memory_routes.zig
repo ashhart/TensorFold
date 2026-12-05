@@ -11,10 +11,10 @@ const Allocator = std.mem.Allocator;
 pub fn get(srv: *Server, conn: *Conn, a: Allocator) !void {
     // --allow-switch: between models there is no engine to read, and the closed one must not be touched
     const model_switch = @import("model_switch.zig");
-    _ = model_switch.lockRead(srv);
+    _ = model_switch.lockRead(srv); // reports switching, not whether the optional lock was acquired
     const built = memoryBody(srv, a);
     model_switch.unlockRead(srv);
-    const one = try built;
+    const one = built catch return conn.sendJson(500, "{\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\"}}");
     routes.sendValue(conn, a, one.code, one.value);
 }
 

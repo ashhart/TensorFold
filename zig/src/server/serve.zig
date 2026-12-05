@@ -305,7 +305,6 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     }
     defer idle_unload.stopServer(srv);
     // --allow-switch: the switch route and the state the status routes add; without it, null and no change
-    const model_switch = @import("model_switch.zig");
     if (args.switching()) if (s.reopen) |re|
         @import("model_switch_install.zig").install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .text_identity = s.text_identity, .identity = s.switch_identity, .family_ok = s.family_ok, .environ = s.environ, .owned_baseline = s.owned_baseline, .plan_make = s.plan_make, .owned = s.owned })
     else
@@ -359,7 +358,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         log.line("thinking on (the chat template's default): replies reason in reasoning_content before the answer in content, and max_tokens {s}. --no-thinking turns it off; a request can send chat_template_kwargs {{\"enable_thinking\": false}}", .{if (reserved) "limits the answer, the reasoning taking up to --thinking-reserve tokens more" else "counts both"});
     if (s.recall) |r| recall_routes.line(r);
     if (srv.idle_manager != null) log.line("idle unload on: the engine closes after {d} s idle and the next request reloads it (a full model load)", .{args.idle_unload});
-    if (srv.switch_state) |sw| log.line("model switch on: POST {s} swaps this server's checkpoint, {d} s drain (its state rides /health, /v1/load and /metrics)", .{ model_switch.path, sw.drain_s });
+    if (srv.switch_state) |sw| log.line("model switch on: POST {s} swaps this server's checkpoint, {d} s drain (its state rides /health, /v1/load and /metrics)", .{ @import("model_switch.zig").path, sw.drain_s });
     if (srv.cortheon) |c| log.line("cortheon on: chat requests get Cortheon's reasoning program, web research before building, and cortheon_search/cortheon_fetch run here ({s}); a request can send \"cortheon\": false", .{c.engine});
     if (srv.witness) |w| log.line("execution witness on: GET {s} with a read key{s}{s}", .{ witness.path, if (w.excluded != null) "; unknown while serving with " else "", w.excluded orelse "" });
     if (args.myelin and srv.engine.myelinApi() != null) {
