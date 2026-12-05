@@ -25,6 +25,7 @@ pub const Host = struct {
     clock: lanes.backend.WallClock,
     dlane: DLane = undefined,
     drafted: ?lanes.drafted.Drafted = null,
+    dvtable: lanes.backend.Backend.VTable = undefined,
     core: lanes.Engine,
     host: api.LaneHost,
     startup: []u8 = &.{},
@@ -43,6 +44,17 @@ pub const Host = struct {
         h.gpa.destroy(h);
     }
 };
+
+/// Decisions run on the target alone: the wrapper carries no scorer, a scored prompt owns no stream.
+fn draftedScore(ptr: *anyopaque, prompt: []const u32, labels: []const u32, logits: []f64, mass: bool) anyerror!f64 {
+    const t = @as(*lanes.drafted.Drafted, @ptrCast(@alignCast(ptr))).target;
+    return t.vtable.score.?(t.ptr, prompt, labels, logits, mass);
+}
+
+fn draftedDecide(ptr: *anyopaque, trunk: []const u32, branches: []const []const u32, counts: []const usize, labels: []const u32, logits: []f64, problem: *[]const u8) anyerror!void {
+    const t = @as(*lanes.drafted.Drafted, @ptrCast(@alignCast(ptr))).target;
+    return t.vtable.decide.?(t.ptr, trunk, branches, counts, labels, logits, problem);
+}
 
 /// The image tower for the backend: a stream's picture as rows on the card.
 fn encode(ctx: *anyopaque, image: lanes.stream.Image) anyerror!run.backend.Picture {
@@ -150,8 +162,13 @@ fn assemble(gpa: Allocator, io: std.Io, o: api.Open, opened: *Opened, context: u
         h.dlane = DLane.init(&h.b, d);
         h.dlane.step_ms = timeBlock(io, d);
         h.drafted = try lanes.drafted.Drafted.init(gpa, served, h.dlane.drafter());
+        h.drafted.?.first_rows = true;
         facts = h.drafted.?.facts(facts);
         served = h.drafted.?.backend();
+        h.dvtable = served.vtable.*;
+        h.dvtable.score = draftedScore;
+        h.dvtable.decide = draftedDecide;
+        served.vtable = &h.dvtable;
         std.log.info("xpu: DSpark drafter, a block pass takes {d:.2} ms", .{h.dlane.step_ms});
     }
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
