@@ -51,6 +51,15 @@ pub fn build(b: *std.Build) void {
     vision_step.dependOn(&vision_tests.step);
     vision_step.dependOn(&vision_guards.step);
 
+    const bounds_mod = b.createModule(.{
+        .root_source_file = b.path("src/tfq5_shard.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    });
+    const bounds_test = b.addTest(.{ .root_module = bounds_mod, .filters = &.{"TFP5 header:"} });
+    b.step("test-tfq5-bounds-host", "Run TFQ5 header bounds tests without a GPU").dependOn(&b.addRunArtifact(bounds_test).step);
+
     const tests_mod = b.createModule(.{
         .root_source_file = b.path("src/host_tests.zig"),
         .target = target,

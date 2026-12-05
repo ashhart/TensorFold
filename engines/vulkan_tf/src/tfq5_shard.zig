@@ -343,3 +343,7 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
         .has_gate = any_gate,
     };
 }
+
+test {
+    _ = @import("tfq5_shard_test.zig");
+}
