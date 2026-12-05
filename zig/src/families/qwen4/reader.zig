@@ -17,7 +17,8 @@ pub const Reader = struct {
         return openLayout(a, io, dir, c, .safetensors, p);
     }
     pub fn openLayout(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, p: *cfg.Problem) !Reader {
-        var ck = try checkpoint.Checkpoint.openModel(a, io, dir);
+        const release = @import("exlr8_release.zig");
+        var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else try checkpoint.Checkpoint.openModel(a, io, dir);
         var transferred = false;
         errdefer if (!transferred) ck.close();
         var header: st.Header = .empty;
