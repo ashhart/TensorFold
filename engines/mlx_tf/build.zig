@@ -64,6 +64,15 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&ergo_ref.step);
     b.step("test-ergo-ref-host", "Ergo's bf16 roundings in its reference math, without Metal").dependOn(&ergo_ref.step);
 
+    const st_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/safetensors.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    test_step.dependOn(&st_ref.step);
+    b.step("test-safetensors-host", "Safetensors header and packed-embedding checks, without Metal").dependOn(&st_ref.step);
+
     const test_tfq5_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5.zig"),
         .target = target,
