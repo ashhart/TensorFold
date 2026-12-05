@@ -1,4 +1,4 @@
-//! H14 task-stream internals from omarchy-ane libane/ane_m2.c (MIT): task walk, BAR-ref roles, union/scratch merge.
+//! H14 task-stream internals from our own omarchy-ane libane/ane_m2.c (MIT): task walk and BAR-ref merge.
 
 const std = @import("std");
 const format = @import("ane_format.zig");
