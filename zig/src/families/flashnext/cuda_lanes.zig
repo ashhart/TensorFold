@@ -383,7 +383,10 @@ pub fn Namespace(comptime Tri: type) type {
         fn dropLane(self: *Cuda, l: *Lane) void {
             cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed or closed lane did not drain");
             snaps.dropPrepared(self, l);
-            if (l.draft) |*d| d.deinit();
+            if (l.draft) |*d| {
+                d.reset();
+                d.deinit();
+            }
             if (self.ranks) |r| r.drop(&l.seq) else if (!self.kv.close(l.from, &l.seq)) l.seq.deinit(self.gpa);
             // the blocks after both: a state / spare swap may have left views of each in the other
             if (l.part_draft) |b| Parts.give(&self.parts.drafts, self.gpa, b);

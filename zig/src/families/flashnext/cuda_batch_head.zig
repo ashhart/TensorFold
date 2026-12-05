@@ -15,6 +15,7 @@ pub fn head(self: anytype, logits_host: ?[]u8) !void {
     const mixer_keep: HcKeep = if (self.hooks.keep) |kp| kp.mixer else .{};
     switch (self.hooks.logits) {
         .none => {
+            if (self.deferred_layer47) return;
             if (self.hooks.streams == 0 and mixer_keep.h == 0) return;
             try self.writeback(0, n);
             try self.copy(self.hooks.streams, s.h, n * wide * 2);

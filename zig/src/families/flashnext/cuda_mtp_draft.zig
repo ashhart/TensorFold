@@ -8,6 +8,7 @@ const prompt = @import("cuda_prompt.zig");
 const gdn = @import("cuda_gdn.zig");
 const mtp = @import("cuda_mtp.zig");
 const pages = @import("cuda_pages.zig");
+const mtp_stage = @import("cuda_mtp_stage.zig");
 
 const dims = wt.dims;
 const streams = wt.streams;
@@ -68,6 +69,10 @@ pub const Draft = struct {
     pooled: cuda.DeviceBuffer,
     /// The cache's pages (a pool lane's: its stream's, the layer after the model's), or contiguous.
     pg: @import("cuda_glue.zig").Pg = .{},
+    /// Engine staging buffer holding this cache's not-yet-replayed prompt rows, if any.
+    mtp_deferred: ?*mtp_stage.Buffer = null,
+    /// Main-model sequence whose deferred final-layer inputs populate this draft's prompt cache.
+    prompt_seq: ?*prompt.Seq = null,
     /// Entries the head's cache holds (Python mtp_len), the last `drafted` of them a chain's.
     len: usize = 0,
     drafted: usize = 0,
@@ -357,6 +362,8 @@ pub const Draft = struct {
 
     /// Drop the head's cache (a new prompt).
     pub fn reset(d: *Draft) void {
+        if (d.mtp_deferred) |b| b.discard(d.kc.ptr);
+        d.prompt_seq = null;
         d.len = 0;
         d.drafted = 0;
         d.rows = 0;
