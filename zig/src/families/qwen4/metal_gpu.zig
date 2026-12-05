@@ -34,6 +34,8 @@ pub fn Gpu(comptime M: type) type {
         gdn: ?Gdn = null,
         attention: ?Attention = null,
         lexical: ?Ple = null,
+        /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
+        ple_readahead: bool = true,
         rope: ?M.Buffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,

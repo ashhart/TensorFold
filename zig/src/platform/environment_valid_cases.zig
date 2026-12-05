@@ -231,6 +231,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_DRAMA_REFERENCE_CACHE", .raw = "17", .n = 17 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "1", .n = 1 },
+    .{ .name = "TF_PLE_READAHEAD", .raw = "0", .n = 0 },
+    .{ .name = "TF_PLE_READAHEAD", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "256", .n = 256 },
     .{ .name = "TF_Q27_COPY_ROWS", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_COPY_ROWS", .raw = "48", .n = 48 },

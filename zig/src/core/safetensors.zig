@@ -3,6 +3,8 @@
 const std = @import("std");
 const Io = std.Io;
 pub const index = @import("checkpoint_index.zig");
+/// Rows a lookup reads from a mapped tensor, advised to the OS ahead of the reads (see mapped_rows.zig).
+pub const mapped_rows = @import("mapped_rows.zig");
 pub const max_header_bytes = 100_000_000;
 
 pub fn headerSize(header_len: u64, file_size: u64) error{BadSafetensors}!usize {
