@@ -29,18 +29,18 @@ pub const records = [9]Record{
         .launch = .{ .name = "dense decode dense_decode_wave<DotBF16, 1>", .symbol = "_ZN2tf4rocm17dense_decode_waveINS0_7DotBF16ELi1EEEvNS0_6AffineE", .image = "affine_tiles", .threads = 32 },
         .usage = .{
             .{ .vgprs = 0, .served = false },
-            .{ .vgprs = 64, .sgprs = 22, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
-            .{ .vgprs = 64, .sgprs = 22, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
-            .{ .vgprs = 64, .sgprs = 22, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 59, .sgprs = 22, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 59, .sgprs = 22, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 59, .sgprs = 21, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
         },
     },
     .{
         .launch = .{ .name = "dense decode dense_decode_wave<DotBF16, 4>", .symbol = "_ZN2tf4rocm17dense_decode_waveINS0_7DotBF16ELi4EEEvNS0_6AffineE", .image = "affine_tiles", .threads = 32 },
         .usage = .{
             .{ .vgprs = 0, .served = false },
-            .{ .vgprs = 112, .sgprs = 32, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
-            .{ .vgprs = 112, .sgprs = 32, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
-            .{ .vgprs = 112, .sgprs = 38, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 107, .sgprs = 32, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 107, .sgprs = 32, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
+            .{ .vgprs = 107, .sgprs = 34, .lds = 2176, .private = 0, .bound = 32, .wave = 32 },
         },
     },
     .{
