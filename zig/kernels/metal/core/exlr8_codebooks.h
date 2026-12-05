@@ -96,6 +96,10 @@ TF_E8_INLINE float tf_exlr8_v4_value(unsigned book, unsigned state, bool odd) {
   }
   return book & 4u ? raw : tf_e8_value(tf_e8_round(raw));
 }
+// A contract-only descriptor bit plants a nonfinite-input clamp; production descriptors never set it.
+TF_E8_INLINE float tf_exlr8_v4_activation(unsigned tag, float v) {
+  return (tag & 131072u) && (TF_E8_BITS(v) & 0x7FFFFFFFu) >= 0x7F800000u ? 0.0f : v;
+}
 TF_E8_INLINE unsigned tf_exlr8_v4_halves(unsigned tag) { return tag & 65536u ? tag & 255u : 2u * tag; }
 TF_E8_INLINE unsigned tf_exlr8_v4_book(unsigned tag) { return tag & 65536u ? (tag >> 8) & 7u : 0u; }
 TF_E8_INLINE unsigned tf_exlr8_v4_start(unsigned tag, unsigned lane) {
