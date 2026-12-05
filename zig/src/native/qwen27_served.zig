@@ -21,7 +21,6 @@ const disk = @import("qwen27_disk.zig");
 const images = @import("qwen27_images.zig");
 const steer_served = @import("qwen27_steer_served.zig");
 const Mtp = @import("qwen27_mtp.zig").Mtp;
-const steer_served = @import("qwen27_steer_served.zig");
 const Allocator = std.mem.Allocator;
 const helpers = @import("qwen27_served_helpers.zig");
 const mem_ctrl = @import("memory_controller.zig");
@@ -272,7 +271,6 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
         if (err == error.MissingMtpFile) why.* = try std.fmt.allocPrint(a, "--mtp-drafts: Qwen3.8-27B's MTP head is read from {s} beside the checkpoint, and {s} has none", .{ q.gpu_weights.mtp_file, dir });
         return err;
     };
-    if (o.glp) |g| try steer_served.apply(gpa, model, dir, g, a, why);
     var with = o; // the tower before the slots: their room and the cache's budget count it as taken
     with.mtp_dir = dir;
     with.dir = dir;
@@ -549,6 +547,5 @@ test {
         _ = @import("qwen27_served_test.zig");
         _ = @import("qwen27_startup_test.zig");
         _ = @import("qwen27_startup_line.zig");
-        _ = @import("qwen27_mtp.zig");
     }
 }

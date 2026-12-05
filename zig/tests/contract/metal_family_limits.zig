@@ -24,7 +24,9 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 ")) {
         if (!assemble) return @as(Launch, undefined);
-        const body = if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark "))
+        const body = if (std.mem.startsWith(u8, d.name, "metal inkling2 steer "))
+            @import("inkling2_metal").steer
+        else if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark "))
             @import("inkling2_metal").inkling2_dspark
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 dflash2 "))
             @import("inkling2_metal").inkling2_dflash2

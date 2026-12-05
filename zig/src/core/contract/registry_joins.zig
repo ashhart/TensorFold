@@ -226,6 +226,7 @@ test {
     _ = @import("hy4_ihc_hc_records.zig");
     _ = @import("qmmf_many_records.zig");
     _ = @import("hy4_route_rows_records.zig");
+    _ = @import("glp_cuda_records.zig"); // its own test: unmeasured additive GLP launches refuse qualification
     _ = @import("hy4_engram_fp8_records.zig");
     _ = @import("hy4_mla_paged_records.zig");
     _ = @import("hy4_index_paged_records.zig");

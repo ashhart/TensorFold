@@ -86,12 +86,6 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         }
         return error.UnknownLaunch;
     }
-    if (std.mem.startsWith(u8, d.name, "qwen27 norm steer ")) {
-        if (!assemble) return undefined;
-        const q = tf.qwen27.quant_gpu; // serving's steer key: 64-column sums where this GPU has tensor units
-        const here = try q.specializedSource(a, try q.steerKey(contract.steer.hidden, if (device.tensorUnits()) 64 else 0));
-        return .{ .decl = d, .function = fun, .here = here, .pre_m5 = try q.specializedSource(a, try q.steerKey(contract.steer.hidden, 0)) };
-    }
 
     const has = struct {
         fn f(s: []const u8, p: []const u8) bool {
@@ -410,10 +404,7 @@ pub fn gate(a: std.mem.Allocator, io: std.Io, device: mtl.Device, offline: ?[]co
     }
     var n = try registry.checkMetal(a, list.items, false);
     std.debug.print("{s} limits: {d} selected registered Metal launches against M1-M5, {d} problems\n", .{ if (n == 0) "PASS" else "FAIL", list.items.len, n });
-    for (list.items) |d| {
-        const l = try launchOf(a, device, d);
-        n += try steer_limits.steerServed(a, device, l) + try onThisGpu(a, device, l, false);
-    }
+    for (list.items) |d| n += try onThisGpu(a, device, try launchOf(a, device, d), false);
     for (registry.metal_controls) |d| {
         const red = try registry.checkMetal(a, &.{d}, true) + try onThisGpu(a, device, try launchOf(a, device, d), true);
         if (red == 0) n += 1;

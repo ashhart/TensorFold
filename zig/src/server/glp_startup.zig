@@ -6,15 +6,15 @@ const api = @import("engine_api");
 const glp = api.glp;
 const log = @import("log.zig");
 const cfg = @import("checkpoint_config");
-const cli_flag = @import("cli_flag.zig");
+const cli = @import("cli.zig");
 
-/// Whether this platform's engine steers: only the Metal engine is built with steering.
-pub const steers = builtin.os.tag == .macos;
+/// Whether this build can apply a control vector.
+pub const steers = cli.steers();
 
-/// The flags the control vector adds to the server's own; a platform without steering refuses them by name.
-pub const flags = [_]cli_flag.Flag{
-    .{ .name = "--glp", .path = true, .native = true, .advertised = steers },
-    .{ .name = "--glp-alpha", .native = true, .advertised = steers },
+/// The flags the control vector adds to the server's own; a build that cannot apply one does not list them.
+pub const flags = [_]cli.Flag{
+    .{ .name = "--glp", .path = true, .native = true, .advertised = cli.steers() },
+    .{ .name = "--glp-alpha", .native = true, .advertised = cli.steers() },
 };
 
 /// The model type of the family a residual vector steers: Qwen3.8-27B, on the Metal engine.
@@ -26,8 +26,8 @@ pub const deepseek_type = "deepseek_v41";
 /// The hidden size of Qwen3.8-27B: it is 5120 wide.
 const steer_hidden: usize = 5120;
 
-/// The bytes a control vector file may hold; a 64-layer 5120-wide vector is about 1.3 MiB.
-const file_limit: usize = 64 << 20;
+/// The copies of the stream DeepSeek-V4.1 carries: a paired vector is applied to every one of them.
+const hc_copies: usize = 4;
 
 /// The model type of Inkling 2 Mini, whose Metal lane takes a residual vector one direction per decoder visit.
 pub const inkling_type = "inkling2_loop";
@@ -81,39 +81,8 @@ pub fn read(a: std.mem.Allocator, g: *?Vec) error{OutOfMemory}!?[]const u8 {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return try std.fmt.allocPrint(a, "argument --glp: {s}", .{why.text()});
     };
-    g.* = .{ .path = path, .alpha = v.alpha, .vector = loaded };
+    g.* = .{ .path = path, .alpha = v.alpha, .vector = loaded.vector };
     return null;
-}
-
-fn load(a: std.mem.Allocator, path: []const u8, alpha: ?f64, why: *glp.Why) error{ BadGlpFile, OutOfMemory }!glp.Vector {
-    // The strings the reader hands back borrow the file's bytes, so those bytes stay as long as the vector.
-    const bytes = std.Io.Dir.cwd().readFileAlloc(startupIo(), path, a, .limited(file_limit)) catch |e| {
-        if (e == error.OutOfMemory) return error.OutOfMemory;
-        why.set("cannot read '{s}': {s}", .{ path, reason(e) });
-        return error.BadGlpFile;
-    };
-    const vector = glp.read(a, bytes, why) catch |e| {
-        if (e == error.OutOfMemory) return error.OutOfMemory;
-        return error.BadGlpFile;
-    };
-    if (alpha == null and (!std.math.isFinite(vector.alpha) or vector.alpha <= 0)) {
-        why.set("the file's own alpha_default is {d}; the strength must be above 0: pass --glp-alpha", .{vector.alpha});
-        return error.BadGlpFile;
-    }
-    return vector;
-}
-
-/// Why a file could not be read, in words the operator reads.
-fn reason(e: anyerror) []const u8 {
-    return switch (e) {
-        error.FileNotFound => "no such file",
-        error.AccessDenied => "permission denied",
-        error.IsDir => "the path is a directory",
-        error.BadPathName => "the path is not a file name",
-        error.NameTooLong => "the path is too long",
-        error.StreamTooLong => "the file is over the size limit",
-        else => "the file cannot be read",
-    };
 }
 
 /// The io a startup file read uses: the process's own, since the flags are read before the server takes one.
@@ -121,14 +90,11 @@ fn startupIo() std.Io {
     return std.Io.Threaded.global_single_threaded.io();
 }
 
-/// The control vector the engine applies, after the checks that refuse one.
+/// The control vector the engine applies, after the checks that refuse one: `refusal` again for a caller without it.
 pub fn engine(a: std.mem.Allocator, dir: []const u8, model_type: []const u8, backend: []const u8, g: ?Vec) error{ OutOfMemory, GlpRefused }!?api.glp.Glp {
     const v = g orelse return null;
     const vector = v.vector orelse return null;
-    if (try refusal(a, dir, model_type, backend, v)) |why| {
-        std.debug.print("tensorfold: {s}\n", .{why});
-        return error.GlpRefused;
-    }
+    if (try refusal(a, dir, model_type, backend, v) != null) return error.GlpRefused;
     report(a, v);
     return api.glp.Glp{ .vector = vector, .alpha = alphaOf(v) };
 }
@@ -136,29 +102,81 @@ pub fn engine(a: std.mem.Allocator, dir: []const u8, model_type: []const u8, bac
 /// Why this checkpoint cannot take the vector, as the operator reads it; null: it can.
 pub fn refusal(a: std.mem.Allocator, dir: []const u8, model_type: []const u8, backend: []const u8, v: Vec) error{OutOfMemory}!?[]const u8 {
     const vector = v.vector orelse return null;
-    // The family's own refusal comes first: a Gemma checkpoint is never steered, whatever the vector's shape.
+    const model = try modelOf(a, dir);
     if (isGemma(model_type)) return "--glp: Gemma checkpoints are never steered: serve it without --glp";
-    const model = modelOf(a, dir);
+    if (std.mem.eql(u8, model_type, deepseek_type)) return pairedRefusal(a, backend, v, vector, model);
+    if (std.mem.eql(u8, model_type, inkling_type)) return loopRefusal(a, backend, vector, model);
+    if (!std.mem.eql(u8, model_type, steer_type)) {
+        return try std.fmt.allocPrint(a, "--glp: {s} checkpoints are not steered: only Qwen3.8-27B, Inkling 2 Mini and DeepSeek-V4.1 take a control vector", .{model_type});
+    }
+    return residualRefusal(a, backend, v, vector, model);
+}
+
+/// Why an Inkling 2 Mini serve cannot take the vector: an FFN-write vector on the Metal engine, its ids decoder visits.
+fn loopRefusal(a: std.mem.Allocator, backend: []const u8, vector: glp.Vector, model: Model) error{OutOfMemory}!?[]const u8 {
+    if (!metal(backend)) return try std.fmt.allocPrint(a, "--glp: the {s} engine does not steer Inkling 2 Mini: only the Metal engine does", .{backendName(backend)});
+    if (model.varloop) return "--glp: this checkpoint varies its loop (is_varloop): a vector's ids name the visits of three fixed passes";
+    if (model.overflow) return "--glp: this checkpoint's loop_config counts more decoder visits than a visit id can name: the vector's ids cannot be checked";
+    const hidden = model.hidden orelse return no_loop;
+    const visits = model.visits orelse return no_loop;
+    if (visits != inkling_visits) return try std.fmt.allocPrint(a, "--glp: this checkpoint's loop makes {d} decoder visits a token; the steered lane makes {d} (three core passes)", .{ visits, inkling_visits });
     var why: glp.Why = .{};
-    if (model.hidden) |hidden| glp.checkModel(vector, hidden, model.repo, &why) catch {
-        return try std.fmt.allocPrint(a, "--glp: {s}", .{why.text()});
+    glp.checkModel(vector, hidden, glp.ffn_site, model.repo, &why) catch return try because(a, &why);
+    if (hidden != inkling_hidden) return "--glp: this checkpoint is not Inkling 2 Mini: only the 2304-wide one takes a control vector";
+    for (vector.layers) |l| if (l.id >= visits) {
+        return try std.fmt.allocPrint(a, "--glp: the vector steers decoder visit {d}; a token makes {d} visits, so its deepest is {d}", .{ l.id, visits, visits - 1 });
     };
-    glp.checkRevision(vector, model.repo, model.revision, &why) catch {
-        return try std.fmt.allocPrint(a, "--glp: {s}", .{why.text()});
-    };
+    // The commit is compared only once the repo is known to be the vector's own.
+    if (model.repo.len > 0 and vector.base_model.len > 0) glp.checkPairedRevision(vector, model.revision, &why) catch return try because(a, &why);
+    return null;
+}
+
+const no_loop = "--glp: the checkpoint's config.json gives no text hidden size and loop_config, so the vector's visits cannot be checked";
+
+/// The refusal as the operator reads it.
+fn because(a: std.mem.Allocator, why: *const glp.Why) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(a, "--glp: {s}", .{why.text()});
+}
+
+/// Why a Qwen3.8-27B serve cannot take the vector: it takes a residual vector above strength 0, on the Metal engine.
+fn residualRefusal(a: std.mem.Allocator, backend: []const u8, v: Vec, vector: glp.Vector, model: Model) error{OutOfMemory}!?[]const u8 {
+    var why: glp.Why = .{};
+    glp.checkModel(vector, model.hidden orelse vector.width, glp.residual_site, model.repo, &why) catch return try because(a, &why);
+    if (model.repo.len > 0 and vector.base_model.len > 0 and std.ascii.eqlIgnoreCase(glp.repoId(vector.base_model), glp.repoId(model.repo))) {
+        glp.checkPairedRevision(vector, model.revision, &why) catch return try because(a, &why);
+    }
     if (model.layers) |layers| {
         for (vector.layers) |l| {
             if (l.id >= layers) return try std.fmt.allocPrint(a, "--glp: the vector steers layer {d} of a model with {d} layers: its deepest layer is {d}", .{ l.id, layers, layers - 1 });
         }
     }
-    if (!std.mem.eql(u8, model_type, steer_type)) return try std.fmt.allocPrint(a, "--glp: {s} checkpoints are not steered: only Qwen3.8-27B takes a control vector", .{model_type});
     if (model.hidden) |hidden| if (hidden != steer_hidden) return "--glp: this checkpoint is not Qwen3.8-27B: only the 5120-wide one takes a control vector";
     if (!metal(backend)) return try std.fmt.allocPrint(a, "--glp: only the Metal engine steers: this server runs the {s} engine", .{backendName(backend)});
     if (alphaOf(v) == 0) return "--glp: Qwen3.8-27B takes a strength above 0; the zero that bypasses every edit is for DeepSeek-V4.1: pass --glp-alpha above 0";
     return null;
 }
 
-/// The checkpoint's hidden size, depth and provenance it came from, as the vector's own check needs them.
+/// Why a DeepSeek-V4.1 serve cannot take the vector: it takes a paired vector on the CUDA engine, as its config fits.
+fn pairedRefusal(a: std.mem.Allocator, backend: []const u8, v: Vec, vector: glp.Vector, model: Model) error{OutOfMemory}!?[]const u8 {
+    if (!cuda(backend)) {
+        return try std.fmt.allocPrint(a, "--glp: the {s} engine does not steer DeepSeek-V4.1: only the CUDA engine does", .{backendName(backend)});
+    }
+    const hidden = model.hidden orelse return no_dims;
+    const layers = model.layers orelse return no_dims;
+    if (model.copies) |copies| if (copies != hc_copies) {
+        return try std.fmt.allocPrint(a, "--glp: the vector is applied to {d} stream copies; this checkpoint carries {d}", .{ hc_copies, copies });
+    };
+    var why: glp.Why = .{};
+    glp.checkPairedModel(vector, hidden, layers, model.repo, &why) catch return try because(a, &why);
+    // The commit is compared only once the repo is known to be the vector's own.
+    if (model.repo.len > 0 and vector.base_model.len > 0) glp.checkPairedRevision(vector, model.revision, &why) catch return try because(a, &why);
+    glp.checkStrength(vector, alphaOf(v), &why) catch return try because(a, &why);
+    return null;
+}
+
+const no_dims = "--glp: the checkpoint's config.json gives no text hidden size and depth, so the vector cannot be checked against it";
+
+/// The checkpoint's hidden size, depth, stream copies, and the repo and commit it came from, for the vector's check.
 const Model = struct {
     /// The model's hidden size, when its config names one.
     hidden: ?usize = null,
@@ -174,13 +192,16 @@ const Model = struct {
     overflow: bool = false,
     /// The repo id the checkpoint came from ("Org/Name"), empty when it is not a cache snapshot.
     repo: []const u8 = "",
-    /// The snapshot revision the checkpoint came from, empty when it is not a cache snapshot.
+    /// The commit a cache snapshot is, empty when it is not one.
     revision: []const u8 = "",
 };
 
-fn modelOf(a: std.mem.Allocator, dir: []const u8) Model {
-    const src = cachedSource(a, dir);
-    var m: Model = .{ .repo = src.repo, .revision = src.revision };
+fn modelOf(a: std.mem.Allocator, dir: []const u8) error{OutOfMemory}!Model {
+    var m: Model = .{};
+    if (try glp.checkpoint.source(a, dir)) |source| {
+        m.repo = source.repo;
+        m.revision = source.revision;
+    }
     var problem: []const u8 = "";
     const bytes = (cfg.read(a, startupIo(), dir, &problem) catch null) orelse return m;
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{}) catch return m;
@@ -210,17 +231,10 @@ fn modelOf(a: std.mem.Allocator, dir: []const u8) Model {
     return m;
 }
 
-/// The repo id and revision a cached checkpoint came from; empty strings when not a cache snapshot.
-fn cachedSource(a: std.mem.Allocator, dir: []const u8) struct { repo: []const u8, revision: []const u8 } {
-    const at = std.mem.lastIndexOf(u8, dir, "models--") orelse return .{ .repo = "", .revision = "" };
-    const rest = dir[at + "models--".len ..];
-    const sep = std.mem.indexOf(u8, rest, "/snapshots/") orelse return .{ .repo = "", .revision = "" };
-    const owner = rest[0..sep];
-    const dash = std.mem.indexOf(u8, owner, "--") orelse return .{ .repo = "", .revision = "" };
-    const tail = rest[sep + "/snapshots/".len ..];
-    const rev = tail[0 .. std.mem.indexOfScalar(u8, tail, '/') orelse tail.len];
-    const repo = std.fmt.allocPrint(a, "{s}/{s}", .{ owner[0..dash], owner[dash + 2 ..] }) catch "";
-    return .{ .repo = repo, .revision = if (repo.len > 0) rev else "" };
+/// A positive integer a config holds, null when the key is absent or holds anything else.
+fn positive(value: ?std.json.Value) ?usize {
+    const v = value orelse return null;
+    return if (v == .integer and v.integer > 0) @intCast(v.integer) else null;
 }
 
 /// Gemma checkpoints are never steered.
@@ -230,7 +244,7 @@ fn isGemma(model_type: []const u8) bool {
 
 /// The backend that steers Qwen: the Metal engine.
 fn metal(backend: []const u8) bool {
-    if (!steers) return false;
+    if (builtin.os.tag != .macos) return false;
     return std.mem.eql(u8, backend, "auto") or std.mem.eql(u8, backend, "mlx");
 }
 
@@ -260,16 +274,36 @@ pub fn report(a: std.mem.Allocator, v: Vec) void {
     const vector = v.vector orelse return;
     const sha = std.fmt.bytesToHex(vector.sha256, .lower);
     const file_sha = std.fmt.bytesToHex(vector.file_sha256, .lower);
-    log.line("glp on: replies are steered by the control vector in \"{f}\" (file sha256: {s}; alpha: {d:.2}; layers: {d} ({s}); base: {s}; tensor digest: {s})", .{
-        std.zig.fmtString(v.path orelse ""),
-        file_sha[0..],
-        alphaOf(v),
-        vector.layers.len,
-        layerIds(a, vector.layers),
-        base(a, vector),
-        fmt(a, "{s} ({s})", .{ sha[0..12], if (vector.claims_digest) "verified" else "the file claims none" }),
-    });
-    if (vector.transferred) log.line("warning: this vector was derived at {f}, not at {f}: it is applied at the residual stream", .{ std.zig.fmtString(vector.derived_at), std.zig.fmtString(vector.hook_point) });
+    const digest = fmt(a, "{s} ({s})", .{ sha[0..12], if (vector.claims_digest) "verified" else "the file claims none" });
+    if (vector.isPaired()) {
+        const alpha = alphaOf(v);
+        const verdict = if (alpha == 0) "glp loaded but inactive: alpha 0 bypasses every edit and replies are unsteered" else "glp on: replies are steered";
+        log.line("{s} (add vector in \"{f}\"; hook: {s}; spec v{d}; file sha256: {s}; alpha: {d}; layers: {d} ({s}); base: {s}; tensor digest: {s})", .{
+            verdict,
+            std.zig.fmtString(v.path orelse ""),
+            vector.hook_point,
+            vector.spec_version,
+            file_sha[0..],
+            alpha,
+            vector.layers.len,
+            layerIds(a, vector.layers),
+            base(a, vector),
+            digest,
+        });
+    } else {
+        log.line("{s} the control vector in \"{f}\" (file sha256: {s}; alpha: {d:.2}; layers: {d} ({s}); base: {s}; tensor digest: {s})", .{
+            if (alphaOf(v) == 0) "glp loaded but inactive: alpha 0 bypasses every edit and replies are unsteered; it is" else "glp on: replies are steered by",
+            std.zig.fmtString(v.path orelse ""),
+            file_sha[0..],
+            alphaOf(v),
+            vector.layers.len,
+            layerIds(a, vector.layers),
+            base(a, vector),
+            digest,
+        });
+    }
+    const applied = appliedSite(vector.hook_point);
+    if (vector.transferred) log.line("warning: this vector was derived at {f}, not at {f}: it is applied at {s}", .{ std.zig.fmtString(vector.derived_at), std.zig.fmtString(vector.hook_point), applied });
 }
 
 /// The site the lane applies the vector at, as the operator reads it: the file's hook, or the residual stream's name.

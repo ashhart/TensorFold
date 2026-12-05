@@ -54,8 +54,6 @@ pub const Vector = struct {
     width: usize,
     layers: []const Layer,
     sha256: [32]u8,
-    /// Whether the file's own content digest key was parsed and checked against its tensors.
-    claims_digest: bool,
     /// The SHA-256 of the file's exact bytes, as the reader was handed them.
     file_sha256: [32]u8,
     transferred: bool,
@@ -63,7 +61,7 @@ pub const Vector = struct {
     /// glp.spec_version as the file declares it: 1 is a residual vector (Qwen), 3 the DeepSeek paired fold's.
     spec_version: u32 = 1,
     /// Whether the file claims a content digest, which the reader then checked against the vectors.
-    digest_claimed: bool = false,
+    claims_digest: bool = false,
     validation: ?[]const u8 = null, // glp.validation: the suites the shipped strength passed
 
     /// The direction for layer `id`, or null when the vector does not steer it; the layers ascend by id as read.
@@ -174,25 +172,25 @@ fn readResidual(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, versio
         if (!std.mem.eql(u8, mode, add_mode)) return refuse(why, "the file's mode is not one this reader applies; it applies add vectors only", .{});
     }
 
-    // Absent is the only pass to the unversioned path: a present value that is not an integer is refused below.
-    if (file.find("glp.spec_version") != null) {
-        const version = file.num("glp.spec_version") orelse return refuse(why, "glp.spec_version is not an unsigned integer", .{});
-        if (version != 1) return refuse(why, "glp.spec_version {d}; this reader implements version 1", .{version});
+    if (version) |v| {
+        if (v != residual_version) {
+            return refuse(why, "glp.spec_version {d}; this reader implements version {d} (a residual vector) and {d} (the DeepSeek paired fold)", .{ v, residual_version, paired_version });
+        }
     } else if (glp_keys > 0) {
         return refuse(why, "the file carries glp keys but no glp.spec_version", .{});
     }
     for ([_][]const u8{ "glp.dir_scales", "glp.layer_scales" }) |k| {
         if (file.find(k) != null) return refuse(why, "the file carries {s}: per-direction and per-layer scales are not implemented", .{k});
     }
-
     if (glp_keys > 0) {
         const rank = file.num("glp.rank") orelse value: {
             if (file.find("glp.rank") != null) return refuse(why, "glp.rank is not an integer", .{});
             break :value 1;
         };
         if (rank != 1) return refuse(why, "glp.rank {d}; this reader implements rank 1", .{rank});
-        const site = try strictText(file, "glp.hook_point", why) orelse return refuse(why, "the file names no glp.hook_point", .{});
-        if (!std.mem.eql(u8, site, residual_site)) return refuse(why, "the file's hook point is {s}; this reader applies at {s}", .{ site, residual_site });
+        const site = try paired.text(file, "glp.hook_point", why) orelse return refuse(why, "the file names no glp.hook_point", .{});
+        if (std.mem.eql(u8, site, paired_site)) return refuse(why, "the file's hook point is {s}, a DeepSeek paired site that needs glp.spec_version {d}; version 1 applies at {s} or {s}", .{ site, paired_version, residual_site, ffn_site });
+        if (!std.mem.eql(u8, site, residual_site) and !std.mem.eql(u8, site, ffn_site)) return refuse(why, "the file's hook point is {s}; this reader applies at {s} or {s}", .{ site, residual_site, ffn_site });
     }
 
     var layers: std.ArrayList(Layer) = .empty;
@@ -219,7 +217,7 @@ fn readResidual(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, versio
         if (l.id == layers.items[i - 1].id) return refuse(why, "the file holds two directions for layer {d}", .{l.id});
     }
 
-    if (try strictText(file, "glp.layer_ids_zero_based", why)) |list| {
+    if (try paired.text(file, "glp.layer_ids_zero_based", why)) |list| {
         var it = std.mem.splitScalar(u8, list, ',');
         var i: usize = 0;
         while (it.next()) |part| {
@@ -236,10 +234,9 @@ fn readResidual(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, versio
         for (l.dir) |v| if (!std.math.isFinite(v)) return refuse(why, "layer {d}'s direction holds a value that is not finite", .{l.id});
     }
 
-    // The digest a file reports as verified is the one its parsed key holds, never a string that merely reads like it.
     var sha: [32]u8 = undefined;
-    var claims_digest = false;
-    if (file.str("glp.content_sha256")) |claimed| {
+    const claimed_sha = try paired.text(file, "glp.content_sha256", why);
+    if (claimed_sha) |claimed| {
         const all = digest(file, false) orelse return refuse(why, "the file's tensors point past its end", .{});
         const dirs = digest(file, true) orelse return refuse(why, "the file's tensors point past its end", .{});
         // The file may claim the digest over every tensor or over the directions alone; the match decides.
@@ -252,24 +249,16 @@ fn readResidual(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, versio
         } else {
             return refuse(why, "the file's content digest does not match its vectors", .{});
         }
-        claims_digest = true;
-    } else {
-        if (file.find("glp.content_sha256") != null) return refuse(why, "glp.content_sha256 is not text", .{});
-        sha = digest(file, true) orelse std.mem.zeroes([32]u8);
-    }
-
-    const hook = try strictText(file, "glp.hook_point", why) orelse residual_site;
-    const derived = try strictText(file, "glp.derived_at", why) orelse hook;
-    const base_model_key = try strictText(file, "glp.base_model", why);
-    const base_repo_url = try strictText(file, "general.base_model.0.repo_url", why);
-    const base_revision = try strictText(file, "glp.base_revision", why);
-
+    } else sha = digest(file, true) orelse std.mem.zeroes([32]u8);
+    const base = try paired.baseOf(a, file, why);
+    const hook = try paired.text(file, "glp.hook_point", why) orelse residual_site;
+    const derived = try paired.text(file, "glp.derived_at", why) orelse hook;
     var file_sha256: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &file_sha256, .{});
     return .{
         .file_sha256 = file_sha256,
         .spec_version = residual_version,
-        .digest_claimed = claimed_sha != null,
+        .claims_digest = claimed_sha != null,
         .alpha = if (file.find("glp.alpha_default")) |v| switch (v) {
             .f32v => |x| x,
             .f64v => |x| @floatCast(x),
@@ -277,14 +266,13 @@ fn readResidual(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, versio
         } else 1.0,
         .hook_point = hook,
         .derived_at = derived,
-        .base_model = base_model_key orelse base_repo_url orelse "",
-        .base_revision = base_revision orelse "",
+        .base_model = base.repo,
+        .base_revision = base.revision,
         .method = file.str("glp.method") orelse "",
         .contrast = file.str("glp.contrast") orelse "",
         .width = width,
         .layers = layers.items,
         .sha256 = sha,
-        .claims_digest = claims_digest,
         .transferred = !std.mem.eql(u8, derived, hook),
         .validation = file.str("glp.validation"),
         .publication = .{
@@ -309,40 +297,6 @@ pub fn checkModel(v: Vector, hidden: usize, site: []const u8, base_model: []cons
     if (v.width != hidden) return refuse(why, "the vector's directions are {d} wide; the model is {d}", .{ v.width, hidden });
     if (base_model.len > 0 and v.base_model.len > 0 and !sameModel(v.base_model, base_model)) {
         return refuse(why, "the vector is for {s}; the model is {s}", .{ v.base_model, base_model });
-    }
-}
-
-/// The text a key holds, null when the key is absent; a present non-string value is refused, not skipped.
-fn strictText(file: gguf.File, key: []const u8, why: *Why) Error!?[]const u8 {
-    const v = file.find(key) orelse return null;
-    return switch (v) {
-        .string => |s| s,
-        else => return refuse(why, "{s} is not text", .{key}),
-    };
-}
-
-/// The hub's URL prefix: a base model named by URL names the repo that follows it.
-pub const hub_prefix = "https://huggingface.co/";
-
-/// A repo id, whether the file names the model as an id or as the hub's URL for it.
-pub fn repoId(name: []const u8) []const u8 {
-    return if (std.mem.startsWith(u8, name, hub_prefix)) name[hub_prefix.len..] else name;
-}
-
-const short_commit = 7;
-
-fn revisionMatches(a: []const u8, b: []const u8) bool {
-    if (std.ascii.eqlIgnoreCase(a, b)) return true;
-    if (@min(a.len, b.len) < short_commit) return false;
-    return std.ascii.startsWithIgnoreCase(a, b) or std.ascii.startsWithIgnoreCase(b, a);
-}
-
-/// Reject a snapshot revision mismatch when both vector and served model name the same cached repository.
-pub fn checkRevision(v: Vector, base_model: []const u8, revision: []const u8, why: *Why) Error!void {
-    if (base_model.len == 0 or v.base_model.len == 0 or v.base_revision.len == 0 or revision.len == 0) return;
-    if (!std.ascii.eqlIgnoreCase(repoId(v.base_model), repoId(base_model))) return;
-    if (!revisionMatches(v.base_revision, revision)) {
-        return refuse(why, "the vector is for revision {f}; the model is revision {f}", .{ std.zig.fmtString(v.base_revision), std.zig.fmtString(revision) });
     }
 }
 
@@ -472,23 +426,9 @@ fn parseContainer(a: std.mem.Allocator, bytes: []const u8, why: *Why) Error!gguf
     var problem: gguf.Problem = .{};
     const file = gguf.parse(a, bytes, &problem) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
-        // A cursor that runs out of bytes names no rule: say so rather than print an empty reason.
-        if (problem.text().len == 0) problem.set("the file ends before its metadata is complete", .{});
         return refuse(why, "{s}", .{problem.text()});
     };
     return file;
-}
-
-/// The checkpoint a vector names, escaped, with its revision when it names one; never raw log text.
-pub fn baseLine(v: Vector, buf: []u8) []const u8 {
-    var w: std.Io.Writer = .fixed(buf);
-    if (v.base_model.len == 0) {
-        w.writeAll("an unnamed checkpoint") catch {};
-    } else {
-        w.print("{f}", .{std.zig.fmtString(v.base_model)}) catch {};
-        if (v.base_revision.len > 0) w.print(" @ {f}", .{std.zig.fmtString(v.base_revision)}) catch {};
-    }
-    return buf[0..w.end];
 }
 
 /// What a producer writes: the vector's fields and one direction per layer.
@@ -650,10 +590,10 @@ pub fn writeVector(a: std.mem.Allocator, v: Vector) Error![]u8 {
 }
 
 test {
-    _ = @import("glp_container_test.zig");
     _ = @import("glp_test.zig");
     _ = @import("glp_publication_test.zig");
     _ = @import("glp_paired_test.zig");
     _ = @import("glp_paired_api_test.zig");
     _ = @import("glp_checkpoint.zig");
+    _ = @import("glp_container_test.zig");
 }

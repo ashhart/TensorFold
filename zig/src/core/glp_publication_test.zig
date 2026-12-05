@@ -168,16 +168,16 @@ test "valid string revision still rejects a mismatched snapshot revision" {
     defer a.free(dir);
     const layers = [_]glp.Layer{.{ .id = 10, .dir = dir }};
     const bytes = try glp.write(a, .{
-        .base_model = "Qwen/Qwen3.8-27B",
-        .base_revision = "22d8d538154e0e5b6f8dcb1fcc74a60a0798104c",
+        .base_model = "thinkingmachines/Inkling-2-Mini",
+        .base_revision = "ed40e7da625f594fc9c4990f5f66be24873c22d7",
         .layers = &layers,
     });
     defer a.free(bytes);
     var read = try t.readOk(bytes);
     defer read.deinit();
     var why: glp.Why = .{};
-    try glp.checkRevision(read.vector, "Qwen/Qwen3.8-27B", "22d8d538154e", &why);
-    try std.testing.expectError(error.BadGlpVector, glp.checkRevision(read.vector, "Qwen/Qwen3.8-27B", "0000000000000000000000000000000000000000", &why));
+    try glp.checkPairedRevision(read.vector, "ed40e7da625f", &why);
+    try std.testing.expectError(error.BadGlpVector, glp.checkPairedRevision(read.vector, "0000000000000000000000000000000000000000", &why));
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "revision") != null);
 }
 

@@ -1,19 +1,16 @@
 # Control vectors
 
-A control vector changes activations at inference time, without changing checkpoint
-weights. Steering is disabled unless the server starts with `--glp`. No trained
-vector file is distributed here, and useful steering or preserved capability is
-not established by a successful load.
+A control vector steers a model's residual stream at inference time. It is a
+direction per layer: at the output of a block, the direction, scaled by the
+strength, is added to the residual stream as a bias. Nothing is written to the
+checkpoint. Steering is disabled unless the server starts with `--glp`.
 
-Three additive-only sites are distinct: Qwen3.8-27B on Metal uses the legacy
-post-block residual hook (`residual_stream_post_layer`); Inkling 2 Mini on Metal
-uses the FFN/MoE write before the residual mix (`ffn_out_pre_residual`) at each
-decoder visit, the site a looped model's visit output is folded at by the next
-visit; the experimental standalone DeepSeek-V4.1 EXL3 CUDA pair uses the GLP v3
-paired fold/writer hook described below. Native Zig reads the container and serves requests; Metal/CUDA kernels
-apply the edits.
+TensorFold reads these vectors on Metal for Qwen3.8-27B. The container, the
+kernel and the serve surface are all native Zig. The engine ships the mechanism
+only: a vector file is supplied by the operator, and the repository carries no
+derived direction files.
 
-## Qwen3.8-27B on Metal
+## Serving one
 
 ```
 tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --glp vector.gguf --glp-alpha 1.0
@@ -65,14 +62,14 @@ whose mode is missing is an `add` file, as the format specifies, so a llama.cpp
 control vector works as it stands. A file that names another mode is refused,
 `project` included, and is never read as an `add` file.
 
-## What the Qwen Metal path refuses
+## What the server refuses
 
 The reader fails closed rather than guessing.
 
 | Refused | Why |
 | --- | --- |
 | `glp.mode` (or `dspark.mode`) is anything but `add` | Only add vectors are applied. A file that names `project` is refused by name, not coerced to `add`. |
-| `glp.hook_point` is not the site this family applies at (`residual_stream_post_layer` for Qwen3.8-27B, `ffn_out_pre_residual` for Inkling 2 Mini) | The vector was derived at another site. |
+| `glp.hook_point` is not `residual_stream_post_layer` | The vector was derived at another site. |
 | `glp.rank` is not the integer 1 | The reader implements rank 1. |
 | `glp.spec_version` is not 1 | The reader implements version 1. |
 | `glp.alpha_default` is not a floating-point value | A malformed strength is not silently replaced with 1. |
@@ -86,8 +83,8 @@ The reader fails closed rather than guessing.
 | The width does not match the checkpoint | The vector is for another model. |
 | The base model does not match | The vector was derived from another checkpoint. The names are compared without their owners, because a checkpoint is often a quantization of another repo's model under a new name. |
 | A Gemma checkpoint | A Gemma is never steered. |
-| A CUDA or ROCm backend | Qwen steering is Metal-only. The DeepSeek CUDA exception below is a different site and engine. |
-| Any other model family | This residual hook applies only to Qwen3.8-27B. |
+| A CUDA or ROCm backend | Only the Metal engine steers. |
+| Any other model family | Only Qwen3.8-27B takes a control vector. |
 
 A file whose `glp.derived_at` differs from its `glp.hook_point` is a warning,
 not a refusal: the vector is applied at the residual stream either way.
@@ -131,7 +128,7 @@ kernel's own fp32 arithmetic is checked against. The GPU half of that contract
 (`zig/tests/contract/metal_qwen27_steer.zig`) needs a Mac and has to be run
 there; this page carries no timing or output measurement for it.
 
-## The Qwen legacy file
+## The file
 
 The container is GGUF v3, read by `zig/src/core/glp_container.zig`, the GLP
 reader for the subset a vector needs. The metadata follows the GLP standard:
@@ -141,7 +138,7 @@ reader for the subset a vector needs. The metadata follows the GLP standard:
 | `glp.spec_version` | 1. |
 | `glp.mode` | `add`, or absent. |
 | `glp.rank` | 1. |
-| `glp.hook_point` | `residual_stream_post_layer` for Qwen3.8-27B, `ffn_out_pre_residual` for Inkling 2 Mini. |
+| `glp.hook_point` | `residual_stream_post_layer`. |
 | `glp.derived_at` | The site the direction was captured at. It is a site, not a time: the format's own validator refuses a value that is not a hook name, and a file whose `derived_at` differs from its `hook_point` is a transferred vector, which is warned about. |
 | `glp.created` | The day the file was written. |
 | `glp.alpha_default` | The strength the file applies with by default. |
