@@ -87,6 +87,11 @@ pub fn fits(p: *anyopaque, prompt: u32, max_tokens: u32) bool {
     return o.admission.fits(prompt, max_tokens) and o.backend.admits(prompt, max_tokens);
 }
 
+pub fn requestedLanes(count: u32, fixed: bool) error{Inkling2TooManyStreams}!u32 {
+    if (fixed and count > engine.max_slots) return error.Inkling2TooManyStreams;
+    return @min(count, engine.max_slots);
+}
+
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     if (kernels != null) return error.Inkling2CapturedKernels;
     if (o.segments != 1 or o.tp != 1 or o.rank != 0) return error.Inkling2LoopOneRankOnly;

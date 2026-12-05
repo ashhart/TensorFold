@@ -205,3 +205,12 @@ test "CUDA cache default uses the declared request ledger windows and scratch" {
     try std.testing.expectEqual(@as(u64, 42 * GiB), actual.streams);
     try std.testing.expectEqual(@as(u64, 22 * GiB), budget.hostCacheBudget(null, 96 * GiB, actual.room, actual.streams, true));
 }
+
+test "CUDA lifecycle: every admission mode receives the adapter's true slot cap" {
+    inline for (.{ @import("dory").native, @import("hy4_flash_fp8").native, @import("inkling2").native }, .{ 8, 32, 16 }) |F, limit| {
+        const request = try admissionRequest(F, .{ .dir = "", .model_type = F.model_type, .lanes = 64 });
+        try std.testing.expectEqual(@as(u32, limit), request.lanes);
+        const explicit = try admissionRequest(F, .{ .dir = "", .model_type = F.model_type, .lanes = limit, .lanes_fixed = true });
+        try std.testing.expectEqual(@as(u32, limit), explicit.lanes);
+    }
+}
