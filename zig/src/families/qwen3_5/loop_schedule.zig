@@ -9,6 +9,7 @@ pub const Step = struct {
     inside: bool = false,
     enter: bool = false,
     leave: bool = false,
+    pass: usize = 0,
 };
 
 pub const Schedule = struct {
@@ -21,9 +22,9 @@ pub const Schedule = struct {
         return s.steps[0..s.len];
     }
 
-    fn add(s: *Schedule, linear: []const bool, layer: usize, mhc: ?config.Mhc) error{ScheduleTooLarge}!void {
+    fn add(s: *Schedule, linear: []const bool, layer: usize, mhc: ?config.Mhc, pass: usize) error{ScheduleTooLarge}!void {
         if (s.len == max_steps) return error.ScheduleTooLarge;
-        var step: Step = .{ .layer = layer };
+        var step: Step = .{ .layer = layer, .pass = pass };
         if (linear[layer]) {
             step.delta = s.deltas;
             s.deltas += 1;
@@ -45,10 +46,10 @@ pub fn build(linear: []const bool, loop: ?config.Config) error{ ScheduleTooLarge
     var s: Schedule = .{};
     if (loop) |c| {
         if (c.start >= c.end or c.end > linear.len or c.count == 0) return error.BadLoopConfig;
-        for (0..c.start) |i| try s.add(linear, i, c.mhc);
-        for (0..c.count) |_| for (c.start..c.end) |i| try s.add(linear, i, c.mhc);
-        for (c.end..linear.len) |i| try s.add(linear, i, c.mhc);
-    } else for (0..linear.len) |i| try s.add(linear, i, null);
+        for (0..c.start) |i| try s.add(linear, i, c.mhc, 0);
+        for (0..c.count) |p| for (c.start..c.end) |i| try s.add(linear, i, c.mhc, p);
+        for (c.end..linear.len) |i| try s.add(linear, i, c.mhc, 0);
+    } else for (0..linear.len) |i| try s.add(linear, i, null, 0);
     return s;
 }
 
