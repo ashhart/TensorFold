@@ -150,8 +150,10 @@ pub fn run(gpu: check.Gpu) !void {
             const ctl = try r.back(u16, act[1], pairs * width);
             if (!std.mem.eql(u16, ctl, act0)) control_differs = true;
         }
-        // FP64: every routed pair's down output within the decode form's own bound (bf16 activations, fp32 down)
-        if (rows <= 300) for (0..rows) |row| for (0..slots) |slot| {
+        // FP64 within the decode form's own bound: every row through 300, every 64th of the 2048/3072/8192 chunks
+        const step: usize = if (rows <= 300) 1 else 64;
+        for (0..(rows + step - 1) / step) |sample| for (0..slots) |slot| {
+            const row = sample * step;
             const e: usize = @intCast(picks[row * slots + slot]);
             if (e == experts) continue;
             var activation: [width]f64 = undefined;
@@ -187,5 +189,5 @@ pub fn run(gpu: check.Gpu) !void {
         };
     }
     try check.expect(control_differs, "control: the scaled-code prompt tile parts from the decode form's bytes (the equality check is sensitive)", .{});
-    r.report("NVFP4 FACT64/FACT128 tiles: gate-up and fp32 down bit-equal to decode at tails and chunks 2048/3072/8192, hot/cold and empty experts; FP64-bounded through 300 rows; controls red");
+    r.report("NVFP4 FACT64/FACT128 tiles: gate-up and fp32 down bit-equal to decode at tails and chunks 2048/3072/8192, hot/cold and empty experts; FP64-bounded through 300 rows and every 64th row of the larger chunks; controls red");
 }
