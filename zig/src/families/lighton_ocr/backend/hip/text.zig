@@ -132,10 +132,10 @@ pub const Text = struct {
     x: Scratch,
     logits: u64,
 
-    pub fn init(gpa: Allocator, r: *const hip.Runtime, s: hip.Stream, layout: *const weights.Layout, weight_base: u64, context: usize, slots: usize, shared: *const hip.Launcher) !Text {
+    pub fn init(gpa: Allocator, r: *const hip.Runtime, s: hip.Stream, layout: *const weights.Layout, weight_base: u64, embedding_address: u64, context: usize, slots: usize, shared: *const hip.Launcher) !Text {
         const c = layout.c;
         const x = try Scratch.init(c, context);
-        if (r != s.r or slots == 0 or slots > max_rows or layout.text.len != c.layers or weight_base == 0 or
+        if (r != s.r or slots == 0 or slots > max_rows or layout.text.len != c.layers or weight_base == 0 or embedding_address == 0 or
             weight_base % 16 != 0) return error.TextShape;
         const layers = try gpa.dupe(weights.TextLayer, layout.text);
         errdefer gpa.free(layers);
@@ -146,7 +146,7 @@ pub const Text = struct {
         var arena = try Buffer.alloc(r, x.bytes);
         errdefer arena.free();
         var staged = try hip.HostBuffer.alloc(r, hostBytes());
-        errdefer staged.free();
+        errdefer staged.freeOrExit();
         var copied: hip.abi.Event = null;
         try hip.runtime.check(r.api.hipEventCreateWithFlags(&copied, hip.abi.event_disable_timing));
         if (copied == null) return error.Invalid;
@@ -154,13 +154,13 @@ pub const Text = struct {
         var inv: [64]f32 = undefined;
         inverseFrequencies(&inv, @floatCast(c.theta));
         try arena.upload(x.inv, std.mem.asBytes(&inv));
-        return .{ .gpa = gpa, .r = r, .s = s, .c = c, .context = context, .slots = slots, .shared = shared, .point = point, .layers = layers, .weight_base = weight_base, .embedding = try weightAddress(weight_base, layout.embedding), .final_norm = layout.final_norm, .kv = kv, .arena = arena, .staged = staged, .copied = copied, .x = x, .logits = arena.base() + x.logits };
+        return .{ .gpa = gpa, .r = r, .s = s, .c = c, .context = context, .slots = slots, .shared = shared, .point = point, .layers = layers, .weight_base = weight_base, .embedding = embedding_address, .final_norm = layout.final_norm, .kv = kv, .arena = arena, .staged = staged, .copied = copied, .x = x, .logits = arena.base() + x.logits };
     }
 
     pub fn deinit(t: *Text) void {
         t.s.synchronize() catch @panic("LightOnOCR HIP decoder work did not drain before release");
         _ = t.r.api.hipEventDestroy(t.copied);
-        t.staged.free();
+        t.staged.freeOrExit();
         t.arena.free();
         t.kv.free();
         t.point.unload();

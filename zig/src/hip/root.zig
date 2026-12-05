@@ -64,6 +64,7 @@ pub const Votes = vote.Votes;
 pub const loopback = @import("comm/loopback.zig");
 
 test {
+    _ = memory;
     _ = blas;
     _ = blas_fixed;
     _ = convolution;

@@ -62,19 +62,26 @@ pub const Drawer = struct {
         return rows * (8 + max_candidates * 6);
     }
 
+    /// Pinned bytes a drawer of rows and vocabulary holds while serving.
+    pub fn hostBytes(rows: usize, vocab: usize) !usize {
+        const scratch = try std.math.mul(usize, rows, 8 + max_candidates * 6);
+        const row = try std.math.mul(usize, vocab, 2);
+        return std.math.add(usize, scratch, row);
+    }
+
     pub fn init(gpa: std.mem.Allocator, d: *const hip.Runtime, dtype: sample.Dtype, vocab: usize, rows: usize) !Drawer {
         const bytes = deviceBytes(rows);
         var host = try hip.HostBuffer.alloc(d, bytes);
-        errdefer host.free();
+        errdefer host.freeOrExit();
         var dev = try hip.DeviceBuffer.alloc(d, bytes);
         errdefer dev.free();
         return .{ .gpa = gpa, .d = d, .dtype = dtype, .vocab = vocab, .rows = rows, .host = host, .dev = dev, .row = try hip.HostBuffer.alloc(d, vocab * 2) };
     }
 
     pub fn deinit(w: *Drawer) void {
-        w.row.free();
+        w.row.freeOrExit();
         w.dev.free();
-        w.host.free();
+        w.host.freeOrExit();
     }
 
     /// Row r's offsets into the scratch of `stride` candidates a row, as byte counts: ks, argmax, ids, values.
@@ -212,4 +219,9 @@ test "repetition keeps FP32 ranking and counts prompt tokens once, OpenAI penalt
     try std.testing.expectEqual(@as(f32, 2), values[3]);
     try std.testing.expectEqual(@as(u32, 1), try sample.drawWide(std.testing.allocator, values[0..2], null, 0));
     try std.testing.expectError(error.BadHistoryToken, process(std.testing.allocator, &values, .{ .sampling = null, .position = 0, .repetition = 1.1, .history = &.{4} }));
+}
+
+test "drawer pinned-host plan counts candidate scratch and one logits row" {
+    try std.testing.expectEqual(@as(usize, 698112), try Drawer.hostBytes(128, 151936));
+    try std.testing.expectError(error.Overflow, Drawer.hostBytes(std.math.maxInt(usize), 1));
 }

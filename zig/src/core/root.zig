@@ -81,6 +81,7 @@ pub const qk_ref = @import("qk_ref.zig");
 pub const moe_ref = @import("moe_ref.zig");
 pub const dense_ref = @import("dense_ref.zig");
 pub const explain = @import("explain.zig");
+pub const host_memory = @import("host_memory.zig");
 
 pub const checkpoint_weights = @import("checkpoint_weights.zig");
 pub const tfq6_format = @import("tfq3_format").tfq6;
@@ -91,6 +92,7 @@ pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");
 
 test {
+    _ = host_memory;
     _ = sparse_index;
     _ = sparse_topology;
     _ = nvfp4_store;
