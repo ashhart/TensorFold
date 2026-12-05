@@ -242,27 +242,24 @@ pub fn Ops(comptime G: type) type {
             try o.note(layer, "ple", "residual", h);
             return h;
         }
+        /// One window's rows into `embedding`; the GPU's ple_readahead (TF_PLE_READAHEAD) advises their pages first.
         fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
             const c = o.model.c;
-            const heads = (c.ngram - 1) * c.ngram_heads;
-            const width = c.ple_dim / heads;
-            const ids = try o.host.alloc(usize, heads);
-            defer o.host.free(ids);
-            const tail = try o.host.alloc(u32, c.ngram - 1);
-            defer o.host.free(tail);
-            @memset(tail, @intCast(c.ple_eos));
-            const kept = @min(tail.len, history.len);
-            @memcpy(tail[tail.len - kept ..], history[history.len - kept ..]);
-            const row = try o.host.alloc(u16, width);
-            defer o.host.free(row);
-            for (tokens, 0..) |token, r| {
-                try w.policy.step(tail, token, ids);
-                for (ids, 0..) |id, j| {
-                    try o.model.weights.lookup(w.table, id, row, o.problem);
-                    try o.scratch.backend.write(embedding.buffer, embedding.offset + ((r + offset) * c.ple_dim + j * width) * 2, std.mem.sliceAsBytes(row));
-                }
-            }
+            const width = c.ple_dim / ((c.ngram - 1) * c.ngram_heads);
+            const sink: Staged = .{ .o = o, .embedding = embedding, .offset = offset, .width = width };
+            const ahead = @hasField(G, "ple_readahead") and o.gpu.ple_readahead;
+            try @import("ple_rows.zig").stage(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
         }
+        const Staged = struct {
+            o: *Self,
+            embedding: Tensor,
+            offset: usize,
+            width: usize,
+            pub fn put(s: Staged, r: usize, j: usize, row: []const u16) !void {
+                const to = s.embedding.offset + ((r + s.offset) * s.o.model.c.ple_dim + j * s.width) * 2;
+                try s.o.scratch.backend.write(s.embedding.buffer, to, std.mem.sliceAsBytes(row));
+            }
+        };
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
             const y = try o.project(o.model.head, x);

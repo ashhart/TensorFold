@@ -727,6 +727,7 @@ reports the setting's own value, does not count as logging.
 | `TF_NEMOTRON_WORLD` | release, tool, test | other |
 | `TF_NO_TREES` | release, tool, test | other |
 | `TF_NVFP4_DECODE_WARPS` | release, tool, test | other |
+| `TF_PLE_READAHEAD` | release, tool, test | other |
 | `TF_POLICY` | tool, test | other |
 | `TF_PROMPT_INTERMEDIATE` | release, tool, test | other |
 | `TF_PROMPT_ROWS` | release, tool, test | other |

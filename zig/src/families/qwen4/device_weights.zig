@@ -13,6 +13,23 @@ pub fn centeredNorm(name: []const u8) bool {
     return false;
 }
 
+/// The shard of a packed table holding row `id`; `first` is shard_0, whose row count every shard shares.
+pub fn packedShard(first: st.Tensor, id: usize, len: usize, parts: usize) !usize {
+    if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] != len) return error.Qwen4MoeTableShardShape;
+    const shard_id = id / first.shape[0];
+    if (shard_id >= parts) return error.Qwen4LookupShape;
+    return shard_id;
+}
+
+/// Row `id`'s stored bytes in `part`, the shard `packedShard` named for it.
+pub fn shardRow(first: st.Tensor, part: st.Tensor, id: usize, len: usize) ![]const u8 {
+    if (part.rank != 2 or part.shape[0] != first.shape[0] or part.shape[1] != len) return error.Qwen4MoeTableShardShape;
+    const width = try std.math.mul(usize, len, part.dtype.size());
+    const start = try std.math.mul(usize, id % first.shape[0], width);
+    if (start > part.bytes.len or width > part.bytes.len - start) return error.Qwen4MoeTableShardShape;
+    return part.bytes[start..][0..width];
+}
+
 /// B.upload finishes its host copy before returning. The owner drains all inference work before releasing buffers.
 pub fn Placed(comptime B: type) type {
     return struct {
@@ -133,20 +150,38 @@ pub fn Placed(comptime B: type) type {
             _ = try wo.validate(p);
             try self.matrices.put(mem, try mem.dupe(u8, name), .{ .weight = weight, .scales = scale, .biases = biases, .params = p });
         }
+        fn packedTable(self: *Self, name: []const u8) bool {
+            return self.c.experts > 0 and std.mem.endsWith(u8, name, ".ngram_embedding");
+        }
+        /// Row `id` of a packed table: its shard and the row's stored bytes there.
+        fn packedRow(self: *Self, name: []const u8, id: usize, len: usize) !struct { part: st.Tensor, row: []const u8 } {
+            const first = try self.tensor(name, "shard_0.weight");
+            const shard_id = try packedShard(first, id, len, self.c.ngram_parts);
+            var buf: [96]u8 = undefined;
+            const part = try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{shard_id}));
+            return .{ .part = part, .row = try shardRow(first, part, id, len) };
+        }
+        /// The stored bytes `lookup` reads for row `id` where they are one range (packed shards, BF16, FP8); else null.
+        pub fn rowBytes(self: *Self, name: []const u8, id: usize, len: usize, problem: *cfg.Problem) !?[]const u8 {
+            if (self.packedTable(name)) return (try self.packedRow(name, id, len)).row;
+            const w = try self.tensor(name, "weight");
+            if (w.rank != 2 or id >= w.shape[0] or w.shape[1] != len) return null;
+            const size: usize = switch ((try self.c.quant.of(name, problem)).format) {
+                .bf16 => 2,
+                .fp8 => 1,
+                else => return null,
+            };
+            const width = try std.math.mul(usize, len, size);
+            const start = try std.math.mul(usize, id, width);
+            if (start > w.bytes.len or width > w.bytes.len - start) return null;
+            return w.bytes[start..][0..width];
+        }
         /// The checkpoint's row is a lookup, not a projection: only the selected row is decoded and staged.
         pub fn lookup(self: *Self, name: []const u8, id: usize, out: []u16, problem: *cfg.Problem) !void {
-            if (self.c.experts > 0 and std.mem.endsWith(u8, name, ".ngram_embedding")) {
-                const first = try self.tensor(name, "shard_0.weight");
-                if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
-                const shard_id = id / first.shape[0];
-                if (shard_id >= self.c.ngram_parts) return error.Qwen4LookupShape;
-                var buf: [96]u8 = undefined;
-                const part = try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{shard_id}));
-                if (part.rank != 2 or part.shape[0] != first.shape[0] or part.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
-                const width = try std.math.mul(usize, out.len, part.dtype.size());
-                const start = try std.math.mul(usize, id % first.shape[0], width);
-                if (start > part.bytes.len or width > part.bytes.len - start) return error.Qwen4MoeTableShardShape;
-                const row = part.bytes[start..][0..width];
+            if (self.packedTable(name)) {
+                const at = try self.packedRow(name, id, out.len);
+                const part = at.part;
+                const row = at.row;
                 if (self.reader.stats.packed_ple == .bf16) {
                     if (part.dtype != .bf16) return error.Qwen4MoeTableShardShape;
                     for (out, 0..) |*v, i| v.* = std.mem.readInt(u16, row[i * 2 ..][0..2], .little);
