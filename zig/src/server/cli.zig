@@ -466,7 +466,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .learn_min_free_gib = args.learn_min_free_gib,
         .learn_conversations = savedConversations(args),
         .learn_daily_gib = args.learn_daily_gib,
-        .learn_max_age_s = @intFromFloat(@round(args.spill_max_age_days * 86400)),
+        .learn_max_age_s = if (args.spill_max_age_days == 0) 0 else @max(1, @as(u64, @intFromFloat(@round(args.spill_max_age_days * 86400)))),
         .spill = if (!spills(args)) .off else if (args.learn) .finish else .evicted,
         .slide = args.slide,
         .slide_forget = args.slide and args.slide_forget,
