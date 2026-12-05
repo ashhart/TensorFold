@@ -11,6 +11,8 @@ export fn qwen4CudaProjectionLoad(out: *cu.Kernels, driver: *const cuda.Driver, 
 }
 export fn qwen4CudaProjectionRun(k: *cu.Kernels, stream: *const cuda.Stream, p: *const wo.Params, views: *const [5]cu.View) bool {
     k.testEncode(stream.*, p.*, views[0], views[1], views[2], views[3], views[4], .production, 0) catch return false;
+    k.testEncodeFast(stream.*, p.*, views[0], views[1], views[2], views[3], views[4], .production, 0) catch return false;
+    k.encodeArgmax(stream.*, p.*, views[0], views[1], views[2], views[4]) catch return false;
     return true;
 }
 export fn qwen4CudaProjectionClose(k: *cu.Kernels, stream: *const cuda.Stream) bool {
@@ -18,13 +20,15 @@ export fn qwen4CudaProjectionClose(k: *cu.Kernels, stream: *const cuda.Stream) b
     return true;
 }
 export fn qwen4MetalProjectionLoad(out: *mt.Kernels, device: *const metal.Device) bool {
-    const source = mt.source(std.heap.page_allocator, @embedFile("kernels/metal/core/weight_only.h"), @embedFile("kernels/metal/core/weight_only.metal"), true) catch return false;
+    const source = mt.source(std.heap.page_allocator, @embedFile("kernels/metal/core/weight_only.h"), (@embedFile("kernels/metal/core/weight_only.metal") ++ @embedFile("kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("kernels/metal/core/weight_only_fast.metal") ++ @embedFile("kernels/metal/core/weight_only_argmax.metal")), true) catch return false;
     defer std.heap.page_allocator.free(source);
     out.* = mt.Kernels.load(device.*, source, true) catch return false;
     return true;
 }
 export fn qwen4MetalProjectionRun(k: *mt.Kernels, encoder: *const metal.ComputeEncoder, p: *const wo.Params, views: *const [5]mt.View) bool {
     k.testEncode(encoder.*, p.*, views[0], views[1], views[2], views[3], views[4], .production, 0) catch return false;
+    k.testEncodeFast(encoder.*, p.*, views[0], views[1], views[2], views[3], views[4], .production, 0) catch return false;
+    k.encodeArgmax(encoder.*, p.*, views[0], views[1], views[2], views[4]) catch return false;
     return true;
 }
 export fn qwen4MetalProjectionClose(k: *mt.Kernels) void {
