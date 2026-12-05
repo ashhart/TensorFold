@@ -52,6 +52,7 @@ const qwen27 = [_]Record{
     nativeRecord("flashnext_fp8", "fn_qsa_select", 256, 3104, 16),
     nativeRecord("flashnext_fp8", "fn_split_columns", 256, 0, 16),
     nativeRecord("flashnext_fp8", "fn_moe_combine_pair", 256, 0, 16),
+    nativeRecord("flashnext_fp8", "fn_gdn_rows_prefill", 16, 0, 16),
     .{
         .launch = .{ .name = "add_rmsnorm", .symbol = "add_rmsnorm", .image = "glue", .format = glue, .threads = .{ 128, 1, 1 }, .slm = 10272, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 10272, .sub_group = 16, .grf = 256 }},
