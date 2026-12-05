@@ -124,7 +124,8 @@ pub const Ernie = struct {
         if (x.lanes.count() >= x.max_streams) return error.NoFreeSlot;
         if (s.reuse.saved != null) s.reuse_failed = true; // no snapshots
         s.cached = 0;
-        var l: Lane = .{ .st = try x.m.open(), .last = undefined };
+        // its prompt and reply: on a pool, those positions' pages (LaneMemory when they are not free yet)
+        var l: Lane = .{ .st = try x.m.openFor(s.prompt_len + s.max_new), .last = undefined };
         errdefer x.m.close(&l.st);
         l.last = try DeviceBuffer.alloc(x.m.d, @as(usize, x.m.w.config.vocab) * 4);
         errdefer l.last.free();

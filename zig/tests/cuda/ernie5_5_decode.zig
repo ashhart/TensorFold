@@ -96,6 +96,13 @@ pub fn run(gpu: check.Gpu) !void {
     defer mv.deinit();
     var kv = try ernie.backend.Ernie.init(gpu.gpa, &mv, 4);
     defer kv.deinit();
+    // the backend on a pool just wide enough for the four streams below, each lane opened for its prompt and reply
+    const P = ernie.model.Paging;
+    var mp = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, 256, 4096, false);
+    defer mp.deinit();
+    try mp.page(2 * P.pages(2400 + drawn) + 2 * P.pages(300 + drawn));
+    var kp = try ernie.backend.Ernie.init(gpu.gpa, &mp, 4);
+    defer kp.deinit();
 
     // two prompts: one past DSA's first choosing row (2,176), one inside the first windows
     var prng = std.Random.DefaultPrng.init(0x6465_636f);
@@ -128,8 +135,13 @@ pub fn run(gpu: check.Gpu) !void {
     var dummy: u8 = 0;
     const resumed = try oneRun(a, &kb, .{ .prompt = long, .sampling = sampled }, null, &dummy);
     try check.expect(resumed.failed and resumed.cached == 0 and std.mem.eql(u32, resumed.out, s1), "ernie5_5-decode: a kept state: failed {}, cached {d}, draws {any}", .{ resumed.failed, resumed.cached, resumed.out });
+    mp.shufflePages(5);
+    const on_pages = try lanesRun(a, &kp, &cases);
+    var paged_differ: usize = 0;
+    for (together, on_pages) |t, q| paged_differ += @intFromBool(!std.mem.eql(u32, t, q));
+    try check.expect(paged_differ == 0 and mp.paging.?.pool.idle(), "ernie5_5-decode: on pool pages {d} of 4 streams differ (idle after: {})", .{ paged_differ, mp.paging.?.pool.idle() });
     const vg = (try lanesRun(a, &kv, &.{.{ .prompt = long }}))[0];
     const vs = (try lanesRun(a, &kv, &.{.{ .prompt = long, .sampling = sampled }}))[0];
     try check.expect(std.mem.eql(u32, vg, plain) and std.mem.eql(u32, vs, s1), "ernie5_5-decode: two virtual ranks draw greedy {any} and sampled {any}", .{ vg, vs });
-    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the prompt in prefill steps of 100 rows draws the same, and a kept state is refilled from 0 (reuse_failed) to the same draws", .{ w.config.vocab, drawn });
+    check.pass("ernie5_5-decode: the lane core on the ERNIE backend at one rank (layers [128, 128, -2], MoE in layers 1 and 2, vocab {d}): {d} greedy draws equal the model's own, two sampled runs equal, four streams (greedy and sampled, 2,400 and 300 tokens) together equal each alone; two virtual ranks draw the same, greedy and sampled; the four together on a pool just wide enough, its pages shuffled, draw the same and leave it idle; the prompt in prefill steps of 100 rows draws the same, and a kept state is refilled from 0 (reuse_failed) to the same draws", .{ w.config.vocab, drawn });
 }
