@@ -1,4 +1,4 @@
-//! GLM's EXL3 routed experts on CUDA: "mcg" trellis experts at any whole-bit width, mixed per projection; rest bf16.
+//! GLM's EXL3 routed experts on CUDA: mcg or mul1 trellises, whole-bit widths mixed per projection; the rest bf16.
 
 const std = @import("std");
 const core = @import("core");
@@ -45,6 +45,9 @@ fn number(v: std.json.Value) ?f64 {
     };
 }
 
+/// The mul1 kind (GLM-5.3-Flash-EXL3-Spark): EXL3 in every projection, which this family does not read outside experts.
+pub const mul1_refusal = "EXL3 codebook \"mul1\": MTP and vision projections are not loaded by the CUDA family";
+
 /// The EXL3 the kernels read: "mcg" routed experts at 1 to 8 bits, each trellis's width taken from its shape.
 pub fn admit(gpa: std.mem.Allocator, config_json: []const u8, why: *modelopt.Why) !void {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, config_json, .{});
@@ -53,6 +56,11 @@ pub fn admit(gpa: std.mem.Allocator, config_json: []const u8, why: *modelopt.Why
         why.set("no quantization_config", .{});
         return error.UnsupportedQuant;
     };
+    const book = q.get("codebook") orelse std.json.Value{ .null = {} };
+    if (book == .string and std.mem.eql(u8, book.string, "mul1")) { // before its widths: 2.05 bpw is not the reason
+        why.set("{s}", .{mul1_refusal});
+        return error.UnsupportedQuant;
+    }
     const lo: f64 = min_k2 / 2;
     const hi: f64 = max_k2 / 2;
     if (q.get("bits")) |bits| {
@@ -69,7 +77,6 @@ pub fn admit(gpa: std.mem.Allocator, config_json: []const u8, why: *modelopt.Why
             return error.UnsupportedQuant;
         }
     }
-    const book = q.get("codebook") orelse std.json.Value{ .null = {} };
     if (book != .string or !std.mem.eql(u8, book.string, "mcg")) {
         why.set("EXL3 codebook {f}: the CUDA family reads \"mcg\"", .{std.json.fmt(book, .{})});
         return error.UnsupportedQuant;
@@ -96,6 +103,7 @@ pub const Experts = struct {
     mixed_gu: u32 = 0, // full GLM-5.3's: bit k2 for each width an expert's gate and up take (both alike), else 0
     mixed_d: u32 = 0, // bit k2 for each down width
     shx: bool, // every expert's gate and up share one input rotation: a prompt rotates a row once, not once a pick
+    codebook: Codebook = .mcg, // every expert's, by its marker tensor
 
     /// The gate, up and down width tables.
     pub fn tables(w: Experts) [3]u64 {
@@ -124,12 +132,28 @@ pub fn refusal(t: core.checkpoint.Tensor, k: usize, n: usize) ?[]const u8 {
     return null;
 }
 
-/// Layer `i`'s experts by `cut`'s tile columns (gate, up) and rows (down); `mixed`: note full GLM-5.3's widths.
+/// The codebooks the grouped kernels decode (tf_exl3_grouped_0..2), numbered as they are.
+pub const Codebook = cuda.exl3.Codebook;
+
+/// The value `book`'s marker tensor holds (exl3_load.markers), null for inst3, which stores none.
+pub fn magic(book: Codebook) ?u32 {
+    for (core.exl3_load.markers) |m| if (std.mem.eql(u8, m.name, @tagName(book))) return m.value;
+    return null;
+}
+
+/// Layer `i`'s mcg experts by `cut`'s tile columns (gate, up) and rows (down); `mixed`: note full GLM-5.3's widths.
 pub fn load(L: anytype, i: u32, count: usize, dims: usize, inter: usize, cut: Span, mixed: bool) !Experts {
+    return loadAs(L, i, count, dims, inter, cut, mixed, .mcg);
+}
+
+/// `load` for experts whose every projection carries `book`'s marker (mcg or mul1); others are refused.
+pub fn loadAs(L: anytype, i: u32, count: usize, dims: usize, inter: usize, cut: Span, mixed: bool, book: Codebook) !Experts {
     if (dims % 128 != 0 or cut.lo % 128 != 0 or cut.hi % 128 != 0) return error.UnreadableExl3;
+    const want = magic(book) orelse return error.UnreadableExl3;
     const width = cut.len();
     var out: Experts = undefined;
     out.shx = true;
+    out.codebook = book;
     const k2s = try L.gpa.alloc(i32, 3 * count); // gate's, up's, down's by expert
     defer L.gpa.free(k2s);
     const Mat = struct { k: usize, n: usize, by_cols: bool };
@@ -146,14 +170,14 @@ pub fn load(L: anytype, i: u32, count: usize, dims: usize, inter: usize, cut: Sp
         for (0..count, mine) |e, *k2| {
             const t = try L.get("layers.{d}.mlp.experts.{d}." ++ proj ++ ".trellis", .{ i, e });
             if (refusal(t, m.k, m.n)) |why| {
-                std.log.err("{s}: {s} (shape {any}); GLM's CUDA experts read mcg trellises of 1 to 8 bits", .{ L.last, why, t.shape[0..t.rank] });
+                std.log.err("{s}: {s} (shape {any}); GLM's CUDA experts read trellises of 1 to 8 bits", .{ L.last, why, t.shape[0..t.rank] });
                 return error.UnreadableExl3;
             }
             const h = halves(t.dim(2)).?;
             const tile = tileBytes(h);
-            const marker = L.get("layers.{d}.mlp.experts.{d}." ++ proj ++ ".mcg", .{ i, e }) catch return error.UnreadableExl3;
+            const marker = (if (book == .mul1) L.get("layers.{d}.mlp.experts.{d}." ++ proj ++ ".mul1", .{ i, e }) else L.get("layers.{d}.mlp.experts.{d}." ++ proj ++ ".mcg", .{ i, e })) catch return error.UnreadableExl3;
             if (marker.dtype != .i32 or marker.numel() != 1 or marker.bytes.len != 4 or
-                std.mem.readInt(u32, marker.bytes[0..4], .little) != core.exl3_load.markers[0].value)
+                std.mem.readInt(u32, marker.bytes[0..4], .little) != want)
                 return error.UnreadableExl3;
             if (m.by_cols) { // every tile row, the rank's tile columns
                 const row = (m.n / 16) * tile;
@@ -248,7 +272,7 @@ pub fn layer(w: Experts, count: usize, dims: usize, width: usize, limit: f32) co
         .experts = count,
         .dims = dims,
         .width = width,
-        .codebook = .mcg,
+        .codebook = w.codebook,
         .limit = limit,
         .act_mode = 0,
         .uniform_k2 = if (w.uniform_gu == w.uniform_d) w.uniform_gu else 0,
@@ -345,6 +369,8 @@ fn compact(k: *const Kernels, stream: cuda.Stream, w: Experts, sc: Scratch, x: u
 
 test {
     _ = @import("cuda_exl3_test.zig");
+    _ = @import("cuda_admit.zig");
+    _ = @import("cuda_exl3_mul1_test.zig");
 }
 
 test "a chunk's compacted picks end before the common scratch at every row count" {
