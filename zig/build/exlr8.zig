@@ -83,7 +83,7 @@ pub fn coreAlias(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
 /// An `exlr8` module whose parts are `field` of a module that already holds the decoder.
 fn alias(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, field: []const u8) *std.Build.Module {
     var text: []const u8 = b.fmt("const e = @import(\"core\").{s};\n", .{field});
-    for ([_][]const u8{ "codec", "experts", "dense", "job", "manifest", "node", "pack", "release", "safetensors", "xxhash64" }) |name| text = b.fmt("{s}pub const {s} = e.{s};\n", .{ text, name, name });
+    for ([_][]const u8{ "codec", "experts", "dense", "job", "manifest", "metadata", "node", "pack", "release", "safetensors", "xxhash64" }) |name| text = b.fmt("{s}pub const {s} = e.{s};\n", .{ text, name, name });
     const file = b.addWriteFiles().add("exlr8_alias.zig", text);
     return b.createModule(.{ .root_source_file = file, .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
 }
