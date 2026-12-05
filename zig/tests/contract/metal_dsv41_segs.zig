@@ -46,10 +46,19 @@ fn none(_: c.Shape) usize {
 
 /// rows: the launch's rows; k: its slots; n: attention heads (otherwise unused).
 const served = [_]c.Shape{
-    .{ .rows = 4, .n = 4, .k = 2 },  .{ .rows = 1, .n = 4, .k = 1 },   .{ .rows = 2, .n = 4, .k = 2 },
-    .{ .rows = 4, .n = 4, .k = 4 },  .{ .rows = 16, .n = 4, .k = 1 },  .{ .rows = 16, .n = 4, .k = 2 },
-    .{ .rows = 16, .n = 4, .k = 4 }, .{ .rows = 17, .n = 4, .k = 2 },  .{ .rows = 17, .n = 4, .k = 4 },
-    .{ .rows = 5, .n = 64, .k = 3 }, .{ .rows = 16, .n = 64, .k = 4 }, .{ .rows = 2, .n = 4, .k = 1 },
+    .{ .rows = 3, .n = 4, .k = 2 },
+    .{ .rows = 4, .n = 4, .k = 2 },
+    .{ .rows = 1, .n = 4, .k = 1 },
+    .{ .rows = 2, .n = 4, .k = 2 },
+    .{ .rows = 4, .n = 4, .k = 4 },
+    .{ .rows = 16, .n = 4, .k = 1 },
+    .{ .rows = 16, .n = 4, .k = 2 },
+    .{ .rows = 16, .n = 4, .k = 4 },
+    .{ .rows = 17, .n = 4, .k = 2 },
+    .{ .rows = 17, .n = 4, .k = 4 },
+    .{ .rows = 5, .n = 64, .k = 3 },
+    .{ .rows = 16, .n = 64, .k = 4 },
+    .{ .rows = 2, .n = 4, .k = 1 },
 };
 
 pub fn spec(w: Which, name: []const u8) c.Spec {
@@ -126,7 +135,13 @@ pub const Probe = struct {
                 .pack => cp.fp4packSegs(&pl.compress, e, L.whole(in[0]), t, rs, rows, lay.packArgs(L.whole(in[lay.dest]))),
                 .attn, .attn_pf => try at.encodeDecodeSegs(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) }, p.which == .attn_pf),
                 .attn_swa, .attn_swa_pf => try at.encodeDecodeSegsSwa(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) }, p.which == .attn_swa_pf),
-                .attn_2sg_pf => try at.encodeDecodeSegs2Sg(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) }),
+                .attn_2sg_pf => {
+                    if (rows == 3 and L.slots == 2) {
+                        const keys = dm.segs.keyCount(255, @intCast(L.size[0]), 2);
+                        std.debug.assert(keys == at.short_keys);
+                        try at.encodeDecodeSegsComp(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) }, true, keys);
+                    } else try at.encodeDecodeSegs2Sg(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) });
+                },
             }
             return;
         }
