@@ -6,6 +6,8 @@ const prof = @import("cuda_round_prof.zig");
 /// A driver whose events are counters: a boundary recorded after another is one millisecond later.
 const Fake = struct {
     var next: usize = 1;
+    var fail_all = false;
+    var fail_start: ?usize = null;
 
     fn create(out: *cuda.abi.Event, _: c_uint) callconv(.c) cuda.abi.Result {
         out.* = @ptrFromInt(next);
@@ -22,6 +24,7 @@ const Fake = struct {
     }
 
     fn elapsed(out: *f32, start: cuda.abi.Event, end: cuda.abi.Event) callconv(.c) cuda.abi.Result {
+        if (fail_all or fail_start == @intFromPtr(start.?)) return cuda.abi.error_not_ready;
         out.* = @floatFromInt(@intFromPtr(end.?) - @intFromPtr(start.?));
         return 0;
     }
@@ -81,4 +84,42 @@ test "round profiler: a round with no marks prints nothing, and a finish without
     p.finish(.head, 1, 1.0);
     try std.testing.expectEqual(@as(usize, 0), p.rounds);
     try std.testing.expect(!p.report());
+}
+
+test "round profiler: a round of dropped elapsed events remains reportable" {
+    var d = driver();
+    var p = try prof.Prof.init(&d, streamOf(&d));
+    defer p.deinit();
+    Fake.fail_all = true;
+    defer Fake.fail_all = false;
+    p.begin();
+    p.mark(.input);
+    p.finish(.head, 5, 6.5);
+    try std.testing.expectEqual(@as(usize, 1), p.rounds);
+    try std.testing.expectEqual(@as(usize, 0), p.round.marks);
+    try std.testing.expectEqual(@as(u64, 0), p.round.total());
+    try std.testing.expect(p.report());
+}
+
+test "round profiler: a dropped segment is counted without losing successful times or later rounds" {
+    var d = driver();
+    var p = try prof.Prof.init(&d, streamOf(&d));
+    defer p.deinit();
+    p.begin();
+    p.mark(.input);
+    p.mark(.attn);
+    Fake.fail_start = @intFromPtr(p.ev[1].handle.?);
+    defer Fake.fail_start = null;
+    p.finish(.head, 5, 6.5);
+    try std.testing.expectEqual(@as(usize, 2), p.round.marks);
+    try std.testing.expectEqual(@as(usize, 1), p.round.dropped);
+    try std.testing.expectEqual(@as(u64, 2000), p.round.total());
+    Fake.fail_start = null;
+    p.begin();
+    p.finish(.head, 1, 1.5);
+    try std.testing.expectEqual(@as(usize, 0), p.round.dropped);
+    try std.testing.expectEqual(@as(usize, 3), p.total.marks);
+    try std.testing.expectEqual(@as(usize, 1), p.total.dropped);
+    try std.testing.expectEqual(@as(u64, 3000), p.total.total());
+    try std.testing.expectEqual(@as(usize, 2), p.rounds);
 }
