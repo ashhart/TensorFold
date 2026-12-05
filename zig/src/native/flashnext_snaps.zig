@@ -13,7 +13,8 @@ const Host = @import("flashnext_host.zig").Host;
 pub const Snaps = struct {
     pub fn bytes(ptr: *anyopaque, at: u32) u64 {
         const h: *Host = @ptrCast(@alignCast(ptr));
-        return h.eng.snap_pool.size(snap.bytesFor(h.eng.r.shape, h.eng.m.has_mtp, at)); // a new buffer's size; a free one in the pool may take the state instead
+        // a new buffer's size; a free one in the pool may take the state instead
+        return h.eng.snap_pool.size(snap.bytesFor(h.eng.r.shape, h.eng.m.has_mtp, at));
     }
     pub fn charged(_: *anyopaque, saved: pc.Saved) u64 {
         const k: *Kept = @ptrCast(@alignCast(saved));
