@@ -10,7 +10,6 @@ const S = q.stage;
 const parallel = 2;
 const context = 8192;
 
-
 fn envLoops() ?u32 {
     const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
     return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;

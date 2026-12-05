@@ -5,7 +5,6 @@ const q = @import("qwen35");
 const E = q.engine;
 
 /// `<model> rows <ids file> <out> [piece]`, `<model> rows-last <ids file>`, `<model> rows-cuts <ids file>`.
-
 fn envLoops() ?u32 {
     const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
     return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;

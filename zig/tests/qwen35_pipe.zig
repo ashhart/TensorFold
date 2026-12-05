@@ -33,7 +33,6 @@ const Setup = struct {
     }
 };
 
-
 fn envLoops() ?u32 {
     const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
     return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;
