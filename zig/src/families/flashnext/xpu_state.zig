@@ -78,6 +78,7 @@ pub const Snap = struct {
 
 /// Per-rank activation scratch sized for up to `chunk_rows` (64) rows.
 pub const RankActs = struct {
+    tfq: ?@import("xpu_tfq.zig").Scratch = null,
     ids: *anyopaque, // [chunk_rows] i32
     dummy: *anyopaque, // 4096 zero bytes
     h: *anyopaque, // [chunk_rows, 10240] bf16
@@ -159,6 +160,7 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
     const max_pw = @max(shp.gdn_pw, shp.attn_pw);
     const mtp_fc_rows = streams * chunk_cap;
     var a: RankActs = .{
+        .tfq = if (model.format == .tfq) try @import("xpu_tfq.zig").Scratch.init(d, chunk_cap) else null,
         .ids = try d.allocZero(chunk_cap * 4),
         .dummy = try d.allocZero(4096),
         .h = try d.allocZero(chunk_cap * model.wide() * 2),

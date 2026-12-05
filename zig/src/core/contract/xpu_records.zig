@@ -10,21 +10,47 @@ pub const Record = struct { launch: X, usage: [limits.xe.len]U, compiled: bool =
 
 const glue = limits.Format.native;
 
-fn flashnextRecord(comptime symbol: []const u8, threads: u32, slm: u32) Record {
+fn nativeRecord(comptime image: []const u8, comptime symbol: []const u8, threads: u32, slm: u32, simd: u32) Record {
     return .{
-        .launch = .{ .name = symbol, .symbol = symbol, .image = "flashnext_fp8", .format = glue, .threads = .{ threads, 1, 1 }, .slm = slm, .sub_group = 16, .grf = 128 },
-        .usage = .{.{ .threads = .{ threads, 1, 1 }, .slm = slm, .sub_group = 16, .grf = 128 }},
+        .launch = .{ .name = symbol, .symbol = symbol, .image = image, .format = glue, .threads = .{ threads, 1, 1 }, .slm = slm, .sub_group = simd, .grf = 128 },
+        .usage = .{.{ .threads = .{ threads, 1, 1 }, .slm = slm, .sub_group = simd, .grf = 128 }},
     };
 }
 
 /// Qwen3.8-27B glue and attention, including the replaced pair and the attention-specific shape control.
 pub const records = [_]Record{
-    flashnextRecord("fn_moe_up_1", 64, 512),
-    flashnextRecord("fn_moe_up_dpas", 256, 8320),
-    flashnextRecord("fn_moe_down_1", 64, 256),
-    flashnextRecord("fn_moe_down_dpas", 128, 8192),
-    flashnextRecord("fn_split_columns", 256, 0),
-    flashnextRecord("fn_moe_combine_pair", 256, 0),
+    nativeRecord("tfq6", "tfq6_unpack_tile", 64, 0, 32),
+    nativeRecord("tfq6", "tfq6_a8_prepare", 128, 1056, 32),
+    nativeRecord("tfq6", "tfq6_a8_project", 128, 512, 32),
+    nativeRecord("tfq6", "tfq6_slot_prepare", 128, 1056, 32),
+    nativeRecord("tfq6", "tfq6_slot_project", 128, 512, 32),
+    nativeRecord("tfq6", "tfq6_routed_sum", 128, 0, 32),
+    nativeRecord("tfq6", "tfq6_add_shared", 128, 0, 32),
+    nativeRecord("flashnext_ultra", "fn_hc_writeback_only", 256, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_rmsnorm_rows", 256, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_ple_conv", 512, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_qsa_scores", 256, 16384, 16),
+    nativeRecord("flashnext_ultra", "fn_qsa_select", 256, 3104, 16),
+    nativeRecord("flashnext_ultra", "fn_hc_writeback_norm", 256, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_ple_gate", 512, 2048, 16),
+    nativeRecord("flashnext_ultra", "fn_gdn_front", 256, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_gdn_rows", 16, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_gdn_norm", 128, 512, 16),
+    nativeRecord("flashnext_ultra", "fn_attn_prep", 256, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_qsa_pool", 128, 1024, 16),
+    nativeRecord("flashnext_ultra", "fn_attn_sparse", 128, 8256, 16),
+    nativeRecord("flashnext_ultra", "fn_attn_merge", 16, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_attn_gate", 256, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_route_topk", 128, 64, 16),
+    nativeRecord("flashnext_ultra", "fn_ultra_dense", 64, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_ultra_hc_down", 64, 0, 16),
+    nativeRecord("flashnext_ultra", "fn_ultra_hc_upmix", 64, 0, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_up_1", 64, 512, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_up_dpas", 256, 8320, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_down_1", 64, 256, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_down_dpas", 128, 8192, 16),
+    nativeRecord("flashnext_fp8", "fn_split_columns", 256, 0, 16),
+    nativeRecord("flashnext_fp8", "fn_moe_combine_pair", 256, 0, 16),
     .{
         .launch = .{ .name = "add_rmsnorm", .symbol = "add_rmsnorm", .image = "glue", .format = glue, .threads = .{ 128, 1, 1 }, .slm = 10272, .sub_group = 16, .grf = 256 },
         .usage = .{.{ .threads = .{ 128, 1, 1 }, .slm = 10272, .sub_group = 16, .grf = 256 }},
