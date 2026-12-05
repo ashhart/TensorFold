@@ -281,8 +281,7 @@ test "looped adapter pass index: head, core passes and tail steps" {
 
 const file = @import("looped_file.zig");
 
-/// A real v3.1/ckpt_200.safetensors for `f`'s expected tensors: u64 header length, the JSON header,
-/// then enough data bytes for the offsets headerJson emitted.
+/// A real v3.1/ckpt_200.safetensors for f's expected tensors: u64 header length, JSON header, then the data bytes.
 fn tensorsFile(w: *std.Io.Writer, f: *Fake, stray: bool) !void {
     var json: std.Io.Writer.Allocating = .init(t.allocator);
     defer json.deinit();
@@ -314,7 +313,7 @@ test "looped adapter files: the published layout opens; each missing or bad file
     try t.expectError(error.MissingTensors, file.open(t.allocator, io, dir));
     try tmp.dir.writeFile(io, .{ .sub_path = "v3.1/ckpt_200.safetensors", .data = st_bytes.written() });
     var o = try file.open(t.allocator, io, dir);
-    defer o.close(io);
+    defer o.close();
     try t.expectEqual(@as(usize, 24), o.adapter.core_start);
     try t.expectEqual(@as(usize, 40), o.adapter.core_end);
     try t.expectEqual(@as(usize, 16), o.adapter.lora_rank);

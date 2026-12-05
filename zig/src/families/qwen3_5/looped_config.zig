@@ -35,21 +35,15 @@ pub const Adapter = struct {
     }
 };
 
-/// Which pass of the core a logical schedule step runs on, and its index inside its region.
-/// For a core step `rem` is the offset inside the core range, matching a `rem_delta` row; for a
-/// head or tail step it is the offset inside the head or tail region, matching a coda row.
-/// With `loops` runs the step order is head, core x loops, tail; head and tail steps are pass 1.
+/// A step's pass and index inside its region (a rem_delta or coda row); head and tail are pass 1.
 pub const PassIndex = struct { pass: usize, rem: usize };
 
-/// The engine loop config this adapter synthesizes on a plain checkpoint: the base has no
-/// loop block, so admission installs {start, end, count=1, mhc=null}; `--loops` then reruns
-/// `withLoops` for the requested T. mhc stays null: the adapter mixes passes low-rank, not Sinkhorn.
+/// The loop config admission installs on a plain checkpoint {start,end,1,null}; passes mix low-rank, not Sinkhorn.
 pub fn loopConfig(a: Adapter) @import("loop_config.zig").Config {
     return .{ .start = a.core_start, .end = a.core_end, .count = 1, .mhc = null };
 }
 
-/// The 1-based pass and within-region index of logical step `step` under `loops` runs of the core.
-/// Adapter parts apply on passes 2 to `loops`; pass 1 head, core and tail steps run plain.
+/// The 1-based pass and region index of logical `step`; adapter parts apply on passes 2..`loops`, pass 1 plain.
 pub fn passIndex(a: Adapter, loops: usize, step: usize) PassIndex {
     if (step < a.core_start) return .{ .pass = 1, .rem = step };
     const rel = step - a.core_start;

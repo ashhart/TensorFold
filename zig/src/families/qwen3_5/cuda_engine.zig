@@ -71,6 +71,7 @@ pub const Engine = struct {
     dir: []const u8,
     pockets: pocket.Pockets,
     learning: ?*const hooks.Keep = null,
+    loop_adapter: ?looped_file.Opened = null,
     rollback_capable: bool = true,
     mlp: ?hooks.MlpAdd = null,
     taught: u64 = 0,
@@ -176,22 +177,28 @@ pub const Engine = struct {
     pub const src_at = Round.src_at;
     pub const mpos_at = Round.mpos_at;
     const tables_len = Round.bytes;
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32, adapter: ?*const looped_file.Opened) !*Engine {
-        return initStage(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, adapter);
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32, adapter_dir: ?[]const u8) !*Engine {
+        return initStage(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, adapter_dir);
     }
     /// One engine, or with `span` a pipeline stage holding only its layers' weights and state (RFC #2005).
-    pub fn initStage(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, adapter: ?*const looped_file.Opened) !*Engine {
+    pub fn initStage(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, adapter_dir: ?[]const u8) !*Engine {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         const started = profile.now(io);
         var g = try stage_fwd.geometry(try Geometry.read(gpa, io, dir), span);
-        if (adapter) |a| {
+        var opened: ?looped_file.Opened = null;
+        errdefer if (opened) |*a| a.close();
+        if (adapter_dir) |adir| {
             if (g.loop != null) return error.LoopedCheckpointAdapter; // a sensenova_loop checkpoint is already looped
-            g.loop = a.adapter.loopConfig();
-            g = try g.withLoops(try a.adapter.passes(loops orelse 1));
+            opened = try looped_file.open(gpa, io, adir);
+            g.loop = opened.?.adapter.loopConfig();
+            g = try g.withLoops(try opened.?.adapter.passes(loops orelse 1));
         } else if (loops) |n| g = try g.withLoops(n);
         const d = ctx.d;
         const e = try @import("cuda_prompt_int8.zig").Allocation(Engine).create(gpa);
         errdefer gpa.destroy(e);
+        e.loop_adapter = opened;
+        opened = null;
+        errdefer if (e.loop_adapter) |*a| a.close();
         errdefer e.int8.deinit();
         e.gpa = gpa;
         e.dir = try gpa.dupe(u8, dir);
@@ -327,6 +334,7 @@ pub const Engine = struct {
         recurrent.completed(e);
     }
     pub fn deinit(e: *Engine) void {
+        if (e.loop_adapter) |*a| a.close();
         recurrent.shutdown(e);
         @import("cuda_rope_table.zig").free(e);
         if (e.kit) |k| k.deinit(e.gpa);

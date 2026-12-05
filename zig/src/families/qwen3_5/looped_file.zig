@@ -1,4 +1,4 @@
-//! The adapter directory's two files: the sidecar JSON checked by looped_config, and the safetensors header checked by looped_adapter. The mapped tensor file stays open for the forward slice; nothing here reads weight bytes.
+//! The adapter directory's two checked files, with the tensor map held open for the forward slice.
 const std = @import("std");
 const Io = std.Io;
 const config = @import("looped_config.zig");
@@ -15,18 +15,17 @@ pub const Error = error{ MissingSidecar, MissingTensors, BadSidecarJson };
 
 pub const Opened = struct {
     adapter: config.Adapter,
-    /// The mapped safetensors: `names` passed the adapter's tensor check, and later slices read
-    /// tensor bytes through `get`. Kept open until `Opened.close`.
+    /// The checked tensor map, held for the forward slice until close.
     tensors: shard.Shard,
+    io: Io,
 
-    pub fn close(o: *Opened, io: Io) void {
-        o.tensors.close(io);
+    pub fn close(o: *Opened) void {
+        o.tensors.close(o.io);
         o.* = undefined;
     }
 };
 
-/// Open `dir`'s sidecar and safetensors: every check in looped_config and looped_adapter runs
-/// before this returns. A missing or bad file is its own named error; nothing else is read.
+/// Open dir: every sidecar and tensor check in looped_config and looped_adapter runs before return.
 pub fn open(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Opened {
     const sidecar_path = try std.fs.path.join(gpa, &.{ dir, sidecar_name });
     defer gpa.free(sidecar_path);
@@ -46,5 +45,5 @@ pub fn open(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Opened {
     };
     errdefer tensors.close(io);
     try adapter.check(a, .{}, &tensors.names);
-    return .{ .adapter = a, .tensors = tensors };
+    return .{ .adapter = a, .tensors = tensors, .io = io };
 }

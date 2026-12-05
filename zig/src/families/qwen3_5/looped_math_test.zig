@@ -1,5 +1,4 @@
-// Tests for looped_math.zig against hand-computed values from the published
-// reference (jasontitus/loopedqwen, mlx-serve patch).
+// Tests for looped_math.zig against hand-computed values from the jasontitus/loopedqwen reference.
 
 const std = @import("std");
 const math = @import("looped_math.zig");
@@ -113,8 +112,7 @@ test "rms norm matches reference definition" {
 }
 
 test "workspace entry applies state and mix terms" {
-    // h = 2, rank = 1; entry_a_t [4,1] = {1,0,0,0} picks ns[0];
-    // entry_b_t [1,2] = {1,0} puts the delta on element 0.
+    // h = 2, rank = 1; entry_a_t [4,1] = {1,0,0,0} picks ns[0]; entry_b_t [1,2] puts delta on element 0.
     const h = 2;
     const rank = 1;
     const anchor = [_]f32{ 2, 2 };
@@ -127,10 +125,7 @@ test "workspace entry applies state and mix terms" {
     var scratch: [2 * h + rank + h]f32 = undefined;
     var out: [h]f32 = undefined;
     math.workspaceEntry(&anchor, &s_prev, &ones, &ones, &ea, &eb, &gs, &gm, rank, &scratch, &out);
-    // ns = na = anchor normalized: x/sqrt(mean(4)+1e-5) ≈ x/2
-    // s_hat ≈ ns * rms(anchor)/rms(ns) ≈ ns * ~1 = {~1, ~1}
-    // delta = {ns[0], 0}
-    // out[0] = 2 + 0.5*(ns0*scale - 2) + ns0 ; out[1] = 2 + 0.5*(ns1*scale - 2)
+    // ns = na ~ {1,1}; s_hat ~ ns (rms ratio ~1); delta = {ns0,0}; out = 2 + 0.5*(s_hat-2) + {ns0,0}.
     const inv = 1.0 / @sqrt(4.0 + math.rms_eps);
     const ns0 = 2 * inv;
     const scale = @sqrt(8.0 + math.ratio_eps) / @sqrt(2 * ns0 * ns0 + math.ratio_eps);
