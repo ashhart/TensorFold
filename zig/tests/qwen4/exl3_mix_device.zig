@@ -13,7 +13,7 @@ fn values(comptime T: type, buffer: M.Buffer) []T {
 }
 
 pub fn run(b: *Storage) !void {
-    const source = F.limits_sources.moe_source ++ @embedFile("../../src/families/qwen4/exl3_mix.metal");
+    const source = F.limits_sources.exl3_moe_source;
     const lib = try M.Library.fromSource(b.device, source, M.CompileOptions.mlx());
     defer lib.deinit();
     const precise = try M.Pipeline.init(b.device, lib, "q4_mix_exl3", false);
