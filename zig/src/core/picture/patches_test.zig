@@ -127,7 +127,16 @@ test "every u8, fused and unfused: the table's patches are the scalar expression
             if (w % p.patch != 0 or h % p.patch != 0 or (w / p.patch) % p.merge != 0 or (h / p.patch) % p.merge != 0) continue;
             const px = try a.alloc(u8, w * h * 3);
             defer a.free(px);
-            for (px, 0..) |*b, i| b.* = @intCast((i * 7 + i / 3) % 256);
+            // 23 is odd, so each channel's pixels are a permutation of all 256 u8 values the table holds
+            for (0..h * w) |pixel| for (0..3) |channel| {
+                px[pixel * 3 + channel] = @intCast((23 * pixel + 7 * channel) & 0xff);
+            };
+            var seen: [3][256]bool = undefined;
+            for (&seen) |*row| @memset(row, false);
+            for (0..h * w) |pixel| for (0..3) |channel| {
+                seen[channel][px[pixel * 3 + channel]] = true;
+            };
+            for (seen) |row| for (row) |hit| try std.testing.expect(hit);
             const img: picture.Rgb = .{ .width = w, .height = h, .pixels = px };
             const got = try patches.patchify(a, img, p);
             defer a.free(got);
