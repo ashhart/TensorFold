@@ -29,7 +29,7 @@ pub fn targets(b: *std.Build, version: ?[]const u8) void {
     const tokenizer = b.option([]const u8, "standalone-qwen4-tokenizer", "Directory of the four pinned Qwen4 Ultra release tokenizer assets");
     const images = b.option([]const u8, "dist-vulkan-shaders", "Qualified #6333 Qwen4 Vulkan 1.2 SPIR-V directory");
     const include = b.option([]const u8, "dist-vulkan-include", "Vulkan SDK include root for the standalone Windows cross build");
-    const mlx_binary = b.option([]const u8, "dist-mlx-tf-binary", "Qualified D1440 Qwen4-enabled macOS arm64 mlx_tf executable");
+    const mlx_binary = b.option([]const u8, "dist-mlx-tf-binary", "Qualified Qwen4-enabled macOS arm64 mlx_tf executable");
     if (version == null or tokenizer == null) {
         for ([_]*std.Build.Step{ windows, mac }) |step| step.dependOn(&b.addFail("standalone release requires -Dversion=MAJOR.MINOR.PATCH and -Dstandalone-qwen4-tokenizer=DIR").step);
         windows_check.dependOn(windows);
@@ -53,7 +53,7 @@ pub fn targets(b: *std.Build, version: ?[]const u8) void {
     if (mlx_binary) |file| {
         archive(b, mac, mac_check, privacy, b.graph.cwdRelativePath(file), version.?, tokenizer.?, "macos-arm64-mlx_tf", ".tar.gz");
     } else {
-        mac.dependOn(&b.addFail("mlx_tf release requires -Ddist-mlx-tf-binary=PATH to D1440's qualified arm64 executable").step);
+        mac.dependOn(&b.addFail("mlx_tf release requires -Ddist-mlx-tf-binary=PATH to a qualified Qwen4-enabled arm64 mlx_tf executable").step);
         mac_check.dependOn(mac);
     }
 }
