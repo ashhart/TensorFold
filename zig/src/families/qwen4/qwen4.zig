@@ -73,6 +73,7 @@ test {
     _ = @import("weights_test.zig");
     _ = @import("graph_test.zig");
     _ = @import("reader_test.zig");
+    _ = @import("dflash2_test.zig");
     _ = @import("device_weights_test.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("state_test.zig");
