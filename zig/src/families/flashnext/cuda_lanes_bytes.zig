@@ -13,7 +13,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) u64 {
             if (@import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").NS(S).deviceWeightBytes(gpa, io, dir, true) catch 0;
             const main = weights.deviceBytes(gpa, io, dir) catch return 0;
-            return main + mtp.headBytes(headFp8(gpa, io, dir) catch return 0, headShared(gpa, io, dir) catch mtp.Shared{ .width = weights.moe_w });
+            return main + mtp.headBytes(headFormat(gpa, io, dir) catch return 0, headShared(gpa, io, dir) catch mtp.Shared{ .width = weights.moe_w });
         }
 
         pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
@@ -25,21 +25,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (mode == .modelopt) {
                 const main = try @import("cuda_rank_memory.zig").NS(S).estimate(gpa, io, dir, world, rank);
                 // Dense draft projections and vocabulary rows exceed the affine head's estimate.
-                return main + if (drafts and rank == 0) mtp.headBytes(try headFp8(gpa, io, dir), try headShared(gpa, io, dir)) + (1 << 30) else @as(u64, 0);
+                return main + if (drafts and rank == 0) mtp.headBytes(try headFormat(gpa, io, dir), try headShared(gpa, io, dir)) + (1 << 30) else @as(u64, 0);
             }
             if (world != 1) return error.UnsupportedQuantization;
             const main = try weights.deviceBytes(gpa, io, dir);
-            return main + if (drafts) mtp.headBytes(try headFp8(gpa, io, dir), try headShared(gpa, io, dir)) else @as(u64, 0);
+            return main + if (drafts) mtp.headBytes(try headFormat(gpa, io, dir), try headShared(gpa, io, dir)) else @as(u64, 0);
         }
 
-        /// Whether the MTP head's routed experts are block FP8 (F8_E4M3 gate weight).
-        pub fn headFp8(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !bool {
+        const routed = "language_model.mtp.layers.0.mlp.experts";
+
+        /// The MTP head's routed expert format from its fused tensor or first expert's gate.
+        pub fn headFormat(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !mtp.Routed {
             var store = try weights.Store.open(gpa, io, dir);
             defer store.deinit();
             // the store's aliases take the checkpoint's mtp.layers.0... as well as language_model.mtp.layers.0...
-            const name = "language_model.mtp.layers.0.mlp.experts.0.gate_proj.weight";
-            if (!store.has(name)) return false;
-            return (try store.tensor(name)).dtype == .f8_e4m3;
+            if (store.has(routed ++ ".gate_up_proj")) return .bf16;
+            const name = routed ++ ".0.gate_proj.weight";
+            return if (store.has(name) and (try store.tensor(name)).dtype == .f8_e4m3) .fp8 else .nvfp4;
         }
 
         /// The head's shared expert on the device: gate_proj's rows and stored forms.
@@ -49,7 +51,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const root = "language_model.mtp.layers.0.mlp.shared_expert";
             if (!store.has(root ++ ".gate_proj.weight")) return .{ .width = weights.moe_w };
             // whole routed experts beside it are the modelopt load, which holds every row; the legacy path keeps moe_w
-            if (!store.has("language_model.mtp.layers.0.mlp.experts.0.gate_proj.weight")) return .{ .width = weights.moe_w };
+            if (!store.has(routed ++ ".0.gate_proj.weight") and !store.has(routed ++ ".gate_up_proj")) return .{ .width = weights.moe_w };
             const gate = try store.tensor(root ++ ".gate_proj.weight");
             const up = try store.tensor(root ++ ".up_proj.weight");
             const down = try store.tensor(root ++ ".down_proj.weight");

@@ -1,4 +1,4 @@
-//! bf16 experts (experts_bf16.cu): a checkpoint's bf16 weights in mma fragment blocks, relu^2 up, fp32 or bf16 down.
+//! BF16 experts in MMA fragment blocks, with ReLU squared or SwiGLU up and FP32 or BF16 down.
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
@@ -17,8 +17,8 @@ const Layer = experts.Layer;
 
 pub const Bf16Experts = struct {
     mod: Module,
-    fns: [2][3]Function, // decode, prompt; by Epi
-    resident: [3]usize, // decode blocks the grid may hold: per SM times SMs
+    fns: [2][4]Function, // decode, prompt; the three Epi entries, then SwiGLU up
+    resident: [4]usize, // decode blocks the grid may hold: per SM times SMs
     pack_fn: Function,
 
     pub const cols = 32; // output columns a block
@@ -27,8 +27,8 @@ pub const Bf16Experts = struct {
     pub const block = 32 * 32 * 2;
 
     pub const symbols = struct {
-        pub const decode = [3][:0]const u8{ "tf_bf16_experts_up", "tf_bf16_experts_down_f32", "tf_bf16_experts_down_bf16" };
-        pub const prompt = [3][:0]const u8{ "tf_bf16_experts_prompt_up", "tf_bf16_experts_prompt_down_f32", "tf_bf16_experts_prompt_down_bf16" };
+        pub const decode = [4][:0]const u8{ "tf_bf16_experts_up", "tf_bf16_experts_down_f32", "tf_bf16_experts_down_bf16", "tf_bf16_experts_swiglu" };
+        pub const prompt = [4][:0]const u8{ "tf_bf16_experts_prompt_up", "tf_bf16_experts_prompt_down_f32", "tf_bf16_experts_prompt_down_bf16", "tf_bf16_experts_prompt_swiglu" };
         pub const pack = "tf_bf16_experts_pack";
     };
 
@@ -51,12 +51,12 @@ pub const Bf16Experts = struct {
 
     /// One call on a plan of at most `items` items: 16 pairs an item in decode, 64 in a prompt.
     pub fn run(e: *const Bf16Experts, s: Stream, prompt: bool, epi: Epi, in: Rows, l: Layer, p: Plan, out: u64, items: usize, skip: i32) !void {
-        if (!l.relu2 or l.swiglu or l.limit != 0) return error.OptionNotBuilt;
+        if (l.relu2 == l.swiglu or l.limit != 0) return error.OptionNotBuilt;
         if (l.width % 32 != 0 or l.dims % 32 != 0) return error.UnexpectedShape; // whole blocks, as pack takes
         const up = epi == .up;
         const kg = (if (up) l.dims else l.width) / 32;
         const nb = (if (up) l.width else l.dims) / cols;
-        const ei = @backingInt(epi);
+        const ei: usize = if (up and l.swiglu) 3 else @backingInt(epi);
         const units = items * nb;
         const grid = if (prompt) (units + warps - 1) / warps else @min((units + warps - 1) / warps, e.resident[ei]);
         if (grid < 1) return;

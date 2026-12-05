@@ -432,11 +432,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             errdefer experts_up.free();
             var experts_down = deadBuf(driver);
             errdefer experts_down.free();
+            const fused_bf16 = flashnext_geom.isQwen4Moe(S) and store.has(try std.fmt.bufPrint(&buf, "{s}.experts.gate_up_proj", .{mlp_root}));
             if (@import("cuda_tfq3.zig").NS(S).layerFile(gpa, store.io, store.dir, root)) |tffpw_path| {
                 defer gpa.free(tffpw_path);
                 native_experts = try @import("cuda_tfq3.zig").NS(S).loadMixedRank(gpa, driver, store, mlp_root, tffpw_path, try @import("cuda_tfq3.zig").NS(S).expectedLayer(root), world, rank, cut != null);
-            } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.weight", .{mlp_root}))) {
-                native_experts = try mixed.load(gpa, driver, store, mlp_root, world, rank, cut != null);
+            } else if (fused_bf16 or store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.weight", .{mlp_root}))) {
+                native_experts = try mixed.load(gpa, driver, stream.*, store, mlp_root, world, rank, cut != null, fused_bf16);
             } else {
                 if (world != 1 or rank != 0) return error.UnsupportedQuantization;
                 const legacy = legacy_block: {
