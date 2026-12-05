@@ -237,3 +237,15 @@ test "latent.py's tiling rules" {
     try std.testing.expect(fuses(p, 4, 641));
     try std.testing.expect(fuses(p, 4, 4096));
 }
+
+// Host controls use the real private guards with a scoped opt-in; release builds expose no test hook.
+pub const contract_checks = if (@import("builtin").is_test) struct {
+    pub const heads = headsMma;
+
+    pub fn rowsEnabled(rows: usize, ptrs: [3]u64, enabled: bool) bool {
+        const saved = absorb_mma;
+        absorb_mma = enabled;
+        defer absorb_mma = saved;
+        return mmaRows(rows, ptrs);
+    }
+} else void;

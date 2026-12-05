@@ -68,3 +68,8 @@ test "contract image: EXLR8 projection and dense launches select distinct matchi
     for ([_][]const u8{ "exlr8_dens", "EXLR8", "exlr8_controls" }) |name|
         try std.testing.expectError(error.UnknownContractImage, resolve(name));
 }
+
+test "contract image: latent replacement baselines and shared Hy4 chunks select their own images" {
+    try std.testing.expectEqualStrings("contract_glm6251", try resolve("contract_glm6251"));
+    try std.testing.expectEqualStrings("hy4_mla_attention", try resolve("hy4_mla_attention"));
+}
