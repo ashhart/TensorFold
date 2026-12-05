@@ -94,3 +94,20 @@ pub const Suite = struct {
         a.destroy(self);
     }
 };
+
+/// Exercise the EXL3 FP16 projection and FP32 expert combine through the common gates and live launch checks.
+pub fn exl3(gpu: check.Gpu) !void {
+    var stream = try cuda.Stream.init(gpu.d, false);
+    defer stream.deinit();
+    var kernels: std.ArrayList(core.contract.gates.Kernel) = .empty;
+    defer kernels.deinit(gpu.gpa);
+    const suite = try Suite.create(gpu.gpa, gpu, stream, &kernels);
+    defer suite.destroy(gpu.gpa);
+    const opts = try @import("contract_shard.zig").parse(gpu.gpa, &.{ "weight-only f16", "mix_exl3", "qwen4_projection tf_qwen4_projection" });
+    defer opts.deinit(gpu.gpa);
+    var start: i96 = undefined;
+    var listed: usize = 0;
+    const tally = try @import("contract_after.zig").gates(gpu, &kernels, opts, &start, &listed);
+    try check.expect(listed == 10, "Qwen4 EXL3 expected two kernels and eight controls, registered {d}", .{listed});
+    try @import("contract_finish.zig").run(gpu, opts, tally, listed, start);
+}
