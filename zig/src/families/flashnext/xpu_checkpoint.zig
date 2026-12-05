@@ -27,8 +27,9 @@ pub fn tokens(eos: i64) [6]u32 {
 pub fn check(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *Why) !Report {
     const model = try ld.geometry.read(gpa, io, dir);
     var out: Report = .{ .model = model };
-    if (model.fp8) out.experts = try experts(gpa, io, dir, model, why);
-    var ngram = try ple.Ngram.initWithFormat(gpa, io, dir, model.fp8);
+    if (model.format == .tfq) try @import("xpu_tfq.zig").checkCheckpoint(gpa, io, dir, model.pack);
+    if (model.format == .fp8) out.experts = try experts(gpa, io, dir, model, why);
+    var ngram = try ple.Ngram.initWithFormat(gpa, io, dir, model.format);
     defer ngram.deinit();
     if (ngram.width() != model.hidden or ngram.hash.n != 3) return error.UnexpectedCheckpointPle;
     const ids = tokens(ngram.hash.eos);

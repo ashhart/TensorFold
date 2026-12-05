@@ -61,6 +61,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - An experimental Xe2 build can load the official Qwen4-35B-A3B FP8 target with Engram and run its W8A16 expert projections, with the context capped at 65,536 tokens (`Qwen4Fp8ContextTooLarge` above it). (#6424).
 
+- The experimental Qwen4 FP8 XPU server shares plain decode across request lanes and can resume raw completion prefixes. (#6426).
+
+- XPU: opt-in Qwen4-35B-A3B TFQ Ultra 4.50 serving on one, two or four Arc Pro B70 cards with packed experts and Engram (#6454).
+- XPU: opt-in native serving of Qwen4-35B-A3B TFQ Pro 4.00 with the official packed experts on one, two or four Arc Pro B70 cards (#6464).
+- XPU: opt-in native serving of Qwen4-35B-A3B TFQ Balanced 3.00 with the official packed experts on one, two or four Arc Pro B70 cards (#6470).
+
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
 ## 1.3.10

@@ -434,6 +434,21 @@ test "Qwen4 FP8 rank geometry" {
     _ = @import("xpu_weights.zig");
 }
 
+test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the dense reduction order" {
+    var model = ld.geometry.qwen4_fp8;
+    model.format = .tfq;
+    for ([_]usize{ 1, 2, 4 }) |tp| {
+        const shape = try ld.TpShape.forModel(model, tp);
+        try std.testing.expectEqual(@as(usize, 256), shape.local_e * tp);
+        try std.testing.expectEqual(ld.vocab, shape.vocab_per * tp);
+        try std.testing.expectEqual(@as(usize, 16), shape.nq);
+        try std.testing.expectEqual(@as(usize, 2), shape.nkv);
+        try std.testing.expectEqual(@as(usize, 32), shape.nv);
+        try std.testing.expect(!shape.reducesAttention());
+        try std.testing.expect(!shape.pairedPartials());
+    }
+}
+
 test {
     _ = @import("xpu_shape_test.zig");
     _ = @import("xpu_checkpoint_test.zig");
