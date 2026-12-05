@@ -249,7 +249,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.markers = .{model.config.image_token};
     const reserved = if (drafter) |d| d.reservedBytes(streams, @intCast(window)) else 0;
     if (reserved > budget) return error.DSparkReservationExceeded;
-    h.metal = try backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = @max(o.lanes, 1), .budget = budget - reserved, .gpu_tokens = gpu_tokens and drafter == null, .images = if (tower != null) .{ .ctx = h, .encode = Host.encode } else null });
+    h.metal = try backend.Metal.init(gpa, model, .{ .capacity = @intCast(window), .streams = @max(o.lanes, 1), .copy_drafts = o.drafts, .budget = budget - reserved, .gpu_tokens = gpu_tokens and drafter == null, .images = if (tower != null) .{ .ctx = h, .encode = Host.encode } else null });
     errdefer h.metal.deinit();
     try h.metal.warm();
     h.drafted = null;
@@ -345,6 +345,7 @@ fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const
 
 test "Inkling native admission keeps DSpark opt-in and refuses learned modes" {
     var o: api.Open = .{ .dir = "checkpoint", .model_type = "inkling2_loop" };
+    try std.testing.expect(o.drafts);
     try std.testing.expect(refusal(o) == null);
     try std.testing.expect(drafterDirectory(o) == null);
     o.drafter = "checkpoint";

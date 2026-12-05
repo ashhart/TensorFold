@@ -4,7 +4,7 @@ const cfg = @import("../config.zig");
 const img = @import("images.zig");
 const lanes = @import("lanes");
 
-pub const Options = struct { capacity: usize, streams: u32 = 4, budget: u64, images: ?img.Encoder = null, gpu_tokens: bool = false };
+pub const Options = struct { capacity: usize, streams: u32 = 4, copy_drafts: bool = true, budget: u64, images: ?img.Encoder = null, gpu_tokens: bool = false };
 
 /// Mini's DSpark ABI is fixed: four visit taps in checkpoint order.
 pub fn validateTaps(c: *const cfg.Config, taps: []const u32) !void {
