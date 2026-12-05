@@ -35,6 +35,17 @@ fn grouped() !void {
         try parity(m);
     }
 }
+test "EXLR8 MXFP8: exponent zero and tiny values retain FP32 weights in GPU decode and prompt packing" {
+    const q: [128 * 256]u8 = @splat(1);
+    var scales: [128 * 8]u8 = @splat(127);
+    scales[0] = 0;
+    scales[1] = 1;
+    scales[2] = 2;
+    const m: d.Matrix = .{ .record = .{ .format = .mxfp8, .out = 128, .in = 256, .k = 0, .side = .output, .channels = 128, .rotation = 0, .solve = 0 }, .data = .{ tensor("U8", &.{ 128, 256 }, &q), tensor("U8", &.{ 128, 8 }, &scales), undefined }, .checksum = null };
+    try m.check();
+    try parity(m);
+}
+
 fn tensor(dtype: []const u8, shape: []const usize, bytes: []const u8) @import("safetensors.zig").Tensor {
     var t: @import("safetensors.zig").Tensor = .{ .dtype = @import("safetensors.zig").DType.parse(dtype).?, .rank = @intCast(shape.len), .shape = @splat(1), .bytes = bytes };
     @memcpy(t.shape[0..shape.len], shape);
@@ -102,6 +113,11 @@ fn files() !void {
     try std.testing.expectEqual(@as(usize, 300), split.full.out);
     try std.testing.expectEqual(@as(usize, 128), split.first);
     try std.testing.expect(try split.matrix.verify());
+    var checked_pack = pack.Pack.init(a);
+    defer checked_pack.deinit();
+    _ = try checked_pack.linear(split.matrix, .{ 0, 128 }, .{ 0, 128 });
+    @constCast(split.matrix.checksum.?.bytes)[0] ^= 1;
+    try std.testing.expectError(error.Exlr8ChecksumMismatch, checked_pack.linear(split.matrix, .{ 0, 128 }, .{ 0, 128 }));
     const scales: [128]f16 = @splat(1);
     var items: std.ArrayList(f.Item) = .empty;
     for ([_]u8{ 2, 3 }) |k| {

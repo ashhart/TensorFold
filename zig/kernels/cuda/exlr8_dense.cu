@@ -24,15 +24,13 @@ struct TfDenseRows {
 
 // An E4M3 code's value: its 7 low bits as fp16 bits are the value times 2^-8 (normal and subnormal alike).
 __device__ __forceinline__ float tf_e4m3(unsigned code) {
-  const float v = __fmul_rn(__half2float(__ushort_as_half((unsigned short)((code & 0x7Fu) << 7))), 256.0f);
-  const float s = (code & 0x80u) ? -v : v;
-  return (code & 0x7Fu) == 0x7Fu ? __int_as_float(0x7FC00000) : s;
+  return tf_e8_value(code);
 }
 
 // Lane `lane`'s four weights of matrix row o at chunk inputs 4 lane .. 4 lane + 3, chunk c (128 inputs from in0).
 __device__ __forceinline__ void tf_dense_weights(const uint8_t* W, const TfDenseJob& j, unsigned o, unsigned c, unsigned lane, float (&w)[4]) {
   const unsigned i = j.in0 + 128 * c + 4 * lane;
-  if ((j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
+  if ((j.format & 131072u) || (j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
     for (unsigned n = 0; n < 4; ++n)
       w[n] = tf_e8_dense_v4(W, j.format, o, i + n, j.out_total, j.in_total, j.w, j.s, j.pad0);
     return;
@@ -54,7 +52,7 @@ __device__ __forceinline__ void tf_dense_weights(const uint8_t* W, const TfDense
     case TF_MXFP8: {
       const uint32_t q = *reinterpret_cast<const uint32_t*>(W + j.w + (uint64_t)o * j.in_total + i);
       const unsigned e = W[j.s + (uint64_t)o * (j.in_total / 32) + i / 32];
-      const float s = __uint_as_float(e << 23);
+      const float s = tf_e8_power(e);
       for (int n = 0; n < 4; ++n) w[n] = __fmul_rn(tf_e4m3((q >> (8 * n)) & 0xFFu), s);
       break;
     }

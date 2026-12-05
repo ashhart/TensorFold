@@ -64,7 +64,7 @@ kernel void tf_exlr8_dense_prompt(const device float* X [[buffer(0)]], const dev
   const TfDenseJob j = jobs[at.x];
   const uint row0 = TF_DR * tg.y, rows = min(uint(TF_DR), a.rows - row0), o0 = 32 * at.y + 16 * sg, G = tf_dense_group(j);
   // New formats retain FP32 values and the lane kernel's FMA and reduction order for every prompt row.
-  if ((j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
+  if ((j.format & 131072u) || (j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
     for (uint q = 0; q < 16u && o0 + q < j.outs; ++q) {
       for (uint row = 0; row < rows; ++row) {
         float sum = 0.0f;
