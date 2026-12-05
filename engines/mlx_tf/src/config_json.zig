@@ -65,7 +65,13 @@ pub const Methods = struct {
         const is_lfm2_moe = std.mem.eql(u8, mtype, "lfm2_moe");
         const is_lfm = is_lfm2 or is_lfm2_moe;
         const is_dense_attn = is_qwen2 or is_llama or is_mistral or is_mixtral or is_qwen3 or is_qwen3_moe or is_gemma or is_mla or is_glm or is_lfm;
-        const arch: Arch = if (is_ergo) .ergo else if (is_nemotron) .nemotron_h else if (is_dense_attn) .qwen2_dense else .qwen35_hybrid;
+        // vision_config admits any root model_type containing "qwen3_vl"/"qwen3_5_vl"; its text
+        // tower then parses here under names like "qwen3_vl_text" (Qwen3-VL) rather than the root's
+        const is_qwen35_vl = std.mem.indexOf(u8, mtype, "qwen3_vl") != null or std.mem.indexOf(u8, mtype, "qwen3_5_vl") != null;
+        const is_qwen35 = std.mem.eql(u8, mtype, "qwen3_5") or std.mem.eql(u8, mtype, "qwen3_5_text") or
+            is_qwen35_vl or is_qwen35_moe;
+        // an unrecognised model_type is refused by name, not served as a Qwen3.5 hybrid: a wrong architecture shows up later as a bad tensor
+        const arch: Arch = if (is_ergo) .ergo else if (is_nemotron) .nemotron_h else if (is_dense_attn) .qwen2_dense else if (is_qwen35) .qwen35_hybrid else return error.UnsupportedModelType;
 
         const hidden_size = getUsize(tc, "hidden_size");
         const num_heads = getUsize(tc, "num_attention_heads");
