@@ -349,7 +349,8 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
     var ck_mtp = if (has_mtp and std.mem.eql(u8, mtp_root, "mtp")) try ckpt.Checkpoint.openModelPrefix(gpa, io, model_dir, "mtp.") else null;
     defer if (ck_mtp) |*m| m.close();
     const ckm = if (ck_mtp) |*m| m else &ck;
-    try @import("pack_raw.zig").checkAll(&ck, ckm, &strict, &cfg, mtp_root, spelling, has_mtp); // the directly read tensors
+    // the directly read tensors
+    try @import("pack_raw.zig").checkAll(&ck, ckm, &strict, &cfg, mtp_root, spelling, has_mtp);
     var buf: [256]u8 = undefined;
     var ple_layer: ?usize = null;
     for (0..cfg.layers) |i| {
