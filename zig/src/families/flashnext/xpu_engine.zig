@@ -433,3 +433,7 @@ test "Qwen4 FP8 rank geometry" {
     try std.testing.expect(!(try ld.TpShape.forTp(2)).pairedPartials());
     _ = @import("xpu_weights.zig");
 }
+
+test {
+    _ = @import("xpu_shape_test.zig");
+}
