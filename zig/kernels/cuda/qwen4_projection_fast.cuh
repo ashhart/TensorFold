@@ -287,4 +287,3 @@ TF_WO_CU_FAST_SET(_bad_nan, 1)
 TF_WO_CU_FAST_SET(_bad_repeat, 2)
 TF_WO_CU_FAST_SET(_bad_tail, 3)
 TF_WO_CU_FAST_SET(_bad_sums, 4)
-
