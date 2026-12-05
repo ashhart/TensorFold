@@ -1,0 +1,171 @@
+{
+ "source": "Qwen/Qwen4-35B-A3B-FP8@4d35041fcd017a5608bd83bb65388757919d029c",
+ "note": "Extract of the unedited published files: config.json (beside this file), model.safetensors.index.json and each shard safetensors header (bytes 8..8+n). sha256 binds each full file.",
+ "sha256": {
+  "config.json": "fd8c8182b75563f52bec557fabaa54b451dbb2a34ae80e2d641cf1c3ea51e70f",
+  "model.safetensors.index.json": "2b2c439ee21216b63d9fb49fe214c37f527077f4b40454a34c6e87ced12c0d28",
+  "headers": {
+   "model-00001-of-00033.safetensors": "362015042136347d6b6d5b6531d38b01f753b0e2863f27fcb914369380214047",
+   "model-00002-of-00033.safetensors": "50c6fc922c763199e8e2cfe3e9d8e78b334e8af20ceda199483e028fbcf8bd67",
+   "model-00003-of-00033.safetensors": "1b6d0a7ef339186b76cc7cafaf927cddd9c42f97d7565f86ffdc4c0c4db25daa",
+   "model-00004-of-00033.safetensors": "4a592a580d203ae4b0310c6cab41f9b6d6b647f594b61ce32c37fcb1441d13a8",
+   "model-00005-of-00033.safetensors": "9cc439f6c5cb1575da479a736bf7013506f6ba242f0a3066aa2e4e2d12f0f421",
+   "model-00006-of-00033.safetensors": "965e89a5a864b637843806ab610da5ef223a407de361d2f5ea6138f4897441ee",
+   "model-00007-of-00033.safetensors": "5f8e93b6af5aa383612123e60a055a914523a3c6ea0d62f1488ad39086a2e1e0",
+   "model-00008-of-00033.safetensors": "0b2784b8e65e6ffe272519516bfec60f9dfe28c3f7dbac3e46f753a9d99af341",
+   "model-00009-of-00033.safetensors": "fb909d49a6a73f1df1c35f96afedb09b1d1fc1f2aa362ca149df3cadb412ae83",
+   "model-00010-of-00033.safetensors": "49780989029b50a8e75c71048bca6ab869b360998416025518c6c5be20b26166",
+   "model-00011-of-00033.safetensors": "c65af3784d892c5c867f578ea1942c79ca99b9de9d28feb8a817703e1fe091b0",
+   "model-00012-of-00033.safetensors": "8f7daffbfb11eb39890ac4d5143fd604d06692d28f081130cdb6859cad72b7c7",
+   "model-00013-of-00033.safetensors": "2164606df23342746d9c3b43509f4f126f7eba6cf8bc636892387617a03f5cfe",
+   "model-00014-of-00033.safetensors": "c42f7bee69e1ea151b4e7b539f713d09e3d0f2ca8e22af02ffcab2326de6d080",
+   "model-00015-of-00033.safetensors": "04bdea93bc24a955c5f2411a3d11dab0c7711a3d8d875f9c54db2f531ccbd6d1",
+   "model-00016-of-00033.safetensors": "84b95c4c4185ac9c28add31792c6b5d75413620dae583429ffeea60e697673f9",
+   "model-00017-of-00033.safetensors": "061e1cdb91c66c54273908e4869121e137ed634566e742599b7fe5e12e5cb867",
+   "model-00018-of-00033.safetensors": "9f1aef7162f574179318ac8889b956fbd7471634c96b2ed96072eece8dd193a4",
+   "model-00019-of-00033.safetensors": "be6e08bd699c991a42155f40b532be040808ce61ec13c6a4471be57fe7dfb170",
+   "model-00020-of-00033.safetensors": "23bc6aa088bb9687ec2a9bb369fe176da9dc34dc340905f0591f02c7a4352f10",
+   "model-00021-of-00033.safetensors": "954a0e442e7b8c67fa46c98090eabca622166b0bf983fd956aa3ff5169c772d8",
+   "model-00022-of-00033.safetensors": "58d7ea99fd464424bfeb067fb801c65a69de0e69865c41841968a17d01be5806",
+   "model-00023-of-00033.safetensors": "9a5d8a7f31bf3464afa59dbc6b57eb77286da0f6f804c6f655fe7c4400830fd2",
+   "model-00024-of-00033.safetensors": "8f3a45322ff2b33b24ba6960abc1c171c1dbf67d27b2fff14ba70ff09cfd8065",
+   "model-00025-of-00033.safetensors": "8213c0f673a059d8201f97aafd9a89c571778e8573496199485eb734189fb8c0",
+   "model-00026-of-00033.safetensors": "9c242b0f5e866721a9d9953cffd3bfdb67fdde5c8b8d768f8ac5bea4b56bab88",
+   "model-00027-of-00033.safetensors": "128cae33e333924224973083a55f2bfcf65bb1488b363cce27b4951e337d55ab",
+   "model-00028-of-00033.safetensors": "3fb75cf5445d0cc87eee06959fc2442947582a62fbfd47e12e528e4157e8e98b",
+   "model-00029-of-00033.safetensors": "de09461d3141b16bc83f3665f1f10a267d03a5518ccff9e531f731a95f93ed86",
+   "model-00030-of-00033.safetensors": "891f5fe5e32d494d29d9917beba4ada5abba3f08dae0b867bfbce0d028446be4",
+   "model-00031-of-00033.safetensors": "eceb0362a04bc1550f023289b54a75bd075b2aadff20c9db000ec76022559ef1",
+   "model-00032-of-00033.safetensors": "305331a49f32ad94965e615501a8fe148f6642e0f514a1f9d00731603524187e",
+   "model-00033-of-00033.safetensors": "a1585e0a1f3eca8badb36a8188ffe7cce4902ff43a28918d5902abcd691e7406"
+  }
+ },
+ "tensors": 64361,
+ "experts": [
+  {
+   "name": "model.language_model.layers.{layer}.mlp.experts.{expert}.down_proj.weight",
+   "dtype": "F8_E4M3",
+   "shape": [
+    2048,
+    512
+   ],
+   "layers": 40,
+   "experts": 256,
+   "count": 10240
+  },
+  {
+   "name": "model.language_model.layers.{layer}.mlp.experts.{expert}.down_proj.weight_scale_inv",
+   "dtype": "F32",
+   "shape": [
+    16,
+    4
+   ],
+   "layers": 40,
+   "experts": 256,
+   "count": 10240
+  },
+  {
+   "name": "model.language_model.layers.{layer}.mlp.experts.{expert}.gate_proj.weight",
+   "dtype": "F8_E4M3",
+   "shape": [
+    512,
+    2048
+   ],
+   "layers": 40,
+   "experts": 256,
+   "count": 10240
+  },
+  {
+   "name": "model.language_model.layers.{layer}.mlp.experts.{expert}.gate_proj.weight_scale_inv",
+   "dtype": "F32",
+   "shape": [
+    4,
+    16
+   ],
+   "layers": 40,
+   "experts": 256,
+   "count": 10240
+  },
+  {
+   "name": "model.language_model.layers.{layer}.mlp.experts.{expert}.up_proj.weight",
+   "dtype": "F8_E4M3",
+   "shape": [
+    512,
+    2048
+   ],
+   "layers": 40,
+   "experts": 256,
+   "count": 10240
+  },
+  {
+   "name": "model.language_model.layers.{layer}.mlp.experts.{expert}.up_proj.weight_scale_inv",
+   "dtype": "F32",
+   "shape": [
+    4,
+    16
+   ],
+   "layers": 40,
+   "experts": 256,
+   "count": 10240
+  }
+ ],
+ "ple_ngram": {
+  "name": "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{shard}.weight",
+  "dtype": "F8_E4M3",
+  "shape": [
+   1250028,
+   128
+  ],
+  "count": 128
+ },
+ "ple": [
+  {
+   "name": "model.language_model.layers.1.ple.ple_embedding.layer_multipliers",
+   "dtype": "I64",
+   "shape": [
+    3
+   ],
+   "shard": "model-00033-of-00033.safetensors",
+   "data_offsets": [
+    0,
+    24
+   ]
+  },
+  {
+   "name": "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale",
+   "dtype": "BF16",
+   "shape": [
+    1
+   ],
+   "shard": "model-00001-of-00033.safetensors",
+   "data_offsets": [
+    0,
+    2
+   ]
+  },
+  {
+   "name": "model.language_model.layers.1.ple.ple_embedding.ngram_heads_offsets",
+   "dtype": "I64",
+   "shape": [
+    16
+   ],
+   "shard": "model-00033-of-00033.safetensors",
+   "data_offsets": [
+    24,
+    152
+   ]
+  },
+  {
+   "name": "model.language_model.layers.1.ple.ple_embedding.ngram_heads_vocab_sizes",
+   "dtype": "I64",
+   "shape": [
+    16
+   ],
+   "shard": "model-00033-of-00033.safetensors",
+   "data_offsets": [
+    152,
+    280
+   ]
+  }
+ ]
+}
