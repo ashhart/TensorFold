@@ -49,9 +49,14 @@ fn logError(msg: []const u8) void {
 /// Where a refusal's message goes; a test swaps it, since the test runner fails on a logged error.
 pub var report: *const fn ([]const u8) void = logError;
 
-fn refuse(err: Error, comptime fmt: []const u8, args: anytype) Error {
+/// Send one formatted refusal message to `report`.
+pub fn say(comptime fmt: []const u8, args: anytype) void {
     var buf: [256]u8 = undefined;
     report(std.fmt.bufPrint(&buf, fmt, args) catch &buf);
+}
+
+fn refuse(err: Error, comptime fmt: []const u8, args: anytype) Error {
+    say(fmt, args);
     return err;
 }
 
