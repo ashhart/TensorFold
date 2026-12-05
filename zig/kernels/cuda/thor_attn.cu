@@ -295,3 +295,5 @@ extern "C" __global__ void __launch_bounds__(128, 3)
                  const int* __restrict__ NKR, const int* __restrict__ SPR, int H, int HK, int G, float SCALE, int IDW, int QSA) {
     thor_attn::row_attn(Q, KC, VC, POS0, OUT, IDS, NKR, SPR, H, HK, G, SCALE, IDW, QSA);
 }
+
+#include "thor_attn_tc_d8.cuh"

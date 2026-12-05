@@ -247,7 +247,13 @@ pub const Kernels = struct {
         }
         k.thor_attn = try thor_attn.ThorAttn.load(d);
         errdefer if (k.thor_attn) |*t| t.unload();
-        if (k.thor_attn != null) std.log.info("prompt attention rows: thor row attention {s} (cc 11.0 default; {s}=0 keeps fn_attn_fused)", .{ thor_attn.symbol, thor_attn.env });
+        if (k.thor_attn) |ta| {
+            if (ta.tc_fwd != null) {
+                std.log.info("prompt attention rows: thor tcgen05 16-row union QSA {s} (cc 11.0 default; {s}=0 keeps {s})", .{ thor_attn.tc_d8_symbol, thor_attn.tc_env, thor_attn.symbol });
+            } else {
+                std.log.info("prompt attention rows: thor row attention {s} (cc 11.0 default; {s}=0 keeps fn_attn_fused)", .{ thor_attn.symbol, thor_attn.env });
+            }
+        }
         k.fa4_union = try fa4_union.Fa4Union.load(d);
         errdefer if (k.fa4_union) |*t| t.unload();
         if (k.fa4_union) |fu| std.log.info("prompt attention rows: FA4 union forward ({s}=1; warm {d:.1} ms)", .{ fa4_union.env, fu.warm_ms });

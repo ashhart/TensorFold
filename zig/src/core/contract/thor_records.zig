@@ -110,6 +110,8 @@ pub const cuda = [_]CudaRecord{
     sel("tf_thor_select_512_32", 512),
     sel("tf_thor_select_512_64", 512),
     attn("tf_thor_attn", 128, 4 * (16 * 528 + 64 * 144) + 16 * 72 * 2 + 4 * 64 * 4),
+    attn("tf_thor_union_d8", 512, 2048 * 4 + 2048 * 4 + 16 * 1028 * 4 + 16 * 4),
+    attn("tf_thor_attn_tc_d8", 288, (3 + 2) * (64 * 256 * 2) + 2 * (128 * 64 * 2) + 19 * 8 + 16),
     scores("tf_thor_scores", 2 * 256 * 128 + 4 * 2 * 128 * 128 + 13 * 8 + 8),
     unionPre("tf_thor_union"),
 };

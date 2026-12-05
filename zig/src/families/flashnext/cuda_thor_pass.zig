@@ -114,7 +114,7 @@ pub fn attnFused(pass: anytype, ai: usize, q0: u64, kc: u64, vc: u64, p0: u64, o
         try pass.k.fa4_union.?.run(pass.stream, q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h.kv, pass.seq.cap);
         path = "fa4u";
     } else if (pass.k.thor_attn != null and pg.pt == 0 and h.eql(.full)) {
-        try pass.k.thor_attn.?.run(pass.stream, q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h.kv);
+        try pass.k.thor_attn.?.run(pass.stream, q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h.kv, pass.pos0 + g0 + gm, pass.seq.cap);
         path = "thor";
     } else try pass.tri.attnFused(q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h, pg);
     if (pass.k.attn_prof) |pf| try pf.end(pass.stream, ai, pass.pos0 + g0, gm, path);

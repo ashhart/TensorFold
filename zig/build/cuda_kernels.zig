@@ -127,7 +127,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "thor_gdn", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 110 }, // ours: prompt DeltaNet chunked delta rule on tcgen05 (sm_110a)
     .{ .name = "thor_hc", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 110 }, // ours: prompt hyper-connection read-out on tcgen05 (sm_110a)
     .{ .name = "thor_select", .flags = &.{"-O3"}, .min_sm = 110 }, // ours: prompt QSA block selection radix select (bit-exact)
-    .{ .name = "thor_attn", .flags = &.{"-O3"}, .min_sm = 110 }, // ours: prompt attention rows in _row_attn order
+    .{ .name = "thor_attn", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 110 }, // ours: prompt attention rows + sm_110a tcgen05 union QSA
     .{ .name = "thor_union", .flags = &.{"-O3"}, .min_sm = 110 }, // ours: FA4 union forward pre-pass (10-row groups)
     .{ .name = "thor_scores", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 110 }, // ours: prompt indexer block scores on tcgen05 (sm_110a)
     .{ .name = "norms", .flags = &.{"-O3"} }, // ours: RMS norm rows for every family (cuda/norms.zig)
