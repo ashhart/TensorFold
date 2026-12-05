@@ -63,6 +63,7 @@ pub const sparse_index = @import("sparse_index.zig");
 pub const sparse_topology = @import("sparse_topology.zig");
 pub const nvfp4_store = @import("nvfp4_store.zig");
 pub const nvfp4_round = @import("nvfp4_round.zig");
+pub const index_rows = @import("index_rows.zig");
 pub const nvfp4_csf32 = @import("nvfp4_csf32.zig");
 pub const modelopt = @import("modelopt.zig");
 /// Pictures as 0.6.6 loaded them: PNG, JPEG through the pinned libjpeg-turbo, orientation, the shared bicubic resizes.
@@ -96,6 +97,7 @@ test {
     _ = sparse_topology;
     _ = nvfp4_store;
     _ = nvfp4_round;
+    _ = index_rows;
     _ = torch_pth;
     _ = wav;
     _ = startup_receipt;
