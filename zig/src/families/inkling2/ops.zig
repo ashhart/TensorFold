@@ -49,6 +49,7 @@ pub const Kernels = struct {
     rowdot_tiles: cuda.Function,
     rowdot_tiles_bf16: cuda.Function,
     rowdot_tiles_bf16_reference: cuda.Function,
+    prompt_64x16: ?cuda.Function = null,
     prompt_tail: cuda.Function,
     embed: cuda.Function,
     mix: cuda.Function,
@@ -77,6 +78,7 @@ pub const Kernels = struct {
             .rowdot_tiles = try rows_mod.function("tf_ink2_rowdot_tiles"),
             .rowdot_tiles_bf16 = try rows_mod.function("tf_ink2_rowdot_tiles_bf16_staged"),
             .rowdot_tiles_bf16_reference = try rows_mod.function("tf_ink2_rowdot_tiles_bf16"),
+            .prompt_64x16 = if (try d.currentCapability() == 120) try rows_mod.function("tf_ink2_rowdot_bf16_64x16") else null,
             .prompt_tail = try rows_mod.function("tf_ink2_prompt_tail"),
             .embed = try mod.function("tf_ink2_embed"),
             .mix = try mod.function("tf_ink2_mix"),
@@ -160,6 +162,8 @@ pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows:
     for ([_]u64{ x, w, out }) |v| a.add(v);
     if (tiled(rows, j, c, x, w, out_bf16)) { // 32 x 16 tiles, the same sums in the same order
         for ([_]i32{ int(rows), int(j), int(c), @intFromBool(sigmoid) }) |v| a.add(v);
+        if (out_bf16 and !sigmoid and rows == 2048 and ((j == 3072 and c == 2304) or (j == 2304 and c == 3072)))
+            if (k.prompt_64x16) |f| return go(f, s, .{ .x = @intCast(rows / 64), .y = @intCast(j / 16) }, 256, &a);
         const f = if (out_bf16) k.rowdot_tiles_bf16 else k.rowdot_tiles;
         return go(f, s, .{ .x = @intCast((rows + 31) / 32), .y = @intCast((j + 15) / 16) }, 256, &a);
     }
