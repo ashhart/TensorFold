@@ -5,8 +5,10 @@ const cuda = @import("cuda");
 const glue = @import("cuda_glue.zig");
 const b16 = @import("cuda_b16.zig");
 
-/// A rank's projection: bf16 rows for the glue, FP8_PB_WO's block FP8 / MXFP8, or TFQ3 dense weight(s).
+/// A rank's projection as stored: BF16, FP8, TFQ or whole mul1 matrices with independent rotations.
 pub const Proj = union(enum) {
+    exl3: cuda.exl3.Weight,
+    exl3_pair: [2]cuda.exl3.Weight,
     bf16: u64,
     fp8g: cuda.qmmf.Weight,
     mxfp8: cuda.qmmf.Weight,
@@ -19,6 +21,17 @@ pub const Proj = union(enum) {
 /// x [m][k] (rows `x_stride` apart) by `w` into out [m][n]: bf16, or fp32 with `wide`; `part` the bf16 path's slices.
 pub fn matmul(set: glue.Set, stream: cuda.Stream, w: Proj, x: u64, x_stride: usize, out: u64, part: u64, m: usize, n: usize, k: usize, wide: bool) !void {
     switch (w) {
+        .exl3 => |q| {
+            if (q.k != k or q.n != n) return error.ShapeMismatch;
+            const r = set.mul1 orelse return error.FormatNotLoaded;
+            return r.run(stream, q, x, x_stride, out, n, m, wide, set.prompt);
+        },
+        .exl3_pair => |p| {
+            if (p[0].k != k or p[1].k != k or p[0].n + p[1].n != n) return error.ShapeMismatch;
+            const r = set.mul1 orelse return error.FormatNotLoaded;
+            try r.run(stream, p[0], x, x_stride, out, n, m, wide, set.prompt);
+            return r.run(stream, p[1], x, x_stride, out + @as(usize, p[0].n) * (if (wide) @as(usize, 4) else 2), n, m, wide, set.prompt);
+        },
         .bf16 => |p| return b16.matmul(set, stream, x, x_stride, p, out, part, m, n, k, wide),
         .fp8g, .mxfp8 => |q| {
             if (q.n != n or q.k != k) return error.ShapeMismatch;

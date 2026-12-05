@@ -73,6 +73,7 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !cfg.Config {
     if (cfg.quantBlock(t)) |q| if (q.get("quant_method")) |m| if (m == .string and std.mem.eql(u8, m.string, "exl3")) {
         c.head_unit = 128;
         c.exl3 = true;
+        if (q.get("codebook")) |book| c.exl3_mul1 = book == .string and std.mem.eql(u8, book.string, "mul1");
     };
     for (0..c.layers + c.mtp) |i| c.mla.set(i);
     for (0..c.layers) |i| if (!d.full.isSet(i)) c.shared.set(i);
