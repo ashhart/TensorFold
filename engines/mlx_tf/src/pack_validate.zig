@@ -1,8 +1,4 @@
-//! Bounds for the qk-tile packer's sources. `packTileWorker` indexes each
-//! source's weights, scales and biases by row without any length check, so
-//! crafted safetensors metadata (short tensors, mismatched shapes, or a
-//! declared row count past the concatenated sources) reads out of bounds.
-//! These checks run before the worker dispatches.
+//! Check byte-backed tensor capacities before dispatching the qk tile worker.
 const std = @import("std");
 const st = @import("safetensors.zig");
 
@@ -13,14 +9,11 @@ pub const Src = struct {
     n: usize,
 };
 
-/// `rows_needed` rows are consumed from `srcs` in order; each row is `k`
-/// columns wide with `groups` scale groups (packed sources) or `k` bf16
-/// elements (raw sources). Returns error.InvalidCheckpoint when any source is
-/// missing its weight or is too short for what the worker will index.
+/// Refuse missing weights, short payloads and row totals that cannot cover the requested pack.
 pub fn validate(srcs: []const Src, rows_needed: usize, groups: usize, k: usize) !void {
     var rows_seen: usize = 0;
     for (srcs) |src| {
-        rows_seen += src.n;
+        rows_seen = std.math.add(usize, rows_seen, src.n) catch return error.InvalidCheckpoint;
         const w = src.w orelse return error.InvalidCheckpoint;
         if (src.s != null and src.b != null) {
             const need_w = std.math.mul(usize, src.n, k / 2) catch return error.InvalidCheckpoint;
@@ -66,11 +59,19 @@ test "validate refuses pack sources too short for the rows they claim" {
     try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = w_ok, .s = s_lie, .b = sb_ok, .n = 64 }}, 64, 2, 64));
     try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = w_lie, .s = null, .b = null, .n = 64 }}, 64, 2, 32));
 
-    // Declared rows beyond the concatenated sources would run the worker off
-    // the end of job.srcs.
+    // Refuse row counts beyond the concatenated sources.
     try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = w_ok, .s = sb_ok, .b = sb_ok, .n = 64 }}, 65, 2, 64));
 
     // Wrapping products refuse instead of under-allocating the comparison.
     const w_big: st.Tensor = .{ .bytes = w_ok.bytes, .dtype = .other, .shape = .{ 1, 32 } ++ @as([4]usize, @splat(0)), .rank = 2 };
     try std.testing.expectError(error.InvalidCheckpoint, validate(&.{.{ .w = w_big, .s = null, .b = null, .n = std.math.maxInt(usize) / 2 }}, 1, 2, 64));
+}
+
+test "validate refuses a wrapping total row count" {
+    const w: st.Tensor = .{ .bytes = &.{}, .dtype = .bf16, .shape = @splat(0), .rank = 1 };
+    const srcs = [_]Src{
+        .{ .w = w, .s = null, .b = null, .n = std.math.maxInt(usize) },
+        .{ .w = w, .s = null, .b = null, .n = 1 },
+    };
+    try std.testing.expectError(error.InvalidCheckpoint, validate(&srcs, 1, 0, 0));
 }
