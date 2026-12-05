@@ -13,6 +13,15 @@ pub fn wanted(comptime F: type, loaded: anytype) !bool {
     return could(F, loaded) and try hooks.sharing() > 0;
 }
 
+/// TF_KV_SHARE with --learn-conversations is refused by name, as CUDA's --learn keeps no imprint; false sets `problem`.
+pub fn learnAccepts(share: bool, learn: bool, problem: *[]const u8) bool {
+    if (share) if (core.kv_prompts.learnRefusal(false, learn)) |why| {
+        problem.* = why;
+        return false;
+    };
+    return true;
+}
+
 /// Whether TF_KV_SHARE would keep the family's prompts this way: it declares the hooks and its streams are on pages.
 pub fn could(comptime F: type, loaded: anytype) bool {
     if (comptime !@hasDecl(F, "share_attach")) return false;
@@ -53,6 +62,14 @@ pub const Adapter = struct {
         x.store.limit(.{ .pages = pool.total(), .snaps = snap_limit });
         try pool.joinReclaim(.{ .ctx = x, .call = reclaim }); // a promise or a hold evicts the tree's idle pages first
         F.share_attach(target, .{ .ctx = x, .vtable = &vtable });
+        return x;
+    }
+
+    /// TF_KV_SHARE's store kept where a chunk's seam meets a page's edge (kv_prompts.shareGrid), whatever the chunk.
+    pub fn openOnGrid(comptime F: type, gpa: Allocator, target: anytype, page_tokens: u32, chunk: u32) !*Adapter {
+        const x = (try open(F, gpa, target, page_tokens, try hooks.sharing())).?;
+        x.store.rules.planned = true; // a resume's seams are a cold pass's, its tokens too
+        x.store.rules.grid = hooks.shareGrid(chunk, page_tokens);
         return x;
     }
 

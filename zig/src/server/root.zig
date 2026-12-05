@@ -74,6 +74,7 @@ test {
     _ = @import("fields.zig");
     _ = @import("reply_code.zig");
     _ = @import("reply_text.zig");
+    _ = @import("reply_stops.zig");
     _ = @import("reply_incremental_test.zig");
     _ = @import("recipient_reply_test.zig");
     _ = @import("recipient_cut_test.zig");

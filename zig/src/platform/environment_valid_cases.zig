@@ -217,6 +217,9 @@ pub const valid = [_]Case{
     .{ .name = "TF_GEMMA4_CHUNK_SOLO", .raw = "8192", .n = 8192 },
     .{ .name = "TF_DRAMA_PREFILL_ROWS", .raw = "1025", .n = 1025 },
     .{ .name = "TF_DRAMA_REFERENCE_CACHE", .raw = "17", .n = 17 },
+    .{ .name = "TF_QWEN4_PROFILE", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN4_PROFILE", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN4_PROFILE", .raw = "256", .n = 256 },
     .{ .name = "TF_Q27_COPY_ROWS", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_COPY_ROWS", .raw = "48", .n = 48 },
     .{ .name = "TF_Q27_DFLASH_ADAPTIVE_BLOCK", .raw = "0", .n = 0 },
@@ -487,3 +490,21 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
+
+/// Flash Next defaults by backend and applegpu_gN generation; registered 0/1 values override every case.
+pub const gx_shared_defaults = [_]struct { backend: []const u8, generation: u32 = 0, enabled: bool }{
+    .{ .backend = "metal", .generation = 15, .enabled = true },
+    .{ .backend = "metal", .generation = 17, .enabled = false },
+    .{ .backend = "metal", .generation = 16, .enabled = false },
+    .{ .backend = "metal", .generation = 13, .enabled = false },
+    .{ .backend = "metal", .generation = 14, .enabled = false },
+    .{ .backend = "metal", .generation = 18, .enabled = false },
+    .{ .backend = "metal", .generation = 0, .enabled = false },
+    .{ .backend = "cuda", .enabled = false },
+    .{ .backend = "hip", .enabled = false },
+    .{ .backend = "xpu", .enabled = false },
+    .{ .backend = "vulkan", .enabled = false },
+    .{ .backend = "cpu", .enabled = false },
+    .{ .backend = "other", .enabled = false },
+    .{ .backend = "", .enabled = false },
+};
