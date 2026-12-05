@@ -41,9 +41,14 @@ const Family = struct {
     pub fn facts(_: [32]u8, world: usize, bits: u32) [2]u64 {
         return .{ world, bits };
     }
+    pub fn fourBitExperts(layers: []const u32) bool {
+        for (layers) |bits| if (bits != 4) return false;
+        return true;
+    }
 };
 const Config = struct { on_path: bool = true, exl3: bool = true, run: u32 = 1, layers: u32 = 1 };
-const Engine = struct { c: Config = .{}, mtp: bool = false, drafter: ?*u8 = null };
+const Weights = struct { layers: []const u32 = &.{ 4, 4 } }; // each layer's loaded expert width
+const Engine = struct { c: Config = .{}, w: Weights = .{}, mtp: bool = false, drafter: ?*u8 = null };
 const Ranks = struct { peers: [32]u8, world: usize };
 const Loaded = struct { witness_ranks: ?Ranks, target: *Engine };
 
@@ -109,4 +114,6 @@ test "execution witness: ranks on other hosts or folders, or a load off the fami
     other.world = 4;
     e = .{};
     try t.expect(!(try bindWith(&e, other)).bound);
+    e = .{ .w = .{ .layers = &.{ 4, 3 } } }; // config.json says 4 bits; one loaded layer's experts are 3
+    try t.expect(!(try bindWith(&e, same_host)).bound);
 }

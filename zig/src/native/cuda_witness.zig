@@ -97,6 +97,10 @@ pub fn bindRanks(comptime K: type, w: *Witness, loaded: anytype, ctx: *const cud
         std.log.warn("execution witness: no path for this load (world {d}, expert bits {?d}, exl3 {}, layers {d}/{d})", .{ r.world, bits, e.c.exl3, e.c.run, e.c.layers });
         return false;
     };
+    if (!K.fourBitExperts(e.w.layers)) { // config.json's width, checked against the experts the loader read
+        std.log.warn("execution witness: a loaded routed expert is not 4-bit, whatever config.json says; the witness reads unsupported_path", .{});
+        return false;
+    }
     if (e.mtp or e.drafter != null) { // the loaded engine drafts, whatever the flags said: on the path, never hashed
         w.path = path;
         w.state = .{ .unknown = .feature_excluded };
