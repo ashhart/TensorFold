@@ -27,7 +27,7 @@ __device__ __forceinline__ float tree(float (&x)[32 / TPR]) {
     for (int m = TPR / 2; m >= 1; m >>= 1) r = r + __shfl_xor_sync(0xffffffffu, r, m);
     return r;
 }
-// NK key and NV value heads (a layer's 16 and 48, or one rank's 8 and 24), TPR threads a state row, STEPS rows a stage
+// NK key and NV value heads (all of a layer's, or one rank's half), TPR threads a state row, STEPS rows a stage
 template <int NK, int NV, int TPR, int STEPS>
 __device__ __forceinline__ void chain(const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
                                       const float* __restrict__ gb, const float* state_in, float* state_out, int rows,
