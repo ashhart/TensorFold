@@ -356,3 +356,34 @@ test "TF_DSV41_MHC_SITE_ROWS: the reader, and every boundary site in row pieces 
         try testing.expectEqual(@as(i64, 0), next);
     }
 }
+
+test "combine_add falls back to combine + moe_sum when hidden is not divisible by 4" {
+    const bm = @import("block_prefill_moe.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const w = try widths(aa);
+
+    for ([_]i64{ 6, 8 }) |D| {
+        var cfg: Config = .{};
+        cfg.hidden = @intCast(D);
+        var e: block.Emitter = .{ .a = aa, .cfg = &cfg, .w = &w, .o = .{}, .n = 16, .start = 0 };
+        const y = try e.buf("s.ex.z", .{}, .f32, &.{ 128, D });
+        const w6 = try e.buf("L.gm.wts", .{}, .f32, &.{ 16, 8 });
+        const sy = try e.buf("L.sh.y", .{}, .f32, &.{ 16, D });
+        const part = try e.buf("L.moe16", .{}, .bf16, &.{ 16, D });
+        const routed = try bm.prepareRouted(&e, y, w6, 16, D, 8);
+        try bm.finishMoeOutput(&e, routed, y, w6, sy, part, 16, D, 8);
+
+        const cs = e.out.items;
+        if (@rem(D, 4) == 0) {
+            try testing.expectEqual(@as(usize, 0), count(cs, "tensorfold_exl3_experts_v1.combine"));
+            try testing.expectEqual(@as(usize, 0), count(cs, "glue.moe_sum"));
+            try testing.expectEqual(@as(usize, 1), count(cs, "tensorfold_exl3_experts_v1.combine_add"));
+        } else {
+            try testing.expectEqual(@as(usize, 1), count(cs, "tensorfold_exl3_experts_v1.combine"));
+            try testing.expectEqual(@as(usize, 1), count(cs, "glue.moe_sum"));
+            try testing.expectEqual(@as(usize, 0), count(cs, "tensorfold_exl3_experts_v1.combine_add"));
+        }
+    }
+}
