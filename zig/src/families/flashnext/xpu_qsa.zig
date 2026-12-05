@@ -25,6 +25,11 @@ const Index = struct {
     }
 };
 
+// A complete tile belongs to one rank. Its slot can be reused after the layer's output all-reduce.
+fn tileOffset(row: usize, tp: usize) usize {
+    return row / (tile * tp) * tile_bytes;
+}
+
 fn ownerTiles(rows: usize, tp: usize) usize {
     return (rows + tile * tp - 1) / (tile * tp);
 }
@@ -34,7 +39,8 @@ pub fn shardBytes(rows: usize, tp: usize) usize {
 }
 
 pub fn useShards(r: *const Runner, pos: usize, rows: usize) bool {
-    return r.acts[0].qsa_shard != null and rows >= tile * r.tp and (pos + rows) / index_ratio > ld.index_top;
+    // The replicated indexer is cheaper than exchanging its results on short prefixes.
+    return r.acts[0].qsa_shard != null and rows >= tile * r.tp and pos >= 8192;
 }
 
 fn prepare(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *anyopaque, ikc: *anyopaque, pooled: *anyopaque, pos0: usize, rows: usize) !void {
@@ -127,7 +133,7 @@ pub fn prefill(r: *Runner, layer: usize, pos: usize, rows: usize) !void {
         try prepare(r, rk, &r.weights[rk].layers[layer], rs.kc[ai], rs.vc[ai], rs.ikc[ai], rs.pooled[ai], pos, rows);
         var row = rk * tile;
         while (row < rows) : (row += tile * r.tp) {
-            const dst = off(r.acts[rk].qsa_shard.?, row / (tile * r.tp) * tile_bytes);
+            const dst = off(r.acts[rk].qsa_shard.?, tileOffset(row, r.tp));
             try select(r, rk, rs.pooled[ai], pos, row, @min(tile, rows - row), Index.at(dst));
         }
     }
@@ -138,11 +144,28 @@ pub fn prefill(r: *Runner, layer: usize, pos: usize, rows: usize) !void {
         var row: usize = 0;
         while (row < rows) : (row += tile) {
             const owner = row / tile % r.tp;
-            const src = off(r.acts[owner].qsa_shard.?, row / (tile * r.tp) * tile_bytes);
+            const src = off(r.acts[owner].qsa_shard.?, tileOffset(row, r.tp));
             const dst = if (rk == owner) src else scratch;
             if (rk != owner) try r.devs[rk].copy(dst, src, tile_bytes);
             try attend(r, rk, rs.kc[ai], rs.vc[ai], pos, row, @min(tile, rows - row), Index.at(dst));
         }
         try ops.outputPartials(r, rk, r.weights[rk].layers[layer].out, r.acts[rk].agated, r.comm.currentSendBuf(rk), rows);
+    }
+}
+
+test "sharded prefill tiles fit before the receive buffer including a partial final tile" {
+    const testing = @import("std").testing;
+    const tp = 4;
+    for ([_]usize{ 256, 257, 4095, 4096, 4097 }) |rows| {
+        const scratch = shardBytes(rows, tp) - tile_bytes;
+        var used: [tp]usize = @splat(0);
+        var row: usize = 0;
+        while (row < rows) : (row += tile) {
+            const owner = row / tile % tp;
+            try testing.expectEqual(used[owner] * tile_bytes, tileOffset(row, tp));
+            try testing.expect(tileOffset(row, tp) + tile_bytes <= scratch);
+            used[owner] += 1;
+        }
+        try testing.expectEqual(scratch, used[0] * tile_bytes);
     }
 }

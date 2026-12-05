@@ -120,13 +120,14 @@ pub const TpComm = struct {
 
     /// Publish each rank's preceding writes before peers consume them on the same ordered lists.
     pub fn barrier(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H) !void {
-        if (c.step == MAX_PIPE_STEPS) try c.syncAll(gpus, lists);
+        if (c.step >= MAX_PIPE_STEPS) try c.syncAll(gpus, lists);
+        const s = c.step;
+        c.step += 1;
         var waits: [MAX_TP]ze.H = undefined;
         for (gpus, lists, 0..) |*g, list, rk| {
-            waits[rk] = c.readyEv(c.step, rk);
+            waits[rk] = c.readyEv(s, rk);
             try ze.check(g.api.zeCommandListAppendSignalEvent(list, waits[rk]));
         }
-        c.step += 1;
         for (gpus, lists) |*g, list| try ze.check(g.api.zeCommandListAppendBarrier(list, null, @intCast(c.tp), &waits));
     }
 
