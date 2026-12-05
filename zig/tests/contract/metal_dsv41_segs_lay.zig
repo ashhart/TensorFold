@@ -22,7 +22,7 @@ pub const keep = 32;
 /// Window slots of a ring: the attention window plus a launch's rows, mirrored.
 const nw = 144;
 /// Compressed rows a slot holds, positions a rope table covers, and a slot's publish rows.
-const crows = 64;
+const crows = 128;
 const npos = 384;
 const prows = 20;
 
@@ -145,7 +145,9 @@ pub const Lay = struct {
         const local = try a.alloc(i32, n);
         const slot = try a.alloc(i32, n);
         for (0..L.slots) |j| for (0..L.size[j]) |i| {
-            p[L.base[j] + i] = @intCast(200 + 37 * j + i);
+            // The 3-row, 2-slot attention case ends at 257: ratio 2 has 128 keys and one unpublished carry row.
+            const boundary = kind == .attn_2sg_pf and n == 3 and L.slots == 2;
+            p[L.base[j] + i] = @intCast(if (boundary) 255 - j + i else 200 + 37 * j + i);
             local[L.base[j] + i] = @intCast(i);
             slot[L.base[j] + i] = @intCast(j);
         };
@@ -208,7 +210,12 @@ pub const Lay = struct {
                     .attn_2sg_pf => at.short_keys,
                     else => 512,
                 };
-                for (ix, 0..) |*v, i| v.* = if (i % 512 >= cap or i % 7 == 3) -1 else @intCast(rng.uintLessThan(u32, crows));
+                for (ix, 0..) |*v, i| {
+                    if (kind == .attn_2sg_pf and n == 3 and L.slots == 2) {
+                        const visible = @as(usize, @intCast(p[i / 512] + 1)) / 2;
+                        v.* = if (i % 512 < visible) @intCast(i % 512) else -1;
+                    } else v.* = if (i % 512 >= cap or i % 7 == 3) -1 else @intCast(rng.uintLessThan(u32, crows));
+                }
                 break :blk std.mem.sliceAsBytes(ix);
             },
             else => std.mem.sliceAsBytes(try a.alloc(u32, 1)),
