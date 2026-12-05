@@ -304,6 +304,7 @@ const macos_adapters = [_][]const u8{
     "test-metal-counters-host",
     "test-minimax-info-host",
     "test-minimax-m3-metal-steps-host",
+    "test-minimax-q8-contract-host",
     "test-moss-image-rotary-host",
     "test-qwen-dense-geometry-host",
     "test-qwen-dense-route-host",
