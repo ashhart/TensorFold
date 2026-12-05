@@ -139,7 +139,9 @@ test "BF16 cuts refuse other formats, a wrong extent and a column width not a mu
     try std.testing.expectError(error.UnexpectedTensor, source.cutBytes(a, t, try Cut.init(cols256, 8, 1), .cols));
     // the refusals return before the driver is touched
     const d: *const cuda.Driver = undefined;
-    var store: Plain = .{ .t = other };
+    var unsupported = t;
+    unsupported.dtype = .u32;
+    var store: Plain = .{ .t = unsupported };
     try std.testing.expectError(error.UnsupportedQuantization, source.loadCut(a, d, &store, "p", rows6, cols256, half, .cols));
     store.t = t;
     try std.testing.expectError(error.UnexpectedTensor, source.loadCut(a, d, &store, "p", rows6, 512, half, .cols));
@@ -300,14 +302,14 @@ test "conv1d keeps the rank's q, k and v channels, and A_log and dt_bias its 24 
     try std.testing.expectError(error.UnexpectedTensor, heads_cut.valueSlice(values[0..24], .half, 0));
 }
 
-test "stitched cuts refuse MXFP8 and affine parts, other widths and a wrong local row count" {
+test "stitched cuts refuse affine and F32 parts, other widths and a wrong local row count" {
     const a = std.testing.allocator;
     var fake = try wholeStore(a);
     defer a.free(fake.scratch);
     const s = try heads_cut.delta(.half, 0);
     // the refusals return before the driver is touched
     const d: *const cuda.Driver = undefined;
-    for ([_]@FieldType(Tensor, "dtype"){ .f8_e4m3, .u32 }) |dtype| {
+    for ([_]@FieldType(Tensor, "dtype"){ .f32, .u32 }) |dtype| {
         fake.dtype = dtype;
         try std.testing.expectError(error.UnsupportedQuantization, source.loadStitchedCut(a, d, &fake, "root", &heads_cut.delta_parts, &s.ranges, s.n, k64, s.sk));
     }
