@@ -39,8 +39,11 @@ __device__ __forceinline__ void route_row(const __nv_bfloat16 *logits, int *pick
         weights[row * q4_top + j] = __float2bfloat16(fault == 1 && !isfinite(sum) ? 0.0f : values[j] / sum);
     }
 }
-template<int fault>
-__device__ __forceinline__ void mix_row(const __nv_bfloat16 *experts, const __nv_bfloat16 *weights,
+__device__ __forceinline__ float expert_float(__nv_bfloat16 x) { return __bfloat162float(x); }
+__device__ __forceinline__ float expert_float(float x) { return x; }
+
+template<int fault, typename ExpertValue>
+__device__ __forceinline__ void mix_row(const ExpertValue *experts, const __nv_bfloat16 *weights,
                                   const __nv_bfloat16 *shared, const __nv_bfloat16 *gate, __nv_bfloat16 *out,
                                   unsigned d, unsigned repeat) {
     unsigned x = blockIdx.x * blockDim.x + threadIdx.x, row = blockIdx.y;
@@ -50,7 +53,7 @@ __device__ __forceinline__ void mix_row(const __nv_bfloat16 *experts, const __nv
     float sum = 0;
     for (unsigned j = 0; j < q4_top; ++j) {
         unsigned slot = row * q4_top + j;
-        float product = __bfloat162float(experts[slot * d + x]) * __bfloat162float(weights[slot]);
+        float product = expert_float(experts[slot * d + x]) * __bfloat162float(weights[slot]);
         sum += __bfloat162float(__float2bfloat16(product));
         if (fault == 4) sum = __bfloat162float(__float2bfloat16(sum));
     }
@@ -71,6 +74,10 @@ extern "C" __global__ void __launch_bounds__(32) q4_route(Q4_ROUTE_ARGS) {
     route_row<0>(logits, picks, weights, 0);
 }
 extern "C" __global__ void __launch_bounds__(128) q4_mix(Q4_MIX_ARGS) {
+    mix_row<0>(experts, weights, shared, gate, out, d, 0);
+}
+extern "C" __global__ void __launch_bounds__(128) q4_mix_exl3(const float *experts, const __nv_bfloat16 *weights,
+        const __nv_bfloat16 *shared, const __nv_bfloat16 *gate, __nv_bfloat16 *out, unsigned d) {
     mix_row<0>(experts, weights, shared, gate, out, d, 0);
 }
 #define Q4_CONTROL(label, fault) \

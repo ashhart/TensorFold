@@ -10,6 +10,7 @@ pub fn Gpu(comptime C: type) type {
     const Routed = if (@hasDecl(C, "tfq5")) @import("cuda_experts.zig").Experts(C) else void;
     const Tfp6 = if (@hasDecl(C, "tfq6")) @import("cuda_tfq6_experts.zig").Experts(C) else void;
     const Exlr8 = if (@hasDecl(C, "exlr8")) @import("cuda_exlr8.zig").Experts(C) else void;
+    const Exl3 = if (@hasDecl(C, "exl3_experts")) @import("cuda_exl3.zig").Weights(C) else void;
     const Projection = core.weight_only_cuda_adapter(core.weight_only, C);
     const Activation = core.hc_activation_cuda_adapter(core.hc_activation, C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
@@ -26,6 +27,7 @@ pub fn Gpu(comptime C: type) type {
         experts: ?Routed = null,
         tfp6: ?Tfp6 = null,
         exlr8: ?Exlr8 = null,
+        exl3: ?Exl3 = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -79,6 +81,14 @@ pub fn Gpu(comptime C: type) type {
             if (Exlr8 == void) return error.Qwen4RoutedLayer;
             g.exlr8 = try Exlr8.load(a, g, source);
         }
+        pub fn exl3Bytes(reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize) !usize {
+            if (Exl3 == void) return error.Qwen4RoutedLayer;
+            return Exl3.bytes(reader, c, rows);
+        }
+        pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, matrices: anytype, rows: usize, p: *cfg.Problem) !void {
+            if (Exl3 == void) return error.Qwen4RoutedLayer;
+            g.exl3 = try Exl3.load(a, reader, g, matrices, rows, p);
+        }
         pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
         }
@@ -96,6 +106,8 @@ pub fn Gpu(comptime C: type) type {
             try packed_experts.shared(g, layer, x, acts, out);
         }
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            if (Exl3 != void) if (g.exl3) |*v|
+                return v.forward(g.backend.stream, layer, x, logits, shared_gate, shared, picks, weights, y);
             if (Exlr8 != void) if (g.exlr8) |*v|
                 return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Tfp6 != void) if (g.tfp6) |*v|
@@ -107,6 +119,7 @@ pub fn Gpu(comptime C: type) type {
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
+            if (Exl3 != void) if (g.exl3) |*e| e.deinit();
             inline for (.{ "lexical", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.module.unload();
             if (g.attention) |*k| {
                 k.batch.unload();
@@ -160,6 +173,10 @@ pub fn Gpu(comptime C: type) type {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
+            if (Exl3 != void and w.exl3_halves != 0) {
+                const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
+                return exl3.project(g.backend.stream, w, x, y);
+            }
             try g.projection.?.encode(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y));
         }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
