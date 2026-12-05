@@ -1,0 +1,60 @@
+//! Native expert values are checked in HF orientation for gate/up and down at small and Qwen4 hidden widths.
+const std = @import("std");
+const ex = @import("exlr8_experts.zig");
+const meta = @import("exlr8_metadata.zig");
+const xxh = @import("xxhash64.zig");
+const a = std.testing.allocator;
+
+test "EXLR8 native: MXFP4 and FP8B32 units preserve orientation, scale indexing and checksums" {
+    if (comptime @hasDecl(ex, "Native")) try native() else return error.MissingExlr8NativeStores;
+}
+fn native() !void {
+    for ([_]usize{ 128, 2048 }) |hidden| for ([_]bool{ false, true }) |down| {
+        for ([_]meta.Store{ .mxfp4, .fp8b32 }) |store| {
+            const rows = if (down) hidden else 128;
+            const cols = if (down) 128 else hidden;
+            const bytes = try a.alloc(u8, try store.unitBytes(hidden));
+            defer a.free(bytes);
+            const codes = if (store == .mxfp4) rows * cols / 2 else rows * cols;
+            for (bytes[0..codes], 0..) |*byte, i| byte.* = if (store == .mxfp4) @truncate(i * 17 + 3) else @as(u8, @intCast(i % 120)) | (if (i & 1 == 0) @as(u8, 0) else 128);
+            for (bytes[codes..], 0..) |*byte, i| byte.* = @intCast(125 + i % 5);
+            const n: ex.Native = .{ .store = store, .hidden = hidden, .down = down, .bytes = bytes, .checksum = xxh.hash(0, bytes) };
+            try std.testing.expect(n.verify());
+            const out = try a.alloc(f32, rows * cols);
+            defer a.free(out);
+            try n.decode(out);
+            var digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(std.mem.sliceAsBytes(out), &digest, .{});
+            const hex = std.fmt.bytesToHex(digest, .lower);
+            inline for (@import("exlr8_native_vectors.zig").cases) |case| {
+                if (hidden == case[0] and down == case[1] and std.mem.eql(u8, @tagName(store), case[2]))
+                    try std.testing.expectEqualStrings(case[3], &hex);
+            }
+            bytes[0] ^= 1;
+            try std.testing.expect(!n.verify());
+            var invalid = n;
+            invalid.bytes = bytes[0 .. bytes.len - 1];
+            try std.testing.expectError(error.BadExlr8NativeUnit, invalid.decode(out));
+        }
+    };
+}
+
+test "EXLR8 half: dynamic hidden width and mixed codebook id participate in its exact checksum" {
+    const bytes: [16 * 16 * 16]u8 = @splat(3);
+    const channels: [128]f16 = @splat(1);
+    const blocks: [16]f16 = @splat(1);
+    const signs: [2048]i8 = @splat(1);
+    var hash = xxh.Hasher.init(0);
+    hash.update(&bytes);
+    hash.update(std.mem.sliceAsBytes(&channels));
+    hash.update(std.mem.sliceAsBytes(&blocks));
+    hash.update(&.{1});
+    const h: ex.Half = .{ .k = 1, .half_width = 3, .book = .pmul1x_f16, .dims = 2048, .proj = .gate, .trellis = &bytes, .chan = &channels, .block = &blocks, .signs = &signs, .checksum = hash.final(), .codebook_id = 1 };
+    try std.testing.expectEqual(@as(usize, 2048), h.rows());
+    try std.testing.expectEqual(@as(usize, 128), h.cols());
+    try std.testing.expectEqual(@as(u8, 3), (try h.spec()).halves);
+    try std.testing.expect(h.verify());
+    var wrong = h;
+    wrong.codebook_id = 0;
+    try std.testing.expect(!wrong.verify());
+}
