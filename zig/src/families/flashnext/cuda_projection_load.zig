@@ -76,6 +76,9 @@ pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []c
     switch (t.dtype) {
         .bf16 => {
             if (!t.is(.bf16, &.{ n, k })) return error.UnexpectedTensor;
+            const rht4 = @import("cuda_bf16_rht4.zig");
+            if (rht4.simConfig()) |sc| if (rht4.simMatchesDense(sc, prefix)) return rht4.uploadSimBf16(a, d, t, sc);
+            if (rht4.shouldQuantizeDense(prefix)) return rht4.uploadAsRht4(a, d, t, false);
             if (@import("cuda_bf16_mxfp8.zig").shouldQuantizeDense(prefix)) return @import("cuda_bf16_mxfp8.zig").uploadAsMxfp8(a, d, t, false);
             return projection.dense(a, d, t);
         },
@@ -121,6 +124,9 @@ pub fn loadStitched(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, pre
         }
         if (at != bytes.len) return error.UnexpectedTensor;
         const tensor: core.safetensors.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bytes };
+        const rht4 = @import("cuda_bf16_rht4.zig");
+        if (rht4.simConfig()) |sc| if (rht4.simMatchesDense(sc, prefix)) return rht4.uploadSimBf16(a, d, tensor, sc);
+        if (rht4.shouldQuantizeDense(prefix)) return rht4.uploadAsRht4(a, d, tensor, false);
         if (@import("cuda_bf16_mxfp8.zig").shouldQuantizeDense(prefix)) return @import("cuda_bf16_mxfp8.zig").uploadAsMxfp8(a, d, tensor, false);
         return projection.dense(a, d, tensor);
     }
@@ -239,4 +245,5 @@ pub fn loadStitchedCut(a: std.mem.Allocator, d: *const cuda.Driver, store: anyty
 test {
     _ = @import("cuda_projection_load_test.zig");
     _ = @import("cuda_bf16_mxfp8.zig");
+    _ = @import("cuda_bf16_rht4.zig");
 }

@@ -65,8 +65,8 @@ pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.H
     const th = pass.k.thor_hc orelse return false;
     const down = hc_w.down.native orelse return false;
     const up = hc_w.up.native orelse return false;
-    const down_ok = down.mode == .bf16 or (thor_hc.is_d8 and down.mode == .mxfp8 and down.scale == 1.0);
-    const up_ok = up.mode == .bf16 or (thor_hc.is_d8 and up.mode == .mxfp8 and up.scale == 1.0);
+    const down_ok = down.mode == .bf16 or (thor_hc.is_d8 and down.mode == .mxfp8 and down.scale == 1.0) or (thor_hc.is_d8 and down.mode == .rht4 and down.row_scales != 0 and th.tile_rht4 != null);
+    const up_ok = up.mode == .bf16 or (thor_hc.is_d8 and up.mode == .mxfp8 and up.scale == 1.0) or (thor_hc.is_d8 and up.mode == .rht4 and up.row_scales != 0 and th.tile_rht4 != null);
     if (!down_ok or !up_ok) return false;
     if (!std.meta.eql(keep, parts.HcKeep{}) or pass.s.slots != wt.slots) return false;
     const s = pass.s;

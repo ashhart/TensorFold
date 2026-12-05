@@ -29,10 +29,10 @@ fn faces(l: *const load.Layer, out: *[11]?*const Q4, with_hc_down: bool) []const
         out[6 + i] = q;
     };
     if (with_hc_down) {
-        if (l.attn_hc.down.native) |w| if (wt.dims == 2048 or w.mode == .mxfp8) {
+        if (l.attn_hc.down.native) |w| if (wt.dims == 2048 or w.mode == .mxfp8 or w.mode == .rht4) {
             out[9] = &l.attn_hc.down;
         };
-        if (l.mlp_hc.down.native) |w| if (wt.dims == 2048 or w.mode == .mxfp8) {
+        if (l.mlp_hc.down.native) |w| if (wt.dims == 2048 or w.mode == .mxfp8 or w.mode == .rht4) {
             out[10] = &l.mlp_hc.down;
         };
     }

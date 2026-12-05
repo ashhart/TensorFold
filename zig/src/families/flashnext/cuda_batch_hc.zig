@@ -83,10 +83,16 @@ pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const up = hc_w.up.native orelse return error.UnexpectedTensor;
     if (n * hc_w.n_down * 4 > s.hc_part_bytes) return error.UnexpectedTensor; // one slice within hc_part (hcPartRows)
     const cuda = @import("cuda");
-    const sk_down = cuda.qmmf.slices(down);
-    const uncluster = n <= 64 and sk_down > 1 and down.scale == 1.0 and (down.mode == .mxfp8 or down.mode == .bf16) and
+    const sk_down = if (down.mode == .rht4) cuda.qmmf_rht4.slices(down) else cuda.qmmf.slices(down);
+    const uncluster_rht4 = n <= 127 and sk_down > 1 and down.mode == .rht4 and
+        sk_down * n * hc_w.n_down * 4 <= s.hc_part_bytes;
+    const uncluster_mx = n <= 64 and sk_down > 1 and down.scale == 1.0 and (down.mode == .mxfp8 or down.mode == .bf16) and
         sk_down * n * hc_w.n_down * 4 <= s.hc_part_bytes and cuda.qmmf_bm48.hcUncluster(pass.k.native_lane.bm48);
-    const red_sk: usize = if (uncluster) try cuda.qmmf_bm48.matmulF32Slices(pass.k.native_lane, pass.stream, norm, wide, n, down, s.hc_part) else blk: {
+    const red_sk: usize = if (uncluster_rht4)
+        try cuda.qmmf_rht4.matmulF32Slices(pass.k.native_lane, pass.stream, norm, wide, n, down, s.hc_part)
+    else if (uncluster_mx)
+        try cuda.qmmf_bm48.matmulF32Slices(pass.k.native_lane, pass.stream, norm, wide, n, down, s.hc_part)
+    else blk: {
         try pass.k.nativeMatmul(pass.stream, norm, wide, n, down, s.hc_part, s.native_part, .f32);
         break :blk 1;
     };

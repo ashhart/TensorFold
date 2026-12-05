@@ -10,9 +10,23 @@ pub fn spends(native: bool, sk: usize, m: usize, n: usize, cap: usize) bool {
     return sk > 1 and (!native or m * n > cap * dims);
 }
 
-/// Pass.lane into s.part: spends the zero slice as it must; `zero` and native: one slice, no clears (1), else null.
+/// Whether an RHT-NVFP4 out projection writes unclustered split-K FP32 slices directly into s.part (no reduce_kernel).
+pub fn usesRht4Slices(native: ?cuda.qmmf.Weight, m: usize, cap: usize) bool {
+    const w = native orelse return false;
+    if (w.mode != .rht4 or m == 0 or m > 127) return false;
+    const sk = cuda.qmmf_rht4.slices(w);
+    return sk > 1 and sk * m <= @import("cuda_scratch_sizes.zig").partRows(cap);
+}
+
+/// Pass.lane into s.part: spends the zero slice as it must; RHT4 decode writes direct slices; `zero` and native: one slice, no clears (1), else null.
 pub fn lane(k: *const parts.Kernels, stream: cuda.Stream, s: *parts.Scratch, zero: bool, x: u64, w: wt.Q4, part: u64, m: usize, sk: usize) !?usize {
     if (part != s.part) return null;
+    if (sk > 1 and usesRht4Slices(w.native, m, s.cap)) {
+        const native = w.native.?;
+        const sk_r = cuda.qmmf_rht4.slices(native);
+        if (sk_r * m * w.n > s.cap * dims) s.part_zero = false;
+        return try cuda.qmmf_rht4.matmulF32Slices(k.native_lane, stream, x, w.k, m, native, part);
+    }
     if (spends(w.native != null, sk, m, w.n, s.cap)) s.part_zero = false;
     const native = w.native orelse return null;
     if (!zero or sk == 1) return null;

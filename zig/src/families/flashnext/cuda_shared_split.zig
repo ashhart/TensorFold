@@ -9,8 +9,14 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize) !void {
     const dims = wt.dims;
     const glue = self.tri.own orelse return error.NativeGlueRequired;
     const width = if (native.split_shared) native.shared_width / 2 else native.shared_width;
-    try self.k.native_lane.matmul(self.stream, s.mixed, dims, n, native.shared[0].native.?, s.shared_gate, s.native_part);
-    try self.k.native_lane.matmul(self.stream, s.mixed, dims, n, native.shared[1].native.?, s.shared_up, s.native_part);
+    const w0 = native.shared[0].native.?;
+    const w1 = native.shared[1].native.?;
+    if (!native.split_shared and @import("cuda").qmmf_rht4.pairEligible(self.k.native_lane, n, w0, w1)) {
+        try @import("cuda").qmmf_rht4.matmulPair(self.k.native_lane, self.stream, s.mixed, dims, n, w0, s.shared_gate, w1, s.shared_up);
+    } else {
+        try self.k.native_lane.matmul(self.stream, s.mixed, dims, n, w0, s.shared_gate, s.native_part);
+        try self.k.native_lane.matmul(self.stream, s.mixed, dims, n, w1, s.shared_up, s.native_part);
+    }
     try glue.sharedSwiGLU(self.stream, s.shared_gate, s.shared_up, s.shared_act, n, width);
     var input = s.shared_act;
     if (native.split_shared) {

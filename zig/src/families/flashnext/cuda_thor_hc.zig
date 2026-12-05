@@ -87,6 +87,7 @@ pub const ThorHc = struct {
     mod: cuda.Module,
     tile: cuda.Function,
     tile_mx8: ?cuda.Function,
+    tile_rht4: ?cuda.Function = null,
     down: cuda.Function,
     upmix: cuda.Function,
     wb_slices: cuda.Function,
@@ -117,6 +118,7 @@ pub const ThorHc = struct {
             .mod = mod,
             .tile = try mod.function(if (is_d8) "tf_thor_hc_tile_d8_bf16" else "tf_thor_hc_tile"),
             .tile_mx8 = if (is_d8) try mod.function("tf_thor_hc_tile_d8_mx8") else null,
+            .tile_rht4 = if (is_d8) mod.function("tf_thor_hc_tile_d8_rht4") catch null else null,
             .down = down,
             .upmix = upmix,
             .wb_slices = try mod.function(if (is_d8) "tf_thor_hc_wb_slices_d8" else "tf_thor_hc_wb_slices"),
@@ -185,7 +187,15 @@ pub const ThorHc = struct {
             .{ .w = up, .out = wu, .is_up = 1, .chunks = up_tile_bytes / 16, .n_rows = @intCast(wt.wide) },
         }) |c| {
             var a: cuda.Args = .{};
-            if (is_d8 and c.w.mode == .mxfp8) {
+            if (is_d8 and c.w.mode == .rht4) {
+                a.add(c.w.codes);
+                a.add(c.w.scales);
+                a.add(c.w.row_scales);
+                a.add(c.out);
+                a.add(c.is_up);
+                a.add(c.n_rows);
+                try cuda.launch.launch(t.tile_rht4.?, .{ .grid = .{ .x = @intCast(((c.chunks / 2) + 255) / 256) }, .block = .{ .x = 256 } }, stream, &a);
+            } else if (is_d8 and c.w.mode == .mxfp8) {
                 a.add(c.w.codes);
                 a.add(c.w.scales);
                 a.add(c.out);
