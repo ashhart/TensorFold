@@ -120,7 +120,7 @@ __device__ __forceinline__ void tf_exlr8_job(const float* X, const uint8_t* W, c
   for (unsigned ib = 0; ib < j.blocks; ++ib) {
     for (unsigned i = tid; i < R * 128; i += 256) {
       const unsigned rr = i / 128;
-      xs[i] = rr < rows ? X[(uint64_t)(j.count ? members[j.members + rr] >> 16 : rr) * a.x_stride + j.x_col + ib * 128 + i % 128] : 0.0f;
+      xs[i] = rr < rows ? tf_exlr8_v4_activation(j.k, X[(uint64_t)(j.count ? members[j.members + rr] >> 16 : rr) * a.x_stride + j.x_col + ib * 128 + i % 128]) : 0.0f;
     }
     __syncthreads();
 #pragma unroll
@@ -200,7 +200,7 @@ __device__ __forceinline__ void tf_exlr8_split(const float* X, const uint8_t* W,
   for (unsigned ib0 = 0; ib0 < j.blocks; ib0 += S) {
     for (unsigned i = tid; i < S * R * 128; i += S * 256) {
       const unsigned b0 = ib0 + i / (R * 128), b = b0 < j.blocks ? b0 : j.blocks - 1, rr = (i / 128) % R;
-      xs[i] = rr < rows ? X[(uint64_t)(j.count ? members[j.members + rr] >> 16 : rr) * a.x_stride + j.x_col + b * 128 + i % 128] : 0.0f;
+      xs[i] = rr < rows ? tf_exlr8_v4_activation(j.k, X[(uint64_t)(j.count ? members[j.members + rr] >> 16 : rr) * a.x_stride + j.x_col + b * 128 + i % 128]) : 0.0f;
     }
     __syncthreads();
 #pragma unroll
