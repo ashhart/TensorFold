@@ -125,7 +125,8 @@ pub fn gdnRank(r: *Runner, rk: usize, lw: *const LayerW, li: usize, rs: *RankSeq
         proj_dst, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, a.gq, a.gk, a.gv, a.ggb, nk_i, nv_i,
     });
     const st_out = if (inplace) rs.state[li] else rs.tmp_state[li];
-    try d.launch(d.k.gdn_rows, .{ .x = 16, .y = @intCast(shp.nv) }, .{
+    const prefill_kernel = if (inplace and rows > 16) d.k.gdn_rows_prefill else null;
+    try d.launch(prefill_kernel orelse d.k.gdn_rows, .{ .x = if (prefill_kernel != null) 64 else 16, .y = @intCast(shp.nv) }, .{
         a.gq, a.gk, a.gv, a.ggb, rs.state[li], st_out, r_i, a.ys, nk_i, nv_i,
     });
     try d.launch(d.k.gdn_norm, .{ .x = @intCast(rows), .y = @intCast(shp.nv) }, .{
