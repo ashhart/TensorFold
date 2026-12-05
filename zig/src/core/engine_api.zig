@@ -117,18 +117,7 @@ pub const Benchmark = @import("benchmark_info.zig").Snapshot;
 /// A reranker's label tokens: a prompt's relevance score is sigmoid(yes - no) of their last-row logits.
 pub const Rerank = struct { yes: u32, no: u32 };
 
-/// Free bytes are sampled at different phases: before pool allocation, then with the old pool still resident.
-pub const CudaPoolSizing = struct {
-    estimated_free_bytes: u64,
-    measured_free_bytes: u64,
-    final_free_bytes: u64,
-    reserve_bytes: u64,
-    growth_room_bytes: u64,
-    estimated_pages: u64,
-    measured_pages: u64,
-    page_bytes: u64,
-    page_tokens: u32,
-};
+pub const CudaPoolSizing = @import("cuda_pool_sizing.zig").CudaPoolSizing;
 
 pub const DraftKv = lanes.config.DraftKv;
 
