@@ -8,6 +8,7 @@ const chain = @import("rows_chain.zig");
 const sync = @import("rows_write_sync.zig");
 const io = @import("rows_io.zig");
 const Rows = store.Rows;
+const dirs = @import("lanes").learned_dirs;
 
 /// Slice budget between decode rounds (rows_host.answer).
 pub const round_slice_ns: i128 = 10 * std.time.ns_per_ms;
@@ -89,6 +90,11 @@ pub fn ensureWorker(r: *Rows) !*io.Worker {
     return r.worker.?;
 }
 
+fn overCap(r: *const Rows, bytes: u64) u64 {
+    const others = dirs.totalOthers(r.root, r.dir) catch return 0;
+    return (others +| r.held() +| bytes) -| r.cap;
+}
+
 /// Submit a normal write-behind job with its trailers ready and its file payloads deferred to `gatherSlice`.
 pub fn start(r: *Rows, prepared: *const sync.Job) !void {
     const w = try ensureWorker(r);
@@ -116,6 +122,8 @@ pub fn start(r: *Rows, prepared: *const sync.Job) !void {
         }
         const reserved = w.reserved();
         if (!r.budget(bytes + reserved)) return error.DailyBudgetSpent;
+        if (r.admission.waiting(r.dir)) return error.UnderFreeDiskFloor;
+        if (r.admission.shortfall(r.dir, bytes)) |short| if (short > overCap(r, bytes + reserved)) return error.UnderFreeDiskFloor;
         if (!r.room(bytes + reserved)) return error.OverCap;
         try w.promised(r.gpa, &promised);
         var again_count: usize = 0;
