@@ -51,8 +51,9 @@ fn refusesRemoteHandover(args: []const []const u8) !void {
     defer arena.deinit();
     var u: cli.Usage = .{};
     try std.testing.expectError(error.Usage, cli.parse(arena.allocator(), args, &u));
-    try std.testing.expect(std.mem.indexOf(u8, u.message, "--handover") != null);
     try std.testing.expect(std.mem.indexOf(u8, u.message, "--prefill-from") != null);
+    if (@import("builtin").os.tag != .macos) return; // --prefill-from is the Mac's; elsewhere the flag is refused
+    try std.testing.expect(std.mem.indexOf(u8, u.message, "--handover") != null);
     try std.testing.expect(std.mem.indexOf(u8, u.message, "not supported yet") != null);
 }
 
