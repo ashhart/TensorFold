@@ -188,5 +188,4 @@ pub fn residualNormCpu(
 test {
     _ = @import("ergo_test.zig");
     _ = @import("weights.zig");
-    _ = @import("pack_validate.zig");
 }
