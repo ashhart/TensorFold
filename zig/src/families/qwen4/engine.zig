@@ -55,7 +55,8 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
-            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
+            const use_exl3 = e.c.quant.mode == .exl3;
+            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !use_exl3 and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
             // A named packed shard must fail before opening the dense checkpoint.
             const packed_expert_bytes: ?usize = if (use_tfp6) blk: {
                 if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
@@ -64,7 +65,10 @@ pub fn Engine(comptime G: type) type {
             e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
             e.stage = .reader;
             const bytes = try Placed.measure(a, &e.reader, &e.c, p);
-            const expert_bytes = packed_expert_bytes orelse try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            const expert_bytes = if (use_exl3) blk: {
+                if (!@hasDecl(G, "exl3Bytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.exl3Bytes(&e.reader, &e.c, try admission.maxBatchRows(o));
+            } else packed_expert_bytes orelse try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             e.plan = if (@hasDecl(G, "planFor"))
                 try G.planFor(b, &e.c, total, o, p)
@@ -74,10 +78,14 @@ pub fn Engine(comptime G: type) type {
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;
-            if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            if (G.kind == .cuda and !use_exl3) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
-            if (e.c.experts > 0) {
+            if (use_exl3) {
+                if (!@hasDecl(G, "loadExl3")) return error.Qwen4RoutedLayer;
+                try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p);
+                @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            } else if (e.c.experts > 0) {
                 if (use_tfp6) {
                     if (!@hasDecl(G, "loadTfp6")) return error.Qwen4RoutedLayer;
                     try e.gpu.loadTfp6(a, io, dir, e.plan.rows, expert_bytes, p);

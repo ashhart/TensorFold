@@ -1,6 +1,6 @@
 //! Raw stored weight layouts with BF16 activations, shared by the Metal and CUDA projection adapters.
 const std = @import("std");
-pub const Format = enum(c_int) { bf16, mlx4, mlx8, fp8, nvfp4 };
+pub const Format = enum(c_int) { bf16, mlx4, mlx8, fp8, nvfp4, f16 };
 pub const Scale = enum(c_int) { bf16, f16, f32 };
 pub const Params = extern struct {
     rows: c_int,
@@ -20,7 +20,7 @@ pub fn validate(p: Params) !Sizes {
     switch (p.format) {
         .mlx4, .mlx8 => if ((p.group != 32 and p.group != 64 and p.group != 128) or @mod(p.k, p.group) != 0) return error.WeightOnlyGroup,
         .nvfp4 => if (@mod(p.k, 16) != 0 or p.group != 64) return error.WeightOnlyGroup,
-        .bf16, .fp8 => if (p.group != 64) return error.WeightOnlyGroup,
+        .bf16, .f16, .fp8 => if (p.group != 64) return error.WeightOnlyGroup,
     }
     const n: usize = @intCast(p.n);
     const k: usize = @intCast(p.k);
@@ -35,7 +35,7 @@ pub fn validate(p: Params) !Sizes {
     return .{
         .x = try std.math.mul(usize, try std.math.mul(usize, rows, k), 2),
         .weight = switch (p.format) {
-            .bf16 => try std.math.mul(usize, nk, 2),
+            .bf16, .f16 => try std.math.mul(usize, nk, 2),
             .mlx4, .nvfp4 => nk / 2,
             .mlx8, .fp8 => nk,
         },

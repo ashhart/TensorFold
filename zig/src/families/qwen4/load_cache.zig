@@ -51,6 +51,7 @@ test "Qwen4 cache: load-only files leave after reads, runtime lookup companions 
         .{ .names = .{ .values = &.{ "model.layers.1.ple.table.biases", "model.norm.weight" } }, .file = .{ .id = 3 } },
         .{ .names = .{ .values = &.{"other"} }, .file = .{ .id = 2 } },
         .{ .names = .{ .values = &.{"other"} }, .file = .{ .id = null } },
+        .{ .names = .{ .values = &.{ "model.layers.1.ple.table.shard_0.trellis", "model.layers.1.ple.table.head_bias" } }, .file = .{ .id = 4 } },
     };
     var ck = .{ .io = {}, .files = .{ .items = &files } };
     const model = .{ .embedding = "model.embed_tokens", .layers = [_]struct { ple: ?struct { table: []const u8 } }{.{ .ple = .{ .table = "model.layers.1.ple.table" } }} };

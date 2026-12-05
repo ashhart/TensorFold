@@ -4,6 +4,7 @@ const cfg = @import("config.zig");
 const quant = @import("quant.zig");
 const st = @import("core").safetensors;
 const ngram = @import("hybrid_ngram");
+const exl3 = @import("exl3_checkpoint.zig");
 pub const Namespace = enum {
     causal,
     conditional,
@@ -20,7 +21,14 @@ pub const Shape = struct { rank: u8, dims: [3]usize = @splat(1) };
 pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, table_scale };
 pub const PackedPle = enum { scaled_fp8, bf16 };
 pub const SharedExpert = enum { safetensors, tfp6 };
-pub const Want = struct { role: Role, shape: Shape, recipe: quant.Recipe = .{} };
+pub const Want = struct {
+    role: Role,
+    shape: Shape,
+    recipe: quant.Recipe = .{},
+    exl3_checkpoint: bool = false,
+    exl3_part: Exl3Part = .none,
+};
+const Exl3Part = enum { none, routed, ngram_codes, ngram_bias };
 pub const Stats = struct { tensors: usize = 0, matrices: usize = 0, packed_ple: PackedPle = .scaled_fp8, shared_expert: SharedExpert = .safetensors };
 
 /// `sink.take(name, want)` receives every required tensor stem. The sink must finish before names are reused.
@@ -43,6 +51,7 @@ pub fn walkLayout(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, sh
     for (0..c.layers) |i| {
         var lb: [128]u8 = undefined;
         const layer = try std.fmt.bufPrint(&lb, "{s}layers.{d}", .{ pre, i });
+        if (c.quant.mode == .exl3) try w.exl3Experts(layer);
         for ([_][]const u8{ "attn_hyper_connection", "mlp_hyper_connection" }) |part|
             try w.hc(try std.fmt.bufPrint(&b, "{s}.{s}", .{ layer, part }), true);
         if (c.experts > 0) {
@@ -96,9 +105,26 @@ fn Walker(comptime Sink: type) type {
         p: *cfg.Problem,
         packed_ple: PackedPle,
         ple_ordinal: usize = 0,
+        fn exl3Experts(w: *W, layer: []const u8) !void {
+            const c = w.c;
+            for (0..c.experts) |id| {
+                inline for (exl3.expert_projections, 0..) |part, j| {
+                    var buf: [256]u8 = undefined;
+                    const name = try std.fmt.bufPrint(&buf, "{s}.mlp.experts.{d}.{s}", .{ layer, id, part });
+                    const n = if (j == 2) c.hidden else c.intermediate;
+                    const k = if (j == 2) c.intermediate else c.hidden;
+                    try w.sink.take(name, Want{
+                        .role = .matrix,
+                        .shape = .{ .rank = 2, .dims = .{ n, k, 1 } },
+                        .exl3_checkpoint = true,
+                        .exl3_part = .routed,
+                    });
+                }
+            }
+        }
         fn matrix(w: *W, name: []const u8, n: usize, k: usize, role: Role) !void {
             const recipe = try w.c.quant.of(name, w.p);
-            try w.sink.take(name, Want{ .role = role, .shape = .{ .rank = 2, .dims = .{ n, k, 1 } }, .recipe = recipe });
+            try w.sink.take(name, Want{ .role = role, .shape = .{ .rank = 2, .dims = .{ n, k, 1 } }, .recipe = recipe, .exl3_checkpoint = w.c.quant.mode == .exl3 });
         }
         fn proj(w: *W, stem: []const u8, tail: []const u8, n: usize, k: usize) !void {
             var b: [256]u8 = undefined;
@@ -108,7 +134,16 @@ fn Walker(comptime Sink: type) type {
             var b: [256]u8 = undefined;
             var shape: Shape = .{ .rank = @intCast(dims.len) };
             @memcpy(shape.dims[0..dims.len], dims);
-            try w.sink.take(try std.fmt.bufPrint(&b, "{s}.{s}", .{ stem, tail }), Want{ .role = role, .shape = shape });
+            try w.sink.take(try std.fmt.bufPrint(&b, "{s}.{s}", .{ stem, tail }), Want{ .role = role, .shape = shape, .exl3_checkpoint = w.c.quant.mode == .exl3 });
+        }
+        fn exl3Ngram(w: *W, stem: []const u8, tail: []const u8, part: Exl3Part, rows: usize, width: usize) !void {
+            var buf: [256]u8 = undefined;
+            const name = try std.fmt.bufPrint(&buf, "{s}.{s}", .{ stem, tail });
+            try w.sink.take(name, Want{
+                .role = .embedding,
+                .shape = .{ .rank = 2, .dims = .{ rows, width, 1 } },
+                .exl3_part = part,
+            });
         }
         fn hc(w: *W, stem: []const u8, inject: bool) !void {
             const c = w.c;
@@ -127,10 +162,25 @@ fn Walker(comptime Sink: type) type {
                 try w.raw(pre, name, .norm, &.{c.wide()});
             try w.raw(pre, "conv1d.weight", .conv, &.{ c.wide(), 1, c.ple_conv });
             const heads = (c.ngram - 1) * c.ngram_heads;
+            const rows = try ngram.tableRows(c.ngram_vocab, heads, w.ple_ordinal, c.ngram_divisor);
+            if (c.quant.mode == .exl3) {
+                const width = c.ple_dim / heads;
+                if (width != exl3.row_dim) return w.p.reject("EXL3 n-gram row width");
+                const shard_rows = try packedShardRows(rows, c.ngram_parts, w.p);
+                const table = "ple_embedding.ngram_embedding";
+                try w.raw(pre, table ++ ".layer_multipliers", .integer_vector, &.{c.ngram});
+                try w.raw(pre, table ++ ".head_vocab_sizes", .integer_vector, &.{heads});
+                try w.raw(pre, table ++ ".head_offsets", .integer_vector, &.{heads});
+                try w.exl3Ngram(pre, table ++ ".head_bias", .ngram_bias, heads, width);
+                for (0..c.ngram_parts) |i| {
+                    var tail: [96]u8 = undefined;
+                    try w.exl3Ngram(pre, try std.fmt.bufPrint(&tail, table ++ ".shard_{d}.trellis", .{i}), .ngram_codes, shard_rows, 1 + width / 2);
+                }
+                return;
+            }
             try w.raw(pre, "ple_embedding.layer_multipliers", .integer_vector, &.{c.ngram});
             try w.raw(pre, "ple_embedding.ngram_heads_vocab_sizes", .integer_vector, &.{heads});
             try w.raw(pre, "ple_embedding.ngram_heads_offsets", .integer_vector, &.{heads});
-            const rows = try ngram.tableRows(c.ngram_vocab, heads, w.ple_ordinal, c.ngram_divisor);
             if (c.experts > 0) {
                 const shard_rows = try packedShardRows(rows, c.ngram_parts, w.p);
                 const storage: Role = if (w.packed_ple == .bf16) .bf16_table else .fp8_table;
@@ -172,6 +222,11 @@ fn same(e: st.Entry, dtype: st.DType, dims: []const usize) bool {
 /// Validates stored headers only; does not dequantize, reinterpret, transpose or change the checkpoint.
 pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void {
     var b: [320]u8 = undefined;
+    if (ngramPart(w.exl3_part)) {
+        const e = map.get(name) orelse return p.reject(name);
+        if (!same(e, if (w.exl3_part == .ngram_codes) .i16 else .f16, w.shape.dims[0..w.shape.rank])) return p.reject(name);
+        return;
+    }
     if (w.role != .matrix and w.role != .embedding) {
         const e = map.get(name) orelse return p.reject(name);
         if (w.role == .fp8_table or w.role == .bf16_table or w.role == .table_scale) {
@@ -182,15 +237,21 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
         } else if (w.role == .integer_vector) {
             if (!same(e, .i64, w.shape.dims[0..w.shape.rank])) return p.reject(name);
         } else if (!same(e, .bf16, w.shape.dims[0..w.shape.rank]) and
-            !same(e, .f32, w.shape.dims[0..w.shape.rank])) return p.reject(name);
+            !same(e, .f32, w.shape.dims[0..w.shape.rank]) and
+            !(w.exl3_checkpoint and same(e, .f16, w.shape.dims[0..w.shape.rank]))) return p.reject(name);
         return;
     }
     const n = w.shape.dims[0];
     const k = w.shape.dims[1];
+    if (w.exl3_checkpoint and (w.exl3_part == .routed or exl3.hasMatrix(map, name))) {
+        if (w.role == .embedding) return p.reject(name);
+        _ = try exl3.matrixHalves(map, name, n, k, p);
+        return;
+    }
     const weight = try std.fmt.bufPrint(&b, "{s}.weight", .{name});
     const e = map.get(weight) orelse return p.reject(weight);
     switch (w.recipe.format) {
-        .bf16 => if (!same(e, .bf16, &.{ n, k })) return p.reject(weight),
+        .bf16 => if (!same(e, .bf16, &.{ n, k }) and !(w.exl3_checkpoint and w.role == .matrix and same(e, .f16, &.{ n, k }))) return p.reject(weight),
         .mlx4, .mlx8 => {
             const bits: usize = if (w.recipe.format == .mlx4) 4 else 8;
             const g = w.recipe.group;
@@ -213,6 +274,9 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
         },
     }
 }
+fn ngramPart(part: Exl3Part) bool {
+    return part == .ngram_codes or part == .ngram_bias;
+}
 fn scalar(map: st.Header, name: []const u8, p: *cfg.Problem) !void {
     const e = map.get(name) orelse return p.reject(name);
     if (!same(e, .f32, &.{}) and !same(e, .f32, &.{1})) return p.reject(name);
@@ -224,7 +288,7 @@ pub fn admit(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.
 }
 
 pub fn admitLayout(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.Header, shared_expert: SharedExpert, p: *cfg.Problem) !Stats {
-    const packed_ple = try packedPleOf(c, ns, map, p);
+    const packed_ple = if (c.quant.mode == .exl3) .scaled_fp8 else try packedPleOf(c, ns, map, p);
     var sink = HeaderSink{ .a = a, .map = map, .p = p, .stats = .{ .packed_ple = packed_ple, .shared_expert = shared_expert } };
     defer sink.used.deinit(a);
     defer sink.projections.deinit(a);
@@ -272,6 +336,13 @@ const HeaderSink = struct {
     }
     pub fn take(s: *@This(), name: []const u8, w: Want) !void {
         try headers(name, w, s.map, s.p);
+        if (w.exl3_checkpoint and (w.exl3_part == .routed or exl3.hasMatrix(s.map, name))) {
+            var buf: [320]u8 = undefined;
+            s.stats.matrices += 1;
+            for (exl3.matrix_tails) |tail| try s.mark(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
+            return;
+        }
+        if (ngramPart(w.exl3_part)) return s.mark(name);
         if (w.role != .matrix and w.role != .embedding) return s.mark(name);
         s.stats.matrices += 1;
         var keybuf: [320]u8 = undefined;
