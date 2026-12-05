@@ -64,7 +64,9 @@ fn freeMemory(ctx: *xpu.Context) u64 {
 /// Streams whose complete sequences fit after the activation margin and intended prompt cache.
 fn admittedStreams(o: api.Open, memory: admit.Memory, sequence_bytes: u64, cache_reserve: u64) !u32 {
     const want = @max(1, o.lanes);
-    const fitting = admit.streamsThatFit(memory, 2 << 30, cache_reserve, sequence_bytes, want, want);
+    const free = @min(memory.free, memory.size -| memory.allocated);
+    const reserve = if (o.prompt_cache_gib == null) @min(cache_reserve, free -| (2 << 30)) else cache_reserve;
+    const fitting = if (o.prompt_cache_gib == null and free < 2 << 30) @as(u32, 1) else admit.streamsThatFit(memory, 2 << 30, reserve, sequence_bytes, want, want);
     if (o.lanes_fixed and fitting != want) return error.ParallelPastMemory;
     if (fitting == 0) return error.StreamDoesNotFit;
     return fitting;
@@ -209,4 +211,20 @@ test "draft sources: XPU MTP admission fixed requests stay exact and refuse over
     try std.testing.expectEqual(@as(u32, 5), try admittedStreams(exact, memory, 3 * gib, 4 * gib));
     const excess: api.Open = .{ .dir = "", .model_type = "nemotron_h", .lanes = 6, .lanes_fixed = true };
     try std.testing.expectError(error.ParallelPastMemory, admittedStreams(excess, memory, 3 * gib, 4 * gib));
+}
+
+test "draft sources: XPU default cache yields to the prepaid first sequence" {
+    const memory: admit.Memory = .{ .free = 5 * gib, .size = 32 * gib, .allocated = 27 * gib };
+    const automatic: api.Open = .{ .dir = "", .model_type = "nemotron_h", .lanes = 64 };
+    try std.testing.expectEqual(@as(u32, 1), try admittedStreams(automatic, memory, 3 * gib, 4 * gib));
+    var zero = automatic;
+    zero.prompt_cache_gib = 0;
+    try std.testing.expectEqual(@as(u32, 2), try admittedStreams(zero, memory, 3 * gib, 0));
+    var explicit = automatic;
+    explicit.lanes = 2;
+    explicit.lanes_fixed = true;
+    try std.testing.expectError(error.ParallelPastMemory, admittedStreams(explicit, memory, 3 * gib, 4 * gib));
+    explicit.lanes = 1;
+    explicit.prompt_cache_gib = 4;
+    try std.testing.expectError(error.ParallelPastMemory, admittedStreams(explicit, memory, 3 * gib, 4 * gib));
 }
