@@ -38,7 +38,7 @@ fn add(l: *std.ArrayList(Lin), gpa: std.mem.Allocator, field: *u64, n: usize, k:
 fn addProj(l: *std.ArrayList(Lin), gpa: std.mem.Allocator, p: *projection.Proj, n: usize, k: usize) !void {
     switch (p.*) {
         .bf16 => |*w| try add(l, gpa, w, n, k),
-        .fp8g, .mxfp8, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair => {},
+        .exl3, .exl3_pair, .fp8g, .mxfp8, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair => {},
     }
 }
 
@@ -50,6 +50,7 @@ fn layerLinears(gpa: std.mem.Allocator, l: *Layer, list: *std.ArrayList(Lin)) !v
             if (x.tiledInput()) {
                 switch (x.proj) { // Keep quantized q/k/v; pad only the BF16 rest.
                     .bf16 => |*p| try add(list, gpa, p, x.matWidth(), x.dims), // TF_GLM_KDA_PAD: pack the padded rows
+                    .exl3_split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
                     .split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
                     .tfq3_split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
                     .tfq5_split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
@@ -73,7 +74,7 @@ fn layerLinears(gpa: std.mem.Allocator, l: *Layer, list: *std.ArrayList(Lin)) !v
                 try add(list, gpa, &b.gu, 2 * x.width, x.dims);
                 try add(list, gpa, &b.down, x.dims, x.width);
             },
-            .nvfp4, .mxfp8, .tfq3, .tfq5 => {},
+            .exl3, .nvfp4, .mxfp8, .tfq3, .tfq5 => {},
         },
         .moe => |*x| {
             try addProj(list, gpa, &x.shared_gu, 2 * x.shared, x.routed.dims);
@@ -100,9 +101,10 @@ fn padOneKdaInput(w: *Weights, d: *const cuda.Driver, s: cuda.Stream, x: *@impor
     const np = x.matWidth();
     if (np == x.width()) return; // already aligned
     // split MXFP8/TFQ3/TFQ5 [q | k | v] keeps its width (3 * heads * dk, aligned); its bf16 rest carries the pad
-    const fa: usize = if (x.proj == .split or x.proj == .tfq3_split or x.proj == .tfq5_split) 3 * x.heads * cuda.kda.dk else 0;
+    const fa: usize = if (x.proj == .exl3_split or x.proj == .split or x.proj == .tfq3_split or x.proj == .tfq5_split) 3 * x.heads * cuda.kda.dk else 0;
     const src = switch (x.proj) {
         .bf16 => |ptr| ptr,
+        .exl3_split => |sp| sp.rest,
         .split => |sp| sp.rest,
         .tfq3_split => |sp| sp.rest,
         .tfq5_split => |sp| sp.rest,
@@ -117,6 +119,7 @@ fn padOneKdaInput(w: *Weights, d: *const cuda.Driver, s: cuda.Stream, x: *@impor
     try s.synchronize();
     switch (x.proj) {
         .bf16 => x.proj = .{ .bf16 = buf.ptr },
+        .exl3_split => |*sp| sp.rest = buf.ptr,
         .split => |*sp| sp.rest = buf.ptr,
         .tfq3_split => |*sp| sp.rest = buf.ptr,
         .tfq5_split => |*sp| sp.rest = buf.ptr,
