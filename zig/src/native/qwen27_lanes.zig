@@ -61,6 +61,8 @@ pub const Metal = struct {
     checkpoint_hook: ?lanes.stream.MarkHook = null, // unplanned prompt states only when the cache has room
     grow: ?Grow = null,
     gpu_ring: gpu_ring_mod.State,
+    first_logits: [max_streams]?[]u16 = @splat(null), // a logprobs stream's prompt-row logits (the frame moves on)
+    first_pick: [max_streams]u32 = @splat(0), // and the token the row drew
     round: ?Round = null, // the last verify, until its rows are kept
     windows: [max_streams]u32 = undefined, // the last verify's slots, in window order
     widths: [max_streams]u32 = undefined, // and their rows
@@ -178,8 +180,8 @@ pub const Metal = struct {
     pub const refill = slots.refill;
     pub fn backend(b: *Metal) be.Backend {
         const feat = @import("sensenova_features.zig"); // SenseNova-Loop's head keeps its own taps; else the 27B's
-        if (b.sn_features) return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .prefill_features = feat.prefillFeaturesFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = feat.prepareFeaturesFn, .features = feat.featuresFn, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true } };
-        return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = features.prepare, .features = features.rows, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true } };
+        if (b.sn_features) return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .prefill_features = feat.prefillFeaturesFn, .first = firstFn, .first_masked = firstMaskedFn, .first_row = firstRowFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = feat.prepareFeaturesFn, .features = feat.featuresFn, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true } };
+        return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .first = firstFn, .first_masked = firstMaskedFn, .first_row = firstRowFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = features.prepare, .features = features.rows, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true } };
     }
     /// What the round loop reads at setup: up to TF_Q27_DRAFT_SLOTS streams draft trees; every stream verifies copies.
     pub fn facts(b: *const Metal) lanes.Model {
@@ -402,6 +404,7 @@ pub const Metal = struct {
     const prefillFn = backend_fns.prefillFn;
     const firstFn = backend_fns.firstFn;
     const firstMaskedFn = backend_fns.firstMaskedFn;
+    const firstRowFn = backend_fns.firstRowFn;
     const queueFn = backend_fns.queueFn;
     const readFn = backend_fns.readFn;
     const verifyFn = backend_fns.verifyFn;
