@@ -2,6 +2,9 @@
 const std = @import("std");
 const top = @import("moe_geometry.zig").top;
 
+/// TF_QWEN4_EXPERT_BLOCKS when unset or blank: off until exact device comparisons with main pass.
+pub const blocks_default = false;
+
 /// Rows the block plan serves; wider passes keep the batched kernels.
 pub const block_rows = 32;
 
@@ -30,6 +33,12 @@ pub fn scratch(hidden: usize, inter: usize, rows: usize, active: bool) usize {
 const t = std.testing;
 const cfg = @import("config.zig");
 const admission = @import("native_admission.zig");
+
+test "Qwen4 TFP6 block plan: off by default, so every chip keeps main's kernels and budget" {
+    try t.expect(!blocks_default);
+    for ([_]bool{ false, true }) |tensor_units| try t.expect(!runs(blocks_default, tensor_units));
+    try t.expectEqual(@as(usize, 0), scratch(2048, 512, 16, runs(blocks_default, false)));
+}
 
 test "Qwen4 TFP6 block plan: only the switch on before M5 runs it" {
     try t.expect(runs(true, false));

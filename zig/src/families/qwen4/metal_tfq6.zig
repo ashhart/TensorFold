@@ -16,9 +16,9 @@ const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, h
 const plan = @import("metal_tfq6_plan.zig");
 const blockBytes = plan.blockBytes;
 const block_rows = plan.block_rows;
-/// TF_QWEN4_EXPERT_BLOCKS: unset, blank or 1 is on; 0 keeps the batched kernels and q4_route.
+/// TF_QWEN4_EXPERT_BLOCKS: 1 is on; unset, blank or 0 keeps the batched kernels and q4_route.
 pub fn blocksEnabled() !bool {
-    return @import("sys").environment.read(bool, "TF_QWEN4_EXPERT_BLOCKS", true);
+    return @import("sys").environment.read(bool, "TF_QWEN4_EXPERT_BLOCKS", plan.blocks_default);
 }
 
 const tile_rows = 16;
