@@ -1,5 +1,4 @@
-//! Qwen4 Ultra experts retain the on-disk words and calibrations. Each rank owns
-//! whole routed experts and the small shared expert, including its output transform.
+//! Ultra keeps the packed projections for a rank's whole routed experts and replicated shared expert.
 const std = @import("std");
 const core = @import("core");
 const format = core.tfq6_format;
