@@ -1,0 +1,224 @@
+//! The shared Metal EXL3 projections drive both dense matrices and GPU-selected expert rows.
+const std = @import("std");
+const cfg = @import("config.zig");
+const Reader = @import("reader.zig").Reader;
+const shape = @import("exl3_checkpoint.zig");
+const routing = @import("metal_experts.zig");
+
+pub fn Weights(comptime M: type, comptime Ex: type) type {
+    return struct {
+        const Self = @This();
+        const group_count = shape.expert_projections.len;
+        a: std.mem.Allocator,
+        projections: Ex.Pipelines,
+        layers: []M.Buffer,
+        work: M.Buffer,
+        plane: usize,
+        scratch_offset: usize,
+        route: M.Pipeline,
+        mix: M.Pipeline,
+
+        fn layout(c: *const cfg.Config, rows: usize) !struct { plane: usize, bytes: usize, scratch_offset: usize } {
+            const pairs = try std.math.mul(usize, rows, c.top_k);
+            const plane = try std.math.mul(usize, pairs, c.intermediate * 2);
+            const projection_bytes = @max(try Ex.scratchBytes(c.hidden, c.vocab, rows), try Ex.scratchBytes(c.hidden, c.intermediate, pairs), try Ex.scratchBytes(c.intermediate, c.hidden, pairs));
+            // Gate/up are consumed before the expert down projection. Their buffers can share one region.
+            const down_row = try std.math.mul(usize, c.hidden, @sizeOf(f32));
+            const scratch_offset = @max(try std.math.mul(usize, plane, 2), try std.math.mul(usize, pairs, down_row));
+            return .{ .plane = plane, .scratch_offset = scratch_offset, .bytes = try std.math.add(usize, scratch_offset, projection_bytes) };
+        }
+
+        pub fn bytes(r: *Reader, c: *const cfg.Config, rows: usize) !usize {
+            var total = (try layout(c, rows)).bytes;
+            const prefix = r.namespace.prefix();
+            for (r.header.keys(), r.header.values()) |key, t| {
+                if (!std.mem.startsWith(u8, key, prefix) or std.mem.indexOf(u8, key, ".mlp.experts.") == null) continue;
+                total = try std.math.add(usize, total, std.mem.alignForward(usize, t.end - t.begin, 4));
+            }
+            return try std.math.add(usize, total, c.layers * c.experts * group_count * @sizeOf(Ex.ExpertDescriptor));
+        }
+
+        fn loadLayer(a: std.mem.Allocator, r: *Reader, c: *const cfg.Config, device: M.Device, i: usize, p: *cfg.Problem) !M.Buffer {
+            const Entry = struct { data: @import("core").exl3_load.Parts, halves: u16 };
+            const entries = try a.alloc(Entry, c.experts * group_count);
+            defer a.free(entries);
+            const desc_size = entries.len * @sizeOf(Ex.ExpertDescriptor);
+            var size = desc_size;
+            inline for (shape.expert_projections, 0..) |part, j| {
+                for (0..c.experts) |id| {
+                    var name: [320]u8 = undefined;
+                    const stem = try std.fmt.bufPrint(&name, "{s}layers.{d}.mlp.experts.{d}.{s}", .{ r.namespace.prefix(), i, id, part });
+                    const group = try r.exl3Parts(stem, if (j == 2) c.hidden else c.intermediate, if (j == 2) c.intermediate else c.hidden, p);
+                    entries[j * c.experts + id] = .{ .data = group.parts, .halves = group.halves };
+                    for ([_][]const u8{ group.parts.trellis.bytes, group.parts.suh.bytes, group.parts.svh.bytes }) |data| {
+                        size = try std.math.add(usize, size, std.mem.alignForward(usize, data.len, 4));
+                    }
+                }
+            }
+            const buffer = try device.buffer(size, M.ResourceOptions.shared);
+            errdefer buffer.deinit();
+            const descriptors = buffer.slice(Ex.ExpertDescriptor, entries.len);
+            var at = desc_size;
+            for (entries, descriptors, 0..) |entry, *desc, j| {
+                const down = j / c.experts == 2;
+                desc.* = try Ex.descriptor(.{
+                    .trellis = store(buffer, &at, entry.data.trellis.bytes),
+                    .suh = store(buffer, &at, entry.data.suh.bytes),
+                    .svh = store(buffer, &at, entry.data.svh.bytes),
+                    .k = if (down) c.intermediate else c.hidden,
+                    .n = if (down) c.hidden else c.intermediate,
+                    .width = .{ .halves = entry.halves },
+                });
+            }
+            return buffer;
+        }
+
+        fn store(buffer: M.Buffer, at: *usize, data: []const u8) Ex.View {
+            const offset = at.*;
+            @memcpy(buffer.contents()[offset..][0..data.len], data);
+            at.* += std.mem.alignForward(usize, data.len, 4);
+            return .{ .buffer = buffer, .offset = offset };
+        }
+
+        pub fn load(a: std.mem.Allocator, r: *Reader, g: anytype, rows: usize, p: *cfg.Problem) !Self {
+            const c = g.c;
+            const device = g.backend.device;
+            var projections = try Ex.Pipelines.load(device);
+            errdefer projections.deinit();
+            const memory = try layout(c, rows);
+            const work = try g.backend.allocate(memory.bytes);
+            errdefer work.deinit();
+            const source = @import("limits_sources.zig").exl3_moe_source;
+            const lib = try M.Library.fromSource(device, source, M.CompileOptions.mlx());
+            defer lib.deinit();
+            const route = try M.Pipeline.init(device, lib, "q4_route", false);
+            errdefer route.deinit();
+            const mix = try M.Pipeline.init(device, lib, "q4_mix_exl3", false);
+            errdefer mix.deinit();
+            if (mix.maxThreads() < 128) return error.Qwen4RouteThreadLimit;
+            const layers = try a.alloc(M.Buffer, c.layers);
+            errdefer a.free(layers);
+            var ready: usize = 0;
+            errdefer for (layers[0..ready]) |layer| layer.deinit();
+            for (layers, 0..) |*layer, i| {
+                layer.* = try loadLayer(a, r, c, device, i, p);
+                ready += 1;
+            }
+            return .{ .a = a, .projections = projections, .layers = layers, .work = work, .plane = memory.plane, .scratch_offset = memory.scratch_offset, .route = route, .mix = mix };
+        }
+
+        pub fn deinit(s: *Self) void {
+            for (s.layers) |layer| layer.deinit();
+            s.a.free(s.layers);
+            s.mix.deinit();
+            s.route.deinit();
+            s.work.deinit();
+            s.projections.deinit();
+        }
+
+        fn view(t: anytype) Ex.View {
+            return .{ .buffer = t.buffer, .offset = t.offset };
+        }
+
+        fn scratch(s: *const Self) Ex.View {
+            return .{ .buffer = s.work, .offset = s.scratch_offset };
+        }
+
+        pub fn project(s: *Self, enc: M.ComputeEncoder, w: anytype, x: anytype, y: anytype) !void {
+            try Ex.encode(&s.projections, enc, .{
+                .trellis = .{ .buffer = w.weight },
+                .suh = .{ .buffer = w.scales },
+                .svh = .{ .buffer = w.biases },
+                .k = @intCast(w.params.k),
+                .n = @intCast(w.params.n),
+                .width = .{ .halves = w.exl3_halves },
+            }, view(x), view(y), s.scratch(), .{ .count = x.rows, .x_stride = x.width, .y_stride = y.width });
+        }
+
+        pub fn forward(s: *Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, y: anytype) !void {
+            const c = g.c;
+            const rows = x.rows;
+            const pairs = rows * c.top_k;
+            const route: routing.Route = .{
+                .width = @intCast(c.experts),
+                .top = @intCast(c.top_k),
+                .rows = @intCast(rows),
+                .logits = try routing.checked(logits, rows, c.experts, .bf16),
+                .picks = try routing.checked(picks, rows, c.top_k, .i32),
+                .weights = try routing.checked(weights, rows, c.top_k, .bf16),
+            };
+            const down: @TypeOf(x) = .{
+                .buffer = s.work,
+                .offset = 0,
+                .rows = rows,
+                .width = c.top_k * c.hidden,
+                .kind = .f32,
+                .allocation_bytes = try std.math.mul(usize, pairs, c.hidden * @sizeOf(f32)),
+            };
+            const mix: routing.Mix = .{
+                .width = @intCast(c.hidden),
+                .rows = route.rows,
+                .weights = route.weights,
+                .experts = try routing.checked(down, rows, c.top_k * c.hidden, .f32),
+                .shared = try routing.checked(shared, rows, c.hidden, .bf16),
+                .gate = try routing.checked(shared_gate, rows, 1, .bf16),
+                .out = try routing.checked(y, rows, c.hidden, .bf16),
+            };
+            const enc = try g.backend.commands.?.encoder();
+            const weights_buffer = s.layers[layer];
+            enc.useResource(weights_buffer, M.ResourceUsage.read);
+            enc.setPipeline(s.route);
+            inline for (.{ logits, picks, weights }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
+            enc.setBytes(std.mem.asBytes(&route), 3);
+            enc.dispatchThreads(.{ .width = rows }, .{ .width = 1 });
+            enc.barrier();
+            var act = acts;
+            act.rows = pairs;
+            act.width = c.intermediate;
+            const plane_bytes = pairs * c.intermediate * 2;
+            const gate: @TypeOf(x) = .{ .buffer = s.work, .offset = 0, .rows = pairs, .width = c.intermediate, .kind = .bf16, .allocation_bytes = plane_bytes };
+            var up = gate;
+            up.offset = s.plane;
+            const desc_stride = c.experts * @sizeOf(Ex.ExpertDescriptor);
+            for ([_]@TypeOf(x){ gate, up }, 0..) |out, j| {
+                try Ex.encodeIndexed(&s.projections, enc, .{
+                    .descriptors = .{ .buffer = weights_buffer, .offset = j * desc_stride },
+                    .count = c.experts,
+                    .k = c.hidden,
+                    .n = c.intermediate,
+                }, view(x), view(out), s.scratch(), .{
+                    .count = pairs,
+                    .x_stride = c.hidden,
+                    .y_stride = c.intermediate,
+                    .routes = .{ .ids = view(picks), .repeat = c.top_k },
+                });
+                enc.barrier();
+            }
+            var at: usize = 0;
+            while (at < pairs) {
+                const count = @min(pairs - at, 128);
+                try g.swiglu(try gate.subRows(at, count), try up.subRows(at, count), try act.subRows(at, count));
+                at += count;
+            }
+            enc.barrier();
+            try Ex.encodeIndexed(&s.projections, enc, .{
+                .descriptors = .{ .buffer = weights_buffer, .offset = 2 * desc_stride },
+                .count = c.experts,
+                .k = c.intermediate,
+                .n = c.hidden,
+            }, view(act), view(down), s.scratch(), .{
+                .output = .f32,
+                .count = pairs,
+                .x_stride = c.intermediate,
+                .y_stride = c.hidden,
+                .routes = .{ .ids = view(picks) },
+            });
+            enc.barrier();
+            enc.setPipeline(s.mix);
+            inline for (.{ down, weights, shared, shared_gate, y }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
+            enc.setBytes(std.mem.asBytes(&mix), 5);
+            enc.dispatchThreads(.{ .width = c.hidden, .height = rows }, .{ .width = 128 });
+            enc.barrier();
+        }
+    };
+}

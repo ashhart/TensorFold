@@ -5,6 +5,8 @@ const st = @import("core").safetensors;
 const cfg = @import("config.zig");
 const weights = @import("weights.zig");
 const ngram = @import("hybrid_ngram");
+const exl3 = @import("exl3_checkpoint.zig");
+const exl3_load = @import("core").exl3_load;
 
 pub const Reader = struct {
     a: std.mem.Allocator,
@@ -20,6 +22,12 @@ pub const Reader = struct {
         var ck = try checkpoint.Checkpoint.openModel(a, io, dir);
         var transferred = false;
         errdefer if (!transferred) ck.close();
+        if (c.quant.mode == .exl3 and c.ple_count > 0) {
+            try ck.add(dir, exl3.sidecar);
+            const file = &ck.files.items[ck.files.items.len - 1];
+            try exl3.sidecarMetadata(a, file, p);
+            file.adviseRandom(file.map.memory[file.data..]);
+        }
         var header: st.Header = .empty;
         errdefer if (!transferred) header.deinit(a);
         for (ck.files.items) |file| {
@@ -46,8 +54,23 @@ pub const Reader = struct {
     pub fn get(r: *Reader, name: []const u8) !st.Tensor {
         return r.checkpoint.get(name);
     }
+    pub fn part(r: *Reader, stem: []const u8, suffix: []const u8) !st.Tensor {
+        var buf: [320]u8 = undefined;
+        return r.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ stem, suffix }));
+    }
+    pub fn exl3Parts(r: *Reader, stem: []const u8, n: usize, k: usize, p: *cfg.Problem) !struct { parts: exl3_load.Parts, halves: u16 } {
+        return .{
+            .halves = try exl3.matrixHalves(r.header, stem, n, k, p),
+            .parts = .{ .trellis = try r.part(stem, "trellis"), .suh = try r.part(stem, "suh"), .svh = try r.part(stem, "svh") },
+        };
+    }
     fn constants(r: *Reader, c: *const cfg.Config, p: *cfg.Problem) !void {
         for (r.header.keys()) |name| {
+            if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mul1")) {
+                const t = try r.get(name);
+                if (!t.is(.i32, &.{}) or std.mem.readInt(u32, t.bytes[0..4], .little) != @import("core").exl3_format.Mul1Mul)
+                    return p.reject(name);
+            }
             if (std.mem.endsWith(u8, name, ".input_scale") or std.mem.endsWith(u8, name, ".input_scale_2") or std.mem.endsWith(u8, name, ".weight_scale_2") or
                 (std.mem.endsWith(u8, name, ".weight_scale") and r.header.get(name).?.dtype == .f32))
             {
@@ -60,15 +83,18 @@ pub const Reader = struct {
         for (0..c.layers) |layer| if (c.ple[layer]) {
             var b: [256]u8 = undefined;
             const heads = (c.ngram - 1) * c.ngram_heads;
-            const stem = try std.fmt.bufPrint(&b, "{s}layers.{d}.ple.ple_embedding", .{ r.namespace.prefix(), layer });
+            const exl3_ple = c.quant.mode == .exl3;
+            const stem = try std.fmt.bufPrint(&b, "{s}layers.{d}.ple.ple_embedding{s}", .{
+                r.namespace.prefix(), layer, if (exl3_ple) ".ngram_embedding" else "",
+            });
             var name: [320]u8 = undefined;
             const multiplier_name = try std.fmt.bufPrint(&name, "{s}.layer_multipliers", .{stem});
             const multipliers = try r.get(multiplier_name);
             for (0..c.ngram) |i| {
                 if (integer(multipliers, i) != try ngram.multiplier(c.seed, ordinal, i, c.vocab)) return p.reject(multiplier_name);
             }
-            const sizes = try r.get(try std.fmt.bufPrint(&name, "{s}.ngram_heads_vocab_sizes", .{stem}));
-            const offsets = try r.get(try std.fmt.bufPrint(&name, "{s}.ngram_heads_offsets", .{stem}));
+            const sizes = try r.part(stem, if (exl3_ple) "head_vocab_sizes" else "ngram_heads_vocab_sizes");
+            const offsets = try r.part(stem, if (exl3_ple) "head_offsets" else "ngram_heads_offsets");
             var prime: u64 = c.ngram_vocab - 1;
             for (0..ordinal * heads) |_| prime = try ngram.nextPrime(prime);
             var offset: i64 = 0;

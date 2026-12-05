@@ -12,6 +12,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - The B70 contract checks Qwen sparse attention selection order, counts and flags against a host oracle. (#6425).
 
+- Qwen4 text inference on Metal can load EXL3 checkpoints with stored FP16 projections (#6530).
+
 - docs/myelin.md: the Day-0 admission and cache sections now match the code; Day-0 uses only an explicit cache directory and does not honour `--myelin-no-cache` yet (#6512).
 
 - vulkan_tf: accept an unused zero sliding-window pattern on non-Gemma configs, explicit Gemma schedules and Gemma2; still refuse zero when the implicit Gemma schedule would divide by it (#6511).

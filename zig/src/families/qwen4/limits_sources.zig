@@ -33,6 +33,7 @@ fn production(a: std.mem.Allocator, label: []const u8) ![]u8 {
 }
 
 pub const moe_source = std.fmt.comptimePrint("#define Q4_MOE_TOP {d}\n", .{@import("moe_geometry.zig").top}) ++ @embedFile("moe_route.metal");
+pub const exl3_moe_source = moe_source ++ @embedFile("exl3_mix.metal");
 pub fn moe(a: std.mem.Allocator, fault: usize) ![]u8 {
-    return std.fmt.allocPrint(a, "#define Q4_MOE_FAULT {d}\n{s}", .{ fault, moe_source });
+    return std.fmt.allocPrint(a, "#define Q4_MOE_FAULT {d}\n{s}", .{ fault, exl3_moe_source });
 }
