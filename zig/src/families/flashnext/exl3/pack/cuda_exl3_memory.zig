@@ -18,6 +18,12 @@ pub fn options() !Options {
     return .{ .routed_on_host = !device };
 }
 
+/// The MTP head's placement: TF_FLASHNEXT_EXL3_MTP_RESIDENT=1 keeps its routed experts on the device (cuda_exl3_load).
+pub fn headOptions(o: Options) !Options {
+    const resident = try @import("sys").environment.read(bool, "TF_FLASHNEXT_EXL3_MTP_RESIDENT", false);
+    return .{ .routed_on_host = o.routed_on_host and !resident };
+}
+
 /// Whether `dir`'s config.json admits as Mode.exl3 (any other mode, or a refusal: false).
 pub fn isExl3(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     return (config.mode(gpa, io, dir) catch return false) == .exl3;
@@ -81,7 +87,8 @@ pub fn deviceBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Optio
 }
 
 /// The MTP head's device bytes: its `mtp.*` tensors placed as the main layers' are (its routed experts under the same
-pub fn headBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options) !u64 {
+pub fn headBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, main: Options) !u64 {
+    const o = try headOptions(main);
     var store = try wt.Store.open(gpa, io, dir);
     defer store.deinit();
     const wm = store.parsed.value.object.get("weight_map") orelse return error.MissingTensor;
@@ -168,4 +175,36 @@ test "exl3: placement names an EXL3 checkpoint and refuses worlds past 2 (world 
     defer a.free(dir);
     try std.testing.expect(isExl3(a, std.testing.io, dir));
     try std.testing.expectError(error.BadRank, placement(a, std.testing.io, dir, 3, 0, false));
+}
+
+test "exl3: TF_FLASHNEXT_EXL3_MTP_RESIDENT=1 counts the head's routed trellis the loader keeps on the device" {
+    const a = std.testing.allocator;
+    const env = @import("sys").env;
+    const name = "TF_FLASHNEXT_EXL3_MTP_RESIDENT";
+    const old = if (@import("sys").getenv(name)) |v| try a.dupeSentinel(u8, v, 0) else null;
+    defer {
+        if (old) |v| {
+            _ = env.setenv(name, v, 1);
+            a.free(v);
+        } else _ = env.unsetenv(name);
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const trellis = "mtp.layers.0.mlp.experts.3.up_proj.trellis";
+    const n = 16 * 16 * 8 * 2;
+    const header = "{\"" ++ trellis ++ "\":{\"dtype\":\"I16\",\"shape\":[16,16,8],\"data_offsets\":[0,4096]}}";
+    var image: [8 + header.len + n]u8 = @splat(0);
+    std.mem.writeInt(u64, image[0..8], header.len, .little);
+    @memcpy(image[8..][0..header.len], header);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "head.safetensors", .data = &image });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "model.safetensors.index.json", .data = "{\"weight_map\":{\"" ++ trellis ++ "\":\"head.safetensors\"}}" });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    _ = env.unsetenv(name);
+    const offloaded = try headBytes(a, std.testing.io, dir, .{});
+    try std.testing.expectEqual(tables_per_layer + draft_rows * wt.dims * 2, offloaded);
+    try std.testing.expectEqual(@as(c_int, 0), env.setenv(name, "1", 1));
+    try std.testing.expectEqual(offloaded + n, try headBytes(a, std.testing.io, dir, .{}));
+    // the head is rank 0's at world 2 too (cuda_exl3_tp.placement); TF_FLASHNEXT_EXL3_ROUTED=device counts it anyway
+    try std.testing.expectEqual(offloaded + n, try headBytes(a, std.testing.io, dir, .{ .routed_on_host = false }));
 }
