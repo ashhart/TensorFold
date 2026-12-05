@@ -296,6 +296,20 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const ink2_route32_run = b.addRunArtifact(b.addTest(.{ .root_module = ink2_route32_root, .filters = &.{"inkling2 exl3 route32 contract:"} }));
     ink2_route32_run.has_side_effects = true;
     b.step("test-inkling2-exl3-route32-contract", "Inkling 2 Mini EXL3 route32 gates 1-4, serial row reference and TwoSum planted control on Metal").dependOn(&ink2_route32_run.step);
+    const ink2_v3_2band_root = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_inkling2_exl3_v3_2band.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal_mod },
+            .{ .name = "inkling2_exl3_metal", .module = inkling2_exl3_metal },
+            .{ .name = "exl3_format", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_format.zig") }) },
+        },
+    });
+    const ink2_v3_2band_run = b.addRunArtifact(b.addTest(.{ .root_module = ink2_v3_2band_root, .filters = &.{"inkling2 exl3 v3 2-band:"} }));
+    ink2_v3_2band_run.has_side_effects = true;
+    b.step("test-inkling2-exl3-v3-2band", "Inkling 2 Mini EXL3 v3 2-band single-weight-read Metal GPU byte-equality and planted controls").dependOn(&ink2_v3_2band_run.step);
     const limits_run = b.addRunArtifact(exe);
     limits_run.addArg("--no-gates");
     limits_run.has_side_effects = true;
