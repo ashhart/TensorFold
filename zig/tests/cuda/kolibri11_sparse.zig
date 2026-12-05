@@ -44,6 +44,7 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
     gpu.gpa.free(logits);
     const h = c.heads;
     const dh = c.head_dim;
+    if (dh != core.index_rows.dim) return error.HeadDim; // the exact rule's rows are 128 wide
     const a = gpu.gpa;
     const q = try a.alloc(u16, n * h * dh);
     defer a.free(q);
@@ -88,6 +89,20 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
             for (t + 1 - ix.p.local..t + 1) |p| try dev.append(a, @intCast(p));
         }
         std.mem.sort(u32, dev.items, {}, std.sort.asc(u32));
+        // The decisive check: TensorFold's own rule on the same bf16 rows (fp32 fma chains, lower ID on ties).
+        const exact = try a.alloc(i32, sparse.capacity(c));
+        defer a.free(exact);
+        const scale = 1.0 / @as(f32, @floatFromInt(heads));
+        const len = try core.index_rows.exactList(a, q[t * h * dh ..][0 .. heads * dh], heads, kc, c.kv_heads * dh, t, ix.p.sink, ix.p.local, k, scale, exact);
+        var same = len == dev.items.len;
+        if (same) for (dev.items, exact[0..len]) |x, y| {
+            same = same and x == @as(u32, @intCast(y));
+        };
+        if (!same) {
+            std.debug.print("RESULT kolibri11 selection row {d}: the device's {d} keys are not the exact rule's {d}\n", .{ t, dev.items.len, len });
+            bad += 1;
+            continue;
+        }
         if (dev.items.len != sel.keys.len) {
             std.debug.print("RESULT kolibri11 selection row {d}: {d} keys on the device, core {d}\n", .{ t, dev.items.len, sel.keys.len });
             bad += 1;
@@ -118,13 +133,12 @@ pub fn selection(gpu: Gpu, model: []const u8, ids_file: []const u8) !void {
             const sy = si.score(want_p, query, keys[y * dh ..][0..dh]);
             worst = @max(worst, @abs(sx - sy) / (@abs(sx) + @abs(sy) + 1e-30));
         }
-        const tie = worst <= 1e-5; // fp32 sums of 12 x 128 terms round far below this; a wrong rule moves by far more
-        std.debug.print("RESULT kolibri11 selection row {d}: {d} keys, {d} differ from core (worst relative gap {e:.2}){s}\n", .{ t, sel.keys.len, only_dev.items.len, worst, if (tie) "" else " NOT A TIE" });
+        // The float64 reference is information only: its gaps are not a tolerance for unequal picks.
+        std.debug.print("RESULT kolibri11 selection row {d}: {d} keys exact; {d} differ from the float64 core (worst relative gap {e:.2})\n", .{ t, sel.keys.len, only_dev.items.len, worst });
         swapped += only_dev.items.len;
-        if (!tie) bad += 1;
     }
-    try check.expect(bad == 0, "kolibri11 selection: {d} rows whose picks differ from core sparse_index beyond a tie", .{bad});
-    check.pass("kolibri11 selection: layer 4's picks on {d} rows equal core sparse_index.select ({d} swapped at fp32 ties)", .{ rows.len, swapped });
+    try check.expect(bad == 0, "kolibri11 selection: {d} rows whose picks are not the exact rule's", .{bad});
+    check.pass("kolibri11 selection: layer 4's picks on {d} rows equal core index_rows' exact lists ({d} differ from the float64 core)", .{ rows.len, swapped });
 }
 
 /// Greedy tokens after `prompt` in chunks (serial: one-row prompt chunks, not decode rows, whose kernels differ).

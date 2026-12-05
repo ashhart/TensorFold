@@ -46,6 +46,18 @@ pub fn roundRow(x: []f32) void {
     while (i < x.len) : (i += group) roundGroup(x[i..][0..group]);
 }
 
+/// bf16 values in place (whole groups): widened, rounded as `roundGroup`, back to bf16 (exact; NaN: 0x7fc0).
+pub fn roundBf16(x: []u16) void {
+    std.debug.assert(x.len % group == 0);
+    var i: usize = 0;
+    while (i < x.len) : (i += group) {
+        var v: [group]f32 = undefined;
+        for (&v, x[i..][0..group]) |*f, b| f.* = @bitCast(@as(u32, b) << 16);
+        roundGroup(&v);
+        for (v, x[i..][0..group]) |f, *b| b.* = if (std.math.isNan(f)) 0x7fc0 else @intCast(@as(u32, @bitCast(f)) >> 16);
+    }
+}
+
 /// The rule from its definition, apart from the code above: e4m3 and e2m1 as value lists, nearest with ties to even.
 const Model = struct {
     away: bool = false, // planted: e2m1 ties away from zero (T2 rounds ties to even)
