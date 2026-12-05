@@ -14,6 +14,7 @@ const profile = @import("cuda_startup_profile.zig");
 const modelopt = @import("cuda_modelopt.zig");
 const x3w = @import("cuda_exl3_weights.zig");
 const tfq3w = @import("cuda_tfq3_weights.zig");
+const looped_config = @import("looped_config.zig");
 const looped_file = @import("looped_file.zig");
 const tfq5w = @import("cuda_tfq5_weights.zig");
 const hosted = @import("cuda_host_embed.zig");
@@ -190,7 +191,7 @@ pub const Engine = struct {
         if (adapter_dir) |adir| {
             if (g.loop != null) return error.LoopedCheckpointAdapter; // a sensenova_loop checkpoint is already looped
             opened = try looped_file.open(gpa, io, adir);
-            g.loop = opened.?.adapter.loopConfig();
+            g.loop = looped_config.loopConfig(opened.?.adapter);
             g = try g.withLoops(try opened.?.adapter.passes(loops orelse 1));
         } else if (loops) |n| g = try g.withLoops(n);
         const d = ctx.d;
