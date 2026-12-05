@@ -5,20 +5,20 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     const ngram = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = target, .optimize = optimize });
     return b.createModule(.{ .root_source_file = b.path("zig/qwen4_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram } } });
 }
-const flags: []const []const u8 = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" };
 pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std.Build.Module) void {
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_metal.zig"), .target = target, .optimize = native.optimize, .imports = &.{.{ .name = "owner", .module = native.import_table.get("tensorfold").? }} });
     if (native.import_table.get("contract")) |contract| core.addImport("contract", contract);
     native.addImport("qwen4", module(b, target, native.optimize orelse .Debug, core));
 }
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
+    @import("qwen4_projection_order.zig").steps(b);
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     core.addImport("lanes", b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host }));
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);
     const m = family;
-    m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_host.cpp"), .flags = flags });
+    @import("qwen4_projection_order.zig").wire(b, m);
     @import("qwen4_hc_host.zig").wire(b, m);
     @import("qwen4_gdn_host.zig").wire(b, m);
     @import("qwen4_gdn_cuda_host.zig").wire(b, m);
@@ -41,6 +41,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const widths_root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_prefill_widths_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "qwen4", .module = m }} });
     const widths = b.step("test-qwen4-prefill-widths-host", "Existing adapter fixture counts Metal prompt passes and excludes CUDA and verify");
     for ([_]*std.Build.Module{ m, widths_root }) |root| widths.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen4 lanes:"} })).step);
+    b.step("test-qwen4-fast-projection-host", "Source-bound projection models, argmax and fused shared lanes").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "weight-only fast", "weight-only fused", "Qwen4 fused greedy:" } })).step);
     const mixer_step = b.step("test-qwen4-native-mixers-host", "Actual native mixer bodies under CPU collective instruments");
     mixer_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 GDN native contract", "Qwen4 HC native contract", "Qwen4 rounding bounds", "Qwen4 PLE native contract" } })).step);
     const readahead = b.step("test-qwen4-ple-readahead-host", "Mapped PLE page advice, unchanged staged rows and row lookup bounds without a GPU");
@@ -73,7 +74,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const cproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_cuda.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu } } });
     const mproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = recording } } });
     const wrapper = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = recording }, .{ .name = "core", .module = core }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = mproj } } });
-    wrapper.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/weight_only_host.cpp"), .flags = flags });
+    @import("qwen4_projection_order.zig").wire(b, wrapper);
     const launch = b.step("test-qwen4-projection-host", "Real Metal/CUDA projection wrappers under owned recording devices");
     launch.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = wrapper, .filters = &.{ "launch:", "Metal session:" } })).step);
     parent.dependOn(launch);
@@ -95,11 +96,13 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     // COFF cannot link the module's objects into one; the Linux and macOS jobs emit these bodies.
     if (b.graph.host.result.os.tag != .windows) parent.dependOn(body_step);
     crossBodies(b, parent);
+    @import("qwen4_metal_bodies.zig").steps(b);
     @import("qwen4_device.zig").metal(b);
 }
 
 pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
     const step = b.step("test-qwen4-cuda-bodies", "Emit Qwen4 CUDA placement and contract bodies for both Linux architectures");
+    var previous: ?*std.Build.Step = null;
     for ([_]std.Target.Cpu.Arch{ .aarch64, .x86_64 }) |arch| {
         const target = b.resolveTargetQuery(.{ .cpu_arch = arch, .os_tag = .linux, .abi = .gnu });
         const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = target });
@@ -112,6 +115,8 @@ pub fn crossBodies(b: *std.Build, parent: *std.Build.Step) void {
         root.addImport("engine_api", core.import_table.get("engine_api").?);
         const object = b.addObject(.{ .name = b.fmt("qwen4-cuda-{t}", .{arch}), .root_module = root });
         _ = object.getEmittedBin();
+        if (previous) |before| object.step.dependOn(before);
+        previous = &object.step;
         step.dependOn(&object.step);
     }
     parent.dependOn(step);

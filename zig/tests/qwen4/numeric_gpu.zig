@@ -32,12 +32,15 @@ pub fn norm(g: *G, n: Model.Norm, x: []const u16, group: usize, eps: f32) ![]u16
     return out;
 }
 extern fn tf_weight_only_cpu([*]const u16, [*]const u8, [*]const u8, [*]const u8, [*]u16, @import("core").weight_only.Params, c_int, c_int) void;
+extern fn tf_weight_only_argmax_cuda_fused_cpu([*]const u16, [*]const u8, [*]i32, @import("core").weight_only.Params, c_int) void;
 extern fn tf_hc_activation_cpu([*]const u16, [*]u16, c_int, c_int, c_int, c_int, c_int) void;
 extern fn tf_hc_pointwise_cpu([*]const u16, [*]const u16, [*]const u16, [*]u16, c_int, c_int, c_int, c_int, c_int, c_int, c_int) void;
 pub const G = struct {
     pub const Storage = B;
     pub const kind = @import("../../src/families/qwen4/native_admission.zig").Backend.cuda;
     probability_bf16: bool = true,
+    fused_argmax: bool = false,
+    fused_calls: usize = 0,
     trace: ?@import("../../src/families/qwen4/node_trace.zig").Sink(B) = null,
     b: *B,
     c: *const cfg.Config,
@@ -62,6 +65,16 @@ pub const G = struct {
         var p = w.params;
         p.rows = @intCast(x.rows);
         tf_weight_only_cpu(bits(x).ptr, w.weight.ptr, w.scales.ptr, w.biases.ptr, bits(y).ptr, p, 0, 0);
+    }
+    pub fn supportsFusedArgmax(g: *const G, w: Model.Matrix) bool {
+        return g.fused_argmax and w.params.format == .bf16;
+    }
+    pub fn projectArgmax(g: *G, _: *Scratch, w: Model.Matrix, x: Tensor, output: B.Buffer, offset: usize) !void {
+        var p = w.params;
+        p.rows = @intCast(x.rows);
+        const target: []i32 = @alignCast(std.mem.bytesAsSlice(i32, output[offset..][0 .. x.rows * 4]));
+        tf_weight_only_argmax_cuda_fused_cpu(bits(x).ptr, w.weight.ptr, target.ptr, p, 256);
+        g.fused_calls += 1;
     }
     pub fn hcNorm(g: *G, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
         const partials = std.mem.bytesAsSlice(f32, sums.buffer[sums.offset..][0..try sums.bytes()]);
