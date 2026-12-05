@@ -81,7 +81,13 @@ pub const Prof = struct {
         if (!p.open) return;
         p.mark(part);
         p.open = false;
+        // Elapsed refuses an event still pending: wait on the closing one first; if that fails, drop only its segment.
+        const closed = if (p.ev[p.at].synchronize()) |_| true else |_| false;
         for (0..p.at) |i| {
+            if (!closed and i + 1 == p.at) {
+                p.round.dropped += 1;
+                continue;
+            }
             const ms = cuda.Event.elapsedMs(p.ev[i], p.ev[i + 1]) catch {
                 p.round.dropped += 1;
                 continue;
