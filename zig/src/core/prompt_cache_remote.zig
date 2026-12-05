@@ -12,6 +12,7 @@ pub fn retireTwins(s: *pc.Store, e: *const pc.Entry) void {
 
 /// Whether every lookup `o` serves, `e` serves too: the keys keepBorn and index.find compare, entry against entry.
 fn twins(o: *const pc.Entry, e: *const pc.Entry) bool {
+    if (o.salt != e.salt) return false; // a lookup finds only its own salt's entries
     if (o.at != e.at or !std.mem.eql(u32, o.tokens, e.tokens) or !modes.equal(o.decode_spans, e.decode_spans, e.at)) return false;
     if (o.image_frame != e.image_frame or o.images.len != e.images.len) return false;
     for (o.images, e.images) |x, y| if (!std.meta.eql(x, y)) return false;
