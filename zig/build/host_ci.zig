@@ -360,13 +360,21 @@ const macos_lanes = [_][]const u8{
 };
 
 const macos_deferred = [_][]const u8{
+    "compile-core-blocks-contract",
+    "compile-h3-image-encoder",
+    "compile-h3-image-prompt",
+    "compile-h3-image-vision",
+    "compile-kolibri-metal",
+    "compile-nemotron-metal-locate-host",
     "compile-qwen35-rounds-host",
     "test-cluster-loader-host",
     "test-exl3-prompt-host",
     "test-gemma4-affine-host",
     "test-gradient-serving",
     "test-metal-residency-owners-host",
+    "test-mlx-tf-unit",
     "test-qwen-serving-host",
+    "test-qwen27-metal4",
     "test-qwen27-prompt-rows-host",
     "test-qwen35-draft-frame-host",
     "test-qwen35-draft-trees-host",
