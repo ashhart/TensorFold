@@ -162,6 +162,8 @@ pub const Session = struct {
     pub fn afterLoad(s: *Session, io: std.Io, ctx: *const cuda.Context, stream: cuda.Stream) !void {
         _ = try s.room(std.math.maxInt(u64));
         s.benchmark_group = try @import("core").benchmark_group.cuda(s.gpa, io, ctx, &s.collective, stream);
+        const cap = try @import("cuda_collective.zig").roceBytes((@import("sys").environment.Process{}).get("TF_ROCE_MAX_KB"));
+        try s.collective.openRoce(s.gpa, io, ctx.d, stream, cap);
     }
 
     pub fn command(s: *Session, input: wire.Header, payload: []const u8) !wire.Header {
