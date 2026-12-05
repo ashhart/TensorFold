@@ -45,12 +45,9 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
 pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, model: []const u8, start: Start) !u8 {
     const dir: []const u8 = blk: {
         if (hub.isDir(io, model)) break :blk model;
-        const at = std.mem.indexOfScalar(u8, model, '@');
-        const repo = if (at) |i| model[0..i] else model;
-        const revision: ?[]const u8 = if (at) |i| model[i + 1 ..] else null;
-        if (hub.isRepoIdLike(repo)) {
+        if (hub.isRepoIdLike(model)) {
             const root = try hub.cacheDir(a, env, override);
-            if (try hub.cachedSnapshotRev(a, io, root, repo, revision)) |snapshot| break :blk snapshot;
+            if (try hub.cachedSnapshot(a, io, root, model)) |snapshot| break :blk snapshot;
             try out.print("{s} is not in the Hugging Face cache; run: tensorfold pull {s}\n", .{ model, model });
             return 1;
         }
