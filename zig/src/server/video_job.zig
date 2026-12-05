@@ -70,7 +70,7 @@ pub const Job = struct {
 
     pub fn deinit(j: *Job) void {
         const gpa = j.srv.gpa;
-        if (j.artifact) |a| a.unpin();
+        if (j.artifact) |a| _ = a.unpin();
         j.clip.deinit(gpa);
         if (j.inputs) |*a| a.deinit();
         j.meta.deinit();
