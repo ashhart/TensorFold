@@ -39,6 +39,8 @@ pub const Ernie = struct {
     words: std.ArrayList(i64) = .empty,
     opened: u64 = 0, // lanes opened: a lane's id
     kept: u64 = 0, // states kept: a kept state's id
+    costs: [model.window_rows]lanes.config.Cost = undefined, // a verify window's ms by its rows (measure)
+    timed: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator, m: *model.Model, max_streams: u32) !Ernie {
         return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = try gpa.alloc(f32, m.w.config.vocab) };
@@ -61,7 +63,44 @@ pub const Ernie = struct {
 
     /// The round loop's facts: no draft head, windows of the lane core's copies, each stream its own round.
     pub fn facts(x: *const Ernie) lanes.Model {
-        return .{ .exact_width = @intCast(x.m.heads()), .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = false, .max_streams = x.max_streams };
+        return .{ .exact_width = @intCast(x.m.heads()), .gpu_tokens = false, .mtp = false, .speculate = false, .hidden_rows = false, .max_streams = x.max_streams, .window_costs = x.costs[0..x.timed] };
+    }
+
+    /// Each window's ms by its rows after a prompt chunk on a throwaway stream (and the other rank's): the second run.
+    pub fn measure(x: *Ernie, io: std.Io) !void {
+        const n = x.m.heads();
+        const p = x.m.rows;
+        const ids = try x.gpa.alloc(u32, p + n);
+        defer x.gpa.free(ids);
+        for (ids, 0..) |*t, i| t.* = @intCast(i * 7919 % x.m.w.config.vocab);
+        var o = try x.openStream(p + n);
+        defer x.close(&o.st, o.id);
+        try x.tell(.{ .feed = .{ .id = o.id, .ids = ids[0..p] } });
+        try x.m.feed(&o.st, ids[0..p]);
+        for (1..n + 1) |w| for (0..2) |run| {
+            try x.m.s.synchronize();
+            const t0 = std.Io.Clock.awake.now(io);
+            try x.tell(.{ .window = .{ .id = o.id, .ids = ids[p..][0..w] } });
+            try x.m.feedWindow(&o.st, ids[p..][0..w]);
+            try x.m.s.synchronize();
+            const ms = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+            if (run == 1) x.costs[w - 1] = .{ .width = @intCast(w), .ms = ms };
+            try x.tell(.{ .rewind = .{ .id = o.id, .len = p } });
+            try x.m.rewind(&o.st, p);
+        };
+        x.timed = n;
+    }
+
+    /// A model stream of `cap` positions here and on the other rank, and its id; a refusal on either is both ranks'.
+    fn openStream(x: *Ernie, cap: usize) !struct { st: model.Stream, id: u64 } {
+        x.opened += 1;
+        try x.tell(.{ .open = .{ .id = x.opened, .cap = cap } });
+        var st = x.m.openFor(cap);
+        if (!try x.agree(if (st) |_| true else |_| false)) {
+            if (st) |*v| x.m.close(v) else |e| return e;
+            return error.LaneMemory;
+        }
+        return .{ .st = st catch unreachable, .id = x.opened };
     }
 
     fn self(ptr: *anyopaque) *Ernie {
@@ -140,15 +179,9 @@ pub const Ernie = struct {
         s.cached = 0;
         const cap = positions(s.prompt_len, s.max_new);
         if (cap > x.m.store.positions) return error.PromptTooLong;
-        x.opened += 1;
-        try x.tell(.{ .open = .{ .id = x.opened, .cap = cap } });
-        // on a pool, those positions' pages (LaneMemory when they are not free yet), on either rank both ranks'
-        var st = x.m.openFor(cap);
-        if (!try x.agree(if (st) |_| true else |_| false)) {
-            if (st) |*v| x.m.close(v) else |e| return e;
-            return error.LaneMemory;
-        }
-        var l: Lane = .{ .st = st catch unreachable, .last = undefined, .id = x.opened };
+        // on a pool, those positions' pages (LaneMemory when they are not free yet)
+        const o = try x.openStream(cap);
+        var l: Lane = .{ .st = o.st, .last = undefined, .id = o.id };
         errdefer x.close(&l.st, l.id);
         l.last = try DeviceBuffer.alloc(x.m.d, @as(usize, x.m.w.config.vocab) * 4);
         errdefer l.last.free();
