@@ -282,7 +282,8 @@ test "shape roles: every 35B grid and threadgroup is the exact formula and no ot
             try std.testing.expectEqual(want[1], got.tg);
             specialized += 1;
         } else {
-            try std.testing.expect(independent(e.file) or starts(e.file, "q4_rms_rows_")); // an unclassified role would land here
+            // an unclassified role would land here
+            try std.testing.expect(independent(e.file) or starts(e.file, "q4_rms_rows_"));
             try std.testing.expectEqual(e.grid, got.grid);
             try std.testing.expectEqual(e.tg, got.tg);
         }
