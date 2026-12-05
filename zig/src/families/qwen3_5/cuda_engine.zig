@@ -14,6 +14,7 @@ const profile = @import("cuda_startup_profile.zig");
 const modelopt = @import("cuda_modelopt.zig");
 const x3w = @import("cuda_exl3_weights.zig");
 const tfq3w = @import("cuda_tfq3_weights.zig");
+const looped_file = @import("looped_file.zig");
 const tfq5w = @import("cuda_tfq5_weights.zig");
 const hosted = @import("cuda_host_embed.zig");
 const MtpPromptModule = @import("cuda_mtp_prompt.zig");
@@ -175,15 +176,19 @@ pub const Engine = struct {
     pub const src_at = Round.src_at;
     pub const mpos_at = Round.mpos_at;
     const tables_len = Round.bytes;
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32) !*Engine {
-        return initStage(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops);
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32, adapter: ?*const looped_file.Opened) !*Engine {
+        return initStage(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, adapter);
     }
     /// One engine, or with `span` a pipeline stage holding only its layers' weights and state (RFC #2005).
-    pub fn initStage(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32) !*Engine {
+    pub fn initStage(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, adapter: ?*const looped_file.Opened) !*Engine {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         const started = profile.now(io);
         var g = try stage_fwd.geometry(try Geometry.read(gpa, io, dir), span);
-        if (loops) |n| g = try g.withLoops(n);
+        if (adapter) |a| {
+            if (g.loop != null) return error.LoopedCheckpointAdapter; // a sensenova_loop checkpoint is already looped
+            g.loop = a.adapter.loopConfig();
+            g = try g.withLoops(try a.adapter.passes(loops orelse 1));
+        } else if (loops) |n| g = try g.withLoops(n);
         const d = ctx.d;
         const e = try @import("cuda_prompt_int8.zig").Allocation(Engine).create(gpa);
         errdefer gpa.destroy(e);
