@@ -84,6 +84,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const segments_step = b.step("test-qwen4-shared-mtp-segments-host", "Segmented head absorption, rollback and the serial byte oracle without serving activation");
     segments_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = segments })).step);
     step.dependOn(segments_step);
+    @import("qwen4_moe_decode_host.zig").steps(b, parent, step);
     _ = @import("shard_helper.zig").attach(b, step, b.addTest(.{ .root_module = m }), 8);
     step.dependOn(&shared.step);
     b.step("test-qwen4-frames-default-host", "Default frame constructor and host allocation identity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 frames: default"} })).step);
