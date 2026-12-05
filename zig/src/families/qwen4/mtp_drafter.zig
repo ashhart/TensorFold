@@ -15,8 +15,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     const T = Ops.Tensor;
     return struct {
         const Self = @This();
-        /// The head's own cache of one indexed layer, and its last row's output streams (the next draft's input).
-        const Lane = struct { state: State, last: B.Buffer, absorbed: bool = false, held: [max_depth]u32 = undefined, count: u32 = 0 };
+        /// The head's cache of one indexed layer, its last row's output (the next draft's input), rows it skipped.
+        const Lane = struct { state: State, last: B.Buffer, absorbed: bool = false, held: [max_depth]u32 = undefined, count: u32 = 0, shift: u64 = 0 };
         pub const max_depth = 15;
         a: std.mem.Allocator,
         e: *E,
@@ -28,6 +28,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         layers: [1]Model.Layer,
         lanes: []Lane,
         depth: u32,
+        /// --mtp-drafts not given: drafts only in rounds of one live stream, and no pass over rows no draft follows.
+        lone_only: bool = false,
         tap: [1]u32,
         problem: cfg.Problem = .{},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
@@ -90,7 +92,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         }
         fn facts(p: *anyopaque) dr.Facts {
             const d = self(p);
-            return .{ .depth = d.depth, .step_ms = 2, .stream_bytes = d.lanes[0].state.bytes + d.e.c.wide() * 2 };
+            return .{ .depth = d.depth, .step_ms = 2, .stream_bytes = d.lanes[0].state.bytes + d.e.c.wide() * 2, .shared_heads = !d.lone_only };
         }
         fn laneOf(d: *Self, s: *L.Stream) !struct { lane: *Lane, slot: *E.Slot } {
             const slot = (try d.adapter.find(s)).slot orelse return error.Qwen4ForeignStream;
@@ -103,6 +105,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             try x.lane.state.reset();
             x.lane.absorbed = false;
             x.lane.count = 0;
+            x.lane.shift = 0;
         }
         fn release(_: *anyopaque, _: *L.Stream) void {}
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
@@ -113,11 +116,21 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 const x = try d.laneOf(item.stream);
                 const n: usize = item.features.rows;
                 if (n == 0 or item.follow.len < n) return error.Qwen4FeatureRows;
+                if (item.start < x.lane.shift) return error.Qwen4DraftRowGap;
+                if (d.lone_only and !item.propose) {
+                    // No draft follows (a shared round): the cache keeps its rows before these and leaves these out.
+                    const kept: usize = @min(@as(usize, @intCast(item.start - x.lane.shift)), x.lane.state.pos);
+                    try x.lane.state.rewind(kept);
+                    x.lane.shift = item.start + n - kept;
+                    x.lane.absorbed = false;
+                    x.lane.count = 0;
+                    continue;
+                }
                 // Long rows go in window-sized passes; each reads the target's rows from the slot's ring.
                 var at: usize = 0;
                 while (at < n) {
                     const take = @min(n - at, d.e.o.window);
-                    try d.pass(x.lane, .{ .ring = .{ .slot = x.slot, .start = @intCast(item.start + at) } }, item.follow[at..][0..take], @intCast(item.start + at));
+                    try d.pass(x.lane, .{ .ring = .{ .slot = x.slot, .start = @intCast(item.start + at) } }, item.follow[at..][0..take], @intCast(item.start + at - x.lane.shift));
                     at += take;
                 }
                 x.lane.absorbed = true;
