@@ -197,3 +197,57 @@ test "Qwen4 MTP cache resume: partial native snapshot keeps position-keyed token
         return err;
     };
 }
+
+/// `streams` replies decoded together through the head at depth 4; `lone_only` is the default (no --mtp-drafts).
+fn together(pack: *const Pack, streams: usize, lone_only: bool, shifted: *bool, drafted: *u64) ![][]u32 {
+    var p: cfg.Problem = .{};
+    var b: support.B = .{};
+    const e = try E.open(a, t.io, pack.path, &b, .{ .capacity = 64, .window = 8, .streams = streams, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    defer e.close() catch unreachable;
+    var d: D = .{};
+    var adapter = try A.init(a, e, &d);
+    defer adapter.deinitDrained();
+    const head = try M.load(a, e, &adapter, 4, std.math.maxInt(u64), &p);
+    defer head.deinitDrained();
+    head.lone_only = lone_only;
+    var wrap = try L.drafted.Drafted.init(a, adapter.backend(), head.drafter());
+    defer wrap.deinit();
+    var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
+    defer config.deinit(a);
+    config.timed = false;
+    var clock: L.backend.WallClock = .{ .io = t.io };
+    var core = L.Engine.init(a, &config, wrap.backend(), clock.clock());
+    defer core.deinit();
+    var ss: [4]L.Stream = undefined;
+    for (ss[0..streams], 0..) |*s, i| s.* = try L.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = &.{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 }, .max_new = 20, .drafts = true });
+    defer for (ss[0..streams]) |*s| s.deinit(a);
+    for (ss[0..streams]) |*s| try core.addStream(s);
+    while (core.activeCount() > 0) try core.step();
+    shifted.* = false;
+    for (head.lanes) |l| shifted.* = shifted.* or l.shift > 0;
+    drafted.* = 0;
+    for (ss[0..streams]) |s| drafted.* += s.drafted;
+    const out = try a.alloc([]u32, streams);
+    for (out, ss[0..streams]) |*o, *s| o.* = try a.dupe(u32, s.emitted());
+    return out;
+}
+
+test "Qwen4 MTP drafter: by default a shared round runs no head pass and one stream drafts; replies unchanged" {
+    var pack = try Pack.open("\"mtp_num_hidden_layers\": 1", true);
+    defer pack.close();
+    const plain = try reply(&pack, null);
+    defer a.free(plain);
+    for ([_]bool{ true, false }) |lone_only| for ([_]usize{ 1, 2, 4 }) |streams| {
+        var shifted = false;
+        var drafted: u64 = 0;
+        const out = try together(&pack, streams, lone_only, &shifted, &drafted);
+        defer {
+            for (out) |o| a.free(o);
+            a.free(out);
+        }
+        for (out) |o| try t.expectEqualSlices(u32, plain, o);
+        if (!lone_only) try t.expect(!shifted); // an explicit depth absorbs every row
+        if (lone_only and streams > 1) try t.expect(shifted); // the default leaves a shared round's rows out
+        if (streams == 1 or !lone_only) try t.expect(drafted > 0);
+    };
+}

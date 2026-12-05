@@ -153,6 +153,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
                     break :mtp;
                 };
+                h.mtp.?.lone_only = o.mtp_drafts == null; // the default drafts where it pays: rounds of one live stream
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
