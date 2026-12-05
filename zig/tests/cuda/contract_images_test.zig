@@ -49,8 +49,8 @@ test "contract image: all Qwen4 launches select their own embedded images" {
         try names.put(std.testing.allocator, r.launch.image, {});
         count += 1;
     }
-    // 32 existing launches and the two routed kernels with four controls each.
-    try std.testing.expectEqual(@as(usize, 42), count);
+    // The 32 original launches plus the router, BF16 mix and EXL3 mix, each with four controls.
+    try std.testing.expectEqual(@as(usize, 32 + 3 * 5), count);
     try std.testing.expectEqual(@as(usize, 4), names.count());
 }
 
