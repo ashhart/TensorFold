@@ -227,6 +227,7 @@ test {
 test {
     _ = @import("graph_instantiate_failure_test.zig");
 }
+pub const flashnext_looped = @import("flashnext_looped.zig");
 pub const qwen35_bf16_rows = @import("qwen35_bf16_rows.zig");
 
 test {
