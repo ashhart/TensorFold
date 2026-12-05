@@ -218,6 +218,7 @@ reports the setting's own value, does not count as logging.
 | `TENSORFOLD_KOLIBRI_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_KOLIBRI_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_LAUNCH_URL` | release, tool, test | other |
+| `TENSORFOLD_LEARN_RECLAIM_OTHERS` | release, tool | learns |
 | `TENSORFOLD_LFM2_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_LFM3_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_LIBPDFIUM` | release, tool, test | loads |
@@ -673,9 +674,9 @@ reports the setting's own value, does not count as logging.
 | `TF_INK2_PROF` | release, tool, test | logs |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
 | `TF_INKLING2_BATCH_RESET` | release, tool, test | other |
-| `TF_INKLING2_PREFILL_CHUNKS` | release, tool, test | other |
 | `TF_INKLING2_DRAFT_HEAD_Q4` | release, tool, test | other |
 | `TF_INKLING2_EXL3_DIR` | release, tool, test | loads |
+| `TF_INKLING2_PREFILL_CHUNKS` | release, tool, test | other |
 | `TF_INKLING2_RELBIAS` | release, tool, test | other |
 | `TF_INK_AUTO_DRAFTER` | release, tool, test | other |
 | `TF_INK_DF2_CHANCES` | release, tool, test | other |

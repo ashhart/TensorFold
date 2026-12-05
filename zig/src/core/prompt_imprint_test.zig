@@ -119,6 +119,7 @@ test "other identities are swept, least recently opened first, until the cap fit
         names[i] = try std.fmt.bufPrint(&dirs[i], "{s}", .{m.dir});
     }
     var m = try Imprint.open(gpa, root, 3, 150); // Opening never deletes either rank before coordinated admission.
+    m.reclaim_others = true; // --learn-reclaim-others: the sweep this test checks
     defer m.deinit();
     try std.testing.expect(exists(names[0]));
     try std.testing.expect(m.fits(0));
@@ -128,4 +129,24 @@ test "other identities are swept, least recently opened first, until the cap fit
     try std.testing.expect(m.fits(42) and !m.fits(43 + 108)); // a larger state sweeps the other identity too
     try std.testing.expect(!exists(names[1]));
     try std.testing.expectEqual(@as(u64, 0), m.others);
+}
+
+test "the cap counts only this identity's own directory: a full sibling neither charges nor goes" {
+    const gpa = std.testing.allocator;
+    var tmp_buf: [256]u8 = undefined;
+    const root = try scratch(&tmp_buf, "owncap");
+    defer rmTree(root);
+    var dir_buf: [300]u8 = undefined;
+    var sibling: []const u8 = undefined;
+    {
+        var m = try Imprint.open(gpa, root, 1, 1 << 30);
+        defer m.deinit();
+        try fill(m.dir, "state.bin", 100); // 108 bytes an identity, over the fresh cap below
+        sibling = try std.fmt.bufPrint(&dir_buf, "{s}", .{m.dir});
+    }
+    var m = try Imprint.open(gpa, root, 2, 100);
+    defer m.deinit();
+    try std.testing.expect(m.fits(0));
+    try std.testing.expect(m.fits(100) and !m.fits(101)); // the sibling's 108 bytes never count
+    try std.testing.expect(exists(sibling));
 }

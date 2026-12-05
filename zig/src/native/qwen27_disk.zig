@@ -142,7 +142,7 @@ pub fn attach(h: *Host, io: std.Io, a: Allocator, o: Learn, steering: ?*const ap
 }
 
 /// --learn-conversations' settings, as the server read them (--spill-gib's too, and --checkpoint-slots beside them).
-pub const Learn = struct { root: []const u8, dir: []const u8, drafter: ?[]const u8, cap: u64, floor: u64, daily: u64, spill: rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
+pub const Learn = struct { root: []const u8, dir: []const u8, drafter: ?[]const u8, cap: u64, floor: u64, daily: u64, reclaim_others: bool = false, spill: rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
 
 /// Extend a probe identity with the ANE columns and the chunk height; another chunk height starts cold.
 pub fn withPolicy(legacy: u64, h: anytype) u64 {

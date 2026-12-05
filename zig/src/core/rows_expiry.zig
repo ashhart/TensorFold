@@ -86,7 +86,7 @@ pub fn modified(p: [:0]const u8, dir: bool) ?i64 {
 
 /// Bytes `room(bytes)` would remove to stay under the cap (0: none).
 pub fn overCap(r: *const store.Rows, bytes: u64) u64 {
-    const others = dirs.totalOthers(r.root, r.dir) catch return 0;
+    const others = if (r.reclaim_others) dirs.totalOthers(r.root, r.dir) catch return 0 else 0;
     return (others +| r.held() +| bytes) -| r.cap;
 }
 

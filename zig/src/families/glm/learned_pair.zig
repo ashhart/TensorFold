@@ -5,12 +5,14 @@ const disk = @import("lanes").learned_disk;
 pub const State = struct {
     admission: disk.Admission = .{},
     cap: u64 = std.math.maxInt(u64),
+    reclaim_others: bool = false, // --learn-reclaim-others: other identities charge the cap and go oldest first
     pending: ?struct { key: u64, bytes: u64 } = null,
     pub fn need(s: *const State, dir: [:0]const u8, payload: u64, extra: u64) u64 {
         if (s.pending != null or s.admission.waiting(dir)) return std.math.maxInt(u64);
         const bytes = std.math.add(u64, payload, extra) catch return std.math.maxInt(u64);
         const floor_need = s.admission.shortfall(dir, bytes) orelse return std.math.maxInt(u64);
-        const used_bytes = @import("lanes").learned_dirs.total(@import("lanes").learned_dirs.rootOf(dir)) catch return std.math.maxInt(u64);
+        const dirs = @import("lanes").learned_dirs;
+        const used_bytes = if (s.reclaim_others) dirs.total(dirs.rootOf(dir)) catch return std.math.maxInt(u64) else dirs.bytes(dir) catch return std.math.maxInt(u64);
         return @max(floor_need, (std.math.add(u64, used_bytes, bytes) catch return std.math.maxInt(u64)) -| s.cap);
     }
     pub fn reserve(s: *State, dir: [:0]const u8, key: u64, payload: u64, extra: u64) !void {
@@ -38,7 +40,7 @@ test "a peer floor or in-flight reservation prevents writes and failure backs of
             return tick;
         }
     };
-    var s: State = .{ .admission = .{ .floor = 100, .free = Fake.free, .clock = Fake.clock } };
+    var s: State = .{ .admission = .{ .floor = 100, .free = Fake.free, .clock = Fake.clock }, .reclaim_others = true };
     try std.testing.expectEqual(@as(u64, 1), s.need(".", 8, 2));
     try std.testing.expectError(error.PeerDiskFull, s.reserve(".", 1, 8, 2));
     try std.testing.expect(s.pending == null);
@@ -64,7 +66,7 @@ test "lost reservation acknowledgement rolls back idempotently and each rank enf
             return 100;
         }
     };
-    var s: State = .{ .admission = .{ .floor = 0, .free = Fake.free, .clock = Fake.clock }, .cap = 9 };
+    var s: State = .{ .admission = .{ .floor = 0, .free = Fake.free, .clock = Fake.clock }, .cap = 9, .reclaim_others = true };
     try std.testing.expectEqual(@as(u64, 1), s.need(".", 8, 2));
     try std.testing.expectError(error.PeerDiskFull, s.reserve(".", 1, 8, 2));
     s.cap = 100;
@@ -105,8 +107,8 @@ test "each rank includes actual other-identity files in its independent cap befo
     if (fd < 0) return error.TestCreate;
     try std.testing.expectEqual(@as(c_int, 0), platform.c.ftruncate(fd, 96));
     _ = platform.c.close(fd);
-    var rank0: State = .{ .admission = .{ .floor = 0, .free = Fake.free, .clock = Fake.clock }, .cap = 200 };
-    var rank1: State = .{ .admission = .{ .floor = 0, .free = Fake.free, .clock = Fake.clock }, .cap = 100 };
+    var rank0: State = .{ .admission = .{ .floor = 0, .free = Fake.free, .clock = Fake.clock }, .cap = 200, .reclaim_others = true };
+    var rank1: State = .{ .admission = .{ .floor = 0, .free = Fake.free, .clock = Fake.clock }, .cap = 100, .reclaim_others = true };
     try std.testing.expectEqual(@as(u64, 0), rank0.need(current, 8, 2));
     try std.testing.expectEqual(@as(u64, 6), rank1.need(current, 8, 2));
     try std.testing.expectError(error.PeerDiskFull, rank1.reserve(current, 3, 8, 2));

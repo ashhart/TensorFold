@@ -40,12 +40,12 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
         return;
     }
     const dirs = @import("lanes").learned_dirs;
-    const others = otherCandidates(s, im) catch {
+    const others = if (im.reclaim_others) otherCandidates(s, im) catch {
         im.admission.refuse(im.dir);
         return;
-    };
+    } else s.gpa.alloc(Other, 0) catch return; // --learn-gib counts the identity's own directory; siblings need --learn-reclaim-others
     defer s.gpa.free(others);
-    const used = std.math.add(u64, @max(im.total(), dirs.bytes(im.dir) catch return), dirs.totalOthers(im.root, im.dir) catch return) catch return;
+    const used = std.math.add(u64, @max(im.total(), dirs.bytes(im.dir) catch return), if (im.reclaim_others) dirs.totalOthers(im.root, im.dir) catch return else 0) catch return;
     const cap_need = (std.math.add(u64, used, payload_bytes) catch return) -| im.cap;
     const planner = @import("learned_plan.zig");
     const candidates = s.gpa.alloc(planner.Candidate, im.metas.items.len + others.len) catch return;

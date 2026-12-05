@@ -157,7 +157,7 @@ pub fn attach(a: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, e: *En
     var problem: []const u8 = "";
     const memory = try @import("cuda_family_memory.zig").pool(a, io, ctx, &problem) orelse return error.PageDiskMemory;
     const buffers = memoryLimits(memory.free);
-    const tier = try disk.Tier.open(store, root, .{ .checkpoint = checkpoint, .profile = hash.finalResult() }, b.codec(), .{ .cap = @intFromFloat(o.learn_gib * (1 << 30)), .daily = @intFromFloat(o.learn_daily_gib * (1 << 30)), .floor = @intFromFloat(o.learn_min_free_gib * (1 << 30)), .staging = buffers.staging, .reads = buffers.reads });
+    const tier = try disk.Tier.open(store, root, .{ .checkpoint = checkpoint, .profile = hash.finalResult() }, b.codec(), .{ .cap = @intFromFloat(o.learn_gib * (1 << 30)), .daily = @intFromFloat(o.learn_daily_gib * (1 << 30)), .floor = @intFromFloat(o.learn_min_free_gib * (1 << 30)), .staging = buffers.staging, .reads = buffers.reads, .reclaim_others = o.learn_reclaim_others });
     tier.external_restore = true;
     return b;
 }

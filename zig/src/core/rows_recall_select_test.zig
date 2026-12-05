@@ -123,6 +123,7 @@ test "restore selection: a state whose directory another identity's cap removed 
     try t.expect(status.from == .disk and status.disk == 2600);
     var o = options(dir);
     o.identity = 170;
+    o.reclaim_others = true; // the other server's cap removes this identity's directory
     const other = try rows.Rows.open(a, family, o);
     defer other.deinit();
     _ = other.room(o.cap);

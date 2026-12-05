@@ -1738,9 +1738,12 @@ reads retain their memory permit until I/O returns, and close cancels reads with
 
 States are kept per checkpoint, kernel build, OS build and chip: a macOS update or a new release that computes other
 bits starts a new set, and the old set is the first to go when the disk cap needs room. `--learn-gib` caps the disk
-they take with `--learn`'s shared prefixes, every model together (32 GiB by default); past it, other models' and
-builds' sets go first, then the states worth least: the fewest tokens saved per byte only they hold, the least recently
-used. `--learn-min-free-gib` keeps free disk (4 GiB by default), and `--learn-daily-gib` caps what they write a day
+they take with `--learn`'s shared prefixes (32 GiB by default), counting only the server's own identity directory
+under `--learn-dir`; past it, the states worth least go first: the fewest tokens saved per byte only they hold, the
+least recently used. A retired server's or another model's directory beside it is neither charged nor removed, so a
+fresh store never inherits it. `--learn-reclaim-others` or `TENSORFOLD_LEARN_RECLAIM_OTHERS=1` returns to counting
+every identity together and removing another identity's least recently used directories first.
+`--learn-min-free-gib` keeps free disk (4 GiB by default), and `--learn-daily-gib` caps what they write a day
 (32 GiB by default); past either, a state stays in RAM only, with a log line, and no reply changes.
 
 On a Mac, `--spill-gib N` writes a state to that store when the prompt cache evicts it from RAM or the engine closes,

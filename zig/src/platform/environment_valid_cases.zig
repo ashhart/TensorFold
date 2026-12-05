@@ -32,6 +32,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_FLASHNEXT_BATCH_DRAWS", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_KOLIBRI_GRAPHS", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_KOLIBRI_GRAPHS", .raw = "1", .n = 1 },
+    .{ .name = "TENSORFOLD_LEARN_RECLAIM_OTHERS", .raw = "0", .n = 0 },
+    .{ .name = "TENSORFOLD_LEARN_RECLAIM_OTHERS", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_POOL_AFTER_WARMUP", .raw = "0", .n = 0 },
     .{ .name = "TF_CUDA_POOL_AFTER_WARMUP", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_PREFILL_TRACE", .raw = "0", .n = 0 },

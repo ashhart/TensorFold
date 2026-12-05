@@ -91,7 +91,7 @@ pub fn ensureWorker(r: *Rows) !*io.Worker {
 }
 
 fn overCap(r: *const Rows, bytes: u64) u64 {
-    const others = dirs.totalOthers(r.root, r.dir) catch return 0;
+    const others = if (r.reclaim_others) dirs.totalOthers(r.root, r.dir) catch return 0 else 0;
     return (others +| r.held() +| bytes) -| r.cap;
 }
 
