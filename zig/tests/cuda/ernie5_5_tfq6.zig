@@ -232,7 +232,7 @@ fn differ(x: []const f32, y: []const f32) usize {
     return n;
 }
 
-/// Fewer experts than the slots ask for (64 for 2,560, three 16-row tiles an expert, as the model's folder): one call
+/// Fewer experts than the slots ask for (64 for 2,560, three 16-row tiles an expert): one call
 /// twice, steps of 4 and of 1, the same bits. Whether they held; a FAIL line names the counts.
 fn crowded(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool) !bool {
     const count = 64;
@@ -358,11 +358,11 @@ pub fn run(gpu: check.Gpu) !void {
     try check.expect(wired and steady and held, "ernie5_5-tfq6: against float64 {}, crowded experts {}, the model {} (FAIL lines above)", .{ wired, steady, held });
 }
 
-/// The model's folder: dense, then MoE with HCA and with DSA, 64 experts, vocab 2,048 (ernie5_5-model's, fewer experts).
+/// The model's folder: dense, then MoE with HCA and with DSA, the release's 512 experts (its router's), vocab 2,048.
 const edits = [_]ernie.load.config_edit.Edit{
     .{ "num_hidden_layers", "3" },         .{ "compress_ratios", "[128, 128, -2]" },
     .{ "first_k_dense_replace", "1" },     .{ "vocab_size", "2048" },
-    .{ "dspark_target_layer_ids", "[2]" }, .{ "n_routed_experts", "64" },
+    .{ "dspark_target_layer_ids", "[2]" },
 };
 const folder = ".zig-cache/tmp/ernie5_5-tfq6";
 const model_rows = 256;
@@ -427,7 +427,7 @@ fn model(gpu: check.Gpu, a: std.mem.Allocator, a8: bool, held: *bool) !Run {
     for ([_][]const u8{ "moe_L01.tffp6", "moe_L02.tffp6" }, 0..) |name, i| {
         var arena = std.heap.ArenaAllocator.init(gpu.gpa);
         defer arena.deinit();
-        try dir.writeFile(gpu.io, .{ .sub_path = name, .data = try shard(arena.allocator(), a8, 0x4c01 + i, 64) });
+        try dir.writeFile(gpu.io, .{ .sub_path = name, .data = try shard(arena.allocator(), a8, 0x4c01 + i, experts) });
     }
     var w = try ernie.weights.load(gpu.gpa, gpu.io, gpu.d, folder, null);
     defer w.deinit();
@@ -470,6 +470,6 @@ fn model(gpu: check.Gpu, a: std.mem.Allocator, a8: bool, held: *bool) !Run {
         check.expect(false, "ernie5_5-tfq6: {s}: the model: finite {}, idle {}; first step off the whole (of {d}, logits): again {any}, in chunks {any}, two virtual ranks {any}, on pages {any}; again = in chunks {}, = two virtual ranks {}, = on pages {}; tokens {any} again {any}", .{ name, finite, mp.paging.?.pool.idle(), drawn, f[0], f[1], f[2], f[3], same(again, cut), same(again, virt), same(again, paged), whole.tokens, again.tokens }) catch {};
         return whole;
     }
-    check.pass("ernie5_5-tfq6: {s}: a folder with moe_L01 and moe_L02 (64 experts, 4 bits): refused without the module; a {d}-token prompt and {d} greedy draws {any}, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages", .{ name, prompt_len, drawn, whole.tokens });
+    check.pass("ernie5_5-tfq6: {s}: a folder with moe_L01 and moe_L02 (512 experts, 4 bits): refused without the module; a {d}-token prompt and {d} greedy draws {any}, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages", .{ name, prompt_len, drawn, whole.tokens });
     return whole;
 }
