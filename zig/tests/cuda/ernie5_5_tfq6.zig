@@ -83,10 +83,10 @@ fn shard(a: std.mem.Allocator, a8: bool, seed: u64, count: usize) ![]u8 {
     return buf;
 }
 
-/// Every expert of a shard on the device, as uploadMoePathSlice puts a file's.
-fn upload(gpa: std.mem.Allocator, d: *const cuda.Driver, bytes: []const u8) !cuda.tfq6.OwnedMoeLayer {
+/// Every expert of a shard of `count` on the device, as uploadMoePathSlice puts a file's.
+fn upload(gpa: std.mem.Allocator, d: *const cuda.Driver, bytes: []const u8, count: u32) !cuda.tfq6.OwnedMoeLayer {
     const parsed = try tfq6.validateTfp6Shard(bytes);
-    var comp = try moe.compactMoeSlice(gpa, parsed, experts, dims, inter, 0, experts);
+    var comp = try moe.compactMoeSlice(gpa, parsed, count, dims, inter, 0, count);
     defer comp.deinit(gpa);
     var w = try cuda.DeviceBuffer.fromHost(d, comp.words);
     errdefer w.free();
@@ -96,7 +96,7 @@ fn upload(gpa: std.mem.Allocator, d: *const cuda.Driver, bytes: []const u8) !cud
     errdefer susv.free();
     const m = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(comp.metas));
     return .{
-        .layer = .{ .words = w.ptr, .scales = sc.ptr, .su_sv = susv.ptr, .metas = m.ptr, .dims = dims, .inter = inter, .experts = experts, .total_experts = experts, .has_gate = comp.has_gate, .prefers_a8 = comp.prefers_a8 },
+        .layer = .{ .words = w.ptr, .scales = sc.ptr, .su_sv = susv.ptr, .metas = m.ptr, .dims = dims, .inter = inter, .experts = count, .total_experts = count, .has_gate = comp.has_gate, .prefers_a8 = comp.prefers_a8 },
         .words = w,
         .scales = sc,
         .su_sv = susv,
@@ -232,11 +232,43 @@ fn differ(x: []const f32, y: []const f32) usize {
     return n;
 }
 
+/// Fewer experts than the slots ask for (64 for 2,560, three 16-row tiles an expert, as the model's folder): one call
+/// twice, steps of 4 and of 1, the same bits. Whether they held; a FAIL line names the counts.
+fn crowded(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool) !bool {
+    const count = 64;
+    var owned = try upload(gpa, d, try shard(a, a8, 0x6372_6f77, count), count);
+    defer owned.deinit();
+    var prng = std.Random.DefaultPrng.init(0x6372_6f77);
+    const ids = try a.alloc(i32, rows * topk);
+    for (0..rows) |r| {
+        var used: [count]bool = @splat(false);
+        for (ids[r * topk ..][0..topk]) |*id| {
+            var e = prng.random().uintLessThan(u32, count);
+            while (used[e]) e = prng.random().uintLessThan(u32, count);
+            used[e] = true;
+            id.* = @intCast(e);
+        }
+    }
+    try b.picks.upload(0, std.mem.sliceAsBytes(ids));
+    const l = owned.layer;
+    const once = try outputs(a, k, s, l, b, b.picks.ptr, rows);
+    const again = try outputs(a, k, s, l, b, b.picks.ptr, rows);
+    const fours = try outputs(a, k, s, l, b, b.picks.ptr, 4);
+    const ones = try outputs(a, k, s, l, b, b.picks.ptr, 1);
+    const name = if (a8) "A8" else "A16";
+    const n = [3]usize{ differ(once, again), differ(once, fours), differ(once, ones) };
+    const ok = n[0] == 0 and n[1] == 0 and n[2] == 0;
+    if (ok) {
+        check.pass("ernie5_5-tfq6: {s}: {d} experts for {d} slots: one call twice, steps of 4 and of 1, byte-identical in {d} outputs", .{ name, count, rows * topk, once.len });
+    } else check.expect(false, "ernie5_5-tfq6: {s}: {d} experts for {d} slots: against one call, the same call again differs in {d}, steps of 4 in {d}, steps of 1 in {d} of {d} outputs", .{ name, count, rows * topk, n[0], n[1], n[2], once.len }) catch {};
+    return ok;
+}
+
 /// One flag's paths: one call, steps of 4 (mid-M) and of 1 (solo at A16), each half on its own: the same bits; and the
 /// route against float64 (held in `wired`, so the model's runs still come).
 fn paths(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool, xs: []const u16, ids: []const i32, wired: *bool) ![]f32 {
     const bytes = try shard(a, a8, 0x7466_7136, experts);
-    var owned = try upload(gpa, d, bytes);
+    var owned = try upload(gpa, d, bytes, experts);
     defer owned.deinit();
     const l = owned.layer;
     try check.expect(l.prefers_a8 == a8, "ernie5_5-tfq6: the layer's A8 is {}, the shard's flag {}", .{ l.prefers_a8, a8 });
@@ -317,10 +349,13 @@ pub fn run(gpu: check.Gpu) !void {
     const a8 = try paths(a, gpu.gpa, gpu.d, &k, s, b, true, xs, ids, &wired);
     try check.expect(differ(a16, a8) > 0, "ernie5_5-tfq6: the A8 flag changes no output", .{});
     check.pass("ernie5_5-tfq6: the same codes flagged A8 take the int8 route: {d} of {d} outputs differ from A16", .{ differ(a16, a8), a16.len });
-    const m16 = try model(gpu, a, false);
-    const m8 = try model(gpu, a, true);
+    var steady = try crowded(a, gpu.gpa, gpu.d, &k, s, b, false);
+    steady = try crowded(a, gpu.gpa, gpu.d, &k, s, b, true) and steady;
+    var held = true;
+    const m16 = try model(gpu, a, false, &held);
+    const m8 = try model(gpu, a, true, &held);
     try check.expect(!same(m16, m8), "ernie5_5-tfq6: the model's logits are the same at A8 and A16", .{});
-    try check.expect(wired, "ernie5_5-tfq6: a route against float64 (its FAIL line above)", .{});
+    try check.expect(wired and steady and held, "ernie5_5-tfq6: against float64 {}, crowded experts {}, the model {} (FAIL lines above)", .{ wired, steady, held });
 }
 
 /// The model's folder: dense, then MoE with HCA and with DSA, 64 experts, vocab 2,048 (ernie5_5-model's, fewer experts).
@@ -372,9 +407,20 @@ fn same(x: Run, y: Run) bool {
     return std.mem.eql(u32, x.tokens, y.tokens) and std.mem.eql(u8, std.mem.sliceAsBytes(x.logits), std.mem.sliceAsBytes(y.logits));
 }
 
+/// The first step whose logits differ (drawn if none) and how many of its logits do.
+fn firstStep(x: Run, y: Run) [2]usize {
+    const v = x.logits.len / drawn;
+    for (0..drawn) |i| {
+        const n = differ(x.logits[i * v ..][0..v], y.logits[i * v ..][0..v]);
+        if (n > 0) return .{ i, n };
+    }
+    return .{ drawn, 0 };
+}
+
 /// The folder with TFQ v6 shards for both MoE layers, flagged A8 or not: refused without the module, then whole,
-/// in chunks, on two virtual ranks and on shuffled pool pages, every step's logits byte-identical.
-fn model(gpu: check.Gpu, a: std.mem.Allocator, a8: bool) !Run {
+/// again, in chunks, on two virtual ranks and on shuffled pool pages, every step's logits byte-identical (else `held`
+/// false and a FAIL line with each run's first step off the whole).
+fn model(gpu: check.Gpu, a: std.mem.Allocator, a8: bool, held: *bool) !Run {
     const cwd = std.Io.Dir.cwd();
     var dir = try cwd.openDir(gpu.io, folder, .{});
     defer dir.close(gpu.io);
@@ -410,13 +456,20 @@ fn model(gpu: check.Gpu, a: std.mem.Allocator, a8: bool) !Run {
     const ids = try a.alloc(u32, prompt_len);
     for (ids) |*x| x.* = prng.random().uintLessThan(u32, w.config.vocab);
     const whole = try generate(a, &m, ids, &.{});
+    const again = try generate(a, &m, ids, &.{});
     const cut = try generate(a, &m, ids, &cuts);
     const virt = try generate(a, &mv, ids, &.{});
     mp.shufflePages(1);
     const paged = try generate(a, &mp, ids, &.{});
     var finite = true;
     for (whole.logits) |v| finite = finite and std.math.isFinite(v);
-    try check.expect(finite and same(whole, cut) and same(whole, virt) and same(whole, paged) and mp.paging.?.pool.idle(), "ernie5_5-tfq6: {s}: the model: finite {}, in chunks {}, two virtual ranks {}, on pages {} (idle {})", .{ name, finite, same(whole, cut), same(whole, virt), same(whole, paged), mp.paging.?.pool.idle() });
-    check.pass("ernie5_5-tfq6: {s}: a folder with moe_L01 and moe_L02 (64 experts, 4 bits): refused without the module; a {d}-token prompt and {d} greedy draws {any}, every step's logits byte-identical whole, in chunks, on two virtual ranks and on shuffled pool pages", .{ name, prompt_len, drawn, whole.tokens });
+    if (!(finite and same(whole, again) and same(whole, cut) and same(whole, virt) and same(whole, paged) and mp.paging.?.pool.idle())) {
+        held.* = false;
+        // each run's first step off the whole (8 = none) and how many logits of it, and the runs against each other
+        const f = [4][2]usize{ firstStep(whole, again), firstStep(whole, cut), firstStep(whole, virt), firstStep(whole, paged) };
+        check.expect(false, "ernie5_5-tfq6: {s}: the model: finite {}, idle {}; first step off the whole (of {d}, logits): again {any}, in chunks {any}, two virtual ranks {any}, on pages {any}; again = in chunks {}, = two virtual ranks {}, = on pages {}; tokens {any} again {any}", .{ name, finite, mp.paging.?.pool.idle(), drawn, f[0], f[1], f[2], f[3], same(again, cut), same(again, virt), same(again, paged), whole.tokens, again.tokens }) catch {};
+        return whole;
+    }
+    check.pass("ernie5_5-tfq6: {s}: a folder with moe_L01 and moe_L02 (64 experts, 4 bits): refused without the module; a {d}-token prompt and {d} greedy draws {any}, every step's logits byte-identical whole, again, in chunks, on two virtual ranks and on shuffled pool pages", .{ name, prompt_len, drawn, whole.tokens });
     return whole;
 }
