@@ -19,7 +19,7 @@ ABS_BOUND = 0.5
 MARGIN = 2 * ABS_BOUND
 
 
-def reference(snapshot, folder):
+def reference(snapshot, folder, prefill_chunk=None):
     import torch
     from exllamav3 import Cache, Config, Model, Tokenizer
 
@@ -36,7 +36,13 @@ def reference(snapshot, folder):
             prompt_ids = ids[0].tolist()
             common = {"attn_mode": "flash_attn", "cache": cache, "batch_shape": (1, CAPACITY)}
             params = {**common, "past_len": 0}
-            model.prefill(input_ids=ids[:, :-1], params=params)
+            prefill_length = len(prompt_ids) - 1
+            chunk = prefill_chunk or prefill_length
+            for start in range(0, prefill_length, chunk):
+                if start:
+                    params = {**common, "past_len": start, "recurrent_states": params["recurrent_states"]}
+                end = min(start + chunk, prefill_length)
+                model.prefill(input_ids=ids[:, start:end], params=params)
             generated, rows = [], []
             for index in range(12):
                 step = {**common, "past_len": len(prompt_ids) - 1 + index,
@@ -113,6 +119,8 @@ if __name__ == "__main__":
     ref = commands.add_parser("reference", help="write the ExLlamaV3 prefix fixtures and full logits")
     ref.add_argument("snapshot", type=Path)
     ref.add_argument("folder", type=Path)
+    ref.add_argument("--prefill-chunk", type=int, metavar="TOKENS",
+                     help="split reference prefill into chunks for repeatability checks (default: one call)")
     run = commands.add_parser("served", help="record free-running TensorFold token IDs from a live server")
     run.add_argument("folder", type=Path)
     run.add_argument("base_url")
@@ -120,7 +128,9 @@ if __name__ == "__main__":
     commands.add_parser("compare", help="check all saved arrays and greedy continuations").add_argument("folder", type=Path)
     args = parser.parse_args()
     if args.command == "reference":
-        reference(args.snapshot, args.folder)
+        if args.prefill_chunk is not None and args.prefill_chunk < 1:
+            ref.error("--prefill-chunk must be positive")
+        reference(args.snapshot, args.folder, args.prefill_chunk)
     elif args.command == "served":
         served(args.folder, args.base_url, args.model)
     else:
