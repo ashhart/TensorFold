@@ -64,10 +64,10 @@ pub const Stops = struct {
         return if (best != null) which else null;
     }
 
-    /// Tokens the engine's stop check decodes: the longest stop's length plus 8.
+    /// Tokens the engine's stop check decodes: the longest stop's bytes plus 8.
     pub fn tail(s: Stops) usize {
         var longest: usize = 0;
-        for (s.strings) |stop| longest = @max(longest, reply_text.charCount(stop));
+        for (s.strings) |stop| longest = @max(longest, stop.len);
         return longest + 8;
     }
 };
@@ -103,4 +103,11 @@ test "split scan: resuming searches return the streamed split a fresh search doe
         try std.testing.expectEqualStrings(want.reasoning, got.reasoning);
         try std.testing.expectEqualStrings(want.answer, got.answer);
     }
+}
+
+test "stop lookback keeps main's byte budget for Unicode stops" {
+    const stops: Stops = .{ .strings = &.{ "é終", "ok" } };
+    try std.testing.expectEqual(@as(usize, 13), stops.tail());
+    const empty: Stops = .{ .strings = &.{} };
+    try std.testing.expectEqual(@as(usize, 8), empty.tail());
 }
