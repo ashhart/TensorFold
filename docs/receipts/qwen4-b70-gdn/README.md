@@ -19,5 +19,5 @@ The strict PR verifier compares the named base with upstream main and enforces a
 
 ```text
 FAIL perf-receipt (1 error(s))
-ERROR: stale base_sha 44066a80f091 != expected merge-base 218bbbe809e1
+ERROR: stale base_sha 44066a80f091 != expected merge-base 86ccfdca1087
 ```
