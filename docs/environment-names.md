@@ -816,6 +816,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_X_DRAFT_CACHE` | release, tool, test | writes, loads |
 | `TF_X_DRAFT_CACHE_DIR` | release, tool, test | writes, loads |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
+| `TF_QWEN4_PROFILE` | release, tool | logs |
+| `TF_X_DRAFT_GATHER` | release, tool, test | other |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |

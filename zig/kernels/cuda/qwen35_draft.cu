@@ -41,6 +41,23 @@ extern "C" __global__ void tf_q35d_gather_rows(const __nv_bfloat16* __restrict__
     for (int i = threadIdx.x; i < width; i += blockDim.x) dst[i] = src[i];
 }
 
+// TF_X_DRAFT_GATHER: the two gathers above, 16 bytes a thread over (rows, ceil(width / 2048)) blocks, same bytes.
+extern "C" __global__ void tf_q35d_gather_taps_vec(const __nv_bfloat16* __restrict__ RING, int R, long long start, int width,
+                                                     __nv_bfloat16* __restrict__ OUT) {
+    const long long row = start + blockIdx.x;
+    const int i = blockIdx.y * blockDim.x + threadIdx.x;
+    if (i >= width / 8) return;
+    reinterpret_cast<uint4*>(OUT + (size_t)blockIdx.x * width)[i] = reinterpret_cast<const uint4*>(RING + (size_t)(row % R) * width)[i];
+}
+
+extern "C" __global__ void tf_q35d_gather_rows_vec(const __nv_bfloat16* __restrict__ RING, int R, long long start, TapRows rows, int width,
+                                                     __nv_bfloat16* __restrict__ OUT) {
+    const long long row = start + rows.rows[blockIdx.x];
+    const int i = blockIdx.y * blockDim.x + threadIdx.x;
+    if (i >= width / 8) return;
+    reinterpret_cast<uint4*>(OUT + (size_t)blockIdx.x * width)[i] = reinterpret_cast<const uint4*>(RING + (size_t)(row % R) * width)[i];
+}
+
 // y[t, c] = sum over lags l of (BASE[l, c] + DYN[t, l, c / group]) * x[t - l, c] in bf16 steps; x[-1] = 0; RES last.
 extern "C" __global__ void tf_q35d_dyn_conv(const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ DYN,
                                               const __nv_bfloat16* __restrict__ BASE, const __nv_bfloat16* __restrict__ RES,
