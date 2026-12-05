@@ -315,7 +315,7 @@ test "inkling2 xpu attention: attend refuses a bad ring, zero streams and short 
     try t.expectError(error.Inkling2Tiles, attend(&kern, r, big, part(9, 1 << 30)));
     try t.expectError(error.Inkling2PartialRoom, attend(&kern, call(100, 1, 5000), big, part(9, 21 * 24 * 9 - 1)));
     try t.expectEqual(@as(usize, 0), Mock.count);
-    // a prompt whose segment does not start at row 0 would index partials the merge does not read
+    // a prompt whose segment does not start at row 0 is refused (a rule kept from the partials)
     r = call(100, 1, 5000);
     r.row0 = 50;
     try t.expectError(error.Inkling2PromptRow0, attend(&kern, r, big, part(9, 1 << 30)));
