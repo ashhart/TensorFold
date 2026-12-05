@@ -69,7 +69,7 @@ test "XPU checkpoint check: all-zero gathered rows and a refused geometry stop t
 test "XPU checkpoint check: PLE rows in every chunking equal one whole call, ordinary seams and the EOS seam" {
     var f = try Fixture.init(a, .{});
     defer f.deinit(a);
-    var g = try ple.Ngram.initWithFormat(a, t.io, f.root, true);
+    var g = try ple.Ngram.initWithFormat(a, t.io, f.root, .fp8);
     defer g.deinit();
     const ids = checkpoint.tokens(g.hash.eos);
     const whole = try a.alloc(u16, ids.len * g.width());

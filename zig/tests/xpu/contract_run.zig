@@ -101,6 +101,24 @@ pub fn main(init: std.process.Init) !u8 {
     for (&fp8_up, std.enums.values(flashnext_fp8.Variant)) |*x, v| x.* = try flashnext_fp8.Up.init(a, &dev, v);
     defer for (&fp8_up) |*x| x.deinit();
     for (&fp8_up) |*x| try kernels.append(a, x.kernel());
+    const dense = @import("contract_ultra_dense.zig");
+    var projections: [std.enums.values(dense.Op).len * 2]dense.Projection = undefined;
+    var initialized: usize = 0;
+    defer for (projections[0..initialized]) |*projection| projection.deinit();
+    for (std.enums.values(dense.Op)) |op| {
+        for ([_]bool{ false, true }) |control| {
+            const p = &projections[initialized];
+            p.* = try dense.Projection.init(a, &dev, op, control);
+            initialized += 1;
+            try kernels.append(a, p.kernel());
+        }
+    }
+    var ultra = try @import("contract_tfqultra.zig").Combine.init(a, &dev, false);
+    defer ultra.deinit();
+    try kernels.append(a, ultra.kernel());
+    var omitted_shared = try @import("contract_tfqultra.zig").Combine.init(a, &dev, true);
+    defer omitted_shared.deinit();
+    try kernels.append(a, omitted_shared.kernel());
     var controls: [std.enums.values(controls_k.Which).len]controls_k.Control = undefined;
     for (&controls, std.enums.values(controls_k.Which)) |*x, w| x.* = try controls_k.Control.init(a, &dev, w);
     defer for (&controls) |*x| x.deinit();
