@@ -1,4 +1,4 @@
-//! Qwen3.5-2B's Neural Engine share launches (qwen3_5/ane_share.metal) with the M1/M2 limits the offline compile measures.
+//! Qwen3.5-2B's Neural Engine share launches (ane_share.metal) at the M1/M2 limits the offline compile measured.
 const std = @import("std");
 const limits = @import("limits.zig");
 const registry = @import("registry.zig");

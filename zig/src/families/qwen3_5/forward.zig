@@ -299,7 +299,7 @@ fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, 
     var columns: usize = 0;
     var pair: [2]u64 = .{ 0, 0 };
     if (enc.m.ane) |sh| {
-        // Passes a merged decode round could reach stay on the GPU: the share must not make tokens depend on co-batched rows.
+        // Passes a merged decode round could reach stay on the GPU: tokens must not depend on co-batched rows.
         if (total > st.batch_rows and total <= ane_share.width) {
             pair = sh.next(index, 1);
             enc.pipe("qwen35_ane_pack");
