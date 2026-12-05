@@ -18,13 +18,15 @@ typedef half float16_t;
   if (i >= n) return;
   float g, u;
   if (i < c) {
-    g = float(PLANES[i * 128 + m]);
-    u = float(PLANES[(c + i) * 128 + m]);
+    // The fp16 plane values round to bf16 first, like the default path's bf16 gate/up tensors.
+    g = float(bfloat16_t(float(PLANES[i * 128 + m])));
+    u = float(bfloat16_t(float(PLANES[(c + i) * 128 + m])));
   } else {
     const uint j = i - c, w = n - c;
     g = float(GATE[m * w + j]);
     u = float(UP[m * w + j]);
   }
-  // qwen4_dense_act's rounding: silu stores bf16 before the fp32 up product stores bf16.
-  ACT[m * n + i] = bfloat16_t(float(bfloat16_t(g / (1.0f + metal::exp(-g)))) * u);
+  // qwen4_dense_act's rounding: pf_bsilu's stable form stores bf16, then the fp32 up product stores bf16.
+  const float e = metal::exp(-metal::abs(g));
+  ACT[m * n + i] = bfloat16_t(float(bfloat16_t((g < 0.0f ? g * e : g) / (1.0f + e))) * u);
 }
