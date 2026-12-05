@@ -61,6 +61,9 @@ pub const Pipeline = struct {
         return .{ .id = id };
     }
     pub fn deinit(_: Pipeline) void {}
+    pub fn maxThreads(_: Pipeline) usize {
+        return 1024;
+    }
 };
 pub const Library = struct {
     pub fn fromSource(_: Device, _: []const u8, _: CompileOptions) !Library {

@@ -160,6 +160,46 @@ test "Qwen Metal schedule: fused concurrent launches, serial opt-out, piecewise 
     try std.testing.expect(f.recorder.unsafe > 0);
 }
 
+fn scalars(f: *Fixture) usize {
+    var n: usize = 0;
+    for (f.recorder.events[0..f.recorder.n]) |event| n += @intFromBool(!event.barrier and std.mem.startsWith(u8, event.name, "tf_sq_scalar_"));
+    return n;
+}
+
+test "Qwen Metal twin: one-row passes take core's scalar twin for the shapes it holds, four rows keep the tiles" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    var s = try f.scratch(4);
+    defer s.deinit();
+    var caches: [2]st.Cache = undefined;
+    for (&caches) |*cache| cache.* = try st.Cache.init(a, f.model.device, 8);
+    defer for (&caches) |*cache| cache.deinit();
+    const one = [_]fwd.Segment{.{ .cache = &caches[0], .rows = 1 }};
+    const four = [_]fwd.Segment{ .{ .cache = &caches[0], .rows = 2 }, .{ .cache = &caches[1], .rows = 2 } };
+    const ids = [_]u32{ 3, 1, 4, 1 };
+
+    // control: with no shapes held (a chip whose bits differ) every projection keeps the tiles
+    reset(&f, &caches, null);
+    try fwd.run(&f.model, &s, &one, ids[0..1], true, .all, true, &.{true});
+    try std.testing.expectEqual(@as(usize, 0), scalars(&f));
+
+    f.model.twins = try family.twin.Twins.init(f.model.device);
+    defer f.model.twins.?.deinit();
+    for ([_][2]usize{ .{ c.hidden, c.intermediate }, .{ c.hidden, c.hidden }, .{ c.vocab, c.hidden } }) |shape|
+        try f.model.twins.?.add(shape[0], shape[1]);
+    reset(&f, &caches, null);
+    try fwd.run(&f.model, &s, &one, ids[0..1], true, .all, true, &.{true});
+    try std.testing.expectEqual(@as(usize, 0), f.recorder.unsafe);
+    // each layer's MLP down and mixer out, then the head
+    try std.testing.expectEqual(@as(usize, 2 * c.layers + 1), scalars(&f));
+
+    reset(&f, &caches, null);
+    try fwd.run(&f.model, &s, &four, &ids, true, .all, true, &.{ true, true });
+    try std.testing.expectEqual(@as(usize, 0), f.recorder.unsafe);
+    try std.testing.expectEqual(@as(usize, 0), scalars(&f));
+}
+
 test "Qwen greedy: the switch, sampling, logprobs and grammar keep host selection" {
     const Case = struct { fast: bool, sampled: bool, logged: bool, masked: bool };
     try std.testing.expect(fwd.gpuPick(true, false, false, false));
