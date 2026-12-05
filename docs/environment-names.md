@@ -421,6 +421,7 @@ reports the setting's own value, does not count as logging.
 | `TF_DSV41_LOOKUP_MIN` | tool, test | other |
 | `TF_DSV41_LOOKUP_PLAN` | tool, test | other |
 | `TF_DSV41_MARKOV_GPU` | tool, test | other |
+| `TF_DSV41_MARKOV_TOPK` | test | other |
 | `TF_DSV41_MAX_ROWS` | tool, test | other |
 | `TF_DSV41_MHC_DEFER` | tool, test | other |
 | `TF_DSV41_MHC_DEFER_AT` | tool, test | other |
