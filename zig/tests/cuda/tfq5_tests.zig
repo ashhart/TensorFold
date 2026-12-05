@@ -7,6 +7,7 @@ const tf5fmt = fmt.tfq5;
 const tp = fmt.tfq_tp;
 const tf5 = cuda.tfq5;
 const mixed_tests = @import("tfq5_mixed_tests.zig");
+const rows_k = @import("contract_tfq5.zig");
 
 fn cosine(a: []const f64, b: []const f64) f64 {
     var dot: f64 = 0;
@@ -371,7 +372,7 @@ pub fn bench(gpu: check.Gpu) !void {
                 .rate_x2 = @intCast(rate_x2),
             };
             const wt_bytes: f64 = @floatFromInt(nw * 4 + ns * 2);
-            const split_k = tf5.pickSplitK(sh.n, sh.k, 1);
+            const split_k = tf5.pickSplitK(sh.n, sh.k);
 
             for (0..10) |_| try k5.matvecDecode(stream, w, dx.ptr, sh.k, dy.ptr, sh.n, 1, split_k, false, false);
             try stream.synchronize();
@@ -411,4 +412,54 @@ pub fn bench(gpu: check.Gpu) !void {
         }
     }
     _ = a;
+    try benchRows(gpu, &k5, tables, stream);
+}
+
+/// Qwen3.5-0.8B's projections at rate 10 and 1-8 rows: the shape's split against main's row-count split.
+fn benchRows(gpu: check.Gpu, k5: *tf5.Kernels, tables: tf5.UploadedTables, stream: cuda.Stream) !void {
+    const Shape = struct { n: u32, k: u32 };
+    const shapes = [_]Shape{ .{ .n = 4096, .k = 1024 }, .{ .n = 512, .k = 1024 }, .{ .n = 1024, .k = 2048 }, .{ .n = 3584, .k = 1024 }, .{ .n = 1024, .k = 3584 }, .{ .n = 6144, .k = 1024 }, .{ .n = 2048, .k = 1024 }, .{ .n = 248320, .k = 1024 } };
+    const max_n: usize = 248320;
+    const max_rows: usize = 8;
+    try k5.reserve(0, 8 * max_n * 8);
+    var dx = try cuda.DeviceBuffer.alloc(gpu.d, max_rows * 3584 * 2);
+    defer dx.free();
+    try dx.fill8(0x3c, stream.handle);
+    var dy = try cuda.DeviceBuffer.alloc(gpu.d, max_rows * max_n * 2);
+    defer dy.free();
+    var dsu = try cuda.DeviceBuffer.alloc(gpu.d, 3584 * 2);
+    defer dsu.free();
+    try dsu.fill8(0x3c, stream.handle);
+    var dsv = try cuda.DeviceBuffer.alloc(gpu.d, max_n * 2);
+    defer dsv.free();
+    try dsv.fill8(0x3c, stream.handle);
+    var ev0 = try cuda.Event.init(gpu.d, true);
+    defer ev0.deinit();
+    var ev1 = try cuda.Event.init(gpu.d, true);
+    defer ev1.deinit();
+    for (shapes) |sh| {
+        const nw: usize = @intCast(try tf5fmt.tensorU32Words(sh.n, sh.k, 10));
+        var dw = try cuda.DeviceBuffer.alloc(gpu.d, nw * 4);
+        defer dw.free();
+        try dw.fill8(0x55, stream.handle);
+        var ds = try cuda.DeviceBuffer.alloc(gpu.d, @as(usize, @intCast(tf5fmt.matScales(sh.n, sh.k))) * 2);
+        defer ds.free();
+        try ds.fill8(0x30, stream.handle);
+        const w: tf5.DenseWeight = .{ .words = dw.ptr, .scales = ds.ptr, .lut_fp16 = tables.lutFp16Ptr(), .lut_e4m3 = tables.lutE4m3Ptr(), .su = dsu.ptr, .sv = dsv.ptr, .n = sh.n, .k = sh.k, .rate_x2 = 10 };
+        for ([_]usize{ 1, 2, 3, 4, 8 }) |rows| {
+            var us: [2]f64 = .{ 0, 0 };
+            for (0..8) |round| for ([_]usize{ 0, 1, 1, 0 }) |arm| {
+                const iters: usize = 40;
+                try ev0.record(stream);
+                for (0..iters) |_| {
+                    const split = if (arm == 1) tf5.pickSplitK(sh.n, sh.k) else rows_k.rowSplit(sh.n, sh.k, rows);
+                    try k5.matvecDecode(stream, w, dx.ptr, sh.k, dy.ptr, sh.n, rows, split, false, false);
+                }
+                try ev1.record(stream);
+                try ev1.synchronize();
+                if (round > 0) us[arm] += @as(f64, try ev0.elapsedMs(ev1)) * 1000.0 / @as(f64, @floatFromInt(iters * 2 * 7));
+            };
+            std.debug.print("RESULT TFQ5 rows n={d} k={d} rows={d}: main {d:.2}us (split {d}) | shape split {d:.2}us (split {d}) | {d:.1}%\n", .{ sh.n, sh.k, rows, us[0], rows_k.rowSplit(sh.n, sh.k, rows), us[1], tf5.pickSplitK(sh.n, sh.k), (us[1] / us[0] - 1) * 100 });
+        }
+    }
 }
