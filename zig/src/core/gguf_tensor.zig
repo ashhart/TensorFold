@@ -55,6 +55,7 @@ pub const Tensor = struct {
 
     /// Borrow one row of a matrix as a rank-one tensor. The original bytes must remain alive.
     pub fn row(t: Tensor, index: usize) error{InvalidTensorRow}!Tensor {
+        // A zero-row matrix fails `index >= t.shape[1]` for every index, so `rows` below is never zero.
         if (t.rank != 2 or index >= t.shape[1] or t.bytes.len != t.len) return error.InvalidTensorRow;
         const width = std.math.cast(usize, t.shape[0]) orelse return error.InvalidTensorRow;
         const rows = std.math.cast(usize, t.shape[1]) orelse return error.InvalidTensorRow;
