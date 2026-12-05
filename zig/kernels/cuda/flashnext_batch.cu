@@ -125,7 +125,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front(
         const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs, const __nv_bfloat16* __restrict__ cw,
         const float* __restrict__ a_log, const float* __restrict__ dt_bias, float* __restrict__ qn,
         float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb) {
-    gdn_front<16, 48, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
+    gdn_front<FLASHNEXT_NK, FLASHNEXT_NV, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
 }
 
 // fn_gdn_front (whole heads) with the window's k, v and gates into the log after its pending rows (q as there).
@@ -138,12 +138,12 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_log(
     gdn_front<NK, NV, true>(P, cs, cw, a_log, dt_bias, qn, log, vl, vl + (size_t)log_rows * NV * DV, ctl, log_rows);
 }
 
-// fn_gdn_front on one rank's 8 key and 24 value heads (a projection row 8,240 wide, 5,120 conv channels).
+// fn_gdn_front on one rank's half of the key and value heads.
 extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_h8(
         const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs, const __nv_bfloat16* __restrict__ cw,
         const float* __restrict__ a_log, const float* __restrict__ dt_bias, float* __restrict__ qn,
         float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb) {
-    gdn_front<8, 24, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
+    gdn_front<FLASHNEXT_NK / 2, FLASHNEXT_NV / 2, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
 }
 
 // The chain through the chunk from state_in to state_out (in place, or apart for a rollback): a warp 4 state rows.

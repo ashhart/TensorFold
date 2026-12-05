@@ -11,7 +11,7 @@ zig/kernels/cuda/experts_pack.cu	578e9a607f678f0547aaeb312d18252ea0608bad7fe71bb
 zig/kernels/cuda/experts_prefill.cu	5f325dc6d8134624b30b5e99c5764f75beb3c344b5f949d38bfaa41bc8dfe5dc	raw
 zig/kernels/cuda/experts_rows.cu	714b76ad72ff45715c5ebf6b57365f0f41789ad301871f07168a016412df13a7	raw
 zig/kernels/cuda/flashnext_attn.cu	9731e39b67a8adb4a0a42222e9f888877932f2aa7108b1631ea61016083d3b71	raw
-zig/kernels/cuda/flashnext_batch.cu	0ae79268de6d0c539d0ab1a20fbc34ffc40c82b209efa79b9f6fdb04bd9ecb22	raw
+zig/kernels/cuda/flashnext_batch.cu	e7d2aed89df83a345dae7efbcf86480659cefa84aabe7f04dee397a078da723b	raw
 zig/kernels/cuda/flashnext_gdn.cu	d00409f95b6503e23e62523ae06a70691d787545e9aa0c00669889fdf2538bc0	raw
 zig/kernels/cuda/flashnext_hc.cu	732c2129b804085847e005675a604c7351c58db8bc1033232dc2371dc3ae6b66	raw	main 5c7cf5c117, d88c1ed57d (sum_rn and rms_scale shared; same SASS); Qwen4-35B-A3B shape: constants from flashnext_shape.cuh
 zig/kernels/cuda/flashnext_mtp.cu	a9c21f52cd00d9aa05e9cf1dae5b0168e5e48f87cb3a4a226221b89037acd6d9	raw	#2927, the MTP rows' row best split over 32 blocks a row (fn_row_best_max, fn_row_best_sum), fn_row_best's bits
