@@ -63,6 +63,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_X_DRAFT_CACHE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_X_DRAFT_CACHE_DIR", .scope = .cuda, .kind = .path, .forms = "cache directory path without control characters" },
     .{ .name = "TF_X_DRAFT_ATTN_KV", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0)" },
+    .{ .name = "TF_X3_COPY_CAP", .scope = .common, .kind = .size, .first_digit = true, .blank_default = false, .forms = "a whole native-size copy draft cap (unset is off; zero removes the copied continuation)" },
     .{ .name = "TF_TP_HOST_SYNC", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; both Flash Next TP ranks use CPU publication and shared-event command buffers)" },
     .{ .name = "TF_INK2_GPU_TOKENS", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables Inkling plain decode GPU token flights)" },
     .{ .name = "TF_INK2_PREFILL_1024", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps 256-row Inkling 2 Mini Metal prompt chunks; 1 takes 1024-row chunks)" },
