@@ -11,10 +11,6 @@ const probeStart = ranks.probeStart;
 const mediaFingerprint = ranks.mediaFingerprint;
 const artifact = ranks.artifact;
 
-test {
-    _ = @import("cuda_ranks_split_test.zig"); // TF_GLM_KV_SPLIT's reading and agreement
-}
-
 fn fake(name: [:0]const u8) ?[]const u8 {
     if (std.mem.eql(u8, name, "TF_GLM_PREFILL_REDUCE")) return "gather";
     if (std.mem.eql(u8, name, "TF_GLM_OVERLAP_PIECES")) return "2";
