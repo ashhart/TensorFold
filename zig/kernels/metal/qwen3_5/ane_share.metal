@@ -18,8 +18,9 @@ typedef half float16_t;
   if (i >= n) return;
   float g, u;
   if (i < c) {
-    g = float(PLANES[i * 128 + m]);
-    u = float(PLANES[(c + i) * 128 + m]);
+    // The fp16 plane values round to bf16 first, like the default path's bf16 gate/up tensors.
+    g = float(bfloat16_t(float(PLANES[i * 128 + m])));
+    u = float(bfloat16_t(float(PLANES[(c + i) * 128 + m])));
   } else {
     const uint j = i - c, w = n - c;
     g = float(GATE[m * w + j]);
