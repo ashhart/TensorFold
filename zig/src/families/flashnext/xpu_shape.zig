@@ -1,6 +1,8 @@
 //! Checkpoint geometry for the Xe2 Flash Next kernel images.
 const std = @import("std");
 
+pub const Format = enum { mlx_q4, fp8, tfq_ultra };
+
 pub const Shape = struct {
     layers: usize,
     hidden: u32,
@@ -10,7 +12,19 @@ pub const Shape = struct {
     expert_width: u32,
     q_heads: usize,
     v_heads: usize,
-    fp8: bool = false,
+    format: Format = .mlx_q4,
+
+    pub fn qwen4(s: Shape) bool {
+        return s.format != .mlx_q4;
+    }
+
+    pub fn name(s: Shape) []const u8 {
+        return switch (s.format) {
+            .mlx_q4 => if (s.layers == 40) "Qwen4-35B-A3B MLX-Q4-G32" else "Qwen3.8 Flash Next",
+            .fp8 => "Qwen4-35B-A3B FP8 W8A16",
+            .tfq_ultra => "Qwen4-35B-A3B TFQ Ultra 4.50",
+        };
+    }
 
     pub fn wide(s: Shape) u32 {
         return s.hidden * 4;
@@ -26,8 +40,8 @@ pub const Shape = struct {
 };
 
 pub const flash_next: Shape = .{ .layers = 48, .hidden = 2560, .low = 320, .experts = 512, .topk = 10, .expert_width = 640, .q_heads = 24, .v_heads = 48 };
-pub const qwen4_fp8: Shape = .{ .layers = 40, .hidden = 2048, .low = 256, .experts = 256, .topk = 8, .expert_width = 512, .q_heads = 16, .v_heads = 32, .fp8 = true };
-pub const qwen4_q4g32: Shape = .{ .layers = 40, .hidden = 2048, .low = 256, .experts = 256, .topk = 8, .expert_width = 512, .q_heads = 16, .v_heads = 32, .fp8 = false };
+pub const qwen4_fp8: Shape = .{ .layers = 40, .hidden = 2048, .low = 256, .experts = 256, .topk = 8, .expert_width = 512, .q_heads = 16, .v_heads = 32, .format = .fp8 };
+pub const qwen4_q4g32: Shape = .{ .layers = 40, .hidden = 2048, .low = 256, .experts = 256, .topk = 8, .expert_width = 512, .q_heads = 16, .v_heads = 32, .format = .mlx_q4 };
 
 fn fp8Block(q: std.json.ObjectMap) bool {
     const block = q.get("weight_block_size") orelse return false;
@@ -93,10 +107,20 @@ pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Shape {
     defer gpa.free(path);
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 24));
     defer gpa.free(bytes);
-    return parse(gpa, bytes);
+    const sidecar = try std.fs.path.join(gpa, &.{ dir, "moe_L00.tffp6" });
+    defer gpa.free(sidecar);
+    const has_sidecar = if (std.Io.Dir.cwd().access(io, sidecar, .{})) true else |err| switch (err) {
+        error.FileNotFound => false,
+        else => return err,
+    };
+    return parseWithSidecar(gpa, bytes, has_sidecar);
 }
 
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Shape {
+    return parseWithSidecar(gpa, bytes, false);
+}
+
+fn parseWithSidecar(gpa: std.mem.Allocator, bytes: []const u8, has_sidecar: bool) !Shape {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.UnsupportedXpuFlashNextShape;
@@ -106,10 +130,17 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Shape {
     if (std.mem.eql(u8, tag.string, "qwen4_exp")) return flash_next;
     if (!std.mem.eql(u8, tag.string, "qwen4_moe")) return error.UnsupportedXpuFlashNextShape;
 
-    const quant = root.get("quantization_config") orelse root.get("quantization") orelse return error.UnsupportedQwen4XpuFormat;
-    if (quant != .object) return error.UnsupportedQwen4XpuFormat;
-    const method = quant.object.get("quant_method");
-    const s: Shape = if (method) |m| (if (m != .string) return error.UnsupportedQwen4XpuFormat else if (std.mem.eql(u8, m.string, "fp8") and fp8Block(quant.object)) qwen4_fp8 else if (std.mem.eql(u8, m.string, "affine") and q4Group32(quant.object)) qwen4_q4g32 else return error.UnsupportedQwen4XpuFormat) else if (q4Group32(quant.object)) qwen4_q4g32 else return error.UnsupportedQwen4XpuFormat;
+    const s: Shape = if (has_sidecar) blk: {
+        if (root.contains("quantization_config") or root.contains("quantization")) return error.UnsupportedQwen4XpuFormat;
+        var tfq = qwen4_fp8;
+        tfq.format = .tfq_ultra;
+        break :blk tfq;
+    } else blk: {
+        const quant = root.get("quantization_config") orelse root.get("quantization") orelse return error.UnsupportedQwen4XpuFormat;
+        if (quant != .object) return error.UnsupportedQwen4XpuFormat;
+        const method = quant.object.get("quant_method");
+        break :blk if (method) |m| (if (m != .string) return error.UnsupportedQwen4XpuFormat else if (std.mem.eql(u8, m.string, "fp8") and fp8Block(quant.object)) qwen4_fp8 else if (std.mem.eql(u8, m.string, "affine") and q4Group32(quant.object)) qwen4_q4g32 else return error.UnsupportedQwen4XpuFormat) else if (q4Group32(quant.object)) qwen4_q4g32 else return error.UnsupportedQwen4XpuFormat;
+    };
 
     const config = root.get("text_config") orelse return error.UnsupportedXpuFlashNextShape;
     if (config != .object) return error.UnsupportedXpuFlashNextShape;
