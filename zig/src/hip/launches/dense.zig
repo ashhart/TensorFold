@@ -37,7 +37,7 @@ pub const narrow_cols = 1152; // nine big-block columns: 2,048 columns already t
 /// Weight bytes past which re-reading them from DRAM costs the small block more than the big block's emptier grid.
 pub const cache_bytes = 64 << 20;
 
-/// Maximum output columns for 1-col-per-wave decode (launch validation requires grid.x * 32 <= UINT32_MAX).
+/// Max decode cols (grid.x * 32 <= UINT32_MAX); past this unreachable cap, shapeOf intentionally falls back to .dot2.
 pub const decode_max_cols: c_int = std.math.maxInt(u32) / 32;
 
 /// The kernel `tile` runs an `m` x `n` x `k` product on: wave32 decode for 1..4 dot2 rows, small WMMA for few rows.
