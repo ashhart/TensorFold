@@ -11,10 +11,10 @@ namespace tf_affine8 {
 
 using namespace qmm_frag;
 
-// qmm_prefill's 128 by 128 GEMM: weights rounded once to bf16 (s * q + b), one fp32 chain over K, as for 4 bits.
-template <int BITS>
+// qmm_prefill's prompt GEMM: weights rounded once to bf16 (s * q + b), one fp32 chain over K (or sk slices).
+template <int BITS, int GS_ = 64, int BM_ = 128, int STAGES_ = 3>
 struct Prefill {
-    static constexpr int GS = 64, BM = 128, BN = 128, WM = 2, WN = 4, STAGES = 3;
+    static constexpr int GS = GS_, BM = BM_, BN = 128, WM = 2, WN = 4, STAGES = STAGES_;
     static constexpr int THREADS = WM * WN * 32;
     static constexpr int MT = BM / WM / 16;
     static constexpr int NT = BN / WN / 8;
@@ -28,22 +28,18 @@ struct Prefill {
     static constexpr int SMEM = STAGES * STAGE;
 };
 
-__device__ __forceinline__ uint32_t fma2(uint32_t a, uint32_t b, uint32_t c) {
-    uint32_t d;
-    asm("fma.rn.bf16x2 %0, %1, %2, %3;\n" : "=r"(d) : "r"(a), "r"(b), "r"(c));
-    return d;
-}
-
-template <int BITS>
+template <int BITS, int GS_ = 64, int BM_ = 128, int STAGES_ = 3, bool F32 = false, bool FOLD = false>
 __device__ __forceinline__ void prefill(const __nv_bfloat16* __restrict__ x, const uint32_t* __restrict__ w,
                                         const __nv_bfloat16* __restrict__ scales, const __nv_bfloat16* __restrict__ biases,
-                                        __nv_bfloat16* __restrict__ out, int M, int N, int K, int npad, int ldx, int group) {
-    using T = Prefill<BITS>;
+                                        void* __restrict__ out, int M, int N, int K, int npad, int ldx, int group, int sk = 1) {
+    using T = Prefill<BITS, GS_, BM_, STAGES_>;
     constexpr int GS = T::GS, BN = T::BN, BM = T::BM, WN = T::WN, WM = T::WM, NT = T::NT, MT = T::MT, STAGES = T::STAGES;
+    static_assert(BITS == 8 || GS == 64, "narrow prefill is instantiated for GS = 64");
     extern __shared__ __align__(128) unsigned char buf[];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int wm = warp / WN, wn = warp % WN;
     const int KG = K / GS;
+    const int per = FOLD ? KG / sk : KG;
     const int2 at = tile_of(blockIdx.x, M, N, BM, BN, group);
     const int m0 = at.x, n0 = at.y;
 
@@ -70,6 +66,7 @@ __device__ __forceinline__ void prefill(const __nv_bfloat16* __restrict__ x, con
     };
 
     float acc[MT][NT][4];
+    float tot[FOLD ? MT : 1][FOLD ? NT : 1][4];
 #pragma unroll
     for (int i = 0; i < MT; ++i)
 #pragma unroll
@@ -130,6 +127,20 @@ __device__ __forceinline__ void prefill(const __nv_bfloat16* __restrict__ x, con
                 for (int i = 0; i < MT; ++i) mma(acc[i][j], a[i], b0, b1);
             }
         }
+        if constexpr (FOLD) {
+            if ((it + 1) % per == 0) {
+                const bool first = it + 1 == per;
+#pragma unroll
+                for (int i = 0; i < MT; ++i)
+#pragma unroll
+                    for (int j = 0; j < NT; ++j)
+#pragma unroll
+                        for (int e = 0; e < 4; ++e) {
+                            tot[i][j][e] = first ? acc[i][j][e] : __fadd_rn(tot[i][j][e], acc[i][j][e]);
+                            acc[i][j][e] = 0.0f;
+                        }
+            }
+        }
     }
     wait<0>();
     __syncthreads();
@@ -142,13 +153,26 @@ __device__ __forceinline__ void prefill(const __nv_bfloat16* __restrict__ x, con
             for (int h = 0; h < 2; ++h) {
                 const int row = m0 + wm * (BM / WM) + i * 16 + (lane >> 2) + h * 8;
                 if (row >= M) continue;
-                const float v0 = acc[i][j][2 * h], v1 = acc[i][j][2 * h + 1];
-                __nv_bfloat16* dst = out + static_cast<size_t>(row) * N + col;
-                if (col + 1 < N && (N & 1) == 0) {
-                    *reinterpret_cast<__nv_bfloat162*>(dst) = __floats2bfloat162_rn(v0, v1);
+                float v0, v1;
+                if constexpr (FOLD) {
+                    v0 = tot[i][j][2 * h];
+                    v1 = tot[i][j][2 * h + 1];
                 } else {
-                    if (col < N) dst[0] = __float2bfloat16_rn(v0);
-                    if (col + 1 < N) dst[1] = __float2bfloat16_rn(v1);
+                    v0 = acc[i][j][2 * h];
+                    v1 = acc[i][j][2 * h + 1];
+                }
+                if constexpr (F32) {
+                    float* dst = reinterpret_cast<float*>(out) + static_cast<size_t>(row) * N + col;
+                    if (col < N) dst[0] = v0;
+                    if (col + 1 < N) dst[1] = v1;
+                } else {
+                    __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(out) + static_cast<size_t>(row) * N + col;
+                    if (col + 1 < N && (N & 1) == 0) {
+                        *reinterpret_cast<__nv_bfloat162*>(dst) = __floats2bfloat162_rn(v0, v1);
+                    } else {
+                        if (col < N) dst[0] = __float2bfloat16_rn(v0);
+                        if (col + 1 < N) dst[1] = __float2bfloat16_rn(v1);
+                    }
                 }
             }
         }
@@ -172,3 +196,35 @@ TF_AFFINE_PREFILL(5)
 TF_AFFINE_PREFILL(6)
 TF_AFFINE_PREFILL(8)
 #undef TF_AFFINE_PREFILL
+
+// Group-32 8-bit prompt GEMM: 128x128 (3 stages = 38400 B for 2 CTAs/SM) for sk == 1, 64x128 folded for sk > 1.
+static_assert(tf_affine8::Prefill<8, 32, 128, 3>::SMEM == 38400, "prefill8 g32 smem");
+static_assert(tf_affine8::Prefill<8, 32, 64, 3>::SMEM == 26112, "prefill8 g32 fold smem");
+
+extern "C" __global__ void __launch_bounds__(256, 2)
+    tf_affine8_g32_prefill(const __nv_bfloat16* __restrict__ x, const uint32_t* __restrict__ w,
+                           const __nv_bfloat16* __restrict__ scales, const __nv_bfloat16* __restrict__ biases,
+                           __nv_bfloat16* __restrict__ out, int M, int N, int K, int npad, int ldx, int group) {
+    tf_affine8::prefill<8, 32, 128, 3, false, false>(x, w, scales, biases, out, M, N, K, npad, ldx, group);
+}
+
+extern "C" __global__ void __launch_bounds__(256, 2)
+    tf_affine8_g32_prefill_f32(const __nv_bfloat16* __restrict__ x, const uint32_t* __restrict__ w,
+                               const __nv_bfloat16* __restrict__ scales, const __nv_bfloat16* __restrict__ biases,
+                               float* __restrict__ out, int M, int N, int K, int npad, int ldx, int group) {
+    tf_affine8::prefill<8, 32, 128, 3, true, false>(x, w, scales, biases, out, M, N, K, npad, ldx, group);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_affine8_g32_prefill_fold(const __nv_bfloat16* __restrict__ x, const uint32_t* __restrict__ w,
+                                const __nv_bfloat16* __restrict__ scales, const __nv_bfloat16* __restrict__ biases,
+                                __nv_bfloat16* __restrict__ out, int M, int N, int K, int npad, int ldx, int group, int sk) {
+    tf_affine8::prefill<8, 32, 64, 3, false, true>(x, w, scales, biases, out, M, N, K, npad, ldx, group, sk);
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_affine8_g32_prefill_fold_f32(const __nv_bfloat16* __restrict__ x, const uint32_t* __restrict__ w,
+                                    const __nv_bfloat16* __restrict__ scales, const __nv_bfloat16* __restrict__ biases,
+                                    float* __restrict__ out, int M, int N, int K, int npad, int ldx, int group, int sk) {
+    tf_affine8::prefill<8, 32, 64, 3, true, true>(x, w, scales, biases, out, M, N, K, npad, ldx, group, sk);
+}
