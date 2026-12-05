@@ -147,6 +147,7 @@ pub const usage =
     \\  exl3-midm                 the mid-M kernels, linear_wc and the projection groups against the linear, byte for byte
     \\  exl3-plans [shape]        the 27B's EXL3 shapes: every (K splits, warps) and layout timed at 1 and 16 rows
     \\  exl3-contract             EXL3's replacements of linear_body through gates 1-4, each control red (kernel-contract's subset)
+    \\  tfq5-rows-contract        TFQ5 dense decode: each row bit-equal to its single-row launch, gates 1-4, the row-split control red
     \\  exl3-tp2 <rank> <host:port> [dir]  EXL3 tensor parallel: rank shards vs the Python engine's, all-gathered (dir none skips them)
     \\  exl3-tiles [DIR]          EXL3's tile candidate: codebooks and tiles bit-equal, FP64, rows through qlinear and Dense
     \\  qwen35-tp-cut PACK [STEP]  the 27B's EXL3 weights cut for two ranks at the whole plan: each rank's columns, one run's bytes
