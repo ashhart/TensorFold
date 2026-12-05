@@ -2,7 +2,7 @@
 const std = @import("std");
 const api = @import("engine_api");
 const core = @import("core");
-const snaps = @import("cuda_snaps.zig");
+const snaps = @import("snap_rules.zig"); // not cuda_snaps.zig: its tests reach the CUDA families
 const radix = api.prompt_radix;
 const kv = core.kv_pool;
 const hooks = core.kv_prompts;
