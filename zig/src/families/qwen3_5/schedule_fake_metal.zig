@@ -139,6 +139,8 @@ pub const ComputeEncoder = struct {
     }
     pub fn setValue(_: ComputeEncoder, _: anytype, _: usize) void {}
     pub fn setBytes(_: ComputeEncoder, _: []const u8, _: usize) void {}
+    pub fn updateFence(_: ComputeEncoder, _: objc.Id) void {}
+    pub fn waitForFence(_: ComputeEncoder, _: objc.Id) void {}
     pub fn dispatchThreads(e: ComputeEncoder, _: Size, _: Size) void {
         e.recorder.dispatch();
     }
@@ -156,6 +158,8 @@ pub const CommandBuffer = struct {
         cb.recorder.concurrent = kind == .concurrent;
         return .{ .recorder = cb.recorder };
     }
+    pub fn signal(_: CommandBuffer, _: SharedEvent, _: u64) void {}
+    pub fn waitFor(_: CommandBuffer, _: SharedEvent, _: u64) void {}
     pub fn commit(_: CommandBuffer) void {}
     pub fn wait(_: CommandBuffer) void {}
     pub fn failure(_: CommandBuffer) ?[]const u8 {
@@ -169,10 +173,123 @@ pub const Queue = struct {
     }
 };
 pub const objc = struct {
+    pub const Id = ?*anyopaque;
     pub const Pool = struct {
         pub fn push() Pool {
             return .{};
         }
         pub fn pop(_: Pool) void {}
+    };
+};
+pub const SharedEvent = struct {
+    pub fn deinit(_: SharedEvent) void {}
+    pub fn value(_: SharedEvent) u64 {
+        return 0;
+    }
+    pub fn set(_: SharedEvent, _: u64) void {}
+};
+/// The Neural Engine stand-ins the share facade compiles against; the host schedule never builds one.
+pub const ane = struct {
+    pub fn available() bool {
+        return false;
+    }
+    pub const Surface = struct {
+        buffer: Buffer,
+        pub fn init(device: Device, bytes: usize) !Surface {
+            return .{ .buffer = try device.buffer(bytes, 0) };
+        }
+        pub fn deinit(s: Surface) void {
+            s.buffer.deinit();
+        }
+    };
+    pub const Request = struct {
+        pub fn run(_: Request) !void {}
+        pub fn deinit(_: Request) void {}
+    };
+    pub const Program = struct {
+        pub fn init(_: []const u8, _: []const u8) !Program {
+            return error.NoNeuralEngine;
+        }
+        pub fn deinit(_: Program) void {}
+        pub fn request(_: Program, _: Surface, _: Surface) !Request {
+            return .{};
+        }
+    };
+    pub const Blob = struct {
+        offsets: [4]usize = .{ 0, 0, 0, 0 },
+        bytes: []align(64) u8 = &.{},
+        pub fn init(a: std.mem.Allocator, counts: []const usize) !Blob {
+            var b: Blob = .{};
+            var total: usize = 0;
+            for (counts, 0..) |n, i| {
+                b.offsets[i] = total;
+                total += n * @sizeOf(f16);
+            }
+            b.bytes = try a.alignedAlloc(u8, .@"64", @max(total, 64));
+            return b;
+        }
+        pub fn values(b: Blob, i: usize, n: usize) []f16 {
+            const base: [*]f16 = @ptrCast(@alignCast(b.bytes.ptr + b.offsets[i]));
+            return base[0..n];
+        }
+        pub fn deinit(b: Blob, a: std.mem.Allocator) void {
+            if (b.bytes.len > 0) a.free(b.bytes);
+        }
+    };
+    pub fn gateUpSlice(a: std.mem.Allocator, _: usize, _: usize, _: usize, _: usize) ![]u8 {
+        return a.dupe(u8, "mil");
+    }
+};
+/// The share shape the family code names; init always refuses because there is no Neural Engine on the host.
+pub const ane_share = struct {
+    pub const width = 128;
+    pub const max_slices = 16;
+    pub const build_threads = 8;
+    pub const Shape = struct {
+        input: u32,
+        output: u32,
+        layers: u32,
+        weights: u64,
+    };
+    pub const Maker = *const fn (ctx: *anyopaque, thread: usize, layer: usize) anyerror!ane.Program;
+    pub const Share = struct {
+        columns: u32,
+        shape: Shape,
+        slices: u32,
+        inputs: []ane.Surface,
+        outputs: []ane.Surface,
+        partial: ?Buffer,
+        event: SharedEvent,
+        fence: objc.Id,
+        queue: Queue,
+        pub fn bytes(shape: Shape) u64 {
+            return 2 * shape.weights * shape.layers;
+        }
+        pub fn admissionBytes(shape: Shape, slices: u32, partial_bytes: u64) !u64 {
+            const mul = std.math.mul;
+            const weights = try mul(u64, 2, try mul(u64, shape.weights, shape.layers));
+            const surfaces = try mul(u64, try mul(u64, @as(u64, shape.input) + shape.output, width), try mul(u64, slices, 2));
+            return std.math.add(u64, weights, try std.math.add(u64, surfaces, partial_bytes));
+        }
+        pub fn totalBytes(shape: Shape, slices: u32, partial_bytes: u64, overhead: ?u64) !u64 {
+            const known = try admissionBytes(shape, slices, partial_bytes);
+            return std.math.add(u64, known, overhead orelse return error.MissingAneOverhead);
+        }
+        pub fn cacheBytes(s: *const Share, overhead: ?u64) !u64 {
+            return totalBytes(s.shape, s.slices, s.partialBytes(), overhead);
+        }
+        fn partialBytes(s: *const Share) u64 {
+            return if (s.partial) |p| p.length() else 0;
+        }
+        pub fn init(_: std.mem.Allocator, _: Device, _: Queue, _: *anyopaque, _: Maker, _: Shape, _: u32, _: u32, _: bool) !*Share {
+            return error.NoNeuralEngine;
+        }
+        pub fn deinit(_: *Share) void {}
+        pub fn next(_: *Share, _: usize, _: u32) [2]u64 {
+            return .{ 0, 0 };
+        }
+        pub fn signal(_: *Share, _: anytype, _: u64) !void {}
+        pub fn wait(_: *Share, _: anytype, _: u64) void {}
+        pub fn drain(_: *Share) !void {}
     };
 };

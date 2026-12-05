@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const Model = @import("model.zig").Model;
 const st = @import("state.zig");
 const wts = @import("weights.zig");
+const ane_share = @import("ane_share.zig");
 const c = @import("config.zig");
 const explain = @import("explain.zig");
 const Buffer = mtl.Buffer;
@@ -81,9 +82,9 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
     }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const cb = m.queue.commandBuffer();
-    const enc = Encoder{ .e = cb.compute(if (fast) .concurrent else .serial), .m = m, .fast = fast };
-    const e = enc.e;
+    var cb = m.queue.commandBuffer();
+    var enc = Encoder{ .e = cb.compute(if (fast) .concurrent else .serial), .m = m, .fast = fast };
+    var e = enc.e;
     enc.pipe("qwen35_embed");
     e.setBuffer(s.ids, 0, 0);
     enc.tensor(m.weights.embedding.weight, 1);
@@ -101,8 +102,9 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         }
         enc.norm(s.h, s.r, block.post_norm, s.x, total);
         enc.sync();
-        mlp(enc, s, block, total);
+        try mlp(&enc, &cb, s, block, i, total);
     }
+    e = enc.e; // an ANE handoff may have ended and reopened the encoder inside mlp
     enc.norm(s.h, s.r, m.weights.norm, s.x, total);
     explain.reportHead(head == .all, total);
     enc.sync();
@@ -128,6 +130,7 @@ pub fn run(m: *Model, s: *st.Scratch, segments: []const Segment, tokens: []const
         std.debug.print("Qwen forward: {s}\n", .{msg});
         return error.GpuFailed;
     }
+    if (m.ane) |sh| try sh.drain();
     base = 0;
     for (segments, 0..) |seg, i| {
         const logit_row = if (head == .all) base + seg.rows - 1 else 0;
@@ -198,7 +201,7 @@ pub fn runPartial(
         }
         enc.norm(s.h, s.r, block.post_norm, s.x, total);
         enc.sync();
-        mlp(enc, s, block, total);
+        try mlp(&enc, &cb, s, block, i, total);
     }
     enc.e.end();
     cb.commit();
@@ -207,6 +210,7 @@ pub fn runPartial(
         std.debug.print("Qwen partial forward: {s}\n", .{msg});
         return error.GpuFailed;
     }
+    if (m.ane) |sh| try sh.drain();
     cache.commit(s, 0, total, false);
 }
 
@@ -253,9 +257,71 @@ fn headNorms(enc: Encoder, s: *st.Scratch, a: wts.Attention, total: usize) void 
     enc.run(.{ 64 * total * (c.query_heads + c.kv_heads), 1, 1 }, .{ 64, 1, 1 });
 }
 
-fn mlp(enc: Encoder, s: *st.Scratch, block: wts.Layer, total: usize) void {
-    const e = enc.e;
-    if (enc.fast) {
+/// A projection's output rows [skip, outputs): a contiguous suffix of the affine tensors as its own Linear.
+fn tail(l: wts.Linear, skip: usize) wts.Linear {
+    const words = l.inputs * 4 / 32;
+    const tables = l.inputs / c.group;
+    var t = l;
+    t.weight.offset += skip * words * 4;
+    t.weight.bytes -= skip * words * 4;
+    t.weight.shape[0] -= skip;
+    t.scales.offset += skip * tables * 2;
+    t.scales.bytes -= skip * tables * 2;
+    t.scales.shape[0] -= skip;
+    t.biases.offset += skip * tables * 2;
+    t.biases.bytes -= skip * tables * 2;
+    t.biases.shape[0] -= skip;
+    t.outputs -= skip;
+    return t;
+}
+
+/// The handoff's borrowed view of the caller's buffer and encoder; signal/wait swap both in place.
+const Lane = struct {
+    cb: mtl.CommandBuffer,
+    enc: mtl.ComputeEncoder,
+    fence: LaneFence,
+};
+
+/// The share's MTLFence token, exposing the pair of encoder calls ane_share's handoff needs.
+const LaneFence = struct {
+    id: mtl.objc.Id,
+    pub fn update(f: LaneFence, e: mtl.ComputeEncoder) void {
+        e.updateFence(f.id);
+    }
+    pub fn wait(f: LaneFence, e: mtl.ComputeEncoder) void {
+        e.waitForFence(f.id);
+    }
+};
+
+fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, index: usize, total: usize) !void {
+    var e = enc.e;
+    // The ANE owns raw gate/up columns [0,columns); the GPU does silu(gate)*up in fp32 and keeps the down projection.
+    var columns: usize = 0;
+    var pair: [2]u64 = .{ 0, 0 };
+    if (enc.m.ane) |sh| {
+        // Passes a merged decode round could reach stay on the GPU: tokens must not depend on co-batched rows.
+        if (total > st.batch_rows and total <= ane_share.width) {
+            pair = sh.next(index, 1);
+            enc.pipe("qwen35_ane_pack");
+            e.setBuffer(s.x, 0, 0);
+            e.setBuffer(sh.inputs[0].buffer, 0, 1);
+            e.setValue(@as(i32, 0), 2);
+            e.setValue(@as(i32, @intCast(total)), 3);
+            e.setValue(@as(u32, c.hidden), 4);
+            enc.run(.{ 128, c.hidden, 1 }, .{ 128, 1, 1 });
+            // Metal 4 defers events and overlaps encoders: the handoff commits; the next encoder waits on the fence.
+            var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
+            try sh.signal(&lane, pair[0]);
+            cb.* = lane.cb;
+            enc.e = lane.enc;
+            e = enc.e;
+            columns = sh.columns;
+        }
+    }
+    if (columns > 0) {
+        enc.projection(tail(block.gate, columns), s.x, 0, s.gate, 0, total);
+        enc.projection(tail(block.up, columns), s.x, 0, s.up, 0, total);
+    } else if (enc.fast) {
         enc.pipe("qwen35_gate_up_act");
         e.setBuffer(s.x, 0, 0);
         e.setValue([2]i32{ @intCast(total), c.hidden }, 1);
@@ -277,6 +343,24 @@ fn mlp(enc: Encoder, s: *st.Scratch, block: wts.Layer, total: usize) void {
         enc.run(.{ c.intermediate, total, 1 }, .{ 256, 1, 1 });
     }
     enc.sync();
+    if (columns > 0) {
+        const sh = enc.m.ane.?;
+        // The merge needs the program's output: end, record the wait on this buffer's commit, reopen behind the fence.
+        var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
+        sh.wait(&lane, pair[1]);
+        cb.* = lane.cb;
+        enc.e = lane.enc;
+        e = enc.e;
+        enc.pipe("qwen35_ane_merge");
+        e.setBuffer(sh.outputs[0].buffer, 0, 0);
+        e.setBuffer(s.gate, 0, 1);
+        e.setBuffer(s.up, 0, 2);
+        e.setBuffer(s.act, 0, 3);
+        e.setValue(@as(i32, @intCast(columns)), 4);
+        e.setValue(@as(i32, @intCast(c.intermediate)), 5);
+        enc.run(.{ c.intermediate, total, 1 }, .{ 256, 1, 1 });
+        enc.sync();
+    }
     enc.projection(block.down, s.act, 0, s.r, 0, total);
     enc.sync();
 }
