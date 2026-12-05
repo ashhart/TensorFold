@@ -88,6 +88,10 @@ const Clock = struct {
     now: f64 = 0,
     cut: f64 = 0.25,
     fail: bool = false,
+    starts: usize = 0,
+    pub fn profileStart(k: *Clock) !void {
+        k.starts += 1;
+    }
     pub fn profileNow(k: *Clock) f64 {
         k.now += 1;
         return k.now;
@@ -121,6 +125,7 @@ test "Qwen4 profile: parts sum host and GPU time, wall counts between token star
     try t.expectEqual(@as(u64, 2), p.spans[@backingInt(Group.embed)]);
     try t.expectEqual(@as(f64, 2), p.host[@backingInt(Group.embed)]);
     try t.expect(p.current == null and p.last == null);
+    try t.expectEqual(@as(usize, 7), k.starts); // each part's start; the failed cut opened none
 }
 
 test "Qwen4 profile: TF_QWEN4_PROFILE is off at 0, every 64 tokens at 1, else every N" {

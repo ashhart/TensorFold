@@ -2,6 +2,10 @@
 const std = @import("std");
 pub const Group = enum { embed, ple, hc_attention, gdn, qsa, hc_mlp, router, shared_expert, experts, readout, head, draw };
 const groups = @typeInfo(Group).@"enum".field_names.len;
+/// TF_QWEN4_PROFILE's decode tokens between reports, or null (off); the startup check refuses bad text.
+pub fn requested() ?u64 {
+    return every(@import("sys").environment.read(u64, "TF_QWEN4_PROFILE", 0) catch return null);
+}
 /// TF_QWEN4_PROFILE's tokens between reports: 0 is off, 1 is every 64, N is every N.
 pub fn every(n: u64) ?u64 {
     return switch (n) {
@@ -35,6 +39,7 @@ pub const Profile = struct {
         }
         p.current = group;
         p.since = now;
+        if (comptime @hasDecl(@TypeOf(g.*), "profileStart")) try g.profileStart();
     }
     fn close(p: *Profile, g: anytype) !void {
         const group = p.current orelse return;
