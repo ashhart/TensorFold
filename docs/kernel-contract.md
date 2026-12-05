@@ -1178,3 +1178,13 @@ Only unsplit prompt calls select K32; fused slices retain the parent K64 tile.
 Each new control launches K32 for its output type at small and production row counts.
 `qmmf-prompt-bench` times the 64-row lane, prompt16, the parent K64 tile and K32 on each Flash Next BF16 shape.
 Measured nvcc 13.0 resources cover both K32 entries on sm_120 and sm_121; later compiler receipts remain pending.
+
+HIP TFQ v6 A8 Hadamard MoE (`quant/tfq6_moe.hip`, group `tfq6`, `launches/tfq6.zig`) registers `tf_tfq6_moe_gu_a8`
+(fused gate, up, and SwiGLU over `items`/`members`) and `tf_tfq6_moe_down_a8` (with foreign-expert sentinel zeroing) in
+both BF16 and FP32 I/O across rates `3..12`, solo (`nrows = 1`), batched (`nrows = 4`), and multi-strip (`nrows = 11`)
+rows under `tf-hip-kernel-contract image tfq6`. Both kernels share wave32 zero-LUT IH-4 SWAR decode, FWHT-128, dynamic
+per-128-block INT8 activation quantization with NaN propagation, `sdot4`/`sudot4` integer dots, and ascending per-block
+FP32 FMA order so solo and batched rows remain bit-identical. `hip_records_tfq6.zig` records Gate 5 usage across all
+four RDNA chips (`gfx1030`, `gfx1100`, `gfx1151`, `gfx1201`), and two planted controls in `contract_controls.hip`
+(`tf_ctl_tfq6_moe_gu_omit_su`, `tf_ctl_tfq6_moe_down_omit_sv`) drop `S_u` or `S_v` calibration and must go red at
+`shapes`.
