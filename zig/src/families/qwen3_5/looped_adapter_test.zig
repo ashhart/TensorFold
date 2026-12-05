@@ -278,3 +278,61 @@ test "looped adapter pass index: head, core passes and tail steps" {
     try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 1, 40));
     try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 23 }, config.passIndex(a, 1, 63));
 }
+
+const file = @import("looped_file.zig");
+
+/// A real ckpt_final.safetensors for `f`'s expected tensors: u64 header length, the JSON header,
+/// then enough data bytes for the offsets headerJson emitted.
+fn tensorsFile(w: *std.Io.Writer, f: *Fake, stray: bool) !void {
+    var json: std.Io.Writer.Allocating = .init(t.allocator);
+    defer json.deinit();
+    const data_len = try headerJson(&json.writer, f, stray);
+    const hdr = json.written();
+    try w.writeInt(u64, hdr.len, .little);
+    try w.writeAll(hdr);
+    try w.splatByteAll(0, data_len);
+}
+
+test "looped adapter files: the published layout opens; each missing or bad file is refused" {
+    const io = t.io;
+    const a = try published();
+    var f: Fake = .{};
+    defer f.deinit();
+    try adapter.expected(a, .{}, &f);
+    var st_bytes: std.Io.Writer.Allocating = .init(t.allocator);
+    defer st_bytes.deinit();
+    try tensorsFile(&st_bytes.writer, &f, false);
+
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fs.path.join(t.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer t.allocator.free(dir);
+
+    try t.expectError(error.MissingSidecar, file.open(t.allocator, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "ckpt_final.json", .data = sidecar });
+    try t.expectError(error.MissingTensors, file.open(t.allocator, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "ckpt_final.safetensors", .data = st_bytes.written() });
+    var o = try file.open(t.allocator, io, dir);
+    defer o.close(io);
+    try t.expectEqual(@as(usize, 24), o.adapter.core_start);
+    try t.expectEqual(@as(usize, 40), o.adapter.core_end);
+    try t.expectEqual(@as(usize, 16), o.adapter.lora_rank);
+    try t.expectEqual(@as(usize, 4), o.adapter.t_max);
+
+    var bad = t.tmpDir(.{});
+    defer bad.cleanup();
+    const bad_dir = try std.fs.path.join(t.allocator, &.{ ".zig-cache", "tmp", &bad.sub_path });
+    defer t.allocator.free(bad_dir);
+    try bad.dir.writeFile(io, .{ .sub_path = "ckpt_final.json", .data = "{\"version\":" });
+    try t.expectError(error.BadSidecarJson, file.open(t.allocator, io, bad_dir));
+
+    st_bytes.clearRetainingCapacity();
+    try tensorsFile(&st_bytes.writer, &f, true);
+    var stray = t.tmpDir(.{});
+    defer stray.cleanup();
+    const stray_dir = try std.fs.path.join(t.allocator, &.{ ".zig-cache", "tmp", &stray.sub_path });
+    defer t.allocator.free(stray_dir);
+    try stray.dir.writeFile(io, .{ .sub_path = "ckpt_final.json", .data = sidecar });
+    try stray.dir.writeFile(io, .{ .sub_path = "ckpt_final.safetensors", .data = st_bytes.written() });
+    try t.expectError(error.UnexpectedAdapterTensor, file.open(t.allocator, io, stray_dir));
+}
