@@ -33,13 +33,13 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
     try t.expect(std.mem.endsWith(u8, why.?, e.rule(name).forms));
 }
 
-test "Flash Next strict env: the table holds all 55 settings: 34 switches, 13 integers, 3 reals, 5 structured" {
+test "Flash Next strict env: the table holds all 60 settings: 36 switches, 15 integers, 3 reals, 6 structured" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .flashnext) {
         try t.expect(std.mem.startsWith(u8, r.name, "TF_FLASHNEXT_") or std.mem.startsWith(u8, r.name, "FZ_") or std.mem.eql(u8, r.name, "TENSORFOLD_CHECKPOINT_SHA256"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 34, 13, 3, 5 }, counts);
+    try t.expectEqual([4]usize{ 36, 15, 3, 6 }, counts);
 }
 
 test "Flash Next strict env: unset reads the caller default and every row keeps its blank contract" {
@@ -253,4 +253,14 @@ test "Flash Next migrated shared names keep checkpoint scope and common prefill 
     const flash = (try e.refusal(t.allocator, share, .{ .flashnext = true })).?;
     defer t.allocator.free(flash);
     try t.expect(std.mem.startsWith(u8, flash, share.name));
+}
+
+test "Flash Next strict env: TF_FLASHNEXT_GATHER_READ takes pread or mmap and refuses the rest" {
+    const name = "TF_FLASHNEXT_GATHER_READ";
+    try check(name, "pread", true);
+    try check(name, "mmap", true);
+    try t.expectEqual(@as(u8, 0), try e.value(u8, name, "pread", 1));
+    try t.expectEqual(@as(u8, 1), try e.value(u8, name, "mmap", 0));
+    try t.expectEqual(@as(u8, 0), try e.value(u8, name, null, 0));
+    for ([_][]const u8{ "direct", "0", "1", "PREAD" }) |raw| try check(name, raw, false);
 }

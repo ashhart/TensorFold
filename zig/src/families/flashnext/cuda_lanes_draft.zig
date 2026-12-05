@@ -3,6 +3,7 @@ const std = @import("std");
 const lanes = @import("lanes");
 const mtp = @import("cuda_mtp.zig");
 const mtp_ops = @import("cuda_mtp_ops.zig");
+const ple = @import("cuda_ple.zig");
 const be = lanes.backend;
 
 /// TF_FLASHNEXT_BATCH_HEADS=0 drafts a shared round's streams one at a time (the batched head gives the same drafts).
@@ -41,6 +42,38 @@ fn wideStreams() usize {
     return @import("sys").environment.read(usize, "TF_FLASHNEXT_GREEDY_WIDE", default_wide) catch default_wide;
 }
 
+/// Roll back kept target rows and draft the next windows with optional PLE read-ahead.
+pub fn draft(self: anytype, requests: []const be.DraftRequest) !void {
+    if (self.head == null) return error.NoDraftHead;
+    defer depthLog(self, requests);
+    const rl = rule(self, requests.len);
+    var done: [mtp_ops.max_lanes]bool = @splat(false);
+    if (batchHeads() and requests.len > 1 and requests.len <= mtp_ops.max_lanes) try batched(self, requests, &done);
+    for (requests, 0..) |r, ri| {
+        if (ri < done.len and done[ri]) continue;
+        if (r.lanes != null) return error.TreesNotBuilt;
+        const l = try self.lane(r.stream);
+        const d = if (l.draft) |*x| x else return error.NoDraftHead;
+        if (r.rows) |path| try self.ops().rollback(&l.seq, d, path.len) else if (d.open) try self.ops().rollback(&l.seq, d, d.rows);
+        if (r.position != l.seq.fed + 1) return error.PositionMismatch;
+        const count = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rl.greedy)), l.seq.cap - l.seq.fed - 1);
+        var ahead_buf = ple.Ahead.init(&self.engine.ngram);
+        var ops = self.ops();
+        ops.ahead = if (ahead_buf) |*a| a else null;
+        if (ops.ahead) |a| a.lane(0, l.seq.history[0..]);
+        if (r.rows) |path| {
+            for (path, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
+            if (r.follow.len < path.len) return error.PositionMismatch;
+            if (ops.ahead) |a| if (path.len > 0) a.push(0, r.follow[path.len - 1]);
+            try ops.draft(d, r.follow[0..path.len], d.streams.ptr, r.position, count, r.stream.sampling, stopFor(self, rl, r.stream.sampling), &l.chain);
+        } else {
+            const first = self.value(r.first orelse return error.NoFirstToken);
+            if (ops.ahead) |a| a.push(0, first);
+            try ops.draft(d, &.{first}, d.prompt_last, r.position, count, r.stream.sampling, stopFor(self, rl, r.stream.sampling), &l.chain);
+        }
+    }
+}
+
 /// Requests without trees or media drafted together: draftFn's rollbacks, one head pass a step; `done` marks them.
 pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !void {
     const rl = rule(self, requests.len);
@@ -55,6 +88,9 @@ pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !
     var outs: [mtp_ops.max_lanes]*mtp.Chain = undefined;
     var which: [mtp_ops.max_lanes]usize = undefined;
     var n: usize = 0;
+    var ahead_buf = ple.Ahead.init(&self.engine.ngram);
+    var ops = self.ops();
+    ops.ahead = if (ahead_buf) |*a| a else null;
     for (requests, 0..) |r, ri| {
         if (r.lanes != null) continue;
         if (mtp.isSampled(r.stream.sampling) and !sampledHeads()) continue;
@@ -79,6 +115,10 @@ pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !
             nexts[n] = &firsts[n];
             rows[n] = d.prompt_last;
         }
+        if (ops.ahead) |a| {
+            a.lane(n, l.seq.history[0..]);
+            if (nexts[n].len > 0) a.push(n, nexts[n][nexts[n].len - 1]);
+        }
         ds[n] = d;
         positions[n] = r.position;
         sms[n] = r.stream.sampling;
@@ -91,7 +131,7 @@ pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !
         // one stream: it drafts alone below (its rollback is idempotent)
         return;
     }
-    try self.ops().draftMany(ds[0..n], nexts[0..n], rows[0..n], counts[0..n], positions[0..n], sms[0..n], stops[0..n], outs[0..n]);
+    try ops.draftMany(ds[0..n], nexts[0..n], rows[0..n], counts[0..n], positions[0..n], sms[0..n], stops[0..n], outs[0..n]);
     for (which[0..n]) |ri| done[ri] = true;
 }
 
