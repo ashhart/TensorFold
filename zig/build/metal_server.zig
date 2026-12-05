@@ -46,6 +46,7 @@ pub fn nativeServer(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         server_tests.addImport("qwen27_mask_fake", q27.fake);
         server_tests.addImport("qwen27_masks", q27.masks);
     }
+    server_tests.addOptions("build_options", build_options);
     const server_json = server_build.addTo(b, server_tests, target, .Debug);
     server_build.testImports(b, server_tests, target, .Debug);
     const server_bin = b.addTest(.{ .root_module = server_tests });
