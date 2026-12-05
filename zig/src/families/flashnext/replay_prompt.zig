@@ -215,8 +215,7 @@ pub const Prompt = struct {
         p.barrier();
     }
 
-    /// qmm with the weight's width resolved by the caller: the ANE share's column slice carries an
-    /// offset the width table never recorded, so w's buffers launch the (bits, group) kernels directly.
+    /// qmm with caller-resolved weight width: the ANE column slice has an offset the width table never records.
     fn qmmSlice(p: *Prompt, x: Buf, w: [3]Buf, k: usize, n: usize, rows: usize, y: Buf, ldy: usize, bits: u32, group: u32) void {
         if (bits == 6 and group == 32) {
             const tall = p.tall_tiles and rows >= 512;
@@ -364,7 +363,7 @@ pub const Prompt = struct {
             p.barrier();
         }
         if (p.skip & 512 != 0) return;
-        // The ANE owns raw shared gate/up columns [0, columns) of the chunk's 128-row slices; the GPU keeps the tail and the merge.
+        // The ANE owns raw shared gate/up columns [0, columns) of the chunk's 128-row slices; GPU keeps tail and merge.
         const sw = @import("tfq3_dispatch.zig").sharedWidths(L.xw);
         var share: ?*ane_share.Share = null;
         var used: usize = 0;
@@ -383,7 +382,7 @@ pub const Prompt = struct {
             const pk_rows: i32 = @intCast(rows);
             const pk_h: i32 = @intCast(d);
             for (0..used) |si| {
-                p.bind(p.ane_pack, &.{ b.mixed });
+                p.bind(p.ane_pack, &.{b.mixed});
                 p.r.enc.setBuffer(sh.inputs[si].buffer, 0, 1);
                 const base = pk_base * @as(i32, @intCast(si));
                 p.r.enc.setBytes(std.mem.asBytes(&base), 2);
