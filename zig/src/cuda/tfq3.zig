@@ -51,7 +51,6 @@ pub const MoeLayer = struct {
     dims: u32,
     inter: u32,
     expert_first: u32 = 0,
-    uniform_bits: u32 = 0,
 };
 
 pub const OwnedMoeLayer = struct {
