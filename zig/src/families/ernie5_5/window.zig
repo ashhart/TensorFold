@@ -31,3 +31,22 @@ pub fn merge(sh: Shape, picks: []const i32, picked: []const i32, pos0: i64, tok:
         cnt[r] = @intCast(n + sw);
     }
 }
+
+/// A stream's positions on pool pages: its device table (i32 page ids, 0: none), positions a page, rows a page id
+/// steps over (a page's rows across its layers).
+pub const Pages = struct { pt: u64 = 0, rows: usize = 0, step: usize = 0 };
+
+/// Pages the kernel reads: rows a page, at least that many rows a step, and every row of a pool of `pool_pages` in i32.
+pub fn checkPages(p: Pages, pool_pages: usize) error{WindowPages}!void {
+    if (p.pt == 0) return;
+    const most: u64 = std.math.maxInt(i32);
+    if (p.rows == 0 or p.step < p.rows or pool_pages == 0 or pool_pages > most / p.step) return error.WindowPages;
+}
+
+/// Each listed position (0 and up) as its row on the pages, ids[p / rows] * step + p % rows; -1s stay.
+pub fn onPages(tok: []i32, ids: []const u32, rows: usize, step: usize) void {
+    for (tok) |*t| if (t.* >= 0) {
+        const p: usize = @intCast(t.*);
+        t.* = @intCast(ids[p / rows] * step + p % rows);
+    };
+}

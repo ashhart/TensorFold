@@ -63,7 +63,7 @@ fn indexer(x: Device, dd: anytype, ww: anytype, turn_q: bool, tok: u64, cnt: u64
     try x.mm(dd.h, hidden, ww.ix_w, dd.wts, .f32);
     try x.si.runScores(s, dd.qi, dd.ixk, dd.wts, dd.icnt, dd.scores, .{ .rows = T, .n = T, .h = ix_heads, .hk = 1, .ks = ix_dim, .ld = T, .scale = ref.ix_scale });
     try x.topk.run(s, dd.scores, dd.icnt, dd.picks, dd.picked, .{ .rows = T, .ld = T, .k = ref.topk });
-    try x.index.merge(s, dd.picks, dd.picked, dd.pos0, tok, cnt, .{ .rows = T, .k = ref.topk, .w = ref.list });
+    try x.index.merge(s, dd.picks, dd.picked, dd.pos0, tok, cnt, .{ .rows = T, .k = ref.topk, .w = ref.list }, .{}, 0);
 }
 
 /// Rank r of the split run: heads 32 r .. of q_b, kv_b and the sinks, columns 8,192 r .. of the gate, o_proj's half r.

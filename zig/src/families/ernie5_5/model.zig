@@ -15,6 +15,7 @@ const moe_cuda = @import("cuda_moe.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 const window = index_cuda.window;
+const kv = core.kv_pool;
 
 /// The modules the blocks launch from.
 pub const Kernels = struct {
@@ -105,6 +106,45 @@ pub const Stream = struct {
     layers: []LayerState,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     len: usize = 0,
+    /// With a pool: its pages for the DSA layers' latent rows, and their ids on the device (i32 [pages]).
+    lease: kv.Lease = .{},
+    table: u64 = 0,
+};
+
+/// Every DSA layer's latent rows on one pool's pages: a page holds 512 positions of each layer, one part a layer.
+pub const Paging = struct {
+    pool: kv.Pool,
+    arena: DeviceBuffer,
+    layers: usize,
+    row: usize, // a latent row's bytes
+
+    pub const rows = 512;
+
+    /// Rows a page id steps over: a page's rows across its layers.
+    pub fn step(p: *const Paging) usize {
+        return p.layers * rows;
+    }
+
+    pub fn pages(positions: usize) usize {
+        return (positions + rows - 1) / rows;
+    }
+
+    /// Layer j's part of page 0: its base, a position's row at window.onPages's.
+    fn base(p: *const Paging, j: usize) u64 {
+        return p.arena.ptr + j * rows * p.row;
+    }
+};
+
+/// A stream's table on the device: the pool's new ids written at their entries.
+const Upload = struct {
+    d: *const cuda.Driver,
+    table: u64,
+
+    fn write(ctx: *anyopaque, ids: []const u32, from: usize) anyerror!void {
+        const u: *Upload = @ptrCast(@alignCast(ctx));
+        const b: DeviceBuffer = .{ .d = u.d, .ptr = u.table + from * 4, .len = (ids.len - from) * 4, .borrowed = true };
+        try b.upload(0, std.mem.sliceAsBytes(ids[from..]));
+    }
 };
 
 /// A real rank of world 2: it runs its own half and gathers the other's fp32 partials before each sum.
@@ -139,6 +179,8 @@ pub const Model = struct {
     split: bool = false,
     /// The real rank a split process is, meeting the other over NCCL; none runs both virtual ranks.
     peer: ?Peer = null,
+    /// The DSA layers' latent rows on a pool's pages (page); none: each stream's own buffer.
+    paging: ?Paging = null,
     sk: forward.SplitKernels = undefined,
     sb: forward.SplitBufs = undefined,
     hr: [2]forward.HcaRankBufs = undefined,
@@ -338,7 +380,33 @@ pub const Model = struct {
         try p.lib.check(p.lib.api.ncclAllGather(parts + p.rank * count * 4, parts, count, .f32, p.comm, m.s.handle), "ncclAllGather");
     }
 
+    /// The DSA layers' latent rows on a pool of `count` pages from here on (streams open after this; none before).
+    pub fn page(m: *Model, count: usize) !void {
+        if (m.paging != null) return error.Paged;
+        const c = &m.w.config;
+        var layers: usize = 0;
+        for (m.plan.layers[0..c.layers]) |l| layers += @intFromBool(l.attention == .dsa);
+        const row = (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2;
+        if (layers == 0) return error.NoDsaLayers;
+        try window.checkPages(.{ .pt = 1, .rows = Paging.rows, .step = layers * Paging.rows }, count);
+        var arena = try DeviceBuffer.alloc(m.d, count * layers * Paging.rows * row);
+        errdefer arena.free();
+        m.paging = .{ .pool = try kv.Pool.init(m.gpa, count, layers * Paging.rows * row), .arena = arena, .layers = layers, .row = row };
+    }
+
+    /// The pool's free pages in a seeded random order, taken in that order, so a stream's table is not a run.
+    pub fn shufflePages(m: *Model, seed: u64) void {
+        if (m.paging) |*pg| {
+            var prng = std.Random.DefaultPrng.init(seed);
+            prng.random().shuffle(u32, pg.pool.free[0..pg.pool.nfree]);
+        }
+    }
+
     pub fn deinit(m: *Model) void {
+        if (m.paging) |*p| {
+            p.pool.deinit();
+            p.arena.free();
+        }
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
         m.gpa.free(m.tok_host);
@@ -388,16 +456,34 @@ pub const Model = struct {
         var st: Stream = .{ .layers = try m.gpa.alloc(LayerState, c.layers) };
         errdefer m.close(&st);
         const p: usize = m.store.positions;
+        if (m.paging) |*pg| {
+            // the pages of every position the stream may hold, promised and taken now, their ids on the device
+            const n = Paging.pages(p);
+            try pg.pool.promise(&st.lease, n);
+            st.table = try streamBuf(m, &st, n * 4);
+            var up: Upload = .{ .d = m.d, .table = st.table };
+            try pg.pool.cover(&st.lease, n, .{ .ctx = &up, .write = Upload.write });
+        }
+        var j: usize = 0; // DSA layers so far
         for (st.layers, m.plan.layers[0..c.layers]) |*l, kind| {
             l.* = switch (kind.attention) {
                 .hca => .{ .hca = .{ .store = try streamBuf(m, &st, m.store.rows() * @as(usize, c.hca.head_dim) * 2), .st = try streamBuf(m, &st, m.store.stRing() * 2 * @as(usize, c.hca.head_dim) * 4) } },
-                .dsa => .{ .dsa = .{ .cache = try streamBuf(m, &st, p * (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2), .ixk = try streamBuf(m, &st, p * @as(usize, c.index.dim) * 2) } },
+                .dsa => blk: {
+                    const cache = if (m.paging) |*pg| pg.base(j) else try streamBuf(m, &st, p * (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2);
+                    j += 1;
+                    break :blk .{ .dsa = .{ .cache = cache, .ixk = try streamBuf(m, &st, p * @as(usize, c.index.dim) * 2) } };
+                },
             };
         }
         return st;
     }
 
     pub fn close(m: *Model, st: *Stream) void {
+        if (m.paging) |*pg| {
+            // its pages go back once the work that reads them is done
+            m.s.synchronize() catch {};
+            pg.pool.finish(&st.lease);
+        }
         for (st.buffers.items) |*b| b.free();
         st.buffers.deinit(m.gpa);
         m.gpa.free(st.layers);
@@ -490,6 +576,12 @@ pub const Model = struct {
                     var b = m.db;
                     b.cache = x.cache;
                     b.ixk = x.ixk;
+                    if (st.table != 0) { // a stream opened on the pool
+                        const pg = &m.paging.?;
+                        b.pages = .{ .pt = st.table, .rows = Paging.rows, .step = pg.step() };
+                        b.ids = st.lease.ids.items;
+                        b.pool_pages = pg.pool.total();
+                    }
                     b.pos = m.posv + p0 * 4;
                     b.icnt = m.icnt + p0 * 4;
                     const kx: forward.DsaKernels = .{ .qk = &m.k.qk, .si = &m.k.si, .topk = &m.k.topk, .index = &m.k.index };

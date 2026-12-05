@@ -14,8 +14,8 @@ const bfr = core.bf16_round;
 const win = ernie.window;
 const kk = ernie.key;
 
-/// A planted fault: every row takes all k picks, or the window's oldest position is dropped.
-pub const Fault = enum { none, all_picks, short_window };
+/// A planted fault: every row takes all k picks, the window's oldest position is dropped, or the page table ignored.
+pub const Fault = enum { none, all_picks, short_window, unpaged };
 
 pub const Entry = struct { name: []const u8, symbol: [:0]const u8, fault: Fault = .none };
 
@@ -23,7 +23,12 @@ pub const entries = [_]Entry{
     .{ .name = "cuda ernie5_5 index tf_ernie55_window_merge (top-k picks, then the window)", .symbol = "tf_ernie55_window_merge" },
     .{ .name = "control: ernie5_5 window merge taking all k picks", .symbol = "tf_ctl_ernie55_window_merge_all_picks", .fault = .all_picks },
     .{ .name = "control: ernie5_5 window merge dropping the window's oldest position", .symbol = "tf_ctl_ernie55_window_merge_short_window", .fault = .short_window },
+    .{ .name = "control: ernie5_5 window merge ignoring the page table", .symbol = "tf_ctl_ernie55_window_merge_unpaged", .fault = .unpaged },
 };
+
+/// The paged run's pages: the model's 512 positions a page, three layers' rows a page id steps over.
+const page_rows = 512;
+const page_step = 3 * page_rows;
 
 /// rows, row 0's seq (n) and k: across the window with fewer picks than k (the controls' faults show), then the rest.
 const served = &[_]c.Shape{ .{ .rows = 16, .n = 120, .k = win.topk }, .{ .rows = 1, .n = 1, .k = win.topk }, .{ .rows = 16, .n = win.topk + win.window - 8, .k = win.topk }, .{ .rows = 1, .n = 100_000, .k = win.topk }, .{ .rows = 512, .n = 1, .k = win.topk }, .{ .rows = 256, .n = 4000, .k = win.topk }, .{ .rows = 4, .n = 1 << 20, .k = win.topk } };
@@ -32,7 +37,7 @@ fn noSums(_: c.Shape) usize {
     return 0;
 }
 
-const rule = "window.merge: picks to picked in [0, k] and the first -1, then the window to seq - 1, -1 after; no NaN";
+const rule = "window.merge: picks to picked in [0, k] and the first -1, then the window to seq - 1, -1 after (on pages, each as window.onPages); no NaN";
 
 pub fn spec(e: Entry) c.Spec {
     const tiles = [3]c.Tile{ .{}, .{ .size = win.window }, .{} };
@@ -54,6 +59,10 @@ pub const Lists = struct {
     dev: [3]u64 = @splat(0), // picks, picked, pos
     tok: u64 = 0,
     cnt: u64 = 0,
+    ids: []u32 = &.{}, // the paged run's table: shuffled page ids from 1, none 0 (a listed position is never its row)
+    pt: u64 = 0,
+    tok_p: u64 = 0,
+    cnt_p: u64 = 0,
     msg: [200]u8 = undefined,
 
     const vt = g.hooks(Lists);
@@ -67,9 +76,11 @@ pub const Lists = struct {
         a.free(self.picks);
         a.free(self.told);
         a.free(self.due);
+        a.free(self.ids);
         self.picks = &.{};
         self.told = &.{};
         self.due = &.{};
+        self.ids = &.{};
     }
 
     pub fn deinit(self: *Lists) void {
@@ -116,16 +127,32 @@ pub const Lists = struct {
         self.dev = .{ try self.rig.input(std.mem.sliceAsBytes(self.picks)), try self.rig.input(std.mem.sliceAsBytes(self.told)), try self.rig.input(std.mem.sliceAsBytes(&pos0)) };
         self.tok = try self.rig.output(shape.rows * (shape.k + win.window) * 4);
         self.cnt = try self.rig.output(shape.rows * 4);
+        // the paged run: a table for every position below the last row's seq, ids 1 .. 2 * pages shuffled
+        const used = (shape.n + shape.rows + page_rows - 1) / page_rows;
+        const all = try a.alloc(u32, 2 * used);
+        defer a.free(all);
+        for (all, 1..) |*v, i| v.* = @intCast(i);
+        rng.shuffle(u32, all);
+        self.ids = try a.dupe(u32, all[0..used]);
+        self.pt = try self.rig.input(std.mem.sliceAsBytes(self.ids));
+        self.tok_p = try self.rig.output(shape.rows * (shape.k + win.window) * 4);
+        self.cnt_p = try self.rig.output(shape.rows * 4);
         return true;
     }
 
+    fn table(self: *const Lists) win.Pages {
+        return .{ .pt = self.pt, .rows = page_rows, .step = page_step };
+    }
+
     pub fn run(self: *Lists) !void {
-        try ernie.launch(self.f, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.tok, self.cnt, self.sh());
+        const pool = 2 * self.ids.len + 1;
+        try ernie.launch(self.f, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.tok, self.cnt, self.sh(), .{}, 0);
+        try ernie.launch(self.f, self.rig.s, self.dev[0], self.dev[1], self.dev[2], self.tok_p, self.cnt_p, self.sh(), self.table(), pool);
         try self.rig.s.synchronize();
     }
 
     pub fn count(self: *Lists) usize {
-        return self.shape.rows * (self.shape.k + win.window + 1) * 4;
+        return 2 * self.shape.rows * (self.shape.k + win.window + 1) * 4;
     }
 
     pub fn reference(_: *Lists, want: []f64, mag: []f64) !void {
@@ -148,8 +175,16 @@ pub const Lists = struct {
         defer a.free(cnt);
         win.merge(s, self.picks, self.told, @intCast(self.shape.n - 1), tok, cnt);
         const outs = s.rows * s.w * 4;
+        const one = outs + s.rows * 4;
         if (std.mem.indexOfDiff(u8, got[0..outs], std.mem.sliceAsBytes(tok))) |at| return self.fail("list entry {d} is {d}, window.merge gives {d}", .{ at / 4, std.mem.bytesAsSlice(i32, got[0..outs])[at / 4], tok[at / 4] });
-        if (std.mem.indexOfDiff(u8, got[outs..], std.mem.sliceAsBytes(cnt))) |at| return self.fail("row {d}'s count differs from window.merge's", .{at / 4});
+        if (std.mem.indexOfDiff(u8, got[outs..one], std.mem.sliceAsBytes(cnt))) |at| return self.fail("row {d}'s count differs from window.merge's", .{at / 4});
+        // the paged run: the same lists, each position as its row on the shuffled pages, the same counts
+        const tok_p = try a.dupe(i32, tok);
+        defer a.free(tok_p);
+        win.onPages(tok_p, self.ids, page_rows, page_step);
+        const paged = got[one..][0..outs];
+        if (std.mem.indexOfDiff(u8, paged, std.mem.sliceAsBytes(tok_p))) |at| return self.fail("paged list entry {d} is {d}, window.onPages gives {d}", .{ at / 4, std.mem.bytesAsSlice(i32, paged)[at / 4], tok_p[at / 4] });
+        if (std.mem.indexOfDiff(u8, got[one + outs ..], std.mem.sliceAsBytes(cnt))) |at| return self.fail("paged row {d}'s count differs from window.merge's", .{at / 4});
         for (0..s.rows) |r| {
             const seq: i64 = @intCast(self.shape.n + r);
             const row = tok[r * s.w ..][0..s.w];
