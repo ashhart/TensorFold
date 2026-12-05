@@ -1,5 +1,4 @@
-//! A model argument as a checkpoint directory: a path, or a Hugging Face repo id already in the local cache.
-//! The cache-layout walk is shared with the CLI through `core.hub_cache`.
+//! A model argument as a checkpoint directory, resolved through the shared cache walk in core.hub_cache.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const cache = @import("core").hub_cache;
@@ -9,8 +8,7 @@ pub const isRepoId = cache.isRepoIdLike;
 
 pub const isDir = cache.isDir;
 
-/// The checkpoint directory for ``model``, or null with ``problem`` set (no downloads: the cache must hold it).
-/// ``model`` may name a revision as ``owner/name@revision``: a ref name or a snapshot's sha.
+/// The checkpoint dir for ``model`` (allowing ``name@revision``), or null with ``problem`` set (cache-only).
 pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Map, model: []const u8, problem: *[]const u8) !?[]const u8 {
     const home = if (environ) |e| e.get("HOME") orelse e.get("USERPROFILE") orelse "" else ""; // Windows sets USERPROFILE
     const expanded = if (std.mem.startsWith(u8, model, "~/")) try std.fs.path.join(a, &.{ home, model[2..] }) else model;
