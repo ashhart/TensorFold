@@ -17,13 +17,15 @@ pub const Methods = struct {
     pub fn parseJson(a: std.mem.Allocator, bytes: []const u8) !ModelConfig {
         const parsed = try std.json.parseFromSlice(std.json.Value, a, bytes, .{});
         defer parsed.deinit();
+        if (parsed.value != .object) return error.InvalidConfig;
         const root = parsed.value.object;
-        const tc = if (root.get("text_config")) |v| v.object else root;
+        const tc = if (root.get("text_config")) |v| (if (v == .object) v.object else return error.InvalidConfig) else root;
 
-        const num_layers = getUsize(tc, "num_hidden_layers");
+        const num_layers = try getUsize(tc, "num_hidden_layers");
+        if (num_layers == 0) return error.InvalidConfig;
         if (num_layers > max_layers) return error.TooManyLayers;
 
-        const mtype = if (tc.get("model_type")) |mv| mv.string else "qwen3_5";
+        const mtype = if (tc.get("model_type")) |mv| (if (mv == .string) mv.string else return error.InvalidConfig) else "qwen3_5";
         var is_ergo = std.mem.eql(u8, mtype, "ergo");
         if (!is_ergo) {
             if (root.get("architectures")) |av| {
@@ -73,14 +75,16 @@ pub const Methods = struct {
         // an unrecognised model_type is refused by name, not served as a Qwen3.5 hybrid: a wrong architecture shows up later as a bad tensor
         const arch: Arch = if (is_ergo) .ergo else if (is_nemotron) .nemotron_h else if (is_dense_attn) .qwen2_dense else if (is_qwen35) .qwen35_hybrid else return error.UnsupportedModelType;
 
-        const hidden_size = getUsize(tc, "hidden_size");
-        const num_heads = getUsize(tc, "num_attention_heads");
+        const hidden_size = try getUsize(tc, "hidden_size");
+        const num_heads = try getUsize(tc, "num_attention_heads");
+        const vocab_size = try getUsize(tc, "vocab_size");
+        if (hidden_size == 0 or num_heads == 0 or vocab_size == 0) return error.InvalidConfig;
         const q_lora_rank: usize = if (is_mla) getUsizeOr(tc, "q_lora_rank", 0) else 0;
         const kv_lora_rank: usize = if (is_mla) getUsizeOr(tc, "kv_lora_rank", 512) else 0;
         const qk_nope_head_dim: usize = if (is_mla) getUsizeOr(tc, "qk_nope_head_dim", 128) else 0;
         const qk_rope_head_dim: usize = if (is_mla) getUsizeOr(tc, "qk_rope_head_dim", 64) else 0;
         const v_head_dim: usize = if (is_mla) getUsizeOr(tc, "v_head_dim", 128) else 0;
-        const head_dim = if (is_mla) (qk_nope_head_dim + qk_rope_head_dim) else getUsizeOr(tc, "head_dim", hidden_size / num_heads);
+        const head_dim = if (is_mla) (std.math.add(usize, qk_nope_head_dim, qk_rope_head_dim) catch return error.InvalidConfig) else getUsizeOr(tc, "head_dim", hidden_size / num_heads);
         var rope_theta: f64 = if (is_nemotron or is_mistral or is_gemma2 or is_deepseek_v2 or is_deepseek_v3 or is_glm4 or is_glm4_moe)
             10_000.0
         else if (is_llama)
@@ -185,7 +189,7 @@ pub const Methods = struct {
         else if (is_nemotron)
             getUsizeOr(tc, "moe_shared_expert_intermediate_size", 3712)
         else if (is_swiglu_moe)
-            getUsizeOr(tc, "shared_expert_intermediate_size", getUsizeOr(tc, "moe_shared_expert_intermediate_size", n_sh_exp * moe_inter))
+            getUsizeOr(tc, "shared_expert_intermediate_size", getUsizeOr(tc, "moe_shared_expert_intermediate_size", std.math.mul(usize, n_sh_exp, moe_inter) catch return error.InvalidConfig))
         else
             0;
         const first_dense_inter: usize = if (is_ergo)
@@ -266,12 +270,18 @@ pub const Methods = struct {
         if (is_lfm2) {
             const auto_adj = if (tc.get("block_auto_adjust_ff_dim")) |v| (v == .bool and v.bool) else false;
             if (auto_adj) {
-                var ff_dim: usize = (2 * getUsizeOr(tc, "block_ff_dim", inter_size)) / 3;
+                var ff_dim: usize = std.math.mul(usize, getUsizeOr(tc, "block_ff_dim", inter_size), 2) catch return error.InvalidConfig;
+                ff_dim /= 3;
                 if (tc.get("block_ffn_dim_multiplier")) |mv| {
-                    if (mv != .null) ff_dim = @intFromFloat(asF64(mv) * @as(f64, @floatFromInt(ff_dim)));
+                    if (mv == .integer or mv == .float) {
+                        const prod = asF64(mv) * @as(f64, @floatFromInt(ff_dim));
+                        if (prod >= 0.0 and prod < 1.8446744073709552e19) ff_dim = @intFromFloat(prod);
+                    }
                 }
                 const mult_of = @max(@as(usize, 1), getUsizeOr(tc, "block_multiple_of", 256));
-                inter_size = mult_of * ((ff_dim + mult_of - 1) / mult_of);
+                const q = ff_dim / mult_of;
+                const bump: usize = if (ff_dim % mult_of == 0) 0 else 1;
+                inter_size = std.math.mul(usize, mult_of, q + bump) catch inter_size;
             }
         }
 
@@ -280,7 +290,7 @@ pub const Methods = struct {
             .hidden_size = hidden_size,
             .intermediate_size = inter_size,
             .num_layers = num_layers,
-            .vocab_size = getUsize(tc, "vocab_size"),
+            .vocab_size = vocab_size,
             .num_heads = num_heads,
             .num_kv_heads = num_kv_h,
             .head_dim = head_dim,
@@ -319,7 +329,10 @@ pub const Methods = struct {
             .mla_attn_scale = mla_attn_scale,
             .num_nextn_predict_layers = getUsizeOr(tc, "num_nextn_predict_layers", 0),
             .rms_eps = rms_eps,
-            .rope_dims = if (is_mla) qk_rope_head_dim else @intFromFloat(@round(@as(f64, @floatFromInt(head_dim)) * partial_rotary)),
+            .rope_dims = if (is_mla) qk_rope_head_dim else blk: {
+                const rd = @as(f64, @floatFromInt(head_dim)) * partial_rotary;
+                break :blk if (rd >= 0.0 and rd < 1.8446744073709552e19) @intFromFloat(@round(rd)) else head_dim;
+            },
             .rope_theta = rope_theta,
             .use_rope = !is_nemotron,
             .rope_interleaved = rope_interleaved,
@@ -357,17 +370,18 @@ pub const Methods = struct {
             .global_attention_scale = ergo_global_scale,
             .moe_expert_output_rms_norm = ergo_expert_out_rms,
             .num_dense_blocks = ergo_num_dense_blocks,
-            .tie_word_embeddings = if (tc.get("tie_word_embeddings")) |v| v.bool else (if (root.get("tie_word_embeddings")) |v| v.bool else (is_gemma or is_lfm)),
-            .attn_output_gate = if (arch == .qwen35_hybrid) (if (tc.get("attn_output_gate")) |v| v.bool else true) else false,
+            .tie_word_embeddings = if (tc.get("tie_word_embeddings")) |v| (if (v == .bool) v.bool else (is_gemma or is_lfm)) else (if (root.get("tie_word_embeddings")) |v| (if (v == .bool) v.bool else (is_gemma or is_lfm)) else (is_gemma or is_lfm)),
+            .attn_output_gate = if (arch == .qwen35_hybrid) (if (tc.get("attn_output_gate")) |v| (if (v == .bool) v.bool else true) else true) else false,
             .has_qk_norm = (arch == .qwen35_hybrid) or is_qwen3 or is_qwen3_moe or is_gemma3 or is_gemma4 or glm4_moe_qk_norm or is_lfm or is_ergo,
             .has_qkv_bias = if (tc.get("attention_bias")) |v| (v == .bool and v.bool) else (is_qwen2 or is_glm4),
-            .bos_token_id = if (tc.get("bos_token_id")) |v| (if (v == .integer) @as(u32, @intCast(v.integer)) else null) else if (is_ergo) @as(u32, 2) else null,
+            .bos_token_id = if (tc.get("bos_token_id")) |v| (if (v == .integer) std.math.cast(u32, v.integer) else null) else if (is_ergo) @as(u32, 2) else null,
             .max_position = getUsizeOr(tc, "max_position_embeddings", if (is_ergo) 1048576 else 262144),
         };
 
         // Per-layer sliding vs global attention schedule & Gemma 4 per-layer head_dim/kv_heads/k_eq_v
         const k_eq_v_global = if (tc.get("attention_k_eq_v")) |v| (v == .bool and v.bool) else false;
         const sw_pattern = getUsizeOr(tc, "sliding_window_pattern", if (is_gemma2) 2 else 6);
+        if (sw_pattern == 0) return error.InvalidConfig;
         for (0..num_layers) |li| {
             cfg.layer_head_dim[li] = head_dim;
             cfg.layer_kv_heads[li] = num_kv_h;
@@ -376,7 +390,7 @@ pub const Methods = struct {
                 cfg.layer_is_moe[li] = (li >= ergo_num_dense_blocks);
             } else if (is_gemma) {
                 const is_sliding = if (tc.get("layer_types")) |lt|
-                    (li < lt.array.items.len and std.mem.eql(u8, lt.array.items[li].string, "sliding_attention"))
+                    (lt == .array and li < lt.array.items.len and lt.array.items[li] == .string and std.mem.eql(u8, lt.array.items[li].string, "sliding_attention"))
                 else if (is_gemma2)
                     (li % 2 == 0)
                 else
@@ -402,7 +416,8 @@ pub const Methods = struct {
             if (tc.get("mlp_only_layers")) |mol| {
                 if (mol == .array) {
                     for (mol.array.items) |item| {
-                        const idx: usize = @intCast(item.integer);
+                        if (item != .integer) continue;
+                        const idx = std.math.cast(usize, item.integer) orelse continue;
                         if (idx < num_layers) cfg.layer_is_moe[idx] = false;
                     }
                 }
@@ -439,15 +454,18 @@ pub const Methods = struct {
         // Layer schedule
         if (is_nemotron) {
             if (tc.get("layers_block_type")) |lbt| {
-                for (lbt.array.items, 0..) |item, i| {
-                    if (i >= num_layers) break;
-                    const s = item.string;
-                    cfg.layer_kinds[i] = if (std.mem.eql(u8, s, "mamba"))
-                        .mamba
-                    else if (std.mem.eql(u8, s, "moe"))
-                        .moe
-                    else
-                        .full;
+                if (lbt == .array) {
+                    for (lbt.array.items, 0..) |item, i| {
+                        if (i >= num_layers) break;
+                        if (item != .string) continue;
+                        const s = item.string;
+                        cfg.layer_kinds[i] = if (std.mem.eql(u8, s, "mamba"))
+                            .mamba
+                        else if (std.mem.eql(u8, s, "moe"))
+                            .moe
+                        else
+                            .full;
+                    }
                 }
             } else if (tc.get("hybrid_override_pattern")) |hop| {
                 switch (hop) {
@@ -460,6 +478,7 @@ pub const Methods = struct {
                     .array => |arr| {
                         for (arr.items, 0..) |item, i| {
                             if (i >= num_layers) break;
+                            if (item != .string or item.string.len == 0) continue;
                             const ch = item.string[0];
                             cfg.layer_kinds[i] = if (ch == 'M') .mamba else if (ch == 'E') .moe else .full;
                         }
@@ -473,13 +492,15 @@ pub const Methods = struct {
                 if (lt == .array) {
                     for (lt.array.items, 0..) |item, i| {
                         if (i >= num_layers) break;
+                        if (item != .string) continue;
                         cfg.layer_kinds[i] = if (std.mem.eql(u8, item.string, "full_attention")) .full else .short_conv;
                     }
                 }
             } else if (tc.get("full_attn_idxs")) |fi| {
                 if (fi == .array) {
                     for (fi.array.items) |item| {
-                        const idx: usize = @intCast(item.integer);
+                        if (item != .integer) continue;
+                        const idx = std.math.cast(usize, item.integer) orelse continue;
                         if (idx < num_layers) cfg.layer_kinds[idx] = .full;
                     }
                 }
@@ -487,12 +508,15 @@ pub const Methods = struct {
         } else if (is_dense_attn or is_ergo) {
             for (0..num_layers) |i| cfg.layer_kinds[i] = .full;
         } else if (tc.get("layer_types")) |lt| {
-            for (lt.array.items, 0..) |item, i| {
-                if (i >= num_layers) break;
-                cfg.layer_kinds[i] = if (std.mem.eql(u8, item.string, "full_attention")) .full else .linear;
+            if (lt == .array) {
+                for (lt.array.items, 0..) |item, i| {
+                    if (i >= num_layers) break;
+                    if (item != .string) continue;
+                    cfg.layer_kinds[i] = if (std.mem.eql(u8, item.string, "full_attention")) .full else .linear;
+                }
             }
         } else {
-            const interval = getUsizeOr(tc, "full_attention_interval", 4);
+            const interval = @max(@as(usize, 1), getUsizeOr(tc, "full_attention_interval", 4));
             for (0..num_layers) |i| {
                 cfg.layer_kinds[i] = if ((i + 1) % interval == 0) .full else .linear;
             }
@@ -501,9 +525,15 @@ pub const Methods = struct {
         // EOS token IDs
         if (tc.get("eos_token_id")) |ev| {
             switch (ev) {
-                .integer => |id| addEos(&cfg, @intCast(id)),
+                .integer => |id| {
+                    if (std.math.cast(u32, id)) |u| addEos(&cfg, u);
+                },
                 .array => |arr| {
-                    for (arr.items) |item| addEos(&cfg, @intCast(item.integer));
+                    for (arr.items) |item| {
+                        if (item == .integer) {
+                            if (std.math.cast(u32, item.integer)) |u| addEos(&cfg, u);
+                        }
+                    }
                 },
                 else => {},
             }

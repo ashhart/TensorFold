@@ -94,9 +94,20 @@ pub fn build(b: *std.Build) void {
     const config_parse_step = b.step("test-config-parse-host", "Check config.json arch selection and model_type refusal without Metal");
     config_parse_step.dependOn(&b.addRunArtifact(config_parse_test).step);
 
+    const config_malformed_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/config_json_malformed_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }), .filters = if (test_filter) |filter| &.{filter} else &.{} });
+    const config_malformed_step = b.step("test-config-malformed-host", "Check config.json malformed-input handling without Metal");
+    config_malformed_step.dependOn(&b.addRunArtifact(config_malformed_test).step);
+
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(vision_step);
     test_step.dependOn(config_parse_step);
+    test_step.dependOn(config_malformed_step);
     const ergo_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ergo_ref_test.zig"),
         .target = b.graph.host,
