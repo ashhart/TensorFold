@@ -79,7 +79,7 @@ const router_rows = [_]c.Shape{ .{ .rows = 1024, .n = 320, .k = 3072 }, .{ .rows
 fn laneBase(v: Variant) ?[]const u8 {
     if (v.kind != .lane_reg) return null;
     if (v.inline_sums) return "the reg kernel with its sums pass";
-    return if (v.bits == 4) "the cooperative lane kernel" else if (v.bits == 5 or v.bits == 6) "the lane kernel" else null;
+    return if (v.bits == 4) "the cooperative lane kernel" else if (v.bits == 5 or v.bits == 6 or v.bits == 8) "the lane kernel" else null;
 }
 
 pub fn spec(v: Variant, name: []const u8) c.Spec {
@@ -270,7 +270,7 @@ pub const Proj = struct {
                         if (!p.v.control) try o.run(&.{.{ .w = .{ .buf = p.w.buf, .off = p.w.off }, .n = shape.n, .k = shape.k, .bits = p.v.bits }});
                     } else {
                         const reg_words = p.rig.bytes(p.w, pw.len * 4);
-                        try lane.regOrder8(@alignCast(std.mem.bytesAsSlice(u32, reg_words)), shape.n, shape.k);
+                        if (!p.v.control) try lane.regOrder8(@alignCast(std.mem.bytesAsSlice(u32, reg_words)), shape.n, shape.k);
                     }
                     if (laneBase(p.v) != null) {
                         p.coop_p = try lane.Projection.init(p.a, p.rig.device, p.layout(shape, true));
