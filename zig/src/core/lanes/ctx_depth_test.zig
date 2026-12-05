@@ -534,16 +534,35 @@ test "ctx mixed round: averaged position pricing grants no deeper draft than eit
     const prior = [_]f64{ 0.7, 0.7, 0.7, 0.7 };
     var rule: depth.Rule = .{ .gpa = a, .prior = &prior, .most_drafts = 4, .family_costs = &table, .shared_costs = &table, .mtp_step_ms = 0, .plain_guard = true, .node_probabilities = false, .batch_rows = 24 };
     defer rule.deinit();
+    // Same counts and buckets, distinct modes: sampled rows cost 0.5 ms at bucket 2 and 12 ms mixed; greedy 0.5 and 1.
     for (0..8) |_| {
+        try rule.observeSharedAt(2, 2, 2, 22.0, true, 0, true, false);
+        try rule.observeSharedAt(2, 2, 10, 26.0, true, 0, false, false);
+        try rule.observeSharedAt(2, mixed, 2, 22.0, true, 0, true, false);
+        try rule.observeSharedAt(2, mixed, 10, 118.0, true, 0, false, false);
         try rule.observeSharedAt(2, 2, 2, 22.0, false, 0, true, false);
         try rule.observeSharedAt(2, 2, 10, 26.0, false, 0, false, false);
         try rule.observeSharedAt(2, mixed, 2, 22.0, false, 0, true, false);
-        try rule.observeSharedAt(2, mixed, 10, 118.0, false, 0, false, false);
+        try rule.observeSharedAt(2, mixed, 10, 30.0, false, 0, false, false);
     }
-    var states: [4]?depth.State = @splat(null);
-    defer for (&states) |*state| if (state.*) |*value| value.deinit(a);
+    // Streams 0 and 1 run alone, 2 and 3 share a round; the long-context one of each pair draws keyed samples.
+    var streams: [4]Stream = undefined;
+    var made: usize = 0;
+    defer for (streams[0..made]) |*s| s.deinit(a);
     var whos: [4]depth.Who = undefined;
-    for (&whos, 0..) |*who, i| who.* = .{ .state = &states[i], .draft_room = 64, .finished = false, .forced = false, .ctx_pos = positions[i % 2], .ctx_bucket = ctx.of(positions[i % 2]) };
+    for (&streams, &whos, 0..) |*s, *who, i| {
+        const sampling: ?@import("sampling.zig").Sampling = if (i % 2 == 1) .{ .seed = 7, .temperature = 0.8 } else null;
+        s.* = try Stream.init(a, .{ .id = "mx", .prompt = &.{ 1, 2, 3 }, .max_new = 64, .sampling = sampling });
+        made += 1;
+        s.cache_len = positions[i % 2];
+        who.* = win.who(s);
+        try t.expectEqual(i % 2 == 1, who.sampled);
+    }
+    const plans = [_]win.Plan{ .{ .stream = &streams[2], .position = positions[0], .kind = .head }, .{ .stream = &streams[3], .position = positions[1], .kind = .head } };
+    const sampled = win.anySampled(&plans); // shared_drafts.zig derives the round's mode this way
+    const bucket = ctx.ofPlans(&plans);
+    try t.expect(sampled);
+    try t.expectEqual(mixed, bucket);
     try t.expectEqual(mixed, ctx.ofWhos(whos[2..]));
     var unused: u8 = 0;
     const probe: depth.Probe = .{ .ptr = &unused, .copy = noCopy };
@@ -553,11 +572,15 @@ test "ctx mixed round: averaged position pricing grants no deeper draft than eit
     }
     const alone = [_]i64{ try rule.depth(whos[0]), try rule.depth(whos[1]) };
     var together: [2]i64 = undefined;
-    try rule.budgets(whos[2..], probe, false, &together);
+    try rule.budgetsForAt(whos[2..], probe, sampled, &together, plans.len, bucket);
     try t.expectEqual(@as(i64, 4), alone[0]);
     try t.expectEqual(@as(i64, 1), alone[1]);
     for (together) |draft| {
         try t.expect(draft <= alone[0] and draft <= alone[1]);
         try t.expectEqual(@as(i64, 0), draft);
     }
+    // Control: the greedy key at the same count and bucket prices rows cheaply and grants drafts; a lost mode shows.
+    var greedy: [2]i64 = undefined;
+    try rule.budgetsForAt(whos[2..], probe, !sampled, &greedy, plans.len, bucket);
+    try t.expect(greedy[0] + greedy[1] > together[0] + together[1]);
 }
