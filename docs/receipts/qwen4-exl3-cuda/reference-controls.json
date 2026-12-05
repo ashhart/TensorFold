@@ -1,0 +1,583 @@
+{
+  "checkpoint_weights_revision": "2051079cddaca365d54f69fd8a4e53ee4eabbbd9",
+  "exllamav3_commit": "56e52987512477e61531ea52b9faaf2b885b0f8f",
+  "cuda_pr_implementation": "250bca95d1078a317861a8c500e837974e186dcf",
+  "capacity_tokens": 1048576,
+  "reference_runs": {
+    "default_one_call": {
+      "case_comparison": {
+        "arithmetic": {
+          "same_history_positions": 3,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "geography": {
+          "same_history_positions": 2,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "retrieval": {
+          "same_history_positions": 8,
+          "max_abs_logit_difference": 3.515625,
+          "first_different_choice": null
+        },
+        "code": {
+          "same_history_positions": 5,
+          "max_abs_logit_difference": 4.14453125,
+          "first_different_choice": {
+            "one_based_step": 5,
+            "first_run_id": 63,
+            "second_run_id": 760
+          }
+        }
+      },
+      "first_run_npy_sha256": {
+        "arithmetic": "33cdf624df9389f8192a1dd50dee241918a506373301a5f06c15adc5b9aac7ae",
+        "geography": "8109ec2c83a0d2c0475686876420d3ef94d7338d3d85052bb745a2dbff363bf2",
+        "retrieval": "7f4004f296bccc4b46ecb28e808da5987929cabe394dce015317db2be311d364",
+        "code": "6cc8929cf5f9ae9ace86ca603e14e02c3ed7fa674230f899eac6d75e54fc965b"
+      },
+      "second_run_npy_sha256": {
+        "arithmetic": "33cdf624df9389f8192a1dd50dee241918a506373301a5f06c15adc5b9aac7ae",
+        "geography": "8109ec2c83a0d2c0475686876420d3ef94d7338d3d85052bb745a2dbff363bf2",
+        "retrieval": "34eb2fd839cca8e7d10787b67dfa4c3e3ee96be7d702267e840220477d1d9d81",
+        "code": "a6d3369f1ffe38ec2675a95f52a195b3ad4da105eda69fe540a8ded87739ca29"
+      }
+    },
+    "one_call_with_deterministic_settings": {
+      "case_comparison": {
+        "arithmetic": {
+          "same_history_positions": 3,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "geography": {
+          "same_history_positions": 2,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "retrieval": {
+          "same_history_positions": 8,
+          "max_abs_logit_difference": 2.9072265625,
+          "first_different_choice": null
+        },
+        "code": {
+          "same_history_positions": 12,
+          "max_abs_logit_difference": 1.3427734375,
+          "first_different_choice": null
+        }
+      },
+      "first_run_npy_sha256": {
+        "arithmetic": "7b30c6953dcde4c48be6f4e9b0b4e01fcb391a2f87a1499892b60747950abbb7",
+        "geography": "b2ea9002127433f0150ace7fcd8d5d549bf6f92abd2fa9672f7ece82dcdc5e9a",
+        "retrieval": "6ba3f8ad21151d74d44a76eef86ec5159866abee5ea7b5792f6ccc222b4a755c",
+        "code": "f0c7a5950f9e88eef85c856cc3ffff3e998cdb061f4952847acda223ed92a48e"
+      },
+      "second_run_npy_sha256": {
+        "arithmetic": "7b30c6953dcde4c48be6f4e9b0b4e01fcb391a2f87a1499892b60747950abbb7",
+        "geography": "b2ea9002127433f0150ace7fcd8d5d549bf6f92abd2fa9672f7ece82dcdc5e9a",
+        "retrieval": "e66f5e477d37d3bad978348bbe2225cef27a2faca624c54a4c0933d710d5c42d",
+        "code": "43a6a43e82d2a2d0311d7ef063472079d3bc93724ff637a56caa285802d7662f"
+      },
+      "environment": {
+        "EXL3_GR_MIX_FAST": "0",
+        "EXL3_MOE_FUSED_DET": "1",
+        "EXL3_MOE_RECON_DET": "1",
+        "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
+        "EXLLAMAV3_TUNE_CACHE": "same path for both runs"
+      }
+    },
+    "prefill_chunks_of_16": {
+      "case_comparison": {
+        "arithmetic": {
+          "same_history_positions": 3,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "geography": {
+          "same_history_positions": 2,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "retrieval": {
+          "same_history_positions": 8,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "code": {
+          "same_history_positions": 12,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        }
+      },
+      "first_run_npy_sha256": {
+        "arithmetic": "1b741d590c59940eb8bd9b35311a135023957e2d0180140b35a7bc260a6cee3a",
+        "geography": "d9862db854e713555b85e00d029dc77a2ef9b1b99ad1039df01522e0c11ccd96",
+        "retrieval": "61ba8e4629260abf11d641f8eda7c15089b61ff92a961fc09226dbd0a4cda514",
+        "code": "23cc8c148a2cfd75d08b4f70c854f3e27354158948b6cf9cac08aad708edcff9"
+      },
+      "second_run_npy_sha256": {
+        "arithmetic": "1b741d590c59940eb8bd9b35311a135023957e2d0180140b35a7bc260a6cee3a",
+        "geography": "d9862db854e713555b85e00d029dc77a2ef9b1b99ad1039df01522e0c11ccd96",
+        "retrieval": "61ba8e4629260abf11d641f8eda7c15089b61ff92a961fc09226dbd0a4cda514",
+        "code": "23cc8c148a2cfd75d08b4f70c854f3e27354158948b6cf9cac08aad708edcff9"
+      },
+      "tool_replay_npy_sha256": {
+        "arithmetic": "f9d30b4c95ec227a0e88d74e46305a24bfe145f32e0c68bc2f1c99a6089d2d61",
+        "geography": "b887f4afb3b0989aa5e61c9bdff639ee5caa2d14e93d230656546c134078147c",
+        "retrieval": "ded92daefc357a0d439a41c28036370d1c7d38f06bbebccf1849178ffc61f349",
+        "code": "993171dcf57aa1997d185829c4373ce82a95877f42941f989286e5d0e56d45d7"
+      },
+      "tool_replay_vs_first": {
+        "arithmetic": {
+          "same_history_positions": 3,
+          "max_abs_logit_difference": 4.068115234375,
+          "first_different_choice": null
+        },
+        "geography": {
+          "same_history_positions": 2,
+          "max_abs_logit_difference": 2.00439453125,
+          "first_different_choice": null
+        },
+        "retrieval": {
+          "same_history_positions": 8,
+          "max_abs_logit_difference": 5.55859375,
+          "first_different_choice": null
+        },
+        "code": {
+          "same_history_positions": 12,
+          "max_abs_logit_difference": 2.5252685546875,
+          "first_different_choice": null
+        }
+      },
+      "standalone_third_run_npy_sha256": {
+        "arithmetic": "1b741d590c59940eb8bd9b35311a135023957e2d0180140b35a7bc260a6cee3a",
+        "geography": "d9862db854e713555b85e00d029dc77a2ef9b1b99ad1039df01522e0c11ccd96",
+        "retrieval": "61ba8e4629260abf11d641f8eda7c15089b61ff92a961fc09226dbd0a4cda514",
+        "code": "23cc8c148a2cfd75d08b4f70c854f3e27354158948b6cf9cac08aad708edcff9"
+      },
+      "standalone_first_vs_third": {
+        "arithmetic": {
+          "same_history_positions": 3,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "geography": {
+          "same_history_positions": 2,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "retrieval": {
+          "same_history_positions": 8,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        },
+        "code": {
+          "same_history_positions": 12,
+          "max_abs_logit_difference": 0.0,
+          "first_different_choice": null
+        }
+      },
+      "cli_second_run_npy_sha256": {
+        "arithmetic": "55ec43aea91123dfa753d98b4a8db48b9613b33b5796328e430e97d72216f64d",
+        "geography": "664ecf02357a96ebb527ed3b8f711d47741782326c51cc4be9b4408f83ba298d",
+        "retrieval": "9b686f44284082269a10b49ebdb483cd790e65cef5efa670581a4c1fe6e0b9ed",
+        "code": "2d6223fc9f37661077ea039e61849016aa44564286a6d38a5156d069be361977"
+      },
+      "cli_first_vs_second": {
+        "arithmetic": {
+          "same_history_positions": 3,
+          "max_abs_logit_difference": 1.2978515625,
+          "first_different_choice": null
+        },
+        "geography": {
+          "same_history_positions": 2,
+          "max_abs_logit_difference": 2.69189453125,
+          "first_different_choice": null
+        },
+        "retrieval": {
+          "same_history_positions": 8,
+          "max_abs_logit_difference": 4.845703125,
+          "first_different_choice": null
+        },
+        "code": {
+          "same_history_positions": 5,
+          "max_abs_logit_difference": 3.96923828125,
+          "first_different_choice": {
+            "one_based_step": 5,
+            "first_run_id": 63,
+            "second_run_id": 760
+          }
+        }
+      }
+    }
+  },
+  "native_controls": {
+    "existing_cuda_against_original": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 3.8125,
+        "rmse": 0.6487266819250095,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 4.10302734375,
+        "rmse": 0.7444666526349071,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 5.51953125,
+        "rmse": 0.6552039779796908,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 11,
+        "positions": 12,
+        "max": 3.71728515625,
+        "rmse": 0.3607078494406667,
+        "large_margin_misses": 0
+      }
+    },
+    "existing_cuda_against_chunked": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 4.51953125,
+        "rmse": 0.7014081404865334,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 4.681884765625,
+        "rmse": 0.7976257231633183,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 5.28125,
+        "rmse": 0.6086961908173171,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 12,
+        "positions": 12,
+        "max": 3.18310546875,
+        "rmse": 0.35369365610462455,
+        "large_margin_misses": 0
+      }
+    },
+    "fp32_router_trial_against_original": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 4.533203125,
+        "rmse": 0.5907000704378375,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 3.28515625,
+        "rmse": 0.5217345251868003,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 6.6357421875,
+        "rmse": 0.7491057487790723,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 11,
+        "positions": 12,
+        "max": 7.21875,
+        "rmse": 0.35822973004312725,
+        "large_margin_misses": 0
+      }
+    },
+    "fp32_hyperconnection_trial_against_original": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 3.58203125,
+        "rmse": 0.5655155101233803,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 4.19921875,
+        "rmse": 0.6971508347912715,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 7.046875,
+        "rmse": 0.8109699548005038,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 10,
+        "positions": 12,
+        "max": 6.59375,
+        "rmse": 0.5123413141942791,
+        "large_margin_misses": 1
+      }
+    },
+    "fp32_hyperconnection_trial_against_chunked": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 3.923828125,
+        "rmse": 0.6037651690630349,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 4.4697265625,
+        "rmse": 0.7367148368115649,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 5.1484375,
+        "rmse": 0.7019860885250749,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 10,
+        "positions": 12,
+        "max": 5.875,
+        "rmse": 0.5234453140901086,
+        "large_margin_misses": 1
+      }
+    },
+    "fp16_sublayer_input_trial_against_original": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 4.1875,
+        "rmse": 0.6376916158716598,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 4.607421875,
+        "rmse": 0.7707983328013283,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 5.6875,
+        "rmse": 0.65818820653468,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 10,
+        "positions": 12,
+        "max": 7.28125,
+        "rmse": 0.4432605340191738,
+        "large_margin_misses": 1
+      }
+    },
+    "fp16_sublayer_input_trial_against_chunked": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 4.6640625,
+        "rmse": 0.6754518593110521,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 4.5625,
+        "rmse": 0.8334432020838767,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 5.6484375,
+        "rmse": 0.570844657672839,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 10,
+        "positions": 12,
+        "max": 4.37890625,
+        "rmse": 0.44796331010002605,
+        "large_margin_misses": 1
+      }
+    },
+    "fp32_expert_trial_with_fp16_inputs_against_original": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 5.0185546875,
+        "rmse": 0.7301504978564312,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 4.9296875,
+        "rmse": 0.8348067992077852,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 5.3369140625,
+        "rmse": 0.70670196434576,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 11,
+        "positions": 12,
+        "max": 5.71875,
+        "rmse": 0.44521196943137653,
+        "large_margin_misses": 0
+      }
+    },
+    "fp32_expert_trial_with_fp16_inputs_against_chunked": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 5.138671875,
+        "rmse": 0.7578026605313417,
+        "large_margin_misses": 0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 5.693359375,
+        "rmse": 0.9076345973060356,
+        "large_margin_misses": 0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 4.65234375,
+        "rmse": 0.6172742541512243,
+        "large_margin_misses": 0
+      },
+      "code": {
+        "matches": 10,
+        "positions": 12,
+        "max": 4.90234375,
+        "rmse": 0.4360498148157651,
+        "large_margin_misses": 1
+      }
+    }
+  },
+  "original_reference_npy_sha256": {
+    "arithmetic": "33cdf624df9389f8192a1dd50dee241918a506373301a5f06c15adc5b9aac7ae",
+    "geography": "8109ec2c83a0d2c0475686876420d3ef94d7338d3d85052bb745a2dbff363bf2",
+    "retrieval": "3dfdd3997d5cae381b029c071a1385b2529f042f5202d2b20b8f131c2cce0ca5",
+    "code": "e2242b4bd3b1b28b4007adde4233ea5b8163e9c75ddaa7173f2842b2b4e95932"
+  },
+  "within_process_activation_control": {
+    "prefill_chunk": 16,
+    "inputs": "same token IDs and teacher-forced prefixes in one model process",
+    "metric_baseline": "unnarrowed reference in the same process",
+    "identity_repeat": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 0.0,
+        "rmse": 0.0
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 0.0,
+        "rmse": 0.0
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 0.0,
+        "rmse": 0.0
+      },
+      "code": {
+        "matches": 12,
+        "positions": 12,
+        "max": 0.0,
+        "rmse": 0.0
+      }
+    },
+    "round_attention_and_mlp_input_in_first_block_only": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 1.6484375,
+        "rmse": 0.2567103893705011
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 2.976318359375,
+        "rmse": 0.4836403588297652
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 2.99609375,
+        "rmse": 0.4702526706968507
+      },
+      "code": {
+        "matches": 12,
+        "positions": 12,
+        "max": 4.0546875,
+        "rmse": 0.3604733560239913
+      }
+    },
+    "round_attention_and_mlp_input_in_all_40_blocks": {
+      "arithmetic": {
+        "matches": 3,
+        "positions": 3,
+        "max": 5.08203125,
+        "rmse": 0.7038080088635236
+      },
+      "geography": {
+        "matches": 2,
+        "positions": 2,
+        "max": 2.65771484375,
+        "rmse": 0.441490776795827
+      },
+      "retrieval": {
+        "matches": 8,
+        "positions": 8,
+        "max": 3.1474609375,
+        "rmse": 0.3946025199509913
+      },
+      "code": {
+        "matches": 11,
+        "positions": 12,
+        "max": 2.408203125,
+        "rmse": 0.32101723059467246
+      }
+    }
+  },
+  "native_controls_notes": {
+    "existing_cuda_against_chunked": "The original server returned all four standalone 16-token reference continuations exactly. Scores were recaptured on their corresponding teacher-forced histories.",
+    "fp32_router_trial": "FP32 dot products on the existing BF16 input and stored FP16 weights; routed weights narrowed to BF16 after top-k and softmax.",
+    "fp32_hyperconnection_trial": "FP32 normalization, hyperconnection projections, gate, and persistent residual. The BF16 PLE path applies its measured update to the wide residual. Sublayer inputs and branch outputs still cross BF16.",
+    "fp16_sublayer_input_trial": "Extends the hyperconnection trial with FP16 input to EXL3 attention, shared and routed linear projections and the head. Other internal intermediates still use the native path.",
+    "fp32_expert_trial_with_fp16_inputs": "Extends the FP16 input trial with the generic FP32 expert activation mode and FP32 weighted accumulation."
+  }
+}
