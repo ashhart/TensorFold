@@ -13,6 +13,7 @@ test {
     _ = @import("graph.zig");
     _ = @import("arena.zig");
     _ = @import("launches.zig");
+    _ = @import("launches/tfq6.zig");
     _ = @import("ops/ops.zig");
     _ = @import("context.zig").Context.init;
     _ = @import("stream.zig").Stream.init;
