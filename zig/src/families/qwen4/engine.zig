@@ -171,11 +171,13 @@ pub fn Engine(comptime G: type) type {
             }
             var ls: [cfg.max_layers]graph.Layer = undefined;
             const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            const profile = e.profiled(count);
             e.gpu.begin() catch |err| {
                 e.fail();
                 return err;
             };
             errdefer {
+                if (profile) |q| q.drop();
                 e.fail();
                 batch.poison();
                 for (items) |item| item.state.base_valid = false;
@@ -183,8 +185,9 @@ pub fn Engine(comptime G: type) type {
             }
             try e.scratch.rewind(0);
             try batch.begin();
-            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace };
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .profile = profile };
             const logits = try graph.forward(&ops, geometry, &batch, tokens);
+            try ops.at(.draw);
             off = 0;
             for (items) |item| {
                 const slot = try e.own(item.state);
@@ -193,8 +196,15 @@ pub fn Engine(comptime G: type) type {
                 off += item.tokens.len;
             }
             try after.encode(&e.gpu, logits, items);
+            if (comptime @hasDecl(G, "profileCut")) if (profile) |q| try q.token(&e.gpu);
             try e.gpu.submit();
             for (items) |item| (try e.own(item.state)).has_logits = true;
+        }
+        /// TF_QWEN4_PROFILE times decode tokens only: one-row forwards on a backend that can split its command buffer.
+        fn profiled(e: *Self, rows: usize) ?*@import("profile.zig").Profile {
+            if (comptime !@hasDecl(G, "profileCut")) return null;
+            if (rows != 1) return null;
+            return if (e.gpu.profile) |*q| q else null;
         }
         pub fn keep(e: *Self, slot: *Slot, count: usize) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
