@@ -34,6 +34,7 @@ pub fn Engine(comptime G: type) type {
         slots: []Slot = undefined,
         created: usize = 0,
         features: bool = false,
+        absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
         failed: std.atomic.Value(bool) = .init(false),
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
@@ -212,7 +213,7 @@ pub fn Engine(comptime G: type) type {
         }
         /// Final hyper-connection rows (the residual before the readout) of a stream's last `featureRows()` positions.
         pub fn featureRows(e: *const Self) usize {
-            return 2 * e.o.window;
+            return @max(2 * e.o.window, e.absorb_rows + e.o.window);
         }
         /// A drafter reads final rows from here on; each forward then copies its rows in, reading the residual only.
         pub fn keepFeatures(e: *Self) !void {
