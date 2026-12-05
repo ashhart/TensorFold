@@ -8,7 +8,7 @@ const cuda = @import("cuda");
 const experts = @import("cuda_experts.zig");
 
 /// config.json's quantization_config (top level, else text_config's), when it has one.
-fn block(root: std.json.Value) ?std.json.ObjectMap {
+pub fn block(root: std.json.Value) ?std.json.ObjectMap {
     if (root != .object) return null;
     if (root.object.get("quantization_config")) |q| if (q == .object) return q.object;
     if (root.object.get("text_config")) |t| if (t == .object) if (t.object.get("quantization_config")) |q| if (q == .object) return q.object;
