@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const exl3 = @import("exl3_format.zig");
+pub const Trellis = @import("exlr8_codebooks.zig").Trellis;
 
 /// Bytes of one 16x16 tile at width k: 256 values of k bits.
 pub fn tileBytes(k: u8) usize {
