@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const mtl = @import("metal4.zig");
+const qg = @import("quant_geom.zig");
 const st = @import("safetensors.zig");
 const Buffer = mtl.Buffer;
 const bf16ToF32 = @import("vision.zig").bf16ToF32;
@@ -69,26 +70,15 @@ pub fn dequantOrConvertToBf16(a: std.mem.Allocator, ckpt: *const st.Checkpoint, 
         const sc_t = try ckpt.get(try std.fmt.bufPrint(&sb_buf, "{s}.scales", .{stem}));
         const bi_t = try ckpt.get(try std.fmt.bufPrint(&sb_buf, "{s}.biases", .{stem}));
 
-        const rows = t.shape[0];
-        const packed_cols = t.shape[1];
-        const g_cols = sc_t.shape[1];
-        // Infer (bits, gs) from packed_cols & g_cols
-        var bits: usize = 4;
-        var gs: usize = 64;
-        const cand_bits = [_]usize{ 4, 8, 6, 3, 2, 5 };
-        const cand_gs = [_]usize{ 64, 32, 128 };
-        outer: for (cand_gs) |cg| {
-            const k_cand = g_cols * cg;
-            for (cand_bits) |cb| {
-                if ((k_cand * cb + 31) / 32 == packed_cols) {
-                    bits = cb;
-                    gs = cg;
-                    break :outer;
-                }
-            }
-        }
-        const k_dim = g_cols * gs;
-        const out = try a.alloc(u16, rows * k_dim);
+        // Prove the declared geometry covers the payloads before indexing them.
+        const geom = try qg.checkQuantWeight(t, sc_t, bi_t);
+        const rows = geom.rows;
+        const packed_cols = geom.packed_cols;
+        const g_cols = geom.groups;
+        const bits = geom.bits;
+        const gs = geom.gs;
+        const k_dim = geom.k_dim;
+        const out = try a.alloc(u16, geom.out_len);
         const words = t.asSlice(u32);
         const mask: u32 = (@as(u32, 1) << @intCast(bits)) - 1;
         for (0..rows) |r| {
