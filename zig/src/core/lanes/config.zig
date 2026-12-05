@@ -77,6 +77,7 @@ pub const Config = struct {
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
     root_copies: bool = false,
+    copy_cap: ?usize = null, // TF_X3_COPY_CAP: unset keeps the complete copied continuation
     family_width: u32,
     max_copy: u32,
     own_copy_rates: bool = false, // Model.own_copy_rates
@@ -129,6 +130,7 @@ pub const Config = struct {
 
     pub fn init(gpa: Allocator, m: Model, max_rows: u32, max_draft: u32) !Config {
         if (max_rows < 1) return error.BadMaxRows;
+        const copy_cap = try @import("sys").environment.read(?usize, "TF_X3_COPY_CAP", null);
         const width: u32 = @max(1, @min(@max(m.exact_width, 1), max_rows));
         if (m.draft_confidence) |floor| if (!(floor >= 0 and floor <= 1)) return error.InvalidDraftConfidence;
         if (m.head_trees and m.draft_confidence != null) return error.DraftConfidenceNeedsChain;
@@ -164,6 +166,7 @@ pub const Config = struct {
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
             .root_copies = m.root_copies and m.copy_drafts,
+            .copy_cap = copy_cap,
             .context_copies = m.context_copies and m.copy_drafts,
             .enter_match = @max(1, m.copy_match),
             .lone_copies = m.lone_copies,
