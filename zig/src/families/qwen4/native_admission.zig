@@ -37,6 +37,7 @@ pub const Options = struct {
     embedding: @import("input_embedding.zig").Bytes = .{},
     pinned_budget: u64 = std.math.maxInt(u64),
     shared_pool: bool = false,
+    mapped: ?@import("mapped_admission.zig").Request = null,
 };
 pub fn maxBatchRows(o: Options) !usize {
     return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));

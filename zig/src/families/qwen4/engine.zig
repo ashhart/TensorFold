@@ -31,6 +31,7 @@ pub fn Engine(comptime G: type) type {
         trace: ?@import("node_trace.zig").Sink(B) = null,
         scratch: Scratch = undefined,
         plan: admission.Plan = undefined,
+        mapped_selection: ?@import("mapped_admission.zig").Selection = null,
         slots: []Slot = undefined,
         created: usize = 0,
         features: bool = false,
@@ -74,7 +75,17 @@ pub fn Engine(comptime G: type) type {
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = o;
             placed_options.embedding = placement.embedding;
-            e.plan = if (@hasDecl(G, "planFor"))
+            const mapped = if (G.kind == .metal and o.mapped != null)
+                try @import("core").safetensors.mapped_tables.bytes(e.reader.header)
+            else
+                0;
+            if (G.kind == .metal and o.mapped != null and @import("mapped_admission.zig").room(o.mapped.?, mapped) < o.mapped.?.room) {
+                const row_scratch = if (use_tfp6) @import("metal_tfq6.zig").scratchBytes(try admission.maxBatchRows(o)) else 0;
+                const selection = try @import("mapped_admission.zig").select(&e.c, G.kind, .{ .fixed = total - row_scratch, .tfp6 = use_tfp6 }, placed_options, o.mapped.?, mapped, p);
+                e.o = selection.options;
+                e.plan = selection.plan;
+                e.mapped_selection = selection;
+            } else e.plan = if (@hasDecl(G, "planFor"))
                 try G.planFor(b, &e.c, total, placed_options, p)
             else
                 try admission.Plan.make(&e.c, G.kind, total, placed_options, p);
@@ -91,7 +102,7 @@ pub fn Engine(comptime G: type) type {
             if (e.c.experts > 0) {
                 if (use_tfp6) {
                     if (!@hasDecl(G, "loadTfp6")) return error.Qwen4RoutedLayer;
-                    try e.gpu.loadTfp6(a, io, dir, e.plan.rows, expert_bytes, p);
+                    try e.gpu.loadTfp6(a, io, dir, e.plan.rows, @intCast(e.plan.weights - bytes), p);
                 } else if (@hasDecl(G, "loadExperts")) {
                     try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
                 } else return error.Qwen4RoutedLayer;
@@ -99,10 +110,10 @@ pub fn Engine(comptime G: type) type {
             // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
             e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
-            e.slots = try a.alloc(Slot, o.streams);
+            e.slots = try a.alloc(Slot, e.o.streams);
             e.stage = .slots;
             for (e.slots) |*slot| {
-                var state = try State.open(a, b, &e.c, o.capacity, o.window, e.plan.state);
+                var state = try State.open(a, b, &e.c, e.o.capacity, e.o.window, e.plan.state);
                 const last = b.allocate(e.plan.last_logits) catch |err| {
                     state.deinitDrained();
                     return err;
