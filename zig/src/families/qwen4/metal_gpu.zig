@@ -35,6 +35,7 @@ pub fn Gpu(comptime M: type) type {
         lexical: ?Ple = null,
         rope: ?M.Buffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
+        profile: ?@import("profile.zig").Profile = null,
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, rounding: core.hc_pointwise.Rounding) !Self {
             _ = b.commands orelse return error.Qwen4CommandSessionMissing;
             const g = try @import("native_admission.zig").check(c, .metal, p);
@@ -122,6 +123,14 @@ pub fn Gpu(comptime M: type) type {
         }
         pub fn discard(g: *Self) void {
             g.backend.commands.?.discard();
+        }
+        /// GPU timestamps' host clock; other hosts only compile the profiled path.
+        pub fn profileNow(_: *Self) f64 {
+            return if (comptime @import("builtin").os.tag == .macos) M.clock.seconds() else 0;
+        }
+        /// TF_QWEN4_PROFILE only: the open command buffer's GPU seconds, after committing it and waiting.
+        pub fn profileCut(g: *Self) !f64 {
+            return (g.backend.commands orelse return error.Qwen4CommandSessionMissing).cut();
         }
         fn encoder(g: *Self) !M.ComputeEncoder {
             return (g.backend.commands orelse return error.Qwen4CommandSessionMissing).encoder();
