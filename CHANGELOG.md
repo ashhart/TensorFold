@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- minimax_m3: one checkpoint names map for the MLX and EXL3 loaders (#6081). Thanks to @joshuaswarren.
+
 - GGUF: checked row views and exact block decoding shared by the core reader. Thanks @tgerighty.
 
 - Fixed a compile break in the qwen27 retained-taps host test step by exporting phase_trace from the Metal stand-in module (#6244).
