@@ -150,7 +150,7 @@ pub const TestText = struct {
 
 pub var listen_port: std.atomic.Value(u16) = .init(0);
 
-fn onListen(port: u16) void {
+pub fn onListen(port: u16) void {
     listen_port.store(port, .release);
 }
 

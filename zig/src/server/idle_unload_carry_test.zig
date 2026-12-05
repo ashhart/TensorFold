@@ -29,7 +29,7 @@ test "idle carry: default-off startup has no allocation-failure diagnostic outco
     var args: @import("cli.zig").Args = .{};
     for ([_]i64{ 0, -1 }) |seconds| {
         args.idle_unload = seconds;
-        try t.expectEqual(idle.Startup.disabled, idle.startServer(h.srv.?, args, h.reopen(), "d", "t"));
+        try t.expectEqual(idle.Startup.disabled, idle.startServer(h.srv.?, args, h.reopen(), "d", "t", null, null, null));
         try t.expectEqual(null, h.srv.?.idle_manager);
     }
 }

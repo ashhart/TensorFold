@@ -40,6 +40,11 @@ const fact_path = "/v1/slide/fact/";
 /// DELETE's per-voice route under --manage-voices: the voice's name follows it.
 const voice_path = "/v1/voices/";
 
+/// Whether the optional switch handler is registered; authentication uses the same route table condition.
+pub fn hasSwitchRoute(srv: *const Server) bool {
+    return srv.switch_state != null;
+}
+
 pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
     const m = conn.method;
     const path = auth.routePath(conn.path);
@@ -54,11 +59,25 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
         const route = auth.routePath(conn.path);
         const local = @import("keyless_local.zig");
         if (local.deleting(srv, route)) |what| if (!local.allows(srv, conn)) return local.refuse(conn, a, what, delete_body);
-        if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.forget(srv, conn, a);
-        if (std.mem.eql(u8, route, "/v1/slide/facts")) return @import("slide_forget_many.zig").route(srv, conn, a);
-        if (std.mem.startsWith(u8, route, fact_path)) return slide_forget.route(srv, conn, a, route[fact_path.len..]);
+        // the folded-memory deletes borrow the engine's memory vtable: counted, and refused like inference
+        if (std.mem.eql(u8, route, "/v1/slide/graph") or std.mem.eql(u8, route, "/v1/slide/facts") or std.mem.startsWith(u8, route, fact_path)) {
+            const model_switch_install = @import("model_switch_install.zig");
+            const lease = model_switch_install.enter(srv);
+            defer lease.release(srv);
+            if (lease.why) |why| return leaseRefusal(conn, a, why, !delete_body);
+            if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.forget(srv, conn, a);
+            if (std.mem.eql(u8, route, "/v1/slide/facts")) return @import("slide_forget_many.zig").route(srv, conn, a);
+            return slide_forget.route(srv, conn, a, route[fact_path.len..]);
+        }
         if (std.mem.eql(u8, route, recall.path)) return recall.empty(srv, conn, a);
-        if (std.mem.eql(u8, route, "/v1/imprint")) return imprint.forget(srv, conn, a);
+        // forgotten states are the engine's memory: counted, and refused while it unloads or reloads (#4816)
+        if (std.mem.eql(u8, route, "/v1/imprint")) {
+            const model_switch_install = @import("model_switch_install.zig");
+            const lease = model_switch_install.enter(srv);
+            defer lease.release(srv);
+            if (lease.why) |why| return leaseRefusal(conn, a, why, !delete_body);
+            return imprint.forget(srv, conn, a);
+        }
         if (srv.config.voice.manage and std.mem.startsWith(u8, route, voice_path)) return voice_routes.delete(srv, conn, a, route[voice_path.len..]);
         if (std.mem.eql(u8, route, handover_routes.delete_path)) {
             if (srv.config.handover) return handover_routes.delete(srv, conn, a);
@@ -91,6 +110,18 @@ pub fn sendValue(conn: *Conn, a: Allocator, code: u16, payload: json.Value) void
     conn.sendJson(code, body);
 }
 
+/// The API's own error shape: message, type, param and code, wrapped in ``{"error": ...}``.
+pub fn errorValue(a: Allocator, message: []const u8, kind: []const u8, code: []const u8) !json.Value {
+    const err = try json.newObject(a);
+    try err.put(a, "message", .{ .string = message });
+    try err.put(a, "type", .{ .string = kind });
+    try err.put(a, "param", .null);
+    try err.put(a, "code", .{ .string = code });
+    const o = try json.newObject(a);
+    try o.put(a, "error", .{ .object = err });
+    return .{ .object = o };
+}
+
 pub fn unknown(conn: *Conn, a: Allocator) void {
     const message = std.fmt.allocPrint(a, "unknown path {s}", .{conn.requestPath(a)}) catch return;
     const body = std.fmt.allocPrint(a, "{{\"error\": {{\"message\": {s}}}}}", .{json.quote(a, message, .{}) catch return}) catch return;
@@ -100,6 +131,11 @@ pub fn unknown(conn: *Conn, a: Allocator) void {
 fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     const route = auth.routePath(conn.path);
     if (std.mem.eql(u8, route, "/v1/voices")) {
+        // the listing names the resident engine's voices: a switch between models owns it (#4816)
+        const model_switch = @import("model_switch.zig");
+        const held = model_switch.lockRead(srv);
+        defer model_switch.unlockRead(srv);
+        if (held) return waiting(conn, false, wait.engine_switching);
         if (srv.info.speech == null) return unknown(conn, a);
         const value = @import("speech_voices.zig").listing(srv, a) catch return;
         return sendValue(conn, a, 200, value);
@@ -116,7 +152,14 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/stats")) return status.stats(srv, conn, a);
     if (std.mem.eql(u8, route, "/slide")) return slide.view(srv, conn, a);
     if (std.mem.startsWith(u8, route, "/slide/")) return slide.script(srv, conn, a, route["/slide/".len..]);
-    if (std.mem.eql(u8, route, "/v1/slide/graph")) return slide.graph(srv, conn, a);
+    if (std.mem.eql(u8, route, "/v1/slide/graph")) {
+        // the graph is read out of the resident engine: a switch between models owns it (#4816)
+        const model_switch = @import("model_switch.zig");
+        const held = model_switch.lockRead(srv);
+        defer model_switch.unlockRead(srv);
+        if (held) return waiting(conn, false, wait.engine_switching);
+        return slide.graph(srv, conn, a);
+    }
     if (std.mem.eql(u8, route, "/v1/slide/inflight")) return @import("slide_memory.zig").inflightStatus(srv, conn, a);
     if (std.mem.eql(u8, route, recall.path)) return recall.get(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/benchmark/manifest")) return status.manifestRoute(srv, conn, a) catch {};
@@ -149,7 +192,22 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, flush.path)) { // an admin action outside admission: it waits for requests, holding no slot
         return flush.post(srv, conn, a);
     }
-    for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) return tokens.post(srv, conn, a, route);
+    // --allow-switch: an admin action outside admission, refused nowhere else when the flag is off (404)
+    if (hasSwitchRoute(srv) and std.mem.eql(u8, route, @import("model_switch.zig").path)) {
+        const raw: []const u8 = if (http_body.read(conn, a, http_body.limit)) |body| switch (body) {
+            .ok => |b| b,
+            .refused => "",
+        } else |_| "";
+        return @import("model_switch.zig").post(srv, conn, a, raw);
+    }
+    // token and apply-template routes borrow the text and media expanders: counted, and refused like inference
+    for (tokens.paths) |r| if (std.mem.eql(u8, route, r)) {
+        const model_switch_install = @import("model_switch_install.zig");
+        const lease = model_switch_install.enter(srv);
+        defer lease.release(srv);
+        if (lease.why) |why| return leaseRefusal(conn, a, why, false); // POST: the dispatcher skipped the body here
+        return tokens.post(srv, conn, a, route);
+    };
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");
     const is_images = std.mem.eql(u8, route, "/v1/images/generations");
@@ -211,6 +269,7 @@ fn refuse(conn: *Conn, a: Allocator, anthropic_shape: bool, refusal: request_gat
     if (refusal != .overloaded) discardBody(conn, a);
     switch (refusal) {
         .draining => draining(conn, anthropic_shape),
+        .switching => waiting(conn, anthropic_shape, wait.engine_switching),
         .overloaded => |r| overloaded(conn, anthropic_shape, r),
         .model_kind => |body| conn.sendJson(400, body),
         .waiting => |w| {
@@ -254,6 +313,15 @@ pub fn draining(conn: *Conn, anthropic_shape: bool) void {
 pub fn waiting(conn: *Conn, anthropic_shape: bool, w: wait.Wait) void {
     var buf: [512]u8 = undefined;
     sendDraining(conn, if (anthropic_shape) wait.anthropicBody(&buf, w) else wait.body(&buf, w));
+}
+
+/// An admin route's lease refusal: the gate's 503 shapes; `body_read` says the dispatcher read the body.
+fn leaseRefusal(conn: *Conn, a: Allocator, why: @import("model_switch_install.zig").LeaseError, body_read: bool) void {
+    if (!body_read) discardBody(conn, a);
+    switch (why) {
+        .draining => draining(conn, false),
+        .switching => waiting(conn, false, wait.engine_switching),
+    }
 }
 
 /// 503 with Retry-After and Connection: close, `body` as JSON.

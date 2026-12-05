@@ -13,6 +13,10 @@ const lfm2 = @import("lfm2.zig");
 const qwen35 = @import("qwen35");
 const Allocator = std.mem.Allocator;
 pub const budget = @import("cuda_memory.zig");
+/// The #4816 non-loading plan and the process-owned ledger a switch and an idle park are gated by.
+const cuda_plan = @import("cuda_plan.zig");
+pub const plan = cuda_plan.plan;
+pub const owned = cuda_plan.owned;
 const lane_backend = @import("cuda_bound.zig");
 const snaps = @import("cuda_snaps.zig");
 pub const requestStepFor = snaps.requestStepFor;
@@ -181,40 +185,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     return null;
 }
 fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: api.Open, problem: *[]const u8) !?api.Opened {
-    const resolved = (try @import("cuda_launch.zig").resolve(F, a, asked, problem)) orelse return null; // resolved and placed, before admission
-    const o = family_memory.familyOpen(F, resolved);
-    if (refusals.family(F, o)) |why| {
-        problem.* = why;
-        return null;
-    }
-    // the window: a stretched rope's own ceiling (Qwen's YaRN), else a family's trained_context, else config.json's
-    const own = if (comptime @hasDecl(F, "contextCeiling")) F.contextCeiling(a, io, o.dir, o.rope_yarn) catch |e| {
-        problem.* = try std.fmt.allocPrint(a, "{s} ({s}): YaRN takes rope_type yarn, factor, original_max_position_embeddings and their product as max_position_embeddings, and --rope-yarn a factor from 1 matching it", .{ if (o.rope_yarn != null) "--rope-yarn" else "the checkpoint's rope scaling", @errorName(e) });
-        return null;
-    } else if (comptime @hasDecl(F, "trained_context")) F.trained_context else modelContext(a, io, o.dir);
-    // a family with no positions to stretch (GLM-5.3-Flash) raises it with a row of its own, read at its open
-    const raised = windows.familyCeiling(F, problem) catch return null;
-    const native: i64 = if (raised.window) |n| @intCast(n) else own;
-    const window = contextWindow(o.context, native, F.default_context) catch |e| {
-        problem.* = switch (e) {
-            error.Negative => try std.fmt.allocPrint(a, "--context {d}: a token count, or 0 for the model's window", .{o.context.?}),
-            error.NoNative => "--context 0 asks for the model's window, and its config.json names none: give a token count",
-            error.PastNative => if (raised.window != null) try windows.pastCeiling(a, o.context.?, native, raised.switch_name) else try std.fmt.allocPrint(a, "--context {d} exceeds this model's {d}-token window", .{ o.context.?, native }),
-        };
-        return null;
-    };
-    if (raised.window != null and window > own) std.log.info("{s}", .{try windows.pastTrained(a, window, own, raised.switch_name)});
-    if (o.slide) { // a family learns once its module declares `slide` (its learner), `learnModel` and `linked`
-        if (!@hasDecl(F, "slide")) {
-            problem.* = try std.fmt.allocPrint(a, "--slide: {s} checkpoints do not learn on CUDA yet", .{o.model_type});
-            return null;
-        }
-        comptime if (!@hasDecl(F, "learnModel") or !@hasDecl(F, "linked")) @compileError(F.model_type ++ " declares slide without learnModel and linked");
-        if (try slide_adapter.refusal(F, a, io, o.dir, "`cp -RL` (a copy that follows links)")) |why| {
-            problem.* = why;
-            return null;
-        }
-    }
+    // the placement and window come from the same plan the switch preflight reads (cuda_plan.zig)
+    const resolved = (try cuda_plan.resolve(F, a, io, asked, problem)) orelse return null;
+    const o = resolved.open;
+    const window = resolved.window;
     const device = try setting(a, o.device, "TF_CUDA_DEVICE", 0, problem) orelse return null;
     const segments = try setting(a, o.segments, "TF_CUDA_SEGMENTS", 1, problem) orelse return null;
     if (segments < 1 or segments > F.max_segments) {
@@ -267,10 +241,12 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     };
     const witness = if (cuda_witness.wanted(F, o)) try cuda_witness.openOrFailed(gpa, io, o.dir, kernels) else null; // before the load
     defer cuda_witness.release(witness);
-    const before = try pool(a, io, &g.ctx, problem) orelse return null;
-    // a family split over hosts holds only its rank's share (GLM-5.3-Flash's TP)
-    const weights = try family_memory.weights(F, a, io, o, problem) orelse return null;
-    const held0 = cuda.usage(false).device;
+    // the weights and pool come from the same plan the switch preflight reads (cuda_plan.zig)
+    const weighed = (try cuda_plan.weigh(F, a, io, &g.ctx, o, problem)) orelse return null;
+    const before = weighed.pool;
+    const weights = weighed.weights;
+    const held0 = weighed.held;
+    const admission = cuda_plan.shape(resolved, weighed);
     // a family over hosts reads every rank's room after its load, by this budget, and admits by the smallest
     const Probe = struct {
         a: Allocator,
@@ -290,7 +266,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     var opts: F.Options = .{ .context = @intCast(window), .drafts = o.drafts, .segments = segments, .slide = o.slide };
     if (!family_options.set(F, o, &opts, problem)) return null;
     if (@hasField(F.Options, "room")) opts.room = .{ .ctx = &probe, .read = Probe.read };
-    if (weights > before.room(held0)) {
+    if (admission.device_need > (admission.device.room() orelse 0)) {
         problem.* = try std.fmt.allocPrint(a, "the checkpoint's {d:.1} GiB of weights do not fit the {d:.1} GiB the CUDA memory budget grants ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free device memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(weights), toGib(before.room(held0)), toGib(before.free), toGib(before.reserve), if (before.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" });
         return null;
     }
@@ -508,6 +484,7 @@ const familyInfo = @import("cuda_family_info.zig").familyInfo;
 
 test {
     _ = @import("cuda_qwen_host_test.zig");
+    _ = @import("cuda_plan.zig"); // the switch's non-loading plan and its own shape/vision tests
     _ = @import("cuda_family_info.zig");
     _ = @import("cuda_alias.zig");
     _ = @import("moss_image_host_test.zig");

@@ -56,6 +56,7 @@ pub fn excluded(args: cli.Args) ?[]const u8 {
         .{ "--prompt-precision", !std.mem.eql(u8, args.prompt_precision, "bf16") },
         .{ "--embedding-residency", args.embedding_residency != null },
         .{ "--rope-yarn", args.rope_yarn != null },
+        .{ "--allow-switch", args.switching() }, // the served model, and so its snapshot, can change at any time
     };
     for (checks) |c| if (c[1]) return c[0];
     return null;
@@ -247,6 +248,11 @@ fn reasonOf(e: anyerror) Reason {
 pub fn route(srv: *Server, conn: *Conn, a: Allocator) void {
     const state = srv.witness orelse return routes.unknown(conn, a);
     if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+    // the snapshot names the resident engine's facts: a switch between models owns them (#4816)
+    const model_switch = @import("model_switch.zig");
+    const held = model_switch.lockRead(srv);
+    defer model_switch.unlockRead(srv);
+    if (held) return routes.waiting(conn, false, @import("wait_reason.zig").engine_switching);
     conn.sendJson(200, render(a, state.read(srv)) catch return);
 }
 

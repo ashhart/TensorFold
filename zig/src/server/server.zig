@@ -102,6 +102,10 @@ pub const Server = struct {
     keepalive: ?*api.keepalive.Keepalive = null,
     /// The idle-unload manager (--idle-unload); null when off. Its thread parks the engine; a wake reloads it.
     idle_manager: ?*idle_unload.Manager = null,
+    /// --allow-switch: the model switch's state and readings; null keeps every route byte-identical (#4816).
+    switch_state: ?*@import("model_switch.zig").Switch = null,
+    /// --allow-switch: `switch_state` is this process's own allocation, freed with the server (#4816).
+    switch_owned: bool = false,
     preparing: std.atomic.Value(i64) = .init(0),
     speech_inflight: std.atomic.Value(u32) = .init(0),
     arena: std.heap.ArenaAllocator,
@@ -471,6 +475,10 @@ pub const Server = struct {
         srv.metrics.httpRequest(srv.io, conn.key_label orelse "unauthenticated", code);
     }
 
+    pub const Test = if (@import("builtin").is_test) struct {
+        pub const authenticate = Server.authenticate;
+    } else struct {};
+
     /// The key gate before any route: 401 for a gated path without a valid key (``Authenticated._authenticate``).
     fn authenticate(srv: *Server, conn: *http_conn.Conn, a: Allocator) bool {
         const keys = srv.keys orelse return true;
@@ -485,7 +493,9 @@ pub const Server = struct {
         const path = auth.routePath(conn.path);
         // a Responses WebSocket upgrade opens with an inference key; the socket checks each response.create again
         const upgrade = @import("ws_upgrade.zig").requested(conn) and std.mem.eql(u8, responses.route(path) orelse "-", "");
-        if (matched != null and (scope.allows(conn.key_scopes, conn.method, conn.path) or (upgrade and scope.allowsUpgrade(conn.key_scopes)))) return true;
+        // with `--allow-switch` off and an admin key, /v1/switch is main's unknown path, never a scope 403
+        const switch_off = std.mem.eql(u8, path, "/v1/switch") and !routes.hasSwitchRoute(srv) and conn.key_scopes.admin;
+        if (matched != null and (switch_off or scope.allows(conn.key_scopes, conn.method, conn.path) or (upgrade and scope.allowsUpgrade(conn.key_scopes)))) return true;
         const messages = for ([_][]const u8{ "/v1/messages", "/v1/messages/count_tokens", "/messages", "/messages/count_tokens" }) |p| {
             if (std.mem.eql(u8, path, p)) break true;
         } else false;

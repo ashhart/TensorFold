@@ -285,6 +285,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA kernels: ERNIE 5.5's router (`tf_ernie55_route`, in a new `ernie5_5_moe` image): a row's 512 experts scored from its two routers' logits as sigmoid(l0) + sigmoid(l1), the top 10 of score + bias by core's row select (ties to the lower id), and the picks' weights as their scores over their sum (at least 1e-20) times each expert's scale, the picks and weights core's combine takes; under the kernel contract against float64; nothing launches it yet, so served output is unchanged (#5368, part of #4926). Thanks to @Bizuayeu.
 
+- Serve: with `--allow-switch`, a failed drain now cools switches down instead of letting retries starve inference, repeated candidates reuse a bounded admission plan, the opened checkpoint's text is re-checked against admission, a startup repo id may not drift to a newer unlisted snapshot, the model field is capped at 4 KiB, switch logs and problem text are escaped or cut on UTF-8 boundaries, and `POST /v1/switch` needs an explicit key scope (#4816, #5743).
+
 ## 1.3.8
 
 - Inkling 2 Mini EXL3 on Metal: `--parallel` lanes are capped to what the stream-state pool holds for short requests, so a 16 GB Mac at `--parallel 8` runs 5 lanes instead of failing extra streams with InklingStateFull; larger Macs keep every lane. Thanks @grantoverton.
@@ -487,6 +489,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - App: the request log shows each request beside its reply, and a reply read from the log keeps its request and model (#5541, refs #3666). Thanks to @devopsfortunato.
 
 - Server, Qwen3.5 and GLM: the three busiest 600-line sources (the start-CLI tests, Qwen3.5's CUDA engine launch wrappers, GLM's CUDA engine prompt pass) split into their own files, leaving room under the cap; no call site changes (#5583).
+
+- Serve: `--allow-switch NAME_OR_DIR` (repeatable) adds `POST /v1/switch`, which swaps the served checkpoint for a target named at startup (the startup model is always allowed, and anything else gets one generic 400 before any filesystem or tokenizer probe) behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path, crediting only the bytes a close returns above the pre-load baseline) and a close proven against the backend's per-domain ledger taken before the model loaded, with its persistent pools kept per domain; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816, #5743).
 
 - Start: each platform's quick start is one command into managed `start --check`, and Windows now uses the managed start path instead of refusing it; no inference path changes (#5589, part of #3626).
 

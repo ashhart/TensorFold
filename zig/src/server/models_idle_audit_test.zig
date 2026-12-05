@@ -40,6 +40,7 @@ test "capability audit: model discovery waits for an idle reload and reads the p
     srv.io = std.testing.io;
     srv.info = .{ .context_window = 4096 };
     srv.config = .{ .served_name = "model", .model_ids = &.{ "model", "alias" } };
+    srv.switch_state = null; // no --allow-switch: the listing is main's own
     srv.thinking_switch = false;
     srv.effort_levels = &.{};
     srv.think_close = &.{};

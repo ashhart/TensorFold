@@ -35,11 +35,13 @@ pub const KeyFile = struct {
 test "auth scopes: plain labels keep every route and bracketed sets are strict" {
     const cases = [_]struct { text: []const u8, label: []const u8, expected: scope.Scopes }{
         .{ .text = "ops", .label = "ops", .expected = scope.full },
-        .{ .text = "a_b.c-9[admin]", .label = "a_b.c-9", .expected = scope.full },
-        .{ .text = "app[inference]", .label = "app", .expected = .{ .inference = true } },
-        .{ .text = "monitor[read]", .label = "monitor", .expected = .{ .read = true } },
-        .{ .text = "app[inference, read]", .label = "app", .expected = .{ .inference = true, .read = true } },
-        .{ .text = "app[read,inference]", .label = "app", .expected = .{ .inference = true, .read = true } },
+        .{ .text = "a_b.c-9[admin]", .label = "a_b.c-9", .expected = .{ .admin = true, .listed = true } },
+        .{ .text = "app[inference]", .label = "app", .expected = .{ .inference = true, .listed = true } },
+        .{ .text = "monitor[read]", .label = "monitor", .expected = .{ .read = true, .listed = true } },
+        .{ .text = "app[inference, read]", .label = "app", .expected = .{ .inference = true, .read = true, .listed = true } },
+        .{ .text = "app[read,inference]", .label = "app", .expected = .{ .inference = true, .read = true, .listed = true } },
+        .{ .text = "flip[switch]", .label = "flip", .expected = .{ .switching = true, .listed = true } },
+        .{ .text = "flip[inference,switch]", .label = "flip", .expected = .{ .inference = true, .switching = true, .listed = true } },
     };
     for (cases) |case| {
         const parsed = try scope.parseLabel(case.text);
@@ -47,13 +49,29 @@ test "auth scopes: plain labels keep every route and bracketed sets are strict" 
         try t.expect(case.expected.eql(parsed.scopes));
     }
     const bad_scopes = [_][]const u8{
-        "x[]",      "x[read,]", "x[,read]",       "x[read,read]", "x[Read]",       "x[all]",
-        "x[infer]", "x[read",   "x[read][admin]", "x[[read]]",    "x[admin,read]", "x[read]extra",
+        "x[]",             "x[read,]",         "x[,read]",       "x[read,read]", "x[Read]",       "x[all]",
+        "x[infer]",        "x[read",           "x[read][admin]", "x[[read]]",    "x[admin,read]", "x[read]extra",
+        "x[admin,switch]", "x[switch,switch]",
     };
     for (bad_scopes) |bad| try t.expectError(error.InvalidScopes, scope.parseLabel(bad));
     const oversized: [65]u8 = @splat('a');
     for ([_][]const u8{ "", "[read]", "bad label[read]", "bad]", &oversized }) |bad|
         try t.expectError(error.InvalidLabel, scope.parseLabel(bad));
+}
+
+test "auth scopes: switching needs an explicit [switch] or [admin], never an unscoped key" {
+    try t.expect(!scope.maySwitch(scope.full)); // a plain line or --api-key: admin everywhere else, no switch
+    try t.expect(!scope.maySwitch(.{ .admin = true }));
+    try t.expect(!scope.maySwitch(.{ .inference = true, .listed = true }));
+    try t.expect(!scope.maySwitch(.{ .read = true, .listed = true }));
+    try t.expect(scope.maySwitch((try scope.parseLabel("flip[switch]")).scopes));
+    try t.expect(scope.maySwitch((try scope.parseLabel("flip[inference,switch]")).scopes));
+    try t.expect(scope.maySwitch((try scope.parseLabel("ops[admin]")).scopes));
+    try t.expect(scope.allows((try scope.parseLabel("flip[switch]")).scopes, "POST", "/v1/switch"));
+    try t.expect(scope.allows((try scope.parseLabel("ops[admin]")).scopes, "POST", "/v1/switch"));
+    try t.expect(!scope.allows(scope.full, "POST", "/v1/switch")); // the key gate refuses an unscoped key too
+    try t.expect(!scope.allows(.{ .admin = true }, "POST", "/v1/switch")); // an admin bit no list grants still cannot switch
+    try t.expect(!scope.allows((try scope.parseLabel("flip[switch]")).scopes, "GET", "/v1/switch"));
 }
 
 const inference_routes = [_][]const u8{
@@ -180,7 +198,7 @@ test "auth scopes: flags, environment and plain file lines keep every route; the
     try t.expectEqualStrings("file-2", store.matchIdentity(a, null, "plain-secret").?.label);
     const worker = store.matchIdentity(a, "Bearer app-secret", null).?;
     try t.expectEqualStrings("worker", worker.label);
-    try t.expect(worker.scopes.eql(.{ .inference = true }));
+    try t.expect(worker.scopes.eql(.{ .inference = true, .listed = true }));
     try t.expectEqualStrings("cli-1", store.matchIdentity(a, "Bearer app-secret", "cli-secret").?.label);
     try t.expect(store.matchIdentity(a, "Bearer app-secret", "cli-secret").?.scopes.admin);
     try t.expectEqualStrings("worker", store.matchIdentity(a, "Bearer app-secret", "unknown").?.label);
@@ -198,12 +216,12 @@ test "auth scopes: a key's scopes follow the file across reloads and an invalid 
     defer arena.deinit();
     const a = arena.allocator();
     const first = store.matchIdentity(a, "Bearer app-secret", null).?;
-    try t.expect(first.scopes.eql(.{ .inference = true }));
-    try t.expect(store.matchIdentity(a, null, "read-secret").?.scopes.eql(.{ .read = true }));
+    try t.expect(first.scopes.eql(.{ .inference = true, .listed = true }));
+    try t.expect(store.matchIdentity(a, null, "read-secret").?.scopes.eql(.{ .read = true, .listed = true }));
     try file.write("worker[read]: app-secret\n");
     auth.reload_requested.store(true, .release);
-    try t.expect(store.matchIdentity(a, null, "app-secret").?.scopes.eql(.{ .read = true }));
-    try t.expect(first.scopes.eql(.{ .inference = true })); // a request keeps what it matched
+    try t.expect(store.matchIdentity(a, null, "app-secret").?.scopes.eql(.{ .read = true, .listed = true }));
+    try t.expect(first.scopes.eql(.{ .inference = true, .listed = true })); // a request keeps what it matched
     try t.expectEqualStrings("worker", first.label);
     try file.write("worker[all]: app-secret\n");
     auth.reload_requested.store(true, .release);
@@ -211,7 +229,7 @@ test "auth scopes: a key's scopes follow the file across reloads and an invalid 
     try t.expect(store.matchIdentity(a, null, "cli-secret") == null);
     try file.write("worker[inference,read]: new-secret\n");
     auth.reload_requested.store(true, .release);
-    try t.expect(store.matchIdentity(a, null, "new-secret").?.scopes.eql(.{ .inference = true, .read = true }));
+    try t.expect(store.matchIdentity(a, null, "new-secret").?.scopes.eql(.{ .inference = true, .read = true, .listed = true }));
     try t.expect(store.matchIdentity(a, null, "app-secret") == null);
     try t.expect(store.matchIdentity(a, null, "cli-secret").?.scopes.admin);
 }
@@ -234,7 +252,7 @@ test "auth scopes: one key cannot carry two scope sets, so no full copy shadows 
     defer arena.deinit();
     const matched = store.matchIdentity(arena.allocator(), null, "same-secret").?;
     try t.expectEqualStrings("one", matched.label);
-    try t.expect(matched.scopes.eql(.{ .inference = true }));
+    try t.expect(matched.scopes.eql(.{ .inference = true, .listed = true }));
     try t.expectEqualStrings("ops", store.match(arena.allocator(), null, "other").?);
     for ([_][]const u8{ "x[read: key\n", "x[]: key\n", "bad label[read]: key\n" }) |text| {
         try file.write(text);
