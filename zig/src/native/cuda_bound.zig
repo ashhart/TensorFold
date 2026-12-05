@@ -448,3 +448,7 @@ test "each forwarded entry calls the family's entry of the same name, once" {
     try std.testing.expectEqual(@as(usize, 2), h.prepared);
     try std.testing.expectEqual(h.binds, h.flushed);
 }
+
+test {
+    _ = @import("cuda_proposal_test.zig");
+}

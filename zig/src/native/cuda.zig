@@ -146,7 +146,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
         return x.lone.?(x.family, s, hooks.ctx, hooks.committed, hooks.yield, hooks.resumed);
     }
     /// The family's backend, each call made with the context current on the calling thread.
-    fn backend(h: *Host) lanes.backend.Backend {
+    pub fn backend(h: *Host) lanes.backend.Backend {
         h.vtable = lane_backend.vtable(Host, h.inner.vtable.*);
         return .{ .proposal_head = h.inner.proposal_head, .ptr = h, .round_observer = h.inner.round_observer, .vtable = &h.vtable, .first_before_draft = h.inner.first_before_draft, .penalties = h.inner.penalties, .chunk_invariant = h.inner.chunk_invariant, .warm_images = h.inner.warm_images };
     }
@@ -546,17 +546,6 @@ test "CUDA host preserves prefill_step, first-before-draft and chunk-invariance 
     h.inner.chunk_invariant = false;
     try std.testing.expect(!h.backend().chunk_invariant);
 }
-
-test "draft sources: CUDA host preserves the calibrated proposal service identity" {
-    var target: lanes.fake.Fake = .{ .gpa = std.testing.allocator };
-    defer target.deinit();
-    var service: lanes.proposal_head.Service = undefined;
-    var h: Host = undefined;
-    h.inner = target.backend();
-    h.inner.proposal_head = &service;
-    try std.testing.expect(h.backend().proposal_head.? == &service and h.backend().vtable.proposal_draft == null); // legacy stays legacy until planned callbacks exist
-}
-
 test "a cancel during a long prompt stops it, and the next request's reply is unchanged (#291)" {
     try @import("cuda_prompt_cancel_test.zig").check(Host, Host.serve);
 }
