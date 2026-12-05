@@ -87,6 +87,9 @@ const Fns = struct {
     merge_lanes: cuda.Function,
     chunks_one_paged: cuda.Function,
     fused_paged: cuda.Function,
+    prep_vec: ?cuda.Function,
+    prep_paged_vec: ?cuda.Function,
+    gate_vec: ?cuda.Function,
 };
 
 /// The captured entry points our glue replaces, by Triton name (TF_FLASHNEXT_OWNED lists them).
@@ -188,6 +191,9 @@ pub const Glue = struct {
             .merge_lanes = try g.attn.function("fn_attn_merge_lanes"),
             .chunks_one_paged = try g.attn.function("fn_attn_chunks_one_paged"),
             .fused_paged = try g.attn.function("fn_attn_fused_paged"),
+            .prep_vec = g.attn.function("fn_attn_prep_vec") catch null,
+            .prep_paged_vec = g.attn.function("fn_attn_prep_paged_vec") catch null,
+            .gate_vec = g.attn.function("fn_attn_gate_vec") catch null,
         };
         try g.f.chunks.allowDynamicShared(chunkSmem(1));
         try g.f.chunks_ahead.allowDynamicShared(chunkSmem(2));
@@ -246,6 +252,15 @@ pub const Glue = struct {
 
     pub fn attnGate(g: *const Glue, s: cuda.Stream, o: u64, proj: u64, out: u64, xs: u64, rows: usize, pair_width: usize, q_heads: usize, head_dim: usize) !void {
         if (head_dim != tile_head_dim) return error.RowShape;
+        if (rows >= 4 and pair_width % 8 == 0) {
+            if (g.f.gate_vec) |fv| {
+                var av: cuda.Args = .{};
+                ptrs(&av, &.{ o, proj, out, xs });
+                ints(&av, &.{ rows, pair_width, q_heads });
+                try go(fv, s, .{ cdiv(rows, 4), q_heads, 1 }, 128, 0, &av);
+                return;
+            }
+        }
         var a: cuda.Args = .{};
         ptrs(&a, &.{ o, proj, out, xs });
         ints(&a, &.{ pair_width, q_heads });
@@ -255,6 +270,18 @@ pub const Glue = struct {
     /// Text positions, a bf16 cache: the layer's heads `h` and the whole indexer normed, roped and stored.
     pub fn attnPrep(g: *const Glue, s: cuda.Stream, proj: u64, pos: u64, q_scale: u64, k_scale: u64, i_scale: u64, inv: u64, q: u64, kc: u64, vc: u64, iq: u64, ikc: u64, eps: f32, rows: usize, h: Heads, pg: Pg) !void {
         if (wt.head_dim != tile_head_dim) return error.RowShape;
+        if (rows >= 4 and h.projN() % 8 == 0 and wt.index_dim % 8 == 0) {
+            const fv = if (pg.pt != 0) g.f.prep_paged_vec else g.f.prep_vec;
+            if (fv) |f| {
+                var av: cuda.Args = .{};
+                ptrs(&av, &.{ proj, pos, q_scale, k_scale, i_scale, inv, q, kc, vc, iq, ikc });
+                av.add(eps);
+                ints(&av, &.{ rows, h.projN(), h.q, h.kv, wt.index_heads, wt.index_dim, wt.half });
+                if (pg.pt != 0) av.add(pg);
+                try go(f, s, .{ cdiv(rows, 4), h.q + h.kv + wt.index_heads + 1, 1 }, 128, 0, &av);
+                return;
+            }
+        }
         var a: cuda.Args = .{};
         ptrs(&a, &.{ proj, pos, q_scale, k_scale, i_scale, inv, q, kc, vc, iq, ikc });
         a.add(eps);

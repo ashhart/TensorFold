@@ -19,21 +19,34 @@ pub const many_shared: u32 = 2 * 48 * (128 + 8) * 2;
 pub const few_shared: u32 = 3 * 48 * (256 + 8) * 2;
 /// tf_route_logits_wide's: 128 inputs and 64 experts, two stages of 64.
 pub const wide_shared: u32 = 2 * 192 * (64 + 8) * 2;
+/// tf_route_logits_wide288's: 64 inputs and 288 experts (single pass over X for 256+1 routers), two stages of 64.
+pub const wide288_shared: u32 = 2 * (64 + 288) * (64 + 8) * 2;
 
 pub const RouteRows = struct {
     mod: Module,
     logits_fn: Function,
     few_fn: Function,
     wide_fn: Function,
+    wide288_fn: ?Function,
     topk_fn: Function,
+    topk_w32_fn: ?Function,
 
     pub fn load(d: *const Driver) !RouteRows {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.route_rows);
         errdefer mod.unload();
-        const r: RouteRows = .{ .mod = mod, .logits_fn = try mod.function("tf_route_logits"), .few_fn = try mod.function("tf_route_logits_few"), .wide_fn = try mod.function("tf_route_logits_wide"), .topk_fn = try mod.function("tf_route_topk") };
+        const r: RouteRows = .{
+            .mod = mod,
+            .logits_fn = try mod.function("tf_route_logits"),
+            .few_fn = try mod.function("tf_route_logits_few"),
+            .wide_fn = try mod.function("tf_route_logits_wide"),
+            .wide288_fn = mod.function("tf_route_logits_wide288") catch null,
+            .topk_fn = try mod.function("tf_route_topk"),
+            .topk_w32_fn = mod.function("tf_route_topk_w32") catch null,
+        };
         try r.few_fn.allowDynamicShared(few_shared);
         try r.wide_fn.allowDynamicShared(wide_shared);
+        if (r.wide288_fn) |w288| try w288.allowDynamicShared(wide288_shared);
         return r;
     }
 
@@ -54,6 +67,12 @@ pub const RouteRows = struct {
         // up to 16 rows, deeper staging (the same sums: the router rows' reads set the time)
         const few = rows <= 16;
         if (rows >= 64) {
+            if (e > 64 and e <= 288) {
+                if (g.wide288_fn) |w288| {
+                    try launch_.launch(w288, .{ .grid = .{ .x = @intCast((e + 287) / 288), .y = @intCast((rows + 63) / 64), .z = 1 }, .block = .{ .x = 288 }, .shared = wide288_shared }, s, &a);
+                    return;
+                }
+            }
             // 128 rows and 64 experts a block (the same sums); x walks the expert blocks: a row tile's run together
             try launch_.launch(g.wide_fn, .{ .grid = .{ .x = @intCast((e + 63) / 64), .y = @intCast((rows + 127) / 128), .z = 1 }, .block = .{ .x = 256 }, .shared = wide_shared }, s, &a);
             return;
@@ -66,6 +85,19 @@ pub const RouteRows = struct {
         const need = experts + @intFromBool(shared);
         if (experts > most_experts or top_k == 0 or top_k > most_picks or top_k > experts or slots < top_k + @intFromBool(shared) or ld < need) return error.RowShape;
         if (rows == 0) return;
+        if (rows >= 4 and experts <= 256 and top_k <= 32) {
+            if (g.topk_w32_fn) |fw| {
+                var aw: launch_.Args = .{};
+                aw.add(l);
+                for ([_]usize{ rows, ld, experts, top_k }) |v| aw.add(@as(i32, @intCast(v)));
+                aw.add(picks);
+                aw.add(wts);
+                aw.add(@as(i32, @intCast(slots)));
+                aw.add(@as(i32, @intFromBool(shared)));
+                try launch_.launch(fw, .{ .grid = .{ .x = @intCast((rows + 3) / 4), .y = 1, .z = 1 }, .block = .{ .x = 128 } }, s, &aw);
+                return;
+            }
+        }
         var a: launch_.Args = .{};
         a.add(l);
         for ([_]usize{ ld, experts, top_k }) |v| a.add(@as(i32, @intCast(v)));

@@ -8,11 +8,11 @@
 
 namespace tf_router_mma {
 
-// OUT[m, e] = x[m] . w[e], 8 experts a warp, RT tiles of 16 rows, one mma chain over K, STAGES of KC (row sums fixed).
-template <int WARPS, int STAGES, int KC, int RT = 1, bool EFAST = false, bool SLICED = false>  // EFAST: x walks the expert blocks
+// OUT[m, e] = x[m] . w[e], 8*ET experts a warp, RT tiles of 16 rows, one mma chain over K, STAGES of KC (row sums fixed).
+template <int WARPS, int STAGES, int KC, int RT = 1, bool EFAST = false, bool SLICED = false, int ET = 1>
 __device__ __forceinline__ void logits(const __nv_bfloat16* __restrict__ X, int x_ld, const __nv_bfloat16* __restrict__ W,
                                        float* __restrict__ OUT, int M, int D, int E, int SK = 1) {
-    constexpr int LD = KC + 8, EB = 8 * WARPS, XR = 16 * RT, ROWS = XR + EB;
+    constexpr int LD = KC + 8, EB = 8 * WARPS * ET, XR = 16 * RT, ROWS = XR + EB;
     extern __shared__ __align__(16) unsigned char smem_raw[];
     auto tile = reinterpret_cast<__nv_bfloat16 (*)[ROWS][LD]>(smem_raw);  // [STAGES] XR input rows, then EB expert rows
     const int K = SLICED ? D / SK : D;  // SLICED: block z sums K slice z into OUT[z][m][e]; w rows stay D apart
@@ -42,7 +42,7 @@ __device__ __forceinline__ void logits(const __nv_bfloat16* __restrict__ X, int 
             qmm_frag::cp16z(&tile[buf][row][8 * (v % (KC / 8))], src, read);
         }
     };
-    float acc[RT][4] = {};
+    float acc[RT][ET][4] = {};
     for (int st = 0; st < STAGES - 1; ++st) {
         if (st < stages) stage(st);
         qmm_frag::commit();
@@ -55,27 +55,33 @@ __device__ __forceinline__ void logits(const __nv_bfloat16* __restrict__ X, int 
         const int buf = st % STAGES;
         const int steps = min(KC, K - st * KC) / 16;
         for (int kk = 0; kk < steps; ++kk) {
-            uint32_t b[2];
-            qmm_frag::ldmatrix2(b, &tile[buf][XR + warp * 8 + lane % 8][kk * 16 + ((lane / 8) % 2) * 8]);
+            uint32_t b[ET][2];
+#pragma unroll
+            for (int ej = 0; ej < ET; ++ej)
+                qmm_frag::ldmatrix2(b[ej], &tile[buf][XR + (warp * ET + ej) * 8 + lane % 8][kk * 16 + ((lane / 8) % 2) * 8]);
 #pragma unroll
             for (int i = 0; i < RT; ++i) {
                 uint32_t a[4];
                 qmm_frag::ldmatrix4(a, &tile[buf][i * 16 + lane % 16][kk * 16 + (lane / 16) * 8]);
-                qmm_frag::mma(acc[i], a, b[0], b[1]);
+#pragma unroll
+                for (int ej = 0; ej < ET; ++ej) qmm_frag::mma(acc[i][ej], a, b[ej][0], b[ej][1]);
             }
         }
         __syncthreads();
     }
-    const int e = e0 + warp * 8 + 2 * t;
 #pragma unroll
-    for (int i = 0; i < RT; ++i)
+    for (int ej = 0; ej < ET; ++ej) {
+        const int e = e0 + (warp * ET + ej) * 8 + 2 * t;
 #pragma unroll
-        for (int h = 0; h < 2; ++h) {
-            const int r = m0 + i * 16 + g + 8 * h;
-            if (r >= M) continue;
-            if (e < E) OUT[static_cast<long long>(r) * E + e] = acc[i][2 * h];
-            if (e + 1 < E) OUT[static_cast<long long>(r) * E + e + 1] = acc[i][2 * h + 1];
-        }
+        for (int i = 0; i < RT; ++i)
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int r = m0 + i * 16 + g + 8 * h;
+                if (r >= M) continue;
+                if (e < E) OUT[static_cast<long long>(r) * E + e] = acc[i][ej][2 * h];
+                if (e + 1 < E) OUT[static_cast<long long>(r) * E + e + 1] = acc[i][ej][2 * h + 1];
+            }
+    }
 }
 
 }  // namespace tf_router_mma
