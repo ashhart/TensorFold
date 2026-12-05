@@ -68,8 +68,8 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
             if (srv.config.handover) return handover_routes.delete(srv, conn, a);
             return unknown(conn, a);
         }
-        if (videos.looksLike(route)) {
-            if (videos.path(route)) |node| return videos.delete(srv, conn, a, node);
+        if (videos.looksLike(conn.path)) {
+            if (videos.path(conn.path)) |node| return videos.delete(srv, conn, a, node);
             return videos.reject(conn, a);
         }
         return responses.delete(srv, conn, a, responses.route(route));
@@ -137,8 +137,8 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/benchmark/manifest")) return status.manifestRoute(srv, conn, a) catch {};
     if (std.mem.eql(u8, route, witness.path)) return witness.route(srv, conn, a);
     if (route.len == 0 or std.mem.eql(u8, route, "/health")) return status.health(srv, conn, a) catch {};
-    if (videos.looksLike(route)) {
-        if (videos.path(route)) |node| return videos.get(srv, conn, a, node);
+    if (videos.looksLike(conn.path)) {
+        if (videos.path(conn.path)) |node| return videos.get(srv, conn, a, node);
         return videos.reject(conn, a);
     }
     if (std.mem.eql(u8, route, "/api/tags")) return ollama.tags(srv, conn, a);
@@ -165,7 +165,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         discardBody(conn, a);
         return @import("responses_background.zig").cancel(srv, conn, a, rid);
     }
-    if (videos.cancelPath(route)) |vid| { // cancel bypasses admission
+    if (videos.cancelPath(conn.path)) |vid| { // cancel bypasses admission
         discardBody(conn, a);
         return videos.cancel(srv, conn, a, vid);
     }
@@ -185,7 +185,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");
     const is_images = std.mem.eql(u8, route, "/v1/images/generations");
-    const is_videos = std.mem.eql(u8, route, "/v1/videos");
+    const is_videos = @import("video_route.zig").creates(conn.path);
     const is_embedding = std.mem.eql(u8, route, "/v1/embeddings");
     const is_anthropic = anthropic.route(conn.path);
     const is_responses = if (responses.route(route)) |rid| rid.len == 0 else false;
@@ -206,7 +206,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_ollama_embed = std.mem.eql(u8, route, "/api/embed");
     const is_ollama_embeddings = std.mem.eql(u8, route, "/api/embeddings");
     const is_ollama_show = std.mem.eql(u8, route, "/api/show");
-    if (videos.looksLike(route) and !is_videos) { // malformed video shapes never reach chat or suffix routes
+    if (videos.looksLike(conn.path) and !is_videos) { // malformed video shapes never reach chat or suffix routes
         discardBody(conn, a);
         return videos.reject(conn, a);
     }
@@ -217,6 +217,10 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const group: api.load_ledger.RouteGroup = if (is_chat or is_ollama_chat or is_ollama_generate) .chat_completions else if (is_responses) .responses else if (is_anthropic) .messages else if (is_embedding or is_ollama_embed or is_ollama_embeddings) .embeddings else if (is_speech) .speech else if (std.mem.endsWith(u8, route, "/completions")) .completions else .other;
     const is_text = is_ocr or is_speech or is_anthropic or is_responses or is_decisions or is_systemone or is_chat or is_ollama_chat or is_ollama_generate or std.mem.endsWith(u8, route, "/completions");
     const kind: request_gate.RouteKind = .{ .text = is_text, .embedding = is_embedding or is_ollama_embed or is_ollama_embeddings, .rerank = is_rerank, .systemone = is_systemone };
+    if (is_videos) { // these refuse before admission, an idle wake or reading the body
+        if (srv.config.confidential) return videos.refuseConfidential(conn, a);
+        if (srv.info.video == null) return videos.refuseNotSupported(conn, a);
+    }
     var entered = request_gate.enter(srv, a, conn.key_digest, group, kind);
     defer entered.held.release();
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps

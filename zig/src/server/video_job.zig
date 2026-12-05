@@ -35,10 +35,15 @@ pub const Job = struct {
     progress_frames: u32 = 0,
     result: api.VideoResult = .{},
     clip: std.ArrayList(u8) = .empty,
-    artifact: ?[]u8 = null,
+    artifact: ?*types.Artifact = null,
     artifact_bytes: usize = 0,
     stop: std.atomic.Value(bool) = .init(false),
     submitted: bool = false,
+    registered: bool = false,
+    worker_active: bool = false,
+    no_more_cancel: bool = false,
+    cancel_in_flight: usize = 0,
+    listed: bool = false,
     ended: bool = false,
     deleted: bool = false,
     counted: bool = false,
@@ -65,7 +70,7 @@ pub const Job = struct {
 
     pub fn deinit(j: *Job) void {
         const gpa = j.srv.gpa;
-        if (j.artifact) |bytes| gpa.free(bytes);
+        if (j.artifact) |a| a.unpin();
         j.clip.deinit(gpa);
         if (j.inputs) |*a| a.deinit();
         j.meta.deinit();
@@ -124,6 +129,15 @@ pub const Job = struct {
         return .{ .ctx = j, .publish = published };
     }
 
+    fn cancelObserver(j: *Job) api.VideoObserver {
+        return .{ .ctx = j, .publish = cancelOnly, .cancel_only = true };
+    }
+
+    fn cancelOnly(ctx: *anyopaque, _: api.VideoProgress) bool {
+        const j: *Job = @ptrCast(@alignCast(ctx));
+        return !j.stop.load(.acquire) and !j.ended;
+    }
+
     fn published(ctx: *anyopaque, progress: api.VideoProgress) bool {
         const j: *Job = @ptrCast(@alignCast(ctx));
         if (j.stop.load(.acquire)) return false;
@@ -148,12 +162,14 @@ pub const Job = struct {
             if (j.status == .queued) j.status = .cancelled;
             m.running = false;
             m.mutex.unlock(io);
+            j.srv.video_jobs.settleCancel(j);
             j.releaseHeld();
             return m.finish(j, .cancelled, "", "", true);
         }
         const cap = j.srv.info.video orelse {
             m.running = false;
             m.mutex.unlock(io);
+            j.srv.video_jobs.settleCancel(j);
             j.releaseHeld();
             return m.finish(j, .failed, "this engine does not serve video", "video_not_supported", true);
         };
@@ -172,24 +188,25 @@ pub const Job = struct {
             .result = &j.result,
             .clip = &j.clip,
             .alloc = budget.allocator(),
-            .observer = if (cap.progress) j.observer() else null,
+            .observer = if (cap.progress) j.observer() else j.cancelObserver(),
             .first_frame = j.first_frame,
             .loras = j.loras,
         };
         m.mutex.unlock(io);
         j.srv.engine.submitVideo(j.engine_id, &request, .{ .ctx = &box, .event = Mailbox.onEvent }) catch |e| {
             m.mutex.lockUncancelable(io);
-            j.submitted = false;
             m.running = false;
             m.mutex.unlock(io);
             const why = submitProblem(e);
+            j.srv.video_jobs.settleCancel(j);
             j.releaseHeld();
             return m.finish(j, .failed, why.message, why.code, true);
         };
         m.mutex.lockUncancelable(io);
-        const stopping = j.stop.load(.acquire);
+        j.registered = true;
+        const stopping = j.stop.load(.acquire) and !j.no_more_cancel;
         m.mutex.unlock(io);
-        if (stopping) j.srv.engine.cancel(j.engine_id); // submit registered after the first cancel
+        if (stopping and !box.finished) j.srv.engine.cancel(j.engine_id); // submit registered after the first cancel
         box.mutex.lockUncancelable(io);
         while (!box.finished) box.cond.waitUncancelable(io, &box.mutex);
         const reason = box.reason;
@@ -198,6 +215,7 @@ pub const Job = struct {
         m.mutex.lockUncancelable(io);
         m.running = false;
         m.mutex.unlock(io);
+        j.srv.video_jobs.settleCancel(j);
         j.releaseHeld();
         if (j.stop.load(.acquire) or reason == .cancelled) return m.finish(j, .cancelled, "", "", true);
         if (reason == .failed) return m.finish(j, .failed, if (said.len > 0) said else "the video generation failed", "video_generation_failed", !budget.exceeded);
