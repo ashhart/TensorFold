@@ -63,12 +63,14 @@ pub fn build(b: *std.Build) void {
     vision_step.dependOn(&vision_tests.step);
     vision_step.dependOn(&vision_guards.step);
 
+    const mla_fixture = b.createModule(.{ .root_source_file = b.path("../../zig/mla_published_fixture.zig") });
     const mla_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/weights_mla_test.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
         .link_libc = true,
     }), .filters = if (b.option([]const u8, "test-filter", "Only tests containing this text")) |filter| &.{filter} else &.{"MLA"} });
+    mla_tests.root_module.addImport("mla_published_fixture", mla_fixture);
     b.step("test-mla-host", "Check split-MLA assembly before device upload").dependOn(&b.addRunArtifact(mla_tests).step);
 
     const test_step = b.step("test", "Run unit tests");
@@ -90,6 +92,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "shaders", .module = shaders_mod },
         },
     });
+    test_tfq5_mod.addImport("mla_published_fixture", mla_fixture);
     test_tfq5_mod.linkSystemLibrary("objc", .{});
     test_tfq5_mod.linkFramework("Metal", .{});
     test_tfq5_mod.linkFramework("Foundation", .{});
@@ -105,6 +108,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "shaders", .module = shaders_mod },
         },
     });
+    test_ergo_mod.addImport("mla_published_fixture", mla_fixture);
     test_ergo_mod.linkSystemLibrary("objc", .{});
     test_ergo_mod.linkFramework("Metal", .{});
     test_ergo_mod.linkFramework("Foundation", .{});
