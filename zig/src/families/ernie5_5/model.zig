@@ -42,6 +42,9 @@ pub const Paging = @import("pages.zig").Paging;
 /// A real rank of world 2: it runs its own half and gathers the other's fp32 partials before each sum.
 pub const Peer = struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: usize };
 
+/// The most rows a verify window feeds at once: DSpark's 7 drafts after the pending token.
+pub const window_rows = 8;
+
 pub const Model = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
@@ -80,9 +83,9 @@ pub const Model = struct {
     fr: [2]forward.DenseRankBufs = undefined,
     mb: forward.MoeBufs = undefined, // set when a layer is MoE
     moe_host: []i32 = &.{}, // mb's host room for the picks
-    row: u64 = 0, // the last row folded, then normed
+    row: u64 = 0, // the rows folded, then normed
     rown: u64 = 0,
-    logits: u64 = 0, // fp32 [vocab]: the last row's MultiMax logits
+    logits: u64 = 0, // fp32 [heads][vocab]: the last row's MultiMax logits, or a window's rows'
     tok_host: []i32 = &.{},
     cnt_host: []i32 = &.{},
     buffers: std.ArrayList(DeviceBuffer) = .empty,
@@ -143,7 +146,7 @@ pub const Model = struct {
                 },
             }
         }
-        most = @max(most, k.lane.partBytes(1, w.head));
+        for (1..m.heads() + 1) |r| most = @max(most, k.lane.partBytes(r, w.head));
         if (most > 0) m.part = try m.buf(most);
         const yarn = core.rope_yarn.yarn(c.rope.compress_theta, c.rope.factor, c.rope.original).freq;
         m.freq = try m.put(std.mem.sliceAsBytes(&yarn));
@@ -255,12 +258,17 @@ pub const Model = struct {
             for (&m.fr) |*r| r.* = .{ .g = try m.buf(rows * inter / 2 * 2), .u = try m.buf(rows * inter / 2 * 2), .a = try m.buf(rows * inter / 2 * 2) };
         }
         if (c.layers > c.moe.dense_layers) try m.moeBufs(c, rows);
-        m.row = try m.buf(hidden * 2);
-        m.rown = try m.buf(hidden * 2);
-        m.logits = try m.buf(@as(usize, c.vocab) * 4);
+        m.row = try m.buf(m.heads() * hidden * 2);
+        m.rown = try m.buf(m.heads() * hidden * 2);
+        m.logits = try m.buf(m.heads() * @as(usize, c.vocab) * 4);
         m.tok_host = try gpa.alloc(i32, rows * width);
         m.cnt_host = try gpa.alloc(i32, rows);
         return m;
+    }
+
+    /// The most rows a call takes through the head: a verify window's.
+    pub fn heads(m: *const Model) usize {
+        return @min(window_rows, m.rows);
     }
 
     /// Whether this process runs rank i's half: both without a peer.
@@ -407,12 +415,27 @@ pub const Model = struct {
         var at: usize = 0;
         while (at < ids.len) {
             const n = @min(m.rows, ids.len - at);
-            try m.chunk(st, ids[at..][0..n], n == ids.len - at);
+            try m.chunk(st, ids[at..][0..n], @intFromBool(n == ids.len - at));
             at += n;
         }
     }
 
-    fn chunk(m: *Model, st: *Stream, ids: []const u32, last: bool) !void {
+    /// A verify window's `ids` (at most `heads()`) in one call at the stream's next positions: each row's logits.
+    pub fn feedWindow(m: *Model, st: *Stream, ids: []const u32) !void {
+        if (ids.len == 0) return error.NoRows;
+        if (ids.len > m.heads()) return error.WindowRows;
+        if (st.len + ids.len > st.cap) return error.StoreFull;
+        try m.chunk(st, ids, ids.len);
+    }
+
+    /// The stream back to its first `len` positions: the next feed writes every row past them again.
+    pub fn rewind(_: *const Model, st: *Stream, len: usize) !void {
+        if (len > st.len) return error.RewindPast;
+        st.len = len;
+    }
+
+    /// A call's rows; the last `logit_rows` of them folded, normed, through the head and MultiMax (0: none).
+    fn chunk(m: *Model, st: *Stream, ids: []const u32, logit_rows: usize) !void {
         const c = &m.w.config;
         const k = m.kernels();
         const s = m.s;
@@ -516,16 +539,16 @@ pub const Model = struct {
             cur = 1 - cur;
         }
         st.len += n;
-        if (!last) return;
-        // the last row: the streams folded, normed, the head's fp32 logits, MultiMax in place
+        if (logit_rows == 0) return;
+        // the rows' streams folded, normed, the head's fp32 logits, MultiMax in place
         const eps: f32 = @floatCast(c.eps);
-        try m.k.mhc.head(s, m.res[cur] + (n - 1) * wide * 2, m.w.fold_fnw, m.fold_scale, m.w.fold_base, m.row, .{ .rows = 1 }, eps, @floatCast(c.hc.eps));
-        try m.k.norms.rms(s, m.row, .bf16, m.w.norm, m.rown, .bf16, 1, hidden, eps);
-        try m.k.lane.matmulOut(s, m.rown, hidden, 1, m.w.head, m.logits, .f32, m.part);
-        try m.k.head.apply(s, m.logits, c.vocab, head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
+        try m.k.mhc.head(s, m.res[cur] + (n - logit_rows) * wide * 2, m.w.fold_fnw, m.fold_scale, m.w.fold_base, m.row, .{ .rows = logit_rows }, eps, @floatCast(c.hc.eps));
+        try m.k.norms.rms(s, m.row, .bf16, m.w.norm, m.rown, .bf16, logit_rows, hidden, eps);
+        try m.k.lane.matmulOut(s, m.rown, hidden, logit_rows, m.w.head, m.logits, .f32, m.part);
+        try m.k.head.apply(s, m.logits, logit_rows * c.vocab, head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
     }
 
-    /// The last fed row's MultiMax logits, after the stream's work.
+    /// The last fed row's MultiMax logits (a window's: its rows'), after the stream's work.
     pub fn readLogits(m: *Model, out: []f32) !void {
         try m.s.synchronize();
         const v = DeviceBuffer{ .d = m.d, .ptr = m.logits, .len = out.len * 4, .borrowed = true };
