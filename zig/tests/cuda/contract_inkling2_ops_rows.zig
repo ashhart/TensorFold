@@ -168,6 +168,7 @@ pub const Rowdot = struct {
     dot: Dot,
     staged: bool = false,
     stage_probe: bool = false,
+    prompt_64x16: bool = false,
     pattern: stage.Pattern = .q,
     // Small gate probes pad zero rows to129 so they still exercise the production prompt dispatcher.
     tile_rows: usize = 0,
@@ -186,6 +187,14 @@ pub const Rowdot = struct {
     pub const sums = {};
 
     pub fn spec(self: *const Rowdot) c.Spec {
+        if (self.prompt_64x16) {
+            var s = stage.spec(self.pattern, self.short, false, false, dotDepth);
+            s.name = if (self.short) "control: inkling2 tf_ink2_rowdot_bf16_64x16 missing last slab" else "inkling2 tf_ink2_rowdot_bf16_64x16 exact prompt projections";
+            s.served = &.{ .{ .rows = 2, .n = 3072, .k = 2304 }, .{ .rows = 2, .n = 2304, .k = 3072 } };
+            s.replaces = "tf_ink2_rowdot_tiles_bf16_staged";
+            s.tiles = .{ .{}, .{}, .{} };
+            return s;
+        }
         if (self.staged) return stage.spec(self.pattern, self.short, self.offset, self.stage_probe, dotDepth);
         return dotSpec(self.dot, self.tiles, self.short, self.offset);
     }
@@ -207,10 +216,11 @@ pub const Rowdot = struct {
 
     /// Values in [-1, 1); stress: integers in [8, 16], each row's second half its first's mirror one step on.
     pub fn prepare(self: *Rowdot, a: std.mem.Allocator, rig: *rig_.Rig, shape: c.Shape, fill: g.Fill, rng: std.Random) !bool {
+        if (self.prompt_64x16 and (self.kern.prompt_64x16 == null or shape.rows > 2048 or !((shape.n == 3072 and shape.k == 2304) or (shape.n == 2304 and shape.k == 3072)))) return false;
         if (shape.rows == 0 or shape.n == 0 or (shape.k % 128 != 0 and self.dot != .proj and !self.staged)) return false;
         self.free(a);
         self.shape = shape;
-        self.tile_rows = if (self.staged and (fill != .random or self.stage_probe) and shape.k % 128 == 0 and shape.n >= 32 and !self.offset) @max(shape.rows, 129) else shape.rows;
+        self.tile_rows = if (self.prompt_64x16) 2048 else if (self.staged and (fill != .random or self.stage_probe) and shape.k % 128 == 0 and shape.n >= 32 and !self.offset) @max(shape.rows, 129) else shape.rows;
         const K = shape.k;
         const wl: f32 = if (self.dot == .router) 0.1 else 1;
         self.x = try ref.bfs(a, rng, shape.rows * K, -1, 1);
@@ -244,8 +254,10 @@ pub const Rowdot = struct {
             self.dev[0] = try ref.input(rig, padded);
         }
         if (self.short and self.tiles) { // a skipped last step: C stays K, so the strides are unchanged
-            const z = try a.dupe(u16, self.x);
+            const z = try a.alloc(u16, self.tile_rows * K);
             defer a.free(z);
+            @memcpy(z[0..self.x.len], self.x);
+            @memset(z[self.x.len..], 0);
             for (0..shape.rows) |r| @memset(z[r * K + K - 128 ..][0..128], 0);
             self.planted = try self.upload(a, rig, z);
         }
@@ -288,7 +300,7 @@ pub const Rowdot = struct {
             var a: cuda.Args = .{};
             for ([_]u64{ self.dev[0], self.dev[1], self.base }) |v| a.add(v);
             for ([_]usize{ self.tile_rows, self.shape.n, self.shape.k, @intFromBool(sigmoidOf(self.dot)) }) |v| a.add(@as(i32, @intCast(v)));
-            try cuda.launch.launch(self.kern.rowdot_tiles_bf16_reference, .{ .grid = .{ .x = @intCast((self.tile_rows + 31) / 32), .y = @intCast((self.shape.n + 15) / 16) }, .block = .{ .x = 256 } }, rig.s, &a);
+            try cuda.launch.launch(if (self.prompt_64x16) self.kern.rowdot_tiles_bf16 else self.kern.rowdot_tiles_bf16_reference, .{ .grid = .{ .x = @intCast((self.tile_rows + 31) / 32), .y = @intCast((self.shape.n + 15) / 16) }, .block = .{ .x = 256 } }, rig.s, &a);
         } else try self.plain(rig.s, self.base, self.shape.k);
         return rig.bytes(self.base, self.outBytes());
     }

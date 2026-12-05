@@ -77,6 +77,64 @@ TF_INK2_ROWDOT_TILES(tf_ink2_rowdot_tiles_bf16, uint16_t, ink2r::tobf)
 
 #include "rowdot_stage.cuh"
 
+// Overlap the next tile load while each lane accumulates columns 32 apart in native order.
+extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot_bf16_64x16(
+    const uint16_t* __restrict__ x, const uint16_t* __restrict__ weights,
+    uint16_t* __restrict__ out, int rows, int outs, int cols, int act) {
+    constexpr int R = 64, J = 16, K = 64, A = 8;
+    __shared__ __align__(16) uint16_t tiles[2][R + J][K];
+    const int rx = blockIdx.x * R, jx = blockIdx.y * J;
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+    float sum[A][J] = {};
+    auto stage = [&](int slot, int col) {
+        for (int e = threadIdx.x; e < (R + J) * K / 8; e += 256) {
+            const int r = e / (K / 8), off = e % (K / 8) * 8;
+            const uint16_t* src = r < R ? x + size_t(rx + r) * cols + col + off
+                                         : weights + size_t(jx + r - R) * cols + col + off;
+#if __CUDA_ARCH__ >= 800
+            const unsigned addr = static_cast<unsigned>(__cvta_generic_to_shared(&tiles[slot][r][off]));
+            asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(addr), "l"(src) : "memory");
+#else
+            *reinterpret_cast<uint4*>(&tiles[slot][r][off]) = *reinterpret_cast<const uint4*>(src);
+#endif
+        }
+#if __CUDA_ARCH__ >= 800
+        asm volatile("cp.async.commit_group;" ::: "memory");
+#endif
+    };
+    stage(0, 0);
+    for (int col = 0; col < cols; col += K) {
+        const int slot = (col / K) & 1;
+#if __CUDA_ARCH__ >= 800
+        asm volatile("cp.async.wait_group 0;" ::: "memory");
+#endif
+        __syncthreads();
+        if (col + K < cols) stage(slot ^ 1, col + K);
+#pragma unroll
+        for (int off = 0; off < K; off += 32) {
+            float av[A], bv[J];
+#pragma unroll
+            for (int r = 0; r < A; ++r) av[r] = ink2r::bf(tiles[slot][warp * A + r][off + lane]);
+#pragma unroll
+            for (int j = 0; j < J; ++j) bv[j] = ink2r::bf(tiles[slot][R + j][off + lane]);
+#pragma unroll
+            for (int r = 0; r < A; ++r)
+#pragma unroll
+                for (int j = 0; j < J; ++j) sum[r][j] = __fmaf_rn(av[r], bv[j], sum[r][j]);
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < A; ++r)
+#pragma unroll
+        for (int j = 0; j < J; ++j) {
+            float v = sum[r][j];
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+            if (lane == 0) out[size_t(rx + warp * A + r) * outs + jx + j] = ink2r::tobf(v);
+        }
+}
+
+
 // Fetch the next encoded K128 tile before computing the current tile; keep the baseline arithmetic.
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot_tiles_bf16_staged(
     const uint16_t* __restrict__ x, const uint16_t* __restrict__ W,
