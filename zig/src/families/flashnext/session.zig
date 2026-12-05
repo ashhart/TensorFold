@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const fz = @import("replay.zig");
 const Engine = @import("engine.zig").Engine;
 const Buf = fz.Buf;
+const shape_mod = @import("flashnext_memory").shape;
 
 pub const Session = struct {
     follow: ?mtl.ResidencySet.Follow = null,
@@ -295,14 +296,31 @@ pub const Session = struct {
         std.mem.copyForwards(u8, dst.b.contents()[dst.off..][0..n], src.b.contents()[src.off..][0..n]);
     }
 
-    pub fn bytes(capacity: usize) u64 {
-        return 36 * (fz.CS_ROW + fz.SO_ROW) + 13 * (capacity * 2304 + (capacity + 3) / 4 * 256) +
-            overhead(capacity);
+    pub fn bytesFor(s: shape_mod.Shape, has_mtp: bool, capacity: usize) u64 {
+        const attn: u64 = s.attentionLayerCount(has_mtp);
+        const lin: u64 = s.linearLayers();
+        const kv_row: u64 = s.kvLayerBytesPerToken();
+        const pool_block: u64 = s.pooledBytesPerBlock();
+        const cap: u64 = capacity;
+        return lin * (s.csRowBytes() + s.soRowBytes()) +
+            attn * (cap * kv_row + (cap + 3) / 4 * pool_block) +
+            overheadFor(s, has_mtp, capacity);
     }
 
     /// Metadata and selectors are owned even when the original engine supplies this slot's caches.
+    pub fn overheadFor(s: shape_mod.Shape, has_mtp: bool, capacity: usize) u64 {
+        const catch_n: u64 = s.attentionLayerCount(has_mtp);
+        const cap: u64 = capacity;
+        const blocks: u64 = cap / 4 + 1; // blockCount in u64
+        return catch_n * (fz.MAXR * ((cap + 3) / 4) * 4 + fz.MAXR * fz.KW * 4 + 4096) +
+            fz.MAXR * 17 * 64 + 64 + @max(blocks * 3 * 4, 64) + (2 << 20);
+    }
+
+    pub fn bytes(capacity: usize) u64 {
+        return bytesFor(shape_mod.flashnext_125b, true, capacity);
+    }
+
     pub fn overhead(capacity: usize) u64 {
-        return fz.CATCH * (fz.MAXR * ((capacity + 3) / 4) * 4 + fz.MAXR * fz.KW * 4 + 4096) +
-            fz.MAXR * 17 * 64 + 64 + @max(blockCount(capacity) * 3 * 4, 64) + (2 << 20);
+        return overheadFor(shape_mod.flashnext_125b, true, capacity);
     }
 };
