@@ -34,7 +34,12 @@ const Drafter = struct {
     depth: u32,
     tap: u32,
     pattern: u32,
-    end: u64 = 0,
+    shared_heads: bool = true,
+    core: ?*const L.Engine = null,
+    lone_holds: usize = 0, // drafts asked for in rounds of one live stream
+    shared_holds: usize = 0, // and in rounds of more
+    streams: [4]?*L.Stream = @splat(null),
+    ends: [4]u64 = @splat(0),
     absorbed: usize = 0,
     held: [16]u32 = undefined,
     count: u32 = 0,
@@ -45,17 +50,25 @@ const Drafter = struct {
         return @as(*const [1]u32, &of(p).tap);
     }
     fn facts(p: *anyopaque) L.drafter.Facts {
-        return .{ .depth = of(p).depth, .step_ms = 0.01, .plain_guard = false };
+        return .{ .depth = of(p).depth, .step_ms = 0.01, .plain_guard = false, .shared_heads = of(p).shared_heads };
     }
-    fn open(p: *anyopaque, _: *L.Stream) !void {
-        of(p).end = 0;
+    fn end(d: *Drafter, s: *L.Stream) !*u64 {
+        for (&d.streams, &d.ends) |*k, *e| {
+            if (k.* == null) k.* = s;
+            if (k.* == s) return e;
+        }
+        return error.TooManyStreams;
+    }
+    fn open(p: *anyopaque, s: *L.Stream) !void {
+        (try of(p).end(s)).* = 0;
     }
     fn absorb(p: *anyopaque, items: []const L.drafter.Absorb) !void {
         const d = of(p);
         for (items) |item| {
-            try t.expect(item.start <= d.end);
+            const e = try d.end(item.stream);
+            try t.expect(item.start <= e.*);
             try t.expectEqual(@as(usize, item.features.rows), item.follow.len);
-            d.end = item.start + item.features.rows;
+            e.* = item.start + item.features.rows;
             d.absorbed += item.features.rows;
         }
     }
@@ -63,6 +76,9 @@ const Drafter = struct {
         const d = of(p);
         for (items) |item| {
             d.count = item.depth;
+            if (item.depth > 0) {
+                if (d.core.?.alone) d.lone_holds += 1 else d.shared_holds += 1;
+            }
             // Draft j guesses the target's pick at the j-th position after the pending token's.
             for (0..item.depth) |j| {
                 const right = (d.pattern >> @intCast((item.position + j) % 31)) & 1 == 1;
@@ -82,6 +98,16 @@ const Drafter = struct {
 };
 
 fn reply(drafts: bool, depth: u32, pattern: u32) ![]u32 {
+    var holds: Holds = .{};
+    const out = try replies(1, drafts, depth, pattern, true, &holds);
+    defer a.free(out);
+    return out[0];
+}
+
+const Holds = struct { lone: usize = 0, shared: usize = 0 };
+
+/// `streams` replies to one prompt decoded together; `shared_heads` false is the Qwen4 MTP head's default.
+fn replies(streams: usize, drafts: bool, depth: u32, pattern: u32, shared_heads: bool, holds: *Holds) ![][]u32 {
     var mem: std.heap.ArenaAllocator = .init(a);
     defer mem.deinit();
     const m = mem.allocator();
@@ -95,12 +121,12 @@ fn reply(drafts: bool, depth: u32, pattern: u32) ![]u32 {
     try @import("reader_fixture.zig").write(tmp, m, &c, false);
     const path = try std.fmt.allocPrint(m, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     var b: support.B = .{};
-    const e = try E.open(a, t.io, path, &b, .{ .capacity = 64, .window = 8, .streams = 1, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
+    const e = try E.open(a, t.io, path, &b, .{ .capacity = 64, .window = 8, .streams = streams, .budget = std.math.maxInt(u64) }, &p, support.Loader{});
     defer e.close() catch unreachable;
     var d: D = .{};
     var adapter = try A.init(a, e, &d);
     defer adapter.deinitDrained();
-    var drafter: Drafter = .{ .depth = depth, .tap = adapter.finalTap(), .pattern = pattern };
+    var drafter: Drafter = .{ .depth = depth, .tap = adapter.finalTap(), .pattern = pattern, .shared_heads = shared_heads };
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), .{ .ptr = &drafter, .vtable = &Drafter.vtable });
     defer wrap.deinit();
     var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
@@ -109,19 +135,27 @@ fn reply(drafts: bool, depth: u32, pattern: u32) ![]u32 {
     var clock: L.backend.WallClock = .{ .io = t.io };
     var core = L.Engine.init(a, &config, wrap.backend(), clock.clock());
     defer core.deinit();
-    var s = try L.Stream.init(a, .{ .id = "s", .prompt = &.{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 }, .max_new = 24, .drafts = drafts });
-    defer s.deinit(a);
-    try core.addStream(&s);
+    drafter.core = &core;
+    const ss = try m.alloc(L.Stream, streams);
+    for (ss, 0..) |*s, i| s.* = try L.Stream.init(a, .{ .id = "abcd"[i..][0..1], .prompt = &.{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 }, .max_new = 24, .drafts = drafts });
+    defer for (ss) |*s| s.deinit(a);
+    for (ss) |*s| try core.addStream(s);
     var steps: usize = 0;
     while (core.activeCount() > 0) : (steps += 1) {
-        try t.expect(steps < 64);
+        try t.expect(steps < 64 * streams);
         try core.step();
     }
-    if (drafts) {
-        try t.expect(drafter.absorbed >= s.prompt_len - 1);
-        try t.expect(s.drafted > 0);
-    }
-    return a.dupe(u32, s.emitted());
+    if (drafts) try t.expect(drafter.absorbed >= ss[0].prompt_len - 1);
+    if (drafts and streams == 1) try t.expect(ss[0].drafted > 0);
+    holds.* = .{ .lone = drafter.lone_holds, .shared = drafter.shared_holds };
+    const out = try a.alloc([]u32, streams);
+    for (out, ss) |*o, *s| o.* = try a.dupe(u32, s.emitted());
+    return out;
+}
+
+fn free(out: [][]u32) void {
+    for (out) |o| a.free(o);
+    a.free(out);
 }
 
 test "Qwen4 drafted lanes: a drafter's replies equal plain ones at every depth and acceptance pattern" {
@@ -133,4 +167,29 @@ test "Qwen4 drafted lanes: a drafter's replies equal plain ones at every depth a
         defer a.free(drafted);
         try t.expectEqualSlices(u32, plain, drafted);
     };
+}
+
+test "Qwen4 drafted lanes: by default a round of two or four live streams asks for no drafts, one stream does" {
+    const plain = try reply(false, 1, 0);
+    defer a.free(plain);
+    for ([_]usize{ 1, 2, 4 }) |streams| for ([_]u32{ 0x7fffffff, 0x12345678 }) |pattern| {
+        var holds: Holds = .{};
+        const out = try replies(streams, true, 4, pattern, false, &holds);
+        defer free(out);
+        for (out) |o| try t.expectEqualSlices(u32, plain, o);
+        try t.expectEqual(@as(usize, 0), holds.shared);
+        if (streams == 1) try t.expect(holds.lone > 0);
+    };
+}
+
+test "Qwen4 drafted lanes: an explicit depth drafts at four live streams, replies unchanged" {
+    const plain = try reply(false, 1, 0);
+    defer a.free(plain);
+    for ([_]u32{ 0x7fffffff, 0x12345678 }) |pattern| {
+        var holds: Holds = .{};
+        const out = try replies(4, true, 4, pattern, true, &holds);
+        defer free(out);
+        for (out) |o| try t.expectEqualSlices(u32, plain, o);
+        try t.expect(holds.shared > 0);
+    }
 }
