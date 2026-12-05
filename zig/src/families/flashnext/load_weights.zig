@@ -1,6 +1,7 @@
 //! Metadata-only upper bounds for transformed packs and their overlapping host construction storage.
 const std = @import("std");
 const tfq3_files = @import("tfq3_files.zig");
+const shape_mod = @import("shape.zig");
 const add = std.math.add;
 const mul = std.math.mul;
 pub const conversion_scratch_copies = 2;
@@ -15,6 +16,9 @@ pub const Inventory = struct {
     routed: u64 = 0,
     ple: u64 = 0,
     expert_parts: [9]u64 = @splat(0),
+    experts: u64 = 512,
+    shape: shape_mod.Shape = shape_mod.flashnext_125b,
+    has_mtp: bool = true,
 
     /// Source pages, one retained output phase and operation-local fusion/regroup/gather/tile storage.
     pub fn building(p: Inventory) !u64 {
@@ -36,9 +40,9 @@ pub const Inventory = struct {
             if (rawTensor(name)) {
                 p.raw = try add(u64, p.raw, bytes);
                 if (expertPart(name)) |part| {
-                    if (bytes == 0 or bytes % 512 != 0) return error.BadExpertTensor;
+                    if (p.experts == 0 or bytes == 0 or bytes % p.experts != 0) return error.BadExpertTensor;
                     p.routed = try add(u64, p.routed, bytes);
-                    p.expert_parts[part] = @max(p.expert_parts[part], bytes / 512);
+                    p.expert_parts[part] = @max(p.expert_parts[part], bytes / p.experts);
                 }
                 if (std.mem.indexOf(u8, name, ".ngram_embedding.") != null)
                     p.ple = try add(u64, p.ple, bytes);
@@ -111,7 +115,9 @@ pub fn read(comptime Checkpoint: type, comptime Mlx: type, a: std.mem.Allocator,
         return error.MissingAffineConfig;
     };
     const widths = (try Mlx.detect(alloc, .{ .root = root, .quantization = quant })) orelse return error.UnsupportedQuantization;
-    var out: Inventory = .{};
+    const detected = shape_mod.fromTextJson(text) catch null;
+    const experts: u64 = if (text.get("num_experts")) |v| if (v == .integer and v.integer > 0) @intCast(v.integer) else 512 else 512;
+    var out: Inventory = .{ .experts = experts, .shape = detected orelse shape_mod.flashnext_125b, .has_mtp = detected == null or detected.?.id == .flashnext_125b };
     for ([_][]const u8{ "language_model.", "mtp." }) |prefix| {
         var ck = try Checkpoint.openModelPrefix(a, io, dir, prefix);
         defer ck.close();
@@ -122,6 +128,7 @@ pub fn read(comptime Checkpoint: type, comptime Mlx: type, a: std.mem.Allocator,
             while (it.next()) |item| {
                 if ((try seen.getOrPut(a, item.key_ptr.*)).found_existing) return error.DuplicateTensor;
                 const name = item.key_ptr.*;
+                if (std.mem.startsWith(u8, name, "language_model.mtp.") or std.mem.startsWith(u8, name, "mtp.")) out.has_mtp = true;
                 const stem = for ([_][]const u8{ ".weight", ".scales", ".biases" }) |suffix| {
                     if (std.mem.endsWith(u8, name, suffix)) break name[0 .. name.len - suffix.len];
                 } else name;
@@ -170,4 +177,13 @@ test "Flash Next memory: declared code widths and groups price each transformed 
         try scale.includeWidth("language_model.model.layers.0.self_attn.q_proj.scales", Entry{ .dtype = .bf16, .end = 20 }, .{ .bits = 4, .group = group });
         try std.testing.expectEqual(bytes, scale.decode);
     }
+}
+
+test "Flash Next memory: 256-expert inventory divides routed parts by 256 instead of 512" {
+    const Entry = struct { dtype: enum { u32, bf16, f32 }, begin: usize = 0, end: usize };
+    var p: Inventory = .{ .experts = 256, .shape = @import("shape.zig").qwen4_35b, .has_mtp = false };
+    try p.includeWidth("language_model.model.layers.0.mlp.switch_mlp.gate_proj.weight", Entry{ .dtype = .u32, .end = 256 * 1024 }, .{ .bits = 8, .group = 64 });
+    try std.testing.expectEqual(@as(u64, 256 * 1024), p.routed);
+    try std.testing.expectEqual(@as(u64, 1024), p.expert_parts[0]);
+    try std.testing.expectError(error.BadExpertTensor, p.includeWidth("language_model.model.layers.0.mlp.switch_mlp.up_proj.weight", Entry{ .dtype = .u32, .end = 255 }, .{ .bits = 8, .group = 64 }));
 }

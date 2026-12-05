@@ -68,3 +68,35 @@ test "plain sharing: Nemotron without a head shares streams without widening its
     try std.testing.expectEqual(@as(u32, 0), config.most_drafts);
     try std.testing.expect(!config.family_mtp);
 }
+
+test "openFlashNext refuses unsupported 35B options and over-trained context before weight load" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_config.json", a, .limited(1 << 24));
+    defer a.free(cfg_bytes);
+    const idx_bytes = try std.Io.Dir.cwd().readFileAlloc(io, "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_index.json", a, .limited(1 << 24));
+    defer a.free(idx_bytes);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = cfg_bytes });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx_bytes });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const cases = [_]@import("engine_api").Open{
+        .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{} },
+        .{ .dir = dir, .model_type = "qwen4_exp", .speed_up = "peer.json" },
+        .{ .dir = dir, .model_type = "qwen4_exp", .learn = "learn-dir" },
+        .{ .dir = dir, .model_type = "qwen4_exp", .learn_conversations = true },
+        .{ .dir = dir, .model_type = "qwen4_exp", .mtp_drafts = 2 },
+        .{ .dir = dir, .model_type = "qwen4_exp", .mtp_confidence = 0.5 },
+        .{ .dir = dir, .model_type = "qwen4_exp", .context = 1_048_577 },
+    };
+    for (cases) |opts| {
+        var why: []const u8 = "";
+        const opened = try openFlashNext(arena.allocator(), a, io, opts, &why);
+        try std.testing.expect(opened == null);
+        try std.testing.expect(why.len > 0);
+    }
+}

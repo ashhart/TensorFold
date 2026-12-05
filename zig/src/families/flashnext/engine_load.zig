@@ -53,8 +53,9 @@ fn refuseTfq3SsdExperts(io: Io, model_dir: []const u8, ssd_experts: ?u64) !void 
 
 pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_dir: ?[]const u8, speed_up: ?[]const u8, window: fz.WindowSettings) !*Engine {
     try @import("env_validate.zig").startup();
-    try window.validate(speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null);
-    try load_admission.check(gpa, io, model_dir);
+    const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);
+    const paired = speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null;
+    try fz.window_config.validateForShape(admitted.shape, window, paired);
     try refuseTfq3SsdExperts(io, model_dir, window.ssd_experts);
     var selected = window;
     try @import("readout_fused.zig").refuse("Metal", @import("readout_fused.zig").requested());
@@ -63,12 +64,11 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const weights = try memory.weightBytes(@import("core").checkpoint_host, gpa, io, model_dir);
     var inventory = try memory.weights_plan.read(@import("core").checkpoint_host.Checkpoint, @import("core").quant.mlx, gpa, io, model_dir);
     const source_inventory = inventory;
-    var placement = try @import("fsr_layout.zig").of(inventory, selected);
+    var placement = try @import("fsr_layout.zig").ofForShape(admitted.shape, admitted.has_mtp, inventory, selected);
     inventory.raw = placement.raw;
     const home = if (platform.c.getenv("HOME")) |v| std.mem.span(v) else "";
-    const route = try @import("pack_route.zig").plan(gpa, io, model_dir, dump_dir, home);
+    const route = try @import("pack_route.zig").planFor(gpa, io, model_dir, dump_dir, home, admitted.has_mtp);
     defer route.deinit(gpa);
-    const paired = speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null;
     var requested = try std.math.add(u64, try std.math.add(u64, selected.startup_extra, placement.extra), if (paired) fz.Tp2.startupBytes() else 0);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -76,29 +76,29 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     errdefer device.deinit();
     const existing = device.allocated();
     var base_extra = try std.math.add(u64, requested, existing);
-    var plain = try memory.budgetLiveFor(weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
+    var plain = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
     const ram = std.process.totalSystemMemory() catch null;
     const limit_text: ?[]const u8 = if (platform.c.getenv("FLASHNEXT_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const cache = @import("rotary_cache.zig");
     var pool_fitted = false;
     const limit = try memory.ceiling(ram, device.maxWorkingSet(), limit_text);
     if (plain.forPhase(route.needs_build) > limit and selected.ssd_experts != null and !paired) {
-        const fitted = try @import("fsr_layout.zig").fit(source_inventory, selected, .{ .limit = limit, .existing = existing, .extra = selected.startup_extra, .needs_build = route.needs_build, .paired = paired, .rotary_growth = if (device.tensorUnits()) cache.growth else 0 });
+        const fitted = try @import("fsr_layout.zig").fitForShape(admitted.shape, admitted.has_mtp, source_inventory, selected, .{ .limit = limit, .existing = existing, .extra = selected.startup_extra, .needs_build = route.needs_build, .paired = paired, .rotary_growth = if (device.tensorUnits()) cache.growth else 0 });
         if (fitted.ssd_experts != selected.ssd_experts) {
             std.log.info("flash next: requested SSD expert maximum {d} bytes exceeds the load ceiling; using {d} bytes", .{ selected.ssd_experts.?, fitted.ssd_experts.? });
             selected = fitted;
             pool_fitted = true;
-            placement = try @import("fsr_layout.zig").of(source_inventory, selected);
+            placement = try @import("fsr_layout.zig").ofForShape(admitted.shape, admitted.has_mtp, source_inventory, selected);
             inventory.raw = placement.raw;
             requested = try std.math.add(u64, try std.math.add(u64, selected.startup_extra, placement.extra), if (paired) fz.Tp2.startupBytes() else 0);
             base_extra = try std.math.add(u64, requested, existing);
-            plain = try memory.budgetLiveFor(weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
+            plain = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, base_extra, existing, selected.sibling(paired));
         }
     }
     const rotary_enabled = cache.fits(device.tensorUnits(), plain.steady, limit) and plain.forPhase(route.needs_build) <= limit;
     if (pool_fitted and device.tensorUnits() and !rotary_enabled) std.log.warn("flash next: minimum SSD pool leaves no rotary-cache room; learned states use the scalar rotary identity", .{});
     const extra = try std.math.add(u64, base_extra, if (rotary_enabled) cache.growth else 0);
-    const startup = try memory.budgetLiveFor(weights, selected.capacity, inventory, extra, existing, selected.sibling(paired));
+    const startup = try memory.budgetLiveForShape(admitted.shape, admitted.has_mtp, weights, selected.capacity, inventory, extra, existing, selected.sibling(paired));
     const load_limit = memory.admitBudget(limit, startup, route.needs_build) catch |err| {
         if (err == error.FlashNextMemoryShortfall) {
             const need = startup.forPhase(route.needs_build);
@@ -110,7 +110,7 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     if (placement.pool) |p| std.log.info("flash next FSR plan: {d} expert slots, {d} stored bytes/slot, {d} pool bytes, {d} metadata bytes, {d} unused tail bytes; steady {d} bytes, ceiling {d}; uncached pread", .{ p.slots, p.stride, p.slabs, p.metadata + placement.extra, p.unused, startup.steady, load_limit });
     if (selected.ple_on_ssd) std.log.info("flash next FSR plan: PLE rows on SSD, bounded staging charge {d} bytes; uncached pread", .{placement.ple.?});
     // Pack construction has no engine buffers or numerical pipelines live beside its host work.
-    const built_dir = if (route.needs_build) try pack_cache.ensure(gpa, io, model_dir, route.root.?, route.identity, PackBuilder{}) else null;
+    const built_dir = if (route.needs_build) try pack_cache.ensure(gpa, io, model_dir, route.root.?, route.identity, PackBuilder{ .has_mtp = admitted.has_mtp }) else null;
     defer if (built_dir) |dir| gpa.free(dir);
     const pack_dir = route.dir orelse built_dir.?;
     const e = try gpa.create(Engine); // undefined memory: the literal below applies every declared default
@@ -139,7 +139,7 @@ pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_di
     const arena = e.arena_state.allocator();
 
     const r = try arena.create(Run);
-    r.* = .{ .arena = arena, .device = device, .queue = try device.queue(), .window = selected, .load_limit = load_limit, .rotary_enabled = rotary_enabled };
+    r.* = .{ .arena = arena, .device = device, .queue = try device.queue(), .window = selected, .load_limit = load_limit, .rotary_enabled = rotary_enabled, .shape = admitted.shape, .has_mtp = admitted.has_mtp };
     return @import("load_prefix.zig").build(*Engine, r, Construction{
         .e = e,
         .io = io,
@@ -173,7 +173,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     r.sel = try Select.init(r, MAXR);
     if (r.tp == null and !std.mem.eql(u8, std.mem.span(platform.c.getenv("FZ_ATTN2") orelse @as([*:0]const u8, "on")), "off")) { // two heads a threadgroup, checked
         r.attn2 = try @import("attn2.zig").init(r, "q4_attn_parts#[24, 256]");
-        r.attn2_mtp = try @import("attn2.zig").init(r, "mtp:q4_attn_parts#[24, 256]");
+        if (r.has_mtp) r.attn2_mtp = try @import("attn2.zig").init(r, "mtp:q4_attn_parts#[24, 256]");
     }
     r.lane_new = platform.c.getenv("FZ_LANE") != null; // core lane and fz_gdn on the target (the recorded bits)
     if (platform.c.getenv("FZ_GDN")) |v| {
@@ -236,14 +236,18 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         ple_values = try config.pleRef(&cfg);
         attention_scale = 1.0 / std.math.sqrt(@as(f64, @floatFromInt(cfg.head_dim)));
     }
+    const s = r.shape;
+    const d = s.hidden;
+    const wide = s.wide();
+    const vocab = s.vocab;
     const m = try arena.create(Model);
-    m.* = .{ .r = r, .cap = r.window.capacity, .layers = undefined, .mix = undefined, .head = undefined, .embed = undefined, .ple = undefined, .t = undefined };
+    m.* = .{ .r = r, .cap = r.window.capacity, .has_mtp = r.has_mtp, .layers = undefined, .mix = undefined, .head = undefined, .embed = undefined, .ple = undefined, .t = undefined };
     r.sb_index = try platform.environment.read(bool, "TF_FLASHNEXT_SCALE_INDEX", true) and r.fsr == null;
     // a stray pw_v3_tables.bin beside a checkpoint with no TFQ3 shards is neither mapped nor read
-    r.tfq3_tables = if (tfq3.files.hasRecords(io, model_dir, LAYERS)) try tfq3.loadV3Tables(arena, device, &r.held, &r.tfq3_maps, &r.loaded, model_dir) else null;
+    r.tfq3_tables = if (tfq3.files.hasRecords(io, model_dir, s.layers)) try tfq3.loadV3Tables(arena, device, &r.held, &r.tfq3_maps, &r.loaded, model_dir) else null;
     var any_tfq3 = false;
-    for (0..LAYERS) |i| {
-        const linear = i % 4 != 3;
+    for (0..s.layers) |i| {
+        const linear = s.isLinearLayer(i);
         var L: Layer = .{ .ahc = try hcOf(r, "L{d}.ahc", .{i}), .mhc = try hcOf(r, "L{d}.mhc", .{i}), .linear = linear, .proj = undefined, .out = undefined, .router = try r.loadf("L{d}.moe.router", .{i}), .ex = undefined };
         if (linear) {
             L.proj = try laneOf(r, "L{d}.gdn.in", .{i});
@@ -258,11 +262,11 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
             L.qn = try r.loadf("L{d}.att.qn", .{i});
             L.kn = try r.loadf("L{d}.att.kn", .{i});
             L.iqn = try r.loadf("L{d}.att.iqn", .{i});
-            L.keys = .{ .b = try r.buffer(2 * r.window.capacity * 256 * 2) };
-            L.vals = .{ .b = try r.buffer(2 * r.window.capacity * 256 * 2) };
-            L.raw = .{ .b = try r.buffer(r.window.capacity * 128 * 2) };
+            L.keys = .{ .b = try r.buffer(s.kv_heads * r.window.capacity * s.head_dim * 2) };
+            L.vals = .{ .b = try r.buffer(s.kv_heads * r.window.capacity * s.head_dim * 2) };
+            L.raw = .{ .b = try r.buffer(r.window.capacity * s.index_kv_heads * s.index_dim * 2) };
             L.pool = try r.loadf("L{d}.att.pool", .{i});
-            L.pooled = .{ .b = try r.buffer(r.window.capacity / 4 * 128 * 2) };
+            L.pooled = .{ .b = try r.buffer(r.window.capacity / 4 * s.index_kv_heads * s.index_dim * 2) };
         }
         if (tfq3.files.hasLayer(io, model_dir, i)) {
             L.tfq3 = try tfq3.loadLayer(arena, device, &r.held, &r.tfq3_maps, &r.loaded, model_dir, i, r.tfq3_tables);
@@ -293,7 +297,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         .conv = try r.load("ple.conv"),
         .starts = try r.load("ple.starts"),
         .tables = undefined,
-        .cin = .{ .b = try r.buffer((PLE_TAIL + MAXR) * WIDE * 2) },
+        .cin = .{ .b = try r.buffer((PLE_TAIL + MAXR) * wide * 2) },
         .hist = undefined,
         .eos = ple_values.eos,
         .mult = undefined,
@@ -322,32 +326,32 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         }
     };
     m.t = .{
-        .h = .{ try B.of(r, MAXR * WIDE * 2), try B.of(r, MAXR * WIDE * 2) },
-        .ssp = try B.of(r, MAXR * 10 * 4 * 4),
-        .part = try B.of(r, 10 * MAXR * 324 * 4),
-        .mixed = try B.of(r, MAXR * D * 2),
-        .inj_a = try B.of(r, MAXR * 4 * 2),
-        .inj_m = try B.of(r, MAXR * 4 * 2),
+        .h = .{ try B.of(r, MAXR * wide * 2), try B.of(r, MAXR * wide * 2) },
+        .ssp = try B.of(r, MAXR * s.sspTiles() * s.hc_count * 4),
+        .part = try B.of(r, (wide / 1024) * MAXR * s.hcDownWidth() * 4),
+        .mixed = try B.of(r, MAXR * d * 2),
+        .inj_a = try B.of(r, MAXR * s.hc_count * 2),
+        .inj_m = try B.of(r, MAXR * s.hc_count * 2),
         .xs = try B.of(r, 192 * 16 * 4),
-        .p = try B.of(r, MAXR * 16480 * 2),
-        .gout = try B.of(r, MAXR * 6144 * 2),
-        .branch = try B.of(r, MAXR * D * 2),
-        .lg = try B.of(r, MAXR * 513 * 4),
-        .act = try B.of(r, MAXR * 11 * 640 * 2),
-        .pick = try B.of(r, MAXR * 10 * 4),
-        .wts = try B.of(r, MAXR * 10 * 4),
-        .ydown = try B.of(r, MAXR * 11 * D * 2),
-        .q = try B.of(r, MAXR * 24 * 256 * 2),
-        .kout = try B.of(r, MAXR * 2 * 256 * 2),
-        .iq = try B.of(r, MAXR * 4 * 128 * 2),
-        .po = try B.of(r, MAXR * 24 * 16 * 256 * 4),
-        .pm = try B.of(r, MAXR * 24 * 16 * 2 * 4),
-        .aout = try B.of(r, MAXR * 6144 * 2),
-        .emb = try B.of(r, MAXR * D * 2),
-        .kvp = try B.of(r, MAXR * (WIDE + D) * 2),
-        .gated = try B.of(r, MAXR * WIDE * 2),
-        .hout = try B.of(r, MAXR * WIDE * 2),
-        .logits = try B.of(r, MAXR * VOCAB * 2),
+        .p = try B.of(r, MAXR * @max(s.gdnProjWidth(), s.attnProjWidth()) * 2),
+        .gout = try B.of(r, MAXR * s.valueWidth() * 2),
+        .branch = try B.of(r, MAXR * d * 2),
+        .lg = try B.of(r, MAXR * s.routerRows() * 4),
+        .act = try B.of(r, MAXR * s.expertSlots() * s.expert_width * 2),
+        .pick = try B.of(r, MAXR * s.topk * 4),
+        .wts = try B.of(r, MAXR * s.topk * 4),
+        .ydown = try B.of(r, MAXR * s.expertSlots() * d * 2),
+        .q = try B.of(r, MAXR * s.heads * s.head_dim * 2),
+        .kout = try B.of(r, MAXR * s.kv_heads * s.head_dim * 2),
+        .iq = try B.of(r, MAXR * s.index_heads * s.index_dim * 2),
+        .po = try B.of(r, MAXR * s.heads * 16 * s.head_dim * 4),
+        .pm = try B.of(r, MAXR * s.heads * 16 * 2 * 4),
+        .aout = try B.of(r, MAXR * s.attnWidth() * 2),
+        .emb = try B.of(r, MAXR * d * 2),
+        .kvp = try B.of(r, MAXR * s.pleKvpWidth() * 2),
+        .gated = try B.of(r, MAXR * wide * 2),
+        .hout = try B.of(r, MAXR * wide * 2),
+        .logits = try B.of(r, MAXR * vocab * 2),
         .picks = try B.of(r, MAXR * 4),
         .rows = try i32Buf(r, &.{1}),
         .mdims = try i32Buf(r, &.{ 1, 16, 0, 0, 0, 0, 0, 0 }),
@@ -362,9 +366,9 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         .ple_ids = try i32Buf(r, &(@as([16 * MAXR]i32, @splat(0)))),
         .ple_meta = try B.of(r, 39 * 8),
         .kvmeta = try i32Buf(r, &.{ 0, @intCast(r.window.capacity), 1 }),
-        .vocab = try i32Buf(r, &.{VOCAB}),
+        .vocab = try i32Buf(r, &.{@intCast(vocab)}),
     };
-    {
+    if (m.has_mtp) {
         const ids_all = try fz.draftCount((try r.entry("mtp.draft_ids")).len);
         const keep = if (platform.c.getenv("FZ_DRAFT_N")) |v| try std.fmt.parseInt(usize, std.mem.span(v), 10) else ids_all; // dev
         const ids_n = @max(64, @min(ids_all, keep) / 64 * 64); // FZ_DRAFT_N: the head scores the first ids only
@@ -407,17 +411,17 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
             .ids_n = ids_n,
             .ex = ex,
             .tfq3 = mtp_tfq3,
-            .keys = .{ .b = try r.buffer(2 * r.window.capacity * 256 * 2) },
-            .vals = .{ .b = try r.buffer(2 * r.window.capacity * 256 * 2) },
-            .raw = .{ .b = try r.buffer(r.window.capacity * 128 * 2) },
+            .keys = .{ .b = try r.buffer(s.kv_heads * r.window.capacity * s.head_dim * 2) },
+            .vals = .{ .b = try r.buffer(s.kv_heads * r.window.capacity * s.head_dim * 2) },
+            .raw = .{ .b = try r.buffer(r.window.capacity * s.index_kv_heads * s.index_dim * 2) },
             .pool = try r.load("mtp.att.pool"),
-            .pooled = .{ .b = try r.buffer(r.window.capacity / 4 * 128 * 2) },
-            .h = .{ try B.of(r, MAXR * WIDE * 2), try B.of(r, MAXR * WIDE * 2) },
-            .emb = try B.of(r, MAXR * D * 2),
-            .en = try B.of(r, MAXR * D * 2),
-            .e = try B.of(r, MAXR * D * 2),
-            .hn = try B.of(r, MAXR * WIDE * 2),
-            .hs = try B.of(r, MAXR * WIDE * 2),
+            .pooled = .{ .b = try r.buffer(r.window.capacity / 4 * s.index_kv_heads * s.index_dim * 2) },
+            .h = .{ try B.of(r, MAXR * wide * 2), try B.of(r, MAXR * wide * 2) },
+            .emb = try B.of(r, MAXR * d * 2),
+            .en = try B.of(r, MAXR * d * 2),
+            .e = try B.of(r, MAXR * d * 2),
+            .hn = try B.of(r, MAXR * wide * 2),
+            .hs = try B.of(r, MAXR * wide * 2),
             .logits = try B.of(r, ids_n * 2),
             .pick = try B.of(r, 16),
             .md1 = try i32Buf(r, &.{ 1, 16, 0, 0, 0, 0, 0, 0 }),
@@ -435,8 +439,17 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
             .n_add = try i32Buf(r, &.{0}),
         };
         m.mtp.n_ids = try i32Buf(r, &.{@intCast(m.mtp.ids_n)});
+    } else {
+        m.mtp = undefined;
+        m.mtp.ids_n = 0;
+        m.mtp.xw = null;
+        m.mtp.tfq3 = null;
+        m.mtp.pos = 0;
+        m.mtp.drafted = 0;
+        m.mtp.pooled_n = 0;
+        m.mtp.gsel = null;
     }
-    try r.shapes.put(arena, "Kc_shape", (try i32Buf(r, &.{ 1, 2, @intCast(r.window.capacity), 256 })).b);
+    try r.shapes.put(arena, "Kc_shape", (try i32Buf(r, &.{ 1, @intCast(s.kv_heads), @intCast(r.window.capacity), @intCast(s.head_dim) })).b);
     try r.shapes.put(arena, "IDS_shape", (try i32Buf(r, &.{ MAXR, 1 })).b);
 
     e.r = r;
@@ -450,12 +463,16 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         var widths = try @import("widths.zig").Widths.init(arena, &cfg);
         defer widths.deinit();
         var tfq3_l: [LAYERS]bool = @splat(false);
-        for (&m.layers, 0..) |*L, i| tfq3_l[i] = L.tfq3 != null;
-        const ws = try @import("engine_widths.zig").readWithTfq3(&cfg, &widths, r.ngram, &tfq3_l, m.mtp.tfq3 != null);
+        for (m.activeLayers(), 0..) |*L, i| tfq3_l[i] = L.tfq3 != null;
+        const ws = try @import("engine_widths.zig").readWithTfq3Mtp(&cfg, &widths, r.ngram, tfq3_l[0..s.layers], m.has_mtp and m.mtp.tfq3 != null, m.has_mtp);
         var sets: [LAYERS + 1]@import("scale_index.zig").Set = undefined;
-        for (&m.layers, 0..) |*L, i| sets[i] = .{ .ex = &L.ex, .xw = ws.layers[i], .tfq3 = L.tfq3 != null };
-        sets[LAYERS] = .{ .ex = &m.mtp.ex, .xw = ws.mtp, .tfq3 = m.mtp.tfq3 != null };
-        try @import("scale_index.zig").build(r, &sets);
+        for (m.activeLayers(), 0..) |*L, i| sets[i] = .{ .ex = &L.ex, .xw = ws.layers[i], .tfq3 = L.tfq3 != null };
+        var n_sets = s.layers;
+        if (m.has_mtp) {
+            sets[n_sets] = .{ .ex = &m.mtp.ex, .xw = ws.mtp, .tfq3 = m.mtp.tfq3 != null };
+            n_sets += 1;
+        }
+        try @import("scale_index.zig").build(r, sets[0..n_sets]);
     }
     e.pr = try arena.create(Prompt);
     e.pr.* = try Prompt.init(r, pack_dir, r.xnew_header);
@@ -468,7 +485,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     }
     try e.rounds();
     e.tsel = try GSelect.init(r, 0);
-    e.msel = try GSelect.init(r, 0);
+    if (m.has_mtp) e.msel = try GSelect.init(r, 0);
     // speed-up mode: TP=2 with the peer the settings name (tp.zig); both ranks then run the same replies in...
     if (tp_path != null and !uniform) return error.SpeedUpNeeds6Bit32; // TP splits the 6/32 kernels only
     if (tp_path) |path| {
@@ -484,7 +501,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     // windows from this many rows run their experts grouped by expert (gx.zig): the row kernels' bits, 4/32 only
     const grouped_rows = try platform.environment.read(usize, "TF_FLASHNEXT_GROUPED_ROWS", 5);
     var grouped = false;
-    for (&m.layers) |*L| grouped = grouped or (L.tfq3 == null and L.xw != null and @import("gx.zig").applies(L.xw.?));
+    for (m.activeLayers()) |*L| grouped = grouped or (L.tfq3 == null and L.xw != null and @import("gx.zig").applies(L.xw.?));
     if (grouped and grouped_rows != 0 and r.tp == null and r.fsr == null and !r.device.tensorUnits()) {
         const gateup_mb2 = try platform.environment.read(bool, "TF_FN_GX_GATEUP_MB2", false);
         r.gx = try @import("gx.zig").init(r, grouped_rows, gateup_mb2);
@@ -495,13 +512,14 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     if (platform.c.getenv("FZ_SKIP")) |v| r.skip = try std.fmt.parseInt(u32, std.mem.span(v), 10); // dev: knock-outs by Run.class bit
     // GPU-gated lanes at this probability product: 0.4 without tensor units (FZ_GATE=tau sets it, FZ_GATE=off none)
     const gate_tau: ?[]const u8 = if (platform.c.getenv("FZ_GATE")) |v| std.mem.span(v) else if (!r.device.tensorUnits()) "0.4" else null;
-    if (r.tp == null) if (gate_tau) |v| if (!std.mem.eql(u8, v, "off")) {
+    if (r.tp == null and m.has_mtp) if (gate_tau) |v| if (!std.mem.eql(u8, v, "off")) {
         const tau = try std.fmt.parseFloat(f32, v);
         const width = if (platform.c.getenv("FZ_GATE_ROWS")) |w| try std.fmt.parseInt(usize, std.mem.span(w), 10) else @import("gate.zig").WMAX; // dev
         e.gate = try @import("gate.zig").init(r, tau, m.mtp.ids_n, width);
         std.log.info("flash next: gated lanes, up to {d} rows while the drafts' probability stays >= {d}", .{ width, tau });
     };
-    if (r.tp == null) if (platform.c.getenv("FZ_TREE")) |v| { // dev: a,b (the branch from FZ_FEED) or a,k,sib (head siblings)
+    // dev: a,b (the branch from FZ_FEED) or a,k,sib (head siblings)
+    if (r.tp == null and m.has_mtp) if (platform.c.getenv("FZ_TREE")) |v| {
         var it = std.mem.tokenizeScalar(u8, std.mem.span(v), ',');
         const a = try std.fmt.parseInt(usize, it.next() orelse "0", 10);
         const b = try std.fmt.parseInt(usize, it.next() orelse "0", 10);
@@ -513,13 +531,14 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         e.tree = try @import("tree.zig").init(r, a, if (sib > 0) a * sib else b, feed, sib);
         if (sib > 0) std.log.info("flash next: tree rounds, a head chain of {d} and {d} head siblings a depth", .{ a, sib }) else std.log.info("flash next: tree rounds, a head chain of {d} and a branch of {d}", .{ a, b });
     };
-    if (r.fsr) |s| {
-        @import("checkpoint_cache.zig").finish(r.files.items, s.source.files);
+    if (r.fsr) |fsr| {
+        @import("checkpoint_cache.zig").finish(r.files.items, fsr.source.files);
     } else @import("checkpoint_cache.zig").finish(r.files.items, &.{});
     return e;
 }
 
 pub const PackBuilder = struct {
+    has_mtp: bool = true,
     pub fn build(_: PackBuilder, gpa: Allocator, io: Io, model_dir: []const u8, out_dir: []const u8, vocab_path: []const u8) !void {
         _ = try pack.build(gpa, io, model_dir, out_dir, vocab_path);
     }

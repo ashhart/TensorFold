@@ -39,7 +39,7 @@ test "REV99 native automatic pool budget uses the allocated-page ceiling before 
 
 test "REV99 fitted placement reprices caller and existing charges before the final budget" {
     const source = @embedFile("src/families/flashnext/engine_load.zig");
-    const placed = std.mem.indexOf(u8, source, "placement = try @import(\"fsr_layout.zig\").of(source_inventory,") orelse return error.TestUnexpectedResult;
+    const placed = std.mem.indexOf(u8, source, "placement = try @import(\"fsr_layout.zig\").ofForShape(admitted.shape, admitted.has_mtp, source_inventory,") orelse return error.TestUnexpectedResult;
     const charged = std.mem.indexOfPos(u8, source, placed, "base_extra = try std.math.add") orelse return error.TestUnexpectedResult;
     const priced = std.mem.indexOfPos(u8, source, placed, "plain = try memory.budgetLiveFor") orelse return error.TestUnexpectedResult;
     try t.expect(charged < priced);
