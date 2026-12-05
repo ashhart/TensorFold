@@ -37,26 +37,30 @@ fn kernelsFor(wmma12: bool, m: usize) []const Shape {
     return &.{.dot2};
 }
 
-fn kernelIndex(kernels: []const Shape, target: Shape) usize {
-    return std.mem.indexOfScalar(Shape, kernels, target) orelse unreachable;
+fn kernelIndex(kernels: []const Shape, target: Shape) error{MissingKernelShape}!usize {
+    return std.mem.indexOfScalar(Shape, kernels, target) orelse error.MissingKernelShape;
 }
 
 test "hip-dense-tune: kernel table maps both dot2 decode and WMMA choices by shape" {
-    for ([_]usize{ 1, 2, 3, 4, 16, 65, 257 }) |m| {
-        const dot_pick = dense.shapeOf(.dot2, @intCast(m), 4096, 4096);
-        const dot_only = kernelsFor(false, m);
-        try std.testing.expectEqual(@as(usize, 0), kernelIndex(dot_only, .dot2));
-        try std.testing.expect(kernelIndex(dot_only, dot_pick) < dot_only.len);
+    for (1..258) |m| {
+        for (shapes) |sh| {
+            const dot_pick = dense.shapeOf(.dot2, @intCast(m), @intCast(sh.n), @intCast(sh.k));
+            const dot_only = kernelsFor(false, m);
+            try std.testing.expectEqual(@as(usize, 0), try kernelIndex(dot_only, .dot2));
+            try std.testing.expect((try kernelIndex(dot_only, dot_pick)) < dot_only.len);
+            if (m >= 5) try std.testing.expectEqual(Shape.dot2, dot_pick);
 
-        const with_w12 = kernelsFor(true, m);
-        try std.testing.expect(with_w12.len <= max_kernels);
-        try std.testing.expectEqual(@as(usize, 0), kernelIndex(with_w12, .dot2));
-        try std.testing.expect(kernelIndex(with_w12, dot_pick) < with_w12.len);
-        const w12_pick = dense.shapeOf(.wmma12, @intCast(m), 4096, 4096);
-        try std.testing.expect(kernelIndex(with_w12, w12_pick) < with_w12.len);
-        try std.testing.expect(kernelIndex(with_w12, .w12_small) < with_w12.len);
-        try std.testing.expect(kernelIndex(with_w12, .w12_big) < with_w12.len);
+            const with_w12 = kernelsFor(true, m);
+            try std.testing.expect(with_w12.len <= max_kernels);
+            try std.testing.expectEqual(@as(usize, 0), try kernelIndex(with_w12, .dot2));
+            try std.testing.expect((try kernelIndex(with_w12, dot_pick)) < with_w12.len);
+            const w12_pick = dense.shapeOf(.wmma12, @intCast(m), @intCast(sh.n), @intCast(sh.k));
+            try std.testing.expect((try kernelIndex(with_w12, w12_pick)) < with_w12.len);
+            try std.testing.expect((try kernelIndex(with_w12, .w12_small)) < with_w12.len);
+            try std.testing.expect((try kernelIndex(with_w12, .w12_big)) < with_w12.len);
+        }
     }
+    try std.testing.expectError(error.MissingKernelShape, kernelIndex(kernelsFor(false, 16), .dot2_dec1));
 }
 
 test "hip-dense-tune: both tiles at the served shapes, TFLOPS with cold weights" {
@@ -116,8 +120,8 @@ test "hip-dense-tune: both tiles at the served shapes, TFLOPS with cold weights"
             }
             if (m <= 4) {
                 const chosen = dense.shapeOf(.dot2, @intCast(m), @intCast(sh.n), @intCast(sh.k));
-                const took = mids[kernelIndex(kernels, chosen)];
-                const block = mids[kernelIndex(kernels, .dot2)];
+                const took = mids[try kernelIndex(kernels, chosen)];
+                const block = mids[try kernelIndex(kernels, .dot2)];
                 std.debug.print("DECODE {s:>7} n{d:>5} m{d:>5} {t:>9}: {d:>9.2} us vs dot2 {d:>9.2} us ({d:.2}x)\n", .{
                     sh.name, sh.n, m, chosen, took, block, block / took,
                 });
@@ -125,8 +129,8 @@ test "hip-dense-tune: both tiles at the served shapes, TFLOPS with cold weights"
             if (t.on.dense.wmma12) {
                 // the geometry shapeOf serves against the faster one: SLOW past 5%
                 const chosen = dense.shapeOf(.wmma12, @intCast(m), @intCast(sh.n), @intCast(sh.k));
-                const took = mids[kernelIndex(kernels, chosen)];
-                const best = @min(mids[kernelIndex(kernels, .w12_small)], mids[kernelIndex(kernels, .w12_big)]);
+                const took = mids[try kernelIndex(kernels, chosen)];
+                const best = @min(mids[try kernelIndex(kernels, .w12_small)], mids[try kernelIndex(kernels, .w12_big)]);
                 std.debug.print("ROUTE {s:>8} n{d:>5} m{d:>5} {t:>9}: {d:>9.2} us, faster {d:>9.2} us {s}\n", .{
                     sh.name, sh.n, m, chosen, took, best, if (took > best * 1.05) "SLOW" else "ok",
                 });
