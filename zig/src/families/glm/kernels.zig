@@ -395,7 +395,8 @@ fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: an
     jobs[generated.len + 6] = .{ .device = device, .source = igate_src, .names = &.{ moe_route.names[0], "glm_route_logits_one" }, .out = &igate_out };
     const m16_src = try mm_groups.source(device, gpa); // affine_mm.names, then the column-group gathers
     defer gpa.free(m16_src);
-    const m32_src = try affine_mm.source(device, gpa, .{ .out_f32 = true, .glm_m3_fast = m3_fast, .exact_nonfinite = true });
+    const exact = @import("nonfinite_diag.zig").exact(@import("nonfinite_diag.zig").read()); // unset: true for each
+    const m32_src = try affine_mm.source(device, gpa, .{ .out_f32 = true, .glm_m3_fast = m3_fast, .exact_nonfinite = exact.m32 });
     defer gpa.free(m32_src);
     var m16_out: [m16_names.len]mtl.Pipeline = undefined;
     const grouped_from: usize = if (m3_fast) affine_mm.names.len else 0;
@@ -471,7 +472,7 @@ fn assemble(gpa: std.mem.Allocator, device: mtl.Device, k: *Kernels, visitor: an
     var mtp_out: [4]mtl.Pipeline = undefined;
     jobs[generated.len + 27] = .{ .device = device, .source = sources.glm_mtp_opt, .names = &.{ "glm_mtp_prep_4b", "glm_mtp_prep_8b", "glm_head_top1_4b_one", "glm_reduce_top1" }, .out = &mtp_out };
 
-    const m3_src = if (m3_fast) try affine_mm.source(device, gpa, .{ .glm_m3_fast = true, .exact_nonfinite = true }) else try gpa.dupe(u8, "");
+    const m3_src = if (m3_fast) try affine_mm.source(device, gpa, .{ .glm_m3_fast = true, .exact_nonfinite = exact.m3_fast }) else try gpa.dupe(u8, "");
     defer gpa.free(m3_src);
     var m3_out: affine_mm.Pipes = undefined;
     if (m3_fast) jobs[generated.len + 28] = .{ .device = device, .source = m3_src, .names = &affine_mm.names, .out = &m3_out };

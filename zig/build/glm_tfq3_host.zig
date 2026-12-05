@@ -6,6 +6,9 @@ pub fn steps(b: *std.Build, test_step: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
     b.step("test-glm-tfq3-host", "TFQ3 header, section and record refusals, shared fusion and GLU contiguity rules").dependOn(&run.step);
     test_step.dependOn(&run.step);
+    const diag_sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true });
+    const diag = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm/nonfinite_diag.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "sys", .module = diag_sys }} });
+    b.step("test-glm-nonfinite-diag-host", "TF_GLM_AM_NONFINITE_DIAG: unset keeps every exact define, mm and all drop theirs").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = diag })).step);
     const recording = b.createModule(.{ .root_source_file = b.path("zig/glm_rows_recording_metal.zig"), .target = b.graph.host });
     const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true });
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "sys", .module = sys }} });
