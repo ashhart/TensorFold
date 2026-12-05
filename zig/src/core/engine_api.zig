@@ -302,6 +302,7 @@ pub const Open = struct {
     learn_conversations: bool = false,
     /// --learn-daily-gib: what learned states may write a day under the root, every model together.
     learn_daily_gib: f64 = 32,
+    learn_reclaim_others: bool = false, // --learn-reclaim-others: sibling identities count against learn_gib, oldest first gone
     /// --spill-max-age: seconds a conversation state stays on disk, and an unopened older build's set (0: no limit).
     learn_max_age_s: u64 = 0,
     /// --spill-gib: states evicted from RAM go to the store `learn_conversations` opens (off: written behind).

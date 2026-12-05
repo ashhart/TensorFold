@@ -62,9 +62,10 @@ pub const Spill = enum { off, evicted, finish };
 pub const Options = struct {
     root: []const u8,
     identity: u64, // the family's identity (weights, arithmetic, build); the store's directory is its own hash of it
-    cap: u64, // --learn-gib: bytes under the root, every identity together
+    cap: u64, // --learn-gib: bytes this identity's directory keeps (--learn-reclaim-others: the root's, every identity together)
     floor: u64, // --learn-min-free-gib
     daily: u64, // --learn-daily-gib: bytes written a day under the root
+    reclaim_others: bool = false, // --learn-reclaim-others / TENSORFOLD_LEARN_RECLAIM_OTHERS: siblings count and go, oldest first
     lookahead: u32 = 0,
     planned: bool = false,
     grid: u32 = 0, // a planned family's zero-anchored chunk rows: its starts where a request names none
@@ -104,6 +105,7 @@ pub const Rows = struct {
     grid: u32 = 0,
     cap: u64,
     daily: u64,
+    reclaim_others: bool = false, // siblings count against cap and are swept for room (Options.reclaim_others)
     admission: Admission = .{},
     states: std.ArrayList(State) = .empty,
     blocks: std.AutoHashMapUnmanaged(chain.Stem, Block) = .empty,
@@ -148,6 +150,7 @@ pub const Rows = struct {
         r.expire(true);
         r.stamp();
         r.sync_writes = o.sync_writes or (if (platform.c.getenv("TENSORFOLD_ROWS_SYNC")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false);
+        r.reclaim_others = o.reclaim_others or (platform.environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false) catch false);
         r.staging_bytes = o.staging_bytes;
         r.next_job = @truncate(@as(u128, @intCast(write.nowNs())));
         r.verify = if (platform.c.getenv("TF_IMPRINT_VERIFY")) |v| v[0] == '1' else false;
@@ -322,31 +325,12 @@ pub const Rows = struct {
     pub const overCap = expiry.overCap;
     /// Room for `bytes` more under the cap: other identities first (least recently opened), then this one's by value.
     pub fn room(r: *Rows, bytes: u64) bool {
-        const others = r.over.total(dirs.sizeOthers(r.root, r.dir, &r.over.bad)) orelse return false;
+        const others = if (r.reclaim_others) r.over.total(dirs.sizeOthers(r.root, r.dir, &r.over.bad)) orelse return false else 0;
         r.over = .weigh(others, r.held(), bytes, r.cap);
         if (bytes > r.cap) return false;
         var over = (others + r.held() + bytes) -| r.cap;
         if (over == 0) return true;
-        const Old = struct { id: u64, used: u64 };
-        var olds: std.ArrayList(Old) = .empty;
-        defer olds.deinit(r.gpa);
-        var cursor: ?u64 = null;
-        while (dirs.next(r.root, r.dir, cursor) catch null) |id| {
-            olds.append(r.gpa, .{ .id = id, .used = dirs.used(r.root, id) catch 0 }) catch return false;
-            cursor = id;
-        }
-        std.mem.sort(Old, olds.items, {}, struct {
-            fn older(_: void, x: Old, y: Old) bool {
-                return x.used < y.used;
-            }
-        }.older);
-        for (olds.items) |o| {
-            if (over == 0) break;
-            const b = r.over.step(u64, dirs.otherBytes(r.root, r.dir, o.id), o.id) orelse continue;
-            write.fence(r);
-            r.over.step(void, dirs.removeOther(r.root, r.dir, o.id), o.id) orelse continue;
-            over -|= b;
-        }
+        if (r.reclaim_others) over = expiry.reclaimOthers(r, over) orelse return false;
         while (over > 0) {
             const i = r.victim() orelse return r.over.none();
             const before = r.held();

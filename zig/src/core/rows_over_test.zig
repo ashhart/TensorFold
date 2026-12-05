@@ -15,7 +15,7 @@ fn save(root: []const u8, heard: *note.Heard, sync: bool) !*rows.Rows {
     var prompt: [1500]u32 = undefined;
     for (&prompt, 0..) |*token, i| token.* = @intCast(13 + i * 7);
     var f: fake.Fake = .{ .gpa = a, .prompt = &prompt, .at = 1400 };
-    const r = try rows.Rows.open(a, f.snapshots(), .{ .sync_writes = sync, .root = root, .identity = 6193, .cap = 64 << 20, .floor = 0, .daily = 1 << 30, .lookahead = 1 });
+    const r = try rows.Rows.open(a, f.snapshots(), .{ .sync_writes = sync, .root = root, .identity = 6193, .cap = 64 << 20, .floor = 0, .daily = 1 << 30, .lookahead = 1, .reclaim_others = true });
     errdefer r.deinit();
     var s = pc.Store.init(a, f.snapshots(), .{ .min_prompt = 0, .min_gap = 1, .lookahead = 1 }, 1 << 30);
     defer s.deinit();
@@ -85,7 +85,7 @@ test "OverCap: a save larger than the cap alone still names the sums it was weig
     try sibling(&tmp);
     var prompt = [_]u32{ 13, 20 };
     var f: fake.Fake = .{ .gpa = a, .prompt = &prompt, .at = 2 };
-    const r = try rows.Rows.open(a, f.snapshots(), .{ .root = root, .identity = 6193, .cap = 64 << 20, .floor = 0, .daily = 1 << 30, .lookahead = 1 });
+    const r = try rows.Rows.open(a, f.snapshots(), .{ .root = root, .identity = 6193, .cap = 64 << 20, .floor = 0, .daily = 1 << 30, .lookahead = 1, .reclaim_others = true });
     defer r.deinit();
     try t.expect(!r.room(r.cap + (1 << 20)));
     var buf: [200]u8 = undefined;
