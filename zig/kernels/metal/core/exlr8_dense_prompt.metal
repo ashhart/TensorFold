@@ -63,6 +63,27 @@ kernel void tf_exlr8_dense_prompt(const device float* X [[buffer(0)]], const dev
   const uint2 at = groups[tg.x];
   const TfDenseJob j = jobs[at.x];
   const uint row0 = TF_DR * tg.y, rows = min(uint(TF_DR), a.rows - row0), o0 = 32 * at.y + 16 * sg, G = tf_dense_group(j);
+  // New formats retain FP32 values and the lane kernel's FMA and reduction order for every prompt row.
+  if ((j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
+    for (uint q = 0; q < 16u && o0 + q < j.outs; ++q) {
+      for (uint row = 0; row < rows; ++row) {
+        float sum = 0.0f;
+        for (uint c = 0; c < j.ins / 128u; ++c) {
+          float w[4];
+          tf_dense_weights(W, j, j.out0 + o0 + q, c, lane, w);
+          const device float* x = X + ulong(row0 + row) * a.x_stride + j.x_col + 128u * c + 4u * lane;
+          sum = fma(w[3], x[3], fma(w[2], x[2], fma(w[1], x[1], fma(w[0], x[0], sum))));
+        }
+        sum = tf_dense_lanes(sum);
+        if (lane == 0) {
+          const ulong y = ulong(row0 + row) * a.y_stride + j.y_col + o0 + q;
+          if (a.y_f32) reinterpret_cast<device float*>(Y)[y] = sum;
+          else reinterpret_cast<device bfloat*>(Y)[y] = bfloat(sum);
+        }
+      }
+    }
+    return;
+  }
   const short2 home = tfp::frag_home(ushort(lane));
   threadgroup bfloat* w16 = ws + sg * 16 * TF_DWLD;
   tfp::frag<float> total[2] = {tfp::frag<float>(0.0f), tfp::frag<float>(0.0f)};
