@@ -399,8 +399,9 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.vision_max_videos = @intCast(n);
     } else if (is(name, "--vision-video-tokens")) {
         const n = try int(u, a, name, v);
-        if (n < 64 or n > 262144) return fail(u, a, "argument --vision-video-tokens: expected 64 to 262144 tokens: '{s}'", .{v});
+        if (n < video_floor or n > 262144) return fail(u, a, "argument --vision-video-tokens: expected 64 to 262144 tokens: '{s}'", .{v});
         out.vision_video_tokens = @intCast(n);
+        out.vision_video_tokens_set = true;
     } else if (is(name, "--vision-image-tokens")) {
         const n = try int(u, a, name, v);
         if (n < 16 or n > 262144) return fail(u, a, "argument --vision-image-tokens: expected 16 to 262144 tokens: '{s}'", .{v});
@@ -469,6 +470,13 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .policy = args.policy,
         .vision = if (args.vision) .{ .image_tokens = args.vision_image_tokens, .image_tokens_set = args.vision_image_tokens_set, .max_images = args.vision_max_images, .max_videos = args.vision_max_videos, .video_tokens = args.vision_video_tokens, .image_share = args.vision_image_share } else null,
     });
+}
+/// --vision-video-tokens' floor: the fewest visual tokens a request's videos may share.
+pub const video_floor: u32 = 64;
+
+/// The video tokens a serve takes: the flag when given or a video library loads, else the floor (no rows for videos).
+pub fn videoTokens(args: Args, library: bool) u32 {
+    return if (args.vision_video_tokens_set or library) args.vision_video_tokens else video_floor;
 }
 /// ``capabilities --json`` (cli_capabilities.zig): the engine side, then the table's native flags and variables.
 pub const Engines = @import("cli_capabilities.zig").Engines;

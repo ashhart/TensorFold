@@ -169,6 +169,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (args.vision) for (@import("core").picture.runtime.warnings(io, a)) |warning| {
         if (warning) |message| log.line("warning: {s}", .{message});
     };
+    if (args.vision and !args.vision_video_tokens_set) videoDefault(a, io, &args);
     var problem: []const u8 = "";
     const dir = try hub.resolve(a, io, init.environ_map, args.model, &problem) orelse return fail(problem);
     const backend = if (std.mem.eql(u8, args.backend, "auto")) @import("benchmark_server.zig").buildBackend() else args.backend;
@@ -255,6 +256,17 @@ pub fn main(init: std.process.Init) !u8 {
         .witness_text = witness_text,
         .listener = inherited,
     });
+}
+
+/// --vision without --vision-video-tokens: with no video library, the floor, so no stream sets rows aside for videos.
+fn videoDefault(a: std.mem.Allocator, io: std.Io, args: *cli.Args) void {
+    const sys = @import("sys");
+    const exe = std.process.executableDirPathAlloc(io, a) catch null;
+    const tokens = cli.videoTokens(args.*, sys.optional_libraries.found(sys.optional_libraries.spec(.video), a, sys, exe));
+    if (tokens == args.vision_video_tokens) return;
+    const was = args.vision_video_tokens;
+    log.line("--vision: no video library loads, so --vision-video-tokens defaults to {d}, not {d}", .{ tokens, was });
+    args.vision_video_tokens = tokens;
 }
 
 /// engines.open; a drafter serve paired by itself that does not open leaves the target serving alone.
