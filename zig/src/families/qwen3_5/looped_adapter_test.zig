@@ -339,3 +339,14 @@ test "looped adapter files: the published layout opens; each missing or bad file
     try stray.dir.writeFile(io, .{ .sub_path = "v3.1/ckpt_200.safetensors", .data = st_bytes.written() });
     try t.expectError(error.UnexpectedAdapterTensor, file.open(t.allocator, io, stray_dir));
 }
+
+test "the adapter's engine loop config is its locked layout with mhc off" {
+    const p = try parse(t.allocator, sidecar);
+    defer p.deinit();
+    const a = try config.parseAdapter(p.value);
+    const lc = config.loopConfig(a);
+    try t.expectEqual(@as(usize, 24), lc.start);
+    try t.expectEqual(@as(usize, 40), lc.end);
+    try t.expectEqual(@as(usize, 1), lc.count);
+    try t.expect(lc.mhc == null);
+}
