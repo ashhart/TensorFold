@@ -1,0 +1,1 @@
+mlx_tf's config.json parser refuses malformed input by name instead of panicking (#6515)
