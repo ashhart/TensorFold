@@ -95,6 +95,21 @@ pub fn exactList(a: std.mem.Allocator, q: []const u16, heads: usize, keys: []con
     return list(pos, top, picked, k, sink, local, out);
 }
 
+/// A row's list policy: sink keys, the top k scored keys and local keys.
+pub const Policy = struct { sink: usize, k: usize, local: usize };
+
+/// The device's list for a row (`len` keys in `dev`), whether it is the exact rule's, and the exact list's length.
+pub const Gate = struct { len: usize, exact: bool, want_len: usize };
+
+/// Row `pos`'s exact gate: the device's list from its live policy and picks against the rule under the pinned `want`.
+pub fn gate(a: std.mem.Allocator, q: []const u16, heads: usize, keys: []const u16, ks: usize, pos: usize, live: Policy, top: []const i32, picked: usize, want: Policy, scale: f32, dev: []i32) !Gate {
+    const n = list(pos, top, picked, live.k, live.sink, live.local, dev);
+    const exact = try a.alloc(i32, want.sink + want.k + want.local);
+    defer a.free(exact);
+    const len = try exactList(a, q, heads, keys, ks, pos, want.sink, want.local, want.k, scale, exact);
+    return .{ .len = n, .exact = std.mem.eql(i32, dev[0..n], exact[0..len]), .want_len = len };
+}
+
 test "index rows: -0 and +0 one key, NaN above +inf, bf16 keys merge near scores; ties go to the lower index" {
     try std.testing.expectEqual(key(0.0, .exact), key(-0.0, .exact));
     try std.testing.expect(key(std.math.nan(f32), .exact) > key(std.math.inf(f32), .exact));
@@ -135,4 +150,35 @@ test "index rows: scores one ulp apart are not a tie; the exact list keeps the h
     var swapped: [8]i32 = undefined;
     const m = list(5, &.{1}, 1, 1, 1, 2, &swapped); // the lower of the two near scores
     try std.testing.expect(!std.mem.eql(i32, want[0..n], swapped[0..m]));
+}
+
+/// A device that runs `live` correctly: its picks are the exact rule's under that policy (scores from live.sink).
+fn liveRow(a: std.mem.Allocator, q: []const u16, keys: []const u16, pos: usize, live: Policy, top: []i32) !usize {
+    const s = try a.alloc(f32, count(pos, live.sink, live.local, std.math.maxInt(usize)));
+    defer a.free(s);
+    scores(q, 1, keys, dim, live.sink, 1.0, .exact, s);
+    return topk(a, s, live.k, .exact, top);
+}
+
+test "index rows: the gate refuses a list built right under a planted policy, the equal-capacity sink/local swap too" {
+    const a = std.testing.allocator;
+    // one query head and ten key rows; the pinned policy (2 sinks, top 2, 3 local keys) leaves 3 keys to score at row 9
+    var q: [dim]u16 = @splat(0);
+    q[0] = 0x3f80;
+    var keys: [10 * dim]u16 = @splat(0);
+    for ([_]u16{ 0x3f80, 0x3f80, 0x3f00, 0x4040, 0x3f80, 0x4000, 0x3e80, 0x3f00, 0x3f80, 0x3f80 }, 0..) |v, row| keys[row * dim] = v;
+    const want: Policy = .{ .sink = 2, .k = 2, .local = 3 };
+    const plants = [_]Policy{
+        want, // no plant: the gate passes
+        .{ .sink = 2, .k = 2, .local = 2 }, // local_short
+        .{ .sink = 1, .k = 2, .local = 3 }, // sink_short
+        .{ .sink = 3, .k = 2, .local = 2 }, // local_sink_swap's shape: other sink and local counts, the same 7-key span
+    };
+    for (plants, 0..) |live, i| {
+        var top: [2]i32 = undefined;
+        const picked = try liveRow(a, &q, &keys, 9, live, &top);
+        var dev: [8]i32 = undefined;
+        const g = try gate(a, &q, 1, &keys, dim, 9, live, &top, picked, want, 1.0, &dev);
+        try std.testing.expectEqual(i == 0, g.exact);
+    }
 }
