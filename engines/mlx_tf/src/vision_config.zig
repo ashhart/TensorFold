@@ -105,9 +105,13 @@ pub const VisionConfig = struct {
             out.mm_tokens_per_image = getUsize(root, "mm_tokens_per_image", 256);
             out.out_hidden_size = text_hidden;
             out.layer_norm_eps = getF32(vc, "layer_norm_eps", 1e-6);
-            if (std.math.cast(u32, getUsize(root, "image_token_index", getUsize(root, "image_token_id", 262144)))) |id| out.image_token_id = id;
-            if (std.math.cast(u32, getUsize(root, "boi_token_index", 255999))) |id| out.vision_start_token_id = id;
-            if (std.math.cast(u32, getUsize(root, "eoi_token_index", 256000))) |id| out.vision_end_token_id = id;
+            // Gemma's markers first: a value the casts skip keeps Gemma's ID, not Qwen's struct default.
+            out.image_token_id = 262144;
+            out.vision_start_token_id = 255999;
+            out.vision_end_token_id = 256000;
+            if (std.math.cast(u32, getUsize(root, "image_token_index", getUsize(root, "image_token_id", out.image_token_id)))) |id| out.image_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "boi_token_index", out.vision_start_token_id))) |id| out.vision_start_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "eoi_token_index", out.vision_end_token_id))) |id| out.vision_end_token_id = id;
         }
 
         if (out.num_heads == 0 or out.patch_size == 0) return null;
@@ -192,4 +196,33 @@ test "vision config out-of-range numeric fields fall back instead of panicking" 
     const ok2 = (try VisionConfig.load(a, dir)).?;
     try std.testing.expectEqual(@as(u32, 248056), ok2.image_token_id);
     try std.testing.expectEqual(@as(usize, 768), ok2.hidden_size);
+}
+
+test "Gemma3 vision markers keep Gemma's IDs when a value is absent, too wide or not an integer" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const Case = struct { extra: []const u8, image: u32, boi: u32, eoi: u32 };
+    const cases = [_]Case{
+        .{ .extra = "", .image = 262144, .boi = 255999, .eoi = 256000 },
+        .{ .extra = ",\"image_token_index\":7,\"boi_token_index\":8,\"eoi_token_index\":9", .image = 7, .boi = 8, .eoi = 9 },
+        .{ .extra = ",\"image_token_id\":11", .image = 11, .boi = 255999, .eoi = 256000 },
+        .{ .extra = ",\"image_token_index\":5000000000", .image = 262144, .boi = 255999, .eoi = 256000 },
+        .{ .extra = ",\"image_token_id\":5000000000", .image = 262144, .boi = 255999, .eoi = 256000 },
+        .{ .extra = ",\"boi_token_index\":5000000000,\"eoi_token_index\":9", .image = 262144, .boi = 255999, .eoi = 9 },
+        .{ .extra = ",\"boi_token_index\":8,\"eoi_token_index\":5000000000", .image = 262144, .boi = 8, .eoi = 256000 },
+        .{ .extra = ",\"boi_token_index\":1e300,\"eoi_token_index\":-1", .image = 262144, .boi = 255999, .eoi = 256000 },
+    };
+    for (cases) |c| {
+        const body = try std.fmt.allocPrint(a, "{{\"model_type\":\"gemma3\",\"vision_config\":{{\"model_type\":\"siglip\"}}{s}}}", .{c.extra});
+        defer a.free(body);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        const cfg = (try VisionConfig.load(a, dir)).?;
+        try std.testing.expectEqual(c.image, cfg.image_token_id);
+        try std.testing.expectEqual(c.boi, cfg.vision_start_token_id);
+        try std.testing.expectEqual(c.eoi, cfg.vision_end_token_id);
+    }
 }
