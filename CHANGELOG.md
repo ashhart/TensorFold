@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407).
+
 - Prompt cache: a failed lookup is logged by its error and counted instead of being swallowed, and no longer reports a false keep count (#6133).
 
 - Zero-valued attention head counts and patch sizes in model configs are now rejected with a clear error instead of crashing during load (#6129).
@@ -20,15 +22,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - perf_receipt: forward pack logprobs fields and warm each arm's server (#6213). Thanks to @joshuaswarren.
 
-
-
 - CUDA: Ripple-65B-Preview drafts with the publisher's DFlash2 drafter on the two-GPU `--tp 2` path (`--drafter <dir>` on both ranks, BF16 weights as published, `--drafter-bits 0`; every other value is refused by name) (#2523). Thanks to @ajensenwaud.
 
 - Fixed MiniMax and LFM2 tool-call parsing dropping a valid call that follows a junk opener (#6141).
 
 - Fixed streamed tool-call parsing dropping subsequent calls when an envelope contained unexpected text (#6106).
-
-
 
 - GET /api/show no longer reads a request body twice, so GETs with a body answer immediately and the next request on a kept-alive connection arrives intact (#6331).
 
@@ -635,8 +633,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: with slot drafts, every pass's DSpark statics staging region starts int64-aligned, so 13 or 14 live requests at 16 slots no longer stop both ranks with `incorrect alignment`; with 12 or fewer live requests nothing moves (#3446). Thanks to @jayleaton.
 
 - CUDA kernels: ERNIE 5.5's DSA key lists (`tf_ernie55_window_merge`, in a new `ernie5_5_index` image): each row's indexer top-k picks, then its 128-position sliding window, with the row's count, as the sparse MLA reads them; under the kernel contract against the host's lists; nothing launches it yet, so served output is unchanged (#5211, part of #4926). Thanks to @Bizuayeu.
-
-- Metal: enable Flash Next grouped shared rounds by default only on M3-family GPUs; M4, M5 and other GPUs default off, while `TF_FN_GX_SHARED=0/1` still override (#5407). Thanks to @ashhart.
 
 - CUDA: Qwen with `--kv-cache fp8` gives the same tokens with the default `TF_QWEN_PDL` on as with it off; the FP8 RoPE kernel no longer starts before its head norms finish (#PR, fixes #5308). Thanks to @jojomondag for the report.
 
