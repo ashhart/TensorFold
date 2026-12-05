@@ -254,6 +254,57 @@ pub fn Engine(comptime G: type) type {
             if (!e.features or pos >= slot.rows_end or slot.rows_end - pos > e.featureRows()) return error.Qwen4FeatureRows;
             return pos % e.featureRows();
         }
+        pub fn canFusedArgmax(e: *const Self) bool {
+            if (e.trace != null) return false;
+            if (comptime !@hasDecl(G, "supportsFusedArgmax") or !@hasDecl(G, "projectArgmax")) return false;
+            return e.gpu.supportsFusedArgmax(e.model.head);
+        }
+        /// Greedy-only forward writes exact head picks to the existing drawer output.
+        pub fn forwardGreedy(e: *Self, items: []const Segment, out_buffer: B.Buffer, out_offset: usize, p: *cfg.Problem) !void {
+            if (!e.healthy()) return error.Qwen4EngineFailed;
+            if (!e.canFusedArgmax()) return error.Qwen4FusedArgmaxUnavailable;
+            var batch: Batch = .{ .items = items };
+            const count = try batch.count();
+            if (count > e.plan.rows) return error.Qwen4BatchRows;
+            for (items) |item| {
+                _ = try e.own(item.state);
+                try item.state.canBegin(item.tokens.len);
+                for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
+            }
+            const tokens = try e.a.alloc(u32, count);
+            defer e.a.free(tokens);
+            var off: usize = 0;
+            for (items) |item| {
+                @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
+                off += item.tokens.len;
+            }
+            var ls: [cfg.max_layers]graph.Layer = undefined;
+            const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            e.gpu.begin() catch |err| {
+                e.fail();
+                return err;
+            };
+            errdefer {
+                e.fail();
+                batch.poison();
+                for (items) |item| item.state.base_valid = false;
+                e.gpu.discard();
+            }
+            try e.scratch.rewind(0);
+            try batch.begin();
+            var ops: @import("gpu_ops.zig").Ops(G) = .{
+                .gpu = &e.gpu,
+                .model = &e.model,
+                .scratch = &e.scratch,
+                .host = e.a,
+                .problem = p,
+                .trace = null,
+                .fused_argmax = .{ .out_buffer = out_buffer, .out_offset = out_offset },
+            };
+            _ = try graph.forward(&ops, geometry, &batch, tokens);
+            try e.gpu.submit();
+            for (items) |item| (try e.own(item.state)).has_logits = false;
+        }
         pub fn keep(e: *Self, slot: *Slot, count: usize) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             _ = try e.own(&slot.state);

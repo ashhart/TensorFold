@@ -46,7 +46,7 @@ pub fn Gpu(comptime M: type) type {
             errdefer out.drop();
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
-            const projection_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only.metal"), false);
+            const projection_text = try Projection.source(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), false);
             defer a.free(projection_text);
             out.projection = try Projection.Kernels.load(b.device, projection_text, false);
             const activation_text = try Activation.source(a, body, hc_body, @embedFile("../../../kernels/metal/core/hc_activation.metal"), false);
@@ -149,6 +149,26 @@ pub fn Gpu(comptime M: type) type {
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
             try g.projection.?.encode(try g.encoder(), p, try view(Projection.View, x), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, y));
+        }
+        pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
+            const proj = g.projection orelse return false;
+            return proj.supportsFusedArgmax(w.params);
+        }
+        pub fn projectArgmax(g: *Self, scratch: *Scratch, w: Model.Matrix, x: Tensor, out_buffer: M.Buffer, out_offset: usize) !void {
+            var p = w.params;
+            p.rows = @intCast(x.rows);
+            if (x.width != w.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
+            const xv = try view(Projection.View, x);
+            const wv = raw(Projection.View, w.weight);
+            const rx: core.weight_only.Range = .{ .address = try std.math.add(usize, @intCast(xv.buffer.gpuAddress()), xv.offset), .len = xv.len };
+            const rw: core.weight_only.Range = .{ .address = try std.math.add(usize, @intCast(wv.buffer.gpuAddress()), wv.offset), .len = wv.len };
+            const plan = try core.weight_only.argmaxPlan(p, rx, rw);
+            const mark = scratch.used;
+            defer scratch.rewind(mark) catch unreachable;
+            const parts = try scratch.take(1, plan.parts_u32_metal, .i32);
+            const out_bytes = try std.math.mul(usize, x.rows, 4);
+            const ov: Projection.View = .{ .buffer = out_buffer, .offset = out_offset, .len = out_bytes };
+            try g.projection.?.encodeArgmax(try g.encoder(), p, xv, wv, try view(Projection.View, parts), ov);
         }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (!n.prepared) return error.Qwen4NormNotPrepared;
