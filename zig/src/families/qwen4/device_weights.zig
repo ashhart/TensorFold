@@ -133,15 +133,8 @@ pub fn Placed(comptime B: type) type {
             };
             const biases = if (recipe.format == .mlx4 or recipe.format == .mlx8) try self.raw(name, "biases") else self.dummy;
             const stored_weight = try self.tensor(name, "weight");
-            const weight = if (want.exl3_checkpoint and stored_weight.dtype == .f16) blk: {
-                if (self.dry) return self.addBytes(stored_weight.bytes.len);
-                // The native Qwen4 dense path consumes BF16. Keep the source tensor as stored.
-                const converted = try self.a.alloc(u16, stored_weight.numel());
-                defer self.a.free(converted);
-                for (converted, 0..) |*v, i| v.* = quant.convert.bf16(half(stored_weight.bytes, i));
-                break :blk try self.put(std.mem.sliceAsBytes(converted));
-            } else try self.raw(name, "weight");
-            if (self.dry) return;
+            if (self.dry) return self.addBytes(stored_weight.bytes.len);
+            const weight = try self.put(stored_weight.bytes);
             const kind: wo.Scale = if (recipe.format == .mlx4 or recipe.format == .mlx8) switch ((try self.tensor(name, "scales")).dtype) {
                 .bf16 => .bf16,
                 .f16 => .f16,
@@ -156,7 +149,7 @@ pub fn Placed(comptime B: type) type {
                 .rows = 1,
                 .n = @intCast(want.shape.dims[0]),
                 .k = @intCast(want.shape.dims[1]),
-                .format = @fromBackingInt(@intCast(@backingInt(recipe.format))),
+                .format = if (want.exl3_checkpoint and stored_weight.dtype == .f16) .f16 else @fromBackingInt(@intCast(@backingInt(recipe.format))),
                 .group = if (recipe.format == .mlx4 or recipe.format == .mlx8) @intCast(recipe.group) else 64,
                 .scale_kind = kind,
                 .global_scale = global,
