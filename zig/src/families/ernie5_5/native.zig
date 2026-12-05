@@ -121,6 +121,18 @@ fn followRank(ptr: *anyopaque) anyerror!void {
     return follower.loop(own.gpa, &own.m, own.link.?);
 }
 
+/// The verify windows timed on the loaded model for the depth rule (rank 0; the other rank replays them).
+pub fn priceWindows(ptr: *anyopaque, io: std.Io, _: *const cuda.Context, _: []const u8, facts: lanes.Model) !lanes.Model {
+    const own = of(ptr);
+    if (own.m.peer) |p| if (p.rank != 0) return facts;
+    try own.b.measure(io);
+    const c = own.b.costs[0..own.b.timed];
+    std.log.info("ernie5_5: a verify window of 1 row {d:.2} ms, of {d} rows {d:.2} ms", .{ c[0].ms, c.len, c[c.len - 1].ms });
+    var out = facts;
+    out.window_costs = c;
+    return out;
+}
+
 pub fn benchmark(ptr: *anyopaque) struct { ranks: ?u32, group: ?[]const u8 } {
     return .{ .ranks = if (of(ptr).link != null) 2 else 1, .group = null };
 }
@@ -199,7 +211,10 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
     if (own.w.draft != null) return error.DSparkAlreadyAttached;
     try own.w.loadDraft(io, own.m.d, dir);
     const d = try drafter.Drafter.init(gpa, &own.m);
-    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n] });
+    errdefer d.deinit();
+    const hold = try d.time(io);
+    d.step_ms = hold / @as(f64, @floatFromInt(d.x.rows));
+    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}, a hold {d:.2} ms", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n], hold });
     return .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter };
 }
 
