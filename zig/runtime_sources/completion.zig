@@ -173,5 +173,6 @@ fn inkling2(s: *Set) !void {
     try s.raw("inkling2", "tfq3", ks.inkling2_tfq3);
     try s.fragments("inkling2", "vision", src.vision);
     try s.add("inkling2", "inkling2_dflash2", src.inkling2_dflash2, precise());
+    try s.add("inkling2", if (s.units) "inkling2_dflash2_fast" else "inkling2_dflash2_fast_pre_m5", if (s.units) src.inkling2_dflash2_fast else src.inkling2_dflash2_fast_pre_m5, precise());
     try s.raw("inkling2", if (s.units) "inkling2_dspark" else "inkling2_dspark_pre_m5", if (s.units) src.inkling2_dspark else src.inkling2_dspark_pre_m5);
 }
