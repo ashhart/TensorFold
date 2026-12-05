@@ -21,6 +21,18 @@ pub const Run = extern struct {
         return @as(usize, r.gh) * r.gw;
     }
 };
+/// Effective run-count ceiling: images plus video frame pairs when video input is enabled.
+fn maxRuns(l: Limits) usize {
+    const vid_pairs: usize = if (l.video_tokens > 0 and l.max_videos > 0 and l.max_frames > 0)
+        @as(usize, l.max_videos) * ((@as(usize, l.max_frames) + 1) / 2)
+    else
+        0;
+    return @as(usize, l.max_images) + vid_pairs;
+}
+/// Effective token ceiling: images plus video token budget when video input is enabled.
+fn maxRows(l: Limits) usize {
+    return @as(usize, l.image_tokens) + if (l.video_tokens > 0) @as(usize, l.video_tokens) else 0;
+}
 pub const Plan = struct {
     a: std.mem.Allocator,
     runs: []Run,
@@ -30,17 +42,19 @@ pub const Plan = struct {
     rows: usize,
     pub fn init(a: std.mem.Allocator, n: usize, runs: []const Run, limits: Limits) !Plan {
         try checkLimits(limits);
-        if (n == 0 or n > std.math.maxInt(i32) / 3 or runs.len == 0 or runs.len > limits.max_images)
+        const run_cap = maxRuns(limits);
+        const row_cap = maxRows(limits);
+        if (n == 0 or n > std.math.maxInt(i32) / 3 or runs.len == 0 or runs.len > run_cap)
             return error.BadImageCount;
         var end: usize = 0;
         var rows: usize = 0;
         for (runs) |r| {
             if (r.gh == 0 or r.gw == 0 or r.gh > 4096 or r.gw > 4096 or r.gh % 2 != 0 or r.gw % 2 != 0 or
-                r.patches() > vision.max_patches or r.tokens() > limits.image_tokens) return error.BadImageGrid;
+                r.patches() > vision.max_patches or r.tokens() > row_cap) return error.BadImageGrid;
             if (r.at == 0 or r.at <= end or r.at >= n or r.tokens() >= n - r.at) return error.BadImagePlaceholders;
             end = r.at + r.tokens();
             rows += r.tokens();
-            if (rows > limits.image_tokens) return error.BadImageGrid;
+            if (rows > row_cap) return error.BadImageGrid;
         }
         const rr = try a.dupe(Run, runs);
         errdefer a.free(rr);
@@ -59,10 +73,11 @@ pub const Plan = struct {
 
 pub fn placeholders(a: std.mem.Allocator, c: vision.Config, ids: []const u32, images: []const lanes.stream.Image, l: Limits) !Plan {
     try checkLimits(l);
-    if (images.len == 0 or images.len > l.max_images) return error.BadImageCount;
-    var runs: [64]Run = undefined;
+    if (images.len == 0 or images.len > maxRuns(l)) return error.BadImageCount;
+    const runs = try a.alloc(Run, images.len);
+    defer a.free(runs);
     for (images, 0..) |im, i| runs[i] = .{ .at = im.at, .gh = im.gh, .gw = im.gw };
-    var p = try Plan.init(a, ids.len, runs[0..images.len], l);
+    var p = try Plan.init(a, ids.len, runs, l);
     errdefer p.deinit();
     var j: usize = 0;
     for (ids, 0..) |id, at| {
@@ -123,6 +138,7 @@ pub const Encoder = struct {
     stream: cuda.Stream,
     splice: cuda.Function,
     encode: *const fn (*anyopaque, []const f32, []const vision.Grid, u64) anyerror!void,
+    encode_batch: ?*const fn (*anyopaque, []const []const f32, []const vision.Grid, u64) anyerror!void = null,
 };
 pub const View = struct {
     features: u64,
@@ -173,11 +189,44 @@ pub const Media = struct {
         var m = try allocate(plan, enc);
         errdefer m.deinit();
         errdefer @import("qwen_completion.zig").drain(enc.driver, enc.stream);
-        var row: usize = 0;
-        // One bounded image per call, using the one shared tower and its reused scratch.
-        for (images) |im| {
-            if (@as(usize, im.at) + im.tokens > from) try enc.encode(enc.ctx, im.pixels, &.{.{ .h = im.gh, .w = im.gw }}, m.features.ptr + row * m.width * 2);
-            row += im.tokens;
+        if (enc.encode_batch) |batch_fn| {
+            // Pack consecutive uncached images / video frame pairs up to max_patches (16,384) into one tower call.
+            var chunks: std.ArrayList([]const f32) = .empty;
+            defer chunks.deinit(a);
+            var grids: std.ArrayList(vision.Grid) = .empty;
+            defer grids.deinit(a);
+            var row: usize = 0;
+            var batch_row0: usize = 0;
+            var batch_patches: usize = 0;
+            for (images) |im| {
+                const keep = @as(usize, im.at) + im.tokens > from;
+                const im_patches = @as(usize, im.gh) * im.gw;
+                if (!keep or (chunks.items.len > 0 and batch_patches + im_patches > vision.max_patches)) {
+                    if (chunks.items.len > 0) {
+                        try batch_fn(enc.ctx, chunks.items, grids.items, m.features.ptr + batch_row0 * m.width * 2);
+                        chunks.clearRetainingCapacity();
+                        grids.clearRetainingCapacity();
+                        batch_patches = 0;
+                    }
+                }
+                if (keep) {
+                    if (chunks.items.len == 0) batch_row0 = row;
+                    try chunks.append(a, im.pixels);
+                    try grids.append(a, .{ .h = im.gh, .w = im.gw });
+                    batch_patches += im_patches;
+                }
+                row += im.tokens;
+            }
+            if (chunks.items.len > 0) {
+                try batch_fn(enc.ctx, chunks.items, grids.items, m.features.ptr + batch_row0 * m.width * 2);
+            }
+        } else {
+            var row: usize = 0;
+            // One bounded image per call, using the one shared tower and its reused scratch.
+            for (images) |im| {
+                if (@as(usize, im.at) + im.tokens > from) try enc.encode(enc.ctx, im.pixels, &.{.{ .h = im.gh, .w = im.gw }}, m.features.ptr + row * m.width * 2);
+                row += im.tokens;
+            }
         }
         try enc.stream.synchronize();
         return m;

@@ -50,12 +50,16 @@ pub const Vision = struct {
         var module: ?cuda.Module = if (t == null) try cuda.Module.load(d, cuda.kernels.qwen_vision) else null;
         errdefer if (module) |*m| m.unload();
         const splice = try (if (t) |x| &x.mod else &module.?).function("tf_qv_splice");
-        self.* = .{ .a = a, .io = io, .tower = t, .processor = settings.processor, .module = module, .limits = limits, .marks = .{ .open = c.vision_start, .image = c.image_token, .close = c.vision_end }, .mark_ids = .{ c.vision_start, c.image_token, c.vision_end }, .video_ids = if (c.video_token) |vt| [3]u32{ c.vision_start, vt, c.vision_end } else null, .prep = prep, .pool = pool, .prep_paged = prep_paged, .pool_paged = pool_paged, .encoder = .{ .ctx = self, .config = c, .driver = d, .stream = s, .splice = splice, .encode = encode } };
+        self.* = .{ .a = a, .io = io, .tower = t, .processor = settings.processor, .module = module, .limits = limits, .marks = .{ .open = c.vision_start, .image = c.image_token, .close = c.vision_end }, .mark_ids = .{ c.vision_start, c.image_token, c.vision_end }, .video_ids = if (c.video_token) |vt| [3]u32{ c.vision_start, vt, c.vision_end } else null, .prep = prep, .pool = pool, .prep_paged = prep_paged, .pool_paged = pool_paged, .encoder = .{ .ctx = self, .config = c, .driver = d, .stream = s, .splice = splice, .encode = encode, .encode_batch = encodeBatch } };
         return self;
     }
     fn encode(ptr: *anyopaque, pixels: []const f32, grids: []const shared.Grid, out: u64) anyerror!void {
         const self: *Vision = @ptrCast(@alignCast(ptr));
         try (self.tower orelse return error.FollowerCannotEncode).encode(pixels, grids, out);
+    }
+    fn encodeBatch(ptr: *anyopaque, chunks: []const []const f32, grids: []const shared.Grid, out: u64) anyerror!void {
+        const self: *Vision = @ptrCast(@alignCast(ptr));
+        try (self.tower orelse return error.FollowerCannotEncode).encodeBatch(chunks, grids, out);
     }
     pub fn deinit(v: *Vision) void {
         if (v.tower) |t| t.deinit();

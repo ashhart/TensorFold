@@ -31,6 +31,7 @@ pub const desc_epilogue: c_int = 7;
 pub const desc_bias_pointer: c_int = 8;
 pub const desc_a_scale_pointer: c_int = 17;
 pub const desc_b_scale_pointer: c_int = 18;
+pub const desc_bias_data_type: c_int = 26;
 pub const desc_a_scale_mode: c_int = 31;
 pub const desc_b_scale_mode: c_int = 32;
 pub const scale_vec32_ue8m0: c_int = 2;

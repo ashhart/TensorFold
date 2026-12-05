@@ -177,6 +177,9 @@ pub const Grid = struct { h: u32, w: u32 };
 
 const Block = struct { norm1_w: u64, norm1_b: u64, qkv_w: u64, qkv_b: u64, proj_w: u64, proj_b: u64, norm2_w: u64, norm2_b: u64, fc1_w: u64, fc1_b: u64, fc2_w: u64, fc2_b: u64 };
 
+const MxWeight = struct { q: u64 = 0, sf: u64 = 0 };
+const MxBlock = struct { qkv: MxWeight = .{}, proj: MxWeight = .{}, fc1: MxWeight = .{}, fc2: MxWeight = .{} };
+
 const Fns = struct {
     embed: cuda.Function,
     layernorm: cuda.Function,
@@ -187,6 +190,143 @@ const Fns = struct {
     bias_cast: cuda.Function,
 };
 
+const FastFns = struct {
+    embed_bf16: ?cuda.Function = null,
+    qkv_rope_bf16: ?cuda.Function = null,
+    gelu_bf16: ?cuda.Function = null,
+    residual_bf16: ?cuda.Function = null,
+    f32_to_bf16: ?cuda.Function = null,
+    quant_mxfp8: ?cuda.Function = null,
+    tc_attn: ?cuda.Function = null,
+    tc_smem: u32 = 0,
+};
+
+const LtPlanKey = struct { m: u64, n: u64, k: u64, mx8: bool };
+const LtPlan = struct {
+    desc: lt.MatmulDesc,
+    a: lt.Layout,
+    b: lt.Layout,
+    c: lt.Layout,
+    algo: lt.Algo,
+    ws_need: usize,
+    has_bias: bool,
+
+    fn deinit(p: *LtPlan, api: lt.Api) void {
+        _ = api.cublasLtMatrixLayoutDestroy(p.c);
+        _ = api.cublasLtMatrixLayoutDestroy(p.b);
+        _ = api.cublasLtMatrixLayoutDestroy(p.a);
+        _ = api.cublasLtMatmulDescDestroy(p.desc);
+    }
+};
+
+/// Persistent cuBLASLt handle + plan cache on Tower (eliminates per-image handle creation & heuristic search).
+const LtCache = struct {
+    gpa: std.mem.Allocator,
+    lib: *const lt.Library,
+    handle: lt.Handle = null,
+    plans: std.AutoHashMapUnmanaged(LtPlanKey, LtPlan) = .empty,
+
+    fn init(gpa: std.mem.Allocator, lib: *const lt.Library) !LtCache {
+        return .{ .gpa = gpa, .lib = lib, .handle = try lt.createHandle(lib) };
+    }
+
+    fn deinit(c: *LtCache) void {
+        var it = c.plans.valueIterator();
+        while (it.next()) |p| p.deinit(c.lib.api);
+        c.plans.deinit(c.gpa);
+        if (c.handle != null) _ = c.lib.api.cublasLtDestroy(c.handle);
+        c.* = undefined;
+    }
+
+    fn getPlan(c: *LtCache, m: usize, n: usize, k: usize, mx8: bool, ws_limit: usize, sample_bias: u64, sample_sa: u64, sample_sb: u64) !*LtPlan {
+        const key: LtPlanKey = .{ .m = m, .n = n, .k = k, .mx8 = mx8 };
+        if (c.plans.getPtr(key)) |p| return p;
+        const api = c.lib.api;
+        var desc: lt.MatmulDesc = null;
+        try c.lib.check(api.cublasLtMatmulDescCreate(&desc, lt.compute_32f, .f32), "cublasLtMatmulDescCreate");
+        errdefer _ = api.cublasLtMatmulDescDestroy(desc);
+        const ta: c_int = @backingInt(lt.Op.t);
+        const tb: c_int = @backingInt(lt.Op.n);
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_transa, &ta, @sizeOf(c_int)), "set transa");
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_transb, &tb, @sizeOf(c_int)), "set transb");
+        if (mx8) {
+            const sm: c_int = lt.scale_vec32_ue8m0;
+            try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_a_scale_mode, &sm, @sizeOf(c_int)), "set a_scale_mode");
+            try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_b_scale_mode, &sm, @sizeOf(c_int)), "set b_scale_mode");
+            try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_a_scale_pointer, &sample_sa, @sizeOf(u64)), "set a_scale_ptr");
+            try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_b_scale_pointer, &sample_sb, @sizeOf(u64)), "set b_scale_ptr");
+        }
+        const ep: u32 = @backingInt(lt.Epilogue.bias);
+        const bt: c_int = @intFromEnum(lt.DataType.bf16);
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_epilogue, &ep, @sizeOf(u32)), "set epilogue");
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_bias_pointer, &sample_bias, @sizeOf(u64)), "set bias_ptr");
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(desc, lt.desc_bias_data_type, &bt, @sizeOf(c_int)), "set bias_dtype");
+        const in_dt: lt.DataType = if (mx8) .e4m3 else .bf16;
+        var la: lt.Layout = null;
+        var lb: lt.Layout = null;
+        var lc: lt.Layout = null;
+        try c.lib.check(api.cublasLtMatrixLayoutCreate(&la, in_dt, k, n, @intCast(k)), "layout W");
+        errdefer _ = api.cublasLtMatrixLayoutDestroy(la);
+        try c.lib.check(api.cublasLtMatrixLayoutCreate(&lb, in_dt, k, m, @intCast(k)), "layout X");
+        errdefer _ = api.cublasLtMatrixLayoutDestroy(lb);
+        try c.lib.check(api.cublasLtMatrixLayoutCreate(&lc, .bf16, n, m, @intCast(n)), "layout D");
+        errdefer _ = api.cublasLtMatrixLayoutDestroy(lc);
+        var pref: lt.Preference = null;
+        try c.lib.check(api.cublasLtMatmulPreferenceCreate(&pref), "cublasLtMatmulPreferenceCreate");
+        defer _ = api.cublasLtMatmulPreferenceDestroy(pref);
+        const lim: u64 = ws_limit;
+        try c.lib.check(api.cublasLtMatmulPreferenceSetAttribute(pref, lt.pref_max_workspace_bytes, &lim, @sizeOf(u64)), "set ws");
+        var found: [1]lt.Heuristic = undefined;
+        var count: c_int = 0;
+        try c.lib.check(api.cublasLtMatmulAlgoGetHeuristic(c.handle, desc, la, lb, lc, lc, pref, 1, &found, &count), "cublasLtMatmulAlgoGetHeuristic");
+        if (count < 1 or found[0].state != 0) return error.NoAlgorithm;
+        try c.plans.put(c.gpa, key, .{ .desc = desc, .a = la, .b = lb, .c = lc, .algo = found[0].algo, .ws_need = found[0].workspace_size, .has_bias = true });
+        return c.plans.getPtr(key).?;
+    }
+
+    fn runBf16Bias(c: *LtCache, m: usize, n: usize, k: usize, x: u64, w: u64, bias: u64, out: u64, ws: u64, ws_len: usize, s: cuda.Stream) !void {
+        const p = try c.getPlan(m, n, k, false, ws_len, bias, 0, 0);
+        if (ws_len < p.ws_need) return error.Invalid;
+        const api = c.lib.api;
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt.desc_bias_pointer, &bias, @sizeOf(u64)), "set bias");
+        const one: f32 = 1;
+        const zero: f32 = 0;
+        try c.lib.check(api.cublasLtMatmul(c.handle, p.desc, &one, w, p.a, x, p.b, &zero, out, p.c, out, p.c, &p.algo, ws, ws_len, s.handle), "cublasLtMatmul");
+    }
+
+    fn runMx8Bias(c: *LtCache, m: usize, n: usize, k: usize, x_q: u64, x_sf: u64, w_q: u64, w_sf: u64, bias: u64, out: u64, ws: u64, ws_len: usize, s: cuda.Stream) !void {
+        const p = try c.getPlan(m, n, k, true, ws_len, bias, w_sf, x_sf);
+        if (ws_len < p.ws_need) return error.Invalid;
+        const api = c.lib.api;
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt.desc_a_scale_pointer, &w_sf, @sizeOf(u64)), "set a_scale");
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt.desc_b_scale_pointer, &x_sf, @sizeOf(u64)), "set b_scale");
+        try c.lib.check(api.cublasLtMatmulDescSetAttribute(p.desc, lt.desc_bias_pointer, &bias, @sizeOf(u64)), "set bias");
+        const one: f32 = 1;
+        const zero: f32 = 0;
+        try c.lib.check(api.cublasLtMatmul(c.handle, p.desc, &one, w_q, p.a, x_q, p.b, &zero, out, p.c, out, p.c, &p.algo, ws, ws_len, s.handle), "cublasLtMatmul");
+    }
+};
+
+fn envOff(name: [*:0]const u8) bool {
+    const v = std.c.getenv(name) orelse return false;
+    return std.mem.eql(u8, std.mem.span(v), "0");
+}
+
+fn envOn(name: [*:0]const u8) bool {
+    const v = std.c.getenv(name) orelse return false;
+    return !std.mem.eql(u8, std.mem.span(v), "0");
+}
+
+fn mx8Eligible(n: usize, k: usize) bool {
+    return n >= 16 and k >= 128 and (n % 16 == 0) and (k % 128 == 0);
+}
+
+fn mx8Size(rows: usize, cols: usize) struct { q: usize, sf: usize } {
+    const rp = (rows + 127) & ~@as(usize, 127);
+    const cp = ((cols / 32) + 3) & ~@as(usize, 3);
+    return .{ .q = aligned(rows * cols), .sf = aligned(rp * cp) };
+}
+
 /// The tower's weights and one call's scratch in one allocation, its kernels; `encode` turns patches into model rows.
 pub const Tower = struct {
     gpa: std.mem.Allocator,
@@ -195,8 +335,16 @@ pub const Tower = struct {
     c: Config,
     mod: cuda.Module,
     f: Fns,
+    fast: FastFns = .{},
     lib: lt.Library,
+    lt_cache: ?LtCache = null,
     arena: DeviceBuffer,
+    mx8_buf: ?DeviceBuffer = null,
+    mx8_on: bool = false,
+    mx8_patch: MxWeight = .{},
+    mx8_blocks: [max_depth]MxBlock = @splat(.{}),
+    mx8_fc1: MxWeight = .{},
+    mx8_fc2: MxWeight = .{},
     at: usize = 0,
     scratch: u64 = 0,
     patch_w: u64 = 0,
@@ -222,6 +370,23 @@ pub const Tower = struct {
         errdefer t.mod.unload();
         inline for (@typeInfo(Fns).@"struct".field_names) |name| @field(t.f, name) = try t.mod.function(if (comptime std.mem.eql(u8, name, "attention")) "tf_qv_attention72" else "tf_qv_" ++ name);
         if (c.headDim() == 64) t.f.attention = try t.mod.function("tf_qv_attention64");
+        t.fast.embed_bf16 = t.mod.function("tf_qv_embed_bf16") catch null;
+        t.fast.qkv_rope_bf16 = t.mod.function("tf_qv_qkv_rope_bf16") catch null;
+        t.fast.gelu_bf16 = t.mod.function("tf_qv_gelu_bf16") catch null;
+        t.fast.residual_bf16 = t.mod.function("tf_qv_residual_bf16") catch null;
+        t.fast.f32_to_bf16 = t.mod.function("tf_qv_f32_to_bf16") catch null;
+        t.fast.quant_mxfp8 = t.mod.function("tf_qv_quant_mxfp8") catch null;
+        const cap = d.capability(0) catch 0;
+        if (cap == 110 and !envOff("TF_THOR_VISION_TC")) {
+            const tc_name = if (c.headDim() == 64) "tf_qv_attention64_tc" else "tf_qv_attention72_tc";
+            const smem: u32 = if (c.headDim() == 64) (2 * 16384 + 2 * 16384 + 2 * 32768 + 256) else (2 * 32768 + 2 * 32768 + 2 * 32768 + 256);
+            if (t.mod.function(tc_name)) |fn_tc| {
+                if (fn_tc.allowDynamicShared(smem)) {
+                    t.fast.tc_attn = fn_tc;
+                    t.fast.tc_smem = smem;
+                } else |_| {}
+            } else |_| {}
+        }
         t.arena = try DeviceBuffer.alloc(d, weightBytes(c) + scratchBytes(c, max_patches));
         errdefer t.arena.free();
         try t.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
@@ -230,10 +395,83 @@ pub const Tower = struct {
         invFreq(inv[0 .. c.headDim() / 4], c.headDim());
         t.inv = try t.put(std.mem.sliceAsBytes(inv[0 .. c.headDim() / 4]));
         t.scratch = try t.take(scratchBytes(c, max_patches));
+        t.lt_cache = try LtCache.init(gpa, &t.lib);
+        errdefer if (t.lt_cache) |*lc| lc.deinit();
+        // Opt-in MXFP8 ViT linears when --mxfp8 (TF_THOR_DENSE_MXFP8=1); strictly OFF on --exact.
+        if (cap == 110 and envOn("TF_THOR_DENSE_MXFP8") and !envOff("TF_THOR_VISION_MXFP8") and t.fast.quant_mxfp8 != null) {
+            t.initMx8Weights() catch |e| {
+                std.log.warn("qwen vision: MXFP8 weight quant skipped ({s}); staying BF16", .{@errorName(e)});
+            };
+        }
+        if (t.fast.tc_attn != null) {
+            std.log.info("qwen vision: sm_110a tcgen05 attention (BT=128) + persistent cuBLASLt BF16+bias (MXFP8={})", .{t.mx8_on});
+        }
         return t;
     }
 
+    fn initMx8Weights(t: *Tower) !void {
+        const c = t.c;
+        const hidden = c.hidden;
+        const inter = c.intermediate;
+        const merged = c.merged();
+        var total: usize = 0;
+        const addSz = struct {
+            fn f(tot: *usize, n: usize, k: usize) void {
+                if (!mx8Eligible(n, k)) return;
+                const s = mx8Size(n, k);
+                tot.* += s.q + s.sf;
+            }
+        }.f;
+        addSz(&total, hidden, patch_width);
+        for (0..c.depth) |_| {
+            addSz(&total, 3 * hidden, hidden);
+            addSz(&total, hidden, hidden);
+            addSz(&total, inter, hidden);
+            addSz(&total, hidden, inter);
+        }
+        addSz(&total, merged, merged);
+        addSz(&total, c.out_hidden, merged);
+        if (total == 0) return;
+        var buf = try DeviceBuffer.alloc(t.d, total);
+        errdefer buf.free();
+        var cur: u64 = buf.ptr;
+        const qfn = t.fast.quant_mxfp8.?;
+        const quantOne = struct {
+            fn f(tw: *Tower, qf: cuda.Function, cursor: *u64, src: u64, n: usize, k: usize) !MxWeight {
+                if (!mx8Eligible(n, k)) return .{};
+                const sz = mx8Size(n, k);
+                const wq = cursor.*;
+                cursor.* += sz.q;
+                const wsf = cursor.*;
+                cursor.* += sz.sf;
+                try tw.launchQuantMx8(qf, src, wq, wsf, n, k);
+                return .{ .q = wq, .sf = wsf };
+            }
+        }.f;
+        t.mx8_patch = try quantOne(t, qfn, &cur, t.patch_w, hidden, patch_width);
+        for (t.blocks[0..c.depth], 0..) |b, i| {
+            t.mx8_blocks[i].qkv = try quantOne(t, qfn, &cur, b.qkv_w, 3 * hidden, hidden);
+            t.mx8_blocks[i].proj = try quantOne(t, qfn, &cur, b.proj_w, hidden, hidden);
+            t.mx8_blocks[i].fc1 = try quantOne(t, qfn, &cur, b.fc1_w, inter, hidden);
+            t.mx8_blocks[i].fc2 = try quantOne(t, qfn, &cur, b.fc2_w, hidden, inter);
+        }
+        t.mx8_fc1 = try quantOne(t, qfn, &cur, t.fc1_w, merged, merged);
+        t.mx8_fc2 = try quantOne(t, qfn, &cur, t.fc2_w, c.out_hidden, merged);
+        try t.s.synchronize();
+        t.mx8_buf = buf;
+        t.mx8_on = true;
+    }
+
+    fn launchQuantMx8(t: *Tower, qfn: cuda.Function, src: u64, out_q: u64, out_sf: u64, m: usize, k: usize) !void {
+        const rp = (m + 127) & ~@as(usize, 127);
+        const total_threads = rp * (k / 32) * 4;
+        const blocks = @min(@as(usize, 4096), (total_threads + 255) / 256);
+        try t.go(qfn, blocks, 1, 256, .{ src, out_q, out_sf, int(m), int(k) });
+    }
+
     pub fn deinit(t: *Tower) void {
+        if (t.lt_cache) |*lc| lc.deinit();
+        if (t.mx8_buf) |*mb| mb.free();
         t.arena.free();
         t.mod.unload();
         t.lib.close();
@@ -259,11 +497,12 @@ pub const Tower = struct {
         const intermediate = c.intermediate;
         return n * patch_width * 2 + // patches
             2 * n * hidden * 2 + // x, h
-            n * @max(3 * hidden, intermediate) * 4 + // fp32 Linear out
+            n * @max(3 * hidden, intermediate) * 4 + // fp32 Linear out / bf16 + mx8 x_q/x_sf scratch
             3 * n * hidden * 2 + // q, k, v
             n * hidden * 2 + // attention out
             n * @max(intermediate, hidden) * 2 + // gelu rows
             n * (2 + 4) * 4 + n * 4 * 4 + // hw, idx, weights
+            4096 + // tcgen05 varlen attention tile table (up to 256 int4 tiles)
             16 * 256 + workspace_bytes;
     }
 
@@ -288,7 +527,170 @@ pub const Tower = struct {
 
     /// Images' patches (fp32, merge order) to merged bf16 [sum(h * w) / 4, out_hidden] at `out`, each image on its own.
     pub fn encode(t: *Tower, pixels: []const f32, grids: []const Grid, out: u64) !void {
+        if (t.lt_cache != null and t.fast.embed_bf16 != null and t.fast.qkv_rope_bf16 != null and t.fast.gelu_bf16 != null and t.fast.residual_bf16 != null and t.fast.f32_to_bf16 != null) {
+            return t.encodeBatch(&.{pixels}, grids, out);
+        }
         return t.encodeWith(pixels, grids, out, Gemms);
+    }
+
+    /// Fast sm_110a / persistent-cuBLASLt batched encode over one or more pixel chunks (up to max_patches total).
+    pub fn encodeBatch(t: *Tower, chunks: []const []const f32, grids: []const Grid, out: u64) !void {
+        if (t.lt_cache == null or t.fast.embed_bf16 == null or t.fast.qkv_rope_bf16 == null or t.fast.gelu_bf16 == null or t.fast.residual_bf16 == null or t.fast.f32_to_bf16 == null) {
+            if (chunks.len == 1) return t.encodeWith(chunks[0], grids, out, Gemms);
+            // Concatenate for legacy fallback
+            var total_f: usize = 0;
+            for (chunks) |ch| total_f += ch.len;
+            const joined = try t.gpa.alloc(f32, total_f);
+            defer t.gpa.free(joined);
+            var off: usize = 0;
+            for (chunks) |ch| {
+                @memcpy(joined[off..][0..ch.len], ch);
+                off += ch.len;
+            }
+            return t.encodeWith(joined, grids, out, Gemms);
+        }
+        var n: usize = 0;
+        for (grids) |g| {
+            if (g.h == 0 or g.w == 0 or g.h % merge != 0 or g.w % merge != 0) return error.BadImageGrid;
+            n += @as(usize, g.h) * g.w;
+        }
+        var total_px: usize = 0;
+        for (chunks) |ch| total_px += ch.len;
+        if (n == 0 or n > max_patches or total_px != n * patch_width) return error.BadImagePatches;
+
+        const gpa = t.gpa;
+        const c = t.c;
+        const out_hidden = c.out_hidden;
+        const hidden = c.hidden;
+        const heads = c.heads;
+        const head_dim = c.headDim();
+        const intermediate = c.intermediate;
+        const merged = c.merged();
+        const hw = try gpa.alloc(i32, n * 2);
+        defer gpa.free(hw);
+        const idx = try gpa.alloc(i32, n * 4);
+        defer gpa.free(idx);
+        const wts = try gpa.alloc(f32, n * 4);
+        defer gpa.free(wts);
+        const Tile4 = extern struct { s0: i32, len: i32, qoff: i32, pad: i32 };
+        var tiles_list: std.ArrayList(Tile4) = .empty;
+        defer tiles_list.deinit(gpa);
+        var at: usize = 0;
+        for (grids) |g| {
+            const len = @as(usize, g.h) * g.w;
+            positions(g, hw[at * 2 ..][0 .. len * 2], idx[at * 4 ..][0 .. len * 4], wts[at * 4 ..][0 .. len * 4]);
+            var qoff: usize = 0;
+            while (qoff < len) : (qoff += 128) {
+                try tiles_list.append(gpa, .{ .s0 = @intCast(at), .len = @intCast(len), .qoff = @intCast(qoff), .pad = 0 });
+            }
+            at += len;
+        }
+
+        var cur: u64 = t.scratch;
+        const end = t.scratch + scratchBytes(c, max_patches);
+        const take_ = struct {
+            fn f(p: *u64, len: usize) u64 {
+                const r = p.*;
+                p.* += std.mem.alignForward(usize, len, 256);
+                return r;
+            }
+        }.f;
+        const acc_len = n * @max(3 * hidden, intermediate) * 4;
+        const d_px = take_(&cur, n * patch_width * 2);
+        const x = take_(&cur, n * hidden * 2);
+        const h = take_(&cur, n * hidden * 2);
+        const acc = take_(&cur, acc_len);
+        const q = take_(&cur, n * hidden * 2);
+        const k = take_(&cur, n * hidden * 2);
+        const v = take_(&cur, n * hidden * 2);
+        const att = take_(&cur, n * hidden * 2);
+        const mid = take_(&cur, n * @max(intermediate, hidden) * 2);
+        const d_hw = take_(&cur, n * 2 * 4);
+        const d_idx = take_(&cur, n * 4 * 4);
+        const d_wts = take_(&cur, n * 4 * 4);
+        const d_tiles = take_(&cur, tiles_list.items.len * @sizeOf(Tile4));
+        const ws = cur;
+        const ws_len = end - cur;
+        // Second half of acc serves as dynamic MXFP8 activation scratch (x_q + x_sf) while first half holds BF16 GEMM output.
+        const acc_half = aligned(acc_len / 2);
+        const mx_scratch = acc + acc_half;
+        const mx_scratch_len = acc_len - acc_half;
+
+        errdefer @import("qwen_completion.zig").drain(t.d, t.s);
+        // Upload fp32 pixel chunks directly into acc and convert to bf16 on GPU (eliminates 100MB CPU f32->bf16 loop).
+        var px_byte_off: usize = 0;
+        for (chunks) |ch| {
+            const b = std.mem.sliceAsBytes(ch);
+            try t.upload(acc + px_byte_off, b);
+            px_byte_off += b.len;
+        }
+        const total_px_elems: i64 = @intCast(n * patch_width);
+        const cvt_blocks = @min(@as(usize, 4096), ((n * patch_width + 3) / 4 + 255) / 256);
+        try t.go(t.fast.f32_to_bf16.?, cvt_blocks, 1, 256, .{ acc, d_px, total_px_elems });
+        try t.upload(d_hw, std.mem.sliceAsBytes(hw));
+        try t.upload(d_idx, std.mem.sliceAsBytes(idx));
+        try t.upload(d_wts, std.mem.sliceAsBytes(wts));
+        if (t.fast.tc_attn != null) try t.upload(d_tiles, std.mem.sliceAsBytes(tiles_list.items));
+
+        const lc = &t.lt_cache.?;
+        const runLin = struct {
+            fn f(tw: *Tower, cache: *LtCache, m_rows: usize, out_n: usize, in_k: usize, x_in: u64, w_bf: u64, w_mx: MxWeight, bias: u64, dst: u64, mx_base: u64, mx_cap: usize, wsp: u64, wsl: usize) !void {
+                if (tw.mx8_on and m_rows >= 128 and w_mx.q != 0) {
+                    const xsz = mx8Size(m_rows, in_k);
+                    if (xsz.q + xsz.sf <= mx_cap) {
+                        try tw.launchQuantMx8(tw.fast.quant_mxfp8.?, x_in, mx_base, mx_base + xsz.q, m_rows, in_k);
+                        return cache.runMx8Bias(m_rows, out_n, in_k, mx_base, mx_base + xsz.q, w_mx.q, w_mx.sf, bias, dst, wsp, wsl, tw.s);
+                    }
+                }
+                return cache.runBf16Bias(m_rows, out_n, in_k, x_in, w_bf, bias, dst, wsp, wsl, tw.s);
+            }
+        }.f;
+
+        const m4 = n / (merge * merge);
+        try runLin(t, lc, n, hidden, patch_width, d_px, t.patch_w, t.mx8_patch, t.patch_b, acc, mx_scratch, mx_scratch_len, ws, ws_len);
+        try t.go(t.fast.embed_bf16.?, n, 1, 256, .{ acc, t.pos, d_idx, d_wts, x, int(hidden) });
+
+        const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(head_dim)));
+        const n_hid_total: i64 = @intCast(n * hidden);
+        const n_int_total: i64 = @intCast(n * intermediate);
+        const hid_blocks = @min(@as(usize, 4096), ((n * hidden + 7) / 8 + 255) / 256);
+        const int_blocks = @min(@as(usize, 4096), ((n * intermediate + 7) / 8 + 255) / 256);
+        const rope_gx = (n + 3) / 4;
+
+        for (t.blocks[0..c.depth], 0..) |b, bi| {
+            const mxb = t.mx8_blocks[bi];
+            try t.go(t.f.layernorm, n, 1, 256, .{ x, b.norm1_w, b.norm1_b, h, int(hidden), eps });
+            try runLin(t, lc, n, 3 * hidden, hidden, h, b.qkv_w, mxb.qkv, b.qkv_b, acc, mx_scratch, mx_scratch_len, ws, ws_len);
+            try t.go(t.fast.qkv_rope_bf16.?, rope_gx, heads, 128, .{ acc, d_hw, t.inv, q, k, v, int(n), int(heads), int(head_dim) });
+            if (t.fast.tc_attn) |f_tc| {
+                var a: cuda.Args = .{};
+                inline for (.{ q, k, v, att, d_tiles, int(n), int(heads), scale }) |arg| a.add(arg);
+                try cuda.launch.launch(f_tc, .{ .grid = .{ .x = @intCast(tiles_list.items.len), .y = @intCast(heads) }, .block = .{ .x = 288 }, .shared = t.fast.tc_smem }, t.s, &a);
+            } else {
+                var s0: usize = 0;
+                for (grids) |g| {
+                    const len = @as(usize, g.h) * g.w;
+                    try t.go(t.f.attention, (len + 63) / 64, heads, 64, .{ q, k, v, att, int(n), int(heads), int(s0), int(len), scale });
+                    s0 += len;
+                }
+            }
+            try runLin(t, lc, n, hidden, hidden, att, b.proj_w, mxb.proj, b.proj_b, acc, mx_scratch, mx_scratch_len, ws, ws_len);
+            try t.go(t.fast.residual_bf16.?, hid_blocks, 1, 256, .{ acc, x, n_hid_total });
+            try t.go(t.f.layernorm, n, 1, 256, .{ x, b.norm2_w, b.norm2_b, h, int(hidden), eps });
+            try runLin(t, lc, n, intermediate, hidden, h, b.fc1_w, mxb.fc1, b.fc1_b, acc, mx_scratch, mx_scratch_len, ws, ws_len);
+            try t.go(t.fast.gelu_bf16.?, int_blocks, 1, 256, .{ acc, mid, n_int_total, int(1) });
+            try runLin(t, lc, n, hidden, intermediate, mid, b.fc2_w, mxb.fc2, b.fc2_b, acc, mx_scratch, mx_scratch_len, ws, ws_len);
+            try t.go(t.fast.residual_bf16.?, hid_blocks, 1, 256, .{ acc, x, n_hid_total });
+        }
+        // merger: LayerNorm over 1152, four merge-ordered rows read as one of 4608
+        try t.go(t.f.layernorm, n, 1, 256, .{ x, t.merger_norm_w, t.merger_norm_b, h, int(hidden), eps });
+        try runLin(t, lc, m4, merged, merged, h, t.fc1_w, t.mx8_fc1, t.fc1_b, acc, mx_scratch, mx_scratch_len, ws, ws_len);
+        const m4_merged_total: i64 = @intCast(m4 * merged);
+        const m4_blocks = @min(@as(usize, 4096), ((m4 * merged + 7) / 8 + 255) / 256);
+        try t.go(t.fast.gelu_bf16.?, m4_blocks, 1, 256, .{ acc, mid, m4_merged_total, int(0) });
+        // Merger fc2 writes bf16+bias straight into `out`, eliminating tf_qv_bias_cast!
+        try runLin(t, lc, m4, out_hidden, merged, mid, t.fc2_w, t.mx8_fc2, t.fc2_b, out, mx_scratch, mx_scratch_len, ws, ws_len);
+        try t.s.synchronize();
     }
 
     /// `encode` over `Matmuls`, cuBLASLt's or a test's; a failure drains the stream before an upload's source is freed.
