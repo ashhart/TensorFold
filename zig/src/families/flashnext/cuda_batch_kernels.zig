@@ -173,6 +173,11 @@ pub const Kernels = struct {
         return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false) catch false;
     }
 
+    /// TF_FLASHNEXT_ROUND_PROFILE=1: each pass's time by part on the stream's clock (cuda_round_prof.zig), on stderr.
+    pub fn roundProfile() bool {
+        return @import("sys").environment.read(bool, "TF_FLASHNEXT_ROUND_PROFILE", false) catch false;
+    }
+
     /// The DeltaNet kernels for a layer's heads `h`: the full set, or the `_h8` twins for half; any other is refused.
     pub fn gdnSet(k: *const Kernels, h: Heads) error{RowShape}!*const Gdn {
         if (h.eql(.full)) return &k.gdn;
