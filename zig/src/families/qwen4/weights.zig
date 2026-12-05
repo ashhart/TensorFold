@@ -17,7 +17,7 @@ pub const Namespace = enum {
     }
 };
 pub const Shape = struct { rank: u8, dims: [3]usize = @splat(1) };
-pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, table_scale };
+pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, table_scale, expert_stack };
 pub const PackedPle = enum { scaled_fp8, bf16 };
 pub const SharedExpert = enum { safetensors, tfp6 };
 pub const Want = struct { role: Role, shape: Shape, recipe: quant.Recipe = .{} };
@@ -48,11 +48,7 @@ pub fn walkLayout(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, sh
         if (c.experts > 0) {
             try w.proj(layer, "mlp.gate", c.experts, c.hidden);
             try w.proj(layer, "mlp.shared_expert_gate", 1, c.hidden);
-            if (shared_expert == .safetensors) {
-                try w.proj(layer, "mlp.shared_expert.gate_proj", c.intermediate, c.hidden);
-                try w.proj(layer, "mlp.shared_expert.up_proj", c.intermediate, c.hidden);
-                try w.proj(layer, "mlp.shared_expert.down_proj", c.hidden, c.intermediate);
-            }
+            if (shared_expert == .safetensors) try w.shared(layer);
         } else {
             try w.proj(layer, "mlp.gate_proj", c.intermediate, c.hidden);
             try w.proj(layer, "mlp.up_proj", c.intermediate, c.hidden);
@@ -70,23 +66,40 @@ pub fn walkLayout(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, sh
                 try w.raw(layer, "linear_attn.dt_bias", .scalar_vector, &.{c.value_heads});
                 try w.raw(layer, "linear_attn.norm.weight", .norm, &.{c.value_dim});
             },
-            .indexed_attention => {
-                try w.proj(layer, "self_attn.q_proj", 2 * c.heads * c.head_dim, c.hidden);
-                try w.proj(layer, "self_attn.k_proj", c.kv_heads * c.head_dim, c.hidden);
-                try w.proj(layer, "self_attn.v_proj", c.kv_heads * c.head_dim, c.hidden);
-                try w.proj(layer, "self_attn.o_proj", c.hidden, c.heads * c.head_dim);
-                try w.proj(layer, "self_attn.indexer.index_qk_proj", (c.index_heads + 1) * c.index_dim, c.hidden);
-                for ([_][]const u8{ "self_attn.q_norm.weight", "self_attn.k_norm.weight" }) |name|
-                    try w.raw(layer, name, .norm, &.{c.head_dim});
-                for ([_][]const u8{ "self_attn.indexer.q_layernorm.weight", "self_attn.indexer.k_layernorm.weight" }) |name|
-                    try w.raw(layer, name, .norm, &.{c.index_dim});
-            },
+            .indexed_attention => try w.indexed(layer),
         }
         if (c.ple[i]) {
             try w.ple(layer);
             w.ple_ordinal += 1;
         }
     }
+}
+/// The MTP head's bare `mtp.` tensors, walked only by the drafter's loader; plain decoding never reads them.
+pub fn walkMtp(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
+    if (c.experts == 0) return p.reject("mtp");
+    var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = .scaled_fp8 };
+    try w.proj("mtp", "fc_embedding", c.hidden, c.hidden);
+    try w.proj("mtp", "fc_hidden", c.hidden, c.hidden);
+    try w.raw("mtp", "pre_fc_norm_embedding.weight", .norm, &.{c.hidden});
+    try w.raw("mtp", "pre_fc_norm_hidden.weight", .norm, &.{c.wide()});
+    try w.hc("mtp.hyper_connection_mixer", false);
+    const layer = "mtp.layers.0";
+    try w.hc(layer ++ ".attn_hyper_connection", true);
+    try w.hc(layer ++ ".mlp_hyper_connection", true);
+    try w.indexed(layer);
+    try w.proj(layer, "mlp.gate", c.experts, c.hidden);
+    try w.proj(layer, "mlp.shared_expert_gate", 1, c.hidden);
+    try w.shared(layer);
+    // Fused per-expert stacks: rows [0, I) of gate_up are an expert's gate, [I, 2I) its up projection.
+    try w.raw(layer, "mlp.experts.gate_up_proj", .expert_stack, &.{ c.experts, 2 * c.intermediate, c.hidden });
+    try w.raw(layer, "mlp.experts.down_proj", .expert_stack, &.{ c.experts, c.hidden, c.intermediate });
+}
+/// The MTP head's headers in their stored formats; the first missing or different tensor names itself.
+pub fn admitMtp(a: std.mem.Allocator, c: *const cfg.Config, map: st.Header, p: *cfg.Problem) !void {
+    var sink = HeaderSink{ .a = a, .map = map, .p = p };
+    defer sink.used.deinit(a);
+    defer sink.projections.deinit(a);
+    try walkMtp(c, &sink, p);
 }
 fn Walker(comptime Sink: type) type {
     return struct {
@@ -109,6 +122,24 @@ fn Walker(comptime Sink: type) type {
             var shape: Shape = .{ .rank = @intCast(dims.len) };
             @memcpy(shape.dims[0..dims.len], dims);
             try w.sink.take(try std.fmt.bufPrint(&b, "{s}.{s}", .{ stem, tail }), Want{ .role = role, .shape = shape });
+        }
+        fn indexed(w: *W, layer: []const u8) !void {
+            const c = w.c;
+            try w.proj(layer, "self_attn.q_proj", 2 * c.heads * c.head_dim, c.hidden);
+            try w.proj(layer, "self_attn.k_proj", c.kv_heads * c.head_dim, c.hidden);
+            try w.proj(layer, "self_attn.v_proj", c.kv_heads * c.head_dim, c.hidden);
+            try w.proj(layer, "self_attn.o_proj", c.hidden, c.heads * c.head_dim);
+            try w.proj(layer, "self_attn.indexer.index_qk_proj", (c.index_heads + 1) * c.index_dim, c.hidden);
+            for ([_][]const u8{ "self_attn.q_norm.weight", "self_attn.k_norm.weight" }) |name|
+                try w.raw(layer, name, .norm, &.{c.head_dim});
+            for ([_][]const u8{ "self_attn.indexer.q_layernorm.weight", "self_attn.indexer.k_layernorm.weight" }) |name|
+                try w.raw(layer, name, .norm, &.{c.index_dim});
+        }
+        fn shared(w: *W, layer: []const u8) !void {
+            const c = w.c;
+            try w.proj(layer, "mlp.shared_expert.gate_proj", c.intermediate, c.hidden);
+            try w.proj(layer, "mlp.shared_expert.up_proj", c.intermediate, c.hidden);
+            try w.proj(layer, "mlp.shared_expert.down_proj", c.hidden, c.intermediate);
         }
         fn hc(w: *W, stem: []const u8, inject: bool) !void {
             const c = w.c;
@@ -174,6 +205,8 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
     var b: [320]u8 = undefined;
     if (w.role != .matrix and w.role != .embedding) {
         const e = map.get(name) orelse return p.reject(name);
+        // The drafter runs each expert's slices in the stored BF16; other expert encodings are refused, not converted.
+        if (w.role == .expert_stack) return if (same(e, .bf16, w.shape.dims[0..w.shape.rank])) {} else p.reject(name);
         if (w.role == .fp8_table or w.role == .bf16_table or w.role == .table_scale) {
             if (!same(e, if (w.role == .fp8_table) .f8_e4m3 else .bf16, w.shape.dims[0..w.shape.rank])) {
                 if (w.role != .table_scale) return @import("moe_quant.zig").fileError(p, name, error.Qwen4MoeTableShardShape);
