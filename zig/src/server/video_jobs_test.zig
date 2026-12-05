@@ -120,16 +120,22 @@ test "video_jobs_test. shutdown joins a deleted in-flight job beside a retained 
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var stub: h.Stub = .{ .clip_len = 8, .gate_frame = 2 };
+    var stub: h.Stub = .{ .clip_len = 8 };
     const srv = try h.start(&stub, h.defaults());
-    _ = try create(srv, a);
+    const first = try create(srv, a);
     h.waitRetained(srv, 1);
+    const first_job = try status(srv, first, a);
+    try t.expectEqualStrings("completed", first_job.get("status").?.str().?);
+    try t.expectEqual(@as(usize, 1), srv.video_jobs.stats(srv.io).retained);
+    stub.gate_frame = 2;
     const running = try create(srv, a);
     for (0..200) |_| {
-        if (stub.calls.load(.acquire) >= 2) break;
+        const job = srv.video_jobs.poll(srv.io, a, running, null) orelse return error.NotFound;
+        if (std.mem.eql(u8, job.get("status").?.str().?, "in_progress") and (job.get("progress_frames").?.int64() orelse 0) >= 2) break;
         std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
     }
     try t.expectEqual(jobs.Deleted.deleted, srv.video_jobs.remove(srv, running, null));
+    srv.video_jobs.stop(srv);
     srv.deinit();
 }
 
@@ -137,12 +143,12 @@ test "video_jobs_test. a cancel during submit registration is re-issued once sub
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var stub: h.Stub = .{ .register_gate = true, .drop_early_cancel = true };
+    var stub: h.Stub = .{ .register_gate = true, .drop_early_cancel = true, .async = true };
     const srv = try h.start(&stub, h.defaults());
     defer srv.deinit();
     const id = try create(srv, a);
     for (0..200) |_| {
-        if (srv.video_jobs.stats(srv.io).running != 0) break;
+        if (stub.calls.load(.acquire) > 0) break;
         std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
     }
     const job = srv.video_jobs.cancel(srv, a, id, null) orelse return error.NotFound;
@@ -186,6 +192,46 @@ test "video_jobs_test. a late engine completion after cancel still ends cancelle
     const job = srv.video_jobs.cancel(srv, a, id, null) orelse return error.NotFound;
     try t.expectEqualStrings("cancelled", job.get("status").?.str().?);
     try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
+}
+
+test "video_jobs_test. a synchronous no-progress backend stops via the cancel observer" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var caps = h.host_caps;
+    caps.progress = false;
+    var stub: h.Stub = .{ .caps = caps, .register_gate = true, .drop_early_cancel = true };
+    const srv = try h.start(&stub, h.defaults());
+    defer srv.deinit();
+    const id = try create(srv, a);
+    for (0..200) |_| {
+        if (stub.calls.load(.acquire) > 0) break;
+        std.Io.sleep(t.io, .fromMilliseconds(5), .awake) catch {};
+    }
+    const job = srv.video_jobs.cancel(srv, a, id, null) orelse return error.NotFound;
+    try t.expectEqualStrings("cancelled", job.get("status").?.str().?);
+    try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
+}
+
+test "video_jobs_test. a pinned download survives delete and frees only when unpinned" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var stub: h.Stub = .{ .clip_len = 8 };
+    const srv = try h.start(&stub, h.defaults());
+    defer srv.deinit();
+    const id = try create(srv, a);
+    h.waitRetained(srv, 1);
+    const got = srv.video_jobs.content(srv.io, a, id, null);
+    const artifact = switch (got) {
+        .ok => |file| file.artifact,
+        else => return error.NotReady,
+    };
+    try t.expectEqual(jobs.Deleted.deleted, srv.video_jobs.remove(srv, id, null));
+    try t.expectEqual(@as(usize, 8), artifact.bytes.len);
+    try t.expectEqualStrings("YUV4MPEG", artifact.bytes[0..8]);
+    try t.expectEqual(@as(usize, 0), srv.video_jobs.stats(srv.io).bytes);
+    srv.video_jobs.unpin(srv, artifact);
 }
 
 test "video_jobs_test. the artifact's container chooses its content type" {

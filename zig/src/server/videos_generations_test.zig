@@ -28,6 +28,25 @@ const ImageOnly = struct {
     }
 };
 
+const ReadoutOnly = struct {
+    fn engine(s: *ReadoutOnly) api.Engine {
+        return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
+    }
+    fn info(_: *anyopaque) api.Info {
+        return .{ .text_generation = false, .readouts = .{ .max_rows = 8, .max_questions = 1, .max_options = 1 } };
+    }
+    fn submit(_: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+        return error.Closed;
+    }
+    fn cancel(_: *anyopaque, _: api.Id) void {}
+    fn status(_: *anyopaque, out: *api.Status, _: []u32) void {
+        out.* = .{};
+    }
+    fn memory(_: *anyopaque, _: bool) ?api.Memory {
+        return null;
+    }
+};
+
 test "videos_generations_test. lifecycle: queued, running, completed content, delete" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -177,6 +196,11 @@ test "videos_generations_test. the inference scope reaches only the five exact v
     try t.expect(!scope.allows(inference, "DELETE", "/v1/chat/completions"));
     for ([_][]const u8{ "/v1/videos/x/models", "/v1/videos/a/b/c", "/v1/videos/../models", "/v1/videos/video_zz" }) |path|
         try t.expect(!scope.allows(inference, "GET", path));
+    for ([_][]const u8{ "/v1/videos/", "/v1/videos/" ++ id ++ "/", "/v1/videos/" ++ id ++ "/content/", "/v1/videos/" ++ id ++ "/cancel/" }) |path| {
+        try t.expect(!scope.allows(inference, "GET", path));
+        try t.expect(!scope.allows(inference, "POST", path));
+        try t.expect(!scope.allows(inference, "DELETE", path));
+    }
 }
 
 test "videos_generations_test. malformed video shapes never fall through to models or chat" {
@@ -186,11 +210,15 @@ test "videos_generations_test. malformed video shapes never fall through to mode
     var stub: h.Stub = .{};
     const srv = try h.start(&stub, h.defaults());
     defer srv.deinit();
-    for ([_][]const u8{ "GET /v1/videos/x/models", "GET /v1/videos/a/b/c", "GET /v1/videos/../models", "GET /v1/videos/video_zz" }) |line| {
+    for ([_][]const u8{ "GET /v1/videos/x/models", "GET /v1/videos/a/b/c", "GET /v1/videos/../models", "GET /v1/videos/video_zz", "GET /v1/videos/", "GET /v1/videos/video_0123456789abcdef0123456789abcdef/", "GET /v1/videos/video_0123456789abcdef0123456789abcdef/content/" }) |line| {
         const reply = try h.ask(srv, null, line, "", a);
         try t.expectEqual(@as(u16, 404), reply.code());
         try t.expect(std.mem.indexOf(u8, reply.body, "video_not_found") != null);
     }
+    const slash_cancel = try h.ask(srv, null, "POST /v1/videos/video_0123456789abcdef0123456789abcdef/cancel/", "", a);
+    try t.expectEqual(@as(u16, 404), slash_cancel.code());
+    const slash_create = try h.ask(srv, null, "POST /v1/videos/", h.body, a);
+    try t.expectEqual(@as(u16, 404), slash_create.code());
     const post = try h.ask(srv, null, "POST /v1/videos/video_0123456789abcdef0123456789abcdef/models", "{}", a);
     try t.expectEqual(@as(u16, 404), post.code());
     const del = try h.ask(srv, null, "DELETE /v1/videos/video_0123456789abcdef0123456789abcdef/content", "", a);
@@ -254,7 +282,7 @@ test "videos_generations_test. an image-only engine still refuses video with vid
     try t.expectEqualStrings("video_not_supported", (try reply.value(a)).get("error").?.get("code").?.str().?);
 }
 
-test "videos_generations_test. confidential refuses before any store entry or engine call" {
+test "videos_generations_test. confidential refuses before store entry, admission, idle wake or engine call" {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -263,13 +291,45 @@ test "videos_generations_test. confidential refuses before any store entry or en
     cfg.confidential = true;
     const srv = try h.start(&stub, cfg);
     defer srv.deinit();
+    var manager: @import("idle_unload.zig").Manager = .{
+        .gpa = gpa,
+        .io = t.io,
+        .args = .{},
+        .re = undefined,
+        .dir = "private-model",
+        .model_type = "private-family",
+        .idle_s = 60,
+        .parked = true,
+        .state = .unloaded,
+        .last_activity_ns = 77,
+    };
+    srv.idle_manager = &manager;
+    defer srv.idle_manager = null;
     const reply = try h.ask(srv, null, h.create_route, h.body, a);
     try t.expectEqual(@as(u16, 403), reply.code());
     try t.expectEqualStrings("confidential", (try reply.value(a)).get("error").?.get("code").?.str().?);
     try t.expectEqual(@as(u32, 0), stub.calls.load(.acquire));
+    try t.expectEqual(@as(u32, 0), srv.generating.load(.acquire));
+    try t.expectEqual(@import("idle_unload.zig").State.unloaded, manager.state);
+    try t.expectEqual(@as(u32, 0), manager.active);
+    try t.expectEqual(@as(i64, 77), manager.last_activity_ns);
     const stats = srv.video_jobs.stats(srv.io);
     try t.expectEqual(@as(usize, 0), stats.active);
     try t.expectEqual(@as(usize, 0), stats.retained);
+}
+
+test "videos_generations_test. a readout-only non-video engine returns 501 before the gate's 400" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var stub: h.Stub = .{};
+    var readout: ReadoutOnly = .{};
+    const srv = try @import("server.zig").Server.init(gpa, t.io, readout.engine(), stub.text.text(), h.defaults(), null);
+    defer srv.deinit();
+    const reply = try h.ask(srv, null, h.create_route, h.body, a);
+    try t.expectEqual(@as(u16, 501), reply.code());
+    try t.expectEqualStrings("video_not_supported", (try reply.value(a)).get("error").?.get("code").?.str().?);
+    try t.expectEqual(@as(u32, 0), srv.generating.load(.acquire));
 }
 
 test "videos_generations_test. deleting a running job hides it at once and frees it at its end" {
