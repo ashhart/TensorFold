@@ -100,6 +100,7 @@ pub fn rawSpec(format: mo.Format, phase: Phase, fault: Fault, tail: bool) c.Spec
         .{ .rows = 16, .n = 2304, .k = 1152 },
         .{ .rows = 31, .n = 2304, .k = 1152 },
         .{ .rows = 32, .n = 2304, .k = 1152 },
+        .{ .rows = 129, .n = 2304, .k = 1152 },
         .{ .rows = 2048, .n = 2304, .k = 1152 },
     };
     const name = if (tail) (if (format == .nvfp4) "inkling2 Mini NVFP4 decode experts at K = 32, scales ending at their allocation" else "inkling2 Mini MXFP8 decode experts at K = 32, scales ending at their allocation") else switch (fault) {
