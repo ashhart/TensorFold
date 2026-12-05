@@ -155,6 +155,7 @@ test {
     _ = @import("qk_rows.zig");
     _ = @import("exl3_candidate.zig");
     _ = @import("experts.zig");
+    _ = @import("experts_fact.zig");
     _ = @import("experts32.zig");
     _ = @import("experts_waves.zig");
     _ = int4;
