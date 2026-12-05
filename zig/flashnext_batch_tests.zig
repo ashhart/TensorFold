@@ -1,6 +1,7 @@
 test {
     _ = @import("src/families/flashnext/gx.zig");
     _ = @import("src/families/flashnext/backend.zig");
+    _ = @import("src/families/flashnext/session_binding.zig");
     _ = @import("src/families/flashnext/single_session_test.zig");
 }
 
