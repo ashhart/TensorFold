@@ -1,0 +1,494 @@
+{
+  "checkpoint": "Qwen/Qwen4-35B-A3B-FP8@4d35041fcd017a5608bd83bb65388757919d029c",
+  "rank_hardware": "Intel Arc Pro B70 32 GiB",
+  "backend": "native Level Zero",
+  "temperature": 0,
+  "draft": false,
+  "historical_shared_source": "4a647436d5996a6d1b554de8b94114e3e45ae008",
+  "historical_shared_executable_sha256": "a1a40a3ad8beaeb98e77c2307cea74cb309446a154a44caaa33144c34cf4c921",
+  "reviewed_head": "fd8ad21e6cf4a9cd741a791563245ddac8ebf439",
+  "queued_vs_shared": {
+    "2": {
+      "queued_input_receipt_sha256": "baba7ca732dabf7195651f204143b5f326a21f954f8af531b02449c6a0933dbd",
+      "shared_input_receipt_sha256": "ae807d4ae86d0e20a79b0c52d9ef788f7e37a52ce94773cd4cfcf19f27d7d1f9",
+      "widths": {
+        "1": {
+          "queued_aggregate_tps": 68.1,
+          "shared_aggregate_tps": 68.1,
+          "rows": [
+            {
+              "rep": 1,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 2,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 3,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            }
+          ]
+        },
+        "4": {
+          "queued_aggregate_tps": 66.6,
+          "shared_aggregate_tps": 154.8,
+          "rows": [
+            {
+              "rep": 1,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 1,
+              "lane": 1,
+              "input_tokens": 41,
+              "output_tokens": 256,
+              "queued_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9",
+              "shared_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9"
+            },
+            {
+              "rep": 1,
+              "lane": 2,
+              "input_tokens": 37,
+              "output_tokens": 256,
+              "queued_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812",
+              "shared_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812"
+            },
+            {
+              "rep": 1,
+              "lane": 3,
+              "input_tokens": 31,
+              "output_tokens": 256,
+              "queued_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde",
+              "shared_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde"
+            },
+            {
+              "rep": 2,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 2,
+              "lane": 1,
+              "input_tokens": 41,
+              "output_tokens": 256,
+              "queued_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9",
+              "shared_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9"
+            },
+            {
+              "rep": 2,
+              "lane": 2,
+              "input_tokens": 37,
+              "output_tokens": 256,
+              "queued_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812",
+              "shared_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812"
+            },
+            {
+              "rep": 2,
+              "lane": 3,
+              "input_tokens": 31,
+              "output_tokens": 256,
+              "queued_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde",
+              "shared_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde"
+            },
+            {
+              "rep": 3,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 3,
+              "lane": 1,
+              "input_tokens": 41,
+              "output_tokens": 256,
+              "queued_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9",
+              "shared_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9"
+            },
+            {
+              "rep": 3,
+              "lane": 2,
+              "input_tokens": 37,
+              "output_tokens": 256,
+              "queued_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812",
+              "shared_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812"
+            },
+            {
+              "rep": 3,
+              "lane": 3,
+              "input_tokens": 31,
+              "output_tokens": 256,
+              "queued_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde",
+              "shared_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde"
+            }
+          ]
+        }
+      }
+    },
+    "4": {
+      "queued_input_receipt_sha256": "7f68dd0631646f6a7e5aa2778e39942434c53b4931b71c544ae1da777da04a18",
+      "shared_input_receipt_sha256": "011d658ddc36a7321d5b237775b02e38d6d09470de00a35bae9d818eee4d238c",
+      "widths": {
+        "1": {
+          "queued_aggregate_tps": 78.4,
+          "shared_aggregate_tps": 78.3,
+          "rows": [
+            {
+              "rep": 1,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 2,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 3,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            }
+          ]
+        },
+        "4": {
+          "queued_aggregate_tps": 76.7,
+          "shared_aggregate_tps": 172.6,
+          "rows": [
+            {
+              "rep": 1,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 1,
+              "lane": 1,
+              "input_tokens": 41,
+              "output_tokens": 256,
+              "queued_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9",
+              "shared_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9"
+            },
+            {
+              "rep": 1,
+              "lane": 2,
+              "input_tokens": 37,
+              "output_tokens": 256,
+              "queued_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812",
+              "shared_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812"
+            },
+            {
+              "rep": 1,
+              "lane": 3,
+              "input_tokens": 31,
+              "output_tokens": 256,
+              "queued_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde",
+              "shared_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde"
+            },
+            {
+              "rep": 2,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 2,
+              "lane": 1,
+              "input_tokens": 41,
+              "output_tokens": 256,
+              "queued_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9",
+              "shared_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9"
+            },
+            {
+              "rep": 2,
+              "lane": 2,
+              "input_tokens": 37,
+              "output_tokens": 256,
+              "queued_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812",
+              "shared_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812"
+            },
+            {
+              "rep": 2,
+              "lane": 3,
+              "input_tokens": 31,
+              "output_tokens": 256,
+              "queued_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde",
+              "shared_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde"
+            },
+            {
+              "rep": 3,
+              "lane": 0,
+              "input_tokens": 16,
+              "output_tokens": 256,
+              "queued_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c",
+              "shared_token_sha256": "78c054ec2ab72a62095d974633d435a4a7e41b85bb9a3e8d740f56e32afe599c"
+            },
+            {
+              "rep": 3,
+              "lane": 1,
+              "input_tokens": 41,
+              "output_tokens": 256,
+              "queued_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9",
+              "shared_token_sha256": "25270b6105a8ca08f5ac91294a0437c8033849e45d20fc949a6062cff8d49be9"
+            },
+            {
+              "rep": 3,
+              "lane": 2,
+              "input_tokens": 37,
+              "output_tokens": 256,
+              "queued_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812",
+              "shared_token_sha256": "2c3ff302ae49c446340890958aae70f883ece2d78cb4eff9524b4bf020143812"
+            },
+            {
+              "rep": 3,
+              "lane": 3,
+              "input_tokens": 31,
+              "output_tokens": 256,
+              "queued_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde",
+              "shared_token_sha256": "367420863ad4978e46c1c617b829f6d311925cc4f4f91839e2bbd7689dfcfbde"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "cache": {
+    "2": {
+      "raw_completion_historical": {
+        "fixture_sha256": "1ba9483fada0d676d0a31f5f0563374f3ab90d5120ff59531b7946d9be7e7d34",
+        "seed": 1234,
+        "rows": [
+          {
+            "phase": "first",
+            "prompt_tokens": 2571,
+            "cached_tokens": 0,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 1.2494727129815146
+          },
+          {
+            "phase": "repeated",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.01687988097546622
+          },
+          {
+            "phase": "repeated",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.016702092019841075
+          },
+          {
+            "phase": "concurrent",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.29250362201128155
+          },
+          {
+            "phase": "concurrent",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.19685192499309778
+          },
+          {
+            "phase": "concurrent",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.10592673398787156
+          },
+          {
+            "phase": "concurrent",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.01807854900835082
+          }
+        ]
+      },
+      "chat_rebased_runtime": {
+        "rows": [
+          {
+            "case": "chat-cache",
+            "prompt_tokens": 2603,
+            "cached_tokens": 0,
+            "tokens": 48,
+            "token_sha256": "e09590bfb7db9a51552e9504c6f2640e0c23087ddae45a4733e259c33a7a70f7",
+            "output_sha256": "c39c5495ce80decad1093f3c52127e45f326026a18eda466e9048976688ab021",
+            "ttft_s": 1.3181701839785092
+          },
+          {
+            "case": "chat-cache",
+            "prompt_tokens": 2603,
+            "cached_tokens": 2598,
+            "tokens": 48,
+            "token_sha256": "e09590bfb7db9a51552e9504c6f2640e0c23087ddae45a4733e259c33a7a70f7",
+            "output_sha256": "c39c5495ce80decad1093f3c52127e45f326026a18eda466e9048976688ab021",
+            "ttft_s": 0.036370738002005965
+          },
+          {
+            "case": "chat-cache",
+            "prompt_tokens": 2603,
+            "cached_tokens": 2598,
+            "tokens": 48,
+            "token_sha256": "e09590bfb7db9a51552e9504c6f2640e0c23087ddae45a4733e259c33a7a70f7",
+            "output_sha256": "c39c5495ce80decad1093f3c52127e45f326026a18eda466e9048976688ab021",
+            "ttft_s": 0.023574968974571675
+          }
+        ]
+      }
+    },
+    "4": {
+      "raw_completion_historical": {
+        "fixture_sha256": "1ba9483fada0d676d0a31f5f0563374f3ab90d5120ff59531b7946d9be7e7d34",
+        "seed": 1234,
+        "rows": [
+          {
+            "phase": "first",
+            "prompt_tokens": 2571,
+            "cached_tokens": 0,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.9458125670207664
+          },
+          {
+            "phase": "repeated",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.015119371993932873
+          },
+          {
+            "phase": "repeated",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.015089146967511624
+          },
+          {
+            "phase": "concurrent",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.015479098015930504
+          },
+          {
+            "phase": "concurrent",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.15735898003913462
+          },
+          {
+            "phase": "concurrent",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.4599097340251319
+          },
+          {
+            "phase": "concurrent",
+            "prompt_tokens": 2571,
+            "cached_tokens": 2570,
+            "tokens": 64,
+            "token_sha256": "eaa68149fc6002f81b3868dd6968ce78950075c8d7412f7e7ebb8dc2996be983",
+            "output_sha256": "bc28c652a0310e27138d6e66ad79c742cb4b1672cb6e4233bf2cb1fb5be43ded",
+            "ttft_s": 0.3062063769903034
+          }
+        ]
+      },
+      "chat_rebased_runtime": {
+        "rows": [
+          {
+            "case": "chat-cache",
+            "prompt_tokens": 2603,
+            "cached_tokens": 0,
+            "tokens": 48,
+            "token_sha256": "e09590bfb7db9a51552e9504c6f2640e0c23087ddae45a4733e259c33a7a70f7",
+            "output_sha256": "c39c5495ce80decad1093f3c52127e45f326026a18eda466e9048976688ab021",
+            "ttft_s": 1.0220458770054393
+          },
+          {
+            "case": "chat-cache",
+            "prompt_tokens": 2603,
+            "cached_tokens": 2598,
+            "tokens": 48,
+            "token_sha256": "e09590bfb7db9a51552e9504c6f2640e0c23087ddae45a4733e259c33a7a70f7",
+            "output_sha256": "c39c5495ce80decad1093f3c52127e45f326026a18eda466e9048976688ab021",
+            "ttft_s": 0.01965218601981178
+          },
+          {
+            "case": "chat-cache",
+            "prompt_tokens": 2603,
+            "cached_tokens": 2598,
+            "tokens": 48,
+            "token_sha256": "e09590bfb7db9a51552e9504c6f2640e0c23087ddae45a4733e259c33a7a70f7",
+            "output_sha256": "c39c5495ce80decad1093f3c52127e45f326026a18eda466e9048976688ab021",
+            "ttft_s": 0.2406278180424124
+          }
+        ]
+      }
+    }
+  }
+}
