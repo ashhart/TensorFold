@@ -70,6 +70,7 @@ pub const Sets = struct {
         errdefer joint_schema.deinit();
         const idol = try @import("contract_idol.zig").Set.init(gpu, s, a, list);
         const flashnext_exl3 = try @import("contract_flashnext_exl3.zig").Set.init(gpu, s, a, list);
+        errdefer flashnext_exl3.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
