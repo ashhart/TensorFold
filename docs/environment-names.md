@@ -779,6 +779,8 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool | logs |
+| `TF_X_PROBE_CACHE` | release, tool, test | writes, loads |
+| `TF_X_PROBE_CACHE_DIR` | release, tool, test | writes, loads |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
