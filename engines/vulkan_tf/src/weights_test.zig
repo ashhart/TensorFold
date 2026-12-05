@@ -143,8 +143,7 @@ test "assembleMlaKvBFromMlx refuses malformed scale and weight shapes" {
         try std.testing.expectError(error.ShapeMismatch, mla.assembleMlaKvBFromMlx(&arena, &ckpt, "", 0, c));
     }
 
-    // Non-divisible group count: scale slice has enough elements, but
-    // qk_nope % groups != 0 must still refuse before the truncated gs is used.
+    // Refuse a non-divisible group count before the truncated group size is used.
     {
         var ckpt: st.Checkpoint = .{ .a = a };
         defer ckpt.tensors.deinit(a);
@@ -179,4 +178,8 @@ test "assembleMlaKvBFromMlx refuses malformed scale and weight shapes" {
     try ckpt.tensors.put(a, k1, eq_w);
     try ckpt.tensors.put(a, k4, uo_w);
     try std.testing.expectError(error.ShapeMismatch, mla.assembleMlaKvBFromMlx(&arena, &ckpt, "", 0, c));
+}
+
+test {
+    _ = @import("weights_mla_test.zig");
 }
