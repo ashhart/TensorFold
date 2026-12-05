@@ -9,7 +9,7 @@ pub fn steps(b: *std.Build) *std.Build.Step {
     for (entries) |entry| {
         const file = files.add(b.fmt("{s}.metal", .{entry.name}), entry.text);
         emit.dependOn(&b.addInstallFile(file, b.fmt("qwen4-metal/{s}.metal", .{entry.name})).step);
-        const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal", b.fmt("-std={s}", .{version}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast", "-c" });
+        const cc = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metal", b.fmt("-std={s}", .{entry.std orelse version}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast", "-c" });
         cc.addFileArg(file);
         cc.addArg("-o");
         _ = cc.addOutputFileArg(b.fmt("{s}.air", .{entry.name}));
