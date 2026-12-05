@@ -485,3 +485,7 @@ test "Metal GPU live verification: ergo_residual_norm, ergo_qk_norm_interleaved_
     const got_qg = b_qout.slice(u16, 2 * hd)[0..hd];
     for (0..hd) |d| try std.testing.expectApproxEqAbs(qkScaled(roundBf16(qg[d]), qs), bf16ToF32(got_qg[d]), 0.02);
 }
+
+test {
+    _ = @import("weights_mla_test.zig");
+}
