@@ -9,6 +9,7 @@ pub fn metal(b: *std.Build) void {
     const device = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = target, .link_libc = true });
     device.linkFramework("Metal", .{});
     device.linkFramework("Foundation", .{});
+    device.linkFramework("IOSurface", .{}); // the qwen4 ANE prompt share passes IOSurfaces
     device.linkSystemLibrary("objc", .{});
     const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_device.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .Debug, core) }, .{ .name = "lanes", .module = lanes }, .{ .name = "metal", .module = device } } });
     const exe = b.addExecutable(.{ .name = "qwen4-metal-device", .root_module = root });
