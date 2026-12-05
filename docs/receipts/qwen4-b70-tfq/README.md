@@ -47,3 +47,43 @@ token. The model used plain greedy decode and a host-mapped 38.15 GiB Engram tab
 | 1 | 2.274 | 18.57 | 0.055 | 43.82 | 51.73 | 22.40 |
 | 2 | 1.983 | 18.71 | 0.055 | 42.99 | 53.97 | 13.41 |
 | 4 | 1.842 | 18.77 | 0.056 | 37.01 | 52.14 | 8.92 |
+
+For a context sweep, start a fresh server with at least 32 tokens of headroom beyond the longest input.
+The cold run uses one slot and `--prompt-cache-gib 0`. For the shared run, enable the prompt cache,
+allow four slots and add `--resume`. Every resumed stream must reproduce the cold stream's token hash.
+The input is a deterministic synthetic sequence. Input tokens divided by cold TTFT includes HTTP,
+scheduling and the first output token.
+
+```sh
+python3 tools/bench_xpu_context.py http://127.0.0.1:8080 b70-ultra --lengths 2048 8192 32768 65504 --output cold-context.json
+```
+
+The TP2 sweep reached 161.0, 163.4 and 162.0 input tokens/s at 2,048, 8,192 and 16,384 tokens.
+Resumed solo decode held at 18.4–18.5 tok/s and four resumed requests delivered 35.9–36.1 tok/s
+aggregate. At 2,048 and 8,192 tokens, TP4 reached 178.2 and 175.5 input tokens/s and 18.5–18.6
+resumed solo tok/s. Four resumed requests delivered 31.8 and 31.3 tok/s aggregate. These are
+single observations at temperature zero with 16 output tokens. The raw receipts include all durations
+and token hashes. [Two cards](ultra-grid-2-warm-2048-8192-16384.json) · [Four cards](ultra-grid-4-warm-2048-8192.json)
+
+The live B70 kernel contract includes separate float and BF16 dense stores, hyperconnection down,
+four-stream upmix, and the routed and shared combine. The controls shift the source weight column
+or omit the shared contribution. The release projection checker also perturbs the A8 code and each
+calibration independently. The B70 contract exited 0 with the following summary.
+
+```text
+SUMMARY bmg-g31 0xe223 32 kernels: 32 pass gates 1-4, 0 fail, 0 known findings; 21 controls: 21 red as planted, 0 missed; 0 limit problems; gates 10439 ms, limits 1 ms
+```
+
+### Bandwidth estimate for solo decode
+
+The Ultra sidecars preserve the checkpoint's expert quantization. Much of each target step still reads
+replicated BF16 matrices. The checkpoint headers give 2,013,265,920 bytes for the 30 DeltaNet QKV,
+Z and output projections, 335,544,320 bytes for the ten sparse-attention query projections, and
+671,088,640 bytes for the layer hyperconnection input-mix down and up weights. The 1,017,118,720-byte
+vocabulary head is split across the ranks. These selected weights amount to 4.04, 3.53 and 3.27 GB per
+rank per token at TP1, TP2 and TP4, assuming each weight is read from GDDR6 once per step.
+
+At 608 GB/s per card, those reads alone take about 6.64, 5.80 and 5.39 ms. The calculation omits
+routed and shared experts, other projections, KV reads, intermediates, peer traffic and dispatch time.
+It is a streaming traffic estimate for this placement. The timing receipts measure the actual endpoint.
+[Intel Arc Pro B70 specifications](https://www.intel.com/content/www/us/en/products/sku/245797/intel-arc-pro-b70-graphics/specifications.html)
