@@ -48,6 +48,7 @@ pub fn Xpu(comptime S: type) type {
         /// The family's engine has drafted rounds (Nemotron: verifyRows, keepRows, draftKept, draftFirst).
         const has_head = @hasDecl(S.Engine, "verifyRows");
         const has_probs = @hasDecl(S.Engine, "draftFirstProbs");
+        pub const Log = @import("xpu_lane_logrows.zig").Rows(Self, @hasDecl(S, "logprobs") and S.logprobs);
         const has_solo = @hasDecl(S, "soloRows");
         /// A stream's sequence, its held drafts, its last window's unkept rows and where that window started.
         pub const Lane = struct {
@@ -59,6 +60,7 @@ pub fn Xpu(comptime S: type) type {
             start: u32 = 0,
             filled: ?usize = null,
             first_handle: u64 = 0,
+            first_row: ?lanes.LogprobRow = null,
         };
         const P = if (has_head) @import("xpu_lane_prompt.zig").Prompt(Self, S) else void;
         const Seq = if (has_head) S.Engine.Sequence else void;
@@ -131,6 +133,7 @@ pub fn Xpu(comptime S: type) type {
                     .cancel_prefill = if (has_head) cancelPrefillFn else null,
                     .reports_fill = has_head,
                     .first = firstFn,
+                    .first_row = Log.first_row,
                     .queue = queueFn,
                     .read = readFn,
                     .verify = verifyFn,
@@ -420,10 +423,13 @@ pub fn Xpu(comptime S: type) type {
                 l.held_n = 0;
                 if (rows == 1) { // no drafts: the decode step, kept in place
                     o.sampled[0] = try self.stepOne(w.pending, w.stream.sampling, w.positions[0]);
+                    if (try Log.capture(self, w.stream, o.sampled[0])) |row| o.rows[0] = row;
                     continue;
                 }
                 try e.verifyRows(ids[0..rows]);
                 try self.drawRows(0, rows, w.stream.sampling, w.positions, o.sampled);
+                try Log.fetch(self, &.{w}, rows);
+                Log.write(self, 0, w, o.*);
                 @memcpy(o.drafts, ids[1..rows]);
                 l.pending = @intCast(rows);
             }
@@ -464,10 +470,12 @@ pub fn Xpu(comptime S: type) type {
                     sub_n += 1;
                 }
                 try e.verifyMulti(slots[0..sub_n], wins[0..sub_n]);
+                try Log.fetch(self, windows[w0 .. w0 + sub_n], total);
                 var base: usize = 0;
                 for (windows[w0 .. w0 + sub_n], out[w0 .. w0 + sub_n], 0..) |w, *o, i| {
                     const rows = w.rows();
                     try self.drawRows(base, rows, w.stream.sampling, w.positions, o.sampled);
+                    Log.write(self, base, w, o.*);
                     @memcpy(o.drafts, ids[i][1..rows]);
                     lns[i].pending = @intCast(rows);
                     base += rows;
