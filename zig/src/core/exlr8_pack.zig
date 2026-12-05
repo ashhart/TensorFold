@@ -67,6 +67,7 @@ pub const Pack = struct {
     /// Matrix `m` restricted to outputs `o` and inputs `i` (a 128-aligned slice of the HF weight (out, in)).
     pub fn linear(p: *Pack, m: dense.Matrix, o: [2]usize, i: [2]usize) !Linear {
         const r = m.record;
+        if (m.source_file and !try m.verify()) return error.Exlr8ChecksumMismatch;
         if (o[1] > r.out or i[1] > r.in or o[0] >= o[1] or i[0] >= i[1] or i[0] % 128 != 0 or i[1] % 128 != 0) return error.BadExlr8Slice;
         if (r.format == .trellis) return .{ .trellis = try p.trellis(m, o, i) };
         return .{ .rows = try p.rowStored(m, o, i) };
@@ -117,6 +118,10 @@ pub const Pack = struct {
                 j.s = try p.put(scales);
             },
             .mxfp8 => {
+                for (m.data[1].bytes) |exponent| if (exponent < 3) {
+                    j.format = 131075;
+                    break;
+                };
                 j.in0 = @intCast(i[0]);
                 j.w = try p.put(d0.bytes[o[0] * r.in ..][0 .. outs * r.in]);
                 j.s = try p.put(m.data[1].bytes[o[0] * r.in / 32 ..][0 .. outs * r.in / 32]);
@@ -202,6 +207,10 @@ pub const Pack = struct {
 
     /// One expert half's tiles and side data; the layer's signs go in once through `layerSigns`.
     pub fn half(p: *Pack, h: ex.Half) !Half {
+        const spec = try h.spec();
+        if (h.trellis.len != try (@import("exlr8_metadata.zig").Store{ .trellis = spec.halves }).unitBytes(h.dims) or
+            h.signs.len != h.dims or h.chan.len != 128 or h.block.len != h.dims / 128) return error.BadExlr8ExpertUnit;
+        if (!h.verify()) return error.Exlr8ChecksumMismatch;
         const at = try p.put(h.trellis);
         const chan: u32 = @intCast(p.halves.items.len);
         for (h.chan) |c| try p.halves.append(p.gpa, c);

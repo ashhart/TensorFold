@@ -46,7 +46,7 @@ test "EXLR8 contract fixtures: FP32 reference meets FP64 bounds and reduced prec
     g.quiet = true;
     defer g.quiet = was_quiet;
     inline for (std.meta.tags(T.Book)) |book| {
-        var ctx: cases.Context(contract, Host) = .{ .rig = .{ .a = a }, .t = try T.init(if (book.pair()) 3 else 8, book), .name = "host fixture calibration" };
+        var ctx: cases.Context(contract, Host) = .{ .rig = .{ .a = a }, .t = try T.init(if (book.pair()) 3 else 8, book), .name = "host fixture calibration", .max_rows = if (book == .mul1 or book == .pmcgx) 32 else 16 };
         defer ctx.deinit();
         const k = ctx.kernel();
         try std.testing.expectEqual(g.Verdict.pass, try g.nonfinite(a, k, 11));
@@ -58,11 +58,10 @@ test "EXLR8 contract fixtures: FP32 reference meets FP64 bounds and reduced prec
 test "EXLR8 dense contract fixtures: every new layout calibrates bounds and accumulator stress on the host" {
     const g = contract.gates;
     const was_quiet = g.quiet;
-    g.quiet = false;
+    g.quiet = true;
     defer g.quiet = was_quiet;
     for (cases.dense_cases) |kind| {
-        std.debug.print("CALIBRATE {s} g{d} input={}\n", .{ @tagName(kind.format), kind.group, kind.input });
-        var ctx: cases.Context(contract, Host) = .{ .rig = .{ .a = a }, .t = try T.init(3, .pmul1x_f16), .dense = kind, .name = "dense host fixture calibration" };
+        var ctx: cases.Context(contract, Host) = .{ .rig = .{ .a = a }, .t = try T.init(3, .pmul1x_f16), .dense = kind, .name = "dense host fixture calibration", .max_rows = 32 };
         defer ctx.deinit();
         const k = ctx.kernel();
         try std.testing.expectEqual(g.Verdict.pass, try g.nonfinite(a, k, 21));

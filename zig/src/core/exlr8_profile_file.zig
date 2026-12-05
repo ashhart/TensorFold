@@ -10,8 +10,8 @@ pub const File = struct {
     mapping: ?st.File = null,
     document: profiles.Document,
     pub fn open(gpa: std.mem.Allocator, io: Io, root: []const u8, name: []const u8) !File {
-        if (name.len == 0) return error.BadExlr8ProfileName;
-        for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.BadExlr8ProfileName;
+        if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return error.BadExlr8ProfileName;
+        for (name) |c| if (c == '/' or c == '\\' or c == 0) return error.BadExlr8ProfileName;
         var arena = std.heap.ArenaAllocator.init(gpa);
         errdefer arena.deinit();
         const a = arena.allocator();

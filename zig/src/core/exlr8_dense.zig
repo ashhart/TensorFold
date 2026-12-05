@@ -33,6 +33,7 @@ pub const Record = struct {
     pub fn parse(t: st.Tensor) !Record {
         if (!t.is(.i64, &.{8})) return error.BadExlr8Record;
         const f = try descriptions.fields(t);
+        if (f[3] < -12 or f[3] > 6) return error.BadExlr8Record;
         const r: Record = .{
             .format = std.enums.fromInt(Format, std.math.cast(u8, f[0]) orelse 0) orelse return error.BadExlr8Record,
             .out = std.math.cast(usize, f[1]) orelse return error.BadExlr8Record,
@@ -89,6 +90,7 @@ pub const Matrix = struct {
     checksum: ?st.Tensor,
     book: codec.Trellis.Book = .mcg,
     base_verified: bool = false,
+    source_file: bool = false,
 
     /// M.record and its data tensors, every shape checked against the record.
     pub fn get(f: *const st.File, name: []const u8) !Matrix {
@@ -105,7 +107,7 @@ pub const Matrix = struct {
     }
     pub fn fromRecord(view: meta.View, arena: std.mem.Allocator, name: []const u8, rec: Record) !Matrix {
         var buf: [512]u8 = undefined;
-        var m: Matrix = .{ .record = rec, .data = undefined, .checksum = view.get(try std.fmt.bufPrint(&buf, "{s}.checksum", .{name})) };
+        var m: Matrix = .{ .record = rec, .source_file = true, .data = undefined, .checksum = view.get(try std.fmt.bufPrint(&buf, "{s}.checksum", .{name})) };
         for (parts(rec.format), 0..) |part, i| {
             const full = try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, part });
             if (i == 0 and (rec.format == .trellis or rec.format == .row_trellis)) {
@@ -176,7 +178,7 @@ pub const Matrix = struct {
         const r = m.record;
         if (r.format == .trellis) return error.TrellisNeedsCodebook;
         if (r.format == .row_trellis) return @import("exlr8_dense_decode.zig").rowTrellis(m, row0, n, out);
-        if (row0 + n > r.out or out.len != n * r.in) return error.BadExlr8Rows;
+        if (row0 > r.out or n > r.out - row0 or out.len != (std.math.mul(usize, n, r.in) catch return error.BadExlr8Rows)) return error.BadExlr8Rows;
         for (0..n) |ro| for (0..r.in) |i| {
             const o = row0 + ro;
             out[ro * r.in + i] = switch (r.format) {

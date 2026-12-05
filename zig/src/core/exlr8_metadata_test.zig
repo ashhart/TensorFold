@@ -76,7 +76,21 @@ fn geometry() !void {
     for (0..257) |expert| for (0..4) |unit| {
         try std.testing.expectEqual((4 * expert + unit + 7) % 3, try v.geometry.owner(7, expert, unit, 3));
     };
+    var independent = v.geometry;
+    independent.shared_intermediate = 1024;
+    try std.testing.expectEqual(@as(usize, (4 * 256 + 7 + 7) % 3), try independent.owner(7, 256, 7, 3));
+    try std.testing.expectError(error.BadExlr8Shard, independent.owner(7, 0, 7, 3));
+    try std.testing.expectError(error.BadExlr8Shard, independent.owner(7, 256, 8, 3));
     try std.testing.expectError(error.BadExlr8Shard, v.geometry.owner(0, 0, 0, 0));
     try std.testing.expectError(error.BadExlr8Geometry, m.View.parse(gpa, try file(gpa, "{\"format\":\"exlr8-v4\",\"hidden_size\":\"129\"}", "", &.{})));
     try std.testing.expectError(error.UnsupportedExlr8Version, m.View.parse(gpa, try file(gpa, "{\"format\":\"exlr8-v5\"}", "", &.{})));
+}
+
+test "EXLR8 metadata: dense-only geometry may declare zero expert dimensions" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const v = try ex.metadata.View.parse(gpa, try file(gpa, "{\"format\":\"exlr8-v4\",\"hidden_size\":\"2048\",\"moe_intermediate_size\":\"0\",\"n_routed_experts\":\"0\",\"num_hidden_layers\":\"40\",\"first_moe_layer\":\"40\"}", "", &.{}));
+    try std.testing.expectEqual(@as(usize, 0), v.geometry.units());
+    try std.testing.expectError(error.BadExlr8Shard, v.geometry.owner(0, 0, 0, 2));
 }

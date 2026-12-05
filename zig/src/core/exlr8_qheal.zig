@@ -10,6 +10,7 @@ pub const Overlay = struct {
         for (view.names.keys()) |name| {
             const target = try address(name);
             if (!target.slice and !eligible(target.name, target.expert)) return error.IneligibleExlr8Overlay;
+            if (target.slice and (std.mem.eql(u8, target.name, "chan") or std.mem.eql(u8, target.name, "block"))) try finite(view.get(name).?);
         }
         return .{ .view = view };
     }
@@ -86,9 +87,29 @@ pub fn address(name: []const u8) !Address {
         if (name.len <= 6) return error.BadExlr8OverlayNamespace;
         return .{ .namespace = name[0..5], .name = name[6..] };
     }
-    if (std.mem.eql(u8, family, "slices") and name.len > 7) return .{ .namespace = "slices", .name = name[7..], .slice = true };
+    if (std.mem.eql(u8, family, "slices")) {
+        const tp = fields.next() orelse return error.BadExlr8OverlayNamespace;
+        const store = fields.next() orelse return error.BadExlr8OverlayNamespace;
+        const rank = fields.next() orelse return error.BadExlr8OverlayNamespace;
+        const layer = fields.next() orelse return error.BadExlr8OverlayNamespace;
+        const tensor = fields.next() orelse return error.BadExlr8OverlayNamespace;
+        if (!std.mem.startsWith(u8, tp, "tp") or !std.mem.startsWith(u8, rank, "rank") or layer.len != 4 or layer[0] != 'L' or fields.next() != null)
+            return error.BadExlr8OverlayNamespace;
+        const ranks = std.fmt.parseInt(usize, tp[2..], 10) catch return error.BadExlr8OverlayNamespace;
+        const r = std.fmt.parseInt(usize, rank[4..], 10) catch return error.BadExlr8OverlayNamespace;
+        if (ranks == 0 or r >= ranks) return error.BadExlr8OverlayNamespace;
+        _ = meta.Store.named(store) catch return error.BadExlr8OverlayNamespace;
+        _ = std.fmt.parseInt(u16, layer[1..], 10) catch return error.BadExlr8OverlayNamespace;
+        for ([_][]const u8{ "units", "offset", "checksum", "chan", "block", "signs", "codebook" }) |allowed| {
+            if (std.mem.eql(u8, tensor, allowed)) break;
+        } else return error.BadExlr8OverlayNamespace;
+        return .{ .namespace = name[0 .. name.len - tensor.len - 1], .name = tensor, .slice = true };
+    }
     if (!expert and !std.mem.eql(u8, family, "dense") and !std.mem.eql(u8, family, "extra")) return error.BadExlr8OverlayNamespace;
     const section = fields.next() orelse return error.BadExlr8OverlayNamespace;
+    if (std.mem.eql(u8, family, "extra")) for (section) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.BadExlr8OverlayNamespace;
+    };
     if (section.len == 0 or name.len <= family.len + section.len + 2) return error.BadExlr8OverlayNamespace;
     if (!std.mem.eql(u8, family, "extra")) {
         if (section.len != 4 or section[0] != 'L') return error.BadExlr8OverlayNamespace;

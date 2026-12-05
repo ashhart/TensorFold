@@ -80,3 +80,24 @@ fn container() !void {
     try view.meta.put(gpa, "set_id", .{ .string = "wrong" });
     try std.testing.expectError(error.Exlr8ManifestIdentity, mf.Document.fromView(gpa, view));
 }
+test "EXLR8 profiles: Ergo ungated projections and independent shared unit count" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const d = try mf.Document.parse(gpa, "{\"format\":\"exlr8-v4-manifest\",\"name\":\"k4\",\"requires\":{\"trellis\":[\"k4 mul1\"],\"stores\":[],\"mixing\":\"none\"},\"layers\":{\"1\":{\"up\":[[4],[4]],\"down\":[4,4],\"shared\":{\"up\":[4,4],\"down\":4}}}}");
+    try std.testing.expectEqual(@as(u8, 8), (try d.selected(1, 1, .up, 0)).trellis);
+    try std.testing.expectEqual(@as(u8, 8), (try d.selected(1, null, .up, 1)).trellis);
+    try std.testing.expectError(error.MissingExlr8Projection, d.selected(1, 0, .gate, 0));
+    const fixture = @import("exlr8_layer_fixture.zig");
+    const ex = @import("exlr8_experts.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fixture.layerFormat(gpa, tmp.dir, 256, 128, 2, try @import("exlr8_codec.zig").Trellis.init(8, .mul1), false, 2);
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    var layer = try ex.Layer.open(a, std.testing.io, root, 0);
+    defer layer.close(std.testing.io);
+    try std.testing.expectEqual(@as(usize, 2), layer.projections);
+    try std.testing.expect((try layer.half(0, .up, 0, 4)).verify());
+    try std.testing.expect((try layer.half(1, .down, 0, 4)).verify());
+    try std.testing.expectError(error.UnsupportedExlr8Gate, layer.half(0, .gate, 0, 4));
+}
