@@ -105,6 +105,8 @@ if mode == "needle":
             all_ok &= same
             print(f"NEEDLE ctx={ctx} req={k}: drafted {'==' if same else '!='} undrafted", flush=True)
     print("NEEDLE ALL OK" if all_ok else "NEEDLE NOT ALL OK", flush=True)
+    if not all_ok:
+        sys.exit(1)
 elif mode == "cont":
     ns = [int(x) for x in sys.argv[3].split(",")]
     gen = int(sys.argv[4])
@@ -113,6 +115,8 @@ elif mode == "cont":
     for n in ns:
         body = {"prompt": ids[:n], "max_tokens": gen, "temperature": 0, "ignore_eos": True, "draft": False}
         r = post("/v1/completions", body)
+        if "error" in r:
+            sys.exit(f"CONT ERROR n={n}: {r['error']}")
         tf = r["tensorfold"]
         print(f"CONT n={n} gen={gen}: sha {tf['token_sha256'][:16]} prefill {tf['prefill_seconds']:.1f} s decode {tf['tokens_per_second']:.1f} tok/s "
               f"text {r['choices'][0]['text'][:100]!r}", flush=True)

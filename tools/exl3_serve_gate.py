@@ -37,11 +37,12 @@ for p in golden["prompts"]:
                     "drafted": sp.get("drafted"), "accepted": sp.get("accepted"), "acceptance_rate": sp.get("acceptance_rate"),
                     "tokens_per_round": sp.get("tokens_per_round"), "drafts_flag": tf["drafts"]}
     row["drafted_equals_undrafted"] = row["drafts"]["sha"] == row["no_drafts"]["sha"]
+    row["golden_ok"] = row["no_drafts"]["equals_golden"] and row["drafts"]["equals_golden"]
     row["golden_sha"] = sha(want)[:12]
-    ok &= row["drafted_equals_undrafted"]
+    ok &= row["drafted_equals_undrafted"] and row["golden_ok"]
     report.append(row)
     print(json.dumps(row, indent=1))
-print("DRAFTED==UNDRAFTED on every prompt:", ok)
+print("DRAFTED==UNDRAFTED==GOLDEN on every prompt:", ok)
 # EXL3_GATE_BENCH=N: one longer greedy reply (the 16-id prompt, N tokens), drafts off then on, twice each
 n = int(__import__("os").environ.get("EXL3_GATE_BENCH", "0"))
 if n:
@@ -51,3 +52,6 @@ if n:
         tf, sp = r["tensorfold"], r.get("speculative", {})
         print(f"BENCH {n} tokens drafts={draft}: decode {tf['tokens_per_second']:.2f} tok/s ({1000 / tf['tokens_per_second']:.1f} ms/token), "
               f"prefill {tf['prefill_seconds'] * 1000:.0f} ms, accepted {sp.get('accepted')}/{sp.get('drafted')}, sha {tf['token_sha256'][:12]}")
+
+if not ok:
+    sys.exit(1)
