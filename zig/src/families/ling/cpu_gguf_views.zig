@@ -18,7 +18,7 @@ pub fn expert(t: g.Tensor, index: usize) !g.Tensor {
 
 pub fn row(t: g.Tensor, index: usize) !g.Tensor {
     var out = t.row(index) catch return error.BadLingGgufRow;
-    out.rank = 2;
+    out.rank = 2; // Ling's row views keep the rank-two contract they had before the shared reader
     return out;
 }
 
