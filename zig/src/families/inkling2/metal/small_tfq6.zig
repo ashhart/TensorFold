@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
+const cfg = @import("../config.zig");
 const state = @import("small_state.zig");
 const format = core.tfq6_format;
 const layout = core.tfq6_moe_layout;
@@ -93,6 +94,11 @@ pub fn hasFirst(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
     defer a.free(file);
     std.Io.Dir.cwd().access(io, file, .{}) catch return false;
     return true;
+}
+
+/// The shard probe discriminates: published TFQ packs keep their dense lineage's ModelOpt declaration.
+pub fn admitsQuant(q: cfg.Quant) bool {
+    return q == .tfq6 or q == .modelopt_nvfp4;
 }
 
 /// The Metal buffer borrows the file map. The engine must drain before destroying the layer.
@@ -308,4 +314,11 @@ test "Small TFP6 probe requires the first routed-expert shard" {
     try std.testing.expect(!hasFirst(a, io, dir));
     try tmp.dir.writeFile(io, .{ .sub_path = "moe_L00.tffp6", .data = "" });
     try std.testing.expect(hasFirst(a, io, dir));
+}
+
+test "Small TFP6 admission follows the shard probe, not the config's quant declaration" {
+    try std.testing.expect(admitsQuant(.tfq6));
+    try std.testing.expect(admitsQuant(.modelopt_nvfp4));
+    try std.testing.expect(!admitsQuant(.exl3_kortexa_v1));
+    try std.testing.expect(!admitsQuant(.exl3_mini_v1));
 }
