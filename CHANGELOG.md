@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4-35B-A3B on Metal: plain-text single-Mac serving (solo, `--parallel N` and multi-turn prompt cache) for `mlx-community/Qwen4-35B-A3B-8bit` on the Flash Next engine; vision, `--speed-up`, `--learn`, MTP drafts and contexts above 1,048,576 tokens are refused before load (#6394, thanks @trozzelle).
+
 - Kernel contract test: an unmeasured CUDA record must be served by at least one chip, so no record passes the compiled-resource check unchecked. Thanks @jrb-ai. (#5957)
 
 - XPU Qwen3.8-27B: `/v1/completions` prompts now keep their last 64-row start in the prompt cache, as chat turns and the CUDA and HIP stores already do, so a repeated or extended completion resumes instead of prefilling from token 0, with the same tokens as a fresh pass (#6211).
