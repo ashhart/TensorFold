@@ -51,7 +51,7 @@ fn appendSection(data: *std.ArrayList(u8), a: Allocator, bytes: []const u8) !u32
 }
 
 fn appendProjection(a: Allocator, data: *std.ArrayList(u8), shard: format.Tfp6Shard, m: Meta) !Descriptor {
-    if (m.isMixed() or !m.hasA8() or !m.hasSu() or !m.hasSv() or m.rate_x2 < 6 or
+    if (m.isMixed() or !m.hasA8() or !m.hasSu() or !m.hasSv() or m.rate_x2 < 4 or
         m.rate_x2 > 12 or m.origC() != m.c or m.origR() != m.r) return error.UnsupportedTfqProjection;
     const spec = try format.rateSpec(m.rate_x2);
     return .{
