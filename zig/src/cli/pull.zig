@@ -449,7 +449,7 @@ test "an LFS oid names its sha256 with or without the sha256: prefix" {
 
 test "a revision is one URL path segment, and only a 40-hex sha names a snapshot" {
     for ([_][]const u8{ "main", "v1.0", "refs-pr-1", "my_branch", "0123456789abcdef0123456789abcdef01234567" }) |r| try std.testing.expect(revisionOk(r));
-    for ([_][]const u8{ "", "..", "../main", "a/b", "main?x=1", "a%2Fb", "x..y" }) |r| try std.testing.expect(!revisionOk(r));
+    for ([_][]const u8{ "", ".", "..", "../main", "a/b", "main?x=1", "a%2Fb", "x..y" }) |r| try std.testing.expect(!revisionOk(r));
     try std.testing.expect(hub.hexSha("0123456789abcdefABCDEF0123456789abcdef01"));
     for ([_][]const u8{ "", "main", "0123456789abcdef0123456789abcdef0123456", "0123456789abcdef0123456789abcdef012345678", "../456789abcdef0123456789abcdef0123456789" }) |s| try std.testing.expect(!hub.hexSha(s));
 }

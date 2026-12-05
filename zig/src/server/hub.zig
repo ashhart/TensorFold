@@ -63,9 +63,12 @@ test "resolve: REPO@REVISION picks a ref's snapshot and a snapshot sha" {
         try w.createDirPath(io, dir);
         try w.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "config.json" }), .data = "{\"model_type\": \"test\"}" });
     }
+    const sha_empty = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    try w.createDirPath(io, try std.fs.path.join(a, &.{ hub, "models--Org--Name/snapshots", sha_empty }));
     try w.createDirPath(io, try std.fs.path.join(a, &.{ hub, "models--Org--Name/refs" }));
     try w.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ hub, "models--Org--Name/refs/main" }), .data = sha_main ++ "\n" });
     try w.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ hub, "models--Org--Name/refs/v2.1" }), .data = sha_tag ++ "\n" });
+    try w.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ hub, "models--Org--Name/refs/v3" }), .data = sha_empty ++ "\n" });
     var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
     try env.put("HF_HUB_CACHE", hub);
     var problem: []const u8 = "";
@@ -77,6 +80,12 @@ test "resolve: REPO@REVISION picks a ref's snapshot and a snapshot sha" {
     try std.testing.expect(std.mem.endsWith(u8, by_sha, sha_tag));
     try std.testing.expect((try resolve(a, io, &env, "Org/Name@nope/../other", &problem)) == null);
     try std.testing.expect(problem.len > 0);
+    // A sha or ref naming an empty snapshot refuses like the fallback walk: no config.json, no serve.
+    try std.testing.expect((try resolve(a, io, &env, "Org/Name@v3", &problem)) == null);
+    try std.testing.expect((try resolve(a, io, &env, "Org/Name@" ++ sha_empty, &problem)) == null);
+    // "." and ".." are not revisions even though either path joins onto a real directory (snapshots itself).
+    try std.testing.expect((try resolve(a, io, &env, "Org/Name@.", &problem)) == null);
+    try std.testing.expect((try resolve(a, io, &env, "Org/Name@..", &problem)) == null);
     try std.testing.expectEqualStrings("Name", servedName("", "Org/Name@v2.1", tagged));
 }
 
