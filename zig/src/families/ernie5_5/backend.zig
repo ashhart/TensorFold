@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const model = @import("model.zig");
 const snap = @import("snap.zig");
+const tp = @import("tp.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
@@ -22,6 +23,7 @@ const Lane = struct {
     sampling: ?lanes.Sampling = null, // a temperature above 0; null: greedy
     tap: ?DeviceBuffer = null, // with a drafter's taps: a window's rows (the last verify's, or the prompt's last)
     held: struct { start: u64 = 0, rows: u64 = 0 } = .{}, // the positions `tap` holds
+    id: u64 = 0, // the other rank's stream for it
 };
 
 pub const Ernie = struct {
@@ -33,6 +35,10 @@ pub const Ernie = struct {
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
     fed: ?*Stream = null, // the stream whose prompt rows the model's taps hold (none after a verify)
+    link: ?*tp.Session = null, // rank 0 of two: each model call's op, sent first, the other rank replays
+    words: std.ArrayList(i64) = .empty,
+    opened: u64 = 0, // lanes opened: a lane's id
+    kept: u64 = 0, // states kept: a kept state's id
 
     pub fn init(gpa: std.mem.Allocator, m: *model.Model, max_streams: u32) !Ernie {
         return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = try gpa.alloc(f32, m.w.config.vocab) };
@@ -42,6 +48,7 @@ pub const Ernie = struct {
         var it = x.lanes.iterator();
         while (it.next()) |e| x.drop(e.value_ptr);
         x.lanes.deinit(x.gpa);
+        x.words.deinit(x.gpa);
         x.gpa.free(x.host);
         x.* = undefined;
     }
@@ -61,8 +68,26 @@ pub const Ernie = struct {
         return @ptrCast(@alignCast(ptr));
     }
 
+    /// `c` to the other rank, when there is one (it replays it as this rank runs it).
+    fn tell(x: *Ernie, c: tp.Call) !void {
+        const link = x.link orelse return;
+        try tp.encode(x.gpa, c, &x.words);
+        try link.send(x.words.items);
+    }
+
+    /// Whether `ok` on both ranks (this one's alone).
+    fn agree(x: *Ernie, ok: bool) !bool {
+        const link = x.link orelse return ok;
+        return link.agree(x.m.s, ok);
+    }
+
+    fn close(x: *Ernie, st: *model.Stream, id: u64) void {
+        x.tell(.{ .close = .{ .id = id } }) catch {};
+        x.m.close(st);
+    }
+
     fn drop(x: *Ernie, l: *Lane) void {
-        x.m.close(&l.st);
+        x.close(&l.st, l.id);
         l.last.free();
         if (l.tap) |*t| t.free();
     }
@@ -78,6 +103,7 @@ pub const Ernie = struct {
     fn drawAt(x: *Ernie, l: *const Lane, logits: DeviceBuffer, position: u64) !u64 {
         // cc-defer: a draw reads the fp32 row back and draws on the host; on the device when a 201,216 vocab costs
         try x.m.s.synchronize();
+        try x.m.checkPeer();
         try logits.download(0, std.mem.sliceAsBytes(x.host));
         const token = try draw(x.gpa, x.host, l.sampling, position);
         const h = x.next;
@@ -114,9 +140,16 @@ pub const Ernie = struct {
         s.cached = 0;
         const cap = positions(s.prompt_len, s.max_new);
         if (cap > x.m.store.positions) return error.PromptTooLong;
-        // on a pool, those positions' pages (LaneMemory when they are not free yet)
-        var l: Lane = .{ .st = try x.m.openFor(cap), .last = undefined };
-        errdefer x.m.close(&l.st);
+        x.opened += 1;
+        try x.tell(.{ .open = .{ .id = x.opened, .cap = cap } });
+        // on a pool, those positions' pages (LaneMemory when they are not free yet), on either rank both ranks'
+        var st = x.m.openFor(cap);
+        if (!try x.agree(if (st) |_| true else |_| false)) {
+            if (st) |*v| x.m.close(v) else |e| return e;
+            return error.LaneMemory;
+        }
+        var l: Lane = .{ .st = st catch unreachable, .last = undefined, .id = x.opened };
+        errdefer x.close(&l.st, l.id);
         l.last = try DeviceBuffer.alloc(x.m.d, @as(usize, x.m.w.config.vocab) * 4);
         errdefer l.last.free();
         if (s.sampling) |t| if (t.temperature > 0) {
@@ -125,31 +158,52 @@ pub const Ernie = struct {
         if (x.m.taps) |t| l.tap = try DeviceBuffer.alloc(x.m.d, model.window_rows * t.rowBytes());
         errdefer if (l.tap) |*t| t.free();
         try x.lanes.put(x.gpa, s, l);
+        errdefer _ = x.lanes.remove(s);
         const lp = x.lanes.getPtr(s).?;
-        if (s.reuse.saved) |p| x.restoreKept(s, lp, @ptrCast(@alignCast(p)));
+        if (s.reuse.saved) |p| try x.restoreKept(s, lp, @ptrCast(@alignCast(p)));
         s.fill_at.store(@intCast(lp.fill.?), .monotonic);
         return lp;
     }
 
     /// The prompt's first `k.at` rows from a kept state (a prefix short of the whole prompt), else from 0.
-    fn restoreKept(x: *Ernie, s: *Stream, l: *Lane, k: *const snap.Saved) void {
+    fn restoreKept(x: *Ernie, s: *Stream, l: *Lane, k: *const snap.Saved) !void {
         if (k.at != s.reuse.at or k.at >= s.prompt().len) {
             s.reuse_failed = true;
             return;
         }
-        snap.restore(x.gpa, x.m, &l.st, k) catch |e| {
+        try x.tell(.{ .restore = .{ .id = l.id, .sid = k.id } });
+        const got = snap.restore(x.gpa, x.m, &l.st, k);
+        // either rank's failed restore: both prefill the prompt from 0
+        if (!try x.agree(if (got) |_| true else |_| false)) {
+            l.st.len = 0;
             s.reuse_failed = true;
-            s.reuse_error = e;
+            if (got) |_| {} else |e| s.reuse_error = e;
             return;
-        };
+        }
         l.fill = k.at;
         s.cached = @intCast(k.at);
     }
 
-    /// The stream's first `at` positions on the host, for a later prompt that starts with them (snap.drop frees).
+    /// The stream's first `at` positions on the host, for a later prompt that starts with them (dropKept frees).
     pub fn save(x: *Ernie, s: *Stream, at: usize) !*snap.Saved {
         const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
-        return snap.save(x.gpa, x.m, &l.st, at);
+        x.kept += 1;
+        try x.tell(.{ .save = .{ .id = l.id, .at = at, .sid = x.kept } });
+        const k = snap.save(x.gpa, x.m, &l.st, at);
+        // a state either rank could not keep is neither's
+        if (!try x.agree(if (k) |_| true else |_| false)) {
+            snap.drop(x.gpa, k catch |e| return e);
+            return error.PeerNotKept;
+        }
+        const got = k catch unreachable;
+        got.id = x.kept;
+        return got;
+    }
+
+    /// A kept state gone, here and on the other rank.
+    pub fn dropKept(x: *Ernie, k: *snap.Saved) void {
+        if (k.id != 0) x.tell(.{ .drop = .{ .sid = k.id } }) catch {};
+        snap.drop(x.gpa, k);
     }
 
     /// The prompt's next rows, `max_rows` at most (0: the model's chunk); true once its last row is in.
@@ -167,6 +221,7 @@ pub const Ernie = struct {
             end = mk; // the pass cuts a chunk at each mark
             break;
         };
+        try x.tell(.{ .feed = .{ .id = l.id, .ids = p[at..end] } });
         try x.m.feed(&l.st, p[at..end]);
         x.fed = s;
         s.fill_at.store(@intCast(end), .monotonic);
@@ -247,6 +302,7 @@ pub const Ernie = struct {
             for (w.positions, 0..) |p, r| if (p != l.len + r + 1) return error.PositionMismatch;
             ids[0] = w.pending;
             @memcpy(ids[1..n], w.tokens);
+            try x.tell(.{ .window = .{ .id = l.id, .ids = ids[0..n] } });
             try x.m.feedWindow(&l.st, ids[0..n]);
             x.fed = null;
             try x.holdTaps(l, l.len, n);
@@ -274,6 +330,7 @@ pub const Ernie = struct {
             // the kept rows' taps stay
             if (l.held.start == l.len - l.verified) l.held.rows = @min(l.held.rows, path.len);
             l.len -= l.verified - path.len;
+            try x.tell(.{ .rewind = .{ .id = l.id, .len = l.len } });
             try x.m.rewind(&l.st, @intCast(l.len));
             l.verified = 0;
         }

@@ -148,6 +148,24 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     const pp = try generate(a, &mp, ids, drawn, sampled);
     mvp.shufflePages(4);
     const pvp = try generate(a, &mvp, ids, drawn, sampled);
+    // world 2: each rank's half of the routed experts alone, as a served rank loads them; unsplit, it is refused
+    var halves: [2]Run = undefined;
+    if (lib) |*l| {
+        var wh = try ernie.weights.loadHalf(gpu.gpa, gpu.io, gpu.d, ckpt, null, @intCast(rank));
+        defer wh.deinit();
+        const refused = if (ernie.model.Model.init(gpu.gpa, gpu.d, s, &wh, &k, rows, positions, false)) |v| blk: {
+            var y = v;
+            y.deinit();
+            break :blk false;
+        } else |e| e == error.HalfExperts;
+        try check.expect(refused, "ernie5_5-tp: a model on half the experts ran unsplit", .{});
+        var mh = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &wh, &k, rows, positions, true);
+        defer mh.deinit();
+        mh.peer = .{ .lib = l, .comm = comm, .rank = @intCast(rank) };
+        halves = .{ try generate(a, &mh, ids, drawn, greedy), try generate(a, &mh, ids, drawn, sampled) };
+        const hh, const hs = .{ hash(halves[0]), hash(halves[1]) };
+        std.debug.print("ernie5_5-tp: rank {d} of world 2 on its half of the experts: weights {d} B (all of them {d} B), greedy {s}, sampled {s}\n", .{ rank, wh.uploaded(), w.uploaded(), &hh, &hs });
+    }
     const idle = mp.paging.?.pool.idle() and mvp.paging.?.pool.idle();
     std.debug.print("ernie5_5-tp: rank {d} of world {d}: {d} layers, vocab {d}, loaded in {d} ms; a {d}-token prompt, then {d} draws\n", .{ rank, world, w.config.layers, w.config.vocab, load_ms, prompt_len, drawn });
     const hg, const hp, const hgv, const hpv = .{ hash(g), hash(p), hash(gv), hash(pv) };
@@ -156,9 +174,10 @@ pub fn run(gpu: check.Gpu, ckpt: []const u8, rank: c_int, world: c_int) !void {
     std.debug.print("ernie5_5-tp: rank {d} of world {d} {s} greedy {s}, sampled {s}\n", .{ rank, world, split, &hgv, &hpv });
     const hgp, const hpp, const hgvp, const hpvp = .{ hash(gp), hash(pp), hash(gvp), hash(pvp) };
     std.debug.print("ernie5_5-tp: rank {d} of world {d} on shuffled pages: unsplit greedy {s}, sampled {s}; {s} greedy {s}, sampled {s}\n", .{ rank, world, &hgp, &hpp, split, &hgvp, &hpvp });
-    if (lib) |*l| try meet(gpu, l, comm, s, &.{ g, gv, p, pv, gp, gvp, pp, pvp });
+    if (lib) |*l| try meet(gpu, l, comm, s, &.{ g, gv, p, pv, gp, gvp, pp, pvp, halves[0], halves[1] });
     try check.expect(same(g, gv) and same(p, pv), "ernie5_5-tp: {s} differs from the unsplit run (greedy {}, sampled {})", .{ split, !same(g, gv), !same(p, pv) });
+    if (lib != null) try check.expect(same(g, halves[0]) and same(p, halves[1]), "ernie5_5-tp: on half the experts the split differs from the unsplit run (greedy {}, sampled {})", .{ !same(g, halves[0]), !same(p, halves[1]) });
     try check.expect(same(g, gp) and same(p, pp) and same(g, gvp) and same(p, pvp), "ernie5_5-tp: on pages the run differs (unsplit greedy {}, sampled {}; {s} greedy {}, sampled {})", .{ !same(g, gp), !same(p, pp), split, !same(g, gvp), !same(p, pvp) });
     try check.expect(idle, "ernie5_5-tp: a pool is not idle after its streams", .{});
-    check.pass("ernie5_5-tp: rank {d} of world {d}, {d} layers of the release, vocab {d}: a {d}-token prompt and {d} greedy and {d} sampled draws, every step's logits byte-identical unsplit and on {s}, off and on shuffled pool pages{s}; the pools idle after", .{ rank, world, w.config.layers, w.config.vocab, prompt_len, drawn, drawn, split, if (lib != null) ", the same on both ranks" else "" });
+    check.pass("ernie5_5-tp: rank {d} of world {d}, {d} layers of the release, vocab {d}: a {d}-token prompt and {d} greedy and {d} sampled draws, every step's logits byte-identical unsplit and on {s}, off and on shuffled pool pages{s}; the pools idle after", .{ rank, world, w.config.layers, w.config.vocab, prompt_len, drawn, drawn, split, if (lib != null) " and on each rank's half of the experts, the same on both ranks" else "" });
 }

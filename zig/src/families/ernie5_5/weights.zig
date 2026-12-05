@@ -72,17 +72,19 @@ pub const Moe = struct {
     s_gate_ranks: [2]Weight, // at world 2, a rank's half of the shared expert's columns, K sliced as the whole's
     s_up_ranks: [2]Weight,
     experts: [4]u64, // MXFP4 as stored: w1 and w3 codes interleaved by expert, their scales, then w2's codes and scales
+    held: usize = 0, // the first expert the bank holds (a rank of two holds its half)
 
     /// The routed experts [first, first + count) as the MXFP4 kernels' layer: pointers at them, ids 0 .. count - 1.
     pub fn view(m: Moe, c: *const folder.config.Config, first: usize, count: usize) cuda.experts.Layer {
         const mx = cuda.experts.Mxfp4Experts;
         const e = c.moe;
+        const at = first - m.held;
         return .{
             .format = .mxfp4,
-            .up = m.experts[0] + mx.codeBytes(2 * first, e.inter, e.latent),
-            .up_scale = m.experts[1] + mx.scaleBytes(2 * first, e.inter, e.latent),
-            .down = m.experts[2] + mx.codeBytes(first, e.latent, e.inter),
-            .down_scale = m.experts[3] + mx.scaleBytes(first, e.latent, e.inter),
+            .up = m.experts[0] + mx.codeBytes(2 * at, e.inter, e.latent),
+            .up_scale = m.experts[1] + mx.scaleBytes(2 * at, e.inter, e.latent),
+            .down = m.experts[2] + mx.codeBytes(at, e.latent, e.inter),
+            .down_scale = m.experts[3] + mx.scaleBytes(at, e.latent, e.inter),
             .width = e.inter,
             .dims = e.latent,
             .experts = count,
@@ -129,6 +131,7 @@ pub const Weights = struct {
     fold_base: u64 = 0,
     fold_scale: f32 = 0,
     draft: ?Draft = null, // loadDraft
+    half: ?u1 = null, // a rank of two's routed experts only (loadHalf); none: every expert
     buffers: std.ArrayList(DeviceBuffer) = .empty,
 
     pub fn deinit(w: *Weights) void {
@@ -164,7 +167,8 @@ pub const Weights = struct {
             const i = c.layers + j;
             out.attention = .{ .hca = try w.hca(d, try pack.hca(a, &f.ck, c, i)) };
             made += 1;
-            out.ffn = .{ .moe = try w.moe(d, &f.ck, c, i, try pack.moe(a, &f.ck, c, i)) };
+            // the draft runs unsplit: every expert
+            out.ffn = .{ .moe = try w.moe(d, &f.ck, c, i, try pack.moe(a, &f.ck, c, i), null) };
             out.hyper = .{ try w.hyper(d, try pack.hyper(a, &f.ck, c, i, .attention)), try w.hyper(d, try pack.hyper(a, &f.ck, c, i, .mlp)) };
         }
         var arena: std.heap.ArenaAllocator = .init(w.gpa);
@@ -276,18 +280,20 @@ pub const Weights = struct {
         return .{ .gate = gate, .up = up, .down = .{ try w.lane(d, x.down[0]), try w.lane(d, x.down[1]) }, .gate_ranks = try w.rankLanes(d, x.gate_ranks, gate), .up_ranks = try w.rankLanes(d, x.up_ranks, up) };
     }
 
-    /// An MoE layer's feed-forward, its routed experts copied from the folder's map matrix by matrix.
-    fn moe(w: *Weights, d: *const cuda.Driver, ck: *core.checkpoint.Checkpoint, c: *const folder.config.Config, layer: usize, x: pack.Moe) !Moe {
+    /// An MoE layer's feed-forward, its routed experts (a rank's half, or every one) from the folder's map by matrix.
+    fn moe(w: *Weights, d: *const cuda.Driver, ck: *core.checkpoint.Checkpoint, c: *const folder.config.Config, layer: usize, x: pack.Moe, half: ?u1) !Moe {
         const m = c.moe;
         const mx = cuda.experts.Mxfp4Experts;
+        const count: usize = if (half == null) m.experts else m.experts / 2;
+        const held: usize = if (half) |r| r * count else 0;
         var bank: [4]DeviceBuffer = undefined;
-        for (&bank, [4]usize{ mx.codeBytes(2 * m.experts, m.inter, m.latent), mx.scaleBytes(2 * m.experts, m.inter, m.latent), mx.codeBytes(m.experts, m.latent, m.inter), mx.scaleBytes(m.experts, m.latent, m.inter) }) |*b, n| {
+        for (&bank, [4]usize{ mx.codeBytes(2 * count, m.inter, m.latent), mx.scaleBytes(2 * count, m.inter, m.latent), mx.codeBytes(count, m.latent, m.inter), mx.scaleBytes(count, m.latent, m.inter) }) |*b, n| {
             b.* = try DeviceBuffer.alloc(d, n);
             errdefer b.free();
             try w.buffers.append(w.gpa, b.*);
         }
-        for (0..m.experts) |e| for ([3]pack.Mat{ .w1, .w3, .w2 }, [3]usize{ 2 * e, 2 * e + 1, e }, [3]usize{ 0, 0, 2 }) |mat, at, bi| {
-            const s = try pack.expert(ck, c, layer, e, mat);
+        for (0..count) |e| for ([3]pack.Mat{ .w1, .w3, .w2 }, [3]usize{ 2 * e, 2 * e + 1, e }, [3]usize{ 0, 0, 2 }) |mat, at, bi| {
+            const s = try pack.expert(ck, c, layer, held + e, mat);
             try mx.checkScales(s.scales);
             try bank[bi].upload(at * s.codes.len, s.codes);
             try bank[bi + 1].upload(at * s.scales.len, s.scales);
@@ -307,17 +313,34 @@ pub const Weights = struct {
             .s_gate_ranks = try w.rankLanes(d, x.s_gate_ranks, s_gate),
             .s_up_ranks = try w.rankLanes(d, x.s_up_ranks, s_up),
             .experts = .{ bank[0].ptr, bank[1].ptr, bank[2].ptr, bank[3].ptr },
+            .held = held,
         };
+    }
+
+    /// The device bytes uploaded so far.
+    pub fn uploaded(w: *const Weights) u64 {
+        var n: u64 = 0;
+        for (w.buffers.items) |b| n += b.len;
+        return n;
     }
 };
 
 /// The model folder at `dir` checked against the weight map, then layer by layer; `layers` caps them (tests).
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, layers: ?usize) !Weights {
+    return loadWith(gpa, io, d, dir, layers, null);
+}
+
+/// As load, every routed expert but rank r's half of each MoE layer left on disk: a rank of two's weights.
+pub fn loadHalf(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, layers: ?usize, r: u1) !Weights {
+    return loadWith(gpa, io, d, dir, layers, r);
+}
+
+fn loadWith(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, layers: ?usize, half: ?u1) !Weights {
     var f = try folder.open(gpa, io, dir);
     defer f.close();
     const c = f.config;
     const p = plan.build(&c);
-    var w: Weights = .{ .gpa = gpa, .config = c };
+    var w: Weights = .{ .gpa = gpa, .config = c, .half = half };
     errdefer w.deinit();
     const count = @min(layers orelse c.layers, c.layers);
     w.layers = try gpa.alloc(Layer, count);
@@ -336,7 +359,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
         };
         out.ffn = switch (kind.ffn) {
             .dense => .{ .dense = try w.dense(d, try pack.dense(a, &f.ck, &c, i)) },
-            .moe => .{ .moe = try w.moe(d, &f.ck, &c, i, try pack.moe(a, &f.ck, &c, i)) },
+            .moe => .{ .moe = try w.moe(d, &f.ck, &c, i, try pack.moe(a, &f.ck, &c, i), half) },
         };
         out.hyper = .{ try w.hyper(d, try pack.hyper(a, &f.ck, &c, i, .attention)), try w.hyper(d, try pack.hyper(a, &f.ck, &c, i, .mlp)) };
     }

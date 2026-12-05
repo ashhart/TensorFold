@@ -12,6 +12,8 @@ pub const backend = @import("backend.zig");
 pub const snap = @import("snap.zig");
 pub const dspark = @import("dspark.zig");
 pub const drafter = @import("drafter.zig");
+pub const tp = @import("tp.zig");
+pub const follower = @import("follower.zig");
 pub const head_cuda = @import("cuda_head.zig");
 pub const hca_cuda = @import("cuda_hca.zig");
 pub const index_cuda = @import("cuda_index.zig");
@@ -28,4 +30,6 @@ test {
     _ = @import("taps.zig");
     _ = @import("dspark.zig");
     _ = @import("dspark_init_test.zig");
+    _ = @import("tp.zig");
+    _ = @import("follower.zig");
 }

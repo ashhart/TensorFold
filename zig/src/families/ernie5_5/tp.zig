@@ -1,0 +1,257 @@
+//! ERNIE 5.5 at two ranks (Hy4-flash's tp.zig, narrowed): identity, fabric's session, and the ops rank 0 sends.
+const std = @import("std");
+const builtin = @import("builtin");
+const cuda = @import("cuda");
+const core = @import("core");
+const tp = @import("tp");
+const profile = @import("profile");
+const model = @import("model.zig");
+
+/// What rank 0 asks of the other rank's model before it runs the same on its own (follower.zig replays them).
+pub const Op = enum(i64) { stop = 0, open = 1, close = 2, feed = 3, window = 4, rewind = 5, save = 6, restore = 7, drop = 8 };
+
+/// An op and its arguments: `id` a stream's (rank 0's lane), `sid` a kept state's.
+pub const Call = union(Op) {
+    stop: void,
+    open: struct { id: u64, cap: u64 },
+    close: struct { id: u64 },
+    feed: Rows,
+    window: Rows,
+    rewind: struct { id: u64, len: u64 },
+    save: struct { id: u64, at: u64, sid: u64 },
+    restore: struct { id: u64, sid: u64 },
+    drop: struct { sid: u64 },
+
+    pub const Rows = struct { id: u64, ids: []const u32 };
+};
+
+/// `c` as the words PlanLink carries: the op, its fields, then a feed's ids.
+pub fn encode(gpa: std.mem.Allocator, c: Call, out: *std.ArrayList(i64)) !void {
+    out.clearRetainingCapacity();
+    try out.append(gpa, @backingInt(@as(Op, c)));
+    switch (c) {
+        .stop => {},
+        .feed, .window => |r| {
+            try out.appendSlice(gpa, &.{ @intCast(r.id), @intCast(r.ids.len) });
+            for (r.ids) |t| try out.append(gpa, t);
+        },
+        inline else => |f| inline for (@typeInfo(@TypeOf(f)).@"struct".field_names) |x| try out.append(gpa, @intCast(@field(f, x))),
+    }
+}
+
+/// The call `words` carry, a feed's ids into `ids`; error.BadPlan for words no encode writes.
+pub fn decode(gpa: std.mem.Allocator, words: []const i64, ids: *std.ArrayList(u32)) !Call {
+    if (words.len == 0) return error.BadPlan;
+    for (words) |x| if (x < 0) return error.BadPlan;
+    const op = std.enums.fromInt(Op, words[0]) orelse return error.BadPlan;
+    const f = words[1..];
+    switch (op) {
+        .stop => return if (f.len == 0) .stop else error.BadPlan,
+        inline .feed, .window => |o| {
+            if (f.len < 2 or f.len != 2 + f[1]) return error.BadPlan;
+            ids.clearRetainingCapacity();
+            for (f[2..]) |x| try ids.append(gpa, std.math.cast(u32, x) orelse return error.BadPlan);
+            return @unionInit(Call, @tagName(o), .{ .id = @intCast(f[0]), .ids = ids.items });
+        },
+        inline else => |o| {
+            const T = @FieldType(Call, @tagName(o));
+            const fields = @typeInfo(T).@"struct".field_names;
+            if (f.len != fields.len) return error.BadPlan;
+            var v: T = undefined;
+            inline for (fields, 0..) |x, i| @field(v, x) = @intCast(f[i]);
+            return @unionInit(Call, @tagName(o), v);
+        },
+    }
+}
+
+/// What both ranks must share before they meet: the files (config.json holds the layers), the binary, the run's shape.
+pub const Identity = extern struct {
+    config: [32]u8,
+    index: [32]u8,
+    program: [32]u8,
+    checkpoint: [32]u8,
+    context: u64,
+    chunk: u64,
+    world: u64,
+};
+
+fn fileHash(a: std.mem.Allocator, io: std.Io, path: []const u8) ![32]u8 {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 28));
+    defer a.free(bytes);
+    var out: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &out, .{});
+    return out;
+}
+
+/// This rank's identity; TENSORFOLD_CHECKPOINT_SHA256 skips hashing the release's 154.5 GiB.
+pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usize, chunk: usize, world: usize) !Identity {
+    var checkpoint: [32]u8 = undefined;
+    if (profile.lookup("TENSORFOLD_CHECKPOINT_SHA256")) |given| {
+        const digest = std.mem.trim(u8, given, " \t\r\n");
+        if (digest.len != 64) return error.BadCheckpointDigest;
+        _ = std.fmt.hexToBytes(&checkpoint, digest) catch return error.BadCheckpointDigest;
+    } else checkpoint = try core.checkpoint_identity.fullIdentity(a, io, dir);
+    const cfg = try std.fs.path.join(a, &.{ dir, "config.json" });
+    defer a.free(cfg);
+    const idx = try std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" });
+    defer a.free(idx);
+    const prog = try std.process.executablePathAlloc(io, a);
+    defer a.free(prog);
+    return .{ .config = try fileHash(a, io, cfg), .index = try fileHash(a, io, idx), .program = try fileHash(a, io, prog), .checkpoint = checkpoint, .context = context, .chunk = chunk, .world = world };
+}
+
+pub const OpenOptions = struct { rank: usize, master: ?[]const u8 = null, master_port: u16 = 29550, device: u32 = 0 };
+
+pub const PeerRoom = struct { bytes: u64, rank: usize };
+
+pub const Session = if (builtin.os.tag == .linux) LinuxSession else StubSession;
+
+const StubSession = struct {
+    rank: usize = 0,
+
+    pub fn open(_: std.mem.Allocator, _: std.Io, _: *const cuda.Driver, _: OpenOptions, _: Identity) !*StubSession {
+        return error.Ernie55World;
+    }
+    pub fn close(_: *StubSession) void {}
+    pub fn peer(_: *StubSession) model.Peer {
+        unreachable;
+    }
+    pub fn agreeRoom(_: *StubSession, _: *const cuda.Driver, local: u64) !struct { min: u64, peer: ?PeerRoom } {
+        return .{ .min = local, .peer = null };
+    }
+    pub fn agree(_: *StubSession, _: cuda.Stream, ok: bool) !bool {
+        return ok;
+    }
+    pub fn send(_: *StubSession, _: []const i64) !void {
+        return error.Ernie55World;
+    }
+    pub fn recvGrow(_: *StubSession, _: *std.ArrayList(i64)) error{ Ernie55World, PeerClosed }![]i64 {
+        return error.Ernie55World;
+    }
+};
+
+/// Two ranks over fabric's session (the rank key proof in its bootstrap); the model's sums over its NCCL comm.
+const LinuxSession = struct {
+    gpa: std.mem.Allocator,
+    rank: usize,
+    inner: tp.Session,
+    vote: cuda.DeviceBuffer, // agree's words: this rank's, then both
+
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, o: OpenOptions, mine: Identity) !*LinuxSession {
+        _ = io;
+        if (o.rank > 1) return error.BadRank;
+        var cfg = try tp.Config.fromEnvFor(2, @intCast(o.rank));
+        cfg.device = o.device;
+        if (o.master) |m| cfg.master = m;
+        if (profile.lookup("TF_TP_PORT") == null) {
+            cfg.port = o.master_port;
+            if (profile.lookup("TF_TP_PLAN_PORT") == null) cfg.link_port = o.master_port +| 7;
+        }
+        const s = try gpa.create(LinuxSession);
+        errdefer gpa.destroy(s);
+        s.* = .{ .gpa = gpa, .rank = o.rank, .inner = undefined, .vote = try cuda.DeviceBuffer.alloc(d, 32) };
+        errdefer s.vote.free();
+        // cc-defer: no kernel image, so NCCL carries every sum (model.gather calls it); RoCE when TP=2's speed bites
+        try s.inner.open(d, cfg, &.{});
+        errdefer s.inner.close();
+        try s.verify(d, mine);
+        return s;
+    }
+
+    pub fn close(s: *LinuxSession) void {
+        if (s.rank == 0) s.send(&.{@backingInt(Op.stop)}) catch {};
+        s.inner.close();
+        s.vote.free();
+        s.gpa.destroy(s);
+    }
+
+    /// The model's other rank: fabric's NCCL comm.
+    pub fn peer(s: *LinuxSession) model.Peer {
+        return .{ .lib = &s.inner.lib, .comm = s.inner.nccl.comm, .rank = s.rank };
+    }
+
+    fn verify(s: *LinuxSession, d: *const cuda.Driver, mine: Identity) !void {
+        const sz = @sizeOf(Identity);
+        var stream = try cuda.Stream.init(d, true);
+        defer stream.deinit();
+        var dev = try cuda.DeviceBuffer.alloc(d, 3 * sz);
+        defer dev.free();
+        try dev.uploadAsync(0, std.mem.asBytes(&mine), stream.handle);
+        const c = s.inner.comm();
+        try c.allGather(dev.ptr, dev.ptr + sz, sz, .u8, stream.handle);
+        try stream.synchronize();
+        try c.check();
+        var both: [2]Identity = undefined;
+        try dev.download(sz, std.mem.sliceAsBytes(&both));
+        for (both) |x| if (!std.mem.eql(u8, std.mem.asBytes(&mine), std.mem.asBytes(&x))) return error.RankIdentityMismatch;
+    }
+
+    /// Both ranks' room after the load: the smaller, and the other rank's.
+    pub fn agreeRoom(s: *LinuxSession, d: *const cuda.Driver, local: u64) !struct { min: u64, peer: ?PeerRoom } {
+        var stream = try cuda.Stream.init(d, true);
+        defer stream.deinit();
+        var dev = try cuda.DeviceBuffer.alloc(d, 3 * 8);
+        defer dev.free();
+        try dev.uploadAsync(0, std.mem.asBytes(&local), stream.handle);
+        const c = s.inner.comm();
+        try c.allGather(dev.ptr, dev.ptr + 8, 1, .i64, stream.handle);
+        try stream.synchronize();
+        try c.check();
+        var rooms: [2]u64 = undefined;
+        try dev.download(8, std.mem.sliceAsBytes(&rooms));
+        return .{ .min = @min(rooms[0], rooms[1]), .peer = .{ .bytes = rooms[1 - s.rank], .rank = 1 - s.rank } };
+    }
+
+    /// Whether both ranks' `ok`, after `stream`'s work: so neither keeps a state the other refused.
+    pub fn agree(s: *LinuxSession, stream: cuda.Stream, ok: bool) !bool {
+        const word: u32 = @intFromBool(ok);
+        try s.vote.uploadAsync(0, std.mem.asBytes(&word), stream.handle);
+        const c = s.inner.comm();
+        try c.allGather(s.vote.ptr, s.vote.ptr + 16, 1, .i32, stream.handle);
+        try stream.synchronize();
+        try c.check();
+        var votes: [2]u32 = undefined;
+        try s.vote.download(16, std.mem.sliceAsBytes(&votes));
+        return votes[0] == 1 and votes[1] == 1;
+    }
+
+    pub fn send(s: *LinuxSession, words: []const i64) !void {
+        try s.inner.plan.send(words);
+    }
+
+    pub fn recvGrow(s: *LinuxSession, buf: *std.ArrayList(i64)) ![]i64 {
+        return s.inner.plan.recvGrow(s.gpa, buf);
+    }
+};
+
+test "every call encodes to words that decode to it" {
+    const gpa = std.testing.allocator;
+    var words: std.ArrayList(i64) = .empty;
+    defer words.deinit(gpa);
+    var ids: std.ArrayList(u32) = .empty;
+    defer ids.deinit(gpa);
+    const rows = [_]u32{ 201215, 0, 7 };
+    const calls = [_]Call{ .stop, .{ .open = .{ .id = 3, .cap = 4103 } }, .{ .close = .{ .id = 3 } }, .{ .feed = .{ .id = 4, .ids = &rows } }, .{ .window = .{ .id = 5, .ids = rows[0..1] } }, .{ .rewind = .{ .id = 4, .len = 99 } }, .{ .save = .{ .id = 4, .at = 1000, .sid = 2 } }, .{ .restore = .{ .id = 6, .sid = 2 } }, .{ .drop = .{ .sid = 2 } } };
+    for (calls) |c| {
+        try encode(gpa, c, &words);
+        const back = try decode(gpa, words.items, &ids);
+        try std.testing.expectEqual(@as(Op, c), @as(Op, back));
+        switch (c) {
+            .feed, .window => |r| {
+                const b = if (back == .feed) back.feed else back.window;
+                try std.testing.expectEqual(r.id, b.id);
+                try std.testing.expectEqualSlices(u32, r.ids, b.ids);
+            },
+            else => try std.testing.expectEqualDeep(c, back),
+        }
+    }
+}
+
+test "words no encode writes are refused" {
+    const gpa = std.testing.allocator;
+    var ids: std.ArrayList(u32) = .empty;
+    defer ids.deinit(gpa);
+    const bad = [_][]const i64{ &.{}, &.{9}, &.{-1}, &.{ 0, 1 }, &.{ 1, 3 }, &.{ 3, 4, 2, 5 }, &.{ 3, 4, 1, 1 << 40 }, &.{ 8, 2, 2 } };
+    for (bad) |w| try std.testing.expectError(error.BadPlan, decode(gpa, w, &ids));
+    std.testing.refAllDecls(@This());
+}
