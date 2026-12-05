@@ -145,10 +145,10 @@ pub const Hooks = struct {
     keep: ?*Keep = null,
     /// Device [rows, wide] bf16: every row's streams after the last MoE write-back (the MTP head's input); 0: none.
     streams: u64 = 0,
+    stream_rows: @import("core").kv_pool.pieces.Placed = .{}, // pieces: `streams` by row, row 0 is `from`
     /// A training pass's adds to each layer's MoE output, in place of the model's own (Model.pocket).
     moe_add: ?MoeAdd = null,
-    /// The rows are prompt tokens (a fill), not a decode or verify window.
-    prompt: bool = false,
+    prompt: bool = false, // the rows are prompt tokens (a fill), not a decode or verify window
     /// The last row's scores also in seq.logits (a sync, a vocab-row copy); drafted windows' draws read device rows.
     host_logits: bool = true,
     /// Prompt cache marks inside this pass (TF_FLASHNEXT_KEEP_INPASS): each one's states go to its kept state's buffer.

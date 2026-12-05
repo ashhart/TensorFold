@@ -47,6 +47,7 @@ const pss_n = mtp.pss_n;
 pub const max_lanes: usize = 16;
 const Head = mtp.Head;
 const Draft = mtp.Draft;
+const kv_pieces = @import("core").kv_pool.pieces;
 const Chain = mtp.Chain;
 const Pick = mtp.Pick;
 const Sampling = mtp.Sampling;
@@ -91,12 +92,12 @@ fn verifyTail(o: anytype, seq: *prompt.Seq, d: *Draft, ids: []const u32, hooks: 
         // the same copies and row best in the same order, inside the window's graph when it has one
         var tail: graph_tail.Tail = .{};
         if (keeps) {
-            tail.before = .{ .dst = d.saved.ptr + d.layout.tail_at, .src = seq.tail.ptr, .n = ple_tail_n * wide * 2 };
-            tail.after = .{ .dst = d.saved.ptr + d.layout.nrow_at, .n = n * wide * 2 };
+            tail.before = .{ .dst = d.saved_tail, .src = seq.tail.ptr, .n = ple_tail_n * wide * 2 };
+            tail.after = .{ .dst = d.saved_nrow, .n = n * wide * 2 };
         }
         if (ahead) {
             tail.head = o.h;
-            tail.scores = d.logits.ptr;
+            tail.scores = if (hooks.logits_out != 0) hooks.logits_out else d.logits.ptr; // paged: scored elsewhere
             tail.vocab = vocab;
             tail.rows = n;
             tail.best = d.best.ptr;
@@ -106,9 +107,9 @@ fn verifyTail(o: anytype, seq: *prompt.Seq, d: *Draft, ids: []const u32, hooks: 
         try o.e.forward(@TypeOf(o.tri), o.tri, seq, ids, with);
         d.best_queued = ahead;
     } else {
-        if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.tail_at, seq.tail.ptr, ple_tail_n * wide * 2);
+        if (keeps) try copyAsync(o.stream(), d.saved_tail, seq.tail.ptr, ple_tail_n * wide * 2);
         try o.e.forward(@TypeOf(o.tri), o.tri, seq, ids, hooks);
-        if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.nrow_at, o.e.batch_s.?.ple_nrow, n * wide * 2);
+        if (keeps) try copyAsync(o.stream(), d.saved_nrow, o.e.batch_s.?.ple_nrow, n * wide * 2);
     }
 }
 /// The head's work over a sequence: prompt pass, verify windows, rollback, forward and chains; `Tri` launches kernels.
@@ -136,10 +137,11 @@ pub fn Ops(comptime Tri: type) type {
             if (seq.fed != at or d.len != at or d.drafted != 0 or d.pending != 0) return error.PositionMismatch;
             d.media = if (seq.media) |*m| m.view() else null;
             const last = stop == ids.len;
-            try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .prompt = true, .marks = marks });
+            const placed: kv_pieces.Placed = .{ .bases = d.stream_blocks, .rows = Draft.streamRows(d.rows_cap) };
+            try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .stream_rows = placed, .prompt = true, .marks = marks });
             const head_to = @min(stop, ids.len - 1);
             if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
-            if (last) d.prompt_last = d.streams.ptr + (stop - 1 - at) * wide * 2;
+            if (last) d.prompt_last = d.streamAt(stop - 1 - at);
         }
 
         /// The whole prompt a chunk of the engine's rows at a time, from an empty head cache.
@@ -194,7 +196,10 @@ pub fn Ops(comptime Tri: type) type {
                 p.rows = m;
                 p.pos0 = d.len;
                 try p.stage(next[at..][0..m]);
-                const one: pieces.Piece(Self, batch.Pass(Tri)) = .{ .o = o, .p = &p, .d = d, .input = rows + at * wide * 2, .m = m, .last = at + m == next.len, .score = at + m == next.len and scores, .kv_only = lean };
+                // on pages a piece past the first block of streams is gathered into the pass's free rows first
+                const paged = d.stream_blocks.len > 0 and rows == d.streams.ptr and at + m > mtp.max_rows;
+                if (paged) try d.gatherStreams(&p, at, m);
+                const one: pieces.Piece(Self, batch.Pass(Tri)) = .{ .o = o, .p = &p, .d = d, .input = if (paged) s.h else rows + at * wide * 2, .m = m, .last = at + m == next.len, .score = at + m == next.len and scores, .kv_only = lean };
                 try pieces.runPiece(one, score_rows);
                 d.len += m;
                 at += m;
@@ -319,6 +324,13 @@ pub fn Ops(comptime Tri: type) type {
         /// One forward over the window `ids` from seq.fed: each row's scores in d.logits, its streams in d.streams.
         pub fn verify(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32) !void {
             if (o.main) |m| return m.verify(m.ptr, seq, d, ids);
+            return o.verifyIn(seq, d, ids, try d.windowScores()); // refused on pieces before any state moves
+        }
+
+        /// `verify`, the scores first in `out` ([rows, vocab]); on pieces each row then goes to its own piece.
+        pub fn verifyIn(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32, out: u64) !void {
+            if (o.main != null) return error.UnsupportedRankOperation;
+            const scores = if (d.logit_paged) out else d.logits.ptr;
             o.e.round_graph.clear();
             const n = ids.len;
             if (!mtp.rowsOk(n)) return error.WindowTooWide;
@@ -330,8 +342,9 @@ pub fn Ops(comptime Tri: type) type {
             d.rows = n;
             d.history = seq.history;
             @memcpy(d.ids[0..n], ids);
-            const hooks: batch.Hooks = .{ .logits = .all, .logits_out = d.logits.ptr, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .host_logits = @import("cuda_batch_state.zig").verifyHostLogits() };
+            const hooks: batch.Hooks = .{ .logits = .all, .logits_out = scores, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .host_logits = @import("cuda_batch_state.zig").verifyHostLogits() };
             try verifyTail(o, seq, d, ids, hooks, keeps);
+            d.window_scores = scores;
             d.open = keeps;
         }
 
@@ -355,14 +368,15 @@ pub fn Ops(comptime Tri: type) type {
                 d.rows = n;
                 d.history = seq.history;
                 @memcpy(d.ids[0..n], ids);
-                if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.tail_at, seq.tail.ptr, ple_tail_n * wide * 2);
-                w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = d.logits.ptr };
+                if (keeps) try copyAsync(o.stream(), d.saved_tail, seq.tail.ptr, ple_tail_n * wide * 2);
+                w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = if (d.logit_paged) 0 else d.logits.ptr };
             }
             try o.e.windows(Tri, o.tri, wins, out);
             var row0: usize = 0;
             for (ds, idss, wins) |d, ids, w| {
+                d.window_scores = out + row0 * vocab * 2; // a paged draft's draws read its rows here
                 const keeps = w.keep != null;
-                if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.nrow_at, o.e.batch_s.?.ple_nrow + row0 * wide * 2, ids.len * wide * 2);
+                if (keeps) try copyAsync(o.stream(), d.saved_nrow, o.e.batch_s.?.ple_nrow + row0 * wide * 2, ids.len * wide * 2);
                 d.open = keeps;
                 row0 += ids.len;
             }
