@@ -47,6 +47,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - An experimental Xe2 build can load the official Qwen4-35B-A3B FP8 target with Engram and run its W8A16 expert projections, with the context capped at 65,536 tokens (`Qwen4Fp8ContextTooLarge` above it). (#6424).
 
+- Four B70s can share ordered sparse attention indices when prefilling long prompts on the experimental Qwen4 FP8 target. (#6432).
+
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
 ## 1.3.10
