@@ -75,6 +75,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     own.engine = try prompt.Engine.initRank(gpa, io, driver, &own.stream, dir, o.tp, o.rank);
     errdefer own.engine.deinit();
     own.engine.chunk = chunk;
+    if (o.slide or own.set != null) own.engine.kv_nvfp4 = false;
     if (own.ranks) |r| {
         r.engine = own.engine;
         own.engine.collective = &r.collective;
@@ -84,7 +85,9 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     if (e.chunk != e.busy_chunk) std.log.info("flashnext: prompt passes of {d} rows, {d} while another stream decodes", .{ e.chunk, e.busy_chunk });
     if (o.vision) |limits| {
         if (own.set != null) return error.VisionCapturedSetUnsupported;
-        own.vision = try images.Vision.load(gpa, io, driver, own.stream, dir, limits, o.rank, own.glue.f.prep_media, own.glue.f.pool_media, own.glue.f.prep_media_paged, own.glue.f.pool_media_paged);
+        const prep_m = if (e.kv_nvfp4) e.batch_k.kv_nvfp4.?.prep_media else own.glue.f.prep_media;
+        const prep_mp = if (e.kv_nvfp4) e.batch_k.kv_nvfp4.?.prep_media_paged else own.glue.f.prep_media_paged;
+        own.vision = try images.Vision.load(gpa, io, driver, own.stream, dir, limits, o.rank, prep_m, own.glue.f.pool_media, prep_mp, own.glue.f.pool_media_paged);
         own.engine.image_factory = own.vision;
     }
     errdefer if (own.vision) |v| v.deinit();
@@ -128,23 +131,25 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     own.lanes = .empty;
     own.next = 0;
     if (o.slide) own.lay = try @import("cuda_slide.zig").layoutOf(gpa, io, dir);
-    const own_seq_bytes = try prompt.seqBytesPaged(window, try @import("cuda_pages.zig").pageTest(), own.engine.heads);
+    const sizes = @import("cuda_seq_bytes.zig");
+    const nv4 = own.engine.kv_nvfp4;
+    const own_seq_bytes = try sizes.seqBytesPagedMode(window, try @import("cuda_pages.zig").pageTest(), own.engine.heads, nv4);
     var stream_bytes = own_seq_bytes;
     if (own.head) |h| {
-        stream_bytes += mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads);
-    } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytes(window, 1, own.engine.chunk, own.engine.heads);
+        stream_bytes += mtp.Draft.bytesMode(window, h.ids.len, own.engine.chunk, own.engine.heads, nv4);
+    } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytesMode(window, 1, own.engine.chunk, own.engine.heads, nv4);
     if (o.vision) |v| stream_bytes += @as(usize, v.image_tokens) * @import("cuda_prompt_wt.zig").dims * 2 + 16 * o.context;
     if (page_tokens > 0) {
         // the lane's head runs at the engine's chunk: its cache on the stream's pages, its buffers in the run
         own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = own.engine.chunk } else null;
-        const head_bytes = if (own.head) |h| mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads) else 0;
-        own.kv.layout = @import("cuda_kv_lanes.zig").layout(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes);
+        const head_bytes = if (own.head) |h| mtp.Draft.bytesMode(window, h.ids.len, own.engine.chunk, own.engine.heads, nv4) else 0;
+        own.kv.layout = @import("cuda_kv_lanes.zig").layoutMode(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes, nv4);
     }
     if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
     // the weights are in: the n-gram table into the page cache behind them, so the first prompt finds its rows in RAM
     own.engine.ngram.warm();
     var facts = own.facts();
-    if (own.head != null) facts.draft_kv = .{ .bytes = 2 * @import("cuda_seq_bytes.zig").kvBytes(window, .full), .dtype = .bf16, .scope = .stream_limit };
+    if (own.head != null) facts.draft_kv = .{ .bytes = 2 * sizes.kvBytesMode(window, .full, nv4), .dtype = .bf16, .scope = .stream_limit };
     return .{
         .layout = own.kv.layout,
         .vision = own.vision,

@@ -532,8 +532,8 @@ pub const SeqState = struct {
     cap: usize,
     /// Block scores for an attention block's rows [min(rows, att_rows), scoreStride(cap)] fp32 (the engine's).
     scores: u64,
-    /// The attention caches' pages (pt 0: kc, vc, ikc and pooled are contiguous rows).
-    pg: @import("cuda_glue.zig").Pg = .{},
+    /// The attention caches' pages (pt 0: contiguous) and whether K/V rows use 144 B/head NVFP4.
+    pg: @import("cuda_glue.zig").Pg = .{}, kv_nvfp4: bool = false,
 };
 
 pub const scoreStride = sizes.scoreStride;

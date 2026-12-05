@@ -6,6 +6,8 @@ const wt = @import("cuda_prompt_wt.zig");
 const parts = @import("cuda_batch_state.zig");
 const thor_hc = @import("cuda_thor_hc.zig");
 const thor_scores = @import("cuda_thor_scores.zig");
+const thor_select = @import("cuda_thor_select.zig");
+const kv_nvfp4 = @import("cuda_kv_nvfp4.zig");
 const Heads = @import("cuda_heads.zig").Heads;
 
 const dims = wt.dims;
@@ -91,19 +93,51 @@ pub fn wantsSharedDirect(pass: anytype, st: cuda.Stream, world: usize, n: usize)
     return ok_lean and st.handle == pass.stream.handle and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
 }
 
-/// Prompt indexer block scores via thor_scores on tcgen05 when eligible; returns true if handled.
+/// Prompt/decode indexer block scores: tcgen05 for prompts, coalesced bit-exact warp-sum for NVFP4 decode; returns true if handled.
 pub fn scores(pass: anytype, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, m: usize, blocks: usize, n: usize, h: Heads, pg: anytype) !bool {
-    const ts = pass.k.thor_scores orelse return false;
-    if (n < thor_scores.min_rows or pg.pt != 0 or !h.eql(.full)) return false;
-    try ts.run(pass.stream, iq, pooled, pos, sc, nb, m, blocks);
-    return true;
+    if (pass.k.thor_scores) |ts| if (n >= thor_scores.min_rows and pg.pt == 0 and h.eql(.full)) {
+        try ts.run(pass.stream, iq, pooled, pos, sc, nb, m, blocks);
+        return true;
+    };
+    if (pass.seq.kv_nvfp4 and m <= 4 and h.eql(.full)) if (pass.k.kv_nvfp4) |kv4| {
+        try kv4.qsaScoresDec(pass.stream, iq, pooled, pos, sc, nb, m, blocks, pg);
+        return true;
+    };
+    return false;
 }
 
-/// Prompt fused attention dispatch: FA4 union (opt-in TF_THOR_FA4_UNION=1), else thor_attn (cc 11.0 default), else portable.
+/// QSA block selection: bit-exact thor radix select for prompts and long-context NVFP4 decode, else fn_qsa_select.
+pub fn select(pass: anytype, a: *cuda.Args, n: usize, m: usize, blocks: usize) !void {
+    if (pass.k.thor_select) |ts| if (n >= thor_select.min_rows or (pass.seq.kv_nvfp4 and blocks >= kv_nvfp4.decode_select_min_blocks)) {
+        return ts.run(pass.stream, a, m, blocks);
+    };
+    try cuda.launch.launch(pass.k.select, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, pass.stream, a);
+}
+
+/// Split-KV attention chunks: native sm_110a NVFP4 when seq.kv_nvfp4 is active, else BF16 glue.
+pub fn attnChunks(pass: anytype, q: u64, kc: u64, vc: u64, pos: u64, po: u64, pm: u64, pl: u64, ids: u64, nk: u64, sparse: u64, m: usize, h: Heads, chunks: usize, qsa: bool, pg: anytype) !void {
+    if (pass.seq.kv_nvfp4) {
+        return pass.k.kv_nvfp4.?.attnChunks(pass.stream, q, kc, vc, pos, po, pm, pl, ids, nk, sparse, m, h, chunks, qsa, pg);
+    }
+    return pass.tri.attnChunks(q, kc, vc, pos, po, pm, pl, ids, nk, sparse, m, h, chunks, qsa, pg);
+}
+
+/// Prompt fused attention dispatch: NVFP4 tcgen05/fused when seq.kv_nvfp4, else FA4/thor_attn/portable BF16.
 pub fn attnFused(pass: anytype, ai: usize, q0: u64, kc: u64, vc: u64, p0: u64, o0: u64, g0: usize, gm: usize, h: Heads, pg: anytype) !void {
     const s = pass.s;
     if (pass.k.attn_prof) |pf| try pf.begin(pass.stream);
     var path: []const u8 = "fused";
+    if (pass.seq.kv_nvfp4) {
+        const keys = pass.pos0 + g0 + gm;
+        if (pass.k.thor_attn != null and h.eql(.full) and try pass.k.thor_attn.?.runKv4(pass.stream, q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h.kv, keys, pass.seq.cap, pg)) {
+            path = "thor_kv4";
+        } else {
+            try pass.k.kv_nvfp4.?.attnFused(pass.stream, q0, kc, vc, p0, o0, s.qids, s.qnk, s.qspr, gm, h, pg);
+            path = "kv4_fused";
+        }
+        if (pass.k.attn_prof) |pf| try pf.end(pass.stream, ai, pass.pos0 + g0, gm, path);
+        return;
+    }
     var fu_ok = false;
     if (pass.k.fa4_union) |*fu| {
         const keys = pass.pos0 + g0 + gm;

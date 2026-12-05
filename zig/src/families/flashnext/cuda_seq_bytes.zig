@@ -4,6 +4,7 @@ const wt = @import("cuda_prompt_wt.zig");
 const gdn = @import("cuda_gdn.zig");
 const pages = @import("cuda_pages.zig");
 const Heads = @import("cuda_heads.zig").Heads;
+const kv4 = @import("cuda_kv_nvfp4.zig");
 
 const linear_n = wt.linear_n;
 const attn_n = wt.attn_n;
@@ -22,7 +23,11 @@ pub fn stateBytes(h: Heads) usize {
 
 /// One attention layer's keys (or values) for `cap` positions of the heads' KV heads.
 pub fn kvBytes(cap: usize, h: Heads) usize {
-    return cap * h.kvRow();
+    return kvBytesMode(cap, h, false);
+}
+
+pub fn kvBytesMode(cap: usize, h: Heads, nvfp4: bool) usize {
+    return kv4.kvBytes(cap, h, nvfp4);
 }
 
 /// One attention layer's indexer keys for `cap` positions: whole on every rank.
@@ -36,24 +41,32 @@ pub fn pooledBytes(cap: usize) usize {
 }
 
 /// Every attention layer's contiguous caches for `cap` positions: keys, values, indexer keys and pooled blocks.
-fn attnBytes(cap: usize, h: Heads) usize {
-    return attn_n * (2 * kvBytes(cap, h) + indexBytes(cap) + pooledBytes(cap));
+fn attnBytes(cap: usize, h: Heads, nvfp4: bool) usize {
+    return attn_n * (2 * kvBytesMode(cap, h, nvfp4) + indexBytes(cap) + pooledBytes(cap));
 }
 
 /// Device bytes `Engine.newSeq(cap)` allocates: conv tails, recurrent states, KV with indexer keys, the n-gram tail.
 pub fn seqBytes(cap: usize, h: Heads) usize {
+    return seqBytesMode(cap, h, false);
+}
+
+pub fn seqBytesMode(cap: usize, h: Heads, nvfp4: bool) usize {
     const linear = linear_n * (convBytes(h) + stateBytes(h));
-    return linear + attnBytes(cap, h) + wt.ple_tail_n * wt.wide * 2;
+    return linear + attnBytes(cap, h, nvfp4) + wt.ple_tail_n * wt.wide * 2;
 }
 
 /// Contiguous storage or the page diagnostic's rounded arena and table, with every live allocation priced.
 pub fn seqBytesPaged(cap: usize, tokens: usize, h: Heads) !usize {
+    return seqBytesPagedMode(cap, tokens, h, false);
+}
+
+pub fn seqBytesPagedMode(cap: usize, tokens: usize, h: Heads, nvfp4: bool) !usize {
     if (cap == 0 or cap > max_tokens) return error.BadFlashNextPageTest;
-    if (tokens == 0) return seqBytes(cap, h);
+    if (tokens == 0) return seqBytesMode(cap, h, nvfp4);
     // the pages hold the whole layer's KV rows (cuda_pages.zig): a rank's half heads take none
     if (!h.eql(.full)) return error.FlashNextPagesUnsupported;
-    const p = try pages.checkedLayout(cap, tokens);
-    return std.math.add(usize, seqBytes(cap, h) - attnBytes(cap, h), p.total) catch error.BadFlashNextPageTest;
+    const p = try pages.checkedLayoutMode(cap, tokens, nvfp4);
+    return std.math.add(usize, seqBytesMode(cap, h, nvfp4) - attnBytes(cap, h, nvfp4), p.total) catch error.BadFlashNextPageTest;
 }
 
 test "a sequence's device bytes grow by the twelve attention layers' keys, values, indexer keys and pooled blocks" {

@@ -70,6 +70,7 @@ pub const Draft = struct {
     pooled: cuda.DeviceBuffer,
     /// The cache's pages (a pool lane's: its stream's, the layer after the model's), or contiguous.
     pg: @import("cuda_glue.zig").Pg = .{},
+    kv_nvfp4: bool = false,
     /// Entries the head's cache holds (Python mtp_len), the last `drafted` of them a chain's.
     len: usize = 0,
     drafted: usize = 0,
@@ -143,8 +144,12 @@ pub const Draft = struct {
 
     /// Device bytes `init(cap, draft_n, rows, h)` allocates: the head's cache at full KV rows, the rest at `h`.
     pub fn bytes(cap: usize, draft_n: usize, rows: usize, h: Heads) usize {
+        return bytesMode(cap, draft_n, rows, h, false);
+    }
+
+    pub fn bytesMode(cap: usize, draft_n: usize, rows: usize, h: Heads, nvfp4: bool) usize {
         const l = Layout.of(h);
-        const head = 2 * sizes.kvBytes(cap, head_heads) + sizes.indexBytes(cap) + sizes.pooledBytes(cap);
+        const head = 2 * sizes.kvBytesMode(cap, head_heads, nvfp4) + sizes.indexBytes(cap) + sizes.pooledBytes(cap);
         const log = if (late()) logBytes() else 0;
         return head + @max(rows, l.rows) * wide * 2 + wide * 2 + l.rows * vocab * 2 + draft_n * 2 + bestBytes(l.rows) + l.saved + linear_n * l.state + log;
     }
@@ -180,11 +185,15 @@ pub const Draft = struct {
 
     /// A head cache of `cap` entries; `rows` the widest prompt chunk whose streams it keeps; `h` the model's heads.
     pub fn init(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, cap: usize, draft_n: usize, rows: usize, h: Heads) !Draft {
+        return initMode(gpa, driver, stream, cap, draft_n, rows, h, false);
+    }
+
+    pub fn initMode(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, cap: usize, draft_n: usize, rows: usize, h: Heads, nvfp4: bool) !Draft {
         const l: Layout = .of(h);
-        var d: Draft = .{ .gen = @import("cuda_window_graph.zig").nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
-        d.kc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytes(cap, head_heads));
+        var d: Draft = .{ .gen = @import("cuda_window_graph.zig").nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kv_nvfp4 = nvfp4, .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
+        d.kc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytesMode(cap, head_heads, nvfp4));
         errdefer d.kc.free();
-        d.vc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytes(cap, head_heads));
+        d.vc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytesMode(cap, head_heads, nvfp4));
         errdefer d.vc.free();
         d.ikc = try cuda.DeviceBuffer.alloc(driver, sizes.indexBytes(cap));
         errdefer d.ikc.free();
@@ -230,13 +239,17 @@ pub const Draft = struct {
 
     /// init's draft whose fixed-size buffers (partsBytes) are zeroed views of `block`; its caches allocated as init's.
     pub fn initParts(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, cap: usize, draft_n: usize, rows: usize, h: Heads, block: cuda.DeviceBuffer) !Draft {
+        return initPartsMode(gpa, driver, stream, cap, draft_n, rows, h, block, false);
+    }
+
+    pub fn initPartsMode(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, cap: usize, draft_n: usize, rows: usize, h: Heads, block: cuda.DeviceBuffer, nvfp4: bool) !Draft {
         const bytes_in = partsBytes(draft_n, rows, h);
         if (block.len < bytes_in) return error.FlashNextRunTooShort;
         const l: Layout = .of(h);
-        var d: Draft = .{ .gen = @import("cuda_window_graph.zig").nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .spare = undefined, .host = undefined, .layout = l };
-        d.kc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytes(cap, head_heads));
+        var d: Draft = .{ .gen = @import("cuda_window_graph.zig").nextGen(), .stream = stream, .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kv_nvfp4 = nvfp4, .kc = undefined, .vc = undefined, .ikc = undefined, .pooled = undefined, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .spare = undefined, .host = undefined, .layout = l };
+        d.kc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytesMode(cap, head_heads, nvfp4));
         errdefer d.kc.free();
-        d.vc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytes(cap, head_heads));
+        d.vc = try cuda.DeviceBuffer.alloc(driver, sizes.kvBytesMode(cap, head_heads, nvfp4));
         errdefer d.vc.free();
         d.ikc = try cuda.DeviceBuffer.alloc(driver, sizes.indexBytes(cap));
         errdefer d.ikc.free();
@@ -310,7 +323,7 @@ pub const Draft = struct {
         };
         const head = wt.attn_n;
         const l: Layout = .of(pool_heads);
-        var d: Draft = .{ .gen = @import("cuda_window_graph.zig").nextGen(), .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = Carve.page(driver, paged.at(head, .key)), .vc = Carve.page(driver, paged.at(head, .value)), .ikc = Carve.page(driver, paged.at(head, .index)), .pooled = Carve.page(driver, paged.at(head, .pooled)), .pg = paged.pg(), .pooled_lane = true, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
+        var d: Draft = .{ .gen = @import("cuda_window_graph.zig").nextGen(), .gpa = gpa, .cap = cap, .rows_cap = @max(rows, l.rows), .kc = Carve.page(driver, paged.at(head, .key)), .vc = Carve.page(driver, paged.at(head, .value)), .ikc = Carve.page(driver, paged.at(head, .index)), .pooled = Carve.page(driver, paged.at(head, .pooled)), .pg = paged.pg(), .kv_nvfp4 = paged.kv_nvfp4, .pooled_lane = true, .streams = undefined, .out = undefined, .logits = undefined, .dlogits = undefined, .best = undefined, .saved = undefined, .host = undefined, .layout = l };
         d.streams = Carve.take(driver, &at, d.rows_cap * wide * 2);
         d.out = Carve.take(driver, &at, wide * 2);
         d.logits = Carve.take(driver, &at, l.rows * vocab * 2);

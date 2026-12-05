@@ -122,8 +122,8 @@ pub const Engine = struct {
     chunk: usize,
     /// Rows a lane's prompt pass takes while another stream decodes: TF_FLASHNEXT_CHUNK.
     busy_chunk: usize = batch.default_chunk,
-    /// The heads every model layer holds on this rank, which each stream's caches take (the MTP head's are full).
-    heads: Heads = .full,
+    /// The heads every model layer holds on this rank, and whether K/V caches use native sm_110a NVFP4.
+    heads: Heads = .full, kv_nvfp4: bool = false,
     round_graph: round_graph.Cache = .{},
     graphs: @import("cuda_window_graph.zig").Graphs = .{}, // drafted windows, draft-head pieces, rollbacks on one GPU
     image_factory: ?*@import("cuda_images.zig").Vision = null,
@@ -235,7 +235,7 @@ pub const Engine = struct {
         e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
         e.scores = null;
         e.chunk = chunk;
-        e.busy_chunk = busy;
+        e.busy_chunk = busy; e.kv_nvfp4 = e.batch_k.kv_nvfp4 != null and world == 1;
         return e;
     }
 
@@ -301,7 +301,7 @@ pub const Engine = struct {
     pub fn newSeq(e: *Engine, cap: usize) !Seq {
         if (cap == 0 or cap > max_tokens) return error.UnexpectedTensor;
         const test_pages = try pages.pageTest();
-        return e.newSeqOn(cap, if (test_pages > 0) try pages.testPages(e.gpa, e.driver, e.stream.*, cap, test_pages) else null);
+        return e.newSeqOn(cap, if (test_pages > 0) try pages.testPagesMode(e.gpa, e.driver, e.stream.*, cap, test_pages, e.kv_nvfp4) else null);
     }
 
     /// A fresh cache whose attention caches are `given` pages (owned by the cache from here), else contiguous.
@@ -310,23 +310,12 @@ pub const Engine = struct {
         errdefer if (paged) |*p| p.deinit(e.gpa);
         e.round_graph.clear();
         if (cap == 0 or cap > max_tokens) return error.UnexpectedTensor;
-        _ = try seqBytesPaged(cap, if (paged) |p| p.tokens else 0, e.heads);
+        const nv4 = if (paged) |p| p.kv_nvfp4 else e.kv_nvfp4;
+        _ = try sizes.seqBytesPagedMode(cap, if (paged) |p| p.tokens else 0, e.heads, nv4);
         var seq: Seq = .{
-            .gen = @import("cuda_window_graph.zig").nextGen(),
-            .stream = e.stream.*,
-            .heads = e.heads,
-            .paged = paged,
-            .conv = &.{},
-            .state = &.{},
-            .kc = &.{},
-            .vc = &.{},
-            .ikc = &.{},
-            .pooled = &.{},
-            .tail = .{ .d = e.driver, .ptr = 0, .len = 0 },
-            .history = .{ e.eos, e.eos },
-            .fed = 0,
-            .logits = &.{},
-            .cap = cap,
+            .gen = @import("cuda_window_graph.zig").nextGen(), .stream = e.stream.*, .heads = e.heads, .paged = paged, .kv_nvfp4 = nv4,
+            .conv = &.{}, .state = &.{}, .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{},
+            .tail = .{ .d = e.driver, .ptr = 0, .len = 0 }, .history = .{ e.eos, e.eos }, .fed = 0, .logits = &.{}, .cap = cap,
         };
         paged = null; // seq owns the pages from here
         // One rollback owns every published array, and drains before releasing any destination.
@@ -334,8 +323,8 @@ pub const Engine = struct {
         seq.logits = try e.gpa.alloc(u8, vocab * 2);
         seq.conv = try zeros(e.gpa, e.driver, e.stream.*, linear_n, sizes.convBytes(e.heads));
         seq.state = try zeros(e.gpa, e.driver, e.stream.*, linear_n, sizes.stateBytes(e.heads));
-        seq.kc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .key) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytes(cap, e.heads));
-        seq.vc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .value) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytes(cap, e.heads));
+        seq.kc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .key) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytesMode(cap, e.heads, nv4));
+        seq.vc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .value) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.kvBytesMode(cap, e.heads, nv4));
         seq.ikc = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .index) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, sizes.indexBytes(cap));
         seq.pooled = if (seq.paged) |*p| try p.views(e.gpa, e.driver, .pooled) else try zeros(e.gpa, e.driver, e.stream.*, attn_n, pooledBytes(cap));
         seq.tail = try cuda.DeviceBuffer.alloc(e.driver, ple_tail_n * wide * 2);
@@ -516,11 +505,11 @@ pub const Seq = struct {
     logits: []u8,
     cap: usize,
     /// The model as shipped: no learned neuron acts on its rows (a lesson writer's and its judge's reads).
-    untaught: bool = false,
+    untaught: bool = false, kv_nvfp4: bool = false,
 
     /// The caches a batched pass reads and leaves; `scores` the engine's block scores (Engine.reserveScores).
     pub fn view(s: *Seq, scores: u64) batch.SeqState {
-        return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg() };
+        return .{ .gen = s.gen, .media = if (s.media) |*m| m.view() else null, .conv = s.conv, .state = s.state, .kc = s.kc, .vc = s.vc, .ikc = s.ikc, .pooled = s.pooled, .tail = s.tail, .history = &s.history, .cap = s.cap, .scores = scores, .pg = s.pg(), .kv_nvfp4 = s.kv_nvfp4 };
     }
 
     /// The attention kernels' page argument (zero: contiguous caches).

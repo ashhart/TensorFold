@@ -15,6 +15,7 @@ const thor_select = @import("cuda_thor_select.zig");
 const thor_attn = @import("cuda_thor_attn.zig");
 const fa4_union = @import("cuda_fa4_union.zig");
 const thor_scores = @import("cuda_thor_scores.zig");
+const kv_nvfp4 = @import("cuda_kv_nvfp4.zig");
 
 /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
 pub const Gdn = struct {
@@ -127,6 +128,7 @@ pub const Kernels = struct {
     fa4_union: ?fa4_union.Fa4Union = null,
     attn_prof: ?fa4_union.Prof = null,
     thor_scores: ?thor_scores.ThorScores = null,
+    kv_nvfp4: ?kv_nvfp4.KvNvfp4 = null,
     /// Minimum row count for bit-exact writeback+normalize fusion (cc 11.0 default 1; TF_THOR_HC_FUSE_DEC=0 keeps 64).
     hc_fuse_min: usize = 64,
     /// AGX Thor prompt MoE slot format & lean writebacks (also used on 35B dims=2048 where thor_hc is null).
@@ -150,6 +152,7 @@ pub const Kernels = struct {
         k.fa4_union = null;
         k.attn_prof = null;
         k.thor_scores = null;
+        k.kv_nvfp4 = null;
         k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
         errdefer k.qmm.unload();
         k.experts = try cuda.Module.load(d, cuda.kernels.experts);
@@ -263,7 +266,10 @@ pub const Kernels = struct {
         errdefer if (k.attn_prof) |*p| p.deinit();
         if (k.attn_prof != null) std.log.info("{s}=1: per-launch attention events", .{fa4_union.prof_env});
         k.thor_scores = try thor_scores.ThorScores.load(d);
+        errdefer if (k.thor_scores) |*t| t.unload();
         if (k.thor_scores != null) std.log.info("prompt indexer scores: thor tcgen05 {s} from {d} rows (cc 11.0 default; {s}=0 keeps qsa_tile)", .{ thor_scores.symbol, thor_scores.min_rows, thor_scores.env });
+        k.kv_nvfp4 = try kv_nvfp4.KvNvfp4.load(d);
+        if (k.kv_nvfp4 != null) std.log.info("KV cache: native sm_110a NVFP4 (gs=16, 144 B/head, 3.56x K+V compression; {s}=0 keeps bf16)", .{kv_nvfp4.env});
         return k;
     }
 
@@ -301,6 +307,7 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.kv_nvfp4) |*t| t.unload();
         if (k.thor_scores) |*t| t.unload();
         if (k.attn_prof) |*p| p.deinit();
         if (k.fa4_union) |*t| t.unload();

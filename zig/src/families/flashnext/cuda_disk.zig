@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const api = @import("engine_api");
 const lanes = @import("lanes");
 const snap = @import("cuda_snap.zig");
+const kv4 = @import("cuda_kv_nvfp4.zig");
 const rows = api.prompt_cache.rows;
 const sh = snap.shape;
 const Allocator = std.mem.Allocator;
@@ -13,21 +14,22 @@ const words = 32; // the n-gram history, the position, whether the MTP head's ro
 /// The image's parts at `at`: words, then the state's own.
 pub fn partsOf(at: u32, head: bool, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
     try out.append(a, .{ .bytes = words });
-    try body(at, head, out, a);
+    try body(at, head, false, out, a);
 }
 
 /// DeltaNet tails and states, each attention piece by layer, the tail, the head's.
-fn body(at: u32, head: bool, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
+fn body(at: u32, head: bool, nvfp4: bool, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
     try out.append(a, .{ .bytes = sh.linear * sh.conv });
     try out.append(a, .{ .bytes = sh.linear * sh.state });
-    try attention(at, sh.attn, out, a);
+    try attention(at, sh.attn, nvfp4, out, a);
     try out.append(a, .{ .bytes = sh.tail });
-    if (head) try attention(at, 1, out, a);
+    if (head) try attention(at, 1, nvfp4, out, a);
 }
 
 /// As cuda_snap.zig's move lays them: every layer's keys, then values, indexer keys, and pooled rows of `ratio`.
-fn attention(at: u32, layers: usize, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
-    for (0..2 * layers) |_| try out.append(a, .{ .bytes = @as(u64, at) * sh.kv_row, .row = sh.kv_row });
+fn attention(at: u32, layers: usize, nvfp4: bool, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
+    const kv_row = kv4.kvRowBytes(.full, nvfp4);
+    for (0..2 * layers) |_| try out.append(a, .{ .bytes = @as(u64, at) * kv_row, .row = @intCast(kv_row) });
     for (0..layers) |_| try out.append(a, .{ .bytes = @as(u64, at) * sh.index_row, .row = sh.index_row });
     for (0..layers) |_| try out.append(a, .{ .bytes = @as(u64, at / sh.ratio) * sh.index_row, .row = sh.index_row, .per = sh.ratio });
 }
@@ -73,7 +75,7 @@ pub fn View(comptime F: type) type {
         }
 
         pub fn parts(c: *const Target, at: u32, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
-            try body(at, c.head != null, out, a);
+            try body(at, c.head != null, c.engine.kv_nvfp4, out, a);
         }
 
         pub fn save(c: *Target, s: *lanes.Stream, at: u32) !*State {
@@ -87,15 +89,16 @@ pub fn View(comptime F: type) type {
         /// A device buffer for `at` tokens with the head's rows if this server drafts, filled by `scatter`.
         pub fn blank(c: *Target, at: u32) !*State {
             const head = c.head != null;
+            const nv4 = c.engine.kv_nvfp4;
             const st = try c.gpa.create(snap.Snap);
             errdefer c.gpa.destroy(st);
-            st.* = .{ .buf = try cuda.DeviceBuffer.alloc(c.engine.driver, snap.bytes(at, head, .full)), .at = at, .history = .{ 0, 0 }, .head = head };
+            st.* = .{ .buf = try cuda.DeviceBuffer.alloc(c.engine.driver, snap.bytesMode(at, head, .full, nv4)), .at = at, .history = .{ 0, 0 }, .head = head, .kv_nvfp4 = nv4 };
             return st;
         }
 
         /// A state from a stream that did not draft lacks the head's rows this server's parts name: it stays off disk.
         pub fn whole(c: *const Target, st: *const State) bool {
-            return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full);
+            return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full) and st.kv_nvfp4 == c.engine.kv_nvfp4;
         }
 
         /// What else the states depend on: whether the MTP head's rows are part of them.
@@ -125,8 +128,8 @@ pub fn policyOf(c: anytype) [13]u64 {
         // TF_FLASHNEXT_CHUNK_SOLO and _CHUNK as resolved: a pass's rows alone, and beside a decoding stream
         e.chunk,
         e.busy_chunk,
-        // TF_FLASHNEXT_GDN_FUSED, and TF_FLASHNEXT_GDN_CHAIN_TPR in bit 1 (unset leaves the key as it was)
-        @intFromBool(f.gdn_fused) | @as(u64, @intFromBool(f.gdn_chain_tpr)) << 1,
+        // TF_FLASHNEXT_GDN_FUSED, TF_FLASHNEXT_GDN_CHAIN_TPR in bit 1, and TF_THOR_KV_NVFP4 in bit 2 (unset keeps key)
+        @intFromBool(f.gdn_fused) | @as(u64, @intFromBool(f.gdn_chain_tpr)) << 1 | @as(u64, @intFromBool(e.kv_nvfp4)) << 2,
         // TF_FLASHNEXT_HC_FUSE, and TF_FLASHNEXT_READOUT_FUSED in bit 1
         @intFromBool(f.hc_fuse) | @as(u64, @intFromBool(f.readout_fused)) << 1,
         @intFromBool(f.in_pass),

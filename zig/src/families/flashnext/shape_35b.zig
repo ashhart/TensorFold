@@ -9,3 +9,4 @@ pub const q_heads: usize = 16;
 pub const kv_heads: usize = 2;
 pub const nk: usize = 16;
 pub const nv: usize = 32;
+pub const window: usize = 1048576;
