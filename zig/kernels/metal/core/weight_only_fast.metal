@@ -308,4 +308,3 @@ TF_WO_METAL_FAST_SET(_bad_repeat, 2)
 TF_WO_METAL_FAST_SET(_bad_tail, 3)
 TF_WO_METAL_FAST_SET(_bad_sums, 4)
 #endif
-
