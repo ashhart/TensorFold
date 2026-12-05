@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const kv = @import("core").kv_pool;
+const lanes = @import("lanes");
 const liquid = @import("liquid_cuda");
 const snap = liquid.snap;
 
@@ -13,6 +14,7 @@ const B = liquid.lanes.Backend(struct {
     pub const snap = @import("cuda_snap.zig");
     pub const text_only = error.LfmTextOnly;
     pub const request_starts = true;
+    pub const keep_cancelled = cancelledPrefix;
 });
 
 pub const Liquid = B.Liquid;
@@ -20,6 +22,13 @@ pub const prompt_rows = B.prompt_rows;
 pub const round_rows = B.round_rows;
 pub const max_window = B.max_window;
 pub const pagesFor = B.pagesFor;
+
+/// A cancelled prompt pass keeps the rows already in (at `at`, a chunk's start) for an exact resume.
+pub fn cancelledPrefix(s: *lanes.Stream, at: usize) !void {
+    if (!s.isCancelled()) return;
+    s.keepInterruptedPrefill(@intCast(at));
+    return error.Cancelled;
+}
 
 const Waits = struct {
     var n: usize = 0;

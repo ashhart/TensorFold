@@ -124,7 +124,10 @@ pub const Model = struct {
             try m.encoder.encode(cfg.base_size, px[0..global_px], global, .{});
             const tile_rows = try a.alloc(u16, tiles * t * t * H);
             defer a.free(tile_rows);
-            for (0..tiles) |i| try m.encoder.encode(cfg.tile_size, px[global_px + i * tile_px ..][0..tile_px], tile_rows[i * t * t * H ..][0 .. t * t * H], .{});
+            for (0..tiles) |i| {
+                if (stream) |st| if (st.isCancelled()) return error.Cancelled;
+                try m.encoder.encode(cfg.tile_size, px[global_px + i * tile_px ..][0..tile_px], tile_rows[i * t * t * H ..][0 .. t * t * H], .{});
+            }
             const out = rows[at * H ..][0 .. @as(usize, img.tokens) * H];
             vision.layout(&m.weights, global, tile_rows, across, down, out);
             at += img.tokens;
@@ -147,6 +150,7 @@ pub const Model = struct {
 
     fn prefillFn(ptr: *anyopaque, stream: *lanes.Stream) !void {
         const m = cast(ptr);
+        if (stream.isCancelled()) return error.Cancelled;
         if (m.stream != null) return error.UocrBusy;
         const ids = stream.prompt();
         // the prompt's rows, then a row for every reply token fed back: all but the last, which ends the reply
@@ -266,13 +270,13 @@ test "uocr: a request cancelled before image encoding stops before the tower" {
 
 test "uocr: a request cancelled between encoding and the prefill keeps the model unclaimed" {
     const a = std.testing.allocator;
-    var probe: Probe = .{ .cancel_after = 1 };
+    var probe: Probe = .{ .cancel_after = 2 };
     var ids = [_]u32{ cfg.image_token, 10, 11 };
     var s = try fakeStream(a, &probe, &ids);
     defer s.deinit(a);
     var m = fakeModel(a);
     try std.testing.expectError(error.Cancelled, Model.prefillFn(&m, &s));
-    try std.testing.expectEqual(@as(usize, 2), probe.at); // checks before and after the (empty) encode
+    try std.testing.expectEqual(@as(usize, 3), probe.at); // the first check, then before and after the (empty) encode
     try std.testing.expect(m.stream == null and m.prompt == null);
 }
 
@@ -301,4 +305,18 @@ test "uocr: a request that is never cancelled reaches the decoder's shape gate" 
     var m = fakeModel(a);
     try std.testing.expectError(error.UocrImageRows, Model.prefillFn(&m, &s)); // past both checks, into prefill unchanged
     try std.testing.expect(m.stream == null and m.prompt == null);
+}
+
+test "uocr: cancelled prefill stops before the encoder" {
+    const Stop = struct {
+        fn yes(_: *anyopaque) bool {
+            return true;
+        }
+    };
+    var other: lanes.Stream = undefined;
+    var s: lanes.Stream = undefined;
+    s.cancel_check = .{ .ptr = &s, .check = Stop.yes };
+    var m: Model = undefined;
+    m.stream = &other;
+    try std.testing.expectError(error.Cancelled, Model.prefillFn(&m, &s));
 }
