@@ -19,6 +19,9 @@ pub const Config = struct {
     video_token: ?u32 = null, // the template's video placeholder; null: the checkpoint reads no video
     min_pixels: u64,
     max_pixels: u64,
+    /// The video processor's own pixel bounds (video_preprocessor_config.json); null: the image processor's.
+    video_min_pixels: ?u64 = null,
+    video_max_pixels: ?u64 = null,
     rescale: f64,
     mean: [3]f32,
     std: [3]f32,
@@ -108,6 +111,20 @@ pub const Config = struct {
         };
         if (c.min_pixels > c.max_pixels or c.rescale <= 0) return error.VisionConfig;
         return c;
+    }
+
+    /// video_preprocessor_config.json's pixel bounds over the image processor's, for video frames alone.
+    pub fn videoProcessor(c: *Config, arena: std.mem.Allocator, text: []const u8) Error!void {
+        const p = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.VisionConfig;
+        if (p != .object) return error.VisionConfig;
+        inline for (.{ .{ "patch_size", c.patch }, .{ "temporal_patch_size", c.temporal }, .{ "merge_size", c.merge } }) |kv| {
+            if (p.object.get(kv[0])) |v| if (try positive(v) != kv[1]) return error.VisionConfig;
+        }
+        if (p.object.get("size")) |size| if (size == .object) {
+            if (size.object.get("shortest_edge")) |v| c.video_min_pixels = try positive(v);
+            if (size.object.get("longest_edge")) |v| c.video_max_pixels = try positive(v);
+        };
+        if ((c.video_min_pixels orelse c.min_pixels) > (c.video_max_pixels orelse c.max_pixels)) return error.VisionConfig;
     }
 
     /// One processor object's fields over the defaults; its patch geometry must be the tower's.
@@ -221,4 +238,17 @@ test "DeepStack taps: the opt-in reads Qwen3-VL's [8, 16, 24], parse still refus
     }
     const four = try std.mem.replaceOwned(u8, a, sample_config, "[]", "[0, 1, 2, 26]");
     try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2, 26 }, (try Config.parseDeepStack(a, four, null, null)).?.taps());
+}
+
+test "the video processor's own pixel bounds apply to video alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c = (try Config.parse(a, sample_config, null, null)).?;
+    const image_max = c.max_pixels;
+    try c.videoProcessor(a, "{\"size\": {\"longest_edge\": 25165824, \"shortest_edge\": 4096}, \"patch_size\": 16}");
+    try std.testing.expectEqual(@as(?u64, 25165824), c.video_max_pixels);
+    try std.testing.expectEqual(@as(?u64, 4096), c.video_min_pixels);
+    try std.testing.expectEqual(image_max, c.max_pixels);
+    try std.testing.expectError(error.VisionConfig, c.videoProcessor(a, "{\"patch_size\": 14}"));
 }
