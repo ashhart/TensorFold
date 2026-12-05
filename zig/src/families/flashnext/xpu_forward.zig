@@ -135,6 +135,13 @@ pub const Runner = struct {
         for (0..tp) |rk| {
             r.acts[rk] = try st.allocRankActs(&r.devs[rk], shp, rk, chunk_cap, nb_max, r.draft_ids.len, r.has_mtp);
         }
+        if (model.format == .tfq_ultra and tp > 1) {
+            for (r.devs[0..tp], 0..) |*d, rank| {
+                for (r.acts[0..tp], 0..) |*a, owner| {
+                    if (rank != owner) try d.g.makeResident(a.tfq.?.down, chunk_cap * 9 * model.hidden * 2);
+                }
+            }
+        }
         // Make shard_logits and shard_dlogits P2P-resident on Rank 0 for cross-GPU DMA gather!
         if (tp > 1) {
             for (1..tp) |rk| {
@@ -181,9 +188,24 @@ pub const Runner = struct {
     pub const snapDrop = st.snapDrop;
     pub const gdnRank = ops.gdnRank;
     pub const attnRank = ops.attnRank;
-    pub fn addTfqShared(r: *Runner, rows: usize) !void {
-        if (r.shp.model.format != .tfq_ultra) return;
-        for (r.devs[0..r.tp], r.acts[0..r.tp]) |*d, *a| try d.launch(d.tfq.?.shared, .{ .x = 16, .y = @intCast(rows) }, .{ a.tfq.?.down, a.wts, a.branch });
+    pub fn finishMoe(r: *Runner, rows: usize, dst: []const *anyopaque) !void {
+        const gpus = r.gpus[0..r.tp];
+        const lists = r.lists[0..r.tp];
+        if (r.shp.model.format != .tfq_ultra) {
+            return r.comm.allReduceF32(gpus, lists, null, dst, rows * r.shp.model.hidden);
+        }
+        // All ranks read the eight owning experts in routing order. Summing rank partials
+        // first reassociates the FP32 additions and can change the final BF16 rounding.
+        var down: [max_tp]*anyopaque = @splat(r.acts[0].tfq.?.down);
+        for (r.acts[0..r.tp], 0..) |*a, rank| down[rank] = a.tfq.?.down;
+        try r.comm.peerBarrier(gpus, lists);
+        const groups: ze.GroupCount = .{ .x = r.shp.model.hidden / 128, .y = @intCast(rows) };
+        for (r.devs[0..r.tp], r.acts[0..r.tp], dst) |*d, *a, out| {
+            try d.launch(d.tfq.?.sum, groups, .{ down[0], down[1], down[2], down[3], a.picks, a.wts, out, @as(u32, @intCast(r.shp.local_e)) });
+            try d.launch(d.tfq.?.shared, groups, .{ a.tfq.?.down, a.wts, out });
+        }
+        // Do not reuse a rank's down buffer for the next layer until all peers finish reading it.
+        try r.comm.peerBarrier(gpus, lists);
     }
     pub const moeRank = ops.moeRank;
     pub const pleRank = ops.pleRank;
@@ -243,8 +265,7 @@ pub const Runner = struct {
                 const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
                 try r.moeRank(rk, lw, rows, moe_dst);
             }
-            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
-            try r.addTfqShared(rows);
+            try r.finishMoe(rows, br_dst[0..r.tp]);
             // Write Layer 0's MoE branch back into H before Layer 1 PLE runs!
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
@@ -294,8 +315,7 @@ pub const Runner = struct {
                 const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
                 try r.moeRank(rk, lw, rows, moe_dst);
             }
-            try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
-            try r.addTfqShared(rows);
+            try r.finishMoe(rows, br_dst[0..r.tp]);
             pending_br = 1;
         }
 

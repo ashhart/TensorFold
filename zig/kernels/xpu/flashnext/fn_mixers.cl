@@ -1,5 +1,14 @@
 // Qwen3.8 Flash Next Layer 1 PLE, Gated DeltaNet, and QSA sparse attention kernels.
 
+// The Engram gate and its convolution consume the same normalized BF16 values.
+static inline float ple_rinv(float ss, float width, float eps) {
+#ifdef FN_QWEN4_TFQ_ULTRA
+  return native_rsqrt(ss / width + eps);
+#else
+  return 1.0f / sqrt(ss / width + eps);
+#endif
+}
+
 // Grid: (R), WG = 512 (32 subgroups).
 KERNEL(512) void fn_ple_gate(global const ushort *KEYS, global const ushort *VALS, global const ushort *H,
                              global const float *NK, global const float *NQ, global ushort *GATED,
@@ -18,8 +27,13 @@ KERNEL(512) void fn_ple_gate(global const ushort *KEYS, global const ushort *VAL
     }
     kss = wg_sum(kss, red, 32);
     qss = wg_sum(qss, red, 32);
+#ifdef FN_QWEN4_TFQ_ULTRA
+    const float krinv = ple_rinv(kss, fd, eps);
+    const float qrinv = ple_rinv(qss, fd, eps);
+#else
     const float krinv = rsqrt(kss / fd + eps);
     const float qrinv = rsqrt(qss / fd + eps);
+#endif
     float dot = 0.0f;
     for (int d = lid; d < D; d += 512) {
       const float kn = rbf((bf(KEYS[row + d]) * krinv) * NK[s * D + d]);
@@ -28,10 +42,13 @@ KERNEL(512) void fn_ple_gate(global const ushort *KEYS, global const ushort *VAL
     }
     dot = wg_sum(dot, red, 32);
 #ifdef FN_QWEN4_TFQ_ULTRA
-    dot = rbf(dot);
-#endif
+    volatile float root = native_sqrt(fd);
+    float gate = rbf(rbf(dot) * native_recip(root));
+    const float mag = native_sqrt(fmax(fabs(gate), 1e-6f));
+#else
     float gate = rbf(dot / sqrt(fd));
     const float mag = sqrt(fmax(fabs(gate), 1e-6f));
+#endif
     gate = rbf(gate > 0.0f ? mag : (gate < 0.0f ? -mag : 0.0f));
     const float sg = bsig(gate);
     float gss = 0.0f;
@@ -62,7 +79,7 @@ KERNEL(512) void fn_ple_conv(global const ushort *GATED, global const float *PSS
       xv = bf(TAIL[(long)at * w + e]);
     } else {
       const int rr = at - nt;
-      const float rinv = 1.0f / sqrt(PSS[rr * S + s] / fd + eps);
+      const float rinv = ple_rinv(PSS[rr * S + s], fd, eps);
       xv = rbf((bf(GATED[(long)rr * w + e]) * rinv) * NC[e]);
     }
     acc = fma(bf(CW[(long)e * TAPS + t]), xv, acc);
@@ -72,7 +89,7 @@ KERNEL(512) void fn_ple_conv(global const ushort *GATED, global const float *PSS
   const float ple = rbf(g + act);
   const long at = (long)r * w + e;
   H[at] = to_bf(bf(H[at]) + ple);
-  const float rinv = 1.0f / sqrt(PSS[r * S + s] / fd + eps);
+  const float rinv = ple_rinv(PSS[r * S + s], fd, eps);
   NROW[at] = to_bf((g * rinv) * NC[e]);
 }
 

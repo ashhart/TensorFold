@@ -32,6 +32,8 @@ pub const Combine = struct {
     skip_shared: bool,
     expected: std.ArrayList(f32) = .empty,
     projections: ?*anyopaque = null,
+    peers: [4]?*anyopaque = @splat(null),
+    picks: ?*anyopaque = null,
     weights: ?*anyopaque = null,
     output: ?*anyopaque = null,
 
@@ -94,6 +96,21 @@ pub const Combine = struct {
             }
         }
         self.projections = try self.rig.input(std.mem.sliceAsBytes(x));
+        const picks = try a.alloc(i32, shape.rows * slots);
+        defer a.free(picks);
+        const shard = try a.alloc(u16, x.len);
+        defer a.free(shard);
+        for (picks, 0..) |*pick, i| pick.* = if (i % slots == routed) 256 else rng.intRangeLessThan(i32, 0, 256);
+        for (&self.peers, 0..) |*peer, rank| {
+            @memset(shard, 0x7fc0);
+            for (picks, 0..) |pick, slot| {
+                if (@as(usize, @intCast(pick)) / 64 == rank) {
+                    @memcpy(shard[slot * hidden ..][0..hidden], x[slot * hidden ..][0..hidden]);
+                }
+            }
+            peer.* = try self.rig.input(std.mem.sliceAsBytes(shard));
+        }
+        self.picks = try self.rig.input(std.mem.sliceAsBytes(picks));
         self.weights = try self.rig.input(std.mem.sliceAsBytes(w));
         self.output = try self.rig.output(self.expected.items.len * @sizeOf(f32));
         return true;
@@ -102,7 +119,7 @@ pub const Combine = struct {
     pub fn run(self: *Combine) !void {
         const groups: [3]u32 = .{ hidden / 128, @intCast(self.count() / hidden), 1 };
         const args = .{ self.projections, self.weights, self.output };
-        try self.rig.launch(self.sum, groups, args);
+        try self.rig.launch(self.sum, groups, .{ self.peers[0], self.peers[1], self.peers[2], self.peers[3], self.picks, self.weights, self.output, @as(u32, 64) });
         if (!self.skip_shared) try self.rig.launch(self.add_shared, groups, args);
     }
 
