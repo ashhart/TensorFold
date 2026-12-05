@@ -335,11 +335,16 @@ const Folder = struct {
         if (p_idx) |pi_raw| if (self.cfg.per_pass) {
             const pd = self.file.get(try std.fmt.bufPrint(&buf, "{s}.pass_delta", .{pfx}));
             const rd = self.file.get(try std.fmt.bufPrint(&buf, "{s}.rem_delta", .{pfx}));
-            if (pd != null and rd != null and pd.?.rank == 2 and pd.?.shape[1] == rank) {
+            for ([_]?Tensor{ pd, rd }) |delta| {
+                if (delta) |table| {
+                    if (table.rank != 2 or table.shape[1] != rank or table.shape[0] == 0) return error.BadLoopTensor;
+                }
+            }
+            if (pd != null and rd != null) {
                 const ns = pd.?.shape[0];
                 const pi = clampSlot(pi_raw, ns, self.cfg.maxSlot());
                 const ri = clampSlot(rem_idx, ns, self.cfg.maxSlot());
-                if (rd.?.rank != 2 or rd.?.shape[1] != rank or ri >= rd.?.shape[0]) return error.BadLoopTensor;
+                if (ri >= rd.?.shape[0]) return error.BadLoopTensor;
                 for (gate, 0..) |*g, r| g.* += pd.?.data[pi * rank + r] + rd.?.data[ri * rank + r];
             }
         };
