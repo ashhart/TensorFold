@@ -79,7 +79,7 @@ pub const TpShape = struct {
     }
 
     pub fn forModel(model: geometry.Shape, tp: usize) !TpShape {
-        if (model.fp8 and tp == 1) return error.Qwen4Fp8RequiresTp2Or4;
+        if (model.format == .fp8 and tp == 1) return error.Qwen4Fp8RequiresTp2Or4;
         if (tp != 1 and tp != 2 and tp != 4) return error.InvalidTpDegree;
         const nk = 16 / tp;
         const nv = model.v_heads / tp;
@@ -118,7 +118,7 @@ pub const TpShape = struct {
     }
 
     pub fn pairedPartials(self: TpShape) bool {
-        return self.model.fp8 and self.tp == 2;
+        return self.model.format == .fp8 and self.tp == 2;
     }
 
     pub fn draftSlice(self: TpShape, rk: usize, total: usize) struct { lo: usize, len: usize } {
@@ -183,6 +183,7 @@ pub const Dev = struct {
     g: ze.Gpu,
     list: ze.H,
     k: Kernels,
+    tfq: ?@import("xpu_tfqultra.zig").Kernels = null,
     staging: []u8 = &.{},
     staging_used: usize = 0,
     allocated: usize = 0,
@@ -190,7 +191,7 @@ pub const Dev = struct {
     pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape) !Dev {
         var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined };
         d.list = try d.g.immediate(0, 0);
-        const m = try d.g.module(if (model.fp8) &kbin.flashnext_fp8 else &kbin.flashnext);
+        const m = try d.g.module(if (model.qwen4()) &kbin.flashnext_fp8 else &kbin.flashnext);
         d.k = .{
             .embed_q4 = try d.loadK(m, "fn_embed_q4", 256),
             .embed_bf16 = try d.loadK(m, "fn_embed_bf16", 256),
@@ -232,13 +233,23 @@ pub const Dev = struct {
             .moe_sh_up_1 = try d.loadK(m, "fn_moe_sh_up_1", 64),
             .moe_sh_up_dpas = try d.loadK(m, "fn_moe_sh_up_dpas", 128),
             .moe_combine = try d.loadK(m, "fn_moe_combine", 256),
-            .moe_combine_pair = if (model.fp8) try d.loadK(m, "fn_moe_combine_pair", 256) else null,
-            .split_columns = if (model.fp8) try d.loadK(m, "fn_split_columns", 256) else null,
+            .moe_combine_pair = if (model.qwen4()) try d.loadK(m, "fn_moe_combine_pair", 256) else null,
+            .split_columns = if (model.qwen4()) try d.loadK(m, "fn_split_columns", 256) else null,
             .logits_part = try d.loadK(m, "fn_logits_part", 256),
             .logits_best = try d.loadK(m, "fn_logits_best", 256),
             .topk64_part = try d.loadK(m, "fn_topk64_part", 64),
             .bf16_to_f32 = try d.loadK(m, "fn_bf16_to_f32", 256),
         };
+        if (model.format == .tfq_ultra) {
+            if (!@hasDecl(kbin, "tfq6") or kbin.tfq6.len == 0) return error.Qwen4TfqPrototypeDisabled;
+            const tm = try d.g.module(&kbin.tfq6);
+            d.tfq = .{
+                .prepare = try d.loadK(tm, "tfq6_slot_prepare", 128),
+                .project = try d.loadK(tm, "tfq6_slot_project", 128),
+                .sum = try d.loadK(tm, "tfq6_routed_sum", 128),
+                .shared = try d.loadK(tm, "tfq6_add_shared", 128),
+            };
+        }
         return d;
     }
 
@@ -429,7 +440,7 @@ pub const Store = struct {
             }
             means[i] = sum / @as(f64, @floatFromInt(values.len));
         }
-        self.norm_offset = if (model.fp8) try norms.offset(40, means[0..40].*) else try norms.offset(layers_n, means);
+        self.norm_offset = if (model.qwen4()) try norms.offset(40, means[0..40].*) else try norms.offset(layers_n, means);
     }
 
     pub fn normScale(self: *const Store, gpa: std.mem.Allocator, t: Tensor) ![]f32 {

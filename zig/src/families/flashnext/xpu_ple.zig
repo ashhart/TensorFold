@@ -319,7 +319,7 @@ fn readHashVector(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.j
     for (out, 0..) |*item, i_row| item.* = std.mem.readInt(i64, t.bytes[i_row * 8 ..][0..8], .little);
 }
 
-fn readFp8Hash(h: *Hash, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.json.ObjectMap) !void {
+fn readStoredHash(h: *Hash, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, wm: std.json.ObjectMap) !void {
     try readHashVector(gpa, io, dir, wm, "layer_multipliers", h.mult[0..h.n]);
     try readHashVector(gpa, io, dir, wm, "ngram_heads_offsets", h.offsets[0..h.heads]);
     try readHashVector(gpa, io, dir, wm, "ngram_heads_vocab_sizes", h.sizes[0..h.heads]);
@@ -358,13 +358,15 @@ pub const Ngram = struct {
     pool: ?*host_pool.Pool = null,
     warmer: ?std.Thread = null,
     total_bytes: usize = 0,
-    fp8: bool = false,
+    format: @import("xpu_shape.zig").Format = .mlx_q4,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8) !Ngram {
-        return initWithFormat(gpa, io, model_dir, false);
+        return initWithFormat(gpa, io, model_dir, .mlx_q4);
     }
 
-    pub fn initWithFormat(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8, fp8: bool) !Ngram {
+    pub fn initWithFormat(gpa: std.mem.Allocator, io: std.Io, model_dir: []const u8, format: @import("xpu_shape.zig").Format) !Ngram {
+        const fp8 = format == .fp8;
+        const stored_hash = format != .mlx_q4;
         const cfg = try readSpec(gpa, io, model_dir);
         var g: Ngram = .{
             .gpa = gpa,
@@ -382,7 +384,7 @@ pub const Ngram = struct {
                 .ple_index = cfg.ple_index,
             }),
             .scale = 1.0,
-            .fp8 = fp8,
+            .format = format,
         };
         errdefer g.deinit();
         const index_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
@@ -392,13 +394,13 @@ pub const Ngram = struct {
         const parsed = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
         defer parsed.deinit();
         const wm = try core.safetensors.index.weightMap(parsed.value);
-        const scale_key = if (fp8)
+        const scale_key = if (stored_hash)
             "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale"
         else
             "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale";
-        if (fp8) {
-            if (!wm.contains(scale_key)) return error.MissingTensor;
-            try readFp8Hash(&g.hash, gpa, io, model_dir, wm);
+        if (stored_hash) {
+            if (fp8 and !wm.contains(scale_key)) return error.MissingTensor;
+            try readStoredHash(&g.hash, gpa, io, model_dir, wm);
         }
         g.scale = try readScale(gpa, io, model_dir, wm, scale_key);
         if (fp8 and (!std.math.isFinite(g.scale) or g.scale <= 0)) return error.UnexpectedTensor;
@@ -406,11 +408,11 @@ pub const Ngram = struct {
         var key: [180]u8 = undefined;
         for (0..g.hash.shards) |shard| {
             var nested = false;
-            const mapped = if (wm.get(try partNameFor(&key, shard, false, "weight", fp8))) |v|
+            const mapped = if (wm.get(try partNameFor(&key, shard, false, "weight", stored_hash))) |v|
                 v.string
             else blk: {
                 nested = true;
-                break :blk (wm.get(try partNameFor(&key, shard, true, "weight", fp8)) orelse return error.MissingTensor).string;
+                break :blk (wm.get(try partNameFor(&key, shard, true, "weight", stored_hash)) orelse return error.MissingTensor).string;
             };
             const path = try std.fs.path.join(gpa, &.{ model_dir, mapped });
             defer gpa.free(path);
@@ -424,7 +426,16 @@ pub const Ngram = struct {
                 break :file &g.files.items[g.files.items.len - 1];
             };
             const expected_rows: usize = @intCast(g.hash.starts[shard + 1] - g.hash.starts[shard]);
-            const weight_name = try partNameFor(&key, shard, nested, "weight", fp8);
+            const weight_name = try partNameFor(&key, shard, nested, "weight", stored_hash);
+            if (format == .tfq_ultra) {
+                const weight = try file.tensor(weight_name, .bf16);
+                if (!weight.is(.bf16, &.{ expected_rows, dh }) or weight.bytes.len != expected_rows * dh * 2 or g.scale != 1.0) return error.UnexpectedTensor;
+                g.w[shard] = weight.bytes;
+                g.s[shard] = &.{};
+                g.b[shard] = &.{};
+                g.total_bytes += weight.bytes.len;
+                continue;
+            }
             if (fp8) {
                 const weight = try file.tensor(weight_name, .f8_e4m3);
                 if (!weight.is(.f8_e4m3, &.{ expected_rows, dh }) or weight.bytes.len != expected_rows * dh) {
@@ -501,7 +512,9 @@ pub const Ngram = struct {
         for (lo..hi) |i| {
             const loc = try g.hash.locate(ids[i]);
             const row = out[i * dh ..][0..dh];
-            if (g.fp8) {
+            if (g.format == .tfq_ultra) {
+                @memcpy(std.mem.sliceAsBytes(row), g.w[loc.shard][loc.local * dh * 2 ..][0 .. dh * 2]);
+            } else if (g.format == .fp8) {
                 try fp8Row(g.w[loc.shard], dh, loc.local, g.scale, row);
             } else {
                 try dequantRow(g.w[loc.shard], g.s[loc.shard], g.b[loc.shard], dh, loc.local, g.scale, row);

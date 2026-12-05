@@ -76,6 +76,7 @@ pub const ColumnProjection = struct {
 };
 
 pub const LayerW = struct {
+    tfq: ?@import("xpu_tfqultra.zig").Weights = null,
     linear: bool,
     with_ple: bool,
     attn_hc: HcW,
@@ -138,7 +139,7 @@ fn holdTriple(store: *Store, buf: []u8, prefix: []const u8) !struct { w: Tensor,
 pub const PackJob = weights.PackJob;
 
 fn uploadFull(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, k: usize) !Projection {
-    if (d.model.fp8) return weights.dense(gpa, d, try weights.rows(store, prefix, n, k), n, k);
+    if (d.model.qwen4()) return weights.dense(gpa, d, try weights.rows(store, prefix, n, k), n, k);
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, prefix);
     if (!t.w.is(.u32, &.{ n, k / 8 }) or !t.s.is(.bf16, &.{ n, k / 32 }) or !t.b.is(.bf16, &.{ n, k / 32 })) return error.UnexpectedTensor;
@@ -147,7 +148,7 @@ fn uploadFull(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *S
 
 fn uploadRowSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, full_n: usize, k: usize, from: usize, len: usize) !Projection {
     if (from > full_n or len > full_n - from) return error.UnexpectedTensor;
-    if (d.model.fp8) {
+    if (d.model.qwen4()) {
         const data = try weights.rows(store, prefix, full_n, k);
         return weights.dense(gpa, d, data[from * k * 2 ..][0 .. len * k * 2], len, k);
     }
@@ -161,7 +162,7 @@ fn uploadRowSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store
 
 fn uploadColSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, full_k: usize, col_from: usize, col_len: usize) !Projection {
     if (col_from % 32 != 0 or col_len % 32 != 0 or col_from + col_len > full_k) return error.UnexpectedTensor;
-    if (d.model.fp8) {
+    if (d.model.qwen4()) {
         const data = try weights.rows(store, prefix, n, full_k);
         const sliced = try gpa.alloc(u8, n * col_len * 2);
         defer gpa.free(sliced);
@@ -208,7 +209,7 @@ fn uploadStitched(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store
     for (parts) |p| for (p.spans) |sp| {
         total_n += sp.len;
     };
-    if (d.model.fp8) {
+    if (d.model.qwen4()) {
         const stitched = try gpa.alloc(u8, total_n * k * 2);
         defer gpa.free(stitched);
         var row: usize = 0;
@@ -451,8 +452,9 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         lw.ple_cw = try d.upload(pconv.bytes);
     }
 
+    if (d.model.format == .tfq_ultra) return lw;
     const first_e = rk * shp.local_e;
-    if (d.model.fp8) {
+    if (d.model.qwen4()) {
         lw.routed_gate = try weights.experts(gpa, d, store, mlp_root, "gate_proj", d.model.expert_width, d.model.hidden, first_e, shp.local_e);
         lw.routed_up = try weights.experts(gpa, d, store, mlp_root, "up_proj", d.model.expert_width, d.model.hidden, first_e, shp.local_e);
         lw.routed_down = try weights.experts(gpa, d, store, mlp_root, "down_proj", d.model.hidden, d.model.expert_width, first_e, shp.local_e);
@@ -527,11 +529,14 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
     for (0..model.layers) |l| {
         var root_buf: [96]u8 = undefined;
         const root = try std.fmt.bufPrint(&root_buf, "language_model.model.layers.{d}", .{l});
+        var packed_weights: [max_tp]@import("xpu_tfqultra.zig").Weights = undefined;
+        if (model.format == .tfq_ultra) try @import("xpu_tfqultra.zig").load(gpa, io, dir, l, devs, packed_weights[0..devs.len]);
         for (devs, 0..) |*d, rk| {
             out[rk].layers[l] = loadLayerRank(gpa, pool, d, &store, root, linearLayer(l), l == ple_layer, shp, rk) catch |err| {
-                if (model.fp8) std.log.err("Qwen4 FP8 rank {d}, layer {d}: {s}", .{ rk, l, @errorName(err) });
+                if (model.qwen4()) std.log.err("Qwen4 rank {d}, layer {d}: {s}", .{ rk, l, @errorName(err) });
                 return err;
             };
+            if (model.format == .tfq_ultra) out[rk].layers[l].tfq = packed_weights[rk];
         }
         store.release();
     }

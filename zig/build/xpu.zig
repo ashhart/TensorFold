@@ -107,6 +107,13 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         \\pub const ngen_geglu align(8) = @embedFile("ngen_geglu.zebin").*; // gate_up with the GeGLU epilogue
         \\
     ) });
+    const compile = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
+    compile.addFileArg(b.path("zig/kernels/xpu/tfq6.cl"));
+    compile.addArgs(&.{ "-device", device, "-options", "-cl-std=CL3.0 -cl-fp32-correctly-rounded-divide-sqrt", "-output_no_suffix", "-output", "tfq6", "-out_dir" });
+    const out = compile.addOutputDirectoryArg("ocloc-tfq6");
+    const include_ultra = b.option(bool, "xpu-qwen4-tfq-experimental", "Build the local Qwen4 TFQ Ultra XPU prototype") orelse false;
+    if (include_ultra) _ = files.addCopyFile(out.path(b, "tfq6.bin"), "tfq6.bin");
+    const ultra_image = if (include_ultra) "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;" else "pub const tfq6 = [_]u8{};";
     const fp8_image = if (local_fp8)
         "pub const flashnext_fp8 align(8) = @embedFile(\"flashnext_fp8.bin\").*;"
     else
@@ -116,16 +123,12 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         \\{s}
         \\pub const tp align(8) = @embedFile("tp.bin").*;
         \\
-    , .{fp8_image})) });
+    , .{b.fmt("{s}\n{s}", .{ fp8_image, ultra_image })})) });
     const ze_mod = zeModule(b, target, optimize);
     const tp_mod = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/tp.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const device_id_mod = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/device_id.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "ze", .module = ze_mod }} });
     tp_mod.addImport("ze", ze_mod);
     {
-        const compile = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
-        compile.addFileArg(b.path("zig/kernels/xpu/tfq6.cl"));
-        compile.addArgs(&.{ "-device", device, "-options", "-cl-std=CL3.0 -cl-fp32-correctly-rounded-divide-sqrt", "-output_no_suffix", "-output", "tfq6", "-out_dir" });
-        const out = compile.addOutputDirectoryArg("ocloc-tfq6");
         const imgs = b.addWriteFiles();
         _ = imgs.addCopyFile(out.path(b, "tfq6.bin"), "tfq6.bin");
         const image = b.createModule(.{ .root_source_file = imgs.add("image.zig", "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;") });

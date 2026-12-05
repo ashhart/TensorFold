@@ -53,12 +53,10 @@ static float tfq6_hadamard(__local float *values, uint lane, float input) {
 }
 
 // Apply input calibration, the checkpoint's 128-point transform and per-block A8 quantization.
-__attribute__((reqd_work_group_size(128, 1, 1)))
-__kernel void tfq6_a8_prepare(__global const ushort *input, __global const half *su,
-                              __global char *q, __global float *scales, uint has_su) {
+static void prepare_block(__global const ushort *input, __global const half *su,
+                          __global char *q, __global float *scales, uint has_su,
+                          __local float *values, __local float *magnitudes, __local float *inverse) {
     uint lane = get_local_id(0), col = get_global_id(0);
-    __local float values[128], magnitudes[128];
-    __local float inverse;
     float x = as_float(((uint)input[col]) << 16);
     if (has_su) x *= vload_half(col, su);
     float y = tfq6_hadamard(values, lane, x);
@@ -71,20 +69,26 @@ __kernel void tfq6_a8_prepare(__global const ushort *input, __global const half 
     if (lane == 0) {
         float scale = magnitudes[0] / 127.0f;
         scales[get_group_id(0)] = scale;
-        inverse = magnitudes[0] > 0.0f ? 1.0f / scale : 0.0f;
+        *inverse = magnitudes[0] > 0.0f ? 1.0f / scale : 0.0f;
     }
     barrier(CLK_LOCAL_MEM_FENCE);
-    float scaled = y * inverse;
+    float scaled = y * *inverse;
     q[col] = isnan(scaled) ? -127 : convert_char_rte(clamp(scaled, -127.0f, 127.0f));
 }
 
-// Project one prepared A8 row directly from a uniform-rate TFQ6 tensor.
 __attribute__((reqd_work_group_size(128, 1, 1)))
-__kernel void tfq6_a8_project(__global const uint *weights, __global const half *weight_scales,
+__kernel void tfq6_a8_prepare(__global const ushort *input, __global const half *su,
+                              __global char *q, __global float *scales, uint has_su) {
+    __local float values[128], magnitudes[128], inverse;
+    prepare_block(input, su, q, scales, has_su, values, magnitudes, &inverse);
+}
+
+// Project one prepared A8 row directly from a uniform-rate TFQ6 tensor.
+static float project_value(__global const uint *weights, __global const half *weight_scales,
                               __global const char *activations, __global const float *activation_scales,
-                              __global const half *sv, __global float *output, uint blocks, uint tile_words,
+                              __global const half *sv, uint blocks, uint tile_words,
                               uint coarse_bits, uint fine_bits, uint coarse_mul, uint fine_mul, uint bias,
-                              float unit, uint has_sv) {
+                              float unit, uint has_sv, __local float *values) {
     uint lane = get_local_id(0);
     uint row_group = get_group_id(0);
     float acc = 0.0f;
@@ -105,8 +109,95 @@ __kernel void tfq6_a8_project(__global const uint *weights, __global const half 
         acc = fma((float)dot, activation_scales[bc] * weight_scale, acc);
     }
 
-    __local float values[128];
     uint row = row_group * 128 + lane;
     float y = tfq6_hadamard(values, lane, acc);
-    output[row] = has_sv ? y * vload_half(row, sv) : y;
+    return has_sv ? y * vload_half(row, sv) : y;
+}
+
+__attribute__((reqd_work_group_size(128, 1, 1)))
+__kernel void tfq6_a8_project(__global const uint *weights, __global const half *weight_scales,
+                              __global const char *activations, __global const float *activation_scales,
+                              __global const half *sv, __global float *output, uint blocks, uint tile_words,
+                              uint coarse_bits, uint fine_bits, uint coarse_mul, uint fine_mul, uint bias,
+                              float unit, uint has_sv) {
+    __local float values[128];
+    output[get_global_id(0)] = project_value(weights, weight_scales, activations, activation_scales, sv, blocks,
+        tile_words, coarse_bits, fine_bits, coarse_mul, fine_mul, bias, unit, has_sv, values);
+}
+
+typedef struct {
+    uint weights, scales, su, sv;
+    uint tile_words, coarse_bits, fine_bits, coarse_mul, fine_mul, bias;
+    float unit;
+} tfq_desc;
+
+static ushort narrow(float v) {
+    uint u = as_uint(v);
+    return isnan(v) ? 0x7fc0 : (ushort)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+}
+static float rounded(float v) { return as_float((uint)narrow(v) << 16); }
+
+// Each rank owns a contiguous range of whole experts and one copy of the shared expert.
+// Uniform workgroup selection allows the entire inactive slot to skip all transform barriers.
+static int local_expert(__global const int *picks, uint slot, int first, int count) {
+    int id = picks[slot];
+    if (id == 256) return count;
+    return id >= first && id < first + count ? id - first : -1;
+}
+
+__attribute__((reqd_work_group_size(128, 1, 1)))
+__kernel void tfq6_slot_prepare(__global const uchar *packed, __global const tfq_desc *table,
+        __global const int *picks, __global const ushort *input, __global char *codes,
+        __global float *scales, int first, int count, uint role) {
+    uint slot = get_group_id(1);
+    int id = local_expert(picks, slot, first, count);
+    if (id < 0) return;
+    uint cols = role == 2 ? 512 : 2048;
+    tfq_desc d = table[id * 3 + role];
+    __local float values[128], mags[128], inverse;
+    prepare_block(input + (role == 2 ? slot : slot / 9) * cols, (__global const half *)(packed + d.su),
+                  codes + slot * cols, scales + slot * (cols / 128), 1, values, mags, &inverse);
+}
+
+__attribute__((reqd_work_group_size(128, 1, 1)))
+__kernel void tfq6_slot_project(__global const uchar *packed, __global const tfq_desc *table,
+        __global const int *picks, __global const char *codes, __global const float *scales,
+        __global float *gate, __global ushort *activation, __global ushort *down,
+        int first, int count, uint role) {
+    uint slot = get_group_id(1);
+    uint col = get_global_id(0);
+    int id = local_expert(picks, slot, first, count);
+    if (id < 0) {
+        if (role == 2) down[slot * 2048 + col] = 0;
+        return;
+    }
+    uint cols = role == 2 ? 512 : 2048;
+    tfq_desc d = table[id * 3 + role];
+    __local float values[128];
+    float y = project_value((__global const uint *)(packed + d.weights), (__global const half *)(packed + d.scales),
+        codes + slot * cols, scales + slot * (cols / 128), (__global const half *)(packed + d.sv),
+        cols / 128, d.tile_words, d.coarse_bits, d.fine_bits, d.coarse_mul, d.fine_mul, d.bias, d.unit, 1, values);
+    uint at = slot * 512 + col;
+    if (role == 0) gate[at] = y;
+    else if (role == 1) {
+        float g = gate[at];
+        activation[at] = narrow((g / (1.0f + exp(-g))) * y);
+    } else down[slot * 2048 + col] = narrow(y);
+}
+
+__attribute__((reqd_work_group_size(128, 1, 1)))
+__kernel void tfq6_routed_sum(__global const ushort *down, __global const float *w, __global float *out) {
+    uint c = get_global_id(0), r = get_group_id(1);
+    float acc = 0.0f;
+    for (uint s = 0; s < 8; ++s)
+        acc += rounded(as_float((uint)down[(r * 9 + s) * 2048 + c] << 16) * w[r * 9 + s]);
+    out[r * 2048 + c] = acc;
+}
+
+__attribute__((reqd_work_group_size(128, 1, 1)))
+__kernel void tfq6_add_shared(__global const ushort *down, __global const float *w, __global float *out) {
+    uint c = get_global_id(0), r = get_group_id(1);
+    float shared = as_float((uint)down[(r * 9 + 8) * 2048 + c] << 16);
+    uint idx = r * 2048 + c;
+    out[idx] = rounded(rounded(out[idx]) + rounded(shared * w[r * 9 + 8]));
 }

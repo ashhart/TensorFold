@@ -61,9 +61,9 @@ pub const Runner = struct {
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), ld.max_chunk_rows);
         const model = try ld.geometry.read(gpa, io, dir);
         const shp = try TpShape.forModel(model, tp);
-        if (model.fp8 and !has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
-        if (model.fp8 and max_len > 65536) return error.Qwen4Fp8ContextTooLarge;
-        const want_drafts = want_mtp and !model.fp8;
+        if (model.qwen4() and !has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;
+        if (model.qwen4() and max_len > 65536) return error.Qwen4Fp8ContextTooLarge;
+        const want_drafts = want_mtp and !model.qwen4();
         const r = try gpa.create(Runner);
         errdefer gpa.destroy(r);
         r.* = .{
@@ -78,7 +78,7 @@ pub const Runner = struct {
             .ngram = undefined,
         };
 
-        r.ngram = try ple.Ngram.initWithFormat(gpa, io, dir, model.fp8);
+        r.ngram = try ple.Ngram.initWithFormat(gpa, io, dir, model.format);
         errdefer r.ngram.deinit();
         r.eos = r.ngram.hash.eos;
         if (r.ngram.width() != model.hidden or r.ngram.hash.n != 3) return error.UnexpectedCheckpointPle;
@@ -93,7 +93,7 @@ pub const Runner = struct {
             };
             ze.Gpu.closePeers(r.gpus[0..tp]);
         }
-        if (model.fp8) for (r.gpus[0..tp], 0..) |*gpu, rk| {
+        if (model.format == .fp8) for (r.gpus[0..tp], 0..) |*gpu, rk| {
             const mem = gpu.memory() catch continue;
             if (mem.free < shp.fp8WeightFloor()) {
                 std.log.err("Qwen4 FP8 rank {d} has {d} bytes free, fewer than the {d} bytes needed for experts, embedding and head", .{ rk, mem.free, shp.fp8WeightFloor() });
@@ -179,6 +179,10 @@ pub const Runner = struct {
     pub const snapDrop = st.snapDrop;
     pub const gdnRank = ops.gdnRank;
     pub const attnRank = ops.attnRank;
+    pub fn addTfqShared(r: *Runner, rows: usize) !void {
+        if (r.shp.model.format != .tfq_ultra) return;
+        for (r.devs[0..r.tp], r.acts[0..r.tp]) |*d, *a| try d.launch(d.tfq.?.shared, .{ .x = 16, .y = @intCast(rows) }, .{ a.tfq.?.down, a.wts, a.branch });
+    }
     pub const moeRank = ops.moeRank;
     pub const pleRank = ops.pleRank;
     pub const gdnMultiRank = ops.gdnMultiRank;
@@ -238,6 +242,7 @@ pub const Runner = struct {
                 try r.moeRank(rk, lw, rows, moe_dst);
             }
             try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
+            try r.addTfqShared(rows);
             // Write Layer 0's MoE branch back into H before Layer 1 PLE runs!
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
@@ -288,6 +293,7 @@ pub const Runner = struct {
                 try r.moeRank(rk, lw, rows, moe_dst);
             }
             try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
+            try r.addTfqShared(rows);
             pending_br = 1;
         }
 

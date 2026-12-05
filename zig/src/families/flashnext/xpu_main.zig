@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
 
     std.debug.print(
         "loaded {s} (tp={d}, chunk={d}, mtp={}, vram/rank={d:.2} GiB, ple_ram={d:.2} GiB) in {d:.1} s\n",
-        .{ if (e.r.shp.model.fp8) "Qwen4-35B-A3B-FP8 W8A16" else "Qwen3.8-Flash-Next", tp, e.solo_rows, e.head != null, @as(f64, @floatFromInt(e.allocatedBytesPerRank())) / (1 << 30), @as(f64, @floatFromInt(e.r.ngram.total_bytes)) / (1 << 30), e.load_seconds },
+        .{ e.r.shp.model.name(), tp, e.solo_rows, e.head != null, @as(f64, @floatFromInt(e.allocatedBytesPerRank())) / (1 << 30), @as(f64, @floatFromInt(e.r.ngram.total_bytes)) / (1 << 30), e.load_seconds },
     );
 
     if (teacher) {
@@ -89,8 +89,8 @@ pub fn main(init: std.process.Init) !void {
 
 fn checkCheckpoint(io: std.Io, dir: []const u8) !void {
     const model = try eng.ld.geometry.read(gpa, io, dir);
-    if (model.fp8) try checkFp8Experts(io, dir, model);
-    var ngram = try eng.ple.Ngram.initWithFormat(gpa, io, dir, model.fp8);
+    if (model.format == .fp8) try checkFp8Experts(io, dir, model);
+    var ngram = try eng.ple.Ngram.initWithFormat(gpa, io, dir, model.format);
     defer ngram.deinit();
     if (ngram.width() != model.hidden or ngram.hash.n != 3) return error.UnexpectedCheckpointPle;
     const tokens = [_]u32{ 273, 810, @intCast(ngram.hash.eos), 485, 247, 510 };
