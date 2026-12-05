@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const q = @import("tensorfold").qwen27;
 const host = @import("qwen27_served");
 const hs = @import("fabric").hybrid_state;
+const compare = @import("exact_compare.zig");
 
 const help =
     \\tf-qwen27-import MODEL IDS.json export AT OUT: this Mac's state after AT tokens, in hybrid_state's order, to OUT
@@ -14,7 +15,7 @@ const help =
     \\tf-qwen27-import MODEL IDS.json greedy N OUT.json: the prompt and this Mac's N-token greedy reply, for `tail`
     \\tf-qwen27-import MODEL IDS.json floor ROWS.bf16 N: this Mac's N steps against the GB10's `tail` rows
     \\tf-qwen27-import MODEL IDS.json time FILE -: stage times, this Mac alone against FILE restored, 32 decode steps each
-    \\tf-qwen27-import MODEL IDS.json agree file:FILE|remote:URL,LINK N OUT.json: exact comparison check, top-2 margins
+    \\tf-qwen27-import MODEL IDS.json agree file:FILE|remote:URL,LINK N OUT.json: exact state, logit and token comparisons
     \\tf-qwen27-import MODEL PROMPTS.json multi DIR GEN: N streams alone, then restored from DIR/s<k>.tfhs, GEN tokens each
     \\                (DIR "-": the Mac-alone half only, a production control for another method's prompts)
 ;
@@ -166,14 +167,14 @@ fn importState(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids:
 }
 
 /// Every step's logits through the restored state against the Mac's own: bit-equal (exact) or within close_kl.
-fn verdict(want: []const []f32, got: []const []f32, toks: []const u32, at: u32, prefilled: usize, exact: bool) !void {
+fn verdict(want: []const []const f32, got: []const []const f32, toks: []const u32, at: u32, prefilled: usize, exact: bool) !void {
     var same = true;
     var worst: f32 = 0;
     var d: f64 = 0; // the most KL at any step
     var sum: f64 = 0;
     var agree: usize = 0;
     for (want, got, toks) |x, y, t| {
-        same = same and std.mem.eql(f32, x, y);
+        same = same and std.mem.eql(u8, std.mem.sliceAsBytes(x), std.mem.sliceAsBytes(y));
         for (x, y) |u, v| worst = @max(worst, @abs(u - v));
         const k = kl(x, y);
         d = @max(d, k);
@@ -183,7 +184,7 @@ fn verdict(want: []const []f32, got: []const []f32, toks: []const u32, at: u32, 
     const tw = toks[0];
     const tg = argmax(got[0]);
     std.debug.print("RESULT import: restored {d} tokens, prefilled {d}; over {d} teacher-forced steps logits {s}, worst |diff| {d:.4}, KL max {e:.3} mean {e:.3} nats, top-1 {d} of {d}; first token {d} vs {d}\n", .{ at, prefilled, n_steps, if (same) "bit-equal" else "differ", worst, d, sum / n_steps, agree, n_steps, tg, tw });
-    if (exact and !same) return error.ImportNotExact;
+    if (!same) return error.ImportNotExact;
     if (tw != tg) return error.ImportFirstTokenDiffers;
     if (d > close_kl) return error.ImportTooFar;
     std.debug.print("PASS import ({s})\n", .{if (exact) "exact" else "close: same first token, every step's KL within 0.02 nats"});
@@ -229,15 +230,18 @@ fn floor(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []con
     var d: f64 = 0;
     var sum: f64 = 0;
     var agree: usize = 0;
+    var same = true;
     const row = try a.alloc(f32, vocab);
     for (want.logits, want.toks, 0..) |x, t, i| {
         for (row, 0..) |*y, j| y.* = @bitCast(@as(u32, std.mem.readInt(u16, raw[(i * vocab + j) * 2 ..][0..2], .little)) << 16);
+        same = same and compare.rowsEqual(&.{x}, &.{row});
         const k = kl(x, row);
         d = @max(d, k);
         sum += k;
         agree += @intFromBool(argmax(row) == t);
     }
     std.debug.print("RESULT floor: GB10-only against Mac-only over {d} steps, KL max {e:.3} mean {e:.3} nats, top-1 {d} of {d}\n", .{ n, d, sum / @as(f64, @floatFromInt(n)), agree, n });
+    try compare.require(same);
 }
 
 /// One stream's stage times: this Mac alone, then a restored state's restore and tail, each with 32 decode steps.
@@ -293,6 +297,7 @@ fn timeRun(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []c
         }
     }.of;
     std.debug.print("RESULT time: {d} tokens. Mac alone: prefill {d:.1} ms, decode {d:.2} tok/s. Restored: state read {d:.1} ms (not counted), restore {d:.1} ms, tail of {d} tokens {d:.1} ms, decode {d:.2} tok/s; first token {d} vs {d}\n", .{ ids.len, ms(t1 - t0), rate(t2 - t1), ms(read_ns), ms(t4 - t3), ids.len - header.at, ms(t5 - t4), rate(t6 - t5), got_first, want_first });
+    try compare.require(got_first == want_first);
 }
 
 /// `gen` one-row rounds shared by every slot from its pending token `toks[k]`: each slot's greedy tokens into `out`.
@@ -407,6 +412,7 @@ fn multi(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, prompts: [
     }.of;
     const total: f64 = @floatFromInt(n * gen);
     std.debug.print("RESULT multi: {d} streams, {d} prompt tokens, {d} generated each. Mac alone: prefill {d:.3} s, decode {d:.3} s = {d:.2} tok/s. Restored: restore and tails {d:.3} s, decode {d:.3} s = {d:.2} tok/s. First tokens equal {d} of {d}; greedy equal {d} of {d} tokens\n", .{ n, tokens, gen, s_of(t1 - t0), s_of(t2 - t1), total / s_of(t2 - t1), s_of(t4 - t3), s_of(t5 - t4), total / s_of(t5 - t4), same_first, n, shared, n * gen });
+    try compare.require(same_first == n and shared == n * gen);
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -459,4 +465,14 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, args[3], "remote")) return remoteState(a, init.io, &h.runner, ids, args[4], args[1], std.mem.eql(u8, args[5], "exact"));
     std.debug.print("{s}", .{help});
     return error.Usage;
+}
+
+test "handoff comparison: every logit bit must match, even with equal tokens and the close argument" {
+    const row = [_]f32{ 3, 0.0 };
+    const changed = [_]f32{ 3, -0.0 };
+    const want = [_][]const f32{&row};
+    const got = [_][]const f32{&changed};
+    for ([_]bool{ true, false }) |exact| {
+        try std.testing.expectError(error.ImportNotExact, verdict(&want, &got, &.{0}, 16, 1, exact));
+    }
 }

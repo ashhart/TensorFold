@@ -21,6 +21,8 @@ pub const Dtype = enum {
 
 pub const Kind = enum { attention, mla, recurrent };
 
+pub const Backend = enum { cuda, metal };
+
 /// Protocol 2: one tensor of a recurrent layer's state (a linear layer's recurrence, its convolution tail), whole.
 pub const Part = struct {
     name: []const u8,
@@ -81,6 +83,7 @@ pub const Manifest = struct {
     protocol: u16 = wire.version, // 2 when a layer is recurrent
     handoff: [16]u8,
     model: []const u8,
+    backend: ?Backend = null,
     prompt_tokens: u64,
     first_token: u64,
     token_sha256: [64]u8,
@@ -104,6 +107,10 @@ pub const Error = error{ BadManifest, OutOfMemory, WriteFailed };
 pub fn write(m: Manifest, w: *std.Io.Writer) Error!void {
     try w.print("{{\"protocol\": {d}, \"handoff\": \"{s}\", \"model\": ", .{ m.protocol, std.fmt.bytesToHex(m.handoff, .lower) });
     try writeString(w, m.model);
+    if (m.backend) |backend| {
+        try w.writeAll(", \"backend\": ");
+        try writeString(w, @tagName(backend));
+    }
     try w.print(", \"prompt_tokens\": {d}, \"first_token\": {d}, \"token_sha256\": \"{s}\", \"block_size\": {d}, \"tp_rank\": {d}, \"tp_size\": {d}, \"layers\": [", .{ m.prompt_tokens, m.first_token, m.token_sha256, m.block_size, m.tp_rank, m.tp_size });
     for (m.layers, 0..) |l, i| {
         if (i > 0) try w.writeAll(", ");
@@ -191,6 +198,10 @@ pub fn parseUpTo(arena: Allocator, bytes: []const u8, most: u16) Error!Manifest 
         .layers = &.{},
         .frames = try int(o, "frames"),
     };
+    if (o.get("backend")) |v| {
+        if (v != .string) return error.BadManifest;
+        m.backend = std.meta.stringToEnum(Backend, v.string) orelse return error.BadManifest;
+    }
     const id = try str(o, "handoff");
     if (id.len != 32) return error.BadManifest;
     _ = std.fmt.hexToBytes(&m.handoff, id) catch return error.BadManifest;

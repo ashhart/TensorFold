@@ -18,7 +18,7 @@ pub fn cacheable(p: Provenance) bool {
 /// What a source fills: prompt tokens [0, upto); the backend prefills [upto, prompt_len) and draws the first token.
 pub const Offer = struct { upto: u64, provenance: Provenance };
 
-/// Opt-in and experimental: off unless the server was started with the fabric, and outside the exactness contract.
+/// Opt-in: a serving source accepts only a manifest naming the consumer backend.
 pub const Policy = struct {
     enabled: bool = false,
     min_prefix: u64 = 1024,
@@ -72,6 +72,7 @@ pub const Trigger = struct {
 
 /// The fabric's source: one handoff at a time per link, pulled with the decoder into the stream's caches.
 pub const Remote = struct {
+    backend: manifest.Backend,
     gpa: std.mem.Allocator,
     policy: Policy,
     client: *mailbox.Client,
@@ -107,7 +108,7 @@ pub const Remote = struct {
         var arena: std.heap.ArenaAllocator = .init(r.gpa);
         defer arena.deinit();
         const pass: decoder.Sink = .{ .ptr = sink.ptr, .put_fn = sink.put_fn };
-        const got = try decoder.pull(arena.allocator(), r.client, id, .{ .model = r.model, .tokens = tokens, .protocol = r.protocol }, pass, &r.reason);
+        const got = try decoder.pull(arena.allocator(), r.client, id, .{ .backend = r.backend, .model = r.model, .tokens = tokens, .protocol = r.protocol }, pass, &r.reason);
         if (got.manifest.first_token != 0) return error.PartialPrefix;
         sink.commit_fn(sink.ptr, o.upto, .remote);
     }

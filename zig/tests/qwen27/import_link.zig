@@ -17,7 +17,7 @@ const Trigger = struct {
 
     fn start(ptr: *anyopaque, handoff: [16]u8, tokens: []const u32) anyerror!void {
         const t: *Trigger = @ptrCast(@alignCast(ptr));
-        t.exp = .{ .handoff = handoff, .tokens = tokens[0 .. tokens.len - 1], .first_token = 0, .tokens_per_row = host.remote.block, .layers = t.built.layers, .sources = t.built.sources };
+        t.exp = .{ .backend = .metal, .handoff = handoff, .tokens = tokens[0 .. tokens.len - 1], .first_token = 0, .tokens_per_row = host.remote.block, .layers = t.built.layers, .sources = t.built.sources };
         try t.table.add(handoff, "import-link", .{ .ready = &t.exp });
     }
 };
@@ -48,6 +48,7 @@ pub fn pulled(a: std.mem.Allocator, io: std.Io, r: *const q.decode_round.Runner,
     }
     var client = try fabric.mailbox.Client.init(&mac, fabric.words.native, 30 * std.time.ns_per_s);
     var pull: host.remote.Pull = .{ .gpa = a, .io = io, .runner = r, .remote = .{
+        .backend = .metal,
         .gpa = a,
         .policy = .{ .enabled = true, .min_prefix = 1, .chunk = at },
         .client = &client,

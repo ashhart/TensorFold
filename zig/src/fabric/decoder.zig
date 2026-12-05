@@ -10,6 +10,7 @@ pub const Error = error{ Refused, Protocol, Mismatch, Corrupt, Expired } || mail
 
 /// What the decoder knows the export must be: the same checkpoint, prompt and tensor-parallel rank.
 pub const Expect = struct {
+    backend: ?manifest.Backend = null,
     model: []const u8,
     tokens: []const u32,
     tp_rank: u64 = 0,
@@ -87,7 +88,10 @@ fn open(arena: Allocator, client: *mailbox.Client, handoff: [16]u8, expect: Expe
             .manifest => {
                 const m = try manifest.parseUpTo(arena, try arena.dupe(u8, wire.body(reply, h)), expect.protocol);
                 if (m.protocol != h.version) return error.Protocol;
-                try check(m, h, handoff, expect);
+                check(m, h, handoff, expect) catch |err| {
+                    close(client, handoff) catch {};
+                    return err;
+                };
                 return m;
             },
             else => return error.Protocol,
@@ -97,6 +101,9 @@ fn open(arena: Allocator, client: *mailbox.Client, handoff: [16]u8, expect: Expe
 
 /// The manifest must be for this prompt, checkpoint and rank, and its layers must be ones the sink can place.
 fn check(m: manifest.Manifest, h: wire.Header, handoff: [16]u8, expect: Expect) Error!void {
+    if (expect.backend) |backend| {
+        if (m.backend == null or m.backend.? != backend) return error.Mismatch;
+    }
     if (!std.mem.eql(u8, &m.handoff, &handoff) or m.frames != h.frames) return error.Protocol;
     if (!std.mem.eql(u8, m.model, expect.model) or m.prompt_tokens != expect.tokens.len) return error.Mismatch;
     if (!std.mem.eql(u8, &m.token_sha256, &wire.tokenSha256(expect.tokens))) return error.Mismatch;
@@ -190,4 +197,20 @@ test "handoff manifest refuses an off-by-one prefix count even with the expected
     try std.testing.expectError(error.Mismatch, check(m, h, id, e));
     m.prompt_tokens += 2;
     try std.testing.expectError(error.Mismatch, check(m, h, id, e));
+}
+
+test "handoff backends: accept equal producers and refuse both cross-backend directions and unknown producers" {
+    const id: [16]u8 = @splat(1);
+    const tokens = [_]u32{ 7, 8, 9 };
+    var m: manifest.Manifest = .{ .handoff = id, .model = "model", .prompt_tokens = tokens.len, .first_token = 0, .token_sha256 = wire.tokenSha256(&tokens), .block_size = 1, .tp_rank = 0, .tp_size = 1, .layers = &.{}, .frames = 0 };
+    const h: wire.Header = .{ .kind = .manifest, .handoff = id };
+    for ([_]manifest.Backend{ .metal, .cuda }) |consumer| {
+        const e: Expect = .{ .backend = consumer, .model = "model", .tokens = &tokens };
+        m.backend = consumer;
+        try check(m, h, id, e);
+        m.backend = if (consumer == .metal) .cuda else .metal;
+        try std.testing.expectError(error.Mismatch, check(m, h, id, e));
+        m.backend = null;
+        try std.testing.expectError(error.Mismatch, check(m, h, id, e));
+    }
 }
