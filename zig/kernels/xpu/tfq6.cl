@@ -137,8 +137,7 @@ static ushort narrow(float v) {
 }
 static float rounded(float v) { return as_float((uint)narrow(v) << 16); }
 
-// Each rank owns a contiguous range of whole experts and one copy of the shared expert.
-// Uniform workgroup selection allows the entire inactive slot to skip all transform barriers.
+// Each rank owns whole routed experts and the shared expert; an inactive slot skips all barriers.
 static int local_expert(__global const int *picks, uint slot, int first, int count) {
     int id = picks[slot];
     if (id == 256) return count;
