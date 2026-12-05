@@ -194,7 +194,7 @@ pub const Engine = struct {
         if (o.settings.mtp_chain and o.mtp and !o.drafter and world == 2 and !c.dsa)
             e.mtp_pick = try m.mods[6].function("tf_glm_mtp_pick");
         if (e.mtp_pick != null and rank == 0) std.log.info("glm: TF_GLM_MTP_CHAIN=1, greedy MTP IDs stay on device between drafts", .{});
-        e.settings = o.settings.exactBits(try ctx.capability()); // unnamed bits on a GB10: bf16 held exactly at 12
+        e.settings = if (held.count == 1) o.settings.exactBits(try ctx.capability()) else o.settings;
         const has_packs = e.settings.dense_bits != 16 or e.settings.head_bits != 16;
         if (has_packs and !o.settings.tiled) return error.PackedNeedsGlmMm;
         if (held.count > 1) try held_shares.refused(&o, o.drafter, o.vision != null or has_packs);
