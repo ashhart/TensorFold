@@ -1,0 +1,79 @@
+diff --git a/zig/src/core/lanes/lone_costs.zig b/zig/src/core/lanes/lone_costs.zig
+index edcae6db94..b4c4e006c0 100644
+--- a/zig/src/core/lanes/lone_costs.zig
++++ b/zig/src/core/lanes/lone_costs.zig
+@@ -221,7 +221,7 @@ pub fn choose(e: anytype, a: std.mem.Allocator, p: anytype, chances: []const f64
+     const priced = try prices(e, a, p, line);
+     const counts = try @import("allocate.zig").allocateDrafts(a, &.{1}, &.{chances}, &priced, 0, @max(1, e.cfg.batch_rows), .{ .least_rows = least_rows });
+     var out: Pick = .{ .counts = counts, .prices = priced, .trial = null };
+-    if (probe(e, p)) |drafts| {
++    if (if (line and std.c.getenv("XPU_LONE_NOTRIAL") != null) null else probe(e, p)) |drafts| {
+         counts[0] = drafts;
+         out.trial = drafts + 1;
+         p.stream.cost_probe_trial = trial(p.stream, chances, drafts + 1);
+diff --git a/zig/src/native/xpu_dflash2.zig b/zig/src/native/xpu_dflash2.zig
+index 8354fe5588..7825a60a51 100644
+--- a/zig/src/native/xpu_dflash2.zig
++++ b/zig/src/native/xpu_dflash2.zig
+@@ -88,8 +88,20 @@ pub fn width(e: *lanes.Engine, s: *Stream, chance: []const f64, timed: bool) !Wi
+     if (!timed) s.cost_probe_after = std.math.maxInt(u64); // the rule's probe holds off a round no trial can time
+     defer s.cost_probe_after = due;
+     // least_rows 2: a lone tree drafts at least one node; a line through its sampled widths, not one timing
+-    const pick = try lone_costs.choose(e, fixed.allocator(), p, chance, 2, true);
++    const pick = try lone_costs.choose(e, fixed.allocator(), p, chance, 2, std.c.getenv("XPU_LONE_NOLINE") == null);
++    if (trace()) {
++        var cum: f64 = 1;
++        std.debug.print("LONEPRICE rounds={d} pick={d}", .{ s.rounds, pick.counts[0] });
++        for (0..chance.len + 1) |i| {
++            if (i > 0) cum += chance[i - 1];
++            const pr = pick.prices.get(@intCast(i + 1));
++            std.debug.print(" w{d}:e={d:.3},ms={d:.3}", .{ i, cum, pr orelse -1 });
++        }
++        std.debug.print("\n", .{});
++    }
+     if (trace()) std.debug.print("LONETRACE grow priced stream={x} rounds={d} nodes={d} trial={?d}\n", .{ @intFromPtr(s), s.rounds, pick.counts[0], pick.trial });
++    // THROWAWAY: XPU_LONE_FORCE=N verifies N nodes every priced round, so every narrower width's result is known
++    if (std.c.getenv("XPU_LONE_FORCE")) |v| return .{ .nodes = @min(std.fmt.parseInt(u32, std.mem.span(v), 10) catch 15, @as(u32, @intCast(chance.len))) };
+     return .{ .nodes = pick.counts[0], .trial = pick.trial };
+ }
+ 
+@@ -129,8 +141,26 @@ pub fn lone(comptime D: type, comptime now: fn () f64, b: anytype, d: *D.Drafter
+     try b.runner.d.sync(); // the round as the stream pays it, taps included
+     const ms = (now() - t0) * 1e3;
+     s.rounds += 1;
++    if (trace()) { // THROWAWAY: the verified tree, its path rows and each node's priced chance, one line a round
++        std.debug.print("LONENODES rounds={d} cold={d} n={d} path=", .{ s.rounds, s.lone_cold, round.drafted });
++        for (round.path[0..round.rows]) |r| std.debug.print("{d},", .{r});
++        // THROWAWAY: the whole grown tree (not only the verified prefix), its token ids, and the tokens this round committed
++        std.debug.print(" grown={d} ids=", .{g.n});
++        for (g.ids[1 .. g.n + 1]) |q| std.debug.print("{d},", .{q});
++        std.debug.print(" par=", .{});
++        for (g.par[1 .. g.n + 1]) |q| std.debug.print("{d},", .{q});
++        std.debug.print(" own=", .{});
++        for (g.own[1 .. g.n + 1]) |o| std.debug.print("{d:.4},", .{o});
++        std.debug.print(" ch=", .{});
++        for (chance[0..g.n]) |c| std.debug.print("{d:.4},", .{c});
++        std.debug.print(" tok=", .{});
++        for (round.tokens[1..]) |q| std.debug.print("{d},", .{q});
++        std.debug.print("{d},", .{round.terminal});
++        std.debug.print("\n", .{});
++    }
+     b.landing.observeTree(s.sampling != null, g.par[1..], g.own[1..], round.drafted, round.path[0..round.rows]);
+     if (timed) try measured(x, s, pick.trial, round.drafted, ms);
++    if (trace()) std.debug.print("LONEROUND rounds={d} nodes={d} drafted={d} accepted={d} ms={d:.4} trial={?d} skip={}\n", .{ s.rounds, pick.nodes, round.drafted, round.accepted, ms, pick.trial, skip.* });
+     skip.* = false;
+     return round;
+ }
+diff --git a/zig/src/native/xpu_lanes.zig b/zig/src/native/xpu_lanes.zig
+index 97043606a9..6b77fa280c 100644
+--- a/zig/src/native/xpu_lanes.zig
++++ b/zig/src/native/xpu_lanes.zig
+@@ -89,7 +89,7 @@ pub const Lanes = struct {
+     /// What the round loop reads: chains of up to 16 rows, all streams' windows in one shared forward, DFlash2 drafts
+     pub fn facts(b: *const Lanes) lanes.Model {
+         const head = b.drafter != null;
+-        return .{ .exact_width = 16, .mtp = head, .speculate = head, .speculate_early = false, .drafts = if (head) b.block - 1 else 0, .mtp_step_ms = if (head) draft_step_ms else 0, .draft_streams = head, .window_costs = b.costs[0..b.timed], .hidden_rows = true, .streams_exact = true, .batch_rows = 16, .max_streams = b.slots, .lone_copies = false, .lone_cost_tile = dflash2.lone_tile };
++        return .{ .exact_width = 16, .mtp = head, .speculate = head, .speculate_early = false, .drafts = if (head) b.block - 1 else 0, .mtp_step_ms = if (head) draft_step_ms else 0, .draft_streams = head, .window_costs = b.costs[0..b.timed], .hidden_rows = true, .streams_exact = true, .batch_rows = 16, .max_streams = b.slots, .lone_copies = false, .lone_cost_tile = if (std.c.getenv("XPU_LONE_TILE")) |t| std.fmt.parseInt(u32, std.mem.span(t), 10) catch dflash2.lone_tile else dflash2.lone_tile };
+     }
+ 
+     /// Each window width's cost on a scratch context in the last slot, for the round loop's depth rule
