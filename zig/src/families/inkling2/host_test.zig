@@ -20,6 +20,7 @@ test {
     _ = @import("loop_model.zig");
     _ = @import("loop_model_test.zig");
     _ = @import("metal/reset_batch_test.zig");
+    _ = @import("metal/small_tfq6.zig");
     _ = @import("prompt.zig");
     _ = @import("metal/prefill_chunks_test.zig");
     _ = @import("template_test.zig");

@@ -293,3 +293,19 @@ pub const Experts = struct {
 pub fn scratchBytes(rows: usize) usize {
     return routedTiles(rows) * @sizeOf(Tile) + rows * state.experts_per_token * @sizeOf(u32);
 }
+
+test "Small TFP6 probe requires the first routed-expert shard" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    try std.testing.expect(!hasFirst(a, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L00.tffp5", .data = "" });
+    try std.testing.expect(!hasFirst(a, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L01.tffp6", .data = "" });
+    try std.testing.expect(!hasFirst(a, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L00.tffp6", .data = "" });
+    try std.testing.expect(hasFirst(a, io, dir));
+}
