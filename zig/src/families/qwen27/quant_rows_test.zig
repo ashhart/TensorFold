@@ -292,3 +292,66 @@ test "chunk pairs through half operands keep simd_qmm's bits at an odd row count
     try std.testing.expectEqualSlices(u16, outs[0].slice(u16, r * n), outs[1].slice(u16, r * n));
     try std.testing.expect(!std.mem.eql(u16, outs[0].slice(u16, r * n)[20 * n ..][0..n], outs[2].slice(u16, r * n)[20 * n ..][0..n]));
 }
+
+test "paired half prepass distinguishes tiny normals from zero on full and partial tiles" {
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    if (device.tensorUnits()) return error.SkipZigTest;
+    const sq = @import("core").row_projection.simd;
+    var p = try sq.Pipelines.load(device);
+    defer p.deinit();
+    const width = 64;
+    const n = 512;
+    const r = 65;
+    const w = try device.buffer(n * width / 8 * 4, opts);
+    defer w.deinit();
+    @memset(w.slice(u32, n * width / 8), 1);
+    const scales = try device.buffer(n * 2, opts);
+    defer scales.deinit();
+    @memset(scales.slice(u16, n), toBf(1));
+    const biases = try device.buffer(n * 2, opts);
+    defer biases.deinit();
+    @memset(biases.slice(u16, n), 0);
+    const matrix = sq.Matrix{ .w = w, .scales = scales, .biases = biases, .n = n, .k = width };
+    const x = try device.buffer(r * width * 2, opts);
+    defer x.deinit();
+    const flags = try device.buffer(sq.fitsBytes(width, r), opts);
+    defer flags.deinit();
+    const prep = try device.buffer(sq.prepBytes(width, r, true), opts);
+    defer prep.deinit();
+    const base = try device.buffer(r * n * 2, opts);
+    defer base.deinit();
+    const half = try device.buffer(r * n * 2, opts);
+    defer half.deinit();
+    const call = (try sq.callPairedHalfAt(&p, n, width, r)) orelse return error.SkipZigTest;
+    const queue = try device.queue();
+    defer queue.deinit();
+    for ([_]u16{ 0x0880, 0x8880, 0 }) |bits| {
+        for ([_]bool{ false, true }) |tail_only| {
+            @memset(x.slice(u16, r * width), if (tail_only) 0 else bits);
+            @memset(x.slice(u16, r * width)[64 * width ..], bits);
+            @memset(flags.slice(u32, (r + 15) / 16), 0xffffffff);
+            const cb = queue.commandBuffer();
+            const e = cb.compute(.serial);
+            sq.encode(e, try sq.call(&p, n, width, r, false, false, 0), matrix, x, 0, base, 0);
+            sq.encodePrepHalf(e, &p, width, r, x, 0, flags, 0, prep, 0);
+            e.barrier();
+            sq.encodeHalf(e, call, matrix, x, 0, half, 0, flags, 0, prep, 0);
+            e.end();
+            cb.commit();
+            cb.wait();
+            if (cb.failure() != null) return error.GpuFailed;
+            for (flags.slice(u32, (r + 15) / 16), 0..) |flag, tile| {
+                const zero = bits == 0 or (tail_only and tile < 4);
+                try std.testing.expectEqual(if (zero) sq.unscaled_scale_word else @as(u32, 0), flag);
+            }
+            try std.testing.expectEqualSlices(u16, base.slice(u16, r * n), half.slice(u16, r * n));
+            for (half.slice(u16, r * n), 0..) |out, i| {
+                const want: u16 = if (bits == 0 or (tail_only and i / n < 64)) 0 else if (bits == 0x0880) 0x0a00 else 0x8a00;
+                try std.testing.expectEqual(want, out);
+            }
+        }
+    }
+}
