@@ -587,6 +587,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GEMMA4_ARGMAX_GRAPH` | release, tool, test | other |
 | `TF_GEMMA4_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GEMMA4_COPIES` | release, tool, test | other |
+| `TF_GLM_AM_NONFINITE_DIAG` | release, tool, test | other |
 | `TF_GLM_CHUNK_SOLO` | release, tool, test | other |
 | `TF_GLM_CLEAR_THINKING` | release, tool, test | other |
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |

@@ -23,6 +23,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_Q27_FLAT_GLUE", .raw = "1", .n = 1 },
     .{ .name = "TF_CACHE_EVICT", .raw = "main", .n = 0 },
     .{ .name = "TF_CACHE_EVICT", .raw = "decayed_resume", .n = 1 },
+    .{ .name = "TF_GLM_AM_NONFINITE_DIAG", .raw = "mm", .n = 0 },
+    .{ .name = "TF_GLM_AM_NONFINITE_DIAG", .raw = "all", .n = 1 },
     .{ .name = "TF_CUDA_SCHED", .raw = "auto", .n = 0 },
     .{ .name = "TF_CUDA_SCHED", .raw = "spin", .n = 1 },
     .{ .name = "TF_CUDA_SCHED", .raw = "yield", .n = 2 },

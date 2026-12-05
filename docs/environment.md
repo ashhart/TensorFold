@@ -101,6 +101,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_DRAMA_PREFILL_ROWS` | Drama 3 on CUDA: whole prompt rows a chunk, 1 through 1024; default 1. Checked when the checkpoint opens, with its own message |
 | `TF_DRAMA_REFERENCE_CACHE` | Drama 3 on CUDA: kept reference states, 0 (off) through 16; default 0. Checked when the checkpoint opens, with its own message |
 | `TF_GLM_HOST_CACHE` | Exactly `0` or `1`; default off (kept GLM states on the device) |
+| `TF_GLM_AM_NONFINITE_DIAG` | GLM on Metal, a timing tool for #5633 and not a fix: `mm` builds the 4/64 column-group matmuls (`mm_groups.zig`) without `TF_AM_EXACT_NONFINITE`, and `all` also the m32 and m3-fast sources (`kernels.zig`), so one binary can time each against today's build. Unset builds every source as today; any other text stops the start. Finite activations give the same results either way; a group whose input holds a non-finite value no longer takes the exact path, so do not serve with it |
 | `TF_GLM_VISION_HOST` | Exactly `0` or `1`; default off (GLM vision weights on the device) |
 | `TF_GLM_VISION_FUSED` | Exactly `0` or `1`; default off (the GLM vision tower's attention as cuBLASLt products around a softmax kernel) |
 | `TF_GLM_PAIR_EXPERTS` | Exactly `0` or `1`; default off. On, GLM paired CUDA prompt chunks share 128-pair routed NVFP4 expert items, with separate per-chunk outputs and unchanged slot combines |
