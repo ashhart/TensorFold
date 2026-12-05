@@ -36,3 +36,14 @@ python3 tools/bench_qwen4_tfq_ultra.py http://127.0.0.1:8080 b70-ultra --output 
 Restart the server for each rank count to clear its prefix cache. The program exits unsuccessfully when
 a stream differs from the reference, misses its expected cache state or fails to overlap on the four-stream
 repeat. The fixture records the checkpoint revision, input-token hashes and exact generated IDs.
+
+The three server receipts contain 33 stream results. The 30-token release chat generated eight tokens.
+Five completion prompts of 327–329 tokens generated 16 tokens each. Each TP count matched the
+Vulkan token IDs for cold and resumed prompts. Each resumed completion reused all but one prompt
+token. The model used plain greedy decode and a host-mapped 38.15 GiB Engram table.
+
+| TP | Solo cold TTFT (s) | Solo decode (tok/s) | Solo resumed TTFT (s) | Four resumed aggregate (tok/s) | Four steady overlap (tok/s) | VRAM per rank (GiB) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2.274 | 18.57 | 0.055 | 43.82 | 51.73 | 22.40 |
+| 2 | 1.983 | 18.71 | 0.055 | 42.99 | 53.97 | 13.41 |
+| 4 | 1.842 | 18.77 | 0.056 | 37.01 | 52.14 | 8.92 |

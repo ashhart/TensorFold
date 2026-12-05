@@ -238,7 +238,7 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
     }
     const ck = ctrl_fast.moeKernels(d, rows);
     try d.launch(ck.route_topk, .{ .x = @intCast(rows) }, .{ a.router_l, a.picks, a.wts });
-    if (lw.tfq) |weights| return @import("xpu_tfqultra.zig").forward(d, weights, a.tfq.?, a.picks, a.wts, a.mixed, out_f32, @intCast(rows), first_e, local_e);
+    if (lw.tfq) |weights| return @import("xpu_tfqultra.zig").forward(d, weights, a.tfq.?, a.picks, a.mixed, @intCast(rows), first_e, local_e);
     try d.launch(ck.moe_compact, .{ .x = 1 }, .{ a.picks, a.active, a.exp_grp, a.n_act, a.row_list, r_i, first_e, local_e });
 
     if (rows <= 16) {
@@ -468,8 +468,7 @@ pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
             const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
             try r.moeRank(rk, lw, total, moe_dst);
         }
-        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], total * r.shp.model.hidden);
-        try r.addTfqShared(total);
+        try r.finishMoe(total, br_dst[0..r.tp]);
         for (0..r.tp) |rk| {
             const d = &r.devs[rk];
             const a = &r.acts[rk];
@@ -540,8 +539,7 @@ pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
             const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
             try r.moeRank(rk, lw, total, moe_dst);
         }
-        try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], total * r.shp.model.hidden);
-        try r.addTfqShared(total);
+        try r.finishMoe(total, br_dst[0..r.tp]);
         pending_br = 1;
     }
 
