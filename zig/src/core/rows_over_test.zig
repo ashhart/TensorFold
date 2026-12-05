@@ -1,5 +1,6 @@
 //! An OverCap skip says why: the sums under --learn-gib, and the other identity the sweep could not size or remove.
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("sys");
 const pc = @import("prompt_cache.zig");
 const rows = @import("rows_store.zig");
@@ -36,24 +37,28 @@ fn sibling(tmp: *t.TmpDir) !void {
 }
 
 test "OverCap: the skip names the sums and the other identity the sweep could not remove" {
-    if (platform.c.geteuid() == 0) return error.SkipZigTest; // root unlinks in a read-only directory
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
-    defer a.free(root);
-    try sibling(&tmp);
-    var buf: [1200]u8 = undefined;
-    const dir = try std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ root, other }, 0);
-    try t.expectEqual(@as(c_int, 0), platform.c.chmod(dir, 0o500)); // its files cannot be unlinked
-    defer _ = platform.c.chmod(dir, 0o700);
-    for ([_]bool{ true, false }) |sync| { // the synchronous writer and the staged one
-        var heard: note.Heard = .{};
-        const r = try save(root, &heard, sync);
-        defer r.deinit();
-        const text = heard.text();
-        try t.expect(std.mem.indexOf(u8, text, " (OverCap: 128 MiB in other identities, 0 MiB of this one's and ") != null);
-        try t.expect(std.mem.indexOf(u8, text, " MiB new are over the 64 MiB cap; other identity " ++ other ++ " was not removed (LearnedUnlink); this identity has no state of its own left to evict)\n") != null);
-        try t.expect(r.over.refused != null and r.over.empty);
+    // Windows: no directory mode stops a file's removal, and win_c has no geteuid or chmod.
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.os.tag != .windows) {
+        if (platform.c.geteuid() == 0) return error.SkipZigTest; // root unlinks in a read-only directory
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+        defer a.free(root);
+        try sibling(&tmp);
+        var buf: [1200]u8 = undefined;
+        const dir = try std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ root, other }, 0);
+        try t.expectEqual(@as(c_int, 0), platform.c.chmod(dir, 0o500)); // its files cannot be unlinked
+        defer _ = platform.c.chmod(dir, 0o700);
+        for ([_]bool{ true, false }) |sync| { // the synchronous writer and the staged one
+            var heard: note.Heard = .{};
+            const r = try save(root, &heard, sync);
+            defer r.deinit();
+            const text = heard.text();
+            try t.expect(std.mem.indexOf(u8, text, " (OverCap: 128 MiB in other identities, 0 MiB of this one's and ") != null);
+            try t.expect(std.mem.indexOf(u8, text, " MiB new are over the 64 MiB cap; other identity " ++ other ++ " was not removed (LearnedUnlink); this identity has no state of its own left to evict)\n") != null);
+            try t.expect(r.over.refused != null and r.over.empty);
+        }
     }
 }
 
