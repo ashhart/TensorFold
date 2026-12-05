@@ -396,6 +396,7 @@ test "a sweep past the cap keeps a held identity's lock file and removes an unhe
     {
         defer held.release();
         var m = try Imprint.open(a, root, 1, 100);
+        m.reclaim_others = true; // --learn-reclaim-others: the sweep this test checks
         defer m.deinit();
         try std.testing.expect(m.others > 10); // the other identities' files, not their lock files
         _ = m.fits(90); // past the cap: the other identities give room, oldest first

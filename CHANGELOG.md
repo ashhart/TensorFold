@@ -10,6 +10,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - The B70 contract checks Qwen sparse attention selection order, counts and flags against a host oracle. (#6425).
 
+- `--learn-gib` now caps only a server's own identity directory under `--learn-dir`; another identity's directories are never charged or removed, so a fresh learn store no longer inherits a retired store's bytes and stays OverCap. The previous all-identities accounting and least-recently-used reclaim returns with `--learn-reclaim-others` or `TENSORFOLD_LEARN_RECLAIM_OTHERS=1` (fixes #6193).
+
 - docs/myelin.md: the Day-0 admission and cache sections now match the code; Day-0 uses only an explicit cache directory and does not honour `--myelin-no-cache` yet (#6512).
 
 - vulkan_tf: accept an unused zero sliding-window pattern on non-Gemma configs, explicit Gemma schedules and Gemma2; still refuse zero when the implicit Gemma schedule would divide by it (#6511).

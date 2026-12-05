@@ -70,3 +70,28 @@ test "disk charge: actual blank size gates selection before allocation and is ch
         }
     }
 }
+
+test "disk charge: a retired sibling over the cap neither charges the save nor is reclaimed" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    const other = "0123456789abcdef"; // a retired identity's directory, over the fresh store's cap
+    try tmp.dir.createDirPath(t.io, other);
+    const file = try tmp.dir.createFile(t.io, other ++ "/blob", .{});
+    try file.setLength(t.io, 128 << 20);
+    file.close(t.io);
+    var prompt: [1500]u32 = undefined;
+    for (&prompt, 0..) |*token, i| token.* = @intCast(13 + i * 7);
+    var f: fake.Fake = .{ .gpa = a, .prompt = &prompt, .at = 1400 };
+    const r = try rows.Rows.open(a, f.snapshots(), .{ .sync_writes = true, .root = root, .identity = 6193, .cap = 64 << 20, .floor = 0, .daily = 1 << 30, .lookahead = 1 });
+    defer r.deinit();
+    var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
+    defer s.deinit();
+    s.disk = r;
+    try t.expect(s.keep(&prompt, f.at, null, &.{}, &.{}));
+    while (rows.write.step(r)) {}
+    try t.expectEqual(@as(usize, 1), r.states.items.len); // the save needs no victims
+    try t.expectEqual(@as(u64, 0), r.counts.evicted);
+    try tmp.dir.access(t.io, other ++ "/blob", .{}); // the retired identity's directory stays
+}
