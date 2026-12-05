@@ -176,16 +176,26 @@ test "aot-sweep: parallel prefill sweep matches serial sweep exactly" {
     var backbone: [64]u32 = undefined;
     for (backbone[0..cfg.layers], 0..) |*l, i| l.* = @intCast(i);
     const layers = backbone[0..cfg.layers];
-    const o: block.Options = .{ .limit = 4096 };
-    var serial: aot_needs.Needs = .{ .gpa = gpa, .sigs = &parsed.value.kernels };
-    defer serial.deinit();
-    var parallel: aot_needs.Needs = .{ .gpa = gpa, .sigs = &parsed.value.kernels };
-    defer parallel.deinit();
-    try sweepPrefillWorkers(&serial, &cfg, &w, o, layers, 0, 20, 1);
-    try sweepPrefillWorkers(&parallel, &cfg, &w, o, layers, 0, 20, 4);
-    try std.testing.expectEqual(serial.programs, parallel.programs);
-    try std.testing.expectEqual(serial.keys.count(), parallel.keys.count());
-    for (serial.keys.keys(), serial.keys.values()) |k, cnt| {
-        try std.testing.expectEqual(cnt, parallel.keys.get(k).?);
+    const Case = struct { o: block.Options, starts: []const i64 };
+    const cases = [_]Case{
+        .{ .o = .{ .limit = 4096 }, .starts = &.{0} },
+        .{ .o = .{ .limit = 4096, .image_keep = true, .image_rows = -1 }, .starts = &.{ 0, 1, 255, 2048, 4076 } },
+    };
+    for (cases) |c| {
+        var serial: aot_needs.Needs = .{ .gpa = gpa, .sigs = &parsed.value.kernels };
+        defer serial.deinit();
+        var parallel: aot_needs.Needs = .{ .gpa = gpa, .sigs = &parsed.value.kernels };
+        defer parallel.deinit();
+        for (c.starts) |s0| {
+            try sweepPrefillWorkers(&serial, &cfg, &w, c.o, layers, s0, 20, 1);
+            try sweepPrefillWorkers(&parallel, &cfg, &w, c.o, layers, s0, 20, 4);
+        }
+        try std.testing.expectEqual(@as(u64, 20 * c.starts.len), serial.programs);
+        try std.testing.expectEqual(serial.programs, parallel.programs);
+        try std.testing.expectEqual(serial.keys.count(), parallel.keys.count());
+        for (serial.keys.keys(), parallel.keys.keys(), serial.keys.values()) |k, pk, cnt| {
+            try std.testing.expectEqualStrings(k, pk);
+            try std.testing.expectEqual(cnt, parallel.keys.get(k).?);
+        }
     }
 }
