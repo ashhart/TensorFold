@@ -18,29 +18,31 @@ const draft_mod = @import("drafter.zig");
 const ArgmaxParams = @import("model_params.zig").ArgmaxParams;
 
 pub const Methods = struct {
-    pub fn absorbRows(self: *ErgoDspark, rows: []const u32) void {
+    pub fn absorbRows(self: *ErgoDspark, rows: []const u32) !void {
         const row_bytes: usize = @as(usize, self.c.hidden_size) * 2;
         const tap_stride: usize = @as(usize, self.tap_width) * 2;
         const dst_ring = self.ring_buf.ptr;
         for (rows) |r| {
-            const slot: usize = @intCast(self.committed_end % self.ring_size);
-            const dst = dst_ring + slot * tap_stride;
+            if (self.staged_count >= ErgoDspark.max_ctx_batch) {
+                try self.flushBacklog();
+            }
+            const dst = dst_ring + @as(usize, self.staged_count) * tap_stride;
             for (0..self.c.num_target_taps) |tp| {
                 const src_slice = self.target.tapRowBf16(tp, r);
                 const src_bytes: [*]const u8 = @ptrCast(src_slice.ptr);
                 @memcpy(dst[tp * row_bytes ..][0..row_bytes], src_bytes[0..row_bytes]);
             }
-            self.committed_end += 1;
+            self.staged_count += 1;
         }
     }
 
-    pub fn absorbContiguous(self: *ErgoDspark, count: usize) void {
+    pub fn absorbContiguous(self: *ErgoDspark, count: usize) !void {
         var rows: [128]u32 = undefined;
         var off: usize = 0;
         while (off < count) {
             const n = @min(count - off, rows.len);
             for (0..n) |i| rows[i] = @intCast(off + i);
-            self.absorbRows(rows[0..n]);
+            try self.absorbRows(rows[0..n]);
             off += n;
         }
     }
@@ -167,30 +169,22 @@ pub const Methods = struct {
     }
 
     pub fn flushBacklog(self: *ErgoDspark) !void {
-        if (self.committed_end <= self.ctx_end) return;
+        if (self.staged_count == 0) return;
+        const n: u32 = self.staged_count;
         const win: u64 = self.ring_size;
-        if (self.committed_end > self.ctx_end + win) {
-            self.ctx_end = self.committed_end - win;
-            self.ctx_begin = self.ctx_end;
-        }
-        while (self.ctx_end < self.committed_end) {
-            const slot: u32 = @intCast(self.ctx_end % self.ring_size);
-            const rem: u32 = @intCast(self.committed_end - self.ctx_end);
-            const til_wrap: u32 = self.ring_size - slot;
-            const n: u32 = @min(@min(rem, til_wrap), ErgoDspark.max_ctx_batch);
 
-            var cb = self.ctx.beginCommandBuffer();
-            var enc = cb.beginCompute();
-            encodeContextChunk(self, &enc, slot, @intCast(self.ctx_end), n);
-            enc.end();
-            cb.commit();
-            try self.ctx.waitIdle();
+        var cb = self.ctx.beginCommandBuffer();
+        var enc = cb.beginCompute();
+        encodeContextChunk(self, &enc, 0, @intCast(self.ctx_end), n);
+        enc.end();
+        cb.commit();
+        try self.ctx.waitIdle();
 
-            self.ctx_end += n;
-            if (self.ctx_end > self.ctx_begin + win) {
-                self.ctx_begin = self.ctx_end - win;
-            }
+        self.ctx_end += n;
+        if (self.ctx_end > self.ctx_begin + win) {
+            self.ctx_begin = self.ctx_end - win;
         }
+        self.staged_count = 0;
     }
 
     pub fn proposeBlock(self: *ErgoDspark, pending_token: u32, conf_threshold: ?f32) !DraftProposal {
@@ -313,11 +307,10 @@ pub const Methods = struct {
             enc.barrier();
         }
 
-        // 3. Final RMSNorm & shared target lm_head on the gamma = B - 1 masked rows (rows 1..B-1)
-        const gamma: u32 = B - 1;
-        const masked_h = self.h_buf.view(@as(usize, H) * 2);
+        // 3. Final RMSNorm & shared target lm_head on all gamma = B rows (sample_from_anchor = true)
+        const gamma: u32 = B;
         enc.setPipeline(self.p_rmsnorm_sums);
-        enc.setRef(masked_h, 0);
+        enc.setBuffer(self.h_buf, 0, 0);
         enc.setBuffer(self.delta_buf, 0, 1);
         enc.setRef(self.final_norm, 2);
         enc.setBuffer(self.normed_buf, 0, 3);
@@ -329,10 +322,9 @@ pub const Methods = struct {
         self.target.dispatchQkPub(&enc, self.normed_buf.view(0), self.target.w.lm_head, self.sums_buf.view(0), self.logits_buf.view(0), gamma, 1);
         enc.barrier();
 
-        // Seed out_tok_buf[0] = pending_token; draft picks land in out_tok_buf[1..B]
-        const out_toks_init = self.out_tok_buf.slice(u32, B);
+        // Seed out_tok_buf[0] = pending_token; gamma = B draft picks land in out_tok_buf[1..B+1]
+        const out_toks_init = self.out_tok_buf.slice(u32, B + 1);
         out_toks_init[0] = pending_token;
-
         const chunks: u32 = (V + 1023) / 1024;
         if (self.markov_w1 != null and self.markov_w2 != null) {
             // Sequential VanillaMarkov chain: argmax_v(base_logits[s, v] + w2[v] . w1[prev])
@@ -407,15 +399,16 @@ pub const Methods = struct {
         cb.commit();
         try self.ctx.waitIdle();
 
-        const picks = self.out_tok_buf.slice(u32, B);
-        var prop = DraftProposal{ .len = B };
-        for (0..B) |r| prop.tokens[r] = picks[r];
+        const total_len: usize = B + 1;
+        const picks = self.out_tok_buf.slice(u32, total_len);
+        var prop = DraftProposal{ .len = total_len };
+        for (0..total_len) |r| prop.tokens[r] = picks[r];
 
         if (run_conf) {
             const tau = conf_threshold.?;
             const scores = self.conf_out_buf.slice(f32, gamma);
             var keep: usize = 1;
-            while (keep < B and scores[keep - 1] >= tau) : (keep += 1) {}
+            while (keep < total_len and scores[keep - 1] >= tau) : (keep += 1) {}
             prop.len = keep;
         }
         return prop;
