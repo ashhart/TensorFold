@@ -49,7 +49,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - XPU: opt-in Qwen4-35B-A3B TFQ Ultra 4.50 serving on one, two or four Arc Pro B70 cards with packed experts and Engram (#6454).
 - XPU: opt-in native serving of Qwen4-35B-A3B TFQ Pro 4.00 with the official packed experts on one, two or four Arc Pro B70 cards (#6464).
-- XPU: opt-in native serving of Qwen4-35B-A3B TFQ Balanced 3.00 with the official packed experts on one, two or four Arc Pro B70 cards (#6427).
+- XPU: opt-in native serving of Qwen4-35B-A3B TFQ Balanced 3.00 with the official packed experts on one, two or four Arc Pro B70 cards (#6470).
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
