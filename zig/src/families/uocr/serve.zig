@@ -270,13 +270,13 @@ test "uocr: a request cancelled before image encoding stops before the tower" {
 
 test "uocr: a request cancelled between encoding and the prefill keeps the model unclaimed" {
     const a = std.testing.allocator;
-    var probe: Probe = .{ .cancel_after = 1 };
+    var probe: Probe = .{ .cancel_after = 2 };
     var ids = [_]u32{ cfg.image_token, 10, 11 };
     var s = try fakeStream(a, &probe, &ids);
     defer s.deinit(a);
     var m = fakeModel(a);
     try std.testing.expectError(error.Cancelled, Model.prefillFn(&m, &s));
-    try std.testing.expectEqual(@as(usize, 2), probe.at); // checks before and after the (empty) encode
+    try std.testing.expectEqual(@as(usize, 3), probe.at); // the first check, then before and after the (empty) encode
     try std.testing.expect(m.stream == null and m.prompt == null);
 }
 
