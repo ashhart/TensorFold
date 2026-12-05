@@ -23,7 +23,17 @@ fn rounded(x: f64) f64 {
     return c.fromBf16(bits(x));
 }
 const Route = struct { logits: []u16, ids: []i32, terms: [][top]f64 };
-const Mix = struct { values: []u16, weights: []u16, shared: []u16, gate: []u16 };
+const Mix = struct {
+    values: []u16,
+    weights: []u16,
+    shared: []u16,
+    gate: []u16,
+    wide: ?[]f32 = null,
+
+    fn value(m: Mix, i: usize) f64 {
+        return if (m.wide) |w| w[i] else c.fromBf16(m.values[i]);
+    }
+};
 pub const Fixture = union(Kind) {
     route: Route,
     mix: Mix,
@@ -100,6 +110,7 @@ pub fn Case(comptime contract: type, comptime B: type) type {
         backend: B,
         kind: Kind,
         control: Control,
+        fp32_experts: bool = false,
         arena: ?std.heap.ArenaAllocator = null,
         f: Fixture = undefined,
         shape: c.Shape = undefined,
@@ -114,7 +125,7 @@ pub fn Case(comptime contract: type, comptime B: type) type {
         }
         const vt = g.hooks(Self);
         pub fn kernel(s: *Self) g.Kernel {
-            const name = std.fmt.bufPrint(&s.label, "{s} Qwen4 MoE {t} {t}", .{ B.name, s.kind, s.control }) catch unreachable;
+            const name = std.fmt.bufPrint(&s.label, "{s} Qwen4 MoE {s} {t}", .{ B.name, if (s.fp32_experts) "mix_exl3" else @tagName(s.kind), s.control }) catch unreachable;
             return .{ .ctx = s, .vt = &vt, .control = switch (s.control) {
                 .production => null,
                 .bad_nan => .nonfinite,
@@ -138,6 +149,15 @@ pub fn Case(comptime contract: type, comptime B: type) type {
             s.shape = shape;
             s.repeat = 0;
             s.f = try Fixture.init(s.arena.?.allocator(), s.kind, shape, fill, seed);
+            if (s.fp32_experts) {
+                const wide = try s.arena.?.allocator().alloc(f32, s.f.mix.values.len);
+                for (s.f.mix.values, wide, 0..) |v, *dst, i| {
+                    // The random rows include values between BF16 numbers so a premature cast is observable.
+                    const fine: f32 = if (fill == .random) @as(f32, @floatFromInt(i % 7 + 1)) / 2048 else 0;
+                    dst.* = c.fromBf16(v) + fine;
+                }
+                s.f.mix.wide = wide;
+            }
             try s.backend.bind(&s.rig, s.f);
             return true;
         }
@@ -171,7 +191,7 @@ pub fn Case(comptime contract: type, comptime B: type) type {
                     var terms: [top]f64 = undefined;
                     for (&terms, 0..) |*v, j| {
                         const slot = row * top + j;
-                        v.* = rounded(@as(f64, c.fromBf16(f.values[slot * s.shape.n + i % s.shape.n])) * c.fromBf16(f.weights[slot]));
+                        v.* = rounded(f.value(slot * s.shape.n + i % s.shape.n) * c.fromBf16(f.weights[slot]));
                     }
                     const gate = rounded(1 / (1 + @exp(-@as(f64, c.fromBf16(f.gate[row])))));
                     result.* = rounded(rounded(ct.rows.sumIn(acc, order, &terms)) + rounded(gate * c.fromBf16(f.shared[i])));
