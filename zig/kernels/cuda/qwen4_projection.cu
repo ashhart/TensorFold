@@ -11,6 +11,7 @@
 #define TF_FMA __fmaf_rn
 #define TF_HALF(bits) __half2float(__ushort_as_half(bits))
 #include "../metal/core/weight_only.h"
+#include "torch_ops/argmax_order.h"
 
 template<int CONTROL>
 __device__ __forceinline__ void tf_wo_run(const unsigned short* x, const unsigned char* w,
@@ -96,3 +97,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_upmix_k256_raw(
     const unsigned short* biases, const unsigned short* normed, unsigned short* mixed, int mlx8) {
     qwen4_hcn_upmix_run<1>(x, weights, scales, biases, normed, mixed, mlx8);
 }
+
+#include "qwen4_projection_fast_math.cuh"
+#include "qwen4_projection_fast.cuh"
+#include "qwen4_projection_argmax.cuh"
