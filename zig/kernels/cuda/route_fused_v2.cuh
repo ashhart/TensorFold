@@ -16,6 +16,7 @@ __device__ __forceinline__ void topk_warp_fused_v2(const float* row, int NE, int
     constexpr int WV = 16;
     const int lane = threadIdx.x & 31;
     const int off = static_cast<int>((reinterpret_cast<uintptr_t>(row) >> 2) & 3u);
+    bool exceptional = false;
     unsigned kv[WV];
     int id[WV];
     unsigned lmax = 0u;
@@ -39,6 +40,7 @@ __device__ __forceinline__ void topk_warp_fused_v2(const float* row, int NE, int
             const int j = 4 * q + s;
             const bool in = (idx >= 0 && idx < NE);
             id[j] = in ? idx : -1;
+            exceptional |= in && topk_nonfinite(vs[s]);
             const unsigned k = in ? order_key(vs[s]) : 0u;
             kv[j] = k;
             if (k > lmax) lmax = k;
@@ -54,95 +56,101 @@ __device__ __forceinline__ void topk_warp_fused_v2(const float* row, int NE, int
         const int idx = vec_end + lane;
         if (idx < NE) {
             tail_id = idx;
-            tail_k = order_key(__ldcg(row + idx));
+            const float v = __ldcg(row + idx);
+            exceptional |= topk_nonfinite(v);
+            tail_k = order_key(v);
             if (tail_k > lmax) lmax = tail_k;
-        }
-    }
-    unsigned sm = lmax;
-#pragma unroll
-    for (int k = 2; k <= 32; k <<= 1) {
-        const bool asc = (lane & k) != 0;
-#pragma unroll
-        for (int j = k >> 1; j > 0; j >>= 1) {
-            const unsigned o = __shfl_xor_sync(0xffffffffu, sm, j);
-            const bool take_max = (((lane & j) == 0) != asc);
-            sm = take_max ? (sm > o ? sm : o) : (sm < o ? sm : o);
-        }
-    }
-    // K-th of 32 disjoint lane maxima <= global K-th key; keeping >= thresh (with >32 fallback) never prunes top-K.
-    const unsigned thresh = __shfl_sync(0xffffffffu, sm, TOPK - 1);
-    int total_cands = 0;
-    bool overflow = false;
-#pragma unroll
-    for (int j = 0; j < WV; ++j) {
-        const bool hit = (kv[j] >= thresh) && (kv[j] != 0u);
-        const unsigned mask = __ballot_sync(0xffffffffu, hit);
-        if (mask) {
-            const int cnt = __popc(mask);
-            if (total_cands + cnt > 32) {
-                overflow = true;
-                break;
-            }
-            if (hit) {
-                const int pos = total_cands + __popc(mask & ((1u << lane) - 1u));
-                sc[pos] = (static_cast<uint64_t>(kv[j]) << 32) | static_cast<uint64_t>(0xffffffffu - static_cast<uint32_t>(id[j]));
-            }
-            total_cands += cnt;
-        }
-    }
-    if (!overflow && tail_n > 0) {
-        const bool hit = (tail_k >= thresh) && (tail_k != 0u);
-        const unsigned mask = __ballot_sync(0xffffffffu, hit);
-        if (mask) {
-            const int cnt = __popc(mask);
-            if (total_cands + cnt > 32) {
-                overflow = true;
-            } else {
-                if (hit) {
-                    const int pos = total_cands + __popc(mask & ((1u << lane) - 1u));
-                    sc[pos] = (static_cast<uint64_t>(tail_k) << 32) | static_cast<uint64_t>(0xffffffffu - static_cast<uint32_t>(tail_id));
-                }
-                total_cands += cnt;
-            }
         }
     }
     float top = 0.0f, mv = 0.0f;
     int pick = 0;
-    if (!overflow && total_cands >= TOPK) {
-        __syncwarp();
-        // total_cands is warp-uniform; lanes >= total_cands take 0ull (below every non-NaN key) without reading sc.
-        uint64_t v = (lane < total_cands) ? sc[lane] : 0ull;
-        bitonic_sort32_desc(v, lane);
-        const unsigned key = static_cast<unsigned>(v >> 32);
-        const float bv = __uint_as_float((key & 0x80000000u) ? (key & 0x7fffffffu) : ~key);
-        top = __shfl_sync(0xffffffffu, bv, 0);
-        mv = bv;
-        pick = static_cast<int>(0xffffffffu - static_cast<uint32_t>(v));
+    if (__any_sync(0xffffffffu, exceptional)) {
+        topk_exceptional(row, NE, TOPK, lane, top, mv, pick);
     } else {
-        for (int k = 0; k < TOPK; ++k) {
-            unsigned bk = 0u;
-            int bi = 0x7fffffff;
+        unsigned sm = lmax;
 #pragma unroll
-            for (int j = 0; j < WV; ++j)
-                if (kv[j] > bk || (kv[j] == bk && kv[j] != 0u && id[j] < bi)) {
-                    bk = kv[j];
-                    bi = id[j];
-                }
-            if (tail_k > bk || (tail_k == bk && tail_k != 0u && tail_id < bi)) {
-                bk = tail_k;
-                bi = tail_id;
+        for (int k = 2; k <= 32; k <<= 1) {
+            const bool asc = (lane & k) != 0;
+#pragma unroll
+            for (int j = k >> 1; j > 0; j >>= 1) {
+                const unsigned o = __shfl_xor_sync(0xffffffffu, sm, j);
+                const bool take_max = (((lane & j) == 0) != asc);
+                sm = take_max ? (sm > o ? sm : o) : (sm < o ? sm : o);
             }
-            const unsigned most = __reduce_max_sync(0xffffffffu, bk);
-            const int wi = static_cast<int>(__reduce_min_sync(0xffffffffu, bk == most ? static_cast<unsigned>(bi) : 0xffffffffu));
-            const float bv = __uint_as_float((most & 0x80000000u) ? (most & 0x7fffffffu) : ~most);
-            if (k == 0) top = bv;
+        }
+        // K-th of 32 disjoint lane maxima <= global K-th key; keeping >= thresh (with >32 fallback) never prunes top-K.
+        const unsigned thresh = __shfl_sync(0xffffffffu, sm, TOPK - 1);
+        int total_cands = 0;
+        bool overflow = false;
 #pragma unroll
-            for (int j = 0; j < WV; ++j)
-                if (id[j] == wi) kv[j] = 0u;
-            if (tail_id == wi) tail_k = 0u;
-            if (lane == k) {
-                mv = bv;
-                pick = wi;
+        for (int j = 0; j < WV; ++j) {
+            const bool hit = (kv[j] >= thresh) && (kv[j] != 0u);
+            const unsigned mask = __ballot_sync(0xffffffffu, hit);
+            if (mask) {
+                const int cnt = __popc(mask);
+                if (total_cands + cnt > 32) {
+                    overflow = true;
+                    break;
+                }
+                if (hit) {
+                    const int pos = total_cands + __popc(mask & ((1u << lane) - 1u));
+                    sc[pos] = (static_cast<uint64_t>(kv[j]) << 32) | static_cast<uint64_t>(0xffffffffu - static_cast<uint32_t>(id[j]));
+                }
+                total_cands += cnt;
+            }
+        }
+        if (!overflow && tail_n > 0) {
+            const bool hit = (tail_k >= thresh) && (tail_k != 0u);
+            const unsigned mask = __ballot_sync(0xffffffffu, hit);
+            if (mask) {
+                const int cnt = __popc(mask);
+                if (total_cands + cnt > 32) {
+                    overflow = true;
+                } else {
+                    if (hit) {
+                        const int pos = total_cands + __popc(mask & ((1u << lane) - 1u));
+                        sc[pos] = (static_cast<uint64_t>(tail_k) << 32) | static_cast<uint64_t>(0xffffffffu - static_cast<uint32_t>(tail_id));
+                    }
+                    total_cands += cnt;
+                }
+            }
+        }
+        if (!overflow && total_cands >= TOPK) {
+            __syncwarp();
+            // total_cands is warp-uniform; lanes >= total_cands take 0ull (below every non-NaN key) without reading sc.
+            uint64_t v = (lane < total_cands) ? sc[lane] : 0ull;
+            bitonic_sort32_desc(v, lane);
+            const unsigned key = static_cast<unsigned>(v >> 32);
+            const float bv = __uint_as_float((key & 0x80000000u) ? (key & 0x7fffffffu) : ~key);
+            top = __shfl_sync(0xffffffffu, bv, 0);
+            mv = bv;
+            pick = static_cast<int>(0xffffffffu - static_cast<uint32_t>(v));
+        } else {
+            for (int k = 0; k < TOPK; ++k) {
+                unsigned bk = 0u;
+                int bi = 0x7fffffff;
+#pragma unroll
+                for (int j = 0; j < WV; ++j)
+                    if (kv[j] > bk || (kv[j] == bk && kv[j] != 0u && id[j] < bi)) {
+                        bk = kv[j];
+                        bi = id[j];
+                    }
+                if (tail_k > bk || (tail_k == bk && tail_k != 0u && tail_id < bi)) {
+                    bk = tail_k;
+                    bi = tail_id;
+                }
+                const unsigned most = __reduce_max_sync(0xffffffffu, bk);
+                const int wi = static_cast<int>(__reduce_min_sync(0xffffffffu, bk == most ? static_cast<unsigned>(bi) : 0xffffffffu));
+                const float bv = __uint_as_float((most & 0x80000000u) ? (most & 0x7fffffffu) : ~most);
+                if (k == 0) top = bv;
+#pragma unroll
+                for (int j = 0; j < WV; ++j)
+                    if (id[j] == wi) kv[j] = 0u;
+                if (tail_id == wi) tail_k = 0u;
+                if (lane == k) {
+                    mv = bv;
+                    pick = wi;
+                }
             }
         }
     }
