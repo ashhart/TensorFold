@@ -140,7 +140,7 @@ fn refuse(err: *std.Io.Writer, reason: []const u8, field: []const u8) !bool {
     return false;
 }
 
-fn validate(doc: *const gguf.Document, err: *std.Io.Writer) !bool {
+pub fn validate(doc: *const gguf.Document, err: *std.Io.Writer) !bool {
     if (try metadata(doc)) |failure| return refuse(err, failure.reason, failure.field);
     for (globals) |spec| if (!try checkTensor(doc, spec.name, spec, err)) return false;
     var count = globals.len;
