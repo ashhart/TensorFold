@@ -490,3 +490,21 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
+
+/// Flash Next defaults by backend and applegpu_gN generation; registered 0/1 values override every case.
+pub const gx_shared_defaults = [_]struct { backend: []const u8, generation: u32 = 0, enabled: bool }{
+    .{ .backend = "metal", .generation = 15, .enabled = true },
+    .{ .backend = "metal", .generation = 17, .enabled = false },
+    .{ .backend = "metal", .generation = 16, .enabled = false },
+    .{ .backend = "metal", .generation = 13, .enabled = false },
+    .{ .backend = "metal", .generation = 14, .enabled = false },
+    .{ .backend = "metal", .generation = 18, .enabled = false },
+    .{ .backend = "metal", .generation = 0, .enabled = false },
+    .{ .backend = "cuda", .enabled = false },
+    .{ .backend = "hip", .enabled = false },
+    .{ .backend = "xpu", .enabled = false },
+    .{ .backend = "vulkan", .enabled = false },
+    .{ .backend = "cpu", .enabled = false },
+    .{ .backend = "other", .enabled = false },
+    .{ .backend = "", .enabled = false },
+};

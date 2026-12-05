@@ -145,10 +145,15 @@ pub fn open(h: *LaneHost, job: *Job) bool {
 /// The job's kept state looked up: its entry borrowed, its marks and promise planned from what it resumes.
 fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
     const store = job.promptStore().?;
-    const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch return .{};
+    job.kept0 = store.counts.kept; // before the lookup: a failed one reports no keep it did not make
+    const lookup_log = @import("prompt_cache_lookup_log.zig");
+    const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch |e| {
+        lookup_log.failed(store, e); // named and counted; the request runs cold and the next one looks up again
+        return .{};
+    };
+    lookup_log.succeeded(store);
     job.entry = l.entry;
     job.why = l.why;
-    job.kept0 = store.counts.kept;
     job.marks = l.marks;
     return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted } };
 }

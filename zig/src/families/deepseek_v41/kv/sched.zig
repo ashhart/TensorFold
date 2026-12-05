@@ -252,7 +252,10 @@ pub const Verdict = union(enum) {
     refuse: Refusal, // it cannot run on this server: the request fails with these words
 };
 
-pub const Refusal = enum { too_large, memory };
+pub const Refusal = union(enum) { too_large, memory: Short };
+
+/// A memory refusal's numbers: usable bytes (the floor's last check), the priced need (owed + this prompt), the floor.
+pub const Short = struct { usable: i64, need: i64, floor_gib: f64 };
 
 /// One request in the slots: its prompt's progress.
 pub const Seq = struct {
@@ -377,7 +380,7 @@ pub const Planner = struct {
             price = pr;
             if (!f.check(mi, r.owed + pr.total())) {
                 p.counts.mem_waits += 1;
-                if (try p.neverFits(job, pr, r, now)) return .{ .refuse = .memory };
+                if (try p.neverFits(job, pr, r, now)) return .{ .refuse = .{ .memory = .{ .usable = f.last, .need = r.owed + pr.total(), .floor_gib = f.hard_gib } } };
                 return .wait;
             }
             _ = p.mem_since.remove(job.key);

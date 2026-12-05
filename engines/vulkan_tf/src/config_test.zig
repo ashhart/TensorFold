@@ -483,3 +483,9 @@ test "config refuses unusable MoE expert dims" {
         }
     }
 }
+
+test "config with zero attention heads is refused" {
+    const a = std.testing.allocator;
+    const body = "{\"model_type\":\"llama\",\"hidden_size\":1024,\"intermediate_size\":2816,\"num_hidden_layers\":4,\"vocab_size\":32000,\"num_attention_heads\":0,\"num_key_value_heads\":0}";
+    try std.testing.expectError(error.InvalidConfig, ModelConfig.parseJsonBytes(a, body));
+}
