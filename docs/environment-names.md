@@ -555,6 +555,7 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_KV_PAGES_ALL` | release, tool, test | other |
 | `TF_FLASHNEXT_KV_PAGE_TEST` | release, tool, test | other |
 | `TF_FLASHNEXT_LANE_PARTS` | release, tool, test | other |
+| `TF_FLASHNEXT_LANE_PRICES` | release, tool, test | other |
 | `TF_FLASHNEXT_LOAD_THREADS` | release, tool, test | other |
 | `TF_FLASHNEXT_LOGITS` | release, tool, test | writes-content |
 | `TF_FLASHNEXT_OWNED` | release, tool, test | other |
