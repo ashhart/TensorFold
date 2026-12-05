@@ -17,7 +17,8 @@ pub fn steps(b: *std.Build) void {
     const tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/cache_replay_test.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = debug_imports }), .filters = &.{"cache replay:"} });
     b.step("test-cache-replay-host", "Replay equivalence, ownership, accounting and selector witnesses without devices").dependOn(&b.addRunArtifact(tests).step);
     const existing = b.addTest(.{ .root_module = cache_debug });
-    b.step("test-prompt-cache-host", "The snapshot store's existing host suite without a device backend").dependOn(&b.addRunArtifact(existing).step);
+    const prompt_cache = b.step("test-prompt-cache-host", "The snapshot store's existing host suite without a device backend");
+    _ = @import("shard_helper.zig").attach(b, prompt_cache, existing, 4);
     const miss_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"miss reasons:"} });
     b.step("test-prompt-cache-miss-host", "Prompt-cache miss attribution without a device backend").dependOn(&b.addRunArtifact(miss_tests).step);
     const store_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{ "prompt_cache", "prompt_radix" } });
