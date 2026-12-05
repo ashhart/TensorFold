@@ -5,6 +5,15 @@ const q = @import("qwen35");
 const E = q.engine;
 
 /// `<model> rows <ids file> <out> [piece]`, `<model> rows-last <ids file>`, `<model> rows-cuts <ids file>`.
+
+fn envLoops() ?u32 {
+    const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
+    return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;
+}
+fn envAdapter() ?[:0]const u8 {
+    return std.c.getenv("TF_Q35_LOOP_ADAPTER");
+}
+
 pub fn run(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const u8) !u8 {
     const mode = args[2];
     const rows = std.mem.eql(u8, mode, "rows");
@@ -18,7 +27,7 @@ pub fn run(init: std.process.Init, a: std.mem.Allocator, args: []const [:0]const
     defer driver.close();
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
-    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], false, null, E.max_rows, null, null);
+    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], false, null, E.max_rows, envLoops(), envAdapter());
     defer e.deinit();
     if (std.mem.eql(u8, mode, "rows-last")) return last(init.gpa, e, ids.items);
     if (std.mem.eql(u8, mode, "rows-cuts")) {
