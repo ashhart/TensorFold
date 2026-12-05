@@ -463,9 +463,10 @@ pub fn experts(gpa: std.mem.Allocator, d: *cuda.Driver, store: *Store, mlp: []co
     // two-rank expert parallel
     if (world != 1 or rank != 0) return @import("../tp/cuda_exl3_tp.zig").experts(gpa, d, store, mlp, world, rank);
     const count = wt.experts_n + 1;
-    // TF_FLASHNEXT_EXL3_MTP_RESIDENT=1: the MTP layer's experts stay on the device instead of a pool
-    const mtp_resident = std.mem.indexOf(u8, mlp, "mtp.") != null and try @import("sys").environment.read(bool, "TF_FLASHNEXT_EXL3_MTP_RESIDENT", false);
-    const offload = (try offloaded()) and !mtp_resident;
+    // TF_FLASHNEXT_EXL3_MTP_RESIDENT=1: the MTP layer's experts stay on the device instead of a pool (admission's rule)
+    const memory = @import("cuda_exl3_memory.zig");
+    const placed = try memory.options();
+    const offload = (if (std.mem.indexOf(u8, mlp, "mtp.") != null) try memory.headOptions(placed) else placed).routed_on_host;
     const x = try gpa.create(Experts);
     x.* = .{ .gpa = gpa, .ops = try opsOf(store, d), .layer = undefined };
     errdefer x.destroy();
