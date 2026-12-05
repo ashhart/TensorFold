@@ -62,6 +62,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 made += 1;
             }
             d.lanes = lanes;
+            adapter.mtp_attached = true;
             return d;
         }
         fn dropLane(d: *Self, l: *Lane) void {
@@ -70,6 +71,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         }
         /// The owner drains the engine's device work before this frees the head's buffers.
         pub fn deinitDrained(d: *Self) void {
+            d.adapter.mtp_attached = false;
             for (d.lanes) |*l| d.dropLane(l);
             d.a.free(d.lanes);
             d.head.deinit();
@@ -106,6 +108,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = self(p);
             for (items) |item| {
+                if (!item.stream.drafts) continue;
                 if (item.rows != null) return error.Qwen4TreeUnsupported;
                 const x = try d.laneOf(item.stream);
                 const n: usize = item.features.rows;

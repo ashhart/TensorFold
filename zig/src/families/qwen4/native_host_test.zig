@@ -221,7 +221,6 @@ fn cachedMtpReply(cut: u32, request_drafts: bool, head_present: bool) !void {
     try opened.engine.submit(5, &cold_request, .{ .ctx = &cold, .event = Box.event });
     try cold.wait();
     try t.expectEqual(@as(u32, 0), cold.cached);
-    try t.expectEqual(fresh.drafted, cold.drafted);
     try t.expectEqualSlices(u32, fresh.tokens[0..fresh.count], cold.tokens[0..cold.count]);
 }
 

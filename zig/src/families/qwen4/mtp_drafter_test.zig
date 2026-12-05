@@ -160,6 +160,7 @@ fn cachedReply(cut: u32, stepped: bool) !void {
     try t.expect(cold.drafted > 0 and cold.accepted > 0);
     try t.expect(std.mem.indexOfScalar(u32, cold.emitted(), 9) != null);
     for (0..2) |_| {
+        const head_at = head.lanes[0].state.pos;
         var resumed = try L.Stream.init(a, .{ .id = "resumed", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut } });
         defer resumed.deinit(a);
         if (stepped) {
@@ -170,7 +171,7 @@ fn cachedReply(cut: u32, stepped: bool) !void {
         try t.expectEqual(cut, resumed.cached);
         try t.expect(!resumed.drafts);
         try t.expectEqual(@as(u64, 0), resumed.drafted);
-        try t.expectEqual(@as(usize, 0), head.lanes[0].state.pos);
+        try t.expectEqual(if (stepped) @as(usize, 0) else head_at, head.lanes[0].state.pos);
         try t.expectEqualSlices(u32, cold.emitted(), resumed.emitted());
     }
     var invalid = try L.Stream.init(a, .{ .id = "invalid", .prompt = &prompt, .max_new = 20, .reuse = .{ .saved = saved, .at = cut - 1 } });
