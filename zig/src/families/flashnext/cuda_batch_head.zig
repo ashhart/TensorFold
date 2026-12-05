@@ -60,6 +60,7 @@ pub fn head(self: anytype, logits_host: ?[]u8) !void {
                 try self.copy(s.inj, s.inj + r * streams * 2, streams * 2);
                 try self.copy(s.y, s.y + r * s.slots * dims * 4, s.slots * dims * 4);
                 try self.copy(s.wts, s.wts + r * s.slots * 4, s.slots * 4);
+                if (self.pending_shared_direct) try self.copy(s.shared_out, s.shared_out + r * dims * 4, dims * 4);
                 if (self.pending_f32) try self.copy(s.moe_f32, s.moe_f32 + r * dims * 4, dims * 4);
             }
             if (self.hooks.streams == 0) try self.writeback(0, 1);

@@ -30,6 +30,7 @@ pub fn spans(comptime Tri: type, p: *batch.Pass(Tri), ids: []const u32, list: []
     p.pos0 = 0;
     p.pending = null;
     p.pending_f32 = false;
+    p.pending_shared_direct = false;
     // each sequence's n-gram rows from its own start, staged in the scratch's pinned rows
     try base.ready();
     const emb = base.hostEmb(n);
