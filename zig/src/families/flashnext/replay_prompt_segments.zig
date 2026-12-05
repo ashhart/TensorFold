@@ -282,9 +282,12 @@ pub const Hooks = struct {
     segs: []Seg,
     pair: ?*const Pair = null,
 
-    fn at(h: *Hooks, l: *const segments.Lane) *Seg {
+    fn at(h: *Hooks, l: *segments.Lane) *Seg {
         const s = &h.segs[l.k];
         s.p.r.enc = l.enc;
+        // Only the first lane's prompt stream drives the model's one share: a second lane would race its planes.
+        s.p.ane = if (l.k == 0) h.m.ane else null;
+        s.p.lane = l;
         return s;
     }
     /// The idle keepalive's command buffer on the engine's queue; core/segments.zig waits for it before committing.

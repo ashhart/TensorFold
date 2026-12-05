@@ -460,6 +460,16 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     e.pr = try arena.create(Prompt);
     e.pr.* = try Prompt.init(r, pack_dir, r.xnew_header);
     const uniform = try @import("engine_widths.zig").apply(arena, &cfg, index.object.get("weight_map").?.object, e.pr, m);
+    // The shared expert's Neural Engine share: opt-in columns, no repacked weights, no tensor-parallel pair.
+    const ane_columns = try @import("ane_policy.zig").columns((platform.environment.Process{}).get("TF_ANE_COLUMNS"), @import("ane_share.zig").intermediate);
+    if (ane_columns != 0 and !r.xpack and r.tp == null and mtl.ane.available()) {
+        m.ane = @import("ane_share.zig").init(arena, device, r.queue, m, ane_columns) catch |err| blk: {
+            std.log.warn("flashnext: the Neural Engine's shared-expert share did not load ({s}); prompts run on the GPU alone", .{@errorName(err)});
+            break :blk null;
+        };
+    }
+    const ane_loaded: u32 = if (m.ane) |sh| sh.columns else 0;
+    std.log.info("flashnext: Neural Engine shared-expert share requested_columns={d} loaded_columns={d} loaded={any} exact_output_qualified={any}", .{ ane_columns, ane_loaded, m.ane != null, @import("ane_policy.zig").exact_output_qualified });
     const tp_path: ?[]const u8 = speed_up orelse if (platform.c.getenv("TF_FLASHNEXT_TP")) |p| std.mem.span(p) else null;
     e.pr2 = e.pr;
     if (r.window.sibling(tp_path != null)) {
