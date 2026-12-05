@@ -180,6 +180,24 @@ test "device support: a checkpoint on disk fits, is too large, does not run here
     try t.expectEqual(support.Verdict.not_served, support.fit(s, &metal_families, "deepseek_v4", 17 << 30));
 }
 
+test "device support: a Qwen4 TFQ pack fits a 64 GB Mac by its resident bytes, not its size on disk" {
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s = try support.derive(a, try parse.macos(a, "aarch64", fx.m5_pro_64), metal);
+    // 70% of 64 GiB, less the 2 GiB reserve: 42.8 GiB.
+    try t.expectEqual(@as(u64, 68719476736 / 100 * 70 - (2 << 30)), s.budget);
+    const families = [_]support.Family{.{ .model_type = "qwen4", .formats = &.{"bf16"} }};
+    const centi: u64 = (1 << 30) / 100;
+    // Micro, Pro, Ultra: 45.61 GiB safetensors plus 7.69, 15.20, 17.08 GiB experts; the PLE table is 35.76 GiB.
+    for ([_]u64{ 769, 1520, 1708 }) |experts| {
+        const on_disk = (4561 + experts) * centi;
+        const resident = on_disk - 3576 * centi;
+        try t.expectEqual(support.Verdict.too_large, support.fit(s, &families, "qwen4", on_disk));
+        try t.expectEqual(support.Verdict.fits, support.fit(s, &families, "qwen4", resident));
+    }
+}
+
 test "device support: a reserve that exhausts known memory leaves no room for nonempty weights" {
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();

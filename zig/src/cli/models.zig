@@ -262,13 +262,17 @@ fn find(a: Allocator, io: std.Io, root: []const u8) !?[]const Found {
     return found.items;
 }
 
-/// A checkpoint `models` lists, with its snapshot's size, for `tensorfold device`'s fit against this machine.
-pub const OnDisk = struct { repo: []const u8, family: []const u8, model_type: []const u8, bytes: u64 };
+/// A listed checkpoint, its snapshot's size and the part its engine holds in GPU memory, for `tensorfold device`.
+pub const OnDisk = struct { repo: []const u8, family: []const u8, model_type: []const u8, bytes: u64, resident: u64 };
 
 pub fn onDisk(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map, override: ?[]const u8) ![]const OnDisk {
     const found = (try find(a, io, try hub.cacheDir(a, env, override))) orelse return &.{};
     const out = try a.alloc(OnDisk, found.len);
-    for (out, found) |*o, f| o.* = .{ .repo = f.listed.repo, .family = f.listed.family, .model_type = f.listed.model_type, .bytes = try hub.sizeOf(a, io, f.snapshot) };
+    for (out, found) |*o, f| {
+        const bytes = try hub.sizeOf(a, io, f.snapshot);
+        const resident = try @import("resident.zig").residentBytes(a, io, f.snapshot, f.listed.model_type, bytes);
+        o.* = .{ .repo = f.listed.repo, .family = f.listed.family, .model_type = f.listed.model_type, .bytes = bytes, .resident = resident };
+    }
     return out;
 }
 
@@ -525,6 +529,7 @@ test "onDisk sizes the checkpoints models lists, and an absent cache has none" {
     try std.testing.expectEqualStrings("Org/Flash", found[0].repo);
     try std.testing.expectEqualStrings("qwen4_exp", found[0].model_type);
     try std.testing.expect(found[0].bytes > 0); // its config.json
+    try std.testing.expectEqual(found[0].bytes, found[0].resident); // no mapped tables: the whole size
     try std.testing.expectEqual(@as(usize, 0), (try onDisk(a, io, null, try std.fs.path.join(a, &.{ root, "missing" }))).len);
 }
 
