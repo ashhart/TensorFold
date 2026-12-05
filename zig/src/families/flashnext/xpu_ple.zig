@@ -439,7 +439,8 @@ pub const Ngram = struct {
             if (fp8) {
                 const weight = try file.tensor(weight_name, .f8_e4m3);
                 if (!weight.is(.f8_e4m3, &.{ expected_rows, dh }) or weight.bytes.len != expected_rows * dh) {
-                    std.log.err("{s}: got {any}, expected [{d}, {d}]", .{ weight_name, weight.shape[0..weight.rank], expected_rows, dh });
+                    // the checkpoint check's host tests reach this refusal; an error log would fail them
+                    if (!@import("builtin").is_test) std.log.err("{s}: got {any}, expected [{d}, {d}]", .{ weight_name, weight.shape[0..weight.rank], expected_rows, dh });
                     return error.UnexpectedTensor;
                 }
                 g.w[shard] = weight.bytes;
