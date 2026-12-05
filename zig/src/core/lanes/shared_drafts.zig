@@ -43,10 +43,10 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         if (known > 0 and (limits == null or e.cfg.granted_depth)) {
             const prices = try a.alloc(f64, most);
             @memcpy(prices[0..known], cached[0..known]);
-            const rates = try e.rule.rates(win.who(s));
+            const w = win.who(s);
             var chance = cached[known - 1];
             for (known..most) |j| {
-                chance *= rates[@min(j, rates.len - 1)];
+                chance *= try tailRate(&e.rule, w, j);
                 prices[j] = chance;
             }
             pr.* = prices;
@@ -95,6 +95,34 @@ fn costLimits(e: *Engine, plans: []const win.Plan, heads: []const usize, sampled
     @memset(limits, e.cfg.most_drafts);
     for (heads, out) |i, d| limits[i] = @intCast(@max(0, d));
     return .{ .depths = limits, .who = who };
+}
+
+/// Freshly observed rate at `at`, else prior-scaled miss rate from the nearest fresh shallower depth.
+pub fn tailRate(r: *depth.Rule, who: depth.Who, at: usize) !f64 {
+    const p = try r.rates(who);
+    const st = &who.state.*.?;
+    const idx = @min(at, p.len - 1);
+    const every = r.k.depth_probe_every;
+    if (idx < st.seen.len and st.seen[idx] > 0 and (every == 0 or st.depth_rounds - st.seen[idx] < every)) return p[idx];
+    var k = idx;
+    while (k > 0) {
+        k -= 1;
+        if (k < st.seen.len and st.seen[k] > 0 and (every == 0 or st.depth_rounds - st.seen[k] < every)) {
+            const prior_k = r.prior[@min(k, r.prior.len - 1)];
+            const prior_i = r.prior[@min(idx, r.prior.len - 1)];
+            if (prior_k >= 1.0) return p[k];
+            return std.math.clamp(1.0 - (1.0 - p[k]) * (1.0 - prior_i) / (1.0 - prior_k), 0.0, 1.0);
+        }
+    }
+    return p[idx];
+}
+
+/// Mark trimmed shared drafts `[kept, offered)` fresh at `depth_rounds` to cool down re-probing.
+pub fn markTrimmed(who: depth.Who, kept: usize, offered: usize) void {
+    const st = &(who.state.* orelse return);
+    if (st.depth_rounds == 0) return;
+    const end = @min(offered, st.seen.len);
+    for (kept..end) |j| st.seen[j] = st.depth_rounds;
 }
 
 /// Price only reserved holds; a historical zero-grant probe survives only if it received fresh rows.
@@ -220,4 +248,93 @@ test "shared draft prices: a cut chance tail prices by the rule's rates, not as 
     try budgets(&e, &.{ cutp, grownp, zerop }, &.{ 0, 1, 2 }, &out);
     try std.testing.expect(out[0] > out[2]); // main's rule prices the cut tail as measured zeros
     try std.testing.expectEqual(out[1], out[0]); // the cut stream prices as the rate continuation
+}
+
+test "shared draft prices: high-acceptance streams escape a three-draft prior cap to a wider tile without crossing an expensive cliff" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+    const S = @import("stream.zig").Stream;
+    var costs: [32]Cfg.Cost = undefined;
+    for (&costs, 1..) |*c, row| {
+        const ms: f64 = if (row <= 8) 88.0 else if (row <= 16) 157.0 else 320.0;
+        c.* = .{ .width = @intCast(row), .ms = ms };
+    }
+    var cfg = try Cfg.Config.init(a, .{ .exact_width = 16, .drafts = 15, .allocate_shared_drafts = true, .draft_probabilities = true, .draft_streams = true, .hidden_rows = true, .window_costs = &costs, .batch_rows = 32 }, 16, 15);
+    defer cfg.deinit(a);
+    var fake: @import("fake.zig").Fake = .{ .gpa = a };
+    defer fake.deinit();
+    var clock: @import("fake.zig").FixedClock = .{};
+    var e = Engine.init(a, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+
+    var s1 = try S.init(a, .{ .id = "high1", .prompt = &.{ 7, 13, 29 }, .max_new = 64 });
+    defer s1.deinit(a);
+    var s2 = try S.init(a, .{ .id = "high2", .prompt = &.{ 7, 13, 29 }, .max_new = 64 });
+    defer s2.deinit(a);
+    try s1.draft_chances.appendSlice(a, &.{ 0.99, 0.98, 0.97 });
+    try s2.draft_chances.appendSlice(a, &.{ 0.99, 0.98, 0.97 });
+    const plans = [_]win.Plan{ .{ .stream = &s1, .position = 0, .kind = .none }, .{ .stream = &s2, .position = 0, .kind = .none } };
+    var out: [2]i64 = undefined;
+
+    // Prior tail alone keeps both streams at rows=8 (3+3 drafts).
+    try budgets(&e, &plans, &.{ 0, 1 }, &out);
+    try std.testing.expectEqual(@as(i64, 6), out[0] + out[1]);
+
+    // Low acceptance keeps them at rows<=8.
+    for (0..20) |_| {
+        try e.rule.observeDepth(win.who(&s1), 3, 1);
+        try e.rule.observeDepth(win.who(&s2), 3, 1);
+    }
+    try budgets(&e, &plans, &.{ 0, 1 }, &out);
+    try std.testing.expect(out[0] + out[1] <= 6);
+
+    // High acceptance escapes rows=8 -> rows=16 (14 drafts) without crossing the 17-row cliff.
+    for (0..25) |_| {
+        try e.rule.observeDepth(win.who(&s1), 3, 3);
+        try e.rule.observeDepth(win.who(&s2), 3, 3);
+    }
+    try budgets(&e, &plans, &.{ 0, 1 }, &out);
+    try std.testing.expectEqual(@as(i64, 14), out[0] + out[1]);
+}
+
+test "tailRate: unobserved tail scales from last fresh depth without mutating prior, and markTrimmed cools down" {
+    const a = std.testing.allocator;
+    const empty: @import("table.zig").Table = .{};
+    const prior = [_]f64{ 0.85, 0.75, 0.70, 0.65, 0.60, 0.55, 0.50 };
+    var r: depth.Rule = .{
+        .gpa = a,
+        .prior = &prior,
+        .most_drafts = 7,
+        .family_costs = &empty,
+        .shared_costs = &empty,
+        .mtp_step_ms = 0,
+        .plain_guard = false,
+        .node_probabilities = true,
+        .batch_rows = 32,
+    };
+    defer r.deinit();
+    var st: ?depth.State = null;
+    defer if (st) |*s| s.deinit(a);
+    const w: depth.Who = .{ .state = &st, .draft_room = 100, .finished = false, .forced = false };
+
+    // Before any observation, tailRate returns the untouched prior.
+    try std.testing.expectApproxEqAbs(prior[3], try tailRate(&r, w, 3), 1e-12);
+
+    // 20 rounds accepting all 3 granted drafts move p[0..3], leave p[3..] untouched, and raise tailRate(3).
+    for (0..20) |_| try r.observeDepth(w, 3, 3);
+    const rates = try r.rates(w);
+    try std.testing.expectEqual(prior[3], rates[3]);
+    const want = 1.0 - (1.0 - rates[2]) * (1.0 - prior[3]) / (1.0 - prior[2]);
+    try std.testing.expect(want > 0.90);
+    try std.testing.expectApproxEqAbs(want, try tailRate(&r, w, 3), 1e-12);
+
+    // Trimming a speculative deeper tail cools down depth 3..7 for depth_probe_every rounds.
+    markTrimmed(w, 3, 7);
+    for (0..r.k.depth_probe_every - 1) |_| {
+        try r.observeDepth(w, 3, 3);
+        try std.testing.expectApproxEqAbs(prior[3], try tailRate(&r, w, 3), 1e-12);
+    }
+    try r.observeDepth(w, 3, 3);
+    const updated = 1.0 - (1.0 - (try r.rates(w))[2]) * (1.0 - prior[3]) / (1.0 - prior[2]);
+    try std.testing.expectApproxEqAbs(updated, try tailRate(&r, w, 3), 1e-12);
 }
