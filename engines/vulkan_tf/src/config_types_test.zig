@@ -37,6 +37,12 @@ const rows = [_]Row{
     .{ .model_type = "lfm2_moe", .arch = .qwen2_dense },
     .{ .model_type = "qwen3_5", .arch = .qwen35_hybrid },
     .{ .model_type = "qwen3_5_text", .arch = .qwen35_hybrid },
+    .{ .model_type = "qwen3_5_vl", .arch = .qwen35_hybrid },
+    .{ .model_type = "qwen3_5_vl_text", .arch = .qwen35_hybrid },
+    .{ .model_type = "qwen3_vl", .arch = .qwen35_hybrid },
+    .{ .model_type = "qwen3_vl_text", .arch = .qwen35_hybrid },
+    .{ .model_type = "qwen3_vl_moe", .arch = .qwen35_hybrid },
+    .{ .model_type = "qwen3_vl_moe_text", .arch = .qwen35_hybrid },
     .{ .model_type = "qwen3_5_moe", .arch = .qwen35_hybrid },
     .{ .model_type = "qwen3_5_moe_text", .arch = .qwen35_hybrid },
     .{ .model_type = "qwen3_next", .arch = .qwen35_hybrid },
@@ -71,4 +77,11 @@ test "config parses every model_type it recognised to the same architecture, at 
 test "config refuses an unknown model_type under text_config as at the root" {
     try std.testing.expectError(error.UnsupportedModelType, parsed("qwen4_moe", false));
     try std.testing.expectError(error.UnsupportedModelType, parsed("qwen4_moe", true));
+}
+
+test "config refuses unknown types containing a familiar family name" {
+    for ([_][]const u8{ "unknown_qwen3_5", "qwen3_5_future", "qwen3_vl_future" }) |kind| {
+        try std.testing.expectError(error.UnsupportedModelType, parsed(kind, false));
+        try std.testing.expectError(error.UnsupportedModelType, parsed(kind, true));
+    }
 }
