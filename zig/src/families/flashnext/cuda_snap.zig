@@ -163,6 +163,11 @@ pub fn prepare(gpa: std.mem.Allocator, driver: *const cuda.Driver, at: usize, hi
     return allocate(gpa, driver, bytes(at, head, heads), at, history, head, heads);
 }
 
+/// An empty whole-layer state for `at` tokens (a disk image's, which its scatter fills), placed as `on_host` says.
+pub fn blank(gpa: std.mem.Allocator, driver: *const cuda.Driver, at: usize, head: bool) !*Snap {
+    return allocate(gpa, driver, bytes(at, head, .full), at, .{ 0, 0 }, head, .full);
+}
+
 /// After the pass ran past `snap.at`: the attention caches' first rows (and the head's) into `snap`, queued.
 pub fn finish(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *Snap) !void {
     if (seq.fed < snap.at) return error.NotAtMark;
