@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(studio): remove the redundant Reading preview landmark (#6461). Thanks to @garvrao80.
+
 - Execution witness: GLM-5.3-Flash on CUDA attests at 2, 4 or 8 ranks on one host with EXL3 4-bit experts and no drafting (`glm5_3-flash/cuda/tpN/exl3-4bpw/text`); a loaded MTP head or drafter reads `feature_excluded`, and `--tp` above 1 is no longer excluded for every engine (#6463, refs #5177).
 
 - Flash Next on Metal: faster SSD-backed experts; `TF_FN_SSD_FORECAST=0` turns off next-layer expert prediction and its speculative reads (#5879, thanks @jamesadcock).
