@@ -152,6 +152,8 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-memory-pressure-status-host", "Prompt-cache memory-pressure fields in /memory without devices").dependOn(&memory_pressure.step);
     const images = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "image sequence", "image progress:", "images_generations_test." } }));
     b.step("test-images-host", "Image route counts, seeds, step streams, previews and cancellation without devices").dependOn(&images.step);
+    const videos = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"videos_generations_test."} }));
+    b.step("test-videos-host", "Async video jobs: lifecycle, queue, cancellation, TTL, eviction and ownership").dependOn(&videos.step);
     testImports(b, parser, b.graph.host, .debug);
     testImports(b, server, b.graph.host, .debug);
     b.step("test-token-stream-host", "Native token streams, semantic anchors and cancellation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"token stream:"} })).step);

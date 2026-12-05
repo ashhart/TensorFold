@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- server: a bounded async `/v1/videos` job store and its HTTP lifecycle: caller-owned jobs, queue and retained-byte limits, TTL expiry, cooperative cancellation and named refusals, with the SSE stream, codecs and pipeline registry left for later slices (#6256).
+
 - Disk prompt cache: check the disk floor and the size of a new state before eviction. `--spill-max-age` applies to the current build's store, and `--spill-gib` alone enables `/v1/imprint` to explicitly forget the running build's saved states (#6226).
 
 - Qwen4 on Metal: each prefill window stages its PLE n-gram rows in one upload instead of one per row, cutting CPU work in long prompts; output bytes unchanged (#6484).
