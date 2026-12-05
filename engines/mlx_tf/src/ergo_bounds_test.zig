@@ -28,6 +28,8 @@ test "Ergo router bounds: the published config and the array sizes load, one pas
 test "TFP5 header: range checks refuse fields whose sums wrap u64" {
     var buf: [4 * tfq5.page_size]u8 = @splat(0);
     const good = std.mem.zeroInit(tfq5.Tfp5Header, .{
+        .magic = tfq5.magic_tfp5,
+        .version = tfq5.format_version,
         .off_meta = @sizeOf(tfq5.Tfp5Header),
         .off_scales = tfq5.page_size,
         .off_su_sv = tfq5.page_size,
