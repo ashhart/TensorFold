@@ -58,7 +58,7 @@ pub const Options = struct {
 /// The drafter's work behind a window: `queue` right after its command buffers, `drain` before the target writes.
 pub const Behind = struct {
     ctx: *anyopaque,
-    queue: *const fn (ctx: *anyopaque, group: []const iface.Segment, logits: mtl.Buffer, off: usize, taps: mtl.Buffer) void,
+    queue: *const fn (ctx: *anyopaque, group: []const iface.Segment, logits: mtl.Buffer, off: usize, taps: []const mtl.Buffer) void,
     drain: *const fn (ctx: *anyopaque) anyerror!void,
 };
 /// What the target did, for the tests and the logs; `most_between`: the most launches between two of a prompt's pieces.
