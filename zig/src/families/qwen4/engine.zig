@@ -68,7 +68,9 @@ pub fn Engine(comptime G: type) type {
             if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             const placement = try Placed.measureFor(a, &e.reader, &e.c, o.embedding_residency, p);
             const bytes = placement.device;
-            const expert_bytes = packed_expert_bytes orelse try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            // EXLR8 routed experts come only through the core interface, after every other tensor is admitted.
+            const exlr8 = packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
+            const expert_bytes = packed_expert_bytes orelse if (exlr8) (try @import("exlr8_experts.zig").open(a, io, dir, null, &e.c, p)).bytes else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = o;
             placed_options.embedding = placement.embedding;
