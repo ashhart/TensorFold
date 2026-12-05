@@ -102,6 +102,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .rope_f32_kcache = &shaders.rope_f32_kcache,
         .sdpa_rows_f32q = &shaders.sdpa_rows_f32q,
         .gate_f32 = &shaders.gate_f32,
+        .prefill = .{ .scores = &shaders.prefill_scores, .softmax = &shaders.prefill_softmax, .values = &shaders.prefill_values },
     }, &ops);
     defer attn.deinit();
 

@@ -209,6 +209,9 @@
       - Passthrough tail: copy `in[in_base + d]` -> `out[out_base + d]` bit-exact when BF16->BF16 or F32->F32, and RNE `f32_to_bf16` when F32->BF16 (`rope_f32_kcache`).
 
 ### 3.3 `sdpa_decode_native.comp`
+- BF16 chunks of 2..64 rows may use `sdpa_prefill_tile.comp`: shared scores, in-place exponentials plus stats, then shared V.
+- The tile keeps the fused 256-lane softmax tree and 16-key output partials, including the scalar tail and finite single-key transport.
+- FP32 queries always retain the fused shared/global routes; future keys never participate in an earlier row's products.
 - `GLOBAL_SCORES` variants extend admission to 8192 using an explicit coherent F32 workspace at binding 4.
 - Workspace regions are disjoint `(row * 8 + head) * total_keys` spans; both write/read transitions fence buffer memory.
 - Shared variants retain the 7168-key cap; both variants keep main's unnormalized exponentials, 16-key partials and final division.

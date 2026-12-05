@@ -99,7 +99,7 @@ pub const Core = struct {
         const queries = try c.scratch.alloc(act, q.elements);
         try vk.orExit(c.acc.attn.ropeQueries(c.cmds, queries, qn, rows, c.timeout_ns));
         const y = try c.scratch.alloc(act, q.elements);
-        const scores: ?View = if (base + rows > vk.attention.shared_visible_keys)
+        const scores: ?View = if (base + rows > vk.attention.shared_visible_keys and !c.acc.attn.usesPrefill(queries.kind, rows))
             try c.scratch.alloc(.f32, try vk.attention.score_storage.words(rows, base + rows))
         else
             null;
