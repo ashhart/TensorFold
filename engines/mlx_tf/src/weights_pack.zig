@@ -119,7 +119,7 @@ pub fn affineByteSize(n: usize, k: usize, spec: AffineSpec) usize {
     return align64(codes_bytes) + align64(sb_bytes) * 2;
 }
 
-pub fn copyRawAsBf16(dst_ptr: [*]u8, t: st.Tensor) void {
+pub fn copyRawAsBf16(dst_ptr: [*]u8, t: st.Tensor) !void {
     if (t.dtype == .bf16) {
         @memcpy(dst_ptr[0..t.bytes.len], t.bytes);
         return;
@@ -136,7 +136,7 @@ pub fn copyRawAsBf16(dst_ptr: [*]u8, t: st.Tensor) void {
         const src = t.asSlice(f32);
         for (0..n) |i| dst[i] = f32ToBf16(src[i]);
     } else {
-        @panic("Unsupported raw tensor dtype for BF16 linear");
+        return error.InvalidCheckpoint;
     }
 }
 
@@ -219,18 +219,24 @@ pub fn packAffineConcat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_
     };
 }
 
-pub fn packBf16Concat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize) Bf16Matrix {
+pub fn qk4MoeDimsOk(moe_inter: usize, hidden: usize) bool {
+    return moe_inter >= qk_gs and hidden >= qk_gs and
+        moe_inter % qk_nt == 0 and moe_inter % qk_gs == 0 and
+        hidden % qk_nt == 0 and hidden % qk_gs == 0;
+}
+
+pub fn packBf16Concat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize) !Bf16Matrix {
     const start = off.*;
     var cur = start;
     for (srcs) |rq| {
-        copyRawAsBf16(buf.ptr + cur, rq.w.?);
+        try copyRawAsBf16(buf.ptr + cur, rq.w.?);
         cur += rq.n * k * 2;
     }
     off.* = start + align64(total_n * k * 2);
     return .{ .ref = buf.view(start), .n = @intCast(total_n), .k = @intCast(k) };
 }
 
-pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) LinearWeight {
+pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) !LinearWeight {
     // Fast zero-copy TFQ5 / TFQ3 single or pair-fused dispatch!
     if (srcs.len == 1 and srcs[0].tfq5 != null) {
         return .{ .tfq5 = srcs[0].tfq5.? };
@@ -264,7 +270,7 @@ pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, tot
 
     if (all_qk4) return .{ .qk4 = packInto(buf_opt.?, off, srcs, total_n, k) };
     if (all_affine and common_aff != null) return .{ .affine = packAffineConcat(buf_opt.?, off, srcs, total_n, k, common_aff.?) };
-    if (all_bf16) return .{ .bf16 = packBf16Concat(buf_opt.?, off, srcs, total_n, k) };
+    if (all_bf16) return .{ .bf16 = try packBf16Concat(buf_opt.?, off, srcs, total_n, k) };
 
     var cat = ConcatLinear{ .count = 0, .n = @intCast(total_n), .k = @intCast(k) };
     var col_off: u32 = 0;
@@ -289,7 +295,7 @@ pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, tot
         } else if (affineSpecOf(rq, k)) |as| {
             cat.parts[cat.count] = .{ .affine = packAffineConcat(buf_opt.?, off, &.{rq}, rq.n, k, as) };
         } else {
-            cat.parts[cat.count] = .{ .bf16 = packBf16Concat(buf_opt.?, off, &.{rq}, rq.n, k) };
+            cat.parts[cat.count] = .{ .bf16 = try packBf16Concat(buf_opt.?, off, &.{rq}, rq.n, k) };
         }
         cat.count += 1;
         col_off += @intCast(rq.n);

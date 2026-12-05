@@ -101,6 +101,9 @@ const Fake = struct {
         pub fn failure(c: CommandBuffer) ?[*:0]const u8 {
             return if (bad[c.index]) "planted" else null;
         }
+        pub fn gpuSeconds(c: CommandBuffer) f64 {
+            return if (done[c.index]) 0.25 * @as(f64, @floatFromInt(c.index + 1)) else -1;
+        }
     };
     pub const ComputeEncoder = struct {
         pub fn end(_: ComputeEncoder) void {
@@ -213,4 +216,23 @@ test "Metal session: allocation failure before commit retains the active buffer 
     try T.expectEqual(@as(usize, 0), Fake.refs[0]);
     try T.expectEqual(@as(usize, 0), Fake.pools);
     try s.deinit();
+}
+test "Metal session: a diagnostic cut commits and waits for the open buffer, then reopens one" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    try T.expectError(error.MetalCommandMissing, s.cut());
+    try s.begin();
+    _ = try s.encoder();
+    try T.expectEqual(@as(f64, 0.25), try s.cut());
+    try T.expectEqualSlices(Fake.Event, &.{ .compute, .end_compute, .commit }, Fake.events[0..Fake.used]);
+    try T.expectEqual(@as(usize, 1), Fake.waits);
+    try T.expectEqual(@as(usize, 0), Fake.refs[0]);
+    try T.expectEqual(@as(usize, 0), s.pending.items.len);
+    try T.expect(s.encoding == null);
+    try T.expectEqual(@as(usize, 1), s.active.?.index);
+    try T.expectEqual(@as(usize, 1), Fake.pools);
+    try s.submit();
+    try s.deinit();
+    try T.expectEqual(@as(usize, 0), Fake.refs[1]);
+    try T.expectEqual(@as(usize, 0), Fake.pools);
 }
