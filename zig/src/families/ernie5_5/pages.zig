@@ -3,6 +3,9 @@ const std = @import("std");
 const cuda = @import("cuda");
 const kv = @import("core").kv_pool;
 const window = @import("window.zig");
+const Config = @import("config.zig").Config;
+const plan = @import("plan.zig");
+const state = @import("state.zig");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 
@@ -67,3 +70,28 @@ const Upload = struct {
         try b.upload(0, std.mem.sliceAsBytes(ids[from..]));
     }
 };
+
+/// A stream's memory as a pool admits it: HCA rings and rows, index keys and table fixed; DSA latent rows on pages.
+pub fn layout(c: *const Config, p: *const plan.Plan, store: state.Store) kv.Layout {
+    const hd: u64 = c.hca.head_dim;
+    const dsa: u64 = p.count(.dsa);
+    const hca = p.count(.hca) * (store.rows() * hd * 2 + store.stRing() * 2 * hd * 4);
+    const keys = dsa * store.positions * @as(u64, c.index.dim) * 2;
+    const row: u64 = (@as(u64, c.mla.kv_lora) + c.mla.rope) * 2;
+    return .{ .fixed_bytes = hca + keys + Paging.pages(store.positions) * 4, .token_bytes = dsa * row, .page_tokens = Paging.rows, .snap_bytes = 0, .full_layers = @intCast(dsa) };
+}
+
+test "the release's layout: 6,912 bytes a token on pages (six DSA layers' latent rows), the rest fixed" {
+    const t = std.testing;
+    var problem: @import("config.zig").Problem = .{};
+    const c = try @import("config.zig").parse(t.allocator, @import("config_edit.zig").release_json, &problem);
+    const pl = plan.build(&c);
+    try t.expectEqual(@as(u32, 37), pl.count(.hca));
+    try t.expectEqual(@as(u32, 6), pl.count(.dsa));
+    const l = layout(&c, &pl, .{ .positions = 4096, .chunk = 256 });
+    try t.expectEqual(@as(u64, 6912), l.token_bytes);
+    try t.expectEqual(@as(u32, 512), l.page_tokens);
+    try t.expectEqual(@as(u64, 6 * Paging.rows * 1152), l.pageBytes()); // Paging.init's page: every DSA layer's part
+    // 37 HCA x (415 rows x 1 KiB + 384 compressor rows x 4 KiB), 6 x 4,096 index keys x 256 B, 8 table entries
+    try t.expectEqual(@as(u64, 37 * (415 * 1024 + 384 * 4096) + 6 * 4096 * 256 + 8 * 4), l.fixed_bytes);
+}
