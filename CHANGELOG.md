@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fix(mlx_tf): refuse mis-shaped request bodies instead of panicking (#6510). Thanks to @joshuaswarren.
+
 - Update Inkling 2 Small test fixtures to revision 885d78bf with log_scaling_n_floor 8192 (#6215).
 
 - XPU Qwen3.8-27B: `/v1/completions` prompts now keep their last 64-row start in the prompt cache, as chat turns and the CUDA and HIP stores already do, so a repeated or extended completion resumes instead of prefilling from token 0, with the same tokens as a fresh pass (#6211).
