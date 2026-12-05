@@ -47,6 +47,7 @@ pub fn add(s: *Set) !void {
     try s.raw("flashnext", "tp-host-sync", @import("../src/families/flashnext/tp_source.zig").host_source);
     const gx_indexed = try @import("../src/families/flashnext/experts4.zig").indexedGrouped(s.a, ks.flashnext_gx);
     try s.raw("flashnext", "gx", ks.flashnext_gx);
+    try s.raw("flashnext", "ane", ks.flashnext_ane);
     try s.rawFrom("flashnext", "gx-indexed", &.{ks.flashnext_gx}, gx_indexed);
     try s.rawFrom("flashnext", "gx-mb2", &.{ ks.flashnext_gx, ks.flashnext_gx_mb2 }, try @import("../src/families/flashnext/gx_mb2.zig").text(s.a, ks.flashnext_gx, false));
     try s.rawFrom("flashnext", "gx-indexed-mb2", &.{ ks.flashnext_gx, ks.flashnext_gx_mb2 }, try @import("../src/families/flashnext/gx_mb2.zig").text(s.a, gx_indexed, true));
