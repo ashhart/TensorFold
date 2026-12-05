@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const lanes = @import("lanes");
 const model = @import("model.zig");
+const snap = @import("snap.zig");
 
 const be = lanes.backend;
 const Stream = lanes.Stream;
@@ -119,11 +120,10 @@ pub const Ernie = struct {
         return h;
     }
 
-    /// A stream's lane, its state and its rule, before any prompt row: a kept state is prefilled again from 0.
+    /// A stream's lane, its state and its rule, before any prompt row: from a kept state when it restores.
     fn opening(x: *Ernie, s: *Stream) !*Lane {
         if (x.lanes.contains(s)) return error.StreamOpen;
         if (x.lanes.count() >= x.max_streams) return error.NoFreeSlot;
-        if (s.reuse.saved != null) s.reuse_failed = true; // no snapshots
         s.cached = 0;
         // its prompt and reply: on a pool, those positions' pages (LaneMemory when they are not free yet)
         var l: Lane = .{ .st = try x.m.openFor(s.prompt_len + s.max_new), .last = undefined };
@@ -133,7 +133,31 @@ pub const Ernie = struct {
         if (cuda.sample.ruleFor(s.sampling)) |r| l.rule = try DeviceBuffer.fromHost(x.m.d, std.mem.asBytes(&r));
         errdefer if (l.rule) |*r| r.free();
         try x.lanes.put(x.gpa, s, l);
-        return x.lanes.getPtr(s).?;
+        const lp = x.lanes.getPtr(s).?;
+        if (s.reuse.saved) |p| x.restoreKept(s, lp, @ptrCast(@alignCast(p)));
+        s.fill_at.store(@intCast(lp.fill.?), .monotonic);
+        return lp;
+    }
+
+    /// The prompt's first `k.at` rows from a kept state (a prefix short of the whole prompt), else from 0.
+    fn restoreKept(x: *Ernie, s: *Stream, l: *Lane, k: *const snap.Saved) void {
+        if (k.at != s.reuse.at or k.at >= s.prompt().len) {
+            s.reuse_failed = true;
+            return;
+        }
+        snap.restore(x.gpa, x.m, &l.st, k) catch |e| {
+            s.reuse_failed = true;
+            s.reuse_error = e;
+            return;
+        };
+        l.fill = k.at;
+        s.cached = @intCast(k.at);
+    }
+
+    /// The stream's first `at` positions on the host, for a later prompt that starts with them (snap.drop frees).
+    pub fn save(x: *Ernie, s: *Stream, at: usize) !*snap.Saved {
+        const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
+        return snap.save(x.gpa, x.m, &l.st, at);
     }
 
     /// The prompt's next rows, `max_rows` at most (0: the model's chunk); true once its last row is in.
@@ -144,9 +168,17 @@ pub const Ernie = struct {
             s.keepInterruptedPrefill(@intCast(at));
             return error.Cancelled;
         }
-        const end = @min(p.len, at + (if (max_rows == 0) x.m.rows else max_rows));
+        var end = @min(p.len, at + (if (max_rows == 0) x.m.rows else max_rows));
+        for (s.reuse.marks) |mk| if (mk > at and mk < end) {
+            end = mk; // the pass cuts a chunk at each mark
+            break;
+        };
         try x.m.feed(&l.st, p[at..end]);
         s.fill_at.store(@intCast(end), .monotonic);
+        if (s.reuse.hook) |hk| if (std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(end)) != null) {
+            try x.m.s.synchronize();
+            hk.at(hk.ptr, s, @intCast(end));
+        };
         if (end < p.len) {
             l.fill = end;
             return false;
