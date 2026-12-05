@@ -59,7 +59,6 @@ fn layer(ctx_any: *anyopaque, thread: usize, layer_index: usize) !ane.Program {
     const w1 = weights.values(0, 2 * cols * h);
     const L = &ctx.model.layers[layer_index];
     const sw = @import("tfq3_dispatch.zig").sharedWidths(L.xw);
-    if (layer_index == 0) std.log.info("share build probe: sw {d}/{d} w {d}+{d} s {d}+{d} b {d}+{d}", .{ sw[0], sw[1], L.ex[6].b.length(), L.ex[6].off, L.ex[7].b.length(), L.ex[7].off, L.ex[8].b.length(), L.ex[8].off });
     try dequant(L.ex[6..9], cols, h, sw[0], sw[1], w1[0 .. cols * h]);
     try dequant(L.ex[9..12], cols, h, sw[0], sw[1], w1[cols * h ..]);
     return ane.Program.init(mil, weights.bytes);
