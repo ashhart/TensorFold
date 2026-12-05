@@ -116,22 +116,9 @@ pub const Methods = struct {
             if (es_opt != null and eb_opt != null) {
                 const es = es_opt.?;
                 const eb = eb_opt.?;
-                if (es.rank == 0) return error.InvalidCheckpoint;
-                const e_groups = es.shape[es.rank - 1];
-                if (e_groups == 0 or e_groups > c.hidden_size) return error.InvalidCheckpoint;
-                if (c.hidden_size / e_groups > std.math.maxInt(u16)) return error.InvalidCheckpoint;
-                const e_gs: u16 = @intCast(c.hidden_size / e_groups);
-                if (ew.bytes.len % (c.vocab_size * 4) != 0) return error.InvalidCheckpoint;
-                const e_words = ew.bytes.len / (c.vocab_size * 4);
-                if ((e_words * 32) % c.hidden_size != 0) return error.InvalidCheckpoint;
-                const e_bits_raw = (e_words * 32) / c.hidden_size;
-                if (e_bits_raw == 0 or e_bits_raw > 31) return error.InvalidCheckpoint;
-                // the weight bytes must exactly cover the declared
-                // vocab x hidden tensor at the derived width: rejects both a
-                // truncated tensor and a padded one with a plausible multiple
-                const e_exact = std.math.divTrunc(usize, std.math.mul(usize, std.math.mul(usize, c.vocab_size, c.hidden_size), e_bits_raw) catch return error.InvalidCheckpoint, 8) catch return error.InvalidCheckpoint;
-                if (ew.bytes.len != e_exact) return error.InvalidCheckpoint;
-                const e_bits: u8 = @intCast(e_bits_raw);
+                const e_p = try st.checkPackedEmbed(ew, es, eb, c.vocab_size, c.hidden_size, if (c.has_quant_config) c.bits else null, if (c.has_quant_config) c.group_size else null);
+                const e_bits = e_p.bits;
+                const e_gs = e_p.group_size;
                 const e_sbd = SbDType.fromSt(es.dtype);
                 const total = align64(ew.bytes.len) + align64(es.bytes.len) + align64(eb.bytes.len);
                 const buf = try allocTracked(&w, ctx, total);
