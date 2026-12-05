@@ -118,6 +118,21 @@ pub const TpComm = struct {
         }
     }
 
+    /// Rendezvous the in-order device lists around reads of peer-owned storage.
+    pub fn peerBarrier(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H) !void {
+        if (c.tp == 1) return;
+        if (c.step == MAX_PIPE_STEPS) try c.syncAll(gpus, lists);
+        var ready: [MAX_TP]ze.H = undefined;
+        for (gpus, lists, 0..) |*gpu, list, rank| {
+            ready[rank] = c.readyEv(c.step, rank);
+            try ze.check(gpu.api.zeCommandListAppendSignalEvent(list, ready[rank]));
+        }
+        c.step += 1;
+        for (gpus, lists) |*gpu, list| {
+            try ze.check(gpu.api.zeCommandListAppendWaitOnEvents(list, @intCast(c.tp), &ready));
+        }
+    }
+
     /// Queues an async cross-GPU FP16 AllReduce from `src_opt` (or `currentSendBuf(r)` if null) into `dst[r]`.
     pub fn allReduceF16(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H, src_opt: ?[]const *anyopaque, dst: []const *anyopaque, count_f16: usize) !void {
         if (c.tp == 1) {

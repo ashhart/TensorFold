@@ -19,7 +19,7 @@ const Spec = struct {
     pub const plain_cache_rules: api.prompt_cache.Rules = .{ .chunk = 1, .chunk_starts = false, .min_prompt = 256, .tail = true };
 
     pub fn plainSequences(e: *const Engine) bool {
-        return e.r.shp.model.fp8;
+        return e.r.shp.model.qwen4();
     }
 
     pub fn promptRows(e: *const Engine) u32 {
@@ -195,7 +195,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         gpa,
         "Intel GPU engine: {s} (tp={d}, {d:.2} GiB/GPU, {d:.1} GiB PLE in host RAM, context {d}{s}; {d} stream(s))",
         .{
-            if (engine.r.shp.model.fp8) "Qwen4-35B-A3B FP8 W8A16" else "Qwen3.8 Flash Next",
+            engine.r.shp.model.name(),
             tp,
             @as(f64, @floatFromInt(engine.allocatedBytesPerRank())) / (1 << 30),
             @as(f64, @floatFromInt(engine.r.ngram.total_bytes)) / (1 << 30),

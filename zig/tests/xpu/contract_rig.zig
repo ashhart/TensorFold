@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP collectives, gate 5's controls, or gates 1 to 4's.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8 };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext_ultra, tfq6 };
 
 fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -22,6 +22,8 @@ fn blob(i: Image) []const u8 {
         .controls => &images.controls,
         .gate => &images.gate_controls,
         .flashnext_fp8 => &images.flashnext_fp8,
+        .flashnext_ultra => &images.flashnext_ultra,
+        .tfq6 => &images.tfq6,
     };
 }
 
@@ -39,6 +41,8 @@ pub const Dev = struct {
     controls_err: ?anyerror = null,
     gate: xpu.Module,
     flashnext_fp8: xpu.Module,
+    flashnext_ultra: xpu.Module,
+    tfq6: xpu.Module,
 
     /// Opens the card `ordinal` names, else the first Arc card, and loads every image; `self` stays where it is.
     pub fn init(self: *Dev, ordinal: ?u32) !void {
@@ -56,10 +60,14 @@ pub const Dev = struct {
         };
         self.gate = try xpu.Module.loadNative(&self.ctx, blob(.gate));
         self.flashnext_fp8 = try xpu.Module.loadNative(&self.ctx, blob(.flashnext_fp8));
+        self.flashnext_ultra = try xpu.Module.loadNative(&self.ctx, blob(.flashnext_ultra));
+        self.tfq6 = try xpu.Module.loadNative(&self.ctx, blob(.tfq6));
     }
 
     pub fn deinit(self: *Dev) void {
         self.flashnext_fp8.unload();
+        self.flashnext_ultra.unload();
+        self.tfq6.unload();
         self.gate.unload();
         if (self.controls) |*m| m.unload();
         self.tp.unload();
@@ -82,6 +90,8 @@ pub const Dev = struct {
             .controls => if (self.controls) |*m| m else error.ControlsNotBuilt,
             .gate => &self.gate,
             .flashnext_fp8 => &self.flashnext_fp8,
+            .flashnext_ultra => &self.flashnext_ultra,
+            .tfq6 => &self.tfq6,
         };
     }
 

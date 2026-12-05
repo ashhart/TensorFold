@@ -15,6 +15,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const dpas = b.option(bool, "xpu-dpas", "The device has DPAS (XMX); off: plain fallbacks (default off for Gen12LP: tgllp, rkl, adl-*, dg1)") orelse hasDpas(device);
     const ngen_include = b.option([]const u8, "ngen-include", "nGEN header directory (oneDNN)") orelse "ngen";
     const local_fp8 = b.option(bool, "xpu-qwen4-fp8-experimental", "Build the local Qwen4 FP8 XPU prototype") orelse false;
+    const include_ultra = b.option(bool, "xpu-qwen4-tfq-experimental", "Build the local Qwen4 TFQ Ultra XPU prototype") orelse false;
     const files = b.addWriteFiles();
     const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread";
     // the Gemma 4 prompt-rows attention: 128 registers a thread, twice the resident threads to hide latency
@@ -42,7 +43,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         c.addArgs(&.{ "-device", device, "-options", b.fmt("{s}{s} -I zig/kernels/xpu/qwen27", .{ if (std.mem.startsWith(u8, k[0], "rows_") or std.mem.startsWith(u8, k[0], "flashnext")) opts_rows else opts, k[2] }), "-output_no_suffix", "-output", k[0], "-out_dir" });
         c.setCwd(b.path("."));
         c.addFileInput(b.path("zig/kernels/xpu/gemma4/attn_rows_g4.cl"));
-        for ([_][]const u8{ "flashnext.cl", "fn_dpas.cl", "fn_mixers.cl", "fn_moe_head.cl" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/flashnext/{s}", .{part})));
+        for ([_][]const u8{ "flashnext.cl", "fn_dpas.cl", "fn_mixers.cl", "fn_qsa.cl", "fn_moe_head.cl" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/flashnext/{s}", .{part})));
         for ([_][]const u8{ "glue.cl", "glue_attn.cl", "glue_quant.cl", "shape.h" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/qwen27/{s}", .{part})));
         const dir = c.addOutputDirectoryArg(b.fmt("ocloc-{s}", .{k[0]}));
         _ = files.addCopyFile(dir.path(b, b.fmt("{s}.bin", .{k[0]})), b.fmt("{s}.bin", .{k[0]}));
@@ -107,6 +108,12 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         \\pub const ngen_geglu align(8) = @embedFile("ngen_geglu.zebin").*; // gate_up with the GeGLU epilogue
         \\
     ) });
+    const packed_image = xpu_contract.tfq6Image(b, ocloc, device);
+    if (include_ultra) {
+        _ = files.addCopyFile(packed_image, "tfq6.bin");
+        _ = files.addCopyFile(xpu_contract.qwen4Image(b, ocloc, device, true), "flashnext_ultra.bin");
+    }
+    const ultra_image = if (include_ultra) "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;\npub const flashnext_ultra align(8) = @embedFile(\"flashnext_ultra.bin\").*;" else "pub const tfq6 = [_]u8{};";
     const fp8_image = if (local_fp8)
         "pub const flashnext_fp8 align(8) = @embedFile(\"flashnext_fp8.bin\").*;"
     else
@@ -116,11 +123,27 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         \\{s}
         \\pub const tp align(8) = @embedFile("tp.bin").*;
         \\
-    , .{fp8_image})) });
+    , .{b.fmt("{s}\n{s}", .{ fp8_image, ultra_image })})) });
     const ze_mod = zeModule(b, target, optimize);
     const tp_mod = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/tp.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const device_id_mod = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/device_id.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "ze", .module = ze_mod }} });
     tp_mod.addImport("ze", ze_mod);
+    {
+        const imgs = b.addWriteFiles();
+        _ = imgs.addCopyFile(packed_image, "tfq6.bin");
+        const image = b.createModule(.{ .root_source_file = imgs.add("image.zig", "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;") });
+        for ([_]struct { source: []const u8, name: []const u8, step: []const u8, description: []const u8 }{
+            .{ .source = "zig/xpu_tfq6_check.zig", .name = "tf-xpu-tfq6-check", .step = "xpu-tfq6-check", .description = "Check published TFQ6 expert tiles on a Level Zero device" },
+            .{ .source = "zig/xpu_tfq6_projection_check.zig", .name = "tf-xpu-tfq6-project", .step = "xpu-tfq6-project", .description = "Check complete TFQ6 expert projections from BF16 activations on a Level Zero device" },
+        }) |target_check| {
+            const check = b.createModule(.{ .root_source_file = b.path(target_check.source), .target = target, .optimize = optimize, .link_libc = true });
+            check.addImport("ze", ze_mod);
+            check.addImport("device_id", device_id_mod);
+            check.addImport("image", image);
+            const exe = b.addExecutable(.{ .name = target_check.name, .root_module = check });
+            b.step(target_check.step, target_check.description).dependOn(&b.addInstallArtifact(exe, .{}).step);
+        }
+    }
     // one `core` for these trees: the Gemma 4 config, the safetensors readers, Nemotron, the CLI and server
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
     core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));

@@ -76,6 +76,7 @@ pub const ColumnProjection = struct {
 };
 
 pub const LayerW = struct {
+    tfq: ?@import("xpu_tfqultra.zig").Weights = null,
     linear: bool,
     with_ple: bool,
     attn_hc: HcW,
@@ -138,7 +139,7 @@ fn holdTriple(store: *Store, buf: []u8, prefix: []const u8) !struct { w: Tensor,
 pub const PackJob = weights.PackJob;
 
 fn uploadFull(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, k: usize) !Projection {
-    if (d.model.fp8) return weights.dense(gpa, d, try weights.rows(store, prefix, n, k), n, k);
+    if (d.model.qwen4()) return weights.dense(gpa, d, try weights.rows(store, prefix, n, k), n, k);
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, prefix);
     if (!t.w.is(.u32, &.{ n, k / 8 }) or !t.s.is(.bf16, &.{ n, k / 32 }) or !t.b.is(.bf16, &.{ n, k / 32 })) return error.UnexpectedTensor;
@@ -147,7 +148,7 @@ fn uploadFull(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *S
 
 fn uploadRowSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, full_n: usize, k: usize, from: usize, len: usize) !Projection {
     if (from > full_n or len > full_n - from) return error.UnexpectedTensor;
-    if (d.model.fp8) {
+    if (d.model.qwen4()) {
         const data = try weights.rows(store, prefix, full_n, k);
         return weights.dense(gpa, d, data[from * k * 2 ..][0 .. len * k * 2], len, k);
     }
@@ -161,7 +162,7 @@ fn uploadRowSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store
 
 fn uploadColSlice(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, full_k: usize, col_from: usize, col_len: usize) !Projection {
     if (col_from % 32 != 0 or col_len % 32 != 0 or col_from + col_len > full_k) return error.UnexpectedTensor;
-    if (d.model.fp8) {
+    if (d.model.qwen4()) {
         const data = try weights.rows(store, prefix, n, full_k);
         const sliced = try gpa.alloc(u8, n * col_len * 2);
         defer gpa.free(sliced);
@@ -208,7 +209,7 @@ fn uploadStitched(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store
     for (parts) |p| for (p.spans) |sp| {
         total_n += sp.len;
     };
-    if (d.model.fp8) {
+    if (d.model.qwen4()) {
         const stitched = try gpa.alloc(u8, total_n * k * 2);
         defer gpa.free(stitched);
         var row: usize = 0;
@@ -351,6 +352,7 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         .shared_down = .{},
     };
 
+    const attention_rank = if (shp.reducesAttention()) rk else 0;
     if (linear) {
         var lp_buf: [160]u8 = undefined;
         const lp = try std.fmt.bufPrint(&lp_buf, "{s}.linear_attn", .{root});
@@ -360,12 +362,12 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         const full_v = d.model.v_heads * 128;
         const full_conv = 2 * full_qk + full_v;
         const qkv_spans = [_]Span{
-            .{ .from = rk * qk, .len = qk },
-            .{ .from = full_qk + rk * qk, .len = qk },
-            .{ .from = 2 * full_qk + rk * v, .len = v },
+            .{ .from = attention_rank * qk, .len = qk },
+            .{ .from = full_qk + attention_rank * qk, .len = qk },
+            .{ .from = 2 * full_qk + attention_rank * v, .len = v },
         };
-        const z_spans = [_]Span{.{ .from = rk * v, .len = v }};
-        const ba_spans = [_]Span{.{ .from = rk * shp.nv, .len = shp.nv }};
+        const z_spans = [_]Span{.{ .from = attention_rank * v, .len = v }};
+        const ba_spans = [_]Span{.{ .from = attention_rank * shp.nv, .len = shp.nv }};
         lw.proj = try uploadStitched(gpa, pool, d, store, lp, d.model.hidden, &.{
             .{ .suffix = ".in_proj_qkv", .full_n = full_conv, .spans = &qkv_spans },
             .{ .suffix = ".in_proj_z", .full_n = full_v, .spans = &z_spans },
@@ -373,7 +375,7 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
             .{ .suffix = ".in_proj_a", .full_n = d.model.v_heads, .spans = &ba_spans },
         });
         const out_key = try std.fmt.bufPrint(&pbuf, "{s}.out_proj", .{lp});
-        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, full_v, rk, shp.gdn_vdim, shp.pairedPartials());
+        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, full_v, attention_rank, shp.gdn_vdim, shp.pairedPartials());
 
         const conv_t = try store.hold(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{lp}));
         if (conv_t.dtype != .bf16 or conv_t.dim(0) != full_conv or conv_t.bytes.len != full_conv * gdn_taps * 2) return error.UnexpectedTensor;
@@ -392,8 +394,8 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         const dt_all = try asF32(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.dt_bias", .{lp})));
         defer gpa.free(dt_all);
         if (a_all.len != d.model.v_heads or dt_all.len != d.model.v_heads) return error.UnexpectedTensor;
-        lw.a_log = try d.upload(std.mem.sliceAsBytes(a_all[rk * shp.nv ..][0..shp.nv]));
-        lw.dt = try d.upload(std.mem.sliceAsBytes(dt_all[rk * shp.nv ..][0..shp.nv]));
+        lw.a_log = try d.upload(std.mem.sliceAsBytes(a_all[attention_rank * shp.nv ..][0..shp.nv]));
+        lw.dt = try d.upload(std.mem.sliceAsBytes(dt_all[attention_rank * shp.nv ..][0..shp.nv]));
 
         const nw_t = try store.hold(try std.fmt.bufPrint(&buf, "{s}.norm.weight", .{lp}));
         if (!nw_t.is(.bf16, &.{128})) return error.UnexpectedTensor;
@@ -403,8 +405,8 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         const ap = try std.fmt.bufPrint(&ap_buf, "{s}.self_attn", .{root});
         const q_rows = shp.nq * 512;
         const kv_rows = shp.nkv * 256;
-        const kv_idx = if (shp.tp == 1) 0 else (rk * 2) / shp.tp;
-        const q_spans = [_]Span{.{ .from = rk * q_rows, .len = q_rows }};
+        const kv_idx = if (shp.tp == 1) 0 else (attention_rank * 2) / shp.tp;
+        const q_spans = [_]Span{.{ .from = attention_rank * q_rows, .len = q_rows }};
         const kv_spans = [_]Span{.{ .from = kv_idx * 256, .len = kv_rows }};
         const idx_spans = [_]Span{.{ .from = 0, .len = 640 }};
         lw.proj = try uploadStitched(gpa, pool, d, store, ap, d.model.hidden, &.{
@@ -414,7 +416,7 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
             .{ .suffix = ".indexer.index_qk_proj", .full_n = 640, .spans = &idx_spans },
         });
         const out_key = try std.fmt.bufPrint(&pbuf, "{s}.o_proj", .{ap});
-        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, d.model.q_heads * 256, rk, shp.attn_odim, shp.pairedPartials());
+        lw.out = try uploadPartitions(gpa, pool, d, store, out_key, d.model.q_heads * 256, attention_rank, shp.attn_odim, shp.pairedPartials());
 
         const qn = try store.normScale(gpa, try store.hold(try std.fmt.bufPrint(&buf, "{s}.q_norm.weight", .{ap})));
         defer gpa.free(qn);
@@ -451,8 +453,9 @@ fn loadLayerRank(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store:
         lw.ple_cw = try d.upload(pconv.bytes);
     }
 
+    if (d.model.format == .tfq_ultra) return lw;
     const first_e = rk * shp.local_e;
-    if (d.model.fp8) {
+    if (d.model.qwen4()) {
         lw.routed_gate = try weights.experts(gpa, d, store, mlp_root, "gate_proj", d.model.expert_width, d.model.hidden, first_e, shp.local_e);
         lw.routed_up = try weights.experts(gpa, d, store, mlp_root, "up_proj", d.model.expert_width, d.model.hidden, first_e, shp.local_e);
         lw.routed_down = try weights.experts(gpa, d, store, mlp_root, "down_proj", d.model.hidden, d.model.expert_width, first_e, shp.local_e);
@@ -502,7 +505,11 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
     try store.detectNorms(model);
 
     var inv: [half]f32 = undefined;
-    for (0..half) |i| inv[i] = @floatCast(1.0 / std.math.pow(f64, 10_000_000.0, @as(f64, @floatFromInt(2 * i)) / 64.0));
+    if (model.format == .tfq_ultra) {
+        @import("core").rope_freq.inverseFrequencies(10_000_000.0, 2 * half, &inv);
+    } else {
+        for (0..half) |i| inv[i] = @floatCast(1.0 / std.math.pow(f64, 10_000_000.0, @as(f64, @floatFromInt(2 * i)) / 64.0));
+    }
 
     {
         var buf: [256]u8 = undefined;
@@ -527,11 +534,14 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
     for (0..model.layers) |l| {
         var root_buf: [96]u8 = undefined;
         const root = try std.fmt.bufPrint(&root_buf, "language_model.model.layers.{d}", .{l});
+        var packed_weights: [max_tp]@import("xpu_tfqultra.zig").Weights = undefined;
+        if (model.format == .tfq_ultra) try @import("xpu_tfqultra.zig").load(gpa, io, dir, l, devs, packed_weights[0..devs.len]);
         for (devs, 0..) |*d, rk| {
             out[rk].layers[l] = loadLayerRank(gpa, pool, d, &store, root, linearLayer(l), l == ple_layer, shp, rk) catch |err| {
-                if (model.fp8) std.log.err("Qwen4 FP8 rank {d}, layer {d}: {s}", .{ rk, l, @errorName(err) });
+                if (model.qwen4()) std.log.err("Qwen4 rank {d}, layer {d}: {s}", .{ rk, l, @errorName(err) });
                 return err;
             };
+            if (model.format == .tfq_ultra) out[rk].layers[l].tfq = packed_weights[rk];
         }
         store.release();
     }
