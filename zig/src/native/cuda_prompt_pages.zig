@@ -13,6 +13,15 @@ pub fn wanted(comptime F: type, loaded: anytype) !bool {
     return could(F, loaded) and try hooks.sharing() > 0;
 }
 
+/// TF_KV_SHARE with --learn-conversations is refused by name, as CUDA's --learn keeps no imprint; false sets `problem`.
+pub fn learnAccepts(share: bool, learn: bool, problem: *[]const u8) bool {
+    if (share) if (core.kv_prompts.learnRefusal(false, learn)) |why| {
+        problem.* = why;
+        return false;
+    };
+    return true;
+}
+
 /// Whether TF_KV_SHARE would keep the family's prompts this way: it declares the hooks and its streams are on pages.
 pub fn could(comptime F: type, loaded: anytype) bool {
     if (comptime !@hasDecl(F, "share_attach")) return false;
