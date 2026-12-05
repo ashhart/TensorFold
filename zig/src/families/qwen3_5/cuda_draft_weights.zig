@@ -8,6 +8,7 @@ const Affine4 = cuda.qlinear.Affine4;
 const DeviceBuffer = cuda.DeviceBuffer;
 const Engine = engine.Engine;
 const aligned = engine.aligned;
+const quant_cache = @import("cuda_draft_quant_cache.zig");
 
 pub const Layer = struct {
     input_norm: u64,
@@ -129,14 +130,19 @@ fn quantize(gpa: std.mem.Allocator, w: []align(1) const u16, n: usize, k: usize)
     return .{ .words = words, .scales = scales, .biases = biases };
 }
 
-/// A bf16 (n, k) tensor quantized and packed through `stage` into the drafter's arena.
-fn linear(gpa: std.mem.Allocator, e: *Engine, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, name: []const u8, n: usize, k: usize) !Affine4 {
+/// A bf16 (n, k) tensor quantized and packed through `stage`; TF_X_DRAFT_CACHE's file gives or records the tables.
+fn linear(gpa: std.mem.Allocator, e: *Engine, stage: *DeviceBuffer, w: *Weights, ck: *core.Checkpoint, qc: ?*quant_cache.Cache, name: []const u8, n: usize, k: usize) !Affine4 {
     const t = try ck.expect(name, .bf16, &.{ n, k });
-    return linearRows(gpa, e, stage, w, std.mem.bytesAsSlice(u16, t.bytes), n, k);
+    if (qc) |c| if (c.next(n, k)) |parts| return packParts(e, stage, w, parts, n, k);
+    return linearRowsCached(gpa, e, stage, w, std.mem.bytesAsSlice(u16, t.bytes), n, k, qc);
 }
 
 /// bf16 (n, k) rows quantized to affine-4 and packed through `stage` into `w`'s arena (any arena owner with alloc).
 pub fn linearRows(gpa: std.mem.Allocator, e: *Engine, stage: *DeviceBuffer, w: anytype, rows: []align(1) const u16, n: usize, k: usize) !Affine4 {
+    return linearRowsCached(gpa, e, stage, w, rows, n, k, null);
+}
+
+fn linearRowsCached(gpa: std.mem.Allocator, e: *Engine, stage: *DeviceBuffer, w: anytype, rows: []align(1) const u16, n: usize, k: usize, qc: ?*quant_cache.Cache) !Affine4 {
     if (rows.len != n * k) return error.UnexpectedTensor;
     const q = try quantize(gpa, rows, n, k);
     defer {
@@ -145,6 +151,12 @@ pub fn linearRows(gpa: std.mem.Allocator, e: *Engine, stage: *DeviceBuffer, w: a
         gpa.free(q.biases);
     }
     const parts = [_][]const u8{ std.mem.sliceAsBytes(q.words), std.mem.sliceAsBytes(q.scales), std.mem.sliceAsBytes(q.biases) };
+    if (qc) |c| c.record(n, k, parts);
+    return packParts(e, stage, w, parts, n, k);
+}
+
+/// Quantized parts (words, scales, biases) staged and packed into `w`'s arena.
+fn packParts(e: *Engine, stage: *DeviceBuffer, w: anytype, parts: [3][]const u8, n: usize, k: usize) !Affine4 {
     var raw: [3]u64 = undefined;
     var at: usize = 0;
     for (parts, &raw) |p, *r| {
@@ -179,6 +191,10 @@ const none: Affine4 = .{ .w = 0, .s = 0, .b = 0, .n = 0, .k = 0, .npad = 0 };
 pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8, s: Shape) !Weights {
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer core.checkpoint.cache.close(&ck);
+    var qkey: [32]u8 = undefined;
+    var qc = try quant_cache.open(gpa, dir, s, &qkey);
+    defer if (qc) |*c| c.deinit();
+    const qcp: ?*quant_cache.Cache = if (qc) |*c| c else null;
     var w: Weights = .{ .fc = undefined, .hidden_norm = 0, .final_norm = 0, .selector = none, .predecessor = &.{}, .successor = &.{}, .layers = &.{}, .arena = try DeviceBuffer.alloc(e.d, total(s)) };
     errdefer w.arena.free();
     try w.arena.fill8(0, null);
@@ -186,11 +202,11 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8, s: 
     defer stage.free();
     w.layers = try gpa.alloc(Layer, s.layers);
     errdefer gpa.free(w.layers);
-    w.fc = try linear(gpa, e, &stage, &w, &ck, "fc.weight", s.hidden, s.taps * s.hidden);
+    w.fc = try linear(gpa, e, &stage, &w, &ck, qcp, "fc.weight", s.hidden, s.taps * s.hidden);
     w.hidden_norm = try vector(&w, &ck, "hidden_norm.weight", &.{s.hidden});
     w.final_norm = try vector(&w, &ck, "norm.weight", &.{s.hidden});
     if (s.dflash2) {
-        w.selector = try linear(gpa, e, &stage, &w, &ck, "candidate_selector.hidden_projection.weight", s.rank, s.hidden);
+        w.selector = try linear(gpa, e, &stage, &w, &ck, qcp, "candidate_selector.hidden_projection.weight", s.rank, s.hidden);
         w.predecessor = try hostBf16(gpa, &ck, "candidate_selector.predecessor_codebook", &.{ s.vocab, s.rank });
         w.successor = try hostBf16(gpa, &ck, "candidate_selector.successor_codebook", &.{ s.vocab, s.rank });
     }
@@ -209,26 +225,27 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8, s: 
         l.* = .{
             .input_norm = try vector(&w, &ck, try nm.of("input_layernorm.weight"), &.{s.hidden}),
             .post_norm = try vector(&w, &ck, try nm.of("post_attention_layernorm.weight"), &.{s.hidden}),
-            .q = try linear(gpa, e, &stage, &w, &ck, try nm.of("self_attn.q_proj.weight"), s.q_width, s.hidden),
-            .k = try linear(gpa, e, &stage, &w, &ck, try nm.of("self_attn.k_proj.weight"), s.kv_width, s.hidden),
-            .v = try linear(gpa, e, &stage, &w, &ck, try nm.of("self_attn.v_proj.weight"), s.kv_width, s.hidden),
-            .o = try linear(gpa, e, &stage, &w, &ck, try nm.of("self_attn.o_proj.weight"), s.hidden, s.q_width),
+            .q = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("self_attn.q_proj.weight"), s.q_width, s.hidden),
+            .k = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("self_attn.k_proj.weight"), s.kv_width, s.hidden),
+            .v = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("self_attn.v_proj.weight"), s.kv_width, s.hidden),
+            .o = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("self_attn.o_proj.weight"), s.hidden, s.q_width),
             .q_norm = try vector(&w, &ck, try nm.of("self_attn.q_norm.weight"), &.{s.head_dim}),
             .k_norm = try vector(&w, &ck, try nm.of("self_attn.k_norm.weight"), &.{s.head_dim}),
-            .gate = try linear(gpa, e, &stage, &w, &ck, try nm.of("mlp.gate_proj.weight"), s.intermediate, s.hidden),
-            .up = try linear(gpa, e, &stage, &w, &ck, try nm.of("mlp.up_proj.weight"), s.intermediate, s.hidden),
-            .down = try linear(gpa, e, &stage, &w, &ck, try nm.of("mlp.down_proj.weight"), s.hidden, s.intermediate),
+            .gate = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("mlp.gate_proj.weight"), s.intermediate, s.hidden),
+            .up = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("mlp.up_proj.weight"), s.intermediate, s.hidden),
+            .down = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("mlp.down_proj.weight"), s.hidden, s.intermediate),
             .attn_conv = none,
             .attn_base = 0,
             .mlp_conv = none,
             .mlp_base = 0,
         };
         if (!s.dflash2) continue;
-        l.attn_conv = try linear(gpa, e, &stage, &w, &ck, try nm.of("attention_conv.kernel_projection.weight"), s.dynamic, s.hidden);
+        l.attn_conv = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("attention_conv.kernel_projection.weight"), s.dynamic, s.hidden);
         l.attn_base = try vector(&w, &ck, try nm.of("attention_conv.base_kernel"), &.{ 2, 2, s.hidden });
-        l.mlp_conv = try linear(gpa, e, &stage, &w, &ck, try nm.of("mlp_conv.kernel_projection.weight"), s.dynamic, s.hidden);
+        l.mlp_conv = try linear(gpa, e, &stage, &w, &ck, qcp, try nm.of("mlp_conv.kernel_projection.weight"), s.dynamic, s.hidden);
         l.mlp_base = try vector(&w, &ck, try nm.of("mlp_conv.base_kernel"), &.{ 2, 2, s.hidden });
     }
+    if (qcp) |c| c.finish(qkey);
     return w;
 }
 
@@ -274,4 +291,50 @@ test "Qwen DFlash2 scale and bias bf16: today's bits on every zero, subnormal, i
     try std.testing.expectEqual(@as(u16, 0x8000), old.wrapped(@bitCast(@as(u32, 0x7fff8001)))); // the old copy's -0
     try std.testing.expectEqual(@as(u16, 0x0000), old.wrapped(@bitCast(@as(u32, 0xffff8001)))); // and its +0
     for ([_]u32{ 0x7fff8001, 0xffff8001, 0x7fc00000, 0xffffffff, 0x7f800001, 0xff800001, 0x7fbfffff, 0xffa00000 }) |u| try old.kept(u);
+}
+
+test "drafter quant cache: actual quantizer bytes survive disk and refused entries fall back" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var root: [std.fs.max_path_bytes]u8 = undefined;
+    const root_len = try tmp.dir.realPath(t.io, &root);
+    const path = try std.fmt.allocPrintSentinel(t.allocator, "{s}/tables.bin", .{root[0..root_len]}, 0);
+    defer t.allocator.free(path);
+    var input: [4 * 128]u16 = undefined;
+    for (&input, 0..) |*v, i| v.* = toBf16(@as(f32, @floatFromInt(@as(i32, @intCast(i % 101)) - 50)) / 32);
+    const fresh = try quantize(t.allocator, &input, 4, 128);
+    defer t.allocator.free(fresh.words);
+    defer t.allocator.free(fresh.scales);
+    defer t.allocator.free(fresh.biases);
+    const parts = [3][]const u8{ std.mem.sliceAsBytes(fresh.words), std.mem.sliceAsBytes(fresh.scales), std.mem.sliceAsBytes(fresh.biases) };
+    const key: [32]u8 = @splat(0x63);
+    var writer: quant_cache.Cache = .{ .gpa = t.allocator, .path = try t.allocator.dupeSentinel(u8, path, 0), .out = .empty };
+    defer writer.deinit();
+    writer.record(4, 128, parts);
+    writer.finish(key);
+    var kept = try quant_cache.Cache.readFile(t.allocator, path, key);
+    defer kept.deinit();
+    const hit = kept.next(4, 128) orelse return error.TestUnexpectedResult;
+    for (parts, hit) |before, after| try t.expectEqualSlices(u8, before, after);
+    try t.expect(kept.next(4, 128) == null);
+    var shape_miss = try quant_cache.Cache.readFile(t.allocator, path, key);
+    defer shape_miss.deinit();
+    try t.expect(shape_miss.next(2, 128) == null);
+    var other = key;
+    other[0] ^= 1;
+    try t.expectError(error.NotOurs, quant_cache.Cache.readFile(t.allocator, path, other));
+    const file = try tmp.dir.openFile(t.io, "tables.bin", .{ .mode = .read_write });
+    defer file.close(t.io);
+    try file.writePositionalAll(t.io, &.{0xff}, 90);
+    try t.expectError(error.HashMismatch, quant_cache.Cache.readFile(t.allocator, path, key));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "tables.bin", .data = "short" });
+    try t.expectError(error.Short, quant_cache.Cache.readFile(t.allocator, path, key));
+}
+
+test "drafter quant cache: disabled by default and strict flag values" {
+    const env = @import("sys").environment;
+    try std.testing.expect(!try env.value(bool, "TF_X_DRAFT_CACHE", null, false));
+    try std.testing.expect(try env.value(bool, "TF_X_DRAFT_CACHE", "1", false));
+    try std.testing.expectError(error.InvalidEnvironment, env.value(bool, "TF_X_DRAFT_CACHE", "2", false));
 }
