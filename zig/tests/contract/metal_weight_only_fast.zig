@@ -244,6 +244,17 @@ pub fn run(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, only: ?[]
         std.mem.writeInt(u16, w[2 * (270 * 512 + 1) ..][0..2], 0x4040, .little);
         if (!try checkArgmaxCase(a, &r, &kernels, fz_argmax, p, x, w)) ok = false;
         checked += 1;
+        // Mixed NaNs span different parts; the backend's existing argmax supplies the reference.
+        for ([_]usize{ 33, 271 }) |col| std.mem.writeInt(u16, w[2 * col * 512 ..][0..2], 0x7fc0, .little);
+        if (!try checkArgmaxCase(a, &r, &kernels, fz_argmax, p, x, w)) ok = false;
+        checked += 1;
+        // All-ineligible Metal rows retain their sentinel; CUDA retains its own first-column policy.
+        for ([_]u16{ 0xff80, 0x7fc0, 0x0000 }) |value| {
+            @memset(w, 0);
+            for (0..300) |col| std.mem.writeInt(u16, w[2 * col * 512 ..][0..2], value, .little);
+            if (!try checkArgmaxCase(a, &r, &kernels, fz_argmax, p, x, w)) ok = false;
+            checked += 1;
+        }
     }
 
     std.debug.print("{s} {s}: {d} byte-for-byte projection and fused-argmax cases across M=1..16, Qwen4 K/groups, odd tails and controls 0..4\n", .{ if (ok) "PASS" else "FAIL", label, checked });
