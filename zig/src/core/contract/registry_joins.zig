@@ -67,6 +67,7 @@ pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("int4_records.zig").cuda_133;
 pub const cuda_sets_after = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 }};
 pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
+    @import("uocr_cuda_records.zig").cuda ++
     @import("qwen_whole_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
     @import("qwen_prompt_split_records.zig").records ++

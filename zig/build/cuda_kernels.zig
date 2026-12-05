@@ -147,6 +147,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "moss_image_encoder", .flags = glue }, // ours: MOSS-Image's prompt encoder (Qwen3.5 norms, rotary, delta rule)
     .{ .name = "ricursive_tp2_draft", .flags = &.{"-O3"} }, // ours: Ripple's DFlash2 drafter at two ranks (tap gathers, convolutions, attention, top-k)
     .{ .name = "ricursive_tp2", .flags = glue }, // ours: two-rank Ripple (embedding, lerp, gate, SwiGLU, norms, sums)
+    .{ .name = "uocr", .flags = glue }, // ours: Unlimited-OCR-2's encoder and decoder steps, the Metal family's
     .{ .name = "tree_round", .flags = &.{"-O3"} }, // ours: verified tree rounds for every family (cuda/tree_round.zig)
     .{ .name = "act_rows", .flags = &.{"-O3"} }, // ours: SwiGLU, output gates, group sums (cuda/act_rows.zig)
     .{ .name = "gemma4_ple", .flags = &.{"-O3"} }, // ours: Gemma 4 E-series per-layer inputs (gemma4/cuda_ple.zig)
