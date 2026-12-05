@@ -62,7 +62,8 @@ const Fake = struct {
     }
     fn run(f: *Fake, rows: u32, streams: u32) !void {
         f.clock += 1.0 + 0.1 * @as(f64, @floatFromInt(rows * streams));
-        if (f.jitter and rows == 5) f.clock -= 0.3 * @as(f64, @floatFromInt(rows)); // a lucky narrow run under its neighbour
+        // a lucky narrow run under its neighbour
+        if (f.jitter and rows == 5) f.clock -= 0.3 * @as(f64, @floatFromInt(rows));
     }
 };
 

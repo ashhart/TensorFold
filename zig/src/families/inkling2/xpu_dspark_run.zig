@@ -188,8 +188,9 @@ pub fn Drafter(comptime Dev: type) type {
         pub fn draft(d: *Self, slot: u32, pos: u32, anchor: u32, depth: u32, out: *Drafts) !void {
             out.n = 0;
             const steps: u32 = @min(depth, gamma);
+            if (slot >= d.st.nslots) return error.DraftContextGap;
             if (steps == 0 or pos + block > d.st.cap) return;
-            if (slot >= d.st.nslots or d.st.end[slot] != pos) return error.DraftContextGap;
+            if (d.st.end[slot] != pos) return error.DraftContextGap;
             const s = d.stream;
             const b = &d.b;
             const hw = &d.head;
