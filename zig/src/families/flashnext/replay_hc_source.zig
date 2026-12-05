@@ -1,5 +1,48 @@
-//! Unchanged embedded shader source used by replay compilation.
-pub const text =
+//! Embedded shader source used by replay compilation, specialized by the served shape.
+const std = @import("std");
+
+/// The widths the recorded HC kernel bakes into its `constexpr` declarations.
+pub const Geometry = struct {
+    d: usize,
+    hc_count: usize,
+    hc_lowrank: usize,
+};
+
+/// The recorded 125B geometry.
+pub const served: Geometry = .{ .d = 2560, .hc_count = 4, .hc_lowrank = 320 };
+
+/// A shape row's geometry; any struct with the served fields works.
+pub fn geometry(comptime s: anytype) Geometry {
+    return .{ .d = s.d, .hc_count = s.hc_count, .hc_lowrank = s.hc_lowrank };
+}
+
+fn rep(comptime t: []const u8, comptime needle: []const u8, comptime replacement: []const u8) []const u8 {
+    return comptime blk: {
+        @setEvalBranchQuota(10_000_000);
+        var out: []const u8 = "";
+        var rest: []const u8 = t;
+        while (std.mem.indexOf(u8, rest, needle)) |i| {
+            out = out ++ rest[0..i] ++ replacement;
+            rest = rest[i + needle.len ..];
+        }
+        break :blk out ++ rest;
+    };
+}
+
+/// The HC kernel source for a geometry; `text` is this rendered for the served row.
+pub fn specialized(comptime g: Geometry) []const u8 {
+    return comptime blk: {
+        var t: []const u8 = recorded;
+        t = rep(t, "S = 4", std.fmt.comptimePrint("S = {d}", .{g.hc_count}));
+        t = rep(t, "D = 2560", std.fmt.comptimePrint("D = {d}", .{g.d}));
+        t = rep(t, "LOW = 320", std.fmt.comptimePrint("LOW = {d}", .{g.hc_lowrank}));
+        break :blk t;
+    };
+}
+
+pub const text: []const u8 = specialized(served);
+
+const recorded =
     \\inline void fz_codes6w(thread const uint* w, thread float* q) {
     \\  for (int m = 0; m < 4; m++) {
     \\    const int bit = 48 * m, word = bit >> 5, shift = bit & 31;
@@ -73,3 +116,13 @@ pub const text =
     \\}
     \\
 ;
+
+test "specialized(served) reproduces the recorded source byte for byte" {
+    try std.testing.expectEqualStrings(recorded, text);
+}
+
+test "specialized renders the 35B geometry's decls" {
+    const t = specialized(.{ .d = 2048, .hc_count = 4, .hc_lowrank = 256 });
+    try std.testing.expect(std.mem.indexOf(u8, t, "constexpr int S = 4, D = 2048, LOW = 256, BITS = 6") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t, "2560") == null);
+}

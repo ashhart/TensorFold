@@ -24,10 +24,12 @@ pub const vis_prompt = @import("vis_prompt.zig");
 
 pub const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 
+pub const shape = @import("flashnext_memory").shape;
+const s = shape.active;
 pub const D = @import("flashnext_memory").prompt.D;
 pub const WIDE = @import("flashnext_memory").prompt.WIDE;
-pub const LAYERS = 48;
-pub const VOCAB = 248320;
+pub const LAYERS = s.layers;
+pub const VOCAB = s.vocab;
 pub const window_config = @import("window_config.zig");
 pub const WindowSettings = window_config.Settings;
 pub const TRAINED = window_config.trained;
@@ -39,7 +41,7 @@ pub const GROUPS = 8;
 pub const MAXR = 16; // a decode window's rows at most
 const HEAD_TILES = VOCAB / 32; // the vocabulary head's 32-column tiles
 pub const CS_ROW = @import("flashnext_memory").prompt.CS_ROW; // a DeltaNet conv state row (bytes)
-pub const SO_ROW = 48 * 128 * 128 * 4; // a DeltaNet recurrent state row (bytes)
+pub const SO_ROW = s.soRow(); // a DeltaNet recurrent state row (bytes)
 
 pub const Buf = struct {
     b: mtl.Buffer,
@@ -54,13 +56,16 @@ pub const Entry = struct { fd: platform.c.fd_t, at: usize, len: usize };
 pub const Variant = struct { inputs: [][]const u8, outputs: [][]const u8, meta: [][]const u8, pipe: mtl.Pipeline, file: []const u8 = "", name: []const u8 = "", text: []const u8 = "" };
 pub const Site = struct { v: *Variant, grid: mtl.Size, tg: mtl.Size };
 
-pub const glue_source = @import("replay_glue_source.zig").text;
+const glue_src = @import("replay_glue_source.zig");
+pub const glue_source = glue_src.text(glue_src.geometry(s));
 
 /// Routed and shared experts at full width (FZ_XNEW=1): a 6-bit group read as six aligned words, 16 lanes a gate/up...
-const xnew_source = @import("replay_expert_source.zig").text;
+const expert_src = @import("replay_expert_shape.zig");
+const xnew_source = expert_src.specialized(expert_src.geometry(s));
 
 /// The hyper-connection's up projection for windows of 3-8 rows (`Run.hc_up`), compiled after the recorded...
-const hc_up_source = @import("replay_hc_source.zig").text;
+const hc_src = @import("replay_hc_source.zig");
+const hc_up_source = hc_src.specialized(hc_src.geometry(s));
 
 pub fn readAll(fd: platform.c.fd_t, dest: []u8, at: usize) !void {
     var done: usize = 0;
@@ -161,3 +166,12 @@ test "chunk rows shrink only past the trained window" {
 }
 
 pub const vision_memory = @import("vision_memory.zig");
+
+test "glue source's served geometry is the active shape row's" {
+    try std.testing.expectEqualDeep(glue_src.served, glue_src.geometry(s));
+}
+
+test "expert and hc sources' served geometry is the active shape row's" {
+    try std.testing.expectEqualDeep(expert_src.served, expert_src.geometry(s));
+    try std.testing.expectEqualDeep(hc_src.served, hc_src.geometry(s));
+}

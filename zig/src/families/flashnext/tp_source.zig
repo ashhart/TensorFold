@@ -1,5 +1,50 @@
 //! The existing pair kernels, separate from host ownership and memory accounting.
-pub const source =
+const std = @import("std");
+
+/// The widths the recorded pair kernels bake into their `constexpr` declarations and row strides.
+pub const Geometry = struct {
+    d: usize,
+    hc_count: usize,
+    topk: usize,
+    nl: usize,
+};
+
+/// The recorded 125B geometry.
+pub const served: Geometry = .{ .d = 2560, .hc_count = 4, .topk = 10, .nl = 513 };
+
+/// A shape row's geometry; any struct with the served fields works.
+pub fn geometry(comptime s: anytype) Geometry {
+    return .{ .d = s.d, .hc_count = s.hc_count, .topk = s.topk, .nl = s.nl() };
+}
+
+fn rep(comptime t: []const u8, comptime needle: []const u8, comptime replacement: []const u8) []const u8 {
+    return comptime blk: {
+        @setEvalBranchQuota(10_000_000);
+        var out: []const u8 = "";
+        var rest: []const u8 = t;
+        while (std.mem.indexOf(u8, rest, needle)) |i| {
+            out = out ++ rest[0..i] ++ replacement;
+            rest = rest[i + needle.len ..];
+        }
+        break :blk out ++ rest;
+    };
+}
+
+/// The pair kernel source for a geometry; `source` is this rendered for the served row.
+pub fn specialized(comptime g: Geometry) []const u8 {
+    return comptime blk: {
+        var t: []const u8 = recorded;
+        t = rep(t, "S = 4", std.fmt.comptimePrint("S = {d}", .{g.hc_count}));
+        t = rep(t, "TOPK = 10", std.fmt.comptimePrint("TOPK = {d}", .{g.topk}));
+        t = rep(t, "NL = 513", std.fmt.comptimePrint("NL = {d}", .{g.nl}));
+        t = rep(t, "2560", std.fmt.comptimePrint("{d}", .{g.d}));
+        break :blk t;
+    };
+}
+
+pub const source: []const u8 = specialized(served);
+
+const recorded =
     \\#include <metal_stdlib>
     \\using namespace metal;
     \\// this sequence and the window's rows (seq << 5 | rows), after every earlier dispatch of the serial encoder
@@ -146,3 +191,15 @@ pub const source =
 ;
 
 pub const host_source = "#define TF_TP_HOST_SYNC 1\n" ++ source;
+
+test "specialized(served) reproduces the recorded source byte for byte" {
+    try std.testing.expectEqualStrings(recorded, source);
+}
+
+test "specialized renders the 35B geometry's decls and strides" {
+    const t = specialized(.{ .d = 2048, .hc_count = 4, .topk = 8, .nl = 257 });
+    try std.testing.expect(std.mem.indexOf(u8, t, "constexpr int S = 4, D = 2048, W = S * D, NT = D / 256") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t, "constexpr int D = 2048, TOPK = 8, NL = 257") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t, "r * 2048") != null);
+    try std.testing.expect(std.mem.indexOf(u8, t, "2560") == null);
+}
