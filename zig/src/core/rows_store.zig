@@ -551,11 +551,7 @@ pub fn startsBelow(r: *const Rows, a: Allocator, starts: []const u32, at: u32) !
 pub const withAt = chain.withAt;
 pub const wallSeconds = expiry.wallSeconds;
 
-fn dayNow() u64 {
-    var t: platform.c.timespec = undefined;
-    if (platform.c.clock_gettime(platform.c.CLOCK.REALTIME, &t) != 0 or t.sec < 0) return 0;
-    return @as(u64, @intCast(t.sec)) / 86400;
-}
+const dayNow = expiry.dayNow;
 
 /// A file's stem: the first 16 bytes of its name in hex (32 digits), then `.blk` or `.st`.
 fn parseName(name: []const u8) ?chain.Stem {
