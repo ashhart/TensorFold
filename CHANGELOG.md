@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Small: add a CUDA load canary for rank-local Kortexa EXL3 weights using the shared family plan (#3612).
+
 - Kernel contract test: an unmeasured CUDA record must be served by at least one chip, so no record passes the compiled-resource check unchecked. Thanks @jrb-ai. (#5957)
 
 - XPU Qwen3.8-27B: `/v1/completions` prompts now keep their last 64-row start in the prompt cache, as chat turns and the CUDA and HIP stores already do, so a repeated or extended completion resumes instead of prefilling from token 0, with the same tokens as a fresh pass (#6211).
@@ -12,8 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Tests: a new check holds a bare connection open past the accept loop and shows the health tests' quiesce waits for it to close before the server is freed (#6471).
 
 - TFQ on Metal: the Split-K heuristic host test now expects 2 for a 14336-row, 4096-column projection, which is what the unchanged heuristic returns; Split-K picks and tokens are unchanged (#6513).
-
-
 
 - Disk prompt cache: check the disk floor and the size of a new state before eviction. `--spill-max-age` applies to the current build's store, and `--spill-gib` alone enables `/v1/imprint` to explicitly forget the running build's saved states (#6226).
 
@@ -289,8 +289,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - vulkan_tf: Ergo reads its published config field names and refuses a config missing one, or wider than the kernels hold, by the field's name.
 
 - Inkling 2: the host arithmetic reference for attention follows the CUDA kernels' rounding points step by step; served output is unchanged (#4367).
-
-- Inkling 2 Small: add a CUDA load canary for rank-local Kortexa EXL3 weights using the shared family plan (#3612).
 
 - Inkling 2 Mini on CUDA: decode rounds run as captured CUDA graphs with the same kernels in the same order; decode is 5 to 10% faster on a GB10 with the same tokens (`TF_GRAPH_CACHE=0` turns it off).
 
