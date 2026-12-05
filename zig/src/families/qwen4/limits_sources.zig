@@ -37,3 +37,24 @@ pub const moe_source = std.fmt.comptimePrint("#define Q4_MOE_TOP {d}\n", .{@impo
 pub fn moe(a: std.mem.Allocator, fault: usize) ![]u8 {
     return std.fmt.allocPrint(a, "#define Q4_MOE_FAULT {d}\n{s}", .{ fault, moe_source });
 }
+/// The runtime one-threadgroup router library (metal_tfq6_sources.group_source) with a contract fault planted.
+pub fn moeGroup(a: std.mem.Allocator, fault: usize) ![]u8 {
+    return std.fmt.allocPrint(a, "#define Q4_MOE_FAULT {d}\n{s}", .{ fault, @import("metal_tfq6_sources.zig").group_source });
+}
+
+test "Qwen4 router group: the runtime library, its launch guard and q4_route's four planted faults" {
+    const a = std.testing.allocator;
+    const runtime = @import("metal_tfq6_sources.zig").group_source;
+    for (0..5) |fault| {
+        const text = try moeGroup(a, fault);
+        defer a.free(text);
+        try std.testing.expect(std.mem.endsWith(u8, text, runtime));
+        try @import("metal_control.zig").audit(text);
+    }
+    const body = runtime[std.mem.indexOf(u8, runtime, "void q4_route_group(").?..std.mem.indexOf(u8, runtime, "void q4_check_keep(").?];
+    for ([_][]const u8{ "groups.x != g.rows", "groups.y != 1u", "groups.z != 1u", "size.x != 1024u", "size.y != 1u", "size.z != 1u", "Q4_REPEAT_ARG" }) |guard|
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, body, guard));
+    for ([_][]const u8{ "Q4_MOE_FAULT == 1", "Q4_MOE_FAULT == 2", "Q4_MOE_FAULT == 4" }) |fault|
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, body, fault));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, body, "Q4_MOE_FAULT != 3") + std.mem.count(u8, body, "Q4_MOE_FAULT == 3"));
+}
