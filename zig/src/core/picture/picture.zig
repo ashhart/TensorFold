@@ -139,6 +139,11 @@ pub fn orientedFrom(s: Samples, x: usize, y: usize) [2]usize {
 pub fn finish(a: Allocator, s: Samples) Allocator.Error!Rgb {
     const w, const h = orientedSize(s);
     const out = try a.alloc(u8, w * h * 3);
+    // three channels and an orientation that keeps the picture as stored: overWhite(v, 255) is v
+    if (s.channels == 3 and (s.orientation < 2 or s.orientation > 8)) {
+        @memcpy(out, s.data[0 .. w * h * 3]);
+        return .{ .width = w, .height = h, .pixels = out };
+    }
     for (0..h) |y| for (0..w) |x| {
         const sx, const sy = orientedFrom(s, x, y);
         const px = s.data[(sy * s.width + sx) * s.channels ..][0..s.channels];
