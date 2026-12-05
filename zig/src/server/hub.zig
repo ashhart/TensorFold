@@ -1,7 +1,7 @@
 //! A model argument as a checkpoint directory, resolved through the shared cache walk in core.hub_cache.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const cache = @import("core").hub_cache;
+const cache = @import("hub_cache");
 
 /// ``owner/name`` with Hugging Face's allowed characters.
 pub const isRepoId = cache.isRepoIdLike;

@@ -2,8 +2,8 @@
 
 # Functions reading the variable an argument names: file, function, argument, callers (CALLERS in env_names.py).
 WRAPPERS = (
-    ("zig/src/core/hub_cache.zig", "envValue", 1, (("zig/src/core/hub_cache.zig", r"(?<![\w.])envValue\(", 1),
-                                                  ("*", r"(?<![\w])(?:[\w.]*\.)?(?:hub|hub_cache)\.envValue\(", 1))),
+    ("zig/src/cli/hub.zig", "envValue", 1, "public"),
+    ("zig/src/core/hub_cache.zig", "envValue", 1, (("zig/src/core/hub_cache.zig", r"(?<![\w.])envValue\(", 1),)),
     ("zig/src/cli/plan.zig", "f", 1, (("zig/src/cli/plan.zig", r"(?<![\w.])get\(", 1),)),
     ("zig/src/cli/pull.zig", "envValue", 1, "public"),
     ("zig/src/cli/pull_route.zig", "get", 1, "file"),
