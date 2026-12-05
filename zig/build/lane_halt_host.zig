@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    b.step("test-paid-holds-host", "Paid DSpark hold decisions and fault controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"paid holds:"} })).step);
     b.step("test-lone-copy-host", "Lone-copy pricing and all existing lane depth/verification regressions without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes })).step);
     b.step("test-draft-replay-host", "MTP and DFlash2-style drafting replayed from kept states mid-reply, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft replay:"} })).step);
     b.step("test-metal-cost-host", "Metal window timing and retained-price healing without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"Metal window prices:"} })).step);

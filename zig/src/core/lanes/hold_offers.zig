@@ -107,6 +107,7 @@ fn offerFor(rule: anytype, who: anytype, index: usize, wanted: i64, base: price.
 pub fn pay(rule: anytype, whos: anytype, sampled: bool, out: []i64, base: price.Base) !void {
     if (whos.len > rule.batch_rows) return error.BadHoldStreamCount;
     const forward = base.forwardMs(rule.shared_costs, base.rows) orelse {
+        if (rule.k.paid_holds_only) return @memset(out, 0);
         var blocks: usize = 0;
         var deepest: i64 = 0;
         var context_rows: u32 = 0;
@@ -135,12 +136,19 @@ pub fn pay(rule: anytype, whos: anytype, sampled: bool, out: []i64, base: price.
         if (!funded) @memset(out, 0);
         return;
     };
+    if (rule.k.paid_holds_only and (rule.k.hold_costs.len == 0 or !(forward > 0) or !std.math.isFinite(forward)))
+        return @memset(out, 0);
     const fixed = rule.fixedMs(if (base.fixed_streams > 0) base.fixed_streams else base.streams, sampled);
-    const plain = base.tokens / (forward + fixed + base.host_ms);
+    const plain_fixed = if (rule.k.paid_holds_only) 0 else fixed;
+    const plain = base.tokens / (forward + plain_fixed + base.host_ms);
     var normal: usize = 0;
     var probes: usize = 0;
     for (whos, out, 0..) |who, wanted, index| {
         if (who.finished or who.forced) {
+            out[index] = 0;
+            continue;
+        }
+        if (rule.k.paid_holds_only and who.hold_context_rows > 0 and rule.k.hold_context_costs.len == 0) {
             out[index] = 0;
             continue;
         }
@@ -156,7 +164,7 @@ pub fn pay(rule: anytype, whos: anytype, sampled: bool, out: []i64, base: price.
         }
         var item = offer orelse continue; // fresh zero: no hold, and a due trial remains unspent
         if (rule.offer_order.len == 0) rule.offer_order = try rule.gpa.alloc(Offer, rule.batch_rows);
-        if (historical_zero or due) {
+        if ((historical_zero or due) and !rule.k.paid_holds_only) {
             if (who.prices.len > 0) {
                 // Probe the first missing profitable depth, not the whole unprofitable grant plus slack.
                 const retained: i64 = if (item.pays) item.depth else 0;
@@ -208,7 +216,7 @@ pub fn pay(rule: anytype, whos: anytype, sampled: bool, out: []i64, base: price.
     const starting_forward = base.forwardMs(rule.shared_costs, @intFromFloat(@ceil(rows))) orelse return;
     for (order) |item| out[item.index] = 0;
     const probe_ms = passCost(rule, whos, out, probes, deepest, context_rows);
-    var best = tokens / (starting_forward + fixed + host_ms + probe_ms);
+    var best = if (rule.k.paid_holds_only) plain else tokens / (starting_forward + fixed + host_ms + probe_ms);
     const mixed = for (order) |item| {
         if (item.row_ms != order[0].row_ms or item.context_ms > 0) break true;
     } else false;

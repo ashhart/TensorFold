@@ -122,6 +122,7 @@ pub const Drafted = struct {
         m.hold_context_costs = d.hold_context_costs;
         m.hold_rows = d.hold_rows;
         m.hold_block_rows = d.hold_block_rows;
+        m.paid_holds_only = d.paid_holds_only;
         if (d.chances and x.drafter.vtable.chances != null) {
             // a chain's drafts priced by the drafter's own chances; the next hold as deep as the grant and its slack
             m.draft_probabilities = d.confidence_floor == null;

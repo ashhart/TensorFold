@@ -100,6 +100,14 @@ pub fn budgets(r: *Rule, whos: []Who, probe: Probe, sampled: bool, out: []i64) !
 
 /// Non-head streams still contribute their plain rows to a shared round's width and exact-count price.
 pub fn budgetsFor(r: *Rule, whos: []Who, probe: Probe, sampled: bool, out: []i64, total_streams: usize) !void {
+    if (r.k.paid_holds_only) {
+        const plain = r.shared_costs.get(@intCast(total_streams));
+        if (r.k.hold_costs.len == 0 or plain == null or !(plain.? > 0) or !std.math.isFinite(plain.?))
+            return @memset(out, 0);
+        if (r.k.hold_context_costs.len == 0) for (whos) |who| {
+            if (!who.finished and !who.forced and who.hold_context_rows > 0) return @memset(out, 0);
+        };
+    }
     const paired = r.sharedPrice(total_streams, sampled);
     const streams = if (paired != null) total_streams else whos.len;
     // drafts lose here: none asked, no head pass
@@ -227,17 +235,21 @@ pub fn budgetsHold(r: *Rule, whos: []Who, probe: Probe, sampled: bool, out: []i6
     for (context_rows, 0..) |*rows, i| rows.* = whos[i].hold_context_rows;
     const extra_row_ms = r.row_cost.extraMs(cost_streams, sampled);
     const least_rows = r.row_cost.leastRows(cost_streams, sampled);
-    const head: alloc.HeadCost = if (own_steps)
+    var head: alloc.HeadCost = if (own_steps)
         .{ .step_ms = r.draft_step_ms, .batched = r.batched_heads and alloc.pricedBatched(), .free_first = true, .hold_costs = r.k.hold_costs, .hold_context_costs = r.k.hold_context_costs, .hold_context_rows = context_rows, .hold_rows = r.k.hold_rows, .hold_block_rows = r.k.hold_block_rows, .host_row_ms = row_ms, .row_ms = extra_row_ms, .least_rows = least_rows }
     else
         .{ .step_ms = r.sharedStepMs(), .batched = r.batched_heads, .hold_costs = r.k.hold_costs, .hold_context_costs = r.k.hold_context_costs, .hold_context_rows = context_rows, .hold_rows = r.k.hold_rows, .hold_block_rows = r.k.hold_block_rows, .host_row_ms = row_ms, .row_ms = extra_row_ms, .least_rows = least_rows };
+    if (r.k.paid_holds_only) {
+        head.plain_ms = 0; // no head-inclusive residual credited to the bare target option
+        head.least_rows = 0; // no forced learning width may bypass the plain comparison
+    }
     // a timed hold grid prices the pass itself: the overhead beyond it is the fixed one either way
     const overhead = r.fixedMs(cost_streams, sampled);
     const counts = try alloc.allocateDrafts(r.gpa, ones, probs, r.shared_costs, overhead, r.row_cost.capRows(cost_streams, sampled, @max(cost_streams, r.batch_rows)), head);
     defer r.gpa.free(counts);
-    probeShared(r, whos, most, counts);
+    if (!r.k.paid_holds_only) probeShared(r, whos, most, counts);
     if (r.plain_guard) {
-        // no draft where none pays; a probe after a growing run of plain rounds
+        // Paid-only heads retain allocation's zero rather than forcing an exploratory draft.
         for (whos, counts) |w, *c| {
             if (w.finished or w.forced) continue;
             const st = &w.state.*.?;
@@ -245,7 +257,7 @@ pub fn budgetsHold(r: *Rule, whos: []Who, probe: Probe, sampled: bool, out: []i6
             if (c.* != 0) {
                 st.plain = 0;
                 st.wait = r.k.depth_probe_every;
-            } else c.* = @intFromBool(r.probePlain(st));
+            } else if (!r.k.paid_holds_only) c.* = @intFromBool(r.probePlain(st));
         }
         for (whos, most, counts, out) |*w, m, c, *o| o.* = try r.headDepth(w, @min(m, @as(i64, c)), probe);
         return;

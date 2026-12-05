@@ -212,6 +212,7 @@ pub const Drafter = struct {
         f.hold_context_costs = d.contexts[0..d.contexts_len];
         f.hold_rows = pass_rows;
         f.hold_block_rows = d.config.block;
+        f.paid_holds_only = true;
         return f;
     }
 

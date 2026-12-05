@@ -32,6 +32,7 @@ pub const Facts = struct {
     // rows one hold pass holds at most, blocks at deepest pass depth; larger holds run in order (0: unbounded)
     hold_rows: u32 = 0,
     hold_block_rows: u32 = 0, // minimum query rows per block, independent of the returned proposal depth
+    paid_holds_only: bool = false, // recovery holds must beat plain at their actual quoted gain and shape
     prefill_warm_last_row: bool = false, // true: prefill take() absorbs prompt_len - 1 directly (no follow needed)
 };
 

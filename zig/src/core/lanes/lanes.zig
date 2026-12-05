@@ -105,6 +105,7 @@ test {
     _ = @import("pricing_test.zig");
     _ = @import("host_pricing_test.zig");
     _ = @import("hold_prefix_test.zig");
+    _ = @import("paid_hold_test.zig");
     _ = @import("hold_row_cost_test.zig");
     _ = @import("hold_context_test.zig");
     _ = @import("pass_pricing_test.zig");
