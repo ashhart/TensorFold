@@ -20,3 +20,10 @@ extern "C" void tf_exlr8_v4_host_tile(unsigned tag, const unsigned char* bytes, 
     }
   }
 }
+
+#include "../kernels/metal/core/exlr8_dense_v4.h"
+extern "C" void tf_exlr8_v4_host_dense(const unsigned char* bytes, unsigned format, unsigned outs, unsigned ins,
+    unsigned long long w, unsigned long long s, unsigned tag, float* out) {
+  for (unsigned o = 0; o < outs; ++o) for (unsigned i = 0; i < ins; ++i)
+    out[o * ins + i] = tf_e8_dense_v4(bytes, format, o, i, outs, ins, w, s, tag);
+}
