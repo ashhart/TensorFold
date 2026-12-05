@@ -294,13 +294,34 @@ __global__ void __launch_bounds__(PLAN_THREADS)
     plan_offsets(int nblk, int E, int T, int* __restrict__ hist, int* __restrict__ items, int* __restrict__ counts) {
   const int tid = threadIdx.x;
   int c = 0;
-  if (tid < E)
-    for (int b = 0; b < nblk; ++b) {
+  if (tid < E) {
+    int b = 0;
+#pragma unroll
+    for (; b + 7 < nblk; b += 8) {
+      int* h0 = hist + (size_t)(b + 0) * E + tid;
+      int v0 = *h0; *h0 = c; c += v0;
+      int* h1 = hist + (size_t)(b + 1) * E + tid;
+      int v1 = *h1; *h1 = c; c += v1;
+      int* h2 = hist + (size_t)(b + 2) * E + tid;
+      int v2 = *h2; *h2 = c; c += v2;
+      int* h3 = hist + (size_t)(b + 3) * E + tid;
+      int v3 = *h3; *h3 = c; c += v3;
+      int* h4 = hist + (size_t)(b + 4) * E + tid;
+      int v4 = *h4; *h4 = c; c += v4;
+      int* h5 = hist + (size_t)(b + 5) * E + tid;
+      int v5 = *h5; *h5 = c; c += v5;
+      int* h6 = hist + (size_t)(b + 6) * E + tid;
+      int v6 = *h6; *h6 = c; c += v6;
+      int* h7 = hist + (size_t)(b + 7) * E + tid;
+      int v7 = *h7; *h7 = c; c += v7;
+    }
+    for (; b < nblk; ++b) {
       int* h = hist + (size_t)b * E + tid;
       const int v = *h;
       *h = c;
       c += v;
     }
+  }
   const int off = place_items(c, E, T, items, counts);
   if (tid < E)
     for (int b = 0; b < nblk; ++b) hist[(size_t)b * E + tid] += off;
