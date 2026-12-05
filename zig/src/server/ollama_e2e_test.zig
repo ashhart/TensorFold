@@ -397,6 +397,22 @@ test "ollama HTTP: a lone GET /api/show with a body answers without waiting" {
     try t.expect(statusIs(reply, 200));
 }
 
+test "keep-alive HTTP: a 501 from POST /v1/slide/consolidate without --slide leaves the next request whole" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{};
+    var h: Harness = .{};
+    try h.start(&engine, null);
+    defer h.deinit();
+    const raw = "POST /v1/slide/consolidate HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}" ++
+        "GET /api/version HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    const reply = try h.exchange(a, raw);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, reply, "HTTP/1.1 501"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, reply, "HTTP/1.1 200"));
+    try t.expect(std.mem.indexOf(u8, reply, "\"version\"") != null);
+}
+
 test "ollama HTTP: embed answers in Ollama's shape with an embedding fake" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
