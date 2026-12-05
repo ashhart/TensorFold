@@ -23,21 +23,21 @@ pub const PullStats = struct {
     tensor_count: usize = 0,
 };
 
-/// Parses `--tfq5 PROFILE [--node R/N] --dir DIR`; returns null when `--tfq5` is absent.
+/// Parses `--tfq TIER|GIB [--node R/N] --dir DIR` (with `--tfq5` alias); returns null when absent.
 pub fn parseFlags(args: []const []const u8) !?Options {
-    var has_tfq5 = false;
-    for (args) |arg| if (std.mem.eql(u8, arg, "--tfq5")) {
-        has_tfq5 = true;
+    var has_tfq = false;
+    for (args) |arg| if (isTfqFlag(arg)) {
+        has_tfq = true;
         break;
     };
-    if (!has_tfq5) return null;
+    if (!has_tfq) return null;
     var o: Options = .{ .profile = "", .node = .{}, .dir = "" };
     var i: usize = 0;
     while (i < args.len) : (i += 2) {
         if (i + 1 >= args.len) return error.BadFlags;
         const k = args[i];
         const v = args[i + 1];
-        if (std.mem.eql(u8, k, "--tfq5")) {
+        if (isTfqFlag(k)) {
             o.profile = v;
         } else if (std.mem.eql(u8, k, "--node")) {
             o.node = plan.NodeSpec.parse(v) catch return error.BadFlags;
@@ -48,6 +48,10 @@ pub fn parseFlags(args: []const []const u8) !?Options {
     if (o.profile.len == 0 or o.dir.len == 0) return error.BadFlags;
     _ = plan.parseProfileSpec(o.profile) catch return error.BadFlags;
     return o;
+}
+
+fn isTfqFlag(arg: []const u8) bool {
+    return std.mem.eql(u8, arg, "--tfq") or std.mem.eql(u8, arg, "--tfq5");
 }
 
 const Source = union(enum) {
