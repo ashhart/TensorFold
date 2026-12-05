@@ -60,10 +60,12 @@ const glue_src = @import("replay_glue_source.zig");
 pub const glue_source = glue_src.text(glue_src.geometry(s));
 
 /// Routed and shared experts at full width (FZ_XNEW=1): a 6-bit group read as six aligned words, 16 lanes a gate/up...
-const xnew_source = @import("replay_expert_source.zig").text;
+const expert_src = @import("replay_expert_shape.zig");
+const xnew_source = expert_src.specialized(expert_src.geometry(s));
 
 /// The hyper-connection's up projection for windows of 3-8 rows (`Run.hc_up`), compiled after the recorded...
-const hc_up_source = @import("replay_hc_source.zig").text;
+const hc_src = @import("replay_hc_source.zig");
+const hc_up_source = hc_src.specialized(hc_src.geometry(s));
 
 pub fn readAll(fd: platform.c.fd_t, dest: []u8, at: usize) !void {
     var done: usize = 0;
