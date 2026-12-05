@@ -510,7 +510,9 @@ For a bug report, include the version, checkpoint revision, public reproducing r
 ### Qwen4 CUDA one-row TFQ experts
 
 `TF_QWEN4_CUDA_MOE_DECODE` is unset by default: one BF16 row uses direct-slot
-A8 integer dots for routed and shared TFQ experts. Set it to `batched` before
+A8 integer dots for covered routed and shared TFQ experts. Each layer is selected at
+load using the encoder's checks for both descriptors and its top-k; uncovered layers
+keep the batched route at one row too. Set it to `batched` before
 startup to restore the existing bucket and 16-row A8 MMA route for comparison.
 Other values, including blank, are rejected. Two or more rows keep the batched
 route. The group quantization, floating-point epilogue, BF16 boundaries, router

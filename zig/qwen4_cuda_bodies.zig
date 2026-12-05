@@ -187,6 +187,11 @@ export fn qwen4PointwiseCudaContract(case: *PointwiseCudaCase) bool {
 }
 
 const CudaGpu = family.cuda_gpu.Gpu(cuda);
+const MoeOwner = @typeInfo(@FieldType(CudaGpu, "tfp6")).optional.child;
+export fn qwen4MoeLayerPrepare(d: *const cuda.Driver, layer: *family.cuda_tfq6_pack.Pack(cuda), top: u32, requested: bool, direct: *?MoeDecode) bool {
+    MoeOwner.prepareLayer(d, layer, top, requested, direct) catch return false;
+    return true;
+}
 export fn qwen4CudaGpuLoad(out: *CudaGpu, b: *Storage, c: *const family.Config, p: *family.Problem, images: *const CudaGpu.Images) bool {
     out.* = CudaGpu.load(std.heap.page_allocator, b, c, p, images.*, .hf) catch return false;
     return true;

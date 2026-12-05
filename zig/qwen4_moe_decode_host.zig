@@ -4,6 +4,7 @@ extern fn tf_q4_moe_decode_host() c_int;
 test {
     _ = @import("src/families/qwen4/cuda_tfq6_decode.zig");
     _ = @import("tests/qwen4/moe_decode_launch.zig");
+    _ = @import("tests/qwen4/moe_decode_layers.zig");
 }
 test "Qwen4 MoE decode: registered switch rejects all values except batched" {
     const e = @import("sys").environment;

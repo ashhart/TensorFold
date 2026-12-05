@@ -8,6 +8,21 @@ pub fn enabled() !bool {
 pub fn covers(rows: usize, batched: bool) bool {
     return rows == 1 and !batched;
 }
+pub fn supports(l: anytype, slots: u32) bool {
+    return l.dims != 0 and l.inter != 0 and l.dims % 128 == 0 and l.inter % 128 == 0 and
+        l.experts != 0 and slots != 0 and slots <= 8 and l.prefers_a8 and l.has_gate;
+}
+/// A load-time choice for both expert groups; requests never select direct from row count alone.
+pub const Plan = struct {
+    top: u32 = 0,
+    direct: bool = false,
+    pub fn load(routed: anytype, shared: anytype, top: u32, requested: bool) Plan {
+        return .{ .top = top, .direct = requested and supports(routed, top) and supports(shared, 1) };
+    }
+    pub fn useDirect(p: Plan, rows: usize) bool {
+        return covers(rows, !p.direct);
+    }
+};
 pub fn Kernels(comptime C: type) type {
     return struct {
         const Self = @This();
@@ -24,9 +39,7 @@ pub fn Kernels(comptime C: type) type {
             self.module.unload();
         }
         pub fn encode(self: *const Self, stream: C.Stream, l: C.tfq6.MoeLayer, x: u64, picks: u64, act: u64, out: u64, slots: u32) !void {
-            if (l.dims == 0 or l.inter == 0 or l.dims % 128 != 0 or l.inter % 128 != 0 or
-                l.experts == 0 or slots == 0 or slots > 8 or !l.prefers_a8 or !l.has_gate)
-                return error.Qwen4MoeDecodeShape;
+            if (!supports(l, slots)) return error.Qwen4MoeDecodeShape;
             if (stream.d != self.module.d) return error.Qwen4DeviceContext;
             try dispatch(C, self.gu, stream, l, x, picks, act, slots, l.inter);
             try dispatch(C, self.down, stream, l, act, picks, out, slots, l.dims);

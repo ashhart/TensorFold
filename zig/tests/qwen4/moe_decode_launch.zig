@@ -61,3 +61,33 @@ test "Qwen4 MoE decode: exactly two launches preserve pointer order, BF16 bounda
     try std.testing.expectError(error.Qwen4MoeDecodeShape, k.encode(.{ .d = &d }, .{}, 10, 20, 30, 40, 9));
     try std.testing.expectEqual(@as(usize, 0), Mock.n);
 }
+
+test "Qwen4 MoE decode: load predicate and encoder guard share the complete Ultra envelope" {
+    const d: Mock.Driver = .{};
+    const k: adapter.Kernels(Mock) = .{ .module = .{ .d = &d }, .gu = 101, .down = 102 };
+    const ultra: Mock.tfq6.MoeLayer = .{};
+    const shared: Mock.tfq6.MoeLayer = .{ .experts = 1 };
+    const plan = adapter.Plan.load(ultra, shared, 8, true);
+    try std.testing.expect(plan.useDirect(1));
+    try std.testing.expectEqual(@as(u32, 8), plan.top);
+    try std.testing.expect(adapter.supports(shared, 1));
+    try std.testing.expect(!adapter.Plan.load(ultra, shared, 8, false).useDirect(1));
+    for ([_]usize{ 0, 2, 4, 16, 128 }) |rows| try std.testing.expect(!plan.useDirect(rows));
+    const bad = [_]Mock.tfq6.MoeLayer{
+        .{ .dims = 0 },    .{ .inter = 0 },          .{ .dims = 2049 },      .{ .inter = 704 },
+        .{ .experts = 0 }, .{ .prefers_a8 = false }, .{ .has_gate = false },
+    };
+    Mock.n = 0;
+    for (bad) |layer| {
+        try std.testing.expect(!adapter.supports(layer, 8));
+        try std.testing.expect(!adapter.Plan.load(layer, shared, 8, true).useDirect(1));
+        try std.testing.expect(!adapter.Plan.load(ultra, layer, 8, true).useDirect(1));
+        try std.testing.expectError(error.Qwen4MoeDecodeShape, k.encode(.{ .d = &d }, layer, 10, 20, 30, 40, 8));
+    }
+    for ([_]u32{ 0, 9, 10 }) |slots| {
+        try std.testing.expect(!adapter.supports(ultra, slots));
+        try std.testing.expect(!adapter.Plan.load(ultra, shared, slots, true).useDirect(1));
+        try std.testing.expectError(error.Qwen4MoeDecodeShape, k.encode(.{ .d = &d }, ultra, 10, 20, 30, 40, slots));
+    }
+    try std.testing.expectEqual(@as(usize, 0), Mock.n);
+}
