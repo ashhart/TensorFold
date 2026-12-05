@@ -105,11 +105,33 @@ pub fn refusal(a: std.mem.Allocator, dir: []const u8, model_type: []const u8, ba
     const model = try modelOf(a, dir);
     if (isGemma(model_type)) return "--glp: Gemma checkpoints are never steered: serve it without --glp";
     if (std.mem.eql(u8, model_type, deepseek_type)) return pairedRefusal(a, backend, v, vector, model);
+    if (std.mem.eql(u8, model_type, inkling_type)) return loopRefusal(a, backend, vector, model);
     if (!std.mem.eql(u8, model_type, steer_type)) {
-        return try std.fmt.allocPrint(a, "--glp: {s} checkpoints are not steered: only Qwen3.8-27B and DeepSeek-V4.1 take a control vector", .{model_type});
+        return try std.fmt.allocPrint(a, "--glp: {s} checkpoints are not steered: only Qwen3.8-27B, Inkling 2 Mini and DeepSeek-V4.1 take a control vector", .{model_type});
     }
     return residualRefusal(a, backend, v, vector, model);
 }
+
+/// Why an Inkling 2 Mini serve cannot take the vector: an FFN-write vector on the Metal engine, its ids decoder visits.
+fn loopRefusal(a: std.mem.Allocator, backend: []const u8, vector: glp.Vector, model: Model) error{OutOfMemory}!?[]const u8 {
+    if (!metal(backend)) return try std.fmt.allocPrint(a, "--glp: the {s} engine does not steer Inkling 2 Mini: only the Metal engine does", .{backendName(backend)});
+    if (model.varloop) return "--glp: this checkpoint varies its loop (is_varloop): a vector's ids name the visits of three fixed passes";
+    if (model.overflow) return "--glp: this checkpoint's loop_config counts more decoder visits than a visit id can name: the vector's ids cannot be checked";
+    const hidden = model.hidden orelse return no_loop;
+    const visits = model.visits orelse return no_loop;
+    if (visits != inkling_visits) return try std.fmt.allocPrint(a, "--glp: this checkpoint's loop makes {d} decoder visits a token; the steered lane makes {d} (three core passes)", .{ visits, inkling_visits });
+    var why: glp.Why = .{};
+    glp.checkModel(vector, hidden, glp.ffn_site, model.repo, &why) catch return try because(a, &why);
+    if (hidden != inkling_hidden) return "--glp: this checkpoint is not Inkling 2 Mini: only the 2304-wide one takes a control vector";
+    for (vector.layers) |l| if (l.id >= visits) {
+        return try std.fmt.allocPrint(a, "--glp: the vector steers decoder visit {d}; a token makes {d} visits, so its deepest is {d}", .{ l.id, visits, visits - 1 });
+    };
+    // The commit is compared only once the repo is known to be the vector's own.
+    if (model.repo.len > 0 and vector.base_model.len > 0) glp.checkPairedRevision(vector, model.revision, &why) catch return try because(a, &why);
+    return null;
+}
+
+const no_loop = "--glp: the checkpoint's config.json gives no text hidden size and loop_config, so the vector's visits cannot be checked";
 
 /// The refusal as the operator reads it.
 fn because(a: std.mem.Allocator, why: *const glp.Why) error{OutOfMemory}![]const u8 {

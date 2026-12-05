@@ -176,26 +176,58 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
     try routedExperts(m, e.*, s, v.layer, rows);
     try transition(m, s, segments, fused, trace, scope, e, .conv, visit_index);
     postConv(m, e.*, s, segments, seg_meta, v.cache_slot, 3, at(s.mlp_out, 0), w.mlp_conv, at(s.mlp_conv, 0));
+    // steered visits swap only the kernel variant; unsteered paths stay exact
+    const d = steerDir(m, v);
     if (next_v) |nv| {
         try transition(m, s, segments, fused, trace, scope, e, .mlp, visit_index);
         if (canPreFuseNorm(&m.weight_plan, nv)) {
             const lp_next = m.weight_plan.at(nv.layer);
-            glue.mlpPartialArNorm(&m.glue, e.*, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.attn_queries[nv.layer - 1]), r(m.weights.layers[nv.layer].attn.q_norm), at(s.p, 0), at(s.partial, 0), at(s.q_norm, 0), @intCast(rows), lp_next.attn_sources);
+            const q_w = r(m.weights.attn_queries[nv.layer - 1]);
+            const qn_w = r(m.weights.layers[nv.layer].attn.q_norm);
+            if (d) |dv| {
+                m.steer.?.partialArNorm(e.*, dv, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), q_w, qn_w, at(s.p, 0), at(s.partial, 0), at(s.q_norm, 0), @intCast(rows), lp_next.attn_sources);
+            } else glue.mlpPartialArNorm(&m.glue, e.*, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), q_w, qn_w, at(s.p, 0), at(s.partial, 0), at(s.q_norm, 0), @intCast(rows), lp_next.attn_sources);
         } else if (canPreFuse(nv)) {
             const lp_next = m.weight_plan.at(nv.layer);
-            glue.mlpPartialAr(&m.glue, e.*, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.attn_queries[nv.layer - 1]), at(s.p, 0), at(s.partial, 0), at(s.ar, 0), @intCast(rows), lp_next.attn_sources, lp_next.attn_queries);
+            const qs = r(m.weights.attn_queries[nv.layer - 1]);
+            if (d) |dv| {
+                m.steer.?.partialAr(e.*, dv, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), qs, at(s.p, 0), at(s.partial, 0), at(s.ar, 0), @intCast(rows), lp_next.attn_sources, lp_next.attn_queries);
+            } else glue.mlpPartialAr(&m.glue, e.*, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), qs, at(s.p, 0), at(s.partial, 0), at(s.ar, 0), @intCast(rows), lp_next.attn_sources, lp_next.attn_queries);
         } else {
-            runtime(m, e.*, .mlp_partial, &.{ at(s.partial, 0), at(s.mlp_conv, 0), at(s.p, 0) }, rows * state.hidden, 0);
+            mlpPartial(m, e.*, s, d, 0, rows);
         }
         if (v.cache_slot == 5) copyBf16(m, e.*, at(s.p, 0), at(s.prelude, 0), rows * state.hidden);
     } else if (final_rows == rows) {
         try transition(m, s, segments, fused, trace, scope, e, .norm, visit_index);
-        glue.mlpPartialArNorm(&m.glue, e.*, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.output_query), r(m.weights.norm), at(s.p, 0), at(s.partial, 0), at(s.mlp_normed, 0), @intCast(rows), m.weight_plan.final_sources);
+        if (d) |dv| {
+            m.steer.?.partialArNorm(e.*, dv, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.output_query), r(m.weights.norm), at(s.p, 0), at(s.partial, 0), at(s.mlp_normed, 0), @intCast(rows), m.weight_plan.final_sources);
+        } else glue.mlpPartialArNorm(&m.glue, e.*, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.output_query), r(m.weights.norm), at(s.p, 0), at(s.partial, 0), at(s.mlp_normed, 0), @intCast(rows), m.weight_plan.final_sources);
     } else {
         const last = rows - 1;
         try transition(m, s, segments, fused, trace, scope, e, .mlp, visit_index);
-        runtime(m, e.*, .mlp_partial, &.{ at(s.partial, 0), at(s.mlp_conv, 0), at(s.p, 0) }, last * state.hidden, 0);
+        mlpPartial(m, e.*, s, d, 0, last);
         try transition(m, s, segments, fused, trace, scope, e, .norm, visit_index);
-        glue.mlpPartialArNorm(&m.glue, e.*, row(s.partial, last, state.hidden * 4), row(s.mlp_conv, last, state.hidden * 2), at(s.blocks, last * state.block_slots * state.hidden * 2), at(s.block_inv_rms, last * state.block_slots * 4), r(m.weights.output_query), r(m.weights.norm), row(s.p, last, state.hidden * 2), row(s.partial, last, state.hidden * 4), at(s.mlp_normed, 0), 1, m.weight_plan.final_sources);
+        const lt = row(s.partial, last, state.hidden * 4);
+        const lx = row(s.mlp_conv, last, state.hidden * 2);
+        const lb = at(s.blocks, last * state.block_slots * state.hidden * 2);
+        const li = at(s.block_inv_rms, last * state.block_slots * 4);
+        const lpo = row(s.p, last, state.hidden * 2);
+        if (d) |dv| {
+            m.steer.?.partialArNorm(e.*, dv, lt, lx, lb, li, r(m.weights.output_query), r(m.weights.norm), lpo, lt, at(s.mlp_normed, 0), 1, m.weight_plan.final_sources);
+        } else glue.mlpPartialArNorm(&m.glue, e.*, lt, lx, lb, li, r(m.weights.output_query), r(m.weights.norm), lpo, lt, at(s.mlp_normed, 0), 1, m.weight_plan.final_sources);
     }
+}
+
+/// p for rows first..first+n: main's mlp_partial, or the steered one when the visit has a direction.
+fn mlpPartial(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, d: ?Ref, first: usize, n: usize) void {
+    if (n == 0) return;
+    if (d) |dv| {
+        m.steer.?.partial(e, dv, row(s.partial, first, state.hidden * 4), row(s.mlp_conv, first, state.hidden * 2), row(s.p, first, state.hidden * 2), n * state.hidden);
+    } else runtime(m, e, .mlp_partial, &.{ row(s.partial, first, state.hidden * 4), row(s.mlp_conv, first, state.hidden * 2), row(s.p, first, state.hidden * 2) }, n * state.hidden, 0);
+}
+
+/// The direction --glp adds to this visit's output; null when none is in force or the vector skips the visit.
+fn steerDir(m: *const Model, v: *const layer_plan.Visit) ?Ref {
+    const plan = m.steer orelse return null;
+    return plan.dir(v.cache_slot);
 }

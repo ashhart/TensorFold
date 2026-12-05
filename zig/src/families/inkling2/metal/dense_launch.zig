@@ -5,6 +5,7 @@ const ck = @import("../../../core/checkpoint_metal.zig");
 const dense_mma = @import("dense.zig");
 const state = @import("state.zig");
 const model_file = @import("model.zig");
+const explain = @import("explain.zig");
 const Model = model_file.Model;
 const Ref = state.Ref;
 
@@ -45,10 +46,9 @@ pub fn encodeDense(comptime Encoder: type, m: anytype, e: Encoder, weight: ck.Te
 pub fn project(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
     const n: u32 = @intCast(weight.shape[weight.rank - 2]);
     const call = dense_mma.Call{ .rows = @intCast(rows), .n = n, .k = @intCast(weight.shape[weight.rank - 1]), .ldy = n };
-    if (m.dense_mma) |mma| {
-        if (dense_mma.Mma.serves(call)) return mma.launch(e, .{ .buf = input.buf, .off = input.off }, .{ .buf = weight.buffer, .off = weight.offset }, .{ .buf = out.buf, .off = out.off }, call);
-    } else if (m.dense_tiled) |tiled| {
-        if (dense_mma.Tiled.serves(call)) return tiled.launch(e, .{ .buf = input.buf, .off = input.off }, .{ .buf = weight.buffer, .off = weight.offset }, .{ .buf = out.buf, .off = out.off }, call);
+    switch (explain.reportProject(@intCast(rows), n, @intCast(weight.shape[weight.rank - 1]), n, m.dense_mma != null, m.dense_tiled != null)) {
+        .dense_mma => return m.dense_mma.?.launch(e, .{ .buf = input.buf, .off = input.off }, .{ .buf = weight.buffer, .off = weight.offset }, .{ .buf = out.buf, .off = out.off }, call),
+        .dense_tiled => return m.dense_tiled.?.launch(e, .{ .buf = input.buf, .off = input.off }, .{ .buf = weight.buffer, .off = weight.offset }, .{ .buf = out.buf, .off = out.off }, call),
+        .dense => dense(m, e, weight, input, out, rows),
     }
-    dense(m, e, weight, input, out, rows);
 }

@@ -401,4 +401,5 @@ test "Qwen3.8-27B rejects a different snapshot revision on the same cached repo 
 
 test {
     _ = @import("glp_startup_paired_test.zig");
+    _ = @import("glp_startup_inkling_test.zig");
 }

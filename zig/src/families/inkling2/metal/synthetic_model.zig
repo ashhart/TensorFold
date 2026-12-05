@@ -7,6 +7,7 @@ pub fn init(m: *model_.Model, config: cfg.Config) void {
     m.gpa = std.testing.allocator;
     m.config = config;
     m.batch_reset = false;
+    m.steer = null;
     m.relbias_min = @import("relbias_plan.zig").default_min_context; // the production default; a test may lower it
     m.commit_visits = @import("commit.zig").default_visits;
     m.fewer_launches = false; // main's separate launches: the fused visit pipelines load only with a device model

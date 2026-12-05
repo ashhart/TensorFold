@@ -14,6 +14,7 @@ const loop = @import("loop.zig");
 const dense_file = @import("dense.zig");
 const tree = @import("tree.zig");
 const sample_file = @import("sample.zig");
+const steer = @import("steer.zig");
 const ink2_tfq3 = @import("tfq3.zig");
 const tfq5_metal = @import("../../../core/tfq5_metal.zig");
 const tfq5_store = @import("../../../core/tfq5_metal_store.zig");
@@ -278,6 +279,8 @@ pub const Model = struct {
     runtime: [runtime_names.len]mtl.Pipeline,
     batch_reset: bool = false,
     sample: sample_file.SamplePipelines,
+    /// --glp's directions, set after load; null: every visit launches main's kernels alone.
+    steer: ?*steer.Plan = null,
     tfq3_tables: ?mtl.Buffer = null,
     tfq4_tables: ?ink2_tfq3.LoadedTables4 = null,
     tfq3_maps: std.ArrayList(ink2_tfq3.MappedShard) = .empty,

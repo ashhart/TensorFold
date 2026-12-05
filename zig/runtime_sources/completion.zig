@@ -171,6 +171,7 @@ fn inkling2(s: *Set) !void {
     inline for (.{ "experts", "experts_mma", "loop", "loop_mma", "tree", "small_ops", "runtime", "sample" }) |name|
         try s.raw("inkling2", name, @field(src, name));
     try s.rawFrom("inkling2", "glue", &.{ ks.inkling2_glue, src.glue }, src.glue);
+    try s.rawFrom("inkling2", "steer", &.{ ks.inkling2_steer, src.steer }, src.steer);
     try s.raw("inkling2", "tfq3", ks.inkling2_tfq3);
     try s.fragments("inkling2", "vision", src.vision);
     try s.add("inkling2", "inkling2_dflash2", src.inkling2_dflash2, precise());

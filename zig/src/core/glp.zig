@@ -189,8 +189,8 @@ fn readResidual(a: std.mem.Allocator, bytes: []const u8, file: gguf.File, versio
         };
         if (rank != 1) return refuse(why, "glp.rank {d}; this reader implements rank 1", .{rank});
         const site = try paired.text(file, "glp.hook_point", why) orelse return refuse(why, "the file names no glp.hook_point", .{});
-        if (std.mem.eql(u8, site, paired_site)) return refuse(why, "the file's hook point is {s}, a DeepSeek paired site that needs glp.spec_version {d}; version 1 applies at {s}", .{ site, paired_version, residual_site });
-        if (!std.mem.eql(u8, site, residual_site)) return refuse(why, "the file's hook point is {s}; this reader applies at {s}", .{ site, residual_site });
+        if (std.mem.eql(u8, site, paired_site)) return refuse(why, "the file's hook point is {s}, a DeepSeek paired site that needs glp.spec_version {d}; version 1 applies at {s} or {s}", .{ site, paired_version, residual_site, ffn_site });
+        if (!std.mem.eql(u8, site, residual_site) and !std.mem.eql(u8, site, ffn_site)) return refuse(why, "the file's hook point is {s}; this reader applies at {s} or {s}", .{ site, residual_site, ffn_site });
     }
 
     var layers: std.ArrayList(Layer) = .empty;
