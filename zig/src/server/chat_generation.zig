@@ -445,6 +445,7 @@ pub const Generation = struct {
             g.srv.metrics.keptToolCalls(g.srv.io, kept.kept_unoffered, kept.kept_malformed);
             try runtime.put(a, "kept_tool_calls", try @import("openai_calls.zig").keptBlock(a, kept));
         };
+        try @import("remote_tokens.zig").put(a, runtime, m.stats.remote_prefix, m.stats.pulled_prefix); // #1594 step 2b
         try runtime.put(a, "prefill_seconds", if (m.stats.prefill_seconds) |p| .{ .float = p } else .null);
         const widths = try a.alloc(Value, m.widths.len);
         for (m.widths, widths) |w, *slot| slot.* = try json.intValue(a, w);
@@ -503,6 +504,7 @@ pub const Generation = struct {
             .cached_tokens = cached_tokens.within(m.cached, prompt_len),
             .completion_tokens = g.collected.items.len,
             .reasoning_tokens = if (native) |n| n.reasoning_tokens else reply_text.reasoningCount(g.collected.items, think_end),
+            .remote_prefix = m.stats.remote_prefix > 0,
             .runtime = .{ .object = runtime },
             .speculative = .{ .object = spec },
             .thinking = thinking,

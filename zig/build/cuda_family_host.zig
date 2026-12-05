@@ -3,6 +3,10 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
     const host = b.graph.host;
+    const handoff_geometry = b.createModule(.{ .root_source_file = b.path("zig/handoff_geometry_cuda_host.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "qwen35", .module = mods.qwen35 }, .{ .name = "engine_api", .module = mods.qwen35.import_table.get("engine_api").? }, .{ .name = "lanes", .module = mods.lanes }, .{ .name = "fabric", .module = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = host }) } } });
+    const handoff_run = b.addRunArtifact(b.addTest(.{ .root_module = handoff_geometry, .filters = &.{"handoff geometry:"} }));
+    b.step("test-handoff-geometry-cuda-host", "Published configs against the CUDA producer geometry gate without devices").dependOn(&handoff_run.step);
+    step.dependOn(&handoff_run.step);
     const head_prune = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"DFlash head pruning:"} }));
     head_prune.has_side_effects = true;
     b.step("test-qwen35-draft-head-host", "Bounded draft trees retain identical ids, parents and chances").dependOn(&head_prune.step);

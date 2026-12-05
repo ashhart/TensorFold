@@ -95,6 +95,9 @@ pub const Sink = struct {
 };
 
 pub const Reply = struct {
+    /// Provenance stays independent of optional runtime diagnostics.
+    remote_prefix: bool = false,
+
     content: []const u8,
     stop_sequence: ?[]const u8,
     reasoning: ?[]const u8,
@@ -131,6 +134,10 @@ pub const Reply = struct {
     reasoning_recovered: bool = false, // ended at its end token in an unclosed think block: content repeats it
     execution_witness: ?Value = null, // the reply binding, when the request asked (witness_reply.zig)
     structured: bool = false, // its request carried a grammar ("strict" tools, response_format, guided_*)
+
+    pub fn exactMode(reply: *const Reply) []const u8 {
+        return if (reply.remote_prefix) "remote_prefix" else "exact";
+    }
 };
 
 pub const Failure = error{ Refused, Cancelled, Failed, OutOfMemory };
@@ -337,6 +344,11 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
     if (salt != 0) request.cache_key = try @import("cache_salt.zig").key(srv, cx, request.cacheKey(), salt);
     request.salted = salt != 0;
     request.cache_salt = salt;
+    var handoff_why: []const u8 = ""; // kv_transfer_params.mcdma_handoff: the state is exported, one token drawn
+    request.handoff = @import("handoff_param.zig").parse(f, &handoff_why) catch return cx.refuse(handoff_why);
+    if (request.handoff != null and input.max_tokens != null and input.max_tokens.? > 1)
+        return cx.refuse("kv_transfer_params.mcdma_handoff: max_tokens/max_completion_tokens must be at most 1; this request exports a prompt state");
+    if (request.handoff != null) request.max_tokens = @min(request.max_tokens, 1);
     try srv.checkFeatures(cx, f, input.tools.len > 0, reasoning, rendered.ids, input.tools, &request);
     server_mod.nameStructure(input.format, &request);
     errdefer srv.release(false, request);
@@ -410,7 +422,7 @@ pub fn generate(srv: *Server, cx: *Cx, prepared: Prepared, sink: ?Sink, gone: an
         error.Busy => refusals.count(srv, .engine_busy, cx.wait(wait.engine_busy, "the engine is busy; retry shortly", .{})),
         error.Closed => refusals.count(srv, .engine_unavailable, cx.wait(wait.engine_unavailable, "the engine is unavailable; retry after it restarts", .{})),
         error.InvalidSpans => refusals.count(srv, .invalid_request, cx.fail(.request, "the prompt span layout is invalid", .{})),
-        error.InvalidRequest => refusals.count(srv, .invalid_request, cx.fail(.request, "the request does not match the loaded model", .{})),
+        error.InvalidRequest => refusals.count(srv, .invalid_request, if (request.handoff != null) cx.fail(.request, "kv_transfer_params.mcdma_handoff: refused (the server exports states only with --mcdma-produce, for text prompts of 2 tokens or more)", .{}) else cx.fail(.request, "the request does not match the loaded model", .{})),
         error.Stale => refusals.failure(srv, .engine_stale, cx.fail(.server, "{s}", .{api.stale_message})),
         error.MemoryPressure => refusals.count(srv, .memory_pressure, cx.wait(wait.memory_pressure, "{s}", .{api.pressure_message})),
     };

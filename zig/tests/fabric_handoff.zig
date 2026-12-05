@@ -141,6 +141,158 @@ fn handoff(direct: bool) !void {
     try std.testing.expectEqual(@as(?producer.Entry, null), table.get(id));
 }
 
+/// Protocol 2: a recurrent layer's two parts (a recurrence and a convolution tail) beside an attention layer.
+const Recurrent = struct {
+    rec: [4 * 8 * 8 * 4]u8 = undefined,
+    conv: [3 * 40 * 2]u8 = undefined,
+    attn: [4 * 4 * 16 * 2]u8 = undefined,
+    attn_rows: [4]u64 = .{ 0, 1, 2, 3 },
+    part_bytes: [2][]const u8 = undefined,
+    parts: [2]manifest.Part = .{
+        .{ .name = "recurrence", .shape = &.{ 4, 8, 8 }, .dims = &.{ .head, .value, .key }, .dtype = .float32 },
+        .{ .name = "conv", .shape = &.{ 3, 40 }, .dims = &.{ .tap, .channel }, .dtype = .bfloat16 },
+    },
+    layers: [2]manifest.Layer = undefined,
+    sources: [2]frames.Source = undefined,
+    got: [3][]u8 = undefined,
+
+    fn fill(r: *Recurrent) void {
+        for (&r.rec, 0..) |*b, i| b.* = @truncate(i *% 31 +% 7);
+        for (&r.conv, 0..) |*b, i| b.* = @truncate(i *% 17 +% 3);
+        for (&r.attn, 0..) |*b, i| b.* = @truncate(i *% 13 +% 1);
+        r.part_bytes = .{ &r.rec, &r.conv };
+        r.layers = .{
+            .{ .index = 0, .kind = .recurrent, .shape = &.{}, .dims = &.{}, .dtype = .float32, .parts = &r.parts },
+            .{ .index = 3, .kind = .attention, .shape = &.{ 4, 4, 1, 16 }, .dims = &.{ .block, .head, .token, .head_dim }, .dtype = .bfloat16, .heads = 4, .total_heads = 4, .head_size = 16 },
+        };
+        r.sources = .{
+            .{ .bytes = &.{}, .shape = &.{}, .block_dim = 0, .elem = 1, .rows = &.{}, .parts = &r.part_bytes },
+            .{ .bytes = &r.attn, .shape = &.{ 4, 4, 1, 16 }, .block_dim = 0, .elem = 2, .rows = &r.attn_rows },
+        };
+    }
+
+    fn put(ptr: *anyopaque, layer: *const manifest.Layer, row_start: u64, rows: u64, bytes: []const u8) anyerror!void {
+        const r: *Recurrent = @ptrCast(@alignCast(ptr));
+        if (layer.kind == .recurrent) {
+            r.got[@intCast(row_start)] = try gpa.dupe(u8, bytes);
+            return;
+        }
+        if (row_start != 0 or rows != 4) return error.UnexpectedRows;
+        r.got[2] = try gpa.dupe(u8, bytes);
+    }
+};
+
+/// A protocol 2 export over the fake link, pulled by a decoder reading up to `protocol`.
+fn recurrentHandoff(protocol: u16) !void {
+    var link = try fabric.link_fake.Link.init(gpa, half, half, true, .immediate);
+    defer link.deinit();
+    link.up();
+    const mac = link.box(0);
+    const peer = link.box(1);
+    var r: Recurrent = .{};
+    r.fill();
+    var table: producer.Table = .{ .gpa = gpa, .ttl_ns = 60 * std.time.ns_per_s, .clock = clock };
+    defer table.deinit();
+    var p: Producer = .{ .service = mailbox.Service.init(&peer, fabric.words.native), .responder = undefined };
+    p.responder = .{ .gpa = gpa, .table = &table, .out = .{ .area = p.service.replyArea(), .ptr = &p, .publish_fn = Producer.publish }, .model = "org/model" };
+    defer p.responder.deinit();
+    const tokens = [_]u32{ 11, 12, 13, 14 };
+    const id: [16]u8 = @splat(0x22);
+    var exp: producer.Export = .{ .handoff = id, .tokens = &tokens, .first_token = 0, .tokens_per_row = 1, .layers = &r.layers, .sources = &r.sources };
+    defer gpa.free(exp.frames);
+    try std.testing.expectEqual(@as(u16, 2), exp.protocol());
+    try table.add(id, "req-r", .{ .ready = &exp });
+    var stop: std.atomic.Value(bool) = .init(false);
+    const daemons = try std.Thread.spawn(.{}, fabric.link_fake.Link.run, .{ &link, &stop });
+    const service = try std.Thread.spawn(.{}, Producer.run, .{&p});
+    defer {
+        stop.store(true, .release);
+        p.stop.store(true, .release);
+        daemons.join();
+        service.join();
+    }
+    var client = try mailbox.Client.init(&mac, fabric.words.native, 5 * std.time.ns_per_s);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var reason: decoder.Reason = .{};
+    r.got = .{ &.{}, &.{}, &.{} };
+    defer for (r.got) |g| if (g.len > 0) gpa.free(g);
+    const expect: decoder.Expect = .{ .model = "org/model", .tokens = &tokens, .protocol = protocol };
+    const sink: decoder.Sink = .{ .ptr = &r, .put_fn = Recurrent.put };
+    if (protocol < fabric.wire.recurrent_version) {
+        try std.testing.expectError(error.Protocol, decoder.pull(arena.allocator(), &client, id, expect, sink, &reason));
+        return;
+    }
+    const got = try decoder.pull(arena.allocator(), &client, id, expect, sink, &reason);
+    try std.testing.expectEqual(@as(u64, 3), got.frames); // two parts, then the attention rows in one frame
+    try std.testing.expectEqual(@as(u16, 2), got.manifest.protocol);
+    try std.testing.expectEqualSlices(u8, &r.rec, r.got[0]);
+    try std.testing.expectEqualSlices(u8, &r.conv, r.got[1]);
+    try std.testing.expectEqualSlices(u8, &r.attn, r.got[2]);
+    try std.testing.expectEqual(@as(?producer.Entry, null), table.get(id));
+}
+
+test "protocol 2: a recurrent layer's parts land whole, beside an attention layer's rows" {
+    try recurrentHandoff(fabric.wire.recurrent_version);
+}
+
+test "protocol 2: a protocol 1 decoder refuses the export by its header" {
+    try recurrentHandoff(fabric.wire.version);
+}
+
+test "protocol 2: a hybrid state crosses the link a part or a page row a frame, and lands byte for byte" {
+    const hx = fabric.hybrid_export;
+    const plan: hx.Plan = .{ // six linear and two attention layers; 2048 tokens in page rows of 16
+        .g = .{ .linear = 6, .attention = 2, .rec_bytes = 8 * 16 * 16 * 4, .conv_bytes = 3 * 96 * 2, .kv_heads = 4, .row_bytes = 256 * 2 },
+        .s = .{ .rec = .{ 8, 16, 16 }, .conv = .{ 3, 96 }, .head_dim = 256, .interval = 4 },
+        .at = 2048,
+        .block = 16,
+    };
+    // a page row is 64 KiB, so a 4 MiB reply half takes 63 of an attention layer's 128: 3 frames a layer
+    var link = try fabric.link_fake.Link.init(gpa, half, half, true, .immediate);
+    defer link.deinit();
+    link.up();
+    const mac = link.box(0);
+    const peer = link.box(1);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const image = try a.alloc(u8, @intCast(plan.g.bytes(plan.at)));
+    for (image, 0..) |*b, i| b.* = @truncate(i *% 2654435761 >> 11);
+    const built = try hx.build(a, plan, image);
+    var table: producer.Table = .{ .gpa = gpa, .ttl_ns = 60 * std.time.ns_per_s, .clock = clock };
+    defer table.deinit();
+    var p: Producer = .{ .service = mailbox.Service.init(&peer, fabric.words.native), .responder = undefined };
+    p.responder = .{ .gpa = gpa, .table = &table, .out = .{ .area = p.service.replyArea(), .ptr = &p, .publish_fn = Producer.publish }, .model = "org/hybrid" };
+    defer p.responder.deinit();
+    var tokens: [2048]u32 = undefined;
+    for (&tokens, 0..) |*t, i| t.* = @intCast(1000 + i);
+    const id: [16]u8 = @splat(0x2b);
+    var exp: producer.Export = .{ .handoff = id, .tokens = &tokens, .first_token = 0, .tokens_per_row = plan.block, .layers = built.layers, .sources = built.sources };
+    defer gpa.free(exp.frames);
+    try table.add(id, "req-h", .{ .ready = &exp });
+    var stop: std.atomic.Value(bool) = .init(false);
+    const daemons = try std.Thread.spawn(.{}, fabric.link_fake.Link.run, .{ &link, &stop });
+    const service = try std.Thread.spawn(.{}, Producer.run, .{&p});
+    defer {
+        stop.store(true, .release);
+        p.stop.store(true, .release);
+        daemons.join();
+        service.join();
+    }
+    var client = try mailbox.Client.init(&mac, fabric.words.native, 5 * std.time.ns_per_s);
+    var reason: decoder.Reason = .{};
+    const landed = try a.alloc(u8, image.len);
+    @memset(landed, 0);
+    var landing: hx.Landing = .{ .plan = plan, .image = landed };
+    const expect: decoder.Expect = .{ .model = "org/hybrid", .tokens = &tokens, .protocol = fabric.wire.recurrent_version };
+    const got = try decoder.pull(a, &client, id, expect, .{ .ptr = &landing, .put_fn = hx.Landing.putAny }, &reason);
+    try std.testing.expectEqual(@as(u64, 6 * 2 + 2 * 3), got.frames);
+    try std.testing.expect(landing.whole());
+    try std.testing.expectEqualSlices(u8, image, landed);
+    try std.testing.expectEqual(@as(?producer.Entry, null), table.get(id));
+}
+
 test "a handoff waits for its export, then every frame lands byte for byte (direct replies)" {
     try handoff(true);
 }
@@ -203,6 +355,42 @@ test "a link that drops mid-call poisons the client and a new generation is need
     try std.testing.expectEqual(@as(u64, 2), fresh.generation);
 }
 
+test "a reconnecting client's first call is answered when it is sequence 1 again, as the last connection's was" {
+    var link = try fabric.link_fake.Link.init(gpa, half, half, true, .immediate);
+    defer link.deinit();
+    link.up();
+    const mac = link.box(0);
+    const peer = link.box(1);
+    var table: producer.Table = .{ .gpa = gpa, .ttl_ns = std.time.ns_per_s, .clock = clock };
+    defer table.deinit();
+    var p: Producer = .{ .service = mailbox.Service.init(&peer, fabric.words.native), .responder = undefined };
+    p.responder = .{ .gpa = gpa, .table = &table, .out = .{ .area = p.service.replyArea(), .ptr = &p, .publish_fn = Producer.publish }, .model = "org/model" };
+    defer p.responder.deinit();
+    const service = try std.Thread.spawn(.{}, Producer.run, .{&p});
+    defer {
+        p.stop.store(true, .release);
+        service.join();
+    }
+    var client = try mailbox.Client.init(&mac, fabric.words.native, std.time.ns_per_s);
+    const open = fabric.wire.pack(.{ .kind = .open, .handoff = @splat(5) }); // no export yet: each OPEN is told to wait
+    for (0..2) |connection| {
+        if (connection == 1) { // the daemons are stopped: the link drops, and a new connection clears both ends' words
+            link.down();
+            link.up();
+            try client.renew();
+        }
+        var stop: std.atomic.Value(bool) = .init(false);
+        const daemons = try std.Thread.spawn(.{}, fabric.link_fake.Link.run, .{ &link, &stop });
+        defer {
+            stop.store(true, .release);
+            daemons.join();
+        }
+        const reply = try client.call(&open);
+        try std.testing.expectEqual(@as(u32, 1), client.seq);
+        try std.testing.expectEqual(fabric.wire.Kind.wait, fabric.wire.unpack(reply).ok.kind);
+    }
+}
+
 test "the remote prefill source fills whole chunks and commits them as remote, never cacheable" {
     const ps = fabric.prefill_source;
     const State = struct {
@@ -221,7 +409,8 @@ test "the remote prefill source fills whole chunks and commits them as remote, n
         }
     };
     const Trig = struct {
-        fn start(_: *anyopaque, _: [16]u8, _: []const u32) anyerror!void {
+        fn start(ptr: *anyopaque, _: [16]u8, tokens: []const u32) anyerror!void {
+            @as(*usize, @ptrCast(@alignCast(ptr))).* = tokens.len; // the prefix and one token past it
             return error.ProducerUnreachable;
         }
     };
@@ -230,8 +419,8 @@ test "the remote prefill source fills whole chunks and commits them as remote, n
     link.up();
     const mac = link.box(0);
     var client = try mailbox.Client.init(&mac, fabric.words.native, std.time.ns_per_s);
-    var t: u8 = 0;
-    var remote: ps.Remote = .{ .gpa = gpa, .policy = .{ .enabled = true, .min_prefix = 64, .chunk = 32 }, .client = &client, .trigger = .{ .ptr = &t, .start_fn = Trig.start }, .model = "org/model" };
+    var t: usize = 0;
+    var remote: ps.Remote = .{ .backend = .metal, .gpa = gpa, .policy = .{ .enabled = true, .min_prefix = 64, .chunk = 32 }, .client = &client, .trigger = .{ .ptr = &t, .start_fn = Trig.start }, .model = "org/model" };
     const src = remote.source();
     var prompt: [100]u32 = undefined;
     for (&prompt, 0..) |*x, i| x.* = @intCast(i);
@@ -242,5 +431,101 @@ test "the remote prefill source fills whole chunks and commits them as remote, n
     const sink: ps.StateSink = .{ .ptr = &st, .put_fn = State.put, .commit_fn = State.commit, .abort_fn = State.abort };
     try std.testing.expectError(error.ProducerUnreachable, src.fill(&prompt, offer, sink));
     try std.testing.expect(st.aborted and st.committed == null);
+    try std.testing.expectEqual(@as(usize, 97), t);
     try std.testing.expectEqual(@as(?ps.Offer, null), src.offer(prompt[0..40], 0));
+}
+
+// Transport/accounting only: token bytes stand in for state; this is not cross-backend numerical equality.
+test "remote prefix round trip excludes the trigger lookahead and refuses shifted manifests" {
+    const ps = fabric.prefill_source;
+    const Mode = enum { correct, extra_token, moved_start, cross_backend, unknown_backend };
+    const State = struct {
+        bytes: [32 * @sizeOf(u32)]u8 = undefined,
+        written: usize = 0,
+        committed: ?u64 = null,
+        aborted: bool = false,
+        fn put(ptr: *anyopaque, _: *const manifest.Layer, _: u64, _: u64, bytes: []const u8) anyerror!void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            if (bytes.len != s.bytes.len) return error.BadFixtureBytes;
+            @memcpy(&s.bytes, bytes);
+            s.written += bytes.len;
+        }
+        fn commit(ptr: *anyopaque, upto: u64, provenance: ps.Provenance) void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            std.debug.assert(provenance == .remote);
+            s.committed = upto;
+        }
+        fn abort(ptr: *anyopaque) void {
+            const s: *@This() = @ptrCast(@alignCast(ptr));
+            s.aborted = true;
+        }
+    };
+    const Trigger = struct {
+        table: *producer.Table,
+        mode: Mode,
+        backend: manifest.Backend,
+        layers: []const manifest.Layer,
+        sources: []const frames.Source,
+        offered: usize = 0,
+        exp: producer.Export = undefined,
+        fn start(ptr: *anyopaque, id: [16]u8, tokens: []const u32) anyerror!void {
+            const t: *@This() = @ptrCast(@alignCast(ptr));
+            t.offered = tokens.len;
+            const n = tokens.len - @intFromBool(t.mode != .extra_token);
+            t.exp = .{ .backend = if (t.mode == .unknown_backend) null else if (t.mode == .cross_backend) (if (t.backend == .metal) manifest.Backend.cuda else manifest.Backend.metal) else t.backend, .handoff = id, .tokens = tokens[0..n], .first_token = if (t.mode == .moved_start) 32 else 0, .tokens_per_row = 32, .layers = t.layers, .sources = t.sources };
+            try t.table.add(id, "prefix-fixture", .{ .ready = &t.exp });
+        }
+    };
+    for ([_]manifest.Backend{ .metal, .cuda }) |backend| for ([_]Mode{ .correct, .extra_token, .moved_start, .cross_backend, .unknown_backend }) |mode| {
+        var prompt: [40]u32 = undefined;
+        for (&prompt, 0..) |*token, i| token.* = @intCast(100 + i);
+        const shape = [_]u64{ 1, 1, 32, 1 };
+        const layers = [_]manifest.Layer{.{ .index = 0, .kind = .attention, .shape = &shape, .dims = &.{ .block, .head, .token, .kv_head_dim }, .dtype = .float32, .heads = 1, .total_heads = 1, .head_size = 1 }};
+        const sources = [_]frames.Source{.{ .bytes = std.mem.sliceAsBytes(prompt[0..32]), .shape = &shape, .block_dim = 0, .elem = 4, .rows = &.{0} }};
+        var link = try fabric.link_fake.Link.init(gpa, half, half, true, .immediate);
+        defer link.deinit();
+        link.up();
+        const mac = link.box(0);
+        const peer = link.box(1);
+        var table: producer.Table = .{ .gpa = gpa, .ttl_ns = std.time.ns_per_s, .clock = clock };
+        defer table.deinit();
+        var serving: producer.Serving = undefined;
+        serving.init(gpa, &peer, fabric.words.native, &table, "prefix-fixture");
+        defer serving.deinit();
+        var trigger: Trigger = .{ .table = &table, .mode = mode, .backend = backend, .layers = &layers, .sources = &sources };
+        defer if (trigger.offered > 0) gpa.free(trigger.exp.frames);
+        var stop: std.atomic.Value(bool) = .init(false);
+        const daemons = try std.Thread.spawn(.{}, fabric.link_fake.Link.run, .{ &link, &stop });
+        defer {
+            stop.store(true, .release);
+            daemons.join();
+        }
+        const service = try std.Thread.spawn(.{}, producer.Serving.run, .{&serving});
+        defer {
+            serving.stop.store(true, .release);
+            service.join();
+        }
+        var client = try mailbox.Client.init(&mac, fabric.words.native, std.time.ns_per_s);
+        var remote: ps.Remote = .{ .backend = backend, .gpa = gpa, .policy = .{ .enabled = true, .min_prefix = 1, .chunk = 32 }, .client = &client, .trigger = .{ .ptr = &trigger, .start_fn = Trigger.start }, .model = "prefix-fixture" };
+        const src = remote.source();
+        const offer = src.offer(&prompt, 0).?;
+        var state: State = .{};
+        const sink: ps.StateSink = .{ .ptr = &state, .put_fn = State.put, .commit_fn = State.commit, .abort_fn = State.abort };
+        switch (mode) {
+            .correct => {
+                try src.fill(&prompt, offer, sink);
+                try std.testing.expectEqual(@as(?u64, 32), state.committed);
+                try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(prompt[0..32]), &state.bytes);
+                try std.testing.expect(!state.aborted);
+            },
+            .extra_token, .cross_backend, .unknown_backend => try std.testing.expectError(error.Mismatch, src.fill(&prompt, offer, sink)),
+            .moved_start => try std.testing.expectError(error.PartialPrefix, src.fill(&prompt, offer, sink)),
+        }
+        try std.testing.expectEqual(@as(usize, 33), trigger.offered);
+        if (mode != .correct) try std.testing.expect(state.aborted and state.committed == null);
+        if (mode == .cross_backend or mode == .unknown_backend) {
+            try std.testing.expectEqual(@as(usize, 0), state.written);
+            try std.testing.expectEqual(@as(?producer.Entry, null), table.get(trigger.exp.handoff));
+        }
+    };
 }

@@ -55,6 +55,7 @@ const ByteText = struct {
 const Capture = struct {
     prompt: []u32 = &.{},
     failure_message: ?[]const u8 = null,
+    max_tokens: u32 = 0,
 
     fn engine(e: *@This()) api.Engine {
         return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
@@ -70,6 +71,7 @@ const Capture = struct {
             sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .failed, .message = message } });
             return;
         }
+        e.max_tokens = request.max_tokens;
         std.testing.allocator.free(e.prompt);
         e.prompt = std.testing.allocator.dupe(u32, request.prompt) catch return error.Busy;
         sink.event(sink.ctx, id, &.{ .prefilled = 0 });
@@ -163,4 +165,36 @@ test "handover-like engine text never changes an ordinary completion failure sta
     try std.testing.expectEqual(@as(?u16, 500), normal);
     backend.failure_message = "handover_not_loaded_unrelated: backend annotation";
     try std.testing.expectEqual(normal, try complete(&backend, "[11,12,13]"));
+}
+
+fn handoffStatus(backend: *Capture, limits: []const u8) !?u16 {
+    var text: ByteText = .{};
+    const srv = try Server.init(std.testing.allocator, std.testing.io, backend.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"prompt\":[11,12,13],\"kv_transfer_params\":{{\"mcdma_handoff\":{{\"id\":\"00112233445566778899aabbccddeeff\"}}}}{s}}}", .{limits}))).ok;
+    var conn: Conn = .{ .fd = -1, .peer = "", .buf = &.{}, .gpa = a };
+    var reply: Reply = .{};
+    openai.run(srv, a, reply.out(), .{ .conn = &conn }, false, raw);
+    return reply.status;
+}
+
+test "handoff route refuses an explicit effective limit above one" {
+    var backend: Capture = .{};
+    defer std.testing.allocator.free(backend.prompt);
+    for ([_][]const u8{ ",\"max_tokens\":2", ",\"max_completion_tokens\":2" }) |limits| {
+        try std.testing.expectEqual(@as(?u16, 400), try handoffStatus(&backend, limits));
+        try std.testing.expectEqual(@as(u32, 0), backend.max_tokens);
+    }
+    for ([_][]const u8{ "", ",\"max_tokens\":1", ",\"max_completion_tokens\":1", ",\"max_tokens\":1,\"max_completion_tokens\":8" }) |limits| {
+        try std.testing.expectEqual(@as(?u16, 200), try handoffStatus(&backend, limits));
+        try std.testing.expectEqual(@as(u32, 1), backend.max_tokens);
+    }
 }

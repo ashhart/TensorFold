@@ -489,6 +489,15 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
+    .{ .name = "TF_PREFILL_MIN", .raw = "0", .n = 0 },
+    .{ .name = "TF_PREFILL_MIN", .raw = "4096", .n = 4096 },
+    .{ .name = "TF_PREFILL_CHUNK", .raw = "16", .n = 16 },
+    .{ .name = "TF_PREFILL_CHUNK", .raw = "512", .n = 512 },
+    .{ .name = "TF_PREFILL_KEEP", .raw = "1", .n = 1 },
+    .{ .name = "TF_PREFILL_AHEAD", .raw = "1", .n = 1 },
+    .{ .name = "TF_PREFILL_TIMEOUT_S", .raw = "86400", .n = 86400 },
+    .{ .name = "TF_PREFILL_API_KEY_FILE", .raw = "/example/fixture/prefill.key", .n = 0 },
+    .{ .name = "TF_PRODUCE_HELD_GIB", .raw = "32", .n = 32 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
 
 /// Flash Next defaults by backend and applegpu_gN generation; registered 0/1 values override every case.
