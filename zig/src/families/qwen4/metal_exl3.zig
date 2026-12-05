@@ -88,7 +88,7 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             const memory = try layout(c, rows);
             const work = try g.backend.allocate(memory.bytes);
             errdefer work.deinit();
-            const source = @import("limits_sources.zig").moe_source ++ @embedFile("exl3_mix.metal");
+            const source = @import("limits_sources.zig").exl3_moe_source;
             const lib = try M.Library.fromSource(device, source, M.CompileOptions.mlx());
             defer lib.deinit();
             const route = try M.Pipeline.init(device, lib, "q4_route", false);
