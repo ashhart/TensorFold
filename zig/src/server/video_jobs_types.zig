@@ -51,8 +51,35 @@ pub const Start = union(enum) { queued: json.Value, full: []const u8, closed, un
 pub const Deleted = enum { deleted, not_found };
 /// What the store holds now: retained artifact bytes, finished jobs and queued work.
 pub const Stats = struct { bytes: usize, retained: usize, active: usize, running: usize };
-/// What GET /content found: the artifact, a job that has none yet, or no visible job.
-pub const Content = union(enum) { ok: struct { bytes: []u8, mime: []const u8 }, not_ready: Status, not_found };
+/// A retained clip with a pin count: the job owns one pin until release, a download adds one.
+pub const Artifact = struct {
+    bytes: []u8,
+    pins: usize,
+    gpa: std.mem.Allocator,
+
+    pub fn init(gpa: std.mem.Allocator, bytes: []u8) !*Artifact {
+        const a = try gpa.create(Artifact);
+        a.* = .{ .bytes = bytes, .pins = 1, .gpa = gpa };
+        return a;
+    }
+
+    /// Pinned under the store mutex, so a release cannot free the bytes mid-download.
+    pub fn pin(a: *Artifact) void {
+        a.pins += 1;
+    }
+
+    pub fn unpin(a: *Artifact) void {
+        std.debug.assert(a.pins > 0);
+        a.pins -= 1;
+        if (a.pins != 0) return;
+        const gpa = a.gpa;
+        gpa.free(a.bytes);
+        gpa.destroy(a);
+    }
+};
+
+/// What GET /content found: the pinned artifact, a job that has none yet, or no visible job.
+pub const Content = union(enum) { ok: struct { artifact: *Artifact, mime: []const u8 }, not_ready: Status, not_found };
 
 /// The generated id shape: `video_` and 32 lowercase hex digits.
 pub const id_prefix = "video_";

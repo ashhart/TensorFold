@@ -60,6 +60,18 @@ pub fn reject(c: *Conn, a: Allocator) void {
     notFound(c, a);
 }
 
+/// A confidential server refuses video before admission or body reading; the connection closes.
+pub fn refuseConfidential(c: *Conn, a: Allocator) void {
+    c.close = true;
+    problem(c, a, 403, "permission_error", "confidential", "this server is --confidential and keeps no video jobs");
+}
+
+/// A server without video refuses before admission, gate model-kind refusals or body reading.
+pub fn refuseNotSupported(c: *Conn, a: Allocator) void {
+    c.close = true;
+    problem(c, a, 501, "server_error", "video_not_supported", "this server does not serve video generation");
+}
+
 /// Accepts every frame; only used to let `VideoInfo.admit` see a real observer.
 fn accept(_: *anyopaque, _: api.VideoProgress) bool {
     return true;
@@ -107,7 +119,10 @@ pub fn get(srv: *Server, c: *Conn, a: Allocator, node: Node) void {
             routes.sendValue(c, a, 200, job);
         },
         .content => switch (srv.video_jobs.content(srv.io, a, node.id, c.key_digest)) {
-            .ok => |file| sendBytes(c, file.bytes, file.mime),
+            .ok => |file| {
+                defer srv.video_jobs.unpin(srv, file.artifact);
+                sendArtifact(c, file.artifact.bytes, file.mime);
+            },
             .not_found => notFound(c, a),
             .not_ready => |status| problem(c, a, 409, "invalid_request_error", "video_not_ready", notReadyMessage(a, status)),
         },
@@ -315,12 +330,22 @@ fn notFound(c: *Conn, a: Allocator) void {
     problem(c, a, 404, "invalid_request_error", "video_not_found", "video job not found");
 }
 
-fn sendBytes(c: *Conn, bytes: []const u8, mime: []const u8) void {
+fn sendArtifact(c: *Conn, bytes: []const u8, mime: []const u8) void {
     c.startResponse(200, null) catch return;
     c.addHeader("Content-Type", mime) catch return;
     var len: [24]u8 = undefined;
     c.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{bytes.len}) catch return) catch return;
     c.addHeader("Cache-Control", "no-store") catch return;
     if (c.close) c.addHeader("Connection", "close") catch return;
-    c.finish(bytes) catch {};
+    const http09 = std.mem.eql(u8, c.version, "HTTP/0.9");
+    if (!http09) c.out.appendSlice(c.gpa, "\r\n") catch return;
+    c.writeAll(c.out.items) catch return;
+    c.out.clearRetainingCapacity();
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const end = @min(off + 64 * 1024, bytes.len);
+        c.writeAll(bytes[off..end]) catch return;
+        off = end;
+    }
+    c.response_complete = true;
 }
