@@ -90,7 +90,7 @@ pub fn layerFormat(p: plan.Precision, i: u32, why: *config.Why) error{Unsupporte
     return switch (p) {
         .nvfp4 => .nvfp4,
         .mxfp8 => .mxfp8,
-        .exl3, .tfq3, .tfq5 => {
+        .exl3, .tfq3, .tfq5, .tfq6 => {
             why.set("layer {d}'s experts are {t}: the HIP expert kernels read NVFP4 and MXFP8 only", .{ i, p });
             return error.UnsupportedExpertFormat;
         },

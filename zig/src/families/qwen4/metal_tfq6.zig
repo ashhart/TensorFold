@@ -4,6 +4,7 @@ const cfg = @import("config.zig");
 const moe = @import("moe_quant.zig");
 const binding = @import("metal_tfq6_layout.zig");
 const route_contract = @import("metal_experts.zig");
+const tfq6_fmt = @import("core").tfq6_format;
 
 const sources = "../../../kernels/metal/tfq6/";
 const source = @embedFile(sources ++ "tfq6.metal") ++
@@ -25,10 +26,13 @@ const Params = extern struct {
     orig_k: u32,
     add_res: u32 = 0,
     eps: f32 = 0,
+    act_mode: u32 = @backingInt(tfq6_fmt.MoeActMode.swiglu_plain),
+    cap0: f32 = 0,
+    cap1: f32 = 0,
 };
 
 comptime {
-    if (@sizeOf(Tile) != 16 or @sizeOf(Bucket) != 16 or @sizeOf(Params) != 32)
+    if (@sizeOf(Tile) != 16 or @sizeOf(Bucket) != 16 or @sizeOf(Params) != 44)
         @compileError("Metal TFP6 launch ABI changed");
 }
 
