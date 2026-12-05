@@ -54,6 +54,8 @@ pub const Model = struct {
     recs: ?[2]Buf = null, // GPU-side rounds with r.gdn_kept: each window's DeltaNet replay records, by round parity
     rec_slot: usize = 0, // the record this window writes (the other holds the previous window's)
     marks: ?Marks = null, // DeltaNet states at marks inside a prompt chunk, as a chunk ending there would leave them
+    /// The shared expert Neural Engine prompt share (opt-in): gate/up columns on the ANE, tail and merge on GPU.
+    ane: ?*@import("ane_share.zig").Share = null,
     vis: ?*const vis_prompt.VisPrompt = null, // an image prompt's rows and positions while its prompt pass runs
     bpos: ?Buf = null, // an image stream's indexer block positions [cap / 4 + 1, 3] (int32), the standard frame
     delta: i32 = 0, // and its rows past the last image rotate at their slot plus this

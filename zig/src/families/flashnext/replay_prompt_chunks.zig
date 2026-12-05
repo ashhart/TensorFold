@@ -194,6 +194,7 @@ pub fn chunkMarked(ps: []const *Prompt, m: *Model, gpa: std.mem.Allocator, token
     if (r.tp != null and r.tp.?.sync.event != null) {
         m.gpu_seconds += try @import("tp_sync_prompt.zig").run(r, &hooks, LAYERS);
     } else if (r.fsr != null) try @import("fsr_prompt.zig").run(m, segs[0..N]) else m.gpu_seconds += try segments.run(r.device, queues[0..N], LAYERS, if (r.serial) .serial else .concurrent, &hooks);
+    if (m.ane) |sh| try sh.drain(); // the chunk's handoff buffers and its ANE worker's results
     if (ps[0].wide) |wd| try wd.check(); // a weight the load left out of the width table fails the pass
     const sl = &segs[N - 1];
     m.state = if (N % 2 == 0) a else 1 - a; // each segment flipped it once

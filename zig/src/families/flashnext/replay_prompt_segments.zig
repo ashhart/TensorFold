@@ -294,6 +294,9 @@ pub const Hooks = struct {
     }
     pub fn begin(h: *Hooks, l: *segments.Lane) !void {
         const s = h.at(l);
+        // Only the first lane's prompt stream drives the model's one share: a second lane would race its planes.
+        s.p.ane = if (l.k == 0) h.m.ane else null;
+        s.p.lane = l;
         const b = &s.p.b;
         const m = h.m;
         var ce: [2]variants.Const = undefined;
