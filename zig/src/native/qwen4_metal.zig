@@ -33,7 +33,9 @@ const P = struct {
     }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
-            return G.load(a, b, c, problem, .hf);
+            var g = try G.load(a, b, c, problem, .hf);
+            if (profileEvery()) |every| g.profile = .{ .every = every };
+            return g;
         }
     };
     pub fn loader(_: *Self) Loader {
@@ -54,6 +56,10 @@ const P = struct {
     }
 };
 pub const Native = F.native_host.Host(P, Api, L);
+/// TF_QWEN4_PROFILE's decode tokens between log reports, or null (off); the Metal startup check refuses bad text.
+fn profileEvery() ?u64 {
+    return F.profile.every(@import("sys").environment.read(u64, "TF_QWEN4_PROFILE", 0) catch return null);
+}
 pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Open, problem: *[]const u8) !?Api.Opened {
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
