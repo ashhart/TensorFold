@@ -292,7 +292,7 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st: cud
     out.scratch_bytes = scratch_before -| free;
     const server_reserve = try serverReserve(total);
     const reserve_floor = b.reserve orelse server_reserve;
-    const reserve = b.reserve orelse try std.math.add(u64, reserve_floor, b.margin);
+    const reserve = try poolReserve(b.reserve, server_reserve, b.margin);
     // beside its lines a layer holds the shared expert's region, its six tables and its masked picks (sized for the
     var fixed: u64 = 0;
     for (all[0..n]) |x| {
@@ -327,7 +327,7 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st: cud
     }
     const world: usize = if (all[0].tp) |t| t.world else 1;
     const uniform = try uniformLines();
-    const planned = try planLines(free, reserve, future, b.cache_reserve, all_fixed, line_cost, n, b.lines, delta_text != null, uniform, world);
+    const planned = try planLines(free, b.reserve, server_reserve, b.margin, future, b.cache_reserve, all_fixed, line_cost, n, b.lines, delta_text != null, uniform, world);
     const lines = planned.lines;
     const startup_bytes = planned.startup_bytes;
     if (b.lines) |explicit| if (lines != explicit) std.log.info("flashnext exl3: this rank holds {d} lines a layer, {d} more than the {d} asked for: it has the room (residency never changes output bytes)", .{ lines, lines - explicit, explicit });
@@ -503,7 +503,13 @@ test "exl3: offload facts belong to the engine whose layers are inspected" {
 
 const PlannedLines = struct { lines: usize, startup_bytes: u64 };
 
-fn planLines(free: u64, reserve: u64, future: u64, cache_reserve: u64, all_fixed: u64, line_cost: u64, n: usize, explicit: ?usize, delta_set: bool, uniform: bool, world: usize) !PlannedLines {
+/// The pools' reserve: TF_FLASHNEXT_EXPERT_RESERVE_MB when set, else the server's reserve plus the allocator margin.
+fn poolReserve(explicit: ?u64, server: u64, margin: u64) !u64 {
+    return explicit orelse std.math.add(u64, server, margin);
+}
+
+fn planLines(free: u64, explicit_reserve: ?u64, server_reserve: u64, margin: u64, future: u64, cache_reserve: u64, all_fixed: u64, line_cost: u64, n: usize, explicit: ?usize, delta_set: bool, uniform: bool, world: usize) !PlannedLines {
+    const reserve = try poolReserve(explicit_reserve, server_reserve, margin);
     const pool_room = try memory.available(free, reserve, future);
     // Rank-fit growth must use the exact derived reserve that bounds startup_bytes below.
     const fit = growthFit(free, reserve, future, cache_reserve, all_fixed, line_cost, n);
@@ -514,8 +520,19 @@ fn planLines(free: u64, reserve: u64, future: u64, cache_reserve: u64, all_fixed
     return .{ .lines = lines, .startup_bytes = startup_bytes };
 }
 
-test "exl3: explicit reserve governs both rank-fit growth and startup capacity" {
-    try std.testing.expectEqual(@as(usize, 30), (try planLines(3_000, 0, 0, 0, 0, 10, 10, 15, false, false, 2)).lines);
-    try std.testing.expectEqual(@as(usize, 20), (try planLines(5_000, 3_000, 0, 0, 0, 10, 10, 15, false, false, 2)).lines);
-    try std.testing.expectEqual(@as(usize, 15), (try planLines(5_000, 3_500, 0, 0, 0, 10, 10, 15, false, false, 2)).lines);
+test "exl3: an explicit expert reserve bounds both rank-fit growth and startup capacity" {
+    const mib: u64 = 1 << 20;
+    const server = 1024 * mib;
+    const margin = 256 * mib;
+    const free = 3072 * mib;
+    // A zero reserve grows the asked 10 lines to everything free, not to what the server reserve leaves (179).
+    const zero = try planLines(free, 0, server, margin, 0, 0, 0, mib, 10, 10, false, false, 2);
+    try std.testing.expectEqual(@as(usize, 307), zero.lines);
+    // A 2 GiB reserve grows to the 102 lines it leaves room for; growth past it fails startup capacity.
+    const large = try planLines(free, 2048 * mib, server, margin, 0, 0, 0, mib, 10, 10, false, false, 2);
+    try std.testing.expectEqual(@as(usize, 102), large.lines);
+    try std.testing.expectEqual(@as(u64, 1020 * mib), large.startup_bytes);
+    // Unset, growth and capacity both keep the server reserve plus the margin; one rank keeps the ask.
+    try std.testing.expectEqual(@as(usize, 179), (try planLines(free, null, server, margin, 0, 0, 0, mib, 10, 10, false, false, 2)).lines);
+    try std.testing.expectEqual(@as(usize, 10), (try planLines(free, 0, server, margin, 0, 0, 0, mib, 10, 10, false, false, 1)).lines);
 }
