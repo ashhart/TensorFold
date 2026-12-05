@@ -66,7 +66,6 @@ pub const Stats = struct { prompts: u64 = 0, prompt_rows: u64 = 0, hits: u64 = 0
 
 pub const Slot = @import("target_slot.zig").Slot;
 pub const Target = struct {
-    pub const argmax = pick.argmax;
     a: Allocator,
     env: Env,
     opt: Options,
