@@ -36,6 +36,7 @@ pub fn linearBf16(d: *Dev, q: Projection, x: *anyopaque, y: *anyopaque, rows: us
     const k_i: i32 = @intCast(q.k);
     const n_i: i32 = @intCast(q.n);
     const r_i: i32 = @intCast(rows);
+    if (d.tfq) |kernels| return d.launch(kernels.dense, .{ .x = @intCast((q.n + 63) / 64), .y = @intCast(rows) }, .{ x, q.w.?, y, k_i, n_i, @as(u32, 0) });
     const groups = q.k / 32;
     const split4 = (groups >= 16) and ((groups & 3) == 0);
     const nb_total = (q.n + 15) / 16;
@@ -54,6 +55,7 @@ pub fn linearF32(d: *Dev, q: Projection, x: *anyopaque, y: *anyopaque, rows: usi
     const k_i: i32 = @intCast(q.k);
     const n_i: i32 = @intCast(q.n);
     const r_i: i32 = @intCast(rows);
+    if (d.tfq) |kernels| return d.launch(kernels.dense, .{ .x = @intCast((q.n + 63) / 64), .y = @intCast(rows) }, .{ x, q.w.?, y, k_i, n_i, @as(u32, 1) });
     const groups = q.k / 32;
     const split4 = (groups >= 16) and ((groups & 3) == 0);
     const nb_total = (q.n + 15) / 16;
@@ -93,6 +95,10 @@ pub fn hcReadout(d: *Dev, a: *RankActs, hc: HcW, h_ptr: *anyopaque, br_ptr: *any
     try d.launch(d.k.hc_writeback_norm, .{ .x = 4, .y = @intCast(rows) }, .{ h_ptr, br_ptr, inj_in, hc.scale, a.norm, eps, has_br });
     const ndn_i: i32 = @intCast(hc.n_down);
     const r_i: i32 = @intCast(rows);
+    if (d.tfq) |kernels| {
+        try d.launch(kernels.hc_down, .{ .x = @intCast((hc.n_down + 63) / 64), .y = @intCast(rows) }, .{ a.norm, hc.down.w.?, a.act, a.inj, ndn_i });
+        return d.launch(kernels.hc_upmix, .{ .x = d.model.hidden / 64, .y = @intCast(rows) }, .{ a.act, a.norm, hc.up.w.?, a.mixed });
+    }
     if (rows <= 16) {
         try d.launch(d.k.hc_down_1, .{ .x = @intCast((hc.n_down + 15) / 16), .y = @intCast(rows) }, .{
             a.norm, hc.down.w.?, hc.down.s, hc.down.b, a.act, a.inj, ndn_i, hc.has_inj,
@@ -186,7 +192,7 @@ pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *a
         });
 
         const max_nkeys = @min(sub_pos0 + sub, 2051);
-        const ns = @max((max_nkeys + 31) / 32, 1);
+        const ns = if (d.tfq != null) 16 else @max((max_nkeys + 31) / 32, 1);
         const ns_i: i32 = @intCast(ns);
 
         try d.launch(d.k.attn_sparse, .{ .x = @intCast(ns), .y = @intCast(shp.nq), .z = @intCast(sub) }, .{
@@ -211,7 +217,9 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
     const local_e: i32 = @intCast(shp.local_e);
     const sh_w_i: i32 = @intCast(shp.sh_w);
 
-    if (rows <= 16) {
+    if (d.tfq) |kernels| {
+        try d.launch(kernels.dense, .{ .x = (d.model.experts + 64) / 64, .y = @intCast(rows) }, .{ a.mixed, lw.router, a.router_l, d.model.hidden, d.model.experts + 1, @as(u32, 1) });
+    } else if (rows <= 16) {
         try d.launch(d.k.router_1, .{ .x = d.model.experts / 16 + 1, .y = @intCast(rows) }, .{ a.mixed, lw.router, a.router_l });
     } else {
         try d.launch(d.k.router_mm, .{ .x = d.model.experts / 64 + 1, .y = @intCast((rows + 31) / 32) }, .{ a.mixed, lw.router, a.router_l, r_i });
@@ -369,7 +377,7 @@ pub fn attnMultiRank(r: *Runner, rk: usize, lw: *const LayerW, ai: usize, seqs: 
         try d.launch(d.k.qsa_select, .{ .x = @intCast(m) }, .{ sc_s, pos0_i, ids_s, nkr_s, spr_s, nb_max });
 
         const max_nkeys = @min(pos0 + m, 2051);
-        const ns = @max((max_nkeys + 31) / 32, 1);
+        const ns = if (d.tfq != null) 16 else @max((max_nkeys + 31) / 32, 1);
         const ns_i: i32 = @intCast(ns);
         const pm_s = off(a.pm, row0 * shp.nq * max_attn_slices * 4);
         const pl_s = off(a.pl, row0 * shp.nq * max_attn_slices * 4);

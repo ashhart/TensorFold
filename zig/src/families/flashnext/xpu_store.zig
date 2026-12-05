@@ -229,7 +229,7 @@ pub const Dev = struct {
             .qsa_pool = try d.loadK(m, "fn_qsa_pool", 128),
             .qsa_scores = try d.loadK(m, "fn_qsa_scores", 256),
             .qsa_select = try d.loadK(m, "fn_qsa_select", 256),
-            .attn_sparse = try d.loadK(m, "fn_attn_sparse", 16),
+            .attn_sparse = try d.loadK(m, "fn_attn_sparse", if (model.format == .tfq_ultra) 128 else 16),
             .attn_merge = try d.loadK(m, "fn_attn_merge", 16),
             .attn_gate = try d.loadK(m, "fn_attn_gate", 256),
             .router_1 = try d.loadK(m, "fn_router_dpas_1", 64),
@@ -254,6 +254,9 @@ pub const Dev = struct {
             if (!@hasDecl(kbin, "tfq6") or kbin.tfq6.len == 0) return error.Qwen4TfqPrototypeDisabled;
             const tm = try d.g.module(&kbin.tfq6);
             d.tfq = .{
+                .dense = try d.loadK(m, "fn_ultra_dense", 64),
+                .hc_down = try d.loadK(m, "fn_ultra_hc_down", 64),
+                .hc_upmix = try d.loadK(m, "fn_ultra_hc_upmix", 64),
                 .prepare = try d.loadK(tm, "tfq6_slot_prepare", 128),
                 .project = try d.loadK(tm, "tfq6_slot_project", 128),
                 .sum = try d.loadK(tm, "tfq6_routed_sum", 128),

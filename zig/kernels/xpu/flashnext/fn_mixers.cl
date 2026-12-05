@@ -4,7 +4,7 @@
 KERNEL(512) void fn_ple_gate(global const ushort *KEYS, global const ushort *VALS, global const ushort *H,
                              global const float *NK, global const float *NQ, global ushort *GATED,
                              global float *PSS, float eps) {
-  local float red[32];
+  local float red[FN_RED(32)];
   const int r = get_group_id(0), lid = get_local_id(0);
   const int D = FN_HIDDEN, S = 4;
   const float fd = (float)D;
@@ -105,13 +105,23 @@ static inline float gdn_conv_act(global const ushort *P, global const ushort *cs
 #endif
 }
 
+#ifdef FN_QWEN4_TFQ_ULTRA
+// One SIMD16 lane owns the corresponding low and high lanes of the 32-wide reference.
+static inline float ultra_sum32(float lo, float hi) {
+  float v = lo + hi;
+  for (uint step=8; step; step>>=1) v += intel_sub_group_shuffle(v, (get_sub_group_local_id()+step) & 15);
+  return intel_sub_group_shuffle(v, 0);
+}
+static inline int ultra_gdn_col(int lane, int i) { return (lane + (i/4)*16)*4 + i%4; }
+#endif
+
 // Grid: (R, NK + NV), WG = 256.
 KERNEL(256) void fn_gdn_front(global const ushort *P, global const ushort *cs, global const ushort *cw,
                               global const float *a_log, global const float *dt_bias,
                               global float *qn, global float *kn, global float *v, global float *gb,
                               int NK, int NV) {
   local float x[2][128];
-  local float red[8];
+  local float red[FN_RED(8)];
   const int r = get_group_id(0), u = get_group_id(1), t = get_local_id(0);
   const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
   const int C = 2 * NK * 128 + NV * 128;
@@ -123,6 +133,18 @@ KERNEL(256) void fn_gdn_front(global const ushort *P, global const ushort *cs, g
     // Subgroup 0 norms q (128 floats, 8 per lane), subgroup 1 norms k (128 floats, 8 per lane).
     if (sg < 2) {
       float v8[8], ss = 0.0f;
+#ifdef FN_QWEN4_TFQ_ULTRA
+      float subtotal[2] = {0.0f, 0.0f};
+      for (int i=0; i<8; ++i) {
+        v8[i] = x[sg][ultra_gdn_col(lane,i)];
+        subtotal[i/4] += v8[i]*v8[i];
+      }
+      ss = ultra_sum32(subtotal[0],subtotal[1]);
+      float inv = native_rsqrt(ss + 1e-6f);
+      if (sg == 0) inv *= 1.0f/sqrt(128.0f);
+      global float *dst = (sg == 0) ? (qn + ((long)r*NK+hk)*128) : (kn + ((long)r*NK+hk)*128);
+      for (int i=0;i<8;++i) dst[ultra_gdn_col(lane,i)] = v8[i]*inv;
+#else
       for (int i = 0; i < 8; i++) {
         v8[i] = x[sg][lane * 8 + i];
         ss += v8[i] * v8[i];
@@ -132,6 +154,7 @@ KERNEL(256) void fn_gdn_front(global const ushort *P, global const ushort *cs, g
       if (sg == 0) inv *= rsqrt(128.0f);
       global float *dst = (sg == 0) ? (qn + ((long)r * NK + hk) * 128) : (kn + ((long)r * NK + hk) * 128);
       for (int i = 0; i < 8; i++) dst[lane * 8 + i] = v8[i] * inv;
+#endif
     }
     (void)red;
   } else {
@@ -141,7 +164,11 @@ KERNEL(256) void fn_gdn_front(global const ushort *P, global const ushort *cs, g
     } else if (t == 128) {
       const float b = bf(P[(long)r * PW + C + NV * 128 + hv]);
       const float a = bf(P[(long)r * PW + C + NV * 128 + NV + hv]);
-      gb[((long)r * NV + hv) * 2 + 0] = exp(-exp(a_log[hv]) * softplus_f(a + dt_bias[hv]));
+#ifdef FN_QWEN4_TFQ_ULTRA
+      gb[((long)r * NV + hv) * 2] = ultra_decay(a_log[hv], a + dt_bias[hv]);
+#else
+      gb[((long)r * NV + hv) * 2] = exp(-exp(a_log[hv]) * softplus_f(a + dt_bias[hv]));
+#endif
       gb[((long)r * NV + hv) * 2 + 1] = rbf(tf_sigmoid(b));
     }
   }
@@ -154,51 +181,88 @@ KERNEL(16) void fn_gdn_rows(global const float *qn, global const float *kn, glob
   const int vb = get_group_id(0), hv = get_group_id(1), lane = get_sub_group_local_id();
   const int hk = hv / (NV / NK), v0 = vb * 8;
   const long sbase = (long)hv * (128 * 128);
+  int col[8];
+  for (int i=0;i<8;++i) {
+#ifdef FN_QWEN4_TFQ_ULTRA
+    col[i]=ultra_gdn_col(lane,i);
+#else
+    col[i]=i*16+lane;
+#endif
+  }
   float s[8][8];
   for (int j = 0; j < 8; j++)
     for (int i = 0; i < 8; i++)
-      s[j][i] = state_in[sbase + (long)(v0 + j) * 128 + i * 16 + lane];
+      s[j][i] = state_in[sbase + (long)(v0 + j) * 128 + col[i]];
 
   for (int r = 0; r < rows; r++) {
     float q8[8], k8[8];
     for (int i = 0; i < 8; i++) {
-      q8[i] = qn[((long)r * NK + hk) * 128 + i * 16 + lane];
-      k8[i] = kn[((long)r * NK + hk) * 128 + i * 16 + lane];
+      q8[i] = qn[((long)r * NK + hk) * 128 + col[i]];
+      k8[i] = kn[((long)r * NK + hk) * 128 + col[i]];
     }
     const float g = gb[((long)r * NV + hv) * 2 + 0];
     const float beta = gb[((long)r * NV + hv) * 2 + 1];
     for (int j = 0; j < 8; j++) {
       float kv = 0.0f;
+#ifdef FN_QWEN4_TFQ_ULTRA
+      float kv_hi = 0.0f;
+#endif
       for (int i = 0; i < 8; i++) {
         s[j][i] *= g;
+#ifdef FN_QWEN4_TFQ_ULTRA
+        if (i>=4) kv_hi += s[j][i] * k8[i]; else
+#endif
         kv += s[j][i] * k8[i];
       }
+#ifdef FN_QWEN4_TFQ_ULTRA
+      kv = ultra_sum32(kv,kv_hi);
+#else
       kv = sub_group_reduce_add(kv);
+#endif
       const float delta = (v[((long)r * NV + hv) * 128 + v0 + j] - kv) * beta;
       float o = 0.0f;
+#ifdef FN_QWEN4_TFQ_ULTRA
+      float o_hi = 0.0f;
+#endif
       for (int i = 0; i < 8; i++) {
         s[j][i] += k8[i] * delta;
+#ifdef FN_QWEN4_TFQ_ULTRA
+        if (i>=4) o_hi += s[j][i] * q8[i]; else
+#endif
         o += s[j][i] * q8[i];
       }
+#ifdef FN_QWEN4_TFQ_ULTRA
+      o = rbf(ultra_sum32(o,o_hi));
+#else
       o = rbf(sub_group_reduce_add(o));
+#endif
       if (lane == 0) ys_out[((long)r * NV + hv) * 128 + v0 + j] = o;
     }
   }
   for (int j = 0; j < 8; j++)
     for (int i = 0; i < 8; i++)
-      state_out[sbase + (long)(v0 + j) * 128 + i * 16 + lane] = s[j][i];
+      state_out[sbase + (long)(v0 + j) * 128 + col[i]] = s[j][i];
 }
 
 // GDN output RMSNorm + sigmoid(z) gate (FlashNext output_gate_type = "sigmoid"!): Grid: (R, NV), WG = 128 (8
 KERNEL(128) void fn_gdn_norm(global const float *ys_in, global const ushort *P, global const ushort *norm_w,
                              float eps, global ushort *out, int NK, int NV) {
-  local float red[8];
+  local float red[FN_RED(8)];
   const int r = get_group_id(0), hv = get_group_id(1), t = get_local_id(0);
   const int C = 2 * NK * 128 + NV * 128;
   const int PW = C + NV * 128 + 2 * NV;
   const float y = ys_in[((long)r * NV + hv) * 128 + t];
-  const float tot = wg_sum(y * y, red, 8);
-  const float rinv = rsqrt(tot / 128.0f + eps);
+#ifdef FN_QWEN4_TFQ_ULTRA
+  float subtotal = 0.0f;
+  if (t < 32) for (int i=0; i<4; ++i) {
+    float v = ys_in[((long)r*NV+hv)*128 + t*4+i];
+    subtotal += v*v;
+  }
+  const float rinv = native_rsqrt(wg_sum(subtotal, red, 8) / 128.0f + eps);
+#else
+  const float tot = wg_sum(y*y, red, 8);
+  const float rinv = rsqrt(tot/128.0f+eps);
+#endif
   const float yn = rbf(rbf(y * rinv) * bf(norm_w[t]));
   const float z = bf(P[(long)r * PW + C + hv * 128 + t]);
   const float o = rbf(yn * tf_sigmoid(z));
@@ -215,7 +279,11 @@ static inline float apply_rope(float xn, float xpn, int d, int half_d, int pos, 
   if (d >= 2 * half_d) return xn;
   const int i = d < half_d ? d : d - half_d;
   const float ang = (float)pos * inv[i];
+#ifdef FN_QWEN4_TFQ_ULTRA
+  const float c = native_cos(ang), s = native_sin(ang);
+#else
   const float c = cos(ang), s = sin(ang);
+#endif
   return d < half_d ? (xn * c - xpn * s) : (xpn * s + xn * c);
 }
 
@@ -224,7 +292,7 @@ KERNEL(256) void fn_attn_prep(global const ushort *P, int pos0, global const flo
                               global const float *IW, global const float *INV, global ushort *Q,
                               global ushort *KC, global ushort *VC, global ushort *IQ, global ushort *IKC,
                               float eps, int PW, int NQ, int NKV) {
-  local float red[16];
+  local float red[FN_RED(16)];
   const int r = get_group_id(0), head = get_group_id(1), d = get_local_id(0);
   const int NI = 4, IHD = 128, HD = 256, HALF = 32;
   const int pos = pos0 + r;
@@ -242,7 +310,11 @@ KERNEL(256) void fn_attn_prep(global const ushort *P, int pos0, global const flo
   global const float *w = head < NQ ? QW : (head < NQ + NKV ? KW : IW);
   const float x = live ? bf(P[src + d]) : 0.0f;
   const float tot = wg_sum(x * x, red, 16);
+#ifdef FN_QWEN4_TFQ_ULTRA
+  const float rinv = native_rsqrt(tot / (float)width + eps);
+#else
   const float rinv = rsqrt(tot / (float)width + eps);
+#endif
   if (!live) return;
   const int p = partner_dim(d, HALF);
   const float xn = rbf((x * rinv) * w[d]);
@@ -262,7 +334,7 @@ KERNEL(256) void fn_attn_prep(global const ushort *P, int pos0, global const flo
 // Pool completed blocks of 4 indexer keys: grid ((pos0 + R)/4 - pos0/4 + 1), WG = 128.
 KERNEL(128) void fn_qsa_pool(global const ushort *IKC, global ushort *POOLED, int pos0, global const float *W,
                              global const float *INV, float eps, int R) {
-  local float red[8];
+  local float red[FN_RED(8)];
   local float xs[128];
   const int DI = 128, HALF = 32, RATIO = 4;
   const int b = pos0 / RATIO + get_group_id(0), d = get_local_id(0);
@@ -273,7 +345,11 @@ KERNEL(128) void fn_qsa_pool(global const ushort *IKC, global ushort *POOLED, in
   const float x = rbf(acc * 0.25f);
   xs[d] = x;
   const float tot = wg_sum(x * x, red, 8);
+#ifdef FN_QWEN4_TFQ_ULTRA
+  const float rinv = native_rsqrt(tot / (float)DI + eps);
+#else
   const float rinv = rsqrt(tot / (float)DI + eps);
+#endif
   barrier(CLK_LOCAL_MEM_FENCE);
   const int p = partner_dim(d, HALF);
   const float xn = rbf((x * rinv) * W[d]);
@@ -297,18 +373,34 @@ KERNEL(256) void fn_qsa_scores(global const ushort *IQ, global const ushort *POO
   for (int bs = 0; bs < 4; bs++) {
     const int b = j * 64 + bs * 16 + sg;
     if (b >= complete_max) break;
+#ifdef FN_QWEN4_TFQ_ULTRA
+    const uint first = lane * 4;
+    float4 key_lo = as_float4(convert_uint4(vload4(0, POOLED + (long)b * 128 + first)) << 16);
+    float4 key_hi = as_float4(convert_uint4(vload4(0, POOLED + (long)b * 128 + first + 64)) << 16);
+#else
     ushort8 kb = vload8(0, POOLED + (long)b * 128 + lane * 8);
     float k8[8];
     for (int i = 0; i < 8; i++) k8[i] = bf(kb[i]);
+#endif
     for (int rr = 0; rr < m_rows; rr++) {
       const int r = r0 + rr;
       const int complete_r = (pos0 + r + 1) / 4;
       if (complete_r <= 512 || b >= complete_r) continue;
       float total = 0.0f;
       for (int h = 0; h < 4; h++) {
+#ifdef FN_QWEN4_TFQ_ULTRA
+        float lo = 0.0f, hi = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+          const int col = h * 128 + first + i;
+          lo = fma(bf(qs[rr][col]), key_lo[i], lo);
+          hi = fma(bf(qs[rr][col + 64]), key_hi[i], hi);
+        }
+        total += fmax(ultra_sum32(lo, hi), 0.0f);
+#else
         float part = 0.0f;
         for (int i = 0; i < 8; i++) part = fma(k8[i], bf(qs[rr][h * 128 + lane * 8 + i]), part);
         total += fmax(sub_group_reduce_add(part), 0.0f);
+#endif
       }
       if (lane == 0) SC[(long)r * NB + b] = total / scale;
     }
@@ -402,6 +494,19 @@ KERNEL(256) void fn_qsa_select(global const float *SC, int pos0, global int *IDS
   }
   barrier(CLK_LOCAL_MEM_FENCE);
   const int high = high_s, rem_need = TOP - high;
+#ifdef FN_QWEN4_TFQ_ULTRA
+  // Preserve cache order across the cutoff. The first equal-scoring blocks
+  // fill the remaining slots in the same ordering used by the attention sum.
+  int seen_equal = scan_eq[t];
+  int write_at = scan_gt[t] + min(seen_equal, rem_need);
+  for (int b = lo; b < hi; ++b) {
+    const uint key = qsa_order_key(row[b]);
+    if (key > cut || (key == cut && seen_equal++ < rem_need)) {
+      for (int j = 0; j < RATIO; ++j) out[write_at * RATIO + j] = b * RATIO + j;
+      ++write_at;
+    }
+  }
+#else
   int at_gt = scan_gt[t], at_eq = scan_eq[t];
   for (int b = lo; b < hi; b++) {
     const uint k = qsa_order_key(row[b]);
@@ -413,6 +518,7 @@ KERNEL(256) void fn_qsa_select(global const float *SC, int pos0, global int *IDS
       at_eq++;
     }
   }
+#endif
   if (t < RATIO) {
     const int tail = RATIO * complete + t;
     if (tail < end) out[TOP * RATIO + t] = tail;
@@ -423,6 +529,75 @@ KERNEL(256) void fn_qsa_select(global const float *SC, int pos0, global int *IDS
   }
 }
 
+#ifdef FN_QWEN4_TFQ_ULTRA
+// Sixteen equal key partitions. Each of eight SIMD16 subgroups reproduces a
+// logical 32-lane dot, eight consecutive head elements per logical lane.
+KERNEL(128) void fn_attn_sparse(global const ushort *Q, global const ushort *KC, global const ushort *VC,
+                                global const int *IDS, global const int *NKR, global const int *SPR,
+                                global float *PM, global float *PL, global float *PO, int NS, int NQ, int NKV) {
+  const uint part = get_group_id(0), head = get_group_id(1), row = get_group_id(2);
+  const uint group = get_sub_group_id(), lane = get_sub_group_local_id(), tid = get_local_id(0);
+  const uint count = NKR[row], begin = part * count / NS, end = (part + 1) * count / NS;
+  const uint qbase = (row * NQ + head) * 256, kvhead = head / (NQ / NKV);
+  float query[16], value[16] = {0};
+  for (uint i = 0; i < 16; ++i) {
+    uint c = lane * 8 + (i & 7) + (i / 8) * 128;
+    query[i] = bf(Q[qbase + c]) * 0.0625f;
+  }
+  float high = -INFINITY, total = 0.0f;
+  for (uint j = begin + group; j < end; j += 8) {
+    uint key = SPR[row] ? IDS[row * 2052 + j] : j;
+    uint base = (key * NKV + kvhead) * 256 + lane * 8;
+    float lo = 0.0f, hi = 0.0f;
+    for (uint i = 0; i < 8; ++i) {
+      lo = fma(query[i], bf(KC[base + i]), lo);
+      hi = fma(query[i + 8], bf(KC[base + 128 + i]), hi);
+    }
+    float score = ultra_sum32(lo, hi), next = fmax(high, score);
+    float old = ultra_exp(high - next), weight = ultra_exp(score - next);
+    total = fma(total, old, weight);
+    for (uint i = 0; i < 16; ++i) {
+      uint off = (i & 7) + (i / 8) * 128;
+      value[i] = fma(weight, bf(VC[base + off]), value[i] * old);
+    }
+    high = next;
+  }
+  local float maxima[8], totals[8], tile[8][256];
+  if (lane == 0) { maxima[group] = high; totals[group] = total; }
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float top = -INFINITY;
+  for (uint g = 0; g < 8; ++g) top = fmax(top, maxima[g]);
+  float weight = high == -INFINITY ? 0.0f : ultra_exp(high - top);
+  for (uint i = 0; i < 16; ++i) tile[group][lane * 8 + (i & 7) + (i / 8) * 128] = value[i] * weight;
+  barrier(CLK_LOCAL_MEM_FENCE);
+  const uint at = (row * NQ + head) * NS + part;
+  for (uint col = tid; col < 256; col += 128) {
+    float sum = 0.0f;
+    for (uint g = 0; g < 8; ++g) sum += tile[g][col];
+    PO[at * 256 + col] = sum;
+  }
+  if (tid == 0) {
+    float sum = 0.0f;
+    for (uint g = 0; g < 8; ++g) if (maxima[g] != -INFINITY) sum += totals[g] * ultra_exp(maxima[g] - top);
+    PM[at] = top;
+    PL[at] = sum;
+  }
+}
+
+KERNEL(16) void fn_attn_merge(global const float *PM, global const float *PL, global const float *PO,
+                              global const int *NKR, global ushort *AO, int NS, int NQ) {
+  const uint head = get_group_id(0), row = get_group_id(1), lane = get_sub_group_local_id();
+  const uint base = (row * NQ + head) * NS;
+  float top = -INFINITY, num[16] = {0}, den = 0.0f;
+  for (int i = 0; i < NS; ++i) top = fmax(top, PM[base + i]);
+  for (int i = 0; i < NS; ++i) {
+    float m = PM[base + i], w = m == -INFINITY ? 0.0f : ultra_exp(m - top);
+    den = fma(PL[base + i], w, den);
+    for (uint j = 0; j < 16; ++j) num[j] = fma(PO[(base + i) * 256 + j * 16 + lane], w, num[j]);
+  }
+  for (uint j = 0; j < 16; ++j) AO[(row * NQ + head) * 256 + j * 16 + lane] = to_bf(num[j] * native_recip(den));
+}
+#else
 // Sparse/dense attention over key slices of SPLIT=32 keys (at most 65 slices since NKR <= 2051!). One subgroup (16
 KERNEL(16) void fn_attn_sparse(global const ushort *Q, global const ushort *KC, global const ushort *VC,
                                global const int *IDS, global const int *NKR, global const int *SPR,
@@ -480,6 +655,8 @@ KERNEL(16) void fn_attn_merge(global const float *PM, global const float *PL, gl
   const float inv = l > 0.0f ? (1.0f / l) : 0.0f;
   for (int i = 0; i < 16; i++) AO[((long)r * NQ + qh) * 256 + i * 16 + lane] = to_bf(rbf(o[i] * inv));
 }
+
+#endif
 
 // Attention sigmoid gate: OUT[r, qh*256 + d] = bf16(AO / (1 + e^-gate)). Grid: (R, NQ), WG = 256.
 KERNEL(256) void fn_attn_gate(global const ushort *AO, global const ushort *P, global ushort *OUT, int PW, int NQ) {

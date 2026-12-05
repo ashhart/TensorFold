@@ -505,7 +505,11 @@ pub fn loadAllRanks(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, 
     try store.detectNorms(model);
 
     var inv: [half]f32 = undefined;
-    for (0..half) |i| inv[i] = @floatCast(1.0 / std.math.pow(f64, 10_000_000.0, @as(f64, @floatFromInt(2 * i)) / 64.0));
+    if (model.format == .tfq_ultra) {
+        @import("core").rope_freq.inverseFrequencies(10_000_000.0, 2 * half, &inv);
+    } else {
+        for (0..half) |i| inv[i] = @floatCast(1.0 / std.math.pow(f64, 10_000_000.0, @as(f64, @floatFromInt(2 * i)) / 64.0));
+    }
 
     {
         var buf: [256]u8 = undefined;

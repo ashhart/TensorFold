@@ -108,12 +108,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         \\pub const ngen_geglu align(8) = @embedFile("ngen_geglu.zebin").*; // gate_up with the GeGLU epilogue
         \\
     ) });
-    const compile = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
-    compile.addFileArg(b.path("zig/kernels/xpu/tfq6.cl"));
-    compile.addArgs(&.{ "-device", device, "-options", "-cl-std=CL3.0 -cl-fp32-correctly-rounded-divide-sqrt", "-output_no_suffix", "-output", "tfq6", "-out_dir" });
-    const out = compile.addOutputDirectoryArg("ocloc-tfq6");
+    const packed_image = xpu_contract.tfq6Image(b, ocloc, device);
     if (include_ultra) {
-        _ = files.addCopyFile(out.path(b, "tfq6.bin"), "tfq6.bin");
+        _ = files.addCopyFile(packed_image, "tfq6.bin");
         _ = files.addCopyFile(xpu_contract.qwen4Image(b, ocloc, device, true), "flashnext_ultra.bin");
     }
     const ultra_image = if (include_ultra) "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;\npub const flashnext_ultra align(8) = @embedFile(\"flashnext_ultra.bin\").*;" else "pub const tfq6 = [_]u8{};";
@@ -133,7 +130,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     tp_mod.addImport("ze", ze_mod);
     {
         const imgs = b.addWriteFiles();
-        _ = imgs.addCopyFile(out.path(b, "tfq6.bin"), "tfq6.bin");
+        _ = imgs.addCopyFile(packed_image, "tfq6.bin");
         const image = b.createModule(.{ .root_source_file = imgs.add("image.zig", "pub const tfq6 align(8) = @embedFile(\"tfq6.bin\").*;") });
         for ([_]struct { source: []const u8, name: []const u8, step: []const u8, description: []const u8 }{
             .{ .source = "zig/xpu_tfq6_check.zig", .name = "tf-xpu-tfq6-check", .step = "xpu-tfq6-check", .description = "Check published TFQ6 expert tiles on a Level Zero device" },

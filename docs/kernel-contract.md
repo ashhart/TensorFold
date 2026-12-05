@@ -151,6 +151,12 @@ native zebins the audit reads, so the GRF mode the record states is the loaded i
 id it ran on. `xpu-contract-run` runs it on this card. On a host without ocloc, `-Dxpu-images=DIR` links zebins that
 another host made with the commands the receipt records.
 
+The Qwen4 TFQ Ultra combine registration runs `tfq6_routed_sum` and `tfq6_add_shared` on the B70. The
+host reference rounds each weighted routed slot to BF16, accumulates in FP32, rounds the sum, then adds the
+rounded, gated shared expert. The output bytes must agree for every row. A control omits the shared expert.
+The limits audit also checks the serving and projection zebins' workgroup, subgroup, shared memory and register
+usage. The packed projection checker reads the release weights for independent A8 and FP32 comparisons.
+
 The decode attention registration runs `attn_decode` followed by `attn_merge` as one operator: bf16 query rows,
 bf16 K/V cache and a tree table to bf16 attention rows. Gate 3 requires the bytes of the upstream `1a5644892` pair,
 whose decode grid is retained in `zig/kernels/xpu/contract_attn_upstream.cl`. It covers single rows and branching
