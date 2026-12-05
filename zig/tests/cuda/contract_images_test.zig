@@ -49,8 +49,8 @@ test "contract image: all Qwen4 launches select their own embedded images" {
         try names.put(std.testing.allocator, r.launch.image, {});
         count += 1;
     }
-    // 32 existing launches, three routed kernels with four controls each, and the EXLR8 job builder.
-    try std.testing.expectEqual(@as(usize, 48), count);
+    // 48 existing launches plus 105 fast controls and six argmax entries share four images.
+    try std.testing.expectEqual(@as(usize, 159), count);
     try std.testing.expectEqual(@as(usize, 4), names.count());
 }
 

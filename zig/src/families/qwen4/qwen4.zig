@@ -141,6 +141,7 @@ test {
     _ = @import("core").safetensors.mapped_tables;
     _ = @import("arithmetic_test.zig");
     _ = @import("../../../tests/qwen4/weight_only_test.zig");
+    _ = @import("../../../tests/qwen4/weight_only_fast_test.zig");
     _ = @import("../../../tests/qwen4/hc_activation_test.zig");
     _ = @import("../../../tests/qwen4/pointwise_test.zig");
     _ = @import("../../../tests/qwen4/pointwise_contract_test.zig");
