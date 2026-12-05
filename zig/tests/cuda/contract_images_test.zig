@@ -49,9 +49,9 @@ test "contract image: all Qwen4 launches select their own embedded images" {
         try names.put(std.testing.allocator, r.launch.image, {});
         count += 1;
     }
-    // 52 existing launches plus 105 fast controls and six argmax entries share four images.
-    try std.testing.expectEqual(@as(usize, 163), count);
-    try std.testing.expectEqual(@as(usize, 4), names.count());
+    // 163 existing launches and the two direct expert kernels share five images.
+    try std.testing.expectEqual(@as(usize, 165), count);
+    try std.testing.expectEqual(@as(usize, 5), names.count());
 }
 
 test "contract image: every registered CUDA launch and control selects its own image" {

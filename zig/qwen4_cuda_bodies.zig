@@ -271,6 +271,18 @@ export fn qwen4NativeCudaPleSuiteClose(s: *CudaPleSuite) void {
 }
 
 const CudaDenseSuite = @import("tests/cuda/contract_qwen4_dense.zig").Suite;
+const MoeDecode = family.cuda_tfq6_decode.Kernels(cuda);
+export fn qwen4MoeDecodeLoad(out: *MoeDecode, d: *const cuda.Driver, image: [*]const u8, n: usize) bool {
+    out.* = MoeDecode.load(d, image[0..n]) catch return false;
+    return true;
+}
+export fn qwen4MoeDecodeEncode(k: *MoeDecode, s: *const cuda.Stream, l: *const cuda.tfq6.MoeLayer, x: u64, picks: u64, act: u64, out: u64, slots: u32) bool {
+    k.encode(s.*, l.*, x, picks, act, out, slots) catch return false;
+    return true;
+}
+export fn qwen4MoeDecodeContract(c: *@import("tests/cuda/contract_qwen4_moe_decode.zig").Case) bool {
+    return (core.contract.gates.one(std.heap.page_allocator, .shapes, c.kernel(), 0x1205) catch return false) == .pass;
+}
 export fn qwen4NativeCudaDenseSuiteOpen(gpu: *const @import("tests/cuda/check.zig").Gpu, stream: *const cuda.Stream, image: [*]const u8, len: usize, kernels: *std.ArrayList(@import("core").contract.gates.Kernel)) ?*CudaDenseSuite {
     return CudaDenseSuite.createImage(std.heap.page_allocator, gpu.*, stream.*, image[0..len], kernels) catch null;
 }

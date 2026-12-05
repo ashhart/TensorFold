@@ -3,6 +3,7 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const moe = @import("moe_quant.zig");
 const native = @import("cuda_experts.zig");
+const decode = @import("cuda_tfq6_decode.zig");
 
 pub fn Experts(comptime C: type) type {
     const T = C.tfq6;
@@ -11,6 +12,7 @@ pub fn Experts(comptime C: type) type {
         const Self = @This();
         a: std.mem.Allocator,
         kernels: T.Kernels,
+        direct: ?decode.Kernels(C),
         shared_picks: C.DeviceBuffer,
         route: C.Function,
         mix: C.Function,
@@ -40,6 +42,11 @@ pub fn Experts(comptime C: type) type {
             var kernels = try T.Kernels.load(driver);
             errdefer kernels.unload();
             try kernels.reserveMoeBatch(rows * moe.top);
+            var direct: ?decode.Kernels(C) = if (try decode.enabled())
+                try decode.Kernels(C).load(driver, C.kernels.qwen4_moe_decode)
+            else
+                null;
+            errdefer if (direct) |*d| d.deinit();
             const zeroes: [128]u32 = @splat(0);
             var picks = try C.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(zeroes[0..rows]));
             errdefer picks.free();
@@ -52,7 +59,7 @@ pub fn Experts(comptime C: type) type {
                 layer.* = try Pack.load(a, io, driver, dir, i, g.c, &remaining, p);
                 loaded += 1;
             }
-            return .{ .a = a, .kernels = kernels, .shared_picks = picks, .route = route, .mix = mix, .layers = layers, .rows = rows };
+            return .{ .a = a, .kernels = kernels, .direct = direct, .shared_picks = picks, .route = route, .mix = mix, .layers = layers, .rows = rows };
         }
 
         pub fn deinit(self: *Self) void {
@@ -60,6 +67,7 @@ pub fn Experts(comptime C: type) type {
             self.a.free(self.layers);
             self.shared_picks.free();
             self.kernels.unload();
+            if (self.direct) |*d| d.deinit();
         }
 
         pub fn shared(self: *const Self, g: anytype, layer: usize, x: anytype, act: anytype, out: anytype) !void {
@@ -67,7 +75,9 @@ pub fn Experts(comptime C: type) type {
             const in = try native.bind(x, x.rows, g.c.hidden, .bf16);
             const scratch = try native.bind(act, x.rows, g.c.intermediate, .bf16);
             const y = try native.bind(out, x.rows, g.c.hidden, .bf16);
-            try self.kernels.moeBf16(g.backend.stream, self.layers[layer].shared, in.addr, self.shared_picks.ptr, y.addr, x.rows, 1, scratch.addr, scratch.elements);
+            if (decode.covers(x.rows, self.direct == null)) {
+                try self.direct.?.encode(g.backend.stream, self.layers[layer].shared, in.addr, self.shared_picks.ptr, scratch.addr, y.addr, 1);
+            } else try self.kernels.moeBf16(g.backend.stream, self.layers[layer].shared, in.addr, self.shared_picks.ptr, y.addr, x.rows, 1, scratch.addr, scratch.elements);
         }
 
         pub fn forward(self: *const Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
@@ -86,7 +96,9 @@ pub fn Experts(comptime C: type) type {
             const out = try native.bind(y, rows, width, .bf16);
             const stream = g.backend.stream;
             try native.dispatchRoute(C, self.route, stream, scores, ids, w, rows);
-            try self.kernels.moeBf16(stream, self.layers[layer].routed, in.addr, ids.addr, experts.addr, rows, top, scratch.addr, scratch.elements);
+            if (decode.covers(rows, self.direct == null)) {
+                try self.direct.?.encode(stream, self.layers[layer].routed, in.addr, ids.addr, scratch.addr, experts.addr, top);
+            } else try self.kernels.moeBf16(stream, self.layers[layer].routed, in.addr, ids.addr, experts.addr, rows, top, scratch.addr, scratch.elements);
             try native.dispatchMix(C, self.mix, stream, experts, w, residual, gate, out, rows, width);
         }
     };
