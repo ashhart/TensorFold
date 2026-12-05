@@ -97,6 +97,15 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(vision_step);
     test_step.dependOn(config_parse_step);
+    const quant_geom_step = b.step("test-quant-geom-host", "Refuse mis-shaped quantized vision triples without a GPU");
+    const quant_geom_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/quant_geom.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    quant_geom_step.dependOn(&quant_geom_run.step);
+    test_step.dependOn(quant_geom_step);
     const ergo_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ergo_ref_test.zig"),
         .target = b.graph.host,
