@@ -1,4 +1,4 @@
-//! Qwen4's Metal contract suites behind one hook: the QSA attention variants, the projections and GDN.
+//! Qwen4's Metal contract suites behind one hook: the routers, the TFP6 expert blocks, QSA, the projections and GDN.
 const std = @import("std");
 const mtl = @import("metal");
 const contract = @import("contract");
@@ -14,6 +14,7 @@ const qwen4_gdn = @import("metal_qwen4_gdn.zig");
 
 pub const Suites = struct {
     moe: *@import("metal_qwen4_moe.zig").Suite,
+    blocks: *@import("metal_qwen4_blocks.zig").Suite,
     hc: *qwen4_hc.Suite,
     qsa_select: *qwen4_qsa_select.Suite,
     qsa_scores: *qwen4_qsa_scores.Suite,
@@ -25,6 +26,8 @@ pub const Suites = struct {
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !Suites {
         const moe = try @import("metal_qwen4_moe.zig").Suite.create(a, device, queue, kernels, only);
         errdefer moe.destroy();
+        const blocks = try @import("metal_qwen4_blocks.zig").Suite.create(a, device, queue, kernels, only);
+        errdefer blocks.destroy();
         const hc = try qwen4_hc.Suite.create(a, device, queue, kernels, only);
         errdefer hc.destroy();
         const qsa_select = try qwen4_qsa_select.Suite.create(a, device, queue, kernels, only);
@@ -39,11 +42,12 @@ pub const Suites = struct {
         errdefer ple.destroy();
         const gdn = try qwen4_gdn.Suite.create(a, device, queue, kernels, only);
         errdefer gdn.destroy();
-        return .{ .moe = moe, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .ple = ple, .gdn = gdn };
+        return .{ .moe = moe, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .ple = ple, .gdn = gdn };
     }
 
     pub fn destroy(s: *Suites) void {
         s.moe.destroy();
+        s.blocks.destroy();
         s.gdn.destroy();
         s.ple.destroy();
         s.qsa_norm.destroy();
