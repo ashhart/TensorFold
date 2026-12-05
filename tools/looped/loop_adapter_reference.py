@@ -14,6 +14,7 @@ This file is our own numpy rewrite of that reference. It checks the fp32 files w
     python3 tools/looped/loop_adapter_reference.py <ckpt_final.safetensors> <out dir>
 """
 import json, struct, sys
+from pathlib import Path
 import numpy as np
 
 H, S = 2560, 4
@@ -67,8 +68,8 @@ def entry(t, p, T, anchor, s_prev, max_slot=None):
     gm = t["workspace_entry.g_mix_base"].copy()
     ns_ = t["workspace_entry.g_state_pass"].shape[0]
     pi, ri = clamp(pi, ns_, max_slot), clamp(ri, ns_, max_slot)
-    gs = gs + t["workspace_entry.g_state_pass"][pi] + t["workspace_entry.g_state_rem"][ri]
-    gm = gm + t["workspace_entry.g_mix_pass"][pi] + t["workspace_entry.g_mix_rem"][ri]
+    gs = gs + (t["workspace_entry.g_state_pass"][pi] + t["workspace_entry.g_state_rem"][ri])
+    gm = gm + (t["workspace_entry.g_mix_pass"][pi] + t["workspace_entry.g_mix_rem"][ri])
     gs = np.tanh(gs)
     ns = grouped_rms(s_prev, t["workspace_entry.norm_s.weight"])
     na = grouped_rms(anchor, t["workspace_entry.norm_a.weight"])
@@ -83,8 +84,8 @@ def mixer(t, step, p, T, x, m_prev, max_slot=None):
     pi, ri = p - 1, T - 1 - p
     n = t[pfx + "gamma_pass"].shape[0]
     pi, ri = clamp(pi, n, max_slot), clamp(ri, n, max_slot)
-    g = t[pfx + "gamma"] + t[pfx + "gamma_pass"][pi] + t[pfx + "gamma_rem"][ri]
-    dk = t[pfx + "delta_kappa"] + t[pfx + "dkappa_pass"][pi] + t[pfx + "dkappa_rem"][ri]
+    g = t[pfx + "gamma"] + (t[pfx + "gamma_pass"][pi] + t[pfx + "gamma_rem"][ri])
+    dk = t[pfx + "delta_kappa"] + (t[pfx + "dkappa_pass"][pi] + t[pfx + "dkappa_rem"][ri])
     u = grouped_rms(m_prev, t[pfx + "norm.weight"])
     delta = (u @ t[pfx + "mix_a"].T) @ t[pfx + "mix_b"].T
     return x + dk * x + g * delta
@@ -105,10 +106,31 @@ def lora(t, key, p, T, xin, alpha, max_slot=None):
     if p is not None and key + ".pass_delta" in t:
         n = t[key + ".pass_delta"].shape[0]
         pi, ri = clamp(p - 1, n, max_slot), clamp(T - 1 - p, n, max_slot)
-        gate = gate + t[key + ".pass_delta"][pi] + t[key + ".rem_delta"][ri]
+        gate = gate + (t[key + ".pass_delta"][pi] + t[key + ".rem_delta"][ri])
     b_eff = b * (gate * (alpha / rank))[None, :]
     x = xin[:, : a.shape[1]]
     return (x @ a.T) @ b_eff.T
+
+
+def check_f32(name, raw, want):
+    expected = np.ascontiguousarray(want, dtype="<f4").reshape(-1).view("<u4")
+    partial = len(raw) % 4 != 0
+    actual = np.frombuffer(raw, dtype="<u4", count=len(raw) // 4)
+    common = min(actual.size, expected.size)
+    different = np.flatnonzero(actual[:common] != expected[:common])
+    if different.size:
+        index = int(different[0])
+    elif actual.size != expected.size or partial:
+        index = common
+    else:
+        print(f"ok  {name}: {expected.size} F32 words exact")
+        return True
+    tail = "<partial F32 word>" if partial else "<missing>"
+    got = f"0x{int(actual[index]):08x}" if index < actual.size else tail
+    wanted = f"0x{int(expected[index]):08x}" if index < expected.size else "<missing>"
+    print(f"BAD {name}: first differing index {index}: got {got}, want {wanted}; "
+          f"{actual.size} / {expected.size} F32 words")
+    return False
 
 
 def main():
@@ -119,18 +141,11 @@ def main():
     alpha, cs = float(lc["lora_alpha"]), int(lc["core_start"])
     rd = lambda n, cols: np.fromfile(f"{out}/{n}", np.float32).reshape(ROWS, cols)
     anchor, m_prev, x, xin = rd("anchor.f32", W), rd("m_prev.f32", W), rd("x.f32", W), rd("xin.f32", 6144)
-    worst = 0.0
     fails = 0
 
     def check(name, want):
-        nonlocal worst, fails
-        got = rd(name, want.shape[1])
-        err = np.abs(got - want).max()
-        rel = err / max(np.abs(want).max(), 1e-30)
-        worst = max(worst, rel)
-        ok = rel < 2e-5
-        fails += not ok
-        print(f"{'ok ' if ok else 'BAD'} {name:34s} max|want| {np.abs(want).max():10.4g}  max err {err:9.3g}  rel {rel:9.3g}")
+        nonlocal fails
+        fails += not check_f32(name, Path(out, name).read_bytes(), want)
 
     for T in (2, 3):
         for p in range(1, T):
@@ -141,7 +156,7 @@ def main():
                 check(f"lora_T{T}_p{p}_L{L}_{tag}.f32", lora(t, f"core_steps.{L - cs}.layer.{SUFFIX[tag]}", p, T, xin, alpha))
     for L, tag in ((32, "gdn_qkv"), (35, "qsa_o"), (39, "sh_up")):
         check(f"coda_L{L}_{tag}.f32", lora(t, f"coda.{L - 32}.{SUFFIX[tag]}", None, 2, xin, alpha))
-    print(f"worst relative error {worst:.3g}; {fails} failing")
+    print(f"{fails} files differ in F32 words")
     sys.exit(1 if fails else 0)
 
 
