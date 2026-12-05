@@ -118,7 +118,6 @@ pub const Benchmark = @import("benchmark_info.zig").Snapshot;
 pub const Rerank = struct { yes: u32, no: u32 };
 
 pub const CudaPoolSizing = @import("cuda_pool_sizing.zig").CudaPoolSizing;
-
 pub const DraftKv = lanes.config.DraftKv;
 
 /// What the engine serves, fixed once it has loaded.
@@ -238,7 +237,6 @@ pub const Info = struct {
 
 pub const Admit = @import("engine_admission.zig").Admit;
 pub const Ledger = @import("engine_admission.zig").Ledger;
-
 pub const PromptCacheCapacity = @import("engine_cache_plan.zig").PromptCacheCapacity;
 pub const PromptCachePlan = @import("engine_cache_plan.zig").PromptCachePlan;
 
