@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+pub const Document = @import("exlr8_profiles.zig").Document;
 
 pub const experts = 256;
 pub const halves = 16;
