@@ -73,8 +73,16 @@ test "zero in a divisor or required count is refused, not crashed on" {
     try std.testing.expectError(error.InvalidConfig, parseDoc("{\"model_type\":\"qwen3\",\"num_hidden_layers\":4,\"hidden_size\":0,\"vocab_size\":32000,\"num_attention_heads\":8,\"num_key_value_heads\":4" ++ rest));
     try std.testing.expectError(error.InvalidConfig, parseDoc("{\"model_type\":\"qwen3\",\"num_hidden_layers\":4,\"hidden_size\":1024,\"vocab_size\":0,\"num_attention_heads\":8,\"num_key_value_heads\":4" ++ rest));
     try std.testing.expectError(error.InvalidConfig, parseDoc("{\"model_type\":\"qwen3\",\"num_hidden_layers\":4,\"hidden_size\":1024,\"vocab_size\":32000,\"num_attention_heads\":0,\"num_key_value_heads\":4" ++ rest));
-    // sliding_window_pattern divides the layer schedule
+    // sliding_window_pattern divides the implicit Gemma layer schedule
     try std.testing.expectError(error.InvalidConfig, parseM("gemma3", "\"sliding_window_pattern\":0,\"sliding_window\":64"));
+}
+
+test "an unused zero sliding_window_pattern still loads" {
+    // The key only divides in the implicit Gemma schedule; other configs may
+    // carry a leftover zero without being refused.
+    _ = try parseM("qwen3", "\"sliding_window_pattern\":0");
+    _ = try parseM("gemma2", "\"sliding_window_pattern\":0");
+    _ = try parseM("gemma3", "\"sliding_window_pattern\":0,\"layer_types\":[\"full_attention\",\"sliding_attention\",\"full_attention\",\"sliding_attention\"]");
 }
 
 test "per-layer arrays skip items of the wrong type instead of panicking" {
