@@ -17,4 +17,9 @@ pub const cuda = [_]registry.CudaRecord{
     record("q4_mix_bad_repeat", 128),
     record("q4_mix_bad_tail", 128),
     record("q4_mix_bad_sums", 128),
+    record("q4_mix_exl3", 128),
+    record("q4_mix_exl3_bad_nan", 128),
+    record("q4_mix_exl3_bad_repeat", 128),
+    record("q4_mix_exl3_bad_tail", 128),
+    record("q4_mix_exl3_bad_sums", 128),
 };

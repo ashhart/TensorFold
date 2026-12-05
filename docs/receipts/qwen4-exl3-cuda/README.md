@@ -36,3 +36,9 @@ For the EXL3 long requests, the prompt put one key after the first 256 numbered 
 ```sh
 python3 tools/zig/qwen4_exl3_retrieval.py http://127.0.0.1:8888 qwen4
 ```
+
+## CUDA kernels
+
+Run `tf-cuda-test qwen4-exl3-contract` on a CUDA build with controls. This uses the repository contract runner's non-finite, repeatability, shape, accumulation and live launch checks for the FP16 projection and FP32 expert combine. The scoped command initializes the Qwen4 fixtures directly. During this qualification, the unscoped runner aborted during unrelated Inkling2 fixture registration. [Complete device output](kernel-contract.txt)
+
+The eight negative controls each failed at their intended gate. Launch records were measured for SM 80, 86, 89, 120 and 121 with CUDA 13.0. Device execution was on SM 121. The production `q4_mix_exl3` SM 121 disassembly matched the image embedded in the checkpoint-tested executable after the control variants were added.
