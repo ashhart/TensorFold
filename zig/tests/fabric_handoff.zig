@@ -420,7 +420,7 @@ test "the remote prefill source fills whole chunks and commits them as remote, n
     const mac = link.box(0);
     var client = try mailbox.Client.init(&mac, fabric.words.native, std.time.ns_per_s);
     var t: usize = 0;
-    var remote: ps.Remote = .{ .gpa = gpa, .policy = .{ .enabled = true, .min_prefix = 64, .chunk = 32 }, .client = &client, .trigger = .{ .ptr = &t, .start_fn = Trig.start }, .model = "org/model" };
+    var remote: ps.Remote = .{ .backend = .metal, .gpa = gpa, .policy = .{ .enabled = true, .min_prefix = 64, .chunk = 32 }, .client = &client, .trigger = .{ .ptr = &t, .start_fn = Trig.start }, .model = "org/model" };
     const src = remote.source();
     var prompt: [100]u32 = undefined;
     for (&prompt, 0..) |*x, i| x.* = @intCast(i);
@@ -438,7 +438,7 @@ test "the remote prefill source fills whole chunks and commits them as remote, n
 // Transport/accounting only: token bytes stand in for state; this is not cross-backend numerical equality.
 test "remote prefix round trip excludes the trigger lookahead and refuses shifted manifests" {
     const ps = fabric.prefill_source;
-    const Mode = enum { correct, extra_token, moved_start };
+    const Mode = enum { correct, extra_token, moved_start, cross_backend, unknown_backend };
     const State = struct {
         bytes: [32 * @sizeOf(u32)]u8 = undefined,
         written: usize = 0,
@@ -463,6 +463,7 @@ test "remote prefix round trip excludes the trigger lookahead and refuses shifte
     const Trigger = struct {
         table: *producer.Table,
         mode: Mode,
+        backend: manifest.Backend,
         layers: []const manifest.Layer,
         sources: []const frames.Source,
         offered: usize = 0,
@@ -471,11 +472,11 @@ test "remote prefix round trip excludes the trigger lookahead and refuses shifte
             const t: *@This() = @ptrCast(@alignCast(ptr));
             t.offered = tokens.len;
             const n = tokens.len - @intFromBool(t.mode != .extra_token);
-            t.exp = .{ .handoff = id, .tokens = tokens[0..n], .first_token = if (t.mode == .moved_start) 32 else 0, .tokens_per_row = 32, .layers = t.layers, .sources = t.sources };
+            t.exp = .{ .backend = if (t.mode == .unknown_backend) null else if (t.mode == .cross_backend) (if (t.backend == .metal) manifest.Backend.cuda else manifest.Backend.metal) else t.backend, .handoff = id, .tokens = tokens[0..n], .first_token = if (t.mode == .moved_start) 32 else 0, .tokens_per_row = 32, .layers = t.layers, .sources = t.sources };
             try t.table.add(id, "prefix-fixture", .{ .ready = &t.exp });
         }
     };
-    for ([_]Mode{ .correct, .extra_token, .moved_start }) |mode| {
+    for ([_]manifest.Backend{ .metal, .cuda }) |backend| for ([_]Mode{ .correct, .extra_token, .moved_start, .cross_backend, .unknown_backend }) |mode| {
         var prompt: [40]u32 = undefined;
         for (&prompt, 0..) |*token, i| token.* = @intCast(100 + i);
         const shape = [_]u64{ 1, 1, 32, 1 };
@@ -491,7 +492,7 @@ test "remote prefix round trip excludes the trigger lookahead and refuses shifte
         var serving: producer.Serving = undefined;
         serving.init(gpa, &peer, fabric.words.native, &table, "prefix-fixture");
         defer serving.deinit();
-        var trigger: Trigger = .{ .table = &table, .mode = mode, .layers = &layers, .sources = &sources };
+        var trigger: Trigger = .{ .table = &table, .mode = mode, .backend = backend, .layers = &layers, .sources = &sources };
         defer if (trigger.offered > 0) gpa.free(trigger.exp.frames);
         var stop: std.atomic.Value(bool) = .init(false);
         const daemons = try std.Thread.spawn(.{}, fabric.link_fake.Link.run, .{ &link, &stop });
@@ -505,7 +506,7 @@ test "remote prefix round trip excludes the trigger lookahead and refuses shifte
             service.join();
         }
         var client = try mailbox.Client.init(&mac, fabric.words.native, std.time.ns_per_s);
-        var remote: ps.Remote = .{ .gpa = gpa, .policy = .{ .enabled = true, .min_prefix = 1, .chunk = 32 }, .client = &client, .trigger = .{ .ptr = &trigger, .start_fn = Trigger.start }, .model = "prefix-fixture" };
+        var remote: ps.Remote = .{ .backend = backend, .gpa = gpa, .policy = .{ .enabled = true, .min_prefix = 1, .chunk = 32 }, .client = &client, .trigger = .{ .ptr = &trigger, .start_fn = Trigger.start }, .model = "prefix-fixture" };
         const src = remote.source();
         const offer = src.offer(&prompt, 0).?;
         var state: State = .{};
@@ -517,10 +518,14 @@ test "remote prefix round trip excludes the trigger lookahead and refuses shifte
                 try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(prompt[0..32]), &state.bytes);
                 try std.testing.expect(!state.aborted);
             },
-            .extra_token => try std.testing.expectError(error.Mismatch, src.fill(&prompt, offer, sink)),
+            .extra_token, .cross_backend, .unknown_backend => try std.testing.expectError(error.Mismatch, src.fill(&prompt, offer, sink)),
             .moved_start => try std.testing.expectError(error.PartialPrefix, src.fill(&prompt, offer, sink)),
         }
         try std.testing.expectEqual(@as(usize, 33), trigger.offered);
         if (mode != .correct) try std.testing.expect(state.aborted and state.committed == null);
-    }
+        if (mode == .cross_backend or mode == .unknown_backend) {
+            try std.testing.expectEqual(@as(usize, 0), state.written);
+            try std.testing.expectEqual(@as(?producer.Entry, null), table.get(trigger.exp.handoff));
+        }
+    };
 }

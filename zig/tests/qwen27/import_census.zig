@@ -54,7 +54,7 @@ pub fn run(a: std.mem.Allocator, io: std.Io, r: *q.decode_round.Runner, ids: []c
     try hs.pieces(hs.qwen27, header.at, &pieces, a);
     var w = std.Io.Writer.Allocating.init(a);
     var j: std.json.Stringify = .{ .writer = &w.writer, .options = .{} };
-    var all = local_at == header.at and restored_at == header.at;
+    var all = local_at == header.at and restored_at == header.at and state.at == header.at;
     try j.beginObject();
     try j.objectField("positions");
     try j.write(.{ .header_at = header.at, .fresh_slot_at = local_at, .restored_slot_at = restored_at, .snapshot_at = state.at, .attention_row_start = @as(u32, 0), .attention_row_end_exclusive = header.at, .note = "No drafter; slot position is Runner.offsets[0], restored from snapshot.at; RoPE positions are embodied in the compared K rows. Physical page addresses are not model state." });

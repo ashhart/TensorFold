@@ -145,7 +145,7 @@ pub const Produce = struct {
         errdefer held.arena.deinit();
         const a = held.arena.allocator();
         const built = try hx.build(a, plan, copy.host.bytes[0..@intCast(copy.len)]);
-        held.exp = .{ .handoff = h.id, .tokens = try a.dupe(u32, tokens), .first_token = 0, .tokens_per_row = block, .layers = built.layers, .sources = built.sources };
+        held.exp = .{ .backend = .cuda, .handoff = h.id, .tokens = try a.dupe(u32, tokens), .first_token = 0, .tokens_per_row = block, .layers = built.layers, .sources = built.sources };
         _ = std.fmt.bufPrint(&held.name, "{x}", .{&h.id}) catch unreachable;
         {
             while (!p.lock.tryLock()) std.atomic.spinLoopHint();
@@ -188,7 +188,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, loaded: anytype, link: []c
         problem.* = "--mcdma-produce exports bf16 KV caches: serve without --kv-cache fp8";
         return null;
     }
-    if (reuse.layoutOf(t.e, block).total() != hs.qwen27.bytes(block)) {
+    if (!fits(t.e)) {
         problem.* = "--mcdma-produce: this checkpoint's state is not Qwen3.8-27B's hybrid geometry";
         return null;
     }
@@ -214,4 +214,9 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, loaded: anytype, link: []c
     p.thread = try std.Thread.spawn(.{}, Produce.run, .{p});
     std.log.info("mcdma handoff: exporting Qwen3.8-27B states as MKVH protocol 2 on link {s}", .{link});
     return p;
+}
+
+/// The production startup geometry gate, also checked against the pinned published configs on the host.
+pub fn fits(e: *const qwen35.Engine) bool {
+    return reuse.layoutOf(e, block).total() == hs.qwen27.bytes(block);
 }
