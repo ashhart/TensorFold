@@ -3,6 +3,8 @@ const std = @import("std");
 const graph = @import("hybrid_graph");
 const cfg = @import("config.zig");
 const arena_ = @import("arena.zig");
+const Profile = @import("profile.zig").Profile;
+const Group = @import("profile.zig").Group;
 pub fn Ops(comptime G: type) type {
     const B = G.Storage;
     const Model = @import("model.zig").Model(B);
@@ -20,6 +22,8 @@ pub fn Ops(comptime G: type) type {
         trace: ?@import("node_trace.zig").Sink(B) = null,
         trace_layer: ?usize = null,
         trace_scope: []const u8 = "",
+        profile: ?*Profile = null,
+        part: Group = .hc_attention,
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
@@ -32,6 +36,11 @@ pub fn Ops(comptime G: type) type {
                 .mlp => "mlp_hyper_connection",
             };
         }
+        /// TF_QWEN4_PROFILE's part boundary; off, it does nothing.
+        pub fn at(o: *Self, group: Group) !void {
+            if (comptime !@hasDecl(G, "profileCut")) return;
+            if (o.profile) |p| try p.enter(o.gpu, group);
+        }
         fn take(o: *Self, rows: usize, width: usize) !Tensor {
             return o.scratch.take(rows, width, .bf16);
         }
@@ -42,6 +51,7 @@ pub fn Ops(comptime G: type) type {
             return y;
         }
         pub fn embed(o: *Self, tokens: []const u32, hidden: usize, streams: usize) !Tensor {
+            try o.at(.embed);
             const h = try o.take(tokens.len, hidden * streams);
             const row = try o.host.alloc(u16, hidden);
             defer o.host.free(row);
@@ -63,6 +73,12 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn hcNorm(o: *Self, layer: usize, b: graph.Boundary, h: Tensor, hidden: usize, eps: f32) !Tensor {
             if (hidden != o.model.c.hidden or h.width != o.model.c.wide()) return error.Qwen4HcGeometry;
+            o.part = switch (b) {
+                .attention => .hc_attention,
+                .mlp => .hc_mlp,
+                .readout => .readout,
+            };
+            try o.at(o.part);
             const sums = try o.scratch.take(h.rows, h.width / 256, .f32);
             const out = try o.take(h.rows, h.width);
             try o.gpu.hcNorm(o.hc(layer, b).norm, h, sums, out, eps);
@@ -106,6 +122,7 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn writeback(o: *Self, h: Tensor, branch: Tensor, injection: Tensor) !Tensor {
             // The residual is the only live input after its boundary, so this is the declared exact in-place view.
+            try o.at(o.part);
             try o.gpu.writeback(h, branch, injection, h);
             try o.note(o.trace_layer, o.trace_scope, "residual", h);
             return h;
@@ -148,6 +165,7 @@ pub fn Ops(comptime G: type) type {
                 .linear => |w| w,
                 else => return error.Qwen4LayerKind,
             };
+            try o.at(.gdn);
             const input = try o.pack(x, &.{ w.qkv, w.z, w.b, w.a });
             try o.note(layer, "linear_attn", "projections", input);
             const out = try o.take(x.rows, o.model.c.valueWidth());
@@ -171,6 +189,7 @@ pub fn Ops(comptime G: type) type {
                 .indexed => |w| w,
                 else => return error.Qwen4LayerKind,
             };
+            try o.at(.qsa);
             const input = try o.pack(x, &.{ w.q, w.k, w.v, w.index });
             try o.note(layer, "self_attn", "projections", input);
             const out = try o.take(x.rows, o.model.c.heads * o.model.c.head_dim);
@@ -190,6 +209,7 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn ple(o: *Self, layer: usize, state: anytype, tokens: []const u32, h: Tensor) !Tensor {
             const w = o.model.layers[layer].ple orelse return error.Qwen4PleMissing;
+            try o.at(.ple);
             const c = o.model.c;
             const embedding = try o.take(tokens.len, c.ple_dim);
             if (@hasDecl(@TypeOf(state.*), "segments")) {
@@ -244,6 +264,7 @@ pub fn Ops(comptime G: type) type {
             }
         }
         pub fn head(o: *Self, x: Tensor) !Tensor {
+            try o.at(.head);
             const y = try o.project(o.model.head, x);
             try o.note(null, "", "head", y);
             return y;
@@ -251,8 +272,10 @@ pub fn Ops(comptime G: type) type {
         pub fn routed(o: *Self, layer: usize, x: Tensor) !Tensor {
             if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
             const l = o.model.layers[layer];
+            try o.at(.router);
             const logits = try o.project(l.router orelse return error.Qwen4RoutedLayer, x);
             const shared_gate = try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
+            try o.at(.shared_expert);
             const shared = if (l.dense) |dense| blk: {
                 const gu = try o.swiglu(try o.project(dense.gate, x), try o.project(dense.up, x));
                 break :blk try o.project(dense.down, gu);
@@ -275,6 +298,7 @@ pub fn Ops(comptime G: type) type {
             try moe.shape(logits, x.rows, moe.experts, .bf16);
             try moe.shape(shared_gate, x.rows, 1, .bf16);
             try moe.shape(shared, x.rows, x.width, .bf16);
+            try o.at(.experts);
             try o.gpu.expertsForward(layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             return y;
         }
