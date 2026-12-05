@@ -45,6 +45,10 @@ fn number(v: std.json.Value) ?f64 {
     };
 }
 
+/// The mul1 kind (GLM-5.3-Flash-EXL3-Spark): EXL3 in every projection, which this family does not read outside experts.
+pub const mul1_refusal = "EXL3 codebook \"mul1\" (all-EXL3: attention, dense, shared-expert, head, MTP and vision projections): " ++
+    "the CUDA family reads EXL3 only in mcg routed experts, the rest bf16";
+
 /// The EXL3 the kernels read: "mcg" routed experts at 1 to 8 bits, each trellis's width taken from its shape.
 pub fn admit(gpa: std.mem.Allocator, config_json: []const u8, why: *modelopt.Why) !void {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, config_json, .{});
@@ -53,6 +57,11 @@ pub fn admit(gpa: std.mem.Allocator, config_json: []const u8, why: *modelopt.Why
         why.set("no quantization_config", .{});
         return error.UnsupportedQuant;
     };
+    const book = q.get("codebook") orelse std.json.Value{ .null = {} };
+    if (book == .string and std.mem.eql(u8, book.string, "mul1")) { // before its widths: 2.05 bpw is not the reason
+        why.set("{s}", .{mul1_refusal});
+        return error.UnsupportedQuant;
+    }
     const lo: f64 = min_k2 / 2;
     const hi: f64 = max_k2 / 2;
     if (q.get("bits")) |bits| {
@@ -69,7 +78,6 @@ pub fn admit(gpa: std.mem.Allocator, config_json: []const u8, why: *modelopt.Why
             return error.UnsupportedQuant;
         }
     }
-    const book = q.get("codebook") orelse std.json.Value{ .null = {} };
     if (book != .string or !std.mem.eql(u8, book.string, "mcg")) {
         why.set("EXL3 codebook {f}: the CUDA family reads \"mcg\"", .{std.json.fmt(book, .{})});
         return error.UnsupportedQuant;
@@ -345,6 +353,7 @@ fn compact(k: *const Kernels, stream: cuda.Stream, w: Experts, sc: Scratch, x: u
 
 test {
     _ = @import("cuda_exl3_test.zig");
+    _ = @import("cuda_admit.zig");
 }
 
 test "a chunk's compacted picks end before the common scratch at every row count" {
