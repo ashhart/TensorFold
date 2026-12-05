@@ -2,6 +2,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
+const hub_cache = @import("hub_cache");
 const engines = @import("native_engines");
 /// The CUDA admission budget: only CUDA engine sets carry it; elsewhere `plan` says so instead of answering.
 pub const supported = @hasDecl(engines, "budget");
@@ -131,7 +132,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
         const revision: ?[]const u8 = if (at) |i| model[i + 1 ..] else null;
         if (hub.isRepoIdLike(repo)) {
             const root = try hub.cacheDir(a, env, null);
-            if (try hub.cachedSnapshotRev(a, io, root, repo, revision)) |snapshot| break :blk snapshot;
+            if (try hub_cache.cachedSnapshotRev(a, io, root, repo, revision)) |snapshot| break :blk snapshot;
             try out.print("{s} is not in the Hugging Face cache; run: tensorfold pull {s}\n", .{ model, model });
             return 1;
         }

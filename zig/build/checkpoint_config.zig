@@ -9,6 +9,7 @@ pub fn tests(b: *std.Build) void {
 }
 
 pub fn wire(b: *std.Build) void {
+    @import("hub_cache.zig").wire(b); // first: hub_cache reads checkpoint_config, so this walk below then wires it too
     var seen_steps: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var seen_mods: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     var per_target: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
