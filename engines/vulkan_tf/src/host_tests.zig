@@ -27,6 +27,7 @@ test {
     _ = @import("pack_cache.zig");
     _ = @import("paged_kv.zig");
     _ = @import("prefix_cache.zig");
+    _ = @import("safetensors.zig");
     _ = @import("server.zig");
     _ = @import("speculate.zig");
     _ = @import("spv.zig");

@@ -116,10 +116,9 @@ pub const Methods = struct {
             if (es_opt != null and eb_opt != null) {
                 const es = es_opt.?;
                 const eb = eb_opt.?;
-                const e_groups = es.shape[es.rank - 1];
-                const e_gs: u16 = @intCast(c.hidden_size / e_groups);
-                const e_words = ew.bytes.len / (c.vocab_size * 4);
-                const e_bits: u8 = @intCast((e_words * 32) / c.hidden_size);
+                const e_p = try st.checkPackedEmbed(ew, es, eb, c.vocab_size, c.hidden_size, if (c.has_quant_config) c.bits else null, if (c.has_quant_config) c.group_size else null);
+                const e_bits = e_p.bits;
+                const e_gs = e_p.group_size;
                 const e_sbd = SbDType.fromSt(es.dtype);
                 const total = align64(ew.bytes.len) + align64(es.bytes.len) + align64(eb.bytes.len);
                 const buf = try allocTracked(&w, ctx, total);
