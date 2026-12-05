@@ -6,6 +6,18 @@ const budget = @import("cuda_memory.zig");
 const getenv = @import("cuda_device.zig").getenv;
 const Allocator = std.mem.Allocator;
 
+/// The loader's peak allocation plan. Checkpoint cache credit is kept separate from placement bytes.
+pub const Placement = struct {
+    device_weights: u64,
+    device_staging: u64 = 0,
+    pinned_host: u64 = 0,
+    checkpoint_cache_bytes: u64,
+
+    pub fn devicePeak(p: Placement) ?u64 {
+        return std.math.add(u64, p.device_weights, p.device_staging) catch null;
+    }
+};
+
 /// The pool now, read on the thread whose context is current; `problem` names a bad variable.
 pub fn pool(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
     return poolCached(a, io, ctx, 0, problem);
@@ -73,6 +85,157 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         return null;
     } else whole;
     return text + try @import("cuda_vision_offer.zig").weightBytes(F, a, io, o);
+}
+
+/// A placement-aware peak estimate; the original checkpoint size remains the page-cache credit on unified memory.
+pub fn estimate(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?Placement {
+    const checkpoint = try weights(F, a, io, o, problem) orelse return null;
+    if (comptime @hasDecl(F, "cudaPlacement")) {
+        const own = F.cudaPlacement(a, io, o, checkpoint) catch |err| {
+            problem.* = (if (@hasDecl(F, "explain")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot estimate {s}'s CUDA memory placement ({s})", .{ o.model_type, @errorName(err) });
+            return null;
+        };
+        return .{
+            .device_weights = own.device_weights,
+            .device_staging = own.device_staging,
+            .pinned_host = own.pinned_host,
+            .checkpoint_cache_bytes = checkpoint,
+        };
+    }
+    return .{ .device_weights = checkpoint, .checkpoint_cache_bytes = checkpoint };
+}
+
+/// Fits one loader peak against the CUDA pool and, on discrete devices, the separate physical host pool.
+pub fn placementFits(p: Placement, device_room: u64, host_room: ?u64, unified: bool) bool {
+    const device = p.devicePeak() orelse return false;
+    if (unified) {
+        const total = std.math.add(u64, device, p.pinned_host) catch return false;
+        return total <= device_room;
+    }
+    if (device > device_room) return false;
+    return p.pinned_host == 0 or (host_room != null and p.pinned_host <= host_room.?);
+}
+
+/// Bytes charged to the CUDA cap after load; unified mapped allocations share the device pool's physical budget.
+pub fn effectiveHeld(device_bytes: u64, pinned_host_bytes: u64, unified: bool) ?u64 {
+    return std.math.add(u64, device_bytes, if (unified) pinned_host_bytes else 0) catch null;
+}
+
+/// Whether an explicitly host-mapped placement is disallowed for this family on unified memory.
+pub fn requiresDiscreteHostMapping(comptime F: type, host_mapping_requested: bool) bool {
+    if (!host_mapping_requested) return false;
+    if (comptime @hasDecl(F, "hostMappingRequiresDiscreteDevice")) return F.hostMappingRequiresDiscreteDevice;
+    return false;
+}
+
+/// A family's resident pinned receipt excludes staging pools; other families use the measured live allocation delta.
+pub fn pinnedResidentBytes(comptime F: type, loaded: anytype, before: u64, after: u64) ?u64 {
+    if (comptime @hasDecl(F, "cudaPinnedResidentBytes")) return F.cudaPinnedResidentBytes(loaded);
+    return std.math.sub(u64, after, before) catch null;
+}
+
+pub const AdmissionRefusal = enum { device_peak_overflow, host_room_unavailable, unified_budget, pinned_host_budget, device_budget };
+
+/// Classifies a placement refusal without CUDA state so every memory branch has a host regression test.
+pub fn admissionRefusal(p: Placement, device_room: u64, host_room: ?u64, unified: bool) ?AdmissionRefusal {
+    const device_peak = p.devicePeak() orelse return .device_peak_overflow;
+    if (!unified and p.pinned_host > 0 and host_room == null) return .host_room_unavailable;
+    if (placementFits(p, device_room, host_room, unified)) return null;
+    if (unified) return .unified_budget;
+    if (device_peak <= device_room) return .pinned_host_budget;
+    return .device_budget;
+}
+
+pub const PlacementAdmission = struct { device_room: u64, refusal: ?AdmissionRefusal };
+
+/// Applies live-allocation accounting and returns the exact room used by placement admission and its diagnostics.
+pub fn placementAdmission(
+    p: Placement,
+    pool_now: budget.Pool,
+    held_device: u64,
+    held_host: u64,
+    host_room: ?u64,
+) ?PlacementAdmission {
+    const held = effectiveHeld(held_device, held_host, pool_now.unified) orelse return null;
+    const device_room = pool_now.room(held);
+    return .{ .device_room = device_room, .refusal = admissionRefusal(p, device_room, host_room, pool_now.unified) };
+}
+
+/// The live family pool used while a loader is sizing its streams; current deltas include in-flight staging.
+pub const RoomProbe = struct {
+    a: Allocator,
+    io: std.Io,
+    ctx: *const cuda.Context,
+    checkpoint_cache_bytes: u64,
+    problem: *[]const u8,
+
+    pub fn read(p: *anyopaque) ?u64 {
+        const self: *RoomProbe = @ptrCast(@alignCast(p));
+        const pool_now = (poolCached(self.a, self.io, self.ctx, self.checkpoint_cache_bytes, self.problem) catch return null) orelse return null;
+        noteParked(pool_now, "the room this rank reports");
+        const usage = cuda.usage(false);
+        const held = effectiveHeld(usage.device, usage.host, pool_now.unified) orelse {
+            self.problem.* = "the live CUDA and pinned-host allocations overflow memory admission";
+            return null;
+        };
+        return pool_now.room(held);
+    }
+};
+
+pub const Admission = struct { placement: Placement, probe: RoomProbe };
+
+/// Estimates placement, checks both physical pools, and prepares the post-load room probe.
+pub fn admitPlacement(
+    comptime F: type,
+    a: Allocator,
+    io: std.Io,
+    o: api.Open,
+    ctx: *const cuda.Context,
+    before: budget.Pool,
+    held_device: u64,
+    held_host: u64,
+    problem: *[]const u8,
+) !?Admission {
+    const p = try estimate(F, a, io, o, problem) orelse return null;
+    const device_peak = p.devicePeak() orelse {
+        problem.* = "the model's CUDA placement estimate overflows a 64-bit byte count";
+        return null;
+    };
+    if (before.unified and requiresDiscreteHostMapping(F, o.embedding_residency == .host) and p.pinned_host > 0) {
+        problem.* = "host embedding offload requires a discrete CUDA GPU; use --embedding-residency device";
+        return null;
+    }
+    const host_room = if (before.unified or p.pinned_host == 0) null else pinnedHostRoom(a, io);
+    const admission = placementAdmission(p, before, held_device, held_host, host_room) orelse {
+        problem.* = "existing CUDA and pinned-host allocations overflow unified memory admission";
+        return null;
+    };
+    const device_room = admission.device_room;
+    switch (admission.refusal orelse return .{
+        .placement = p,
+        .probe = .{
+            .a = a,
+            .io = io,
+            .ctx = ctx,
+            .checkpoint_cache_bytes = p.checkpoint_cache_bytes,
+            .problem = problem,
+        },
+    }) {
+        .device_peak_overflow => problem.* = "the model's CUDA placement estimate overflows a 64-bit byte count",
+        .host_room_unavailable => problem.* = "cannot read physical host-memory availability or apply TENSORFOLD_MEMORY_RESERVE_GIB; refusing mapped embedding admission before loading",
+        .unified_budget => {
+            const combined = std.math.add(u64, device_peak, p.pinned_host) catch std.math.maxInt(u64);
+            problem.* = try std.fmt.allocPrint(a, "the model's {d:.1} GiB combined device and pinned-host load peak do not fit the {d:.1} GiB unified CUDA memory budget grants ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(combined), toGib(device_room), toGib(before.free), toGib(before.reserve), if (before.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" });
+        },
+        .pinned_host_budget => problem.* = try std.fmt.allocPrint(a, "the model's {d:.1} GiB mapped embedding does not fit the {d:.1} GiB host-memory room after its reserve", .{ toGib(p.pinned_host), toGib(host_room.?) }),
+        .device_budget => problem.* = try std.fmt.allocPrint(a, "the model's {d:.1} GiB device load peak does not fit the {d:.1} GiB the CUDA memory budget grants ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free device memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(device_peak), toGib(device_room), toGib(before.free), toGib(before.reserve), if (before.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" }),
+    }
+    return null;
+}
+
+/// Separate system-memory room for mapped allocations on a discrete CUDA device.
+pub fn pinnedHostRoom(a: Allocator, io: std.Io) ?u64 {
+    return budget.hostPinnedRoom(a, io, Sources.env("TENSORFOLD_MEMORY_RESERVE_GIB"));
 }
 
 /// `F.weightShare`, plain bytes or an error union (a family whose split settings can be refused).
@@ -157,4 +320,162 @@ test "weight-files admission: an unreadable named shard refuses before family lo
     defer if (problem.len > 0) a.free(problem);
     try std.testing.expectEqual(@as(?u64, null), got);
     try std.testing.expect(std.mem.indexOf(u8, problem, "refusing CUDA admission") != null);
+}
+
+test "placement-aware admission counts device staging and unified pinned memory" {
+    const p: Placement = .{ .device_weights = 100, .device_staging = 20, .pinned_host = 30, .checkpoint_cache_bytes = 900 };
+    try std.testing.expect(placementFits(p, 150, null, true));
+    try std.testing.expect(!placementFits(p, 149, null, true));
+    try std.testing.expect(placementFits(p, 120, 30, false));
+    try std.testing.expect(!placementFits(p, 120, 29, false));
+    try std.testing.expect(!placementFits(p, 119, 30, false));
+}
+
+test "unified mapped bytes stay charged to the CUDA cap after loading" {
+    const p = budget.Pool{ .free = 1_000, .total = 1_000, .reserve = 0, .limit = 1_000, .unified = true };
+    const unified_held = (effectiveHeld(100, 30, true)).?;
+    const discrete_held = (effectiveHeld(100, 30, false)).?;
+    try std.testing.expectEqual(@as(u64, 870), p.room(unified_held));
+    try std.testing.expectEqual(@as(u64, 900), p.room(discrete_held));
+    try std.testing.expectEqual(@as(?u64, null), effectiveHeld(std.math.maxInt(u64), 1, true));
+}
+
+test "placement admission reports each physical-pool refusal" {
+    const p: Placement = .{ .device_weights = 100, .device_staging = 20, .pinned_host = 30, .checkpoint_cache_bytes = 900 };
+    try std.testing.expectEqual(@as(?AdmissionRefusal, null), admissionRefusal(p, 120, 30, false));
+    try std.testing.expectEqual(@as(?AdmissionRefusal, .host_room_unavailable), admissionRefusal(p, 120, null, false));
+    try std.testing.expectEqual(@as(?AdmissionRefusal, .pinned_host_budget), admissionRefusal(p, 120, 29, false));
+    try std.testing.expectEqual(@as(?AdmissionRefusal, .device_budget), admissionRefusal(p, 119, 30, false));
+    try std.testing.expectEqual(@as(?AdmissionRefusal, .unified_budget), admissionRefusal(p, 149, null, true));
+    const overflow: Placement = .{ .device_weights = std.math.maxInt(u64), .device_staging = 1, .checkpoint_cache_bytes = 0 };
+    try std.testing.expectEqual(@as(?AdmissionRefusal, .device_peak_overflow), admissionRefusal(overflow, 0, null, true));
+}
+
+test "only families that require discrete devices refuse host mapping on unified memory" {
+    const Lfm2Moe = struct {
+        pub const hostMappingRequiresDiscreteDevice = true;
+    };
+    const Other = struct {};
+    try std.testing.expect(requiresDiscreteHostMapping(Lfm2Moe, true));
+    try std.testing.expect(!requiresDiscreteHostMapping(Lfm2Moe, false));
+    try std.testing.expect(!requiresDiscreteHostMapping(Other, true));
+}
+
+test "family admission refuses discrete-only mapped embeddings before loading on unified memory" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "weights.safetensors", .data = "123456789" });
+    var path: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const Lfm2Moe = struct {
+        pub const hostMappingRequiresDiscreteDevice = true;
+        const Estimate = struct { device_weights: u64, device_staging: u64 = 0, pinned_host: u64 };
+        pub fn cudaPlacement(_: Allocator, _: std.Io, o: api.Open, checkpoint: u64) !Estimate {
+            return .{ .device_weights = checkpoint, .pinned_host = if (o.embedding_residency == .host) 2 else 0 };
+        }
+    };
+    var ctx: cuda.Context = undefined;
+    var problem: []const u8 = "";
+    const got = try admitPlacement(
+        Lfm2Moe,
+        a,
+        io,
+        .{ .dir = dir, .model_type = "lfm2_moe", .embedding_residency = .host },
+        &ctx,
+        .{ .free = 1_000, .total = 1_000, .reserve = 0, .limit = null, .unified = true },
+        0,
+        0,
+        &problem,
+    );
+    try std.testing.expect(got == null);
+    try std.testing.expectEqualStrings("host embedding offload requires a discrete CUDA GPU; use --embedding-residency device", problem);
+    problem = "";
+    const automatic = try admitPlacement(
+        Lfm2Moe,
+        a,
+        io,
+        .{ .dir = dir, .model_type = "lfm2_moe", .embedding_residency = .auto },
+        &ctx,
+        .{ .free = 1_000, .total = 1_000, .reserve = 0, .limit = null, .unified = true },
+        0,
+        0,
+        &problem,
+    );
+    try std.testing.expect(automatic != null);
+    try std.testing.expectEqual(@as(u64, 0), automatic.?.placement.pinned_host);
+}
+
+test "unified admission counts pre-existing pinned allocations against an explicit cap" {
+    const p: Placement = .{ .device_weights = 20, .pinned_host = 10, .checkpoint_cache_bytes = 1 };
+    const pool_now: budget.Pool = .{ .free = 1_000, .total = 1_000, .reserve = 0, .limit = 150, .unified = true };
+    const fits = placementAdmission(p, pool_now, 100, 0, null).?;
+    try std.testing.expectEqual(@as(u64, 50), fits.device_room);
+    try std.testing.expectEqual(@as(?AdmissionRefusal, null), fits.refusal);
+    const refuses = placementAdmission(p, pool_now, 100, 30, null).?;
+    try std.testing.expectEqual(@as(u64, 20), refuses.device_room);
+    try std.testing.expectEqual(@as(?AdmissionRefusal, .unified_budget), refuses.refusal);
+    try std.testing.expect(placementAdmission(p, pool_now, std.math.maxInt(u64), 1, null) == null);
+}
+
+test "resident pinned accounting prefers the family's measured allocation receipt" {
+    const WithReceipt = struct {
+        pub fn cudaPinnedResidentBytes(_: u8) u64 {
+            return 17;
+        }
+    };
+    try std.testing.expectEqual(@as(?u64, 17), pinnedResidentBytes(WithReceipt, 0, 100, 500));
+    try std.testing.expectEqual(@as(?u64, 23), pinnedResidentBytes(struct {}, 0, 100, 123));
+    try std.testing.expectEqual(@as(?u64, null), pinnedResidentBytes(struct {}, 0, 100, 90));
+}
+
+test "placement changes do not change the checkpoint page-cache credit" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "weights.safetensors", .data = "123456789" });
+    var path: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const TestFamily = struct {
+        const Estimate = struct { device_weights: u64, device_staging: u64, pinned_host: u64 };
+        pub fn cudaPlacement(_: Allocator, _: std.Io, o: api.Open, checkpoint: u64) !Estimate {
+            return if (o.embedding_residency == .host)
+                .{ .device_weights = checkpoint - 2, .device_staging = 4, .pinned_host = 2 }
+            else
+                .{ .device_weights = checkpoint + 3, .device_staging = 5, .pinned_host = 0 };
+        }
+    };
+    var problem: []const u8 = "";
+    const resident = (try estimate(TestFamily, a, io, .{ .dir = dir, .model_type = "test" }, &problem)).?;
+    const host = (try estimate(TestFamily, a, io, .{ .dir = dir, .model_type = "test", .embedding_residency = .host }, &problem)).?;
+    try std.testing.expectEqual(@as(u64, 9), resident.checkpoint_cache_bytes);
+    try std.testing.expectEqual(resident.checkpoint_cache_bytes, host.checkpoint_cache_bytes);
+    try std.testing.expectEqual(@as(?u64, 17), resident.devicePeak());
+    try std.testing.expectEqual(@as(?u64, 11), host.devicePeak());
+    try std.testing.expectEqual(@as(u64, 2), host.pinned_host);
+}
+
+test "placement errors preserve a family's specific refusal" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "weights.safetensors", .data = "123456789" });
+    var path: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const Family = struct {
+        const Estimate = struct { device_weights: u64, device_staging: u64 = 0, pinned_host: u64 = 0 };
+        pub fn cudaPlacement(_: Allocator, _: std.Io, _: api.Open, _: u64) anyerror!Estimate {
+            return error.EmbeddingHostOffloadUnsupported;
+        }
+        pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+            return if (err == error.EmbeddingHostOffloadUnsupported) "use device residency for this embedding" else null;
+        }
+    };
+    var problem: []const u8 = "";
+    const got = try estimate(Family, a, io, .{ .dir = dir, .model_type = "test" }, &problem);
+    try std.testing.expectEqual(@as(?Placement, null), got);
+    try std.testing.expectEqualStrings("use device residency for this embedding", problem);
 }

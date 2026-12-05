@@ -269,31 +269,14 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     defer cuda_witness.release(witness);
     const before = try pool(a, io, &g.ctx, problem) orelse return null;
     // a family split over hosts holds only its rank's share (GLM-5.3-Flash's TP)
-    const weights = try family_memory.weights(F, a, io, o, problem) orelse return null;
-    const held0 = cuda.usage(false).device;
-    // a family over hosts reads every rank's room after its load, by this budget, and admits by the smallest
-    const Probe = struct {
-        a: Allocator,
-        io: std.Io,
-        ctx: *const cuda.Context,
-        held: u64,
-        weights: u64,
-        problem: *[]const u8,
-        fn read(p: *anyopaque) ?u64 {
-            const self: *@This() = @ptrCast(@alignCast(p));
-            const now = (family_memory.poolCached(self.a, self.io, self.ctx, self.weights, self.problem) catch return null) orelse return null;
-            family_memory.noteParked(now, "the room this rank reports");
-            return now.room(cuda.usage(false).device - self.held);
-        }
-    };
-    var probe: Probe = .{ .a = a, .io = io, .ctx = &g.ctx, .held = held0, .weights = weights, .problem = problem };
+    const usage0 = cuda.usage(false);
+    const held0 = usage0.device;
+    const held_host0 = usage0.host;
+    var admission = try family_memory.admitPlacement(F, a, io, o, &g.ctx, before, held0, held_host0, problem) orelse return null;
+    const placement = admission.placement;
     var opts: F.Options = .{ .context = @intCast(window), .drafts = o.drafts, .segments = segments, .slide = o.slide };
     if (!family_options.set(F, o, &opts, problem)) return null;
-    if (@hasField(F.Options, "room")) opts.room = .{ .ctx = &probe, .read = Probe.read };
-    if (weights > before.room(held0)) {
-        problem.* = try std.fmt.allocPrint(a, "the checkpoint's {d:.1} GiB of weights do not fit the {d:.1} GiB the CUDA memory budget grants ({d:.1} GiB free less a {d:.1} GiB reserve{s}); free device memory or adjust TENSORFOLD_MEMORY_RESERVE_GIB / TENSORFOLD_CUDA_MEMORY_LIMIT_GB", .{ toGib(weights), toGib(before.room(held0)), toGib(before.free), toGib(before.reserve), if (before.limit != null) ", under TENSORFOLD_CUDA_MEMORY_LIMIT_GB" else "" });
-        return null;
-    }
+    if (@hasField(F.Options, "room")) opts.room = .{ .ctx = &admission.probe, .read = family_memory.RoomProbe.read };
     const loaded = F.open(gpa, io, &g.ctx, o.dir, kernels, opts) catch |e| {
         cuda.tp_watch.fail(@errorName(e)); // a family over hosts: its other ranks stop with this error
         if (@import("sys").optional_libraries.explain(e) orelse (if (@hasDecl(F, "explains_open")) F.explain(null, e) else null) orelse cuda.tp_watch.explain(e)) |text| {
@@ -347,15 +330,32 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     };
     var served = try drafted.wrap(F, a, gpa, io, loaded, o, problem) orelse return null;
     defer if (!opened) served.close(gpa);
-    const model = cuda.usage(false).device - held0;
-    const after = try family_memory.poolCached(a, io, &g.ctx, weights, problem) orelse return null;
+    const model_usage = cuda.usage(false);
+    const model_device = std.math.sub(u64, model_usage.device, held0) catch {
+        problem.* = "tracked CUDA device allocations fell below their load baseline; refusing memory admission";
+        return null;
+    };
+    const pinned_model = family_memory.pinnedResidentBytes(F, loaded, held_host0, model_usage.host) orelse {
+        problem.* = "tracked pinned-host allocations fell below their load baseline; refusing memory admission";
+        return null;
+    };
+    const after = try family_memory.poolCached(a, io, &g.ctx, placement.checkpoint_cache_bytes, problem) orelse return null;
     family_memory.noteParked(after, "the CUDA memory budget");
+    const model = family_memory.effectiveHeld(model_device, pinned_model, after.unified) orelse {
+        problem.* = "the model's post-load device and unified pinned-host allocations overflow the CUDA memory cap accounting";
+        return null;
+    };
+    const total_held = family_memory.effectiveHeld(model_usage.device, model_usage.host, after.unified) orelse {
+        problem.* = "all live CUDA and pinned-host allocations overflow the CUDA memory cap accounting";
+        return null;
+    };
+    const pool_room = after.room(total_held);
     const L = @TypeOf(loaded); // a family's Loaded may leave out a learner and a lone driver
     const learn_bytes: usize = if (@hasField(L, "learn_bytes")) loaded.learn_bytes else 0;
-    const host_cache = try kv_pages.placeHost(F, a, loaded, o, after.room(model), @intCast(window), served.stream_bytes, problem) orelse return null;
+    const host_cache = try kv_pages.placeHost(F, a, loaded, o, pool_room, @intCast(window), served.stream_bytes, problem) orelse return null;
     // The old floor sizes staging only; the final cache follows stream admission.
     const staging_budget = if (host_cache and @hasDecl(F, "snap_save")) budget.hostCacheBytes(a, io, o.prompt_cache_gib orelse 8, std.math.maxInt(u64), 0, false) else 0;
-    var room = try @import("cuda_startup_costs.zig").room(a, served.prepare, try kv_pages.startupRoom(F, a, loaded, o, after.room(model), staging_budget, problem) orelse return null, problem) orelse return null;
+    var room = try @import("cuda_startup_costs.zig").room(a, served.prepare, try kv_pages.startupRoom(F, a, loaded, o, pool_room, staging_budget, problem) orelse return null, problem) orelse return null;
     var low: []const u8 = ""; // names the rank whose room bounds the streams, when it is not this one
     if (@hasField(@TypeOf(loaded), "peer_room")) if (loaded.peer_room) |pr| if (pr.bytes < room) {
         room = pr.bytes;
@@ -375,7 +375,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         return null;
     };
     var pool_sizing: ?api.CudaPoolSizing = null;
-    if (!try @import("cuda_pool_after_warmup.zig").apply(F, a, gpa, io, &g.ctx, loaded, o, &served, weights, held0, after, &counted, &pool_sizing, problem)) return null;
+    if (!try @import("cuda_pool_after_warmup.zig").apply(F, a, gpa, io, &g.ctx, loaded, o, &served, placement.checkpoint_cache_bytes, after, &counted, &pool_sizing, problem)) return null;
     paged = counted.paged;
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
@@ -391,7 +391,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     if (counted.ledger) |lp| shown[0] = try @import("cuda_ledger.zig").text(a, lp, window);
     const cache_text = try kv_pages.cacheText(a, kv_pages.ownCache(loaded) or share, counted.slots, paged, layout, counted.planned, shown[1]);
     h.startup = try std.fmt.allocPrint(gpa, @import("cuda_startup.zig").format, .{
-        capability, device,                                                                                                       name,                                                           if (after.unified) ", memory shared with the host" else "", toGib(model), if (learn_bytes > 0) try std.fmt.allocPrint(a, " and {d:.2} GiB kept for --slide's trainer", .{toGib(learn_bytes)}) else "", streams, if (streams == 1) "" else "s", shown[0], toGib(room), toGib(after.reserve), @import("cuda_startup.zig").rows(F, loaded), if (segments > 1) try std.fmt.allocPrint(a, ", {d} staggered segments a call", .{segments}) else "",
+        capability, device,                                                                                                       name,                                                           if (after.unified) ", memory shared with the host" else "", toGib(model_device), if (learn_bytes > 0) try std.fmt.allocPrint(a, " and {d:.2} GiB kept for --slide's trainer", .{toGib(learn_bytes)}) else "", streams, if (streams == 1) "" else "s", shown[0], toGib(room), toGib(after.reserve), @import("cuda_startup.zig").rows(F, loaded), if (segments > 1) try std.fmt.allocPrint(a, ", {d} staggered segments a call", .{segments}) else "",
         cache_text, if (kernels) |dir| try std.fmt.allocPrint(a, "glue kernels captured at {s}", .{dir}) else "own glue kernels", try @import("cuda_pool_after_warmup.zig").text(a, pool_sizing),
     });
     errdefer gpa.free(h.startup);

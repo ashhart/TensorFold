@@ -179,6 +179,13 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     @import("living_dense.zig").target(b, target, optimize, cuda, mods.qwen35);
     flashnextChecks(b, target, optimize, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api, opts);
     b.step("compile-cuda-tests", "Compile CUDA runner without executing a GPU").dependOn(&runner_exe.step);
+    const lfm2_host_offload = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/lfm2_host_offload_main.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip });
+    lfm2_host_offload.addImport("cuda", cuda);
+    lfm2_host_offload.addImport("core", mods.core);
+    const lfm2_host_offload_exe = b.addExecutable(.{ .name = "tf-lfm2-host-offload", .root_module = lfm2_host_offload });
+    b.step("compile-lfm2-moe-host-offload", "Compile the focused LFM2-MoE mapped embedding/head qualifier without executing a GPU").dependOn(&lfm2_host_offload_exe.step);
+    const lfm2_host_offload_run = b.addRunArtifact(lfm2_host_offload_exe);
+    b.step("lfm2-moe-host-offload", "Production-size mapped LFM2-MoE head parity and guard qualification").dependOn(&lfm2_host_offload_run.step);
     const tfq3_run = b.addRunArtifact(runner_exe);
     tfq3_run.addArg("tfq3-contract");
     b.step("tfq3-contract", "TFQ3 serial rows equal every decode and prefill width").dependOn(&tfq3_run.step);
