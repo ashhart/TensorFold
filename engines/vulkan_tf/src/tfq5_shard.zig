@@ -48,16 +48,17 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
     const off_meta: usize = @intCast(hdr.off_meta);
     const meta_bytes: usize = @as(usize, hdr.num_tensors) * @sizeOf(Tfp5TensorMeta);
     const off_scales: usize = @intCast(hdr.off_scales);
-    const sc_bytes: usize = @as(usize, @intCast(hdr.total_scale_halfs)) * @sizeOf(u16);
     const off_su_sv: usize = @intCast(hdr.off_su_sv);
     const off_weights: usize = @intCast(hdr.off_weights);
-    const w_bytes: usize = @as(usize, @intCast(hdr.total_weight_words)) * @sizeOf(u32);
 
     if (off_meta < @sizeOf(Tfp5Header)) return error.Tfq5BadBounds;
-    if (off_meta + meta_bytes > off_scales) return error.Tfq5BadBounds;
-    if (off_scales + sc_bytes > off_su_sv) return error.Tfq5BadBounds;
+    if (off_meta > off_scales or meta_bytes > off_scales - off_meta) return error.Tfq5BadBounds;
+    if (off_scales > off_su_sv or hdr.total_scale_halfs > (off_su_sv - off_scales) / @sizeOf(u16)) return error.Tfq5BadBounds;
     if (off_su_sv > off_weights) return error.Tfq5BadBounds;
-    if (off_weights + w_bytes > bytes.len) return error.Tfq5BadBounds;
+    if (off_weights > bytes.len or hdr.total_weight_words > (bytes.len - off_weights) / @sizeOf(u32)) return error.Tfq5BadBounds;
+
+    const sc_bytes: usize = @as(usize, @intCast(hdr.total_scale_halfs)) * @sizeOf(u16);
+    const w_bytes: usize = @as(usize, @intCast(hdr.total_weight_words)) * @sizeOf(u32);
 
     const metas = std.mem.bytesAsSlice(Tfp5TensorMeta, bytes[off_meta .. off_meta + meta_bytes]);
     const scales = std.mem.bytesAsSlice(u16, bytes[off_scales .. off_scales + sc_bytes]);
@@ -341,4 +342,8 @@ pub fn parseMoeShardMetas(a: std.mem.Allocator, parsed: ParsedTfp5Shard) !Parsed
         .orig_inter = orig_inter,
         .has_gate = any_gate,
     };
+}
+
+test {
+    _ = @import("tfq5_shard_test.zig");
 }
