@@ -475,6 +475,10 @@ pub const Server = struct {
         srv.metrics.httpRequest(srv.io, conn.key_label orelse "unauthenticated", code);
     }
 
+    pub const Test = if (@import("builtin").is_test) struct {
+        pub const authenticate = Server.authenticate;
+    } else struct {};
+
     /// The key gate before any route: 401 for a gated path without a valid key (``Authenticated._authenticate``).
     fn authenticate(srv: *Server, conn: *http_conn.Conn, a: Allocator) bool {
         const keys = srv.keys orelse return true;
@@ -490,7 +494,7 @@ pub const Server = struct {
         // a Responses WebSocket upgrade opens with an inference key; the socket checks each response.create again
         const upgrade = @import("ws_upgrade.zig").requested(conn) and std.mem.eql(u8, responses.route(path) orelse "-", "");
         // with `--allow-switch` off and an admin key, /v1/switch is main's unknown path, never a scope 403
-        const switch_off = std.mem.eql(u8, path, "/v1/switch") and srv.switch_state == null and conn.key_scopes.admin;
+        const switch_off = std.mem.eql(u8, path, "/v1/switch") and !routes.hasSwitchRoute(srv) and conn.key_scopes.admin;
         if (matched != null and (switch_off or scope.allows(conn.key_scopes, conn.method, conn.path) or (upgrade and scope.allowsUpgrade(conn.key_scopes)))) return true;
         const messages = for ([_][]const u8{ "/v1/messages", "/v1/messages/count_tokens", "/messages", "/messages/count_tokens" }) |p| {
             if (std.mem.eql(u8, path, p)) break true;

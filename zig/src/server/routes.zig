@@ -40,6 +40,11 @@ const fact_path = "/v1/slide/fact/";
 /// DELETE's per-voice route under --manage-voices: the voice's name follows it.
 const voice_path = "/v1/voices/";
 
+/// Whether the optional switch handler is registered; authentication uses the same route table condition.
+pub fn hasSwitchRoute(srv: *const Server) bool {
+    return srv.switch_state != null;
+}
+
 pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
     const m = conn.method;
     const path = auth.routePath(conn.path);
@@ -188,7 +193,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         return flush.post(srv, conn, a);
     }
     // --allow-switch: an admin action outside admission, refused nowhere else when the flag is off (404)
-    if (srv.switch_state != null and std.mem.eql(u8, route, @import("model_switch.zig").path)) {
+    if (hasSwitchRoute(srv) and std.mem.eql(u8, route, @import("model_switch.zig").path)) {
         const raw: []const u8 = if (http_body.read(conn, a, http_body.limit)) |body| switch (body) {
             .ok => |b| b,
             .refused => "",
