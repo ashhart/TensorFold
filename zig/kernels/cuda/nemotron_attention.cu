@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "common/glue_math.cuh"
+#include "common/qmm_frag.cuh"
 #include "paged_attn.cuh"
 
 using namespace tf_glue;
@@ -300,3 +301,5 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_nemo_attn_chunk_pf(const
         }
     }
 }
+
+#include "dense_attn_segs.cuh"

@@ -60,11 +60,16 @@ pub const Draws = struct {
         try x.draw(rule, logits, row0, n, position0, at, meta_at);
     }
 
+    /// Argmax picks for rows [row0, row0 + n) into entries [at, at + n) in one launch; caller sets `x.greedy`.
+    pub fn pickRange(x: *Draws, logits: u64, row0: usize, n: usize, at: usize) !void {
+        const v = x.vocab;
+        try x.k.round.argmax(x.s, logits + row0 * v * 2, x.picks.ptr + at * @sizeOf(Pick), n, v, v);
+    }
+
     /// Every row's argmax pick into entries [at, at + n): a greedy row's token, and any row's NaN or infinity flag.
     pub fn pick(x: *Draws, sampled: bool, logits: u64, row0: usize, n: usize, at: usize) !void {
-        const v = x.vocab;
         @memset(x.greedy[at..][0..n], !sampled);
-        try x.k.round.argmax(x.s, logits + row0 * v * 2, x.picks.ptr + at * @sizeOf(Pick), n, v, v);
+        try x.pickRange(logits, row0, n, at);
     }
 
     /// Entries [at, at + n)'s picks read back: a row of NaN or infinite logits is refused before any draw reads it.

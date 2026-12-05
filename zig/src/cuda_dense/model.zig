@@ -10,7 +10,7 @@ const DeviceBuffer = cuda.DeviceBuffer;
 const Geometry = recipe.Geometry;
 
 /// Rows a prompt chunk takes.
-pub const prompt_rows = 1024;
+pub const prompt_rows = 2048;
 /// Rows a round of windows takes over every stream.
 pub const round_rows = 128;
 /// Key chunks one decode attention launch walks in parallel at most.
@@ -94,6 +94,11 @@ pub const Model = struct {
         return @min(m.chunks(), chunk_blocks);
     }
 
+    /// Partial-slot count allocated per (row, head) in PO/PM/PL: enough for both legacy chunks and fast splits.
+    pub fn partialSlots(m: *const Model) usize {
+        return @max(m.chunks(), chunk_blocks);
+    }
+
     fn alloc(m: *Model, bytes: usize) !u64 {
         if (m.planned) |*p| {
             p.* += (@max(bytes, 256) + 255) / 256 * 256;
@@ -144,7 +149,7 @@ pub const Model = struct {
     fn build(m: *Model, s: cuda.Stream) !void {
         const g = m.g;
         const r = prompt_rows;
-        const parts = round_rows * m.chunks() * g.heads;
+        const parts = round_rows * m.partialSlots() * g.heads;
         m.s = .{
             .ids = try m.alloc(r * 4),
             .pos = try m.alloc(r * 4),
