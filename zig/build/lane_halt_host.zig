@@ -5,6 +5,7 @@ pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     const context_tests = b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"ctx "} }));
     b.step("test-context-depth-host", "Context price isolation and mixed-context draft budgets without devices").dependOn(&context_tests.step);
+    b.step("test-x3-copy-cap-host", "Copy-window prefix caps preserve real lane output bytes, sampled and greedy").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"copy cap:"} })).step);
     const lone_copy = b.step("test-lone-copy-host", "Lone-copy pricing and all existing lane depth/verification regressions without devices");
     _ = @import("shard_helper.zig").attach(b, lone_copy, b.addTest(.{ .root_module = lanes }), 4);
     b.step("test-draft-replay-host", "MTP and DFlash2-style drafting replayed from kept states mid-reply, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"draft replay:"} })).step);
