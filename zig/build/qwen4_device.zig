@@ -13,6 +13,8 @@ pub fn metal(b: *std.Build) void {
     const root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_device.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "qwen4", .module = @import("qwen4.zig").module(b, target, .Debug, core) }, .{ .name = "lanes", .module = lanes }, .{ .name = "metal", .module = device } } });
     const exe = b.addExecutable(.{ .name = "qwen4-metal-device", .root_module = root });
     b.step("compile-qwen4-metal-device", "Compile the real Qwen4 Metal device gate without executing it").dependOn(&exe.step);
+    const bench = b.addExecutable(.{ .name = "tf-qwen4-projection-bench", .root_module = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_bench.zig"), .target = target, .optimize = .ReleaseFast, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = device } } }) });
+    b.step("tf-qwen4-projection-bench", "Build the scalar against wide Qwen4 BF16 projection timer (runs on a GPU only)").dependOn(&b.addInstallArtifact(bench, .{}).step);
     const sources = @import("qwen4_metal_sources.zig").steps(b);
     const run = b.addRunArtifact(exe);
     run.step.dependOn(sources);
