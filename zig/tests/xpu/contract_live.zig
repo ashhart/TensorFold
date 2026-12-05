@@ -99,6 +99,7 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "fn_moe_up_dpas", 11 },
         .{ "fn_moe_down_1", 7 },
         .{ "fn_moe_down_dpas", 7 },
+        .{ "fn_gdn_rows_prefill", 10 },
         .{ "fn_split_columns", 3 },
         .{ "fn_moe_combine_pair", 8 },
     };
