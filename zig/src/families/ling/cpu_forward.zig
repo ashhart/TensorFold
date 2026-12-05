@@ -306,9 +306,7 @@ pub fn Forward(comptime Source: type) type {
                 return self.stepMode(ids, if (want_last_logits) .last else .none);
             }
 
-            /// Advances each session by its one token in a single pass, so each weight row is read once per
-            /// step for all of them. Row t of the returned logits and picks is sessions[t]; the bytes match
-            /// what sessions[t].step(&.{ids[t]}) would give. A failure poisons every session in the batch.
+            /// One token per session in one pass; row t equals sessions[t].step(&.{ids[t]}) byte for byte.
             pub fn stepBatch(sessions: []const *Session, ids: []const u32, logits: []f32, picks: []u32, scratch: *std.heap.ArenaAllocator) !void {
                 if (sessions.len == 0 or sessions.len > 8 or ids.len != sessions.len) return error.CpuRows;
                 const lead = sessions[0];
