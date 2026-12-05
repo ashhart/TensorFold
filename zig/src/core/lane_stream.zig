@@ -85,7 +85,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     if (!memory_active and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught) reuse = kept(h, job);
     if (h.proposers) |ps| {
         job.custom = ps.make(ps.ctx, h.gpa, r.prompt, r.eos) catch return !h.drop(job, "the drafter could not start");
-    } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match }) catch return !h.drop(job, "the drafter could not start");
+    } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match, .codec = r.copy_codec, .prompt_len = effective_prompt.len }) catch return !h.drop(job, "the drafter could not start");
     const recall = if (memory_active) null else recalls.reader(h, job);
     // Ours until Stream.init succeeds: the stream only borrows it, and a stream that never starts never frees it.
     const reply_grammar = if (r.structure) |st| h.constraint(st) catch |e| {
