@@ -15,6 +15,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         lanes: []Lane,
         next_handle: u64 = 1,
         key: [32]u8,
+        mtp_attached: bool = false,
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
             const lanes = try a.alloc(Lane, e.o.streams);
             @memset(lanes, .{});
@@ -83,6 +84,11 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 }
                 lane.filled = slot.state.pos;
                 s.cached = @intCast(lane.filled);
+                // Target snapshots carry no MTP rows; this reply uses the same target's plain decoder.
+                if (l.mtp_attached and s.drafts and s.cached > 0) {
+                    s.drafts = false;
+                    std.log.info("Qwen4: MTP state is not cached; decoding this resumed reply without drafts (cached={d})", .{s.cached});
+                }
                 s.fill_at.store(@intCast(lane.filled), .release);
                 return lane;
             };
