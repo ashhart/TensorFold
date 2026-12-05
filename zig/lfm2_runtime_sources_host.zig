@@ -18,6 +18,7 @@ test "LFM2 runtime inventory: library bytes and options match the real loader on
         mtl.Library.count = 0;
         var loaded = try kernels.load(device);
         defer loaded.deinit();
+        try loaded.loadBf16(device);
         var set = Set{ .a = arena.allocator(), .units = device.units, .generation = generation };
         try inventory.add(&set, device);
         try std.testing.expect(mtl.Library.count > 0);
@@ -28,5 +29,6 @@ test "LFM2 runtime inventory: library bytes and options match the real loader on
         }
         try std.testing.expectEqual(device.units, loaded.attn_nax != null);
         try std.testing.expectEqual(device.units, loaded.prompt_mask != null);
+        try std.testing.expectEqual(device.units, loaded.bf16_nax != null);
     }
 }

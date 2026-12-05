@@ -144,6 +144,9 @@ pub const Buffer = struct {
     pub fn slice(b: Buffer, comptime T: type, n: usize) []T {
         return @as([*]T, @ptrCast(@alignCast(b.contents())))[0..n];
     }
+    pub fn gpuAddress(b: Buffer) u64 {
+        return @intFromPtr(b.id.data.ptr);
+    }
     pub fn deinit(b: Buffer) void {
         if (!b.id.alive or b.id.enrolled) b.id.record.bad += 1;
         if (b.id.alive) b.id.record.gpa.free(b.id.data);
@@ -256,6 +259,7 @@ pub const CommandBuffer = struct {
     pub fn wait(c: CommandBuffer) void {
         c.record.waits += 1;
     }
+    pub fn waitForEvent(_: CommandBuffer, _: Event, _: u64) void {}
     pub fn failure(_: CommandBuffer) ?[]const u8 {
         return null;
     }
@@ -301,6 +305,8 @@ pub const ComputeEncoder = struct {
     pub fn setBuffer(_: @This(), _: Buffer, _: usize, _: usize) void {}
     pub fn setValue(_: @This(), _: anytype, _: usize) void {}
     pub fn setBytes(_: @This(), _: []const u8, _: usize) void {}
+    pub fn setThreadgroupMemory(_: @This(), _: usize, _: usize) void {}
+    pub fn useResource(_: @This(), _: Buffer, _: usize) void {}
     pub fn dispatchThreads(_: @This(), _: Size, _: Size) void {}
     pub fn dispatchGroups(_: @This(), _: Size, _: Size) void {}
     pub fn dispatchIndirect(_: @This(), _: Buffer, _: usize, _: Size) void {}

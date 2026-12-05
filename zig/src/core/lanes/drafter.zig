@@ -28,6 +28,10 @@ pub const Facts = struct {
     slack: u32 = 0, // with chances: drafts a hold offers past the stream's last grant (0: the depth rule's own)
     copy_first: bool = false, // a hold costs a pass of its own: none is asked for a stream with a copy ahead
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // that pass's ms by blocks and depth (timed at load)
+    hold_context_costs: []const @import("hold_price.zig").ContextCost = &.{},
+    // rows one hold pass holds at most, blocks at deepest pass depth; larger holds run in order (0: unbounded)
+    hold_rows: u32 = 0,
+    hold_block_rows: u32 = 0, // minimum query rows per block, independent of the returned proposal depth
     prefill_warm_last_row: bool = false, // true: prefill take() absorbs prompt_len - 1 directly (no follow needed)
 };
 
@@ -46,9 +50,14 @@ pub const Absorb = struct {
 /// `depth` drafts after `pending` at `position`; `lanes`: a tree's ranks; `tokens`, `sampling`: the stream's, if given.
 pub const Hold = struct { stream: *Stream, pending: u32, position: u64, depth: u32, plan: ?*const @import("proposal_head.zig").Plan = null, lanes: ?*const Shape = null, tokens: []const u32 = &.{}, sampling: ?@import("sampling.zig").Sampling = null };
 
+/// All live wrapper requests, and tracked peers including the candidate, before its target prompt pass.
+pub const Enrollment = struct { streams: usize, heads: usize };
+
 pub const Drafter = struct {
     kind: []const u8 = "draft model", // descriptive only; the loader identifies the implementation it attached
     proposal_head: ?*const @import("proposal_head.zig").Service = null,
+    // nonoverlapping encode CPU + settled GPU ms, consumed once without waiting (null: modeled)
+    hold_timing: ?@import("backend.zig").DraftTiming = null,
     ptr: *anyopaque,
     vtable: *const VTable,
 
@@ -56,6 +65,10 @@ pub const Drafter = struct {
         /// The target's layers the drafter reads, in the order its features concatenate them.
         taps: *const fn (ptr: *anyopaque) []const u32,
         facts: *const fn (ptr: *anyopaque) Facts,
+        /// A request-stable choice made before the target captures any prompt features.
+        enroll: ?*const fn (*anyopaque, *Stream, Enrollment) bool = null,
+        /// Only a verified head prefix, excluding copies, grafts and grammar continuations.
+        observe_head: ?*const fn (*anyopaque, *Stream, u32, u32) void = null,
         /// A new stream: its own caches, empty.
         open: *const fn (ptr: *anyopaque, s: *Stream) anyerror!void,
         absorb: *const fn (ptr: *anyopaque, items: []const Absorb) anyerror!void,
@@ -78,6 +91,10 @@ pub const Drafter = struct {
     }
     pub fn facts(d: Drafter) Facts {
         return d.vtable.facts(d.ptr);
+    }
+    pub fn enroll(d: Drafter, s: *Stream, context: Enrollment) bool {
+        const f = d.vtable.enroll orelse return true;
+        return f(d.ptr, s, context);
     }
     pub fn open(d: Drafter, s: *Stream) !void {
         return d.vtable.open(d.ptr, s);

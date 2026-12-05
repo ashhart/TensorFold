@@ -42,10 +42,10 @@ pub const objc = struct {
 pub const Seen = struct { text: []const u8, options: CompileOptions };
 pub const Library = struct {
     pub var allocator: std.mem.Allocator = undefined;
-    pub var seen: [3]Seen = undefined;
+    pub var seen: [4]Seen = undefined;
     pub var count: usize = 0;
     pub fn fromSource(_: Device, text: []const u8, options: CompileOptions) !Library {
-        if (std.mem.indexOf(u8, text, "lfm2_embed_b4") != null) {
+        if (std.mem.indexOf(u8, text, "lfm2_embed_b4") != null or std.mem.indexOf(u8, text, "lfm2_bf16_nax") != null) {
             if (count == seen.len) return error.UnexpectedLfm2Library;
             seen[count] = .{ .text = try allocator.dupe(u8, text), .options = options };
             count += 1;

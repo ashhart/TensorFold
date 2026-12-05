@@ -100,8 +100,7 @@ pub const flags = [_]Flag{
     .{ .name = "--slide-drift-gate", .kind = .store_true, .native = true },
     .{ .name = "--slide-graph", .path = true, .native = true },
     .{ .name = "--slide-forget", .kind = .store_true, .native = true },
-    .{ .name = "--drafter", .native = true },
-    .{ .name = "--drafter-bits", .choices = &.{ "0", "4" }, .native = true },
+} ++ @import("cli_drafter.zig").flags ++ [_]Flag{
     .{ .name = "--rope-yarn", .native = cuda_build },
     .{ .name = "--record", .path = true, .native = true },
     .{ .name = "--kv-cache", .choices = &.{ "bf16", "fp8" }, .native = true },
@@ -430,7 +429,8 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .drafts = !args.no_drafts,
         .drafter = args.drafter,
         .drafter_name = args.drafter_name orelse args.drafter,
-        .drafter_bits = args.drafter_bits,
+        .drafter_bits = args.drafter_bits orelse 4,
+        .drafter_bits_given = args.drafter_bits != null,
         .glp = try glp_startup.engine(a, dir, model_type, args.backend, args.glp),
         .rope_yarn = args.rope_yarn,
         .record = args.record,
@@ -478,7 +478,7 @@ pub const cudaFlag = @import("cli_gpu_flags.zig").cudaFlag;
 pub const gpuFlag = @import("cli_gpu_flags.zig").gpuFlag;
 pub const ranks = @import("cli_gpu_flags.zig").ranks;
 const cli = @This();
-/// The private flag helpers cli_test.zig checks.
+/// The private flag helpers used by the CLI tests.
 pub const Test = if (builtin.is_test) struct {
     pub const cuda_build = cli.cuda_build;
     pub const backend_values = cli.backend_values;

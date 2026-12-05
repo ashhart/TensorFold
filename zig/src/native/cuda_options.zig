@@ -39,6 +39,10 @@ pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8
             return false;
         };
     }
+    if (o.drafter_bits_given and o.drafter_bits == 8) {
+        problem.* = "--drafter-bits 8: only LFM2.5-24B-A2B's Metal DSpark drafter takes it; this family takes 0 (bf16) or 4";
+        return false;
+    }
     if (o.embedding_residency) |p| {
         if (comptime @hasField(F.Options, "embedding_residency")) {
             opts.embedding_residency = std.meta.stringToEnum(@FieldType(F.Options, "embedding_residency"), @tagName(p)) orelse {
