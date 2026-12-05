@@ -230,7 +230,7 @@ pub fn Namespace(comptime Tri: type) type {
 
             /// With the head: chains of up to 16 rows cut by its confidence, copies of up to the served window.
             pub fn facts(self: *const Cuda) lanes.Model {
-                return lane_costs.facts(self.head != null, if (self.prices) |*p| p else null, self.depth, self.depth_greedy, lanes_draft.batchHeads());
+                return lane_costs.facts(self.head != null, lane_costs.pricesOn(), if (self.prices) |*p| p else null, self.depth, self.depth_greedy, lanes_draft.batchHeads());
             }
 
             fn take(self: *Cuda, token: u32) u64 {
