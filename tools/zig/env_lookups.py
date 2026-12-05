@@ -99,6 +99,9 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
                                                                "TF_DSV41_L2PF_PACE_SITES", "TF_DSV41_L2PF_AT"),
     ("zig/src/fabric/tp/config.zig", "get(backend)"): ("TF_COMM_BACKEND",),
     ("zig/src/fabric/tp/config.zig", "get(fallback)"): ("TF_TP_ROCE_FALLBACK",),
+    ("zig/src/families/deepseek_v41/cuda_kv.zig", ".environment.check(name,environment.get(name))"): (
+        "TF_CUDA_CARVEOUT", "TF_CUDA_CARVEOUT_SOURCE", "TF_CUDA_CARVEOUT_MIB", "TF_CUDA_CARVEOUT_SOCKET",
+        "TF_CUDA_CARVEOUT_KEY", "TF_CUDA_CARVEOUT_KEY_FILE", "TF_DRM_CARD"),
     ("zig/src/families/deepseek_v41/metal/calib.zig", "calib_env.env(name)"): "list:settings",
     ("zig/src/families/deepseek_v41/metal/calib.zig", "environment.check(name,calib_env.env(name))"): "list:settings",
     ("zig/src/families/liquid/cuda_native.zig", ".environment.value(bool,F.pages_env,@import(\"profile\").lookup(F.pages_env),true)"):
