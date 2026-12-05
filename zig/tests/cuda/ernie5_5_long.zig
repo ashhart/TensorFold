@@ -54,8 +54,7 @@ fn same(x: Run, y: Run) bool {
     return std.mem.eql(u32, x.tokens, y.tokens) and std.mem.eql(u8, std.mem.sliceAsBytes(x.logits), std.mem.sliceAsBytes(y.logits));
 }
 
-/// `tokens` prompt tokens: the stream's own rows, on shuffled pool pages whole and in chunks across a page's and the
-/// window's ends, and on two virtual ranks on pages, every step's logits byte-identical.
+/// `tokens` prompt tokens on own rows, shuffled pages whole and in chunks, and virtual ranks on pages: the same logits.
 pub fn run(gpu: check.Gpu, ckpt: []const u8, tokens: usize) !void {
     var most: usize = 0;
     for (cuts) |n| most += n;
