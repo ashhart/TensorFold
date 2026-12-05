@@ -538,3 +538,7 @@ test "rows slice: a dependent MissingBlock leaves the earlier write brake armed"
     try t.expectEqual(@as(u64, 0), x.r.counts.written);
     try t.expectEqual(@as(u64, 101), x.r.admission.retry_at);
 }
+
+test {
+    _ = @import("rows_slice_floor_test.zig");
+}
