@@ -88,6 +88,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     rev25.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "GLM index:", "GLM strict env:", "TF_GLM_INDEX_SPLIT:", "GLM REV25 E8:" } })).step);
     const kv8_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM FP8 KV:"} }));
     b.step("test-glm-fp8-kv-host", "GLM latent cache layout, mode agreement and recorded CUDA launches without devices").dependOn(&kv8_run.step);
+    const regions_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "GLM KV split:", "TF_GLM_KV_SPLIT:", "GLM strict env:" } }));
+    const regions_step = b.step("test-glm-regions-host", "GLM KV split ownership, wire, settings and recorded launches without a GPU");
+    regions_step.dependOn(&regions_run.step);
+    regions_step.dependOn(&startup_run.step);
     step.dependOn(&kv8_run.step);
     const graphs_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM graphs:"} }));
     b.step("test-glm-graphs-host", "TF_GLM_GRAPHS keys: what replays, what moves a graph in place, what takes another").dependOn(&graphs_run.step);
