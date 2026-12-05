@@ -73,18 +73,29 @@ pub fn build(b: *std.Build) void {
     const bounds_test = b.addTest(.{ .root_module = bounds_mod, .filters = &.{"TFP5 header:"} });
     b.step("test-tfq5-bounds-host", "Run TFQ5 header bounds tests without a GPU").dependOn(&b.addRunArtifact(bounds_test).step);
 
+    const test_filter = b.option([]const u8, "test-filter", "Only tests containing this text");
     const mla_fixture = b.createModule(.{ .root_source_file = b.path("../../zig/mla_published_fixture.zig") });
     const mla_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/weights_mla_test.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
         .link_libc = true,
-    }), .filters = if (b.option([]const u8, "test-filter", "Only tests containing this text")) |filter| &.{filter} else &.{"MLA"} });
+    }), .filters = if (test_filter) |filter| &.{filter} else &.{"MLA"} });
     mla_tests.root_module.addImport("mla_published_fixture", mla_fixture);
     b.step("test-mla-host", "Check split-MLA assembly before device upload").dependOn(&b.addRunArtifact(mla_tests).step);
 
+    const request_shape_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/server_request_shape_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }), .filters = &.{} });
+    const request_shape_step = b.step("test-request-shape-host", "Check HTTP request-shape refusals without Metal");
+    request_shape_step.dependOn(&b.addRunArtifact(request_shape_test).step);
+
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(vision_step);
+    test_step.dependOn(request_shape_step);
     const ergo_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ergo_ref_test.zig"),
         .target = b.graph.host,
@@ -98,7 +109,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .target = b.graph.host,
         .optimize = .Debug,
-    }), .filters = if (b.option([]const u8, "test-filter", "Only tests containing this text")) |filter| &.{filter} else &.{} });
+    }), .filters = if (test_filter) |filter| &.{filter} else &.{} });
     const pack_validate_step = b.step("test-pack-validate-host", "Check byte-backed pack sources without Metal");
     pack_validate_step.dependOn(&b.addRunArtifact(pack_test).step);
     const pack_experts_test = b.addTest(.{ .root_module = b.createModule(.{

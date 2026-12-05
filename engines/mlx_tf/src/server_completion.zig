@@ -15,14 +15,26 @@ const sendError = server.sendError;
 const sendJson = server.sendJson;
 const writeAll = server.writeAll;
 const qwen4 = @import("server_qwen4.zig");
+const shape = @import("server_request_shape.zig");
 
 pub const handleCompletion = Methods.handleCompletion;
 
 pub const Methods = struct {
     pub fn handleCompletion(self: *ServerEngine, fd: c_int, body: []const u8, is_chat: bool) !void {
-        const parsed = try std.json.parseFromSlice(std.json.Value, self.a, body, .{});
+        const parsed = std.json.parseFromSlice(std.json.Value, self.a, body, .{}) catch {
+            sendError(fd, 400, "invalid_request_error", "invalid JSON body");
+            return;
+        };
         defer parsed.deinit();
+        if (parsed.value != .object) {
+            sendError(fd, 400, "invalid_request_error", "JSON body must be an object");
+            return;
+        }
         const obj = parsed.value.object;
+        if (shape.checkCompletion(obj, is_chat)) |msg| {
+            sendError(fd, 400, "invalid_request_error", msg);
+            return;
+        }
         if (self.qwen4) |q| {
             if (qwen4.check(obj, self.model_name, is_chat)) |refusal|
                 return sendError(fd, refusal.status, if (refusal.status == 404) "model_not_found" else "invalid_request_error", refusal.message);
@@ -47,7 +59,7 @@ pub const Methods = struct {
         const sampling = samp_mod.SamplingParams{
             .temperature = getJsonF32(obj, "temperature", 0.0),
             .top_p = getJsonF32(obj, "top_p", 1.0),
-            .top_k = @intCast(getJsonUsize(obj, "top_k", 0)),
+            .top_k = shape.getJsonU32(obj, "top_k", 0),
             .min_p = getJsonF32(obj, "min_p", 0.0),
             .seed = @intCast(getJsonUsize(obj, "seed", 42)),
             .repetition_penalty = if (rep_pen > 0.0) rep_pen else 1.0,
