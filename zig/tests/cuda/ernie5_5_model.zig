@@ -75,31 +75,37 @@ fn same(x: []const f32, y: []const f32) bool {
     return std.mem.eql(u8, std.mem.sliceAsBytes(x), std.mem.sliceAsBytes(y));
 }
 
-/// Two streams' prompts fed `rows` at a time by turns, then their greedy draws by turns: each stream's run.
+/// Two streams' prompts fed `rows` at a time by turns, then their greedy draws by turns: each stream's run. The
+/// model's logits are its last fed row's, so a stream's are read right after its own feed.
 fn byTurns(a: std.mem.Allocator, m: *ernie.model.Model, ids: [2][]const u32, count: usize) ![2]Run {
     var st: [2]ernie.model.Stream = undefined;
     st[0] = try m.open();
     defer m.close(&st[0]);
     st[1] = try m.open();
     defer m.close(&st[1]);
+    const v: usize = m.w.config.vocab;
+    var r: [2]Run = undefined;
+    for (&r) |*x| x.* = .{ .tokens = try a.alloc(u32, count), .logits = try a.alloc(f32, count * v), .margin = std.math.inf(f32) };
     var at: [2]usize = .{ 0, 0 };
     while (at[0] < ids[0].len or at[1] < ids[1].len) for (0..2) |i| if (at[i] < ids[i].len) {
         const n = @min(rows, ids[i].len - at[i]);
         try m.feed(&st[i], ids[i][at[i]..][0..n]);
         at[i] += n;
+        if (at[i] == ids[i].len) try draw(m, &r[i], 0);
     };
-    const v: usize = m.w.config.vocab;
-    var r: [2]Run = undefined;
-    for (&r) |*x| x.* = .{ .tokens = try a.alloc(u32, count), .logits = try a.alloc(f32, count * v), .margin = std.math.inf(f32) };
-    var last: [2]u32 = undefined;
-    for (0..count) |j| for (0..2) |i| {
-        if (j > 0) try m.feed(&st[i], &.{last[i]});
-        const row = r[i].logits[j * v ..][0..v];
-        try m.readLogits(row);
-        last[i] = argmax(row).at;
-        r[i].tokens[j] = last[i];
+    for (1..count) |j| for (0..2) |i| {
+        try m.feed(&st[i], &.{r[i].tokens[j - 1]});
+        try draw(m, &r[i], j);
     };
     return r;
+}
+
+/// Step j's logits (the last fed row's) into r, and its greedy token.
+fn draw(m: *ernie.model.Model, r: *Run, j: usize) !void {
+    const v: usize = m.w.config.vocab;
+    const row = r.logits[j * v ..][0..v];
+    try m.readLogits(row);
+    r.tokens[j] = argmax(row).at;
 }
 
 /// Whether a stream's pages are a run from 0 (the pool's own order): a paged run on them would test no table.
@@ -182,6 +188,17 @@ pub fn run(gpu: check.Gpu) !void {
         } else |e| e == error.LaneMemory;
         break :blk lane_memory and std.meta.eql(before, mp.paging.?.pool.census());
     };
+    // a stream opened for the prompt alone: its pages, the prompt's last row's logits, a row past it refused
+    const capped = blk: {
+        var st = try mp.openFor(prompt_len);
+        defer mp.close(&st);
+        const pages = st.lease.ids.items.len == P.pages(prompt_len);
+        try mp.feed(&st, ids);
+        const last = try a.alloc(f32, v);
+        try mp.readLogits(last);
+        const past = if (mp.feed(&st, ids[0..1])) false else |e| e == error.StoreFull;
+        break :blk pages and same(last, whole.logits[0..v]) and past;
+    };
     const idle = mp.paging.?.pool.idle();
     const virt = try generate(a, &mv, ids, &.{}, drawn);
     const virt_cut = try generate(a, &mv, ids, &.{ 1, 127, 1, 2047, 100 }, drawn);
@@ -236,5 +253,6 @@ pub fn run(gpu: check.Gpu) !void {
     try check.expect(same(whole.logits, paged.logits) and same(whole.logits, paged_cut.logits), "ernie5_5-model: the logits on pages differ (whole {}, in chunks {})", .{ !same(whole.logits, paged.logits), !same(whole.logits, paged_cut.logits) });
     try check.expect(same(whole.logits, turns[0].logits) and same(alone.logits, turns[1].logits), "ernie5_5-model: a stream's logits differ by turns with another ({}, {})", .{ !same(whole.logits, turns[0].logits), !same(alone.logits, turns[1].logits) });
     try check.expect(refused and idle, "ernie5_5-model: the pool admitted a third stream ({}) or is not idle after ({})", .{ !refused, !idle });
-    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, on two virtual ranks whole, in chunks and at every prompt row, and with the DSA layer's rows on shuffled pool pages whole, in chunks and by turns with a second stream (a third refused, the pool idle after); least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, whole.margin });
+    try check.expect(capped, "ernie5_5-model: a stream opened for the prompt took other pages, read other logits or took a row past it", .{});
+    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, on two virtual ranks whole, in chunks and at every prompt row, and with the DSA layer's rows on shuffled pool pages whole, in chunks and by turns with a second stream (a third refused, the pool idle after), and a stream opened for the prompt alone on its pages; least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, whole.margin });
 }

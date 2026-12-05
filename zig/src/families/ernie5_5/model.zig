@@ -106,6 +106,8 @@ pub const Stream = struct {
     layers: []LayerState,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     len: usize = 0,
+    /// Positions it may hold: its DSA rows' (the HCA rows are the model's `store.positions`).
+    cap: usize = 0,
     /// With a pool: its pages for the DSA layers' latent rows, and their ids on the device (i32 [pages]).
     lease: kv.Lease = .{},
     table: u64 = 0,
@@ -452,10 +454,16 @@ pub const Model = struct {
 
     /// A stream's state for every layer, `store.positions` positions each (HCA's window keys and compressor on rings).
     pub fn open(m: *Model) !Stream {
+        return m.openFor(m.store.positions);
+    }
+
+    /// A stream of up to `cap` positions (at most the model's): its DSA rows, on a pool that many positions' pages.
+    pub fn openFor(m: *Model, cap: usize) !Stream {
         const c = &m.w.config;
-        var st: Stream = .{ .layers = try m.gpa.alloc(LayerState, c.layers) };
+        if (cap == 0 or cap > m.store.positions) return error.StoreFull;
+        var st: Stream = .{ .layers = try m.gpa.alloc(LayerState, c.layers), .cap = cap };
         errdefer m.close(&st);
-        const p: usize = m.store.positions;
+        const p = cap;
         if (m.paging) |*pg| {
             // the pages of every position the stream may hold, promised and taken now, their ids on the device
             const n = Paging.pages(p);
@@ -480,8 +488,8 @@ pub const Model = struct {
 
     pub fn close(m: *Model, st: *Stream) void {
         if (m.paging) |*pg| {
-            // its pages go back once the work that reads them is done
-            m.s.synchronize() catch {};
+            // its pages go back once the work that reads them is done (a stream that cannot drain exits first)
+            cuda.completion.drain(m.d, m.s, "ernie5_5: a closed stream did not drain");
             pg.pool.finish(&st.lease);
         }
         for (st.buffers.items) |*b| b.free();
@@ -513,7 +521,7 @@ pub const Model = struct {
     /// `ids` at the stream's next positions, `rows` at a time; the last row's MultiMax logits into `logits`.
     pub fn feed(m: *Model, st: *Stream, ids: []const u32) !void {
         if (ids.len == 0) return error.NoRows;
-        if (st.len + ids.len > m.store.positions) return error.StoreFull;
+        if (st.len + ids.len > st.cap) return error.StoreFull;
         var at: usize = 0;
         while (at < ids.len) {
             const n = @min(m.rows, ids.len - at);
