@@ -180,7 +180,11 @@ pub export fn mlxtf_generate(
         opts.frequency_penalty != 0.0 or opts.presence_penalty != 0.0;
 
     if (opts.temperature <= 1e-6 and !has_penalties) {
-        if (e.dflash_dec != null and max_toks > 1) {
+        if (e.ergo_dspark_dec != null and max_toks > 1) {
+            const tp0 = nowMs();
+            stats = e.ergo_dspark_dec.?.generate(prompt_ids, max_toks, stop_eos, null, e.a, zig_cb, &bridge) catch return -4;
+            prefill_ms = @max(0.0, (nowMs() - tp0) - stats.decode_ms);
+        } else if (e.dflash_dec != null and max_toks > 1) {
             const tp0 = nowMs();
             stats = e.dflash_dec.?.generate(prompt_ids, max_toks, stop_eos, null, e.a, zig_cb, &bridge) catch return -4;
             prefill_ms = @max(0.0, (nowMs() - tp0) - stats.decode_ms);
@@ -223,7 +227,11 @@ pub export fn mlxtf_generate(
             .frequency_penalty = opts.frequency_penalty,
             .presence_penalty = opts.presence_penalty,
         };
-        if (e.cross_dec != null and !has_penalties and opts.temperature > 1e-6 and max_toks > 1) {
+        if (e.ergo_dspark_dec != null and !has_penalties and opts.temperature > 1e-6 and max_toks > 1) {
+            const tp0 = nowMs();
+            stats = e.ergo_dspark_dec.?.generateSampled(prompt_ids, max_toks, stop_eos, sp, null, e.a, zig_cb, &bridge) catch return -4;
+            prefill_ms = @max(0.0, (nowMs() - tp0) - stats.decode_ms);
+        } else if (e.cross_dec != null and !has_penalties and opts.temperature > 1e-6 and max_toks > 1) {
             const tp0 = nowMs();
             stats = e.cross_dec.?.generateSampled(prompt_ids, max_toks, stop_eos, sp, null, e.a, zig_cb, &bridge) catch return -4;
             prefill_ms = @max(0.0, (nowMs() - tp0) - stats.decode_ms);
