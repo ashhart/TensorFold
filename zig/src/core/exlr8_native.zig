@@ -33,11 +33,11 @@ pub const Native = struct {
                     const values = [_]f32{ 0, 0.5, 1, 1.5, 2, 3, 4, 6 };
                     const value = if (code & 8 == 0) values[code & 7] else -values[code & 7];
                     const e = n.bytes[rows_ * cols_ / 2 + r * (cols_ / 32) + c / 32];
-                    break :blk value * std.math.ldexp(@as(f32, 1), @as(i32, e) - 127);
+                    break :blk codec.scaleQuantized(value, e);
                 },
                 .fp8b32 => blk: {
                     const e = n.bytes[rows_ * cols_ + (r / 32) * (cols_ / 32) + c / 32];
-                    break :blk codec.e4m3Value(n.bytes[i]) * std.math.ldexp(@as(f32, 1), @as(i32, e) - 127);
+                    break :blk codec.scaleQuantized(codec.e4m3Value(n.bytes[i]), e);
                 },
                 .trellis => unreachable,
             };

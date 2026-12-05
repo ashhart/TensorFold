@@ -190,7 +190,7 @@ pub const Matrix = struct {
                 .fp8_b32 => blk: {
                     const at = if (r.side == .input) ((i / 128) * r.out + o) * 128 + i % 128 else o * r.in + i;
                     const sc = if (r.side == .input) ((i / 128) * ((r.out + 31) / 32) + o / 32) * 4 + (i % 128) / 32 else (o / 32) * ((r.in + 31) / 32) + i / 32;
-                    break :blk codec.e4m3Value(m.data[0].bytes[at]) * std.math.ldexp(@as(f32, 1), @as(i32, m.data[1].bytes[sc]) - 127);
+                    break :blk codec.scaleQuantized(codec.e4m3Value(m.data[0].bytes[at]), m.data[1].bytes[sc]);
                 },
                 .int4 => blk: {
                     const q, const s = if (r.side == .input)
@@ -200,7 +200,7 @@ pub const Matrix = struct {
                     const nibble: i32 = if (i % 2 == 0) q & 15 else q >> 4;
                     break :blk @as(f32, @floatFromInt(nibble - 8)) * s;
                 },
-                .mxfp8 => codec.e4m3Value(m.data[0].bytes[o * r.in + i]) * std.math.ldexp(@as(f32, 1), @as(i32, m.data[1].bytes[o * (r.in / 32) + i / 32]) - 127),
+                .mxfp8 => codec.scaleQuantized(codec.e4m3Value(m.data[0].bytes[o * r.in + i]), m.data[1].bytes[o * (r.in / 32) + i / 32]),
                 .fp8_block => codec.e4m3Value(m.data[0].bytes[o * r.in + i]) * f32At(m.data[1], (o / 128) * (std.math.divCeil(usize, r.in, 128) catch unreachable) + i / 128),
                 .fp8_row => codec.e4m3Value(m.data[0].bytes[o * r.in + i]) * f32At(m.data[1], o),
                 .bf16 => @bitCast(@as(u32, std.mem.readInt(u16, m.data[0].bytes[2 * (o * r.in + i) ..][0..2], .little)) << 16),
