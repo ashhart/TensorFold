@@ -8,10 +8,10 @@ const E = @import("engine.zig").Engine(support.G);
 const Tensor = E.Tensor;
 
 /// The target's greedy pick is a fixed function of the draw position, so a plain reply is a known sequence.
-fn pick(position: u64) u32 {
+pub fn pick(position: u64) u32 {
     return @intCast(3 + (position * 7 + position / 3) % 29);
 }
-const D = struct {
+pub const D = struct {
     rows: usize = 16,
     out: [256]u32 = @splat(0),
     pub fn bytes(vocab: usize, rows: usize, streams: usize) !usize {
