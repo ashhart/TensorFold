@@ -1,0 +1,22 @@
+//! ERNIE 5.5 on CUDA: config, weight map, folder, fixture, host pack, weights, state, forward, model, backend, kernels.
+pub const config = @import("config.zig");
+pub const names = @import("names.zig");
+pub const synth = @import("synth.zig");
+pub const load = @import("load.zig");
+pub const pack = @import("pack.zig");
+pub const state = @import("state.zig");
+pub const weights = @import("weights.zig");
+pub const forward = @import("forward.zig");
+pub const model = @import("model.zig");
+pub const backend = @import("backend.zig");
+pub const head_cuda = @import("cuda_head.zig");
+pub const hca_cuda = @import("cuda_hca.zig");
+pub const index_cuda = @import("cuda_index.zig");
+pub const mhc_cuda = @import("cuda_mhc.zig");
+pub const moe_cuda = @import("cuda_moe.zig");
+
+test {
+    _ = @import("load_test.zig");
+    _ = @import("pack_test.zig");
+    _ = @import("state.zig");
+}
