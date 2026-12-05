@@ -141,3 +141,33 @@ test "Qwen4 native host: public requests share the core and kept prompt state th
     try t.expectEqual(@as(u32, 0), plain.cached);
     try t.expectEqualSlices(u32, first.tokens[0..first.count], plain.tokens[0..plain.count]);
 }
+test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or a pack without one keeps copied drafts" {
+    const H = @import("native_host.zig").Host(P, Api, L);
+    for ([_]struct { mtp: bool, depth: ?u32, drafting: bool }{
+        .{ .mtp = true, .depth = null, .drafting = true },
+        .{ .mtp = true, .depth = 2, .drafting = true },
+        .{ .mtp = true, .depth = 0, .drafting = false },
+        .{ .mtp = false, .depth = null, .drafting = false },
+    }) |case| {
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        const text = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
+        var p: @import("config.zig").Problem = .{};
+        var c = try @import("config.zig").parse(a, text, &p);
+        defer c.deinit();
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+        try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, case.mtp);
+        const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        const opened = try H.open(a, t.io, .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .mtp_drafts = case.depth }, &p);
+        defer opened.close(opened.ctx);
+        const info = opened.engine.info();
+        try t.expectEqual(case.drafting, info.draft_sources.mtp);
+        try t.expect(info.draft_sources.copies);
+    }
+    var refused: Api.Open = .{ .dir = "unused", .model_type = "qwen4_moe", .mtp_drafts = 16 };
+    try t.expectEqualStrings("Qwen4: --mtp-drafts must be 0 (off) through 15", @import("native_host.zig").refusal(refused).?);
+    refused.mtp_drafts = 15;
+    try t.expect(@import("native_host.zig").refusal(refused) == null);
+}
