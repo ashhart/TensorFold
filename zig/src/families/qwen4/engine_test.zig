@@ -59,6 +59,7 @@ pub const G = struct {
     cuts: [64]@import("profile.zig").Group = undefined,
     cut_count: usize = 0,
     clock: f64 = 0,
+    flushes: usize = 0,
     /// Each queued operation folds its kind into an order hash, so a split forward must repeat the same sequence.
     fn op(g: *G, id: u64) void {
         g.ops += 1;
@@ -72,6 +73,10 @@ pub const G = struct {
         g.cuts[g.cut_count] = g.profile.?.current.?;
         g.cut_count += 1;
         return 0.5;
+    }
+    pub const flush_every = 1;
+    pub fn flush(g: *G) !void {
+        g.flushes += 1;
     }
     pub fn deinitDrained(_: *G) void {}
     pub fn begin(g: *G) !void {
