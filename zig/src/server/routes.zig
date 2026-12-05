@@ -68,7 +68,10 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
             if (srv.config.handover) return handover_routes.delete(srv, conn, a);
             return unknown(conn, a);
         }
-        if (videos.path(route)) |node| return videos.delete(srv, conn, a, node);
+        if (videos.looksLike(route)) {
+            if (videos.path(route)) |node| return videos.delete(srv, conn, a, node);
+            return videos.reject(conn, a);
+        }
         return responses.delete(srv, conn, a, responses.route(route));
     }
     const message = std.fmt.allocPrint(a, "Unsupported method ({s})", .{http_conn.pyRepr(a, m) catch m}) catch return;
@@ -134,7 +137,10 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/benchmark/manifest")) return status.manifestRoute(srv, conn, a) catch {};
     if (std.mem.eql(u8, route, witness.path)) return witness.route(srv, conn, a);
     if (route.len == 0 or std.mem.eql(u8, route, "/health")) return status.health(srv, conn, a) catch {};
-    if (videos.path(route)) |node| return videos.get(srv, conn, a, node);
+    if (videos.looksLike(route)) {
+        if (videos.path(route)) |node| return videos.get(srv, conn, a, node);
+        return videos.reject(conn, a);
+    }
     if (std.mem.eql(u8, route, "/api/tags")) return ollama.tags(srv, conn, a);
     if (std.mem.eql(u8, route, "/api/show")) return ollama.show(srv, conn, a);
     if (std.mem.eql(u8, route, "/api/ps")) return ollama.ps(srv, conn, a);
@@ -199,6 +205,10 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_ollama_generate = std.mem.eql(u8, route, "/api/generate");
     const is_ollama_embed = std.mem.eql(u8, route, "/api/embed");
     const is_ollama_show = std.mem.eql(u8, route, "/api/show");
+    if (videos.looksLike(route) and !is_videos) { // malformed video shapes never reach chat or suffix routes
+        discardBody(conn, a);
+        return videos.reject(conn, a);
+    }
     if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
@@ -214,7 +224,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
     if (is_images) return images.post(srv, conn, a) catch {};
-    if (is_videos) return videos.post(srv, conn, a);
+    if (is_videos) return videos.post(srv, conn, a, &entered.held);
     if (is_embedding) return embeddings.post(srv, conn, a);
     if (is_ollama_chat) return ollama.chat(srv, conn, a);
     if (is_ollama_generate) return ollama.generate(srv, conn, a);

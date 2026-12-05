@@ -309,7 +309,7 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
     }.f;
     if (is(name, "--video-store-mib")) {
         const n = try int(u, a, name, v);
-        if (n < 0 or n > (1 << 20)) return fail(u, a, "argument --video-store-mib: expected 0 to 1048576 MiB: '{s}'", .{v});
+        if (n < 1 or n > (1 << 20)) return fail(u, a, "argument --video-store-mib: expected 1 to 1048576 MiB: '{s}'", .{v});
         out.video_store_mib = @intCast(n);
         return;
     }
