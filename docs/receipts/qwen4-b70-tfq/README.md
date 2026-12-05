@@ -21,6 +21,25 @@ zig-out/bin/tf-xpu-tfq6-check "$ULTRA_DIR" "$PRO_DIR" "$BALANCED_DIR" "$COMPACT_
 
 `pack-geometry.json` records the five pinned revisions and the number of 128-row blocks at each stored rate. The kernel arguments take their rate parameters from the canonical TFQ6 table.
 
+## Build and serve
+
+Use the project's pinned Zig and the oneDNN nGEN headers. `NGEN_INCLUDE` points to the directory
+containing `ngen.hpp`. `RELEASE_ROOT` is an extracted TensorFold release with the Qwen4 tokenizer
+bundle under `share/tensorfold/tokenizers/qwen4-ultra`. The native server checks the tokenizer and
+chat-template digests when the pack supplies its original tiktoken ranks.
+
+```sh
+zig build xpu-native -Doptimize=ReleaseFast -Docloc=ocloc -Dxpu-device=bmg \
+    -Dngen-include="$NGEN_INCLUDE" -Dxpu-qwen4-tfq-experimental=true
+mkdir -p zig-out/xpu/share/tensorfold/tokenizers
+cp -R "$RELEASE_ROOT/share/tensorfold/tokenizers/qwen4-ultra" zig-out/xpu/share/tensorfold/tokenizers/
+zig-out/xpu/bin/tensorfold-native serve "$ULTRA_DIR" --name b70-ultra --host 127.0.0.1 \
+    --port 8080 --tp 4 --parallel 4 --context 16384 --prompt-cache-gib 3 --no-drafts
+```
+
+Set `--tp` to 1, 2 or 4 for the corresponding number of cards. The data below use fresh servers
+and the context capacity specified for each receipt.
+
 ## Ultra serving qualification
 
 For a fresh 512-token XPU server with four request slots, the greedy fixture compares the release chat reply
@@ -79,6 +98,20 @@ calibration independently. The B70 contract exited 0 with the following summary.
 ```text
 SUMMARY bmg-g31 0xe223 32 kernels: 32 pass gates 1-4, 0 fail, 0 known findings; 21 controls: 21 red as planted, 0 missed; 0 limit problems; gates 10439 ms, limits 1 ms
 ```
+
+### Cache-disabled TP4 context sweep
+
+One card per rank, one request slot, a 65,536-token context capacity and 16 greedy output tokens.
+Each request reported zero cached tokens. Cold TTFT includes the first generated token. The first two
+output hashes also matched the four-slot sweep at the same input lengths.
+[Per-request timings and hashes](ultra-tp4-cold-context.json)
+
+| Input tokens | Cold TTFT (s) | Input tokens per second of cold TTFT | Decode (tok/s) |
+|---:|---:|---:|---:|
+| 2,048 | 11.30 | 181.2 | 18.18 |
+| 8,192 | 49.37 | 165.9 | 18.30 |
+| 32,768 | 194.15 | 168.8 | 18.26 |
+| 65,504 | 381.26 | 171.8 | 17.32 |
 
 ### Bandwidth estimate for solo decode
 
