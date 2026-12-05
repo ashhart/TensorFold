@@ -50,3 +50,7 @@ test {
     _ = @import("lane_host_scope_test.zig");
     _ = @import("lane_host_scope_read_test.zig");
 }
+
+test {
+    _ = @import("lane_host_backend_why_test.zig");
+}
