@@ -1,0 +1,115 @@
+//! Native EXL3 projections and routed experts for the text model.
+const std = @import("std");
+const cfg = @import("config.zig");
+const Reader = @import("reader.zig").Reader;
+const shape = @import("exl3_checkpoint.zig");
+const routing = @import("cuda_experts.zig");
+
+pub fn Weights(comptime C: type) type {
+    const E = C.exl3_experts;
+    const U = C.exl3_upload;
+    return struct {
+        const Self = @This();
+        const slab = 16 << 20;
+        a: std.mem.Allocator,
+        upload: U.Uploader,
+        dense: C.exl3.Dense,
+        experts: E.Experts,
+        layers: []E.Layer,
+        storage: C.DeviceBuffer,
+        scratch: E.Scratch,
+        route: C.Function,
+        mix: C.Function,
+
+        pub fn bytes(r: *Reader, c: *const cfg.Config, rows: usize) !usize {
+            const prefix = r.namespace.prefix();
+            var resident: usize = 0;
+            for (r.header.keys(), r.header.values()) |name, entry| {
+                if (!std.mem.startsWith(u8, name, prefix) or std.mem.indexOf(u8, name, ".mlp.experts.") == null) continue;
+                resident = try std.math.add(usize, resident, std.mem.alignForward(usize, entry.end - entry.begin, 256));
+            }
+            // The stacked launches add one width and one address per expert and projection.
+            const tables = c.layers * c.experts * shape.expert_projections.len * (4 + 8);
+            // The uploader packs buffers of up to half a slab and allocates larger ones directly.
+            // Every completed slab is over half full. Charge the open slab and dense scratch too.
+            return 2 * (resident + tables) + slab + try E.scratchBytes(geometry(c), rows, c.top_k) + denseRoom(c);
+        }
+
+        fn geometry(c: *const cfg.Config) E.Layer {
+            return .{ .dims = c.hidden, .width = c.intermediate, .experts = c.experts, .codebook = .mul1, .gate = 0, .up = 0, .down = 0, .gate_k2 = 0, .up_k2 = 0, .down_k2 = 0, .suh_g = 0, .suh_u = 0, .suh_d = 0, .svh_g = 0, .svh_u = 0, .svh_d = 0 };
+        }
+
+        fn denseRoom(c: *const cfg.Config) usize {
+            // Reserve the head's split-K accumulation bytes plus rotated inputs and counters.
+            const w: C.exl3.Weight = .{ .trellis = 0, .suh = 0, .svh = 0, .k = @intCast(c.hidden), .n = @intCast(c.vocab), .halves = 16, .codebook = .mul1, .stride_k = 0, .stride_nb = 0 };
+            return C.exl3.Linear.zBytes(w, 128) + C.exl3.Linear.counterBytes(w) + 128 * c.wide() * 2 + (16 << 20);
+        }
+
+        pub fn load(a: std.mem.Allocator, r: *Reader, g: anytype, matrices: anytype, rows: usize, p: *cfg.Problem) !Self {
+            const c = g.c;
+            const driver = g.backend.driver;
+            var dense = try C.exl3.Dense.load(driver);
+            errdefer dense.unload();
+            var experts = try E.Experts.load(driver);
+            errdefer experts.unload();
+            const layers = try a.alloc(E.Layer, c.layers);
+            errdefer a.free(layers);
+            const m = geometry(c);
+            var storage = try C.DeviceBuffer.alloc(driver, try E.scratchBytes(m, rows, c.top_k));
+            errdefer storage.free();
+            var u: U.Uploader = .{ .d = driver, .gpa = a, .slab = slab, .max_buffers = c.layers * c.experts * 3 + c.layers * 9 };
+            errdefer u.deinit();
+            var temp = std.heap.ArenaAllocator.init(a);
+            defer temp.deinit();
+            var projects: [3][]U.Proj = undefined;
+            for (&projects) |*list| list.* = try temp.allocator().alloc(U.Proj, c.experts);
+            for (layers, 0..) |*layer, i| {
+                for (0..c.experts) |id| {
+                    inline for (shape.expert_projections, 0..) |part, j| {
+                        var buf: [320]u8 = undefined;
+                        const stem = try std.fmt.bufPrint(&buf, "{s}layers.{d}.mlp.experts.{d}.{s}", .{ r.namespace.prefix(), i, id, part });
+                        const group = try r.exl3Parts(stem, if (j == 2) c.hidden else c.intermediate, if (j == 2) c.intermediate else c.hidden, p);
+                        projects[j][id] = .{ .trellis = group.parts.trellis.bytes, .suh = group.parts.suh.bytes, .svh = group.parts.svh.bytes, .k2 = group.halves };
+                    }
+                }
+                layer.* = try U.layer(&u, a, c.hidden, c.intermediate, .mul1, 0, 0, projects[0], projects[1], projects[2]);
+            }
+            var matrices_iter = matrices.valueIterator();
+            while (matrices_iter.next()) |matrix| {
+                if (matrix.exl3_halves != 0) try dense.reserve(g.backend.stream, weight(matrix.*));
+            }
+            try g.backend.drain();
+            return .{ .a = a, .upload = u, .dense = dense, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
+        }
+
+        pub fn deinit(s: *Self) void {
+            s.storage.free();
+            s.a.free(s.layers);
+            s.experts.unload();
+            s.dense.unload();
+            s.upload.deinit();
+        }
+
+        fn weight(matrix: anytype) C.exl3.Weight {
+            const n: usize = @intCast(matrix.params.n);
+            const k: usize = @intCast(matrix.params.k);
+            const strides = C.exl3.strides(k, n, matrix.exl3_halves, false);
+            return .{ .trellis = matrix.weight.ptr, .suh = matrix.scales.ptr, .svh = matrix.biases.ptr, .k = @intCast(k), .n = @intCast(n), .halves = matrix.exl3_halves, .codebook = .mul1, .stride_k = strides.k, .stride_nb = strides.nb };
+        }
+
+        pub fn project(s: *Self, stream: C.Stream, matrix: anytype, x: anytype, y: anytype) !void {
+            try s.dense.decode(stream, weight(matrix), try x.buffer.at(x.offset), .bf16, x.rows, try y.buffer.at(y.offset), .bf16);
+        }
+
+        pub fn forward(s: *Self, stream: C.Stream, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype) !void {
+            const l = s.layers[layer];
+            const rows = x.rows;
+            const in = try routing.bind(x, rows, l.dims, .bf16);
+            const ids = try routing.bind(picks, rows, s.scratch.slots, .i32);
+            const w = try routing.bind(weights, rows, s.scratch.slots, .bf16);
+            try routing.dispatchRoute(C, s.route, stream, try routing.bind(logits, rows, l.experts, .bf16), ids, w, rows);
+            try s.experts.runSlots(stream, l, in.addr, l.dims, .bf16, ids.addr, rows, s.scratch);
+            try routing.dispatchMix(C, s.mix, stream, .{ .addr = s.scratch.y, .elements = 0 }, w, try routing.bind(shared, rows, l.dims, .bf16), try routing.bind(shared_gate, rows, 1, .bf16), try routing.bind(y, rows, l.dims, .bf16), rows, l.dims);
+        }
+    };
+}
