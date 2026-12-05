@@ -57,6 +57,7 @@ pub const Pipelines = struct {
     route_dspark: ?mtl.Pipeline,
     /// the backbone's gate matvec, route and experts' plan in one launch (moe.zig's decode MoE)
     gate_plan: mtl.Pipeline,
+    gate_plan_256: ?mtl.Pipeline,
     topk512: mtl.Pipeline,
     cand: mtl.Pipeline,
     cand_segs: mtl.Pipeline,
@@ -95,6 +96,8 @@ pub const Pipelines = struct {
         errdefer if (p.route_dspark) |r| r.deinit();
         p.gate_plan = try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan");
         errdefer p.gate_plan.deinit();
+        p.gate_plan_256 = if (c.experts <= 512) try routeAt(a, device, c.experts, c.topk, "tf_dsv41_route_gate_plan_256") else null;
+        errdefer if (p.gate_plan_256) |r| r.deinit();
         p.topk512 = try one(device, sources.dsv41.topk512, "tf_topk512");
         errdefer p.topk512.deinit();
         p.cand = try cand.load(device);
@@ -127,6 +130,7 @@ pub const Pipelines = struct {
         p.route.deinit();
         if (p.route_dspark) |r| r.deinit();
         p.gate_plan.deinit();
+        if (p.gate_plan_256) |r| r.deinit();
         p.topk512.deinit();
         p.cand.deinit();
         p.cand_segs.deinit();
