@@ -36,8 +36,16 @@ pub const Side = struct {
 pub fn run(pass: anytype, st: cuda.Stream, native: anytype, n: usize) !void {
     const s = pass.s;
     const glue = pass.tri.own orelse return error.NativeGlueRequired;
-    try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[0].native.?, s.shared_gate, s.native_part, .bf16);
-    try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[1].native.?, s.shared_up, s.native_part, .bf16);
+    const many = [_]cuda.qmmf.Many{
+        .{ .w = native.shared[0].native.?, .out = s.shared_gate },
+        .{ .w = native.shared[1].native.?, .out = s.shared_up },
+    };
+    if (cuda.qmmf.manyEligible(pass.k.native_lane, n, &many)) {
+        try pass.k.native_lane.matmulMany(st, s.mixed, dims, n, &many, s.native_part);
+    } else {
+        try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[0].native.?, s.shared_gate, s.native_part, .bf16);
+        try pass.k.nativeMatmul(st, s.mixed, dims, n, native.shared[1].native.?, s.shared_up, s.native_part, .bf16);
+    }
     try glue.sharedSwiGLU(st, s.shared_gate, s.shared_up, s.shared_act, n, native.shared_width);
     try down(pass, st, s.shared_act, native, n);
 }
