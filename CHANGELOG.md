@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Speed up host CI with union-filtered shared test binaries, debug builds for fast host tests and runner generators, and unflushed scale-fixture seeding (#6304)
+
 - Refuse malformed MLA scale/weight tensor shapes in kv_b assembly instead of panicking (#6128).
 
 - Fix zig_cache_restat --prune global cache root, parallelize CPU contract and AOT prefill sweeps, and shard slow host test suites (#6402).
