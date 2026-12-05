@@ -140,8 +140,7 @@ KERNEL(256) void fn_gdn_front(global const ushort *P, global const ushort *cs, g
   }
 }
 
-// Recurrence over `rows` tokens: 1 subgroup (16 lanes) per (8 V-rows, V-head), 8 K-cols/lane. Grid: (16, NV).
-// Each subgroup owns independent value rows and keeps their recurrent update order.
+// One subgroup owns TILE independent value channels and preserves their recurrent update order.
 #define GDN_ROWS(NAME, TILE) \
 KERNEL(16) void NAME(global const float *qn, global const float *kn, global const float *v, \
                             global const float *gb, global const float *state_in, global float *state_out, \
