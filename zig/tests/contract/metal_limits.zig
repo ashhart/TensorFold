@@ -377,7 +377,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     } else if (has(d.name, "lane projection")) {
         if (!assemble) return undefined;
         const reg = has(d.name, " reg ");
-        const bits: u8 = if (has(d.name, "q5")) 5 else 6;
+        const bits: u8 = if (has(d.name, "q5")) 5 else if (has(d.name, "q8")) 8 else 6;
         const group: usize = if (reg) 64 else 32;
         const sk: usize = if (has(d.name, "sk8")) 8 else if (has(d.name, "sk4")) 4 else 1;
         const full = try tf.lane_projection.source(a, .{ .n = 2048, .k = 2048, .format = .{ .bits = bits, .group = group }, .sk = sk, .precompute_sums = reg, .reg = reg });
