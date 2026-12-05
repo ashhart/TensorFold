@@ -2,18 +2,7 @@
 const std = @import("std");
 const config = @import("looped_config.zig");
 
-/// Base-model widths the adapter's shapes derive from (Qwen3.8-27B: 5120 wide, 24 query and 4 KV heads of 256).
-pub const Dims = struct {
-    hidden: usize = 5120,
-    intermediate: usize = 17408,
-    q_out: usize = 12288, // 24 heads * 256, doubled by the output gate
-    kv_out: usize = 1024, // 4 heads * 256
-    attn_in: usize = 6144, // o_proj and out_proj input: 24 heads * 256 (value heads * 128 for the linear mixer)
-    qkv_out: usize = 10240, // GatedDeltaNet in_proj_qkv
-    gate_out: usize = 48, // GatedDeltaNet in_proj_a and in_proj_b: one per value head
-    /// Rows of every `pass_delta`, `rem_delta` and `*_pass`/`*_rem` table.
-    pass_rows: usize = 7,
-};
+pub const Dims = @import("looped_dims.zig").Dims;
 
 pub const Error = error{ MissingAdapterTensor, WrongAdapterTensor, UnexpectedAdapterTensor };
 
@@ -33,7 +22,7 @@ fn projections(d: Dims, linear: bool, buf: *[6]Proj) []const Proj {
         .{ .name = "linear_attn.in_proj_qkv", .in = d.hidden, .out = d.qkv_out },
         .{ .name = "linear_attn.in_proj_a", .in = d.hidden, .out = d.gate_out },
         .{ .name = "linear_attn.in_proj_b", .in = d.hidden, .out = d.gate_out },
-        .{ .name = "linear_attn.out_proj", .in = d.attn_in, .out = d.hidden },
+        .{ .name = "linear_attn.out_proj", .in = d.lin_in, .out = d.hidden },
     } else &.{
         .{ .name = "self_attn.q_proj", .in = d.hidden, .out = d.q_out },
         .{ .name = "self_attn.k_proj", .in = d.hidden, .out = d.kv_out },
@@ -111,14 +100,36 @@ pub fn count(a: config.Adapter, d: Dims) !usize {
     return c.n;
 }
 
-/// Check a parsed safetensors header (anything with `get(name)` and `count()`): all F32, exact shapes, nothing extra.
+/// `[a, b]` for a shape, for a refusal message.
+fn shapeText(buf: []u8, shape: []const usize) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    w.writeByte('[') catch {};
+    for (shape, 0..) |d, i| w.print("{s}{d}", .{ if (i == 0) "" else ", ", d }) catch {};
+    w.writeByte(']') catch {};
+    return w.buffered();
+}
+
+/// Check a parsed header (`get`, `count`) against the base's widths; a refusal names the tensor and both shapes.
 pub fn check(a: config.Adapter, d: Dims, header: anytype) Error!void {
     const C = struct {
         h: @TypeOf(header),
         fn visit(self: *@This(), name: []const u8, shape: []const usize) Error!void {
-            const e = self.h.get(name) orelse return error.MissingAdapterTensor;
-            if (!std.mem.eql(u8, @tagName(e.dtype), "f32") or e.rank != shape.len) return error.WrongAdapterTensor;
-            for (shape, 0..) |s, i| if (e.shape[i] != s) return error.WrongAdapterTensor;
+            var want_buf: [64]u8 = undefined;
+            const want = shapeText(&want_buf, shape);
+            const e = self.h.get(name) orelse {
+                config.say("adapter tensor {s} is missing; the base checkpoint needs {s}", .{ name, want });
+                return error.MissingAdapterTensor;
+            };
+            var got_buf: [64]u8 = undefined;
+            const got = shapeText(&got_buf, e.shape[0..e.rank]);
+            if (!std.mem.eql(u8, @tagName(e.dtype), "f32")) {
+                config.say("adapter tensor {s} is {s}; it must be f32, shape {s}", .{ name, @tagName(e.dtype), want });
+                return error.WrongAdapterTensor;
+            }
+            if (e.rank != shape.len or !std.mem.eql(usize, e.shape[0..e.rank], shape)) {
+                config.say("adapter tensor {s} has shape {s}; the base checkpoint needs {s}", .{ name, got, want });
+                return error.WrongAdapterTensor;
+            }
         }
     };
     var c: C = .{ .h = header };
@@ -127,5 +138,8 @@ pub fn check(a: config.Adapter, d: Dims, header: anytype) Error!void {
         else => |e| return e,
     };
     const want = count(a, d) catch unreachable;
-    if (header.count() != want) return error.UnexpectedAdapterTensor;
+    if (header.count() != want) {
+        config.say("the adapter has {d} tensors; it must carry {d}", .{ header.count(), want });
+        return error.UnexpectedAdapterTensor;
+    }
 }
