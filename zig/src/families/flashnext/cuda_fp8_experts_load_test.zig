@@ -241,17 +241,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 0), Fake.live_device);
         }
 
-        test "Flash Next expert loader: FP8 MTP experts: headFp8 reads the head's first gate weight dtype; U8 or absent is false" {
+        test "Flash Next expert loader: FP8 MTP experts: the head format follows its fused tensor or first gate weight dtype" {
             const s = try ta.create(Set);
             defer ta.destroy(s);
             s.init(3);
             var arena = std.heap.ArenaAllocator.init(ta);
             defer arena.deinit();
             const codes: [8]u8 = @splat(0);
-            const cases = [_]struct { entries: []const Entry, fp8: bool }{
-                .{ .entries = &.{.{ .name = "mtp.layers.0.mlp.experts.0.gate_proj.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = &codes }}, .fp8 = false },
-                .{ .entries = &.{.{ .name = "language_model.mtp.layers.0.mlp.experts.0.gate_proj.weight", .dtype = "F8_E4M3", .shape = .{ 2, 4 }, .data = &codes }}, .fp8 = true },
-                .{ .entries = &.{.{ .name = "model.language_model.embed_tokens.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = &codes }}, .fp8 = false },
+            const cases = [_]struct { entries: []const Entry, want: mtp.Routed }{
+                .{ .entries = &.{.{ .name = "mtp.layers.0.mlp.experts.0.gate_proj.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = &codes }}, .want = .nvfp4 },
+                .{ .entries = &.{.{ .name = "language_model.mtp.layers.0.mlp.experts.0.gate_proj.weight", .dtype = "F8_E4M3", .shape = .{ 2, 4 }, .data = &codes }}, .want = .fp8 },
+                .{ .entries = &.{.{ .name = "mtp.layers.0.mlp.experts.gate_up_proj", .dtype = "BF16", .shape = .{ 2, 2 }, .data = &codes }}, .want = .bf16 },
+                .{ .entries = &.{.{ .name = "model.language_model.embed_tokens.weight", .dtype = "U8", .shape = .{ 2, 4 }, .data = &codes }}, .want = .nvfp4 },
             };
             for (cases) |c| {
                 var tmp = std.testing.tmpDir(.{});
@@ -259,7 +260,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try fixture(tmp.dir, c.entries);
                 const path = try tmp.dir.realPathFileAlloc(io, ".", ta);
                 defer ta.free(path);
-                try std.testing.expectEqual(c.fp8, try lanes_bytes.headFp8(ta, io, path));
+                try std.testing.expectEqual(c.want, try lanes_bytes.headFormat(ta, io, path));
             }
             // the set's own layout, under the checkpoint's mtp.layers.0 names
             var tmp = std.testing.tmpDir(.{});
@@ -267,7 +268,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try setFixture(tmp.dir, s, arena.allocator());
             const path = try tmp.dir.realPathFileAlloc(io, ".", ta);
             defer ta.free(path);
-            try std.testing.expect(try lanes_bytes.headFp8(ta, io, path));
+            try std.testing.expectEqual(mtp.Routed.fp8, try lanes_bytes.headFormat(ta, io, path));
         }
 
         test "Flash Next expert loader: FP8 MTP experts: headShared reads the head's rows and forms, and the estimate prices them" {
@@ -315,7 +316,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const shared = try lanes_bytes.headShared(ta, io, path);
                 try std.testing.expectEqual(c.want, shared);
                 // the estimate the reader feeds: the whole shared expert at the form and width the folder holds
-                try std.testing.expectEqual(mtp.headBytes(false, .{ .width = 0 }) + c.cost, mtp.headBytes(false, shared));
+                try std.testing.expectEqual(mtp.headBytes(.nvfp4, .{ .width = 0 }) + c.cost, mtp.headBytes(.nvfp4, shared));
             }
         }
 

@@ -49,7 +49,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             count: usize,
             /// The global id of the rank's first expert (0 at world 1); `count` experts from it are this rank's.
             first: usize = 0,
-            /// .nvfp4 (global scales a projection) or .fp8g (f32 128x128 block scales, cuda_fp8_experts_load.zig).
+            /// NVFP4 with projection scales, FP8 with block scales, or unscaled BF16.
             format: cuda.experts.Format = .nvfp4,
 
             pub fn free(self: *Owned) void {
@@ -61,7 +61,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn view(self: *const Owned) cuda.experts.Layer {
-                return .{ .format = self.format, .up = self.up.ptr, .down = self.down.ptr, .up_scale = self.up_scale.ptr, .down_scale = self.down_scale.ptr, .width = self.width, .dims = self.dims, .experts = self.count };
+                return .{ .format = self.format, .up = self.up.ptr, .down = self.down.ptr, .up_scale = self.up_scale.ptr, .down_scale = self.down_scale.ptr, .width = self.width, .dims = self.dims, .experts = self.count, .swiglu = self.format == .bf16 };
             }
         };
 
@@ -77,6 +77,49 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             errdefer linear.deinit(a);
             if (!std.math.isFinite(linear.global) or linear.global <= 0) return error.UnsupportedQuantization;
             return linear;
+        }
+
+        /// Fused BF16 gate/up and down matrices, split at whole expert boundaries.
+        pub fn loadBf16(d: *const cuda.Driver, stream: cuda.Stream, store: *wt.Store, prefix: []const u8, world: usize, rank: usize) !Owned {
+            const Pack = cuda.experts.Bf16Experts;
+            const own = try Experts.init(wt.experts_n, world, rank);
+            defer store.release();
+            var name: [256]u8 = undefined;
+            const gu = try store.get(try std.fmt.bufPrint(&name, "{s}.experts.gate_up_proj", .{prefix}));
+            const dw = try store.get(try std.fmt.bufPrint(&name, "{s}.experts.down_proj", .{prefix}));
+            if (!gu.is(.bf16, &.{ wt.experts_n, 2 * wt.moe_w, wt.dims }) or
+                !dw.is(.bf16, &.{ wt.experts_n, wt.dims, wt.moe_w })) return error.UnexpectedTensor;
+            const up_bytes = Pack.bytes(1, 2 * wt.moe_w, wt.dims);
+            const down_bytes = Pack.bytes(1, wt.dims, wt.moe_w);
+
+            var up = try cuda.DeviceBuffer.alloc(d, own.count * up_bytes);
+            errdefer up.free();
+            var down = try cuda.DeviceBuffer.alloc(d, own.count * down_bytes);
+            errdefer down.free();
+            const batch = @min(16, own.count);
+            var stage = try cuda.DeviceBuffer.alloc(d, batch * @max(up_bytes, down_bytes));
+            defer stage.free();
+            var packer = try Pack.load(d, 1);
+            defer packer.unload();
+            errdefer cuda.completion.drain(d, stream, "BF16 expert repack did not drain");
+            const matrices = .{
+                .{ gu.bytes, up.ptr, up_bytes, 2 * wt.moe_w, wt.dims },
+                .{ dw.bytes, down.ptr, down_bytes, wt.dims, wt.moe_w },
+            };
+            inline for (matrices) |m| {
+                const source, const destination, const bytes, const n, const k = m;
+                var from: usize = 0;
+                while (from < own.count) {
+                    const count = @min(batch, own.count - from);
+                    const start = (own.first + from) * bytes;
+                    try stage.upload(0, source[start..][0 .. count * bytes]);
+                    try packer.pack(stream, stage.ptr, .{ .stride = n * k, .ld = k, .in_out = false }, destination + from * bytes, count, n, k);
+                    try stream.synchronize();
+                    from += count;
+                }
+            }
+            const empty: cuda.DeviceBuffer = .{ .d = d, .ptr = 0, .len = 0 };
+            return .{ .up = up, .down = down, .up_scale = empty, .down_scale = empty, .width = wt.moe_w, .dims = wt.dims, .count = own.count, .first = own.first, .format = .bf16 };
         }
 
         /// Pack one expert at a time with BF16 activations (W4A16); input_scale is validated as metadata.
