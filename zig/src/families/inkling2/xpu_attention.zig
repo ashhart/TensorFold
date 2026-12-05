@@ -188,7 +188,7 @@ pub const Rows = struct {
     n_tiles: u32,
     last_pos: u32, // the call's latest row position (a global layer's chunks run to it)
     streams: u32, // segments in `segs`, stated by every caller: only one stream's rows take the prompt kernel
-    row0: u32, // the first segment's row0, stated by every caller: a prompt's partials and its merge start at row 0
+    row0: u32, // the first segment's row0, stated by every caller; a prompt is taken only from row 0
 };
 
 /// The chunk partials: `stride` chunks a (row, head), in a buffer of `entries` of them (rows x heads x stride at most).
