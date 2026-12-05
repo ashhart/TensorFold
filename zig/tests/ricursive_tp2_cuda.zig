@@ -57,6 +57,8 @@ pub fn main(init: std.process.Init) !u8 {
     const context = if (std.c.getenv("TF_RICURSIVE_CONTEXT")) |v| try std.fmt.parseInt(usize, std.mem.span(v), 10) else 4096;
     if (std.mem.eql(u8, mode, "fault") and args.len < 5) return error.BadSetting;
     if (std.mem.eql(u8, mode, "fault")) return fault(init, a, &ctx, args[1], args[3], args[4], context, pl);
+    // every communicator is made behind the rank key proof (TF_RANK_SECRET_FILE); fault mode proves it in native.open
+    try cuda.tp_watch.start(io, pl.rank, pl.world);
     if (is_hello) return hello(init, a, &ctx, &driver, args[1], .{ .context = context, .truncated = truncated, .place = pl });
     const m = try rc.Model.load(init.gpa, init.io, &ctx, &driver, args[1], .{ .context = context, .slots = if (std.c.getenv("TF_RICURSIVE_SLOTS")) |v| try std.fmt.parseInt(usize, std.mem.span(v), 10) else 1, .truncated = truncated, .place = pl, .full_prompt = !off("TF_RICURSIVE_FULL_PROMPT"), .roce = env("TF_RICURSIVE_ROCE"), .graphs = env("TF_RICURSIVE_GRAPHS"), .drafter = if (std.c.getenv("TF_RICURSIVE_DRAFTER")) |v| std.mem.span(v) else null });
     defer m.deinit();
