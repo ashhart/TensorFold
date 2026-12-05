@@ -6,6 +6,8 @@ pub fn steps(b: *std.Build) void {
     if (b.graph.host.result.os.tag == .macos) metal.linkSystemLibrary("objc", .{});
     const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling" } }));
     b.step("test-metal-residency-host", "Unique residency allocations, limits, flags and lifetimes without devices").dependOn(&run.step);
+    const automatic_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/native/automatic_lanes.zig"), .target = b.graph.host });
+    b.step("test-automatic-lanes-host", "Family ceilings clamp automatic lane requests without hiding explicit refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = automatic_lanes })).step);
     const timeline_module = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal4_timeline.zig"), .target = b.graph.host, .link_libc = true });
     const timeline = b.addRunArtifact(b.addTest(.{ .root_module = timeline_module, .filters = &.{ "timeline stage records:", "timeline rounds:", "timeline init:", "timeline kernels:", "timeline labels:" } }));
     b.step("test-metal-timeline-host", "Metal 4 timeline allocation failure boundaries without a device").dependOn(&timeline.step);
@@ -13,6 +15,10 @@ pub fn steps(b: *std.Build) void {
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
     // the prompt cache's budget over the same residency limits, so its no-footprint branch runs off macOS too
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const admission = b.step("test-native-metal-admission-host", "Spark retained buffers and Inkling default contexts without devices");
+    const admission_module = b.createModule(.{ .root_source_file = b.path("zig/src/native_admission_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "engine_api", .module = api }, .{ .name = "automatic_lanes", .module = automatic_lanes } } });
+    b.top_level_steps.get("test-automatic-lanes-host").?.step.dependOn(admission);
+    admission.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission_module, .filters = &.{ "Metal capabilities:", "Inkling native" } })).step);
     const fit = b.createModule(.{ .root_source_file = b.path("zig/src/native/cache_fit.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "engine_api", .module = api } } });
     b.step("test-cache-fit-host", "Prompt-cache budgets, load ceilings and host memory counts without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fit })).step);
     b.step("test-cache-maximum-host", "Automatic cache maximum with and without OS readings").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fit, .filters = &.{"cache maximum:"} })).step);
@@ -30,25 +36,30 @@ pub fn steps(b: *std.Build) void {
 }
 
 pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module) void {
-    const api = engine.import_table.get("engine_api") orelse b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    compileTarget(b, b.graph.host, metal, engine, lanes);
+}
+
+pub fn compileTarget(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module) void {
+    const api = engine.import_table.get("engine_api") orelse b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     // the engine's own engine_api: a file belongs to one module, and native/inkling2.zig reads it there
-    const host = b.createModule(.{ .root_source_file = b.path("zig/src/native/metal.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api } } });
+    const host = b.createModule(.{ .root_source_file = b.path("zig/src/native/metal.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api } } });
+    host.addImport("automatic_lanes", engine.import_table.get("automatic_lanes") orelse @panic("the engine has no automatic_lanes import"));
     const bytes = b.createModule(.{ .root_source_file = b.addWriteFiles().add("residency-drama-empty.zig", "pub const bytes: []const u8 = &.{};\n") });
-    const tokenizer = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = b.graph.host, .link_libc = true });
-    const rounds = b.createModule(.{ .root_source_file = b.path("zig/src/core/frame_rounds.zig"), .target = b.graph.host });
+    const tokenizer = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .link_libc = true });
+    const rounds = b.createModule(.{ .root_source_file = b.path("zig/src/core/frame_rounds.zig"), .target = target });
     const shim = b.addWriteFiles().add("residency-drama-core.zig", "pub const safetensors = @import(\"tensorfold\").safetensors;\npub const kv_pool = @import(\"tensorfold\").kv_pool;\npub const kv_prompts = @import(\"tensorfold\").kv_prompts;\npub const tokenizer = @import(\"tokenizer\");\npub const frame_rounds = @import(\"frame_rounds\");\npub const torch_pth = @import(\"tensorfold\").torch_pth;\npub const wav = @import(\"tensorfold\").wav;\npub const digest_cache = @import(\"tensorfold\").digest_cache;\npub const checkpoint_identity = @import(\"tensorfold\").checkpoint_identity;\n");
-    const core = b.createModule(.{ .root_source_file = shim, .target = b.graph.host, .imports = &.{ .{ .name = "tensorfold", .module = engine }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "frame_rounds", .module = rounds } } });
-    const drama = b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/drama3_metal.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core", .module = core }, .{ .name = "drama3_metallib", .module = bytes } } });
+    const core = b.createModule(.{ .root_source_file = shim, .target = target, .imports = &.{ .{ .name = "tensorfold", .module = engine }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "frame_rounds", .module = rounds } } });
+    const drama = b.createModule(.{ .root_source_file = b.path("zig/src/families/drama3/drama3_metal.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core", .module = core }, .{ .name = "drama3_metallib", .module = bytes } } });
     host.addImport("core", core);
     host.addImport("tokenizer", tokenizer);
     host.addImport("drama3", drama);
     // native/metal_slide.zig imports living: the engine module's own (a file belongs to one module)
     host.addImport("living", engine.import_table.get("living") orelse @panic("the engine has no living import"));
-    @import("qwen4.zig").metalNative(b, b.graph.host, host);
-    host.addImport("kimi_k3", @import("metal_targets.zig").kimiModule(b, b.graph.host, .Debug, metal, engine, lanes));
+    @import("qwen4.zig").metalNative(b, target, host);
+    host.addImport("kimi_k3", @import("metal_targets.zig").kimiModule(b, target, .Debug, metal, engine, lanes));
     host.addImport("kimi_metallib", bytes);
-    b.step("test-metal-formats-host", "Actual Metal format offers with inert images and no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{"Metal capabilities:"} })).step);
-    const root = b.createModule(.{ .root_source_file = b.path("zig/residency_native_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "host", .module = host }} });
+    if (target.result.os.tag == b.graph.host.result.os.tag) b.step("test-metal-formats-host", "Actual Metal format offers with inert images and no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{ "Metal capabilities:", "Inkling native" } })).step);
+    const root = b.createModule(.{ .root_source_file = b.path("zig/residency_native_compile.zig"), .target = target, .link_libc = true, .imports = &.{.{ .name = "host", .module = host }} });
     const object = b.addObject(.{ .name = "metal-residency-native", .root_module = root });
     _ = object.getEmittedBin();
     b.step("compile-metal-residency-host", "Compile all native Metal open routes without shaders or execution").dependOn(&object.step);

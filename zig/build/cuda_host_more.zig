@@ -100,6 +100,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     for (server_tests.import_table.keys(), server_tests.import_table.values()) |name, module| caps.addImport(name, module);
     for ([_]*std.Build.Module{ memory_cli, cuda, caps, b.createModule(.{ .root_source_file = b.path("zig/src/core/tfq3_format.zig"), .target = host }) }) |m| signs.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"TFQ3 row signs:"} })).step);
     b.step("test-info-config", "Info shares the checkpoint config reader and diagnostics").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"issue 934:"} })).step);
+    b.step("test-info-start-host", "Info prices omitted and automatic parallel exactly as serve requests them").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "info --context", "info prices a Qwen3.8-27B" } })).step);
     const cli_run = b.addRunArtifact(b.addTest(.{ .root_module = cli }));
     b.step("test-cli-host", "Checkpoint CLI parsing and CUDA start dispatch without devices").dependOn(&cli_run.step);
     step.dependOn(&cli_run.step);
