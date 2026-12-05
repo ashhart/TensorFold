@@ -25,6 +25,8 @@ pub const Stats = struct {
     dropped: u64 = 0,
     /// chains whose accepted count a test swapped (`skew_every`)
     skewed: u64 = 0,
+    /// chains a test dropped by a misread bonus (`bonus_every`) or a drain once begun (`drain_every`)
+    forced: u64 = 0,
     /// multi-slot chains queued (2+ slots in one behind-the-verify chain)
     multi: u64 = 0,
 };
@@ -76,6 +78,10 @@ pub const Early = struct {
     stats: Stats = .{},
     /// tests: every this many chains (0: none) the GPU swaps slot 0's acc 0 and 1, so the chain is dropped
     skew_every: u32 = 0,
+    /// tests: every this many chains (0: none) slot 0's bonus reads as another token, its accepted count kept
+    bonus_every: u32 = 0,
+    /// tests: every this many chains (0: none) a begun chain is drained before its collect, as target work would
+    drain_every: u32 = 0,
 
     const tokens_at = 0;
     const picks_at = 4 * R;
@@ -310,6 +316,10 @@ pub const Early = struct {
         e.chain = null;
         var got: [R]Got = undefined;
         try e.wait(ch, got[0..ch.n_slots]);
+        if (e.bonus_every > 0 and e.stats.queued % e.bonus_every == 0) {
+            got[0].bonus +%= 1;
+            e.stats.forced += 1;
+        }
         var all_ok = true;
         for (ch.slots[0..ch.n_slots], got[0..ch.n_slots]) |cs, g| {
             if (g.acc + 1 != cs.deferred.? or g.bonus != cs.ask.?.anchor) {
@@ -339,6 +349,14 @@ pub const Early = struct {
         var caller_asks: [R]dspark.Ask = undefined;
         for (0..ch.n_slots) |k| caller_asks[k] = ch.slots[ch.ask_order[k]].ask.?;
         try e.x.propose(caller_asks[0..ch.n_slots], out);
+    }
+
+    /// Tests (`drain_every`): a begun chain drained before its collect, as the target's work would drain it.
+    pub fn testDrain(e: *Early) !void {
+        const ch = e.chain orelse return;
+        if (e.drain_every == 0 or !ch.begun or e.stats.queued % e.drain_every != 0) return;
+        e.stats.forced += 1;
+        try e.drain();
     }
 
     /// The queued chain finished and settled: deferred ingests kept or redone, other ring rows put back.
