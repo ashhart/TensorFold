@@ -137,6 +137,8 @@ pub const stage2_shaders_src =
 
 /// Stage 3's images: the ORACLE_QWEN35 rope variant, the causal multi-row SDPA decode arm, the output gate.
 pub const stage3_variants = [_]ShaderVariant{
+    .{ .name = "sdpa_global_bf16", .src = "zig/kernels/vulkan/sdpa_decode_native.comp", .defines = &.{"-DGLOBAL_SCORES"} },
+    .{ .name = "sdpa_global_f32", .src = "zig/kernels/vulkan/sdpa_decode_native.comp", .defines = &.{ "-DGLOBAL_SCORES", "-DF32_Q", "-DF32_OUT" } },
     .{ .name = "rope_bf16", .src = "zig/kernels/vulkan/fast_rope.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35" } },
     .{ .name = "sdpa_rows_bf16", .src = "zig/kernels/vulkan/sdpa_decode_native.comp", .defines = &.{ "-DBF16_IO", "-DSDPA_DIM=256", "-DSDPA_ROWS" } },
     .{ .name = "gate_bf16", .src = "zig/kernels/vulkan/attention_gate.comp", .defines = &.{} },
@@ -147,6 +149,8 @@ pub const stage3_variants = [_]ShaderVariant{
 };
 
 pub const stage3_shaders_src =
+    \\pub const sdpa_global_bf16 align(4) = @embedFile("sdpa_global_bf16.spv").*;
+    \\pub const sdpa_global_f32 align(4) = @embedFile("sdpa_global_f32.spv").*;
     \\pub const rope_bf16 align(4) = @embedFile("rope_bf16.spv").*;
     \\pub const sdpa_rows_bf16 align(4) = @embedFile("sdpa_rows_bf16.spv").*;
     \\pub const gate_bf16 align(4) = @embedFile("gate_bf16.spv").*;

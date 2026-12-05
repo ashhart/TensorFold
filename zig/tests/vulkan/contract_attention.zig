@@ -1,4 +1,4 @@
-// Host-only rope/SDPA contract vs f64; fixture caps at 8 keys; shader SDPA uses 256 lanes and 7168-key limit.
+// Host-only rope/SDPA contract vs f64; fixture caps at 8 keys; shader SDPA uses 256 lanes and an 8192-key ceiling.
 const std = @import("std");
 const contract = @import("contract");
 const c = contract.spec;
@@ -13,7 +13,7 @@ pub const tree_levels: u64 = 8; // log2(lanes) binary-tree levels
 pub const dot_terms: u64 = fx.head_dim; // 256 ascending-d score FMAs
 pub const key_tile: u64 = 16; // 16-key output tiles / load batches
 pub const key_stride: u64 = 1024; // threads striding the score scan
-pub const max_visible_keys: u64 = 7168; // kStreamKeys: the shared-memory stream
+pub const max_visible_keys: u64 = 8192; // kStreamKeys: the shared-memory stream
 
 // For n keys, denominator depth is ceil(n/256)+8: 256 lanes, 8 tree levels, and 36 at n=7168.
 pub fn softmaxDepth(n: u64) u64 {
@@ -88,9 +88,13 @@ pub const served_cases = [_]SdpaCase{
     .{ .name = "decode n=1025 stride+1", .rows = 1, .prefix = 1024 },
     .{ .name = "decode n=7167 stream-1", .rows = 1, .prefix = 7166 },
     .{ .name = "decode n=7168 stream", .rows = 1, .prefix = 7167 },
+    .{ .name = "decode n=7169 global", .rows = 1, .prefix = 7168 },
+    .{ .name = "decode n=8192 global", .rows = 1, .prefix = 8191 },
     .{ .name = "prefill rows64 n1..64", .rows = 64, .prefix = 0 },
     .{ .name = "prefill rows17 across 1024", .rows = 17, .prefix = 1007 },
     .{ .name = "prefill rows64 to 7168", .rows = 64, .prefix = 7104 },
+    .{ .name = "prefill rows64 across shared ceiling", .rows = 64, .prefix = 7105 },
+    .{ .name = "prefill rows64 to 8192", .rows = 64, .prefix = 8128 },
 };
 
 // Attend f64 dots/max/softmax/output for n=prefix+r+1 in (kv_head,capacity,head_dim); matches fx.Attend.init order.
@@ -108,7 +112,7 @@ pub fn attendRef(
     const row_elems: usize = @intCast(fx.heads * fx.head_dim);
     const cap: usize = @intCast(capacity);
     const kh_span: usize = @intCast(fx.heads / fx.kv_heads); // repeats: 8/2
-    // Per-(row, head) score scratch; capacity <= 7168 (attendPlan's bound).
+    // Per-(row, head) score scratch; capacity <= 8192 (attendPlan's bound).
     const scores = try a.alloc(f64, cap);
     defer a.free(scores);
     for (0..@intCast(case.rows)) |r| {
@@ -297,6 +301,7 @@ test "softmax depth is the shader's chain plus tree, never the plain key sum" {
     try testing.expectEqual(@as(u64, 12), softmaxDepth(1024));
     try testing.expectEqual(@as(u64, 13), softmaxDepth(1025));
     try testing.expectEqual(@as(u64, 36), softmaxDepth(7168));
+    try testing.expectEqual(@as(u64, 40), softmaxDepth(8192));
     // The point of the derivation: 36, not 7168.
     try testing.expect(softmaxDepth(max_visible_keys) < max_visible_keys / 100);
 }
@@ -350,7 +355,7 @@ test "served cases stay inside the engine's shapes and hit every reduction edge"
         try testing.expect(visibleKeys(case, 0) >= 1);
     }
     // The named edges all appear as some decode case's single-row count.
-    const decode_edges = [_]u64{ 1, 16, 17, 256, 257, 1024, 1025, 7168 };
+    const decode_edges = [_]u64{ 1, 16, 17, 256, 257, 1024, 1025, 7168, 7169, 8192 };
     for (decode_edges) |n| {
         var found = false;
         for (served_cases) |case| {
@@ -359,7 +364,7 @@ test "served cases stay inside the engine's shapes and hit every reduction edge"
         try testing.expect(found); // every claimed edge is actually served
     }
     // Multi-row prefill crosses the 1024 stride and fills 7168.
-    try testing.expect(served_cases[11].prefix < key_stride and capacityOf(served_cases[11]) >= key_stride);
+    try testing.expect(served_cases[13].prefix < key_stride and capacityOf(served_cases[13]) >= key_stride);
     try testing.expectEqual(max_visible_keys, capacityOf(served_cases[served_cases.len - 1]));
 }
 

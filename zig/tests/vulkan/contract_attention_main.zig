@@ -98,6 +98,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
     });
     defer ops.deinit();
     var attn = try vk.Attention.init(&dev, .{
+        .long_scores = .{ .bf16 = &shaders.sdpa_global_bf16, .f32 = &shaders.sdpa_global_f32 },
         .rope_bf16 = &shaders.rope_bf16,
         .sdpa_rows_bf16 = &shaders.sdpa_rows_bf16,
         .gate_bf16 = &shaders.gate_bf16,
@@ -337,6 +338,11 @@ fn ropeGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
 fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, composed: *ComposedSdpa, case: ca.SdpaCase, seed: u64, timeout: u64) !bool {
     const row_elems: u64 = fx.heads * fx.head_dim;
     const f = try ca.Sdpa.init(a, case, seed);
+    const score_words = try vk.attention.score_storage.words(case.rows, case.prefix + case.rows);
+    var score_buffer = try vk.Buffer.init(dev, .device, score_words * 4);
+    defer score_buffer.deinit();
+    const scores = try vk.tensor.View.init(&score_buffer, .f32, 0, score_words);
+    const selected_scores: ?vk.tensor.View = if (case.prefix + case.rows > vk.attention.shared_visible_keys) scores else null;
     defer f.deinit();
     var q = try upload16(dev, cmds, staging, f.q_bits, timeout);
     defer q.deinit();
@@ -362,7 +368,7 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
     const bits = full_bits[0..out_len];
     for (0..repeats) |rep| {
         try vk.orExit(vk.upload(cmds, out, 0, staging, std.mem.sliceAsBytes(out_shell), timeout));
-        try vk.orExit(attn.attend(cmds, y_view, q_view, keys_view, values_view, case.prefix, case.rows, f.capacity, timeout));
+        try vk.orExit(attn.attendWithScores(cmds, y_view, q_view, keys_view, values_view, selected_scores, case.prefix, case.rows, f.capacity, timeout));
         try fetch(cmds, staging, out, std.mem.sliceAsBytes(full_bits), timeout);
         for (full_bits[out_len..]) |g_elem| {
             if (g_elem != fx.poison16) {
@@ -389,6 +395,9 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
         std.debug.print("FAIL sdpa case=\"{s}\": composed baseline {s} at element {d} (got=0x{x:0>4} base=0x{x:0>4})\n", .{ case.name, @errorName(e), at, bits[at], composed_bits[at] });
         return false;
     };
+    try vk.orExit(attn.attendWithScores(cmds, y_view, q_view, keys_view, values_view, scores, case.prefix, case.rows, f.capacity, timeout));
+    try fetch(cmds, staging, out, std.mem.sliceAsBytes(composed_bits), timeout);
+    if (std.mem.indexOfDiff(u16, bits, composed_bits) != null) return error.BaselineMismatch;
     if (!try plantRefuse(f, bits, case.name, "sdpa")) return false;
     if (!try unchanged(a, cmds, staging, f.q_bits, q, timeout) or
         !try unchanged(a, cmds, staging, f.k_bits, keys, timeout) or
@@ -411,7 +420,7 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
         for (0..@intCast(case.rows)) |r| {
             const q_row = try q_view.slice(@intCast(r * row_elems), @intCast(row_elems));
             try vk.orExit(vk.upload(cmds, one, 0, staging, std.mem.sliceAsBytes(one_shell), timeout));
-            try vk.orExit(attn.attend(cmds, one_view, q_row, keys_view, values_view, case.prefix + @as(u64, r), 1, f.capacity, timeout));
+            try vk.orExit(attn.attendWithScores(cmds, one_view, q_row, keys_view, values_view, if (case.prefix + r + 1 > vk.attention.shared_visible_keys) scores else null, case.prefix + @as(u64, r), 1, f.capacity, timeout));
             try fetch(cmds, staging, one, std.mem.sliceAsBytes(one_bits), timeout);
             if (std.mem.indexOfDiff(u16, one_bits, bits[@intCast(r * row_elems)..][0..one_len])) |at| {
                 std.debug.print("FAIL sdpa case=\"{s}\": row {d} decoded alone differs at element {d}\n", .{ case.name, r, at });
@@ -431,6 +440,11 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
 fn sdpaF32Gate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, composed: *ComposedSdpa, case: ca.SdpaCase, seed: u64, timeout: u64) !bool {
     const row_elems: u64 = fx.heads * fx.head_dim;
     const f = try ca.Sdpa.init(a, case, seed);
+    const score_words = try vk.attention.score_storage.words(case.rows, case.prefix + case.rows);
+    var score_buffer = try vk.Buffer.init(dev, .device, score_words * 4);
+    defer score_buffer.deinit();
+    const scores = try vk.tensor.View.init(&score_buffer, .f32, 0, score_words);
+    const selected_scores: ?vk.tensor.View = if (case.prefix + case.rows > vk.attention.shared_visible_keys) scores else null;
     defer f.deinit();
     const q32 = try a.alloc(u32, f.q_bits.len);
     defer a.free(q32);
@@ -458,7 +472,7 @@ fn sdpaF32Gate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds
     const bits = full_bits[0..out_len];
     for (0..repeats) |rep| {
         try vk.orExit(vk.upload(cmds, out, 0, staging, std.mem.sliceAsBytes(out_shell), timeout));
-        try vk.orExit(attn.attend(cmds, y_view, q_view, keys_view, values_view, case.prefix, case.rows, f.capacity, timeout));
+        try vk.orExit(attn.attendWithScores(cmds, y_view, q_view, keys_view, values_view, selected_scores, case.prefix, case.rows, f.capacity, timeout));
         try fetch(cmds, staging, out, std.mem.sliceAsBytes(full_bits), timeout);
         for (full_bits[out_len..]) |g_elem| {
             if (g_elem != poison32) {
@@ -485,6 +499,9 @@ fn sdpaF32Gate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds
         std.debug.print("FAIL sdpa_f32q case=\"{s}\": composed baseline {s} at element {d} (got=0x{x:0>8} base=0x{x:0>8})\n", .{ case.name, @errorName(e), at, bits[at], composed_bits[at] });
         return false;
     };
+    try vk.orExit(attn.attendWithScores(cmds, y_view, q_view, keys_view, values_view, scores, case.prefix, case.rows, f.capacity, timeout));
+    try fetch(cmds, staging, out, std.mem.sliceAsBytes(composed_bits), timeout);
+    if (std.mem.indexOfDiff(u32, bits, composed_bits) != null) return error.BaselineMismatch;
     if (!try plantRefuseF32(f, bits, case.name)) return false;
     if (!try unchanged32(a, cmds, staging, q32, q, timeout) or
         !try unchanged(a, cmds, staging, f.k_bits, keys, timeout) or
@@ -506,7 +523,7 @@ fn sdpaF32Gate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds
         for (0..@intCast(case.rows)) |r| {
             const q_row = try q_view.slice(@intCast(r * row_elems), @intCast(row_elems));
             try vk.orExit(vk.upload(cmds, one, 0, staging, std.mem.sliceAsBytes(one_shell), timeout));
-            try vk.orExit(attn.attend(cmds, one_view, q_row, keys_view, values_view, case.prefix + @as(u64, r), 1, f.capacity, timeout));
+            try vk.orExit(attn.attendWithScores(cmds, one_view, q_row, keys_view, values_view, if (case.prefix + r + 1 > vk.attention.shared_visible_keys) scores else null, case.prefix + @as(u64, r), 1, f.capacity, timeout));
             try fetch(cmds, staging, one, std.mem.sliceAsBytes(one_bits), timeout);
             if (std.mem.indexOfDiff(u32, one_bits, bits[@intCast(r * row_elems)..][0..one_len])) |at| {
                 std.debug.print("FAIL sdpa_f32q case=\"{s}\": row {d} decoded alone differs at element {d}\n", .{ case.name, r, at });

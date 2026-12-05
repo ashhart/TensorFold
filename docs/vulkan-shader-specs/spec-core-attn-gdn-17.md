@@ -209,6 +209,9 @@
       - Passthrough tail: copy `in[in_base + d]` -> `out[out_base + d]` bit-exact when BF16->BF16 or F32->F32, and RNE `f32_to_bf16` when F32->BF16 (`rope_f32_kcache`).
 
 ### 3.3 `sdpa_decode_native.comp`
+- `GLOBAL_SCORES` variants extend admission to 8192 using an explicit coherent F32 workspace at binding 4.
+- Workspace regions are disjoint `(row * 8 + head) * total_keys` spans; both write/read transitions fence buffer memory.
+- Shared variants retain the 7168-key cap; both variants keep main's unnormalized exponentials, 16-key partials and final division.
 - **Variants**:
   - `sdpa_rows_bf16`: `-DBF16_IO -DSDPA_DIM=256 -DSDPA_ROWS` (Q/K/V/Out all BF16)
   - `sdpa_rows_f32q`: `-DBF16_IO -DF32_Q -DF32_OUT -DSDPA_DIM=256 -DSDPA_ROWS` (Q/Out F32, K/V cache BF16)

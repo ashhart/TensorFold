@@ -21,6 +21,10 @@ pub const staging_bytes: u64 = 8 << 20;
 // The 16 MiB scratch arena holds persistent windows (~2.6 MB) and worst-layer prefill transients (~11.1 MB at 64 rows).
 pub const arena_bytes: u64 = 16 << 20;
 
+pub fn arenaBytes(capacity: u64) u64 {
+    return if (capacity > vk.attention.shared_visible_keys) 32 << 20 else arena_bytes;
+}
+
 // Step errors include dispatch.Error; Timeout exits 124 and InFlight exits 1 inside `vk.orExit`, before teardown.
 pub const Error = vk.dispatch.Error ||
     error{ ContextTooLong, NonFinite, UnsupportedPrompt, Poisoned, WrongVendor };
@@ -85,7 +89,7 @@ pub const Engine = struct {
     base_mark: u64,
     poisoned: bool,
 
-    // Pinned-model admission runs inside the weights load before GPU work; SDPA arm limit is 7168; probe uses 256.
+    // Pinned-model admission runs inside the weights load before GPU work; SDPA arm limit is 8192; probe uses 256.
     pub fn init(
         gpa: Allocator,
         io: std.Io,
@@ -144,7 +148,7 @@ pub const Engine = struct {
         e.greedy = try vk.Greedy.init(e.dev, bundle.greedy, pinned.vocab);
         errdefer e.greedy.deinit();
 
-        e.arena = try vk.arena.Arena.init(e.dev, arena_bytes);
+        e.arena = try vk.arena.Arena.init(e.dev, arenaBytes(cap));
         errdefer e.arena.deinit();
         // h/r/x hold f32 bytes at their widest; per-layer views re-kind the same span (see ringView).
         const rows: u64 = max_prefill_rows;
@@ -386,8 +390,11 @@ test "the plan admits whole requests up to the capacity ceiling and refuses one 
     try testing.expectError(error.ContextTooLong, planFor(cap, 0, 7168, 2)); // one past with a decode
     try planFor(cap, 0, 7105, 64); // the frozen long case ends at exactly 7168 writes
     try testing.expectError(error.ContextTooLong, planFor(cap, 0, 7106, 64));
-    try testing.expectError(error.ContextTooLong, planFor(cap + 1, 0, 1, 1));
+    try testing.expectError(error.ContextTooLong, planFor(state.max_capacity + 1, 0, 1, 1));
     try planFor(cap, 0, 7167, 2); // 7167 + 2 - 1 = 7168: exact fit
+    try planFor(8192, 0, 8110, 16);
+    try planFor(8192, 0, 8192, 1);
+    try testing.expectError(error.ContextTooLong, planFor(8192, 0, 8192, 2));
 }
 
 test "the wide store policy covers exactly layers 0-3 of the 24-layer model" {
@@ -408,6 +415,10 @@ test "the arena holds the persistent windows plus the worst transient layer" {
     // the MLP in f32: gate + up + act
     const mlp = 12 * pinned.intermediate * rows;
     const worst = @max(linear, @max(full, mlp));
+    const stream = 4 * 8 * rows * state.max_capacity;
+    try testing.expectEqual(@as(u64, 16 << 20), arenaBytes(7168));
+    try testing.expectEqual(@as(u64, 32 << 20), arenaBytes(7169));
+    try testing.expect(arenaBytes(8192) >= persistentBytes() + @max(linear, @max(full + stream, mlp)) + (1 << 20));
     try testing.expect(worst > 0);
     try testing.expectEqual(fwd.actKind(0), vk.tensor.Kind.f32); // the wide layers the buffers size for
     try testing.expectEqual(fwd.actKind(fwd.wide_layers), vk.tensor.Kind.bf16); // the first narrow layer
