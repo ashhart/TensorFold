@@ -161,6 +161,40 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
         _ = mtp_object.getEmittedBin();
         b.step("check-qwen27-sensenova-mtp-host", "Compile the real SenseNova MTP transformer as a Darwin object without linking or shaders").dependOn(&mtp_object.step);
     }
+    const tfq3_check_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/tfq3_check.zig"), .target = b.graph.host }) }));
+    const tfq3_plan_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/tfq3_plan_test.zig"), .target = b.graph.host }) }));
+    const tfq3_dense_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/tfq3_dense_host.zig"), .target = b.graph.host }) }));
+    test_step.dependOn(&tfq3_check_run.step);
+    test_step.dependOn(&tfq3_plan_run.step);
+    test_step.dependOn(&tfq3_dense_run.step);
+    const tfq3_host = b.step("test-qwen27-tfq3-host", "Qwen27 TFQ3 binary checks, decode plans and sign rows without a GPU");
+    tfq3_host.dependOn(&tfq3_check_run.step);
+    tfq3_host.dependOn(&tfq3_plan_run.step);
+    tfq3_host.dependOn(&tfq3_dense_run.step);
+    const tfq3_store_run = b.addRunArtifact(b.addTest(.{ .root_module = quant, .filters = &.{"qwen27 tfq3 store:"} }));
+    test_step.dependOn(&tfq3_store_run.step);
+    tfq3_host.dependOn(&tfq3_store_run.step);
+    const reserve_ids = b.addWriteFiles();
+    _ = reserve_ids.addCopyFile(b.path("zig/src/families/nemotron/draft_ids.txt"), "draft_ids.txt");
+    const reserve_drafts = b.createModule(.{ .root_source_file = reserve_ids.add("draft_ids.zig", "pub const text = @embedFile(\"draft_ids.txt\");\n") });
+    const reserve_mods = @import("metal_targets.zig").metalEngineModules(b, b.graph.host, .Debug, reserve_drafts);
+    const tied_reserve = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_reserve.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = reserve_mods.metal }, .{ .name = "tensorfold", .module = reserve_mods.engine } } });
+    const tied_reservation = b.step("test-qwen27-tied-reserve-host", "Tied-head BF16 and affine repack charges without a GPU");
+    const tied_reserve_run = b.addRunArtifact(b.addTest(.{ .root_module = tied_reserve, .filters = &.{"qwen27 startup: tied-head"} }));
+    tied_reservation.dependOn(&tied_reserve_run.step);
+    test_step.dependOn(&tied_reserve_run.step);
+    tfq3_host.dependOn(&tied_reserve_run.step);
+    const cap_api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = reserve_mods.lanes }} });
+    reserve_mods.engine.addImport("engine_api", cap_api);
+    const cap_native = b.createModule(.{ .root_source_file = b.path("zig/src/native/metal.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = reserve_mods.metal }, .{ .name = "engine_api", .module = cap_api }, .{ .name = "tensorfold", .module = reserve_mods.engine } } });
+    cap_native.addImport("living", reserve_mods.living);
+    cap_native.addImport("kernel_sources", reserve_mods.sources);
+    inline for ([_][]const u8{ "inkling2_metal", "inkling2_metal_ref", "inkling2_glue_plan", "inkling2_loop_plan", "inkling2_tree_plan" }) |name|
+        cap_native.addImport(name, reserve_mods.engine.import_table.get(name).?);
+    const cap_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/tfq3_capabilities_test.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "native_metal", .module = cap_native }} }) }));
+    test_step.dependOn(&cap_run.step);
+    tfq3_host.dependOn(&cap_run.step);
+    b.step("test-qwen27-tfq3-capabilities-host", "The native Metal registry offers Qwen27 TFQ3 beside affine formats without a GPU").dependOn(&cap_run.step);
 }
 
 pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module) void {

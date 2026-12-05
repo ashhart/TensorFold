@@ -7,6 +7,9 @@ const projection = @import("projection.zig");
 const lane = @import("core").lane_projection;
 const row_gpu = @import("core").row_projection;
 const widths = @import("widths.zig");
+const tfq3_mod = @import("tfq3.zig");
+const repack = @import("gpu_repacked.zig");
+const native = @import("gpu_native.zig");
 const Width = widths.Width;
 const Ref = projection.Ref;
 const Linear = projection.Linear;
@@ -35,6 +38,8 @@ pub const Weights = struct {
     head: Linear,
     /// The draft head, once loadMtp read it; embed and head stay the target's.
     mtp: ?Mtp = null,
+    /// Optional zero-copy TFQ3 weight store (mmap + no-copy GPU views), freed after owned buffers.
+    tfq3: ?tfq3_mod.Store = null,
     owned: std.ArrayList(mtl.Buffer) = .empty,
     runs: std.ArrayList([]projection.Run) = .empty,
     sn_runs: std.ArrayList([]@import("loop.zig").SnRun) = .empty,
@@ -43,6 +48,7 @@ pub const Weights = struct {
     pub fn deinit(w: *Weights) void {
         for (w.owned.items) |b| b.deinit();
         w.owned.deinit(w.allocator);
+        if (w.tfq3) |*t| t.deinit();
         for (w.runs.items) |r| w.allocator.free(r);
         w.runs.deinit(w.allocator);
         for (w.sn_runs.items) |r| w.allocator.free(r);
@@ -60,21 +66,12 @@ pub const Weights = struct {
 };
 
 fn uniform(p: Linear) bool {
-    return p.sn == null and p.bits == 4 and p.group == 64 and p.runs.len == 0;
+    return p.sn == null and p.tfq3 == null and p.bf16 == null and p.bits == 4 and p.group == 64 and p.runs.len == 0;
 }
 
-/// Modules the graph reads only through repacked copies: their tensors stay in the files until load stages them.
-const repacked_modules = [_][]const u8{ ".mlp.gate_proj", ".mlp.up_proj", ".mlp.down_proj", ".linear_attn.in_proj_qkv", ".linear_attn.in_proj_z", ".linear_attn.in_proj_b", ".linear_attn.in_proj_a", ".linear_attn.out_proj", ".self_attn.q_proj", ".self_attn.k_proj", ".self_attn.v_proj", ".self_attn.o_proj" };
-
 /// Whether `name` is a weight, scales or biases tensor of a repacked module or the LM head.
-pub fn repacked(name: []const u8, _: usize) bool {
-    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return false;
-    const leaf = name[dot + 1 ..];
-    if (!std.mem.eql(u8, leaf, "weight") and !std.mem.eql(u8, leaf, "scales") and !std.mem.eql(u8, leaf, "biases")) return false;
-    const module = name[0..dot];
-    if (std.mem.eql(u8, module, "lm_head") or std.mem.endsWith(u8, module, ".lm_head")) return true;
-    for (repacked_modules) |m| if (std.mem.endsWith(u8, module, m)) return true;
-    return false;
+pub fn repacked(name: []const u8, count: usize) bool {
+    return repack.repacked(name, count);
 }
 
 const Builder = struct {
@@ -86,6 +83,7 @@ const Builder = struct {
     stage: *cp.Stage,
     runs: *std.ArrayList([]projection.Run),
     widths: *const widths.Widths,
+    tfq3: ?*const tfq3_mod.Store = null,
 
     fn get(b: Builder, suffix: []const u8) !Tensor {
         const name = try std.mem.concat(b.allocator, u8, &.{ b.prefix, suffix });
@@ -94,7 +92,7 @@ const Builder = struct {
     }
 
     fn tensor(b: Builder, suffix: []const u8, dtype: cp.DType, shape: []const usize) !Tensor {
-        return checked(try b.get(suffix), dtype, shape);
+        return native.checked(try b.get(suffix), dtype, shape);
     }
 
     fn quant(b: Builder, module: []const u8, n: usize, k: usize, w: Width) !projection.Triple {
@@ -111,16 +109,16 @@ const Builder = struct {
 
     /// One part's staged tensors, shape-checked and viewed at the rank's rows; the stage must outlive these views.
     fn viewed(p: Part, k: usize, tensors: [3]Tensor) !projection.Triple {
-        const weight = try checked(tensors[0], .u32, &.{ p.n, k * p.w.bits / 32 });
-        const scales = try checked(tensors[1], .bf16, &.{ p.n, k / p.w.group });
-        const biases = try checked(tensors[2], .bf16, &.{ p.n, k / p.w.group });
-        return .{ .weight = try rowView(weight, p.span), .scales = try rowView(scales, p.span), .biases = try rowView(biases, p.span), .bits = p.w.bits, .group = p.w.group, .gn = p.n };
+        const weight = try native.checked(tensors[0], .u32, &.{ p.n, k * p.w.bits / 32 });
+        const scales = try native.checked(tensors[1], .bf16, &.{ p.n, k / p.w.group });
+        const biases = try native.checked(tensors[2], .bf16, &.{ p.n, k / p.w.group });
+        return .{ .weight = try native.rowView(weight, p.span), .scales = try native.rowView(scales, p.span), .biases = try native.rowView(biases, p.span), .bits = p.w.bits, .group = p.w.group, .gn = p.n };
     }
 
     /// `experts` [n, k] matrices stacked in `module` at width `w`, borrowed where the files packed them.
     fn experts(b: Builder, module: []const u8, count: usize, n: usize, k: usize, w: Width, repeat: usize) !row_gpu.Experts {
         const t = try b.quantAt(module, &.{count}, n, k, w);
-        const out: row_gpu.Experts = .{ .one = weightsOf(t, n, k), .experts = count, .repeat = repeat };
+        const out: row_gpu.Experts = .{ .one = native.weightsOf(t, n, k), .experts = count, .repeat = repeat };
         try out.validate();
         return out;
     }
@@ -173,6 +171,11 @@ const Builder = struct {
 
     /// Parts at their widths and K windows, all staged before any is viewed: the stage is one reused buffer.
     fn linear(b: Builder, parts: []const Part, k: usize) !Linear {
+        for (parts) |p| if (widths.isTfq3(p.w) or widths.isBf16(p.w)) return b.linearMixed(parts, k);
+        return b.linearAffine(parts, k);
+    }
+
+    fn linearAffine(b: Builder, parts: []const Part, k: usize) !Linear {
         var arena = std.heap.ArenaAllocator.init(b.allocator);
         defer arena.deinit();
         if (parts.len > 3) return error.BadProjectionShape;
@@ -195,8 +198,96 @@ const Builder = struct {
         return b.stack(triples[0..parts.len]);
     }
 
+    fn tfq3Found(b: Builder, p: Part, k: usize) !tfq3_mod.Found {
+        if (p.span.len != 0 and (p.span.from != 0 or p.span.len != p.n)) return error.UnsupportedQuantization;
+        const store = b.tfq3 orelse return error.UnsupportedQuantization;
+        const f = (try store.find(p.module, p.n, k)) orelse return error.BadNativeTensor;
+        if (f.bits != p.w.bits) return error.BadNativeTensor;
+        return f;
+    }
+
+    fn bf16Linear(b: Builder, parts: []const Part, k: usize) !Linear {
+        var arena = std.heap.ArenaAllocator.init(b.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const names = try a.alloc([]const u8, parts.len);
+        for (parts, 0..) |p, i| names[i] = try std.mem.concat(a, u8, &.{ b.prefix, p.module, ".weight" });
+        try b.stage.reserve(b.checkpoint, names);
+        defer b.stage.reset();
+        var slices: [3][]const u8 = undefined;
+        var rows_total: usize = 0;
+        var gn_total: usize = 0;
+        for (parts, 0..) |p, i| {
+            const v = try native.rowView(try native.checked(try b.stage.read(b.checkpoint, names[i]), .bf16, &.{ p.n, k }), p.span);
+            slices[i] = v.host(u8)[0..v.bytes];
+            rows_total += v.shape[0];
+            gn_total += p.n;
+        }
+        return tfq3_mod.packBf16Linear(b.allocator, b.device, b.owned, slices[0..parts.len], rows_total, gn_total, k);
+    }
+
+    /// Mixed TFQ3/BF16/affine stacks: fuses contiguous TFQ3 pairs (gate+up, k+v) and adjacent BF16/affine runs.
+    fn linearMixed(b: Builder, parts: []const Part, k: usize) !Linear {
+        if (parts.len == 0 or parts.len > 3) return error.BadProjectionShape;
+        if (parts.len == 2 and widths.isTfq3(parts[0].w) and widths.isTfq3(parts[1].w)) {
+            const f0 = try b.tfq3Found(parts[0], k);
+            const f1 = try b.tfq3Found(parts[1], k);
+            if (tfq3_mod.check.canFusePair(f0.part, f1.part)) return f0.linear(parts[0].n + parts[1].n, k, @intCast(parts[0].n));
+        }
+        var built: [3]projection.Run = undefined;
+        var count: usize = 0;
+        var first: u32 = 0;
+        var idx: usize = 0;
+        while (idx < parts.len) {
+            const w0 = parts[idx].w;
+            var j = idx + 1;
+            const lin = if (widths.isTfq3(w0))
+                (try b.tfq3Found(parts[idx], k)).linear(parts[idx].n, k, 0)
+            else if (widths.isBf16(w0)) blk: {
+                while (j < parts.len and widths.isBf16(parts[j].w)) : (j += 1) {}
+                break :blk try b.bf16Linear(parts[idx..j], k);
+            } else blk: {
+                while (j < parts.len and std.meta.eql(parts[j].w, w0)) : (j += 1) {}
+                break :blk try b.linearAffine(parts[idx..j], k);
+            };
+            built[count] = .{ .linear = lin, .first = first };
+            first += lin.n;
+            count += 1;
+            idx = j;
+        }
+        if (count == 1) return built[0].linear;
+        return b.wrapRuns(built[0..count], first);
+    }
+
+    fn wrapRuns(b: Builder, items: []const projection.Run, first: u32) !Linear {
+        const runs = try b.allocator.dupe(projection.Run, items);
+        b.runs.append(b.allocator, runs) catch |err| {
+            b.allocator.free(runs);
+            return err;
+        };
+        var fused = runs[0].linear;
+        fused.n = first;
+        fused.gn = 0;
+        for (runs) |r| fused.gn += r.linear.gn;
+        fused.raw = null;
+        fused.tfq3 = null;
+        fused.bf16 = null;
+        fused.runs = runs;
+        return fused;
+    }
+
     /// One tensor a rank takes in blocks (GDN q | k | v); `n` is the split's key, `rows` each block's checkpoint rows.
     fn blocks(b: Builder, module: []const u8, n: usize, k: usize, w: Width, spans: []const cfg.Span, rows: []const usize) !Linear {
+        if (widths.isTfq3(w)) {
+            var total: usize = 0;
+            for (spans) |span| {
+                if (span.from != total) return error.UnsupportedQuantization;
+                total = span.end();
+            }
+            if (total != n) return error.UnsupportedQuantization;
+            return (try b.tfq3Found(.{ .module = module, .n = n, .w = w }, k)).linear(n, k, 0);
+        }
+        if (widths.isBf16(w)) return b.bf16Linear(&.{.{ .module = module, .n = n, .w = w }}, k);
         var arena = std.heap.ArenaAllocator.init(b.allocator);
         defer arena.deinit();
         if (k * w.bits % 32 != 0 or k % w.group != 0) return error.BadNativeTensor;
@@ -205,13 +296,13 @@ const Builder = struct {
         for (suffixes, 0..) |suffix, j| names[j] = try std.mem.concat(arena.allocator(), u8, &.{ b.prefix, module, suffix });
         try b.stage.reserve(b.checkpoint, names);
         defer b.stage.reset();
-        const weight = try checked(try b.stage.read(b.checkpoint, names[0]), .u32, &.{ n, k * w.bits / 32 });
-        const scales = try checked(try b.stage.read(b.checkpoint, names[1]), .bf16, &.{ n, k / w.group });
-        const biases = try checked(try b.stage.read(b.checkpoint, names[2]), .bf16, &.{ n, k / w.group });
+        const weight = try native.checked(try b.stage.read(b.checkpoint, names[0]), .u32, &.{ n, k * w.bits / 32 });
+        const scales = try native.checked(try b.stage.read(b.checkpoint, names[1]), .bf16, &.{ n, k / w.group });
+        const biases = try native.checked(try b.stage.read(b.checkpoint, names[2]), .bf16, &.{ n, k / w.group });
         var triples: [3]projection.Triple = undefined;
         if (spans.len > triples.len or rows.len != spans.len) return error.BadProjectionShape;
         for (spans, rows, triples[0..spans.len]) |span, gn, *t| {
-            t.* = .{ .weight = try rowView(weight, span), .scales = try rowView(scales, span), .biases = try rowView(biases, span), .bits = w.bits, .group = w.group, .gn = gn, .whole = n };
+            t.* = .{ .weight = try native.rowView(weight, span), .scales = try native.rowView(scales, span), .biases = try native.rowView(biases, span), .bits = w.bits, .group = w.group, .gn = gn, .whole = n };
         }
         return b.stack(triples[0..spans.len]);
     }
@@ -255,23 +346,13 @@ const Builder = struct {
         var buf: [3][2]usize = undefined;
         const list = widths.runs(ws[0..parts.len], &buf);
         if (list.len == 1) return projection.prepare(b.device, b.allocator, b.owned, parts, 32);
-        const runs = try b.allocator.alloc(projection.Run, list.len);
-        b.runs.append(b.allocator, runs) catch |err| {
-            b.allocator.free(runs);
-            return err;
-        };
+        var built: [3]projection.Run = undefined;
         var first: u32 = 0;
-        for (list, runs) |r, *run| {
+        for (list, built[0..list.len]) |r, *run| {
             run.* = .{ .linear = try projection.prepare(b.device, b.allocator, b.owned, parts[r[0]..][0..r[1]], 32), .first = first };
             first += run.linear.n;
         }
-        var fused = runs[0].linear;
-        fused.n = first;
-        fused.gn = 0;
-        for (runs) |run| fused.gn += run.linear.gn;
-        fused.raw = null;
-        fused.runs = runs;
-        return fused;
+        return b.wrapRuns(built[0..list.len], first);
     }
 
     fn layer(b: Builder, s: *const cfg.Shard, i: usize) !Layer {
@@ -305,8 +386,8 @@ const Builder = struct {
                 }, g.hidden),
                 .out = try b.linear(&.{.{ .module = try Name.full(a, prefix, "linear_attn.out_proj"), .n = g.hidden, .w = w[@backingInt(M.out)], .span = s.outputRows() }}, g.gdnValueDim()),
                 .conv = try b.conv(try Name.full(a, prefix, "linear_attn.conv1d.weight"), g.conv_kernel, g.gdnQkvDim(), &convRows),
-                .a_log = try rowView(try decayLog(try b.get(try Name.full(a, prefix, "linear_attn.A_log")), &.{g.v_heads}), s.valueRows()),
-                .dt = try rowView(try b.tensor(try Name.full(a, prefix, "linear_attn.dt_bias"), .bf16, &.{g.v_heads}), s.valueRows()),
+                .a_log = try native.rowView(try native.decayLog(try b.get(try Name.full(a, prefix, "linear_attn.A_log")), &.{g.v_heads}), s.valueRows()),
+                .dt = try native.rowView(try b.tensor(try Name.full(a, prefix, "linear_attn.dt_bias"), .bf16, &.{g.v_heads}), s.valueRows()),
                 .norm = try b.tensor(try Name.full(a, prefix, "linear_attn.norm.weight"), .bf16, &.{c.dv}),
             } },
             .attention => .{ .attention = .{
@@ -326,9 +407,9 @@ const Builder = struct {
             try b.quant(try Name.full(a, prefix, widths.leaf(c, .down)), c.hidden, c.intermediate, w[@backingInt(M.down)]),
         };
         const moe: ?Moe = if (!c.moe()) null else .{
-            .shared_gate = weightsOf(shared.?[0], c.intermediate, c.hidden),
-            .shared_up = weightsOf(shared.?[1], c.intermediate, c.hidden),
-            .shared_down = weightsOf(shared.?[2], c.hidden, c.intermediate),
+            .shared_gate = native.weightsOf(shared.?[0], c.intermediate, c.hidden),
+            .shared_up = native.weightsOf(shared.?[1], c.intermediate, c.hidden),
+            .shared_down = native.weightsOf(shared.?[2], c.hidden, c.intermediate),
             .router = try b.router(prefix, c, w[@backingInt(M.router)], w[@backingInt(M.shared_gate)]),
             .gate = try b.experts(try Name.full(a, prefix, widths.leaf(c, .egate)), c.experts, c.moe_intermediate, c.hidden, w[@backingInt(M.egate)], c.top_k + 1),
             .up = try b.experts(try Name.full(a, prefix, widths.leaf(c, .eup)), c.experts, c.moe_intermediate, c.hidden, w[@backingInt(M.eup)], c.top_k + 1),
@@ -354,35 +435,13 @@ const Part = struct {
     span: cfg.Span = .{},
 };
 
-/// Rows `[span.from, end)` of `t`: rows are contiguous, so the same buffer at a later offset and a shorter shape.
-fn rowView(t: Tensor, span: cfg.Span) !Tensor {
-    if (span.len == 0) return t;
-    if (span.from == 0 and span.len == t.shape[0]) return t;
-    if (span.end() > t.shape[0]) return error.BadNativeTensor;
-    var row: usize = 1;
-    for (t.shape[1..t.rank]) |d| row *= d;
-    const elem = t.dtype.size();
-    const at = span.from * row * elem;
-    if (at % elem != 0) return error.BadNativeTensor;
-    var view = t;
-    view.offset = t.offset + at;
-    view.bytes = row * span.len * elem;
-    view.shape[0] = span.len;
-    return view;
-}
-
-fn checked(t: Tensor, dtype: cp.DType, shape: []const usize) !Tensor {
-    if (t.dtype != dtype or t.rank != shape.len or !std.mem.eql(usize, t.shape[0..t.rank], shape)) return error.BadNativeTensor;
-    return t;
-}
-
-/// A_log as stored: bf16, or f32 (mlx-vlm and mlx_lm conversions); the GDN kernels read either through weight_flags.
-fn decayLog(t: Tensor, shape: []const usize) !Tensor {
-    return checked(t, if (t.dtype == .f32) .f32 else .bf16, shape);
-}
-
 /// Graph from `checkpoint`; each Linear is staged, repacked, dropped. `s` is the rank's share, `local` from `global`.
 pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, ws: *const widths.Widths) !Weights {
+    return loadWithTfq3(allocator, device, checkpoint, s, ws, null);
+}
+
+/// `load` taking ownership of an optional validated TFQ3 store (`tfq3_store.*` is cleared once transferred).
+pub fn loadWithTfq3(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, ws: *const widths.Widths, tfq3_store: ?*tfq3_mod.Store) !Weights {
     const c = s.local;
     if (c.looped) return @import("loop.zig").loadWeights(allocator, device, checkpoint, c, ws);
     const g = s.global;
@@ -402,20 +461,25 @@ pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const
     errdefer allocator.free(layers);
     var stage = cp.Stage{ .device = device };
     defer stage.deinit();
-    const b = Builder{ .allocator = allocator, .device = device, .checkpoint = checkpoint, .prefix = prefix, .owned = &owned, .stage = &stage, .runs = &runs, .widths = ws };
+    const tfq3_ptr: ?*const tfq3_mod.Store = if (tfq3_store) |ptr| ptr else null;
+    const b = Builder{ .allocator = allocator, .device = device, .checkpoint = checkpoint, .prefix = prefix, .owned = &owned, .stage = &stage, .runs = &runs, .widths = ws, .tfq3 = tfq3_ptr };
     for (layers, 0..) |*l, i| l.* = try b.layer(s, i);
-    const embed = try b.quant("model.embed_tokens", g.vocab, g.hidden, ws.embed);
+    const embed: projection.Triple = if (widths.isBf16(ws.embed)) blk: {
+        const w = try b.tensor("model.embed_tokens.weight", .bf16, &.{ g.vocab, g.hidden });
+        break :blk .{ .weight = w, .scales = w, .biases = w, .bits = widths.bf16.bits, .group = widths.bf16.group };
+    } else try b.quant("model.embed_tokens", g.vocab, g.hidden, ws.embed);
     const norm = try b.tensor("model.norm.weight", .bf16, &.{c.hidden});
     const stored_head = try std.mem.concat(allocator, u8, &.{ prefix, "lm_head.weight" });
     defer allocator.free(stored_head);
+    const has_head = checkpoint.has(stored_head) or (tfq3_ptr != null and (try tfq3_ptr.?.lookupBits("lm_head", g.vocab, g.hidden)) != null);
     // a tied head repacks the embedding's bytes into its own lane buffers; the embedding keeps its file layout
-    const head_module = try @import("tied_head.zig").module(g.tied_head, checkpoint.has(stored_head));
+    const head_module = try @import("tied_head.zig").module(g.tied_head, has_head);
     var head = try b.linear(&.{.{ .module = head_module, .n = g.vocab, .w = ws.head, .span = s.vocabRows() }}, g.hidden);
     if (device.tensorUnits()) {
         if (try qkLayout(allocator, device)) markPlain(layers, &head);
         try laneOrder(allocator, device, layers, head);
     }
-    return .{ .allocator = allocator, .layers = layers, .embed = embed, .norm = norm, .head = head, .owned = owned, .runs = runs };
+    return .{ .allocator = allocator, .layers = layers, .embed = embed, .norm = norm, .head = head, .tfq3 = if (tfq3_store) |ptr| ptr.* else null, .owned = owned, .runs = runs };
 }
 
 /// The draft head from `checkpoint` (`mtp.*` with `repacked` deferral); one rank, 4-bit g64 but the routed gates.
@@ -514,13 +578,9 @@ pub fn laneOrder(a: std.mem.Allocator, device: mtl.Device, layers: []const Layer
 /// 4-, 5-, and 6-bit g64 matrices take the reg kernel; other widths keep lane_projection.weight_layout.
 fn regJobs(a: std.mem.Allocator, jobs: *std.ArrayList(lane.Order), p: Linear) std.mem.Allocator.Error!void {
     for (p.runs) |r| try regJobs(a, jobs, r.linear);
+    if (p.tfq3 != null or p.bf16 != null) return;
     const reg_bits = p.bits == 4 or p.bits == 5 or p.bits == 6;
     if (p.runs.len == 0 and !p.plain and reg_bits and p.group == 64 and p.n % 32 == 0) try jobs.append(a, .{ .w = .{ .buf = p.words.buffer, .off = p.words.offset }, .n = p.n, .k = p.k, .bits = p.bits });
-}
-
-/// A borrowed quantized tensor as the row kernels' matrix.
-fn weightsOf(t: projection.Triple, n: usize, k: usize) row_gpu.Weights {
-    return .{ .w = t.weight.buffer, .w_off = t.weight.offset, .scales = t.scales.buffer, .s_off = t.scales.offset, .biases = t.biases.buffer, .b_off = t.biases.offset, .n = n, .k = k, .group = t.group, .bits = t.bits };
 }
 
 pub fn ref(t: Tensor) Ref {
@@ -543,13 +603,13 @@ test "repacked names the modules the graph reads only through owned copies" {
 test "A_log loads in bf16 or in f32, as mlx-vlm conversions store it, and refuses other dtypes and shapes" {
     var t: Tensor = .{ .buffer = undefined, .offset = 0, .bytes = 32 * 4, .dtype = .f32, .rank = 1 };
     t.shape[0] = 32;
-    try std.testing.expectEqual(cp.DType.f32, (try decayLog(t, &.{32})).dtype);
+    try std.testing.expectEqual(cp.DType.f32, (try native.decayLog(t, &.{32})).dtype);
     t.dtype = .bf16;
     t.bytes = 32 * 2;
-    try std.testing.expectEqual(cp.DType.bf16, (try decayLog(t, &.{32})).dtype);
+    try std.testing.expectEqual(cp.DType.bf16, (try native.decayLog(t, &.{32})).dtype);
     t.dtype = .f16;
-    try std.testing.expectError(error.BadNativeTensor, decayLog(t, &.{32}));
+    try std.testing.expectError(error.BadNativeTensor, native.decayLog(t, &.{32}));
     t.dtype = .f32;
     t.bytes = 32 * 4;
-    try std.testing.expectError(error.BadNativeTensor, decayLog(t, &.{48}));
+    try std.testing.expectError(error.BadNativeTensor, native.decayLog(t, &.{48}));
 }
