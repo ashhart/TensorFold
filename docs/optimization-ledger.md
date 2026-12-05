@@ -302,6 +302,8 @@ apply.
 Inkling 2 Mini also has no column. Ordered Metal forward piece commits are prepared with eight visits per piece;
 `TF_INKLING2_COMMIT_VISITS=0` retains one commit. Encoder order is unchanged; device speed is still unmeasured.
 
+The Qwen4 FP8 B70 prefill dispatch computes two Gated DeltaNet value tiles per workgroup. [#6433](https://github.com/ashhart/TensorFold/pull/6433)
+
 ## Rough gain
 
 A rough size of each optimization's effect where it applies, before measuring a family: `low` under 3 %, `medium`
