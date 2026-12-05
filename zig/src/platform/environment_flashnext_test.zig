@@ -33,13 +33,13 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
     try t.expect(std.mem.endsWith(u8, why.?, e.rule(name).forms));
 }
 
-test "Flash Next strict env: the table holds all 55 settings: 34 switches, 13 integers, 3 reals, 5 structured" {
+test "Flash Next strict env: the table holds all 56 settings: 34 switches, 13 integers, 3 reals, 6 structured" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .flashnext) {
         try t.expect(std.mem.startsWith(u8, r.name, "TF_FLASHNEXT_") or std.mem.startsWith(u8, r.name, "FZ_") or std.mem.eql(u8, r.name, "TENSORFOLD_CHECKPOINT_SHA256"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 34, 13, 3, 5 }, counts);
+    try t.expectEqual([4]usize{ 34, 13, 3, 6 }, counts);
 }
 
 test "Flash Next strict env: unset reads the caller default and every row keeps its blank contract" {
@@ -152,6 +152,17 @@ test "Flash Next strict env: the draft head keeps bf16 and affine4 in the reader
     try t.expectEqual(@as(u1, 0), try e.value(u1, name, "bf16", 1));
     try t.expectEqual(@as(u1, 1), try e.value(u1, name, "affine4", 0));
     for ([_][]const u8{ "BF16", "affine", "fp8", "1", "affine4 " }) |raw| try check(name, raw, false);
+}
+
+test "Flash Next strict env: the drafter's weights keep checkpoint and mxfp8, read blank as checkpoint, refuse other text" {
+    const name = "TF_FLASHNEXT_MTP_WEIGHTS";
+    try check(name, "checkpoint", true);
+    try check(name, "mxfp8", true);
+    // the words' order is the reader's: checkpoint is 0, its default, and mxfp8 is 1
+    try t.expectEqual(@as(u1, 0), try e.value(u1, name, "checkpoint", 1));
+    try t.expectEqual(@as(u1, 1), try e.value(u1, name, "mxfp8", 0));
+    for ([_]?[]const u8{ null, "", " ", "\t", " \t\r\n" }) |raw| try t.expectEqual(@as(u1, 0), try e.value(u1, name, raw, 0));
+    for ([_][]const u8{ "MXFP8", "fp8", "1", "mxfp8 ", "bf16", "checkpoints" }) |raw| try check(name, raw, false);
 }
 
 test "Flash Next strict env: the late keep reads unset and blank as null, and 0 and 1 as false and true" {

@@ -1,4 +1,4 @@
-//! XPU startup refusal checks for --vision and unsupported --tp values before device access.
+//! XPU startup refusal checks for --vision, unsupported --tp and TF_FLASHNEXT_MTP_WEIGHTS before device access.
 const std = @import("std");
 const native = @import("xpu.zig");
 
@@ -37,4 +37,45 @@ test "draft sources: XPU refuses --vision and unsupported --tp before device acc
     try std.testing.expectError(error.InvalidEnvironment, env.parse("XPU_TP", "3"));
     try std.testing.expectEqual(@as(?u64, 4), try env.parse("XPU_TP", "4"));
     try std.testing.expectError(error.InvalidEnvironment, env.parse("XPU_DUMP_H", "bad\npath"));
+}
+
+test "draft sources: XPU refuses TF_FLASHNEXT_MTP_WEIGHTS=mxfp8 before checkpoint or device work" {
+    if (@import("xpu_engine_options").qwen27) {
+        const name = "TF_FLASHNEXT_MTP_WEIGHTS";
+        const setters = @import("sys").env;
+        const Saved = struct {
+            value: ?[:0]u8,
+            fn take() !@This() {
+                return .{ .value = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null };
+            }
+            fn restore(s: @This()) void {
+                if (s.value) |v| {
+                    _ = setters.setenv(name, v, 1);
+                    std.testing.allocator.free(v);
+                } else _ = setters.unsetenv(name);
+            }
+        };
+        const saved = try Saved.take();
+        defer saved.restore();
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var problem: []const u8 = "";
+        // unset keeps the stored rows: the native path goes on to the checkpoint, and never names the setting
+        try std.testing.expectEqual(@as(c_int, 0), setters.unsetenv(name));
+        try std.testing.expect(try native.open(a, std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = "qwen4_exp" }, &problem) == null);
+        try std.testing.expect(std.mem.indexOf(u8, problem, name) == null);
+        try std.testing.expect(std.mem.indexOf(u8, problem, "does-not-exist") != null);
+        // mxfp8 stops the start naming the setting, before the checkpoint read or a device open
+        try std.testing.expectEqual(@as(c_int, 0), setters.setenv(name, "mxfp8", 1));
+        problem = "";
+        try std.testing.expect(try native.open(a, std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = "qwen4_exp" }, &problem) == null);
+        try std.testing.expectEqualStrings("TF_FLASHNEXT_MTP_WEIGHTS=mxfp8: Flash Next on XPU has no MXFP8 projection for the drafter; unset it or set checkpoint", problem);
+        // the refusal sits in open() ahead of Engine.init, so it cannot drift behind a checkpoint read or a device open
+        const src = @embedFile("xpu_flashnext.zig");
+        const at = std.mem.indexOf(u8, src, "pub fn open(");
+        const call = if (at) |i| std.mem.indexOfPos(u8, src, i, "if (refusal(o)) |why|") else null;
+        const load = if (at) |i| std.mem.indexOfPos(u8, src, i, "fn_xpu.Engine.init(") else null;
+        try std.testing.expect(at != null and call != null and load != null and call.? < load.?);
+    }
 }

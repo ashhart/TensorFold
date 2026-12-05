@@ -96,9 +96,20 @@ pub fn resolveTp(o: api.Open) !usize {
     return o.tp;
 }
 
+/// The XPU backend's flag refusal for Flash Next, run before it reads the checkpoint or opens a device.
+pub fn refusal(o: anytype) ?[]const u8 {
+    _ = o;
+    return fn_xpu.mtp_weights.refusal("XPU", fn_xpu.mtp_weights.format());
+}
+
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const settings = @import("sys").environment;
     if (try settings.refusal(a, settings.Process{}, .{ .xpu = true })) |why| {
+        problem.* = why;
+        return null;
+    }
+    // the drafter's weights: refused before Engine.init reads the checkpoint or opens a device
+    if (refusal(o)) |why| {
         problem.* = why;
         return null;
     }
