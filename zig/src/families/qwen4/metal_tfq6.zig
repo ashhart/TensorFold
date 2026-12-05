@@ -5,16 +5,10 @@ const moe = @import("moe_quant.zig");
 const binding = @import("metal_tfq6_layout.zig");
 const route_contract = @import("metal_experts.zig");
 
-const sources = "../../../kernels/metal/tfq6/";
-const source = @embedFile(sources ++ "tfq6.metal") ++
-    @embedFile(sources ++ "tfq6_part1.metal") ++
-    @embedFile(sources ++ "tfq6_part2.metal") ++
-    @embedFile(sources ++ "tfq6_part3.metal") ++
-    @embedFile(sources ++ "tfq6_part4.metal") ++
-    "\n" ++ @embedFile("metal_tfq6_shared.metal");
-/// Before M5 a few rows take one threadgroup per column block (metal_tfq6_blocks.metal) in the Metal 3.1 library.
-const block_source = source ++ @embedFile("metal_tfq6_blocks.metal");
-const group_source = @import("limits_sources.zig").moe_source ++ @embedFile("moe_route_group.metal");
+const runtime = @import("metal_tfq6_sources.zig");
+const source = runtime.source;
+const block_source = runtime.block_source;
+const group_source = runtime.group_source;
 const checks = @import("metal_tfq6_check.zig");
 const block_names = [_][]const u8{ "tfq6_block_quant", "tfq6_block_dot", "tfq6_block_gate_up", "tfq6_block_down" };
 const block_threads = [block_names.len]usize{ 32, 128, 32, 32 };
