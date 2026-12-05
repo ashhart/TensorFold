@@ -293,11 +293,14 @@ pub const Proj = struct {
             for (y, m.sv) |*s, sc| s.* *= sc;
         };
         if (p.v.which == .up) {
-            for (0..np) |q| for (0..nn) |j| {
-                const gv = @min(ys[q * nn + j], bank.limit);
-                const uv = std.math.clamp(ys[(np + q) * nn + j], -bank.limit, bank.limit);
-                out[q * nn + j] = gv / (1 + @exp(-gv)) * uv * plan.weights[q];
-            };
+            for (0..np) |q| {
+                for (0..nn) |j| {
+                    const gv = @min(ys[q * nn + j], bank.limit);
+                    const uv = std.math.clamp(ys[(np + q) * nn + j], -bank.limit, bank.limit);
+                    out[q * nn + j] = gv / (1 + @exp(-gv)) * uv * plan.weights[q];
+                }
+                bank.quantActF64(out[q * nn ..][0..nn]);
+            }
             return;
         }
         @memset(out, 0);
