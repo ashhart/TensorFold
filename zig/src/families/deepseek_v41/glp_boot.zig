@@ -35,6 +35,7 @@ pub fn init(m: anytype) void {
 
 /// Validate every loaded policy, clone active directions and agree on ranks before any weights load.
 pub fn open(m: anytype, a: std.mem.Allocator, given: ?*const Source, layer_prefix: bool) !void {
+    if (given == null) return;
     const policy: [8]i64 = if (given) |g| g.policy else @splat(0);
     if (given) |g| {
         if (g.width != m.cfg.hidden) return error.BadGlpWidth;

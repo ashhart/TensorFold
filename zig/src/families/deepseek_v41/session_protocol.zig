@@ -5,23 +5,35 @@ const tp = @import("tp");
 pub const identity = [2]i64{ 0x4453563431534553, 3 };
 const timeout_ns = 5 * std.time.ns_per_s;
 
-pub fn preflight(plan: *tp.planlink.PlanLink) !void {
+pub fn preflight(plan: anytype) !void {
     try agree(plan, identity);
 }
 
-fn send(plan: *tp.planlink.PlanLink, peer: usize, words: []const i64, deadline: u64) !void {
-    try tp.sock.sendBefore(plan.fds[peer], std.mem.sliceAsBytes(words), deadline);
+// GLP uses an existing version-word bit; absent-file launches retain the exact v3 identity and frame size.
+pub fn preflightGlp(plan: anytype) !void {
+    var mine = identity;
+    mine[1] |= @as(i64, 1) << 32;
+    try agree(plan, mine);
 }
 
-fn recv(plan: *tp.planlink.PlanLink, peer: usize, words: []i64, deadline: u64) !void {
-    try tp.sock.recvExact(plan.fds[peer], std.mem.sliceAsBytes(words), deadline);
+fn send(plan: anytype, peer: usize, words: []const i64, deadline: u64) !void {
+    if (@hasDecl(@TypeOf(plan.*), "protocolSend")) {
+        try plan.protocolSend(peer, words, deadline);
+    } else try tp.sock.sendBefore(plan.fds[peer], std.mem.sliceAsBytes(words), deadline);
 }
 
-fn agree(plan: *tp.planlink.PlanLink, mine: [2]i64) !void {
+fn recv(plan: anytype, peer: usize, words: []i64, deadline: u64) !void {
+    if (@hasDecl(@TypeOf(plan.*), "protocolRecv")) {
+        try plan.protocolRecv(peer, words, deadline);
+    } else try tp.sock.recvExact(plan.fds[peer], std.mem.sliceAsBytes(words), deadline);
+}
+
+fn agree(plan: anytype, mine: [2]i64) !void {
     if (plan.world == 0 or plan.rank >= plan.world or plan.world > tp.planlink.max_ranks)
         return error.BadSessionProtocolRank;
     if (plan.world == 1) return;
-    const deadline = tp.sock.nowNs() + timeout_ns;
+    const now = if (@hasDecl(@TypeOf(plan.*), "protocolNow")) plan.protocolNow() else tp.sock.nowNs();
+    const deadline = now + timeout_ns;
     var peer: [2]i64 = undefined;
     if (plan.rank == 0) {
         var ok = true;

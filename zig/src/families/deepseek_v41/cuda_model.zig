@@ -229,7 +229,9 @@ pub const Model = struct {
         const world: u32 = @intCast(comm.world());
         var load_cache = @import("core").checkpoint.cache.Load.begin(io, world > 1);
         defer load_cache.deinit();
-        try @import("session_protocol.zig").preflight(&m.session.plan);
+        if (o.glp != null) {
+            try @import("session_protocol.zig").preflightGlp(&m.session.plan);
+        } else try @import("session_protocol.zig").preflight(&m.session.plan);
         var so = try sg.optionsFromEnv();
         if (o.stage_rank != null) so.enabled = false;
         // rank 0's --prompt-cache-gib (or variable) on every rank: one resident limit, the same evictions
@@ -239,7 +241,7 @@ pub const Model = struct {
         try @import("cuda_format.zig").admit(&m.kernels, &m.ctx, io, &m.cfg, m.tcfg.rank, world);
         try @import("block_admission.zig").serving(&m.cfg, world);
         if (o.own_prefill) try @import("block_admission.zig").nativePrefill(&m.cfg, world);
-        try glp_boot.open(m, a, o.glp, o.layers != null);
+        if (o.glp != null) try glp_boot.open(m, a, o.glp, o.layers != null or cuda_stage.isStaged(o));
         m.pack = if (o.bound) |b| try Pack.openBound(gpa, io, b) else try Pack.open(gpa, io, pack_dir);
         const backbone = try cuda_stage.backboneLayers(a, &m.cfg, o);
         var ds: [8]u32 = undefined;

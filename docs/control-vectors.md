@@ -201,6 +201,11 @@ environment still places each rank. Every rank loads the same file and
 effective strength. The follower reports its escaped filename, full file hash
 and active/inactive status. There is no per-request switch or live reload.
 
+Every rank must request `--glp`, including when the loaded strength is zero.
+The existing session preflight refuses mixed requested/absent launches before
+weights load. If every rank omits `--glp`, its preflight messages are unchanged
+and there is no loaded-policy exchange or additional startup deadline.
+
 The required file is **GLP v3, rank 1, add**, with
 `glp.hook_point = hc_fold_pre_engram`. A Qwen residual file is not relabelled
 as compatible. For the Flash EXL3 geometry targeted here, directions are H=5120,
