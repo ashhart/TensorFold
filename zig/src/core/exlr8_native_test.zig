@@ -68,3 +68,31 @@ test "EXLR8 half: dynamic hidden width and mixed codebook id participate in its 
 }
 
 extern fn tf_exlr8_v4_host_dense(bytes: [*]const u8, format: c_uint, outs: c_uint, ins: c_uint, w: u64, s: u64, tag: c_uint, out: [*]f32) void;
+
+test "EXLR8 native: extreme powers scale the value without overflowing an intermediate or zero times infinity" {
+    for ([_]meta.Store{ .mxfp4, .fp8b32 }) |store| {
+        const bytes = try a.alloc(u8, try store.unitBytes(128));
+        defer a.free(bytes);
+        @memset(bytes, 0);
+        const codes = if (store == .mxfp4) @as(usize, 8192) else 16384;
+        @memset(bytes[codes..], 127);
+        bytes[codes] = 255;
+        bytes[0] = if (store == .mxfp4) 0x91 else 0x30;
+        if (store == .fp8b32) bytes[1] = 0xb0;
+        const n: ex.Native = .{ .store = store, .hidden = 128, .down = false, .bytes = bytes, .checksum = xxh.hash(0, bytes) };
+        const out = try a.alloc(f32, 16384);
+        defer a.free(out);
+        try n.decode(out);
+        try std.testing.expectEqual(@as(f32, 0x1p127), out[0]);
+        try std.testing.expectEqual(@as(f32, -0x1p127), out[1]);
+        try std.testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(out[2])));
+        var p = @import("exlr8_pack.zig").Pack.init(a);
+        defer p.deinit();
+        const rows = try p.native(n);
+        const j = p.dense_jobs.items[rows.job];
+        const actual = try a.alloc(f32, out.len);
+        defer a.free(actual);
+        tf_exlr8_v4_host_dense(p.bytes.items.ptr, j.format, j.outs, j.ins, j.w, j.s, j.pad0, actual.ptr);
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(out), std.mem.sliceAsBytes(actual));
+    }
+}
