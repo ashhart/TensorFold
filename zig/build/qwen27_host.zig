@@ -54,7 +54,12 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     const window = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_window.zig"), .target = b.graph.host });
     const taps = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/tap_gather.zig"), .target = b.graph.host });
     const pricing_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host });
-    b.step("test-qwen27-shared-allocation-host", "All lane scheduling and recorder regressions without shaders").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pricing_lanes })).step);
+    const shared_alloc = b.step("test-qwen27-shared-allocation-host", "All lane scheduling and recorder regressions without shaders");
+    if (b.top_level_steps.get("test-lone-copy-host")) |lone_copy| {
+        for (lone_copy.step.dependencies.items) |dep| shared_alloc.dependOn(dep);
+    } else {
+        _ = @import("shard_helper.zig").attach(b, shared_alloc, b.addTest(.{ .root_module = pricing_lanes }), 4);
+    }
     const allocated = b.createModule(.{ .root_source_file = b.path("zig/qwen27_allocation_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = pricing_lanes }} });
     const window_step = b.step("test-qwen27-window-host", "Device width, copied trees and counted zero-grant drafting without shaders");
     for ([_]*std.Build.Module{ window, taps, allocated }) |m| window_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);

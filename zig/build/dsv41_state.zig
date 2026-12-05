@@ -19,7 +19,10 @@ pub fn steps(b: *std.Build) void {
         if (cross) {
             _ = check.getEmittedBin();
             b.step("compile-dsv41-forward", "Emit Linux forward, graphs and prefill bodies").dependOn(&check.step);
-        } else b.step("test-dsv41-forward", "Host forward and prompt plan checks").dependOn(&b.addRunArtifact(check).step);
+        } else {
+            const fwd_step = b.step("test-dsv41-forward", "Host forward and prompt plan checks");
+            _ = @import("shard_helper.zig").attach(b, fwd_step, check, 4);
+        }
     }
     const linux = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
     inline for (.{ false, true }) |cross| {

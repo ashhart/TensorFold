@@ -92,6 +92,21 @@ pub const Affine = struct {
 
     /// The codes as MLX packs them: a little-endian bit stream, k * bits / 32 words a row.
     pub fn words(f: Affine, out: []u32) void {
+        if (f.bits == 4 and f.codes.len == out.len * 8) {
+            const jobs_count = if (out.len >= 65536) reference_threads.count(reference_threads.maximum, out.len) else 1;
+            if (jobs_count == 1) {
+                packWords4(f.codes, out);
+                return;
+            }
+            var jobs: [reference_threads.maximum]Pack4Job = undefined;
+            for (jobs[0..jobs_count], 0..) |*job, worker| {
+                const lo = worker * out.len / jobs_count;
+                const hi = (worker + 1) * out.len / jobs_count;
+                job.* = .{ .codes = f.codes[lo * 8 .. hi * 8], .out = out[lo..hi] };
+            }
+            reference_threads.run(Pack4Job, jobs[0..jobs_count], .normal);
+            return;
+        }
         @memset(out, 0);
         for (f.codes, 0..) |q, i| for (0..f.bits) |b| if (q >> @intCast(b) & 1 != 0) {
             const at = i * f.bits + b;
@@ -110,6 +125,10 @@ pub const Affine = struct {
 
     /// Output (r, j) in float64 by the kernel's form, and the magnitude of the terms its sums add.
     pub fn one(f: Affine, r: usize, j: usize) [2]f64 {
+        return f.oneWithRow(r, j, null);
+    }
+
+    fn oneWithRow(f: Affine, r: usize, j: usize, row_x: ?[]const f64) [2]f64 {
         const k = f.shape.k;
         var y: f64 = 0;
         var mag: f64 = 0;
@@ -120,7 +139,7 @@ pub const Affine = struct {
             var qa: f64 = 0;
             var xa: f64 = 0;
             for (g * f.group..(g + 1) * f.group) |i| {
-                const x = f.xv(r, i);
+                const x = if (row_x) |rx| rx[i] else f.xv(r, i);
                 const q: f64 = @floatFromInt(f.codes[j * k + i]);
                 switch (f.form) {
                     .factored => {
@@ -166,33 +185,52 @@ pub const Affine = struct {
 
     /// On gate 4's inputs (one scale and bias): each output as an accumulator leaves it, closest of three structures.
     pub fn simulate(f: Affine, acc: c.Accum, order: rows.Order, out: []f64) !void {
+        try f.simulateParallel(acc, order, out, reference_threads.maximum, .normal);
+    }
+
+    fn simulateParallel(f: Affine, acc: c.Accum, order: rows.Order, out: []f64, requested: usize, mode: reference_threads.Mode) !void {
+        const total = f.outputs();
+        const jobs_count = reference_threads.count(requested, total);
+        if (jobs_count == 0) return;
         const k = f.shape.k;
-        const t = try f.a.alloc(f64, 2 * k);
-        defer f.a.free(t);
-        const gs = try f.a.alloc(f64, k / f.group);
-        defer f.a.free(gs);
-        for (0..f.shape.rows) |r| for (0..f.shape.n) |j| {
-            const want = f.one(r, j)[0];
-            const p = f.sb(j, 0);
-            for (0..k) |i| {
-                const q: f64 = @floatFromInt(f.codes[j * k + i]);
-                t[i] = (q + f.off) * f.xv(r, i);
-                t[k + i] = f.xv(r, i);
-            }
-            const whole = rows.sumIn(acc, order, t[0..k]) * p[0] + rows.sumIn(acc, order, t[k..]) * (p[1] - f.off * p[0]);
-            for (gs, 0..) |*y, g| {
-                const pg = f.sb(j, g);
-                y.* = rows.sumIn(acc, .sequential, t[g * f.group ..][0..f.group]) * pg[0] + rows.sumIn(acc, .sequential, t[k + g * f.group ..][0..f.group]) * (pg[1] - f.off * pg[0]);
-            }
-            const grouped = rows.sumIn(acc, order, gs);
-            for (0..k) |i| t[i] = (p[0] * @as(f64, @floatFromInt(f.codes[j * k + i])) + p[1]) * f.xv(r, i);
-            const direct = rows.sumIn(acc, order, t[0..k]);
-            var best = whole;
-            for ([_]f64{ grouped, direct }) |v| if (!std.math.isFinite(best) or @abs(v - want) < @abs(best - want)) {
-                best = v;
-            };
-            out[r * f.shape.n + j] = best;
+        const groups = k / f.group;
+        const t_all = try f.a.alloc(f64, jobs_count * 2 * k);
+        defer f.a.free(t_all);
+        const gs_all = try f.a.alloc(f64, jobs_count * groups);
+        defer f.a.free(gs_all);
+        var jobs: [reference_threads.maximum]SimulateJob = undefined;
+        for (jobs[0..jobs_count], 0..) |*job, worker| job.* = .{
+            .f = f,
+            .acc = acc,
+            .order = order,
+            .first = worker * total / jobs_count,
+            .end = (worker + 1) * total / jobs_count,
+            .out = out,
+            .t = t_all[worker * 2 * k ..][0 .. 2 * k],
+            .gs = gs_all[worker * groups ..][0..groups],
         };
+        reference_threads.run(SimulateJob, jobs[0..jobs_count], mode);
+    }
+
+    pub fn simulateSerial(f: Affine, acc: c.Accum, order: rows.Order, out: []f64) !void {
+        try f.simulateParallel(acc, order, out, 1, .normal);
+    }
+};
+
+fn packWords4(codes: []const u8, out: []u32) void {
+    for (out, 0..) |*word, w| {
+        const s = codes[w * 8 ..][0..8];
+        word.* = (@as(u32, s[0]) & 0xf) | ((@as(u32, s[1]) & 0xf) << 4) | ((@as(u32, s[2]) & 0xf) << 8) | ((@as(u32, s[3]) & 0xf) << 12) |
+            ((@as(u32, s[4]) & 0xf) << 16) | ((@as(u32, s[5]) & 0xf) << 20) | ((@as(u32, s[6]) & 0xf) << 24) | ((@as(u32, s[7]) & 0xf) << 28);
+    }
+}
+
+const Pack4Job = struct {
+    codes: []const u8,
+    out: []u32,
+
+    pub fn run(job: *@This()) void {
+        packWords4(job.codes, job.out);
     }
 };
 
@@ -204,10 +242,68 @@ const ReferenceJob = struct {
     mag: []f64,
 
     pub fn run(job: *@This()) void {
+        const k = job.f.shape.k;
+        var row_buf: [8192]f64 = undefined;
+        var cached_r: usize = std.math.maxInt(usize);
         for (job.first..job.end) |index| {
-            const result = job.f.one(index / job.f.shape.n, index % job.f.shape.n);
+            const r = index / job.f.shape.n;
+            const j = index % job.f.shape.n;
+            const row_x: ?[]const f64 = if (k <= row_buf.len) blk: {
+                if (r != cached_r) {
+                    for (0..k) |i| row_buf[i] = job.f.xv(r, i);
+                    cached_r = r;
+                }
+                break :blk row_buf[0..k];
+            } else null;
+            const result = job.f.oneWithRow(r, j, row_x);
             job.want[index] = result[0];
             job.mag[index] = result[1];
+        }
+    }
+};
+
+const SimulateJob = struct {
+    f: Affine,
+    acc: c.Accum,
+    order: rows.Order,
+    first: usize,
+    end: usize,
+    out: []f64,
+    t: []f64,
+    gs: []f64,
+
+    pub fn run(job: *@This()) void {
+        const f = job.f;
+        const k = f.shape.k;
+        const t = job.t;
+        const gs = job.gs;
+        var cached_r: usize = std.math.maxInt(usize);
+        for (job.first..job.end) |index| {
+            const r = index / f.shape.n;
+            const j = index % f.shape.n;
+            if (r != cached_r) {
+                for (0..k) |i| t[k + i] = f.xv(r, i);
+                cached_r = r;
+            }
+            const want = f.oneWithRow(r, j, t[k..][0..k])[0];
+            const p = f.sb(j, 0);
+            for (0..k) |i| {
+                const q: f64 = @floatFromInt(f.codes[j * k + i]);
+                t[i] = (q + f.off) * t[k + i];
+            }
+            const whole = rows.sumIn(job.acc, job.order, t[0..k]) * p[0] + rows.sumIn(job.acc, job.order, t[k..]) * (p[1] - f.off * p[0]);
+            for (gs, 0..) |*y, g| {
+                const pg = f.sb(j, g);
+                y.* = rows.sumIn(job.acc, .sequential, t[g * f.group ..][0..f.group]) * pg[0] + rows.sumIn(job.acc, .sequential, t[k + g * f.group ..][0..f.group]) * (pg[1] - f.off * pg[0]);
+            }
+            const grouped = rows.sumIn(job.acc, job.order, gs);
+            for (0..k) |i| t[i] = (p[0] * @as(f64, @floatFromInt(f.codes[j * k + i])) + p[1]) * t[k + i];
+            const direct = rows.sumIn(job.acc, job.order, t[0..k]);
+            var best = whole;
+            for ([_]f64{ grouped, direct }) |v| if (!std.math.isFinite(best) or @abs(v - want) < @abs(best - want)) {
+                best = v;
+            };
+            job.out[index] = best;
         }
     }
 };
@@ -321,4 +417,36 @@ test "affine parallel reference preserves signed nonfinite classes and empty sin
         try f.fill(.random, 517);
         try checkParallel(f);
     }
+}
+
+test "affine parallel simulate and 4-bit word packing match serial bytes exactly" {
+    const a = std.testing.allocator;
+    var f = try Affine.init(a, .{ .rows = 3, .n = 11, .k = 128 }, 4, 64);
+    defer f.deinit();
+    try f.fill(.stress, 99);
+    const serial = try a.alloc(f64, f.outputs());
+    defer a.free(serial);
+    const par = try a.alloc(f64, f.outputs());
+    defer a.free(par);
+    for ([_]rows.Order{ .sequential, .pairwise, .strided }) |order| {
+        for ([_]c.Accum{ .f32, .f16, .bf16 }) |acc| {
+            try f.simulateSerial(acc, order, serial);
+            for ([_]reference_threads.Mode{ .normal, .partial_failure, .all_failure }) |mode| {
+                @memset(par, -517);
+                try f.simulateParallel(acc, order, par, 4, mode);
+                try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(serial), std.mem.sliceAsBytes(par));
+            }
+        }
+    }
+    const got_words = try a.alloc(u32, f.codes.len / 8);
+    defer a.free(got_words);
+    const ref_words = try a.alloc(u32, f.codes.len / 8);
+    defer a.free(ref_words);
+    f.words(got_words);
+    @memset(ref_words, 0);
+    for (f.codes, 0..) |q, i| for (0..4) |b| if (q >> @intCast(b) & 1 != 0) {
+        const at = i * 4 + b;
+        ref_words[at / 32] |= @as(u32, 1) << @intCast(at % 32);
+    };
+    try std.testing.expectEqualSlices(u32, ref_words, got_words);
 }
