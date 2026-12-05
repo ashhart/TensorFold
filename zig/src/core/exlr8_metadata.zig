@@ -67,6 +67,7 @@ pub const Geometry = struct {
     experts: usize = 256,
     layers: usize = 78,
     first_moe: usize = 3,
+    shared_intermediate: ?usize = null,
 
     pub fn parse(meta: std.json.ObjectMap) !Geometry {
         if (meta.get("model")) |model| if (!std.mem.eql(u8, try string(model), "GlmMoeDsaForCausalLM")) {
@@ -80,9 +81,11 @@ pub const Geometry = struct {
             .experts = try number(meta, "n_routed_experts", 256),
             .layers = try number(meta, "num_hidden_layers", 78),
             .first_moe = try number(meta, "first_moe_layer", 3),
+            .shared_intermediate = if (meta.contains("shared_intermediate_size")) try number(meta, "shared_intermediate_size", 0) else null,
         };
-        if (g.hidden == 0 or g.hidden % 128 != 0 or g.intermediate == 0 or g.intermediate % 128 != 0 or
-            g.experts == 0 or g.layers == 0 or g.first_moe > g.layers) return error.BadExlr8Geometry;
+        if (g.hidden == 0 or g.hidden % 128 != 0 or g.intermediate % 128 != 0 or
+            g.layers == 0 or g.first_moe > g.layers) return error.BadExlr8Geometry;
+        if (g.shared_intermediate) |size| if (size == 0 or size % 128 != 0) return error.BadExlr8Geometry;
         return g;
     }
     fn number(meta: std.json.ObjectMap, key: []const u8, fallback: usize) !usize {
@@ -93,7 +96,7 @@ pub const Geometry = struct {
         return g.intermediate / 128;
     }
     pub fn owner(g: Geometry, layer: usize, expert: usize, unit: usize, ranks: usize) !usize {
-        if (ranks == 0 or expert > g.experts or unit >= g.units()) return error.BadExlr8Shard;
+        if (ranks == 0 or expert > g.experts or unit >= (if (expert == g.experts) (g.shared_intermediate orelse g.intermediate) / 128 else g.units())) return error.BadExlr8Shard;
         const offset = std.math.add(usize, try std.math.mul(usize, g.units(), expert), unit) catch
             return error.BadExlr8Shard;
         return try std.math.add(usize, offset, layer) % ranks;

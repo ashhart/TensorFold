@@ -22,14 +22,17 @@ pub fn parse(view: meta.View, arena: std.mem.Allocator, name: []const u8, tensor
     };
     var iter = descriptions.iterator();
     while (iter.next()) |entry| {
-        if (view.get(try std.fmt.bufPrint(&buf, "{s}.record", .{entry.key_ptr.*})) == null)
+        const record = view.get(try std.fmt.bufPrint(&buf, "{s}.record", .{entry.key_ptr.*})) orelse
             return error.Exlr8DescriptionWithoutMatrix;
-        _ = try description(view, entry.value_ptr.*);
+        _ = try reconcile(try description(view, entry.value_ptr.*), try fields(record));
     }
-    var r = try description(view, descriptions.get(name) orelse return error.MissingExlr8Description);
+    return reconcile(try description(view, descriptions.get(name) orelse return error.MissingExlr8Description), values);
+}
+fn reconcile(described: dense.Record, values: [8]i64) !dense.Record {
+    var r = described;
     r.out = std.math.cast(usize, values[1]) orelse return error.BadExlr8Record;
     r.in = std.math.cast(usize, values[2]) orelse return error.BadExlr8Record;
-    const expected = [8]i64{ if (r.format == .int8) 0 else @backingInt(r.format), values[1], values[2], if (r.halves & 1 != 0) -@as(i64, r.halves) else r.k, @backingInt(r.side), @intCast(r.channels), r.rotation, r.solve };
+    const expected = [8]i64{ if (r.format == .int8) 0 else @backingInt(r.format), values[1], values[2], if (r.halves & 1 != 0 or values[3] < 0) -@as(i64, r.halves) else r.k, @backingInt(r.side), @intCast(r.channels), r.rotation, r.solve };
     for (values, expected, 0..) |actual, wanted, i| {
         if (i != 1 and i != 2 and actual != 0 and actual != wanted) return error.Exlr8LegacyDisagreement;
     }

@@ -15,6 +15,7 @@ pub const Layer = struct {
     view: meta.View,
     shape: meta.Geometry,
     shared_units: usize,
+    projections: usize = 3,
     files: [15]?st.File = @splat(null),
     views: [15]?meta.View = @splat(null),
     selections: [15][2][3]?meta.Selection = @splat(@splat(@splat(null))),
@@ -45,12 +46,13 @@ pub const Layer = struct {
                 for (0..2) |group| {
                     if (!(if (group == 0) l.widths[slot] else l.shared_widths[slot])) continue;
                     for ([_]Proj{ .gate, .up, .down }, 0..) |p, i| {
+                        if (l.projections == 2 and p == .gate) continue;
                         const name = try std.fmt.allocPrint(l.arena.allocator(), "{s}{s}.{s}", .{ if (group == 0) "" else "shared.", if (store == .trellis) "trellis" else try store.name(&buf), p.name() });
                         const units = if (group == 0) l.shape.units() else l.shared_units;
                         const experts = if (group == 0) l.shape.experts else 1;
                         const bytes = try store.unitBytes(l.shape.hidden);
                         var stride = bytes;
-                        if (v.meta.get("pad_halves")) |value| if (std.mem.eql(u8, try meta.string(value), "true")) {
+                        if (store == .trellis) if (v.meta.get("pad_halves")) |value| if (std.mem.eql(u8, try meta.string(value), "true")) {
                             stride = (std.math.add(usize, bytes, 65535) catch return error.BadExlr8Geometry) & ~@as(usize, 65535);
                         };
                         const expected = try std.math.mul(usize, try std.math.mul(usize, experts, units), stride);
@@ -77,8 +79,10 @@ pub const Layer = struct {
         var l: Layer = .{ .number = number, .index = index, .arena = arena, .view = v, .shape = shape, .shared_units = shape.units() };
         var has_index = false;
         for (v.names.keys(), v.names.values()) |name, tensor_entry| if (std.mem.endsWith(u8, name, ".index")) {
-            if (tensor_entry.dtype != .i64 or tensor_entry.rank != 4 or tensor_entry.shape[1] != 3 or tensor_entry.shape[3] != 2)
+            if (tensor_entry.dtype != .i64 or tensor_entry.rank != 4 or (tensor_entry.shape[1] != 3 and tensor_entry.shape[1] != 2) or tensor_entry.shape[3] != 2)
                 return error.BadExlr8Shape;
+            if (has_index and tensor_entry.shape[1] != l.projections) return error.BadExlr8Shape;
+            l.projections = tensor_entry.shape[1];
             if (std.mem.startsWith(u8, name, "shared.")) {
                 if (tensor_entry.shape[0] != 1 or tensor_entry.shape[2] == 0) return error.BadExlr8Shape;
                 l.shared_units = tensor_entry.shape[2];
@@ -88,6 +92,7 @@ pub const Layer = struct {
             }
         };
         if (!has_index) return error.MissingExlr8Index;
+        l.shape.shared_intermediate = try std.math.mul(usize, l.shared_units, 128);
         try parseList(v, "widths", &l.widths, true);
         try parseList(v, "shared_widths", &l.shared_widths, true);
         try parseList(v, "stores", &l.widths, false);
@@ -133,15 +138,16 @@ pub const Layer = struct {
         var buf: [256]u8 = undefined;
         const prefix = try std.fmt.bufPrint(&buf, "{s}{s}", .{ if (shared) "shared." else "", try store.name(&key) });
         var tensor_name: [256]u8 = undefined;
-        const index = try l.view.tensor(try std.fmt.bufPrint(&tensor_name, "{s}.index", .{prefix}), .i64, &.{ experts, 3, units, 2 });
+        const index = try l.view.tensor(try std.fmt.bufPrint(&tensor_name, "{s}.index", .{prefix}), .i64, &.{ experts, l.projections, units, 2 });
         const e = if (shared) 0 else expert;
         const p = @backingInt(proj);
-        const at = (e * 3 + p) * units + h;
+        const table_proj = if (l.projections == 2) (if (proj == .gate) return error.UnsupportedExlr8Gate else p - 1) else p;
+        const at = (e * l.projections + table_proj) * units + h;
         const off = std.math.cast(usize, std.mem.readInt(i64, index.bytes[at * 16 ..][0..8], .little)) orelse return error.BadExlr8Offset;
         const bytes = std.math.cast(usize, std.mem.readInt(i64, index.bytes[at * 16 + 8 ..][0..8], .little)) orelse return error.BadExlr8Offset;
         if (bytes != try store.unitBytes(l.shape.hidden)) return error.BadExlr8Offset;
         const checksum_name = try std.fmt.bufPrint(&tensor_name, "{s}.checksum", .{prefix});
-        const sums = try l.view.tensor(checksum_name, .u64, &.{ experts, 3, units });
+        const sums = try l.view.tensor(checksum_name, .u64, &.{ experts, l.projections, units });
         var en: ex.Entry = .{ .off = off, .len = bytes, .chan = &.{}, .block = &.{}, .checksum = std.mem.readInt(u64, sums.bytes[at * 8 ..][0..8], .little) };
         if (store == .trellis) {
             var name: [256]u8 = undefined;

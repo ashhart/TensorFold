@@ -83,12 +83,12 @@ fn checkRow(value: Value, count: ?usize) !usize {
 }
 fn validateLayer(layer: std.json.ObjectMap, scalars: bool) !void {
     if (scalars and (layer.get("down") orelse return error.MissingExlr8Projection) != .array) {
-        for ([_][]const u8{ "gate", "up", "down" }) |name| _ = try meta.Store.parse(layer.get(name) orelse
-            return error.MissingExlr8Projection);
+        for ([_][]const u8{ "up", "down" }) |name| _ = try meta.Store.parse(layer.get(name) orelse return error.MissingExlr8Projection);
+        if (layer.get("gate")) |value| _ = try meta.Store.parse(value);
         if (layer.get("shared")) |value| {
             const shared = try meta.object(value);
-            for ([_][]const u8{ "gate", "up", "down" }) |name| _ = try meta.Store.parse(shared.get(name) orelse
-                return error.MissingExlr8Projection);
+            for ([_][]const u8{ "up", "down" }) |name| _ = try meta.Store.parse(shared.get(name) orelse return error.MissingExlr8Projection);
+            if (shared.get("gate")) |gate| _ = try meta.Store.parse(gate);
         }
         return;
     }
@@ -97,14 +97,18 @@ fn validateLayer(layer: std.json.ObjectMap, scalars: bool) !void {
     for (down) |value| _ = try meta.Store.parse(value);
     var units: ?usize = null;
     for ([_][]const u8{ "gate", "up" }) |name| {
+        if (std.mem.eql(u8, name, "gate") and !layer.contains(name)) continue;
         const grid = try meta.array(layer.get(name));
         if (grid.len != down.len) return error.BadExlr8Widths;
         for (grid) |row| units = try checkRow(row, units);
     }
     if (layer.get("shared")) |value| {
         const shared = try meta.object(value);
-        for ([_][]const u8{ "gate", "up" }) |name| _ = try checkRow(shared.get(name) orelse
-            return error.MissingExlr8Projection, units);
+        var shared_units: ?usize = null;
+        for ([_][]const u8{ "up", "gate" }) |name| {
+            if (std.mem.eql(u8, name, "gate") and !shared.contains(name)) continue;
+            shared_units = try checkRow(shared.get(name) orelse return error.MissingExlr8Projection, shared_units);
+        }
         _ = try meta.Store.parse(shared.get("down") orelse return error.MissingExlr8Projection);
     }
 }

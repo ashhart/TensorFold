@@ -18,15 +18,13 @@ struct TfDenseRows {
 
 // An E4M3 code's value: its 7 low bits as fp16 bits are the value times 2^-8 (normal and subnormal alike).
 inline float tf_e4m3(uint code) {
-  const float v = float(as_type<half>(ushort((code & 0x7Fu) << 7))) * 256.0f;
-  const float s = (code & 0x80u) ? -v : v;
-  return (code & 0x7Fu) == 0x7Fu ? NAN : s;
+  return tf_e8_value(code);
 }
 
 // Lane `lane`'s four weights of matrix row o at chunk inputs 4 lane .. 4 lane + 3, chunk c (128 inputs from in0).
 inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c, uint lane, thread float (&w)[4]) {
   const uint i = j.in0 + 128 * c + 4 * lane;
-  if ((j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
+  if ((j.format & 131072u) || (j.format & 4096u) || j.format == 8u || j.format == 264u || j.format == 13u || j.format == 9u) {
     for (uint n = 0; n < 4; ++n)
       w[n] = tf_e8_dense_v4(W, j.format, o, i + n, j.out_total, j.in_total, j.w, j.s, j.pad0);
     return;
@@ -48,8 +46,8 @@ inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c
     case TF_MXFP8: {
       const uint q = *reinterpret_cast<const device uint*>(W + j.w + ulong(o) * j.in_total + i);
       const uint e = W[j.s + ulong(o) * (j.in_total / 32) + i / 32];
-      // 2^(e - 127) is exact; e outside [1, 254] would leave fp32's normal range and never occurs in a release.
-      const float s = as_type<float>(e << 23);
+      // 2^(e - 127), including the FP32 subnormal at exponent zero.
+      const float s = tf_e8_power(e);
       for (uint n = 0; n < 4; ++n) w[n] = tf_e4m3((q >> (8 * n)) & 0xFFu) * s;
       break;
     }

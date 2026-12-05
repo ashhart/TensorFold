@@ -30,6 +30,9 @@ TF_E8_INLINE float tf_e8_dense_v4(const TF_E8_DATA unsigned char* W, unsigned fo
         TfExlr8U64(o / 32u) * ((ins + 31u) / 32u) + i / 32u;
     return tf_e8_value(W[w + at]) * tf_e8_power(W[s + sc]);
   }
+  if (format == 131075u) {
+    return tf_e8_value(W[w + oi]) * tf_e8_power(W[s + TfExlr8U64(o) * (ins / 32u) + i / 32u]);
+  }
   if (format == 13u) {
     const unsigned byte = W[w + oi / 2u], code = i & 1u ? byte >> 4 : byte & 15u;
     const unsigned a = code & 7u;

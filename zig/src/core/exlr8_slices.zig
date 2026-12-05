@@ -102,6 +102,16 @@ pub const Layer = struct {
         if (result == .trellis) {
             const e, const u = try l.identity(at);
             result.trellis = try overlay.half(base_index, l.number, e, u, l.slice.store, result.trellis);
+            var key: [16]u8 = undefined;
+            var name: [256]u8 = undefined;
+            const prefix = try std.fmt.bufPrint(&name, "slices.tp{d}.{s}.rank{d}.L{d:0>3}", .{ l.slice.tp, try l.slice.store.name(&key), l.slice.rank, l.number });
+            if (try sliceOverride(overlay.view, prefix, "chan", l.chan.?)) |chan| {
+                result.trellis.chan = std.mem.bytesAsSlice(f16, chan.bytes[(at * 3 + @backingInt(proj)) * 256 ..][0..256]);
+            }
+            if (try sliceOverride(overlay.view, prefix, "block", l.block.?)) |block| {
+                const offset = (e * 3 + @backingInt(proj)) * l.geometry.hidden / 64;
+                result.trellis.block = std.mem.bytesAsSlice(f16, block.bytes[offset..][0 .. l.geometry.hidden / 64]);
+            }
         }
         return result;
     }
@@ -172,4 +182,13 @@ fn layerValue(value: meta.Value, layer: u16) !?meta.Value {
         if (number_ == layer) return entry.value_ptr.*;
     }
     return null;
+}
+
+fn sliceOverride(view: meta.View, prefix: []const u8, suffix: []const u8, base: st.Tensor) !?st.Tensor {
+    var buf: [512]u8 = undefined;
+    const replacement = view.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ prefix, suffix })) orelse return null;
+    if (replacement.dtype != base.dtype or replacement.rank != base.rank or !std.mem.eql(usize, &replacement.shape, &base.shape))
+        return error.BadExlr8OverlayShape;
+    try @import("exlr8_qheal.zig").finite(replacement);
+    return replacement;
 }

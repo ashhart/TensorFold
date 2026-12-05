@@ -52,6 +52,12 @@ pub const Builder = struct {
 };
 
 pub fn layer(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, intermediate: usize, experts: usize, t: codec.Trellis) !void {
+    return layerBooks(a, dir, hidden, intermediate, experts, t, false);
+}
+pub fn layerBooks(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, intermediate: usize, experts: usize, t: codec.Trellis, mixed: bool) !void {
+    return layerFormat(a, dir, hidden, intermediate, experts, t, mixed, 3);
+}
+pub fn layerFormat(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, intermediate: usize, experts: usize, t: codec.Trellis, mixed: bool, projections: usize) !void {
     try dir.createDirPath(io, "experts");
     var key: [16]u8 = undefined;
     const store: meta.Store = .{ .trellis = t.halves };
@@ -64,7 +70,7 @@ pub fn layer(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, intermediate:
         .pmul1x_f16 => "pmul1x-f16 V2 L20 0x13755EC1 0xF8D9B559, fp16",
         else => return error.FixtureCodebook,
     };
-    const wm = try std.json.Stringify.valueAlloc(a, .{ .format = "exlr8-v2", .contents = "trellis", .codebook = description, .pad_halves = "false" }, .{});
+    const wm = try std.json.Stringify.valueAlloc(a, .{ .format = "exlr8-v2", .contents = "trellis", .codebook = if (mixed) "mix" else description, .codebooks = if (mixed) "mcg 0xCBAC1FED, E4M3 rounding; pmcgx V2 L20 0xCBAC1FED 0xBCA14C51, E4M3 rounding" else description, .pad_halves = "false" }, .{});
     var weights = try Builder.init(a, wm);
     const unit_bytes = try store.unitBytes(hidden);
     const units = intermediate / 128;
@@ -75,9 +81,15 @@ pub fn layer(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, intermediate:
     for (seed, 0..) |*byte, i| byte.* = @truncate(37 * i + 11);
     var offsets: [3]usize = undefined;
     for ([_][]const u8{ "gate", "up", "down" }, 0..) |proj, p| {
-        const name = try std.fmt.allocPrint(a, "trellis.{s}{s}{s}", .{ proj, if (t.book == .mcg) "" else ".", if (t.book == .mcg) "" else t.book.name() });
+        if (projections == 2 and p == 0) continue;
+        const name = try std.fmt.allocPrint(a, "trellis.{s}{s}{s}", .{ proj, if (mixed or t.book != .mcg) "." else "", if (mixed) "mix" else if (t.book == .mcg) "" else t.book.name() });
         offsets[p] = try weights.add(name, "U8", &.{total}, null, total);
         try weights.chunks.append(a, .{ .at = offsets[p] - 65536, .bytes = seed });
+    }
+    if (mixed) {
+        const ids = try a.alloc(u8, experts);
+        for (ids, 0..) |*id, e| id.* = @intCast(e % 2);
+        _ = try weights.add("trellis.codebook", "U8", &.{experts}, ids, ids.len);
     }
     try weights.write(dir, try std.fmt.allocPrint(a, "experts/exlr8-layer-000.{s}.safetensors", .{width}));
     const im = try std.fmt.allocPrint(a, "{{\"format\":\"exlr8-v2\",\"contents\":\"index\",\"widths\":\"{d}\",\"shared_widths\":\"\"}}", .{value});
@@ -86,31 +98,63 @@ pub fn layer(a: std.mem.Allocator, dir: std.Io.Dir, hidden: usize, intermediate:
     @memset(signs, 1);
     _ = try index.add("signs.in", "I8", &.{hidden}, signs, hidden);
     _ = try index.add("signs.out", "I8", &.{hidden}, signs, hidden);
-    const pairs = try a.alloc(u8, experts * 3 * units * 16);
-    const sums = try a.alloc(u8, experts * 3 * units * 8);
+    const pairs = try a.alloc(u8, experts * projections * units * 16);
+    const sums = try a.alloc(u8, experts * projections * units * 8);
     const chan = try a.alloc(f16, experts * intermediate);
     const block = try a.alloc(f16, experts * hidden / 128);
     @memset(chan, 1);
     @memset(block, 1);
-    var checks: [2]u64 = undefined;
-    for ([_][]const u8{ zeros, seed }, &checks) |bytes, *sum| {
+    var checks: [4]u64 = undefined;
+    for (0..2) |id| for ([_][]const u8{ zeros, seed }, 0..) |bytes, which| {
         var h = xxh.Hasher.init(0);
         h.update(bytes);
         h.update(std.mem.sliceAsBytes(chan[0..128]));
         h.update(std.mem.sliceAsBytes(block[0 .. hidden / 128]));
-        sum.* = h.final();
-    }
-    for (0..experts) |e| for (0..3) |p| for (0..units) |u| {
-        const at = (e * 3 + p) * units + u;
-        std.mem.writeInt(u64, pairs[at * 16 ..][0..8], offsets[p] + (e * units + u) * unit_bytes, .little);
-        std.mem.writeInt(u64, pairs[at * 16 + 8 ..][0..8], unit_bytes, .little);
-        std.mem.writeInt(u64, sums[at * 8 ..][0..8], checks[@intFromBool(e == 0 and u == 0)], .little);
+        if (mixed) h.update(&.{@intCast(id)});
+        checks[2 * id + which] = h.final();
     };
-    _ = try index.add(try std.fmt.allocPrint(a, "{s}.index", .{width}), "I64", &.{ experts, 3, units, 2 }, pairs, pairs.len);
-    _ = try index.add(try std.fmt.allocPrint(a, "{s}.checksum", .{width}), "U64", &.{ experts, 3, units }, sums, sums.len);
+    for (0..experts) |e| for (0..projections) |p| for (0..units) |u| {
+        const at = (e * projections + p) * units + u;
+        std.mem.writeInt(u64, pairs[at * 16 ..][0..8], offsets[if (projections == 2) p + 1 else p] + (e * units + u) * unit_bytes, .little);
+        std.mem.writeInt(u64, pairs[at * 16 + 8 ..][0..8], unit_bytes, .little);
+        std.mem.writeInt(u64, sums[at * 8 ..][0..8], checks[(if (mixed) 2 * (e % 2) else 0) + @intFromBool(e == 0 and u == 0)], .little);
+    };
+    _ = try index.add(try std.fmt.allocPrint(a, "{s}.index", .{width}), "I64", &.{ experts, projections, units, 2 }, pairs, pairs.len);
+    _ = try index.add(try std.fmt.allocPrint(a, "{s}.checksum", .{width}), "U64", &.{ experts, projections, units }, sums, sums.len);
     for ([_][]const u8{ "gate", "up", "down" }) |proj| {
+        if (projections == 2 and std.mem.eql(u8, proj, "gate")) continue;
         _ = try index.add(try std.fmt.allocPrint(a, "{s}.{s}.{s}", .{ width, proj, if (std.mem.eql(u8, proj, "down")) "suh" else "svh" }), "F16", &.{ experts, intermediate }, std.mem.sliceAsBytes(chan), chan.len * 2);
         _ = try index.add(try std.fmt.allocPrint(a, "{s}.{s}.{s}", .{ width, proj, if (std.mem.eql(u8, proj, "down")) "sv_block" else "su_block" }), "F16", &.{ experts, hidden / 128 }, std.mem.sliceAsBytes(block), block.len * 2);
     }
+    try index.write(dir, "experts/exlr8-layer-000.index.safetensors");
+}
+
+pub fn native(a: std.mem.Allocator, dir: std.Io.Dir, store: meta.Store) !void {
+    try dir.createDirPath(io, "experts");
+    const bytes = try a.alloc(u8, try store.unitBytes(128));
+    @memset(bytes, 3);
+    const metadata = .{ .format = "exlr8-v4", .hidden_size = "128", .moe_intermediate_size = "128", .n_routed_experts = "2", .num_hidden_layers = "1", .first_moe_layer = "0", .pad_halves = "true" };
+    const md = try std.json.Stringify.valueAlloc(a, metadata, .{});
+    var weights = try Builder.init(a, md);
+    var key: [16]u8 = undefined;
+    const name = try a.dupe(u8, try store.name(&key));
+    var offsets: [3]usize = undefined;
+    for ([_][]const u8{ "gate", "up", "down" }, 0..) |proj, p| {
+        const joined = try a.alloc(u8, 2 * bytes.len);
+        @memcpy(joined[0..bytes.len], bytes);
+        @memcpy(joined[bytes.len..], bytes);
+        offsets[p] = try weights.add(try std.fmt.allocPrint(a, "{s}.{s}", .{ name, proj }), "U8", &.{joined.len}, joined, joined.len);
+    }
+    try weights.write(dir, try std.fmt.allocPrint(a, "experts/exlr8-layer-000.{s}.safetensors", .{name}));
+    const im = try std.fmt.allocPrint(a, "{{\"format\":\"exlr8-v4\",\"hidden_size\":\"128\",\"moe_intermediate_size\":\"128\",\"n_routed_experts\":\"2\",\"stores\":\"{s}\"}}", .{name});
+    var index = try Builder.init(a, im);
+    var pairs: [2 * 3 * 2]i64 = undefined;
+    var sums: [2 * 3]u64 = @splat(xxh.hash(0, bytes));
+    for (0..2) |e| for (0..3) |p| {
+        pairs[(e * 3 + p) * 2] = @intCast(offsets[p] + e * bytes.len);
+        pairs[(e * 3 + p) * 2 + 1] = @intCast(bytes.len);
+    };
+    _ = try index.add(try std.fmt.allocPrint(a, "{s}.index", .{name}), "I64", &.{ 2, 3, 1, 2 }, std.mem.sliceAsBytes(&pairs), @sizeOf(@TypeOf(pairs)));
+    _ = try index.add(try std.fmt.allocPrint(a, "{s}.checksum", .{name}), "U64", &.{ 2, 3, 1 }, std.mem.sliceAsBytes(&sums), @sizeOf(@TypeOf(sums)));
     try index.write(dir, "experts/exlr8-layer-000.index.safetensors");
 }
