@@ -161,9 +161,15 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
         return null;
     }
     const h = try gpa.create(Host);
+    errdefer gpa.destroy(h);
+    errdefer opened.deinit();
     h.* = .{ .gpa = gpa, .io = io, .opened = opened, .b = undefined, .cfg = undefined, .clock = undefined, .core = undefined, .host = undefined };
     const g = try run.glue.Geometry.fromText(opened.c.text);
     h.b = B.init(gpa, .{ .stream = opened.stream, .k = &opened.kern, .loaded = &opened.loaded, .x = &opened.x, .ex = opened.experts(), .pool = &opened.pool, .state = &opened.view.state, .context = context, .vocab = g.vocab, .unpadded = g.unpadded_vocab, .streams = opened.streams, .drafter = opened.dspark, .encoder = if (opened.tower != null) .{ .ctx = h, .encode = encode, .free = freePicture } else null });
+    errdefer {
+        if (h.drafted) |*x| x.deinit();
+        h.b.deinit();
+    }
     var facts = h.b.facts();
     var served = h.b.backend();
     if (opened.dspark) |d| {
@@ -183,8 +189,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, window: i64, 
         std.log.info("xpu: DSpark drafter, a block pass takes {d:.2} ms", .{h.dlane.step_ms});
     }
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
+    errdefer h.cfg.deinit(gpa);
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.cfg, served, h.clock.clock());
+    errdefer h.core.deinit();
     const kept = opened.slots - opened.streams;
     h.startup = try std.fmt.allocPrint(gpa, "Intel GPU engine: {s}, {d:.2} GB on the device, context {d}; {d} stream(s) a round on the lane core, {d} kept prompt state(s), sampling on the host", .{ opened.ctx.name(), @as(f64, @floatFromInt(opened.loaded.arena)) / 1e9, window, opened.streams, kept });
     h.host = api.LaneHost.init(gpa, io, &h.core, .{ .name = "xpu-inkling2", .lanes = opened.streams, .context_window = @intCast(window), .context_fitted = true, .startup = h.startup, .prefill_step = prompt_rows, .logprobs = served.vtable.first_row != null, .structures = served.vtable.first_masked != null });
