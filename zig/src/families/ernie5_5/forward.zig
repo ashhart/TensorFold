@@ -457,7 +457,7 @@ pub const MoeBufs = struct {
 pub fn moeShared(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, h: u64, n: usize) !void {
     const hidden: usize = c.hidden;
     try k.mm(s, h, hidden, n, w.router, b.logits, .f32);
-    try x.moe.picks(s, b.logits, w.bias, w.rscale, b.ids, b.wts, .{ .rows = n });
+    try x.moe.picks(s, b.logits, w.bias, w.rscale, b.ids, b.wts, .{ .rows = n, .k = c.moe.topk, .ls = 2 * @as(usize, c.moe.experts) });
     try k.mm(s, h, hidden, n, w.fc1, b.lat, .bf16);
 }
 
