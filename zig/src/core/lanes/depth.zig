@@ -22,9 +22,12 @@ pub const State = struct {
     copy_wait: ?u64 = null,
     copy_band: ?usize = null,
     copy_rounds: u64 = 0,
+    seen: []u64 = &.{},
+    depth_rounds: u64 = 0,
 
     pub fn deinit(st: *State, gpa: Allocator) void {
         gpa.free(st.p);
+        if (st.seen.len > 0) gpa.free(st.seen);
         if (st.ms) |*t| t.deinit(gpa);
         if (st.copy_ms) |*t| t.deinit(gpa);
     }
@@ -95,7 +98,11 @@ pub const Rule = struct {
     pub fn rates(r: *Rule, who: Who) ![]f64 {
         if (who.state.* == null) {
             const n = @min(r.prior.len, @max(1, r.most_drafts));
-            who.state.* = .{ .p = try r.gpa.dupe(f64, r.prior[0..n]) };
+            const p = try r.gpa.dupe(f64, r.prior[0..n]);
+            errdefer r.gpa.free(p);
+            const seen = try r.gpa.alloc(u64, n);
+            @memset(seen, 0);
+            who.state.* = .{ .p = p, .seen = seen };
         }
         return who.state.*.?.p;
     }
@@ -103,6 +110,8 @@ pub const Rule = struct {
     /// Draft j was tried when drafts 1 .. j - 1 were kept; its estimate moves toward whether it was kept.
     pub fn observeDepth(r: *Rule, who: Who, proposed: i64, accepted: i64) !void {
         const p = try r.rates(who);
+        const st = &who.state.*.?;
+        st.depth_rounds += 1;
         const n = @min(@max(proposed, 0), @as(i64, @intCast(p.len)));
         var j: i64 = 0;
         while (j < n) : (j += 1) {
@@ -110,6 +119,7 @@ pub const Rule = struct {
             const hit: f64 = if (accepted > j) 1.0 else 0.0;
             const at: usize = @intCast(j);
             p[at] += r.k.depth_rate * (hit - p[at]);
+            if (at < st.seen.len) st.seen[at] = st.depth_rounds;
         }
     }
 
