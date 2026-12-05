@@ -298,3 +298,13 @@ pub const MappedFile = struct {
         return error.UnexpectedFile;
     }
 };
+pub const ane = struct {
+    pub const Program = @import("src/metal/ane.zig").Program;
+    pub const Request = @import("src/metal/ane.zig").Request;
+    pub const Surface = struct { buffer: Buffer };
+    /// The recording boundary never has a Neural Engine; the share stays absent.
+    pub fn available() bool {
+        return false;
+    }
+};
+pub const ane_share = @import("src/metal/ane_share.zig");

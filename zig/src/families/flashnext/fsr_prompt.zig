@@ -9,6 +9,13 @@ pub fn run(m: *fz.Model, segs: []fz.Prompt.Seg) !void {
     r.begin(cb, if (r.serial) .serial else .concurrent);
     errdefer r.abort();
     var lane: segments.Lane = .{ .k = 0, .cb = cb, .enc = r.enc, .fence = undefined };
+    // The share's handoff splits the lane's command buffers behind a fence; stock chunks never need one.
+    var lane_fence = false;
+    if (m.ane != null) {
+        lane.fence = try @import("../../core/fence.zig").Fence.init(r.device);
+        lane_fence = true;
+    }
+    defer if (lane_fence) lane.fence.deinit();
     var hooks: fz.Prompt.Hooks = .{ .m = m, .segs = segs };
     try hooks.begin(&lane);
     const s = &segs[0];
@@ -20,4 +27,5 @@ pub fn run(m: *fz.Model, segs: []fz.Prompt.Seg) !void {
     lane.enc = r.enc;
     try hooks.finish(&lane);
     try m.finish(cb);
+    if (m.ane) |sh| try sh.drain();
 }
