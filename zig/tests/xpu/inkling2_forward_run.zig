@@ -33,6 +33,7 @@ pub fn main(init: std.process.Init) !void {
     var sizes: [8]u32 = undefined;
     var n_sizes: usize = 0;
     if (is_chunks) while (args.next()) |a| : (n_sizes += 1) {
+        if (n_sizes == sizes.len) return error.TooManyChunkSizes;
         sizes[n_sizes] = try std.fmt.parseInt(u32, a, 10);
     };
     var widest: u32 = 64;
