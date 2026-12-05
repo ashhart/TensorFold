@@ -8,13 +8,13 @@ const c = core.spec;
 const g = core.gates;
 const width = 128;
 const stress_initial: f32 = 1 + 0x1p-12;
-const served = [_]c.Shape{
-    .{ .rows = 17, .n = 8, .k = 4 },
-    .{ .rows = 64, .n = 8, .k = 4 },
-    .{ .rows = 2048, .n = 8, .k = 4 },
-    .{ .rows = 17, .n = 16, .k = 8 },
-    .{ .rows = 64, .n = 16, .k = 8 },
-    .{ .rows = 2048, .n = 16, .k = 8 },
+const served = blk: {
+    const rows = [_]usize{ 1, 17, 64, 1024, 2048, 4096 };
+    var cases: [rows.len * 2]c.Shape = undefined;
+    for ([_]usize{ 8, 16 }, 0..) |heads, rank| {
+        for (rows, 0..) |n, i| cases[rank * rows.len + i] = .{ .rows = n, .n = heads, .k = heads / 2 };
+    }
+    break :blk cases;
 };
 
 pub const Gdn = struct {
@@ -79,7 +79,7 @@ pub const Gdn = struct {
     }
 
     pub fn prepare(self: *Gdn, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (shape.rows == 0 or shape.rows > 2048 or shape.k * 2 != shape.n or (shape.n != 8 and shape.n != 16)) return false;
+        if (shape.rows == 0 or shape.rows > 4096 or shape.k * 2 != shape.n or (shape.n != 8 and shape.n != 16)) return false;
         self.rig.reset();
         self.shape = shape;
         const qn = shape.rows * shape.k * width;
@@ -135,7 +135,21 @@ pub const Gdn = struct {
         try self.launch(self.base, 16, self.inputs[4], self.base_y, self.base_state);
         @memcpy(self.baseline.items[0..y_bytes], try self.rig.bytes(self.base_y, y_bytes));
         @memcpy(self.baseline.items[y_bytes..], try self.rig.bytes(self.base_state, st_bytes));
+        if (!self.old_grid) {
+            try self.checkAliased(self.base, 16);
+            try self.checkAliased(self.tile, 64);
+        }
         return self.baseline.items;
+    }
+
+    /// Compare an actual input/output alias with the separate-buffer reference for both kernels.
+    fn checkAliased(self: *Gdn, handle: xpu.Kernel, groups: u32) !void {
+        const y_bytes = self.yCount() * 4;
+        const state_bytes = self.stateCount() * 4;
+        try self.rig.dev.s.copy(self.base_state, self.inputs[4], state_bytes);
+        try self.launch(handle, groups, self.base_state, self.base_y, self.base_state);
+        if (!std.mem.eql(u8, self.baseline.items[0..y_bytes], try self.rig.bytes(self.base_y, y_bytes))) return error.AliasedGdnOutputDiffers;
+        if (!std.mem.eql(u8, self.baseline.items[y_bytes..], try self.rig.bytes(self.base_state, state_bytes))) return error.AliasedGdnStateDiffers;
     }
 
     pub fn check(self: *Gdn, gate: c.Gate) !?[]const u8 {

@@ -21,3 +21,11 @@ The strict PR verifier compares the named base with upstream main and enforces a
 FAIL perf-receipt (1 error(s))
 ERROR: stale base_sha 44066a80f091 != expected merge-base 86ccfdca1087
 ```
+
+## Model-free rank geometry and state aliasing
+
+The replacement contract runs 1, 17, 64, 1,024, 2,048 and 4,096 rows for both rank geometries (8V/4QK and 16V/8QK per rank). At each shape the existing and candidate kernels first use separate input/output state. Each kernel also runs from the same initial state with the input and output state pointers aliased. The test compares every output and final-state byte against the separate-buffer original. The 4,096-row cell tests the kernel directly; the production prefill limit stays at 2,048.
+
+On BMG-G31 (0xe223) all 12 shapes matched and the old-grid control failed at 1×8×4, byte 128. The full XPU contract passed 28/28 kernel gates, 17/17 planted failures detected and zero launch-limit findings. Exit 0.
+
+[Updated standard prompt pack with logprobs](https://github.com/ashhart/TensorFold/pull/6433#issuecomment-7433282639)
