@@ -6,6 +6,7 @@ const Reader = @import("reader.zig").Reader;
 const wo = @import("core").weight_only;
 const st = @import("core").safetensors;
 const quant = @import("core").quant;
+const exl3 = @import("exl3_checkpoint.zig");
 
 pub fn centeredNorm(name: []const u8) bool {
     for ([_][]const u8{ ".hc_norm.weight", ".q_norm.weight", ".k_norm.weight", ".q_layernorm.weight", ".k_layernorm.weight", ".norm_key.weight", ".norm_query.weight", ".norm_conv.weight" }) |tail|
@@ -22,6 +23,7 @@ pub fn Placed(comptime B: type) type {
             scales: B.Buffer,
             biases: B.Buffer,
             params: wo.Params,
+            exl3_halves: u16 = 0,
         };
         a: std.mem.Allocator,
         storage: std.heap.ArenaAllocator,
@@ -82,6 +84,7 @@ pub fn Placed(comptime B: type) type {
             if (want.role == .integer_vector or want.role == .fp8_table or want.role == .bf16_table or want.role == .table_scale) return;
             if (want.role == .embedding and !(self.c.tie_embeddings and std.mem.endsWith(u8, name, "embed_tokens"))) return;
             const mem = self.storage.allocator();
+            if (want.exl3_part != .none) return;
             if (want.role != .matrix and want.role != .embedding) {
                 const t = try self.reader.get(name);
                 const count = t.bytes.len / t.dtype.size();
@@ -90,6 +93,7 @@ pub fn Placed(comptime B: type) type {
                 const widened = try mem.alloc(f32, count);
                 for (widened, 0..) |*v, i| v.* = switch (t.dtype) {
                     .bf16 => @bitCast(@as(u32, std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little)) << 16),
+                    .f16 => half(t.bytes, i),
                     .f32 => @bitCast(std.mem.readInt(u32, t.bytes[4 * i ..][0..4], .little)),
                     else => return error.Qwen4VectorStorage,
                 };
@@ -102,6 +106,25 @@ pub fn Placed(comptime B: type) type {
                 return;
             }
             const recipe = want.recipe;
+            const n = want.shape.dims[0];
+            const k = want.shape.dims[1];
+            if (want.exl3_checkpoint and exl3.hasMatrix(self.reader.header, name)) {
+                const trellis = try self.raw(name, "trellis");
+                const suh = try self.raw(name, "suh");
+                const svh = try self.raw(name, "svh");
+                if (self.dry) return;
+                const p: wo.Params = .{ .rows = 1, .n = @intCast(n), .k = @intCast(k), .format = .bf16, .group = 64, .scale_kind = .bf16 };
+                var problem: cfg.Problem = .{};
+                const halves = try exl3.matrixHalves(self.reader.header, name, n, k, &problem);
+                try self.matrices.put(mem, try mem.dupe(u8, name), .{
+                    .weight = trellis,
+                    .scales = suh,
+                    .biases = svh,
+                    .params = p,
+                    .exl3_halves = halves,
+                });
+                return;
+            }
             const scale = switch (recipe.format) {
                 .bf16 => self.dummy,
                 .mlx4, .mlx8 => try self.raw(name, "scales"),
@@ -109,7 +132,15 @@ pub fn Placed(comptime B: type) type {
                 .nvfp4 => try self.raw(name, "weight_scale"),
             };
             const biases = if (recipe.format == .mlx4 or recipe.format == .mlx8) try self.raw(name, "biases") else self.dummy;
-            const weight = try self.raw(name, "weight");
+            const stored_weight = try self.tensor(name, "weight");
+            const weight = if (want.exl3_checkpoint and stored_weight.dtype == .f16) blk: {
+                if (self.dry) return self.addBytes(stored_weight.bytes.len);
+                // The native Qwen4 dense path consumes BF16. Keep the source tensor as stored.
+                const converted = try self.a.alloc(u16, stored_weight.numel());
+                defer self.a.free(converted);
+                for (converted, 0..) |*v, i| v.* = quant.convert.bf16(half(stored_weight.bytes, i));
+                break :blk try self.put(std.mem.sliceAsBytes(converted));
+            } else try self.raw(name, "weight");
             if (self.dry) return;
             const kind: wo.Scale = if (recipe.format == .mlx4 or recipe.format == .mlx8) switch ((try self.tensor(name, "scales")).dtype) {
                 .bf16 => .bf16,
@@ -133,9 +164,33 @@ pub fn Placed(comptime B: type) type {
             _ = try wo.validate(p);
             try self.matrices.put(mem, try mem.dupe(u8, name), .{ .weight = weight, .scales = scale, .biases = biases, .params = p });
         }
+        fn lookupExl3Ngram(self: *Self, name: []const u8, id: usize, out: []u16, p: *cfg.Problem) !void {
+            if (out.len != exl3.row_dim) return p.reject(name);
+            const first = try self.tensor(name, "shard_0.trellis");
+            const shard_rows = first.shape[0];
+            const shard_id = id / shard_rows;
+            if (shard_id >= self.c.ngram_parts) return p.reject(name);
+            var buf: [48]u8 = undefined;
+            const shard = try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.trellis", .{shard_id}));
+            const biases = try self.tensor(name, "head_bias");
+            const offsets = try self.tensor(name, "head_offsets");
+            const sizes = try self.tensor(name, "head_vocab_sizes");
+            const head = for (0..biases.shape[0]) |i| {
+                const offset: usize = @intCast(std.mem.readInt(i64, offsets.bytes[i * 8 ..][0..8], .little));
+                const size: usize = @intCast(std.mem.readInt(i64, sizes.bytes[i * 8 ..][0..8], .little));
+                if (id >= offset and id - offset < size) break i;
+            } else return p.reject(name);
+            const stride = exl3.row_dim + 2;
+            const row = shard.bytes[(id % shard_rows) * stride ..][0..stride];
+            const bias = biases.bytes[head * exl3.row_dim * 2 ..][0 .. exl3.row_dim * 2];
+            var decoded: [exl3.row_dim]f16 = undefined;
+            try @import("core").exl3_ngram.decode8(row, bias, &decoded);
+            for (out, decoded) |*v, h| v.* = quant.convert.bf16(@floatCast(h));
+        }
         /// The checkpoint's row is a lookup, not a projection: only the selected row is decoded and staged.
         pub fn lookup(self: *Self, name: []const u8, id: usize, out: []u16, problem: *cfg.Problem) !void {
             if (self.c.experts > 0 and std.mem.endsWith(u8, name, ".ngram_embedding")) {
+                if (self.c.quant.mode == .exl3) return self.lookupExl3Ngram(name, id, out, problem);
                 const first = try self.tensor(name, "shard_0.weight");
                 if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
                 const shard_id = id / first.shape[0];
@@ -217,6 +272,11 @@ pub fn Placed(comptime B: type) type {
             self.* = undefined;
         }
     };
+}
+
+fn half(bytes: []const u8, i: usize) f32 {
+    const h: f16 = @bitCast(std.mem.readInt(u16, bytes[2 * i ..][0..2], .little));
+    return @floatCast(h);
 }
 fn scalar(t: st.Tensor, at: usize) f32 {
     return switch (t.dtype) {
