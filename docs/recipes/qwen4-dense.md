@@ -152,4 +152,7 @@ suite registers the whole two-launch pipeline under each entry's resource name,
 comparing both boundaries with separate batched baseline allocations. The two
 resource records are pending nvcc measurements; CPU parity is not a resource or
 device performance receipt. `TF_QWEN4_CUDA_MOE_DECODE=batched` restores the baseline;
-unset selects direct slots only at one row. Two or more rows keep the old route.
+unset selects direct slots only at one row on covered layers. Loading tests both
+expert groups and the routed top-k with the encoder's shared predicate; any uncovered
+layer keeps the batched route at one row too. The direct image loads only when at
+least one layer qualifies. Two or more rows keep the old route.
