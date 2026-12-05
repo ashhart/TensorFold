@@ -55,6 +55,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     startup_receipt.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = startup_spans, .filters = &.{"startup receipt:"} })).step);
     startup_receipt.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"startup receipt:"} })).step);
     @import("q27_profile_host.zig").steps(b, server_tests);
+    b.step("test-myelin-server-host", "Myelin's flags off by default, Day-0 on its own flag and install for admin keys only").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"myelin server:"} })).step);
     b.step("test-wait-reasons-server-host", "The ledger's wait, refusal and failure labels in /metrics and /v1/load").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"wait reason ledger:"} })).step);
     b.step("test-inkling2-thinking-budget-host", "Inkling 2 CLI and request thinking budgets close thinking; no-budget tokens stay unchanged").dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = server_tests,

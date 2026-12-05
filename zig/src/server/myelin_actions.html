@@ -1,0 +1,404 @@
+
+let currentSourceId = 0;
+let currentSourceKind = "matmul";
+let currentSourceMeta = null;
+
+function renderOpenAndProfile(d) {
+  const mp = d.model_profile;
+  if (mp && mp.sampled) {
+    const b = mp.buckets;
+    el("profMeta").textContent = `${(mp.total_us / 1000).toFixed(2)} ms/tok · ${mp.classes.length} GPU op classes`;
+    el("profBody").innerHTML = `<div class="profbar"><i style="width:${b.matmuls_pct}%;background:var(--accent)"></i><i style="width:${b.deltanet_pct}%;background:var(--cyan)"></i><i style="width:${b.attention_pct}%;background:var(--violet)"></i><i style="width:${b.norm_mlp_pct}%;background:var(--warm)"></i><i style="width:${b.glue_pct}%;background:#64748b"></i></div><div class="legend" style="margin-top:8px"><span><i style="background:var(--accent)"></i>Matmuls <b>${b.matmuls_pct.toFixed(1)}%</b></span><span><i style="background:var(--cyan)"></i>DeltaNet <b>${b.deltanet_pct.toFixed(1)}%</b></span><span><i style="background:var(--violet)"></i>Attention <b>${b.attention_pct.toFixed(1)}%</b></span><span><i style="background:var(--warm)"></i>Norm+MLP <b>${b.norm_mlp_pct.toFixed(1)}%</b></span></div>`;
+  }
+  const opens = d.open_kernels || [];
+  el("openRows").innerHTML = !opens.length ? '<tr><td colspan="7" class="empty">Open non-matmul kernels appear automatically on first token.</td></tr>' : opens.map(o => `<tr><td><span class="role">${esc(o.kind)}</span><span class="phase prefill">OPEN #${o.id}</span></td><td style="font-family:var(--mono);font-size:12px">K=${o.k}${o.n ? " · N=" + o.n : ""}</td><td style="font-family:var(--mono);font-size:12px">${nf.format(o.calls)}</td><td style="font-family:var(--mono);font-size:12px">${o.active_tgem} B · ${o.active_occ} th</td><td style="font-family:var(--mono);font-size:12px">${o.active_us > 0 ? `${o.baseline_us.toFixed(1)} → ${o.active_us.toFixed(1)} µs (${o.gain_pct >= 0 ? "+" : ""}${o.gain_pct.toFixed(1)}%)` : esc(o.label)}</td><td><span class="pill ${o.witness_proven ? "ok" : o.evolved ? "forage" : ""}">${o.witness_proven ? "PROVEN · " + nf.format(o.witness_calls) : o.evolved ? "ZERO WITNESS" : "BASELINE"}</span></td><td><button class="inspect" onclick="inspectSource(${o.id},'open')">Edit Metal 4</button></td></tr>`).join("");
+  const rc = d.receipts;
+  if (rc) {
+    el("rcBadge").textContent = `${rc.verified ? "CHAIN VERIFIED" : "UNVERIFIED"} · ${rc.total_tx} tx`;
+    el("rcHead").textContent = rc.head_hash ? `head:${rc.head_hash.slice(0, 14)}` : "";
+  }
+}
+
+async function armProfile() {
+  await fetch(BASE + "/v1/myelin/profile", { method: "POST", body: "{}" });
+  fetchStatus();
+}
+
+async function inspectSource(id, kind) {
+  try {
+    const k = kind === "open" ? "open" : "matmul";
+    const q = k === "open" ? "open_id=" + id : "id=" + id;
+    const r = await fetch(BASE + "/v1/myelin/source?" + q, { cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    currentSourceId = d.id || id;
+    currentSourceKind = k;
+    currentSourceMeta = d;
+    currentSource = d.source || "";
+    el("mTitle").textContent = `${d.role} · Live Metal 4 Workbench`;
+    el("mDna").textContent = `${d.dna} · ${d.bit_exact ? "0-ULP" : "SK"} · ${d.gain_pct >= 0 ? "+" : ""}${d.gain_pct.toFixed(1)}%`;
+    const wc = d.witness_calls || 0;
+    const ev = d.custom || d.evolved || d.gain_pct > 0;
+    el("mWitness").className = "pill " + (ev && wc > 0 ? "ok" : ev ? "forage" : "");
+    el("mWitness").textContent = ev && wc > 0 ? `PROVEN · ${wc} calls` : ev ? "ZERO WITNESS" : "BASELINE";
+    el("btnUndo").style.display = (d.journal_depth || 0) > 0 ? "inline-block" : "none";
+    el("btnUndo").textContent = `<1ms Undo (${d.journal_depth || 0})`;
+    el("btnRevert").style.display = k === "matmul" && (d.gain_pct > 0 || d.custom) ? "inline-block" : "none";
+    const tgemDrop = d.base_tgem > 0 && d.active_tgem < d.base_tgem ? ` <b class="good">(-${Math.round((d.base_tgem - d.active_tgem) / d.base_tgem * 100)}%)</b>` : "";
+    el("mHwBar").innerHTML = `<span>TGEM SRAM: <b>${d.base_tgem || 0} B → ${d.active_tgem || 0} B</b>${tgemDrop}</span><span>Occupancy: <b>${d.base_occ || 0} → ${d.active_occ || 0} th/TG</b></span><span>Latency: <b>${d.baseline_us ? `${d.baseline_us.toFixed(1)} → ${(d.active_us || d.baseline_us).toFixed(1)} µs` : "—"}</b></span><span>Journal: <b>${d.journal_depth || 0}/8</b></span>`;
+    const lin = Array.isArray(d.lineage) ? d.lineage : [];
+    const baseStep = `<div class="lstep"><div>Baseline</div><div>${esc(d.baseline_dna || "RM1·TN1·PF1")} · ${d.baseline_us ? d.baseline_us.toFixed(1) + " µs" : "—"}</div></div>`;
+    el("mLineage").innerHTML = lin.length ? baseStep + lin.map((st, idx) => `<span style="color:var(--dim)">→</span><div class="lstep ${idx === lin.length - 1 ? "win" : ""}"><div><b>G${st.gen}</b> · ${esc(String(st.origin).toUpperCase())} · <b>+${st.gain_pct.toFixed(1)}%</b></div><div>${esc(st.dna)} · ${st.us.toFixed(1)} µs</div></div>`).join("") : "";
+    el("edRes").style.display = "none";
+    el("mCode").value = currentSource;
+    el("modal").showModal();
+  } catch (_) {}
+}
+
+async function injectCurrent() {
+  if (!currentSourceId) return;
+  const btn = el("btnInject"), box = el("edRes");
+  btn.disabled = true; btn.textContent = "Compiling & 0-ULP Verifying…";
+  try {
+    const body = { source: el("mCode").value, label: el("edLabel").value || "CUSTOM", force_if_exact: el("edForce").checked };
+    if (currentSourceKind === "open") body.open_id = currentSourceId;
+    else {
+      body.shape_id = currentSourceId;
+      body.row_mult = (currentSourceMeta && currentSourceMeta.row_mult) || 1;
+      body.tile_mult = (currentSourceMeta && currentSourceMeta.tile_mult) || 1;
+      body.sg_m = (currentSourceMeta && currentSourceMeta.sg_m) || 1;
+      body.compact_m1 = !!(currentSourceMeta && currentSourceMeta.compact_m1);
+      body.inline_sums = !!(currentSourceMeta && currentSourceMeta.inline_sums);
+    }
+    const r = await fetch(BASE + "/v1/myelin/install", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const res = await r.json();
+    box.style.display = "block";
+    box.className = "edres " + (res.installed ? "ok" : res.outcome === "slower_than_incumbent" ? "warn" : "bad");
+    box.innerHTML = `<b>${res.installed ? "HOT-SWAPPED LIVE (tx #" + res.tx_id + ")" : esc(String(res.outcome).toUpperCase())}</b> · Compile ${Number(res.compile_ms || 0).toFixed(1)} ms · Total ${Number(res.total_ms || 0).toFixed(1)} ms · ${res.bit_exact ? "0-ULP EXACT" : "ERR"} ${res.baseline_us > 0 ? `· ${res.baseline_us.toFixed(1)} → ${res.candidate_us.toFixed(1)} µs (${res.gain_pct >= 0 ? "+" : ""}${res.gain_pct.toFixed(1)}%)` : ""}${res.compiler_log ? `<pre class="edlog">${esc(res.compiler_log)}</pre>` : ""}`;
+    if (res.installed) { fetchStatus(); inspectSource(currentSourceId, currentSourceKind); }
+  } finally { btn.disabled = false; btn.textContent = "Hot-Inject Live (~150ms)"; }
+}
+
+async function undoCurrent() {
+  if (!currentSourceId) return;
+  const body = currentSourceKind === "open" ? { open_id: currentSourceId } : { shape_id: currentSourceId };
+  const r = await fetch(BASE + "/v1/myelin/uninstall", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const u = await r.json();
+  el("edRes").style.display = "block";
+  el("edRes").className = "edres " + (u.ok ? "ok" : "bad");
+  el("edRes").textContent = u.message || (u.ok ? `Undid in ${Number(u.undo_ms || 0).toFixed(2)} ms` : "Undo failed");
+  if (u.ok) { fetchStatus(); inspectSource(currentSourceId, currentSourceKind); }
+}
+
+async function rollbackCurrent() {
+  if (!currentSourceId) return;
+  await fetch(BASE + "/v1/myelin/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rollback_id: currentSourceId }) });
+  el("modal").close();
+  fetchStatus();
+}
+
+function exportProof() {
+  if (!lastStatus) return;
+  const pack = { generator: "TensorFold Myelin", exported_at: new Date().toISOString(), hardware: { chip: lastStatus.chip, bandwidth_gbs: lastStatus.chip_gbs, peak_tflops: lastStatus.chip_tflops, peak_achieved_gbs: lastStatus.peak_gbs }, model: lastStatus.model, strict_zero_ulp: !lastStatus.allow_sk, summary: lastStatus.summary, pathways: lastStatus.shapes, recent_events: eventList.slice(-60) };
+  const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob); const a = document.createElement("a");
+  a.href = url; a.download = `myelin-proof-${String(lastStatus.model || "model").replace(/[^a-z0-9._-]+/gi, "_")}.json`; a.click(); URL.revokeObjectURL(url);
+}
+
+function drawRoofline(d) {
+  const cv = el("roofCanvas"); if (!cv) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2), w = cv.clientWidth || 960, h = cv.clientHeight || 236;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext("2d"); g.save(); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  const pad = { l: 58, r: 22, t: 22, b: 32 }, pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+  const xOf = ai => pad.l + ((Math.log10(Math.max(0.5, Math.min(1024, ai))) - Math.log10(0.5)) / (Math.log10(1024) - Math.log10(0.5))) * pw;
+  const yOf = gf => pad.t + ph * (1 - (Math.log10(Math.max(80, Math.min(80000, gf))) - Math.log10(80)) / (Math.log10(80000) - Math.log10(80)));
+  g.strokeStyle = "rgba(36,48,66,0.55)"; g.lineWidth = 1; g.fillStyle = "#6c7c96"; g.font = "10px ui-monospace,monospace";
+  for (const ai of [1,4,16,64,256,1024]) { const x = xOf(ai); g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ph); g.stroke(); g.textAlign = "center"; g.fillText(String(ai), x, h - 14); }
+  g.fillStyle = "#8b98ae"; g.textAlign = "center"; g.fillText("Arithmetic Intensity (FLOPs / Byte)", pad.l + pw * 0.5, h - 2);
+  for (const gf of [100,1000,10000,50000]) { const y = yOf(gf); g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + pw, y); g.stroke(); g.textAlign = "right"; g.fillText(gf >= 1000 ? `${gf/1000}T` : `${gf}G`, pad.l - 7, y + 3.5); }
+  const bw = d.chip_gbs || 614, peakGf = (d.chip_tflops || 48) * 1000, rx = xOf(peakGf / bw);
+  g.fillStyle = "rgba(255,107,107,0.045)"; g.beginPath(); g.moveTo(pad.l, pad.t); g.lineTo(pad.l + pw, pad.t); g.lineTo(pad.l + pw, yOf(peakGf)); g.lineTo(rx, yOf(peakGf)); g.lineTo(xOf(0.5), yOf(bw * 0.5)); g.closePath(); g.fill();
+  g.save(); g.strokeStyle = "rgba(139,152,174,0.3)"; g.setLineDash([4,4]); g.beginPath(); g.moveTo(rx, pad.t); g.lineTo(rx, pad.t + ph); g.stroke(); g.restore();
+  g.save(); g.strokeStyle = "#38d6ff"; g.lineWidth = 2.2; g.shadowColor = "#38d6ff"; g.shadowBlur = 10;
+  g.beginPath(); g.moveTo(xOf(0.5), yOf(bw * 0.5)); g.lineTo(rx, yOf(peakGf)); g.lineTo(pad.l + pw, yOf(peakGf)); g.stroke(); g.restore();
+  g.fillStyle = "#7fe4ff"; g.font = "700 10px ui-monospace,monospace"; g.textAlign = "right";
+  g.fillText(`${Math.round(bw)} GB/s DRAM · ${(peakGf/1000).toFixed(0)} TFLOP/s PEAK`, pad.l + pw - 6, yOf(peakGf) - 7);
+  for (const sh of (d.shapes || []).filter(s => (s.active_gflops || 0) > 0 && (s.ai || 0) > 0)) {
+    const ax = xOf(sh.ai), ay = yOf(sh.active_gflops), by = yOf(sh.base_gflops || sh.active_gflops), col = sh.phase === "decode" ? "#2ef2a2" : "#38d6ff";
+    if (sh.promotions > 0 && Math.abs(by - ay) > 2) { g.strokeStyle = "rgba(255,190,70,0.55)"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(ax, by); g.lineTo(ax, ay); g.stroke(); g.strokeStyle = "#ffbe46"; g.beginPath(); g.arc(ax, by, 3.2, 0, Math.PI * 2); g.stroke(); }
+    g.fillStyle = sh.promotions > 0 ? col : "#8b98ae"; g.shadowColor = col; g.shadowBlur = sh.promotions > 0 ? 10 : 0;
+    g.beginPath(); g.arc(ax, ay, sh.promotions > 0 ? 4.8 : 3.5, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+    if (sh.gain_pct >= 5 || sh.bw_pct >= 88) { g.fillStyle = "#dce7f7"; g.font = "650 9.5px ui-monospace,monospace"; g.textAlign = ax > pad.l + pw * 0.72 ? "right" : "left"; g.fillText(`${sh.role} +${sh.gain_pct.toFixed(0)}%`, ax + (ax > pad.l + pw * 0.72 ? -9 : 9), ay + 3); }
+  }
+  g.restore();
+}
+
+async function toggleFuel() {
+  const btn = el("btnFuel");
+  if (fuelCtl) { fuelCtl.abort(); fuelCtl = null; btn.className = "btn"; btn.textContent = "Fuel Evolution"; return; }
+  fuelCtl = new AbortController();
+  btn.className = "btn fuel-on"; btn.textContent = "Stop Traffic Burst";
+  const prompts = [
+    ["List 5 hardware limits of unified memory GPU decoding on Apple Silicon in concise bullets.", 112],
+    ["Metal 4 simdgroup matrix operations, register-resident dequantization, L2 cache swizzling, and threadgroup memory compaction. ".repeat(20) + "\nSummarize the top three levers in 4 bullets.", 80],
+    ["Explain how split-K reduction trades threadgroup occupancy against barrier latency.", 112],
+    ["Autoregressive token decoding is DRAM bandwidth-bound while long-context prefill saturates tensor-core compute across wide projections. ".repeat(24) + "\nSynthesize in 3 sentences.", 80],
+  ];
+  try {
+    const mRes = await fetch(BASE + "/v1/models");
+    const mJson = await mRes.json();
+    const model = (mJson.data && mJson.data[0] && mJson.data[0].id) || (lastStatus && lastStatus.model) || "default";
+    for (const [text, max_tokens] of prompts) {
+      if (fuelCtl.signal.aborted) break;
+      await fetch(BASE + "/v1/chat/completions", {
+        method: "POST", signal: fuelCtl.signal, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model, messages: [{ role: "user", content: text }], max_tokens, temperature: 0.0, chat_template_kwargs: { enable_thinking: false }, stream: false })
+      });
+      fetchStatus();
+    }
+  } catch (_) {} finally {
+    fuelCtl = null; btn.className = "btn"; btn.textContent = "Fuel Evolution";
+  }
+}
+
+function drawOrganism(now) {
+  const cv = el("orgCanvas");
+  if (cv && lastStatus) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = cv.clientWidth || 960, h = cv.clientHeight || 248;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext("2d");
+    g.save(); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+    g.strokeStyle = "rgba(43,56,77,0.22)"; g.lineWidth = 1;
+    for (let gx = 40; gx < w; gx += 48) { g.beginPath(); g.moveTo(gx, 0); g.lineTo(gx, h); g.stroke(); }
+    for (let gy = 36; gy < h; gy += 48) { g.beginPath(); g.moveTo(0, gy); g.lineTo(w, gy); g.stroke(); }
+    for (const ev of eventList) {
+      if (ev.seq <= orgFxSeq) continue;
+      orgFxSeq = ev.seq;
+      if (["promoted","cached","forage","transfer","breed"].includes(ev.kind)) {
+        orgFx.push({ shapeId: ev.shape_id, donorId: ev.donor_id || 0, kind: ev.kind, label: ev.gain_pct > 0 ? `+${ev.gain_pct.toFixed(1)}%` : ev.kind.toUpperCase(), t0: now, dur: ev.kind === "transfer" ? 2200 : 1900 });
+      }
+    }
+    if (orgFx.length > 32) orgFx = orgFx.slice(-32);
+    const shapes = lastStatus.shapes || [];
+    const live = lastStatus.live;
+    el("orgMeta").textContent = live && live.shape_id > 0 ? `Active scanner: ${String(live.origin).toUpperCase()} · ${live.dna}` : `${shapes.length} live GPU weight pathways · click any node to inspect lineage & Metal 4`;
+    if (!shapes.length) {
+      orgNodes = []; g.fillStyle = "#8b98ae"; g.font = "13px system-ui,sans-serif"; g.textAlign = "center";
+      g.fillText("Send a chat or click \"Fuel Evolution\" to light up the live GPU neural pathway graph…", w * 0.5, h * 0.5);
+    } else {
+      const dec = shapes.filter(s => s.phase === "decode").sort((a,b) => roleRank(a.role) - roleRank(b.role) || a.id - b.id);
+      const pre = shapes.filter(s => s.phase === "prefill").sort((a,b) => roleRank(a.role) - roleRank(b.role) || a.id - b.id);
+      orgNodes = [];
+      const padX = 56, spanX = Math.max(120, w - padX * 2);
+      const place = (list, baseY, arch) => list.forEach((sh, i) => {
+        const u = list.length === 1 ? 0.5 : i / (list.length - 1);
+        orgNodes.push({ id: sh.id, x: padX + u * spanX, y: baseY + Math.sin(u * Math.PI) * arch, r: Math.max(13, Math.min(25, 11.5 + Math.log2(1 + Math.max(0.5, sh.weight_mb)) * 2.1)), shape: sh });
+      });
+      if (dec.length && pre.length) { place(dec, h * 0.34, -14); place(pre, h * 0.72, 14); }
+      else if (dec.length) place(dec, h * 0.52, -16);
+      else place(pre, h * 0.52, 16);
+      const byId = new Map(orgNodes.map(n => [n.id, n]));
+      const isBase = lastStatus.mode === "baseline";
+      const decSpd = Math.min(2.6, Math.max(0.35, ((lastStatus.summary && lastStatus.summary.latest_decode_tps) || 25) / 55));
+      const preSpd = Math.min(2.8, Math.max(0.4, ((lastStatus.summary && lastStatus.summary.latest_prefill_tps) || 400) / 900));
+      for (const phase of ["decode", "prefill"]) {
+        const lane = orgNodes.filter(n => n.shape.phase === phase);
+        if (!lane.length) continue;
+        const col = isBase ? "#ffbe46" : phase === "decode" ? "#2ef2a2" : "#38d6ff";
+        const rgb = isBase ? "255,190,70" : phase === "decode" ? "46,242,162" : "56,214,255";
+        g.font = "700 10px ui-monospace,monospace"; g.fillStyle = `rgba(${rgb},0.65)`; g.textAlign = "left";
+        g.fillText(phase === "decode" ? "DECODE SPINE · TOKEN FLOW" : "PREFILL SPINE · PROMPT CHUNKS", 14, lane[0].y - 36);
+        for (let i = 0; i + 1 < lane.length; i++) {
+          const a = lane[i], b = lane[i + 1];
+          g.strokeStyle = `rgba(${rgb},0.22)`; g.lineWidth = 2; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+          const u = ((now * 0.00045 * (phase === "decode" ? decSpd : preSpd)) + i * 0.29) % 1;
+          g.fillStyle = col; g.shadowColor = col; g.shadowBlur = 10;
+          g.beginPath(); g.arc(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, 2.6, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
+        }
+      }
+      orgFx = orgFx.filter(fx => now - fx.t0 < fx.dur);
+      for (const fx of orgFx) {
+        const p = (now - fx.t0) / fx.dur, alpha = Math.max(0, 1 - p), dst = byId.get(fx.shapeId);
+        if (!dst) continue;
+        if (fx.kind === "transfer" && fx.donorId > 0 && byId.has(fx.donorId)) {
+          const src = byId.get(fx.donorId), cx = (src.x + dst.x) * 0.5, cy = Math.min(src.y, dst.y) - 48;
+          g.save(); g.strokeStyle = `rgba(56,214,255,${alpha * 0.9})`; g.lineWidth = 2.4; g.shadowColor = "#38d6ff"; g.shadowBlur = 14;
+          g.beginPath(); g.moveTo(src.x, src.y); g.quadraticCurveTo(cx, cy, dst.x, dst.y); g.stroke();
+          const t = Math.min(1, p * 1.45);
+          g.fillStyle = "#fff"; g.beginPath(); g.arc((1-t)*(1-t)*src.x + 2*(1-t)*t*cx + t*t*dst.x, (1-t)*(1-t)*src.y + 2*(1-t)*t*cy + t*t*dst.y, 4, 0, Math.PI * 2); g.fill(); g.restore();
+        }
+        const rc = (fx.kind === "breed" || fx.kind === "forage") ? `rgba(182,125,255,${alpha})` : fx.kind === "transfer" ? `rgba(56,214,255,${alpha})` : `rgba(46,242,162,${alpha})`;
+        g.strokeStyle = rc; g.lineWidth = 2.4 * alpha; g.beginPath(); g.arc(dst.x, dst.y, dst.r + 6 + p * 34, 0, Math.PI * 2); g.stroke();
+        g.font = "700 10.5px ui-monospace,monospace"; g.fillStyle = rc; g.textAlign = "center"; g.fillText(fx.label, dst.x, dst.y - dst.r - 12 - p * 18);
+      }
+      const liveId = (live && live.shape_id) || 0;
+      for (const n of orgNodes) {
+        const sh = n.shape, evo = sh.promotions > 0, prov = sh.state === "proven", scan = liveId === sh.id || ["compiling","benchmarking","foraging"].includes(sh.state), hov = orgHover === sh.id;
+        const rgb = isBase ? "255,190,70" : prov ? "255,214,102" : sh.phase === "decode" ? "46,242,162" : "56,214,255";
+        const mc = isBase ? "#ffbe46" : prov ? "#ffd666" : sh.phase === "decode" ? "#2ef2a2" : "#38d6ff";
+        const rad = n.r * (1 + Math.sin(now * 0.003 + n.id * 1.1) * (evo ? 0.06 : 0.025));
+        if (evo || hov) {
+          const grad = g.createRadialGradient(n.x, n.y, rad * 0.3, n.x, n.y, rad * 1.9);
+          grad.addColorStop(0, `rgba(${rgb},${hov ? 0.42 : 0.24})`); grad.addColorStop(1, `rgba(${rgb},0)`);
+          g.fillStyle = grad; g.beginPath(); g.arc(n.x, n.y, rad * 1.9, 0, Math.PI * 2); g.fill();
+        }
+        g.fillStyle = evo ? "#111d29" : "#0f151f"; g.strokeStyle = hov ? "#fff" : evo ? mc : "#2b384d"; g.lineWidth = hov ? 2.4 : evo ? 2 : 1.2;
+        g.beginPath(); g.arc(n.x, n.y, rad, 0, Math.PI * 2); g.fill(); g.stroke();
+        const bwf = Math.max(0, Math.min(1, (sh.bw_pct || 0) / 100));
+        if (bwf > 0.01) { g.strokeStyle = mc; g.lineWidth = 3.2; g.beginPath(); g.arc(n.x, n.y, rad + 4.5, -Math.PI/2, -Math.PI/2 + bwf * Math.PI * 2); g.stroke(); }
+        if (scan) {
+          const ang = now * 0.0035; g.save(); g.strokeStyle = sh.state === "foraging" ? "#b67dff" : "#38d6ff"; g.lineWidth = 2; g.setLineDash([6,5]);
+          g.beginPath(); g.arc(n.x, n.y, rad + 10, ang, ang + Math.PI * 2); g.stroke(); g.restore();
+          if (liveId === sh.id && live && live.dna) { g.font = "700 9.5px ui-monospace,monospace"; g.fillStyle = sh.state === "foraging" ? "#d5b4ff" : "#7fe4ff"; g.textAlign = "center"; g.fillText(`${String(live.origin).toUpperCase()} · ${live.dna}`, n.x, n.y - rad - 16); }
+        }
+        g.textAlign = "center"; g.fillStyle = evo ? "#eef3fa" : "#8b98ae"; g.font = "700 10px ui-monospace,monospace";
+        g.fillText(sh.gain_pct >= 0.5 ? `+${sh.gain_pct.toFixed(0)}%` : `G${sh.gen || 1}`, n.x, n.y + 3.5);
+        g.fillStyle = hov ? "#fff" : "#c6d2e4"; g.font = "650 10.5px ui-monospace,monospace"; g.fillText(sh.role, n.x, n.y + rad + 18);
+        g.fillStyle = "#6c7c96"; g.font = "9.5px ui-monospace,monospace"; g.fillText(`G${sh.gen || 1} · ${sh.explored || sh.tested}/${sh.space || "?"}`, n.x, n.y + rad + 30);
+      }
+    }
+    g.restore();
+  }
+  requestAnimationFrame(drawOrganism);
+}
+el("orgCanvas").addEventListener("mousemove", ev => {
+  const rect = ev.target.getBoundingClientRect(), x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+  const hit = orgNodes.find(n => Math.hypot(x - n.x, y - n.y) <= n.r + 10);
+  orgHover = hit ? hit.id : null;
+  ev.target.style.cursor = hit ? "pointer" : "default";
+  const tip = el("orgTip");
+  if (!hit) { tip.style.display = "none"; return; }
+  const s = hit.shape;
+  tip.style.display = "flex";
+  tip.innerHTML = `<b>${esc(s.role)}</b> <span class="phase ${esc(s.phase)}">${esc(s.phase)}</span> <span>${s.n}×${s.k} (${s.weight_mb.toFixed(1)} MB)</span> <span>DNA: <b>${esc(s.active_dna)}</b></span> <span>G${s.gen || 1} · ${s.explored || s.tested}/${s.space || "?"} DNA</span> <span style="color:var(--accent)">${s.gain_pct > 0 ? "+" + s.gain_pct.toFixed(1) + "%" : esc(s.state.toUpperCase())} · click to inspect</span>`;
+});
+el("orgCanvas").addEventListener("mouseleave", () => { orgHover = null; el("orgTip").style.display = "none"; });
+el("orgCanvas").addEventListener("click", ev => {
+  const rect = ev.target.getBoundingClientRect(), x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+  const hit = orgNodes.find(n => Math.hypot(x - n.x, y - n.y) <= n.r + 10);
+  if (hit) inspectSource(hit.id);
+});
+requestAnimationFrame(drawOrganism);
+
+function copySource() {
+  const txt = el("mCode") ? el("mCode").value : currentSource;
+  if (navigator.clipboard && txt) navigator.clipboard.writeText(txt).catch(() => {});
+}
+
+async function setMode(mode) {
+  await fetch(BASE + "/v1/myelin/mode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode })
+  });
+  fetchStatus();
+}
+
+async function toggleContinuous() {
+  const next = !(lastStatus && lastStatus.continuous !== false);
+  await fetch(BASE + "/v1/myelin/mode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ continuous: next })
+  });
+  fetchStatus();
+}
+
+async function triggerStep() {
+  await fetch(BASE + "/v1/myelin/step", { method: "POST" });
+  fetchStatus();
+}
+
+async function resetMyelin(clearCache) {
+  await fetch(BASE + "/v1/myelin/reset", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clear_cache: !!clearCache })
+  });
+  fetchStatus();
+}
+
+async function runShootout() {
+  if (shootoutRunning) return;
+  shootoutRunning = true;
+  const btn = el("btnShoot");
+  const box = el("verdict");
+  btn.disabled = true;
+  btn.textContent = "Running A/B Shootout…";
+  box.style.display = "block";
+  box.innerHTML = "<b>Live A/B Shootout in progress:</b> switching to Baseline, running greedy decode + prefill burst, then flipping live to Myelin…";
+  try {
+    const mRes = await fetch(BASE + "/v1/models");
+    const mJson = await mRes.json();
+    const model = (mJson.data && mJson.data[0] && mJson.data[0].id) || (lastStatus && lastStatus.model) || "default";
+    const prompt = "Explain why memory bandwidth limits autoregressive LLM decode on unified memory GPUs and list four kernel scheduling optimizations.";
+    async function runOnce(mode) {
+      await setMode(mode);
+      const t0 = performance.now();
+      const r = await fetch(BASE + "/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model, messages: [{ role: "user", content: prompt }],
+          max_tokens: 128, temperature: 0.0,
+          chat_template_kwargs: { enable_thinking: false }, stream: false
+        })
+      });
+      const j = await r.json();
+      const dt = (performance.now() - t0) / 1000;
+      const toks = (j.usage && j.usage.completion_tokens) || 128;
+      const msg = j.choices && j.choices[0] && j.choices[0].message;
+      const text = ((msg && msg.content) || "") + "\0" + ((msg && msg.reasoning_content) || "");
+      return { tps: toks / dt, dt, text };
+    }
+    const b1 = await runOnce("baseline");
+    box.innerHTML = `<b>Live A/B Shootout (1/2):</b> Baseline finished at <b>${b1.tps.toFixed(1)} tok/s</b> (${b1.dt.toFixed(2)}s). Switching live to <b>Myelin</b>…`;
+    const m1 = await runOnce("myelin");
+    const gain = (m1.tps - b1.tps) / b1.tps * 100;
+    const exact = b1.text === m1.text;
+    box.innerHTML = `
+      <div><b>Live A/B Shootout Complete</b> · ${exact ? '<span style="color:var(--accent)">100% BIT-IDENTICAL OUTPUT</span>' : '<span style="color:var(--warm)">OUTPUT DIFFERED (SK MODE)</span>'}</div>
+      <div class="vgrid">
+        <span>Baseline: <b style="color:var(--warm)">${b1.tps.toFixed(1)} tok/s</b> (${b1.dt.toFixed(2)}s)</span>
+        <span>→</span>
+        <span>Myelin: <span class="vbig">${m1.tps.toFixed(1)} tok/s</span> (${m1.dt.toFixed(2)}s)</span>
+        <span class="delta ${gain >= 0 ? "up" : ""}">${gain >= 0 ? "+" : ""}${gain.toFixed(2)}% live speedup</span>
+      </div>`;
+  } catch (err) {
+    box.innerHTML = `<b>Shootout error:</b> ${esc(err && err.message ? err.message : err)}`;
+  } finally {
+    await setMode("myelin").catch(() => {});
+    btn.disabled = false;
+    btn.textContent = "Run Live A/B Shootout";
+    shootoutRunning = false;
+  }
+}
+
+function connectSse() {
+  const es = new EventSource(BASE + "/v1/myelin/events?after=" + lastSeq);
+  es.onopen = () => { el("sseState").textContent = "SSE live"; el("sseState").style.color = "var(--accent)"; };
+  es.addEventListener("myelin", ev => {
+    try {
+      const item = JSON.parse(ev.data);
+      if (item.seq > lastSeq) {
+        eventList.push(item);
+        lastSeq = item.seq;
+        if (eventList.length > 140) eventList = eventList.slice(-140);
+        renderFeed();
+      }
+      fetchStatus();
+    } catch (_) {}
+  });
+  es.addEventListener("disabled", () => { el("sseState").textContent = "Myelin off"; es.close(); });
+  es.onerror = () => { el("sseState").textContent = "reconnecting…"; el("sseState").style.color = "var(--warm)"; };
+}
+
+fetchStatus();
+connectSse();
+setInterval(fetchStatus, 1200);
+window.addEventListener("resize", () => { if (lastStatus) render(lastStatus); });
+</script>
+</body>
+</html>

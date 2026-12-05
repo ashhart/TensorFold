@@ -1,5 +1,6 @@
 //! Standalone CLI runner and verifier for Qwen3.8 Flash Next (qwen4_exp) on Intel Xe2 GPUs (TP={1,2,4} + PLE + MTP).
 const std = @import("std");
+const checkpoint = @import("xpu_checkpoint.zig");
 const eng = @import("xpu_engine.zig");
 const Engine = eng.Engine;
 
@@ -88,61 +89,24 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn checkCheckpoint(io: std.Io, dir: []const u8) !void {
-    const model = try eng.ld.geometry.read(gpa, io, dir);
-    switch (model.format) {
-        .tfq_ultra => {
-            try @import("xpu_tfqultra.zig").checkCheckpoint(gpa, io, dir);
-            std.debug.print("TFQ Ultra pass: 40 pinned sidecars, 30,840 routed and shared expert projections\n", .{});
-        },
-        .fp8 => try checkFp8Experts(io, dir, model),
-        .mlx_q4 => {},
-    }
-    var ngram = try eng.ple.Ngram.initWithFormat(gpa, io, dir, model.format);
-    defer ngram.deinit();
-    if (ngram.width() != model.hidden or ngram.hash.n != 3) return error.UnexpectedCheckpointPle;
-    const tokens = [_]u32{ 273, 810, @intCast(ngram.hash.eos), 485, 247, 510 };
-    const out = try gpa.alloc(u16, tokens.len * ngram.width());
-    defer gpa.free(out);
-    const split = try gpa.alloc(u16, out.len);
-    defer gpa.free(split);
-    var one_history = [_]i64{ ngram.hash.eos, ngram.hash.eos };
-    var split_history = one_history;
-    try ngram.rows(&one_history, &tokens, out);
-    const seam = 3 * ngram.width();
-    try ngram.rows(&split_history, tokens[0..3], split[0..seam]);
-    try ngram.rows(&split_history, tokens[3..], split[seam..]);
-    if (!std.mem.eql(u16, out, split) or !std.mem.eql(i64, &one_history, &split_history)) return error.PleChunkMismatch;
-    if (std.mem.allEqual(u16, out, 0)) return error.EmptyPleRows;
-    const digest = std.hash.XxHash64.hash(0, std.mem.sliceAsBytes(out));
-    std.debug.print("PLE pass: {d} shard slices, {d} mapped bytes, {d} rows of {d} BF16 values, hash {x:0>16} (whole == chunked)\n", .{
-        ngram.hash.shards, ngram.total_bytes, tokens.len, ngram.width(), digest,
-    });
-}
-
-fn checkFp8Experts(io: std.Io, dir: []const u8, model: eng.ld.geometry.Shape) !void {
-    const fp8 = @import("core").quant.fp8;
-    var store = try eng.ld.Store.open(gpa, io, dir);
-    defer store.deinit();
-    var buf: [256]u8 = undefined;
-    for (0..model.layers) |layer| {
-        for (0..model.experts) |expert| {
-            for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, 0..) |projection, i| {
-                const down = i == 2;
-                const n = if (down) model.hidden else model.expert_width;
-                const k = if (down) model.expert_width else model.hidden;
-                const stem = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.mlp.experts.{d}.{s}", .{ layer, expert, projection });
-                _ = try fp8.read(&store, stem, n, k, .f32, null);
-            }
+    var why: checkpoint.Why = .{};
+    const r = checkpoint.check(gpa, io, dir, &why) catch |err| {
+        if (why.len > 0) std.debug.print("checkpoint refused: {s}\n", .{why.text()});
+        return err;
+    };
+    if (r.model.format == .tfq_ultra) std.debug.print("TFQ Ultra pass: 40 pinned sidecars, 30,840 routed and shared expert projections\n", .{});
+    if (r.model.format == .fp8) {
+        std.debug.print("FP8 pass: {d} expert matrices and FP32 block-scale headers\n", .{r.experts});
+        for ([_]usize{ 2, 4 }) |tp| {
+            const plan = try eng.ld.TpShape.forModel(r.model, tp);
+            std.debug.print("TP={d}: {d} local experts, {d} query heads, {d} KV heads, weight floor {d} bytes/rank\n", .{
+                tp, plan.local_e, plan.nq, plan.nkv, plan.fp8WeightFloor(),
+            });
         }
-        store.release();
     }
-    std.debug.print("FP8 pass: {d} expert matrices and FP32 block-scale headers\n", .{model.layers * model.experts * 3});
-    for ([_]usize{ 2, 4 }) |tp| {
-        const plan = try eng.ld.TpShape.forModel(model, tp);
-        std.debug.print("TP={d}: {d} local experts, {d} query heads, {d} KV heads, weight floor {d} bytes/rank\n", .{
-            tp, plan.local_e, plan.nq, plan.nkv, plan.fp8WeightFloor(),
-        });
-    }
+    std.debug.print("PLE pass: {d} shard slices, {d} mapped bytes, {d} rows of {d} BF16 values, hash {x:0>16} (whole == each of {d} chunkings)\n", .{
+        r.ple_shards, r.ple_bytes, r.rows, r.width, r.digest, r.splits,
+    });
 }
 
 fn runIncrementalSweep(e: *Engine, lens: []const usize, steps: usize) !void {

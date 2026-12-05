@@ -350,6 +350,9 @@ pub const Projection = struct {
     inline_sums: bool = false,
     /// Capacity is the reg or opted-in row count on tensor units, otherwise 16.
     max_rows: u32 = reg_rows,
+    row_mult: u8 = 1, // a Myelin schedule's 16-row blocks a threadgroup (1, 2 or 4)
+    tile_mult: u8 = 1, // its 32-column tiles a threadgroup (1 or 2)
+    sg_m: u8 = 1, // its simdgroups along M a threadgroup (1, 2 or 4)
 
     pub fn init(a: std.mem.Allocator, device: mtl.Device, l: Layout) !Projection {
         try l.validate();
@@ -360,21 +363,7 @@ pub const Projection = struct {
         if (!units and !l.cooperative and !l.reg) kernel_layout.rows = capacity;
         const text = try source(a, kernel_layout);
         defer a.free(text);
-        const adapted = try frags.source(device, a, text);
-        defer a.free(adapted);
-        const lib = try mtl.Library.fromSource(device, adapted, mtl.CompileOptions.mlx());
-        defer lib.deinit();
-        const p = try mtl.Pipeline.init(device, lib, if (l.reg) "tf_lane_reg" else if (l.cooperative) "tf_lane_pair" else "tf_lane", false);
-        errdefer p.deinit();
-        if (p.simdWidth() != 32 or p.maxThreads() < l.sk * (if (l.cooperative) @as(usize, 64) else 32)) return error.UnsupportedPipelineShape;
-        var sums_pipe: ?mtl.Pipeline = null;
-        var sums_buffer: ?mtl.Buffer = null;
-        if (l.precompute_sums) {
-            sums_pipe = try mtl.Pipeline.init(device, lib, "tf_lane_sums", false);
-            errdefer sums_pipe.?.deinit();
-            sums_buffer = try device.buffer(capacity * (l.k / l.format.group) * 4, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
-        }
-        return .{ .pipe = p, .external_sums = l.precompute_sums and l.format.bits == 8 and l.format.group == 64 and !l.cooperative, .n = l.n, .k = l.k, .group_count = l.k / l.format.group, .weight_bytes = l.weightWords() * 4, .metadata_bytes = l.metadataElements() * 2, .output_bytes = if (l.output == .f32) 4 else 2, .y_stride = l.y_stride orelse l.n, .tile_count = l.tiles(), .sk = l.sk, .sums_pipe = sums_pipe, .sums_buffer = sums_buffer, .threads_per_slice = if (l.cooperative) 64 else 32, .reg = l.reg, .cooperative = l.cooperative, .inline_sums = l.reg and l.inline_sums, .max_rows = @intCast(capacity) };
+        return @import("lane_compile.zig").projection(a, device, l, text, capacity, .{}, null);
     }
 
     pub fn deinit(p: Projection) void {
@@ -418,7 +407,9 @@ pub const Projection = struct {
         e.setValue([2]i32{ @intCast(rows), @intCast(stride) }, 3);
         e.setBuffer(y.buf, y.off, 4);
         if (given) |g| e.setBuffer(g.ref.buf, g.ref.off, 5) else if (p.sums_buffer) |buffer| e.setBuffer(buffer, 0, 5);
-        e.dispatchGroups(mtl.Size.of(p.tile_count, if (p.cooperative) 1 else blocks, 1), mtl.Size.of(p.threads_per_slice * p.sk, 1, 1));
+        const gx = (p.tile_count + p.tile_mult - 1) / p.tile_mult;
+        const gy = if (p.cooperative) @as(usize, 1) else (blocks + p.row_mult - 1) / p.row_mult;
+        e.dispatchGroups(mtl.Size.of(gx, gy, 1), mtl.Size.of(p.threads_per_slice * p.sk * @as(usize, p.sg_m), 1, 1));
         if (given == null and p.sums_buffer != null and !p.inline_sums) e.barrier();
     }
 };

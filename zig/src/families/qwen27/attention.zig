@@ -239,6 +239,7 @@ pub const Attention = struct {
     units: bool,
     /// Q27_JOIN's pack_b, tail and merges (attention_join.pipelines), taken for a plan with pairs (Plan.pair)
     join: ?[4]mtl.Pipeline = null,
+    myelin_open: ?@import("myelin_open.zig").Hook = null,
     pub fn init(device: mtl.Device, library: mtl.Library) !Attention {
         var p: [32]mtl.Pipeline = undefined;
         var pn: usize = 0;
@@ -441,11 +442,12 @@ pub const Attention = struct {
             e.barrier();
             try a.promptRows(e, scratch, binding, plan, out, split);
             if (raw_gate) |gate| {
-                e.setPipeline(a.io[9]);
+                const dg = @import("myelin_open.zig").Hook.resolve(a.myelin_open, 7, g.dim, g.heads, false, "", a.io[9], plan.rows);
+                dg.bind(e);
                 bind(e, .{ out, gate });
                 e.setValue(glue.Element{ .width = g.dim, .heads = g.heads, .rows = plan.rows, .activation = .bf16 }, 2);
                 e.setBuffer(out.buffer, out.offset, 3);
-                e.dispatchThreads(mtl.Size.of(g.dim, g.heads, plan.rows), mtl.Size.of(32, 1, 1));
+                e.dispatchThreads(mtl.Size.of(g.dim, g.heads, plan.rows), dg.tg(32, 1, 1));
                 e.barrier();
             }
         } else try a.treeRows(e, scratch, binding, plan, q, out, raw_gate, args, split, out_sums);
