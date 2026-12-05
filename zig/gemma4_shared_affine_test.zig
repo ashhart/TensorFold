@@ -1,6 +1,9 @@
 //! Actual shared encoders against independent release ABI and launch constants, with inert Metal recording.
 const std = @import("std");
 const mtl = @import("metal");
+/// checkpoint_metal.zig's `core`: gemma4/weights.zig's `later` pulls that file's tests in.
+pub const safetensors = @import("src/core/safetensors.zig");
+pub const checkpoint_file_cache = @import("src/core/checkpoint_file_cache.zig");
 const am = @import("src/core/affine_mm.zig");
 const lane = @import("src/core/lane_projection.zig");
 const ks = @import("kernel_sources");
