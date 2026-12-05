@@ -347,6 +347,8 @@ pub const Open = struct {
     vision: ?VisionOpen = null,
     /// --loops: passes over a looped model's recurrent block (Dory's; null: the checkpoint's own count).
     loops: ?u32 = null,
+    /// --loop-adapter: a looped adapter's directory on a plain checkpoint (null: none).
+    loop_adapter: ?[]const u8 = null,
 };
 
 pub const Decision = @import("engine_decision.zig").Decision;

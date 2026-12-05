@@ -35,6 +35,22 @@ pub const Adapter = struct {
     }
 };
 
+/// A step's pass and index inside its region (a rem_delta or coda row); head and tail are pass 1.
+pub const PassIndex = struct { pass: usize, rem: usize };
+
+/// The loop config admission installs on a plain checkpoint {start,end,1,null}; passes mix low-rank, not Sinkhorn.
+pub fn loopConfig(a: Adapter) @import("loop_config.zig").Config {
+    return .{ .start = a.core_start, .end = a.core_end, .count = 1, .mhc = null };
+}
+
+/// The 1-based pass and region index of logical `step`; adapter parts apply on passes 2..`loops`, pass 1 plain.
+pub fn passIndex(a: Adapter, loops: usize, step: usize) PassIndex {
+    if (step < a.core_start) return .{ .pass = 1, .rem = step };
+    const rel = step - a.core_start;
+    if (rel >= loops * a.coreLen()) return .{ .pass = 1, .rem = rel - loops * a.coreLen() };
+    return .{ .pass = rel / a.coreLen() + 1, .rem = rel % a.coreLen() };
+}
+
 pub const Error = error{
     BadAdapterConfig,
     UnsupportedAdapterMode,

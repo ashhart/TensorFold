@@ -25,6 +25,7 @@ test "loop config and execution schedule" {
     for (s.slice(), 0..) |step, i| {
         const layer = if (i < 4) i else if (i < 52) 4 + (i - 4) % 24 else i - 24;
         try t.expectEqual(layer, step.layer);
+        try t.expectEqual(if (i < 4) 0 else if (i < 52) (i - 4) / 24 else 0, step.pass);
         try t.expectEqual(layer >= 4 and layer < 28, step.inside);
         try t.expectEqual(layer == 4, step.enter);
         try t.expectEqual(layer == 27, step.leave);

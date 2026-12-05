@@ -94,6 +94,7 @@ pub const Args = struct {
     device: ?u32 = null,
     segments: ?u32 = null,
     loops: ?u32 = null, // passes over a looped model's recurrent block (null: the checkpoint's own)
+    loop_adapter: ?[]const u8 = null, // --loop-adapter: a looped adapter directory on a plain checkpoint
     precision: ?api.Precision = null, // an NVFP4 checkpoint's math on CUDA: NVIDIA's own (checkpoint) or full precision
     embedding_residency: ?api.EmbeddingResidency = null,
     mtp_drafts: ?u32 = null,

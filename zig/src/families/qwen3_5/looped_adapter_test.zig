@@ -260,3 +260,92 @@ test "looped adapter tensors: check runs on core's parsed safetensors header" {
     const small = try safetensors.parseHeader(arena.allocator(), "{\"x\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]}}", 8);
     try t.expectError(error.MissingAdapterTensor, adapter.check(a, .{}, &small));
 }
+
+test "looped adapter pass index: head, core passes and tail steps" {
+    const a = try published(); // core 24..40 of 64, so logical 24 + loops*16 + 24
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 3, 0));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 23 }, config.passIndex(a, 3, 23));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 3, 24));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 15 }, config.passIndex(a, 3, 39));
+    try t.expectEqual(config.PassIndex{ .pass = 2, .rem = 0 }, config.passIndex(a, 3, 40));
+    try t.expectEqual(config.PassIndex{ .pass = 2, .rem = 15 }, config.passIndex(a, 3, 55));
+    try t.expectEqual(config.PassIndex{ .pass = 3, .rem = 0 }, config.passIndex(a, 3, 56));
+    try t.expectEqual(config.PassIndex{ .pass = 3, .rem = 15 }, config.passIndex(a, 3, 71));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 3, 72));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 23 }, config.passIndex(a, 3, 95));
+    // loops 1 is plain Qwen: the core runs once on pass 1 and the tail follows at step 40.
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 1, 24));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 0 }, config.passIndex(a, 1, 40));
+    try t.expectEqual(config.PassIndex{ .pass = 1, .rem = 23 }, config.passIndex(a, 1, 63));
+}
+
+const file = @import("looped_file.zig");
+
+/// A real v3.1/ckpt_200.safetensors for f's expected tensors: u64 header length, JSON header, then the data bytes.
+fn tensorsFile(w: *std.Io.Writer, f: *Fake, stray: bool) !void {
+    var json: std.Io.Writer.Allocating = .init(t.allocator);
+    defer json.deinit();
+    const data_len = try headerJson(&json.writer, f, stray);
+    const hdr = json.written();
+    try w.writeInt(u64, hdr.len, .little);
+    try w.writeAll(hdr);
+    try w.splatByteAll(0, data_len);
+}
+
+test "looped adapter files: the published layout opens; each missing or bad file is refused" {
+    const io = t.io;
+    const a = try published();
+    var f: Fake = .{};
+    defer f.deinit();
+    try adapter.expected(a, .{}, &f);
+    var st_bytes: std.Io.Writer.Allocating = .init(t.allocator);
+    defer st_bytes.deinit();
+    try tensorsFile(&st_bytes.writer, &f, false);
+
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fs.path.join(t.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer t.allocator.free(dir);
+
+    try t.expectError(error.MissingSidecar, file.open(t.allocator, io, dir));
+    try tmp.dir.createDirPath(io, "v3.1");
+    try tmp.dir.writeFile(io, .{ .sub_path = "v3.1/ckpt_200.json", .data = sidecar });
+    try t.expectError(error.MissingTensors, file.open(t.allocator, io, dir));
+    try tmp.dir.writeFile(io, .{ .sub_path = "v3.1/ckpt_200.safetensors", .data = st_bytes.written() });
+    var o = try file.open(t.allocator, io, dir);
+    defer o.close();
+    try t.expectEqual(@as(usize, 24), o.adapter.core_start);
+    try t.expectEqual(@as(usize, 40), o.adapter.core_end);
+    try t.expectEqual(@as(usize, 16), o.adapter.lora_rank);
+    try t.expectEqual(@as(usize, 4), o.adapter.t_max);
+
+    var bad = t.tmpDir(.{});
+    defer bad.cleanup();
+    const bad_dir = try std.fs.path.join(t.allocator, &.{ ".zig-cache", "tmp", &bad.sub_path });
+    defer t.allocator.free(bad_dir);
+    try bad.dir.createDirPath(io, "v3.1");
+    try bad.dir.writeFile(io, .{ .sub_path = "v3.1/ckpt_200.json", .data = "{\"version\":" });
+    try t.expectError(error.BadSidecarJson, file.open(t.allocator, io, bad_dir));
+
+    st_bytes.clearRetainingCapacity();
+    try tensorsFile(&st_bytes.writer, &f, true);
+    var stray = t.tmpDir(.{});
+    defer stray.cleanup();
+    const stray_dir = try std.fs.path.join(t.allocator, &.{ ".zig-cache", "tmp", &stray.sub_path });
+    defer t.allocator.free(stray_dir);
+    try stray.dir.createDirPath(io, "v3.1");
+    try stray.dir.writeFile(io, .{ .sub_path = "v3.1/ckpt_200.json", .data = sidecar });
+    try stray.dir.writeFile(io, .{ .sub_path = "v3.1/ckpt_200.safetensors", .data = st_bytes.written() });
+    try t.expectError(error.UnexpectedAdapterTensor, file.open(t.allocator, io, stray_dir));
+}
+
+test "the adapter's engine loop config is its locked layout with mhc off" {
+    const p = try parse(t.allocator, sidecar);
+    defer p.deinit();
+    const a = try config.parseAdapter(p.value);
+    const lc = config.loopConfig(a);
+    try t.expectEqual(@as(usize, 24), lc.start);
+    try t.expectEqual(@as(usize, 40), lc.end);
+    try t.expectEqual(@as(usize, 1), lc.count);
+    try t.expect(lc.mhc == null);
+}

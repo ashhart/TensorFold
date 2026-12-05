@@ -98,7 +98,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer driver.close();
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
-    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], args.len == 6, null, E.max_rows, null);
+    const e = try E.Engine.init(init.gpa, init.io, &ctx, args[1], args.len == 6, null, E.max_rows, envLoops(), envAdapter());
     defer e.deinit();
     if (std.mem.eql(u8, args[2], "mtp")) return @import("qwen35_mtp_cuda.zig").run(init.gpa, init.io, e, args[1], ids.items);
     // TF_Q35_PREFILL=N starts the stream after N cycled ids; TF_Q35_BESIDE=N steps an N-token stream beside it
@@ -324,6 +324,15 @@ const Fwd = struct {
     }
 };
 
+fn envLoops() ?u32 {
+    const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
+    return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;
+}
+fn envAdapter() ?[]const u8 {
+    const v = std.c.getenv("TF_Q35_LOOP_ADAPTER") orelse return null;
+    return std.mem.span(v);
+}
+
 fn envCount(name: [:0]const u8) !usize {
     const v = std.c.getenv(name) orelse return 0;
     return std.fmt.parseInt(usize, std.mem.span(v), 10);
@@ -421,10 +430,10 @@ fn kl(init: std.process.Init, a: std.mem.Allocator, model: []const u8, ids_path:
     defer driver.close();
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
-    const eb = try E.Engine.init(init.gpa, io, &ctx, model, int8, null, E.max_rows, null);
+    const eb = try E.Engine.init(init.gpa, io, &ctx, model, int8, null, E.max_rows, envLoops(), envAdapter());
     defer eb.deinit();
     // int8: one engine (two would not fit), fp8 caches, the second cache's prompt chunks through int8 activations
-    const e8 = if (int8) eb else try E.Engine.init(init.gpa, io, &ctx, model, !control, null, E.max_rows, null);
+    const e8 = if (int8) eb else try E.Engine.init(init.gpa, io, &ctx, model, !control, null, E.max_rows, envLoops(), envAdapter());
     defer if (!int8) e8.deinit();
     var cb = try E.Cache.init(init.gpa, eb, skip + rows + 64);
     defer cb.deinit(init.gpa);
