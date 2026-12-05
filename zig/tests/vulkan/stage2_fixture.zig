@@ -43,6 +43,29 @@ test "add wants are the shader pipeline: f32 add then one RNE bf16 store" {
     }
 }
 
+test "add_bits mirror meets the want pipeline over the classes and the exponent-8/9 sweep" {
+    // Exponents <= 8 keep magnitudes below bit 31; unbounded, 0x0500 + 0x0500 wrapped to +0, not 0x0580.
+    const check = struct {
+        fn run(a: u16, b: u16) !void {
+            const want = c.toBf16(c.fromBf16(a) + c.fromBf16(b));
+            const got = c.toBf16(@bitCast(ops.addBits(a, b)));
+            if (classOfBits(want) != .finite) {
+                try testing.expectEqual(classOfBits(want), classOfBits(got));
+            } else {
+                try testing.expectEqual(want, got);
+            }
+        }
+    }.run;
+    for (ops.class_pairs) |pair| try check(pair[0], pair[1]);
+    // Sweep exponents 7..10 and empty/full significands against self, negative self and signed subnormal lsb.
+    for ([_]u32{ 7, 8, 9, 10 }) |e| {
+        for ([_]u16{ 0x0000, 0x0001, 0x0040, 0x007f }) |m| {
+            const h: u16 = @intCast(e << 7 | m);
+            for ([_]u16{ h, h | 0x8000, 0x0001, 0x8001 }) |o| try check(h, o);
+        }
+    }
+}
+
 test "add cancel case produces exact tiny sums and the classes case plants every nonfinite class" {
     const f = try Add.init(testing.allocator, add_cases[1], 0x5703);
     defer f.deinit();
