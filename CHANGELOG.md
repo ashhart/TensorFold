@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- docs/myelin.md: the Day-0 admission and cache sections now match the code; Day-0 uses only an explicit cache directory and does not honour `--myelin-no-cache` yet (#6512).
+
 - vulkan_tf: accept an unused zero sliding-window pattern on non-Gemma configs, explicit Gemma schedules and Gemma2; still refuse zero when the implicit Gemma schedule would divide by it (#6511).
 
 - fix(studio): remove the redundant Reading preview landmark (#6461). Thanks to @garvrao80.
