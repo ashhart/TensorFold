@@ -14,38 +14,44 @@ pub const Imprint = struct {
     gpa: Allocator,
     root: []u8,
     dir: [:0]u8, // root/<identity>: the index, the last-open stamp and each state's files (the family's)
-    cap: u64, // bytes of learned states this Mac keeps under `root`, every identity together
+    cap: u64, // bytes of learned states this identity's directory keeps (reclaim_others: the root's, every identity together)
     admission: @import("lanes").learned_disk.Admission = .{},
-    others: u64 = 0, // bytes other identities under `root` still hold
+    reclaim_others: bool = false, // TENSORFOLD_LEARN_RECLAIM_OTHERS: sibling identities count against cap and are swept for room
+    others: u64 = 0, // bytes other identities under `root` still hold (reclaim_others only)
     metas: std.ArrayList(Meta) = .empty,
     keys: std.AutoHashMapUnmanaged(u64, usize) = .empty, // each meta's key to its place in `metas`, kept in step
     clock: u64 = 0, // a meta's `used`: the clock at its last write or read
     index_end: u64 = 0,
     lease: ?platform.folder_lock.Lease = null, // this identity's lock while this server learns, indexes or sweeps it
 
-    /// The states learned under `identity` in `root` (made when missing); other identities past `cap` go, oldest first.
+    /// The states learned under `identity` in `root` (made when missing).
     pub fn open(gpa: Allocator, root: []const u8, identity: u64, cap: u64) !Imprint {
-        return openWithin(gpa, root, identity, cap, @import("lanes").learned_dirs.open_wait_ms);
+        return openReclaiming(gpa, root, identity, cap, false);
+    }
+
+    /// As `open`, with `reclaim` choosing whether sibling identities count against `cap` and are swept for room.
+    pub fn openReclaiming(gpa: Allocator, root: []const u8, identity: u64, cap: u64, reclaim: bool) !Imprint {
+        return openWithin(gpa, root, identity, cap, @import("lanes").learned_dirs.open_wait_ms, reclaim);
     }
 
     /// As `open`, waiting at most `wait_ms` for another server's learn on this identity (LearnedBusy past it).
-    pub fn openWithin(gpa: Allocator, root: []const u8, identity: u64, cap: u64, wait_ms: u64) !Imprint {
+    pub fn openWithin(gpa: Allocator, root: []const u8, identity: u64, cap: u64, wait_ms: u64, reclaim: bool) !Imprint {
         var dir_buf: [1100]u8 = undefined;
         const where = std.fmt.bufPrint(&dir_buf, "{s}/{x:0>16}", .{ root, identity }) catch root;
-        return openLocked(gpa, root, identity, cap, wait_ms) catch |err| {
+        return openLocked(gpa, root, identity, cap, wait_ms, reclaim) catch |err| {
             if (!@import("builtin").is_test) std.log.err("--learn: the learned prompt states in {s} cannot be opened ({s}); its files are kept: move that directory away, or serve without --learn", .{ where, refusal(err) });
             return err;
         };
     }
 
-    fn openLocked(gpa: Allocator, root: []const u8, identity: u64, cap: u64, wait_ms: u64) !Imprint {
+    fn openLocked(gpa: Allocator, root: []const u8, identity: u64, cap: u64, wait_ms: u64, reclaim: bool) !Imprint {
         var m: Imprint = paths: {
             const r = try gpa.dupe(u8, root);
             errdefer gpa.free(r);
             const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ root, identity }, 0);
             errdefer gpa.free(dir);
             try makePath(gpa, dir);
-            break :paths .{ .gpa = gpa, .root = r, .dir = dir, .cap = cap };
+            break :paths .{ .gpa = gpa, .root = r, .dir = dir, .cap = cap, .reclaim_others = reclaim };
         };
         errdefer m.deinit();
         m.lease = @import("lanes").learned_dirs.lockForOpen(m.dir, wait_ms) catch |err| return if (err == error.LearnedBusy) error.LearnedBusy else error.ImprintRead;
@@ -53,7 +59,7 @@ pub const Imprint = struct {
         try m.load();
         try @import("lanes").learned_dirs.removeUnindexed(gpa, m.dir, m.metas.items);
         m.stamp();
-        m.others = @import("lanes").learned_dirs.totalOthers(root, m.dir) catch return error.ImprintRead;
+        m.others = if (reclaim) @import("lanes").learned_dirs.totalOthers(root, m.dir) catch return error.ImprintRead else 0;
         m.unlock(); // before the copy returns: an error before here unlocks through deinit
         return m;
     }
@@ -121,8 +127,9 @@ pub const Imprint = struct {
         return @intCast(end);
     }
 
-    /// Whether `bytes` more fit under the cap; other identities give room first, least recently opened first.
+    /// Whether `bytes` more fit under the cap; reclaim_others frees other identities first, least recently opened.
     pub fn fits(m: *Imprint, bytes: u64) bool {
+        if (!m.reclaim_others) return m.total() + bytes <= m.cap;
         if (m.others + m.total() + bytes > m.cap) m.others = sweep(m.gpa, m.root, m.dir, m.cap -| (m.total() + bytes));
         return m.others + m.total() + bytes <= m.cap;
     }
@@ -263,7 +270,7 @@ pub const Imprint = struct {
     }
 
     fn reload(m: *Imprint, fd: c_int) !void {
-        var fresh: Imprint = .{ .gpa = m.gpa, .root = m.root, .dir = m.dir, .cap = m.cap };
+        var fresh: Imprint = .{ .gpa = m.gpa, .root = m.root, .dir = m.dir, .cap = m.cap, .reclaim_others = m.reclaim_others };
         defer {
             for (fresh.metas.items) |x| free(m.gpa, x);
             fresh.metas.deinit(m.gpa);

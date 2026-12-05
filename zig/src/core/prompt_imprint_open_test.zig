@@ -395,7 +395,7 @@ test "a sweep past the cap keeps a held identity's lock file and removes an unhe
     const held = (try @import("lanes").learned_dirs.lockIdentity(others[0], false)).?;
     {
         defer held.release();
-        var m = try Imprint.open(a, root, 1, 100);
+        var m = try Imprint.openReclaiming(a, root, 1, 100, true);
         defer m.deinit();
         try std.testing.expect(m.others > 10); // the other identities' files, not their lock files
         _ = m.fits(90); // past the cap: the other identities give room, oldest first

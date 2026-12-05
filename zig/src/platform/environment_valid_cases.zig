@@ -493,6 +493,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_Q27_PHASE_TRACE", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "0", .n = 0 },
     .{ .name = "TENSORFOLD_ROWS_SECOND_SIGHT", .raw = "1", .n = 1 },
+    .{ .name = "TENSORFOLD_LEARN_RECLAIM_OTHERS", .raw = "0", .n = 0 },
+    .{ .name = "TENSORFOLD_LEARN_RECLAIM_OTHERS", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_ROWS_RAM_CACHE_FLOOR_MIB", .raw = "1024", .n = 1024 },
     .{ .name = "TF_IMPRINT_MIN_TOKENS", .raw = "0", .n = 0 },
     .{ .name = "TF_IMPRINT_MIN_TOKENS", .raw = "4096", .n = 4096 },

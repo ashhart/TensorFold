@@ -164,11 +164,11 @@ test "an open waits for another server's learn, and refuses by name once that wr
     if (held < 0) return error.TestFile;
     defer _ = platform.c.close(held);
     try std.testing.expectEqual(@as(c_int, 0), platform.c.flock(held, platform.c.LOCK.EX)); // a wedged writer
-    try std.testing.expectError(error.LearnedBusy, Imprint.openWithin(a, root, 4, 1 << 20, 150));
+    try std.testing.expectError(error.LearnedBusy, Imprint.openWithin(a, root, 4, 1 << 20, 150, false));
     try std.testing.expect(exists(payload)); // the refusal keeps the writer's files
     // the writer finishes during the wait: the open goes on once the lock is free
     const t = try std.Thread.spawn(.{}, Releaser.after, .{ held, 100 });
-    var m = try Imprint.openWithin(a, root, 4, 1 << 20, 5_000);
+    var m = try Imprint.openWithin(a, root, 4, 1 << 20, 5_000, false);
     m.deinit();
     t.join();
 }

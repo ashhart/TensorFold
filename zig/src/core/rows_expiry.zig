@@ -86,7 +86,7 @@ pub fn modified(p: [:0]const u8, dir: bool) ?i64 {
 
 /// Bytes `room(bytes)` would remove to stay under the cap (0: none).
 pub fn overCap(r: *const store.Rows, bytes: u64) u64 {
-    const others = dirs.totalOthers(r.root, r.dir) catch return 0;
+    const others = if (r.reclaim_others) dirs.totalOthers(r.root, r.dir) catch return 0 else 0;
     return (others +| r.held() +| bytes) -| r.cap;
 }
 
@@ -107,4 +107,30 @@ pub fn makePath(gpa: std.mem.Allocator, dir: [:0]const u8) !void {
     };
     const rc = platform.c.mkdir(tmp.ptr, 0o700);
     if (rc != 0 and platform.c.errno(rc) != .EXIST) return error.RowsDir;
+}
+
+/// Free other identities' directories under `r.root` for `over` bytes, least recently opened first.
+pub fn reclaimOthers(r: *store.Rows, over: u64) ?u64 {
+    const Old = struct { id: u64, used: u64 };
+    var olds: std.ArrayList(Old) = .empty;
+    defer olds.deinit(r.gpa);
+    var cursor: ?u64 = null;
+    while (dirs.next(r.root, r.dir, cursor) catch null) |id| {
+        olds.append(r.gpa, .{ .id = id, .used = dirs.used(r.root, id) catch 0 }) catch return null;
+        cursor = id;
+    }
+    std.mem.sort(Old, olds.items, {}, struct {
+        fn older(_: void, x: Old, y: Old) bool {
+            return x.used < y.used;
+        }
+    }.older);
+    var left = over;
+    for (olds.items) |o| {
+        if (left == 0) break;
+        const b = r.over.step(u64, dirs.otherBytes(r.root, r.dir, o.id), o.id) orelse continue;
+        @import("rows_write.zig").fence(r);
+        r.over.step(void, dirs.removeOther(r.root, r.dir, o.id), o.id) orelse continue;
+        left -|= b;
+    }
+    return left;
 }

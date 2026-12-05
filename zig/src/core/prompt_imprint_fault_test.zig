@@ -62,7 +62,7 @@ test "Imprint failed open releases each allocation once after another identity s
     try std.testing.expectEqual(@as(c_int, 0), platform.c.mkdir(unreadable, 0o700));
     defer _ = platform.c.rmdir(unreadable);
     var tracked: Tracked = .{};
-    try std.testing.expectError(error.ImprintRead, Imprint.open(tracked.allocator(), root, 2, 1 << 20));
+    try std.testing.expectError(error.ImprintRead, Imprint.openReclaiming(tracked.allocator(), root, 2, 1 << 20, true));
     try std.testing.expectEqual(@as(usize, 0), tracked.duplicate_frees);
     try std.testing.expectEqual(@as(usize, 0), tracked.outstanding());
 }
