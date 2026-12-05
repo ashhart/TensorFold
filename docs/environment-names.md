@@ -822,6 +822,7 @@ reports the setting's own value, does not count as logging.
 | `TF_SLIDE_TRACE` | release, tool, test | logs-content |
 | `TF_SPARK_COPIES` | release, tool, test | other |
 | `TF_SSE_KEEPALIVE_S` | release, tool, test | other |
+| `TF_STAGE_LAYOUT` | release, tool, test | other |
 | `TF_STAGE_PEERS` | release, tool, test | other |
 | `TF_STAGE_RANK` | release, tool, test | other |
 | `TF_STAGE_SECRET_FILE` | release, tool, test | loads |
