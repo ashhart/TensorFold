@@ -23,6 +23,7 @@ pub const Model = struct {
     learn_row_costs: bool = false, // shared_costs came from another machine: learn what a row costs here
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
+    shared_heads: bool = true, // a shared round's streams may take head drafts (false: lone rounds alone draft)
     root_copies: bool = false, // verified context copies precede head drafts and skip their proposal pass
     copy_drafts: bool = true, // global serving switch, independent of shared verification capacity
     own_copy_rates: bool = false, // a copy window is priced by its stream's own copies, not copy_rate's prior
@@ -76,6 +77,7 @@ pub const Config = struct {
     draft_kv: ?DraftKv = null,
     allocate_shared_drafts: bool = false, // reserve useful shared head rows before a proposal pass
     limit_shared_drafts: bool = false, // retain the cost rule's depth cap before reserving shared rows
+    shared_heads: bool = true, // Model.shared_heads
     root_copies: bool = false,
     family_width: u32,
     max_copy: u32,
@@ -163,6 +165,7 @@ pub const Config = struct {
             .draft_kv = m.draft_kv,
             .allocate_shared_drafts = m.allocate_shared_drafts,
             .limit_shared_drafts = m.limit_shared_drafts,
+            .shared_heads = m.shared_heads,
             .root_copies = m.root_copies and m.copy_drafts,
             .context_copies = m.context_copies and m.copy_drafts,
             .enter_match = @max(1, m.copy_match),
