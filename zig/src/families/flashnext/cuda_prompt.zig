@@ -199,7 +199,7 @@ pub const Engine = struct {
         errdefer e.ngram.deinit();
         e.batch_k = try batch.Kernels.load(driver);
         errdefer e.batch_k.deinit();
-        if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
+        if (@import("cuda_tfq3.zig").isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver, chunk);
         e.batch_k.native_lane.fuse_split_n = fuse_split_n;
         e.batch_s = null;
         e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
