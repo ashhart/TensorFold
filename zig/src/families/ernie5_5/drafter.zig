@@ -1,5 +1,7 @@
 //! ERNIE 5.5's bundled DSpark as the lane core's drafter: a context a stream, its taps absorbed, a block's drafts held.
 const std = @import("std");
+const cuda = @import("cuda");
+const core = @import("core");
 const lanes = @import("lanes");
 const model = @import("model.zig");
 const dspark = @import("dspark.zig");
@@ -17,6 +19,33 @@ pub const Drafter = struct {
     gpa: std.mem.Allocator,
     x: dspark.Draft,
     entries: std.AutoHashMapUnmanaged(*Stream, *Entry) = .empty,
+    step_ms: f64 = 0, // a hold's ms over the block's drafts (time): the depth rule prices a block as all of them
+
+    /// A hold on a window of random taps, in ms: the median of 5 after a first (as ernie5_5-dspark times it).
+    pub fn time(out: *Drafter, io: std.Io) !f64 {
+        const m = out.x.m;
+        const c = &m.w.config;
+        const host = try out.gpa.alloc(u16, dspark.window * @as(usize, c.dspark.taps_n) * c.hidden);
+        defer out.gpa.free(host);
+        var prng = std.Random.DefaultPrng.init(0x686f_6c64);
+        for (host) |*h| h.* = core.bf16_round.bits(prng.random().float(f32) * 2 - 1);
+        var taps = try cuda.DeviceBuffer.fromHost(m.d, std.mem.sliceAsBytes(host));
+        defer taps.free();
+        var ctx = try dspark.Context.init(m.d, out.x.w.layers.len, out.x.rows);
+        defer ctx.deinit();
+        try out.x.absorb(&ctx, taps.ptr, 0, dspark.window);
+        var held: [model.window_rows]u32 = undefined;
+        var ms: [6]f64 = undefined;
+        for (&ms) |*t| {
+            try m.s.synchronize();
+            const t0 = std.Io.Clock.awake.now(io);
+            try out.x.block(&ctx, 1, held[0..out.x.rows]);
+            try m.s.synchronize();
+            t.* = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+        }
+        std.mem.sort(f64, ms[1..], {}, std.sort.asc(f64));
+        return ms[3];
+    }
 
     /// The draft on `m`, whose weights hold it (weights.loadDraft); the target's taps come through the lane core.
     pub fn init(gpa: std.mem.Allocator, m: *model.Model) !*Drafter {
@@ -62,7 +91,7 @@ pub const Drafter = struct {
         const out = cast(ptr);
         return .{
             .depth = @intCast(out.x.rows), // the block's drafts: a verify window of the pending token and them
-            .step_ms = 0,
+            .step_ms = out.step_ms,
             .fixed_block = true, // every depth runs the same block
             .stream_bytes = out.streamBytes(),
             .prefill_warm_last_row = true, // the context reads the prompt's last row's taps alone, not its follow
