@@ -58,6 +58,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA: Ripple-65B-Preview drafts with the publisher's DFlash2 drafter on the two-GPU `--tp 2` path (`--drafter <dir>` on both ranks, BF16 weights as published, `--drafter-bits 0`; every other value is refused by name) (#2523). Thanks to @ajensenwaud.
 
+- Metal and CUDA steering: opt-in GLP additive steering for Inkling 2 Mini on Metal at `ffn_out_pre_residual` (`--glp FILE`, `--glp-alpha`, including `--glp-alpha 0` loaded-zero bypass) and standalone DeepSeek-V4.1 paired GLPv3 reader and CUDA contract support (#5330).
+- Qwen4 Ultra, part 23 of 36: vulkan: Qwen4 hyper-connection, PLE and GDN shaders (#6358).
 - Fixed MiniMax and LFM2 tool-call parsing dropping a valid call that follows a junk opener (#6141).
 
 - Fixed streamed tool-call parsing dropping subsequent calls when an envelope contained unexpected text (#6106).

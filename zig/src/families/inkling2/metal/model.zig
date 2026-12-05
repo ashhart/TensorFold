@@ -13,6 +13,7 @@ const loop = @import("loop.zig");
 const dense_file = @import("dense.zig");
 const tree = @import("tree.zig");
 const sample_file = @import("sample.zig");
+const steer = @import("steer.zig");
 const ink2_tfq3 = @import("tfq3.zig");
 const tfq5_metal = @import("../../../core/tfq5_metal.zig");
 const tfq5_store = @import("../../../core/tfq5_metal_store.zig");
@@ -269,6 +270,8 @@ pub const Model = struct {
     runtime: [runtime_names.len]mtl.Pipeline,
     batch_reset: bool = false,
     sample: sample_file.SamplePipelines,
+    /// --glp's directions, set after load; null: every visit launches main's kernels alone.
+    steer: ?*steer.Plan = null,
     tfq3_tables: ?mtl.Buffer = null,
     tfq4_tables: ?ink2_tfq3.LoadedTables4 = null,
     tfq3_maps: std.ArrayList(ink2_tfq3.MappedShard) = .empty,
@@ -296,6 +299,7 @@ pub const Model = struct {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.gpa = gpa;
+        m.steer = null;
         const config_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(config_path);
         const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, gpa, .limited(1 << 24));
@@ -440,6 +444,7 @@ pub const Model = struct {
         if (m.tfq5_pipes) |*p| p.deinit();
         if (m.tfq3_pipes) |*p| p.deinit();
         m.sample.deinit();
+        if (m.steer) |s| s.deinit();
         for (m.runtime) |p| p.deinit();
         m.norm.deinit();
         for (m.dense) |p| p.deinit();

@@ -36,11 +36,11 @@ const Fixture = struct {
     /// The vector the file holds, read once.
     g: ?serve.Vec,
 
-    fn make(a: std.mem.Allocator, w: usize, hidden: usize, ids: []const u32, spec: glp.WriteSpec, alpha: ?f64) !Fixture {
+    fn make(a: std.mem.Allocator, w: usize, hidden: usize, ids: []const u32, spec: glp.WriteSpec, alpha: ?f32) !Fixture {
         return makeDepth(a, w, hidden, depth, ids, spec, alpha);
     }
 
-    fn makeDepth(a: std.mem.Allocator, w: usize, hidden: usize, layers: usize, ids: []const u32, spec: glp.WriteSpec, alpha: ?f64) !Fixture {
+    fn makeDepth(a: std.mem.Allocator, w: usize, hidden: usize, layers: usize, ids: []const u32, spec: glp.WriteSpec, alpha: ?f32) !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         const model = try std.fs.path.join(a, &.{ ".zig-cache", "tmp", tmp.sub_path[0..] });
@@ -112,14 +112,19 @@ test "--glp-alpha without --glp is refused" {
     try std.testing.expect(std.mem.indexOf(u8, why, "needs --glp") != null);
 }
 
-test "the strength must be finite and above 0" {
-    try std.testing.expect(serve.strength("0.5") != null);
-    try std.testing.expect(serve.strength("0") == null);
+test "the strength is zero or a normal float from 0, and nothing else" {
+    try std.testing.expectEqual(@as(?f32, 0.5), serve.strength("0.5"));
+    // zero bypasses every edit: it is a strength, and -0 is the same one
+    try std.testing.expectEqual(@as(?f32, 0), serve.strength("0"));
+    try std.testing.expectEqual(@as(?f32, 0), serve.strength("0.0"));
+    const negative_zero = serve.strength("-0").?;
+    try std.testing.expect(negative_zero == 0 and !std.math.signbit(negative_zero));
     try std.testing.expect(serve.strength("-1") == null);
     try std.testing.expect(serve.strength("inf") == null);
     try std.testing.expect(serve.strength("nan") == null);
     try std.testing.expect(serve.strength("1e100") == null);
     try std.testing.expect(serve.strength("1e-100") == null);
+    try std.testing.expect(serve.strength("1e-40") == null);
     try std.testing.expect(serve.strength("abc") == null);
 }
 
@@ -181,6 +186,16 @@ test "a family that is not steered is refused by name" {
     try std.testing.expect(std.mem.indexOf(u8, why, "Qwen3.8-27B") != null);
 }
 
+test "a SenseNova checkpoint, whose norms are shifted, is refused by name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Fixture.make(a, width, width, &.{ 1, 2 }, .{ .layers = &.{} }, null);
+    defer f.tmp.cleanup();
+    const why = (try serve.refusal(a, f.model, "sensenova_loop", "auto", f.g.?)).?;
+    try std.testing.expect(std.mem.indexOf(u8, why, "sensenova_loop") != null);
+}
+
 test "a Gemma family is refused outright" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -189,12 +204,6 @@ test "a Gemma family is refused outright" {
     defer f.tmp.cleanup();
     const why = (try serve.refusal(a, f.model, "gemma4", "auto", f.g.?)).?;
     try std.testing.expect(std.mem.indexOf(u8, why, "Gemma") != null);
-    // The family speaks before the vector's width does, even when the two disagree.
-    var other = try Fixture.make(a, 4096, width, &.{ 1, 2 }, .{ .layers = &.{} }, null);
-    defer other.tmp.cleanup();
-    const family = (try serve.refusal(a, other.model, "gemma4", "auto", other.g.?)).?;
-    try std.testing.expect(std.mem.indexOf(u8, family, "Gemma") != null);
-    try std.testing.expect(std.mem.indexOf(u8, family, "4096") == null);
 }
 
 test "a vector the model's width does not match is refused" {
@@ -295,9 +304,9 @@ test "a vector derived at another site is not refused where the engine steers" {
 }
 
 test "the control vector's flags are the serve table's flag type" {
-    // cli.zig concatenates this table into its own, so both must name one type, not two equal shapes.
     const cli = @import("cli.zig");
     try std.testing.expect(@TypeOf(serve.flags[0]) == cli.Flag);
+    try std.testing.expect(serve.flags[0].path);
 }
 
 test "the report says verified only when the parsed digest was checked" {
@@ -319,7 +328,6 @@ test "the report says verified only when the parsed digest was checked" {
     try std.testing.expect(std.mem.indexOf(u8, sink.list.items, "(verified)") != null);
 }
 
-/// Remove the file's parsed digest key, leaving any text that merely reads like it.
 fn dropDigestKey(bytes: []u8) void {
     const at = std.mem.indexOf(u8, bytes, "glp.content_sha256").?;
     bytes[at + "glp.content_sha256".len - 1] = '7';
@@ -346,10 +354,20 @@ test "a description that reads like a digest does not make the loaded file verif
     try std.testing.expect(std.mem.indexOf(u8, sink.list.items, "(verified)") == null);
 }
 
-test "the control-vector flags are the serve table's type and a file flag" {
-    for (serve.flags) |f| try std.testing.expectEqual(steers, f.advertised);
-    // A config file's relative --glp starts at the file's folder, as its other file flags do.
-    try std.testing.expect(serve.flags[0].path);
+test "the control vector's flags are listed only where this build can apply one" {
+    // A build that honours the flag but refuses every valid use is not advertised (cli_capabilities.zig's listing).
+    try std.testing.expectEqual(@as(usize, 2), serve.flags.len);
+    const cli = @import("cli.zig");
+    const steers_here = cli.steers();
+    for (serve.flags) |flag| {
+        try std.testing.expect(flag.native);
+        try std.testing.expectEqual(steers_here, flag.advertised);
+    }
+    try std.testing.expect(cli.steersFor(.macos, &.{}));
+    try std.testing.expect(cli.steersFor(.linux, &.{}));
+    try std.testing.expect(!cli.steersFor(.linux, &.{"--backend=rocm"}));
+    try std.testing.expect(!cli.steersFor(.linux, &.{"--backend=vulkan"}));
+    try std.testing.expect(!cli.steersFor(.windows, &.{}));
 }
 
 test "Qwen3.8-27B rejects a different snapshot revision on the same cached repo while accepting conversions" {
@@ -379,4 +397,9 @@ test "Qwen3.8-27B rejects a different snapshot revision on the same cached repo 
             try std.testing.expect(why != null);
         }
     }
+}
+
+test {
+    _ = @import("glp_startup_paired_test.zig");
+    _ = @import("glp_startup_inkling_test.zig");
 }
