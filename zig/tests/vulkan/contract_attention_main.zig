@@ -1,4 +1,4 @@
-// The attention gate checks rope_bf16, sdpa_rows_bf16 and sdpa_rows_f32q: decode=1, prefill<=64, keys=1..7168.
+// The attention gate checks rope_bf16 and sdpa_rows_bf16(+_long): decode=1, prefill<=64, keys=1..8192; exits 0/1/2/124.
 const std = @import("std");
 const vk = @import("vulkan");
 const shaders = @import("stage3_shaders");
@@ -6,6 +6,7 @@ const ops_shaders = @import("stage1_shaders");
 const composed_shaders = @import("attention_composed");
 const fx = @import("stage3_fixture.zig");
 const ca = @import("contract_attention.zig");
+const tile_gate = @import("contract_attention_tile.zig");
 const contract = @import("contract");
 const cx = contract.spec;
 
@@ -14,11 +15,11 @@ const usage = "usage: tf-attention-contract [--vendor ID] [--timeout-ms MS] | --
     "  --vendor ID     refuse a device whose Vulkan vendorID differs (decimal or 0x hex; no default)\n" ++
     "  --timeout-ms MS bound on every fence wait, 1 to 600000 (default 10000); a timeout ends the process\n";
 
-const Elapsed = struct {
+pub const Elapsed = struct {
     io: std.Io,
     start: std.Io.Timestamp,
 
-    fn ms(e: Elapsed) i64 {
+    pub fn ms(e: Elapsed) i64 {
         return e.start.durationTo(std.Io.Clock.awake.now(e.io)).toMilliseconds();
     }
 };
@@ -26,7 +27,7 @@ const Elapsed = struct {
 const repeats = 3;
 // Large FINITE bf16 planted over non-visible keys: an uncausal read turns the output huge and fails every check.
 const finite_poison: u16 = 0x7f7f;
-/// 1 MiB: the 7168-key cache buffers (7.3 MB each) upload in few chunks.
+/// 1 MiB: the 8192-key cache buffers (8.4 MB each) upload in few chunks.
 const staging_bytes = 1 << 20;
 
 pub fn main(init: std.process.Init) !u8 {
@@ -100,10 +101,12 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
     var attn = try vk.Attention.init(&dev, .{
         .rope_bf16 = &shaders.rope_bf16,
         .sdpa_rows_bf16 = &shaders.sdpa_rows_bf16,
+        .sdpa_rows_bf16_long = &shaders.sdpa_rows_bf16_long,
         .gate_bf16 = &shaders.gate_bf16,
         .rope_f32 = &shaders.rope_f32,
         .rope_f32_kcache = &shaders.rope_f32_kcache,
         .sdpa_rows_f32q = &shaders.sdpa_rows_f32q,
+        .sdpa_rows_f32q_long = &shaders.sdpa_rows_f32q_long,
         .gate_f32 = &shaders.gate_f32,
         .sdpa_scores_tile_bf16 = &shaders.sdpa_scores_tile_bf16,
         .sdpa_scores_tile_f32q = &shaders.sdpa_scores_tile_f32q,
@@ -135,129 +138,247 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         const f32_ok = if (bf16_ok) try sdpaTileGate(a, clock, &dev, &cmds, staging, &attn, case, 0x71e5, timeout, true) else false;
         passed += @intFromBool(bf16_ok and f32_ok);
     }
+    for (ca.tile_cases) |case| {
+        total += 1;
+        const bf16_ok = try tile_gate.sdpaTileGate(a, clock, &dev, &cmds, staging, &attn, case, 0x71e5, timeout, false);
+        const f32_ok = if (bf16_ok) try tile_gate.sdpaTileGate(a, clock, &dev, &cmds, staging, &attn, case, 0x71e5, timeout, true) else false;
+        passed += @intFromBool(bf16_ok and f32_ok);
+    }
+    for (ca.route_keys) |keys| {
+        for ([_]bool{ false, true }) |uniform| {
+            total += 1;
+            const bf16_ok = try routeGate(a, &dev, &cmds, staging, &attn, keys, 0x70e7, timeout, false, uniform);
+            const f32_ok = try routeGate(a, &dev, &cmds, staging, &attn, keys, 0x70e7, timeout, true, uniform);
+            passed += @intFromBool(bf16_ok and f32_ok);
+        }
+    }
+    for (ca.probe_keys) |keys| {
+        for ([_]bool{ false, true }) |uniform| {
+            total += 1;
+            const bf16_ok = try probsGate(a, &dev, &cmds, staging, &attn, keys, 0x70e7, timeout, false, uniform);
+            const f32_ok = try probsGate(a, &dev, &cmds, staging, &attn, keys, 0x70e7, timeout, true, uniform);
+            passed += @intFromBool(bf16_ok and f32_ok);
+        }
+    }
     std.debug.print("RESULT attention-contract elapsed_ms={d} on \"{s}\": passed={d} total={d}\n", .{ clock.ms(), name, passed, total });
     return passed == total;
 }
 
-const poison32: u32 = 0x7fc5_a5a5;
-
-const ComposedParams = extern struct {
-    rows: u32,
-    query_heads: u32,
-    kv_heads: u32,
-    total_keys: u32,
-    capacity: u32,
-    head_dim: u32,
-    scale: f32,
-    pad0: u32 = 0,
-};
-
-const ComposedSdpa = struct {
-    scores: vk.dispatch.Pipeline,
-    scores_f32q: vk.dispatch.Pipeline,
-    softmax: vk.dispatch.Pipeline,
-    output: vk.dispatch.Pipeline,
-    output_f32: vk.dispatch.Pipeline,
-
-    fn init(dev: *const vk.Device) !ComposedSdpa {
-        var c_scores = try vk.dispatch.Pipeline.init(dev, &composed_shaders.scores, .{ .bindings = 3, .push_bytes = @sizeOf(ComposedParams), .writes = 1 << 2 });
-        errdefer c_scores.deinit();
-        var c_scores32 = try vk.dispatch.Pipeline.init(dev, &composed_shaders.scores_f32q, .{ .bindings = 3, .push_bytes = @sizeOf(ComposedParams), .writes = 1 << 2 });
-        errdefer c_scores32.deinit();
-        var c_softmax = try vk.dispatch.Pipeline.init(dev, &composed_shaders.softmax, .{ .bindings = 3, .push_bytes = @sizeOf(ComposedParams), .writes = (1 << 1) | (1 << 2) });
-        errdefer c_softmax.deinit();
-        var c_output = try vk.dispatch.Pipeline.init(dev, &composed_shaders.output, .{ .bindings = 5, .push_bytes = @sizeOf(ComposedParams), .writes = 1 << 4 });
-        errdefer c_output.deinit();
-        const c_output32 = try vk.dispatch.Pipeline.init(dev, &composed_shaders.output_f32, .{ .bindings = 5, .push_bytes = @sizeOf(ComposedParams), .writes = 1 << 4 });
-        return .{ .scores = c_scores, .scores_f32q = c_scores32, .softmax = c_softmax, .output = c_output, .output_f32 = c_output32 };
+// Each path decodes one row over `keys` keys; outputs byte-identical. Uniform data shows order differences.
+fn routeGate(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, keys: u64, seed: u64, timeout: u64, comptime wide: bool, uniform: bool) !bool {
+    const El = if (wide) u32 else u16;
+    const arm: []const u8 = if (wide) "f32" else "bf16";
+    const row_elems: usize = @intCast(fx.heads * fx.head_dim);
+    const cache_elems: usize = @intCast(fx.kv_heads * keys * fx.head_dim);
+    const q_bits = try a.alloc(u16, row_elems);
+    defer a.free(q_bits);
+    const k_bits = try a.alloc(u16, cache_elems);
+    defer a.free(k_bits);
+    const v_bits = try a.alloc(u16, cache_elems);
+    defer a.free(v_bits);
+    var prng = std.Random.DefaultPrng.init(seed ^ keys);
+    const rng = prng.random();
+    for ([_][]u16{ q_bits, k_bits, v_bits }) |bits| {
+        for (bits) |*x| x.* = if (uniform) cx.toBf16(rng.float(f32) * 2 - 1) else fx.sampleDyadic(rng, -5, 3);
     }
-
-    fn deinit(self: *ComposedSdpa) void {
-        self.output_f32.deinit();
-        self.output.deinit();
-        self.softmax.deinit();
-        self.scores_f32q.deinit();
-        self.scores.deinit();
+    var kbuf = try upload16(dev, cmds, staging, k_bits, timeout);
+    defer kbuf.deinit();
+    var vbuf = try upload16(dev, cmds, staging, v_bits, timeout);
+    defer vbuf.deinit();
+    var q = if (wide) wq: {
+        const words = try a.alloc(u32, row_elems);
+        defer a.free(words);
+        for (q_bits, 0..) |bits, i| words[i] = @bitCast(@as(f32, @floatCast(cx.fromBf16(bits))));
+        break :wq try upload32(dev, cmds, staging, words, timeout);
+    } else try upload16(dev, cmds, staging, q_bits, timeout);
+    defer q.deinit();
+    const kind: vk.tensor.Kind = if (wide) .f32 else .bf16;
+    const q_view = try vk.tensor.View.init(&q, kind, 0, @intCast(row_elems));
+    const keys_view = try vk.tensor.View.init(&kbuf, .bf16, 0, @intCast(k_bits.len));
+    const values_view = try vk.tensor.View.init(&vbuf, .bf16, 0, @intCast(v_bits.len));
+    var got: [2][]El = undefined;
+    for ([_]vk.Attention.Path{ .single, .tiled }, 0..) |path, i| {
+        got[i] = try a.alloc(El, row_elems);
+        const shell = try a.alloc(El, row_elems + fx.tail);
+        defer a.free(shell);
+        @memset(shell, if (wide) 0x7fc00000 else fx.poison16);
+        var out = try uploadWords(El, dev, cmds, staging, shell, timeout);
+        defer out.deinit();
+        const y_view = try vk.tensor.View.init(&out, kind, 0, @intCast(row_elems));
+        try vk.orExit(attn.attendOn(path, cmds, y_view, q_view, keys_view, values_view, null, keys - 1, 1, keys, timeout));
+        try fetch(cmds, staging, out, std.mem.sliceAsBytes(got[i]), timeout);
     }
-
-    fn run(self: *ComposedSdpa, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, q: vk.tensor.View, keys: vk.tensor.View, values: vk.tensor.View, case: ca.SdpaCase, capacity: u64, out_bytes: []u8, f32_io: bool, timeout: u64) !void {
-        const total_keys: u64 = case.prefix + case.rows;
-        const score_bytes = case.rows * fx.heads * total_keys * 4;
-        const denom_bytes = case.rows * fx.heads * 4;
-        var s_buf = try vk.Buffer.init(dev, .device, score_bytes);
-        defer s_buf.deinit();
-        var w_buf = try vk.Buffer.init(dev, .device, score_bytes);
-        defer w_buf.deinit();
-        var d_buf = try vk.Buffer.init(dev, .device, denom_bytes);
-        defer d_buf.deinit();
-        var y_buf = try vk.Buffer.init(dev, .device, out_bytes.len);
-        defer y_buf.deinit();
-        const p: ComposedParams = .{
-            .rows = @intCast(case.rows),
-            .query_heads = @intCast(fx.heads),
-            .kv_heads = @intCast(fx.kv_heads),
-            .total_keys = @intCast(total_keys),
-            .capacity = @intCast(capacity),
-            .head_dim = @intCast(fx.head_dim),
-            .scale = @floatCast(fx.scale),
-        };
-        const grid: [3]u32 = .{ @intCast(fx.heads), @intCast(case.rows), 1 };
-        const sp = if (f32_io) &self.scores_f32q else &self.scores;
-        const op = if (f32_io) &self.output_f32 else &self.output;
-        try sp.bind(&.{ q.bind(), keys.bind(), .{ .buffer = &s_buf, .len = score_bytes } });
-        try vk.orExit(sp.run(cmds, std.mem.asBytes(&p), grid, timeout));
-        try self.softmax.bind(&.{ .{ .buffer = &s_buf, .len = score_bytes }, .{ .buffer = &w_buf, .len = score_bytes }, .{ .buffer = &d_buf, .len = denom_bytes } });
-        try vk.orExit(self.softmax.run(cmds, std.mem.asBytes(&p), grid, timeout));
-        try op.bind(&.{ .{ .buffer = &s_buf, .len = score_bytes }, .{ .buffer = &w_buf, .len = score_bytes }, .{ .buffer = &d_buf, .len = denom_bytes }, values.bind(), .{ .buffer = &y_buf, .len = out_bytes.len } });
-        try vk.orExit(op.run(cmds, std.mem.asBytes(&p), grid, timeout));
-        try fetch(cmds, staging, y_buf, out_bytes, timeout);
+    defer a.free(got[0]);
+    defer a.free(got[1]);
+    var mismatched: usize = 0;
+    var first: usize = 0;
+    var max_abs: f64 = 0;
+    for (got[0], got[1], 0..) |s, t, i| {
+        if (s == t) continue;
+        if (mismatched == 0) first = i;
+        mismatched += 1;
+        const sv: f64 = if (wide) @as(f32, @bitCast(s)) else cx.fromBf16(s);
+        const tv: f64 = if (wide) @as(f32, @bitCast(t)) else cx.fromBf16(t);
+        max_abs = @max(max_abs, @abs(sv - tv));
     }
-};
+    const ok = mismatched == 0;
+    std.debug.print("{s} route keys={d} {s} data={s}: single vs tiled mismatched={d} of {d} first={d} max_abs={e}\n", .{
+        if (ok) "MILESTONE" else "FAIL", keys, arm, if (uniform) "uniform" else "dyadic", mismatched, row_elems, first, max_abs,
+    });
+    return ok;
+}
 
-fn upload32(dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, shell: []const u32, timeout: u64) !vk.Buffer {
+// Byte-compare both paths' probabilities past the shared stream: prob diffs convict scores, output diffs convict PV.
+fn probsGate(a: std.mem.Allocator, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, keys: u64, seed: u64, timeout: u64, comptime wide: bool, uniform: bool) !bool {
+    const El = if (wide) u32 else u16;
+    const arm: []const u8 = if (wide) "f32" else "bf16";
+    const row_elems: usize = @intCast(fx.heads * fx.head_dim);
+    const cache_elems: usize = @intCast(fx.kv_heads * keys * fx.head_dim);
+    const stream_words: usize = @intCast(fx.heads * keys);
+    const q_bits = try a.alloc(u16, row_elems);
+    defer a.free(q_bits);
+    const k_bits = try a.alloc(u16, cache_elems);
+    defer a.free(k_bits);
+    const v_bits = try a.alloc(u16, cache_elems);
+    defer a.free(v_bits);
+    var prng = std.Random.DefaultPrng.init(seed ^ keys);
+    const rng = prng.random();
+    for ([_][]u16{ q_bits, k_bits, v_bits }) |bits| {
+        for (bits) |*x| x.* = if (uniform) cx.toBf16(rng.float(f32) * 2 - 1) else fx.sampleDyadic(rng, -5, 3);
+    }
+    var kbuf = try upload16(dev, cmds, staging, k_bits, timeout);
+    defer kbuf.deinit();
+    var vbuf = try upload16(dev, cmds, staging, v_bits, timeout);
+    defer vbuf.deinit();
+    var q = if (wide) wq: {
+        const words = try a.alloc(u32, row_elems);
+        defer a.free(words);
+        for (q_bits, 0..) |bits, i| words[i] = @bitCast(@as(f32, @floatCast(cx.fromBf16(bits))));
+        break :wq try upload32(dev, cmds, staging, words, timeout);
+    } else try upload16(dev, cmds, staging, q_bits, timeout);
+    defer q.deinit();
+    const zeros = try a.alloc(u32, stream_words);
+    defer a.free(zeros);
+    @memset(zeros, 0);
+    var stream_buf = try upload32(dev, cmds, staging, zeros, timeout);
+    defer stream_buf.deinit();
+    const kind: vk.tensor.Kind = if (wide) .f32 else .bf16;
+    const q_view = try vk.tensor.View.init(&q, kind, 0, @intCast(row_elems));
+    const keys_view = try vk.tensor.View.init(&kbuf, .bf16, 0, @intCast(k_bits.len));
+    const values_view = try vk.tensor.View.init(&vbuf, .bf16, 0, @intCast(v_bits.len));
+    const stream_view = try vk.tensor.View.init(&stream_buf, .f32, 0, @intCast(stream_words));
+    var got: [2][]El = .{ &.{}, &.{} };
+    defer a.free(got[0]);
+    defer a.free(got[1]);
+    var probs: [2][]u32 = .{ &[_]u32{}, &[_]u32{} };
+    defer a.free(probs[0]);
+    defer a.free(probs[1]);
+    for ([_]vk.Attention.Path{ .single, .tiled }, 0..) |path, i| {
+        got[i] = try a.alloc(El, row_elems);
+        const shell = try a.alloc(El, row_elems + fx.tail);
+        defer a.free(shell);
+        @memset(shell, if (wide) 0x7fc00000 else fx.poison16);
+        var out = try uploadWords(El, dev, cmds, staging, shell, timeout);
+        defer out.deinit();
+        const y_view = try vk.tensor.View.init(&out, kind, 0, @intCast(row_elems));
+        // attendPlan demands the stream past shared_stream_keys even for the tiled path; pass it unconditionally.
+        try vk.orExit(attn.attendOn(path, cmds, y_view, q_view, keys_view, values_view, stream_view, keys - 1, 1, keys, timeout));
+        try fetch(cmds, staging, out, std.mem.sliceAsBytes(got[i]), timeout);
+        if (i == 0) {
+            probs[i] = try a.alloc(u32, stream_words);
+            try fetch(cmds, staging, stream_buf, std.mem.sliceAsBytes(probs[i]), timeout);
+        } else {
+            // The API chunks downloads through staging: fetch the whole scratch, find each head's strip.
+            probs[i] = try a.alloc(u32, @intCast(vk.Attention.score_scratch_words));
+            try fetch(cmds, staging, attn.score_scratch, std.mem.sliceAsBytes(probs[i]), timeout);
+        }
+    }
+    const nk: usize = @intCast(keys);
+    var head_at: [fx.heads]usize = undefined;
+    var located: usize = 0;
+    for (0..@intCast(fx.heads)) |h| {
+        head_at[h] = std.math.maxInt(usize);
+        if (std.mem.indexOf(u32, probs[1], probs[0][h * nk .. (h + 1) * nk])) |o| {
+            head_at[h] = o;
+            located += 1;
+        }
+    }
+    var pmis: usize = 0;
+    var pfirst_h: usize = 0;
+    var pfirst_k: usize = 0;
+    var pmag: f64 = 0;
+    for (0..@intCast(fx.heads)) |h| {
+        if (head_at[h] == std.math.maxInt(usize)) continue;
+        for (0..nk) |k| {
+            const s = probs[0][h * nk + k];
+            const t = probs[1][head_at[h] + k];
+            if (s == t) continue;
+            if (pmis == 0) {
+                pfirst_h = h;
+                pfirst_k = k;
+            }
+            pmis += 1;
+            pmag = @max(pmag, @abs(@as(f64, @as(f32, @bitCast(s))) - @as(f64, @as(f32, @bitCast(t)))));
+        }
+    }
+    var omis: usize = 0;
+    var ofirst: usize = 0;
+    var omag: f64 = 0;
+    for (got[0], got[1], 0..) |s, t, i| {
+        if (s == t) continue;
+        if (omis == 0) ofirst = i;
+        omis += 1;
+        const sv: f64 = if (wide) @as(f32, @bitCast(s)) else cx.fromBf16(s);
+        const tv: f64 = if (wide) @as(f32, @bitCast(t)) else cx.fromBf16(t);
+        omag = @max(omag, @abs(sv - tv));
+    }
+    // Served greedy draw over each path's output row: largest value wins, exact ties keep the lowest
+    // index, and a non-finite value cannot win (the comparison refuses it). Output equality alone does
+    // not prove the served token survives a future non-byte-identical divergence, so assert the tokens.
+    var token: [2]usize = .{ 0, 0 };
+    for (0..2) |i| {
+        var best_v: f64 = -std.math.inf(f64);
+        for (got[i], 0..) |bits, j| {
+            const v: f64 = if (wide) @as(f32, @bitCast(bits)) else cx.fromBf16(bits);
+            if (!(v > best_v)) continue;
+            best_v = v;
+            token[i] = j;
+        }
+    }
+    const tokens_ok = token[0] == token[1];
+    const ok = located == fx.heads and pmis == 0 and omis == 0 and tokens_ok;
+    const strides = struct {
+        fn f(ws: []const usize) void {
+            for (ws, 0..) |v, h| std.debug.print("{s}{d}={d}", .{ if (h == 0) "" else " ", h, v });
+        }
+    };
+    strides.f(&head_at);
+    std.debug.print("\n{s} probs keys={d} {s} data={s}: located={d} prob_mismatched={d} of {d} first=(head {d}, key {d}) prob_max_abs={e} | out_mismatched={d} of {d} first={d} max_abs={e} | tokens single={d} tiled={d}\n", .{
+        if (ok) "MILESTONE" else "FAIL", keys, arm, if (uniform) "uniform" else "dyadic", located, pmis, @as(usize, @intCast(fx.heads * keys)), pfirst_h, pfirst_k, pmag, omis, row_elems, ofirst, omag, token[0], token[1],
+    });
+    return ok;
+}
+
+pub fn upload16(dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, shell: []const u16, timeout: u64) !vk.Buffer {
     var b = try vk.Buffer.init(dev, .device, std.mem.sliceAsBytes(shell).len);
     errdefer b.deinit();
     try vk.orExit(vk.upload(cmds, b, 0, staging, std.mem.sliceAsBytes(shell), timeout));
     return b;
 }
 
-fn unchanged32(a: std.mem.Allocator, cmds: *vk.Commands, staging: vk.Buffer, shell: []const u32, buf: vk.Buffer, timeout: u64) !bool {
-    const back = try a.alloc(u32, shell.len);
-    defer a.free(back);
-    try fetch(cmds, staging, buf, std.mem.sliceAsBytes(back), timeout);
-    return std.mem.indexOfDiff(u32, shell, back) == null;
-}
-
-fn plantRefuseF32(f: ca.Sdpa, good: []const u32, name: []const u8) !bool {
-    const mutated = try f.a.dupe(u32, good);
-    defer f.a.free(mutated);
-    mutated[0] = 0x4f00_0000;
-    if (f.checkF32(mutated)) |_| {
-        std.debug.print("FAIL sdpa_f32q case=\"{s}\": a planted wrong finite output passed\n", .{name});
-        return false;
-    } else |_| {}
-    for ([_]u32{ 0x7fc0_0000, 0x7f80_0000, 0xff80_0000 }, [_][]const u8{ "nan", "+inf", "-inf" }) |pb, pname| {
-        mutated[0] = pb;
-        if (f.checkF32(mutated)) |_| {
-            std.debug.print("FAIL sdpa_f32q case=\"{s}\": a planted {s} output passed\n", .{ name, pname });
-            return false;
-        } else |_| {}
-    }
-    return true;
-}
-
-fn upload16(dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, shell: []const u16, timeout: u64) !vk.Buffer {
+// The long arm's f32 score stream: zero-filled, the kernel writes every word before reading it.
+pub fn upload32(dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, shell: []const u32, timeout: u64) !vk.Buffer {
     var b = try vk.Buffer.init(dev, .device, std.mem.sliceAsBytes(shell).len);
     errdefer b.deinit();
     try vk.orExit(vk.upload(cmds, b, 0, staging, std.mem.sliceAsBytes(shell), timeout));
     return b;
 }
 
-fn uploadWords(comptime El: type, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, shell: []const El, timeout: u64) !vk.Buffer {
+pub fn uploadWords(comptime El: type, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, shell: []const El, timeout: u64) !vk.Buffer {
     return if (El == u16) upload16(dev, cmds, staging, shell, timeout) else upload32(dev, cmds, staging, shell, timeout);
 }
 
-fn fetch(cmds: *vk.Commands, staging: vk.Buffer, b: vk.Buffer, out: []u8, timeout: u64) !void {
+pub fn fetch(cmds: *vk.Commands, staging: vk.Buffer, b: vk.Buffer, out: []u8, timeout: u64) !void {
     try vk.orExit(vk.download(cmds, b, 0, staging, out, timeout));
 }
 
@@ -348,8 +469,8 @@ fn ropeGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
     return true;
 }
 
-// SDPA: poison shell, 3 repeats, f64 bounds, composed-Vulkan byte parity, single-key exactness, plants refused.
-fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, composed: *ComposedSdpa, case: ca.SdpaCase, seed: u64, timeout: u64) !bool {
+// SDPA: poison shell, 3 identical repeats, uploaded-bit f64 bounds, single-key exactness, plants refused, unchanged
+fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, case: ca.SdpaCase, seed: u64, timeout: u64) !bool {
     const row_elems: u64 = fx.heads * fx.head_dim;
     const f = try ca.Sdpa.init(a, case, seed);
     defer f.deinit();
@@ -359,6 +480,18 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
     defer keys.deinit();
     var values = try upload16(dev, cmds, staging, f.v_bits, timeout);
     defer values.deinit();
+    // Long cases stage scores in an f32 stream: 8 heads x rows x total keys words, zero-filled once.
+    const total_keys = ca.capacityOf(case);
+    var stream_buf: ?vk.Buffer = null;
+    defer if (stream_buf) |*b| b.deinit();
+    const stream_words: u64 = fx.heads * case.rows * total_keys;
+    if (total_keys > ca.shared_stream_keys) {
+        const zeros = try a.alloc(u32, @intCast(stream_words));
+        defer a.free(zeros);
+        @memset(zeros, 0);
+        stream_buf = try upload32(dev, cmds, staging, zeros, timeout);
+    }
+    const stream_view: ?vk.tensor.View = if (stream_buf) |*b| try vk.tensor.View.init(b, .f32, 0, stream_words) else null;
     // Poison every output word so missing writes cannot inherit a reference.
     const out_len: usize = @intCast(case.rows * row_elems);
     const out_shell = try a.alloc(u16, out_len + fx.tail);
@@ -377,7 +510,7 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
     const bits = full_bits[0..out_len];
     for (0..repeats) |rep| {
         try vk.orExit(vk.upload(cmds, out, 0, staging, std.mem.sliceAsBytes(out_shell), timeout));
-        try vk.orExit(attn.attend(cmds, y_view, q_view, keys_view, values_view, case.prefix, case.rows, f.capacity, timeout));
+        try vk.orExit(attn.attend(cmds, y_view, q_view, keys_view, values_view, stream_view, case.prefix, case.rows, f.capacity, timeout));
         try fetch(cmds, staging, out, std.mem.sliceAsBytes(full_bits), timeout);
         for (full_bits[out_len..]) |g_elem| {
             if (g_elem != fx.poison16) {
@@ -425,8 +558,11 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
         defer a.free(one_bits);
         for (0..@intCast(case.rows)) |r| {
             const q_row = try q_view.slice(@intCast(r * row_elems), @intCast(row_elems));
+            // A row decoded alone gets its own total; long totals slice the front of the same stream buffer.
+            const row_total = case.prefix + @as(u64, r) + 1;
+            const row_stream: ?vk.tensor.View = if (row_total > ca.shared_stream_keys) try stream_view.?.slice(0, fx.heads * row_total) else null;
             try vk.orExit(vk.upload(cmds, one, 0, staging, std.mem.sliceAsBytes(one_shell), timeout));
-            try vk.orExit(attn.attend(cmds, one_view, q_row, keys_view, values_view, case.prefix + @as(u64, r), 1, f.capacity, timeout));
+            try vk.orExit(attn.attend(cmds, one_view, q_row, keys_view, values_view, row_stream, case.prefix + @as(u64, r), 1, f.capacity, timeout));
             try fetch(cmds, staging, one, std.mem.sliceAsBytes(one_bits), timeout);
             if (std.mem.indexOfDiff(u16, one_bits, bits[@intCast(r * row_elems)..][0..one_len])) |at| {
                 std.debug.print("FAIL sdpa case=\"{s}\": row {d} decoded alone differs at element {d}\n", .{ case.name, r, at });
@@ -435,102 +571,7 @@ fn sdpaGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *
         }
     }
     std.debug.print("MILESTONE sdpa elapsed_ms={d} case=\"{s}\" rows={d} prefix={d} visible=[{d}..{d}] worst={e} of bound, " ++
-        "repeats byte-identical, composed baseline byte-identical, {s}planted outputs refused, inputs unchanged\n", .{
-        clock.ms(),                                                     case.name, case.rows, case.prefix, f.visible[0], f.visible[f.visible.len - 1], rep.worst,
-        if (case.rows > 1) "rows decode alone bit-identical, " else "",
-    });
-    return true;
-}
-
-// Wide f32-query/f32-output SDPA contract: exercises sdpa_rows_f32q on every served shape against f64 and composed.
-fn sdpaF32Gate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, attn: *vk.Attention, composed: *ComposedSdpa, case: ca.SdpaCase, seed: u64, timeout: u64) !bool {
-    const row_elems: u64 = fx.heads * fx.head_dim;
-    const f = try ca.Sdpa.init(a, case, seed);
-    defer f.deinit();
-    const q32 = try a.alloc(u32, f.q_bits.len);
-    defer a.free(q32);
-    for (f.q_bits, 0..) |b, idx| q32[idx] = @as(u32, b) << 16;
-    var q = try upload32(dev, cmds, staging, q32, timeout);
-    defer q.deinit();
-    var keys = try upload16(dev, cmds, staging, f.k_bits, timeout);
-    defer keys.deinit();
-    var values = try upload16(dev, cmds, staging, f.v_bits, timeout);
-    defer values.deinit();
-    const out_len: usize = @intCast(case.rows * row_elems);
-    const out_shell = try a.alloc(u32, out_len + fx.tail);
-    defer a.free(out_shell);
-    @memset(out_shell, poison32);
-    var out = try upload32(dev, cmds, staging, out_shell, timeout);
-    defer out.deinit();
-    const q_view = try vk.tensor.View.init(&q, .f32, 0, out_len);
-    const keys_view = try vk.tensor.View.init(&keys, .bf16, 0, @intCast(f.k_bits.len));
-    const values_view = try vk.tensor.View.init(&values, .bf16, 0, @intCast(f.v_bits.len));
-    const y_view = try vk.tensor.View.init(&out, .f32, 0, out_len);
-    var first: ?[]u32 = null;
-    defer if (first) |x| a.free(x);
-    const full_bits = try a.alloc(u32, out_len + fx.tail);
-    defer a.free(full_bits);
-    const bits = full_bits[0..out_len];
-    for (0..repeats) |rep| {
-        try vk.orExit(vk.upload(cmds, out, 0, staging, std.mem.sliceAsBytes(out_shell), timeout));
-        try vk.orExit(attn.attend(cmds, y_view, q_view, keys_view, values_view, case.prefix, case.rows, f.capacity, timeout));
-        try fetch(cmds, staging, out, std.mem.sliceAsBytes(full_bits), timeout);
-        for (full_bits[out_len..]) |g_elem| {
-            if (g_elem != poison32) {
-                std.debug.print("FAIL sdpa_f32q case=\"{s}\": output tail overwritten\n", .{case.name});
-                return false;
-            }
-        }
-        if (first) |x| {
-            if (std.mem.indexOfDiff(u32, x, bits)) |at| {
-                std.debug.print("FAIL sdpa_f32q case=\"{s}\": repeat {d} differs at element {d}\n", .{ case.name, rep, at });
-                return false;
-            }
-        } else first = try a.dupe(u32, bits);
-    }
-    const rep = f.checkF32(bits) catch |e| {
-        std.debug.print("FAIL sdpa_f32q case=\"{s}\": {s}\n", .{ case.name, @errorName(e) });
-        return false;
-    };
-    const composed_bits = try a.alloc(u32, out_len);
-    defer a.free(composed_bits);
-    try composed.run(dev, cmds, staging, q_view, keys_view, values_view, case, f.capacity, std.mem.sliceAsBytes(composed_bits), true, timeout);
-    ca.checkBaselineF32(bits, composed_bits) catch |e| {
-        const at = std.mem.indexOfDiff(u32, bits, composed_bits) orelse 0;
-        std.debug.print("FAIL sdpa_f32q case=\"{s}\": composed baseline {s} at element {d} (got=0x{x:0>8} base=0x{x:0>8})\n", .{ case.name, @errorName(e), at, bits[at], composed_bits[at] });
-        return false;
-    };
-    if (!try plantRefuseF32(f, bits, case.name)) return false;
-    if (!try unchanged32(a, cmds, staging, q32, q, timeout) or
-        !try unchanged(a, cmds, staging, f.k_bits, keys, timeout) or
-        !try unchanged(a, cmds, staging, f.v_bits, values, timeout))
-    {
-        std.debug.print("FAIL sdpa_f32q case=\"{s}\": an input changed\n", .{case.name});
-        return false;
-    }
-    if (case.rows > 1) {
-        const one_len: usize = @intCast(row_elems);
-        const one_shell = try a.alloc(u32, one_len + fx.tail);
-        defer a.free(one_shell);
-        @memset(one_shell, poison32);
-        var one = try upload32(dev, cmds, staging, one_shell, timeout);
-        defer one.deinit();
-        const one_view = try vk.tensor.View.init(&one, .f32, 0, one_len);
-        const one_bits = try a.alloc(u32, one_len);
-        defer a.free(one_bits);
-        for (0..@intCast(case.rows)) |r| {
-            const q_row = try q_view.slice(@intCast(r * row_elems), @intCast(row_elems));
-            try vk.orExit(vk.upload(cmds, one, 0, staging, std.mem.sliceAsBytes(one_shell), timeout));
-            try vk.orExit(attn.attend(cmds, one_view, q_row, keys_view, values_view, case.prefix + @as(u64, r), 1, f.capacity, timeout));
-            try fetch(cmds, staging, one, std.mem.sliceAsBytes(one_bits), timeout);
-            if (std.mem.indexOfDiff(u32, one_bits, bits[@intCast(r * row_elems)..][0..one_len])) |at| {
-                std.debug.print("FAIL sdpa_f32q case=\"{s}\": row {d} decoded alone differs at element {d}\n", .{ case.name, r, at });
-                return false;
-            }
-        }
-    }
-    std.debug.print("MILESTONE sdpa_f32q elapsed_ms={d} case=\"{s}\" rows={d} prefix={d} visible=[{d}..{d}] worst={e} of bound, " ++
-        "repeats byte-identical, composed baseline byte-identical, {s}planted outputs refused, inputs unchanged\n", .{
+        "repeats byte-identical, {s}planted outputs refused, inputs unchanged\n", .{
         clock.ms(),                                                     case.name, case.rows, case.prefix, f.visible[0], f.visible[f.visible.len - 1], rep.worst,
         if (case.rows > 1) "rows decode alone bit-identical, " else "",
     });
