@@ -28,31 +28,31 @@ pub fn health(srv: *Server, conn: *Conn, a: Allocator) !void {
         const held = model_switch.lockRead(srv);
         defer model_switch.unlockRead(srv);
         const keyed = if (srv.keys) |keys| keys.enabled() else false;
-    if (held) {
-        const sw = srv.switch_state.?;
-        // a keyed /health names nothing about the model in any state, a switch's included (#4816)
-        if (keyed) bare = if (model_switch_install.healthy(sw)) "{\"status\": \"ok\"}" else "{\"status\": \"unavailable\"}" else body = try switchHealth(a, srv, sw);
-        code = if (model_switch_install.healthy(sw)) 200 else 503;
-    } else {
-        var status: api.Status = .{};
-        if (srv.idle_manager) |m| {
-            m.readStatus(srv, &status, &.{}); // the manager lock guards the read: no closed-engine race with a park
-        } else srv.engine.status(&status, &.{});
-        if (!status.healthy) {
-            code = 503;
-            bare = "{\"status\": \"unavailable\"}";
-            if (status.failure) |why| {
-                const o = try json.newObject(a);
-                try o.put(a, "status", .{ .string = "unavailable" });
-                try o.put(a, "error", .{ .string = why });
-                body = .{ .object = o };
-                bare = null;
+        if (held) {
+            const sw = srv.switch_state.?;
+            // a keyed /health names nothing about the model in any state, a switch's included (#4816)
+            if (keyed) bare = if (model_switch_install.healthy(sw)) "{\"status\": \"ok\"}" else "{\"status\": \"unavailable\"}" else body = try switchHealth(a, srv, sw);
+            code = if (model_switch_install.healthy(sw)) 200 else 503;
+        } else {
+            var status: api.Status = .{};
+            if (srv.idle_manager) |m| {
+                m.readStatus(srv, &status, &.{}); // the manager lock guards the read: no closed-engine race with a park
+            } else srv.engine.status(&status, &.{});
+            if (!status.healthy) {
+                code = 503;
+                bare = "{\"status\": \"unavailable\"}";
+                if (status.failure) |why| {
+                    const o = try json.newObject(a);
+                    try o.put(a, "status", .{ .string = "unavailable" });
+                    try o.put(a, "error", .{ .string = why });
+                    body = .{ .object = o };
+                    bare = null;
+                }
+            } else if (keyed) bare = "{\"status\": \"ok\"}" else {
+                body = try openHealth(srv, a, false);
+                code = if (std.mem.eql(u8, body.?.strField("status") orelse "", "ok")) 200 else 503;
             }
-        } else if (keyed) bare = "{\"status\": \"ok\"}" else {
-            body = try openHealth(srv, a, false);
-            code = if (std.mem.eql(u8, body.?.strField("status") orelse "", "ok")) 200 else 503;
         }
-    }
     }
     // the slow part is the reply itself: it never holds the switch's lock
     if (bare) |b| return conn.sendJson(code, b);

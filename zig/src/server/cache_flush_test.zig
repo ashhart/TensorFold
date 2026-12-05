@@ -329,6 +329,20 @@ test "switch: with --allow-switch a flush during a stop or a switch is still ref
     var sw: @import("model_switch.zig").Switch = .{ .re = undefined };
     srv.switch_state = &sw;
     defer srv.switch_state = null;
+    var manager: @import("idle_unload.zig").Manager = .{
+        .gpa = t.allocator,
+        .io = t.io,
+        .args = .{},
+        .re = undefined,
+        .dir = "",
+        .model_type = "",
+        .idle_s = 3600,
+        .last_activity_ns = 12345,
+    };
+    srv.idle_manager = &manager;
+    defer srv.idle_manager = null;
+    const idle_before = manager.last_activity_ns;
+    const active_before = manager.active;
     // a stop's drain: the lease protects the engine the stop is about to tear down
     srv.draining.store(true, .seq_cst);
     const before = srv.generating.load(.seq_cst);
@@ -336,7 +350,9 @@ test "switch: with --allow-switch a flush during a stop or a switch is still ref
     try t.expectEqual(@as(u16, 503), stopped.status);
     try t.expectEqualStrings("engine_switching", code(stopped.body));
     try t.expect(std.mem.indexOf(u8, stopped.body.get("error").?.strField("message").?, "a model switch is under way") != null);
-    try t.expectEqual(before, srv.generating.load(.seq_cst)); // a refused lease leaves no count behind
+    try t.expectEqual(before, srv.generating.load(.seq_cst));
+    try t.expectEqual(idle_before, manager.last_activity_ns);
+    try t.expectEqual(active_before, manager.active); // a refused lease leaves no count behind
     // a live switch: same refusal while the state is between models
     srv.draining.store(false, .seq_cst);
     sw.state.store(.loading, .seq_cst);
@@ -344,6 +360,8 @@ test "switch: with --allow-switch a flush during a stop or a switch is still ref
     try t.expectEqual(@as(u16, 503), switching.status);
     try t.expectEqualStrings("engine_switching", code(switching.body));
     try t.expectEqual(before, srv.generating.load(.seq_cst));
+    try t.expectEqual(idle_before, manager.last_activity_ns);
+    try t.expectEqual(active_before, manager.active);
     try t.expectEqual(@as(u32, 0), e.asks); // neither refusal touched the engine
 }
 

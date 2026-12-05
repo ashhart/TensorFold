@@ -74,7 +74,7 @@ pub fn get(srv: anytype, conn: anytype, a: Allocator) void {
     const snap = srv.load.read();
     const built = body(srv, a, snap, held);
     model_switch.unlockRead(srv);
-    const value = built catch return;
+    const value = built catch return conn.sendJson(500, "{\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\"}}");
     conn.quiet_log = true;
     @import("routes.zig").sendValue(conn, a, 200, value);
 }
