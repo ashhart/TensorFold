@@ -45,6 +45,15 @@ zig-out/xpu/bin/tensorfold-native serve "$ULTRA_DIR" --name b70-ultra --host 127
 Set `--tp` to 1, 2 or 4 for the corresponding number of cards. The data below use fresh servers
 and the context capacity specified for each receipt.
 
+### Drafting on the native TFQ backend
+
+This backend serves the five TFQ packs with plain target decode. The B70 startup line reports
+`plain decode` even when the server requests drafting. The published packs contain a one-layer
+MTP head with 31 `mtp.*` tensors per pack. Loading that head and verifying its proposals on B70
+are tracked in [#6488](https://github.com/ashhart/TensorFold/issues/6488). All rates in these
+receipts use the target alone. The [DFlash2 experiment](https://github.com/ashhart/TensorFold/issues/6376)
+uses a separate drafter checkpoint and an FP8 target.
+
 ## Ultra serving qualification
 
 For a fresh 512-token XPU server with four request slots, the greedy fixture compares the release chat reply
