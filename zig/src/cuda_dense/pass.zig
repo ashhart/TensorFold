@@ -28,22 +28,6 @@ pub fn graphOn() bool {
     return env.read(bool, "TF_DENSE_DECODE_GRAPH", true) catch true;
 }
 
-/// Opt-in vectorized 16-stream MMA paged decode attention (TF_DENSE_FAST_ATTN=1); default 0 keeps bit-exact tokens.
-pub fn fastAttnOn() bool {
-    return env.read(bool, "TF_DENSE_FAST_ATTN", false) catch false;
-}
-
-fn useFastAttn(m: *const Model, prompt: bool) bool {
-    return !prompt and fastAttnOn() and m.g.head_dim == 128 and m.g.group() <= 8;
-}
-
-fn decodeZ(m: *const Model, chains: []const Chain, rows: usize) usize {
-    if (!useFastAttn(m, false)) return m.chunkBlocks();
-    var max_limit: usize = 0;
-    for (chains) |ch| max_limit = @max(max_limit, ch.p0 + ch.tokens.len);
-    return m.fastSplitZ(rows, max_limit);
-}
-
 /// Target post-layer residual taps captured during forward into `[rows, layers.len, hidden]` bf16.
 pub const FeatureTaps = struct { layers: []const u32, buf: u64 };
 
@@ -132,31 +116,6 @@ pub fn Pass(comptime R: type) type {
             const kc = m.cache(layer, false);
             const vc = m.cache(layer, true);
             const qw = p.g.qWidth();
-            if (useFastAttn(m, p.prompt)) {
-                const nz = decodeZ(m, p.chains, p.rows);
-                std.debug.assert(nz <= m.partialSlots());
-                var row0: usize = 0;
-                var at: usize = 0;
-                while (at < p.chains.len) : (at += kern.dense_max_segs) {
-                    const group = p.chains[at..@min(p.chains.len, at + kern.dense_max_segs)];
-                    var sg = std.mem.zeroes(kern.DenseAttnSegs);
-                    var rows: usize = 0;
-                    for (group, 0..) |ch, j| {
-                        sg.kc[j] = kc;
-                        sg.vc[j] = vc;
-                        sg.meta[j] = x.meta + (at + j) * 4;
-                        sg.pt[j] = m.tableOf(ch.slot);
-                        sg.row0[j] = @intCast(rows);
-                        rows += ch.tokens.len;
-                    }
-                    sg.ps = @intCast(m.pageElems());
-                    sg.n = @intCast(group.len);
-                    try p.k.denseKvWrite(p.s, sg, kv + row0 * 2 * p.g.kvWidth() * 2, rows);
-                    try p.k.denseAttend(p.s, sg, q + row0 * qw * 2, x.po, x.pm, x.pl, out + row0 * qw * 2, x.xs + row0 * (qw / 64) * 4, rows, nz);
-                    row0 += rows;
-                }
-                return;
-            }
             var row0: usize = 0;
             var at: usize = 0;
             while (at < p.chains.len) : (at += kern.max_segs) {
@@ -265,7 +224,7 @@ pub fn forward(comptime R: type, e: Engine(R), chains: []const Chain, prompt: bo
     const rows = try rowsOf(m, chains, prompt, head0, heads);
     if (!prompt and e.taps == null and rows <= 64 and graphOn()) {
         if (e.graphs) |gc| {
-            try keyDecode(gc, m.gpa, m, chains, rows, head0, heads, decodeZ(m, chains, rows));
+            try keyDecode(gc, m.gpa, m, chains, rows, head0, heads, m.chunkBlocks());
             try keyFeatureTaps(gc, e.feature_taps);
             const Step = struct {
                 e: Engine(R),
@@ -341,24 +300,11 @@ test "decode step-graph key distinguishes slot, row counts, heads and z while ig
     try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 512, .tokens = &tok_b }}, 1, 0, 1, 16);
     try keyFeatureTaps(&gc, .{ .layers = &.{ 2, 4 }, .buf = 0x5000 });
     try t.expect(!std.mem.eql(u64, kf0, gc.words.items));
-    // Context-length-driven fastSplitZ transition (e.g. 2048 -> 2049) changes nz and forces a distinct graph key.
-    const z_short = m.fastSplitZ(1, 2048);
-    const z_long = m.fastSplitZ(1, 2049);
-    try t.expect(z_short != z_long);
-    try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 2047, .tokens = &tok_a }}, 1, 0, 1, z_short);
-    const kz0 = try t.allocator.dupe(u64, gc.words.items);
-    defer t.allocator.free(kz0);
-    try keyDecode(&gc, t.allocator, &m, &.{.{ .slot = 0, .p0 = 2048, .tokens = &tok_a }}, 1, 0, 1, z_long);
-    try t.expect(!std.mem.eql(u64, kz0, gc.words.items));
-    // Batched rows transition at fixed context (2048): rows and fastSplitZ cap both force distinct keys.
-    var m8 = m;
-    m8.g.kv_heads = 8;
-    const z_r1 = m8.fastSplitZ(1, 2048);
-    const z_r2 = m8.fastSplitZ(2, 2048);
-    const z_r8 = m8.fastSplitZ(8, 2048);
-    try t.expectEqual(@as(usize, 16), z_r1);
-    try t.expectEqual(@as(usize, 16), z_r2);
-    try t.expectEqual(@as(usize, 8), z_r8);
+    // Row counts and slot boundaries remain part of the graph key.
+    const m8 = m;
+    const z_r1 = m8.chunkBlocks();
+    const z_r2 = z_r1;
+    const z_r8 = z_r1;
     const chains8 = [_]Chain{
         .{ .slot = 0, .p0 = 2047, .tokens = &tok_a },
         .{ .slot = 1, .p0 = 2047, .tokens = &tok_a },
