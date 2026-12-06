@@ -26,6 +26,7 @@ pub const Linear = struct {
     y_stride: ?usize = null,
     /// The row path's weights (a chip without tensor units): the checkpoint's arrays as stored.
     raw: ?rowp.Weights = null,
+    exlr8: ?@import("exlr8_types.zig").Weight = null,
 
     /// The reg kernel's widths (4-, 5-, or 6-bit g64 on whole tiles), reading group sums from the input kernel.
     pub fn reg(x: Linear) bool {
@@ -64,6 +65,8 @@ pub const Stack = struct {
 /// A linear as core/affine_mm reads it (prompt chunks): MLX's words, scales and biases, copied to aligned storage.
 pub const Mlx = struct { w: Ref, s: Ref, b: Ref, n: u32, k: u32, bits: u8 = 4 };
 
+pub const LayerInput = struct { gate: Linear, project: Linear, norm: Ref };
+pub const ModelInput = struct { table: @import("exlr8_types.zig").Lookup, project: Linear, norm: Ref };
 pub const Layer = struct {
     /// q, k, v (k again on global layers, which have none), o, gate, up, down for prompt chunks.
     mlx: [7]Mlx,
@@ -78,6 +81,7 @@ pub const Layer = struct {
     pre_feedforward: Ref,
     post_feedforward: Ref,
     scalar: Ref,
+    ple: ?LayerInput = null,
 };
 
 /// Python's lane_qmm.split_k: K slices fixed by the weight's shape, so every window width keeps one summation order.
@@ -123,6 +127,7 @@ pub const Weights = struct {
     owned: std.ArrayList(mtl.Buffer) = .empty,
     /// Bytes the row path's aliases save: the per-member copies (`mlxCopy`) main also made without tensor units.
     aliased: u64 = 0,
+    ple: ?ModelInput = null,
 
     pub fn deinit(w: *Weights, gpa: std.mem.Allocator) void {
         for (w.owned.items) |b| b.deinit();
@@ -407,6 +412,7 @@ pub fn load(gpa: std.mem.Allocator, device: mtl.Device, c: *const ckpt.Checkpoin
     var w: Weights = undefined;
     w.owned = .empty;
     w.aliased = 0;
+    w.ple = null;
     errdefer w.deinit(gpa);
     var stage = Stage{ .gpa = gpa };
     defer stage.deinit();
