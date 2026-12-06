@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5 on Metal: the tied 4B checkpoint is served with `TF_QWEN27_TIED_HEAD=1`, as on CUDA; the tied 0.8B keeps its refusal (#4634).
+
 - mlx_tf and vulkan_tf loaders now refuse malformed quantized checkpoints instead of panicking or misreading them. A tensor whose shape does not match its byte span is refused. So are packed embeddings whose dtype, shape or span disagree, and affine scales with no dims, zero or too many groups, or short scale or bias data. Mismatched per-expert tensors are refused too. Mixed-precision MLX checkpoints, such as a 6-bit embedding over 4-bit layers, still load. Thanks to @joshuaswarren (#6125)
 
 - Engines now reject out-of-range config.json numbers with defaults instead of panicking during model load (#6115).
