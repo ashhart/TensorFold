@@ -316,7 +316,7 @@ pub const Model = struct {
                 loaded_layers = l_idx + 1;
                 if (loaded_layers % 4 == 0) dropCheckpointCache(&ck);
             }
-            if (try cuda_dfly.Weights.enabled() and active == c.layers and c.hidden == cuda_dfly.hidden and cuda_dfly.Weights.present(&ck)) {
+            if (c.dfly_layers != 0 and try cuda_dfly.Weights.enabled() and active == c.layers and c.hidden == cuda_dfly.hidden and cuda_dfly.Weights.present(&ck)) {
                 dfly_w = try cuda_dfly.Weights.load(gpa, d, &ck, c, opts.at);
                 std.log.info("[tensorfold] hy4: loaded DFly2 5-layer built-in drafter (rank {d}/{d}, fp8_head={}, shard_rep={})", .{ opts.at.rank, opts.at.world, dfly_w.?.lm_head_fp8 != null, shard_rep });
             }
