@@ -247,3 +247,11 @@ test {
 test {
     _ = @import("exlr8_contract_test.zig");
 }
+
+test {
+    _ = @import("exlr8_inventory_test.zig");
+}
+
+test {
+    _ = @import("exlr8_selection_test.zig");
+}
