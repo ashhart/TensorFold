@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Opt-in imprint write cadence for the row cache: `TF_IMPRINT_MIN_TOKENS`, `TF_IMPRINT_MIN_NEW_TOKENS` and `TF_IMPRINT_MIN_TURNS` defer intermediate SSD writes; unset or 0 keeps today's writes byte for byte (#6260). Thanks @Paul-H-W-J.
 
+
+
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B execution order for 1 to 4 loops (layers 0-23, 24-39 per loop, 40-63) with a state slot per execution; the adapter fixture is pinned to the published header, the base config.json gives the widths each adapter tensor is checked against, and `T_max` has boundary tests; host only, nothing runs it yet (#6629, refs #5639). Thanks @philip-pentatonic for #6496.
 
 - Inkling 2: the config parser accepts the MXFP8 `quantization_config` (`fp8` with `ue8m0` scales) published with Inkling 2 Small MXFP8 and still refuses other fp8 scale formats (#6609). Thanks to @shanedertrain.
