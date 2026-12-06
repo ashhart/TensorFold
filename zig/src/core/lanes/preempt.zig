@@ -40,6 +40,12 @@ pub const State = struct {
         st.paused = .empty;
     }
 
+    /// True when `s` is paused by preemption: its committed state lives in a queued swap, not on its lane.
+    pub fn holds(st: *const State, s: *const Stream) bool {
+        for (st.paused.items) |entry| if (entry.stream == s) return true;
+        return false;
+    }
+
     pub fn dropStream(st: *State, b: be.Backend, s: *Stream) void {
         for (st.paused.items, 0..) |entry, i| {
             if (entry.stream != s) continue;
