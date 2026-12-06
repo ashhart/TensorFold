@@ -192,7 +192,7 @@ pub const Dev = struct {
     pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape) !Dev {
         var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined };
         d.list = try d.g.immediate(0, 0);
-        const m = try d.g.module(if (model.fp8) &kbin.flashnext_fp8 else &kbin.flashnext);
+        const m = try d.g.module(if (model.fp8) &kbin.flashnext_fp8 else if (model.layers == 40) &kbin.flashnext35 else &kbin.flashnext);
         d.k = .{
             .embed_q4 = try d.loadK(m, "fn_embed_q4", 256),
             .embed_bf16 = try d.loadK(m, "fn_embed_bf16", 256),
@@ -440,7 +440,7 @@ pub const Store = struct {
             }
             means[i] = sum / @as(f64, @floatFromInt(values.len));
         }
-        self.norm_offset = if (model.fp8) try norms.offset(40, means[0..40].*) else try norms.offset(layers_n, means);
+        self.norm_offset = if (model.layers == 40) try norms.offset(40, means[0..40].*) else try norms.offset(layers_n, means);
     }
 
     pub fn normScale(self: *const Store, gpa: std.mem.Allocator, t: Tensor) ![]f32 {
