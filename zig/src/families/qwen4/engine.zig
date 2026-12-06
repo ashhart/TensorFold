@@ -3,6 +3,10 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const admission = @import("native_admission.zig");
 const graph = @import("graph.zig");
+const loop_cfg = @import("loop4hc_config.zig");
+const loop_w = @import("loop4hc_weights.zig");
+const metal_loop = @import("metal_loop4hc.zig");
+const state_layout_mod = @import("state_layout.zig");
 pub fn Engine(comptime G: type) type {
     const B = G.Storage;
     const Placed = @import("device_weights.zig").Placed(B);
@@ -10,12 +14,18 @@ pub fn Engine(comptime G: type) type {
     const Scratch = @import("arena.zig").Arena(B);
     const State = @import("state.zig").State(B);
     const Batch = @import("batch_state.zig").Batch(State);
+    const LoopWeights = loop_w.DeviceWeights(B);
     return struct {
         const Self = @This();
         pub const Storage = B;
         pub const Gpu = G;
         pub const Segment = Batch.Segment;
         pub const Tensor = Scratch.Tensor;
+        pub const LoopRuntime = struct {
+            adapter: loop_cfg.Adapter,
+            schedule: loop_cfg.Schedule,
+            weights: LoopWeights,
+        };
         pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, rows_end: usize = 0 };
         const Stage = enum { empty, text, config, reader, weights, model, gpu, scratch, slots };
         a: std.mem.Allocator,
@@ -28,6 +38,7 @@ pub fn Engine(comptime G: type) type {
         weights: Placed = undefined,
         model: Model = undefined,
         gpu: G = undefined,
+        loop4hc: ?LoopRuntime = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         scratch: Scratch = undefined,
         plan: admission.Plan = undefined,
@@ -58,6 +69,53 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
+            if (o.loops) |req| {
+                if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
+            }
+            var discovered = try loop_w.discover(a, io, dir, e.c.root);
+            defer if (discovered) |*d| d.deinit(a);
+            const bundle_passes: ?usize = if (discovered == null) blk: {
+                if (e.c.root.get("loop4hc")) |val| if (val != .null) {
+                    const b_adp = try loop_cfg.parseBundleBlock(val);
+                    break :blk b_adp.default_passes;
+                };
+                break :blk null;
+            } else null;
+            const want_passes: usize = if (discovered) |d|
+                (if (o.loops) |req| @as(usize, req) else d.adapter.default_passes)
+            else
+                (if (o.loops) |req| @as(usize, req) else (bundle_passes orelse 1));
+            if (want_passes > 1 and discovered == null) return p.reject("loop4hc sidecar missing");
+
+            const LoopPlan = struct {
+                adapter: loop_cfg.Adapter,
+                schedule: loop_cfg.Schedule,
+                layout: state_layout_mod.Layout,
+                num_passes: usize,
+                weight_bytes: usize,
+                scratch_bytes: usize,
+            };
+            const loop_plan: ?LoopPlan = if (want_passes > 1) blk: {
+                if (comptime !@hasDecl(G, "loadLoop4Hc")) return p.reject("loop4hc requires Metal in this slice");
+                const adp = discovered.?.adapter;
+                const num_passes = loop_cfg.passes(adp, want_passes) catch return p.reject("--loops");
+                if (adp.num_hidden_layers != e.c.layers or adp.hidden_size != e.c.hidden or adp.hc_count != e.c.streams) {
+                    return p.reject("loop4hc geometry mismatch");
+                }
+                if (adp.query_dim == 0 or adp.query_dim > metal_loop.max_query_dim or
+                    adp.entry_rank == 0 or adp.entry_rank > metal_loop.max_rank or
+                    adp.mixer_rank == 0 or adp.mixer_rank > metal_loop.max_rank)
+                {
+                    return p.reject("loop4hc kernel rank/query_dim limit");
+                }
+                if (o.capacity == 0 or o.capacity > e.c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
+                const schedule = try loop_cfg.buildSchedule(adp, num_passes);
+                const layout = try state_layout_mod.Layout.ofSchedule(&e.c, &schedule, o.capacity);
+                const w_bytes = try loop_w.deviceBytes(adp, num_passes);
+                const s_bytes = try @import("loop4hc_forward.zig").scratchBytes(&e.c, adp, num_passes, try admission.maxBatchRows(o));
+                break :blk .{ .adapter = adp, .schedule = schedule, .layout = layout, .num_passes = num_passes, .weight_bytes = w_bytes, .scratch_bytes = s_bytes };
+            } else null;
+
             const use_tfp6 = if (@hasDecl(G, "usesTfp6")) e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
             // A named packed shard must fail before opening the dense checkpoint.
             const packed_expert_bytes: ?usize = if (use_tfp6) blk: {
@@ -79,7 +137,9 @@ pub fn Engine(comptime G: type) type {
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = o;
             placed_options.embedding = placement.embedding;
-            e.plan = if (@hasDecl(G, "planFor"))
+            e.plan = if (loop_plan) |lp|
+                try admission.Plan.makeWithLayout(&e.c, G.kind, try std.math.add(u64, total, lp.weight_bytes), lp.layout, lp.scratch_bytes, placed_options, p)
+            else if (@hasDecl(G, "planFor"))
                 try G.planFor(b, &e.c, total, placed_options, p)
             else
                 try admission.Plan.make(&e.c, G.kind, total, placed_options, p);
@@ -104,13 +164,20 @@ pub fn Engine(comptime G: type) type {
                     try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
                 } else return error.Qwen4RoutedLayer;
             }
+            if (loop_plan) |lp| {
+                if (comptime !@hasDecl(G, "loadLoop4Hc")) unreachable;
+                try e.gpu.loadLoop4Hc(a);
+                const lw = try LoopWeights.load(a, io, b, discovered.?.safetensors_path, lp.adapter, lp.num_passes);
+                e.loop4hc = .{ .adapter = lp.adapter, .schedule = lp.schedule, .weights = lw };
+            }
             // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
             e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
+            const slot_layout = if (loop_plan) |lp| lp.layout else try state_layout_mod.Layout.of(&e.c, o.capacity);
             e.slots = try a.alloc(Slot, o.streams);
             e.stage = .slots;
             for (e.slots) |*slot| {
-                var state = try State.open(a, b, &e.c, o.capacity, o.window, e.plan.state);
+                var state = try State.openWithLayout(a, b, &e.c, slot_layout, o.window, e.plan.state);
                 const last = b.allocate(e.plan.last_logits) catch |err| {
                     state.deinitDrained();
                     return err;
@@ -134,6 +201,10 @@ pub fn Engine(comptime G: type) type {
                 e.a.free(e.slots);
             }
             if (e.atLeast(.scratch)) e.backend.release(e.scratch.buffer);
+            if (e.loop4hc) |*rt| {
+                rt.weights.deinitDrained(e.backend);
+                e.loop4hc = null;
+            }
             if (e.atLeast(.gpu)) e.gpu.deinitDrained();
             if (e.atLeast(.model)) e.model.deinit();
             if (e.atLeast(.weights)) e.weights.deinitDrained();
@@ -172,12 +243,32 @@ pub fn Engine(comptime G: type) type {
             for (e.slots) |*slot| if (&slot.state == state and slot.leased) return slot;
             return error.Qwen4ForeignStream;
         }
+        pub fn loopPromptSplit(e: *const Self) bool {
+            return if (e.loop4hc) |rt| rt.adapter.prompt_split else false;
+        }
+        pub fn loopModeKey(e: *const Self, h: *std.crypto.hash.sha2.Sha256) void {
+            const rt = e.loop4hc orelse return;
+            h.update("loop4hc-v3.0\x00");
+            const passes_u32: u32 = @intCast(rt.schedule.num_passes);
+            h.update(std.mem.asBytes(&passes_u32));
+            const ps: u8 = @intFromBool(rt.adapter.prompt_split);
+            h.update(&.{ps});
+            const omega_bits: u32 = @bitCast(rt.adapter.loop_cd_omega);
+            h.update(std.mem.asBytes(&omega_bits));
+            h.update(&rt.weights.digest);
+        }
         /// The callback queues draws of all verification rows before scratch can serve another shared round.
         pub fn forward(e: *Self, items: []const Segment, after: anytype, p: *cfg.Problem) !void {
             return e.forwardRows(items, .all, after, p);
         }
+        pub fn forwardMode(e: *Self, items: []const Segment, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsMode(items, .all, apply_bridges, after, p);
+        }
         /// A selected head window changes no layer rows; callbacks receive only the explicitly requested logits.
         pub fn forwardRows(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsMode(items, selection, true, after, p);
+        }
+        pub fn forwardRowsMode(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             var batch: Batch = .{ .items = items };
             const count = try batch.count();
@@ -213,7 +304,10 @@ pub fn Engine(comptime G: type) type {
             try e.scratch.rewind(0);
             try batch.begin();
             var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .profile = profile, .head_rows = selection };
-            const logits = try graph.forward(&ops, geometry, &batch, tokens);
+            const logits = if (e.loop4hc) |*rt| blk: {
+                if (comptime !@hasDecl(G, "loop4hcWorkspaceEntry")) unreachable;
+                break :blk try @import("loop4hc_forward.zig").forward(&ops, rt, &batch, tokens, apply_bridges);
+            } else try graph.forward(&ops, geometry, &batch, tokens);
             if (e.features) try e.keepRows(items, ops.hidden orelse return error.Qwen4ResidualMissing);
             try ops.at(.draw);
             off = 0;

@@ -123,6 +123,7 @@ pub fn build(b: *std.Build) void {
     server_build.confidentialXpuHostTests(b, test_step);
     @import("zig/build/qwen4.zig").steps(b, test_step);
     @import("zig/build/qwen4_loop4hc_host.zig").steps(b, test_step);
+    @import("zig/build/qwen4_loop4hc_metal.zig").steps(b);
     @import("zig/build/mlx_qwen4.zig").steps(b, optimize, test_step);
     @import("zig/build/fsr.zig").steps(b, test_step);
     @import("zig/build/kernel_symbols.zig").tests(b, test_step);

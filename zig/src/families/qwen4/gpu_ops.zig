@@ -191,54 +191,63 @@ pub fn Ops(comptime G: type) type {
             return out;
         }
         pub fn delta(o: *Self, layer: usize, state: anytype, x: Tensor) !Tensor {
-            const w = switch (o.model.layers[layer].mixer) {
+            return o.deltaAt(layer, layer, state, x);
+        }
+        pub fn deltaAt(o: *Self, phys_layer: usize, state_slot: usize, state: anytype, x: Tensor) !Tensor {
+            const w = switch (o.model.layers[phys_layer].mixer) {
                 .linear => |w| w,
                 else => return error.Qwen4LayerKind,
             };
             try o.at(.gdn);
             const input = try o.pack(x, &.{ w.qkv, w.z, w.b, w.a });
-            try o.note(layer, "linear_attn", "projections", input);
+            try o.note(phys_layer, "linear_attn", "projections", input);
             const out = try o.take(x.rows, o.model.c.valueWidth());
             const sums = try o.scratch.take(x.rows, o.model.c.valueWidth() / 32, .f32);
             if (@hasDecl(@TypeOf(state.*), "segments")) {
                 var off: usize = 0;
                 for (state.segments()) |seg| {
                     const n = seg.tokens.len;
-                    try o.gpu.delta(w, seg.state, layer, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
+                    try o.gpu.delta(w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), try sums.subRows(off, n));
                     off += n;
                 }
-            } else try o.gpu.delta(w, state, layer, input, out, sums);
-            try state.captured(layer);
-            try o.note(layer, "linear_attn", "gated", out);
+            } else try o.gpu.delta(w, state, state_slot, input, out, sums);
+            try state.captured(state_slot);
+            try o.note(phys_layer, "linear_attn", "gated", out);
             const y = try o.project(w.out, out);
-            try o.note(layer, "linear_attn", "output", y);
+            try o.note(phys_layer, "linear_attn", "output", y);
             return y;
         }
         pub fn indexed(o: *Self, layer: usize, state: anytype, x: Tensor) !Tensor {
-            const w = switch (o.model.layers[layer].mixer) {
+            return o.indexedAt(layer, layer, state, x);
+        }
+        pub fn indexedAt(o: *Self, phys_layer: usize, state_slot: usize, state: anytype, x: Tensor) !Tensor {
+            const w = switch (o.model.layers[phys_layer].mixer) {
                 .indexed => |w| w,
                 else => return error.Qwen4LayerKind,
             };
             try o.at(.qsa);
             const input = try o.pack(x, &.{ w.q, w.k, w.v, w.index });
-            try o.note(layer, "self_attn", "projections", input);
+            try o.note(phys_layer, "self_attn", "projections", input);
             const out = try o.take(x.rows, o.model.c.heads * o.model.c.head_dim);
             if (@hasDecl(@TypeOf(state.*), "segments")) {
                 var off: usize = 0;
                 for (state.segments()) |seg| {
                     const n = seg.tokens.len;
-                    try o.gpu.indexed(o.scratch, w, seg.state, layer, try input.subRows(off, n), try out.subRows(off, n));
+                    try o.gpu.indexed(o.scratch, w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n));
                     off += n;
                 }
-            } else try o.gpu.indexed(o.scratch, w, state, layer, input, out);
-            try state.captured(layer);
-            try o.note(layer, "self_attn", "gated", out);
+            } else try o.gpu.indexed(o.scratch, w, state, state_slot, input, out);
+            try state.captured(state_slot);
+            try o.note(phys_layer, "self_attn", "gated", out);
             const y = try o.project(w.out, out);
-            try o.note(layer, "self_attn", "output", y);
+            try o.note(phys_layer, "self_attn", "output", y);
             return y;
         }
         pub fn ple(o: *Self, layer: usize, state: anytype, tokens: []const u32, h: Tensor) !Tensor {
-            const w = o.model.layers[layer].ple orelse return error.Qwen4PleMissing;
+            return o.pleAt(layer, layer, state, tokens, h);
+        }
+        pub fn pleAt(o: *Self, phys_layer: usize, state_slot: usize, state: anytype, tokens: []const u32, h: Tensor) !Tensor {
+            const w = o.model.layers[phys_layer].ple orelse return error.Qwen4PleMissing;
             try o.at(.ple);
             const c = o.model.c;
             const embedding = try o.take(tokens.len, c.ple_dim);
@@ -249,9 +258,9 @@ pub fn Ops(comptime G: type) type {
                     off += seg.tokens.len;
                 }
             } else try o.lexicalRows(w, state.history(), tokens, embedding, 0);
-            try o.note(layer, "ple", "embedding", embedding);
+            try o.note(phys_layer, "ple", "embedding", embedding);
             const projections = try o.pack(embedding, &.{ w.key, w.value });
-            try o.note(layer, "ple", "projections", projections);
+            try o.note(phys_layer, "ple", "projections", projections);
             const gated = try o.take(h.rows, h.width);
             const normed = try o.take(h.rows, h.width);
             const tail_rows = (c.ple_conv - 1) * c.ngram;
@@ -260,16 +269,16 @@ pub fn Ops(comptime G: type) type {
                 for (state.segments()) |seg| {
                     const n = seg.tokens.len;
                     const cin = try o.take(tail_rows + n, h.width);
-                    try o.gpu.ple(o.scratch, w, seg.state, layer, try projections.subRows(off, n), try h.subRows(off, n), try gated.subRows(off, n), try normed.subRows(off, n), cin);
+                    try o.gpu.ple(o.scratch, w, seg.state, state_slot, try projections.subRows(off, n), try h.subRows(off, n), try gated.subRows(off, n), try normed.subRows(off, n), cin);
                     off += n;
                 }
             } else {
                 const cin = try o.take(tail_rows + h.rows, h.width);
-                try o.gpu.ple(o.scratch, w, state, layer, projections, h, gated, normed, cin);
+                try o.gpu.ple(o.scratch, w, state, state_slot, projections, h, gated, normed, cin);
             }
-            try o.note(layer, "ple", "gated", gated);
-            try o.note(layer, "ple", "normed", normed);
-            try o.note(layer, "ple", "residual", h);
+            try o.note(phys_layer, "ple", "gated", gated);
+            try o.note(phys_layer, "ple", "normed", normed);
+            try o.note(phys_layer, "ple", "residual", h);
             return h;
         }
         /// One window's rows into `embedding`, written once; TF_PLE_READAHEAD advises their pages first.

@@ -38,6 +38,7 @@ pub const Options = struct {
     embedding: @import("input_embedding.zig").Bytes = .{},
     pinned_budget: u64 = std.math.maxInt(u64),
     shared_pool: bool = false,
+    loops: ?u32 = null,
 };
 pub fn maxBatchRows(o: Options) !usize {
     return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
@@ -52,13 +53,19 @@ pub const Plan = struct {
     device: u64,
     embedding: @import("input_embedding.zig").Bytes = .{},
     pub fn make(c: *const cfg.Config, backend: Backend, weights: u64, o: Options, p: *cfg.Problem) !Plan {
+        return makeInternal(c, backend, weights, null, 0, o, p);
+    }
+    pub fn makeWithLayout(c: *const cfg.Config, backend: Backend, weights: u64, layout: @import("state_layout.zig").Layout, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
+        return makeInternal(c, backend, weights, layout, extra_scratch, o, p);
+    }
+    fn makeInternal(c: *const cfg.Config, backend: Backend, weights: u64, layout_opt: ?@import("state_layout.zig").Layout, extra_scratch: usize, o: Options, p: *cfg.Problem) !Plan {
         const g = try check(c, backend, p);
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
         if (o.window == 0 or o.window > 16) return p.reject("--window");
         if (o.streams == 0 or o.streams > 128) return p.reject("--parallel");
         const rows = try maxBatchRows(o);
-        const scratch = try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = @min(o.window, o.capacity), .logit_rows = rows, .streams = o.streams, .capacity = o.capacity });
-        const layout = try @import("state_layout.zig").Layout.of(c, o.capacity);
+        const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = @min(o.window, o.capacity), .logit_rows = rows, .streams = o.streams, .capacity = o.capacity }));
+        const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
         const state = try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);
         const slots = try std.math.mul(u64, o.streams, try std.math.add(usize, state, logits));

@@ -14,6 +14,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
+    if (o.loops != null) {
+        problem.* = "--loops: Drama 3 has no recurrent loop; serve without --loops";
+        return null;
+    }
     if (o.tp != 1 or o.rank != 0 or (o.lanes_fixed and (o.lanes == 0 or o.lanes > 8))) {
         problem.* = "Drama 3 serves 1 through 8 frame lanes on one CUDA device; tensor parallelism is unsupported";
         return null;
@@ -78,6 +82,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
 pub fn openMetal(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     if (try o.slideRefusal(a, "Macs")) |why| {
         problem.* = why;
+        return null;
+    }
+    if (o.loops != null) {
+        problem.* = "--loops: Drama 3 has no recurrent loop; serve without --loops";
         return null;
     }
     const window = o.context orelse 8192;

@@ -337,6 +337,7 @@ fn refusal(a: Allocator, o: api.Open, dense: bool) !?[]const u8 {
     const loop_sn = q27_eng.isSenseNova(t);
     if (o.kv8) return "--kv-cache fp8 keeps fp8 caches on CUDA; the Metal engines keep bf16: serve without it";
     if (o.prompt_int8) return prompt_int8_refusal;
+    if (o.loops != null) return "--loops: Metal supports --loops for Qwen4 Loop4-HC checkpoints only; serve without it";
     const supports_v3 = !mem_ctrl.useLegacyPocket() and (std.mem.eql(u8, t, "nemotron_h") or std.mem.eql(u8, t, "qwen3_5") or std.mem.eql(u8, t, "qwen3_5_moe"));
     if (!learners.supports(t) and !supports_v3) if (try o.slideRefusal(a, "Macs")) |why| return why;
     if (@import("qwen27_mtp.zig").refusal(o.mtp_drafts, o.mtp_confidence, o.drafter != null, (std.mem.eql(u8, t, "qwen3_5") or std.mem.eql(u8, t, "qwen3_5_moe")) and dense)) |why| return why;
@@ -590,4 +591,18 @@ test "--slide is accepted by Nemotron and Qwen3.5/Qwen3.8 and refused by unsuppo
 
 test "qwen27 rope policy: --rope-yarn and resolved ceiling refusals" {
     try @import("slide_open_test.zig").qwen27RopeChecks(open);
+}
+
+test "--loops is refused by non-Qwen4 Metal families before any load" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "nemotron_h", "qwen3_5", "gemma4", "glm5_next" }) |t| {
+        try std.testing.expectEqualStrings("--loops: Metal supports --loops for Qwen4 Loop4-HC checkpoints only; serve without it", (try refusal(a, .{ .dir = "d", .model_type = t, .loops = 3 }, true)).?);
+    }
+    for ([_][]const u8{ "fish_omni", "hy_v4_flash" }) |t| {
+        var problem: []const u8 = "";
+        try std.testing.expect((try open(a, a, std.testing.io, .{ .dir = "d", .model_type = t, .loops = 3 }, &problem)) == null);
+        try std.testing.expectStringStartsWith(problem, "--loops:");
+    }
 }

@@ -1,6 +1,7 @@
 //! Checked per-stream device layout: shared KV prefixes and independent recurrent, convolution and lexical frames.
 const std = @import("std");
 const cfg = @import("config.zig");
+const loop_cfg = @import("loop4hc_config.zig");
 pub const Range = struct { offset: usize = 0, bytes: usize = 0 };
 pub const Layer = struct {
     conv: Range = .{},
@@ -31,32 +32,45 @@ pub const Layout = struct {
     kv_bytes: usize = 0,
     history_bytes: usize = 0,
     ratio: usize,
+    fn reserveLayer(out: *Layout, c: *const cfg.Config, slot: usize, phys: usize, include_ple: bool) !void {
+        const layer = &out.layers[slot];
+        switch (c.kinds[phys]) {
+            .linear_attention => {
+                layer.conv = try reserve(&out.state_bytes, try product(&.{ c.conv - 1, c.convWidth() }), 2);
+                layer.recurrent = try reserve(&out.state_bytes, try product(&.{ c.value_heads, c.value_dim, c.key_dim }), 4);
+            },
+            .indexed_attention => {
+                layer.key = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.kv_heads, c.head_dim }), 2);
+                layer.value = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.kv_heads, c.head_dim }), 2);
+                layer.index = try reserve(&out.kv_bytes, try product(&.{ out.capacity, c.index_dim }), 2);
+                layer.pooled = try reserve(&out.kv_bytes, try product(&.{ @max(@as(usize, 1), out.capacity / c.index_ratio), c.index_dim }), 2);
+            },
+        }
+        if (include_ple and c.ple[phys]) {
+            layer.ple = try reserve(&out.state_bytes, try product(&.{ c.ple_conv - 1, c.ngram, c.wide() }), 2);
+            layer.history = try reserve(&out.history_bytes, c.ngram - 1, 4);
+        }
+    }
     pub fn of(c: *const cfg.Config, capacity: usize) !Layout {
         if (capacity == 0 or capacity > c.context) return error.Qwen4StateCapacity;
         var out: Layout = .{ .count = c.layers, .capacity = capacity, .ratio = c.index_ratio };
-        for (out.layers[0..c.layers], 0..) |*layer, i| {
-            switch (c.kinds[i]) {
-                .linear_attention => {
-                    layer.conv = try reserve(&out.state_bytes, try product(&.{ c.conv - 1, c.convWidth() }), 2);
-                    layer.recurrent = try reserve(&out.state_bytes, try product(&.{ c.value_heads, c.value_dim, c.key_dim }), 4);
-                },
-                .indexed_attention => {
-                    layer.key = try reserve(&out.kv_bytes, try product(&.{ capacity, c.kv_heads, c.head_dim }), 2);
-                    layer.value = try reserve(&out.kv_bytes, try product(&.{ capacity, c.kv_heads, c.head_dim }), 2);
-                    layer.index = try reserve(&out.kv_bytes, try product(&.{ capacity, c.index_dim }), 2);
-                    layer.pooled = try reserve(&out.kv_bytes, try product(&.{ @max(@as(usize, 1), capacity / c.index_ratio), c.index_dim }), 2);
-                },
-            }
-            if (c.ple[i]) {
-                layer.ple = try reserve(&out.state_bytes, try product(&.{ c.ple_conv - 1, c.ngram, c.wide() }), 2);
-                layer.history = try reserve(&out.history_bytes, c.ngram - 1, 4);
-            }
+        for (0..c.layers) |i| try out.reserveLayer(c, i, i, true);
+        return out;
+    }
+    pub fn ofSchedule(c: *const cfg.Config, schedule: *const loop_cfg.Schedule, capacity: usize) !Layout {
+        if (capacity == 0 or capacity > c.context) return error.Qwen4StateCapacity;
+        if (schedule.len == 0 or schedule.len > cfg.max_layers) return error.Qwen4StateCapacity;
+        var out: Layout = .{ .count = schedule.len, .capacity = capacity, .ratio = c.index_ratio };
+        for (schedule.slice(), 0..) |step, slot| {
+            if (step.state_slot != slot or step.physical_layer >= c.layers) return error.Qwen4StateCapacity;
+            if ((c.kinds[step.physical_layer] == .indexed_attention) != step.is_qsa) return error.Qwen4StateCapacity;
+            try out.reserveLayer(c, slot, step.physical_layer, step.pass_index == 0);
         }
         return out;
     }
     /// KV beyond the prefix and an incomplete pooled block never become part of a kept prompt state.
     pub fn savedBytes(l: Layout, c: *const cfg.Config, at: usize) !usize {
-        if (at > l.capacity or c.layers != l.count) return error.Qwen4StateCapacity;
+        if (at > l.capacity or l.count == 0 or l.count > cfg.max_layers) return error.Qwen4StateCapacity;
         var bytes = try std.math.add(usize, l.state_bytes, l.history_bytes);
         for (l.layers[0..l.count], 0..) |layer, i| {
             _ = i;
