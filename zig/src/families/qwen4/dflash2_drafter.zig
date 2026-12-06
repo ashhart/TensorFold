@@ -30,6 +30,8 @@ pub fn Drafter(comptime L: type) type {
         source: Source(L),
         depth: u32,
         step_ms: f64,
+        /// Draft only in rounds of one live stream (shared Qwen4 MoE rounds run faster plain, as default MTP).
+        lone_only: bool = false,
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -47,7 +49,7 @@ pub fn Drafter(comptime L: type) type {
         pub fn drafter(d: *Self) dr.Drafter {
             return .{ .kind = "DFlash2", .ptr = d, .vtable = &vtable };
         }
-        const vtable: dr.Drafter.VTable = .{ .taps = taps, .facts = facts, .open = open, .absorb = absorb, .hold = hold, .held = held, .release = release };
+        const vtable: dr.Drafter.VTable = .{ .taps = taps, .facts = facts, .open = open, .absorb = absorb, .hold = hold, .draft_round = draftRound, .held = held, .release = release };
         fn of(p: *anyopaque) *Self {
             return @ptrCast(@alignCast(p));
         }
@@ -55,7 +57,8 @@ pub fn Drafter(comptime L: type) type {
             return of(p).graph.config.tapIds();
         }
         fn facts(p: *anyopaque) dr.Facts {
-            return .{ .depth = of(p).depth, .step_ms = of(p).step_ms, .plain_guard = false };
+            const d = of(p);
+            return .{ .fixed_block = true, .depth = d.depth, .step_ms = d.step_ms, .plain_guard = false, .shared_heads = !d.lone_only };
         }
         fn entry(d: *Self, s: *const L.Stream) !*Entry {
             for (d.entries) |*e| if (e.stream == s) return e;
@@ -96,6 +99,41 @@ pub fn Drafter(comptime L: type) type {
                 }
             }
         }
+        fn select(d: *Self, e: *Entry, lattice: op.Lattice, pending: u32, position: u64, n: u32) !void {
+            var tree = try selector.propose(d.gpa, d.graph, lattice, pending, position, .{ .nodes = n, .children = 1 });
+            defer tree.deinit();
+            // one child a node: a chain, each draft under the one before it
+            for (tree.tokens, tree.parents, 0..) |token, parent, i| {
+                if (parent != @as(i32, @intCast(i)) - 1) break;
+                e.held[i] = token;
+                e.count += 1;
+            }
+        }
+        /// Single-stream steady decode round: absorb committed rows and run the next block in one frame.
+        fn draftRound(p: *anyopaque, absorbs: []const dr.Absorb, holds: []const dr.Hold) !void {
+            const d = of(p);
+            if (absorbs.len == 1 and holds.len == 1 and absorbs[0].stream == holds[0].stream and absorbs[0].rows == null and holds[0].depth > 0 and holds[0].lanes == null) {
+                const a_item = absorbs[0];
+                const h_item = holds[0];
+                const e = try d.entry(a_item.stream);
+                const end = a_item.start + a_item.features.rows;
+                if (end > e.context.end and a_item.start <= e.context.end and end - e.context.end <= chunk and h_item.position == end + 1) {
+                    e.count = 0;
+                    const n: u32 = @intCast(end - e.context.end);
+                    var positions: [chunk]u64 = undefined;
+                    for (positions[0..n], 0..) |*q, i| q.* = e.context.end + i;
+                    const view = try d.source.taps(d.source.ptr, a_item.stream, e.context.end, n);
+                    const span: u64 = d.graph.config.span();
+                    const next: op.Context = .{ .cache = e.context.cache, .begin = @max(e.context.begin, end -| (span - 1)), .end = end };
+                    var lattice = try execution.appendBlock(d.ops, d.graph, d.preparation, e.context, view, positions[0..n], next, h_item.pending, d.graph.config.block);
+                    defer lattice.deinit();
+                    e.context = next;
+                    return d.select(e, lattice, h_item.pending, h_item.position, @min(h_item.depth, d.depth));
+                }
+            }
+            if (absorbs.len > 0) try absorb(p, absorbs);
+            if (holds.len > 0) try hold(p, holds);
+        }
         /// One block a stream: its lattice's best chain past the pending token, `depth` drafts at most.
         fn hold(p: *anyopaque, items: []const dr.Hold) !void {
             const d = of(p);
@@ -108,14 +146,7 @@ pub fn Drafter(comptime L: type) type {
                 const n = @min(item.depth, d.depth);
                 var lattice = try execution.forwardBlock(d.ops, d.graph, d.preparation, e.context, item.pending, d.graph.config.block);
                 defer lattice.deinit();
-                var tree = try selector.propose(d.gpa, d.graph, lattice, item.pending, item.position, .{ .nodes = n, .children = 1 });
-                defer tree.deinit();
-                // one child a node: a chain, each draft under the one before it
-                for (tree.tokens, tree.parents, 0..) |token, parent, i| {
-                    if (parent != @as(i32, @intCast(i)) - 1) break;
-                    e.held[i] = token;
-                    e.count += 1;
-                }
+                try d.select(e, lattice, item.pending, item.position, n);
             }
         }
         fn held(p: *anyopaque, streams: []const *L.Stream, out: []const []u32) !void {

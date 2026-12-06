@@ -157,9 +157,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
-            // DFlash2 drafts each round at the block's full depth; --no-drafts rounds never call it
+            // DFlash2 drafts lone rounds at the block's full depth; shared Qwen4 MoE rounds stay plain, as default MTP
             if (has_draft and o.drafts) if (h.bound) |*b| {
                 h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
+                h.dflash.?.drafter.lone_only = true;
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
@@ -188,7 +189,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.core_ready = true;
             var state = e.slots[0].state;
             state.pos = 1;
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(cap), .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
+            const draft_sources: Api.DraftSources = if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(cap), .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;

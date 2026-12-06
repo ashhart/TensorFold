@@ -181,3 +181,145 @@ test "Qwen4 DFlash2 drafter: entries follow the slots: 17 open, an 18th is refus
     try v.vtable.open(v.ptr, &ss[17]);
     try t.expectError(error.DFlash2TooManyStreams, v.vtable.open(v.ptr, &ss[3]));
 }
+
+test "Qwen4 DFlash2 drafter: lone_only keeps shared_heads false and fixed_block true, matching plain on 2 streams" {
+    var f = try lt.Fx.open(2);
+    defer f.deinit();
+    var none: lt.Taps = .{ .adapter = undefined };
+    defer none.deinit();
+    const plain = try lt.replies(&f, 2, .{}, &none);
+    defer lt.free(plain);
+    var store = try fixtures.Store.initConfig(a, lt.draftConfig());
+    defer store.deinit();
+    lt.seed(&store);
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var drawer: D = .{};
+    var adapter = try A.init(a, f.e, &drawer);
+    defer adapter.deinitDrained();
+    var platform: lt.Platform = .{ .b = f.b };
+    const serve = try lt.Serve.open(a, &platform, f.e, &adapter, &graph, 7, 0.01);
+    defer serve.deinit();
+    try t.expect(serve.drafter.drafter().facts().shared_heads);
+    try t.expect(serve.drafter.drafter().facts().fixed_block);
+    serve.drafter.lone_only = true;
+    try t.expect(!serve.drafter.drafter().facts().shared_heads);
+    var wrap = try L.drafted.Drafted.init(a, adapter.backend(), serve.drafter.drafter());
+    defer wrap.deinit();
+    var facts = wrap.facts(adapter.facts());
+    facts.copy_drafts = false;
+    try t.expect(!facts.shared_heads);
+    try t.expect(facts.fixed_draft_block);
+    var cfg = try L.Config.init(a, facts, 8, 7);
+    defer cfg.deinit(a);
+    cfg.timed = false;
+    var clock: L.backend.WallClock = .{ .io = t.io };
+    var core = L.Engine.init(a, &cfg, wrap.backend(), clock.clock());
+    defer core.deinit();
+    const prompt = [_]u32{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+    var streams: [2]L.Stream = undefined;
+    for (&streams, 0..) |*st, i| {
+        st.* = try L.Stream.init(a, .{ .id = "ab"[i..][0..1], .prompt = &prompt, .max_new = 20, .drafts = true });
+        try core.addStream(st);
+    }
+    defer for (&streams) |*st| st.deinit(a);
+    while (core.activeCount() > 0) try core.step();
+    for (&streams, plain) |*st, want| try t.expectEqualSlices(u32, want, st.emitted());
+}
+
+test "Qwen4 DFlash2 drafter: draft_round fuses decode absorb and hold into one frame" {
+    var f_plain = try lt.Fx.open(1);
+    defer f_plain.deinit();
+    var none: lt.Taps = .{ .adapter = undefined };
+    defer none.deinit();
+    const plain = try lt.replies(&f_plain, 1, .{}, &none);
+    defer lt.free(plain);
+    var x: Drafting = .{ .f = try lt.Fx.open(1), .store = try fixtures.Store.initConfig(a, lt.draftConfig()) };
+    defer x.close();
+    try x.open();
+    var wrap = try L.drafted.Drafted.init(a, x.adapter.backend(), x.s.drafter.drafter());
+    defer wrap.deinit();
+    var facts = wrap.facts(x.adapter.facts());
+    facts.copy_drafts = false;
+    var cfg = try L.Config.init(a, facts, 8, 7);
+    defer cfg.deinit(a);
+    cfg.timed = false;
+    var clock: L.backend.WallClock = .{ .io = t.io };
+    var core = L.Engine.init(a, &cfg, wrap.backend(), clock.clock());
+    defer core.deinit();
+    const prompt = [_]u32{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+    var stream = try L.Stream.init(a, .{ .id = "f", .prompt = &prompt, .max_new = 20, .drafts = true });
+    defer stream.deinit(a);
+    try core.addStream(&stream);
+    var rounds: u64 = 0;
+    while (core.activeCount() > 0) {
+        try core.step();
+        rounds += 1;
+    }
+    try t.expectEqualSlices(u32, plain[0], stream.emitted());
+    // Prefill absorbs once; every subsequent decode draft round uses one fused frame (not two).
+    try t.expect(x.s.o.frame > 0 and x.s.o.frame <= rounds + 2);
+}
+
+test "Qwen4 DFlash2 ops: optional kernel project hook intercepts multi-row projections and lm_head, else falls back" {
+    const BaseK = @import("dflash2_host_kernels.zig").Kernels(n.B);
+    const HookK = struct {
+        const Self = @This();
+        pub const Attend_ = BaseK.Attend_;
+        inner: BaseK,
+        intercept: bool = true,
+        calls: usize = 0,
+        hits: usize = 0,
+        pub fn deinit(k: *Self) void {
+            k.inner.a.destroy(k);
+        }
+        pub fn rms(k: *Self, x: anytype, w: anytype, heads: u32, dim: u32, eps: f32, y: anytype) !void {
+            return k.inner.rms(x, w, heads, dim, eps, y);
+        }
+        pub fn rope(k: *Self, x: anytype, positions: []const u64, heads: u32, dim: u32, theta: f64, y: anytype) !void {
+            return k.inner.rope(x, positions, heads, dim, theta, y);
+        }
+        pub fn conv(k: *Self, x: anytype, dynamic: anytype, base: anytype, residual: anytype, branch: u32, group: u32, block: u32, y: anytype) !void {
+            return k.inner.conv(x, dynamic, base, residual, branch, group, block, y);
+        }
+        pub fn attend(k: *Self, s: BaseK.Attend_, scratch: anytype, y: anytype) !void {
+            return k.inner.attend(s, scratch, y);
+        }
+        pub fn topk(k: *Self, logits: anytype, kk: u32, ids: []u32, values: []f32) !void {
+            return k.inner.topk(logits, kk, ids, values);
+        }
+        pub fn project(k: *Self, w: anytype, x: anytype, scratch: anytype) !?@TypeOf(x) {
+            k.calls += 1;
+            if (!k.intercept or x.rows <= 1) return null;
+            k.hits += 1;
+            const y = try scratch.take(x.rows, @intCast(w.params.n), .bf16);
+            @memset(y.buffer[y.offset..][0 .. y.rows * y.width * 2], 0);
+            return y;
+        }
+    };
+    const O = ops_.Ops(@import("engine.zig").Engine(n.G), HookK);
+    var f = try lt.Fx.open(1);
+    defer f.deinit();
+    var store = try fixtures.Store.initConfig(a, lt.draftConfig());
+    defer store.deinit();
+    lt.seed(&store);
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var k: HookK = .{ .inner = .{ .a = a, .b = f.b } };
+    const o = try O.init(a, f.e, &k, &graph, 1);
+    defer o.deinit();
+    const h = try o.reset(0);
+    const c = lt.draftConfig();
+    const view: op.View = .{ .handle = 1, .rows = 2, .width = c.tapWidth(), .stride = c.tapWidth(), .dtype = .bf16 };
+    const prep: op.Preparation = .{ .mode = .bf16_reference };
+    var positions = [_]u64{ 0, 1 };
+    try execution.append(o.ops(), &graph, prep, .{ .cache = h, .begin = 0, .end = 0 }, view, &positions, .{ .cache = h, .begin = 0, .end = 2 });
+    var l1 = try execution.forwardBlock(o.ops(), &graph, prep, .{ .cache = h, .begin = 0, .end = 2 }, 3, c.block);
+    defer l1.deinit();
+    try t.expect(k.calls > 10 and k.hits == k.calls);
+    const prev_hits = k.hits;
+    k.intercept = false;
+    var l2 = try execution.forwardBlock(o.ops(), &graph, prep, .{ .cache = h, .begin = 0, .end = 2 }, 3, c.block);
+    defer l2.deinit();
+    try t.expect(k.calls > prev_hits and k.hits == prev_hits);
+}
