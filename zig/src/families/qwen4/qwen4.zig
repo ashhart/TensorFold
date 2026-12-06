@@ -83,6 +83,7 @@ test {
     _ = @import("drafted_lanes_test.zig");
     _ = @import("mtp_host.zig");
     _ = @import("mtp_drafter_test.zig");
+    _ = @import("mtp_prompt_test.zig");
     _ = @import("numeric_engine_test.zig");
     _ = @import("numeric_lanes_test.zig");
     _ = @import("device_gate_test.zig");

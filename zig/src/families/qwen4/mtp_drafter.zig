@@ -40,6 +40,9 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         absorb_rows: usize,
         scratch: ?Scratch = null,
         prompt_passes: u64 = 0, // head passes over prompt rows
+        prompt_skips: u64 = 0, // of those, passes no draft reads the last row of: no routed MLP, no host read
+        /// Tests only: every pass finishes its last row and copies ring rows one at a time, as #6409 did.
+        prompt_readout: bool = false,
         tap: [1]u32,
         problem: cfg.Problem = .{},
         /// Loads the head beside an opened engine; `why` names the reason a checkpoint cannot draft.
@@ -157,12 +160,12 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 // A prompt step's rows wait for absorb_rows of them, or the prompt's last, then go in one pass.
                 const pend = &x.lane.pend;
                 const batched = d.absorb_rows > d.e.o.window and item.prompt and item.propose and n <= d.e.o.window;
-                if (pend.rows > 0 and (!batched or item.start != pend.at + pend.rows or pend.rows + n > d.absorb_rows)) try d.flush(x.lane, x.slot);
+                if (pend.rows > 0 and (!batched or item.start != pend.at + pend.rows or pend.rows + n > d.absorb_rows)) try d.flush(x.lane, x.slot, item.stream.prompt_len);
                 if (batched) {
                     if (pend.rows == 0) pend.at = item.start;
                     @memcpy(pend.follow[pend.rows..][0..n], item.follow[0..n]);
                     pend.rows += n;
-                    if (pend.rows == d.absorb_rows or item.start + n + 1 >= item.stream.prompt_len) try d.flush(x.lane, x.slot);
+                    if (pend.rows == d.absorb_rows or item.start + n + 1 >= item.stream.prompt_len) try d.flush(x.lane, x.slot, item.stream.prompt_len);
                     continue;
                 }
                 if (d.lone_only and !item.propose) {
@@ -180,30 +183,34 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 while (at < n) {
                     const take = @min(n - at, most);
                     if (item.prompt) d.prompt_passes += 1;
-                    try d.pass(x.lane, .{ .ring = .{ .slot = x.slot, .start = @intCast(item.start + at) } }, item.follow[at..][0..take], @intCast(item.start + at - x.lane.shift));
+                    const finish = !item.prompt or d.finishes(item.start + at + take, item.stream.prompt_len);
+                    try d.pass(x.lane, .{ .ring = .{ .slot = x.slot, .start = @intCast(item.start + at) } }, item.follow[at..][0..take], @intCast(item.start + at - x.lane.shift), finish);
                     at += take;
                 }
-                x.lane.absorbed = true;
             }
         }
+        /// A pass ending before row prompt_len - 1 is never read: the first draft absorbs that row in a later pass.
+        fn finishes(d: *const Self, end: u64, prompt_len: u64) bool {
+            return d.prompt_readout or end >= prompt_len;
+        }
         /// The lane's pending prompt rows in one head pass (the ring holds them and at most one step after).
-        fn flush(d: *Self, lane: *Lane, slot: *E.Slot) !void {
+        fn flush(d: *Self, lane: *Lane, slot: *E.Slot, prompt_len: ?u64) !void {
             const n = lane.pend.rows;
             lane.pend.rows = 0;
             d.prompt_passes += 1;
-            try d.pass(lane, .{ .ring = .{ .slot = slot, .start = @intCast(lane.pend.at) } }, lane.pend.follow[0..n], @intCast(lane.pend.at - lane.shift));
-            lane.absorbed = true;
+            const finish = if (prompt_len) |len| d.finishes(lane.pend.at + n, len) else true;
+            try d.pass(lane, .{ .ring = .{ .slot = slot, .start = @intCast(lane.pend.at) } }, lane.pend.follow[0..n], @intCast(lane.pend.at - lane.shift), finish);
         }
         fn hold(p: *anyopaque, items: []const dr.Hold) !void {
             const d = self(p);
             for (items) |item| {
                 const x = try d.laneOf(item.stream);
-                if (x.lane.pend.rows > 0) try d.flush(x.lane, x.slot);
+                if (x.lane.pend.rows > 0) try d.flush(x.lane, x.slot, null);
                 if (!x.lane.absorbed) return error.Qwen4NoDraftRow;
                 const depth = @min(item.depth, max_depth);
                 for (0..depth) |j| {
                     x.lane.held[j] = try d.readout(x.lane);
-                    if (j + 1 < depth) try d.pass(x.lane, .last, x.lane.held[j .. j + 1], x.lane.state.pos);
+                    if (j + 1 < depth) try d.pass(x.lane, .last, x.lane.held[j .. j + 1], x.lane.state.pos, true);
                 }
                 x.lane.count = depth;
             }
@@ -242,8 +249,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             try d.read(logits, row);
             return host.argmax(row);
         }
-        /// The head's layer over `tokens` at cache rows [start, start + n); its last row's output becomes `lane.last`.
-        fn pass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize) !void {
+        /// The head's layer over `tokens` at cache rows [start, start + n); `finish`: its last row goes to `lane.last`.
+        fn pass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize, finish: bool) !void {
             const c = &d.c;
             const n = tokens.len;
             if (start > lane.state.pos) return error.Qwen4DraftRowGap;
@@ -275,9 +282,18 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const hidden = try sc.take(n, c.wide(), .bf16);
             switch (src) {
                 .last => try d.e.backend.copy(hidden.buffer, hidden.offset, lane.last, 0, width),
-                .ring => |r| for (0..n) |i| {
-                    const at = try d.e.featureRow(r.slot, r.start + i);
-                    try d.e.backend.copy(hidden.buffer, hidden.offset + i * width, r.slot.rows.?, at * width, width);
+                .ring => |r| if (d.prompt_readout) {
+                    for (0..n) |i| {
+                        const at = try d.e.featureRow(r.slot, r.start + i);
+                        try d.e.backend.copy(hidden.buffer, hidden.offset + i * width, r.slot.rows.?, at * width, width);
+                    }
+                } else {
+                    // Both ends held means every row between is; at most two pieces, up to the ring's end and on.
+                    const at = try d.e.featureRow(r.slot, r.start);
+                    _ = try d.e.featureRow(r.slot, r.start + n - 1);
+                    const first = @min(n, d.e.featureRows() - at);
+                    try d.e.backend.copy(hidden.buffer, hidden.offset, r.slot.rows.?, at * width, first * width);
+                    if (n > first) try d.e.backend.copy(hidden.buffer, hidden.offset + first * width, r.slot.rows.?, 0, (n - first) * width);
                 },
             }
             const sums = try sc.take(n, c.wide() / 256, .f32);
@@ -292,14 +308,16 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             try d.e.backend.write(ones.buffer, ones.offset, std.mem.sliceAsBytes(unit));
             // Each stream adds the one embedded row: x[s] + bf16(e * 1).
             try d.e.gpu.writeback(input, embedded, ones, input);
-            var m: Head = .{ .o = &o, .d = d, .input = input };
+            var m: Head = .{ .o = &o, .d = d, .input = input, .finish = finish };
             var ls: [1]graph.Layer = undefined;
             const geometry = try graph.geometry(c, try graph.layers(c, &ls));
             _ = try graph.forward(&m, geometry, &lane.state, tokens);
             const h = o.hidden orelse return error.Qwen4ResidualMissing;
-            try d.e.backend.copy(lane.last, 0, h.buffer, h.offset + (n - 1) * width, width);
+            if (finish) try d.e.backend.copy(lane.last, 0, h.buffer, h.offset + (n - 1) * width, width);
             try d.e.gpu.submit();
             try lane.state.keep(n);
+            lane.absorbed = finish; // a hold drafts only from a finished row
+            if (!finish) d.prompt_skips += 1;
         }
         /// The routed MLP of the head's last row: host routing, each picked expert's own projections, host combine.
         fn experts(d: *Self, o: *Ops, x: T) !T {
@@ -354,6 +372,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             o: *Ops,
             d: *Self,
             input: Ops.Tensor,
+            finish: bool,
             pub fn embed(m: *Head, _: []const u32, _: usize, _: usize) !Ops.Tensor {
                 m.o.hidden = m.input;
                 m.o.layer_mark = m.o.scratch.used;
@@ -392,8 +411,12 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             pub fn swiglu(m: *Head, gate: Ops.Tensor, up: Ops.Tensor) !Ops.Tensor {
                 return m.o.swiglu(gate, up);
             }
+            /// Only the last row's MLP is ever read (the K/V rows are written before it); unfinished passes skip it.
             pub fn routed(m: *Head, _: usize, x: Ops.Tensor) !Ops.Tensor {
-                return m.d.experts(m.o, x);
+                if (m.finish) return m.d.experts(m.o, x);
+                const y = try m.d.arena().take(x.rows, m.d.c.hidden, .bf16);
+                try m.d.e.backend.zero(y.buffer, y.offset, try y.bytes());
+                return y;
             }
             pub fn head(_: *Head, x: Ops.Tensor) !Ops.Tensor {
                 return x;
