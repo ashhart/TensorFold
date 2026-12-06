@@ -153,7 +153,7 @@ fn gpuSelectActive(d: anytype, items: []const dr.Hold, blk: usize) bool {
 pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx) !void {
     const c = d.c;
     const e = d.e;
-    // Causal DFlash2: row r attends only to 0..r, so frames with max_depth <= 3 need only a 4-row block.
+    // Causal DFlash2: row r attends only to 0..r, so frames with max_depth <= 3 trim active_block to max_depth + 1 (2/3/4).
     const saved_block = d.active_block;
     defer d.active_block = saved_block;
     if (d.causal_trim and c.kind == .dflash2 and c.causal and c.block == 8) {
@@ -163,7 +163,7 @@ pub fn forward(d: anytype, items: []const dr.Hold, contexts: []const *draft.Ctx)
             if (it.lanes != null) has_lanes = true;
             max_depth = @max(max_depth, it.depth);
         }
-        d.active_block = if (!has_lanes and max_depth <= 3) 4 else 8;
+        d.active_block = if (has_lanes or max_depth >= 4) 8 else @max(@as(usize, 2), max_depth + 1);
     }
     const blk = blockOf(d);
     const B = items.len * blk;

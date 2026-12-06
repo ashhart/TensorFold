@@ -121,6 +121,7 @@ pub fn Pass(comptime Tri: type) type {
         lanes_attn: bool = false,
         shared_direct: bool = false,
         y16: bool = false,
+        split: enum { full, pre_ple, post_ple } = .full,
         /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
         pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
             if (try zs.lane(self.k, self.stream, self.s, self.zero_slices, x, w, part, m, sk)) |one| return one;
@@ -247,8 +248,9 @@ pub fn Pass(comptime Tri: type) type {
             const pw = h.projWidth();
             const cd = h.convDim();
             _ = try self.lane(s.mixed, s.xsm, lw.proj, s.proj, s.dummy, n, 1);
-            // a lone pass keeps its projection and conv window; a shared pass keeps each lane's own
-            if (self.lanes.len == 0) {
+            // a lone pass keeps its projection and conv window (RecoverSSM fuses keep + shift into one launch)
+            const rec = self.lanes.len == 0 and keep.log != 0 and keep.state_out == 0 and self.k.gdn_recover != null and h.eql(.full);
+            if (self.lanes.len == 0 and !rec) {
                 try self.copy(keep.proj, s.proj, n * pw * 2);
                 try self.copy(keep.hist, self.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
             }
@@ -262,42 +264,20 @@ pub fn Pass(comptime Tri: type) type {
                 const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = if (keep.state_out != 0) keep.state_out else st, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
                 if (self.k.thor_gdn != null and h.eql(.full)) try self.k.thor_gdn.?.launchCuts(g.fused, self.stream, in, n, s.gout, s.gxs, s.gq) else try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
             } else if (self.lanes.len == 0 and keep.log != 0) {
-                // pending rows (one GPU, whole heads: --tp refuses them): the window goes into the log after them
-                try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
-                try late.chain(self.k, self.stream, s.gq, keep, self.seq.state[li].ptr, n, s.ys);
+                try late.runSolo(self, lw, li, keep);
             } else if (self.lanes.len == 0) {
                 try self.gdnFront(g, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, s.gk, s.gv, s.ggb);
                 try self.gdnChain(g, h, s.gq, s.gk, s.gv, s.ggb, self.seq.state[li].ptr, keep.state_out, n, s.ys);
             } else if (!try gdn_lanes.once(self, lw, layer, li)) {
-                // shared rounds: each lane's rows kept, fronted and chained on its own conv window and state
-                var row0: usize = 0;
-                for (self.lanes) |l| {
-                    const lk: LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
-                    const proj = s.proj + row0 * pw * 2;
-                    const qk = row0 * h.nk * gdn.dk * 4;
-                    const v = row0 * h.valueDim() * 4;
-                    const gb = row0 * h.nv * 2 * 4;
-                    try self.copy(lk.proj, proj, l.rows * pw * 2);
-                    try self.copy(lk.hist, l.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
-                    if (lk.log != 0) {
-                        try late.front(self.k, self.stream, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, lk);
-                        try late.chain(self.k, self.stream, s.gq + qk, lk, l.seq.state[li].ptr, l.rows, s.ys + v);
-                    } else {
-                        try self.gdnFront(g, lw, proj, l.seq.conv[li].ptr, l.rows, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb);
-                        try self.gdnChain(g, h, s.gq + qk, s.gk + qk, s.gv + v, s.ggb + gb, l.seq.state[li].ptr, lk.state_out, l.rows, s.ys + v);
-                    }
-                    // the lane's conv window moves on now: the gated norm below reads none of it
-                    try self.shiftWindow(l.seq.conv[li].ptr, proj, pw, l.rows, gdn.taps - 1, cd);
-                    row0 += l.rows;
-                }
+                try late.sharedFallback(self, g, lw, layer, li);
             }
             if (!fused) try gdn_fused.norm(g.norm, self.stream, s.ys, s.proj, lw.norm.ptr, s.gout, s.gxs, n, h);
-            if (self.lanes.len == 0) try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, n, gdn.taps - 1, cd);
+            if (self.lanes.len == 0 and !rec) try self.shiftWindow(self.seq.conv[li].ptr, s.proj, pw, n, gdn.taps - 1, cd);
             self.out_slices = try split_lane.out(self, s.gout, s.gxs, lw);
         }
 
         /// fn_gdn_front over `rows` projection rows after the conv window `conv`.
-        fn gdnFront(self: *Self, g: *const Gdn, lw: *const Layer, proj: u64, conv: u64, rows: usize, gq: u64, gk: u64, gv: u64, ggb: u64) !void {
+        pub fn gdnFront(self: *Self, g: *const Gdn, lw: *const Layer, proj: u64, conv: u64, rows: usize, gq: u64, gk: u64, gv: u64, ggb: u64) !void {
             var f: cuda.Args = .{};
             f.add(proj);
             f.add(conv);
@@ -312,7 +292,7 @@ pub fn Pass(comptime Tri: type) type {
         }
 
         /// fn_gdn_rows over `rows` rows from `state`, in place or (state_out) to fn_gdn_rows_to's; readouts into ys.
-        fn gdnChain(self: *Self, g: *const Gdn, h: Heads, gq: u64, gk: u64, gv: u64, ggb: u64, state: u64, state_out: u64, rows: usize, ys: u64) !void {
+        pub fn gdnChain(self: *Self, g: *const Gdn, h: Heads, gq: u64, gk: u64, gv: u64, ggb: u64, state: u64, state_out: u64, rows: usize, ys: u64) !void {
             var a: cuda.Args = .{};
             a.add(gq);
             a.add(gk);
@@ -514,15 +494,22 @@ pub fn Pass(comptime Tri: type) type {
             var thread: ?std.Thread = if (self.prepared or self.staged) null else try std.Thread.spawn(.{}, Gather.main, .{&gather});
             defer if (thread) |th| th.join();
             if (!self.staged) try self.stage(ids);
-            if (self.m.table_dense) {
-                try self.tri.embedDense(s.ids, self.m.table_w, s.h, dims, streams, n);
-            } else {
-                try self.tri.embed(s.ids, self.m.table_w, self.m.table_s, self.m.table_b, s.h, dims, streams, n);
+            if (self.split != .post_ple) {
+                if (self.m.table_dense) {
+                    try self.tri.embedDense(s.ids, self.m.table_w, s.h, dims, streams, n);
+                } else {
+                    try self.tri.embed(s.ids, self.m.table_w, self.m.table_s, self.m.table_b, s.h, dims, streams, n);
+                }
+                try @import("cuda_media.zig").inject(self.seq.media, self.lanes, self.stream, s.h, self.pos0, n);
             }
-            try @import("cuda_media.zig").inject(self.seq.media, self.lanes, self.stream, s.h, self.pos0, n);
-            for (self.m.layers, 0..) |*lw, layer| {
+            const l0: usize = if (self.split == .post_ple) ple_layer else 0;
+            for (self.m.layers[l0..], l0..) |*lw, layer| {
                 const keep: LayerKeep = if (self.hooks.keep) |kp| kp.layers[layer] else .{};
                 if (layer == ple_layer) {
+                    if (self.split == .pre_ple) {
+                        if (self.pending != null) try self.writeback(0, n);
+                        return;
+                    }
                     if (thread) |th| th.join();
                     thread = null;
                     if (gather.failed) |err| return err;

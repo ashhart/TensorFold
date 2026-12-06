@@ -13,13 +13,16 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     const sampled = win.anySampled(plans);
     const limits = try costLimits(e, plans, heads, sampled, out);
     var live: usize = 0;
+    for (plans) |p| if (!p.stream.finished and !p.stream.paused) {
+        live += 1;
+    };
+    const ladder_cap = e.cfg.sharedCapFor(live);
     for (plans, fixed, probs, neural, 0..) |p, *fx, *pr, *head, i| {
         const s = p.stream;
         fx.* = @intFromBool(!s.finished and !s.paused);
         pr.* = &.{};
         head.* = false;
         if (s.finished or s.paused) continue;
-        live += 1;
         if (s.force.items.len > 0) {
             fx.* += if (s.drafts) @as(u32, @intCast(@min(e.cfg.base_width - 1, s.force.items.len))) else 0;
             continue;
@@ -33,7 +36,7 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         if (!s.drafts) continue;
         const cap = if (e.backend.vtable.draft_capacity) |f| f(e.backend.ptr, s) else e.cfg.most_drafts;
         const shared = if (e.cfg.shared_drafts > 0) e.cfg.shared_drafts else e.cfg.most_drafts; // Model.shared_drafts
-        const chain = if (e.cfg.shared_mtp_cap > 0) e.cfg.shared_mtp_cap else e.cfg.most_drafts; // Model.shared_mtp_cap
+        const chain = if (ladder_cap > 0) ladder_cap else e.cfg.most_drafts; // Model.shared_mtp_cap / shared_depth_ladder
         const most = @min(cap, shared, chain, e.cfg.most_drafts, if (limits) |l| l.depths[i] else e.cfg.most_drafts, @as(u32, @intCast(@max(0, s.draftRoom() - 1))));
         if (most == 0) continue;
         head.* = true;
@@ -220,4 +223,44 @@ test "shared draft prices: a cut chance tail prices by the rule's rates, not as 
     try budgets(&e, &.{ cutp, grownp, zerop }, &.{ 0, 1, 2 }, &out);
     try std.testing.expect(out[0] > out[2]); // main's rule prices the cut tail as measured zeros
     try std.testing.expectEqual(out[1], out[0]); // the cut stream prices as the rate continuation
+}
+
+test "shared draft prices: batch-scaled depth ladder caps C1-2->7, C3-4->3, C5-8->2, C9+->1" {
+    const a = std.testing.allocator;
+    const Cfg = @import("config.zig");
+    const S = @import("stream.zig").Stream;
+    var cfg = try Cfg.Config.init(a, .{
+        .exact_width = 8,
+        .drafts = 7,
+        .shared_depth_ladder = .{ 7, 3, 2, 1 },
+        .batch_rows = 64,
+    }, 8, 7);
+    defer cfg.deinit(a);
+    try std.testing.expectEqual(@as(u32, 7), cfg.sharedCapFor(1));
+    try std.testing.expectEqual(@as(u32, 7), cfg.sharedCapFor(2));
+    try std.testing.expectEqual(@as(u32, 3), cfg.sharedCapFor(3));
+    try std.testing.expectEqual(@as(u32, 3), cfg.sharedCapFor(4));
+    try std.testing.expectEqual(@as(u32, 2), cfg.sharedCapFor(5));
+    try std.testing.expectEqual(@as(u32, 2), cfg.sharedCapFor(8));
+    try std.testing.expectEqual(@as(u32, 1), cfg.sharedCapFor(9));
+    try std.testing.expectEqual(@as(u32, 1), cfg.sharedCapFor(16));
+    var fake: @import("fake.zig").Fake = .{ .gpa = a };
+    defer fake.deinit();
+    var clock: @import("fake.zig").FixedClock = .{};
+    var e = Engine.init(a, &cfg, fake.backend(), clock.clock());
+    defer e.deinit();
+    var ss: [16]S = undefined;
+    var plans: [16]win.Plan = undefined;
+    var heads: [16]usize = undefined;
+    var out: [16]i64 = undefined;
+    for (0..16) |i| {
+        ss[i] = try S.init(a, .{ .id = "s", .prompt = &.{ 7, 13, 29 }, .max_new = 64 });
+        plans[i] = .{ .stream = &ss[i], .position = 0, .kind = .none };
+        heads[i] = i;
+    }
+    defer for (&ss) |*s| s.deinit(a);
+    for ([_][2]usize{ .{ 2, 7 }, .{ 4, 3 }, .{ 8, 2 }, .{ 16, 1 } }) |case| {
+        try budgets(&e, plans[0..case[0]], heads[0..case[0]], out[0..case[0]]);
+        for (out[0..case[0]]) |got| try std.testing.expectEqual(@as(i64, @intCast(case[1])), got);
+    }
 }

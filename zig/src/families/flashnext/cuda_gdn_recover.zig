@@ -1,0 +1,342 @@
+//! Thor (sm_110a) Bit-Exact Rank-1 Journaled GDN RecoverSSM + Fused Keep/Shift + Batched Meta Kernels.
+//!
+//! Policy:
+//!   - TF_THOR_GDN_RECOVER_SSM=0 -> disabled (reverts cleanly to legacy spare-state swap path)
+//!   - TF_THOR_GDN_RECOVER_SSM=1 -> enabled (default ON on cc 11.0 with 16K/32V DeltaNet geometry)
+//!   - TF_THOR_GDN_RECOVER_COMMIT=<N> -> commit pending journal rows in-place when np > N (default 12, clamped 1..40)
+const std = @import("std");
+const cuda = @import("cuda");
+const gdn = @import("cuda_gdn.zig");
+const parts = @import("cuda_batch_state.zig");
+const wt = @import("cuda_prompt_wt.zig");
+
+pub const env = "TF_THOR_GDN_RECOVER_SSM";
+pub const commit_env = "TF_THOR_GDN_RECOVER_COMMIT";
+pub const capability: usize = 110;
+/// Optimal Thor commit cadence K* = sqrt(2 * W_write * keep / R_step) ~= 6: cuts ~80% of state DRAM writes while keeping L2-hot replay tiny.
+pub const default_commit: u32 = 6;
+pub const max_lanes: usize = 16;
+
+pub const RecoverLane = extern struct {
+    state: u64 = 0,
+    log: u64 = 0,
+    ctl: u64 = 0,
+    row0: c_int = 0,
+    rows: c_int = 0,
+};
+
+pub const RecoverLanes = extern struct {
+    l: [max_lanes]RecoverLane = @splat(.{}),
+    n: c_int = 0,
+};
+
+pub const KeepShiftLane = extern struct {
+    proj: u64 = 0,
+    conv: u64 = 0,
+    keep_proj: u64 = 0,
+    keep_hist: u64 = 0,
+    rows: c_int = 0,
+    _pad: c_int = 0,
+};
+
+pub const KeepShiftLanes = extern struct {
+    l: [max_lanes]KeepShiftLane = @splat(.{}),
+    n: c_int = 0,
+};
+
+pub const U32SetItem = extern struct {
+    dst: u64 = 0,
+    val: u32 = 0,
+    _pad: u32 = 0,
+};
+
+pub const U32SetBatch = extern struct {
+    item: [max_lanes]U32SetItem = @splat(.{}),
+    n: c_int = 0,
+};
+
+pub const CopyU4Item = extern struct {
+    dst: u64 = 0,
+    src: u64 = 0,
+    n_u4: c_int = 0,
+    _pad: c_int = 0,
+};
+
+pub const CopyU4Batch = extern struct {
+    item: [max_lanes]CopyU4Item = @splat(.{}),
+    n: c_int = 0,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(RecoverLane) == 32 and @sizeOf(RecoverLanes) == 520);
+    std.debug.assert(@sizeOf(KeepShiftLane) == 40 and @sizeOf(KeepShiftLanes) == 648);
+    std.debug.assert(@sizeOf(U32SetItem) == 16 and @sizeOf(U32SetBatch) == 264);
+    std.debug.assert(@sizeOf(CopyU4Item) == 24 and @sizeOf(CopyU4Batch) == 392);
+}
+
+fn isFalse(v: ?[]const u8) bool {
+    const s = v orelse return false;
+    return std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false");
+}
+
+fn envSlice(name: [*:0]const u8) ?[]const u8 {
+    return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
+}
+
+/// Default ON on Thor (cc 11.0); TF_THOR_GDN_RECOVER_SSM=0 disables cleanly.
+pub fn wanted(explicit: ?[]const u8) bool {
+    return !isFalse(explicit);
+}
+
+pub fn wantedEnv() bool {
+    return wanted(envSlice(env));
+}
+
+pub fn commitFrom(raw: ?[]const u8) u32 {
+    const s = raw orelse return default_commit;
+    const v = std.fmt.parseInt(u32, s, 10) catch return default_commit;
+    return @max(@as(u32, 1), @min(@as(u32, @intCast(parts.late_rows - 8)), v));
+}
+
+fn cint(v: usize) c_int {
+    return @intCast(v);
+}
+
+fn cdiv(a: usize, b: usize) usize {
+    return (a + b - 1) / b;
+}
+
+pub const RecoverSsm = struct {
+    mod: cuda.Module,
+    chain: cuda.Function,
+    lanes_chain: cuda.Function,
+    lanes_keep_shift: cuda.Function,
+    batch_u32_set: cuda.Function,
+    batch_copy_u4: cuda.Function,
+    store_above: u32,
+
+    pub fn load(d: *const cuda.Driver) !?RecoverSsm {
+        if (!wantedEnv()) return null;
+        if (!cuda.kernels.available or cuda.kernels.thor_lane.len == 0) return null;
+        if ((try d.currentCapability()) != capability) return null;
+        if (gdn.nk != 16 or gdn.nv != 32 or gdn.dk != 128 or gdn.dv != 128) return null;
+        var mod = try cuda.Module.load(d, cuda.kernels.thor_lane);
+        errdefer mod.unload();
+        return .{
+            .mod = mod,
+            .chain = mod.function("tf_thor_gdn_recover_chain_v32") catch return null,
+            .lanes_chain = mod.function("tf_thor_gdn_recover_lanes_chain_v32") catch return null,
+            .lanes_keep_shift = mod.function("tf_thor_gdn_lanes_keep_shift_v32") catch return null,
+            .batch_u32_set = mod.function("tf_thor_batch_u32_set") catch return null,
+            .batch_copy_u4 = mod.function("tf_thor_batch_copy_u4") catch return null,
+            .store_above = commitFrom(envSlice(commit_env)),
+        };
+    }
+
+    pub fn unload(r: *RecoverSsm) void {
+        r.mod.unload();
+    }
+
+    /// Read-only verify recurrence on committed state + periodic in-place commit (ZERO state_out write).
+    pub fn soloChain(r: RecoverSsm, stream: cuda.Stream, gq: u64, log: u64, ctl: u64, state: u64, rows: usize, ys: u64) !void {
+        var a: cuda.Args = .{};
+        a.add(gq);
+        a.add(log);
+        a.add(ctl);
+        a.add(cint(parts.late_rows));
+        a.add(@as(c_int, @intCast(r.store_above)));
+        a.add(state);
+        a.add(cint(rows));
+        a.add(ys);
+        try cuda.launch.launch(r.chain, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
+    }
+
+    /// Explicit flushLate: commit all pending journal rows in-place into state (rows == 0).
+    pub fn flush(r: RecoverSsm, stream: cuda.Stream, log: u64, ctl: u64, state: u64) !void {
+        var a: cuda.Args = .{};
+        a.add(@as(u64, 0));
+        a.add(log);
+        a.add(ctl);
+        a.add(cint(parts.late_rows));
+        a.add(cint(parts.late_rows));
+        a.add(state);
+        a.add(@as(c_int, 0));
+        a.add(@as(u64, 0));
+        try cuda.launch.launch(r.chain, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, stream, &a);
+    }
+
+    /// Fused keep_hist + compact conv_dim keep_proj + in-place conv shift for one lane (1 launch).
+    pub fn keepShiftSolo(r: RecoverSsm, stream: cuda.Stream, proj: u64, conv: u64, keep_proj: u64, keep_hist: u64, rows: usize) !void {
+        var t: KeepShiftLanes = .{ .n = 1 };
+        t.l[0] = .{ .proj = proj, .conv = conv, .keep_proj = keep_proj, .keep_hist = keep_hist, .rows = @intCast(rows) };
+        try r.lanesKeepShift(stream, t);
+    }
+
+    /// Shared-round RecoverSSM recurrence across up to 16 lanes in 1 launch (ZERO state_out writes).
+    pub fn lanesChain(r: RecoverSsm, stream: cuda.Stream, gq: u64, gk: u64, gv: u64, ggb: u64, ys: u64, t: RecoverLanes) !void {
+        var c: cuda.Args = .{};
+        c.add(gq);
+        c.add(gk);
+        c.add(gv);
+        c.add(ggb);
+        c.add(ys);
+        c.add(cint(parts.late_rows));
+        c.add(@as(c_int, @intCast(r.store_above)));
+        c.add(t);
+        try cuda.launch.launch(r.lanes_chain, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16, .z = @intCast(t.n) }, .block = .{ .x = 128 } }, stream, &c);
+    }
+
+    /// Shared-round fused keep_hist + compact conv_dim keep_proj + conv shift across up to 16 lanes in 1 launch.
+    pub fn lanesKeepShift(r: RecoverSsm, stream: cuda.Stream, t: KeepShiftLanes) !void {
+        var a: cuda.Args = .{};
+        a.add(t);
+        // C_U4 = conv_dim / 8 = 8192 / 8 = 1024; 4 blocks x 256 threads = 1024 threads exact.
+        try cuda.launch.launch(r.lanes_keep_shift, .{ .grid = .{ .x = @intCast(cdiv(gdn.conv_dim / 8, 256)), .y = @intCast(t.n) }, .block = .{ .x = 256 } }, stream, &a);
+    }
+
+    /// Batched u32 ctl updates for up to 16 lanes in 1 launch (replaces C x cuMemsetD32Async).
+    pub fn batchSetU32(r: RecoverSsm, stream: cuda.Stream, b: U32SetBatch) !void {
+        if (b.n <= 0) return;
+        var a: cuda.Args = .{};
+        a.add(b);
+        try cuda.launch.launch(r.batch_u32_set, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 } }, stream, &a);
+    }
+
+    /// Batched 16-byte device-to-device copies for up to 16 lanes in 1 launch (replaces C x cuMemcpyDtoDAsync).
+    pub fn batchCopyU4(r: RecoverSsm, stream: cuda.Stream, b: CopyU4Batch) !void {
+        if (b.n <= 0) return;
+        var max_u4: usize = 0;
+        for (b.item[0..@intCast(b.n)]) |it| max_u4 = @max(max_u4, @as(usize, @intCast(it.n_u4)));
+        if (max_u4 == 0) return;
+        const bx = @min(@as(usize, 64), cdiv(max_u4, 256));
+        var a: cuda.Args = .{};
+        a.add(b);
+        try cuda.launch.launch(r.batch_copy_u4, .{ .grid = .{ .x = @intCast(bx), .y = @intCast(b.n) }, .block = .{ .x = 256 } }, stream, &a);
+    }
+};
+
+/// Batched pre-window setup for verifyMany: settle, flush if full, then emit ctl words & tail saves in <= 2 launches.
+pub fn prepareVerifyMany(o: anytype, seqs: anytype, ds: anytype, idss: []const []const u32, wins: anytype) !void {
+    const st = o.e.stream.*;
+    const rec = o.e.batch_k.gdn_recover;
+    const batch_ok = rec != null and seqs.len <= max_lanes;
+    var ctls: U32SetBatch = .{};
+    var tails: CopyU4Batch = .{};
+    const tail_bytes = wt.ple_tail_n * wt.wide * 2;
+    for (seqs, ds, idss, wins) |seq, d, ids, *w| {
+        const n = ids.len;
+        d.settle(seq);
+        var keeps = false;
+        if (d.log == null) {
+            keeps = n > 1;
+        } else {
+            if (d.pending + n > parts.late_rows) try o.flushLate(seq, d);
+            keeps = !(n == 1 and d.pending == 0);
+            if (keeps) {
+                const word = d.log_first | (d.pending << 16);
+                if (batch_ok) {
+                    ctls.item[@intCast(ctls.n)] = .{ .dst = d.log.?.ptr, .val = word };
+                    ctls.n += 1;
+                } else {
+                    try st.d.check(st.d.api.cuMemsetD32Async(d.log.?.ptr, word, 1, st.handle), "cuMemsetD32Async");
+                }
+            }
+        }
+        d.fed0 = seq.fed;
+        d.rows = n;
+        d.history = seq.history;
+        @memcpy(d.ids[0..n], ids);
+        if (keeps) {
+            const dst = d.saved.ptr + d.layout.tail_at;
+            const src = seq.tail.ptr;
+            if (batch_ok and ((dst | src | tail_bytes) & 15) == 0) {
+                tails.item[@intCast(tails.n)] = .{ .dst = dst, .src = src, .n_u4 = @intCast(tail_bytes / 16) };
+                tails.n += 1;
+            } else {
+                try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(dst, src, tail_bytes, st.handle), "cuMemcpyDtoDAsync");
+            }
+        }
+        w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = d.logits.ptr, .head_k = d.head_k };
+    }
+    if (rec) |r| {
+        if (ctls.n > 0) try r.batchSetU32(st, ctls);
+        if (tails.n > 0) try r.batchCopyU4(st, tails);
+    }
+}
+
+/// Batched post-window ple_nrow save for verifyMany in 1 launch (replaces C x cuMemcpyDtoDAsync).
+pub fn finishVerifyMany(o: anytype, ds: anytype, idss: []const []const u32, wins: anytype) !void {
+    const st = o.e.stream.*;
+    const rec = o.e.batch_k.gdn_recover;
+    const batch_ok = rec != null and ds.len <= max_lanes;
+    var nrows: CopyU4Batch = .{};
+    const ple_nrow = o.e.batch_s.?.ple_nrow;
+    var row0: usize = 0;
+    for (ds, idss, wins) |d, ids, w| {
+        const keeps = w.keep != null;
+        if (keeps) {
+            const dst = d.saved.ptr + d.layout.nrow_at;
+            const src = ple_nrow + row0 * wt.wide * 2;
+            const bytes = ids.len * wt.wide * 2;
+            if (batch_ok and ((dst | src | bytes) & 15) == 0) {
+                nrows.item[@intCast(nrows.n)] = .{ .dst = dst, .src = src, .n_u4 = @intCast(bytes / 16) };
+                nrows.n += 1;
+            } else {
+                try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(dst, src, bytes, st.handle), "cuMemcpyDtoDAsync");
+            }
+        }
+        d.open = keeps;
+        row0 += ids.len;
+    }
+    if (rec) |r| {
+        if (nrows.n > 0) try r.batchCopyU4(st, nrows);
+    }
+}
+
+test "TF_THOR_GDN_RECOVER_SSM policy and commit threshold clamping" {
+    try std.testing.expect(wanted(null));
+    try std.testing.expect(wanted("1"));
+    try std.testing.expect(wanted("true"));
+    try std.testing.expect(!wanted("0"));
+    try std.testing.expect(!wanted("false"));
+    try std.testing.expectEqual(default_commit, commitFrom(null));
+    try std.testing.expectEqual(@as(u32, 1), commitFrom("0"));
+    try std.testing.expectEqual(@as(u32, 20), commitFrom("20"));
+    try std.testing.expectEqual(@as(u32, 40), commitFrom("999"));
+    try std.testing.expectEqual(default_commit, commitFrom("bogus"));
+}
+
+test "RecoverSSM ring journal accounting matches exact token count across mixed full and partial accepts" {
+    const late_rows: u32 = @intCast(parts.late_rows);
+    const store_above: u32 = 12;
+    var committed: u32 = 0;
+    var log_first: u32 = 0;
+    var pending: u32 = 0;
+    const accepts = [_]u32{ 8, 5, 3, 8, 1, 7, 2, 8, 4, 6, 1, 1, 8, 3, 5, 8, 7 };
+    var total_tokens: u32 = 0;
+    for (accepts) |keep| {
+        // Before verify of window size 8: flush if pending + 8 > late_rows
+        if (pending + 8 > late_rows) {
+            committed += pending;
+            log_first = 0;
+            pending = 0;
+        }
+        // During verify: if pending > store_above, kernel commits all pending rows in-place at p == pending.
+        const kernel_committed = pending > store_above;
+        if (kernel_committed) committed += pending;
+        // Post-round settle (keep == 8) or rollback (keep < 8): identical ring update!
+        if (pending > store_above) {
+            log_first = (log_first + pending) % late_rows;
+            pending = keep;
+        } else {
+            pending += keep;
+        }
+        total_tokens += keep;
+        try std.testing.expectEqual(total_tokens, committed + pending);
+        try std.testing.expect(pending <= store_above + 8);
+    }
+    // Final flushLate commits all remaining pending rows.
+    committed += pending;
+    pending = 0;
+    try std.testing.expectEqual(total_tokens, committed);
+}

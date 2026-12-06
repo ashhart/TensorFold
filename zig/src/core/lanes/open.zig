@@ -146,7 +146,8 @@ fn openedCommitted(e: *Engine, s: *Stream, reach: Reach, hook: ?be.Committed) !v
 pub fn firstDepth(e: *Engine, s: *Stream, reach: Reach) !u32 {
     var who = win.who(s);
     const d = if (reach == .head and e.cfg.node_probabilities) try e.rule.headDepth(&who, null, win.probe(e)) else try e.rule.depth(who);
-    return @intCast(if (e.cfg.shared_mtp_cap > 0 and e.live.items.len > 0) @min(d, e.cfg.shared_mtp_cap) else d); // joins a shared round
+    const cap = if (e.live.items.len > 0) e.cfg.sharedCapFor(e.live.items.len + 1) else 0;
+    return @intCast(if (cap > 0) @min(d, cap) else d); // joins a shared round
 }
 
 /// Whether the backend can run a prompt pass a chunk at a time between rounds (`fillStream`).

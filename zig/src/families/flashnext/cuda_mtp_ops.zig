@@ -13,6 +13,7 @@ const roll = @import("cuda_mtp_roll.zig");
 const pieces = @import("cuda_mtp_pieces.zig");
 const draw = @import("cuda_mtp_draw.zig");
 const graph_tail = @import("cuda_graph_tail.zig");
+const gdn_recover = @import("cuda_gdn_recover.zig");
 const module = @This();
 
 /// One group of lanes in the batched head's pass: the lanes' drafts, their rows and whether the head scores.
@@ -347,25 +348,9 @@ pub fn Ops(comptime Tri: type) type {
             o.e.round_graph.clear();
             const wins = try o.e.gpa.alloc(prompt.Engine.Window, seqs.len);
             defer o.e.gpa.free(wins);
-            for (seqs, ds, idss, wins) |seq, d, ids, *w| {
-                const n = ids.len;
-                d.settle(seq);
-                const keeps = try o.lateBefore(seq, d, n);
-                d.fed0 = seq.fed;
-                d.rows = n;
-                d.history = seq.history;
-                @memcpy(d.ids[0..n], ids);
-                if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.tail_at, seq.tail.ptr, ple_tail_n * wide * 2);
-                w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = d.logits.ptr, .head_k = d.head_k };
-            }
+            try gdn_recover.prepareVerifyMany(o, seqs, ds, idss, wins);
             try o.e.windows(Tri, o.tri, wins, out);
-            var row0: usize = 0;
-            for (ds, idss, wins) |d, ids, w| {
-                const keeps = w.keep != null;
-                if (keeps) try copyAsync(o.stream(), d.saved.ptr + d.layout.nrow_at, o.e.batch_s.?.ple_nrow + row0 * wide * 2, ids.len * wide * 2);
-                d.open = keeps;
-                row0 += ids.len;
-            }
+            try gdn_recover.finishVerifyMany(o, ds, idss, wins);
         }
 
         /// Whether an n-row window keeps a rollback; with a log its control word goes to the device (full: flushed).
@@ -394,6 +379,10 @@ pub fn Ops(comptime Tri: type) type {
                 if (!lw.linear) continue;
                 defer li += 1;
                 const lk = d.keep.layers[layer];
+                if (d.recover_ssm) if (o.e.batch_k.gdn_recover) |rec| {
+                    try rec.flush(st, lk.log, lk.log_ctl, seq.state[li].ptr);
+                    continue;
+                };
                 var a: cuda.Args = .{};
                 a.add(@as(u64, 0));
                 a.add(lk.log);

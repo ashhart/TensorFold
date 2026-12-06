@@ -76,6 +76,8 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     errdefer own.engine.deinit();
     own.engine.chunk = chunk;
     if (o.slide or own.set != null) own.engine.kv_nvfp4 = false;
+    Draft.recover_ssm_on = Draft.late_on and own.engine.batch_k.gdn_recover != null and own.set == null;
+    Draft.recover_store_above = if (own.engine.batch_k.gdn_recover) |r| r.store_above else @import("cuda_batch.zig").late_store;
     if (own.ranks) |r| {
         r.engine = own.engine;
         own.engine.collective = &r.collective;

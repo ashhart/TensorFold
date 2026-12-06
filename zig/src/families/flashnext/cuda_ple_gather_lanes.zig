@@ -25,9 +25,9 @@ pub fn earlyLanes(on: bool, lanes: usize) bool {
 /// One stream's rows in a shared gather: its history (moved past the rows), its tokens, and its slices of out and xs.
 pub const Part = struct { history: []i64, tokens: []const u32, out: []u16, xs: []f32 };
 
-/// A shared pass's lanes gathered in one pool call when the switch says so; sets failed.
+/// A shared pass's lanes gathered in one pool/AIO call when the switch or O_DIRECT AIO is active; sets failed.
 pub fn early(g: *batch_state.Gather) bool {
-    return earlyOn(g, gatherEarly());
+    return earlyOn(g, gatherEarly() or g.ngram.direct != null);
 }
 
 /// `early` with the switch given, so a test drives the lanes without the process's environment.

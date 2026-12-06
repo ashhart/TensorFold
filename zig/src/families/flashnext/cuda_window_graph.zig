@@ -239,8 +239,8 @@ pub fn Cache(comptime K: type) type {
         /// A held graph and the whole key it was last recorded for; the map holds it under its slot (slotOf).
         const Held = struct { key: K, exec: cuda.graph.Exec };
         map: std.AutoHashMapUnmanaged(K, Held) = .empty,
-        /// Slots run once eagerly and are captured the second time (a one-off pass would never pay its capture back).
-        seen: std.AutoHashMapUnmanaged(K, void) = .empty,
+        /// Slots run eagerly until seen enough times to pay back capture (SharedKey waits 4 hits to avoid transient shape thrash).
+        seen: std.AutoHashMapUnmanaged(K, u8) = .empty,
         /// Every run, including eager warm-ups and disabled-graph fallbacks; updates and replays split graph launches.
         calls: u64 = 0,
         captures: u64 = 0,
@@ -275,8 +275,14 @@ pub fn Cache(comptime K: type) type {
             }
             const limit: usize = if (K == HeadManyKey) 512 else max_graphs;
             if (c.map.count() >= limit) c.clear(gpa) else if (c.seen.count() >= 4 * limit) c.seen.clearRetainingCapacity();
-            if (!c.seen.contains(slot)) {
-                try c.seen.put(gpa, slot, {});
+            const capture_after: u8 = if (K == SharedKey) 4 else 1;
+            const entry = try c.seen.getOrPut(gpa, slot);
+            if (!entry.found_existing) {
+                entry.value_ptr.* = 1;
+                return pass.run();
+            }
+            if (entry.value_ptr.* < capture_after) {
+                entry.value_ptr.* += 1;
                 return pass.run();
             }
             var exec = capture(stream, pass) catch |err| return c.fail(err, pass);
@@ -299,16 +305,24 @@ pub fn Cache(comptime K: type) type {
 /// The engine's graph caches, one per kind of pass.
 pub const Graphs = struct {
     window: Cache(Key) = .{},
+    window_pre: Cache(Key) = .{},
+    window_post: Cache(Key) = .{},
     head: Cache(HeadKey) = .{},
     rollback: Cache(RollbackKey) = .{},
     shared: Cache(SharedKey) = .{},
+    shared_pre: Cache(SharedKey) = .{},
+    shared_post: Cache(SharedKey) = .{},
     head_many: Cache(HeadManyKey) = .{},
 
     pub fn clear(g: *Graphs, gpa: std.mem.Allocator) void {
         g.window.clear(gpa);
+        g.window_pre.clear(gpa);
+        g.window_post.clear(gpa);
         g.head.clear(gpa);
         g.rollback.clear(gpa);
         g.shared.clear(gpa);
+        g.shared_pre.clear(gpa);
+        g.shared_post.clear(gpa);
         g.head_many.clear(gpa);
     }
 };
@@ -384,6 +398,81 @@ pub fn Chunk(comptime P: type) type {
             if (tail) |t| try t.last(r.p.stream, r.p.s.ple_nrow);
         }
     };
+}
+
+/// TF_THOR_PLE_OVERLAP=0 disables Layer-0 split-graph overlap with O_DIRECT AIO (default ON when direct != null).
+pub fn pleOverlapOn(p: anytype) bool {
+    if (p.m.layers.len <= wt.ple_layer or p.m.ngram.direct == null) return false;
+    if (std.c.getenv("TF_THOR_PLE_OVERLAP")) |v| {
+        const s = std.mem.span(v);
+        if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) return false;
+    }
+    return true;
+}
+
+/// Stage ids/pos/lanes_tab only so GPU can start Embed + Layer 0 while CPU gathers PLE via O_DIRECT Linux AIO.
+pub fn stagePre(p: anytype, ids: []const u32, pos0: usize) !void {
+    const s = p.s;
+    const n = ids.len;
+    if (n == 0 or n > s.cap) return error.UnexpectedTensor;
+    try s.ready();
+    p.pos0 = pos0;
+    const was = p.prepared;
+    p.prepared = true;
+    defer p.prepared = was;
+    try p.stage(ids);
+    p.staged = true;
+}
+
+/// Gather PLE embeddings via O_DIRECT AIO (overlapped with GPU Layer 0), then upload ple_emb/ple_xs and fence.
+pub fn stagePle(p: anytype, ids: []const u32) !void {
+    const s = p.s;
+    const n = ids.len;
+    const emb = s.hostEmb(n);
+    const xs = s.hostXs(n);
+    var gather: parts.Gather = .{ .ngram = p.m.ngram, .history = p.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = p.io, .lanes = p.lanes };
+    gather.main();
+    if (gather.failed) |err| return err;
+    try p.upload(s.ple_emb, std.mem.sliceAsBytes(emb));
+    try p.upload(s.ple_xs, std.mem.sliceAsBytes(xs));
+    try s.uploaded();
+}
+
+pub fn SplitChunk(comptime P: type, comptime pre: bool) type {
+    return struct {
+        p: *P,
+        ids: []const u32,
+        pos0: usize,
+
+        pub fn run(r: @This()) !void {
+            const tail = r.p.hooks.tail;
+            if (pre) {
+                if (tail) |t| try t.first(r.p.stream);
+                r.p.split = .pre_ple;
+                defer r.p.split = .full;
+                try r.p.chunk(r.ids, r.pos0, null);
+            } else {
+                r.p.split = .post_ple;
+                defer r.p.split = .full;
+                try r.p.chunk(r.ids, r.pos0, null);
+                if (tail) |t| try t.last(r.p.stream, r.p.s.ple_nrow);
+            }
+        }
+    };
+}
+
+/// Run graphed pass split at ple_layer so O_DIRECT Linux AIO PLE gather overlaps behind GPU Embed + Layer 0.
+pub fn runOverlap(e: anytype, key: anytype, p: anytype, ids: []const u32, pos0: usize, comptime is_shared: bool) !void {
+    const P = @typeInfo(@TypeOf(p)).pointer.child;
+    try stagePre(p, ids, pos0);
+    var fenced = false;
+    errdefer if (!fenced) p.s.uploaded() catch {};
+    const pre_cache = if (is_shared) &e.graphs.shared_pre else &e.graphs.window_pre;
+    const post_cache = if (is_shared) &e.graphs.shared_post else &e.graphs.window_post;
+    try pre_cache.run(e.gpa, e.stream.*, key, SplitChunk(P, true){ .p = p, .ids = ids, .pos0 = pos0 });
+    try stagePle(p, ids);
+    fenced = true;
+    try post_cache.run(e.gpa, e.stream.*, key, SplitChunk(P, false){ .p = p, .ids = ids, .pos0 = pos0 });
 }
 
 test {

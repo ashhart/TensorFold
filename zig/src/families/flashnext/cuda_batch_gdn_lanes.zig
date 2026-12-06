@@ -5,6 +5,7 @@ const gdn = @import("cuda_gdn.zig");
 const parts = @import("cuda_batch_state.zig");
 const LayerKeep = parts.LayerKeep;
 const Layer = @import("cuda_prompt_load.zig").Layer;
+const gdn_recover = @import("cuda_gdn_recover.zig");
 
 /// A shared pass's lanes for the one-launch DeltaNet steps (fn_lanes::Lane / Lanes in flashnext_batch.cu, by value).
 pub const GdnLane = extern struct { proj: u64 = 0, conv: u64 = 0, state: u64 = 0, state_out: u64 = 0, log: u64 = 0, ctl: u64 = 0, keep_proj: u64 = 0, keep_hist: u64 = 0, row0: c_int = 0, rows: c_int = 0 };
@@ -28,15 +29,26 @@ pub fn on() bool {
 /// A shared pass's DeltaNet steps, one launch each; false: the caller loops (off, one lane, many, TP, half the heads).
 pub fn once(self: anytype, lw: *const Layer, layer: usize, li: usize) !bool {
     if (!on() or self.lanes.len < 2 or self.lanes.len > gdn_lanes_max or self.m.collective != null or !lw.heads.eql(.full)) return false;
+    const K = switch (@typeInfo(@TypeOf(self.k))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(self.k),
+    };
+    const rec: ?gdn_recover.RecoverSsm = if (@hasField(K, "gdn_recover")) self.k.gdn_recover else null;
     const s = self.s;
     var t: GdnLanes = .{ .n = @intCast(self.lanes.len) };
     var row0: usize = 0;
     var widest: usize = 0;
     var keeps = false;
+    var any_recover = false;
+    var any_state_out = false;
     for (self.lanes, t.l[0..self.lanes.len]) |l, *x| {
         if (l.rows >= 64) return false;
         const lk: LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
-        if (lk.log != 0 and lk.state_out == 0) return error.UnexpectedTensor;
+        if (lk.log != 0 and lk.state_out == 0) {
+            if (rec == null) return error.UnexpectedTensor;
+            any_recover = true;
+        }
+        if (lk.state_out != 0) any_state_out = true;
         const proj = s.proj + row0 * gdn.proj_width * 2;
         for ([_]u64{ proj, l.seq.conv[li].ptr, lk.proj, lk.hist }) |p| if (p % 16 != 0) return false;
         x.* = .{ .proj = proj, .conv = l.seq.conv[li].ptr, .state = l.seq.state[li].ptr, .state_out = lk.state_out, .log = lk.log, .ctl = lk.log_ctl, .keep_proj = lk.proj, .keep_hist = lk.hist, .row0 = @intCast(row0), .rows = @intCast(l.rows) };
@@ -45,6 +57,29 @@ pub fn once(self: anytype, lw: *const Layer, layer: usize, li: usize) !bool {
         row0 += l.rows;
     }
     const n: u32 = @intCast(self.lanes.len);
+    if (any_recover and !any_state_out) {
+        const r = rec.?;
+        var f: cuda.Args = .{};
+        f.add(lw.cw.ptr);
+        f.add(lw.a_log.ptr);
+        f.add(lw.dt.ptr);
+        f.add(s.gq);
+        f.add(s.gk);
+        f.add(s.gv);
+        f.add(s.ggb);
+        f.add(cint(parts.late_rows));
+        f.add(t);
+        try cuda.launch.launch(self.k.lanes_front, .{ .grid = .{ .x = @intCast(widest), .y = gdn.nk + gdn.nv, .z = n }, .block = .{ .x = 256 } }, self.stream, &f);
+        var rt: gdn_recover.RecoverLanes = .{ .n = t.n };
+        var kt: gdn_recover.KeepShiftLanes = .{ .n = t.n };
+        for (t.l[0..self.lanes.len], rt.l[0..self.lanes.len], kt.l[0..self.lanes.len]) |src, *rl, *kl| {
+            rl.* = .{ .state = src.state, .log = src.log, .ctl = src.ctl, .row0 = src.row0, .rows = src.rows };
+            kl.* = .{ .proj = src.proj, .conv = src.conv, .keep_proj = src.keep_proj, .keep_hist = src.keep_hist, .rows = src.rows };
+        }
+        try r.lanesChain(self.stream, s.gq, s.gk, s.gv, s.ggb, s.ys, rt);
+        try r.lanesKeepShift(self.stream, kt);
+        return true;
+    }
     if (keeps) {
         var a: cuda.Args = .{};
         a.add(t);

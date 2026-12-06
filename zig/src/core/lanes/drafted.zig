@@ -133,6 +133,7 @@ pub const Drafted = struct {
             m.head_trees = false;
         }
         if (d.shared_cap > 0) m.shared_mtp_cap = if (m.shared_mtp_cap > 0) @min(m.shared_mtp_cap, d.shared_cap) else d.shared_cap;
+        if (d.shared_depth_ladder[0] > 0) m.shared_depth_ladder = d.shared_depth_ladder;
         m.limit_shared_drafts = (target.limit_shared_drafts or d.limit_shared_drafts) and
             !m.draft_probabilities and m.draft_confidence == null;
         if (d.copy_match > 0) m.copy_match = d.copy_match;

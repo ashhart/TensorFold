@@ -15,8 +15,12 @@ pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *S
     if (ids.len > @import("cuda_mtp.zig").max_rows or ids.len > p.s.cap or e.collective != null or seq.media != null or p.m.pocket != null) return false;
     const retain_parity = window_graph.retainSettleGraphsDefault(e.batch_k.thor != null);
     const key = window_graph.Key.initParity(seq, seq.fed, ids.len, p.s, p.seq.scores, @intFromPtr(p.m.layers.ptr), hooks, retain_parity);
-    try window_graph.stageWindow(p, ids, seq.fed);
-    try e.graphs.window.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = p, .ids = ids, .pos0 = seq.fed });
+    if (window_graph.pleOverlapOn(p)) {
+        try window_graph.runOverlap(e, key, p, ids, seq.fed, false);
+    } else {
+        try window_graph.stageWindow(p, ids, seq.fed);
+        try e.graphs.window.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = p, .ids = ids, .pos0 = seq.fed });
+    }
     seq.fed += ids.len;
     return true;
 }
@@ -77,8 +81,12 @@ pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, o
         // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, ids.len);
         const key = window_graph.SharedKey.init(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, head_k);
-        try window_graph.stageWindow(&p, ids, 0);
-        try e.graphs.shared.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = &p, .ids = ids, .pos0 = 0 });
+        if (window_graph.pleOverlapOn(&p)) {
+            try window_graph.runOverlap(e, key, &p, ids, 0, true);
+        } else {
+            try window_graph.stageWindow(&p, ids, 0);
+            try e.graphs.shared.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = &p, .ids = ids, .pos0 = 0 });
+        }
     } else try p.chunk(ids, 0, null);
     // each stream's last row in its host scores only when asked: the drafted windows' draws read `out` on stream
     const host = @import("cuda_batch_state.zig").verifyHostLogits();

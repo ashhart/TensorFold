@@ -16,6 +16,7 @@ const thor_attn = @import("cuda_thor_attn.zig");
 const fa4_union = @import("cuda_fa4_union.zig");
 const thor_scores = @import("cuda_thor_scores.zig");
 const kv_nvfp4 = @import("cuda_kv_nvfp4.zig");
+const gdn_recover = @import("cuda_gdn_recover.zig");
 
 /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
 pub const Gdn = struct {
@@ -129,6 +130,7 @@ pub const Kernels = struct {
     attn_prof: ?fa4_union.Prof = null,
     thor_scores: ?thor_scores.ThorScores = null,
     kv_nvfp4: ?kv_nvfp4.KvNvfp4 = null,
+    gdn_recover: ?gdn_recover.RecoverSsm = null,
     /// Minimum row count for bit-exact writeback+normalize fusion (cc 11.0 default 1; TF_THOR_HC_FUSE_DEC=0 keeps 64).
     hc_fuse_min: usize = 64,
     /// AGX Thor prompt MoE slot format & lean writebacks (also used on 35B dims=2048 where thor_hc is null).
@@ -153,6 +155,7 @@ pub const Kernels = struct {
         k.attn_prof = null;
         k.thor_scores = null;
         k.kv_nvfp4 = null;
+        k.gdn_recover = null;
         k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
         errdefer k.qmm.unload();
         k.experts = try cuda.Module.load(d, cuda.kernels.experts);
@@ -269,7 +272,10 @@ pub const Kernels = struct {
         errdefer if (k.thor_scores) |*t| t.unload();
         if (k.thor_scores != null) std.log.info("prompt indexer scores: thor tcgen05 {s} from {d} rows (cc 11.0 default; {s}=0 keeps qsa_tile)", .{ thor_scores.symbol, thor_scores.min_rows, thor_scores.env });
         k.kv_nvfp4 = try kv_nvfp4.KvNvfp4.load(d);
+        errdefer if (k.kv_nvfp4) |*t| t.unload();
         if (k.kv_nvfp4 != null) std.log.info("KV cache: native sm_110a NVFP4 (gs=16, 144 B/head, 3.56x K+V compression; {s}=0 keeps bf16)", .{kv_nvfp4.env});
+        k.gdn_recover = try gdn_recover.RecoverSsm.load(d);
+        if (k.gdn_recover) |r| std.log.info("speculative DeltaNet: Thor bit-exact Rank-1 RecoverSSM (zero spare state, commit>{d}; {s}=0 disables)", .{ r.store_above, gdn_recover.env });
         return k;
     }
 
@@ -307,6 +313,7 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.gdn_recover) |*t| t.unload();
         if (k.kv_nvfp4) |*t| t.unload();
         if (k.thor_scores) |*t| t.unload();
         if (k.attn_prof) |*p| p.deinit();
@@ -390,4 +397,8 @@ test "Flash Next expert caps: SM count follows the current context" {
     try std.testing.expectEqual(@as(c_int, 73), sms);
     try std.testing.expectEqual(@as(cuda.abi.Device, 7), caps_attribute_device.?);
     try std.testing.expectEqual(@as(usize, 0), caps_ordinal_zero_queries);
+}
+
+test {
+    _ = gdn_recover;
 }

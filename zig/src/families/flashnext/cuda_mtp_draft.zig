@@ -96,6 +96,7 @@ pub const Draft = struct {
     open: bool = false,
     /// Pending DeltaNet rows: a control word, then each layer's log of batch.late_rows rows; null: rollbacks replay.
     log: ?cuda.DeviceBuffer = null,
+    recover_ssm: bool = false,
     log_first: u32 = 0,
     pending: u32 = 0,
     keep: batch.Keep = .{},
@@ -130,12 +131,13 @@ pub const Draft = struct {
 
         pub fn of(h: Heads) Layout {
             const rows = mtp.bufferRows();
+            const rec = recover_ssm_on and late();
             const conv = sizes.convBytes(h);
-            const proj = h.projWidth() * 2;
+            const proj = (if (rec) h.convDim() else h.projWidth()) * 2;
             const proj_at = linear_n * conv;
             const tail_at = proj_at + linear_n * rows * proj;
             const nrow_at = tail_at + ple_tail_n * wide * 2;
-            return .{ .heads = h, .rows = rows, .conv = conv, .proj = proj, .proj_at = proj_at, .tail_at = tail_at, .nrow_at = nrow_at, .saved = nrow_at + rows * wide * 2, .state = sizes.stateBytes(h) };
+            return .{ .heads = h, .rows = rows, .conv = conv, .proj = proj, .proj_at = proj_at, .tail_at = tail_at, .nrow_at = nrow_at, .saved = nrow_at + rows * wide * 2, .state = if (rec) 0 else sizes.stateBytes(h) };
         }
     };
 
@@ -156,6 +158,9 @@ pub const Draft = struct {
 
     /// Drafting streams keep a partly kept window's DeltaNet rows pending (set at load; TF_FLASHNEXT_KEEP_LATE=0: off).
     pub var late_on: bool = false;
+    /// Thor bit-exact Rank-1 RecoverSSM (zero spare state, compact conv_dim saved proj; TF_THOR_GDN_RECOVER_SSM=0: off).
+    pub var recover_ssm_on: bool = false;
+    pub var recover_store_above: u32 = batch.late_store;
 
     pub fn late() bool {
         return late_on;
@@ -175,9 +180,10 @@ pub const Draft = struct {
         return log_ctl_bytes + linear_n * layer_log_bytes;
     }
 
-    /// A partly kept window's rows join the pending ones; past late_store the chain stored its state, so they restart.
+    /// A partly kept window's rows join the pending ones; past store_above the chain stored its state, so they restart.
     pub fn keptLate(d: *Draft, kept: usize) void {
-        if (d.pending > batch.late_store) {
+        const store_above = if (d.recover_ssm) recover_store_above else batch.late_store;
+        if (d.pending > store_above) {
             d.log_first = @intCast((d.log_first + d.pending) % batch.late_rows);
             d.pending = @intCast(kept);
         } else d.pending += @intCast(kept);
@@ -213,9 +219,15 @@ pub const Draft = struct {
         errdefer d.saved.free();
         if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes());
         errdefer if (d.log) |*b| b.free();
+        const rec = recover_ssm_on and d.log != null;
+        d.recover_ssm = rec;
         var made: usize = 0;
         errdefer for (d.spare[0..made]) |*b| b.free();
-        while (made < linear_n) : (made += 1) d.spare[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+        if (rec) {
+            for (&d.spare) |*b| b.* = .{ .d = driver, .ptr = 0, .len = 0, .borrowed = true };
+        } else {
+            while (made < linear_n) : (made += 1) d.spare[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+        }
         d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
         errdefer gpa.free(d.host);
         d.best_pin = cuda.HostBuffer.alloc(driver, max_rows * 16) catch null;
@@ -270,7 +282,9 @@ pub const Draft = struct {
         d.best = Carve.take(driver, &at, bestBytes(l.rows));
         d.saved = Carve.take(driver, &at, d.layout.saved);
         if (late()) d.log = Carve.take(driver, &at, logBytes());
-        for (&d.spare) |*b| b.* = Carve.take(driver, &at, d.layout.state);
+        const rec = recover_ssm_on and d.log != null;
+        d.recover_ssm = rec;
+        for (&d.spare) |*b| b.* = if (rec) .{ .d = driver, .ptr = 0, .len = 0, .borrowed = true } else Carve.take(driver, &at, d.layout.state);
         std.debug.assert(at - block.ptr == bytes_in);
         d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
         errdefer gpa.free(d.host);
@@ -331,7 +345,9 @@ pub const Draft = struct {
         d.best = Carve.take(driver, &at, bestBytes(l.rows));
         d.saved = Carve.take(driver, &at, d.layout.saved);
         if (late()) d.log = Carve.take(driver, &at, logBytes());
-        for (&d.spare) |*b| b.* = Carve.take(driver, &at, d.layout.state);
+        const rec = recover_ssm_on and d.log != null;
+        d.recover_ssm = rec;
+        for (&d.spare) |*b| b.* = if (rec) .{ .d = driver, .ptr = 0, .len = 0, .borrowed = true } else Carve.take(driver, &at, d.layout.state);
         std.debug.assert(at - base <= len);
         d.host = try gpa.alloc(u16, @max(l.rows * vocab, draft_n));
         d.best_pin = cuda.HostBuffer.alloc(driver, max_rows * 16) catch null;
@@ -339,19 +355,24 @@ pub const Draft = struct {
         return d;
     }
 
-    /// Each DeltaNet layer's window end state into its spare buffer.
+    /// Each DeltaNet layer's window end state into its spare buffer (0 under RecoverSSM: zero spare writes).
     fn aim(d: *Draft) void {
         var li: usize = 0;
         for (&d.keep.layers, 0..) |*lk, layer| {
             if (!wt.linearLayer(layer)) continue;
-            lk.state_out = d.spare[li].ptr;
+            lk.state_out = if (d.recover_ssm) 0 else d.spare[li].ptr;
             li += 1;
         }
     }
 
-    /// An open window kept whole: its end states become the sequence's (buffers swapped), no rows left pending.
+    /// An open window kept whole: under RecoverSSM advances the ring journal (no swap); else swaps spares in.
     pub fn settle(d: *Draft, seq: *prompt.Seq) void {
         if (!d.open) return;
+        if (d.recover_ssm) {
+            d.keptLate(d.rows);
+            d.open = false;
+            return;
+        }
         for (seq.state, &d.spare) |*a, *b| std.mem.swap(cuda.DeviceBuffer, a, b);
         d.aim();
         d.open = false;
@@ -458,4 +479,24 @@ test "the saved pieces follow one another at the model's heads, and the spares h
         try std.testing.expectEqual(saved[0], Draft.Layout.of(.full).saved);
         try std.testing.expectEqual(saved[1], Draft.Layout.of(.half).saved);
     }
+}
+
+test "RecoverSSM layout drops spare states and shrinks saved projections to convDim" {
+    const prev_late = Draft.late_on;
+    const prev_rec = Draft.recover_ssm_on;
+    defer {
+        Draft.late_on = prev_late;
+        Draft.recover_ssm_on = prev_rec;
+    }
+    Draft.late_on = true;
+    Draft.recover_ssm_on = false;
+    const legacy = Draft.Layout.of(.full);
+    const legacy_parts = Draft.partsBytes(32768, 256, .full);
+    Draft.recover_ssm_on = true;
+    const rec = Draft.Layout.of(.full);
+    const rec_parts = Draft.partsBytes(32768, 256, .full);
+    try std.testing.expectEqual(@as(usize, 0), rec.state);
+    try std.testing.expectEqual(Heads.full.convDim() * 2, rec.proj);
+    try std.testing.expect(rec.saved < legacy.saved);
+    try std.testing.expect(rec_parts + linear_n * legacy.state <= legacy_parts);
 }

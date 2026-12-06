@@ -21,22 +21,35 @@ pub fn run(g: anytype, ids: []const i64, out: []u16) !void {
             count += 1;
         }
     }
-    const Split = struct {
-        reader: @TypeOf(g),
-        ids: []const i64,
-        out: []u16,
-        heads: []const usize,
-        per: usize,
-        fn part(ctx: *const anyopaque, part_index: usize) anyerror!void {
-            const self: *const @This() = @ptrCast(@alignCast(ctx));
-            const lo = @min(self.heads.len, part_index * self.per);
-            const hi = @min(self.heads.len, lo + self.per);
-            for (self.heads[lo..hi]) |index| try self.reader.fill(self.ids, self.out, index, index + 1);
-        }
+    const G = switch (@typeInfo(@TypeOf(g))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(g),
     };
-    const parts = if (g.pool == null) 1 else @max(1, @min(pool.max_parts, count / 4));
-    const split: Split = .{ .reader = g, .ids = ids, .out = out, .heads = heads[0..count], .per = (count + parts - 1) / parts };
-    if (g.pool) |p| try p.run(parts, .{ .ctx = &split, .run = Split.part }) else try Split.part(&split, 0);
+    const direct_used = if (@hasField(G, "direct")) blk: {
+        if (g.direct) |direct| {
+            try direct.gather(g, ids, heads[0..count], out);
+            break :blk true;
+        }
+        break :blk false;
+    } else false;
+    if (!direct_used) {
+        const Split = struct {
+            reader: @TypeOf(g),
+            ids: []const i64,
+            out: []u16,
+            heads: []const usize,
+            per: usize,
+            fn part(ctx: *const anyopaque, part_index: usize) anyerror!void {
+                const self: *const @This() = @ptrCast(@alignCast(ctx));
+                const lo = @min(self.heads.len, part_index * self.per);
+                const hi = @min(self.heads.len, lo + self.per);
+                for (self.heads[lo..hi]) |index| try self.reader.fill(self.ids, self.out, index, index + 1);
+            }
+        };
+        const parts = if (g.pool == null) 1 else @max(1, @min(pool.max_parts, count / 4));
+        const split: Split = .{ .reader = g, .ids = ids, .out = out, .heads = heads[0..count], .per = (count + parts - 1) / parts };
+        if (g.pool) |p| try p.run(parts, .{ .ctx = &split, .run = Split.part }) else try Split.part(&split, 0);
+    }
     const width = g.hash.dh;
     var first: usize = 0;
     for (order, 0..) |index, i| {

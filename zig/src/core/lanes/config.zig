@@ -44,6 +44,7 @@ pub const Model = struct {
     window_costs_lone: bool = false, // window_costs price a lone stream only; shared forwards use shared_costs
     shared_drafts: u32 = 0, // allocate_shared_drafts: a shared round's most head drafts a stream (0: drafts)
     shared_mtp_cap: u32 = 0, // most head drafts a stream chains in a shared round; a lone one chains `drafts` (0: off)
+    shared_depth_ladder: [4]u32 = .{ 0, 0, 0, 0 }, // batch-scaled shared caps for [C1-2, C3-4, C5-8, C9+] (0: off)
     mtp_step_ms: f64 = 0.0, // one chained head step (timed at load)
     shared_step_ms: ?f64 = null, // a separate shared head step; null keeps mtp_step_ms
     draft_step_ms: f64 = 0.0, // a shared round's draft past a stream's first, as the backend's head runs it (0: priced free)
@@ -120,6 +121,7 @@ pub const Config = struct {
     draft_step_ms: f64 = 0, // Model.draft_step_ms
     shared_drafts: u32 = 0, // Model.shared_drafts
     shared_mtp_cap: u32 = 0, // Model.shared_mtp_cap
+    shared_depth_ladder: [4]u32 = .{ 0, 0, 0, 0 }, // Model.shared_depth_ladder
     lone_cost_tile: u32 = 0, // Model.lone_cost_tile
     context_copies: bool = false, // Model.context_copies, within the existing verification width
     enter_match: i64 = 8, // matching tokens a copy needs (rejects coincidental indentation)
@@ -212,7 +214,20 @@ pub const Config = struct {
             .draft_step_ms = m.draft_step_ms,
             .shared_drafts = m.shared_drafts,
             .shared_mtp_cap = m.shared_mtp_cap,
+            .shared_depth_ladder = m.shared_depth_ladder,
         };
+    }
+
+    /// Resolve the shared-round per-stream draft cap for `live` active streams (0: uncapped).
+    pub fn sharedCap(cap: u32, ladder: [4]u32, live: usize) u32 {
+        const rung: usize = if (live <= 2) 0 else if (live <= 4) 1 else if (live <= 8) 2 else 3;
+        const from_ladder = ladder[rung];
+        if (from_ladder > 0 and cap > 0) return @min(from_ladder, cap);
+        return if (from_ladder > 0) from_ladder else cap;
+    }
+
+    pub fn sharedCapFor(c: *const Config, live: usize) u32 {
+        return sharedCap(c.shared_mtp_cap, c.shared_depth_ladder, live);
     }
 
     pub fn deinit(c: *Config, gpa: Allocator) void {

@@ -8,6 +8,7 @@ const hc = @import("cuda_hc.zig");
 const ple_pool = @import("cuda_ple_pool.zig");
 const ple_reader = @import("cuda_ple_reader.zig");
 const ple_fp8 = @import("cuda_ple_fp8.zig");
+const ple_odirect = @import("ple_odirect.zig");
 
 const golden: u64 = 0x9E3779B97F4A7C15;
 const mix1: u64 = 0xBF58476D1CE4E5B9;
@@ -349,6 +350,7 @@ pub const Ngram = struct {
     tables8: [max_shards]ple_fp8.Table = undefined,
     readers: [max_shards]ple_reader.Reader = undefined,
     read_mode: ple_reader.Mode = .mmap,
+    direct: ?*ple_odirect.DirectAio = null,
     warm_ahead: bool = false,
     pool: ?*ple_pool.Pool = null, // the gather's parked workers (null: every row on the caller's thread)
     warmer: ?std.Thread = null, // warm's read-ahead thread until joined (waitWarm, deinit)
@@ -433,11 +435,13 @@ pub const Ngram = struct {
             }
         }
         g.pool = try ple_pool.Pool.create(gpa, io);
+        g.direct = ple_odirect.DirectAio.init(gpa, &g);
         return g;
     }
 
     pub fn deinit(g: *Ngram) void {
         g.waitWarm();
+        if (g.direct) |d| d.destroy();
         if (g.pool) |p| p.destroy();
         for (g.files.items) |*o| o.close(g.gpa);
         g.files.deinit(g.gpa);
@@ -586,14 +590,9 @@ test {
     _ = @import("cuda_ple_nvfp4_test.zig");
     _ = @import("cuda_ple_pool.zig");
     _ = @import("cuda_ple_pool_gather_test.zig");
-}
-
-test {
     _ = @import("cuda_ple_gather.zig");
-}
-
-test {
     _ = ple_reader;
     _ = ple_fp8;
+    _ = ple_odirect;
     _ = @import("cuda_ple_ahead.zig");
 }

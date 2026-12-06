@@ -16,10 +16,11 @@ fn cint(v: usize) c_int {
 pub fn lateRoll(o: anytype, seq: *prompt.Seq, d: *Draft, keep: usize) !void {
     var t: parts.RollJobs = .{};
     var n: usize = 0;
+    const proj_stride = if (d.recover_ssm) gdn.conv_dim else gdn.proj_width;
     for (o.e.layers[0..o.e.n_layers], 0..) |*lw, layer| {
         if (!lw.linear) continue;
         const lk = d.keep.layers[layer];
-        t.j[n] = .{ .win = seq.conv[n].ptr, .hist = lk.hist, .rows = lk.proj, .stride = @intCast(gdn.proj_width), .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim) };
+        t.j[n] = .{ .win = seq.conv[n].ptr, .hist = lk.hist, .rows = lk.proj, .stride = @intCast(proj_stride), .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim) };
         n += 1;
     }
     t.j[n] = .{ .win = seq.tail.ptr, .hist = d.saved.ptr + d.layout.tail_at, .rows = d.saved.ptr + d.layout.nrow_at, .stride = @intCast(wt.wide), .taps = @intCast(wt.ple_tail_n), .c = @intCast(wt.wide) };

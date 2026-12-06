@@ -41,6 +41,47 @@ fn greedyRowBudget() ?usize {
     return if (v >= 2) v else null;
 }
 
+/// Default Thor MTP batch-scaled depth ladder [C2, C3-4, C5-8, C9+]; C1 stays untouched at engine defaults (8/6).
+pub const default_thor_mtp_ladder: [4]usize = .{ 7, 3, 2, 1 };
+
+pub fn parseMtpLadder(raw: ?[]const u8) ?[4]usize {
+    const s = raw orelse return default_thor_mtp_ladder;
+    if (std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "false")) return null;
+    if (std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true")) return default_thor_mtp_ladder;
+    var out = default_thor_mtp_ladder;
+    var it = std.mem.splitScalar(u8, s, ',');
+    var i: usize = 0;
+    while (it.next()) |tok| : (i += 1) {
+        if (i >= 4) return default_thor_mtp_ladder;
+        const v = std.fmt.parseInt(usize, std.mem.trim(u8, tok, " \t"), 10) catch return default_thor_mtp_ladder;
+        if (v == 0 or v > mtp.max_chain) return default_thor_mtp_ladder;
+        out[i] = v;
+    }
+    return if (i == 4) out else default_thor_mtp_ladder;
+}
+
+/// Apply batch-scaled MTP cap for width >= 2 (C1 stays untouched); keeps C1..C16 <= 32 verify rows in one pass.
+pub fn ladderCap(width: usize, base: usize, ladder: ?[4]usize) usize {
+    if (width <= 1) return base;
+    const l = ladder orelse return base;
+    const rung: usize = if (width <= 2) 0 else if (width <= 4) 1 else if (width <= 8) 2 else 3;
+    return @min(base, l[rung]);
+}
+
+/// Per-stream MTP draft cap for a round of `width` streams (Thor defaults to batch-scaled ladder; TF_THOR_MTP_DEPTH_LADDER=0 disables).
+pub fn depthCap(self: anytype, width: usize, sm: ?mtp.Sampling) usize {
+    const rl = rule(self, width);
+    const base = mtp.depthFor(sm, self.depth, rl.greedy);
+    const SelfT = switch (@typeInfo(@TypeOf(self))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(self),
+    };
+    const is_thor = if (@hasField(SelfT, "engine")) self.engine.batch_k.thor != null else false;
+    if (!is_thor) return base;
+    const raw = if (std.c.getenv("TF_THOR_MTP_DEPTH_LADDER")) |v| std.mem.span(v) else null;
+    return ladderCap(width, base, parseMtpLadder(raw));
+}
+
 /// A chain's stop rule: a greedy stream's from the round, a sampled stream's always the engine's.
 pub fn stopFor(self: anytype, r: Rule, sm: ?mtp.Sampling) f64 {
     return if (mtp.isSampled(sm)) self.confidence else r.greedy_stop;
@@ -81,7 +122,7 @@ pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !
         }
         if (r.position != l.seq.fed + 1) return error.PositionMismatch;
         const room = l.seq.cap - l.seq.fed - 1;
-        counts[n] = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rl.greedy)), room);
+        counts[n] = @min(@min(r.depth, depthCap(self, requests.len, r.stream.sampling)), room);
         if (r.rows) |path| {
             nexts[n] = r.follow[0..path.len];
             rows[n] = d.streams.ptr;
