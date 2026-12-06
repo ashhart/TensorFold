@@ -171,7 +171,7 @@ pub fn pathOf(g: anytype) ?[]const u8 {
     return if (g.bits.mixed(g.layers)) null else "qwen3_5-2b/cuda/tp1/mlx-q4g64/text";
 }
 
-/// What else the states depend on: the cache format, target taps, int8 projections and rotary inputs.
+/// What else the states depend on: the cache format, target taps, int8 projections, rotary inputs and EXLR8 width.
 pub fn facts(t: *const Target) [4]u64 {
     var rope = std.hash.Wyhash.init(0x726f7065);
     switch (t.e.g.rope) {
@@ -181,6 +181,8 @@ pub fn facts(t: *const Target) [4]u64 {
             rope.update(std.mem.asBytes(&y.table)); // the actual kernel inputs, independent of a finite probe
         },
     }
+    // one EXLR8 folder serves each stored width; its weights live under dense/, outside the checkpoint hash
+    if (t.e.exlr8) |k| if (k.reader.plan.unselected != 0) rope.update(std.mem.asBytes(&k.reader.fingerprint));
     return .{ @backingInt(reuse.formatOf(t.e)), @intFromBool(t.e.n_taps > 0), @intFromBool(t.e.int8.on), rope.final() };
 }
 

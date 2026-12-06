@@ -48,6 +48,7 @@ pub const Options = struct {
     vision: ?api.VisionOpen = null, // --vision: open loads the image tower, and requests may hold images
     images: ?*images.Vision = null, // the loaded tower attach serves (and the host then owns)
     rope_yarn: ?f64 = null,
+    exlr8_variant: ?[]const u8 = null, // --variant: the EXLR8 manifest an EXLR8 folder serves
     glp: ?api.glp.Glp = null, // the control vector the model steers with (null: none)
     slide: bool = false, // --slide: Folded Memory Weights v3 live learning
     dir: []const u8 = "", // checkpoint directory for living-weights.safetensors
@@ -249,9 +250,14 @@ fn laterBytes(h: *const Host) u64 {
 
 pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocator, why: *[]const u8) !*Host {
     try @import("qwen27_prompt_floor.zig").environment(a, platform.environment.rawText("TF_PROMPT_ROWS"), why);
-    if (try q.exlr8_weights.Reader.probe(gpa, io, dir)) {
+    const exlr8 = try q.exlr8_weights.Reader.probe(gpa, io, dir);
+    if (o.exlr8_variant != null and !exlr8) {
+        why.* = "--variant picks a Kindling AI EXLR8 manifest, and this checkpoint has none: serve without it";
+        return error.QwenExlr8Variant;
+    }
+    if (exlr8) {
         if (o.myelin.on) {
-            why.* = "EXLR8 bit235: --myelin has no qualified EXLR8 projection slots";
+            why.* = "EXLR8: --myelin has no qualified EXLR8 projection slots";
             return error.QwenExlr8Myelin;
         }
         if (@import("qwen27_mtp_flags.zig").releaseDeviceRefusal(o.mtp_drafts, false, try q.decode_round.pagesOn(), true)) |r| {
@@ -265,7 +271,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
         why.* = try @import("qwen27_mtp_flags.zig").drafterRefusal(a, dir, d, err);
         return err;
     };
-    const model = q.model.Model.loadDeferredOpts(gpa, io, dir, reserve.loaded_rows, .{ .rope_yarn = o.rope_yarn }) catch |err| {
+    const model = q.model.Model.loadDeferredOpts(gpa, io, dir, reserve.loaded_rows, .{ .rope_yarn = o.rope_yarn, .exlr8_variant = o.exlr8_variant }) catch |err| {
         if (err == error.UnsupportedRopeScaling or err == error.RopeYarnFactor or err == error.RopeYarnConflict) {
             why.* = try std.fmt.allocPrint(a, "--rope-yarn / rope_parameters ({s}): YaRN requires valid factor and original_max_position_embeddings matching max_position_embeddings", .{@errorName(err)});
         }

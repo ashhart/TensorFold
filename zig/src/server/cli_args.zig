@@ -85,6 +85,7 @@ pub const Args = struct {
     record: ?[]const u8 = null, // drafter training rows written under this folder
     kv_cache: []const u8 = "bf16", // fp8: e4m3 attention caches with a scale a row, about twice the context
     prompt_precision: []const u8 = "bf16", // int8: prompt matmuls quantize their inputs to int8 a 64-input group
+    variant: ?[]const u8 = null, // an EXLR8 folder's manifest: k2, k3 or k4 (null: bit235 if present, else k4)
     slide_forget: bool = false,
     slide: bool = false, // Sliding Weights learns what /v1/slide/learn is told into the served weights, live
     slide_drift_gate: bool = false,

@@ -320,6 +320,7 @@ pub const Open = struct {
     precision: ?Precision = null,
     /// --embedding-residency: where supported CUDA families keep input embedding rows.
     embedding_residency: ?EmbeddingResidency = null,
+    exlr8_variant: ?[]const u8 = null, // --variant: an EXLR8 folder's manifest (k2, k3, k4); null: the release default
     /// --mtp-drafts and --mtp-confidence; null: the engine's defaults.
     mtp_drafts: ?u32 = null,
     mtp_confidence: ?f64 = null,

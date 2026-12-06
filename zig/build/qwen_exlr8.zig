@@ -40,6 +40,11 @@ pub fn hostTests(b: *std.Build, parent: *std.Build.Step) void {
     const admitted = b.addRunArtifact(b.addTest(.{ .root_module = admit, .filters = &.{"qwen27 EXLR8 admission"} }));
     admitted.setCwd(b.path("."));
     b.step("test-qwen27-exlr8-admission-host", "Admit the real manifest release without the old affine parser").dependOn(&admitted.step);
+    const ornith_admit = b.createModule(.{ .root_source_file = b.path("zig/qwen_exlr8_ornith_admission_host.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "core", .module = metal.engine }} });
+    ornith_admit.addOptions("qwen_exlr8_ornith_inputs", ornith);
+    const ornith_admitted = b.addRunArtifact(b.addTest(.{ .root_module = ornith_admit, .filters = &.{"Ornith EXLR8 admission"} }));
+    ornith_admitted.setCwd(b.path("."));
+    b.step("test-qwen-exlr8-ornith-admission-host", "Admit the Ornith-1.5-9B config through its own EXLR8 geometry").dependOn(&ornith_admitted.step);
     const metal_root = b.createModule(.{ .root_source_file = b.path("zig/qwen27_exlr8_bindings.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "core", .module = metal.engine }, .{ .name = "metal", .module = metal.metal } } });
     metal_root.addImport("tensorfold", metal.engine);
     metal_root.addImport("engine_api", metal.engine.import_table.get("engine_api").?);
