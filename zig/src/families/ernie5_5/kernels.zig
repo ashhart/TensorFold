@@ -62,7 +62,6 @@ pub const Kernels = struct {
         errdefer k.mx.unload();
         k.experts = try cuda.Module.load(d, cuda.kernels.experts);
         errdefer k.experts.unload();
-        errdefer k.experts.unload();
         k.router = try cuda.grouped.Router.resolve(k.experts);
         k.dsp = try dspark_cuda.Dspark.load(d);
         return k;
