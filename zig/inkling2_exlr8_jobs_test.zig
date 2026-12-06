@@ -33,11 +33,24 @@ test "Inkling 2 EXLR8 jobs header: the CUDA selection's host body writes what ex
         try t.expectEqualSlices(u32, want.suh[0..s], got.suh[0..s]);
         try t.expectEqualSlices(u32, want.sv[0..s], got.sv[0..s]);
     }
-    // an id the route never writes leaves its slot's jobs as they were (the Zig selection refuses it by name)
-    @memset(std.mem.sliceAsBytes(&got.gu), 0xAB);
-    const bad = [_]i32{ 128, -1, 0, 0, 0, 0, 0, 0 };
-    ink2_exlr8_jobs_host(ds.ptr, &bad, 128, &got.gu, &got.down, &got.members, &got.suh, &got.sv, 8);
-    try t.expectEqual(@as(u32, 0xABABABAB), got.gu[0].k);
-    try t.expectEqual(@as(u32, 0xABABABAB), got.gu[18].k);
-    try t.expectEqual(ds[0].gu[0].k, got.gu[2 * 18].k);
+    // Invalid IDs still launch downstream: their complete slots must be safe descriptor-0 copies.
+    for ([_]usize{ 1, 16 }) |rows| {
+        const s = rows * jobs.top;
+        var bad: [n]i32 = @splat(0);
+        for (bad[0..s], 0..) |*id, i| id.* = switch (i % 5) {
+            0 => -1,
+            1 => 128,
+            2 => std.math.minInt(i32),
+            3 => std.math.maxInt(i32),
+            else => 0,
+        };
+        const original = bad;
+        @memset(std.mem.asBytes(got), 0xAB);
+        @memset(std.mem.asBytes(want), 0xAB);
+        const zero: [n]i32 = @splat(0);
+        try jobs.select(ds, zero[0..s], want.gu[0 .. s * 18], want.down[0 .. s * 18], want.members[0 .. 2 * s], want.suh[0..s], want.sv[0..s]);
+        ink2_exlr8_jobs_host(ds.ptr, &bad, 128, &got.gu, &got.down, &got.members, &got.suh, &got.sv, @intCast(s));
+        try t.expectEqualSlices(u8, std.mem.asBytes(want), std.mem.asBytes(got));
+        try t.expectEqualSlices(i32, &original, &bad);
+    }
 }

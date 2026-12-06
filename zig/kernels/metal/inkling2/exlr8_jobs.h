@@ -11,9 +11,9 @@ INK2_EXLR8_FN void ink2_exlr8_select(INK2_EXLR8_CONST Ink2Exlr8Descriptor* descr
                                      INK2_EXLR8_WRITE unsigned* members, INK2_EXLR8_WRITE unsigned* suh,
                                      INK2_EXLR8_WRITE unsigned* sv, unsigned slot, unsigned slots) {
   if (slot >= slots) return;
-  const int expert = picks[slot];
-  // the route kernel writes ids below `experts`; any other id leaves its slot's jobs as they were
-  if (expert < 0 || (unsigned)expert >= experts) return;
+  const int pick = picks[slot];
+  // Every slot launches downstream; descriptor 0 is safe while the final combine skips the original invalid id.
+  const unsigned expert = pick < 0 || (unsigned)pick >= experts ? 0u : (unsigned)pick;
   members[slot] = ((slot / INK2_EXLR8_TOP) << 16) | slot;
   members[slots + slot] = (slot << 16) | slot;
   suh[slot] = descriptors[expert].suh;
