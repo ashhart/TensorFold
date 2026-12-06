@@ -215,7 +215,8 @@ pub fn checkPackedEmbed(ew: Tensor, es: Tensor, eb: Tensor, vocab: usize, hidden
     if (ew.rank != 2 or ew.shape[0] != vocab) return error.InvalidCheckpoint;
     // Payload must cover exactly the declared element count: refuses a
     // truncated or padded tensor whose byte length is a plausible multiple.
-    const w_span = std.math.mul(usize, ew.elemCount(), 4) catch return error.InvalidCheckpoint;
+    const words = try checkedElemCount(ew.shape[0..ew.rank]);
+    const w_span = std.math.mul(usize, words, 4) catch return error.InvalidCheckpoint;
     if (ew.bytes.len != w_span) return error.InvalidCheckpoint;
     const row_bits = std.math.mul(usize, ew.shape[1], 32) catch return error.InvalidCheckpoint;
     if (row_bits % hidden != 0) return error.InvalidCheckpoint;
@@ -232,14 +233,44 @@ pub fn checkPackedEmbed(ew: Tensor, es: Tensor, eb: Tensor, vocab: usize, hidden
     const gs: u16 = @intCast(hidden / groups);
     // Scales and biases each cover one element per (vocab row, hidden group).
     const need = std.math.mul(usize, vocab, groups) catch return error.InvalidCheckpoint;
-    if (es.elemCount() < need or eb.elemCount() < need) return error.InvalidCheckpoint;
-    if (es.bytes.len != es.elemCount() * sbElemBytes(es.dtype)) return error.InvalidCheckpoint;
-    if (eb.bytes.len != eb.elemCount() * sbElemBytes(eb.dtype)) return error.InvalidCheckpoint;
+    const scales = try checkedElemCount(es.shape[0..es.rank]);
+    const biases = try checkedElemCount(eb.shape[0..eb.rank]);
+    if (scales < need or biases < need) return error.InvalidCheckpoint;
+    const s_span = std.math.mul(usize, scales, sbElemBytes(es.dtype)) catch return error.InvalidCheckpoint;
+    const b_span = std.math.mul(usize, biases, sbElemBytes(eb.dtype)) catch return error.InvalidCheckpoint;
+    if (es.bytes.len != s_span) return error.InvalidCheckpoint;
+    if (eb.bytes.len != b_span) return error.InvalidCheckpoint;
     return .{ .bits = @intCast(bits_raw), .group_size = gs };
+}
+
+fn checkedElemCount(shape: []const usize) Error!usize {
+    var count: usize = 1;
+    for (shape) |dim| count = std.math.mul(usize, count, dim) catch return error.InvalidCheckpoint;
+    return count;
 }
 
 fn sbElemBytes(dt: DType) usize {
     return if (dt == .f32) 4 else 2;
+}
+
+test "checkPackedEmbed refuses overflowing code element count" {
+    const max = std.math.maxInt(usize);
+    const weight = Tensor{ .bytes = &.{}, .dtype = .u32, .shape = .{ max, 2, 0, 0, 0, 0 }, .rank = 2 };
+    const scales = Tensor{ .bytes = &.{}, .dtype = .bf16, .shape = .{ max, 1, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.InvalidCheckpoint, checkPackedEmbed(weight, scales, scales, max, 64));
+}
+
+test "checkPackedEmbed refuses overflowing scale element count" {
+    const weight = Tensor{ .bytes = &@as([64]u8, @splat(0)), .dtype = .u32, .shape = .{ 2, 8, 0, 0, 0, 0 }, .rank = 2 };
+    const scales = Tensor{ .bytes = &.{}, .dtype = .bf16, .shape = .{ std.math.maxInt(usize), 2, 1, 0, 0, 0 }, .rank = 3 };
+    try std.testing.expectError(error.InvalidCheckpoint, checkPackedEmbed(weight, scales, scales, 2, 64));
+}
+
+test "checkPackedEmbed refuses overflowing scale byte count" {
+    const weight = Tensor{ .bytes = &@as([64]u8, @splat(0)), .dtype = .u32, .shape = .{ 2, 8, 0, 0, 0, 0 }, .rank = 2 };
+    const rows = std.math.maxInt(usize) / 2 + 1;
+    const scales = Tensor{ .bytes = &.{}, .dtype = .bf16, .shape = .{ rows, 1, 0, 0, 0, 0 }, .rank = 2 };
+    try std.testing.expectError(error.InvalidCheckpoint, checkPackedEmbed(weight, scales, scales, 2, 64));
 }
 
 test "checkPackedEmbed accepts published packed embeddings" {
