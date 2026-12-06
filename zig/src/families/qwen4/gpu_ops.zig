@@ -44,11 +44,29 @@ pub fn Ops(comptime G: type) type {
         fn take(o: *Self, rows: usize, width: usize) !Tensor {
             return o.scratch.take(rows, width, .bf16);
         }
+        /// Past `G.projection_rows` rows, row slices: each row has its own kernel blocks (grid y), so slices are exact.
         pub fn project(o: *Self, matrix: Model.Matrix, x: Tensor) !Tensor {
-            if (x.width != matrix.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
+            if (x.rows == 0 or x.width != matrix.params.k or x.kind != .bf16) return o.refuse(matrix, x);
             const y = try o.take(x.rows, @intCast(matrix.params.n));
-            try o.gpu.project(matrix, x, y);
+            const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
+            if (x.rows <= most) {
+                try o.gpu.project(matrix, x, y);
+                return y;
+            }
+            var from: usize = 0;
+            while (from < x.rows) : (from += most) {
+                const rows = @min(most, x.rows - from);
+                try o.gpu.project(matrix, try x.subRows(from, rows), try y.subRows(from, rows));
+            }
             return y;
+        }
+        /// A shape no projection takes, named in the problem and the log instead of a bare kernel error.
+        fn refuse(o: *Self, matrix: Model.Matrix, x: Tensor) error{Qwen4ProjectionShape} {
+            var w: std.Io.Writer = .fixed(&o.problem.bytes);
+            w.print("projection of {d} rows x {d} ({s}) into weight {d}x{d}", .{ x.rows, x.width, @tagName(x.kind), matrix.params.n, matrix.params.k }) catch {};
+            o.problem.len = w.end;
+            std.log.warn("Qwen4: refused a {s}", .{o.problem.name()});
+            return error.Qwen4ProjectionShape;
         }
         pub fn embed(o: *Self, tokens: []const u32, hidden: usize, streams: usize) !Tensor {
             try o.at(.embed);

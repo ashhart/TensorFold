@@ -16,7 +16,7 @@ pub fn Engine(comptime G: type) type {
         pub const Gpu = G;
         pub const Segment = Batch.Segment;
         pub const Tensor = Scratch.Tensor;
-        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false };
+        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, rows_end: usize = 0 };
         const Stage = enum { empty, text, config, reader, weights, model, gpu, scratch, slots };
         a: std.mem.Allocator,
         backend: *B,
@@ -33,6 +33,8 @@ pub fn Engine(comptime G: type) type {
         plan: admission.Plan = undefined,
         slots: []Slot = undefined,
         created: usize = 0,
+        features: bool = false,
+        absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
         failed: std.atomic.Value(bool) = .init(false),
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
@@ -108,6 +110,7 @@ pub fn Engine(comptime G: type) type {
         fn drop(e: *Self) void {
             if (e.stage == .slots) {
                 for (e.slots[0..e.created]) |*slot| {
+                    if (slot.rows) |r| e.backend.release(r);
                     e.backend.release(slot.last);
                     slot.state.deinitDrained();
                 }
@@ -138,6 +141,7 @@ pub fn Engine(comptime G: type) type {
             for (e.slots) |*slot| if (!slot.leased) {
                 slot.leased = true;
                 slot.has_logits = false;
+                slot.rows_end = 0;
                 slot.state.reset() catch |err| {
                     e.fail();
                     return err;
@@ -187,6 +191,7 @@ pub fn Engine(comptime G: type) type {
             try batch.begin();
             var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .profile = profile };
             const logits = try graph.forward(&ops, geometry, &batch, tokens);
+            if (e.features) try e.keepRows(items, ops.hidden orelse return error.Qwen4ResidualMissing);
             try ops.at(.draw);
             off = 0;
             for (items) |item| {
@@ -205,6 +210,40 @@ pub fn Engine(comptime G: type) type {
             if (comptime !@hasDecl(G, "profileCut")) return null;
             if (rows != 1) return null;
             return if (e.gpu.profile) |*q| q else null;
+        }
+        /// Final hyper-connection rows (the residual before the readout) of a stream's last `featureRows()` positions.
+        pub fn featureRows(e: *const Self) usize {
+            return @max(2 * e.o.window, e.absorb_rows + e.o.window);
+        }
+        /// A drafter reads final rows from here on; each forward then copies its rows in, reading the residual only.
+        pub fn keepFeatures(e: *Self) !void {
+            if (e.features) return;
+            const bytes = try std.math.mul(usize, e.featureRows(), e.c.wide() * 2);
+            for (e.slots) |*slot| if (slot.rows == null) {
+                slot.rows = try e.backend.allocate(bytes);
+            };
+            e.features = true;
+        }
+        fn keepRows(e: *Self, items: []const Segment, h: Tensor) !void {
+            const width = e.c.wide() * 2;
+            const ring = e.featureRows();
+            var off: usize = 0;
+            for (items) |item| {
+                const slot = try e.own(item.state);
+                const base = item.state.base_pos;
+                const n = item.tokens.len;
+                // At most two contiguous pieces: up to the ring's end, then from its start.
+                const first = @min(n, ring - base % ring);
+                try e.backend.copy(slot.rows.?, (base % ring) * width, h.buffer, h.offset + off * width, first * width);
+                if (n > first) try e.backend.copy(slot.rows.?, 0, h.buffer, h.offset + (off + first) * width, (n - first) * width);
+                slot.rows_end = base + n;
+                off += item.tokens.len;
+            }
+        }
+        /// Ring row of position `pos`, if the last forwards still hold it (the drafter copies rows out in order).
+        pub fn featureRow(e: *const Self, slot: *const Slot, pos: usize) !usize {
+            if (!e.features or pos >= slot.rows_end or slot.rows_end - pos > e.featureRows()) return error.Qwen4FeatureRows;
+            return pos % e.featureRows();
         }
         pub fn keep(e: *Self, slot: *Slot, count: usize) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;

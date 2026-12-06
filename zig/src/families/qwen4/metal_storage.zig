@@ -63,6 +63,12 @@ pub fn Backend(comptime metal: type) type {
             defer self.release(staging);
             try commands.copy(to, offset, staging, 0, bytes.len);
         }
+        /// Waits for every queued command, then copies device bytes to the host (shared storage).
+        pub fn read(self: *Self, from: Buffer, offset: usize, out: []u8) !void {
+            try self.span(from, offset, out.len);
+            try self.drain();
+            @memcpy(out, from.contents()[offset..][0..out.len]);
+        }
         pub fn release(_: *Self, buffer: Buffer) void {
             buffer.deinit();
         }

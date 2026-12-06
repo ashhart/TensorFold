@@ -79,6 +79,11 @@ test {
     _ = @import("batch_state_test.zig");
     _ = @import("engine_test.zig");
     _ = @import("profile_test.zig");
+    _ = @import("mtp_config.zig");
+    _ = @import("mtp_weights_test.zig");
+    _ = @import("drafted_lanes_test.zig");
+    _ = @import("mtp_host.zig");
+    _ = @import("mtp_drafter_test.zig");
     _ = @import("numeric_engine_test.zig");
     _ = @import("numeric_lanes_test.zig");
     _ = @import("device_gate_test.zig");

@@ -36,6 +36,9 @@ pub const B = struct {
     pub fn copy(_: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
+    pub fn read(_: *B, from: Buffer, off: usize, out: []u8) !void {
+        @memcpy(out, from[off..][0..out.len]);
+    }
     pub fn write(b: *B, to: Buffer, off: usize, bytes: []const u8) !void {
         b.writes += 1;
         @memcpy(to[off..][0..bytes.len], bytes);
@@ -49,8 +52,11 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
     return struct {
         pub const Storage = B;
         pub const kind = backend;
+        pub const projection_rows = @import("core").weight_only.max_rows;
         b: *B,
         project_rows: usize = 0,
+        projects: usize = 0,
+        fail_rows: usize = 0, // the first projection of at least this many rows fails (0: none)
         begins: usize = 0,
         submits: usize = 0,
         ops: usize = 0,
@@ -74,6 +80,20 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
             return 0.5;
         }
         pub fn deinitDrained(_: *@This()) void {}
+        // Routed fixtures: packed experts read nothing and add nothing; only the shared graph around them runs.
+        pub fn usesTfp6(_: std.mem.Allocator, _: std.Io, _: []const u8) bool {
+            return true;
+        }
+        pub fn tfp6Bytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: *const cfg.Config, _: usize, _: *cfg.Problem) !usize {
+            return 0;
+        }
+        pub fn loadTfp6(_: *@This(), _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: *cfg.Problem) !void {}
+        pub fn sharedExpertForward(_: *@This(), _: usize, _: Tensor, _: Tensor, out: Tensor) !void {
+            try zero(out);
+        }
+        pub fn expertsForward(_: *@This(), _: usize, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, y: Tensor) !void {
+            try zero(y);
+        }
         pub fn begin(g: *@This()) !void {
             g.begins += 1;
         }
@@ -87,6 +107,15 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
         pub fn project(g: *@This(), w: Model.Matrix, x: Tensor, y: Tensor) !void {
             try t.expectEqual(@as(usize, @intCast(w.params.k)), x.width);
             try t.expectEqual(x.rows, y.rows);
+            if (x.rows < 1 or x.rows > projection_rows) { // the kernel's own check
+                std.debug.print("WeightOnlyShape: {d} rows x {d} into {d}\n", .{ x.rows, x.width, w.params.n });
+                return error.WeightOnlyShape;
+            }
+            g.projects += 1;
+            if (g.fail_rows != 0 and x.rows >= g.fail_rows) {
+                g.fail_rows = 0;
+                return error.PlantedProjection;
+            }
             g.project_rows = @max(g.project_rows, x.rows);
             g.op(1);
             try zero(y);
