@@ -124,3 +124,23 @@ test "preempt: a readmission whose restore allocation fails drops the swap once 
     }
     try t.expectEqual(@as(usize, 2), fail_at); // the history, then the restore order
 }
+
+test "preempt: detach refuses a preempted stream and keeps its answer for a stream paused by anything else" {
+    const r = try pf.Rig.create(gpa, 0, 4, 64);
+    defer r.destroy();
+    var a = try Stream.init(gpa, spec("a", &p4));
+    defer a.deinit(gpa);
+    var b = try Stream.init(gpa, spec("b", &p8));
+    defer b.deinit(gpa);
+    try r.e.addStream(&a);
+    try r.e.addStream(&b);
+    try r.e.step();
+    try t.expect(try preempt.evict(&r.e, &a));
+    try t.expect(!r.e.detach(&a));
+    b.paused = true; // a backend or reader pause: main detaches it
+    try t.expect(r.e.detach(&b));
+    b.paused = false;
+    try r.e.adopt(&b);
+    try finish(r);
+    try t.expect(a.finished and b.finished and r.target.live_swaps == 0);
+}
