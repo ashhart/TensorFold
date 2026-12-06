@@ -8,9 +8,9 @@ pub fn adopt(e: *Engine, s: *Stream) !void {
     try e.live.append(e.gpa, s);
 }
 
-/// Give a live stream to another driver between rounds, its round state dropped (adopt takes it back).
+/// Give a live stream to another driver between rounds, its round state dropped (adopt takes it back); not preempted.
 pub fn detach(e: *Engine, s: *Stream) bool {
-    if (s.inflight != null or s.finished or s.paused) return false;
+    if (s.inflight != null or s.finished or (s.paused and e.preempt.holds(s))) return false;
     for (e.live.items, 0..) |x, i| {
         if (x != s) continue;
         _ = e.live.orderedRemove(i);
