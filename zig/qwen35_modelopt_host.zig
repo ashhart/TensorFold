@@ -377,6 +377,23 @@ test "ModelOpt partials: real reservations cover every 27B projection below the 
     }
 }
 
+test "EXLR8 preflight: the published 27B release counts its dense text files; it has no top-level shards" {
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const release = @import("qwen27_exlr8_release_layout.zig");
+    try release.write(tmp.dir, io);
+    // a config without quantization keys reads as BF16, as the release's must for the shifted norms it needs
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = @embedFile("src/families/qwen3_5/fixtures/lighton-ocr-4b.json") });
+    const dir = try pathOf(tmp);
+    defer t.allocator.free(dir);
+    const geo = try geometry.Geometry.read(t.allocator, io, dir);
+    try t.expect(geo.bf16 and geo.exlr8);
+    // the layer files and the vocabulary; the MTP head and the tower count apart
+    const text: u64 = release.layers * release.layer_bytes + release.vocab_bytes;
+    try t.expectEqual(@as(?u64, text), try @import("src/families/qwen3_5/cuda_bf16_bytes.zig").textWeightBytes(t.allocator, io, dir));
+}
+
 test {
     _ = @import("src/families/qwen3_5/cuda_bf16_admission_test.zig");
     _ = @import("src/families/qwen3_5/cuda_bf16_bytes.zig");

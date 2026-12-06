@@ -119,27 +119,35 @@ pub const Model = struct {
         var problem: cfg.Problem = .{};
         var served = opts; // main's opt-in tied head, as parseServed reads it
         served.allow_tied = try platform.environment.read(bool, @import("tied_head.zig").flag, false);
-        const c = cfg.parseWithOptionsWhy(a, text, generation, served, &problem) catch |e| {
+        var c = cfg.parseWithOptionsWhy(a, text, generation, served, &problem) catch |e| {
             if (problem.len != 0) std.log.err("{s}: {s}", .{ path, problem.text() });
             return e;
         };
+        var ex_why: @import("qwen_exlr8").plan.Problem = .{};
+        const ex = @import("exlr8_weights.zig").Reader.open(a, io, dir, "bit235", &ex_why) catch |err| {
+            std.log.err("{s}", .{ex_why.text()});
+            return err;
+        };
+        defer if (ex) |r| r.deinit(io);
+        if (ex != null) try @import("exlr8_weights.zig").admit(c, ranks);
         if (c.tied_head and ranks != 1) return error.TiedHeadNeedsOneRank;
+        if (ex != null) c.shift_norms = true;
         var local = c;
         const shard = if (ranks == 1) cfg.Shard{ .rank = 0, .ranks = 1, .global = c, .local = local } else try cfg.split(&local, rank, ranks, mode);
         try supported(shard.global);
-        var ws = try widths.Widths.resolveModel(a, text, shard.local);
+        var ws = if (ex != null) try @import("exlr8_weights.zig").scaffold(a, shard.local) else try widths.Widths.resolveModel(a, text, shard.local);
         defer ws.deinit();
         const m = try idle_release.createModel(Model, a);
         errdefer a.destroy(m);
         m.allocator = a;
         m.shard = shard;
         m.config = shard.local;
-        m.widths_tag = ws.tag();
+        m.widths_tag = if (ex) |r| r.fingerprint else ws.tag();
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         if (!qualifiedGeneration(m.device.generation())) return error.QwenMetalQualificationRequired;
         var why: widths.Why = .{};
-        widths.admit(&ws, shard.local, .{ .tensor_units = m.device.tensorUnits() }, &why) catch |err| {
+        if (ex == null) widths.admit(&ws, shard.local, .{ .tensor_units = m.device.tensorUnits() }, &why) catch |err| {
             std.log.err("qwen27: {s} (layer {?d}) is {d}-bit group {d}; this chip's projection kernels do not run it ({s})", .{ why.module, why.layer, why.width.bits, why.width.group, @errorName(why.reason) });
             return err;
         };
@@ -155,7 +163,7 @@ pub const Model = struct {
         m.checkpoint = core.checkpoint_metal.Checkpoint.init(a);
         errdefer m.checkpoint.deinit();
         const headers = timing.span(.checkpoint_headers);
-        const files = try core.checkpoint_host.shardFiles(a, io, dir);
+        const files = try @import("exlr8_weights.zig").shardFiles(a, io, dir, ex != null);
         defer core.checkpoint_host.freeShardFiles(a, files);
         const sn_prefixes = [_][]const u8{ "model.language_model.", "language_model.", "model.layers.", "model.embed_tokens.", "model.norm.", "lm_head." };
         // projections stay in the files until load repacks them: the weights live once, in their lane layouts
@@ -169,7 +177,7 @@ pub const Model = struct {
         }
         headers.end();
         const packing = timing.span(.read_pack);
-        m.weights = try wts.load(a, m.device, &m.checkpoint, &m.shard, &ws);
+        m.weights = if (ex) |reader| try @import("exlr8_weights.zig").load(a, m.device, reader) else try wts.load(a, m.device, &m.checkpoint, &m.shard, &ws);
         errdefer m.weights.deinit();
         const quiet = try platform.environment.read(u32, "TF_Q27_IDLE_RELEASE", 0);
         if (quiet != 0) {
@@ -182,6 +190,7 @@ pub const Model = struct {
         const pipelines = timing.span(.weight_pipelines);
         m.kernels = .{ .allocator = a, .device = m.device, .raw_tiles = !m.device.tensorUnits(), .long_prompt = quant.longPrompt(std.mem.span(m.device.name()), m.device.tensorUnits()), .sn = if (shard.local.looped) core.sensenova_loop.linear_gpu.LinearGpu.init(a, m.device) else null, .sn_xs128_mode = shard.local.looped and ws.head.kind == .awq };
         errdefer m.kernels.deinit();
+        if (ex != null) m.kernels.exlr8 = try @import("exlr8_gpu.zig").Runtime.init(a, m.device);
         if (m.kernels.sn) |*sn| try sn.reserve(@import("gpu_frame.zig").max_rows, ws.head.kind == .awq);
         m.glue = try glue.Kernels.init(m.device);
         errdefer m.glue.deinit();
