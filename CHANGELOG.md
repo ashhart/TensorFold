@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: measure window, shared, and draft-step lane prices at load (part of #3621) (#5990). Thanks to @devopsfortunato.
+
 - Qwen4-35B-A3B: drafts with the checkpoint's own MTP head by default (`--mtp-drafts N`, 0 turns it off); drafted replies equal plain ones (#6409).
 
 - serve and info: accept `REPO@REVISION` (a full commit SHA pins only its own snapshot) and serve a snapshot-only cache without refs/main. Thanks @joshuaswarren (#6614, #6390).
