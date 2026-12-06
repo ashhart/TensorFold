@@ -11,6 +11,8 @@ fn Blob(comptime import_name: []const u8) type {
 
 /// False in host-only builds (no nvcc, no prebuilt fatbins); every image is then empty.
 pub const available = options.with_kernels;
+/// Whether Flash Next's lane backend serves the qwen4_moe shape set (-Dflashnext-qwen4-moe).
+pub const flashnext_qwen4_moe = options.flashnext_qwen4_moe;
 /// The one SM (10 * major + minor) every image is built for (-Dgpu), or null for a build that holds several.
 pub const built_sm: ?u32 = options.built_sm;
 /// The embedded images' declared SASS capabilities; empty means unknown for a custom prebuilt bundle.
@@ -38,7 +40,9 @@ pub const qwen4_gdn: []const u8 = if (available) &Blob("fatbin_qwen4_gdn").bytes
 pub const qwen4_projection: []const u8 = if (available) &Blob("fatbin_qwen4_projection").bytes else &.{};
 pub const gdn: []const u8 = if (available) &Blob("fatbin_gdn").bytes else &.{};
 pub const flashnext_gdn: []const u8 = if (available) &Blob("fatbin_flashnext_gdn").bytes else &.{};
+pub const flashnext_gdn_qwen4: []const u8 = if (available) &Blob("fatbin_flashnext_gdn_qwen4").bytes else &.{};
 pub const flashnext_batch: []const u8 = if (available) &Blob("fatbin_flashnext_batch").bytes else &.{};
+pub const flashnext_batch_qwen4: []const u8 = if (available) &Blob("fatbin_flashnext_batch_qwen4").bytes else &.{};
 pub const flashnext_mtp: []const u8 = if (available) &Blob("fatbin_flashnext_mtp").bytes else &.{};
 pub const probe: []const u8 = if (available) &Blob("fatbin_probe").bytes else &.{};
 pub const qmm_group: []const u8 = if (available) &Blob("fatbin_qmm_group").bytes else &.{};
@@ -187,6 +191,7 @@ pub const l2pf: []const u8 = if (available) &Blob("fatbin_l2pf").bytes else &.{}
 pub const l2pace: []const u8 = if (available) &Blob("fatbin_l2pace").bytes else &.{};
 pub const route_rows: []const u8 = if (available) &Blob("fatbin_route_rows").bytes else &.{};
 pub const flashnext_hc: []const u8 = if (available) &Blob("fatbin_flashnext_hc").bytes else &.{};
+pub const flashnext_hc_qwen4: []const u8 = if (available) &Blob("fatbin_flashnext_hc_qwen4").bytes else &.{};
 pub const flashnext_attn: []const u8 = if (available) &Blob("fatbin_flashnext_attn").bytes else &.{};
 pub const hy4_hc: []const u8 = if (available) &Blob("fatbin_hy4_hc").bytes else &.{};
 pub const hy4_ihc_fused: []const u8 = if (available) &Blob("fatbin_hy4_ihc_fused").bytes else &.{};
