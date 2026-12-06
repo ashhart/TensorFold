@@ -43,7 +43,6 @@ archives), so every host sees the same three release servers. It configures a se
 | `TF_VULKAN_BF16_ADD_FIX` | test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |
-| `TF_GLM_ROCE_FUSE` | release, tool, test | other |
 | `release` | A `tensorfold-native` server the `dist` archives ship: macOS arm64 and both Linux CUDA builds. |
 | `tool` | Another executable: the `tf-*` developer programs and runners, and any server no archive ships. |
 | `test` | Only test builds: test steps, the test runner's environment, or a function only a test build option calls (`forgetFail`, behind `-Dslide-test-hooks`). |
@@ -735,6 +734,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_PROMPT_TAIL` | release, tool, test | other |
 | `TF_GLM_RANK` | release, tool, test | other |
 | `TF_GLM_REQUEST_STARTS` | release, tool, test | other |
+| `TF_GLM_ROCE_FUSE` | release, tool, test | other |
 | `TF_GLM_ROCE_MULTI` | release, tool, test | other |
 | `TF_GLM_SHARED` | release, tool, test | other |
 | `TF_GLM_SHARED_EXPERT` | release, tool, test | other |
