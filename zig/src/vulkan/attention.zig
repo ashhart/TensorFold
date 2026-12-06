@@ -33,7 +33,7 @@ pub const shared_stream_keys: u64 = 7168;
 const sdpa_shared_bytes: u64 = 30720;
 /// Longest prefill chunk the tiled path takes (forward.zig max_prefill_rows) and the scratch its scores need.
 const tile_max_rows: u32 = 64;
-const score_scratch_words: u64 = query_heads * tile_max_rows * max_visible_keys;
+const score_scratch_words: u64 = query_heads * tile_max_rows * (max_visible_keys + 4);
 
 // The compiled shader images Attention runs; every field is a real SPIR-V image of the named variant.
 pub const Shaders = struct {
@@ -263,7 +263,7 @@ pub const Attention = struct {
             .dims = plan.rows,
             .shape = .{ @intCast(head_dim), try ops_mod.cast32(capacity * head_dim), @intCast(head_dim), 1 },
             .in_strides = .{ 1, try ops_mod.cast32(capacity * head_dim), @intCast(head_dim), 1 },
-            .out_strides = .{ @intCast(query_heads * head_dim), @intCast(max_visible_keys), 0, 0 }, // [1] = score row stride
+            .out_strides = .{ @intCast(query_heads * head_dim), @intCast(max_visible_keys + 4), 0, 0 }, // [1] = score row stride + denom slot
         };
         const scores = try View.init(&a.score_scratch, .f32, 0, score_scratch_words);
         const f32q = queries.kind == .f32;
@@ -427,7 +427,7 @@ test "attendPlan keeps the causal prefix and refuses long or torn contexts" {
     try testing.expectEqual(@as(u32, 103), plan.total_keys);
     try testing.expectEqual(@as(u32, 3), plan.rows);
     try testing.expectError(error.OutOfRange, attendPlan(126, 3, 128, 3 * 2048, 3 * 2048, 2 * 128 * 256, 2 * 128 * 256, 0));
-    try testing.expectError(error.ContextTooLong, attendPlan(max_visible_keys, 1, max_visible_keys + 1, 2048, 2048, 2 * (max_visible_keys + 1) * 256, 2 * (max_visible_keys + 1) * 256, 0));
+    try testing.expectError(error.ContextTooLong, attendPlan(max_visible_keys, 1, max_visible_keys + 1, 2048, 2048, 2 * (max_visible_keys + 4) * 256, 2 * (max_visible_keys + 4) * 256, 0));
     try testing.expectError(error.Invalid, attendPlan(0, 3, 128, 2 * 2048, 3 * 2048, 2 * 128 * 256, 2 * 128 * 256, 0));
     try testing.expectError(error.Invalid, attendPlan(0, 3, 128, 3 * 2048, 3 * 2048, 2 * 127 * 256, 2 * 128 * 256, 0));
     try testing.expectError(error.TooLarge, attendPlan(0, 1, 1 << 25, 2048, 2048, 2 * (1 << 25) * 256, 2 * (1 << 25) * 256, 0));

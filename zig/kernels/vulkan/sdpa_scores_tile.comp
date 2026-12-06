@@ -53,7 +53,7 @@ const uint QT = 16u;
 const uint KT = 16u;
 const uint DC = 64u;
 const uint DCP = DC + 1u;
-// Score row stride in words is out_strides[1], set by Attention from max_visible_keys.
+// Score row stride in words is out_strides[1], set by Attention from max_visible_keys + 4.
 
 shared float s_q[QT * DC];
 shared float s_k[KT * DCP];

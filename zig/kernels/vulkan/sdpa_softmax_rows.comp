@@ -34,7 +34,8 @@ layout(push_constant) uniform Params {
   uint out_strides[4];
 } params;
 
-// Score row stride in words is out_strides[1], set by Attention from max_visible_keys.
+// Score row stride in words is out_strides[1], set by Attention from max_visible_keys + 4: a slot at
+// key_end holds the row's denominator so sdpa_pv_tile divides the raw-weight sum like sdpa_decode_native.
 
 shared float s_tree[256];
 
@@ -76,10 +77,13 @@ void main() {
     }
     barrier();
   }
-  float normalizer = 1.0 / s_tree[0];
+  float denom = s_tree[0];
+  if (thread == 0u) {
+    score_data.values[base + key_end] = denom;
+  }
   barrier();
 
   for (uint index = thread; index < key_end; index += 256u) {
-    score_data.values[base + index] = exp(score_data.values[base + index] - row_max) * normalizer;
+    score_data.values[base + index] = exp(score_data.values[base + index] - row_max);
   }
 }

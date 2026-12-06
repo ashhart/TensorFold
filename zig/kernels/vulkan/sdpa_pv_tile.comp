@@ -1,7 +1,7 @@
 // Prefill attention output for one kv head, tiled: a workgroup sums 16 queries (4 query heads x 4 rows) over 16 value
 // dimensions, so every V tile is read once for 16 queries instead of once per (head, row) workgroup.
-// Per-output order is sdpa_decode_native.comp's: ascending key, probability * widened bf16 V, one RNE store.
-// A key past a row's causal bound has probability 0 and adds an exact zero.
+// Per-output order is sdpa_decode_native.comp's: ascending key, raw softmax weight * widened bf16 V, then acc/denom.
+// The accumulation skips keys past a row's causal bound: a zeroed probability times a non-finite future V is NaN.
 // The last pass of the three-kernel prefill SDPA: sdpa_scores_tile, sdpa_softmax_rows, sdpa_pv_tile.
 
 #version 460
@@ -52,7 +52,7 @@ layout(push_constant) uniform Params {
 const uint QT = 16u;
 const uint DT = 16u;
 const uint KC = 64u;
-// Score row stride in words is out_strides[1], set by Attention from max_visible_keys.
+// Score row stride in words is out_strides[1], set by Attention from max_visible_keys + 4; slot bound holds denom.
 
 shared float s_p[QT * KC];
 shared float s_v[KC * DT];
@@ -85,6 +85,8 @@ void main() {
   uint d0 = gl_WorkGroupID.x * DT;
   uint first_key = params.matrix_k - rows;
   uint block_end = first_key + min(row0 + rows_per_block, rows);
+  // Only this row's visible keys multiply in: a past-bound probability is 0, and 0 times a future NaN is NaN.
+  uint bound = first_key + row0 + ty % rows_per_block + 1u;
 
   float acc = 0.0;
   for (uint k0 = 0u; k0 < block_end; k0 += KC) {
@@ -113,8 +115,19 @@ void main() {
       s_v[i] = v;
     }
     barrier();
-    for (uint kk = 0u; kk < KC; ++kk) {
-      acc += s_p[ty * KC + kk] * s_v[kk * DT + tx];
+    // Decode's order: full 16-key blocks sum into a partial, the bound-straddling tail adds each key.
+    for (uint kk = 0u; kk < KC; kk += 16u) {
+      if (k0 + kk + 16u <= bound) {
+        float b = 0.0;
+        for (uint j = 0u; j < 16u; ++j) {
+          b += s_p[ty * KC + kk + j] * s_v[(kk + j) * DT + tx];
+        }
+        acc += b;
+      } else {
+        for (uint j = 0u; j < 16u; ++j) {
+          if (k0 + kk + j < bound) acc += s_p[ty * KC + kk + j] * s_v[(kk + j) * DT + tx];
+        }
+      }
     }
     barrier();
   }
@@ -122,7 +135,19 @@ void main() {
   uint head = kv_head * repeats + ty / rows_per_block;
   uint row = row0 + ty % rows_per_block;
   if (row < rows) {
-    output_data.values[params.output_offset + head * params.shape[0] +
-        row * params.out_strides[0] + d0 + tx] = OUT_STORE(1.0 * acc);
+    uint obase = params.output_offset + head * params.shape[0] +
+        row * params.out_strides[0] + d0 + tx;
+    uint v0 = params.aux_offset + kv_head * params.in_strides[1] + first_key * params.in_strides[2] + (d0 + tx) * params.in_strides[3];
+    if (bound == 1u) {
+      // Decode's single visible key transports V[first_key] bit-for-bit, no accumulation.
+#ifdef F32_OUT
+      output_data.values[obase] = bf16_load(value_data.values[v0]);
+#else
+      output_data.values[obase] = value_data.values[v0];
+#endif
+      return;
+    }
+    float denom = prob_data.values[(head * rows + row) * params.out_strides[1] + bound];
+    output_data.values[obase] = OUT_STORE(acc / denom);
   }
 }
