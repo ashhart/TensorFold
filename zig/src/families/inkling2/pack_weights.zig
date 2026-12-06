@@ -5,6 +5,7 @@ const core = @import("core");
 const cfg = @import("shape.zig");
 const shard = @import("shard.zig");
 const exl3 = @import("exl3.zig");
+const layout_check = @import("exl3_layout.zig");
 const experts = @import("experts.zig");
 
 const Tensor = core.checkpoint.Tensor;
@@ -236,12 +237,12 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dense: *c
     };
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
     defer core.checkpoint.cache.close(&ck);
-    // An EXL3 checkpoint whose attention is stored as BF16 .weight tensors quantized its routed experts alone
-    const bf16_dense = ck.has(prefix ++ "layers.0.attn.wq_du.weight");
-    if (book == .mcg and !bf16_dense) {
-        std.log.err("inkling2: an mcg EXL3 checkpoint needs BF16 dense weights (no {s}layers.0.attn.wq_du.weight)", .{prefix});
-        return error.UnsupportedExl3;
-    }
+    var why: @import("config.zig").Why = .{};
+    const layout = layout_check.decide(book, layout_check.Census.of(ck.files.items), &why) catch |err| {
+        std.log.err("inkling2: {s}", .{why.text()});
+        return err;
+    };
+    const bf16_dense = layout == .mcg_bf16;
     std.log.info("inkling2: EXL3 {s} routed experts, {s} dense weights", .{ @tagName(book), if (bf16_dense) "BF16" else "EXL3" });
     const padded: usize = if (bf16_dense) c.vocab else blk: {
         const head_svh = try ck.get(prefix ++ "unembed.svh");
