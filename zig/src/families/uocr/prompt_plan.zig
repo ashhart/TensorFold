@@ -136,3 +136,10 @@ test "uocr: grouped prompt switch defaults off and refuses malformed values" {
     _ = sys.env.setenv(name, "2", 1);
     try std.testing.expectError(error.InvalidEnvironment, enabled());
 }
+
+test "uocr: default-off switch keeps per-expert prompt dispatches untouched" {
+    const pass = @embedFile("decoder_pass.zig");
+    try std.testing.expect(std.mem.indexOf(u8, pass, "if (d.grouped_prompt) {") != null);
+    try std.testing.expect(std.mem.indexOf(u8, pass, "} else for (layer.experts, 0..) |ex, e| {") != null);
+    try std.testing.expect(std.mem.indexOf(u8, pass, "if (grouped) |plan| {") != null);
+}
