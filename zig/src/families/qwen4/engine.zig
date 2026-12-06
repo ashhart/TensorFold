@@ -63,13 +63,24 @@ pub fn Engine(comptime G: type) type {
             } else null;
             e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
             e.stage = .reader;
+            if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
+                e.o.ane_columns = try @import("ane_policy.zig").columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"), e.c.intermediate);
+            }
             const bytes = try Placed.measure(a, &e.reader, &e.c, p);
             const expert_bytes = packed_expert_bytes orelse try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             e.plan = if (@hasDecl(G, "planFor"))
-                try G.planFor(b, &e.c, total, o, p)
-            else
-                try admission.Plan.make(&e.c, G.kind, total, o, p);
+                try G.planFor(b, &e.c, total, e.o, p)
+            else blk: {
+                break :blk admission.Plan.make(&e.c, G.kind, total, e.o, p) catch |err| inner: {
+                    if (err == error.Qwen4PathDoesNotFit and e.o.ane_columns != 0) {
+                        std.log.warn("qwen4: the ANE share does not fit the device budget; prompts run on the GPU alone", .{});
+                        e.o.ane_columns = 0;
+                        break :inner try admission.Plan.make(&e.c, G.kind, total, e.o, p);
+                    }
+                    return err;
+                };
+            };
             e.weights = try Placed.open(a, b, &e.reader, &e.c, e.plan.weights, p);
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
@@ -84,6 +95,14 @@ pub fn Engine(comptime G: type) type {
                 } else if (@hasDecl(G, "loadExperts")) {
                     try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
                 } else return error.Qwen4RoutedLayer;
+            }
+            if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
+                if (e.o.ane_columns != 0) {
+                    e.gpu.loadShare(e.a, &e.reader, e.o.ane_columns) catch |err|
+                        std.log.warn("qwen4: the Neural Engine prompt share did not load ({s}); prompts run on the GPU alone", .{@errorName(err)});
+                    if (e.gpu.share != null)
+                        std.log.info("qwen4: the Neural Engine runs each prompt layer's first {d} gate/up rows", .{e.o.ane_columns});
+                }
             }
             // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
             e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
@@ -185,7 +204,7 @@ pub fn Engine(comptime G: type) type {
             }
             try e.scratch.rewind(0);
             try batch.begin();
-            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .profile = profile };
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile };
             const logits = try graph.forward(&ops, geometry, &batch, tokens);
             try ops.at(.draw);
             off = 0;
@@ -198,6 +217,7 @@ pub fn Engine(comptime G: type) type {
             try after.encode(&e.gpu, logits, items);
             if (comptime @hasDecl(G, "profileCut")) if (profile) |q| try q.token(&e.gpu);
             try e.gpu.submit();
+            if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) try e.gpu.shareDrain();
             for (items) |item| (try e.own(item.state)).has_logits = true;
         }
         /// TF_QWEN4_PROFILE times decode tokens only: one-row forwards on a backend that can split its command buffer.
