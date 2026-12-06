@@ -1,4 +1,4 @@
-//! #6604 review fixes: a failed context submit.
+//! #6604 review fixes: a failed context submit, and more live streams than 16.
 const std = @import("std");
 const t = std.testing;
 const a = t.allocator;
@@ -63,6 +63,23 @@ test "Qwen4 DFlash2 context: a failed append submit fails, keeps the kept range,
     try t.expectEqual([2]u64{ 0, 4 }, [2]u64{ x.s.o.caches[0].begin, x.s.o.caches[0].end });
 }
 
+test "Qwen4 DFlash2 lanes: 17 live drafting streams on 17 slots draft and equal plain, twice on the same slots" {
+    var f = try lt.Fx.open(17);
+    defer f.deinit();
+    var none: lt.Taps = .{ .adapter = undefined };
+    defer none.deinit();
+    const plain = try lt.replies(&f, 17, .{}, &none);
+    defer lt.free(plain);
+    // the second run reuses every slot and drafter entry the first released
+    for (0..2) |_| {
+        var unused: lt.Taps = .{ .adapter = undefined };
+        defer unused.deinit();
+        const out = try lt.replies(&f, 17, .{ .depth = 3, .real = true }, &unused);
+        defer lt.free(out);
+        for (out, plain) |o, want| try t.expectEqualSlices(u32, want, o);
+    }
+}
+
 /// The draft graph with layer `layer`'s `which` tensor made rank 3, so its encode fails there by name.
 fn broken(x: *Drafting, layer: usize, comptime which: []const u8) !@import("../qwen27/dflash/weights.zig").Graph {
     var g = x.graph;
@@ -105,4 +122,28 @@ test "Qwen4 DFlash2 context: an append failing after its first layer, or a stage
     x.f.e.gpu.fail_submit = false;
     try t.expectEqual([2]u64{ 0, 8 }, [2]u64{ x.s.o.caches[0].begin, x.s.o.caches[0].end });
     try t.expectError(error.DFlash2DeviceFailed, x.append(from, 4));
+}
+
+test "Qwen4 DFlash2 drafter: entries follow the slots: 17 open, an 18th is refused by name, a released one is reused" {
+    var store = try fixtures.Store.initConfig(a, lt.draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var ops: lt.Ops = .{};
+    const Unused = struct {
+        fn cache(_: *anyopaque, _: *L.Stream) !u64 {
+            return 1;
+        }
+    };
+    var d = try @import("dflash2_drafter.zig").Drafter(L).init(a, ops.ops(), &graph, .{ .ptr = &ops, .taps = undefined, .cache = Unused.cache }, 1, 0.01, 17);
+    defer d.deinit();
+    const v = d.drafter();
+    var ss: [18]L.Stream = undefined;
+    for (&ss, 0..) |*s, i| s.* = try L.Stream.init(a, .{ .id = "abcdefghijklmnopqr"[i..][0..1], .prompt = &.{ 1, 2 }, .max_new = 2, .drafts = true });
+    defer for (&ss) |*s| s.deinit(a);
+    for (ss[0..17]) |*s| try v.vtable.open(v.ptr, s);
+    try t.expectError(error.DFlash2TooManyStreams, v.vtable.open(v.ptr, &ss[17]));
+    v.vtable.release(v.ptr, &ss[3]); // a released or cancelled stream's entry goes back
+    try v.vtable.open(v.ptr, &ss[17]);
+    try t.expectError(error.DFlash2TooManyStreams, v.vtable.open(v.ptr, &ss[3]));
 }

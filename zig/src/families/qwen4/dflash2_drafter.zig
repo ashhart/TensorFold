@@ -31,12 +31,18 @@ pub fn Drafter(comptime L: type) type {
         depth: u32,
         step_ms: f64,
         preparation: op.Preparation = .{ .mode = .bf16_reference },
-        entries: [16]Entry = @splat(.{}),
+        entries: []Entry, // one a target slot: every admitted stream can draft at once
 
-        pub fn init(gpa: std.mem.Allocator, ops: op.Ops, graph: *const dw.Graph, source: Source(L), depth: u32, step_ms: f64) !Self {
+        pub fn init(gpa: std.mem.Allocator, ops: op.Ops, graph: *const dw.Graph, source: Source(L), depth: u32, step_ms: f64, streams: usize) !Self {
             try graph.config.check();
             if (depth == 0 or depth > graph.config.depth()) return error.DFlash2Depth;
-            return .{ .gpa = gpa, .ops = ops, .graph = graph, .source = source, .depth = depth, .step_ms = step_ms };
+            if (streams == 0) return error.DFlash2Streams;
+            const entries = try gpa.alloc(Entry, streams);
+            @memset(entries, .{});
+            return .{ .gpa = gpa, .ops = ops, .graph = graph, .source = source, .depth = depth, .step_ms = step_ms, .entries = entries };
+        }
+        pub fn deinit(d: *Self) void {
+            d.gpa.free(d.entries);
         }
         pub fn drafter(d: *Self) dr.Drafter {
             return .{ .kind = "DFlash2", .ptr = d, .vtable = &vtable };
@@ -52,12 +58,12 @@ pub fn Drafter(comptime L: type) type {
             return .{ .depth = of(p).depth, .step_ms = of(p).step_ms, .plain_guard = false };
         }
         fn entry(d: *Self, s: *const L.Stream) !*Entry {
-            for (&d.entries) |*e| if (e.stream == s) return e;
+            for (d.entries) |*e| if (e.stream == s) return e;
             return error.DFlash2UnknownStream;
         }
         fn open(p: *anyopaque, s: *L.Stream) !void {
             const d = of(p);
-            const e = d.entry(s) catch for (&d.entries) |*e| {
+            const e = d.entry(s) catch for (d.entries) |*e| {
                 if (e.stream == null) break e;
             } else return error.DFlash2TooManyStreams;
             const cache = try d.source.cache(d.source.ptr, s);
