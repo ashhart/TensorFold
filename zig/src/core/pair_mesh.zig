@@ -9,6 +9,7 @@ pub const Settings = settings.Settings;
 pub const Ref = @import("exlr8_projection.zig").Ref;
 pub const Mesh = Pair;
 pub const max_ranks = 8;
+const wire = @import("pair_wire.zig");
 
 const layout_mod = @import("pair_layout.zig");
 pub const Layout = layout_mod.Layout;
@@ -35,7 +36,7 @@ pub fn raise() void {
     raised = true;
 }
 
-fn spinOrSleep(spins: *usize, limit: usize) void {
+pub fn spinOrSleep(spins: *usize, limit: usize) void {
     spins.* += 1;
     if (spins.* > limit) {
         const ts: platform.c.timespec = .{ .sec = 0, .nsec = 20_000 };
@@ -52,6 +53,16 @@ const PeerTx = struct {
 };
 
 pub const Pair = struct {
+    pub const failure_default = error.PairLinkFailed;
+    pub const silent_error = error.PairPeerSilent;
+    pub const down_error = error.PairPeerDown;
+    pub const quarantine = @import("peer_failure.zig").note;
+    pub const healthSource = @import("peer_failure.zig").health;
+    failure_code: std.atomic.Value(u32) = .init(0),
+    follower_done: std.atomic.Value(bool) = .init(false),
+    peer_probe: ?@import("peer_failure.zig").Probe = null,
+    beats: u64 = 0,
+    silent_ms: u64 = 60_000,
     benchmark_group: ?[]const u8 = null,
     benchmark_allocator: ?std.mem.Allocator = null,
     rank: u32,
@@ -100,6 +111,7 @@ pub const Pair = struct {
     cmd: u64 = 0,
     /// Optional Q8 wire row threshold (TF_PAIR_Q8_MIN_ROWS, default 32).
     q8_min_rows: u32 = 32,
+    wire_mode: wire.Mode = .fp32,
     /// Fused coherent(device) wait+reduce BF16 decode kernel (TF_PAIR_FUSED_WAIT, default true) & inline TX limit.
     fused_wait: bool = true,
     inline_tx_max: u32 = 65536,
@@ -158,6 +170,7 @@ pub const Pair = struct {
         }
         const pipes = try layout_mod.Pipes.load(device);
         const p = try gpa.create(Pair);
+        const wire_mode = try wire.read();
         const q8_min: u32 = platform.environment.read(u32, "TF_PAIR_Q8_MIN_ROWS", 32) catch 32;
         const fused_wait = platform.environment.read(bool, "TF_PAIR_FUSED_WAIT", true) catch true;
         const inline_tx: u32 = platform.environment.read(u32, "TF_PAIR_INLINE_TX_MAX", 65536) catch 65536;
@@ -174,6 +187,7 @@ pub const Pair = struct {
             .cfg = s,
             .l = l,
             .ep = ep,
+            .peer_probe = if (ep) |endpoint| meshProbe(endpoint) else null,
             .rd = rd,
             .owned_win = owned_win,
             .win = win,
@@ -183,6 +197,7 @@ pub const Pair = struct {
             .pipe_bytes = try gpa.alloc(u32, JOBS),
             .pick_bytes = try gpa.alloc(u32, JOBS),
             .q8_min_rows = q8_min,
+            .wire_mode = wire_mode,
             .fused_wait = fused_wait,
             .inline_tx_max = inline_tx,
         };
@@ -216,10 +231,10 @@ pub const Pair = struct {
                 } else {
                     p.peer_tx[dst_tp].p = p;
                     p.peer_tx[dst_tp].dst_tp = dst_tp;
-                    p.peer_tx[dst_tp].thread = try std.Thread.spawn(.{}, peerWorker, .{&p.peer_tx[dst_tp]});
+                    p.peer_tx[dst_tp].thread = try std.Thread.spawn(.{}, @import("pair_mesh_service.zig").peerWorker, .{&p.peer_tx[dst_tp]});
                 }
             }
-            p.thread = try std.Thread.spawn(.{}, service, .{p});
+            p.thread = try std.Thread.spawn(.{}, @import("pair_mesh_service.zig").service, .{p});
         }
         return p;
     }
@@ -243,10 +258,10 @@ pub const Pair = struct {
         }
     }
 
-    fn word64(p: *const Pair, off: usize) *u64 {
+    pub fn word64(p: *const Pair, off: usize) *u64 {
         return @ptrCast(@alignCast(p.win.ptr + off));
     }
-    fn word32(p: *const Pair, off: usize) *u32 {
+    pub fn word32(p: *const Pair, off: usize) *u32 {
         return @ptrCast(@alignCast(p.win.ptr + off));
     }
 
@@ -262,7 +277,7 @@ pub const Pair = struct {
 
     /// Direct-pack target for producer kernels on decode (r=1): base of peer send slots + uint2 stride.
     pub fn packTarget(p: *const Pair) struct { base: Ref, info: [4]u32 } {
-        return .{ .base = .{ .buf = p.wbuf, .off = p.l.sendPeer(p.x + 1, 0) }, .info = .{ p.tp_rank, p.tp, @intCast((PAGE + p.l.slot) / 8), 0 } };
+        return .{ .base = .{ .buf = p.wbuf, .off = p.l.sendPeer(p.x + 1, 0) }, .info = .{ p.tp_rank, if (p.wire_mode == .bf16) p.tp else 1, @intCast((PAGE + p.l.slot) / 8), 0 } };
     }
 
     fn queue(p: *Pair, bytes: usize, gpu_packed: bool) u32 {
@@ -301,14 +316,15 @@ pub const Pair = struct {
         _ = p.addRmsOpt(e, dst, dst, dst, rows, width, 1e-5, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 2, 0, null);
     }
     fn addRmsOpt(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, prepacked: bool, replace_mode: u32, xh_off4: u32, gate_meta: ?mtl.Buffer) bool {
-        if (replace_mode == 0 and gate_meta == null and p.tp >= 3 and rows >= 64 and (width % 64 == 0)) {
+        if (p.wire_mode == .int8 and replace_mode == 0 and gate_meta == null and p.tp >= 3 and rows >= 64 and (width % 64 == 0)) {
             const nbytes_slice = ((rows + p.tp - 1) / p.tp) * (width / 64) * 68;
             p.pipes.encodeAddRmsRsAg(e, p.wbuf, p.l, p.queue(nbytes_slice, true), p.queue(nbytes_slice, true), p.tp_rank, p.tp, h, w, y, rows, width, eps);
             return false;
         }
         const elems = @as(usize, rows) * width;
-        const use_q8 = p.tp > 1 and rows >= p.q8_min_rows and (width % 64 == 0);
-        const use_bf16 = p.tp > 1 and !use_q8 and (width % 4 == 0);
+        const wp = wire.plan(p.wire_mode, rows, width, p.q8_min_rows);
+        const use_q8 = p.tp > 1 and wp.q8;
+        const use_bf16 = p.tp > 1 and wp.bf16;
         const nbytes = if (use_q8) (elems / 64) * 68 else if (use_bf16) elems * 2 else elems * 4;
         p.pipes.encodeAddRms(e, p.wbuf, p.l, p.queue(nbytes, use_q8 or use_bf16), p.tp_rank, p.tp, h, w, y, rows, width, eps, use_q8, use_bf16, prepacked and use_bf16, p.fused_wait, replace_mode, xh_off4, gate_meta);
         return use_bf16 and xh_off4 != 0;
@@ -351,8 +367,9 @@ pub const Pair = struct {
     pub fn pipeSend(p: *Pair, e: mtl.ComputeEncoder, src: Ref, rows: u32, width: u32) void {
         if (p.next_stage_peer == null) return;
         const elems: usize = @as(usize, rows) * width;
-        const use_q8 = rows >= 32 and (width % 64 == 0);
-        const use_bf16 = !use_q8 and (width % 4 == 0);
+        const wp = wire.plan(p.wire_mode, rows, width, p.q8_min_rows);
+        const use_q8 = wp.q8;
+        const use_bf16 = wp.bf16;
         p.pipe_tx += 1;
         const seq: u32 = @truncate(p.pipe_tx);
         p.pipe_bytes[seq % JOBS] = @intCast(if (use_q8) (elems / 64) * 68 else if (use_bf16) elems * 2 else elems * 4);
@@ -364,8 +381,9 @@ pub const Pair = struct {
     pub fn pipeRecv(p: *Pair, e: mtl.ComputeEncoder, dst: Ref, rows: u32, width: u32) void {
         if (p.prev_stage_peer == null) return;
         const elems: usize = @as(usize, rows) * width;
-        const use_q8 = rows >= 32 and (width % 64 == 0);
-        const use_bf16 = !use_q8 and (width % 4 == 0);
+        const wp = wire.plan(p.wire_mode, rows, width, p.q8_min_rows);
+        const use_q8 = wp.q8;
+        const use_bf16 = wp.bf16;
         p.pipe_rx += 1;
         const seq: u32 = @truncate(p.pipe_rx);
         p.pipes.encodePipeRecv(e, p.wbuf, p.l, seq, dst, elems, use_q8, use_bf16);
@@ -443,11 +461,12 @@ pub const Pair = struct {
         if (p.ranks <= 1) return;
         const r = p.rd orelse return;
         for (p.cfg.links) |lnk| {
-            try r.signal(lnk.peer, p.l.flags() + readyFlag(p.rank), 1);
+            try r.signal(lnk.peer, p.l.flags() + readyFlag(p.rank), wire.readyToken(p.wire_mode, p.q8_min_rows));
         }
         try r.flush();
         for (p.cfg.links) |lnk| {
             try p.reach(p.l.flags() + readyFlag(lnk.peer), 1, false);
+            try wire.checkReady(wire.readyToken(p.wire_mode, p.q8_min_rows), @atomicLoad(u64, p.word64(p.l.flags() + readyFlag(lnk.peer)), .acquire));
         }
     }
 
@@ -457,142 +476,26 @@ pub const Pair = struct {
     }
 
     fn reach(p: *Pair, off: usize, value: u64, bounded: bool) !void {
-        const t0 = platform.c.mach_absolute_time();
-        var spins: usize = 0;
-        while (@atomicLoad(u64, p.word64(off), .acquire) < value) {
-            if (p.stop.load(.acquire)) return error.PairStopped;
-            if (p.failed.load(.acquire)) return error.PairLinkFailed;
-            if (bounded and platform.c.mach_absolute_time() - t0 > 60 * 24_000_000) return error.PairPeerSilent;
-            spinOrSleep(&spins, 200_000);
-        }
-    }
-
-    fn markAllArrived(p: *Pair, x: u32, pipe_s: u32, pick_s: u32) void {
-        for (0..p.tp) |i| @atomicStore(u64, p.word64(p.l.flags() + tpFlag(@intCast(i))), x, .release);
-        @atomicStore(u64, p.word64(p.l.flags() + PIPE_FLAG), pipe_s, .release);
-        @atomicStore(u64, p.word64(p.l.flags() + PICK_FLAG), pick_s, .release);
-    }
-
-    fn sendOnePeer(p: *Pair, dst_tp: u32, next_x: u32, len: u32, gpu_packed: bool) void {
-        const ep = p.ep orelse return;
-        const src_off = p.l.sendPeer(next_x, p.tp_rank);
-        const peer_send = if (gpu_packed or p.tp > 2) p.l.sendPeer(next_x, dst_tp) else src_off;
-        if (!gpu_packed and p.tp > 2 and len > 0) @memcpy(p.win[peer_send..][0..len], p.win[src_off..][0..len]);
-        ep.writeSignalFrom(p.tp_peers[dst_tp], peer_send, p.l.recv(next_x, p.tp_rank), len, p.l.flags() + tpFlag(p.tp_rank), next_x) catch |err| {
-            std.log.err("mesh rank {d}: TP exchange {d} to peer {d} failed: {s}", .{ p.rank, next_x, p.tp_peers[dst_tp], @errorName(err) });
-            p.failed.store(true, .release);
-        };
-    }
-
-    fn peerWorker(h: *PeerTx) void {
-        raise();
-        const p = h.p;
-        var last_gen: u32 = 0;
-        var idle: usize = 0;
-        while (!p.stop.load(.acquire)) {
-            const g = h.gen.load(.acquire);
-            if (g != last_gen) {
-                last_gen = g;
-                idle = 0;
-                if (!p.failed.load(.acquire)) p.sendOnePeer(h.dst_tp, p.tx_x, p.tx_len, p.tx_packed);
-                h.done.store(g, .release);
-            } else spinOrSleep(&idle, 1_000_000);
-        }
-    }
-
-    /// Relay thread: watches GPU-posted TP/PP sends and fires parallel RDMA write-signals across all TB5 links.
-    fn service(p: *Pair) void {
-        raise();
-        const ep = p.ep orelse return;
-        var next_x: u32 = 1;
-        var next_pipe: u32 = 1;
-        var next_pick: u32 = 1;
-        var idle: usize = 0;
-        while (!p.stop.load(.acquire)) {
-            var did_work = false;
-            // 1. TP all-reduce exchange across all tp-1 peers in parallel (one dedicated sender thread per TB5 link).
-            if (p.tp > 1) {
-                const posted = @atomicLoad(u32, p.word32(p.l.sync() + layout_mod.SYNC_POSTED), .acquire);
-                if (reached(posted, next_x) and reached(p.queued.load(.acquire), next_x)) {
-                    did_work = true;
-                    const skip_off = p.l.sync() + layout_mod.SYNC_SKIP_BASE + (@as(usize, next_x & 2047) * 4);
-                    if (@atomicLoad(u32, p.word32(skip_off), .acquire) == next_x) {
-                        next_x +%= 1;
-                        continue;
-                    }
-                    const raw_len = p.bytes[next_x % JOBS];
-                    const gpu_packed = (raw_len & GPU_PACKED_BIT) != 0;
-                    const len = raw_len & ~GPU_PACKED_BIT;
-                    const t0 = platform.c.mach_absolute_time();
-                    if (!p.failed.load(.acquire)) {
-                        if (p.tp == 2) {
-                            p.sendOnePeer(p.first_tp_peer, next_x, len, gpu_packed);
-                        } else if (len <= p.inline_tx_max) {
-                            for (1..p.tp) |step| {
-                                p.sendOnePeer((p.tp_rank + @as(u32, @intCast(step))) % p.tp, next_x, len, gpu_packed);
-                            }
-                        } else {
-                            p.tx_x = next_x;
-                            p.tx_len = len;
-                            p.tx_packed = gpu_packed;
-                            p.tx_gen +%= 1;
-                            const g = p.tx_gen;
-                            for (&p.peer_tx) |*h| if (h.thread != null) h.gen.store(g, .release);
-                            p.sendOnePeer(p.first_tp_peer, next_x, len, gpu_packed);
-                            for (&p.peer_tx) |*h| {
-                                if (h.thread == null) continue;
-                                while (h.done.load(.acquire) != g and !p.stop.load(.acquire)) std.atomic.spinLoopHint();
-                            }
-                        }
-                    }
-                    const dt = platform.c.mach_absolute_time() - t0;
-                    _ = p.exchanges_total.fetchAdd(1, .monotonic);
-                    _ = p.bytes_sent_total.fetchAdd(@as(u64, len) * (p.tp - 1), .monotonic);
-                    _ = p.rdma_send_ns_total.fetchAdd(dt * 1000 / 24, .monotonic);
-                    if (p.failed.load(.acquire)) p.markAllArrived(next_x, next_pipe, next_pick);
-                    next_x +%= 1;
-                }
-            }
-            // 2. PP hidden-state send to next pipeline stage.
-            if (p.next_stage_peer) |peer_id| {
-                const posted = @atomicLoad(u32, p.word32(p.l.sync() + layout_mod.SYNC_PIPE_POSTED), .acquire);
-                if (reached(posted, next_pipe) and reached(p.pipe_queued.load(.acquire), next_pipe)) {
-                    did_work = true;
-                    const len = p.pipe_bytes[next_pipe % JOBS];
-                    if (!p.failed.load(.acquire)) {
-                        ep.writeSignalFrom(peer_id, p.l.pipeSend(next_pipe), p.l.pipeRecv(next_pipe), len, p.l.flags() + PIPE_FLAG, next_pipe) catch |err| {
-                            std.log.err("mesh rank {d}: PP send {d} to peer {d} failed: {s}", .{ p.rank, next_pipe, peer_id, @errorName(err) });
-                            p.failed.store(true, .release);
-                        };
-                    }
-                    _ = p.bytes_sent_total.fetchAdd(len, .monotonic);
-                    if (p.failed.load(.acquire)) p.markAllArrived(next_x, next_pipe, next_pick);
-                    next_pipe +%= 1;
-                }
-            }
-            // 3. PP final-stage token picks return to rank 0.
-            if (p.pp > 1 and p.rank == p.last_stage_rank0) {
-                const posted = @atomicLoad(u32, p.word32(p.l.sync() + layout_mod.SYNC_PICK_POSTED), .acquire);
-                if (reached(posted, next_pick) and reached(p.pick_queued.load(.acquire), next_pick)) {
-                    did_work = true;
-                    const len = p.pick_bytes[next_pick % JOBS];
-                    if (!p.failed.load(.acquire)) {
-                        ep.writeSignalFrom(0, p.l.pickSend(next_pick), p.l.pickRecv(next_pick), len, p.l.flags() + PICK_FLAG, next_pick) catch |err| {
-                            std.log.err("mesh rank {d}: PP picks {d} to rank 0 failed: {s}", .{ p.rank, next_pick, @errorName(err) });
-                            p.failed.store(true, .release);
-                        };
-                    }
-                    if (p.failed.load(.acquire)) p.markAllArrived(next_x, next_pipe, next_pick);
-                    next_pick +%= 1;
-                }
-            }
-            if (did_work) {
-                idle = 0;
-            } else spinOrSleep(&idle, 1_000_000);
-        }
+        return @import("pair_mesh_alive.zig").wait(p, off, value, bounded);
     }
 };
 
 test {
     _ = layout_mod;
+    _ = wire;
+    _ = @import("pair_mesh_alive.zig");
+}
+
+fn meshProbe(ep: *fabric.mcdma.Endpoint) @import("peer_failure.zig").Probe {
+    const H = struct {
+        fn down(ctx: *anyopaque) bool {
+            const endpoint: *fabric.mcdma.Endpoint = @ptrCast(@alignCast(ctx));
+            var byte: [1]u8 = undefined;
+            for (endpoint.config.links) |link| {
+                if (endpoint.peerStatus(link.peer, &byte) != null) return true;
+            }
+            return false;
+        }
+    };
+    return .{ .ctx = ep, .down = H.down };
 }

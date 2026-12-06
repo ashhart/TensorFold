@@ -292,9 +292,6 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_GLM_DRAFT_PROBS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_GLM_DFLASH2", .scope = .metal, .kind = .path, .forms = "a DFlash2 directory path without control characters, or 0 to disable" },
     .{ .name = "TF_GLM_DFLASH2_ANE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1)" },
-    .{ .name = "TF_PAIR_Q8_MIN_ROWS", .scope = .metal, .kind = .u32, .forms = "a whole row count from 0 to 4294967295 (default 32)" },
-    .{ .name = "TF_PAIR_FUSED_WAIT", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1)" },
-    .{ .name = "TF_PAIR_INLINE_TX_MAX", .scope = .metal, .kind = .u32, .forms = "a whole byte threshold from 0 to 4294967295 (default 65536)" },
     .{ .name = "TF_HY4_ENGRAM", .scope = .metal, .kind = .word, .words = &.{ "nvme", "ram", "gpu" }, .forms = "nvme, ram or gpu (where Hy4-flash's Engram tables live; default nvme)" },
     .{ .name = "TF_HY4_DRAFT_BITS", .scope = .metal, .kind = .u32, .only = &.{ 4, 8, 16 }, .forms = "4, 8 or 16 (Hy4-flash's DFly2 linears quantized at load; default 16, BF16)" },
     .{ .name = "TF_FLASHNEXT_PROMPT_BF16", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1)" },
@@ -359,7 +356,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_GLM_LM_Q8", .scope = .metal, .kind = .flag, .forms = "0 or 1 (draft-only INT8 g64 lm_head instead of INT4 g64; default 0)" },
 } ++ @import("environment_deepseek.zig").rules(Rule);
 
-pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule);
+pub const rules = @import("environment_pair_rules.zig").rules ++ stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule);
 /// An alias the server refuses at `version` (semantic versions; a pre-release is before its release), else null.
 pub fn retired(name: []const u8, version: []const u8) ?Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) {

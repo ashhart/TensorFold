@@ -600,6 +600,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_COPIES` | release, tool, test | other |
 | `TF_GLM_DENSE_BITS` | release, tool, test | other |
 | `TF_GLM_DFLASH2` | release, tool, test | loads |
+| `TF_GLM_DRAFT_QUANT` | release, tool, test | other |
 | `TF_GLM_DFLASH2_ANE` | release, tool, test | other |
 | `TF_GLM_DFLASH2_LOG` | release, tool, test | logs-content |
 | `TF_GLM_DFLASH2_PROF` | release, tool, test | logs |
@@ -748,6 +749,7 @@ reports the setting's own value, does not count as logging.
 | `TF_PAIR_FUSED_WAIT` | release, tool, test | other |
 | `TF_PAIR_INLINE_TX_MAX` | release, tool, test | other |
 | `TF_PAIR_Q8_MIN_ROWS` | release, tool, test | other |
+| `TF_PAIR_WIRE` | release, tool, test | other |
 | `TF_PLE_READAHEAD` | release, tool, test | other |
 | `TF_POLICY` | tool, test | other |
 | `TF_PROMPT_INTERMEDIATE` | release, tool, test | other |

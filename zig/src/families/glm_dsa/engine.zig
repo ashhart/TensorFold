@@ -60,7 +60,7 @@ pub const Engine = struct {
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, settings: ?[]const u8, layers: ?u32, mtp: bool, context: u32, streams: u32, limit: u64) !*Engine {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
-        e.* = .{ .gpa = undefined, .io = undefined, .device = undefined, .queue = undefined, .pair = undefined, .m = undefined, .s = undefined, .slots = undefined, .pass = undefined, .xs = undefined, .q = undefined, .context = undefined }; // its defaults: create applies none
+        e.* = .{ .gpa = undefined, .io = undefined, .device = undefined, .queue = undefined, .pair = undefined, .m = undefined, .s = undefined, .slots = undefined, .pass = undefined, .xs = undefined, .accept_meta = undefined, .compact_disp = undefined, .gate_meta = undefined, .gate_disp = undefined, .draft_rows = undefined, .draft_x = undefined, .q = undefined, .context = undefined }; // its defaults: create applies none
         const t0 = std.Io.Timestamp.now(io, .awake);
         e.gpa = gpa;
         e.io = io;

@@ -566,3 +566,11 @@ unsupported by this opt-in. The whole-state disk image path and other families'
 existing disk caches retain their own rules. Like the paged backend cache itself,
 this tier is outside the shared cache-flush endpoint; that endpoint returns 501.
 Stop serving before removing this tier's files.
+
+`TF_PAIR_WIRE=fp32` is the default for GLM DSA Metal TP and PP transport.
+`bf16` and `int8` explicitly opt into lossy wire payloads; use the same mode and row threshold on every rank.
+`TF_PAIR_Q8_MIN_ROWS` only sets the threshold inside `int8` mode.
+
+GLM DSA keeps checkpoint draft weights at their stored precision by default.
+`TF_GLM_DRAFT_QUANT=1` opts into runtime draft-weight quantization; `TF_GLM_LM_Q8` selects its head format.
+DFlash2 loads only from an explicit `TF_GLM_DFLASH2` directory; sibling directories are not selected automatically.

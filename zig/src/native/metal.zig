@@ -501,7 +501,7 @@ fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
     var ram: u64 = 0;
     var len: usize = 8;
     if (platform.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) return error.NoRamSize;
-    var limit: u64 = if (ram >= 400 * (1 << 30)) ram / 100 * 80 else ram / 100 * 66;
+    var limit: u64 = ram / 100 * 66;
     if (platform.c.getenv("GLM_LOAD_LIMIT_GB")) |v| {
         const gb = std.fmt.parseFloat(f64, std.mem.span(v)) catch 0;
         if (gb > 0) limit = @intFromFloat(gb * (1024.0 * 1024.0 * 1024.0));

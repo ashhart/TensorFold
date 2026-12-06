@@ -255,13 +255,14 @@ pub fn loadColSlice(gpa: std.mem.Allocator, device: mtl.Device, io: Io, file: Io
     return buf;
 }
 
-/// Discover `{model_dir}-DFlash2` or `TF_GLM_DFLASH2`, returning null if disabled or absent.
+/// Load only the explicit `TF_GLM_DFLASH2` directory, returning null when disabled or absent.
 pub fn resolveDir(gpa: std.mem.Allocator, io: Io, mc: *const cfg.Config, model_dir: []const u8) !?struct { dir: []u8, c: Config } {
+    _ = model_dir;
     if (mc.pp > 1) return null;
     const env = @import("sys").environment;
     const env_path = (env.path("TF_GLM_DFLASH2", env.rawText("TF_GLM_DFLASH2")) catch null) orelse "";
-    if (std.mem.eql(u8, env_path, "0") or std.mem.eql(u8, env_path, "false") or std.mem.eql(u8, env_path, "off")) return null;
-    const dir = if (env_path.len > 0) try gpa.dupe(u8, env_path) else try std.fmt.allocPrint(gpa, "{s}-DFlash2", .{std.mem.trimEnd(u8, model_dir, "/")});
+    if (env_path.len == 0 or std.mem.eql(u8, env_path, "0") or std.mem.eql(u8, env_path, "false") or std.mem.eql(u8, env_path, "off")) return null;
+    const dir = try gpa.dupe(u8, env_path);
     errdefer gpa.free(dir);
     const cfg_path = try std.fmt.allocPrint(gpa, "{s}/config.json", .{dir});
     defer gpa.free(cfg_path);

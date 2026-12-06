@@ -125,6 +125,8 @@ pub fn glmTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
         }) });
         b.step(p[0], p[2]).dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
+    const compile_mod = b.createModule(.{ .root_source_file = b.path("zig/glm_dsa_host_compile.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "tensorfold", .module = engine }} });
+    b.step("check-glm-dsa-metal-host", "Compile real GLM DSA serving bodies without shaders or device execution").dependOn(&b.addObject(.{ .name = "glm-dsa-metal-host", .root_module = compile_mod }).step);
     const parity_mod = b.createModule(.{
         .root_source_file = b.path("zig/tests/glm_dsa_decode_parity_test.zig"),
         .target = target,

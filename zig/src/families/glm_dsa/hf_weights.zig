@@ -323,7 +323,7 @@ pub fn loadLayer(
         const eh_dj = p.dense_jobs.items[eh_r.job];
         var eh_q8_w: u64 = 0;
         var eh_q8_s: u64 = 0;
-        if (eh_dj.format == FMT_BF16 and (local_in % 512 == 0)) {
+        if (eh_dj.format == FMT_BF16 and (local_in % 512 == 0) and try @import("precision.zig").read()) {
             eh_q8_w = try packReserve(p, c.hidden * local_in);
             eh_q8_s = try packReserve(p, c.hidden * (local_in / 64) * 2);
             try wt.quantizeBf16DraftG64(p.bytes.items[eh_dj.w..][0 .. c.hidden * local_in * 2], c.hidden, local_in, p.bytes.items[eh_q8_w..][0 .. c.hidden * local_in], p.bytes.items[eh_q8_s..][0 .. c.hidden * (local_in / 64) * 2], true);
@@ -518,7 +518,7 @@ pub fn loadVocab(gpa: std.mem.Allocator, device: mtl.Device, bq: mtl.Queue, s: *
         dispatches[0] = .{ .lo = head.job, .hi = head.job + 1 };
         const dj = p.dense_jobs.items[head.job];
         if (dj.format == FMT_BF16) lm_bf16_off = dj.w;
-        if (load_draft_q4 and lm_bf16_off != 0 and (c.hidden % 1024 == 0)) {
+        if (load_draft_q4 and lm_bf16_off != 0 and (c.hidden % 1024 == 0) and try @import("precision.zig").read()) {
             const outs: usize = part[1] - part[0];
             const w_bytes = if (lm_is_q8) outs * c.hidden else outs * (c.hidden / 2);
             const s_bytes = outs * (c.hidden / 64) * 2;

@@ -441,8 +441,8 @@ kernel void pair_add_rms(device atomic_uint* sync [[buffer(0)]], device atomic_u
   float s = 0.0f;
   for (uint i = t; i < a.width; i += 256u) {
     const ulong at = ulong(r) * a.width + i;
-    float sum = 0.0f;
-    for (uint p = 0; p < a.tp_size; ++p)
+    float sum = a.rank == 0u ? mine[at] : as_type<float>(atomic_load_explicit(&recv_base[at], memory_order_relaxed));
+    for (uint p = 1; p < a.tp_size; ++p)
       sum += (p == a.rank) ? mine[at] : as_type<float>(atomic_load_explicit(&recv_base[ulong(p) * a.slot_u32 + at], memory_order_relaxed));
     const float v = (a.pad4 != 0u) ? sum : (x[i] + sum);
     x[i] = v; s = fma(v, v, s);
