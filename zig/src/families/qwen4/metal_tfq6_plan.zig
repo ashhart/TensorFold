@@ -1,4 +1,4 @@
-//! Whether Qwen4's TFP6 expert-block plan runs, and the scratch it needs; the load estimate and allocation share it.
+//! Whether Qwen4's TFP6 expert-block plan runs, and the scratch it and its check need; estimate and load share it.
 const std = @import("std");
 const top = @import("moe_geometry.zig").top;
 
@@ -28,6 +28,16 @@ pub fn scratch(hidden: usize, inter: usize, rows: usize, active: bool) usize {
     if (!active) return 0;
     const sizes = blockBytes(@min(rows, block_rows), hidden, inter);
     return sizes[0] + sizes[1] + sizes[2];
+}
+
+/// TF_QWEN4_EXPERT_BLOCKS_CHECK's snapshot and counts: allocated on every chip when it and the switch are on.
+pub fn checkScratch(on: bool, check: bool) usize {
+    return if (on and check) @import("metal_tfq6_check.zig").scratch_bytes else 0;
+}
+
+/// Everything the switch adds to the expert estimate and the load budget; zero with the switch off.
+pub fn switchScratch(hidden: usize, inter: usize, rows: usize, on: bool, check: bool, tensor_units: bool) usize {
+    return scratch(hidden, inter, rows, runs(on, tensor_units)) + checkScratch(on, check);
 }
 
 const t = std.testing;
@@ -91,4 +101,43 @@ test "Qwen4 TFP6 block plan: admission at main's exact threshold, switch off, NA
     try t.expectError(error.Qwen4PathDoesNotFit, admission.Plan.make(&c, .metal, layers + extra, o, &p));
     o.budget = main + extra;
     try t.expectEqual(main + extra, (try admission.Plan.make(&c, .metal, layers + extra, o, &p)).device);
+}
+
+test "Qwen4 TFP6 block check: its snapshot is in the estimate only with both switches on, on every chip" {
+    const check_bytes = @import("metal_tfq6_check.zig").scratch_bytes;
+    try t.expectEqual(@as(usize, 25165856), check_bytes);
+    for ([_]bool{ false, true }) |tensor_units| {
+        const plan_bytes = scratch(2048, 512, 32, runs(true, tensor_units));
+        try t.expectEqual(@as(usize, 0), switchScratch(2048, 512, 32, false, false, tensor_units));
+        try t.expectEqual(@as(usize, 0), switchScratch(2048, 512, 32, false, true, tensor_units));
+        try t.expectEqual(plan_bytes, switchScratch(2048, 512, 32, true, false, tensor_units));
+        try t.expectEqual(plan_bytes + check_bytes, switchScratch(2048, 512, 32, true, true, tensor_units));
+    }
+    const a = t.allocator;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    c.hidden = 256;
+    c.key_dim = 128;
+    c.value_dim = 128;
+    c.head_dim = 256;
+    c.index_dim = 128;
+    c.rotary = 64;
+    c.experts = 256;
+    c.top_k = 8;
+    c.intermediate = 512;
+    var o: admission.Options = .{ .capacity = 32, .budget = std.math.maxInt(u64) };
+    const rows = try admission.maxBatchRows(o);
+    const layers: usize = 1 << 20;
+    const main = (try admission.Plan.make(&c, .metal, layers, o, &p)).device;
+    // On M5 the block plan stays off, so the check's snapshot is the whole difference from main.
+    const charged = layers + switchScratch(c.hidden, c.intermediate, rows, true, true, true);
+    try t.expectEqual(layers + check_bytes, charged);
+    o.budget = main;
+    try t.expectError(error.Qwen4PathDoesNotFit, admission.Plan.make(&c, .metal, charged, o, &p));
+    o.budget = main + check_bytes;
+    try t.expectEqual(main + check_bytes, (try admission.Plan.make(&c, .metal, charged, o, &p)).device);
+    // The check switch alone, without the block switch, leaves main's estimate and threshold.
+    o.budget = main;
+    try t.expectEqual(main, (try admission.Plan.make(&c, .metal, layers + switchScratch(c.hidden, c.intermediate, rows, false, true, false), o, &p)).device);
 }
