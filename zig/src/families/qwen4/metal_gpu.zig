@@ -431,7 +431,7 @@ pub fn Gpu(comptime M: type) type {
                 .mlx4, .mlx8 => s_row,
                 else => 0,
             };
-            try g.projection.?.encode(try g.encoder(), p, try view(Projection.View, x), tail(Projection.View, w.weight, skip * w_row), tail(Projection.View, w.scales, skip * s_row), tail(Projection.View, w.biases, skip * b_row), try view(Projection.View, y));
+            try g.projection.?.encode(try g.encoder(), g.projection_body, p, try view(Projection.View, x), tail(Projection.View, w.weight, skip * w_row), tail(Projection.View, w.scales, skip * s_row), tail(Projection.View, w.biases, skip * b_row), try view(Projection.View, y));
         }
         fn tail(comptime V: type, b: M.Buffer, off: usize) V {
             return .{ .buffer = b, .offset = off, .len = b.length() - off };

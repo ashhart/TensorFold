@@ -37,7 +37,7 @@ test "weight-only wide launch: aligned launches take the wide body, others and s
         try T.expectEqual(expect, k.pick(body, p, xv, wv));
         for (0..5) |control| {
             @memset(&out, 0xffff);
-            try k.testEncode(.{}, body, p, xv, wv, mv(&empty, 0), mv(&empty, 0), mv(std.mem.sliceAsBytes(&out), 0), @enumFromInt(control), 3);
+            try k.testEncode(.{}, body, p, xv, wv, mv(&empty, 0), mv(&empty, 0), mv(std.mem.sliceAsBytes(&out), 0), @fromBackingInt(@intCast(control)), 3);
             try T.expectEqual(if (expect == .wide) metal.Op.wide else metal.Op.projection, metal.selected_op);
             try T.expectEqual(@as(c_int, @intCast(control)), metal.selected);
             try T.expectEqual(@as(usize, 128), metal.threads.width);
