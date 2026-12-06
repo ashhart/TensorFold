@@ -16,6 +16,8 @@ pub const attention_join = @import("attention_join.zig");
 /// The tail attention's rewrite and check before M5, as the runner builds it (tf-qwen27-attention-precision reads it).
 pub const simd_attention = @import("simd_attention.zig");
 pub const decode_round = @import("decode_round.zig");
+pub const gpu_draw = @import("gpu_draw.zig");
+pub const async_step = @import("async_step.zig");
 pub const slot_pages = @import("slot_pages.zig");
 pub const forward = @import("forward.zig");
 /// The MTP draft head's forward (mtp-4bit.safetensors beside the checkpoint).
@@ -100,6 +102,7 @@ test {
     _ = @import("slot_pages_test.zig");
     _ = sn_mtp;
     _ = @import("sn_mtp_scratch.zig");
+    _ = gpu_draw;
 }
 
 pub const residency = @import("residency.zig");

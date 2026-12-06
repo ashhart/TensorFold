@@ -89,11 +89,24 @@ pub fn setDraft(b: anytype, hook: ?mtl.ResidencySet.Follow) void {
     if (hook) |f| draftBuffers(b, f, true);
 }
 
+fn backRing(b: anytype, hook: mtl.ResidencySet.Follow, joining: bool) void {
+    if (@hasField(@TypeOf(b.*), "gpu_ring")) {
+        fields.apply(&b.gpu_ring, hook, joining);
+        fields.apply(&b.gpu_ring.draw_ops, hook, joining);
+        fields.apply(&b.gpu_ring.flights, hook, joining);
+    }
+}
 pub fn setBack(b: anytype, hook: ?mtl.ResidencySet.Follow) void {
-    if (b.residency) |old| fields.apply(b, old, false);
+    if (b.residency) |old| {
+        fields.apply(b, old, false);
+        backRing(b, old, false);
+    }
     for (b.contexts) |context| if (context) |x| x.setResident(hook);
     b.residency = hook;
-    if (hook) |f| fields.apply(b, f, true);
+    if (hook) |f| {
+        fields.apply(b, f, true);
+        backRing(b, f, true);
+    }
 }
 
 const share_owner = @import("ane_mlp.zig");
@@ -149,6 +162,11 @@ pub fn hold(h: anytype, io: std.Io) !void {
     if (h.model.kernels.sn) |*sn| try sn.appendBuffers(h.gpa, &list);
     try appendRunner(&h.runner, h.gpa, &list);
     try fields.append(h.gpa, &list, h.back);
+    if (@hasField(@TypeOf(h.back.*), "gpu_ring")) {
+        try fields.append(h.gpa, &list, &h.back.gpu_ring);
+        try fields.append(h.gpa, &list, &h.back.gpu_ring.draw_ops);
+        try fields.append(h.gpa, &list, &h.back.gpu_ring.flights);
+    }
     for (h.back.contexts) |c| if (c) |x| try x.buffers(&list, h.gpa);
     if (h.disk_stage) |b| try list.append(h.gpa, b);
     if (h.draft) |d| {
