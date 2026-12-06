@@ -65,10 +65,27 @@ pub fn axisOf(name: []const u8) ?Axis {
 
 /// Device bytes of one rank's cut of a BF16 [n, k] projection, its rows padded as packBf16 pads them.
 pub fn residentBytes(n: usize, k: usize, axis: Axis, world: usize) !u64 {
+    return residentBytesFor(.bf16, n, k, axis, world);
+}
+
+/// Device bytes of one rank's cut of a BF16, MXFP8 or NVFP4 projection, including scales and 128-row padding.
+pub fn residentBytesFor(dtype: safetensors.DType, n: usize, dim1: usize, axis: Axis, world: usize) !u64 {
+    const k = if (dtype == .u8) try std.math.mul(usize, dim1, 2) else dim1;
     const part = (try Cut.init(if (axis == .rows) n else k, world, 0)).width();
     const rows = if (axis == .rows) part else n;
     const cols = if (axis == .rows) k else part;
-    return try std.math.mul(u64, try std.math.mul(u64, cuda.nvfp4.padded(rows), cols), 2);
+    return switch (dtype) {
+        .bf16 => try std.math.mul(u64, try std.math.mul(u64, cuda.nvfp4.padded(rows), cols), 2),
+        .f8_e4m3 => blk: {
+            const codes = try std.math.mul(u64, cuda.mxfp8.padded(rows), cols);
+            break :blk try std.math.add(u64, codes, codes / 32);
+        },
+        .u8 => blk: {
+            const codes = try std.math.mul(u64, cuda.nvfp4.padded(rows), cols / 2);
+            break :blk try std.math.add(u64, codes, codes / 8);
+        },
+        else => error.UnsupportedQuantization,
+    };
 }
 
 /// One rank's device bytes of a tensor the head split cuts (in-projection parts, conv1d, A_log, dt_bias); null: none.
@@ -77,12 +94,25 @@ pub fn headBytes(name: []const u8, e: Entry, world: usize) !?u64 {
     const bytes: u64 = e.end - e.begin;
     inline for (.{ .{ ".linear_attn", heads_cut.delta_parts }, .{ ".self_attn", heads_cut.attention_parts } }) |class| {
         inline for (class[1], 0..) |part, i| if (std.mem.endsWith(u8, name, class[0] ++ part ++ ".weight")) {
-            if (e.dtype != .bf16 or e.rank != 2) return null;
+            if (e.rank != 2 or (e.dtype != .bf16 and e.dtype != .f8_e4m3 and e.dtype != .u8)) return null;
             const s = if (comptime std.mem.eql(u8, class[0], ".linear_attn")) try heads_cut.delta(h, 0) else try heads_cut.attention(h, 0);
-            const k: u64 = e.dim(1);
+            const pad_n = if (e.dtype == .f8_e4m3) cuda.mxfp8.padded(s.n) else cuda.nvfp4.padded(s.n);
             // the stitched weight packs as one: its rows past the last part's padded once, counted with the first
-            const pad: u64 = if (i == 0) cuda.nvfp4.padded(s.n) - s.n else 0;
-            return (s.ranges[i].rows() + pad) * k * 2;
+            const pad: u64 = if (i == 0) pad_n - s.n else 0;
+            const rows: u64 = s.ranges[i].rows() + pad;
+            const dim1: u64 = e.dim(1);
+            return switch (e.dtype) {
+                .bf16 => rows * dim1 * 2,
+                .f8_e4m3 => blk: {
+                    const codes = rows * dim1;
+                    break :blk codes + codes / 32;
+                },
+                .u8 => blk: {
+                    const codes = rows * dim1;
+                    break :blk codes + codes / 8;
+                },
+                else => unreachable,
+            };
         };
     }
     if (std.mem.endsWith(u8, name, ".linear_attn.conv1d.weight")) {
@@ -195,12 +225,16 @@ test "the head split's per-rank bytes: stitched parts as packed once, half the c
     // at one rank every share is the whole tensor
     try std.testing.expectEqual(@as(?u64, 10240 * 4 * 2), try headBytes(root ++ ".conv1d.weight", conv, 1));
     try std.testing.expectEqual(@as(?u64, 48 * 4), try headBytes(root ++ ".A_log", gates, 1));
-    // whole on both ranks, or not BF16: not the head split's to price
+    // whole on both ranks, or affine: not the head split's to price
     for ([_][]const u8{ root ++ ".norm.weight", attn ++ ".q_norm.weight", attn ++ ".indexer.k_layernorm.weight", attn ++ ".o_proj.weight", root ++ ".out_proj.weight" }) |name|
         try std.testing.expectEqual(@as(?u64, null), try headBytes(name, bf.entry(256, k), 2));
-    var fp8 = bf.entry(10240, k);
-    fp8.dtype = .f8_e4m3;
-    try std.testing.expectEqual(@as(?u64, null), try headBytes(root ++ ".in_proj_qkv.weight", fp8, 2));
+    const fp8: Entry = .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ 10240, k, 1, 1, 1 }, .begin = 0, .end = 10240 * k };
+    try std.testing.expectEqual(@as(?u64, (5120 + 80) * k * 33 / 32), try headBytes(root ++ ".in_proj_qkv.weight", fp8, 2));
+    const fp4: Entry = .{ .dtype = .u8, .rank = 2, .shape = .{ 10240, k / 2, 1, 1, 1 }, .begin = 0, .end = 10240 * (k / 2) };
+    try std.testing.expectEqual(@as(?u64, (5120 + 80) * (k / 2) * 9 / 8), try headBytes(root ++ ".in_proj_qkv.weight", fp4, 2));
+    var affine = bf.entry(10240, k / 8);
+    affine.dtype = .u32;
+    try std.testing.expectEqual(@as(?u64, null), try headBytes(root ++ ".in_proj_qkv.weight", affine, 2));
     try std.testing.expectError(error.UnexpectedTensor, headBytes(root ++ ".conv1d.weight", bf.entry(64, 4), 2));
     try std.testing.expectError(error.UnevenHeadSplit, headBytes(root ++ ".A_log", gates, 3));
 }
