@@ -1,6 +1,6 @@
 //! An adapter owns real buffers and arithmetic; this protocol checks shapes and keeps preparation claims explicit.
 const std = @import("std");
-const ck = @import("../checkpoint.zig");
+const ck = @import("../qwen27/checkpoint.zig");
 const Config = @import("config.zig").Config;
 pub const Mode = enum { bf16_reference, prepared_q4_reference, python_q4g64 };
 pub const Preparation = struct {

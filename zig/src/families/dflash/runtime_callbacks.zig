@@ -1,7 +1,7 @@
 //! Typed draft callbacks share the target queue and encode primitives into one owned frame.
 const std = @import("std");
 const op = @import("operators.zig");
-const ck = @import("../checkpoint.zig");
+const ck = @import("../qwen27/checkpoint.zig");
 const Config = @import("config.zig").Config;
 const Backend = @import("runtime_backend.zig").Backend;
 const Ref = @import("runtime_backend.zig").Ref;

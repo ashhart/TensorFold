@@ -1,6 +1,6 @@
 //! Fake operators prove the forward schedule, dtype boundaries and commit failure handling.
 const std = @import("std");
-const ck = @import("../checkpoint.zig");
+const ck = @import("../qwen27/checkpoint.zig");
 const cfg = @import("config.zig");
 const op = @import("operators.zig");
 const execution = @import("execution.zig");

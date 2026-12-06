@@ -2,7 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
-const cfg = @import("../qwen27/dflash/config.zig");
+const cfg = @import("../dflash/config.zig");
 const dattn = @import("metal_dflash_attention.zig");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };

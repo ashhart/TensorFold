@@ -1,8 +1,8 @@
 //! GLM's DFlash2 drafter graph: incoai's tensor names and shapes, borrowed BF16, the target's embedding read elsewhere.
 const std = @import("std");
 const ck = @import("../qwen27/checkpoint.zig");
-const shared = @import("../qwen27/dflash/weights.zig");
-const Config = @import("../qwen27/dflash/config.zig").Config;
+const shared = @import("../dflash/weights.zig");
+const Config = @import("../dflash/config.zig").Config;
 
 pub const Tensor = shared.Tensor;
 pub const Layer = shared.Layer;

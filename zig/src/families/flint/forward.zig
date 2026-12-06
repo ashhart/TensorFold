@@ -136,7 +136,7 @@ pub fn runShared(m: *const Model, s: *st.Scratch, segments: []const Segment, ids
     x.glue(.norm, normed, &.{ b(s.resid), t(W.layers[0].input_norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
     for (W.layers[0..c.layers], 0..) |l, i| {
         try layer(x, segments, l, i, n, if (i + 1 < c.layers) W.layers[i + 1].input_norm else null);
-        if (out.taps) if (std.mem.indexOfScalar(u32, @import("../qwen27/dflash/config.zig").flint_tap_ids[0..5], @intCast(i))) |tap| {
+        if (out.taps) if (std.mem.indexOfScalar(u32, @import("../dflash/config.zig").flint_tap_ids[0..5], @intCast(i))) |tap| {
             var first: usize = 0;
             for (segments) |seg| {
                 const dst = seg.cache.taps orelse return error.FlintTapsNotPrepared;

@@ -1,5 +1,5 @@
 //! Dense Qwen text configuration and checkpoint contracts. GPU forward pieces follow separately.
-pub const dflash = @import("dflash/root.zig");
+pub const dflash = @import("../dflash/root.zig");
 pub const yarn = @import("yarn.zig");
 pub const loop = @import("loop.zig");
 pub const loop_affine = @import("loop_affine.zig");
