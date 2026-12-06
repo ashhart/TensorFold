@@ -1,4 +1,4 @@
-//! Shared refreshing CUDA graphs for native decode windows; live arguments are recorded on every hit.
+//! CUDA graphs for native decode windows whose position metadata is staged before dispatch.
 const std = @import("std");
 const cuda = @import("cuda");
 const gc = cuda.graph_cache;
@@ -34,7 +34,16 @@ pub fn keyOf(parts: anytype, head0: usize, heads: usize, record: bool, dspark: b
 pub const Graphs = struct {
     state: ?*State = null,
     off: bool = false,
+    static_replay: ?bool = null,
     const State = struct { engine: gc.CudaEngine, cache: gc.Cache(Key) };
+
+    pub fn staticReplay(g: *Graphs) !bool {
+        if (g.static_replay) |enabled| return enabled;
+        const env = @import("sys").environment;
+        const name = "TF_INKLING2_STATIC_GRAPH";
+        g.static_replay = try env.value(bool, name, (env.Process{}).get(name), false);
+        return g.static_replay.?;
+    }
 
     pub fn drop(g: *Graphs) void {
         if (g.state) |s| s.cache.dropAll();
@@ -65,12 +74,14 @@ pub const Graphs = struct {
                 g.off = true;
                 return body.run(body.ctx, stream);
             }
+            const replay = try g.staticReplay();
             const fresh = gpa.create(State) catch {
                 g.off = true;
                 return body.run(body.ctx, stream);
             };
             fresh.engine = .{ .d = d };
-            fresh.cache = gc.Cache(Key).init(gpa, fresh.engine.refreshing(), settings);
+            const executor = if (replay) fresh.engine.engine() else fresh.engine.refreshing();
+            fresh.cache = gc.Cache(Key).init(gpa, executor, settings);
             fresh.cache.name = "inkling2 decode";
             g.state = fresh;
             break :setup fresh;
