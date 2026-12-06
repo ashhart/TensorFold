@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `engines/mlx_tf`: Ergo's TFQ MoE prefill runs batches of 16 or more rows in one expert-bucketed pass, bit-equal to the per-row path.
+
 - Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
 
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926).
