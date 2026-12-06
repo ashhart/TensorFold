@@ -46,6 +46,11 @@ pub const Model = struct {
 
     /// `spec`'s tensors from an open checkpoint under its scope (a model whose Qwen3 sits beside other parts).
     pub fn fromCheckpoint(gpa: Allocator, d: *const cuda.Driver, ck: *Checkpoint, spec: config.Spec, head: []const u8) !Model {
+        return fromSource(gpa, d, ck, spec, head);
+    }
+
+    /// `fromCheckpoint` over any `ck` whose `expect(name, dtype, shape)` gives a tensor (a decoded release's slots).
+    pub fn fromSource(gpa: Allocator, d: *const cuda.Driver, ck: anytype, spec: config.Spec, head: []const u8) !Model {
         var m: Model = .{ .gpa = gpa, .spec = spec, .head = head, .embed = 0, .final_norm = 0, .layers = &.{}, .st = .{ .gpa = gpa, .d = d } };
         errdefer m.deinit();
         m.embed = try projection(ck, &m.st, "embed_tokens.weight", spec.vocab, spec.hidden);
@@ -62,12 +67,12 @@ pub const Model = struct {
 };
 
 /// A BF16 matrix `key` of shape (n, k), uploaded as stored.
-fn projection(ck: *Checkpoint, st: *store.Store, name: []const u8, n: usize, k: usize) !u64 {
+fn projection(ck: anytype, st: *store.Store, name: []const u8, n: usize, k: usize) !u64 {
     return st.put((try ck.expect(name, .bf16, &.{ n, k })).bytes);
 }
 
 /// An RMS norm weight `key` of `n` values, widened to fp32 on the device.
-fn norm(ck: *Checkpoint, st: *store.Store, name: []const u8, n: usize) !u64 {
+fn norm(ck: anytype, st: *store.Store, name: []const u8, n: usize) !u64 {
     const src = try ck.expect(name, .bf16, &.{n});
     const wide = try st.gpa.alloc(f32, n);
     defer st.gpa.free(wide);
@@ -75,7 +80,7 @@ fn norm(ck: *Checkpoint, st: *store.Store, name: []const u8, n: usize) !u64 {
     return st.put(std.mem.sliceAsBytes(wide));
 }
 
-fn layer(ck: *Checkpoint, st: *store.Store, s: config.Spec, i: usize) !Layer {
+fn layer(ck: anytype, st: *store.Store, s: config.Spec, i: usize) !Layer {
     var buf: [128]u8 = undefined;
     const qw = s.heads * s.head_dim;
     const kvw = s.kv_heads * s.head_dim;

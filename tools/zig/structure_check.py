@@ -19,6 +19,7 @@ CORE = "core"
 ALLOWED_FAMILY_EDGES = {
     ("families/qwen27", "families/qwen_shared"): "Qwen27 Metal shares EXLR8 placement with its CUDA adapter.",
     ("families/qwen3_5", "families/qwen_shared"): "Qwen27 CUDA shares EXLR8 placement with its Metal adapter.",
+    ("families/qwen3_asr", "families/qwen_shared"): "Qwen3-ASR EXLR8 reuses its problem text and hash check.",
     ("families/qwen3", "families/llama"): "Qwen3's Metal prompt path runs llama's dense Metal forward.",
 }
 ADD_IMPORT = re.compile(r'addImport\(\s*"(\w+)"\s*,\s*([^;]*?)\)\s*;', re.S)
