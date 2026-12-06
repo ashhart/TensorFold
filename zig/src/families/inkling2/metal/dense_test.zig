@@ -448,8 +448,8 @@ const AttnRecorder = struct {
     dense6_knorm: state.Ref = undefined,
     dense6_vnorm: state.Ref = undefined,
 
-    fn projectOne(_: *const FakeAttnModel, rec: *AttnRecorder, weight: ck.Tensor, input: state.Ref, out: state.Ref, rows: usize) void {
-        rec.one_calls[rec.one_count] = .{ .w_off = weight.offset, .in_buf = input.buf, .out_buf = out.buf, .rows = rows };
+    fn projectOne(_: *const FakeAttnModel, rec: *AttnRecorder, weight: model_file.DenseWeight, input: state.Ref, out: state.Ref, rows: usize) void {
+        rec.one_calls[rec.one_count] = .{ .w_off = weight.bf16.offset, .in_buf = input.buf, .out_buf = out.buf, .rows = rows };
         rec.one_count += 1;
     }
 
@@ -463,12 +463,12 @@ const AttnRecorder = struct {
 
 fn dummyLayerWeights() model_file.LayerWeights {
     var w: model_file.LayerWeights = undefined;
-    w.attn.wq = dummyWeight(1, 3072);
-    w.attn.wk = dummyWeight(2, 1024);
-    w.attn.wv = dummyWeight(3, 1024);
-    w.attn.wr = dummyWeight(4, 384);
-    w.attn.sink = dummyWeight(5, 24);
-    w.attn.gate = dummyWeight(6, 3072);
+    w.attn.wq = .{ .bf16 = dummyWeight(1, 3072) };
+    w.attn.wk = .{ .bf16 = dummyWeight(2, 1024) };
+    w.attn.wv = .{ .bf16 = dummyWeight(3, 1024) };
+    w.attn.wr = .{ .bf16 = dummyWeight(4, 384) };
+    w.attn.sink = .{ .bf16 = dummyWeight(5, 24) };
+    w.attn.gate = .{ .bf16 = dummyWeight(6, 3072) };
     return w;
 }
 
@@ -533,12 +533,12 @@ test "attention projection dispatch invokes projectOne for M5/pre-M5 prompts and
         try t.expectEqual(@as(usize, 6), rec.one_count);
         try t.expectEqual(@as(usize, 0), rec.dense6_count);
         const want = [6]AttnCall{
-            .{ .w_off = w.attn.wq.offset, .in_buf = s.q_norm, .out_buf = s.q_raw, .rows = rows },
-            .{ .w_off = w.attn.wk.offset, .in_buf = knorm.buf, .out_buf = s.k_raw, .rows = rows },
-            .{ .w_off = w.attn.wv.offset, .in_buf = vnorm.buf, .out_buf = s.v_raw, .rows = rows },
-            .{ .w_off = w.attn.wr.offset, .in_buf = s.q_norm, .out_buf = s.rel_raw, .rows = rows },
-            .{ .w_off = w.attn.sink.offset, .in_buf = s.q_norm, .out_buf = s.sink, .rows = rows },
-            .{ .w_off = w.attn.gate.offset, .in_buf = s.q_norm, .out_buf = s.gate, .rows = rows },
+            .{ .w_off = w.attn.wq.bf16.offset, .in_buf = s.q_norm, .out_buf = s.q_raw, .rows = rows },
+            .{ .w_off = w.attn.wk.bf16.offset, .in_buf = knorm.buf, .out_buf = s.k_raw, .rows = rows },
+            .{ .w_off = w.attn.wv.bf16.offset, .in_buf = vnorm.buf, .out_buf = s.v_raw, .rows = rows },
+            .{ .w_off = w.attn.wr.bf16.offset, .in_buf = s.q_norm, .out_buf = s.rel_raw, .rows = rows },
+            .{ .w_off = w.attn.sink.bf16.offset, .in_buf = s.q_norm, .out_buf = s.sink, .rows = rows },
+            .{ .w_off = w.attn.gate.bf16.offset, .in_buf = s.q_norm, .out_buf = s.gate, .rows = rows },
         };
         try t.expectEqualSlices(AttnCall, &want, &rec.one_calls);
     }

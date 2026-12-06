@@ -165,6 +165,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     const drafter_dir = drafterDirectory(o);
     errdefer model.deinit();
+    if (drafter_dir != null and model.config.quant != .modelopt_nvfp4) {
+        problem.* = "--drafter: Inkling 2 Mini DSpark and DFlash2 require an NVFP4 target checkpoint";
+        model.deinit();
+        return null;
+    }
     const drafter: ?AttachedDrafter = if (drafter_dir) |dir| blk: {
         if (dflash2_weights.isDFlash2Dir(gpa, io, dir)) {
             const df = dflash2.Drafter.init(gpa, io, model.device, model, dir) catch |err| {

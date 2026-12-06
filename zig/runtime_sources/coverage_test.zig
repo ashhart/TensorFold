@@ -30,7 +30,9 @@ const Checker = struct {
     const OptionRule = enum { mlx, precise, mlx_or_precise };
     const precise_exports = [_][]const u8{
         "h3_image_encoder_kernels.source",
+        "inkling2_metal.affine4",
         "inkling2_metal.inkling2_dflash2",
+        "kernel_sources.inkling2.affine4",
         "kernel_sources.inkling2.inkling2_dflash2",
         "kernel_sources.core_affine_embed",
         "kernel_sources.core_shared_attention",
