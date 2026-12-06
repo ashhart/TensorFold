@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 on CUDA: `TF_DSV41_LAYER_HASH=PREFIX` (unset by default) makes each rank write its per-layer trace hashes to a new `PREFIX.rankN.jsonl`, so two TP runs that part on a repeat can be compared layer by layer; while it is set, traced programs run eagerly whatever `TF_DSV41_GRAPHS` asks for, and unset or blank adds no writer or trace work (#3297).
+
 docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-exact (#6699)
 
 - Server: `POST /api/embeddings`; `tensorfold setup` for coding agents; an Ed25519 benchmark receipt verifier.
