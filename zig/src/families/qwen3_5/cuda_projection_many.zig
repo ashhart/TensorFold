@@ -64,6 +64,7 @@ fn report(path: explain.Projection, ls: []const Proj, rows: usize, prompt: bool)
     const format: explain.StoredFormat = switch (ls[0]) {
         .ql => .modelopt,
         .x3 => .exl3,
+        .x8 => .exlr8,
         .tfq3 => .tfq3,
         .tfq5 => .tfq5,
         .bf => .bf16,
