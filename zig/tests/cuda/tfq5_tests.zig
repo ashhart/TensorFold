@@ -372,7 +372,7 @@ pub fn bench(gpu: check.Gpu) !void {
                 .rate_x2 = @intCast(rate_x2),
             };
             const wt_bytes: f64 = @floatFromInt(nw * 4 + ns * 2);
-            const split_k = tf5.pickSplitK(sh.n, sh.k);
+            const split_k = tf5.pickSplitKShape(sh.n, sh.k);
 
             for (0..10) |_| try k5.matvecDecode(stream, w, dx.ptr, sh.k, dy.ptr, sh.n, 1, split_k, false, false);
             try stream.synchronize();
@@ -452,14 +452,14 @@ fn benchRows(gpu: check.Gpu, k5: *tf5.Kernels, tables: tf5.UploadedTables, strea
                 const iters: usize = 40;
                 try ev0.record(stream);
                 for (0..iters) |_| {
-                    const split = if (arm == 1) tf5.pickSplitK(sh.n, sh.k) else rows_k.rowSplit(sh.n, sh.k, rows);
+                    const split = if (arm == 1) tf5.pickSplitKShape(sh.n, sh.k) else rows_k.rowSplit(sh.n, sh.k, rows);
                     try k5.matvecDecode(stream, w, dx.ptr, sh.k, dy.ptr, sh.n, rows, split, false, false);
                 }
                 try ev1.record(stream);
                 try ev1.synchronize();
                 if (round > 0) us[arm] += @as(f64, try ev0.elapsedMs(ev1)) * 1000.0 / @as(f64, @floatFromInt(iters * 2 * 7));
             };
-            std.debug.print("RESULT TFQ5 rows n={d} k={d} rows={d}: main {d:.2}us (split {d}) | shape split {d:.2}us (split {d}) | {d:.1}%\n", .{ sh.n, sh.k, rows, us[0], rows_k.rowSplit(sh.n, sh.k, rows), us[1], tf5.pickSplitK(sh.n, sh.k), (us[1] / us[0] - 1) * 100 });
+            std.debug.print("RESULT TFQ5 rows n={d} k={d} rows={d}: main {d:.2}us (split {d}) | shape split {d:.2}us (split {d}) | {d:.1}%\n", .{ sh.n, sh.k, rows, us[0], rows_k.rowSplit(sh.n, sh.k, rows), us[1], tf5.pickSplitKShape(sh.n, sh.k), (us[1] / us[0] - 1) * 100 });
         }
     }
 }

@@ -38,6 +38,8 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_KOLIBRI_COUNTERS", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_POOL_AFTER_WARMUP", .raw = "0", .n = 0 },
     .{ .name = "TF_CUDA_POOL_AFTER_WARMUP", .raw = "1", .n = 1 },
+    .{ .name = "TF_CUDA_TFQ5_SHAPE_SPLITK", .raw = "0", .n = 0 },
+    .{ .name = "TF_CUDA_TFQ5_SHAPE_SPLITK", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_PREFILL_TRACE", .raw = "0", .n = 0 },
     .{ .name = "TF_CUDA_PREFILL_TRACE", .raw = "1", .n = 1 },
     .{ .name = "TF_INK2_ROUND_TRACE", .raw = "0", .n = 0 },
