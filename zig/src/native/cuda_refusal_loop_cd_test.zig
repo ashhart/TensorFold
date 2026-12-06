@@ -9,3 +9,12 @@ test "--loop-cd-omega rides --loop-adapter: alone it is refused, with the adapte
     try std.testing.expectStringStartsWith(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_cd_ref_first = true }) orelse "", "--loop-cd-ref");
     for ([_]bool{ false, true }) |f| try std.testing.expect(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = 4, .loop_cd_omega = 0.15, .loop_cd_ref_first = f }) == null);
 }
+
+test "--loop-cd-omega refuses non-finite native requests by name even at one pass" {
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) }) |value| {
+        for ([_]u32{ 1, 2, 3 }) |passes| {
+            const why = family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = passes, .loop_cd_omega = value });
+            try std.testing.expectStringStartsWith(why orelse "", "--loop-cd-omega");
+        }
+    }
+}
