@@ -3,6 +3,8 @@ const std = @import("std");
 const ze = @import("ze");
 const ld = @import("xpu_load.zig");
 const host_cache = @import("xpu_host_cache.zig");
+const ctrl_fast = @import("xpu_ctrl_fast.zig");
+const graph = @import("xpu_graph.zig");
 const fwd = @import("xpu_forward.zig");
 const dflash2 = @import("xpu_dflash2.zig");
 const arena_mod = @import("xpu_arena.zig");
@@ -152,8 +154,7 @@ pub const RankActs = struct {
     top64_v: ?*anyopaque = null, // [256 * 64] f32
     top64_i: ?*anyopaque = null, // [256 * 64] i32
     row_f32: ?*anyopaque = null, // [vocab] f32
-    phase_arena: arena_mod.Region = undefined,
-    gdn_chunk: ?@import("xpu_gdn_chunk.zig").Scratch = null,
+    d_pos: ?*anyopaque = null,
 };
 
 pub fn allocHostSlice(comptime T: type, d0: *Dev, gpus: []ze.Gpu, count: usize) ![]T {
@@ -295,6 +296,7 @@ pub fn freeSeq(r: *Runner, s: *Seq) void {
     if (s == &r.own) return;
     if (r.cur == s) r.cur = &r.own;
     r.syncAll() catch {};
+    r.graphs.invalidateSeq(@intFromPtr(s), graph.dropper(r));
     const conv_b = (gdn_taps - 1) * r.shp.gdn_conv * 2;
     const st_b = r.shp.nv * 128 * 128 * 4;
     const sproj_b = max_verify_rows * r.shp.gdn_pw * 2;
