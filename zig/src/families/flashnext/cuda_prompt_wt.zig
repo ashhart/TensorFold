@@ -572,10 +572,16 @@ fn loadDenseHc(gpa: std.mem.Allocator, driver: *cuda.Driver, store: *Store, pref
 
 pub fn stitch(gpa: std.mem.Allocator, store: *Store, prefix: []const u8, names: []const []const u8) !struct { w: []u8, s: []u8, b: []u8, n: usize } {
     var buf: [180]u8 = undefined;
-    var ws: [6][]u8 = undefined;
-    var ss: [6][]u8 = undefined;
-    var bs: [6][]u8 = undefined;
+    comptime std.debug.assert(names_capacity >= 6);
+    var ws: [names_capacity][]u8 = undefined;
+    var ss: [names_capacity][]u8 = undefined;
+    var bs: [names_capacity][]u8 = undefined;
     var n: usize = 0;
+    errdefer for (0..n) |i| {
+        gpa.free(ws[i]);
+        gpa.free(ss[i]);
+        gpa.free(bs[i]);
+    };
     for (names, 0..) |part, i| {
         const got = try join3(gpa, store, &buf, prefix, part);
         ws[i] = got.w;
@@ -583,13 +589,23 @@ pub fn stitch(gpa: std.mem.Allocator, store: *Store, prefix: []const u8, names: 
         bs[i] = got.b;
         n += 1;
     }
-    defer for (0..n) |i| {
+    // each concatenation stages into a local result with its own errdefer, so a later one's
+    // failure frees the earlier results and the caller owns only the finished triple
+    const w = try cat(gpa, ws[0..n]);
+    errdefer gpa.free(w);
+    const s = try cat(gpa, ss[0..n]);
+    errdefer gpa.free(s);
+    const b = try cat(gpa, bs[0..n]);
+    for (0..n) |i| {
         gpa.free(ws[i]);
         gpa.free(ss[i]);
         gpa.free(bs[i]);
-    };
-    return .{ .w = try cat(gpa, ws[0..n]), .s = try cat(gpa, ss[0..n]), .b = try cat(gpa, bs[0..n]), .n = n };
+    }
+    return .{ .w = w, .s = s, .b = b, .n = n };
 }
+
+/// The most parts one stitched loader passes; `stitch` refuses more than fits its arrays.
+pub const names_capacity = 6;
 
 test {
     _ = @import("cuda_prompt_wt_test.zig");
