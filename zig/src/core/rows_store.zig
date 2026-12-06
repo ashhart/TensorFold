@@ -53,7 +53,7 @@ pub const State = struct {
 /// A block file's bytes, and how many states name it.
 pub const Block = struct { bytes: u64, refs: u32 = 0 };
 
-pub const Counts = struct { written: u64 = 0, read: u64 = 0, reads: u64 = 0, writes: u64 = 0, skipped: u64 = 0, failed: u64 = 0, evicted: u64 = 0, verified: u64 = 0, differed: u64 = 0 };
+pub const Counts = struct { written: u64 = 0, read: u64 = 0, reads: u64 = 0, writes: u64 = 0, skipped: u64 = 0, failed: u64 = 0, evicted: u64 = 0, verified: u64 = 0, differed: u64 = 0, waited: u64 = 0 };
 
 /// --spill-gib: off (every keep written behind), evicted (evictions and close), finish (both: evictions finish).
 pub const Spill = enum { off, evicted, finish };
