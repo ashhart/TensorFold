@@ -189,3 +189,71 @@ test "round profiler: a failed wait drops the closing segment and keeps the time
     const closing = @intFromPtr(p.ev[3].handle.?);
     for (Fake.log[0..Fake.logged]) |c| try std.testing.expect(!(c.op == 'e' and c.event == closing));
 }
+
+const Ownership = struct {
+    var calls: usize = 0;
+    var fail: ?usize = null;
+    var releases: [prof.max_marks]usize = @splat(0);
+    var invalid: usize = 0;
+
+    fn reset(at: ?usize) void {
+        calls = 0;
+        fail = at;
+        releases = @splat(0);
+        invalid = 0;
+    }
+
+    fn create(out: *cuda.abi.Event, _: c_uint) callconv(.c) cuda.abi.Result {
+        calls += 1;
+        if (fail == calls) return cuda.abi.error_not_ready;
+        out.* = @ptrFromInt(calls);
+        return 0;
+    }
+
+    fn destroy(handle: cuda.abi.Event) callconv(.c) cuda.abi.Result {
+        const id = @intFromPtr(handle);
+        if (id == 0 or id > releases.len or id > calls or fail == id) {
+            invalid += 1;
+        } else releases[id - 1] += 1;
+        return 0;
+    }
+
+    fn driverOf() cuda.Driver {
+        var d = driver();
+        d.api.cuEventCreate = create;
+        d.api.cuEventDestroy_v2 = destroy;
+        return d;
+    }
+};
+
+fn failedCreation(at: usize) !void {
+    Ownership.reset(at);
+    var d = Ownership.driverOf();
+    try std.testing.expectError(error.NotReady, prof.Prof.init(&d, streamOf(&d)));
+    try std.testing.expectEqual(at, Ownership.calls);
+    for (Ownership.releases, 1..) |count, id| try std.testing.expectEqual(@as(usize, @intFromBool(id < at)), count);
+    try std.testing.expectEqual(@as(usize, 0), Ownership.invalid);
+}
+
+test "round profiler: first creation failure owns no events" {
+    try failedCreation(1);
+}
+
+test "round profiler: third creation failure releases the two owned events once" {
+    try failedCreation(3);
+}
+
+test "round profiler: last creation failure releases the entire owned prefix once" {
+    try failedCreation(prof.max_marks);
+}
+
+test "round profiler: successful creation retains all events until normal deinit" {
+    Ownership.reset(null);
+    var d = Ownership.driverOf();
+    var p = try prof.Prof.init(&d, streamOf(&d));
+    try std.testing.expectEqual(@as(usize, prof.max_marks), Ownership.calls);
+    for (Ownership.releases) |count| try std.testing.expectEqual(@as(usize, 0), count);
+    p.deinit();
+    for (Ownership.releases) |count| try std.testing.expectEqual(@as(usize, 1), count);
+    try std.testing.expectEqual(@as(usize, 0), Ownership.invalid);
+}
