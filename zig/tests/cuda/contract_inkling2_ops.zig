@@ -23,7 +23,7 @@ pub const Set = struct {
     mix_roles: [2]G(roles.Roles(.mix)) = undefined,
     embeds: [2]G(rows.Embed) = undefined,
     dots: [13]G(rows.Rowdot) = undefined,
-    staged_dots: [11]G(rows.Rowdot) = undefined,
+    staged_dots: [12]G(rows.Rowdot) = undefined,
     caps: [2]G(rows.Softcap) = undefined,
     topks: [2]K(route.Topk) = undefined,
     gateups: [2]G(route.Gateup) = undefined,
@@ -56,7 +56,7 @@ pub const Set = struct {
             .stage_probe = i == 8,
             .prompt_64x16 = i >= 9,
             .tiles = true,
-            .pattern = @fromBackingInt(@intCast(@min(i, 3))),
+            .pattern = if (i == 11) .overflow else @fromBackingInt(@intCast(@min(i, 3))),
             .short = i == 4 or i == 10,
             .offset = i == 5,
         } };
