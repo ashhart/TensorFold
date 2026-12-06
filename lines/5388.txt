@@ -1,0 +1,1 @@
+GLM CUDA HC shared-row launches remain opt-in through TF_GLM_HC_ROWS; keep the contract entry within the source limit.
