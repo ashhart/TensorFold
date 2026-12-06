@@ -1,9 +1,11 @@
 //! TF_KV_SHARE: what a family on the core pool calls of one prompt store over its pages (native/cuda_prompt_pages.zig).
 const std = @import("std");
 const kv = @import("kv_pool.zig");
+pub const why = @import("lanes").paged_why;
+pub const Gone = why.Gone;
 
 /// Where a pass resumes and the marks it keeps states at (`marks` the store's allocation, freed by `free`).
-pub const Plan = struct { from: u32 = 0, marks: []const u32 = &.{} };
+pub const Plan = struct { from: u32 = 0, marks: []const u32 = &.{}, why: why.Why = .{} };
 
 /// An image's exact identity, as the store compares it beside the key (cache_images.Identity, core-side).
 pub const Image = struct { at: u32, tokens: u32, gh: u32, gw: u32, hash: u64 };
@@ -71,7 +73,7 @@ pub const Prompts = struct {
             for (adopt.items) |id| pool.release(id);
             return e;
         };
-        return .{ .from = got.from, .marks = marks };
+        return .{ .from = got.from, .marks = marks, .why = got.why };
     }
 
     /// At mark `at` the store takes the stream's pages and state; pages it held replace `l`'s, the whole table written.

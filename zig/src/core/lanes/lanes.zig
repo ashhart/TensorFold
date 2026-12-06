@@ -33,6 +33,7 @@ pub const pocket_usage = @import("pocket_usage.zig");
 pub const stream = @import("stream.zig");
 pub const backend = @import("backend.zig");
 pub const why = @import("why.zig");
+pub const paged_why = @import("paged_why.zig");
 pub const embedding = @import("embedding.zig");
 pub const readout = @import("readout.zig");
 pub const events = @import("events.zig");

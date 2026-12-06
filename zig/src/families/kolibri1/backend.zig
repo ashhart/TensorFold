@@ -252,7 +252,9 @@ pub const Kolibri = struct {
     fn plan(x: *Kolibri, s: *Stream, adopt: *std.ArrayList(u32)) !kp.Plan {
         const pr = x.prompts orelse return .{};
         x.pending = null;
-        return pr.plan(x.gpa, &x.pool.?, .of(s.prompt()), s.history_len, s.shared_prefixes, @ptrCast(s), adopt);
+        const got = try pr.plan(x.gpa, &x.pool.?, .of(s.prompt()), s.history_len, s.shared_prefixes, @ptrCast(s), adopt);
+        s.cache_why = got.why;
+        return got;
     }
 
     /// A new lane's table starts with the kept pages, held once more by its lease (rows below `from`, never written).
