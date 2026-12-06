@@ -27,6 +27,8 @@ pub const Ctx = struct {
     baseline: ?Collective = null,
     /// The communicator under test sums in rank order (`reference.reduce`'s order), so the reference is its answer.
     rank_order: bool = false,
+    /// Sums of at most this many bytes per rank use rank order for mailbox-summed types (f32, bf16).
+    rank_order_max: usize = 0,
     oracle: cuda.DeviceBuffer,
 
     pub fn init(d: *const cuda.Driver, gpa: std.mem.Allocator, rank: u32, world: u32, max_bytes: usize) !Ctx {
@@ -82,9 +84,13 @@ pub const Ctx = struct {
         return tp.roce_suite_policy.partner(c.rank, c.world, c.omit_p2p);
     }
 
+    fn rankOrder(c: *const Ctx, n: usize, t: DType) bool {
+        return c.rank_order or (n <= c.rank_order_max and (t == .f32 or t == .bf16));
+    }
+
     /// Above two ranks, the actual NCCL result is the reference, with the same in-place geometry.
     fn sumReference(c: *Ctx, n: usize, t: DType, offset: ?usize, input: cuda.abi.DevicePtr) !void {
-        if (c.world == 2 or c.rank_order or t == .u8 or t == .i32 or t == .i64) return;
+        if (c.world == 2 or c.rankOrder(n, t) or t == .u8 or t == .i32 or t == .i64) return;
         const slow = c.baseline orelse return error.MissingNcclReference;
         const out = c.oracle.ptr + (offset orelse 0);
         if (offset) |skew| try c.oracle.uploadAsync(skew, c.mine(n), c.stream.handle);
@@ -226,17 +232,22 @@ pub const Ctx = struct {
             for (1..w) |r| @memcpy(want1[r * n ..][0..n], want1[0..n]); // the gather of equal sums: w times the same
             for (views[0..w]) |*v| v.* = want1[0 .. w * n];
             reference.reduce(want3[0 .. w * n], views[0..w], .f32, .sum);
-            if (c.world > 2) {
+            // above two ranks NCCL's sums are the reference only where NCCL carries them
+            if (c.world > 2 and !(c.rankOrder(n, .bf16) and c.rankOrder(w * n, .f32))) {
                 const slow = c.baseline orelse return error.MissingNcclReference;
-                try slow.allReduce(x0, x1, half, .bf16, .sum, c.stream.handle);
+                // x1 aliases c.out.ptr, so uploading want1 into c.out populates x1 for slow.allGather below
+                if (c.rankOrder(n, .bf16)) try c.out.uploadAsync(0, want1[0..n], c.stream.handle) else try slow.allReduce(x0, x1, half, .bf16, .sum, c.stream.handle);
                 try slow.allGather(x1, x2, half, .bf16, c.stream.handle);
-                try slow.allReduce(x2, x3, w * n / 4, .f32, .sum, c.stream.handle);
-                if (peer) |p| try slow.exchange(x3, x4, w * n / 4, .f32, p, c.stream.handle);
+                if (!c.rankOrder(w * n, .f32)) try slow.allReduce(x2, x3, w * n / 4, .f32, .sum, c.stream.handle);
                 try c.stream.synchronize();
                 try c.out.download(0, want1[0..n]);
-                try c.out.download(n, want3);
-                if (peer != null) try c.out.download((1 + w) * n, want4);
-            } else @memcpy(want4, want3);
+                if (!c.rankOrder(n, .bf16)) for (1..w) |r| @memcpy(want1[r * n ..][0..n], want1[0..n]);
+                if (!c.rankOrder(w * n, .f32)) try c.out.download(n, want3) else {
+                    for (views[0..w]) |*v| v.* = want1[0 .. w * n];
+                    reference.reduce(want3[0 .. w * n], views[0..w], .f32, .sum);
+                }
+            }
+            @memcpy(want4, want3);
             @memset(c.want[0 .. w * n], 0xa5);
             try c.in.uploadAsync(n, c.want[0 .. w * n], c.stream.handle);
             try c.out.fill8(0xa5, c.stream.handle);
