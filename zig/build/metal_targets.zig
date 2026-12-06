@@ -333,6 +333,15 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const run_cli_tests = b.addRunArtifact(cli_tests);
     test_step.dependOn(&run_cli_tests.step);
     b.step("test-cli", "The checkpoint CLI's host tests").dependOn(&run_cli_tests.step);
+    const plan_tests = b.createModule(.{ .root_source_file = b.path("zig/src/cli/metal_plan_host.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
+    for (cli_tests.root_module.import_table.keys(), cli_tests.root_module.import_table.values()) |name, module| plan_tests.addImport(name, module);
+    const plan_step = b.step("test-metal-plan-host", "Metal plan and serve admission agreement without shaders");
+    plan_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan_tests, .filters = &.{"plan:"} })).step);
+    const plan_reports = b.createModule(.{ .root_source_file = b.path("zig/src/native/metal_plan_test.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
+    for (engines.import_table.keys(), engines.import_table.values()) |name, module| plan_reports.addImport(name, module);
+    @import("qwen4.zig").metalNative(b, target, plan_reports);
+    plan_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan_reports, .filters = &.{"plan:"} })).step);
+    plan_step.dependOn(&b.top_level_steps.get("test-qwen4-metal-plan-host").?.step);
 
     // The core lane, shared-context and Qwen3.8-27B programs and host tests.
     qwen27_build.targets(b, target, optimize, metal, sources, engine, lanes, mods.qwen27, test_step);

@@ -51,6 +51,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     cuda_exact.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 device gate: same capture"} })).step);
     const cuda_nodes = b.step("test-qwen4-cuda-nodes-host", "CUDA first-node ledger and probability-boundary counterexample without a device");
     cuda_nodes.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 CUDA nodes:"} })).step);
+    const plan_module = module(b, b.graph.host, .ReleaseSafe, core);
+    plan_module.root_source_file = b.path("zig/qwen4_metal_plan_host.zig");
+    b.step("test-qwen4-metal-plan-host", "Unloaded Metal planning agrees with actual recording-host admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan_module, .filters = &.{"plan:"} })).step);
     parent.dependOn(step);
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
     const gdn_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_gdn_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });

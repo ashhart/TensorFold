@@ -44,94 +44,97 @@ pub const B = struct {
 const Model = @import("model.zig").Model(B);
 const Arena = @import("arena.zig").Arena(B);
 const Tensor = Arena.Tensor;
-pub const G = struct {
-    pub const Storage = B;
-    pub const kind: @import("native_admission.zig").Backend = if (@hasDecl(@import("root"), "metal_prefill_widths")) .metal else .cuda;
-    b: *B,
-    project_rows: usize = 0,
-    begins: usize = 0,
-    submits: usize = 0,
-    ops: usize = 0,
-    order: u64 = 0,
-    profile: ?@import("profile.zig").Profile = null,
-    cuts: [64]@import("profile.zig").Group = undefined,
-    cut_count: usize = 0,
-    clock: f64 = 0,
-    /// Each queued operation folds its kind into an order hash, so a split forward must repeat the same sequence.
-    fn op(g: *G, id: u64) void {
-        g.ops += 1;
-        g.order = g.order *% 1099511628211 +% id;
-    }
-    pub fn profileNow(g: *G) f64 {
-        g.clock += 1;
-        return g.clock;
-    }
-    pub fn profileCut(g: *G) !f64 {
-        g.cuts[g.cut_count] = g.profile.?.current.?;
-        g.cut_count += 1;
-        return 0.5;
-    }
-    pub fn deinitDrained(_: *G) void {}
-    pub fn begin(g: *G) !void {
-        g.begins += 1;
-    }
-    pub fn submit(g: *G) !void {
-        g.submits += 1;
-    }
-    pub fn discard(_: *G) void {}
-    fn zero(x: Tensor) !void {
-        @memset(x.buffer[x.offset..][0..try x.bytes()], 0);
-    }
-    pub fn project(g: *G, w: Model.Matrix, x: Tensor, y: Tensor) !void {
-        try t.expectEqual(@as(usize, @intCast(w.params.k)), x.width);
-        try t.expectEqual(x.rows, y.rows);
-        g.project_rows = @max(g.project_rows, x.rows);
-        g.op(1);
-        try zero(y);
-    }
-    pub fn hcNorm(g: *G, _: Model.Norm, _: Tensor, _: Tensor, y: Tensor, _: f32) !void {
-        g.op(2);
-        try zero(y);
-    }
-    pub fn hcActivation(g: *G, _: Tensor, y: Tensor, _: usize, injection: bool) !void {
-        g.op(if (injection) 3 else 4);
-        try zero(y);
-    }
-    pub fn hcMix(g: *G, _: Tensor, _: Tensor, y: Tensor, _: Tensor) !void {
-        g.op(5);
-        try zero(y);
-    }
-    pub fn writeback(g: *G, _: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {
-        g.op(6);
-    }
-    pub fn swiglu(g: *G, _: Tensor, _: Tensor, y: Tensor) !void {
-        g.op(7);
-        try zero(y);
-    }
-    pub fn delta(g: *G, _: Model.Linear, state: anytype, layer: usize, _: Tensor, y: Tensor, _: Tensor) !void {
-        g.op(8);
-        try zero(y);
-        const l = state.layout.layers[layer];
-        for (0..y.rows) |r| for ([_]@import("state_layout.zig").Range{ l.conv, l.recurrent }) |range| {
-            const src = try state.current(range);
-            const dst = try state.row(r, range);
-            try g.b.copy(dst.buffer, dst.offset, src.buffer, src.offset, src.len);
-        };
-    }
-    pub fn indexed(g: *G, _: *Arena, _: Model.Indexed, _: anytype, _: usize, _: Tensor, y: Tensor) !void {
-        g.op(9);
-        try zero(y);
-    }
-    pub fn ple(g: *G, _: *Arena, _: Model.Ple, state: anytype, layer: usize, _: Tensor, h: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {
-        g.op(10);
-        const range = state.layout.layers[layer].ple;
-        const src = try state.current(range);
-        for (0..h.rows) |r| {
-            const dst = try state.row(r, range);
-            try g.b.copy(dst.buffer, dst.offset, src.buffer, src.offset, src.len);
+pub const G = RecordingGpu(if (@hasDecl(@import("root"), "metal_prefill_widths")) .metal else .cuda);
+pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) type {
+    return struct {
+        pub const Storage = B;
+        pub const kind = backend;
+        b: *B,
+        project_rows: usize = 0,
+        begins: usize = 0,
+        submits: usize = 0,
+        ops: usize = 0,
+        order: u64 = 0,
+        profile: ?@import("profile.zig").Profile = null,
+        cuts: [64]@import("profile.zig").Group = undefined,
+        cut_count: usize = 0,
+        clock: f64 = 0,
+        /// Each queued operation folds its kind into an order hash, so a split forward must repeat the same sequence.
+        fn op(g: *@This(), id: u64) void {
+            g.ops += 1;
+            g.order = g.order *% 1099511628211 +% id;
         }
-    }
-};
+        pub fn profileNow(g: *@This()) f64 {
+            g.clock += 1;
+            return g.clock;
+        }
+        pub fn profileCut(g: *@This()) !f64 {
+            g.cuts[g.cut_count] = g.profile.?.current.?;
+            g.cut_count += 1;
+            return 0.5;
+        }
+        pub fn deinitDrained(_: *@This()) void {}
+        pub fn begin(g: *@This()) !void {
+            g.begins += 1;
+        }
+        pub fn submit(g: *@This()) !void {
+            g.submits += 1;
+        }
+        pub fn discard(_: *@This()) void {}
+        fn zero(x: Tensor) !void {
+            @memset(x.buffer[x.offset..][0..try x.bytes()], 0);
+        }
+        pub fn project(g: *@This(), w: Model.Matrix, x: Tensor, y: Tensor) !void {
+            try t.expectEqual(@as(usize, @intCast(w.params.k)), x.width);
+            try t.expectEqual(x.rows, y.rows);
+            g.project_rows = @max(g.project_rows, x.rows);
+            g.op(1);
+            try zero(y);
+        }
+        pub fn hcNorm(g: *@This(), _: Model.Norm, _: Tensor, _: Tensor, y: Tensor, _: f32) !void {
+            g.op(2);
+            try zero(y);
+        }
+        pub fn hcActivation(g: *@This(), _: Tensor, y: Tensor, _: usize, injection: bool) !void {
+            g.op(if (injection) 3 else 4);
+            try zero(y);
+        }
+        pub fn hcMix(g: *@This(), _: Tensor, _: Tensor, y: Tensor, _: Tensor) !void {
+            g.op(5);
+            try zero(y);
+        }
+        pub fn writeback(g: *@This(), _: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {
+            g.op(6);
+        }
+        pub fn swiglu(g: *@This(), _: Tensor, _: Tensor, y: Tensor) !void {
+            g.op(7);
+            try zero(y);
+        }
+        pub fn delta(g: *@This(), _: Model.Linear, state: anytype, layer: usize, _: Tensor, y: Tensor, _: Tensor) !void {
+            g.op(8);
+            try zero(y);
+            const l = state.layout.layers[layer];
+            for (0..y.rows) |r| for ([_]@import("state_layout.zig").Range{ l.conv, l.recurrent }) |range| {
+                const src = try state.current(range);
+                const dst = try state.row(r, range);
+                try g.b.copy(dst.buffer, dst.offset, src.buffer, src.offset, src.len);
+            };
+        }
+        pub fn indexed(g: *@This(), _: *Arena, _: Model.Indexed, _: anytype, _: usize, _: Tensor, y: Tensor) !void {
+            g.op(9);
+            try zero(y);
+        }
+        pub fn ple(g: *@This(), _: *Arena, _: Model.Ple, state: anytype, layer: usize, _: Tensor, h: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {
+            g.op(10);
+            const range = state.layout.layers[layer].ple;
+            const src = try state.current(range);
+            for (0..h.rows) |r| {
+                const dst = try state.row(r, range);
+                try g.b.copy(dst.buffer, dst.offset, src.buffer, src.offset, src.len);
+            }
+        }
+    };
+}
 pub const Loader = struct {
     pub fn load(_: Loader, _: std.mem.Allocator, b: *B, _: *const cfg.Config, _: *cfg.Problem) !G {
         return .{ .b = b };

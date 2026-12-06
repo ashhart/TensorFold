@@ -25,7 +25,7 @@ const usage =
     \\       tensorfold pull REPO[@REVISION] --exlr8 PROFILE --node R/N --dir DIR
     \\       tensorfold pull REPO[@REVISION] --tfq5 PROFILE [--node R/N] --dir DIR
     \\                (a gated or private REPO: set HF_TOKEN, or log in with `hf auth login`)
-    \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]...
+    \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]... [--context N] [--parallel N|auto] [--prompt-cache-gib GIB]
     \\       tensorfold merge MODEL ADAPTER OUT
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
     \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--target-gib GB] [--fit auto|GB] [--native]
@@ -114,10 +114,10 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
             return 2;
         };
         if (comptime !plan.supported) {
-            try err.interface.writeAll("tensorfold plan: this build has no CUDA engines, and plan answers for the CUDA admission budget\n");
+            try err.interface.writeAll("tensorfold plan: this build has no admission plan reader\n");
             return 2;
         }
-        return plan.run(a, init.io, &out.interface, env, parsed.model, .{ .mem_gb = parsed.mem_gb, .ram = parsed.ram });
+        return plan.run(a, init.io, &out.interface, env, parsed.model, .{ .mem_gb = parsed.mem_gb, .ram = parsed.ram, .start = parsed.start });
     }
     if (std.mem.eql(u8, args[0], "merge")) {
         const m = lora_merge.parseArgs(args[1..]) orelse {

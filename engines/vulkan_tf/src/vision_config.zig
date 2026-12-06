@@ -73,9 +73,9 @@ pub const VisionConfig = struct {
             out.num_position_embeddings = getUsize(vc, "num_position_embeddings", 2304);
             out.out_hidden_size = getUsize(vc, "out_hidden_size", text_hidden);
             out.layer_norm_eps = getF32(vc, "layer_norm_eps", 1e-6);
-            out.image_token_id = @intCast(getUsize(root, "image_token_id", 248056));
-            out.vision_start_token_id = @intCast(getUsize(root, "vision_start_token_id", 248053));
-            out.vision_end_token_id = @intCast(getUsize(root, "vision_end_token_id", 248054));
+            if (std.math.cast(u32, getUsize(root, "image_token_id", 248056))) |id| out.image_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "vision_start_token_id", 248053))) |id| out.vision_start_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "vision_end_token_id", 248054))) |id| out.vision_end_token_id = id;
 
             const pp_path = try std.fs.path.join(a, &.{ model_dir, "preprocessor_config.json" });
             defer a.free(pp_path);
@@ -103,9 +103,13 @@ pub const VisionConfig = struct {
             out.mm_tokens_per_image = getUsize(root, "mm_tokens_per_image", 256);
             out.out_hidden_size = text_hidden;
             out.layer_norm_eps = getF32(vc, "layer_norm_eps", 1e-6);
-            out.image_token_id = @intCast(getUsize(root, "image_token_index", getUsize(root, "image_token_id", 262144)));
-            out.vision_start_token_id = @intCast(getUsize(root, "boi_token_index", 255999));
-            out.vision_end_token_id = @intCast(getUsize(root, "eoi_token_index", 256000));
+            // Gemma's markers first: a value the casts skip keeps Gemma's ID, not Qwen's struct default.
+            out.image_token_id = 262144;
+            out.vision_start_token_id = 255999;
+            out.vision_end_token_id = 256000;
+            if (std.math.cast(u32, getUsize(root, "image_token_index", getUsize(root, "image_token_id", out.image_token_id)))) |id| out.image_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "boi_token_index", out.vision_start_token_id))) |id| out.vision_start_token_id = id;
+            if (std.math.cast(u32, getUsize(root, "eoi_token_index", out.vision_end_token_id))) |id| out.vision_end_token_id = id;
         }
 
         if (out.num_heads == 0 or out.patch_size == 0) return null;
@@ -117,8 +121,8 @@ pub const VisionConfig = struct {
 fn getUsize(obj: std.json.ObjectMap, key: []const u8, default: usize) usize {
     const v = obj.get(key) orelse return default;
     return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else default,
-        .float => |f| if (f >= 0) @intFromFloat(f) else default,
+        .integer => |i| std.math.cast(usize, i) orelse default,
+        .float => |f| if (f >= 0 and f < 1.8446744073709552e19) @intFromFloat(f) else default,
         else => default,
     };
 }
@@ -153,4 +157,90 @@ test "vision config with zero head or patch dims is refused" {
         try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
         try std.testing.expect((try VisionConfig.load(a, dir)) == null);
     }
+}
+
+test "vision config out-of-range numeric fields fall back instead of panicking" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+
+    // Token ids within u32 parse normally.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"image_token_id\":12345}" });
+    const ok = (try VisionConfig.load(a, dir)).?;
+    try std.testing.expectEqual(@as(u32, 12345), ok.image_token_id);
+
+    const bad = [_][]const u8{
+        // Token ids wider than u32 keep their defaults.
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"image_token_id\":5000000000}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"vision_start_token_id\":5000000000}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"vision_end_token_id\":5000000000}",
+        // Gemma3 spellings.
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\"},\"image_token_index\":5000000000}",
+        "{\"model_type\":\"gemma3\",\"vision_config\":{\"model_type\":\"siglip\"},\"boi_token_index\":1e300}",
+        // Numeric fields carrying out-of-range floats keep their defaults.
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\",\"hidden_size\":1e300}}",
+        "{\"model_type\":\"qwen3_vl\",\"vision_config\":{\"model_type\":\"qwen3_vl\"},\"hidden_size\":1e300}",
+    };
+    for (bad) |body| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        const cfg = (try VisionConfig.load(a, dir)).?;
+        try std.testing.expect(cfg.kind != .none);
+    }
+}
+
+test "Gemma3 vision markers keep Gemma's IDs when a value is absent, too wide or not an integer" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const Case = struct { extra: []const u8, image: u32, boi: u32, eoi: u32 };
+    const cases = [_]Case{
+        .{ .extra = "", .image = 262144, .boi = 255999, .eoi = 256000 },
+        .{ .extra = ",\"image_token_index\":7,\"boi_token_index\":8,\"eoi_token_index\":9", .image = 7, .boi = 8, .eoi = 9 },
+        .{ .extra = ",\"image_token_id\":11", .image = 11, .boi = 255999, .eoi = 256000 },
+        .{ .extra = ",\"image_token_index\":5000000000", .image = 262144, .boi = 255999, .eoi = 256000 },
+        .{ .extra = ",\"image_token_id\":5000000000", .image = 262144, .boi = 255999, .eoi = 256000 },
+        .{ .extra = ",\"boi_token_index\":5000000000,\"eoi_token_index\":9", .image = 262144, .boi = 255999, .eoi = 9 },
+        .{ .extra = ",\"boi_token_index\":8,\"eoi_token_index\":5000000000", .image = 262144, .boi = 8, .eoi = 256000 },
+        .{ .extra = ",\"boi_token_index\":1e300,\"eoi_token_index\":-1", .image = 262144, .boi = 255999, .eoi = 256000 },
+    };
+    for (cases) |c| {
+        const body = try std.fmt.allocPrint(a, "{{\"model_type\":\"gemma3\",\"vision_config\":{{\"model_type\":\"siglip\"}}{s}}}", .{c.extra});
+        defer a.free(body);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = body });
+        const cfg = (try VisionConfig.load(a, dir)).?;
+        try std.testing.expectEqual(c.image, cfg.image_token_id);
+        try std.testing.expectEqual(c.boi, cfg.vision_start_token_id);
+        try std.testing.expectEqual(c.eoi, cfg.vision_end_token_id);
+    }
+}
+
+test "the published Gemma-3-4b-it config parses to the pinned geometry" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    // google/gemma-3-4b-it config.json (vision + text fields verbatim; mlx-community mirror pinned).
+    const published = "{\"architectures\":[\"Gemma3ForConditionalGeneration\"],\"boi_token_index\":255999,\"eoi_token_index\":256000,\"eos_token_id\":[1,106],\"image_token_index\":262144,\"initializer_range\":0.02,\"mm_tokens_per_image\":256,\"model_type\":\"gemma3\",\"text_config\":{\"hidden_size\":2560,\"intermediate_size\":10240,\"model_type\":\"gemma3_text\",\"num_hidden_layers\":34,\"rope_scaling\":{\"factor\":8.0,\"rope_type\":\"linear\"},\"sliding_window\":1024},\"torch_dtype\":\"bfloat16\",\"transformers_version\":\"4.50.0.dev0\",\"vision_config\":{\"hidden_size\":1152,\"image_size\":896,\"intermediate_size\":4304,\"model_type\":\"siglip_vision_model\",\"num_attention_heads\":16,\"num_hidden_layers\":27,\"patch_size\":14,\"vision_use_head\":false}}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = published });
+    const cfg = (try VisionConfig.load(a, dir)).?;
+    try std.testing.expectEqual(VisionKind.gemma3_siglip, cfg.kind);
+    try std.testing.expectEqual(@as(usize, 1152), cfg.hidden_size);
+    try std.testing.expectEqual(@as(usize, 4304), cfg.intermediate_size);
+    try std.testing.expectEqual(@as(usize, 27), cfg.depth);
+    try std.testing.expectEqual(@as(usize, 16), cfg.num_heads);
+    try std.testing.expectEqual(@as(usize, 14), cfg.patch_size);
+    try std.testing.expectEqual(@as(usize, 896), cfg.image_size);
+    try std.testing.expectEqual(@as(usize, 256), cfg.mm_tokens_per_image);
+    try std.testing.expectEqual(@as(usize, 2560), cfg.out_hidden_size);
+    try std.testing.expectEqual(@as(u32, 262144), cfg.image_token_id);
+    try std.testing.expectEqual(@as(u32, 255999), cfg.vision_start_token_id);
+    try std.testing.expectEqual(@as(u32, 256000), cfg.vision_end_token_id);
 }
