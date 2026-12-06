@@ -393,6 +393,7 @@ pub const Draft = struct {
 
     pub const selectHold = context_hold.selectHold;
     pub const selectHoldBlock = context_hold.selectHoldBlock;
+    pub const selectHoldRows = context_hold.selectHoldRows;
 
     // the Drafter contract
     pub const drafter_vtable: dr.Drafter.VTable = .{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn, .tree = treeFn, .chances = chancesFn };
