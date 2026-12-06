@@ -74,6 +74,46 @@ fn higher(_: void, x: u32, y: u32) bool {
     return x > y;
 }
 
+/// The `picked.len` blocks of a row in block order: every key above the cut key, then the lowest ids among its ties.
+fn pick(a: std.mem.Allocator, keys: []const u32, picked: []u32) !void {
+    const sorted = try a.dupe(u32, keys);
+    defer a.free(sorted);
+    std.mem.sort(u32, sorted, {}, higher);
+    const cut = sorted[picked.len - 1];
+    var above: usize = 0;
+    for (keys) |k| above += @intFromBool(k > cut);
+    var ties = picked.len - above;
+    var out: usize = 0;
+    for (keys, 0..) |k, b| {
+        if (k < cut) continue;
+        if (k == cut) {
+            if (ties == 0) continue;
+            ties -= 1;
+        }
+        picked[out] = @intCast(b);
+        out += 1;
+    }
+    std.debug.assert(out == picked.len);
+}
+
+test "index select oracle: a larger key after the ties takes one tie's place" {
+    var keys: [512]u32 = undefined;
+    for (&keys, 0..) |*k, b| k.* = scoreKey(if (b < 8) 4.0 else if (b == 8) 8.0 else 0.0);
+    var picked: [8]u32 = undefined;
+    try pick(std.testing.allocator, &keys, &picked);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2, 3, 4, 5, 6, 8 }, &picked);
+}
+
+test "index select oracle: ties go to the lower block ids, and signed zeros and infinities keep fn_order" {
+    var picked: [3]u32 = undefined;
+    try pick(std.testing.allocator, &.{ scoreKey(1), scoreKey(2), scoreKey(1), scoreKey(2), scoreKey(1), scoreKey(2), scoreKey(0) }, &picked);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 3, 5 }, &picked);
+    try pick(std.testing.allocator, &.{ scoreKey(5), scoreKey(5), scoreKey(5), scoreKey(5), scoreKey(5) }, &picked);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, &picked);
+    try pick(std.testing.allocator, &.{ scoreKey(-0.0), scoreKey(0.0), scoreKey(-std.math.inf(f64)), scoreKey(std.math.inf(f64)), scoreKey(-0.0), scoreKey(-1) }, &picked);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 3 }, &picked);
+}
+
 /// tf_fn_idx_select on rows of complete blocks; `.control` launches with a count one too large.
 pub const Select = struct {
     rig: rig_.Rig,
@@ -129,8 +169,9 @@ pub const Select = struct {
                 self.scores[first + 2] = nan;
                 self.scores[first + 3] = nnan;
             } else {
-                self.scores[first] = 8.0;
-                for (1..self.top + 1) |b| self.scores[first + b] = 4.0;
+                // top equal scores in the lowest blocks, one larger after them: the larger and top-1 ties
+                for (0..self.top) |b| self.scores[first + b] = 4.0;
+                self.scores[first + self.top] = 8.0;
             }
         }
         self.complete = try a.alloc(i32, shape.rows);
@@ -190,22 +231,12 @@ pub const Select = struct {
                 putI32(buf, rows * stride + rows + r, 0);
                 continue;
             }
-            const sorted = try a.alloc(u32, nb);
-            for (0..nb) |b| sorted[b] = scoreKey(self.scores[r * nb + b]);
-            std.mem.sort(u32, sorted, {}, higher);
-            const prefix = sorted[self.top - 1];
-            var need: usize = self.top;
-            var out: usize = 0;
-            for (0..nb) |b| {
-                const kb = scoreKey(self.scores[r * nb + b]);
-                var take = kb > prefix;
-                if (!take and kb == prefix and need > 0) {
-                    need -= 1;
-                    take = true;
-                }
-                if (!take) continue;
+            const keys = try a.alloc(u32, nb);
+            for (keys, 0..) |*k, b| k.* = scoreKey(self.scores[r * nb + b]);
+            const picked = try a.alloc(u32, self.top);
+            try pick(a, keys, picked);
+            for (picked, 0..) |b, out| {
                 for (0..s.n) |j| putI32(buf, r * stride + out * s.n + j, @intCast(b * s.n + j));
-                out += 1;
             }
             var kk = nb * s.n;
             while (kk < end) : (kk += 1) putI32(buf, r * stride + self.top * s.n + (kk - nb * s.n), @intCast(kk));
