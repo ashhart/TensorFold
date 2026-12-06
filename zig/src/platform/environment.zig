@@ -2,7 +2,6 @@
 const std = @import("std");
 pub const valid_cases = @import("environment_valid_cases.zig");
 const sys = @import("sys.zig");
-
 pub const Error = error{InvalidEnvironment};
 pub const Scope = enum { common, cuda, metal, xpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub };
 pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs };
@@ -37,16 +36,13 @@ pub const Rule = struct {
     flag: ?[]const u8 = null,
     /// The release from which the server refuses this alias, naming `flag`.
     retire: ?[]const u8 = null,
-
     pub fn matches(r: Rule, scope: Scope) bool {
         return r.scope == scope or r.also == scope;
     }
 };
-
 pub fn isReal(kind: Kind) bool {
     return kind == .real or kind == .positive_real or kind == .signed_real;
 }
-
 const stock_rules = [_]Rule{
     .{ .name = "TF_TP_HOST_SYNC", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; both Flash Next TP ranks use CPU publication and shared-event command buffers)" },
     .{ .name = "TF_INK2_GPU_TOKENS", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables Inkling plain decode GPU token flights)" },
@@ -357,7 +353,6 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_REPEAT", .scope = .flashnext, .kind = .size, .forms = "a whole decode repeat count (default 1)" },
     .{ .name = "TF_FLASHNEXT_SEED", .scope = .flashnext, .kind = .u64, .blank_default = false, .forms = "a whole unsigned 64-bit sampling seed (unset keeps sampling off)" },
 };
-
 pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule);
 /// An alias the server refuses at `version` (semantic versions; a pre-release is before its release), else null.
 pub fn retired(name: []const u8, version: []const u8) ?Rule {
@@ -368,19 +363,16 @@ pub fn retired(name: []const u8, version: []const u8) ?Rule {
     };
     return null;
 }
-
 pub fn rule(name: []const u8) Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) return r;
     @panic("unregistered strict environment parser");
 }
-
 /// A compile error unless `name` has a row, so a strict read can never reach `rule`'s panic at run time.
 pub fn registered(comptime name: []const u8) void {
     @setEvalBranchQuota(20 * rules.len * 64);
     for (rules) |r| if (std.mem.eql(u8, r.name, name)) return;
     @compileError(name ++ " has no row in platform/environment.zig");
 }
-
 /// Null means unset, or blank when the row preserves a legacy blank default, never malformed.
 pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     const r = rule(name);
@@ -436,7 +428,6 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     if (std.mem.eql(u8, name, "TF_ROCE_GID_INDEX") and n > std.math.maxInt(c_int)) return error.InvalidEnvironment;
     return n;
 }
-
 /// A comma-separated list's nonblank entries, from one to the row's `max`, without control characters: their count.
 fn nameCount(r: Rule, text: []const u8) Error!u64 {
     for (text) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidEnvironment;
@@ -445,7 +436,6 @@ fn nameCount(r: Rule, text: []const u8) Error!u64 {
     while (it.next()) |w| n += @intFromBool(std.mem.trim(u8, w, " ").len != 0);
     return if (n == 0 or n > r.max) error.InvalidEnvironment else n;
 }
-
 /// A comma-separated `a:b` list's shape: one to `max` entries, each a colon between nonblank sides.
 fn pairCount(r: Rule, text: []const u8) Error!u64 {
     for (text) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidEnvironment;
@@ -459,7 +449,6 @@ fn pairCount(r: Rule, text: []const u8) Error!u64 {
     }
     return if (n > r.max) error.InvalidEnvironment else n;
 }
-
 /// A switch: 0 or 1, or the word forms older readers took, in any case; 0 is off.
 fn toggle(r: Rule, text: []const u8) ?u64 {
     if (!r.no_word and std.ascii.eqlIgnoreCase(text, "no")) return null;
@@ -467,7 +456,6 @@ fn toggle(r: Rule, text: []const u8) ?u64 {
         if (std.ascii.eqlIgnoreCase(text, v)) return i / 4;
     return null;
 }
-
 /// Finite only; `.real` is at least 0, `.positive_real` above 0, and a set `max` caps either.
 fn real(r: Rule, text: []const u8) Error!f64 {
     const x = std.fmt.parseFloat(f64, text) catch return error.InvalidEnvironment;
@@ -480,18 +468,15 @@ fn real(r: Rule, text: []const u8) Error!f64 {
     if (r.max != std.math.maxInt(u64) and x > @as(f64, @floatFromInt(r.max))) return error.InvalidEnvironment;
     return x;
 }
-
 /// A `.path` setting's text is never shown: a key pasted into it by mistake would reach the log.
 pub fn describe(a: std.mem.Allocator, name: []const u8, raw: []const u8) ![]const u8 {
     if (rule(name).kind == .path) return std.fmt.allocPrint(a, "{s}: expected {s}", .{ name, rule(name).forms });
     return std.fmt.allocPrint(a, "{s}=\"{f}\": expected {s}", .{ name, std.zig.fmtString(raw), rule(name).forms });
 }
-
 /// A registered setting's raw text, for readers that parse it against runtime bounds the table cannot name.
 pub fn rawText(name: [:0]const u8) ?[]const u8 {
     return sys.getenv(name);
 }
-
 /// A direct family/tool entry point gets the same refusal even when it has no server problem buffer.
 fn checked(name: [:0]const u8, raw: ?[]const u8) Error!?u64 {
     return parse(name, raw) catch {
@@ -499,7 +484,6 @@ fn checked(name: [:0]const u8, raw: ?[]const u8) Error!?u64 {
         return error.InvalidEnvironment;
     };
 }
-
 pub fn check(name: [:0]const u8, raw: ?[]const u8) Error!void {
     _ = try checked(name, raw);
 }

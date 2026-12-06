@@ -35,7 +35,7 @@ const MockTri = struct {
     own: ?*const @import("../../cuda_glue.zig").Glue = null,
 
     pub fn routerMany(_: MockTri, _: u64, _: u64, _: u64, _: usize, _: usize) !void {}
-    pub fn topkMany(_: MockTri, _: u64, _: u64, _: u64, _: usize) !void {}
+    pub fn topkMany(_: MockTri, _: u64, _: u64, _: u64, _: usize, _: usize) !void {}
 };
 
 test "exl3: Keep dispatch rejects an unattached expert bank before legacy copy" {
@@ -56,6 +56,7 @@ test "exl3: Keep dispatch rejects an unattached expert bank before legacy copy" 
     scratch.router_l = 3;
     scratch.picks = 4;
     scratch.wts = 5;
+    scratch.slots = 11;
     var pass: batch.Pass(MockTri) = .{
         .gpa = std.testing.allocator,
         .io = undefined,

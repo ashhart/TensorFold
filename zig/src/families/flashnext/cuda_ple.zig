@@ -1,5 +1,4 @@
 //! Layer 2's n-gram table: the hash of each token's row ids, and the mapped table a pass gathers its rows from.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -9,7 +8,6 @@ const exl3_ple = @import("exl3/model/cuda_exl3_ple.zig");
 const ple_pool = @import("cuda_ple_pool.zig");
 const ple_reader = @import("cuda_ple_reader.zig");
 const ple_fp8 = @import("cuda_ple_fp8.zig");
-
 const golden: u64 = 0x9E3779B97F4A7C15;
 const mix1: u64 = 0xBF58476D1CE4E5B9;
 const mix2: u64 = 0x94D049BB133111EB;
@@ -18,9 +16,7 @@ pub const max_n: usize = 8;
 pub const max_heads: usize = 64;
 const max_shards: usize = 128;
 pub const layer: usize = 1;
-
 const Tensor = core.safetensors.Tensor;
-
 pub const Hash = struct {
     n: usize,
     per: usize,
@@ -32,7 +28,6 @@ pub const Hash = struct {
     offsets: [max_heads]i64 = undefined,
     mult: [max_n]i64 = undefined,
     starts: [max_shards + 1]i64 = undefined,
-
     pub fn init(args: struct {
         vocab: u64,
         ngram: usize,
@@ -76,7 +71,6 @@ pub const Hash = struct {
         }
         return h;
     }
-
     pub fn locate(h: Hash, row: i64) !struct { shard: usize, local: usize } {
         if (row < 0 or row >= h.starts[h.shards]) return error.UnexpectedTensor;
         var lo: usize = 0;
@@ -88,14 +82,12 @@ pub const Hash = struct {
         return .{ .shard = lo, .local = @intCast(row - h.starts[lo]) };
     }
 };
-
 fn splitmix64(value: u64) u64 {
     var v = value +% golden;
     v = (v ^ (v >> 30)) *% mix1;
     v = (v ^ (v >> 27)) *% mix2;
     return v ^ (v >> 31);
 }
-
 fn isPrime(value: u64) bool {
     if (value < 2) return false;
     if (value % 2 == 0) return value == 2;
@@ -103,7 +95,6 @@ fn isPrime(value: u64) bool {
     while (d <= value / d) : (d += 2) if (value % d == 0) return false;
     return true;
 }
-
 fn nthPrimeAfter(start: u64, count: usize) u64 {
     var prime = start;
     for (0..count) |_| {

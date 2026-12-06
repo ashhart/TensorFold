@@ -266,7 +266,8 @@ pub fn widthsIn(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !widths.Wid
 fn exl3Geometry(text: std.json.ObjectMap) ?[]const u8 {
     if (geometry(text)) |field| return field;
     if (int(text, "num_experts_per_tok") != wt.slots - 1) return "num_experts_per_tok";
-    if (int(text, "shared_expert_intermediate_size") != wt.moe_w) return "shared_expert_intermediate_size";
+    const learned = int(text, learned_key) orelse 0;
+    if (int(text, "shared_expert_intermediate_size") != @as(i64, wt.moe_w) + learned) return "shared_expert_intermediate_size";
     return null;
 }
 

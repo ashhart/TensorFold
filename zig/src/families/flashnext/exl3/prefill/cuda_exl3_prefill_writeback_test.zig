@@ -41,6 +41,7 @@ pub fn run(comptime Deep: type, comptime layout: anytype, comptime view: anytype
     try std.testing.expect(dp.reduced_branch);
     var base: batch.Scratch = undefined;
     base.dummy = 0xdead;
+    base.slots = slots;
     var call: Call = undefined;
     var pass: batch.Pass(Tri) = undefined;
     pass.tri = .{ .call = &call };

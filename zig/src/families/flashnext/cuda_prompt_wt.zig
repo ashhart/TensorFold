@@ -6,7 +6,6 @@ const hc = @import("cuda_hc.zig");
 const qmm = @import("cuda_qmm.zig");
 const gdn = @import("cuda_gdn.zig");
 const exl3_store = @import("exl3/pack/cuda_exl3_store.zig");
-
 pub const layers_n: usize = 48;
 pub const linear_n: usize = 36;
 pub const attn_n: usize = 12;
