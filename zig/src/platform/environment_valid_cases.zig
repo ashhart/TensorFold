@@ -224,6 +224,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_GEMMA4_CHUNK_SOLO", .raw = "8192", .n = 8192 },
     .{ .name = "TF_DRAMA_PREFILL_ROWS", .raw = "1025", .n = 1025 },
     .{ .name = "TF_DRAMA_REFERENCE_CACHE", .raw = "17", .n = 17 },
+    .{ .name = "TF_QWEN4_CUDA_EXL3", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN4_CUDA_EXL3", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "256", .n = 256 },

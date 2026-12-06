@@ -776,6 +776,7 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN35_CHUNK_SOLO` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
+| `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool | logs |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |

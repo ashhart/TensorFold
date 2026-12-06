@@ -80,6 +80,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (F.exl3_checkpoint.matches(gpa, io, o.dir, o.model_type) and !try settings.read(bool, "TF_QWEN4_CUDA_EXL3", false)) {
+        problem.* = "Qwen4 EXL3 on CUDA is opt-in pending full reference logit parity: set TF_QWEN4_CUDA_EXL3=1";
+        return null;
+    }
     if (!C.kernels.available) {
         problem.* = "Qwen4 CUDA requires the embedded native kernel images";
         return null;
@@ -97,4 +101,50 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
 
 test "slide admission: qwen4_cuda refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").check(open, "CUDA", &.{ "qwen4", "qwen4_text" });
+}
+
+test "Qwen4 EXL3 CUDA admission: default off refuses EXL3 and leaves non-EXL3 untouched" {
+    const sys = @import("sys");
+    const name = "TF_QWEN4_CUDA_EXL3";
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const before: ?[:0]u8 = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (before) |v| {
+            _ = sys.env.setenv(name, v.ptr, 1);
+            std.testing.allocator.free(v);
+        } else _ = sys.env.unsetenv(name);
+    }
+    var exl3_dir = std.testing.tmpDir(.{});
+    defer exl3_dir.cleanup();
+    try exl3_dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"exl3\",\"codebook\":\"mul1\"}}" });
+    const exl3_path = try exl3_dir.dir.realPathFileAlloc(io, ".", a);
+
+    var bf16_dir = std.testing.tmpDir(.{});
+    defer bf16_dir.cleanup();
+    try bf16_dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"}" });
+    const bf16_path = try bf16_dir.dir.realPathFileAlloc(io, ".", a);
+
+    const exl3_open: Api.Open = .{ .dir = exl3_path, .model_type = "qwen4_exp" };
+    for ([_]?[:0]const u8{ null, "", "0" }) |raw| {
+        if (raw) |v| _ = sys.env.setenv(name, v.ptr, 1) else _ = sys.env.unsetenv(name);
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, a, io, exl3_open, &why)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, why, "TF_QWEN4_CUDA_EXL3=1") != null);
+        var plain_why: []const u8 = "";
+        try std.testing.expect((try open(a, a, io, .{ .dir = bf16_path, .model_type = "qwen4" }, &plain_why)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, plain_why, "TF_QWEN4_CUDA_EXL3=1") == null);
+    }
+    _ = sys.env.setenv(name, "2", 1);
+    var bad_why: []const u8 = "";
+    try std.testing.expect((try open(a, a, io, exl3_open, &bad_why)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_why, "TF_QWEN4_CUDA_EXL3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_why, "opt-in") == null);
+
+    _ = sys.env.setenv(name, "1", 1);
+    var opt_why: []const u8 = "";
+    try std.testing.expect((try open(a, a, io, exl3_open, &opt_why)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, opt_why, "TF_QWEN4_CUDA_EXL3=1") == null);
 }
