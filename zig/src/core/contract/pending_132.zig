@@ -8,6 +8,10 @@ pub fn lookup(name: []const u8, release: limits.Nvcc) ?[limits.sms.len]limits.Us
         for (@import("mhc_cuda_records.zig").cuda_134) |r|
             if (std.mem.eql(u8, r.name, name)) return r.usage;
     }
+    if (release.major > 13 or (release.major == 13 and release.minor >= 5)) {
+        for (@import("dense_rows_cuda_pending.zig").cuda_135) |r|
+            if (std.mem.eql(u8, r.name, name)) return r.usage;
+    }
     if (release.major == 13 and release.minor == 3) {
         for (@import("measurements/qwen_lanes_133.zig").records ++ @import("measurements/pending_133.zig").records) |r|
             if (std.mem.eql(u8, r.name, name)) return r.usage;

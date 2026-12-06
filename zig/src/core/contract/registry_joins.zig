@@ -65,7 +65,10 @@ pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("paging_pending.zig").cuda_133 ++
     @import("experts_bf16_records.zig").cuda_133 ++
     @import("int4_records.zig").cuda_133;
-pub const cuda_sets_after = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 }};
+pub const cuda_sets_after = [_]registry.CudaSet{
+    .{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 },
+    .{ .release = .{ .major = 13, .minor = 5 }, .usage = &@import("dense_rows_cuda_pending.zig").cuda_135 },
+};
 pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("qwen_whole_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
@@ -87,7 +90,8 @@ pub const cuda_pending = @import("mhc_cuda_records.zig").cuda ++ @import("glm_de
     @import("ricursive_prep_records.zig").cuda ++
     @import("ricursive_attn_records.zig").cuda ++
     @import("registry_media.zig").cuda_pending ++
-    @import("h3_image_cuda_records.zig").records;
+    @import("h3_image_cuda_records.zig").records ++
+    @import("dense_rows_cuda_pending.zig").records;
 pub const metal_before = @import("fsr_records.zig").metal ++
     @import("scale_index_records.zig").metal ++
     @import("lfm3_records.zig").metal;

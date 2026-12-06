@@ -6,6 +6,7 @@ const nemotron = @import("nemotron");
 const options = @import("contract_options");
 const check = @import("check.zig");
 const rows_k = @import("contract_rows.zig");
+const dense_rows_k = @import("contract_dense_rows.zig");
 const tail_k = @import("contract_norms_tail.zig");
 const tiles_k = @import("contract_rms_tiles.zig");
 const dory_k = @import("contract_dory.zig");
@@ -65,7 +66,6 @@ const ink = @import("inkling2");
 const contract = core.contract;
 const g = contract.gates;
 const kk = cuda.kernels;
-
 const images = struct {
     pub const controls align(16) = @embedFile("fatbin_contract_controls").*;
 };
@@ -455,8 +455,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     for (&combines) |*x| try kernels.append(a, x.kernel());
     var dense_fns = try cuda.dense_rows.DenseRows.load(gpu.d);
     defer dense_fns.unload();
-    var denses: [moe_k.dense_tiles.len]moe_k.DenseRows = undefined;
-    for (&denses, 0..) |*x, i| x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .tile = i, .g = &dense_fns };
+    var denses = try dense_rows_k.modes(gpu, s, &dense_fns, mods[5]);
     defer for (&denses) |*x| x.deinit();
     for (&denses) |*x| try kernels.append(a, x.kernel());
     var elementwise: elementwise_k.Set = .{};
