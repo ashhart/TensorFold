@@ -30,6 +30,12 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_qsa_attn_host.zig").wire(b, m);
     @import("qwen4_node_attention_host.zig").wire(b, m);
     @import("qwen4_cuda_attention_host.zig").wire(b, m);
+    m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/exlr8_host.cpp"), .flags = flags });
+    @import("qwen4_exlr8_host.zig").wire(b, m);
+    const preflight_step = b.step("test-qwen4-exlr8-preflight-host", "Selected EXLR8 ownership and named corruption refusals");
+    preflight_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 EXLR8 experts: selected", "Qwen4 EXLR8 experts: variant" } })).step);
+    const expert_step = b.step("test-qwen4-exlr8-host", "Selected EXLR8 profiles, exact unit packing and GPU template selection");
+    expert_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 EXLR8 experts:"} })).step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
     const widths_root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_prefill_widths_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "qwen4", .module = m }} });

@@ -75,6 +75,7 @@ test {
     _ = @import("graph_test.zig");
     _ = @import("reader_test.zig");
     _ = @import("exlr8_release_test.zig");
+    _ = @import("exlr8_test.zig");
     _ = @import("device_weights_test.zig");
     _ = @import("ple_rows_test.zig");
     _ = @import("state_layout_test.zig");
