@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: `serve --slide-graph` takes a lock so a second process cannot overwrite the graph, a damaged graph is kept instead of replaced, cluster pulls ignore answers from nodes they did not ask, and learned states carry a SHA-256.
+
 - flashnext cuda: one comptime Shape for the Flash Next geometry (Qwen4-35B-A3B, 1/2) (#6421). Thanks to @philip-pentatonic.
 
 - cuda common: row_stream.cuh, a shared decode weight stream; Inkling 2 gate, wo and head use it (exact) (#6698). Thanks to @jschmied.
