@@ -153,8 +153,7 @@ pub const DenseRows = struct {
     }
 };
 
-/// Every tile in each mode: original first, then the column-batched
-/// variant and its planted control, resolved against the loaded module.
+/// Every tile in original, column-batched and control modes, resolved against the loaded module.
 pub fn modes(
     gpu: check.Gpu,
     s: cuda.Stream,
