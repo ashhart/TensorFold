@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini: NVFP4 expert decode unpacks codes by bit placement and packs BF16 pairs with one conversion; every output bit equals the previous decode, and a (#6085).
+
 docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-exact (#6699)
 
 - Server: `POST /api/embeddings`; `tensorfold setup` for coding agents; an Ed25519 benchmark receipt verifier.
