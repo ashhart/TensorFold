@@ -33,6 +33,12 @@ client polls the census (two reads within ``WATCHED`` seconds, the last that rec
 and a pair stays open until a census counts two open at once (at most ``COUNTED`` seconds), so however slow a census
 read is, one taken meanwhile sees them.
 
+``batch(url, n)`` declares that the next ``n`` chat requests are sent together (the conformance tests declare each
+batch the kit sends). Then the timing above is not used: each member stays open until a ``GET /v1/load`` read counts all
+``n`` open at once, so the census reports the batch's true peak however slowly threads or census reads are scheduled.
+A member left waiting ``BATCH_TIMEOUT`` seconds is answered HTTP 500, naming the batch, instead of failing the
+overlap gate quietly. The serial fault ignores declared batches: its requests still never overlap.
+
 The cached server reports five cached tokens for a later chat turn (more than one message), and for a one-message
 prompt it answered before. It keeps the prompts it
 answered in an LRU of ``CAPACITY`` entries; a prompt pushed out reports 0 until it is asked again. ``GET /v1/load``,
@@ -75,6 +81,8 @@ HOLD = 0.025  # seconds a request that shares the server stays open, when no cen
 WATCHED_WINDOW = 0.06  # seconds a request waits for a partner while a census is read
 WATCHED = 0.1  # a census read this recent, after one this close before it, is a client polling
 COUNTED = 0.5  # most seconds a pair waits for a census to count it, while watched
+BATCH_TIMEOUT = 30.0  # most seconds a declared batch's member waits for a census to count the whole batch open
+SERVERS = {}  # base URL -> running server, for batch()
 
 
 def doc(sha="a" * 64, cached=0, accepted=2, drafted=3, text="hi", tokens=4, sampling="greedy", prompt=9):
@@ -170,6 +178,10 @@ def script(tokens: list[tuple], sizes: list[int], *, finish: str | None = "stop"
     return steps + ([DONE] if done else [])
 
 
+class BatchUncounted(Exception):
+    """A declared batch's member that no census counted with the whole batch open."""
+
+
 class FixtureHTTPServer(http.server.ThreadingHTTPServer):
     request_queue_size = 128  # Allow the full concurrent batch to connect while handler threads start.
 
@@ -188,6 +200,10 @@ class FakeEngine(http.server.BaseHTTPRequestHandler):
                 server.census_gap, server.census_at = time.monotonic() - server.census_at, time.monotonic()
                 if busy > 1:
                     server.overlaps += 1
+                    server.cond.notify_all()
+                held = server.batch
+                if held and held["arrived"] >= held["size"] and server.inflight >= held["size"]:
+                    held["counted"] = True  # this read reports every member open; the client records it
                     server.cond.notify_all()
             capacity = {"mode": "window", "lanes_free": LANES - busy - server.lost} if server.lanes_free else {}
             return self.reply(200, {"lanes": LANES, "running": busy + warming, "waiting": 19 * warming,
@@ -213,7 +229,10 @@ class FakeEngine(http.server.BaseHTTPRequestHandler):
         pair = server.stream_pairs if body.get("stream") and server.fault != "serial" else None
         with server.one if server.fault == "serial" else contextlib.nullcontext(), \
                 (pair.claim() if pair else contextlib.nullcontext()) as slot:
-            payload = self.answer(body, key)
+            try:
+                payload = self.answer(body, key)
+            except BatchUncounted as e:
+                return self.reply(500, {"error": {"message": str(e), "type": "server_error"}})
             # Out of flight before the reply is written: the client's next request must not find this one counted.
             if body.get("stream"):
                 steps = streamed(payload, body.get("max_tokens", 16), TOKEN_GAP)
@@ -234,11 +253,15 @@ class FakeEngine(http.server.BaseHTTPRequestHandler):
             after_cut = key in server.cut
             server.cut.discard(key)
         try:
-            watched = time.monotonic() - server.census_at < WATCHED and server.census_gap < WATCHED  # a poller
-            window = WATCHED_WINDOW if watched else PARTNER_WINDOW
-            batched = self.batched(BATCH_WINDOW if server.fault == "concurrent" else window)
-            if batched:
-                self.counted() if watched else time.sleep(HOLD)
+            held = server.batch if server.fault != "serial" else None
+            if held:
+                batched = self.held(held)
+            else:
+                watched = time.monotonic() - server.census_at < WATCHED and server.census_gap < WATCHED  # a poller
+                window = WATCHED_WINDOW if watched else PARTNER_WINDOW
+                batched = self.batched(BATCH_WINDOW if server.fault == "concurrent" else window)
+                if batched:
+                    self.counted() if watched else time.sleep(HOLD)
             sampled = bool(body.get("temperature")) and server.fault != "unsampled"
             cached, stale = self.lookup(messages)
             salt = "stale" if stale else "after a cut" if after_cut and server.fault == "cancel_reply" else None
@@ -315,6 +338,16 @@ class FakeEngine(http.server.BaseHTTPRequestHandler):
             server.cond.notify_all()
             return server.cond.wait_for(lambda: server.inflight > 1, timeout=window)
 
+    def held(self, held) -> bool:
+        """A declared batch's member: open until a census counts every member open; True when it has a partner."""
+        server = self.server
+        with server.cond:
+            held["arrived"] += 1
+            if not server.cond.wait_for(lambda: held["counted"], timeout=BATCH_TIMEOUT):
+                raise BatchUncounted(f"fake: no GET /v1/load counted all {held['size']} requests of a declared batch "
+                                     f"open within {BATCH_TIMEOUT:g} s ({held['arrived']} arrived)")
+        return held["size"] > 1
+
     def counted(self):
         """Wait, at most ``COUNTED`` seconds, for a ``GET /v1/load`` that counts two chat requests open at once."""
         server = self.server
@@ -378,13 +411,17 @@ def running(cache=False, fault=None, linger=0.0, steps=None, warm=0.0, lanes_fre
     server.stream_pairs = StreamPairs(COUNTED) if pair_streams else None
     server.warm, server.warm_until, server.lanes_free, server.prefill = warm, 0.0, lanes_free, prefill
     server.census_at, server.census_gap = -1e9, 1e9  # no census read yet
+    server.batch = None  # the declared batch being served (batch())
     server.lock, server.one = threading.Lock(), threading.Lock()
     server.cond = threading.Condition(server.lock)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    SERVERS[url] = server
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}"
+        yield url
     finally:
+        SERVERS.pop(url, None)
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
@@ -399,6 +436,21 @@ def fake(cache, fault=None, linger=0.0, **shape):
     # shape: warm, lanes_free, prefill; pair_streams opts the served-evidence fixture into visible-text rendezvous.
     with running(cache, fault, linger, **shape) as url:
         yield url
+
+
+@contextlib.contextmanager
+def batch(url, size):
+    """Declare the next ``size`` chat requests to ``url`` as sent together, until the block ends."""
+    server = SERVERS[url.rstrip("/")]
+    with server.lock:
+        if server.batch is not None:
+            raise RuntimeError("a declared batch is already open")
+        server.batch = {"size": size, "arrived": 0, "counted": False}
+    try:
+        yield
+    finally:
+        with server.lock:
+            server.batch = None
 
 
 def serve(steps):
