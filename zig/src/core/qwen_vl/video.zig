@@ -117,8 +117,8 @@ pub fn plan(a: std.mem.Allocator, s: Source, c: Config, max_tokens: u32, most: u
     // a pair's token is `temporal` frames of factor x factor pixels: the budget caps the clip's pixels
     const per_token: u64 = @as(u64, c.temporal) * c.factor() * c.factor();
     const top = @min(c.video_max_pixels orelse c.max_pixels, @as(u64, max_tokens) * per_token);
-    // the frames the tower reads: patchify repeats an odd count's last frame, so the bound counts it twice
-    const read = 2 * ((indices.len + 1) / 2);
+    // an explicit video processor counts the repeated last frame; default callers keep the sampled count
+    const read = if (c.video_pad_frames) 2 * ((indices.len + 1) / 2) else indices.len;
     const size = try smartResize(read, s.height, s.width, c.factor(), c.temporal, @min(c.video_min_pixels orelse c.min_pixels, top), top);
     var distinct: std.ArrayList(u32) = .empty;
     for (indices) |i| if (distinct.items.len == 0 or distinct.items[distinct.items.len - 1] != i) try distinct.append(a, i);
@@ -227,4 +227,27 @@ test "an odd frame count is sized as the frames the tower reads, its last frame 
     const q = try plan(a, short, c, 16384, 768);
     try std.testing.expectEqual(@as(usize, 21), q.indices.len);
     try std.testing.expectEqual([2]u32{ 480, 256 }, [2]u32{ q.h, q.w });
+}
+
+test "default video sizing keeps the sampled count; explicit video processor retains padded sizing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg = @import("config.zig");
+    var c = (try Config.parse(a, cfg.sample_config, cfg.sample_preprocessor, cfg.sample_processor)).?;
+    var ctx: u8 = 0;
+    const decode = struct {
+        fn unused(_: *anyopaque, _: []const u32, _: *Sink) anyerror!void {}
+    }.unused;
+    const source: Source = .{ .frames = 1816, .rate_num = 30000, .rate_den = 1001, .width = 273, .height = 480, .ctx = &ctx, .decode = decode };
+    const legacy = try plan(a, source, c, 16384, 768);
+    try std.testing.expectEqual(@as(usize, 121), legacy.indices.len);
+    try std.testing.expectEqual([2]u32{ 480, 288 }, [2]u32{ legacy.h, legacy.w });
+    const image = c.patches();
+    try c.videoProcessor(a, @embedFile("fixtures/qwen4_35b_video_preprocessor_config.json"));
+    try std.testing.expectEqual(image, c.patches());
+    const published = try plan(a, source, c, 16384, 768);
+    try std.testing.expectEqual(try smartResize(122, 480, 273, 32, 2, 4096, 25165824), [2]u32{ published.h, published.w });
+    const bounded = try plan(a, source, c, 8192, 768);
+    try std.testing.expectEqual([2]u32{ 480, 256 }, [2]u32{ bounded.h, bounded.w });
 }
