@@ -171,6 +171,8 @@ pub const Text = struct {
         render: *const fn (ctx: *anyopaque, a: Allocator, messages: json.Value, options: RenderOptions, problem: *[]const u8) Error!Rendered,
         /// The template source, read for the reasoning efforts it names.
         template_source: *const fn (ctx: *anyopaque) []const u8,
+        /// Every template a render may choose (default, tool_use), unallocated; null: the set can't be told.
+        template_parts: ?*const fn (ctx: *anyopaque) [2][]const u8 = null,
         /// Whether an id is a special token (an added token flagged special); null: none are known.
         special: ?*const fn (ctx: *anyopaque, id: u32) bool = null,
         /// Membership in the added-token table, including entries not flagged special; null: none are known.
@@ -241,6 +243,11 @@ pub const Text = struct {
 
     pub fn templateSource(t: Text) []const u8 {
         return t.vtable.template_source(t.ctx);
+    }
+
+    pub fn templateParts(t: Text) ?[2][]const u8 {
+        const f = t.vtable.template_parts orelse return null;
+        return f(t.ctx);
     }
 
     pub fn isAdded(t: Text, id: u32) bool {

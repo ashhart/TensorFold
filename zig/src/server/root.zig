@@ -409,6 +409,7 @@ test {
 
 test {
     _ = @import("request_starts_turns_test.zig");
+    _ = @import("prompt_memo_test.zig");
     _ = @import("thinking_request_test.zig");
     _ = @import("multipart_test.zig");
     _ = @import("query_test.zig");

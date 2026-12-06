@@ -208,8 +208,67 @@ pub fn replySpans(srv: *Server, cx: *Cx, prompt: []const u32) errors.Refused![]c
     return spans.items;
 }
 
-/// A request's prompt: raw text or ids for a completion, else the chat template's, with its history length.
+/// A request's prompt (raw text or ids, else the chat template's) and its marks; an exact memo hit is the same result.
 pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) errors.Refused!Rendered {
+    if (input.prompt == null) cx.template_fields = input.fields;
+    const key = try memoKey(srv, cx, input, thinking, effort);
+    if (key) |k| if (try srv.prompt_memo.get(srv.io, cx.a, k)) |hit|
+        return .{ .ids = hit.ids, .history_len = hit.history_len, .rewind_len = hit.rewind_len, .user_end = hit.user_end, .message_starts = hit.message_starts };
+    const out = try prepareFull(srv, cx, input, thinking, effort);
+    if (key) |k| if (out.images.len == 0 and out.audios.len == 0 and out.cache_key.len == 0)
+        srv.prompt_memo.put(srv.io, k, .{ .ids = out.ids, .history_len = out.history_len, .rewind_len = out.rewind_len, .user_end = out.user_end, .message_starts = out.message_starts });
+    return out;
+}
+
+/// Every input a text-only preparation reads, as key bytes; null where the memo must not serve (media, prefill, time).
+fn memoKey(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) std.mem.Allocator.Error!?[]const u8 {
+    if (!srv.prompt_memo.enabled or input.prefill or srv.info.vision != null or srv.info.audio != null) return null;
+    const salt = if (input.cache_salt != 0) input.cache_salt else cx.cache_salt; // states under one salt serve only it
+    var k: @import("prompt_memo.zig").Key = .{ .a = cx.a };
+    try k.bytes('v', "tf-prompt-memo-1");
+    try k.int(@intFromPtr(srv.text.ctx));
+    try k.int(@intFromPtr(srv.text.vtable));
+    try k.int(salt);
+    if (input.prompt) |p| switch (p) {
+        .text => |t| {
+            try k.bytes('t', t); // a raw prompt: the tokenizer's ids alone
+            return k.out.items;
+        },
+        .ids => return null,
+    };
+    // the text's whole template set, told once per model; none (unknown, uncopied or clock-reading) caches nothing
+    const templates = srv.prompt_memo.template orelse return null;
+    if (srv.text.vtable.format != .template or srv.prompt_memo.owner != srv.text.ctx) return null;
+    try k.bytes('T', templates);
+    try k.flag('1', srv.text.native_inkling2);
+    try k.flag('2', srv.text.native_deepseek);
+    try k.flag('3', srv.text.deferred_native);
+    try k.bytes('4', srv.late_system);
+    try k.flag('5', srv.needs_user_after_tool);
+    try k.flag('6', srv.thinking_switch);
+    try k.flag('7', srv.info.prompt_cache);
+    try k.flag('8', srv.chunks.step > 0);
+    try k.flag('9', srv.info.capability(.thinking_applicable));
+    try k.bytes('N', srv.info.name);
+    const media = srv.media(); // the message normalization reads which parts this server takes
+    inline for (.{ "native_deepseek", "images", "videos", "pdfs", "audio" }, 0..) |name, i| try k.flag('m' + @as(u8, i), @field(media, name));
+    try k.bytes('P', media.image_type);
+    try k.int(media.max_images);
+    try k.bytes('C', srv.markers.close);
+    try k.optional('O', srv.off_effort);
+    try k.flag('h', thinking);
+    try k.optional('e', effort);
+    try k.flag('x', input.explicit_off);
+    try k.flag('c', cx.clear_thinking);
+    try k.optional('E', cx.named_effort);
+    try k.value(input.messages);
+    try k.int(input.tools.len);
+    for (input.tools) |tool| try k.value(tool);
+    try k.value(input.fields);
+    return k.out.items;
+}
+
+fn prepareFull(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) errors.Refused!Rendered {
     if (input.prompt) |p| switch (p) {
         .text => |t| return .{ .ids = srv.text.encode(cx.a, t, true) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,

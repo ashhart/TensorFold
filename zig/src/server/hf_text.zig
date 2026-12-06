@@ -287,6 +287,7 @@ pub const HfText = struct {
             .added = addedFn,
             .render = renderFn,
             .template_source = sourceFn,
+            .template_parts = partsFn,
             .special = specialFn,
             .token_bytes = tokenBytesFn,
             .encode_plain = encodePlainFn,
@@ -363,8 +364,13 @@ pub const HfText = struct {
 
     fn sourceFn(ctx: *anyopaque) []const u8 {
         const t = self(ctx);
-        const source = if (t.native_deepseek and t.compiled == null) "enable_thinking thinking_mode reasoning_effort [\"none\", \"minimal\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"] " ++ dsv41.BOS ++ dsv41.USER ++ dsv41.ASSISTANT ++ dsv41.CALLS_OPEN else t.source;
+        const source = partsFn(ctx)[0];
         return if (t.tool_source.len > 0) std.mem.concat(t.arena.allocator(), u8, &.{ source, " ", t.tool_source }) catch source else source;
+    }
+    /// Every template a render may choose, default then tool_use, as held: nothing allocated.
+    fn partsFn(ctx: *anyopaque) [2][]const u8 {
+        const t = self(ctx);
+        return .{ if (t.native_deepseek and t.compiled == null) "enable_thinking thinking_mode reasoning_effort [\"none\", \"minimal\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"] " ++ dsv41.BOS ++ dsv41.USER ++ dsv41.ASSISTANT ++ dsv41.CALLS_OPEN else t.source, t.tool_source };
     }
 
     /// What renders chat, for the start-up line: an operator sees when a checkpoint's own Jinja goes unused.
