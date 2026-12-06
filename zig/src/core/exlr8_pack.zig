@@ -64,11 +64,12 @@ pub const Pack = struct {
         return at;
     }
 
-    /// Matrix `m` restricted to outputs `o` and inputs `i` (a 128-aligned slice of the HF weight (out, in)).
+    /// Matrix `m` at outputs `o`, inputs `i` (128-aligned; int8 gG and FP8 b32 not sharded by input may end at `in`).
     pub fn linear(p: *Pack, m: dense.Matrix, o: [2]usize, i: [2]usize) !Linear {
         const r = m.record;
         if (m.source_file and !try m.verify()) return error.Exlr8ChecksumMismatch;
-        if (o[1] > r.out or i[1] > r.in or o[0] >= o[1] or i[0] >= i[1] or i[0] % 128 != 0 or i[1] % 128 != 0) return error.BadExlr8Slice;
+        const tail = i[1] == r.in and (r.format == .int8 or r.format == .fp8_b32) and r.side != .input;
+        if (o[1] > r.out or i[1] > r.in or o[0] >= o[1] or i[0] >= i[1] or i[0] % 128 != 0 or (i[1] % 128 != 0 and !tail)) return error.BadExlr8Slice;
         if (r.format == .trellis) return .{ .trellis = try p.trellis(m, o, i) };
         return .{ .rows = try p.rowStored(m, o, i) };
     }
