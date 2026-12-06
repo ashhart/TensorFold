@@ -71,6 +71,8 @@ pub fn hostSteps(b: *std.Build) void {
     });
     const x3_host_run = b.addRunArtifact(b.addTest(.{ .root_module = x3_host }));
     b.step("test-dsv41-exl3-experts-host", "DeepSeek-V4.1 EXL3: Metal-free slot, dot and activation bit oracle").dependOn(&x3_host_run.step);
+    const prefill = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "dsv41 prefill:", "the cone's rows by layer" } }));
+    b.step("test-dsv41-metal-prefill-host", "Metal prefill default selection and exact legacy bounds without a GPU").dependOn(&prefill.step);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "a branched tree launch books", "drafter timings drained after", "fp8 projection shapes" } }));
     b.step("test-dsv41-round-prof-host", "DeepSeek-V4.1 Metal: deterministic round profile host regressions").dependOn(&run.step);
 }

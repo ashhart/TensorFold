@@ -136,7 +136,7 @@ pub const Boot = struct {
         var seat_buf: [256]u8 = undefined;
         const seats = pool.seatWords(&seat_buf, o.slots, limit, ps, pool_bufs.bytesPerBlock(c));
         std.log.info("dsv41 metal: {d} layers, {d} shards ({d} MiB mapped, {d} MiB copied), {s}, DSpark {s}", .{ c.layers, r.shards, r.shard_bytes >> 20, r.arena_bytes >> 20, seats, if (b.ds != null) "on" else "off" });
-        const replay = (try environment.read(u32, "TF_DSV41_PREFILL", 0)) == 1;
+        const replay = try @import("prefill_mode.zig").read();
         const env: target_.Env = .{ .device = b.device, .queue = b.queue, .c = c, .p = &b.p, .tables = &b.tables, .s = &b.s, .model = b.w.view(), .lookup = lookup, .vision = if (b.vw) |*w| .{ .kit = &b.kit.?, .w = w } else null };
         const markov_topk = try environment.read(u32, "TF_DSV41_MARKOV_TOPK", 64);
         if (o.bound) |bn| try bn.referenced();

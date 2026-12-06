@@ -557,3 +557,24 @@ test "the cone's rows by layer under the release config: kept 128, the ring's sp
     try std.testing.expectEqual(@as(u32, 128), try tailRows(&c, .{ .replay = true }));
     try std.testing.expectEqual(@as(u32, 20), try check(&c));
 }
+
+test "dsv41 prefill: default-off decoder bounds equal the legacy cone at every layer" {
+    const c: Config = .{};
+    var p: Prompt = undefined;
+    p.o = .{ .replay = try @import("prefill_mode.zig").replay(null) };
+    for ([_]u32{ 1, 127, 128, 129, 4096, 8192 }) |n| {
+        for ([_]u32{ 0, n / 2 }) |f| {
+            for (20..c.layers) |layer| {
+                const L: u32 = @intCast(layer);
+                const rows = try ced.layerRows(&c, keptOf(&c, .{}), L);
+                try std.testing.expectEqual(@max(f, n -| (rows + c.window - 1)), p.keyStart(&c, n, f, L));
+                try std.testing.expectEqual(@max(f, n -| rows), p.outStart(&c, n, f, L));
+            }
+        }
+    }
+    try std.testing.expectEqual(try ced.suffixRows(&c, keptOf(&c, .{})), try tailRows(&c, p.o));
+}
+
+test {
+    _ = @import("prefill_mode.zig");
+}
