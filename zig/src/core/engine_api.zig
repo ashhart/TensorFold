@@ -116,7 +116,6 @@ pub const Sink = struct { ctx: *anyopaque, event: *const fn (ctx: *anyopaque, id
 pub const Benchmark = @import("benchmark_info.zig").Snapshot;
 /// A reranker's label tokens: a prompt's relevance score is sigmoid(yes - no) of their last-row logits.
 pub const Rerank = struct { yes: u32, no: u32 };
-
 pub const CudaPoolSizing = @import("cuda_pool_sizing.zig").CudaPoolSizing;
 
 pub const DraftKv = lanes.config.DraftKv;
