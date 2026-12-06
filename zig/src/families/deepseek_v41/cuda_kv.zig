@@ -78,7 +78,7 @@ pub fn closeCarveout(gpa: std.mem.Allocator, c: *cuda.Carveout) void {
 }
 
 /// The boot check's figures for the measured check at the end of boot (`afterBoot`); pool_gib is its device part.
-pub const Boot = struct { rank: u32, at_check: f64, pool_gib: f64, pool_tokens: u64, bytes_a_token: f64, reserve: f64, dip: f64, hard: f64, target: f64, workspace: u64 };
+pub const Boot = struct { rank: u32, at_check: f64, pool_gib: f64, pool_tokens: u64, bytes_a_token: f64, reserve: f64, dip: f64, hard: f64, target: f64, workspace: u64, place: ?kv.placement.Placement = null };
 
 /// Before the pool (GB10): refuses a pool that cannot fit at all; growth is measured at boot's end (null: not GB10).
 pub fn bootCheck(gpa: std.mem.Allocator, ctx: *const cuda.Context, cfg: *const Config, o: Options, rank: u32, world: u32) !?Boot {
@@ -103,14 +103,21 @@ pub fn bootCheck(gpa: std.mem.Allocator, ctx: *const cuda.Context, cfg: *const C
     var terms = try budget.zigFromEnv();
     terms.growth += @as(f64, @floatFromInt(o.resident)) / budget.GiB;
     const carved = try carvedBytes(gpa, &layout, o, rank, world);
-    const r = budget.serveCheck(knobs, .{ .rank = rank, .avail_gib = @as(f64, @floatFromInt(mi.available)) / budget.GiB, .terms = terms, .carved = carved }, layout.pool(), world, o.tokens);
+    const measured: budget.Measured = .{ .rank = rank, .avail_gib = @as(f64, @floatFromInt(mi.available)) / budget.GiB, .terms = terms, .carved = carved };
+    var r = budget.serveCheck(knobs, measured, layout.pool(), world, o.tokens);
+    // the hint with a carveout: first-fit placement recomputed at each candidate size, not this pool's carried
+    const place = if (o.carve) |c| kv.placement.Placement.of(layout.pool(), world, c.spans) else null;
+    if (place) |*p| {
+        r.largest = kv.placement.largestAtLoad(knobs, measured, p);
+        r.largest_paged = r.largest;
+    }
     var buf: [1024]u8 = undefined;
     if (!r.ok) {
         std.log.err("kv: {s}", .{r.message(&buf)});
         return error.PoolDoesNotFit;
     }
     std.log.info("kv: before the pool: {s}; the boot's growth is measured at its end", .{r.message(&buf)});
-    return .{ .rank = rank, .at_check = r.avail_gib, .pool_gib = r.pool_gib - r.carved_gib, .pool_tokens = o.tokens, .bytes_a_token = r.bytes_a_token, .reserve = try budget.reserveFromEnv(), .dip = terms.dip, .hard = r.hard, .target = target, .workspace = o.workspace };
+    return .{ .rank = rank, .at_check = r.avail_gib, .pool_gib = r.pool_gib - r.carved_gib, .pool_tokens = o.tokens, .bytes_a_token = r.bytes_a_token, .reserve = try budget.reserveFromEnv(), .dip = terms.dip, .hard = r.hard, .target = target, .workspace = o.workspace, .place = place };
 }
 
 /// The pool over `layout`: a split layout's residues are the ranks', an unsplit one's is a single residue.
@@ -131,7 +138,8 @@ fn carvedBytes(gpa: std.mem.Allocator, layout: *kv.Layout, o: Options, rank: u32
 pub fn afterBoot(b: Boot) !void {
     const budget = kv.budget;
     const idle = @as(f64, @floatFromInt((try budget.meminfo()).available)) / budget.GiB;
-    const x = budget.afterBoot(b.at_check, b.pool_gib, idle, b.reserve, b.dip, b.hard, b.pool_tokens, b.bytes_a_token);
+    var x = budget.afterBoot(b.at_check, b.pool_gib, idle, b.reserve, b.dip, b.hard, b.pool_tokens, b.bytes_a_token);
+    if (b.place) |*p| x.largest = kv.placement.largestAfterBoot(x.worst, b.hard, b.pool_gib, p);
     const msg = "kv: rank {d}: boot growth {d:.2} GiB measured (MemAvailable {d:.2} at the check - pool {d:.2} - {d:.2} now); worst serving point {d:.2} GiB (post-boot reserve {d:.2}, TF_DSV41_POST_BOOT_GIB; dip {d:.2}, TF_DSV41_SERVE_DIP_GIB; hard floor {d:.1})";
     const args = .{ b.rank, x.growth, b.at_check, b.pool_gib, idle, x.worst, b.reserve, b.dip, b.hard };
     if (!x.ok) {
