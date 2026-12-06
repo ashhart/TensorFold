@@ -1,0 +1,46 @@
+//! Qwen27 EXLR8 placement, exact portable weight decoding and device-free adapter compilation.
+const std = @import("std");
+pub fn hostTests(b: *std.Build, parent: *std.Build.Step) void {
+    const options = b.addOptions();
+    options.addOption([]const u8, "headers", b.option([]const u8, "qwen27-exlr8-headers", "All headers of the bit235 release") orelse "");
+    options.addOption([]const u8, "manifest", b.option([]const u8, "qwen27-exlr8-manifest", "The release's selected profile") orelse "");
+    options.addOption([]const u8, "config", b.option([]const u8, "qwen27-exlr8-config", "The release config.json") orelse "");
+    const host = b.graph.host;
+    const metadata = b.createModule(.{ .root_source_file = b.path("zig/qwen27_exlr8_host.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true });
+    metadata.addImport("core", metadata);
+    metadata.addOptions("qwen27_exlr8_inputs", options);
+    const meta = b.addRunArtifact(b.addTest(.{ .root_module = metadata, .filters = &.{"qwen27 EXLR8"} }));
+    meta.setCwd(b.path("."));
+    const weights = b.createModule(.{ .root_source_file = b.path("zig/qwen27_exlr8_weights_host.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true });
+    weights.addCSourceFile(.{ .file = b.path("zig/tests/exlr8_codebooks_host.cpp"), .flags = &.{ "-std=c++17", "-O2", "-ffp-contract=off", "-fno-exceptions", "-fno-rtti" } });
+    const weight = b.addRunArtifact(b.addTest(.{ .root_module = weights, .filters = &.{"qwen27 EXLR8 weights"} }));
+    weight.step.dependOn(&meta.step);
+    const step = b.step("test-qwen27-exlr8-host", "Place every release header and preserve every real-shape trellis value and scale");
+    step.dependOn(&weight.step);
+    parent.dependOn(step);
+    const ids = b.createModule(.{ .root_source_file = b.addWriteFiles().add("qwen-exlr8-ids.zig", "pub const text = \"\";\n") });
+    const metal = @import("metal_targets.zig").metalEngineModules(b, host, .debug, ids);
+    const admit = b.createModule(.{ .root_source_file = b.path("zig/qwen27_exlr8_admission_host.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "core", .module = metal.engine }} });
+    admit.addOptions("qwen27_exlr8_inputs", options);
+    const admitted = b.addRunArtifact(b.addTest(.{ .root_module = admit, .filters = &.{"qwen27 EXLR8 admission"} }));
+    admitted.setCwd(b.path("."));
+    b.step("test-qwen27-exlr8-admission-host", "Admit the real manifest release without the old affine parser").dependOn(&admitted.step);
+    const metal_root = b.createModule(.{ .root_source_file = b.path("zig/qwen27_exlr8_bindings.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "core", .module = metal.engine }, .{ .name = "metal", .module = metal.metal } } });
+    metal_root.addImport("tensorfold", metal.engine);
+    metal_root.addImport("engine_api", metal.engine.import_table.get("engine_api").?);
+    metal_root.addImport("lanes", metal.lanes);
+    metal_root.addImport("living", metal.living);
+    const packed_stub = b.createModule(.{ .root_source_file = b.addWriteFiles().add("qwen-exlr8-empty-metallib.zig", "pub const bytes = \"\";\n") });
+    metal.sources.addImport("nemotron_packed_metallib", packed_stub);
+    const metal_obj = b.addObject(.{ .name = "qwen27_exlr8_metal_bindings", .root_module = metal_root });
+    const cu = @import("cuda_runtime.zig").runtime(b, host, .debug, &.{});
+    const cuda = @import("cuda.zig").family(b, host, .debug, cu, ids);
+    const cuda_root = b.createModule(.{ .root_source_file = b.path("zig/qwen27_exlr8_cuda_bindings.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "qwen35", .module = cuda.qwen35 }, .{ .name = "cuda", .module = cu } } });
+    const cuda_obj = b.addObject(.{ .name = "qwen27_exlr8_cuda_bindings", .root_module = cuda_root });
+    cuda_obj.step.dependOn(&metal_obj.step);
+    b.step("check-qwen27-exlr8-bindings", "Type-check the real Metal and CUDA EXLR8 adapters without a device").dependOn(&cuda_obj.step);
+    const dump = b.createModule(.{ .root_source_file = b.path("zig/qwen27_exlr8_pack_dump.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true });
+    dump.addImport("exlr8", b.createModule(.{ .root_source_file = b.path("zig/src/core/exlr8.zig"), .target = host, .optimize = .ReleaseSafe, .link_libc = true }));
+    const exe = b.addExecutable(.{ .name = "tf-qwen27-exlr8-pack-dump", .root_module = dump });
+    b.step("tf-qwen27-exlr8-pack-dump", "Dump a canonical Qwen tensor from the exact tables uploaded by both adapters").dependOn(&b.addInstallArtifact(exe, .{}).step);
+}
