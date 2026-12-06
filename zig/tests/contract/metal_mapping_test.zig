@@ -116,3 +116,25 @@ test "Metal launch map: Flash Next ANE pack and merge resolve on every GPU and o
     try std.testing.expectEqual(@as(usize, 2), count);
     try std.testing.expectError(error.UnknownLaunch, launches.requireMapped(.{ .name = "flashnext ane fnext_ane_other", .threads = 64, .tg_memory = 0 }));
 }
+test "Metal launch map: Qwen4 expert blocks, grouped router and check kernels follow their loader" {
+    const want = [_]struct { []const u8, u32 }{
+        .{ "qwen4-native blocks tfq6_block_quant", 32 },           .{ "qwen4-native blocks tfq6_block_dot", 128 },
+        .{ "qwen4-native blocks tfq6_block_gate_up", 32 },         .{ "qwen4-native blocks tfq6_block_down", 32 },
+        .{ "qwen4-native group q4_route_group", 1024 },            .{ "qwen4-native group bad_nan q4_route_group", 1024 },
+        .{ "qwen4-native group bad_repeat q4_route_group", 1024 }, .{ "qwen4-native group bad_tail q4_route_group", 1024 },
+        .{ "qwen4-native group bad_sums q4_route_group", 1024 },   .{ "qwen4-native group q4_check_keep", 32 },
+        .{ "qwen4-native group q4_check_count", 32 },
+    };
+    for (want) |w| {
+        var found: usize = 0;
+        for (registry.all_metal) |d| if (std.mem.eql(u8, d.name, w[0])) {
+            found += 1;
+            try std.testing.expectEqual(w[1], d.threads);
+            try std.testing.expectEqual(w[1], d.reserved);
+            try launches.requireMapped(d);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expectEqual(!std.mem.startsWith(u8, d.name, "qwen4-native blocks "), launches.supported(.{ .units = true }, d));
+        };
+        try std.testing.expectEqual(@as(usize, 1), found);
+    }
+}
