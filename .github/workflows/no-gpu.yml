@@ -21,7 +21,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'schedule' && github.ref != 'refs/heads/main' }}
 
-# 19 Nov: a landing train's PR (lead/train-*) skips these jobs. Our local CI runs the same checks on the train's
+# A landing train's PR (lead/train-*) skips the scoped jobs below; evidence-index always runs. Local CI checks the train's
 # tip, and the hosted queue (58 runs behind ~13 jobs) held main's and contributors' checks for hours. A train
 # whose local run is red starts this workflow on its branch by hand (workflow_dispatch) for GitHub's verdict.
 # Forks never skip these jobs.
@@ -30,6 +30,23 @@ concurrency:
 # jobs only (comfyui installer, Linux benchmark clients, pytest, zig); zig-b, zig-windows, release-paths and the macOS
 # dev tools run on main, nightly and dispatch, where zig-b also starts from main's warm cache instead of a cold one.
 jobs:
+  evidence-index:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate checkout evidence index and summary
+        run: |
+          set -euo pipefail
+          test -d docs/receipts
+          test -d tools/conformance_profiles
+          test -r docs/optimization-ledger.md
+          test -r docs/recipes/lfm3-native.md
+          test -r docs/known-issues.md
+          python3 tools/evidence_index.py --output out/evidence-index.json
   # Classify PR changes with the base branch's classifier to skip irrelevant Linux jobs on docs/app/web PRs.
   # A fork PR can still edit workflows in its own branch; full local CI on the landing train remains the merge gate.
   # Main pushes, nightly schedules and manual dispatches always run every check.
