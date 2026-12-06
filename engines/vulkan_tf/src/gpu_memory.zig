@@ -315,6 +315,6 @@ pub const Methods = struct {
             }
             self.dev.freeMemory(self.device, buf.memory, null);
         }
-        self.device_bytes_allocated -|= buf.alloc_bytes;
+        if (buf.alloc_bytes != 0) self.device_bytes_allocated -|= buf.alloc_bytes;
     }
 };
