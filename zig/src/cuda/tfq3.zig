@@ -14,6 +14,9 @@ const Function = module.Function;
 const Stream = stream_.Stream;
 const DeviceBuffer = memory.DeviceBuffer;
 
+/// Grouped FP16 Tensor-Core MMA routed MoE launcher (`BM=16`, `BM=32`, `BM=64`).
+pub const moe_mma = @import("tfq3_moe_mma.zig");
+
 /// One dense / non-MoE TFQ3 matrix [n, k] on the device (from a `TFPN` shard).
 pub const DenseWeight = struct {
     words: u64,
@@ -549,3 +552,7 @@ pub const TfpnStore = struct {
         if (store.owns_tables) store.tables.free();
     }
 };
+
+test {
+    _ = moe_mma;
+}
