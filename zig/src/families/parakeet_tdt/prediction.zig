@@ -23,11 +23,21 @@ pub const Prediction = struct {
         p.zero = try gpa.alloc(f32, c.decoder_hidden);
         errdefer gpa.free(p.zero);
         @memset(p.zero, 0);
+        var inited: usize = 0;
+        errdefer {
+            for (p.state[0..inited]) |s| {
+                gpa.free(s.h);
+                gpa.free(s.c);
+            }
+        }
         for (&p.state) |*s| {
-            s.h = try gpa.alloc(f32, c.decoder_hidden);
-            errdefer gpa.free(s.h);
-            s.c = try gpa.alloc(f32, c.decoder_hidden);
-            errdefer gpa.free(s.c);
+            const h = try gpa.alloc(f32, c.decoder_hidden);
+            errdefer gpa.free(h);
+            const cc = try gpa.alloc(f32, c.decoder_hidden);
+            errdefer gpa.free(cc);
+            s.h = h;
+            s.c = cc;
+            inited += 1;
         }
         p.reset();
         return p;
