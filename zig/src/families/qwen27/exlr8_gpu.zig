@@ -12,7 +12,7 @@ pub const Runtime = struct {
     pub fn init(a: std.mem.Allocator, device: mtl.Device) !Runtime {
         var pipelines = try xp.Pipelines.load(device);
         errdefer pipelines.deinit();
-        return .{ .pipelines = pipelines, .plain = bf.LinearGpu.init(a, device), .scratch = try device.buffer(16 * 17408 * 4, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked) };
+        return .{ .pipelines = pipelines, .plain = bf.LinearGpu.init(a, device), .scratch = try device.buffer(512 * 17408 * 4, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked) };
     }
     pub fn resident(r: Runtime, old: ?mtl.ResidencySet.Follow, next: ?mtl.ResidencySet.Follow) void {
         if (old) |f| mtl.resident.fields.one(r.scratch, f, false);
@@ -28,9 +28,11 @@ pub const Runtime = struct {
             .bf16 => |m| try r.plain.encodeBf16(e, m, .{ .buf = x.buf, .off = x.off }, .{ .buf = y.buf, .off = y.off }, rows, stride, false, 1),
             .trellis => |m| {
                 const t = m.layout;
+                const fit = @max(@as(usize, 1), r.scratch.length() / (@as(usize, t.in) * 4));
+                const chunk = if (fit >= 16) fit & ~@as(usize, 15) else fit;
                 var at: usize = 0;
-                while (at < rows) : (at += 16) {
-                    const take = @min(rows - at, 16);
+                while (at < rows) : (at += chunk) {
+                    const take = @min(rows - at, chunk);
                     try xp.encodeRotate(&r.pipelines, e, .{ .buf = x.buf, .off = x.off + at * t.in * 2 }, m.tables.signs, m.tables.halves, .{ .buf = r.scratch }, .{ .rows = @intCast(take), .x_stride = t.in, .r_stride = t.in, .sign = t.sign, .scale = t.scale }, t.in / 128, 1, null);
                     e.barrier();
                     try xp.encodeProject(&r.pipelines, e, .{ .buf = r.scratch }, m.tables, .{ .buf = y.buf, .off = y.off + at * stride * 2 }, take, t.in, stride, false, null);
