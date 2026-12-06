@@ -336,6 +336,7 @@ fn stageSliced(r: *Rows, q: Queued) Stage {
                 r.sliced.waiting_slot = false;
                 r.sliced.waiting_used = 0;
             }
+            if (!q.waited) r.counts.waited += 1; // once a save: it waits off the decode loop for an earlier one
             r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = true });
             return .waiting;
         }
@@ -343,6 +344,7 @@ fn stageSliced(r: *Rows, q: Queued) Stage {
         if (err == error.GatherFailed or err == error.SnapshotGpuFailure) r.counts.failed += 1;
         return .done;
     };
+    if (r.sliced.active) |act| act.waited = q.waited;
     return .done;
 }
 
@@ -370,6 +372,7 @@ fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
             r.sliced.waiting_name = .{ .entry = q.entry, .name = j.name };
             r.sliced.waiting_slot = false;
             r.sliced.waiting_used = 0;
+            if (!q.waited) r.counts.waited += 1;
             r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = true });
             pc.note("imprint: {d} borrowed tokens: AlreadyWriting; waiting for the earlier write", .{at});
             return .waiting;
@@ -383,6 +386,7 @@ fn stage(r: *Rows, q: Queued, may_wait: bool, borrowed: bool) Stage {
             });
             queued_again = true;
             if (err == error.StagingBusy) r.waiting = q.entry;
+            if (err == error.StagingBusy and !q.waited) r.counts.waited += 1;
             r.queue.appendAssumeCapacity(.{ .entry = q.entry, .starts = q.starts, .waited = err == error.StagingBusy });
             return if (err == error.StagingBusy) .waiting else .oversized;
         }

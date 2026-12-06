@@ -401,15 +401,15 @@ test "rows slice: hostBytes and startup plan name the sliced cap plus every whol
     const s2 = rows.write.formatHostPlan(on.r, &b2);
     const s3 = rows.write.formatHostPlan(borrowed.r, &b3);
     // Both branches qualify the sliced cap's own oversized-file rule; the whole-image pool is separate.
-    try t.expectEqualStrings("staging permits up to 1 MiB host RAM; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra", s1);
+    try t.expectEqualStrings("staging permits up to 1 MiB host RAM, shared by every save, one gathering at a time; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra", s1);
     try t.expect(std.mem.indexOf(u8, s1, "eviction") == null);
-    try t.expectEqualStrings("staging permits up to 2 MiB host RAM (1 MiB sliced + 1 MiB eviction; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)", s2);
-    try t.expectEqualStrings("staging permits up to 2 MiB host RAM (1 MiB sliced + 1 MiB borrowed whole images; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)", s3);
+    try t.expectEqualStrings("staging permits up to 2 MiB host RAM, shared by every save, one gathering at a time (1 MiB sliced + 1 MiB eviction; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)", s2);
+    try t.expectEqualStrings("staging permits up to 2 MiB host RAM, shared by every save, one gathering at a time (1 MiB sliced + 1 MiB borrowed whole images; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)", s3);
     // A MiB ceiling rounds up: a one-byte permit is never named as zero.
     const tiny = try Fixture.sized("slice-plan-tiny", .off, false, 1, 0);
     defer tiny.close();
     var b4: [rows.write.slice.plan_len]u8 = undefined;
-    try t.expectEqualStrings("staging permits up to 1 MiB host RAM; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra", rows.write.formatHostPlan(tiny.r, &b4));
+    try t.expectEqualStrings("staging permits up to 1 MiB host RAM, shared by every save, one gathering at a time; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra", rows.write.formatHostPlan(tiny.r, &b4));
     // The sum saturates and the worst-case numbers still fit the plan buffer.
     const max = try Fixture.sized("slice-plan-max", .finish, false, std.math.maxInt(u64), 1100);
     defer max.close();

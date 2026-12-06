@@ -112,6 +112,7 @@ pub const Status = struct {
         evicted: u64 = 0,
         verified: u64 = 0,
         differed: u64 = 0,
+        waited: u64 = 0, // learned saves that waited for an earlier save's staging, a job slot or a same-name write
         failure_count: u64 = 0,
         last_error: []const u8 = "",
         admission_retry_at: u64 = 0,
