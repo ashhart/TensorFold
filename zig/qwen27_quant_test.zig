@@ -158,7 +158,7 @@ test "qwen27 quant: non-reg layouts admit whole prompt chunks with row-block sou
 }
 
 test "qwen27 quant: each non-reg whole prompt is one projection dispatch" {
-    for (wide_formats) |format| for ([_]u32{ 17, 1065, 2048 }) |rows| {
+    for (wide_formats[1..]) |format| for ([_]u32{ 17, 1065, 2048 }) |rows| {
         var r: mtl.Record = .{};
         var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = true, .prompt = true };
         defer k.deinit();
@@ -245,7 +245,7 @@ test "qwen27 quant: default non-reg callers retain scalar source and 16-row capa
 }
 
 test "qwen27 quant: non-reg prompt key opts in only above 16 rows" {
-    for (wide_formats) |format| for ([_]u32{ 16, 17 }) |rows| {
+    for (wide_formats[1..]) |format| for ([_]u32{ 16, 17 }) |rows| {
         var r: mtl.Record = .{};
         var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = true, .prompt = true };
         defer k.deinit();
@@ -400,8 +400,8 @@ test "qwen27 quant: production flat MLP retains classic and capacity fallbacks" 
     };
 }
 
-test "qwen27 quant: 5-bit and 6-bit g64 use reg lane keys with 128/2048 row capacity and producer sums" {
-    for ([_]u8{ 5, 6 }) |bits| {
+test "qwen27 quant: 5-, 6- and 8-bit g64 use reg lane keys with 128/2048 row capacity and producer sums" {
+    for ([_]u8{ 5, 6, 8 }) |bits| {
         var r: mtl.Record = .{};
         var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = true };
         defer k.deinit();
@@ -424,10 +424,34 @@ test "qwen27 quant: 5-bit and 6-bit g64 use reg lane keys with 128/2048 row capa
     }
 }
 
-test "qwen27 quant: 5-bit and 6-bit g64 keep v1.3.4's K split on decode and prompt; 4-bit keeps the M5 tables" {
+test "qwen27 quant: 8-bit g64 keeps its skip and cut refusal on the reg key; 5- and 6-bit take both" {
+    for ([_]u8{ 5, 6, 8 }) |bits| {
+        var r: mtl.Record = .{};
+        var k = quant.Kernels{ .allocator = a, .device = r.device() };
+        defer k.deinit();
+        var p = matrix(&r, 128);
+        p.bits = bits;
+        p.group = 64;
+        const ref = quant.Ref{ .buffer = r.virtual() };
+        const sums: quant.Sums = .{ .ref = ref, .stride = 128 };
+        const skipped = k.quantSkip(r.encoder(), p, ref, sums, ref, ref, 1, 1);
+        const cut = k.quantCut(r.encoder(), p, ref, sums, ref, ref, 1, .{ 0, 40 });
+        if (bits == 8) {
+            try t.expectError(error.BadCoreProjectionRows, skipped);
+            try t.expectError(error.BadCoreProjectionRows, cut);
+            try t.expectEqual(@as(usize, 0), r.count);
+        } else {
+            try skipped;
+            try cut;
+            try t.expectEqual(@as(usize, 2), r.count);
+        }
+    }
+}
+
+test "qwen27 quant: 5-, 6- and 8-bit g64 keep v1.3.4's K split on decode and prompt; 4-bit keeps the M5 tables" {
     // the 27B's projection shapes (n, k): every row of the M5 and prompt tables
     const shapes = [_][2]u32{ .{ 5120, 17408 }, .{ 12288, 5120 }, .{ 10240, 5120 }, .{ 5120, 6144 }, .{ 34816, 5120 }, .{ 2048, 5120 }, .{ 6240, 5120 } };
-    for ([_]u8{ 4, 5, 6 }) |bits| for (shapes) |s| {
+    for ([_]u8{ 4, 5, 6, 8 }) |bits| for (shapes) |s| {
         const v134 = try projection.split(s[0], s[1]); // prepare's split before #4419 moved 5/6-bit onto the M5 table
         try t.expectEqual(if (bits == 4) @as(u32, 4) else v134, projection.laneSplit(bits, 64, .{ .slices = v134, .m5 = 4 }));
         try t.expectEqual(v134, projection.laneSplit(bits, 64, .{ .slices = v134, .m5 = null }));
@@ -445,7 +469,7 @@ test "qwen27 quant: 5-bit and 6-bit g64 keep v1.3.4's K split on decode and prom
         k.prompt = true;
         try k.quant(r.encoder(), p, ref, sums, ref, ref, 128);
         try k.quant(r.encoder(), p, ref, sums, ref, ref, 2048);
-        // every entry built for these rows: 5/6-bit at v1.3.4's split; 4-bit at main's decode or prompt-table split
+        // every entry built for these rows: 5/6/8-bit at v1.3.4's split; 4-bit at main's decode or prompt-table split
         const prompt4 = projection.promptSplit(s[0], s[1]) orelse p.slices;
         var it = k.lanes.keyIterator();
         while (it.next()) |key| {
