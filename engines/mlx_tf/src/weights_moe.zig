@@ -160,8 +160,8 @@ pub fn loadSwigluMoeLayer(
         sh_gu_srcs[1] = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, u_sub, sh_inter, H);
         const d_sub = std.fmt.bufPrint(&b1, "{s}.down_proj", .{sm}) catch return error.NameTooLong;
         sh_dn_srcs[0] = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, d_sub, H, sh_inter);
-        sh_gu_bytes = measureLinear(&sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
-        sh_dn_bytes = measureLinear(&sh_dn_srcs, H, sh_inter, keep_bf16);
+        sh_gu_bytes = try measureLinear(&sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
+        sh_dn_bytes = try measureLinear(&sh_dn_srcs, H, sh_inter, keep_bf16);
     }
 
     const meta_buf = try allocTracked(w, ctx, meta_bytes + sh_gu_bytes + sh_dn_bytes);
