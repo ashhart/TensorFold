@@ -1,0 +1,1 @@
+- ERNIE 5.5 on CUDA: the release's bundled DSpark draft under `--drafter`, its taps, layers and forward on the GPU and the lane core's drafter over it, drafted output equal to `"draft": false` greedy and sampled (#6655, refs #4926).
