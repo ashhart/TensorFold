@@ -231,6 +231,10 @@ test "disk identity: Flash Next CUDA prompt forms take each setting's value at l
         _ = env.unsetenv(n);
     };
     try t.expectEqualDeep(Forms{}, Forms.resolve());
+    const default_forms = Forms.resolve();
+    _ = env.setenv("TF_FLASHNEXT_TFQ3_MMA", "0", 1);
+    try t.expectEqualDeep(default_forms, Forms.resolve());
+    _ = env.unsetenv("TF_FLASHNEXT_TFQ3_MMA");
     try t.expect(Forms.resolve().readout_fused); // TF_FLASHNEXT_READOUT_FUSED is on unless set to 0
     for (names) |n| _ = env.setenv(n, "0", 1);
     const never = std.math.maxInt(usize);

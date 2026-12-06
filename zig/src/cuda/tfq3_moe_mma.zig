@@ -148,7 +148,7 @@ pub const Kernels = struct {
     }
 };
 
-test "tileFor selects BM=16 for decode/verify, BM=32 for medium passes, and BM=64 on wide prompt chunks" {
+test "CUDA TFQ3: MMA tileFor selects BM=16 for decode/verify, BM=32 for medium passes, and BM=64 on wide prompt chunks" {
     try std.testing.expectEqual(Tile.m16, tileFor(1));
     try std.testing.expectEqual(Tile.m16, tileFor(45));
     try std.testing.expectEqual(Tile.m16, tileFor(256));
@@ -159,7 +159,7 @@ test "tileFor selects BM=16 for decode/verify, BM=32 for medium passes, and BM=6
     try std.testing.expectEqual(Tile.m64, tileFor(4096));
 }
 
-test "run refuses invalid shapes, TFQ4 hybrid layers, and unreserved scratch before touching CUDA" {
+test "CUDA TFQ3: MMA run refuses invalid shapes, TFQ4 hybrid layers, and unreserved scratch before touching CUDA" {
     const k: Kernels = undefined;
     var tk: tfq3.Kernels = undefined;
     tk.xrot = null;
