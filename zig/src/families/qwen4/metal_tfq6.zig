@@ -49,9 +49,10 @@ fn routedTiles(rows: usize) usize {
 pub fn scratchBytes(rows: usize) usize {
     return routedTiles(rows) * @sizeOf(Tile) + rows * moe.top * @sizeOf(u32);
 }
-/// The block plan's work buffers on a chip with or without tensor units: zero unless the plan will run.
+/// The block plan's work buffers before M5 and the check's snapshot: zero unless they will be allocated.
 pub fn blockScratch(hidden: usize, inter: usize, rows: usize, tensor_units: bool) !usize {
-    return plan.scratch(hidden, inter, rows, plan.runs(try blocksEnabled(), tensor_units));
+    const on = try blocksEnabled();
+    return plan.switchScratch(hidden, inter, rows, on, on and try checks.enabled(), tensor_units);
 }
 
 pub fn hasFirst(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
@@ -106,9 +107,10 @@ pub fn Experts(comptime M: type) type {
                 return problem.reject("TFP6 expert launch geometry");
             const device = g.backend.device;
             const on = try blocksEnabled();
-            // One policy with tfp6Bytes: the block plan runs, and is charged, only with the switch on before M5.
+            // One policy with tfp6Bytes: the block plan with the switch on before M5, its check with both on, any chip.
             const active = plan.runs(on, device.tensorUnits());
-            const scratch = scratchBytes(rows) + plan.scratch(g.c.hidden, g.c.intermediate, rows, active);
+            const checking = on and try checks.enabled();
+            const scratch = scratchBytes(rows) + plan.switchScratch(g.c.hidden, g.c.intermediate, rows, on, checking, device.tensorUnits());
             if (scratch > budget) return error.Qwen4PathDoesNotFit;
             var remaining = budget - scratch;
             const options = M.CompileOptions.mlx();
@@ -136,7 +138,7 @@ pub fn Experts(comptime M: type) type {
             }
             var check: ?Check = null;
             errdefer if (check) |*v| v.deinit();
-            if (on and try checks.enabled()) check = try Check.init(g.backend, device, route);
+            if (checking) check = try Check.init(g.backend, device, route);
             const tiles = try g.backend.allocate(routedTiles(rows) * @sizeOf(Tile));
             errdefer tiles.deinit();
             const slots = try g.backend.allocate(rows * moe.top * @sizeOf(u32));
