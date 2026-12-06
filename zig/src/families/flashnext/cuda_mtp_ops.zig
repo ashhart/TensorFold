@@ -8,6 +8,7 @@ const parts = @import("cuda_batch_state.zig");
 const prompt = @import("cuda_prompt.zig");
 const gdn = @import("cuda_gdn.zig");
 const mtp = @import("cuda_mtp.zig");
+const mtp_stage = @import("cuda_mtp_stage.zig");
 const plan = @import("cuda_mtp_plan.zig");
 const roll = @import("cuda_mtp_roll.zig");
 const pieces = @import("cuda_mtp_pieces.zig");
@@ -134,10 +135,14 @@ pub fn Ops(comptime Tri: type) type {
         pub fn prefillChunk(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32, at: usize, stop: usize, marks: [parts.max_marks]parts.Mark) !void {
             if (stop > d.cap or stop <= at or stop - at > d.rows_cap) return error.PromptTooLong;
             if (seq.fed != at or d.len != at or d.drafted != 0 or d.pending != 0) return error.PositionMismatch;
+            d.prompt_seq = seq;
             d.media = if (seq.media) |*m| m.view() else null;
             const last = stop == ids.len;
-            try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .prompt = true, .marks = marks });
+            const l47 = mtp_stage.beginChunk(o, d, last, stop - at);
+            const staged_before = o.e.mtp_deferred.layer47_n;
+            try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .prompt = true, .marks = marks, .layer47 = l47 });
             const head_to = @min(stop, ids.len - 1);
+            if (l47.deferred) o.e.mtp_deferred.layer47_n = staged_before + (head_to - at);
             if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
             if (last) d.prompt_last = d.streams.ptr + (stop - 1 - at) * wide * 2;
         }
@@ -145,6 +150,7 @@ pub fn Ops(comptime Tri: type) type {
         /// The whole prompt a chunk of the engine's rows at a time, from an empty head cache.
         pub fn prefill(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32) !void {
             d.reset();
+            d.prompt_seq = seq;
             var at: usize = 0;
             while (at < ids.len) {
                 const stop = @min(ids.len, at + @min(o.e.chunk, d.rows_cap));
@@ -155,14 +161,20 @@ pub fn Ops(comptime Tri: type) type {
 
         /// A prompt head: scores and the last proposal row are unread; the opt-in keeps only its caches.
         fn forwardPrefill(o: Self, d: *Draft, next: []const u32, rows: u64) !void {
-            return o.forwardHeadImpl(d, next, rows, false, mtp.prefillLean());
+            return mtp_stage.stageHead(o, d, next, rows);
         }
         /// The head over `next.len` rows of streams `rows`: cache at d.len, last row in d.out, scores in d.dlogits.
         pub fn forwardHead(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool) !void {
+            try o.flushDeferred(d);
             return o.forwardHeadImpl(d, next, rows, scores, false);
         }
-
-        fn forwardHeadImpl(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool, lean: bool) !void {
+        pub fn flushDeferred(o: Self, d: *Draft) !void {
+            return mtp_stage.flushDeferred(o, d);
+        }
+        pub fn layer47Pass(o: Self, seq: *prompt.Seq, s: *batch.Scratch, scores: u64, buffer: u64) batch.Pass(Tri) {
+            return .{ .gpa = o.e.gpa, .io = o.e.io, .stream = o.e.stream.*, .tri = o.tri, .k = &o.e.batch_k, .s = s, .m = if (seq.untaught) o.e.shipped() else o.e.model(), .seq = seq.view(scores), .hooks = .{ .logits = .none, .prompt = true, .layer47 = .{ .buffer = buffer } } };
+        }
+        pub fn forwardHeadImpl(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool, lean: bool) !void {
             std.debug.assert(!lean or !scores);
             const e = o.e;
             const tri = o.tri;
@@ -223,6 +235,7 @@ pub fn Ops(comptime Tri: type) type {
         /// Python decode.draft: absorb the kept rows, then chain up to `count` drafts under mtp.Stop, the first kept.
         pub fn draft(o: Self, d: *Draft, next: []const u32, rows: u64, position: u64, count: usize, sm: ?Sampling, confidence: f64, out: *Chain) !void {
             out.n = 0;
+            try o.flushDeferred(d);
             try o.absorb(d, next, rows, count > 0);
             var stop: mtp.Stop = .{ .c = confidence };
             var j: usize = 0;
@@ -243,6 +256,7 @@ pub fn Ops(comptime Tri: type) type {
 
         /// forwardHead over several drafts in one pass, a lane each: every row's ops and sums as a lone forwardHead's.
         pub fn forwardHeadMany(o: Self, ds: []const *Draft, nexts: []const []const u32, rows: []const u64, scores: bool) !void {
+            for (ds) |d| try o.flushDeferred(d);
             const e = o.e;
             const n_l = ds.len;
             if (n_l == 0) return;

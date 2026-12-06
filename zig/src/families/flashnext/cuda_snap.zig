@@ -187,6 +187,8 @@ pub fn finish(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *Snap) !v
 
 /// `seq` (and the head's cache, with `d`) becomes `snap`'s state; refused before any copy when it cannot hold it.
 pub fn restore(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *const Snap) !void {
+    // A failed restore falls back to cold prefill, so no deferred head rows may survive it.
+    if (d) |h| h.reset();
     if (snap.at > seq.cap) return error.SequenceTooShort;
     if (!snap.heads.eql(seq.heads)) return error.SnapShape;
     if (d) |h| if (!snap.head or snap.at > h.cap) return error.NoHeadState;
@@ -196,7 +198,6 @@ pub fn restore(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *const S
     seq.history = snap.history;
     seq.fed = snap.at;
     if (d) |h| {
-        h.reset();
         h.len = snap.at;
     }
 }
@@ -242,6 +243,31 @@ test "a state of the whole layer restores into no sequence of half the heads, an
         try std.testing.expectError(error.SnapShape, restore(stream, &seq, null, &kept));
         try std.testing.expectEqual(@as(usize, 0), seq.fed);
     }
+}
+
+test "a refused restore clears deferred prompt-head ownership before cold prefill" {
+    var driver: cuda.Driver = undefined;
+    const stream: cuda.Stream = .{ .d = &driver, .handle = null };
+    var staged: @import("cuda_mtp_stage.zig").Buffer = .{ .gpa = std.testing.allocator, .owner = 0x1234, .n = 7 };
+    var draft: Draft = undefined;
+    draft.kc = .{ .d = &driver, .ptr = 0x1234, .len = 0, .borrowed = true };
+    draft.mtp_deferred = &staged;
+    draft.len = 7;
+    draft.drafted = 2;
+    draft.rows = 3;
+    draft.log_first = 4;
+    draft.pending = 5;
+    const kept: Snap = .{ .buf = .{ .d = &driver, .ptr = 0x100, .len = 1, .borrowed = true }, .at = 1, .history = .{ 0, 0 }, .head = false, .heads = .half };
+    var seq: prompt.Seq = .{ .heads = .full, .conv = &.{}, .state = &.{}, .kc = &.{}, .vc = &.{}, .ikc = &.{}, .pooled = &.{}, .tail = .{ .d = &driver, .ptr = 0, .len = 0 }, .history = .{ 0, 0 }, .fed = 0, .logits = &.{}, .cap = 8 };
+
+    try std.testing.expectError(error.SnapShape, restore(stream, &seq, &draft, &kept));
+    try std.testing.expectEqual(@as(?u64, null), staged.owner);
+    try std.testing.expectEqual(@as(usize, 0), staged.n);
+    try std.testing.expectEqual(@as(usize, 0), draft.len);
+    try std.testing.expectEqual(@as(usize, 0), draft.drafted);
+    try std.testing.expectEqual(@as(usize, 0), draft.rows);
+    try std.testing.expectEqual(@as(usize, 0), draft.log_first);
+    try std.testing.expectEqual(@as(usize, 0), draft.pending);
 }
 
 test {
