@@ -31,7 +31,8 @@ pub fn hostTests(b: *std.Build, parent: *std.Build.Step) void {
     const stub = b.createModule(.{ .root_source_file = b.addWriteFiles().add("gemma-exlr8-stub-metallib.zig", "pub const bytes = \"\";\n") });
     metal.sources.addImport("nemotron_packed_metallib", stub);
     const mr = b.createModule(.{ .root_source_file = b.path("zig/gemma4_exlr8_bindings.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "core", .module = metal.engine }} });
-    host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mr, .filters = &.{"Gemma EXLR8 source geometry"} })).step);
+    const source_host = b.createModule(.{ .root_source_file = b.path("zig/gemma4_exlr8_sources_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "core", .module = metal.engine }} });
+    host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = source_host, .filters = &.{"Gemma EXLR8 source geometry"} })).step);
     const mo = b.addObject(.{ .name = "gemma4-exlr8-metal-bindings", .root_module = mr });
     const mc = b.createModule(.{ .root_source_file = b.path("zig/gemma4_exlr8_contract_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "tensorfold", .module = metal.engine }, .{ .name = "metal", .module = metal.metal }, .{ .name = "kernel_sources", .module = metal.sources }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, b.graph.host, .debug) } } });
     const mco = b.addObject(.{ .name = "gemma4-exlr8-contract-bindings", .root_module = mc });
