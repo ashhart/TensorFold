@@ -232,8 +232,10 @@ test "disk identity: Flash Next CUDA prompt forms take each setting's value at l
     };
     try t.expectEqualDeep(Forms{}, Forms.resolve());
     const default_forms = Forms.resolve();
+    try t.expect(!(Forms{}).tfq3Mma(false) and !default_forms.tfq3Mma(false)); // unset: the scalar TFQ3 MoE call
     _ = env.setenv("TF_FLASHNEXT_TFQ3_MMA", "0", 1);
     try t.expectEqualDeep(default_forms, Forms.resolve());
+    try t.expect(!Forms.resolve().tfq3Mma(false)); // 0: the scalar TFQ3 MoE call
     _ = env.unsetenv("TF_FLASHNEXT_TFQ3_MMA");
     try t.expect(Forms.resolve().readout_fused); // TF_FLASHNEXT_READOUT_FUSED is on unless set to 0
     for (names) |n| _ = env.setenv(n, "0", 1);
@@ -249,6 +251,7 @@ test "disk identity: Flash Next CUDA prompt forms take each setting's value at l
     try t.expect(Forms.resolve().gdn_chain_tpr);
     _ = env.setenv("TF_FLASHNEXT_TFQ3_MMA", "1", 1);
     try t.expect(Forms.resolve().tfq3_mma);
+    try t.expect(Forms.resolve().tfq3Mma(false) and !Forms.resolve().tfq3Mma(true)); // 1: MMA on TFQ3-only layers
 }
 
 test "disk identity: the fused read-out is on unless TF_FLASHNEXT_READOUT_FUSED is 0" {
