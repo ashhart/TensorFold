@@ -106,8 +106,14 @@ pub const Settings = struct {
         const parsed = vl.Config.parse(a, config, pre, proc) catch |e|
             return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
         var processor = parsed orelse return null;
-        if (try readFile(a, io, dir, "video_preprocessor_config.json")) |text| processor.videoProcessor(a, text) catch |e|
+        const video = try readFile(a, io, dir, "video_preprocessor_config.json");
+        if (video) |text| processor.videoProcessor(a, text) catch |e|
             return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
+        if (processor.video_token != null) std.log.info("vision: video frames take {s}: {d} to {d} pixels", .{
+            if (video != null) "video_preprocessor_config.json" else "the image processor's bounds",
+            processor.video_min_pixels orelse processor.min_pixels,
+            processor.video_max_pixels orelse processor.max_pixels,
+        });
         return .{ .tower = try Config.of(gpa, processor, config), .processor = processor };
     }
 
