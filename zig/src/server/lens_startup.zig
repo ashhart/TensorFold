@@ -59,7 +59,7 @@ fn snapshotRevision(dir: []const u8) ?[]const u8 {
     const name = std.fs.path.basename(dir);
     const parent = std.fs.path.basename(std.fs.path.dirname(dir) orelse "");
     if (!std.mem.eql(u8, parent, "snapshots") or (name.len != 40 and name.len != 64)) return null;
-    for (name) |ch| if (!(std.ascii.isDigit(ch) or (ch >= 'a' and ch <= 'f'))) return null;
+    for (name) |ch| if (!(std.ascii.isDigit(ch) or (ch >= 'a' and ch <= 'f') or (ch >= 'A' and ch <= 'F'))) return null;
     return name;
 }
 
@@ -70,4 +70,10 @@ pub fn reason(e: anyerror) ?[]const u8 {
         error.LensModelUnreadable => "the served checkpoint's config.json names no text hidden size or layer count",
         else => null,
     };
+}
+
+test "a snapshot revision accepts uppercase hex" {
+    const rev = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
+    const path = "cache/models--Org--Model/snapshots/" ++ rev;
+    try std.testing.expectEqualStrings(rev, snapshotRevision(path).?);
 }

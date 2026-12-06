@@ -73,8 +73,10 @@ fn openDFlash(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8
     if (l.caches.count() != 0 or l.pool.items.len != 0) return error.TapsAfterStreams;
     const d = try Draft.init(gpa, io, l.e, dir);
     errdefer d.deinit();
+    const prior = l.e.tapBytes();
+    if (l.record_taps.len > 0 and !std.mem.eql(u32, l.record_taps, d.taps())) return error.RecordTapsDifferFromDrafter;
     try l.e.setTaps(d.taps());
-    d.target_taps = l.e.tapBytes();
+    d.target_taps = l.e.tapBytes() - prior;
     cost_adapter.identify(l, dir, .dflash);
     l.calibration = d;
     l.draft = d;
@@ -90,7 +92,10 @@ fn openMtp(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, b
     const calibration_cache_bytes = try native.cacheBytesWithTaps(l.e, l.e.window_rows, l.page_test, 1);
     const d = try Mtp.initConfigured(gpa, io, l.e, dir, l.capacity, l.mtp_drafts, calibration_cache_bytes, l.room);
     errdefer d.deinit();
+    const prior = l.e.tapBytes();
+    if (l.record_taps.len > 0 and !std.mem.eql(u32, l.record_taps, d.taps())) return error.RecordTapsDifferFromDrafter;
     try l.e.setTaps(d.taps());
+    if (prior > 0) d.stream_bytes -|= prior;
     cost_adapter.identify(l, dir, .mtp);
     try l.timeWindows(d, null);
     l.mtp = d;

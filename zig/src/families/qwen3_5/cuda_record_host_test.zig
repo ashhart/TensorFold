@@ -35,6 +35,7 @@ const Fake = struct {
     mtp: ?*u32 = null,
     record_taps: []const u32 = &.{},
     record_on: bool = false,
+    record_requested: bool = false,
 };
 
 test "a lens layer list above eight is prepared as the taps" {
@@ -42,7 +43,7 @@ test "a lens layer list above eight is prepared as the taps" {
     defer std.testing.allocator.free(list);
     for (list, 0..) |*layer, i| layer.* = @intCast(i);
     var engine: FakeEngine = .{};
-    var fake: Fake = .{ .e = &engine };
+    var fake: Fake = .{ .e = &engine, .record_requested = true };
     try host.prepare(&fake, list);
     try std.testing.expect(fake.record_on);
     try std.testing.expectEqualSlices(u32, list, fake.record_taps);
@@ -55,9 +56,26 @@ test "a drafter's own list stays first; the recorder must name the same layers" 
     const drafter = [_]u32{ 5, 19 };
     try host.prepare(&fake, &drafter);
     try std.testing.expect(!fake.record_on);
+    fake.record_requested = true;
     try host.prepare(&fake, &drafter);
     try std.testing.expect(fake.record_on);
     try std.testing.expectError(error.RecordTapsDifferFromDrafter, host.prepare(&fake, &.{ 5, 19, 22 }));
+}
+
+test "matching taps arm recording after streams are reserved; different taps still refuse" {
+    const list = [_]u32{ 5, 19 };
+    var engine: FakeEngine = .{};
+    @memcpy(engine.taps[0..list.len], &list);
+    engine.n_taps = list.len;
+    var fake: Fake = .{ .e = &engine, .record_requested = true, .caches = .{ .n = 1 }, .pool = .{ .items = &.{0} } };
+    try host.prepare(&fake, &list);
+    try std.testing.expect(fake.record_on);
+    try std.testing.expectError(error.TapsAfterStreams, host.prepare(&fake, &.{ 5, 19, 22 }));
+}
+
+test "a ring shorter than the prompt refuses wrapped rows instead of recording overwritten slots" {
+    try std.testing.expect(!host.holds(10, 0, 10, 4));
+    try std.testing.expect(host.holds(10, 6, 4, 4));
 }
 
 test "a host readback row is every lens tap, tap-major inside each row" {

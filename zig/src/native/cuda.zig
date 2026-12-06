@@ -344,13 +344,10 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     }
     const share = try prompt_pages.wanted(F, loaded); // TF_KV_SHARE: the cache is pool pages, kept by the family's store
     if (!@import("cuda_glm_page_disk.zig").accepts(F, share, o, problem) or !prompt_pages.learnAccepts(share, o.learn_conversations, problem)) return null;
-    const taps = if (o.record_taps.len > 0) o.record_taps else record.taps(loaded); // --record is refused before the host is made, so a refusal holds nothing
-    if (o.record) |dir| if (try record.refusal(a, io, o.model_type, dir, taps)) |why| {
-        problem.* = why;
-        return null;
-    };
     var served = try drafted.wrap(F, a, gpa, io, loaded, o, problem) orelse return null;
     defer if (!opened) served.close(gpa);
+    const taps = if (o.record_taps.len > 0) o.record_taps else if (served.record_taps.len > 0) served.record_taps else record.taps(loaded);
+    if (o.record) |dir| if (!try record.prepare(F, a, io, dir, o, problem, served.backend, taps)) return null;
     const model = cuda.usage(false).device - held0;
     const after = try family_memory.poolCached(a, io, &g.ctx, weights, problem) orelse return null;
     family_memory.noteParked(after, "the CUDA memory budget");
@@ -592,7 +589,6 @@ test "qwen3 on CUDA refuses the flags it does not serve by name, before any chec
     try @import("cuda_qwen3_test.zig").flags(open);
     try @import("cuda_qwen3_test.zig").kernels(open);
 }
-
 test {
     _ = @import("copy_drafts_cuda_test.zig");
     _ = cuda_families;

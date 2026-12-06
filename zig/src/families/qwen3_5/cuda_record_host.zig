@@ -8,17 +8,22 @@ const mtp_state = @import("cuda_native_mtp_state.zig");
 
 /// The drafter's taps arrive first (Drafted.init); a later, different list is the recorder's lens.
 pub fn prepare(self: anytype, taps: []const u32) !void {
-    if (self.caches.count() != 0 or self.pool.items.len != 0) return error.TapsAfterStreams;
-    if (taps.len == 0) return self.e.setTaps(taps);
     const current = self.e.taps[0..self.e.n_taps];
-    if (self.draft != null or self.mtp != null) {
-        if (current.len == 0) return self.e.setTaps(taps);
-        if (!std.mem.eql(u32, current, taps)) return error.RecordTapsDifferFromDrafter;
-    } else if (!std.mem.eql(u32, current, taps)) {
-        try self.e.setTaps(taps);
+    if (taps.len == 0) {
+        if (self.e.n_taps == 0) return;
+        if (self.caches.count() != 0 or self.pool.items.len != 0) return error.TapsAfterStreams;
+        return self.e.setTaps(taps);
     }
+    if (std.mem.eql(u32, current, taps)) {
+        self.record_taps = taps;
+        if (self.record_requested) self.record_on = true;
+        return;
+    }
+    if (self.caches.count() != 0 or self.pool.items.len != 0) return error.TapsAfterStreams;
+    if (self.record_requested and current.len > 0 and (self.draft != null or self.mtp != null)) return error.RecordTapsDifferFromDrafter;
+    try self.e.setTaps(taps);
     self.record_taps = taps;
-    self.record_on = true;
+    if (self.record_requested) self.record_on = true;
 }
 
 /// Rows [start, start + count) of a stream's tap ring (slot position % tapRows()), the newest tapRows() rows kept.
@@ -30,8 +35,7 @@ pub fn device(self: anytype, stream: *lanes.Stream, taps: []const u32, start: u6
     if (self.fills.get(stream)) |fill| if (prefill.onlySkippedMtpPrefix(start, count, fill.mtp_tap_from))
         return .{ .buffer = ring.ptr, .offset = start, .rows = 0, .row_bytes = @intCast(self.e.n_taps * row_bytes), .space = .device, .dtype = .bf16 };
     // a long prompt asks for more rows than the ring keeps; the drafter reads only its window of the newest
-    const held_from = cache.written -| self.e.tapRows();
-    if (start + count > cache.written or start + count <= held_from) return error.RowsNotHeld;
+    if (!holds(cache.written, start, count, self.e.tapRows())) return error.RowsNotHeld;
     const normalized = try mtp_state.normalizedFeaturesOrExpired(self.last_mtp_direct_expected, self.last_mtp_normed, self.mtp != null, stream, self.e.mtp_prompt.epoch, cache.written, start, count, self.e.x, row_bytes);
     return .{ .buffer = ring.ptr, .offset = start, .rows = count, .row_bytes = @intCast(self.e.n_taps * self.e.g.hidden * 2), .space = .device, .dtype = .bf16, .normalized = normalized };
 }
@@ -43,8 +47,7 @@ pub fn features(self: anytype, stream: *lanes.Stream, taps: []const u32, start: 
     const ring = cache.tap orelse return error.NoTaps;
     const hidden = self.e.g.hidden;
     const row_bytes = rowBytes(taps.len, hidden);
-    const held_from = cache.written -| self.e.tapRows();
-    if (start + count > cache.written or start + count <= held_from) return error.RowsNotHeld;
+    if (!holds(cache.written, start, count, self.e.tapRows())) return error.RowsNotHeld;
     const host = try ensureHost(self, @as(usize, count) * row_bytes);
     const rows = self.e.tapRows();
     for (taps, 0..) |tap, j| {
@@ -58,6 +61,12 @@ pub fn features(self: anytype, stream: *lanes.Stream, taps: []const u32, start: 
 /// A recorded row's bytes: every lens tap's hidden vector, BF16.
 pub fn rowBytes(taps: usize, hidden: usize) usize {
     return taps * hidden * 2;
+}
+
+/// Whether a ring of `tap_rows` holds rows [start, start + count) without wrapping over old slots.
+pub fn holds(written: u64, start: u64, count: u32, tap_rows: usize) bool {
+    const held_from = written -| tap_rows;
+    return start + count <= written and start >= held_from;
 }
 
 /// Where tap `tap` of `row` starts in a host readback laid out row-major.

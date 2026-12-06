@@ -413,15 +413,16 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
     const media: ?vision_prompt.Media = if (stream.images.len > 0) try vision_prompt.Media.init(self.gpa, self.vision.?, ids, stream.images, at) else null;
     stream.fill_at.store(@intCast(at), .monotonic);
     const mtp_prompt_taps = self.mtp != null;
+    const recording = if (comptime @hasField(@TypeOf(self.*), "record_on")) self.record_on else false;
     // MTP reuses normalized rows only before the next target forward overwrites the shared buffer.
     const direct_mtp_norm = if (comptime @TypeOf(self.e) == *E.Engine)
-        stepped and mtp_prompt_taps and stream.drafts and !self.e.g.bf16 and self.e.learning == null and
+        !recording and stepped and mtp_prompt_taps and stream.drafts and !self.e.g.bf16 and self.e.learning == null and
             self.e.mlp == null and !self.e.pockets.any() and !self.e.int8.on and at == 0 and media == null and
             stream.readout == null and stream.chunks.len == 0 and stream.reuse.saved == null and stream.reuse.marks.len == 0 and
             stream.reuse.hook == null and self.prefix == null
     else
         false;
-    const optimize_mtp_prefix = mtp_prompt_taps and at == 0 and media == null and
+    const optimize_mtp_prefix = !recording and mtp_prompt_taps and at == 0 and media == null and
         stream.chunks.len == 0 and stream.reuse.saved == null and stream.reuse.marks.len == 0 and stream.reuse.hook == null and self.prefix == null;
     const configured_mtp_rows = if (comptime @TypeOf(self.e) == *E.Engine) blk: {
         const configured = if (self.mtp) |mtp| mtp.initial_prompt_rows else tap_window;

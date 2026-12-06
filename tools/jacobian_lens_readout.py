@@ -81,12 +81,28 @@ def tensor(path: str, head: dict, base: int, size: int, name: str, shape: tuple 
 def shards(model: str) -> list[str]:
     if os.path.isfile(model):
         return [model]
-    found = []
-    for root, _, names in os.walk(model):
-        found += [os.path.join(root, n) for n in names if n.endswith(".safetensors")]
+    if not os.path.isdir(model):
+        raise Refusal(f"{model}: no such model directory")
+    index = os.path.join(model, "model.safetensors.index.json")
+    if os.path.isfile(index):
+        with open(index, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+        weight_map = doc.get("weight_map") if isinstance(doc, dict) else None
+        if not isinstance(weight_map, dict) or not weight_map:
+            raise Refusal(f"{index}: no weight_map")
+        found = []
+        for name in sorted(set(weight_map.values())):
+            if not isinstance(name, str) or os.path.isabs(name) or ".." in name.replace("\\", "/").split("/"):
+                raise Refusal(f"{index}: unsafe shard name {name!r}")
+            path = os.path.join(model, name)
+            if not os.path.isfile(path):
+                raise Refusal(f"{path}: the index names a missing shard")
+            found.append(path)
+        return found
+    found = sorted(os.path.join(model, n) for n in os.listdir(model) if n.endswith(".safetensors"))
     if not found:
         raise Refusal(f"{model}: no .safetensors file")
-    return sorted(found)
+    return found
 
 
 class Model:
@@ -108,12 +124,18 @@ class Model:
                     raise Refusal(f"{name}: the same tensor in two shards")
                 self.index[name] = (shard, head, base, size)
         self.hidden = self._hidden()
+        self.norm_name = self._name(self.NORM)
+        if self.norm_name is None:
+            raise Refusal(f"{path}: no final RMSNorm weight")
         self.norm = self._one(self.NORM, (self.hidden,), "final RMSNorm weight")
+        if self._zero_centered():
+            self.norm = self.norm + 1.0
         self.head = self._one(self.HEAD + self.EMBED, (None, self.hidden), "unembedding matrix", vocab_ok=True)
         if self.head.shape[0] < 1:
             raise Refusal(f"{path}: the unembedding matrix has no rows")
         self.eps = self._eps()
         self.labels = self._labels(vocab)
+        self.model_id, self.revision = self._identity()
 
     def _hidden(self) -> int:
         cfg = self._config()
@@ -130,14 +152,39 @@ class Model:
         raise Refusal(f"{self.path}: no hidden size in config.json or the final norm")
 
     def _config(self) -> dict:
+        doc = self._root_config()
+        if isinstance(doc.get("text_config"), dict):
+            return doc["text_config"]
+        return doc if isinstance(doc, dict) else {}
+
+    def _root_config(self) -> dict:
         cfg_path = os.path.join(self.path, "config.json") if os.path.isdir(self.path) else ""
         if not cfg_path or not os.path.isfile(cfg_path):
             return {}
         with open(cfg_path, "r", encoding="utf-8") as f:
             doc = json.load(f)
-        if isinstance(doc.get("text_config"), dict):
-            return doc["text_config"]
         return doc if isinstance(doc, dict) else {}
+
+    def _model_type(self) -> str:
+        kind = self._root_config().get("model_type")
+        return kind if isinstance(kind, str) else ""
+
+    def _name(self, names: tuple) -> str | None:
+        return next((name for name in names if name in self.index), None)
+
+    def _zero_centered(self) -> bool:
+        if self.norm_name == "language_model.model.norm.weight":
+            return False
+        kind = self._model_type()
+        return (kind.startswith("qwen3_5") or kind.startswith("gemma")) and self.norm_name in (
+            "model.language_model.norm.weight", "model.norm.weight")
+
+    def _identity(self) -> tuple[str | None, str | None]:
+        doc = self._root_config()
+        model_id = doc.get("model_id")
+        revision = doc.get("revision")
+        return (model_id if isinstance(model_id, str) and model_id else None,
+                revision if isinstance(revision, str) and revision else None)
 
     def _eps(self) -> float:
         eps = self._config().get("rms_norm_eps", 1e-6)
@@ -167,12 +214,16 @@ class Model:
                 continue
             with open(path, "r", encoding="utf-8") as f:
                 doc = json.load(f)
-            table = doc.get("model", {}).get("vocab") if path.endswith("tokenizer.json") else doc
-            if isinstance(table, dict) and table and all(isinstance(v, int) for v in table.values()):
-                out = [""] * (max(table.values()) + 1)
-                for token, i in table.items():
-                    if 0 <= i < len(out):
-                        out[i] = token
+            table = doc.get("model", {}).get("vocab") if path.endswith("tokenizer.json") and isinstance(doc.get("model"), dict) else doc
+            pairs = list(table.items()) if isinstance(table, dict) else []
+            if path.endswith("tokenizer.json") and isinstance(doc.get("added_tokens"), list):
+                for extra in doc["added_tokens"]:
+                    if isinstance(extra, dict) and isinstance(extra.get("content"), str) and isinstance(extra.get("id"), int):
+                        pairs.append((extra["content"], extra["id"]))
+            if pairs and all(isinstance(i, int) and i >= 0 for _, i in pairs):
+                out = [""] * (max(i for _, i in pairs) + 1)
+                for token, i in pairs:
+                    out[i] = token
                 return out
         return None
 
@@ -382,6 +433,11 @@ def main() -> int:
             raise Refusal("--top-k must be at least 1")
         lens = Lens(a.lens) if a.lens else None
         model = Model(a.model)
+        if lens is not None:
+            if model.model_id and model.model_id != lens.model_id:
+                raise Refusal(f"the lens is for {lens.model_id}; the model is {model.model_id}")
+            if model.revision and model.revision != lens.revision:
+                raise Refusal(f"the lens is revision {lens.revision}; the model is {model.revision}")
         eps = model.eps if a.rms_eps is None else a.rms_eps
         if eps < 0:
             raise Refusal("--rms-eps must not be negative")

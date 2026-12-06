@@ -12,6 +12,8 @@ pub const Served = struct {
     stream_bytes: usize,
     held: ?*Held = null,
     source: ?api.DraftSources.Named = null,
+    /// The drafter's own target layers, when one is attached: plain --record uses them.
+    record_taps: []const u32 = &.{},
     prepare: ?startup.Prepare = null,
     /// The family's own per-stream buffers, when its Loaded pre-allocates them.
     family: ?struct { ctx: *anyopaque, reserve: *const fn (*anyopaque, u32) anyerror!void } = null,
@@ -66,6 +68,10 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
     }
     const opened = F.openDrafter(gpa, io, loaded.ctx, dir, o.drafter_bits) catch |e| {
         if (e == error.MtpDepthZero) return s;
+        if (e == error.RecordTapsDifferFromDrafter) {
+            problem.* = "--record-lens: with --drafter, the lens must name exactly the drafter's tap layers";
+            return null;
+        }
         if (@hasDecl(F, "explain")) if (F.explain(loaded.ctx, e)) |why| {
             problem.* = why;
             return null;
@@ -94,6 +100,7 @@ pub fn wrap(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, loaded: 
     if (@hasField(@TypeOf(opened), "first_rows")) h.drafted.first_rows = opened.first_rows; // drafted rounds keep the target's logprob rows
     s.source = .{ .kind = opened.drafter.kind, .name = o.drafter_name orelse dir };
     s.backend = h.drafted.backend();
+    s.record_taps = opened.drafter.taps();
     s.facts = h.drafted.facts(loaded.facts);
     s.stream_bytes = try h.drafted.streamBytes(loaded.stream_bytes);
     s.held = h;

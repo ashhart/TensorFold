@@ -169,6 +169,18 @@ test "a lens with no tensor and a duplicated layer are refused by name" {
     try std.testing.expectError(error.LensLayerDuplicate, parseHeader(std.testing.allocator, dup, 64, .{ .hidden = 4, .layers = 4 }));
 }
 
+test "empty model and revision strings are refused" {
+    const head = "{\"__metadata__\":{\"format\":\"tensorfold-jacobian-lens-v1\",\"model_id\":\"\",\"revision\":\"rev1\",\"hidden_size\":\"4\"},\"J.0\":{\"dtype\":\"BF16\",\"shape\":[4,4],\"data_offsets\":[0,32]}}";
+    try std.testing.expectError(error.LensMetadataInvalid, parseHeader(std.testing.allocator, head, 32, .{ .hidden = 4, .layers = 4 }));
+    const rev = "{\"__metadata__\":{\"format\":\"tensorfold-jacobian-lens-v1\",\"model_id\":\"Org/Model\",\"revision\":\"\",\"hidden_size\":\"4\"},\"J.0\":{\"dtype\":\"BF16\",\"shape\":[4,4],\"data_offsets\":[0,32]}}";
+    try std.testing.expectError(error.LensMetadataInvalid, parseHeader(std.testing.allocator, rev, 32, .{ .hidden = 4, .layers = 4 }));
+}
+
+test "a huge lens width overflows its tensor byte count, not the parser" {
+    const head = "{\"__metadata__\":{\"format\":\"tensorfold-jacobian-lens-v1\",\"model_id\":\"Org/Model\",\"revision\":\"rev1\",\"hidden_size\":\"4294967295\"},\"J.0\":{\"dtype\":\"BF16\",\"shape\":[4294967295,4294967295],\"data_offsets\":[0,0]}}";
+    try std.testing.expectError(error.LensShapeMismatch, parseHeader(std.testing.allocator, head, 0, .{}));
+}
+
 test "a file missing from disk is an ordinary IO error, not a lens refusal" {
     try std.testing.expect(jl.reason(error.LensModelMismatch) != null);
     try std.testing.expect(jl.reason(error.OutOfMemory) == null);

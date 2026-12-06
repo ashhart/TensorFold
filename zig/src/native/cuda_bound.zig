@@ -136,6 +136,13 @@ pub fn vtable(comptime H: type, v: be.Backend.VTable) be.Backend.VTable {
                 return x.inner.vtable.features.?(x.inner.ptr, s, taps, start, count);
             }
         }.f else null,
+        .features_host = if (v.features_host != null) struct {
+            fn f(p: *anyopaque, s: *lanes.Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+                const x = H.bind(p);
+                defer if (comptime @hasDecl(H, "flushPageDisk")) x.flushPageDisk();
+                return x.inner.vtable.features_host.?(x.inner.ptr, s, taps, start, count);
+            }
+        }.f else null,
         .first_row = if (v.first_row != null) struct {
             fn f(p: *anyopaque, s: *lanes.Stream) anyerror!lanes.LogprobRow {
                 const x = H.bind(p);

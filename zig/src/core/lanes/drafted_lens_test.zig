@@ -85,3 +85,16 @@ test "a target without host readback forwards no features_host" {
     try std.testing.expect(x.backend().vtable.features != null);
     try std.testing.expect(x.backend().vtable.features_host == null);
 }
+
+test "a target with features but no prepare_features does not expose a null prepare hook" {
+    var target: Target = .{};
+    var d: Draft = .{};
+    var table = target.backend().vtable.*;
+    table.prepare_features = null;
+    const plain: be.Backend = .{ .ptr = &target, .vtable = &table };
+    const drafter: dr.Drafter = .{ .ptr = &d, .vtable = &.{ .taps = Draft.taps, .facts = Draft.facts, .open = Draft.open, .absorb = Draft.absorb, .hold = Draft.hold, .held = Draft.held, .release = Draft.release } };
+    var x = try drafted.Drafted.init(std.testing.allocator, plain, drafter);
+    defer x.deinit();
+    try std.testing.expect(x.backend().vtable.features != null);
+    try std.testing.expect(x.backend().vtable.prepare_features == null);
+}

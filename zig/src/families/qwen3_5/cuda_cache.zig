@@ -315,6 +315,13 @@ pub const Cache = struct {
         return sg;
     }
 
+    /// One tap ring row's source and destination slots for `path[index]` moving to `index`.
+    pub const TapMove = struct { from: u64, to: u64 };
+    pub fn tapMove(start: u64, from_row: u32, index: usize, tap_rows: usize) TapMove {
+        const ring: u64 = @intCast(tap_rows);
+        return .{ .from = (start + from_row) % ring, .to = (start + index) % ring };
+    }
+
     /// Keeps `path` (window rows, ascending from 0): the state as that chain would leave it, a tree's keys moved down.
     pub fn keep(self: *Cache, e: *Engine, path: []const u32) !void {
         const last = self.last orelse return error.NothingToKeep;
@@ -352,6 +359,16 @@ pub const Cache = struct {
         }
         try e.run(e.keeps.conv, .{ g.deltas(), (g.convBytes() / 2 + 255) / 256, 1 }, .{ 256, 1, 1 }, .{ e.geo, sg, @as(c_int, @intCast(path[path.len - 1])) });
         if (!prefix and g.attentions() > 0) try e.run(if (e.kv8) e.fp8.compact else e.keeps.compact, .{ g.attentions(), g.kv_heads, 1 }, .{ geometry.head_dim, 1, 1 }, .{ e.geo, sg, p });
+        if (self.tap) |t| if (e.n_taps > 0) {
+            const row: u64 = @intCast(e.n_taps * g.hidden * 2);
+            for (path, 0..) |_, j| {
+                const move = tapMove(last.start, path[j], j, e.tapRows());
+                if (move.from == move.to) continue;
+                const src = t.ptr + move.from * row;
+                const dst = t.ptr + move.to * row;
+                try e.d.check(e.d.api.cuMemcpyDtoDAsync_v2(dst, src, @intCast(row), e.stream.handle), "cuMemcpyDtoDAsync");
+            }
+        };
         if (deferred) try self.pendRows(e, sg.log, path);
         self.last = null;
         self.len = last.start + path.len;
@@ -453,4 +470,13 @@ test "Qwen share faults: a forward joins only when two parts' paged caches start
     try std.testing.expect(anyShares(all[0..]) and anyShares(all[0..2]));
     // a later page in common, no table, or the first page's holder alone in the forward: no join
     try std.testing.expect(!anyShares(all[1..]) and !anyShares(all[0..1]) and !anyShares(&[_]P{ all[0], all[2], all[3] }));
+}
+
+test "a non-prefix tree keep moves tap rows from the path's siblings to its prefix" {
+    const first = Cache.tapMove(100, 0, 0, 256);
+    const second = Cache.tapMove(100, 2, 1, 256);
+    try std.testing.expectEqual(@as(u64, 100), first.from);
+    try std.testing.expectEqual(@as(u64, 100), first.to);
+    try std.testing.expectEqual(@as(u64, 102), second.from);
+    try std.testing.expectEqual(@as(u64, 101), second.to);
 }

@@ -156,6 +156,55 @@ class Fixture(unittest.TestCase):
         with self.assertRaises(jl.Refusal):
             jl.Recording(os.path.join(self.dir, "missing"))
 
+    def test_qwen35_hf_norm_is_one_plus_w(self):
+        path = os.path.join(self.dir, "qwen-hf")
+        os.mkdir(path)
+        with open(os.path.join(path, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"model_type": "qwen3_5", "text_config": {"hidden_size": 2, "rms_norm_eps": 1e-6}}, f)
+        safetensors(os.path.join(path, "model.safetensors"), {
+            "model.language_model.norm.weight": np.array([0.0, 0.0], dtype=np.float32),
+            "model.language_model.embed_tokens.weight": np.eye(2, dtype=np.float32),
+        })
+        model = jl.Model(path)
+        self.assertEqual(model.norm.tolist(), [1.0, 1.0])
+        self.assertEqual(model.head.shape, (2, 2))
+
+    def test_mlx_norm_is_plain_w(self):
+        path = os.path.join(self.dir, "qwen-mlx")
+        os.mkdir(path)
+        with open(os.path.join(path, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"model_type": "qwen3_5", "text_config": {"hidden_size": 2, "rms_norm_eps": 1e-6}}, f)
+        safetensors(os.path.join(path, "model.safetensors"), {
+            "language_model.model.norm.weight": np.array([2.0, 3.0], dtype=np.float32),
+            "language_model.model.embed_tokens.weight": np.eye(2, dtype=np.float32),
+        })
+        self.assertEqual(jl.Model(path).norm.tolist(), [2.0, 3.0])
+
+    def test_lens_sidecar_names_the_recording_identity(self):
+        with open(self.base + ".lens.json", "w", encoding="utf-8") as f:
+            json.dump({"model_id": "Org/Model", "revision": "rev", "hidden_size": 2}, f)
+        rec = jl.Recording(self.base)
+        self.assertEqual((rec.model_id, rec.revision), ("Org/Model", "rev"))
+
+    def test_indexed_shards_are_preferred(self):
+        path = os.path.join(self.dir, "indexed")
+        os.mkdir(path)
+        with open(os.path.join(path, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"text_config": {"hidden_size": 2}}, f)
+        safetensors(os.path.join(path, "a.safetensors"), {"model.norm.weight": np.array([1.0, 1.0], dtype=np.float32)})
+        safetensors(os.path.join(path, "b.safetensors"), {"model.language_model.embed_tokens.weight": np.eye(2, dtype=np.float32)})
+        with open(os.path.join(path, "model.safetensors.index.json"), "w", encoding="utf-8") as f:
+            json.dump({"weight_map": {"model.norm.weight": "a.safetensors",
+                                      "model.language_model.embed_tokens.weight": "b.safetensors"}}, f)
+        self.assertEqual(jl.shards(path), [os.path.join(path, "a.safetensors"), os.path.join(path, "b.safetensors")])
+        self.assertEqual(jl.Model(path).head.shape, (2, 2))
+
+    def test_added_tokens_extend_the_vocabulary_labels(self):
+        tokenizer = os.path.join(self.model, "tokenizer.json")
+        with open(tokenizer, "w", encoding="utf-8") as f:
+            json.dump({"model": {"vocab": {"a": 0}}, "added_tokens": [{"content": "<x>", "id": 1}]}, f)
+        self.assertEqual(jl.Model(self.model).labels, ["a", "<x>"])
+
     def test_the_command_prints_jsonl_for_every_row_and_layer(self):
         out = os.path.join(self.dir, "out.jsonl")
         argv = ["jacobian_lens_readout", "--recording", self.base, "--model", self.model, "--lens", self.lens,

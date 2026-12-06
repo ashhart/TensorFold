@@ -82,6 +82,7 @@ pub fn parse(a: Allocator, header: []const u8, data_len: u64, expect: Expect) Er
     if (!std.mem.eql(u8, kind, format)) return error.LensMetadataInvalid;
     const model_id = text(fields.get("model_id")) orelse return error.LensMetadataInvalid;
     const revision = text(fields.get("revision")) orelse return error.LensMetadataInvalid;
+    if (model_id.len == 0 or revision.len == 0) return error.LensMetadataInvalid;
     const hidden = integer(fields.get("hidden_size")) orelse return error.LensMetadataInvalid;
     const width: u32 = std.math.cast(u32, hidden) orelse return error.LensMetadataInvalid;
     if (width == 0) return error.LensMetadataInvalid;
@@ -153,7 +154,9 @@ fn tensor(v: std.json.Value, width: u32, expect: u32, data_len: u64) Error!void 
     if (offsets != .array or offsets.array.items.len != 2) return error.LensShapeMismatch;
     const begin = integer(offsets.array.items[0]) orelse return error.LensShapeMismatch;
     const end = integer(offsets.array.items[1]) orelse return error.LensShapeMismatch;
-    if (end < begin or end - begin != d * d * 2 or end > data_len) return error.LensShapeMismatch;
+    const square = std.math.mul(u64, d, d) catch return error.LensShapeMismatch;
+    const bytes = std.math.mul(u64, square, 2) catch return error.LensShapeMismatch;
+    if (end < begin or end - begin != bytes or end > data_len) return error.LensShapeMismatch;
 }
 
 /// The refusal in words, for a startup message; null: the error is not a lens refusal.
