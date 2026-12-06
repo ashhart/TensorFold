@@ -104,3 +104,65 @@ test "looped memory: the preflight reads the adapter's sidecar and the base's co
     defer looped.report = sink;
     try t.expectError(error.BadLoopCount, memory.extraBytes(t.allocator, t.io, dir, 5, path, 64));
 }
+
+// Ranks of one, no coda layers, two passes; every base width and head count is one except hidden_size.
+const tiny_sidecar =
+    \\{"version":2,"loop_config":{"core_start":24,"core_end":40,"num_passes":2,"mode":"gated_workspace",
+    \\ "mixer_rank":1,"entry_rank":1,"lora_rank":1,"lora_alpha":2.0,"lora_targets":"routing_and_out",
+    \\ "coda_lora_rank":1,"coda_lora_layers":0,"per_pass_conditioning":true,"fp32_lora_eval":false,
+    \\ "enable_dflash_bridges":false,"deep_supervision":true,"grad_checkpoint":true,"max_passes":2},
+    \\ "step":1,"T_max":2}
+;
+
+fn tinyConfig(buf: []u8, hidden: u64) ![]const u8 {
+    return std.fmt.bufPrint(buf,
+        \\{{"text_config":{{"num_hidden_layers":64,"head_dim":1,"num_attention_heads":1,"num_key_value_heads":1,
+        \\ "linear_num_key_heads":1,"linear_num_value_heads":1,"linear_key_head_dim":1,"linear_value_head_dim":1,
+        \\ "hidden_size":{d},"intermediate_size":1}}}}
+    , .{hidden});
+}
+
+fn tinyAdapter() !looped.Adapter {
+    const p = try std.json.parseFromSlice(std.json.Value, t.allocator, tiny_sidecar, .{});
+    defer p.deinit();
+    return looped.parseAdapter(p.value);
+}
+
+/// extraBytes for the tiny sidecar over a base of `hidden`, at two loops and `rows` rows.
+fn tinyExtra(hidden: u64, rows: usize) !u64 {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [512]u8 = undefined;
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = try tinyConfig(&buf, hidden) });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "a.json", .data = tiny_sidecar });
+    var dir_buf: [64]u8 = undefined;
+    const dir = try std.fmt.bufPrint(&dir_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var path_buf: [96]u8 = undefined;
+    return memory.extraBytes(t.allocator, t.io, dir, 2, try std.fmt.bufPrint(&path_buf, "{s}/a.safetensors", .{dir}), rows);
+}
+
+test "looped memory: weights and workspace that each fit but whose sum does not are refused, not trapped" {
+    if (@sizeOf(usize) != 8) return error.SkipZigTest;
+    const hidden: u64 = 562949953421310; // 2^49 - 2: the workspace alone is 2^64 - 16384 bytes at 8192 rows
+    var buf: [512]u8 = undefined;
+    const d = try dimsOf(try tinyConfig(&buf, hidden));
+    const a = try tinyAdapter();
+    try t.expectEqual(@as(usize, std.math.maxInt(usize) - 16383), try memory.workspaceBytes(a, d, 8192));
+    try t.expect(try memory.weightBytes(a, d, 2) > 16383);
+    const sink = looped.report;
+    looped.report = capture;
+    defer looped.report = sink;
+    logged_len = 0;
+    try t.expectError(error.BadBaseConfig, tinyExtra(hidden, 8192));
+    try t.expect(logged_len > 0);
+}
+
+test "looped memory: a sum that fits keeps its exact value" {
+    var buf: [512]u8 = undefined;
+    const d = try dimsOf(try tinyConfig(&buf, 4096));
+    const a = try tinyAdapter();
+    const want = try memory.weightBytes(a, d, 2) + try memory.workspaceBytes(a, d, 8192);
+    try t.expectEqual(@as(u64, want), try tinyExtra(4096, 8192));
+    // 2,236,416 weight bytes (16 core layers of 132,608 and 114,688 shared) plus 134,266,880 workspace bytes
+    try t.expectEqual(@as(u64, 136503296), try tinyExtra(4096, 8192));
+}
