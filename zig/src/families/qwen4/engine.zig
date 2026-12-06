@@ -229,14 +229,22 @@ pub fn Engine(comptime G: type) type {
         }
         /// Kept positions a stream: the final streams (the residual before the readout) or each tap's attention input.
         pub fn featureRows(e: *const Self) usize {
-            return @max(2 * e.o.window, e.absorb_rows + e.o.window);
+            return ringRows(e.o.window, e.absorb_rows);
+        }
+        /// A slot's ring rows at `window` with a drafter's longest pass `absorb_rows` (0: a window).
+        pub fn ringRows(window: usize, absorb_rows: usize) usize {
+            return @max(2 * window, absorb_rows + window);
+        }
+        /// A ring row of `taps` tapped layers, each `hidden` bf16 values.
+        pub fn tapRowBytes(taps: usize, hidden: usize) usize {
+            return taps * hidden * 2;
         }
         pub fn tapLayers(e: *const Self) []const u32 {
             return e.taps[0..e.tap_count];
         }
         /// One position's kept bytes: the final streams, or every tap's hidden row.
         pub fn featureRowBytes(e: *const Self) usize {
-            return if (e.tap_count == 0) e.c.wide() * 2 else e.tap_count * e.c.hidden * 2;
+            return if (e.tap_count == 0) e.c.wide() * 2 else tapRowBytes(e.tap_count, e.c.hidden);
         }
         /// A drafter reads kept rows from here on (taps: ascending layers, a plane of `featureRows()` rows each).
         pub fn keepFeatures(e: *Self, taps: []const u32) !void {

@@ -16,9 +16,10 @@ pub fn Serve(comptime P: type, comptime E: type, comptime A: type, comptime L: t
         o: *O,
         source: Src,
         drafter: Drafter,
-        /// Device bytes the drafter takes beside the engine: its tensors as uploaded, the caches, scratch and taps.
+        /// Device bytes the drafter takes beside the engine: tensors, caches, scratch, kernel buffers and tap rings.
         pub fn deviceBytes(g: *const dw.Graph, streams: usize) usize {
-            return ops_.deviceBytes(g, streams) + (if (@hasDecl(P, "draftKernelBytes")) P.draftKernelBytes() else 0);
+            const rings = streams * E.ringRows(@import("native_admission.zig").serving_window, 0) * E.tapRowBytes(g.config.tapIds().len, g.config.hidden);
+            return ops_.deviceBytes(g, streams) + (if (@hasDecl(P, "draftKernelBytes")) P.draftKernelBytes() else 0) + rings;
         }
         pub fn open(a: std.mem.Allocator, platform: *P, e: *E, adapter: *A, g: *const dw.Graph, depth: u32, step_ms: f64) !*Self {
             const s = try a.create(Self);

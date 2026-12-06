@@ -27,9 +27,11 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     }
     return g;
 }
+/// The lane host steps 16 rows a stream; the engine and the draft charge size rings from it.
+pub const serving_window: usize = 16;
 pub const Options = struct {
     capacity: usize,
-    window: usize = 16,
+    window: usize = serving_window,
     streams: usize = 1,
     budget: u64,
     config_digest: ?[32]u8 = null,

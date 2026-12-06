@@ -1,4 +1,4 @@
-//! #6604 review fixes: a failed context submit, and more live streams than 16.
+//! #6604 review fixes: a failed context submit, more live streams than 16, and the target tap rings in the charge.
 const std = @import("std");
 const t = std.testing;
 const a = t.allocator;
@@ -78,6 +78,40 @@ test "Qwen4 DFlash2 lanes: 17 live drafting streams on 17 slots draft and equal 
         defer lt.free(out);
         for (out, plain) |o, want| try t.expectEqualSlices(u32, want, o);
     }
+}
+
+test "Qwen4 DFlash2 budget: the charge holds the target tap rings the engine allocates, at 1, 2, 4 and 8 slots" {
+    var store = try fixtures.Store.initConfig(a, lt.draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    for ([_]usize{ 1, 2, 4, 8 }) |slots| {
+        var f = try lt.Fx.openWindow(slots, 16); // the serving window
+        defer f.deinit();
+        const before = f.b.held;
+        try f.e.keepFeatures(graph.config.tapIds());
+        const rings = f.b.held - before;
+        // 32 rows (twice the window) of two 256-wide bf16 taps, per slot
+        try t.expectEqual(slots * 32 * 2 * 256 * 2, rings);
+        try t.expectEqual(ops_.deviceBytes(&graph, slots) + rings, lt.Serve.deviceBytes(&graph, slots));
+    }
+}
+
+test "Qwen4 DFlash2 budget: a ring allocation failing part way frees nothing early, leaks nothing, and a retry completes" {
+    var store = try fixtures.Store.initConfig(a, lt.draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var f = try lt.Fx.openWindow(4, 16);
+    defer f.deinit();
+    const before = f.b.held;
+    f.b.fail_alloc = f.b.allocs + 3; // the third slot's ring
+    try t.expectError(error.PlantedAllocation, f.e.keepFeatures(graph.config.tapIds()));
+    try t.expect(!f.e.features);
+    try t.expectEqual(@as(usize, 2 * 32 * 2 * 256 * 2), f.b.held - before);
+    f.b.fail_alloc = 0;
+    try f.e.keepFeatures(graph.config.tapIds());
+    try t.expectEqual(@as(usize, 4 * 32 * 2 * 256 * 2), f.b.held - before);
 }
 
 /// The draft graph with layer `layer`'s `which` tensor made rank 3, so its encode fails there by name.

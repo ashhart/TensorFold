@@ -15,6 +15,8 @@ const at_inv = 1024;
 const at_vals = 2048;
 const at_ids = 3072;
 const small_bytes = 4096;
+/// Device bytes the kernels allocate beside the engine (the small words only), for the draft charge.
+pub const device_bytes = small_bytes;
 
 pub fn Kernels(comptime C: type) type {
     const B = @import("cuda_storage.zig").Backend(C);
