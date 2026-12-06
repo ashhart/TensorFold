@@ -72,7 +72,11 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size this rank's weights ({s})", .{@errorName(err)});
         return null;
     } else whole;
-    return text + (@import("cuda_vision_offer.zig").weightBytes(F, a, io, o) catch |err| {
+    const adapter: u64 = if (@hasDecl(F, "adapterWeightBytes")) F.adapterWeightBytes(a, io, o) catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "cannot size the loop adapter ({s}): give its .safetensors file with its .json beside it, and the base checkpoint's config.json", .{@errorName(err)});
+        return null;
+    } else 0;
+    return text + adapter + (@import("cuda_vision_offer.zig").weightBytes(F, a, io, o) catch |err| {
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size the vision tower ({s})", .{@errorName(err)});
         return null;
     });
@@ -160,4 +164,40 @@ test "weight-files admission: an unreadable named shard refuses before family lo
     defer if (problem.len > 0) a.free(problem);
     try std.testing.expectEqual(@as(?u64, null), got);
     try std.testing.expect(std.mem.indexOf(u8, problem, "refusing CUDA admission") != null);
+}
+
+const Counted = struct {
+    pub fn tensorWeightBytes(_: Allocator, _: std.Io, _: []const u8, _: bool) !u64 {
+        return 1000;
+    }
+};
+
+test "adapter bytes: a family with no hook, or a request with no adapter, keeps its weight bytes" {
+    const None = struct {
+        pub const tensorWeightBytes = Counted.tensorWeightBytes;
+        pub fn adapterWeightBytes(_: Allocator, _: std.Io, o: api.Open) !u64 {
+            return if (o.loop_adapter) |_| 500 else 0;
+        }
+    };
+    var problem: []const u8 = "";
+    const open: api.Open = .{ .dir = "d", .model_type = "test" };
+    try std.testing.expectEqual(@as(?u64, 1000), try weights(Counted, std.testing.allocator, std.testing.io, open, &problem));
+    try std.testing.expectEqual(@as(?u64, 1000), try weights(None, std.testing.allocator, std.testing.io, open, &problem));
+    var with = open;
+    with.loop_adapter = "a.safetensors";
+    try std.testing.expectEqual(@as(?u64, 1500), try weights(None, std.testing.allocator, std.testing.io, with, &problem));
+}
+
+test "adapter bytes: an adapter that cannot be sized refuses admission and names the problem" {
+    const Broken = struct {
+        pub const tensorWeightBytes = Counted.tensorWeightBytes;
+        pub fn adapterWeightBytes(_: Allocator, _: std.Io, _: api.Open) !u64 {
+            return error.FileNotFound;
+        }
+    };
+    var problem: []const u8 = "";
+    const got = try weights(Broken, std.testing.allocator, std.testing.io, .{ .dir = "d", .model_type = "test" }, &problem);
+    defer if (problem.len > 0) std.testing.allocator.free(problem);
+    try std.testing.expectEqual(@as(?u64, null), got);
+    try std.testing.expect(std.mem.indexOf(u8, problem, "cannot size the loop adapter (FileNotFound)") != null);
 }

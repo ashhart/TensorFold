@@ -26,6 +26,12 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const looped_schedule_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_schedule_test.zig"), .target = host }) }));
     loop_step.dependOn(&looped_schedule_tests.step);
     step.dependOn(&looped_schedule_tests.step);
+    const id_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_identity_test.zig"), .target = host }) }));
+    loop_step.dependOn(&id_tests.step);
+    step.dependOn(&id_tests.step);
+    const mem_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_memory_test.zig"), .target = host }) }));
+    loop_step.dependOn(&mem_tests.step);
+    step.dependOn(&mem_tests.step);
     step.dependOn(&looped_tests.step);
     const rollback = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/qwen_loop_mtp_check.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = mods.lanes }} });
     const rollback_run = b.addRunArtifact(b.addTest(.{ .root_module = rollback }));
