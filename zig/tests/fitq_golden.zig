@@ -1,6 +1,4 @@
-//! FITQ files against `fitq-golden/1` expectations: every enabled decode check is bit-exact (no tolerances).
-//! By default only normative rotated/stored hashes are checked; derived original-basis `orig_f32_sha256` (SPEC §7.4)
-//! is opt-in via `Options.check_orig` and fails hard on any hash mismatch, with margin/ULP printed as diagnostic only.
+//! FITQ files against `fitq-golden/1` expectations: every enabled decode check is bit-exact.
 
 const std = @import("std");
 const fitq = @import("fitq");

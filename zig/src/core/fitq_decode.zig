@@ -1,5 +1,4 @@
-//! FITQ CPU decode: stored integers and rotated fp32 (the kernels' bit-exact reference, SPEC §5, §6.7),
-//! plus an opt-in original-basis helper (`original`, SPEC §7.4) kept off every default and kernel path.
+//! FITQ CPU decode: stored integers and rotated fp32 bit-exact reference (SPEC §7.3–7.4).
 
 const std = @import("std");
 const codes = @import("fitq_codes.zig");
@@ -130,9 +129,7 @@ fn hadamard(x: []f64, b: usize, stride: usize) void {
     for (0..b) |j| x[j * stride] /= root;
 }
 
-/// Opt-in original-basis rows lo..hi (SPEC §7.4) of rotated `wt` in fp64, rounded once; lo, hi multiples of rot_out.
-/// Kept off every default and kernel path (kernels consume the bit-exact rotated basis `rows()`); summation order can
-/// differ on exact-cancellation zeros between Sylvester FWHT and dense BLAS matmul per SPEC §7.4.
+/// Opt-in original-basis rows lo..hi (SPEC §7.4) of rotated `wt` in fp64, rounded once.
 pub fn original(r: *const Record, sign_in: []const u8, lo: usize, hi: usize, wt: []const f32, out: []f32, scratch: []f64) void {
     const k = r.shape[1];
     const n = hi - lo;
