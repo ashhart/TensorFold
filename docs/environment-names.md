@@ -900,6 +900,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN_REQUEST_STARTS` | release, tool, test | other |
 | `TF_QWEN_STARTS_MERGE` | release, tool, test | other |
 | `TF_RANK_SECRET_FILE` | release, tool, test | loads |
+| `TF_RECALL_MIN_MATCH` | release, tool, test | other |
+| `TF_RECALL_SHORT_MAX` | release, tool, test | other |
 | `TF_RING_POISON` | release, tool, test | other |
 | `TF_ROCE` | release, tool, test | other |
 | `TF_ROCE_GID_INDEX` | release, tool, test | other |
