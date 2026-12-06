@@ -6,8 +6,8 @@ const check = @import("check.zig");
 
 /// ernie5_5-model's folder with every layer tapped (three draft layers): HCA, then HCA and DSA with MoE, decisive.
 const edits = [_]ernie.load.config_edit.Edit{
-    .{ "num_hidden_layers", "3" },         .{ "compress_ratios", "[128, 128, -2]" },
-    .{ "first_k_dense_replace", "1" },     .{ "vocab_size", "2048" },
+    .{ "num_hidden_layers", "3" },               .{ "compress_ratios", "[128, 128, -2]" },
+    .{ "first_k_dense_replace", "1" },           .{ "vocab_size", "2048" },
     .{ "dspark_target_layer_ids", "[2, 0, 1]" },
 };
 const dir = ".zig-cache/tmp/ernie5_5-dspark";
@@ -21,7 +21,7 @@ const positions = 1024;
 /// Calls across the window's first edge and a block's end; the rest `rows` a call.
 const cuts = [_]usize{ 1, 127, 1, 100 };
 
-const Got = struct { drafts: []u32, head: []u16, taps: []u16 = &.{}, hold_us: [5]u64 = @splat(0) };
+const Got = struct { drafts: []u32, head: []u16, taps: []u16 = &.{}, replayed: []u32 = &.{}, hold_us: [5]u64 = @splat(0), replay_us: [5]u64 = @splat(0) };
 
 /// The context in calls of `calls` (then `rows`), taps from `from` on absorbed (a kept prompt's), then the block.
 fn drafted(a: std.mem.Allocator, m: *ernie.model.Model, x: *ernie.dspark.Draft, ids: []const u32, bonus: u32, calls: []const usize, from: usize) !Got {
@@ -56,11 +56,17 @@ fn draftedKept(a: std.mem.Allocator, m: *ernie.model.Model, x: *ernie.dspark.Dra
     const drafts = try a.alloc(u32, x.rows);
     try x.block(&ctx, bonus, drafts);
     var got: Got = .{ .drafts = drafts, .head = try a.dupe(u16, x.head), .taps = kept };
-    // a hold's time: the same block again, each after the last finished (its host loop reads the logits back)
-    if (timed) |io| for (&got.hold_us) |*t| {
+    // the host's replay of the picks from the same head logits (the device's reference)
+    got.replayed = try a.alloc(u32, x.rows);
+    try x.replay(bonus, got.replayed);
+    // a hold's time: the same block again, each after the last finished; then the host replay's alone
+    if (timed) |io| for (&got.hold_us, &got.replay_us) |*t, *r| {
         const t0 = std.Io.Clock.awake.now(io);
         try x.block(&ctx, bonus, drafts);
-        t.* = @intCast(@divTrunc(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds, 1000));
+        const t1 = std.Io.Clock.awake.now(io);
+        try x.replay(bonus, got.replayed);
+        t.* = @intCast(@divTrunc(t0.durationTo(t1).nanoseconds, 1000));
+        r.* = @intCast(@divTrunc(t1.durationTo(std.Io.Clock.awake.now(io)).nanoseconds, 1000));
     };
     return got;
 }
@@ -179,14 +185,17 @@ pub fn run(gpu: check.Gpu, ckpt: ?[]const u8) !void {
     }
     var holds = whole.hold_us;
     std.mem.sort(u64, &holds, {}, std.sort.asc(u64));
-    std.debug.print("ernie5_5-dspark: a hold ({d} draft layers, {d} rows, vocab {d}): median {d} us of 5 (from {d} to {d})\n", .{ x.w.layers.len, x.rows, c.vocab, holds[2], holds[0], holds[4] });
+    var replays = whole.replay_us;
+    std.mem.sort(u64, &replays, {}, std.sort.asc(u64));
+    std.debug.print("ernie5_5-dspark: a hold ({d} draft layers, {d} rows, vocab {d}): median {d} us of 5 (from {d} to {d}); the host's replay of its picks: median {d} us (from {d} to {d})\n", .{ x.w.layers.len, x.rows, c.vocab, holds[2], holds[0], holds[4], replays[2], replays[0], replays[4] });
     std.debug.print("ernie5_5-dspark: the head rows move |whole - short| / |whole| {e:.3} with a 50-row context, {e:.3} with another bonus\n", .{ rel(whole.head, short.head), rel(whole.head, other.head) });
     std.debug.print("ernie5_5-dspark: bonus {d}, drafts {any}; short context {any}; another bonus {any}; the context and the block in {d} ms\n", .{ bonus, whole.drafts, short.drafts, other.drafts, ms });
+    try check.expect(std.mem.eql(u32, whole.drafts, whole.replayed), "ernie5_5-dspark: the device's picks {any} differ from the host's replay {any}", .{ whole.drafts, whole.replayed });
     try check.expect(same(whole, cut) and same(whole, by_row), "ernie5_5-dspark: the drafts or head rows differ in calls ({}) or by row ({})", .{ !same(whole, cut), !same(whole, by_row) });
     try check.expect(same(whole, virt), "ernie5_5-dspark: the drafts or head rows differ under two virtual ranks", .{});
     try check.expect(same(whole, turns[0]) and same(alone, turns[1]), "ernie5_5-dspark: a stream's drafts differ by turns with another ({}, {})", .{ !same(whole, turns[0]), !same(alone, turns[1]) });
     try check.expect(same(whole, late), "ernie5_5-dspark: a context of the last {d} rows differs from the whole's", .{ernie.dspark.window});
     try check.expect(!std.mem.eql(u16, whole.head, short.head), "ernie5_5-dspark: planted: a context of the last 50 rows gives the whole's head rows", .{});
     try check.expect(!std.mem.eql(u16, whole.head, other.head), "ernie5_5-dspark: planted: another bonus gives the same head rows", .{});
-    check.pass("ernie5_5-dspark: {s}: a {d}-token context through the target's taps {any} into the draft's window, a {d}-row block through {d} draft layers: drafts {any}; byte-identical in calls across 128, row by row, under two virtual ranks, by turns with another stream and from the window's first row; a 50-row context and another bonus move the head rows", .{ if (ckpt == null) "the fixture" else "the checkpoint", context_len, taps, x.rows, x.w.layers.len, whole.drafts });
+    check.pass("ernie5_5-dspark: {s}: a {d}-token context through the target's taps {any} into the draft's window, a {d}-row block through {d} draft layers: drafts {any}, the host's replay of the picks the same; byte-identical in calls across 128, row by row, under two virtual ranks, by turns with another stream and from the window's first row; a 50-row context and another bonus move the head rows", .{ if (ckpt == null) "the fixture" else "the checkpoint", context_len, taps, x.rows, x.w.layers.len, whole.drafts });
 }
