@@ -118,6 +118,7 @@ pub const usage =
     \\  quant-ref                 FP8 and NVFP4 projections and experts against float64 references (synthetic)
     \\  affine8                   MLX affine 2 to 8-bit tiles and the 8-bit lane_gemv: widened codes, float64, rows (synthetic)
     \\  native-fp                 -Dnative-fp-decode: hardware e2m1/e4m3 pair decode equals software on every finite input
+    \\  fp8-mma-exact [--plant-bit] Old/new FP8 MMA u32 bits on sm_120a/sm_121a; planted mode must fail
     \\  affine4-decode            affine-4 decode at the Qwen3.5 shapes: row counts and segmented launches byte for byte
     \\  absorb-batch              DFlash2 absorb projections over 1/4/8/16 streams' rows in one pass vs each alone, byte for byte
     \\  wide-rounds               Nemotron Lightning dense calls at 17-32 rows vs 16-row calls (affine-4, NVFP4), byte for byte
