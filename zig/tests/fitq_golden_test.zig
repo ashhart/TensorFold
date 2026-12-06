@@ -44,3 +44,58 @@ test "FITQ 1.0 golden: planted controls refuse unknown or retired code names" {
         try std.testing.expect(std.mem.indexOf(u8, red.written(), " code") != null);
     }
 }
+
+test "FITQ golden: planted control fails hard on rotated_f32_sha256 mismatch" {
+    const gpa = std.testing.allocator;
+    const text = try Io.Dir.cwd().readFileAlloc(std.testing.io, fixture_dir ++ "/EXPECTED.json", gpa, .limited(1 << 30));
+    defer gpa.free(text);
+    const key = "\"rotated_f32_sha256\": \"";
+    const pos = (std.mem.indexOf(u8, text, key) orelse return error.MissingKey) + key.len;
+    const tampered = try gpa.dupe(u8, text);
+    defer gpa.free(tampered);
+    tampered[pos] = if (tampered[pos] == '0') '1' else '0';
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "EXPECTED.json", .data = tampered });
+    const expected = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/EXPECTED.json", .{tmp.sub_path});
+    defer gpa.free(expected);
+    var red: Io.Writer.Allocating = .init(gpa);
+    defer red.deinit();
+    const bad = try golden.check(gpa, std.testing.io, &red.writer, expected, fixture_dir ++ "/drafter.fitq");
+    try std.testing.expect(bad > 0);
+    try std.testing.expect(std.mem.indexOf(u8, red.written(), " rotated_f32_sha256") != null);
+}
+
+test "FITQ golden: opt-in orig_f32_sha256 check fails hard on mismatch with diagnostic output" {
+    const gpa = std.testing.allocator;
+    var ok_out: Io.Writer.Allocating = .init(gpa);
+    defer ok_out.deinit();
+    try std.testing.expectEqual(@as(usize, 0), try golden.checkWith(
+        gpa,
+        std.testing.io,
+        &ok_out.writer,
+        options.golden,
+        fixture_dir ++ "/ends.fitq",
+        .{ .check_orig = true },
+    ));
+
+    const text = try Io.Dir.cwd().readFileAlloc(std.testing.io, fixture_dir ++ "/EXPECTED.json", gpa, .limited(1 << 30));
+    defer gpa.free(text);
+    const ends_start = std.mem.indexOf(u8, text, "\"ends.fitq\"") orelse return error.MissingKey;
+    const key = "\"orig_f32_sha256\": \"";
+    const rel = std.mem.indexOf(u8, text[ends_start..], key) orelse return error.MissingKey;
+    const pos = ends_start + rel + key.len;
+    const tampered = try gpa.dupe(u8, text);
+    defer gpa.free(tampered);
+    tampered[pos] = if (tampered[pos] == '0') '1' else '0';
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "EXPECTED.json", .data = tampered });
+    const expected = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/EXPECTED.json", .{tmp.sub_path});
+    defer gpa.free(expected);
+    var red: Io.Writer.Allocating = .init(gpa);
+    defer red.deinit();
+    const bad = try golden.checkWith(gpa, std.testing.io, &red.writer, expected, fixture_dir ++ "/ends.fitq", .{ .check_orig = true });
+    try std.testing.expect(bad > 0);
+    try std.testing.expect(std.mem.indexOf(u8, red.written(), "orig_f32_sha256 (rowwise margin") != null);
+}

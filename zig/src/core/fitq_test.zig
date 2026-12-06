@@ -171,6 +171,22 @@ fn rankSix(f: *fixture.Fixture) !void {
 fn emptyExact(f: *fixture.Fixture) !void {
     try f.set("x.i64", "shape", "[0]");
 }
+fn hugeMatrixDim(f: *fixture.Fixture) !void {
+    // 2^64 - 16: passes multiple-of-16 checks and would overflow signs4 if unchecked.
+    try f.set("m.t2", "shape", "[18446744073709551600,16]");
+}
+fn hugeExactProduct(f: *fixture.Fixture) !void {
+    // 2^62 * 4 = 2^64: would overflow exact element count if unchecked.
+    try f.set("x.i64", "shape", "[4611686018427387904,4]");
+}
+fn overflowExactProduct(f: *fixture.Fixture) !void {
+    // Each dimension is at max_dim (2^40), but their product (2^80) overflows u64.
+    try f.set("x.i64", "shape", "[1099511627776,1099511627776]");
+}
+fn overflowPackedTiles(f: *fixture.Fixture) !void {
+    // Each dimension is <= max_dim (2^36) and a multiple of 16, but tile count (2^64) overflows u64.
+    try f.set("m.t2", "shape", "[68719476736,68719476736]");
+}
 fn rotIn(f: *fixture.Fixture) !void {
     try f.set("m.t2", "rot_in", "3");
 }
@@ -287,6 +303,10 @@ const cases = [_]Case{
     .{ .name = "matrix shape", .err = error.BadShape, .field = "tensors['m.t2'].shape", .edit = badShape },
     .{ .name = "rank above five", .err = error.UnsupportedRank, .field = "tensors['x.i64'].shape", .edit = rankSix },
     .{ .name = "exact without elements", .err = error.BadShape, .field = "tensors['x.i64'].shape", .edit = emptyExact },
+    .{ .name = "matrix dimension 2^64-16", .err = error.BadShape, .field = "tensors['m.t2'].shape", .edit = hugeMatrixDim },
+    .{ .name = "exact shape 2^62 x 4", .err = error.BadShape, .field = "tensors['x.i64'].shape", .edit = hugeExactProduct },
+    .{ .name = "exact shape product overflow within dim cap", .err = error.BadShape, .field = "tensors['x.i64'].shape", .edit = overflowExactProduct },
+    .{ .name = "packed tile count overflow within dim cap", .err = error.BadShape, .field = "tensors['m.t2'].shape", .edit = overflowPackedTiles },
     .{ .name = "rot_in", .err = error.BadRotation, .field = "tensors['m.t2'].rot_in", .edit = rotIn },
     .{ .name = "rot_out", .err = error.BadRotation, .field = "tensors['m.t2'].rot_out", .edit = rotOut },
     .{ .name = "sign_in null with rot_in > 1", .err = error.BadSignIn, .field = "tensors['m.plain8'].sign_in", .edit = signInNull },
@@ -392,4 +412,39 @@ test "FITQ 1.0 reader: multi-threaded payload check passes valid files and refus
     var why: fitq.Why = .{};
     try std.testing.expectError(error.TensorHashMismatch, fitq.File.open(std.testing.allocator, io, try tmpPath(&buf, tmp, "bad.fitq"), .{ .threads = 16, .why = &why }));
     try std.testing.expect(std.mem.indexOf(u8, why.text(), "meta.tensor_sha256['m.t3']") != null);
+}
+
+test "FITQ reader: expectedParts returns null on hostile dimension overflows" {
+    var out: [3]fitq.PartRef = undefined;
+    const huge_signs: fitq.Record = .{
+        .name = "s.huge",
+        .kind = .signs,
+        .layer = -1,
+        .role = "test",
+        .rank = 1,
+        .shape = .{ std.math.maxInt(usize) - 15, 1, 1, 1, 1 },
+    };
+    try std.testing.expect(fitq.expectedParts(&huge_signs, &out) == null);
+
+    const huge_packed: fitq.Record = .{
+        .name = "m.huge",
+        .kind = .@"packed",
+        .layer = -1,
+        .role = "test",
+        .rank = 2,
+        .shape = .{ @as(usize, 1) << 36, @as(usize, 1) << 36, 1, 1, 1 },
+        .code = .t2,
+    };
+    try std.testing.expect(fitq.expectedParts(&huge_packed, &out) == null);
+
+    const huge_exact: fitq.Record = .{
+        .name = "x.huge",
+        .kind = .exact,
+        .layer = -1,
+        .role = "test",
+        .rank = 2,
+        .shape = .{ @as(usize, 1) << 62, 4, 1, 1, 1 },
+        .dtype = .i64,
+    };
+    try std.testing.expect(fitq.expectedParts(&huge_exact, &out) == null);
 }
