@@ -116,6 +116,7 @@ fn takesPrefix(h: *const LaneHost, current: *const Job, next: *const Job, at: u3
 
 fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool, handoff: bool) void {
     const store = h.cache orelse return;
+    if (store.confidential_keep and job.request.keep_s == 0) return; // opt-in only: it asked no keep
     const previous_salt = store.salt;
     store.salt = job.request.cacheSalt();
     defer store.salt = previous_salt;
@@ -157,7 +158,9 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
     }
     const held = store.held;
     const slots = store.entries.items.len;
+    const serials = store.serials;
     _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, stream, job.request.chunks, h.spans(job.request), job.request.images, job.frame);
+    if (store.confidential_keep) store.confine(serials, job.request.keep_s);
     if (!planned) return;
     job.cache_promise.bytes -|= store.held -| held;
     job.cache_promise.slots -|= store.entries.items.len -| slots;

@@ -170,10 +170,9 @@ pub const Info = struct {
     prefill_step: u32 = 0,
     /// The minimum distance between template message cuts; exact-start families may keep adjacent turns.
     prefill_min_chunk: u32 = 256,
-    /// The engine keeps prompt states between requests, so ``prefilled`` counts the tokens it restored.
-    prompt_cache: bool = false,
-    /// Requests may carry cache_salt: its prompt cache goes by Request.cacheKey() (the lane host's), apart per salt.
-    cache_salt: bool = false,
+    prompt_cache: bool = false, // the engine keeps prompt states between requests, so ``prefilled`` counts restored tokens
+    cache_salt: bool = false, // requests may carry cache_salt: the prompt cache goes by Request.cacheKey() (the lane host's), apart per salt
+    confidential_keep: bool = false, // --confidential-keep-seconds wires a bound, a wipe and a per-key salt into its kept states
     /// Startup cache budget and the smallest state admitted by the family's existing keep plan.
     prompt_cache_capacity: ?PromptCacheCapacity = null,
     /// The policy the engine runs under, one line (`/health` shows it); empty: none.
@@ -289,6 +288,7 @@ pub const Open = struct {
     speed_up: ?[]const u8 = null,
     prompt_cache_gib: ?f64 = null,
     prompt_cache_over_cap: bool = false,
+    confidential_keep_seconds: u32 = 0, // --confidential-keep-seconds: the most a request's keep_seconds may ask
     ssd_experts_gib: ?f64 = null,
     ple_on_ssd: bool = false,
     fsr_trace: ?[]const u8 = null,

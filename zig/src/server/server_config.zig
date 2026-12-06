@@ -86,6 +86,8 @@ pub const Config = struct {
     /// --handover (#2349): the four handover routes exist; refused at startup without the disk cache.
     handover: bool = false,
     confidential: bool = false, // --confidential: Responses are stateless, nothing kept for a later read
+    /// --confidential-keep-seconds: the most a request's ``keep_seconds`` may ask (0: the field is refused).
+    confidential_keep_seconds: u32 = 0,
     timeouts: http_conn.Timeouts = .{},
     max_connections: u32 = @import("http_admission.zig").default_limit,
     /// --max-connections-per-address, --trusted-proxy: one address's share from three quarters full.

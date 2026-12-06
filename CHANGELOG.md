@@ -70,6 +70,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: vision_config numbers that do not fit their field keep the documented default instead of panicking. Thanks @joshuaswarren. (#6522)
 
+- `--confidential-keep-seconds N` with `serve --confidential` lets a request opt in to memory-only kept prompt states by sending `keep_seconds` (a whole number of seconds, at most `N`): kept states stay in RAM, are salted per API key, carry a deadline stamped at keep, and are wiped on every drop; any other request keeps and resumes nothing, exactly as `--confidential` alone (#6460).
+
 - mlx_tf: Ergo refuses a head count that isn't a multiple of its KV heads, or a hidden size that isn't a multiple of 128, by the field's name.
 
 - Adds a batched multi-row top-k merge CUDA kernel (tf_topk_merge_rows) exposed as cuda.sample.Draws.topkIds for per-row top-k id/logit output (#6283).

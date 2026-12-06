@@ -209,8 +209,10 @@ test "execution witness: the snapshot names --confidential only when it is on, k
         const shown = [_]witness.Snapshot{
             .{ .instance = @splat(9), .epoch = 1, .confidential = on, .result = .{ .known = known } },
             .{ .instance = @splat(9), .epoch = 1, .confidential = on, .result = .{ .unknown = .{ .reason = .pending } } },
+            .{ .instance = @splat(9), .epoch = 1, .confidential = on, .keep_seconds = 60, .result = .{ .unknown = .{ .reason = .pending } } },
         };
-        for (shown) |snap| try t.expectEqual(on, std.mem.indexOf(u8, try witness.render(a, snap), "\"confidential\":true") != null);
+        const wants = [_][]const u8{ "\"confidential\":true", "\"confidential\":true", "\"confidential\":{\"keep_seconds\":60}" };
+        for (shown, wants) |snap, want| try t.expectEqual(on, std.mem.indexOf(u8, try witness.render(a, snap), want) != null);
     }
 }
 

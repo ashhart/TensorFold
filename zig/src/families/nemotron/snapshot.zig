@@ -119,6 +119,7 @@ pub fn restore(b: *Metal, cache: *st.Cache, snap: *const Snap) !void {
 /// A state's buffer goes once no command buffer in flight reads it (the queue holds unretained references).
 pub fn drop(b: *Metal, snap: *Snap) void {
     b.drain() catch {};
+    if (b.wipe_kept) @memset(snap.buf.slice(u8, snap.bytes), 0); // confidential keep: nothing left to read back
     if (snap.residency) |f| f.leave(f.ctx, snap.buf);
     snap.buf.deinit();
     b.gpa.destroy(snap);

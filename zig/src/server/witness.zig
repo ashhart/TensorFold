@@ -68,6 +68,7 @@ pub const Snapshot = struct {
     instance: [16]u8,
     epoch: u64,
     confidential: bool = false, // --confidential, which `preparation` also binds
+    keep_seconds: u32 = 0, // --confidential-keep-seconds: the keep bound the snapshot names (#6460)
     result: union(enum) { unknown: struct { reason: Reason, feature: ?[]const u8 = null }, known: Composed },
 
     fn unknown(s: Snapshot, reason: Reason, feature: ?[]const u8) Snapshot {
@@ -126,6 +127,7 @@ pub const State = struct {
     instance: [16]u8,
     excluded: ?[]const u8,
     confidential: bool,
+    keep_seconds: u32,
     preparation: [32]u8,
     environment: [32]u8,
     binary: ?parts.Binary,
@@ -146,7 +148,7 @@ pub const State = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const s = try gpa.create(State);
-        s.* = .{ .gpa = gpa, .io = io, .instance = instance, .excluded = excluded(args), .confidential = args.confidential, .preparation = undefined, .environment = undefined, .binary = binary, .text = text };
+        s.* = .{ .gpa = gpa, .io = io, .instance = instance, .excluded = excluded(args), .confidential = args.confidential, .keep_seconds = @intCast(@max(args.confidential_keep_seconds, 0)), .preparation = undefined, .environment = undefined, .binary = binary, .text = text };
         errdefer gpa.destroy(s);
         s.preparation = try parts.preparation(a, srv.config, srv.text);
         s.environment = try parts.environment(a, srv.config.environ);
@@ -200,7 +202,7 @@ pub const State = struct {
 
     /// The engine's facts and epoch read together under the lock every engine swap takes; then the server parts.
     pub fn read(s: *State, srv: *Server) Snapshot {
-        var snap: Snapshot = .{ .instance = s.instance, .epoch = s.epoch.load(.acquire), .confidential = s.confidential, .result = undefined };
+        var snap: Snapshot = .{ .instance = s.instance, .epoch = s.epoch.load(.acquire), .confidential = s.confidential, .keep_seconds = s.keep_seconds, .result = undefined };
         if (s.excluded) |flag| return snap.unknown(.feature_excluded, flag);
         const engine = switch (s.engineFacts(srv, &snap.epoch)) {
             .pending => return snap.unknown(.pending, null),
@@ -253,7 +255,9 @@ pub fn route(srv: *Server, conn: *Conn, a: Allocator) void {
 /// The snapshot's JSON: known with its digests or unknown with its reason, and `confidential` when that flag is on.
 pub fn render(a: Allocator, snap: Snapshot) ![]u8 {
     const instance = std.fmt.bytesToHex(snap.instance, .lower);
-    const confidential: ?bool = if (snap.confidential) true else null;
+    var bound: std.json.ObjectMap = .empty;
+    if (snap.confidential and snap.keep_seconds > 0) try bound.put(a, "keep_seconds", .{ .integer = snap.keep_seconds });
+    const confidential: ?std.json.Value = if (!snap.confidential) null else if (snap.keep_seconds == 0) .{ .bool = true } else .{ .object = bound };
     switch (snap.result) {
         .unknown => |u| return std.json.Stringify.valueAlloc(a, .{ .schema = 1, .state = "unknown", .reason = @tagName(u.reason), .feature = u.feature, .confidential = confidential, .instance = instance[0..], .epoch = snap.epoch }, .{ .emit_null_optional_fields = false }),
         .known => |k| {

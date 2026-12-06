@@ -149,7 +149,12 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     }
     validateEnvironment() catch return 1;
     log.setJson(args.log_json);
-    if (args.confidential) log.line("--confidential: prompt cache and checkpoint states are off", .{});
+    if (args.confidential) {
+        if (args.confidential_keep_seconds > 0)
+            log.line("--confidential: per-request memory keeps on, bounded by --confidential-keep-seconds; checkpoints stay off", .{})
+        else
+            log.line("--confidential: prompt cache and checkpoint states are off", .{});
+    }
     stop_requested.store(false, .release);
     stop_count.store(0, .release);
     stop_signal.store(0, .release);
@@ -261,6 +266,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
         .saved_conversations = cli.savedConversations(args),
         .confidential = args.confidential,
+        .confidential_keep_seconds = @intCast(@max(args.confidential_keep_seconds, 0)),
         .handover = args.handover,
         .identity = s.identity,
         .environ = s.environ,
@@ -295,6 +301,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     }
     if (args.cache_salt_per_key and !srv.info.capability(.cache_salt)) {
         std.debug.print("tensorfold: --cache-salt-per-key is not supported by backend '{s}': its prompt cache does not key requests by salt\n", .{srv.backendName()});
+        return 2;
+    }
+    if (args.confidential_keep_seconds > 0 and !srv.info.capability(.confidential_keep)) {
+        std.debug.print("tensorfold: --confidential-keep-seconds is not supported by backend '{s}': its prompt cache keeps states with no deadline, wipe or per-key salt\n", .{srv.backendName()});
         return 2;
     }
     if (args.check_request) |path| return @import("request_check.zig").run(srv, a, io, path); // no socket
