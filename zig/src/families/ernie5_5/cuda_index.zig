@@ -20,9 +20,9 @@ pub const Index = struct {
         x.mod.unload();
     }
 
-    /// topk_rows' out and picked, pos (row r at pos[0] + r) into tok i32 [rows, w] and cnt i32 [rows], as window.merge.
-    pub fn merge(x: *const Index, s: cuda.Stream, picks: u64, picked: u64, pos: u64, tok: u64, cnt: u64, sh: window.Shape) !void {
-        try launch(x.merge_fn, s, picks, picked, pos, tok, cnt, sh);
+    /// topk_rows' out and picked, pos into tok and cnt as window.merge (window.onPages with a table, ids < pool_pages).
+    pub fn merge(x: *const Index, s: cuda.Stream, picks: u64, picked: u64, pos: u64, tok: u64, cnt: u64, sh: window.Shape, pages: window.Pages, pool_pages: usize) !void {
+        try launch(x.merge_fn, s, picks, picked, pos, tok, cnt, sh, pages, pool_pages);
     }
 
     /// bf16 k rows, k_norm's w and b into bf16 keys as key.key: row r at pos[0] + r, inv fp32 theta^(-2i/64).
@@ -32,14 +32,18 @@ pub const Index = struct {
 };
 
 /// `f`, tf_ernie55_window_merge or an entry of the image with its arguments, one row a block.
-pub fn launch(f: cuda.Function, s: cuda.Stream, picks: u64, picked: u64, pos: u64, tok: u64, cnt: u64, sh: window.Shape) !void {
+pub fn launch(f: cuda.Function, s: cuda.Stream, picks: u64, picked: u64, pos: u64, tok: u64, cnt: u64, sh: window.Shape, pages: window.Pages, pool_pages: usize) !void {
     try window.check(sh);
+    try window.checkPages(pages, pool_pages);
     if (sh.rows == 0) return;
     var a: cuda.Args = .{};
     inline for (.{ picks, picked, pos, tok, cnt }) |v| a.add(v);
     a.add(@as(c_int, @intCast(sh.k)));
     a.add(@as(c_int, @intCast(sh.window)));
     a.add(@as(i64, @intCast(sh.w)));
+    a.add(pages.pt);
+    a.add(@as(i64, @intCast(pages.rows)));
+    a.add(@as(i64, @intCast(pages.step)));
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(sh.rows) }, .block = .{ .x = threads } }, s, &a);
 }
 
