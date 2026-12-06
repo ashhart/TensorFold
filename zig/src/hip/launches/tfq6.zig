@@ -14,7 +14,6 @@ const S = util.S;
 const Args = util.Args;
 const Error = util.Error;
 const dim = util.dim;
-const invalid = util.invalid;
 
 /// Threads per block for both TFQ6 A8 MoE launches (8 wave32s, 128 output rows per block).
 pub const block: u32 = 256;
@@ -56,7 +55,7 @@ pub const Flags = struct {
 /// Validates 128-aligned dims/inter, non-empty expert table and launch grid bounds.
 pub fn fits(dims: u32, inter: u32, experts: u32, item_count: usize, x_div: u32) bool {
     if (dims == 0 or (dims & 127) != 0 or inter == 0 or (inter & 127) != 0) return false;
-    if (experts == 0 or x_div == 0 or item_count == 0 or item_count > std.math.maxInt(c_int)) return false;
+    if (experts == 0 or x_div == 0 or item_count == 0 or item_count > std.math.maxInt(u32) / 3) return false;
     return true;
 }
 
@@ -100,10 +99,16 @@ pub fn moeGuWith(
     s: S,
 ) Error!void {
     if (!fits(layer.dims, layer.inter, layer.experts, item_count, x_div) or x_stride < layer.dims) {
-        return invalid("tfq6 moe_gu_a8");
+        return error.Invalid;
+    }
+    if (act_mode == .relu2 or (act_mode == .swiglu_softcap and (!(param0 > 0) or !(param1 > 0)))) {
+        return error.Invalid;
     }
     if (x == 0 or items == 0 or members == 0 or act_out == 0 or layer.words == 0 or layer.scales == 0 or layer.metas == 0) {
-        return invalid("tfq6 moe_gu_a8 null buffer");
+        return error.Invalid;
+    }
+    if ((flags.in_f32 and ((x & 15) != 0 or (x_stride & 3) != 0)) or (flags.out_f32 and (act_out & 15) != 0)) {
+        return error.Invalid;
     }
     if (s == util.counting) return;
     var a: Args = .{};
@@ -156,9 +161,12 @@ pub fn moeDownWith(
     flags: Flags,
     s: S,
 ) Error!void {
-    if (!fits(layer.dims, layer.inter, layer.experts, item_count, 1)) return invalid("tfq6 moe_down_a8");
+    if (!fits(layer.dims, layer.inter, layer.experts, item_count, 1)) return error.Invalid;
     if (act_in == 0 or items == 0 or members == 0 or y_out == 0 or layer.words == 0 or layer.scales == 0 or layer.metas == 0) {
-        return invalid("tfq6 moe_down_a8 null buffer");
+        return error.Invalid;
+    }
+    if ((flags.in_f32 and (act_in & 15) != 0) or (flags.out_f32 and (y_out & 15) != 0)) {
+        return error.Invalid;
     }
     if (s == util.counting) return;
     var a: Args = .{};
@@ -187,9 +195,23 @@ test "tfq6 launches: geometry bounds, flags encoding and ExpertMeta ABI" {
     try std.testing.expect(!fits(2048, 500, 257, 9, 9));
     try std.testing.expect(!fits(2048, 512, 0, 9, 9));
     try std.testing.expect(!fits(2048, 512, 257, 0, 9));
+    try std.testing.expect(!fits(2048, 512, 257, std.math.maxInt(u32) / 3 + 1, 9));
     try std.testing.expect(!fits(2048, 512, 257, 9, 0));
     try std.testing.expectEqual(@as(u32, 0), (Flags{}).bits());
     try std.testing.expectEqual(@as(u32, 1), (Flags{ .in_f32 = true }).bits());
     try std.testing.expectEqual(@as(u32, 2), (Flags{ .out_f32 = true }).bits());
     try std.testing.expectEqual(@as(u32, 3), (Flags{ .in_f32 = true, .out_f32 = true }).bits());
+
+    var r: runtime.Runtime = undefined;
+    const f: Function = .{ .r = &r, .handle = @ptrFromInt(64) };
+    const layer: Layer = .{ .words = 64, .scales = 64, .su_sv = 64, .metas = 64, .dims = 128, .inter = 128, .experts = 2 };
+    try moeGuWith(&r, f, layer, 64, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true, .out_f32 = true }, util.counting);
+    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 64, 64, 64, 64, 1, 1, 128, .relu2, 0, 0, .{}, util.counting));
+    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 64, 64, 64, 64, 1, 1, 128, .swiglu_softcap, 0, 1, .{}, util.counting));
+    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 68, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true }, util.counting));
+    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 64, 64, 64, 64, 1, 1, 129, .swiglu_plain, 0, 0, .{ .in_f32 = true }, util.counting));
+    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 64, 64, 64, 68, 1, 1, 128, .swiglu_plain, 0, 0, .{ .out_f32 = true }, util.counting));
+    try moeDownWith(&r, f, layer, 64, 64, 64, 64, 1, .{ .in_f32 = true, .out_f32 = true }, util.counting);
+    try std.testing.expectError(error.Invalid, moeDownWith(&r, f, layer, 68, 64, 64, 64, 1, .{ .in_f32 = true }, util.counting));
+    try std.testing.expectError(error.Invalid, moeDownWith(&r, f, layer, 64, 64, 64, 68, 1, .{ .out_f32 = true }, util.counting));
 }

@@ -204,13 +204,15 @@ __device__ __forceinline__ void tfq6_quant_a8_wave(float4 v, uint32_t& out_pk, f
         amax = fmaxf(amax, __shfl_xor(amax, static_cast<int>(d), 32));
     }
     if (amax > 0.0f) {
-        const float sc = amax / 127.0f;
+        const bool tiny = amax < 1.0e-34f;
+        const float lift = tiny ? 0x1p32f : 1.0f;
+        const float sc = (amax * lift) / 127.0f;
         const float inv_sc = 1.0f / sc;
-        const int32_t q0 = static_cast<int32_t>(fminf(fmaxf(rintf(v.x * inv_sc), -127.0f), 127.0f));
-        const int32_t q1 = static_cast<int32_t>(fminf(fmaxf(rintf(v.y * inv_sc), -127.0f), 127.0f));
-        const int32_t q2 = static_cast<int32_t>(fminf(fmaxf(rintf(v.z * inv_sc), -127.0f), 127.0f));
-        const int32_t q3 = static_cast<int32_t>(fminf(fmaxf(rintf(v.w * inv_sc), -127.0f), 127.0f));
-        out_sc = sc;
+        const int32_t q0 = static_cast<int32_t>(fminf(fmaxf(rintf((v.x * lift) * inv_sc), -127.0f), 127.0f));
+        const int32_t q1 = static_cast<int32_t>(fminf(fmaxf(rintf((v.y * lift) * inv_sc), -127.0f), 127.0f));
+        const int32_t q2 = static_cast<int32_t>(fminf(fmaxf(rintf((v.z * lift) * inv_sc), -127.0f), 127.0f));
+        const int32_t q3 = static_cast<int32_t>(fminf(fmaxf(rintf((v.w * lift) * inv_sc), -127.0f), 127.0f));
+        out_sc = tiny ? (sc * 0x1p-32f) : sc;
         out_pk = (static_cast<uint32_t>(q0) & 0xFFu) | ((static_cast<uint32_t>(q1) & 0xFFu) << 8) |
                  ((static_cast<uint32_t>(q2) & 0xFFu) << 16) | ((static_cast<uint32_t>(q3) & 0xFFu) << 24);
     } else {
@@ -231,7 +233,8 @@ __device__ __forceinline__ float4 tfq6_load4_x(const void* x, uint64_t row_base,
 
 __device__ __forceinline__ float4 tfq6_mul_su(float4 v, const uint16_t* su_sv, uint32_t base_off, uint32_t col,
                                               bool on) {
-    if (!on || !su_sv) return v;
+    if (!on) return v;
+    if (!su_sv) __builtin_trap();
     const uint16_t* p = su_sv + base_off + col;
     return make_float4(v.x * tfq6_half_to_f32(p[0]), v.y * tfq6_half_to_f32(p[1]), v.z * tfq6_half_to_f32(p[2]),
                        v.w * tfq6_half_to_f32(p[3]));
@@ -250,10 +253,11 @@ __device__ __forceinline__ void tfq6_store4_y(void* out, uint64_t row_base, uint
     p[3] = tfq6_f32_to_bf16_rn(v.w);
 }
 
-__device__ __forceinline__ float tfq6_sigmoid(float x) {
-    if (x >= 0.0f) return 1.0f / (1.0f + expf(-x));
+__device__ __forceinline__ float tfq6_mul_sigmoid(float scale, float x, float u) {
+    if (x >= 0.0f) return (scale / (1.0f + expf(-x))) * u;
+    if (x < -80.0f) return ((scale * expf(x + 20.0f)) * u) * 2.061153622438558e-9f;
     const float e = expf(x);
-    return e / (1.0f + e);
+    return (scale * (e / (1.0f + e))) * u;
 }
 
 __device__ __forceinline__ float tfq6_activate(float g, float u, uint32_t mode, float p0, float p1) {
@@ -262,14 +266,14 @@ __device__ __forceinline__ float tfq6_activate(float g, float u, uint32_t mode, 
         const float up = tfq6_bf16_to_f32(tfq6_f32_to_bf16_rn(u));
         const float gc = p0 * tanhf(raw / p0);
         const float uc = p1 * tanhf(up / p1);
-        return (gc * tfq6_sigmoid(raw)) * uc;
+        return tfq6_mul_sigmoid(gc, raw, uc);
     }
     float gv = g, uv = u;
     if (mode == 0u && p0 > 0.0f) {
-        gv = fminf(gv, p0);
-        uv = fminf(fmaxf(uv, -p0), p0);
+        if (!isnan(gv)) gv = fminf(gv, p0);
+        if (!isnan(uv)) uv = fminf(fmaxf(uv, -p0), p0);
     }
-    return (gv * tfq6_sigmoid(gv)) * uv;
+    return tfq6_mul_sigmoid(gv, gv, uv);
 }
 
 // Shared LDS layout for 8-row batched or 8-block M=1 A8 Hadamard projection (5,152 B).
@@ -407,11 +411,15 @@ __device__ __forceinline__ void tfq6_moe_gu_a8_impl(
     const Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ x, const int32_t* __restrict__ items,
     const int32_t* __restrict__ members, void* __restrict__ act_out, uint32_t dims, uint32_t inter, uint32_t experts,
     uint32_t x_div, uint32_t x_stride, uint32_t act_mode, float param0, float param1, uint32_t flags) {
-    if (dims == 0u || (dims & 127u) != 0u || inter == 0u || (inter & 127u) != 0u || x_div == 0u) __builtin_trap();
-    const uint32_t br = blockIdx.x, item = blockIdx.y;
-    const int32_t eid = items[3u * item];
-    const int32_t first = items[3u * item + 1u];
-    const int32_t nrows_i = items[3u * item + 2u];
+    if (dims == 0u || (dims & 127u) != 0u || inter == 0u || (inter & 127u) != 0u || x_div == 0u || act_mode > 2u ||
+        (act_mode == 2u && (!(param0 > 0.0f) || !(param1 > 0.0f)))) {
+        __builtin_trap();
+    }
+    const uint32_t br = blockIdx.x;
+    const uint64_t item3 = static_cast<uint64_t>(blockIdx.y) * 3ull;
+    const int32_t eid = items[item3];
+    const int32_t first = items[item3 + 1ull];
+    const int32_t nrows_i = items[item3 + 2ull];
     if (nrows_i <= 0 || eid < 0 || static_cast<uint32_t>(eid) >= experts) return;
 
     __shared__ Tfq6MoeA8Sm sm;
@@ -525,7 +533,7 @@ __device__ __forceinline__ void tfq6_moe_gu_a8_impl(
     }
 }
 
-// Down-projection A8 Hadamard MoE body over HIP's (expert, first, nrows) items plan; zeroes foreign/invalid expert rows.
+// Down-projection A8 Hadamard MoE over HIP's (expert, first, nrows) plan; zeroes invalid-expert rows.
 template <bool SKIP_SV>
 __device__ __forceinline__ void tfq6_moe_down_a8_impl(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
@@ -533,10 +541,11 @@ __device__ __forceinline__ void tfq6_moe_down_a8_impl(
     const int32_t* __restrict__ members, void* __restrict__ y_out, uint32_t dims, uint32_t inter, uint32_t experts,
     uint32_t flags) {
     if (dims == 0u || (dims & 127u) != 0u || inter == 0u || (inter & 127u) != 0u) __builtin_trap();
-    const uint32_t br = blockIdx.x, item = blockIdx.y;
-    const int32_t eid = items[3u * item];
-    const int32_t first = items[3u * item + 1u];
-    const int32_t nrows_i = items[3u * item + 2u];
+    const uint32_t br = blockIdx.x;
+    const uint64_t item3 = static_cast<uint64_t>(blockIdx.y) * 3ull;
+    const int32_t eid = items[item3];
+    const int32_t first = items[item3 + 1ull];
+    const int32_t nrows_i = items[item3 + 2ull];
     if (nrows_i <= 0) return;
 
     const uint32_t tid = threadIdx.x, warp = tid >> 5, lane = tid & 31u;
