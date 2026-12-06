@@ -407,3 +407,7 @@ pub const Store = struct {
         self.tables_map.deinit();
     }
 };
+
+test {
+    _ = @import("tfq3_test.zig");
+}
