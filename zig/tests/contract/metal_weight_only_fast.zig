@@ -4,10 +4,119 @@ const mtl = @import("metal");
 const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const rig_ = @import("rig.zig");
+const contract = @import("contract");
 const wo = tf.weight_only;
 const api = tf.weight_only_metal_adapter(wo, mtl);
+const argmax = tf.weight_only_contract.argmax;
 
 const label = "metal weight-only fast";
+
+/// The fused pick on guarded contract buffers; it replaces the baseline projection then the served fz_argmax.
+const Fused = struct {
+    pub const name = "metal";
+    pub const Rig = rig_.Rig;
+    pub const rule: argmax.Rule = .metal;
+    pub const replaces = "metal weight-only projection then fz_argmax";
+    kernels: *const api.Kernels,
+    greedy: mtl.Pipeline,
+    shift: argmax.Shift = .{},
+    // x, w, picks, parts, baseline logits, replaced picks
+    refs: [6]rig_.Ref = undefined,
+    lens: [6]usize = undefined,
+    fn view(b: *const Fused, i: usize, offset: usize) api.View {
+        return .{ .buffer = b.refs[i].buf, .offset = b.refs[i].off + offset, .len = b.lens[i] - offset };
+    }
+    pub fn bind(b: *Fused, r: *Rig, f: argmax.Fixture) !void {
+        const rows = f.rows();
+        b.lens = .{ f.xb.len, f.wb.len, rows * 4, rows * ((f.n() + 255) / 256) * 8, rows * f.n() * 2, rows * 4 };
+        b.refs = .{
+            try r.input(f.xb),        try r.input(f.wb),        try r.output(b.lens[2]),
+            try r.scratch(b.lens[3]), try r.scratch(b.lens[4]), try r.scratch(b.lens[5]),
+        };
+        b.shift = f.shift;
+    }
+    /// The column control reads weights one column late over n - 1 ids.
+    pub fn fused(b: *Fused, r: *Rig, p: wo.Params, late: bool) !void {
+        var q = p;
+        if (late) q.n -= 1;
+        const skip: usize = if (late) 2 * @as(usize, @intCast(p.k)) else 0;
+        const pass = r.begin();
+        const x = b.view(0, b.shift.x);
+        b.kernels.encodeArgmax(pass.e, q, x, b.view(1, b.shift.w + skip), b.view(3, 0), b.view(2, 0)) catch |err| {
+            try r.finish(pass);
+            return err;
+        };
+        try r.finish(pass);
+    }
+    pub fn oracle(b: *Fused, r: *Rig, p: wo.Params, sums: bool, into_output: bool) !void {
+        const pass = r.begin();
+        const none: api.View = .{ .buffer = b.refs[5].buf, .offset = b.refs[5].off, .len = 0 };
+        const control: api.Control = if (sums) .sums else .production;
+        const x = b.view(0, b.shift.x);
+        b.kernels.testEncode(pass.e, p, x, b.view(1, b.shift.w), none, none, b.view(4, 0), control, 0) catch |err| {
+            try r.finish(pass);
+            return err;
+        };
+        const n: u32 = @intCast(p.n);
+        const dest = b.refs[if (into_output) 2 else 5];
+        pass.e.setPipeline(b.greedy);
+        pass.e.setBuffer(b.refs[4].buf, b.refs[4].off, 0);
+        pass.e.setBuffer(dest.buf, dest.off, 1);
+        pass.e.setBytes(std.mem.asBytes(&n), 2);
+        pass.e.dispatchGroups(mtl.Size.of(@as(usize, @intCast(p.rows)), 1, 1), mtl.Size.of(1024, 1, 1));
+        try r.finish(pass);
+    }
+    pub fn oracleBytes(b: *Fused, r: *Rig) ![]const u8 {
+        return r.bytes(b.refs[5], b.lens[5]);
+    }
+    pub fn logits(b: *Fused, r: *Rig) ![]const u8 {
+        return r.bytes(b.refs[4], b.lens[4]);
+    }
+    /// The guard control writes the byte after the picks, inside the rig's guard.
+    pub fn spoil(b: *Fused, r: *Rig) !void {
+        r.bytes(b.refs[2], b.lens[2] + 1)[b.lens[2]] = 0;
+    }
+};
+pub const ArgmaxCase = argmax.Case(contract, Fused);
+
+/// The three alignments and four planted controls, registered with the runner's gates; heap-owned for stable contexts.
+pub const Suite = struct {
+    a: std.mem.Allocator,
+    greedy: mtl.Pipeline,
+    cases: [argmax.case_count]ArgmaxCase = undefined,
+    pub fn create(
+        a: std.mem.Allocator,
+        device: mtl.Device,
+        queue: mtl.Queue,
+        kernels: *const api.Kernels,
+        out: *std.ArrayList(contract.gates.Kernel),
+        only: ?[]const u8,
+    ) !*Suite {
+        const self = try a.create(Suite);
+        errdefer a.destroy(self);
+        self.* = .{ .a = a, .greedy = try rig_.pipeline(device, tf.flashnext_replay.glue_source, "fz_argmax") };
+        errdefer self.greedy.deinit();
+        for (&self.cases, argmax.variants) |*case, v| case.* = .{
+            .a = a,
+            .rig = .{ .a = a, .device = device, .queue = queue },
+            .backend = .{ .kernels = kernels, .greedy = self.greedy },
+            .shift = v.shift,
+            .control = v.control,
+        };
+        for (&self.cases) |*case| {
+            const kernel = case.kernel();
+            if (only) |needle| if (std.mem.indexOf(u8, kernel.spec.name, needle) == null) continue;
+            try out.append(a, kernel);
+        }
+        return self;
+    }
+    /// The runner drains every command buffer before this releases the cases' buffers and the pipeline.
+    pub fn destroy(self: *Suite) void {
+        for (&self.cases) |*case| case.deinit();
+        self.greedy.deinit();
+        self.a.destroy(self);
+    }
+};
 
 fn randomBf16(rng: std.Random) u16 {
     const pick = rng.uintLessThan(u8, 32);

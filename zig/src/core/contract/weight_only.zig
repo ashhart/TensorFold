@@ -2,6 +2,8 @@
 const std = @import("std");
 const wo = @import("../weight_only.zig");
 const quant = @import("../quant/quant.zig");
+/// The opt-in fused BF16 projection-argmax replacement's cases.
+pub const argmax = @import("weight_only_argmax.zig");
 pub const Control = enum(u3) { production, nan, repeat, tail, sums };
 pub const Variant = struct { format: wo.Format, group: c_int = 64, scale_kind: wo.Scale = .bf16 };
 pub const variants = blk: {
