@@ -195,7 +195,9 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     b.advanced = plain;
     b.rows = total;
     if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw) try b.argmaxRows(0, total);
-    const lp_logits = if (out[0].rows.len > 0 or (windows.len > 0 and windows[0].stream.logprobs != null)) blk: {
+    var any_lp = false;
+    for (windows, out) |w, o| any_lp = any_lp or w.stream.logprobs != null or o.rows.len > 0;
+    const lp_logits = if (any_lp) blk: {
         const l = b.runner.model.frame.get(.logits);
         const words: [*]const u16 = @ptrCast(@alignCast(l.buffer.contents() + l.offset));
         break :blk words;
