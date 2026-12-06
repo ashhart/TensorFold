@@ -24,13 +24,14 @@ pub const Encoder = struct {
         const c = self.c;
         const d = c.encoder.d;
         if (frames == 0 or valid == 0 or valid > frames) return error.AudioTooShort;
-        if (mel.len < frames * c.encoder.mels) return error.BadMelShape;
+        const elems = std.math.mul(usize, frames, c.encoder.mels) catch return error.SequenceTooLong;
+        if (mel.len < elems) return error.BadMelShape;
         const t = outputLength(frames);
         const vout = outputLength(valid);
         if (t > c.encoder.max_positions) return error.SequenceTooLong;
-        const input = try self.gpa.alloc(f32, frames * c.encoder.mels);
+        const input = try self.gpa.alloc(f32, elems);
         defer self.gpa.free(input);
-        @memcpy(input, mel[0 .. frames * c.encoder.mels]);
+        @memcpy(input, mel[0..elems]);
         for (valid..frames) |row| @memset(input[row * c.encoder.mels ..][0..c.encoder.mels], 0);
         var x = try self.subsample(input, frames, t);
         errdefer self.gpa.free(x);
