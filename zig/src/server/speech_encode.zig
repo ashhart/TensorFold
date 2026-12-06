@@ -1,11 +1,11 @@
-//! Encoded speech replies from mono PCM16: MP3, Ogg Opus and AAC through libraries loaded on first use; FLAC here.
+//! Encoded speech replies from mono PCM16: MP3, Ogg Opus and AAC through libraries loaded on first use.
 const std = @import("std");
 const sys = @import("sys");
 const log = @import("log.zig");
 const loadDynLib = @import("jpeg_out.zig").loadDynLib;
 const Allocator = std.mem.Allocator;
 
-pub const Codec = enum { mp3, opus, aac, flac };
+pub const Codec = enum { mp3, opus, aac };
 pub const Error = error{ OutOfMemory, NoLibrary, EncodeFailed };
 
 const Gfp = ?*anyopaque;
@@ -74,13 +74,22 @@ fn aacFns(a: Allocator) ?Aac {
     return if (fdk == .ready) fdk.ready else null;
 }
 
+/// Tests: answer as a machine without any of the three libraries does, whatever this one has.
+pub fn pretendMissing() void {
+    const io = log.io();
+    mutex.lockUncancelable(io);
+    defer mutex.unlock(io);
+    lame = .missing;
+    opus = .missing;
+    fdk = .missing;
+}
+
 /// Whether `codec`'s library loads here; the first call tries.
 pub fn available(codec: Codec, a: Allocator) bool {
     return switch (codec) {
         .mp3 => lameFns(a) != null,
         .opus => opusFns(a) != null,
         .aac => aacFns(a) != null,
-        .flac => true,
     };
 }
 
@@ -98,7 +107,6 @@ pub fn encode(a: Allocator, codec: Codec, pcm: []const i16, sample_rate: u32) Er
         .mp3 => mp3(a, pcm, sample_rate),
         .opus => oggOpus(a, pcm, sample_rate),
         .aac => aacAdts(a, pcm, sample_rate),
-        .flac => flac(a, pcm, sample_rate),
     };
 }
 
@@ -142,175 +150,6 @@ fn aacAdts(a: Allocator, pcm: []const i16, sample_rate: u32) Error![]u8 {
         if (step > 0 and got.numInSamples == 0 and got.numOutBytes == 0) return error.EncodeFailed; // no progress
     }
     return out.toOwnedSlice(a);
-}
-
-const Bits = struct {
-    out: *std.ArrayList(u8),
-    a: Allocator,
-    acc: u64 = 0,
-    n: u6 = 0,
-
-    /// The low `count` bits of `value`, most significant first.
-    fn put(b: *Bits, value: u64, count: u6) Allocator.Error!void {
-        var left = count;
-        while (left > 0) {
-            const take: u6 = @min(left, 32);
-            left -= take;
-            b.acc = (b.acc << take) | ((value >> left) & ((@as(u64, 1) << take) - 1));
-            b.n += take;
-            while (b.n >= 8) {
-                b.n -= 8;
-                try b.out.append(b.a, @truncate(b.acc >> b.n));
-            }
-        }
-    }
-
-    fn alignByte(b: *Bits) Allocator.Error!void {
-        if (b.n > 0) try b.put(0, 8 - b.n);
-    }
-};
-
-const flac_block = 4096;
-
-/// FLAC (RFC 9639), lossless: 4,096-sample blocks, each the best fixed predictor of order 0 to 4, one Rice parameter.
-fn flac(a: Allocator, pcm: []const i16, sample_rate: u32) Error![]u8 {
-    if (sample_rate == 0 or sample_rate >= 1 << 20) return error.EncodeFailed;
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(a);
-    try out.appendSlice(a, "fLaC");
-    var b: Bits = .{ .out = &out, .a = a };
-    try b.put(0x80, 8); // the last metadata block, STREAMINFO
-    try b.put(34, 24);
-    try b.put(flac_block, 16);
-    try b.put(flac_block, 16);
-    try b.put(0, 24); // frame sizes: unknown
-    try b.put(0, 24);
-    try b.put(sample_rate, 20);
-    try b.put(0, 3); // one channel
-    try b.put(15, 5); // 16 bits a sample
-    try b.put(pcm.len, 36);
-    var md5: [16]u8 = undefined;
-    std.crypto.hash.Md5.hash(std.mem.sliceAsBytes(pcm), &md5, .{}); // of the little-endian samples, as stored
-    try out.appendSlice(a, &md5);
-
-    const rate_code: u64 = switch (sample_rate) {
-        8000 => 4,
-        16000 => 5,
-        22050 => 6,
-        24000 => 7,
-        32000 => 8,
-        44100 => 9,
-        48000 => 10,
-        96000 => 11,
-        else => 0, // read it from STREAMINFO
-    };
-    var number: u32 = 0;
-    var at: usize = 0;
-    while (at < pcm.len) : (number += 1) {
-        const x = pcm[at..@min(pcm.len, at + flac_block)];
-        at += x.len;
-        const start = out.items.len;
-        try b.put(0xfff8, 16); // sync, fixed block size
-        try b.put(if (x.len == flac_block) 12 else 7, 4); // 4,096, or the size in 16 bits below
-        try b.put(rate_code, 4);
-        try b.put(0, 4); // mono
-        try b.put(4, 3); // 16 bits
-        try b.put(0, 1);
-        try utf8(&b, number);
-        if (x.len != flac_block) try b.put(x.len - 1, 16);
-        try out.append(a, crc8(out.items[start..]));
-        try subframe(&b, x);
-        try b.alignByte();
-        const sum = crc16(out.items[start..]);
-        try b.put(sum, 16);
-    }
-    return out.toOwnedSlice(a);
-}
-
-/// One channel's block: a fixed predictor's warm-up samples and Rice-coded residuals, or the samples verbatim.
-fn subframe(b: *Bits, x: []const i16) Allocator.Error!void {
-    var best_order: usize = 0;
-    var best_sum: u64 = std.math.maxInt(u64);
-    for (0..@min(5, x.len)) |order| {
-        var sum: u64 = 0;
-        for (order..x.len) |i| sum += @abs(residual(x, i, order));
-        if (sum < best_sum) {
-            best_sum = sum;
-            best_order = order;
-        }
-    }
-    const n = x.len - best_order;
-    // the Rice parameter near log2 of the mean magnitude; 15 is the escape code: a block that needs more goes verbatim
-    var k: u6 = 0;
-    while (k < 15 and (@as(u64, n) << k) < best_sum) k += 1;
-    if (k >= 15 or n == 0) {
-        try b.put(0b0_000001_0, 8);
-        for (x) |v| try b.put(@as(u16, @bitCast(v)), 16);
-        return;
-    }
-    try b.put(0b0_001000_0 | (@as(u64, best_order) << 1), 8);
-    for (x[0..best_order]) |v| try b.put(@as(u16, @bitCast(v)), 16);
-    try b.put(0, 2); // Rice parameters of 4 bits
-    try b.put(0, 4); // one partition
-    try b.put(k, 4);
-    for (best_order..x.len) |i| {
-        const r = residual(x, i, best_order);
-        const u: u64 = @bitCast((r << 1) ^ (r >> 63));
-        var q = u >> k;
-        while (q >= 32) : (q -= 32) try b.put(0, 32);
-        try b.put(1, @intCast(q + 1)); // q zeros, then a one
-        if (k > 0) try b.put(u, k);
-    }
-}
-
-/// Sample i less its fixed prediction of `order` (RFC 9639, section 9.2.5).
-fn residual(x: []const i16, i: usize, order: usize) i64 {
-    const s = struct {
-        fn at(v: []const i16, j: usize) i64 {
-            return v[j];
-        }
-    }.at;
-    return switch (order) {
-        0 => s(x, i),
-        1 => s(x, i) - s(x, i - 1),
-        2 => s(x, i) - 2 * s(x, i - 1) + s(x, i - 2),
-        3 => s(x, i) - 3 * s(x, i - 1) + 3 * s(x, i - 2) - s(x, i - 3),
-        else => s(x, i) - 4 * s(x, i - 1) + 6 * s(x, i - 2) - 4 * s(x, i - 3) + s(x, i - 4),
-    };
-}
-
-/// A frame number in FLAC's UTF-8-like coding (up to 31 bits here).
-fn utf8(b: *Bits, v: u32) Allocator.Error!void {
-    if (v < 0x80) return b.put(v, 8);
-    const w: u64 = v;
-    const bytes: u6 = if (v < 0x800) 2 else if (v < 0x1_0000) 3 else if (v < 0x20_0000) 4 else if (v < 0x400_0000) 5 else 6;
-    const lead: u64 = (@as(u64, 0xff00) >> bytes) & 0xff; // `bytes` leading ones, then a zero
-    try b.put(lead | (w >> (6 * (bytes - 1))), 8);
-    var left = bytes - 1;
-    while (left > 0) {
-        left -= 1;
-        try b.put(0x80 | ((w >> (6 * left)) & 0x3f), 8);
-    }
-}
-
-/// CRC-8 with polynomial 0x07 and a zero start: FLAC's frame header check.
-pub fn crc8(bytes: []const u8) u8 {
-    var c: u8 = 0;
-    for (bytes) |byte| {
-        c ^= byte;
-        for (0..8) |_| c = if (c & 0x80 != 0) (c << 1) ^ 0x07 else c << 1;
-    }
-    return c;
-}
-
-/// CRC-16 with polynomial 0x8005, most significant bit first and a zero start: FLAC's frame check.
-pub fn crc16(bytes: []const u8) u16 {
-    var c: u16 = 0;
-    for (bytes) |byte| {
-        c ^= @as(u16, byte) << 8;
-        for (0..8) |_| c = if (c & 0x8000 != 0) (c << 1) ^ 0x8005 else c << 1;
-    }
-    return c;
 }
 
 /// Constant 128 kbit/s mono MPEG audio without a LAME tag frame, so equal samples give equal bytes.
@@ -564,37 +403,11 @@ test "resampling 44.1 kHz to 48 kHz keeps a 1 kHz tone's level and length" {
     try std.testing.expectEqualSlices(i16, &x, same);
 }
 
-test "FLAC's two checks on the standard check string" {
-    try std.testing.expectEqual(@as(u8, 0xf4), crc8("123456789")); // CRC-8/SMBUS
-    try std.testing.expectEqual(@as(u16, 0xfee8), crc16("123456789")); // CRC-16/UMTS
-}
-
-test "a silent FLAC block: the stream header, one frame of order-0 zeros, and its checks" {
-    const a = std.testing.allocator;
-    const x: [16]i16 = @splat(0);
-    const out = try flac(a, &x, 44100);
-    defer a.free(out);
-    try std.testing.expectEqualSlices(u8, "fLaC", out[0..4]);
-    try std.testing.expectEqualSlices(u8, &.{ 0x80, 0, 0, 34, 0x10, 0x00, 0x10, 0x00 }, out[4..12]);
-    // 44,100 Hz in 20 bits, one channel, 16 bits, 16 samples in 36 bits
-    try std.testing.expectEqualSlices(u8, &.{ 0x0a, 0xc4, 0x40, 0xf0, 0, 0, 0, 16 }, out[18..26]);
-    const f = out[42..];
-    // sync, a 16-bit block size, 44.1 kHz, mono 16-bit, frame 0, size - 1, the header's check
-    try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xf8, 0x79, 0x08, 0x00, 0x00, 0x0f }, f[0..7]);
-    try std.testing.expectEqual(crc8(f[0..7]), f[7]);
-    // a fixed predictor of order 0, Rice parameter 0: sixteen residuals of zero are sixteen one bits
-    try std.testing.expectEqualSlices(u8, &.{ 0x10, 0x00, 0x3f, 0xff, 0xc0 }, f[8..13]);
-    try std.testing.expectEqual(@as(usize, 15), f.len);
-    try std.testing.expectEqual(crc16(f[0..13]), std.mem.readInt(u16, f[13..15], .big));
-}
-
-test "a frame number past 127 is coded in two bytes" {
-    const a = std.testing.allocator;
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(a);
-    var b: Bits = .{ .out = &out, .a = a };
-    try utf8(&b, 0x7f);
-    try utf8(&b, 0x80);
-    try utf8(&b, 0x7ff);
-    try std.testing.expectEqualSlices(u8, &.{ 0x7f, 0xc2, 0x80, 0xdf, 0xbf }, out.items);
+test "without the libraries each lossy codec is unavailable and names the library to install" {
+    pretendMissing();
+    for ([_]Codec{ .mp3, .opus, .aac }, [_][]const u8{ "libmp3lame", "libopus", "libfdk-aac" }) |codec, lib| {
+        try std.testing.expect(!available(codec, std.testing.allocator));
+        try std.testing.expect(std.mem.indexOf(u8, missing(codec), lib) != null);
+        try std.testing.expectError(error.NoLibrary, encode(std.testing.allocator, codec, &.{ 1, 2, 3 }, 44100));
+    }
 }

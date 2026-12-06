@@ -1470,10 +1470,13 @@ and no later picture is submitted.
 `POST /v1/audio/speech` answers in `response_format` `wav` (the default: 16-bit mono at the model's rate), `pcm` (the
 same samples, little-endian, no header), `wav24` (24-bit), `wav32f` (IEEE float WAV carrying the model's samples bit for
 bit at its own rate, unclipped) or `flac` (16-bit FLAC that decodes to the `wav` reply's samples). `mp3`, `opus` and
-`aac` are refused by name. `sample_rate` resamples the take to 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000,
-88200, 96000, 176400 or 192000 Hz with the band-limited resampler the reference voices use. `channels: 2` writes each
-sample on both channels. Without these fields, or with them at the model's rate and 1, `wav` and `pcm` replies are the
-same bytes as before. A stream (`stream: true`) stays 16-bit mono PCM at the model's rate and refuses other values.
+`aac` are lossy and only sent when a request names them, through LAME, libopus or FDK AAC loaded on first use; where the
+library is missing they are refused with the line to act on ([speech-formats.md](speech-formats.md)). `sample_rate`
+resamples the take to 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400 or 192000 Hz with the
+band-limited resampler the reference voices use. `channels: 2` writes each sample on both channels; `mp3`, `opus` and
+`aac` take neither and stay mono at the model's rate. A `pcm` reply names its rate in `X-Audio-Sample-Rate`. Without
+these fields, or with them at the model's rate and 1, `wav` and `pcm` replies are the same bytes as before. A stream
+(`stream: true`) stays 16-bit mono PCM at the model's rate and refuses other values.
 
 ## Embeddings
 

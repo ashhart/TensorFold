@@ -106,17 +106,15 @@ fn checkFields(cx: *Cx, body: Value, takes: Takes) errors.Refused!void {
     }
 }
 
-/// ``response_format.strip().lower()``: WAV at 16 or 24 bits or float, raw 16-bit PCM, or FLAC.
+/// ``response_format.strip().lower()``: WAV (16, 24-bit or float), raw PCM, FLAC, or MP3, Opus, AAC if a library loads.
 fn responseFormat(cx: *Cx, value: []const u8) errors.Refused!Format {
     const name = reply_text.pyStrip(value);
-    for (std.enums.values(Format)) |f| if (std.ascii.eqlIgnoreCase(name, @tagName(f))) return f;
-    for ([_][]const u8{ "mp3", "opus", "aac" }) |codec| if (std.ascii.eqlIgnoreCase(name, codec))
-        return cx.fail(.request, "response_format {s} is not supported: use flac, pcm, wav, wav24 or wav32f", .{codec});
-    return cx.refuse("response_format must be one of: flac, pcm, wav, wav24, wav32f");
+    for (std.enums.values(Format)) |f| if (std.ascii.eqlIgnoreCase(name, @tagName(f))) return if (audio_out.unavailable(f, cx.a)) |why| cx.refuse(why) else f;
+    return cx.refuse("response_format must be one of: aac, flac, mp3, opus, pcm, wav, wav24, wav32f");
 }
 
-/// ``sample_rate`` (one of audio_out.rates) and ``channels`` (1 or 2); a stream takes only the model's rate, mono.
-fn output(cx: *Cx, raw: Value, sp: api.SpeechInfo, stream: bool) errors.Refused!struct { u32, u8 } {
+/// ``sample_rate`` (one of audio_out.rates) and ``channels`` (1 or 2); a stream or lossy reply: the model's rate, mono.
+pub fn output(cx: *Cx, raw: Value, sp: api.SpeechInfo, stream: bool, format: Format) errors.Refused!struct { u32, u8 } {
     var rate = sp.sample_rate;
     if (raw.get("sample_rate")) |value| if (value != .null) {
         const asked = value.int64() orelse 0;
@@ -130,7 +128,7 @@ fn output(cx: *Cx, raw: Value, sp: api.SpeechInfo, stream: bool) errors.Refused!
         if (asked != 1 and asked != 2) return cx.refuse("channels must be 1 or 2");
         channels = @intCast(asked);
     };
-    if (stream and (rate != sp.sample_rate or channels != 1)) return cx.refuse("stream=true requires the model's sample_rate and channels 1");
+    if ((stream or format.lossy() != null) and (rate != sp.sample_rate or channels != 1)) return cx.refuse(if (stream) "stream=true requires the model's sample_rate and channels 1" else "response_format mp3, opus and aac take the model's sample_rate and channels 1");
     return .{ rate, channels };
 }
 
@@ -163,11 +161,11 @@ fn prepare(srv: *Server, cx: *Cx, sp: api.SpeechInfo, raw: Value) errors.Refused
     const clip = raw.field(zonos_clip);
     if (srv.zonos) |state| {
         const made = try zonos.plan(state, cx, srv.text, sp, input, voice, codes, clip);
-        const rate, const channels = try output(cx, raw, sp, stream);
+        const rate, const channels = try output(cx, raw, sp, stream, format);
         return .{ .input = input, .prompt = made.prompt, .frames = made.frames, .reference_audio = made.reference_audio, .sampling = sampling, .format = format, .stream = stream, .rate = rate, .channels = channels, .speed = speed };
     }
     const refs = try voiceRefs(srv, cx, raw);
-    const rate, const channels = try output(cx, raw, sp, stream);
+    const rate, const channels = try output(cx, raw, sp, stream, format);
     if (try @import("drama_voice.zig").requestPrompt(cx, srv.text, sp, input, refs)) |made| return .{ .input = input, .prompt = made.prompt, .frames = made.frames, .refs = refs, .reference_rows = made.reference_rows, .sampling = sampling, .format = format, .stream = stream, .rate = rate, .channels = channels, .speed = speed };
     const prompt = try promptOf(srv, cx, sp, input);
     return .{ .input = input, .prompt = prompt, .sampling = sampling, .format = format, .stream = stream, .rate = rate, .channels = channels, .speed = speed };
@@ -424,11 +422,12 @@ fn reply(srv: *Server, c: *Conn, cx: *Cx, id: []const u8, sp: api.SpeechInfo, pl
             error.NonFinite => "the synthesized audio has non-finite samples",
             error.TooLarge => "the synthesized audio is too long for one reply",
             error.OutOfMemory => "out of memory",
+            error.EncodeFailed => "the audio could not be encoded in the requested format",
         });
     const data = if (!in_place) encoded else quantizeInPlace(pcm) catch return fail(c, cx, id, metadata, .server, "the synthesized audio has non-finite samples");
     if (data.len > std.math.maxInt(u32) - 36) return fail(c, cx, id, metadata, .server, "the synthesized audio is too long for one reply");
     const header = if (in_place and plan.format == .wav) wavHeader(sp.sample_rate, @intCast(data.len)) else null;
-    sendAudio(c, plan.format, header, data, take.reason, if (srv.config.silence_mid) @intFromBool(take.silence_mid) else null, metadata) catch {
+    sendAudio(c, plan.format, plan.rate, header, data, take.reason, if (srv.config.silence_mid) @intFromBool(take.silence_mid) else null, metadata) catch {
         c.close = true; // a head already started or a client gone: nothing more can be sent on this connection
         return;
     };
@@ -466,12 +465,13 @@ fn send(c: *Conn, cx: *Cx, id: []const u8, metadata: Metadata) void {
 }
 
 /// The head, then the WAV header and the samples where they lie: the audio is never copied to prepend a header.
-fn sendAudio(c: *Conn, format: Format, header: ?[wav_header_len]u8, data: []const u8, reason: api.Reason, silence_mid: ?u8, metadata: Metadata) error{ Closed, OutOfMemory }!void {
+fn sendAudio(c: *Conn, format: Format, rate: u32, header: ?[wav_header_len]u8, data: []const u8, reason: api.Reason, silence_mid: ?u8, metadata: Metadata) error{ Closed, OutOfMemory }!void {
     const header_len: usize = if (header != null) wav_header_len else 0;
     try c.startResponse(200, null);
     try c.addHeader("Content-Type", format.contentType());
     var len: [24]u8 = undefined;
     try c.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{header_len + data.len}) catch unreachable);
+    if (format == .pcm) try c.addHeader("X-Audio-Sample-Rate", std.fmt.bufPrint(&len, "{d}", .{rate}) catch unreachable);
     try c.addHeader("X-Finish-Reason", @tagName(reason));
     if (silence_mid) |trips| {
         var count: [3]u8 = undefined;
@@ -562,10 +562,10 @@ test "response_format names a WAV depth, PCM or FLAC, stripped and case-folded a
     try std.testing.expectEqual(Format.flac, try responseFormat(&cx, "FLAC "));
     for ([_][]const u8{ "", "wave", "pcm16", "wav_24", "f32" }) |bad| {
         try std.testing.expectError(error.Refused, responseFormat(&cx, bad));
-        try std.testing.expectEqualStrings("response_format must be one of: flac, pcm, wav, wav24, wav32f", cx.message);
+        try std.testing.expectEqualStrings("response_format must be one of: aac, flac, mp3, opus, pcm, wav, wav24, wav32f", cx.message);
     }
-    try std.testing.expectError(error.Refused, responseFormat(&cx, " Opus"));
-    try std.testing.expectEqualStrings("response_format opus is not supported: use flac, pcm, wav, wav24 or wav32f", cx.message);
+    try std.testing.expectError(error.Refused, responseFormat(&cx, " Ogg"));
+    try std.testing.expectEqualStrings("response_format must be one of: aac, flac, mp3, opus, pcm, wav, wav24, wav32f", cx.message);
 }
 
 test "allowed controls filters before speech input validation" {

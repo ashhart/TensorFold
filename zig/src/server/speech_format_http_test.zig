@@ -7,7 +7,7 @@ const audio = @import("core").audio;
 const wire = @import("speech_stream_test.zig");
 const gpa = std.testing.allocator;
 
-const Reply = struct { status: [12]u8, content_type: []u8, body: []u8 };
+const Reply = struct { status: [12]u8, content_type: []u8, rate: []u8, body: []u8 };
 
 fn tone() ![]f32 {
     const out = try gpa.alloc(f32, 2 * wire.frame + 100);
@@ -30,15 +30,18 @@ fn ask(take: []const f32, body: []const u8) !Reply {
     const status = head[0..12].*;
     const content_type = try gpa.dupe(u8, try header(head, "Content-Type: "));
     errdefer gpa.free(content_type);
+    const rate = try gpa.dupe(u8, header(head, "X-Audio-Sample-Rate: ") catch "");
+    errdefer gpa.free(rate);
     const len = try std.fmt.parseInt(usize, try header(head, "Content-Length: "), 10);
     const start = head.len;
     while (s.got.items.len < start + len) if (!try s.more(2000)) return error.Truncated;
     s.join(&script);
-    return .{ .status = status, .content_type = content_type, .body = try gpa.dupe(u8, s.got.items[start..][0..len]) };
+    return .{ .status = status, .content_type = content_type, .rate = rate, .body = try gpa.dupe(u8, s.got.items[start..][0..len]) };
 }
 
 fn free(r: Reply) void {
     gpa.free(r.content_type);
+    gpa.free(r.rate);
     gpa.free(r.body);
 }
 
@@ -65,6 +68,7 @@ test "speech formats: wav and pcm stay today's bytes, with or without the new fi
         try std.testing.expectEqualStrings("HTTP/1.1 200", &r.status);
         const pcm = std.mem.indexOf(u8, body, "pcm") != null;
         try std.testing.expectEqualStrings(if (pcm) "audio/pcm" else "audio/wav", r.content_type);
+        try std.testing.expectEqualStrings(if (pcm) "44100" else "", r.rate); // raw PCM names its rate
         if (!pcm) try std.testing.expectEqualSlices(u8, &head, r.body[0..44]);
         try std.testing.expectEqualSlices(u8, data, r.body[if (pcm) 0 else 44..]);
     }
@@ -103,7 +107,7 @@ test "speech formats: other codecs, rates, channel counts and streamed options a
     const take = try tone();
     defer gpa.free(take);
     for ([_][2][]const u8{
-        .{ "{\"model\":\"m\",\"input\":\"hi\",\"response_format\":\"mp3\"}", "response_format mp3 is not supported: use flac, pcm, wav, wav24 or wav32f" },
+        .{ "{\"model\":\"m\",\"input\":\"hi\",\"response_format\":\"ogg\"}", "response_format must be one of: aac, flac, mp3, opus, pcm, wav, wav24, wav32f" },
         .{ "{\"model\":\"m\",\"input\":\"hi\",\"sample_rate\":44101}", "sample_rate must be one of: 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000" },
         .{ "{\"model\":\"m\",\"input\":\"hi\",\"sample_rate\":\"48000\"}", "sample_rate must be one of: " },
         .{ "{\"model\":\"m\",\"input\":\"hi\",\"channels\":3}", "channels must be 1 or 2" },
@@ -117,4 +121,30 @@ test "speech formats: other codecs, rates, channel counts and streamed options a
         try std.testing.expectEqualStrings("HTTP/1.1 400", &r.status);
         try std.testing.expect(std.mem.indexOf(u8, r.body, case[1]) != null);
     }
+}
+
+test "speech formats: mp3, opus and aac name their missing library and take only the model's rate, mono" {
+    @import("speech_encode.zig").pretendMissing();
+    const take = try tone();
+    defer gpa.free(take);
+    for ([_][2][]const u8{ .{ "mp3", "libmp3lame" }, .{ "opus", "libopus" }, .{ " AAC", "libfdk-aac" } }) |case| {
+        const body = try std.fmt.allocPrint(gpa, "{{\"model\":\"m\",\"input\":\"hi\",\"response_format\":\"{s}\"}}", .{case[0]});
+        defer gpa.free(body);
+        const r = try ask(take, body);
+        defer free(r);
+        try std.testing.expectEqualStrings("HTTP/1.1 400", &r.status);
+        try std.testing.expect(std.mem.indexOf(u8, r.body, case[1]) != null);
+    }
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var cx: @import("errors.zig").Cx = .{ .a = arena.allocator() };
+    const sp: @import("engine_api").SpeechInfo = .{ .sample_rate = 44100, .frame_length = 1, .max_frames = 1, .max_prompt_tokens = 1 };
+    for ([_][]const u8{ "{\"sample_rate\":24000}", "{\"channels\":2}" }) |text| {
+        const raw = (try @import("json").parse(cx.a, text)).ok;
+        try std.testing.expectError(error.Refused, speech.output(&cx, raw, sp, false, .opus));
+        try std.testing.expectEqualStrings("response_format mp3, opus and aac take the model's sample_rate and channels 1", cx.message);
+        _ = try speech.output(&cx, raw, sp, false, .flac); // the lossless formats keep both options
+    }
+    const kept = try speech.output(&cx, (try @import("json").parse(cx.a, "{}")).ok, sp, false, .mp3);
+    try std.testing.expect(kept[0] == 44100 and kept[1] == 1);
 }
