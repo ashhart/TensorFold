@@ -5,7 +5,6 @@ test {
     _ = @import("qwen3_asr_cuda_records.zig");
 }
 const limits = @import("limits.zig");
-const pending_132 = @import("pending_132.zig");
 const none = registry.none;
 const cuda_pending = registry.cuda_pending;
 const dsv41_pending = registry.dsv41_pending;
@@ -60,8 +59,9 @@ test "Dory resources qualify all five measured SMs and preserve pending later co
     for (@import("dory_cuda_records.zig").cuda) |r| {
         try std.testing.expectEqual(@as(usize, 0), try checkCuda(std.testing.allocator, &.{r}, true));
         try std.testing.expectEqual(r.usage, registry.usageFor(r, .{ .major = 13, .minor = 0 }));
-        for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 14, .minor = 0 } }) |version|
-            try std.testing.expectEqual(pending_132.lookup(r.launch.name, version) orelse none, registry.usageFor(r, version));
+        try std.testing.expectEqual(none, registry.usageFor(r, .{ .major = 13, .minor = 2 }));
+        if (!std.mem.startsWith(u8, r.launch.symbol, "tf_dense_rows_scaled_"))
+            try std.testing.expectEqual(none, registry.usageFor(r, .{ .major = 14, .minor = 0 }));
     }
 }
 
@@ -81,4 +81,90 @@ test {
     _ = @import("flashnext_heads_records.zig"); // its own test: the TP=2 DeltaNet twins' records
     _ = @import("moetile_records.zig"); // its own test: the shared down's slot-output entries
     _ = @import("qmmf_prompt_records.zig"); // its own test: the 128-row BF16 prompt entries
+}
+
+fn cudaRecord(symbol: []const u8) !registry.CudaRecord {
+    for (cuda_pending ++ @import("dory_cuda_records.zig").cuda ++ cuda) |r|
+        if (std.mem.eql(u8, symbol, r.launch.symbol)) return r;
+    return error.MissingCudaRecord;
+}
+
+fn expectUsage(r: registry.CudaRecord, version: limits.Nvcc, regs: [5]u32, local: [5]u32, static: u32, bound: u32) !void {
+    var expected: [5]limits.Usage = undefined;
+    for (&expected, regs, local) |*u, reg, bytes| u.* = .{ .regs = reg, .static = static, .bound = bound, .local = bytes };
+    try std.testing.expectEqualDeep(expected, registry.usageFor(r, version));
+}
+
+fn expectDensePending(version: ?limits.Nvcc) !void {
+    inline for (.{ "c4_1", "c4_4", "c4_16", "c2_32" }) |suffix| {
+        inline for (.{ "", "scaled_" }) |scaled| {
+            inline for (.{ "tf_dense_rows_", "tf_ctl_dense_rows_" }) |stem| {
+                const r = try cudaRecord(stem ++ scaled ++ suffix);
+                try std.testing.expectEqualDeep(none, registry.usageFor(r, version));
+            }
+        }
+    }
+}
+
+test "dense rows release records await nvcc 13.0 measurements" {
+    try expectDensePending(.{ .major = 13, .minor = 0 });
+    try expectDensePending(null);
+}
+
+test "dense rows later records remain pending below nvcc 13.5" {
+    for ([_]u32{ 2, 3, 4 }) |minor| try expectDensePending(.{ .major = 13, .minor = minor });
+}
+
+test "dense rows nvcc 13.5 measurements remain the newest at or below 14.0" {
+    inline for (.{
+        .{ "c4_1", [5]u32{ 63, 64, 64, 64, 64 }, [5]u32{ 0, 0, 0, 0, 0 } },
+        .{ "c4_4", [5]u32{ 80, 80, 80, 80, 80 }, [5]u32{ 0, 0, 0, 0, 0 } },
+        .{ "c4_16", [5]u32{ 128, 128, 128, 128, 128 }, [5]u32{ 0, 0, 0, 32, 32 } },
+        .{ "c2_32", [5]u32{ 128, 128, 128, 128, 128 }, [5]u32{ 8, 8, 8, 48, 48 } },
+    }) |row| {
+        inline for (.{ "", "scaled_" }) |scaled| {
+            inline for (.{ "tf_dense_rows_", "tf_ctl_dense_rows_" }) |stem| {
+                const r = try cudaRecord(stem ++ scaled ++ row[0]);
+                for ([_]limits.Nvcc{ .{ .major = 13, .minor = 5 }, .{ .major = 14, .minor = 0 } }) |version|
+                    try expectUsage(r, version, row[1], row[2], 0, 256);
+            }
+        }
+    }
+}
+
+test "dense rows inherited scaled records retain their compiler-specific values" {
+    inline for (.{
+        .{ "1", [5]u32{ 30, 40, 40, 38, 38 }, [5]u32{ 30, 40, 40, 38, 38 }, [5]u32{ 30, 40, 40, 38, 38 } },
+        .{ "4", [5]u32{ 38, 38, 38, 45, 45 }, [5]u32{ 38, 38, 38, 40, 40 }, [5]u32{ 38, 38, 38, 40, 40 } },
+        .{ "16", [5]u32{ 79, 79, 79, 98, 98 }, [5]u32{ 79, 79, 79, 98, 98 }, [5]u32{ 79, 79, 79, 96, 96 } },
+        .{ "32", [5]u32{ 127, 127, 127, 180, 180 }, [5]u32{ 127, 127, 127, 180, 180 }, [5]u32{ 127, 127, 127, 180, 180 } },
+    }) |row| {
+        const r = try cudaRecord("tf_dense_rows_scaled_" ++ row[0]);
+        try expectUsage(r, .{ .major = 13, .minor = 0 }, row[1], @splat(0), 0, 256);
+        for ([_]u32{ 2, 4 }) |minor|
+            try std.testing.expectEqualDeep(none, registry.usageFor(r, .{ .major = 13, .minor = minor }));
+        try expectUsage(r, .{ .major = 13, .minor = 3 }, row[2], @splat(0), 0, 256);
+        for ([_]limits.Nvcc{ .{ .major = 13, .minor = 5 }, .{ .major = 14, .minor = 0 } }) |version|
+            try expectUsage(r, version, row[3], @splat(0), 0, 256);
+    }
+}
+
+test "MHC nvcc 13.4 selection is unchanged by the dense rows compiler floor" {
+    inline for (.{
+        .{ "qwen35_mhc_enter", [5]u32{ 18, 18, 18, 17, 17 }, 0, 0 },
+        .{ "qwen35_mhc_route", [5]u32{ 40, 40, 40, 39, 39 }, 1068, 0 },
+        .{ "qwen35_mhc_merge", [5]u32{ 28, 29, 29, 28, 28 }, 0, 0 },
+        .{ "qwen35_mhc_leave", [5]u32{ 22, 24, 24, 18, 18 }, 0, 0 },
+        .{ "tf_q35_tap", [5]u32{ 28, 26, 26, 26, 26 }, 0, 256 },
+    }) |row| {
+        const r = try cudaRecord(row[0]);
+        for ([_]limits.Nvcc{ .{ .major = 13, .minor = 4 }, .{ .major = 13, .minor = 5 }, .{ .major = 14, .minor = 0 } }) |version|
+            try expectUsage(r, version, row[1], @splat(0), row[2], row[3]);
+    }
+}
+
+test "dense rows compiler set starts at nvcc 13.5" {
+    try std.testing.expectEqual(limits.Nvcc{ .major = 13, .minor = 4 }, registry.setFor(.{ .major = 13, .minor = 4 }));
+    try std.testing.expectEqual(limits.Nvcc{ .major = 13, .minor = 5 }, registry.setFor(.{ .major = 13, .minor = 5 }));
+    try std.testing.expectEqual(limits.Nvcc{ .major = 13, .minor = 5 }, registry.setFor(.{ .major = 14, .minor = 0 }));
 }

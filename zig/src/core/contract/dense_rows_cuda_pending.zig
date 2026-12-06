@@ -1,14 +1,12 @@
-//! Dense-row receipts from nvcc 13.5.37; cuda_135 selects the same usage for 13.4 and newer.
+//! Dense rows await release nvcc 13.0 measurements; cuda_135 holds nvcc 13.5.37 usage for the five release SMs.
 const std = @import("std");
 const registry = @import("registry.zig");
 const limits = @import("limits.zig");
 
-fn record(comptime symbol: []const u8, comptime image: []const u8, comptime regs: [5]u32, comptime local: [5]u32) registry.CudaRecord {
-    var usage: @TypeOf(registry.none) = undefined;
-    for (&usage, regs, local) |*u, r, l| u.* = .{ .regs = r, .static = 0, .bound = 256, .local = l };
+fn record(comptime symbol: []const u8, comptime image: []const u8) registry.CudaRecord {
     return .{
         .launch = .{ .name = "dense rows " ++ symbol, .symbol = symbol, .image = image, .threads = 256 },
-        .usage = usage,
+        .usage = registry.none,
         .later_pending = true,
     };
 }
@@ -16,26 +14,17 @@ fn record(comptime symbol: []const u8, comptime image: []const u8, comptime regs
 pub const records = blk: {
     var out: [16]registry.CudaRecord = undefined;
     var at = 0;
-    const table = .{
-        .{ 4, 1, [5]u32{ 63, 64, 64, 64, 64 }, [5]u32{ 0, 0, 0, 0, 0 } },
-        .{ 4, 4, [5]u32{ 80, 80, 80, 80, 80 }, [5]u32{ 0, 0, 0, 0, 0 } },
-        .{ 4, 16, [5]u32{ 128, 128, 128, 128, 128 }, [5]u32{ 0, 0, 0, 32, 32 } },
-        .{ 2, 32, [5]u32{ 128, 128, 128, 128, 128 }, [5]u32{ 8, 8, 8, 48, 48 } },
-    };
-    for (table) |row| {
-        const cols, const rt, const regs, const local = row;
-        for (.{ false, true }) |scaled| {
-            const middle = if (scaled) "scaled_c" else "c";
-            const suffix = std.fmt.comptimePrint("{d}_{d}", .{ cols, rt });
-            out[at] = record("tf_dense_rows_" ++ middle ++ suffix, "dense_rows", regs, local);
+    for (.{ "c4_1", "c4_4", "c4_16", "c2_32" }) |suffix| {
+        for (.{ "", "scaled_" }) |scaled| {
+            out[at] = record("tf_dense_rows_" ++ scaled ++ suffix, "dense_rows");
             at += 1;
-            out[at] = record("tf_ctl_dense_rows_" ++ middle ++ suffix, "contract_controls", regs, local);
+            out[at] = record("tf_ctl_dense_rows_" ++ scaled ++ suffix, "contract_controls");
             at += 1;
         }
     }
     break :blk out;
 };
-/// The same receipts as measured usage for the 13.4-or-newer record set (built by nvcc 13.5.37 on sm_80/86/89/120/121).
+/// Measured by nvcc 13.5.37 on sm_80/86/89/120/121; selected from 13.5 as the newest measured set at or below nvcc.
 pub const cuda_135 = blk: {
     var out: [20]registry.Override = undefined;
     var at = 0;
