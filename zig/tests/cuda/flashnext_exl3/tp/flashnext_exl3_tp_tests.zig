@@ -27,7 +27,8 @@ const Ranks = struct {
     seq: u64 = 10,
 
     fn open(gpu: Gpu, rank: usize, port: u16) !Ranks {
-        const link = try wire.Link.open(gpu.io, "127.0.0.1", port, rank, 120_000);
+        const secret = try @import("sys").rank_auth.Secret.fromEnv();
+        const link = try wire.Link.open(gpu.io, "127.0.0.1", port, rank, 120_000, &secret);
         errdefer link.close();
         // rank 0 does float64 work between collectives: a generous deadline (the waits are bounded by the stream)
         return .{ .rank = rank, .link = link, .collective = try Collective.init(link, rank, 3_600_000) };
