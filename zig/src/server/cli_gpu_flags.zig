@@ -16,6 +16,17 @@ const gib = cli.gib;
 pub fn cudaFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Usage) error{ Usage, OutOfMemory }!bool {
     if (std.mem.eql(u8, name, "--precision")) {
         out.precision = std.meta.stringToEnum(api.Precision, v) orelse return fail(u, a, "argument --precision: checkpoint or full: '{s}'", .{v});
+    } else if (std.mem.eql(u8, name, "--loop-adapter")) {
+        out.loop_adapter = v;
+    } else if (std.mem.eql(u8, name, "--loop-passes")) {
+        out.loop_passes = std.math.cast(u32, try int(u, a, name, v)) orelse return fail(u, a, "argument --loop-passes: a count from 1: '{s}'", .{v});
+        if (out.loop_passes.? < 1 or out.loop_passes.? > 8) return fail(u, a, "argument --loop-passes: a count from 1 to 8: '{s}'", .{v});
+    } else if (std.mem.eql(u8, name, "--loop-cd-ref")) {
+        out.loop_cd_ref_first = if (std.mem.eql(u8, v, "first")) true else if (std.mem.eql(u8, v, "prev")) false else return fail(u, a, "argument --loop-cd-ref: prev or first: '{s}'", .{v});
+    } else if (std.mem.eql(u8, name, "--loop-cd-omega")) {
+        const w = try float(u, a, name, v);
+        if (!std.math.isFinite(w)) return fail(u, a, "argument --loop-cd-omega: a finite weight (0: off): '{s}'", .{v});
+        out.loop_cd_omega = @floatCast(w);
     } else if (std.mem.eql(u8, name, "--device")) {
         out.device = std.math.cast(u32, try int(u, a, name, v)) orelse return fail(u, a, "argument --device: a GPU ordinal from 0: '{s}'", .{v});
     } else if (std.mem.eql(u8, name, "--rope-yarn")) out.rope_yarn = try float(u, a, name, v) else if (std.mem.eql(u8, name, "--loops")) out.loops = std.math.cast(u32, try int(u, a, name, v)) orelse return fail(u, a, "argument --loops: a count from 1: '{s}'", .{v}) else if (std.mem.eql(u8, name, "--segments")) {

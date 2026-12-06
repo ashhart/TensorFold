@@ -4,6 +4,18 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: `--loop-adapter` at two passes or more adds the out projections' LoRAs after their K slices are summed, so a prompt cut into a 63-row and a 1-row pass gives the bits of one 64-row pass (the 16-row lane tile left eight slices under 64 rows and the prompt tile one folded slice from 64, and the LoRA went into the first slice of either) (#6324).
+
+- Flash Next on CUDA: `--loop-adapter` at two passes or more runs verify, shared-window and rollback CUDA graphs and keeps pending DeltaNet rows per extra slot (`TF_FLASHNEXT_LOOP_GRAPHS=0` and `TF_FLASHNEXT_LOOP_LATE=0` turn them off) (#6324).
+
+- Flash Next on CUDA: `--loop-adapter` keeps prompt-cache states with each extra pass's DeltaNet and attention slots; at two passes or more `--learn-conversations` is still refused (no disk image for them) (#6324).
+
+- Flash Next on CUDA: `--loop-adapter` at two passes or more keeps MTP drafts; each extra pass's DeltaNet slots roll back a rejected draft beside the model's own (#6324).
+
+- Flash Next on CUDA: `--loop-adapter FILE --loop-passes T` serves a Looped Qwen3.8-Flash-Next overlay, the core layers repeated T times with each extra pass on its own states; `--loop-passes 1` leaves the stock model untouched (#6324).
+
+- Flash Next on CUDA: `presence_penalty` and `frequency_penalty` are served on the lanes, counted over the reply's tokens (including MTP drafts, so a rejected draft needs no undo); `TF_FLASHNEXT_PENALTIES=0` refuses them as before (#6324).
+
 - mlx_tf: Ergo refuses a head count that isn't a multiple of its KV heads, or a hidden size that isn't a multiple of 128, by the field's name.
 
 - Adds a batched multi-row top-k merge CUDA kernel (tf_topk_merge_rows) exposed as cuda.sample.Draws.topkIds for per-row top-k id/logit output (#6283).
