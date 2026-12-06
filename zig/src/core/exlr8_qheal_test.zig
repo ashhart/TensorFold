@@ -88,3 +88,72 @@ fn owned() !void {
     try std.testing.expectError(error.AmbiguousExlr8Manifest, mf.File.open(a, io, root, "k4"));
     try std.testing.expectError(error.BadExlr8ProfileName, mf.File.open(a, io, root, "../k4"));
 }
+test "EXLR8 qheal: a healed suh that breaks a shared rotation packs in the own-rotation form, exactly" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const codec = @import("exlr8_codec.zig");
+    const pack = @import("exlr8_pack.zig");
+    // trellis K2, side out, 128 channels a unit, rotation 1 (a shared input rotation)
+    const rec = try f.record(gpa, .{ 1, 128, 128, 2, 1, 128, 1, 0 });
+    const tiles = try gpa.alloc(u8, 4096);
+    for (tiles, 0..) |*v, i| v.* = @truncate(i *% 2654435761 >> 7);
+    const suh: [128]f16 = @splat(1);
+    var svh: [128]f16 = undefined;
+    for (&svh, 0..) |*v, i| v.* = @floatFromInt(@as(i32, @intCast(i % 7)) - 3);
+    var h = xxh.Hasher.init(0);
+    h.update(tiles);
+    h.update(std.mem.sliceAsBytes(&svh));
+    h.update(std.mem.sliceAsBytes(&suh));
+    const sum: [1]u64 = .{h.final()};
+    const base = try f.view(gpa, .{ .format = "exlr8-v2" }, &.{
+        .{ .name = "m.record", .dtype = "I64", .shape = &.{8}, .bytes = rec },
+        .{ .name = "m.trellis", .dtype = "U8", .shape = &.{ 1, 4096 }, .bytes = tiles },
+        .{ .name = "m.suh", .dtype = "F16", .shape = &.{128}, .bytes = std.mem.sliceAsBytes(&suh) },
+        .{ .name = "m.svh", .dtype = "F16", .shape = &.{128}, .bytes = std.mem.sliceAsBytes(&svh) },
+        .{ .name = "m.checksum", .dtype = "U64", .shape = &.{1}, .bytes = std.mem.sliceAsBytes(&sum) },
+    });
+    var healed_suh = suh;
+    healed_suh[0] = 2;
+    healed_suh[5] = -0.5;
+    const payload = try f.view(gpa, .{ .format = "exlr8-v4-manifest" }, &.{
+        .{ .name = "vocab.m.suh", .dtype = "F16", .shape = &.{128}, .bytes = std.mem.sliceAsBytes(&healed_suh) },
+    });
+    const m = try dense.Matrix.fromView(base, gpa, "m");
+    try std.testing.expect(try m.verify());
+    const healed = try (try mf.Overlay.init(payload)).matrix(base, "vocab", m);
+    const book = try gpa.create(codec.Codebook);
+    book.init();
+    // Control first: the unhealed, block-constant matrix keeps the shared form.
+    for ([_]dense.Matrix{ m, healed }, [_]bool{ true, false }) |matrix, shared| {
+        var p = pack.Pack.init(a);
+        defer p.deinit();
+        const t = (try p.linear(matrix, .{ 0, 128 }, .{ 0, 128 })).trellis;
+        try std.testing.expectEqual(shared, t.sign != @import("exlr8_job.zig").none);
+        try std.testing.expectEqual(!shared, t.scale != @import("exlr8_job.zig").none);
+        // The input vector the pack hands the kernels: signs times block magnitudes, or suh itself.
+        var packed_suh: [128]f32 = undefined;
+        const job = p.jobs.items[t.jobs.lo];
+        for (&packed_suh, 0..) |*v, c| v.* = if (shared)
+            @as(f32, @floatFromInt(p.signs.items[t.sign + c])) * @as(f32, p.halves.items[job.in_scale + c / 128])
+        else
+            p.halves.items[t.scale + c];
+        var want_suh: [128]f32 = undefined;
+        matrix.suh(&want_suh);
+        var sv: [128]f32 = undefined;
+        for (&sv, p.halves.items[job.out_scale..][0..128]) |*v, x| v.* = x;
+        var want_sv: [128]f32 = undefined;
+        matrix.svh(&want_sv);
+        const codes = try gpa.alloc(u8, 128 * 128);
+        try matrix.trellisCodes(book, codes);
+        var packed_matrix = matrix;
+        packed_matrix.data[0].bytes = p.bytes.items[p.bases.items[job.base]..][0..4096];
+        const packed_codes = try gpa.alloc(u8, 128 * 128);
+        try packed_matrix.trellisCodes(book, packed_codes);
+        const want = try gpa.alloc(f32, 128 * 128);
+        const got = try gpa.alloc(f32, 128 * 128);
+        try codec.reconstructF32(codes, 128, 128, &want_suh, &want_sv, want);
+        try codec.reconstructF32(packed_codes, 128, 128, &packed_suh, &sv, got);
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(got));
+    }
+}

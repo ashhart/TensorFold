@@ -156,18 +156,14 @@ pub const Pack = struct {
         const tag = (try codec.Trellis.init(r.halfWidth(), m.book)).gpuTag();
         const tb = 64 * codec.tileBytes(tag);
         const entry = m.data[0].dim(1);
-        const shared = r.rotation != 0;
+        const shared = r.rotation != 0 and blockConstant(m.data[1], i);
         const t: Trellis = .{ .jobs = .{ .lo = @intCast(p.jobs.items.len), .hi = 0 }, .sign = @intCast(p.signs.items.len), .scale = @intCast(p.halves.items.len), .in = @intCast(i[1] - i[0]), .out = @intCast(o[1] - o[0]) };
-        // the input side: a shared rotation's signs (|suh| is constant over each 128-block), else suh by channel
+        // the input side: a shared rotation's signs (|suh| constant a 128-block, which healed suh may break), else suh
         var block_at: u32 = 0;
         if (shared) {
             for (i[0]..i[1]) |c| try p.signs.append(p.gpa, if (f16At(m.data[1], c) < 0) -1 else 1);
             block_at = @intCast(p.halves.items.len);
-            for (0..(i[1] - i[0]) / 128) |b| {
-                const mag = @abs(f16At(m.data[1], i[0] + 128 * b));
-                for (0..128) |c| if (@abs(f16At(m.data[1], i[0] + 128 * b + c)) != mag) return error.SuhNotBlockConstant;
-                try p.halves.append(p.gpa, @floatCast(mag));
-            }
+            for (0..(i[1] - i[0]) / 128) |b| try p.halves.append(p.gpa, @floatCast(@abs(f16At(m.data[1], i[0] + 128 * b))));
         } else _ = try p.f16s(m.data[1], i[0], i[1] - i[0]);
         const svh = try p.f16s(m.data[2], o[0], o[1] - o[0]);
         const in_blocks = (i[1] - i[0]) / 128;
@@ -232,6 +228,15 @@ pub const Pack = struct {
         return p.put(bytes);
     }
 };
+
+/// Whether |suh| is one value over each 128-input block of i, as a shared rotation's block scales need.
+fn blockConstant(suh: anytype, i: [2]usize) bool {
+    for (0..(i[1] - i[0]) / 128) |b| {
+        const mag = @abs(f16At(suh, i[0] + 128 * b));
+        for (0..128) |c| if (@abs(f16At(suh, i[0] + 128 * b + c)) != mag) return false;
+    }
+    return true;
+}
 
 fn f16At(t: anytype, i: usize) f32 {
     return @as(f16, @bitCast(std.mem.readInt(u16, t.bytes[2 * i ..][0..2], .little)));
