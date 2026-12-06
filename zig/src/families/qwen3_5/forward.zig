@@ -6,6 +6,8 @@ const st = @import("state.zig");
 const wts = @import("weights.zig");
 const c = @import("config.zig");
 const explain = @import("explain.zig");
+const twin = @import("twin.zig");
+const simd = @import("core").row_projection.simd;
 const Buffer = mtl.Buffer;
 pub const Segment = struct { cache: *st.Cache, rows: usize };
 pub const Head = enum { last, all };
@@ -30,6 +32,9 @@ const Encoder = struct {
     fn projection(self: Encoder, linear: wts.Linear, x: Buffer, offset: usize, y: Buffer, y_offset: usize, rows: usize) void {
         const p = self.m.kernels.projection(linear.outputs, linear.inputs).?;
         explain.reportProjection(linear.outputs, linear.inputs, rows);
+        if (self.m.twins) |*t| if (t.call(linear.outputs, linear.inputs, rows)) |one| {
+            return simd.encode(self.e, one, twin.matrix(linear), x, offset, y, y_offset);
+        };
         self.e.setPipeline(p.pipeline);
         self.e.setBuffer(x, offset, 0);
         self.e.setValue([2]i32{ @intCast(rows), @intCast(linear.inputs) }, 1);
