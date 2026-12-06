@@ -69,7 +69,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 
     const files = b.addWriteFiles();
     // one inventory for generation, the prebuilt copy and the embedded module: a mismatch fails a host test
-    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt" };
+    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "flashnext35_gdnexact", "flashnext35_ctrlfast", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt" };
     if (prebuilt) |dir| {
         for (embedded) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
@@ -77,6 +77,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     } else {
         _ = files.addCopyFile(flashnextFp8(b, ocloc, device), "flashnext_fp8.bin");
         _ = files.addCopyFile(flashnextGdnExact35(b, ocloc, device), "flashnext35_gdnexact.bin");
+        _ = files.addCopyFile(flashnextCtrlFast35(b, ocloc, device), "flashnext35_ctrlfast.bin");
         const opts = "-cl-std=CL3.0 -cl-intel-256-GRF-per-thread";
         const glue = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
         glue.addFileArg(b.path("zig/kernels/xpu/qwen27/glue.cl"));
@@ -112,6 +113,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         \\pub const gate_controls align(8) = @embedFile("contract_gate_controls.bin").*;
         \\pub const flashnext_fp8 align(8) = @embedFile("flashnext_fp8.bin").*;
         \\pub const flashnext35_gdnexact align(8) = @embedFile("flashnext35_gdnexact.bin").*;
+        \\pub const flashnext35_ctrlfast align(8) = @embedFile("flashnext35_ctrlfast.bin").*;
         \\pub const inkling2 align(8) = @embedFile("inkling2_attention.bin").*;
         \\pub const inkling2_upstream align(8) = @embedFile("contract_inkling2_upstream.bin").*;
         \\pub const inkling2_controls align(8) = @embedFile("contract_inkling2_controls.bin").*;
@@ -168,6 +170,16 @@ pub fn flashnextGdnExact35(b: *std.Build, ocloc: []const u8, device: []const u8)
     run.addArgs(&.{ "-device", device, "-options", opts, "-output_no_suffix", "-output", "flashnext35_gdnexact", "-out_dir" });
     run.setCwd(b.path("."));
     return run.addOutputDirectoryArg("ocloc-flashnext35_gdnexact").path(b, "flashnext35_gdnexact.bin");
+}
+
+pub fn flashnextCtrlFast35(b: *std.Build, ocloc: []const u8, device: []const u8) std.Build.LazyPath {
+    const dir = "zig/kernels/xpu/flashnext";
+    const opts = "-cl-std=CL3.0 -cl-intel-128-GRF-per-thread -DFN_SHAPE_35";
+    const run = b.addSystemCommand(&.{ ocloc, "compile", "-q", "-file" });
+    run.addFileArg(b.path(dir ++ "/fn_ctrl_fast.cl"));
+    run.addArgs(&.{ "-device", device, "-options", opts, "-output_no_suffix", "-output", "flashnext35_ctrlfast", "-out_dir" });
+    run.setCwd(b.path("."));
+    return run.addOutputDirectoryArg("ocloc-flashnext35_ctrlfast").path(b, "flashnext35_ctrlfast.bin");
 }
 
 const Source = struct { name: []const u8, path: []const u8, inputs: []const []const u8 = &.{}, options: []const u8 = "" };

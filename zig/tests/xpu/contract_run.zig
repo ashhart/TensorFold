@@ -97,6 +97,12 @@ pub fn main(init: std.process.Init) !u8 {
     var selector_control = try @import("contract_qsa_select.zig").Selector.init(a, &dev, true);
     defer selector_control.deinit();
     try kernels.append(a, selector_control.kernel());
+    var fast_sel = try @import("contract_flashnext_ctrl.zig").FastSelector.init(a, &dev, false);
+    defer fast_sel.deinit();
+    try kernels.append(a, fast_sel.kernel());
+    var fast_sel_ctrl = try @import("contract_flashnext_ctrl.zig").FastSelector.init(a, &dev, true);
+    defer fast_sel_ctrl.deinit();
+    try kernels.append(a, fast_sel_ctrl.kernel());
     var columns = try flashnext_partials.Columns.init(a, &dev, false);
     defer columns.deinit();
     try kernels.append(a, columns.kernel());
