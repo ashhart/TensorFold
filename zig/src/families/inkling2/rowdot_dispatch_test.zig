@@ -7,7 +7,7 @@ const Fake = struct {
     var function: usize = 0;
     var grid: [3]u32 = undefined;
     var block: [3]u32 = undefined;
-    var args: [7]u64 = undefined;
+    var args: [8]u64 = undefined;
     fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, shared: c_uint, stream: cuda.abi.Stream, params: ?[*]?*anyopaque, extra: ?[*]?*anyopaque) callconv(.c) i32 {
         _ = shared;
         _ = stream;
@@ -15,7 +15,7 @@ const Fake = struct {
         function = @intFromPtr(f);
         grid = .{ gx, gy, gz };
         block = .{ bx, by, bz };
-        for (0..7) |i| args[i] = if (i < 3) @as(*align(1) const u64, @ptrCast(params.?[i])).* else @as(*align(1) const u32, @ptrCast(params.?[i])).*;
+        for (0..8) |i| args[i] = if (i < 3) @as(*align(1) const u64, @ptrCast(params.?[i])).* else if (i < 7 or function == 15) @as(*align(1) const u32, @ptrCast(params.?[i])).* else 0;
         return 0;
     }
 };
@@ -45,5 +45,29 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
         const tiled = c.symbol != 11;
         try std.testing.expectEqual([3]u32{ @intCast(if (tiled) (c.rows + 31) / 32 else c.rows), @intCast((c.outs + (if (tiled) @as(usize, 15) else 7)) / (if (tiled) @as(usize, 16) else 8)), 1 }, Fake.grid);
         if (tiled) try std.testing.expectEqualSlices(u64, &.{ c.rows, c.outs, c.cols, @intFromBool(sigmoid) }, Fake.args[3..7]) else try std.testing.expectEqualSlices(u64, &.{ c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, Fake.args[3..7]);
+    };
+}
+
+test "rowdot dispatch streams 8 MiB+ weights below the tiles at every row count" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Fake.launch;
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var k: ops.Kernels = undefined;
+    k.rowdot = .{ .d = &d, .handle = @ptrFromInt(11) };
+    k.rowdot_tiles_bf16 = .{ .d = &d, .handle = @ptrFromInt(13) };
+    k.rowdot_stream = .{ .d = &d, .handle = @ptrFromInt(15) };
+    const Case = struct { rows: usize, outs: usize = 3072, cols: usize = 2304, x: u64 = 0x1000, w: u64 = 0x2000, bf16: bool = true, symbol: usize = 15 };
+    const cases = [_]Case{
+        .{ .rows = 1 },                                .{ .rows = 8, .outs = 2304, .cols = 3072 },     .{ .rows = 128 },
+        .{ .rows = 9, .outs = 200058, .bf16 = false }, .{ .rows = 129, .symbol = 13 },                 .{ .rows = 1, .x = 0x1002, .symbol = 11 },
+        .{ .rows = 1, .w = 0x2002, .symbol = 11 },     .{ .rows = 1, .cols = 2300 + 1, .symbol = 11 }, .{ .rows = 1, .outs = 384, .symbol = 11 },
+    };
+    for (cases) |c| for ([_]bool{ false, true }) |sigmoid| {
+        try ops.rowdot(&k, stream, c.x, c.w, 0x3000, c.rows, c.outs, c.cols, c.bf16, sigmoid);
+        try std.testing.expectEqual(c.symbol, Fake.function);
+        if (c.symbol != 15) continue;
+        try std.testing.expectEqual([3]u32{ 128, 1, 1 }, Fake.block);
+        try std.testing.expectEqual([3]u32{ @intCast((c.rows + 7) / 8), @intCast((c.outs + 7) / 8), 1 }, Fake.grid);
+        try std.testing.expectEqualSlices(u64, &.{ c.x, c.w, 0x3000, c.rows, c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, &Fake.args);
     };
 }
