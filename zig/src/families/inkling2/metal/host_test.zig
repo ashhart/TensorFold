@@ -8,6 +8,7 @@ test {
     _ = @import("dense_tail_test.zig");
     _ = @import("glue_test.zig");
     _ = @import("experts_test.zig");
+    _ = @import("../exlr8_jobs_test.zig");
     _ = @import("loop_test.zig");
     _ = @import("runtime_test.zig");
     _ = @import("runtime_kernels_test.zig");

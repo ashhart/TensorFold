@@ -295,6 +295,10 @@ pub fn routedExperts(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, 
     const w = &m.weights.layers[layer];
     const lp = m.weight_plan.at(@intCast(layer)).precision;
     const down_call = experts.Call{ .rows = @intCast(rows), .k = state.intermediate, .n = state.hidden, .format = if (lp == .mxfp8) .mxfp8 else .nvfp4 };
+    if (m.exlr8) |routed| {
+        try routed.run(e, layer, s.mlp_normed, s.route_ids, rows, s.down);
+        return experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
+    }
     _ = explain.reportExpert(lp, rows, m.experts.mma != null);
     if (lp == .tfq5) {
         try m.dispatchTfq5Moe(e, w.tfq5 orelse return error.Tfq5NotLoaded, s.mlp_normed, s.route_ids, s.gu, s.down, rows);

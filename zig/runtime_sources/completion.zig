@@ -167,7 +167,7 @@ fn inkling2(s: *Set) !void {
     try s.raw("inkling2", "attention", src.attention);
     try s.raw("inkling2", if (s.units) "prompt_attention" else "prompt_attention_pre_m5", if (s.units) src.prompt_attention else src.prompt_attention_pre_m5);
     try s.raw("inkling2", if (s.units) "dense_tiled" else "dense_mma", if (s.units) src.dense_tiled else src.dense_mma);
-    inline for (.{ "experts", "experts_mma", "loop", "loop_mma", "tree", "small_ops", "runtime", "sample" }) |name|
+    inline for (.{ "experts", "experts_mma", "exlr8", "loop", "loop_mma", "tree", "small_ops", "runtime", "sample" }) |name|
         try s.raw("inkling2", name, @field(src, name));
     try s.rawFrom("inkling2", "glue", &.{ ks.inkling2_glue, src.glue }, src.glue);
     try s.raw("inkling2", "tfq3", ks.inkling2_tfq3);

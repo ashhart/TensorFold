@@ -16,6 +16,8 @@ const sample_file = @import("sample.zig");
 const ink2_tfq3 = @import("tfq3.zig");
 const tfq5_metal = @import("../../../core/tfq5_metal.zig");
 const tfq5_store = @import("../../../core/tfq5_metal_store.zig");
+const exlr8 = @import("exlr8.zig");
+const bind = @import("../exlr8_bind.zig");
 const sys = @import("sys");
 const env = @import("sys").environment;
 
@@ -147,7 +149,7 @@ fn loadConv(c: *const ck.Checkpoint, layer: u32, comptime role: []const u8, glob
     } };
 }
 
-fn loadWeights(m: *Model, io: std.Io, dir: []const u8) !Weights {
+fn loadWeights(m: *Model, io: std.Io, dir: []const u8, release: bool) !Weights {
     const c = &m.checkpoint;
     const config = &m.config;
     const wp = &m.weight_plan;
@@ -193,7 +195,12 @@ fn loadWeights(m: *Model, io: std.Io, dir: []const u8) !Weights {
         l.mlp_conv = try get(c, "model.llm.layers.{d}.mlp_sconv.weight", .{layer}, .bf16, &.{ 2304, 1, 4 });
         l.router_weight = try get(c, "model.llm.layers.{d}.mlp.gate.weight", .{layer}, .bf16, &.{ 128, 2304 });
         l.router_bias = try get(c, "model.llm.layers.{d}.mlp.gate.bias", .{layer}, .f32, &.{128});
-        if (p.precision == .tfq5) {
+        if (release) {
+            l.gu = undefined;
+            l.down = undefined;
+            l.tfq3 = null;
+            l.tfq5 = null;
+        } else if (p.precision == .tfq5) {
             l.gu = undefined;
             l.down = undefined;
             l.tfq3 = null;
@@ -279,10 +286,13 @@ pub const Model = struct {
     tfq5_layers: std.ArrayList(tfq5_store.OwnedMoeLayer) = .empty,
     tfq5_pipes: ?tfq5_metal.MoePipelines = null,
     tfq5_bytes: usize = 0,
+    /// An EXLR8 release's routed experts (exlr8.zig): every layer's, its gu and down tensors unset.
+    exlr8: ?*exlr8.Experts = null,
 
     pub fn residentBytes(m: *const Model) usize {
         const xrot: usize = if (m.tfq3_pipes != null) ink2_tfq3.xrot_bytes else 0;
-        return m.checkpoint.residentBytes() + m.tfq3_bytes + m.tfq5_bytes + xrot;
+        const routed: usize = if (m.exlr8) |x| x.bytes else 0;
+        return m.checkpoint.residentBytes() + m.tfq3_bytes + m.tfq5_bytes + xrot + routed;
     }
 
     pub fn dispatchTfq5Moe(m: *const Model, e: mtl.ComputeEncoder, l: tfq5_metal.MoeLayer, x_buf: mtl.Buffer, picks_buf: mtl.Buffer, gu_buf: mtl.Buffer, down_buf: mtl.Buffer, rows: usize) !void {
@@ -291,6 +301,15 @@ pub const Model = struct {
     }
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
+        return loadWith(gpa, io, dir, null);
+    }
+
+    /// An EXLR8 release: text tensors from its non-expert file, then the routed experts `b` bound.
+    pub fn loadExlr8(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, b: *const bind.Bound) !*Model {
+        return loadWith(gpa, io, dir, b);
+    }
+
+    fn loadWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, bound: ?*const bind.Bound) !*Model {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const m = try gpa.create(Model);
@@ -324,6 +343,7 @@ pub const Model = struct {
         m.tfq5_layers = .empty;
         m.tfq5_pipes = null;
         m.tfq5_bytes = 0;
+        m.exlr8 = null;
         errdefer {
             for (m.tfq5_layers.items) |*l| l.deinit();
             m.tfq5_layers.deinit(m.gpa);
@@ -343,7 +363,9 @@ pub const Model = struct {
         const has_tables = ink2_tfq3.hasTables(dir);
         const has_tables4 = ink2_tfq3.hasTables4(dir);
         for (&precisions, 0..) |*p, i| {
-            if (tfq5_store.hasMoeLayer(gpa, io, dir, i)) {
+            if (bound != null) {
+                p.* = if (i < 20) .nvfp4 else .mxfp8; // a release's experts are bound, none in its checkpoint
+            } else if (tfq5_store.hasMoeLayer(gpa, io, dir, i)) {
                 p.* = .tfq5;
                 has_tfq5 = true;
             } else if (ink2_tfq3.hasLayer(dir, i)) {
@@ -368,7 +390,9 @@ pub const Model = struct {
             }
             m.tfq4_tables = try ink2_tfq3.loadTables4Optional(gpa, m.device, &m.tfq3_bufs, &m.tfq3_maps, &m.tfq3_bytes, dir);
         }
-        m.weights = try loadWeights(m, io, dir);
+        m.weights = try loadWeights(m, io, dir, bound != null);
+        if (bound) |b| m.exlr8 = try exlr8.Experts.load(gpa, m.device, b, m.config.text.experts);
+        errdefer if (m.exlr8) |x| x.deinit();
         try initPipelines(m);
         return m;
     }
@@ -437,6 +461,7 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.exlr8) |x| x.deinit();
         if (m.tfq5_pipes) |*p| p.deinit();
         if (m.tfq3_pipes) |*p| p.deinit();
         m.sample.deinit();

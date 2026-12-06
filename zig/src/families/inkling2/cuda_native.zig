@@ -102,7 +102,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         return err;
     };
     // An EXLR8 release is known by its own files; its inherited quantization_config never reaches ModelOpt.
-    var bound: ?bind.Bound = if (@import("exlr8_release.zig").route(io, dir, &c) == .exlr8) try exlr8Bind(gpa, io, dir, &c) else null;
+    var bound: ?bind.Bound = if (@import("exlr8_release.zig").route(io, dir, &c) == .exlr8) try exlr8Bind(gpa, io, dir) else null;
     defer if (bound) |*b| b.deinit(io);
     try loop.validateLoad(&c, 1, false);
     if (o.context == 0 or o.context > c.text.max_context or o.context > std.math.maxInt(u32)) return error.BadLoopCache;
@@ -141,21 +141,14 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
 }
 
 /// Every file, non-expert tensor and routed unit of the release checked through the EXLR8 core, else refused by name.
-fn exlr8Bind(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const config.Config) !bind.Bound {
-    var why: config.Why = .{};
-    var nb: [64]u8 = undefined;
-    const head = "inkling2_loop EXLR8 release";
-    const name = bind.pick(io, dir, null, &nb, &why) catch |e| {
-        std.log.err(head ++ ": {s}", .{if (why.len > 0) why.text() else @errorName(e)});
+fn exlr8Bind(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !bind.Bound {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var problem: []const u8 = "";
+    return bind.serve(arena.allocator(), gpa, io, dir, null, "CUDA", &problem) catch |e| {
+        std.log.err("{s}", .{if (problem.len > 0) problem else @errorName(e)});
         return e;
     };
-    const b = bind.load(gpa, io, dir, name, c, &why) catch |e| {
-        std.log.err(head ++ ": {s}", .{if (why.len > 0) why.text() else @errorName(e)});
-        return e;
-    };
-    const t = &b.table;
-    std.log.info(head ++ " {s}: {d} routed units bind through the EXLR8 core ({d} K2, {d} K3, {d} K4), records and sums checked; CUDA serves them", .{ name, t.slots.len, t.count(4), t.count(6), t.count(8) });
-    return b;
 }
 
 pub const OpenedDrafter = struct {

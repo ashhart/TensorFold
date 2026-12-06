@@ -229,19 +229,45 @@ pub fn pick(io: std.Io, dir: []const u8, variant: ?[]const u8, buf: []u8, why: *
 
 /// Why a release folder does not serve on `backend`: a named file, record or sum, else the dispatch this build lacks.
 pub fn refusal(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const u8, backend: []const u8) ![]const u8 {
+    var problem: []const u8 = "";
+    var nb: [64]u8 = undefined;
+    var r = bindFolder(a, gpa, io, dir, variant, &nb, &problem) catch |e| return if (problem.len > 0) problem else e;
+    defer r.bound.deinit(io);
+    const t = &r.bound.table;
+    return std.fmt.allocPrint(a, head ++ " {s}: {d} routed units bind through the EXLR8 core ({d} K2, {d} K3, {d} K4), records and sums checked; {s} has no Inkling 2 Mini EXLR8 expert dispatch in this build", .{ r.name, t.slots.len, t.count(4), t.count(6), t.count(8), backend });
+}
+
+/// The release bound for `backend` to serve, its counts logged; else the error, `problem` saying why when it can.
+pub fn serve(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const u8, backend: []const u8, problem: *[]const u8) !Bound {
+    var nb: [64]u8 = undefined;
+    const r = try bindFolder(a, gpa, io, dir, variant, &nb, problem);
+    const t = &r.bound.table;
+    std.log.info(head ++ " {s}: {d} routed units bind through the EXLR8 core ({d} K2, {d} K3, {d} K4), records and sums checked; {s} serves them", .{ r.name, t.slots.len, t.count(4), t.count(6), t.count(8), backend });
+    return r.bound;
+}
+
+const head = "inkling2_loop EXLR8 release";
+
+/// The folder's config, chosen variant and bound units; a refused step's reason goes to `problem`.
+fn bindFolder(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const u8, nb: *[64]u8, problem: *[]const u8) !struct { bound: Bound, name: []const u8 } {
     var why: config.Why = .{};
-    const head = "inkling2_loop EXLR8 release";
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
     const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
     defer gpa.free(text);
-    const c = config.parse(gpa, text, &why) catch |e| return std.fmt.allocPrint(a, head ++ ": config.json: {s} ({s})", .{ why.text(), @errorName(e) });
-    var nb: [64]u8 = undefined;
-    const name = pick(io, dir, variant, &nb, &why) catch |e| return std.fmt.allocPrint(a, head ++ ": {s}", .{if (why.len > 0) why.text() else @errorName(e)});
-    var b = load(gpa, io, dir, name, &c, &why) catch |e| return std.fmt.allocPrint(a, head ++ ": {s}", .{if (why.len > 0) why.text() else @errorName(e)});
-    defer b.deinit(io);
-    const t = &b.table;
-    return std.fmt.allocPrint(a, head ++ " {s}: {d} routed units bind through the EXLR8 core ({d} K2, {d} K3, {d} K4), records and sums checked; {s} has no Inkling 2 Mini EXLR8 expert dispatch in this build", .{ name, t.slots.len, t.count(4), t.count(6), t.count(8), backend });
+    const c = config.parse(gpa, text, &why) catch |e| {
+        problem.* = try std.fmt.allocPrint(a, head ++ ": config.json: {s} ({s})", .{ why.text(), @errorName(e) });
+        return e;
+    };
+    const name = pick(io, dir, variant, nb, &why) catch |e| {
+        problem.* = try std.fmt.allocPrint(a, head ++ ": {s}", .{if (why.len > 0) why.text() else @errorName(e)});
+        return e;
+    };
+    const b = load(gpa, io, dir, name, &c, &why) catch |e| {
+        problem.* = try std.fmt.allocPrint(a, head ++ ": {s}", .{if (why.len > 0) why.text() else @errorName(e)});
+        return e;
+    };
+    return .{ .bound = b, .name = name };
 }
 
 /// The folder's files and non-expert tensors, #6599's header checks for a JSON manifest, then the core's bind.
