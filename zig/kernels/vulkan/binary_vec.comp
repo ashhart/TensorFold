@@ -41,16 +41,96 @@ uint16_t f32_to_bf16(float x) {
     return uint16_t((u + 0x7fffu + ((u >> 16u) & 1u)) >> 16u);
 }
 
+// Pack an exact sum into F32 bits: sgn is the result's sign field, mag the
+// magnitude in micro-units of 2^(shift-149). Rounds the significand to 24
+// bits RNE and emits an exact F32-subnormal encoding below the normal range.
+uint pack_f32(uint sgn, uint mag, uint shift) {
+    int p = findMSB(mag);
+    if (p < 23 - int(shift)) {
+        // F32 subnormal: the micro-unit value IS the mantissa field. The
+        // branch condition already bounds mag < 2^(23-shift); the mask keeps
+        // the mantissa field explicit so a widened caller can never leak into
+        // the exponent.
+        return sgn | ((mag << shift) & 0x7fffffu);
+    }
+    uint keep = (p > 23) ? (mag >> uint(p - 23)) : (mag << uint(23 - p));
+    uint rem = 0u;
+    uint halfway = 0u;
+    if (p > 23) {
+        rem = mag & ((1u << uint(p - 23)) - 1u);
+        halfway = 1u << uint(p - 24);
+    }
+    if (rem > halfway || (halfway != 0u && rem == halfway && (keep & 1u) != 0u)) {
+        keep += 1u;
+        if (keep == (1u << 24u)) { keep >>= 1u; p += 1; }
+    }
+    return sgn | (uint(p - 22 + int(shift)) << 23u) | (keep & 0x7fffffu);
+}
+
+// One operand is a BF16 subnormal, the other is not. Every BF16 subnormal
+// converts to an F32 subnormal, so a hardware add would flush it on FTZ
+// devices; the exact sum can itself be F32-subnormal when the operands
+// nearly cancel. No hardware add may run on these inputs.
+//   hn: the non-subnormal operand, hs: the subnormal operand.
+uint bf16_add_mixed(uint hn, uint hs) {
+    uint en = (hn >> 7u) & 0xffu;
+    if (en == 0u) {
+        // hn is +-0 (its mantissa is zero or it would be subnormal itself):
+        // the sum is the subnormal operand unchanged.
+        return (hs & 0xffffu) << 16u;
+    }
+    uint hnf = (hn & 0xffffu) << 16u;
+    // nan/inf + finite is the nonfinite operand; at en >= 26 the largest
+    // subnormal offset (mantissa 127 -> 127 * 2^-133 < 2^-126) stays strictly
+    // below half the lower binade's F32 spacing (2^-125), so even an
+    // opposite-sign power of two rounds back to itself. A tie at en == 26
+    // would need mantissa 128, which the 7-bit field cannot hold; en == 25 is
+    // the last boundary where a flip is possible.
+    if (en == 0xffu || en >= 26u) return hnf;
+    if (en == 25u) {
+        // The one boundary left: an opposite-sign power of two can round to
+        // the value one lower ulp away when the subnormal mantissa tops 64
+        // (exactly 64 ties and round-to-even keeps the power of two).
+        if (((hn ^ hs) & 0x8000u) != 0u && (hn & 0x7fu) == 0u && (hs & 0x7fu) > 64u) {
+            hnf -= 1u;
+        }
+        return hnf;
+    }
+    // en in [1,24]: in micro-units of 2^-133 (the BF16 subnormal ulp) the
+    // exact sum is significand(hn) << (en-1) +- mantissa(hs), at most
+    // 0x7f80007f, so a 32-bit integer holds it. The normal operand always
+    // dominates, so its sign is the result's.
+    int t = int((0x80u | (hn & 0x7fu)) << (en - 1u));
+    t += (((hn ^ hs) & 0x8000u) != 0u) ? -int(hs & 0x7fu) : int(hs & 0x7fu);
+    return pack_f32((hn & 0x8000u) << 16u, uint(t), 16u);
+}
+
 // Exact IEEE add of two BF16 operands; returns the F32 bit pattern of the
-// correctly rounded sum. Operands with exponent > 36 can only produce
-// normal-range sums (a subnormal sum needs cancellation within ~2^-126,
-// impossible when either magnitude exceeds ~2^-86), so they take the
-// floating-point path.
+// correctly rounded sum. Three paths:
+//   * exactly one BF16-subnormal operand: bf16_add_mixed above (a hardware
+//     add would flush the small operand on FTZ devices).
+//   * otherwise, the fp path when no nonzero exact sum can be F32-
+//     subnormal: same-sign pairs cannot cancel, and opposite-sign pairs
+//     with an exponent above 8 cancel only to the smaller operand's ulp,
+//     which is F32-normal (an exponent-9 operand's ulp is 2^-125).
+//   * the rest - both exponents <= 7, or opposite-sign pairs whose larger
+//     exponent is at most 8 - take the integer path: exp-8 against exp-7
+//     cancellation can produce an F32-subnormal sum (2^-127) that hardware
+//     FTZ would corrupt. The bound also keeps every shift <= 23, and the
+//     magnitude never exceeds one addend's 0xff << 23.
 uint bf16_add_bits(uint ha, uint hb) {
     uint ea = (ha >> 7u) & 0xffu;
     uint eb = (hb >> 7u) & 0xffu;
-    if (ea > 36u || eb > 36u) {
-        return floatBitsToUint(bf16_to_f32(ha) + bf16_to_f32(hb));
+    bool a_sub = (ea == 0u) && ((ha & 0x7fu) != 0u);
+    bool b_sub = (eb == 0u) && ((hb & 0x7fu) != 0u);
+    if (a_sub != b_sub) {
+        return bf16_add_mixed(a_sub ? hb : ha, a_sub ? ha : hb);
+    }
+    if (ea > 7u || eb > 7u) {
+        bool differ = ((ha ^ hb) & 0x8000u) != 0u;
+        if (!differ || ea > 8u || eb > 8u) {
+            return floatBitsToUint(bf16_to_f32(ha) + bf16_to_f32(hb));
+        }
     }
     uint siga = (ea == 0u) ? (ha & 0x7fu) : (0x80u | (ha & 0x7fu));
     uint sigb = (eb == 0u) ? (hb & 0x7fu) : (0x80u | (hb & 0x7fu));
@@ -66,21 +146,7 @@ uint bf16_add_bits(uint ha, uint hb) {
         return ((ha & hb) & 0x8000u) != 0u ? 0x80000000u : 0u;
     }
     uint sgn = (sum < 0) ? 0x80000000u : 0u;
-    uint mag = uint(abs(sum));
-    int p = findMSB(mag);
-    if (p < 23) {
-        // F32 subnormal: the micro-unit value IS the mantissa field.
-        return sgn | mag;
-    }
-    int efield = p - 22;
-    uint keep = mag >> uint(p - 23);
-    uint rem = mag & ((1u << uint(p - 23)) - 1u);
-    uint halfway = 1u << uint(p - 24);
-    if (rem > halfway || (rem == halfway && (keep & 1u) != 0u)) {
-        keep += 1u;
-        if (keep == (1u << 24u)) { keep >>= 1u; efield += 1; }
-    }
-    return sgn | (uint(efield) << 23u) | (keep & 0x7fffffu);
+    return pack_f32(sgn, uint(abs(sum)), 0u);
 }
 
 #if defined(ACT_F32)

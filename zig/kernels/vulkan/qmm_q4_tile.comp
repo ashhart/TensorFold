@@ -21,16 +21,24 @@
 #else
 #define ACT_VEC uvec4
 #define ACT_ELEMS 8u
-#define ACT_WRITE(f) bf16_store(f)
+#define ACT_WRITE(f) q4_bf16(f)
 
 // Round-to-nearest-even f32 -> bf16: add 0x7fff + the kept lsb, then truncate;
 // a NaN keeps its class with the quiet bit set.
-uint16_t bf16_store(float value) {
+// Round f32 down to bf16, nearest even: keep the top 16 bits, then carry one
+// when the dropped half rounds up — strictly over halfway, or exactly halfway
+// with an odd kept bit. A NaN keeps its class and sets the quiet bit.
+uint16_t q4_bf16(float value) {
   uint bits = floatBitsToUint(value);
   if (isnan(value)) {
     return uint16_t((bits >> 16u) | 0x0040u);
   }
-  return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+  uint kept = bits >> 16u;
+  uint dropped = bits & 0xffffu;
+  if (dropped > 0x8000u || (dropped == 0x8000u && (kept & 1u) != 0u)) {
+    kept += 1u;
+  }
+  return uint16_t(kept);
 }
 #endif
 
@@ -110,11 +118,12 @@ void main() {
   uint x_vecs = p.lhs_offset / ACT_ELEMS + m * (p.matrix_k / ACT_ELEMS);
   uint w_vecs = p.rhs_offset / 4u + tile * vectors * 32u + lane;
   uint sb_base = p.aux_offset + tile * groups * 32u + lane;
+  uint b_base = p.aux_size + tile * groups * 32u + lane;
 
   float acc = 0.0;
   for (uint g = 0u; g < groups; ++g) {
     float s = uintBitsToFloat(uint(scales.values[sb_base + g * 32u]) << 16u);
-    float b = uintBitsToFloat(uint(biases.values[sb_base + g * 32u]) << 16u);
+    float b = uintBitsToFloat(uint(biases.values[b_base + g * 32u]) << 16u);
     // Vector j covers codes 32*j..32*j+31 of the group: group g is j = 2g, 2g+1.
     for (uint j = 0u; j < 2u; ++j) {
       uvec4 packed_codes = input_w.values[w_vecs + (g * 2u + j) * 32u];

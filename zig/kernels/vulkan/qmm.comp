@@ -16,16 +16,24 @@
 #else
 #define ACT_TYPE uint16_t
 #define ACT_READ(v) uintBitsToFloat(uint(v) << 16u)
-#define ACT_WRITE(f) bf16_store(f)
+#define ACT_WRITE(f) q4_bf16(f)
 
 // Round-to-nearest-even f32 -> bf16: add 0x7fff + the kept lsb, then truncate;
 // a NaN keeps its class with the quiet bit set.
-uint16_t bf16_store(float value) {
+// Round f32 down to bf16, nearest even: keep the top 16 bits, then carry one
+// when the dropped half rounds up — strictly over halfway, or exactly halfway
+// with an odd kept bit. A NaN keeps its class and sets the quiet bit.
+uint16_t q4_bf16(float value) {
   uint bits = floatBitsToUint(value);
   if (isnan(value)) {
     return uint16_t((bits >> 16u) | 0x0040u);
   }
-  return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+  uint kept = bits >> 16u;
+  uint dropped = bits & 0xffffu;
+  if (dropped > 0x8000u || (dropped == 0x8000u && (kept & 1u) != 0u)) {
+    kept += 1u;
+  }
+  return uint16_t(kept);
 }
 #endif
 
@@ -84,11 +92,12 @@ void main() {
   uint x_base = p.lhs_offset + m * p.matrix_k;
   uint w_base = p.rhs_offset + n * row_words;
   uint sb_base = p.aux_offset + n * row_groups;
+  uint b_base = p.aux_size + n * row_groups;
 
   float acc = 0.0;
   for (uint g = 0u; g < row_groups; ++g) {
     float s = uintBitsToFloat(uint(scales.values[sb_base + g]) << 16u);
-    float b = uintBitsToFloat(uint(biases.values[sb_base + g]) << 16u);
+    float b = uintBitsToFloat(uint(biases.values[b_base + g]) << 16u);
     for (uint i = 0u; i < 8u; ++i) {
       uint word = input_w.values[w_base + g * 8u + i];
       for (uint j = 0u; j < 8u; ++j) {

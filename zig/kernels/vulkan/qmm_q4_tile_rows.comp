@@ -23,12 +23,20 @@ float act_elem(uvec4 v, uint i) {
 
 // Round-to-nearest-even f32 -> bf16: add 0x7fff + the kept lsb, then truncate;
 // a NaN keeps its class with the quiet bit set.
-uint16_t bf16_store(float value) {
+// Round f32 down to bf16, nearest even: keep the top 16 bits, then carry one
+// when the dropped half rounds up — strictly over halfway, or exactly halfway
+// with an odd kept bit. A NaN keeps its class and sets the quiet bit.
+uint16_t q4_bf16(float value) {
   uint bits = floatBitsToUint(value);
   if (isnan(value)) {
     return uint16_t((bits >> 16u) | 0x0040u);
   }
-  return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+  uint kept = bits >> 16u;
+  uint dropped = bits & 0xffffu;
+  if (dropped > 0x8000u || (dropped == 0x8000u && (kept & 1u) != 0u)) {
+    kept += 1u;
+  }
+  return uint16_t(kept);
 }
 
 layout(local_size_x = 256) in;
@@ -96,6 +104,7 @@ void main() {
   // Both columns share tile; their lanes sit sub and sub + 16 apart.
   uint w_base = p.rhs_offset / 4u + tile * vectors * 32u + sub;
   uint sb_base = p.aux_offset + tile * groups * 32u + sub;
+  uint b_base = p.aux_size + tile * groups * 32u + sub;
   uint x_vecs = p.lhs_offset / 8u + m0 * (p.matrix_k / 8u);
 
   float acc0[4];
@@ -112,9 +121,9 @@ void main() {
     uvec4 w1v0 = input_w.values[w_base + (g * 2u) * 32u + 16u];
     uvec4 w1v1 = input_w.values[w_base + (g * 2u + 1u) * 32u + 16u];
     float s0 = uintBitsToFloat(uint(scales.values[sb_base + g * 32u]) << 16u);
-    float b0 = uintBitsToFloat(uint(biases.values[sb_base + g * 32u]) << 16u);
+    float b0 = uintBitsToFloat(uint(biases.values[b_base + g * 32u]) << 16u);
     float s1 = uintBitsToFloat(uint(scales.values[sb_base + g * 32u + 16u]) << 16u);
-    float b1 = uintBitsToFloat(uint(biases.values[sb_base + g * 32u + 16u]) << 16u);
+    float b1 = uintBitsToFloat(uint(biases.values[b_base + g * 32u + 16u]) << 16u);
 
     for (uint r = 0u; r < 4u; ++r) {
       uint m = m0 + r;
@@ -146,10 +155,10 @@ void main() {
       break;
     }
     if (c0 < p.matrix_n) {
-      output_data.values[p.output_offset + m * p.matrix_n + c0] = bf16_store(acc0[r]);
+      output_data.values[p.output_offset + m * p.matrix_n + c0] = q4_bf16(acc0[r]);
     }
     if (c1 < p.matrix_n) {
-      output_data.values[p.output_offset + m * p.matrix_n + c1] = bf16_store(acc1[r]);
+      output_data.values[p.output_offset + m * p.matrix_n + c1] = q4_bf16(acc1[r]);
     }
   }
 }
