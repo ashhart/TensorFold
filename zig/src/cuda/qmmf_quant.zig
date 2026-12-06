@@ -79,3 +79,57 @@ test "a cut weight pinned to the whole weight's K slices plans as the whole one 
     try std.testing.expectEqual(@as(u32, 4), (try q.pinned(cut, 4)).sk);
     for ([_]u32{ 0, 3, 8, 16 }) |bad| try std.testing.expectError(error.BadSplit, q.pinned(cut, bad));
 }
+
+test "FP4 and MXFP8 128x128 prompt tiles dispatch with expected symbols, shared memory and scales" {
+    const abi = @import("abi.zig");
+    const Trace = struct {
+        var id: usize = 0;
+        var gx: u32 = 0;
+        var bx: u32 = 0;
+        var smem: u32 = 0;
+        var scales: u64 = 0;
+        fn launch(f: abi.Function, gx_: c_uint, _: c_uint, _: c_uint, bx_: c_uint, _: c_uint, _: c_uint, sm: c_uint, _: abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            id = @intFromPtr(f.?);
+            gx = gx_;
+            bx = bx_;
+            smem = sm;
+            scales = @as(*const u64, @ptrCast(@alignCast(args.?[2].?))).*;
+            return abi.success;
+        }
+    };
+    var d: @import("driver.zig").Driver = undefined;
+    d.api.cuLaunchKernel = Trace.launch;
+    const base: Function = .{ .d = &d, .handle = @ptrFromInt(10) };
+    var pq: PromptSet = undefined;
+    for (0..2) |mi| for (0..2) |oi| for (0..2) |fi| {
+        pq[mi][oi][fi] = .{ .d = &d, .handle = @ptrFromInt(100 + mi * 4 + oi * 2 + fi) };
+    };
+    const lane: q.Lane = .{
+        .mod = undefined,
+        .fns = @splat(@splat(base)),
+        .f32_fns = @splat(@splat(base)),
+        .reduce = @splat(base),
+        .half = @splat(@splat(@splat(base))),
+        .prompt_quant = pq,
+        .prompt_sms = 16,
+        .clusters = true,
+    };
+    const stream: @import("stream.zig").Stream = .{ .d = &d, .handle = null };
+    for ([_]q.Mode{ .fp4, .mxfp8 }, 0..) |mode, mi| {
+        for ([_]q.Out{ .bf16, .f32 }, 0..) |out, oi| {
+            for ([_]struct { n: u32, k: u32, fused: bool }{
+                .{ .n = 2560, .k = 640, .fused = false },
+                .{ .n = 2560, .k = 6144, .fused = true },
+            }) |c| {
+                const w: q.Weight = .{ .mode = mode, .codes = 11, .scales = 555 + mi, .n = c.n, .k = c.k, .npad = 2560 };
+                try std.testing.expect(lane.usesPrompt(512, w));
+                try lane.matmulOut(stream, 1, c.k, 512, w, 2, out, 0);
+                try std.testing.expectEqual(@as(usize, 100 + mi * 4 + oi * 2 + @intFromBool(c.fused)), Trace.id);
+                try std.testing.expectEqual(@as(u32, @intCast(q.promptBlocks(512, c.n))), Trace.gx);
+                try std.testing.expectEqual(@as(u32, 256), Trace.bx);
+                try std.testing.expectEqual(promptShared(mode), Trace.smem);
+                try std.testing.expectEqual(@as(u64, 555 + mi), Trace.scales);
+            }
+        }
+    }
+}
