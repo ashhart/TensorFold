@@ -68,7 +68,11 @@ fn checkpointMode(h: anytype, a: Allocator, io: std.Io, dir: []const u8, root: ?
     var tfq3_records = false;
     if (selection == .loader) {
         const paths = try @import("checkpoint.zig").shardFiles(scratch, io, dir);
-        for (paths) |path| try names.append(scratch, std.fs.path.basename(path));
+        // each shard's path below `dir` as the index names it: a nested shard keeps its directories, not a root twin's
+        for (paths) |path| {
+            if (path.len <= dir.len or !std.mem.startsWith(u8, path, dir) or path[dir.len] != '/') return error.ShardOutsideCheckpoint;
+            try names.append(scratch, path[dir.len + 1 ..]);
+        }
     } else {
         try names.appendSlice(scratch, indexed.keys());
         var it = d.iterate();
