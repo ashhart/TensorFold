@@ -79,6 +79,7 @@ pub const flashnext_fsr_contract = @import("families/flashnext/fsr_contract_sour
 pub const flashnext_scale_index_fixture = @import("families/flashnext/scale_index_fixture.zig");
 pub const flashnext_grouped_fixture = @import("families/flashnext/grouped_fixture.zig");
 pub const flashnext_prompt_index_fixture = @import("families/flashnext/prompt_index_fixture.zig");
+pub const flashnext_ane_contract = @import("families/flashnext/ane_contract.zig");
 pub const flashnext_replay = @import("families/flashnext/replay.zig");
 pub const flashnext_shape = @import("flashnext_memory").shape;
 pub const flashnext_shape_sources = @import("families/flashnext/shape_sources.zig");
