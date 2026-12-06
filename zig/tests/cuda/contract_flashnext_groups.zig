@@ -23,6 +23,7 @@ pub const Set = struct {
     n_ranks: usize = 0,
     columns: [4]Columns = undefined,
     n_columns: usize = 0,
+    reduced: @import("contract_flashnext_reduced.zig").Set = .{},
 
     /// Every registration onto `kernels`, from the flashnext_batch, flashnext_attn and flashnext_hcf images.
     pub fn add(self: *Set, gpu: check.Gpu, s: cuda.Stream, batch: cuda.Module, attn: cuda.Module, hcf: cuda.Module, kernels: *std.ArrayList(g.Kernel)) !void {
@@ -59,9 +60,11 @@ pub const Set = struct {
             self.n_columns += 1;
             try kernels.append(a, m.kernel());
         }
+        try self.reduced.add(gpu, s, batch, &self.glue.?, kernels);
     }
 
     pub fn deinit(self: *Set) void {
+        self.reduced.deinit();
         for (self.columns[0..self.n_columns]) |*m| m.deinit();
         for (self.ranks[0..self.n_ranks]) |*m| m.deinit();
         for (self.glues[0..self.n_glues]) |*m| m.deinit();
