@@ -29,6 +29,9 @@ const Variant = struct { geo: cfg.Geometry, global: bool, kind: Kind, case: Case
 
 /// Every pipeline the engine launches (the 12B's assistant compiles the 12B's global one), then the cases and controls.
 const variants = [_]Variant{
+    .{ .geo = cfg.e4b, .global = true, .kind = .decode },
+    .{ .geo = cfg.e4b, .global = true, .kind = .decode, .case = .masked },
+    .{ .geo = cfg.e4b, .global = true, .kind = .decode, .case = .edit },
     .{ .geo = cfg.dense31b, .global = false, .kind = .prompt },
     .{ .geo = cfg.dense31b, .global = true, .kind = .prompt },
     .{ .geo = cfg.unified12b, .global = false, .kind = .prompt },
@@ -76,7 +79,7 @@ fn edit(k: Kind) [2][]const u8 {
 fn header(a: std.mem.Allocator, geo: cfg.Geometry, global: bool) ![]u8 {
     const dh: usize = if (global) cfg.global_dim else cfg.sliding_dim;
     const nk: usize = if (global) geo.global_kv_heads else geo.sliding_kv_heads;
-    return std.fmt.allocPrint(a, "#define DH {d}\n#define NQ {d}\n#define G {d}\n#define SL {d}\n#define WINDOW {d}\n#define RING {d}\n", .{ dh, geo.query_heads, geo.query_heads / nk, dh / 128, @as(usize, if (global) 0 else cfg.window), @as(usize, if (global) 0 else ring) });
+    return std.fmt.allocPrint(a, "#define DH {d}\n#define NQ {d}\n#define G {d}\n#define SL {d}\n#define WINDOW {d}\n#define RING {d}\n", .{ dh, geo.query_heads, geo.query_heads / nk, dh / 128, @as(usize, if (global) 0 else geo.sliding_window), @as(usize, if (global) 0 else ring) });
 }
 
 /// The library as kernels.zig builds it on this GPU: the header, then frags.source's text.
@@ -90,7 +93,7 @@ fn library(a: std.mem.Allocator, device: mtl.Device, geo: cfg.Geometry, global: 
 
 /// Gate 5's texts for a record named "gemma4 <geometry> attention <kind> <function>": here, and before the M5.
 pub fn limitsText(a: std.mem.Allocator, device: mtl.Device, name: []const u8) !struct { here: []const u8, pre_m5: []const u8 } {
-    const geo = if (std.mem.indexOf(u8, name, " 31B ") != null) cfg.dense31b else if (std.mem.indexOf(u8, name, " 12B ") != null) cfg.unified12b else return error.UnknownLaunch;
+    const geo = if (std.mem.indexOf(u8, name, " 31B ") != null) cfg.dense31b else if (std.mem.indexOf(u8, name, " 12B ") != null) cfg.unified12b else if (std.mem.indexOf(u8, name, " E4B ") != null) cfg.e4b else return error.UnknownLaunch;
     const global = std.mem.indexOf(u8, name, " global ") != null;
     const h = try header(a, geo, global);
     defer a.free(h);
