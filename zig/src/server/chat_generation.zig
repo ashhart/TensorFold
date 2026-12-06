@@ -100,7 +100,7 @@ pub const Generation = struct {
     /// Whether the route's own tool parser would find a call, or a refused envelope, in `text` taken as the answer.
     fn callIn(g: *const Generation, text: []const u8) Allocator.Error!bool {
         if (g.tools.len == 0) return false;
-        const parsed = try tool_parse.parse(g.a, try tool_lfm2.dsml(g.a, try tool_ernie.dsml(g.a, text, g.tools, true), g.tools, true), g.tools, null);
+        const parsed = try tool_parse.parse(g.a, try tool_lfm2.dsml(g.a, try tool_ernie.dsmlFor(g.srv, g.a, text, g.tools, true), g.tools, true), g.tools, null);
         return parsed.calls != null or parsed.rejected_envelopes > 0;
     }
 
@@ -200,7 +200,7 @@ pub const Generation = struct {
             answer = split.answer;
         }
         // the answer only, so a call the reasoning mentions is not made
-        answer = try tool_lfm2.dsml(g.a, try tool_ernie.dsml(g.a, answer, g.tools, false), g.tools, false);
+        answer = try tool_lfm2.dsml(g.a, try tool_ernie.dsmlFor(g.srv, g.a, answer, g.tools, false), g.tools, false);
         const shown = if (g.calls != null) try reply_text.hideInto(g.a, &g.hidden, answer, false, true, reply_text.openersOf(g.srv.markers)) else answer;
         const vis = reply_text.heldBack(if (g.srv.info.capability(.reasoning)) reply_text.streamingVisible(shown) else shown, g.calls != null);
         const copied = @intFromPtr(vis.ptr) >= @intFromPtr(g.hidden.items.ptr) and @intFromPtr(vis.ptr) <= @intFromPtr(g.hidden.items.ptr) + g.hidden.items.len;
@@ -391,7 +391,7 @@ pub const Generation = struct {
             content = h.content;
             reasoning = h.reasoning;
         }
-        if (native == null) content = try tool_lfm2.dsml(a, try tool_ernie.dsml(a, content, g.tools, true), g.tools, true);
+        if (native == null) content = try tool_lfm2.dsml(a, try tool_ernie.dsmlFor(g.srv, a, content, g.tools, true), g.tools, true);
         // Recovery only when reasoning was asked: no tools, no grammar; the unclosed-think EOS text becomes content.
         const recovered = g.recover and g.thinking and reasons and reasoning != null and
             reply_text.pyStrip(content).len == 0 and

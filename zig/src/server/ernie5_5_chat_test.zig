@@ -111,3 +111,23 @@ test "ERNIE 5.5 chat: the release tokenizer's think and call tokens read as the 
     const levels = try @import("fields.zig").effortLevels(a, chat.source);
     try t.expectEqual(@as(usize, 3), levels.len);
 }
+
+test "ERNIE 5.5 chat: only a tokenizer with ERNIE's marker tokens turns its tool-call reading on" {
+    const HfText = @import("hf_text.zig").HfText;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "chat_template.jinja", .data = "{{ messages[0].content }}" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"llama\"}" });
+    var problem: []const u8 = "";
+    const plain = "{\"model\":{\"type\":\"BPE\",\"vocab\":{\"H\":0},\"merges\":[]},\"added_tokens\":[]}";
+    for ([_][]const u8{ plain, chat.mini_tokenizer }, [_]bool{ false, true }) |tokenizer_json, ernie| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "tokenizer.json", .data = tokenizer_json });
+        const text = try HfText.load(t.allocator, t.io, dir, null, a, &problem);
+        defer text.deinit();
+        try t.expectEqual(ernie, text.text().native_ernie);
+    }
+}
