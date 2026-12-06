@@ -13,6 +13,7 @@ const linkIntoSnapshot = single.linkIntoSnapshot;
 const revisionOk = hub.revisionOk;
 const credential = @import("sys").credential;
 const route = @import("pull_route.zig");
+const registry = @import("core").pipeline_registry;
 
 pub const GiB: u64 = 1 << 30;
 const revision_json_bytes = 1 << 20;
@@ -122,21 +123,32 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
         },
     };
 
-    // The family check runs on config.json before any weight moves.
+    // The family check runs on model_index.json for a Diffusers pipeline, else config.json, before any weight moves.
     var config: ?Entry = null;
-    for (entries) |e| if (std.mem.eql(u8, e.path, "config.json")) {
-        config = e;
-        break;
-    };
-    if (config == null) {
-        try err_out.print("{s}: the hub tree has no config.json; refusing\n", .{repo});
-        return 1;
+    var index: ?Entry = null;
+    for (entries) |e| {
+        if (std.mem.eql(u8, e.path, "config.json")) config = e;
+        if (std.mem.eql(u8, e.path, "model_index.json")) index = e;
     }
-    const config_bytes = fetchOne(a, &client, auth, repo, sha, "config.json") catch |e| switch (e) {
-        error.HubDenied => return auth.refuse(err_out, repo),
-        else => return e,
-    };
-    if (!try admitConfig(a, out, err_out, auth, repo, config_bytes, sizes.admission)) return 1;
+    if (index != null) {
+        const bytes = fetchOne(a, &client, auth, repo, sha, "model_index.json") catch |e| switch (e) {
+            error.HubDenied => return auth.refuse(err_out, repo),
+            else => return e,
+        };
+        const paths = try a.alloc([]const u8, entries.len);
+        for (paths, entries) |*path, e| path.* = e.path;
+        if (!try admitPipelineIndex(a, out, err_out, auth, repo, bytes, paths)) return 1;
+    } else {
+        if (config == null) {
+            try err_out.print("{s}: the hub tree has no config.json; refusing\n", .{repo});
+            return 1;
+        }
+        const config_bytes = fetchOne(a, &client, auth, repo, sha, "config.json") catch |e| switch (e) {
+            error.HubDenied => return auth.refuse(err_out, repo),
+            else => return e,
+        };
+        if (!try admitConfig(a, out, err_out, auth, repo, config_bytes, sizes.admission)) return 1;
+    }
 
     const repo_dir = try std.fs.path.join(a, &.{ root, try hub.repoDirName(a, repo) });
     const blobs_dir = try std.fs.path.join(a, &.{ repo_dir, "blobs" });
@@ -210,6 +222,20 @@ pub fn admitConfig(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, a
         return false;
     }
 
+    return true;
+}
+
+/// Admits a hub tree's model_index.json and every subcomponent it names before any weight moves.
+pub fn admitPipelineIndex(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, auth: Auth, repo: []const u8, bytes: []const u8, paths: []const []const u8) !bool {
+    var problem: []const u8 = "";
+    const admitted = registry.admitRemote(a, bytes, paths, &problem) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        const redacted = try auth.redact(a, problem);
+        const shown = if (auth.reflects(redacted)) credential.withheld else redacted;
+        try err_out.print("{s}: {s}\n", .{ repo, shown });
+        return false;
+    };
+    try out.print("{s}: {s} ({s} Diffusers pipeline, {s})\n", .{ repo, try safeModelType(a, admitted.class_name, auth), @tagName(admitted.spec.kind), admitted.spec.backend_note });
     return true;
 }
 

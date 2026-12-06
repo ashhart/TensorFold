@@ -25,7 +25,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "native_engines", .module = engines }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
     });
     const lock_test = b.addRunArtifact(b.addTest(.{ .root_module = mod, .filters = &.{"pull refuses cache mutation"} }));
     b.step("test-pull-cache-lock-host", "Cache mutation refusal before any HTTP request").dependOn(&lock_test.step);
@@ -39,7 +39,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "native_engines", .module = engines }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
     }) }));
     test_step.dependOn(&security.step);
     b.step("test-pull-security-host", "Credential, metadata, cache and artifact-body containment against a local fake hub").dependOn(&security.step);
@@ -48,7 +48,7 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{ .{ .name = "native_engines", .module = engines }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
+        .imports = &.{ .{ .name = "native_engines", .module = engines }, .{ .name = "core", .module = core }, @import("exlr8.zig").cliImport(b, target, optimize, core) },
     }) }));
     test_step.dependOn(&tfq5_pull.step);
     b.step("test-pull-tfq5-host", "TFQ5 multi-profile puller: presets, GiB budgets, TP byte ranges, mixed-rowblk and XXH64 checks").dependOn(&tfq5_pull.step);
@@ -65,7 +65,7 @@ pub fn compile(b: *std.Build, target: std.Build.ResolvedTarget, draft_ids: *std.
         .target = target,
         .optimize = .debug,
         .link_libc = true,
-        .imports = &.{ .{ .name = "native_engines", .module = native.engines }, @import("exlr8.zig").cliImport(b, target, .debug, mods.core) },
+        .imports = &.{ .{ .name = "native_engines", .module = native.engines }, .{ .name = "core", .module = mods.core }, @import("exlr8.zig").cliImport(b, target, .debug, mods.core) },
     }) });
     const install = b.addInstallArtifact(tests, .{ .dest_dir = .{ .override = .{ .custom = "tests" } } });
     b.step("compile-pull-host", "Compile and install the pull host tests for -Dtarget without executing them").dependOn(&install.step);

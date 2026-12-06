@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const core = @import("core");
+const registry = core.pipeline_registry;
 const checkpoint = if (@hasDecl(core, "checkpoint_host")) core.checkpoint_host else core.checkpoint;
 
 pub const GiB: u64 = 1 << 30;
@@ -57,6 +58,7 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         try out.print("{s} is neither a directory nor a Hugging Face repo id (owner/name[@revision])\n", .{model});
         return 1;
     };
+    if (try pipelineInfo(a, io, out, model, dir)) |code| return code;
     var problem: []const u8 = "";
     const bytes = @import("checkpoint_config").read(a, io, dir, &problem) catch |e| {
         if (e == error.OutOfMemory) return e;
@@ -113,6 +115,25 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         @as(f64, @floatFromInt(weights + runtime_margin)) / GiB,
         @as(f64, @floatFromInt(runtime_margin)) / GiB,
     });
+    return 0;
+}
+
+/// Prints a registered Diffusers pipeline's class, modality, subcomponents and backend; null without model_index.json.
+fn pipelineInfo(a: Allocator, io: std.Io, out: *std.Io.Writer, model: []const u8, dir: []const u8) !?u8 {
+    var problem: []const u8 = "";
+    const admitted = registry.admitDir(a, io, dir, &problem) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        try out.print("{s}: {s}\n", .{ model, problem });
+        return 1;
+    };
+    const adm = admitted orelse return null;
+    try out.print("pipeline: {s} ({s}, Diffusers model_index.json)\n", .{ adm.class_name, @tagName(adm.spec.kind) });
+    try out.writeAll("subcomponents: ");
+    for (adm.spec.components, 0..) |c, i| {
+        if (i != 0) try out.writeAll(", ");
+        try out.writeAll(c.name);
+    }
+    try out.print("\nbackend: {s}\n", .{adm.spec.backend_note});
     return 0;
 }
 
