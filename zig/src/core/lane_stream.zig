@@ -145,6 +145,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
 /// The job's kept state looked up: its entry borrowed, its marks and promise planned from what it resumes.
 fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
     const store = job.promptStore().?;
+    if (store.confidential_keep and job.request.keep_s == 0) return .{}; // opt-in only: it asked no keep
     job.kept0 = store.counts.kept; // before the lookup: a failed one reports no keep it did not make
     const lookup_log = @import("prompt_cache_lookup_log.zig");
     const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch |e| {

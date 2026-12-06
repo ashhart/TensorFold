@@ -59,6 +59,7 @@ pub const Generation = struct {
     required: bool = false, // tool_choice "required" or a named function: the reply must call a tool
     call_end: bool = false, // Inkling 2's required call grammar: its end of message after a complete call ends the turn
     token_ids: bool, // "return_token_ids": the response's tensorfold block carries the reply's token ids
+    keep_s: u32 = 0, // the request's keep_seconds under --confidential-keep-seconds (0: none asked)
     return_progress: bool = false, // the engine sends prompt progress and the sink shows it
     progress_done: u32 = 0, // the rows of the last progress shown
     tools: []const Value,
@@ -469,6 +470,12 @@ pub const Generation = struct {
         try runtime.put(a, "min_rows", try json.intValue(a, m.stats.min_rows));
         if (m.stats.prompt_cache) |w| g.srv.metrics.noteCache(g.srv.io, w);
         if (g.srv.config.cache_why) if (m.stats.prompt_cache) |w| try runtime.put(a, "prompt_cache", try @import("cache_why.zig").value(a, w, g.message_starts, g.chat));
+        if (g.keep_s > 0) {
+            const conf = try json.newObject(a);
+            try conf.put(a, "keep_seconds", try json.intValue(a, g.keep_s));
+            if (m.stats.prompt_cache) |w| try conf.put(a, "resumed", try json.intValue(a, w.resumed));
+            try runtime.put(a, "confidential", .{ .object = conf });
+        }
         if (m.stats.loop_period) |period| {
             const loop_field = try json.newObject(a);
             try loop_field.put(a, "period", try json.intValue(a, period));
