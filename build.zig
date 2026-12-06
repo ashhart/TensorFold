@@ -289,6 +289,7 @@ pub fn build(b: *std.Build) void {
         _ = @import("zig/build/shard_helper.zig").attach(b, test_step, b.addTest(.{ .root_module = api_mod }), 4);
     }
     poolChecks(b, b.graph.host, test_step);
+    core_checks.tuneHostTests(b, b.graph.host, test_step);
     const with_hip = b.option(bool, "hip", "Enable the opt-in HIP backend and its host/device targets") orelse false;
     const hip_options = hip_build.options(b); // declared on every target (#1165), used only with -Dhip=true
     hip_build.loaderTests(b, test_step);
