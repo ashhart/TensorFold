@@ -64,6 +64,21 @@ output.
    On a switchless 4-rank ConnectX-7 ring, add `TF_TP_ROCE_RELAY=1` and a ring `NCCL_GRAPH_FILE`; optionally set
    `TF_HY4_ENGRAM_MODE=resident` on `TP=4` to keep each rank's Engram slice resident in RAM.
 
+## ModelOpt NVFP4 build
+
+`atakans/Hy4-flash-NVFP4@30f201acf0` (ModelOpt 0.48, 153.3 GiB) serves on the same path, checked at `TP=2` only. `hf_quant_config.json` selects it: the dense
+FFN, shared and routed experts load as NVFP4 (W4A16: e2m1 codes, e4m3 scales per 16 inputs, a global scale per
+projection), attention and the rest as stored. Prompt tiles use `runFact`, the decode form's sums, so drafted and plain
+runs give the same tokens. The Engram tables are e4m3 rows with a bf16 `weight_scale_inv`; `tf-hy4-engram-pack pack`
+copies the codes and widens the scales, nothing is requantized. `lm_head` is stored fp32 (widened bf16) and is narrowed
+back exactly; a value with low bits is refused.
+
+```sh
+./zig-out/bin/tf-hy4-engram-pack pack /path/to/Hy4-flash-NVFP4 /path/to/hy4-engram-nv4
+TF_RANK_SECRET_FILE=/path/to/rank.key TF_TP_ROCE_FAST=1 TF_TP_MAILBOX_MAX_KB=1024 TF_HY4_ENGRAM_DIR=/path/to/hy4-engram-nv4 \
+./zig-out/native/bin/tensorfold-native serve /path/to/Hy4-flash-NVFP4 --precision full --tp 2 --rank <0|1> --master <RANK0_IP> --context 32768 --parallel 8
+```
+
 ## Measured throughput and parity on GB10 (`sm_121`)
 
 42-layer `tencent/Hy4-flash-FP8` (`--precision full --context 32768`, BF16 paged KV, built-in 5-layer `DFly2`, `TF_HY4_SHARD_REP=1`, ConnectX-7 RoCE):

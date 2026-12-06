@@ -121,7 +121,14 @@ pub const Config = struct {
         const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 22));
         defer gpa.free(text);
         var why: Why = .{};
-        var c = parse(gpa, text, &why) catch |e| {
+        // a ModelOpt NVFP4 build names its quantization in hf_quant_config.json (checked by Stored.read), not here
+        const q_path = try std.fs.path.join(gpa, &.{ dir, "hf_quant_config.json" });
+        defer gpa.free(q_path);
+        const nvfp4 = if (std.Io.Dir.cwd().access(io, q_path, .{})) |_| true else |e| switch (e) {
+            error.FileNotFound => false,
+            else => return e,
+        };
+        var c = parseAs(gpa, text, nvfp4, &why) catch |e| {
             if (why.len > 0) std.log.err("{s}: {s}", .{ path, why.text() });
             return e;
         };
@@ -269,8 +276,13 @@ fn engram(c: *Config, text: Obj, why: *Why) !void {
     }
 }
 
-/// config.json's text; a refusal's reason goes to `why`.
+/// config.json's text of the block-FP8 release; a refusal's reason goes to `why`.
 pub fn parse(allocator: std.mem.Allocator, json_text: []const u8, why: *Why) !Config {
+    return parseAs(allocator, json_text, false, why);
+}
+
+/// config.json's text; `nvfp4`: a ModelOpt NVFP4 build, whose config.json carries no quantization_config.
+pub fn parseAs(allocator: std.mem.Allocator, json_text: []const u8, nvfp4: bool, why: *Why) !Config {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, json_text, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.BadConfig;
@@ -291,7 +303,12 @@ pub fn parse(allocator: std.mem.Allocator, json_text: []const u8, why: *Why) !Co
     const blocks = if (q) |m| (if (m.get("weight_block_size")) |x| x == .array and x.array.items.len == 2 and
         x.array.items[0] == .integer and x.array.items[0].integer == 128 and
         x.array.items[1] == .integer and x.array.items[1].integer == 128 else false) else false;
-    if (!fp8 or !blocks) {
+    if (nvfp4) {
+        if (q != null) {
+            why.set("an NVFP4 build (hf_quant_config.json) with a quantization_config in config.json: not a ModelOpt export", .{});
+            return error.UnsupportedQuantization;
+        }
+    } else if (!fp8 or !blocks) {
         why.set("Hy4-flash on CUDA reads its block-FP8 release (e4m3, 128 x 128 blocks)", .{});
         return error.UnsupportedQuantization;
     }
@@ -432,4 +449,17 @@ test "parse accepts both engram_fp8_embedding true and false" {
     defer testing.allocator.free(alt);
     const c_false = try parse(testing.allocator, alt, &why);
     try testing.expect(!c_false.engram_fp8_embedding);
+}
+
+test "an NVFP4 build parses without quantization_config; the FP8 release still needs its block-FP8 one" {
+    const testing = std.testing;
+    const raw = @embedFile("fixtures/config.json");
+    var why: Why = .{};
+    const needle = "\"quantization_config\"";
+    const idx = std.mem.indexOf(u8, raw, needle) orelse return error.TestUnexpectedResult;
+    const bare = try std.mem.concat(testing.allocator, u8, &.{ raw[0..idx], "\"quantization_config_absent\"", raw[idx + needle.len ..] });
+    defer testing.allocator.free(bare);
+    _ = try parseAs(testing.allocator, bare, true, &why);
+    try testing.expectError(error.UnsupportedQuantization, parse(testing.allocator, bare, &why));
+    try testing.expectError(error.UnsupportedQuantization, parseAs(testing.allocator, raw, true, &why));
 }
