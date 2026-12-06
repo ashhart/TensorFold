@@ -4,6 +4,7 @@
 #include <cuda_fp16.h>
 #include <cuda_pipeline.h>
 #include "exl3_decode.cuh"
+#include "common/row_stream.cuh"
 
 namespace ink2o {
 
@@ -143,6 +144,68 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot(const uint16_t*
         static_cast<uint16_t*>(out)[row * J + j] = tobf(s);
     else
         static_cast<float*>(out)[row * J + j] = s;
+}
+
+namespace ink2o {
+
+// tf_ink2_rowdot's sums for kRows rows x kOuts outputs a warp: lane l adds columns l, l + 32, ... in order, as there.
+template <int kOuts, int kRows>
+struct StreamDot {
+    float s[kRows][kOuts];
+    int C;
+    __device__ __forceinline__ void chunk(const uint4 (*w)[32], const uint4 (*x)[32], int t, int nr) {
+        const int lane = threadIdx.x & 31, n = min(256, C - t * 256);
+        const uint16_t* ws = reinterpret_cast<const uint16_t*>(w);
+        const uint16_t* xs = reinterpret_cast<const uint16_t*>(x);
+#pragma unroll
+        for (int c = lane; c < 256; c += 32) {
+            if (c >= n) break;
+            float wv[kOuts];
+#pragma unroll
+            for (int o = 0; o < kOuts; ++o) wv[o] = bf(ws[o * 256 + c]);
+#pragma unroll
+            for (int r = 0; r < kRows; ++r) {
+                if (r >= nr) break;
+                const float xv = bf(xs[r * 256 + c]);
+#pragma unroll
+                for (int o = 0; o < kOuts; ++o) s[r][o] += xv * wv[o];
+            }
+        }
+    }
+};
+
+constexpr int kStreamWarps = 4, kStreamOuts = 2, kStreamRows = 8;  // ops.zig's stream launch
+using Stream = tf_common::RowStream<kStreamWarps, kStreamOuts, kStreamRows, 3>;
+
+}  // namespace ink2o
+
+// tf_ink2_rowdot's bits for large weights (ops.rowdot): 8 rows x 8 outputs a block, rows streamed by row_stream.cuh.
+extern "C" __global__ void __launch_bounds__(kStreamWarps * 32) tf_ink2_rowdot_stream(
+    const uint16_t* __restrict__ x, const uint16_t* __restrict__ W, void* __restrict__ out, int rows, int J, int C,
+    int out_bf16, int act) {
+    __shared__ Stream::Smem sm;
+    StreamDot<kStreamOuts, kStreamRows> p;
+#pragma unroll
+    for (int r = 0; r < kStreamRows; ++r)
+#pragma unroll
+        for (int o = 0; o < kStreamOuts; ++o) p.s[r][o] = 0.0f;
+    p.C = C;
+    Stream::run(sm, reinterpret_cast<const uint8_t*>(W), reinterpret_cast<const uint8_t*>(x), C * 2, rows, J, p);
+    const int lane = threadIdx.x & 31, j0 = (blockIdx.y * kStreamWarps + (threadIdx.x >> 5)) * kStreamOuts;
+#pragma unroll
+    for (int r = 0; r < kStreamRows; ++r)
+#pragma unroll
+        for (int o = 0; o < kStreamOuts; ++o) {
+            float s = warpSum(p.s[r][o]);
+            const int j = j0 + o;
+            const size_t row = static_cast<size_t>(blockIdx.x) * kStreamRows + r;
+            if (lane != 0 || j >= J || row >= static_cast<size_t>(rows)) continue;
+            if (act == 1) s = 1.0f / (1.0f + expf(-s));
+            if (out_bf16)
+                static_cast<uint16_t*>(out)[row * J + j] = tobf(s);
+            else
+                static_cast<float*>(out)[row * J + j] = s;
+        }
 }
 
 // Router picks per row: top-K of score + bias (ties to the lower id), weights score / sum(scores) * scale (fp32).
