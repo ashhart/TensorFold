@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- mlx_tf and vulkan_tf loaders now refuse malformed quantized checkpoints instead of panicking or misreading them. A tensor whose shape does not match its byte span is refused. So are packed embeddings whose dtype, shape or span disagree, and affine scales with no dims, zero or too many groups, or short scale or bias data. Mismatched per-expert tensors are refused too. Mixed-precision MLX checkpoints, such as a 6-bit embedding over 4-bit layers, still load. Thanks to @joshuaswarren (#6125)
+
 - fix(mlx_tf): refuse malformed config.json instead of panicking (#6508). Thanks to @joshuaswarren.
 
 - Add opt-in SenseNova-Loop-9B CUDA MTP drafting from its BF16 side file, with shared verification and rollback. Thanks @Maxrio9 for #3867. (#6594)
