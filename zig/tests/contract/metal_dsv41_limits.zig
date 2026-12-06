@@ -33,7 +33,7 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 attn ")) {
         if (!assemble) return @as(Launch, undefined);
-        return .{ .decl = d, .function = fun, .here = sources.dsv41.csa2_attn, .pre_m5 = sources.dsv41.csa2_attn };
+        return .{ .decl = d, .function = fun, .here = sources.dsv41.csa2_attn_dec, .pre_m5 = sources.dsv41.csa2_attn_dec };
     }
     if (std.mem.startsWith(u8, d.name, "dsv41 topk512 ")) {
         if (!assemble) return @as(Launch, undefined);

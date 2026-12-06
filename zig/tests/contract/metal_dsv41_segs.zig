@@ -15,7 +15,7 @@ const fu = dm.fused;
 const at = dm.attn;
 const D = 512;
 
-pub const Which = enum { kv, pool, rt, pack, attn, attn_pf };
+pub const Which = enum { kv, pool, rt, pack, attn, attn_pf, attn_swa, attn_swa_pf, attn_2sg_pf };
 
 const names = [_][]const u8{
     "dsv41 fused kv segs tf_dsv41_f_kv_segs",
@@ -24,12 +24,18 @@ const names = [_][]const u8{
     "dsv41 compress fp4 pack segs tf_dsv41_c_fp4pack_segs",
     "dsv41 attn decode segs bf16 tf_dsv41_attn_dec_segs_bf16",
     "dsv41 attn decode segs prefetch bf16 tf_dsv41_attn_dec_segs_pf_bf16",
+    "dsv41 attn decode segs swa bf16 tf_dsv41_attn_dec_segs_swa_bf16",
+    "dsv41 attn decode segs swa prefetch bf16 tf_dsv41_attn_dec_segs_swa_pf_bf16",
+    "dsv41 attn decode segs 2sg prefetch bf16 tf_dsv41_attn_dec_segs_2sg_pf_bf16",
 };
 const replaces = [_][]const u8{
     "tf_dsv41_f_kv a slot",
     "tf_dsv41_c_pool2 and two tf_dsv41_g_scatter a slot",
     "tf_dsv41_c_fp4rt a slot",
     "tf_dsv41_c_fp4pack a slot",
+    "tf_dsv41_attn_dec_bf16 or _pf_bf16 a slot, by its rows",
+    "tf_dsv41_attn_dec_bf16 or _pf_bf16 a slot, by its rows",
+    "tf_dsv41_attn_dec_bf16 or _pf_bf16 a slot, by its rows",
     "tf_dsv41_attn_dec_bf16 or _pf_bf16 a slot, by its rows",
     "tf_dsv41_attn_dec_bf16 or _pf_bf16 a slot, by its rows",
 };
@@ -40,10 +46,19 @@ fn none(_: c.Shape) usize {
 
 /// rows: the launch's rows; k: its slots; n: attention heads (otherwise unused).
 const served = [_]c.Shape{
-    .{ .rows = 4, .n = 4, .k = 2 },  .{ .rows = 1, .n = 4, .k = 1 },   .{ .rows = 2, .n = 4, .k = 2 },
-    .{ .rows = 4, .n = 4, .k = 4 },  .{ .rows = 16, .n = 4, .k = 1 },  .{ .rows = 16, .n = 4, .k = 2 },
-    .{ .rows = 16, .n = 4, .k = 4 }, .{ .rows = 17, .n = 4, .k = 2 },  .{ .rows = 17, .n = 4, .k = 4 },
-    .{ .rows = 5, .n = 64, .k = 3 }, .{ .rows = 16, .n = 64, .k = 4 }, .{ .rows = 2, .n = 4, .k = 1 },
+    .{ .rows = 3, .n = 4, .k = 2 },
+    .{ .rows = 4, .n = 4, .k = 2 },
+    .{ .rows = 1, .n = 4, .k = 1 },
+    .{ .rows = 2, .n = 4, .k = 2 },
+    .{ .rows = 4, .n = 4, .k = 4 },
+    .{ .rows = 16, .n = 4, .k = 1 },
+    .{ .rows = 16, .n = 4, .k = 2 },
+    .{ .rows = 16, .n = 4, .k = 4 },
+    .{ .rows = 17, .n = 4, .k = 2 },
+    .{ .rows = 17, .n = 4, .k = 4 },
+    .{ .rows = 5, .n = 64, .k = 3 },
+    .{ .rows = 16, .n = 64, .k = 4 },
+    .{ .rows = 2, .n = 4, .k = 1 },
 };
 
 pub fn spec(w: Which, name: []const u8) c.Spec {
@@ -119,6 +134,14 @@ pub const Probe = struct {
                 .rt => cp.fp4rtSegs(&pl.compress, e, L.whole(in[0]), L.whole(in[lay.dest]), t, rs, rows, D),
                 .pack => cp.fp4packSegs(&pl.compress, e, L.whole(in[0]), t, rs, rows, lay.packArgs(L.whole(in[lay.dest]))),
                 .attn, .attn_pf => try at.encodeDecodeSegs(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) }, p.which == .attn_pf),
+                .attn_swa, .attn_swa_pf => try at.encodeDecodeSegsSwa(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) }, p.which == .attn_swa_pf),
+                .attn_2sg_pf => {
+                    if (rows == 3 and L.slots == 2) {
+                        const keys = dm.segs.keyCount(255, @intCast(L.size[0]), 2);
+                        std.debug.assert(keys == at.short_keys);
+                        try at.encodeDecodeSegsComp(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) }, true, keys);
+                    } else try at.encodeDecodeSegs2Sg(&pl.attn, e, L.attnBind(outs, 0, 0), .{ .buf = t.buf, .off = t.off }, .{ .buf = rs.buf, .off = rs.off }, .{ .rows = rows, .heads = @intCast(L.heads) });
+                },
             }
             return;
         }
@@ -140,7 +163,7 @@ pub const Probe = struct {
                     const k = L.whole(L.state(outs, j)[0]);
                     cp.fp4pack(&pl.compress, e, L.plus(in[0], r0 * 128 * 2), k, k, n, lay.packArgs(L.plus(in[lay.dest], r0 * 4)));
                 },
-                .attn, .attn_pf => try at.encodeDecode(&pl.attn, e, L.attnBind(outs, j, r0), .{ .rows = n, .heads = @intCast(L.heads) }),
+                .attn, .attn_pf, .attn_swa, .attn_swa_pf, .attn_2sg_pf => try at.encodeDecode(&pl.attn, e, L.attnBind(outs, j, r0), .{ .rows = n, .heads = @intCast(L.heads) }),
             }
         }
     }
@@ -194,6 +217,11 @@ pub const Suite = struct {
         .{ .w = .attn, .ctl = 0, .name = names[4] },
         .{ .w = .attn, .ctl = 6, .name = "dsv41 attn decode segs control: every row reads the first slot's keys" },
         .{ .w = .attn_pf, .ctl = 0, .name = names[5] },
+        .{ .w = .attn_swa, .ctl = 0, .name = names[6] },
+        .{ .w = .attn_swa, .ctl = 6, .name = "dsv41 attn decode segs swa control: every row reads the first slot's window" },
+        .{ .w = .attn_swa_pf, .ctl = 0, .name = names[7] },
+        .{ .w = .attn_2sg_pf, .ctl = 0, .name = names[8] },
+        .{ .w = .attn_2sg_pf, .ctl = 6, .name = "dsv41 attn decode segs 2sg control: every row reads the first slot's keys" },
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
@@ -221,7 +249,7 @@ pub const Suite = struct {
         var cases: usize = 0;
         var differ: usize = 0;
         for (s.probes.items) |p| {
-            if (p.ctl != 0 or p.which == .attn_pf) continue;
+            if (p.ctl != 0 or p.which == .attn_pf or p.which == .attn_swa or p.which == .attn_swa_pf or p.which == .attn_2sg_pf) continue;
             if (old == null) old = try lay.Pipes.loadBase(s.a, s.device);
             for (served, 0..) |shape, i| for ([_]g.Fill{ .random, .nonfinite }) |fill| {
                 if (!try p.prepare(shape, fill, seed + i)) continue;

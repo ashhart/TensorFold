@@ -66,7 +66,21 @@ pub fn attend(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rat
         .o = cv(attn.Ref, s.o),
     };
     var most: u32 = 0;
-    for (x.segs) |sg| most = @max(most, sg.n);
+    var max_keys: u32 = 0;
+    for (x.segs) |sg| {
+        most = @max(most, sg.n);
+        if (ratio > 0) {
+            // The indexer sees only completed groups: scratch.writeRow's last visible count is floor(end / ratio).
+            const keys = segs.keyCount(sg.p0, sg.n, ratio);
+            const last = Meta.vis + (ratio - 1) * pipelines.max_rows + sg.r0 + sg.n - 1;
+            std.debug.assert(s.i32s(s.metaAt(last), 1)[0] == @as(i32, @intCast(keys)));
+            max_keys = @max(max_keys, keys);
+        }
+    }
     const call: attn.Call = .{ .rows = x.rows, .heads = c.heads, .out = .bf16 };
-    try attn.encodeDecodeSegs(&x.p.attn, e, b, cv(attn.Ref, tab), cv(attn.Ref, segs.rowSlots(x)), call, most <= attn.prefetch_rows);
+    if (ratio == 0) {
+        try attn.encodeDecodeSegsSwa(&x.p.attn, e, b, cv(attn.Ref, tab), cv(attn.Ref, segs.rowSlots(x)), call, most <= attn.prefetch_rows);
+    } else {
+        try attn.encodeDecodeSegsComp(&x.p.attn, e, b, cv(attn.Ref, tab), cv(attn.Ref, segs.rowSlots(x)), call, most <= attn.prefetch_rows, max_keys);
+    }
 }
