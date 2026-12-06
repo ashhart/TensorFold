@@ -22,7 +22,8 @@ pub fn refusal(s: Serving) ?anyerror {
 
 /// The overlay at `path` (.safetensors, sidecar .json beside it) on engine `e` for `passes`; null at one: stock.
 /// `cd_omega` (--loop-cd-omega) overrides the sidecar's `loop_cd_omega`; null: the sidecar's (0 without one).
-pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_omega: ?f32) !?*Loop {
+/// `cd_ref_first` (--loop-cd-ref first|prev) overrides its `loop_cd_ref`; null: the sidecar's (prev without one).
+pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_omega: ?f32, cd_ref_first: ?bool) !?*Loop {
     if (passes <= 1) {
         std.log.info("flashnext: --loop-passes 1 serves the stock model; {s} is not loaded", .{path});
         if (cd_omega) |w| if (w != 0) std.log.warn("flashnext: --loop-cd-omega {d} needs two passes or more; one pass serves without it", .{w});
@@ -48,11 +49,9 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_
         }
     }
     if (cd_omega) |w| cfg.cd_omega = w;
+    if (cd_ref_first) |f| cfg.cd_ref_first = f;
     try cfg.check(geo);
-    if (cfg.cdOn(passes)) {
-        if (cfg.cd_ref_first) return error.LoopCdRefFirst; // m_0 kept apart: not served; "prev" reads the kept m_prev
-        if (cfg.core_end >= geo.layers) return error.LoopCdWithoutCoda;
-    }
+    if (cfg.cdOn(passes) and cfg.core_end >= geo.layers) return error.LoopCdWithoutCoda;
     if (cfg.deeperThanTrained(passes)) std.log.warn("flashnext: --loop-passes {d} is deeper than the {d} passes {s} was trained for; its pass and remaining slots past that were not trained, so answers may degrade", .{ passes, cfg.num_passes.?, path });
     var file = blk: {
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 32));
@@ -76,6 +75,7 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_
     l.* = .{ .gpa = gpa, .driver = d, .cfg = cfg, .passes = passes, .steps = &.{}, .loras = &.{}, .entries = &.{}, .mixers = &.{}, .mod = mod, .f = fns, .slots = .{ .linear = 0, .attn = 0 }, .li0 = 0, .lin_n = 0, .ai0 = 0, .att_n = 0 };
     // from here the Loop owns what it holds: deinit frees every buffer put in so far, and the Loop
     errdefer l.deinit();
+    l.scratch.m0_on = cfg.cdOn(passes) and cfg.cd_ref_first; // m_0's rows are allocated only for LoopCD with ref first
     l.loras = try gpa.alloc(?st.Lora, passes * st.layers_n * la.Target.count);
     @memset(l.loras, null);
     const ex = la.extraSlots(cfg, geo, passes);
@@ -163,7 +163,7 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_
     }
     std.log.info("flashnext: loop adapter {s}: layers [{d}, {d}) {d} passes, {d} LoRAs, coda {d}; {d} DeltaNet and {d} attention slots a stream more", .{ path, cfg.core_start, cfg.core_end, passes, f.hooks, cfg.coda_lora_layers, l.slots.linear, l.slots.attn });
     if (cfg.cdOn(passes)) {
-        std.log.info("flashnext: LoopCD-Hidden omega {d} after pass {d} (ref prev, rms match {}): the streams entering layer {d}", .{ cfg.cd_omega, passes, cfg.cd_rms_match, cfg.core_end });
+        std.log.info("flashnext: LoopCD-Hidden omega {d} after pass {d} (ref {s}, rms match {}): the streams entering layer {d}", .{ cfg.cd_omega, passes, if (cfg.cd_ref_first) "first" else "prev", cfg.cd_rms_match, cfg.core_end });
     } else if (cfg.cd_omega != 0) std.log.info("flashnext: LoopCD-Hidden omega {d} is off: loop_cd_thinking is false", .{cfg.cd_omega});
     return l;
 }
