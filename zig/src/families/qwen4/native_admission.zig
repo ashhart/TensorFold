@@ -28,6 +28,7 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     return g;
 }
 pub const Options = struct {
+    variant: ?[]const u8 = null,
     capacity: usize,
     window: usize = 16,
     streams: usize = 1,

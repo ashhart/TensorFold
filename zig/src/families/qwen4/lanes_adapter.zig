@@ -19,10 +19,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         pub fn init(a: std.mem.Allocator, e: *E, d: *D) !Self {
             const lanes = try a.alloc(Lane, e.o.streams);
             @memset(lanes, .{});
-            var h: std.crypto.hash.sha2.Sha256 = .init(.{});
-            h.update("qwen4-bf16-hf-v1\x00");
-            h.update(e.config_text);
-            return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = h.finalResult() };
+            const identity = if (@hasField(E, "expert_identity")) e.expert_identity else null;
+            return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = modelKey(e.config_text, identity) };
         }
         pub fn deinitDrained(l: *Self) void {
             l.a.free(l.lanes);
@@ -300,4 +298,16 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             lane.* = .{};
         }
     };
+}
+
+/// Legacy engines retain their previous key bytes; EXLR8 keys also bind the resolved selected units and indices.
+pub fn modelKey(config: []const u8, units: ?[32]u8) [32]u8 {
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    h.update("qwen4-bf16-hf-v1\x00");
+    h.update(config);
+    if (units) |digest| {
+        h.update("qwen4-exlr8\x00");
+        h.update(&digest);
+    }
+    return h.finalResult();
 }

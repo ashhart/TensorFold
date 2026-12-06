@@ -13,6 +13,11 @@ pub fn is(io: std.Io, dir: []const u8) bool {
     return has(io, dir, "dense/exlr8-vocab.safetensors");
 }
 
+/// Only the release marker changes dispatch; plain MLX and TFQ folders retain their existing owner.
+pub fn matches(io: std.Io, dir: []const u8, tag: []const u8) bool {
+    return std.mem.eql(u8, tag, "qwen4_exp") and is(io, dir);
+}
+
 pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !core.Checkpoint {
     var ck: core.Checkpoint = .{ .gpa = a, .io = io };
     errdefer ck.close();
