@@ -65,6 +65,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-metal-plan-host", "Unloaded Metal planning agrees with actual recording-host admission").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan_module, .filters = &.{"plan:"} })).step);
     parent.dependOn(step);
     const cu = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
+    const admission_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_cuda_admission_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
+    b.step("test-qwen4-cuda-admission-host", "Real TFQ release headers and named CUDA preflight refusals")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = admission_host, .filters = &.{"Qwen4 CUDA TFQ admission:"} })).step);
     const gdn_host = b.createModule(.{ .root_source_file = b.path("zig/qwen4_gdn_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "qwen4", .module = family } } });
     const gdn_step = b.step("test-qwen4-gdn-host", "Real recurrence launch wrappers under owned recording drivers");
     gdn_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host })).step);

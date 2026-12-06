@@ -44,12 +44,37 @@ pub fn Pack(comptime C: type) type {
             return len;
         }
 
-        fn fileBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8) !usize {
+        fn checkProjection(meta: *align(1) const F.Tfp6TensorMeta) !void {
+            if (!meta.hasA8()) return error.Qwen4Tfq6ExpectedA8;
+            if (meta.isMixed() or meta.r != meta.origR() or meta.c != meta.origC())
+                return error.Qwen4Tfq6UnsupportedGeometry;
+            if (!F.validRateX2(meta.rate_x2)) return error.InvalidTfq6Rate;
+        }
+
+        fn preflight(io: std.Io, file: std.Io.File, len: usize, name: []const u8, p: *cfg.Problem) !void {
+            var raw: [@sizeOf(F.Tfp6Header)]u8 = undefined;
+            if (try file.readPositionalAll(io, &raw, 0) != raw.len) return error.InvalidTfq6Shard;
+            const h = std.mem.bytesToValue(F.Tfp6Header, &raw);
+            var metas: [(moe.experts + 1) * 3]F.Tfp6TensorMeta = undefined;
+            const metadata = std.mem.sliceAsBytes(&metas);
+            if (h.off_meta < raw.len or h.off_meta > len or metadata.len > len - h.off_meta or
+                h.off_meta > h.off_scales or metadata.len > h.off_scales - h.off_meta)
+                return error.InvalidTfq6Shard;
+            if (try file.readPositionalAll(io, metadata, h.off_meta) != metadata.len) return error.InvalidTfq6Shard;
+            for (&metas) |*meta| checkProjection(meta) catch |err| {
+                var detail: [256]u8 = undefined;
+                return p.reject(try std.fmt.bufPrint(&detail, "{s}/{s}: {s}", .{ name, meta.nameSlice(), @errorName(err) }));
+            };
+        }
+
+        fn fileBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8, v2b: bool, p: *cfg.Problem) !usize {
             const path = try std.fs.path.join(a, &.{ dir, name });
             defer a.free(path);
             const file = try std.Io.Dir.cwd().openFile(io, path, .{});
             defer file.close(io);
-            return std.math.add(usize, try inspect(io, file), metadata_bytes);
+            const len = try inspect(io, file);
+            if (v2b) try preflight(io, file, len, name, p);
+            return std.math.add(usize, len, metadata_bytes);
         }
 
         pub fn bytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !usize {
@@ -58,7 +83,10 @@ pub fn Pack(comptime C: type) type {
             for (0..c.layers) |layer| {
                 var buffer: [48]u8 = undefined;
                 const name = try shardName(&buffer, layer);
-                const n = fileBytes(a, io, dir, name) catch |err| return moe.fileError(p, name, err);
+                const n = fileBytes(a, io, dir, name, c.tfq_v2b, p) catch |err| {
+                    if (err == error.UnsupportedQwen4) return err;
+                    return moe.fileError(p, name, err);
+                };
                 total = try std.math.add(usize, total, n);
             }
             return total;
@@ -66,9 +94,7 @@ pub fn Pack(comptime C: type) type {
 
         fn descriptor(expert: L.Expert) !F.ExpertMeta {
             for ([_]*align(1) const F.Tfp6TensorMeta{ expert.gate, expert.up, expert.down }) |projection| {
-                if (!projection.hasA8()) return error.Qwen4Tfq6ExpectedA8;
-                if (projection.isMixed() or projection.r != projection.origR() or projection.c != projection.origC())
-                    return error.Qwen4Tfq6UnsupportedGeometry;
+                try checkProjection(projection);
             }
             return T.moe_rt.expertMeta(expert.gate, expert.up, expert.down);
         }
