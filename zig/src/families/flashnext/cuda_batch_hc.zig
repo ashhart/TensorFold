@@ -49,6 +49,24 @@ pub fn writebackNorm(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     try pass.tri.hcWritebackNorm(h, h, pss, dummy, inj, y, wts, scale, norm, eps, rs, n, dims, streams, 2, s.slots - 1, s.slots, 1);
 }
 
+/// Execute a multi-part NVFP4 projection preserving each part's own weight_scale_2 without recalibration.
+pub fn laneParts(pass: anytype, x: u64, w: wt.Q4, out: u64, m: usize, sk: usize) !usize {
+    if (sk != 1 or w.parts_len == 0 or w.parts_len > w.parts.len) return error.UnexpectedTensor;
+    var col_off: usize = 0;
+    for (w.parts[0..w.parts_len]) |p| {
+        if (m == 1) {
+            try pass.k.nativeMatmul(pass.stream, x, w.k, 1, p.weight, out + col_off * 2, pass.s.native_part, .bf16);
+        } else {
+            // s.y holds (cap + 1) * slots * dims * 4 bytes and is idle once writeback has run before readout.
+            if (p.weight.n * 2 > pass.s.slots * dims * 4) return error.UnexpectedTensor;
+            try pass.k.nativeMatmul(pass.stream, x, w.k, m, p.weight, pass.s.y, pass.s.native_part, .bf16);
+            try pass.copyCols(pass.s.y, p.weight.n, out + col_off * 2, w.n, p.weight.n, m);
+        }
+        col_off += p.weight.n;
+    }
+    return 1;
+}
+
 /// A native read-out over rows [r0, r0 + n) whose normed rows are in: down, act and gates, up, the mix.
 pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const s = pass.s;
@@ -56,10 +74,26 @@ pub fn readoutNative(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize) !void {
     const norm = s.norm + r0 * wide * 2;
     const act = s.act + r0 * low * 2;
     const xs_act = s.xs_act + r0 * (low / 32) * 4;
-    const down = hc_w.down.native orelse return error.UnexpectedTensor;
     const up = hc_w.up.native orelse return error.UnexpectedTensor;
     if (n * hc_w.n_down * 4 > s.hc_part_bytes) return error.UnexpectedTensor; // one slice within hc_part (hcPartRows)
-    try pass.k.nativeMatmul(pass.stream, norm, wide, n, down, s.hc_part, s.native_part, .f32);
+    if (hc_w.down.isSplitParts()) {
+        if (hc_w.down.parts_len == 0 or hc_w.down.parts_len > hc_w.down.parts.len) return error.UnexpectedTensor;
+        var col_off: usize = 0;
+        for (hc_w.down.parts[0..hc_w.down.parts_len]) |p| {
+            if (n == 1) {
+                try pass.k.nativeMatmul(pass.stream, norm, wide, 1, p.weight, s.hc_part + col_off * 4, s.native_part, .f32);
+            } else {
+                // s.hc_up (cap * wide * 2 bytes) is idle until hc_w.up runs below; copyCols copies 16-bit units.
+                if (p.weight.n * 4 > wide * 2) return error.UnexpectedTensor;
+                try pass.k.nativeMatmul(pass.stream, norm, wide, n, p.weight, s.hc_up, s.native_part, .f32);
+                try pass.copyCols(s.hc_up, p.weight.n * 2, s.hc_part + col_off * 4, hc_w.n_down * 2, p.weight.n * 2, n);
+            }
+            col_off += p.weight.n;
+        }
+    } else {
+        const down = hc_w.down.native orelse return error.UnexpectedTensor;
+        try pass.k.nativeMatmul(pass.stream, norm, wide, n, down, s.hc_part, s.native_part, .f32);
+    }
     const inj_ptr = if (hc_w.has_inj == 1) inj else act;
     try pass.tri.hcReduceAct(s.hc_part, act, xs_act, inj_ptr, 1, n, streams, low, hc_w.n_down, hc_w.has_inj);
     try pass.k.nativeMatmul(pass.stream, act, low, n, up, s.hc_up, s.native_part, .bf16);
@@ -88,4 +122,79 @@ test "fused read-out: on takes the tiles from 768 rows and 0 keeps the five laun
     try std.testing.expect(!promptFused(disabled, hc_w, 3072));
     try std.testing.expect(!promptFused(enabled, hc_w, tiles.fused_rows - 1));
     try std.testing.expect(!promptFused(decode, hc_w, 3072));
+}
+
+test "multi-part NVFP4 projections execute each part with its own global scale on decode and batched passes" {
+    const cuda = @import("cuda");
+    const Call = struct { kind: enum { mm, copy }, scale: f32 = 0, out: u64 = 0, dst: u64 = 0, sp: usize = 0, dp: usize = 0, w: usize = 0, rows: usize = 0 };
+    const FakeK = struct {
+        log: *[16]Call,
+        n: *usize,
+        pub fn nativeMatmul(self: @This(), _: u8, _: u64, _: usize, rows: usize, wt_: cuda.qmmf.Weight, dst: u64, _: u64, _: cuda.qmmf.Out) !void {
+            self.log[self.n.*] = .{ .kind = .mm, .scale = wt_.scale, .out = dst, .w = wt_.n, .rows = rows };
+            self.n.* += 1;
+        }
+    };
+    const FakeTri = struct {
+        pub fn hcReduceAct(_: @This(), _: u64, _: u64, _: u64, _: u64, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) !void {}
+        pub fn hcDenseMix(_: @This(), _: u64, _: u64, _: u64, _: u64, _: usize, _: usize, _: usize) !void {}
+    };
+    const FakePass = struct {
+        k: FakeK,
+        tri: FakeTri = .{},
+        stream: u8 = 0,
+        s: parts.Scratch,
+        log: *[16]Call,
+        n: *usize,
+        pub fn copyCols(self: *@This(), _: u64, sp: usize, dst: u64, dp: usize, w: usize, rows: usize) !void {
+            self.log[self.n.*] = .{ .kind = .copy, .dst = dst, .sp = sp, .dp = dp, .w = w, .rows = rows };
+            self.n.* += 1;
+        }
+    };
+    var log: [16]Call = undefined;
+    var count: usize = 0;
+    var s: parts.Scratch = .{ .cap = 8, .slots = wt.slots, .hc_part_bytes = 64 * 1024 };
+    s.y = 0x5000;
+    s.hc_part = 0x6000;
+    s.hc_up = 0x7000;
+    var pass: FakePass = .{ .k = .{ .log = &log, .n = &count }, .s = s, .log = &log, .n = &count };
+    const zero: cuda.DeviceBuffer = .{ .d = undefined, .ptr = 0, .len = 0 };
+    var proj: wt.Q4 = .{ .w = zero, .s = zero, .b = zero, .n = 324, .k = wide, .native = .{ .mode = .fp4, .codes = 0, .scales = 0, .n = 0, .k = wide, .npad = 0 }, .parts_len = 2 };
+    proj.parts[0] = .{ .w = zero, .s = zero, .weight = cuda.nvfp4.weight(1, 2, 0.25, 320, wide) };
+    proj.parts[1] = .{ .w = zero, .s = zero, .weight = cuda.nvfp4.weight(3, 4, 0.5, 4, wide) };
+    // laneParts m=1 writes directly at BF16 column offsets; m=4 stages through s.y + copyCols.
+    try std.testing.expectEqual(@as(usize, 1), try laneParts(&pass, 0x100, proj, 0x2000, 1, 1));
+    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectEqual(@as(f32, 0.25), log[0].scale);
+    try std.testing.expectEqual(@as(u64, 0x2000), log[0].out);
+    try std.testing.expectEqual(@as(f32, 0.5), log[1].scale);
+    try std.testing.expectEqual(@as(u64, 0x2000 + 320 * 2), log[1].out);
+    count = 0;
+    try std.testing.expectEqual(@as(usize, 1), try laneParts(&pass, 0x100, proj, 0x2000, 4, 1));
+    try std.testing.expectEqual(@as(usize, 4), count);
+    try std.testing.expectEqual(@as(u64, 0x5000), log[0].out);
+    try std.testing.expectEqual(@as(u64, 0x2000), log[1].dst);
+    try std.testing.expectEqual(@as(usize, 320), log[1].w);
+    try std.testing.expectEqual(@as(usize, 324), log[1].dp);
+    try std.testing.expectEqual(@as(u64, 0x2000 + 320 * 2), log[3].dst);
+    try std.testing.expectEqual(@as(usize, 4), log[3].w);
+    // readoutNative n=1 writes FP32 directly into hc_part; n=4 stages through hc_up + 16-bit copyCols (2x width).
+    const hc_w: wt.HcW = .{ .scale = zero, .down = proj, .up = .{ .w = zero, .s = zero, .b = zero, .n = wide, .k = low, .native = cuda.nvfp4.weight(5, 6, 0.75, wide, low) }, .n_down = 324, .has_inj = 1 };
+    count = 0;
+    try readoutNative(&pass, hc_w, 0, 1);
+    try std.testing.expectEqual(@as(usize, 3), count);
+    try std.testing.expectEqual(@as(f32, 0.25), log[0].scale);
+    try std.testing.expectEqual(@as(u64, 0x6000), log[0].out);
+    try std.testing.expectEqual(@as(f32, 0.5), log[1].scale);
+    try std.testing.expectEqual(@as(u64, 0x6000 + 320 * 4), log[1].out);
+    try std.testing.expectEqual(@as(f32, 0.75), log[2].scale);
+    count = 0;
+    try readoutNative(&pass, hc_w, 0, 4);
+    try std.testing.expectEqual(@as(usize, 5), count);
+    try std.testing.expectEqual(@as(u64, 0x7000), log[0].out);
+    try std.testing.expectEqual(@as(u64, 0x6000), log[1].dst);
+    try std.testing.expectEqual(@as(usize, 640), log[1].w);
+    try std.testing.expectEqual(@as(usize, 648), log[1].dp);
+    try std.testing.expectEqual(@as(u64, 0x6000 + 320 * 4), log[3].dst);
+    try std.testing.expectEqual(@as(usize, 8), log[3].w);
 }
