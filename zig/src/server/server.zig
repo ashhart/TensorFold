@@ -52,6 +52,25 @@ pub fn nameStructure(format: ?[]const u8, request: *api.Request) void {
     if (request.structure) |*st| st.field = name;
 }
 
+/// All choices share the same entropy draw, including a failure. Configured and prompt seeds never need this draw.
+pub const ChoiceSeed = struct {
+    mutex: std.Io.Mutex = .init,
+    result: ?(std.Io.RandomSecureError!u64) = null,
+
+    fn get(cs: *ChoiceSeed, io: std.Io) std.Io.RandomSecureError!u64 {
+        cs.mutex.lockUncancelable(io);
+        defer cs.mutex.unlock(io);
+        if (cs.result == null) cs.result = freshSeed(io);
+        return cs.result.?;
+    }
+};
+
+fn freshSeed(io: std.Io) std.Io.RandomSecureError!u64 {
+    var bits: u64 = undefined;
+    try io.randomSecure(std.mem.asBytes(&bits));
+    return bits & 0x7fff_ffff_ffff_ffff;
+}
+
 pub const Server = struct {
     gpa: Allocator,
     io: std.Io,
@@ -259,6 +278,10 @@ pub const Server = struct {
 
     /// Request seeds override configured keys; otherwise use prompt keying or fresh entropy.
     pub fn resolveSampling(srv: *Server, cx: *Cx, f: Value, temperature: f64, prompt_ids: []const u32, instruct: bool) errors.Refused!?api.Sampling {
+        return srv.resolveChoiceSampling(cx, f, temperature, prompt_ids, instruct, null);
+    }
+
+    pub fn resolveChoiceSampling(srv: *Server, cx: *Cx, f: Value, temperature: f64, prompt_ids: []const u32, instruct: bool, shared: ?*ChoiceSeed) errors.Refused!?api.Sampling {
         _ = temperature; // the request's own temperature field decides, as in the Python server
         const options = try json.newObject(cx.a);
         const defaults = if (srv.samplingDefaults(instruct, f)) |d| try fields.parseNumbers(cx, d) else null;
@@ -274,10 +297,8 @@ pub const Server = struct {
         const seed: u64 = if (options.get("seed")) |s| seedBits(s) else if (srv.config.prompt_seed)
             api.seedFor(prompt_ids, srv.config.seed_salt)
         else fresh: {
-            var bits: u64 = undefined;
-            srv.io.randomSecure(std.mem.asBytes(&bits)) catch
-                return cx.fail(.server, "could not obtain a random request seed", .{});
-            break :fresh bits & 0x7fff_ffff_ffff_ffff;
+            const draw = if (shared) |cs| cs.get(srv.io) else freshSeed(srv.io);
+            break :fresh draw catch return cx.fail(.server, "could not obtain a random request seed", .{});
         };
         return .{
             .seed = seed,
