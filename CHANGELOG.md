@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2(metal_exl3): 2-band single-weight-read path in EXL3 v3 decode kernel (#5897). Thanks to @grantoverton.
+
 - Tests: the conformance kit's fake server holds each declared batch open until a load census counts it whole, so a slow runner no longer fails the overlap check at random.
 
 - Managed `tensorfold start` now shows byte-only model download progress (percent, GiB, MiB/s, ETA) while keeping cache paths hidden (#6267).
