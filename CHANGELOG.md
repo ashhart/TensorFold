@@ -427,7 +427,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `serve --confidential` refuses `BRAVE_SEARCH_API_KEY` in the environment, like the variables it already names, and on Windows checkpoint and cache paths of 260 characters or more now open through the `\\?\` long form instead of failing as file not found, as do new folders of 248 or more, the limit Windows applies before it needs a folder's short name, and relative paths whose full form passes the limit, which are made full before the length decides. The run guide says to pass API keys by file or environment on shared machines.
 
-- Checkpoint loading: TFQ3 and TFQ5 files whose records partly share weight words, scales or row-block tables are refused at load, while exact shared copies still load; empty TFQ4 dense shards and MiniMax fc cuts that are not whole 64-input groups are refused too. Checkpoints that load give the same tokens as before.
+- Checkpoint loading: TFQ3, TFQ4 and TFQ5 files whose records partly share weight words, scales or row-block tables are refused at load, while exact shared copies still load; empty TFQ4 dense shards and MiniMax fc cuts that are not whole 64-input groups are refused too. Checkpoints that load give the same tokens as before.
 
 - engines/mlx_tf: a standalone Apple Silicon Metal LLM and VLM engine with its own server, C API and Python package. Raw BF16 checkpoints load exactly as they are; pre-quantized MLX checkpoints are served as stored; `mlx_tf convert` writes TFQ by default.
 
