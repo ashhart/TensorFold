@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- TFQ readers refuse wrapped shard-header offsets and counts, with shard-bounds coverage in both engines' focused host step. Thanks @joshuaswarren. (#6136)
+
 - Inkling 2 Mini on Metal (NVFP4 build): greedy decode takes the GPU's argmax pick instead of scanning the full logits on the CPU; tokens are unchanged.
 
 - inkling2(metal_exl3): 2-band single-weight-read path in EXL3 v3 decode kernel (#5897). Thanks to @grantoverton.
