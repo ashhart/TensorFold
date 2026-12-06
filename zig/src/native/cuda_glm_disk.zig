@@ -211,7 +211,7 @@ fn open(store: *api.prompt_cache.Store, o: api.Open, root: []const u8, id: u64, 
         }
     }.bytes;
     // spill stays off: an eviction would gather on rank 0 mid-pass while the other ranks wait in the gate's all-reduce
-    return rows.attach(store.gpa, store, .{ .root = root, .identity = id, .cap = gibs(o.learn_gib), .floor = gibs(o.learn_min_free_gib), .daily = gibs(o.learn_daily_gib), .max_age_s = o.learn_max_age_s, .reclaim_others = o.learn_reclaim_others, .lookahead = store.rules.lookahead, .planned = store.rules.planned, .grid = store.rules.grid, .longest = longest });
+    return rows.attach(store.gpa, store, .{ .root = root, .identity = id, .cap = gibs(o.learn_gib), .floor = gibs(o.learn_min_free_gib), .daily = gibs(o.learn_daily_gib), .max_age_s = o.learn_max_age_s, .reclaim_others = o.learn_reclaim_others, .lookahead = store.rules.lookahead, .planned = store.rules.planned, .grid = store.rules.grid, .slots = @import("disk_spill.zig").slots(o), .longest = longest });
 }
 
 test "GLM disk attach: TF_KV_SHARE and more ranks than the prefixes hold are refused by name" {
@@ -253,9 +253,9 @@ test "CUDA disk open: GLM's store takes the shared attach's staging floor, so a 
     const default = (rows.Options{ .root = "", .identity = 0, .cap = 0, .floor = 0, .daily = 0 }).staging_bytes;
     const window = 131_072;
     // a RAM store that keeps the state, and one too small for it: the floor is the state's charge within that budget
-    for ([_]u64{ 8 << 30, 1 << 29 }) |budget| {
+    for ([_]u64{ 8 << 30, 1 << 29 }, [_]?i64{ null, 2 }) |budget, keep| {
         var store = api.prompt_cache.Store.init(gpa, .{ .ptr = &family, .vtable = &vt }, .{ .lookahead = 1 }, budget);
-        const r = open(&store, .{ .dir = "d", .model_type = "glm", .learn = root, .learn_conversations = true }, root, 7, window) catch |e| {
+        const r = open(&store, .{ .dir = "d", .model_type = "glm", .keep = keep, .learn = root, .learn_conversations = true }, root, 7, window) catch |e| {
             store.deinit();
             return e;
         };
@@ -263,6 +263,7 @@ test "CUDA disk open: GLM's store takes the shared attach's staging floor, so a 
         defer store.deinit(); // the store before its disk, as the rows fixtures close them
         try std.testing.expectEqual(r, store.disk.?);
         try std.testing.expectEqual(rows.Spill.off, r.spill);
+        try std.testing.expectEqual(if (keep) |n| @as(usize, @intCast(n)) else std.math.maxInt(usize), store.most);
         const long = try rows.write.coldCharge(r, 124_928); // a cold state larger than the sliced cap
         try std.testing.expect(long > default);
         try std.testing.expectEqual(default, r.staging_bytes); // sliced cap stays bounded
