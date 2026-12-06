@@ -158,3 +158,19 @@ test "tileFor selects BM=16 for decode/verify, BM=32 for medium passes, and BM=6
     try std.testing.expectEqual(Tile.m64, tileFor(3072));
     try std.testing.expectEqual(Tile.m64, tileFor(4096));
 }
+
+test "run refuses invalid shapes, TFQ4 hybrid layers, and unreserved scratch before touching CUDA" {
+    const k: Kernels = undefined;
+    var tk: tfq3.Kernels = undefined;
+    tk.xrot = null;
+    tk.xrot_elems = 0;
+    const router: grouped.Router = undefined;
+    const stream: Stream = undefined;
+    const plan: grouped.Plan = .{ .members = 0, .items = 0, .counts = 0, .rank = 0, .hist = 0 };
+    const base: tfq3.MoeLayer = .{ .weights = 0, .scales = 0, .metas = 0, .tables = 0, .experts = 512, .dims = 2560, .inter = 640 };
+
+    try std.testing.expectError(error.Tfq3Shape, k.run(&tk, router, stream, base, 0, 2560, 0, 11, plan, 0, 0, 11, 0, 513, 512, .m16, 0.0, 1, true));
+    try std.testing.expectError(error.Tfq3Shape, k.run(&tk, router, stream, .{ .weights = 0, .scales = 0, .metas = 0, .tables = 0, .experts = 512, .dims = 2500, .inter = 640 }, 0, 2500, 0, 11, plan, 0, 0, 11, 16, 513, 512, .m16, 0.0, 1, true));
+    try std.testing.expectError(error.UnsupportedQuantization, k.run(&tk, router, stream, .{ .weights = 0, .scales = 0, .metas = 0, .tables = 0, .has_tfq4 = true, .experts = 512, .dims = 2560, .inter = 640 }, 0, 2560, 0, 11, plan, 0, 0, 11, 16, 513, 512, .m16, 0.0, 1, true));
+    try std.testing.expectError(error.Tfq3ScratchNotReserved, k.run(&tk, router, stream, base, 0, 2560, 0, 11, plan, 0, 0, 11, 16, 513, 512, .m16, 0.0, 1, true));
+}

@@ -5,7 +5,7 @@ const check = @import("check.zig");
 const data = @import("tfq3_test_data.zig");
 const fmt = cuda.tfq3_format;
 const tf = cuda.tfq3;
-const mma_mod = cuda.tfq3_moe_mma;
+const mma_mod = cuda.tfq3.moe_mma;
 
 const dims: u32 = 2560;
 const inter: u32 = 640;
@@ -175,22 +175,41 @@ pub fn run(gpu: check.Gpu, kernels: *tf.Kernels, stream: cuda.Stream, tables: u6
         try check.expect(cos >= 0.99999, "TFQ3 MoE MMA M={d} cos={d:.7} worst_abs={d:.6}", .{ m, cos, worst_abs });
     }
 
-    // 2. BF16 output parity between BM=32 and BM=64 + accuracy check on M=65.
+    // 2. BF16 output + clamped SwiGLU (act_mode=0, lim=7.0) + 5 byte-identical repeats on M=65.
     {
         const m: usize = 65;
-        const bytes = m * slots * dims * 2;
+        const bytes_bf16 = m * slots * dims * 2;
+        const bytes_f32 = m * slots * dims * 4;
+        try d_mma16.fill8(0x5a, stream.handle);
         try d_mma32.fill8(0x5a, stream.handle);
         try d_mma64.fill8(0x5a, stream.handle);
-        try mma.run(kernels, router, stream, layer, dx.ptr, dims, dp.ptr, slots, plan, d_act.ptr, d_mma32.ptr, slots, m, max_e, skip_id, .m32, 0.0, 1, false);
-        try mma.run(kernels, router, stream, layer, dx.ptr, dims, dp.ptr, slots, plan, d_act.ptr, d_mma64.ptr, slots, m, max_e, skip_id, .m64, 0.0, 1, false);
+        try mma.run(kernels, router, stream, layer, dx.ptr, dims, dp.ptr, slots, plan, d_act.ptr, d_mma16.ptr, slots, m, max_e, skip_id, .m16, 7.0, 0, false);
+        try mma.run(kernels, router, stream, layer, dx.ptr, dims, dp.ptr, slots, plan, d_act.ptr, d_mma32.ptr, slots, m, max_e, skip_id, .m32, 7.0, 0, false);
+        try mma.run(kernels, router, stream, layer, dx.ptr, dims, dp.ptr, slots, plan, d_act.ptr, d_mma64.ptr, slots, m, max_e, skip_id, .m64, 7.0, 0, false);
         try stream.synchronize();
-        const m32_b = try a.alloc(u8, bytes);
+        const m16_b = try a.alloc(u8, bytes_bf16);
+        defer a.free(m16_b);
+        const m32_b = try a.alloc(u8, bytes_bf16);
         defer a.free(m32_b);
-        const m64_b = try a.alloc(u8, bytes);
+        const m64_b = try a.alloc(u8, bytes_bf16);
         defer a.free(m64_b);
+        try d_mma16.download(0, m16_b);
         try d_mma32.download(0, m32_b);
         try d_mma64.download(0, m64_b);
-        try check.sameBytes("TFQ3 MoE MMA BF16 BM=32 vs BM=64", m32_b, m64_b);
+        try check.sameBytes("TFQ3 MoE MMA BF16 clamped BM=16 vs BM=64", m16_b, m64_b);
+        try check.sameBytes("TFQ3 MoE MMA BF16 clamped BM=32 vs BM=64", m32_b, m64_b);
+
+        const rep0 = try a.alloc(u8, bytes_f32);
+        defer a.free(rep0);
+        const rep = try a.alloc(u8, bytes_f32);
+        defer a.free(rep);
+        for (0..5) |r| {
+            try d_mma64.fill8(0x5a, stream.handle);
+            try mma.run(kernels, router, stream, layer, dx.ptr, dims, dp.ptr, slots, plan, d_act.ptr, d_mma64.ptr, slots, m, max_e, skip_id, .m64, 0.0, 1, true);
+            try stream.synchronize();
+            try d_mma64.download(0, if (r == 0) rep0 else rep);
+            if (r > 0) try check.sameBytes("TFQ3 MoE MMA 5x repeat", rep, rep0);
+        }
     }
 
     // 3. Row-order / batch-invariance: M=1 solo vs shuffled 256-row batch must be byte-identical.
