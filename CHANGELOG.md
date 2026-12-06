@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `models`: label catalog quality scores from a superseded quality suite as legacy, and add `current_digest` and `legacy` to JSON quality records (#6638). Thanks @AlexanderYW for the report in #6632.
+
 - Known issues: record the gfx1151 cancellation fix from 1.1.2, drop the lesson-counter hold fixed in 1.1.4, and refresh stale release wording (#6637). Thanks @AlexanderYW for the report in #6633.
 
 - PR pre-flight: trace each documented behavior, option, refusal and capability to its production call site, with matching checklist items (#6636). Thanks @AlexanderYW for the report in #6630.
