@@ -5,6 +5,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const profiler = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_round_prof.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core } } });
     b.step("test-flashnext-round-prof-host", "Round times and dropped CUDA-event segments without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = profiler, .filters = &.{"round profiler:"} })).step);
     b.step("test-flashnext-single-slice-host", "Reduced native slices and unchanged zero-addition bits without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"single slice:"} })).step);
+    const reduced = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_flashnext_reduced_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "flashnext", .module = family } } });
+    const reduced_run = b.addRunArtifact(b.addTest(.{ .root_module = reduced }));
+    b.step("test-flashnext-reduced-contract-host", "Count-zero replacement registration and signed-zero controls without a GPU").dependOn(&reduced_run.step);
+    all.dependOn(&reduced_run.step);
     const compose = b.step("test-flashnext-compose-host", "Dense heads and shared expert composition without a GPU");
     compose.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "split out lane", "head split", "dense split", "full heads", "half the heads", "shared expert composition" } })).step);
     const lifetime = b.step("test-flashnext-rank-lifetime-host", "Rank startup, media, cache restore and failed collective ownership without a GPU");
