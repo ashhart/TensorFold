@@ -219,3 +219,28 @@ test "Gemma3 vision markers keep Gemma's IDs when a value is absent, too wide or
         try std.testing.expectEqual(c.eoi, cfg.vision_end_token_id);
     }
 }
+
+test "the published Gemma-3-4b-it config parses to the pinned geometry" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    // google/gemma-3-4b-it config.json (vision + text fields verbatim; mlx-community mirror pinned).
+    const published = "{\"architectures\":[\"Gemma3ForConditionalGeneration\"],\"boi_token_index\":255999,\"eoi_token_index\":256000,\"eos_token_id\":[1,106],\"image_token_index\":262144,\"initializer_range\":0.02,\"mm_tokens_per_image\":256,\"model_type\":\"gemma3\",\"text_config\":{\"hidden_size\":2560,\"intermediate_size\":10240,\"model_type\":\"gemma3_text\",\"num_hidden_layers\":34,\"rope_scaling\":{\"factor\":8.0,\"rope_type\":\"linear\"},\"sliding_window\":1024},\"torch_dtype\":\"bfloat16\",\"transformers_version\":\"4.50.0.dev0\",\"vision_config\":{\"hidden_size\":1152,\"image_size\":896,\"intermediate_size\":4304,\"model_type\":\"siglip_vision_model\",\"num_attention_heads\":16,\"num_hidden_layers\":27,\"patch_size\":14,\"vision_use_head\":false}}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = published });
+    const cfg = (try VisionConfig.load(a, dir)).?;
+    try std.testing.expectEqual(VisionKind.gemma3_siglip, cfg.kind);
+    try std.testing.expectEqual(@as(usize, 1152), cfg.hidden_size);
+    try std.testing.expectEqual(@as(usize, 4304), cfg.intermediate_size);
+    try std.testing.expectEqual(@as(usize, 27), cfg.depth);
+    try std.testing.expectEqual(@as(usize, 16), cfg.num_heads);
+    try std.testing.expectEqual(@as(usize, 14), cfg.patch_size);
+    try std.testing.expectEqual(@as(usize, 896), cfg.image_size);
+    try std.testing.expectEqual(@as(usize, 256), cfg.mm_tokens_per_image);
+    try std.testing.expectEqual(@as(usize, 2560), cfg.out_hidden_size);
+    try std.testing.expectEqual(@as(u32, 262144), cfg.image_token_id);
+    try std.testing.expectEqual(@as(u32, 255999), cfg.vision_start_token_id);
+    try std.testing.expectEqual(@as(u32, 256000), cfg.vision_end_token_id);
+}
