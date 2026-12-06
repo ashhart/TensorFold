@@ -324,8 +324,12 @@ pub const Head = struct {
         defer gpa.free(ids);
         const head_load = @import("cuda_mtp_load.zig");
         const role = try head_load.mode();
-        const head_t = try store.tensor("language_model.lm_head.weight");
-        const dense_head = head_t.dtype == .bf16 or (head_t.dtype == .u32 and head_t.rank == 2 and head_t.dim(1) == dims / 4);
+        const dense_head = if (store.tensor("language_model.lm_head.weight")) |tensor|
+            tensor.dtype == .bf16 or (tensor.dtype == .u32 and tensor.rank == 2 and tensor.dim(1) == dims / 4)
+        else |err| switch (err) {
+            error.MissingTensor => role == .bf16,
+            else => return err,
+        };
         h.artifact = try proposal.legacy.artifact(gpa, ids, .{ .vocab = vocab, .hidden = dims, .format = if (dense_head) "bf16" else "affine4", .group = if (dense_head) 0 else 32, .scale_recipe = if (dense_head) @tagName(role) else "stored affine4 group32" });
         errdefer h.artifact.deinit();
         h.ids = h.artifact.ids();

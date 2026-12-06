@@ -55,6 +55,7 @@ pub const Sets = struct {
     ripple: *@import("contract_ricursive_tp2.zig").Set,
     ripple_draft: *@import("contract_ricursive_tp2_draft.zig").Set,
     sparse_rows: *@import("contract_sparse_rows.zig").Set,
+    flashnext_exl3: *@import("contract_flashnext_exl3.zig").Set,
 
     /// Each set's kernels appended to `list`, in this order.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
@@ -168,6 +169,9 @@ pub const Sets = struct {
         const ripple_draft = try @import("contract_ricursive_tp2_draft.zig").Set.init(gpu, s, a, list);
         errdefer ripple_draft.deinit();
         const sparse_rows = try @import("contract_sparse_rows.zig").Set.init(gpu, s, a, list);
+        errdefer sparse_rows.deinit();
+        const flashnext_exl3 = try @import("contract_flashnext_exl3.zig").Set.init(gpu, s, a, list);
+        errdefer flashnext_exl3.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -214,10 +218,12 @@ pub const Sets = struct {
             .ripple = ripple,
             .ripple_draft = ripple_draft,
             .sparse_rows = sparse_rows,
+            .flashnext_exl3 = flashnext_exl3,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.flashnext_exl3.deinit();
         sets.sparse_rows.deinit();
         sets.hy4_mla_paged.deinit();
         sets.hy4_index_paged.deinit();

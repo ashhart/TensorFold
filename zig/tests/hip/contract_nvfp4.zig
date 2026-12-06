@@ -206,15 +206,15 @@ pub const Product = struct {
                     };
                     const term = c.fromBf16(t.x[r * s.k + j]) * code * scale;
                     switch (acc) {
-                        // exact fp32 sums: no intermediate rounding, one store; fp16 and bf16 round each step
-                        .f32 => exact += term,
+                        // full-precision oracle sums have no intermediate rounding; fp16 and bf16 round each step
+                        .f64, .f32 => exact += term,
                         .bf16 => a = @floatCast(core.bf16_round.bf16(@as(f64, a) + term)),
                         .f16 => a = @floatCast(@as(f16, @floatCast(@as(f64, a) + term))),
                         .none => unreachable,
                     }
                 }
                 out[r * s.n + col] = switch (acc) {
-                    .f32 => exact,
+                    .f64, .f32 => exact,
                     else => @floatCast(a),
                 };
             }
