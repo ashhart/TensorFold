@@ -142,10 +142,10 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     // ahead of the drafter's and --learn-conversations' refusals (--spill-gib sets that flag), on a line of its own
     if (o.spill == .evicted and F != nemotron.native and @import("cuda_disk.zig").keptDisk(F) == null) return "--spill-gib keeps evicted states on disk for Nemotron, the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 only on CUDA: serve this model without it";
     // GLM's disk store writes every rank's part between passes and stages nothing at eviction (cuda_glm_disk.attach)
-    if (@import("cuda_glm_disk.zig").serves(F) and (o.spill != .off or o.keep != null)) {
+    if (@import("cuda_glm_disk.zig").serves(F) and o.spill != .off) {
         const name = if (F == @import("glm_cuda").native_dsa) "full GLM-5.3" else "GLM-5.3-Flash";
-        return std.fmt.comptimePrint("--spill-gib and --checkpoint-slots: {s} on CUDA keeps states on disk " ++
-            "with --learn-conversations alone; serve it without them", .{name});
+        return std.fmt.comptimePrint("--spill-gib: {s} on CUDA keeps states on disk " ++
+            "with --learn-conversations alone; serve it without it", .{name});
     }
     // a live-half keep holds one KDA half, and GLM's disk image holds both (cuda_disk_image.zig)
     if (F == @import("glm_cuda").native and o.learn_conversations and @import("glm_cuda").snapshots.layout.liveHalfEnabled())
@@ -448,7 +448,7 @@ test "CUDA prompt cache admission: a promptless family accepts null and zero and
     try std.testing.expect(family(@import("lfm2_moe_cuda").native, .{ .dir = "d", .model_type = "lfm2_moe", .prompt_cache_gib = 4 }) == null);
 }
 
-test "--spill-gib and --checkpoint-slots open the families with a disk image; GLM and the rest refuse them by name" {
+test "--spill-gib and --checkpoint-slots open the families with a disk image; GLM takes slots, the rest refuse them by name" {
     const spilled: api.Open = .{ .dir = "d", .model_type = "m", .learn = "/s", .learn_conversations = true, .spill = .evicted, .keep = 2 };
     try std.testing.expect(backend(spilled) == null);
     try std.testing.expect(family(nemotron.native, spilled) == null);
@@ -459,9 +459,8 @@ test "--spill-gib and --checkpoint-slots open the families with a disk image; GL
     try std.testing.expectStringStartsWith(family(glm, spilled) orelse "", "--spill-gib keeps evicted states");
     const finish: api.Open = .{ .dir = "d", .model_type = "glm5_next", .learn = "/s", .learn_conversations = true, .spill = .finish };
     const slots: api.Open = .{ .dir = "d", .model_type = "glm5_next", .learn = "/s", .learn_conversations = true, .keep = 2 };
-    const flash = "--spill-gib and --checkpoint-slots: GLM-5.3-Flash ";
-    try std.testing.expectStringStartsWith(family(glm, finish) orelse "", flash);
-    try std.testing.expectStringStartsWith(family(glm, slots) orelse "", flash);
+    try std.testing.expectStringStartsWith(family(glm, finish) orelse "", "--spill-gib: GLM-5.3-Flash ");
+    try std.testing.expect(family(glm, slots) == null); // slots bounds the RAM entries beside the store
     try std.testing.expect(family(glm, .{ .dir = "d", .model_type = "glm5_next", .learn = "/s", .learn_conversations = true }) == null);
     const full = @import("glm_cuda").native_dsa; // the same store, named apart from Flash
     try std.testing.expectStringStartsWith(family(full, spilled) orelse "", "--spill-gib keeps evicted states");
@@ -476,9 +475,9 @@ test "--spill-gib and --checkpoint-slots open the families with a disk image; GL
     var full_slots = full_open;
     full_slots.keep = 2;
     const named = family(full, full_finish) orelse "";
-    try std.testing.expectStringStartsWith(named, "--spill-gib and --checkpoint-slots: full GLM-5.3 ");
+    try std.testing.expectStringStartsWith(named, "--spill-gib: full GLM-5.3 ");
     try std.testing.expect(std.mem.indexOf(u8, named, "Flash") == null);
-    try std.testing.expectEqualStrings(named, family(full, full_slots) orelse "");
+    try std.testing.expect(family(full, full_slots) == null);
     try std.testing.expect(family(full, full_open) == null);
     const Other = struct {};
     try std.testing.expectStringStartsWith(family(Other, spilled) orelse "", "--spill-gib keeps evicted states");
