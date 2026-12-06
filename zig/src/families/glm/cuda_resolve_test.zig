@@ -122,7 +122,7 @@ fn expectCalls(want: []const Call) !void {
     n = 0;
 }
 
-test "the boundary's local copies, raw gathers and collective gathers (with and without the group) keep every slot, size and stream" {
+test "GLM gather post: the boundary's local copies, raw gathers and collective gathers (with and without the group) keep every slot, size and stream" {
     const drv = driver();
     const lib = fakeLib();
     const stream: cuda.Stream = .{ .d = &drv, .handle = @ptrFromInt(stream_handle) };
@@ -159,7 +159,7 @@ test "the boundary's local copies, raw gathers and collective gathers (with and 
     }
 }
 
-test "TF_GLM_ROCE_FUSE off keeps the ordinary gather; eligible TP2 posts use one exact launch" {
+test "GLM gather post: TF_GLM_ROCE_FUSE off keeps the ordinary gather; eligible TP2 posts use one exact launch" {
     const drv = driver();
     const lib = fakeLib();
     const stream: cuda.Stream = .{ .d = &drv, .handle = @ptrFromInt(stream_handle) };
