@@ -528,3 +528,7 @@ test "layer kinds, head dims and the proportional RoPE table" {
     inverseFrequencies(false, &s);
     try std.testing.expect(s[127] > 0 and s[127] < s[1]);
 }
+
+pub fn parseExlr8(a: std.mem.Allocator, bytes: []const u8) !Config {
+    return @import("exlr8_config.zig").parse(@This(), a, bytes);
+}

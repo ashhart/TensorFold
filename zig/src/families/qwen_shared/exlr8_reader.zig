@@ -1,6 +1,6 @@
 //! Owned EXLR8 mappings (format and releases by Kindling AI); placement, record and checksum checks precede uploads.
 const std = @import("std");
-const schema = @import("exlr8_plan.zig");
+const qwen_schema = @import("exlr8_plan.zig");
 pub const default_profile = "bit235";
 /// With no --variant, a release without bit235 serves its K4 manifest.
 pub const default_variant = "k4";
@@ -8,7 +8,14 @@ pub fn manifestFormat(text: []const u8) bool {
     return std.mem.eql(u8, text, "exlr8-v2-manifest") or std.mem.eql(u8, text, "exlr8-v4-manifest");
 }
 pub fn Reader(comptime ex: type) type {
+    return ReaderFor(ex, qwen_schema);
+}
+pub fn ReaderFor(comptime ex: type, comptime schema: type) type {
     return struct {
+        const preferred = if (@hasDecl(schema, "default_profile")) schema.default_profile else default_profile;
+        fn supported(name: []const u8) bool {
+            return if (@hasDecl(schema, "supports")) schema.supports(name) else @import("exlr8_shapes.zig").byProfile(name) != null;
+        }
         const Self = @This();
         pub const Mapped = struct { relative: []const u8, file: ex.safetensors.File, view: ex.metadata.View };
         allocator: std.mem.Allocator,
@@ -71,13 +78,13 @@ pub fn Reader(comptime ex: type) type {
                 if (format != .string or !manifestFormat(format.string)) continue;
                 const identity = v.object.get("name");
                 const name = if (identity != null and identity.? == .string) identity.?.string else item.name;
-                if (std.mem.eql(u8, name, wanted orelse default_profile)) {
+                if (std.mem.eql(u8, name, wanted orelse preferred)) {
                     if (fallback) |old| a.free(old);
                     fallback = null;
                     return try a.dupe(u8, name);
                 }
-                const preferred = wanted == null and std.mem.eql(u8, name, default_variant);
-                if (fallback == null or preferred) {
+                const is_default_variant = wanted == null and std.mem.eql(u8, name, default_variant);
+                if (fallback == null or is_default_variant) {
                     if (fallback) |old| a.free(old);
                     fallback = try a.dupe(u8, name);
                 }
@@ -87,18 +94,24 @@ pub fn Reader(comptime ex: type) type {
         /// `variant` is --variant (null: bit235, else k4); a release without that manifest is refused by name.
         pub fn open(a: std.mem.Allocator, io: std.Io, root: []const u8, variant: ?[]const u8, why: *schema.Problem) !?*Self {
             const chosen = selected(a, io, root, variant) catch |err| {
-                why.set("manifests", variant orelse default_profile, @errorName(err));
+                why.set("manifests", variant orelse preferred, @errorName(err));
                 return err;
             } orelse return null;
             defer a.free(chosen);
-            if (@import("exlr8_shapes.zig").byProfile(chosen) == null) {
-                why.set("manifest", chosen, "unknown Qwen EXLR8 profile");
+            if (!supported(chosen)) {
+                why.set("manifest", chosen, if (@hasDecl(schema, "profile_reason")) schema.profile_reason else "unknown Qwen EXLR8 profile");
                 return error.QwenExlr8Profile;
             }
-            if (variant) |name| if (!std.mem.eql(u8, chosen, name)) {
-                why.set("manifest", name, "this release has no manifest for the variant");
-                return error.QwenExlr8Profile;
-            };
+            if (variant) |name| {
+                if (!supported(name)) {
+                    why.set("manifest", name, if (@hasDecl(schema, "profile_reason")) schema.profile_reason else "unknown Qwen EXLR8 profile");
+                    return error.QwenExlr8Profile;
+                }
+                if (!std.mem.eql(u8, chosen, name)) {
+                    why.set("manifest", name, "this release has no manifest for the variant");
+                    return error.QwenExlr8Profile;
+                }
+            }
             const self = try a.create(Self);
             self.* = .{ .allocator = a, .arena = std.heap.ArenaAllocator.init(a) };
             errdefer self.deinit(io);
@@ -121,6 +134,9 @@ pub fn Reader(comptime ex: type) type {
             while (try entries.next(io)) |item| {
                 if (!std.mem.endsWith(u8, item.name, ".safetensors")) continue;
                 const rel = try std.fmt.allocPrint(gpa, "dense/{s}", .{item.name});
+                if (@hasDecl(schema, "openFile")) {
+                    if (!schema.openFile(rel)) continue;
+                }
                 const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ root, rel });
                 var file = ex.safetensors.File.open(a, io, path) catch |err| {
                     why.set(rel, "file", @errorName(err));
@@ -128,11 +144,16 @@ pub fn Reader(comptime ex: type) type {
                 };
                 var held = false;
                 errdefer if (!held) file.close(io);
-                if (std.mem.eql(u8, profile, "bit215") and std.mem.eql(u8, rel, tessa_head.file)) {
-                    try tessa_head.verify(file.map.memory, why);
-                    self.head_verified = true;
+                if (comptime schema == qwen_schema) {
+                    if (std.mem.eql(u8, profile, "bit215") and std.mem.eql(u8, rel, tessa_head.file)) {
+                        try tessa_head.verify(file.map.memory, why);
+                        self.head_verified = true;
+                    }
                 }
-                const view = try ex.metadata.View.parse(gpa, file.map.memory);
+                const view = ex.metadata.View.parse(gpa, file.map.memory) catch |err| {
+                    why.set(rel, "header", @errorName(err));
+                    return err;
+                };
                 const length = std.mem.readInt(u64, file.map.memory[0..8], .little);
                 const header = try std.json.parseFromSliceLeaky(std.json.Value, gpa, file.map.memory[8..][0..@intCast(length)], .{});
                 try catalog.put(gpa, rel, header);
@@ -188,22 +209,26 @@ pub fn Reader(comptime ex: type) type {
                 why.set(e.file, e.stored, @errorName(err));
                 return err;
             };
-            if (e.packed_head) {
-                // Kindling AI's Tessa head has no trellis checksum; require its pinned publisher file hash instead.
-                if (!self.head_verified or !std.mem.eql(u8, e.file, tessa_head.file)) return error.QwenExlr8Hash;
-                const r = m.record;
-                if (r.format != .int4 or r.side == .input or r.out != e.shape[0] or r.in != e.shape[1] or r.rotation != 0 or r.group != 32) {
-                    why.set(e.file, e.stored, "int4 g32 head record disagrees with FORMAT.md");
-                    return error.QwenExlr8Shape;
+            if (comptime @hasField(schema.Entry, "packed_head")) {
+                if (e.packed_head) {
+                    // Kindling AI's Tessa head has no trellis checksum; require its pinned publisher file hash instead.
+                    if (!self.head_verified or !std.mem.eql(u8, e.file, tessa_head.file)) return error.QwenExlr8Hash;
+                    const r = m.record;
+                    if (r.format != .int4 or r.side == .input or r.out != e.shape[0] or r.in != e.shape[1] or r.rotation != 0 or r.group != 32) {
+                        why.set(e.file, e.stored, "int4 g32 head record disagrees with FORMAT.md");
+                        return error.QwenExlr8Shape;
+                    }
+                    m.base_verified = true;
+                    return m;
                 }
-                m.base_verified = true;
-                return m;
             }
-            if (m.record.format != .trellis or m.book != .pmcgx or m.record.halfWidth() != 2 * e.width or m.record.out != e.shape[0] or m.record.in != e.shape[1]) {
+            if (@hasDecl(schema, "validateMatrix")) {
+                try schema.validateMatrix(m, e, why);
+            } else if (m.record.format != .trellis or m.book != .pmcgx or m.record.halfWidth() != 2 * e.width or m.record.out != e.shape[0] or m.record.in != e.shape[1]) {
                 why.set(e.file, e.stored, "record disagrees with selected profile or family shape");
                 return error.QwenExlr8Shape;
             }
-            if (m.record.rotation != 0) for (0..m.record.in / 128) |block| {
+            if (!@hasDecl(schema, "validateMatrix") or (m.record.format == .trellis and m.record.rotation != 0)) for (0..m.record.in / 128) |block| {
                 const bytes = m.data[1].bytes;
                 const first: f16 = @bitCast(std.mem.readInt(u16, bytes[block * 256 ..][0..2], .little));
                 for (0..128) |i| {
@@ -222,12 +247,14 @@ pub fn Reader(comptime ex: type) type {
         }
         fn hash(self: *Self, io: std.Io, file: Mapped, why: *schema.Problem) ![]const u8 {
             const a = self.arena.allocator();
-            if (self.plan.dims.text_only) {
-                // Tessa ships no hash sidecars; trellis records were verified and the vocabulary file is pinned.
-                if (std.mem.eql(u8, file.relative, tessa_head.file)) return tessa_head.sha256;
-                var sum: [32]u8 = undefined;
-                std.crypto.hash.sha2.Sha256.hash(file.file.map.memory, &sum, .{});
-                return a.dupe(u8, &std.fmt.bytesToHex(sum, .lower));
+            if (comptime @hasField(schema.Plan, "dims")) {
+                if (self.plan.dims.text_only) {
+                    // Tessa ships no hash sidecars; trellis records were verified and the vocabulary file is pinned.
+                    if (std.mem.eql(u8, file.relative, tessa_head.file)) return tessa_head.sha256;
+                    var sum: [32]u8 = undefined;
+                    std.crypto.hash.sha2.Sha256.hash(file.file.map.memory, &sum, .{});
+                    return a.dupe(u8, &std.fmt.bytesToHex(sum, .lower));
+                }
             }
             const path = try std.fmt.allocPrint(a, "{s}/hashes/{s}.sha256", .{ self.root, file.relative });
             const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4096)) catch |err| {
@@ -253,9 +280,14 @@ pub fn Reader(comptime ex: type) type {
             for (self.plan.entries) |e| {
                 if (e.role == .vision or e.role == .mtp) continue;
                 var size: usize = 0;
-                if (e.packed_head) {
-                    size = e.shape[0] * e.shape[1] / 2 + e.shape[0] * (e.shape[1] / 32) * 2 + ((e.shape[0] + 31) / 32) * 8 + 1024;
-                } else if (e.matrix()) {
+                if (comptime @hasField(schema.Entry, "packed_head")) {
+                    if (e.packed_head) {
+                        size = e.shape[0] * e.shape[1] / 2 + e.shape[0] * (e.shape[1] / 32) * 2 + ((e.shape[0] + 31) / 32) * 8 + 1024;
+                        bytes = try std.math.add(usize, bytes, size);
+                        continue;
+                    }
+                }
+                if (e.matrix()) {
                     const n = e.shape[0];
                     const k = e.shape[1];
                     size = n * k * e.width / 8 + 2 * (n + k) + k + (n / 128) * (k / 128) * 8 + (n / 128) * @sizeOf(ex.job.Job) + 6 * 256;
@@ -270,7 +302,7 @@ pub fn Reader(comptime ex: type) type {
         }
     };
 }
-pub fn verifyHash(line: []const u8, relative: []const u8, bytes: []const u8, why: *schema.Problem) !void {
+pub fn verifyHash(line: []const u8, relative: []const u8, bytes: []const u8, why: *qwen_schema.Problem) !void {
     var fields = std.mem.tokenizeAny(u8, line, " \t\r\n");
     const hex = fields.next() orelse return error.QwenExlr8Hash;
     const second = fields.next() orelse return error.QwenExlr8Hash;
@@ -301,7 +333,7 @@ pub const tessa_head = struct {
     pub const file = identity.file;
     pub const sha256 = identity.sha256;
     pub const bytes = identity.bytes;
-    pub fn verify(data: []const u8, why: *schema.Problem) !void {
+    pub fn verify(data: []const u8, why: *qwen_schema.Problem) !void {
         if (data.len != bytes) {
             why.set(file, "sha256", "pinned publisher file size");
             return error.QwenExlr8Hash;
