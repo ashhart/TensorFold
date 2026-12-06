@@ -133,17 +133,25 @@ pub const Ple = struct {
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var k: Ple = undefined;
-        inline for (.{ "embed", "combine" }, .{ "gemma_ple_embed", "gemma_ple_combine" }) |field, name|
+        var made: usize = 0;
+        errdefer inline for (fields, 0..) |field, i| if (i < made) @field(k, field).deinit(); // a failed init frees what it made
+        inline for (.{ "embed", "combine" }, .{ "gemma_ple_embed", "gemma_ple_combine" }) |field, name| {
             @field(k, field) = try mtl.Pipeline.init(device, lib, name, false);
+            made += 1;
+        }
         const dl = try mtl.Library.fromSource(device, dense_text, mtl.CompileOptions.mlx());
         defer dl.deinit();
         k.dense = try mtl.Pipeline.init(device, dl, "gemma_dense4", false); // the bf16 per-layer linears
+        made += 1;
         k.gate = try mtl.Pipeline.init(device, dl, "gemma_dense4_gate", false);
         return k;
     }
 
+    /// The pipelines in init's order.
+    const fields = .{ "embed", "combine", "dense", "gate" };
+
     pub fn deinit(k: Ple) void {
-        inline for (.{ "embed", "combine", "dense", "gate" }) |field| @field(k, field).deinit();
+        inline for (fields) |field| @field(k, field).deinit();
     }
 };
 
