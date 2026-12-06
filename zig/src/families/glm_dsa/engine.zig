@@ -214,7 +214,7 @@ pub const Engine = struct {
         defer pool.pop();
         const s0 = e.scratch(0);
         const profile_prompt = @import("sys").environment.read(bool, "TF_GLM_PROMPT_PROFILE", false) catch false;
-        if (n <= 8 and !every and !profile_prompt) return slot_mod.chunkSmall(e, i, at, n, last);
+        if (n <= @min(@as(u32, 8), R) and !every and !profile_prompt) return slot_mod.chunkSmall(e, i, at, n, last);
         if (profile_prompt) {
             try pw.backboneProfiled(&e.m, e.queue, &s0, q, n, at);
             const cb = e.queue.commandBuffer();

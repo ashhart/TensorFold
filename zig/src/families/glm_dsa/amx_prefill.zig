@@ -213,9 +213,14 @@ pub fn loadSharedExpert(
     lw.hidden = @intCast(hidden);
 }
 
+/// Opt-in CPU AMX co-processor gate (TF_GLM_AMX_PREFILL=1); default off keeps GPU-only prefill.
+pub fn enabledFrom(opt_in: ?bool) bool {
+    return opt_in orelse false;
+}
+
 pub fn isEnabled() bool {
     if (builtin.os.tag != .macos or builtin.cpu.arch != .aarch64) return false;
-    return platform.environment.read(bool, "TF_GLM_AMX_PREFILL", true) catch true;
+    return enabledFrom(platform.environment.read(bool, "TF_GLM_AMX_PREFILL", false) catch false);
 }
 
 fn reached(a: u32, b: u32) bool {

@@ -543,7 +543,7 @@ pub fn loadVocab(gpa: std.mem.Allocator, device: mtl.Device, bq: mtl.Queue, s: *
     var lm_bf16_off: u64 = 0;
     var lm_q4_w: ?mtl.Buffer = null;
     var lm_q4_s: ?mtl.Buffer = null;
-    const lm_is_q8 = @import("sys").environment.read(bool, "TF_GLM_LM_Q8", true) catch true;
+    const lm_is_q8 = lmHeadUsesQ8(@import("sys").environment.read(bool, "TF_GLM_LM_Q8", false) catch false);
     errdefer {
         if (lm_q4_w) |b| b.deinit();
         if (lm_q4_s) |b| b.deinit();
@@ -569,4 +569,9 @@ pub fn loadVocab(gpa: std.mem.Allocator, device: mtl.Device, bq: mtl.Queue, s: *
     }
     const k = try gpu_mod.Packed.initWithQueue(gpa, device, bq, &p, &dispatches, &groups);
     return .{ .k = k, .embed_bf16 = embed_bf16, .lm_bf16_off = lm_bf16_off, .lm_q4_w = lm_q4_w, .lm_q4_s = lm_q4_s, .lm_is_q8 = lm_is_q8, .groups = groups, .norm = norm, .part = part };
+}
+
+/// Opt-in draft INT8 g64 lm_head gate (TF_GLM_LM_Q8=1); default off keeps INT4 g64.
+pub fn lmHeadUsesQ8(opt_in: ?bool) bool {
+    return opt_in orelse false;
 }

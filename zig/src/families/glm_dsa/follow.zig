@@ -20,6 +20,7 @@ pub fn begin(e: *Engine, i: u32, prompt: []const u32) !void {
 }
 
 pub fn beginWithDraft(e: *Engine, i: u32, prompt: []const u32, draft_enabled: bool) !void {
+    if (i >= 0x8000_0000) return error.CommandOutOfStep;
     e.words.clearRetainingCapacity();
     try put(e, &.{i | (if (!draft_enabled) @as(u32, 0x8000_0000) else 0)});
     try put(e, prompt);

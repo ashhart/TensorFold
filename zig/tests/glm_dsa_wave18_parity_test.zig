@@ -398,3 +398,122 @@ test "glm_dsa Metal decode: DFlash2 4-pass Q8, seq GU, vec32 LM-Q8, and MMA atte
         try std.testing.expect(@abs(@as(f32, ao_h[(r * 8) * 128]) * 32.0 - ref_d0) < 3e-3);
     }
 }
+
+test "glm_dsa Wave 18 opt-in defaults: clipped/approximate prefill switches default off" {
+    try std.testing.expect(!g.prompt.useAtomicMoEDown(256, null));
+    try std.testing.expect(!g.prompt.useAtomicMoEDown(1024, null));
+    try std.testing.expect(!g.prompt.useAtomicMoEDown(128, true));
+    try std.testing.expect(g.prompt.useAtomicMoEDown(256, true));
+    try std.testing.expect(!g.prompt.usePrefillSp(4, 256, 6144, null));
+    try std.testing.expect(!g.prompt.usePrefillSp(8, 1024, 6144, null));
+    try std.testing.expect(!g.prompt.usePrefillSp(2, 256, 6144, true));
+    try std.testing.expect(g.prompt.usePrefillSp(4, 256, 6144, true));
+    try std.testing.expect(!g.prompt.usePrefill2Mb(4, 1024, 6144, null));
+    try std.testing.expect(g.prompt.usePrefill2Mb(4, 1024, 6144, true));
+    try std.testing.expect(!g.amx_prefill.enabledFrom(null));
+    try std.testing.expect(!g.amx_prefill.enabledFrom(false));
+    try std.testing.expect(g.amx_prefill.enabledFrom(true));
+    try std.testing.expect(!g.amx_prefill.isEnabled());
+    try std.testing.expect(!g.hf_weights.lmHeadUsesQ8(null));
+    try std.testing.expect(g.hf_weights.lmHeadUsesQ8(true));
+}
+
+test "glm_dsa Metal prompt MoE: default slot-ordered FP32 stays exact above 910 clip where opt-in atomic clips" {
+    const device = mtl.Device.init() catch return error.SkipZigTest;
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var c: g.config.Config = .{};
+    var K = try g.layer.Kernels.load(std.testing.allocator, device, &c);
+    defer K.deinit();
+
+    const rows: u32 = 1;
+    const loc: u32 = 128;
+    const hid: u32 = 128;
+    const topk: u32 = 8;
+    const slots: u32 = 9;
+    const nexp: u32 = 257; // 256 routed + shared expert 256
+    const fa: kn.Fp8MoeArgs = .{ .rows = rows, .loc = loc, .hidden = hid, .topk = topk, .slots = slots, .experts = 256, .loc_blocks = 1, .hid_blocks = 1 };
+
+    const pick = try shBuf(device, rows * topk * 4);
+    const wts8 = try shBuf(device, rows * topk * 4);
+    const jobs = try shBuf(device, nexp * 16);
+    const members = try shBuf(device, nexp * 32 * 4);
+    const wts9 = try shBuf(device, rows * slots * 4);
+    const dispatch = try shBuf(device, 32);
+    const act = try shBuf(device, rows * slots * loc * 4);
+    const down_w = try shBuf(device, nexp * hid * loc);
+    const down_s = try shBuf(device, nexp * 4);
+    const z = try shBuf(device, rows * slots * hid * 4);
+    const out_fp32 = try shBuf(device, rows * hid * 4);
+    const out_atom = try shBuf(device, rows * hid * 4);
+    defer deinitAll(&.{ pick, wts8, jobs, members, wts9, dispatch, act, down_w, down_s, z, out_fp32, out_atom });
+
+    for (0..topk) |k| {
+        pick.slice(i32, topk)[k] = @intCast(k);
+        wts8.slice(f32, topk)[k] = 1.0;
+    }
+    @memset(act.slice(f32, slots * loc), 2.0); // 128 * 2.0 * (0x38 -> 1.0 * 4.0) = 1024.0 > 910.0 per slot
+    @memset(down_w.slice(u8, nexp * hid * loc), 0x38);
+    @memset(down_s.slice(f32, nexp), 4.0);
+    @memset(z.slice(f32, slots * hid), 0.0);
+    @memset(out_fp32.slice(f32, hid), 0.0);
+    @memset(out_atom.slice(u32, hid), 0);
+
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const cb = queue.commandBuffer();
+    const e = cb.compute(.serial);
+    e.setPipeline(K.k.fp8_moe_prompt_jobs);
+    e.setBuffer(pick, 0, 0);
+    e.setBuffer(wts8, 0, 1);
+    e.setValue(fa, 2);
+    e.setBuffer(jobs, 0, 3);
+    e.setBuffer(members, 0, 4);
+    e.setBuffer(wts9, 0, 5);
+    e.setBuffer(dispatch, 0, 6);
+    e.dispatchGroups(.{ .width = 1 }, .{ .width = 1024 });
+    e.barrier();
+    // Default path (atomic_down == false): slot-ordered FP32 down + combine.
+    e.setPipeline(K.k.fp8_moe_prompt_down);
+    e.setBuffer(act, 0, 0);
+    e.setBuffer(down_w, 0, 1);
+    e.setBuffer(down_s, 0, 2);
+    e.setBuffer(jobs, 0, 3);
+    e.setBuffer(members, 0, 4);
+    e.setValue(fa, 5);
+    e.setBuffer(z, 0, 6);
+    e.dispatchIndirect(dispatch, 16, .{ .width = 128 });
+    e.barrier();
+    e.setPipeline(K.k.fp8_moe_combine);
+    e.setBuffer(z, 0, 0);
+    e.setBuffer(wts9, 0, 1);
+    e.setValue(fa, 2);
+    e.setBuffer(out_fp32, 0, 3);
+    e.dispatchGroups(.{ .width = (hid / 4 + 63) / 64, .height = rows }, .{ .width = 64 });
+    e.barrier();
+    // Opt-in path (TF_GLM_MOE_ATOMIC=1): clipped fixed-point atomic down + add_amx.
+    e.setPipeline(K.k.fp8_moe_prompt_down_atomic);
+    e.setBuffer(act, 0, 0);
+    e.setBuffer(down_w, 0, 1);
+    e.setBuffer(down_s, 0, 2);
+    e.setBuffer(jobs, 0, 3);
+    e.setBuffer(members, 0, 4);
+    e.setValue(fa, 5);
+    e.setBuffer(wts9, 0, 6);
+    e.setBuffer(out_atom, 0, 7);
+    e.dispatchIndirect(dispatch, 16, .{ .width = 128 });
+    e.barrier();
+    e.setPipeline(K.k.fp8_moe_add_amx);
+    e.setBuffer(out_atom, 0, 0);
+    e.setBuffer(out_atom, 0, 1);
+    e.setValue([2]u32{ hid / 4, 0 }, 2);
+    e.dispatchGroups(.{ .width = (hid / 4 + 255) / 256 }, .{ .width = 256 });
+    e.end();
+    try submitAndWait(cb);
+
+    for (out_fp32.slice(f32, hid), out_atom.slice(f32, hid)) |exact, clipped| {
+        try std.testing.expectEqual(@as(u32, @bitCast(@as(f32, 9216.0))), @as(u32, @bitCast(exact)));
+        try std.testing.expectEqual(@as(u32, @bitCast(@as(f32, 8190.0))), @as(u32, @bitCast(clipped)));
+    }
+}
