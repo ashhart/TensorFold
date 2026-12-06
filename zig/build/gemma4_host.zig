@@ -6,6 +6,7 @@ pub fn tests(b: *std.Build, sources: *std.Build.Module) *std.Build.Step {
     b.step("test-gemma4-load-parts-host", "Production late constructor with faulting GPU boundary").dependOn(&parts.step);
     const owner_fake = b.createModule(.{ .root_source_file = b.path("zig/gemma4_inert_metal.zig"), .target = b.graph.host });
     const owners = b.createModule(.{ .root_source_file = b.path("zig/gemma4_owners_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = owner_fake }, .{ .name = "kernel_sources", .module = sources } } });
+    owners.addImport("core", owners); // checkpoint_metal.zig reaches its shard file cache through `core`
     const owner_run = b.addRunArtifact(b.addTest(.{ .root_module = owners }));
     owner_run.has_side_effects = true;
     b.step("test-gemma4-owners-host", "Actual Gemma ownership boundaries without a GPU").dependOn(&owner_run.step);
@@ -23,12 +24,14 @@ pub fn tests(b: *std.Build, sources: *std.Build.Module) *std.Build.Step {
     b.step("test-gemma4-config", "Real Gemma parser fixtures without GPU dependencies").dependOn(&config_run.step);
     const fake = b.createModule(.{ .root_source_file = b.path("zig/gemma4_recording_metal.zig"), .target = b.graph.host });
     const root = b.createModule(.{ .root_source_file = b.path("zig/gemma4_shared_affine_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = fake }, .{ .name = "kernel_sources", .module = sources } } });
+    root.addImport("core", root); // checkpoint_metal.zig reaches its shard file cache through `core`
     const filter = b.option([]const u8, "gemma4-host-filter", "One portable shared affine regression");
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = if (filter) |f| &.{f} else &.{} }));
     run.has_side_effects = true;
     b.step("test-gemma4-affine-host", "Record actual shared dispatch without devices or shader compilation").dependOn(&run.step);
     const head_fake = b.createModule(.{ .root_source_file = b.path("zig/gemma4_head_metal.zig"), .target = b.graph.host });
     const head_root = b.createModule(.{ .root_source_file = b.path("zig/gemma4_head_test.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "metal", .module = head_fake }, .{ .name = "kernel_sources", .module = sources } } });
+    head_root.addImport("core", head_root); // checkpoint_metal.zig reaches its shard file cache through `core`
     const head_run = b.addRunArtifact(b.addTest(.{ .root_module = head_root }));
     head_run.has_side_effects = true;
     b.step("test-gemma4-prompt-head-host", "Last prompt-row and decode projection bindings against synthetic layer logits").dependOn(&head_run.step);
