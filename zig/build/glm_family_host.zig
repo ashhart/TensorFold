@@ -69,6 +69,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     b.step("test-glm-thin-weights-host", "TF_GLM_LAYERS's admission bytes by tensor from synthetic shard headers").dependOn(&thin_run.step);
     step.dependOn(&thin_run.step);
     b.step("test-glm-tp3-host", "Uneven KDA head shares through actual projection and load planning, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM TP3:"} })).step);
+    const dense_exl3 = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM dense EXL3:"} }));
+    b.step("test-glm-dense-exl3-host", "TF_GLM_DENSE_EXL3 unset opens nothing and keeps the old cost key; a failed pack load frees its files").dependOn(&dense_exl3.step);
+    step.dependOn(&dense_exl3.step);
     b.step("test-glm-exl3-host", "GLM EXL3 admission, mixed-width expert loading and scratch sizing, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM EXL3:"} })).step);
     b.step("test-glm-cuda-tfq3-host", "GLM CUDA TFQ3 detection, BF16/FP8 non-MoE fallback, and DraftHead checks without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"CUDA TFQ3:"} })).step);
     // TF_GLM_INDEX_CUDA: the launch rules, and (its own slower step) glm_index_*.cuh as host C++ against plain models
