@@ -16,7 +16,7 @@ pub const Kind = enum { linear, attention };
 pub const max_layers = 128;
 pub const max_eos = 8;
 pub const max_mhc_iterations: u32 = 1000;
-pub const ParseOptions = struct { rope_yarn: ?f64 = null, loops: ?u32 = null, allow_tied: bool = false };
+pub const ParseOptions = struct { rope_yarn: ?f64 = null, loops: ?u32 = null, allow_tied: bool = false, exlr8_variant: ?[]const u8 = null };
 pub const Problem = fields.Problem;
 comptime {
     std.debug.assert(eos_ids.qwen35.max.? == max_eos);
