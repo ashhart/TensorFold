@@ -6,7 +6,6 @@ const layer_pattern = @import("qwen35_layers");
 const rules = @import("qwen35_rules");
 const cuda_rope = @import("cuda_rope.zig");
 const fields = @import("config_fields");
-
 pub const max_layers = 128;
 /// qwen35.cu's fixed widths.
 pub const dk = 128;
@@ -17,7 +16,6 @@ pub const max_query_heads = 32;
 pub const max_mhc_iterations = 1000;
 /// The rotary base the kernels fix (parse checks the config says so).
 pub const theta: f32 = 10000000;
-
 /// A layer's projections, each its own MLX width in a mixed checkpoint.
 pub const Slot = enum { gate, up, down, qkv, z, a, b, out, q, k, v, o };
 /// Each slot's module under its layer (`layers.{i}.` before it), as the config's quantization table names it.
@@ -40,7 +38,6 @@ pub const Widths = struct {
     embed: u8 = 4,
     head: u8 = 4,
     proj: [max_layers][std.enums.values(Slot).len]u8 = @splat(@splat(4)),
-
     pub fn of(w: *const Widths, layer: usize, slot: Slot) u8 {
         return w.proj[layer][@backingInt(slot)];
     }
@@ -64,7 +61,6 @@ pub const Kinds = struct {
         return k.proj[layer][@backingInt(slot)];
     }
 };
-
 pub const Geometry = struct {
     pocket: usize = 0,
     hidden: usize,
@@ -99,6 +95,7 @@ pub const Geometry = struct {
     tfq5: bool = false,
     /// A plain BF16 checkpoint (no quantization at all, HF tensor names): every projection bf16, decisions only.
     bf16: bool = false,
+    exlr8: bool = false,
     /// A pipeline stage's layers: `layers` of them from global layer `first`, of a model of `whole` (0: this one).
     first: usize = 0,
     whole: usize = 0,
@@ -115,19 +112,19 @@ pub const Geometry = struct {
             if (why.len != 0) std.log.err("{s}: {s}", .{ path, why.text() });
             return e;
         };
+        g.exlr8 = try @import("cuda_exlr8.zig").Reader.probe(gpa, io, dir);
         if (g.kinds.ct) g.kinds = try @import("cuda_modelopt.zig").ctKinds(gpa, io, dir, g);
-        if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq5.hasDense(gpa, io, dir)) {
+        if (!g.exlr8 and !g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq5.hasDense(gpa, io, dir)) {
             g.tfq5 = true;
             g.bf16 = false;
             g.kinds = .{};
-        } else if (!g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq3_format.hasDense(gpa, io, dir)) {
+        } else if (!g.exlr8 and !g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq3_format.hasDense(gpa, io, dir)) {
             g.tfq3 = true;
             g.bf16 = false;
             g.kinds = .{};
         }
         return g;
     }
-
     /// The dense 27B geometry and weight recipes qualified for the Thor product.
     pub fn sm110Product(g: Geometry) bool {
         if (g.hidden != 5120 or g.layers != 64 or g.intermediate != 17408 or g.vocab != 248320 or
