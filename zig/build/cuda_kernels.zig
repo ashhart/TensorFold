@@ -133,7 +133,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "nemotron_attention", .flags = glue },
     .{ .name = "nemotron_keyed", .flags = glue },
     .{ .name = "nemotron_latent", .flags = glue }, // ours: a latent MoE's wide picks, share sums and shared add
-    .{ .name = "ck_lane", .flags = &.{"-O3"}, .arch_specific = true }, // nvfp4/lane4.cu's A8: FP8 rows times FP8 weights (checkpoint math); sm_120a+ for the unit-scale mxf8f6f4 fp8 mma
+    .{ .name = "ck_lane", .flags = &.{"-O3"}, .arch_specific = true }, // lane4.cu A8, FP8 x FP8; sm_12xa fp8 mma
     .{ .name = "ck_experts", .flags = &.{"-O3"}, .arch_specific = true }, // ours: NVFP4 x NVFP4 experts (sm_121a)
     .{ .name = "norms", .flags = &.{"-O3"} }, // ours: RMS norm rows for every family (cuda/norms.zig)
     .{ .name = "nvfp4_round", .flags = &.{"-O3"} }, // ours: bf16 rows rounded to NVFP4 in place (cuda/nvfp4_round.zig)
@@ -228,7 +228,7 @@ pub const kernels = [_]Kernel{
     // TFQ4 dense 2/2.25-bit 8D E8P and hybrid 2/2.25/3/4/5-bit TFPW MoE kernels.
     .{ .name = "tfq4", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ5 1.5..5.0 bpw Weyl-Golden-Angle Gaussian Trellis Split-K decode and FP16/FP8 MMA prefill kernels.
-    .{ .name = "tfq5", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80, .arch_specific = true }, // sm_120a+ for the unit-scale mxf8f6f4 fp8 mma
+    .{ .name = "tfq5", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80, .arch_specific = true }, // sm_12xa mma
     .{ .name = "tfq6", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     .{ .name = "glm_vision", .flags = &.{"-O3"} }, // ours: GLM's image tower steps around cuBLASLt (norms, rotary, softmax, merger)
     .{ .name = "glm_mm", .flags = &.{"-O3"} }, // ours: GLM's bf16 linears on tensor cores, weights tiled at load, row-stable
@@ -318,4 +318,18 @@ test "native_fp units: exactly fp8_experts, qmmf and prompt16 (without the flag 
         } else return error.UnexpectedNativeFpUnit;
     }
     try std.testing.expectEqual(want.len, seen);
+}
+
+test "catalog: each kernel name once; tfq5 and ck_lane take sm_<n>a on sm_120 and sm_121, plain sm_89" {
+    for (kernels, 0..) |k, i| for (kernels[i + 1 ..]) |other| {
+        if (std.mem.eql(u8, k.name, other.name)) return error.DuplicateKernelName;
+    };
+    for ([_][]const u8{ "tfq5", "ck_lane" }) |name| {
+        const k = for (kernels) |k| {
+            if (std.mem.eql(u8, k.name, name)) break k;
+        } else return error.MissingKernel;
+        try std.testing.expectEqual(Profile{ .number = 120, .arch_specific = true }, profile(k, Target.parse("120")).?);
+        try std.testing.expectEqual(Profile{ .number = 121, .arch_specific = true }, profile(k, Target.parse("121")).?);
+        try std.testing.expectEqual(Profile{ .number = 89, .arch_specific = false }, profile(k, Target.parse("89")).?);
+    }
 }
