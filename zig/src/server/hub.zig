@@ -63,9 +63,7 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
     const at = std.mem.indexOfScalar(u8, model, '@');
     const id = if (at) |i| model[0..i] else model;
     const wanted = if (at) |i| model[i + 1 ..] else null;
-    const revision_ok = wanted == null or (wanted.?.len > 0 and wanted.?[0] != '.' and std.mem.indexOf(u8, wanted.?, "..") == null and for (wanted.?) |ch| {
-        if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) break false;
-    } else true);
+    const revision_ok = wanted == null or @import("checkpoint_config").index.revisionOk(wanted.?);
     if (!isRepoId(id) or !revision_ok) {
         problem.* = try std.fmt.allocPrint(a, "{s} is neither a directory nor a Hugging Face repo id (owner/name[@revision])", .{model});
         return null;
@@ -80,13 +78,13 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
     const repo = try std.fmt.allocPrint(a, "models--{s}--{s}", .{ id[0..slash], id[slash + 1 ..] });
     const snapshots = try std.fs.path.join(a, &.{ hub, repo, "snapshots" });
     if (wanted) |w| {
-        if (readSmall(a, io, try std.fs.path.join(a, &.{ hub, repo, "refs", w }))) |ref| {
+        if (!hexSha(w)) if (readSmall(a, io, try std.fs.path.join(a, &.{ hub, repo, "refs", w }))) |ref| {
             const rev = std.mem.trim(u8, ref, " \r\n");
             if (hexSha(rev)) {
                 const snapshot = try std.fs.path.join(a, &.{ snapshots, rev });
                 if (isDir(io, snapshot)) return snapshot;
             }
-        }
+        };
         const snapshot = try std.fs.path.join(a, &.{ snapshots, w });
         if (isDir(io, snapshot)) return snapshot;
         problem.* = try std.fmt.allocPrint(a, "{s}@{s} is not in the Hugging Face cache; the native engine does not download: run tensorfold pull {s}@{s} first", .{ id, w, id, w });
@@ -130,6 +128,73 @@ test "repo ids" {
     try std.testing.expectEqualStrings("x", servedName("", "/models/x/", "/models/x/"));
     try std.testing.expectEqualStrings("x@7b", servedName("", "models/x@7b", "models/x@7b"));
     try std.testing.expectEqualStrings("Repo", servedName("", "Org/Repo@snap2", "/h/models--Org--Repo/snapshots/abc"));
+}
+
+test "hub revisions: server rejects invalid revisions and accepts named refs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha);
+    try tmp.dir.createDirPath(io, "models--Org--Repo/refs");
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/refs/release-1.2_3", .data = sha ++ "\n" });
+    var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try env.put("HF_HUB_CACHE", root);
+    var problem: []const u8 = "";
+    for ([_][]const u8{ "", ".", "..", "../x", "a/b", "a\\b", ".hidden", "a..b", "a@b" }) |revision| {
+        const model = try std.fmt.allocPrint(a, "Org/Repo@{s}", .{revision});
+        try std.testing.expect(try resolve(a, io, &env, model, &problem) == null);
+        try std.testing.expect(std.mem.indexOf(u8, problem, "repo id") != null);
+    }
+    const named = (try resolve(a, io, &env, "Org/Repo@release-1.2_3", &problem)).?;
+    try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha }), named);
+    try std.testing.expectEqualStrings("Repo", servedName("", "Org/Repo@release-1.2_3", named));
+    try std.testing.expectEqualStrings(named, (try resolve(a, io, &env, named, &problem)).?);
+    try tmp.dir.createDirPath(io, "models/x@7b");
+    const local = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/models/x@7b", .{tmp.sub_path});
+    try std.testing.expectEqualStrings(local, (try resolve(a, io, &env, local, &problem)).?);
+    try std.testing.expectEqualStrings("x@7b", servedName("", local, local));
+}
+
+fn checkPinnedSnapshot(present: bool) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    if (present) try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha_a);
+    try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha_b);
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/snapshots/" ++ sha_b ++ "/config.json", .data = "{}" });
+    try tmp.dir.createDirPath(io, "models--Org--Repo/refs");
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/refs/" ++ sha_a, .data = sha_b ++ "\n" });
+    var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
+    try env.put("HF_HUB_CACHE", root);
+    var problem: []const u8 = "";
+    const model = "Org/Repo@" ++ sha_a;
+    const pinned = try resolve(a, io, &env, model, &problem);
+    if (present) {
+        try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha_a }), pinned.?);
+        try std.testing.expectEqualStrings("Repo", servedName("", model, pinned.?));
+    } else {
+        try std.testing.expect(pinned == null);
+        try std.testing.expect(std.mem.indexOf(u8, problem, model) != null);
+    }
+}
+
+test "hub revisions: a full SHA ignores a conflicting cached ref" {
+    try checkPinnedSnapshot(true);
+}
+
+test "hub revisions: a missing full SHA never falls back to another snapshot" {
+    try checkPinnedSnapshot(false);
 }
 
 test "resolve takes REPO@REVISION and the no-refs/main fallback" {
