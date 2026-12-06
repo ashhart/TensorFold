@@ -239,7 +239,7 @@ pub fn ngramTableCount(config: *const Config, layout: NgramLayout) !usize {
     return if (layout == .per_head) try config.ngramHeadCount() else config.ngram_shards;
 }
 
-pub const Inventory = struct { tensor_names: usize, required_names: usize, shards: usize, headers_verified: bool = false, has_mtp: bool = false, ngram_layout: NgramLayout = .sharded };
+pub const Inventory = struct { tensor_names: usize, required_names: usize, shards: usize, headers_verified: bool = false, has_mtp: bool = false, ngram_layout: NgramLayout = .sharded, bare_text: bool = false };
 
 pub fn admit(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
     return admitWith(void, gpa, bytes, config, null, null, null);
@@ -300,7 +300,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
         const mtp_tfq3 = if (tfq3) |t| t.mtp else false;
         for (0..config.mtp.layers) |i| try c.layer(try std.fmt.bufPrint(&stem, "{s}.layers.{d}", .{ root, i }), config.mtp.kinds[i], i == 0 and mtp_tfq3);
     }
-    return .{ .tensor_names = map.object.count(), .required_names = c.names, .shards = files.count(), .has_mtp = check_mtp, .ngram_layout = layout };
+    return .{ .tensor_names = map.object.count(), .required_names = c.names, .shards = files.count(), .has_mtp = check_mtp, .ngram_layout = layout, .bare_text = c.top_level };
 }
 
 test "admission takes NVIDIA's tensors/ shard folder and keeps the escape refusal" {
@@ -352,7 +352,11 @@ test "top-level model.*/lm_head.* checkpoints with plain shards admit while stri
     defer a.free(bare_prefix);
     const plain_ngram = try std.mem.replaceOwned(u8, a, bare_prefix, "ngram_embedding.shard_", "ngram_embedding.");
     defer a.free(plain_ngram);
-    try std.testing.expectEqual(prefixed, try admit(a, plain_ngram, &c));
+    var bare = try admit(a, plain_ngram, &c);
+    try std.testing.expect(!prefixed.bare_text);
+    try std.testing.expect(bare.bare_text);
+    bare.bare_text = false;
+    try std.testing.expectEqual(prefixed, bare);
     // language_model.* checkpoints still require block_inject_weight and all three PLE constants
     const no_inject = try std.mem.replaceOwned(u8, a, bytes, "layers.0.attn_hyper_connection.block_inject_weight.", "layers.0.attn_hyper_connection.other.");
     defer a.free(no_inject);
