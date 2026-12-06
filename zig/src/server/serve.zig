@@ -514,7 +514,6 @@ test "the targets are the hard limit, or the fallbacks under an unlimited one" {
     try std.testing.expectEqualSlices(u64, &.{524288}, fillTargets(524288, &buf));
     try std.testing.expectEqualSlices(u64, &.{ 65536, 10240 }, fillTargets(rlim_infinity, &buf));
 }
-
 test "the raise lifts a low soft limit, and a second raise does nothing" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no descriptor limits to raise
     const before = try posix.getrlimit(.NOFILE);
@@ -531,20 +530,17 @@ test "the raise lifts a low soft limit, and a second raise does nothing" {
 fn takeOutCheck(slide: bool, raw: ?[]const u8) !bool {
     return slide and try @import("sys").environment.value(bool, "TF_SLIDE_TAKE_OUT_CHECK", raw, false);
 }
-
 test "Failure boundaries: TF_SLIDE_TAKE_OUT_CHECK is read once at start, only with --slide" {
     try std.testing.expect(try takeOutCheck(true, "1"));
     for ([_]?[]const u8{ null, "", "0" }) |raw| try std.testing.expect(!try takeOutCheck(true, raw));
     try std.testing.expect(!try takeOutCheck(false, "1"));
     for ([_][]const u8{ "yes", "2", "on" }) |raw| try std.testing.expectError(error.InvalidEnvironment, takeOutCheck(true, raw));
 }
-
 test "Failure boundaries: drain and SSE duration settings refuse non-finite or unrepresentable values" {
     try std.testing.expectEqual(@as(?f64, null), seconds("inf", 20));
     try std.testing.expectEqual(@as(?f64, null), seconds("1e300", 20));
     try std.testing.expectEqual(@as(?f64, null), seconds("nan", 20));
 }
-
 fn closeIdle(srv: *server_mod.Server, stop: ?EngineStop) bool {
     if (srv.open_connections.load(.acquire) != 0 or srv.generating.load(.seq_cst) != 0) return false;
     srv.stopKeepalive();
@@ -552,7 +548,6 @@ fn closeIdle(srv: *server_mod.Server, stop: ?EngineStop) bool {
     if (stop) |st| st.close(st.ctx);
     return true;
 }
-
 test "Failure boundaries: engine close waits for handlers and connections to leave" {
     const Count = struct {
         fn close(p: *anyopaque) void {
@@ -576,7 +571,6 @@ test "Failure boundaries: engine close waits for handlers and connections to lea
     try std.testing.expect(closeIdle(&server, stop));
     try std.testing.expectEqual(@as(usize, 1), count);
 }
-
 test "idle deadline: a counted request waits for reload before its drain halt on every cycle" {
     try @import("idle_unload_deadline_test.zig").loadingDrain(drain);
 }

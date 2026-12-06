@@ -408,11 +408,9 @@ pub const MemoryOp = memory_api.MemoryOp;
 pub const MemoryResult = memory_api.MemoryResult;
 pub const MemoryController = memory_api.MemoryController;
 pub const MemorySnapHandle = memory_api.SnapHandle;
-
 pub const Engine = struct {
     ctx: *anyopaque,
     vtable: *const VTable,
-
     pub const VTable = struct {
         info: *const fn (ctx: *anyopaque) Info,
         submit: *const fn (ctx: *anyopaque, id: Id, request: *const Request, sink: Sink) SubmitError!void,
@@ -450,7 +448,6 @@ pub const Engine = struct {
         /// TensorFold Myelin live telemetry and control API when opened with --myelin; null otherwise.
         myelin: ?*const fn (ctx: *anyopaque) ?MyelinApi = null,
     };
-
     pub fn info(e: Engine) Info {
         var out = e.vtable.info(e.ctx);
         // A video advertisement is real only for a serving engine with usable bounds.
@@ -526,7 +523,6 @@ pub const Engine = struct {
         const f = e.vtable.score orelse return error.Unsupported;
         return f(e.ctx, prompt, labels, logits, mass);
     }
-
     pub fn decide(e: Engine, d: *Decision) error{ Failed, Refused, Unsupported }!void {
         const f = e.vtable.decide orelse return error.Unsupported;
         return f(e.ctx, d);
@@ -597,7 +593,6 @@ pub const keepalive = @import("keepalive.zig");
 /// A model folder's original files kept before --slide first teaches it, its hold and its rollback (originals.zig).
 pub const originals = @import("originals.zig");
 pub const save_guard = @import("save_guard");
-
 test {
     _ = @import("engine_api_test.zig");
     _ = vision_types;
