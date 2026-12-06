@@ -107,6 +107,24 @@ pub const AudioOffer = struct {
     max_audios: u32,
 };
 
+/// A video prepared for a multimodal embedding engine: normalized frames in chronological order.
+pub const PreparedEmbeddingVideo = struct {
+    pixels: []f32,
+    frames: u32,
+    gh: u32,
+    gw: u32,
+    tokens: u32,
+};
+
+/// Image and video preprocessors exposed by a multimodal embedding engine (`Info.embedding_media`).
+pub const EmbeddingMedia = struct {
+    ctx: *anyopaque,
+    prepare_image: *const fn (ctx: *anyopaque, a: Allocator, bytes: []const u8) anyerror!PreparedImage,
+    prepare_video: ?*const fn (ctx: *anyopaque, a: Allocator, src: VideoSource) anyerror!PreparedEmbeddingVideo = null,
+    explain: ?*const fn (err: anyerror) ?[]const u8 = null,
+    max_images: u32 = 4,
+};
+
 /// --vision's limits (``Open.vision``); image_tokens_set: the flag given; image_share: --vision-image-share's value.
 pub const VisionOpen = struct { image_tokens: u32 = 4096, image_tokens_set: bool = false, max_images: u32 = 4, video_tokens: u32 = 16384, max_videos: u32 = 2, max_frames: u32 = 256, image_share: ImageShare = .request };
 

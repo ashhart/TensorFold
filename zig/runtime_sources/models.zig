@@ -50,6 +50,12 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.add("minimax-m3", "dspark", ks.minimax_m3_dspark, precise);
     try s.add("minimax-m3", "dflash2", ks.minimax_m3_dflash2, precise);
     try s.rawFrom("minimax-m3", "experts", &.{ ks.core_row_projection, ks.minimax_m3_experts }, ks.core_row_projection ++ "\n" ++ ks.minimax_m3_experts);
+    const mc = @import("../src/families/mistral_contrastive/contracts.zig");
+    try s.addFrom("mistral_contrastive", "ops", &.{ks.mistral_contrastive_ops}, mc.opsSource(), precise);
+    if (mc.available(device)) {
+        try s.rawFrom("mistral_contrastive", "gemm", &.{ ks.mistral_contrastive_gemm, ks.nax }, try mc.gemmSource(device, s.a));
+        for ([_]bool{ true, false }) |causal| try s.rawFrom("mistral_contrastive", if (causal) "attn-causal" else "attn-bidir", &.{ ks.mistral_contrastive_attn, ks.nax }, try mc.attnSource(device, s.a, causal));
+    }
     const wide = @import("../src/families/glm/wide.zig");
     const kda = comptime @import("../src/families/glm/kernels.zig").generatedSource("kda_rows");
     try s.rawFrom("glm", "wide-rows-gather", &.{ ks.core_row_projection, ks.glm_glue, ks.glm_rows, ks.glm_gather }, wide.gather_source);
