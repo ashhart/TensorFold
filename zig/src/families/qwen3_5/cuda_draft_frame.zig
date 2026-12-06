@@ -142,7 +142,7 @@ pub fn traceSave(d: anytype, t: anytype, items: []const dr.Hold, contexts: []con
     for (items, contexts, 0..) |it, ctx, i| {
         ctx.trace_active = !t.broken and it.lanes == null and it.depth > 0 and ctx.grown > 0;
         if (ctx.trace_active) {
-            ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx), &t.captures[i], it.position, it.pending, it.sampling) catch {
+            ctx.trace_snapshot.save(d.gpa, d.traceCandidates(ctx, d.c.block - 1), &t.captures[i], it.position, it.pending, it.sampling) catch {
                 ctx.trace_active = false;
                 t.recordDrop();
             };
