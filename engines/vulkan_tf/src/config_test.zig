@@ -421,6 +421,30 @@ test "loadFromGguf Llama-3, Qwen2.5, Qwen3, Gemma2, Gemma3, Mistral, Mixtral, Qw
     try std.testing.expect(!hf_cfg.rope_interleaved);
 }
 
+test "config refuses a model_type it does not know, instead of serving it as Qwen3.5" {
+    const a = std.testing.allocator;
+    const json = @import("config_json.zig");
+    // the shape that parses as llama today, with the architecture swapped
+    const known = "{\"model_type\":\"llama\",\"hidden_size\":1024,\"intermediate_size\":2816,\"num_hidden_layers\":4,\"vocab_size\":32000,\"num_attention_heads\":8,\"num_key_value_heads\":4,\"rms_norm_eps\":1e-5}";
+    const cfg = try json.parse(a, known);
+    try std.testing.expectEqual(Arch.qwen2_dense, cfg.arch);
+    const unknown = "{\"model_type\":\"qwen4_moe\",\"hidden_size\":1024,\"intermediate_size\":2816,\"num_hidden_layers\":4,\"vocab_size\":32000,\"num_attention_heads\":8,\"num_key_value_heads\":4,\"rms_norm_eps\":1e-5}";
+    try std.testing.expectError(error.UnsupportedModelType, json.parse(a, unknown));
+}
+
+test "config serves a Qwen3-VL text tower under its own model_type" {
+    const a = std.testing.allocator;
+    const json = @import("config_json.zig");
+    // a real VL checkpoint names one architecture at the root and another on the text tower it serves
+    const tower = "{\"hidden_size\":1024,\"intermediate_size\":2816,\"num_hidden_layers\":4,\"vocab_size\":32000,\"num_attention_heads\":8,\"num_key_value_heads\":4,\"rms_norm_eps\":1e-5}";
+    for ([_][]const u8{ "qwen3_vl_text", "qwen3_5_vl_text" }) |kind| {
+        const body = try std.fmt.allocPrint(a, "{{\"model_type\":\"{s}\",{s}", .{ kind, tower[1..] });
+        defer a.free(body);
+        const cfg = try json.parse(a, body);
+        try std.testing.expectEqual(Arch.qwen35_hybrid, cfg.arch);
+    }
+}
+
 test "config refuses unusable MoE expert dims" {
     const a = std.testing.allocator;
     const cache_dir = try os.getCacheDir(a);
