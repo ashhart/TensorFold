@@ -322,3 +322,8 @@ export fn qwen4CudaNodeCapture(io: *const std.Io, b: *Storage, images: *const Cu
         return false;
     return result.different == 0;
 }
+
+export fn qwen4CudaWideParity(gpu: *const @import("tests/cuda/check.zig").Gpu, image: [*]const u8, len: usize) bool {
+    @import("tests/cuda/contract_weight_only_wide.zig").runImage(gpu.*, image[0..len]) catch return false;
+    return true;
+}

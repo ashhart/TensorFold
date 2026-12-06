@@ -42,3 +42,5 @@ TF_WO_KERNEL(tf_qwen4_projection_bad_nan, 1)
 TF_WO_KERNEL(tf_qwen4_projection_bad_repeat, 2)
 TF_WO_KERNEL(tf_qwen4_projection_bad_tail, 3)
 TF_WO_KERNEL(tf_qwen4_projection_bad_sums, 4)
+
+#include "qwen4_projection_wide.cuh"

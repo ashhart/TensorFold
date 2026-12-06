@@ -6,8 +6,16 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
     const t = std.testing;
     const a = t.allocator;
     var count: usize = 0;
+    var pending: usize = 0;
     for (registry.all_cuda) |record| {
         if (!std.mem.startsWith(u8, record.launch.image, "qwen4_")) continue;
+        if (std.mem.startsWith(u8, record.launch.symbol, "tf_qwen4_fast_")) {
+            pending += 1;
+            try t.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 0 }));
+            try t.expectEqualDeep(registry.none, record.usage);
+            try t.expectEqual(limits.sms.len, try registry.checkCuda(a, &.{record}, true));
+            continue;
+        }
         count += 1;
         const measured = registry.usageFor(record, .{ .major = 13, .minor = 0 });
         try t.expect(measured[4].regs > 0);
@@ -34,4 +42,5 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
         try t.expectEqual(@as(usize, 5), try registry.checkCuda(a, &.{absent}, true));
     }
     try t.expectEqual(@as(usize, 42), count);
+    try t.expectEqual(@import("../weight_only_cuda_plan.zig").fast_names.len, pending);
 }
