@@ -77,7 +77,7 @@ const prompt_names = [8][]const u8{
 
 /// Picks Split-K factor in `1..8` so small-R projections saturate all Apple Silicon GPU cores.
 pub fn pickSplitK(n: u32, k: u32, rows: u32) u32 {
-    if (rows > 8 or n < 128 or k < 256) return 1;
+    if (rows == 0 or rows > 8 or n < 128 or k < 256) return 1;
     const nbr = n >> 7;
     const nbc = k >> 7;
     const r_tiles: u32 = if (rows == 1) 1 else (rows + 3) / 4;
@@ -521,4 +521,6 @@ test "TFQ5 Metal: Split-K heuristic saturates cores on small-R projections" {
     try std.testing.expectEqual(@as(u32, 2), pickSplitK(8192, 14336, 1));
     // 14336/128 = 112 row blocks x 1 row tile = 112 active < 128 target, so ceil(128/112) = 2.
     try std.testing.expectEqual(@as(u32, 2), pickSplitK(14336, 4096, 4));
+    // tfq6's contract: no rows means no work, not a divide by zero
+    try std.testing.expectEqual(@as(u32, 1), pickSplitK(4096, 14336, 0));
 }

@@ -106,7 +106,7 @@ pub const PrefillKind = enum { fp16, fp8 };
 
 /// Picks a Split-K factor in `1..8` that saturates SMs for small output-block counts while bounding partials.
 pub fn pickSplitK(n: u32, k: u32, rows: usize) u32 {
-    if (rows > 4 or n < 128 or k < 256) return 1;
+    if (rows == 0 or rows > 4 or n < 128 or k < 256) return 1;
     const nbr: u32 = n >> 7;
     const nbc: u32 = k >> 7;
     const target_blocks: u32 = 128;
@@ -549,4 +549,6 @@ test "CUDA TFQ5: DenseWeight.sliceRows Col-TP offsets (uniform and mixed) and Sp
     try std.testing.expectEqual(@as(u64, 0x601000 + 2 * 8), sm.rowblk_word_offs);
     try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336, 1));
     try std.testing.expectEqual(@as(u32, 1), pickSplitK(14336, 4096, 8));
+    // tfq6's contract: no rows means no work, not a divide by zero
+    try std.testing.expectEqual(@as(u32, 1), pickSplitK(4096, 14336, 0));
 }
