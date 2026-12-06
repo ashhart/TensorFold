@@ -429,8 +429,14 @@ pub const MoeBufs = struct {
 pub fn moeShared(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, h: u64, n: usize) !void {
     const hidden: usize = c.hidden;
     try k.mm(s, h, hidden, n, w.router, b.logits, .f32);
-    try x.moe.picks(s, b.logits, w.bias, w.rscale, b.ids, b.wts, .{ .rows = n });
+    try routerPicks(x, s, c, w, b, n);
     try k.mm(s, h, hidden, n, w.fc1, b.lat, .bf16);
+}
+
+/// The picks and weights from b.logits: the config's top k a row (ids and wts hold n x topk), rows 2 x experts apart.
+pub fn routerPicks(x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, n: usize) !void {
+    const sh: moe_cuda.route.Shape = .{ .rows = n, .k = c.moe.topk, .ls = 2 * @as(usize, c.moe.experts) };
+    try x.moe.picks(s, b.logits, w.bias, w.rscale, b.ids, b.wts, sh);
 }
 
 /// The pairs' experts in `view` from `picks` (ids outside it skipped): SiTU's up and the fp32 down into b.y.

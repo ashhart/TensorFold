@@ -175,6 +175,11 @@ pub const Model = struct {
 
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, s: cuda.Stream, w: *const weights.Weights, k: *const Kernels, rows: usize, positions: u32, split: bool) !Model {
         const c = &w.config;
+        // moe.cu's router holds 512 experts and its own top k: other geometry is refused before anything is allocated
+        if (c.layers > c.moe.dense_layers) {
+            if (c.moe.experts != moe_cuda.route.experts) return error.MoeExperts;
+            try moe_cuda.route.check(.{ .rows = rows, .k = c.moe.topk, .ls = 2 * @as(usize, c.moe.experts) });
+        }
         var m: Model = .{ .gpa = gpa, .d = d, .s = s, .w = w, .k = k, .plan = plan.build(c), .rows = rows, .store = .{ .positions = positions }, .split = split };
         errdefer m.deinit();
         if (w.layers.len != c.layers) return error.LayersCapped;
