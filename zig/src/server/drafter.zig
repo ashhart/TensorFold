@@ -6,12 +6,16 @@ const cli = @import("cli.zig");
 const hub = @import("hub.zig");
 const log = @import("log.zig");
 
-/// ``model_type``, else ``text_config.model_type``, when it is a non-empty string.
+/// The canonical ``model_type`` (``qwen4_moe`` reads ``qwen4_exp``), else ``text_config.model_type``, non-empty.
 pub fn modelType(config: json.Value) ?[]const u8 {
-    if (config.get("model_type")) |t| if (t.truthy()) return t.str();
+    const canon = @import("checkpoint_config").canonicalModelType;
+    if (config.get("model_type")) |t| if (t.truthy()) {
+        const s = t.str() orelse return null;
+        return canon(s);
+    };
     const text = config.get("text_config") orelse return null;
     const t = text.get("model_type") orelse return null;
-    return t.str();
+    return canon(t.str() orelse return null);
 }
 
 /// A drafter made for one family and shape: the target's hidden size and layer count, and the target to pull with it.

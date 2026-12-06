@@ -442,3 +442,15 @@ test "rocm visible-device indices count every GPU agent: selecting an unreportab
     try env.put("HIP_VISIBLE_DEVICES", "1");
     try std.testing.expectEqualStrings("1", host.rocmVisible(&env).?);
 }
+
+test "renamed model_types read canonical: qwen4_moe checkpoint passes the family check as qwen4_exp" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "{\"model_type\": \"qwen4_moe\"}", "{\"text_config\": {\"model_type\": \"qwen4_moe\"}}" }) |c| {
+        const v = (try json.parse(a, c)).ok;
+        try std.testing.expectEqualStrings("qwen4_exp", model.modelType(v).?);
+    }
+    const v = (try json.parse(a, "{\"model_type\": \"qwen3_5\"}")).ok;
+    try std.testing.expectEqualStrings("qwen3_5", model.modelType(v).?);
+}
