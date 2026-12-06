@@ -39,6 +39,8 @@ const Allocator = std.mem.Allocator;
 pub const Engine = struct {
     embed: bool = false,
     fail_after_tokens: bool = false,
+    reply_text: ?[]const u8 = null,
+    chunk_size: usize = 0,
     fn engine(e: *Engine) api.Engine {
         return .{ .ctx = e, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
     }
@@ -65,7 +67,20 @@ pub const Engine = struct {
             return;
         }
         sink.event(sink.ctx, id, &.{ .prefilled = 0 });
-        sink.event(sink.ctx, id, &.{ .tokens = replyTokens(request.prompt) });
+        if (e.reply_text) |txt| {
+            var buf: [512]u32 = undefined;
+            const n = @min(txt.len, buf.len);
+            for (txt[0..n], buf[0..n]) |b, *slot| slot.* = b;
+            const step = if (e.chunk_size > 0) e.chunk_size else n;
+            var off: usize = 0;
+            while (off < n) {
+                const end = @min(n, off + step);
+                sink.event(sink.ctx, id, &.{ .tokens = buf[off..end] });
+                off = end;
+            }
+        } else {
+            sink.event(sink.ctx, id, &.{ .tokens = replyTokens(request.prompt) });
+        }
         if (e.fail_after_tokens) return error.Closed;
         sink.event(sink.ctx, id, &.{ .finished = .{ .reason = .stop } });
     }
@@ -185,6 +200,73 @@ fn lines(a: Allocator, body: []const u8) ![]json.Value {
 
 pub const chat_body = "{\"model\":\"fake-model\",\"messages\":[{\"role\":\"user\",\"content\":\"H\"}],\"stream\":false,\"options\":{\"temperature\":0,\"num_predict\":8,\"seed\":1234}}";
 const generate_body = "{\"model\":\"fake-model\",\"prompt\":\"H\",\"stream\":false,\"options\":{\"temperature\":0,\"num_predict\":8,\"seed\":1234}}";
+
+test "ollama HTTP: chat tools and thinking work in whole and streaming modes" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var engine: Engine = .{
+        .reply_text = "<think>plan</think>\nChecking.<tool_call><function=lookup><parameter=city>Rome</parameter></function></tool_call><tool_call><function=weather><parameter=unit>C</parameter></function></tool_call>",
+        .chunk_size = 7,
+    };
+    var h: Harness = .{};
+    try h.start(&engine, null);
+    defer h.deinit();
+    const tools = "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"weather\",\"parameters\":{\"type\":\"object\",\"properties\":{\"unit\":{\"type\":\"string\"}}}}}]";
+
+    const whole_req = try std.fmt.allocPrint(a, "{{\"model\":\"fake-model\",\"messages\":[{{\"role\":\"user\",\"content\":\"H\"}}],\"think\":true,\"stream\":false,\"tools\":{s}}}", .{tools});
+    const whole_reply = try h.ask(a, "/api/chat", null, whole_req);
+    try t.expect(statusIs(whole_reply, 200));
+    const whole_rows = try lines(a, bodyOf(whole_reply));
+    try t.expectEqual(@as(usize, 1), whole_rows.len);
+    const wr = whole_rows[0];
+    try t.expect(wr.get("done").?.bool);
+    try t.expectEqualStrings("tool_calls", wr.strField("done_reason").?);
+    const wm = wr.get("message").?;
+    try t.expectEqualStrings("plan", wm.strField("thinking") orelse return error.MissingThinking);
+    try t.expectEqualStrings("Checking.", wm.strField("content").?);
+    const wc = wm.get("tool_calls").?.array;
+    try t.expectEqual(@as(usize, 2), wc.len);
+    try t.expectEqualStrings("0", wc[0].get("function").?.get("index").?.int);
+    try t.expectEqualStrings("lookup", wc[0].get("function").?.strField("name").?);
+    try t.expectEqualStrings("Rome", wc[0].get("function").?.get("arguments").?.strField("city").?);
+    try t.expectEqualStrings("1", wc[1].get("function").?.get("index").?.int);
+    try t.expectEqualStrings("weather", wc[1].get("function").?.strField("name").?);
+    try t.expectEqualStrings("C", wc[1].get("function").?.get("arguments").?.strField("unit").?);
+    for ([_][]const u8{ "prompt_eval_count", "eval_count", "prompt_eval_duration", "eval_duration", "token_ids" }) |key|
+        try t.expect(wr.get(key) != null);
+
+    const stream_req = try std.fmt.allocPrint(a, "{{\"model\":\"fake-model\",\"messages\":[{{\"role\":\"user\",\"content\":\"H\"}}],\"think\":true,\"stream\":true,\"tools\":{s}}}", .{tools});
+    const stream_reply = try h.ask(a, "/api/chat", null, stream_req);
+    try t.expect(statusIs(stream_reply, 200));
+    const stream_rows = try lines(a, bodyOf(stream_reply));
+    try t.expect(stream_rows.len >= 3);
+    var thought: std.ArrayList(u8) = .empty;
+    var prose: std.ArrayList(u8) = .empty;
+    var sc: []json.Value = &.{};
+    for (stream_rows[0 .. stream_rows.len - 1]) |row| {
+        try t.expect(!row.get("done").?.bool);
+        const msg = row.get("message").?;
+        try thought.appendSlice(a, msg.strField("thinking") orelse "");
+        try prose.appendSlice(a, msg.strField("content") orelse "");
+        if (msg.get("tool_calls")) |tc| sc = tc.array;
+    }
+    try t.expectEqualStrings("plan", thought.items);
+    try t.expectEqualStrings("Checking.", prose.items);
+    try t.expectEqual(@as(usize, 2), sc.len);
+    try t.expectEqualStrings("0", sc[0].get("function").?.get("index").?.int);
+    try t.expectEqualStrings("lookup", sc[0].get("function").?.strField("name").?);
+    try t.expectEqualStrings("Rome", sc[0].get("function").?.get("arguments").?.strField("city").?);
+    try t.expectEqualStrings("1", sc[1].get("function").?.get("index").?.int);
+    try t.expectEqualStrings("weather", sc[1].get("function").?.strField("name").?);
+    try t.expectEqualStrings("C", sc[1].get("function").?.get("arguments").?.strField("unit").?);
+    const final = stream_rows[stream_rows.len - 1];
+    try t.expect(final.get("done").?.bool);
+    try t.expectEqualStrings("", final.get("message").?.strField("content").?);
+    try t.expectEqualStrings("tool_calls", final.strField("done_reason").?);
+    for ([_][]const u8{ "prompt_eval_count", "eval_count", "prompt_eval_duration", "eval_duration", "token_ids" }) |key|
+        try t.expect(final.get(key) != null);
+}
 
 test "ollama HTTP: non-stream chat and generate replies end with one complete done line" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
