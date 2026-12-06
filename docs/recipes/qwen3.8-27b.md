@@ -580,3 +580,12 @@ For exact comparison with `tf-exlr8-dump`, build `tf-qwen27-exlr8-pack-dump`. It
 model directory followed by pairs of canonical family tensor names and FP32 output filenames.
 It materializes the original compressed bytes and scales in the same pack both adapters upload;
 it is a host diagnostic, not GPU execution or readback. Compare complete files with `cmp`.
+
+### Kindling AI EXLR8 Ornith-1.5-9B
+
+The same loader reads `kindlingai/ornith-1.5-9b-exlr8-k2-k3-k4` at revision `bbbef4027d`, the dense
+`Qwen3_5ForConditionalGeneration` 9B geometry. Thanks to @kindlingai for the format and weights. Every text matrix
+is stored at K2, K3 and K4; `--variant k2`, `k3` or `k4` (default `k4`) picks the manifest, and the others are not
+read. A folder holding more than one width binds the chosen manifest into its disk-state keys. Options, refusals
+and the BF16 MTP head and image tower are as for bit235 above. Token runs on GB10 and M5 are pending.
+`tf-qwen27-exlr8-pack-dump` still reads bit235 folders only.
