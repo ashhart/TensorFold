@@ -21,7 +21,7 @@ inline bool q4_beats(float a, uint ia, float b, uint ib) {
     return ia < ib;
 }
 
-// Bijective sortable uint16 key for bfloat: -0 folds onto +0, NaN maps to 0xffff, 0x0000 is below -INFINITY.
+// Ordering key only, not invertible: -0 folds onto +0, every NaN maps to 0xffff, 0x0000 is below -INFINITY.
 inline uint q4_pack_bf16(bfloat v, uint id) {
     ushort b = as_type<ushort>(v);
     ushort k;
@@ -32,13 +32,6 @@ inline uint q4_pack_bf16(bfloat v, uint id) {
         k = (b & 0x8000u) ? ushort(~b) : ushort(b | 0x8000u);
     }
     return (uint(k) << 16) | (0xffffu - id);
-}
-
-// Exact inverse of q4_pack_bf16 key for every non-NaN bfloat; NaN key returns one canonical NaN.
-inline float q4_unkey_bf16(uint k) {
-    if (k == 0xffffu) return numeric_limits<float>::quiet_NaN();
-    ushort b = (k & 0x8000u) ? ushort(k & 0x7fffu) : ushort(~k);
-    return float(as_type<bfloat>(b));
 }
 
 #define Q4_CSWAP(a, b) do { uint hi_ = max((a), (b)); (b) = min((a), (b)); (a) = hi_; } while (0)
@@ -85,7 +78,6 @@ inline float q4_unkey_bf16(uint k) {
         for (uint j = 0; j < q4_top; ++j) {
             uint best = simd_max(p0);
             if (j == lane) {
-                mine_v = q4_unkey_bf16(best >> 16);
                 mine_id = 0xffffu - (best & 0xffffu);
             }
             if (p0 == best) {
@@ -93,6 +85,8 @@ inline float q4_unkey_bf16(uint k) {
                 p4 = p5; p5 = p6; p6 = p7; p7 = 0u;
             }
         }
+        // The key folds -0 and NaN payloads, so the winner's value is the raw logit converted as main does.
+        if (lane < q4_top) mine_v = float(src[mine_id]);
     } else {
         float vals[q4_top];
         uint ids[q4_top];
@@ -103,7 +97,8 @@ inline float q4_unkey_bf16(uint k) {
             uint k = 0;
             while (k < cnt && !q4_beats(v, i, vals[k], ids[k])) ++k;
             if (k == q4_top) continue;
-            for (uint j = q4_top - 1; j > k; --j) {
+            // Shift only the live prefix; when full the last entry drops.
+            for (uint j = min(cnt, uint(q4_top - 1)); j > k; --j) {
                 vals[j] = vals[j - 1];
                 ids[j] = ids[j - 1];
             }
