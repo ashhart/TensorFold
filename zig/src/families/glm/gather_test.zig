@@ -13,7 +13,7 @@ fn q(bits: u8, group: u16) affine.Affine {
 test "GLM gathers: every affine width and group has a prompt gather" {
     for (affine.row_bits) |bits| for ([_]u16{ 32, 64 }) |group| {
         const one = q(bits, group);
-        const choice = wide.routed(one, one, one);
+        const choice = wide.routed(one, one, one, false);
         try std.testing.expect(choice != .rows);
         if (group == 64 and bits == 4) try std.testing.expectEqual(wide.Routed.mm4, choice);
         if (group == 64 and bits == 2) try std.testing.expectEqual(wide.Routed.mm2, choice);
@@ -22,8 +22,8 @@ test "GLM gathers: every affine width and group has a prompt gather" {
 
 test "GLM gathers: gate up and down choose their own widths and groups" {
     for (affine.row_bits) |gb| for (affine.row_bits) |ub| for (affine.row_bits) |db|
-        for ([_]u16{ 32, 64 }) |gg| for ([_]u16{ 32, 64 }) |ug| for ([_]u16{ 32, 64 }) |dg| {
-            try std.testing.expect(wide.routed(q(gb, gg), q(ub, ug), q(db, dg)) != .rows);
+        for ([_]u16{ 32, 64 }) |gg| for ([_]u16{ 32, 64 }) |ug| for ([_]u16{ 32, 64 }) |dg| for ([_]bool{ false, true }) |on| {
+            try std.testing.expect(wide.routed(q(gb, gg), q(ub, ug), q(db, dg), on) != .rows);
         };
 }
 
@@ -32,10 +32,60 @@ test "GLM gathers: unsupported widths groups and split projections stay on the f
     var split = good;
     split.more = 1;
     for ([_]affine.Affine{ q(7, 64), q(4, 16), q(4, 128), split }) |bad| {
-        try std.testing.expectEqual(wide.Routed.rows, wide.routed(bad, good, good));
-        try std.testing.expectEqual(wide.Routed.rows, wide.routed(good, bad, good));
-        try std.testing.expectEqual(wide.Routed.rows, wide.routed(good, good, bad));
+        try std.testing.expectEqual(wide.Routed.rows, wide.routed(bad, good, good, true));
+        try std.testing.expectEqual(wide.Routed.rows, wide.routed(good, bad, good, true));
+        try std.testing.expectEqual(wide.Routed.rows, wide.routed(good, good, bad, true));
     }
+}
+
+/// The choice before the 5, 6 and 8-bit group products existed, written out again: the flag off must equal it.
+fn before(gate: affine.Affine, up: affine.Affine, down: affine.Affine) wide.Routed {
+    const all = [_]affine.Affine{ gate, up, down };
+    var four = true;
+    var two = true;
+    for (all) |x| {
+        if (x.more != 0 or x.bits != 4 or x.group != 64) four = false;
+        if (x.more != 0 or x.bits != 2 or x.group != 64) two = false;
+    }
+    if (four) return .mm4;
+    if (two) return .mm2;
+    for (all) |x| if (!gather.supported(x)) return .rows;
+    return .gather;
+}
+
+test "GLM gathers: routed experts at 5, 6 and 8 bits keep the sorted row gather unless TF_GLM_ROUTED_NAX_WIDE=1" {
+    const route = wide.route;
+    for ([_]?[]const u8{ null, "", "0" }) |raw| try std.testing.expect(!(try route.setting(raw)));
+    try std.testing.expect(try route.setting("1"));
+    for ([_][]const u8{ "2", "-1", "true", "on", "1x" }) |raw| try std.testing.expectError(error.InvalidEnvironment, route.setting(raw));
+    const off = try route.setting(null);
+    const on = try route.setting("1");
+    // every gate, up and down width and group, and each one split: off is the old choice, never a group product
+    var seen = [_]usize{ 0, 0, 0 };
+    for (affine.row_bits) |gb| for (affine.row_bits) |ub| for (affine.row_bits) |db|
+        for ([_]u16{ 32, 64 }) |gg| for ([_]u16{ 32, 64 }) |ug| for ([_]u16{ 32, 64 }) |dg| for (0..4) |split| {
+            var m = [_]affine.Affine{ q(gb, gg), q(ub, ug), q(db, dg) };
+            if (split > 0) m[split - 1].more = 1;
+            const old = before(m[0], m[1], m[2]);
+            try std.testing.expectEqual(old, wide.routed(m[0], m[1], m[2], off));
+            const new = wide.routed(m[0], m[1], m[2], on);
+            const uniform = split == 0 and gb == ub and gb == db and gg == 64 and ug == 64 and dg == 64;
+            const want: wide.Routed = if (uniform and gb == 5) .mm5 else if (uniform and gb == 6) .mm6 else if (uniform and gb == 8) .mm8 else old;
+            try std.testing.expectEqual(want, new);
+            if (new != old) seen[@as(usize, @backingInt(new)) - @backingInt(wide.Routed.mm5)] += 1;
+        };
+    try std.testing.expectEqualSlices(usize, &.{ 1, 1, 1 }, &seen); // on changes exactly the three uniform cases
+    for ([_]u8{ 5, 6, 8 }) |bits| try std.testing.expectEqual(wide.Routed.gather, wide.routed(q(bits, 64), q(bits, 64), q(bits, 64), off));
+}
+
+test "GLM gathers: each group-product choice names its own pipelines" {
+    const P = struct { mm2: @import("../../core/affine_mm.zig").Pipes, mm5: @import("../../core/affine_mm.zig").Pipes, mm6: @import("../../core/affine_mm.zig").Pipes, mm8: @import("../../core/affine_mm.zig").Pipes };
+    var p: P = undefined;
+    inline for (.{ "mm2", "mm5", "mm6", "mm8" }, 1..) |f, i| for (&@field(p, f)) |*x| {
+        x.* = .{ .id = @ptrFromInt(i * 16) };
+    };
+    inline for (.{ wide.Routed.mm2, wide.Routed.mm5, wide.Routed.mm6, wide.Routed.mm8 }, 1..) |path, i|
+        for (wide.routedMm(&p, path)) |x| try std.testing.expectEqual(i * 16, @intFromPtr(x.id));
 }
 
 fn ref(id: usize) affine.Ref {

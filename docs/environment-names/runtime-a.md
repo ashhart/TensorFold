@@ -217,6 +217,7 @@ See the [inventory](../environment-names.md) for scopes and auditing.
 | `TF_GLM_RANK` | release, tool, test | other |
 | `TF_GLM_REQUEST_STARTS` | release, tool, test | other |
 | `TF_GLM_ROCE_MULTI` | release, tool, test | other |
+| `TF_GLM_ROUTED_NAX_WIDE` | release, tool, test | other |
 | `TF_GLM_SHARED` | release, tool, test | other |
 | `TF_GLM_SHARED_EXPERT` | release, tool, test | other |
 | `TF_GLM_STARTUP_WARMUP` | release, tool, test | other |
