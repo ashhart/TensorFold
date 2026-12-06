@@ -46,6 +46,7 @@ pub const Loop = struct {
         for (sizes, &self.outs) |len, *o| o.* = if (len.bytes == 0) 0 else if (len.kept) try self.rig.output(len.bytes) else try self.rig.scratch(len.bytes);
         // the fp32 add's first rows: each run starts from them again, except the planted stale-rows control's
         if (self.kind == .up_add) try self.put(self.outs[0], std.mem.sliceAsBytes(h.f[2].items));
+        if (self.kind == .cd or self.kind == .cd_group or self.kind == .cd_plain) try self.put(self.outs[0], std.mem.sliceAsBytes(h.b16[0].items));
         return true;
     }
 
@@ -126,6 +127,17 @@ pub const Loop = struct {
                 a.add(o[0]);
                 a.add(@as(i32, @intCast(s.n)));
                 try self.go(.{ .x = rows, .y = @intCast((s.n + 255) / 256) }, &a);
+            },
+            .cd, .cd_group, .cd_plain => {
+                // each run starts from the same rows, except the planted stale-rows control's
+                if (self.fault != .stale_m) try self.put(o[0], std.mem.sliceAsBytes(h.b16[0].items));
+                a.add(o[0]);
+                a.add(if (self.fault == .ref_is_m) o[0] else i[0]);
+                a.add(h.omega);
+                a.add(@as(i32, @intFromBool(self.kind != .cd_plain)));
+                a.add(@as(i32, @intCast(if (self.fault == .short_h) s.k - 1 else s.k)));
+                a.add(eps);
+                try self.go(.{ .x = rows, .y = @intCast(s.n) }, &a);
             },
         }
         try self.rig.s.synchronize();

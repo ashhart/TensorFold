@@ -8,9 +8,9 @@ const rows_ = core.contract.rows;
 pub const streams = 4;
 pub const eps: f32 = 1e-6;
 
-pub const Kind = enum { rms, down_bf16, down_f32, up_bf16, up_add, up_set, entry, mixer, swiglu_act, swiglu_sums, widen };
-/// A planted fault: the real kernel launched one input short, over one column fewer, or onto the last run's rows.
-pub const Fault = enum { none, short_k, short_rank, rms_divisor, stale_y };
+pub const Kind = enum { rms, down_bf16, down_f32, up_bf16, up_add, up_set, entry, mixer, swiglu_act, swiglu_sums, widen, cd, cd_group, cd_plain };
+/// A planted fault: the real kernel launched short, over one column fewer, onto the last run's rows or its own rows.
+pub const Fault = enum { none, short_k, short_rank, rms_divisor, stale_y, ref_is_m, short_h, stale_m };
 pub const Registration = struct { kind: Kind, fault: Fault = .none };
 
 pub const registrations = [_]Registration{
@@ -19,6 +19,8 @@ pub const registrations = [_]Registration{
     .{ .kind = .entry },                        .{ .kind = .mixer },                      .{ .kind = .swiglu_act },
     .{ .kind = .swiglu_sums },                  .{ .kind = .widen },                      .{ .kind = .down_bf16, .fault = .short_k },
     .{ .kind = .up_set, .fault = .short_rank }, .{ .kind = .rms, .fault = .rms_divisor }, .{ .kind = .up_add, .fault = .stale_y },
+    .{ .kind = .cd },                           .{ .kind = .cd_group },                   .{ .kind = .cd_plain },
+    .{ .kind = .cd, .fault = .ref_is_m },       .{ .kind = .cd, .fault = .short_h },      .{ .kind = .cd, .fault = .stale_m },
 };
 
 pub fn symbol(k: Kind) [:0]const u8 {
@@ -32,14 +34,15 @@ pub fn symbol(k: Kind) [:0]const u8 {
         .mixer => "fn_loop_mixer",
         .swiglu_act, .swiglu_sums => "fn_loop_swiglu",
         .widen => "fn_loop_widen",
+        .cd, .cd_group, .cd_plain => "fn_loop_cd",
     };
 }
 
 pub fn controlGate(f: Fault) ?g.Gate {
     return switch (f) {
         .none => null,
-        .short_k, .short_rank, .rms_divisor => .shapes,
-        .stale_y => .repeat,
+        .short_k, .short_rank, .rms_divisor, .ref_is_m, .short_h => .shapes,
+        .stale_y, .stale_m => .repeat,
     };
 }
 
@@ -48,6 +51,9 @@ const down_served = [_]c.Shape{ .{ .rows = 1, .n = 16, .k = 2560 }, .{ .rows = 1
 const up_served = [_]c.Shape{ .{ .rows = 1, .n = 2560, .k = 16 }, .{ .rows = 17, .n = 640, .k = 16 }, .{ .rows = 3, .n = 257, .k = 64 }, .{ .rows = 64, .n = 10240, .k = 128 } };
 const wide_served = [_]c.Shape{ .{ .rows = 1, .n = 10240, .k = 1 }, .{ .rows = 17, .n = 10240, .k = 1 }, .{ .rows = 128, .n = 10240, .k = 1 } };
 const swiglu_served = [_]c.Shape{ .{ .rows = 1, .n = 640, .k = 32 }, .{ .rows = 17, .n = 640, .k = 32 }, .{ .rows = 128, .n = 1280, .k = 32 } };
+/// LoopCD's shapes are {rows, groups, columns a group}; a group's columns share one RMS, so every k edge is valid.
+const cd_served = [_]c.Shape{ .{ .rows = 1, .n = 1, .k = 10240 }, .{ .rows = 17, .n = 1, .k = 10240 }, .{ .rows = 128, .n = 1, .k = 10240 } };
+const cd_group_served = [_]c.Shape{ .{ .rows = 1, .n = 4, .k = 2560 }, .{ .rows = 17, .n = 4, .k = 2560 }, .{ .rows = 128, .n = 4, .k = 2560 } };
 const widen_served = [_]c.Shape{ .{ .rows = 1, .n = 2560, .k = 1 }, .{ .rows = 17, .n = 2560, .k = 1 }, .{ .rows = 128, .n = 2560, .k = 1 } };
 
 /// A block's sums: a thread's strided chain, its product, the warp's five halvings and the eight warps in order.
@@ -63,6 +69,7 @@ fn noSums(_: c.Shape) usize {
     return 0;
 }
 
+const cd_hidden = "one scale serves a whole group of columns and the bf16 output rounds it, which hides how its sums were ordered";
 const hidden = "the delta is rounded to bf16 before it meets the bf16 row, which hides how its rank terms were summed";
 const rounded = "its terms are bf16-rounded products, a rounding the bound allows, so fp16 and bf16 sums cannot be told apart";
 const k_tile: [3]c.Tile = .{ .{}, .{}, .{ .size = 256 } };
@@ -80,6 +87,9 @@ pub fn spec(kind: Kind, fault: Fault) c.Spec {
         .mixer => .{ .name = "cuda flashnext fn_loop_mixer (the cross-pass mixer on the streams in place)", .accum = .none, .depth = noSums, .out = .bf16, .in_place = true, .served = &wide_served },
         .swiglu_act => .{ .name = "cuda flashnext fn_loop_swiglu (the shared expert's bf16 act rows)", .accum = .none, .depth = noSums, .ops = 4, .mids = 1, .out = .bf16, .served = &swiglu_served },
         .swiglu_sums => .{ .name = "cuda flashnext fn_loop_swiglu (the act's 32-wide group sums)", .accum = .f32, .depth = depthChain, .out = .f32, .served = &swiglu_served, .sums = .{ .f16 = 0, .bf16 = 0, .why = rounded, .exact = false } },
+        .cd => .{ .name = "cuda flashnext fn_loop_cd (LoopCD-Hidden on the four streams in place, one RMS over the row)", .accum = .f32, .depth = depthBlock, .ops = 8, .out = .bf16, .in_place = true, .tiles = k_tile, .served = &cd_served, .sums = .{ .f16 = 0, .bf16 = 0, .why = cd_hidden } },
+        .cd_group => .{ .name = "cuda flashnext fn_loop_cd (LoopCD-Hidden in place, one RMS over each stream's 2,560 columns)", .accum = .f32, .depth = depthBlock, .ops = 8, .out = .bf16, .in_place = true, .tiles = k_tile, .served = &cd_group_served, .sums = .{ .f16 = 0, .bf16 = 0, .why = cd_hidden } },
+        .cd_plain => .{ .name = "cuda flashnext fn_loop_cd (LoopCD-Hidden in place without the RMS match)", .accum = .none, .depth = noSums, .out = .bf16, .in_place = true, .served = &cd_group_served },
         .widen => .{ .name = "cuda flashnext fn_loop_widen (bf16 rows into fp32 rows)", .accum = .none, .depth = noSums, .out = .f32, .tiles = n_tile, .served = &widen_served },
     };
     switch (fault) {
@@ -88,6 +98,9 @@ pub fn spec(kind: Kind, fault: Fault) c.Spec {
         .short_rank => s.name = "control: loop up_f32 launched one rank term short",
         .rms_divisor => s.name = "control: loop rms launched over one column fewer",
         .stale_y => s.name = "control: loop up_f32 adds onto the last run's columns",
+        .ref_is_m => s.name = "control: loop cd reads its own rows as the reference",
+        .short_h => s.name = "control: loop cd launched over one column fewer",
+        .stale_m => s.name = "control: loop cd extrapolates the last run's rows again",
     }
     return s;
 }
@@ -111,6 +124,7 @@ pub fn outBytes(kind: Kind, s: c.Shape) [2]Out {
         .up_bf16, .entry, .mixer => .{ .{ .bytes = r * s.n * 2 }, .{ .bytes = 0 } },
         .swiglu_act => .{ .{ .bytes = r * s.n * 2 }, .{ .bytes = r * (s.n / 32) * 4, .kept = false } },
         .swiglu_sums => .{ .{ .bytes = r * s.n * 2, .kept = false }, .{ .bytes = r * (s.n / 32) * 4 } },
+        .cd, .cd_group, .cd_plain => .{ .{ .bytes = r * s.n * s.k * 2 }, .{ .bytes = 0 } },
     };
 }
 
@@ -118,6 +132,7 @@ pub fn count(kind: Kind, s: c.Shape) usize {
     return switch (kind) {
         .rms => s.rows * streams * s.k + s.rows * streams,
         .swiglu_sums => s.rows * (s.n / 32),
+        .cd, .cd_group, .cd_plain => s.rows * s.n * s.k,
         else => s.rows * s.n,
     };
 }
@@ -135,6 +150,7 @@ pub fn inputs(kind: Kind) []const Src {
         .mixer => &.{ .{ .half = false, .i = 0 }, .{ .half = false, .i = 1 }, .{ .half = false, .i = 2 } },
         .swiglu_act, .swiglu_sums => &.{ .{ .half = true, .i = 0 }, .{ .half = true, .i = 1 } },
         .widen => &.{.{ .half = true, .i = 0 }},
+        .cd, .cd_group, .cd_plain => &.{.{ .half = true, .i = 1 }},
     };
 }
 
@@ -204,6 +220,8 @@ pub const Host = struct {
     b16: [2]std.ArrayList(u16) = .{ .empty, .empty },
     f: [5]std.ArrayList(f32) = .{ .empty, .empty, .empty, .empty, .empty },
     extra: std.ArrayList(f64) = .empty,
+    /// LoopCD's weight: the shipped 0.15, or 0.5 on gate 4's fill, where every product and sum stays exact in fp32.
+    omega: f32 = 0.15,
     terms: std.ArrayList(f64) = .empty,
 
     pub fn deinit(h: *Host, a: std.mem.Allocator) void {
@@ -300,6 +318,21 @@ pub const Host = struct {
             .widen => {
                 const x = try h.half(a, 0, r * s.n, rng, 1);
                 if (fill == .nonfinite) plant16(x, r, s.n);
+            },
+            .cd, .cd_group, .cd_plain => {
+                const w = s.n * s.k;
+                const m = try h.half(a, 0, r * w, rng, 1);
+                const rf = try h.half(a, 1, r * w, rng, 2);
+                h.omega = if (stress) 0.5 else 0.15;
+                // gate 4: integers in [-16, 16]; at omega 0.5 every h is a multiple of 0.5, each sum of squares exact
+                if (stress) for ([_][]u16{ m, rf }) |x| for (x) |*v| {
+                    v.* = c.toBf16(@as(f32, @floatFromInt(rng.uintLessThan(u32, 33))) - 16);
+                };
+                if (fill == .nonfinite) {
+                    plant16(m, r, w);
+                    // a reference alone at +Inf: h is -Inf there, the row's scale 0: that column NaN, the rest 0
+                    if (r > 4) rf[4 * w + (4 * 7 + 3) % w] = pinf16;
+                }
             },
         }
     }
@@ -423,6 +456,35 @@ pub const Host = struct {
             },
             .widen => for (0..r * s.n) |at| {
                 want[at] = bfv(h.b16[0].items[at]);
+            },
+            .cd, .cd_group, .cd_plain => {
+                const w = s.n * s.k;
+                const om: f64 = h.omega;
+                const kf: f64 = @floatFromInt(s.k);
+                const rms = kind != .cd_plain;
+                for (0..r) |row| for (0..s.n) |grp| {
+                    const base = row * w + grp * s.k;
+                    var scale: f64 = 1;
+                    if (rms) {
+                        for (0..s.k) |d| tm[d] = bfv(h.b16[0].items[base + d]) * bfv(h.b16[0].items[base + d]);
+                        const sm = h.sum(how, tm[0..s.k]);
+                        for (0..s.k) |d| {
+                            const mv = bfv(h.b16[0].items[base + d]);
+                            const hv = mv + om * (mv - bfv(h.b16[1].items[base + d]));
+                            tm[d] = hv * hv;
+                        }
+                        const sh = h.sum(how, tm[0..s.k]);
+                        scale = @sqrt(sm / kf + @as(f64, eps)) / @sqrt(sh / kf + @as(f64, eps));
+                    }
+                    for (0..s.k) |d| {
+                        const mv = bfv(h.b16[0].items[base + d]);
+                        const dv = om * (mv - bfv(h.b16[1].items[base + d]));
+                        want[base + d] = (mv + dv) * scale;
+                        if (mag) |m| m[base + d] = if (rms) fin(want[base + d]) else 0;
+                        // h's three fp32 roundings are made on its operands, which cancel: the bound follows their size
+                        if (mag != null) h.extra.items[base + d] = 4 * 0x1p-24 * 1.01 * fin(scale) * (fin(mv) + fin(dv));
+                    }
+                };
             },
         }
     }

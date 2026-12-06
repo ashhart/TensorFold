@@ -932,10 +932,13 @@ relu by `fmaxf`, and the down launched one neuron short).
 
 CUDA also checks Flash Next's looped overlay (`flashnext_loop.cu`, `zig/tests/cuda/contract_flashnext_loop.zig`): the
 streams' RMS norm, the LoRA down and up steps (bf16 and fp32 rows, the up step adding or storing), the workspace entry,
-the cross-pass mixer in place, the shared expert's act rows and their 32-wide sums, and the bf16 widening. The bf16 up
-step and the act sums state why gate 4 cannot tell their sums apart. Four controls launch the real kernels with a planted
-fault: the down step one input short, the up step one rank term short and the norm over one column fewer go red at
-`shapes`; the fp32 add onto the last run's columns goes red at `repeat`.
+the cross-pass mixer in place, the shared expert's act rows and their 32-wide sums, the bf16 widening, and LoopCD-Hidden
+(`fn_loop_cd`: m + omega (m - ref) in place, rescaled to m's RMS over the whole row of four streams, over each stream, or
+unscaled; shapes are rows, groups and the columns a group, so every column edge is valid). The bf16 up step, the act sums
+and LoopCD's scale state why gate 4 cannot tell their sums apart; LoopCD's gate 4 fill uses omega 0.5 so every product and
+sum stays exact. Seven controls launch the real kernels with a planted fault: the down step one input short, the up step
+one rank term short, the norm over one column fewer, LoopCD's reference read as its own rows and LoopCD over one column
+fewer go red at `shapes`; the fp32 add onto the last run's columns and LoopCD on the last run's rows go red at `repeat`.
 
 Metal also checks DeepSeek V4.1's CSA2 attention (`csa2_attn.metal`): decode rows (ring or linear windows) and prompt rows
 (16-key tiles at absolute positions), fp32 and bf16 out, against float64's softmax over the window, the selected rows and

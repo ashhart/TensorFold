@@ -26,5 +26,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, fa
     const root = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_flashnext_glue_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "flashnext", .module = family } } });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
     all.dependOn(&run.step);
+    const loop_cd = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_flashnext_loop_cd_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
+    const loop_cd_run = b.addRunArtifact(b.addTest(.{ .root_module = loop_cd }));
+    all.dependOn(&loop_cd_run.step);
+    b.step("test-flashnext-loop-contract-host", "LoopCD kernel contract: fn_loop_cd emulated on the CPU through the gates references, and its planted faults").dependOn(&loop_cd_run.step);
     b.step("test-flashnext-glue-contract-host", "The flashnext prompt contract's served row range and its state alias").dependOn(&run.step);
 }
