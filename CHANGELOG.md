@@ -635,6 +635,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - TFQ3: PWV3 tables declare absolute row signs; an unmarked GLM `nonmoe.tffpw` record over 16384 rows is now refused before upload, naming the record and how to re-encode it, instead of decoding with possibly wrong signs; other families and routed experts load as before (#5630). Thanks @jbrownfield for the report.
 
+- Desktop: choosing a control vector file applies it through the same serialized engine-settings change as the strength and the on/off state, so a pick made while one of those is still pending keeps all three (#1951).
+- Inkling 2 Mini on Metal: DFlash2 drafting now uses the shared adaptive draft-length rules (per-slot walk chances, fixed-block slack, copy-first and per-lane proposal clearing), so draft lengths follow each slot; drafted tokens match plain decoding (#5619, refs #3621).
+
 - Inkling 2 Mini on Metal: DFlash2 drafting now uses the shared adaptive draft-length rules (per-slot walk chances, fixed-block slack, copy-first and per-lane proposal clearing), so draft lengths follow each slot; drafted tokens match plain decoding (#5619, refs #3621). Thanks to @cwschroeder.
 
 - Living Weights: with `--slide` and `--slide-forget`, the server counts how often each learned fact fires in successful requests and keeps the counts and pins in the folder; `POST /v1/slide/facts/ID/pin` pins or unpins a fact, and a lesson that finds the pocket full retires the least-used unpinned fact through the checked delete before it retries; without `--slide-forget` nothing new is counted or written (#2026).
