@@ -151,7 +151,7 @@ test "hub revisions: server rejects invalid revisions and accepts named refs" {
         try std.testing.expect(std.mem.indexOf(u8, problem, "repo id") != null);
     }
     const named = (try resolve(a, io, &env, "Org/Repo@release-1.2_3", &problem)).?;
-    try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha }), named);
+    try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo", "snapshots", sha }), named);
     try std.testing.expectEqualStrings("Repo", servedName("", "Org/Repo@release-1.2_3", named));
     try std.testing.expectEqualStrings(named, (try resolve(a, io, &env, named, &problem)).?);
     try tmp.dir.createDirPath(io, "models/x@7b");
@@ -181,7 +181,7 @@ fn checkPinnedSnapshot(present: bool) !void {
     const model = "Org/Repo@" ++ sha_a;
     const pinned = try resolve(a, io, &env, model, &problem);
     if (present) {
-        try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha_a }), pinned.?);
+        try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo", "snapshots", sha_a }), pinned.?);
         try std.testing.expectEqualStrings("Repo", servedName("", model, pinned.?));
     } else {
         try std.testing.expect(pinned == null);
