@@ -29,8 +29,8 @@ pub const Prompt = struct {
     /// The shared expert's Neural Engine share and the prompt lane's command buffer while post() runs it.
     ane: ?*ane_share.Share = null,
     lane: ?*segments.Lane = null,
-    ane_pack: mtl.Pipeline,
-    ane_merge: mtl.Pipeline,
+    ane_pack: ?mtl.Pipeline = null,
+    ane_merge: ?mtl.Pipeline = null,
     qmm6: mtl.Pipeline,
     gather64: mtl.Pipeline,
     gather32: mtl.Pipeline,
@@ -72,6 +72,10 @@ pub const Prompt = struct {
     pub fn init(r: *Run, dir: []const u8, header: []const u8) !Prompt {
         var p: Prompt = undefined; // every field is set below: `undefined` skips the declared defaults
         p.r = r;
+        p.ane = null;
+        p.lane = null;
+        p.ane_pack = null;
+        p.ane_merge = null;
         p.tfq3_meta = null;
         p.tfq3_cnt = null;
         p.fsr_width = .{ .gu = .{ 6, 32, 6, 32 }, .down = .{ 6, 32, 6, 32 } };
@@ -107,9 +111,6 @@ pub const Prompt = struct {
         const glib = try r.ownResource(try mtl.Library.fromSource(r.device, try std.mem.concat(r.arena, u8, &.{ header, ptext }), mtl.CompileOptions.mlx()));
         const names = [_][:0]const u8{ "pf_hc_normed", "pf_hc_act", "pf_hc_mix", "pf_router", "pf_route", "pf_offsets", "pf_sort", "pf_gather_rows", "pf_act", "pf_scatter_y", "pf_copy", "pf_gdn_pre", "pf_gdn_scan", "pf_gdn_post", "pf_gdn_scan4", "pf_gdn_scan8" };
         for (names, 0..) |n, i| p.pl[i] = try r.ownResource(try mtl.Pipeline.init(r.device, glib, n, false));
-        const ane_lib = try r.ownResource(try mtl.Library.fromSource(r.device, ks.flashnext_ane, mtl.CompileOptions.mlx()));
-        p.ane_pack = try r.ownResource(try mtl.Pipeline.init(r.device, ane_lib, "fnext_ane_pack", false));
-        p.ane_merge = try r.ownResource(try mtl.Pipeline.init(r.device, ane_lib, "fnext_ane_merge", false));
         // DeltaNet at the chunk's rows, storing only the last row's recurrent state (in row 0)
         const gs = r.roles.get("q4_gdn@gdn|8") orelse return error.NoSite;
         const f = try Run.variantText(r.arena, gs.v); // the embedded text when the run is checked-in, else the recorded file
@@ -150,6 +151,14 @@ pub const Prompt = struct {
         p.seg_queue = null;
         p.last = p.b.h[0];
         return p;
+    }
+
+    /// Compile the opt-in Neural Engine pack and merge kernels only when a share is loaded.
+    pub fn enableAne(p: *Prompt) !void {
+        if (p.ane_pack != null and p.ane_merge != null) return;
+        const ane_lib = try p.r.ownResource(try mtl.Library.fromSource(p.r.device, ks.flashnext_ane, mtl.CompileOptions.mlx()));
+        p.ane_pack = try p.r.ownResource(try mtl.Pipeline.init(p.r.device, ane_lib, "fnext_ane_pack", false));
+        p.ane_merge = try p.r.ownResource(try mtl.Pipeline.init(p.r.device, ane_lib, "fnext_ane_merge", false));
     }
 
     /// Another staggered segment's prompt: the same kernels and weights, its own buffers, selection and queue.
@@ -204,7 +213,7 @@ pub const Prompt = struct {
     /// y[rows, n] (row stride ldy, 0: n) = x[rows, k] W^T, W 6-bit g32 in MLX's layout.
     pub fn qmm(p: *Prompt, x: Buf, w: [3]Buf, k: usize, n: usize, rows: usize, y: Buf, ldy: usize) void {
         if (p.skip & 8 != 0) return;
-        if (p.wide) |wd| if (wd.wide(w[0])) |ww| return prompt_w.qmm(p, wd, ww, x, w, k, n, rows, y, ldy);
+        if (comptime !@hasDecl(mtl, "flashnext_recording")) if (p.wide) |wd| if (wd.wide(w[0])) |ww| return prompt_w.qmm(p, wd, ww, x, w, k, n, rows, y, ldy);
         const tall = p.tall_tiles and rows >= 512;
         p.bind(if (tall) p.qmm6_128 else p.qmm6, &.{ w[0], w[1], w[2], x });
         const prm = [4]i32{ @intCast(k), @intCast(n), @intCast(rows), @intCast(ldy) };
@@ -228,7 +237,7 @@ pub const Prompt = struct {
             p.barrier();
             return;
         }
-        prompt_w.qmm(p, p.wide.?, .{ .bits = @intCast(bits), .group = @intCast(group) }, x, w, k, n, rows, y, ldy);
+        if (comptime !@hasDecl(mtl, "flashnext_recording")) prompt_w.qmm(p, p.wide.?, .{ .bits = @intCast(bits), .group = @intCast(group) }, x, w, k, n, rows, y, ldy);
     }
 
     /// y[pairs, n] = x[slot] W_e^T over the sorted slots, the experts' first slots in b.off.
@@ -312,7 +321,6 @@ pub const Prompt = struct {
         const ne = s.experts;
         const nl = s.routerRows();
         const topk = s.topk;
-        const slots = s.expertSlots();
         const pairs = rows * topk;
         if (p.skip & 32 != 0) {
             p.gather(b.xs, L.ex[0..3], d, ew, pairs, b.g);
@@ -363,6 +371,18 @@ pub const Prompt = struct {
             p.barrier();
         }
         if (p.skip & 512 != 0) return;
+        try p.sharedExpert(L, rows, layer);
+    }
+
+    /// Shared-expert dense phase: stock GPU-only when `p.ane == null`, or opt-in ANE columns + GPU tail and merge.
+    pub fn sharedExpert(p: *Prompt, L: *Layer, rows: usize, layer: usize) !void {
+        const b = &p.b;
+        const r = p.r;
+        const s = r.shape;
+        const d = s.hidden;
+        const ew = s.expert_width;
+        const topk = s.topk;
+        const slots = s.expertSlots();
         // The ANE owns raw shared gate/up columns [0, columns) of the chunk's 128-row slices; GPU keeps tail and merge.
         const sw = @import("tfq3_dispatch.zig").sharedWidths(L.xw);
         var share: ?*ane_share.Share = null;
@@ -370,7 +390,7 @@ pub const Prompt = struct {
         var pair: [2]u64 = .{ 0, 0 };
         if (p.ane) |sh| {
             // A non-6/32 shared expert needs the width table's kernels; without it the stock launch can't be sliced.
-            if (p.lane != null and rows <= sh.capacity() and (p.skip & 8) == 0 and ((sw[0] == 6 and sw[1] == 32) or p.wide != null)) {
+            if (p.ane_pack != null and p.ane_merge != null and p.lane != null and rows <= sh.capacity() and (p.skip & 8) == 0 and ((sw[0] == 6 and sw[1] == 32) or p.wide != null)) {
                 share = sh;
                 used = (rows + ane_share.width - 1) / ane_share.width;
                 pair = sh.next(layer, @intCast(used));
@@ -382,7 +402,7 @@ pub const Prompt = struct {
             const pk_rows: i32 = @intCast(rows);
             const pk_h: i32 = @intCast(d);
             for (0..used) |si| {
-                p.bind(p.ane_pack, &.{b.mixed});
+                p.bind(p.ane_pack.?, &.{b.mixed});
                 p.r.enc.setBuffer(sh.inputs[si].buffer, 0, 1);
                 const base = pk_base * @as(i32, @intCast(si));
                 p.r.enc.setBytes(std.mem.asBytes(&base), 2);
@@ -426,14 +446,16 @@ pub const Prompt = struct {
             p.r.enc = l.enc;
             const pm_c: i32 = @intCast(sh.columns);
             const pm_rows: i32 = @intCast(rows);
+            const pm_ld: i32 = @intCast(s.shared_width);
             for (0..used) |si| {
-                p.bind(p.ane_merge, &.{});
+                p.bind(p.ane_merge.?, &.{});
                 p.r.enc.setBuffer(sh.outputs[si].buffer, 0, 0);
                 p.r.enc.setBuffer(b.sa.b, b.sa.off, 1);
                 const base: i32 = @intCast(si * ane_share.width);
                 p.r.enc.setBytes(std.mem.asBytes(&pm_c), 2);
                 p.r.enc.setBytes(std.mem.asBytes(&base), 3);
                 p.r.enc.setBytes(std.mem.asBytes(&pm_rows), 4);
+                p.r.enc.setBytes(std.mem.asBytes(&pm_ld), 5);
                 p.r.enc.dispatchThreads(mtl.Size.of(sh.columns, ane_share.width, 1), mtl.Size.of(64, 1, 1));
             }
             p.barrier();
