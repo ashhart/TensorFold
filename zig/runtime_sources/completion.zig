@@ -18,6 +18,7 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try flint(s);
     try glm(s);
     try inkling2(s);
+    try tfq6(s);
 }
 
 fn direct(s: *Set) !void {
@@ -174,4 +175,16 @@ fn inkling2(s: *Set) !void {
     try s.fragments("inkling2", "vision", src.vision);
     try s.add("inkling2", "inkling2_dflash2", src.inkling2_dflash2, precise());
     try s.raw("inkling2", if (s.units) "inkling2_dspark" else "inkling2_dspark_pre_m5", if (s.units) src.inkling2_dspark else src.inkling2_dspark_pre_m5);
+}
+
+fn tfq6(s: *Set) !void {
+    const qwen = @import("../src/families/qwen4/metal_tfq6.zig").source;
+    const small = @import("../src/families/inkling2/metal/small_tfq6.zig").source;
+    const fallback: mtl.CompileOptions = .{ .language = mtl.types.languageVersion(3, 1) };
+    try s.addFrom("qwen4", "tfq6-fallback", &.{ks.tfq6.source}, qwen, fallback);
+    try s.add("inkling2", "tfq6-fallback", small, fallback);
+    if (s.units) {
+        try s.rawFrom("qwen4", "tfq6-tensor", &.{ks.tfq6.source}, qwen);
+        try s.raw("inkling2", "tfq6-tensor", small);
+    }
 }

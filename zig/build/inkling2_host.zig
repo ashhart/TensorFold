@@ -100,6 +100,11 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         exl3_decode_run.has_side_effects = true;
         b.step("test-inkling2-exl3-decode-metal", "Inkling 2 Mini EXL3 2D/SLC prefill decode equals mapped_state_u32 for K=2,3,4 on this GPU").dependOn(&exl3_decode_run.step);
     }
+    const tfq6_check = module(b, target, .Debug, "zig/tfq6_contract_compile.zig");
+    tfq6_check.addImport("contract", @import("kernel_contract.zig").module(b, target, .Debug));
+    const tfq6_obj = b.addObject(.{ .name = "tfq6-metal-contract", .root_module = tfq6_check });
+    _ = tfq6_obj.getEmittedBin();
+    b.step("compile-tfq6-metal-contract-host", "Analyze TFQ6 production contract callbacks without shaders or devices").dependOn(&tfq6_obj.step);
     const small_root = module(b, target, .Debug, "zig/inkling2_small_resident_compile.zig");
     small_root.addImport("core_host", small_root.import_table.get("core").?);
     small_root.addImport("core", small_root);

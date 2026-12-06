@@ -122,6 +122,19 @@ pub fn main(init: std.process.Init) !u8 {
         gemma_list.deinit(a);
     }
     var kernels: std.ArrayList(g.Kernel) = .empty;
+    const tfq6 = @import("metal_tfq6.zig");
+    var tfq6_probes: [48]tfq6.Probe = undefined;
+    var tfq6_made: usize = 0;
+    defer for (tfq6_probes[0..tfq6_made]) |*probe| probe.deinit();
+    for ([_]bool{ true, false }) |fallback| for (0..tfq6.symbols.len) |which| for ([_]u32{ 1, 2 }) |mode| for (std.enums.values(tfq6.Fault)) |fault| {
+        if (!fallback and !device.tensorUnits()) continue;
+        if (mode == 1 and fault == .abi32) continue;
+        if (o.only) |only| if (std.mem.indexOf(u8, only, "TFQ6") == null and std.mem.indexOf(u8, tfq6.symbols[which], only) == null) continue;
+        tfq6_probes[tfq6_made] = try tfq6.Probe.init(a, device, queue, which, mode, fault, fallback);
+        tfq6_made += 1;
+        try kernels.append(a, tfq6_probes[tfq6_made - 1].kernel());
+    };
+
     try @import("metal_q27.zig").collectMixed(a, device, queue, o.only, &kernels);
     for (gemma.all_entries) |v| {
         if (!wanted(o, v.name)) continue;
