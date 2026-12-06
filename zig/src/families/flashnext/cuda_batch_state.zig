@@ -268,8 +268,6 @@ pub const Scratch = struct {
     rank_gather: u64 = 0,
     rank_output: u64 = 0,
     rank_result: u64 = 0,
-    /// part's second cap-stride slice is zeros (native lanes write only the first): a writeback adds it once.
-    part_zero: bool = false,
     gout: u64 = 0,
     gxs: u64 = 0,
     ys: u64 = 0,
@@ -440,7 +438,6 @@ pub const Scratch = struct {
         s.rank_result = try s.add(gpa, d, cap * dims * 4);
         s.part = try s.add(gpa, d, partRows(cap) * dims * 4);
         try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
-        s.part_zero = true;
         s.gout = try s.add(gpa, d, cap * gdn.value_dim * 2);
         s.gxs = try s.add(gpa, d, cap * (gdn.value_dim / 32) * 4);
         s.ys = try s.add(gpa, d, cap * gdn.value_dim * 4);

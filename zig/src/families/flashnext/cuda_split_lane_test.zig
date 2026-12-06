@@ -115,7 +115,6 @@ const Rig = struct {
         r.s.part = part_at;
         r.s.native_part = native_part_at;
         r.s.dummy = 0x99;
-        r.s.part_zero = true;
         r.s.rank_input = 0x5000_0000;
         r.s.rank_gather = 0x6000_0000;
         r.s.rank_output = 0x7000_0000;
