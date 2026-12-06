@@ -86,6 +86,7 @@ fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v:
         try attention.prepBatched(&m.attention, e.*, rr, batch.tau, prep, a(at(s.pos, 0)), a(at(s.seg_of, 0)), caches[0..segments.len], raw_refs, scale_refs, a(at(s.q_prep, 0)), a(at(s.rel_prep, 0)));
         e.barrier();
         try attention.attendBatched(&m.attention, e.*, batch, 24, 8, a(at(s.pos, 0)), a(at(s.seg_of, 0)), caches[0..segments.len], a(at(s.q_prep, 0)), a(at(s.rel_prep, 0)), proj_ref, a(at(s.part_o, 0)), a(at(s.part_ml, 0)), a(at(s.sink, 0)), a(at(s.gate, 0)), a(at(s.att, 0)));
+        e.barrier();
         return;
     }
     var base: usize = 0;
@@ -118,14 +119,17 @@ fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v:
         const raw_refs = [4]attention.Ref{ a(at(s.q_raw, base * state.query_width * 2)), a(at(s.k_conv, base * state.kv_width * 2)), a(at(s.v_conv, base * state.kv_width * 2)), a(at(s.rel_raw, base * state.rel_width * 2)) };
         if (sm.is_tree) {
             attention.prepTree(&m.attention, e.*, rr, layer, prep, meta, raw_refs, scale_refs, q_ref, rel_ref, kv);
+            e.barrier();
             try attention.attendTree(&m.attention, e.*, rr, layer, state.max_attention_stride, @intCast(start), meta, a(at(s.tree_paths, base * state.window_rows * 4)), a(at(s.tree_tail_o, base * 2 * 24 * ap.head_dim * 4)), a(at(s.tree_tail_ml, base * 24 * 16)), q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref);
         } else {
             const stride = ap.slotsFor(layer, @as(usize, last_pos) + 1);
             if (stride > state.max_attention_stride) return error.Inkling2Partials;
             attention.prep(&m.attention, e.*, rr, layer, prep, meta, raw_refs, scale_refs, q_ref, rel_ref, kv);
+            e.barrier();
             const depth = attention.attendDepth(&m.attention, e.*, .{ .decode = decode, .pending_rows = cache.pending, .original = original, .segments = segments.len }, rr, layer, stride, s.depthStride(cache.capacity), meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref);
             if (!depth) try attention.attendReusable(&m.attention, e.*, rr, layer, stride, 0, meta, q_ref, kv, rel_ref, proj_ref, po_ref, pml_ref, sink_ref, gate_ref, att_ref, m.relbias_min, segments.len, false, decode, a(at(s.rel_bias, 0)));
         }
+        e.barrier();
         base += rows;
     }
 }
@@ -144,8 +148,12 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
     }
     if (v.pass > 1 and v.layer == 6) bankAndReset(m, e.*, s, rows);
     const w = &m.weights.layers[v.layer];
-    if (v.layer != 0 and !prev_fused) widen(m, e.*, at(s.p, 0), at(s.partial, 0), rows * state.hidden);
+    if (v.layer != 0 and !prev_fused) {
+        widen(m, e.*, at(s.p, 0), at(s.partial, 0), rows * state.hidden);
+        e.barrier();
+    }
     try prepareAttentionInputs(m, e.*, s, v, rows, prev_fused, prev_fused_norm);
+    if (!prev_fused_norm) e.barrier();
     const knorm = if (gated or lp.kind == .global) at(s.k_norm, 0) else at(s.q_norm, 0);
     const vnorm = if (gated or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
     const q_input = at(s.q_norm, 0);
@@ -154,26 +162,33 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
         .{ .weight = w.attn.wv, .input = vnorm, .out = at(s.v_raw, 0) },    .{ .weight = w.attn.wr, .input = q_input, .out = at(s.rel_raw, 0) },
         .{ .weight = w.attn.sink, .input = q_input, .out = at(s.sink, 0) }, .{ .weight = w.attn.gate, .input = q_input, .out = at(s.gate, 0) },
     }, rows)) attention_dense.project(m, e.*, w, s, knorm, vnorm, rows, project);
+    e.barrier();
     try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode, trace, scope, visit_index);
     project(m, e.*, w.attn.wo, at(s.att, 0), at(s.attn_dense, 0), rows);
+    e.barrier();
     try transition(m, s, segments, fused, trace, scope, e, .conv, visit_index);
     postConv(m, e.*, s, segments, seg_meta, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0));
     try transition(m, s, segments, fused, trace, scope, e, .mlp, visit_index);
     const boundary: u32 = if (lp.boundary) lp.blocks_in + 1 else 0;
     if (gated) {
         glue.attnPartialAr(&m.glue, e.*, at(s.p, 0), at(s.attn_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), at(s.partial, 0), r(m.weights.mlp_queries[v.layer]), at(s.mlp_ar, 0), @intCast(rows), lp.mlp_sources, boundary);
+        e.barrier();
         const c = w.controllers.?[3];
         const core = v.layer - 6;
         try gates(m, e.*, s, at(s.mlp_ar, 0), messageRow(s, core, 3, 0), c, at(s.mlp_gated, 0), rows);
+        e.barrier();
         norm(m, e.*, at(s.mlp_gated, 0), w.mlp_norm, at(s.mlp_normed, 0), rows);
     } else glue.attnPartialArNorm(&m.glue, e.*, at(s.p, 0), at(s.attn_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), at(s.partial, 0), r(m.weights.mlp_queries[v.layer]), r(w.mlp_norm), at(s.mlp_normed, 0), @intCast(rows), lp.mlp_sources, boundary);
+    e.barrier();
     try transition(m, s, segments, fused, trace, scope, e, .router, visit_index);
     if (loop.plan.splitRows(rows))
         glue.routerSplit(&m.glue, e.*, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_scores, 0), at(s.route_ids, 0), at(s.route_weights, 0), @intCast(rows))
     else
         glue.router(&m.glue, e.*, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_ids, 0), at(s.route_weights, 0), @intCast(rows));
+    e.barrier();
     try transition(m, s, segments, fused, trace, scope, e, .mlp, visit_index);
     try routedExperts(m, e.*, s, v.layer, rows);
+    e.barrier();
     try transition(m, s, segments, fused, trace, scope, e, .conv, visit_index);
     postConv(m, e.*, s, segments, seg_meta, v.cache_slot, 3, at(s.mlp_out, 0), w.mlp_conv, at(s.mlp_conv, 0));
     if (next_v) |nv| {
@@ -187,15 +202,21 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
         } else {
             runtime(m, e.*, .mlp_partial, &.{ at(s.partial, 0), at(s.mlp_conv, 0), at(s.p, 0) }, rows * state.hidden, 0);
         }
-        if (v.cache_slot == 5) copyBf16(m, e.*, at(s.p, 0), at(s.prelude, 0), rows * state.hidden);
+        e.barrier();
+        if (v.cache_slot == 5) {
+            copyBf16(m, e.*, at(s.p, 0), at(s.prelude, 0), rows * state.hidden);
+            e.barrier();
+        }
     } else if (final_rows == rows) {
         try transition(m, s, segments, fused, trace, scope, e, .norm, visit_index);
         glue.mlpPartialArNorm(&m.glue, e.*, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.output_query), r(m.weights.norm), at(s.p, 0), at(s.partial, 0), at(s.mlp_normed, 0), @intCast(rows), m.weight_plan.final_sources);
+        e.barrier();
     } else {
         const last = rows - 1;
         try transition(m, s, segments, fused, trace, scope, e, .mlp, visit_index);
         runtime(m, e.*, .mlp_partial, &.{ at(s.partial, 0), at(s.mlp_conv, 0), at(s.p, 0) }, last * state.hidden, 0);
         try transition(m, s, segments, fused, trace, scope, e, .norm, visit_index);
         glue.mlpPartialArNorm(&m.glue, e.*, row(s.partial, last, state.hidden * 4), row(s.mlp_conv, last, state.hidden * 2), at(s.blocks, last * state.block_slots * state.hidden * 2), at(s.block_inv_rms, last * state.block_slots * 4), r(m.weights.output_query), r(m.weights.norm), row(s.p, last, state.hidden * 2), row(s.partial, last, state.hidden * 4), at(s.mlp_normed, 0), 1, m.weight_plan.final_sources);
+        e.barrier();
     }
 }

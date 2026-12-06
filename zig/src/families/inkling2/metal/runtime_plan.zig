@@ -4,8 +4,9 @@ const std = @import("std");
 pub const hidden = 2304;
 pub const block_slots = 4;
 pub const tap_channels = 4;
-pub const max_rows = 256;
-pub const max_stage_rows = 256;
+pub const max_rows = 1024;
+pub const max_stage_rows = 1024;
+pub const batch_rows = 32;
 pub const visit_slots = 48;
 pub const window_rows = 16;
 pub const conv_states = 4;
@@ -100,7 +101,7 @@ pub fn valid(kind: Kind, c: Call) bool {
     return switch (kind) {
         .stage_conv => c.rows <= max_stage_rows and c.k <= 3 and c.rows + 3 <= std.math.maxInt(u32) / c.n and stagePairs(c.k) <= std.math.maxInt(u32) / c.n,
         .stage_conv_segs, .stage_conv_static => c.rows <= max_stage_rows and c.k <= 3 and c.n <= hidden and c.rows + 3 <= std.math.maxInt(u32) / c.n and stagePairs(c.k) <= std.math.maxInt(u32) / c.n,
-        .commit_histories => c.rows <= visit_slots and c.n >= 3 and c.n <= 3 + window_rows and c.k + 3 <= c.n,
+        .commit_histories => c.rows <= visit_slots and c.n >= 3 and c.n <= 3 + batch_rows and c.k + 3 <= c.n,
         else => blk: {
             if (c.rows > max_rows or c.rows > std.math.maxInt(u32) / c.n) break :blk false;
             break :blk switch (kind) {

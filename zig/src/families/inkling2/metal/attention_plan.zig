@@ -17,6 +17,7 @@ pub const sliding_prompt_tg_rows = 2;
 pub const sliding_prompt_min_rows = 2;
 pub const sliding_prompt_threads = 256;
 pub const decode_threads = 32;
+pub const decode_fast_threads = 128;
 pub const merge_threads = head_dim;
 pub const max_batched_segments = 32;
 
@@ -130,7 +131,7 @@ pub fn attend(r: Rows, l: Layer, stride: u32, slots: usize) error{Inkling2Partia
     if (useGqa3(r) and (r.rows >= 2 or activeChunks(l, r.last_pos) >= 16)) {
         return .{ .path = .decode_gqa, .grid = .{ r.rows * r.kv_heads, stride, 1 }, .threads = decode_threads, .merge_grid = merge_grid, .partials_rh = stride };
     }
-    return .{ .path = .decode, .grid = .{ r.rows * r.heads, stride, 1 }, .threads = decode_threads, .merge_grid = merge_grid, .partials_rh = stride };
+    return .{ .path = .decode, .grid = .{ r.rows * r.heads, stride, 1 }, .threads = decode_fast_threads, .merge_grid = merge_grid, .partials_rh = stride };
 }
 
 pub const BatchedSegSpec = struct {
