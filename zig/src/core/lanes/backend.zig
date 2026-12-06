@@ -78,6 +78,12 @@ pub const DraftRequest = struct {
     }
 };
 
+/// Free and total page counts in a paged KV pool for preemption decisions.
+pub const PoolStats = struct { free_pages: u32, total_pages: u32 };
+
+/// An opaque evicted lane snapshot paired with its SHA-256 content digest and page count.
+pub const SwapHandle = struct { ptr: *anyopaque, digest: [32]u8, pages: u32 };
+
 pub const Committed = struct { ptr: *anyopaque, call: *const fn (*anyopaque) void };
 pub const RoundObserver = struct { ptr: *anyopaque, done: *const fn (*anyopaque, []const []const u32) void };
 
@@ -170,6 +176,16 @@ pub const Backend = struct {
         pieces: ?*const fn (ptr: *anyopaque, list: []const Piece) anyerror!void = null,
         /// Before a round's `finish` / `join` calls (Config.replay_runs): their shared work in one go.
         finals: ?*const fn (ptr: *anyopaque, streams: []const *Stream) anyerror!void = null,
+        /// Free and total pages in the KV page pool (null: preemption disabled).
+        pool_stats: ?*const fn (ptr: *anyopaque) PoolStats = null,
+        /// Pages currently held on device by `s` (null: preemption disabled).
+        stream_pages: ?*const fn (ptr: *anyopaque, s: *Stream) u32 = null,
+        /// Export `s`'s KV and recurrent state with a SHA-256 digest and free its device pages.
+        evict_lane: ?*const fn (ptr: *anyopaque, s: *Stream) anyerror!SwapHandle = null,
+        /// Verify `swap.digest` and restore `s` onto device pages (consumes `swap` on success; caller drops on error).
+        restore_lane: ?*const fn (ptr: *anyopaque, s: *Stream, swap: SwapHandle) anyerror!void = null,
+        /// Free an unconsumed swap handle (cancelled stream, failed restore, or engine shutdown).
+        drop_swap: ?*const fn (ptr: *anyopaque, swap: SwapHandle) void = null,
     };
 
     /// One stream's prompt rows [start, end) of a round (`save`: the prompt's snapshot right after them).
@@ -177,6 +193,11 @@ pub const Backend = struct {
 
     /// `begin`'s outcome: restored prefix tokens, damaged (saved entry failed), `why` its miss account (#3686).
     pub const Begun = struct { cached: u64 = 0, damaged: bool = false, why: ?@import("why.zig").Why = null };
+
+    pub fn canPreempt(b: Backend) bool {
+        return b.vtable.pool_stats != null and b.vtable.stream_pages != null and
+            b.vtable.evict_lane != null and b.vtable.restore_lane != null and b.vtable.drop_swap != null;
+    }
 
     pub fn pieces(b: Backend) bool {
         return b.vtable.begin != null and b.vtable.piece != null and b.vtable.finish != null;
