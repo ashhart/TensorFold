@@ -37,7 +37,7 @@ pub fn fillStressQueries(queries: []f32, q_count: usize, rng: std.Random) void {
 pub fn arSim(acc: c.Accum, order: g.Order) p.ArSum {
     return .{
         .accum = switch (acc) {
-            .none => .none,
+            .f64, .none => .none,
             .f32 => .f32,
             .f16 => .f16,
             .bf16 => .bf16,

@@ -527,6 +527,7 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_BATCH_DRAWS` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_GDN_WIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_BATCH_HEADS` | release, tool, test | other |
+| `TF_FLASHNEXT_CACHE_TELEMETRY` | release, tool, test | logs |
 | `TF_FLASHNEXT_CHUNK` | release, tool, test | other |
 | `TF_FLASHNEXT_CHUNK_SOLO` | release, tool, test | other |
 | `TF_FLASHNEXT_CONFIDENCE` | release, tool, test | other |
@@ -536,6 +537,15 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_DRAFTS_GREEDY` | release, tool, test | other |
 | `TF_FLASHNEXT_DRAFT_HEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_DUMP` | release, tool, test | loads |
+| `TF_FLASHNEXT_EXL3_ARCH` | release, tool, test | other |
+| `TF_FLASHNEXT_EXL3_LAYER_TELEMETRY` | release, tool, test | logs |
+| `TF_FLASHNEXT_EXL3_LINE_DELTAS` | release, tool, test | other |
+| `TF_FLASHNEXT_EXL3_PROFILE_DIR` | release, tool, test | writes-content, loads |
+| `TF_FLASHNEXT_EXL3_PROFILE_SIZING` | release, tool, test | other |
+| `TF_FLASHNEXT_EXL3_ROUTED` | release, tool, test | other |
+| `TF_FLASHNEXT_EXL3_STREAMS` | release, tool, test | other |
+| `TF_FLASHNEXT_EXPERT_LINES` | release, tool, test | other |
+| `TF_FLASHNEXT_EXPERT_RESERVE_MB` | release, tool, test | other |
 | `TF_FLASHNEXT_FACT_ROWS` | release, tool, test | other |
 | `TF_FLASHNEXT_FIRST_EARLY` | release, tool, test | other |
 | `TF_FLASHNEXT_FUSED_SPLIT` | release, tool, test | other |
@@ -558,6 +568,7 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_LOGITS` | release, tool, test | writes-content |
 | `TF_FLASHNEXT_OWNED` | release, tool, test | other |
 | `TF_FLASHNEXT_PLE_IO` | release, tool, test | other |
+| `TF_FLASHNEXT_PLE_READ` | release, tool, test | other |
 | `TF_FLASHNEXT_PREFILL_MTP_LEAN` | release, tool, test | other |
 | `TF_FLASHNEXT_PROFILE` | release, tool, test | logs |
 | `TF_FLASHNEXT_PROMPT` | release, tool, test | other |
@@ -572,6 +583,7 @@ reports the setting's own value, does not count as logging.
 | `TF_FLASHNEXT_SEED` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARD_HEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARED_SIDE` | release, tool, test | other |
+| `TF_FLASHNEXT_SNAP_HOST` | release, tool, test | other |
 | `TF_FLASHNEXT_SPLIT_DENSE` | release, tool, test | other |
 | `TF_FLASHNEXT_TABLE_WARM` | release, tool, test | other |
 | `TF_FLASHNEXT_TEMPERATURE` | release, tool, test | other |

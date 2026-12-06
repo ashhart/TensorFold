@@ -65,7 +65,7 @@ pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("paging_pending.zig").cuda_133 ++
     @import("experts_bf16_records.zig").cuda_133 ++
     @import("int4_records.zig").cuda_133;
-pub const cuda_sets_after = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 }};
+pub const cuda_sets_after = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 4 }, .usage = &(@import("mhc_cuda_records.zig").cuda_134 ++ @import("flashnext_exl3_pending.zig").candidate_134) }};
 pub const cuda_pending = @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("qwen_whole_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
@@ -180,6 +180,7 @@ pub const landed_cuda = registry.cuda ++ @import("muse_cuda_records.zig").cuda +
     @import("proposal_sampling_records.zig").records ++
     @import("flashnext_pages_pending.zig").records ++
     @import("flashnext_heads_records.zig").records ++
+    @import("flashnext_exl3_pending.zig").records ++
     @import("glm_f32w_pending.zig").records ++
     @import("penalty_sampling_records.zig").records ++
     @import("flashnext_attn_lanes_pending.zig").records ++

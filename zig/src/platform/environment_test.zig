@@ -1,6 +1,7 @@
 //! Startup refusals carry names, values and accepted forms; valid settings preserve defaults and clamps.
 const std = @import("std");
 const e = @import("environment.zig");
+const sys = @import("sys.zig");
 const t = std.testing;
 const a = t.allocator;
 const all: e.Flags = .{ .cuda = true, .metal = true, .xpu = true, .slide = true, .hooks = true, .dsv41 = true, .gemma4 = true, .drama3 = true, .glm = true, .flashnext = true, .nemotron = true, .minimax_m3 = true, .chat = true, .hub = true };
@@ -155,6 +156,47 @@ test "environment: range, enum, whitespace and native prompt geometry refusals a
     try t.expectEqual(@as(?u64, 0), try e.parse("TF_Q27_COPY_ROWS", "+0"));
 }
 
+test "environment: Flash Next EXL3 rows keep their bounds, exact words and exact switches" {
+    for ([_][2][]const u8{
+        .{ "TF_FLASHNEXT_CHUNK", "0" },
+        .{ "TF_FLASHNEXT_CHUNK", "16385" },
+        .{ "TF_FLASHNEXT_CHUNK_SOLO", "16385" },
+        .{ "TF_FLASHNEXT_EXL3_STREAMS", "0" },
+        .{ "TF_FLASHNEXT_EXPERT_RESERVE_MB", "17592186044416" },
+        .{ "TF_FLASHNEXT_CACHE_TELEMETRY", "true" },
+        .{ "TF_FLASHNEXT_EXL3_PROFILE_SIZING", "yes" },
+        .{ "TF_FLASHNEXT_SNAP_HOST", "01" },
+        .{ "TF_FLASHNEXT_PLE_READ", "Pread" },
+        .{ "TF_FLASHNEXT_EXL3_ROUTED", "DEVICE" },
+        .{ "TF_FLASHNEXT_EXL3_ARCH", "1" },
+        .{ "TENSORFOLD_MEMORY_RESERVE_GIB", "-0.5" },
+        .{ "TENSORFOLD_MEMORY_RESERVE_GIB", " 0.5 " },
+    }) |c| try t.expectError(error.InvalidEnvironment, e.parse(c[0], c[1]));
+    try t.expectEqual(@as(?u64, 0), try e.parse("TF_FLASHNEXT_EXL3_ROUTED", "host"));
+    try t.expectEqual(@as(?u64, 0), try e.parse("TF_FLASHNEXT_PLE_READ", "map"));
+}
+
+test "environment: readPath reads the process environment, blank as unset, and refuses control characters" {
+    const name = "TF_FLASHNEXT_EXL3_PROFILE_DIR";
+    const previous: ?[:0]u8 = if (sys.getenv(name)) |raw| try a.dupeSentinel(u8, raw, 0) else null;
+    defer if (previous) |raw| {
+        _ = sys.env.setenv(name, raw, 1);
+        a.free(raw);
+    } else {
+        _ = sys.env.unsetenv(name);
+    };
+    _ = sys.env.unsetenv(name);
+    try t.expectEqual(@as(?[]const u8, null), try e.readPath(name));
+    for ([_][:0]const u8{ "", "  " }) |blank| {
+        try t.expectEqual(@as(c_int, 0), sys.env.setenv(name, blank, 1));
+        try t.expectEqual(@as(?[]const u8, null), try e.readPath(name));
+    }
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv(name, " /profiles ", 1));
+    try t.expectEqualStrings(" /profiles ", (try e.readPath(name)).?);
+    try t.expectEqual(@as(c_int, 0), sys.env.setenv(name, "/pro\nfiles", 1));
+    try t.expectError(error.InvalidEnvironment, e.readPath(name));
+}
+
 test "environment: a path setting keeps its text exactly, reads blank as unset and refuses control characters" {
     const name = "TENSORFOLD_TOOL_ID_KEY_FILE";
     try t.expectEqualStrings("relative/k ey", (try e.path(name, "relative/k ey")).?);
@@ -186,6 +228,14 @@ test "environment: explicit flags and disabled features retain their old precede
     try t.expect((try e.refusal(a, Env{ .name = "TF_CUDA_SEGMENTS", .raw = "bad" }, f)) == null);
     try t.expect((try e.refusal(a, Env{ .name = "TF_CUDA_DEVICE", .raw = "bad" }, .{})) == null);
     try t.expect((try e.refusal(a, Env{ .name = "TF_SLIDE_FORGET_FAIL", .raw = "bad" }, .{})) == null);
+}
+
+test "environment: video token budgets retain the full unsigned count and refuse malformed input" {
+    const name = "TENSORFOLD_VIDEO_TOKENS";
+    try t.expectEqual(std.math.maxInt(u64), try e.value(u64, name, "18446744073709551615", 0));
+    try t.expectEqual(@as(u64, 0), try e.value(u64, name, "0", 7));
+    for ([_][]const u8{ "-1", "18446744073709551616", "32k" }) |raw|
+        try t.expectError(error.InvalidEnvironment, e.value(u64, name, raw, 7));
 }
 
 const Inactive = struct {
@@ -402,5 +452,61 @@ test "environment: a malformed calibration setting stops a Metal start naming th
         try t.expect(std.mem.indexOf(u8, why, e.rule(c.name).forms) != null);
         // a CUDA start does not check these rows: the engine's own reader refuses them when it measures
         try t.expect((try e.refusal(a, Env{ .name = c.name, .raw = c.raw }, .{ .cuda = true })) == null);
+    }
+}
+
+test "environment: Flash Next EXL3 settings are ignored under non-Flash-Next CUDA models" {
+    const OnlyRouted = struct {
+        pub fn get(_: @This(), name: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, name, "TF_FLASHNEXT_EXL3_ROUTED")) "DEVICE" else null;
+        }
+    };
+    try t.expect((try e.refusal(a, OnlyRouted{}, .{ .cuda = true })) == null);
+    const why = (try e.refusal(a, OnlyRouted{}, .{ .cuda = true, .flashnext = true })).?;
+    defer a.free(why);
+    try t.expect(std.mem.indexOf(u8, why, "TF_FLASHNEXT_EXL3_ROUTED=\"DEVICE\"") != null);
+}
+
+test "environment: every EXL3 rule is refused only for Flash Next CUDA startup" {
+    const Fixture = struct {
+        name: []const u8,
+        pub fn get(f: @This(), name: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, name, f.name)) "invalid\n" else null;
+        }
+    };
+    const exl3 = @import("environment_exl3_rules.zig").rules;
+    try t.expect(exl3.len > 0);
+    for (exl3) |r| {
+        const fixture = Fixture{ .name = r.name };
+        for ([_]e.Flags{ .{ .cuda = true }, .{ .cuda = true, .glm = true }, .{ .cuda = true, .gemma4 = true } }) |flags| {
+            const why = try e.refusal(a, fixture, flags);
+            defer if (why) |text| a.free(text);
+            try t.expect(why == null);
+        }
+        const why = (try e.refusal(a, fixture, .{ .cuda = true, .flashnext = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.startsWith(u8, why, r.name));
+        try e.checkScope(.cuda, fixture);
+        try t.expectError(error.InvalidEnvironment, e.checkScope(.flashnext, fixture));
+    }
+}
+
+test "environment: shared CUDA reserve keeps its untrimmed nonblank forms in every family" {
+    const name = "TENSORFOLD_MEMORY_RESERVE_GIB";
+    const Fixture = struct {
+        raw: []const u8,
+        pub fn get(f: @This(), key: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, key, name)) f.raw else null;
+        }
+    };
+    try t.expectEqual(@as(?u64, @bitCast(@as(f64, 0.5))), try e.parse(name, "0.5"));
+    for ([_]?[]const u8{ null, "", " \t\r\n" }) |blank| try t.expectEqual(@as(?u64, null), try e.parse(name, blank));
+    for ([_][]const u8{ " 0.5 ", " 0.5", "0.5 ", "\t0.5\n" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        for ([_]e.Flags{ .{ .cuda = true }, .{ .cuda = true, .glm = true }, .{ .cuda = true, .flashnext = true }, .{ .cuda = true, .gemma4 = true } }) |flags| {
+            const why = (try e.refusal(a, Fixture{ .raw = raw }, flags)).?;
+            defer a.free(why);
+            try t.expect(std.mem.startsWith(u8, why, name));
+        }
     }
 }
