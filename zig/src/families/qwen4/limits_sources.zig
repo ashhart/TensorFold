@@ -7,6 +7,9 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     }
     if (std.mem.startsWith(u8, label, "qwen4-native exlr8 ")) return a.dupe(u8, @import("metal_exlr8.zig").jobs_source);
     if (std.mem.startsWith(u8, label, "qwen4-native moe ")) return moe(a, @backingInt(control));
+    const tfq6 = @import("metal_tfq6_sources.zig");
+    if (std.mem.startsWith(u8, label, "qwen4-native group ")) return if (control == .production) a.dupe(u8, tfq6.group_source) else moeGroup(a, @backingInt(control));
+    if (std.mem.startsWith(u8, label, "qwen4-native blocks ")) return if (control == .production) a.dupe(u8, tfq6.block_source) else error.UnknownQwen4Launch;
     const text = try production(a, label);
     defer a.free(text);
     if (std.mem.startsWith(u8, label, "qwen4-native hc ")) return @import("hc_control_source.zig").source(a, text, @fromBackingInt(@intCast(@backingInt(control))));
@@ -17,6 +20,10 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.indexOf(u8, label, "qwen4_idx_select") != null) return qsa.selection(a, text, control);
     if (std.mem.indexOf(u8, label, "qwen4_attn_parts") != null or std.mem.indexOf(u8, label, "qwen4_attn_merge") != null) return qsa.attention(a, text, control);
     return qsa.frontend(a, text, control);
+}
+/// The language a label's runtime library compiles under when it is not MLX's: Experts.load's Metal 3.1 block library.
+pub fn language(label: []const u8) ?[2]u32 {
+    return if (std.mem.startsWith(u8, label, "qwen4-native blocks ")) .{ 3, 1 } else null;
 }
 fn production(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, label, "qwen4-native hc ")) return @import("metal_hc.zig").source(a, .{ .hidden = 5120, .streams = 8 });

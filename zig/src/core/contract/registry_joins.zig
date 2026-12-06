@@ -118,6 +118,7 @@ pub const all_metal = @import("exlr8_records.zig").metal ++ @import("penalties_r
     @import("prompt_index_records.zig").metal ++
     @import("hc_activation_records.zig").metal ++
     @import("qwen4_records.zig").metal ++
+    @import("qwen4_blocks_records.zig").metal ++
     @import("tree_round_metal_records.zig").records ++
     @import("q27_stack_records.zig").records ++
     @import("lfm2_records.zig").records ++
@@ -232,4 +233,5 @@ test {
     _ = @import("hy4_engram_fp8_records.zig");
     _ = @import("hy4_mla_paged_records.zig");
     _ = @import("hy4_index_paged_records.zig");
+    _ = @import("qwen4_blocks_records.zig");
 }
