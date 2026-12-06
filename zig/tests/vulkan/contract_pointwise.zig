@@ -547,6 +547,8 @@ fn hasCapability(spv: []align(4) const u8, cap: u32) bool {
 test "the preserve build requests DenormPreserve and the plain add does not" {
     try testing.expect(hasCapability(&shaders2.add_preserve_bf16, 4464));
     try testing.expect(!hasCapability(&shaders2.add_bf16, 4464));
+    try testing.expect(hasCapability(&shaders2.add_fix_preserve_bf16, 4464));
+    try testing.expect(!hasCapability(&shaders2.add_fix_bf16, 4464));
 }
 
 fn gateAllocRun(a: std.mem.Allocator, case: GateCase) !void {
