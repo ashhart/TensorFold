@@ -131,50 +131,46 @@ pub fn dequantPlanes(gpa: std.mem.Allocator, w: []const u8, s: []const u8, b: []
     return std.mem.sliceAsBytes(out);
 }
 
-/// Loads one MLX 8-bit group-32 projection `[n, k]` as a dense BF16 qmmf weight.
+/// Loads one MLX 8-bit group-32 projection `[n, k]` natively into affine8 group-32 device tiles.
 pub fn loadMlx8Dense(gpa: std.mem.Allocator, d: *const cuda.Driver, store: *wt.Store, prefix: []const u8, n: usize, k: usize) !wt.Q4 {
-    const bytes = try dequantMatrix8(gpa, store, prefix, n, k);
-    defer gpa.free(bytes);
-    return projection.dense(gpa, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = bytes });
-}
-
-/// Loads stitched MLX 8-bit group-32 projections `[n, k]` as one dense BF16 qmmf weight.
-pub fn loadMlx8StitchedDense(gpa: std.mem.Allocator, d: *const cuda.Driver, store: *wt.Store, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !wt.Q4 {
-    const out = try gpa.alloc(u8, try std.math.mul(usize, try std.math.mul(usize, n, k), 2));
-    defer gpa.free(out);
     var buf: [512]u8 = undefined;
-    var at: usize = 0;
-    for (names) |name| {
-        var mp_buf: [512]u8 = undefined;
-        const mod_path = try std.fmt.bufPrint(&mp_buf, "{s}{s}", .{ prefix, name });
-        const tw = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{mod_path}));
-        if (tw.dtype != .u32 or tw.rank != 2 or tw.dim(1) != k / 4) return error.UnexpectedTensor;
-        const rn = tw.dim(0);
-        const part = try dequantMatrix8(gpa, store, mod_path, rn, k);
-        defer gpa.free(part);
-        if (part.len > out.len - at) return error.UnexpectedTensor;
-        @memcpy(out[at..][0..part.len], part);
-        at += part.len;
-    }
-    if (at != out.len) return error.UnexpectedTensor;
-    return projection.dense(gpa, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = out });
+    const planes = try wt.join3(gpa, store, &buf, prefix, "");
+    defer gpa.free(planes.w);
+    defer gpa.free(planes.s);
+    defer gpa.free(planes.b);
+    return (try projection.Affine8Packer.ensure(&store.affine_pack, d)).pack(planes.w, planes.s, planes.b, n, k);
 }
 
-/// Loads a hyper-connection block whose weights are MLX 8-bit/32 into dense BF16 qmmf weights.
+/// Loads stitched MLX 8-bit group-32 projections `[n, k]` natively into one affine8 group-32 device weight.
+pub fn loadMlx8StitchedDense(gpa: std.mem.Allocator, d: *const cuda.Driver, store: *wt.Store, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !wt.Q4 {
+    const planes = try wt.stitch(gpa, store, prefix, names);
+    defer gpa.free(planes.w);
+    defer gpa.free(planes.s);
+    defer gpa.free(planes.b);
+    return (try projection.Affine8Packer.ensure(&store.affine_pack, d)).pack(planes.w, planes.s, planes.b, n, k);
+}
+
+/// Loads a hyper-connection block whose weights are MLX 8-bit/32 natively into affine8 group-32 device weights.
 pub fn loadMlx8Hc(gpa: std.mem.Allocator, d: *const cuda.Driver, store: *wt.Store, prefix: []const u8, inject: bool) !wt.HcW {
     var buf: [240]u8 = undefined;
     const n = wt.low + if (inject) wt.streams else @as(usize, 0);
-    const data = try gpa.alloc(u8, n * wt.wide * 2);
-    defer gpa.free(data);
-    const down_bytes = try dequantMatrix8(gpa, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_down", .{prefix}), wt.low, wt.wide);
-    defer gpa.free(down_bytes);
-    @memcpy(data[0..down_bytes.len], down_bytes);
-    if (inject) {
-        const inj_bytes = try dequantMatrix8(gpa, store, try std.fmt.bufPrint(&buf, "{s}.block_inject_weight", .{prefix}), wt.streams, wt.wide);
-        defer gpa.free(inj_bytes);
-        @memcpy(data[wt.low * wt.wide * 2 ..], inj_bytes);
-    }
-    var dq = try projection.dense(gpa, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, wt.wide, 1, 1, 1 }, .bytes = data });
+    const down = try wt.join3(gpa, store, &buf, prefix, ".input_mix_weight_down");
+    defer gpa.free(down.w);
+    defer gpa.free(down.s);
+    defer gpa.free(down.b);
+    var dq = if (inject) blk: {
+        const inj = try wt.join3(gpa, store, &buf, prefix, ".block_inject_weight");
+        defer gpa.free(inj.w);
+        defer gpa.free(inj.s);
+        defer gpa.free(inj.b);
+        const words = try wt.cat(gpa, &.{ down.w, inj.w });
+        defer gpa.free(words);
+        const scales = try wt.cat(gpa, &.{ down.s, inj.s });
+        defer gpa.free(scales);
+        const biases = try wt.cat(gpa, &.{ down.b, inj.b });
+        defer gpa.free(biases);
+        break :blk try (try projection.Affine8Packer.ensure(&store.affine_pack, d)).pack(words, scales, biases, n, wt.wide);
+    } else try (try projection.Affine8Packer.ensure(&store.affine_pack, d)).pack(down.w, down.s, down.b, n, wt.wide);
     errdefer dq.free();
     var uq = try loadMlx8Dense(gpa, d, store, try std.fmt.bufPrint(&buf, "{s}.input_mix_weight_up", .{prefix}), wt.wide, wt.low);
     errdefer uq.free();
@@ -224,7 +220,7 @@ fn loadNativeShared(gpa: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, k
         return projection.dense(gpa, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ n, k, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(out) });
     }
     const q = try @import("cuda_projection_load.zig").load(gpa, d, store, key, n, k);
-    if (q.native == null) return error.UnsupportedQuantization;
+    if (!q.isNative()) return error.UnsupportedQuantization;
     return q;
 }
 
@@ -303,7 +299,7 @@ pub fn loadMixedRank(
                 try projections.loadCut(gpa, d, store, key, shape[0], shape[1], try routed.Cut.init(shape[0], world, rank), .rows)
             else
                 try loadNativeShared(gpa, d, store, key, shape[0], shape[1]);
-            if (shared[i].native == null) return error.UnsupportedQuantization;
+            if (!shared[i].isNative()) return error.UnsupportedQuantization;
         }
     }
     const zero: cuda.DeviceBuffer = .{ .d = d, .ptr = 0, .len = 0 };
@@ -322,15 +318,25 @@ pub fn loadMixedRank(
     };
 }
 
-/// Resident GPU byte estimate for a Flash Next TFQ3 checkpoint (layers + non-MoE BF16 + optional MTP).
+/// Resident GPU byte estimate for a Flash Next TFQ3 checkpoint (layers + native 8-bit non-MoE + optional MTP).
 pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, drafts: bool) !u64 {
     return deviceWeightBytesRank(gpa, io, dir, 1, 0, drafts);
+}
+
+/// Non-MoE resident floor: 7 GiB for native MLX 8-bit group-32 shards, 12 GiB conservative floor otherwise.
+fn nonMoeFloorBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
+    const p = try std.fs.path.join(gpa, &.{ dir, "nonmoe_q8_00.safetensors" });
+    defer gpa.free(p);
+    if (std.Io.Dir.cwd().openFile(io, p, .{})) |f| {
+        f.close(io);
+        return 7 << 30;
+    } else |_| return 12 << 30;
 }
 
 /// Per-rank resident GPU byte estimate for a Flash Next TFQ3 checkpoint at `--tp world`.
 pub fn deviceWeightBytesRank(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
     if (world == 0 or rank >= world) return error.BadRank;
-    var total: u64 = 12 << 30;
+    var total: u64 = try nonMoeFloorBytes(gpa, io, dir);
     var name_buf: [32]u8 = undefined;
     const is_tfq5 = cuda.tfq5.hasMoeLayer(gpa, io, dir, 0);
     for (0..wt.layers_n) |i| {
@@ -425,5 +431,7 @@ test "FlashNext CUDA TFQ3 TP=2 splits routed expert bytes evenly and assigns MTP
     try std.testing.expectEqual(@as(u64, (12 << 30) + 4096 + 2048 + (1 << 30)), b1);
     try std.testing.expectEqual(@as(u64, (12 << 30) + 2048 + 2048 + (1 << 30)), r0);
     try std.testing.expectEqual(@as(u64, (12 << 30) + 2048), r1);
+    try tmp.dir.writeFile(io, .{ .sub_path = "nonmoe_q8_00.safetensors", .data = "" });
+    try std.testing.expectEqual(@as(u64, (7 << 30) + 4096 + 2048 + (1 << 30)), try deviceWeightBytesRank(a, io, dir, 1, 0, true));
     try std.testing.expectError(error.BadRank, deviceWeightBytesRank(a, io, dir, 2, 2, false));
 }

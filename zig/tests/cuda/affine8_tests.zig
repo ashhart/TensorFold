@@ -21,21 +21,25 @@ fn packCodes(bits: u8, codes: []const u8, words: []u32) void {
     }
 }
 
-const Matrix = struct { codes: []u8, scales: []u16, biases: []u16, n: usize, k: usize, bits: u8 };
+const Matrix = struct { codes: []u8, scales: []u16, biases: []u16, n: usize, k: usize, bits: u8, group: u8 = 64 };
 
-/// Random codes of `bits`, and per-64 scales and biases as a converter writes them (bias near -scale * half range).
-fn matrix(r: *Rig, n: usize, k: usize, bits: u8) !Matrix {
+/// Random codes of `bits`, and per-`group` scales and biases (bias near -scale * half range).
+fn matrixGroup(r: *Rig, n: usize, k: usize, bits: u8, group: u8) !Matrix {
     const codes = try r.a.alloc(u8, n * k);
     for (codes) |*c| c.* = @intCast(r.rng.uintLessThan(u16, @as(u16, 1) << @intCast(bits)));
-    const scales = try r.a.alloc(u16, n * k / 64);
-    const biases = try r.a.alloc(u16, n * k / 64);
+    const scales = try r.a.alloc(u16, n * (k / group));
+    const biases = try r.a.alloc(u16, n * (k / group));
     const half: f32 = @floatFromInt(@as(u16, 1) << @intCast(bits - 1));
     for (scales, biases) |*s, *b| {
         const sv = (r.rng.float(f32) * 0.9 + 0.1) * 0.02 / half;
         s.* = bf16(sv);
         b.* = bf16(-bf32(s.*) * half * (0.8 + 0.4 * r.rng.float(f32)));
     }
-    return .{ .codes = codes, .scales = scales, .biases = biases, .n = n, .k = k, .bits = bits };
+    return .{ .codes = codes, .scales = scales, .biases = biases, .n = n, .k = k, .bits = bits, .group = group };
+}
+
+fn matrix(r: *Rig, n: usize, k: usize, bits: u8) !Matrix {
+    return matrixGroup(r, n, k, bits, 64);
 }
 
 fn bf32(x: u16) f32 {
@@ -49,16 +53,17 @@ fn mlxWords(r: *Rig, m: Matrix, bits: u8) ![]u32 {
     return out;
 }
 
-/// y = x (s q + b)^T in float64 with its bound, and a looser one for the prompt GEMM's bf16-rounded weights.
+/// y = x (s q + b)^T in float64 with its bound, and a looser one for bf16-rounded weights (dequantRow8 + bf16 matmul).
 fn reference(r: *Rig, x: []const u16, rows: usize, m: Matrix) !struct { want: []f64, tol: []f64, loose: []f64 } {
     const want = try r.a.alloc(f64, rows * m.n);
     const tol = try r.a.alloc(f64, rows * m.n);
     const loose = try r.a.alloc(f64, rows * m.n);
+    const kg = m.k / m.group;
     for (0..rows) |row| for (0..m.n) |j| {
         var sum: f64 = 0;
         var abs: f64 = 0;
         for (0..m.k) |i| {
-            const g = j * (m.k / 64) + i / 64;
+            const g = j * kg + i / m.group;
             const s = bf(m.scales[g]);
             const b = bf(m.biases[g]);
             const q: f64 = @floatFromInt(m.codes[j * m.k + i]);
@@ -71,6 +76,34 @@ fn reference(r: *Rig, x: []const u16, rows: usize, m: Matrix) !struct { want: []
         loose[row * m.n + j] = @abs(sum) * std.math.pow(f64, 2, -7) + abs * std.math.pow(f64, 2, -8) + 1e-30;
     };
     return .{ .want = want, .tol = tol, .loose = loose };
+}
+
+/// Exact BF16-dequantized weight reference (`bf16(q * s + b)` per element, accumulated in float64) for group-32 8-bit.
+fn referenceDequantBf16(r: *Rig, x: []const u16, rows: usize, m: Matrix) !struct { want: []f64, tol_bf16: []f64, tol_f32: []f64 } {
+    const want = try r.a.alloc(f64, rows * m.n);
+    const tol_bf16 = try r.a.alloc(f64, rows * m.n);
+    const tol_f32 = try r.a.alloc(f64, rows * m.n);
+    const kg = m.k / m.group;
+    for (0..rows) |row| for (0..m.n) |j| {
+        var sum: f64 = 0;
+        var abs: f64 = 0;
+        for (0..m.k) |i| {
+            const g = j * kg + i / m.group;
+            const s = bf32(m.scales[g]);
+            const b = bf32(m.biases[g]);
+            const q: f32 = @floatFromInt(m.codes[j * m.k + i]);
+            const w_bf16 = bf(bf16(@mulAdd(f32, q, s, b)));
+            const xv = bf(x[row * m.k + i]);
+            sum += xv * w_bf16;
+            abs += @abs(xv) * @abs(w_bf16);
+        }
+        want[row * m.n + j] = sum;
+        // bf16 output rounding (2^-7) + fp32 accumulation (2^-12)
+        tol_bf16[row * m.n + j] = @abs(sum) * std.math.pow(f64, 2, -7) + abs * std.math.pow(f64, 2, -12) + 1e-30;
+        // fp32 output: only fp32 accumulation error over the exact same bf16 dequantized weights
+        tol_f32[row * m.n + j] = @abs(sum) * std.math.pow(f64, 2, -18) + abs * std.math.pow(f64, 2, -16) + 1e-30;
+    };
+    return .{ .want = want, .tol_bf16 = tol_bf16, .tol_f32 = tol_f32 };
 }
 
 /// tf_q35_sums's 64-group sums: fp32, in order.
@@ -198,6 +231,70 @@ fn prompt(r: *Rig, k_: Kernels, m: Matrix, own: u64, t_own: u64, t_wide: u64, ts
     try check.sameBytes(try std.fmt.bufPrint(&name, "{d}-bit [{d}, {d}] prompt GEMM equals the {d}-bit tiles'", .{ bits, n, k, if (bits < 4) @as(u8, 4) else 8 }), try r.back(o, rows * n * 2), try r.back(same, rows * n * 2));
 }
 
+/// Group-32 8-bit parity: gemv == split == prefill byte-equal across BF16/FP32 and all M, and within BF16 ref.
+fn checkGroup32(gpu: Gpu, an: *const qlinear.AffineNKernels, n: usize, k: usize, row_counts: []const usize, ref_rows: usize) !f64 {
+    var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
+    defer arena.deinit();
+    var s = try cuda.Stream.init(gpu.d, false);
+    defer s.deinit();
+    var prng = std.Random.DefaultPrng.init(31 + n * 7 + k);
+    var r: Rig = .{ .gpu = gpu, .a = arena.allocator(), .s = s, .rng = prng.random() };
+    defer {
+        for (r.bufs.items) |*b| b.free();
+        r.bufs.deinit(gpu.gpa);
+    }
+    var name: [160]u8 = undefined;
+    const m = try matrixGroup(&r, n, k, 8, 32);
+    const own = try r.dev(std.mem.sliceAsBytes(try mlxWords(&r, m, 8)));
+    const ds = try r.dev(std.mem.sliceAsBytes(m.scales));
+    const db = try r.dev(std.mem.sliceAsBytes(m.biases));
+    const lay = qlinear.AffineN.layoutGroup(n, k, 8, 32);
+    const tw = try r.zeros(lay.words);
+    const ts = try r.zeros(lay.scales);
+    const tb = try r.zeros(lay.scales);
+    try an.packWordsG32(r.s, own, n, k, tw);
+    try an.packTableGroup(r.s, ds, n, k, lay.npad, 32, ts);
+    try an.packTableGroup(r.s, db, n, k, lay.npad, 32, tb);
+    const q: qlinear.AffineN = .{ .w = tw, .s = ts, .b = tb, .n = n, .k = k, .npad = lay.npad, .bits = 8, .group = 32 };
+
+    const max_rows = row_counts[row_counts.len - 1];
+    const x = try r.bfs(max_rows * k, 1.0);
+    const dx = try r.dev(std.mem.sliceAsBytes(x));
+    const ref = try referenceDequantBf16(&r, x[0 .. ref_rows * k], ref_rows, m);
+
+    var plain = an.*;
+    plain.split = null;
+
+    for ([_]bool{ false, true }) |f32_out| {
+        const elem: usize = if (f32_out) 4 else 2;
+        const kind = if (f32_out) "f32" else "bf16";
+        // Reference full promptG32 output at max_rows
+        const pf_full = try r.zeros(max_rows * n * elem);
+        try an.promptG32(r.s, dx, k, q, pf_full, max_rows, f32_out);
+        const pf_bytes = try r.back(pf_full, max_rows * n * elem);
+        // Check first ref_rows against exact BF16 dequantized reference
+        try r.close(try std.fmt.bufPrint(&name, "g32 [{d}, {d}] {s} prompt, {d} rows", .{ n, k, kind, ref_rows }), pf_full, f32_out, ref.want, if (f32_out) ref.tol_f32 else ref.tol_bf16);
+
+        for (row_counts) |rows| {
+            // 1. gemv (no split) must be byte-equal to promptG32's first `rows` rows
+            if (rows <= 64) {
+                const og = try r.zeros(rows * n * elem);
+                try plain.decodeG32(r.s, dx, k, q, og, rows, f32_out);
+                try check.sameBytes(try std.fmt.bufPrint(&name, "g32 [{d}, {d}] {s}: gemv ({d} rows) == prefill", .{ n, k, kind, rows }), try r.back(og, rows * n * elem), pf_bytes[0 .. rows * n * elem]);
+                // 2. decodeG32 (with split-K when eligible) must be byte-equal to prefill/gemv
+                const os = try r.zeros(rows * n * elem);
+                try an.decodeG32(r.s, dx, k, q, os, rows, f32_out);
+                try check.sameBytes(try std.fmt.bufPrint(&name, "g32 [{d}, {d}] {s}: decode/split ({d} rows) == prefill", .{ n, k, kind, rows }), try r.back(os, rows * n * elem), pf_bytes[0 .. rows * n * elem]);
+            }
+            // 3. matmulG32 at every row count (1, 4, 16, 64, 256, 1024) must be byte-equal to prefill
+            const om = try r.zeros(rows * n * elem);
+            try an.matmulG32(r.s, dx, k, q, om, rows, f32_out);
+            try check.sameBytes(try std.fmt.bufPrint(&name, "g32 [{d}, {d}] {s}: matmulG32 ({d} rows) == prefill", .{ n, k, kind, rows }), try r.back(om, rows * n * elem), pf_bytes[0 .. rows * n * elem]);
+        }
+    }
+    return r.worst;
+}
+
 pub fn run(gpu: Gpu) !void {
     var arena: std.heap.ArenaAllocator = .init(gpu.gpa);
     defer arena.deinit();
@@ -221,7 +318,7 @@ pub fn run(gpu: Gpu) !void {
     const sms: usize = @intCast(try gpu.ctx.attribute(.multiprocessor_count));
     var a4 = try qlinear.Affine4Kernels.resolve(gpu.d, mods[0], mods[1], mods[2], mods[3], sms, false);
     defer a4.deinit();
-    var an = try qlinear.AffineNKernels.resolve(gpu.d, mods[4], mods[5], mods[3], sms, false);
+    var an = try qlinear.AffineNKernels.resolveWithSplit(gpu.d, mods[4], mods[5], mods[3], sms, false, true);
     defer an.deinit();
     const k_: Kernels = .{ .a4 = &a4, .an = &an };
     // shapes: one K slice and several (split-K), rows short of a tile, a 64-row tile past the 128 padding
@@ -231,5 +328,25 @@ pub fn run(gpu: Gpu) !void {
         try width(&r, k_, nk[0], nk[1], bits);
         cases += 1;
     };
-    check.pass("affine8: {d} cases over 2, 3, 4, 5, 6 and 8 bits: narrow products equal the 8-bit tiles', within {d:.3} of the float64 bound, every row count and path byte-equal; prompt GEMMs equal the 4 and 8-bit tiles'", .{ cases, r.worst });
+    // Group-32 8-bit Flash Next shapes across M = 1, 4, 16, 48, 64, 256, 1024 (including lm_head 248320 x 2560)
+    const g32_rows = [_]usize{ 1, 4, 16, 48, 64, 256, 1024 };
+    const g32_shapes = [_][2]usize{
+        .{ 324, 10240 }, // hc.down (sk=8, non-multiple of 64)
+        .{ 320, 10240 }, // mixer.down (sk=8)
+        .{ 10240, 320 }, // hc.up (sk=1)
+        .{ 640, 2560 }, // shared.gate / shared.up (sk=8)
+        .{ 2560, 640 }, // shared.down (sk=2)
+        .{ 2560, 2560 }, // ple.val / mtp.fc_e / mtp.fc_h (sk=4)
+        .{ 2560, 6144 }, // out_proj / o_proj (sk=4)
+    };
+    var g32_worst: f64 = 0;
+    for (g32_shapes) |nk| {
+        g32_worst = @max(g32_worst, try checkGroup32(gpu, &an, nk[0], nk[1], &g32_rows, 4));
+        cases += 1;
+    }
+    // lm_head shape (248320 x 2560): M = 1, 4, 16, 64
+    const head_rows = [_]usize{ 1, 4, 16, 64 };
+    g32_worst = @max(g32_worst, try checkGroup32(gpu, &an, 248320, 2560, &head_rows, 1));
+    cases += 1;
+    check.pass("affine8: {d} cases over 2, 3, 4, 5, 6, 8 bits (g64) and 8-bit g32 Flash Next shapes: within {d:.3} (g64) / {d:.3} (g32) of reference, gemv/split/prefill byte-equal across all M", .{ cases, r.worst, g32_worst });
 }
