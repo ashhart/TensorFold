@@ -8,16 +8,14 @@ const kernels = @import("kernels.zig");
 const fp8 = @import("fp8.zig");
 pub const tfq3 = @import("tfq3.zig");
 pub const gather = @import("gather.zig");
+pub const route = @import("wide_route.zig");
 const Affine = affine.Affine;
 const Ref = affine.Ref;
 
 const bit_widths = affine.row_bits;
 const nw = bit_widths.len;
 
-/// Whether `q` takes the generated kernels: one width, 4 bits in groups of 64 (the uniform checkpoints' launches).
-pub fn native(q: Affine) bool {
-    return q.more == 0 and q.bits == 4 and q.group == 64;
-}
+pub const native = route.native;
 
 pub const RowDims = extern struct { k: i32, n: i32, group: i32, rows: i32, heads: i32 = 1, ldx: i32, hsx: i32 = 0, ldo: i32, hso: i32 = 0, hsw: i32 = 0 };
 pub const PickDims = extern struct { k: i32, n: i32, group: i32, slots: i32, repeat: i32, experts: i32, ldo: i32, lim: f32 };
@@ -48,6 +46,7 @@ pub const Pipes = struct {
     tfq3: ?tfq3.Pipes = null,
     hash: u64, // every source compiled here
     mm_bm: u32, // affine_mm dense row-tile height: 32 pre-M5 (TF_GLM_M3_FAST), 64 on M5
+    nax_wide: bool, // TF_GLM_ROUTED_NAX_WIDE=1: routed experts at 5, 6 and 8 bits take mm5, mm6 and mm8
 
     pub fn deinit(p: *Pipes) void {
         inline for (.{
@@ -144,7 +143,10 @@ fn lib(m: *Made, device: mtl.Device, src: []const u8, names: []const [:0]const u
 
 pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !Pipes {
     var made: Made = .{};
-    return build(gpa, device, comptime kernels.generatedSource("kda_rows"), &made);
+    const nax_wide = try route.setting((@import("sys").environment.Process{}).get(route.name)); // refused before any compile
+    var p = try build(gpa, device, comptime kernels.generatedSource("kda_rows"), &made);
+    p.nax_wide = nax_wide;
+    return p;
 }
 
 fn build(gpa: std.mem.Allocator, device: mtl.Device, kda: []const u8, made: *Made) !Pipes {
@@ -201,6 +203,7 @@ fn build(gpa: std.mem.Allocator, device: mtl.Device, kda: []const u8, made: *Mad
     p.zeros = try device.buffer(64 * 4, mtl.ResourceOptions.shared);
     @memset(p.zeros.slice(i32, 64), 0);
     p.tfq3 = null;
+    p.nax_wide = false;
     p.hash = h.final();
     return p;
 }
@@ -484,24 +487,9 @@ pub fn denseMm(p: *const Pipes, e: mtl.ComputeEncoder, q: Affine, io: Io, sums: 
     }
 }
 
-/// Existing tensor gathers keep their dispatch; other supported formats gather with the sorted row arithmetic.
-pub const Routed = enum { mm4, mm2, mm5, mm6, mm8, gather, rows };
-
-pub fn routed(gate: Affine, up: Affine, down: Affine) Routed {
-    if (native(gate) and native(up) and native(down)) return .mm4;
-    if (gate.more == 0 and up.more == 0 and down.more == 0 and gate.group == 64 and up.group == 64 and down.group == 64 and gate.bits == up.bits and gate.bits == down.bits) {
-        if (gate.bits == 2) return .mm2;
-        if (gate.bits == 5) return .mm5;
-        if (gate.bits == 6) return .mm6;
-        if (gate.bits == 8) return .mm8;
-    }
-    for ([_]Affine{ gate, up, down }) |q| if (!gather.supported(q)) return .rows;
-    return .gather;
-}
-
-pub fn routedMm(p: *const Pipes, path: Routed) affine_mm.Pipes {
-    return if (path == .mm2) p.mm2 else if (path == .mm5) p.mm5 else if (path == .mm6) p.mm6 else p.mm8;
-}
+pub const Routed = route.Routed;
+pub const routed = route.routed;
+pub const routedMm = route.routedMm;
 
 /// f_b/g_b dots: generated (both 4/64), `.fused` (one width, g64, glm_rows's sums inside), else `.pre`: same bits.
 pub const KdaGate = union(enum) { generated, fused: mtl.Pipeline, pre: mtl.Pipeline };
@@ -553,15 +541,15 @@ test "prompt chunks retain the existing uniform tensor gathers and gather other 
     const q: Affine = .{ .w = r, .s = r, .b = r, .n = 64, .k = 128, .bits = 2, .group = 64 };
     var four = q;
     four.bits = 4;
-    try std.testing.expectEqual(Routed.mm4, routed(four, four, four));
-    try std.testing.expectEqual(Routed.mm2, routed(q, q, q));
+    try std.testing.expectEqual(Routed.mm4, routed(four, four, four, false));
+    try std.testing.expectEqual(Routed.mm2, routed(q, q, q, false));
     var three = q;
     three.bits = 3;
     var g32 = q;
     g32.group = 32;
-    try std.testing.expectEqual(Routed.gather, routed(q, q, three));
-    try std.testing.expectEqual(Routed.gather, routed(q, q, four));
-    try std.testing.expectEqual(Routed.gather, routed(g32, g32, g32));
+    try std.testing.expectEqual(Routed.gather, routed(q, q, three, false));
+    try std.testing.expectEqual(Routed.gather, routed(q, q, four, false));
+    try std.testing.expectEqual(Routed.gather, routed(g32, g32, g32, false));
 }
 
 test "f_b and g_b of one width (g64) take glm_rows's dots inside kda_rows, two widths the products made apart" {
