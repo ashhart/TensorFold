@@ -60,7 +60,35 @@ fn sameBf(bits: u16, want: f32) bool {
     return bits == c.toBf16(want) or (std.math.isNan(c.fromBf16(bits)) and std.math.isNan(want));
 }
 fn sameF(a: f32, b: f32) bool {
-    return a == b or (std.math.isNan(a) and std.math.isNan(b));
+    return @as(u32, @bitCast(a)) == @as(u32, @bitCast(b)) or (std.math.isNan(a) and std.math.isNan(b));
+}
+
+test "loop FP32 comparison rejects positive zero against negative zero" {
+    try std.testing.expect(!sameF(@bitCast(@as(u32, 0x00000000)), @bitCast(@as(u32, 0x80000000))));
+}
+
+test "loop FP32 comparison rejects negative zero against positive zero" {
+    try std.testing.expect(!sameF(@bitCast(@as(u32, 0x80000000)), @bitCast(@as(u32, 0x00000000))));
+}
+
+test "loop FP32 comparison preserves finite bits and infinity signs" {
+    const bits = [_]u32{ 0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x00000001, 0x80000001, 0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000 };
+    for (bits) |value| try std.testing.expect(sameF(@bitCast(value), @bitCast(value)));
+    try std.testing.expect(!sameF(@bitCast(@as(u32, 0x3f800000)), @bitCast(@as(u32, 0x3f800001))));
+    try std.testing.expect(!sameF(@bitCast(@as(u32, 0x3f800001)), @bitCast(@as(u32, 0x3f800000))));
+    try std.testing.expect(!sameF(std.math.inf(f32), -std.math.inf(f32)));
+    try std.testing.expect(!sameF(-std.math.inf(f32), std.math.inf(f32)));
+}
+
+test "loop FP32 comparison matches NaNs by class only" {
+    const nans = [_]u32{ 0x7fc00000, 0x7fc00001, 0xffc12345, 0x7f800001, 0xff800001 };
+    for (nans) |a| {
+        for (nans) |b| try std.testing.expect(sameF(@bitCast(a), @bitCast(b)));
+        for ([_]f32{ 0.0, -0.0, 1.0, std.math.inf(f32), -std.math.inf(f32) }) |value| {
+            try std.testing.expect(!sameF(@bitCast(a), value));
+            try std.testing.expect(!sameF(value, @bitCast(a)));
+        }
+    }
 }
 
 const Case = struct {
