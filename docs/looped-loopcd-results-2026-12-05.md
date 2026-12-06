@@ -3,6 +3,9 @@
 Recorded by @ronald337k on CUDA sm_121 (GB10), 5–6 December 2026.
 These receipts predate this restack. They do not qualify the restacked binaries.
 LoopCD stays opt-in; the published sidecar sets omega to zero.
+Receipt packet: `7fc43f2272`. Recorded binaries: baseline `c56850092c`, candidate `2653c31f41`.
+Model: nvidia/Qwen3.8-Flash-Next-FP4-Local@b9ce18a6887e18c089fdea8509a33e63429a3300.
+Overlay: alesha-pro/Looped-Qwen3.8-Flash-Next@6dd1db3e9e66ae80e29cfc816f604cc0960e0cec.
 
 ## Recorded identity checks
 
