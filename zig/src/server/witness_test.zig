@@ -55,6 +55,7 @@ test "execution witness: each flag outside the first path names itself, and the 
         .{ .flag = "--vision", .argv = &.{"--vision"} },
         .{ .flag = "--kv-cache", .argv = &.{ "--kv-cache", "fp8" } },
         .{ .flag = "--prompt-precision", .argv = &.{ "--prompt-precision", "int8" } },
+        .{ .flag = "--variant", .argv = &.{ "--variant", "k2" } },
     };
     for (cases) |c| {
         const argv = try std.mem.concat(a, []const u8, &.{ &.{ "m", "--execution-witness" }, c.argv });
@@ -65,6 +66,19 @@ test "execution witness: each flag outside the first path names itself, and the 
         try t.expectEqualStrings(c[0], witness.excluded(c[1]).?);
     try t.expectEqualStrings("--embedding-residency", witness.excluded(.{ .embedding_residency = .host }).?);
     try t.expectEqual(@as(?[]const u8, null), witness.excluded(.{ .mtp_drafts = 0, .spill_gib = 0 }));
+}
+
+test "execution witness: --variant takes k2, k3 or k4 only and reaches the engine request; unset is null" {
+    const a = t.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    for ([_][]const u8{ "k2", "k3", "k4" }) |v| {
+        const args = try parse(arena.allocator(), &.{ "m", "--variant", v });
+        try t.expectEqualStrings(v, (try cli.request(arena.allocator(), "d", "qwen3_5", args)).exlr8_variant.?);
+    }
+    try t.expectEqual(@as(?[]const u8, null), (try cli.request(arena.allocator(), "d", "qwen3_5", try parse(arena.allocator(), &.{"m"}))).exlr8_variant);
+    var u: cli.Usage = .{};
+    for ([_][]const u8{ "k5", "bit235", "K4" }) |v| try t.expectError(error.Usage, cli.parse(arena.allocator(), &.{ "m", "--variant", v }, &u));
 }
 
 test "execution witness: a changed template or tokenizer file changes the text part, a change after loading is unknown" {

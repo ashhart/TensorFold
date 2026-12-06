@@ -44,6 +44,8 @@ pub const Model = struct {
     steer: ?*steer.Plan = null,
     /// widths.Widths.tag: 0 for a uniform 4-bit g64 checkpoint.
     widths_tag: u64 = 0,
+    /// An EXLR8 folder storing several widths: the chosen manifest's fingerprint, bound into disk state keys.
+    exlr8_variant_tag: u64 = 0,
     /// Opt-in prepared extents; checkpoint aliases and task/KV/MTP/ANE storage are intentionally excluded.
     idle_release: ?*IdleRelease = null,
 
@@ -124,12 +126,12 @@ pub const Model = struct {
             return e;
         };
         var ex_why: @import("qwen_exlr8").plan.Problem = .{};
-        const ex = @import("exlr8_weights.zig").Reader.open(a, io, dir, "bit235", &ex_why) catch |err| {
+        const ex = @import("exlr8_weights.zig").Reader.open(a, io, dir, opts.exlr8_variant, &ex_why) catch |err| {
             std.log.err("{s}", .{ex_why.text()});
             return err;
         };
         defer if (ex) |r| r.deinit(io);
-        if (ex != null) try @import("exlr8_weights.zig").admit(c, ranks);
+        if (ex) |r| try @import("exlr8_weights.zig").admitRelease(c, ranks, r.plan.dims);
         if (c.tied_head and ranks != 1) return error.TiedHeadNeedsOneRank;
         if (ex != null) c.shift_norms = true;
         var local = c;
@@ -143,6 +145,9 @@ pub const Model = struct {
         m.shard = shard;
         m.config = shard.local;
         m.widths_tag = if (ex) |r| r.fingerprint else ws.tag();
+        if (ex) |r| if (r.plan.unselected != 0) {
+            m.exlr8_variant_tag = r.fingerprint;
+        };
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         if (!qualifiedGeneration(m.device.generation())) return error.QwenMetalQualificationRequired;
@@ -190,7 +195,10 @@ pub const Model = struct {
         const pipelines = timing.span(.weight_pipelines);
         m.kernels = .{ .allocator = a, .device = m.device, .raw_tiles = !m.device.tensorUnits(), .long_prompt = quant.longPrompt(std.mem.span(m.device.name()), m.device.tensorUnits()), .sn = if (shard.local.looped) core.sensenova_loop.linear_gpu.LinearGpu.init(a, m.device) else null, .sn_xs128_mode = shard.local.looped and ws.head.kind == .awq };
         errdefer m.kernels.deinit();
-        if (ex != null) m.kernels.exlr8 = try @import("exlr8_gpu.zig").Runtime.init(a, m.device);
+        if (ex) |r| {
+            m.kernels.exlr8 = try @import("exlr8_gpu.zig").Runtime.init(a, m.device);
+            if (r.plan.dims.text_only) m.kernels.exlr8.?.rows = try @import("exlr8_rows.zig").Runtime.init(m.device);
+        }
         if (m.kernels.sn) |*sn| try sn.reserve(@import("gpu_frame.zig").max_rows, ws.head.kind == .awq);
         m.glue = try glue.Kernels.init(m.device);
         errdefer m.glue.deinit();
@@ -216,6 +224,7 @@ pub const Model = struct {
     pub fn loadMtp(m: *Model, io: std.Io, dir: []const u8) !void {
         if (!m.share_pending) return error.MtpAfterFilesClosed;
         if (m.weights.mtp != null) return;
+        if (m.weights.exlr8) return error.MissingMtpFile;
         const path = try std.fs.path.joinZ(m.allocator, &.{ dir, wts.mtp_file });
         defer m.allocator.free(path);
         std.Io.Dir.cwd().access(io, path, .{}) catch return error.MissingMtpFile;

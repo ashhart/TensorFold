@@ -33,7 +33,14 @@ const B = struct {
         }
         var p = core.exlr8.pack.Pack.init(b.w.allocator);
         defer p.deinit();
-        const t = (try p.linear(try b.reader.matrix(ent, &b.why), .{ 0, n }, .{ 0, k })).trellis;
+        const packed_linear = try p.linear(try b.reader.matrix(ent, &b.why), .{ 0, n }, .{ 0, k });
+        if (packed_linear == .rows) {
+            const groups = try core.exlr8.job.denseGroups(b.w.allocator, p.dense_jobs.items);
+            defer b.w.allocator.free(groups);
+            const tables: core.exlr8_dense_gpu.Tables = .{ .weights = try b.upload(p.bytes.items), .jobs = try b.upload(std.mem.sliceAsBytes(p.dense_jobs.items)), .groups = try b.upload(std.mem.sliceAsBytes(groups)), .count = groups.len };
+            return .{ .words = .{ .buffer = tables.weights }, .pairs = .{ .buffer = tables.weights }, .n = n, .k = k, .tile = 32, .slices = 1, .exlr8 = .{ .rows = .{ .tables = tables, .n = n, .k = k } } };
+        }
+        const t = packed_linear.trellis;
         const tables: xp.Tables = .{ .weights = try b.upload(p.bytes.items), .bases = try b.upload(std.mem.sliceAsBytes(p.bases.items)), .halves = try b.upload(std.mem.sliceAsBytes(p.halves.items)), .signs = try b.upload(std.mem.sliceAsBytes(p.signs.items)), .jobs = try b.upload(std.mem.sliceAsBytes(p.jobs.items)), .count = t.jobs.hi - t.jobs.lo, .jobs_off = t.jobs.lo * @sizeOf(core.exlr8.job.Job), .blocks = k / 128, .sets = 1 };
         return .{ .words = .{ .buffer = tables.weights }, .pairs = .{ .buffer = tables.halves }, .n = n, .k = k, .tile = 32, .slices = 1, .exlr8 = .{ .trellis = .{ .layout = t, .tables = tables } } };
     }
@@ -62,7 +69,7 @@ const B = struct {
     }
 };
 pub fn load(a: std.mem.Allocator, device: mtl.Device, reader: *Reader) !wts.Weights {
-    var w: wts.Weights = .{ .allocator = a, .layers = try a.alloc(wts.Layer, 64), .embed = undefined, .norm = undefined, .head = undefined, .exlr8 = true };
+    var w: wts.Weights = .{ .allocator = a, .layers = try a.alloc(wts.Layer, reader.plan.dims.layers), .embed = undefined, .norm = undefined, .head = undefined, .exlr8 = true };
     errdefer w.deinit();
     var b: B = .{ .w = &w, .device = device, .reader = reader };
     for (w.layers, 0..) |*l, id| {
@@ -73,7 +80,7 @@ pub fn load(a: std.mem.Allocator, device: mtl.Device, reader: *Reader) !wts.Weig
     w.embed = .{ .weight = w.embed_bf16.?, .scales = w.embed_bf16.?, .biases = w.embed_bf16.?, .bits = 16, .group = 0 };
     w.norm = try b.tensor("model.norm.weight");
     w.head = try b.matrix("lm_head.weight");
-    w.mtp = .{ .norm_embed = try b.tensor("mtp.pre_fc_norm_embedding.weight"), .norm_hidden = try b.tensor("mtp.pre_fc_norm_hidden.weight"), .fc = try b.matrix("mtp.fc.weight"), .layer = try b.layer("mtp.layers.0.", true), .norm = try b.tensor("mtp.norm.weight") };
+    if (!reader.plan.dims.text_only) w.mtp = .{ .norm_embed = try b.tensor("mtp.pre_fc_norm_embedding.weight"), .norm_hidden = try b.tensor("mtp.pre_fc_norm_hidden.weight"), .fc = try b.matrix("mtp.fc.weight"), .layer = try b.layer("mtp.layers.0.", true), .norm = try b.tensor("mtp.norm.weight") };
     return w;
 }
 
@@ -82,10 +89,16 @@ pub fn shardFiles(a: std.mem.Allocator, io: std.Io, dir: []const u8, release: bo
     return if (release) try a.alloc([:0]u8, 0) else core.checkpoint_host.shardFiles(a, io, dir);
 }
 
+pub const releases = @import("qwen_exlr8").shapes;
 pub fn admit(c: @import("config.zig").Config, ranks: u32) !void {
+    return admitRelease(c, ranks, releases.qwen27);
+}
+
+/// The release's text geometry: query heads carry the output gate, linear heads 128 wide with 16 key heads.
+pub fn admitRelease(c: @import("config.zig").Config, ranks: u32, d: schema.Dims) !void {
     if (ranks != 1) return error.QwenExlr8TensorParallel;
-    if (c.looped or c.hidden != 5120 or c.intermediate != 17408 or c.layers != 64 or c.vocab != 248320 or c.heads != 24 or c.kv_heads != 4 or c.head_dim != 256 or c.k_heads != 16 or c.v_heads != 48 or c.dk != 128 or c.dv != 128 or c.conv_kernel != 4) return error.QwenExlr8Geometry;
-    for (0..64) |id| if ((c.kind(id) == .attention) != ((id + 1) % 4 == 0)) return error.QwenExlr8LayerPattern;
+    if (c.looped or c.hidden != d.hidden or c.intermediate != d.intermediate or c.layers != d.layers or c.vocab != 248320 or c.heads != d.q / 512 or c.kv_heads != 4 or c.head_dim != 256 or c.k_heads != (d.qkv - d.z) / 256 or c.v_heads != d.linear_heads or c.dk != 128 or c.dv != 128 or c.conv_kernel != 4) return error.QwenExlr8Geometry;
+    for (0..d.layers) |id| if ((c.kind(id) == .attention) != ((id + 1) % 4 == 0)) return error.QwenExlr8LayerPattern;
 }
 
 pub fn scaffold(a: std.mem.Allocator, c: @import("config.zig").Config) !@import("widths.zig").Widths {

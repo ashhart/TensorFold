@@ -179,26 +179,39 @@ pub const Engine = struct {
     pub fn init(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32) !*Engine {
         return initStage(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops);
     }
+    /// `init` with --variant: the manifest an EXLR8 folder serves (null: the release default).
+    pub fn initVariant(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, loops: ?u32, variant: ?[]const u8) !*Engine {
+        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, null, loops, variant);
+    }
     /// One engine, or with `span` a pipeline stage holding only its layers' weights and state (RFC #2005).
     pub fn initStage(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32) !*Engine {
+        return initFull(gpa, io, ctx, dir, kv8, fit, prompt_rows_limit, span, loops, null);
+    }
+    fn initFull(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kv8: bool, fit: ?hosted.Fit, prompt_rows_limit: usize, span: ?stage_fwd.Span, loops: ?u32, variant: ?[]const u8) !*Engine {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         const started = profile.now(io);
         var g = try stage_fwd.geometry(try Geometry.read(gpa, io, dir), span);
         if (loops) |n| g = try g.withLoops(n);
         var ex_why: @import("qwen_exlr8").plan.Problem = .{};
-        const ex = @import("cuda_exlr8.zig").Reader.open(gpa, io, dir, "bit235", &ex_why) catch |err| {
+        const ex = @import("cuda_exlr8.zig").Reader.open(gpa, io, dir, variant, &ex_why) catch |err| {
             std.log.err("{s}", .{ex_why.text()});
             return err;
         };
         var ex_owned = false;
         defer if (!ex_owned) if (ex) |r| r.deinit(io);
-        if (ex != null) {
-            if (span != null or loops != null or g.moe() or g.hidden != 5120 or g.intermediate != 17408 or g.layers != 64) return error.QwenExlr8Geometry;
+        if (ex == null and variant != null) {
+            std.log.err("--variant picks a Kindling AI EXLR8 manifest, and this checkpoint has none: serve without it", .{});
+            return error.QwenExlr8Variant;
+        }
+        if (ex) |r| {
+            const release = r.plan.dims;
+            if (span != null or loops != null or g.moe() or g.hidden != release.hidden or g.intermediate != release.intermediate or g.layers != release.layers) return error.QwenExlr8Geometry;
             if (fit) |f| if (f.explicit or f.prompt_int8) {
-                std.log.err("EXLR8 bit235: --embedding-residency and --prompt-precision int8 have no EXLR8 plan", .{});
+                std.log.err("EXLR8 {s}: --embedding-residency and --prompt-precision int8 have no EXLR8 plan", .{r.plan.profile});
                 return error.QwenExlr8EmbeddingOrInt8Option;
             };
             g.exlr8 = true;
+            g.exlr8_variant = variant;
         }
         const d = ctx.d;
         const e = try @import("cuda_prompt_int8.zig").Allocation(Engine).create(gpa);
