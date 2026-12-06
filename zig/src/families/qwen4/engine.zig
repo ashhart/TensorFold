@@ -64,7 +64,9 @@ pub fn Engine(comptime G: type) type {
             e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
             e.stage = .reader;
             const bytes = try Placed.measure(a, &e.reader, &e.c, p);
-            const expert_bytes = packed_expert_bytes orelse try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            // EXLR8 routed experts come only through the core interface, after every other tensor is admitted.
+            const exlr8 = packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
+            const expert_bytes = packed_expert_bytes orelse if (exlr8) (try @import("exlr8_experts.zig").open(a, io, dir, null, &e.c, p)).bytes else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             e.plan = if (@hasDecl(G, "planFor"))
                 try G.planFor(b, &e.c, total, o, p)

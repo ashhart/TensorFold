@@ -3,8 +3,8 @@ zig/kernels/cuda/ck_lane.cu	652fa9993c0c6905e6564681bcca07dc61c1d7f448e2e91ada37
 zig/kernels/cuda/contract_controls.cu	520951ae47ac8a9e0b94932082d9b212c98dcab454d0ee5c4e8e47b31cc73806	raw	main cf637beed, 390ef2936, 94a9a48d6 (controls for the LFM2 glue, Liquid conv and head-64 paged attention), 6b81d9bad (P256, IDS, PN declared off); Engine branch: engine-wave-inkling-cuda-dflash2; warp_sum from common/reduce.cuh (same butterfly); (controls for the LFM2 glue, Liquid conv and head-64 paged attention), 6b81d9bad (P256, IDS, PN declared off); #5679: TP2 gather-tail post and shared-expert output slots
 zig/kernels/cuda/contract_ctl_router.cuh	9320ff62a3bf4e06cb43f6a630a8cb1d5705471d83df6e965f5297ac2cd59d33	raw
 zig/kernels/cuda/embed_rows.cu	d56f17fcbd4989adcf33837d0b1f8b41d5e79543a355af1fc1220f9b82a45fcd	raw	#3471: Gemma 4 holds its tied embedding once; token rows read the head's 4-bit tiles; replies unchanged; #6086 includes opt-in Qwen ByteHinge kernels
-zig/kernels/cuda/exlr8.cu	0eb19c8965aeb8188efd2b15a5844da860d9bf75364b12b62dd3a2589a89178c	raw
-zig/kernels/cuda/exlr8_dense.cu	7616e7a3bb35a2bb64b53a1ca84ce8be98442a36394dad945b844219f72ec671	raw
+zig/kernels/cuda/exlr8.cu	b2534a97953e59727c1573cd3b5dc32bb2e62d006b6af816d7c9aaba5a4c786e	raw	#6577: v4 codebooks through the shared header and tagged FP32 projections; K2-K4 specializations keep their order
+zig/kernels/cuda/exlr8_dense.cu	2d0f87ef0dd883f644101eb77f4a8f5692ef1813278dae7ddf36164d1201d7bd	raw	#6577: v4 dense forms and native units; int8 gG and FP8 b32 run a final partial input chunk
 zig/kernels/cuda/experts.cu	adc0f015f08b49e65df25fe17ef2489dd924d8ba6cfccd1f008be5cd1edbd464	raw
 zig/kernels/cuda/experts.cuh	ad309e3c8c9f5d6d566e9a85d3993aed11c1e35dd29d03648ed148b02868a484	raw
 zig/kernels/cuda/experts_pack.cu	578e9a607f678f0547aaeb312d18252ea0608bad7fe71bb2d5241d28adf31bac	raw
@@ -92,7 +92,7 @@ zig/src/cuda/context.zig	f7c911e93cccd4f89d4a80a8a8786c765a94864a2c22102ff128a01
 zig/src/cuda/cublaslt.zig	d87f865fc03cf94bdcbe83504f74a6e569d70c10ca792b675122e9eadda26eec	raw	main f1ab10fe98 (Clef's joint schema head on the GPU; a new path), 52375ee098 (#2285: layout_cols, the split-K and reduction algo-config attributes and cublasLtMatmulAlgoConfigGetAttribute for Qwen3 embeddings; existing entries unchanged), #1767 (Linear.initTyped: X and W as bf16, fp16 or fp32 for Idol's denoiser; initEpilogue passes bf16, so existing plans are unchanged)
 zig/src/cuda/driver.zig	f20856bd06afe9365ab9ca1bc39800ccb260ade2704197c033e1344a0c8dd742	raw	commits e9bf05ffd, b923e554c, b2c75a98a; series patches 14-runtime-foundation.patch; HELD: must be re-qualified by the LW device gates on the 1.1.1 candidate
 zig/src/cuda/embed_rows.zig	3fa5e28ab46b4daef2c820b3ad3f7d331bc77f55ea340a7a3cac64b21584c5f4	raw	#3471: Gemma 4 holds its tied embedding once; token rows read the head's 4-bit tiles; replies unchanged
-zig/src/cuda/exlr8.zig	1e2164096ae949a8a9a4903df82c7c0c184a6f5e1ba5ba4423038a42b0633fc6	raw
+zig/src/cuda/exlr8.zig	60153b4c4283e82fd80af3298070f2bc5fc16606c3c866cb731c52621c22a6e2	raw	#6577: the dense decode grid covers a final partial input chunk
 zig/src/cuda/experts.zig	5d2cd5aa511b267f7a0800e0c3fd0bb7492ca0e50ed8558c0ee342fb680cc320	raw	main 3768bc0168 (#2843: grouped EXL3 experts launched and sized at the caller's tile and pair count; no kernel source change), #1630 (a bf16 format: its Grouped member, decode and prompt arms and prompt tile; other formats unchanged); #4493 (opt-in paired prompt experts, 128-row items); #5042 (an mxfp4 format: its Grouped member, decode and prompt arms, prompt tile and Layer notes; other formats unchanged)
 zig/src/cuda/fp8.zig	a9caf312cb451dc95572b493e69ae211dd1e8b5be5b2c48cae3febd5d9327143	raw	series patches 65-pr-1024.patch; HELD: must be re-qualified by the LW device gates on the 1.1.1 candidate
 zig/src/cuda/graph.zig	17639aaef0298c934b3f5ad3511925169c096ae57ede8ebee655faa838844f7b	raw
