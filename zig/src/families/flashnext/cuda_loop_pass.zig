@@ -76,6 +76,7 @@ pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, threa
         if (step.materialize()) try self.writeback(0, n);
         if (step.save_anchor) try self.copy(st.Scratch.ptr(lp.scratch.anchor), s.h, n * wide * 2);
         if (step.save_mprev) try self.copy(st.Scratch.ptr(lp.scratch.m_prev), s.h, n * wide * 2);
+        if (step.save_m0) try self.copy(st.Scratch.ptr(lp.scratch.m0), s.h, n * wide * 2);
         if (step.entry) try entry(self, lp, step.pass, n);
         if (step.mixer) try mixer(self, lp, step.pass, step.core_step.?, n);
         if (step.loop_cd) try loopCd(self, lp, n);
@@ -232,11 +233,12 @@ fn mixer(self: anytype, lp: *const Loop, pass: usize, core_step: usize, n: usize
 }
 
 /// LoopCD-Hidden on the streams entering the coda: h = s.h + omega (s.h - m_prev), rescaled to s.h's RMS over the row's
-/// four streams (vLLM's one RMS across them); m_prev is the last pass's input, m_{T-2} (loop_cd_ref "prev").
+/// four streams (vLLM's one RMS across them); the reference is m_prev, the last pass's input, m_{T-2} (loop_cd_ref "prev"),
+/// or m_0, pass 0's output ("first").
 fn loopCd(self: anytype, lp: *const Loop, n: usize) !void {
     var a: cuda.Args = .{};
     a.add(self.s.h);
-    a.add(st.Scratch.ptr(lp.scratch.m_prev));
+    a.add(st.Scratch.ptr(if (lp.cfg.cd_ref_first) lp.scratch.m0 else lp.scratch.m_prev));
     a.add(@as(f32, lp.cfg.cd_omega));
     a.add(cint(@intFromBool(lp.cfg.cd_rms_match)));
     a.add(cint(wide));

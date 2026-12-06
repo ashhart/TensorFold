@@ -90,7 +90,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     // the pass's scratch for a full chunk, once for the engine (every prompt, window, round and head pass)
     _ = try own.engine.reserve(@max(@min(o.context, own.engine.chunk), if (o.slide) @as(usize, @import("cuda_train.zig").pack_rows) else 0));
     // --loop-adapter: the overlay on the device, refused beside what its passes cannot keep; each stream its own caches
-    if (o.loop_adapter) |path| own.engine.loop = try @import("cuda_loop.zig").attach(own.engine, path, o.loop_passes, .{ .drafts = o.drafts, .tp = o.tp, .slide = o.slide, .paging = page_tokens > 0, .decode_graph = @import("cuda_round_graph.zig").enabled(), .pockets = own.engine.pockets.mask() != 0 }, o.loop_cd_omega);
+    if (o.loop_adapter) |path| own.engine.loop = try @import("cuda_loop.zig").attach(own.engine, path, o.loop_passes, .{ .drafts = o.drafts, .tp = o.tp, .slide = o.slide, .paging = page_tokens > 0, .decode_graph = @import("cuda_round_graph.zig").enabled(), .pockets = own.engine.pockets.mask() != 0 }, o.loop_cd_omega, o.loop_cd_ref_first);
     if (own.engine.loop != null) own.parts.on = false;
     // the MTP head unless --no-drafts (TF_FLASHNEXT_DRAFTS and _CONFIDENCE: the chain's rule, 6 and -0.4)
     if (o.drafts and (o.tp == 1 or o.rank == 0)) {

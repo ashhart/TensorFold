@@ -257,6 +257,86 @@ test "LoopCD-Hidden sits before the coda's first layer at two passes or more; om
     }
 }
 
+test "LoopCD ref first: m_0 is saved once at pass 1's first step, only when LoopCD runs with ref first" {
+    var c: la.Config = .{};
+    c.cd_omega = 0.15;
+    for ([_]bool{ false, true }) |first| {
+        c.cd_ref_first = first;
+        for ([_]usize{ 2, 3, 4 }) |t| {
+            const steps = try la.schedule(tt.allocator, c, 48, t);
+            defer tt.allocator.free(steps);
+            var n: usize = 0;
+            for (steps, 0..) |s, i| if (s.save_m0) {
+                n += 1;
+                // beside the first save_mprev, on pass 1: the streams then are pass 0's output
+                try tt.expectEqual(@as(usize, 32), i);
+                try tt.expect(s.pass == 1 and s.layer == 16 and s.save_mprev and s.materialize());
+            };
+            try tt.expectEqual(@as(usize, @intFromBool(first)), n);
+        }
+    }
+    // omega 0 (or one pass): never, so no scratch is asked for and the order is the stock looped one
+    c.cd_ref_first = true;
+    c.cd_omega = 0;
+    for ([_]usize{ 1, 2, 3, 4 }) |t| {
+        const steps = try la.schedule(tt.allocator, c, 48, t);
+        defer tt.allocator.free(steps);
+        for (steps) |s| try tt.expect(!s.save_m0 and !s.loop_cd);
+    }
+}
+
+test "LoopCD ref first on the CPU: m_0 as the reference, equal to prev at two passes, different from three" {
+    var prng = std.Random.DefaultPrng.init(0xf1257);
+    const rnd = prng.random();
+    const wide = 4 * 2560;
+    const m0 = try tt.allocator.alloc(f32, wide);
+    defer tt.allocator.free(m0);
+    const m1 = try tt.allocator.alloc(f32, wide);
+    defer tt.allocator.free(m1);
+    const m2 = try tt.allocator.alloc(f32, wide);
+    defer tt.allocator.free(m2);
+    const a = try tt.allocator.alloc(f32, wide);
+    defer tt.allocator.free(a);
+    const b = try tt.allocator.alloc(f32, wide);
+    defer tt.allocator.free(b);
+    for (m0, m1, m2) |*x, *y, *z| {
+        x.* = rnd.floatNorm(f32) * 3;
+        y.* = x.* + rnd.floatNorm(f32) * 0.5;
+        z.* = y.* + rnd.floatNorm(f32) * 0.5;
+    }
+    // T = 2: the last pass's input is m_0, so prev and first are the same call
+    ref.loopCdHidden(m1, m0, a, 1, wide, 0.15, true);
+    ref.loopCdHidden(m1, m0, b, 1, wide, 0.15, true);
+    try tt.expectEqualSlices(f32, a, b);
+    // T = 3: prev takes m_1, first takes m_0; both keep m_2's RMS, and they differ
+    ref.loopCdHidden(m2, m1, a, 1, wide, 0.15, true);
+    ref.loopCdHidden(m2, m0, b, 1, wide, 0.15, true);
+    try tt.expect(!std.mem.eql(f32, a, b));
+    var sm: f64 = 0;
+    var sa: f64 = 0;
+    var sb: f64 = 0;
+    var dpa: f64 = 0;
+    for (m2, a, b, m1) |x, y, z, w| {
+        sm += @as(f64, x) * x;
+        sa += @as(f64, y) * y;
+        sb += @as(f64, z) * z;
+        const hp = @as(f64, x) + 0.15 * (@as(f64, x) - w);
+        dpa += hp * y;
+    }
+    try tt.expectApproxEqRel(@sqrt(sm), @sqrt(sa), 1e-5);
+    try tt.expectApproxEqRel(@sqrt(sm), @sqrt(sb), 1e-5);
+    try tt.expect(dpa > 0);
+    // first's direction is m_2 + omega (m_2 - m_0): check against the formula by hand on the unscaled value
+    var dot: f64 = 0;
+    var hh: f64 = 0;
+    for (m2, m0, b) |x, r, z| {
+        const h = @as(f64, x) + 0.15 * (@as(f64, x) - r);
+        dot += h * z;
+        hh += h * h;
+    }
+    try tt.expectApproxEqRel(@as(f64, 1), dot / @sqrt(hh * sb), 1e-6);
+}
+
 test "LoopCD-Hidden on the CPU: the published formula, ratio kept, RMS matched, the identities that must hold" {
     // a hand case: m = [1, -1], ref = [1, 1], omega 1: h = [1, -3], scaled by rms(m) / rms(h) = sqrt((1 + eps) / (5 + eps))
     var out: [2]f32 = undefined;

@@ -77,7 +77,8 @@ pub const Config = struct {
     /// LoopCD-Hidden's weight (`loop_cd_omega`; --loop-cd-omega overrides): after the last pass the streams entering the
     /// coda become m + omega (m - ref), rescaled to m's RMS when `cd_rms_match`. 0: off, the order unchanged.
     cd_omega: f32 = 0.0,
-    /// `loop_cd_ref`: false "prev" (ref = the last pass's input, m_{T-2}); true "first" (m_0), read but not served.
+    /// `loop_cd_ref` (--loop-cd-ref overrides): false "prev" (ref = the last pass's input, m_{T-2}, vLLM's default);
+    /// true "first" (ref = m_0, pass 0's output, which pass 1 takes in; Strata's C++ engine). Equal at two passes.
     cd_ref_first: bool = false,
     /// `loop_cd_rms_match`: rescale the extrapolated rows to the last pass's per-token RMS (over all four streams).
     cd_rms_match: bool = true,
@@ -540,10 +541,13 @@ pub const Step = struct {
     mixer: bool = false,
     /// Before the step (the coda's first): streams = LoopCD-Hidden(streams, m_prev), m_prev the last pass's input.
     loop_cd: bool = false,
+    /// Before the step (pass 1's first, beside save_mprev): copy the streams, pass 0's output m_0, to LoopCD's own scratch.
+    /// Only with loop_cd_ref "first": the reference is then kept apart because m_prev moves on with every pass.
+    save_m0: bool = false,
 
     /// The step reads materialized streams: the pending MoE write-back is applied before anything else.
     pub fn materialize(s: Step) bool {
-        return s.save_anchor or s.save_mprev or s.entry or s.mixer or s.loop_cd;
+        return s.save_anchor or s.save_mprev or s.entry or s.mixer or s.loop_cd or s.save_m0;
     }
 };
 
@@ -557,7 +561,7 @@ pub fn schedule(gpa: std.mem.Allocator, cfg: Config, layers: usize, passes: usiz
     }
     for (0..cfg.core_end) |l| try out.append(gpa, .{ .layer = @intCast(l), .save_anchor = l == cfg.core_start });
     for (1..passes) |p| for (0..cfg.coreLen()) |i| {
-        try out.append(gpa, .{ .layer = @intCast(cfg.core_start + i), .pass = @intCast(p), .core_step = @intCast(i), .save_mprev = i == 0, .entry = i == 0, .mixer = true });
+        try out.append(gpa, .{ .layer = @intCast(cfg.core_start + i), .pass = @intCast(p), .core_step = @intCast(i), .save_mprev = i == 0, .entry = i == 0, .mixer = true, .save_m0 = p == 1 and i == 0 and cfg.cdOn(passes) and cfg.cd_ref_first });
     };
     for (cfg.core_end..layers) |l| try out.append(gpa, .{ .layer = @intCast(l), .loop_cd = l == cfg.core_end and cfg.cdOn(passes) });
     return out.toOwnedSlice(gpa);

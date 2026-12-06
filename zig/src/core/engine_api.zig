@@ -354,6 +354,8 @@ pub const Open = struct {
     loop_passes: ?u32 = null,
     /// --loop-cd-omega: the overlay's LoopCD-Hidden weight after its last pass (null: the sidecar's loop_cd_omega).
     loop_cd_omega: ?f32 = null,
+    /// --loop-cd-ref: true "first" (m_0), false "prev" (m_{T-2}); null: the sidecar's loop_cd_ref.
+    loop_cd_ref_first: ?bool = null,
 };
 
 pub const Decision = @import("engine_decision.zig").Decision;
