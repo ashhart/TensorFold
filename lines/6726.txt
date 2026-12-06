@@ -1,0 +1,1 @@
+- Qwen3.8-27B on Metal draws greedy and seeded top-k (<=64) next tokens bit-exactly on the GPU and queues single-stream decode steps one round ahead through event-ordered GPU token handles (#3119).
