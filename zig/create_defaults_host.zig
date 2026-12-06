@@ -62,7 +62,7 @@ const sites = [_]Site{
     site("src/families/dots_mocr/hip_backend.zig", "pub fn init(e: *engine.Engine", "h", "src/families/dots_mocr/hip_backend.zig", "Backend"),
     site("src/families/h3/cuda.zig", "pub fn load(gpa: std.mem.Allocator", "self", "src/families/h3/cuda.zig", "Model"),
     site("src/families/h3/prompt_cuda.zig", "pub fn init(gpa: std.mem.Allocator", "r", "src/families/h3/prompt_cuda.zig", "Runner"),
-    site("src/families/inkling2/metal/model.zig", "pub fn load(gpa: std.mem.Allocator", "m", "src/families/inkling2/metal/model.zig", "Model"),
+    site("src/families/inkling2/metal/model.zig", "fn loadWith(gpa: std.mem.Allocator", "m", "src/families/inkling2/metal/model.zig", "Model"),
     site("src/families/inkling2/metal/small_model.zig", "fn loadDir(gpa: std.mem.Allocator", "m", "src/families/inkling2/metal/small_model.zig", "Model"),
     site("src/families/step5/model.zig", "pub fn load(gpa: std.mem.Allocator", "m", "src/families/step5/model.zig", "Model"),
     site("src/families/flashnext/cuda_prompt.zig", "pub fn initRank(gpa: std.mem.Allocator", "e", "src/families/flashnext/cuda_prompt.zig", "Engine"),
