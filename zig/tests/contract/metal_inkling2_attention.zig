@@ -54,6 +54,16 @@ fn spec(w: Which) c.Spec {
             s.served = &long_shapes;
             s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
         },
+        .decode_fast_sliding => {
+            s.name = "metal inkling2 attention decode fast sliding tf_ink2_attn_decode_fast";
+            s.served = &sliding_shapes;
+            s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
+        },
+        .decode_fast_global => {
+            s.name = "metal inkling2 attention decode fast global tf_ink2_attn_decode_fast";
+            s.served = &global_shapes;
+            s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
+        },
         .sliding_prompt => {
             s.name = "metal inkling2 attention sliding prompt tf_ink2_attn_sliding_prompt";
             s.served = &sliding_prompt_shapes;
@@ -138,7 +148,7 @@ pub const Probe = struct {
             merge = try mtl.Pipeline.init(device, merge_lib orelse lib, "tf_ink2_merge", false);
         }
         errdefer if (fused) merge.deinit();
-        const base = if (fused and (m == .none or m == .sliding_prompt_no_p_bf16)) try ref.Baseline.init(a, device, w) else null;
+        const base = if (fused and (m == .none or m == .sliding_prompt_no_p_bf16 or m == .decode_fast_no_p_bf16)) try ref.Baseline.init(a, device, w) else null;
         return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .which = w, .mutation = m, .lib = lib, .main = main, .merge_lib = merge_lib, .merge = merge, .base = base, .fused = fused };
     }
     fn hostFree(p: *Probe) void {
@@ -184,8 +194,8 @@ pub const Probe = struct {
         p.rig.reset();
         p.shape = s;
         p.fill = fill;
-        const global = p.which == .prep_global or p.which == .decode_global or p.which == .decode_global_long or controls.isPrompt(p.which);
-        const sliding = p.which == .prep_sliding or p.which == .decode_sliding or p.which == .sliding_prompt;
+        const global = p.which == .prep_global or p.which == .decode_global or p.which == .decode_global_long or p.which == .decode_fast_global or controls.isPrompt(p.which);
+        const sliding = p.which == .prep_sliding or p.which == .decode_sliding or p.which == .decode_fast_sliding or p.which == .sliding_prompt;
         const ring: u32 = if (p.which == .sliding_prompt)
             plan.ringFor(1024, @intCast(s.rows))
         else if (controls.isAttention(p.which))
@@ -339,7 +349,8 @@ pub const Probe = struct {
                 e.setBuffer(p.meta[0].buf, p.meta[0].off, 8);
                 e.setBuffer(p.meta[1].buf, p.meta[1].off, 9);
                 e.setValue(plan.AttnArgs{ .heads = H, .kv_heads = KV, .ring = ring, .window = p.layer.window, .chunk = p.layer.chunk, .c0 = 0, .chunks = stride, .scale = sc }, 10);
-                e.dispatchGroups(mtl.Size.of(rows * H, stride, 1), mtl.Size.of(32, 1, 1));
+                const df = p.which == .decode_fast_sliding or p.which == .decode_fast_global;
+                e.dispatchGroups(mtl.Size.of(rows * H, stride, 1), mtl.Size.of(if (df) plan.decode_fast_threads else 32, 1, 1));
             }
             e.barrier();
             ref.encodeMerge(e, p.merge, p.po, p.pml, p.refs[5], p.refs[6], p.meta[0], p.out[0], p.layer, rows, stride);
