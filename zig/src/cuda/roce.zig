@@ -436,7 +436,7 @@ pub const Gather = struct {
             };
             offset += bytes;
         }
-        for (0..g.n_hca) |h| if (g.hcas[h].outstanding >= 16) try g.drain(h);
+        for (0..g.n_hca) |h| try g.drain(h);
     }
 
     /// The proxy: spins on the doorbell and posts each sequence in order (a missed one from its slot's size).
