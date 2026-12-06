@@ -22,7 +22,12 @@ pub fn finishDrafterOpen(p: *anyopaque) void {
 
 /// Open a drafter for the nemotron family.
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, bits: u8) !Opened {
-    if (bits != 4) return error.DrafterBitsUnsupported;
+    if (bits != 4) {
+        // the LiLiCorr drafter serves 4-bit taps only: a wider drafter belongs to the DFlash2
+        // path (the PR-1/PR-2 split), so say so instead of failing with a bare, message-less error
+        std.log.warn("the nemotron LiLiCorr drafter serves 4-bit taps only: a {d}-bit drafter takes the DFlash2 path, so opening refuses here", .{bits});
+        return error.DrafterBitsUnsupported;
+    }
 
     // Cast p to *native.Owned
     const own: *native.Owned = @ptrCast(@alignCast(p));
