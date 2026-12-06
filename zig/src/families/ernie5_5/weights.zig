@@ -359,6 +359,13 @@ pub const Weights = struct {
         for (w.layers) |l| n += @intFromBool(l.ffn == .moe and l.ffn.moe.tfq6 != null);
         return n;
     }
+
+    /// The TFQ v6 layers whose shard names the A8 route.
+    pub fn tfq6A8(w: *const Weights) usize {
+        var n: usize = 0;
+        for (w.layers) |l| n += @intFromBool(l.ffn == .moe and l.ffn.moe.tfq6 != null and l.ffn.moe.tfq6.?.prefers_a8);
+        return n;
+    }
 };
 
 /// The model folder at `dir` checked against the weight map, then layer by layer; `layers` caps them (tests).
