@@ -207,7 +207,7 @@ pub const Model = struct {
         };
         if (geo.layer_input != 0) {
             const stacked = geo.layers * geo.layer_input;
-            m.s.li = .{ .all = try m.alloc(r * stacked * 2), .proj = try m.alloc(r * stacked * 2), .table = try m.alloc(r * stacked * 2), .gate = try m.alloc(r * geo.layer_input * 2) };
+            m.s.li = .{ .all = try m.alloc(r * stacked * 2), .proj = try m.alloc(r * stacked * 2), .table = try m.alloc(r * stacked * (if (m.w.exlr8 != null) @as(usize, 4) else 2)), .gate = try m.alloc(r * geo.layer_input * 2) };
         }
         if (m.planned == null) try s.synchronize();
     }
@@ -242,14 +242,20 @@ pub const Model = struct {
 
     /// x [rows, k] through `l` into out [rows, n]: a prompt chunk's GEMM, or decode rows on their group sums `xs`.
     fn project(m: *const Model, k: *const kern.Kernels, s: cuda.Stream, l: wts.Proj, x: u64, xs: u64, out: u64, rows: usize, prompt: bool) !void {
-        _ = m;
+        switch (l) {
+            .x8 => |q| return m.w.exlr8.?.project(s, q, x, out, rows),
+            .bf => |q| return m.w.exlr8.?.plain(s, q, x, out, rows),
+            else => {},
+        }
         if (prompt) return switch (l) {
             .a4 => |q| k.affine.prompt(s, x, q, out, rows),
             .an => |q| k.wide.prompt(s, x, q, out, rows),
+            .x8, .bf => unreachable,
         };
         const tile: usize = switch (l) {
             .a4 => k.affine.verifyRows(),
             .an => 16,
+            .x8, .bf => unreachable,
         };
         var at: usize = 0;
         while (at < rows) : (at += tile) {
@@ -260,6 +266,7 @@ pub const Model = struct {
             switch (l) {
                 .a4 => |q| try k.affine.verify(s, xa, sa, q, oa, n),
                 .an => |q| try k.wide.decode(s, xa, sa, q, oa, n),
+                .x8, .bf => unreachable,
             }
         }
     }
@@ -376,10 +383,10 @@ pub const Model = struct {
         const stacked = g.layers * g.layer_input;
         try k.act.groupSums(s, x.h[0], g.hidden, x.xs, rows, g.hidden);
         try m.project(k, s, p.project, x.h[0], x.xs, x.li.proj, rows, prompt);
-        try k.embed.affine(s, x.ids, p.table_w, p.table_s, p.table_b, x.li.table, rows, stacked, .{ .bits = p.table_bits, .group = cfg.group });
+        if (p.table_x8) |table| try m.w.exlr8.?.lookup(s, table, x.ids, x.li.table, rows) else try k.embed.affine(s, x.ids, p.table_w, p.table_s, p.table_b, x.li.table, rows, stacked, .{ .bits = p.table_bits, .group = cfg.group });
         const li = @import("cuda_layer_input.zig");
         const c: @import("cuda_ple.zig").Scalars = .{ .scale = li.scalar(1.0 / @sqrt(@as(f64, @floatFromInt(g.hidden)))), .token = li.scalar(@sqrt(@as(f64, @floatFromInt(g.layer_input)))), .mix = li.scalar(std.math.sqrt1_2), .eps = cfg.eps };
-        try k.ple.run(s, x.li.proj, x.li.table, p.norm, x.li.all, rows, g.layers, c);
+        if (p.table_x8 != null) try m.w.exlr8.?.inputs(s, x.li.proj, x.li.table, p.norm, x.li.all, rows, g.layers, c) else try k.ple.run(s, x.li.proj, x.li.table, p.norm, x.li.all, rows, g.layers, c);
     }
 
     /// Layer i's per-layer block on the residual in s.h[0]: gate, GeGLU with its inputs, projection, the scaled tail.
