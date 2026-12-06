@@ -10,6 +10,8 @@ const tower = @import("../tower.zig");
 const shared = @import("../lm.zig");
 const store = @import("store.zig");
 const ctower = @import("tower.zig");
+const exlr8 = @import("../exlr8.zig");
+const Release = exlr8.Release(core.exlr8, @import("qwen_exlr8"));
 
 pub const Dump = ctower.Dump;
 pub const Splice = q3.lm.Splice;
@@ -64,7 +66,7 @@ pub const Model = struct {
         errdefer gpa.destroy(m);
         m.* = .{ .gpa = gpa, .d = d, .s = s, .c = c, .st = .{ .gpa = gpa, .d = d }, .weight_bytes = 0, .tw = undefined, .tb = undefined, .tr = undefined, .qm = undefined, .lm = undefined, .a = .{}, .cap = cap, .pass_rows = o.pass_rows, .head_rows = o.head_rows, .cache = undefined, .logits_dev = 0, .logits = &.{}, .ids = &.{} };
         errdefer m.st.deinit();
-        {
+        if (exlr8.probe(io, dir)) try m.loadExlr8(gpa, io, dir, sp, o.group) else {
             var ck = try core.Checkpoint.openModel(gpa, io, dir);
             defer ck.close();
             m.tw = try tower.Weights.load(gpa, c.audio, store.Source{ .ck = &ck }, &m.st, o.group);
@@ -103,6 +105,25 @@ pub const Model = struct {
         errdefer gpa.free(m.logits);
         m.ids = try gpa.alloc(u32, o.pass_rows);
         return m;
+    }
+
+    /// Kindling AI's EXLR8 release in the BF16 path's slots: checked whole, decoded, the head tied as for BF16.
+    fn loadExlr8(m: *Model, gpa: std.mem.Allocator, io: std.Io, dir: []const u8, sp: q3.config.Spec, group: usize) !void {
+        var why: Release.Problem = .{};
+        const rel = Release.open(gpa, io, dir, m.c, &why) catch |err| {
+            if (why.len != 0) std.log.err("{s}", .{why.text()});
+            return err;
+        };
+        defer rel.deinit(io);
+        m.tw = try tower.Weights.load(gpa, m.c.audio, rel.tower(), &m.st, group);
+        errdefer m.tw.deinit(gpa);
+        rel.scope = names.lm;
+        m.qm = try q3.weights.Model.fromSource(gpa, m.d, rel, sp, names.lm ++ "embed_tokens.weight");
+        errdefer m.qm.deinit();
+        rel.scope = "";
+        const embed = (try rel.expect(names.lm ++ "embed_tokens.weight", .bf16, &.{ sp.vocab, sp.hidden })).bytes;
+        if (!std.mem.eql(u8, embed, (try rel.expect(names.head, .bf16, &.{ sp.vocab, sp.hidden })).bytes)) return error.UntiedHead;
+        if (rel.unused() != 0) return error.UnexpectedTensors;
     }
 
     pub fn deinit(m: *Model) void {

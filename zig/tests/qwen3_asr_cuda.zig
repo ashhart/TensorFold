@@ -194,6 +194,15 @@ pub fn main(init: std.process.Init) !u8 {
     defer gpa.free(reply);
     std.debug.print("TIMES mel {d:.1} ms, tower {d:.1} ms ({d} rows), prompt pass {d:.1} ms ({d} rows), decode {d} tokens {d:.1} tok/s\n", .{ mel_s * 1e3, tower_s * 1e3, rows, prompt_s * 1e3, ids.len, out.items.len, @as(f64, @floatFromInt(out.items.len)) / @max(dec_s, 1e-9) });
     std.debug.print("TEXT {s}\n", .{reply});
+    // the greedy ids, end token included, as json.dumps writes them: the hash served replies call token_sha256
+    var listed: std.ArrayList(u8) = .empty;
+    defer listed.deinit(gpa);
+    try listed.append(gpa, '[');
+    for (out.items, 0..) |t, n| try listed.print(gpa, "{s}{d}", .{ if (n == 0) "" else ", ", t });
+    try listed.append(gpa, ']');
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(listed.items, &digest, .{});
+    std.debug.print("TOKENS {d} token_sha256 {s}\n", .{ out.items.len, std.fmt.bytesToHex(digest, .lower) });
     if (cmp) |*c| {
         const want = try c.case.ids(gpa, "greedy_ids");
         defer gpa.free(want);
