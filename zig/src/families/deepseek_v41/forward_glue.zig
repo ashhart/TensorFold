@@ -60,7 +60,7 @@ pub fn glueFn(ctx: *anyopaque, r: *run.Runner, c: *const calls.Call) anyerror!vo
     const f: *Forward = @ptrCast(@alignCast(ctx));
     const step = c.name["glue.".len..];
     if (std.mem.eql(u8, step, "trace")) {
-        return @import("layer_hash_forward.zig").trace(f, r, c, if (f.quiet) .prefill else .decode);
+        return @import("layer_hash_forward.zig").trace(f, r, c, f.hash_phase);
     }
     if (std.mem.startsWith(u8, step, "kx_")) return (f.kv orelse return error.GlueNotBuilt).glue(r, c, step);
     const s = r.stream.handle;

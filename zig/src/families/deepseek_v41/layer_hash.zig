@@ -114,9 +114,12 @@ pub const Writer = struct {
     fn line(w: *Writer, value: anytype) !void {
         const body = try std.json.Stringify.valueAlloc(w.gpa, value, .{});
         defer w.gpa.free(body);
-        const end = try std.math.add(u64, w.offset, body.len + 1);
-        try w.file.writePositionalAll(w.io, body, w.offset);
-        try w.file.writePositionalAll(w.io, "\n", w.offset + body.len);
+        const buf = try w.gpa.alloc(u8, body.len + 1);
+        defer w.gpa.free(buf);
+        @memcpy(buf[0..body.len], body);
+        buf[body.len] = '\n';
+        const end = try std.math.add(u64, w.offset, buf.len);
+        try w.file.writePositionalAll(w.io, buf, w.offset);
         w.offset = end;
     }
 };

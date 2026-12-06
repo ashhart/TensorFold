@@ -68,6 +68,9 @@ pub fn prefillMulti(f: *Forward, segs: []const ft.MultiSeg) !void {
     }
     f.quiet = true;
     defer f.quiet = false;
+    const prev_phase = f.hash_phase;
+    f.hash_phase = .prefill;
+    defer f.hash_phase = prev_phase;
     return (try hooks.prefill()).promptMulti(f, segs);
 }
 
