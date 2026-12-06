@@ -99,7 +99,11 @@ pub const Core = struct {
         try vk.orExit(c.acc.attn.ropeQueries(c.cmds, queries, qn, rows, c.timeout_ns));
         try vk.orExit(c.acc.attn.cacheKV(c.cmds, s.keysFor(slot), s.valuesFor(slot), kn, v, rows, base, s.capacity, c.timeout_ns));
         const y = try c.scratch.alloc(act, q.elements);
-        try vk.orExit(c.acc.attn.attend(c.cmds, y, queries, s.keysFor(slot), s.valuesFor(slot), base, rows, s.capacity, c.timeout_ns));
+        const scores: ?View = if (base + rows > vk.attention.shared_visible_keys and !c.acc.attn.usesPrefill(queries.kind, rows))
+            try c.scratch.alloc(.f32, try vk.attention.score_storage.words(rows, base + rows))
+        else
+            null;
+        try vk.orExit(c.acc.attn.attendWithScores(c.cmds, y, queries, s.keysFor(slot), s.valuesFor(slot), scores, base, rows, s.capacity, c.timeout_ns));
         const mix = try c.scratch.alloc(act, rows * hidden);
         try vk.orExit(c.acc.attn.gateOutput(c.cmds, mix, y, qraw, rows, c.timeout_ns));
         try c.project(r_out, mix, layer.o);

@@ -24,6 +24,8 @@ pub const devices = [_]limits.VulkanDeviceLimits{
 };
 
 pub const records = [_]Record{
+    .{ .launch = .{ .name = "sdpa_global_bf16", .local_size = .{ 256, 1, 1 }, .shared_bytes = 2048 } },
+    .{ .launch = .{ .name = "sdpa_global_f32", .local_size = .{ 256, 1, 1 }, .shared_bytes = 2048 } },
     .{ .launch = .{ .name = "qmm_bf16", .local_size = .{ 256, 1, 1 } } },
     .{ .launch = .{ .name = "qmm_f32", .local_size = .{ 256, 1, 1 } } },
     .{ .launch = .{ .name = "qmm_q4_vec4", .local_size = .{ 256, 1, 1 } } },
@@ -36,6 +38,12 @@ pub const records = [_]Record{
     .{ .launch = .{ .name = "control:drop_tail", .local_size = .{ 256, 1, 1 } }, .control_gate = 3 },
     .{ .launch = .{ .name = "control:fp16_accum", .local_size = .{ 256, 1, 1 } }, .control_gate = 4 },
     .{ .launch = .{ .name = "control:over_limit", .local_size = .{ 2048, 1, 1 } }, .control_gate = 5 },
+    .{ .launch = .{ .name = "prefill_scores", .local_size = .{ 8, 16, 1 }, .shared_bytes = 24576 } },
+    .{ .launch = .{ .name = "prefill_softmax", .local_size = .{ 256, 1, 1 }, .shared_bytes = 1024 } },
+    .{ .launch = .{ .name = "prefill_values", .local_size = .{ 16, 16, 1 }, .shared_bytes = 2048 } },
+    .{ .launch = .{ .name = "prefill_scores_bad", .local_size = .{ 8, 16, 1 }, .shared_bytes = 24576 }, .control_gate = 3 },
+    .{ .launch = .{ .name = "prefill_softmax_bad", .local_size = .{ 256, 1, 1 }, .shared_bytes = 1024 }, .control_gate = 3 },
+    .{ .launch = .{ .name = "prefill_values_bad", .local_size = .{ 16, 16, 1 }, .shared_bytes = 2048 }, .control_gate = 3 },
 };
 
 /// Every row must be measured before records can be considered audited.
@@ -63,7 +71,7 @@ test "every served chip fits every real launch and rejects only the planted over
 }
 
 test "the planted controls stay registered, one per gate, in gate order" {
-    const expected_gates = [_]u8{ 1, 2, 2, 3, 4, 5 };
+    const expected_gates = [_]u8{ 1, 2, 2, 3, 4, 5, 3, 3, 3 };
     var control_index: usize = 0;
     for (records) |record| if (record.control_gate) |gate| {
         try std.testing.expectEqual(expected_gates[control_index], gate);

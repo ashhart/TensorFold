@@ -106,6 +106,7 @@ fn bundle() fam.engine.ShaderBundle {
             .swiglu_f32 = &sh.swiglu_f32,
         },
         .attention = .{
+            .long_scores = .{ .bf16 = &sh.sdpa_global_bf16, .f32 = &sh.sdpa_global_f32 },
             .rope_bf16 = &sh.rope_bf16,
             .sdpa_rows_bf16 = &sh.sdpa_rows_bf16,
             .gate_bf16 = &sh.gate_bf16,
@@ -113,6 +114,7 @@ fn bundle() fam.engine.ShaderBundle {
             .rope_f32_kcache = &sh.rope_f32_kcache,
             .sdpa_rows_f32q = &sh.sdpa_rows_f32q,
             .gate_f32 = &sh.gate_f32,
+            .prefill = .{ .scores = &sh.prefill_scores, .softmax = &sh.prefill_softmax, .values = &sh.prefill_values },
         },
         .gdn = .{
             .conv_dw1d_bf16 = &sh.conv_dw1d_bf16,
@@ -266,7 +268,7 @@ test "the pinned checkpoint's wide native window clamps by default, and an expli
     defer arena.deinit();
     const a = arena.allocator();
     var problem: []const u8 = "";
-    // config.json names 262144 (the pinned checkpoint's): a default open serves the arm's 7168.
+    // config.json names 262144 (the pinned checkpoint's): a default open serves the arm's 8192.
     try std.testing.expectEqual(@as(usize, fam.backend.max_capacity), try contextFor(a, .{ .dir = "d", .model_type = "qwen3_5" }, 262144, &problem));
     try std.testing.expectError(error.Refused, contextFor(a, .{ .dir = "d", .model_type = "qwen3_5", .context = 262144 }, 262144, &problem));
 }
