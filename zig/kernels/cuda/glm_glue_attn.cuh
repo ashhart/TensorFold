@@ -193,4 +193,3 @@ extern "C" __global__ void __launch_bounds__(128)
                   int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
   tf_glm_scores_body<true>(qi, wts, w_stride, pk, out, pos, np, nb, scale, wscale, heads, loop, pt, ps, pool, rope, inv);
 }
-
