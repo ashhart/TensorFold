@@ -36,7 +36,7 @@ const B = struct {
                 var p = core.exlr8.pack.Pack.init(b.a);
                 defer p.deinit();
                 const t = (try p.linear(m, .{ 0, n }, .{ 0, k })).trellis;
-                value = .{ .trellis = .{ .layout = t, .tables = .{ .weights = try b.upload(p.bytes.items), .bases = try b.upload(std.mem.sliceAsBytes(p.bases.items)), .halves = try b.upload(std.mem.sliceAsBytes(p.halves.items)), .signs = try b.upload(std.mem.sliceAsBytes(p.signs.items)), .jobs = try b.upload(std.mem.sliceAsBytes(p.jobs.items)), .count = t.jobs.hi - t.jobs.lo, .jobs_off = t.jobs.lo * @sizeOf(core.exlr8.job.Job), .blocks = k / 128, .sets = 1 } } };
+                value = .{ .trellis = .{ .layout = t, .tables = .{ .weights = try b.upload(p.bytes.items), .bases = try b.upload(std.mem.sliceAsBytes(p.bases.items)), .halves = try b.upload(std.mem.sliceAsBytes(p.halves.items)), .signs = try b.upload(std.mem.sliceAsBytes(p.signs.items)), .jobs = try b.upload(std.mem.sliceAsBytes(p.jobs.items)), .count = t.jobs.hi - t.jobs.lo, .jobs_off = t.jobs.lo * @sizeOf(core.exlr8.job.Job), .blocks = k / 128, .sets = 0 } } };
             }
         }
         const buf = switch (value) {

@@ -31,7 +31,7 @@ pub const Runtime = struct {
         var buffers: [7]mtl.Buffer = undefined;
         var held: usize = 0;
         errdefer for (buffers[0..held]) |buf| buf.deinit();
-        for (&buffers, [_]usize{ 16 * 10752 * 4, 128 * 10752 * 2, 128 * 10752 * 2, 128 * 10752 * 4, 128 * 256 * 2, 128 * 256 * 2, 4 }) |*buf, bytes| {
+        for (&buffers, [_]usize{ 512 * 10752 * 4, 128 * 10752 * 2, 128 * 10752 * 2, 128 * 10752 * 4, 128 * 256 * 2, 128 * 256 * 2, 4 }) |*buf, bytes| {
             buf.* = try device.buffer(bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
             held += 1;
         }
@@ -73,9 +73,16 @@ pub const Runtime = struct {
         return r.prompt.?;
     }
     pub fn encode(r: *Runtime, e: mtl.ComputeEncoder, w: Weight, x: xp.Ref, y: xp.Ref, rows: usize, stride: usize) !void {
+        const chunk: usize = switch (w) {
+            .bf16 => 16,
+            .trellis => |m| blk: {
+                const fit = @max(@as(usize, 1), r.buffers[0].length() / (@as(usize, m.layout.in) * 4));
+                break :blk if (fit >= 16) fit & ~@as(usize, 15) else fit;
+            },
+        };
         var at: usize = 0;
-        while (at < rows) : (at += 16) {
-            const take = @min(rows - at, 16);
+        while (at < rows) : (at += chunk) {
+            const take = @min(rows - at, chunk);
             switch (w) {
                 .bf16 => |m| try r.plain.encodeBf16(e, .{ .buf = m.buf, .off = m.off, .n = m.n, .k = m.k }, .{ .buf = x.buf, .off = x.off + at * m.k * 2 }, .{ .buf = y.buf, .off = y.off + at * stride * 2 }, @intCast(take), @intCast(stride), false, 1),
                 .trellis => |m| {
