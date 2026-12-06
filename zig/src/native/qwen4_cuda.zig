@@ -68,9 +68,9 @@ const P = struct {
     pub fn drawer(p: *Self, _: std.mem.Allocator, vocab: usize, rows: usize, streams: usize) !Drawer {
         return Drawer.load(&p.storage, vocab, rows, streams, C.kernels.sample, C.kernels.torch_argmax);
     }
-    /// --drafter's DFlash2 kernels on the engine's stream; Inkling's image lends only its top-16.
+    /// --drafter's DFlash2 kernels on the engine's stream; Inkling's images lend top-16 and tiled multi-row bf16 dots.
     pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
-        return DraftKernels.load(a, &p.storage, .{ .draft = C.kernels.qwen4_dflash2, .topk = C.kernels.inkling2_dflash2 });
+        return DraftKernels.load(a, &p.storage, .{ .draft = C.kernels.qwen4_dflash2, .topk = C.kernels.inkling2_dflash2, .rows = C.kernels.inkling2_rows });
     }
     pub fn healthy(p: *const Self) bool {
         return p.context.healthy();
