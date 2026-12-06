@@ -181,12 +181,13 @@ pub const PackedEmbed = struct {
 /// Validates a packed-quantized embedding set (MLX affine form): `ew` is the
 /// U32 codes tensor of declared shape `[vocab, words]` packing `hidden` codes
 /// per row at `bits` each, and `es`/`eb` are the scales and biases covering
-/// `[vocab, hidden / group_size]` elements each. `declared_bits`/`declared_gs`
-/// carry the config's declared quantization when present.
+/// `[vocab, hidden / group_size]` elements each.
 /// Checks dtype, declared shape, and payload span independently: deriving the
 /// bit width from `bytes.len` alone cannot tell a truncated or padded tensor
 /// from a valid one, and `elemCount` counts packed words, not logical codes.
-pub fn checkPackedEmbed(ew: Tensor, es: Tensor, eb: Tensor, vocab: usize, hidden: usize, declared_bits: ?usize, declared_gs: ?usize) Error!PackedEmbed {
+/// Bits and group size come from the tensors alone, as the loaders derive every
+/// other linear's: MLX configs may override the embedding's width per module.
+pub fn checkPackedEmbed(ew: Tensor, es: Tensor, eb: Tensor, vocab: usize, hidden: usize) Error!PackedEmbed {
     if (hidden == 0) return error.InvalidCheckpoint;
     // Codes are packed U32 words; a float dtype of equal byte length misreads.
     if (ew.dtype != .u32) return error.InvalidCheckpoint;
@@ -199,19 +200,15 @@ pub fn checkPackedEmbed(ew: Tensor, es: Tensor, eb: Tensor, vocab: usize, hidden
     if (row_bits % hidden != 0) return error.InvalidCheckpoint;
     const bits_raw = row_bits / hidden;
     if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
-    if (declared_bits) |b| {
-        if (bits_raw != b) return error.InvalidCheckpoint;
-    }
     if (es.rank == 0) return error.InvalidCheckpoint;
     if (es.dtype != .bf16 and es.dtype != .f16 and es.dtype != .f32) return error.InvalidCheckpoint;
-    if (eb.dtype != .bf16 and eb.dtype != .f16 and eb.dtype != .f32) return error.InvalidCheckpoint;
+    // The loader reads biases with the scales' dtype and grouping.
+    if (eb.dtype != es.dtype or eb.rank != es.rank) return error.InvalidCheckpoint;
+    if (!std.mem.eql(usize, eb.shape[0..eb.rank], es.shape[0..es.rank])) return error.InvalidCheckpoint;
     const groups = es.shape[es.rank - 1];
     if (groups == 0 or groups > hidden or hidden % groups != 0) return error.InvalidCheckpoint;
     if (hidden / groups > std.math.maxInt(u16)) return error.InvalidCheckpoint;
     const gs: u16 = @intCast(hidden / groups);
-    if (declared_gs) |g| {
-        if (gs != g) return error.InvalidCheckpoint;
-    }
     // Scales and biases each cover one element per (vocab row, hidden group).
     const need = std.math.mul(usize, vocab, groups) catch return error.InvalidCheckpoint;
     if (es.elemCount() < need or eb.elemCount() < need) return error.InvalidCheckpoint;
@@ -233,7 +230,7 @@ test "checkPackedEmbed accepts published packed embeddings" {
     var s_bytes: [2 * 1 * 2]u8 = undefined;
     const ew = Tensor{ .bytes = &w_bytes, .dtype = .u32, .shape = .{ 2, 8, 0, 0, 0, 0 }, .rank = 2 };
     const es = Tensor{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 };
-    const p = try checkPackedEmbed(ew, es, es, 2, 64, 4, 64);
+    const p = try checkPackedEmbed(ew, es, es, 2, 64);
     try std.testing.expectEqual(@as(u8, 4), p.bits);
     try std.testing.expectEqual(@as(u16, 64), p.group_size);
 
@@ -246,12 +243,36 @@ test "checkPackedEmbed accepts published packed embeddings" {
     defer a.free(ns);
     const n_ew = Tensor{ .bytes = nw, .dtype = .u32, .shape = .{ 131072, 336, 0, 0, 0, 0 }, .rank = 2 };
     const n_es = Tensor{ .bytes = ns, .dtype = .bf16, .shape = .{ 131072, 42, 0, 0, 0, 0 }, .rank = 2 };
-    const np = try checkPackedEmbed(n_ew, n_es, n_es, 131072, 2688, 4, 64);
+    const np = try checkPackedEmbed(n_ew, n_es, n_es, 131072, 2688);
     try std.testing.expectEqual(@as(u8, 4), np.bits);
     try std.testing.expectEqual(@as(u16, 64), np.group_size);
+}
 
-    // Per-tensor widths stay legal when the config declares no quantization.
-    _ = try checkPackedEmbed(ew, es, es, 2, 64, null, null);
+test "checkPackedEmbed takes a per-module width over the global quantization" {
+    // mixed precision, as MLX writes it: 4-bit g64 layers and an 8-bit g64 embedding
+    // ("model.embed_tokens": {"bits": 8, "group_size": 64}) at vocab 2, hidden 64.
+    var w8: [2 * 16 * 4]u8 = undefined;
+    var s_bytes: [2 * 1 * 2]u8 = undefined;
+    const es = Tensor{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 };
+    const p8 = try checkPackedEmbed(.{ .bytes = &w8, .dtype = .u32, .shape = .{ 2, 16, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64);
+    try std.testing.expectEqual(@as(u8, 8), p8.bits);
+    try std.testing.expectEqual(@as(u16, 64), p8.group_size);
+    // LiquidAI/LFM2.5-24B-A2B-MLX-4bit: hidden 2048, 6-bit g64 embedding over 4-bit layers.
+    // U32 [vocab,384] and BF16 [vocab,32]; vocab 2 stands in for 128000.
+    var w6: [2 * 384 * 4]u8 = undefined;
+    var s6: [2 * 32 * 2]u8 = undefined;
+    const es6 = Tensor{ .bytes = &s6, .dtype = .bf16, .shape = .{ 2, 32, 0, 0, 0, 0 }, .rank = 2 };
+    const p6 = try checkPackedEmbed(.{ .bytes = &w6, .dtype = .u32, .shape = .{ 2, 384, 0, 0, 0, 0 }, .rank = 2 }, es6, es6, 2, 2048);
+    try std.testing.expectEqual(@as(u8, 6), p6.bits);
+    try std.testing.expectEqual(@as(u16, 64), p6.group_size);
+
+    // a real mismatch still refuses: 8-bit codes cut to 4 words a row, and biases
+    // whose grouping or dtype disagrees with the scales'.
+    const err = error.InvalidCheckpoint;
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = w8[0..64], .dtype = .u32, .shape = .{ 2, 16, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64));
+    var b2: [2 * 2 * 2]u8 = undefined;
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &w8, .dtype = .u32, .shape = .{ 2, 16, 0, 0, 0, 0 }, .rank = 2 }, es, .{ .bytes = &b2, .dtype = .bf16, .shape = .{ 2, 2, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &w8, .dtype = .u32, .shape = .{ 2, 16, 0, 0, 0, 0 }, .rank = 2 }, es, .{ .bytes = &s_bytes, .dtype = .f16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
 }
 
 test "checkPackedEmbed refuses mismatched config or tensor" {
@@ -263,29 +284,26 @@ test "checkPackedEmbed refuses mismatched config or tensor" {
     const err = error.InvalidCheckpoint;
 
     // dtype: a float tensor of equal byte length is not packed codes.
-    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &w_bytes, .dtype = .bf16, .shape = .{ 2, 16, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64, 4, 64));
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &w_bytes, .dtype = .bf16, .shape = .{ 2, 16, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64));
     // declared shape: wrong vocab dim, wrong rank.
-    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &w_bytes, .dtype = .u32, .shape = .{ 4, 4, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64, 4, 64));
-    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &w_bytes, .dtype = .u32, .shape = .{ 256, 0, 0, 0, 0, 0 }, .rank = 1 }, es, es, 2, 64, 4, 64));
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &w_bytes, .dtype = .u32, .shape = .{ 4, 4, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64));
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &w_bytes, .dtype = .u32, .shape = .{ 256, 0, 0, 0, 0, 0 }, .rank = 1 }, es, es, 2, 64));
     // span: truncated or padded payload vs the declared [vocab, words] shape.
-    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = w_bytes[0..60], .dtype = .u32, .shape = .{ 2, 8, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64, 4, 64));
-    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = w_bytes[0..64], .dtype = .u32, .shape = .{ 2, 9, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64, 4, 64));
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = w_bytes[0..60], .dtype = .u32, .shape = .{ 2, 8, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64));
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = w_bytes[0..64], .dtype = .u32, .shape = .{ 2, 9, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64));
     // a declared width that does not tile the row (72 bytes cover [2,9]).
-    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = wide[0..72], .dtype = .u32, .shape = .{ 2, 9, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64, null, null));
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = wide[0..72], .dtype = .u32, .shape = .{ 2, 9, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64));
     // a declared width implying bits outside 1..31 ([2,64] gives 32).
-    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &wide, .dtype = .u32, .shape = .{ 2, 64, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64, null, null));
-    // declared quantization: derived width/group must equal the config's.
-    try std.testing.expectError(err, checkPackedEmbed(ew, es, es, 2, 64, 8, 64));
-    try std.testing.expectError(err, checkPackedEmbed(ew, es, es, 2, 64, 4, 32));
+    try std.testing.expectError(err, checkPackedEmbed(.{ .bytes = &wide, .dtype = .u32, .shape = .{ 2, 64, 0, 0, 0, 0 }, .rank = 2 }, es, es, 2, 64));
     // scales geometry: zero/over-wide/non-dividing group count.
-    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 0, 0, 0, 0, 0 }, .rank = 2 }, es, 2, 64, 4, 64));
-    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 128, 0, 0, 0, 0 }, .rank = 2 }, es, 2, 64, 4, 64));
-    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 3, 0, 0, 0, 0 }, .rank = 2 }, es, 2, 64, 4, 64));
+    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 0, 0, 0, 0, 0 }, .rank = 2 }, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 0, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
+    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 128, 0, 0, 0, 0 }, .rank = 2 }, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 128, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
+    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 3, 0, 0, 0, 0 }, .rank = 2 }, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 2, 3, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
     // scales/biases under-cover [vocab, groups], or wrong dtype/span.
-    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 }, es, 2, 64, 4, 64));
-    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .u32, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 }, es, 2, 64, 4, 64));
-    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = s_bytes[0..2], .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 }, es, 2, 64, 4, 64));
-    try std.testing.expectError(err, checkPackedEmbed(ew, es, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 }, 2, 64, 4, 64));
+    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 }, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
+    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = &s_bytes, .dtype = .u32, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 }, .{ .bytes = &s_bytes, .dtype = .u32, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
+    try std.testing.expectError(err, checkPackedEmbed(ew, .{ .bytes = s_bytes[0..2], .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 }, .{ .bytes = s_bytes[0..2], .dtype = .bf16, .shape = .{ 2, 1, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
+    try std.testing.expectError(err, checkPackedEmbed(ew, es, .{ .bytes = &s_bytes, .dtype = .bf16, .shape = .{ 1, 1, 0, 0, 0, 0 }, .rank = 2 }, 2, 64));
 }
 
 test "model.safetensors.index.json malformed shapes refuse instead of panicking" {
