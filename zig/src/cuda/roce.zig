@@ -47,9 +47,13 @@ pub fn wanted(world: usize) bool {
 }
 
 /// Every rank's `mine` in rank order: the values cross the group's communicator (an NCCL all-gather).
-fn exchange(comptime T: type, group: *const tp_group.Group, d: *const Driver, s: Stream, mine: T, all: *[max_world]T) ![]T {
+fn exchange(comptime T: type, group: anytype, d: *const Driver, s: Stream, mine: T, all: *[max_world]T) ![]T {
     const out = all[0..group.world];
-    try group.gather(T, d, s, mine, out);
+    if (@hasDecl(@TypeOf(group.*), "gatherHost")) {
+        try group.gatherHost(T, d, s, mine, out);
+    } else {
+        try group.gather(T, d, s, mine, out);
+    }
     return out;
 }
 
@@ -96,6 +100,7 @@ pub const Gather = struct {
     module: Module,
     f: Function,
     post_fn: ?Function = null,
+    sum_f32_fn: ?Function = null,
     max_bytes: usize,
     peer_addr: [max_peers]u64 = @splat(0), // by peerIndex
     peer_rkey: [max_peers][verbs.max_hcas]u32 = @splat(@splat(0)), // by peerIndex, then stripe
@@ -109,6 +114,11 @@ pub const Gather = struct {
 
     /// Every rank's exchange, or null on every rank (a rank with no RDMA path to a peer fails the probe).
     pub fn init(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, group: *const tp_group.Group, s: Stream, want: bool, max_bytes: usize) !?*Gather {
+        return initOver(gpa, io, d, group, s, want, max_bytes);
+    }
+
+    /// Opens RoCE over any communicator exposing `rank`, `world`, and `gatherHost` or `gather`.
+    pub fn initOver(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, group: anytype, s: Stream, want: bool, max_bytes: usize) !?*Gather {
         if (group.world < 2) return error.PeerRefused;
         if (group.world > max_world) {
             std.log.err("RoCE all-gather: {d} ranks; this path carries at most {d}", .{ group.world, max_world });
@@ -216,6 +226,7 @@ pub const Gather = struct {
         errdefer g.module.unload();
         g.f = try g.module.function("roce_gather");
         g.post_fn = g.module.function("roce_gather_post") catch null;
+        g.sum_f32_fn = g.module.function("roce_sum_f32") catch null;
         errdefer g.closeHcas();
         for (0..g.n_hca) |h| try g.openHca(io, gpa, h, names[h][0..lens[h]]);
     }
@@ -489,6 +500,13 @@ pub const Gather = struct {
         try p.validate();
         if (!g.fits(p.bytes())) return false;
         try @import("roce_launch.zig").gather(g, stream, send, recv, p.bytes(), p);
+        return true;
+    }
+
+    /// In-place rank-order FP32 all-reduce over RoCE; returns false to fall back to NCCL.
+    pub fn sumF32(g: *Gather, stream: abi.Stream, values: abi.DevicePtr, bytes: usize) !bool {
+        if (g.sum_f32_fn == null or !g.fits(bytes) or values % 16 != 0) return false;
+        try @import("roce_launch.zig").sumF32(g, stream, values, bytes);
         return true;
     }
 

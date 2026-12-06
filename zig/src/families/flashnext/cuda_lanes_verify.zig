@@ -32,7 +32,7 @@ pub fn windows(self: anytype, wins: []const be.Window, out: []be.Verified, draft
         } else if (self.ranks) |r| {
             try r.verifyMany(@TypeOf(self.tri()), self.tri(), seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
         } else try self.ops().verifyMany(seqs[0..n], ds[0..n], idss[0..n], self.logits.ptr);
-        if (n > 1 and cap > 1 and self.ranks == null) {
+        if (n > 1 and cap > 1) {
             var sms: [round_streams]?mtp.Sampling = undefined;
             var masks: [round_streams][]const u32 = undefined;
             var outputs: [round_streams][]u32 = undefined;
