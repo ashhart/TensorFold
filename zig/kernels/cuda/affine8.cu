@@ -165,8 +165,8 @@ __device__ __forceinline__ void items(const __nv_bfloat16* __restrict__ x, const
                 ldmatrix4(a, p + r * T::ROW + swz<T::CHUNKS>(r, ch) * 16);
 #pragma unroll
                 for (int j = 0; j < NT; ++j) {
-                    const uint32_t b0 = fma2(byte_pair(lw[j * KW + kt], 0), sv[j], bv[j]);
-                    const uint32_t b1 = fma2(byte_pair(lw[j * KW + kt], 16), sv[j], bv[j]);
+                    const uint32_t b0 = deq2_fp32(byte_pair(lw[j * KW + kt], 0), sv[j], bv[j]);
+                    const uint32_t b1 = deq2_fp32(byte_pair(lw[j * KW + kt], 16), sv[j], bv[j]);
                     mma(acc[j], a, b0, b1);
                 }
             }
