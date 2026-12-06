@@ -11,6 +11,7 @@ const paged_k = @import("contract_paged_attn.zig");
 const dots_k = @import("contract_dots_rope.zig");
 const mhc_sums_k = @import("contract_mhc_sums.zig");
 const mhc_k = @import("contract_mhc.zig");
+const loop_k = @import("contract_loop.zig");
 const vision_k = @import("contract_dots_vision.zig");
 const lfm3_k = @import("contract_lfm3.zig");
 const glm_shared_k = @import("contract_glm_shared.zig");
@@ -31,6 +32,7 @@ pub const Set = struct {
     paged: paged_k.Set = .{}, // paged attention: Liquid's head 64 decode and prompt rows, LFM3's head 128 prompt rows
     dots: dots_k.Set = .{}, // dots.mocr's q|k|v bias and Torch-order RoPE
     mhc: mhc_k.Set = .{},
+    loop: loop_k.Set = .{},
     mhc_sums: mhc_sums_k.Set = .{},
     vision: vision_k.Set = .{}, // dots.mocr's vision rotary and patch bias
     glm_shared: glm_shared_k.Set = .{},
@@ -64,6 +66,7 @@ pub const Set = struct {
         try self.vision.add(gpu, s, ctl_mod, kernels);
         try self.lfm3.add(gpu, s, ctl_mod, kernels);
         try self.mhc.add(gpu, s, ctl_mod, kernels);
+        try self.loop.add(gpu, s, kernels);
         try self.mhc_sums.add(gpu, s, kernels);
         try self.glm_shared.add(gpu, s, ctl_mod, kernels);
         try self.glm_post.add(gpu, s, ctl_mod, kernels);
@@ -73,6 +76,7 @@ pub const Set = struct {
         self.glm_shared.deinit();
         self.glm_post.deinit();
         self.mhc_sums.deinit();
+        self.loop.deinit();
         self.mhc.deinit();
         self.lfm3.deinit();
         self.vision.deinit();

@@ -14,6 +14,17 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         .target = host,
     }) }));
     step.dependOn(&mhc_sig.step);
+    const loop_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cuda/loop_ref.zig"),
+        .target = host,
+        .optimize = .debug,
+    }) }));
+    step.dependOn(&loop_ref.step);
+    const loop_sig = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cuda/loop_sig.zig"),
+        .target = host,
+    }) }));
+    step.dependOn(&loop_sig.step);
     const mhc_sums = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_mhc_sums.zig"),
         .target = host,
