@@ -18,13 +18,24 @@ pub fn Owner(comptime Metal: type) type {
         work: mtl.Queue,
         scratch: mtl.Buffer, // inside the set: the keepalive's tick copies 16 bytes within it
 
+        /// Optional host hook run after limit admission and before requestResidency() wires allocations.
+        pub const PreTouch = struct {
+            ctx: *anyopaque,
+            run: *const fn (ctx: *anyopaque) void,
+        };
+
         /// Hold the buffers on the queue, or log a refusal when they exceed the 70% limit.
         pub fn hold(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, work: mtl.Queue, buffers: []const mtl.Buffer, name: []const u8) !?Self {
-            return holdUnder(gpa, io, device, work, buffers, name, null);
+            return holdUnderWithPreTouch(gpa, io, device, work, buffers, name, null, null);
         }
 
         /// As hold, under a family's validated load limit when supplied, keeping the margin inside it.
         pub fn holdUnder(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, work: mtl.Queue, buffers: []const mtl.Buffer, name: []const u8, limit: ?u64) !?Self {
+            return holdUnderWithPreTouch(gpa, io, device, work, buffers, name, limit, null);
+        }
+
+        /// As holdUnder, invoking an optional host first-touch hook before requestResidency() wires the set.
+        pub fn holdUnderWithPreTouch(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, work: mtl.Queue, buffers: []const mtl.Buffer, name: []const u8, limit: ?u64, pre_touch: ?PreTouch) !?Self {
             const set = try device.residencySet(buffers.len + 1);
             errdefer set.deinit();
             const scratch = try device.buffer(64, mtl.ResourceOptions.shared);
@@ -35,6 +46,7 @@ pub fn Owner(comptime Metal: type) type {
                 return null;
             };
             errdefer held.deinit();
+            if (pre_touch) |hook| hook.run(hook.ctx);
             set.requestResidency();
             work.addResidencySet(set);
             if (limit) |n| {
@@ -114,6 +126,15 @@ pub fn Owner(comptime Metal: type) type {
         /// Flush waiting joins and commit a small blit through the set; the Resident must stay put.
         pub fn target(r: *Self) mtl.keepalive.Target {
             return .{ .queue = r.work, .sets = @as(*const [1]mtl.ResidencySet, &r.held.set), .scratch = r.scratch, .flush = .{ .ctx = r, .run = flushFn }, .hold = .{ .ctx = r, .lock = lockFn, .unlock = unlockFn } };
+        }
+
+        /// Detach the residency set from a faulted queue and attach it to a replacement queue.
+        pub fn rebindQueue(r: *Self, new_queue: mtl.Queue) void {
+            r.mutex.lockUncancelable(r.io);
+            defer r.mutex.unlock(r.io);
+            r.work.removeResidencySet(r.held.set);
+            r.work = new_queue;
+            r.work.addResidencySet(r.held.set);
         }
 
         pub fn deinit(r: *Self) void {
