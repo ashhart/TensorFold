@@ -64,6 +64,7 @@ pub const Metal = struct {
     caches: std.AutoHashMapUnmanaged(*lanes.Stream, *st.Cache) = .empty,
     steps: @import("prefill_steps.zig").Steps = .{}, // prompt passes a chunk a call (prefill_step), by stream
     passes: std.AutoHashMapUnmanaged(*lanes.Stream, prompt_pages.Pass) = .empty, // TF_KV_SHARE: open passes
+    wipe_kept: bool = false, // --confidential-keep-seconds: every dropped kept state is zeroed first (#6460)
     tokens: mtl.Buffer, // u32 [ring]: drawn tokens and host-fed ones
     prompt: mtl.Buffer, // u32 [capacity]
     fence: Fence,
