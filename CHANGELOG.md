@@ -118,6 +118,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU Qwen4 FP8: reject activation, normalization, recurrent-state and RoPE settings that differ from the fixed W8A16 kernels before loading weights (#6317).
 - XPU DFlash2: let shared lane depth selection compare drafts with each stream's measured plain decode cost (#6387).
 - XPU: add a split-grid drafter attention candidate with serial score replay and a guarded byte comparison against the unchanged served kernel; device qualification remains pending (#6758, refs #4005).
+- MOSS-Image on CUDA: `tf-moss-image-generate` makes a picture from options alone, with the native prompt encoder and image decoder, and the same options, defaults and refusals as on Metal. `zig build compile-moss-generate-cuda` type-checks it without a GPU; it has not run on a GPU yet (part of #1531).
 - Dense CUDA: the 128x128 BF16 prompt tile, already exact, now loads for eligible projections (`TF_DENSE_PROMPT_BF16`, default on; `=0` restores the old dispatch), as Flash Next does (fixes #3754). Thanks to @joshuaswarren.
 
 - Web and desktop app: Web's model downloads accept only catalog checkpoints and their drafters, check repository IDs before touching the cache, and fetch the exact commit they sized; the desktop app accepts only signed JSON update manifests, and manual update checks need the operator role (#5937).
