@@ -794,6 +794,55 @@ class with exact ties between two bf16 values. Eleven controls go red at `shapes
 `tanhf` for `ztanh`, the cap applied before the bf16 round, x * (1 / cap) for the division and W32 lanes for
 HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation. Inkling 2's short convolutions, their rewind and its router picks have [their own page](kernel-contract-hip-inkling2.md).
 
+HIP names four baselines for Inkling 2's norms and attention residuals; the first two are the loop kernels' W32 sums,
+the same definitions under the same names. In a W32 sum, element e goes to lane (e / 8) % 32 of one wave, each lane's
+chain runs ascending from +0 through `fmaf`, and the 32 partials then join by an xor butterfly at offsets 1, 2, 4, 8 and
+16 (depth n / 32 + 5). HIP-RMS-W32 is rho: the W32 sum of `fmaf(x, x)`, mean = s / hidden, inv = 1 / sqrt(mean + eps)
+with eps the config's rms_norm_eps, a correctly rounded square root and division (not rsqrt), then x * inv.
+HIP-RETRIEVE-W32 is a residual's logits: the W32 sum of q * (x * inv), times binary32(1 / sqrt(hidden)), Mini's 1/48 and
+the tiny checkpoint's 1/16. `inkling2/w32.hpp` holds their lane step, butterfly and inverse, and
+`contract_inkling2_w32.zig` their host model, whose order cells are the loop contract's: the dot cell (+1, +2^24,
++1 and -2^24 at elements 0, 8, 16 and 24) sums to 1 under W32, 0 in one serial chain and 2 with the butterfly
+reversed, and the rho cell (2^12, then ones) sums its squares to 2^24 + 31 x hidden / 32 under W32 and to 2^24 in one
+serial chain. HIP-NORM-W weights a normed row: bf16(w * (x * inv)), the bf16 weight times x * inv, two f32 multiplies
+in that order and one bf16 round (round to nearest even, every NaN to 0x7fc0). HIP-AR-SHARES mixes a row's sources, the
+completed blocks in order and then the partial, for one query: the max of the logits from -inf in source order, e_j =
+zexp(logit_j - max) with `zexp` from `inkling2/zmath.hpp`, their sum from +0 in ascending source order, w_j = e_j / sum
+correctly rounded, and h = (+0 + w_0 z_0) + w_1 z_1 + ... with z_j = x_j * inv_j, each share an unfused product, added
+in ascending source order and kept in f32.
+
+HIP checks Inkling 2's norms and attention residuals (`inkling2/norms.hip`, `contract_inkling2_norms*.zig`, records in
+`hip_records_inkling2_norms.zig`; `tf-hip-kernel-contract image inkling2_norms`), in their own group. A block takes a
+row. `tf_ink2_embed` reads each row's int32 token id, its bf16 table row and embed_norm's weight, and writes bf16
+[rows][hidden] under HIP-RMS-W32 and HIP-NORM-W. `tf_ink2_ar` takes up to eight completed blocks (bf16 [rows][hidden])
+and the partial (bf16 or f32) against one to three f32 queries and writes each query's residual unrounded, f32
+[nq][rows][hidden], under HIP-RMS-W32, HIP-RETRIEVE-W32 and HIP-AR-SHARES; a wave finds a source's inverse and logits.
+`tf_ink2_mix` writes the same residual normed by its query's weight under HIP-RMS-W32 and HIP-NORM-W, bf16
+[nq][rows][hidden]; with no query it norms the partial alone, which serves layer 0's attention and the gated rows.
+`hip_norms.zig`'s `geometry` reads hidden_size, rms_norm_eps and the residual's sources (the blocks of
+n_layers_per_attn_res_block, then the partial) from the parsed config, and refuses by name a hidden_size that is not a
+multiple of 256 (`UnsupportedNormsHidden`, whose message names the field and its value); the hidden size is a launch
+argument, so every such width runs one build. The launches refuse a width of 0 or not a multiple of 256 by that name,
+more than eight blocks (`UnsupportedNormsSources`) and no query or more than three (`UnsupportedNormsQueries`); no
+rows or more than 2,048, a missing source, norm, id or out, a raw residual without queries, and a query-0 mix with
+blocks or more than one query (`Inkling2NormsShape`); and an id base off 4 bytes or any other base off 16 (`Inkling2NormsAlign`). The host model in
+`contract_inkling2_norms_ref.zig` restates the four baselines with `@mulAdd(f32)` lanes, Zig's f32 `@exp` and f32
+division, and `check` compares every output's bits, NaN as a class. The cells cover Inkling 2 Mini's and
+tiny-inkling2-mini's sliding, global and MLP residuals and mixes, query 0 on a bf16 and an f32 row, and the embedding,
+at 1, 4, 8, 16, 64 and 2,048 rows and one to nine sources; and the embedding, a global residual and a global mix at
+hidden 256 with rms_norm_eps 0.25, which a kernel that drops its eps fails. From two rows on, a residual's last row has
+banks of +-1,024 (x * inv exactly +-1) against the dot cell in its third query; from three rows on, the row before it
+starts with the rho cell. A norm's last row starts with 2^12 and then values in [1/2, 1], and at the checkpoints' eps a
+weight is found where the row's W32 and serial inverses round to different bf16. At 64 rows an invariance cell runs row 37 alone and requires the bytes
+it has inside the call. Gate 4's stress rows are +-1 with three +-256, +-1,024 where the residual is normed, and
+two-term queries, so every fp32 sum is exact in any order and fp16 squares overflow; at eps 0.25, a quarter zeros and
++-1, so mean + eps is exactly 1. Thirty-five controls go red at `shapes`, sixteen at each checkpoint and three at eps
+0.25: the embedding with rho's squares in one serial chain and x * inv rounded to bf16 before the weight; the residual with
+rsqrt, rho's squares or the dots in one serial chain, the butterfly reversed, squares rounded before their add, shares
+fused, the softmax and shares in descending source order and the device's `expf`; the mix with rho's squares in one
+serial chain, the butterfly reversed, the residual rounded to bf16 before its norm, the partial left out, x * inv
+rounded before the weight and query 0's norm skipped; and each kernel with its eps fixed at 1e-6.
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the

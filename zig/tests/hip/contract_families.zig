@@ -10,6 +10,7 @@ pub const entries = [_]Entry{
     .{ .group = .inkling2_dense, .run = @import("contract_inkling2_dense.zig").run },
     .{ .group = .inkling2_logits, .run = @import("contract_inkling2_logits.zig").run },
     .{ .group = .inkling2_conv, .run = @import("contract_inkling2_conv.zig").run },
+    .{ .group = .inkling2_norms, .run = @import("contract_inkling2_norms.zig").run },
     .{ .group = .joint_schema, .run = @import("contract_joint_schema.zig").run },
     .{ .group = .lighton_ocr, .run = @import("contract_lighton.zig").run },
     .{ .group = .qwen_vision, .run = @import("contract_qwen_vision.zig").run },
