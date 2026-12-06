@@ -19,6 +19,10 @@ const Fake = struct {
         rebinds: [32]RebindEvent = undefined,
         rebind_len: usize = 0,
         attached_queue: ?usize = 0,
+        timeout: bool = false,
+        hide_reason: bool = false,
+        poison_reason: bool = false,
+        reason: [9:0]u8 = "gpu-fault".*,
     };
     var st: State = .{};
     fn reset() void {
@@ -61,6 +65,7 @@ const Fake = struct {
         pub fn release(c: CommandBuffer) void {
             std.debug.assert(st.refs[c.index] > 0);
             st.refs[c.index] -= 1;
+            if (st.refs[c.index] == 0 and st.poison_reason) st.reason = "released!".*;
         }
         pub fn compute(_: CommandBuffer, _: enum { serial, concurrent }) ComputeEncoder {
             return .{};
@@ -71,13 +76,14 @@ const Fake = struct {
         pub fn commit(_: CommandBuffer) void {}
         pub fn waitWithin(c: CommandBuffer, _: u64) error{MetalCommandTimeout}!void {
             st.waits += 1;
+            if (st.timeout) return error.MetalCommandTimeout;
             st.done[c.index] = true;
         }
         pub fn status(c: CommandBuffer) enum { committed, completed, @"error" } {
             return if (!st.done[c.index]) .committed else if (st.bad[c.index]) .@"error" else .completed;
         }
         pub fn failure(c: CommandBuffer) ?[*:0]const u8 {
-            return if (st.bad[c.index]) "gpu-fault" else null;
+            return if (st.bad[c.index] and !st.hide_reason) &st.reason else null;
         }
         pub fn gpuSeconds(_: CommandBuffer) f64 {
             return 0.1;
@@ -202,4 +208,89 @@ test "queue epoch: sliding window resets once 60s elapses without tripping quara
     try T.expectEqual(@as(u64, 4), sub4.epoch);
     try s.submitFor(sub4);
     try s.drain();
+}
+
+test "queue epoch: timeout poisons open and future submissions until recovery" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    try s.copy(.{}, 0, .{}, 0, 64);
+    Fake.st.timeout = true;
+    try T.expectError(error.MetalCommandTimeout, s.drain());
+    Fake.st.timeout = false;
+    const begin_result = s.begin();
+    s.discard();
+    try T.expectError(error.MetalDeviceFailed, begin_result);
+    try T.expect(s.epochState() == .faulted);
+    try T.expectEqual(@as(usize, 1), Fake.st.made);
+}
+
+test "queue epoch: fault telemetry owns reason before command buffer release" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    Fake.st.poison_reason = true;
+    try injectFault(&s);
+    const fault = s.lastFault().?;
+    try T.expectEqualStrings("gpu-fault", fault.reasonText());
+    try T.expectEqualStrings("released!", &Fake.st.reason);
+}
+
+test "queue epoch: error status fails even without optional error text" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    Fake.st.hide_reason = true;
+    try injectFault(&s);
+    const fault = s.lastFault().?;
+    try T.expectEqualStrings("Metal command buffer failed", fault.reasonText());
+}
+
+test "queue epoch: successful drain cannot hide a previously polled fault" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    try injectFault(&s);
+    try T.expectError(error.MetalDeviceFailed, s.drain());
+}
+
+test "queue epoch: timeout recovery attempts exhaust the breaker without advancing epoch" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer {
+        Fake.st.timeout = false;
+        s.deinit() catch unreachable;
+    }
+    try s.copy(.{}, 0, .{}, 0, 64);
+    Fake.st.timeout = true;
+    try T.expectError(error.MetalCommandTimeout, s.drain());
+    for (1..4) |i| {
+        try T.expectError(error.MetalCommandTimeout, s.recoverAt(.{ .id = i }, null, i * std.time.ns_per_s));
+        try T.expectEqual(@as(u64, 0), s.currentEpoch());
+    }
+    try T.expectError(error.MetalQueueQuarantined, s.recoverAt(.{ .id = 4 }, null, 4 * std.time.ns_per_s));
+    try T.expectEqual(@as(usize, 1), s.pending.items.len);
+    try T.expectEqual(@as(usize, 0), Fake.st.rebind_len);
+}
+
+test "queue epoch: faulted current epoch cannot authorize output reads" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer s.deinit() catch unreachable;
+    const epoch = s.currentEpoch();
+    try injectFault(&s);
+    try T.expectError(error.MetalDeviceFailed, s.checkEpoch(epoch));
+}
+
+test "queue epoch: healthy recovery refuses without discarding active work" {
+    Fake.reset();
+    var s = Session.init(a, .{});
+    defer {
+        s.discard();
+        s.deinit() catch unreachable;
+    }
+    try s.begin();
+    try T.expectError(error.MetalQueueNotFaulted, s.recoverAt(.{ .id = 1 }, null, 1));
+    try T.expect(s.active != null);
+    try T.expectEqual(@as(u64, 0), s.currentEpoch());
 }
