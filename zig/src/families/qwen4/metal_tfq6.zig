@@ -4,6 +4,7 @@ const cfg = @import("config.zig");
 const moe = @import("moe_quant.zig");
 const binding = @import("metal_tfq6_layout.zig");
 const route_contract = @import("metal_experts.zig");
+const dispatch = @import("moe_route_dispatch.zig");
 
 const sources = "../../../kernels/metal/tfq6/";
 const source = @embedFile(sources ++ "tfq6.metal") ++
@@ -124,7 +125,7 @@ pub fn Experts(comptime M: type) type {
 
         /// Pipelines `names[first..][0..out.len]` from `lib`; on an error none of them is left alive.
         fn build(device: M.Device, lib: M.Library, first: usize, out: []M.Pipeline, optional: bool) !void {
-            const threads = [names.len]usize{ 256, 64, 256, 256, 1, 128 };
+            const threads = [names.len]usize{ 256, 64, 256, 256, dispatch.routeThreads().width, dispatch.mixThreads().width };
             var made: usize = 0;
             errdefer for (out[0..made]) |pipe| pipe.deinit();
             for (out, first..) |*pipe, i| {
@@ -235,7 +236,9 @@ pub fn Experts(comptime M: type) type {
             enc.setPipeline(self.pipes[4]);
             inline for (.{ logits, picks, w }, 0..) |t, i| bind(enc, t, i);
             enc.setBytes(std.mem.asBytes(&route), 3);
-            enc.dispatchThreads(.{ .width = rows }, .{ .width = 1 });
+            const route_grid = dispatch.routeGrid(rows);
+            const route_threads = dispatch.routeThreads();
+            enc.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
             enc.barrier();
 
             enc.setPipeline(self.pipes[0]);
@@ -251,7 +254,9 @@ pub fn Experts(comptime M: type) type {
             enc.setPipeline(self.pipes[5]);
             inline for (.{ expert_out, w, shared_out, shared_gate, y }, 0..) |t, i| bind(enc, t, i);
             enc.setBytes(std.mem.asBytes(&mix), 5);
-            enc.dispatchThreads(.{ .width = hidden, .height = rows }, .{ .width = 128 });
+            const mix_grid = dispatch.mixGrid(hidden, rows);
+            const mix_threads = dispatch.mixThreads();
+            enc.dispatchThreads(.{ .width = mix_grid.width, .height = mix_grid.height, .depth = mix_grid.depth }, .{ .width = mix_threads.width, .height = mix_threads.height, .depth = mix_threads.depth });
             enc.barrier();
         }
     };

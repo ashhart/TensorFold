@@ -1,6 +1,8 @@
 const std = @import("std");
 const moe_quant = @import("moe_quant.zig");
 const arena = @import("arena.zig");
+/// Single source of truth for the route/mix Metal dispatch geometry, re-exported for contract tests.
+pub const dispatch = @import("moe_route_dispatch.zig");
 
 // These scalar fields mirror the constant buffers in moe_route.metal.
 pub const Route = extern struct { width: u32, top: u32, rows: u32, logits: u32, picks: u32, weights: u32 };
@@ -33,8 +35,8 @@ pub fn Experts(comptime M: type, comptime T: type, comptime Store: type) type {
             errdefer route.deinit();
             const mix = try M.Pipeline.init(device, lib, "q4_mix", false);
             errdefer mix.deinit();
-            // forward dispatches route one thread a group and mix 128
-            if (route.maxThreads() < 1 or mix.maxThreads() < 128) return error.Qwen4RouteThreadLimit;
+            // forward dispatches route one 32-lane group a row and mix 128
+            if (route.maxThreads() < dispatch.routeThreads().width or mix.maxThreads() < dispatch.mixThreads().width) return error.Qwen4RouteThreadLimit;
             var out: Self = .{ .a = a, .tables = tables, .moe = moe, .route = route, .mix = mix };
             errdefer out.dropLayers();
             try out.layers.ensureTotalCapacity(a, g.c.layers);
@@ -89,14 +91,18 @@ pub fn Experts(comptime M: type, comptime T: type, comptime Store: type) type {
             enc.setPipeline(s.route);
             inline for (.{ logits, picks, weights }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
             enc.setBytes(std.mem.asBytes(&route), 3);
-            enc.dispatchThreads(.{ .width = x.rows }, .{ .width = 1 });
+            const route_grid = dispatch.routeGrid(rows);
+            const route_threads = dispatch.routeThreads();
+            enc.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
             enc.barrier();
             try T.encodeMoe(&s.moe, enc, s.layers.items[layer].layer, ref(x), @intCast(x.width), ref(picks), route.top, ref(acts), ref(expert_out), route.top, route.rows, route.top, .swiglu_plain, 0, 0, false, false, false);
             enc.barrier();
             enc.setPipeline(s.mix);
             inline for (.{ expert_out, weights, shared, shared_gate, y }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
             enc.setBytes(std.mem.asBytes(&mix), 5);
-            enc.dispatchThreads(.{ .width = x.width, .height = x.rows }, .{ .width = 128 });
+            const mix_grid = dispatch.mixGrid(x.width, rows);
+            const mix_threads = dispatch.mixThreads();
+            enc.dispatchThreads(.{ .width = mix_grid.width, .height = mix_grid.height, .depth = mix_grid.depth }, .{ .width = mix_threads.width, .height = mix_threads.height, .depth = mix_threads.depth });
             enc.barrier();
         }
     };
