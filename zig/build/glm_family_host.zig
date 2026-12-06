@@ -175,6 +175,14 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const shared_bytes_run = b.addRunArtifact(b.addTest(.{ .root_module = shared_bytes, .filters = &.{"GLM shared starts:"} }));
     b.step("test-glm-shared-starts-bytes-host", "Actual off-grid GLM snapshot bytes, page identity and deferred lifetime").dependOn(&shared_bytes_run.step);
     step.dependOn(&shared_bytes_run.step);
+    const shared_check = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/glm_shared_starts_tests.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "glm_cuda", .module = glm }, .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
+    const shared_plan = b.addRunArtifact(b.addTest(.{ .root_module = shared_check, .filters = &.{"GLM shared starts plan:"} }));
+    b.step("test-glm-shared-starts-plan-host", "One-GB10 subset settings refuse full loads and incomplete state coverage").dependOn(&shared_plan.step);
+    step.dependOn(&shared_plan.step);
+    const memory_model = b.addExecutable(.{ .name = "glm-shared-starts-memory", .root_module = b.createModule(.{ .root_source_file = b.path("zig/glm_shared_starts_memory_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "check", .module = shared_check }, .{ .name = "glm_cuda", .module = glm }, .{ .name = "cuda", .module = cuda } } }) });
+    const memory_run = b.addRunArtifact(memory_model);
+    b.step("check-glm-shared-starts-memory-host", "Actual constructor geometry and NVFP4 packing with an address-only driver").dependOn(&memory_run.step);
+    step.dependOn(&memory_run.step);
     b.step("test-glm-snapshots-host", "Prompt-sized GLM state copies, page budgets and rank ordering without devices").dependOn(&snapshots_run.step);
     step.dependOn(&snapshots_run.step);
     b.step("test-glm-warm-host", "GLM warm policy, drafter spans and cold-cut invariants without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM warm turns:"} })).step);
@@ -226,9 +234,6 @@ pub fn compile(b: *std.Build, target: std.Build.ResolvedTarget, cuda: *std.Build
     const shared_object = b.addObject(.{ .name = "glm-shared-starts-compile", .root_module = b.createModule(.{ .root_source_file = b.path("zig/glm_shared_starts_compile.zig"), .target = target, .optimize = .debug, .imports = &.{.{ .name = "check", .module = shared_check }} }) });
     _ = shared_object.getEmittedBin();
     b.step("compile-glm-shared-starts-host", "Analyze the actual shared request-start device check without a GPU").dependOn(&shared_object.step);
-    b.step("test-glm-shared-starts-plan-host", "One-GB10 subset settings refuse full loads and incomplete state coverage").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = shared_check, .filters = &.{"GLM shared starts plan:"} })).step);
-    const memory_model = b.addExecutable(.{ .name = "glm-shared-starts-memory", .root_module = b.createModule(.{ .root_source_file = b.path("zig/glm_shared_starts_memory_host.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "check", .module = shared_check }, .{ .name = "glm_cuda", .module = shared_check.import_table.get("glm_cuda").? }, .{ .name = "cuda", .module = cuda } } }) });
-    b.step("check-glm-shared-starts-memory-host", "Actual constructor geometry and NVFP4 packing with an address-only driver").dependOn(&b.addRunArtifact(memory_model).step);
     const fp8_gate = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/glm_ref_fp8.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "glm_cuda", .module = makeGlm(b, target, .debug, cuda, mods.core, mods.lanes, mods.heat, mods.api) }, .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
     const fp8_object = b.addObject(.{ .name = "glm-fp8-gate-compile", .root_module = b.createModule(.{ .root_source_file = b.path("zig/glm_fp8_gate_compile.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "gate", .module = fp8_gate }} }) });
     _ = fp8_object.getEmittedBin();
