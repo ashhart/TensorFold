@@ -77,7 +77,14 @@ test "encoder: RGB24 frames round-trip through the decoder with BT.709 metadata"
     try std.testing.expectEqual(@as(u16, 1), matrix);
     try std.testing.expectEqual(@as(u8, 0), bytes[nclx + 10] & 0x80);
 
-    var video = try tfvideo.Video.open(bytes);
+    var video = tfvideo.Video.open(bytes) catch |err| switch (err) {
+        error.NoDecoder => {
+            // e.g. SVT-AV1 encoded but this build has no libdav1d: the bytes are fine, this host cannot decode.
+            std.debug.print("skipping decode: this libtfvideo has no decoder for the encoded stream\n", .{});
+            return error.SkipZigTest;
+        },
+        else => return err,
+    };
     defer video.close();
     try std.testing.expectEqual(@as(i64, frames), video.info.frames);
     try std.testing.expectEqual(@as(c_int, 64), video.info.width);

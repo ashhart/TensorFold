@@ -86,17 +86,17 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *std.B
         "libswscale.a",
         "libavutil.a",
     }) |a| mod.addObjectFile(root.path(b, b.pathJoin(&.{ "lib", a })));
-    linkEncoderLibs(b, mod, step, prefix);
+    if (!linkEncoderLibs(b, mod, step, prefix)) return;
     mod.linkSystemLibrary("m", .{});
     const lib = b.addLibrary(.{ .name = "tfvideo", .linkage = .dynamic, .root_module = mod });
     exportOnlyTfVideo(b, lib);
     step.dependOn(&b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "native/lib" } } }).step);
 }
 
-/// The external encoders a static FFmpeg archive leaves to the final link: PREFIX/lib/tfvideo-encoders.txt names them.
-fn linkEncoderLibs(b: *std.Build, mod: *std.Build.Module, step: *std.Build.Step, prefix: []const u8) void {
+/// The external codecs a static FFmpeg archive leaves to the final link, named one a line in the prefix manifest.
+fn linkEncoderLibs(b: *std.Build, mod: *std.Build.Module, step: *std.Build.Step, prefix: []const u8) bool {
     const list = b.pathJoin(&.{ prefix, "lib", "tfvideo-encoders.txt" });
-    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, list, b.allocator, .limited(4096)) catch return;
+    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, list, b.allocator, .limited(4096)) catch return true;
     var names = std.mem.tokenizeAny(u8, text, " \t\r\n");
     while (names.next()) |name| {
         const flags = switch (b.runFallible(&.{ "pkg-config", "--libs", "--static", name }, .{ .stderr_behavior = .ignore })) {
@@ -106,7 +106,7 @@ fn linkEncoderLibs(b: *std.Build, mod: *std.Build.Module, step: *std.Build.Step,
                     "zig build video: FFmpeg at {s} carries {s} but pkg-config cannot find it; install its dev package or rebuild FFmpeg without it",
                     .{ prefix, name },
                 )).step);
-                return;
+                return false;
             },
         };
         var words = std.mem.tokenizeAny(u8, flags, " \t\r\n");
@@ -118,6 +118,7 @@ fn linkEncoderLibs(b: *std.Build, mod: *std.Build.Module, step: *std.Build.Step,
             }
         }
     }
+    return true;
 }
 
 fn layoutProbe(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
