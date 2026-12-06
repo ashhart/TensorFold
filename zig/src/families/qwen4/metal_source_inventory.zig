@@ -32,6 +32,10 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try addStd(a, &list, "tfq6-blocks-metal31", tfq6.block_source, "metal3.1");
     try add(a, &list, "moe-route", @import("limits_sources.zig").moe_source);
     try add(a, &list, "moe-route-group", tfq6.group_source);
+    const blocks = @import("metal_tfq6_block_controls.zig");
+    for (std.enums.values(blocks.Control)) |control| try addStd(a, &list, try std.fmt.allocPrint(a, "tfq6-blocks-{t}-metal31", .{control}), try blocks.text(a, control), "metal3.1");
+    const limits = @import("limits_sources.zig");
+    for (std.enums.values(@import("moe_contract.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "moe-route-group-{t}", .{control}), try limits.moeGroup(a, @backingInt(control)));
     for (0..2) |geometry| {
         var problem: cfg.Problem = .{};
         var c = try cfg.parse(a, @embedFile("fixtures/native-dense.json"), &problem);
@@ -65,4 +69,28 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         }
     }
     return list.toOwnedSlice(a);
+}
+
+test "Qwen4 Metal inventory: every block and grouped-router control keeps its compiler standard" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const entries = try generate(a);
+    const blocks = @import("metal_tfq6_block_controls.zig");
+    for (std.enums.values(blocks.Control)) |control| {
+        const text = try blocks.text(a, control);
+        var found = false;
+        for (entries) |entry| {
+            if (std.mem.eql(u8, entry.text, text) and std.mem.eql(u8, entry.std orelse "", "metal3.1")) found = true;
+        }
+        try std.testing.expect(found);
+    }
+    for (std.enums.values(@import("moe_contract.zig").Control)) |control| {
+        const text = try @import("limits_sources.zig").moeGroup(a, @backingInt(control));
+        var found = false;
+        for (entries) |entry| {
+            if (std.mem.eql(u8, entry.text, text) and entry.std == null) found = true;
+        }
+        try std.testing.expect(found);
+    }
 }
