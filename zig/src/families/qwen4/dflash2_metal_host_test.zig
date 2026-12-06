@@ -28,48 +28,65 @@ fn random(words: []u16, seed: u64, scale: f32) void {
     var rng: std.Random.DefaultPrng = .init(seed);
     for (words) |*w| w.* = hk.bf((rng.random().float(f32) - 0.5) * scale);
 }
-test "Qwen4 DFlash2 Metal RMS: serial FP32 squares, unrounded normalized product, exact at 2048 and 128" {
+test "Qwen4 DFlash2 Metal RMS: serial FP32 squares at full width and both query/key head counts" {
     var r: Rig = .{};
     defer r.deinit();
     var k: K = .{ .a = a, .b = &r.b };
-    var words: [8 * 2048]u16 = undefined;
-    random(&words, 17, 8);
-    const x = try r.tensor(&words, 8, 2048);
-    var want: [words.len]u16 = undefined;
-    var got: [words.len]u16 = undefined;
-    const y = try r.tensor(&want, 8, 2048);
-    for ([_][2]u32{ .{ 1, 2048 }, .{ 16, 128 } }) |shape| {
-        const gain = try a.alloc(f32, shape[1]);
-        defer a.free(gain);
-        for (gain, 0..) |*g, i| g.* = hk.round(1 + @as(f32, @floatFromInt(i % 17)) / 64);
-        const w = try r.b.upload(std.mem.sliceAsBytes(gain));
-        defer r.b.release(w);
-        try k.rms(x, .{ .buffer = w, .offset = 0, .rows = 1, .width = gain.len, .kind = .f32 }, shape[0], shape[1], 1e-6, y);
-        try r.b.read(y.buffer, 0, std.mem.sliceAsBytes(&want));
-        tf_q4d2_metal_rms(&words, gain.ptr, 8, shape[0], shape[1], 1e-6, &got);
-        try t.expectEqualSlices(u16, &want, &got);
+    for ([_]u32{ 8, 128 }) |rows| {
+        const words = try a.alloc(u16, rows * 2048);
+        defer a.free(words);
+        random(words, 17, 8);
+        const want = try a.alloc(u16, words.len);
+        defer a.free(want);
+        const got = try a.alloc(u16, words.len);
+        defer a.free(got);
+        for ([_][2]u32{ .{ 1, 2048 }, .{ 16, 128 }, .{ 2, 128 } }) |shape| {
+            const width = shape[0] * shape[1];
+            const count = rows * width;
+            const x = try r.tensor(words[0..count], rows, width);
+            const y = try r.tensor(want[0..count], rows, width);
+            const gain = try a.alloc(f32, shape[1]);
+            defer a.free(gain);
+            for (gain, 0..) |*g, i| g.* = hk.round(1 + @as(f32, @floatFromInt(i % 17)) / 64);
+            const w = try r.b.upload(std.mem.sliceAsBytes(gain));
+            defer r.b.release(w);
+            try k.rms(x, .{ .buffer = w, .offset = 0, .rows = 1, .width = gain.len, .kind = .f32 }, shape[0], shape[1], 1e-6, y);
+            try r.b.read(y.buffer, 0, std.mem.sliceAsBytes(want[0..count]));
+            tf_q4d2_metal_rms(words.ptr, gain.ptr, rows, shape[0], shape[1], 1e-6, got.ptr);
+            try t.expectEqualSlices(u16, want[0..count], got[0..count]);
+        }
     }
 }
-test "Qwen4 DFlash2 Metal RoPE: host inverse table, separate products and both rotate-half outputs are exact" {
+test "Qwen4 DFlash2 Metal RoPE: both query/key head counts and absorb rows match the host bits" {
     var r: Rig = .{};
     defer r.deinit();
     var k: K = .{ .a = a, .b = &r.b };
-    var words: [8 * 2048]u16 = undefined;
-    random(&words, 18, 4);
-    const pos = [_]u64{ 0, 1, 7, 2047, 2048, 70000, 1048575, 1048576 };
-    var pi: [8]i32 = undefined;
-    for (&pi, pos) |*p, v| p.* = @intCast(v);
+    var pos: [128]u64 = undefined;
+    var pi: [128]i32 = undefined;
+    const positions = [_]u64{ 0, 1, 7, 2047, 2048, 70000, 1048575, 1048576 };
+    for (&pos, &pi, 0..) |*p0, *p1, i| {
+        p0.* = positions[i % positions.len];
+        p1.* = @intCast(p0.*);
+    }
     var inv: [64]f32 = undefined;
     for (&inv, 0..) |*v, i| v.* = hk.inverse(1e7, 128, i);
-    const x = try r.tensor(&words, 8, 2048);
-    var want: [words.len]u16 = undefined;
-    var got: [words.len]u16 = undefined;
-    const y = try r.tensor(&want, 8, 2048);
-    try k.rope(x, &pos, 16, 128, 1e7, y);
-    try r.b.read(y.buffer, 0, std.mem.sliceAsBytes(&want));
-    tf_q4d2_metal_rope(&words, &pi, &inv, 8, 16, 128, &got);
-    try t.expectEqualSlices(u16, &want, &got);
-    try t.expectEqualSlices(u16, words[0..2048], got[0..2048]);
+    for ([_]u32{ 8, 128 }) |rows| for ([_]u32{ 16, 2 }) |heads| {
+        const width = heads * 128;
+        const words = try a.alloc(u16, rows * width);
+        defer a.free(words);
+        random(words, 18, 4);
+        const want = try a.alloc(u16, words.len);
+        defer a.free(want);
+        const got = try a.alloc(u16, words.len);
+        defer a.free(got);
+        const x = try r.tensor(words, rows, width);
+        const y = try r.tensor(want, rows, width);
+        try k.rope(x, pos[0..rows], heads, 128, 1e7, y);
+        try r.b.read(y.buffer, 0, std.mem.sliceAsBytes(want));
+        tf_q4d2_metal_rope(words.ptr, pi[0..rows].ptr, &inv, rows, heads, 128, got.ptr);
+        try t.expectEqualSlices(u16, want, got);
+        try t.expectEqualSlices(u16, words[0..width], got[0..width]);
+    };
 }
 test "Qwen4 DFlash2 Metal conv: reused body matches host bits for branches, residual, block edges and NaN" {
     var r: Rig = .{};

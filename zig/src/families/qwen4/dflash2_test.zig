@@ -137,3 +137,59 @@ test "Qwen4 DFlash2: the borrowed embedding and head are the target's own tensor
     try t.expectError(error.UnsupportedQwen4, dflash2.borrowed(&r, &c, "model.missing_head", &p));
     try t.expectEqualStrings("model.missing_head", p.name());
 }
+
+/// Sparse headers cover the target's complete schema without materializing any model weights.
+const Sparse = struct {
+    writer: *std.Io.Writer,
+    first: bool = true,
+    at: u64 = 0,
+    pub fn take(s: *@This(), name: []const u8, w: @import("weights.zig").Want) !void {
+        const matrix = w.role == .matrix or w.role == .embedding;
+        const integer = w.role == .integer_vector;
+        var bytes: u64 = if (integer) 8 else 2;
+        for (w.shape.dims[0..w.shape.rank]) |n| bytes *= n;
+        try s.writer.print("{s}\"{s}{s}\":{{\"dtype\":\"{s}\",\"shape\":[", .{ if (s.first) "" else ",", name, if (matrix) ".weight" else "", if (integer) "I64" else "BF16" });
+        for (w.shape.dims[0..w.shape.rank], 0..) |n, i| try s.writer.print("{s}{d}", .{ if (i == 0) "" else ",", n });
+        try s.writer.print("],\"data_offsets\":[{d},{d}]}}", .{ s.at, s.at + bytes });
+        s.at += bytes;
+        s.first = false;
+    }
+};
+test "Qwen4 DFlash2 Metal startup binding opens the full schema and drops borrowed reader pointers" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var target_dir = t.tmpDir(.{});
+    defer target_dir.cleanup();
+    var draft_dir = t.tmpDir(.{});
+    defer draft_dir.cleanup();
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
+    defer c.deinit();
+    c.hidden = 2048;
+    c.vocab = 248320;
+    c.layers = 40;
+    c.ple_count = 0;
+    @memset(c.ple[0..c.layers], false);
+    @memset(c.kinds[0..c.layers], .indexed_attention);
+    var header: std.Io.Writer.Allocating = .init(mem);
+    try header.writer.writeAll("{");
+    var sink: Sparse = .{ .writer = &header.writer };
+    try @import("weights.zig").walk(&c, .causal, &sink, &p);
+    try header.writer.writeAll("}");
+    var file = try target_dir.dir.createFile(t.io, "model.safetensors", .{});
+    defer file.close(t.io);
+    var len: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len, header.written().len, .little);
+    try file.writeStreamingAll(t.io, &len);
+    try file.writeStreamingAll(t.io, header.written());
+    try file.setLength(t.io, 8 + header.written().len + sink.at);
+    try drafter(draft_dir, mem, null, "\"target_layer_ids\":[19,23,27,31,35]");
+    var bound = dflash2.startup(a, t.io, try path(mem, target_dir), try path(mem, draft_dir), &c, .safetensors, true, &p) catch |err| {
+        std.debug.print("DFlash2 startup: {s}: {s}\n", .{ @errorName(err), p.name() });
+        return err;
+    };
+    defer bound.deinit(t.io);
+    try t.expectEqual(@as(usize, 81), bound.file.names.count());
+    try t.expectEqual(@as(usize, 0), bound.graph.embed.dense.bytes.len);
+}
