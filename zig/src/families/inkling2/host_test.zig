@@ -10,6 +10,11 @@ test {
     _ = @import("exl3_config.zig");
     _ = @import("exl3_pack.zig");
     _ = @import("exl3_pack_test.zig");
+    _ = @import("exlr8_manifest_test.zig");
+    _ = @import("exlr8_release_test.zig");
+    _ = @import("exlr8_experts_test.zig");
+    _ = @import("exlr8_bind_test.zig");
+    _ = @import("exlr8_inventory_test.zig");
     _ = @import("names.zig");
     _ = @import("names_test.zig");
     _ = @import("plan.zig");

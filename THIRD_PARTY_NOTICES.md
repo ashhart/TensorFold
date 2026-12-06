@@ -221,15 +221,14 @@ under the Turboderp attribution above. So do the native checkpoint scan (`zig/sr
 their Zig side (`zig/src/cuda/exl3*.zig`), and GLM's reader of its EXL3 experts (`zig/src/families/glm/cuda_exl3.zig`).
 No captured kernel binaries or model weights are bundled.
 
-The EXLR8 reader, decoder, pull and kernels (`zig/src/core/exlr8*.zig`, `zig/src/cli/pull_exlr8*.zig`,
-`zig/src/cuda/exlr8.zig`, `zig/kernels/metal/core/exlr8*.metal`, `zig/kernels/cuda/exlr8*.cu`) read kindlingai's exlr8
-v2 format as the Loader section of the [glm-5.3-exlr8-k2-k3-k4](https://huggingface.co/kindlingai/glm-5.3-exlr8-k2-k3-k4)
-model card lays it out. The format's packing, manifests and error tables are kindlingai's, offered under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); its codebook, Hadamard rotation and tile order are
-ExLlamaV3's, under the Turboderp attribution above. TensorFold's implementations are its own, checked bit for bit
-against the format's reference loader (MIT License, Copyright (c) 2025 Turboderp), which is not included.
-`zig/tests/fixtures/exlr8/oracle.json` holds that loader's digests and a few sampled values of the release; no
-weights are bundled.
+The EXLR8 format, packing, manifests, error tables and codebooks beyond ExLlamaV3's are by
+[Kindling AI](https://github.com/kindlingai/exlr8), under MIT or Apache-2.0. TensorFold independently implements
+[FORMAT.md at 4376bd61](https://github.com/kindlingai/exlr8/blob/4376bd61/FORMAT.md), including the v2 subset and
+v4 codebooks, half widths, dense descriptions, native stores and manifest overlays. Thanks to @kindlingai for
+publishing the format and its test vectors. The original ExLlamaV3 trellis layout, Hadamard rotation and mcg
+codebook retain the Turboderp attribution above. No other engine's loader or kernel source is included.
+The existing `zig/tests/fixtures/exlr8/oracle.json` retains the original reference digests and sampled values;
+new codebook tests use the specification's published full-table and tile digests. No model weights are bundled.
 
 In the Python engine, frozen at 0.6.6, Flash Next's optional int8 and int4 KV caches
 (`families/qwen4_exp/cuda/kvcache.py`, by @vcruz305 in [#47](https://github.com/ashhart/TensorFold/pull/47)) follow

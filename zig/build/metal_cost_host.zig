@@ -28,6 +28,13 @@ pub fn compile(b: *std.Build, draft_ids: *std.Build.Module) void {
     const object = b.addObject(.{ .name = "metal-cost-adapters", .root_module = root });
     _ = object.getEmittedBin();
     b.step("check-metal-cost-adapters-host", "Compile actual Metal cost adapter bodies as a Darwin object without linking or GPU execution").dependOn(&object.step);
+    // The Metal engine module is `core` there: an Inkling 2 Mini file reaching the host checkpoint reader must say so.
+    const ink = @import("metal_targets.zig").metalEngineModules(b, target, .debug, draft_ids);
+    ink.sources.addImport("nemotron_packed_metallib", @import("metal_targets.zig").embedded(b, empty, "nemotron_packed.metallib"));
+    const ink_root = b.createModule(.{ .root_source_file = b.path("zig/inkling2_metal_engine_compile.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "tensorfold", .module = ink.engine }} });
+    const ink_object = b.addObject(.{ .name = "inkling2-metal-engine", .root_module = ink_root });
+    _ = ink_object.getEmittedBin();
+    b.step("compile-inkling2-metal-engine-host", "Analyze the Inkling 2 Mini opener inside the Metal engine as a Darwin object, without shaders").dependOn(&ink_object.step);
     const probe = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/nemotron_verify_probes.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, target, .debug) } } });
     const decode_root = b.createModule(.{ .root_source_file = b.path("zig/nemotron_decode_compile.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "tensorfold", .module = engine }, .{ .name = "probe", .module = probe } } });
     const decode = b.addObject(.{ .name = "nemotron-decode-attention-host", .root_module = decode_root });

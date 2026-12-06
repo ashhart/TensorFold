@@ -114,6 +114,34 @@ fn checkBlocks(device: mtl.Device, queue: mtl.Queue, p: *const op.Pipelines, boo
     );
 }
 
+fn checkV4(device: mtl.Device, queue: mtl.Queue, p: *const op.Pipelines) !void {
+    inline for (std.meta.tags(codec.Trellis.Book)) |book| {
+        for (1..13) |halves| {
+            const t = codec.Trellis.init(@intCast(halves), book) catch continue;
+            for ([_]usize{ 4, 16 }) |blocks| {
+                const d = try cases.v4.Data.init(a, t, blocks);
+                defer d.deinit();
+                const jobs: [1]ex.job.Job = .{d.job()};
+                const bufs = [_]mtl.Buffer{ try buffer(device, d.bytes), try buffer(device, d.bases), try buffer(device, d.scales), try buffer(device, &jobs), try buffer(device, d.x), try zeros(device, 16 * 128 * 4) };
+                defer for (bufs) |b| b.deinit();
+                const w, const bases, const scales, const j, const x, const y = bufs;
+                var expected: [16 * 128]f32 = undefined;
+                try d.reference(16, &expected);
+                for ([_]usize{ 1, 2, 4 }) |sets| for ([_]usize{ 1, 2, 3, 4, 8, 16 }) |rows| {
+                    const cb = queue.commandBuffer();
+                    const e = cb.compute(.serial);
+                    try op.encodeProject(p, e, .{ .buf = x }, .{ .weights = w, .bases = bases, .halves = scales, .signs = scales, .jobs = j, .count = 1, .sets = sets }, .{ .buf = y }, rows, blocks * 128, 128, true, null);
+                    e.end();
+                    try finish(cb);
+                    if (!std.mem.eql(u8, std.mem.sliceAsBytes(expected[0 .. rows * 128]), y.contents()[0 .. rows * 128 * 4]))
+                        return error.Exlr8V4ProjectionMismatch;
+                };
+            }
+        }
+    }
+    std.debug.print("PASS v4: all66 width/book combinations, Qwen4 input widths, rows1-16, sets1/2/4 equal FP32 lane reference\n", .{});
+}
+
 pub fn main(init: std.process.Init) !void {
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
     const freeze = argv.len == 2 and std.mem.eql(u8, argv[1], "--freeze");
@@ -134,6 +162,7 @@ pub fn main(init: std.process.Init) !void {
     book.init();
     std.debug.print("EXLR8 Metal projections on {s}; synthetic weights, no model files\n", .{device.name()});
     try checkWeights(device, queue, &p, book);
+    try checkV4(device, queue, &p);
     try checkBlocks(device, queue, &p, book);
     var check: ref.Check = .{};
     var pairs: usize = 0;

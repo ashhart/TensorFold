@@ -1,0 +1,59 @@
+# Kindling AI's Inkling 2 Mini EXLR8 expert files, from their published safetensors headers (one form per file kind).
+# release NAME REPO@REV; form NAME KIND TENSORS META (TENSORS name:dtype:shape:begin:end joined by commas; META the rest, - when absent); layer NAME L KINDS
+release bit225 kindlingai/inkling-2-mini-exlr8-bit225@c7c1c66ec6
+form bit225 index signs.in:I8:2304:0:2304,__pad.0:U8:63232:2304:65536,signs.out:I8:2304:65536:67840,__pad.1:U8:63232:67840:131072,k2.index:I64:128x3x9x2:131072:186368,__pad.2:U8:10240:186368:196608,k2.checksum:U64:128x3x9:196608:224256,__pad.3:U8:37888:224256:262144,k2.gate.svh:F16:128x1152:262144:557056,__pad.4:U8:32768:557056:589824,k2.gate.su_block:F16:128x18:589824:594432,__pad.5:U8:60928:594432:655360,k2.up.svh:F16:128x1152:655360:950272,__pad.6:U8:32768:950272:983040,k2.up.su_block:F16:128x18:983040:987648,__pad.7:U8:60928:987648:1048576,k2.down.suh:F16:128x1152:1048576:1343488,__pad.8:U8:32768:1343488:1376256,k2.down.sv_block:F16:128x18:1376256:1380864,__pad.9:U8:60928:1380864:1441792,k3.index:I64:128x3x9x2:1441792:1497088,__pad.10:U8:10240:1497088:1507328,k3.checksum:U64:128x3x9:1507328:1534976,__pad.11:U8:37888:1534976:1572864,k3.gate.svh:F16:128x1152:1572864:1867776,__pad.12:U8:32768:1867776:1900544,k3.gate.su_block:F16:128x18:1900544:1905152,__pad.13:U8:60928:1905152:1966080,k3.up.svh:F16:128x1152:1966080:2260992,__pad.14:U8:32768:2260992:2293760,k3.up.su_block:F16:128x18:2293760:2298368,__pad.15:U8:60928:2298368:2359296,k3.down.suh:F16:128x1152:2359296:2654208,__pad.16:U8:32768:2654208:2686976,k3.down.sv_block:F16:128x18:2686976:2691584,__pad.17:U8:60928:2691584:2752512,k4.index:I64:128x3x9x2:2752512:2807808,__pad.18:U8:10240:2807808:2818048,k4.checksum:U64:128x3x9:2818048:2845696,__pad.19:U8:37888:2845696:2883584,k4.gate.svh:F16:128x1152:2883584:3178496,__pad.20:U8:32768:3178496:3211264,k4.gate.su_block:F16:128x18:3211264:3215872,__pad.21:U8:60928:3215872:3276800,k4.up.svh:F16:128x1152:3276800:3571712,__pad.22:U8:32768:3571712:3604480,k4.up.su_block:F16:128x18:3604480:3609088,__pad.23:U8:60928:3609088:3670016,k4.down.suh:F16:128x1152:3670016:3964928,__pad.24:U8:32768:3964928:3997696,k4.down.sv_block:F16:128x18:3997696:4002304,__pad.25:U8:60928:4002304:4063232,k2.err_gate:F32:128x9:4063232:4067840,__pad.26:U8:60928:4067840:4128768,k2.err_up:F32:128x9:4128768:4133376,__pad.27:U8:60928:4133376:4194304,k2.err_down:F32:128:4194304:4194816,__pad.28:U8:65024:4194816:4259840,k3.err_gate:F32:128x9:4259840:4264448,__pad.29:U8:60928:4264448:4325376,k3.err_up:F32:128x9:4325376:4329984,__pad.30:U8:60928:4329984:4390912,k3.err_down:F32:128:4390912:4391424,__pad.31:U8:65024:4391424:4456448,k4.err_gate:F32:128x9:4456448:4461056,__pad.32:U8:60928:4461056:4521984,k4.err_up:F32:128x9:4521984:4526592,__pad.33:U8:60928:4526592:4587520,k4.err_down:F32:128:4587520:4588032,__pad.34:U8:65024:4588032:4653056,heldout_tokens:I32:128:4653056:4653568 {"format":"exlr8-v2","contents":"index","model":"Inkling2LoopForConditionalGeneration","hidden_size":"2304","moe_intermediate_size":"1152","n_routed_experts":"128","num_hidden_layers":"24","first_moe_layer":"0","widths":"2,3,4","shared_widths":"","codebook":"pmcgx V2 L20 0xCBAC1FED/0xBCA14C51, every value rounded to E4M3 inside the search (round to nearest even, saturating finite)","pad_halves":"false"}
+form bit225 k2 trellis.gate.pmcgx:U8:84934656:0:84934656,trellis.up.pmcgx:U8:84934656:84934656:169869312,trellis.down.pmcgx:U8:84934656:169869312:254803968 {"format":"exlr8-v2","contents":"trellis","model":"Inkling2LoopForConditionalGeneration","hidden_size":"2304","moe_intermediate_size":"1152","n_routed_experts":"128","num_hidden_layers":"24","first_moe_layer":"0","codebook":"pmcgx V2 L20 0xCBAC1FED/0xBCA14C51, every value rounded to E4M3 inside the search (round to nearest even, saturating finite)","k":"2","pad_halves":"false"}
+form bit225 k3 trellis.gate.pmcgx:U8:127401984:0:127401984,trellis.up.pmcgx:U8:127401984:127401984:254803968,trellis.down.pmcgx:U8:127401984:254803968:382205952 {"format":"exlr8-v2","contents":"trellis","model":"Inkling2LoopForConditionalGeneration","hidden_size":"2304","moe_intermediate_size":"1152","n_routed_experts":"128","num_hidden_layers":"24","first_moe_layer":"0","codebook":"pmcgx V2 L20 0xCBAC1FED/0xBCA14C51, every value rounded to E4M3 inside the search (round to nearest even, saturating finite)","k":"3","pad_halves":"false"}
+layer bit225 0 index,k2
+layer bit225 1 index,k2,k3
+layer bit225 2 index,k2,k3
+layer bit225 3 index,k2,k3
+layer bit225 4 index,k2,k3
+layer bit225 5 index,k2
+layer bit225 6 index,k2,k3
+layer bit225 7 index,k2,k3
+layer bit225 8 index,k2,k3
+layer bit225 9 index,k2,k3
+layer bit225 10 index,k2,k3
+layer bit225 11 index,k2,k3
+layer bit225 12 index,k2,k3
+layer bit225 13 index,k2,k3
+layer bit225 14 index,k2,k3
+layer bit225 15 index,k2,k3
+layer bit225 16 index,k2,k3
+layer bit225 17 index,k2,k3
+layer bit225 18 index,k2,k3
+layer bit225 19 index,k2
+layer bit225 20 index,k2,k3
+layer bit225 21 index,k2,k3
+layer bit225 22 index,k2,k3
+layer bit225 23 index,k2,k3
+release k2-k3-k4 kindlingai/inkling-2-mini-exlr8-k2-k3-k4@8f6cef158b
+form k2-k3-k4 index k2.checksum:U64:128x3x9:0:27648,k3.checksum:U64:128x3x9:27648:55296,k4.checksum:U64:128x3x9:55296:82944,k2.index:I64:128x3x9x2:82944:138240,k3.index:I64:128x3x9x2:138240:193536,k4.index:I64:128x3x9x2:193536:248832,k2.err_down:F32:128:248832:249344,k2.err_gate:F32:128x9:249344:253952,k2.err_up:F32:128x9:253952:258560,k3.err_down:F32:128:258560:259072,k3.err_gate:F32:128x9:259072:263680,k3.err_up:F32:128x9:263680:268288,k4.err_down:F32:128:268288:268800,k4.err_gate:F32:128x9:268800:273408,k4.err_up:F32:128x9:273408:278016,heldout_tokens:I32:128:278016:278528,k2.down.suh:F16:128x1152:278528:573440,k2.down.sv_block:F16:128x18:573440:578048,k2.gate.su_block:F16:128x18:578048:582656,k2.gate.svh:F16:128x1152:582656:877568,k2.up.su_block:F16:128x18:877568:882176,k2.up.svh:F16:128x1152:882176:1177088,k3.down.suh:F16:128x1152:1177088:1472000,k3.down.sv_block:F16:128x18:1472000:1476608,k3.gate.su_block:F16:128x18:1476608:1481216,k3.gate.svh:F16:128x1152:1481216:1776128,k3.up.su_block:F16:128x18:1776128:1780736,k3.up.svh:F16:128x1152:1780736:2075648,k4.down.suh:F16:128x1152:2075648:2370560,k4.down.sv_block:F16:128x18:2370560:2375168,k4.gate.su_block:F16:128x18:2375168:2379776,k4.gate.svh:F16:128x1152:2379776:2674688,k4.up.su_block:F16:128x18:2674688:2679296,k4.up.svh:F16:128x1152:2679296:2974208,signs.in:I8:2304:2974208:2976512,signs.out:I8:2304:2976512:2978816,__pad.0:U8:63232:2978816:3042048,__pad.1:U8:63232:3042048:3105280,__pad.10:U8:10240:3105280:3115520,__pad.11:U8:37888:3115520:3153408,__pad.12:U8:32768:3153408:3186176,__pad.13:U8:60928:3186176:3247104,__pad.14:U8:32768:3247104:3279872,__pad.15:U8:60928:3279872:3340800,__pad.16:U8:32768:3340800:3373568,__pad.17:U8:60928:3373568:3434496,__pad.18:U8:10240:3434496:3444736,__pad.19:U8:37888:3444736:3482624,__pad.2:U8:10240:3482624:3492864,__pad.20:U8:32768:3492864:3525632,__pad.21:U8:60928:3525632:3586560,__pad.22:U8:32768:3586560:3619328,__pad.23:U8:60928:3619328:3680256,__pad.24:U8:32768:3680256:3713024,__pad.25:U8:60928:3713024:3773952,__pad.26:U8:60928:3773952:3834880,__pad.27:U8:60928:3834880:3895808,__pad.28:U8:65024:3895808:3960832,__pad.29:U8:60928:3960832:4021760,__pad.3:U8:37888:4021760:4059648,__pad.30:U8:60928:4059648:4120576,__pad.31:U8:65024:4120576:4185600,__pad.32:U8:60928:4185600:4246528,__pad.33:U8:60928:4246528:4307456,__pad.34:U8:65024:4307456:4372480,__pad.4:U8:32768:4372480:4405248,__pad.5:U8:60928:4405248:4466176,__pad.6:U8:32768:4466176:4498944,__pad.7:U8:60928:4498944:4559872,__pad.8:U8:32768:4559872:4592640,__pad.9:U8:60928:4592640:4653568 -
+form k2-k3-k4 k2 trellis.gate.pmcgx:U8:84934656:0:84934656,trellis.up.pmcgx:U8:84934656:84934656:169869312,trellis.down.pmcgx:U8:84934656:169869312:254803968 {"format":"exlr8-v2","contents":"trellis","model":"Inkling2LoopForConditionalGeneration","hidden_size":"2304","moe_intermediate_size":"1152","n_routed_experts":"128","num_hidden_layers":"24","first_moe_layer":"0","codebook":"pmcgx V2 L20 0xCBAC1FED/0xBCA14C51, every value rounded to E4M3 inside the search (round to nearest even, saturating finite)","k":"2","pad_halves":"false"}
+form k2-k3-k4 k3 trellis.gate.pmcgx:U8:127401984:0:127401984,trellis.up.pmcgx:U8:127401984:127401984:254803968,trellis.down.pmcgx:U8:127401984:254803968:382205952 {"format":"exlr8-v2","contents":"trellis","model":"Inkling2LoopForConditionalGeneration","hidden_size":"2304","moe_intermediate_size":"1152","n_routed_experts":"128","num_hidden_layers":"24","first_moe_layer":"0","codebook":"pmcgx V2 L20 0xCBAC1FED/0xBCA14C51, every value rounded to E4M3 inside the search (round to nearest even, saturating finite)","k":"3","pad_halves":"false"}
+form k2-k3-k4 k4 trellis.gate.pmcgx:U8:169869312:0:169869312,trellis.up.pmcgx:U8:169869312:169869312:339738624,trellis.down.pmcgx:U8:169869312:339738624:509607936 {"format":"exlr8-v2","contents":"trellis","model":"Inkling2LoopForConditionalGeneration","hidden_size":"2304","moe_intermediate_size":"1152","n_routed_experts":"128","num_hidden_layers":"24","first_moe_layer":"0","codebook":"pmcgx V2 L20 0xCBAC1FED/0xBCA14C51, every value rounded to E4M3 inside the search (round to nearest even, saturating finite)","k":"4","pad_halves":"false"}
+layer k2-k3-k4 0 index,k2,k3,k4
+layer k2-k3-k4 1 index,k2,k3,k4
+layer k2-k3-k4 2 index,k2,k3,k4
+layer k2-k3-k4 3 index,k2,k3,k4
+layer k2-k3-k4 4 index,k2,k3,k4
+layer k2-k3-k4 5 index,k2,k3,k4
+layer k2-k3-k4 6 index,k2,k3,k4
+layer k2-k3-k4 7 index,k2,k3,k4
+layer k2-k3-k4 8 index,k2,k3,k4
+layer k2-k3-k4 9 index,k2,k3,k4
+layer k2-k3-k4 10 index,k2,k3,k4
+layer k2-k3-k4 11 index,k2,k3,k4
+layer k2-k3-k4 12 index,k2,k3,k4
+layer k2-k3-k4 13 index,k2,k3,k4
+layer k2-k3-k4 14 index,k2,k3,k4
+layer k2-k3-k4 15 index,k2,k3,k4
+layer k2-k3-k4 16 index,k2,k3,k4
+layer k2-k3-k4 17 index,k2,k3,k4
+layer k2-k3-k4 18 index,k2,k3,k4
+layer k2-k3-k4 19 index,k2,k3,k4
+layer k2-k3-k4 20 index,k2,k3,k4
+layer k2-k3-k4 21 index,k2,k3,k4
+layer k2-k3-k4 22 index,k2,k3,k4
+layer k2-k3-k4 23 index,k2,k3,k4
