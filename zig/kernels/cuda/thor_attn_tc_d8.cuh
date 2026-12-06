@@ -509,9 +509,9 @@ __device__ __forceinline__ void fwd_impl(const __nv_bfloat16* __restrict__ Q, co
           const bool ok = (tile_idx * BT + n < seqk) && (kid < cap);
           size_t off;
           if constexpr (PAGED) {
-            const int safe0 = (key0 < cap) ? key0 : 0;
-            off = static_cast<size_t>(__ldg(pg.pt + safe0 / pg.ptok)) * pg_stride +
-                  static_cast<size_t>(safe0 % pg.ptok + j) * kstride + hk_off;
+            const int safe = ok ? kid : 0;
+            off = static_cast<size_t>(__ldg(pg.pt + safe / pg.ptok)) * pg_stride +
+                  static_cast<size_t>(safe % pg.ptok) * kstride + hk_off;
           } else {
             off = static_cast<size_t>(ok ? kid : 0) * kstride + hk_off;
           }

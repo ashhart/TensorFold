@@ -63,6 +63,11 @@ const TcLayout = struct {
     }
 };
 
+/// Upper bound on valid (written) key indices for a tcgen05 QSA prompt launch: never read unwritten tail slots past `keys`.
+pub fn keyLimit(keys: usize, cap: usize) usize {
+    return @min(keys, cap);
+}
+
 /// On unless TF_THOR_ATTN=0 (the kill switch: fn_attn_fused).
 pub fn wanted(v: ?[]const u8) bool {
     return if (v) |s| !std.mem.eql(u8, s, "0") else true;
@@ -143,7 +148,7 @@ pub const ThorAttn = struct {
         fa.add(@as(c_int, @intCast(wt.q_heads)));
         fa.add(@as(c_int, @intCast(kv)));
         fa.add(@as(f32, 0.0625));
-        fa.add(@as(c_int, @intCast(cap)));
+        fa.add(@as(c_int, @intCast(keyLimit(keys, cap))));
         if (pg.pt != 0) fa.add(pg);
         try cuda.launch.launch(fwd_fn.?, .{ .grid = .{ .x = @intCast(g), .y = @intCast(kv), .z = 1 }, .block = .{ .x = tc_fwd_threads }, .shared = tc_fwd_kv4_smem }, stream, &fa);
         return true;
@@ -171,7 +176,7 @@ pub const ThorAttn = struct {
             fa.add(@as(c_int, @intCast(wt.q_heads)));
             fa.add(@as(c_int, @intCast(kv)));
             fa.add(@as(f32, 0.0625));
-            fa.add(@as(c_int, @intCast(cap)));
+            fa.add(@as(c_int, @intCast(keyLimit(keys, cap))));
             try cuda.launch.launch(t.tc_fwd.?, .{ .grid = .{ .x = @intCast(g), .y = @intCast(kv), .z = 1 }, .block = .{ .x = tc_fwd_threads }, .shared = tc_fwd_smem }, stream, &fa);
             return;
         }
@@ -195,4 +200,10 @@ test "TF_THOR_ATTN: on by default, only 0 turns it off" {
 test "the shared bytes fit three CTAs on an sm_110 multiprocessor (228 KiB, 1 KiB reserved a CTA, 512 static)" {
     try std.testing.expectEqual(@as(u32, 73984), smem);
     try std.testing.expect(3 * (smem + 512 + 1024) <= 228 * 1024);
+}
+
+test "tcgen05 QSA keyLimit clamps to written prompt keys instead of sequence cap" {
+    try std.testing.expectEqual(@as(usize, 833), keyLimit(833, 897));
+    try std.testing.expectEqual(@as(usize, 1547), keyLimit(1547, 1627));
+    try std.testing.expectEqual(@as(usize, 1600), keyLimit(1640, 1600));
 }

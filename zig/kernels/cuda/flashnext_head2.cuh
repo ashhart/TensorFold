@@ -79,14 +79,19 @@ extern "C" __global__ void __launch_bounds__(256) fn_head2_seed(const __nv_bfloa
     if (warp * 8 < k) {
         const int g = lane >> 2, t = lane & 3;
         const int col = seeds[r * k + min(warp * 8 + g, k - 1)];
-        float v0, v1;
-        exact8(reinterpret_cast<const uint32_t*>(xr), reinterpret_cast<const uint2*>(w), K, col, lane, v0, v1);
-        if (lane < 4) {
-            const float e0 = __bfloat162float(__float2bfloat16_rn(v0 * scale));
-            const float e1 = __bfloat162float(__float2bfloat16_rn(v1 * scale));
-            const bool ok0 = warp * 8 + 2 * t < k, ok1 = warp * 8 + 2 * t + 1 < k;
-            if (ok0) mine = isfinite(e0) ? fminf(mine, e0) : -CUDART_INF_F;
-            if (ok1) mine = isfinite(e1) ? fminf(mine, e1) : -CUDART_INF_F;
+        const bool bad_seed = __any_sync(0xffffffffu, col < 0);
+        if (bad_seed) {
+            mine = -CUDART_INF_F;
+        } else {
+            float v0, v1;
+            exact8(reinterpret_cast<const uint32_t*>(xr), reinterpret_cast<const uint2*>(w), K, col, lane, v0, v1);
+            if (lane < 4) {
+                const float e0 = __bfloat162float(__float2bfloat16_rn(v0 * scale));
+                const float e1 = __bfloat162float(__float2bfloat16_rn(v1 * scale));
+                const bool ok0 = warp * 8 + 2 * t < k, ok1 = warp * 8 + 2 * t + 1 < k;
+                if (ok0) mine = isfinite(e0) ? fminf(mine, e0) : -CUDART_INF_F;
+                if (ok1) mine = isfinite(e1) ? fminf(mine, e1) : -CUDART_INF_F;
+            }
         }
     }
     for (int o = 16; o; o >>= 1) mine = fminf(mine, __shfl_xor_sync(0xffffffffu, mine, o));
