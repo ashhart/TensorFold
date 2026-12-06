@@ -354,8 +354,8 @@ test "inkling2 norms hip: each control launches its own kernel, and a control a 
     try t.expectEqual(@as(usize, 18), Mock.count);
 }
 
-test "inkling2 norms hip: its kernel group is appended after the convs', so every group before it keeps its index" {
-    const before = [_][]const u8{ "ops", "act", "attention", "gated_delta", "prefill", "decode", "plan", "affine_tiles", "affine_dot2", "flashnext", "mamba", "glm_ocr", "joint_schema", "lighton_ocr", "qwen_vision", "draft", "exl3", "plan_rows", "inkling2", "dsv41", "inkling2_loop", "inkling2_experts", "inkling2_dense", "inkling2_logits", "inkling2_conv" };
+test "inkling2 norms hip: its kernel group is appended after tfq6, so every group before it keeps its index" {
+    const before = [_][]const u8{ "ops", "act", "attention", "gated_delta", "prefill", "decode", "plan", "affine_tiles", "affine_dot2", "flashnext", "mamba", "glm_ocr", "joint_schema", "lighton_ocr", "qwen_vision", "draft", "exl3", "plan_rows", "inkling2", "dsv41", "inkling2_loop", "inkling2_experts", "inkling2_dense", "inkling2_logits", "inkling2_conv", "tfq6" };
     for (before, 0..) |name, i| try t.expectEqualStrings(name, @tagName(@as(hip.kernels.Group, @fromBackingInt(@intCast(i)))));
     try t.expectEqual(before.len, @as(usize, @backingInt(hip.kernels.Group.inkling2_norms)));
     try t.expect(@backingInt(hip.kernels.Group.inkling2_norms) < hip.kernels.group_count);
