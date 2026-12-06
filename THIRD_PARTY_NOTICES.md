@@ -569,6 +569,13 @@ those files. `tiny_config.json` and the tensor tables
 `0a57c72e4e5b68aafe1d983dbb62980344a5fcd7`, a randomly initialised model whose model card names that release as its base
 model and states no licence; no weights are included. `tools/zig/inkling2_fixtures.py` rebuilds all of these files.
 
+`pack_mul1_config.json` with `pack_mul1_census.txt`, and `pack_mcg_config.json` with `pack_mcg_census.txt`, describe the
+two published EXL3 packs of that release: `ajensenwaud/inkspark-2dgx` at `a68deb5512ea5df6773564b1bcc8e1ccfbb0a6b1`
+and `Mia-AiLab/Inkling-2-Small-EXL3-2.55bpw` at `d67aa2509538c010f19961d9caffa2a25d532ac5`, both under the Apache
+License 2.0 stated on their model cards. Each config is a byte-identical copy. Each census holds only tensor names,
+dtypes and counts from the safetensors headers, no tensor data or weights. `tools/zig/inkling2_pack_facts.py` rebuilds
+all four.
+
 ## Inkling 2 Mini fixtures and loop references
 
 `mini_config.json`, `mini_model_header.txt` and `mini_mtp_header.txt` in
