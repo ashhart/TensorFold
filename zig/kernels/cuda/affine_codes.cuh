@@ -38,6 +38,15 @@ __device__ __forceinline__ uint32_t fma2(uint32_t a, uint32_t b, uint32_t c) {
     return d;
 }
 
+// Codes q (a bf16 pair) at broadcast bf16 s and b as dequantRow8 rounds them: fp32 q * s, + b, then bf16 ties to even.
+__device__ __forceinline__ uint32_t deq2_fp32(uint32_t q, uint32_t s, uint32_t b) {
+    const float sf = __uint_as_float(s << 16), bf = __uint_as_float(b << 16);
+    const float lo = __fadd_rn(__fmul_rn(__uint_as_float(q << 16), sf), bf);
+    const float hi = __fadd_rn(__fmul_rn(__uint_as_float(q & 0xFFFF0000u), sf), bf);
+    const __nv_bfloat162 h = __floats2bfloat162_rn(lo, hi);
+    return *reinterpret_cast<const uint32_t*>(&h);
+}
+
 // Codes c0 (low half) and c1 (high) of up to 6 bits as a bf16 pair: bf16 0x4300 | c is 128 + c, exactly.
 __device__ __forceinline__ uint32_t code_pair(uint32_t r) {
     r |= 0x43004300u;
