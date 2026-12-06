@@ -132,6 +132,85 @@ test "config: a NeMo YAML without the model wrapper parses too" {
     try t.expectEqual(@as(usize, 4), c.durations.len);
 }
 
+const labelled =
+    \\model:
+    \\  encoder:
+    \\    d_model: 8
+    \\    n_layers: 2
+    \\    n_heads: 2
+    \\    ff_expansion_factor: 4
+    \\    conv_kernel_size: 3
+    \\    subsampling_conv_channels: 4
+    \\    subsampling_factor: 8
+    \\    feat_in: 128
+    \\    pos_emb_max_len: 64
+    \\  decoder:
+    \\    prednet:
+    \\      pred_hidden: 8
+    \\      pred_rnn_layers: 2
+    \\  joint:
+    \\    jointnet:
+    \\      joint_hidden: 8
+    \\    num_classes: 3
+    \\  labels:
+    \\    - a
+    \\    - b
+    \\    - c
+    \\  model_defaults:
+    \\    tdt_durations: [0, 1, 2]
+    \\
+;
+
+test "config: NeMo labels are non-blank even when num_classes equals their count" {
+    const c = try cfg.Config.parse(t.allocator, labelled);
+    try t.expectEqual(@as(usize, 4), c.vocab);
+    try t.expectEqual(@as(usize, 3), c.blank);
+}
+
+test "config: NeMo labels without num_classes still get a blank index" {
+    const text = try std.mem.replaceOwned(u8, t.allocator, labelled, "    num_classes: 3\n", "");
+    defer t.allocator.free(text);
+    try t.expect(!std.mem.eql(u8, labelled, text));
+    const c = try cfg.Config.parse(t.allocator, text);
+    try t.expectEqual(@as(usize, 4), c.vocab);
+    try t.expectEqual(@as(usize, 3), c.blank);
+}
+
+test "config: non-scalar and non-f32 YAML precision are refused" {
+    const yaml =
+        \\model:
+        \\  precision: 32
+        \\  encoder:
+        \\    d_model: 8
+        \\    n_layers: 2
+        \\    n_heads: 2
+        \\    ff_expansion_factor: 4
+        \\    conv_kernel_size: 3
+        \\    subsampling_conv_channels: 4
+        \\    subsampling_factor: 8
+        \\    feat_in: 128
+        \\    pos_emb_max_len: 64
+        \\  decoder:
+        \\    prednet:
+        \\      pred_hidden: 8
+        \\      pred_rnn_layers: 2
+        \\  joint:
+        \\    jointnet:
+        \\      joint_hidden: 8
+        \\    num_classes: 3
+        \\  model_defaults:
+        \\    tdt_durations: [0, 1, 2]
+        \\
+    ;
+    for ([_][]const u8{ "bf16", "16", "fp16", "mixed", "[32]", "{a: 1}" }) |bad| {
+        var buf: [32]u8 = undefined;
+        const repl = try std.fmt.bufPrint(&buf, "precision: {s}", .{bad});
+        const text = try std.mem.replaceOwned(u8, t.allocator, yaml, "precision: 32", repl);
+        defer t.allocator.free(text);
+        try t.expectError(error.UnsupportedWeightDType, cfg.Config.parse(t.allocator, text));
+    }
+}
+
 test "config: a NeMo model_config.yaml admits the same geometry" {
     const yaml =
         \\model:
