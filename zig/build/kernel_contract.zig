@@ -322,6 +322,17 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         },
     }) });
     b.step("test-ling-route-gpu", "Ling grouped route on this GPU against the host formula").dependOn(&b.addRunArtifact(ling_gpu).step);
+    // limits_sources.zig's moe_source and main's kernel, copied so the test module needs none of qwen4's other imports.
+    const q4_route_files = b.addWriteFiles();
+    for ([_][]const u8{ "zig/src/families/qwen4/moe_route.metal", "zig/src/families/qwen4/moe_geometry.zig", "zig/tests/contract/qwen4_route_main.metal" }) |file| _ = q4_route_files.addCopyFile(b.path(file), std.fs.path.basename(file));
+    const q4_route_text = "pub const moe_source = @import(\"std\").fmt.comptimePrint(\"#define Q4_MOE_TOP {d}\\n\", .{@import(\"moe_geometry.zig\").top}) ++ @embedFile(\"moe_route.metal\");\npub const main_route = @embedFile(\"qwen4_route_main.metal\");\n";
+    const q4_route_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_qwen4_route_exact.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{
+        .{ .name = "metal", .module = metal_mod },
+        .{ .name = "qwen4_route_source", .module = b.createModule(.{ .root_source_file = q4_route_files.add("route_sources.zig", q4_route_text) }) },
+    } });
+    const q4_route_run = b.addRunArtifact(b.addTest(.{ .root_module = q4_route_root, .filters = &.{"qwen4 route exact:"} }));
+    q4_route_run.has_side_effects = true;
+    b.step("test-qwen4-route-exact-contract", "Qwen4 32-lane q4_route against main's insertion sort on this GPU: ids and weights byte for byte").dependOn(&q4_route_run.step);
     const ling_kda_gpu = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling_kda_gpu.zig"),
         .target = target,
