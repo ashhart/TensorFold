@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: the spill age-expiry test sets the other build's directory time explicitly, so it no longer depends on the file system and the wall clock agreeing within a second. (#6598)
 
+- serve and info: accept `REPO@REVISION` and serve a snapshot-only cache without refs/main (#6390)
+
 - dsv41 sessions: name the prompt-cache miss on the reply (#6560). Thanks to @joshuaswarren.
 
 - vulkan_tf: on Intel GPUs, non-wave32 compute pipelines now let the driver choose the subgroup size, so Mesa ANV no longer drops half the subgroups in workgroup sums; other vendors keep their current subgroup sizes. Thanks @Gavinbombay (#6517)
