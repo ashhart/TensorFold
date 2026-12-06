@@ -103,7 +103,7 @@ pub const Live = struct {
         var closed = true;
         if (thinking) {
             const m = srv.markers;
-            if (l.close == null or l.close.? == .pending) l.close = try rt.closeWhere(a, rt.decodeText, srv.text, tokens, srv.close_id);
+            if (l.close == null or l.close.? == .pending) l.close = try rt.closeWhere(a, rt.decodeText, srv.text, tokens, srv.close_id, 0);
             const close = l.close.?;
             const split = try rt.splitThinkingAt(a, visible, false, m, close, &l.split_scan);
             const seen = switch (close) {
