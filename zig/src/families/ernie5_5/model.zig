@@ -88,7 +88,6 @@ pub const Model = struct {
     dr: [2]forward.DsaRankBufs = undefined,
     fr: [2]forward.DenseRankBufs = undefined,
     mb: forward.MoeBufs = undefined, // set when a layer is MoE
-    moe_host: []i32 = &.{}, // mb's host room for the picks
     row: u64 = 0, // the rows folded, then normed
     rown: u64 = 0,
     logits: u64 = 0, // fp32 [heads][vocab]: the last row's MultiMax logits, or a window's rows'
@@ -323,7 +322,6 @@ pub const Model = struct {
         if (m.paging) |*p| p.deinit();
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
-        m.gpa.free(m.moe_host);
         m.* = undefined;
     }
 
@@ -334,9 +332,6 @@ pub const Model = struct {
         const pairs = rows * mo.topk;
         const items = cuda.grouped.maxItems(pairs, mo.experts, cuda.experts.promptTile(.mxfp4));
         const ones = [2]f32{ 1, 1 };
-        m.moe_host = try m.gpa.alloc(i32, 4 * pairs);
-        const host = m.moe_host;
-        const f: [*]f32 = @ptrCast(host.ptr);
         m.mb = .{
             .logits = try m.buf(rows * 2 * @as(usize, mo.experts) * 4),
             .ids = try m.buf(pairs * 4),
@@ -356,9 +351,6 @@ pub const Model = struct {
             .shalves = try m.buf(2 * rows * hidden * 4),
             .ones = try m.put(std.mem.sliceAsBytes(&ones)),
             .plan = .{ .members = try m.buf(pairs * 4), .items = try m.buf(items * 12), .counts = try m.buf(8), .rank = try m.buf(pairs * 4), .hist = try m.buf((pairs + 1023) / 1024 * mo.experts * 4) },
-            .ids_host = host[0..pairs],
-            .wts_host = f[pairs .. 2 * pairs],
-            .wm_host = f[2 * pairs .. 4 * pairs],
         };
     }
 
