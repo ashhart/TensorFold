@@ -55,9 +55,9 @@ pub const Inventory = struct {
             else => bytes,
         };
         p.source = try add(u64, p.source, bytes);
-        p.decode = try add(u64, p.decode, if (std.mem.startsWith(u8, name, "language_model.lm_head.")) try mul(u64, bound, 2) else bound);
+        p.decode = try add(u64, p.decode, if (headTensor(name)) try mul(u64, bound, 2) else bound);
         // Include an extra full head for every possible draft vocabulary, not just its selected rows.
-        p.prompt = try add(u64, p.prompt, if (std.mem.startsWith(u8, name, "language_model.lm_head.")) try mul(u64, bound, 2) else bytes);
+        p.prompt = try add(u64, p.prompt, if (headTensor(name)) try mul(u64, bound, 2) else bytes);
         p.tensors = try add(u64, p.tensors, 1);
     }
 };
@@ -72,15 +72,25 @@ fn expertPart(name: []const u8) ?usize {
     return null;
 }
 
+fn headTensor(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "language_model.lm_head.") or std.mem.startsWith(u8, name, "lm_head.");
+}
+
 fn rawTensor(name: []const u8) bool {
     const payload = std.mem.endsWith(u8, name, ".weight") or std.mem.endsWith(u8, name, ".scales") or std.mem.endsWith(u8, name, ".biases");
     return payload and (std.mem.indexOf(u8, name, ".ngram_embedding.") != null or
         std.mem.startsWith(u8, name, "language_model.model.embed_tokens.") or
+        std.mem.startsWith(u8, name, "model.embed_tokens.") or
         std.mem.indexOf(u8, name, ".mlp.switch_mlp.") != null or std.mem.indexOf(u8, name, ".mlp.shared_expert.") != null);
 }
 
 fn packedTensor(name: []const u8) bool {
-    if (!std.mem.startsWith(u8, name, "language_model.") and !std.mem.startsWith(u8, name, "mtp.")) return false;
+    const text = std.mem.startsWith(u8, name, "language_model.") or
+        std.mem.startsWith(u8, name, "mtp.") or
+        std.mem.startsWith(u8, name, "lm_head.") or
+        std.mem.startsWith(u8, name, "model.layers.") or
+        std.mem.startsWith(u8, name, "model.hyper_connection_mixer.");
+    if (!text) return false;
     return std.mem.indexOf(u8, name, ".ngram_embedding.") == null and
         std.mem.indexOf(u8, name, ".embed_tokens.") == null and
         std.mem.indexOf(u8, name, ".mlp.switch_mlp.") == null and
@@ -95,6 +105,30 @@ fn codeBytes(name: []const u8, bytes: u64, width: Width) !u64 {
     if (std.mem.indexOf(u8, name, "hyper_connection") != null)
         return std.math.divCeil(u64, try mul(u64, bytes, 8), bits);
     return bytes;
+}
+
+fn scanPrefixSet(comptime Checkpoint: type, a: std.mem.Allocator, io: std.Io, dir: []const u8, prefixes: []const []const u8, widths: anytype, out: *Inventory) !usize {
+    var ck = try Checkpoint.openModelPrefixes(a, io, dir, prefixes);
+    defer ck.close();
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(a);
+    var count: usize = 0;
+    for (ck.files.items) |*file| {
+        var it = file.names.iterator();
+        while (it.next()) |item| {
+            if ((try seen.getOrPut(a, item.key_ptr.*)).found_existing) return error.DuplicateTensor;
+            const name = item.key_ptr.*;
+            count += 1;
+            if (std.mem.startsWith(u8, name, "language_model.mtp.") or std.mem.startsWith(u8, name, "mtp.")) out.has_mtp = true;
+            const stem = for ([_][]const u8{ ".weight", ".scales", ".biases" }) |suffix| {
+                if (std.mem.endsWith(u8, name, suffix)) break name[0 .. name.len - suffix.len];
+            } else name;
+            const entry = item.value_ptr.*;
+            const q = if (packedTensor(name) and (entry.dtype == .u32 or std.mem.endsWith(u8, name, ".scales") or std.mem.endsWith(u8, name, ".biases"))) try widths.width(stem) else widths.global;
+            try out.includeWidth(name, entry, .{ .bits = q.bits, .group = q.group });
+        }
+    }
+    return count;
 }
 
 /// Checkpoint maps are unpopulated; only their common validated headers are accessed, never tensor payloads.
@@ -118,25 +152,10 @@ pub fn read(comptime Checkpoint: type, comptime Mlx: type, a: std.mem.Allocator,
     const detected = shape_mod.fromTextJson(text) catch null;
     const experts: u64 = if (text.get("num_experts")) |v| if (v == .integer and v.integer > 0) @intCast(v.integer) else 512 else 512;
     var out: Inventory = .{ .experts = experts, .shape = detected orelse shape_mod.flashnext_125b, .has_mtp = detected == null or detected.?.id == .flashnext_125b };
-    for ([_][]const u8{ "language_model.", "mtp." }) |prefix| {
-        var ck = try Checkpoint.openModelPrefix(a, io, dir, prefix);
-        defer ck.close();
-        var seen: std.StringHashMapUnmanaged(void) = .empty;
-        defer seen.deinit(a);
-        for (ck.files.items) |*file| {
-            var it = file.names.iterator();
-            while (it.next()) |item| {
-                if ((try seen.getOrPut(a, item.key_ptr.*)).found_existing) return error.DuplicateTensor;
-                const name = item.key_ptr.*;
-                if (std.mem.startsWith(u8, name, "language_model.mtp.") or std.mem.startsWith(u8, name, "mtp.")) out.has_mtp = true;
-                const stem = for ([_][]const u8{ ".weight", ".scales", ".biases" }) |suffix| {
-                    if (std.mem.endsWith(u8, name, suffix)) break name[0 .. name.len - suffix.len];
-                } else name;
-                const entry = item.value_ptr.*;
-                const q = if (packedTensor(name) and (entry.dtype == .u32 or std.mem.endsWith(u8, name, ".scales") or std.mem.endsWith(u8, name, ".biases"))) try widths.width(stem) else widths.global;
-                try out.includeWidth(name, entry, .{ .bits = q.bits, .group = q.group });
-            }
-        }
+    const lm_count = try scanPrefixSet(Checkpoint, a, io, dir, &.{"language_model."}, widths, &out);
+    _ = try scanPrefixSet(Checkpoint, a, io, dir, &.{"mtp."}, widths, &out);
+    if (lm_count == 0) {
+        _ = try scanPrefixSet(Checkpoint, a, io, dir, &.{ "model.embed_tokens.", "model.hyper_connection_mixer.", "model.layers.", "lm_head." }, widths, &out);
     }
     const tfq3 = try tfq3_files.scan(io, dir, tfq3_files.max_layers);
     if (tfq3.any) {
@@ -186,4 +205,22 @@ test "Flash Next memory: 256-expert inventory divides routed parts by 256 instea
     try std.testing.expectEqual(@as(u64, 256 * 1024), p.routed);
     try std.testing.expectEqual(@as(u64, 1024), p.expert_parts[0]);
     try std.testing.expectError(error.BadExpertTensor, p.includeWidth("language_model.model.layers.0.mlp.switch_mlp.up_proj.weight", Entry{ .dtype = .u32, .end = 255 }, .{ .bits = 8, .group = 64 }));
+}
+
+test "Flash Next memory: top-level model.*/lm_head.* tensors price identically while vision_tower is ignored" {
+    const Entry = struct { dtype: enum { u32, bf16, f32 }, begin: usize = 0, end: usize };
+    var p: Inventory = .{ .experts = 256, .shape = @import("shape.zig").qwen4_35b, .has_mtp = false };
+    try p.includeWidth("model.embed_tokens.weight", Entry{ .dtype = .u32, .end = 4096 }, .{ .bits = 4, .group = 64 });
+    try p.includeWidth("model.layers.1.ple.ple_embedding.ngram_embedding.0.weight", Entry{ .dtype = .u32, .end = 8192 }, .{ .bits = 4, .group = 64 });
+    try p.includeWidth("model.layers.0.mlp.switch_mlp.gate_proj.weight", Entry{ .dtype = .u32, .end = 256 * 512 }, .{ .bits = 4, .group = 64 });
+    try p.includeWidth("model.layers.0.self_attn.q_proj.weight", Entry{ .dtype = .u32, .end = 1000 }, .{ .bits = 4, .group = 64 });
+    try p.includeWidth("lm_head.weight", Entry{ .dtype = .u32, .end = 2000 }, .{ .bits = 4, .group = 64 });
+    try p.includeWidth("model.vision_tower.blocks.0.attn.qkv.weight", Entry{ .dtype = .bf16, .end = 99999 }, .{ .bits = 4, .group = 64 });
+    try std.testing.expectEqual(@as(u64, 4096 + 8192 + 256 * 512), p.raw);
+    try std.testing.expectEqual(@as(u64, 8192), p.ple);
+    try std.testing.expectEqual(@as(u64, 256 * 512), p.routed);
+    try std.testing.expectEqual(@as(u64, 3000), p.source);
+    try std.testing.expectEqual(@as(u64, 1000 + 4000), p.decode);
+    try std.testing.expectEqual(@as(u64, 1000 + 4000), p.prompt);
+    try std.testing.expectEqual(@as(u64, 2), p.tensors);
 }

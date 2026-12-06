@@ -54,6 +54,7 @@ fn refuseTfq3SsdExperts(io: Io, model_dir: []const u8, ssd_experts: ?u64) !void 
 pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_dir: ?[]const u8, speed_up: ?[]const u8, window: fz.WindowSettings) !*Engine {
     try @import("env_validate.zig").startup();
     const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);
+    try load_admission.checkFsr(admitted, window);
     const paired = speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null;
     try fz.window_config.validateForShape(admitted.shape, window, paired);
     try refuseTfq3SsdExperts(io, model_dir, window.ssd_experts);
@@ -205,12 +206,17 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     var ple_values: config.PleRef = undefined;
     var attention_scale: f64 = undefined;
     var cfg = try config.Config.read(arena, io, model_dir); // read once: the reference values and the widths
-    r.ngram = @import("index.zig").ngramSpelling(index.object.get("weight_map").?.object);
+    const index_mod = @import("index.zig");
+    const weight_map = index.object.get("weight_map").?.object;
+    r.text_root = try index_mod.textRoot(weight_map);
+    r.ngram = index_mod.ngramSpelling(weight_map);
+    r.ngram_layout = try index_mod.ngramLayout(weight_map, &cfg);
+    const ngram_count = try index_mod.ngramTableCount(&cfg, r.ngram_layout);
     if (r.window.ssd_experts != null or r.window.ple_on_ssd or r.window.fsr_trace != null) {
         var widths = try @import("widths.zig").Widths.init(arena, &cfg);
         defer widths.deinit();
-        const direct = try @import("engine_widths.zig").read(&cfg, &widths, r.ngram);
-        r.fsr = try @import("fsr_runtime.zig").Runtime.init(r, io, @import("index.zig").mtpRoot(index.object.get("weight_map").?.object), direct.ple, e.identity_hash);
+        const direct = try @import("engine_widths.zig").readFor(&cfg, &widths, r.text_root, r.ngram, ngram_count, null, false, r.has_mtp);
+        r.fsr = try @import("fsr_runtime.zig").Runtime.init(r, io, index_mod.mtpRoot(weight_map), direct.ple, e.identity_hash);
     }
     if (dump_dir) |d| {
         const ref_file = try r.mapFile(try std.fmt.allocPrintSentinel(arena, "{s}/ref.json", .{d}, 0));
@@ -280,7 +286,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
                 else if (try @import("fsr_storage.zig").expert(r, j, k)) |buffer|
                     buffer
                 else
-                    try r.loadf("language_model.model.layers.{d}.mlp.{s}.{s}", .{ i, proj, suffix });
+                    try r.loadf("{s}model.layers.{d}.mlp.{s}.{s}", .{ r.text_root, i, proj, suffix });
             }
         }
         if (r.xpack and L.tfq3 == null) try r.repack(&L.ex);
@@ -288,7 +294,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     }
     m.mix = try hcOf(r, "mix", .{});
     m.head = try laneOf(r, "head", .{});
-    m.embed = .{ try r.load("language_model.model.embed_tokens.weight"), try r.load("language_model.model.embed_tokens.scales"), try r.load("language_model.model.embed_tokens.biases") };
+    m.embed = .{ try r.loadf("{s}model.embed_tokens.weight", .{r.text_root}), try r.loadf("{s}model.embed_tokens.scales", .{r.text_root}), try r.loadf("{s}model.embed_tokens.biases", .{r.text_root}) };
     m.ple = .{
         .kv = try laneOf(r, "ple.kv", .{}),
         .ks = try r.load("ple.ks"),
@@ -309,17 +315,20 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         m.ple.sizes[k] = ple_values.sizes[k];
         m.ple.offsets[k] = ple_values.offsets[k];
     }
-    r.ngram = @import("index.zig").ngramSpelling(index.object.get("weight_map").?.object);
+    const per_group = (ngram_count + GROUPS - 1) / GROUPS;
     for (0..GROUPS) |g| {
         if (r.fsr != null and r.fsr.?.ple != null) {
             for (0..3) |k| m.ple.tables[3 * g + k] = r.fsr.?.ple.?.buffers[k];
         } else {
-            m.ple.tables[3 * g + 0] = try r.group(16 * g, 16, "weight");
-            m.ple.tables[3 * g + 1] = try r.group(16 * g, 16, "scales");
-            m.ple.tables[3 * g + 2] = try r.group(16 * g, 16, "biases");
+            const first = g * per_group;
+            if (first >= ngram_count) return error.InvalidFlashNgram;
+            const count = @min(per_group, ngram_count - first);
+            m.ple.tables[3 * g + 0] = try r.group(first, count, "weight");
+            m.ple.tables[3 * g + 1] = try r.group(first, count, "scales");
+            m.ple.tables[3 * g + 2] = try r.group(first, count, "biases");
         }
     }
-    m.ple.scale = try fz.ple_scale.of(r, index.object.get("weight_map").?.object);
+    m.ple.scale = try fz.ple_scale.of(r, weight_map);
     const B = struct {
         fn of(rr: *Run, n: usize) !Buf {
             return .{ .b = try rr.buffer(n) };
@@ -464,7 +473,7 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
         defer widths.deinit();
         var tfq3_l: [LAYERS]bool = @splat(false);
         for (m.activeLayers(), 0..) |*L, i| tfq3_l[i] = L.tfq3 != null;
-        const ws = try @import("engine_widths.zig").readWithTfq3Mtp(&cfg, &widths, r.ngram, tfq3_l[0..s.layers], m.has_mtp and m.mtp.tfq3 != null, m.has_mtp);
+        const ws = try @import("engine_widths.zig").readFor(&cfg, &widths, r.text_root, r.ngram, ngram_count, tfq3_l[0..s.layers], m.has_mtp and m.mtp.tfq3 != null, m.has_mtp);
         var sets: [LAYERS + 1]@import("scale_index.zig").Set = undefined;
         for (m.activeLayers(), 0..) |*L, i| sets[i] = .{ .ex = &L.ex, .xw = ws.layers[i], .tfq3 = L.tfq3 != null };
         var n_sets = s.layers;
