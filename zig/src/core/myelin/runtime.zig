@@ -14,6 +14,7 @@ const open = @import("open_kernels.zig");
 const tx_mod = @import("tx.zig");
 const bg = @import("block_graph.zig");
 const hive_mod = @import("hive.zig");
+const widen = @import("widen.zig");
 const Allocator = std.mem.Allocator;
 
 pub const WakeFn = struct {
@@ -45,6 +46,7 @@ pub const EngineSlot = struct {
     local_calls: u64 = 0,
     synced_calls: u64 = 0,
     last_rows: u32 = 1,
+    widen: widen.Slot = .{},
 };
 
 const ReadyCandidate = struct {
@@ -147,15 +149,8 @@ pub const Myelin = struct {
 
     /// Records a weight read on the engine thread and returns the active (myelinated or baseline) projection.
     pub fn observeAndDispatch(f: *Myelin, key: fg.ShapeKey, rows: u32, long_prompt: bool, wt: bench.WeightSet, baseline: *const lane.Projection) *const lane.Projection {
-        const slot = f.findOrRegisterSlot(key, rows, long_prompt, wt, baseline);
-        if (f.state.currentMode() == .baseline) return baseline;
-        if (slot) |sl| if (sl.evolved) |*ev| {
-            if (rows <= ev.max_rows) {
-                _ = sl.witness_calls.fetchAdd(1, .monotonic);
-                return ev;
-            }
-        };
-        return baseline;
+        const sl = f.findOrRegisterSlot(key, rows, long_prompt, wt, baseline) orelse return baseline;
+        return widen.serve(sl, rows, baseline, f.state.currentMode() == .baseline);
     }
 
     pub fn observeAndDispatchOpen(f: *Myelin, kind: open.OpenKind, k: u32, n: u32, xs: bool, src: []const u8, baseline: mtl.Pipeline, rows: u32) open.OpenDispatch {
@@ -254,7 +249,7 @@ pub const Myelin = struct {
     }
 
     pub fn hasEngineWork(f: *Myelin) bool {
-        if (f.reset_pending.load(.acquire) or f.rollback_shape_id.load(.acquire) > 0 or f.tx.hasPending(f.io)) return true;
+        if (f.reset_pending.load(.acquire) or f.rollback_shape_id.load(.acquire) > 0 or f.tx.hasPending(f.io) or widen.due(f)) return true;
         f.bg_mutex.lockUncancelable(f.io);
         defer f.bg_mutex.unlock(f.io);
         return f.ready_slot != null;
@@ -273,6 +268,7 @@ pub const Myelin = struct {
         }
         f.flushSlotCounts();
         if (tx_mod.stepTxOnEngineThread(f, residency)) return true;
+        if (widen.step(f, yield_hook)) |stepped| return stepped;
         const ready = blk: {
             f.bg_mutex.lockUncancelable(f.io);
             defer f.bg_mutex.unlock(f.io);
@@ -298,7 +294,7 @@ pub const Myelin = struct {
         var dbuf0: [48]u8 = undefined;
         f.state.setActivity(std.fmt.bufPrint(&abuf, "Verifying 0-ULP gate & A-B-B-A on {s} ({s}, r={d})...", .{ pol.inferRole(ready.key), ready.genome.formatDna(&dbuf0), rows.bench_rows }) catch "Verifying candidate...");
 
-        const incumbent = sl.evolved orelse sl.baseline;
+        const incumbent = widen.statusQuo(sl, rows, ready.compiled.projection.max_rows);
         const outcome = bench.verifyAndBench(f.queue, ready.key, sl.baseline, incumbent, ready.genome, ready.compiled.projection, ready.compiled.compile_ms, wts, f.scratch.x.?, xs_opt, f.scratch.y_ref.?, f.scratch.y_cand.?, rows.test_rows, rows.bench_rows, yield_hook) catch {
             f.setShapeState(ready.shape_idx, if (sl.evolved != null) .evolved else .discovered);
             return f.dropCompiled(ready.compiled);
@@ -322,7 +318,7 @@ pub const Myelin = struct {
             proj.max_rows = @min(proj.max_rows, outcome.served_rows); // main's kernel past the rows it was checked at
             if (residency) |r| mtl.resident.fields.apply(&proj, r, true);
             tx_mod.pushMatmulJournal(f, sl, ready.shape_idx, residency);
-            sl.evolved = proj;
+            widen.install(sl, proj, ready.compiled.projection.max_rows, widen.wonAt(rows.bench_rows, outcome.served_rows));
             sl.witness_calls.store(0, .monotonic);
             sched.recordOutcome(f.gpa, &f.state, ready.shape_idx, ready.key, ready.genome, ready.origin, ready.donor_id, ready.compiled.source, outcome, rows.bench_rows, @intCast(sl.journal.len), true, lbl, dna, &mbuf);
             std.log.info("myelin: hot-swapped {s} -> {s} ({d:.1} -> {d:.1} us, +{d:.1}%, {s})", .{ lbl, dna, outcome.baseline_us, outcome.candidate_us, outcome.gain_pct, if (outcome.bit_exact and ready.genome.bitExact(ready.key)) "0-ULP" else "SK-gated" });
@@ -394,6 +390,8 @@ pub const Myelin = struct {
             s.custom = false;
             s.custom_label_len = 0;
             s.witness_calls = 0;
+            s.checked_rows = 0;
+            s.served_blocks = 0;
             s.journal_depth = 0;
             s.tx_id = 0;
             s.active_genome = s.baseline_genome;
@@ -480,6 +478,7 @@ pub const Myelin = struct {
             s.calls += delta;
             s.total_rows += delta * rows;
             s.last_rows = rows;
+            widen.publishLocked(s, sl);
             s.space_size = exp.countReachable(s.key, rows, allow_sk);
             const regime_flip = s.key.phase == .decode and (prev_m1 != (rows <= 1));
             if (s.stage >= 3 and (regime_flip or (s.bench_rows > 0 and pol.computeRows(s.key, rows, sl.baseline.max_rows).bench_rows >= s.bench_rows * 3))) {
