@@ -24,6 +24,10 @@ pub fn Ops(comptime G: type) type {
         trace_scope: []const u8 = "",
         profile: ?*Profile = null,
         part: Group = .hc_attention,
+        boundary: graph.Boundary = .attention,
+        taps: ?Taps = null,
+        /// A drafter's tapped layers: each one's attention input (the hyper-connection mix) is kept as it is made.
+        pub const Taps = struct { ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
@@ -108,6 +112,7 @@ pub fn Ops(comptime G: type) type {
                 .readout => .readout,
             };
             try o.at(o.part);
+            o.boundary = b;
             const sums = try o.scratch.take(h.rows, h.width / 256, .f32);
             const out = try o.take(h.rows, h.width);
             try o.gpu.hcNorm(o.hc(layer, b).norm, h, sums, out, eps);
@@ -147,6 +152,9 @@ pub fn Ops(comptime G: type) type {
             const sums = try o.scratch.take(up.rows, o.model.c.hidden / 32, .f32);
             try o.gpu.hcMix(up, normed, out, sums);
             try o.note(o.trace_layer, o.trace_scope, "mix", out);
+            if (o.taps) |taps| if (o.boundary == .attention) if (o.trace_layer) |layer| {
+                for (taps.layers, 0..) |tapped, k| if (tapped == layer) try taps.keep(taps.ptr, k, out);
+            };
             return out;
         }
         pub fn writeback(o: *Self, h: Tensor, branch: Tensor, injection: Tensor) !Tensor {
