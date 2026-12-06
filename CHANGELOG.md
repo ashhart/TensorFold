@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
+
 - qwen27: 8-bit g64 weights on the reg kernel, at the lane kernel's K split (#6099). Thanks to @MichaelARomig.
 
 - Tests: every model-file loader refuses a 40-file malformed-model corpus without crashing or over-allocating.
