@@ -26,33 +26,40 @@ __device__ __forceinline__ float col4(float v) {
     return __fadd_rn(v, __shfl_xor_sync(all, v, 4));
 }
 
-// Mixes then squares (m = 24) of C 2048 values: thread t's k = c 2048 + 8t + j, one fma chain; warps' sums in order.
+// Thread t's fma chain for mix m (m = 24: the squares) of C 2048 values: k = c 2048 + 8t + j, c then j in order.
+template <int C>
+__device__ __forceinline__ float mix_chain(const __nv_bfloat16* __restrict__ xr, const float* __restrict__ fn, int m,
+                                           int t) {
+    const float* f = fn + static_cast<long long>(m < M ? m : 0) * (C * 2048) + t * 8;
+    float acc = 0.0f;
+#pragma unroll 1
+    for (int c = 0; c < C; ++c) {
+        const uint4 xv = __ldg(reinterpret_cast<const uint4*>(xr + c * 2048 + t * 8));
+        const __nv_bfloat16* h = reinterpret_cast<const __nv_bfloat16*>(&xv);
+        if (m < M) {
+            const float4 lo = __ldg(reinterpret_cast<const float4*>(f + c * 2048));
+            const float4 hi = __ldg(reinterpret_cast<const float4*>(f + c * 2048 + 4));
+            const float fv[8] = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
+#pragma unroll
+            for (int j = 0; j < 8; ++j) acc = __fmaf_rn(__bfloat162float(h[j]), fv[j], acc);
+        } else {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const float v = __bfloat162float(h[j]);
+                acc = __fmaf_rn(v, v, acc);
+            }
+        }
+    }
+    return acc;
+}
+
+// Mixes then squares (m = 24) of C 2048 values: thread t's chains (mix_chain), each warp's butterfly, warps in order.
 template <int C>
 __device__ __forceinline__ void mix_sums(const __nv_bfloat16* __restrict__ xr, const float* __restrict__ fn,
                                          float (&part)[M + 1][T / 32], float (&mix)[M + 1], int t, int lane,
                                          int warp) {
     for (int m = 0; m <= M; ++m) {
-        const float* f = fn + static_cast<long long>(m < M ? m : 0) * (C * 2048) + t * 8;
-        float acc = 0.0f;
-#pragma unroll 1
-        for (int c = 0; c < C; ++c) {
-            const uint4 xv = __ldg(reinterpret_cast<const uint4*>(xr + c * 2048 + t * 8));
-            const __nv_bfloat16* h = reinterpret_cast<const __nv_bfloat16*>(&xv);
-            if (m < M) {
-                const float4 lo = __ldg(reinterpret_cast<const float4*>(f + c * 2048));
-                const float4 hi = __ldg(reinterpret_cast<const float4*>(f + c * 2048 + 4));
-                const float fv[8] = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
-#pragma unroll
-                for (int j = 0; j < 8; ++j) acc = __fmaf_rn(__bfloat162float(h[j]), fv[j], acc);
-            } else {
-#pragma unroll
-                for (int j = 0; j < 8; ++j) {
-                    const float v = __bfloat162float(h[j]);
-                    acc = __fmaf_rn(v, v, acc);
-                }
-            }
-        }
-        acc = warp_sum(acc);
+        const float acc = warp_sum(mix_chain<C>(xr, fn, m, t));
         if (lane == 0) part[m][warp] = acc;
     }
     __syncthreads();
@@ -126,21 +133,31 @@ __device__ __forceinline__ void norm_out(const float (&o)[2][8], float ss, float
     }
 }
 
-// Row blockIdx.x: thread t holds k = c 2048 + 8t + j (c, j < 8; k = 4096 s + h) of x and of each fn row.
-template <Fault F>
-__device__ __forceinline__ void pre(const __nv_bfloat16* __restrict__ x, long long xs, const float* __restrict__ fn,
-                                    const float* __restrict__ scale, const float* __restrict__ base,
-                                    const __nv_bfloat16* __restrict__ w, float* __restrict__ post,
-                                    float* __restrict__ comb, __nv_bfloat16* __restrict__ out, long long os,
-                                    float rms_eps, float hc_eps, float norm_eps, int iters) {
-    __shared__ float part[M + 1][T / 32];
-    __shared__ float mix[M + 1];
-    __shared__ float pmix[S];
-    __shared__ float sq[T / 32];
+// Mix blockIdx.y (24: the squares) of row blockIdx.x as mix_sums sums it, into mixes [rows][25] (ROW0: row 0's).
+template <bool ROW0>
+__device__ __forceinline__ void mix_one(const __nv_bfloat16* __restrict__ x, long long xs, const float* __restrict__ fn,
+                                        float* __restrict__ mixes) {
+    __shared__ float part[T / 32];
     const long long row = blockIdx.x;
-    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
-    const __nv_bfloat16* xr = x + row * xs;
-    mix_sums<8>(xr, fn, part, mix, t, lane, warp);
+    const int m = blockIdx.y, t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const float acc = warp_sum(mix_chain<8>(x + (ROW0 ? 0 : row) * xs, fn, m, t));
+    if (lane == 0) part[warp] = acc;
+    __syncthreads();
+    if (t == 0) {
+        float v = part[0];
+        for (int i = 1; i < T / 32; ++i) v = __fadd_rn(v, part[i]);
+        mixes[row * (M + 1) + m] = v;
+    }
+}
+
+// pre from a row's mixes: the mix RMS, pre, post and comb (warp 0), then the collapse's sums and its RMSNorm.
+template <Fault F>
+__device__ __forceinline__ void pre_tail(const __nv_bfloat16* __restrict__ xr, const float (&mix)[M + 1],
+                                         float (&pmix)[S], float (&sq)[T / 32], const float* __restrict__ scale,
+                                         const float* __restrict__ base, const __nv_bfloat16* __restrict__ w,
+                                         float* __restrict__ post, float* __restrict__ comb,
+                                         __nv_bfloat16* __restrict__ out, long long os, long long row, int t, int lane,
+                                         int warp, float rms_eps, float hc_eps, float norm_eps, int iters) {
     if (warp == 0) mix_out<F, S * D>(mix, pmix, scale, base, post, comb, row, lane, rms_eps, hc_eps, iters);
     __syncthreads();
     // thread t's outputs h = 2048 half + 8t + j: sum_s pre_s x_s from stream 0, squares of the unrounded sums
@@ -163,6 +180,44 @@ __device__ __forceinline__ void pre(const __nv_bfloat16* __restrict__ x, long lo
             ss = __fmaf_rn(v, v, ss);
         }
     norm_out(o, ss, sq, w, out, row, os, t, lane, warp, norm_eps);
+}
+
+// Row blockIdx.x: thread t holds k = c 2048 + 8t + j (c, j < 8; k = 4096 s + h) of x and of each fn row.
+template <Fault F>
+__device__ __forceinline__ void pre(const __nv_bfloat16* __restrict__ x, long long xs, const float* __restrict__ fn,
+                                    const float* __restrict__ scale, const float* __restrict__ base,
+                                    const __nv_bfloat16* __restrict__ w, float* __restrict__ post,
+                                    float* __restrict__ comb, __nv_bfloat16* __restrict__ out, long long os,
+                                    float rms_eps, float hc_eps, float norm_eps, int iters) {
+    __shared__ float part[M + 1][T / 32];
+    __shared__ float mix[M + 1];
+    __shared__ float pmix[S];
+    __shared__ float sq[T / 32];
+    const long long row = blockIdx.x;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const __nv_bfloat16* xr = x + row * xs;
+    mix_sums<8>(xr, fn, part, mix, t, lane, warp);
+    pre_tail<F>(xr, mix, pmix, sq, scale, base, w, post, comb, out, os, row, t, lane, warp, rms_eps, hc_eps, norm_eps,
+                iters);
+}
+
+// Row blockIdx.x's pre from mix_one's mixes [rows][25]: pre's outputs to the bit, its mixes summed by 25 blocks.
+template <Fault F>
+__device__ __forceinline__ void pre_mixed(const __nv_bfloat16* __restrict__ x, long long xs,
+                                          const float* __restrict__ mixes, const float* __restrict__ scale,
+                                          const float* __restrict__ base, const __nv_bfloat16* __restrict__ w,
+                                          float* __restrict__ post, float* __restrict__ comb,
+                                          __nv_bfloat16* __restrict__ out, long long os, float rms_eps, float hc_eps,
+                                          float norm_eps, int iters) {
+    __shared__ float mix[M + 1];
+    __shared__ float pmix[S];
+    __shared__ float sq[T / 32];
+    const long long row = blockIdx.x;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    if (t <= M) mix[t] = mixes[row * (M + 1) + t];
+    __syncthreads();
+    pre_tail<F>(x + row * xs, mix, pmix, sq, scale, base, w, post, comb, out, os, row, t, lane, warp, rms_eps, hc_eps,
+                norm_eps, iters);
 }
 
 // The first layer's pre (vLLM-ERNIE's broadcast): e as all 4 streams, fnb [24][4096] = fn's 4 blocks summed at load.
@@ -356,6 +411,31 @@ extern "C" __global__ void __launch_bounds__(256)
                                           float norm_eps, int iters) {
     ernie55m::pre<ernie55m::column_softmax>(x, xs, fn, scale, base, w, post, comb, out, os, rms_eps, hc_eps,
                                             norm_eps, iters);
+}
+
+// A few rows' pre mixes, each mix of each row a block (grid rows x 25), as tf_ernie55_mhc_pre sums them: mixes fp32.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ernie55_mhc_mix(const __nv_bfloat16* __restrict__ x, long long xs, const float* __restrict__ fn,
+                       float* __restrict__ mixes) {
+    ernie55m::mix_one<false>(x, xs, fn, mixes);
+}
+
+// The contract's planted control: every row's mixes from row 0's streams.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ctl_ernie55_mhc_mix_row0(const __nv_bfloat16* __restrict__ x, long long xs, const float* __restrict__ fn,
+                                float* __restrict__ mixes) {
+    ernie55m::mix_one<true>(x, xs, fn, mixes);
+}
+
+// tf_ernie55_mhc_pre from tf_ernie55_mhc_mix's mixes [rows][25]: the same outputs, one row a block.
+extern "C" __global__ void __launch_bounds__(256)
+    tf_ernie55_mhc_pre_mixed(const __nv_bfloat16* __restrict__ x, long long xs, const float* __restrict__ mixes,
+                             const float* __restrict__ scale, const float* __restrict__ base,
+                             const __nv_bfloat16* __restrict__ w, float* __restrict__ post, float* __restrict__ comb,
+                             __nv_bfloat16* __restrict__ out, long long os, float rms_eps, float hc_eps,
+                             float norm_eps, int iters) {
+    ernie55m::pre_mixed<ernie55m::none>(x, xs, mixes, scale, base, w, post, comb, out, os, rms_eps, hc_eps, norm_eps,
+                                        iters);
 }
 
 // bf16 rows e (es apart), fnb [24][4096], the norm's w: res's 4 streams (rs apart), post, comb, bf16 rows os apart.

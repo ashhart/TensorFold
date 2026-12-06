@@ -334,13 +334,14 @@ pub fn mhcParams(c: *const Config) mhc_cuda.mhc.Params {
     return .{ .rms_eps = eps, .hc_eps = @floatCast(c.hc.eps), .norm_eps = eps, .iters = c.hc.sinkhorn };
 }
 
-/// A side's mixes for n rows: post fp32 [n][streams], comb fp32 [n][streams][streams].
-pub const MhcBufs = struct { post: u64, comb: u64 };
+/// A side's mixes for n rows: post [n][4], comb [n][4][4] fp32; up to mix_rows rows, pre's mixes a block each (mixes).
+pub const MhcBufs = struct { post: u64, comb: u64, mixes: u64 = 0, mix_rows: usize = 0 };
 
 /// The sublayer's input h (bf16 [n][hidden], normed) from the streams res (bf16 [n][streams][hidden]), and the mixes.
 pub fn mhcPre(k: Kernels, s: cuda.Stream, c: *const Config, hy: weights.Hyper, b: MhcBufs, res: u64, h: u64, n: usize) !void {
     const m = k.mhc orelse return error.NoMhc;
     if (c.hidden != mhc_cuda.mhc.width or c.hc.streams != mhc_cuda.mhc.streams) return error.MhcShape;
+    if (n <= b.mix_rows) return m.preSplit(s, res, hy.fnw, hy.scale, hy.base, hy.norm, b.post, b.comb, h, b.mixes, .{ .rows = n }, mhcParams(c));
     try m.pre(s, res, hy.fnw, hy.scale, hy.base, hy.norm, b.post, b.comb, h, .{ .rows = n }, mhcParams(c));
 }
 
