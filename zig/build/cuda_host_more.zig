@@ -9,6 +9,7 @@ const checkpointCli = @import("cuda.zig").checkpointCli;
 
 /// Remaining CUDA host registrations, called in their original order after native startup checks.
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, native_modules: anytype, native: *std.Build.Module, skip_drafts: *std.Build.Step, windows_port: *std.Build.Step, server_steps: bool, build_options: *std.Build.Step.Options, step: *std.Build.Step) void {
+    @import("flashnext_carveout_host.zig").steps(b, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), native, step);
     const h3_checkpoint = b.createModule(.{ .root_source_file = b.path("zig/src/families/h3/checkpoint.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = @import("h3_host.zig").coreModule(b, host) }} });
     // the checkpoint maps its file with mmap: not Windows
     if (host.result.os.tag != .windows) step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = h3_checkpoint })).step);
