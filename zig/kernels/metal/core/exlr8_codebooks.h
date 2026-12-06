@@ -46,8 +46,8 @@ TF_E8_INLINE float tf_e8_half_round(float v) {
   else if (e < 102u) h = 0;
   else {
     const unsigned shift = 126u - e, m = (a & 0x7FFFFFu) | 0x800000u;
-    const unsigned rem = m & ((1u << shift) - 1u), half = 1u << (shift - 1u);
-    h = (m >> shift) + (rem > half || (rem == half && ((m >> shift) & 1u)));
+    const unsigned rem = m & ((1u << shift) - 1u), mid = 1u << (shift - 1u);
+    h = (m >> shift) + (rem > mid || (rem == mid && ((m >> shift) & 1u)));
   }
   return tf_e8_half(sign | h);
 }
@@ -63,8 +63,8 @@ TF_E8_INLINE unsigned tf_e8_round(float v) {
   if (e < 101u) return sign;
   const unsigned shift = 141u - e;
   const TfExlr8U64 m = (a & 0x7FFFFFu) | 0x800000u;
-  const TfExlr8U64 rem = m & ((TfExlr8U64(1) << shift) - TfExlr8U64(1)), half = TfExlr8U64(1) << (shift - 1u);
-  return sign | unsigned((m >> shift) + (rem > half || (rem == half && ((m >> shift) & TfExlr8U64(1)))));
+  const TfExlr8U64 rem = m & ((TfExlr8U64(1) << shift) - TfExlr8U64(1)), mid = TfExlr8U64(1) << (shift - 1u);
+  return sign | unsigned((m >> shift) + (rem > mid || (rem == mid && ((m >> shift) & TfExlr8U64(1)))));
 }
 TF_E8_INLINE float tf_e8_value(unsigned code) {
   if ((code & 127u) == 127u) return TF_E8_FLOAT(((code & 128u) << 24) | 0x7FC00000u);
