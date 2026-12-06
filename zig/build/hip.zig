@@ -58,13 +58,13 @@ pub fn loaderTests(b: *std.Build, test_step: *std.Build.Step) void {
 }
 /// The kernel dependency scan: part of `test` on every build, HIP or not, so a dropped include is caught.
 pub fn headerTests(b: *std.Build, test_step: *std.Build.Step) void {
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/build/hip_headers.zig"),
-        .target = b.graph.host,
-        .link_libc = true,
-    }) }));
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/hip_headers.zig"), .target = b.graph.host, .link_libc = true }) }));
     test_step.dependOn(&run.step);
     b.step("test-hip-headers", "The HIP dependency scan: every .hpp and each .hip a source includes").dependOn(&run.step);
+    const e4m3_mod = b.createModule(.{ .root_source_file = b.path("zig/src/hip/e4m3_decode_test.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "core", .module = coreModule(b, b.graph.host) }} });
+    const e4m3_run = b.addRunArtifact(b.addTest(.{ .root_module = e4m3_mod }));
+    test_step.dependOn(&e4m3_run.step);
+    b.step("test-hip-e4m3-decode-host", "Branchless FTZ-immune E4M3 decode bit-exact verification across all 256 codes").dependOn(&e4m3_run.step);
 }
 /// hip-host-test (part of `test`), hip-gpu-build and hip-gpu-test, hip-affine-build and hip-affine-test.
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options: *std.Build.Step.Options, test_step: *std.Build.Step, o: Options) void {
@@ -89,7 +89,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const hip_tests = b.addTest(.{ .root_module = hip_test_module });
     const run_hip_tests = b.addRunArtifact(hip_tests);
     test_step.dependOn(&run_hip_tests.step);
-    b.step("hip-host-test", "HIP admission tests without GPU work").dependOn(&run_hip_tests.step);
+    const hip_host = b.step("hip-host-test", "HIP admission tests without GPU work");
+    hip_host.dependOn(&run_hip_tests.step);
+    if (b.top_level_steps.get("test-hip-e4m3-decode-host")) |e4m3_step| hip_host.dependOn(&e4m3_step.step);
     const hipcc_resolved = resolveHipcc(b, o.hipcc);
     const hipcc = hipcc_resolved;
     const hip_include = o.hip_include orelse
