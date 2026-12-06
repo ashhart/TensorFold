@@ -65,7 +65,6 @@ export type History = { every: number; from: number; t: number[]; decode_tps: (n
 export type Access = { studio: { bind: string; local_only: boolean; token: boolean; via: string | null }; engine: { url: string; local_only: boolean; key_set: boolean; answers_without_key: boolean | null }; posture: 'ok' | 'warn' | 'danger' }
 
 export type EngineInfo = {
-  capabilities?: { thinking_budget?: boolean; [k: string]: unknown } | null
   ok: boolean
   status: 'stopped' | 'starting' | 'running' | 'unauthorized' | 'failed' | 'unreachable' | 'error'
   model: string | null
@@ -89,6 +88,7 @@ export type EngineInfo = {
   machine_memory?: { total: number; available: number; engine: number | null; headroom: 'ok' | 'tight' | 'low' }
   findings?: { id: string; level: 'bad' | 'warn' | 'info'; title: string; evidence: string; hint: string }[]
   context_length: number | null
+  capabilities?: { thinking_budget?: boolean; [k: string]: unknown } | null
   error: string | null
   managed: boolean
   owned: boolean
@@ -390,7 +390,8 @@ export const api = {
 
 // The Bench: a run's summary per suite and overall, as `tensorfold_web/bench.py` computes it.
 export type BenchBlock = {
-  prompts: number; tokens: number | null; tps: number | null; tps_no_drafts: number | null; gain: number | null
+  prompts: number; tokens: number | null; tps: number | null; tps_paired?: number | null; tps_no_drafts: number | null
+  gain: number | null; gain_pairs?: number
   ttft: number | null; ttft_answer?: number | null; prefill_s: number | null; gap_p50: number | null; gap_p95: number | null
   acceptance: number | null; checked: number; exact: number; errors: number
 }
@@ -458,7 +459,7 @@ export type SeriesConfig = { model: string; context: number | null; budget_fract
 export type SeriesRow = {
   index: number; label: string; config: SeriesConfig; run: string | null; status: string | null; error: string | null
   served: { model: string | null; context_tokens?: number | null; budget_fraction?: number | null; loaded_s?: number | null } | null
-  tps: number | null; tps_no_drafts: number | null; ttft: number | null; exact: number | null; checked: number | null
+  tps: number | null; tps_paired?: number | null; tps_no_drafts: number | null; ttft: number | null; exact: number | null; checked: number | null
   j_per_token: number | null; engine_peak_bytes: number | null; right: number | null; items: number | null
   vs_first: null | { refused: string } | { speed: Comparison['speed']; same_text: number; pairs: number; findings: string[]; quality?: Comparison['exactness'] }
 }
@@ -468,7 +469,7 @@ export type SeriesDoc = { id: string; created: number; status: string; mode: str
 export type CompareSide = { tps: number | null; ttft: number | null; tokens: number | null; prefill_tps: number | null; error: string | null; pass: boolean | null }
 export type ComparePair = { suite: string; suite_name: string; prompt: string; a: CompareSide; b: CompareSide; same_text: boolean; same_tokens: boolean; change: number | null }
 export type CompareWho = { id: string; created: number; mode: BenchMode; model: string | null; engine: string | null; chip: string | null; ram_bytes: number | null; studio: string; suites_version: { version: number | null; digest: string } | null; status: string }
-export type CompareOverall = { tps: number | null; tps_no_drafts: number | null; gain: number | null; ttft: number | null; exact: number | null; checked: number | null; j_per_token: number | null; avg_watts: number | null; engine_peak_bytes: number | null }
+export type CompareOverall = { tps: number | null; tps_paired?: number | null; tps_no_drafts: number | null; gain: number | null; gain_pairs?: number | null; ttft: number | null; exact: number | null; checked: number | null; j_per_token: number | null; avg_watts: number | null; engine_peak_bytes: number | null }
 export type Comparison = {
   a: CompareWho; b: CompareWho; notes: string[]; pairs: ComparePair[]; findings: string[]; same_text: number
   by_suite?: Record<string, { name: string; checked: number; only_a: number; only_b: number; p: number }>
