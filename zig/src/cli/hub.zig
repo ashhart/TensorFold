@@ -101,15 +101,8 @@ pub fn hexSha(text: []const u8) bool {
     return true;
 }
 
-/// A branch, tag or sha as one URL path segment: letters, digits, '-', '_' and '.', never "..".
-pub fn revisionOk(text: []const u8) bool {
-    if (text.len == 0 or std.mem.indexOf(u8, text, "..") != null) return false;
-    for (text) |ch| {
-        const ok = std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.';
-        if (!ok) return false;
-    }
-    return true;
-}
+/// The shared branch, tag and SHA component validation used by info and serve.
+pub const revisionOk = @import("checkpoint_config").index.revisionOk;
 
 /// The cached snapshot serving `repo`: refs/main's revision, else the newest snapshot with a config.json.
 pub fn cachedSnapshot(a: Allocator, io: std.Io, hub: []const u8, repo: []const u8) !?[]const u8 {
@@ -123,6 +116,10 @@ pub fn cachedSnapshotRev(a: Allocator, io: std.Io, hub: []const u8, repo: []cons
     const snapshots = try std.fs.path.join(a, &.{ root, "snapshots" });
     if (revision) |requested| {
         if (!revisionOk(requested)) return null;
+        if (hexSha(requested)) {
+            const snapshot = try std.fs.path.join(a, &.{ snapshots, requested });
+            return if (isDir(io, snapshot)) snapshot else null;
+        }
         if (readSmall(a, io, try std.fs.path.join(a, &.{ root, "refs", requested }))) |ref| {
             const rev = std.mem.trim(u8, ref, " \r\n");
             if (hexSha(rev)) {
@@ -430,6 +427,53 @@ test "a checkpoint's size counts shards in a folder inside it" {
     var buf: [64]u8 = undefined;
     const dir = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     try std.testing.expectEqual(@as(u64, 9), try sizeOf(gpa, io, dir));
+}
+
+test "hub revisions: cache lookup rejects invalid revisions and accepts named refs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha);
+    try tmp.dir.createDirPath(io, "models--Org--Repo/refs");
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/refs/release-1.2_3", .data = sha ++ "\n" });
+    for ([_][]const u8{ "", ".", "..", "../x", "a/b", "a\\b", ".hidden", "a..b", "a@b" }) |revision|
+        try std.testing.expect(try cachedSnapshotRev(a, io, root, "Org/Repo", revision) == null);
+    const named = (try cachedSnapshotRev(a, io, root, "Org/Repo", "release-1.2_3")).?;
+    try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha }), named);
+}
+
+fn checkPinnedSnapshot(present: bool) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    if (present) try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha_a);
+    try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha_b);
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/snapshots/" ++ sha_b ++ "/config.json", .data = "{}" });
+    try tmp.dir.createDirPath(io, "models--Org--Repo/refs");
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/refs/" ++ sha_a, .data = sha_b ++ "\n" });
+    const pinned = try cachedSnapshotRev(a, io, root, "Org/Repo", sha_a);
+    if (present) {
+        try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha_a }), pinned.?);
+    } else try std.testing.expect(pinned == null);
+}
+
+test "hub revisions: a full SHA ignores a conflicting cached ref" {
+    try checkPinnedSnapshot(true);
+}
+
+test "hub revisions: a missing full SHA never falls back to another snapshot" {
+    try checkPinnedSnapshot(false);
 }
 
 test "security: ensureDirPath follows symlinked cache and parent directories and rejects non-directories" {
