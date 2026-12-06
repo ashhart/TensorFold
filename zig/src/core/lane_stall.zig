@@ -12,7 +12,7 @@ pub const Watch = struct {
     unhealthy: std.atomic.Value(bool) = .init(false),
     episodes: std.atomic.Value(u64) = .init(0),
     stopping: std.atomic.Value(bool) = .init(false),
-    mutex: std.atomic.Mutex = .unlocked,
+    mutex: std.Io.Mutex = .init,
     active: usize = 0,
     began_ns: u64 = 0,
     limit_ns: u64 = 0,
@@ -36,6 +36,8 @@ pub const Watch = struct {
         w.limit_ns = config.timeout_ns;
         w.exit = config.exit;
         w.stopping.store(false, .release);
+        if (config.exit and !@import("builtin").is_test)
+            std.log.warn("{s}: --stall-exit enabled ({d} s); ensure --stall-seconds exceeds the slowest prompt call", .{ w.family, config.timeout_ns / std.time.ns_per_s });
         w.thread = try std.Thread.spawn(.{}, run, .{w});
         w.enabled.store(true, .release);
     }
@@ -67,7 +69,7 @@ pub const Watch = struct {
     }
     pub fn beginAt(w: *Watch, now_ns: u64) void {
         w.lock();
-        defer w.mutex.unlock();
+        defer w.mutex.unlock(w.io);
         if (w.active == 0) w.began_ns = now_ns;
         w.active += 1;
     }
@@ -78,7 +80,7 @@ pub const Watch = struct {
     /// The scope that stalled has ended: health and admission return; the episode stays counted.
     pub fn endScope(w: *Watch) void {
         w.lock();
-        defer w.mutex.unlock();
+        defer w.mutex.unlock(w.io);
         std.debug.assert(w.active > 0);
         w.active -= 1;
         if (w.active == 0) w.unhealthy.store(false, .release);
@@ -90,7 +92,7 @@ pub const Watch = struct {
         const expired = w.limit_ns > 0 and w.active > 0 and now_ns -| w.began_ns >= w.limit_ns;
         const newly = expired and !w.unhealthy.swap(true, .acq_rel);
         if (newly) _ = w.episodes.fetchAdd(1, .acq_rel);
-        w.mutex.unlock();
+        w.mutex.unlock(w.io);
         if (!newly) return false;
         if (!@import("builtin").is_test)
             std.log.warn("{s}: engine stall: a round has run for {d} s (--stall-seconds); /health is 503 and new requests are refused until it ends{s}", .{ w.family, w.limit_ns / std.time.ns_per_s, if (w.exit) "; exiting (--stall-exit)" else "" });
@@ -114,12 +116,12 @@ pub const Watch = struct {
         return @intCast(@max(0, std.Io.Clock.awake.now(w.io).toNanoseconds()));
     }
     fn lock(w: *Watch) void {
-        while (!w.mutex.tryLock()) std.atomic.spinLoopHint();
+        w.mutex.lockUncancelable(w.io);
     }
 };
 
 test "lane sentinel: idle, short prompt scopes, repeated checks, recovery and another episode" {
-    var w: Watch = .{ .limit_ns = 100 };
+    var w: Watch = .{ .limit_ns = 100, .io = std.testing.io };
     try std.testing.expect(!w.checkAt(100000));
     w.beginAt(1000);
     try std.testing.expect(!w.checkAt(1099));
@@ -150,7 +152,7 @@ test "lane sentinel: exit is opt-in and is decided once for an expired scope" {
         }
     };
     Exit.calls = 0;
-    var w: Watch = .{ .limit_ns = 100, .exit_hook = Exit.call };
+    var w: Watch = .{ .limit_ns = 100, .io = std.testing.io, .exit_hook = Exit.call };
     w.beginAt(0);
     try std.testing.expect(w.checkAt(100));
     try std.testing.expectEqual(@as(usize, 0), Exit.calls);
