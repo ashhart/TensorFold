@@ -133,3 +133,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
     };
 }
+
+test "exl3: restacking preserves taught shared widths through the actual config reader" {
+    const config = @import("../../cuda_config.zig");
+    const a = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, fixture, .{});
+    defer parsed.deinit();
+    const text = &parsed.value.object.getPtr("text_config").?.object;
+    try text.put(a, "tensorfold_learned_neurons", .{ .integer = 64 });
+    try text.put(a, "shared_expert_intermediate_size", .{ .integer = 704 });
+    const bytes = try std.json.Stringify.valueAlloc(a, parsed.value, .{});
+    defer a.free(bytes);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = bytes });
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(dir);
+    try std.testing.expectEqual(config.Mode.exl3, try config.mode(a, std.testing.io, dir));
+}

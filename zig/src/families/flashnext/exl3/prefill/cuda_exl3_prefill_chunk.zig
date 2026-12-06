@@ -387,5 +387,5 @@ fn layerBlock(comptime Tri: type, p: *batch.Pass(Tri), lw: *const @import("../..
     try p.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", m * dims, m, dims, streams, 4, 1, 1, out_sk);
     try p.readout(lw.mlp_hc, 0, m);
     try p.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, m);
-    try p.tri.topkMany(s.router_l, s.picks, s.wts, m);
+    try p.tri.topkMany(s.router_l, s.picks, s.wts, m, s.slots);
 }

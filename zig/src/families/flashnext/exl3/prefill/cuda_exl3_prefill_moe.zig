@@ -107,7 +107,7 @@ pub fn rankSum(dp: *Deep, p: anytype, x: *const load.Experts, n: usize, sub: usi
     if (world == 1) {
         const root = .{
             .k = p.k,
-            .s = .{ .y = y, .wts = wts, .picks = dp.dptr(dp.lay.picks) },
+            .s = .{ .y = y, .wts = wts, .slots = slots, .picks = dp.dptr(dp.lay.picks) },
             .rows = n,
             .stream = st,
         };
