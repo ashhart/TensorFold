@@ -103,3 +103,6 @@ test {
 }
 
 pub const residency = @import("residency.zig");
+
+pub const exlr8_weights = @import("exlr8_weights.zig");
+pub const exlr8_gpu = @import("exlr8_gpu.zig");
