@@ -115,6 +115,21 @@ fn solid(comptime w: usize, comptime h: usize, rgb: [3]u8) [w * h * 3]u8 {
     return frame;
 }
 
+/// The U and V bytes of one 4:4:4 1x1 frame, so rounding is read without subsampling.
+fn chromaOf(gpa: Allocator, rgb: [3]u8) ![2]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var w = try y4m.Writer.init(gpa, &out.writer, .{ .width = 1, .height = 1, .fps_num = 1, .chroma = .yuv444p });
+    defer w.deinit();
+    const frame = solid(1, 1, rgb);
+    try w.writeHeader();
+    try w.writeRgb24Frame(&frame);
+    try w.finish();
+    var p = try parse(gpa, out.written());
+    defer p.deinit(gpa);
+    return .{ p.frames[0][1], p.frames[0][2] };
+}
+
 test "y4m: the 4:2:0 header is the exact YUV4MPEG2 line and a frame is the marker plus its planes" {
     const gpa = std.testing.allocator;
     const y = [_]u8{ 16, 17, 18, 19, 20, 21, 22, 23 };
@@ -172,9 +187,9 @@ test "y4m: BT.709 limited-range primaries land on their known planes" {
         .{ .rgb = .{ 0, 0, 0 }, .y = 16, .u = 128, .v = 128 },
         .{ .rgb = .{ 255, 255, 255 }, .y = 235, .u = 128, .v = 128 },
         .{ .rgb = .{ 128, 128, 128 }, .y = 126, .u = 128, .v = 128 },
-        .{ .rgb = .{ 255, 0, 0 }, .y = 62, .u = 103, .v = 240 },
-        .{ .rgb = .{ 0, 255, 0 }, .y = 172, .u = 43, .v = 27 },
-        .{ .rgb = .{ 0, 0, 255 }, .y = 31, .u = 240, .v = 119 },
+        .{ .rgb = .{ 255, 0, 0 }, .y = 62, .u = 102, .v = 240 },
+        .{ .rgb = .{ 0, 255, 0 }, .y = 172, .u = 42, .v = 26 },
+        .{ .rgb = .{ 0, 0, 255 }, .y = 31, .u = 240, .v = 118 },
     };
     for (cases) |case| {
         var out: std.Io.Writer.Allocating = .init(gpa);
@@ -192,6 +207,19 @@ test "y4m: BT.709 limited-range primaries land on their known planes" {
         try std.testing.expectEqual(case.u, p.frames[0][4]);
         try std.testing.expectEqual(case.v, p.frames[0][5]);
     }
+}
+
+test "y4m: chroma rounding is symmetric across zero for complementary primaries" {
+    const gpa = std.testing.allocator;
+    const red = try chromaOf(gpa, .{ 255, 0, 0 });
+    const cyan = try chromaOf(gpa, .{ 0, 255, 255 });
+    try std.testing.expectEqual(@as(u8, 102), red[0]);
+    try std.testing.expectEqual(@as(u8, 240), red[1]);
+    try std.testing.expectEqual(@as(u8, 154), cyan[0]);
+    try std.testing.expectEqual(@as(u8, 16), cyan[1]);
+    // Red and cyan are complements: equal magnitudes either side of 128, not a +1 bias on the negative side.
+    try std.testing.expectEqual(@as(i32, 128) - @as(i32, red[0]), @as(i32, cyan[0]) - 128);
+    try std.testing.expectEqual(@as(i32, red[1]) - 128, 128 - @as(i32, cyan[1]));
 }
 
 test "y4m: 4:2:0 chroma is the rounded mean of the four pixels' 4:4:4 chroma" {
@@ -277,6 +305,7 @@ test "y4m: a mismatched RGB buffer or plane refuses and poisons later writes" {
     const black = solid(2, 2, .{ 0, 0, 0 });
     const four: [4]u8 = @splat(0);
     try std.testing.expectError(error.BufferSize, w.writeYuv420pFrame(&four, &[_]u8{ 1, 2 }, &[_]u8{1}));
+    try std.testing.expectError(error.Failed, w.writeHeader());
     try std.testing.expectError(error.Failed, w.writeRgb24Frame(&black));
 
     var out2: std.Io.Writer.Allocating = .init(gpa);

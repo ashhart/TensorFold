@@ -232,7 +232,9 @@ pub fn frameBytes(width: u32, height: u32) EncError!usize {
 fn validate(options: EncoderOptions) EncError!EncOptionsBlob {
     if (options.width < 2 or options.height < 2 or options.width > 32768 or options.height > 32768) return error.Invalid;
     if ((options.width & 1) != 0 or (options.height & 1) != 0) return error.Invalid;
-    if (options.fps_num == 0 or options.fps_den == 0) return error.Invalid;
+    const max_fps: u32 = @intCast(std.math.maxInt(c_int));
+    if (options.fps_num == 0 or options.fps_num > max_fps) return error.Invalid;
+    if (options.fps_den == 0 or options.fps_den > max_fps) return error.Invalid;
     if (options.quality > 100) return error.Invalid;
     return .{
         .width = @intCast(options.width),
