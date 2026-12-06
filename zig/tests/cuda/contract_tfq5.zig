@@ -19,12 +19,9 @@ fn depth(s: c.Shape) usize {
     return s.k + 32;
 }
 
-/// main's split before #6326, from the live row count: the planted fault the control launches with.
+/// main's default split, from the live row count: the planted fault the control launches with.
 pub fn rowSplit(n: u32, k: u32, rows: usize) u32 {
-    if (rows > 4 or n < 128 or k < 256) return 1;
-    const active: u32 = (n >> 7) * @as(u32, @intCast(rows));
-    if (active >= 128) return 1;
-    return @max(@as(u32, 1), @min(@as(u32, 8), @min((128 + active - 1) / active, k >> 7)));
+    return tf5.pickSplitK(n, k, rows);
 }
 
 fn sh(rows: usize, n: usize, k: usize) c.Shape {
@@ -271,6 +268,7 @@ pub const Set = struct {
         errdefer gpu.gpa.destroy(set);
         set.k5 = try tf5.Kernels.load(gpu.d);
         errdefer set.k5.unload();
+        set.k5.shape_split = true; // the opt-in under test: TF_CUDA_TFQ5_SHAPE_SPLITK=1
         try set.k5.reserve(0, 8 * 16384 * 8); // the engine's reservation: 8 rows at split 8
         set.tables = try tf5.uploadCanonicalTables(gpu.d);
         errdefer set.tables.deinit();
@@ -301,7 +299,7 @@ pub fn run(gpu: check.Gpu) !void {
     if (t.problems() > 0) return error.TestFailed;
 }
 
-test "contract_tfq5: main's row-count split equals the shape's at one row and differs at 2-8 rows" {
-    try std.testing.expectEqual(tf5.pickSplitK(1024, 1024), rowSplit(1024, 1024, 1));
-    for ([_]usize{ 2, 4, 8 }) |rows| try std.testing.expect(rowSplit(4096, 1024, rows) != tf5.pickSplitK(4096, 1024));
+test "contract_tfq5: main's default row-count split equals the shape's at one row and differs at 2-8 rows" {
+    try std.testing.expectEqual(tf5.pickSplitKShape(1024, 1024), rowSplit(1024, 1024, 1));
+    for ([_]usize{ 2, 4, 8 }) |rows| try std.testing.expect(rowSplit(4096, 1024, rows) != tf5.pickSplitKShape(4096, 1024));
 }
