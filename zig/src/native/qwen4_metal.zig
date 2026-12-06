@@ -28,9 +28,9 @@ const P = struct {
     pub fn room(p: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
         // Stay within the GPU recommendation, with the same fixed driver/staging reserve as other native engines.
         const ceiling = p.storage.device.maxWorkingSet();
-        if (ceiling == 0) return error.Qwen4MemoryBudget;
-        return ceiling -| p.storage.device.allocated() -| @import("sys").memory_policy.margin;
+        return F.metal_plan.room(ceiling, p.storage.device.allocated(), @import("sys").memory_policy.margin);
     }
+    pub const fitHint = F.metal_plan.fitHint;
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
             var g = try G.load(a, b, c, problem, .hf);
@@ -71,7 +71,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
     }
     var p: F.Problem = .{};
     return Native.open(gpa, io, o, &p) catch |err| {
-        problem.* = try std.fmt.allocPrint(a, "Qwen4 Metal refused {s}: {s}", .{ if (p.name().len > 0) p.name() else "native load", @errorName(err) });
+        problem.* = try std.fmt.allocPrint(a, "Qwen4 Metal refused {s}: {s}{s}", .{ if (p.name().len > 0) p.name() else "native load", @errorName(err), p.fit_hint[0..p.fit_hint_len] });
         return null;
     };
 }
