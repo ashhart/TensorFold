@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: every model-file loader refuses a 40-file malformed-model corpus without crashing or over-allocating.
+
 - Metal (Hunyuan-4 Flash): Macs before M5 load and serve the MLX 4-bit build; the routed experts take the full 512-row prompt frame, with the same bytes per row.
 
 - Metal: first-touch residency before residency sets and command-queue epoch recovery after a GPU fault; HIP gfx11: branchless exact E4M3 decode in place of the LDS table.
