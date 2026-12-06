@@ -206,6 +206,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;
+            h.host.keep_reply = cache > 0;
             try h.host.start();
             h.started = true;
             if (e.mapped_selection) |selection| if (selection.reduced or selection.reserve_unmet) {
