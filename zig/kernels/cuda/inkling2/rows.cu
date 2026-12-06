@@ -77,64 +77,81 @@ TF_INK2_ROWDOT_TILES(tf_ink2_rowdot_tiles_bf16, uint16_t, ink2r::tobf)
 
 #include "rowdot_stage.cuh"
 
-// Fetch the next encoded K128 tile before computing the current tile; keep the baseline arithmetic.
+// tf_ink2_rowdot_tiles_bf16's sums, a lane 8 rows x 8 outs; a smem word = bf16 columns c, c + 32: two links of a chain
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot_tiles_bf16_staged(
     const uint16_t* __restrict__ x, const uint16_t* __restrict__ W,
     uint16_t* __restrict__ out, int rows, int J, int C, int act) {
     using namespace ink2r;
-    __shared__ float xs[kRows][kCols];
-    __shared__ float ws[kOuts][kCols];
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    __shared__ __align__(16) uint32_t xs[kRows][kCols / 2];
+    __shared__ __align__(16) uint32_t ws[kOuts][kCols / 2];
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, wr = warp >> 1, wo = warp & 1;
     const int r0 = blockIdx.x * kRows, j0 = blockIdx.y * kOuts;
-    float acc[4][kOuts];
-_Pragma("unroll")
-    for (int i = 0; i < 4; ++i)
-_Pragma("unroll")
-        for (int j = 0; j < kOuts; ++j) acc[i][j] = 0.0f;
-    uint4 next[ink2_stage::pieces];
+    float acc[8][8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+#pragma unroll
+        for (int j = 0; j < 8; ++j) acc[i][j] = 0.0f;
+    uint4 next[ink2_stage::pieces][2];
 #pragma unroll
     for (int slot = 0; slot < ink2_stage::pieces; ++slot)
-        next[slot] = ink2_stage::load<uint4>(x, W, rows, J, C, r0, j0, 0, threadIdx.x, slot);
+#pragma unroll
+        for (int h = 0; h < 2; ++h)
+            next[slot][h] = ink2_stage::load<uint4>(x, W, rows, J, C, r0, j0, 0, threadIdx.x, slot, h);
     for (int c0 = 0; c0 < C; c0 += kCols) {
         __syncthreads();
 #pragma unroll
         for (int slot = 0; slot < ink2_stage::pieces; ++slot) {
             const ink2_stage::Piece p = ink2_stage::piece(threadIdx.x, slot);
-            float* d = p.row >= kRows ? &ws[p.row - kRows][p.column] : &xs[p.row][p.column];
-            const uint4 v = next[slot];
-            const uint32_t u[4] = {v.x, v.y, v.z, v.w};
+            if (p.row >= ink2_stage::live / 8) break;
+            const int pair = p.column >> 6;
+            uint32_t* d = (p.row >= kRows ? ws[p.row - kRows] : xs[p.row]) + 32 * pair + (p.column & 31);
+            const uint32_t a[4] = {next[slot][0].x, next[slot][0].y, next[slot][0].z, next[slot][0].w};
+            const uint32_t b[4] = {next[slot][1].x, next[slot][1].y, next[slot][1].z, next[slot][1].w};
+            uint32_t v[8];
 #pragma unroll
             for (int k = 0; k < 4; ++k) {
-                d[2 * k] = ink2r::bf(static_cast<uint16_t>(u[k] & 0xffffu));
-                d[2 * k + 1] = ink2r::bf(static_cast<uint16_t>(u[k] >> 16));
+                v[2 * k] = __byte_perm(a[k], b[k], 0x5410);
+                v[2 * k + 1] = __byte_perm(a[k], b[k], 0x7632);
             }
+            const uint4 h0 = make_uint4(v[0], v[1], v[2], v[3]), h1 = make_uint4(v[4], v[5], v[6], v[7]);
+            // pair 1 stores its halves in the other order: each 8-lane phase of a 16-byte store hits 32 banks
+            *reinterpret_cast<uint4*>(d + 4 * pair) = pair ? h1 : h0;
+            *reinterpret_cast<uint4*>(d + 4 - 4 * pair) = pair ? h0 : h1;
         }
         __syncthreads();
 #pragma unroll
         for (int slot = 0; slot < ink2_stage::pieces; ++slot)
-            next[slot] = ink2_stage::load<uint4>(x, W, rows, J, C, r0, j0, c0 + kCols, threadIdx.x, slot);
-        for (int m = 0; m < kCols / 32; ++m) {
-            const int c = m * 32 + lane;
-            float xv[4], wv[kOuts];
-_Pragma("unroll")
-            for (int i = 0; i < 4; ++i) xv[i] = xs[warp * 4 + i][c];
-_Pragma("unroll")
-            for (int j = 0; j < kOuts; ++j) wv[j] = ws[j][c];
-_Pragma("unroll")
-            for (int i = 0; i < 4; ++i)
-_Pragma("unroll")
-                for (int j = 0; j < kOuts; ++j) acc[i][j] += xv[i] * wv[j];
+#pragma unroll
+            for (int h = 0; h < 2; ++h)
+                next[slot][h] = ink2_stage::load<uint4>(x, W, rows, J, C, r0, j0, c0 + kCols, threadIdx.x, slot, h);
+#pragma unroll
+        for (int pair = 0; pair < 2; ++pair) {
+            uint32_t xw[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) xw[i] = xs[wr * 8 + i][32 * pair + lane];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const uint32_t ww = ws[wo * 8 + j][32 * pair + lane];
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {  // column 64 * pair + lane, then the same + 32
+                    const float wv = __uint_as_float(h ? ww & 0xffff0000u : ww << 16);
+#pragma unroll
+                    for (int i = 0; i < 8; ++i)
+                        acc[i][j] += __uint_as_float(h ? xw[i] & 0xffff0000u : xw[i] << 16) * wv;
+                }
+            }
         }
     }
-_Pragma("unroll")
-    for (int i = 0; i < 4; ++i) {
-        const int row = r0 + warp * 4 + i;
-_Pragma("unroll")
-        for (int j = 0; j < kOuts; ++j) {
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const int row = r0 + wr * 8 + i;
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
             float s = acc[i][j];
             for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
-            if (lane != 0 || row >= rows || j0 + j >= J) continue;
-            out[static_cast<size_t>(row) * J + j0 + j] = ink2r::tobf(act == 1 ? 1.0f / (1.0f + expf(-s)) : s);
+            const int col = j0 + wo * 8 + j;
+            if (lane != 0 || row >= rows || col >= J) continue;
+            out[static_cast<size_t>(row) * J + col] = ink2r::tobf(act == 1 ? 1.0f / (1.0f + expf(-s)) : s);
         }
     }
 }
