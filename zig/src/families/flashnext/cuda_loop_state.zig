@@ -45,7 +45,7 @@ pub const Scratch = struct {
     sh_xs: ?cuda.DeviceBuffer = null, // fp32 [rows, width / 32]
     sh_out: ?cuda.DeviceBuffer = null, // fp32 [rows, dims]
     sh_out16: ?cuda.DeviceBuffer = null, // bf16 [rows, dims]: the down lane's own output at one K slice
-    /// LoopCD's m_0 (loop_cd_ref "first" only): the on switch, and bf16 [rows, wide], pass 0's output. Not allocated otherwise.
+    /// LoopCD's m_0 (loop_cd_ref "first" only): the on switch, and bf16 [rows, wide]; not allocated otherwise.
     m0_on: bool = false,
     m0: ?cuda.DeviceBuffer = null,
 

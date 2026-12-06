@@ -116,9 +116,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_loop_swiglu(const __nv_bflo
     }
 }
 
-// LoopCD-Hidden in place on the streams entering the coda (vLLM's outlier_guarded_loopcd_hidden at outlier 0, thinking on):
-// h = m + omega * (m - ref) in fp32, then h * (rms(m) / rms(h)) over each group of H columns when RMS_MATCH (rms =
-// sqrt(mean + eps); H = W: one RMS over all four streams, as vLLM), rounded to bf16. Grid (rows, W / H), 256 threads.
+// LoopCD-Hidden in place: m + omega (m - ref) in fp32, rescaled to m's RMS over each group of H columns, bf16 out.
 extern "C" __global__ void __launch_bounds__(256) fn_loop_cd(__nv_bfloat16* M, const __nv_bfloat16* REF, float omega, int rms_match,
                                                             int H, float eps) {
     __shared__ float red_m[8];

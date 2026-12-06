@@ -338,7 +338,7 @@ test "LoopCD ref first on the CPU: m_0 as the reference, equal to prev at two pa
 }
 
 test "LoopCD-Hidden on the CPU: the published formula, ratio kept, RMS matched, the identities that must hold" {
-    // a hand case: m = [1, -1], ref = [1, 1], omega 1: h = [1, -3], scaled by rms(m) / rms(h) = sqrt((1 + eps) / (5 + eps))
+    // a hand case: m = [1, -1], ref = [1, 1], omega 1: h = [1, -3], scaled by sqrt((1 + eps) / (5 + eps))
     var out: [2]f32 = undefined;
     ref.loopCdHidden(&.{ 1, -1 }, &.{ 1, 1 }, &out, 1, 2, 1.0, true);
     const k: f32 = @sqrt(1.0 + la.rms_eps) / @sqrt(5.0 + la.rms_eps);

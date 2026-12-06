@@ -74,11 +74,9 @@ pub const Config = struct {
     /// The depth the checkpoint was trained at (`num_passes`); null: not stated. Deeper runs are not refused (the
     /// conditioning tables hold slots up to `max_passes`), only logged.
     num_passes: ?usize = null,
-    /// LoopCD-Hidden's weight (`loop_cd_omega`; --loop-cd-omega overrides): after the last pass the streams entering the
-    /// coda become m + omega (m - ref), rescaled to m's RMS when `cd_rms_match`. 0: off, the order unchanged.
+    /// LoopCD-Hidden's weight (`loop_cd_omega`; --loop-cd-omega overrides): coda input m + omega (m - ref); 0: off.
     cd_omega: f32 = 0.0,
-    /// `loop_cd_ref` (--loop-cd-ref overrides): false "prev" (ref = the last pass's input, m_{T-2}, vLLM's default);
-    /// true "first" (ref = m_0, pass 0's output, which pass 1 takes in; Strata's C++ engine). Equal at two passes.
+    /// `loop_cd_ref` (--loop-cd-ref overrides): false "prev" (ref m_{T-2}, vLLM's default); true "first" (ref m_0).
     cd_ref_first: bool = false,
     /// `loop_cd_rms_match`: rescale the extrapolated rows to the last pass's per-token RMS (over all four streams).
     cd_rms_match: bool = true,
@@ -101,7 +99,7 @@ pub const Config = struct {
         return passes > n;
     }
 
-    /// Whether LoopCD-Hidden runs at `passes`: two passes or more (a reference to extrapolate from), a weight, thinking on.
+    /// Whether LoopCD-Hidden runs at `passes`: two or more (a reference to extrapolate from), a weight, thinking on.
     pub fn cdOn(c: Config, passes: usize) bool {
         return passes >= 2 and c.cd_omega != 0 and c.cd_thinking;
     }
@@ -541,8 +539,7 @@ pub const Step = struct {
     mixer: bool = false,
     /// Before the step (the coda's first): streams = LoopCD-Hidden(streams, m_prev), m_prev the last pass's input.
     loop_cd: bool = false,
-    /// Before the step (pass 1's first, beside save_mprev): copy the streams, pass 0's output m_0, to LoopCD's own scratch.
-    /// Only with loop_cd_ref "first": the reference is then kept apart because m_prev moves on with every pass.
+    /// Before the step (pass 1's first): copy the streams, m_0, to LoopCD's scratch (ref "first" only).
     save_m0: bool = false,
 
     /// The step reads materialized streams: the pending MoE write-back is applied before anything else.

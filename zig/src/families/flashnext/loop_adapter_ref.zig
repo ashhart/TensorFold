@@ -87,8 +87,7 @@ pub fn loraAdd(l: la.Lora, x: []const f32, x_ld: usize, y: []f32, y_ld: usize, r
 
 // ---- tests ---------------------------------------------------------------------------------------------------------
 
-/// LoopCD-Hidden (vLLM's outlier_guarded_loopcd_hidden, outlier threshold 0, thinking on): h = m + omega (m - ref), then
-/// h * rms(m) / rms(h) over each row's `wide` values when `rms_match` (rms = sqrt(mean(x^2) + eps)); the kernel's order.
+/// LoopCD-Hidden (vLLM's outlier_guarded_loopcd_hidden): h = m + omega (m - ref), RMS-matched to m per row.
 pub fn loopCdHidden(m: []const f32, ref_: []const f32, out: []f32, rows: usize, wide: usize, omega: f32, rms_match: bool) void {
     for (0..rows) |t| {
         const mr = m[t * wide ..][0..wide];

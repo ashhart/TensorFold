@@ -232,9 +232,7 @@ fn mixer(self: anytype, lp: *const Loop, pass: usize, core_step: usize, n: usize
     try launch(self, lp.f.mixer, .{ .x = @intCast(n), .y = wide / 256 }, &a);
 }
 
-/// LoopCD-Hidden on the streams entering the coda: h = s.h + omega (s.h - m_prev), rescaled to s.h's RMS over the row's
-/// four streams (vLLM's one RMS across them); the reference is m_prev, the last pass's input, m_{T-2} (loop_cd_ref "prev"),
-/// or m_0, pass 0's output ("first").
+/// LoopCD-Hidden on the coda's streams: h + omega (h - ref), RMS-matched to h; ref is m_{T-2} (prev) or m_0 (first).
 fn loopCd(self: anytype, lp: *const Loop, n: usize) !void {
     var a: cuda.Args = .{};
     a.add(self.s.h);
