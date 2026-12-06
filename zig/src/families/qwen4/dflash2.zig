@@ -98,8 +98,8 @@ const Reads = struct {
     }
 };
 
-/// --drafter at startup, before any device allocation: bound on the host, then refused by name until the forward lands.
-pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []const u8, c: *const cfg.Config, shared: weights.SharedExpert, p: *cfg.Problem) !void {
+/// --drafter at startup, before any device allocation: bound on the host; refused by name where its forward is not.
+pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []const u8, c: *const cfg.Config, shared: weights.SharedExpert, runs: bool, p: *cfg.Problem) !Bound {
     var r = try Reader.openLayout(a, io, target, c, shared, p);
     defer r.close();
     var buf: [64]u8 = undefined;
@@ -107,6 +107,10 @@ pub fn startup(a: std.mem.Allocator, io: std.Io, target: []const u8, dir: []cons
     const embed = try borrowed(&r, c, names[0], p);
     _ = try borrowed(&r, c, names[1], p);
     var b = try open(a, io, dir, .{ .layers = c.layers, .hidden = c.hidden, .vocab = c.vocab }, embed, p);
-    b.deinit(io);
-    return p.reject("Qwen4: --drafter binds this DFlash2 checkpoint, but its forward is not on Qwen4's CUDA or Metal devices yet");
+    if (!runs) {
+        b.deinit(io);
+        return p.reject("Qwen4: --drafter binds this DFlash2 checkpoint, but its forward is not on Qwen4's Metal devices yet");
+    }
+    b.graph.embed = .{ .dense = dw.absent }; // the ops embed and head through the engine: no row of the closed reader
+    return b;
 }
