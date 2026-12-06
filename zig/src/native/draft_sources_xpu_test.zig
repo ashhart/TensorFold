@@ -6,6 +6,7 @@ comptime {
     _ = @import("xpu_sampled_topk_test.zig"); // and so do these
     _ = @import("xpu_dflash2_test.zig"); // its tests run under this file's "draft sources:" filter
     _ = @import("xpu_dflash2_depth_test.zig"); // the core depth sweep on the XPU adapter
+    _ = @import("xpu_lane_logrows_test.zig");
     _ = @import("xpu_logrow.zig"); // the logprob row's own test
 }
 
