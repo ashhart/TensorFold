@@ -73,19 +73,6 @@ pub const Kernels = struct {
         const cap_rows: usize = tk.xrot_elems / l.dims;
         if (cap_rows == 0) return error.Tfq3ScratchNotReserved;
         const pt: usize = @backingInt(tile);
-        const gu_fn = switch (tile) {
-            .m16 => self.gu16,
-            .m32 => self.gu32,
-            .m64 => self.gu64,
-        };
-        const down_fn = switch (tile) {
-            .m16 => self.down16,
-            .m32 => self.down32,
-            .m64 => self.down64,
-        };
-        const ey_elem: usize = if (out_f32) 4 else 2;
-        const f32_flag: u32 = @intFromBool(out_f32);
-
         var done: usize = 0;
         while (done < rows) {
             const take: usize = @min(rows - done, cap_rows);
@@ -93,6 +80,7 @@ pub const Kernels = struct {
             const max_items: usize = grouped.maxItems(take_pairs, e, pt);
             const x_off = x + done * x_stride * 2;
             const p_off = picks + done * @as(usize, pick_stride) * 4;
+            const ey_elem: usize = if (out_f32) 4 else 2;
             const ey_off = ey + done * @as(usize, out_slot_stride) * l.dims * ey_elem;
             {
                 var a: launch_.Args = .{};
@@ -103,48 +91,41 @@ pub const Kernels = struct {
                 try launch_.launch(tk.fwht_x, .{ .grid = .{ .x = l.dims >> 7, .y = @intCast(take) }, .block = .{ .x = 32 } }, stream, &a);
             }
             try router.route(stream, p_off, take_pairs, e, pt, plan);
-            {
-                var a: launch_.Args = .{};
-                a.add(l.weights);
-                a.add(l.scales);
-                a.add(l.metas);
-                a.add(l.tables);
-                a.add(xrot.ptr);
-                a.add(plan.items);
-                a.add(plan.counts);
-                a.add(plan.members);
-                a.add(act_rot);
-                a.add(l.dims);
-                a.add(l.inter);
-                a.add(l.experts);
-                a.add(pick_stride);
-                a.add(skip);
-                a.add(lim);
-                a.add(act_mode);
-                try launch_.launch(gu_fn, .{ .grid = .{ .x = l.inter / 128, .y = @intCast(max_items) }, .block = .{ .x = 256 } }, stream, &a);
-            }
-            {
-                var a: launch_.Args = .{};
-                a.add(l.weights);
-                a.add(l.scales);
-                a.add(l.metas);
-                a.add(l.tables);
-                a.add(act_rot);
-                a.add(plan.items);
-                a.add(plan.counts);
-                a.add(plan.members);
-                a.add(ey_off);
-                a.add(l.dims);
-                a.add(l.inter);
-                a.add(l.experts);
-                a.add(pick_stride);
-                a.add(out_slot_stride);
-                a.add(skip);
-                a.add(f32_flag);
-                try launch_.launch(down_fn, .{ .grid = .{ .x = l.dims / 128, .y = @intCast(max_items) }, .block = .{ .x = 256 } }, stream, &a);
-            }
+            try self.launchGateUp(tile, stream, l, xrot.ptr, plan, max_items, act_rot, pick_stride, skip, lim, act_mode);
+            try self.launchDown(tile, stream, l, act_rot, plan, max_items, ey_off, pick_stride, out_slot_stride, skip, out_f32);
             done += take;
         }
+    }
+
+    /// One fused gate+up launch over a routed plan: FP16 X_rot rows in, FP16 `act_rot` rows indexed by pair out.
+    pub fn launchGateUp(self: *const Kernels, tile: Tile, stream: Stream, l: tfq3.MoeLayer, xrot: u64, plan: grouped.Plan, max_items: usize, act_rot: u64, pick_stride: u32, skip: i32, lim: f32, act_mode: u32) !void {
+        const f = switch (tile) {
+            .m16 => self.gu16,
+            .m32 => self.gu32,
+            .m64 => self.gu64,
+        };
+        var a: launch_.Args = .{};
+        for ([_]u64{ l.weights, l.scales, l.metas, l.tables, xrot, plan.items, plan.counts, plan.members, act_rot }) |p| a.add(p);
+        for ([_]u32{ l.dims, l.inter, l.experts, pick_stride }) |v| a.add(v);
+        a.add(skip);
+        a.add(lim);
+        a.add(act_mode);
+        try launch_.launch(f, .{ .grid = .{ .x = l.inter / 128, .y = @intCast(max_items) }, .block = .{ .x = 256 } }, stream, &a);
+    }
+
+    /// One down launch over a routed plan: FP16 `act_rot` rows in, `ey` rows (row * out_slot_stride + slot) out.
+    pub fn launchDown(self: *const Kernels, tile: Tile, stream: Stream, l: tfq3.MoeLayer, act_rot: u64, plan: grouped.Plan, max_items: usize, ey: u64, pick_stride: u32, out_slot_stride: u32, skip: i32, out_f32: bool) !void {
+        const f = switch (tile) {
+            .m16 => self.down16,
+            .m32 => self.down32,
+            .m64 => self.down64,
+        };
+        var a: launch_.Args = .{};
+        for ([_]u64{ l.weights, l.scales, l.metas, l.tables, act_rot, plan.items, plan.counts, plan.members, ey }) |p| a.add(p);
+        for ([_]u32{ l.dims, l.inter, l.experts, pick_stride, out_slot_stride }) |v| a.add(v);
+        a.add(skip);
+        a.add(@as(u32, @intFromBool(out_f32)));
+        try launch_.launch(f, .{ .grid = .{ .x = l.dims / 128, .y = @intCast(max_items) }, .block = .{ .x = 256 } }, stream, &a);
     }
 };
 

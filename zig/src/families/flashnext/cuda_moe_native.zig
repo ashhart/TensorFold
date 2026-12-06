@@ -39,7 +39,7 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
         if (zs.clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
         const side = try shared.fork(self, native, n);
         const sl: u32 = @intCast(s.slots);
-        if (self.k.forms.tfq3_mma and !tl.layer.has_tfq4) {
+        if (self.k.forms.tfq3Mma(tl.layer.has_tfq4)) {
             const mma = self.k.tfq3_mma orelse return error.UnsupportedQuantization;
             const e = owned.count + 1;
             const skip: i32 = @intCast(owned.count);
