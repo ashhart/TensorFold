@@ -8,6 +8,11 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
     var count: usize = 0;
     for (registry.all_cuda) |record| {
         if (!std.mem.startsWith(u8, record.launch.image, "qwen4_")) continue;
+        if (std.mem.eql(u8, record.launch.symbol, "q4_exlr8_jobs")) {
+            try t.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 0 }));
+            try t.expectEqual(@as(u32, 32), record.launch.threads);
+            continue;
+        }
         count += 1;
         const measured = registry.usageFor(record, .{ .major = 13, .minor = 0 });
         try t.expect(measured[4].regs > 0);

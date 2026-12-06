@@ -25,9 +25,13 @@ pub const Layer = struct {
     signs_out: []const i8 = &.{},
 
     pub fn open(gpa: std.mem.Allocator, io: Io, root: []const u8, number: u16) !Layer {
+        return openSelected(gpa, io, root, number, @splat(true));
+    }
+    /// Open only the requested width/native slots; the original entry point still requests every stored slot.
+    pub fn openSelected(gpa: std.mem.Allocator, io: Io, root: []const u8, number: u16, wanted: [15]bool) !Layer {
         var l = try openIndex(gpa, io, root, number);
         errdefer l.close(io);
-        for (1..15) |slot| if (l.widths[slot] or l.shared_widths[slot]) {
+        for (1..15) |slot| if (wanted[slot] and (l.widths[slot] or l.shared_widths[slot])) {
             const store = storeAt(slot);
             var buf: [16]u8 = undefined;
             const path = try std.fmt.allocPrint(gpa, "{s}/experts/exlr8-layer-{d:0>3}.{s}.safetensors", .{ root, number, try store.name(&buf) });

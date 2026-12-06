@@ -27,7 +27,7 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     }
     return g;
 }
-pub const Options = struct { capacity: usize, window: usize = 16, streams: usize = 1, budget: u64, config_digest: ?[32]u8 = null };
+pub const Options = struct { variant: ?[]const u8 = null, capacity: usize, window: usize = 16, streams: usize = 1, budget: u64, config_digest: ?[32]u8 = null };
 pub fn maxBatchRows(o: Options) !usize {
     return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
 }

@@ -1,7 +1,7 @@
 //! Both device factories serve one native forward owner through the existing lane host and prompt-cache store.
 const std = @import("std");
 const cfg = @import("config.zig");
-pub const formats: []const []const u8 = &.{ "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4" };
+pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4" };
 pub fn refusal(o: anytype) ?[]const u8 {
     if (o.tp != 1 or o.rank != 0) return "Qwen4: --tp and --rank need the single-device path (1 and 0)";
     if (o.vision != null) return "Qwen4: --vision needs a published dense image schema";
@@ -105,7 +105,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
                     continue;
                 }
-                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = 16, .streams = streams, .budget = room - cache - draw, .config_digest = digest };
+                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = 16, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .variant = if (@hasField(Api.Open, "variant")) o.variant else null };
                 h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                     if (err == error.Qwen4PathDoesNotFit and !o.lanes_fixed) continue;
                     return err;
@@ -130,7 +130,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.core_ready = true;
             var state = e.slots[0].state;
             state.pos = 1;
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(cap), .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(cap), .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (if (@hasField(E, "expert_identity")) e.expert_identity != null else false) "Qwen4 MoE, EXLR8 routed units with bf16 activations" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;

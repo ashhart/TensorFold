@@ -133,6 +133,7 @@ pub fn place(comptime F: type, a: std.mem.Allocator, o: api.Open) !?[]const u8 {
 
 /// A family takes --drafter only if it says so, and --learn-conversations only as Nemotron, GLM or a kept_disk family.
 pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
+    if (o.variant != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "variant"))) return "--variant selects a Qwen4 EXLR8 manifest; this CUDA family has no native variant selector";
     if (comptime @hasDecl(F, "kvHostRefusal")) if (F.kvHostRefusal(o)) |why| return why;
     if (qwen35Tp(F, o)) |why| return why; // ahead of every flag's own refusal: no rank of this family serves yet
     if (o.vision != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "vision")))

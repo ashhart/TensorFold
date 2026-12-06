@@ -5,6 +5,7 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     for ([_][]const u8{ "bad_nan", "bad_repeat", "bad_tail", "bad_sums" }, 1..) |word, i| {
         if (std.mem.indexOf(u8, label, word) != null) control = @fromBackingInt(@intCast(i));
     }
+    if (std.mem.startsWith(u8, label, "qwen4-native exlr8 ")) return a.dupe(u8, @import("metal_exlr8.zig").jobs_source);
     if (std.mem.startsWith(u8, label, "qwen4-native moe ")) return moe(a, @backingInt(control));
     const text = try production(a, label);
     defer a.free(text);

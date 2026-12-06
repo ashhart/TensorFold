@@ -13,6 +13,11 @@ pub fn is(io: std.Io, dir: []const u8) bool {
     return has(io, dir, "dense/exlr8-vocab.safetensors");
 }
 
+/// Only the release marker changes dispatch; plain MLX and TFQ folders retain their existing owner.
+pub fn matches(io: std.Io, dir: []const u8, tag: []const u8) bool {
+    return std.mem.eql(u8, tag, "qwen4_exp") and is(io, dir);
+}
+
 pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !core.Checkpoint {
     var ck: core.Checkpoint = .{ .gpa = a, .io = io };
     errdefer ck.close();
@@ -132,6 +137,15 @@ fn table(a: std.mem.Allocator, io: std.Io, dir: []const u8, side: []const u8, la
     if (try file.length(io) != s.file_bytes) return p.reject(side);
     var map = try std.Io.File.MemoryMap.create(io, file, .{ .len = @intCast(s.file_bytes), .protection = .{ .read = true, .write = false }, .populate = false });
     errdefer map.destroy(io);
+    var wanted: [32]u8 = undefined;
+    if (s.sha256.len != 64) return p.reject(side);
+    _ = std.fmt.hexToBytes(&wanted, s.sha256) catch return p.reject(side);
+    var actual: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(map.memory, &actual, .{});
+    if (!std.mem.eql(u8, &wanted, &actual)) {
+        var b: [192]u8 = undefined;
+        return p.reject(try std.fmt.bufPrint(&b, "ple/{s}: SHA256 differs from {s}", .{ s.file, side }));
+    }
     var names: st.Header = .empty;
     var at: usize = 0;
     for (s.shard_rows, 0..) |n, i| {

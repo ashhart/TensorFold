@@ -33,6 +33,7 @@ pub fn Engine(comptime G: type) type {
         plan: admission.Plan = undefined,
         slots: []Slot = undefined,
         created: usize = 0,
+        expert_identity: ?[32]u8 = null,
         failed: std.atomic.Value(bool) = .init(false),
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
@@ -66,7 +67,11 @@ pub fn Engine(comptime G: type) type {
             const bytes = try Placed.measure(a, &e.reader, &e.c, p);
             // EXLR8 routed experts come only through the core interface, after every other tensor is admitted.
             const exlr8 = packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
-            const expert_bytes = packed_expert_bytes orelse if (exlr8) (try @import("exlr8_experts.zig").open(a, io, dir, null, &e.c, p)).bytes else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            var units: ?@import("exlr8_experts.zig").Source = if (exlr8) try @import("exlr8_experts.zig").open(a, io, dir, o.variant, &e.c, p) else null;
+            defer if (units) |*s| s.deinit();
+            if (units) |s| e.expert_identity = s.identity;
+            if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
+            const expert_bytes = packed_expert_bytes orelse if (units) |s| s.bytes else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             e.plan = if (@hasDecl(G, "planFor"))
                 try G.planFor(b, &e.c, total, o, p)
@@ -83,6 +88,9 @@ pub fn Engine(comptime G: type) type {
                 if (use_tfp6) {
                     if (!@hasDecl(G, "loadTfp6")) return error.Qwen4RoutedLayer;
                     try e.gpu.loadTfp6(a, io, dir, e.plan.rows, expert_bytes, p);
+                } else if (units) |*s| {
+                    if (!@hasDecl(G, "loadExlr8")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadExlr8(a, s);
                 } else if (@hasDecl(G, "loadExperts")) {
                     try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
                 } else return error.Qwen4RoutedLayer;

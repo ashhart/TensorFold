@@ -62,6 +62,7 @@ pub const Args = struct {
     top_p: ?f64 = null,
     top_k: ?i64 = null,
     min_p: ?f64 = null,
+    variant: ?[]const u8 = null,
     instruct_sampling: ?[]const u8 = null, // none, card or name=value pairs: thinking-off sampled chats' set
     thinking: bool = true,
     reasoning_effort: ?[]const u8 = null,
