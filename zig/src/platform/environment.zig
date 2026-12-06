@@ -86,6 +86,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN35_GPU_ACCEPT", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 accepts Qwen drafted verify windows on the GPU tree round)" },
     .{ .name = "TF_CUDA_VOLTA_FP16", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0 refuses Qwen on sm_70; 1 accepts its FP16 target math)" },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; exact two-stage GB10 Qwen affine-4 prompt tiles at N5120 K17408 or K6144)" },
+    .{ .name = "TF_QWEN3_CUDA_ONE_ROW", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 lets a Qwen3 CUDA 1-row projection take a probed second cuBLASLt algorithm)" },
     .{ .name = "TF_CACHE_WHY", .scope = .common, .kind = .flag, .forms = "0 or 1 (1 adds tensorfold.prompt_cache to each reply: why its prompt resumed no further)" },
     .{ .name = "TF_EXPLAIN", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; one chosen kernel/path line per operation group and shape class)" },
     .{ .name = "TF_VULKAN_BF16_ADD_FIX", .scope = .common, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps main's Vulkan bf16 add; 1 selects the corrected add for small and subnormal operands)" },
