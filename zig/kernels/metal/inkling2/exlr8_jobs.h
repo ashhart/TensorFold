@@ -1,4 +1,4 @@
-// Inkling 2 Mini's EXLR8 job selection: integer copies only. Layouts match exlr8_jobs.zig Descriptor and core Job.
+// Inkling 2 Mini EXLR8 job selection for CUDA, Metal and the host test: integer copies only, layouts as exlr8_jobs.zig.
 #define INK2_EXLR8_UNITS 9u
 #define INK2_EXLR8_BLOCKS 18u
 #define INK2_EXLR8_INTER 1152u

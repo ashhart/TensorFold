@@ -16,6 +16,7 @@ test {
     _ = @import("exlr8_bind_test.zig");
     _ = @import("exlr8_inventory_test.zig");
     _ = @import("exlr8_jobs_test.zig");
+    _ = @import("exlr8_serve_test.zig");
     _ = @import("names.zig");
     _ = @import("names_test.zig");
     _ = @import("plan.zig");

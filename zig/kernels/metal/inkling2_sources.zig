@@ -7,6 +7,7 @@ pub const glue = @import("inkling2/glue_sources.zig").glue;
 pub const affine4 = @import("inkling2/affine4_sources.zig").affine4;
 pub const experts = @import("inkling2/experts_sources.zig").experts;
 pub const experts_mma = @import("inkling2/experts_sources.zig").experts_mma;
+pub const exlr8 = @import("inkling2/experts_sources.zig").exlr8;
 pub const dense_mma = @import("inkling2/dense_sources.zig").dense_mma;
 pub const dense_tiled = @import("inkling2/dense_sources.zig").dense_tiled;
 pub const experts_units = @import("inkling2/experts_sources.zig").experts_units;
