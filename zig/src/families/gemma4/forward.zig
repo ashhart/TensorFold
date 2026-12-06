@@ -118,7 +118,7 @@ pub fn run(m: *Model, s: *state.Scratch, segments: []const Segment, ids: []const
     sumsOut(e, s, rows, 4);
     e.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
     var cur: usize = 0;
-    const fused = cfg.fusedRows(m.fuse, m.fuse_rows, rows);
+    const fused = m.fusedFor(rows);
     for (0..geo.layers) |i| {
         try layer(m, e, s, segments, &chunks, i, cur, rows, .{}, fused);
         cur = 1 - cur;
