@@ -1,0 +1,102 @@
+//! Admission tests: the published JSON, NeMo YAML, tiny configs and named refusals.
+const std = @import("std");
+const cfg = @import("config.zig");
+const fixture = @import("fixture.zig");
+const t = std.testing;
+
+const published =
+    \\{
+    \\  "architectures": ["ParakeetForTDT"],
+    \\  "blank_token_id": 8192,
+    \\  "decoder_hidden_size": 640,
+    \\  "dtype": "float32",
+    \\  "durations": [0, 1, 2, 3, 4],
+    \\  "encoder_config": {
+    \\    "conv_kernel_size": 9, "hidden_size": 1024, "intermediate_size": 4096,
+    \\    "max_position_embeddings": 5000, "num_attention_heads": 8,
+    \\    "num_hidden_layers": 24, "num_mel_bins": 128,
+    \\    "subsampling_conv_channels": 256, "subsampling_factor": 8
+    \\  },
+    \\  "max_symbols_per_step": 10,
+    \\  "model_type": "parakeet_tdt",
+    \\  "num_decoder_layers": 2,
+    \\  "vocab_size": 8193
+    \\}
+;
+
+fn expectReplaceError(expected: anyerror, from: []const u8, to: []const u8) !void {
+    const text = try std.mem.replaceOwned(u8, t.allocator, published, from, to);
+    defer t.allocator.free(text);
+    try t.expectError(expected, cfg.Config.parse(t.allocator, text));
+}
+
+test "config: the published checkpoint is admitted as fp32" {
+    const c = try cfg.Config.parse(t.allocator, published);
+    try t.expectEqual(@as(usize, 1024), c.encoder.d);
+    try t.expectEqual(@as(usize, 24), c.encoder.layers);
+    try t.expectEqual(@as(usize, 4096), c.encoder.ffn);
+    try t.expectEqual(@as(usize, 8192), c.blank);
+    try t.expectEqual(@as(usize, 10), c.max_symbols);
+    try t.expectEqualSlices(usize, &.{ 0, 1, 2, 3, 4 }, c.durations.slice());
+    try t.expectEqual(@as(usize, 16), c.encoder.subsampledMels());
+}
+
+test "config: bf16, f16 and quantised dtypes are refused by name" {
+    for ([_][]const u8{ "bfloat16", "bf16", "float16", "q8_0", "int8" }) |name| {
+        var buf: [32]u8 = undefined;
+        const quoted = try std.fmt.bufPrint(&buf, "\"{s}\"", .{name});
+        try expectReplaceError(error.UnsupportedWeightDType, "\"float32\"", quoted);
+    }
+}
+
+test "config: missing blank, zero-only durations and bad geometry are refused" {
+    try expectReplaceError(error.BadConfig, "\"blank_token_id\": 8192,", "");
+    try expectReplaceError(error.BadDurations, "[0, 1, 2, 3, 4]", "[0, 0, 0]");
+    try expectReplaceError(error.BadDurations, "[0, 1, 2, 3, 4]", "[0, -1, 4]");
+    try expectReplaceError(error.UnsupportedGeometry, "\"hidden_size\": 1024", "\"hidden_size\": 1000");
+    try expectReplaceError(error.BadConfig, "\"max_symbols_per_step\": 10", "\"max_symbols_per_step\": 0");
+}
+
+test "config: a NeMo model_config.yaml admits the same geometry" {
+    const yaml =
+        \\model:
+        \\  precision: 32
+        \\  encoder:
+        \\    d_model: 8
+        \\    n_layers: 2
+        \\    n_heads: 2
+        \\    ff_expansion_factor: 4
+        \\    conv_kernel_size: 3
+        \\    subsampling_conv_channels: 4
+        \\    subsampling_factor: 8
+        \\    feat_in: 128
+        \\    max_position_embeddings: 64
+        \\  decoder:
+        \\    prednet:
+        \\      pred_hidden: 8
+        \\      num_layers: 2
+        \\  joint:
+        \\    jointnet:
+        \\      joint_hidden: 8
+        \\    num_classes: 8
+        \\  loss:
+        \\    durations:
+        \\      - 0
+        \\      - 1
+        \\      - 2
+        \\      - 3
+        \\
+    ;
+    const c = try cfg.Config.parse(t.allocator, yaml);
+    try t.expectEqual(fixture.tinyConfig().encoder.d, c.encoder.d);
+    try t.expectEqual(@as(usize, 7), c.blank);
+    try t.expectEqual(@as(usize, 4), c.durations.len);
+}
+
+test "config: a structured tiny config validates and refuses zero-only durations" {
+    const c = fixture.tinyConfig();
+    try c.validate();
+    var bad = c;
+    bad.durations = cfg.Durations.init(&.{ 0, 0, 0 }) catch unreachable;
+    try t.expectError(error.BadDurations, bad.validate());
+}
