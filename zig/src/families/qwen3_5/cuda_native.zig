@@ -384,7 +384,7 @@ pub const Lanes = struct {
         break :blk v;
     };
 
-    fn backend(self: *Lanes) be.Backend {
+    pub fn backend(self: *Lanes) be.Backend {
         return @import("cuda_prefill_trace.zig").wrapBackend(Lanes, .{ .ptr = self, .round_observer = if (self.trace) |x| x.observer() else null, .first_before_draft = true, .penalties = true, .chunk_invariant = true, .vtable = if (self.readout.readout != null) &read_vtable else &text_vtable });
     }
 
@@ -585,17 +585,8 @@ pub const Lanes = struct {
         return seen;
     }
 };
-test "Qwen stepped prefill: cancel between host iterations retains only the last completed cut" {
-    try @import("cuda_prefill_test.zig").cancelled(Lanes, Lanes.backend);
-}
-test "Qwen stepped prefill: a cap (the flag's or fcfs's) cuts on the 128 grid in cold chunks; marks keep at cold cuts" {
-    try @import("cuda_prefill_test.zig").capped(Lanes, Lanes.backend);
-}
 test {
     _ = @import("cuda_admit_test.zig");
     _ = @import("cuda_mtp_budget.zig");
-}
-
-test "CUDA prefill adapter: native off vtable and first-before-absorb lifecycle" {
-    try @import("cuda_prefill_adapter_test.zig").backend(Lanes, Lanes.backend);
+    _ = @import("cuda_native_test.zig");
 }
