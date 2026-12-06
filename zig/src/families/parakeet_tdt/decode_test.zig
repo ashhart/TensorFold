@@ -121,3 +121,55 @@ test "decode: top-2 token and duration margins are exact" {
     try t.expectApproxEqAbs(@as(f32, 1), r.steps[0].duration_margin, 1e-6);
     try t.expectEqual(@as(usize, 2), r.steps[1].frame);
 }
+
+const BadEval = struct {
+    at: usize,
+    fn eval(ctx: *anyopaque, frame: usize, out: []f32) anyerror!void {
+        _ = frame;
+        const s: *BadEval = @ptrCast(@alignCast(ctx));
+        @memset(out, 0);
+        out[s.at] = std.math.nan(f32);
+    }
+};
+
+fn ignoreEmit(ctx: *anyopaque, token: usize) anyerror!void {
+    _ = ctx;
+    _ = token;
+}
+
+test "decode: NaN logits at the first and a later index are errors" {
+    const a = t.allocator;
+    for ([_]usize{ 0, 2 }) |at| {
+        var s: BadEval = .{ .at = at };
+        try t.expectError(error.NonFiniteLogit, dec.greedy(a, .{ .ctx = &s, .eval = BadEval.eval, .emit = ignoreEmit }, .{
+            .frames = 2,
+            .vocab = 3,
+            .blank = 2,
+            .durations = &.{ 0, 1 },
+            .max_symbols = 2,
+        }));
+    }
+}
+
+const TieEval = struct {
+    fn eval(ctx: *anyopaque, frame: usize, out: []f32) anyerror!void {
+        _ = ctx;
+        _ = frame;
+        @memset(out, 1.0);
+    }
+};
+
+test "decode: finite equal ties yield margin zero" {
+    const a = t.allocator;
+    var emits: usize = 0;
+    var r = try dec.greedy(a, .{ .ctx = &emits, .eval = TieEval.eval, .emit = countEmit }, .{
+        .frames = 2,
+        .vocab = 3,
+        .blank = 0,
+        .durations = &.{ 1, 1 },
+        .max_symbols = 2,
+    });
+    defer r.deinit(a);
+    try t.expectEqual(@as(f32, 0), r.steps[0].token_margin);
+    try t.expectEqual(@as(f32, 0), r.steps[0].duration_margin);
+}

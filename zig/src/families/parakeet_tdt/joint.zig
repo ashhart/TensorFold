@@ -17,37 +17,23 @@ pub const Joint = struct {
         return c.vocab + c.durations.len;
     }
 
-    /// `head(ReLU(enc_proj(enc) + pred_proj(pred)))`, [vocab + durations].
-    pub fn logits(j: *const Joint, enc: []const f32, pred: []const f32, out: []f32) void {
+    /// head(ReLU(enc_proj + pred_proj)) into out, with the hidden activation in scratch.
+    pub fn logits(j: *const Joint, enc: []const f32, pred: []const f32, scratch: []f32, out: []f32) !void {
         const c = j.c;
         const hidden = c.joint_hidden;
-        if (enc.len < c.encoder.d or pred.len < c.decoder_hidden or out.len < outputWidth(c)) return;
+        const width = outputWidth(c);
+        if (enc.len < c.encoder.d or pred.len < c.decoder_hidden or scratch.len < hidden or out.len < width) return error.JointBufferTooSmall;
+        if (j.w.enc_w.len < hidden * c.encoder.d or j.w.enc_b.len < hidden or j.w.pred_w.len < hidden * c.decoder_hidden or j.w.pred_b.len < hidden or j.w.head_w.len < width * hidden or j.w.head_b.len < width) return error.JointWeightsTooSmall;
         for (0..hidden) |o| {
             var v: f64 = @as(f64, j.w.enc_b[o]) + @as(f64, j.w.pred_b[o]);
             for (0..c.encoder.d) |i| v += @as(f64, j.w.enc_w[o * c.encoder.d + i]) * @as(f64, enc[i]);
             for (0..c.decoder_hidden) |i| v += @as(f64, j.w.pred_w[o * c.decoder_hidden + i]) * @as(f64, pred[i]);
-            out[o] = @floatCast(@max(v, 0));
+            scratch[o] = @floatCast(@max(v, 0));
         }
-        for (0..outputWidth(c)) |o| {
+        for (0..width) |o| {
             var v: f64 = @as(f64, j.w.head_b[o]);
-            for (0..hidden) |i| v += @as(f64, j.w.head_w[o * hidden + i]) * @as(f64, out[i]);
+            for (0..hidden) |i| v += @as(f64, j.w.head_w[o * hidden + i]) * @as(f64, scratch[i]);
             out[o] = @floatCast(v);
         }
     }
 };
-
-pub const Top = struct { index: usize, margin: f32 };
-
-/// The highest logit and its gap to the second (infinity when there is one entry).
-pub fn top2(logits: []const f32) Top {
-    if (logits.len == 0) return .{ .index = 0, .margin = std.math.inf(f32) };
-    var best: usize = 0;
-    var second: f32 = -std.math.inf(f32);
-    for (logits, 0..) |v, i| {
-        if (v > logits[best]) {
-            second = logits[best];
-            best = i;
-        } else if (i != best and v > second) second = v;
-    }
-    return .{ .index = best, .margin = if (logits.len == 1) std.math.inf(f32) else logits[best] - second };
-}
