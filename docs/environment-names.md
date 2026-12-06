@@ -824,6 +824,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_GPU_ACCEPT` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
+| `TF_QWEN4_CUDA_EXL3` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN4_EXPERT_BLOCKS` | release, tool, test | other |
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
