@@ -9,7 +9,7 @@
 <style>
   :root {
     --bg: #07090d; --bg2: #0c1017; --panel: #10151e; --panel2: #151c28; --line: #1f2938; --line2: #2b384d;
-    --text: #eef3fa; --muted: #8b98ae; --dim: #546074;
+    --text: #eef3fa; --muted: #8b98ae; --dim: #738097;
     --accent: #2ef2a2; --accent2: #0fd188; --accent-bg: rgba(46, 242, 162, .11); --accent-glow: rgba(46, 242, 162, .22);
     --cyan: #38d6ff; --cyan-bg: rgba(56, 214, 255, .11); --cyan-glow: rgba(56, 214, 255, .20);
     --violet: #b67dff; --violet-bg: rgba(182, 125, 255, .13);
@@ -86,18 +86,18 @@
   main { max-width: 1360px; margin: 0 auto; padding: 16px 24px 44px; }
 
   .pulsebar {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    display: flex; flex-direction: column; align-items: stretch; gap: 7px; /* always two rows: activity, then totals */
     padding: 9px 14px; margin-bottom: 14px; border-radius: 10px;
     background: linear-gradient(90deg, rgba(46, 242, 162, .07), rgba(16, 21, 30, .92) 42%, rgba(56, 214, 255, .06));
     border: 1px solid var(--line); font: 12px/1.3 var(--mono);
   }
-  .pulse-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .pulse-left { display: flex; align-items: center; gap: 9px; min-width: 0; width: 100%; }
   .pulse-tag {
     font: 700 10px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase;
     padding: 4px 7px; border-radius: 5px; background: var(--accent-bg); color: var(--accent);
     border: 1px solid rgba(46, 242, 162, .3); flex: 0 0 auto;
   }
-  .pulse-msg { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pulse-msg { flex: 1; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pulse-stats { display: flex; gap: 14px; color: var(--muted); flex-wrap: wrap; font-size: 11.5px; }
   .pulse-stats b { color: var(--text); font-weight: 650; }
 
@@ -131,13 +131,13 @@
   .hero .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .hero .lbl { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .11em; color: var(--muted); }
   .delta {
-    font: 700 11.5px/1 var(--mono); padding: 4px 8px; border-radius: 99px;
+    font: 700 11.5px/1 var(--mono); padding: 4px 8px; border-radius: 99px; white-space: nowrap; flex: 0 0 auto;
     background: var(--panel2); color: var(--muted); border: 1px solid var(--line2);
   }
   .delta.up { background: var(--accent-bg); color: var(--accent); border-color: rgba(46, 242, 162, .4); }
   .delta.cyan { background: var(--cyan-bg); color: var(--cyan); border-color: rgba(56, 214, 255, .4); }
   .hero .big {
-    display: flex; align-items: baseline; gap: 8px; margin-top: 8px;
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-top: 8px;
     font-variant-numeric: tabular-nums;
   }
   .hero .num {
@@ -169,11 +169,11 @@
     box-shadow: 0 8px 26px rgba(0, 0, 0, .24);
   }
   .phead {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
     padding: 10px 15px; border-bottom: 1px solid var(--line); background: var(--panel2);
   }
   .phead h2 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .10em; color: var(--muted); font-weight: 700; }
-  .phead .meta { font: 11.5px/1 var(--mono); color: var(--muted); }
+  .phead .meta { font: 11.5px/1.3 var(--mono); color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
   .chartwrap { padding: 12px 14px 10px; }
   canvas.plot { display: block; width: 100%; height: 224px; }
   .legend { display: flex; gap: 16px; font-size: 11.5px; color: var(--muted); margin-top: 6px; flex-wrap: wrap; }
@@ -195,9 +195,9 @@
   .btn.cont-on { border-color: rgba(182, 125, 255, .55); background: linear-gradient(135deg, rgba(182, 125, 255, .18), rgba(46, 242, 162, .14)); color: #f3ebff; }
   .btn.cont-on:hover { border-color: var(--violet); box-shadow: 0 0 16px rgba(182, 125, 255, .28); }
   .btn.fuel-on { border-color: rgba(255, 190, 70, .6); background: rgba(255, 190, 70, .18); color: #ffe8b0; }
-  .orgwrap { position: relative; padding: 8px 10px 6px; background: radial-gradient(720px 200px at 50% 48%, rgba(46, 242, 162, .05), transparent 72%), var(--bg); }
-  canvas.org { display: block; width: 100%; height: 248px; }
-  canvas.roof { display: block; width: 100%; height: 236px; }
+  .orgwrap { position: relative; overflow-x: auto; padding: 8px 10px 6px; background: radial-gradient(720px 200px at 50% 48%, rgba(46, 242, 162, .05), transparent 72%), var(--bg); }
+  canvas.org { display: block; width: 100%; min-width: 760px; height: 288px; }
+  canvas.roof { display: block; width: 100%; min-width: 600px; height: 236px; }
   .hwbar { display: flex; gap: 16px; flex-wrap: wrap; padding: 10px 18px; border-bottom: 1px solid var(--line); background: rgba(16,21,30,.96); font: 11.5px/1 var(--mono); color: var(--muted); }
   .hwbar b { color: var(--text); }
   .hwbar .good { color: var(--accent); }
@@ -297,6 +297,7 @@
     <button class="btn shoot" id="btnShoot" onclick="runShootout()">Run Live A/B Shootout</button>
     <button class="btn" onclick="triggerStep()">Evolve Now</button>
     <button class="btn" onclick="exportProof()">Export Proof</button>
+    <button class="btn" data-go="start">Guide</button>
     <button class="btn danger" onclick="resetMyelin(false)">Reset</button>
   </div>
 </header>
@@ -315,6 +316,7 @@
       <span>Forage <b id="pForage">0</b></span>
       <span>Policy <b id="pPolicy">CB=4</b></span>
       <span id="sseState">SSE…</span>
+      <button class="qbtn" data-go="strip" aria-label="Help">?</button>
     </div>
   </div>
 
@@ -324,40 +326,40 @@
   <div class="heroes">
     <div class="hero" id="hDec">
       <div class="top">
-        <span class="lbl">Decode Velocity</span>
+        <span class="lbl">Decode Velocity <button class="qbtn" data-go="cards" aria-label="Help">?</button></span>
         <span class="delta" id="dDecDelta">waiting</span>
       </div>
       <div class="big"><span class="num" id="dDecNum">—</span><span class="unit">tok/s</span></div>
       <div class="meta">
         <span>Peak <b id="dDecPeak">—</b></span>
-        <span>Start <b id="dDecBase">—</b></span>
+        <span>First round <b id="dDecBase">—</b></span>
         <span id="dDecMode">MYELIN</span>
       </div>
     </div>
 
     <div class="hero cyan" id="hPre">
       <div class="top">
-        <span class="lbl">Prefill Velocity</span>
+        <span class="lbl">Prefill Velocity <button class="qbtn" data-go="cards" aria-label="Help">?</button></span>
         <span class="delta" id="dPreDelta">waiting</span>
       </div>
       <div class="big"><span class="num" id="dPreNum">—</span><span class="unit">tok/s</span></div>
       <div class="meta">
         <span>Peak <b id="dPrePeak">—</b></span>
-        <span>Start <b id="dPreBase">—</b></span>
+        <span>First round <b id="dPreBase">—</b></span>
         <span>Prompt chunks</span>
       </div>
     </div>
 
     <div class="hero mix" id="hGain">
       <div class="top">
-        <span class="lbl">Myelinated Silicon</span>
+        <span class="lbl">Myelinated Silicon <button class="qbtn" data-go="cards" aria-label="Help">?</button></span>
         <span class="delta up" id="dExactBadge">0-ULP EXACT</span>
       </div>
       <div class="big"><span class="num" id="dGainNum">+0.0%</span><span class="unit" id="dPathCnt">0 / 0 pathways</span></div>
       <div class="meta">
         <span>Peak BW <b id="dPeakBw">—</b></span>
         <span>Hot-Swaps <b id="dSwaps">0</b></span>
-        <span>Cache <b id="dCache">0</b></span>
+        <span>Fully searched <b id="dCache">0</b></span>
       </div>
       <div class="sheath"><i id="kProg" style="width:0%"></i></div>
     </div>
@@ -365,29 +367,35 @@
 
   <div class="panel section">
     <div class="phead">
-      <h2>Live Neural Synapse &amp; Silicon Flow Map</h2>
+      <h2>Live Neural Synapse &amp; Silicon Flow Map <button class="qbtn" data-go="flowmap" aria-label="Help">?</button></h2>
       <span class="meta" id="orgMeta">Click any node to inspect lineage &amp; Metal 4</span>
     </div>
     <div class="orgwrap">
       <canvas class="org" id="orgCanvas"></canvas>
       <div class="orgtip" id="orgTip"></div>
     </div>
+    <div class="legend" style="padding:4px 15px 10px">
+      <span><i style="background:var(--accent)"></i>Top row: decode (token flow)</span>
+      <span><i style="background:var(--cyan)"></i>Bottom row: prefill (prompt chunks)</span>
+      <span><i style="background:#ffd666"></i>Gold ring: proven</span>
+    </div>
   </div>
 
   <div class="panel section">
     <div class="phead">
-      <h2>Live Apple Silicon Log-Log Roofline Model (Memory Wall vs. Tensor Peak)</h2>
+      <h2>Live Apple Silicon Log-Log Roofline Model (Memory Wall vs. Tensor Peak) <button class="qbtn" data-go="roofline" aria-label="Help">?</button></h2>
       <span class="meta">Amber hollow = Baseline → Neon dot = Myelinated GPU Kernel</span>
     </div>
     <div class="orgwrap">
       <canvas class="roof" id="roofCanvas"></canvas>
+      <div class="orgtip" id="roofTip"></div>
     </div>
   </div>
 
   <div class="charts">
     <div class="panel">
       <div class="phead">
-        <h2>Decode Throughput Evolution (tok/s)</h2>
+        <h2>Decode Throughput Evolution (tok/s) <button class="qbtn" data-go="charts" aria-label="Help">?</button></h2>
         <span class="meta" id="decMeta">0 rounds</span>
       </div>
       <div class="chartwrap">
@@ -396,12 +404,13 @@
           <span><i style="background:var(--accent)"></i>Myelin Live</span>
           <span><i style="background:var(--warm)"></i>Baseline A/B</span>
           <span><i style="background:rgba(46,242,162,.45)"></i>Kernel Hot-Swap</span>
+          <span><i style="height:0;border-top:2px dashed rgba(255,190,70,.6)"></i>First round</span>
         </div>
       </div>
     </div>
     <div class="panel">
       <div class="phead">
-        <h2>Prefill Throughput Evolution (tok/s)</h2>
+        <h2>Prefill Throughput Evolution (tok/s) <button class="qbtn" data-go="charts" aria-label="Help">?</button></h2>
         <span class="meta" id="preMeta">0 chunks</span>
       </div>
       <div class="chartwrap">
@@ -409,7 +418,8 @@
         <div class="legend">
           <span><i style="background:var(--cyan)"></i>Myelin Prefill</span>
           <span><i style="background:var(--warm)"></i>Baseline A/B</span>
-          <span><i style="background:rgba(56,214,255,.45)"></i>Peak Prefill</span>
+          <span><i style="background:rgba(56,214,255,.45)"></i>Kernel Hot-Swap</span>
+          <span><i style="height:0;border-top:2px dashed rgba(255,190,70,.6)"></i>First round</span>
         </div>
       </div>
     </div>
@@ -417,7 +427,7 @@
 
   <div class="panel midgrid">
     <div class="phead">
-      <h2>Live Neural Mutation, Crossover &amp; Transfer Stream</h2>
+      <h2>Live Neural Mutation, Crossover &amp; Transfer Stream <button class="qbtn" data-go="feed" aria-label="Help">?</button></h2>
       <div class="ftabs" id="ftabs">
         <button class="ftab on" onclick="setFilter('all')">All</button>
         <button class="ftab" onclick="setFilter('wins')">Breakthroughs</button>
@@ -430,7 +440,7 @@
 
   <div class="panel section">
     <div class="phead">
-      <h2>Weight-Read Roofline Radar</h2>
+      <h2>Weight-Read Roofline Radar <button class="qbtn" data-go="radar" aria-label="Help">?</button></h2>
       <span class="meta" id="radarMeta">0 pathways tracked</span>
     </div>
     <div class="twrap">
@@ -456,9 +466,9 @@
   </div>
   <div class="panel section">
     <div class="phead">
-      <h2>Full-Model Live GPU Profile &amp; Open Non-Matmul Kernels</h2>
+      <h2>Full-Model Live GPU Profile &amp; Open Non-Matmul Kernels <button class="qbtn" data-go="profile" aria-label="Help">?</button></h2>
       <div style="display:flex;gap:8px;align-items:center">
-        <span class="meta" id="profMeta">Auto-samples on decode #6</span>
+        <span class="meta" id="profMeta">Auto-samples the 2nd decode round</span>
         <button class="inspect" onclick="armProfile()">Profile Next Token</button>
       </div>
     </div>
@@ -473,7 +483,7 @@
 
   <div class="panel section">
     <div class="phead">
-      <h2>SHA-256 Hash-Chained Immutable Receipt Ledger</h2>
+      <h2>SHA-256 Hash-Chained Immutable Receipt Ledger <button class="qbtn" data-go="ledger" aria-label="Help">?</button></h2>
       <div style="display:flex;gap:10px;align-items:center">
         <span class="pill ok" id="rcBadge">CHAIN VERIFIED · 0 tx</span>
         <span class="meta" id="rcHead"></span>
@@ -484,7 +494,7 @@
 
 <dialog id="modal">
   <div class="mhead">
-    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b id="mTitle">Metal 4 Kernel</b> <span class="chip" id="mDna"></span> <span class="pill" id="mWitness"></span></div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b id="mTitle">Metal 4 Kernel</b><button class="qbtn" data-go="workbench" aria-label="Help">?</button> <span class="chip" id="mDna"></span> <span class="pill" id="mWitness"></span></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
       <button class="btn" id="btnUndo" style="display:none" onclick="undoCurrent()">&lt;1ms Undo</button>
       <button class="btn danger" id="btnRevert" style="display:none" onclick="rollbackCurrent()">Revert Baseline</button>

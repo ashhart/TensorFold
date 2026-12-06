@@ -9,8 +9,9 @@ const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
 const Allocator = std.mem.Allocator;
 
-// The page in three files under the 600-line cap; concatenated, its bytes are the one page they were.
-const page = @embedFile("myelin.html") ++ @embedFile("myelin_script.html") ++ @embedFile("myelin_actions.html");
+// The page in five files under the 600-line cap: markup, the guide, its hover help, then the script in two parts.
+const page = @embedFile("myelin.html") ++ @embedFile("myelin_guide.html") ++ @embedFile("myelin_help.html") ++
+    @embedFile("myelin_script.html") ++ @embedFile("myelin_actions.html");
 const disabled_json = "{\"enabled\":false,\"mode\":\"baseline\",\"message\":\"Start tensorfold serve with --myelin to enable the live TensorFold Myelin runtime.\"}";
 
 /// GET /myelin: serves the zero-dependency live Myelin telemetry & Open-Kernel sandbox dashboard.

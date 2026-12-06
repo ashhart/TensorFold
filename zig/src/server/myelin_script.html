@@ -78,28 +78,12 @@ function render(d) {
   el("pForage").textContent = nf.format(s.forage_wins || 0);
   el("pPolicy").textContent = d.commit_every === 0 ? "1 CB" : `CB=${d.commit_every}`;
 
-  // Hero 1: Decode Velocity
-  el("hDec").className = "hero" + (isMyelin ? "" : " base-mode");
-  el("dDecNum").textContent = s.latest_decode_tps > 0 ? s.latest_decode_tps.toFixed(1) : "—";
-  el("dDecPeak").textContent = s.peak_decode_tps > 0 ? s.peak_decode_tps.toFixed(1) + " tok/s" : "—";
-  el("dDecBase").textContent = s.baseline_decode_tps > 0 ? s.baseline_decode_tps.toFixed(1) + " tok/s" : "—";
+  // Hero 1 and 2: steady throughput (median of recent rounds, prefill tail chunks left out); the pill: kernels at equal rows
+  const pts = d.speed || [];
+  const ppts = Array.isArray(d.prefill_speed) ? d.prefill_speed : pts.filter(p => p.prefill_tps > 0);
+  heroPhase("Dec", "decode", isMyelin ? "" : " base-mode", steadyTps(pts, "decode_tps", d.mode, 8), s.peak_decode_tps, s.baseline_decode_tps, d.shapes, "up", 1);
+  heroPhase("Pre", "prefill", " cyan" + (isMyelin ? "" : " base-mode"), steadyTps(ppts, "prefill_tps", d.mode, 8), s.peak_prefill_tps, s.baseline_prefill_tps, d.shapes, "cyan", 0);
   el("dDecMode").textContent = isMyelin ? "MYELIN LIVE" : "BASELINE A/B";
-  if (s.baseline_decode_tps > 0 && s.latest_decode_tps > 0) {
-    const pct = (s.latest_decode_tps - s.baseline_decode_tps) / s.baseline_decode_tps * 100;
-    el("dDecDelta").textContent = (pct >= 0 ? "+" : "") + pct.toFixed(1) + "% vs start";
-    el("dDecDelta").className = "delta" + (pct >= 0.5 ? " up" : "");
-  }
-
-  // Hero 2: Prefill Velocity
-  el("hPre").className = "hero cyan" + (isMyelin ? "" : " base-mode");
-  el("dPreNum").textContent = s.latest_prefill_tps > 0 ? nf.format(Math.round(s.latest_prefill_tps)) : "—";
-  el("dPrePeak").textContent = s.peak_prefill_tps > 0 ? nf.format(Math.round(s.peak_prefill_tps)) + " tok/s" : "—";
-  el("dPreBase").textContent = s.baseline_prefill_tps > 0 ? nf.format(Math.round(s.baseline_prefill_tps)) + " tok/s" : "—";
-  if (s.baseline_prefill_tps > 0 && s.latest_prefill_tps > 0) {
-    const pct = (s.latest_prefill_tps - s.baseline_prefill_tps) / s.baseline_prefill_tps * 100;
-    el("dPreDelta").textContent = (pct >= 0 ? "+" : "") + pct.toFixed(1) + "% vs start";
-    el("dPreDelta").className = "delta" + (pct >= 0.5 ? " cyan" : "");
-  }
 
   // Hero 3: Myelinated Silicon
   const g = s.overall_gain_pct || 0;
@@ -107,10 +91,10 @@ function render(d) {
   el("dPathCnt").textContent = `${s.evolved} / ${s.shapes} pathways`;
   el("dExactBadge").textContent = `EQUAL BYTES · GEN ${s.max_gen || 1}`;
   const pbw = d.peak_gbs || 0;
-  const bwPct = d.chip_gbs > 0 ? Math.min(100, pbw / d.chip_gbs * 100) : 0;
-  el("dPeakBw").textContent = pbw > 0 ? `${Math.round(pbw)} GB/s (${Math.round(bwPct)}%)` : "—";
+  const bwPct = d.chip_gbs > 0 ? pbw / d.chip_gbs * 100 : 0; // above 100%: the chip table's nominal figure is low
+  el("dPeakBw").textContent = pbw > 0 ? `${Math.round(pbw)} GB/s (${Math.round(bwPct)}%${bwPct > 100 ? " of nominal" : ""})` : "—";
   el("dSwaps").textContent = nf.format(s.promoted);
-  el("dCache").textContent = `${s.proven || 0}/${s.shapes} proven`;
+  el("dCache").textContent = `${s.proven || 0}/${s.shapes}`;
   el("kProg").style.width = (s.shapes > 0 ? Math.min(100, (s.evolved / s.shapes) * 100) : 0) + "%";
 
   if (Array.isArray(d.events) && d.events.length > 0) {
@@ -124,10 +108,31 @@ function render(d) {
   renderShapes(d.shapes || [], d.chip_gbs || 614);
   drawRoofline(d);
   renderOpenAndProfile(d);
-  const pts = d.speed || [];
-  const ppts = Array.isArray(d.prefill_speed) ? d.prefill_speed : pts.filter(p => p.prefill_tps > 0);
   drawSeries("decCurve", "decMeta", pts.filter(p => p.decode_tps > 0), p => p.decode_tps, "rounds", "--accent", "rgba(46,242,162,", "Send a chat request to watch Decode tok/s climb live…", s.baseline_decode_tps);
   drawSeries("preCurve", "preMeta", ppts.filter(p => p.prefill_tps > 0), p => p.prefill_tps, "chunks", "--cyan", "rgba(56,214,255,", "Send a longer prompt to watch Prefill tok/s climb live…", s.baseline_prefill_tps);
+}
+
+const median = a => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : 0; };
+// Median of the last n rounds in this mode; a prompt's short last chunk (under half the series median) is left out.
+function steadyTps(pts, key, mode, n) {
+  const v = pts.filter(p => p.mode === mode && p[key] > 0).map(p => p[key]), m = median(v);
+  return median(v.filter(x => x >= m * 0.5).slice(-n));
+}
+// Kernel time saved at equal rows: calls-weighted baseline_us against active_us over one phase's pathways.
+function phaseGain(shapes, phase) {
+  let b = 0, a = 0;
+  for (const s of shapes || []) if (s.phase === phase && s.active_us > 0 && s.baseline_us > 0) { const w = Math.max(s.calls, 1); b += s.baseline_us * w; a += s.active_us * w; }
+  return b > 0 ? (b - a) / b * 100 : null;
+}
+function heroPhase(id, phase, cls, steady, peak, first, shapes, upCls, digits) {
+  const fmt = v => digits ? v.toFixed(digits) : nf.format(Math.round(v));
+  el("h" + id).className = "hero" + cls;
+  el("d" + id + "Num").textContent = steady > 0 ? fmt(steady) : "—";
+  el("d" + id + "Peak").textContent = peak > 0 ? fmt(peak) + " tok/s" : "—";
+  el("d" + id + "Base").textContent = first > 0 ? fmt(first) + " tok/s" : "—";
+  const k = phaseGain(shapes, phase), pill = el("d" + id + "Delta");
+  pill.textContent = k === null ? "waiting" : (k >= 0 ? "+" : "") + k.toFixed(1) + "% kernels";
+  pill.className = "delta" + (k !== null && k >= 0.5 ? " " + upCls : "");
 }
 
 function drawSeries(canvasId, metaId, pts, getVal, unitLbl, cssCol, rgbaPrefix, emptyMsg, baseRef) {
@@ -175,6 +180,7 @@ function drawSeries(canvasId, metaId, pts, getVal, unitLbl, cssCol, rgbaPrefix, 
   const yAt = v => pad.t + ph * (1 - Math.max(0, Math.min(1, (v - loV) / span)));
   const xAt = i => pts.length === 1 ? pad.l + pw * 0.5 : pad.l + (i / (pts.length - 1)) * pw;
 
+  const tail = unitLbl === "chunks" ? median(pts.map(getVal)) * 0.5 : 0; // a prompt's short last chunk
   // Dashed start baseline reference line
   if (baseRef > 0) {
     const yb = yAt(baseRef);
@@ -192,13 +198,14 @@ function drawSeries(canvasId, metaId, pts, getVal, unitLbl, cssCol, rgbaPrefix, 
     g.fillStyle = grad;
     g.beginPath();
     g.moveTo(xAt(0), pad.t + ph);
-    pts.forEach((p, i) => g.lineTo(xAt(i), yAt(getVal(p))));
+    pts.forEach((p, i) => { if (getVal(p) >= tail) g.lineTo(xAt(i), yAt(getVal(p))); });
     g.lineTo(xAt(pts.length - 1), pad.t + ph);
     g.closePath();
     g.fill();
   }
 
-  // Segments + hot-swap milestone pins
+  // Segments + hot-swap milestone pins; a prompt's short last chunk is a dot, not joined, so it does not saw the curve
+  const swaps = [];
   let prevEvo = pts[0].evolved;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
@@ -206,16 +213,27 @@ function drawSeries(canvasId, metaId, pts, getVal, unitLbl, cssCol, rgbaPrefix, 
       const x = xAt(i);
       g.strokeStyle = rgbaPrefix + "0.45)"; g.lineWidth = 1.2;
       g.beginPath(); g.moveTo(x, pad.t); g.lineTo(x, pad.t + ph); g.stroke();
-      g.fillStyle = colMain; g.font = "700 9.5px ui-monospace, monospace";
-      g.fillText("SWAP", x + 3, pad.t + 10);
+      swaps.push(x);
       prevEvo = b.evolved;
     }
-    g.strokeStyle = b.mode === "myelin" ? colMain : colWarm;
+    g.strokeStyle = g.fillStyle = b.mode === "myelin" ? colMain : colWarm;
+    if (getVal(b) < tail) { g.beginPath(); g.arc(xAt(i), yAt(getVal(b)), 2, 0, Math.PI * 2); g.fill(); continue; }
+    if (getVal(a) < tail) continue;
     g.lineWidth = 2.6;
     g.beginPath();
     g.moveTo(xAt(i - 1), yAt(getVal(a)));
     g.lineTo(xAt(i), yAt(getVal(b)));
     g.stroke();
+  }
+  // Swaps closer than one label merge into "SWAP×n"; a label near the right edge goes left of its line
+  g.fillStyle = colMain; g.font = "700 9.5px ui-monospace, monospace";
+  const sw = g.measureText("SWAP").width;
+  for (let i = 0; i < swaps.length;) {
+    let j = i;
+    while (j + 1 < swaps.length && swaps[j + 1] - swaps[i] < sw + 18) j++;
+    const t = j > i ? `SWAP×${j - i + 1}` : "SWAP", tw = g.measureText(t).width, x = swaps[i];
+    g.fillText(t, x + 3 + tw > w - pad.r ? x - 3 - tw : x + 3, pad.t + 10);
+    i = j + 1;
   }
 
   // Glowing latest point dot + value label
@@ -275,7 +293,7 @@ function renderFeed() {
     forage: eventList.filter(e => e.kind === "forage").length,
   };
   el("ftabs").innerHTML = [
-    ["all", `All (${counts.all})`],
+    ["all", `All, last ${counts.all} events`],
     ["wins", `Breakthroughs (${counts.wins})`],
     ["genetics", `Transfer & Breed (${counts.genetics})`],
     ["forage", `Forage (${counts.forage})`],
