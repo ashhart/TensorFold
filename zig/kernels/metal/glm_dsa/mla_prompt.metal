@@ -122,30 +122,35 @@ inline float mlap_sum(float v) {
   for (ushort d = 16; d > 0; d >>= 1) v += simd_shuffle_xor(v, d);
   return v;
 }
+inline uint mlap_tree_base(constant MlaArgs& a, uint pos) { return (a.tree_base == 0xFFFFFFFEu) ? (pos - a.tree_p1) : a.tree_base; }
+inline uint mlap_tree_kid(uint k_ord, uint tb, uint anc) { return (k_ord < tb) ? k_ord : (tb + ((anc >> (4u * (k_ord - tb))) & 0xFu)); }
 
-// 16-head x 16-key 8-way D-split Q-register Flash-MLA (28.1 KB TG, 18 Q-regs, 2x2 MMA/load, 4 barriers, exp2!).
+// 16-head x 16-key per-SG bank-conflict-free Flash-MLA (31.8 KB TG, 2 TG barriers, 0-bit exact vs 8h, tree+straddle!).
 template <bool SPLIT>
 inline void glm_mla_flash_16h_impl(const device float* qlat, const device float* qrope, const device MlaRow* rows,
                                    const device uint* keys, const device bfloat* cache, constant MlaArgs& a,
                                    device float* dst_buf, uint r, uint s, uint h0, uint tid, uint sg, uint lane,
-                                   threadgroup uint4* k_lat_u4, threadgroup uint4* k_rope_u4, threadgroup float* sm,
-                                   threadgroup bfloat* p_bf, threadgroup float* m_tg, threadgroup float* l_tg,
-                                   threadgroup float* corr_tg, threadgroup uint* kidx) {
-  constexpr uint KLD = 520u, KRLD = 72u, PLD = 24u;
+                                   threadgroup uint4* k_sg_u4, threadgroup uint4* kr_sg_u4, threadgroup float* sm,
+                                   threadgroup bfloat (&p_bf)[2][16u * 24u], threadgroup float* m_tg,
+                                   threadgroup float* l_tg, threadgroup float (&corr_tg)[2][16u]) {
+  constexpr uint SLD = 64u, SRLD = 8u, PLD = 24u;
   constexpr float LOG2E = 1.4426950408889634f, LN2 = 0.6931471805599453f;
-  threadgroup bfloat* k_lat = reinterpret_cast<threadgroup bfloat*>(k_lat_u4);
-  threadgroup bfloat* k_rope = reinterpret_cast<threadgroup bfloat*>(k_rope_u4);
+  threadgroup bfloat* k_sg = reinterpret_cast<threadgroup bfloat*>(k_sg_u4 + sg * 128u);
+  threadgroup bfloat* kr_sg = reinterpret_cast<threadgroup bfloat*>(kr_sg_u4 + sg * 16u);
   if (r >= a.rows || h0 + 16u > a.heads) return;
   const MlaRow row = rows[r];
+  if (SPLIT && a.pad0 != 0.0f && row.pos < 256u) {
+    if (s == 0u && tid < 16u) dst_buf[((ulong(r) * a.heads + h0 + tid) * a.pad2) * (LAT + 2u) + 1u] = -1.0f;
+    return;
+  }
   const bool direct = row.pos < 2048u;
   const uint nkeys = direct ? (row.pos + 1u) : row.nkeys;
   const uint ns = SPLIT ? a.pad2 : 1u;
   uint k_start = 0u, k_end = nkeys;
   if (SPLIT) {
-    const uint chunk = (nkeys + ns - 1u) / ns;
-    const uint span = max(16u, (chunk + 15u) & ~15u);
-    k_start = min(s * span, nkeys);
-    k_end = min((s + 1u) * span, nkeys);
+    const uint nb = (nkeys + 15u) >> 4;
+    k_start = min(((nb * s) / ns) << 4, nkeys);
+    k_end = min(((nb * (s + 1u)) / ns) << 4, nkeys);
     if (k_start >= k_end) {
       if (tid < 16u) {
         device float* out = dst_buf + ((ulong(r) * a.heads + h0 + tid) * ns + s) * (LAT + 2u);
@@ -157,29 +162,29 @@ inline void glm_mla_flash_16h_impl(const device float* qlat, const device float*
   }
   const device bfloat* base = cache + ulong(row.slot) * a.slot_keys * KEY;
   const float scale2 = a.scale * LOG2E;
-  if (tid < 16u) { m_tg[tid] = -INFINITY; l_tg[tid] = 0.0f; corr_tg[tid] = 0.0f; }
-  for (uint idx = tid; idx < 16u * 128u; idx += 256u) {
-    const uint hh = idx >> 7, cc4 = idx & 127u;
-    const float4 v = *reinterpret_cast<const device float4*>(qlat + (ulong(r) * a.heads + h0 + hh) * LAT + cc4 * 4u);
-    k_lat[hh * KLD + cc4 * 4u + 0u] = bfloat(v.x); k_lat[hh * KLD + cc4 * 4u + 1u] = bfloat(v.y);
-    k_lat[hh * KLD + cc4 * 4u + 2u] = bfloat(v.z); k_lat[hh * KLD + cc4 * 4u + 3u] = bfloat(v.w);
+  if (tid < 16u) { m_tg[tid] = -INFINITY; l_tg[tid] = 0.0f; corr_tg[0][tid] = 0.0f; corr_tg[1][tid] = 0.0f; }
+  const uint d_lat0 = sg * 64u, d_rop0 = sg * 8u;
+  for (uint idx = lane; idx < 16u * 16u; idx += 32u) {
+    const uint hh = idx >> 4, cc4 = idx & 15u;
+    const float4 v = *reinterpret_cast<const device float4*>(qlat + (ulong(r) * a.heads + h0 + hh) * LAT + d_lat0 + cc4 * 4u);
+    k_sg[hh * SLD + cc4 * 4u + 0u] = bfloat(v.x); k_sg[hh * SLD + cc4 * 4u + 1u] = bfloat(v.y);
+    k_sg[hh * SLD + cc4 * 4u + 2u] = bfloat(v.z); k_sg[hh * SLD + cc4 * 4u + 3u] = bfloat(v.w);
   }
   {
-    const uint hh = tid >> 4, cc4 = tid & 15u;
-    const float4 v = *reinterpret_cast<const device float4*>(qrope + (ulong(r) * a.heads + h0 + hh) * ROPE + cc4 * 4u);
-    k_rope[hh * KRLD + cc4 * 4u + 0u] = bfloat(v.x); k_rope[hh * KRLD + cc4 * 4u + 1u] = bfloat(v.y);
-    k_rope[hh * KRLD + cc4 * 4u + 2u] = bfloat(v.z); k_rope[hh * KRLD + cc4 * 4u + 3u] = bfloat(v.w);
+    const uint hh = lane >> 1, cc4 = lane & 1u;
+    const float4 v = *reinterpret_cast<const device float4*>(qrope + (ulong(r) * a.heads + h0 + hh) * ROPE + d_rop0 + cc4 * 4u);
+    kr_sg[hh * SRLD + cc4 * 4u + 0u] = bfloat(v.x); kr_sg[hh * SRLD + cc4 * 4u + 1u] = bfloat(v.y);
+    kr_sg[hh * SRLD + cc4 * 4u + 2u] = bfloat(v.z); kr_sg[hh * SRLD + cc4 * 4u + 3u] = bfloat(v.w);
   }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  const uint d_lat0 = sg * 64u, d_rop0 = sg * 8u;
+  simdgroup_barrier(mem_flags::mem_threadgroup);
   simdgroup_matrix<bfloat, 8, 8> ql0[8], ql1[8], qr0, qr1;
   #pragma clang loop unroll(full)
   for (uint i = 0u; i < 8u; ++i) {
-    simdgroup_load(ql0[i], k_lat + d_lat0 + i * 8u, KLD, ulong2(0, 0), false);
-    simdgroup_load(ql1[i], k_lat + 8u * KLD + d_lat0 + i * 8u, KLD, ulong2(0, 0), false);
+    simdgroup_load(ql0[i], k_sg + i * 8u, SLD, ulong2(0, 0), false);
+    simdgroup_load(ql1[i], k_sg + 8u * SLD + i * 8u, SLD, ulong2(0, 0), false);
   }
-  simdgroup_load(qr0, k_rope + d_rop0, KRLD, ulong2(0, 0), false);
-  simdgroup_load(qr1, k_rope + 8u * KRLD + d_rop0, KRLD, ulong2(0, 0), false);
+  simdgroup_load(qr0, kr_sg, SRLD, ulong2(0, 0), false);
+  simdgroup_load(qr1, kr_sg + 8u * SRLD, SRLD, ulong2(0, 0), false);
   const uint hx = ((lane & 8u) >> 1) | ((lane & 1u) << 1);
   const uint hy = ((lane & 16u) >> 2) | ((lane >> 1) & 3u);
   simdgroup_matrix<float, 8, 8> o[2][8];
@@ -189,48 +194,40 @@ inline void glm_mla_flash_16h_impl(const device float* qlat, const device float*
     for (uint i = 0u; i < 8u; ++i) o[hb][i] = simdgroup_matrix<float, 8, 8>(0.0f);
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
-  for (uint k0 = k_start; k0 < k_end; k0 += 16u) {
-    const uint nk = min(16u, k_end - k0);
-    if (!direct) {
-      if (tid < 16u) kidx[tid] = (tid < nk) ? keys[row.list + k0 + tid] : 0u;
-      threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+  const uint tb = SPLIT ? mlap_tree_base(a, row.pos) : 0xFFFFFFFFu;
+  const uint anc = (SPLIT && tb != 0xFFFFFFFFu && r < 8u) ? a.tree_anc[r] : 0u;
+  uint iter = 0u;
+  for (uint k0 = k_start; k0 < k_end; k0 += 16u, ++iter) {
+    const uint nk = min(16u, k_end - k0), cur = iter & 1u;
+    const uint k_ord = (lane < nk) ? (direct ? (k0 + lane) : keys[row.list + k0 + lane]) : 0u;
+    const uint my_kid = (lane < nk) ? (SPLIT ? mlap_tree_kid(k_ord, tb, anc) : k_ord) : 0u;
+    const uint c8 = lane & 7u, k_off = lane >> 3;
     #pragma clang loop unroll(full)
     for (uint pass = 0u; pass < 4u; ++pass) {
-      const uint idx = pass * 256u + tid, kk = idx >> 6, c8 = idx & 63u;
-      const uint kid = direct ? (k0 + kk) : kidx[kk];
-      k_lat_u4[kk * 65u + c8] = (kk < nk) ? *reinterpret_cast<const device uint4*>(base + ulong(kid) * KEY + c8 * 8u) : uint4(0u);
+      const uint kk = pass * 4u + k_off;
+      const uint kid = simd_shuffle(my_kid, ushort(kk));
+      k_sg_u4[sg * 128u + kk * 8u + c8] = (kk < nk) ? *reinterpret_cast<const device uint4*>(base + ulong(kid) * KEY + d_lat0 + c8 * 8u) : uint4(0u);
     }
-    if (tid < 128u) {
-      const uint kk = tid >> 3, c8 = tid & 7u;
-      const uint kid = direct ? (k0 + kk) : kidx[kk];
-      k_rope_u4[kk * 9u + c8] = (kk < nk) ? *reinterpret_cast<const device uint4*>(base + ulong(kid) * KEY + LAT + c8 * 8u) : uint4(0u);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane < 16u) kr_sg_u4[sg * 16u + lane] = (lane < nk) ? *reinterpret_cast<const device uint4*>(base + ulong(my_kid) * KEY + LAT + d_rop0) : uint4(0u);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
     simdgroup_matrix<float, 8, 8> s00(0.0f), s01(0.0f), s10(0.0f), s11(0.0f);
     #pragma clang loop unroll(full)
     for (uint i = 0u; i < 8u; ++i) {
       simdgroup_matrix<bfloat, 8, 8> kb0, kb1;
-      simdgroup_load(kb0, k_lat + d_lat0 + i * 8u, KLD, ulong2(0, 0), true);
-      simdgroup_load(kb1, k_lat + 8u * KLD + d_lat0 + i * 8u, KLD, ulong2(0, 0), true);
-      simdgroup_multiply_accumulate(s00, ql0[i], kb0, s00);
-      simdgroup_multiply_accumulate(s01, ql0[i], kb1, s01);
-      simdgroup_multiply_accumulate(s10, ql1[i], kb0, s10);
-      simdgroup_multiply_accumulate(s11, ql1[i], kb1, s11);
+      simdgroup_load(kb0, k_sg + i * 8u, SLD, ulong2(0, 0), true);
+      simdgroup_load(kb1, k_sg + 8u * SLD + i * 8u, SLD, ulong2(0, 0), true);
+      simdgroup_multiply_accumulate(s00, ql0[i], kb0, s00); simdgroup_multiply_accumulate(s01, ql0[i], kb1, s01);
+      simdgroup_multiply_accumulate(s10, ql1[i], kb0, s10); simdgroup_multiply_accumulate(s11, ql1[i], kb1, s11);
     }
     {
       simdgroup_matrix<bfloat, 8, 8> kb0, kb1;
-      simdgroup_load(kb0, k_rope + d_rop0, KRLD, ulong2(0, 0), true);
-      simdgroup_load(kb1, k_rope + 8u * KRLD + d_rop0, KRLD, ulong2(0, 0), true);
-      simdgroup_multiply_accumulate(s00, qr0, kb0, s00);
-      simdgroup_multiply_accumulate(s01, qr0, kb1, s01);
-      simdgroup_multiply_accumulate(s10, qr1, kb0, s10);
-      simdgroup_multiply_accumulate(s11, qr1, kb1, s11);
+      simdgroup_load(kb0, kr_sg, SRLD, ulong2(0, 0), true);
+      simdgroup_load(kb1, kr_sg + 8u * SRLD, SRLD, ulong2(0, 0), true);
+      simdgroup_multiply_accumulate(s00, qr0, kb0, s00); simdgroup_multiply_accumulate(s01, qr0, kb1, s01);
+      simdgroup_multiply_accumulate(s10, qr1, kb0, s10); simdgroup_multiply_accumulate(s11, qr1, kb1, s11);
     }
-    simdgroup_store(s00, sm + sg * 256u, 16u, ulong2(0, 0), false);
-    simdgroup_store(s01, sm + sg * 256u + 8u, 16u, ulong2(0, 0), false);
-    simdgroup_store(s10, sm + sg * 256u + 128u, 16u, ulong2(0, 0), false);
-    simdgroup_store(s11, sm + sg * 256u + 136u, 16u, ulong2(0, 0), false);
+    simdgroup_store(s00, sm + sg * 256u, 16u, ulong2(0, 0), false); simdgroup_store(s01, sm + sg * 256u + 8u, 16u, ulong2(0, 0), false);
+    simdgroup_store(s10, sm + sg * 256u + 128u, 16u, ulong2(0, 0), false); simdgroup_store(s11, sm + sg * 256u + 136u, 16u, ulong2(0, 0), false);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     {
       const uint h = sg * 2u + (lane >> 4), lk = lane & 15u, bs = h * 16u + lk;
@@ -243,33 +240,33 @@ inline void glm_mla_flash_16h_impl(const device float* qlat, const device float*
       const float ev = (lk < nk) ? exp2(sv - m_new) : 0.0f;
       float ls = ev;
       for (ushort d = 8; d > 0; d >>= 1) ls += simd_shuffle_xor(ls, d);
-      p_bf[h * PLD + lk] = bfloat(ev);
-      if (lk == 0u) { m_tg[h] = m_new; l_tg[h] = fma(l_tg[h], corr, ls); corr_tg[h] = corr; }
+      p_bf[cur][h * PLD + lk] = bfloat(ev);
+      if (lk == 0u) { m_tg[h] = m_new; l_tg[h] = fma(l_tg[h], corr, ls); corr_tg[cur][h] = corr; }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (k0 > k_start) {
-      const float cr0 = corr_tg[hy], cr1 = corr_tg[8u + hy];
-      #pragma clang loop unroll(full)
-      for (uint i = 0u; i < 8u; ++i) {
-        o[0][i].thread_elements()[0] *= cr0; o[0][i].thread_elements()[1] *= cr0;
-        o[1][i].thread_elements()[0] *= cr1; o[1][i].thread_elements()[1] *= cr1;
+      const float cr0 = corr_tg[cur][hy], cr1 = corr_tg[cur][8u + hy];
+      if (!simd_all(cr0 == 1.0f && cr1 == 1.0f)) {
+        #pragma clang loop unroll(full)
+        for (uint i = 0u; i < 8u; ++i) {
+          o[0][i].thread_elements()[0] *= cr0; o[0][i].thread_elements()[1] *= cr0;
+          o[1][i].thread_elements()[0] *= cr1; o[1][i].thread_elements()[1] *= cr1;
+        }
       }
     }
-    const uint v_col0 = sg * 64u;
     #pragma clang loop unroll(full)
     for (uint kd = 0u; kd < 16u; kd += 8u) {
       simdgroup_matrix<bfloat, 8, 8> pa0, pa1;
-      simdgroup_load(pa0, p_bf + kd, PLD, ulong2(0, 0), false);
-      simdgroup_load(pa1, p_bf + 8u * PLD + kd, PLD, ulong2(0, 0), false);
+      simdgroup_load(pa0, p_bf[cur] + kd, PLD, ulong2(0, 0), false);
+      simdgroup_load(pa1, p_bf[cur] + 8u * PLD + kd, PLD, ulong2(0, 0), false);
       #pragma clang loop unroll(full)
       for (uint i = 0u; i < 8u; ++i) {
         simdgroup_matrix<bfloat, 8, 8> vv;
-        simdgroup_load(vv, k_lat + kd * KLD + v_col0 + i * 8u, KLD, ulong2(0, 0), false);
-        simdgroup_multiply_accumulate(o[0][i], pa0, vv, o[0][i]);
-        simdgroup_multiply_accumulate(o[1][i], pa1, vv, o[1][i]);
+        simdgroup_load(vv, k_sg + kd * SLD + i * 8u, SLD, ulong2(0, 0), false);
+        simdgroup_multiply_accumulate(o[0][i], pa0, vv, o[0][i]); simdgroup_multiply_accumulate(o[1][i], pa1, vv, o[1][i]);
       }
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
   }
   if (SPLIT) {
     device float* o0 = dst_buf + ((ulong(r) * a.heads + h0 + hy) * ns + s) * (LAT + 2u);
@@ -306,14 +303,12 @@ kernel void glm_mla_attend_flash_16h(const device float* qlat [[buffer(0)]], con
                                      device float* olat [[buffer(6)]], uint2 tg [[threadgroup_position_in_grid]],
                                      uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
                                      uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup uint4 k_lat_u4[16u * 65u], k_rope_u4[16u * 9u];
-  threadgroup float sm[8u * 16u * 16u];
-  threadgroup bfloat p_bf[16u * 24u];
-  threadgroup float m_tg[16u], l_tg[16u], corr_tg[16u];
-  threadgroup uint kidx[16u];
+  threadgroup uint4 k_sg_u4[8u * 16u * 8u], kr_sg_u4[8u * 16u];
+  threadgroup float sm[8u * 16u * 16u], m_tg[16u], l_tg[16u], corr_tg[2][16u];
+  threadgroup bfloat p_bf[2][16u * 24u];
   const uint r = (tg.y < a.rows && (a.heads == 16u || a.rows >= 1024u)) ? (a.rows - 1u - tg.y) : tg.y;
   glm_mla_flash_16h_impl<false>(qlat, qrope, rows, keys, cache, a, olat, r, 0u, tg.x * 16u, tid, sg, lane,
-                                k_lat_u4, k_rope_u4, sm, p_bf, m_tg, l_tg, corr_tg, kidx);
+                                k_sg_u4, kr_sg_u4, sm, p_bf, m_tg, l_tg, corr_tg);
 }
 
 kernel void glm_mla_attend_flash_decode_16h(const device float* qlat [[buffer(0)]], const device float* qrope [[buffer(1)]],
@@ -322,13 +317,11 @@ kernel void glm_mla_attend_flash_decode_16h(const device float* qlat [[buffer(0)
                                             device float* partial [[buffer(6)]], uint3 tg [[threadgroup_position_in_grid]],
                                             uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
                                             uint lane [[thread_index_in_simdgroup]]) {
-  threadgroup uint4 k_lat_u4[16u * 65u], k_rope_u4[16u * 9u];
-  threadgroup float sm[8u * 16u * 16u];
-  threadgroup bfloat p_bf[16u * 24u];
-  threadgroup float m_tg[16u], l_tg[16u], corr_tg[16u];
-  threadgroup uint kidx[16u];
+  threadgroup uint4 k_sg_u4[8u * 16u * 8u], kr_sg_u4[8u * 16u];
+  threadgroup float sm[8u * 16u * 16u], m_tg[16u], l_tg[16u], corr_tg[2][16u];
+  threadgroup bfloat p_bf[2][16u * 24u];
   glm_mla_flash_16h_impl<true>(qlat, qrope, rows, keys, cache, a, partial, tg.z, tg.y, tg.x * 16u, tid, sg, lane,
-                               k_lat_u4, k_rope_u4, sm, p_bf, m_tg, l_tg, corr_tg, kidx);
+                               k_sg_u4, kr_sg_u4, sm, p_bf, m_tg, l_tg, corr_tg);
 }
 
 // 32-head x 16-key 512t Q-register Split-K decode (22.7 KB TG): 4x less KV DRAM reads for TP2 MTP (r>=4).
@@ -549,3 +542,36 @@ kernel void glm_mla_merge_uv(const device float* partial [[buffer(0)]], const de
   if (lane == 0u) *reinterpret_cast<device float4*>(o_out + (ulong(r) * a.heads + h) * VDIM + v_base) = float4(v0, v1, v2, v3);
 }
 #endif
+
+struct AmxCopyArgs { uint seq, rows, width4, dst_col4, dst_stride4, pad0, pad1, pad2; };
+
+// Signal CPU AMX worker thread that input buffer is ready for step `seq` (1 thread, zero CB split).
+kernel void glm_amx_signal(device atomic_uint* sync [[buffer(0)]], constant uint& seq [[buffer(1)]],
+                           uint tid [[thread_index_in_threadgroup]]) {
+  if (tid == 0u) atomic_store_explicit(&sync[0], seq, memory_order_relaxed);
+}
+
+// Single-threadgroup wait on CPU AMX completion for `seq` (1 thread polling -> zero fabric contention!).
+kernel void glm_amx_wait(device atomic_uint* sync [[buffer(0)]], constant uint& seq [[buffer(1)]],
+                         uint tid [[thread_index_in_threadgroup]]) {
+  if (tid != 0u) return;
+  uint polls = 0u;
+  while (int(atomic_load_explicit(&sync[1], memory_order_relaxed) - seq) < 0)
+    if (++polls > 400000000u) { atomic_fetch_add_explicit(&sync[2], 1u, memory_order_relaxed); return; }
+}
+
+#if __METAL_VERSION__ >= 320
+#define AMX_COH_F4 const coherent(device) device float4*
+#else
+#define AMX_COH_F4 const device float4*
+#endif
+
+// Copy coherent CPU AMX tail columns [0..width4) into dst[:, dst_col4..] (called after 1-TG glm_amx_wait + barrier).
+kernel void glm_amx_copy(AMX_COH_F4 src [[buffer(0)]], device float4* dst [[buffer(1)]],
+                         constant AmxCopyArgs& a [[buffer(2)]], uint r [[threadgroup_position_in_grid]],
+                         uint tid [[thread_index_in_threadgroup]]) {
+  if (r >= a.rows) return;
+  AMX_COH_F4 sr = src + ulong(r) * a.width4;
+  device float4* dr = dst + ulong(r) * a.dst_stride4 + a.dst_col4;
+  for (uint i = tid; i < a.width4; i += 256u) dr[i] = sr[i];
+}

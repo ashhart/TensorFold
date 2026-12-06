@@ -78,7 +78,7 @@ pub fn main(init: std.process.Init) !void {
     defer pool.pop();
     const cb = queue.commandBuffer();
     const e = cb.compute(.serial);
-    try g.layer_prompt.experts(&K, &L, &q, e, &c, rows, .{ .buf = q.x }, .{ .buf = out });
+    try g.layer_prompt.experts(&K, &L, &q, e, &c, rows, .{ .buf = q.x }, null, .{ .buf = out }, false, null, null);
     e.end();
     const pp_ms = try finish(cb);
     const tiles = q.dispatch.slice(u32, 8);
@@ -142,7 +142,7 @@ fn attention(K: *g.layer.Kernels, L: *g.layer.Layer, s: *g.gpu.Scratch, q: *g.gp
     defer pool.pop();
     const cb = queue.commandBuffer();
     const e = cb.compute(.serial);
-    try g.layer_prompt.attention(K, L, s, q, e, c, rows, 0, q.rows, .{ .buf = q.x }, .{ .buf = out });
+    try g.layer_prompt.attention(K, L, s, q, e, c, rows, 0, .{ .buf = q.rows }, .{ .buf = q.x }, null, .{ .buf = out }, null);
     e.end();
     const pp_ms = try finish(cb);
     std.debug.print("attention ({s} index), {d} rows: decode path {d:.2} ms (16-row windows), prompt path {d:.2} ms\n", .{ if (full) "own" else "shared", rows, dec_ms, pp_ms });

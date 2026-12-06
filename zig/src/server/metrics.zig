@@ -44,6 +44,7 @@ pub const Metrics = struct {
     generation: u64 = 0,
     drafted: u64 = 0,
     accepted: u64 = 0,
+    draft_sources: api.DraftBreakdown = .{},
     rounds: u64 = 0,
     kept_unoffered: u64 = 0,
     kept_malformed: u64 = 0,
@@ -79,6 +80,13 @@ pub const Metrics = struct {
         if (prefill) |p| m.prefill.observe(p);
         if (tpot) |t| m.tpot.observe(t);
         m.prompt_len.observe(@floatFromInt(prompt));
+    }
+
+    /// One finished request's per-source speculative draft counters (head, copy, grammar).
+    pub fn noteDraftSources(m: *Metrics, io: std.Io, sources: api.DraftBreakdown) void {
+        m.mutex.lockUncancelable(io);
+        defer m.mutex.unlock(io);
+        m.draft_sources.add(sources);
     }
 
     /// One finished request's wait for admission; nothing is kept unless the phase families are on.
@@ -151,8 +159,23 @@ pub const Metrics = struct {
         }
         try gauge(w, "prompt_tokens_total", "counter", "Prompt tokens of finished requests.", snap.prompt);
         try gauge(w, "generation_tokens_total", "counter", "Generated tokens of finished requests.", snap.generation);
+        try renderTotals(w, io, &snap);
+        if (!view.parked) {
+            try gauge(w, "num_requests_running", "gauge", "Requests in prefill or decode. A mirror of tensorfold:requests_running.", view.running);
+            try gauge(w, "num_requests_waiting", "gauge", "Requests queued or held until a lane is free. A mirror of tensorfold:requests_waiting.", view.waiting);
+        }
+        try histogram(w, "e2e_request_latency_seconds", "Seconds from arrival to the reply leaving, under vLLM's name.", snap.latency);
+        try histogram(w, "request_decode_time_seconds", "Seconds a finished request spent decoding, under vLLM's name.", snap.decode);
+        try histogram(w, "request_prefill_time_seconds", "Seconds a finished request's prompt pass took, under vLLM's name.", snap.prefill);
+        try histogram(w, "request_prompt_tokens", "Prompt tokens of each finished request, cached ones included, under vLLM's name.", snap.prompt_len);
+        if (snap.phases) try histogram(w, "request_queue_time_seconds", "Seconds a finished request waited before admission, under vLLM's name.", snap.queue);
+        try gauge(w, "client_disconnections_total", "counter", "Requests a client left before the reply left the server.", snap.disconnects);
+    }
+
+    fn renderTotals(w: *std.Io.Writer, io: std.Io, snap: *const Metrics) !void {
         try gauge(w, "mtp_drafted_total", "counter", "Draft tokens verified on finished requests.", snap.drafted);
         try gauge(w, "mtp_accepted_total", "counter", "Draft tokens kept on finished requests.", snap.accepted);
+        try @import("draft_metrics.zig").render(w, prefix, snap.draft_sources);
         try gauge(w, "kept_tool_calls_unoffered_total", "counter", "Tool-call envelopes kept as text because they named a tool the request did not offer.", snap.kept_unoffered);
         try gauge(w, "kept_tool_calls_malformed_total", "counter", "Tool-call envelopes kept as text because their markup did not parse.", snap.kept_malformed);
         try histogram(w, "request_latency_seconds", "Seconds from arrival to the reply leaving.", snap.latency);
@@ -164,16 +187,6 @@ pub const Metrics = struct {
         if (snap.phases) try histogram(w, "request_queue_seconds", "Seconds a finished request waited before admission.", snap.queue);
         try processGauges(w, process.read());
         try residentGauges(w, resident.read(io));
-        if (!view.parked) {
-            try gauge(w, "num_requests_running", "gauge", "Requests in prefill or decode. A mirror of tensorfold:requests_running.", view.running);
-            try gauge(w, "num_requests_waiting", "gauge", "Requests queued or held until a lane is free. A mirror of tensorfold:requests_waiting.", view.waiting);
-        }
-        try histogram(w, "e2e_request_latency_seconds", "Seconds from arrival to the reply leaving, under vLLM's name.", snap.latency);
-        try histogram(w, "request_decode_time_seconds", "Seconds a finished request spent decoding, under vLLM's name.", snap.decode);
-        try histogram(w, "request_prefill_time_seconds", "Seconds a finished request's prompt pass took, under vLLM's name.", snap.prefill);
-        try histogram(w, "request_prompt_tokens", "Prompt tokens of each finished request, cached ones included, under vLLM's name.", snap.prompt_len);
-        if (snap.phases) try histogram(w, "request_queue_time_seconds", "Seconds a finished request waited before admission, under vLLM's name.", snap.queue);
-        try gauge(w, "client_disconnections_total", "counter", "Requests a client left before the reply left the server.", snap.disconnects);
     }
 
     /// The scrape body, ending in a newline.
@@ -218,19 +231,7 @@ pub const Metrics = struct {
         const live = streams[0..@min(status.streams, streams.len)];
         try family(w, "kv_cache_usage_ratio", "gauge", "Tokens in a stream cache divided by that stream's context window.");
         try pools(w, "kv_cache_usage_ratio", "pool", live, window);
-        try gauge(w, "mtp_drafted_total", "counter", "Draft tokens verified on finished requests.", snap.drafted);
-        try gauge(w, "mtp_accepted_total", "counter", "Draft tokens kept on finished requests.", snap.accepted);
-        try gauge(w, "kept_tool_calls_unoffered_total", "counter", "Tool-call envelopes kept as text because they named a tool the request did not offer.", snap.kept_unoffered);
-        try gauge(w, "kept_tool_calls_malformed_total", "counter", "Tool-call envelopes kept as text because their markup did not parse.", snap.kept_malformed);
-        try histogram(w, "request_latency_seconds", "Seconds from arrival to the reply leaving.", snap.latency);
-        try histogram(w, "time_to_first_token_seconds", "Seconds from arrival to the first generated token.", snap.ttft);
-        try histogram(w, "request_decode_seconds", "Seconds a finished request spent decoding. Its sum over generation_tokens_total is the decode rate.", snap.decode);
-        try histogram(w, "request_time_per_output_token_seconds", "Seconds from the first generated token to the last, divided by the tokens less one.", snap.tpot);
-        try gauge(w, "decode_rounds_total", "counter", "Decode rounds used by finished requests.", snap.rounds);
-        try histogram(w, "request_prefill_seconds", "Seconds a finished request's prompt pass took.", snap.prefill);
-        if (snap.phases) try histogram(w, "request_queue_seconds", "Seconds a finished request waited before admission.", snap.queue);
-        try processGauges(w, process.read());
-        try residentGauges(w, resident.read(io));
+        try renderTotals(w, io, &snap);
         if (memory) |mem| {
             try gauge(w, "device_memory_bytes", "gauge", "Device memory the engine holds now: weights, caches and live streams; only where the backend counts it (CUDA).", mem.active);
             try gauge(w, "device_memory_peak_bytes", "gauge", "The most device memory the engine has held since start or the last /health?reset_peak=1.", mem.peak);
@@ -540,17 +541,7 @@ pub fn renderAdmission(w: *std.Io.Writer, snap: @import("request_admission.zig")
 test "admission metrics name each fixed reason and the reservations held" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try renderAdmission(&out.writer, .{
-        .inflight = 2,
-        .peak = 4,
-        .principals = 1,
-        .admitted = 10,
-        .rejected_global = 3,
-        .rejected_key = 5,
-        .rejected_capacity = 0,
-        .rejected_rate = 7,
-        .rate_buckets = 3,
-    });
+    try renderAdmission(&out.writer, .{ .inflight = 2, .peak = 4, .principals = 1, .admitted = 10, .rejected_global = 3, .rejected_key = 5, .rejected_capacity = 0, .rejected_rate = 7, .rate_buckets = 3 });
     for ([_][]const u8{
         "tensorfold:admission_inflight 2\n",                              "tensorfold:admission_inflight_peak 4\n",
         "tensorfold:admission_accepted_total 10\n",                       "tensorfold:admission_rejected_total{reason=\"global_limit\"} 3\n",

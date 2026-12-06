@@ -15,13 +15,6 @@ pub const Layout = layout_mod.Layout;
 pub const command_words = layout_mod.command_words;
 const PAGE = layout_mod.PAGE;
 const CMD_BYTES = layout_mod.CMD_BYTES;
-const pages = layout_mod.pages;
-const tpFlag = layout_mod.tpFlag;
-const cmdAck = layout_mod.cmdAck;
-const readyFlag = layout_mod.readyFlag;
-const PIPE_FLAG = layout_mod.PIPE_FLAG;
-const PICK_FLAG = layout_mod.PICK_FLAG;
-const CMD_FLAG = layout_mod.CMD_FLAG;
 const reached = layout_mod.reached;
 const JOBS = 4096;
 const GPU_PACKED_BIT: u32 = 0x8000_0000;
@@ -73,16 +66,13 @@ pub const Pair = struct {
     win: []u8,
     wbuf: mtl.Buffer,
     pipes: layout_mod.Pipes,
-    /// TP exchanges encoded so far (same count on every rank in a TP stage).
     x: u64 = 0,
     bytes: []u32,
     queued: std.atomic.Value(u32) = .init(0),
-    /// PP activation sends/recvs encoded so far.
     pipe_tx: u64 = 0,
     pipe_rx: u64 = 0,
     pipe_bytes: []u32,
     pipe_queued: std.atomic.Value(u32) = .init(0),
-    /// PP final-stage token picks returns encoded so far.
     pick_tx: u64 = 0,
     pick_rx: u64 = 0,
     pick_bytes: []u32,
@@ -96,14 +86,10 @@ pub const Pair = struct {
     first_tp_peer: u32 = 0,
     stop: std.atomic.Value(bool) = .init(false),
     failed: std.atomic.Value(bool) = .init(false),
-    /// Commands sent (rank 0) or taken (followers) so far.
     cmd: u64 = 0,
-    /// Optional Q8 wire row threshold (TF_PAIR_Q8_MIN_ROWS, default 32).
     q8_min_rows: u32 = 32,
-    /// Fused coherent(device) wait+reduce BF16 decode kernel (TF_PAIR_FUSED_WAIT, default true) & inline TX limit.
     fused_wait: bool = true,
     inline_tx_max: u32 = 65536,
-    /// Live RDMA telemetry counters.
     exchanges_total: std.atomic.Value(u64) = .init(0),
     bytes_sent_total: std.atomic.Value(u64) = .init(0),
     rdma_send_ns_total: std.atomic.Value(u64) = .init(0),
@@ -128,7 +114,7 @@ pub const Pair = struct {
         const tp_rank = s.tpRank();
         const pp_rank = s.ppRank();
         if (ranks == 0 or ranks > max_ranks or s.rank >= ranks) return error.BadTpSettings;
-        const l: Layout = .{ .slot = pages(bytes), .tp = tp, .pp = pp, .ranks = ranks };
+        const l: Layout = .{ .slot = layout_mod.pages(bytes), .tp = tp, .pp = pp, .ranks = ranks };
         var ep: ?*fabric.mcdma.Endpoint = null;
         var rd: ?fabric.rdma.Rdma = null;
         var owned_win: ?[]align(PAGE) u8 = null;
@@ -274,43 +260,58 @@ pub const Pair = struct {
     }
 
     pub fn addRms(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32) void {
-        _ = p.addRmsOpt(e, h, w, y, rows, width, eps, false, 0, 0, null);
+        _ = p.addRmsOpt(e, null, h, w, y, rows, width, eps, false, 0, 0, null);
     }
-    pub fn addRmsXh(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, xh_off4: u32) bool {
-        return p.addRmsOpt(e, h, w, y, rows, width, eps, false, 0, xh_off4, null);
+    pub fn addRmsMineXh(p: *Pair, e: mtl.ComputeEncoder, mine: Ref, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, xh_off4: u32) bool {
+        return p.addRmsOpt(e, mine, h, w, y, rows, width, eps, false, 0, xh_off4, null);
     }
     pub fn addRmsPrepacked(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32) void {
-        _ = p.addRmsOpt(e, h, w, y, rows, width, eps, p.tp > 1 and rows <= 16 and (width % 4 == 0), 0, 0, null);
+        _ = p.addRmsOpt(e, null, h, w, y, rows, width, eps, p.tp > 1 and rows <= 16 and (width % 4 == 0), 0, 0, null);
     }
     pub fn addRmsPrepackedGated(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, gate_meta: ?mtl.Buffer) void {
-        _ = p.addRmsOpt(e, h, w, y, rows, width, eps, p.tp > 1 and rows <= 16 and (width % 4 == 0), 0, 0, gate_meta);
+        _ = p.addRmsOpt(e, null, h, w, y, rows, width, eps, p.tp > 1 and rows <= 16 and (width % 4 == 0), 0, 0, gate_meta);
     }
     pub fn addRmsPrepackedXhGated(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, xh_off4: u32, gate_meta: ?mtl.Buffer) bool {
-        return p.addRmsOpt(e, h, w, y, rows, width, eps, p.tp > 1 and rows <= 16 and (width % 4 == 0), 0, xh_off4, gate_meta);
+        return p.addRmsOpt(e, null, h, w, y, rows, width, eps, p.tp > 1 and rows <= 16 and (width % 4 == 0), 0, xh_off4, gate_meta);
     }
     pub fn addRmsReplace(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, prepacked: bool) void {
-        _ = p.addRmsOpt(e, h, w, y, rows, width, eps, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 1, 0, null);
+        _ = p.addRmsOpt(e, null, h, w, y, rows, width, eps, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 1, 0, null);
     }
     pub fn addRmsReplaceGated(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, prepacked: bool, gate_meta: ?mtl.Buffer) void {
-        _ = p.addRmsOpt(e, h, w, y, rows, width, eps, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 1, 0, gate_meta);
+        _ = p.addRmsOpt(e, null, h, w, y, rows, width, eps, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 1, 0, gate_meta);
     }
     pub fn addRmsReplaceXhGated(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, prepacked: bool, xh_off4: u32, gate_meta: ?mtl.Buffer) bool {
-        return p.addRmsOpt(e, h, w, y, rows, width, eps, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 1, xh_off4, gate_meta);
+        return p.addRmsOpt(e, null, h, w, y, rows, width, eps, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 1, xh_off4, gate_meta);
     }
     pub fn sumOnly(p: *Pair, e: mtl.ComputeEncoder, dst: Ref, rows: u32, width: u32, prepacked: bool) void {
-        _ = p.addRmsOpt(e, dst, dst, dst, rows, width, 1e-5, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 2, 0, null);
+        _ = p.addRmsOpt(e, null, dst, dst, dst, rows, width, 1e-5, prepacked and p.tp > 1 and rows <= 16 and (width % 4 == 0), 2, 0, null);
     }
-    fn addRmsOpt(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, prepacked: bool, replace_mode: u32, xh_off4: u32, gate_meta: ?mtl.Buffer) bool {
-        if (replace_mode == 0 and gate_meta == null and p.tp >= 3 and rows >= 64 and (width % 64 == 0)) {
-            const nbytes_slice = ((rows + p.tp - 1) / p.tp) * (width / 64) * 68;
-            p.pipes.encodeAddRmsRsAg(e, p.wbuf, p.l, p.queue(nbytes_slice, true), p.queue(nbytes_slice, true), p.tp_rank, p.tp, h, w, y, rows, width, eps);
-            return false;
+    pub fn queueRsOnly(p: *Pair, rows: u32, width: u32) u32 {
+        return p.queue(((rows + p.tp - 1) / p.tp) * (width / 64) * 68, true);
+    }
+    pub fn queueRsAg(p: *Pair, rows: u32, width: u32) [2]u32 {
+        const nb = ((rows + p.tp - 1) / p.tp) * (width / 64) * 68;
+        return .{ p.queue(nb, true), p.queue(nb, true) };
+    }
+    pub fn reservePackedRaw(p: *Pair, nbytes: usize) struct { x: u32, send_base: Ref, recv: Ref, send_stride_u32: u32, recv_slot_u32: u32 } {
+        const x = p.queue(nbytes, true);
+        return .{ .x = x, .send_base = .{ .buf = p.wbuf, .off = p.l.sendPeer(x, 0) }, .recv = .{ .buf = p.wbuf, .off = p.l.recvBase(x) }, .send_stride_u32 = @intCast((PAGE + p.l.slot) / 4), .recv_slot_u32 = @intCast(p.l.slot / 4) };
+    }
+    fn addRmsOpt(p: *Pair, e: mtl.ComputeEncoder, mine_opt: ?Ref, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32, prepacked: bool, replace_mode: u32, xh_off4: u32, gate_meta: ?mtl.Buffer) bool {
+        if (replace_mode <= 1 and gate_meta == null and p.tp >= 3 and rows >= 64 and (width % 64 == 0)) {
+            const xs = p.queueRsAg(rows, width);
+            const m = mine_opt orelse Ref{ .buf = p.wbuf, .off = p.l.sendPeer(xs[0], p.tp_rank) };
+            const flags: u32 = xh_off4 | (if (replace_mode == 1) @as(u32, 0x20000000) else 0);
+            p.pipes.encodeAddRmsRsAg(e, p.wbuf, p.l, xs[0], xs[1], p.tp_rank, p.tp, m, h, w, y, rows, width, eps, flags);
+            return xh_off4 != 0;
         }
         const elems = @as(usize, rows) * width;
         const use_q8 = p.tp > 1 and rows >= p.q8_min_rows and (width % 64 == 0);
         const use_bf16 = p.tp > 1 and !use_q8 and (width % 4 == 0);
         const nbytes = if (use_q8) (elems / 64) * 68 else if (use_bf16) elems * 2 else elems * 4;
-        p.pipes.encodeAddRms(e, p.wbuf, p.l, p.queue(nbytes, use_q8 or use_bf16), p.tp_rank, p.tp, h, w, y, rows, width, eps, use_q8, use_bf16, prepacked and use_bf16, p.fused_wait, replace_mode, xh_off4, gate_meta);
+        const x = p.queue(nbytes, use_q8 or use_bf16);
+        const m = mine_opt orelse Ref{ .buf = p.wbuf, .off = p.l.sendPeer(x, p.tp_rank) };
+        p.pipes.encodeAddRms(e, p.wbuf, p.l, x, p.tp_rank, p.tp, m, h, w, y, rows, width, eps, use_q8, use_bf16, prepacked and use_bf16, p.fused_wait, replace_mode, xh_off4, gate_meta);
         return use_bf16 and xh_off4 != 0;
     }
     pub fn reserveRaw(p: *Pair, nbytes: usize) struct { x: u32, send: Ref, recv: Ref, slot_u32: u32 } {
@@ -393,7 +394,7 @@ pub const Pair = struct {
         const seq: u32 = @truncate(p.pick_rx);
         e.setPipeline(p.pipes.pipe_recv);
         e.setBuffer(p.wbuf, p.l.sync(), 0);
-        e.setBuffer(p.wbuf, p.l.flags() + PICK_FLAG, 1);
+        e.setBuffer(p.wbuf, p.l.flags() + layout_mod.PICK_FLAG, 1);
         e.setBuffer(p.wbuf, p.l.pickRecv(seq), 2);
         e.setBuffer(picks.buf, picks.off, 3);
         e.setValue(layout_mod.PipeArgs{ .count_u32 = rows, .seq = seq, .sync_idx = 0 }, 4);
@@ -407,7 +408,7 @@ pub const Pair = struct {
         if (words.len > command_words) return error.CommandTooLong;
         raise();
         for (1..p.ranks) |peer_usize| {
-            try p.reach(p.l.flags() + cmdAck(@intCast(peer_usize)), p.cmd, true);
+            try p.reach(p.l.flags() + layout_mod.cmdAck(@intCast(peer_usize)), p.cmd, true);
         }
         p.cmd += 1;
         const head: [2]u32 = .{ kind, @intCast(words.len) };
@@ -418,7 +419,7 @@ pub const Pair = struct {
             const out = p.l.cmdOutPeer(peer_id);
             @memcpy(p.win[out..][0..8], std.mem.asBytes(&head));
             if (words.len > 0) @memcpy(p.win[out + 8 ..][0 .. 4 * words.len], std.mem.sliceAsBytes(words));
-            try ep.writeSignalFrom(peer_id, out, p.l.cmdIn(), payload_len, p.l.flags() + CMD_FLAG, p.cmd);
+            try ep.writeSignalFrom(peer_id, out, p.l.cmdIn(), payload_len, p.l.flags() + layout_mod.CMD_FLAG, p.cmd);
         }
     }
 
@@ -426,7 +427,7 @@ pub const Pair = struct {
     pub fn next(p: *Pair, gpa: std.mem.Allocator, out: *std.ArrayList(u32)) !?u32 {
         if (p.ranks <= 1) return null;
         raise();
-        p.reach(p.l.flags() + CMD_FLAG, p.cmd + 1, false) catch |err| return if (err == error.PairStopped) null else err;
+        p.reach(p.l.flags() + layout_mod.CMD_FLAG, p.cmd + 1, false) catch |err| return if (err == error.PairStopped) null else err;
         p.cmd += 1;
         const in = p.l.cmdIn();
         const head: *const [2]u32 = @ptrCast(@alignCast(p.win.ptr + in));
@@ -434,7 +435,7 @@ pub const Pair = struct {
         out.clearRetainingCapacity();
         try out.appendSlice(gpa, @as([*]const u32, @ptrCast(@alignCast(p.win.ptr + in + 8)))[0..head[1]]);
         const kind = head[0];
-        if (p.rd) |r| try r.signal(0, p.l.flags() + cmdAck(p.rank), p.cmd);
+        if (p.rd) |r| try r.signal(0, p.l.flags() + layout_mod.cmdAck(p.rank), p.cmd);
         return if (kind == 0) null else kind;
     }
 
@@ -443,11 +444,11 @@ pub const Pair = struct {
         if (p.ranks <= 1) return;
         const r = p.rd orelse return;
         for (p.cfg.links) |lnk| {
-            try r.signal(lnk.peer, p.l.flags() + readyFlag(p.rank), 1);
+            try r.signal(lnk.peer, p.l.flags() + layout_mod.readyFlag(p.rank), 1);
         }
         try r.flush();
         for (p.cfg.links) |lnk| {
-            try p.reach(p.l.flags() + readyFlag(lnk.peer), 1, false);
+            try p.reach(p.l.flags() + layout_mod.readyFlag(lnk.peer), 1, false);
         }
     }
 
@@ -468,9 +469,9 @@ pub const Pair = struct {
     }
 
     fn markAllArrived(p: *Pair, x: u32, pipe_s: u32, pick_s: u32) void {
-        for (0..p.tp) |i| @atomicStore(u64, p.word64(p.l.flags() + tpFlag(@intCast(i))), x, .release);
-        @atomicStore(u64, p.word64(p.l.flags() + PIPE_FLAG), pipe_s, .release);
-        @atomicStore(u64, p.word64(p.l.flags() + PICK_FLAG), pick_s, .release);
+        for (0..p.tp) |i| @atomicStore(u64, p.word64(p.l.flags() + layout_mod.tpFlag(@intCast(i))), x, .release);
+        @atomicStore(u64, p.word64(p.l.flags() + layout_mod.PIPE_FLAG), pipe_s, .release);
+        @atomicStore(u64, p.word64(p.l.flags() + layout_mod.PICK_FLAG), pick_s, .release);
     }
 
     fn sendOnePeer(p: *Pair, dst_tp: u32, next_x: u32, len: u32, gpu_packed: bool) void {
@@ -478,7 +479,7 @@ pub const Pair = struct {
         const src_off = p.l.sendPeer(next_x, p.tp_rank);
         const peer_send = if (gpu_packed or p.tp > 2) p.l.sendPeer(next_x, dst_tp) else src_off;
         if (!gpu_packed and p.tp > 2 and len > 0) @memcpy(p.win[peer_send..][0..len], p.win[src_off..][0..len]);
-        ep.writeSignalFrom(p.tp_peers[dst_tp], peer_send, p.l.recv(next_x, p.tp_rank), len, p.l.flags() + tpFlag(p.tp_rank), next_x) catch |err| {
+        ep.writeSignalFrom(p.tp_peers[dst_tp], peer_send, p.l.recv(next_x, p.tp_rank), len, p.l.flags() + layout_mod.tpFlag(p.tp_rank), next_x) catch |err| {
             std.log.err("mesh rank {d}: TP exchange {d} to peer {d} failed: {s}", .{ p.rank, next_x, p.tp_peers[dst_tp], @errorName(err) });
             p.failed.store(true, .release);
         };
@@ -560,7 +561,7 @@ pub const Pair = struct {
                     did_work = true;
                     const len = p.pipe_bytes[next_pipe % JOBS];
                     if (!p.failed.load(.acquire)) {
-                        ep.writeSignalFrom(peer_id, p.l.pipeSend(next_pipe), p.l.pipeRecv(next_pipe), len, p.l.flags() + PIPE_FLAG, next_pipe) catch |err| {
+                        ep.writeSignalFrom(peer_id, p.l.pipeSend(next_pipe), p.l.pipeRecv(next_pipe), len, p.l.flags() + layout_mod.PIPE_FLAG, next_pipe) catch |err| {
                             std.log.err("mesh rank {d}: PP send {d} to peer {d} failed: {s}", .{ p.rank, next_pipe, peer_id, @errorName(err) });
                             p.failed.store(true, .release);
                         };
@@ -577,7 +578,7 @@ pub const Pair = struct {
                     did_work = true;
                     const len = p.pick_bytes[next_pick % JOBS];
                     if (!p.failed.load(.acquire)) {
-                        ep.writeSignalFrom(0, p.l.pickSend(next_pick), p.l.pickRecv(next_pick), len, p.l.flags() + PICK_FLAG, next_pick) catch |err| {
+                        ep.writeSignalFrom(0, p.l.pickSend(next_pick), p.l.pickRecv(next_pick), len, p.l.flags() + layout_mod.PICK_FLAG, next_pick) catch |err| {
                             std.log.err("mesh rank {d}: PP picks {d} to rank 0 failed: {s}", .{ p.rank, next_pick, @errorName(err) });
                             p.failed.store(true, .release);
                         };

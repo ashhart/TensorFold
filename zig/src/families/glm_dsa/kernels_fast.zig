@@ -152,6 +152,7 @@ pub const Pipelines = struct {
     mtp_tree_accept: mtl.Pipeline,
     mtp_gate: mtl.Pipeline,
     lm_bf16_argmax_1: mtl.Pipeline,
+    lm_bf16_argmax_r: [7]mtl.Pipeline, // rows = 2..8
     lm_bf16_argmax_n: mtl.Pipeline,
     lm_q4_argmax_1: mtl.Pipeline,
     lm_q4_argmax_2: mtl.Pipeline,
@@ -198,6 +199,10 @@ pub const Pipelines = struct {
         p.mtp_tree_accept = try mtl.Pipeline.init(device, glue, "glm_mtp_tree_accept", false);
         p.mtp_gate = try mtl.Pipeline.init(device, lib, "glm_mtp_gate", false);
         p.lm_bf16_argmax_1 = try mtl.Pipeline.init(device, glue, "glm_lm_bf16_argmax_1", false);
+        for (0..7) |i| {
+            var nb: [32]u8 = undefined;
+            p.lm_bf16_argmax_r[i] = try mtl.Pipeline.init(device, apex, try std.fmt.bufPrint(&nb, "glm_lm_bf16_argmax_{d}", .{i + 2}), false);
+        }
         p.lm_bf16_argmax_n = try mtl.Pipeline.init(device, glue, "glm_lm_bf16_argmax_n", false);
         p.lm_q4_argmax_1 = try mtl.Pipeline.init(device, glue, "glm_lm_q4_argmax_1", false);
         p.lm_q4_argmax_2 = try mtl.Pipeline.init(device, glue, "glm_lm_q4_argmax_2", false);
@@ -233,6 +238,7 @@ pub const Pipelines = struct {
         for (p.mla_absorb_u2) |q| q.deinit();
         for (p.fp8_moe_shared_gu) |q| q.deinit();
         for (p.fp8_moe_shared_down) |q| q.deinit();
+        for (p.lm_bf16_argmax_r) |q| q.deinit();
         inline for (.{
             p.router_route_1,   p.wp_bf16_decode,        p.attend_uv_4s,     p.attend_uv_2s,
             p.attend_uv_1s,     p.attend_short_8sg,      p.eh_q8_pack_1,     p.eh_q8_pack_n,
@@ -325,7 +331,7 @@ pub fn fp8MoeSharedDown(p: *const Pipelines, e: mtl.ComputeEncoder, act: Ref, do
     inline for (.{ down_w, down_s }, 1..) |b, i| e.setBuffer(b, 0, i);
     e.setValue(a, 3);
     bind(e, 4, z);
-    e.dispatchGroups(.{ .width = (a.hidden + 15) / 16 }, .{ .width = 256 });
+    e.dispatchGroups(.{ .width = (a.hidden + 15) / 16 }, .{ .width = 128 });
 }
 
 pub fn wpBf16Decode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, a: WpBf16Args, proj: Ref, gate: ?mtl.Buffer) void {
@@ -426,11 +432,13 @@ pub fn mtpTreeAccept(p: *const Pipelines, e: mtl.ComputeEncoder, win_ids: Ref, w
 }
 
 pub fn lmBf16Argmax(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, dims: [4]u32, part: Ref, n_tgs: u32) void {
-    e.setPipeline(if (dims[3] == 1) p.lm_bf16_argmax_1 else p.lm_bf16_argmax_n);
-    inline for (.{ x, w }, 0..) |r, i| bind(e, i, r);
+    const r = dims[3];
+    const pipe = if (r == 1) p.lm_bf16_argmax_1 else if (r >= 2 and r <= 8) p.lm_bf16_argmax_r[r - 2] else p.lm_bf16_argmax_n;
+    e.setPipeline(pipe);
+    inline for (.{ x, w }, 0..) |rf, i| bind(e, i, rf);
     e.setValue(dims, 2);
     bind(e, 3, part);
-    const th: usize = if (dims[3] == 1) 128 else 256;
+    const th: usize = if (r <= 7) 128 else 256;
     e.dispatchGroups(.{ .width = n_tgs }, .{ .width = th });
 }
 
@@ -464,9 +472,7 @@ pub fn fp8Gemv(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: mtl.Buffer
     e.setBuffer(w, 0, 1);
     e.setValue(a, 2);
     bind(e, 3, y);
-    const gx: usize = if (a.rows == 2 or a.rows == 3 or a.rows == 5) (a.outs + 3) / 4 else if (a.rows == 1 or a.rows == 4) (a.outs + 7) / 8 else (a.outs + 15) / 16;
-    const th: usize = if (a.rows == 2 or a.rows == 3 or a.rows == 5) 64 else if (a.rows == 1 or a.rows == 4) 128 else 256;
-    dispOr(e, gate, slot, .{ .width = gx }, .{ .width = th });
+    dispOr(e, gate, slot, .{ .width = (a.outs + 3) / 4 }, .{ .width = 128 });
 }
 
 pub fn fp8Gemv3(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: mtl.Buffer, a: Fp8Mat3Args, y: Ref, gate: ?mtl.Buffer) void {
@@ -475,8 +481,7 @@ pub fn fp8Gemv3(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: mtl.Buffe
     e.setBuffer(w, 0, 1);
     e.setValue(a, 2);
     bind(e, 3, y);
-    const th: usize = if (a.rows >= 3 and a.rows <= 5) 64 else if (a.rows <= 2) 128 else 256;
-    dispOr(e, gate, 1, .{ .width = a.g0 + a.g1 + a.g2 }, .{ .width = th });
+    dispOr(e, gate, 1, .{ .width = a.g0 + a.g1 + a.g2 }, .{ .width = 128 });
 }
 
 pub fn fp8OPack(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: mtl.Buffer, a: Fp8MatArgs, y: Ref, pack_info: [4]u32, send_base: Ref, gate: ?mtl.Buffer) void {
@@ -487,9 +492,7 @@ pub fn fp8OPack(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: mtl.Buffe
     bind(e, 3, y);
     e.setValue(pack_info, 4);
     bind(e, 5, send_base);
-    const gx: usize = if (a.rows >= 3 and a.rows <= 5) (a.outs + 3) / 4 else (a.outs + 15) / 16;
-    const th: usize = if (a.rows >= 3 and a.rows <= 5) 64 else if (a.rows <= 2) 128 else 256;
-    dispOr(e, gate, 5, .{ .width = gx }, .{ .width = th });
+    dispOr(e, gate, 5, .{ .width = (a.outs + 3) / 4 }, .{ .width = 128 });
 }
 
 pub fn mlaAbsorbU2(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, weights: mtl.Buffer, rows: Ref, a: anytype, qlat: Ref, qrope: Ref, inv: Ref, gate: ?mtl.Buffer) void {

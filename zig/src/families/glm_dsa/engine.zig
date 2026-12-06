@@ -68,7 +68,7 @@ pub const Engine = struct {
         e.queue = if (want_m4) (e.device.queue4() catch try e.device.queue()) else try e.device.queue();
         if (e.queue.isMetal4()) std.log.info("glm_dsa: Metal 4 command queue", .{});
         try frags.check(e.device, e.queue, gpa); // the fragment layout nax.h gives the prompt MMA kernels
-        const slot_bytes = gpu.prompt_rows * 6144 * 4;
+        const slot_bytes = @min(gpu.prompt_rows, 2048) * 6144 * 4;
         e.pair = if (settings) |sp| try pr.Pair.init(gpa, io, e.device, sp, slot_bytes) else try pr.Pair.initSingle(gpa, e.device, slot_bytes);
         const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(gpa, "{s}/config.json", .{dir}), gpa, .limited(1 << 20));
         var c = try cfg.parse(gpa, text);
@@ -183,6 +183,7 @@ pub const Engine = struct {
         if (i >= e.slots.len or prompt.len == 0 or prompt.len + max_depth + R + 1 > e.context) return error.ContextFull;
         const s = &e.slots[i];
         s.used = true;
+        s.draft_enabled = true;
         s.len = 0;
         s.open = 0;
         s.held_n = 0;
@@ -208,11 +209,12 @@ pub const Engine = struct {
         const toks = s.prompt.items;
         const q = &e.q;
         @memcpy(u32s(q.ids, n), toks[at..][0..n]);
-        for (q.rows.slice(kn.Row, n), 0..) |*row, r| row.* = .{ .slot = i, .pos = at + @as(u32, @intCast(r)), .list = @intCast(r * e.m.c.i_topk) };
+        for (q.rows.slice(kn.Row, n), 0..) |*row, r| row.* = .{ .slot = i, .pos = at + @as(u32, @intCast(r)), .list = @intCast(r * e.m.c.i_topk), .nkeys = @min(at + @as(u32, @intCast(r)) + 1, e.m.c.i_topk) };
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const s0 = e.scratch(0);
         const profile_prompt = @import("sys").environment.read(bool, "TF_GLM_PROMPT_PROFILE", false) catch false;
+        if (n <= @min(@as(u32, 8), R) and !every and !profile_prompt) return slot_mod.chunkSmall(e, i, at, n, last);
         if (profile_prompt) {
             try pw.backboneProfiled(&e.m, e.queue, &s0, q, n, at);
             const cb = e.queue.commandBuffer();
@@ -227,9 +229,11 @@ pub const Engine = struct {
             s.len = at + n;
             return if (last) u32s(q.picks, n)[n - 1] else null;
         }
+        if (e.m.amx) |a| a.beginBatch();
+        defer if (e.m.amx) |a| a.endBatch();
         var cb = e.queue.commandBuffer();
         var enc = cb.compute(e.dispatch);
-        const tap_d = if (e.dflash2) |d| (if (at + n > toks.len -| (d.c.window + df2.block_size)) d else null) else null;
+        const tap_d = if (e.dflash2) |d| (if (at + n > toks.len -| @min(d.c.window, 2048)) d else null) else null;
         const ane_wait = try pw.backboneTap(&e.m, &s0, q, e.queue, &cb, &enc, e.dispatch, n, at, tap_d);
         var k: u32 = if (every) 0 else n - 1;
         while (k < n and (last or every)) : (k += R) {
@@ -243,7 +247,7 @@ pub const Engine = struct {
             for (0..mr) |r| {
                 const pos: u32 = at - carry + @as(u32, @intCast(r));
                 u32s(q.ids_mtp, gpu.prompt_rows)[r] = toks[pos + 1];
-                q.rows_mtp.slice(kn.Row, gpu.prompt_rows)[r] = .{ .slot = i, .pos = pos, .list = @intCast(r * e.m.c.i_topk) };
+                q.rows_mtp.slice(kn.Row, gpu.prompt_rows)[r] = .{ .slot = i, .pos = pos, .list = @intCast(r * e.m.c.i_topk), .nkeys = @min(pos + 1, e.m.c.i_topk) };
             }
             u32s(e.pass[1].idx, 1)[0] = 2 * R + i;
             if (carry == 1) kn.gather(&e.m.K.k, enc, .{ .buf = e.xs }, .{ .buf = e.pass[1].idx }, hid, hid, hid, .{ .buf = e.m.head.prev }, 1);
@@ -254,7 +258,10 @@ pub const Engine = struct {
             enc.barrier();
             if (mr > 0) try pw.draft(&e.m, &s0, q, enc, mr, at - carry);
         }
-        if (tap_d) |d| d.absorb(e.pair, e.queue, &cb, &enc, e.dispatch, i, at, 0, n, ane_wait, false);
+        if (tap_d) |d| {
+            const tl = d.promptTail(n);
+            d.absorb(e.pair, e.queue, &cb, &enc, e.dispatch, i, at + tl.off, 0, tl.len, ane_wait, false);
+        }
         enc.end();
         try e.finish(cb);
         s.len = at + n;
@@ -310,7 +317,7 @@ pub const Engine = struct {
         defer e.queue.roundEnd();
         const cb = e.queue.commandBuffer();
         const enc = cb.compute(e.win_dispatch);
-        const tap_w = if (e.dflash2) |d| (if (wins.len == 1 and d.slots[wins[0].slot].use_mtp) null else d) else null;
+        const tap_w = if (e.dflash2) |d| (if (wins.len == 1 and (!e.slots[wins[0].slot].draft_enabled or d.slots[wins[0].slot].use_mtp)) null else d) else null;
         try e.m.backboneTap(&s0, enc, rows, top, .{ .buf = e.pass[0].ids }, tap_w);
         if (e.hasMtp()) {
             for (u32s(e.pass[2].idx, rows), 0..) |*x, r| x.* = @intCast(r);
@@ -467,7 +474,7 @@ pub const Engine = struct {
             if (kept > s.open) return error.KeepOutOfStep;
             settle(s, kept);
         } else if (kept != s.kept) return error.KeepOutOfStep;
-        if (e.dflash2) |d| if (!d.slots[i].use_mtp and d.slots[i].end < s.len) {
+        if (e.dflash2) |d| if (s.draft_enabled and !d.slots[i].use_mtp and d.slots[i].end < s.len) {
             e.gpu_ms = try d.absorbAndDraft(&e.m, e.queue, e.win_dispatch, i, d.slots[i].end, s.win_row, s.len - d.slots[i].end, 0, 0, 0, e.use_tree, &s.held, &s.held_probs);
         };
     }

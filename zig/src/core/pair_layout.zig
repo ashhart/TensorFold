@@ -150,6 +150,7 @@ pub const Pipes = struct {
         x: u32,
         tp_rank: u32,
         tp: u32,
+        mine: @import("exlr8_projection.zig").Ref,
         h: @import("exlr8_projection.zig").Ref,
         w: @import("exlr8_projection.zig").Ref,
         y: @import("exlr8_projection.zig").Ref,
@@ -185,32 +186,32 @@ pub const Pipes = struct {
                 if (use_q8) {
                     const nblk: u32 = @intCast(elems / 64);
                     e.setPipeline(self.pack_q8);
-                    e.setBuffer(wbuf, l.sendPeer(x, tp_rank), 0);
+                    e.setBuffer(mine.buf, mine.off, 0);
                     e.setBuffer(wbuf, l.sendPeer(x, 0), 1);
                     e.setValue(PackArgs{ .count = nblk, .rank = tp_rank, .tp_size = tp, .slot_stride = @intCast((PAGE + l.slot) / 4) }, 2);
                     e.dispatchGroups(.{ .width = (nblk + 7) / 8 }, .{ .width = 256 });
                 } else {
                     const n4: u32 = @intCast(elems / 4);
                     e.setPipeline(self.pack_bf16);
-                    e.setBuffer(wbuf, l.sendPeer(x, tp_rank), 0);
+                    e.setBuffer(mine.buf, mine.off, 0);
                     e.setBuffer(wbuf, l.sendPeer(x, 0), 1);
                     e.setValue(PackArgs{ .count = n4, .rank = tp_rank, .tp_size = tp, .slot_stride = @intCast((PAGE + l.slot) / 8) }, 2);
                     e.dispatchGroups(.{ .width = (n4 + 255) / 256 }, .{ .width = 256 });
                 }
                 e.barrier();
             }
-            if (use_bf16 and fused_wait and rows <= 16 and self.wait_reduce_bf16.maxThreads() >= 1024) {
+            if (use_bf16 and fused_wait and rows <= 16 and (width % 8 == 0) and self.wait_reduce_bf16.maxThreads() >= 768) {
                 e.setPipeline(if (gate_meta != null) self.wait_reduce_bf16_gated else self.wait_reduce_bf16);
                 e.setBuffer(wbuf, l.sync(), 0);
                 e.setBuffer(wbuf, l.flags(), 1);
-                e.setBuffer(wbuf, l.sendPeer(x, tp_rank), 2);
+                e.setBuffer(mine.buf, mine.off, 2);
                 e.setBuffer(wbuf, l.recvBase(x), 3);
                 e.setBuffer(h.buf, h.off, 4);
                 e.setBuffer(w.buf, w.off, 5);
                 e.setBuffer(y.buf, y.off, 6);
                 e.setValue(pr_args, 7);
                 if (gate_meta) |gm| e.setBuffer(gm, 0, 8);
-                e.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
+                e.dispatchGroups(.{ .width = rows }, .{ .width = 768 });
                 return;
             }
             e.setPipeline(self.wait);
@@ -222,7 +223,7 @@ pub const Pipes = struct {
             e.barrier();
             const use1024 = use_bf16 and rows <= 16 and self.reduce_bf16_1024.maxThreads() >= 1024;
             e.setPipeline(if (use_q8) self.reduce_q8 else if (use1024) self.reduce_bf16_1024 else self.reduce_bf16_256);
-            e.setBuffer(wbuf, l.sendPeer(x, tp_rank), 0);
+            e.setBuffer(mine.buf, mine.off, 0);
             e.setBuffer(wbuf, l.recvBase(x), 1);
             e.setBuffer(h.buf, h.off, 2);
             e.setBuffer(w.buf, w.off, 3);
@@ -236,7 +237,7 @@ pub const Pipes = struct {
         e.setBuffer(wbuf, l.sync(), 0);
         e.setBuffer(wbuf, l.flags(), 1);
         e.setValue(pr_args, 2);
-        e.setBuffer(wbuf, l.sendPeer(x, tp_rank), 3);
+        e.setBuffer(mine.buf, mine.off, 3);
         e.setBuffer(wbuf, l.recvBase(x), 4);
         e.setBuffer(h.buf, h.off, 5);
         e.setBuffer(w.buf, w.off, 6);
@@ -246,7 +247,82 @@ pub const Pipes = struct {
         e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
     }
 
-    /// Encode 2-phase full-mesh Q8 Reduce-Scatter (x1) + All-Gather (x2) for TP >= 3 prefill (2x smaller wire).
+    fn rsArgs(l: Layout, x: u32, tp_rank: u32, tp: u32, rows: u32, width: u32, eps: f32, xh_off4: u32) PairRows {
+        return .{
+            .width = width,
+            .stride = width,
+            .rank = tp_rank,
+            .tp_size = tp,
+            .x = x,
+            .slot_u32 = @intCast(l.slot / 4),
+            .bf16_wire = 3,
+            .send_stride_u32 = @intCast((PAGE + l.slot) / 4),
+            .eps = eps,
+            .inline_pairs = rows,
+            .pad3 = (rows + tp - 1) / tp,
+            .pad4 = xh_off4,
+        };
+    }
+
+    /// Post exchange `x` without waiting (used to overlap TB5 RDMA wire flight with another microbatch's GEMMs).
+    pub fn encodePostOnly(self: *const Pipes, e: mtl.ComputeEncoder, wbuf: mtl.Buffer, l: Layout, x: u32, tp_rank: u32, tp: u32) void {
+        if (tp <= 1) return;
+        var a = rsArgs(l, x, tp_rank, tp, 0, 0, 0, 9);
+        a.pad3 = 0;
+        e.setPipeline(self.wait);
+        e.setBuffer(wbuf, l.sync(), 0);
+        e.setBuffer(wbuf, l.flags(), 1);
+        e.setValue(a, 2);
+        e.setBuffer(wbuf, 0, 3);
+        e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
+    }
+
+    /// RS+AG step 1: Q8-pack peer slices from `mine` into send(x1) + barrier (+ optional non-blocking post of x1).
+    pub fn encodeRsPackQ8(self: *const Pipes, e: mtl.ComputeEncoder, wbuf: mtl.Buffer, l: Layout, x1: u32, tp_rank: u32, tp: u32, mine: @import("exlr8_projection.zig").Ref, rows: u32, width: u32, post_now: bool) void {
+        const a1 = rsArgs(l, x1, tp_rank, tp, rows, width, 0, 0);
+        const nblk_slice: u32 = a1.pad3 * (width / 64);
+        e.setPipeline(self.rs_pack_q8);
+        e.setBuffer(mine.buf, mine.off, 0);
+        e.setBuffer(wbuf, l.sendPeer(x1, 0), 1);
+        e.setValue(a1, 2);
+        e.dispatchGroups(.{ .width = (nblk_slice + 7) / 8, .height = tp - 1 }, .{ .width = 256 });
+        e.barrier();
+        if (post_now) self.encodePostOnly(e, wbuf, l, x1, tp_rank, tp);
+    }
+
+    /// RS+AG step 2: wait(x1), reduce owned slice + Q8-pack send(x2) + update h/y/xh (+ optional post of x2).
+    pub fn encodeRsReduceQ8(self: *const Pipes, e: mtl.ComputeEncoder, wbuf: mtl.Buffer, l: Layout, x1: u32, x2: u32, tp_rank: u32, tp: u32, mine: @import("exlr8_projection.zig").Ref, h: @import("exlr8_projection.zig").Ref, w: @import("exlr8_projection.zig").Ref, y: @import("exlr8_projection.zig").Ref, rows: u32, width: u32, eps: f32, xh_off4: u32, post_now: bool) void {
+        const a1 = rsArgs(l, x1, tp_rank, tp, rows, width, eps, xh_off4);
+        e.setPipeline(self.rs_reduce_pack_q8);
+        e.setBuffer(wbuf, l.sync(), 0);
+        e.setBuffer(wbuf, l.flags(), 1);
+        e.setBuffer(mine.buf, mine.off, 2);
+        e.setBuffer(wbuf, l.recvBase(x1), 3);
+        e.setBuffer(wbuf, l.sendPeer(x2, 0), 4);
+        e.setBuffer(h.buf, h.off, 5);
+        e.setBuffer(w.buf, w.off, 6);
+        e.setBuffer(y.buf, y.off, 7);
+        e.setValue(a1, 8);
+        e.dispatchGroups(.{ .width = a1.pad3 }, .{ .width = 256 });
+        e.barrier();
+        if (post_now) self.encodePostOnly(e, wbuf, l, x2, tp_rank, tp);
+    }
+
+    /// RS+AG step 3: per-peer wait(x2) + apply peer slices to h/y/xh.
+    pub fn encodeAgApplyQ8(self: *const Pipes, e: mtl.ComputeEncoder, wbuf: mtl.Buffer, l: Layout, x2: u32, tp_rank: u32, tp: u32, h: @import("exlr8_projection.zig").Ref, w: @import("exlr8_projection.zig").Ref, y: @import("exlr8_projection.zig").Ref, rows: u32, width: u32, eps: f32, xh_off4: u32) void {
+        const a2 = rsArgs(l, x2, tp_rank, tp, rows, width, eps, xh_off4);
+        e.setPipeline(self.ag_apply_q8);
+        e.setBuffer(wbuf, l.sync(), 0);
+        e.setBuffer(wbuf, l.flags(), 1);
+        e.setBuffer(wbuf, l.recvBase(x2), 2);
+        e.setBuffer(h.buf, h.off, 3);
+        e.setBuffer(w.buf, w.off, 4);
+        e.setBuffer(y.buf, y.off, 5);
+        e.setValue(a2, 6);
+        e.dispatchGroups(.{ .width = a2.pad3, .height = tp - 1 }, .{ .width = 256 });
+    }
+
+    /// Encode 2-phase full-mesh Q8 Reduce-Scatter (x1) + All-Gather (x2) for TP >= 3 prefill (fused wait, optional xh).
     pub fn encodeAddRmsRsAg(
         self: *const Pipes,
         e: mtl.ComputeEncoder,
@@ -256,71 +332,18 @@ pub const Pipes = struct {
         x2: u32,
         tp_rank: u32,
         tp: u32,
+        mine: @import("exlr8_projection.zig").Ref,
         h: @import("exlr8_projection.zig").Ref,
         w: @import("exlr8_projection.zig").Ref,
         y: @import("exlr8_projection.zig").Ref,
         rows: u32,
         width: u32,
         eps: f32,
+        xh_off4: u32,
     ) void {
-        const slice_rows: u32 = (rows + tp - 1) / tp;
-        const nblk_slice: u32 = slice_rows * (width / 64);
-        var a1: PairRows = .{
-            .width = width,
-            .stride = width,
-            .rank = tp_rank,
-            .tp_size = tp,
-            .x = x1,
-            .slot_u32 = @intCast(l.slot / 4),
-            .bf16_wire = 3,
-            .send_stride_u32 = @intCast((PAGE + l.slot) / 4),
-            .eps = eps,
-            .inline_pairs = rows,
-            .pad3 = slice_rows,
-        };
-        // Phase 1: pack peer slices into send(x1, p != rank), barrier, wait x1, reduce owned slice + pack send(x2, p).
-        e.setPipeline(self.rs_pack_q8);
-        e.setBuffer(wbuf, l.sendPeer(x1, tp_rank), 0);
-        e.setBuffer(wbuf, l.sendPeer(x1, 0), 1);
-        e.setValue(a1, 2);
-        e.dispatchGroups(.{ .width = (nblk_slice + 7) / 8, .height = tp }, .{ .width = 256 });
-        e.barrier();
-        e.setPipeline(self.wait);
-        e.setBuffer(wbuf, l.sync(), 0);
-        e.setBuffer(wbuf, l.flags(), 1);
-        var w1 = a1;
-        w1.pad3 = 0;
-        e.setValue(w1, 2);
-        e.setBuffer(wbuf, 0, 3);
-        e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
-        e.barrier();
-        e.setPipeline(self.rs_reduce_pack_q8);
-        e.setBuffer(wbuf, l.sendPeer(x1, tp_rank), 0);
-        e.setBuffer(wbuf, l.recvBase(x1), 1);
-        e.setBuffer(wbuf, l.sendPeer(x2, 0), 2);
-        e.setBuffer(h.buf, h.off, 3);
-        e.setBuffer(w.buf, w.off, 4);
-        e.setBuffer(y.buf, y.off, 5);
-        e.setValue(a1, 6);
-        e.dispatchGroups(.{ .width = slice_rows }, .{ .width = 256 });
-        e.barrier();
-        // Phase 2: wait x2 (all-gather of reduced slices), then apply other peers' slices to h and compute RMSNorm.
-        a1.x = x2;
-        w1.x = x2;
-        e.setPipeline(self.wait);
-        e.setBuffer(wbuf, l.sync(), 0);
-        e.setBuffer(wbuf, l.flags(), 1);
-        e.setValue(w1, 2);
-        e.setBuffer(wbuf, 0, 3);
-        e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
-        e.barrier();
-        e.setPipeline(self.ag_apply_q8);
-        e.setBuffer(wbuf, l.recvBase(x2), 0);
-        e.setBuffer(h.buf, h.off, 1);
-        e.setBuffer(w.buf, w.off, 2);
-        e.setBuffer(y.buf, y.off, 3);
-        e.setValue(a1, 4);
-        e.dispatchGroups(.{ .width = slice_rows, .height = tp }, .{ .width = 256 });
+        self.encodeRsPackQ8(e, wbuf, l, x1, tp_rank, tp, mine, rows, width, false);
+        self.encodeRsReduceQ8(e, wbuf, l, x1, x2, tp_rank, tp, mine, h, w, y, rows, width, eps, xh_off4, false);
+        self.encodeAgApplyQ8(e, wbuf, l, x2, tp_rank, tp, h, w, y, rows, width, eps, xh_off4);
     }
 
     /// Encode compressed (BF16/Q8) or raw PP activation send into the RDMA send slot.

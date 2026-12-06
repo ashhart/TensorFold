@@ -80,16 +80,7 @@ pub const ExpertDesc = extern struct {
 pub const JobsArgs = extern struct { rows: u32, halves: u32, topk: u32, slots: u32, gu_cap: u32, pad0: u32 = 0, pad1: u32 = 0, pad2: u32 = 0 };
 pub const PromptJobsArgs = extern struct { rows: u32, halves: u32, topk: u32, slots: u32, gu_cap: u32, experts: u32, pad0: u32 = 0, pad1: u32 = 0 };
 
-pub const Fp8MoeArgs = extern struct {
-    rows: u32,
-    loc: u32,
-    hidden: u32,
-    topk: u32,
-    slots: u32,
-    experts: u32,
-    loc_blocks: u32,
-    hid_blocks: u32,
-};
+pub const Fp8MoeArgs = extern struct { rows: u32, loc: u32, hidden: u32, topk: u32, slots: u32, experts: u32, loc_blocks: u32, hid_blocks: u32 };
 
 pub const PromptRouteArgs = extern struct { rows: u32, experts: u32, topk: u32, scale: f32 };
 pub const RouterBf16Args = extern struct { rows: u32, experts: u32, hidden: u32, pad: u32 = 0 };
@@ -136,10 +127,16 @@ pub const Pipelines = struct {
     fp8_moe_down: [fp8_caps.len]mtl.Pipeline,
     fp8_moe_combine: mtl.Pipeline,
     fp8_moe_combine_pack_bf16: mtl.Pipeline,
+    fp8_moe_combine_amx: mtl.Pipeline,
+    fp8_moe_add_amx: mtl.Pipeline,
     fp8_moe_prompt_jobs: mtl.Pipeline,
     fp8_moe_prompt_gu: mtl.Pipeline,
     fp8_moe_prompt_down: mtl.Pipeline,
     fp8_moe_prompt_down_atomic: mtl.Pipeline,
+    amx_signal: mtl.Pipeline,
+    amx_wait: mtl.Pipeline,
+    amx_copy: mtl.Pipeline,
+    sp: @import("prompt_sp.zig").Pipelines,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32) !Pipelines {
         const pool = mtl.objc.Pool.push();
@@ -214,10 +211,16 @@ pub const Pipelines = struct {
         }
         p.fp8_moe_combine = try mtl.Pipeline.init(device, fp8l, "glm_fp8_moe_combine", false);
         p.fp8_moe_combine_pack_bf16 = try mtl.Pipeline.init(device, fp8l, "glm_fp8_moe_combine_pack_bf16", false);
+        p.fp8_moe_combine_amx = try mtl.Pipeline.init(device, fp8l, "glm_fp8_moe_combine_amx", false);
+        p.fp8_moe_add_amx = try mtl.Pipeline.init(device, fp8l, "glm_fp8_moe_add_amx", false);
         p.fp8_moe_prompt_jobs = try mtl.Pipeline.init(device, fp8pl, "glm_fp8_moe_prompt_jobs", false);
         p.fp8_moe_prompt_gu = try mtl.Pipeline.init(device, fp8pl, "glm_fp8_moe_prompt_gu_silu", false);
         p.fp8_moe_prompt_down = try mtl.Pipeline.init(device, fp8pl, "glm_fp8_moe_prompt_down", false);
         p.fp8_moe_prompt_down_atomic = try mtl.Pipeline.init(device, fp8pl, "glm_fp8_moe_prompt_down_atomic", false);
+        p.amx_signal = try mtl.Pipeline.init(device, mlap, "glm_amx_signal", false);
+        p.amx_wait = try mtl.Pipeline.init(device, mlap, "glm_amx_wait", false);
+        p.amx_copy = try mtl.Pipeline.init(device, mlap, "glm_amx_copy", false);
+        p.sp = try @import("prompt_sp.zig").Pipelines.load(device, jl);
         if (p.topk.maxThreads() < 1024 or p.moe_jobs_prompt.maxThreads() < 1024) return error.UnsupportedGlmPipeline;
         return p;
     }
@@ -227,14 +230,15 @@ pub const Pipelines = struct {
         for (p.fp8_moe_gu) |q| q.deinit();
         for (p.fp8_moe_down) |q| q.deinit();
         p.fast_p.deinit();
+        p.sp.deinit();
         inline for (.{
-            p.prep,                       p.prep_full,           p.absorb_prompt,             p.attend,                  p.attend_decode,       p.attend_flash,
-            p.attend_flash_16h,           p.attend_flash_decode, p.attend_flash_decode_16h,   p.attend_flash_decode_32h, p.merge,               p.merge_uv,
-            p.index_key,                  p.index_scores_block,  p.index_scores_dec_128,      p.index_scores_prompt,     p.topk,                p.embed,
-            p.embed_bf16,                 p.add_rms,             p.silu_mul,                  p.gather,                  p.select,              p.route_prompt,
-            p.router_bf16_decode,         p.zero_f32,            p.moe_jobs,                  p.moe_jobs_prompt,         p.fp8_moe_jobs_direct, p.fp8_moe_gu1_fast,
-            p.fp8_moe_down_combine1_fast, p.fp8_moe_combine,     p.fp8_moe_combine_pack_bf16, p.fp8_moe_prompt_jobs,     p.fp8_moe_prompt_gu,   p.fp8_moe_prompt_down,
-            p.fp8_moe_prompt_down_atomic,
+            p.prep,                       p.prep_full,           p.absorb_prompt,              p.attend,                  p.attend_decode,       p.attend_flash,
+            p.attend_flash_16h,           p.attend_flash_decode, p.attend_flash_decode_16h,    p.attend_flash_decode_32h, p.merge,               p.merge_uv,
+            p.index_key,                  p.index_scores_block,  p.index_scores_dec_128,       p.index_scores_prompt,     p.topk,                p.embed,
+            p.embed_bf16,                 p.add_rms,             p.silu_mul,                   p.gather,                  p.select,              p.route_prompt,
+            p.router_bf16_decode,         p.zero_f32,            p.moe_jobs,                   p.moe_jobs_prompt,         p.fp8_moe_jobs_direct, p.fp8_moe_gu1_fast,
+            p.fp8_moe_down_combine1_fast, p.fp8_moe_combine,     p.fp8_moe_combine_pack_bf16,  p.fp8_moe_combine_amx,     p.fp8_moe_add_amx,     p.fp8_moe_prompt_jobs,
+            p.fp8_moe_prompt_gu,          p.fp8_moe_prompt_down, p.fp8_moe_prompt_down_atomic, p.amx_signal,              p.amx_wait,            p.amx_copy,
         }) |q| q.deinit();
     }
 };
@@ -298,13 +302,16 @@ pub fn absorbPrompt(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, weights:
     e.dispatchGroups(.{ .width = 8, .height = a.heads, .depth = (a.rows + 31) / 32 }, .{ .width = 128 });
 }
 
-pub fn attendFlash(p: *const Pipelines, e: mtl.ComputeEncoder, qlat: Ref, qrope: Ref, rows: Ref, keys: Ref, cache: Ref, a: MlaArgs, olat: Ref) void {
-    const use16 = a.heads >= 16 and (a.heads % 16 == 0);
-    e.setPipeline(if (use16) p.attend_flash_16h else p.attend_flash);
+pub fn attendFlash(p: *const Pipelines, e: mtl.ComputeEncoder, qlat: Ref, qrope: Ref, rows: Ref, keys: Ref, cache: Ref, a: MlaArgs, olat: Ref, pos0: u32) void {
+    if (a.heads >= 16 and (a.heads % 16 == 0)) {
+        @import("prompt_sp.zig").attendFlash16h(&p.sp, p.attend_flash_16h, e, qlat, qrope, rows, keys, cache, a, olat, pos0);
+        return;
+    }
+    e.setPipeline(p.attend_flash);
     inline for (.{ qlat, qrope, rows, keys, cache }, 0..) |r, i| bind(e, i, r);
     e.setValue(a, 5);
     bind(e, 6, olat);
-    e.dispatchGroups(.{ .width = if (use16) a.heads / 16 else a.heads / 8, .height = a.rows }, .{ .width = 256 });
+    e.dispatchGroups(.{ .width = a.heads / 8, .height = a.rows }, .{ .width = 256 });
 }
 
 pub fn routerBf16Decode(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, w: Ref, a: RouterBf16Args, logits: Ref) void {
@@ -407,7 +414,7 @@ pub fn indexKey(p: *const Pipelines, e: mtl.ComputeEncoder, proj: Ref, w: Ref, b
 
 pub fn indexScoresBlock(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, proj: Ref, cache: Ref, rows: Ref, a: IndexArgs, score: Ref, inv: Ref, last_pos: u32, gate: ?mtl.Buffer) void {
     const prompt_mode = (a.pad0 != 0) and (a.rows >= 2);
-    const dec_128 = !prompt_mode and last_pos >= 4096;
+    const dec_128 = !prompt_mode and last_pos >= 2048;
     e.setPipeline(if (prompt_mode) p.index_scores_prompt else if (dec_128) p.index_scores_dec_128 else p.index_scores_block);
     inline for (.{ q, proj, cache, rows }, 0..) |r, i| bind(e, i, r);
     e.setValue(a, 4);
@@ -506,7 +513,7 @@ pub fn moeJobsPrompt(p: *const Pipelines, e: mtl.ComputeEncoder, pick: Ref, wts:
     e.dispatchGroups(.{ .width = 1 }, .{ .width = 1024 });
 }
 
-/// FP8 MoE decode path (1-16 rows): pure FP32 activations, r=1 fused DC+pack, r=2..8 direct GU, r=9..16 TG-cached.
+/// FP8 MoE decode path (1-16 rows): pure-FP32 activations (r=1 fused DC+pack, r=2..8 zero-barrier, r=9..16 TG-cached).
 pub fn fp8MoeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, route_out: [9]mtl.Buffer, x: Ref, gate_w: mtl.Buffer, gate_s: mtl.Buffer, up_w: mtl.Buffer, up_s: mtl.Buffer, down_w: mtl.Buffer, down_s: mtl.Buffer, a: Fp8MoeArgs, groups: Ref, members: Ref, wts9: Ref, dispatch: Ref, act: Ref, z: Ref, out: Ref, pack_info: [4]u32, pack_base: Ref, jobs_ready: bool, gate: ?mtl.Buffer) void {
     if (a.rows == 1) {
         e.setPipeline(p.fp8_moe_gu1_fast);
@@ -549,7 +556,7 @@ pub fn fp8MoeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, route_out: [9]mt
     inline for (.{ groups, members }, 3..) |r, i| bind(e, i, r);
     e.setValue(a, 5);
     bind(e, 6, z);
-    e.dispatchIndirect(dispatch.buf, dispatch.off + 16, .{ .width = 256 });
+    e.dispatchIndirect(dispatch.buf, dispatch.off + 16, .{ .width = if (a.rows <= 8) 128 else 256 });
     e.barrier();
     const pack_bf16 = a.rows <= 16 and pack_info[1] > 1 and (a.hidden % 4 == 0);
     e.setPipeline(if (pack_bf16) p.fp8_moe_combine_pack_bf16 else p.fp8_moe_combine);
@@ -563,35 +570,28 @@ pub fn fp8MoeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, route_out: [9]mt
     e.dispatchGroups(.{ .width = (a.hidden / 4 + 63) / 64, .height = a.rows }, .{ .width = 64 });
 }
 
-/// FP8 MoE prompt path (up to 2048 rows): 32-row tiles, half MMA gate+up+silu, bit-exact deterministic down+combine.
-pub fn fp8MoePrompt(p: *const Pipelines, e: mtl.ComputeEncoder, pick: Ref, wts: Ref, x: Ref, gate_w: mtl.Buffer, gate_s: mtl.Buffer, up_w: mtl.Buffer, up_s: mtl.Buffer, down_w: mtl.Buffer, down_s: mtl.Buffer, a: Fp8MoeArgs, groups: Ref, members: Ref, wts9: Ref, dispatch: Ref, act: Ref, z: Ref, out: Ref) void {
-    e.setPipeline(p.fp8_moe_prompt_jobs);
-    inline for (.{ pick, wts }, 0..) |r, i| bind(e, i, r);
+pub const AmxCopyArgs = extern struct { seq: u32, rows: u32, width4: u32, dst_col4: u32, dst_stride4: u32, pad0: u32 = 0, pad1: u32 = 0, pad2: u32 = 0 };
+
+pub fn amxSignal(p: *const Pipelines, e: mtl.ComputeEncoder, sync: mtl.Buffer, seq: u32) void {
+    e.setPipeline(p.amx_signal);
+    e.setBuffer(sync, 0, 0);
+    e.setValue(seq, 1);
+    e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
+}
+pub fn amxWait(p: *const Pipelines, e: mtl.ComputeEncoder, sync: mtl.Buffer, seq: u32) void {
+    e.setPipeline(p.amx_wait);
+    e.setBuffer(sync, 0, 0);
+    e.setValue(seq, 1);
+    e.dispatchGroups(.{ .width = 1 }, .{ .width = 32 });
+}
+pub fn amxWaitCopy(p: *const Pipelines, e: mtl.ComputeEncoder, sync: mtl.Buffer, src: mtl.Buffer, dst: Ref, a: AmxCopyArgs) void {
+    amxWait(p, e, sync, a.seq);
+    e.barrier();
+    e.setPipeline(p.amx_copy);
+    e.setBuffer(src, 0, 0);
+    bind(e, 1, dst);
     e.setValue(a, 2);
-    inline for (.{ groups, members, wts9, dispatch }, 3..) |r, i| bind(e, i, r);
-    e.dispatchGroups(.{ .width = 1 }, .{ .width = 1024 });
-    e.barrier();
-    e.setPipeline(p.fp8_moe_prompt_gu);
-    bind(e, 0, x);
-    inline for (.{ gate_w, gate_s, up_w, up_s }, 1..) |b, i| e.setBuffer(b, 0, i);
-    inline for (.{ groups, members }, 5..) |r, i| bind(e, i, r);
-    e.setValue(a, 7);
-    bind(e, 8, act);
-    e.dispatchIndirect(dispatch.buf, dispatch.off, .{ .width = 128 });
-    e.barrier();
-    e.setPipeline(p.fp8_moe_prompt_down);
-    bind(e, 0, act);
-    inline for (.{ down_w, down_s }, 1..) |b, i| e.setBuffer(b, 0, i);
-    inline for (.{ groups, members }, 3..) |r, i| bind(e, i, r);
-    e.setValue(a, 5);
-    bind(e, 6, z);
-    e.dispatchIndirect(dispatch.buf, dispatch.off + 16, .{ .width = 128 });
-    e.barrier();
-    e.setPipeline(p.fp8_moe_combine);
-    inline for (.{ z, wts9 }, 0..) |r, i| bind(e, i, r);
-    e.setValue(a, 2);
-    bind(e, 3, out);
-    e.dispatchGroups(.{ .width = (a.hidden / 4 + 63) / 64, .height = a.rows }, .{ .width = 64 });
+    e.dispatchGroups(.{ .width = a.rows }, .{ .width = 256 });
 }
 
 pub const route_select = route.select;
