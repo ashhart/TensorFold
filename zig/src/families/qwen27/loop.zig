@@ -14,9 +14,9 @@ const projection = @import("projection.zig");
 const widths = @import("widths.zig");
 const Frame = @import("gpu_frame.zig").Frame;
 
-pub const SnMat = union(enum) { bf16: linear_gpu.Bf16Matrix, awq: linear_gpu.AwqMatrix };
-pub const SnRun = struct { mat: SnMat, first: u32 };
-pub const SnLinear = struct { runs: []const SnRun, n: u32, k: u32 };
+pub const SnMat = projection.SnMat;
+pub const SnRun = projection.SnRun;
+pub const SnLinear = projection.SnLinear;
 pub const MhcLayer = struct { attn_w: cp.Tensor, attn_b: cp.Tensor, ffn_w: cp.Tensor, ffn_b: cp.Tensor };
 
 const PartSpec = struct { name: []const u8, n: usize, width: widths.Width };

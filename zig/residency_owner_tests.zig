@@ -36,7 +36,6 @@ pub const bf16_topk = @import("bf16_topk");
 pub const kv_pool = @import("src/core/kv_pool.zig");
 pub const metal_kv_pages = @import("src/core/metal_kv_pages.zig");
 pub const sensenova_loop = @import("src/families/sensenova_loop/sensenova_loop.zig");
-pub const dflash_sn_linear = @import("src/families/qwen27/loop.zig").SnLinear;
 const a = std.testing.allocator;
 
 test "residency owner GLM: actual arena slots tower and snapshots match live unique allocations" {
