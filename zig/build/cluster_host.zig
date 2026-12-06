@@ -27,6 +27,8 @@ pub fn steps(b: *std.Build) void {
     const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = host, .link_libc = true });
     const fuzz = b.createModule(.{ .root_source_file = b.path("zig/src/link_fuzz_test.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "sys", .module = sys }, .{ .name = "canon", .module = canon_mod } } });
     b.step("test-link-fuzz-host", "Every peer-frame decoder on mutants of a valid frame, under an allocation cap").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz })).step);
+    const pull = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/pull.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "canon", .module = canon }, .{ .name = "core", .module = core } } });
+    b.step("test-cluster-pull-host", "Shard pulls between fake nodes: only the source's chunks, on any link, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pull })).step);
     for ([_][]const u8{ "zig/src/fabric/manifest.zig", "zig/src/fabric/decoder.zig" }) |root| {
         const m = b.createModule(.{ .root_source_file = b.path(root), .target = host, .link_libc = true });
         handoff.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
