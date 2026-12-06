@@ -13,6 +13,7 @@ pub const contract = @import("src/core/contract.zig");
 pub const weight_only_contract = @import("src/core/contract/weight_only.zig");
 pub const weight_only_cuda_adapter = @import("src/core/weight_only_cuda_impl.zig").Adapter;
 pub const weight_only_metal_adapter = @import("src/core/weight_only_metal_impl.zig").Adapter;
+pub const weight_only_wide = @import("src/core/weight_only_wide_metal_impl.zig");
 pub const hc_activation = @import("src/core/hc_activation.zig");
 pub const hc_activation_contract = @import("src/core/contract/hc_activation.zig");
 pub const hc_activation_cuda_adapter = @import("src/core/hc_activation_cuda_impl.zig").Adapter;

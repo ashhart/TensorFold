@@ -11,12 +11,14 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     var list: std.ArrayList(Entry) = .empty;
     const empty = struct {};
     const projection = @import("../../core/weight_only_metal_impl.zig").Adapter(empty, empty);
+    const wide = @import("../../core/weight_only_wide_metal_impl.zig").Adapter(empty, empty);
     const activation = @import("../../core/hc_activation_metal_impl.zig").Adapter(empty, empty);
     const pointwise = @import("../../core/hc_pointwise_metal_impl.zig").Adapter(empty, empty);
     const weight = @embedFile("../../../kernels/metal/core/weight_only.h");
     const act = @embedFile("../../../kernels/metal/core/hc_activation.h");
     for ([_]bool{ false, true }) |controls| {
         try add(a, &list, try std.fmt.allocPrint(a, "projection-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, @embedFile("../../../kernels/metal/core/weight_only.metal"), controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-wide-{d}", .{@intFromBool(controls)}), try wide.source(a, weight, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "activation-{d}", .{@intFromBool(controls)}), try activation.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_activation.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "pointwise-{d}", .{@intFromBool(controls)}), try pointwise.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_pointwise.metal"), controls));
     }

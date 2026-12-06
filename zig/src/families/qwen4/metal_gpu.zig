@@ -10,7 +10,7 @@ pub fn Gpu(comptime M: type) type {
     const Routed = if (@hasDecl(core, "tfq5_store")) @import("metal_experts.zig").Experts(M, core.tfq5_metal, core.tfq5_store) else void;
     const packed_moe = @import("metal_tfq6.zig");
     const Tfp6 = if (@hasDecl(core, "tfq5_store") and @hasDecl(core, "tfq6_format")) packed_moe.Experts(M) else void;
-    const Projection = core.weight_only_metal_adapter(core.weight_only, M);
+    const Projection = core.weight_only_wide.Adapter(core.weight_only, M);
     const Activation = core.hc_activation_metal_adapter(core.hc_activation, M);
     const Pointwise = core.hc_pointwise_metal_adapter(core.hc_pointwise, M);
     const Hc = @import("metal_hc.zig").Kernels(M);
@@ -27,6 +27,8 @@ pub fn Gpu(comptime M: type) type {
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
         projection: ?Projection.Kernels = null,
+        /// TF_QWEN4_METAL_PROJECTION=scalar keeps the scalar body; both give the same bits.
+        projection_body: core.weight_only_wide.Body = .wide,
         activation: ?Activation.Kernels = null,
         pointwise: ?Pointwise.Kernels = null,
         hc: ?Hc = null,
@@ -43,9 +45,11 @@ pub fn Gpu(comptime M: type) type {
             errdefer out.drop();
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
-            const projection_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only.metal"), false);
+            const projection_text = try Projection.scalarSource(a, body, @embedFile("../../../kernels/metal/core/weight_only.metal"), false);
             defer a.free(projection_text);
-            out.projection = try Projection.Kernels.load(b.device, projection_text, false);
+            const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
+            defer a.free(wide_text);
+            out.projection = try Projection.Kernels.load(b.device, projection_text, wide_text, false);
             const activation_text = try Activation.source(a, body, hc_body, @embedFile("../../../kernels/metal/core/hc_activation.metal"), false);
             defer a.free(activation_text);
             out.activation = try Activation.Kernels.load(b.device, activation_text, false);
@@ -145,7 +149,7 @@ pub fn Gpu(comptime M: type) type {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
-            try g.projection.?.encode(try g.encoder(), p, try view(Projection.View, x), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, y));
+            try g.projection.?.encode(try g.encoder(), g.projection_body, p, try view(Projection.View, x), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, y));
         }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (!n.prepared) return error.Qwen4NormNotPrepared;

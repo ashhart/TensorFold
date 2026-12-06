@@ -225,6 +225,7 @@ pub const valid = [_]Case{
     .{ .name = "TF_QWEN4_PROFILE", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN4_PROFILE", .raw = "256", .n = 256 },
+    .{ .name = "TF_QWEN4_METAL_PROJECTION", .raw = "scalar", .n = 0 },
     .{ .name = "TF_Q27_COPY_ROWS", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_COPY_ROWS", .raw = "48", .n = 48 },
     .{ .name = "TF_Q27_DFLASH_ADAPTIVE_BLOCK", .raw = "0", .n = 0 },

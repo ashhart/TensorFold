@@ -11,7 +11,7 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
             buffer: mtl.Buffer,
             offset: usize = 0,
             len: usize,
-            fn range(v: View, device: mtl.Device) !wo.Range {
+            pub fn range(v: View, device: mtl.Device) !wo.Range {
                 if (v.buffer.deviceId() != device.id) return error.WeightOnlyContext;
                 if (v.offset > v.buffer.length() or v.len > v.buffer.length() - v.offset) return error.WeightOnlyBuffer;
                 return .{ .address = try std.math.add(usize, @intCast(v.buffer.gpuAddress()), v.offset), .len = v.len };

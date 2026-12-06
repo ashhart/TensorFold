@@ -170,6 +170,11 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const body = try @import("metal_hc_activation.zig").text(a);
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
     }
+    if (std.mem.startsWith(u8, d.name, "weight-only-wide ")) {
+        if (!assemble) return undefined;
+        const body = try @import("metal_weight_only_wide.zig").text(a);
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body };
+    }
     if (std.mem.startsWith(u8, d.name, "weight-only ")) {
         if (!assemble) return undefined;
         const body = try @import("metal_weight_only.zig").text(a);

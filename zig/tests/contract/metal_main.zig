@@ -483,6 +483,8 @@ pub fn main(init: std.process.Init) !u8 {
     var weight_cases: [weight_only.count]weight_only.Case = undefined;
     try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
     defer for (&weight_cases) |*case| case.deinit();
+    const weight_wide = try @import("metal_weight_only_wide.zig").Set.create(a, device, queue, &kernels, o.only);
+    defer weight_wide.destroy();
     const hc = @import("metal_hc_activation.zig");
     const hc_source = try hc.text(a);
     defer a.free(hc_source);

@@ -14,6 +14,7 @@ pub const contract = host.contract;
 pub const weight_only_contract = host.weight_only_contract;
 pub const weight_only_cuda_adapter = host.weight_only_cuda_adapter;
 pub const weight_only_metal_adapter = host.weight_only_metal_adapter;
+pub const weight_only_wide = host.weight_only_wide;
 pub const hc_activation = host.hc_activation;
 pub const hc_activation_contract = host.hc_activation_contract;
 pub const hc_activation_cuda_adapter = host.hc_activation_cuda_adapter;
