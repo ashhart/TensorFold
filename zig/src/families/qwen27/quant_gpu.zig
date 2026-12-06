@@ -55,6 +55,7 @@ pub const Kernels = struct {
     sum_words: ?mtl.Buffer = null,
     sn: ?(if (@hasDecl(@import("core"), "sensenova_loop")) @import("core").sensenova_loop.linear_gpu.LinearGpu else void) = null,
     sn_xs128_mode: bool = false,
+    exlr8: ?(if (@hasDecl(@import("core"), "exlr8")) @import("exlr8_gpu.zig").Runtime else void) = null,
     sn_xs128: ?(if (@hasDecl(@import("core"), "sensenova_loop")) struct { x: Ref, sums: @import("core").sensenova_loop.linear_gpu.Sums } else void) = null,
     /// qk's pipelines, made at the first plain matrix's quant.
     qks: ?qk.Pipelines = null,
@@ -68,6 +69,7 @@ pub const Kernels = struct {
             if (k.residency) |f| mtl.resident.fields.apply(p, f, false);
             if (hook) |f| mtl.resident.fields.apply(p, f, true);
         }
+        if (comptime @hasDecl(@import("core"), "exlr8")) if (k.exlr8) |r| r.resident(k.residency, hook);
         k.residency = hook;
     }
 
@@ -77,6 +79,9 @@ pub const Kernels = struct {
 
     pub fn deinit(k: *Kernels) void {
         k.setResident(null);
+        if (comptime @hasDecl(@import("core"), "exlr8")) {
+            if (k.exlr8) |*r| r.deinit();
+        }
         if (k.row_pipelines) |*pipelines| pipelines.deinit();
         if (k.simd) |*pipelines| pipelines.deinit();
         if (k.simd_bits) |*pipelines| pipelines.deinit();
@@ -158,7 +163,7 @@ pub const Kernels = struct {
                 return @import("loop.zig").encodeSn(&k.sn.?, k.profiler, input_encoder, s, x, sn_xs, y, rows, k.prompt);
             }
         }
-        if (p.runs.len > 0) return k.quantRuns(input_encoder, p, x, xs, dims, y, rows, skip, cut);
+        if (p.runs.len > 0) return @import("quant_runs.zig").encode(k, input_encoder, p, x, xs, dims, y, rows, skip, cut);
         return k.quantOne(input_encoder, p, x, xs, dims, y, rows, skip, cut);
     }
 
@@ -212,6 +217,7 @@ pub const Kernels = struct {
 
     /// Whether `p`'s rows from a 128-row boundary take the dispatches a whole pass makes there (the prompt tail).
     pub fn blockRows(k: *const Kernels, p: projection.Linear) bool {
+        if (p.exlr8 != null) return false;
         if (k.long_prompt) return false;
         for (p.runs) |run| if (run.linear.raw) |raw| if (!k.tiled(raw)) return false;
         if (p.runs.len > 0) return true;
@@ -221,7 +227,7 @@ pub const Kernels = struct {
 
     /// Compiles at load the decode-row pipeline a later `quant` of `p` takes (for shapes no target layer uses).
     pub fn prepareDecode(k: *Kernels, p: projection.Linear) !void {
-        if (p.runs.len > 0 or p.raw != null or p.tile != 32 or k.prompt) return;
+        if (p.exlr8 != null or p.runs.len > 0 or p.raw != null or p.tile != 32 or k.prompt) return;
         // decoded rows never take the long key (longKey needs prompt rows)
         if (p.plain and qk_rows) {
             if (k.qks == null) k.qks = qk.Pipelines.init(k.allocator, k.device);
@@ -231,7 +237,11 @@ pub const Kernels = struct {
         _ = try k.laneEntry(p, p.slices, 0, .{ 0, 0 }, false, p.plain and p.reg_copy == null);
     }
 
-    fn quantOne(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
+    pub fn quantOne(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
+        if (comptime @hasDecl(@import("core"), "exlr8")) if (p.exlr8) |w| {
+            if (skip != 0 or cut[1] != 0) return error.QwenExlr8PartialProjection;
+            return k.exlr8.?.encode(input_encoder, w, .{ .buf = x.buffer, .off = x.offset }, .{ .buf = y.buffer, .off = y.offset }, rows, p.n);
+        };
         if ((skip > 0 or cut[1] > 0) and p.raw != null) return error.BadCoreProjectionRows;
         if (skip > 0 and (p.raw != null or skip >= p.n / 64)) return error.BadCoreProjectionRows;
         if (p.raw) |raw| if (raw.bits != 4 and k.tiled(raw)) {
@@ -334,36 +344,8 @@ pub const Kernels = struct {
         return @import("quant_qk.zig").encode(&k.qks.?, e, p, x, xs, y, rows, sk, own);
     }
 
-    /// A mixed stack: each member its own product into its columns; row kernels write the fused rows at a stride.
-    fn quantRuns(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
-        if (skip > 0 or cut[1] > 0 or rows == 0) return error.BadCoreProjectionRows;
-        for (p.runs) |run| {
-            if (run.linear.raw) |raw| {
-                // The raw member takes 128 rows a dispatch, as quantOne does; lane siblings below run one row a launch.
-                var done: u32 = 0;
-                while (done < rows) : (done += 128) {
-                    const take = @min(rows - done, 128);
-                    try k.strided(input_encoder, raw, .{
-                        .buffer = x.buffer,
-                        .offset = x.offset + @as(usize, done) * raw.k * 2,
-                    }, .{
-                        .buffer = y.buffer,
-                        .offset = y.offset + (@as(usize, done) * p.n + run.first) * 2,
-                    }, take, p.n, run.linear.gn);
-                }
-                continue;
-            }
-            for (0..rows) |r| { // lane kernels take one row a launch until they write at a stride
-                const xr = Ref{ .buffer = x.buffer, .offset = x.offset + r * p.k * 2 };
-                const sr: ?Sums = if (xs) |s| .{ .ref = .{ .buffer = s.ref.buffer, .offset = s.ref.offset + r * 4 }, .stride = s.stride } else null;
-                const yr = Ref{ .buffer = y.buffer, .offset = y.offset + (r * p.n + run.first) * 2 };
-                try k.quantOne(input_encoder, run.linear, xr, sr, dims, yr, 1, 0, .{ 0, 0 });
-            }
-        }
-    }
-
     /// simd_qmm's tiles at any width (4-bit: its bits), else the row kernel; output row m at y + m * stride values.
-    fn strided(k: *Kernels, input_encoder: mtl.ComputeEncoder, raw: row.Weights, x: Ref, y: Ref, rows: u32, stride: u32, whole: usize) !void {
+    pub fn strided(k: *Kernels, input_encoder: mtl.ComputeEncoder, raw: row.Weights, x: Ref, y: Ref, rows: u32, stride: u32, whole: usize) !void {
         // `whole` is the checkpoint matrix's rows (0: the staged rows), so a rank splits K as one Mac does.
         var span = profile.begin(k.profiler, input_encoder, .dense);
         span.shape = .{ .n = @intCast(raw.n), .k = @intCast(raw.k), .sk = 1, .bits = raw.bits };
@@ -585,12 +567,8 @@ pub const half_rows = 64;
 /// A norm's output, its rows and width: the words in `Kernels.fits_words` are its.
 const Fits = struct { x: Ref, rows: u32, k: u32 };
 
-pub fn padded(rows: u32) u32 {
-    return 16 * ((rows + 15) / 16);
-}
+pub const padded = quant_source.padded;
 
-fn bind(e: mtl.ComputeEncoder, refs: anytype) void {
-    inline for (refs, 0..) |r, i| e.setBuffer(r.buffer, r.offset, i);
-}
+const bind = quant_source.bind;
 
 pub const specializedSource = quant_source.specializedSource;
