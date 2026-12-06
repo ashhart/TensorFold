@@ -286,8 +286,8 @@ fn pleStarts(gpa: std.mem.Allocator, ck: *ckpt.Checkpoint, cfg: *const config_mo
 }
 
 /// An n-gram table's weight_scale must be one finite, nonzero bf16 or f32 value: the lookups multiply rows by it.
-fn tableScale(ck: *ckpt.Checkpoint, map: std.json.ObjectMap, name: []const u8) !void {
-    if (!map.contains(name)) return;
+fn tableScale(ck: *ckpt.Checkpoint, name: []const u8) !void {
+    if (!ck.has(name)) return;
     const t = try ck.get(name);
     const v: ?f32 = switch (t.dtype) {
         .bf16 => if (t.bytes.len == 2) @bitCast(@as(u32, std.mem.readInt(u16, t.bytes[0..2], .little)) << 16) else null,
@@ -347,20 +347,23 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
     const identity = try pio.identityWithContent(gpa, io, model_dir, root, true);
     defer gpa.free(identity);
     // the checkpoint's index drives the text prefix, shard spelling, layout and recorded shard list
-    const index_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
-    defer gpa.free(index_path);
-    const index_text = try Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(1 << 26));
-    defer gpa.free(index_text);
-    var parsed_index = try std.json.parseFromSlice(std.json.Value, gpa, index_text, .{});
-    defer parsed_index.deinit();
-    const weight_map = try st.index.weightMap(parsed_index.value);
-    const text_root = try index_mod.textRoot(weight_map);
+    const source = blk: {
+        const index_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
+        defer gpa.free(index_path);
+        const index_text = try Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(1 << 26));
+        defer gpa.free(index_text);
+        var parsed_index = try std.json.parseFromSlice(std.json.Value, gpa, index_text, .{});
+        defer parsed_index.deinit();
+        const map = try st.index.weightMap(parsed_index.value);
+        break :blk .{ .text_root = try index_mod.textRoot(map), .spelling = index_mod.ngramSpelling(map), .layout = try index_mod.ngramLayout(map, &cfg), .has_mtp = cfg.mtp.layers > 0 and index_mod.hasMtp(map), .mtp_root = index_mod.mtpRoot(map) };
+    };
+    const text_root = source.text_root;
     const allow_fused = text_root.len == 0;
-    const spelling = index_mod.ngramSpelling(weight_map);
-    const ngram_layout = try index_mod.ngramLayout(weight_map, &cfg);
+    const spelling = source.spelling;
+    const ngram_layout = source.layout;
     const ngram_count = try index_mod.ngramTableCount(&cfg, ngram_layout);
-    const has_mtp = cfg.mtp.layers > 0 and index_mod.hasMtp(weight_map);
-    const mtp_root = index_mod.mtpRoot(weight_map); // oMLX keeps the head outside language_model.
+    const has_mtp = source.has_mtp;
+    const mtp_root = source.mtp_root;
     // the vision tower's tensors stay unconverted: a rank-five entry must not stop the no-dump build
     var ck = if (text_root.len > 0)
         try ckpt.Checkpoint.openModelPrefix(gpa, io, model_dir, text_root)
@@ -449,7 +452,7 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
                 try decode.put(try std.fmt.allocPrint(a, "ple.{s}", .{pack_name}), "F32", &.{wide}, scale);
             }
             try putConvSlice(&decode, gpa, &ck, "ple.conv", try std.fmt.allocPrint(a, "{s}.ple.conv1d.weight", .{stem}), true);
-            try tableScale(&ck, weight_map, try std.fmt.allocPrint(a, "{s}.ple.ple_embedding.ngram_embedding.weight_scale", .{stem}));
+            try tableScale(&ck, try std.fmt.allocPrint(a, "{s}.ple.ple_embedding.ngram_embedding.weight_scale", .{stem}));
             const starts = try pleStarts(gpa, &ck, &cfg, pl, text_root, spelling, ngram_layout);
             try decode.put("ple.starts", "U32", &.{8}, starts);
         }
