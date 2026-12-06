@@ -337,3 +337,35 @@ test "disk identity: Nemotron CUDA resolved checkpoint math, expert ranks and gr
     e.nch = 64; // a longer --context on our glue: more chunk programs a row, whose merge reads only its own
     try fixture.misses(before, try nemotronKey(&x, &e), changed.items);
 }
+
+test "disk identity: optional Gemma EXLR8 policy preserves legacy keys and separates profiles" {
+    var x: Fixture = undefined;
+    try x.init();
+    defer x.deinit();
+    var driver: cuda.Driver = undefined;
+    driver.api.cuDeviceGetName = Driver.name;
+    driver.api.cuDeviceGetAttribute = Driver.attribute;
+    driver.api.cuDriverGetVersion = Driver.version;
+    const gpu: cuda.Context = .{ .d = &driver, .device = 0, .handle = null };
+    const Plain = struct {
+        pub fn facts(_: ?u64) [1]u64 {
+            return .{7};
+        }
+    };
+    const Optional = struct {
+        pub const facts = Plain.facts;
+        pub const policy_domain = "gemma-exlr8-profile-v1";
+        pub fn policy(v: ?u64) ?[1]u64 {
+            return if (v) |p| .{p} else null;
+        }
+    };
+    const a = x.arena.allocator();
+    const profile: @import("disk_identity.zig").Profile = .{ .family = "gemma4", .backend = "cuda" };
+    const old = try disk.keptKey(Plain, a, t.io, &gpu, x.dir, null, @as(?u64, null), 42, profile);
+    const same = try disk.keptKey(Optional, a, t.io, &gpu, x.dir, null, @as(?u64, null), 42, profile);
+    const first = try disk.keptKey(Optional, a, t.io, &gpu, x.dir, null, @as(?u64, 217), 42, profile);
+    const other = try disk.keptKey(Optional, a, t.io, &gpu, x.dir, null, @as(?u64, 245), 42, profile);
+    try t.expectEqual(old, same);
+    try fixture.misses(old, same, &.{ first, other });
+    try t.expect(first != other);
+}
