@@ -160,10 +160,7 @@ const place_mod = @import("cuda_native_place.zig");
 pub const Place = place_mod.Place;
 pub const weightShare = place_mod.weightShare;
 
-/// Slots for `context` plus a verify window, a multiple of 64 so the sparse pool keeps the AOT set.
-pub fn capacity(context: usize) usize {
-    return std.mem.alignForward(usize, context + fw.window_rows, 64);
-}
+pub const capacity = @import("cuda_native_limits.zig").capacity;
 
 /// A request's last verify window: the plan's window holds that many rows past the context, as `capacity` does.
 pub const window_rows: u32 = fw.window_rows;
@@ -569,6 +566,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 
 test {
     _ = place_mod;
+    _ = @import("cuda_native_limits.zig");
 }
 test "a checkpoint refused for its format, at the entry or by the loader, is explained" {
     for ([_]anyerror{ error.NotModelOpt, error.UnsupportedQuant, error.UnreadableFormat, error.UnreadableExl3 }) |e| try std.testing.expect(explain(null, e) != null);
