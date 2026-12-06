@@ -73,6 +73,11 @@ const Fake = struct {
         for (&l.reduce, 0..) |*f, i| f.* = .{ .d = d, .handle = @ptrFromInt(90 + i) };
         l.half = @splat(@splat(@splat(.{ .d = d, .handle = @ptrFromInt(120) })));
         l.half_below = 0; // the released launch parameters: the 64-column tile's
+        l.reduce_cols = null;
+        l.bf16_narrow8 = null;
+        l.bf16_narrow48_wk4 = null;
+        l.bf16_narrow48_wk2 = null;
+        l.bf16_prompt_k64 = null;
         return l;
     }
     fn kernels(d: *const cuda.Driver, cluster: bool) kern.Kernels {
