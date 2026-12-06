@@ -33,6 +33,9 @@ const Ops = struct {
     pattern: u32 = 0,
     end: u64 = 0,
     appends: usize = 0,
+    first: ?u64 = null, // layer 0's appended rows: the first position, the most at once, and how many
+    most: usize = 0,
+    rows: usize = 0,
     fn of(p: *anyopaque) *Ops {
         return @ptrCast(@alignCast(p));
     }
@@ -103,8 +106,13 @@ const Ops = struct {
     fn contextBegin(_: *anyopaque, _: op.Context) !u64 {
         return 1;
     }
-    fn append(p: *anyopaque, _: u64, _: u64, _: u32, _: op.View, _: op.View, _: []const u64) !void {
-        of(p).appends += 1;
+    fn append(p: *anyopaque, _: u64, _: u64, layer: u32, _: op.View, _: op.View, positions: []const u64) !void {
+        const o = of(p);
+        o.appends += 1;
+        if (layer != 0) return;
+        if (o.first == null) o.first = positions[0];
+        o.most = @max(o.most, positions.len);
+        o.rows += positions.len;
     }
     fn commit(_: *anyopaque, _: u64, _: u64, _: op.Context) !void {}
     fn abort(_: *anyopaque, _: u64) void {}
@@ -316,4 +324,75 @@ test "Qwen4 DFlash2 lanes: depth past the block is refused; the adapter keeps on
     defer g.deinit();
     try t.expectError(error.Qwen4FeatureTaps, g.e.keepFeatures(&.{ 1, 0 }));
     try t.expectError(error.Qwen4FeatureTaps, g.e.keepFeatures(&.{ 0, 2 }));
+}
+
+/// Tap reads a long absorb asks for, by start and count.
+const Reads = struct {
+    starts: [8]u64 = undefined,
+    counts: [8]u32 = undefined,
+    n: usize = 0,
+    fn taps(p: *anyopaque, _: *L.Stream, start: u64, count: u32) !op.View {
+        const r: *Reads = @ptrCast(@alignCast(p));
+        r.starts[r.n] = start;
+        r.counts[r.n] = count;
+        r.n += 1;
+        const w = draftConfig().tapWidth();
+        return .{ .handle = 1 + start, .rows = count, .width = w, .stride = w, .dtype = .bf16 };
+    }
+    fn cache(_: *anyopaque, _: *L.Stream) !u64 {
+        return 1;
+    }
+};
+
+test "Qwen4 DFlash2 lanes: a long prompt's absorb starts at its last window and appends 128 rows at a time" {
+    var c = draftConfig();
+    c.window = 300;
+    var store = try fixtures.Store.initConfig(a, c);
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var ops: Ops = .{};
+    var reads: Reads = .{};
+    var drafter = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = &reads, .taps = Reads.taps, .cache = Reads.cache }, 7, 0.01);
+    const d = drafter.drafter();
+    var stream: L.Stream = undefined;
+    try d.vtable.open(d.ptr, &stream);
+    const follow: [760]u32 = @splat(0);
+    const features: L.backend.Features = .{ .buffer = 0, .rows = 700, .row_bytes = 0, .space = .device, .dtype = .bf16 };
+    try d.vtable.absorb(d.ptr, &.{.{ .stream = &stream, .features = features, .start = 0, .follow = follow[0..700] }});
+    try t.expectEqualSlices(u64, &.{ 401, 529, 657 }, reads.starts[0..reads.n]);
+    try t.expectEqualSlices(u32, &.{ 128, 128, 43 }, reads.counts[0..reads.n]);
+    try t.expectEqual(@as(?u64, 401), ops.first);
+    try t.expectEqual(@as(usize, 128), ops.most);
+    try t.expectEqual(@as(usize, 299), ops.rows);
+    var more = features;
+    more.rows = 60;
+    try d.vtable.absorb(d.ptr, &.{.{ .stream = &stream, .features = more, .start = 700, .follow = follow[700..] }});
+    try t.expectEqualSlices(u64, &.{ 401, 529, 657, 700 }, reads.starts[0..reads.n]);
+    try t.expectEqual(@as(usize, 359), ops.rows);
+}
+
+test "Qwen4 DFlash2 lanes: a stream resumed from the prompt cache drafts from its first new row; a later gap is refused" {
+    var store = try fixtures.Store.initConfig(a, draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var ops: Ops = .{};
+    var reads: Reads = .{};
+    var drafter = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = &reads, .taps = Reads.taps, .cache = Reads.cache }, 7, 0.01);
+    const d = drafter.drafter();
+    var stream: L.Stream = undefined;
+    try d.vtable.open(d.ptr, &stream);
+    const follow: [40]u32 = @splat(0);
+    var features: L.backend.Features = .{ .buffer = 0, .rows = 10, .row_bytes = 0, .space = .device, .dtype = .bf16 };
+    // the cached prefix's 500 rows never ran on the target, so no tap of theirs exists to read
+    try d.vtable.absorb(d.ptr, &.{.{ .stream = &stream, .features = features, .start = 500, .follow = follow[0..10] }});
+    try t.expectEqualSlices(u64, &.{500}, reads.starts[0..reads.n]);
+    try t.expectEqual(@as(?u64, 500), ops.first);
+    try t.expectEqual(@as(usize, 10), ops.rows);
+    try t.expectError(error.DFlash2ContextGap, d.vtable.absorb(d.ptr, &.{.{ .stream = &stream, .features = features, .start = 520, .follow = follow[0..10] }}));
+    features.rows = 30;
+    try d.vtable.absorb(d.ptr, &.{.{ .stream = &stream, .features = features, .start = 505, .follow = follow[0..30] }});
+    try t.expectEqualSlices(u64, &.{ 500, 510 }, reads.starts[0..reads.n]);
+    try t.expectEqual(@as(usize, 35), ops.rows);
 }
