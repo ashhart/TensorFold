@@ -3,9 +3,9 @@ const std = @import("std");
 const t = std.testing;
 const a = t.allocator;
 const L = @import("core").lanes;
-const op = @import("../qwen27/dflash/operators.zig");
-const execution = @import("../qwen27/dflash/execution.zig");
-const fixtures = @import("../qwen27/dflash/fixtures.zig");
+const op = @import("qwen27_dflash").operators;
+const execution = @import("qwen27_dflash").execution;
+const fixtures = @import("qwen27_dflash").fixtures;
 const lt = @import("dflash2_lanes_test.zig");
 const ops_ = @import("dflash2_ops.zig");
 const n = @import("../../../tests/qwen4/numeric_gpu.zig");
@@ -17,7 +17,7 @@ const Drafting = struct {
     drawer: D = .{},
     adapter: A = undefined,
     store: fixtures.Store,
-    graph: @import("../qwen27/dflash/weights.zig").Graph = undefined,
+    graph: @import("qwen27_dflash").weights.Graph = undefined,
     platform: lt.Platform = undefined,
     s: *lt.Serve = undefined,
     fn open(x: *Drafting) !void {
@@ -115,7 +115,7 @@ test "Qwen4 DFlash2 budget: a ring allocation failing part way frees nothing ear
 }
 
 /// The draft graph with layer `layer`'s `which` tensor made rank 3, so its encode fails there by name.
-fn broken(x: *Drafting, layer: usize, comptime which: []const u8) !@import("../qwen27/dflash/weights.zig").Graph {
+fn broken(x: *Drafting, layer: usize, comptime which: []const u8) !@import("qwen27_dflash").weights.Graph {
     var g = x.graph;
     const layers = try a.dupe(@TypeOf(x.graph.layers[0]), x.graph.layers);
     @field(layers[layer].attention, which).rank = 3;
