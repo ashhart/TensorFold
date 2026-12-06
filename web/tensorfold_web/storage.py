@@ -78,23 +78,29 @@ def clean(conf: Path, kind: str, older_than_days: float | None, *, dry_run: bool
     with _connect(p) as db:
         if k.id == "bench" and not dry_run:
             db.execute("begin immediate")
-        if k.id == "conversations":                   # a pin lives in the document: a pinned conversation is kept
-            kept = [i for i, doc in db.execute(f"select id, doc from conversations{where}", args) if not _pinned(doc)]
-            n = len(kept)
+        if k.id == "conversations":
+            # The deleting statement sees the current age and pin, including updates from another connection.
+            db.create_function("tf_pinned", 1, _pinned)
+            where += (" and " if where else " where ") + "not tf_pinned(doc)"
+            if not dry_run:
+                removed = db.execute(f"delete from conversations{where}", args).rowcount
+                n = removed
+            else:
+                n = db.execute(f"select count(*) from conversations{where}", args).fetchone()[0]
+                removed = 0
+            series_removed = 0
         else:
             n = db.execute(f"select count(*) from {k.table}{where}", args).fetchone()[0]
-        removed = series_removed = 0
-        if not dry_run and (n or (k.id == "bench" and cutoff is None)):
-            if k.id == "bench":
-                ids = None if cutoff is None else {r[0] for r in db.execute(f"select id from runs{where}", args)}
-                removed = db.execute(f"delete from runs{where}", args).rowcount
-                series_removed = _drop_empty_series(db, ids)
-            elif k.id == "conversations":
-                removed = db.executemany("delete from conversations where id = ?", [(i,) for i in kept]).rowcount
-            else:
-                removed = db.execute(f"delete from {k.table}{where}", args).rowcount
-            if k.id == "usage" and cutoff is None:
-                db.execute("delete from state")    # the baseline goes too: the next reading starts afresh
+            removed = series_removed = 0
+            if not dry_run and (n or (k.id == "bench" and cutoff is None)):
+                if k.id == "bench":
+                    ids = None if cutoff is None else {r[0] for r in db.execute(f"select id from runs{where}", args)}
+                    removed = db.execute(f"delete from runs{where}", args).rowcount
+                    series_removed = _drop_empty_series(db, ids)
+                else:
+                    removed = db.execute(f"delete from {k.table}{where}", args).rowcount
+                if k.id == "usage" and cutoff is None:
+                    db.execute("delete from state")    # the baseline goes too: the next reading starts afresh
     if removed or series_removed:
         with sqlite3.connect(p, timeout=10) as db:
             db.execute("vacuum")                   # give the space back
