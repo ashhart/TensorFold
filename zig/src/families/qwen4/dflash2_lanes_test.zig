@@ -13,6 +13,18 @@ const dcfg = @import("../qwen27/dflash/config.zig");
 const fixtures = @import("../qwen27/dflash/fixtures.zig");
 const Drafter = @import("dflash2_drafter.zig").Drafter(L);
 const Source = @import("dflash2_drafter.zig").Source(L);
+const HK = @import("dflash2_host_kernels.zig").Kernels(n.B);
+/// A platform whose draft kernels are the host ones: the serving path `--drafter` takes on CUDA, on the numeric target.
+const Platform = struct {
+    pub const DraftKernels = HK;
+    b: *n.B,
+    pub fn draftKernels(p: *Platform, mem: std.mem.Allocator) !*HK {
+        const k = try mem.create(HK);
+        k.* = .{ .a = mem, .b = p.b };
+        return k;
+    }
+};
+const Serve = @import("dflash2_serve.zig").Serve(Platform, E, A, L);
 
 /// A toy DFlash2 draft bound to the two-layer test target: hidden 256, vocabulary 32, taps 0 and 1.
 fn draftConfig() dcfg.Config {
@@ -130,6 +142,7 @@ const Taps = struct {
     rows: std.AutoHashMapUnmanaged(struct { usize, u64 }, []u8) = .empty,
     compared: usize = 0, // rows a later run read again, each equal to the first read
     accepted: u64 = 0, // the last run's accepted drafts
+    digest: u64 = 0, // the last real run's lattices, hashed
     streams: []L.Stream = &.{},
     fn of(p: *anyopaque) *Taps {
         return @ptrCast(@alignCast(p));
@@ -201,7 +214,19 @@ const Stop = struct {
         return emitted.len >= @as(*const Stop, @ptrCast(@alignCast(p))).after;
     }
 };
-const Run = struct { depth: u32 = 0, pattern: u32 = 0, stop: ?*Stop = null, want: []const u32 = &.{} };
+const Run = struct { depth: u32 = 0, pattern: u32 = 0, stop: ?*Stop = null, want: []const u32 = &.{}, real: bool = false };
+
+/// Seeded draft weights: norms near one, matrices and conv taps small, so every op moves the rows.
+fn seed(store: *fixtures.Store) void {
+    var rng: std.Random.DefaultPrng = .init(0x5eed);
+    for (store.tensors) |tensor| {
+        const unit = tensor.rank == 1;
+        for (std.mem.bytesAsSlice(u16, @constCast(tensor.bytes))) |*w| {
+            const x: f32 = (rng.random().float(f32) - 0.5) * (if (unit) @as(f32, 0.2) else 0.25);
+            w.* = @import("dflash2_host_kernels.zig").bf(if (unit) 1 + x else x);
+        }
+    }
+}
 
 /// `streams` replies to one prompt decoded together: plain with depth 0, else through the DFlash2 drafter.
 fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
@@ -214,7 +239,16 @@ fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
     var graph = try store.graph(a);
     defer graph.deinit();
     var ops: Ops = .{ .want = r.want, .pattern = r.pattern };
-    var drafter = try Drafter.init(a, ops.ops(), &graph, Source{ .ptr = taps, .taps = Taps.read, .cache = Taps.cache }, @max(r.depth, 1), 0.01);
+    if (r.real) seed(&store);
+    var platform: Platform = .{ .b = f.b };
+    const served: ?*Serve = if (r.real) try Serve.open(a, &platform, f.e, &adapter, &graph, @max(r.depth, 1), 0.01) else null;
+    defer if (served) |s| {
+        taps.digest = s.o.digest;
+        s.deinit();
+    };
+    var fake: Drafter = undefined;
+    if (!r.real) fake = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = taps, .taps = Taps.read, .cache = Taps.cache }, @max(r.depth, 1), 0.01);
+    const drafter = if (served) |s| &s.drafter else &fake;
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), drafter.drafter());
     defer wrap.deinit();
     var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
@@ -246,7 +280,7 @@ fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
         try t.expect(drafted > 0);
         taps.accepted = 0;
         for (ss) |s| taps.accepted += s.accepted;
-        try t.expect(ops.appends > 0);
+        if (!r.real) try t.expect(ops.appends > 0);
     }
     for (drafter.entries) |entry| try t.expect(entry.stream == null); // every stream released
     const out = try a.alloc([]u32, streams);
@@ -324,6 +358,43 @@ test "Qwen4 DFlash2 lanes: depth past the block is refused; the adapter keeps on
     defer g.deinit();
     try t.expectError(error.Qwen4FeatureTaps, g.e.keepFeatures(&.{ 1, 0 }));
     try t.expectError(error.Qwen4FeatureTaps, g.e.keepFeatures(&.{ 0, 2 }));
+}
+
+test "Qwen4 DFlash2 lanes: the real draft forward on the host kernels drafts, replies equal plain, and repeats itself" {
+    for ([_]usize{ 1, 2, 4 }) |streams| {
+        var f = try Fx.open(streams);
+        defer f.deinit();
+        var none: Taps = .{ .adapter = undefined };
+        defer none.deinit();
+        const plain = try replies(&f, streams, .{}, &none);
+        defer free(plain);
+        for (1..8) |depth| {
+            var first: [2]u64 = .{ 0, 0 };
+            for (0..2) |run| {
+                var unused: Taps = .{ .adapter = undefined };
+                defer unused.deinit();
+                const out = try replies(&f, streams, .{ .depth = @intCast(depth), .real = true }, &unused);
+                defer free(out);
+                for (out) |o| try t.expectEqualSlices(u32, plain[0], o);
+                // the same inputs give the same proposals: every lattice the same, as many drafts accepted
+                try t.expect(unused.digest != 0);
+                if (run == 0) first = .{ unused.digest, unused.accepted } else try t.expectEqual(first, [2]u64{ unused.digest, unused.accepted });
+            }
+        }
+    }
+    var f = try Fx.open(2);
+    defer f.deinit();
+    var none: Taps = .{ .adapter = undefined };
+    defer none.deinit();
+    const plain = try replies(&f, 2, .{}, &none);
+    defer free(plain);
+    var stop: Stop = .{ .after = 5 };
+    var unused: Taps = .{ .adapter = undefined };
+    defer unused.deinit();
+    const out = try replies(&f, 2, .{ .depth = 7, .stop = &stop, .real = true }, &unused);
+    defer free(out);
+    try t.expectEqualSlices(u32, plain[0][0..out[0].len], out[0]);
+    try t.expectEqualSlices(u32, plain[1], out[1]);
 }
 
 /// Tap reads a long absorb asks for, by start and count.
