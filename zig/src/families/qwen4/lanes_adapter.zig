@@ -96,16 +96,16 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const slot = lane.slot.?;
             const s = lane.stream.?;
             try snap.admitRestore(&slot.state, l.key);
-            if (!snap.last_valid or snap.at != s.reuse.at or snap.at > s.prompt_len or !std.mem.eql(u32, snap.tokens, s.prompt()[0..snap.at])) return error.Qwen4SnapshotPrefix;
+            if ((snap.at == s.prompt_len and !snap.last_valid) or snap.at != s.reuse.at or snap.at > s.prompt_len or !std.mem.eql(u32, snap.tokens, s.prompt()[0..snap.at])) return error.Qwen4SnapshotPrefix;
             try l.e.gpu.begin();
             errdefer {
                 l.e.fail();
                 slot.state.poison();
                 l.e.gpu.discard();
             }
-            try snap.restoreWithLogits(&slot.state, l.key, l.last(lane));
+            if (snap.last_valid) try snap.restoreWithLogits(&slot.state, l.key, l.last(lane)) else try snap.restore(&slot.state, l.key);
             try l.e.gpu.submit();
-            slot.has_logits = true;
+            slot.has_logits = snap.last_valid;
         }
         fn prefill(p: *anyopaque, s: *L.Stream) !void {
             while (!try step(p, s, 0)) {}

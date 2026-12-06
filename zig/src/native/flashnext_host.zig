@@ -412,6 +412,7 @@ pub const Host = struct {
             return;
         };
         if (res.reason == .cancelled and h.eng.r.tp == null) @import("flashnext_cancel.zig").keep(h.gpa, job.prefilled == null, @intCast(h.eng.m.pos), job.cached, r.prompt.len, &c, Ctx.marked);
+        if ((res.reason == .stop or res.reason == .length) and h.eng.r.tp == null) @import("flashnext_reply_keep.zig").keep(h, r, job.key, job.emitted.items, res);
         if (!job.prefill_sent) emit(job, .{ .prefilled = 0 });
         fin.reason = switch (res.reason) {
             .stop => .stop,
@@ -591,4 +592,5 @@ test "a drained Flash Next host is unhealthy before another submit" {
 
 test {
     _ = @import("flashnext_host_close_test.zig");
+    _ = @import("flashnext_reply_keep.zig");
 }
