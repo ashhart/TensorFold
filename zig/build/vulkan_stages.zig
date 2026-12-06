@@ -1,7 +1,7 @@
 //! The Vulkan stages' build steps, split out of vulkan.zig: one function per stage, called from it in step order.
-
 const std = @import("std");
 const vulkan_build = @import("vulkan.zig");
+const bindingWidths = @import("vulkan_bindings.zig").bindingWidths;
 
 /// What a stage's build needs: the graph, the target, the backend module, the host step and the shader compiler.
 pub const Context = struct {
@@ -125,13 +125,14 @@ pub fn probeSteps(ctx: *Context) void {
     }) });
     b.step("vulkan-gpu-build", "Compile the Vulkan device tests without running GPU work").dependOn(&gpu.step);
     b.step("vulkan-gpu-test", "Real Vulkan device selection and staged device-local buffer round trips").dependOn(&b.addRunArtifact(gpu).step);
-    // vulkan1.2 emits SPIR-V 1.5: 1.6's LocalSizeId needs maintenance4, which Device does not enable
-    const spirv = b.addSystemCommand(&.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-o" });
+    // SPIR-V 1.5 avoids LocalSizeId; qmm_f32 uses f32 x/out and bf16 scales/biases, as ops_q4 serves.
+    const spirv = b.addSystemCommand(&.{ ctx.glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-DUSE_BF16", "-DACT_F32", "-o" });
     const qmm = spirv.addOutputFileArg("qmm.spv");
     spirv.addFileArg(b.path("zig/kernels/vulkan/qmm.comp"));
     const files = b.addWriteFiles();
     _ = files.addCopyFile(qmm, "qmm.spv");
-    const shaders = b.createModule(.{ .root_source_file = files.add("shaders.zig", "pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\n") });
+    // qmm.comp declares binding_bytes; the probe refuses mismatched fixture widths before dispatch.
+    const shaders = b.createModule(.{ .root_source_file = files.add("shaders.zig", b.fmt("pub const qmm align(4) = @embedFile(\"qmm.spv\").*;\npub const binding_bytes = [_]u32{{ {s} }};\n", .{bindingWidths(b, b.allocator, "zig/kernels/vulkan/qmm.comp", 5, true)})) });
     const probe = b.addExecutable(.{ .name = "tf-vulkan-probe", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/vulkan/probe.zig"),
         .target = ctx.target,
