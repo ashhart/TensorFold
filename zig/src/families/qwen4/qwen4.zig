@@ -1,5 +1,6 @@
 //! Dense Qwen4 checkpoint admission and the shared Flash Next layer graph.
 pub const config = @import("config.zig");
+pub const tfq_release = @import("tfq_release.zig");
 pub const quant = @import("quant.zig");
 pub const arena = @import("arena.zig");
 pub const model = @import("model.zig");
