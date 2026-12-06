@@ -27,6 +27,7 @@ pub const Fns = struct {
     mixer: cuda.Function,
     swiglu: cuda.Function,
     widen: cuda.Function,
+    cd: cuda.Function,
 };
 
 /// Rows of scratch the adapter's steps write, grown to the pass's rows.

@@ -356,6 +356,12 @@ test "--device and --segments: CUDA builds serve them, values checked; --speed-u
     try std.testing.expect(try cudaFlag(a, &out, "--loops", "4", &u));
     try std.testing.expectEqual(@as(?u32, 4), (try request(a, "d", "dory", out)).loops);
     try std.testing.expectError(error.Usage, cudaFlag(a, &out, "--loops", "-1", &u));
+    // --loop-cd-omega: a finite weight that reaches the engine's request; no weight, the sidecar's
+    try std.testing.expectEqual(@as(?f32, null), (try request(a, "d", "qwen4_exp", out)).loop_cd_omega);
+    try std.testing.expect(try cudaFlag(a, &out, "--loop-cd-omega", "0.15", &u));
+    try std.testing.expectEqual(@as(?f32, 0.15), (try request(a, "d", "qwen4_exp", out)).loop_cd_omega);
+    try std.testing.expectError(error.Usage, cudaFlag(a, &out, "--loop-cd-omega", "inf", &u));
+    try std.testing.expectError(error.Usage, cudaFlag(a, &out, "--loop-cd-omega", "high", &u));
     try std.testing.expect(parallelFixed("3") and !parallelFixed("auto") and !parallelFixed("x"));
     // --rope-yarn: a factor that reaches the engine's request; the families and engines that lack YaRN refuse it
     try std.testing.expect(try cudaFlag(a, &out, "--rope-yarn", "4", &u));
