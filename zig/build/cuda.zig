@@ -21,6 +21,7 @@ pub fn family(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 fn familyWith(b: *std.Build, target: std.Build.ResolvedTarget, core_opt: std.builtin.OptimizeMode, fam_opt: std.builtin.OptimizeMode, cuda: *std.Build.Module, draft_ids: *std.Build.Module) FamilyModules {
     const tokenizer = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = core_opt, .link_libc = true });
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = core_opt, .link_libc = true });
+    core.addImport("core", core);
     core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
     core.addImport("tokenizer", tokenizer);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = core_opt, .link_libc = true });

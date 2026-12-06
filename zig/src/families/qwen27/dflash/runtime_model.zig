@@ -2,18 +2,18 @@
 const std = @import("std");
 const core = @import("core");
 const mtl = @import("metal");
-const cfg = @import("config.zig");
-const ck = @import("../qwen27/checkpoint.zig");
-const weights = @import("weights.zig");
+const cfg = @import("dflash").config;
+const ck = @import("../checkpoint.zig");
+const weights = @import("dflash").weights;
 const Backend = @import("runtime_backend.zig").Backend;
-const Target = @import("../qwen27/model.zig").Model;
-const Session = @import("session.zig").Session;
-const op = @import("operators.zig");
-const tap_ring = @import("../qwen27/tap_ring.zig");
-const kv_grow = @import("../qwen27/kv_grow.zig");
-const execution = @import("execution.zig");
-const absorb_batch = @import("absorb_batch.zig");
-const selector = @import("selector.zig");
+const Target = @import("../model.zig").Model;
+const Session = @import("dflash").session.Session;
+const op = @import("dflash").operators;
+const tap_ring = @import("../tap_ring.zig");
+const kv_grow = @import("../kv_grow.zig");
+const execution = @import("dflash").execution;
+const absorb_batch = @import("dflash").absorb_batch;
+const selector = @import("dflash").selector;
 const backend_mod = @import("runtime_backend.zig");
 const Cache = backend_mod.Cache;
 const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -124,7 +124,7 @@ pub const Model = struct {
         m.committed_end = 0;
     }
     /// The target's taps pass fuses rows for this v1 drafter: fc then hidden_norm on up to `rows` rows a pass.
-    pub fn fuser(m: *Model, rows: u32) !@import("../qwen27/taps.zig").Fuser {
+    pub fn fuser(m: *Model, rows: u32) !@import("../taps.zig").Fuser {
         if (m.graph.config.variant != .v1 or rows == 0) return error.BadDraftOptions;
         if (m.fuse_out) |b| b.deinit();
         m.fuse_out = null;
@@ -132,7 +132,7 @@ pub const Model = struct {
         m.fuse_rows = rows;
         return .{ .ptr = m, .width = m.graph.config.hidden, .encode = fuseEncode };
     }
-    fn fuseEncode(ptr: *anyopaque, e: mtl.ComputeEncoder, x: @import("../qwen27/projection.zig").Ref, y: @import("../qwen27/projection.zig").Ref, rows: u32) !void {
+    fn fuseEncode(ptr: *anyopaque, e: mtl.ComputeEncoder, x: @import("../projection.zig").Ref, y: @import("../projection.zig").Ref, rows: u32) !void {
         const m: *Model = @ptrCast(@alignCast(ptr));
         if (rows == 0 or rows > m.fuse_rows or m.backend.failed) return error.BadCommittedTaps;
         const c = m.graph.config;
@@ -147,7 +147,7 @@ pub const Model = struct {
         try m.ring().absorb(taps.buf, taps.off, rows);
     }
     /// The committed taps the drafter reads, as a ring a lane's state copies.
-    pub fn ring(m: *Model) @import("../qwen27/tap_ring.zig").Ring {
+    pub fn ring(m: *Model) @import("../tap_ring.zig").Ring {
         return .{ .buf = m.pending, .end = &m.committed_end, .window = m.graph.config.span(), .stride = @as(usize, m.graph.config.ringWidth()) * 2 };
     }
     pub fn flush(m: *Model) !void {
@@ -301,7 +301,7 @@ pub const Model = struct {
     const Fresh = struct { ring: mtl.Buffer, slot: u32, rows: u32, first: u64, next: op.Context };
     fn fresh(m: *const Model) ?Fresh {
         const window = m.graph.config.span();
-        const span = @import("catchup.zig").fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window) orelse return null;
+        const span = @import("dflash").catchup.fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window) orelse return null;
         return .{ .ring = m.pending, .slot = span.slot, .rows = span.rows, .first = span.first, .next = .{ .cache = m.session.context.cache, .begin = span.begin, .end = m.committed_end } };
     }
     pub fn propose(m: *Model, pending: u32, nodes: u32) !selector.Tree {
@@ -317,7 +317,7 @@ pub const Model = struct {
         const block = @min(m.tree_block, nodes + 1);
         if (block < 2) return .{ .gpa = m.allocator, .tokens = &.{}, .parents = &.{}, .scores = &.{} };
         const window = m.graph.config.span();
-        if (@import("catchup.zig").fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window)) |span| {
+        if (@import("dflash").catchup.fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window)) |span| {
             const rows = span.rows;
             const slot = span.slot;
             var positions: [128]u64 = undefined;
@@ -425,7 +425,7 @@ pub const Context = struct {
         x.context = .{ .cache = 1, .begin = 0, .end = 0 };
     }
     /// Its taps ring, where the lane backend absorbs the stream's kept rows while it is parked.
-    pub fn ring(x: *Context, c: cfg.Config) @import("../qwen27/tap_ring.zig").Ring {
+    pub fn ring(x: *Context, c: cfg.Config) @import("../tap_ring.zig").Ring {
         return .{ .buf = x.pending, .end = &x.committed_end, .window = c.span(), .stride = @as(usize, c.ringWidth()) * 2, .grow = if (x.step != null) .{ .ctx = x, .run = growRing } else null };
     }
     /// Its buffers, for a residency set.
@@ -449,7 +449,7 @@ pub fn loadGraph(a: std.mem.Allocator, b: *Backend) !weights.Graph {
     while (later.next()) |name| try names.append(local, name.*);
     return weights.load(a, .{ .source = b.source(), .names = names.items }, b.config, embed);
 }
-fn binding(a: std.mem.Allocator, target: backend_mod.Target, prefix: []const u8, module: []const u8, format: @import("../qwen27/affine.zig").Spec) !ck.Linear {
+fn binding(a: std.mem.Allocator, target: backend_mod.Target, prefix: []const u8, module: []const u8, format: @import("../affine.zig").Spec) !ck.Linear {
     const stem = try std.mem.concat(a, u8, &.{ prefix, module });
     const w = try @import("runtime_target.zig").wordView(Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".weight" }))));
     const s = Backend.cpu(try target.checkpoint.get(try std.mem.concat(a, u8, &.{ stem, ".scales" })));

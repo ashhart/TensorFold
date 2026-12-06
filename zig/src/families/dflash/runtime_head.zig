@@ -1,7 +1,7 @@
 //! Whole-tile draft vocabulary spans preserve the borrowed target head's arithmetic and map columns back to token IDs.
 const std = @import("std");
 const mtl = @import("metal");
-const projection = @import("../qwen27/projection.zig");
+const projection = @import("core").dflash_projection;
 pub const spans = [_][2]u32{ .{ 0, 98304 }, .{ 248032, 248320 } };
 pub const width = 98592;
 const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;

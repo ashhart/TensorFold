@@ -1,6 +1,6 @@
 //! GLM-5.3-Flash's DFlash2 drafter config: incoai's five-tap contract read into the shared draft Config.
 const std = @import("std");
-const draft = @import("../dflash/config.zig");
+const draft = @import("dflash").config;
 
 pub const repository = "incoai/GLM-5.3-Flash-DFlash2";
 pub const tap_ids = [5]u32{ 5, 14, 24, 33, 42 };

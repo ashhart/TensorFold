@@ -2,15 +2,15 @@
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
-const op = @import("operators.zig");
-const cfg = @import("config.zig");
-const ck = @import("../qwen27/checkpoint.zig");
+const op = @import("dflash").operators;
+const cfg = @import("dflash").config;
+const ck = @import("../checkpoint.zig");
 pub const Target = @import("runtime_target.zig").Target;
 const callbacks = @import("runtime_callbacks.zig");
-pub const Head = @import("runtime_head.zig").Head;
-pub const Frame = @import("runtime_frame.zig").Frame;
+pub const Head = @import("dflash").runtime_head.Head;
+pub const Frame = @import("dflash").runtime_frame.Frame;
 pub const Ref = core.draft_ops.Ref;
-const caches_impl = @import("caches.zig");
+const caches_impl = @import("dflash").caches;
 pub const Cache = caches_impl.Pair(mtl.Buffer);
 pub fn newCaches(a: std.mem.Allocator, device: mtl.Device, c: cfg.Config, layers: usize) ![]Cache {
     return caches_impl.newCaches(mtl.Buffer, a, device, c, layers);
@@ -61,7 +61,7 @@ pub const Backend = struct {
     attention: core.shared_attention.Attention,
     attention_full: ?core.shared_attention.Attention = null, // a v1 full layer's, over the whole span
     topk: core.bf16_topk_gpu.Ops,
-    head: @import("runtime_head.zig").Head,
+    head: @import("dflash").runtime_head.Head,
     frame: Frame,
     caches: []Cache,
     context: op.Context = .{ .cache = 1, .begin = 0, .end = 0 },
@@ -74,7 +74,7 @@ pub const Backend = struct {
     prepared: std.AutoHashMapUnmanaged(usize, core.affine4_lane.Adapter) = .empty,
     tiled: std.AutoHashMapUnmanaged(usize, Tiled) = .empty,
     simd: ?simd.Pipelines = null,
-    pub fn init(a: std.mem.Allocator, target: *@import("../qwen27/model.zig").Model, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
+    pub fn init(a: std.mem.Allocator, target: *@import("../model.zig").Model, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
         return initBound(a, Target.qwen(target), checkpoint, c);
     }
     pub fn initBound(a: std.mem.Allocator, target: Target, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
@@ -87,7 +87,7 @@ pub const Backend = struct {
         errdefer if (attention_full) |x| x.deinit();
         const topk = try core.bf16_topk_gpu.Ops.init(target.device);
         errdefer topk.deinit();
-        var head = try @import("runtime_head.zig").Head.init(a, target.device, target.weights.head);
+        var head = try @import("dflash").runtime_head.Head.init(a, target.device, target.weights.head);
         errdefer head.deinit();
         // the trimmed head's shape is the drafter's own: compile its pipeline here, not in the first draft round
         try target.kernels.prepareDecode(head.linear);
@@ -95,7 +95,7 @@ pub const Backend = struct {
         return .{ .allocator = a, .target = target, .checkpoint = checkpoint, .config = c, .primitives = primitives, .attention = attention, .attention_full = attention_full, .topk = topk, .head = head, .frame = .{ .allocator = a, .device = target.device, .queue = target.queue }, .caches = caches };
     }
     pub fn setResident(b: *Backend, hook: ?mtl.ResidencySet.Follow) void {
-        @import("../qwen27/residency.zig").setDraft(b, hook);
+        @import("../residency.zig").setDraft(b, hook);
     }
 
     pub fn deinit(b: *Backend) void {
@@ -143,11 +143,11 @@ pub const Backend = struct {
         var prepared_words = try core.affine4.prepare(b.allocator, rows, shape[0], shape[1]);
         defer prepared_words.deinit();
         if (order) |o| {
-            const adapter = try core.affine4_lane.Adapter.init(b.allocator, b.target.device, prepared_words, try @import("../qwen27/projection.zig").split(shape[0], shape[1]), o);
-            try @import("../qwen27/residency.zig").putPrepared(b, key, adapter);
+            const adapter = try core.affine4_lane.Adapter.init(b.allocator, b.target.device, prepared_words, try @import("../projection.zig").split(shape[0], shape[1]), o);
+            try @import("../residency.zig").putPrepared(b, key, adapter);
         } else {
             const t = try Tiled.init(b.target.device, prepared_words);
-            try @import("../qwen27/residency.zig").putTiled(b, key, t);
+            try @import("../residency.zig").putTiled(b, key, t);
         }
     }
     /// The draft's linears: its rank-2 weights, which q4 drafts read only through their prepared copies.
