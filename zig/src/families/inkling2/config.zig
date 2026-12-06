@@ -427,10 +427,12 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
         why.set("quantization_config: EXL3 format must be kortexa-inkling2-exl3-v1", .{});
         return error.Quant;
     }
-    const ok = std.ascii.eqlIgnoreCase(method, "modelopt") and
-        std.ascii.eqlIgnoreCase(text(q, "quant_algo") orelse "", "NVFP4");
+    const is_mxfp8 = std.ascii.eqlIgnoreCase(method, "fp8") and
+        std.ascii.eqlIgnoreCase(text(q, "scale_fmt") orelse "", "ue8m0");
+    const ok = is_mxfp8 or (std.ascii.eqlIgnoreCase(method, "modelopt") and
+        std.ascii.eqlIgnoreCase(text(q, "quant_algo") orelse "", "NVFP4"));
     if (!ok) {
-        why.set("quantization_config: the loader reads ModelOpt NVFP4 experts (MXFP8 layers follow from their tensors)", .{});
+        why.set("quantization_config: the loader reads ModelOpt NVFP4 or MXFP8 fp8/ue8m0 experts", .{});
         return error.Quant;
     }
     return .modelopt_nvfp4;

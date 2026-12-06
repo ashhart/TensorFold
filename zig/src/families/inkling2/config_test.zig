@@ -240,3 +240,24 @@ test "inkling2-mini-exl3-v1 and inkling2-mini-exl3-v2 quantization_config parse 
     ;
     try refused(mini, from, bad, error.Quant, "inkling2-mini-exl3-v1 or inkling2-mini-exl3-v2");
 }
+
+test "Inkling 2 Small MXFP8 fp8/ue8m0 quantization_config is accepted and non-ue8m0 fp8 is refused" {
+    const mxfp8 = try std.mem.replaceOwned(
+        u8,
+        t.allocator,
+        tiny,
+        "\"model_type\": \"inkling2\",",
+        "\"model_type\": \"inkling2\",\n  \"quantization_config\": {\"quant_method\": \"fp8\", \"scale_fmt\": \"ue8m0\"},",
+    );
+    defer t.allocator.free(mxfp8);
+    var why: config.Why = .{};
+    const c = try config.parse(t.allocator, mxfp8, &why);
+    try t.expectEqual(config.Quant.modelopt_nvfp4, c.quant);
+    try refused(
+        tiny,
+        "\"model_type\": \"inkling2\",",
+        "\"model_type\": \"inkling2\",\n  \"quantization_config\": {\"quant_method\": \"fp8\", \"scale_fmt\": \"e4m3\"},",
+        error.Quant,
+        "ModelOpt NVFP4 or MXFP8",
+    );
+}
