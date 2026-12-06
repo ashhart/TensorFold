@@ -50,18 +50,17 @@ const Sink = struct {
         var count: usize = 1;
         for (w.shape.dims[0..w.shape.rank]) |n| count *= n;
         const integers = w.role == .integer_vector;
+        const fp8_table = w.role == .fp8_table;
         const matrix = w.role == .matrix or w.role == .embedding;
         if (matrix and w.recipe.format != .bf16) return s.packedMatrix(name, w);
         const f32_vector = s.f32_vectors and !matrix and !integers;
-        if (w.role == .fp8_table or w.role == .table_scale) {
-            const fp8 = w.role == .fp8_table;
-            const bytes = try s.a.alloc(u8, count * @as(usize, if (fp8) 1 else 2));
-            for (bytes, 0..) |*v, i| v.* = if (fp8) @truncate(i *% 37 +% 11) else if (i % 2 == 0) 0x80 else 0x3f;
-            return s.list.append(s.a, .{ .name = try std.fmt.allocPrint(s.a, "{s}", .{name}), .shape = w.shape, .bytes = bytes, .dtype = if (fp8) "F8_E4M3" else "BF16" });
-        }
-        const bytes = try s.a.alloc(u8, count * (if (integers) @as(usize, 8) else if (f32_vector) @as(usize, 4) else 2));
+        const bytes = try s.a.alloc(u8, count * (if (integers) @as(usize, 8) else if (fp8_table) @as(usize, 1) else if (f32_vector) @as(usize, 4) else 2));
         @memset(bytes, 0);
-        if (integers) {
+        if (fp8_table) {
+            for (bytes, 0..) |*v, i| v.* = ([_]u8{ 0x38, 0xc0, 0x01, 0x7e })[i % 4];
+        } else if (w.role == .table_scale) {
+            std.mem.writeInt(u16, bytes[0..2], 0x3f00, .little);
+        } else if (integers) {
             var prime: u64 = s.c.ngram_vocab - 1;
             var offset: i64 = 0;
             for (0..count) |i| {
@@ -83,7 +82,7 @@ const Sink = struct {
                 if (f32_vector) std.mem.writeInt(u32, bytes[4 * i ..][0..4], @bitCast(@as(f32, @bitCast(@as(u32, v) << 16))), .little) else std.mem.writeInt(u16, bytes[2 * i ..][0..2], v, .little);
             }
         }
-        try s.list.append(s.a, .{ .name = try std.fmt.allocPrint(s.a, "{s}{s}", .{ name, if (matrix) ".weight" else "" }), .shape = w.shape, .bytes = bytes, .dtype = if (integers) "I64" else if (f32_vector) "F32" else "BF16" });
+        try s.list.append(s.a, .{ .name = try std.fmt.allocPrint(s.a, "{s}{s}", .{ name, if (matrix) ".weight" else "" }), .shape = w.shape, .bytes = bytes, .dtype = if (integers) "I64" else if (fp8_table) "F8_E4M3" else if (f32_vector) "F32" else "BF16" });
     }
 };
 pub fn write(tmp: std.testing.TmpDir, a: std.mem.Allocator, c: *const cfg.Config, broken: bool) !void {
@@ -125,6 +124,12 @@ pub fn collect(a: std.mem.Allocator, c: *const cfg.Config, ns: weights.Namespace
     var p: cfg.Problem = .{};
     try weights.walkPacked(c, ns, ple, &sink, &p);
     return sink.list.items;
+}
+pub fn writeTfp6(tmp: std.testing.TmpDir, a: std.mem.Allocator, c: *const cfg.Config) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false };
+    var p: cfg.Problem = .{};
+    try weights.walkLayout(c, .causal, .scaled_fp8, .tfp6, &sink, &p);
+    return save(tmp.dir, std.testing.io, a, sink.list.items, "model.safetensors");
 }
 fn save(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, items: []const Item, path: []const u8) !void {
     try dir.writeFile(io, .{ .sub_path = path, .data = try image(a, items, null) });
