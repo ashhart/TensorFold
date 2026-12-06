@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- prompt cache: pin the image-in-kept-conversation lookup (#6133) (#6579). Thanks to @joshuaswarren.
+
 - mlx_tf: validate quantized vision-tensor geometry before dequant (#6527). Thanks to @joshuaswarren.
 
 
