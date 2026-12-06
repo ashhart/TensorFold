@@ -1,0 +1,205 @@
+//! Host unit tests for Metal command-queue epoch recovery, residency rebind, stale rejection and circuit breaker.
+const std = @import("std");
+const queue_epoch = @import("queue_epoch.zig");
+const command_session = @import("command_session.zig");
+const T = std.testing;
+const a = std.testing.allocator;
+
+const Fake = struct {
+    const RebindEvent = struct { kind: enum { detach, attach }, queue_id: usize };
+    const State = struct {
+        made: usize = 0,
+        pools: usize = 0,
+        waits: usize = 0,
+        refs: [32]usize = @splat(0),
+        autoreleased: [32]bool = @splat(false),
+        done: [32]bool = @splat(false),
+        bad: [32]bool = @splat(false),
+        cb_queue: [32]usize = @splat(0),
+        rebinds: [32]RebindEvent = undefined,
+        rebind_len: usize = 0,
+        attached_queue: ?usize = 0,
+    };
+    var st: State = .{};
+    fn reset() void {
+        st = .{};
+    }
+    pub const Buffer = struct {};
+    pub const objc = struct {
+        pub const Pool = struct {
+            first: usize,
+            pub fn push() Pool {
+                st.pools += 1;
+                return .{ .first = st.made };
+            }
+            pub fn pop(p: Pool) void {
+                for (p.first..st.made) |i| if (st.autoreleased[i]) {
+                    st.refs[i] -= 1;
+                    st.autoreleased[i] = false;
+                };
+                st.pools -= 1;
+            }
+        };
+    };
+    pub const Queue = struct {
+        id: usize = 0,
+        pub fn commandBuffer(q: Queue) CommandBuffer {
+            const i = st.made;
+            st.made += 1;
+            st.refs[i] = 1;
+            st.autoreleased[i] = true;
+            st.cb_queue[i] = q.id;
+            return .{ .index = i };
+        }
+    };
+    pub const CommandBuffer = struct {
+        index: usize,
+        pub fn retain(c: CommandBuffer) CommandBuffer {
+            st.refs[c.index] += 1;
+            return c;
+        }
+        pub fn release(c: CommandBuffer) void {
+            std.debug.assert(st.refs[c.index] > 0);
+            st.refs[c.index] -= 1;
+        }
+        pub fn compute(_: CommandBuffer, _: enum { serial, concurrent }) ComputeEncoder {
+            return .{};
+        }
+        pub fn blit(_: CommandBuffer) Blit {
+            return .{};
+        }
+        pub fn commit(_: CommandBuffer) void {}
+        pub fn waitWithin(c: CommandBuffer, _: u64) error{MetalCommandTimeout}!void {
+            st.waits += 1;
+            st.done[c.index] = true;
+        }
+        pub fn status(c: CommandBuffer) enum { committed, completed, @"error" } {
+            return if (!st.done[c.index]) .committed else if (st.bad[c.index]) .@"error" else .completed;
+        }
+        pub fn failure(c: CommandBuffer) ?[*:0]const u8 {
+            return if (st.bad[c.index]) "gpu-fault" else null;
+        }
+        pub fn gpuSeconds(_: CommandBuffer) f64 {
+            return 0.1;
+        }
+    };
+    pub const ComputeEncoder = struct {
+        pub fn end(_: ComputeEncoder) void {}
+    };
+    pub const Blit = struct {
+        pub fn copy(_: Blit, _: Buffer, _: usize, _: Buffer, _: usize, _: usize) void {}
+        pub fn fill(_: Blit, _: Buffer, _: usize, _: usize, _: u8) void {}
+        pub fn end(_: Blit) void {}
+    };
+};
+
+const Session = command_session.Session(Fake);
+
+const RebindRecorder = struct {
+    fn detach(_: *anyopaque, old_q: Fake.Queue) void {
+        Fake.st.rebinds[Fake.st.rebind_len] = .{ .kind = .detach, .queue_id = old_q.id };
+        Fake.st.rebind_len += 1;
+        Fake.st.attached_queue = null;
+    }
+    fn attach(_: *anyopaque, new_q: Fake.Queue) void {
+        Fake.st.rebinds[Fake.st.rebind_len] = .{ .kind = .attach, .queue_id = new_q.id };
+        Fake.st.rebind_len += 1;
+        Fake.st.attached_queue = new_q.id;
+    }
+    fn hook(self: *RebindRecorder) Session.RebindHook {
+        return .{ .ctx = self, .detach = detach, .attach = attach };
+    }
+};
+
+fn injectFault(s: *Session) !void {
+    const idx = Fake.st.made;
+    try s.begin();
+    _ = try s.encoder();
+    try s.submit();
+    Fake.st.done[idx] = true;
+    Fake.st.bad[idx] = true;
+    try T.expectError(error.MetalDeviceFailed, s.poll());
+}
+
+test "queue epoch: fault -> poison -> recover -> residency rebind -> stale rejection -> healthy work" {
+    Fake.reset();
+    var rec: RebindRecorder = .{};
+    var s = Session.initWithConfig(a, .{ .id = 0 }, .{}, "decode-q");
+    defer s.deinit() catch unreachable;
+    const sub0 = try s.beginTagged();
+    try T.expectEqual(@as(u64, 0), sub0.epoch);
+    _ = try s.encoderFor(sub0);
+    try s.submitFor(sub0);
+    try s.copy(.{}, 0, .{}, 0, 64);
+    Fake.st.done[0] = true;
+    Fake.st.bad[0] = true;
+    try T.expectError(error.MetalDeviceFailed, s.poll());
+    try T.expect(s.failed and s.epochState() == .faulted and s.pending.items.len == 1);
+    const fault = s.lastFault().?;
+    try T.expectEqual(@as(u64, 0), fault.epoch);
+    try T.expectEqualStrings("gpu-fault", fault.reasonText());
+    try T.expectEqualStrings("decode-q", fault.labelText());
+    try T.expectError(error.MetalDeviceFailed, s.begin());
+    const e1 = try s.recoverAt(.{ .id = 1 }, rec.hook(), 10 * std.time.ns_per_s);
+    try T.expectEqual(@as(u64, 1), e1);
+    try T.expect(s.currentEpoch() == 1 and s.epochState() == .active and !s.failed);
+    try T.expect(s.pending.items.len == 0 and Fake.st.refs[0] == 0 and Fake.st.refs[1] == 0 and Fake.st.pools == 0);
+    try T.expectEqual(@as(usize, 2), Fake.st.rebind_len);
+    try T.expect(Fake.st.rebinds[0].kind == .detach and Fake.st.rebinds[0].queue_id == 0);
+    try T.expect(Fake.st.rebinds[1].kind == .attach and Fake.st.rebinds[1].queue_id == 1);
+    try T.expectEqual(@as(?usize, 1), Fake.st.attached_queue);
+    try T.expectError(error.MetalQueueEpochStale, s.checkEpoch(sub0.epoch));
+    try T.expectError(error.MetalQueueEpochStale, s.encoderFor(sub0));
+    try T.expectError(error.MetalQueueEpochStale, s.submitFor(sub0));
+    try T.expectError(error.MetalQueueEpochStale, s.copyFor(sub0, .{}, 0, .{}, 0, 32));
+    try T.expectError(error.MetalQueueEpochStale, s.zeroFor(sub0, .{}, 0, 32));
+    const sub1 = try s.beginTagged();
+    try T.expectEqual(@as(u64, 1), sub1.epoch);
+    _ = try s.encoderFor(sub1);
+    try s.submitFor(sub1);
+    try T.expectEqual(@as(usize, 1), Fake.st.cb_queue[2]);
+    try s.drain();
+    try T.expectEqual(@as(usize, 0), Fake.st.refs[2]);
+}
+
+test "queue epoch: circuit breaker quarantines permanently after 3 rapid recoveries in 60s window" {
+    Fake.reset();
+    var rec: RebindRecorder = .{};
+    const sec = std.time.ns_per_s;
+    var s = Session.initWithConfig(a, .{ .id = 0 }, .{ .max_recoveries = 3, .window_ns = 60 * sec }, "q-cb");
+    defer s.deinit() catch unreachable;
+    for ([_]u64{ 10 * sec, 20 * sec, 30 * sec }, 1..) |ts, qid| {
+        try injectFault(&s);
+        const ep = try s.recoverAt(.{ .id = qid }, rec.hook(), ts);
+        try T.expectEqual(@as(u64, qid), ep);
+    }
+    try injectFault(&s);
+    const rebinds_before = Fake.st.rebind_len;
+    try T.expectError(error.MetalQueueQuarantined, s.recoverAt(.{ .id = 4 }, rec.hook(), 40 * sec));
+    try T.expect(s.epochState() == .quarantined and s.failed and s.currentEpoch() == 3);
+    try T.expectEqual(rebinds_before, Fake.st.rebind_len);
+    try T.expectError(error.MetalQueueQuarantined, s.begin());
+    try T.expectError(error.MetalQueueQuarantined, s.recoverAt(.{ .id = 5 }, rec.hook(), 200 * sec));
+}
+
+test "queue epoch: sliding window resets once 60s elapses without tripping quarantine" {
+    Fake.reset();
+    var rec: RebindRecorder = .{};
+    const sec = std.time.ns_per_s;
+    var s = Session.initWithConfig(a, .{ .id = 0 }, .{ .max_recoveries = 3, .window_ns = 60 * sec }, "q-win");
+    defer s.deinit() catch unreachable;
+    for ([_]u64{ 10 * sec, 20 * sec, 30 * sec }, 1..) |ts, qid| {
+        try injectFault(&s);
+        _ = try s.recoverAt(.{ .id = qid }, rec.hook(), ts);
+    }
+    try T.expectEqual(@as(usize, 3), s.epochs.recoveriesInWindow(35 * sec));
+    try T.expectEqual(@as(usize, 0), s.epochs.recoveriesInWindow(95 * sec));
+    try injectFault(&s);
+    const ep4 = try s.recoverAt(.{ .id = 4 }, rec.hook(), 95 * sec);
+    try T.expectEqual(@as(u64, 4), ep4);
+    try T.expect(s.epochState() == .active and !s.failed);
+    const sub4 = try s.beginTagged();
+    try T.expectEqual(@as(u64, 4), sub4.epoch);
+    try s.submitFor(sub4);
+    try s.drain();
+}
