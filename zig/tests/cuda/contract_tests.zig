@@ -482,12 +482,9 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     for (std.enums.values(fact_k.Kind), &facts) |kind, *m| m.* = .{ .rig = .{ .gpu = gpu, .s = s }, .kind = kind, .lane = flane, .prompt = fprompt, .fold = ffold, .sum = try batch.function("fn_sum_slices") };
     defer for (&facts) |*m| m.deinit();
     for (&facts) |*m| try kernels.append(a, m.kernel());
-    var route = try cuda.route_rows.RouteRows.load(gpu.d);
-    defer route.unload();
-    var routes: [3]route_k.Logits = undefined;
-    for (std.enums.values(route_k.Kind), &routes) |kind, *r| r.* = .{ .rig = .{ .gpu = gpu, .s = s }, .kind = kind, .route = &route };
-    defer for (&routes) |*r| r.deinit();
-    for (&routes) |*r| try kernels.append(a, r.kernel());
+    var route: route_k.Set = .{};
+    defer route.deinit();
+    try route.add(gpu, s, &kernels);
     var rows_mod = try cuda.Module.load(gpu.d, kk.experts_rows);
     defer rows_mod.unload();
     var fexp_mod = try cuda.Module.load(gpu.d, kk.flashnext_fexp);
