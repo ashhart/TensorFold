@@ -136,7 +136,7 @@ pub const Genome = struct {
         const gn = key.groupCount();
         if (gn < sk) return false;
         if (g.sg_m > 1) {
-            const w_tg = @as(usize, sk) * 32 * (if (key.bits == 8) @as(usize, 96) else 64) * @as(usize, if (g.tn > 1) 2 else 1);
+            const w_tg = @as(usize, sk) * 32 * (if (key.bits == 8) @as(usize, 96) else 64) * 2; // w_shared[2] at any tn
             const part_tg = @as(usize, @max(sk -| 1, 1)) * @as(usize, g.sg_m) * 16 * 32 * 4;
             if (w_tg + part_tg > 30000) return false;
         }
@@ -555,6 +555,19 @@ test "myelin genome: validation, candidate generation, and cache round-trip" {
     try std.testing.expectEqualDeep(orig.key, parsed.key);
     try std.testing.expectEqualDeep(orig.genome, parsed.genome);
     try std.testing.expect(parsed.bit_exact);
+}
+
+test "myelin genome: a two-simdgroup schedule is admitted only where both its shared weight buffers fit a threadgroup" {
+    const q8 = ShapeKey{ .n = 10240, .k = 5120, .bits = 8, .group = 64, .sk = 4, .phase = .prefill, .external_sums = true };
+    var q4 = q8;
+    q4.bits = 4;
+    var q8_sk2 = q8;
+    q8_sk2.sk = 2;
+    // 8-bit at K split 4: 2 * 4 * 32 * 96 shared bytes and 12,288 of partials is the 36,864 Metal refuses to build
+    try std.testing.expect(!(Genome{ .sg_m = 2, .pf = 0 }).isValid(q8, false));
+    try std.testing.expect((Genome{ .sg_m = 2, .pf = 0 }).isValid(q8_sk2, false));
+    try std.testing.expect((Genome{ .sg_m = 2, .pf = 0 }).isValid(q4, false));
+    try std.testing.expect((Genome{ .rm = 2, .pf = 0 }).isValid(q8, false));
 }
 
 test "myelin genome: an install's row_mult maps to the rm that gives it back" {
