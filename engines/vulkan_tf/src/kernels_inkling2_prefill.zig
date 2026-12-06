@@ -1433,6 +1433,164 @@ pub fn buildInk2MoeBucketParScatter(a: std.mem.Allocator) ![]u32 {
     return try b.finish();
 }
 
+// 1d. Fused parallel MoE bucket pass 2 (prefix + scatter across n_chunks WGs, 1,536 B LDS, 2 barriers). Each WG re-derives the expert prefix from chunk_cnt instead of reading a materialized chunk_off; WG0 additionally emits tile_meta/total_tiles and the GPU indirect command. Slots: 0=route_ids_u32, 1=chunk_cnt_u32 [n_chunks, 128], 2=bucket_tok_u32, 3=inv_pos_u32, 4=tile_meta_u32, 5=total_tiles_u32, 6=pack(rows, topk), 7=pack(n_chunks, tile_m), 8=pack(indirect_gx_gu, indirect_gx_dn) (0=disabled). Grid=(n_chunks, 1, 1), local=(128, 1, 1).
+pub fn buildInk2MoeBucketParScatterMeta(a: std.mem.Allocator) ![]u32 {
+    var b = Builder.init(a, NUM_EXPERTS, 1, 1);
+    defer b.deinit();
+
+    const tu32 = b.typeU32();
+    const shared_cnt = b.declareWorkgroupArray(tu32, NUM_EXPERTS);
+    const shared_off = b.declareWorkgroupArray(tu32, NUM_EXPERTS);
+    const shared_tile_off = b.declareWorkgroupArray(tu32, NUM_EXPERTS);
+
+    const route_ids_base = b.loadSlot(0);
+    const chunk_cnt_base = b.loadSlot(1);
+    const bucket_tok_base = b.loadSlot(2);
+    const inv_pos_base = b.loadSlot(3);
+    const tile_meta_base = b.loadSlot(4);
+    const total_tiles_base = b.loadSlot(5);
+    const rows = b.loadSlotU32Lo(6);
+    const topk = b.loadSlotU32Hi(6);
+    const n_chunks = b.loadSlotU32Lo(7);
+    const tile_m_raw = b.loadSlotU32Hi(7);
+    const indirect_gx_gu = b.loadSlotU32Lo(8);
+    const indirect_gx_dn = b.loadSlotU32Hi(8);
+
+    const tile_m = b.select(tu32, b.iEqual(tile_m_raw, b.constU32(0)), b.constU32(16), tile_m_raw);
+    const tile_m_m1 = b.usub(tile_m, b.constU32(1));
+    const cid = b.workgroupIdX();
+    const e = b.localIdX();
+    const oob = b.ifBegin(b.uGe(cid, n_chunks));
+    b.ret();
+    b.ifEnd(oob);
+
+    // Per-expert totals for this WG's chunk column sums.
+    const sum_v = b.declVarInit(tu32, b.constU32(0));
+    const c_v = b.declVarInit(tu32, b.constU32(0));
+    const lp_sum = b.loopBegin();
+    const c = b.loadVar(c_v, tu32);
+    b.loopCond(lp_sum, b.uLt(c, n_chunks));
+    const cc = b.loadU32(b.addrU32(chunk_cnt_base, b.uadd(b.shl32(c, b.constU32(7)), e)));
+    b.storeVar(sum_v, b.uadd(b.loadVar(sum_v, tu32), cc));
+    b.loopContinue(lp_sum);
+    b.storeVar(c_v, b.uadd(b.loadVar(c_v, tu32), b.constU32(1)));
+    b.loopEnd(lp_sum);
+
+    const my_cnt = b.loadVar(sum_v, tu32);
+    b.storeWorkgroup(shared_cnt, e, my_cnt);
+    b.workgroupBarrier();
+
+    const if_t0 = b.ifBegin(b.iEqual(e, b.constU32(0)));
+    const pos_acc_v = b.declVarInit(tu32, b.constU32(0));
+    const tile_acc_v = b.declVarInit(tu32, b.constU32(0));
+    const j_v = b.declVarInit(tu32, b.constU32(0));
+    const lp_pf = b.loopBegin();
+    const j = b.loadVar(j_v, tu32);
+    b.loopCond(lp_pf, b.uLt(j, b.constU32(NUM_EXPERTS)));
+    const cj = b.loadWorkgroup(shared_cnt, j);
+    const pa = b.loadVar(pos_acc_v, tu32);
+    const ta = b.loadVar(tile_acc_v, tu32);
+    b.storeWorkgroup(shared_off, j, pa);
+    b.storeWorkgroup(shared_tile_off, j, ta);
+    b.storeVar(pos_acc_v, b.uadd(pa, cj));
+    b.storeVar(tile_acc_v, b.uadd(ta, b.udiv32(b.uadd(cj, tile_m_m1), tile_m)));
+    b.loopContinue(lp_pf);
+    b.storeVar(j_v, b.uadd(b.loadVar(j_v, tu32), b.constU32(1)));
+    b.loopEnd(lp_pf);
+    b.ifEnd(if_t0);
+    b.workgroupBarrier();
+
+    const base_pos = b.loadWorkgroup(shared_off, e);
+    // This WG's chunk start: expert base plus the counts of earlier chunks.
+    const run_v = b.declVarInit(tu32, base_pos);
+    b.storeVar(c_v, b.constU32(0));
+    const lp_off = b.loopBegin();
+    const c2 = b.loadVar(c_v, tu32);
+    b.loopCond(lp_off, b.uLt(c2, cid));
+    b.storeVar(run_v, b.uadd(b.loadVar(run_v, tu32), b.loadU32(b.addrU32(chunk_cnt_base, b.uadd(b.shl32(c2, b.constU32(7)), e)))));
+    b.loopContinue(lp_off);
+    b.storeVar(c_v, b.uadd(b.loadVar(c_v, tu32), b.constU32(1)));
+    b.loopEnd(lp_off);
+
+    // WG0 owns the metadata emit; every WG computed the same prefix.
+    const if_wg0 = b.ifBegin(b.iEqual(cid, b.constU32(0)));
+    const if_meta_t0 = b.ifBegin(b.iEqual(e, b.constU32(0)));
+    const tt_v = b.declVarInit(tu32, b.constU32(0));
+    b.storeVar(j_v, b.constU32(0));
+    const lp_tt = b.loopBegin();
+    const j2 = b.loadVar(j_v, tu32);
+    b.loopCond(lp_tt, b.uLt(j2, b.constU32(NUM_EXPERTS)));
+    b.storeVar(tt_v, b.uadd(b.loadVar(tt_v, tu32), b.udiv32(b.uadd(b.loadWorkgroup(shared_cnt, j2), tile_m_m1), tile_m)));
+    b.loopContinue(lp_tt);
+    b.storeVar(j_v, b.uadd(b.loadVar(j_v, tu32), b.constU32(1)));
+    b.loopEnd(lp_tt);
+    const total_tiles_val = b.loadVar(tt_v, tu32);
+    b.storeU32(total_tiles_base, total_tiles_val);
+    emitIndirectCmdStores(&b, total_tiles_base, total_tiles_val, indirect_gx_gu, indirect_gx_dn);
+    b.ifEnd(if_meta_t0);
+
+    const if_pos = b.ifBegin(b.uGt(my_cnt, b.constU32(0)));
+    const n_tiles_e = b.udiv32(b.uadd(my_cnt, tile_m_m1), tile_m);
+    const t0 = b.loadWorkgroup(shared_tile_off, e);
+    const t_v = b.declVarInit(tu32, b.constU32(0));
+    const lp_tm = b.loopBegin();
+    const t = b.loadVar(t_v, tu32);
+    b.loopCond(lp_tm, b.uLt(t, n_tiles_e));
+    const t_off = b.umul(t, tile_m);
+    const t_start = b.uadd(base_pos, t_off);
+    const t_cnt = b.uMin(tu32, b.usub(my_cnt, t_off), tile_m);
+    const meta_idx = b.umul(b.uadd(t0, t), b.constU32(3));
+    b.storeU32(b.addrU32(tile_meta_base, meta_idx), e);
+    b.storeU32(b.addrU32(tile_meta_base, b.uadd(meta_idx, b.constU32(1))), t_start);
+    b.storeU32(b.addrU32(tile_meta_base, b.uadd(meta_idx, b.constU32(2))), t_cnt);
+    b.loopContinue(lp_tm);
+    b.storeVar(t_v, b.uadd(b.loadVar(t_v, tu32), b.constU32(1)));
+    b.loopEnd(lp_tm);
+    b.ifEnd(if_pos);
+    b.ifEnd(if_wg0);
+
+    const rng = emitParChunkBounds(&b, rows, topk, n_chunks, cid);
+    const is_topk8 = b.iEqual(topk, b.constU32(8));
+    const cur_pos_v = b.declVarInit(tu32, b.loadVar(run_v, tu32));
+    const tok_v = b.declVar(tu32);
+    const i_v = b.declVarInit(tu32, rng.p_start);
+
+    const lp_v4 = b.loopBegin();
+    const idx_v = b.loadVar(i_v, tu32);
+    b.loopCond(lp_v4, b.uLt(idx_v, rng.vec4_end));
+    const s_v4 = b.loadV4U32(b.addrU32(route_ids_base, idx_v));
+    inline for (0..4) |ci| {
+        const rid = b.compositeExtract(tu32, s_v4, @intCast(ci));
+        const if_m = b.ifBegin(b.iEqual(rid, e));
+        const cur_idx = if (ci == 0) idx_v else b.uadd(idx_v, b.constU32(@intCast(ci)));
+        const cp = b.loadVar(cur_pos_v, tu32);
+        const tok = emitDivTopk(&b, cur_idx, topk, is_topk8, tok_v);
+        b.storeU32(b.addrU32(bucket_tok_base, cp), tok);
+        b.storeU32(b.addrU32(inv_pos_base, cur_idx), cp);
+        b.storeVar(cur_pos_v, b.uadd(cp, b.constU32(1)));
+        b.ifEnd(if_m);
+    }
+    b.loopContinue(lp_v4);
+    b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(4)));
+    b.loopEnd(lp_v4);
+
+    const lp_s1 = b.loopBegin();
+    const idx1 = b.loadVar(i_v, tu32);
+    b.loopCond(lp_s1, b.uLt(idx1, rng.p_end));
+    const if_m2 = b.ifBegin(b.iEqual(b.loadU32(b.addrU32(route_ids_base, idx1)), e));
+    const cp = b.loadVar(cur_pos_v, tu32);
+    const tok = emitDivTopk(&b, idx1, topk, is_topk8, tok_v);
+    b.storeU32(b.addrU32(bucket_tok_base, cp), tok);
+    b.storeU32(b.addrU32(inv_pos_base, idx1), cp);
+    b.storeVar(cur_pos_v, b.uadd(cp, b.constU32(1)));
+    b.ifEnd(if_m2);
+    b.loopContinue(lp_s1);
+    b.storeVar(i_v, b.uadd(b.loadVar(i_v, tu32), b.constU32(1)));
+    b.loopEnd(lp_s1);
+
+    return try b.finish();
+}
+
 // Shared dense 64x64 (4-wave 2x2, 14.0 KiB LDS) and 128x64 (8-wave 2x2, 19.0 KiB LDS) WMMA QK4 GEMM (K_TILE=32, v2f16 FMA dequant).
 fn emitDenseWmmaTiledQk4(a: std.mem.Allocator, comptime tile_m: u32, comptime tile_elems: u32) ![]u32 {
     comptime {
@@ -7060,6 +7218,7 @@ test "validate all 36 wave 22 inkling2 prefill and burst spirv modules" {
         .{ .name = "moe_bucket_par_hist", .build_fn = buildInk2MoeBucketParHist, .expect_coop = false, .expect_atomic = false, .local_x = 128, .local_y = 1, .local_z = 1, .expected_lds = 0, .expect_dont_unroll = 0, .expect_v2f16_fma = false, .expect_barriers = 0, .expect_sg_barriers = 0, .max_words = 1500 },
         .{ .name = "moe_bucket_par_prefix", .build_fn = buildInk2MoeBucketParPrefix, .expect_coop = false, .expect_atomic = false, .local_x = 128, .local_y = 1, .local_z = 1, .expected_lds = 1536, .expect_dont_unroll = 0, .expect_v2f16_fma = false, .expect_barriers = 2, .expect_sg_barriers = 0, .max_words = 2000 },
         .{ .name = "moe_bucket_par_scatter", .build_fn = buildInk2MoeBucketParScatter, .expect_coop = false, .expect_atomic = false, .local_x = 128, .local_y = 1, .local_z = 1, .expected_lds = 0, .expect_dont_unroll = 0, .expect_v2f16_fma = false, .expect_barriers = 0, .expect_sg_barriers = 0, .max_words = 2500 },
+        .{ .name = "moe_bucket_par_scatter_meta", .build_fn = buildInk2MoeBucketParScatterMeta, .expect_coop = false, .expect_atomic = false, .local_x = 128, .local_y = 1, .local_z = 1, .expected_lds = 1536, .expect_dont_unroll = 0, .expect_v2f16_fma = false, .expect_barriers = 2, .expect_sg_barriers = 0, .max_words = 3500 },
         .{ .name = "dense_64x64_qk4_256", .build_fn = buildInk2GemmWmma64x64Qk4_256, .expect_coop = true, .expect_atomic = false, .local_x = 32, .local_y = 4, .local_z = 1, .expected_lds = 14336, .expect_dont_unroll = 1, .expect_v2f16_fma = true, .expect_barriers = null, .expect_sg_barriers = 0, .max_words = 6500 },
         .{ .name = "dense_64x64_qk4_128", .build_fn = buildInk2GemmWmma64x64Qk4_128, .expect_coop = true, .expect_atomic = false, .local_x = 32, .local_y = 4, .local_z = 1, .expected_lds = 14336, .expect_dont_unroll = 1, .expect_v2f16_fma = true, .expect_barriers = null, .expect_sg_barriers = 0, .max_words = 6500 },
         .{ .name = "dense_128x64_qk4_256", .build_fn = buildInk2GemmWmma128x64Qk4_256, .expect_coop = true, .expect_atomic = false, .local_x = 32, .local_y = 8, .local_z = 1, .expected_lds = 19456, .expect_dont_unroll = 1, .expect_v2f16_fma = true, .expect_barriers = null, .expect_sg_barriers = 0, .max_words = 7000 },
@@ -7375,7 +7534,7 @@ test "validate all 36 wave 22 inkling2 prefill and burst spirv modules" {
         }
     }
     if (spirv_tool != null) {
-        const expected_validated: usize = if (spirv_has_coop) cases.len else 10;
+        const expected_validated: usize = if (spirv_has_coop) cases.len else 11;
         try std.testing.expectEqual(expected_validated, spirv_val_count);
     }
 }
@@ -9670,6 +9829,90 @@ test "wave 15b 3-pass parallel bucket builder bit-identical to single-WG bucket_
         }
         for (@as(usize, tile_acc) * 3..par_meta.len) |idx| {
             try std.testing.expectEqual(sentinel, par_meta[idx]);
+        }
+
+        // Fused 2-pass ParScatterMeta: each WG re-derives base_pos from chunk_cnt, WG0 emits meta.
+        const fus_tok = try a.alloc(u32, pairs + 8);
+        defer a.free(fus_tok);
+        const fus_inv = try a.alloc(u32, pairs + 8);
+        defer a.free(fus_inv);
+        const fus_meta = try a.alloc(u32, @as(usize, max_tiles) * 3 + 6);
+        defer a.free(fus_meta);
+        @memset(fus_tok, sentinel);
+        @memset(fus_inv, sentinel);
+        @memset(fus_meta, sentinel);
+        var fus_tiles: u32 = 0;
+
+        for (0..c.n_chunks) |cid| {
+            const p_start: usize = @min(cid * chunk_pairs, pairs);
+            const p_end: usize = @min(p_start + chunk_pairs, pairs);
+            const vec4_end: usize = p_end & ~@as(usize, 3);
+            // Every WG redundantly recomputes per-expert totals and the expert prefix.
+            var wg_cnt = std.mem.zeroes([NUM_EXPERTS]u32);
+            var wg_off = std.mem.zeroes([NUM_EXPERTS]u32);
+            var wg_tile_off = std.mem.zeroes([NUM_EXPERTS]u32);
+            for (0..NUM_EXPERTS) |e| {
+                for (0..c.n_chunks) |cc| wg_cnt[e] += chunk_cnt[cc * NUM_EXPERTS + e];
+            }
+            var wg_pos: u32 = 0;
+            var wg_tiles: u32 = 0;
+            for (0..NUM_EXPERTS) |e| {
+                wg_off[e] = wg_pos;
+                wg_tile_off[e] = wg_tiles;
+                wg_pos += wg_cnt[e];
+                wg_tiles += (wg_cnt[e] + tile_m - 1) / tile_m;
+            }
+            if (cid == 0) {
+                fus_tiles = wg_tiles;
+                for (0..NUM_EXPERTS) |e| {
+                    if (wg_cnt[e] > 0) {
+                        const n_tiles_e = (wg_cnt[e] + tile_m - 1) / tile_m;
+                        for (0..n_tiles_e) |t| {
+                            const t_off: u32 = @intCast(t * tile_m);
+                            const meta_idx: usize = @as(usize, wg_tile_off[e] + @as(u32, @intCast(t))) * 3;
+                            fus_meta[meta_idx] = @intCast(e);
+                            fus_meta[meta_idx + 1] = wg_off[e] + t_off;
+                            fus_meta[meta_idx + 2] = @min(wg_cnt[e] - t_off, tile_m);
+                        }
+                    }
+                }
+            }
+            for (0..NUM_EXPERTS) |e| {
+                var cp = wg_off[e];
+                for (0..cid) |cc| cp += chunk_cnt[cc * NUM_EXPERTS + e];
+                var i = p_start;
+                while (i < vec4_end) : (i += 4) {
+                    for (0..4) |ci| {
+                        const cur_idx = i + ci;
+                        if (route_ids[cur_idx] == e) {
+                            const tok: u32 = if (c.topk == 8) @intCast(cur_idx >> 3) else @intCast(cur_idx / c.topk);
+                            fus_tok[cp] = tok;
+                            fus_inv[cur_idx] = cp;
+                            cp += 1;
+                        }
+                    }
+                }
+                while (i < p_end) : (i += 1) {
+                    if (route_ids[i] == e) {
+                        const tok: u32 = if (c.topk == 8) @intCast(i >> 3) else @intCast(i / c.topk);
+                        fus_tok[cp] = tok;
+                        fus_inv[i] = cp;
+                        cp += 1;
+                    }
+                }
+            }
+        }
+
+        try std.testing.expectEqual(ref_tiles, fus_tiles);
+        try std.testing.expectEqualSlices(u32, ref_tok[0..pairs], fus_tok[0..pairs]);
+        try std.testing.expectEqualSlices(u32, ref_inv[0..pairs], fus_inv[0..pairs]);
+        try std.testing.expectEqualSlices(u32, ref_meta[0 .. @as(usize, ref_tiles) * 3], fus_meta[0 .. @as(usize, fus_tiles) * 3]);
+        for (pairs..fus_tok.len) |idx| {
+            try std.testing.expectEqual(sentinel, fus_tok[idx]);
+            try std.testing.expectEqual(sentinel, fus_inv[idx]);
+        }
+        for (@as(usize, fus_tiles) * 3..fus_meta.len) |idx| {
+            try std.testing.expectEqual(sentinel, fus_meta[idx]);
         }
     }
 }
