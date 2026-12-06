@@ -1581,7 +1581,8 @@ prefixes, and compare each MLX concurrent request with its solo run.
 
 Native sampled requests use the request seed, then an injected configured default, then a fresh 63-bit OS key. No stock
 serve flag or generation config supplies a default seed. The done line appends `seed=<n>` after
-its request timing and tok/s fields, for given and drawn keys. Send that seed again to reproduce a draw. Greedy requests draw
+its request timing and tok/s fields, for given and drawn keys. For multiple choices, choice zero keeps the resolved seed
+and each additional choice derives its seed from the same key and its index. Send that seed again to reproduce a draw. Greedy requests draw
 no key. Native `serve --prompt-seed` keeps historical prompt keying, including `TENSORFOLD_SEED_SALT`; CLI runs and
 speech keep their existing prompt keying. Always give comparison requests the same explicit seed, including release
 cells, drafted/plain, cached/fresh and concurrent/solo checks. See [request seeds](request-seeds.md).

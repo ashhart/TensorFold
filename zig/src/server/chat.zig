@@ -47,6 +47,7 @@ pub const Input = struct {
     /// This reply's index among the request's ``n`` choices (``choices``); choice 0 keeps the request's seed.
     choice: u32 = 0,
     choices: u32 = 1,
+    choice_seed: ?*server_mod.ChoiceSeed = null,
     /// #2349: the handover scope this request runs in, checked by its token (0: the shared cache).
     scope: u64 = 0,
     /// The reply's id as its client gets it, so the server's lines for the request carry the same id.
@@ -312,7 +313,7 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
         if (revision.manifest.base_prefix_end > 0) try shared.append(a, revision.manifest.base_prefix_end);
         for (revision.manifest.files) |file| try shared.append(a, file.prompt_end);
     };
-    var sampling = try srv.resolveSampling(cx, f, input.temperature, rendered.ids, instruct);
+    var sampling = try srv.resolveChoiceSampling(cx, f, input.temperature, rendered.ids, instruct, input.choice_seed);
     if (sampling) |*s| s.seed = @import("choices.zig").seedOf(s.seed, input.choice); // choice 0: the seed as is
     const draft_field = f.get("draft");
     const drafts = srv.config.use_drafts and !(draft_field != null and draft_field.? == .bool and !draft_field.?.bool);
