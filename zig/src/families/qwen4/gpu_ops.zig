@@ -53,6 +53,17 @@ pub fn Ops(comptime G: type) type {
         pub fn embed(o: *Self, tokens: []const u32, hidden: usize, streams: usize) !Tensor {
             try o.at(.embed);
             const h = try o.take(tokens.len, hidden * streams);
+            if (o.model.weights.input.buffer) |table| {
+                const bytes = try std.math.mul(usize, hidden, 2);
+                for (tokens, 0..) |token, r| {
+                    if (token >= o.model.c.vocab) return error.TokenOutOfRange;
+                    for (0..streams) |s| try o.scratch.backend.copy(h.buffer, h.offset + (r * streams + s) * bytes, table, token * bytes, bytes);
+                }
+                try o.note(null, "", "embed", h);
+                o.hidden = h;
+                o.layer_mark = o.scratch.used;
+                return h;
+            }
             const row = try o.host.alloc(u16, hidden);
             defer o.host.free(row);
             for (tokens, 0..) |token, r| {

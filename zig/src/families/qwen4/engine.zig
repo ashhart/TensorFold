@@ -63,14 +63,21 @@ pub fn Engine(comptime G: type) type {
             } else null;
             e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
             e.stage = .reader;
-            const bytes = try Placed.measure(a, &e.reader, &e.c, p);
+            if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
+            const placement = try Placed.measureFor(a, &e.reader, &e.c, o.embedding_residency, p);
+            const bytes = placement.device;
             const expert_bytes = packed_expert_bytes orelse try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
+            var placed_options = o;
+            placed_options.embedding = placement.embedding;
             e.plan = if (@hasDecl(G, "planFor"))
-                try G.planFor(b, &e.c, total, o, p)
+                try G.planFor(b, &e.c, total, placed_options, p)
             else
-                try admission.Plan.make(&e.c, G.kind, total, o, p);
-            e.weights = try Placed.open(a, b, &e.reader, &e.c, e.plan.weights, p);
+                try admission.Plan.make(&e.c, G.kind, total, placed_options, p);
+            e.weights = Placed.openFor(a, b, &e.reader, &e.c, e.plan.weights, o.embedding_residency, p) catch |err| {
+                if (o.embedding_residency != .auto) @import("input_embedding.zig").refusal(p, placement.embedding, e.plan.device, o.budget, o.pinned_budget);
+                return err;
+            };
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;

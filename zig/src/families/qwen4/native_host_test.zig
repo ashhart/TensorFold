@@ -14,6 +14,10 @@ const P = struct {
     storage: support.B = .{},
     var freed: usize = 0;
     var live: ?*Self = null;
+    var pinned_room: u64 = std.math.maxInt(u64);
+    pub fn pinnedRoom(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
+        return pinned_room;
+    }
     pub fn open(mem: std.mem.Allocator, _: std.Io, _: Api.Open) !*Self {
         const p = try mem.create(Self);
         p.* = .{ .a = mem };
@@ -66,6 +70,27 @@ test "Qwen4 native host: advertised capabilities, real shared host startup and f
     P.live.?.storage.fail_drain = false;
     try t.expect(H.recover());
     try t.expectEqual(@as(usize, 1), P.freed);
+    try t.expect(P.live == null);
+}
+
+test "Qwen4 native host: explicit embedding placement uses the platform pinned-memory admission bound" {
+    var f = try fixture.Fixture.open();
+    defer f.close();
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{f.tmp.sub_path});
+    const H = @import("native_host.zig").Host(P, Api, L);
+    var p: @import("config.zig").Problem = .{};
+    const o: Api.Open = .{ .dir = path, .model_type = "qwen4", .context = 32, .lanes = 2, .lanes_fixed = true, .prompt_cache_gib = 0, .embedding_residency = .host };
+    P.pinned_room = 0;
+    defer P.pinned_room = std.math.maxInt(u64);
+    try t.expectError(error.Qwen4PathDoesNotFit, H.open(a, std.testing.io, o, &p));
+    try t.expect(P.live == null);
+    try t.expectEqual(@as(usize, 3), std.mem.count(u8, p.fit_hint[0..p.fit_hint_len], "GiB"));
+    P.pinned_room = 1 << 20;
+    const opened = try H.open(a, std.testing.io, o, &p);
+    try t.expectEqual(@as(usize, 1), P.live.?.storage.maps);
+    opened.close(opened.ctx);
     try t.expect(P.live == null);
 }
 

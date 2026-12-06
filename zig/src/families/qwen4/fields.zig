@@ -4,7 +4,7 @@ pub const Object = std.json.ObjectMap;
 pub const Problem = struct {
     bytes: [256]u8 = undefined,
     len: usize = 0,
-    fit_hint: [256]u8 = undefined,
+    fit_hint: [512]u8 = undefined,
     fit_hint_len: usize = 0,
     pub fn name(p: *const Problem) []const u8 {
         return p.bytes[0..p.len];
