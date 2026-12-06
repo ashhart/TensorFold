@@ -61,6 +61,10 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
         .{ "attn_decode", 13 },
         .{ "tf_ctl_attn_exp_lanes", 13 },
         .{ "attn_merge", 8 },
+        .{ "attn_pref", 12 },
+        .{ "attn_pref8", 13 },
+        .{ "attn_tail", 14 },
+        .{ "attn_merge2", 13 },
         .{ "tf_ctl_attn_drop_slice", 8 },
         .{ "tf_ctl_attn_merge_unguarded", 8 },
         .{ "fn_moe_up_1", 10 },
@@ -122,7 +126,8 @@ pub fn live(a: std.mem.Allocator, dev: *rig_.Dev) !usize {
         var k = try dev.probe(img, sym);
         defer k.deinit();
         const kp = try dev.properties(k);
-        const u = rec.usage[0];
+        // a pending receipt: the declaration stands for the record, and the line below reports the compile's spill
+        const u = if (rec.pending) limits.XpuUsage{ .threads = rec.launch.threads, .slm = rec.launch.slm, .sub_group = rec.launch.sub_group, .grf = rec.launch.grf, .spill = kp.spillMemSize } else rec.usage[0];
         const loaded = limits.Loaded{
             .threads = if (kp.requiredGroupSize[0] == 0) u.threads else kp.requiredGroupSize,
             .sub_group = if (kp.requiredSubgroupSize == 0) u.sub_group else kp.requiredSubgroupSize,
