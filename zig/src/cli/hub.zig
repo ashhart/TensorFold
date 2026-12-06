@@ -444,7 +444,7 @@ test "hub revisions: cache lookup rejects invalid revisions and accepts named re
     for ([_][]const u8{ "", ".", "..", "../x", "a/b", "a\\b", ".hidden", "a..b", "a@b" }) |revision|
         try std.testing.expect(try cachedSnapshotRev(a, io, root, "Org/Repo", revision) == null);
     const named = (try cachedSnapshotRev(a, io, root, "Org/Repo", "release-1.2_3")).?;
-    try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha }), named);
+    try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo", "snapshots", sha }), named);
 }
 
 fn checkPinnedSnapshot(present: bool) !void {
@@ -464,7 +464,7 @@ fn checkPinnedSnapshot(present: bool) !void {
     try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/refs/" ++ sha_a, .data = sha_b ++ "\n" });
     const pinned = try cachedSnapshotRev(a, io, root, "Org/Repo", sha_a);
     if (present) {
-        try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha_a }), pinned.?);
+        try std.testing.expectEqualStrings(try std.fs.path.join(a, &.{ root, "models--Org--Repo", "snapshots", sha_a }), pinned.?);
     } else try std.testing.expect(pinned == null);
 }
 
