@@ -454,3 +454,28 @@ test "renamed model_types read canonical: qwen4_moe checkpoint passes the family
     const v = (try json.parse(a, "{\"model_type\": \"qwen3_5\"}")).ok;
     try std.testing.expectEqualStrings("qwen3_5", model.modelType(v).?);
 }
+
+test "renamed qwen4_moe aliases canonicalize in describeConfig and chatOnly" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const q4 = [_]api.Family{
+        .{ .model_type = "qwen4_exp", .formats = &.{} },
+        .{ .model_type = "qwen4_exp_text", .formats = &.{}, .raw_text = false },
+        .{ .model_type = "qwen4_exp_vision", .formats = &.{}, .raw_text = false },
+    };
+    const pairs = [_][2][]const u8{
+        .{ "qwen4_moe", "qwen4_exp" },
+        .{ "qwen4_moe_text", "qwen4_exp_text" },
+        .{ "qwen4_moe_vision", "qwen4_exp_vision" },
+    };
+    for (pairs) |pair| {
+        const bytes = try std.fmt.allocPrint(a, "{{\"model_type\": \"{s}\"}}", .{pair[0]});
+        const v = (try json.parse(a, bytes)).ok;
+        try std.testing.expectEqualStrings(pair[1], model.modelType(v).?);
+        const cfg: model.Config = .{ .bytes = bytes, .value = v };
+        const desc = try model.describeConfig(a, std.testing.io, ".", ".", true, &q4, null, cfg);
+        try std.testing.expectEqualStrings(pair[1], desc.family.?);
+        try std.testing.expectEqual(!std.mem.eql(u8, pair[1], "qwen4_exp"), model.chatOnly(cfg, &q4));
+    }
+}
