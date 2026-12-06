@@ -93,6 +93,7 @@ pub fn loadMtp(e: *engine.Engine) !mtp.Weights {
     w.o = attn.o;
     w.q_norm = attn.q_norm;
     w.k_norm = attn.k_norm;
+    w.raw = .{ .norm_e = true, .norm_h = true, .norm = true, .input = true, .post = true }; // raw FP32 gains, as norm()
     return w;
 }
 
