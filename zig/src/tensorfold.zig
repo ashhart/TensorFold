@@ -9,6 +9,7 @@ pub const safetensors = @import("core/safetensors.zig");
 pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");
 pub const gguf = @import("core/gguf.zig");
+pub const fitq = @import("core/fitq.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;
 pub const checkpoint_host = @import("core/checkpoint.zig");
 pub const checkpoint_file_cache = @import("core/checkpoint_file_cache.zig");

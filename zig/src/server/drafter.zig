@@ -2,6 +2,7 @@
 const std = @import("std");
 const json = @import("json");
 const platform = @import("sys");
+const fitq = @import("core").fitq;
 const cli = @import("cli.zig");
 const hub = @import("hub.zig");
 const log = @import("log.zig");
@@ -88,15 +89,75 @@ pub fn loopSelection(model_type: []const u8, backend: []const u8, name: ?[]const
     return .{ .dir = target, .name = explicit };
 }
 
+fn fitqMessage(a: std.mem.Allocator, prefix: []const u8, err: anyerror, why: *const fitq.Why) ![]const u8 {
+    const detail = if (why.len > 0) why.text() else @errorName(err);
+    return std.fmt.allocPrint(a, "{s}: {s}", .{ prefix, detail });
+}
+
+fn expandHome(a: std.mem.Allocator, env: ?*const std.process.Environ.Map, path: []const u8) ![]const u8 {
+    if (!std.mem.startsWith(u8, path, "~/")) return path;
+    const home = if (env) |e| e.get("HOME") orelse e.get("USERPROFILE") orelse "" else "";
+    return std.fs.path.join(a, &.{ home, path[2..] });
+}
+
+/// Validates a FITQ model folder (`model.fitq`) before serving; non-FITQ folders pass through untouched.
+pub fn validateFitqModel(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) !bool {
+    if (!fitq.folder.hasModelFile(io, dir)) return true;
+    var why: fitq.Why = .{};
+    var info = (fitq.folder.detectModel(a, io, dir, .{ .why = &why }) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        problem.* = try fitqMessage(a, "FITQ model folder refused", e, &why);
+        return false;
+    }) orelse return true;
+    info.deinit();
+    return true;
+}
+
+fn pairFitqDrafter(
+    a: std.mem.Allocator,
+    io: std.Io,
+    target: []const u8,
+    explicit_path: ?[]const u8,
+    display_name: []const u8,
+    automatic: bool,
+    problem: *[]const u8,
+) !?Selection {
+    var why: fitq.Why = .{};
+    var model = (fitq.folder.detectModel(a, io, target, .{ .why = &why }) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        problem.* = try fitqMessage(a, "FITQ model folder refused", e, &why);
+        return null;
+    }) orelse {
+        problem.* = "FITQ drafter requires a FITQ model folder (model.fitq)";
+        return null;
+    };
+    defer model.deinit();
+    why = .{};
+    var paired = (fitq.folder.discoverDrafter(a, io, &model, explicit_path, .{ .why = &why }) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        problem.* = try fitqMessage(a, "FITQ drafter refused", e, &why);
+        return null;
+    }) orelse return .{};
+    defer paired.deinit();
+    return .{ .dir = try a.dupe(u8, paired.info.path), .name = display_name, .automatic = automatic };
+}
+
 /// --drafter as given (none: no drafter), else a bundled sidecar or known local drafter; null: `problem`.
 pub fn select(a: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, target: []const u8, explicit: ?[]const u8, no_drafts: bool, backend: []const u8, problem: *[]const u8) !?Selection {
     if (explicit) |name| {
         if (std.mem.eql(u8, name, "none")) return .{};
+        const expanded = try expandHome(a, env, name);
+        if (std.mem.endsWith(u8, expanded, fitq.file_extension))
+            return pairFitqDrafter(a, io, target, expanded, name, false, problem);
         const dir = try hub.resolve(a, io, env, name, problem) orelse return null;
+        if (fitq.folder.hasAnyFitqFile(io, dir))
+            return pairFitqDrafter(a, io, target, dir, name, false, problem);
         return .{ .dir = dir, .name = name };
     }
     // --no-drafts serves the plain reference, and the HIP engine runs no DFlash2 yet
     if (no_drafts or std.mem.eql(u8, backend, "rocm")) return .{};
+    if (fitq.folder.hasModelFile(io, target) and fitq.folder.hasBundledDrafter(io, target))
+        return pairFitqDrafter(a, io, target, null, fitq.folder.drafter_filename, true, problem);
     const bytes = @import("checkpoint_config").optional(a, io, target) orelse return .{};
     const parsed = try json.parse(a, bytes);
     if (parsed != .ok) return .{};
