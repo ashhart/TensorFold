@@ -34,6 +34,7 @@ pub const tokenizer = @import("tokenizer"); // a module of its own, so the nativ
 pub const proposal_rows = @import("proposal_rows.zig");
 pub const torch_pth = @import("torch_pth.zig"); // torch.save archives read without Python: Drama 3's codec and ZONOS3's checkpoints
 pub const wav = @import("wav.zig"); // reference clips in, speech out
+pub const y4m = @import("y4m.zig"); // BT.709 YUV4MPEG2 out, beside the decoders that read clips in
 pub const proposal_vocab = @import("proposal_vocab.zig");
 pub const ids_json = @import("ids_json.zig");
 pub const affine4_host = @import("affine4_host.zig");
@@ -108,6 +109,7 @@ test {
     _ = index_rows;
     _ = torch_pth;
     _ = wav;
+    _ = y4m;
     _ = startup_receipt;
     _ = benchmark_group;
     _ = dspine;
