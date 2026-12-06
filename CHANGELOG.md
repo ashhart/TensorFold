@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next HIP sparse attention now dispatches groups of 7-8 query heads per kv head to a dedicated 8-head specialization with lower LDS usage, and unused (#6307).
+
 - Managed first-reply probe now allows 256 tokens so reasoning models can produce answer content, with a clearer error when the probe budget is exhausted by reasoning (#6259).
 
 - DeepSeek-V4.1 Metal lane: load and run an EXL3 pack through the exact EXL3 kernels (#5113). Thanks to @BlivionIaG.
