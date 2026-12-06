@@ -164,6 +164,7 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     if (o.loop_passes != null and o.loop_adapter == null) return "--loop-passes sets --loop-adapter's passes: name the adapter too, or serve without it";
     if (o.loop_cd_omega != null and o.loop_adapter == null) return "--loop-cd-omega sets --loop-adapter's LoopCD weight: name the adapter too, or serve without it";
     if (o.loop_cd_ref_first != null and o.loop_adapter == null) return "--loop-cd-ref sets --loop-adapter's LoopCD reference: name the adapter too, or serve without it";
+    if (o.loop_cd_omega) |w| if (!std.math.isFinite(w)) return "--loop-cd-omega requires a finite weight (0: off)";
     // the prompt cache keeps the extra passes' slots (cuda_snap.zig Extra); their disk images do not exist yet
     if (o.loop_adapter != null and (o.loop_passes orelse 2) > 1 and o.learn_conversations) return "--loop-adapter at two passes or more keeps its prompt states in memory only: serve without --learn-conversations";
     return null;
@@ -368,15 +369,9 @@ test "a family with no head of its own words its --drafter refusal" {
     try std.testing.expectEqualStrings("--drafter: none yet", family(Headless, .{ .dir = "d", .model_type = "m", .drafter = "x" }) orelse "");
 }
 
-test "--loop-adapter keeps the prompt cache at any passes; disk states only at one pass" {
-    const F = @import("flashnext").native;
-    for ([_]?u32{ null, 1, 2, 3 }) |t| try std.testing.expect(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = t, .prompt_cache_gib = 4 }) == null);
-    try std.testing.expect(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = 1, .learn_conversations = true }) == null);
-    for ([_]?u32{ null, 2 }) |t| try std.testing.expectStringStartsWith(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = t, .learn_conversations = true }) orelse "", "--loop-adapter at two passes");
-}
-
 test {
     _ = @import("cuda_refusal_loop_cd_test.zig");
+    _ = @import("cuda_refusal_loop_adapter_test.zig");
 }
 
 test "--learn-conversations opens Nemotron, GLM-5.3-Flash and a family whose states declare a disk image, no other" {
