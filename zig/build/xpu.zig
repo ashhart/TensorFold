@@ -401,6 +401,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = host, .optimize = .debug, .link_libc = true });
     core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, host));
     const xpu = runtime(b, host, .debug, &.{}, zeModule(b, host, .debug), core, true);
+    @import("xpu_drafter_attention.zig").host(b, xpu);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = host, .optimize = .debug, .link_libc = true });
     const mods = family(b, host, .debug, xpu, core, lanes);
     const ze = xpu.import_table.get("ze").?;
