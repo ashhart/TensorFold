@@ -8,8 +8,8 @@ const Driver = @import("driver.zig").Driver;
 const Function = @import("module.zig").Function;
 const DeviceBuffer = @import("memory.zig").DeviceBuffer;
 
-/// L2-resident transformed activation scratch (128 rows x 8192 cols bf16 = 2 MiB; larger M chunks cleanly).
-pub const max_x_rot_bytes: usize = 128 * 8192 * 2;
+/// L2-resident transformed activation scratch (512 rows x 8192 cols bf16 = 8 MiB; larger M chunks cleanly).
+pub const max_x_rot_bytes: usize = 512 * 8192 * 2;
 
 pub const xform_symbol: [:0]const u8 = "tf_rht4_xform_x";
 
@@ -212,7 +212,7 @@ fn matmulOutChunk(l: q.Lane, set: Set, s: Stream, x: u64, ldx: usize, m: usize, 
 }
 
 /// Unclustered split-K FP32 slice matmul writing `[sk, m, n]` (already row-scaled) directly into `part`.
-/// Used on Thor decode (m <= 127) for out_proj (SK=4, BN=64, 23.9 us) and hc_down (SK=8, BN=64, 12.7 us).
+/// Used on Thor decode/verify (m <= 512) for out_proj (SK=4, BN=64) and hc_down (SK=8, BN=64) for 100% row-exact parity.
 pub fn matmulF32Slices(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q.Weight, part: u64) !u32 {
     const set = l.rht4 orelse return error.FormatNotLoaded;
     if (w.mode != .rht4 or w.row_scales == 0 or m == 0 or m * @as(usize, w.k) * 2 > set.x_rot.len) return error.FormatMismatch;
@@ -287,7 +287,7 @@ pub fn matmulF32Strided(l: q.Lane, s: Stream, x: u64, ldx: usize, m: usize, w: q
 /// Eligible for fused same-input RHT4 pair launch (shared_expert gate + up in 1 xform_x + 1 GEMV launch).
 pub fn pairEligible(l: q.Lane, m: usize, w0: q.Weight, w1: q.Weight) bool {
     const set = l.rht4 orelse return false;
-    return m > 0 and m <= 127 and w0.mode == .rht4 and w1.mode == .rht4 and
+    return m > 0 and m <= 512 and w0.mode == .rht4 and w1.mode == .rht4 and
         w0.row_scales != 0 and w1.row_scales != 0 and
         w0.n == w1.n and w0.k == w1.k and w0.npad == w1.npad and
         m * @as(usize, w0.k) * 2 <= set.x_rot.len;

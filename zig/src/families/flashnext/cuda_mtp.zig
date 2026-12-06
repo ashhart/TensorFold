@@ -126,7 +126,7 @@ pub fn probeWidths(rows: *[max_rows]usize) usize {
 }
 
 /// A drafting round's rows at most: a shared verify's (TF_FLASHNEXT_WINDOW_ROWS lowers it; 0: each alone).
-pub const round_rows: usize = 64;
+pub const round_rows: usize = 512;
 /// qmm.split_for(2560, 2560): fc_embedding and fc_hidden sum K in four slices, in order.
 pub const fc_sk: usize = 4;
 /// Head rows one launch takes at most (a prompt's rows go through in pieces).
@@ -270,15 +270,9 @@ pub const Head = struct {
     draw_batch: @import("cuda_draw_batch.zig").Batch,
     topk_fn: cuda.Function, // fn_row_topk: a row's top_k candidates as drawRow ranks them (cuda_mtp_draw.zig)
     topk_split: ?@import("cuda_mtp_draw.zig").TopkSplit = null,
+    prefill_streams: ?cuda.DeviceBuffer = null,
 
-    pub fn init(
-        gpa: std.mem.Allocator,
-        io: std.Io,
-        driver: *cuda.Driver,
-        stream: *cuda.Stream,
-        dir: []const u8,
-        main: engine_widths.Widths,
-    ) !*Head {
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, dir: []const u8, main: engine_widths.Widths) !*Head {
         const batch_on = try @import("cuda_draw_batch.zig").enabled();
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
         const h = try gpa.create(Head);
@@ -348,6 +342,7 @@ pub const Head = struct {
         h.topk_split = try @import("cuda_mtp_draw.zig").TopkSplit.load(driver, h.module);
         errdefer if (h.topk_split) |*ts| ts.deinit();
         h.draw_batch = try @import("cuda_draw_batch.zig").Batch.init(gpa, driver, batch_on, h.ids.len);
+        h.prefill_streams = null;
         return h;
     }
 
@@ -357,6 +352,7 @@ pub const Head = struct {
     }
 
     pub fn deinit(h: *Head) void {
+        if (h.prefill_streams) |*b| b.free();
         h.draw_batch.deinit(h.gpa);
         if (h.topk_split) |*ts| ts.deinit();
         if (h.split) |*b| b.free();

@@ -5,7 +5,7 @@ const cuda = @import("cuda");
 const lanes = @import("lanes");
 const q35 = @import("qwen35");
 
-pub const max_rows: usize = 128;
+pub const max_rows: usize = 512;
 pub const max_streams: usize = q35.draft.frame.max_streams;
 const stage1_m8_ctas: usize = 100;
 const stage1_m16_ctas: usize = 80;
@@ -91,7 +91,7 @@ pub const Head2Bit = struct {
         const kc = dims / 128;
         var absorb_dev = try cuda.DeviceBuffer.alloc(d, @sizeOf(AbsorbDevArgs));
         errdefer absorb_dev.free();
-        var absorb_pin = try cuda.HostBuffer.alloc(d, 16 * @sizeOf(AbsorbDevArgs));
+        var absorb_pin = try cuda.HostBuffer.alloc(d, 64 * @sizeOf(AbsorbDevArgs));
         errdefer absorb_pin.free();
         var planes = try cuda.DeviceBuffer.alloc(d, nb * kc * 64 * 16);
         errdefer planes.free();
@@ -205,7 +205,7 @@ pub const Head2Bit = struct {
     }
 
     pub fn stageAbsorb(h: *Head2Bit, stream: cuda.Stream, tap_ring: u64, ctx_ring: u64, start: u64, rs: ?[]const u32) !void {
-        const slot = h.absorb_slot & 15;
+        const slot = h.absorb_slot & 63;
         h.absorb_slot +%= 1;
         const off = slot * @sizeOf(AbsorbDevArgs);
         const dst: *AbsorbDevArgs = @ptrCast(@alignCast(h.absorb_pin.bytes.ptr + off));

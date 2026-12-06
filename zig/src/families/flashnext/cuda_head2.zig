@@ -27,7 +27,9 @@ const dims = wt.dims;
 const Q4 = wt.Q4;
 
 /// Rows a fast pass takes at most (a shared verify pass: mtp.round_rows).
-pub const max_rows: usize = 64;
+pub const max_rows: usize = 512;
+/// Stage-2 exact kernel (fn_head2_exact / fn_head2_argmax_done) handles up to 64 rows per launch.
+const stage2_chunk: usize = 64;
 /// The widest top_k it serves (cuda_mtp_draw.topk_max).
 pub const max_k: usize = 64;
 /// Kept columns a row holds; more: the row is scored in full.
@@ -126,16 +128,16 @@ pub const Head2 = struct {
         errdefer h2.q4.free();
         h2.c = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(c));
         errdefer h2.c.free();
-        h2.seeds_v = try cuda.DeviceBuffer.alloc(driver, max_rows * max_k * 2);
-        h2.seeds_c = try cuda.DeviceBuffer.alloc(driver, max_rows * max_k * 4);
-        h2.hn = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
-        h2.thr = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
-        h2.count = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
-        h2.flag = try cuda.DeviceBuffer.alloc(driver, max_rows * 4);
-        h2.cand = try cuda.DeviceBuffer.alloc(driver, max_rows * cap * 4);
+        h2.seeds_v = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * max_k * 2);
+        h2.seeds_c = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * max_k * 4);
+        h2.hn = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * 4);
+        h2.thr = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * 4);
+        h2.count = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * 4);
+        h2.flag = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * 4);
+        h2.cand = try cuda.DeviceBuffer.alloc(driver, stage2_chunk * cap * 4);
         h2.stats = try cuda.DeviceBuffer.alloc(driver, n_stats * 8);
         try driver.check(driver.api.cuMemsetD8_v2(h2.stats.ptr, 0, n_stats * 8), "cuMemsetD8");
-        h2.check = if (envOn("TF_FLASHNEXT_HEAD2_CHECK", false)) try cuda.DeviceBuffer.alloc(driver, max_rows * vocab * 2 + 2 * max_rows * 16) else null;
+        h2.check = if (envOn("TF_FLASHNEXT_HEAD2_CHECK", false)) try cuda.DeviceBuffer.alloc(driver, stage2_chunk * vocab * 2 + 2 * stage2_chunk * 16) else null;
         h2.show = envOn("TF_FLASHNEXT_HEAD2_STATS", false) or h2.check != null;
         h2.module = try cuda.Module.load(driver, cuda.kernels.flashnext_mtp);
         errdefer h2.module.unload();
@@ -190,93 +192,100 @@ pub const Head2 = struct {
         } else {
             _ = try pass.lane(s.mixed, s.xsm, h2.q4, out, s.dummy, n, 1);
         }
-        if (k == 1) {
-            // greedy: each row's best y4 column on many blocks (keys in seeds_v), then the seed columns
-            const keys = h2.seeds_v.ptr;
-            try st.d.check(st.d.api.cuMemsetD8Async(keys, 0, n * 8, st.handle), "cuMemsetD8Async");
-            var a: cuda.Args = .{};
-            a.add(out);
-            a.add(cint(vocab));
-            a.add(keys);
-            try cuda.launch.launch(h2.argmax_fn, .{ .grid = .{ .x = @intCast((vocab + 2047) / 2048), .y = @intCast(n) }, .block = .{ .x = 256 } }, st, &a);
-            var b: cuda.Args = .{};
-            b.add(keys);
-            b.add(cint(n));
-            b.add(h2.seeds_c.ptr);
-            try cuda.launch.launch(h2.argmax_done_fn, .{ .grid = .{ .x = 1 }, .block = .{ .x = 64 } }, st, &b);
-        } else if (h2.topk_split) |ts| {
-            try ts.run(st, out, vocab, vocab, n, k, h2.seeds_v.ptr, h2.seeds_c.ptr);
-        } else {
-            var a: cuda.Args = .{};
-            a.add(out);
-            a.add(cint(vocab));
-            a.add(@as(c_longlong, vocab));
-            a.add(cint(k));
-            a.add(h2.seeds_v.ptr);
-            a.add(h2.seeds_c.ptr);
-            try cuda.launch.launch(h2.topk_fn, .{ .grid = .{ .x = @intCast(n) }, .block = .{ .x = 1024 } }, st, &a);
-        }
-        {
-            var a: cuda.Args = .{};
-            a.add(s.mixed);
-            a.add(cint(dims));
-            a.add(head.codes);
-            a.add(cint(dims));
-            a.add(head.scale);
-            a.add(h2.seeds_c.ptr);
-            a.add(cint(k));
-            a.add(h2.hn.ptr);
-            a.add(h2.thr.ptr);
-            a.add(h2.count.ptr);
-            a.add(h2.flag.ptr);
-            try cuda.launch.launch(h2.seed_fn, .{ .grid = .{ .x = @intCast(n) }, .block = .{ .x = 256 } }, st, &a);
-        }
-        {
-            var a: cuda.Args = .{};
-            a.add(out);
-            a.add(cint(vocab));
-            a.add(if (use_s1) h2.topk_stage1.?.c.ptr else h2.c.ptr);
-            a.add(h2.hn.ptr);
-            a.add(h2.thr.ptr);
-            a.add(h2.cand.ptr);
-            a.add(cint(cap));
-            a.add(h2.count.ptr);
-            a.add(h2.flag.ptr);
-            try cuda.launch.launch(h2.pick_fn, .{ .grid = .{ .x = @intCast((vocab + 2047) / 2048), .y = @intCast(n) }, .block = .{ .x = 256 } }, st, &a);
-        }
-        inline for (.{ true, false }) |listed| {
-            var a: cuda.Args = .{};
-            a.add(s.mixed);
-            a.add(cint(dims));
-            a.add(head.codes);
-            a.add(cint(dims));
-            a.add(head.scale);
-            if (listed) {
+        var r0: usize = 0;
+        while (r0 < n) : (r0 += stage2_chunk) {
+            const m = @min(stage2_chunk, n - r0);
+            const x_at = s.mixed + r0 * dims * 2;
+            const out_at = out + r0 * vocab * 2;
+            if (k == 1) {
+                // greedy: each row's best y4 column on many blocks (keys in seeds_v), then the seed columns.
+                // Clear the full chunk (stage2_chunk * 8 = 512 B) as a constant to avoid a Zig 0.17 aarch64 ubfiz miscompile on m * 8.
+                const keys = h2.seeds_v.ptr;
+                try st.d.check(st.d.api.cuMemsetD8Async(keys, 0, stage2_chunk * 8, st.handle), "cuMemsetD8Async");
+                var a: cuda.Args = .{};
+                a.add(out_at);
+                a.add(cint(vocab));
+                a.add(keys);
+                try cuda.launch.launch(h2.argmax_fn, .{ .grid = .{ .x = @intCast((vocab + 2047) / 2048), .y = @intCast(m) }, .block = .{ .x = 256 } }, st, &a);
+                var b: cuda.Args = .{};
+                b.add(keys);
+                b.add(cint(m));
+                b.add(h2.seeds_c.ptr);
+                try cuda.launch.launch(h2.argmax_done_fn, .{ .grid = .{ .x = 1 }, .block = .{ .x = 64 } }, st, &b);
+            } else if (h2.topk_split) |ts| {
+                try ts.run(st, out_at, vocab, vocab, m, k, h2.seeds_v.ptr, h2.seeds_c.ptr);
+            } else {
+                var a: cuda.Args = .{};
+                a.add(out_at);
+                a.add(cint(vocab));
+                a.add(@as(c_longlong, vocab));
+                a.add(cint(k));
+                a.add(h2.seeds_v.ptr);
+                a.add(h2.seeds_c.ptr);
+                try cuda.launch.launch(h2.topk_fn, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, st, &a);
+            }
+            {
+                var a: cuda.Args = .{};
+                a.add(x_at);
+                a.add(cint(dims));
+                a.add(head.codes);
+                a.add(cint(dims));
+                a.add(head.scale);
+                a.add(h2.seeds_c.ptr);
+                a.add(cint(k));
+                a.add(h2.hn.ptr);
+                a.add(h2.thr.ptr);
+                a.add(h2.count.ptr);
+                a.add(h2.flag.ptr);
+                try cuda.launch.launch(h2.seed_fn, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 256 } }, st, &a);
+            }
+            {
+                var a: cuda.Args = .{};
+                a.add(out_at);
+                a.add(cint(vocab));
+                a.add(if (use_s1) h2.topk_stage1.?.c.ptr else h2.c.ptr);
+                a.add(h2.hn.ptr);
+                a.add(h2.thr.ptr);
                 a.add(h2.cand.ptr);
                 a.add(cint(cap));
                 a.add(h2.count.ptr);
+                a.add(h2.flag.ptr);
+                try cuda.launch.launch(h2.pick_fn, .{ .grid = .{ .x = @intCast((vocab + 2047) / 2048), .y = @intCast(m) }, .block = .{ .x = 256 } }, st, &a);
             }
-            a.add(h2.flag.ptr);
-            a.add(cint(n));
-            a.add(out);
-            a.add(cint(vocab));
-            try cuda.launch.launch(if (listed) h2.exact_fn else h2.full_fn, .{ .grid = .{ .x = h2.blocks }, .block = .{ .x = 256 } }, st, &a);
-        }
-        if (h2.check) |chk| {
-            // the full BF16 head into chk, both rows' fn_row_best, and a count of rows that differ
-            try pass.k.nativeMatmul(st, s.mixed, dims, n, head, chk.ptr, s.native_part, .bf16);
-            const ba = chk.ptr + max_rows * vocab * 2;
-            const bb = ba + max_rows * 16;
-            inline for (.{ .{ out, ba }, .{ chk.ptr, bb } }) |pair| {
+            inline for (.{ true, false }) |listed| {
                 var a: cuda.Args = .{};
-                a.add(pair[0]);
+                a.add(x_at);
+                a.add(cint(dims));
+                a.add(head.codes);
+                a.add(cint(dims));
+                a.add(head.scale);
+                if (listed) {
+                    a.add(h2.cand.ptr);
+                    a.add(cint(cap));
+                    a.add(h2.count.ptr);
+                }
+                a.add(h2.flag.ptr);
+                a.add(cint(m));
+                a.add(out_at);
                 a.add(cint(vocab));
-                a.add(@as(c_longlong, vocab));
-                a.add(pair[1]);
-                try cuda.launch.launch(h2.best_fn, .{ .grid = .{ .x = @intCast(n) }, .block = .{ .x = 1024 } }, st, &a);
+                try cuda.launch.launch(if (listed) h2.exact_fn else h2.full_fn, .{ .grid = .{ .x = h2.blocks }, .block = .{ .x = 256 } }, st, &a);
             }
-            try h2.statLaunch(st, n, ba, bb);
-        } else if (h2.show) try h2.statLaunch(st, n, 0, 0);
+            if (h2.check) |chk| {
+                // the full BF16 head into chk, both rows' fn_row_best, and a count of rows that differ
+                try pass.k.nativeMatmul(st, x_at, dims, m, head, chk.ptr, s.native_part, .bf16);
+                const ba = chk.ptr + stage2_chunk * vocab * 2;
+                const bb = ba + stage2_chunk * 16;
+                inline for (.{ .{ out_at, ba }, .{ chk.ptr, bb } }) |pair| {
+                    var a: cuda.Args = .{};
+                    a.add(pair[0]);
+                    a.add(cint(vocab));
+                    a.add(@as(c_longlong, vocab));
+                    a.add(pair[1]);
+                    try cuda.launch.launch(h2.best_fn, .{ .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, st, &a);
+                }
+                try h2.statLaunch(st, m, ba, bb);
+            } else if (h2.show) try h2.statLaunch(st, m, 0, 0);
+        }
     }
 
     fn statLaunch(h2: *const Head2, st: cuda.Stream, n: usize, ba: u64, bb: u64) !void {

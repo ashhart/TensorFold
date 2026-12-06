@@ -23,7 +23,7 @@ pub const Plan = struct {
 pub var plan: Plan = .{};
 
 const Ring = struct { gen: u64, ptr: u64 };
-var rings: [64]Ring = undefined;
+var rings: [128]Ring = undefined;
 var held: usize = 0;
 
 pub fn on() bool {

@@ -13,9 +13,23 @@ const wt = @import("cuda_prompt_wt.zig");
 pub const env = "TF_THOR_GDN_RECOVER_SSM";
 pub const commit_env = "TF_THOR_GDN_RECOVER_COMMIT";
 pub const capability: usize = 110;
-/// Optimal Thor commit cadence K* = sqrt(2 * W_write * keep / R_step) ~= 6: cuts ~80% of state DRAM writes while keeping L2-hot replay tiny.
-pub const default_commit: u32 = 6;
-pub const max_lanes: usize = 16;
+/// Optimal Thor commit cadence (4): balances GDN DRAM writes vs replay compute across C1..C64 while 100% bit-exact.
+pub const default_commit: u32 = 4;
+pub const max_lanes: usize = 64;
+
+pub const FrontLane = extern struct {
+    proj: u64 = 0,
+    conv: u64 = 0,
+    log: u64 = 0,
+    ctl: u64 = 0,
+    row0: c_int = 0,
+    rows: c_int = 0,
+};
+
+pub const FrontLanes = extern struct {
+    l: [max_lanes]FrontLane = @splat(.{}),
+    n: c_int = 0,
+};
 
 pub const RecoverLane = extern struct {
     state: u64 = 0,
@@ -68,10 +82,11 @@ pub const CopyU4Batch = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(RecoverLane) == 32 and @sizeOf(RecoverLanes) == 520);
-    std.debug.assert(@sizeOf(KeepShiftLane) == 40 and @sizeOf(KeepShiftLanes) == 648);
-    std.debug.assert(@sizeOf(U32SetItem) == 16 and @sizeOf(U32SetBatch) == 264);
-    std.debug.assert(@sizeOf(CopyU4Item) == 24 and @sizeOf(CopyU4Batch) == 392);
+    std.debug.assert(@sizeOf(FrontLane) == 40 and @sizeOf(FrontLanes) == 2568);
+    std.debug.assert(@sizeOf(RecoverLane) == 32 and @sizeOf(RecoverLanes) == 2056);
+    std.debug.assert(@sizeOf(KeepShiftLane) == 40 and @sizeOf(KeepShiftLanes) == 2568);
+    std.debug.assert(@sizeOf(U32SetItem) == 16 and @sizeOf(U32SetBatch) == 1032);
+    std.debug.assert(@sizeOf(CopyU4Item) == 24 and @sizeOf(CopyU4Batch) == 1544);
 }
 
 fn isFalse(v: ?[]const u8) bool {
@@ -109,6 +124,7 @@ fn cdiv(a: usize, b: usize) usize {
 pub const RecoverSsm = struct {
     mod: cuda.Module,
     chain: cuda.Function,
+    lanes_front: cuda.Function,
     lanes_chain: cuda.Function,
     lanes_keep_shift: cuda.Function,
     batch_u32_set: cuda.Function,
@@ -125,6 +141,7 @@ pub const RecoverSsm = struct {
         return .{
             .mod = mod,
             .chain = mod.function("tf_thor_gdn_recover_chain_v32") catch return null,
+            .lanes_front = mod.function("tf_thor_gdn_lanes_front_v32") catch return null,
             .lanes_chain = mod.function("tf_thor_gdn_recover_lanes_chain_v32") catch return null,
             .lanes_keep_shift = mod.function("tf_thor_gdn_lanes_keep_shift_v32") catch return null,
             .batch_u32_set = mod.function("tf_thor_batch_u32_set") catch return null,
@@ -172,7 +189,22 @@ pub const RecoverSsm = struct {
         try r.lanesKeepShift(stream, t);
     }
 
-    /// Shared-round RecoverSSM recurrence across up to 16 lanes in 1 launch (ZERO state_out writes).
+    /// Shared-round 64-lane DeltaNet front (conv + silu + l2norm + gate/beta) for Plain & RecoverSSM in 1 launch.
+    pub fn lanesFront(r: RecoverSsm, stream: cuda.Stream, cw: u64, a_log: u64, dt: u64, gq: u64, gk: u64, gv: u64, ggb: u64, widest: usize, t: FrontLanes) !void {
+        var f: cuda.Args = .{};
+        f.add(cw);
+        f.add(a_log);
+        f.add(dt);
+        f.add(gq);
+        f.add(gk);
+        f.add(gv);
+        f.add(ggb);
+        f.add(cint(parts.late_rows));
+        f.add(t);
+        try cuda.launch.launch(r.lanes_front, .{ .grid = .{ .x = @intCast(widest), .y = gdn.nk + gdn.nv, .z = @intCast(t.n) }, .block = .{ .x = 128 } }, stream, &f);
+    }
+
+    /// Shared-round RecoverSSM/Plain recurrence across up to 64 lanes in 1 launch (ZERO state_out writes).
     pub fn lanesChain(r: RecoverSsm, stream: cuda.Stream, gq: u64, gk: u64, gv: u64, ggb: u64, ys: u64, t: RecoverLanes) !void {
         var c: cuda.Args = .{};
         c.add(gq);
@@ -186,7 +218,7 @@ pub const RecoverSsm = struct {
         try cuda.launch.launch(r.lanes_chain, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16, .z = @intCast(t.n) }, .block = .{ .x = 128 } }, stream, &c);
     }
 
-    /// Shared-round fused keep_hist + compact conv_dim keep_proj + conv shift across up to 16 lanes in 1 launch.
+    /// Shared-round fused keep_hist + compact conv_dim keep_proj + conv shift across up to 64 lanes in 1 launch.
     pub fn lanesKeepShift(r: RecoverSsm, stream: cuda.Stream, t: KeepShiftLanes) !void {
         var a: cuda.Args = .{};
         a.add(t);
@@ -194,12 +226,12 @@ pub const RecoverSsm = struct {
         try cuda.launch.launch(r.lanes_keep_shift, .{ .grid = .{ .x = @intCast(cdiv(gdn.conv_dim / 8, 256)), .y = @intCast(t.n) }, .block = .{ .x = 256 } }, stream, &a);
     }
 
-    /// Batched u32 ctl updates for up to 16 lanes in 1 launch (replaces C x cuMemsetD32Async).
+    /// Batched u32 ctl updates for up to 64 lanes in 1 launch (replaces C x cuMemsetD32Async).
     pub fn batchSetU32(r: RecoverSsm, stream: cuda.Stream, b: U32SetBatch) !void {
         if (b.n <= 0) return;
         var a: cuda.Args = .{};
         a.add(b);
-        try cuda.launch.launch(r.batch_u32_set, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 } }, stream, &a);
+        try cuda.launch.launch(r.batch_u32_set, .{ .grid = .{ .x = 1 }, .block = .{ .x = 64 } }, stream, &a);
     }
 
     /// Batched 16-byte device-to-device copies for up to 16 lanes in 1 launch (replaces C x cuMemcpyDtoDAsync).
@@ -256,7 +288,9 @@ pub fn prepareVerifyMany(o: anytype, seqs: anytype, ds: anytype, idss: []const [
                 try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(dst, src, tail_bytes, st.handle), "cuMemcpyDtoDAsync");
             }
         }
-        w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = d.logits.ptr, .head_k = d.head_k };
+        const skip_l = d.skip_logits;
+        d.skip_logits = false;
+        w.* = .{ .seq = seq, .ids = ids, .keep = if (keeps) &d.keep else null, .streams = d.streams.ptr, .logits = if (skip_l) 0 else d.logits.ptr, .head_k = d.head_k };
     }
     if (rec) |r| {
         if (ctls.n > 0) try r.batchSetU32(st, ctls);

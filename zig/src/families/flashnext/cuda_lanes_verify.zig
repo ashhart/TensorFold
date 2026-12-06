@@ -6,7 +6,7 @@ const be = lanes.backend;
 const draw = @import("cuda_mtp_draw.zig");
 
 /// Windows a shared pass takes at most (a round's streams).
-const round_streams = 32;
+const round_streams = 64;
 
 /// The drafted windows verified in shared passes of up to `cap` rows (both ranks' at TP=2), then drawn.
 pub fn windows(self: anytype, wins: []const be.Window, out: []be.Verified, drafted: []const usize, row_ids: []const [mtp.max_rows]u32, cap: usize) !void {
@@ -26,7 +26,21 @@ pub fn windows(self: anytype, wins: []const be.Window, out: []be.Verified, draft
             idss[n] = row_ids[drafted[at + n]][0..w.rows()];
             rows += w.rows();
         }
-        for (drafted[at..][0..n], ds[0..n]) |wi, d| d.head_k = headK(wins[wi]);
+        const batch_draw = @import("cuda_draw_batch.zig");
+        const use_group_draw = n > 1 and cap > 1 and self.ranks == null and self.head.?.draw_batch.on and !@import("cuda_batch_state.zig").verifyHostLogits();
+        var group_k: usize = 0;
+        if (use_group_draw) {
+            for (drafted[at..][0..n]) |wi| {
+                const w = wins[wi];
+                if (w.masks.len != 0) continue;
+                const sm = w.stream.sampling;
+                if (mtp.isSampled(sm) and group_k == 0 and draw.usable(sm.?)) group_k = sm.?.top_k;
+            }
+        }
+        for (drafted[at..][0..n], ds[0..n]) |wi, d| {
+            d.head_k = headK(wins[wi]);
+            d.skip_logits = use_group_draw and batch_draw.matching(wins[wi].stream.sampling, wins[wi].masks, group_k);
+        }
         if (n == 1 or cap <= 1) {
             // TF_FLASHNEXT_GRAPH_TAIL: draws' own condition for its row best, known before the pass
             for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").bestFirst(wins[wi].stream.sampling, wins[wi].masks);

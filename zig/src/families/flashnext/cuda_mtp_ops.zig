@@ -45,7 +45,7 @@ const fc_sk = mtp.fc_sk;
 const piece_rows = mtp.piece_rows;
 const pss_n = mtp.pss_n;
 /// Streams one batched head pass drafts for at most.
-pub const max_lanes: usize = 16;
+pub const max_lanes: usize = 64;
 const Head = mtp.Head;
 const Draft = mtp.Draft;
 const Chain = mtp.Chain;
@@ -133,14 +133,23 @@ pub fn Ops(comptime Tri: type) type {
 
         /// Prompt rows [at, stop): the pass (keeping `marks` on its way) and its streams, then the head over the rows.
         pub fn prefillChunk(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32, at: usize, stop: usize, marks: [parts.max_marks]parts.Mark) !void {
-            if (stop > d.cap or stop <= at or stop - at > d.rows_cap) return error.PromptTooLong;
+            if (stop > d.cap or stop <= at or stop - at > @max(o.e.chunk, d.rows_cap)) return error.PromptTooLong;
             if (seq.fed != at or d.len != at or d.drafted != 0 or d.pending != 0) return error.PositionMismatch;
             d.media = if (seq.media) |*m| m.view() else null;
             const last = stop == ids.len;
-            try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .prompt = true, .marks = marks });
+            const use_shared = stop - at > d.rows_cap;
+            const ps = if (use_shared) try @import("cuda_mtp_load.zig").ensurePrefillStreams(o.h, o.e.driver, @max(o.e.chunk, stop - at)) else d.streams.ptr;
+            try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = ps, .prompt = true, .marks = marks });
             const head_to = @min(stop, ids.len - 1);
-            if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
-            if (last) d.prompt_last = d.streams.ptr + (stop - 1 - at) * wide * 2;
+            if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], ps);
+            if (last) {
+                if (use_shared) {
+                    try copyAsync(o.stream(), d.streams.ptr, ps + (stop - 1 - at) * wide * 2, wide * 2);
+                    d.prompt_last = d.streams.ptr;
+                } else {
+                    d.prompt_last = d.streams.ptr + (stop - 1 - at) * wide * 2;
+                }
+            }
         }
 
         /// The whole prompt a chunk of the engine's rows at a time, from an empty head cache.
@@ -148,7 +157,7 @@ pub fn Ops(comptime Tri: type) type {
             d.reset();
             var at: usize = 0;
             while (at < ids.len) {
-                const stop = @min(ids.len, at + @min(o.e.chunk, d.rows_cap));
+                const stop = @min(ids.len, at + o.e.chunk);
                 try o.prefillChunk(seq, d, ids, at, stop, .{ .{}, .{} });
                 at = stop;
             }
@@ -538,8 +547,8 @@ pub fn draftMany(o: anytype, ds: []const *Draft, nexts: []const []const u32, row
         if (h.draw_batch.on and !(if (@hasField(@TypeOf(o), "main")) o.main != null else false)) {
             ready = try @import("cuda_draft_draw.zig").gather(h, o.stream(), ds, act[0..n_act], sms);
         } else {
-            for (act[0..n_act], 0..) |i, r| try h.best(o.stream(), ds[i].dlogits.ptr, h.ids.len, h.ids.len, 1, ds[0].best.ptr + r * 16);
-            try download(o.stream(), std.mem.sliceAsBytes(best_host[0 .. n_act * 4]), ds[0].best.ptr);
+            for (act[0..n_act], 0..) |i, r| try h.best(o.stream(), ds[i].dlogits.ptr, h.ids.len, h.ids.len, 1, h.draw_batch.device.ptr + r * 16);
+            try download(o.stream(), std.mem.sliceAsBytes(best_host[0 .. n_act * 4]), h.draw_batch.device.ptr);
         }
         var next_act: usize = 0;
         var n_step: usize = 0;

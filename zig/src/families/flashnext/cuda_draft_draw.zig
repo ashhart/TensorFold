@@ -4,13 +4,13 @@ const cuda = @import("cuda");
 const mtp = @import("cuda_mtp.zig");
 const draw = @import("cuda_mtp_draw.zig");
 const mtp_draft = @import("cuda_mtp_draft.zig");
-pub const lanes_max = 16;
+pub const lanes_max = 64;
 pub fn scoreBytes(v: usize) usize {
     return lanes_max * v * 2;
 }
 
 pub const Ready = struct {
-    words: [mtp_draft.bestBytes(mtp.max_rows) / 8]u64 = undefined,
+    words: [mtp_draft.bestBytes(lanes_max) / 8]u64 = undefined,
     k: usize,
     /// The window rows of the draft whose best buffer it read: where that buffer holds candidates and columns.
     rows: usize,
@@ -52,14 +52,15 @@ pub fn single(h: *const mtp.Head, st: cuda.Stream, a: std.mem.Allocator, d: *mtp
 
 pub fn gather(h: *const mtp.Head, st: cuda.Stream, ds: []const *mtp.Draft, active: []const usize, sms: []const ?mtp.Sampling) !Ready {
     const n = h.ids.len;
-    if (active.len > lanes_max or active.len > ds[0].layout.rows) return error.ProposalScoreShape;
-    var ready = Ready{ .k = 0, .rows = ds[0].layout.rows };
+    if (active.len > lanes_max) return error.ProposalScoreShape;
+    var ready = Ready{ .k = 0, .rows = lanes_max };
     for (active, 0..) |i, row| {
         try st.d.check(st.d.api.cuMemcpyDtoDAsync_v2(h.draw_batch.scores.ptr + row * n * 2, ds[i].dlogits.ptr, n * 2, st.handle), "cuMemcpyDtoDAsync");
         if (ready.k == 0 and mtp.isSampled(sms[i]) and draw.usable(sms[i].?)) ready.k = sms[i].?.top_k;
     }
-    try h.best(st, h.draw_batch.scores.ptr, n, n, active.len, ds[0].best.ptr);
-    if (ready.k != 0) try h.topk(st, h.draw_batch.scores.ptr, n, n, active.len, ready.k, ds[0].best.ptr + mtp_draft.valsAt(ready.rows), ds[0].best.ptr + mtp_draft.colsAt(ready.rows));
-    try ready.load(st, ds[0].best.ptr, active.len);
+    const dev = h.draw_batch.device.ptr;
+    try h.best(st, h.draw_batch.scores.ptr, n, n, active.len, dev);
+    if (ready.k != 0) try h.topk(st, h.draw_batch.scores.ptr, n, n, active.len, ready.k, dev + mtp_draft.valsAt(ready.rows), dev + mtp_draft.colsAt(ready.rows));
+    try ready.load(st, dev, active.len);
     return ready;
 }

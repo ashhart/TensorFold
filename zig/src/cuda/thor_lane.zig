@@ -29,7 +29,7 @@ pub const env = "TF_THOR_LANE";
 pub const rows_env = "TF_THOR_LANE_MIN_ROWS";
 pub const mx8_gemm_env = "TF_THOR_LANE_MXFP8_GEMM";
 pub const mx8_min_n_env = "TF_THOR_LANE_MXFP8_MIN_N";
-pub const default_min_rows: usize = 128;
+pub const default_min_rows: usize = 513;
 pub const default_mx8_min_n: usize = 4096;
 /// Unpacked weight bytes one call may take (Flash Next's widest prompt projection is 16480 x 2560 bf16, 84 MB).
 pub const scratch_bytes: usize = 96 << 20;

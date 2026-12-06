@@ -44,7 +44,7 @@ pub const pss_n = (dims / 256) * streams;
 /// The widest projection row: the DeltaNet's q|k|v|z|b|a (attention's q|k|v|indexer is 13952).
 pub const proj_row = @max(gdn.proj_width, proj_n);
 /// Attention rows a _chunks launch takes (its scratch: rows x nch x heads x dim fp32).
-pub const att_rows: usize = 256;
+pub const att_rows: usize = 512;
 /// Neurons a pocket's activations take a row (fn_back's max_pocket).
 pub const pocket_stride: usize = 128;
 /// Prompt rows one fused attention launch takes (their selections staged att_rows at a time).
@@ -52,7 +52,7 @@ pub const fused_rows: usize = 1024;
 /// Lanes one attention launch takes at once (fn_lanes MAX); the table: [lane][4] cache addresses, ints, row lanes.
 pub const attn_lanes: usize = 32;
 pub const lanes_ptrs: usize = (wt.layers_n / 4) * attn_lanes * 4 * 8;
-pub const lanes_bytes: usize = lanes_ptrs + (4 * attn_lanes + att_rows) * 4;
+pub const lanes_bytes: usize = @max(lanes_ptrs + (4 * attn_lanes + att_rows) * 4, @import("cuda_thor_attn_lanes.zig").lanes_bytes);
 /// Rows a pass holds at most unless asked for more.
 pub const default_chunk: usize = 3072;
 /// The most rows TF_FLASHNEXT_CHUNK may ask for (the largest measured pass; its scratch is about 13 GiB more).

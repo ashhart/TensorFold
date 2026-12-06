@@ -14,16 +14,24 @@ const dims = wt.dims;
 const streams = wt.streams;
 const wide = wt.wide;
 
-/// Whether Thor's hyper-connection writebacks and/or readouts own this call (suppresses v1.3.8 hc.fuses).
+fn isPrompt(pass: anytype) bool {
+    const T = switch (@typeInfo(@TypeOf(pass))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(pass),
+    };
+    return if (@hasField(T, "hooks")) pass.hooks.prompt else false;
+}
+
+/// Whether Thor's hyper-connection writebacks and/or readouts own this call (prompt passes only; decode/verify keeps C1 bits).
 pub fn hcActive(pass: anytype, n: usize) bool {
-    if (!@hasField(@TypeOf(pass.k.*), "thor_hc")) return false;
+    if (!isPrompt(pass) or !@hasField(@TypeOf(pass.k.*), "thor_hc")) return false;
     return pass.k.thor_hc != null and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
 }
 
 /// Pending MoE output writeback via thor_hc when active; returns true if handled.
 pub fn writebackMoe(pass: anytype, r0: usize, n: usize, h: u64, pss: u64, inj: u64, y: u64, wts: u64) !bool {
     const th = pass.k.thor_hc orelse return false;
-    if (n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
+    if (!isPrompt(pass) or n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
     const shared: u64 = if (pass.shared_direct) pass.s.shared_out + r0 * dims * 4 else 0;
     const y16 = pass.y16;
     pass.shared_direct = false;
@@ -35,7 +43,7 @@ pub fn writebackMoe(pass: anytype, r0: usize, n: usize, h: u64, pss: u64, inj: u
 /// Post-GDN/attn slices writeback via thor_hc when active; returns true if handled.
 pub fn writebackSlices(pass: anytype, stride: usize, n: usize, count: usize, zero: bool) !bool {
     const th = pass.k.thor_hc orelse return false;
-    if (n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
+    if (!isPrompt(pass) or n < thor_hc.min_rows or pass.s.slots != wt.slots) return false;
     const s = pass.s;
     try th.writebackSlices(pass.stream, s.h, s.pss, s.part, s.inj, stride, n, count, zero);
     return true;
@@ -65,6 +73,7 @@ pub fn settleShared(pass: anytype, r0: usize, n: usize) !void {
 /// Prompt HC read-out via thor_hc when active; returns true if handled.
 pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.HcKeep) !bool {
     const th = pass.k.thor_hc orelse return false;
+    if (!isPrompt(pass)) return false;
     const down = hc_w.down.native orelse return false;
     const up = hc_w.up.native orelse return false;
     const down_ok = down.mode == .bf16 or (thor_hc.is_d8 and down.mode == .mxfp8 and down.scale == 1.0) or (thor_hc.is_d8 and down.mode == .rht4 and down.row_scales != 0 and th.tile_rht4 != null);
@@ -80,15 +89,17 @@ pub fn readoutHc(pass: anytype, hc_w: wt.HcW, r0: usize, n: usize, keep: parts.H
     return true;
 }
 
-/// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for writeback.
+/// Whether routed NVFP4 down projection writes V_Y16 bf16 slots directly for writeback (prompt passes only).
 pub fn wantsY16(pass: anytype, world: usize, n: usize, pt: usize, l: cuda.experts.Layer) bool {
+    if (!isPrompt(pass)) return false;
     const t = pass.k.thor orelse return false;
     const ok_wb = if (pass.k.thor_hc) |th| th.slots == .bf16 else (dims == 2048 and pass.k.thor_moe_slots == .bf16 and pass.tri.writebackOwned());
     return ok_wb and t.y16 != null and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots and pt >= 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
 }
 
-/// Whether shared expert down skips scatter so writeback reads s.shared_out directly.
+/// Whether shared expert down skips scatter so writeback reads s.shared_out directly (prompt passes only).
 pub fn wantsSharedDirect(pass: anytype, st: cuda.Stream, world: usize, n: usize) bool {
+    if (!isPrompt(pass)) return false;
     const ok_lean = if (pass.k.thor_hc) |th| th.lean else (dims == 2048 and pass.k.thor_hc_lean and pass.tri.writebackOwned());
     return ok_lean and st.handle == pass.stream.handle and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots;
 }

@@ -194,3 +194,36 @@ test "the image's parts are cuda_snap.move's pieces in its order: sizes, offsets
         try std.testing.expectEqual(rows.image.imageBytes(parts.items), off);
     };
 }
+
+test "NVFP4 KV disk image matches cuda_snap.orderMode byte-for-byte with and without MTP head" {
+    const a = std.testing.allocator;
+    for ([_]bool{ false, true }) |head| for ([_]u32{ 1, 256, 4137 }) |at| {
+        var parts: std.ArrayList(rows.image.Part) = .empty;
+        defer parts.deinit(a);
+        try parts.append(a, .{ .bytes = words });
+        try body(at, head, true, &parts, a);
+        try std.testing.expect(rows.image.valid(parts.items, at, rows.block_tokens));
+        const want = snap.bytesMode(at, head, .full, true);
+        try std.testing.expectEqual(words + want, rows.image.imageBytes(parts.items));
+        const o = snap.orderMode(at, head, .full, true);
+        var i: usize = 1;
+        var moved: u64 = 0;
+        for (o.p[0..o.len]) |p| {
+            if (p.row == 0) {
+                try std.testing.expectEqual(@as(u64, p.layers * p.n), parts.items[i].bytes);
+                moved += p.layers * p.n;
+                i += 1;
+                continue;
+            }
+            for (0..p.layers) |_| {
+                try std.testing.expectEqual(@as(u64, p.n), parts.items[i].bytes);
+                try std.testing.expectEqual(@as(u64, p.row), parts.items[i].row);
+                try std.testing.expectEqual(@as(u64, p.per), parts.items[i].per);
+                moved += p.n;
+                i += 1;
+            }
+        }
+        try std.testing.expectEqual(parts.items.len, i);
+        try std.testing.expectEqual(@as(u64, want), moved);
+    };
+}

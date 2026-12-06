@@ -77,7 +77,7 @@ pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, o
     const media = for (wins) |w| {
         if (w.seq.media != null) break true;
     } else false;
-    if (window_graph.enabled() and reads == .none and p.m.pocket == null and e.collective == null and !media) {
+    if (window_graph.enabled() and p.m.pocket == null and e.collective == null and !media) {
         // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, ids.len);
         const key = window_graph.SharedKey.init(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, head_k);

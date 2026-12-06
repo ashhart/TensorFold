@@ -10,7 +10,7 @@ const affine = @import("cuda_draft_affine.zig");
 const vocab = wt.vocab;
 const dims = wt.dims;
 const gs: usize = 64;
-const max_rows: usize = 64;
+const max_rows: usize = 512;
 
 pub const bits_env = "TF_THOR_HEAD2_TOPK_BITS";
 

@@ -17,6 +17,7 @@ const fa4_union = @import("cuda_fa4_union.zig");
 const thor_scores = @import("cuda_thor_scores.zig");
 const kv_nvfp4 = @import("cuda_kv_nvfp4.zig");
 const gdn_recover = @import("cuda_gdn_recover.zig");
+const thor_attn_lanes = @import("cuda_thor_attn_lanes.zig");
 
 /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
 pub const Gdn = struct {
@@ -131,6 +132,7 @@ pub const Kernels = struct {
     thor_scores: ?thor_scores.ThorScores = null,
     kv_nvfp4: ?kv_nvfp4.KvNvfp4 = null,
     gdn_recover: ?gdn_recover.RecoverSsm = null,
+    thor_attn_lanes: ?thor_attn_lanes.AttnLanes64 = null,
     /// Minimum row count for bit-exact writeback+normalize fusion (cc 11.0 default 1; TF_THOR_HC_FUSE_DEC=0 keeps 64).
     hc_fuse_min: usize = 64,
     /// AGX Thor prompt MoE slot format & lean writebacks (also used on 35B dims=2048 where thor_hc is null).
@@ -156,6 +158,7 @@ pub const Kernels = struct {
         k.thor_scores = null;
         k.kv_nvfp4 = null;
         k.gdn_recover = null;
+        k.thor_attn_lanes = null;
         k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
         errdefer k.qmm.unload();
         k.experts = try cuda.Module.load(d, cuda.kernels.experts);
@@ -185,7 +188,7 @@ pub const Kernels = struct {
         k.router = try cuda.grouped.Router.resolve(k.experts);
         k.moe = try cuda.experts.RowsExperts.resolve(k.rows);
         const cur_cap = try d.currentCapability();
-        if (cur_cap == 110 and std.c.getenv("TF_FLASHNEXT_FACT_ROWS") == null) k.forms.fact_rows = 256;
+        if (cur_cap == 110 and std.c.getenv("TF_FLASHNEXT_FACT_ROWS") == null) k.forms.fact_rows = 64;
         k.hc_fuse_min = if (cur_cap == 110 and (if (std.c.getenv("TF_THOR_HC_FUSE_DEC")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true)) 1 else 64;
         k.native_lane = try cuda.qmmf.Lane.load(d, cur_cap / 10); // the current device: its tiles
         errdefer k.native_lane.unload();
@@ -275,7 +278,10 @@ pub const Kernels = struct {
         errdefer if (k.kv_nvfp4) |*t| t.unload();
         if (k.kv_nvfp4 != null) std.log.info("KV cache: native sm_110a NVFP4 (gs=16, 144 B/head, 3.56x K+V compression; {s}=0 keeps bf16)", .{kv_nvfp4.env});
         k.gdn_recover = try gdn_recover.RecoverSsm.load(d);
+        errdefer if (k.gdn_recover) |*t| t.unload();
         if (k.gdn_recover) |r| std.log.info("speculative DeltaNet: Thor bit-exact Rank-1 RecoverSSM (zero spare state, commit>{d}; {s}=0 disables)", .{ r.store_above, gdn_recover.env });
+        k.thor_attn_lanes = try thor_attn_lanes.AttnLanes64.load(d);
+        if (k.thor_attn_lanes != null) std.log.info("shared attention: Thor 64-lane mixed contiguous+paged NVFP4 ({s}=0 disables)", .{thor_attn_lanes.env});
         return k;
     }
 
@@ -313,6 +319,7 @@ pub const Kernels = struct {
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.thor_attn_lanes) |*t| t.unload();
         if (k.gdn_recover) |*t| t.unload();
         if (k.kv_nvfp4) |*t| t.unload();
         if (k.thor_scores) |*t| t.unload();
@@ -401,4 +408,5 @@ test "Flash Next expert caps: SM count follows the current context" {
 
 test {
     _ = gdn_recover;
+    _ = thor_attn_lanes;
 }

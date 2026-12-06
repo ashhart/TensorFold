@@ -13,7 +13,7 @@ const window_graph = @import("cuda_window_graph.zig");
 const wt = @import("cuda_prompt_wt.zig");
 const be = lanes.backend;
 
-const round_streams: usize = 32;
+const round_streams: usize = 64;
 const vocab = wt.vocab;
 const full = @import("core").proposal_rows.Scores{ .vocab = vocab, .logical = vocab, .stride = vocab };
 
@@ -150,7 +150,7 @@ fn runFast(self: anytype, comptime Tri: type, wins: []const be.Window, out: []be
         if (q.media != null) break true;
     } else false;
     const runner: PlainChunk(batch.Pass(Tri)) = .{ .p = &p, .ids = ids, .h2 = h2, .out = self.logits.ptr, .n = n, .head_k = head_k, .need_best = need_best, .need_topk = need_topk };
-    if (window_graph.enabled() and reads == .none and p.m.pocket == null and !has_media) {
+    if (window_graph.enabled() and p.m.pocket == null and !has_media) {
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, n);
         // encode need_best/need_topk in head_k high bits for graph slot isolation (head_k <= 64)
         const graph_hk: u8 = head_k | (@as(u8, @intFromBool(need_best)) << 7) | (@as(u8, @intFromBool(need_topk)) << 6);

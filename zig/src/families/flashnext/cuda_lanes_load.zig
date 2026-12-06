@@ -15,7 +15,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     var load_cache = @import("core").checkpoint.cache.Load.begin(io, o.tp > 1);
     defer load_cache.deinit();
     const Cuda = F.Cuda;
-    const round_streams = 32;
+    const round_streams = 64;
 
     if (o.context > prompt.max_tokens) return error.ContextOverWindow;
     if (o.segments != 1) return error.UnsupportedOption;
@@ -48,7 +48,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     const driver: *cuda.Driver = @constCast(ctx.d);
     const own = try gpa.create(Cuda);
     errdefer gpa.destroy(own);
-    own.* = .{ .gpa = gpa, .context = o.context, .engine = undefined, .glue = undefined, .stream = undefined, .logits = undefined, .device = ctx.device, .io = io };
+    own.* = .{ .gpa = gpa, .context = o.context, .engine = undefined, .glue = undefined, .stream = undefined, .logits = undefined, .device = ctx.device, .io = io, .one_stream = o.one_stream };
     // fixed-size lane buffers reused across streams (cuda_lane_parts.zig; TF_FLASHNEXT_LANE_PARTS=0: allocate each)
     own.parts.on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PARTS", true);
     own.stream = try cuda.Stream.init(driver, true);
@@ -137,14 +137,15 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, io: std.Io, ctx: *const cu
     const nv4 = own.engine.kv_nvfp4;
     const own_seq_bytes = try sizes.seqBytesPagedMode(window, try @import("cuda_pages.zig").pageTest(), own.engine.heads, nv4);
     var stream_bytes = own_seq_bytes;
+    const draft_rows = mtp.bufferRows();
     if (own.head) |h| {
-        stream_bytes += mtp.Draft.bytesMode(window, h.ids.len, own.engine.chunk, own.engine.heads, nv4);
-    } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytesMode(window, 1, own.engine.chunk, own.engine.heads, nv4);
+        stream_bytes += mtp.Draft.bytesMode(window, h.ids.len, draft_rows, own.engine.heads, nv4);
+    } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytesMode(window, 1, draft_rows, own.engine.heads, nv4);
     if (o.vision) |v| stream_bytes += @as(usize, v.image_tokens) * @import("cuda_prompt_wt.zig").dims * 2 + 16 * o.context;
     if (page_tokens > 0) {
-        // the lane's head runs at the engine's chunk: its cache on the stream's pages, its buffers in the run
-        own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = own.engine.chunk } else null;
-        const head_bytes = if (own.head) |h| mtp.Draft.bytesMode(window, h.ids.len, own.engine.chunk, own.engine.heads, nv4) else 0;
+        // per-stream draft streams hold verify rows; prompt chunks share Head.prefill_streams
+        own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = draft_rows } else null;
+        const head_bytes = if (own.head) |h| mtp.Draft.bytesMode(window, h.ids.len, draft_rows, own.engine.heads, nv4) else 0;
         own.kv.layout = @import("cuda_kv_lanes.zig").layoutMode(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes, nv4);
     }
     if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();

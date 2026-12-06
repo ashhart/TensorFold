@@ -13,7 +13,7 @@ pub fn spends(native: bool, sk: usize, m: usize, n: usize, cap: usize) bool {
 /// Whether an RHT-NVFP4 out projection writes unclustered split-K FP32 slices directly into s.part (no reduce_kernel).
 pub fn usesRht4Slices(native: ?cuda.qmmf.Weight, m: usize, cap: usize) bool {
     const w = native orelse return false;
-    if (w.mode != .rht4 or m == 0 or m > 127) return false;
+    if (w.mode != .rht4 or m == 0 or m > 512) return false;
     const sk = cuda.qmmf_rht4.slices(w);
     return sk > 1 and sk * m <= @import("cuda_scratch_sizes.zig").partRows(cap);
 }

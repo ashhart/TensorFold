@@ -59,7 +59,7 @@ pub const Rule = struct {
     prior: []const f64,
     most_drafts: u32,
     shared_cap: u32 = 0, // Model.shared_mtp_cap: most a shared round chains a stream; a lone one chains most_drafts (0: off)
-    shared_depth_ladder: [4]u32 = .{ 0, 0, 0, 0 }, // Model.shared_depth_ladder: [C1-2, C3-4, C5-8, C9+] caps (0: off)
+    shared_depth_ladder: [6]u32 = .{ 0, 0, 0, 0, 0, 0 }, // Model.shared_depth_ladder: [C1-2, C3-4, C5-8, C9-16, C17-32, C33+] caps (0: off)
     family_costs: *const Table,
     shared_costs: *const Table,
     mtp_step_ms: f64,

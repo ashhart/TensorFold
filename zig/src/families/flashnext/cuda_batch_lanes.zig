@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const state = @import("cuda_batch_state.zig");
 const glue = @import("cuda_glue.zig");
 const wt = @import("cuda_prompt_wt.zig");
+const thor_attn64 = @import("cuda_thor_attn_lanes.zig");
 
 const Keep = state.Keep;
 const HcKeep = state.HcKeep;
@@ -64,8 +65,9 @@ pub fn putLane(tab: []u8, i: usize, row0: usize, pos: usize, rows: usize) void {
     for (0..rows) |r| ints[4 * lanes_n + row0 + r] = @intCast(i);
 }
 
-/// Whether a round's `n` rows take attn: 2 to 32 lanes of decode rows, text on contiguous whole-head caches, our glue.
+/// Whether a round's `n` rows take attn: Thor 64-lane NVFP4 (mixed paged/contiguous) or legacy 32-lane contiguous.
 pub fn useAttn(pass: anytype, n: usize) bool {
+    if (thor_attn64.useAttn64(pass, n)) return true;
     if (comptime !@hasDecl(@TypeOf(pass.tri), "lanesGlue")) return false;
     if (!attnLanesOn() or pass.lanes.len < 2 or pass.lanes.len > lanes_n or n > att_rows) return false;
     if (wt.index_heads != 4 or pass.tri.lanesGlue() == null) return false;
@@ -80,6 +82,9 @@ pub fn useAttn(pass: anytype, n: usize) bool {
 
 /// Uploads the lane table attn reads: each attention layer's caches a lane, the lanes' positions and rows.
 pub fn stageAttn(pass: anytype) !void {
+    var total: usize = 0;
+    for (pass.lanes) |l| total += l.rows;
+    if (thor_attn64.useAttn64(pass, total)) return thor_attn64.stageAttn64(pass);
     const tab = pass.s.hostLanes();
     @memset(tab, 0);
     var row0: usize = 0;
@@ -93,6 +98,7 @@ pub fn stageAttn(pass: anytype) !void {
 
 /// The round's attention in one launch a kernel, the per-lane passes' programs over the round's rows.
 pub fn attn(pass: anytype, lw: anytype, ai: usize, pa: u64) !void {
+    if (thor_attn64.useAttn64(pass, pass.rows)) return thor_attn64.attn64(pass, lw, ai, pa);
     if (comptime !@hasDecl(@TypeOf(pass.tri), "lanesGlue")) return error.NativeGlueRequired;
     const s = pass.s;
     const g = pass.tri.lanesGlue() orelse return error.NativeGlueRequired;

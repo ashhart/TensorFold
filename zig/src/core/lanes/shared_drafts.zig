@@ -232,7 +232,7 @@ test "shared draft prices: batch-scaled depth ladder caps C1-2->7, C3-4->3, C5-8
     var cfg = try Cfg.Config.init(a, .{
         .exact_width = 8,
         .drafts = 7,
-        .shared_depth_ladder = .{ 7, 3, 2, 1 },
+        .shared_depth_ladder = .{ 7, 3, 2, 1, 3, 3 },
         .batch_rows = 64,
     }, 8, 7);
     defer cfg.deinit(a);
@@ -244,6 +244,8 @@ test "shared draft prices: batch-scaled depth ladder caps C1-2->7, C3-4->3, C5-8
     try std.testing.expectEqual(@as(u32, 2), cfg.sharedCapFor(8));
     try std.testing.expectEqual(@as(u32, 1), cfg.sharedCapFor(9));
     try std.testing.expectEqual(@as(u32, 1), cfg.sharedCapFor(16));
+    try std.testing.expectEqual(@as(u32, 3), cfg.sharedCapFor(32));
+    try std.testing.expectEqual(@as(u32, 3), cfg.sharedCapFor(64));
     var fake: @import("fake.zig").Fake = .{ .gpa = a };
     defer fake.deinit();
     var clock: @import("fake.zig").FixedClock = .{};

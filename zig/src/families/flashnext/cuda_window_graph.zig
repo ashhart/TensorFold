@@ -145,6 +145,7 @@ pub const Key = struct {
             h.values(&tv);
         }
         h.fixed(hooks.head_k);
+        h.fixed(@intFromBool(s.part_zero));
         return .{ .rows = @intCast(rows), .shape = h.shape.final(), .moving = h.moving.final() };
     }
 };
@@ -159,6 +160,7 @@ pub const HeadKey = struct {
 
     pub fn init(d: anytype, rows: usize, last: bool, scores: bool, input: u64, s: *const parts.Scratch, score_rows: u64) HeadKey {
         var h: Hash = .{};
+        h.fixed(@intFromBool(s.part_zero));
         h.geometry(.at(d.len + rows, d.cap));
         h.values(&[_]u64{ d.gen, d.cap, d.kc.ptr, input, d.out.ptr, d.dlogits.ptr, s.h, s.cap, score_rows });
         return .{ .rows = @intCast(rows), .last = last, .scores = scores, .shape = h.shape.final(), .moving = h.moving.final() };
@@ -177,6 +179,7 @@ pub const SharedKey = struct {
     pub fn init(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, head_k: u8) SharedKey {
         var h: Hash = .{};
         h.fixed(head_k);
+        h.fixed(@intFromBool(s.part_zero));
         var rows: usize = 0;
         for (lanes) |l| {
             h.fixed(l.rows);
@@ -200,6 +203,7 @@ pub const HeadManyKey = struct {
 
     pub fn init(ds: anytype, nexts: anytype, inputs: []const u64, total: usize, scores: bool, s: *const parts.Scratch, score_rows: u64) HeadManyKey {
         var h: Hash = .{};
+        h.fixed(@intFromBool(s.part_zero));
         for (ds, nexts, inputs) |d, nx, input| {
             h.fixed(nx.len);
             h.geometry(.at(d.len + nx.len, d.cap));

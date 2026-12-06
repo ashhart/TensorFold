@@ -104,7 +104,7 @@ const Held = struct {
     host: *Host,
     draft: *Draft,
     shared_cap: u32 = 0,
-    shared_depth_ladder: [4]u32 = .{ 0, 0, 0, 0 },
+    shared_depth_ladder: [6]u32 = .{ 0, 0, 0, 0, 0, 0 },
     stats: Stats = .{},
     table: lanes.drafter.Drafter.VTable = undefined,
     inner: lanes.drafter.Drafter = undefined,
@@ -226,7 +226,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
     drafter.chains = true; // the target's verify takes a chain's rows alone
     drafter.target_taps = ring_rows * drafter.c.n_taps * wt.dims * 2;
     var shared_cap: u32 = 0;
-    var shared_depth_ladder: [4]u32 = .{ 0, 0, 0, 0 };
+    var shared_depth_ladder: [6]u32 = .{ 0, 0, 0, 0, 0, 0 };
     if (thor and drafter.c.kind == .dflash2) {
         const env = @import("sys").environment;
         if (env.rawText("TF_DFLASH_GRAPH") == null) drafter.graphs.on = true;
@@ -273,7 +273,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, engine: *prompt.Engine, stream: 
             shared_cap = default_cap;
         }
         const gsel_on = if (host.head2bit) |h2b| h2b.gpu_select else false;
-        std.log.info("flashnext(thor): DFlash2 head2bit={}, gpu_select={}, shortlist={d} (rate={}), causal_trim={}, ladder={d}/{d}/{d}/{d}, shared_cap={d}, wide_verify={}, graphs={}, absorb_batch={}", .{ host.head2bit != null, gsel_on, drafter.shortlist_n, drafter.shortlist_rate, drafter.causal_trim, shared_depth_ladder[0], shared_depth_ladder[1], shared_depth_ladder[2], shared_depth_ladder[3], shared_cap, host.affine.wide_verify, drafter.graphs.on, drafter.absorb_batch });
+        std.log.info("flashnext(thor): DFlash2 head2bit={}, gpu_select={}, shortlist={d} (rate={}), causal_trim={}, ladder={d}/{d}/{d}/{d}/{d}/{d}, shared_cap={d}, wide_verify={}, graphs={}, absorb_batch={}", .{ host.head2bit != null, gsel_on, drafter.shortlist_n, drafter.shortlist_rate, drafter.causal_trim, shared_depth_ladder[0], shared_depth_ladder[1], shared_depth_ladder[2], shared_depth_ladder[3], shared_depth_ladder[4], shared_depth_ladder[5], shared_cap, host.affine.wide_verify, drafter.graphs.on, drafter.absorb_batch });
     }
     const held = try gpa.create(Held);
     held.* = .{ .gpa = gpa, .host = host, .draft = drafter, .shared_cap = shared_cap, .shared_depth_ladder = shared_depth_ladder };
@@ -292,14 +292,15 @@ pub fn setCosts(p: *anyopaque, one: f64, row: f64) void {
     std.log.info("flashnext: a window of one row takes {d:.1} ms, {d:.2} ms a row more", .{ one, row });
 }
 
-/// Piecewise-linear window ms across 1..max_width from measured anchor points (must be sorted by width, starting at 1).
+/// Piecewise-linear window ms across 1..16 (dense for solo family_costs) + sparse anchors > 16 up to 256 (for extendCosts).
 pub fn setCostsTable(p: *anyopaque, points: []const CostPoint) void {
     const h: *Held = @ptrCast(@alignCast(p));
     if (points.len == 0) return;
     const max_w = points[points.len - 1].width;
+    const dense_end = @min(max_w, @as(u32, 16));
     var seg: usize = 0;
     var w: u32 = 1;
-    while (w <= max_w) : (w += 1) {
+    while (w <= dense_end) : (w += 1) {
         while (seg + 1 < points.len and points[seg + 1].width < w) seg += 1;
         const ms = if (w <= points[0].width)
             points[0].ms
@@ -313,8 +314,11 @@ pub fn setCostsTable(p: *anyopaque, points: []const CostPoint) void {
         };
         h.draft.setCost(w, ms);
     }
-    std.log.info("flashnext(thor): Head2+graph window costs calibrated: 1:{d:.2}ms 4:{d:.2}ms 8:{d:.2}ms 16:{d:.2}ms {d}:{d:.2}ms", .{
-        costAt(points, 1), costAt(points, 4), costAt(points, 8), costAt(points, 16), max_w, points[points.len - 1].ms,
+    for (points) |pt| {
+        if (pt.width > dense_end) h.draft.setCost(pt.width, pt.ms);
+    }
+    std.log.info("flashnext(thor): Head2+graph window costs calibrated: 1:{d:.2}ms 8:{d:.2}ms 16:{d:.2}ms 32:{d:.2}ms 64:{d:.2}ms 128:{d:.2}ms {d}:{d:.2}ms", .{
+        costAt(points, 1), costAt(points, 8), costAt(points, 16), costAt(points, 32), costAt(points, 64), costAt(points, 128), max_w, points[points.len - 1].ms,
     });
 }
 
@@ -323,21 +327,26 @@ fn costAt(points: []const CostPoint, w: u32) f64 {
     return points[points.len - 1].ms;
 }
 
-/// Default batch-scaled DFlash2 depth ladder [C1-2, C3-4, C5-8, C9+], overridable via TF_THOR_DFLASH_DEPTH_LADDER=a,b,c,d.
-pub fn parseLadder(raw: ?[]const u8) [4]u32 {
-    const default: [4]u32 = .{ 7, 3, 3, 1 };
+/// Default batch-scaled DFlash2 depth ladder [C1-2, C3-4, C5-8, C9-16, C17-32, C33+]; accepts 4- or 6-value TF_THOR_DFLASH_DEPTH_LADDER.
+pub fn parseLadder(raw: ?[]const u8) [6]u32 {
+    const default: [6]u32 = .{ 7, 3, 3, 2, 3, 3 };
     const s = raw orelse return default;
     if (std.mem.eql(u8, s, "1") or std.mem.eql(u8, s, "true")) return default;
     var out = default;
     var it = std.mem.splitScalar(u8, s, ',');
     var i: usize = 0;
     while (it.next()) |tok| : (i += 1) {
-        if (i >= 4) return default;
+        if (i >= 6) return default;
         const v = std.fmt.parseInt(u32, std.mem.trim(u8, tok, " \t"), 10) catch return default;
         if (v == 0 or v > 7) return default;
         out[i] = v;
     }
-    return if (i == 4) out else default;
+    if (i == 4) {
+        out[4] = out[3];
+        out[5] = out[3];
+        return out;
+    }
+    return if (i == 6) out else default;
 }
 
 fn reserve(p: *anyopaque, streams: u32) anyerror!void {

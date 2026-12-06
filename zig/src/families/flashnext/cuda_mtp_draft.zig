@@ -60,6 +60,7 @@ pub const Draft = struct {
     pooled_lane: bool = false,
     /// The next verify's head: widest top_k (1: greedy) on two-stage head (cuda_head2.zig); 0: full head.
     head_k: u8 = 0,
+    skip_logits: bool = false,
     stream: ?cuda.Stream = null,
     media: ?@import("cuda_media.zig").View = null,
     gpa: std.mem.Allocator,

@@ -223,6 +223,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const quoted = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"quoted markers:"} }));
     quoted.has_side_effects = true; // reads TF_TOKENIZER_DIRS on every run
     b.step("test-quoted-markers-host", "Quoted added-token spellings through the chat route with TF_TOKENIZER_DIRS' tokenizers").dependOn(&quoted.step);
+    const ssd_spill = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "SSD spill", "--spill-gib" } }));
+    ssd_spill.has_side_effects = true;
+    b.step("test-prompt-cache-ssd-host", "NVMe SSD prefix-cache spill tier CLI, env, reload, corruption rejection and LRU cap").dependOn(&ssd_spill.step);
 }
 
 /// The server tree's module rooted at `root` over no native engines: the fake server's, or a test among its sources.
