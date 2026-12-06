@@ -101,6 +101,7 @@ pub const Entry = struct {
     branched: bool = false, // resumed again after a later prompt kept a longer state extending it: never superseded
     intermediate: bool = false, // any kept state at a ladder position: once superseded, goes after other copies but before any newest state
     expired: bool = false, // hidden from lookups immediately, reclaimed only at safe host boundaries
+    deadline_ms: i64 = 0, // confidential keep: the wall-ms it expires at, wiped on collection (0: no deadline)
     removed_as: @import("prompt_cache_miss.zig").Reason = .evicted, // what the removal ring records when this entry goes
     gone: why.Reason = .evicted, // what its removal tells a later miss: set where `expired` is
     borrowers: u32 = 0, // outstanding lookups: released by resumed or release, never evicted while borrowed
@@ -129,6 +130,7 @@ pub const Store = struct {
     rules: Rules,
     budget: u64,
     most: usize = std.math.maxInt(usize), // states kept at most: a family's snapshot slots, one a state
+    confidential_keep: bool = false, // --confidential-keep-seconds: only a request's own keep_seconds keeps or resumes
     held: u64 = 0,
     clock: u64 = 0,
     serials: u64 = 0, // entries kept so far: the next one's serial
@@ -445,6 +447,9 @@ pub const Store = struct {
         s.recent_rewinds = @splat(0);
         s.resume_carry = .{};
     }
+
+    /// Deadline-stamp the entries a `keep_seconds` request just kept under the salt: serials past `since`.
+    pub const confine = @import("prompt_cache_lifetime.zig").confine;
 
     /// Forget a failed peer state matching the token prefix and canonical spans through at.
     pub fn forget(s: *Store, prompt: []const u32, at: u32, spans: []const modes.Span) void {

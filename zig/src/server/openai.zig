@@ -170,6 +170,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
         return cx.refuse("return_progress cannot be served with n above 1 or a list of prompts");
     input.logprobs = logprobs;
     input.cache_salt = try @import("cache_salt.zig").field(&srv.tool_ids, cx, body);
+    input.keep_seconds = try @import("keep_seconds.zig").field(srv.config.confidential_keep_seconds, cx, body);
     input.kept_probs = try @import("kept_probs.zig").asked(cx, body, logprobs);
     try @import("completion_echo.zig").plan(srv, cx, body, &input, !is_chat, streamed);
     var policy: tool_stream.Policy = .{};
@@ -226,7 +227,10 @@ pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool,
     cancel_ids.registry.add(srv.io, &names, &asked);
     defer cancel_ids.registry.remove(srv.io, &names, &asked);
     p.input.cancel = &asked.asked;
-    p.input.cache_salt = @import("cache_salt.zig").ofRequest(srv, p.input.cache_salt, gone.conn.key_digest);
+    p.input.cache_salt = if (p.input.keep_seconds > 0)
+        @import("keep_seconds.zig").keepSalt(&srv.tool_ids, p.input.cache_salt, gone.conn.key_digest)
+    else
+        @import("cache_salt.zig").ofRequest(srv, p.input.cache_salt, gone.conn.key_digest);
     if (p.prompts.len > 0) return prompt_list.run(srv, a, observed, gone, p, p.prompts, raw);
     if (p.choices > 1) return @import("choices.zig").run(srv, a, observed, gone, is_chat, p, raw);
     if (srv.config.journal != null or srv.config.request_log_replies) p.input.trace = &trace;

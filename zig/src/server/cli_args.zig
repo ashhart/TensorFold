@@ -110,6 +110,7 @@ pub const Args = struct {
     policy: []const u8 = "", // every --policy joined by commas
     execution_witness: bool = false, // a read-scoped snapshot of the engine, binary, text and settings that serve
     confidential: bool = false, // refuse every setting that keeps or exposes request content (confidential.zig)
+    confidential_keep_seconds: i64 = 0, // with --confidential: the most a request's keep_seconds may ask
     // Cortheon's program, pre-build research, and server-run cortheon_search/cortheon_fetch.
     cortheon: bool = false,
     vision: bool = false, // image input (GLM-5.3-Flash): data-URL image_url parts in user messages

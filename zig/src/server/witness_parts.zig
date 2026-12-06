@@ -135,7 +135,10 @@ pub fn preparation(a: Allocator, config: Config, text: model_text.Text) ![32]u8 
         field(&h, if (v) |x| try json.stringify(a, x, .{}) else "none");
     field(&h, text.templateSource());
     field(&h, std.mem.sliceAsBytes(text.eosIds()));
-    if (config.confidential) field(&h, "confidential"); // only when on, so every digest without it stays the same
+    if (config.confidential) { // only when on, so every digest without it stays the same
+        field(&h, "confidential");
+        field(&h, try std.fmt.bufPrint(&buf, "{d}", .{config.confidential_keep_seconds})); // #6460: the keep bound binds too
+    }
     return h.finalResult();
 }
 

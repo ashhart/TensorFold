@@ -1680,6 +1680,13 @@ host keeps states by tokens alone, a family's own paged cache under `TF_KV_SHARE
 for a salted request, naming its backend, rather than accept a salt it cannot keep apart, and does not start with
 `--cache-salt-per-key`. `TENSORFOLD_SEED_SALT` is unrelated: it only seeds sampling.
 
+Under `serve --confidential --confidential-keep-seconds N` the prompt cache runs memory-only, and a request opts in
+with `keep_seconds` (a whole number of seconds, at most `N`, on the same endpoints as `cache_salt`): its kept states
+live only in RAM, are salted per API key (a request's own `cache_salt` still counts within its key, and a salt-free
+keep is keyed to its tenant all the same), are stamped a deadline when kept, and are dropped — wiped — before any
+later lookup, release or clear can serve them. An ask past the bound, or `keep_seconds` when the bound is 0, is
+refused with HTTP 400. Every other request keeps and resumes nothing, exactly as `--confidential` alone.
+
 ## Conversations on disk
 
 Use `--prompt-cache-disk DIR` to keep conversation prompt states on disk:
@@ -1891,9 +1898,10 @@ A known snapshot is `{"schema": 1, "state": "known", "witness", "content", "inst
 | `components.preparation` | The serve defaults a request starts from: sampling, `--instruct-sampling`, max tokens, thinking, loop guard, seed salt, drafts, and the loaded template and EOS ids |
 | `components.environment` | Every `TF_*` and `TENSORFOLD_*` variable the process started with, except names ending in `_API_KEY`, `_SECRET`, `_PASSWORD`, `_TOKEN`, `_SIGNING_KEY`, `_SECRET_FILE` or `_KEY_FILE` (such as `TENSORFOLD_API_KEY`, `TENSORFOLD_TOOL_ID_KEY_FILE`, `TF_RUNTIME_SIGNING_KEY` and `TF_STAGE_SECRET_FILE`); other names, such as `TF_SLIDE_POCKET_KEY`, are hashed |
 
-Under `serve --confidential` a known or unknown snapshot, and each reply's binding, also carries `"confidential": true`,
-and `components.preparation` binds it, so `content` and `witness` differ from the same server without the flag; without
-it the field is absent and every digest is as before.
+Under `serve --confidential` a known or unknown snapshot, and each reply's binding, also carries
+`"confidential": {"keep_seconds": N}` with the `--confidential-keep-seconds` bound (0 when unset), and
+`components.preparation` binds both, so `content` and `witness` differ from the same server without the flag;
+without it the field is absent and every digest is as before.
 A reply's binding under the flag leaves out `request`, so no stop string, tool text or other resolved value of the
 caller's is shown; `request_sha256` still binds it, for a caller that holds the request to recompute.
 
