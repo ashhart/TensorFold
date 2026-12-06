@@ -36,6 +36,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = why;
         return null;
     }
+    if (o.loops != null) {
+        problem.* = "--loops: Hy4-flash has no recurrent loop; serve without --loops";
+        return null;
+    }
     if (o.vision != null) {
         problem.* = "--vision: the native Hy4-flash engine reads text only; serve without --vision";
         return null;
