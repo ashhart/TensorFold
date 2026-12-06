@@ -3,6 +3,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
         //! Flash Next TFQ3 (3/4/5-bit 2D-FWHT) CUDA loader: layer_00..47.tffpw + mtp_00.tffpw + MLX 8b/32 & 3b/32 PLE.
+        const Self = @This();
         const std = @import("std");
         const cuda = @import("cuda");
         const core = @import("core");
@@ -235,7 +236,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         };
 
         /// The shared gate tensor's rows select the supported geometry independently of the routed width.
-        pub fn sharedGeometry(gate_rows: usize) !SharedGeometry {
+        pub fn sharedGeometry(gate_rows: usize) !Self.SharedGeometry {
             if (!@import("cuda_widths.zig").NS(S).sharedSupported(gate_rows)) return error.UnexpectedTensor;
             return .{
                 .width = gate_rows,
@@ -295,7 +296,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             errdefer for (&shared) |*p| p.free();
             var buf: [256]u8 = undefined;
             const gate_key = try std.fmt.bufPrint(&buf, "{s}.shared_expert.gate_proj.weight", .{mlp_root});
-            const geometry = try sharedGeometry((try store.tensor(gate_key)).dim(0));
+            const geometry = try Self.sharedGeometry((try store.tensor(gate_key)).dim(0));
             if (rank == 0 or split_shared) {
                 for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, geometry.projections, 0..) |name, shape, i| {
                     const key = try std.fmt.bufPrint(&buf, "{s}.shared_expert.{s}", .{ mlp_root, name });
@@ -441,3 +442,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
     };
 }
+
+pub const SharedGeometry = NS(flashnext_geom.flashnext).SharedGeometry;
+pub const sharedGeometry = NS(flashnext_geom.flashnext).sharedGeometry;
