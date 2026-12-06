@@ -39,6 +39,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .{ "flashnext_dflash2", "zig/kernels/xpu/flashnext/fn_dflash2.cl", " -cl-mad-enable" },
         .{ "flashnext_ctrlfast", "zig/kernels/xpu/flashnext/fn_ctrl_fast.cl", "" },
         .{ "flashnext35_ctrlfast", "zig/kernels/xpu/flashnext/fn_ctrl_fast.cl", " -DFN_SHAPE_35" },
+        .{ "flashnext_graphkv", "zig/kernels/xpu/flashnext/fn_graph_kv.cl", "" },
+        .{ "flashnext_graphctrl", "zig/kernels/xpu/flashnext/fn_graph_ctrl.cl", "" },
         .{ "flashnext_q4fast", "zig/kernels/xpu/flashnext/fn_q4_fast.cl", "" },
         .{ "flashnext35_q4fast", "zig/kernels/xpu/flashnext/fn_q4_fast.cl", " -DFN_SHAPE_35" },
         .{ "flashnext_fusefast", "zig/kernels/xpu/flashnext/fn_fuse_fast.cl", "" },
@@ -141,6 +143,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         \\pub const flashnext_dflash2 align(8) = @embedFile("flashnext_dflash2.bin").*;
         \\pub const flashnext_ctrlfast align(8) = @embedFile("flashnext_ctrlfast.bin").*;
         \\pub const flashnext35_ctrlfast align(8) = @embedFile("flashnext35_ctrlfast.bin").*;
+        \\pub const flashnext_graphkv align(8) = @embedFile("flashnext_graphkv.bin").*;
+        \\pub const flashnext_graphctrl align(8) = @embedFile("flashnext_graphctrl.bin").*;
         \\pub const flashnext_q4fast align(8) = @embedFile("flashnext_q4fast.bin").*;
         \\pub const flashnext35_q4fast align(8) = @embedFile("flashnext35_q4fast.bin").*;
         \\pub const flashnext_fusefast align(8) = @embedFile("flashnext_fusefast.bin").*;

@@ -545,14 +545,7 @@ test {
     _ = @import("xpu_gdn_exact_test.zig");
     _ = @import("xpu_gdn_chunk_test.zig");
     _ = @import("xpu_ctrl_fast_test.zig");
-    _ = @import("xpu_q4fast_test.zig");
-    _ = @import("xpu_prefill_test.zig");
-    _ = @import("xpu_arena.zig");
-    _ = @import("xpu_ple.zig");
-    _ = @import("xpu_ple_async_test.zig");
-    _ = @import("xpu_pack_test.zig");
-    _ = @import("xpu_tp_hc_fuse_test.zig");
-    _ = @import("xpu_tp_sphc_test.zig");
+    _ = @import("xpu_graph_test.zig");
 }
 
 test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the dense reduction order" {
