@@ -282,7 +282,7 @@ extern "C" __global__ void __launch_bounds__(256)
     ink2l::gate(h, m, down, forget, gain, out, c, eps);
 }
 
-// Gate down: grid (rows, 32 rank pairs), prompt (rows / 4, 1). Gate up: (rows / 8, c / 64), may write out over h.
+// Gate down: (rows, 32 rank pairs), prompt (rows / 4, 1). Gate up: (rows or, past 128, rows / 8; c / 64), out may be h.
 extern "C" __global__ void __launch_bounds__(256)
     tf_ink2_loop_gate_down(const float* __restrict__ h, const float* __restrict__ m, const uint16_t* __restrict__ down,
                            uint16_t* __restrict__ zeta, int c, float eps) {
