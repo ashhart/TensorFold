@@ -290,3 +290,35 @@ test "Qwen4 native host: --drafter is bound at startup and refused by name, not 
     try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
     try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json ("));
 }
+
+test "Qwen4 native host: --no-drafts never binds or refuses --drafter, missing or incompatible, nor its option conflict" {
+    const H = @import("native_host.zig").Host(P, Api, L);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = try @import("mtp_fixture.zig").native(arena.allocator(), "\"mtp_num_hidden_layers\": 1");
+    var p: @import("config.zig").Problem = .{};
+    var c = try @import("config.zig").parse(a, text, &p);
+    defer c.deinit();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    try @import("reader_fixture.zig").writeRouted(tmp.dir, t.io, arena.allocator(), &c, true);
+    try tmp.dir.createDirPath(t.io, "draft");
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const draft = try std.fmt.allocPrint(arena.allocator(), "{s}/draft", .{path});
+    var o: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .drafter = draft, .drafts = false };
+    // the draft folder without its config, then with another model's: the target serves as with --no-drafts alone
+    for ([_]?[]const u8{ null, "{\"model_type\":\"qwen3\"}" }) |config| {
+        if (config) |data| try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = data });
+        const opened = try H.open(a, t.io, o, &p);
+        defer opened.close(opened.ctx);
+        const info = opened.engine.info();
+        try t.expect(info.draft_sources.drafter == null and !info.draft_sources.mtp);
+    }
+    o.mtp_drafts = 2;
+    try t.expect(@import("native_host.zig").refusal(o) == null); // nothing chooses a drafter when drafts are off
+    o.mtp_drafts = null;
+    o.drafts = true; // drafting on: the malformed drafter is still refused by name
+    try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
+    try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json ("));
+}

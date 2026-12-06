@@ -8,7 +8,7 @@ pub fn refusal(o: anytype) ?[]const u8 {
     if (o.kv8) return "Qwen4: --kv-cache fp8 is unsupported; the exact cache stores bf16";
     if (o.prompt_int8) return "Qwen4: --prompt-precision int8 is unsupported; activations stay bf16";
     if (o.precision) |p| if (p != .full) return "Qwen4: --precision checkpoint is unsupported; use full for bf16 activations";
-    if (o.drafter != null and o.mtp_drafts != null) return "Qwen4: --drafter and --mtp-drafts each choose the drafter; give one";
+    if (o.drafts and o.drafter != null and o.mtp_drafts != null) return "Qwen4: --drafter and --mtp-drafts each choose the drafter; give one";
     if (o.mtp_confidence != null) return "Qwen4: --mtp-confidence is unsupported; the MTP head drafts at a fixed depth";
     if (o.mtp_drafts) |n| if (n > 15) return "Qwen4: --mtp-drafts must be 0 (off) through 15";
     if (o.slide) return "Qwen4: --slide is unsupported";
@@ -106,11 +106,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const mode: @import("input_embedding.zig").Residency = if (o.embedding_residency) |v| std.meta.stringToEnum(@import("input_embedding.zig").Residency, @tagName(v)).? else .auto;
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
-            if (o.drafter) |dir| {
+            // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
+            if (o.drafts) if (o.drafter) |dir| {
                 // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
                 const tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
                 h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (tfp6) .tfp6 else .safetensors, has_draft, p);
-            }
+            };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
             const room = try platform.room(a, io);
