@@ -1284,6 +1284,13 @@ only near-ties swapped and exact ties to the lower id, and the weights must be w
 a decode row, a verify window and a prompt chunk (`ernie5_5-moe`; two controls: one sigmoid of the two logits
 summed, and weights from score + bias).
 
+CUDA also checks ERNIE 5.5's range slots (`ernie5_5/moe.cu`, `tf_ernie55_moe_own`): each pick's expert in a range of
+the 512 (a rank's half at two ranks, or each owner's half for the unsplit run's two partials) as its id from the range's
+first (else -1), and its weight's bits (else 0). The ids and weights must be the host's to the byte, the range's edges
+(first - 1, first, its last, first + count) and a negative id planted and NaN and both infinities among the weights,
+at a window's and a prompt chunk's picks for both halves (`ernie5_5-moe-own`; two controls: the range's end taken in,
+and the ids not moved to the range's start). It has no sums, so gate 4 has nothing to replay.
+
 CPU: Qwen3.5-2B's affine projection (4 bits, groups of 64, `cpu_kernels.zig`) at the widths the 2B calls it, one row
 to a 128-row prompt chunk, registered once for each chain count of its projection classes (16; 32 for the delta rule's
 a and b; 8 for the head), and its RMS norm over 2048-wide rows; each registration's runs take 1 to 8 threads in turn,

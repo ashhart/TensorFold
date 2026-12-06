@@ -82,7 +82,7 @@ const Fam = struct { k: fam.forward.Kernels, x: fam.forward.MoeKernels, c: *cons
 
 /// A run's rows as the family's MoE buffers; the ranks share the halves, the weights' masks and the host rows.
 fn moeBufs(o: anytype, dd: anytype, halves: u64, shalves: u64) fam.forward.MoeBufs {
-    return .{ .logits = o.logits, .ids = o.ids, .wts = o.wts, .own = o.own, .wm = dd.wm, .lat = o.lat, .up = o.up, .y = o.y, .halves = halves, .rsum = o.rsum, .ln = o.ln, .pair = o.pair, .sg = o.sg, .su = o.su, .sa = o.sa, .shalves = shalves, .ones = dd.ones, .plan = o.plan, .ids_host = dd.ids_host, .wts_host = dd.wts_host, .wm_host = dd.wm_host };
+    return .{ .logits = o.logits, .ids = o.ids, .wts = o.wts, .own = o.own, .wm = dd.wm, .lat = o.lat, .up = o.up, .y = o.y, .halves = halves, .rsum = o.rsum, .ln = o.ln, .pair = o.pair, .sg = o.sg, .su = o.su, .sa = o.sa, .shalves = shalves, .ones = dd.ones, .plan = o.plan };
 }
 
 /// mHC post on o's feed-forward out.
@@ -274,9 +274,6 @@ pub fn run(gpu: check.Gpu) !void {
         .up = try rig.output(pairs * inter * 2),
         .y = try rig.output(pairs * latent * 4),
         .wm = try rig.scratch(2 * pairs * 4),
-        .ids_host = try a.alloc(i32, pairs),
-        .wts_host = try a.alloc(f32, pairs),
-        .wm_host = try a.alloc(f32, 2 * pairs),
         .halves = try rig.output(2 * T * latent * 4),
         .rsum = try rig.output(T * latent * 2),
         .ln = try rig.output(T * latent * 2),

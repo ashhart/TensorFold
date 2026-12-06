@@ -460,9 +460,6 @@ pub const MoeBufs = struct {
     shalves: u64, // fp32 [2][n][hidden]
     ones: u64, // fp32 {1, 1}
     plan: cuda.grouped.Plan,
-    ids_host: []i32,
-    wts_host: []f32,
-    wm_host: []f32,
 };
 
 /// The MoE head every rank runs alike: the routers' fp32 logits, the picks with their weights, fc1.
@@ -501,15 +498,8 @@ pub fn moeFfn(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *c
     const own = m.experts / 2;
     try moeShared(k, x, s, c, w, b, h, n);
     try routed(x, s, c, w, 0, m.experts, b.ids, b, n);
-    // cc-defer: the owners' weights masked on the host from the picks read back; a device mask before serving
-    try s.synchronize();
-    try borrowed(k, b.ids, pairs * 4).download(0, std.mem.sliceAsBytes(b.ids_host[0..pairs]));
-    try borrowed(k, b.wts, pairs * 4).download(0, std.mem.sliceAsBytes(b.wts_host[0..pairs]));
-    for (b.ids_host[0..pairs], b.wts_host[0..pairs], 0..) |e, v, p| {
-        b.wm_host[p] = if (e < own) v else 0;
-        b.wm_host[pairs + p] = if (e < own) 0 else v;
-    }
-    try borrowed(k, b.wm, 2 * pairs * 4).upload(0, std.mem.sliceAsBytes(b.wm_host[0 .. 2 * pairs]));
+    // each owner's weights, the other's slots 0, so the two partials sum as the split's do
+    for (0..2) |i| try x.moe.own(s, .{ .ids = b.ids, .wts = b.wts, .wts_out = b.wm + i * pairs * 4, .pairs = pairs, .first = i * own, .count = own });
     for (0..2) |i| try x.glue.combine(s, b.y, .f32, b.wm + i * pairs * 4, b.halves + i * n * m.latent * 4, .f32, n, m.topk, m.latent);
     try moeBack(k, s, c, w, b, n);
     const act = k.act orelse return error.NoSitu;
@@ -526,13 +516,8 @@ pub fn moeFfn(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *c
 pub fn moeRank(k: Kernels, x: MoeKernels, s: cuda.Stream, c: *const Config, w: *const weights.Moe, b: MoeBufs, i: usize, n: usize) !void {
     const m = c.moe;
     const pairs = n * m.topk;
-    const own: i32 = @intCast(m.experts / 2);
-    const first: i32 = @as(i32, @intCast(i)) * own;
-    // cc-defer: a rank's picks remapped on the host from the picks read back; on the device before serving
-    try s.synchronize();
-    try borrowed(k, b.ids, pairs * 4).download(0, std.mem.sliceAsBytes(b.ids_host[0..pairs]));
-    for (b.ids_host[0..pairs]) |*e| e.* = if (e.* >= first and e.* < first + own) e.* - first else -1;
-    try borrowed(k, b.own, pairs * 4).upload(0, std.mem.sliceAsBytes(b.ids_host[0..pairs]));
+    const own = m.experts / 2;
+    try x.moe.own(s, .{ .ids = b.ids, .ids_out = b.own, .pairs = pairs, .first = i * own, .count = own });
     try borrowed(k, b.y, pairs * m.latent * 4).fill8(0, s.handle);
     try routed(x, s, c, w, i * (m.experts / 2), m.experts / 2, b.own, b, n);
     try x.glue.combine(s, b.y, .f32, b.wts, b.halves + i * n * m.latent * 4, .f32, n, m.topk, m.latent);
