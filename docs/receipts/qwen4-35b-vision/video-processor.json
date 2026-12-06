@@ -1,0 +1,19 @@
+{
+  "file": "video_preprocessor_config.json",
+  "sources": [
+    {"repo": "RadixArk/Qwen4-35B-A3B-NVFP4", "revision": "7d83fac3c8f038eebf69d6373e332853fb5001a7"},
+    {"repo": "Qwen/Qwen4-35B-A3B", "revision": "c06f0c19d9411aba77f8d5948f69ae825c7161cb"}
+  ],
+  "sha256": "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a",
+  "git_blob": "99c30fc9460d75518770fbbb0f3804d77f671896",
+  "checked": {
+    "patch_size": 16,
+    "temporal_patch_size": 2,
+    "merge_size": 2,
+    "size.shortest_edge": 4096,
+    "size.longest_edge": 25165824
+  },
+  "image_processor_bounds": {"shortest_edge": 65536, "longest_edge": 16777216},
+  "fixture": "zig/src/core/qwen_vl/fixtures/qwen4_35b_video_preprocessor_config.json",
+  "startup_log": "info: vision: video frames take video_preprocessor_config.json: 4096 to 25165824 pixels"
+}
