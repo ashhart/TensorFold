@@ -41,7 +41,16 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         pub const T = Scratch.Tensor;
         pub const Slot = E.Slot;
         /// A stream's draft caches: each layer's keys and values, a ring of `cap` rows; rows [begin, end) are kept.
-        pub const Cache = struct { keys: []B.Buffer, values: []B.Buffer, begin: u64 = 0, end: u64 = 0, open: bool = false };
+        pub const Cache = struct {
+            keys: []B.Buffer,
+            values: []B.Buffer,
+            begin: u64 = 0,
+            end: u64 = 0,
+            open: bool = false,
+            pending: bool = false, // a transaction is open: its rows past `end` are not kept until it commits
+            staged: ?[2]u64 = null, // the kept range before a stage, until its frame completes
+            staged_frame: u64 = 0,
+        };
         const Weight = union(enum) { matrix: Matrix, vector: T, base: T };
         a: std.mem.Allocator,
         e: *E,
@@ -56,6 +65,8 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         views: std.ArrayList(T) = .empty,
         frame: u64 = 0,
         submitted: bool = true,
+        done: u64 = 0, // the last frame submitted without error
+        failed: bool = false, // a submit failed: device work was dropped, so no later draft reads its caches
         problem: cfg.Problem = .{},
         digest: u64 = 0, // every lattice read back, hashed in order: equal inputs must give an equal digest
         /// Uploads the draft's tensors (matrices bf16, norms widened to f32); codebooks stay with the host selector.
@@ -159,6 +170,8 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             x.begin = 0;
             x.end = 0;
             x.open = true;
+            x.pending = false;
+            x.staged = null;
             return index + 1;
         }
         fn cacheOf(o: *Self, handle: u64) !*Cache {
@@ -200,9 +213,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn of(p: *anyopaque) *Self {
             return @ptrCast(@alignCast(p));
         }
-        const vtable: op.Ops.VTable = .{ .begin = begin, .release = release, .project = project, .norm = norm, .embed = embed, .conv = conv, .rope = rope, .attention = attention, .swiglu = swiglu, .mask_rows = maskRows, .head = head, .lattice = lattice, .lattices = lattices, .context_begin = contextBegin, .context_append = contextAppend, .context_commit = contextCommit, .context_stage = contextCommit, .context_abort = contextAbort, .stream_append = streamAppend };
+        const vtable: op.Ops.VTable = .{ .begin = begin, .release = release, .project = project, .norm = norm, .embed = embed, .conv = conv, .rope = rope, .attention = attention, .swiglu = swiglu, .mask_rows = maskRows, .head = head, .lattice = lattice, .lattices = lattices, .context_begin = contextBegin, .context_append = contextAppend, .context_commit = contextCommit, .context_stage = contextStage, .context_abort = contextAbort, .stream_append = streamAppend };
         fn begin(p: *anyopaque) !u64 {
             const o = of(p);
+            if (o.failed) return error.DFlash2DeviceFailed;
             if (!o.submitted) return error.DFlash2FrameOpen;
             try o.e.gpu.begin();
             o.submitted = false;
@@ -216,8 +230,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.submitted = true;
             o.e.gpu.submit() catch |err| {
                 o.e.gpu.discard();
+                o.failed = true;
                 return err;
             };
+            o.done = o.frame;
         }
         fn release(p: *anyopaque, frame: u64) void {
             const o = of(p);
@@ -331,16 +347,21 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             return error.DFlash2NotBatched;
         }
         fn contextBegin(p: *anyopaque, context: op.Context) !u64 {
-            const x = try of(p).cacheOf(context.cache);
+            const o = of(p);
+            if (o.failed) return error.DFlash2DeviceFailed;
+            const x = try o.cacheOf(context.cache);
+            if (x.pending or x.staged != null) return error.BadDraftContext;
             // nothing kept: the cache re-bases on the drafter's context
             if (x.begin == x.end and context.begin == context.end) x.* = .{ .keys = x.keys, .values = x.values, .begin = context.end, .end = context.end, .open = true };
             if (x.end != context.end or x.begin > context.begin) return error.BadDraftContext;
+            x.pending = true;
             return context.cache;
         }
         /// Rows at `positions` into the layer's ring; a committed context names which of them are kept.
         fn contextAppend(p: *anyopaque, t: u64, _: u64, layer: u32, keys: op.View, values: op.View, positions: []const u64) !void {
             const o = of(p);
             const x = try o.cacheOf(t);
+            if (!x.pending) return error.BadDraftContext;
             if (layer >= o.c.layers or positions.len == 0 or positions.len > absorb_rows) return error.BadCommittedTaps;
             for (positions, 0..) |pos, i| if (pos != positions[0] + i) return error.BadCommittedTaps;
             const row = @as(usize, o.c.kvWidth()) * 2;
@@ -353,14 +374,41 @@ pub fn Ops(comptime E: type, comptime K: type) type {
                 if (first < positions.len) try o.e.backend.copy(ring[layer], 0, src.buffer, src.offset + first * row, (positions.len - first) * row);
             }
         }
-        fn contextCommit(p: *anyopaque, t: u64, _: u64, next: op.Context) !void {
-            const o = of(p);
+        fn ready(o: *Self, t: u64, frame: u64, next: op.Context) !*Cache {
             const x = try o.cacheOf(t);
-            if (next.cache != t or next.end < x.end or next.end - next.begin >= o.cap) return error.BadDraftContext;
+            if (!x.pending or frame != o.frame or next.cache != t or next.end < x.end or next.end - next.begin >= o.cap) return error.BadDraftContext;
+            return x;
+        }
+        /// The appended rows are kept only once their frame is submitted; a failed submit keeps the old range.
+        fn contextCommit(p: *anyopaque, t: u64, frame: u64, next: op.Context) !void {
+            const o = of(p);
+            const x = try o.ready(t, frame, next);
+            try o.submit();
             x.begin = next.begin;
             x.end = next.end;
+            x.pending = false;
         }
-        fn contextAbort(_: *anyopaque, _: u64) void {}
+        /// The range advances with the frame still open; abort before the frame completes takes it back.
+        fn contextStage(p: *anyopaque, t: u64, frame: u64, next: op.Context) !void {
+            const o = of(p);
+            const x = try o.ready(t, frame, next);
+            x.staged = .{ x.begin, x.end };
+            x.staged_frame = frame;
+            x.begin = next.begin;
+            x.end = next.end;
+            x.pending = false;
+        }
+        /// An open transaction's rows are past `end`, so dropping it keeps the old range; so does an unfinished stage.
+        fn contextAbort(p: *anyopaque, t: u64) void {
+            const o = of(p);
+            const x = o.cacheOf(t) catch return;
+            x.pending = false;
+            if (x.staged) |old| if (o.done != x.staged_frame) {
+                x.begin = old[0];
+                x.end = old[1];
+            };
+            x.staged = null;
+        }
     };
 }
 

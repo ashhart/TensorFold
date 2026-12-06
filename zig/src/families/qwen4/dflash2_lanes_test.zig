@@ -15,7 +15,7 @@ const Drafter = @import("dflash2_drafter.zig").Drafter(L);
 const Source = @import("dflash2_drafter.zig").Source(L);
 const HK = @import("dflash2_host_kernels.zig").Kernels(n.B);
 /// A platform whose draft kernels are the host ones: the serving path `--drafter` takes on CUDA, on the numeric target.
-const Platform = struct {
+pub const Platform = struct {
     pub const DraftKernels = HK;
     b: *n.B,
     pub fn draftKernels(p: *Platform, mem: std.mem.Allocator) !*HK {
@@ -24,10 +24,10 @@ const Platform = struct {
         return k;
     }
 };
-const Serve = @import("dflash2_serve.zig").Serve(Platform, E, A, L);
+pub const Serve = @import("dflash2_serve.zig").Serve(Platform, E, A, L);
 
 /// A toy DFlash2 draft bound to the two-layer test target: hidden 256, vocabulary 32, taps 0 and 1.
-fn draftConfig() dcfg.Config {
+pub fn draftConfig() dcfg.Config {
     var c = fixtures.toy;
     c.hidden = 256;
     c.vocab = 32;
@@ -137,7 +137,7 @@ const Ops = struct {
 };
 
 /// The engine's tap ring read back per absorb: each stream's rows by position, to compare across runs.
-const Taps = struct {
+pub const Taps = struct {
     adapter: *A,
     rows: std.AutoHashMapUnmanaged(struct { usize, u64 }, []u8) = .empty,
     compared: usize = 0, // rows a later run read again, each equal to the first read
@@ -170,19 +170,22 @@ const Taps = struct {
     fn cache(p: *anyopaque, s: *L.Stream) !u64 {
         return 1 + of(p).index(s);
     }
-    fn deinit(x: *Taps) void {
+    pub fn deinit(x: *Taps) void {
         var it = x.rows.valueIterator();
         while (it.next()) |v| a.free(v.*);
         x.rows.deinit(a);
     }
 };
 
-const Fx = struct {
+pub const Fx = struct {
     arena: std.heap.ArenaAllocator,
     tmp: t.TmpDir,
     b: *n.B,
     e: *E,
-    fn open(streams: usize) !Fx {
+    pub fn open(streams: usize) !Fx {
+        return openWindow(streams, 8);
+    }
+    pub fn openWindow(streams: usize, window: usize) !Fx {
         var arena: std.heap.ArenaAllocator = .init(a);
         errdefer arena.deinit();
         const mem = arena.allocator();
@@ -197,10 +200,10 @@ const Fx = struct {
         const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
         const b = try mem.create(n.B);
         b.* = .{};
-        const e = try E.open(a, t.io, path, b, .{ .capacity = 48, .window = 8, .streams = streams, .budget = std.math.maxInt(u64) }, &p, n.Loader{});
+        const e = try E.open(a, t.io, path, b, .{ .capacity = 48, .window = window, .streams = streams, .budget = std.math.maxInt(u64) }, &p, n.Loader{});
         return .{ .arena = arena, .tmp = tmp, .b = b, .e = e };
     }
-    fn deinit(f: *Fx) void {
+    pub fn deinit(f: *Fx) void {
         f.e.close() catch unreachable;
         f.tmp.cleanup();
         f.arena.deinit();
@@ -214,10 +217,10 @@ const Stop = struct {
         return emitted.len >= @as(*const Stop, @ptrCast(@alignCast(p))).after;
     }
 };
-const Run = struct { depth: u32 = 0, pattern: u32 = 0, stop: ?*Stop = null, want: []const u32 = &.{}, real: bool = false };
+pub const Run = struct { depth: u32 = 0, pattern: u32 = 0, stop: ?*Stop = null, want: []const u32 = &.{}, real: bool = false };
 
 /// Seeded draft weights: norms near one, matrices and conv taps small, so every op moves the rows.
-fn seed(store: *fixtures.Store) void {
+pub fn seed(store: *fixtures.Store) void {
     var rng: std.Random.DefaultPrng = .init(0x5eed);
     for (store.tensors) |tensor| {
         const unit = tensor.rank == 1;
@@ -229,7 +232,7 @@ fn seed(store: *fixtures.Store) void {
 }
 
 /// `streams` replies to one prompt decoded together: plain with depth 0, else through the DFlash2 drafter.
-fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
+pub fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
     var drawer: D = .{};
     var adapter = try A.init(a, f.e, &drawer);
     defer adapter.deinitDrained();
@@ -287,7 +290,7 @@ fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
     for (out, ss) |*o, *s| o.* = try a.dupe(u32, s.emitted());
     return out;
 }
-fn free(out: [][]u32) void {
+pub fn free(out: [][]u32) void {
     for (out) |o| a.free(o);
     a.free(out);
 }
