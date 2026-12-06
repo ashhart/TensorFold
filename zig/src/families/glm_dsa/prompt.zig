@@ -54,7 +54,7 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
     const nh = m.c.localHeads();
     const v = &m.vocab;
     const xh_off4: u32 = @intCast(gpu.prompt_rows * (hid / 4));
-    const atomic_down = rows >= 256 and (@import("sys").environment.read(bool, "TF_GLM_MOE_ATOMIC", true) catch true);
+    const atomic_down = useAtomicMoEDown(rows, @import("sys").environment.read(bool, "TF_GLM_MOE_ATOMIC", false) catch false);
     {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
@@ -228,8 +228,8 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
             const fa: kn.Fp8MoeArgs = .{ .rows = rows, .loc = loc, .hidden = hid, .topk = m.c.topk, .slots = gpu.slots, .experts = m.c.experts, .loc_blocks = m.c.localHalves(), .hid_blocks = hid / 128 };
             try runStep(queue, &gpu_ms[@backingInt(StageIdx.route)], &wall_ms[@backingInt(StageIdx.route)], S.routeOp, .{ &m.K, L, s, q, &m.c, rows });
             try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_jobs)], &wall_ms[@backingInt(StageIdx.moe_jobs)], S.moeJobs, .{ &m.K, q, fa });
-            try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_gu)], &wall_ms[@backingInt(StageIdx.moe_gu)], S.moeGu, .{ &m.K, L, q, fa, has_xh and L.k.fast_dense });
-            try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_down)], &wall_ms[@backingInt(StageIdx.moe_down)], S.moeDown, .{ &m.K, L, q, fa, o, has_xh and L.k.fast_dense, atomic_down });
+            try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_gu)], &wall_ms[@backingInt(StageIdx.moe_gu)], S.moeGu, .{ &m.K, L, q, fa, atomic_down and has_xh and L.k.fast_dense });
+            try runStep(queue, &gpu_ms[@backingInt(StageIdx.moe_down)], &wall_ms[@backingInt(StageIdx.moe_down)], S.moeDown, .{ &m.K, L, q, fa, o, atomic_down and has_xh and L.k.fast_dense, atomic_down });
         }
         try runStep(queue, &gpu_ms[@backingInt(StageIdx.add_rms2)], &wall_ms[@backingInt(StageIdx.add_rms2)], S.addRmsOp, .{ p, q, next, rows, hid, m.c.eps, xh_off4, &has_xh });
     }
@@ -456,7 +456,7 @@ fn layer(m: *Model, L: *const ly.Layer, s: *const gpu.Scratch, q: *const gpu.Pro
     if (L.w.mlp == .moe) {
         const sh_seq = lp.kickSharedMoe(&m.K, L, e, &m.c, rows, .{ .buf = q.x }, m.amx);
         try lp.route(&m.K, L, s, q, e, &m.c, rows, .{ .buf = q.x });
-        try lp.experts(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, xh_m, part, atomic_down, m.amx, sh_seq);
+        try lp.experts(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, if (atomic_down) xh_m else null, part, atomic_down, m.amx, sh_seq);
     } else try lp.denseMlp(&m.K, L, q, e, &m.c, rows, .{ .buf = q.x }, xh_m, part);
     e.barrier();
     has_xh.* = p.addRmsMineXh(e, part, .{ .buf = q.h }, next, .{ .buf = q.x }, rows, hid, m.c.eps, xh_off4);
@@ -475,9 +475,9 @@ pub fn backboneTap(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, queue
     const hid = m.c.hidden;
     const v = &m.vocab;
     const env = @import("sys").environment;
-    const atomic_down = rows >= 256 and (env.read(bool, "TF_GLM_MOE_ATOMIC", true) catch true);
-    const use_sp = m.pair.tp >= 3 and rows >= 256 and (hid % 64 == 0) and (env.read(bool, "TF_GLM_PREFILL_SP", true) catch true);
-    const use_2mb = m.pair.tp >= 3 and rows >= 1024 and (hid % 64 == 0) and (env.read(bool, "TF_GLM_PREFILL_2MB", false) catch false);
+    const atomic_down = useAtomicMoEDown(rows, env.read(bool, "TF_GLM_MOE_ATOMIC", false) catch false);
+    const use_sp = usePrefillSp(m.pair.tp, rows, hid, env.read(bool, "TF_GLM_PREFILL_SP", false) catch false);
+    const use_2mb = usePrefill2Mb(m.pair.tp, rows, hid, env.read(bool, "TF_GLM_PREFILL_2MB", false) catch false);
     if (use_sp and use_2mb) {
         return @import("prompt_sp_2mb.zig").backboneTapSp2Mb(m, s, q, queue, cb, enc, dispatch, rows, pos0, atomic_down, df2);
     }
@@ -526,7 +526,7 @@ pub fn draft(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.Comp
     const L = &(m.mtp orelse return error.NoMtpHead);
     const t = L.w.mtp.?;
     const hid = m.c.hidden;
-    const use_sp = m.pair.tp >= 3 and rows >= 256 and t.eh_sharded and (hid % 64 == 0) and (@import("sys").environment.read(bool, "TF_GLM_PREFILL_SP", true) catch true);
+    const use_sp = t.eh_sharded and usePrefillSp(m.pair.tp, rows, hid, @import("sys").environment.read(bool, "TF_GLM_PREFILL_SP", false) catch false);
     if (use_sp) {
         return @import("prompt_sp.zig").draftKvSp(m, s, q, e, rows, pos0);
     }
@@ -571,4 +571,19 @@ pub fn draft(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.Comp
         kn.prep(&m.K.k, e, .{ .buf = q.proj }, L.k.at(a.q_norm), L.k.at(a.kv_norm), .{ .buf = m.K.inv }, .{ .buf = q.rows_mtp }, mp, .{ .buf = q.q_resid }, .{ .buf = L.cache });
     }
     e.barrier();
+}
+
+/// Opt-in clipped fixed-point atomic MoE down (TF_GLM_MOE_ATOMIC=1); default off keeps slot-ordered FP32.
+pub fn useAtomicMoEDown(rows: u32, opt_in: ?bool) bool {
+    return rows >= 256 and (opt_in orelse false);
+}
+
+/// Opt-in TP>=3 sequence-parallel prefill (TF_GLM_PREFILL_SP=1); default off keeps standard prefill.
+pub fn usePrefillSp(tp: u32, rows: u32, hid: u32, opt_in: ?bool) bool {
+    return tp >= 3 and rows >= 256 and (hid % 64 == 0) and (opt_in orelse false);
+}
+
+/// Opt-in TP>=3 2-microbatch overlapped prefill (TF_GLM_PREFILL_2MB=1); default off.
+pub fn usePrefill2Mb(tp: u32, rows: u32, hid: u32, opt_in: ?bool) bool {
+    return tp >= 3 and rows >= 1024 and (hid % 64 == 0) and (opt_in orelse false);
 }

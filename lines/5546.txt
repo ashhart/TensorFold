@@ -1,0 +1,1 @@
+- GLM-5.3 Metal (`glm_dsa`): keep slot-ordered FP32 prompt MoE as the exact default while gating SP prefill, AMX prefill, fixed-point atomic MoE down, and Q8 draft LM head behind explicit default-off opt-in flags, and add Wave 18D-18F decode/draft-counter improvements (#5546, Fixes #5652).
