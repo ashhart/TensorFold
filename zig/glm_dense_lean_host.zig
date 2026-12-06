@@ -32,8 +32,17 @@ test "GLM dense lean: enabled actual MLP helper selects two-block geometry with 
         const n: usize = if (wide) 4096 else 12288;
         const width: usize = if (wide) 12288 else 4096;
         const w = cuda.nvfp4.weight(0x1000, 0x2000, 0.0123, n, width);
+        const q: cuda.qlinear.Weight = .{ .nvfp4 = w };
+        const input: cuda.qlinear.Rows = .{ .x = 0x3000, .ldx = width + 8 };
+        if (wide) try k.linear.promptF32(s, q, input, 0x4000, rows) else try k.linear.prompt(s, q, input, 0x4000, rows);
+        const parent_args = Rec.args;
+        const parent_grid = Rec.grid;
+        const parent_shared = Rec.shared;
         k.dense_lean = false;
         try glm.mlp.mm(k, s, w, 0x3000, width + 8, rows, 0x4000, wide, true);
+        try t.expectEqualDeep(parent_args, Rec.args);
+        try t.expectEqual(parent_grid, Rec.grid);
+        try t.expectEqual(parent_shared, Rec.shared);
         const old = Rec.args;
         try t.expectEqual(@as(usize, if (wide) 11 else 10), Rec.id);
         try t.expectEqual(@as(u32, @intCast(@min(48, ((rows + 127) / 128) * ((n + 255) / 256)))), Rec.grid);
