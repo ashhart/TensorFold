@@ -424,6 +424,30 @@ test "qwen27 quant: 5-, 6- and 8-bit g64 use reg lane keys with 128/2048 row cap
     }
 }
 
+test "qwen27 quant: 8-bit g64 keeps its skip and cut refusal on the reg key; 5- and 6-bit take both" {
+    for ([_]u8{ 5, 6, 8 }) |bits| {
+        var r: mtl.Record = .{};
+        var k = quant.Kernels{ .allocator = a, .device = r.device() };
+        defer k.deinit();
+        var p = matrix(&r, 128);
+        p.bits = bits;
+        p.group = 64;
+        const ref = quant.Ref{ .buffer = r.virtual() };
+        const sums: quant.Sums = .{ .ref = ref, .stride = 128 };
+        const skipped = k.quantSkip(r.encoder(), p, ref, sums, ref, ref, 1, 1);
+        const cut = k.quantCut(r.encoder(), p, ref, sums, ref, ref, 1, .{ 0, 40 });
+        if (bits == 8) {
+            try t.expectError(error.BadCoreProjectionRows, skipped);
+            try t.expectError(error.BadCoreProjectionRows, cut);
+            try t.expectEqual(@as(usize, 0), r.count);
+        } else {
+            try skipped;
+            try cut;
+            try t.expectEqual(@as(usize, 2), r.count);
+        }
+    }
+}
+
 test "qwen27 quant: 5-, 6- and 8-bit g64 keep v1.3.4's K split on decode and prompt; 4-bit keeps the M5 tables" {
     // the 27B's projection shapes (n, k): every row of the M5 and prompt tables
     const shapes = [_][2]u32{ .{ 5120, 17408 }, .{ 12288, 5120 }, .{ 10240, 5120 }, .{ 5120, 6144 }, .{ 34816, 5120 }, .{ 2048, 5120 }, .{ 6240, 5120 } };

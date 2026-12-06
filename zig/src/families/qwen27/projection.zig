@@ -243,7 +243,7 @@ fn prepareRows(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.Arr
     return .{ .words = .{ .buffer = w }, .pairs = .{ .buffer = scale }, .n = @intCast(n), .k = @intCast(k), .tile = tile, .slices = slices, .raw = raw, .bits = parts[0].bits, .group = parts[0].group, .gn = gn };
 }
 
-/// Widths other than 4/64 on tensor units: lane_projection.weight_layout byte copies for the non-reg lane kernel.
+/// Widths other than 4/64 on tensor units: lane_projection.weight_layout byte copies; 8-bit g64 then takes reg order.
 fn prepareLanes(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.ArrayList(mtl.Buffer), parts: []const Triple, n: usize, k: usize, tile: u32, slices: u32, gn: usize) !Linear {
     const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     const layout = lane.Layout{ .n = n, .k = k, .format = .{ .bits = parts[0].bits, .group = parts[0].group }, .sk = slices };

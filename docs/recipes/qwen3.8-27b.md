@@ -198,7 +198,9 @@ The lane switch accepts only 0 or 1; the copy switch accepts only 0 or 1. Invali
 ## Weights other than 4-bit
 
 The M5 lane kernels accept MLX affine 2-, 3-, 4-, 5-, 6- and 8-bit projections in groups of 64.
-The 4- and 8-bit paths read stored code tiles directly; the other widths expand their codes without changing values.
+The 4-bit path reads stored code tiles directly; the other widths expand their codes without changing values.
+The 8-bit group-64 path takes the register-direct kernel on words put in its order at load, at the K split and with
+the output bytes of the tile reader it replaces.
 The 8-bit group-64 path also reuses the input producer's ordered FP32 group sums.
 Mixed-width stacks keep separate calls where a fused projection needs one width. Examples include
 `TensorFold/Qwen3.8-27B-oQ2` and `TensorFold/Qwen3.8-27B-oQ4`.
