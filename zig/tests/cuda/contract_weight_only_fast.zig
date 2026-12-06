@@ -5,6 +5,93 @@ const core = @import("core");
 const check = @import("check.zig");
 const wo = core.weight_only;
 const api = core.weight_only_cuda_adapter(wo, cuda);
+const argmax = core.weight_only_contract.argmax;
+const rig_ = @import("contract_rig.zig");
+
+/// The fused pick on guarded contract buffers; it replaces the baseline projection then the served greedy kernel.
+const Fused = struct {
+    pub const name = "cuda";
+    pub const Rig = rig_.Rig;
+    pub const rule: argmax.Rule = .cuda;
+    pub const replaces = "cuda weight-only projection then tf_argmax_rows_i32_kernel";
+    kernels: *const api.Kernels,
+    greedy: cuda.Function,
+    shift: argmax.Shift = .{},
+    // x, w, picks, parts, baseline logits, replaced picks
+    buffers: [6]cuda.DeviceBuffer = undefined,
+    fn view(b: *const Fused, i: usize, offset: usize) api.View {
+        return .{ .buffer = &b.buffers[i], .offset = offset, .len = b.buffers[i].len - offset };
+    }
+    pub fn bind(b: *Fused, r: *Rig, f: argmax.Fixture) !void {
+        const rows = f.rows();
+        const parts = rows * ((f.n() + 255) / 256) * 16;
+        const lens = [_]usize{ f.xb.len, f.wb.len, rows * 4, parts, rows * f.n() * 2, rows * 4 };
+        const ptrs = [_]u64{
+            try r.input(f.xb),      try r.input(f.wb),      try r.output(lens[2]),
+            try r.scratch(lens[3]), try r.scratch(lens[4]), try r.scratch(lens[5]),
+        };
+        for (&b.buffers, ptrs, lens) |*buf, ptr, len| buf.* = .{ .d = r.gpu.d, .ptr = ptr, .len = len };
+        b.shift = f.shift;
+    }
+    /// The column control reads weights one column late over n - 1 ids.
+    pub fn fused(b: *Fused, r: *Rig, p: wo.Params, late: bool) !void {
+        var q = p;
+        if (late) q.n -= 1;
+        const skip: usize = if (late) 2 * @as(usize, @intCast(p.k)) else 0;
+        const x = b.view(0, b.shift.x);
+        try b.kernels.encodeArgmax(r.s, q, x, b.view(1, b.shift.w + skip), b.view(3, 0), b.view(2, 0));
+        try r.s.synchronize();
+    }
+    pub fn oracle(b: *Fused, r: *Rig, p: wo.Params, sums: bool, into_output: bool) !void {
+        const none: api.View = .{ .buffer = &b.buffers[5], .len = 0 };
+        const control: api.Control = if (sums) .sums else .production;
+        const x = b.view(0, b.shift.x);
+        try b.kernels.testEncode(r.s, p, x, b.view(1, b.shift.w), none, none, b.view(4, 0), control, 0);
+        var args: cuda.Args = .{};
+        args.add(@as(u64, @intCast(b.buffers[4].ptr)));
+        args.add(@as(u64, @intCast(b.buffers[if (into_output) 2 else 5].ptr)));
+        args.add(@as(i64, p.rows));
+        args.add(@as(i64, p.n));
+        args.add(@as(i64, p.n));
+        args.add(@as(i32, 0));
+        try cuda.launch.launch(b.greedy, .{ .grid = .{ .x = @intCast(p.rows) }, .block = .{ .x = 256 } }, r.s, &args);
+        try r.s.synchronize();
+    }
+    pub fn oracleBytes(b: *Fused, r: *Rig) ![]const u8 {
+        return r.bytes(b.buffers[5].ptr, b.buffers[5].len);
+    }
+    pub fn logits(b: *Fused, r: *Rig) ![]const u8 {
+        return r.bytes(b.buffers[4].ptr, b.buffers[4].len);
+    }
+    /// The guard control writes the byte after the picks, inside the rig's guard.
+    pub fn spoil(b: *Fused, _: *Rig) !void {
+        const end = b.buffers[2].ptr + @as(u64, b.buffers[2].len);
+        const past: cuda.DeviceBuffer = .{ .d = b.buffers[2].d, .ptr = end, .len = 1 };
+        try past.upload(0, &[_]u8{0});
+    }
+};
+pub const ArgmaxCase = argmax.Case(core.contract, Fused);
+pub const argmax_count = argmax.case_count;
+
+/// Registers the three alignments and four planted controls with the contract runner's gates.
+pub fn collect(
+    a: std.mem.Allocator,
+    gpu: check.Gpu,
+    stream: cuda.Stream,
+    kernels: *const api.Kernels,
+    greedy: cuda.Function,
+    cases: *[argmax_count]ArgmaxCase,
+    out: *std.ArrayList(core.contract.gates.Kernel),
+) !void {
+    for (cases, argmax.variants) |*case, v| case.* = .{
+        .a = a,
+        .rig = .{ .gpu = gpu, .s = stream },
+        .backend = .{ .kernels = kernels, .greedy = greedy },
+        .shift = v.shift,
+        .control = v.control,
+    };
+    for (cases) |*case| try out.append(a, case.kernel());
+}
 
 fn randomBf16(rng: std.Random) u16 {
     const pick = rng.uintLessThan(u8, 32);
