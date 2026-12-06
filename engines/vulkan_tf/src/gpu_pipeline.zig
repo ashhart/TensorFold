@@ -8,6 +8,8 @@ const std = owner_mod.std;
 const vk = owner_mod.vk;
 const deinit = owner_mod.Context.deinit;
 
+const intel_vendor_id: u32 = 0x8086;
+
 pub const StageSubgroupConfig = struct {
     flags: vk.VkPipelineShaderStageCreateFlags = 0,
     attach_required_wave32: bool = false,
@@ -29,6 +31,8 @@ pub fn computeStageSubgroupConfig(
         }
         return .{};
     }
+    // Intel only: ANV reports 32 but runs SIMD16 without the bit; other vendors keep main's sizes and sums.
+    if (caps.vendor_id != intel_vendor_id) return .{};
     return .{
         .flags = vk.VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT,
         .attach_required_wave32 = false,
