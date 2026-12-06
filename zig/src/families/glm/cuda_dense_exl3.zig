@@ -69,8 +69,8 @@ pub const Pack = struct {
         while (it.next()) |raw_path| {
             const p = std.mem.trim(u8, raw_path, " \t\r\n");
             if (p.len == 0) continue;
-            const file = try st.File.open(gpa, io, p);
-            try list.append(gpa, file);
+            try list.ensureUnusedCapacity(gpa, 1); // room first: a file opened after this always has an owner
+            list.appendAssumeCapacity(try st.File.open(gpa, io, p));
         }
         if (list.items.len == 0) return null;
         return .{ .gpa = gpa, .files = try list.toOwnedSlice(gpa) };
@@ -386,4 +386,8 @@ test "fingerprintOf is zero when unset or blank and stable non-zero when set" {
     try std.testing.expect(a != 0);
     try std.testing.expectEqual(a, b);
     try std.testing.expect(a != c);
+}
+
+test {
+    _ = @import("cuda_dense_exl3_test.zig");
 }

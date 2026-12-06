@@ -83,7 +83,7 @@ fn validateEmbedding(t: Tensor, c: cfg.Config) !void {
     if (t.rank != 2 or t.dim(0) != c.vocab or t.dim(1) != c.hidden) return error.UnexpectedTensor;
 }
 
-const Loader = struct {
+pub const Loader = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     stream: cuda.Stream,

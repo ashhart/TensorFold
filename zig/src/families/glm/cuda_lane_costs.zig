@@ -321,6 +321,34 @@ test "GLM cost identity: the consumed key includes drafter precision and all tim
     try std.testing.expect(!std.mem.eql(u8, pinned, try keyShape(&e, 121, 13000, &factored, true)));
 }
 
+test "GLM dense EXL3: with no pack the cost key keeps its old bytes, and a pack adds its fingerprint" {
+    var e: engine.Engine = undefined;
+    e.settings = .{};
+    e.checkpoint_digest = @splat(1);
+    e.share.world = 2;
+    e.m.experts.nvfp4.warps = 4;
+    e.m.mm.pdl = true;
+    e.m.dsel = true;
+    e.m.experts.wide_tile = false;
+    e.drafter = null;
+    const set = e.settings;
+    try std.testing.expectEqual(@as(u32, 0), set.dense_exl3);
+    var buf: [2][512]u8 = undefined;
+    const zeros: [64]u8 = @splat('0');
+    const p2p = [3][]const u8{ sys.getenv("NCCL_P2P_LEVEL") orelse "", sys.getenv("NCCL_MIN_NCHANNELS") orelse "", sys.getenv("NCCL_MAX_NCHANNELS") orelse "" };
+    const old = try std.fmt.bufPrint(&buf[0], "sm121 cuda13000 ranks2 {s} drafter0/0/{s} layers{d} l2{d}/{d}/{d}/{d}/{d} warps4 kda{d} mm{d} bits{d}/{d} kv8{d} pages{d} host{d} roce{d} p2p{s}/{s}/{s} pad{d} pdl1 dsel1 wide{d} decode{d}", .{
+        std.fmt.bytesToHex(e.checkpoint_digest, .lower)[0..], zeros[0..],                                                                               set.layers,            @intFromBool(set.l2pf.on),  @intFromBool(set.l2pf.named),
+        set.l2pf.mb,                                          set.l2pf.ctas,                                                                            set.l2pf.pace_gbps,    @intFromBool(set.kda_wide), @intFromBool(set.tiled),
+        set.dense_bits,                                       set.head_bits,                                                                            @intFromBool(set.kv8), @intFromBool(set.pages),    set.kv_host,
+        @intFromBool(set.roce_multi),                         p2p[0],                                                                                   p2p[1],                p2p[2],                     @intFromBool(set.kda_pad),
+        @intFromBool(set.roce_wide),                          @as(u8, @intFromBool(set.gather_post)) | (@as(u8, @intFromBool(set.shared_expert)) << 1),
+    });
+    try std.testing.expectEqualStrings(old, try keyShape(&e, 121, 13000, &buf[1], null));
+    e.settings.dense_exl3 = 0x1a2b3c4d;
+    const with = try keyShape(&e, 121, 13000, &buf[1], null);
+    try std.testing.expect(std.mem.indexOf(u8, with, "/1a2b3c4d kv8") != null and with.len == old.len + 9);
+}
+
 test "GLM cost identity: a named form's startup line ends at (TF_GLM_EXPERT_FORM), and a raced one as it did" {
     var buf: [256]u8 = undefined;
     const raced = try std.fmt.bufPrint(&buf, window_line, .{ "timed", 29.73, 44.02, 130.65, 1.53, "classic", named(false) });
