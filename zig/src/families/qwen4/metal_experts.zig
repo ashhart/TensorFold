@@ -6,7 +6,7 @@ const arena = @import("arena.zig");
 pub const Route = extern struct { width: u32, top: u32, rows: u32, logits: u32, picks: u32, weights: u32 };
 pub const Mix = extern struct { width: u32, rows: u32, experts: u32, weights: u32, shared: u32, gate: u32, out: u32 };
 
-fn checked(t: anytype, rows: usize, width: usize, kind: arena.Kind) !u32 {
+pub fn checked(t: anytype, rows: usize, width: usize, kind: arena.Kind) !u32 {
     try moe_quant.shape(t, rows, width, kind);
     return t.allocatedElements(t.buffer.length());
 }
