@@ -1,4 +1,4 @@
-//! cuBLASLt projections, one plan and algorithm per (n, k) at any row count; 1 row may run a bit-equal second one.
+//! cuBLASLt projections, one plan and algorithm per (n, k) at any row count; an opt-in 1-row second one (one_row).
 const std = @import("std");
 const cuda = @import("cuda");
 
@@ -54,6 +54,8 @@ pub const Gemms = struct {
     plans: std.AutoHashMapUnmanaged([2]u64, Plan) = .empty,
     /// A check mode: every call of a plan with a 1-row algorithm also runs the other algorithm and compares each row.
     tally: ?*one_row.Tally = null,
+    /// TF_QWEN3_CUDA_ONE_ROW=1: a new plan also looks for a 1-row algorithm; off, no 1-row heuristic or probe runs.
+    one_rows: bool = false,
 
     /// A (n, k)'s plan and the row counts its algorithm has been checked at.
     pub const Plan = struct {
@@ -65,9 +67,10 @@ pub const Gemms = struct {
     };
 
     pub fn init(gpa: Allocator, d: *const cuda.Driver) !Gemms {
+        const one_rows = try one_row.enabled();
         var lt = try cublaslt.Library.open();
         errdefer lt.close();
-        return .{ .gpa = gpa, .d = d, .lt = lt, .workspace = try cuda.DeviceBuffer.alloc(d, workspace_bytes) };
+        return .{ .gpa = gpa, .d = d, .lt = lt, .workspace = try cuda.DeviceBuffer.alloc(d, workspace_bytes), .one_rows = one_rows };
     }
 
     pub fn deinit(g: *Gemms) void {
@@ -138,7 +141,7 @@ pub const Gemms = struct {
         }
     }
 
-    /// The (n, k)'s plan, built once at `reference_rows` on its one algorithm, with its 1-row algorithm if any.
+    /// The (n, k)'s plan, built once at `reference_rows` on its one algorithm, with its opt-in 1-row algorithm if any.
     pub fn plan(g: *Gemms, n: usize, k: usize) !*Plan {
         const got = try g.plans.getOrPut(g.gpa, key(n, k));
         if (got.found_existing) return got.value_ptr;
@@ -149,7 +152,7 @@ pub const Gemms = struct {
         got.value_ptr.* = .{ .linear = linear };
         errdefer got.value_ptr.checked.deinit(g.gpa);
         try g.check(got.value_ptr, n, k, reference_rows);
-        got.value_ptr.one = g.oneRow(got.value_ptr, n, k) catch |e| switch (e) {
+        if (g.one_rows) got.value_ptr.one = g.oneRow(got.value_ptr, n, k) catch |e| switch (e) {
             error.CudaContextLost => return e,
             // optional: no 1-row algorithm, a failed setup or a refused probe buffer leaves the batch plan's
             else => none: {

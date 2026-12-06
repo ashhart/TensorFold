@@ -20,6 +20,19 @@ pub const candidates = 8;
 /// bf16 values in the probe weights' block, repeated over [n, k].
 pub const block = 1 << 20;
 
+/// The opt-in, exactly 0 or 1: unset, blank or 0 keeps one algorithm a plan at every row count and builds no probe.
+pub const setting = "TF_QWEN3_CUDA_ONE_ROW";
+
+/// `setting` from the process environment; a malformed value is refused by name.
+pub fn enabled() !bool {
+    return @import("sys").environment.read(bool, setting, false);
+}
+
+/// `setting`'s value for `raw` (null: unset), as `enabled` reads it.
+pub fn parse(raw: ?[]const u8) !bool {
+    return @import("sys").environment.value(bool, setting, raw, false);
+}
+
 /// The first of `cands` that runs in `budget`, keeps one K order, then gives the plan's bits (`ctx.same`); null: none.
 pub fn pick(cands: []const cublaslt.Heuristic, budget: usize, ctx: anytype) !?usize {
     for (cands, 0..) |h, i| {
