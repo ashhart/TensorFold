@@ -41,7 +41,7 @@ fn unusedTail(ptr: *anyopaque, _: @import("metal").ComputeEncoder) !void {
     const called: *bool = @ptrCast(@alignCast(ptr));
     called.* = true;
 }
-test "qwen27 bank boundary: a verify tail cannot run on prompt heads or accepted chains" {
+test "qwen27 bank boundary: a verify tail cannot run without logits (head == .none)" {
     var model: q.model.Model = undefined;
     model.frame.capacity = 16;
     model.config.looped = false;
@@ -55,7 +55,7 @@ test "qwen27 bank boundary: a verify tail cannot run on prompt heads or accepted
     var round: q.round_plan.Round = undefined;
     round.ids = @constCast(&[_]u32{0});
     try std.testing.expectError(error.BadVerifyTail, runner.verifyHead(&round, .none));
-    try std.testing.expectError(error.BadVerifyTail, runner.advance(&round, .all));
+    try std.testing.expectError(error.BadVerifyTail, runner.advance(&round, .none));
     model.config.looped = true;
     try std.testing.expectError(error.BadVerifyTail, runner.verifyHead(&round, .none));
     try std.testing.expectError(error.BadVerifyTail, runner.advance(&round, .none));

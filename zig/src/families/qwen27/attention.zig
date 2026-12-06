@@ -63,26 +63,30 @@ pub const Binding = struct {
     pub fn get(b: *const Binding, field: BindingField) Ref {
         return .{ .buffer = b.buffers[@backingInt(field)] };
     }
-    pub fn upload(b: *Binding, plan: Plan, caches: []const Cache) !void {
+    pub const Staged = struct {
+        meta: @FieldType(Plan, "meta"),
+        cache_ptrs: [planning.max_streams]CachePtrs,
+        paged_ptrs: [planning.max_streams]PagedPtrs,
+        paged: bool,
+    };
+
+    /// Computes meta and cache tables and updates host state without overwriting live GPU buffers (for blit staging).
+    pub fn prepareStage(b: *Binding, plan: Plan, caches: []const Cache) !Staged {
         if (plan.rows > b.limits.rows or plan.streams > b.limits.streams or caches.len != plan.streams or !plan.geometry.sameShape(b.limits.geometry)) return error.AttentionLimits;
-        var meta = plan.meta;
-        var table: [planning.max_streams]CachePtrs = @splat(.{ .keys = 0, .values = 0 });
-        var paged: [planning.max_streams]PagedPtrs = @splat(.{ .keys = 0, .values = 0, .table = 0, .page_bytes = 0 });
-        const pages = caches.len > 0 and caches[0].pages != null;
+        var out: Staged = .{ .meta = plan.meta, .cache_ptrs = @splat(.{ .keys = 0, .values = 0 }), .paged_ptrs = @splat(.{ .keys = 0, .values = 0, .table = 0, .page_bytes = 0 }), .paged = caches.len > 0 and caches[0].pages != null };
         for (caches, 0..) |cache, i| {
             const at = 8 + i * 12;
-            const start: u32 = @intCast(meta[at + 4]);
-            const rows: u32 = @intCast(meta[at + 2]);
+            const start: u32 = @intCast(out.meta[at + 4]);
+            const rows: u32 = @intCast(out.meta[at + 2]);
             if (cache.capacity == 0 or cache.capacity > std.math.maxInt(i32) / b.limits.geometry.dim or @as(u64, start) + rows > cache.capacity) return error.AttentionCapacity;
-            if ((cache.pages != null) != pages) return error.AttentionMixedPages;
+            if ((cache.pages != null) != out.paged) return error.AttentionMixedPages;
             if (cache.pages) |p| {
-                // a page's head runs are [kv_heads][256][dim]: no stride, and no span past the table's pages
                 try spanAligned(p.table, pageCount(cache.capacity) * 4, 4);
                 if (cache.key_stride != 0 or cache.value_stride != 0 or p.page_bytes % 16 != 0) return error.AttentionCacheStride;
-                table[i] = .{ .keys = cache.keys.buffer.gpuAddress() + cache.keys.offset, .values = cache.values.buffer.gpuAddress() + cache.values.offset };
-                paged[i] = .{ .keys = table[i].keys, .values = table[i].values, .table = p.table.buffer.gpuAddress() + p.table.offset, .page_bytes = p.page_bytes };
-                meta[at + 7] = @intCast(cache.capacity * b.limits.geometry.dim);
-                meta[at + 8] = @intCast(cache.capacity * b.limits.geometry.dim);
+                out.cache_ptrs[i] = .{ .keys = cache.keys.buffer.gpuAddress() + cache.keys.offset, .values = cache.values.buffer.gpuAddress() + cache.values.offset };
+                out.paged_ptrs[i] = .{ .keys = out.cache_ptrs[i].keys, .values = out.cache_ptrs[i].values, .table = p.table.buffer.gpuAddress() + p.table.offset, .page_bytes = p.page_bytes };
+                out.meta[at + 7] = @intCast(cache.capacity * b.limits.geometry.dim);
+                out.meta[at + 8] = @intCast(cache.capacity * b.limits.geometry.dim);
                 continue;
             }
             const ks = if (cache.key_stride == 0) cache.capacity * b.limits.geometry.dim else cache.key_stride;
@@ -94,18 +98,23 @@ pub const Binding = struct {
             for (caches[0..i]) |prior| {
                 for ([_]bool{ true, false }) |key| for ([_]bool{ true, false }) |prior_key| try disjoint(if (key) cache.keys else cache.values, cacheBytes(cache, key, b.limits.geometry), if (prior_key) prior.keys else prior.values, cacheBytes(prior, prior_key, b.limits.geometry));
             }
-            table[i] = .{ .keys = cache.keys.buffer.gpuAddress() + cache.keys.offset, .values = cache.values.buffer.gpuAddress() + cache.values.offset };
-            meta[at + 7] = @intCast(ks);
-            meta[at + 8] = @intCast(vs);
+            out.cache_ptrs[i] = .{ .keys = cache.keys.buffer.gpuAddress() + cache.keys.offset, .values = cache.values.buffer.gpuAddress() + cache.values.offset };
+            out.meta[at + 7] = @intCast(ks);
+            out.meta[at + 8] = @intCast(vs);
         }
-        if (pages) @memcpy(b.get(.caches).buffer.slice(PagedPtrs, planning.max_streams), &paged) else @memcpy(b.get(.caches).buffer.slice(CachePtrs, planning.max_streams), &table);
-        @memcpy(b.get(.meta).buffer.slice(i32, meta.len), &meta);
         b.uploaded = fingerprint(plan);
         b.streams = plan.streams;
-        b.pointers = table;
-        b.paged = pages;
-        for (caches, 0..) |_, i| b.strides[i] = .{ @intCast(meta[8 + i * 12 + 7]), @intCast(meta[8 + i * 12 + 8]) };
+        b.pointers = out.cache_ptrs;
+        b.paged = out.paged;
+        for (caches, 0..) |_, i| b.strides[i] = .{ @intCast(out.meta[8 + i * 12 + 7]), @intCast(out.meta[8 + i * 12 + 8]) };
         b.kept = null;
+        return out;
+    }
+
+    pub fn upload(b: *Binding, plan: Plan, caches: []const Cache) !void {
+        const staged = try b.prepareStage(plan, caches);
+        if (staged.paged) @memcpy(b.get(.caches).buffer.slice(PagedPtrs, planning.max_streams), &staged.paged_ptrs) else @memcpy(b.get(.caches).buffer.slice(CachePtrs, planning.max_streams), &staged.cache_ptrs);
+        @memcpy(b.get(.meta).buffer.slice(i32, staged.meta.len), &staged.meta);
     }
     pub fn check(b: *const Binding, plan: Plan, caches: []const Cache) !void {
         const uploaded = b.uploaded orelse return error.AttentionNotUploaded;

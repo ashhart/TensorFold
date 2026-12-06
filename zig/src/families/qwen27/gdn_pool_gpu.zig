@@ -58,7 +58,7 @@ pub const Scalars = struct {
     }
 };
 
-pub const DevicePlan = struct { host: Plan, metadata: Metadata };
+pub const DevicePlan = struct { host: Plan, metadata: Metadata, skip_upload: bool = false };
 /// z, a and b in their own rows, or (zba_stride > 0) views into one fused zba row.
 pub const Refs = struct { z: Ref, a: Ref, b: Ref, output: Ref, scalars: Scalars, zba_stride: u32 = 0, out_sums: ?@import("quant_gpu.zig").Sums = null };
 
@@ -219,7 +219,7 @@ pub const Pool = struct {
         if (in_place) prepared.b.next_state = prepared.b.state;
         // one row a slot kept in place: its prepare writes the next conv window, so no commit or publication follows
         const step = step_rounds and in_place and !prompt and oneRowSegments(plan.host);
-        try plan.metadata.upload(plan.host);
+        if (!plan.skip_upload) try plan.metadata.upload(plan.host);
         var pre = profile.begin(pool.profiler, input_encoder, .gdn_prepare);
         errdefer pre.cancel();
         if (step) prepared.prepareStep(pre.encoder, pool.kernels.pre_step) else prepared.prepare(pre.encoder);

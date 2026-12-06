@@ -9,14 +9,15 @@ const lb = @import("qwen27_lanes.zig");
 const Metal = lb.Metal;
 const self = Metal.self;
 const slots = @import("qwen27_slots.zig");
+const gpu_ring_mod = @import("qwen27_gpu_ring.zig");
 const Round = q.round_plan.Round;
 const Tree = q.dflash.selector.Tree;
 const max_streams = lb.max_streams;
 const batch_rows = lb.batch_rows;
 const max_rows = lb.max_rows;
 
-fn encodeArgmaxTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
-    try self(ptr).encodeArgmaxRange(e, 0, self(ptr).rows);
+fn encodeVerifyDrawTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
+    try gpu_ring_mod.State.encodeVerifyTail(ptr, e);
 }
 
 // -- the vtable ---------------------------------------------------------------------------------------------
@@ -35,7 +36,12 @@ pub fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
 
 pub fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
     const b = self(ptr);
+    try b.gpu_ring.drain();
     _ = try b.slotFor(s);
+    const vocab: u32 = @intCast(b.runner.model.config.vocab);
+    if (b.runner.reduce == null and gpu_ring_mod.State.canDrawGpu(s, vocab)) {
+        return try gpu_ring_mod.State.drawFirstGpu(b, s, position);
+    }
     var token: [1]u32 = undefined;
     try b.draw(s, 0, 1, &.{position}, &token, &.{}, false); // a reply's first token: no count yet
     return b.push(token[0]);
@@ -43,6 +49,7 @@ pub fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
 
 pub fn firstMaskedFn(ptr: *anyopaque, s: *lanes.Stream, position: u64, mask: []const u32) anyerror!u64 {
     const b = self(ptr);
+    try b.gpu_ring.drain();
     _ = try b.slotFor(s);
     var token: [1]u32 = undefined;
     try b.draw(s, 0, 1, &.{position}, &token, mask, false);
@@ -51,9 +58,17 @@ pub fn firstMaskedFn(ptr: *anyopaque, s: *lanes.Stream, position: u64, mask: []c
 
 pub fn queueFn(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, position: u64) anyerror!u64 {
     const b = self(ptr);
-    try b.settle();
-    slots.promoteDue(b);
+    try b.settleRound();
+    if (b.draft) |d| try d.generation.settle();
+    if (b.promote_due) {
+        try b.gpu_ring.drain();
+        slots.promoteDue(b);
+    }
     const slot = try b.slotFor(s);
+    if (gpu_ring_mod.State.canAsyncQueue(b, s, slot)) {
+        return try gpu_ring_mod.State.submitQueued(b, s, feed, position, slot);
+    }
+    try b.gpu_ring.drain();
     const token = try b.value(feed);
     const before = b.runner.gpu_seconds;
     if (b.drafter(slot)) |d| try d.advance(token) else {
@@ -117,12 +132,11 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     b.pens.clear(); // each penalized window's rows: the reply, its pending token, then the row's own path
     for (windows, b.round.?.firsts) |w, first| try b.pens.stageWindow(b.gpa, w, b.ids[first + 1 ..][0 .. w.rows() - 1], first);
     const fused = windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
-    // every greedy window's rows from one argmax over the round; a sampled window draws on the host
-    var greedy = false;
-    for (windows) |w| greedy = greedy or (w.stream.sampling == null and w.masks.len == 0 and !w.stream.penalties.active());
-    const tail_argmax = r.model.config.looped and !fused and greedy and r.reduce == null;
+    // Supported GPU draws run in the forward CB tail; masked and penalized rows stay on host draw.
+    b.gpu_ring.plan = gpu_ring_mod.DrawPlan.build(windows, b.round.?.firsts, @intCast(r.model.config.vocab), total);
+    const tail_draw = !fused and r.reduce == null and b.gpu_ring.plan.active();
     std.debug.assert(r.tail == null);
-    if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_argmax) r.tail = .{ .ptr = b, .encode = encodeArgmaxTail };
+    if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_draw) r.tail = .{ .ptr = b, .encode = encodeVerifyDrawTail };
     defer r.tail = null;
     if (b.phase_trace) |t| @import("qwen27_phase_trace.zig").begin(t, windows, r.owned.items.len);
     var trace_complete = false;
@@ -135,11 +149,15 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     for (windows) |w| slots.charge(b, w.stream, before); // a shared round counts whole in each reply
     b.advanced = plain;
     b.rows = total;
-    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (greedy and !tail_argmax) try b.argmaxRows(0, total);
+    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw) try b.argmaxRows(0, total);
     for (windows, out, b.round.?.firsts) |w, o, first| {
         const rows = w.rows();
         const pens = w.stream.penalties.active();
-        if (w.stream.sampling != null or w.masks.len > 0 or pens) try b.draw(w.stream, first, rows, w.positions, o.sampled, w.masks, pens) else try b.picked(first, rows, o.sampled);
+        const all_gpu = (fused or tail_draw) and blk: {
+            for (0..rows) |r_i| if (!b.gpu_ring.plan.gpu_row[first + r_i]) break :blk false;
+            break :blk true;
+        };
+        if (all_gpu) try b.picked(first, rows, o.sampled) else try b.draw(w.stream, first, rows, w.positions, o.sampled, w.masks, pens);
         @memcpy(o.drafts, b.ids[first + 1 ..][0 .. rows - 1]);
     }
     trace_complete = true;
@@ -213,6 +231,7 @@ pub fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []cons
 
 pub fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
     const b = self(ptr);
+    b.gpu_ring.drain() catch {};
     if (b.slotOf(s)) |slot| b.features_state.clearSlot(slot);
     slots.endFill(b, s);
     b.unbind(s);
