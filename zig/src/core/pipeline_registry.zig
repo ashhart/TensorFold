@@ -461,9 +461,14 @@ fn snapshotBlobs(a: Allocator, io: std.Io, root: []const u8) Error!?[:0]u8 {
     const repo = std.fs.path.dirname(parent) orelse return null;
     const blobs = try std.fs.path.join(a, &.{ repo, "blobs" });
     defer a.free(blobs);
-    const stat = std.Io.Dir.cwd().statFile(io, blobs, .{}) catch return null;
-    if (stat.kind != .directory) return null;
-    return std.Io.Dir.cwd().realPathFileAlloc(io, blobs, a) catch null;
+    const stat = std.Io.Dir.cwd().statFile(io, blobs, .{ .follow_symlinks = false }) catch return null;
+    if (stat.kind != .directory) return null; // a symlinked blobs/ is never a snapshot's own store
+    const real = std.Io.Dir.cwd().realPathFileAlloc(io, blobs, a) catch return null;
+    if (!pathWithin(repo, real)) {
+        a.free(real);
+        return null;
+    }
+    return real;
 }
 
 /// Whether canonical `path` is `root` or below it; both arguments must already be canonical.

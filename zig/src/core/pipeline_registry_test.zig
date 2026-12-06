@@ -461,6 +461,33 @@ test "pipeline registry: a model_index or component marker or folder escaping th
     try std.testing.expectError(error.ComponentFileOutsideRoot, registry.admitDir(a, io, snap4, &problem));
 }
 
+test "pipeline registry: a symlinked blobs directory outside the repo cannot widen containment" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    var outside = std.testing.tmpDir(.{});
+    defer outside.cleanup();
+    try outside.dir.createDirPath(io, "blobs");
+    try outside.dir.writeFile(io, .{ .sub_path = "blobs/h1", .data = try indexFor(a, registry.find("MOSSImagePipeline").?) });
+    const outside_blobs = try outside.dir.realPathFileAlloc(io, "blobs", a);
+    const h1 = try std.fmt.allocPrint(a, "{s}/h1", .{outside_blobs});
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const snap_rel = try std.fmt.allocPrint(a, "models--Org--Repo/snapshots/{s}", .{sha});
+    try tmp.dir.createDirPath(io, snap_rel);
+    tmp.dir.symLink(io, outside_blobs, "models--Org--Repo/blobs", .{ .is_directory = true }) catch |e| switch (e) {
+        error.PermissionDenied, error.AccessDenied => return error.SkipZigTest,
+        else => return e,
+    };
+    try tmp.dir.symLink(io, h1, try std.fmt.allocPrint(a, "{s}/model_index.json", .{snap_rel}), .{});
+    const snap = try tmp.dir.realPathFileAlloc(io, snap_rel, a);
+    var problem: []const u8 = "";
+    try std.testing.expectError(error.IndexOutsideRoot, registry.admitDir(a, io, snap, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "outside the checkpoint and its blobs") != null);
+}
+
 test "pipeline registry: non-arena callers release every allocation" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
