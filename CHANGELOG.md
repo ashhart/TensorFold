@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: GLM-5.3-Flash prompts served with a DFlash2 drafter no longer run the unused native MTP history pass; workers on the native drafter are unchanged (#4695). Thanks to @MaverickKB.
+
 - flashnext cuda: one comptime Shape for the Flash Next geometry (Qwen4-35B-A3B, 1/2) (#6421). Thanks to @philip-pentatonic.
 
 - myelin: a variant serves a dispatch size it was checked and timed at, on to 128 rows (#6605). Thanks to @MichaelARomig.
