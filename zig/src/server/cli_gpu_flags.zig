@@ -150,3 +150,17 @@ test "--embedding-residency accepts only auto, device, or host and reaches the n
     const request = try cli.request(a, "d", "qwen3_5", args);
     try std.testing.expectEqual(@as(?api.EmbeddingResidency, .host), request.embedding_residency);
 }
+
+test "EXLR8 variant reaches the native request without changing the default" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    const before = try cli.parse(a, &.{ "m", "--no-update-check" }, &u);
+    try std.testing.expect((try cli.request(a, "m", "gemma4", before)).variant == null);
+    for ([_][]const u8{ "bit217", "bit245", "bit309" }) |variant| {
+        const parsed = try cli.parse(a, &.{ "m", "--variant", variant, "--no-update-check" }, &u);
+        const opened = try cli.request(a, "m", "gemma4", parsed);
+        try std.testing.expectEqualStrings(variant, opened.variant.?);
+    }
+}
