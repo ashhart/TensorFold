@@ -137,10 +137,7 @@ pub const Lanes = struct {
         if (!b.direct) return;
         const d = b.drafter.?;
         try d.use(b.runner.slot);
-        const k = @min(n, b.prompt_skip);
-        b.prompt_skip -= k;
-        d.skip(k);
-        if (k < n) try d.addTaps(xq.off(taps, @as(usize, k) * TAP_ROW), n - k);
+        try dflash2.feedPrompt(d, taps, n, &b.prompt_skip, TAP_ROW);
     }
 
     /// `n` tapped rows from row `row` of `taps`, as a drafter reads them.
