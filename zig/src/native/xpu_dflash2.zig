@@ -70,6 +70,14 @@ pub fn width(e: *lanes.Engine, s: *Stream, chance: []const f64, timed: bool) !Wi
     return .{ .nodes = pick.counts[0], .trial = pick.trial };
 }
 
+/// A lone prompt chunk's `n` tapped rows into `d`: its first `skip.*` rows are further than WIN from the prompt's end.
+pub fn feedPrompt(d: anytype, taps: *anyopaque, n: u32, skip: *u32, row_bytes: usize) !void {
+    const k = @min(n, skip.*);
+    skip.* -= k;
+    if (k > 0) d.skip(k); // skip(0) would drop the window the earlier chunks left
+    if (k < n) try d.addTaps(@ptrFromInt(@intFromPtr(taps) + @as(usize, k) * row_bytes), n - k);
+}
+
 /// A finished lone stream files its calibration under its prompt's band, so the next stream starts priced.
 pub fn retain(e: *lanes.Engine, s: *Stream) void {
     lone_costs.keep(e.gpa, lone_costs.slot(&e.lone_kept, s), s) catch {};
@@ -193,7 +201,7 @@ pub fn Adapter(comptime M: type, comptime H: type) type {
                 if (t.start <= from and t.start + t.rows == len) n += 1; // that chunk's taps hold the last row too
             };
             const k = @min(n, (len -| M.WIN) -| from);
-            d.skip(@intCast(k));
+            if (k > 0) d.skip(@intCast(k)); // skip(0) would drop the window the earlier chunks left
             if (k < n) try d.addTaps(@ptrFromInt(@intFromPtr(taps) + k * H.tap_row), @intCast(n - k));
         }
 
