@@ -47,7 +47,22 @@ fn writeSafetensors(a: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, sub_path:
     try dir.writeFile(io, .{ .sub_path = sub_path, .data = out });
 }
 
+const MarkovTransition = struct {
+    prev: u32,
+    next: u32,
+};
+
 fn buildSyntheticDsparkDir(a: std.mem.Allocator, io: std.Io, parent: std.Io.Dir, sub_dir: []const u8) !void {
+    return buildSyntheticDsparkDirWithTransitions(a, io, parent, sub_dir, &.{});
+}
+
+fn buildSyntheticDsparkDirWithTransitions(
+    a: std.mem.Allocator,
+    io: std.Io,
+    parent: std.Io.Dir,
+    sub_dir: []const u8,
+    transitions: []const MarkovTransition,
+) !void {
     const H: usize = 128;
     const I: usize = 256;
     const L: usize = 2;
@@ -141,8 +156,26 @@ fn buildSyntheticDsparkDir(a: std.mem.Allocator, io: std.Io, parent: std.Io.Dir,
     try pushBf16(a, rand, &entries, &owned_u8, "norm.weight", &.{H}, 0.0, 1.0);
     try pushBf16(a, rand, &entries, &owned_u8, "confidence_head.proj.weight", &.{ 1, H + mr }, 0.02, null);
     try pushBf16(a, rand, &entries, &owned_u8, "confidence_head.proj.bias", &.{1}, 0.0, -2.0);
-    try pushBf16(a, rand, &entries, &owned_u8, "markov_head.markov_w1.weight", &.{ V, mr }, 0.6, null);
-    try pushBf16(a, rand, &entries, &owned_u8, "markov_head.markov_w2.weight", &.{ V, mr }, 0.6, null);
+    if (transitions.len == 0) {
+        try pushBf16(a, rand, &entries, &owned_u8, "markov_head.markov_w1.weight", &.{ V, mr }, 0.6, null);
+        try pushBf16(a, rand, &entries, &owned_u8, "markov_head.markov_w2.weight", &.{ V, mr }, 0.6, null);
+    } else {
+        const raw_w1 = try a.alloc(u8, V * mr * 2);
+        try owned_u8.append(a, raw_w1);
+        @memset(raw_w1, 0);
+        const raw_w2 = try a.alloc(u8, V * mr * 2);
+        try owned_u8.append(a, raw_w2);
+        @memset(raw_w2, 0);
+        const w1_vals: []u16 = @alignCast(std.mem.bytesAsSlice(u16, raw_w1));
+        const w2_vals: []u16 = @alignCast(std.mem.bytesAsSlice(u16, raw_w2));
+        for (transitions, 0..) |tr, idx| {
+            if (idx >= mr) break;
+            w1_vals[@as(usize, tr.prev) * mr + idx] = f32ToBf16(8.0);
+            w2_vals[@as(usize, tr.next) * mr + idx] = f32ToBf16(8.0);
+        }
+        try entries.append(a, .{ .name = "markov_head.markov_w1.weight", .dtype = "BF16", .shape = .{ V, mr }, .rank = 2, .bytes = raw_w1 });
+        try entries.append(a, .{ .name = "markov_head.markov_w2.weight", .dtype = "BF16", .shape = .{ V, mr }, .rank = 2, .bytes = raw_w2 });
+    }
 
     for (0..L) |li| {
         try pushBf16(a, rand, &entries, &owned_u8, try nm(a, &owned_str, "layers.{d}.input_layernorm.weight", .{li}), &.{H}, 0.0, 1.0);
@@ -288,23 +321,71 @@ test "ErgoDspark block-8 greedy parity (qk4 & bf16), confidence early-stop, and 
         try std.testing.expectEqual(@as(usize, 0), st_bf.drafts_proposed);
     }
 
-    // 4. Sampled decoding (T=0.8, top_p=0.95, seed=42) runs cleanly with lossless SparseDist rejection sampling
-    {
-        var m = try model_mod.Model.init(a, &ctx, tgt_dir, .{ .max_context = 64, .max_rows = 16, .capture_taps = true });
-        defer m.deinit();
-        var dr = try dspark_mod.ErgoDspark.init(a, &ctx, &m, dr_dir, .{ .bf16_weights = false });
-        defer dr.deinit();
-        var dec = dspark_mod.ErgoDsparkDecoder.init(a, &dr);
-        var got: std.ArrayList(u32) = .empty;
-        defer got.deinit(a);
-        const st_s = try dec.generateSampled(&prompt, max_new, false, .{
-            .temperature = 0.8,
-            .top_p = 0.95,
-            .seed = 42,
-        }, &got, a, null, null);
-        try std.testing.expectEqual(max_new, st_s.tokens_generated);
-        for (got.items) |tid| try std.testing.expect(tid < 256);
+    // 4. Sampled decoding (T=0.8, top_p=0.95, top_k=40, seed=42): full token-array parity vs target-only
+    const sp = samp_mod.SamplingParams{ .temperature = 0.8, .top_p = 0.95, .top_k = 40, .seed = 42 };
+    var plain_sampled: std.ArrayList(u32) = .empty;
+    defer plain_sampled.deinit(a);
+    try runPlainSampled(a, &m_plain, &prompt, max_new, sp, &plain_sampled);
+    try std.testing.expect(!std.mem.eql(u32, plain_toks.items, plain_sampled.items));
+
+    var got_s: std.ArrayList(u32) = .empty;
+    defer got_s.deinit(a);
+    const st_qk_s = try runDraftedSampled(a, &ctx, tgt_dir, dr_dir, .{ .bf16_weights = false }, &prompt, max_new, false, null, sp, &got_s);
+    try std.testing.expectEqual(max_new, st_qk_s.tokens_generated);
+    try std.testing.expect(st_qk_s.drafts_proposed > 0);
+    try std.testing.expectEqualSlices(u32, plain_sampled.items, got_s.items);
+
+    got_s.clearRetainingCapacity();
+    const st_bf_s = try runDraftedSampled(a, &ctx, tgt_dir, dr_dir, .{ .bf16_weights = true, .confidence_threshold = 0.99 }, &prompt, max_new, false, null, sp, &got_s);
+    try std.testing.expectEqual(max_new, st_bf_s.tokens_generated);
+    try std.testing.expectEqual(@as(usize, 0), st_bf_s.drafts_proposed);
+    try std.testing.expectEqualSlices(u32, plain_sampled.items, got_s.items);
+}
+
+fn runPlainSampled(
+    a: std.mem.Allocator,
+    m: *model_mod.Model,
+    prompt: []const u32,
+    max_new: usize,
+    sp: samp_mod.SamplingParams,
+    out: *std.ArrayList(u32),
+) !void {
+    out.clearRetainingCapacity();
+    m.reset();
+    var rng = samp_mod.Rng.init(sp.seed);
+    _ = try m.prefill(prompt, 16);
+    var nxt = try m.sampleRow(0, sp, &rng);
+    try out.append(a, nxt);
+    while (out.items.len < max_new) {
+        _ = try m.stepWithLogits(nxt);
+        nxt = try m.sampleRow(0, sp, &rng);
+        try out.append(a, nxt);
     }
+}
+
+fn runDraftedSampled(
+    a: std.mem.Allocator,
+    ctx: *mtl.Context,
+    tgt_dir: []const u8,
+    dr_dir: []const u8,
+    opts: dspark_mod.ErgoDsparkOptions,
+    prompt: []const u32,
+    max_new: usize,
+    stop_on_eos: bool,
+    override_eos: ?u32,
+    sp: samp_mod.SamplingParams,
+    out: *std.ArrayList(u32),
+) !@import("speculate.zig").SpecStats {
+    var m = try model_mod.Model.init(a, ctx, tgt_dir, .{ .max_context = 64, .max_rows = 16, .capture_taps = true });
+    defer m.deinit();
+    if (override_eos) |eid| {
+        m.c.eos_ids[0] = eid;
+        m.c.eos_count = 1;
+    }
+    var dr = try dspark_mod.ErgoDspark.init(a, ctx, &m, dr_dir, opts);
+    defer dr.deinit();
+    var dec = dspark_mod.ErgoDsparkDecoder.init(a, &dr);
+    return dec.generateSampled(prompt, max_new, stop_on_eos, sp, out, a, null, null);
 }
 
 fn bf16Val(bits: u16) f32 {
@@ -427,4 +508,86 @@ test "ErgoDspark init error cleans up without double-free or leaks" {
     var m = try model_mod.Model.init(a, &ctx, tgt_dir, .{ .max_context = 64, .max_rows = 16, .capture_taps = true });
     defer m.deinit();
     try std.testing.expectError(error.MissingTensor, dspark_mod.ErgoDspark.init(a, &ctx, &m, dr_dir, .{}));
+}
+
+test "ErgoDspark sampled verification matches target-only across full-block bonus, partial accept, and EOS" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var ctx = mtl.Context.init(64) catch return;
+    defer ctx.deinit();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+
+    const tgt_dir = try std.fmt.allocPrint(a, "{s}/ergo_tgt_samp", .{root});
+    defer a.free(tgt_dir);
+    const dr_dir = try std.fmt.allocPrint(a, "{s}/ergo_dr_samp", .{root});
+    defer a.free(dr_dir);
+
+    try ergo_model_test.buildSyntheticErgoDir(a, io, tmp.dir, "ergo_tgt_samp", .{ .shared_in_tfq5 = true });
+
+    const prompt = [_]u32{ 2, 11, 27, 43, 59, 71, 83, 97, 101, 113 };
+    const max_new: usize = 24;
+    var sp = samp_mod.SamplingParams{ .temperature = 0.8, .top_p = 0.95, .top_k = 40, .seed = 1337 };
+
+    // 1. Choose a seed whose first 13 sampled tokens are distinct so a first-order Markov head
+    //    forces both a full 8-draft accept + bonus round and a partial-accept + rejection round.
+    var m_plain = try model_mod.Model.init(a, &ctx, tgt_dir, .{ .max_context = 64, .max_rows = 16 });
+    defer m_plain.deinit();
+    var plain_sampled: std.ArrayList(u32) = .empty;
+    defer plain_sampled.deinit(a);
+    var found_distinct = false;
+    for (0..32) |bump| {
+        sp.seed = 1337 + bump;
+        try runPlainSampled(a, &m_plain, &prompt, max_new, sp, &plain_sampled);
+        var seen: [256]bool = @splat(false);
+        var ok = true;
+        for (plain_sampled.items[0..13]) |tok| {
+            if (seen[tok]) {
+                ok = false;
+                break;
+            }
+            seen[tok] = true;
+        }
+        if (ok) {
+            found_distinct = true;
+            break;
+        }
+    }
+    try std.testing.expect(found_distinct);
+
+    // 2. Guide Markov head: round 1 matches all 8 drafts (bonus = items[9]); round 2 matches 3 then mismatches.
+    var transitions: [12]MarkovTransition = undefined;
+    for (0..8) |i| transitions[i] = .{ .prev = plain_sampled.items[i], .next = plain_sampled.items[i + 1] };
+    for (9..12) |i| transitions[i - 1] = .{ .prev = plain_sampled.items[i], .next = plain_sampled.items[i + 1] };
+    transitions[11] = .{ .prev = plain_sampled.items[12], .next = (plain_sampled.items[13] + 1) % 256 };
+    try buildSyntheticDsparkDirWithTransitions(a, io, tmp.dir, "ergo_dr_samp", &transitions);
+
+    var got: std.ArrayList(u32) = .empty;
+    defer got.deinit(a);
+    // 3. Exact 1-round full-block accept (8/8 drafts + bonus token = 10 total tokens)
+    const st_full = try runDraftedSampled(a, &ctx, tgt_dir, dr_dir, .{ .bf16_weights = true }, &prompt, 10, false, null, sp, &got);
+    try std.testing.expectEqual(@as(usize, 10), st_full.tokens_generated);
+    try std.testing.expectEqual(@as(usize, 1), st_full.rounds);
+    try std.testing.expectEqual(@as(usize, 8), st_full.drafts_proposed);
+    try std.testing.expectEqual(@as(usize, 8), st_full.drafts_accepted);
+    try std.testing.expectEqualSlices(u32, plain_sampled.items[0..10], got.items);
+
+    // 4. Full 24-token sampled parity across full-block bonus + partial accept + rejection recovery
+    got.clearRetainingCapacity();
+    const st_all = try runDraftedSampled(a, &ctx, tgt_dir, dr_dir, .{ .bf16_weights = true }, &prompt, max_new, false, null, sp, &got);
+    try std.testing.expectEqual(max_new, st_all.tokens_generated);
+    try std.testing.expect(st_all.drafts_accepted >= 11);
+    try std.testing.expect(st_all.drafts_accepted < st_all.drafts_proposed);
+    try std.testing.expectEqualSlices(u32, plain_sampled.items, got.items);
+
+    // 5. EOS mid-block (index 4) and EOS on bonus token (index 9) both stop at exact target-only prefix
+    for ([_]usize{ 4, 9 }) |eos_idx| {
+        got.clearRetainingCapacity();
+        const st_eos = try runDraftedSampled(a, &ctx, tgt_dir, dr_dir, .{ .bf16_weights = true }, &prompt, max_new, true, plain_sampled.items[eos_idx], sp, &got);
+        try std.testing.expectEqual(eos_idx, st_eos.tokens_generated);
+        try std.testing.expectEqualSlices(u32, plain_sampled.items[0..eos_idx], got.items);
+    }
 }
