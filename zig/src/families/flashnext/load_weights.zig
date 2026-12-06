@@ -107,6 +107,30 @@ fn codeBytes(name: []const u8, bytes: u64, width: Width) !u64 {
     return bytes;
 }
 
+fn scanPrefixSet(comptime Checkpoint: type, a: std.mem.Allocator, io: std.Io, dir: []const u8, prefixes: []const []const u8, widths: anytype, out: *Inventory) !usize {
+    var ck = try Checkpoint.openModelPrefixes(a, io, dir, prefixes);
+    defer ck.close();
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(a);
+    var count: usize = 0;
+    for (ck.files.items) |*file| {
+        var it = file.names.iterator();
+        while (it.next()) |item| {
+            if ((try seen.getOrPut(a, item.key_ptr.*)).found_existing) return error.DuplicateTensor;
+            const name = item.key_ptr.*;
+            count += 1;
+            if (std.mem.startsWith(u8, name, "language_model.mtp.") or std.mem.startsWith(u8, name, "mtp.")) out.has_mtp = true;
+            const stem = for ([_][]const u8{ ".weight", ".scales", ".biases" }) |suffix| {
+                if (std.mem.endsWith(u8, name, suffix)) break name[0 .. name.len - suffix.len];
+            } else name;
+            const entry = item.value_ptr.*;
+            const q = if (packedTensor(name) and (entry.dtype == .u32 or std.mem.endsWith(u8, name, ".scales") or std.mem.endsWith(u8, name, ".biases"))) try widths.width(stem) else widths.global;
+            try out.includeWidth(name, entry, .{ .bits = q.bits, .group = q.group });
+        }
+    }
+    return count;
+}
+
 /// Checkpoint maps are unpopulated; only their common validated headers are accessed, never tensor payloads.
 pub fn read(comptime Checkpoint: type, comptime Mlx: type, a: std.mem.Allocator, io: std.Io, dir: []const u8) !Inventory {
     var arena: std.heap.ArenaAllocator = .init(a);
@@ -128,44 +152,10 @@ pub fn read(comptime Checkpoint: type, comptime Mlx: type, a: std.mem.Allocator,
     const detected = shape_mod.fromTextJson(text) catch null;
     const experts: u64 = if (text.get("num_experts")) |v| if (v == .integer and v.integer > 0) @intCast(v.integer) else 512 else 512;
     var out: Inventory = .{ .experts = experts, .shape = detected orelse shape_mod.flashnext_125b, .has_mtp = detected == null or detected.?.id == .flashnext_125b };
-    var seen: std.StringHashMapUnmanaged(void) = .empty;
-    defer seen.deinit(a);
-    var lm_seen: usize = 0;
-    for ([_][]const u8{ "language_model.", "mtp." }) |prefix| {
-        var ck = try Checkpoint.openModelPrefix(a, io, dir, prefix);
-        defer ck.close();
-        for (ck.files.items) |*file| {
-            var it = file.names.iterator();
-            while (it.next()) |item| {
-                if ((try seen.getOrPut(a, item.key_ptr.*)).found_existing) return error.DuplicateTensor;
-                const name = item.key_ptr.*;
-                if (std.mem.startsWith(u8, name, "language_model.")) lm_seen += 1;
-                if (std.mem.startsWith(u8, name, "language_model.mtp.") or std.mem.startsWith(u8, name, "mtp.")) out.has_mtp = true;
-                const stem = for ([_][]const u8{ ".weight", ".scales", ".biases" }) |suffix| {
-                    if (std.mem.endsWith(u8, name, suffix)) break name[0 .. name.len - suffix.len];
-                } else name;
-                const entry = item.value_ptr.*;
-                const q = if (packedTensor(name) and (entry.dtype == .u32 or std.mem.endsWith(u8, name, ".scales") or std.mem.endsWith(u8, name, ".biases"))) try widths.width(stem) else widths.global;
-                try out.includeWidth(name, entry, .{ .bits = q.bits, .group = q.group });
-            }
-        }
-    }
-    if (lm_seen == 0) {
-        var ck = try Checkpoint.openModelPrefixes(a, io, dir, &.{ "model.embed_tokens.", "model.hyper_connection_mixer.", "model.layers.", "lm_head." });
-        defer ck.close();
-        for (ck.files.items) |*file| {
-            var it = file.names.iterator();
-            while (it.next()) |item| {
-                if ((try seen.getOrPut(a, item.key_ptr.*)).found_existing) return error.DuplicateTensor;
-                const name = item.key_ptr.*;
-                const stem = for ([_][]const u8{ ".weight", ".scales", ".biases" }) |suffix| {
-                    if (std.mem.endsWith(u8, name, suffix)) break name[0 .. name.len - suffix.len];
-                } else name;
-                const entry = item.value_ptr.*;
-                const q = if (packedTensor(name) and (entry.dtype == .u32 or std.mem.endsWith(u8, name, ".scales") or std.mem.endsWith(u8, name, ".biases"))) try widths.width(stem) else widths.global;
-                try out.includeWidth(name, entry, .{ .bits = q.bits, .group = q.group });
-            }
-        }
+    const lm_count = try scanPrefixSet(Checkpoint, a, io, dir, &.{"language_model."}, widths, &out);
+    _ = try scanPrefixSet(Checkpoint, a, io, dir, &.{"mtp."}, widths, &out);
+    if (lm_count == 0) {
+        _ = try scanPrefixSet(Checkpoint, a, io, dir, &.{ "model.embed_tokens.", "model.hyper_connection_mixer.", "model.layers.", "lm_head." }, widths, &out);
     }
     const tfq3 = try tfq3_files.scan(io, dir, tfq3_files.max_layers);
     if (tfq3.any) {
