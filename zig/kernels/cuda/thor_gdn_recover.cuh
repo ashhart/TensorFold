@@ -18,7 +18,7 @@ constexpr int DV = 128;
 constexpr int TAPS = 4;
 constexpr int C_DIM = 2 * NK * DK + NV * DV;       // 8192 bf16 (1024 uint4)
 constexpr int PW_DIM = C_DIM + NV * DV + 2 * NV;   // 12352 bf16 (1544 uint4)
-constexpr int MAX_LANES = 16;
+constexpr int MAX_LANES = 64;
 
 __device__ __forceinline__ float bf_rn(float x) {
     return __bfloat162float(__float2bfloat16_rn(x));
@@ -30,18 +30,97 @@ __device__ __forceinline__ float warp_sum_rn(float v) {
     return v;
 }
 
+__device__ __forceinline__ void warp_sum4_rn(float& v0, float& v1, float& v2, float& v3) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const float s0 = __shfl_xor_sync(0xffffffffu, v0, o);
+        const float s1 = __shfl_xor_sync(0xffffffffu, v1, o);
+        const float s2 = __shfl_xor_sync(0xffffffffu, v2, o);
+        const float s3 = __shfl_xor_sync(0xffffffffu, v3, o);
+        v0 = __fadd_rn(v0, s0);
+        v1 = __fadd_rn(v1, s1);
+        v2 = __fadd_rn(v2, s2);
+        v3 = __fadd_rn(v3, s3);
+    }
+}
+
+__device__ __forceinline__ float conv_act_rn(const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs,
+                                             const __nv_bfloat16* __restrict__ cw, int r, int c) {
+    float acc = 0.0f;
+#pragma unroll
+    for (int tap = 0; tap < TAPS; ++tap) {
+        const int at = r + tap;
+        const float x = at < TAPS - 1 ? __bfloat162float(cs[at * C_DIM + c])
+                                      : __bfloat162float(P[static_cast<size_t>(at - (TAPS - 1)) * PW_DIM + c]);
+        acc = __fadd_rn(acc, __fmul_rn(__bfloat162float(cw[c * TAPS + tap]), x));
+    }
+    return bf_rn(__fdiv_rn(acc, __fadd_rn(1.0f, expf(-acc))));
+}
+
+// 128-thread (4-warp) front kernel: zero idle threads on u >= NK (67% of CTAs), 2x CTA occupancy, 100% bit-exact.
+template <bool LOG>
+__device__ __forceinline__ void gdn_front_rn(const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs,
+                                             const __nv_bfloat16* __restrict__ cw, const float* __restrict__ a_log,
+                                             const float* __restrict__ dt_bias, float* __restrict__ qn,
+                                             float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb,
+                                             const unsigned* __restrict__ ctl, int log_rows) {
+    const int r = blockIdx.x, u = blockIdx.y, t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    const int kr = LOG ? static_cast<int>(((*ctl & 0xffffu) + (*ctl >> 16) + static_cast<unsigned>(r)) %
+                                          static_cast<unsigned>(log_rows))
+                       : r;
+    if (u < NK) {
+        __shared__ float x[2][DK];
+        const int hk = u;
+        x[0][t] = conv_act_rn(P, cs, cw, r, hk * DK + t);
+        x[1][t] = conv_act_rn(P, cs, cw, r, NK * DK + hk * DK + t);
+        __syncthreads();
+        if (warp < 2) {
+            float v4[4], ss = 0.0f;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                v4[i] = x[warp][lane * 4 + i];
+                ss = __fadd_rn(ss, __fmul_rn(v4[i], v4[i]));
+            }
+            ss = warp_sum_rn(ss);
+            float inv = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(ss, 1e-6f)));
+            if (warp == 0) inv = __fmul_rn(inv, __fdiv_rn(1.0f, __fsqrt_rn(static_cast<float>(DK))));
+            float* dst = warp == 0 ? qn + (static_cast<size_t>(r) * NK + hk) * DK
+                                   : kn + (static_cast<size_t>(kr) * NK + hk) * DK;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) dst[lane * 4 + i] = __fmul_rn(v4[i], inv);
+        }
+    } else {
+        const int hv = u - NK;
+        v[static_cast<size_t>(kr) * NV * DV + hv * DV + t] = conv_act_rn(P, cs, cw, r, 2 * NK * DK + hv * DV + t);
+        if (t == 0) {
+            const float b = __bfloat162float(P[static_cast<size_t>(r) * PW_DIM + C_DIM + NV * DV + hv]);
+            const float a = __bfloat162float(P[static_cast<size_t>(r) * PW_DIM + C_DIM + NV * DV + NV + hv]);
+            const float sp = __fadd_rn(a, dt_bias[hv]);
+            const float softp = sp > 20.0f ? sp : log1pf(expf(sp));
+            gb[(static_cast<size_t>(kr) * NV + hv) * 2] = expf(__fmul_rn(-expf(a_log[hv]), softp));
+            gb[(static_cast<size_t>(kr) * NV + hv) * 2 + 1] = bf_rn(__fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-b))));
+        }
+    }
+}
+
+// 4-way interleaved warp reduction hides 4x shuffle latency while keeping exact IEEE 754 __fadd_rn/__fmul_rn order.
 __device__ __forceinline__ void gdn_step_rn(float (&s)[4][4], const float (&kk)[4], const float (&vv)[4],
                                             float g, float beta) {
+    float kv[4];
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-        float kv = 0.0f;
+        float acc = 0.0f;
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             s[j][i] = __fmul_rn(s[j][i], g);
-            kv = __fadd_rn(kv, __fmul_rn(s[j][i], kk[i]));
+            acc = __fadd_rn(acc, __fmul_rn(s[j][i], kk[i]));
         }
-        kv = warp_sum_rn(kv);
-        const float delta = __fmul_rn(__fsub_rn(vv[j], kv), beta);
+        kv[j] = acc;
+    }
+    warp_sum4_rn(kv[0], kv[1], kv[2], kv[3]);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const float delta = __fmul_rn(__fsub_rn(vv[j], kv[j]), beta);
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             s[j][i] = __fadd_rn(s[j][i], __fmul_rn(kk[i], delta));
@@ -50,15 +129,19 @@ __device__ __forceinline__ void gdn_step_rn(float (&s)[4][4], const float (&kk)[
 }
 
 __device__ __forceinline__ void gdn_readout_rn(const float (&s)[4][4], const float (&qq)[4], float (&o4)[4]) {
+    float o[4];
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-        float o = 0.0f;
+        float acc = 0.0f;
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
-            o = __fadd_rn(o, __fmul_rn(s[j][i], qq[i]));
+            acc = __fadd_rn(acc, __fmul_rn(s[j][i], qq[i]));
         }
-        o4[j] = bf_rn(warp_sum_rn(o));
+        o[j] = acc;
     }
+    warp_sum4_rn(o[0], o[1], o[2], o[3]);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) o4[j] = bf_rn(o[j]);
 }
 
 // Read-only verify + periodic in-place commit (ZERO state_out write!).
@@ -212,6 +295,20 @@ __device__ __forceinline__ void inplace_chain_body(
     }
 }
 
+struct FrontLane {
+    const __nv_bfloat16* proj;
+    const __nv_bfloat16* conv;
+    float* log;
+    const unsigned* ctl;
+    int row0;
+    int rows;
+};
+
+struct FrontLanes {
+    FrontLane l[MAX_LANES];
+    int n;
+};
+
 struct RecoverLane {
     float* state;
     const float* log;
@@ -264,6 +361,27 @@ struct CopyU4Batch {
 
 }  // namespace thor_gdn_rec
 
+// 0. Shared-round GDN front (16K/32V, up to 64 lanes in 1 launch): bit-exact to fn_gdn_front_v32 / fn_gdn_front_log.
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_lanes_front_v32(const __nv_bfloat16* __restrict__ cw, const float* __restrict__ a_log,
+                                const float* __restrict__ dt_bias, float* __restrict__ qn, float* __restrict__ kn,
+                                float* __restrict__ v, float* __restrict__ gb, int log_rows,
+                                const thor_gdn_rec::FrontLanes t) {
+    using namespace thor_gdn_rec;
+    const FrontLane& l = t.l[blockIdx.z];
+    if (static_cast<int>(blockIdx.x) >= l.rows) return;
+    float* q = qn + static_cast<size_t>(l.row0) * NK * DK;
+    if (l.log != nullptr) {
+        float* vl = l.log + static_cast<size_t>(log_rows) * NK * DK;
+        gdn_front_rn<true>(l.proj, l.conv, cw, a_log, dt_bias, q, l.log, vl, vl + static_cast<size_t>(log_rows) * NV * DV,
+                           l.ctl, log_rows);
+    } else {
+        gdn_front_rn<false>(l.proj, l.conv, cw, a_log, dt_bias, q, kn + static_cast<size_t>(l.row0) * NK * DK,
+                            v + static_cast<size_t>(l.row0) * NV * DV, gb + static_cast<size_t>(l.row0) * NV * 2,
+                            nullptr, 1);
+    }
+}
+
 // 1. Solo RecoverSSM verify & flushLate (16K/32V): read-only verify (zero state_out write), periodic in-place commit.
 extern "C" __global__ void __launch_bounds__(128)
     tf_thor_gdn_recover_chain_v32(const float* __restrict__ qn, const float* __restrict__ log,
@@ -272,7 +390,7 @@ extern "C" __global__ void __launch_bounds__(128)
     thor_gdn_rec::recover_chain_body(qn, log, ctl, log_rows, store_above, state, rows, ys_out);
 }
 
-// 2. Shared-round RecoverSSM verify (16K/32V, up to 16 lanes in 1 launch): read-only verify for drafting lanes.
+// 2. Shared-round RecoverSSM verify (16K/32V, up to 64 lanes in 1 launch): read-only verify for drafting lanes.
 extern "C" __global__ void __launch_bounds__(128)
     tf_thor_gdn_recover_lanes_chain_v32(const float* __restrict__ qn, const float* __restrict__ kn,
                                         const float* __restrict__ v, const float* __restrict__ gb,
@@ -327,9 +445,9 @@ extern "C" __global__ void __launch_bounds__(256)
     conv4[2 * C_U4 + c4] = h2;
 }
 
-// 4. Batched u32 ctl update for up to 16 lanes in ONE launch (replaces C x cuMemsetD32Async in verifyMany).
-// Grid: (1), Block: (32).
-extern "C" __global__ void __launch_bounds__(32)
+// 4. Batched u32 ctl update for up to 64 lanes in ONE launch (replaces C x cuMemsetD32Async in verifyMany).
+// Grid: (1), Block: (64).
+extern "C" __global__ void __launch_bounds__(64)
     tf_thor_batch_u32_set(const thor_gdn_rec::U32SetBatch b) {
     const int i = threadIdx.x;
     if (i < b.n) {

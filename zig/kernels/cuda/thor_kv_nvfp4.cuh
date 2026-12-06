@@ -365,16 +365,29 @@ __device__ __forceinline__ void prep_256_body(const __nv_bfloat16* __restrict__ 
     }
 }
 
+// Shared lane metadata for 64-lane mixed contiguous + paged NVFP4 attention kernels.
+struct LaneMeta64 {
+    const int* pg_pt;  // nullptr: contiguous cache; non-null: page table
+    long long pg_ps;   // page stride in 2-byte units
+    int pg_ptok;       // tokens per page
+    int shift;         // pos - row0
+    int pos;           // first token position of lane
+    int rows;          // rows in lane
+    int row0;          // first row index in shared round
+    int _pad;
+};
+
 // Double-buffered NVFP4 split-KV / fused attention (128 threads, ~29 KiB SMEM, 0 spills, exact fn_attn_chunks order).
 // Guarantees 100% Plain === MTP === DFlash2 bit-exactness across all batch sizes and speculative lengths.
-template <bool FUSE, bool PAGED>
+template <bool FUSE, bool PAGED, bool MIXED = false>
 __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict__ Q,
                                                 const unsigned char* __restrict__ KC,
                                                 const unsigned char* __restrict__ VC, const int* __restrict__ POS0,
                                                 float* __restrict__ PO, float* __restrict__ PM, float* __restrict__ PL,
                                                 const int* __restrict__ IDS, const int* __restrict__ NKR,
                                                 const int* __restrict__ SPR, int H, int HK, int G, int CH, int NCH,
-                                                float SCALE, int IDW, int QSA, Pg pg = {}) {
+                                                float SCALE, int IDW, int QSA, Pg pg = {},
+                                                const LaneMeta64* __restrict__ meta_ptr = nullptr) {
     __shared__ __align__(16) __nv_bfloat16 qs[QR][HD + 8];
     __shared__ __align__(16) unsigned char ks[2][TK][KV4_B];
     __shared__ __align__(16) unsigned char vs[2][TK][KV4_B];
@@ -385,7 +398,7 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
 
     const int r = blockIdx.x, hk = blockIdx.y, c = blockIdx.z;
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, t = lane & 3;
-    int n = POS0[0] + r + 1;
+    int n = (MIXED ? meta_ptr->shift : POS0[0]) + r + 1;
     bool sparse = false;
     if (QSA) {
         sparse = SPR[r] != 0;
@@ -407,7 +420,17 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
             const int key = ki < n ? (sparse ? __ldg(IDS + static_cast<long long>(r) * IDW + ki) : ki) : -1;
             key_ids[buf][tid] = key;
             if constexpr (PAGED) {
-                key_at[buf][tid] = page_byte_kv4(pg, max(key, 0), HK) + static_cast<long long>(hk) * KV4_B;
+                if constexpr (MIXED) {
+                    const int* pt = meta_ptr->pg_pt;
+                    if (pt != nullptr) {
+                        const Pg mpg{pt, meta_ptr->pg_ps, meta_ptr->pg_ptok};
+                        key_at[buf][tid] = page_byte_kv4(mpg, max(key, 0), HK) + static_cast<long long>(hk) * KV4_B;
+                    } else {
+                        key_at[buf][tid] = (static_cast<long long>(max(key, 0)) * HK + hk) * KV4_B;
+                    }
+                } else {
+                    key_at[buf][tid] = page_byte_kv4(pg, max(key, 0), HK) + static_cast<long long>(hk) * KV4_B;
+                }
             }
         }
         __syncthreads();
@@ -620,7 +643,7 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
 
 // Coalesced 1-warp-per-block QSA decode scoring (100% bit-exact with qsa_tile::scores, 4x better DRAM efficiency).
 // Grid: (cdiv(blocks, 4), 1, 1), Block: 128 (4 warps = 4 blocks per CTA). Works for rows in [1..16] (Plain/MTP/DFlash2).
-template <bool PAGED>
+template <bool PAGED, bool MIXED = false>
 __device__ __forceinline__ void qsa_scores_dec_body(const __nv_bfloat16* __restrict__ IQ,
                                                     const __nv_bfloat16* __restrict__ POOLED,
                                                     const int* __restrict__ POS0, float* __restrict__ SC, int NB,
@@ -630,8 +653,9 @@ __device__ __forceinline__ void qsa_scores_dec_body(const __nv_bfloat16* __restr
     const int pos0 = __ldg(POS0);
     const int cmax = (pos0 + rows) / RATIO;
     if (cmax <= TOP || b >= cmax) return;
+    const bool use_pg = PAGED && (!MIXED || pg.pt != nullptr);
     // Coalesced 256-byte warp load of POOLED[b, 0..127] (4 consecutive bf16 per lane)
-    const long long k_off = PAGED ? page_row_bf16(pg, b, pg.ptok / RATIO, DI) : static_cast<long long>(b) * DI;
+    const long long k_off = use_pg ? page_row_bf16(pg, b, pg.ptok / RATIO, DI) : static_cast<long long>(b) * DI;
     const uint2 kraw = __ldg(reinterpret_cast<const uint2*>(POOLED + k_off + 4 * lane));
     const float k0 = __uint_as_float(kraw.x << 16);
     const float k1 = __uint_as_float(kraw.x & 0xFFFF0000u);
