@@ -8,7 +8,7 @@ pub const tap_ids = [max_taps]u32{ 5, 19, 33, 47, 61, 0, 0, 0 };
 /// incoai/Ornith-1.5-122B-DFlash2: six layers over Ornith-1.5-122B's 48, a block of 16.
 pub const flint_tap_ids = [max_taps]u32{ 5, 15, 26, 36, 46, 0, 0, 0 };
 pub const ornith_tap_ids = [max_taps]u32{ 1, 7, 14, 20, 26, 32, 39, 45 };
-/// incoai/Qwen3.8-Flash-Next-DFlash2: five layers over Flash Next's 48, each averaged over its four hyper-connection streams.
+/// incoai/Qwen3.8-Flash-Next-DFlash2: five layers over Flash Next's 48, averaged over four streams.
 pub const flashnext_tap_ids = [max_taps]u32{ 5, 15, 25, 35, 45, 0, 0, 0 };
 /// DFlash2 (conv kernels and a candidate selector) or z-lab's DFlash v1 (a plain qwen3 body, taps fused by fc).
 pub const Variant = enum { dflash2, v1 };

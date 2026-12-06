@@ -13,11 +13,23 @@ pub const Spec = struct {
 };
 
 /// z-lab's drafter for Qwen3.8-27B, the runtime's first target.
-pub const qwen27 = Spec{ .repository = config.repository, .family = "qwen27", .taps = config.tap_ids[0..5] };
+pub const qwen27 = Spec{
+    .repository = config.repository,
+    .family = "qwen27",
+    .taps = config.tap_ids[0..5],
+};
 /// incoai's drafter for Ornith-1.5-122B (the flint target).
-pub const flint = Spec{ .repository = "incoai/Ornith-1.5-122B-DFlash2", .family = "flint", .taps = config.flint_tap_ids[0..5] };
-/// incoai's drafter for Qwen3.8-Flash-Next; its taps are completed layer outputs averaged over the four hyper-connection streams.
-pub const flashnext = Spec{ .repository = "incoai/Qwen3.8-Flash-Next-DFlash2", .family = "flashnext", .taps = config.flashnext_tap_ids[0..5] };
+pub const flint = Spec{
+    .repository = "incoai/Ornith-1.5-122B-DFlash2",
+    .family = "flint",
+    .taps = config.flint_tap_ids[0..5],
+};
+/// incoai's drafter for Qwen3.8-Flash-Next (taps averaged over four streams).
+pub const flashnext = Spec{
+    .repository = "incoai/Qwen3.8-Flash-Next-DFlash2",
+    .family = "flashnext",
+    .taps = config.flashnext_tap_ids[0..5],
+};
 
 /// Every drafter the runtime knows, one row per target family.
 pub const all = [_]Spec{ qwen27, flint, flashnext };
