@@ -96,19 +96,17 @@ pub fn headBytes(name: []const u8, e: Entry, world: usize) !?u64 {
         inline for (class[1], 0..) |part, i| if (std.mem.endsWith(u8, name, class[0] ++ part ++ ".weight")) {
             if (e.rank != 2 or (e.dtype != .bf16 and e.dtype != .f8_e4m3 and e.dtype != .u8)) return null;
             const s = if (comptime std.mem.eql(u8, class[0], ".linear_attn")) try heads_cut.delta(h, 0) else try heads_cut.attention(h, 0);
-            const pad_n = if (e.dtype == .f8_e4m3) cuda.mxfp8.padded(s.n) else cuda.nvfp4.padded(s.n);
-            // the stitched weight packs as one: its rows past the last part's padded once, counted with the first
-            const pad: u64 = if (i == 0) pad_n - s.n else 0;
-            const rows: u64 = s.ranges[i].rows() + pad;
             const dim1: u64 = e.dim(1);
             return switch (e.dtype) {
-                .bf16 => rows * dim1 * 2,
+                .bf16 => (s.ranges[i].rows() + if (i == 0) cuda.nvfp4.padded(s.n) - s.n else 0) * dim1 * 2,
                 .f8_e4m3 => blk: {
-                    const codes = rows * dim1;
+                    const pad: u64 = if (i == 0) cuda.mxfp8.padded(s.n) - s.n else 0;
+                    const codes = (s.ranges[i].rows() + pad) * dim1;
                     break :blk codes + codes / 32;
                 },
                 .u8 => blk: {
-                    const codes = rows * dim1;
+                    // Per-part padding covers both equal-scale and distinct weight_scale_2 packing.
+                    const codes = cuda.nvfp4.padded(s.ranges[i].rows()) * dim1;
                     break :blk codes + codes / 8;
                 },
                 else => unreachable,
@@ -231,7 +229,9 @@ test "the head split's per-rank bytes: stitched parts as packed once, half the c
     const fp8: Entry = .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ 10240, k, 1, 1, 1 }, .begin = 0, .end = 10240 * k };
     try std.testing.expectEqual(@as(?u64, (5120 + 80) * k * 33 / 32), try headBytes(root ++ ".in_proj_qkv.weight", fp8, 2));
     const fp4: Entry = .{ .dtype = .u8, .rank = 2, .shape = .{ 10240, k / 2, 1, 1, 1 }, .begin = 0, .end = 10240 * (k / 2) };
-    try std.testing.expectEqual(@as(?u64, (5120 + 80) * (k / 2) * 9 / 8), try headBytes(root ++ ".in_proj_qkv.weight", fp4, 2));
+    try std.testing.expectEqual(@as(?u64, 5120 * (k / 2) * 9 / 8), try headBytes(root ++ ".in_proj_qkv.weight", fp4, 2));
+    const fp4_b: Entry = .{ .dtype = .u8, .rank = 2, .shape = .{ 48, k / 2, 1, 1, 1 }, .begin = 0, .end = 48 * (k / 2) };
+    try std.testing.expectEqual(@as(?u64, 128 * (k / 2) * 9 / 8), try headBytes(root ++ ".in_proj_b.weight", fp4_b, 2));
     var affine = bf.entry(10240, k / 8);
     affine.dtype = .u32;
     try std.testing.expectEqual(@as(?u64, null), try headBytes(root ++ ".in_proj_qkv.weight", affine, 2));

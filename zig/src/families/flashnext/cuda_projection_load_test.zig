@@ -470,6 +470,27 @@ test "stitchCutMicro and stitchCutNvfp4 slice ranged rows across parts and match
     try std.testing.expectEqualSlices(u8, n_whole_b.scales[4..16], n_cut.scales[8..20]);
     var diff: FakeNvfp4 = .{ .gs_b = 0.5 };
     try std.testing.expectError(error.UnexpectedTensor, source.stitchCutNvfp4(a, &diff, "root", &parts, &ranges, 5, 64));
+    // Per-part loaders retain distinct weight_scale_2 values (0.25 and 0.5) without recalibrating codes or scales.
+    var raw_parts = try source.readNvfp4Parts(a, &diff, "root", &parts);
+    defer raw_parts.deinit(a);
+    try std.testing.expect(!raw_parts.same_scale and raw_parts.len == 2 and raw_parts.n == 8 and raw_parts.k == 64);
+    try std.testing.expectEqual(@as(f32, 0.25), raw_parts.items[0].value.global_scale);
+    try std.testing.expectEqual(@as(f32, 0.5), raw_parts.items[1].value.global_scale);
+    try std.testing.expectEqualSlices(u8, n_whole_a.codes, raw_parts.items[0].value.codes);
+    try std.testing.expectEqualSlices(u8, n_whole_a.scales, raw_parts.items[0].value.scales);
+    try std.testing.expectEqualSlices(u8, n_whole_b.codes, raw_parts.items[1].value.codes);
+    try std.testing.expectEqualSlices(u8, n_whole_b.scales, raw_parts.items[1].value.scales);
+    var cut_parts = try source.cutNvfp4Parts(a, &diff, "root", &parts, &ranges, 5, 64);
+    defer cut_parts.deinit(a);
+    try std.testing.expect(!cut_parts.same_scale and cut_parts.len == 2 and cut_parts.n == 5);
+    try std.testing.expectEqual(@as(usize, 3), cut_parts.items[0].whole_n);
+    try std.testing.expectEqual(@as(usize, 5), cut_parts.items[1].whole_n);
+    try std.testing.expectEqual(@as(f32, 0.25), cut_parts.items[0].value.global_scale);
+    try std.testing.expectEqual(@as(f32, 0.5), cut_parts.items[1].value.global_scale);
+    try std.testing.expectEqualSlices(u8, n_whole_a.codes[0..32], cut_parts.items[0].value.codes[0..32]);
+    try std.testing.expectEqualSlices(u8, n_whole_a.codes[64..96], cut_parts.items[0].value.codes[32..64]);
+    try std.testing.expectEqualSlices(u8, n_whole_b.codes[32..128], cut_parts.items[1].value.codes);
+    try std.testing.expectEqualSlices(u8, n_whole_b.scales[4..16], cut_parts.items[1].value.scales);
 }
 
 const DequantStore = struct {
