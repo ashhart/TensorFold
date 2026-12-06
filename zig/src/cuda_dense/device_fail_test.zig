@@ -239,9 +239,6 @@ test "dense decode keeps the baseline chunk and merge arithmetic for every forme
     k.kv_write = function(&d, 3);
     k.chunk = function(&d, 4);
     k.merge = function(&d, 5);
-    k.dense_kv_write = function(&d, 6);
-    k.dense_chunk = function(&d, 7);
-    k.dense_merge = function(&d, 8);
     const pass = @import("pass.zig");
     const R = @import("tiny_test.zig").Tiny;
     var chains: [9]pass.Chain = undefined;
