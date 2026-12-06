@@ -86,12 +86,16 @@ pub fn centeredScale(gpa: std.mem.Allocator, ck: *ckpt.Checkpoint, path: []const
 
 /// Gamma versus gamma - 1 follows the attn hc_norm means, and an ambiguous checkpoint is refused.
 pub fn normsAroundOne(ck: *ckpt.Checkpoint, cfg: *const config_mod.Config, wide: usize) !bool {
+    return normsAroundOneWith(ck, cfg, wide, "language_model.");
+}
+
+fn normsAroundOneWith(ck: *ckpt.Checkpoint, cfg: *const config_mod.Config, wide: usize, text_root: []const u8) !bool {
     if (cfg.layers < 8) return false; // model.py:353: fewer than 8 anchors decides nothing and stores around zero
     var means: std.ArrayList(f64) = .empty;
     defer means.deinit(ck.gpa);
     for (0..cfg.layers) |i| {
         var buf: [256]u8 = undefined;
-        const name = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.attn_hyper_connection.hc_norm.weight", .{i});
+        const name = try std.fmt.bufPrint(&buf, "{s}model.layers.{d}.attn_hyper_connection.hc_norm.weight", .{ text_root, i });
         const t = try ck.get(name);
         if (t.dtype != .bf16 or t.dim(0) != wide) return error.UnexpectedTensor;
         const in16 = std.mem.bytesAsSlice(u16, t.bytes);
@@ -112,16 +116,26 @@ pub fn normsAroundOne(ck: *ckpt.Checkpoint, cfg: *const config_mod.Config, wide:
     return around_one;
 }
 
-fn putHc(out: *Out, gpa: std.mem.Allocator, a: std.mem.Allocator, ck: *ckpt.Checkpoint, cfg: *const config_mod.Config, name: []const u8, stem: []const u8, inject: bool, around_one: bool, wide: usize) !void {
+fn putHc(out: *Out, gpa: std.mem.Allocator, a: std.mem.Allocator, ck: *ckpt.Checkpoint, cfg: *const config_mod.Config, name: []const u8, stem: []const u8, inject: bool, allow_fused: bool, around_one: bool, wide: usize) !void {
     var down_paths: [2][]const u8 = undefined;
     var down_n: usize = 1;
     down_paths[0] = try std.fmt.allocPrint(a, "{s}.input_mix_weight_down", .{stem});
+    var fused_inject = false;
     if (inject) {
-        down_paths[1] = try std.fmt.allocPrint(a, "{s}.block_inject_weight", .{stem});
-        down_n = 2;
+        const inject_path = try std.fmt.allocPrint(a, "{s}.block_inject_weight", .{stem});
+        const has_inject = ck.has(try std.fmt.allocPrint(a, "{s}.weight", .{inject_path})) or
+            ck.has(try std.fmt.allocPrint(a, "{s}.scales", .{inject_path})) or
+            ck.has(try std.fmt.allocPrint(a, "{s}.biases", .{inject_path}));
+        if (has_inject) {
+            down_paths[1] = inject_path;
+            down_n = 2;
+        } else if (allow_fused) {
+            fused_inject = true;
+        } else return error.MissingTensor;
     }
     var storage: [2]Q = undefined;
     for (down_paths[0..down_n], 0..) |p, i| storage[i] = try qlinear(ck, cfg, p);
+    if (fused_inject and storage[0].rows != cfg.hc_lowrank + cfg.hc_count) return error.UnexpectedTensor;
     var scratch = std.heap.ArenaAllocator.init(gpa);
     defer scratch.deinit();
     const down = try hcDown(scratch.allocator(), storage[0..down_n]); // a pair of two widths widens to the wider (QWeights.of)
@@ -247,10 +261,12 @@ fn putConvSlice(out: *Out, gpa: std.mem.Allocator, ck: *ckpt.Checkpoint, name: [
     try out.put(name, "F32", &.{ c, w }, bytes);
 }
 
-/// The n-gram tables' group starts: 8 groups of ceil(shards/8), each start the rows before it (PleTables, embed.py).
-fn pleStarts(gpa: std.mem.Allocator, ck: *ckpt.Checkpoint, cfg: *const config_mod.Config, ple_layer: usize, spelling: []const u8) ![]u8 {
+/// The n-gram tables' group starts: 8 groups of ceil(tables/8), each start the rows before it (PleTables, embed.py).
+fn pleStarts(gpa: std.mem.Allocator, ck: *ckpt.Checkpoint, cfg: *const config_mod.Config, ple_layer: usize, text_root: []const u8, spelling: []const u8, layout: index_mod.NgramLayout) ![]u8 {
     const groups = 8;
-    const per = (cfg.ngram_shards + groups - 1) / groups;
+    const total = try index_mod.ngramTableCount(cfg, layout);
+    const per = (total + groups - 1) / groups;
+    const ref: ?config_mod.PleRef = if (layout == .per_head and total == 16 and cfg.ngram == 3) try config_mod.pleRef(cfg) else null;
     const out = try gpa.alloc(u8, groups * 4);
     errdefer gpa.free(out);
     const out32 = std.mem.bytesAsSlice(u32, out);
@@ -259,9 +275,10 @@ fn pleStarts(gpa: std.mem.Allocator, ck: *ckpt.Checkpoint, cfg: *const config_mo
         out32[g] = @intCast(at);
         for (0..per) |s| {
             const id = g * per + s;
-            if (id >= cfg.ngram_shards) break;
+            if (id >= total) break;
             var buf: [256]u8 = undefined;
-            const t = try ck.get(try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.ple.ple_embedding.ngram_embedding.{s}{d}.weight", .{ ple_layer, spelling, id }));
+            const t = try ck.get(try std.fmt.bufPrint(&buf, "{s}model.layers.{d}.ple.ple_embedding.ngram_embedding.{s}{d}.weight", .{ text_root, ple_layer, spelling, id }));
+            if (ref) |r| if (t.dim(0) != @as(usize, @intCast(r.sizes[id]))) return error.UnexpectedTensor;
             at += t.dim(0);
         }
     }
@@ -329,13 +346,7 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
     // Finish the build-time source identity walk before retaining both checkpoint tensor indices.
     const identity = try pio.identityWithContent(gpa, io, model_dir, root, true);
     defer gpa.free(identity);
-    // the vision tower's tensors stay unconverted: a rank-five entry must not stop the no-dump build
-    var ck = try ckpt.Checkpoint.openModelPrefix(gpa, io, model_dir, "language_model.");
-    defer ck.close();
-    const wide = try cfg.wide();
-    var report: Report = .{};
-    report.norms_around_one = try normsAroundOne(&ck, &cfg, wide);
-    // the checkpoint's index drives the shard spelling, the source identity and the recorded shard list
+    // the checkpoint's index drives the text prefix, shard spelling, layout and recorded shard list
     const index_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
     defer gpa.free(index_path);
     const index_text = try Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(1 << 26));
@@ -343,14 +354,27 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
     var parsed_index = try std.json.parseFromSlice(std.json.Value, gpa, index_text, .{});
     defer parsed_index.deinit();
     const weight_map = try st.index.weightMap(parsed_index.value);
+    const text_root = try index_mod.textRoot(weight_map);
+    const allow_fused = text_root.len == 0;
     const spelling = index_mod.ngramSpelling(weight_map);
+    const ngram_layout = try index_mod.ngramLayout(weight_map, &cfg);
+    const ngram_count = try index_mod.ngramTableCount(&cfg, ngram_layout);
     const has_mtp = cfg.mtp.layers > 0 and index_mod.hasMtp(weight_map);
     const mtp_root = index_mod.mtpRoot(weight_map); // oMLX keeps the head outside language_model.
+    // the vision tower's tensors stay unconverted: a rank-five entry must not stop the no-dump build
+    var ck = if (text_root.len > 0)
+        try ckpt.Checkpoint.openModelPrefix(gpa, io, model_dir, text_root)
+    else
+        try ckpt.Checkpoint.openModelPrefixes(gpa, io, model_dir, &.{ "model.embed_tokens.", "model.hyper_connection_mixer.", "model.layers.", "lm_head." });
+    defer ck.close();
+    const wide = try cfg.wide();
+    var report: Report = .{};
+    report.norms_around_one = try normsAroundOneWith(&ck, &cfg, wide, text_root);
     var ck_mtp = if (has_mtp and std.mem.eql(u8, mtp_root, "mtp")) try ckpt.Checkpoint.openModelPrefix(gpa, io, model_dir, "mtp.") else null;
     defer if (ck_mtp) |*m| m.close();
     const ckm = if (ck_mtp) |*m| m else &ck;
     // the directly read tensors
-    try @import("pack_raw.zig").checkAll(&ck, ckm, &strict, &cfg, mtp_root, spelling, has_mtp);
+    try @import("pack_raw.zig").checkAll(&ck, ckm, &strict, &cfg, text_root, mtp_root, spelling, ngram_count, has_mtp);
     var buf: [256]u8 = undefined;
     var ple_layer: ?usize = null;
     for (0..cfg.layers) |i| {
@@ -365,9 +389,9 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
         std.mem.bytesAsSlice(u32, eps)[0] = @bitCast(cfg.eps);
         try decode.put("eps", "F32", &.{1}, eps);
         for (0..cfg.layers) |i| {
-            const stem = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}", .{i});
-            try putHc(&decode, gpa, a, &ck, &cfg, try std.fmt.allocPrint(a, "L{d}.ahc", .{i}), try std.fmt.allocPrint(a, "{s}.attn_hyper_connection", .{stem}), true, report.norms_around_one, wide);
-            try putHc(&decode, gpa, a, &ck, &cfg, try std.fmt.allocPrint(a, "L{d}.mhc", .{i}), try std.fmt.allocPrint(a, "{s}.mlp_hyper_connection", .{stem}), true, report.norms_around_one, wide);
+            const stem = try std.fmt.bufPrint(&buf, "{s}model.layers.{d}", .{ text_root, i });
+            try putHc(&decode, gpa, a, &ck, &cfg, try std.fmt.allocPrint(a, "L{d}.ahc", .{i}), try std.fmt.allocPrint(a, "{s}.attn_hyper_connection", .{stem}), true, allow_fused, report.norms_around_one, wide);
+            try putHc(&decode, gpa, a, &ck, &cfg, try std.fmt.allocPrint(a, "L{d}.mhc", .{i}), try std.fmt.allocPrint(a, "{s}.mlp_hyper_connection", .{stem}), true, allow_fused, report.norms_around_one, wide);
             try putRouter(&decode, gpa, a, &ck, &cfg, try std.fmt.allocPrint(a, "L{d}.moe.router", .{i}), try std.fmt.allocPrint(a, "{s}.mlp.gate", .{stem}), try std.fmt.allocPrint(a, "{s}.mlp.shared_expert_gate", .{stem}));
             if ((try cfg.kind(i)) == .linear_attention) {
                 var in_members: [4]Q = undefined;
@@ -410,12 +434,12 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
                 }
             }
         }
-        try putHc(&decode, gpa, a, &ck, &cfg, "mix", "language_model.model.hyper_connection_mixer", false, report.norms_around_one, wide);
-        const head = try qlinear(&ck, &cfg, "language_model.lm_head");
+        try putHc(&decode, gpa, a, &ck, &cfg, "mix", try std.fmt.allocPrint(a, "{s}model.hyper_connection_mixer", .{text_root}), false, false, report.norms_around_one, wide);
+        const head = try qlinear(&ck, &cfg, try std.fmt.allocPrint(a, "{s}lm_head", .{text_root}));
         const head_members = [_]Q{head};
         try putLane(&decode, gpa, "head", head_members[0..]);
         if (ple_layer) |pl| {
-            const stem = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}", .{pl});
+            const stem = try std.fmt.bufPrint(&buf, "{s}model.layers.{d}", .{ text_root, pl });
             var kv_members: [2]Q = undefined;
             kv_members[0] = try qlinear(&ck, &cfg, try std.fmt.allocPrint(a, "{s}.ple.key_proj", .{stem}));
             kv_members[1] = try qlinear(&ck, &cfg, try std.fmt.allocPrint(a, "{s}.ple.value_proj", .{stem}));
@@ -426,13 +450,13 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
             }
             try putConvSlice(&decode, gpa, &ck, "ple.conv", try std.fmt.allocPrint(a, "{s}.ple.conv1d.weight", .{stem}), true);
             try tableScale(&ck, weight_map, try std.fmt.allocPrint(a, "{s}.ple.ple_embedding.ngram_embedding.weight_scale", .{stem}));
-            const starts = try pleStarts(gpa, &ck, &cfg, pl, spelling);
+            const starts = try pleStarts(gpa, &ck, &cfg, pl, text_root, spelling, ngram_layout);
             try decode.put("ple.starts", "U32", &.{8}, starts);
         }
         if (has_mtp) if (draft_vocab) |vocab_path| {
             const ids = try draftIdList(gpa, io, vocab_path, cfg.vocab);
             report.draft_ids = ids.len;
-            try putMtp(&decode, gpa, a, ckm, &ck, mtp_root, &cfg, ids, &report, wide);
+            try putMtp(&decode, gpa, a, ckm, &ck, text_root, mtp_root, &cfg, ids, &report, wide);
             try decode.put("mtp.draft_ids", "U32", &.{ids.len}, ids);
         };
         report.decode_tensors = decode.names.items.len;
@@ -443,7 +467,7 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
         var mlx = Out.init(gpa);
         defer mlx.deinit();
         for (0..cfg.layers) |i| {
-            const stem = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}", .{i});
+            const stem = try std.fmt.bufPrint(&buf, "{s}model.layers.{d}", .{ text_root, i });
             if ((try cfg.kind(i)) == .linear_attention) {
                 try putMlxProjection(&mlx, gpa, a, &ck, &cfg, try std.fmt.allocPrint(a, "L{d}.gdn.in", .{i}), &.{ "linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.in_proj_b", "linear_attn.in_proj_a" }, stem);
                 try putMlxProjection(&mlx, gpa, a, &ck, &cfg, try std.fmt.allocPrint(a, "L{d}.gdn.out", .{i}), &.{"linear_attn.out_proj"}, stem);
@@ -453,7 +477,7 @@ pub fn buildWithCache(gpa: std.mem.Allocator, io: Io, model_dir: []const u8, out
             }
         }
         if (ple_layer) |pl| {
-            const stem = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}", .{pl});
+            const stem = try std.fmt.bufPrint(&buf, "{s}model.layers.{d}", .{ text_root, pl });
             try putMlxProjection(&mlx, gpa, a, &ck, &cfg, "ple.kv", &.{ "ple.key_proj", "ple.value_proj" }, stem);
         }
         report.mlx_tensors = mlx.names.items.len;
@@ -507,10 +531,10 @@ fn mlxPart(out: *Out, gpa: std.mem.Allocator, a: std.mem.Allocator, name: []cons
 }
 
 /// The mtp.* decode tensors: the MTP layer's hc/att/moe classes, its norms, and the draft head over the id list.
-fn putMtp(out: *Out, gpa: std.mem.Allocator, a: std.mem.Allocator, ck: *ckpt.Checkpoint, text: *ckpt.Checkpoint, root: []const u8, cfg: *const config_mod.Config, ids: []const u32, report: *Report, wide: usize) !void {
+fn putMtp(out: *Out, gpa: std.mem.Allocator, a: std.mem.Allocator, ck: *ckpt.Checkpoint, text: *ckpt.Checkpoint, text_root: []const u8, root: []const u8, cfg: *const config_mod.Config, ids: []const u32, report: *Report, wide: usize) !void {
     const layer_stem = try std.fmt.allocPrint(a, "{s}.layers.0", .{root});
-    try putHc(out, gpa, a, ck, cfg, "mtp.ahc", try std.fmt.allocPrint(a, "{s}.attn_hyper_connection", .{layer_stem}), true, report.norms_around_one, wide);
-    try putHc(out, gpa, a, ck, cfg, "mtp.mhc", try std.fmt.allocPrint(a, "{s}.mlp_hyper_connection", .{layer_stem}), true, report.norms_around_one, wide);
+    try putHc(out, gpa, a, ck, cfg, "mtp.ahc", try std.fmt.allocPrint(a, "{s}.attn_hyper_connection", .{layer_stem}), true, false, report.norms_around_one, wide);
+    try putHc(out, gpa, a, ck, cfg, "mtp.mhc", try std.fmt.allocPrint(a, "{s}.mlp_hyper_connection", .{layer_stem}), true, false, report.norms_around_one, wide);
     try putRouter(out, gpa, a, ck, cfg, "mtp.moe.router", try std.fmt.allocPrint(a, "{s}.mlp.gate", .{layer_stem}), try std.fmt.allocPrint(a, "{s}.mlp.shared_expert_gate", .{layer_stem}));
     var proj_members: [4]Q = undefined;
     const proj_names = [_][]const u8{ "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.indexer.index_qk_proj" };
@@ -527,7 +551,7 @@ fn putMtp(out: *Out, gpa: std.mem.Allocator, a: std.mem.Allocator, ck: *ckpt.Che
         const scale = try centeredScale(gpa, ck, try std.fmt.allocPrint(a, "{s}.self_attn.indexer.{s}", .{ layer_stem, n }), report.norms_around_one);
         try out.put(try std.fmt.allocPrint(a, "mtp.att.{s}", .{pack_name}), "F32", &.{cfg.index_dim}, scale);
     }
-    try putHc(out, gpa, a, ck, cfg, "mtp.mix", try std.fmt.allocPrint(a, "{s}.hyper_connection_mixer", .{root}), false, report.norms_around_one, wide);
+    try putHc(out, gpa, a, ck, cfg, "mtp.mix", try std.fmt.allocPrint(a, "{s}.hyper_connection_mixer", .{root}), false, false, report.norms_around_one, wide);
     const fce = try qlinear(ck, cfg, try std.fmt.allocPrint(a, "{s}.fc_embedding", .{root}));
     const fce_members = [_]Q{fce};
     try putLane(out, gpa, "mtp.fce", fce_members[0..]);
@@ -538,7 +562,7 @@ fn putMtp(out: *Out, gpa: std.mem.Allocator, a: std.mem.Allocator, ck: *ckpt.Che
     try out.put("mtp.enorm.scale", "F32", &.{cfg.hidden}, enorm);
     const hnorm = try centeredScale(gpa, ck, try std.fmt.allocPrint(a, "{s}.pre_fc_norm_hidden.weight", .{root}), report.norms_around_one);
     try out.put("mtp.hnorm.scale", "F32", &.{wide}, hnorm);
-    const head = try qlinear(text, cfg, "language_model.lm_head"); // the head sits with the text model
+    const head = try qlinear(text, cfg, try std.fmt.allocPrint(a, "{s}lm_head", .{text_root})); // the head sits with the text model
     try putDraftHead(out, gpa, a, "mtp.draft", head, ids);
 }
 

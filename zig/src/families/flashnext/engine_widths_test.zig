@@ -93,3 +93,26 @@ test "a check program that reads only 6/32 refuses a 4/32 checkpoint and one 6/3
         try std.testing.expectEqual(case.six, try ew.uniformDir(a, io, dir));
     }
 }
+
+test "top-level 4-bit g64 per-head PLE widths read across all 16 tables and refuse head mismatches" {
+    const q35_4bit_config = @embedFile("fixtures/qwen4_35b_4bit_config.json");
+    var c = try config.parse(a, q35_4bit_config);
+    defer c.deinit();
+    var w = try widths.Widths.init(a, &c);
+    defer w.deinit();
+    const s = try ew.readFor(&c, &w, "", "", 16, null, false, false);
+    try std.testing.expect(!s.uniform);
+    try std.testing.expectEqual([2]usize{ 4, 64 }, s.embed.?);
+    try std.testing.expectEqual([2]usize{ 4, 64 }, s.ple.?);
+    try std.testing.expect(s.mtp == null);
+    try std.testing.expectEqual([4]usize{ 4, 64, 4, 64 }, s.layers[0].?.gu);
+    try std.testing.expectEqual([4]usize{ 4, 64, 4, 64 }, s.layers[39].?.down);
+
+    const mixed = try std.mem.replaceOwned(u8, a, q35_4bit_config, "\"mode\": \"affine\"", "\"mode\": \"affine\", \"model.layers.1.ple.ple_embedding.ngram_embedding.15\": {\"bits\": 8, \"group_size\": 64}");
+    defer a.free(mixed);
+    var cm = try config.parse(a, mixed);
+    defer cm.deinit();
+    var wm = try widths.Widths.init(a, &cm);
+    defer wm.deinit();
+    try std.testing.expectError(error.NgramTableWidths, ew.readFor(&cm, &wm, "", "", 16, null, false, false));
+}

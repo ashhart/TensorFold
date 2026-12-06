@@ -315,7 +315,7 @@ pub fn attach(p: *const Prompt, m: *Model, mtp_root: []const u8) !void {
         );
     }
     m.ple.kv.rows = try fromPack(r, sh, p.ple_kv, "ple.kv", d);
-    const head = try raw(r, "language_model.lm_head", s.vocab, d);
+    const head = try raw(r, if (r.text_root.len == 0) "lm_head" else "language_model.lm_head", s.vocab, d);
     m.head.rows = try single(r, sh, head);
     if (m.has_mtp) if (p.mtp_w) |mw| {
         m.mtp.proj.rows = try fromPack(r, sh, mw[0], "mtp.att.proj", d);
