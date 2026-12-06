@@ -10,6 +10,9 @@ const quant_wrong = error.UnsupportedQwen4XpuFormat;
 const official =
     \\{"model_type":"qwen4_moe","quantization_config":{"quant_method":"fp8","weight_block_size":[128,128]},"text_config":{
     \\"model_type":"qwen4_moe_text","hidden_size":2048,"num_hidden_layers":40,"num_attention_heads":16,
+    \\"hidden_act":"silu","attention_bias":false,"rms_norm_eps":1e-6,"output_gate_type":"sigmoid",
+    \\"partial_rotary_factor":0.25,"mamba_ssm_dtype":"float32","tie_word_embeddings":false,
+    \\"rope_parameters":{"rope_type":"default","rope_theta":10000000,"partial_rotary_factor":0.25},
     \\"num_key_value_heads":2,"head_dim":256,"linear_num_key_heads":16,"linear_num_value_heads":32,
     \\"linear_key_head_dim":128,"linear_value_head_dim":128,"linear_conv_kernel_dim":4,
     \\"num_experts":256,"num_experts_per_tok":8,"moe_intermediate_size":512,
@@ -194,6 +197,46 @@ test "Qwen4 FP8 geometry: a PLE layer list other than [2] is refused" {
             var ids = std.json.Array.init(a);
             try ids.append(.{ .integer = 3 });
             try o.put(a, "ple_layer_ids", .{ .array = ids });
+        }
+    }.f);
+}
+
+test "Qwen4 FP8 geometry: fixed kernel arithmetic cannot silently ignore config overrides" {
+    const Case = struct { field: []const u8, value: []const u8 };
+    const cases = [_]Case{
+        .{ .field = "hidden_act", .value = "\"gelu\"" },
+        .{ .field = "attention_bias", .value = "true" },
+        .{ .field = "rms_norm_eps", .value = "0.00001" },
+        .{ .field = "output_gate_type", .value = "\"tanh\"" },
+        .{ .field = "partial_rotary_factor", .value = "0.5" },
+        .{ .field = "mamba_ssm_dtype", .value = "\"bfloat16\"" },
+        .{ .field = "tie_word_embeddings", .value = "true" },
+        .{ .field = "rope_parameters", .value = "null" },
+        .{ .field = "rope_parameters", .value = "{\"rope_type\":\"linear\",\"rope_theta\":10000000,\"partial_rotary_factor\":0.25}" },
+        .{ .field = "rope_parameters", .value = "{\"rope_type\":\"default\",\"rope_theta\":10000,\"partial_rotary_factor\":0.25}" },
+        .{ .field = "rope_parameters", .value = "{\"rope_type\":\"default\",\"rope_theta\":10000000,\"partial_rotary_factor\":0.5}" },
+    };
+    for (cases) |case| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var root = try std.json.parseFromSliceLeaky(std.json.Value, a, fixture.config, .{});
+        const value = try std.json.parseFromSliceLeaky(std.json.Value, a, case.value, .{});
+        try root.object.getPtr("text_config").?.object.put(a, case.field, value);
+        const bytes = try std.json.Stringify.valueAlloc(a, root, .{});
+        try t.expectError(shape_wrong, geometry.parse(t.allocator, bytes));
+    }
+}
+
+test "Qwen4 FP8 geometry: missing arithmetic and malformed scalar types are refused" {
+    try refused(struct {
+        fn f(_: std.mem.Allocator, o: *std.json.ObjectMap) !void {
+            _ = o.orderedRemove("rms_norm_eps");
+        }
+    }.f);
+    try refused(struct {
+        fn f(a: std.mem.Allocator, o: *std.json.ObjectMap) !void {
+            try o.put(a, "attention_bias", .{ .string = "false" });
         }
     }.f);
 }
