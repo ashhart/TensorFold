@@ -243,6 +243,7 @@ pub const Dory = struct {
         defer x.restore_slot = null;
         x.restored = 0;
         const got = try pr.plan(x.gpa, &x.pool.?, .of(s.prompt()), s.history_len, s.shared_prefixes, @ptrCast(s), adopt);
+        s.cache_why = got.why;
         if (got.from == x.restored) return got;
         for (adopt.items) |id| x.pool.?.release(id);
         x.gpa.free(got.marks);

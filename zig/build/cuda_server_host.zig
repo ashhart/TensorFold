@@ -20,6 +20,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     _ = @import("server.zig").addTo(b, pair_server, host, .debug);
     b.step("test-pair-health-host", "Pair failure status, public health and follower owner shutdown without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pair_server, .filters = &.{"pair failure:"} })).step);
     const server_json = @import("server.zig").addTo(b, server_tests, host, .debug);
+    b.step("test-cache-why-host", "Cache miss metadata, metrics and unchanged replies with diagnostics off").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"cache why:"} })).step);
     @import("rank_secret_host.zig").cliTests(b, host, server_tests);
     const confidential_cli = b.createModule(.{
         .root_source_file = b.path("zig/src/server/cli.zig"),

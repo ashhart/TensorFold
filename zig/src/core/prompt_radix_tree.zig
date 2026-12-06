@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const pc = @import("prompt_cache.zig");
 const parts = @import("prompt_radix_parts.zig");
 const tail_mod = @import("prompt_radix_tail.zig");
+const why = @import("lanes").paged_why;
 
 pub const Saved = pc.Saved;
 pub const Snapshots = pc.Snapshots;
@@ -128,6 +129,8 @@ pub const Tree = struct {
     /// Snapshots the tree holds.
     snaps: usize = 0,
     counts: Counts = .{},
+    gone: why.Gone = .{},
+    removal_reason: why.Reason = .evicted,
 
     pub fn init(gpa: Allocator, family: Snapshots, pages: Pages, page: usize, ahead: usize, per: usize) !Tree {
         const root = try gpa.create(Node);
@@ -149,6 +152,10 @@ pub const Tree = struct {
     pub fn clear(t: *Tree) void {
         const r = t.root;
         std.debug.assert(r.pins == 0);
+        const before = t.removal_reason;
+        t.removal_reason = .cleared;
+        t.rememberClear(r);
+        t.removal_reason = before;
         for (r.kids.items) |k| t.drop(k);
         r.kids.clearRetainingCapacity();
         if (r.entry) |e| t.dropEntry(e);
@@ -157,6 +164,12 @@ pub const Tree = struct {
         r.entry = null;
         t.counts.evicted += t.snaps;
         t.snaps = 0;
+    }
+    fn rememberClear(t: *Tree, n: *Node) void {
+        if (n.entry != null) why.removed(t, @as(Found, .{ .node = n }), .cleared);
+        for (n.tails.items, 0..) |_, i| why.removed(t, @as(Found, .{ .node = n, .tail = i }), .cleared);
+        if (n.parent != null) why.pruned(t, n);
+        for (n.kids.items) |kid| t.rememberClear(kid);
     }
 
     /// Distinct pages the tree holds: what its page limit counts.
@@ -417,6 +430,7 @@ pub const Tree = struct {
     pub fn evict(t: *Tree, n: *Node) void {
         const e = n.entry orelse return;
         std.debug.assert(n.pins == 0); // a keep or a restore in progress
+        why.removed(t, @as(Found, .{ .node = n }), t.removal_reason);
         t.dropEntry(e);
         n.entry = null;
         t.snaps -= 1;
@@ -431,8 +445,15 @@ pub const Tree = struct {
         t.dropTail(f.node, i);
         t.prune(f.node);
     }
+    pub fn evictAtReason(t: *Tree, f: Found, reason: why.Reason) void {
+        const before = t.removal_reason;
+        t.removal_reason = reason;
+        defer t.removal_reason = before;
+        t.evictAt(f);
+    }
 
     fn dropTail(t: *Tree, n: *Node, i: usize) void {
+        why.removed(t, @as(Found, .{ .node = n, .tail = i }), t.removal_reason);
         t.dropEntry(n.tails.orderedRemove(i));
         t.snaps -= 1;
         t.counts.evicted += 1;
@@ -444,6 +465,7 @@ pub const Tree = struct {
         while (n.parent) |parent| {
             if (n.kids.items.len > 0 or n.entry != null or n.tails.items.len > 0 or n.pins > 0) return;
             const slot = std.mem.indexOfScalar(*Node, parent.kids.items, n).?;
+            why.pruned(t, n);
             _ = parent.kids.swapRemove(slot);
             t.drop(n);
             n = parent;
