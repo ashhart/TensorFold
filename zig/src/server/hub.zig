@@ -41,8 +41,7 @@ fn newestSnapshot(a: Allocator, io: std.Io, snapshots: []const u8) !?[]const u8 
     while (try it.next(io)) |e| {
         if (e.kind != .directory) continue;
         const snapshot = try std.fs.path.join(a, &.{ snapshots, e.name });
-        const config = try std.fs.path.join(a, &.{ snapshot, "config.json" });
-        std.Io.Dir.cwd().access(io, config, .{}) catch continue;
+        if (@import("checkpoint_config").optional(a, io, snapshot) == null) continue;
         const st = std.Io.Dir.cwd().statFile(io, snapshot, .{}) catch continue;
         if (newest_mtime == null or st.mtime.nanoseconds > newest_mtime.?.nanoseconds) {
             newest_mtime = st.mtime;
@@ -64,7 +63,7 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
     const at = std.mem.indexOfScalar(u8, model, '@');
     const id = if (at) |i| model[0..i] else model;
     const wanted = if (at) |i| model[i + 1 ..] else null;
-    const revision_ok = wanted == null or (wanted.?.len > 0 and std.mem.indexOf(u8, wanted.?, "..") == null and for (wanted.?) |ch| {
+    const revision_ok = wanted == null or (wanted.?.len > 0 and wanted.?[0] != '.' and std.mem.indexOf(u8, wanted.?, "..") == null and for (wanted.?) |ch| {
         if (!(std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.')) break false;
     } else true);
     if (!isRepoId(id) or !revision_ok) {
@@ -118,7 +117,9 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
 /// The name a server answers to: --name, else the repo's or directory's last part.
 pub fn servedName(name: []const u8, model: []const u8, dir: []const u8) []const u8 {
     if (name.len > 0) return name;
-    const bare = if (std.mem.indexOfScalar(u8, model, '@')) |i| model[0..i] else model;
+    // A model that resolved as itself is a directory: keep its name whole, '@' included.
+    const local = std.mem.eql(u8, std.mem.trimEnd(u8, model, "/"), std.mem.trimEnd(u8, dir, "/"));
+    const bare = if (local) model else if (std.mem.indexOfScalar(u8, model, '@')) |i| model[0..i] else model;
     const source = if (isRepoId(bare)) std.mem.trimEnd(u8, bare, "/") else std.mem.trimEnd(u8, dir, "/");
     return std.fs.path.basename(source);
 }
@@ -127,6 +128,8 @@ test "repo ids" {
     try std.testing.expect(isRepoId("TensorFold/Qwen3.8-27B-MLX-4bit"));
     try std.testing.expect(!isRepoId("/models/x") and !isRepoId("a/b/c") and !isRepoId("plain"));
     try std.testing.expectEqualStrings("x", servedName("", "/models/x/", "/models/x/"));
+    try std.testing.expectEqualStrings("x@7b", servedName("", "models/x@7b", "models/x@7b"));
+    try std.testing.expectEqualStrings("Repo", servedName("", "Org/Repo@snap2", "/h/models--Org--Repo/snapshots/abc"));
 }
 
 test "resolve takes REPO@REVISION and the no-refs/main fallback" {
@@ -140,8 +143,11 @@ test "resolve takes REPO@REVISION and the no-refs/main fallback" {
     const repo = try std.fs.path.join(a, &.{ root, "models--Org--Repo" });
     const sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const sha_c = "cccccccccccccccccccccccccccccccccccccccc";
     for ([_][]const u8{ sha_a, sha_b }) |sha| try std.Io.Dir.cwd().createDirPath(io, try std.fs.path.join(a, &.{ repo, "snapshots", sha }));
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ repo, "snapshots", sha_b, "config.json" }), .data = "{}" });
+    // The newest entry's config is a directory, not a readable file: the fallback must skip it, as info does.
+    try std.Io.Dir.cwd().createDirPath(io, try std.fs.path.join(a, &.{ repo, "snapshots", sha_c, "config.json" }));
     var env: std.process.Environ.Map = .{ .array_hash_map = .empty, .allocator = a };
     try env.put("HF_HUB_CACHE", root);
     var problem: []const u8 = "";
@@ -153,6 +159,8 @@ test "resolve takes REPO@REVISION and the no-refs/main fallback" {
     try std.testing.expect(named == null);
     const bad = try resolve(a, io, &env, "Org/Repo@../etc", &problem);
     try std.testing.expect(bad == null);
+    const dot = try resolve(a, io, &env, "Org/Repo@.", &problem);
+    try std.testing.expect(dot == null and std.mem.indexOf(u8, problem, "repo id") != null);
     const refs = try std.fs.path.join(a, &.{ repo, "refs" });
     try std.Io.Dir.cwd().createDirPath(io, refs);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ refs, "main" }), .data = sha_a });
