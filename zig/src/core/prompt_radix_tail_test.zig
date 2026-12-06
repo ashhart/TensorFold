@@ -112,6 +112,30 @@ const unplanned: radix.Rules = .{ .page = 4, .lookahead = 0, .min_gap = 1, .min_
 const planned: radix.Rules = .{ .page = 4, .planned = true, .grid = 8, .lookahead = 0, .min_gap = 1, .min_prompt = 0 };
 const tails: radix.Groups = .{ .tails = true };
 
+test "paged miss why: tails use their own image identity and prefer the matching namespace" {
+    const why = @import("lanes").paged_why;
+    var f: Fake = .{};
+    var s = try open(&f, unplanned, tails);
+    defer s.deinit();
+    const prompt = seq(10);
+    var q: radix.Query = .of(&prompt);
+    q.namespace = 1;
+    q.images = &.{.{ .at = 4, .tokens = 1, .gh = 1, .gw = 1, .hash = 7 }};
+    const mine = [_]u32{ 0, 1 };
+    f.take(&mine);
+    defer f.end(&mine);
+    var path: [1]u32 = undefined;
+    try testing.expect(s.keep(q, 6, null, &mine, &path).held);
+    q.namespace = 2;
+    try testing.expect(s.keep(q, 6, null, &mine, &path).held);
+    q.namespace = 1;
+    try testing.expectEqual(@as(u32, 6), s.find(q).?.at());
+    try testing.expectEqual(why.Reason.between_marks, why.diagnose(&s, q, 0).reason);
+    q.images = &.{.{ .at = 4, .tokens = 1, .gh = 1, .gw = 1, .hash = 8 }};
+    try testing.expect(s.find(q) == null);
+    try testing.expectEqual(why.Reason.image_changed, why.diagnose(&s, q, 0).reason);
+}
+
 fn open(f: *Fake, rules: radix.Rules, groups: radix.Groups) !radix.Store {
     var s = try radix.Store.initGroups(testing.allocator, f.family(), f.pages(), rules, groups, f.hooks());
     s.limit(.{ .pages = 16, .snaps = 4 });
