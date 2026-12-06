@@ -163,11 +163,11 @@ pub const Model = struct {
         m.checkpoint = core.checkpoint_metal.Checkpoint.init(a);
         errdefer m.checkpoint.deinit();
         const headers = timing.span(.checkpoint_headers);
-        const files = try core.checkpoint_host.shardFiles(a, io, dir);
+        const files = try @import("exlr8_weights.zig").shardFiles(a, io, dir, ex != null);
         defer core.checkpoint_host.freeShardFiles(a, files);
         const sn_prefixes = [_][]const u8{ "model.language_model.", "language_model.", "model.layers.", "model.embed_tokens.", "model.norm.", "lm_head." };
         // projections stay in the files until load repacks them: the weights live once, in their lane layouts
-        for (if (ex != null) &.{} else files) |file| {
+        for (files) |file| {
             if (shard.local.looped) {
                 const repacked: *const fn ([]const u8, usize) bool = if (ws.head.kind == .affine) @import("loop_affine.zig").repackedAffine else @import("loop.zig").repackedSenseNova;
                 try m.checkpoint.addFileSplitPrefixes(m.device, file, "", &sn_prefixes, repacked);

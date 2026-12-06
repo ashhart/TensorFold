@@ -77,6 +77,11 @@ pub fn load(a: std.mem.Allocator, device: mtl.Device, reader: *Reader) !wts.Weig
     return w;
 }
 
+/// The top-level shards a load maps: none for a release, whose files the reader keeps under dense/.
+pub fn shardFiles(a: std.mem.Allocator, io: std.Io, dir: []const u8, release: bool) ![][:0]u8 {
+    return if (release) try a.alloc([:0]u8, 0) else core.checkpoint_host.shardFiles(a, io, dir);
+}
+
 pub fn admit(c: @import("config.zig").Config, ranks: u32) !void {
     if (ranks != 1) return error.QwenExlr8TensorParallel;
     if (c.looped or c.hidden != 5120 or c.intermediate != 17408 or c.layers != 64 or c.vocab != 248320 or c.heads != 24 or c.kv_heads != 4 or c.head_dim != 256 or c.k_heads != 16 or c.v_heads != 48 or c.dk != 128 or c.dv != 128 or c.conv_kernel != 4) return error.QwenExlr8Geometry;
