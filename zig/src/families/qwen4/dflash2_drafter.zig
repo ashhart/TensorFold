@@ -1,9 +1,9 @@
 //! A DFlash2 drafter on the lanes seam: it reads the target's tapped rows, proposes through op.Ops, never commits.
 const std = @import("std");
-const op = @import("../qwen27/dflash/operators.zig");
-const execution = @import("../qwen27/dflash/execution.zig");
-const selector = @import("../qwen27/dflash/selector.zig");
-const dw = @import("../qwen27/dflash/weights.zig");
+const op = @import("qwen27_dflash").operators;
+const execution = @import("qwen27_dflash").execution;
+const selector = @import("qwen27_dflash").selector;
+const dw = @import("qwen27_dflash").weights;
 
 /// A stream's committed tap rows and its draft caches, both owned by the target side.
 pub fn Source(comptime L: type) type {

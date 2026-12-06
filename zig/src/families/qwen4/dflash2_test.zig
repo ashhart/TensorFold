@@ -7,9 +7,9 @@ const dflash2 = @import("dflash2.zig");
 const Reader = @import("reader.zig").Reader;
 const a = t.allocator;
 
-const dcfg = @import("../qwen27/dflash/config.zig");
-const dw = @import("../qwen27/dflash/weights.zig");
-const fixture = @import("../qwen27/dflash/qwen4_config_test.zig").qwen4_fixture;
+const dcfg = @import("qwen27_dflash").config;
+const dw = @import("qwen27_dflash").weights;
+const fixture = @import("qwen27_dflash").qwen4_config_test.qwen4_fixture;
 
 fn entry(w: *std.Io.Writer, first: bool, name: []const u8, shape: []const usize, at: *u64) !void {
     var bytes: u64 = 2;
@@ -31,7 +31,7 @@ fn drafter(tmp: t.TmpDir, mem: std.mem.Allocator, skip: ?[]const u8, taps: []con
     var first = true;
     for (names) |name| {
         if (skip) |s| if (std.mem.eql(u8, s, name)) continue;
-        const shape = @import("../qwen27/dflash/fixtures.zig").Store.dims(c, name);
+        const shape = @import("qwen27_dflash").fixtures.Store.dims(c, name);
         try entry(&h.writer, first, name, shape.values[0..shape.rank], &at);
         first = false;
     }
@@ -51,7 +51,7 @@ const target: dflash2.Target = .{ .layers = 40, .hidden = 2048, .vocab = 248320 
 /// The target's BF16 embedding as the graph borrows it: 1 GiB of address space, never written or read at binding.
 const Embed = struct {
     bytes: []u8,
-    linear: @import("../qwen27/checkpoint.zig").Linear,
+    linear: @import("qwen27_dflash").checkpoint.Linear,
     const len = 248320 * 2048 * 2;
     fn init() !Embed {
         const ptr = std.heap.page_allocator.rawAlloc(len, .@"64", @returnAddress()) orelse return error.OutOfMemory;
