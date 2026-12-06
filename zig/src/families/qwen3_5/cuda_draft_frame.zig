@@ -241,7 +241,7 @@ pub fn mixedHeadEligible(h: layers.Proj, contexts: []const *draft.Ctx) bool {
     const supported = switch (h) {
         .a4 => |q| q.n == spans[1][1] and q.k % 64 == 0,
         .x3 => |q| q.n == spans[1][1] and q.k % 128 == 0,
-        .an, .ql, .tfq3, .tfq5, .bf => false,
+        .an, .ql, .x8, .tfq3, .tfq5, .bf => false,
     };
     if (!supported) return false;
     var wide = false;
@@ -507,7 +507,7 @@ fn head(d: anytype, x: u64, logits: u64, rows: usize) !?u64 {
             const tail_w = q.sliceRows(tfq5_tail_at, @intCast(spans[1][1] - tfq5_tail_at)) catch return full(d, x, logits, rows);
             break :blk .{ .{ .tfq5 = first_w }, .{ .tfq5 = tail_w }, tfq5_tail_at };
         },
-        .an, .bf => return full(d, x, logits, rows),
+        .x8, .an, .bf => return full(d, x, logits, rows),
     };
     const tail_n = spans[1][1] - tail_at;
     const a = logits; // rows x 98,304, then rows x the tail's columns, then the packed rows x 98,592

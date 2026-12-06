@@ -53,6 +53,10 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
     }
     // EXL3, TFQ3 and BF16 matrices use their own row kernels at every width.
     switch (l) {
+        .x8 => |q| {
+            explain.reportProjection(.exlr8_dense, .exlr8, rows, n_out, k, prompt);
+            return e.exlr8.?.project(e.stream, q, x, out, rows);
+        },
         .x3 => |q| {
             const path: explain.Projection = if (prompt and rows > 16) .exl3_prompt else .exl3_decode;
             explain.reportProjection(path, .exl3, rows, n_out, k, prompt);
@@ -88,7 +92,7 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
             explain.reportProjection(.int8_prompt, .affine4, rows, n_out, k, prompt);
             return;
         } else int8_prompt.fellBack(e),
-        .an, .x3, .tfq3, .tfq5, .bf => {},
+        .an, .x3, .x8, .tfq3, .tfq5, .bf => {},
         .ql => unreachable,
     };
     if (prompt and rows > 16) return switch (l) {
@@ -102,13 +106,13 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
             return e.wide.prompt(e.stream, x, q, out, rows);
         },
         .ql => unreachable,
-        .x3, .tfq3, .tfq5, .bf => unreachable,
+        .x3, .x8, .tfq3, .tfq5, .bf => unreachable,
     };
     if (sums) try e.run(e.fns.sums, .{ rows, (k / 64 + 63) / 64, 1 }, .{ 64, 1, 1 }, .{ x, xs, @as(c_int, @intCast(k)), params });
     const tile: usize = switch (l) {
         .a4 => e.affine.verifyRows(),
         .an, .ql => 16,
-        .x3, .tfq3, .tfq5, .bf => unreachable,
+        .x3, .x8, .tfq3, .tfq5, .bf => unreachable,
     };
     explain.reportProjection(if (l == .a4) .affine_decode else .wide_decode, if (l == .a4) .affine4 else .affine_n, rows, n_out, k, prompt);
     var at: usize = 0;
@@ -121,7 +125,7 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
             .a4 => |q| try e.affine.verify(e.stream, xa, sa, q, oa, n),
             .an => |q| try e.wide.decode(e.stream, xa, sa, q, oa, n),
             .ql => unreachable,
-            .x3, .tfq3, .tfq5, .bf => unreachable,
+            .x3, .x8, .tfq3, .tfq5, .bf => unreachable,
         }
     }
 }
