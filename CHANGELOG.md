@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: one comptime Shape for the Flash Next geometry (Qwen4-35B-A3B, 1/2) (#6421). Thanks to @philip-pentatonic.
+
 - myelin: a variant serves a dispatch size it was checked and timed at, on to 128 rows (#6605). Thanks to @MichaelARomig.
 
 - Server: `TF_SSE_KEEPALIVE_DELTA=1` (default off) sends a direct chat stream's keepalive as a chunk with an empty content delta instead of an SSE comment, for clients that time out a long prompt fill when they see no data. Thanks to @sxuff (github.com/sxuff/glm53-flash-single-spark)
