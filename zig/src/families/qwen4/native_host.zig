@@ -16,6 +16,7 @@ pub fn refusal(o: anytype) ?[]const u8 {
     if (o.segments) |n| if (n != 1) return "Qwen4: --segments must be 1; shared windows already pack independent streams";
     if (o.keep) |n| if (n < 0) return "Qwen4: --checkpoint-slots must be nonnegative";
     if (o.lanes == 0 or o.lanes > 128) return "Qwen4: --parallel must be 1 through 128";
+    if (o.loops) |n| if (n < 1 or n > 4) return "Qwen4: --loops must be 1 through 4";
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g < 0 or g >= 0x1p34) return "Qwen4: --prompt-cache-gib must be a finite nonnegative budget";
     return null;
 }
@@ -105,7 +106,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
                     continue;
                 }
-                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = 16, .streams = streams, .budget = room - cache - draw, .config_digest = digest };
+                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = 16, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .loops = o.loops };
                 h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                     if (err == error.Qwen4PathDoesNotFit and !o.lanes_fixed) continue;
                     return err;
