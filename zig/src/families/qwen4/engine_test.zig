@@ -8,11 +8,13 @@ pub const B = struct {
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
+    fail_alloc: usize = 0, // tests: the allocation that would be number `fail_alloc` fails (0: none)
     writes: usize = 0,
     pub fn allocationBytes(n: usize) !u64 {
         return n;
     }
     pub fn allocate(b: *B, n: usize) !Buffer {
+        if (b.fail_alloc == b.allocs + 1) return error.PlantedAllocation;
         const out = try a.alignedAlloc(u8, .@"16", n);
         b.held += n;
         b.allocs += 1;

@@ -131,7 +131,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     }
                     continue;
                 }
-                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = 16, .streams = streams, .budget = room - cache - draw, .config_digest = digest };
+                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .streams = streams, .budget = room - cache - draw, .config_digest = digest };
                 h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                     if (err == error.Qwen4PathDoesNotFit) {
                         if (@hasDecl(P, "fitHint")) if (o.lanes_fixed or streams == 1) P.fitHint(a, io, o, &c, room, p);
