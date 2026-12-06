@@ -177,6 +177,35 @@ pub fn attach(h: anytype, comptime F: type, gpa: std.mem.Allocator, loaded: anyt
     return true;
 }
 
+/// Whether a CUDA geometry matches Qwen3.8-27B's fixed hybrid layout (`hs.qwen27` and `hx.qwen27`).
+pub fn fitsGeometry(g: qwen35.geometry.Geometry) bool {
+    const layers = hs.qwen27.linear + hs.qwen27.attention;
+    if (g.loop != null or g.moe() or g.whole != 0 or g.first != 0 or !g.embeds or !g.heads) return false;
+    if (g.layers != layers or g.v_heads != hx.qwen27.rec[0]) return false;
+    if (qwen35.geometry.dk != hx.qwen27.rec[1] or qwen35.geometry.dk != hx.qwen27.rec[2]) return false;
+    if (qwen35.geometry.taps != hx.qwen27.conv[0] + 1) return false;
+    if (2 * g.k_heads * qwen35.geometry.dk + g.v_heads * qwen35.geometry.dk != hx.qwen27.conv[1]) return false;
+    if (g.kv_heads != hs.qwen27.kv_heads or qwen35.geometry.head_dim != hx.qwen27.head_dim) return false;
+    for (0..g.layers) |i| {
+        if (g.linear[i] != ((i + 1) % hx.qwen27.interval != 0)) return false;
+    }
+    return true;
+}
+
+/// Validates KV format, config fields and layer schedule before producer publication; explains refusals in `problem`.
+pub fn checkStartupGeometry(g: qwen35.geometry.Geometry, format: reuse.Format, problem: *[]const u8) bool {
+    if (format != .bf16) {
+        problem.* = "--mcdma-produce exports bf16 KV caches: serve without --kv-cache fp8";
+        return false;
+    }
+    const bytes_at = (reuse.Layout{ .g = g, .format = format, .cap = 0, .at = block }).total();
+    if (!fitsGeometry(g) or bytes_at != hs.qwen27.bytes(block)) {
+        problem.* = "--mcdma-produce: this checkpoint's state is not Qwen3.8-27B's hybrid geometry";
+        return false;
+    }
+    return true;
+}
+
 /// The producer for Qwen3.8-27B on CUDA, its geometry and the loaded checkpoint's name checked first; else null.
 pub fn open(comptime F: type, gpa: std.mem.Allocator, a: std.mem.Allocator, loaded: anytype, link: []const u8, bound: *const @import("core").checkpoint_identity.Bound, problem: *[]const u8) !?*Produce {
     if (comptime F != qwen35.native or builtin.os.tag != .linux) {
@@ -184,14 +213,7 @@ pub fn open(comptime F: type, gpa: std.mem.Allocator, a: std.mem.Allocator, load
         return null;
     }
     const t: *reuse.Target = loaded.target;
-    if (reuse.formatOf(t.e) != .bf16) {
-        problem.* = "--mcdma-produce exports bf16 KV caches: serve without --kv-cache fp8";
-        return null;
-    }
-    if (!fits(t.e)) {
-        problem.* = "--mcdma-produce: this checkpoint's state is not Qwen3.8-27B's hybrid geometry";
-        return null;
-    }
+    if (!checkStartupGeometry(t.e.g, reuse.formatOf(t.e), problem)) return null;
     const model = try bindCheckpoint(a, bound, problem) orelse return null;
     const p = try gpa.create(Produce);
     errdefer gpa.destroy(p);
@@ -322,4 +344,54 @@ test "cuda_produce: pre-load and post-load in-place A->B->A rewrites never misna
         try t.expectEqual(@as(?[]const u8, null), try bindCheckpoint(a, &bound, &problem));
         try t.expect(std.mem.indexOf(u8, problem, "CheckpointChanged") != null);
     }
+}
+
+test "cuda_produce: startup geometry accepts Qwen3.8-27B config and refuses Qwen3.5-9B and wrong schedule" {
+    const t = std.testing;
+    // TensorFold/Qwen3.8-27B-MLX-4bit (rev 70ae7fac / 22d8d538) and mlx-community/Qwen3.5-9B-MLX-4bit (rev 938d8919).
+    const q27_json =
+        \\{"model_type":"qwen3_5","quantization":{"group_size":64,"bits":4,"mode":"affine"},"tie_word_embeddings":false,
+        \\ "text_config":{"model_type":"qwen3_5_text","attention_bias":false,"attn_output_gate":true,"hidden_act":"silu",
+        \\ "output_gate_type":"swish","head_dim":256,"linear_key_head_dim":128,"linear_value_head_dim":128,
+        \\ "linear_conv_kernel_dim":4,"hidden_size":5120,"intermediate_size":17408,"num_hidden_layers":64,
+        \\ "vocab_size":248320,"linear_num_key_heads":16,"linear_num_value_heads":48,"num_attention_heads":24,
+        \\ "num_key_value_heads":4,"rms_norm_eps":1e-06,"full_attention_interval":4,"max_position_embeddings":262144,
+        \\ "tie_word_embeddings":false,"rope_parameters":{"mrope_interleaved":true,"mrope_section":[11,11,10],
+        \\ "partial_rotary_factor":0.25,"rope_theta":10000000,"rope_type":"default"}}}
+    ;
+    const q9_json =
+        \\{"model_type":"qwen3_5","quantization":{"group_size":64,"bits":4,"mode":"affine"},
+        \\ "text_config":{"model_type":"qwen3_5_text","attention_bias":false,"attn_output_gate":true,"hidden_act":"silu",
+        \\ "head_dim":256,"linear_key_head_dim":128,"linear_value_head_dim":128,"linear_conv_kernel_dim":4,
+        \\ "hidden_size":4096,"intermediate_size":12288,"num_hidden_layers":32,"vocab_size":248320,
+        \\ "linear_num_key_heads":16,"linear_num_value_heads":32,"num_attention_heads":16,"num_key_value_heads":4,
+        \\ "rms_norm_eps":1e-06,"full_attention_interval":4,"max_position_embeddings":262144,
+        \\ "rope_parameters":{"mrope_interleaved":true,"mrope_section":[11,11,10],
+        \\ "partial_rotary_factor":0.25,"rope_theta":10000000,"rope_type":"default"}}}
+    ;
+    const g27 = try qwen35.geometry.parse(t.allocator, q27_json);
+    var problem: []const u8 = "";
+    try t.expect(fitsGeometry(g27));
+    try t.expect(checkStartupGeometry(g27, .bf16, &problem));
+    try t.expectEqual(hs.qwen27.bytes(block), (reuse.Layout{ .g = g27, .format = .bf16, .cap = 0, .at = block }).total());
+
+    const g9 = try qwen35.geometry.parse(t.allocator, q9_json);
+    try t.expect(!fitsGeometry(g9));
+    try t.expect(!checkStartupGeometry(g9, .bf16, &problem));
+    try t.expect(std.mem.indexOf(u8, problem, "not Qwen3.8-27B's hybrid geometry") != null);
+
+    // Same-total-bytes control: 48 linear + 16 attention with wrong schedule must still be refused before publication.
+    var g_sched = g27;
+    for (0..g_sched.layers) |i| g_sched.linear[i] = (i % 4 != 0);
+    try t.expectEqual(hs.qwen27.bytes(block), (reuse.Layout{ .g = g_sched, .format = .bf16, .cap = 0, .at = block }).total());
+    problem = "";
+    try t.expect(!fitsGeometry(g_sched));
+    try t.expect(!checkStartupGeometry(g_sched, .bf16, &problem));
+    try t.expect(std.mem.indexOf(u8, problem, "not Qwen3.8-27B's hybrid geometry") != null);
+
+    var g_stage = g27;
+    g_stage.whole = 64;
+    try t.expect(!checkStartupGeometry(g_stage, .bf16, &problem));
+    try t.expect(!checkStartupGeometry(g27, .fp8, &problem));
+    try t.expect(std.mem.indexOf(u8, problem, "--kv-cache fp8") != null);
 }
