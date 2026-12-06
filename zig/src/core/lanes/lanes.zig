@@ -41,6 +41,8 @@ pub const shared_drafts = @import("shared_drafts.zig");
 pub const row_cost = @import("row_cost.zig");
 pub const trail = @import("trail.zig");
 pub const engine = @import("engine.zig");
+pub const preempt = @import("preempt.zig");
+pub const stop_boundary_gate = @import("stop_boundary_gate.zig");
 pub const fake = @import("fake.zig");
 pub const memory_restore = @import("memory_restore.zig");
 pub const shared_head_cost_check = @import("shared_head_cost_check.zig");
@@ -114,6 +116,8 @@ test {
     _ = @import("fill_trim_test.zig");
     _ = @import("fair_turns_test.zig");
     _ = @import("outgrown_test.zig");
+    _ = @import("preempt_test.zig");
+    _ = @import("stop_boundary_test.zig");
     _ = @import("copied_rate_test.zig");
     _ = @import("granted_reservation_test.zig");
     _ = @import("rollback_test.zig");

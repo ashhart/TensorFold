@@ -11,7 +11,7 @@ pub fn adopt(e: *Engine, s: *Stream) !void {
 
 /// Give a live stream to another driver between rounds, its round state dropped (adopt takes it back).
 pub fn detach(e: *Engine, s: *Stream) bool {
-    if (s.inflight != null or s.finished) return false;
+    if (s.inflight != null or s.finished or s.paused) return false;
     for (e.live.items, 0..) |x, i| {
         if (x != s) continue;
         _ = e.live.orderedRemove(i);
