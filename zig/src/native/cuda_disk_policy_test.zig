@@ -38,6 +38,7 @@ fn ropeMiss(comptime F: type) !void {
     e.kv8 = false;
     e.n_taps = 0;
     e.int8.on = false;
+    e.exlr8 = null;
     e.g.rope = .plain;
     var target: qwen.reuse.Target = .{ .e = &e, .caches = undefined, .seen = undefined };
     const profile: @import("disk_identity.zig").Profile = .{ .family = F.model_type, .backend = "cuda" };
