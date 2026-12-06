@@ -435,6 +435,7 @@ fn quantization(o: std.json.ObjectMap, small: bool, why: *Why) !Quant {
         why.set("quantization_config: the loader reads ModelOpt NVFP4 or MXFP8 fp8/ue8m0 experts", .{});
         return error.Quant;
     }
+    // Per-layer NVFP4 vs MXFP8 expert precision is detected from w13_weight tensor dtypes in names.precisions.
     return .modelopt_nvfp4;
 }
 
