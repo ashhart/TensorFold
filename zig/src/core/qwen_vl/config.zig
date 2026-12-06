@@ -22,6 +22,7 @@ pub const Config = struct {
     /// The video processor's own pixel bounds (video_preprocessor_config.json); null: the image processor's.
     video_min_pixels: ?u64 = null,
     video_max_pixels: ?u64 = null,
+    video_pad_frames: bool = false, // explicit video processor counts the repeated last frame
     rescale: f64,
     mean: [3]f32,
     std: [3]f32,
@@ -125,6 +126,7 @@ pub const Config = struct {
             if (size.object.get("longest_edge")) |v| c.video_max_pixels = try positive(v);
         };
         if ((c.video_min_pixels orelse c.min_pixels) > (c.video_max_pixels orelse c.max_pixels)) return error.VisionConfig;
+        c.video_pad_frames = true;
     }
 
     /// One processor object's fields over the defaults; its patch geometry must be the tower's.

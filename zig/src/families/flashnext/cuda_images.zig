@@ -36,7 +36,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pool_paged: cuda.Function,
             pub fn load(a: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8, limits: Limits, rank: usize, prep: cuda.Function, pool: cuda.Function, prep_paged: cuda.Function, pool_paged: cuda.Function) !*Vision {
                 try shared.media.checkLimits(limits);
-                const settings = (try shared.Settings.read(a, io, dir)) orelse return error.NoVisionTower;
+                const settings = (try shared.Settings.readWithVideo(a, io, dir, flashnext_geom.isQwen4Moe(S))) orelse return error.NoVisionTower;
                 const c = settings.tower;
                 if (c.out_hidden != wt.dims) return error.BadVisionWidth;
                 // the markers are distinct ids inside the language model's vocabulary
