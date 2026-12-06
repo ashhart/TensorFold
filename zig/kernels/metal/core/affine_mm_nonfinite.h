@@ -109,3 +109,63 @@ inline void am_step128(thread frag<float> (&acc)[TM][2], thread frag<float> (&pa
     }
   }
 }
+
+#if defined(TF_AM_EXACT_NONFINITE) && TF_GROUP <= 64
+// Nonfinite row-sum epilogue: runs only when xr0 or xr1 is Inf/NaN, keeping finite groups free of exact[] registers.
+inline void am_epilogue_nonfinite(thread frag<float>& acc0, thread frag<float>& acc1,
+                                  thread const frag<float>& part0, thread const frag<float>& part1,
+                                  const device bfloat* x0, const device bfloat* x1, int kg, short q0,
+                                  const threadgroup bfloat* tile, const threadgroup float* sg, int tn, short2 home,
+                                  float xr0, float xr1) {
+  bool raw0 = !isfinite(xr0);
+  if (raw0) {
+    raw0 = false;
+    for (short j = 0; j < TF_GROUP; j++) raw0 |= !isfinite(float(x0[kg + j]));
+  }
+  bool raw1 = !isfinite(xr1);
+  if (raw1) {
+    raw1 = false;
+    for (short j = 0; j < TF_GROUP; j++) raw1 |= !isfinite(float(x1[kg + j]));
+  }
+  for (short j = 0; j < 2; j++) {
+    for (short c = 0; c < 4; c++) {
+      const int col = tn + 16 * j + home.x + TF_COL(c);
+      const float s = sg[col];
+      float b0 = sg[64 + col], b1 = b0;
+      float p0 = j == 0 ? part0[c] : part1[c];
+      float p1 = j == 0 ? part0[4 + c] : part1[4 + c];
+      if (raw0) {
+        b0 += OFF * s;
+        p0 = 0.0f;
+        for (short i = 0; i < TF_GROUP; i++) {
+#if defined(TF_GLM_M3_FAST) && defined(TF_SIMD_FRAGS)
+          const float w = float(bfloat(tile[(16 * q0 + i) * PAD + col] - OFF));
+#else
+          const float w = float(bfloat(tile[col * PAD + 16 * q0 + i] - OFF));
+#endif
+          p0 += float(x0[kg + i]) * w;
+        }
+      }
+      if (raw1) {
+        b1 += OFF * s;
+        p1 = 0.0f;
+        for (short i = 0; i < TF_GROUP; i++) {
+#if defined(TF_GLM_M3_FAST) && defined(TF_SIMD_FRAGS)
+          const float w = float(bfloat(tile[(16 * q0 + i) * PAD + col] - OFF));
+#else
+          const float w = float(bfloat(tile[col * PAD + 16 * q0 + i] - OFF));
+#endif
+          p1 += float(x1[kg + i]) * w;
+        }
+      }
+      if (j == 0) {
+        acc0[c] += s * p0 + b0 * xr0;
+        acc0[4 + c] += s * p1 + b1 * xr1;
+      } else {
+        acc1[c] += s * p0 + b0 * xr0;
+        acc1[4 + c] += s * p1 + b1 * xr1;
+      }
+    }
+  }
+}
+#endif
