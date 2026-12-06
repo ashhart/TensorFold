@@ -5,6 +5,9 @@ pub fn tests(b: *std.Build, parent: *std.Build.Step) void {
     const environment = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/platform/environment.zig"), .target = b.graph.host, .link_libc = true }) });
     const environment_step = b.step("test-environment-host", "Strict startup parsers, unchanged valid settings and named refusals without a driver");
     environment_step.dependOn(&b.addRunArtifact(environment).step);
+    // TF_VULKAN_BF16_ADD_FIX's parse and add-image choice: zig/src/vulkan/add_fix.zig needs no Vulkan headers.
+    const add_fix = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/vulkan/add_fix.zig"), .target = b.graph.host, .link_libc = true }) });
+    environment_step.dependOn(&b.addRunArtifact(add_fix).step);
     parent.dependOn(environment_step);
     const glm_startup = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/native/glm_host.zig"), .target = b.graph.host, .link_libc = true }), .filters = &.{"GLM startup warm-up:"} });
     b.step("test-glm-startup-warmup-host", "Actual GLM Metal startup opt-in reader without devices").dependOn(&b.addRunArtifact(glm_startup).step);
