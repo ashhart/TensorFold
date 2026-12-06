@@ -54,6 +54,10 @@ pub const ShapeRecord = struct {
     total_rows: u64 = 0,
     last_rows: u32 = 1,
     bench_rows: u32 = 0,
+    /// The variant in place: rows checked, and block counts served (bit b: b + 1 blocks); the slot's widest dispatch.
+    checked_rows: u32 = 0,
+    served_blocks: u8 = 0,
+    peak_rows: u32 = 0,
     weight_bytes: u64 = 0,
     baseline_genome: fg.Genome = .{},
     active_genome: fg.Genome = .{},

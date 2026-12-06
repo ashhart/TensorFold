@@ -56,9 +56,9 @@ pub fn laneSplit(bits: u8, group: u32, key: Split) u32 {
     return if (bits == 4 and group == 64) key.m5 orelse key.slices else key.slices;
 }
 
-/// A prompt pass's split: 5/6-bit g64 keep the decode split (v1.3.4's prompt bits); other widths as before.
+/// A prompt pass's split: 5/6/8-bit g64 keep the decode split (their plain kernel's fp32 K order); 4-bit its table.
 pub fn promptSlices(bits: u8, group: u32, gn: usize, k: usize, slices: u32) u32 {
-    if (group == 64 and (bits == 5 or bits == 6)) return slices;
+    if (group == 64 and (bits == 5 or bits == 6 or bits == 8)) return slices;
     return promptSplit(gn, k) orelse slices;
 }
 
@@ -243,7 +243,7 @@ fn prepareRows(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.Arr
     return .{ .words = .{ .buffer = w }, .pairs = .{ .buffer = scale }, .n = @intCast(n), .k = @intCast(k), .tile = tile, .slices = slices, .raw = raw, .bits = parts[0].bits, .group = parts[0].group, .gn = gn };
 }
 
-/// Widths other than 4/64 on tensor units: lane_projection.weight_layout byte copies for the non-reg lane kernel.
+/// Widths other than 4/64 on tensor units: lane_projection.weight_layout byte copies; 8-bit g64 then takes reg order.
 fn prepareLanes(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.ArrayList(mtl.Buffer), parts: []const Triple, n: usize, k: usize, tile: u32, slices: u32, gn: usize) !Linear {
     const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
     const layout = lane.Layout{ .n = n, .k = k, .format = .{ .bits = parts[0].bits, .group = parts[0].group }, .sk = slices };
@@ -255,6 +255,7 @@ fn prepareLanes(device: mtl.Device, allocator: std.mem.Allocator, owned: *std.Ar
         packTiles(.{ .words = p.weight.host(u32), .scales = p.scales.host(u16), .biases = p.biases.host(u16), .rows = p.weight.shape[0] }, base, n, k, parts[0].bits, parts[0].group, w.slice(u32, layout.weightWords()), sb.slice(u16, layout.metadataElements()));
         base += p.weight.shape[0];
     }
+    if (parts[0].bits == 8 and parts[0].group == 64) try lane.regOrder8(w.slice(u32, layout.weightWords()), n, k);
     return .{ .words = .{ .buffer = w }, .pairs = .{ .buffer = sb }, .n = @intCast(n), .k = @intCast(k), .tile = tile, .slices = slices, .bits = parts[0].bits, .group = parts[0].group, .gn = gn };
 }
 

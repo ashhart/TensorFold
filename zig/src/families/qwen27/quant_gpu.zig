@@ -173,7 +173,7 @@ pub const Kernels = struct {
         /// A plain matrix with no reg copy: tf_lane_pair, which reads weight_layout and writes tf_lane_reg's words.
         cooperative: bool,
     ) !std.AutoHashMapUnmanaged(Key, lane.Projection).GetOrPutResult {
-        const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6) and p.group == 64 and !cooperative;
+        const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64 and !cooperative;
         const key = Key{
             .kind = .projection,
             .n = p.n,
@@ -199,7 +199,7 @@ pub const Kernels = struct {
                 .ranges = if (skip > 0) &ranges else &.{},
                 .groups = if (cut[1] > 0) .{ cut[0], cut[1] } else null,
                 .output = if (cut[1] > 0) .f32 else .bf16,
-                .precompute_sums = reg or (p.bits == 8 and p.group == 64),
+                .precompute_sums = reg,
                 .reg = reg,
                 .cooperative = cooperative,
                 .row_blocks = long and !reg,
@@ -293,8 +293,9 @@ pub const Kernels = struct {
             try span.end();
             return;
         }
-        const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6) and p.group == 64;
-        if (!reg and (skip > 0 or cut[1] > 0)) return error.BadCoreProjectionRows;
+        const reg = (p.bits == 4 or p.bits == 5 or p.bits == 6 or p.bits == 8) and p.group == 64;
+        // 8-bit g64 has no skip or cut launch under the kernel contract, so it keeps the refusal it had off reg.
+        if ((!reg or p.bits == 8) and (skip > 0 or cut[1] > 0)) return error.BadCoreProjectionRows;
         if (reg and p.plain and qk_rows and skip == 0 and cut[1] == 0) {
             try k.quantQk(e, p, x, xs, y, rows, sk);
             try span.end();
@@ -305,13 +306,13 @@ pub const Kernels = struct {
         const words = if (p.plain) p.reg_copy orelse p.words else p.words;
         // Long keys: reg rows past 128 on Ultras; non-reg rows past 16 on tensor units; cooperative stays short.
         const long = if (on_reg) longKey(k.long_prompt, k.prompt, rows) else !reg and k.prompt and rows > 16 and (k.long_prompt or k.device.tensorUnits());
-        const sums: ?Sums = if (on_reg or (p.bits == 8 and p.group == 64)) xs else null;
+        const sums: ?Sums = if (on_reg) xs else null;
         const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg);
         const w = lane.Ref{ .buf = words.buffer, .off = words.offset };
         const sb = lane.Ref{ .buf = p.pairs.buffer, .off = p.pairs.offset };
         const active: *const lane.Projection = if (k.myelin) |mh| blk: {
-            if (on_reg or (!reg and p.bits == 8 and p.group == 64)) {
-                const chosen = mh.dispatch(mh.ctx, p.n, p.k, p.bits, @intCast(p.group), @intCast(if (reg) sk else p.slices), skip, cut, cut[1] > 0, k.prompt, sums != null, rows, k.long_prompt, w, sb, entry.value_ptr);
+            if (on_reg) {
+                const chosen = mh.dispatch(mh.ctx, p.n, p.k, p.bits, @intCast(p.group), @intCast(sk), skip, cut, cut[1] > 0, k.prompt, sums != null, rows, k.long_prompt, w, sb, entry.value_ptr);
                 break :blk if (rows > chosen.max_rows and chosen.max_rows < entry.value_ptr.max_rows) entry.value_ptr else chosen;
             }
             break :blk entry.value_ptr;
