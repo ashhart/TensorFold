@@ -269,6 +269,8 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - vulkan_tf: a model_type the engine does not know is refused with UnsupportedModelType instead of being served as a Qwen3.5 hybrid; the absent-key default and (#6325).
 
+- Parakeet-TDT-0.6B-v3 host f32 reference: fp32-only config admission and safetensors loading, the FastConformer encoder, the two-layer LSTM prediction network, the TDT joint and greedy decoding over the shared NeMo log-mel frontend, covered by `test-parakeet-tdt-host` (#2235).
+
 - Tests: the conformance kit's fake server holds each declared batch open until a load census counts it whole, so a slow runner no longer fails the overlap check at random.
 
 - Managed `tensorfold start` now shows byte-only model download progress (percent, GiB, MiB/s, ETA) while keeping cache paths hidden (#6267).
