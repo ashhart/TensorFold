@@ -344,17 +344,40 @@ extern "C" __global__ void tf_ink2_mini_tap(const uint16_t* src, uint16_t* taps,
         src[static_cast<size_t>(row) * width + col];
 }
 
-// Mini's hidden_out cannot use DSpark's vocabulary fold: its output goes through the target unembedding.
-extern "C" __global__ void tf_ink2_mini_hidden(const uint16_t* y, long long ystride,
-                                               const uint16_t* latent, const uint16_t* w,
-                                               const uint16_t* bias, uint16_t* out, int width, int rank) {
+// Mini's hidden_out: 8 warps/CTA (1 warp per output element), coalesced uint4 loads on w[c, 0..rank),
+// with lane 0 accumulating in main's exact serial r = 0..rank order so output bits match main.
+extern "C" __global__ void __launch_bounds__(256) tf_ink2_mini_hidden(
+    const uint16_t* __restrict__ y, long long ystride,
+    const uint16_t* __restrict__ latent, const uint16_t* __restrict__ w,
+    const uint16_t* __restrict__ bias, uint16_t* __restrict__ out, int width, int rank) {
+    using namespace ink2d;
+    __shared__ float slat[256];
+    __shared__ uint16_t sw[8][256];
     const int stream = blockIdx.y;
-    for (int c = blockIdx.x * blockDim.x + threadIdx.x; c < width; c += gridDim.x * blockDim.x) {
-        float v = ink2d::bf(y[static_cast<size_t>(stream) * ystride + c]) + ink2d::bf(bias[c]);
+    const int tid = threadIdx.x, wp = tid >> 5, lane = tid & 31;
+    const int c = blockIdx.x * 8 + wp;
+    if (rank == 256) {
+        slat[tid] = bf(latent[static_cast<size_t>(stream) * 256 + tid]);
+        __syncthreads();
+        if (c >= width) return;
+        const uint4 wv = __ldg(reinterpret_cast<const uint4*>(w + static_cast<size_t>(c) * 256 + lane * 8));
+        reinterpret_cast<uint4*>(sw[wp])[lane] = wv;
+        __syncwarp();
+        if (lane == 0) {
+            float v = bf(y[static_cast<size_t>(stream) * ystride + c]) + bf(bias[c]);
+            for (int r = 0; r < 256; ++r)
+                v += bf(sw[wp][r]) * slat[r];
+            out[static_cast<size_t>(stream) * width + c] = tobf(v);
+        }
+        return;
+    }
+    if (c >= width) return;
+    if (lane == 0) {
+        float v = bf(y[static_cast<size_t>(stream) * ystride + c]) + bf(bias[c]);
         for (int r = 0; r < rank; ++r)
-            v += ink2d::bf(w[static_cast<size_t>(c) * rank + r]) *
-                 ink2d::bf(latent[static_cast<size_t>(stream) * rank + r]);
-        out[static_cast<size_t>(stream) * width + c] = ink2d::tobf(v);
+            v += bf(w[static_cast<size_t>(c) * rank + r]) *
+                 bf(latent[static_cast<size_t>(stream) * rank + r]);
+        out[static_cast<size_t>(stream) * width + c] = tobf(v);
     }
 }
 
