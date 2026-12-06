@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA prefill (`TF_GLM_PREFILL_REDUCE=bi`, opt-in, fingerprint value 4): a split piece's partials relayed along both ring directions instead of one — the rank behind takes its block backward and the two-ahead owner's block goes forward through one transit — so a rank sends four blocks in two dependent steps instead of six in three, a third fewer bytes, on the same `ncclSend`/`ncclRecv` to the same neighbours. Every owner's slot holds the same partial as `ring`'s relay leaves it, so the unchanged `hc_post_own` folds the same four partials in the same order and tokens and logits are identical to `ring`'s; `ring`, `split` and `gather` are unchanged. Four ranks only (refused at boot otherwise).
+
 - EXLR8: the core now reads Kindling AI’s v4 format (keeping v2): every codebook and width, expert geometry from the file, dense formats, native stores and checked manifest overlays. Thanks @kindlingai for the format, its specification and test vectors. (#6577)
 
 - Qwen 3.8-27B on CUDA: the versioned descriptor a looped state is keyed by (depth, core range, adapter digest, arithmetic and settings) and the memory preflight counting the adapter's weights and the loop workspace, 0 without an adapter, with checked totals; host only, nothing runs it yet (#6661, refs #5639). Thanks @philip-pentatonic for #6656.
