@@ -211,7 +211,9 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     if (e.g.vocab != c.vocab) return error.UnsupportedQwenVocab; // draw.zig's masks are sized by the 2B's vocabulary
     if (o.slide) _ = try @import("cuda_learn_shape.zig").from(e.g);
     // --vision: the checkpoint's tower, its weights and one call's scratch loaded beside the model's
-    const v: ?*vision.Vision = if (o.vision) |lim| try vision.Vision.open(gpa, io, ctx.d, e.stream, dir, e.g.hidden, lim) else null;
+    const vision_dir = if (e.g.exlr8) try std.fs.path.join(gpa, &.{ dir, "dense" }) else dir;
+    defer if (e.g.exlr8) gpa.free(vision_dir);
+    const v: ?*vision.Vision = if (o.vision) |lim| try vision.Vision.openWithWeights(gpa, io, ctx.d, e.stream, dir, vision_dir, e.g.hidden, lim) else null;
     errdefer if (v) |x| x.deinit();
     const timing_on = round_timing.Trace.enabled();
     const trace = try round_timing.Trace.create(gpa, timing_on and e.g.hidden == 5120 and e.g.layers == 64 and e.g.experts == 0);
