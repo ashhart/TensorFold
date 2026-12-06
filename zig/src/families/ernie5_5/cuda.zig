@@ -45,4 +45,5 @@ test {
     _ = qmmf_bf16;
     _ = @import("forward.zig");
     _ = @import("draft_halves.zig");
+    _ = @import("l2pf.zig");
 }
