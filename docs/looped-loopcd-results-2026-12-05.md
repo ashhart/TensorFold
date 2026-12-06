@@ -3,7 +3,7 @@
 Recorded by @ronald337k on CUDA sm_121 (GB10), 5–6 December 2026.
 These receipts predate this restack. They do not qualify the restacked binaries.
 LoopCD stays opt-in; the published sidecar sets omega to zero.
-Receipt packet: `7fc43f2272`. Recorded binaries: baseline `c56850092c`, candidate `2653c31f41`.
+Receipt packet: `a5a901975b`. Recorded binaries: baseline `c56850092c`, candidate `2653c31f41`.
 Model: nvidia/Qwen3.8-Flash-Next-FP4-Local@b9ce18a6887e18c089fdea8509a33e63429a3300.
 Overlay: alesha-pro/Looped-Qwen3.8-Flash-Next@6dd1db3e9e66ae80e29cfc816f604cc0960e0cec.
 
@@ -22,6 +22,7 @@ Overlay: alesha-pro/Looped-Qwen3.8-Flash-Next@6dd1db3e9e66ae80e29cfc816f604cc096
 | T=2, ω 0.15: `ref first` equals `ref prev` | PASS, 0 differ |
 | T=3, ω 0.15, `ref first`: drafts equal `--no-drafts` | PASS, 0 differ |
 | Control: T=3, ω 0.15, `ref first` differs from `ref prev` | PASS, 9 of 11 cells differ |
+| T=1, LoopCD build with `--loop-cd-omega 0.15 --loop-cd-ref first`, equals baseline T=1 | PASS, 11 cells, 2,816 tokens, 0 differ |
 
 ## Token SHA-256 per sweep configuration
 
@@ -48,7 +49,9 @@ All 14 configurations contain 39 prompts. This is a data reduction, not a new de
 
 ## Recorded kernel contract
 
-The registered GPU contract receipt was not yet included at this revision.
+```text
+(filtered) SUMMARY 3 kernels: 3 pass gates 1-4, 0 fail, 0 known findings; 3 controls: 3 red as planted, 0 missed; 0 limit problems; gates 207 ms, limits 0 ms
+```
 
 No restacked CUDA compile or GPU run is asserted here. Concurrency, resumed versus fresh prompts,
 warm caches, and a build without the adapter against main still need device checks.
