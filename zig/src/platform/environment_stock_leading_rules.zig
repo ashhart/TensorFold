@@ -1,11 +1,13 @@
-//! Leading stock environment rules, kept before the CUDA and EXL3 rule groups.
+//! Leading stock settings, kept in registry order.
 const std = @import("std");
-pub const rules = [_]@import("environment.zig").Rule{
+const Rule = @import("environment.zig").Rule;
+pub const rules = [_]Rule{
     .{ .name = "TF_TP_HOST_SYNC", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; both Flash Next TP ranks use CPU publication and shared-event command buffers)" },
     .{ .name = "TF_INK2_GPU_TOKENS", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables Inkling plain decode GPU token flights)" },
     .{ .name = "TF_CUDA_PREFILL_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; one CUDA Qwen prompt stage ledger)" },
     .{ .name = "TF_INK2_ROUND_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; one exact accepted-path receipt per Inkling lane round)" },
     .{ .name = "TENSORFOLD_KOLIBRI_GRAPHS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; 0 runs Kolibri-1's one-row decode steps and multi-row decode rounds eager, with the same tokens)" },
+    .{ .name = "TENSORFOLD_KOLIBRI_COUNTERS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 counts Kolibri's launches per layer, host side, and runs steps and rounds eager)" },
     .{ .name = "TF_CUDA_POOL_AFTER_WARMUP", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; size an idle Qwen DFlash2 device pool after warm-up)" },
     .{ .name = "TF_QWEN_KV_HOST_GIB", .scope = .cuda, .kind = .u64, .min = 1, .max = std.math.maxInt(u64) >> 30, .forms = "positive whole GiB fitting an unsigned 64-bit byte count; blank or unset: one full KV window" },
     .{ .name = "TF_Q27_METAL4", .scope = .metal, .kind = .flag, .forms = "0 or 1" },

@@ -66,5 +66,4 @@ pub fn cudaTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     const learn_run = b.addRunArtifact(learn_exe);
     if (embed_model != null and prompt_ids != null) learn_run.addArgs(&.{ embed_model.?, prompt_ids.? });
     b.step("flashnext-learn", "Trainer forward identity and all-path finite-difference gates").dependOn(&learn_run.step);
-    b.step("compile-flashnext-learn", "Compile the real trainer runner without executing it").dependOn(&learn_exe.step);
 }

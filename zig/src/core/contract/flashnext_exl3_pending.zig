@@ -49,3 +49,8 @@ test "Flash Next EXL3 launches: pending below nvcc 13.4, measured 13.4 resources
         }
     }
 }
+
+/// The EXL3 prompt kernel's measured nvcc 13.4 override.
+pub const candidate_134 = [_]registry.Override{
+    .{ .name = "exl3_candidate tf_exl3_prompt_2", .usage = .{ .{ .regs = 80, .static = 32768, .bound = 256 }, .{ .regs = 80, .static = 32768, .bound = 256 }, .{ .regs = 80, .static = 32768, .bound = 256 }, .{ .regs = 77, .static = 32768, .bound = 256 }, .{ .regs = 77, .static = 32768, .bound = 256 } } },
+};
