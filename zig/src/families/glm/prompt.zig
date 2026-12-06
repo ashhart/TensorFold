@@ -289,7 +289,7 @@ fn moe(p: *const Prompt, x: *const fwd.Ctx, pass: *Pass, w: *const wts.Moe, x_in
         }
         return;
     }
-    const path = wide.routed(w.gate, w.up, w.down);
+    const path = wide.routed(w.gate, w.up, w.down, if (p.mm.wide) |*wp| wp.nax_wide else false);
     if (w.tfq3) |*tl| {
         if (s & Class.routed == 0) wide.tfq3.dispatch.moeSorted(&p.mm.wide.?.tfq3.?, e, tl, x_in, p.pick, p.offsets, p.order, p.act, p.yp, M, c.topk, E, c.swiglu_limit);
     } else if (s & Class.routed == 0 and path == .rows) { // each expert's sorted pairs at its width
