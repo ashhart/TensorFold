@@ -45,6 +45,9 @@ pub const Scratch = struct {
     sh_xs: ?cuda.DeviceBuffer = null, // fp32 [rows, width / 32]
     sh_out: ?cuda.DeviceBuffer = null, // fp32 [rows, dims]
     sh_out16: ?cuda.DeviceBuffer = null, // bf16 [rows, dims]: the down lane's own output at one K slice
+    /// LoopCD's m_0 (loop_cd_ref "first" only): the on switch, and bf16 [rows, wide], pass 0's output. Not allocated otherwise.
+    m0_on: bool = false,
+    m0: ?cuda.DeviceBuffer = null,
 
     fn bufs(s: *Scratch) [12]*?cuda.DeviceBuffer {
         return .{ &s.anchor, &s.m_prev, &s.norm, &s.rms, &s.t, &s.delta, &s.sh_g, &s.sh_u, &s.sh_act, &s.sh_xs, &s.sh_out, &s.sh_out16 };
@@ -55,6 +58,8 @@ pub const Scratch = struct {
             x.free();
             b.* = null;
         };
+        if (s.m0) |*x| x.free();
+        s.m0 = null;
         s.rows = 0;
     }
 
@@ -63,6 +68,7 @@ pub const Scratch = struct {
         s.free();
         const sizes = [12]usize{ wide * 2, wide * 2, 2 * wide * 4, streams * 4, la.max_rank * 4, wide * 4, width * 2, width * 2, width * 2, (width / 32) * 4, dims * 4, dims * 2 };
         for (s.bufs(), sizes) |b, n| b.* = try cuda.DeviceBuffer.alloc(d, rows * n);
+        if (s.m0_on) s.m0 = try cuda.DeviceBuffer.alloc(d, rows * wide * 2);
         s.rows = rows;
     }
 
