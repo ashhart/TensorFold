@@ -3,6 +3,13 @@ const std = @import("std");
 const core = @import("core");
 
 pub fn checkpoint(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
+    const ex = @import("cuda_exlr8.zig");
+    if (try ex.Reader.probe(gpa, io, dir)) {
+        var why: @import("qwen_exlr8").plan.Problem = .{};
+        const reader = (try ex.Reader.open(gpa, io, dir, "bit235", &why)) orelse return error.QwenExlr8Profile;
+        defer reader.deinit(io);
+        return reader.digest;
+    }
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
