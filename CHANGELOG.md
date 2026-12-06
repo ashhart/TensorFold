@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2: the config parser accepts the MXFP8 `quantization_config` (`fp8` with `ue8m0` scales) published with Inkling 2 Small MXFP8 and still refuses other fp8 scale formats (#6609). Thanks to @shanedertrain.
+
 - Hy4 Flash on CUDA: serve the SigLIP2 vision encoder with 3D M-RoPE under --vision; unsupported vision settings are refused by field name. Thanks @GrgaPalcic (#5899)
 
 - macOS: let `plan` report Qwen4 Metal memory admission and name fitting prompt-cache or context settings in Qwen4 load refusals. Thanks @pauldodd123 for the report. (#6617)
