@@ -22,6 +22,10 @@ pub const Suites = struct {
     dense: @import("metal_inkling2_dense.zig").Suite,
     tree: @import("metal_inkling2_tree.zig").Suite,
     dflash2: @import("metal_inkling2_dflash2.zig").Suite,
+    dflash2_batch: @import("metal_inkling2_dflash2_batch.zig").Suite,
+    dflash2_attn: @import("metal_inkling2_dflash2_attn.zig").Suite,
+    dflash2_walk: @import("metal_inkling2_dflash2_walk.zig").Suite,
+    dflash2_fast: @import("metal_inkling2_dflash2_fast.zig").Suite,
     sample: @import("metal_inkling2_sample.zig").Suite,
     small: @import("metal_inkling2_small.zig").Suite,
     fp8: @import("metal_inkling2_fp8.zig").Suite,
@@ -48,6 +52,10 @@ pub const Suites = struct {
             .dense = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .tree = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .dflash2 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .dflash2_batch = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .dflash2_attn = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .dflash2_walk = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
+            .dflash2_fast = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .sample = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .small = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
             .fp8 = .{ .a = a, .device = device, .queue = queue, .kernels = kernels },
@@ -72,6 +80,10 @@ pub const Suites = struct {
         try s.dense.collect(only);
         try s.tree.collect(only);
         try s.dflash2.collect(only);
+        try s.dflash2_batch.collect(only);
+        try s.dflash2_attn.collect(only);
+        try s.dflash2_walk.collect(only);
+        try s.dflash2_fast.collect(only);
         try s.sample.collect(only);
         try s.small.collect(only);
         try s.fp8.collect(only);
@@ -97,6 +109,10 @@ pub const Suites = struct {
         s.dense.deinit();
         s.tree.deinit();
         s.dflash2.deinit();
+        s.dflash2_batch.deinit();
+        s.dflash2_attn.deinit();
+        s.dflash2_walk.deinit();
+        s.dflash2_fast.deinit();
         s.sample.deinit();
         s.small.deinit();
         s.fp8.deinit();

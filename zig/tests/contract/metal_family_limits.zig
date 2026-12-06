@@ -16,6 +16,12 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const raw = @import("inkling2_metal").vision;
         return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, raw), .pre_m5 = try preM5(a, "", raw) };
     }
+    if (std.mem.startsWith(u8, d.name, "metal inkling2 draft_head_q4 ") or std.mem.startsWith(u8, d.name, "metal inkling2 dflash2_fast ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const m = @import("inkling2_metal");
+        const here = if (device.tensorUnits()) m.inkling2_dflash2_fast else m.inkling2_dflash2_fast_pre_m5;
+        return .{ .decl = d, .function = fun, .here = here, .pre_m5 = m.inkling2_dflash2_fast_pre_m5 };
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark ")) {
         if (!assemble) return @as(Launch, undefined);
         const m = @import("inkling2_metal");

@@ -14,7 +14,7 @@ const dflash2_state = @import("../families/inkling2/metal/dflash2_state.zig");
 const dflash2_weights = @import("../families/inkling2/metal/dflash2_weights.zig");
 const snapshot = @import("../families/inkling2/metal/snapshot.zig");
 
-const AttachedDrafter = union(enum) {
+pub const AttachedDrafter = union(enum) {
     dspark: *dspark.Drafter,
     dflash2: *dflash2.Drafter,
 
@@ -36,25 +36,25 @@ const AttachedDrafter = union(enum) {
             .dflash2 => |d| d.fixedBytes(),
         };
     }
-    fn streamFixed(a: AttachedDrafter) u64 {
+    pub fn streamFixed(a: AttachedDrafter) u64 {
         return switch (a) {
             .dspark => dspark.Drafter.streamBytes(0) + dspark.Drafter.ring_slack * dspark.Drafter.tokenBytes(),
             .dflash2 => dflash2.streamBytes(),
         };
     }
-    fn streamToken(a: AttachedDrafter) u64 {
+    pub fn streamToken(a: AttachedDrafter) u64 {
         return switch (a) {
             .dspark => dspark.Drafter.tokenBytes(),
             .dflash2 => 0,
         };
     }
-    fn sharedToken(a: AttachedDrafter) u64 {
+    pub fn sharedToken(a: AttachedDrafter) u64 {
         return switch (a) {
             .dspark => dspark.Drafter.scoreBytes(1) - dspark.Drafter.scoreBytes(0),
             .dflash2 => 0,
         };
     }
-    fn reservedBytes(a: AttachedDrafter, streams: u64, window: usize) u64 {
+    pub fn reservedBytes(a: AttachedDrafter, streams: u64, window: usize) u64 {
         return switch (a) {
             .dspark => streams * dspark.Drafter.streamBytes(window) + dspark.Drafter.scoreBytes(window) - dspark.Drafter.scoreBytes(0),
             .dflash2 => streams * dflash2.streamBytes(),
@@ -75,7 +75,7 @@ const AttachedDrafter = union(enum) {
 };
 const q4 = @import("../families/inkling2/metal/draft_head_q4.zig");
 
-const Host = struct {
+pub const Host = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     model: *Model,
@@ -127,6 +127,8 @@ pub fn refusal(o: api.Open) ?[]const u8 {
     if (o.speed_up != null) return "inkling2_loop: this Metal engine serves one Mac; --speed-up is unsupported";
     if (o.learn != null or o.learn_conversations) return "inkling2_loop: learned disk states are not implemented; serve without --learn and --learn-conversations";
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g < 0 or g > 1024 * 1024) return "inkling2_loop: --prompt-cache-gib must be a finite, nonnegative budget";
+    if (drafterDirectory(o) != null and o.drafter_bits != 0 and o.drafter_bits != 4)
+        return "inkling2_loop: --drafter-bits takes 0 (bf16) or 4 (q4 for DFlash2)";
     return null;
 }
 
@@ -164,10 +166,12 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         return null;
     };
     const drafter_dir = drafterDirectory(o);
+    const streams: u64 = @max(o.lanes, 1);
     errdefer model.deinit();
     const drafter: ?AttachedDrafter = if (drafter_dir) |dir| blk: {
         if (dflash2_weights.isDFlash2Dir(gpa, io, dir)) {
-            const df = dflash2.Drafter.init(gpa, io, model.device, model, dir) catch |err| {
+            const batch_streams: usize = @intCast(@min(streams, dflash2.max_batch_streams));
+            const df = dflash2.Drafter.initFor(gpa, io, model.device, model, dir, o.drafter_bits, batch_streams) catch |err| {
                 problem.* = try std.fmt.allocPrint(a, "--drafter: Inkling 2 Mini DFlash2 cannot load {s} ({s})", .{ dir, @errorName(err) });
                 model.deinit();
                 return null;
@@ -197,15 +201,18 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     }
     const scratch: u64 = st.scratchBytes(st.batch_rows) + st.scratchBytes(st.prompt_rows);
     const load_limit_text = @import("sys").getenv("INKLING2_LOAD_LIMIT_GB");
-    const streams: u64 = @max(o.lanes, 1);
     const draft_fixed = if (drafter) |d| d.streamFixed() else 0;
     const draft_token = if (drafter) |d| d.streamToken() else 0;
     const draft_shared_token = if (drafter) |d| d.sharedToken() else 0;
     const image_bytes: u64 = if (tower) |t| t.bytes() + image_rows else 0;
+    const base_other_resident = model.residentBytes() + scratch + image_bytes;
+    var budget: u64 = 0;
+    var fits: usize = 0;
+    var window: i64 = 0;
     if (drafter) |d| {
         switch (d) {
             .dspark => |ds| {
-                const base_resident = model.residentBytes() + scratch + image_bytes + ds.fixedBytes() + dspark.Drafter.scoreBytes(0);
+                const base_resident = base_other_resident + ds.fixedBytes() + dspark.Drafter.scoreBytes(0);
                 const base_budget = cacheBudget(ram, model.device.maxWorkingSet(), load_limit_text, base_resident) catch {
                     if (tower) |t| t.deinit();
                     d.deinit();
@@ -217,25 +224,37 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
                 const min_need = contextStateBytes(min_window, streams, draft_fixed, draft_token, draft_shared_token);
                 try ds.weights.enableDraftHeadQ4(model, min_need, base_budget);
             },
-            .dflash2 => {},
+            .dflash2 => |df| {
+                const setup = (try setupDFlash2DraftHeadAndContext(df, ram, model.device.maxWorkingSet(), load_limit_text, base_other_resident, streams, o.context, model.config.text.max_context, problem)) orelse {
+                    if (tower) |t| t.deinit();
+                    d.deinit();
+                    model.deinit();
+                    return null;
+                };
+                budget = setup.budget;
+                fits = setup.fits;
+                window = setup.window;
+            },
         }
     }
     const resident = model.residentBytes() + scratch + if (drafter) |d| d.fixedBytes() else 0;
-    const budget = cacheBudget(ram, model.device.maxWorkingSet(), load_limit_text, resident + image_bytes) catch {
-        if (tower) |t| t.deinit();
-        if (drafter) |d| d.deinit();
-        model.deinit();
-        problem.* = "INKLING2_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
-        return null;
-    };
-    const fits = longest(budget, model.config.text.max_context, streams, draft_fixed, draft_token, draft_shared_token);
-    const window: i64 = o.context orelse @intCast(fits);
-    if (contextProblem(window, fits)) |why| {
-        if (tower) |t| t.deinit();
-        if (drafter) |d| d.deinit();
-        model.deinit();
-        problem.* = why;
-        return null;
+    if (drafter == null or drafter.? != .dflash2) {
+        budget = cacheBudget(ram, model.device.maxWorkingSet(), load_limit_text, resident + image_bytes) catch {
+            if (tower) |t| t.deinit();
+            if (drafter) |d| d.deinit();
+            model.deinit();
+            problem.* = "INKLING2_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
+            return null;
+        };
+        fits = longest(budget, model.config.text.max_context, streams, draft_fixed, draft_token, draft_shared_token);
+        window = o.context orelse @intCast(fits);
+        if (contextProblem(window, fits)) |why| {
+            if (tower) |t| t.deinit();
+            if (drafter) |d| d.deinit();
+            model.deinit();
+            problem.* = why;
+            return null;
+        }
     }
     const demand = admit.demandAt(resident, @intCast(window), drafter != null);
     std.log.info("inkling2_loop: {d:.1} GiB for stream and prompt state, context up to {d} tokens; {d} streams ask {d:.2} GiB ({d:.2} GiB weights, dense layers and scratch, {d} x {d:.2} GiB a stream, {d:.2} GiB shared)", .{ inGib(budget), window, streams, inGib(demand.of(streams)), inGib(demand.fixed), streams, inGib(demand.stream), inGib(demand.shared) });
@@ -292,6 +311,45 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
 
+pub const DFlash2Setup = struct {
+    budget: u64,
+    fits: usize,
+    window: i64,
+};
+
+pub fn setupDFlash2DraftHeadAndContext(
+    df: *dflash2.Drafter,
+    ram: u64,
+    working_set: u64,
+    load_limit_text: ?[]const u8,
+    base_other_resident: u64,
+    streams: u64,
+    asked_context: ?i64,
+    max_context: u32,
+    problem: *[]const u8,
+) !?DFlash2Setup {
+    const base_resident = base_other_resident + df.fixedBytes();
+    const base_budget = cacheBudget(ram, working_set, load_limit_text, base_resident) catch {
+        problem.* = "INKLING2_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
+        return null;
+    };
+    const min_window: usize = if (asked_context) |w| (if (w >= 1 and w <= max_context) @intCast(w) else 1) else 1;
+    const min_need = contextStateBytes(min_window, streams, dflash2.streamBytes(), 0, 0);
+    try df.enableDraftHeadQ4(min_need, base_budget);
+    const resident = base_other_resident + df.fixedBytes();
+    const budget = cacheBudget(ram, working_set, load_limit_text, resident) catch {
+        problem.* = "INKLING2_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
+        return null;
+    };
+    const fits = longest(budget, max_context, streams, dflash2.streamBytes(), 0, 0);
+    const window: i64 = asked_context orelse @intCast(fits);
+    if (contextProblem(window, fits)) |why| {
+        problem.* = why;
+        return null;
+    }
+    return .{ .budget = budget, .fits = fits, .window = window };
+}
+
 fn inGib(bytes: u64) f64 {
     return @as(f64, @floatFromInt(bytes)) / (1 << 30);
 }
@@ -310,12 +368,12 @@ pub fn cacheBudget(ram: u64, working_set: u64, text: ?[]const u8, resident: u64)
     return if (limit > resident + margin) limit - resident - margin else 0;
 }
 
-fn contextStateBytes(window: usize, streams: u64, draft_fixed: u64, draft_token: u64, draft_shared_token: u64) u64 {
+pub fn contextStateBytes(window: usize, streams: u64, draft_fixed: u64, draft_token: u64, draft_shared_token: u64) u64 {
     const tokens: u64 = @intCast(window);
     return st.cacheBytes(window) + streams * (draft_fixed + draft_token * tokens) + draft_shared_token * tokens;
 }
 
-fn longest(bytes: u64, most: u32, streams: u64, draft_fixed: u64, draft_token: u64, draft_shared_token: u64) usize {
+pub fn longest(bytes: u64, most: u32, streams: u64, draft_fixed: u64, draft_token: u64, draft_shared_token: u64) usize {
     if (contextStateBytes(1, streams, draft_fixed, draft_token, draft_shared_token) > bytes) return 0;
     var lo: usize = 1;
     var hi: usize = most;
@@ -326,11 +384,11 @@ fn longest(bytes: u64, most: u32, streams: u64, draft_fixed: u64, draft_token: u
     return lo;
 }
 
-fn promptCacheCap(prompt_cache_gib: ?f64, budget: u64) u64 {
+pub fn promptCacheCap(prompt_cache_gib: ?f64, budget: u64) u64 {
     return if (prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
 }
 
-fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void {
+pub fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void {
     const h: *Host = @ptrCast(@alignCast(ctx));
     const store = if (h.cache) |*owned| owned else return;
     store.budget = @min(h.cache_cap, bytes);
@@ -476,55 +534,6 @@ test "Inkling native longest context accounts target, streams and shared draft s
     try std.testing.expectEqual(@as(usize, 262144), longest(36 << 30, 262144, 8, fixed, token, shared));
 }
 
-test "Inkling native DFlash2 reservation, prompt_cache_gib bounds, and fitCache eviction" {
-    const df: AttachedDrafter = .{ .dflash2 = undefined };
-    try std.testing.expectEqual(dflash2.streamBytes(), df.streamFixed());
-    try std.testing.expectEqual(@as(u64, 0), df.streamToken());
-    try std.testing.expectEqual(@as(u64, 0), df.sharedToken());
-    try std.testing.expectEqual(4 * dflash2.streamBytes(), df.reservedBytes(4, 16384));
-
-    const budget = st.cacheBytes(128) + 2 * df.streamFixed();
-    try std.testing.expectEqual(@as(usize, 128), longest(budget, 256, 2, df.streamFixed(), df.streamToken(), df.sharedToken()));
-    try std.testing.expectEqual(@as(u64, 0), promptCacheCap(0, budget));
-    try std.testing.expectEqual(@as(u64, 2 << 30), promptCacheCap(2.0, budget));
-    try std.testing.expectEqual(budget, promptCacheCap(null, budget));
-
-    const SnapMock = struct {
-        dropped: usize = 0,
-        fn bytes(_: *anyopaque, at: u32) u64 {
-            return snapshot.bytes(at) + dflash2_state.Snap.bytes(at);
-        }
-        fn save(ptr: *anyopaque, _: ?*anyopaque, _: u32) anyerror!*anyopaque {
-            return ptr;
-        }
-        fn restore(_: *anyopaque, _: ?*anyopaque, _: *anyopaque) anyerror!void {}
-        fn drop(ptr: *anyopaque, _: *anyopaque) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            self.dropped += 1;
-        }
-    };
-    var mock: SnapMock = .{};
-    const snap_128 = SnapMock.bytes(&mock, 128);
-    const snap_256 = SnapMock.bytes(&mock, 256);
-    var host: Host = undefined;
-    host.cache_cap = snap_128 + snap_256;
-    const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = st.prompt_rows, .min_prompt = 0 };
-    host.cache = api.prompt_cache.Store.init(std.testing.allocator, .{
-        .ptr = &mock,
-        .vtable = &.{ .bytes = SnapMock.bytes, .save = SnapMock.save, .restore = SnapMock.restore, .drop = SnapMock.drop },
-    }, rules, host.cache_cap);
-    defer host.cache.?.deinit();
-
-    var p1: [192]u32 = undefined;
-    var p2: [320]u32 = undefined;
-    for (&p1, 0..) |*t, i| t.* = @intCast(i + 1);
-    for (&p2, 0..) |*t, i| t.* = @intCast(i + 1000);
-    try std.testing.expect(host.cache.?.keep(&p1, 128, null, &.{}, &.{}));
-    try std.testing.expect(host.cache.?.keep(&p2, 256, null, &.{}, &.{}));
-    try std.testing.expectEqual(snap_128 + snap_256, host.cache.?.held);
-
-    // Tightening available budget triggers fitCache eviction and calls snapDrop cleanly.
-    fitCache(&host, snap_256, null, &.{});
-    try std.testing.expectEqual(@as(usize, 1), mock.dropped);
-    try std.testing.expect(host.cache.?.held <= snap_256);
+test {
+    _ = @import("inkling2_dflash2_test.zig");
 }

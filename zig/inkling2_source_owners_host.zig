@@ -1,4 +1,4 @@
-//! Independent byte identity receipt against the supplied main's assembled libraries.
+//! Pinned main library identities, plus the explicitly rebased DFlash2 libraries.
 const std = @import("std");
 const ink = @import("inkling2_metal");
 const ks = @import("kernel_sources");
@@ -73,7 +73,11 @@ test "unchanged libraries and old prompt prefixes equal main; new depth suffix i
     try equal(ink.inkling2_dspark, 34958, "280e181c0ea975da90252417352bd2cbbde2a653951e4e12ecb3dc436b882cb9");
     try equal(ink.inkling2_dspark_pre_m5, 34982, "ed6e11de7d7f14e4821132f3598c7fee0c63f1b211682726911769b2cd042932");
     try equal(ink.vision, 40124, "f3bccee002e5b0d7572dc25316538b384e397a4f5dba3f4ac99839e434d848c6");
-    try equal(ink.inkling2_dflash2, 22370, "74a5e9a2324b5875a754e931243203bf19b426758fe6a2a524c62f6809f96dbd");
+    try equal(ink.inkling2_dflash2, 24617, "97ecd25c5c6cddb4434b5ee3659d7350b912a7c196eb3c3c15dbbd62aee53026");
+    try equal(ink.inkling2_dflash2_fast, 18466, "9e0e807660a4fb1c2be258f7681beddf839f719f9a5f1ff1011dfd4d735910e7");
+    try std.testing.expectEqualStrings(ks.inkling2.inkling2_dflash2_fast, ink.inkling2_dflash2_fast);
+    try equal(ink.inkling2_dflash2_fast_pre_m5, 18490, "64ae54458a4296a30c3c1c3d16e0efc41069ac25c98bf5320a32a0d793ac4ccd");
+    try std.testing.expectEqualStrings(ks.inkling2.inkling2_dflash2_fast_pre_m5, ink.inkling2_dflash2_fast_pre_m5);
     try equal(ink.sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
     try equal(ks.inkling2_glue, 26731, "93ef5c160698f9d4faa17efe377c6c4370ea7b52ec1fda8ed7c4f6edfb0c9627");
     try equal(ks.inkling2_sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
