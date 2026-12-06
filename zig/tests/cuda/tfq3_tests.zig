@@ -30,6 +30,8 @@ pub fn run(gpu: Gpu) !void {
     try @import("tfq3_moe_tests.zig").run(gpu, &kernels, stream, tables.ptr);
     try @import("tfq4_tests.zig").run(gpu, &kernels, stream, tables.ptr);
     try rowTpCheck(gpu, &kernels, stream, tables.ptr);
+    // Last: it grows the scratch, which would change the chunk widths the checks above name.
+    try @import("tfq3_prompt_tests.zig").run(gpu, &kernels, stream);
     check.pass("CUDA TFQ3 contract: dense 3/4/5-bit, BF16/FP32, split-K/fused/BM64, Row-TP 2/4, mixed MoE, widths 1..512 and chunked 513/1024/1536/4218; five byte-identical repeats", .{});
 }
 
