@@ -264,7 +264,7 @@ test "Qwen4 native resource sources: every registered launch resolves its actual
         try std.testing.expect(std.mem.indexOf(u8, text, reservation) != null);
         seen += 1;
     };
-    try std.testing.expectEqual(@as(usize, 80), seen);
+    try std.testing.expectEqual(@as(usize, 91), seen);
     for (@import("gdn_control_source.zig").cuda_names ++ @import("ple_control_source.zig").names ++ [_][:0]const u8{ "qwen4_dense_act_bad_nan", "qwen4_dense_act_bad_repeat", "qwen4_dense_act_bad_tail" }) |symbol| {
         var matches: usize = 0;
         for (registry.cuda_pending) |record| if (std.mem.eql(u8, record.launch.symbol, symbol)) {
@@ -273,4 +273,38 @@ test "Qwen4 native resource sources: every registered launch resolves its actual
         try std.testing.expectEqual(@as(usize, 1), matches);
     }
     try std.testing.expectError(error.UnknownQwen4Launch, @import("limits_sources.zig").source(a, "unknown"));
+}
+
+test "Qwen4 native resource sources: expert blocks and grouped router resolve Experts.load's exact libraries" {
+    const a = std.testing.allocator;
+    const registry = @import("core").contract.registry;
+    const limits = @import("limits_sources.zig");
+    const tfq6 = @import("metal_tfq6_sources.zig");
+    var blocks: usize = 0;
+    var group: usize = 0;
+    for (registry.all_metal) |record| {
+        const is_blocks = std.mem.startsWith(u8, record.name, "qwen4-native blocks ");
+        if (!is_blocks and !std.mem.startsWith(u8, record.name, "qwen4-native group ")) continue;
+        const text = try limits.source(a, record.name);
+        defer a.free(text);
+        const symbol = record.name[std.mem.lastIndexOfScalar(u8, record.name, ' ').? + 1 ..];
+        const planted = std.mem.indexOf(u8, record.name, " bad_") != null;
+        // Production is the runtime library byte for byte; a planted fault is its moeGroup control.
+        if (!planted) try std.testing.expectEqualStrings(if (is_blocks) tfq6.block_source else tfq6.group_source, text);
+        if (planted) try std.testing.expect(std.mem.endsWith(u8, text, tfq6.group_source));
+        try std.testing.expectEqual(if (is_blocks) @as(?[2]u32, .{ 3, 1 }) else null, limits.language(record.name));
+        var buf: [160]u8 = undefined;
+        const head = if (is_blocks) "]]\nkernel void " else "]]\n[[kernel]] void ";
+        const declared = try std.fmt.bufPrint(&buf, "[[max_total_threads_per_threadgroup({d}){s}{s}(", .{ record.reserved, head, symbol });
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, declared));
+        if (is_blocks) blocks += 1 else group += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 4), blocks);
+    try std.testing.expectEqual(@as(usize, 7), group);
+    // The router's threadgroup words, as its record counts them.
+    for ([_][]const u8{ "threadgroup float vals[256];", "threadgroup uint part[1024];", "threadgroup float chosen[q4_top];" }) |decl|
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, tfq6.group_source, decl));
+    try std.testing.expectEqual(@as(usize, 8), @import("moe_geometry.zig").top);
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, tfq6.block_source[tfq6.source.len..], "threadgroup "));
+    try std.testing.expectError(error.UnknownQwen4Launch, limits.source(a, "qwen4-native blocks bad_nan tfq6_block_dot"));
 }

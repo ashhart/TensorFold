@@ -34,6 +34,7 @@ inline void tfq6_block_decode(const device uint* tile, uint r2, ushort lane, thr
 }
 
 // FWHT-128 and int8 quantization of a unit's row, as tfq6_moe_fill_sm_a8; groups (k / 128, units * projections) of 32.
+[[max_total_threads_per_threadgroup(32)]]
 kernel void tfq6_block_quant(
     const device half* su_sv             [[buffer(0)]],
     const device Tfq6ExpertDesc* descs_a [[buffer(1)]],
@@ -79,6 +80,7 @@ kernel void tfq6_block_quant(
 }
 
 // A 128x128 block's exact int8 dots, a thread per output row; groups (k / 128, n / 128, jobs * projections) of 128.
+[[max_total_threads_per_threadgroup(128)]]
 kernel void tfq6_block_dot(
     const device uint* W                 [[buffer(0)]],
     const device Tfq6ExpertDesc* descs_a [[buffer(1)]],
@@ -144,6 +146,7 @@ kernel void tfq6_block_dot(
 }
 
 // Blocks added in order, FWHT, sv, SiLU(gate) * up, as tfq6_moe_gu_swiglu_batched_a8; groups (inter / 128, units), 32.
+[[max_total_threads_per_threadgroup(32)]]
 kernel void tfq6_block_gate_up(
     const device half* scales               [[buffer(0)]],
     const device half* su_sv                [[buffer(1)]],
@@ -213,6 +216,7 @@ kernel void tfq6_block_gate_up(
 }
 
 // Blocks added in order, FWHT and sv, as tfq6_moe_down_batched_a8_bf16 ends; groups (hidden / 128, units) of 32.
+[[max_total_threads_per_threadgroup(32)]]
 kernel void tfq6_block_down(
     const device half* scales          [[buffer(0)]],
     const device half* su_sv           [[buffer(1)]],
