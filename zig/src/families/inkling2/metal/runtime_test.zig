@@ -82,15 +82,15 @@ test "Every visit and convolution role has disjoint persistent and staged bytes"
         if (slot != 0 or cs != 0) try std.testing.expect(off >= previous_persistent);
         previous_persistent = off + len;
         for (0..4) |accepted| {
-            const source = state.convByteOffset(slot, cs, accepted, 3 + state.max_rows);
+            const source = state.convByteOffset(slot, cs, accepted, state.stage_rows);
             try std.testing.expect(source + len <= state.taps_bytes);
         }
     };
     try std.testing.expectEqual(state.conv_bytes, previous_persistent);
     // Decode acceptance k preserves exactly old[k], old[k+1], old[k+2] through raw[k..k+3].
     for (0..state.window_rows + 1) |accepted| {
-        const old = state.convByteOffset(47, 3, 0, 3 + state.max_rows);
-        const selected = state.convByteOffset(47, 3, accepted, 3 + state.max_rows);
+        const old = state.convByteOffset(47, 3, 0, state.stage_rows);
+        const selected = state.convByteOffset(47, 3, accepted, state.stage_rows);
         try std.testing.expectEqual(old + accepted * state.hidden * 2, selected);
     }
 }
@@ -428,7 +428,7 @@ pub fn rollbackCases() !void {
 
     // Case 3: post-full-CB partial accept selects staged offset; full accept/rollback keep conv exact.
     try blitFill(queue, cache.taps, 0, state.taps_bytes, 0x44);
-    const sel_off = state.convByteOffset(0, 0, 1, 3 + state.max_rows);
+    const sel_off = state.convByteOffset(0, 0, 1, state.stage_rows);
     const sel_len = 3 * state.convWidth(0) * 2;
     try blitFill(queue, cache.taps, sel_off, sel_len, 0x55);
     try cache.beginStage(4);
@@ -471,4 +471,19 @@ test "staged convolution: cancellation before forward leaves the GPU backup unto
     try cache.beginStage(4);
     try std.testing.expect(cache.cancelUnsubmitted());
     try std.testing.expect(cache.pending == null and cache.len == 0);
+}
+
+test "a pass with a segment wider than a window takes no other segment, since the scratch stages it from row 0" {
+    var c0: state.Cache = .{ .kv = undefined, .conv = undefined, .taps = undefined, .backup = undefined, .logits = undefined, .key_at = undefined, .value_at = undefined, .rings = undefined, .globals = undefined, .capacity = 64 };
+    var c1 = c0;
+    var s: state.Scratch = undefined;
+    s.rows = 64;
+    var m: model.Model = undefined;
+    const wide = state.window_rows + 1;
+    const ids: [2 * wide]u32 = @splat(1);
+    try std.testing.expectError(error.Inkling2StagedSegments, fwd.runShared(&m, &s, &.{ .{ .cache = &c0, .rows = wide }, .{ .cache = &c1, .rows = wide } }, &ids, .{ .all = true }));
+    try std.testing.expectError(error.Inkling2StagedSegments, fwd.runShared(&m, &s, &.{ .{ .cache = &c0, .rows = wide }, .{ .cache = &c1, .rows = 1 } }, ids[0 .. wide + 1], .{ .all = true }));
+    // A scratch of a window's rows holds no stage, and a wider segment is refused before anything reads one.
+    s.rows = state.window_rows;
+    try std.testing.expectError(error.Inkling2RowsExceeded, fwd.runShared(&m, &s, &.{.{ .cache = &c0, .rows = wide }}, ids[0..wide], .{ .all = true }));
 }

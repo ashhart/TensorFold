@@ -233,17 +233,22 @@ pub fn postConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segme
     }
 }
 
-fn stageConvInput(m: *const Model, e: mtl.ComputeEncoder, cache: *state.Cache, slot: usize, conv_state: usize, raw: Ref, base: usize, rows: usize) Ref {
+/// A segment wider than a window stages in the scratch, a narrower one in its cache (`runShared` keeps it alone).
+fn staged(s: *const state.Scratch, cache: *const state.Cache, rows: usize, slot: usize, cs: usize, rows_before: usize) Ref {
+    return if (rows > state.window_rows) s.staged(slot, cs, rows_before) else cache.staged(slot, cs, rows_before);
+}
+
+fn stageConvInput(m: *const Model, e: mtl.ComputeEncoder, s: *const state.Scratch, cache: *state.Cache, slot: usize, conv_state: usize, raw: Ref, base: usize, rows: usize) Ref {
     const channels = state.convWidth(conv_state);
-    const taps = cache.staged(slot, conv_state, 0);
+    const taps = staged(s, cache, rows, slot, conv_state, 0);
     copyBf16(m, e, cache.history(slot, conv_state), taps, 3 * channels);
-    copyBf16(m, e, at(raw.buf, raw.off + base * channels * 2), cache.staged(slot, conv_state, 3), rows * channels);
+    copyBf16(m, e, at(raw.buf, raw.off + base * channels * 2), staged(s, cache, rows, slot, conv_state, 3), rows * channels);
     return taps;
 }
 
 fn staticPostConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, slot: usize, conv_state: usize, raw: Ref, weight: ck.Tensor, out: Ref, base: usize, rows: usize, is_tree: bool) void {
     const channels = state.convWidth(conv_state);
-    const taps = stageConvInput(m, e, cache, slot, conv_state, raw, base, rows);
+    const taps = stageConvInput(m, e, s, cache, slot, conv_state, raw, base, rows);
     if (is_tree) {
         tree.convStatic(&m.tree, e, taps, r(weight), at(s.conv_src, base * 4 * 4), at(out.buf, out.off + base * channels * 2), @intCast(rows), @intCast(channels));
     } else {
@@ -254,8 +259,8 @@ fn staticPostConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cac
 pub fn convInputsForAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, v: *const layer_plan.Visit, base: usize, rows: usize, is_tree: bool) void {
     const lp = m.weight_plan.at(v.layer);
     const w = &m.weights.layers[v.layer];
-    const k_taps = stageConvInput(m, e, cache, v.cache_slot, 0, at(s.k_raw, 0), base, rows);
-    const v_taps = stageConvInput(m, e, cache, v.cache_slot, 1, at(s.v_raw, 0), base, rows);
+    const k_taps = stageConvInput(m, e, s, cache, v.cache_slot, 0, at(s.k_raw, 0), base, rows);
+    const v_taps = stageConvInput(m, e, s, cache, v.cache_slot, 1, at(s.v_raw, 0), base, rows);
     const k_out = at(s.k_conv, base * state.kv_width * 2);
     const v_out = at(s.v_conv, base * state.kv_width * 2);
     const k_in = at(s.k_norm, base * state.hidden * 2);
@@ -346,10 +351,9 @@ pub fn routedExperts(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, 
 }
 
 fn commitFullHistories(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, meta: []const SegMeta) void {
-    _ = s;
     if (fusedConv(segments, meta)) {
         for (segments) |seg| if (seg.cache.pending != null) conv.commitHistories(m, e, seg.cache, seg.rows);
-    } else for (segments) |seg| for (0..state.visit_slots) |slot| for (0..state.conv_states) |cs| copyBf16(m, e, seg.cache.staged(slot, cs, seg.rows), seg.cache.history(slot, cs), 3 * state.convWidth(cs));
+    } else for (segments) |seg| for (0..state.visit_slots) |slot| for (0..state.conv_states) |cs| copyBf16(m, e, staged(s, seg.cache, seg.rows, slot, cs, seg.rows), seg.cache.history(slot, cs), 3 * state.convWidth(cs));
 }
 
 pub fn run(m: *const Model, s: *state.Scratch, cache: *state.Cache, ids: []const u32, options: Options) !void {
@@ -376,6 +380,8 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     var seg_meta: [state.max_segments]SegMeta = undefined;
     var total: usize = 0;
     var base: usize = 0;
+    // A segment wider than a window stages in the scratch from row 0, so it must be the pass's only one.
+    if (segments.len != 1) for (segments) |seg| if (seg.rows > state.window_rows) return error.Inkling2StagedSegments;
     for (segments, 0..) |seg, si| {
         if (seg.rows == 0 or seg.rows > state.max_rows or seg.cache.len + seg.rows > seg.cache.capacity) return error.Inkling2ContextFull;
         if (seg.rows > state.window_rows and seg.cache.pending != null) return error.Inkling2CacheTransaction;

@@ -175,7 +175,7 @@ pub fn commitHistories(m: *const Model, e: mtl.ComputeEncoder, cache: *const sta
     e.setPipeline(m.runtime[@backingInt(model_file.RuntimeOp.commit_histories)]);
     e.setBuffer(cache.taps, 0, 0);
     e.setBuffer(cache.conv, 0, 1);
-    e.setValue(CommitHistoriesArgs{ .offset = @intCast(offset), .slots = state.visit_slots, .tap_rows = 3 + state.max_rows }, 2);
+    e.setValue(CommitHistoriesArgs{ .offset = @intCast(offset), .slots = state.visit_slots, .tap_rows = state.stage_rows }, 2);
     e.dispatchThreads(mtl.Size.of(state.visit_slots * 3 * state.conv_row_values, 1, 1), mtl.Size.of(256, 1, 1));
 }
 

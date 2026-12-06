@@ -21,6 +21,7 @@ test "Inkling GPU default: long depth borrows counted scratch without adding an 
         defer scratch.deinit();
         var allocated: usize = 0;
         inline for (st.fields) |field| allocated += @field(scratch, field).length();
+        if (scratch.stage) |b| allocated += b.length();
         try t.expectEqual(st.scratchBytes(rows), allocated);
         const before = device.allocated();
         for ([_]usize{ 65536, 65537, 131072, depth.max_context }) |context| {
