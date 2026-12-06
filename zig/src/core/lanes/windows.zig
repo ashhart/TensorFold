@@ -334,6 +334,9 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
     for (plans, counts, probs) |*p, c, pr| {
         if (p.kind == .head) {
             p.stream.granted = c;
+            if (plans.len > 1 and e.cfg.allocate_shared_drafts and c < p.count()) {
+                @import("shared_drafts.zig").markTrimmed(who(p.stream), c, p.count());
+            }
             if (e.cfg.granted_depth) {
                 p.stream.grant_short = c < p.count();
                 var gain: f64 = 0;
