@@ -86,10 +86,38 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *std.B
         "libswscale.a",
         "libavutil.a",
     }) |a| mod.addObjectFile(root.path(b, b.pathJoin(&.{ "lib", a })));
+    linkEncoderLibs(b, mod, step, prefix);
     mod.linkSystemLibrary("m", .{});
     const lib = b.addLibrary(.{ .name = "tfvideo", .linkage = .dynamic, .root_module = mod });
     exportOnlyTfVideo(b, lib);
     step.dependOn(&b.addInstallArtifact(lib, .{ .dest_dir = .{ .override = .{ .custom = "native/lib" } } }).step);
+}
+
+/// The external encoders a static FFmpeg archive leaves to the final link: PREFIX/lib/tfvideo-encoders.txt names them.
+fn linkEncoderLibs(b: *std.Build, mod: *std.Build.Module, step: *std.Build.Step, prefix: []const u8) void {
+    const list = b.pathJoin(&.{ prefix, "lib", "tfvideo-encoders.txt" });
+    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, list, b.allocator, .limited(4096)) catch return;
+    var names = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    while (names.next()) |name| {
+        const flags = switch (b.runFallible(&.{ "pkg-config", "--libs", "--static", name }, .{ .stderr_behavior = .ignore })) {
+            .success => |out| out,
+            else => {
+                step.dependOn(&b.addFail(b.fmt(
+                    "zig build video: FFmpeg at {s} carries {s} but pkg-config cannot find it; install its dev package or rebuild FFmpeg without it",
+                    .{ prefix, name },
+                )).step);
+                return;
+            },
+        };
+        var words = std.mem.tokenizeAny(u8, flags, " \t\r\n");
+        while (words.next()) |word| {
+            if (std.mem.startsWith(u8, word, "-l")) {
+                mod.linkSystemLibrary(word[2..], .{});
+            } else if (std.mem.startsWith(u8, word, "-L")) {
+                mod.addLibraryPath(.{ .cwd_relative = word[2..] });
+            }
+        }
+    }
 }
 
 fn layoutProbe(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {

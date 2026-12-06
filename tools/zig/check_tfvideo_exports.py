@@ -55,7 +55,7 @@ def main() -> int:
         secs = sections(data)
         exported = {n for n, (bind, _) in symbols(data, secs, SHT_DYNSYM).items() if bind in (1, 2)}
         planted = symbols(data, secs, SHT_SYMTAB).get('tfvideo_planted_table')
-        problems = [f'exports {sorted(exported ^ WANT)} beyond or short of the four'] if exported != WANT else []
+        problems = [f'exports {sorted(exported ^ WANT)} beyond or short of the nine'] if exported != WANT else []
         if planted is None or planted[0] != 0:
             problems.append(f'the planted table is not a local symbol: {planted}')
         if textrel(data, secs):

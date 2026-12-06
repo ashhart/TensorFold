@@ -11,6 +11,8 @@ test "encoder: geometry, fps and quality are refused before any library is opene
     try std.testing.expectError(error.Invalid, tfvideo.Encoder.open(.{ .width = 64, .height = 47, .fps_num = 24 }));
     try std.testing.expectError(error.Invalid, tfvideo.Encoder.open(.{ .width = 64, .height = 48, .fps_num = 0 }));
     try std.testing.expectError(error.Invalid, tfvideo.Encoder.open(.{ .width = 64, .height = 48, .fps_num = 24, .fps_den = 0 }));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.open(.{ .width = 64, .height = 48, .fps_num = std.math.maxInt(u32) }));
+    try std.testing.expectError(error.Invalid, tfvideo.Encoder.open(.{ .width = 64, .height = 48, .fps_num = 24, .fps_den = std.math.maxInt(u32) }));
     try std.testing.expectError(error.Invalid, tfvideo.Encoder.open(.{ .width = 64, .height = 48, .fps_num = 24, .quality = 101 }));
     try std.testing.expectError(error.Invalid, tfvideo.Encoder.open(.{ .width = 32769, .height = 48, .fps_num = 24 }));
 }
@@ -28,7 +30,8 @@ test "encoder: a host without libtfvideo names the missing library, and an older
         return;
     }
     var encoder = tfvideo.Encoder.open(options) catch |err| switch (err) {
-        error.EncoderUnavailable => return, // a libtfvideo from before this slice: decode still works, this refuses
+        // An older or encoder-less library: decode still works, encode refuses.
+        error.EncoderUnavailable, error.NoEncoder, error.GplEncoder => return,
         else => return err,
     };
     defer encoder.deinit();
@@ -38,7 +41,7 @@ test "encoder: a host without libtfvideo names the missing library, and an older
 }
 
 test "encoder: RGB24 frames round-trip through the decoder with BT.709 metadata" {
-    var encoder = tfvideo.Encoder.open(.{ .width = 64, .height = 48, .fps_num = 24, .quality = 80 }) catch |err| switch (err) {
+    var encoder = tfvideo.Encoder.open(.{ .width = 64, .height = 48, .fps_num = 30000, .fps_den = 1001, .quality = 80 }) catch |err| switch (err) {
         error.NoLibrary => {
             std.debug.print("skipping: libtfvideo is not installed on this host\n", .{});
             return error.SkipZigTest;
@@ -79,8 +82,8 @@ test "encoder: RGB24 frames round-trip through the decoder with BT.709 metadata"
     try std.testing.expectEqual(@as(i64, frames), video.info.frames);
     try std.testing.expectEqual(@as(c_int, 64), video.info.width);
     try std.testing.expectEqual(@as(c_int, 48), video.info.height);
-    try std.testing.expectEqual(@as(c_int, 24), video.info.rate_num);
-    try std.testing.expectEqual(@as(c_int, 1), video.info.rate_den);
+    try std.testing.expectEqual(@as(c_int, 30000), video.info.rate_num);
+    try std.testing.expectEqual(@as(c_int, 1001), video.info.rate_den);
     const Sink = struct {
         seen: usize = 0,
         pub fn take(s: *@This(), k: usize, data: []const u8, width: usize, height: usize, stride: usize) !void {

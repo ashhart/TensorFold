@@ -63,11 +63,11 @@ fn luma709(r: u8, g: u8, b: u8) u8 {
 
 // Y = 16 + 219 Y'/255; U = 128 + 224 (B - Y')/(2 (1 - Kb) * 255); V = 128 + 224 (R - Y')/(2 (1 - Kr) * 255).
 
-/// Limited-range chroma: 128 + 224 Cb/Cr / 255, in [16, 240], rounded half up.
+/// Limited-range chroma: 128 + 224 Cb/Cr / 255, in [16, 240], floored so negative values round symmetrically.
 fn chroma709(comptime plane: Plane, r: u8, g: u8, b: u8) u8 {
     const diff = if (plane == .u) @as(i32, b) - lumaFull(r, g, b) else @as(i32, r) - lumaFull(r, g, b);
     const gain = if (plane == .u) u_gain else v_gain;
-    return clamp(128 + @divTrunc(diff * gain + 32768, 65536), 16, 240);
+    return clamp(128 + @divFloor(diff * gain + 32768, 65536), 16, 240);
 }
 
 /// An incremental writer over any `std.Io.Writer`: init, writeHeader, exact planes or RGB24, then finish.
@@ -128,7 +128,8 @@ pub const Writer = struct {
         switch (self.state) {
             .fresh => {},
             .ready => return error.Started,
-            .done, .failed => return error.Finished,
+            .done => return error.Finished,
+            .failed => return error.Failed,
         }
         self.state = .failed;
         const tags = switch (self.chroma) {
