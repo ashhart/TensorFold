@@ -1,4 +1,4 @@
-//! Signed release text assets for the exact published Qwen4 Ultra snapshot with only tiktoken ranks.
+//! Pinned release text assets for Qwen4 Ultra and V2b snapshots with only tiktoken ranks.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -62,7 +62,7 @@ fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, conf
         else => return e,
     };
     defer a.free(raw_config);
-    if (!matches(raw_config, config_pin)) return null;
+    if (!matches(raw_config, config_pin) and !@import("../families/qwen4/tfq_release.zig").v2b(raw_config)) return null;
     for ([_][]const u8{ "tokenizer.json", "tokenizer/tokenizer.json" }) |candidate| {
         const path = try std.fs.path.join(a, &.{ model_dir, candidate });
         defer a.free(path);
@@ -112,4 +112,31 @@ pub const WitnessFiles = struct {
 pub fn witnessFiles(a: Allocator, io: std.Io, model_dir: []const u8) !?WitnessFiles {
     const p = (try paths(a, io, model_dir, null, (Pins{}).config)) orelse return null;
     return .{ .paths = .{ p.ranks, p.json, p.jinja } };
+}
+
+test "Qwen4 release assets: old Ultra and V2b select the same digest-checked bundle" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    for ([_][]const u8{
+        @embedFile("../families/qwen4/fixtures/tfq-ultra-config.json"),
+        @embedFile("../families/qwen4/fixtures/tfq-v2b-config.json"),
+    }) |config| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
+        const selected = (try paths(mem, io, dir, "release/bin/tensorfold-native")).?;
+        try std.testing.expectEqualStrings("release/share/tensorfold/tokenizers/qwen4-ultra/tokenizer.json", selected.json);
+        try std.testing.expectEqualStrings("release/share/tensorfold/tokenizers/qwen4-ultra/chat_template.jinja", selected.jinja);
+        try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer_config.json", .data = "{}" });
+        try std.testing.expectError(error.Qwen4TokenizerDigest, loadAt(mem, io, dir, "release/bin/tensorfold-native"));
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer.json", .data = "{}" });
+    try std.testing.expect((try paths(mem, io, dir, "release/bin/tensorfold-native")) == null);
+    try tmp.dir.deleteFile(io, "tokenizer.json");
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{}" });
+    try std.testing.expect((try paths(mem, io, dir, "release/bin/tensorfold-native")) == null);
 }
