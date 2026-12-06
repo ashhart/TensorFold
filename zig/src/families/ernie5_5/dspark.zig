@@ -62,7 +62,11 @@ pub const Draft = struct {
     head: []u16, // bf16 [rows][hidden]: the block's head rows before the norm (for the float64 reference)
 
     fn buf(x: *Draft, len: usize) !u64 {
-        const b = try DeviceBuffer.alloc(x.m.d, @max(len, 4));
+        return x.keep(try DeviceBuffer.alloc(x.m.d, @max(len, 4)));
+    }
+
+    /// `b` into `buffers`, which then frees it with the draft's; until the append lands, a failure frees it here.
+    fn keep(x: *Draft, b: DeviceBuffer) !u64 {
         errdefer {
             var y = b;
             y.free();
@@ -83,9 +87,7 @@ pub const Draft = struct {
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         var x: Draft = .{ .gpa = gpa, .m = m, .w = w, .rows = rows, .part = 0, .fold_scale = 0, .proj = 0, .mx = 0, .kv = 0, .kvn = 0, .tok = 0, .cnt = 0, .parts = undefined, .ev = 0, .bias = 0, .picks = 0, .tok_host = &.{}, .cnt_host = &.{}, .picks_host = &.{}, .head = &.{} };
         errdefer x.deinit();
-        const fs = try DeviceBuffer.fromHost(m.d, std.mem.asBytes(&w.fold_scale));
-        try x.buffers.append(gpa, fs);
-        x.fold_scale = fs.ptr;
+        x.fold_scale = try x.keep(try DeviceBuffer.fromHost(m.d, std.mem.asBytes(&w.fold_scale)));
         const lane = &m.k.lane;
         var most = @max(lane.partBytes(window, w.proj), lane.partBytes(rows, m.w.head), lane.partBytes(1, w.w2));
         for (w.layers) |l| {

@@ -27,4 +27,5 @@ test {
     _ = @import("pages.zig");
     _ = @import("taps.zig");
     _ = @import("dspark.zig");
+    _ = @import("dspark_init_test.zig");
 }
