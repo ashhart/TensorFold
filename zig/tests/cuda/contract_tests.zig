@@ -79,7 +79,6 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const t = try registered(gpu, opt, &t0, &listed);
     try @import("contract_finish.zig").run(gpu, opt, t, listed, t0);
 }
-
 // The registered owners and modules end here, before the standalone suites allocate their working sets.
 fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i96, listed: *usize) !g.Tally {
     const a = gpu.gpa;
@@ -590,7 +589,6 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     };
     defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
     for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());
-
     const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, a, &kernels, &affine4, cap);
     defer families.deinit();
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one
