@@ -18,3 +18,13 @@ test "--loop-cd-omega refuses non-finite native requests by name even at one pas
         }
     }
 }
+
+test "--loop-cd-omega and reference flags without an adapter fail at the common CUDA boundary" {
+    const backend = @import("cuda_refusal.zig").backend;
+    for ([_][]const u8{ "qwen4_exp", "qwen4", "qwen4_text", "fish_omni", "zonos3", "lfm2", "sensenova_loop" }) |model| {
+        try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = model, .loop_cd_omega = 0 }) orelse "", "--loop-cd-omega");
+        for ([_]bool{ false, true }) |first| {
+            try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = model, .loop_cd_ref_first = first }) orelse "", "--loop-cd-ref");
+        }
+    }
+}

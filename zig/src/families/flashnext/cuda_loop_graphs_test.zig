@@ -203,3 +203,13 @@ test "loop late: no control word, no logs (a partial keep's replay), and nothing
     }
     try std.testing.expectEqual(live, Host.live());
 }
+
+test "loop graphs: one pass rejects invalid omega before touching an engine or adapter" {
+    const attach = @import("cuda_loop.zig").attach;
+    var engine: @import("cuda_prompt.zig").Engine = undefined;
+    const serving: @import("cuda_loop.zig").Serving = .{ .drafts = false, .tp = 1, .slide = false, .paging = false, .decode_graph = false, .pockets = false };
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) }) |w| {
+        try std.testing.expectError(error.BadLoopCdOmega, attach(&engine, "unused", 1, serving, w, null));
+    }
+    try std.testing.expectEqual(@as(?*@import("cuda_loop.zig").Loop, null), try attach(&engine, "unused", 1, serving, 0, null));
+}
