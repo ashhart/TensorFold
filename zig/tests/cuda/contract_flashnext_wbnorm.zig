@@ -41,6 +41,8 @@ pub fn spec(mode: Mode) c.Spec {
 pub const WbNorm = struct {
     rig: rig_.Rig,
     mode: Mode,
+    sentinel: bool = false,
+    missing_zero: bool = false,
     glue: *const flash.Glue,
     shape: c.Shape = .{ .rows = 0, .n = 0, .k = 0 },
     ins: [6]u64 = @splat(0),
@@ -59,7 +61,9 @@ pub const WbNorm = struct {
     const vt = g.hooks(WbNorm);
 
     pub fn kernel(self: *WbNorm) g.Kernel {
-        return .{ .spec = spec(self.mode), .ctx = self, .vt = &vt };
+        var s = spec(self.mode);
+        if (self.sentinel) s = @import("contract_reduced_slice.zig").spec(s, "cuda flashnext fn_hc_writeback_norm_slices sentinel", self.missing_zero, &.{ .{ .rows = 1, .n = dims, .k = 0 }, .{ .rows = 17, .n = dims, .k = 0 }, .{ .rows = 300, .n = dims, .k = 0 } });
+        return .{ .spec = s, .ctx = self, .vt = &vt, .control = if (self.missing_zero) .shapes else null };
     }
 
     fn modeNumber(self: *const WbNorm) usize {
@@ -75,7 +79,7 @@ pub const WbNorm = struct {
         self.nout = 0;
         self.shape = shape;
         const m = shape.rows;
-        if (m == 0 or m > 300 or shape.n != dims or shape.k == 0 or shape.k > 4) return false;
+        if (m == 0 or m > 300 or shape.n != dims or (shape.k == 0 and self.mode != .slices) or shape.k > 4) return false;
         const a = self.rig.gpu.gpa;
         var prng = std.Random.DefaultPrng.init(seed ^ 0x77626e);
         const r = prng.random();
@@ -91,9 +95,10 @@ pub const WbNorm = struct {
         const wts = try a.alloc(f32, m * slots);
         defer a.free(wts);
         for (wts) |*x| x.* = r.float(f32) * 0.2;
-        const br = try a.alloc(f32, shape.k * m * dims);
+        const br = try a.alloc(f32, (if (shape.k == 0) @as(usize, 2) else shape.k) * m * dims);
         defer a.free(br);
         for (br) |*x| x.* = r.float(f32) - 0.5;
+        if (shape.k == 0) @import("contract_reduced_slice.zig").plant(br, h, inj, m * dims);
         const scale = try a.alloc(f32, wide);
         defer a.free(scale);
         for (scale) |*x| x.* = 0.5 + r.float(f32);
@@ -129,13 +134,13 @@ pub const WbNorm = struct {
     fn ours(self: *WbNorm, o: []const u64) !void {
         const p = self.split(o);
         const m = self.shape.rows;
-        try self.glue.hcWritebackNorm(self.rig.s, self.ins[0], p.hout, p.pss, self.ins[4], self.ins[1], self.ins[2], self.ins[3], self.ins[5], p.norm, eps, m * dims, m, dims, streams, self.modeNumber(), slots - 1, slots, self.shape.k);
+        try self.glue.hcWritebackNorm(self.rig.s, self.ins[0], p.hout, p.pss, self.ins[4], self.ins[1], self.ins[2], self.ins[3], self.ins[5], p.norm, eps, m * dims, m, dims, streams, self.modeNumber(), slots - 1, slots, if (self.shape.k == 0 and self.missing_zero) 1 else self.shape.k);
     }
 
     fn theirs(self: *WbNorm, o: []const u64) !void {
         const p = self.split(o);
         const m = self.shape.rows;
-        try self.glue.hcWriteback(self.rig.s, self.ins[0], p.hout, p.pss, self.ins[4], self.ins[1], self.ins[2], self.ins[3], m * dims, m, dims, streams, self.modeNumber(), slots - 1, slots, self.shape.k);
+        try self.glue.hcWriteback(self.rig.s, self.ins[0], p.hout, p.pss, self.ins[4], self.ins[1], self.ins[2], self.ins[3], m * dims, m, dims, streams, self.modeNumber(), slots - 1, slots, if (self.shape.k == 0) 2 else self.shape.k);
         try self.glue.hcNormalize(self.rig.s, if (self.mode == .sums) self.ins[0] else p.hout, p.pss, self.ins[5], p.norm, eps, m, dims, streams);
     }
 
