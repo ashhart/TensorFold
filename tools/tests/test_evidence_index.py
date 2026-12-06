@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import evidence_index as ei
@@ -161,6 +162,79 @@ class StalenessTests(unittest.TestCase):
     def test_unknown_when_commit_absent_or_uncovered(self):
         self.assertIsNone(ei.is_stale(self.root, OUT_OF_HISTORY, ["zig/src/families/lfm3/"]))
         self.assertIsNone(ei.is_stale(self.root, self.c1, []))
+
+
+class ProfileInputTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.profile = _write(self.root, "tools/conformance_profiles/broken.json", "{}")
+        self.output = self.root / "index.json"
+
+    def cli(self):
+        tool = Path(ei.__file__).resolve()
+        return subprocess.run([sys.executable, str(tool), "--root", str(self.root),
+                               "--output", str(self.output)], capture_output=True, text=True, timeout=20)
+
+    def test_malformed_profile_cli_fails_without_output(self):
+        for raw in (b"{", b"\xff", b'{"name":' + b"9" * 5000 + b"}"):
+            with self.subTest(size=len(raw)):
+                self.profile.write_bytes(raw)
+                result = self.cli()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("tools/conformance_profiles/broken.json", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn(str(self.root), result.stderr)
+                self.assertFalse(self.output.exists())
+
+    def test_invalid_consumed_profile_shapes_fail_without_output(self):
+        invalid = [[], None, "payload-marker", {"name": []}, {"family": 4}, {"family": None},
+                   {"gates": "repeat"}, {"gates": None}, {"gates": [1]}, {"gates": ["repeat", {}]}]
+        for data in invalid:
+            with self.subTest(data=data):
+                self.profile.write_text(json.dumps(data), encoding="utf-8")
+                result = self.cli()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("tools/conformance_profiles/broken.json", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("payload-marker", result.stderr)
+                self.assertFalse(self.output.exists())
+
+    def test_unreadable_profile_has_bounded_relative_diagnostic(self):
+        with patch.object(Path, "read_text", side_effect=PermissionError("payload-marker")):
+            with self.assertRaises(ValueError) as error:
+                ei.read_conformance_profiles(self.root)
+        self.assertIn("tools/conformance_profiles/broken.json", str(error.exception))
+        self.assertNotIn("payload-marker", str(error.exception))
+        self.assertNotIn(str(self.root), str(error.exception))
+        self.assertLess(len(str(error.exception)), 256)
+
+    def test_valid_profile_preserves_default_and_explicit_gates(self):
+        for gates in (None, [], ["repeat", "resumed"]):
+            data = {"name": "fixture", "family": "gemma4 on CUDA"}
+            if gates is not None:
+                data["gates"] = gates
+            self.profile.write_text(json.dumps(data), encoding="utf-8")
+            result = self.cli()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            index = json.loads(self.output.read_text())
+            self.assertEqual(index["summary"]["entries"], 1)
+            self.assertIsNone(index["entries"][0]["failed"])
+            expected = gates or ["drafted", "repeat", "concurrent", "resumed", "refusals"]
+            self.assertIn(", ".join(expected), index["entries"][0]["evidence"][0]["measured"])
+
+    def test_failed_stale_and_unknown_records_are_visible_without_failure(self):
+        _fixture_tree(self.root)
+        self.profile.unlink()
+        with patch.object(ei, "is_stale", return_value=True):
+            self.assertGreater(ei.build_index(self.root)["summary"]["stale"], 0)
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(self.output.read_text())["summary"]
+        self.assertGreater(summary["failed"], 0)
+        self.assertGreater(summary["unknown_grade"], 0)
+        self.assertIn("summary:", result.stdout)
 
 
 class BuildIndexTests(unittest.TestCase):
