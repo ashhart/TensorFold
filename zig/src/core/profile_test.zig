@@ -256,7 +256,7 @@ test "stable profile: every DeepSeek audit group has independent scoped metadata
 }
 
 test "stable profile: GLM's direct switches register their off and on directions without supplying a value" {
-    inline for (.{ .TF_GLM_HOST_CACHE, .TF_GLM_VISION_HOST, .TF_GLM_PAIR_EXPERTS }) |id| {
+    inline for (.{ .TF_GLM_HOST_CACHE, .TF_GLM_VISION_HOST, .TF_GLM_PAIR_EXPERTS, .TF_GLM_INDEX_NAN }) |id| {
         const e = p.entry(id);
         try t.expectEqual(p.Syntax.one, e.syntax);
         try t.expect(e.differs("1"));
@@ -286,4 +286,13 @@ test "stable profile: GLM's direct switches register their off and on directions
     }
     // timing sections and waiting for an upload choose no policy
     for ([_][]const u8{ "TF_GLM_PROF", "TF_GLM_LINK_WAIT" }) |name| try t.expect(p.registered(name) == null);
+}
+
+test "stable profile: NaN index correction reports an arithmetic opt-in without supplying a default" {
+    const e = p.entry(.TF_GLM_INDEX_NAN);
+    try t.expectEqual(p.Class.arithmetic, e.class);
+    try t.expect(p.resolve(.stable, .TF_GLM_INDEX_NAN, null) == null);
+    try t.expect(e.applies("glm5_next", "cuda"));
+    try t.expect(!e.applies("glm5_next", "metal"));
+    try t.expect(!e.applies("qwen3_5", "cuda"));
 }

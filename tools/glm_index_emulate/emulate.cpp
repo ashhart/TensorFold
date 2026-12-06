@@ -218,8 +218,7 @@ static float model_score(const std::vector<__nv_bfloat16>& q, const std::vector<
       for (int k = 0; k < 16; k++) sum += (double)::bf(q[(r * heads + h) * 128 + kq * 16 + k]) * (double)::bf(key[kq * 16 + k]);
       acc = (float)((double)acc + sum);
     }
-    const float scaled = acc * scale;
-    x[h] = std::isnan(scaled) ? scaled : std::fmax(scaled, 0.0f);
+    x[h] = std::fmax(acc * scale, 0.0f);
     wv[h] = ::bf(w[r * w_stride + h]) * wscale;
   }
   float s[8];
@@ -412,9 +411,36 @@ static void fill(std::mt19937_64& g, float* row, int np, int limit, Kind kind) {
     }
 }
 
+static void nan_scores_case() {
+  constexpr int heads = 32, pools = 64, D = 128;
+  const int pos = 255;
+  std::vector<__nv_bfloat16> q(heads * D, __float2bfloat16_rn(1.0f));
+  std::vector<__nv_bfloat16> w(heads, __float2bfloat16_rn(1.0f));
+  std::vector<__nv_bfloat16> keys(pools * D, __float2bfloat16_rn(1.0f));
+  for (float value : {1.0f, -1.0f, 0.0f, -0.0f, std::numeric_limits<float>::quiet_NaN()}) {
+    q[0] = __float2bfloat16_rn(value);
+    std::vector<float> original(pools), corrected(pools);
+    for (bool on : {false, true}) {
+      auto kernel = on ? tf_glm_index_scores_nan : tf_glm_index_scores;
+      auto& out = on ? corrected : original;
+      run_grid(1, 1, 256, [&] {
+        kernel(q.data(), w.data(), heads, keys.data(), out.data(), &pos, 1, pools, 1,
+               1.0f, 1.0f, heads, 1, nullptr, 0, 4, 0, nullptr);
+      });
+    }
+    for (int pool = 0; pool < pools; pool++) {
+      const float want = model_score(q, w, heads, &keys[pool * D], 0, heads, 1.0f, 1.0f);
+      fails += bits(original[pool]) != bits(want);
+      fails += std::isnan(value) ? !std::isnan(corrected[pool]) : bits(original[pool]) != bits(corrected[pool]);
+    }
+  }
+  printf("NaN score opt-in: default matches legacy; finite bits match; enabled keeps NaN\n");
+}
+
 int main(int argc, char** argv) {
   const bool direct_gather = argc == 2 && std::strcmp(argv[1], "--rev25") == 0;
   if (argc != (direct_gather ? 2 : 1)) return 2;
+  nan_scores_case();
   std::mt19937_64 g(0x101);
   if (direct_gather) {
     for (const Case& c : {Case{3000, 24, 1024, 16, 32, true}, Case{12000, 8, 4096, 3, 32, false},
