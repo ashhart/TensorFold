@@ -43,4 +43,5 @@ test {
     _ = @import("loop_round.zig");
     _ = @import("loop_graph_test.zig");
     _ = @import("exlr8_fill_test.zig");
+    _ = @import("exlr8_jobs_test.zig");
 }
