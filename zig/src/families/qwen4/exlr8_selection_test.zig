@@ -7,7 +7,7 @@ const cfg = @import("config.zig");
 const fixture = @import("exlr8_fixture.zig");
 const Reader = @import("reader.zig").Reader;
 
-test "Qwen4 EXLR8 experts: selected release defaults to packed flagship and unknown names fail" {
+test "Qwen4 EXLR8 experts: multi-width release defaults to supported JSON and unknown names fail" {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(t.io, "manifests");
@@ -18,7 +18,11 @@ test "Qwen4 EXLR8 experts: selected release defaults to packed flagship and unkn
     var p: cfg.Problem = .{};
     const selected = try source.profile(a, t.io, root, null, &p);
     defer a.free(selected);
-    try t.expectEqualStrings("k4", selected);
+    try t.expectEqualStrings("k2", selected);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "manifests/exlr8-manifest-k3.json", .data = "{}" });
+    const preferred = try source.profile(a, t.io, root, null, &p);
+    defer a.free(preferred);
+    try t.expectEqualStrings("k3", preferred);
     for ([_][]const u8{ "absent", "../k4", "", "k4/ignored" }) |bad| {
         try t.expectError(error.UnsupportedQwen4, source.profile(a, t.io, root, bad, &p));
         try t.expect(std.mem.indexOf(u8, p.name(), "FORMAT.md") != null);
@@ -92,4 +96,19 @@ test "Qwen4 EXLR8 experts: selected packed manifest refuses undefined full matri
         try t.expect(std.mem.indexOf(u8, p.name(), item[0].name) != null);
         try t.expect(std.mem.indexOf(u8, p.name(), "FORMAT.md Manifest safetensors") != null);
     }
+}
+
+test "Qwen4 EXLR8 experts: packed-only default refuses before opening weights" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "manifests");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "manifests/exlr8-manifest-k4.safetensors", .data = "{}" });
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    var p: cfg.Problem = .{};
+    try t.expectError(error.UnsupportedQwen4, source.profile(a, t.io, root, null, &p));
+    try t.expect(std.mem.indexOf(u8, p.name(), "unsupported") != null);
+    const explicit = try source.profile(a, t.io, root, "k4", &p);
+    defer a.free(explicit);
+    try t.expectEqualStrings("k4", explicit);
 }
