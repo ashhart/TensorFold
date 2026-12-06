@@ -152,7 +152,7 @@ test "Qwen4 EXLR8: the g6ple-v1 sidecar must describe its table exactly" {
     try refused(f.release, &c, fixture.sidecar);
 }
 
-test "Qwen4 EXLR8: routed experts name the codebook the core cannot decode yet; units index layer, expert, proj, unit" {
+test "Qwen4 EXLR8: routed experts refuse undeclared geometry; units index layer, expert, proj, unit" {
     var arena: std.heap.ArenaAllocator = .init(a);
     defer arena.deinit();
     const mem = arena.allocator();
@@ -163,7 +163,7 @@ test "Qwen4 EXLR8: routed experts name the codebook the core cannot decode yet; 
     defer tmp.cleanup();
     const f = try fixture.folders(tmp, mem, &c, .scaled_fp8);
     try t.expectError(error.UnsupportedQwen4, experts.open(a, t.io, f.release, null, &c, &p));
-    try t.expectEqualStrings("experts/exlr8-layer-000", p.name());
+    try t.expectEqualStrings("EXLR8 expert geometry: release card requires L40/H2048/I512/E256/top8", p.name());
     try tmp.dir.createDirPath(t.io, "release/experts");
     try fixture.write(tmp, "release/experts/exlr8-layer-000.index.safetensors", try image(mem, &.{}, fixture.meta));
     const books = [_][2][]const u8{ .{ "trellis.gate.mul1", "mul1" }, .{ "trellis.gate.pmcgx", "pmcgx" }, .{ "trellis.gate", "mcg" } };
@@ -172,7 +172,7 @@ test "Qwen4 EXLR8: routed experts name the codebook the core cannot decode yet; 
         try fixture.write(tmp, "release/experts/exlr8-layer-000.k2.safetensors", try image(mem, &one, fixture.meta));
         try fixture.write(tmp, "release/experts/exlr8-layer-000.k4.safetensors", try image(mem, &.{}, fixture.meta));
         try t.expectError(error.UnsupportedQwen4, experts.open(a, t.io, f.release, null, &c, &p));
-        try t.expectEqualStrings(try std.fmt.allocPrint(mem, "EXLR8 routed experts: {s} trellis at hidden 16 (no core decoder yet)", .{b[1]}), p.name());
+        try t.expectEqualStrings("EXLR8 expert geometry: release card requires L40/H2048/I512/E256/top8", p.name());
     }
     var table: [2 * 2 * 3 * 4]experts.Unit = undefined;
     for (&table, 0..) |*u, i| u.* = .{ .twice_k = @intCast(i), .codebook = "mul1" };

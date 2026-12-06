@@ -24,6 +24,7 @@ pub const metal_experts = @import("metal_experts.zig");
 pub const metal_gpu = @import("metal_gpu.zig");
 pub const cuda_tfq6_pack = @import("cuda_tfq6_pack.zig");
 pub const cuda_gpu = @import("cuda_gpu.zig");
+pub const exlr8_release = @import("exlr8_release.zig");
 pub const reader = @import("reader.zig");
 pub const node_gate = @import("node_gate.zig");
 pub const device_gate = @import("device_gate.zig");
