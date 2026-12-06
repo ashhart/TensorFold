@@ -1,11 +1,15 @@
 //! The source compiler check covers every runtime library and all generated operator controls.
 const std = @import("std");
 const cfg = @import("config.zig");
-pub const Entry = struct { name: []const u8, text: []const u8 };
+/// `std` is the language a runtime library compiles under when it is not MLX's (the build's default).
+pub const Entry = struct { name: []const u8, text: []const u8, std: ?[]const u8 = null };
 fn add(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8) !void {
+    return addStd(a, list, name, text, null);
+}
+fn addStd(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8, language: ?[]const u8) !void {
     try @import("metal_control.zig").audit(text);
-    for (list.items) |item| if (std.mem.eql(u8, item.text, text)) return;
-    try list.append(a, .{ .name = name, .text = text });
+    for (list.items) |item| if (std.mem.eql(u8, item.text, text) and std.mem.eql(u8, item.std orelse "", language orelse "")) return;
+    try list.append(a, .{ .name = name, .text = text, .std = language });
 }
 pub fn generate(a: std.mem.Allocator) ![]const Entry {
     var list: std.ArrayList(Entry) = .empty;
@@ -21,6 +25,17 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         try add(a, &list, try std.fmt.allocPrint(a, "pointwise-{d}", .{@intFromBool(controls)}), try pointwise.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_pointwise.metal"), controls));
     }
     for (0..3) |i| try add(a, &list, try std.fmt.allocPrint(a, "draw-{d}", .{i}), try @import("metal_draw.zig").source(a, i, @import("../flashnext/replay_glue_source.zig").text));
+    // TFP6 experts: NAX (MLX's language), the batched and block libraries under Metal 3.1, and both routers.
+    const tfq6 = @import("metal_tfq6_sources.zig");
+    try add(a, &list, "tfq6-nax", tfq6.source);
+    try addStd(a, &list, "tfq6-metal31", tfq6.source, "metal3.1");
+    try addStd(a, &list, "tfq6-blocks-metal31", tfq6.block_source, "metal3.1");
+    try add(a, &list, "moe-route", @import("limits_sources.zig").moe_source);
+    try add(a, &list, "moe-route-group", tfq6.group_source);
+    const blocks = @import("metal_tfq6_block_controls.zig");
+    for (std.enums.values(blocks.Control)) |control| try addStd(a, &list, try std.fmt.allocPrint(a, "tfq6-blocks-{t}-metal31", .{control}), try blocks.text(a, control), "metal3.1");
+    const limits = @import("limits_sources.zig");
+    for (std.enums.values(@import("moe_contract.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "moe-route-group-{t}", .{control}), try limits.moeGroup(a, @backingInt(control)));
     for (0..2) |geometry| {
         var problem: cfg.Problem = .{};
         var c = try cfg.parse(a, @embedFile("fixtures/native-dense.json"), &problem);
@@ -54,4 +69,28 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         }
     }
     return list.toOwnedSlice(a);
+}
+
+test "Qwen4 Metal inventory: every block and grouped-router control keeps its compiler standard" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const entries = try generate(a);
+    const blocks = @import("metal_tfq6_block_controls.zig");
+    for (std.enums.values(blocks.Control)) |control| {
+        const text = try blocks.text(a, control);
+        var found = false;
+        for (entries) |entry| {
+            if (std.mem.eql(u8, entry.text, text) and std.mem.eql(u8, entry.std orelse "", "metal3.1")) found = true;
+        }
+        try std.testing.expect(found);
+    }
+    for (std.enums.values(@import("moe_contract.zig").Control)) |control| {
+        const text = try @import("limits_sources.zig").moeGroup(a, @backingInt(control));
+        var found = false;
+        for (entries) |entry| {
+            if (std.mem.eql(u8, entry.text, text) and entry.std == null) found = true;
+        }
+        try std.testing.expect(found);
+    }
 }

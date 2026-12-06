@@ -81,10 +81,10 @@ pub fn Gpu(comptime M: type) type {
         pub fn usesTfp6(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and packed_moe.hasFirst(a, io, dir);
         }
-        pub fn tfp6Bytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
+        pub fn tfp6Bytes(b: *B, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             const layers = try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p);
-            return std.math.add(usize, layers, packed_moe.scratchBytes(rows));
+            return std.math.add(usize, layers, packed_moe.scratchBytes(rows) + try packed_moe.blockScratch(c.hidden, c.intermediate, rows, b.device.tensorUnits()));
         }
         pub fn loadTfp6(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, budget: usize, p: *cfg.Problem) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
