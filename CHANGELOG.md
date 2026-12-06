@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 sessions: name the prompt-cache miss on the reply (#6560). Thanks to @joshuaswarren.
+
 - vulkan_tf: on Intel GPUs, non-wave32 compute pipelines now let the driver choose the subgroup size, so Mesa ANV no longer drops half the subgroups in workgroup sums; other vendors keep their current subgroup sizes. Thanks @Gavinbombay (#6517)
 
 - Kolibri 1.1: indexed layers attend the reference's selection past 2,184 keys. Thanks @jschmied.
