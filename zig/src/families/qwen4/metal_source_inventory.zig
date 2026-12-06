@@ -9,6 +9,9 @@ fn add(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text
 }
 pub fn generate(a: std.mem.Allocator) ![]const Entry {
     var list: std.ArrayList(Entry) = .empty;
+    try add(a, &list, "dflash2-scalar", @import("metal_dflash2_source.zig").text);
+    try add(a, &list, "dflash2-shared-ops", @embedFile("../../../kernels/metal/core/draft_ops.metal"));
+    try add(a, &list, "dflash2-shared-topk", @embedFile("../../../kernels/metal/core/bf16_topk.metal"));
     const empty = struct {};
     const projection = @import("../../core/weight_only_metal_impl.zig").Adapter(empty, empty);
     const activation = @import("../../core/hc_activation_metal_impl.zig").Adapter(empty, empty);

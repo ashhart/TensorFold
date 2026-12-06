@@ -18,7 +18,7 @@ pub fn Serve(comptime P: type, comptime E: type, comptime A: type, comptime L: t
         drafter: Drafter,
         /// Device bytes the drafter takes beside the engine: its tensors as uploaded, the caches, scratch and taps.
         pub fn deviceBytes(g: *const dw.Graph, streams: usize) usize {
-            return ops_.deviceBytes(g, streams);
+            return ops_.deviceBytes(g, streams) + (if (@hasDecl(P, "draftKernelBytes")) P.draftKernelBytes() else 0);
         }
         pub fn open(a: std.mem.Allocator, platform: *P, e: *E, adapter: *A, g: *const dw.Graph, depth: u32, step_ms: f64) !*Self {
             const s = try a.create(Self);
