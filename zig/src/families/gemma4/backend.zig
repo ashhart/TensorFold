@@ -398,7 +398,7 @@ pub const Metal = struct {
         }
         const t0 = std.Io.Clock.awake.now(self.io);
         try fwd.run(self.model, &self.scratch, segments[0..windows.len], ids[0..total]);
-        const fused_rows = if (total > 1 and cfg.fusedRows(self.model.fuse, self.model.fuse_rows, total)) total else 0;
+        const fused_rows = if (total > 1 and self.model.fusedFor(total)) total else 0;
         self.fused_verify_rows += fused_rows;
         if (self.trace) std.debug.print("verify of {d} streams, {d} rows: {d:.2} ms, fused MLP rows {d} (total {d})\n", .{ windows.len, total, @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(self.io)).toNanoseconds())) / 1e6, fused_rows, self.fused_verify_rows });
         self.gen += 1;
