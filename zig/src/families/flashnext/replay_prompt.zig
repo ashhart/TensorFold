@@ -21,9 +21,16 @@ const Hc = fz.Hc;
 const Layer = fz.Layer;
 const Model = fz.Model;
 const PMAX = fz.PMAX;
+const ane_share = @import("ane_share.zig");
+const segments = @import("../../core/segments.zig");
 
 pub const Prompt = struct {
     r: *Run,
+    /// The shared expert's Neural Engine share and the prompt lane's command buffer while post() runs it.
+    ane: ?*ane_share.Share = null,
+    lane: ?*segments.Lane = null,
+    ane_pack: mtl.Pipeline,
+    ane_merge: mtl.Pipeline,
     qmm6: mtl.Pipeline,
     gather64: mtl.Pipeline,
     gather32: mtl.Pipeline,
@@ -100,6 +107,9 @@ pub const Prompt = struct {
         const glib = try r.ownResource(try mtl.Library.fromSource(r.device, try std.mem.concat(r.arena, u8, &.{ header, ptext }), mtl.CompileOptions.mlx()));
         const names = [_][:0]const u8{ "pf_hc_normed", "pf_hc_act", "pf_hc_mix", "pf_router", "pf_route", "pf_offsets", "pf_sort", "pf_gather_rows", "pf_act", "pf_scatter_y", "pf_copy", "pf_gdn_pre", "pf_gdn_scan", "pf_gdn_post", "pf_gdn_scan4", "pf_gdn_scan8" };
         for (names, 0..) |n, i| p.pl[i] = try r.ownResource(try mtl.Pipeline.init(r.device, glib, n, false));
+        const ane_lib = try r.ownResource(try mtl.Library.fromSource(r.device, ks.flashnext_ane, mtl.CompileOptions.mlx()));
+        p.ane_pack = try r.ownResource(try mtl.Pipeline.init(r.device, ane_lib, "fnext_ane_pack", false));
+        p.ane_merge = try r.ownResource(try mtl.Pipeline.init(r.device, ane_lib, "fnext_ane_merge", false));
         // DeltaNet at the chunk's rows, storing only the last row's recurrent state (in row 0)
         const gs = r.roles.get("q4_gdn@gdn|8") orelse return error.NoSite;
         const f = try Run.variantText(r.arena, gs.v); // the embedded text when the run is checked-in, else the recorded file
@@ -203,6 +213,22 @@ pub const Prompt = struct {
         const bm: usize = if (tall) 128 else 64;
         p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, (rows + bm - 1) / bm, 1), mtl.Size.of(128, 1, 1));
         p.barrier();
+    }
+
+    /// qmm with caller-resolved weight width: the ANE column slice has an offset the width table never records.
+    fn qmmSlice(p: *Prompt, x: Buf, w: [3]Buf, k: usize, n: usize, rows: usize, y: Buf, ldy: usize, bits: u32, group: u32) void {
+        if (bits == 6 and group == 32) {
+            const tall = p.tall_tiles and rows >= 512;
+            p.bind(if (tall) p.qmm6_128 else p.qmm6, &.{ w[0], w[1], w[2], x });
+            const prm = [4]i32{ @intCast(k), @intCast(n), @intCast(rows), @intCast(ldy) };
+            p.r.enc.setBytes(std.mem.asBytes(&prm), 4);
+            p.r.enc.setBuffer(y.b, y.off, 5);
+            const bm: usize = if (tall) 128 else 64;
+            p.r.enc.dispatchThreads(mtl.Size.of(((n + 63) / 64) * 128, (rows + bm - 1) / bm, 1), mtl.Size.of(128, 1, 1));
+            p.barrier();
+            return;
+        }
+        prompt_w.qmm(p, p.wide.?, .{ .bits = @intCast(bits), .group = @intCast(group) }, x, w, k, n, rows, y, ldy);
     }
 
     /// y[pairs, n] = x[slot] W_e^T over the sorted slots, the experts' first slots in b.off.
@@ -337,12 +363,82 @@ pub const Prompt = struct {
             p.barrier();
         }
         if (p.skip & 512 != 0) return;
-        p.qmm(b.mixed, .{ L.ex[6], L.ex[7], L.ex[8] }, d, ew, rows, b.sg, 0);
-        p.qmm(b.mixed, .{ L.ex[9], L.ex[10], L.ex[11] }, d, ew, rows, b.su, 0);
+        // The ANE owns raw shared gate/up columns [0, columns) of the chunk's 128-row slices; GPU keeps tail and merge.
+        const sw = @import("tfq3_dispatch.zig").sharedWidths(L.xw);
+        var share: ?*ane_share.Share = null;
+        var used: usize = 0;
+        var pair: [2]u64 = .{ 0, 0 };
+        if (p.ane) |sh| {
+            // A non-6/32 shared expert needs the width table's kernels; without it the stock launch can't be sliced.
+            if (p.lane != null and rows <= sh.capacity() and (p.skip & 8) == 0 and ((sw[0] == 6 and sw[1] == 32) or p.wide != null)) {
+                share = sh;
+                used = (rows + ane_share.width - 1) / ane_share.width;
+                pair = sh.next(layer, @intCast(used));
+            }
+        }
+        if (share) |sh| {
+            const l = p.lane.?;
+            const pk_base: i32 = @intCast(ane_share.width);
+            const pk_rows: i32 = @intCast(rows);
+            const pk_h: i32 = @intCast(d);
+            for (0..used) |si| {
+                p.bind(p.ane_pack, &.{b.mixed});
+                p.r.enc.setBuffer(sh.inputs[si].buffer, 0, 1);
+                const base = pk_base * @as(i32, @intCast(si));
+                p.r.enc.setBytes(std.mem.asBytes(&base), 2);
+                p.r.enc.setBytes(std.mem.asBytes(&pk_rows), 3);
+                p.r.enc.setBytes(std.mem.asBytes(&pk_h), 4);
+                p.r.enc.dispatchThreads(mtl.Size.of(ane_share.width, d, 1), mtl.Size.of(128, 1, 1));
+            }
+            // Commit the pack's buffer: the share's worker runs this layer's slices at its signal.
+            l.enc = p.r.enc;
+            var mode: mtl.DispatchType = if (p.r.serial) .serial else .concurrent;
+            if (p.r.fsr) |stream| {
+                l.cb = stream.commands.active orelse l.cb;
+                mode = stream.commands.mode;
+            }
+            try sh.signal(l, pair[0], mode);
+            if (p.r.fsr) |stream| stream.commands.active = l.cb;
+            p.r.enc = l.enc;
+            // Columns [columns, shared): packed-row offsets into the same weight triples at their recorded width.
+            const c = sh.columns;
+            const wrow = d * sw[0] / 8;
+            const srow = d / sw[1] * 2;
+            p.qmmSlice(b.mixed, .{ L.ex[6].at(c * wrow), L.ex[7].at(c * srow), L.ex[8].at(c * srow) }, d, s.shared_width - c, rows, b.sg.at(c * 2), s.shared_width, sw[0], sw[1]);
+            p.qmmSlice(b.mixed, .{ L.ex[9].at(c * wrow), L.ex[10].at(c * srow), L.ex[11].at(c * srow) }, d, s.shared_width - c, rows, b.su.at(c * 2), s.shared_width, sw[0], sw[1]);
+        } else {
+            p.qmm(b.mixed, .{ L.ex[6], L.ex[7], L.ex[8] }, d, ew, rows, b.sg, 0);
+            p.qmm(b.mixed, .{ L.ex[9], L.ex[10], L.ex[11] }, d, ew, rows, b.su, 0);
+        }
         p.bind(p.pl[8], &.{ b.sg, b.su, b.sa });
         r.enc.dispatchThreads(mtl.Size.of(rows * ew, 1, 1), mtl.Size.of(256, 1, 1));
         p.barrier();
-        p.qmm(b.sa, .{ L.ex[15], L.ex[16], L.ex[17] }, ew, d, rows, .{ .b = b.ydown.b, .off = topk * d * 2 }, slots * d);
+        if (share) |sh| {
+            const l = p.lane.?;
+            l.enc = p.r.enc;
+            var mode: mtl.DispatchType = if (p.r.serial) .serial else .concurrent;
+            if (p.r.fsr) |stream| {
+                l.cb = stream.commands.active orelse l.cb;
+                mode = stream.commands.mode;
+            }
+            sh.wait(l, pair[1], mode);
+            if (p.r.fsr) |stream| stream.commands.active = l.cb;
+            p.r.enc = l.enc;
+            const pm_c: i32 = @intCast(sh.columns);
+            const pm_rows: i32 = @intCast(rows);
+            for (0..used) |si| {
+                p.bind(p.ane_merge, &.{});
+                p.r.enc.setBuffer(sh.outputs[si].buffer, 0, 0);
+                p.r.enc.setBuffer(b.sa.b, b.sa.off, 1);
+                const base: i32 = @intCast(si * ane_share.width);
+                p.r.enc.setBytes(std.mem.asBytes(&pm_c), 2);
+                p.r.enc.setBytes(std.mem.asBytes(&base), 3);
+                p.r.enc.setBytes(std.mem.asBytes(&pm_rows), 4);
+                p.r.enc.dispatchThreads(mtl.Size.of(sh.columns, ane_share.width, 1), mtl.Size.of(64, 1, 1));
+            }
+            p.barrier();
+        }
+        p.qmm(b.sa, .{ L.ex[15], L.ex[16], L.ex[17] }, s.shared_width, d, rows, .{ .b = b.ydown.b, .off = topk * d * 2 }, slots * d);
     }
 
     /// Each kernel class alone, 48 times in one command buffer, on the buffers the last chunk left (layer 0's and...

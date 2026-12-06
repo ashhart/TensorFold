@@ -129,6 +129,9 @@ pub const flashnext_qmm6 = @embedFile("prefill/qmm6_nax.metal") ++ @embedFile("p
 pub const flashnext_qmmw = @embedFile("prefill/qmmw_nax.metal");
 /// Flash Next prompt-chunk glue: hyper-connection pieces, router rows, top-k, the expert sort, gathers and scatters.
 pub const flashnext_prompt = core_copy_u32 ++ core_stream_rinv ++ @embedFile("prefill/fn_prompt.metal");
+
+/// The shared expert's Neural Engine share: the fp16 plane pack and the activated-column merge.
+pub const flashnext_ane = @embedFile("prefill/fn_ane.metal");
 /// Flash Next block selection in GPU-side rounds: per-row metadata from the arena and pooling at absolute blocks.
 pub const flashnext_select = withRotaryScalar(@embedFile("prefill/fn_select.metal"));
 /// Flash Next indexer pooling at an image stream's block positions (the standard frame on the shared sessions).
