@@ -45,13 +45,16 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
 pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, model: []const u8, start: Start) !u8 {
     const dir: []const u8 = blk: {
         if (hub.isDir(io, model)) break :blk model;
-        if (hub.isRepoIdLike(model)) {
+        const at = std.mem.indexOfScalar(u8, model, '@');
+        const id = if (at) |i| model[0..i] else model;
+        const revision = if (at) |i| model[i + 1 ..] else null;
+        if (hub.isRepoIdLike(id) and (revision == null or hub.revisionOk(revision.?))) {
             const root = try hub.cacheDir(a, env, override);
-            if (try hub.cachedSnapshot(a, io, root, model)) |snapshot| break :blk snapshot;
+            if (try hub.cachedSnapshotRev(a, io, root, id, revision)) |snapshot| break :blk snapshot;
             try out.print("{s} is not in the Hugging Face cache; run: tensorfold pull {s}\n", .{ model, model });
             return 1;
         }
-        try out.print("{s} is neither a directory nor a Hugging Face repo id (owner/name)\n", .{model});
+        try out.print("{s} is neither a directory nor a Hugging Face repo id (owner/name[@revision])\n", .{model});
         return 1;
     };
     var problem: []const u8 = "";
@@ -267,6 +270,76 @@ test "info prints family and a smaller startup budget for the 35B shape than the
     try std.testing.expect(has(large, "startup budget:"));
     try std.testing.expect(gibOf(small) > 0);
     try std.testing.expect(gibOf(small) < gibOf(large));
+}
+
+test "hub revisions: info rejects invalid revisions and accepts named refs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const config = "{\"model_type\":\"nemotron_h\",\"max_position_embeddings\":1111}";
+    try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha);
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/snapshots/" ++ sha ++ "/config.json", .data = config });
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/snapshots/config.json", .data = config });
+    try tmp.dir.createDirPath(io, "models--Org--Repo/refs");
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/refs/release-1.2_3", .data = sha ++ "\n" });
+    var out: std.Io.Writer.Allocating = .init(a);
+    for ([_][]const u8{ "", ".", "..", "../x", "a/b", "a\\b", ".hidden", "a..b", "a@b" }) |revision| {
+        out.clearRetainingCapacity();
+        const model = try std.fmt.allocPrint(a, "Org/Repo@{s}", .{revision});
+        try std.testing.expectEqual(@as(u8, 1), try run(a, io, &out.writer, null, root, model));
+        try std.testing.expect(has(out.written(), "neither a directory nor a Hugging Face repo id"));
+    }
+    out.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, null, root, "Org/Repo@release-1.2_3"));
+    try std.testing.expect(has(out.written(), "context: 1111\n"));
+    const snapshot = try std.fs.path.join(a, &.{ root, "models--Org--Repo/snapshots/" ++ sha });
+    const expected = try a.dupe(u8, out.written());
+    out.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, null, root, snapshot));
+    try std.testing.expectEqualStrings(expected, out.written());
+    try tmp.dir.createDirPath(io, "models/x@7b");
+    try tmp.dir.writeFile(io, .{ .sub_path = "models/x@7b/config.json", .data = config });
+    const local = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/models/x@7b", .{tmp.sub_path});
+    out.clearRetainingCapacity();
+    try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, null, root, local));
+    try std.testing.expectEqualStrings(expected, out.written());
+}
+
+fn checkPinnedInfo(present: bool) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    if (present) {
+        try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha_a);
+        try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/snapshots/" ++ sha_a ++ "/config.json", .data = "{\"model_type\":\"nemotron_h\",\"max_position_embeddings\":1111}" });
+    }
+    try tmp.dir.createDirPath(io, "models--Org--Repo/snapshots/" ++ sha_b);
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/snapshots/" ++ sha_b ++ "/config.json", .data = "{\"model_type\":\"nemotron_h\",\"max_position_embeddings\":2222}" });
+    try tmp.dir.createDirPath(io, "models--Org--Repo/refs");
+    try tmp.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/refs/" ++ sha_a, .data = sha_b ++ "\n" });
+    var out: std.Io.Writer.Allocating = .init(a);
+    const code = try run(a, io, &out.writer, null, root, "Org/Repo@" ++ sha_a);
+    try std.testing.expectEqual(@as(u8, if (present) 0 else 1), code);
+    try std.testing.expect(has(out.written(), if (present) "context: 1111\n" else "is not in the Hugging Face cache"));
+}
+
+test "hub revisions: info uses the full SHA snapshot despite a conflicting ref" {
+    try checkPinnedInfo(true);
+}
+
+test "hub revisions: info refuses a missing full SHA despite a conflicting ref" {
+    try checkPinnedInfo(false);
 }
 
 fn has(text: []const u8, needle: []const u8) bool {
