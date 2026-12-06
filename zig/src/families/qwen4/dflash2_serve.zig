@@ -28,11 +28,12 @@ pub fn Serve(comptime P: type, comptime E: type, comptime A: type, comptime L: t
             const o = try O.init(a, e, k, g, e.slots.len);
             errdefer o.deinit();
             s.* = .{ .a = a, .k = k, .o = o, .source = .{ .ops = o, .adapter = adapter }, .drafter = undefined };
-            s.drafter = try Drafter.init(a, o.ops(), g, s.source.source(), depth, step_ms);
+            s.drafter = try Drafter.init(a, o.ops(), g, s.source.source(), depth, step_ms, e.slots.len);
             return s;
         }
         /// After the lane core and the drafted wrapper are gone, and the stream drained.
         pub fn deinit(s: *Self) void {
+            s.drafter.deinit();
             s.o.deinit();
             s.k.deinit();
             s.a.destroy(s);
