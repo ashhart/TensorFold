@@ -187,6 +187,7 @@ pub fn decode(e: *const Engine, x: [image.Words.count]u64, at: u32) !image.Words
     const n = e.cur.st.kda_layers;
     if (n > 64 or (n < 64 and w.cur >> @intCast(n) != 0)) return error.DiskWords;
     const mask = if (n == 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(n)) - 1;
+    // live_half requires uniform KDA parity across all layers: 0 (half 0) or mask (half 1)
     if (w.form == .live_half and w.cur != 0 and w.cur != mask) return error.DiskKdaForm;
     return w;
 }
