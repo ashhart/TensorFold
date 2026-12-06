@@ -9,6 +9,7 @@ const rows_store = @import("rows_store.zig");
 const write = @import("rows_write.zig");
 const select = @import("rows_select.zig");
 const prefetch = @import("rows_prefetch.zig");
+const pin = @import("rows_pin.zig");
 const Rows = rows_store.Rows;
 const Name = chain.Name;
 
@@ -140,6 +141,10 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     const name = candidate.name;
     const bytes = r.blankBytes(candidate.at);
     if (bytes > s.budget or s.most == 0) return have;
+    r.pinned_disk = name;
+    defer r.pinned_disk = null;
+    if (have) |h| pin.pinEntry(h);
+    defer if (have) |h| pin.unpinEntry(h);
     if (!ready(s, candidate.at, bytes)) present(r, chosen) catch |err| return failed(before, candidate.at, err, have); // nothing goes to make room for a state whose file is gone
     if (r.spill != .off) r.touch(chosen); // the newest: the spills that make room for it push older states off first
     while (!ready(s, candidate.at, bytes)) {
@@ -148,7 +153,7 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
             trim(s.family.ptr, s.budget -| s.held -| bytes);
             if (s.spare() < spare) continue;
         }
-        s.remove(@import("prompt_cache_others.zig").victim(s, have, prompt, born, bytes, 1) orelse return have);
+        s.remove(pin.victimOthers(s, have, prompt, born, bytes, 1) orelse return have);
         s.counts.evicted += 1;
     }
     const i = r.find(name) orelse return have; // a spill that made room went past the disk cap and took it

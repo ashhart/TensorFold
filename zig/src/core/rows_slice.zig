@@ -7,6 +7,7 @@ const file = @import("rows_file.zig");
 const chain = @import("rows_chain.zig");
 const sync = @import("rows_write_sync.zig");
 const io = @import("rows_io.zig");
+const pin = @import("rows_pin.zig");
 const Rows = store.Rows;
 const dirs = @import("lanes").learned_dirs;
 
@@ -191,6 +192,7 @@ pub fn start(r: *Rows, prepared: *const sync.Job) !void {
     act.* = .{ .job = j, .entry = e, .parts = parts_copy, .wants = need_wants, .own = own_copy };
     w.submitSliced(j);
     r.sliced.active = act;
+    pin.pinEntry(e);
 }
 
 /// Gather at least one file of the active sliced job, continuing until `budget_ns` elapses or the permit fills.
@@ -300,6 +302,7 @@ pub fn onReaped(r: *Rows, j: *io.Job) void {
 pub fn clearActive(r: *Rows) void {
     const act = r.sliced.active orelse return;
     r.sliced.active = null;
+    pin.unpinEntry(act.entry);
     r.gpa.free(act.parts);
     r.gpa.free(act.wants);
     r.gpa.free(act.own);

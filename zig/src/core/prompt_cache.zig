@@ -104,6 +104,7 @@ pub const Entry = struct {
     removed_as: @import("prompt_cache_miss.zig").Reason = .evicted, // what the removal ring records when this entry goes
     gone: why.Reason = .evicted, // what its removal tells a later miss: set where `expired` is
     borrowers: u32 = 0, // outstanding lookups: released by resumed or release, never evicted while borrowed
+    spill_pins: u16 = 0, // active disk gather or spill/restore pins: skipped during normal eviction
     serial: u64 = 0, // the store's count when it was kept: names it while no lookup borrows it (reborrow)
     ext: std.ArrayList(*Entry) = .empty, // live extensions born no earlier
     own: []u32 = &.{}, // the kept prompt's one copy, which `tokens` and at first `last` slice (empty: they own theirs)
@@ -249,7 +250,7 @@ pub const Store = struct {
             const skip = for (s.entries.items) |e| {
                 if (restoring != null and e.saved == restoring.?) break e;
             } else null;
-            s.remove(s.victimBut(skip, prompt, @intCast(prompt.len)) orelse return false);
+            s.remove(@import("rows_pin.zig").victimBut(s, skip, prompt, @intCast(prompt.len)) orelse return false);
             s.counts.evicted += 1;
         }
         return true;
@@ -540,7 +541,7 @@ pub const Store = struct {
         if (!modes.equal(&.{}, spans, m.at)) return have; // the request decodes rows the learned prompt pass prefilled
         const bytes = s.family.vtable.bytes(s.family.ptr, m.at);
         while (bytes <= s.budget and (s.held + s.spare() + bytes > s.budget or s.entries.items.len >= s.most)) {
-            s.remove(others.victim(s, have, prompt, born, bytes, 1) orelse return have);
+            s.remove(@import("rows_pin.zig").victimOthers(s, have, prompt, born, bytes, 1) orelse return have);
             s.counts.evicted += 1;
         }
         if (bytes > s.budget) return have;
