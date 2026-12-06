@@ -52,6 +52,9 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - `--learn-gib` now budgets a build's own learned-state directory only: an older build's or configuration's directory beside it no longer holds a fresh store over the cap forever, and no save deletes another identity's files by default. `--learn-reclaim-others` (or `TENSORFOLD_LEARN_RECLAIM_OTHERS=1`) restores the earlier accounting, where every identity under `--learn-dir` counts and the least recently opened is reclaimed for room (#6193).
 
 - EXLR8: the core now reads Kindling AI’s v4 format (keeping v2): every codebook and width, expert geometry from the file, dense formats, native stores and checked manifest overlays. Thanks @kindlingai for the format, its specification and test vectors. (#6577)
+- EXLR8: the core now reads Kindling AI's v4 format (keeping v2): every codebook and width, expert geometry from the file, dense formats, native stores and checked manifest overlays. Thanks @kindlingai for the format, its specification and test vectors. (#6577)
+
+- Diffusers admission: a shared `core/pipeline_registry.zig` reads `model_index.json`, validates each registered pipeline's subcomponent tree, and lets `pull`, `info` and `models` admit `MOSSImagePipeline` and the registered video classes without a root `config.json`; CUDA dispatch refuses unserved video classes and unregistered class names instead of opening them as text models (#6256).
 
 - Qwen 3.8-27B on CUDA: the versioned descriptor a looped state is keyed by (depth, core range, adapter digest, arithmetic and settings) and the memory preflight counting the adapter's weights and the loop workspace, 0 without an adapter, with checked totals; host only, nothing runs it yet (#6661, refs #5639). Thanks @philip-pentatonic for #6656.
 

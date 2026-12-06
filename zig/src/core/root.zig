@@ -83,6 +83,7 @@ pub const qk_ref = @import("qk_ref.zig");
 pub const moe_ref = @import("moe_ref.zig");
 pub const dense_ref = @import("dense_ref.zig");
 pub const explain = @import("explain.zig");
+pub const pipeline_registry = @import("pipeline_registry.zig");
 
 pub const checkpoint_weights = @import("checkpoint_weights.zig");
 pub const tfq6_format = @import("tfq3_format").tfq6;
@@ -157,6 +158,7 @@ test {
     _ = prompt_tail;
     _ = @import("copy_index.zig");
     _ = ids_json;
+    _ = pipeline_registry;
     _ = proposal_vocab;
     _ = proposal_rows;
     _ = nvfp4;

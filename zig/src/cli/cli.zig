@@ -154,3 +154,7 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "setup", "claude-code" }));
     try std.testing.expect(!wants(&.{"run"}) and !wants(&.{}) and !wants(&.{"serve"}));
 }
+
+test {
+    _ = @import("pipeline_admission_test.zig");
+}
