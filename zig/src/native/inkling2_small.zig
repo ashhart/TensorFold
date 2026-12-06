@@ -1,4 +1,4 @@
-//! Inkling 2 Small EXL3 on Metal: text-only serving with exact prompt reuse and budgeted stream state.
+//! Inkling 2 Small Metal on Metal: text-only serving with exact prompt reuse and budgeted stream state.
 const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
@@ -41,18 +41,18 @@ pub fn refusal(o: api.Open) ?[]const u8 {
         .precision = if (o.precision) |p| @tagName(p) else null,
     })) |why| return why;
     if (o.mtp_drafts != null or o.mtp_confidence != null) return "inkling2: external MTP draft controls are unsupported";
-    if (o.drafter != null) return "inkling2: Small EXL3 DSpark drafter is not wired yet; serve without --drafter";
+    if (o.drafter != null) return "inkling2: Small Metal DSpark drafter is not wired yet; serve without --drafter";
     if (o.speed_up != null) return "inkling2: this Metal engine serves one Mac; --speed-up is unsupported";
     if (o.learn != null or o.learn_conversations) return "inkling2: learned disk states are not implemented; serve without --learn and --learn-conversations";
-    if (o.record != null) return "inkling2: --record is unsupported for Small EXL3";
-    if (o.glp != null) return "inkling2: --glp steering is unsupported for Small EXL3";
+    if (o.record != null) return "inkling2: --record is unsupported for Small Metal";
+    if (o.glp != null) return "inkling2: --glp steering is unsupported for Small Metal";
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g < 0 or g > 1024 * 1024) return "inkling2: --prompt-cache-gib must be a finite, nonnegative budget";
     return null;
 }
 
 fn contextProblem(window: i64, fits: usize) ?[]const u8 {
     if (window < 1) return "inkling2: --context must be at least one token, and the selected context must fit the Metal state budget";
-    if (window > fits) return "inkling2: --context exceeds the largest window this Mac can afford beside the Small EXL3 checkpoint";
+    if (window > fits) return "inkling2: --context exceeds the largest window this Mac can afford beside the Small Metal checkpoint";
     return null;
 }
 
@@ -68,7 +68,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const model = Model.load(gpa, io, o.dir) catch |err| {
-        problem.* = try std.fmt.allocPrint(a, "the native Inkling 2 Small EXL3 engine cannot load this checkpoint ({s})", .{@errorName(err)});
+        problem.* = try std.fmt.allocPrint(a, "the native Inkling 2 Small Metal engine cannot load this checkpoint ({s})", .{@errorName(err)});
         return null;
     };
     errdefer model.deinit();

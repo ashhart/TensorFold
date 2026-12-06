@@ -31,6 +31,7 @@ pub fn requireMapped(d: limits.MetalLaunch) !void {
 }
 /// Only launches the loader can build on this device enter the limits compiler; declarations are checked first.
 pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
+    if (std.mem.startsWith(u8, d.name, "metal TFQ6 tensor ")) return device.tensorUnits();
     if (std.mem.eql(u8, d.name, "metal inkling2 vision ik2_gemm_bf16_nt_rows")) return !device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "q27 cache ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "qwen27 prompt ")) {
@@ -57,6 +58,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (!assemble) return undefined;
         const resolved = try @import("metal_q27_limits.zig").resolve(a, device, d.name, d.offline);
         return .{ .decl = d, .function = fun, .here = resolved.here, .pre_m5 = resolved.pre_m5 };
+    }
+    if (std.mem.startsWith(u8, d.name, "metal TFQ6 ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.tfq6.source, .pre_m5 = sources.tfq6.source, .language = if (std.mem.indexOf(u8, d.name, " fallback ") != null) mtl.types.languageVersion(3, 1) else mtl.CompileOptions.mlx().language };
     }
     var text: []const u8 = undefined;
     var head: []const u8 = "";

@@ -100,6 +100,19 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
         exl3_decode_run.has_side_effects = true;
         b.step("test-inkling2-exl3-decode-metal", "Inkling 2 Mini EXL3 2D/SLC prefill decode equals mapped_state_u32 for K=2,3,4 on this GPU").dependOn(&exl3_decode_run.step);
     }
+    const tfq6_check = module(b, target, .Debug, "zig/tfq6_contract_compile.zig");
+    tfq6_check.addImport("contract", @import("kernel_contract.zig").module(b, target, .Debug));
+    const tfq6_obj = b.addObject(.{ .name = "tfq6-metal-contract", .root_module = tfq6_check });
+    _ = tfq6_obj.getEmittedBin();
+    b.step("compile-tfq6-metal-contract-host", "Analyze TFQ6 production contract callbacks without shaders or devices").dependOn(&tfq6_obj.step);
+    const small_root = module(b, target, .Debug, "zig/inkling2_small_resident_compile.zig");
+    small_root.addImport("core_host", small_root.import_table.get("core").?);
+    small_root.addImport("core", small_root);
+    const small_headers = b.addRunArtifact(b.addTest(.{ .root_module = small_root }));
+    b.step("test-inkling2-small-metadata-host", "Pinned Small metadata walks the production dense loader without weights or GPU").dependOn(&small_headers.step);
+    const small = b.addObject(.{ .name = "inkling2-small-resident", .root_module = small_root });
+    _ = small.getEmittedBin();
+    b.step("compile-inkling2-small-resident-host", "Analyze Small's actual resident caller without a device").dependOn(&small.step);
     const native = b.addObject(.{ .name = "inkling2-native", .root_module = module(b, target, .Debug, "zig/inkling2_native_compile.zig") });
     _ = native.getEmittedBin();
     b.step("compile-inkling2-native-host", "Analyze the actual Inkling 2 Mini native opener without shaders or devices").dependOn(&native.step);

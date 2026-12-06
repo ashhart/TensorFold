@@ -3,13 +3,17 @@ const std = @import("std");
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) *std.Build.Module {
     const graph = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = target, .optimize = optimize });
     const ngram = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = target, .optimize = optimize });
-    return b.createModule(.{ .root_source_file = b.path("zig/qwen4_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram } } });
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = target, .optimize = optimize });
+    return b.createModule(.{ .root_source_file = b.path("zig/qwen4_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram }, .{ .name = "kernel_sources", .module = sources } } });
 }
 const flags: []const []const u8 = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" };
 pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std.Build.Module) void {
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_metal.zig"), .target = target, .optimize = native.optimize, .imports = &.{.{ .name = "owner", .module = native.import_table.get("tensorfold").? }} });
     if (native.import_table.get("contract")) |contract| core.addImport("contract", contract);
-    native.addImport("qwen4", module(b, target, native.optimize orelse .Debug, core));
+    const family = module(b, target, native.optimize orelse .Debug, core);
+    if (native.import_table.get("kernel_sources") orelse native.import_table.get("tensorfold").?.import_table.get("kernel_sources")) |sources|
+        family.addImport("kernel_sources", sources);
+    native.addImport("qwen4", family);
 }
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
@@ -76,7 +80,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     bodies.addImport("lanes", lanes);
     bodies.addImport("engine_api", core.import_table.get("engine_api").?);
     bodies.addImport("tensorfold", core);
-    bodies.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host }));
+    bodies.addImport("kernel_sources", family.import_table.get("kernel_sources").?);
     const contract = b.createModule(.{ .root_source_file = b.path("zig/qwen4_contract_facade.zig"), .target = b.graph.host, .imports = &.{.{ .name = "core", .module = core }} });
     bodies.addImport("contract", contract);
     const body_step = b.step("test-qwen4-projection-bodies", "Emit real Metal/CUDA launch bodies without shaders or execution");
