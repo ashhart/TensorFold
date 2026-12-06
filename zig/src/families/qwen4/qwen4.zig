@@ -7,6 +7,7 @@ pub const weights = @import("weights.zig");
 pub const graph = @import("graph.zig");
 pub const gpu_ops = @import("gpu_ops.zig");
 pub const batch_state = @import("batch_state.zig");
+pub const metal_plan = @import("metal_plan.zig");
 pub const native_admission = @import("native_admission.zig");
 pub const limits_sources = @import("limits_sources.zig");
 pub const native_host = @import("native_host.zig");
