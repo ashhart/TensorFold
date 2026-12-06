@@ -48,7 +48,7 @@ fn fail(p: *cfg.Problem, file: []const u8, err: anyerror) error{UnsupportedQwen4
     var b: [384]u8 = undefined;
     return p.reject(std.fmt.bufPrint(&b, "EXLR8 {s}: {s}; see FORMAT.md expert units and release card", .{ file, @errorName(err) }) catch file);
 }
-/// A null variant selects the sole manifest, or the new release card's packed k4 flagship.
+/// A null variant prefers a supported JSON profile when the release also ships packed profiles.
 pub fn profile(a: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const u8, p: *cfg.Problem) ![]u8 {
     if (variant) |v| {
         if (v.len == 0 or v.len > 100 or std.mem.indexOfAny(u8, v, "/\\\x00") != null or std.mem.eql(u8, v, ".") or std.mem.eql(u8, v, ".."))
@@ -60,8 +60,14 @@ pub fn profile(a: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]co
         }
         return fail(p, v, error.UnknownExlr8Profile);
     }
-    // The packed flagship identifies the new release; older multi-JSON releases retain their selection contract.
-    if (exists(io, dir, "manifests/exlr8-manifest-k4.safetensors")) return a.dupe(u8, "k4");
+    if (exists(io, dir, "manifests/exlr8-manifest-k4.safetensors")) {
+        for ([_][]const u8{ "k3", "k2" }) |name| {
+            var b: [128]u8 = undefined;
+            const rel = try std.fmt.bufPrint(&b, "manifests/exlr8-manifest-{s}.json", .{name});
+            if (exists(io, dir, rel)) return a.dupe(u8, name);
+        }
+        return p.reject("EXLR8 packed K4 default is unsupported; select a supported JSON profile with --variant");
+    }
     const path = try std.fs.path.join(a, &.{ dir, "manifests" });
     defer a.free(path);
     var d = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |e| return fail(p, "manifests", e);
