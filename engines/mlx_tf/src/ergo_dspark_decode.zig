@@ -24,10 +24,11 @@ pub const Methods = struct {
         var stats = spec_mod.SpecStats{};
         if (prompt.len == 0 or max_new_tokens == 0) return stats;
 
+        const chunk_cap = @min(@as(usize, 128), m.max_rows);
         var off: usize = 0;
         var pending: u32 = 0;
         while (off < prompt.len) {
-            const n = @min(prompt.len - off, 128);
+            const n = @min(prompt.len - off, chunk_cap);
             const is_last = (off + n == prompt.len);
             pending = try m.forwardCommitChain(prompt[off .. off + n], is_last, is_last);
             try self.drafter.absorbContiguous(n);
@@ -116,9 +117,10 @@ pub const Methods = struct {
         if (prompt.len == 0 or max_new_tokens == 0) return stats;
         var rng = samp_mod.Rng.init(sp.seed);
 
+        const chunk_cap = @min(@as(usize, 128), m.max_rows);
         var off: usize = 0;
         while (off < prompt.len) {
-            const n = @min(prompt.len - off, 128);
+            const n = @min(prompt.len - off, chunk_cap);
             const is_last = (off + n == prompt.len);
             _ = try m.forwardCommitChain(prompt[off .. off + n], is_last, is_last);
             try self.drafter.absorbContiguous(n);
@@ -134,7 +136,6 @@ pub const Methods = struct {
         emitted += 1;
 
         var keep_rows: [16]u32 = undefined;
-        const vocab = m.c.vocab_size;
         while (emitted < max_new_tokens and m.pos + 1 < m.max_context) {
             const rem_toks = max_new_tokens - emitted;
             const rem_ctx: usize = @as(usize, m.max_context) - m.pos;
@@ -156,39 +157,38 @@ pub const Methods = struct {
             stats.rounds += 1;
             stats.drafts_proposed += verify_len - 1;
 
-            // Lossless Leviathan/Chen speculative verification using SparseDist + sampleResidual:
-            // Draft proposal is a deterministic point mass Q(d) = 1, accepted with probability P(d),
-            // and on rejection resampled from norm(max(0, P(v) - Q(v))) so marginal == P exactly.
-            const all_logits = m.logits_buf.slice(u16, verify_len * vocab);
-            const greedy_picks = m.out_tok_buf.slice(u32, verify_len);
-            const max_vals = m.out_val_buf.slice(f32, verify_len);
+            // Exact target-draw speculative verification: sample each verified row with the
+            // target sampler's seeded RNG in sequence and accept a draft iff it equals the
+            // target's draw. For deterministic point-mass proposals Q(d) = 1, acceptance
+            // probability is P(d) while preserving the exact target-only token sequence.
             var accepted_drafts: usize = 0;
             var emitted_tokens: [16]u32 = undefined;
             var n_emit: usize = 0;
+            var hit_eos = false;
 
             while (accepted_drafts + 1 < verify_len) {
-                const draft_tok = prop.tokens[accepted_drafts + 1];
-                const row_logits = all_logits[accepted_drafts * vocab ..][0..vocab];
-                var p_dist = try samp_mod.SparseDist.build(alloc, row_logits, greedy_picks[accepted_drafts], max_vals[accepted_drafts], sp);
-                defer p_dist.deinit(alloc);
-                const p_t = p_dist.probOf(draft_tok);
-                if (rng.nextF32() < p_t) {
-                    emitted_tokens[n_emit] = draft_tok;
-                    n_emit += 1;
+                const tok = try m.sampleRow(accepted_drafts, sp, &rng);
+                if (stop_on_eos and m.c.isEos(tok)) {
+                    hit_eos = true;
+                    break;
+                }
+                emitted_tokens[n_emit] = tok;
+                n_emit += 1;
+                if (emitted + n_emit >= max_new_tokens) break;
+                if (tok == prop.tokens[accepted_drafts + 1]) {
                     accepted_drafts += 1;
                 } else {
-                    var q_dist = samp_mod.SparseDist{};
-                    defer q_dist.deinit(alloc);
-                    try q_dist.cands.append(alloc, .{ .id = draft_tok, .prob = 1.0 });
-                    emitted_tokens[n_emit] = samp_mod.sampleResidual(&p_dist, &q_dist, &rng);
-                    n_emit += 1;
                     break;
                 }
             }
-            if (n_emit == accepted_drafts) {
+            if (!hit_eos and emitted + n_emit < max_new_tokens and accepted_drafts + 1 == verify_len) {
                 const bonus = try m.sampleRow(accepted_drafts, sp, &rng);
-                emitted_tokens[n_emit] = bonus;
-                n_emit += 1;
+                if (stop_on_eos and m.c.isEos(bonus)) {
+                    hit_eos = true;
+                } else {
+                    emitted_tokens[n_emit] = bonus;
+                    n_emit += 1;
+                }
             }
 
             stats.drafts_accepted += accepted_drafts;
@@ -197,19 +197,13 @@ pub const Methods = struct {
             try m.commitKeep(keep_rows[0..keep_len]);
             try self.drafter.absorbContiguous(keep_len);
 
-            var hit_eos = false;
             for (0..n_emit) |i| {
                 const tok = emitted_tokens[i];
-                if (stop_on_eos and m.c.isEos(tok)) {
-                    hit_eos = true;
-                    break;
-                }
                 if (out_tokens) |lst| try lst.append(alloc, tok);
                 if (on_token) |cb| cb(cb_ctx, tok);
                 emitted += 1;
-                if (emitted >= max_new_tokens) break;
             }
-            if (hit_eos) break;
+            if (hit_eos or emitted >= max_new_tokens) break;
             pending = emitted_tokens[n_emit - 1];
         }
 
