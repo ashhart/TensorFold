@@ -395,7 +395,7 @@ pub fn miniHidden(k: *const Kernels, s: cuda.Stream, y: u64, stride: usize, late
     a.add(@as(i64, @intCast(stride)));
     for ([_]u64{ latent, w, bias, out }) |v| a.add(v);
     for ([_]i32{ int(width), int(r) }) |v| a.add(v);
-    try go(k.mini_hidden, s, .{ .x = @intCast((width + 255) / 256), .y = @intCast(n) }, 256, &a);
+    try go(k.mini_hidden, s, .{ .x = @intCast((width + 7) / 8), .y = @intCast(n) }, 256, &a);
 }
 
 test "dspark ops: argument structs keep dspark.cu's layouts; chunks by absolute position" {
