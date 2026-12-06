@@ -128,7 +128,14 @@ pub fn gate(
 pub fn gateDown(k: *const Kernels, s: cuda.Stream, state_f32: u64, message_f32: u64, down_bf16: u64, zeta_bf16: u64, rows: usize, pairs: usize, c: usize, eps: f32) !void {
     if (rows == 0 or c == 0 or pairs == 0 or pairs > rank / 2) return error.Inkling2LoopGateShape;
     const at = [4]u64{ state_f32, message_f32, down_bf16, zeta_bf16 };
-    if (gateDownPrompt(rows, pairs, c, at)) return launchDown(k.gate_down_prompt_fn, s, at, rows, 1, c, eps);
+    if (gateDownPrompt(rows, pairs, c, at)) {
+        var a: cuda.Args = .{};
+        for (at) |v| a.add(v);
+        a.add(int(c));
+        a.add(eps);
+        a.add(int(rows));
+        return go(k.gate_down_prompt_fn, s, .{ .x = @intCast((rows + down_rows - 1) / down_rows) }, 256, &a);
+    }
     return gateDownPerPair(k, s, at, rows, pairs, c, eps);
 }
 
@@ -150,13 +157,23 @@ fn launchDown(f: cuda.Function, s: cuda.Stream, at: [4]u64, rows: usize, y: usiz
     try go(f, s, .{ .x = @intCast(rows), .y = @intCast(y) }, 256, &a);
 }
 
+/// Prompt rows a gate-down block and rows a gate-up block (loop_gate.cuh kDownRows, kUpRows).
+const down_rows: usize = 4;
+const up_rows: usize = 8;
+
+/// Gate-up blocks: one row a block below up_rows rows (decode keeps its launch), else up_rows rows a block.
+fn upBlocks(rows: usize) usize {
+    return if (rows < up_rows) rows else (rows + up_rows - 1) / up_rows;
+}
+
 /// The up half: forget/gain from zeta and the four-step output, 64 columns a block.
 pub fn gateUp(k: *const Kernels, s: cuda.Stream, state_f32: u64, message_f32: u64, zeta_bf16: u64, forget_bf16: u64, gain_bf16: u64, out_f32: u64, rows: usize, c: usize) !void {
     if (rows == 0 or c == 0) return error.Inkling2LoopGateShape;
     var a: cuda.Args = .{};
     for ([_]u64{ state_f32, message_f32, zeta_bf16, forget_bf16, gain_bf16, out_f32 }) |v| a.add(v);
     a.add(int(c));
-    try go(k.gate_up_fn, s, .{ .x = @intCast(rows), .y = @intCast((c + 63) / 64) }, 64, &a);
+    a.add(int(rows));
+    try go(k.gate_up_fn, s, .{ .x = @intCast(upBlocks(rows)), .y = @intCast((c + 63) / 64) }, 64, &a);
 }
 
 /// One gate of a message site: its state, message, controller weights, own zeta scratch and output.
@@ -173,6 +190,7 @@ const GateRolesArgs = extern struct {
     out: [3]u64,
     c: i32,
     eps: f32,
+    rows: i32,
 };
 
 /// Up to three gates of one row count, a down and an up launch, blockIdx.z the role: each role owns its zeta.
@@ -191,6 +209,7 @@ pub fn gateRoles(k: *const Kernels, s: cuda.Stream, roles: []const GateRole, row
     }
     g.c = int(c);
     g.eps = eps;
+    g.rows = int(rows);
     var a: cuda.Args = .{};
     a.add(g);
     const z: u32 = @intCast(roles.len);
@@ -200,8 +219,9 @@ pub fn gateRoles(k: *const Kernels, s: cuda.Stream, roles: []const GateRole, row
         prompt = prompt and gateDownPrompt(rows, pairs, c, at);
     }
     const down = if (prompt) k.gate_down_prompt_roles_fn else k.gate_down_roles_fn;
-    try go(down, s, .{ .x = @intCast(rows), .y = if (prompt) 1 else @intCast(pairs), .z = z }, 256, &a);
-    try go(k.gate_up_roles_fn, s, .{ .x = @intCast(rows), .y = @intCast((c + 63) / 64), .z = z }, 64, &a);
+    const down_x = if (prompt) (rows + down_rows - 1) / down_rows else rows;
+    try go(down, s, .{ .x = @intCast(down_x), .y = if (prompt) 1 else @intCast(pairs), .z = z }, 256, &a);
+    try go(k.gate_up_roles_fn, s, .{ .x = @intCast(upBlocks(rows)), .y = @intCast((c + 63) / 64), .z = z }, 64, &a);
 }
 
 /// Mini QKV: normalized BF16 uq/uk/uv, query-side u_q; per-visit K/V conv/cache, then wo/post-conv; no history.
@@ -266,7 +286,8 @@ pub fn roundBf16(k: *const Kernels, s: cuda.Stream, in_f32: u64, out_f32: u64, n
 
 test "loop math argument ABI and message role offsets" {
     try std.testing.expectEqual(@as(usize, 112), @sizeOf(ArArgs));
-    try std.testing.expectEqual(@as(usize, 7 * 24 + 8), @sizeOf(GateRolesArgs));
+    try std.testing.expectEqual(@as(usize, 7 * 24 + 16), @sizeOf(GateRolesArgs)); // c, eps, rows, 4 padding bytes
+    try std.testing.expectEqual(@as(usize, 7 * 24 + 8), @offsetOf(GateRolesArgs, "rows"));
     const c = 2304;
     const j = 7;
     const row = 3;
