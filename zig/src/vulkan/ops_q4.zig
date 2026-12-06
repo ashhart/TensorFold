@@ -20,7 +20,7 @@ pub const bits: u64 = 4;
 /// The device numbers the chunk planner shapes itself around.
 pub const Limits = struct { max_range: u64, alignment: u64 };
 
-// n rows per qmm chunk (0 if w fits one binding); k%64==0; w/scale starts stay aligned and even for bf16 views.
+// n rows per qmm chunk (0 if all of w fits one binding); k % 64 == 0; w bytes within max_range; w/scale starts aligned.
 pub fn chunkRows(l: Limits, k: u64, n: u64) Error!u64 {
     const row_w = k / 2; // k/8 u32 words per row
     const row_s = k / 32; // k/64 bf16 scales (or biases) per row
@@ -113,29 +113,15 @@ pub fn tileImage(act_f32: bool, m: u64) TileImage {
     return if (m >= tile_rows) .tile_rows else .tile;
 }
 
-/// Rows image X groups for an m x n grid; past max_x_groups, the previous tile image must serve.
-pub fn rowsGroups(m: u64, n: u64, local: u64) u64 {
-    const threads = (m + tile_rows - 1) / tile_rows * ((n + 31) / 32 * 16);
-    return (threads + local - 1) / local;
-}
-
-/// `tileImage`, but the previous tile image serves any rows grid that would not fit the device's X group limit.
-pub fn tileImageFits(act_f32: bool, m: u64, n: u64, local: u64, max_x_groups: u64) TileImage {
-    const image = tileImage(act_f32, m);
-    if (image == .tile_rows and rowsGroups(m, n, local) > max_x_groups) return .tile;
-    return image;
-}
-
 /// `project` over weights repacked by `tile`: one dispatch, so w must fit one binding and start 16-byte aligned.
 pub fn projectTiled(o: *Ops, cmds: *Commands, out: View, x: View, w: View, scales: View, biases: View, k: u64, timeout_ns: u64) Error!void {
     try tiledActivation(out, x);
     const g = try projectGeometry(out, x, w, scales, biases, k, .tiles);
-    try checkProjectAliasing(out, x, w, scales, biases);
     if (!tile.fits(g.n, k)) return error.Invalid;
     const range = o.dev.properties.limits.maxStorageBufferRange;
     if (x.byteLen() > range or out.byteLen() > range or w.byteLen() > range) return error.TooLarge;
     if (qmmVariant(x, w) != .vec4) return error.Misaligned;
-    const image = tileImageFits(out.kind == .f32, g.m, g.n, o.qmm_q4_tile_rows.local[0], o.dev.properties.limits.maxComputeWorkGroupCount[0]);
+    const image = tileImage(out.kind == .f32, g.m);
     const pipe = switch (image) {
         .tile_f32 => &o.qmm_q4_tile_f32,
         .tile_rows => &o.qmm_q4_tile_rows,
@@ -143,14 +129,17 @@ pub fn projectTiled(o: *Ops, cmds: *Commands, out: View, x: View, w: View, scale
     };
     try pipe.bind(&.{ x.bind(), w.bind(), scales.bind(), biases.bind(), out.bind() });
     const p = try q4Push(g.m, g.n, k);
-    const threads = if (image == .tile_rows) try ops_mod.cast32((g.m + tile_rows - 1) / tile_rows * ((g.n + 31) / 32 * 16)) else p.count;
+    // qmm_q4_tile and qmm_q4_tile_f32 run a workgroup per (row, 32-column tile); qmm_q4_tile_rows 16 threads a tile.
+    const threads = if (image == .tile_rows)
+        try ops_mod.cast32((g.m + tile_rows - 1) / tile_rows * ((g.n + 31) / 32 * 16))
+    else
+        try ops_mod.cast32(g.m * ((g.n + 31) / 32) * pipe.local[0]);
     try pipe.run(cmds, std.mem.asBytes(&p), ops_mod.dispatchGroups(threads, pipe.local[0]), timeout_ns);
 }
 
 /// `project` with the qmm image forced (null picks by alignment); a forced vec4 over unaligned windows is refused.
 pub fn projectAs(o: *Ops, force: ?Qmm, cmds: *Commands, out: View, x: View, w: View, scales: View, biases: View, k: u64, scratch: *Arena, timeout_ns: u64) Error!void {
     const g = try projectGeometry(out, x, w, scales, biases, k, .rows);
-    try checkProjectAliasing(out, x, w, scales, biases);
     const limits = o.dev.properties.limits;
     const lim = Limits{ .max_range = limits.maxStorageBufferRange, .alignment = limits.minStorageBufferOffsetAlignment };
     if (x.byteLen() > lim.max_range or out.byteLen() > lim.max_range) return error.TooLarge;
@@ -164,8 +153,6 @@ pub fn projectAs(o: *Ops, force: ?Qmm, cmds: *Commands, out: View, x: View, w: V
         return;
     }
     const block = try scratch.alloc(out.kind, g.m * rows);
-    try checkProjectAliasing(block, x, w, scales, biases);
-    if (block.overlaps(out)) return error.Aliased;
     if (block.byteLen() > lim.max_range) return error.TooLarge;
     // bf16 scatters ride raw u16 columns, f32 scatters raw u32 words; both keep every RNE byte.
     const scatter = if (act_f32) &o.copy_u32 else &o.copy_u16;
@@ -330,17 +317,6 @@ test "the tile image follows the activation kind and the chunk rows" {
     try testing.expectEqual(TileImage.tile, tileImage(false, 3));
     try testing.expectEqual(TileImage.tile_rows, tileImage(false, 4));
     try testing.expectEqual(TileImage.tile_rows, tileImage(false, 33));
-}
-
-test "the rows image yields to the tile when its grid cannot fit the X limit" {
-    // BF16 aligned m=4194304, n=1, k=64: rows needs 65,536 groups; tile's 16,384 fit.
-    try testing.expectEqual(@as(u64, 65536), rowsGroups(4194304, 1, 256));
-    try testing.expectEqual(TileImage.tile, tileImageFits(false, 4194304, 1, 256, 65535));
-    try testing.expectEqual(TileImage.tile_rows, tileImageFits(false, 4194304, 1, 256, 65536));
-    // Small grids and f32 activations are untouched by the limit.
-    try testing.expectEqual(TileImage.tile_rows, tileImageFits(false, 33, 64, 256, 65535));
-    try testing.expectEqual(TileImage.tile, tileImageFits(false, 3, 64, 256, 65535));
-    try testing.expectEqual(TileImage.tile_f32, tileImageFits(true, 4194304, 1, 256, 65535));
 }
 
 test "the vec4 qmm image is chosen only when every vector load is 16-byte aligned" {

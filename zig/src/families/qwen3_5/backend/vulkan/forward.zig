@@ -96,10 +96,16 @@ pub const Core = struct {
         const v = try c.scratch.alloc(act, k.elements);
         try c.project(v, x, layer.v);
         const queries = try c.scratch.alloc(act, q.elements);
+        try vk.orExit(c.acc.attn.setBasePosition(c.cmds, c.staging, @intCast(base), c.timeout_ns));
         try vk.orExit(c.acc.attn.ropeQueries(c.cmds, queries, qn, rows, c.timeout_ns));
         try vk.orExit(c.acc.attn.cacheKV(c.cmds, s.keysFor(slot), s.valuesFor(slot), kn, v, rows, base, s.capacity, c.timeout_ns));
         const y = try c.scratch.alloc(act, q.elements);
-        try vk.orExit(c.acc.attn.attend(c.cmds, y, queries, s.keysFor(slot), s.valuesFor(slot), base, rows, s.capacity, c.timeout_ns));
+        // Past the shared-memory stream cap, scores stage in an f32 scratch stream: 8 query heads x rows x total keys.
+        const stream: ?View = if (base + rows > vk.attention.shared_stream_keys)
+            try c.scratch.alloc(.f32, rows * pinned.query_heads * (base + rows))
+        else
+            null;
+        try vk.orExit(c.acc.attn.attend(c.cmds, y, queries, s.keysFor(slot), s.valuesFor(slot), stream, base, rows, s.capacity, c.timeout_ns));
         const mix = try c.scratch.alloc(act, rows * hidden);
         try vk.orExit(c.acc.attn.gateOutput(c.cmds, mix, y, qraw, rows, c.timeout_ns));
         try c.project(r_out, mix, layer.o);
@@ -190,8 +196,7 @@ test "extractQPlan derives the interleaved geometry and refuses torn views" {
     try testing.expectEqual(@as(u32, 512), plan.in_head_stride);
     try testing.expectEqual(@as(?ExtractQPlan, null), extractQPlan(0, 0, 0));
     const past = max_prefill_rows + 1;
-    // Refuse a request past the prefill cap.
-    try testing.expectEqual(@as(?ExtractQPlan, null), extractQPlan(past, past * 2048, past * 4096));
+    try testing.expectEqual(@as(?ExtractQPlan, null), extractQPlan(past, past * 2048, past * 4096)); // past the prefill cap
     try testing.expectEqual(@as(?ExtractQPlan, null), extractQPlan(2, 2 * 2048, 2 * 4095));
     try testing.expectEqual(@as(?ExtractQPlan, null), extractQPlan(2, 2 * 2047, 2 * 4096));
 }

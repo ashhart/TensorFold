@@ -11,25 +11,20 @@ const View = vk.tensor.View;
 
 pub const max_prefill_rows = fwd.max_prefill_rows;
 
-// Chunk cut = min(done+64,total), pure; the host tests cover totals 64, 65, 127, 128 and 129.
+// Chunk cut = min(done+64,total), host-tested; 64/65/127/128/129 rows cut at 64, 64+65, 64+127, 64+128, 64+128+129
 pub fn chunkEnd(done: usize, total: usize) usize {
     return @min(done +| max_prefill_rows, total);
 }
 
 // The staged-transfer buffer: 8 MiB so the load's ~27k tensors stream in large chunks instead of one 64 KiB fence each.
 pub const staging_bytes: u64 = 8 << 20;
-// The 16 MiB scratch arena holds persistent windows (~2.6 MB) and worst-layer prefill transients (~11.1 MB at 64 rows).
-pub const arena_bytes: u64 = 16 << 20;
+// The 32 MiB scratch arena: windows ~2.6 MB, prefill transients ~11.1 MB at 64 rows, 16 MiB score stream at 8192.
+pub const arena_bytes: u64 = 32 << 20;
 
 // Step errors include dispatch.Error; Timeout exits 124 and InFlight exits 1 inside `vk.orExit`, before teardown.
 pub const Error = vk.dispatch.Error ||
-    error{ ContextTooLong, NonFinite, UnsupportedPrompt, Poisoned, WrongVendor };
+    error{ ContextTooLong, NonFinite, UnsupportedPrompt, Poisoned };
 // Engine.init has no explicit error set: inferred platform I/O/config errors pass through; steps do no filesystem I/O.
-
-/// Pure vendor admission predicate: checks requested Vulkan vendorID immediately after device selection.
-pub fn admitVendor(got: u32, want: ?u32) error{WrongVendor}!void {
-    if (want) |expected| if (got != expected) return error.WrongVendor;
-}
 
 // Build-supplied SPIR-V variants (norm/swiglu/rope use ORACLE_QWEN35 Metal oracle); engine checks and pipelines them.
 pub const ShaderBundle = struct {
@@ -85,7 +80,7 @@ pub const Engine = struct {
     base_mark: u64,
     poisoned: bool,
 
-    // Pinned-model admission runs inside the weights load before GPU work; SDPA arm limit is 7168; probe uses 256.
+    // Pinned-model admission runs in the weights load before GPU work; the visible-key cap is 8192; probe uses 256.
     pub fn init(
         gpa: Allocator,
         io: std.Io,
@@ -211,7 +206,7 @@ pub const Engine = struct {
         try vk.ops_q4.checkIds(tokens, e.model.embed.n);
         try planFor(@intCast(e.state.capacity), e.state.visible(), tokens.len, 1);
         e.poisoned = true;
-        try vk.orExit(vk.commands.updateInBatch(e.cmds, e.ids.buffer.*, e.ids.byte_offset, std.mem.sliceAsBytes(tokens)));
+        try vk.orExit(vk.upload(e.cmds, e.ids.buffer.*, e.ids.byte_offset, e.staging, std.mem.sliceAsBytes(tokens), e.timeout_ns));
         try vk.orExit(embed(e, ringView(try e.h[0].slice(0, tokens.len * pinned.hidden), .bf16), tokens.len));
         try runLayers(e, tokens.len);
         try vk.orExit(e.state.append(tokens.len));
@@ -224,7 +219,7 @@ pub const Engine = struct {
         try vk.ops_q4.checkIds(&.{token}, e.model.embed.n);
         try planFor(@intCast(e.state.capacity), e.state.visible(), 1, 1);
         e.poisoned = true;
-        try vk.orExit(vk.commands.fillInBatch(e.cmds, e.ids.buffer.*, e.ids.byte_offset, 4, token));
+        try vk.orExit(vk.upload(e.cmds, e.ids.buffer.*, e.ids.byte_offset, e.staging, std.mem.sliceAsBytes(&[1]u32{token}), e.timeout_ns));
         try vk.orExit(embed(e, ringView(try e.h[0].slice(0, pinned.hidden), .bf16), 1));
         try runLayers(e, 1);
         try vk.orExit(e.state.append(1));
@@ -377,17 +372,17 @@ test "the canonical cut ends every whole-request length at 64-row boundaries" {
 }
 
 test "the plan admits whole requests up to the capacity ceiling and refuses one past" {
-    const cap: usize = 7168;
-    for ([_]usize{ 1, 31, 32, 33, 63, 64, 65, 7105, 7168 }) |len| {
+    const cap: usize = state.max_capacity;
+    for ([_]usize{ 1, 31, 32, 33, 63, 64, 65, 8129, 8192 }) |len| {
         try planFor(cap, 0, len, 1); // a prompt-only request always fits at or under the ceiling
     }
-    try testing.expectError(error.ContextTooLong, planFor(cap, 0, 7169, 1)); // one past the ceiling
-    try planFor(cap, 0, 7168, 1); // exact fit prompt + one draw reads a written row
-    try testing.expectError(error.ContextTooLong, planFor(cap, 0, 7168, 2)); // one past with a decode
-    try planFor(cap, 0, 7105, 64); // the frozen long case ends at exactly 7168 writes
-    try testing.expectError(error.ContextTooLong, planFor(cap, 0, 7106, 64));
+    try testing.expectError(error.ContextTooLong, planFor(cap, 0, 8193, 1)); // one past the ceiling
+    try planFor(cap, 0, 8192, 1); // exact fit prompt + one draw reads a written row
+    try testing.expectError(error.ContextTooLong, planFor(cap, 0, 8192, 2)); // one past with a decode
+    try planFor(cap, 0, 8129, 64); // the frozen long case ends at exactly 8192 writes
+    try testing.expectError(error.ContextTooLong, planFor(cap, 0, 8130, 64));
     try testing.expectError(error.ContextTooLong, planFor(cap + 1, 0, 1, 1));
-    try planFor(cap, 0, 7167, 2); // 7167 + 2 - 1 = 7168: exact fit
+    try planFor(cap, 0, 8191, 2); // 8191 + 2 - 1 = 8192: exact fit
 }
 
 test "the wide store policy covers exactly layers 0-3 of the 24-layer model" {
@@ -407,7 +402,9 @@ test "the arena holds the persistent windows plus the worst transient layer" {
     const full = 4 * rows * (2 * 8 * 256 + 5 * 8 * 256 + 3 * 2 * 256);
     // the MLP in f32: gate + up + act
     const mlp = 12 * pinned.intermediate * rows;
-    const worst = @max(linear, @max(full, mlp));
+    // the long-attention f32 score stream rides the full-attention layer's scratch window: 8 heads x rows x capacity
+    const stream = 4 * 8 * rows * state.max_capacity;
+    const worst = @max(linear, @max(full + stream, mlp));
     try testing.expect(worst > 0);
     try testing.expectEqual(fwd.actKind(0), vk.tensor.Kind.f32); // the wide layers the buffers size for
     try testing.expectEqual(fwd.actKind(fwd.wide_layers), vk.tensor.Kind.bf16); // the first narrow layer
