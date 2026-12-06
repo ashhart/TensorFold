@@ -15,6 +15,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub const template_wraps = true;
             /// Qwen's video groups put each pair's "<t seconds>" before its vision_start.
             pub const video_time_first = true;
+            /// The groups' own vision_start and vision_end replace the template's around the video token.
+            pub const video_groups_replace_markers = true;
             pub const video = core.qwen_vl.video;
             a: std.mem.Allocator,
             io: std.Io,
