@@ -4,8 +4,8 @@ pub const valid_cases = @import("environment_valid_cases.zig");
 const sys = @import("sys.zig");
 
 pub const Error = error{InvalidEnvironment};
-pub const Scope = enum { common, cuda, metal, xpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub };
-pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs };
+pub const Scope = enum { common, cuda, metal, xpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub, stage };
+pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs, peers, layout };
 /// The release from which the server refuses the rank aliases: the one after the release that first ships the flags.
 pub const alias_retire = "1.4.0";
 pub const Rule = struct {
@@ -338,7 +338,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_SEED", .scope = .flashnext, .kind = .u64, .blank_default = false, .forms = "a whole unsigned 64-bit sampling seed (unset keeps sampling off)" },
 };
 
-pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule);
+pub const rules = stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule) ++ @import("environment_stage_rules.zig").rules;
 /// An alias the server refuses at `version` (semantic versions; a pre-release is before its release), else null.
 pub fn retired(name: []const u8, version: []const u8) ?Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) {
@@ -385,6 +385,7 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     if (r.kind == .path) return if (for (text) |ch| {
         if (ch < 0x20 or ch == 0x7f) break true;
     } else false) error.InvalidEnvironment else 0;
+    if (r.kind == .peers or r.kind == .layout) return try listed(r.kind, text);
     // a real travels as its f64 bits and a range as lo above hi; `value` and `range` decode them
     if (isReal(r.kind)) return @bitCast(try real(r, text));
     if (r.kind == .range) {
@@ -438,6 +439,25 @@ fn pairCount(r: Rule, text: []const u8) Error!u64 {
         if (std.mem.trim(u8, w[0..at], " ").len == 0 or std.mem.trim(u8, w[at + 1 ..], " ").len == 0) return error.InvalidEnvironment;
     }
     return if (n > r.max) error.InvalidEnvironment else n;
+}
+
+/// A list's entry count: `host:port` (port 1 to 65535) or `first:end` layers, at most 64 entries.
+fn listed(kind: Kind, text: []const u8) Error!u64 {
+    for (text) |c| if (c < 0x20 or c > 0x7e) return error.InvalidEnvironment;
+    var n: u64 = 0;
+    var it = std.mem.splitScalar(u8, text, ',');
+    while (it.next()) |entry| : (n += 1) {
+        const colon = std.mem.lastIndexOfScalar(u8, entry, ':') orelse return error.InvalidEnvironment;
+        if (n == 64 or colon == 0) return error.InvalidEnvironment;
+        if (kind == .peers) {
+            const port = std.fmt.parseInt(u16, entry[colon + 1 ..], 10) catch return error.InvalidEnvironment;
+            if (port == 0 or entry[colon + 1] == '+') return error.InvalidEnvironment;
+        } else for ([_][]const u8{ entry[0..colon], entry[colon + 1 ..] }) |v| {
+            if (v.len == 0 or v[0] < '0' or v[0] > '9') return error.InvalidEnvironment;
+            _ = std.fmt.parseInt(u32, v, 10) catch return error.InvalidEnvironment;
+        }
+    }
+    return n;
 }
 
 /// A switch: 0 or 1, or the word forms older readers took, in any case; 0 is off.
