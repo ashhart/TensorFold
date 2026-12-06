@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the published Inkling 2 Small EXL3 packs' fixtures: config.json and a census of the safetensors headers.
-
-Reads only config.json and each shard's header (an HTTP range request), never tensor data. Each census line is a
-tensor name with layer and expert indices folded to {L} and {E}, its dtype and how many tensors share the pair.
-"""
+"""Rebuild the published Inkling 2 Small EXL3 config and safetensors-header census fixtures."""
 import collections
 import json
 import re
