@@ -480,7 +480,9 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     // The shared expert's Neural Engine share: opt-in columns, no repacked weights, no tensor-parallel pair.
     const ane_policy = @import("ane_policy.zig");
     const ane_columns = try ane_policy.columns((platform.environment.Process{}).get("TF_ANE_COLUMNS"), r.shape.shared_width);
-    if (ane_policy.shouldLoad(ane_columns, r.xpack, r.tp != null, mtl.ane.available())) {
+    // The pair opens below: admission reads the requested peer, since r.tp is still null here.
+    const tp_path: ?[]const u8 = speed_up orelse if (platform.c.getenv("TF_FLASHNEXT_TP")) |p| std.mem.span(p) else null;
+    if (ane_policy.shouldLoad(ane_columns, r.xpack, tp_path != null, mtl.ane.available())) {
         m.ane = blk: {
             const share = @import("ane_share.zig").init(arena, device, r.queue, m, ane_columns) catch |err| {
                 std.log.warn("flashnext: the Neural Engine's shared-expert share did not load ({s}); prompts run on the GPU alone", .{@errorName(err)});
@@ -494,9 +496,9 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
             break :blk share;
         };
     }
+    errdefer if (m.ane) |sh| sh.deinit(); // the engine owns the share only once construction returns
     const ane_loaded: u32 = if (m.ane) |sh| sh.columns else 0;
     std.log.info("flashnext: Neural Engine shared-expert share requested_columns={d} loaded_columns={d} loaded={any} exact_output_qualified={any}", .{ ane_columns, ane_loaded, m.ane != null, ane_policy.exact_output_qualified });
-    const tp_path: ?[]const u8 = speed_up orelse if (platform.c.getenv("TF_FLASHNEXT_TP")) |p| std.mem.span(p) else null;
     e.pr2 = e.pr;
     if (r.window.sibling(tp_path != null)) {
         e.pr2 = try arena.create(Prompt);
