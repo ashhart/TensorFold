@@ -181,6 +181,8 @@ pub const Text = struct {
         encode_masked: ?*const fn (ctx: *anyopaque, a: Allocator, text: []const u8, spans: []const Span, problem: *[]const u8) Error![]u32 = null,
         /// A token's own bytes (a partial UTF-8 sequence kept whole) for logprob rows; null: the tokenizer can't say.
         token_bytes: ?*const fn (ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 = null,
+        /// Borrowed vocabulary piece for `id` with no allocation; null when the tokenizer cannot lend one.
+        token_piece: ?*const fn (ctx: *anyopaque, id: u32) ?[]const u8 = null,
     };
 
     pub fn encode(t: Text, a: Allocator, text: []const u8, add_special: bool) Error![]u32 {
@@ -212,6 +214,12 @@ pub const Text = struct {
     pub fn tokenBytes(t: Text, a: Allocator, id: u32) Allocator.Error!?[]u8 {
         const f = t.vtable.token_bytes orelse return null;
         return f(t.ctx, a, id);
+    }
+
+    /// Borrowed vocabulary piece for `id` without allocating, or null if unsupported.
+    pub fn tokenPiece(t: Text, id: u32) ?[]const u8 {
+        const f = t.vtable.token_piece orelse return null;
+        return f(t.ctx, id);
     }
 
     pub fn eosIds(t: Text) []const u32 {

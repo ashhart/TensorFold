@@ -7,6 +7,8 @@ pub const table = @import("table.zig");
 pub const allocate = @import("allocate.zig");
 pub const accept = @import("accept.zig");
 pub const proposer = @import("proposer.zig");
+pub const json_copy = @import("json_copy.zig");
+pub const diff_mirror = @import("diff_mirror.zig");
 pub const recall = @import("recall.zig");
 pub const recall_store = @import("recall_store.zig");
 pub const sampling = @import("sampling.zig");
@@ -94,6 +96,8 @@ test {
     _ = @import("drafted_chances_test.zig");
     _ = @import("drafted_copy_test.zig");
     _ = @import("root_copy_test.zig");
+    _ = @import("json_copy_test.zig");
+    _ = @import("diff_mirror_test.zig");
     _ = @import("drafted_grammar_test.zig");
     _ = @import("drafted_mask_hook_test.zig");
     _ = @import("windows_grammar_test.zig");
