@@ -45,8 +45,8 @@ pub fn is(io: std.Io, dir: []const u8) bool {
 /// Every file the loader reads is one the cards or FORMAT.md name, and the BF16 files hold exactly the BF16 map.
 pub fn check(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const config.Config, why: *config.Why) !void {
     try listed(io, dir, why, c.text.layers);
-    const shards = try core.checkpoint.shardFiles(gpa, io, dir);
-    defer core.checkpoint.freeShardFiles(gpa, shards);
+    const shards = try core.checkpoint_host.shardFiles(gpa, io, dir);
+    defer core.checkpoint_host.freeShardFiles(gpa, shards);
     for (shards) |path| {
         const base = std.fs.path.basename(path);
         if (!std.mem.eql(u8, base, nonexperts)) {
