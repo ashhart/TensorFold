@@ -125,8 +125,10 @@ pub const GpuTarget = struct {
         _ = t.takeReplayed(slot);
         const keyed = try t.keyedOf(sampling);
         t.tree.clear();
-        t.last_resumed[slot] = 0;
-        t.last_miss[slot] = null;
+        if (slot < t.last_resumed.len) {
+            t.last_resumed[slot] = 0;
+            t.last_miss[slot] = null;
+        }
         if (t.resume_first) |first| if (t.f.slot.pos == ids.len and t.f.slot.pending == null) return first;
         // the request's pool pages, then a saved entry that prefixes the prompt: the slot continues, the rest prefills
         const max_new: ?u64 = if (slot < t.max_new.len) t.max_new[slot] else null;
@@ -135,10 +137,10 @@ pub const GpuTarget = struct {
         errdefer if (t.sessions != null) t.abandon(slot);
         const at: usize = if (t.sessions) |ss| blk: {
             const r = try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0);
-            t.last_miss[slot] = r.miss;
+            if (slot < t.last_miss.len) t.last_miss[slot] = r.miss;
             break :blk @intCast(r.at);
         } else 0;
-        t.last_resumed[slot] = at;
+        if (slot < t.last_resumed.len) t.last_resumed[slot] = at;
         const rest = ids[at..];
         if (t.own_prefill and t.prompt_tail == .verify) {
             // the rows before the last token prefill; the last token is the pending row of the first verify window
