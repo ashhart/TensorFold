@@ -111,6 +111,7 @@ void main() {
         barrier();
     }
     float m = red[0];
+    barrier(); // every thread must consume red[0] before red[] is reused for the lsum reduction below
 
     uint obase = row * params.out_strides[0] + head * D + thread;
     uint v0 = k_head_base + thread;
