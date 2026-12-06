@@ -74,6 +74,15 @@ pub const Config = struct {
     /// The depth the checkpoint was trained at (`num_passes`); null: not stated. Deeper runs are not refused (the
     /// conditioning tables hold slots up to `max_passes`), only logged.
     num_passes: ?usize = null,
+    /// LoopCD-Hidden's weight (`loop_cd_omega`; --loop-cd-omega overrides): after the last pass the streams entering the
+    /// coda become m + omega (m - ref), rescaled to m's RMS when `cd_rms_match`. 0: off, the order unchanged.
+    cd_omega: f32 = 0.0,
+    /// `loop_cd_ref`: false "prev" (ref = the last pass's input, m_{T-2}); true "first" (m_0), read but not served.
+    cd_ref_first: bool = false,
+    /// `loop_cd_rms_match`: rescale the extrapolated rows to the last pass's per-token RMS (over all four streams).
+    cd_rms_match: bool = true,
+    /// `loop_cd_thinking`: vLLM's engine-wide toggle; false leaves every token's streams as the last pass wrote them.
+    cd_thinking: bool = true,
 
     pub fn coreLen(c: Config) usize {
         return c.core_end - c.core_start;
@@ -91,9 +100,15 @@ pub const Config = struct {
         return passes > n;
     }
 
+    /// Whether LoopCD-Hidden runs at `passes`: two passes or more (a reference to extrapolate from), a weight, thinking on.
+    pub fn cdOn(c: Config, passes: usize) bool {
+        return passes >= 2 and c.cd_omega != 0 and c.cd_thinking;
+    }
+
     pub fn check(c: Config, g: Geometry) error{BadLoopConfig}!void {
         if (c.core_start >= c.core_end or c.core_end > g.layers) return error.BadLoopConfig;
         if (!(c.lora_alpha >= 0) or !std.math.isFinite(c.lora_alpha)) return error.BadLoopConfig;
+        if (!std.math.isFinite(c.cd_omega)) return error.BadLoopConfig;
     }
 };
 
@@ -127,6 +142,19 @@ fn readInto(o: std.json.ObjectMap, c: *Config) error{ BadLoopConfig, Unsupported
     if (o.get("mode")) |v| {
         if (v != .string or !std.mem.eql(u8, v.string, "gated_workspace")) return error.UnsupportedLoopMode;
     }
+    if (o.get("loop_cd_omega")) |v| c.cd_omega = @floatCast(floatOf(v) orelse return error.BadLoopConfig);
+    if (o.get("loop_cd_ref")) |v| {
+        if (v != .string) return error.BadLoopConfig;
+        c.cd_ref_first = if (std.mem.eql(u8, v.string, "first")) true else if (std.mem.eql(u8, v.string, "prev")) false else return error.BadLoopConfig;
+    }
+    if (o.get("loop_cd_rms_match")) |v| c.cd_rms_match = switch (v) {
+        .bool => |b| b,
+        else => return error.BadLoopConfig,
+    };
+    if (o.get("loop_cd_thinking")) |v| c.cd_thinking = switch (v) {
+        .bool => |b| b,
+        else => return error.BadLoopConfig,
+    };
 }
 
 /// The sidecar `<ckpt>.json`, keys top-level (Strata) or under `loop_config` (published; nested wins).
@@ -510,10 +538,12 @@ pub const Step = struct {
     entry: bool = false,
     /// Before the step: streams = HCCrossPassMixer[core_step](streams, m_prev) (every extra pass step).
     mixer: bool = false,
+    /// Before the step (the coda's first): streams = LoopCD-Hidden(streams, m_prev), m_prev the last pass's input.
+    loop_cd: bool = false,
 
     /// The step reads materialized streams: the pending MoE write-back is applied before anything else.
     pub fn materialize(s: Step) bool {
-        return s.save_anchor or s.save_mprev or s.entry or s.mixer;
+        return s.save_anchor or s.save_mprev or s.entry or s.mixer or s.loop_cd;
     }
 };
 
@@ -529,7 +559,7 @@ pub fn schedule(gpa: std.mem.Allocator, cfg: Config, layers: usize, passes: usiz
     for (1..passes) |p| for (0..cfg.coreLen()) |i| {
         try out.append(gpa, .{ .layer = @intCast(cfg.core_start + i), .pass = @intCast(p), .core_step = @intCast(i), .save_mprev = i == 0, .entry = i == 0, .mixer = true });
     };
-    for (cfg.core_end..layers) |l| try out.append(gpa, .{ .layer = @intCast(l) });
+    for (cfg.core_end..layers) |l| try out.append(gpa, .{ .layer = @intCast(l), .loop_cd = l == cfg.core_end and cfg.cdOn(passes) });
     return out.toOwnedSlice(gpa);
 }
 

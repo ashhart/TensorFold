@@ -163,6 +163,7 @@ pub fn family(comptime F: type, o: api.Open) ?[]const u8 {
     if ((o.prompt_cache_gib orelse 0) > 0 and @import("cuda_kv_pool.zig").keepsNoPrompts(F)) return no_prompts;
     if (o.loop_adapter != null and !(@hasDecl(F, "Options") and @hasField(F.Options, "loop_adapter"))) return "--loop-adapter loads a Looped Qwen3.8-Flash-Next overlay: this CUDA family is not Flash Next; serve without it";
     if (o.loop_passes != null and o.loop_adapter == null) return "--loop-passes sets --loop-adapter's passes: name the adapter too, or serve without it";
+    if (o.loop_cd_omega != null and o.loop_adapter == null) return "--loop-cd-omega sets --loop-adapter's LoopCD weight: name the adapter too, or serve without it";
     // the prompt cache keeps the extra passes' slots (cuda_snap.zig Extra); their disk images do not exist yet
     if (o.loop_adapter != null and (o.loop_passes orelse 2) > 1 and o.learn_conversations) return "--loop-adapter at two passes or more keeps its prompt states in memory only: serve without --learn-conversations";
     return null;
@@ -372,6 +373,12 @@ test "--loop-adapter keeps the prompt cache at any passes; disk states only at o
     for ([_]?u32{ null, 1, 2, 3 }) |t| try std.testing.expect(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = t, .prompt_cache_gib = 4 }) == null);
     try std.testing.expect(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = 1, .learn_conversations = true }) == null);
     for ([_]?u32{ null, 2 }) |t| try std.testing.expectStringStartsWith(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = t, .learn_conversations = true }) orelse "", "--loop-adapter at two passes");
+}
+
+test "--loop-cd-omega rides --loop-adapter: alone it is refused, with the adapter it opens at any passes" {
+    const F = @import("flashnext").native;
+    try std.testing.expectStringStartsWith(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_cd_omega = 0.15 }) orelse "", "--loop-cd-omega");
+    for ([_]?u32{ null, 1, 3, 4 }) |t| try std.testing.expect(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = t, .loop_cd_omega = 0.15 }) == null);
 }
 
 test "--learn-conversations opens Nemotron, GLM-5.3-Flash and a family whose states declare a disk image, no other" {

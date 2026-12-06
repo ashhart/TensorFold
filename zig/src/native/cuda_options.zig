@@ -61,6 +61,7 @@ pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8
     if (@hasField(F.Options, "loop_passes")) if (o.loop_passes) |t| {
         opts.loop_passes = t;
     };
+    if (@hasField(F.Options, "loop_cd_omega")) opts.loop_cd_omega = o.loop_cd_omega;
     if (@hasField(F.Options, "learn_conversations")) opts.learn_conversations = o.learn_conversations;
     return true;
 }

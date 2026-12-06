@@ -97,6 +97,7 @@ pub const Args = struct {
     loops: ?u32 = null, // passes over a looped model's recurrent block (null: the checkpoint's own)
     loop_adapter: ?[]const u8 = null, // Flash Next: a Looped Qwen3.8-Flash-Next overlay's ckpt .safetensors
     loop_passes: ?u32 = null, // its passes over the core layers (null: 2 with an adapter)
+    loop_cd_omega: ?f32 = null, // its LoopCD-Hidden weight (null: the sidecar's loop_cd_omega, 0 without one)
     precision: ?api.Precision = null, // an NVFP4 checkpoint's math on CUDA: NVIDIA's own (checkpoint) or full precision
     embedding_residency: ?api.EmbeddingResidency = null,
     mtp_drafts: ?u32 = null,

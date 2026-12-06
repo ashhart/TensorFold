@@ -194,3 +194,118 @@ test "a tiny synthetic overlay folds: alpha / rank, the pass gate and tanh land 
     ref.loraAdd(l.*, &.{ 1, 1, 0, 0 }, 4, &y, 2, 1);
     try tt.expectEqualSlices(f32, &.{ 3.5 + 8, 10.5 + 16 }, &y);
 }
+
+test "LoopCD's sidecar keys: the published defaults read, its ref and switches checked" {
+    const published =
+        \\{"version":3,"arch":"qwen4_exp","loop_config":{"core_start":16,"core_end":32,"num_passes":4,"mode":"gated_workspace",
+        \\"loop_cd_omega":0.0,"loop_cd_ref":"prev","loop_cd_rms_match":true,"loop_cd_thinking":true},"step":200}
+    ;
+    const doc = try std.json.parseFromSlice(std.json.Value, tt.allocator, published, .{});
+    defer doc.deinit();
+    const c = try la.parseConfig(doc.value);
+    try tt.expectEqual(@as(f32, 0), c.cd_omega);
+    try tt.expect(!c.cd_ref_first and c.cd_rms_match and c.cd_thinking);
+    for ([_]usize{ 1, 2, 3, 4, 8 }) |t| try tt.expect(!c.cdOn(t)); // omega 0: off at every depth
+    var on = c;
+    on.cd_omega = 0.15;
+    try tt.expect(!on.cdOn(1) and on.cdOn(2) and on.cdOn(3) and on.cdOn(4));
+    on.cd_thinking = false;
+    try tt.expect(!on.cdOn(3));
+    const first = try std.json.parseFromSlice(std.json.Value, tt.allocator, "{\"loop_cd_ref\":\"first\",\"loop_cd_omega\":0.25,\"loop_cd_rms_match\":false}", .{});
+    defer first.deinit();
+    const c2 = try la.parseConfig(first.value);
+    try tt.expect(c2.cd_ref_first and !c2.cd_rms_match and c2.cd_omega == 0.25);
+    for ([_][]const u8{ "{\"loop_cd_ref\":\"last\"}", "{\"loop_cd_ref\":1}", "{\"loop_cd_omega\":\"x\"}", "{\"loop_cd_rms_match\":1}", "{\"loop_cd_thinking\":\"yes\"}" }) |bad| {
+        const d = try std.json.parseFromSlice(std.json.Value, tt.allocator, bad, .{});
+        defer d.deinit();
+        try tt.expectError(error.BadLoopConfig, la.parseConfig(d.value));
+    }
+    var inf = c;
+    inf.cd_omega = std.math.inf(f32);
+    try tt.expectError(error.BadLoopConfig, inf.check(.{}));
+}
+
+test "LoopCD-Hidden sits before the coda's first layer at two passes or more; omega 0 leaves the order as it was" {
+    var c: la.Config = .{};
+    for ([_]usize{ 1, 2, 3, 4 }) |t| {
+        const steps = try la.schedule(tt.allocator, c, 48, t);
+        defer tt.allocator.free(steps);
+        for (steps) |s| try tt.expect(!s.loop_cd);
+    }
+    c.cd_omega = 0.15;
+    const one = try la.schedule(tt.allocator, c, 48, 1);
+    defer tt.allocator.free(one);
+    for (one) |s| try tt.expect(!s.loop_cd and !s.materialize());
+    for ([_]usize{ 2, 3, 4 }) |t| {
+        const steps = try la.schedule(tt.allocator, c, 48, t);
+        defer tt.allocator.free(steps);
+        var n: usize = 0;
+        for (steps, 0..) |s, i| if (s.loop_cd) {
+            n += 1;
+            // the first coda step, right after the last pass's last core layer, on pass 0's (the coda's) states
+            try tt.expectEqual(@as(usize, 16 + 16 * t), i); // 32 + 16 (T - 1)
+            try tt.expect(s.layer == 32 and s.pass == 0 and s.materialize() and !s.entry and !s.mixer and !s.save_mprev);
+            try tt.expect(steps[i - 1].layer == 31 and steps[i - 1].pass == t - 1);
+            // m_prev (the ref) was last saved at the last pass's first step: that pass's input, m_{T-2}
+            var last_save: usize = 0;
+            for (steps[0..i], 0..) |x, j| if (x.save_mprev) {
+                last_save = j;
+            };
+            try tt.expect(steps[last_save].pass == t - 1 and steps[last_save].layer == 16);
+        };
+        try tt.expectEqual(@as(usize, 1), n);
+    }
+}
+
+test "LoopCD-Hidden on the CPU: the published formula, ratio kept, RMS matched, the identities that must hold" {
+    // a hand case: m = [1, -1], ref = [1, 1], omega 1: h = [1, -3], scaled by rms(m) / rms(h) = sqrt((1 + eps) / (5 + eps))
+    var out: [2]f32 = undefined;
+    ref.loopCdHidden(&.{ 1, -1 }, &.{ 1, 1 }, &out, 1, 2, 1.0, true);
+    const k: f32 = @sqrt(1.0 + la.rms_eps) / @sqrt(5.0 + la.rms_eps);
+    try tt.expectApproxEqRel(1.0 * k, out[0], 1e-6);
+    try tt.expectApproxEqRel(-3.0 * k, out[1], 1e-6);
+    // no RMS match: the bare extrapolation
+    ref.loopCdHidden(&.{ 1, -1 }, &.{ 1, 1 }, &out, 1, 2, 1.0, false);
+    try tt.expectEqualSlices(f32, &.{ 1, -3 }, &out);
+
+    var prng = std.Random.DefaultPrng.init(0x100bcd);
+    const rnd = prng.random();
+    const rows = 3;
+    const wide = 4 * 2560;
+    const m = try tt.allocator.alloc(f32, rows * wide);
+    defer tt.allocator.free(m);
+    const r = try tt.allocator.alloc(f32, rows * wide);
+    defer tt.allocator.free(r);
+    const o = try tt.allocator.alloc(f32, rows * wide);
+    defer tt.allocator.free(o);
+    for (m, r) |*a, *b| {
+        a.* = rnd.floatNorm(f32) * 3;
+        b.* = a.* + rnd.floatNorm(f32) * 0.5;
+    }
+    // omega 0 and ref == m are the identity, bit for bit (h == m, so the RMS ratio is exactly 1)
+    ref.loopCdHidden(m, r, o, rows, wide, 0.0, true);
+    try tt.expectEqualSlices(f32, m, o);
+    ref.loopCdHidden(m, m, o, rows, wide, 0.15, true);
+    try tt.expectEqualSlices(f32, m, o);
+    for ([_]f32{ 0.1, 0.15, 0.25 }) |w| {
+        ref.loopCdHidden(m, r, o, rows, wide, w, true);
+        for (0..rows) |t| {
+            var sm: f64 = 0;
+            var so: f64 = 0;
+            var dot: f64 = 0;
+            var hh: f64 = 0;
+            for (0..wide) |i| {
+                const mv: f64 = m[t * wide + i];
+                const h: f64 = mv + @as(f64, w) * (mv - r[t * wide + i]);
+                const ov: f64 = o[t * wide + i];
+                sm += mv * mv;
+                so += ov * ov;
+                dot += ov * h;
+                hh += h * h;
+            }
+            // the row keeps m's RMS, and points along m + omega (m - ref)
+            try tt.expectApproxEqRel(@sqrt(sm), @sqrt(so), 1e-5);
+            try tt.expectApproxEqRel(@as(f64, 1), dot / @sqrt(so * hh), 1e-6);
+        }
+    }
+}

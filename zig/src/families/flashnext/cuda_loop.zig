@@ -21,9 +21,11 @@ pub fn refusal(s: Serving) ?anyerror {
 }
 
 /// The overlay at `path` (.safetensors, sidecar .json beside it) on engine `e` for `passes`; null at one: stock.
-pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving) !?*Loop {
+/// `cd_omega` (--loop-cd-omega) overrides the sidecar's `loop_cd_omega`; null: the sidecar's (0 without one).
+pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_omega: ?f32) !?*Loop {
     if (passes <= 1) {
         std.log.info("flashnext: --loop-passes 1 serves the stock model; {s} is not loaded", .{path});
+        if (cd_omega) |w| if (w != 0) std.log.warn("flashnext: --loop-cd-omega {d} needs two passes or more; one pass serves without it", .{w});
         return null;
     }
     if (passes > la.max_passes) return error.LoopPassesOverMax;
@@ -45,7 +47,12 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving) !?*
             else => return err,
         }
     }
+    if (cd_omega) |w| cfg.cd_omega = w;
     try cfg.check(geo);
+    if (cfg.cdOn(passes)) {
+        if (cfg.cd_ref_first) return error.LoopCdRefFirst; // m_0 kept apart: not served; "prev" reads the kept m_prev
+        if (cfg.core_end >= geo.layers) return error.LoopCdWithoutCoda;
+    }
     if (cfg.deeperThanTrained(passes)) std.log.warn("flashnext: --loop-passes {d} is deeper than the {d} passes {s} was trained for; its pass and remaining slots past that were not trained, so answers may degrade", .{ passes, cfg.num_passes.?, path });
     var file = blk: {
         const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 32));
@@ -155,6 +162,9 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving) !?*
         }
     }
     std.log.info("flashnext: loop adapter {s}: layers [{d}, {d}) {d} passes, {d} LoRAs, coda {d}; {d} DeltaNet and {d} attention slots a stream more", .{ path, cfg.core_start, cfg.core_end, passes, f.hooks, cfg.coda_lora_layers, l.slots.linear, l.slots.attn });
+    if (cfg.cdOn(passes)) {
+        std.log.info("flashnext: LoopCD-Hidden omega {d} after pass {d} (ref prev, rms match {}): the streams entering layer {d}", .{ cfg.cd_omega, passes, cfg.cd_rms_match, cfg.core_end });
+    } else if (cfg.cd_omega != 0) std.log.info("flashnext: LoopCD-Hidden omega {d} is off: loop_cd_thinking is false", .{cfg.cd_omega});
     return l;
 }
 
@@ -169,6 +179,7 @@ fn resolve(mod: cuda.Module) !st.Fns {
         .mixer = try mod.function("fn_loop_mixer"),
         .swiglu = try mod.function("fn_loop_swiglu"),
         .widen = try mod.function("fn_loop_widen"),
+        .cd = try mod.function("fn_loop_cd"),
     };
 }
 

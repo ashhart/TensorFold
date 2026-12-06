@@ -352,6 +352,8 @@ pub const Open = struct {
     /// --loop-adapter: a Looped Qwen3.8-Flash-Next overlay (Flash Next on CUDA); --loop-passes its passes (null: 2).
     loop_adapter: ?[]const u8 = null,
     loop_passes: ?u32 = null,
+    /// --loop-cd-omega: the overlay's LoopCD-Hidden weight after its last pass (null: the sidecar's loop_cd_omega).
+    loop_cd_omega: ?f32 = null,
 };
 
 pub const Decision = @import("engine_decision.zig").Decision;
