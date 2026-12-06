@@ -133,12 +133,9 @@ pub fn queueFn(ptr: *anyopaque, stream: *lanes.Stream, f: be.Feed, position: u64
                 .skip_logits = true,
             });
         }
+        try self.flights.ensureUnusedCapacity(self.gpa, 1); // room before the commit: nothing after it can fail
         cb.commit();
-        self.flights.append(self.gpa, .{ .end = out_h + 1, .cb = cb }) catch |err| {
-            cb.wait();
-            cb.release();
-            return err;
-        };
+        self.flights.appendAssumeCapacity(.{ .end = out_h + 1, .cb = cb });
         cache.len += 1;
         return out_h;
     }

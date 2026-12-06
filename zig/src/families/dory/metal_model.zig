@@ -371,6 +371,10 @@ pub const Model = struct {
         }
         errdefer if (m.gemm) |g| for (g) |row| for (row) |p| p.deinit();
 
+        // registered before the loads (all three start null), so a later load's failure frees the earlier owners
+        errdefer if (m.exl3_pipes) |*ep| ep.deinit();
+        errdefer if (m.exl3_nax) |*en| en.deinit();
+        errdefer if (m.exl3_m3) |*em| em.deinit();
         if (m.weights.hasExl3Linear()) {
             m.exl3_pipes = try exl3.Pipelines.load(device);
             if (device.tensorUnits()) {
@@ -380,9 +384,6 @@ pub const Model = struct {
                 m.exl3_m3 = try Exl3M3Pipes.load(gpa, device);
             }
         }
-        errdefer if (m.exl3_m3) |*em| em.deinit();
-        errdefer if (m.exl3_nax) |*en| en.deinit();
-        errdefer if (m.exl3_pipes) |*ep| ep.deinit();
 
         if (m.weights.head == .fp8) {
             m.fp8_head = try Fp8HeadPipes.load(device);
