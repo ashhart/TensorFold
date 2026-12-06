@@ -12,7 +12,10 @@ constant constexpr int STEP_BYTES = 8 * TF_BITS; // a weight row's bytes in one 
 constant constexpr int HALF_BYTES = 4 * TF_BITS; // a thread's half of them (32 codes)
 constant constexpr int NG = TF_GROUP > 64 ? 1 : 64 / TF_GROUP; // groups a step touches (g128: one, over two steps)
 constant constexpr int PAD = 64 + 8;              // the code tile's row pitch (bf16)
-constant constexpr float OFF = (TF_BITS == 4 || TF_BITS == 6) ? 128.0f : 0.0f; // bf16(128 + q) is q's bits ORed with 0x4300; bias - 128 scale undoes it
+#ifndef TF_SHIFT6
+#define TF_SHIFT6 0 // 1 (TF_AFFINE_6BIT_SHIFTED=1): 6-bit codes as bf16(128 + q) too; bias - 128 scale can round a small bias away
+#endif
+constant constexpr float OFF = (TF_BITS == 4 || (TF_BITS == 6 && TF_SHIFT6)) ? 128.0f : 0.0f; // bf16(128 + q) is q's bits ORed with 0x4300; bias - 128 scale undoes it
 
 struct MmArgs {
   int rows, n, k, experts; // rows (sorted by expert for a gather), outputs a row, depth, experts (gather)
@@ -118,7 +121,7 @@ inline void am_codes(thread const Codes& c, threadgroup bfloat* out) {
       o[2 * i + j / 2][2 * (j % 2) + 1] = as_type<uint>(ushort2(as_type<ushort>(bfloat(f2[j])), as_type<ushort>(bfloat(f3[j]))));
     }
   }
-#elif TF_BITS == 6
+#elif TF_BITS == 6 && TF_SHIFT6
   const uint b0 = c.v[0];
   const uint b1 = (c.v[0] >> 24) | (c.v[1] << 8);
   const uint b2 = (c.v[1] >> 16) | (c.v[2] << 16);
@@ -187,7 +190,7 @@ inline void am_codes_kn(thread const Codes& c, threadgroup bfloat* tile, int w_n
     TF_UNROLL
     for (short j = 0; j < 16; j++) tile[(w_kh * 32 + i * 16 + j) * PAD + w_n] = bfloat(float((w >> (2 * j)) & 3u));
   }
-#elif TF_BITS == 6
+#elif TF_BITS == 6 && TF_SHIFT6
   TF_UNROLL
   for (short j = 0; j < 32; j++) {
     const short at = 6 * j, word = at / 32, shift = at % 32;
