@@ -7,7 +7,6 @@ const tok_mod = @import("tokenizer.zig");
 const samp_mod = @import("sampler.zig");
 const bench_mod = @import("bench.zig");
 const srv_mod = @import("server.zig");
-const slots_mod = @import("server_slots.zig");
 const drafter_mod = @import("drafter.zig");
 const vision_mod = @import("vision.zig");
 const conv_mod = @import("convert.zig");
@@ -107,8 +106,7 @@ fn printUsage() void {
         \\                        [--no-wmma] [--zero-copy] [--device N]
         \\  vulkan_tf serve       MODEL_DIR [--host 127.0.0.1] [--port 8080] [--name NAME]
         \\                        [--draft DFLASH_DIR] [--dspark PATH] [--draft-depth N]
-        \\                        [--no-pack] [--tfq3] [--no-prefix-cache] [--slots N]
-        \\                        [--prefix-cache-tokens N]
+        \\                        [--no-pack] [--tfq3] [--no-prefix-cache]
         \\                        [--max-context N] [--no-wmma] [--zero-copy] [--device N]
         \\  vulkan_tf --version | --help
         \\
@@ -926,8 +924,6 @@ pub const ServeFlags = struct {
     dspark_path: ?[]const u8 = null,
     draft_depth: u32 = 7,
     dev_idx: ?u32 = null,
-    slots: u32 = 1,
-    prefix_cache_tokens: u32 = 0,
 };
 
 pub fn parseServeFlags(rest: []const [:0]const u8) !ServeFlags {
@@ -968,12 +964,6 @@ pub fn parseServeFlags(rest: []const [:0]const u8) !ServeFlags {
         } else if (std.mem.eql(u8, rest[i], "--device") and i + 1 < rest.len) {
             i += 1;
             flags.dev_idx = try std.fmt.parseInt(u32, rest[i], 10);
-        } else if (std.mem.eql(u8, rest[i], "--slots") and i + 1 < rest.len) {
-            i += 1;
-            flags.slots = std.math.clamp(try std.fmt.parseInt(u32, rest[i], 10), 1, 16);
-        } else if (std.mem.eql(u8, rest[i], "--prefix-cache-tokens") and i + 1 < rest.len) {
-            i += 1;
-            flags.prefix_cache_tokens = try std.fmt.parseInt(u32, rest[i], 10);
         }
     }
     return flags;
@@ -1004,37 +994,7 @@ fn cmdServeGguf(a: std.mem.Allocator, model_path: []const u8, flags: ServeFlags)
 
     var srv = srv_mod.ServerEngine.initInkling2(a, &ctx, &m, &tok, flags.name, flags.draft_depth);
     srv.enable_prefix_cache = flags.enable_prefix_cache;
-    if (flags.prefix_cache_tokens > 0) srv.ink2_snaps.max_tokens = flags.prefix_cache_tokens;
     defer srv.deinit();
-    if (flags.slots > 1) {
-        srv.initSlots(flags.slots) catch {
-            errPrint("Error: --slots requires the Inkling-2 backend.\n", .{});
-            return 2;
-        };
-        const heap = gpu.deviceLocalHeapBytes(&ctx.mem_props);
-        const per_slot = slots_mod.slotContextBytes(&m);
-        // On the paged path every slot's global KV is backed lazily from the
-        // same pool, so each slot can grow to a full private context. On the
-        // plain path the live context is already allocated once.
-        const live_allocated: u64 = if (m.global_pages == null) 1 else 0;
-        const required = ctx.device_bytes_allocated + per_slot * (flags.slots - live_allocated);
-        if (required > heap) {
-            errPrint("Error: --slots {d} with --max-context {d} requires ~{d} MiB of device memory ({d} MiB allocated + {d} x ~{d} MiB slot context); the device-local heap provides {d} MiB ({d} MiB free).\n", .{
-                flags.slots,
-                flags.max_context,
-                required / (1024 * 1024),
-                ctx.device_bytes_allocated / (1024 * 1024),
-                flags.slots - live_allocated,
-                per_slot / (1024 * 1024),
-                heap / (1024 * 1024),
-                (heap -| ctx.device_bytes_allocated) / (1024 * 1024),
-            });
-            return 2;
-        }
-        if (m.global_pages == null) {
-            errPrint("[SLOTS] note: VULKAN_TF_INK2_PAGED_KV=1 is the supported path for --slots > 1 (copy-on-write slot switches).\n", .{});
-        }
-    }
     try srv.serveHost(flags.host, flags.port);
     return 0;
 }
@@ -1043,10 +1003,6 @@ fn cmdServe(a: std.mem.Allocator, model_dir: []const u8, rest: []const [:0]const
     const flags = try parseServeFlags(rest);
     if (gguf.isInkling2File(a, model_dir)) {
         return cmdServeGguf(a, model_dir, flags);
-    }
-    if (flags.slots > 1) {
-        errPrint("Error: --slots requires the Inkling-2 backend.\n", .{});
-        return 2;
     }
 
     var ctx = try gpu.Context.init(a, flags.dev_idx);
@@ -1112,10 +1068,6 @@ test "serve cli flags and inkling2 gguf path detection" {
         "--no-wmma",
         "--device",
         "1",
-        "--slots",
-        "4",
-        "--prefix-cache-tokens",
-        "131072",
     };
     const custom = try parseServeFlags(&custom_args);
     try std.testing.expectEqualStrings("0.0.0.0", custom.host);
@@ -1128,9 +1080,6 @@ test "serve cli flags and inkling2 gguf path detection" {
     try std.testing.expect(!custom.enable_prefix_cache);
     try std.testing.expect(custom.force_simd);
     try std.testing.expectEqual(@as(?u32, 1), custom.dev_idx);
-    try std.testing.expectEqual(@as(u32, 4), custom.slots);
-    try std.testing.expectEqual(@as(u32, 131072), custom.prefix_cache_tokens);
-    try std.testing.expectEqual(@as(u32, 1), (try parseServeFlags(&.{})).slots);
 
     const low_args = [_][:0]const u8{ "--draft-depth", "0" };
     try std.testing.expectEqual(@as(u32, 1), (try parseServeFlags(&low_args)).draft_depth);

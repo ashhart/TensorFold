@@ -50,6 +50,26 @@ pub fn slotContextBytes(m: *const inkling2.Inkling2Model) u64 {
     return total;
 }
 
+fn envU32(name: [*:0]const u8) !?u32 {
+    const text = os.getEnv(name) orelse return null;
+    return try std.fmt.parseInt(u32, std.mem.trim(u8, text, " \t\n"), 10);
+}
+
+/// `VULKAN_TF_INK2_SLOTS` selects how many sequential context slots the
+/// server keeps (1..max_slots, default 1). main.zig is over the file-length
+/// gate, so this is an environment setting like VULKAN_TF_INK2_PAGED_KV.
+pub fn slotCountFromEnv() !u32 {
+    const n = (try envU32("VULKAN_TF_INK2_SLOTS")) orelse return 1;
+    return std.math.clamp(n, 1, @as(u32, @intCast(max_slots)));
+}
+
+/// `VULKAN_TF_INK2_PREFIX_CACHE_TOKENS` overrides the shared snapshot
+/// checkpoint budget in tokens; unset or 0 keeps the default.
+pub fn prefixTokensFromEnv() !?u32 {
+    const n = (try envU32("VULKAN_TF_INK2_PREFIX_CACHE_TOKENS")) orelse return null;
+    return if (n == 0) null else n;
+}
+
 pub const SlotTable = struct {
     a: std.mem.Allocator,
     slots: []Slot,
