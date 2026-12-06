@@ -2,7 +2,7 @@
 const lane = @import("core").lane_projection;
 const Dispatch = @import("myelin_open.zig").Dispatch;
 
-/// The lane projection a reg or q8g64 dispatch runs; returning `baseline` keeps main's kernel.
+/// The lane projection a reg dispatch runs; returning `baseline` keeps main's kernel.
 pub const Hook = struct {
     ctx: *anyopaque,
     dispatch: *const fn (
