@@ -296,10 +296,7 @@ pub const Model = struct {
                 dropCheckpointCache(&ck);
                 ck.close();
             }
-            // the build's MLP storage, its kernels loaded with AllKernels and its tensors where the file says
-            const stored = try names.Stored.read(gpa, io, dir);
-            if (stored == .nvfp4 and k.layer.mlp.fp4x == null) return error.FormatNotLoaded;
-            try names.checkStored(&ck, text_cfg, stored);
+            const stored = try names.storedFor(gpa, io, dir, &ck, text_cfg, k.layer.mlp.fp4x != null);
             head = try cuda_head.Head.load(d, try names.topAs(&ck, text_cfg, stored), c, opts.at);
             errdefer head.deinit();
             // TF_HY4_SHARD_REP=0 keeps qkv_a and latent_down whole on every rank (on: world 4 gains 0.96 ms a token)
