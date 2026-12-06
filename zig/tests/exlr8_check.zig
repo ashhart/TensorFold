@@ -122,12 +122,13 @@ fn checkV4(device: mtl.Device, queue: mtl.Queue, p: *const op.Pipelines) !void {
                 const d = try cases.v4.Data.init(a, t, blocks);
                 defer d.deinit();
                 const jobs: [1]ex.job.Job = .{d.job()};
-                const bufs = [_]mtl.Buffer{ try buffer(device, d.bytes), try buffer(device, d.bases), try buffer(device, d.scales), try buffer(device, &jobs), try buffer(device, d.x), try zeros(device, 16 * 128 * 4) };
+                const bufs = [_]mtl.Buffer{ try buffer(device, d.bytes), try buffer(device, d.bases), try buffer(device, d.scales), try buffer(device, &jobs), try buffer(device, d.x), try zeros(device, 32 * 128 * 4) };
                 defer for (bufs) |b| b.deinit();
                 const w, const bases, const scales, const j, const x, const y = bufs;
-                var expected: [16 * 128]f32 = undefined;
-                try d.reference(16, &expected);
-                for ([_]usize{ 1, 2, 4 }) |sets| for ([_]usize{ 1, 2, 3, 4, 8, 16 }) |rows| {
+                var expected: [32 * 128]f32 = undefined;
+                try d.reference(32, &expected);
+                for ([_]usize{ 1, 2, 4 }) |sets| for ([_]usize{ 1, 2, 3, 4, 8, 16, 17, 32 }) |rows| {
+                    if (rows > 16 and sets != 1) continue;
                     const cb = queue.commandBuffer();
                     const e = cb.compute(.serial);
                     try op.encodeProject(p, e, .{ .buf = x }, .{ .weights = w, .bases = bases, .halves = scales, .signs = scales, .jobs = j, .count = 1, .sets = sets }, .{ .buf = y }, rows, blocks * 128, 128, true, null);
@@ -139,7 +140,7 @@ fn checkV4(device: mtl.Device, queue: mtl.Queue, p: *const op.Pipelines) !void {
             }
         }
     }
-    std.debug.print("PASS v4: all66 width/book combinations, Qwen4 input widths, rows1-16, sets1/2/4 equal FP32 lane reference\n", .{});
+    std.debug.print("PASS v4: all66 width/book combinations, Qwen4 input widths, rows1-32, sets1/2/4 equal FP32 lane reference\n", .{});
 }
 
 pub fn main(init: std.process.Init) !void {
