@@ -117,6 +117,7 @@ test {
     _ = @import("fair_turns_test.zig");
     _ = @import("outgrown_test.zig");
     _ = @import("preempt_test.zig");
+    _ = @import("preempt_alloc_test.zig");
     _ = @import("stop_boundary_test.zig");
     _ = @import("copied_rate_test.zig");
     _ = @import("granted_reservation_test.zig");
