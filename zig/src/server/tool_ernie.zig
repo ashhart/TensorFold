@@ -3,6 +3,7 @@ const std = @import("std");
 const json = @import("json");
 const tool_params = @import("tool_params.zig");
 const reply_text = @import("reply_text.zig");
+const reply_code = @import("reply_code.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
 
@@ -15,7 +16,7 @@ const invoke_end = "</invoke>";
 const param = "<parameter name=\"";
 const param_end = "</parameter>";
 
-/// Complete ERNIE blocks as DSML; an open one stays text when `finished`, else is cut so the stream's text only grows.
+/// Complete ERNIE blocks out of Markdown code as DSML; an open one, or one that may be in code, is cut while streaming.
 pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
     if (tools.len == 0) return text;
     var at = std.mem.indexOf(u8, text, open) orelse return text;
@@ -24,7 +25,19 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
     var pos: usize = 0;
     var end = text.len;
     var rewrote = false;
+    var code: reply_code.Scanner = .{};
     while (true) {
+        switch (code.check(text, at, finished)) {
+            .skip => |to| {
+                at = std.mem.indexOfPos(u8, text, to, open) orelse break;
+                continue;
+            },
+            .pending => {
+                if (oursFrom(text, at)) end = at;
+                break;
+            },
+            .outside => {},
+        }
         const body = at + open.len;
         const e = std.mem.indexOfPos(u8, text, body, close) orelse {
             if (!finished and ours(text[body..])) end = at;
@@ -39,6 +52,7 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
                 rewrote = true;
             }
         }
+        code.jumpTo(e + close.len);
         at = std.mem.indexOfPos(u8, text, e + close.len, open) orelse break;
     }
     if (!rewrote) return text[0..end];
@@ -50,6 +64,13 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
 fn ours(body: []const u8) bool {
     const rest = std.mem.trimStart(u8, body, " \t\r\n");
     return std.mem.startsWith(u8, rest, invoke) or std.mem.startsWith(u8, invoke, rest);
+}
+
+/// Whether the block at `at` or a later one may be ours.
+fn oursFrom(text: []const u8, at: usize) bool {
+    var i: ?usize = at;
+    while (i) |o| : (i = std.mem.indexOfPos(u8, text, o + open.len, open)) if (ours(text[o + open.len ..])) return true;
+    return false;
 }
 
 fn skip(s: []const u8, from: usize) usize {
@@ -161,4 +182,38 @@ test "ERNIE 5.5 chat: a block streams as the whole reply's calls, its text held 
     };
     try std.testing.expectEqual(want.items.len, got.items.len);
     for (want.items, got.items) |w, g| try std.testing.expectEqualStrings(w, g.items);
+}
+
+/// The shared reply path's rewrites, any family's: ERNIE's, then LFM2's (chat_generation.zig).
+fn shared(a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
+    return @import("tool_lfm2.zig").dsml(a, try dsml(a, text, tools, finished), tools, finished);
+}
+
+/// A reply quoting ERNIE's markup in Markdown code: in a fence, and in a span.
+const quoted = [_][]const u8{
+    "An example:\n```xml\n<tool_call>\n<invoke name=\"add\"><parameter name=\"a\">1</parameter></invoke>\n</tool_call>\n```\nThat is all.",
+    "Write `<tool_call><invoke name=\"add\"><parameter name=\"a\">1</parameter></invoke></tool_call>` to add one.",
+};
+
+test "ERNIE 5.5 chat: markup in Markdown code stays the reply's bytes, whole and at every byte of a stream" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, test_tools)).ok.array;
+    for (quoted) |reply| {
+        try std.testing.expectEqualStrings(reply, try shared(a, reply, tools, true));
+        try std.testing.expect((try @import("tool_parse.zig").parse(a, reply, tools, null)).calls == null);
+        var s = try @import("tool_stream.zig").Streamer.init(a, tools);
+        var deltas: std.ArrayList(Value) = .empty;
+        for (1..reply.len + 1) |n| {
+            const seen = try shared(a, reply[0..n], tools, n == reply.len);
+            try std.testing.expect(std.mem.startsWith(u8, reply, seen)); // a prefix, never DSML
+            try s.feed(seen, &deltas);
+        }
+        try std.testing.expectEqual(@as(usize, 0), deltas.items.len); // no call streams
+    }
+    // a call after the quoted one is still made
+    const after = try @import("tool_parse.zig").parse(a, try shared(a, quoted[0] ++ two_calls, tools, true), tools, null);
+    try std.testing.expectEqual(@as(usize, 2), after.calls.?.len);
+    try std.testing.expectEqualStrings(quoted[0] ++ "Two calls.", after.content);
 }
