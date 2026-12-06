@@ -6,6 +6,7 @@ const params = @import("stage1_params");
 const tensor = @import("tensor.zig");
 const Device = @import("device.zig").Device;
 const Commands = @import("commands.zig").Commands;
+const add_fix = @import("add_fix.zig");
 const Buffer = memory.Buffer;
 const Error = dispatch.Error;
 const View = tensor.View;
@@ -15,6 +16,9 @@ pub const Shaders = struct {
     norm_bf16: []align(4) const u8,
     add_bf16: []align(4) const u8,
     add_preserve_bf16: []align(4) const u8,
+    /// binary_vec.comp -DBF16_ADD_FIX, plain and preserve: the corrected add TF_VULKAN_BF16_ADD_FIX=1 selects.
+    add_fix_bf16: []align(4) const u8,
+    add_fix_preserve_bf16: []align(4) const u8,
     swiglu_bf16: []align(4) const u8,
     norm_f32: []align(4) const u8,
     norm_f32_in: []align(4) const u8,
@@ -38,6 +42,11 @@ const swiglu_push_bytes: u32 = @sizeOf(SwigluParams);
 comptime {
     if (norm_push_bytes != @offsetOf(params.Params, "beta") + 4) @compileError("fast_norm push block drifted from Params");
     if (add_push_bytes != params.cast_push_bytes) @compileError("binary_vec push block drifted from the cast prefix");
+}
+
+/// The bf16 add image for the flag and the device's DenormPreserve; absent or 0 is main's choice exactly.
+pub fn addImage(shaders: Shaders, fix: bool, preserve: bool) []align(4) const u8 {
+    return add_fix.image(.{ .main = shaders.add_bf16, .main_preserve = shaders.add_preserve_bf16, .fix = shaders.add_fix_bf16, .fix_preserve = shaders.add_fix_preserve_bf16 }, fix, preserve);
 }
 
 fn groups(count: u64, local: u32, max_x: u32) Error![3]u32 {
@@ -81,6 +90,8 @@ pub fn swigluVariant(out: View, gate: View, up: View) Error!tensor.Kind {
 
 pub const NormMlp = struct {
     dev: *const Device,
+    /// TF_VULKAN_BF16_ADD_FIX=1 at init: the bf16 add runs the corrected images, else main's.
+    add_fix: bool,
     norm_bf16: dispatch.Pipeline,
     add_bf16: dispatch.Pipeline,
     swiglu_bf16: dispatch.Pipeline,
@@ -97,8 +108,11 @@ pub const NormMlp = struct {
     /// Builds the nine pipelines; the device must have storage16 and int16 for the bf16 paths.
     pub fn init(dev: *const Device, shaders: Shaders) Error!NormMlp {
         if (!dev.features.storage16 or !dev.features.int16) return error.MissingFeature;
+        // A malformed TF_VULKAN_BF16_ADD_FIX is logged by name and refused before any device allocation.
+        const fix = add_fix.fromProcess() catch return error.Invalid;
         var m: NormMlp = .{
             .dev = dev,
+            .add_fix = fix,
             .norm_bf16 = undefined,
             .add_bf16 = undefined,
             .swiglu_bf16 = undefined,
@@ -114,7 +128,7 @@ pub const NormMlp = struct {
         errdefer m.dummy.deinit();
         m.norm_bf16 = try dispatch.Pipeline.init(dev, shaders.norm_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer m.norm_bf16.deinit();
-        m.add_bf16 = try dispatch.Pipeline.init(dev, if (dev.v12.shaderDenormPreserveFloat32 != 0) shaders.add_preserve_bf16 else shaders.add_bf16, .{ .bindings = 3, .push_bytes = add_push_bytes, .writes = 1 << 2 });
+        m.add_bf16 = try dispatch.Pipeline.init(dev, addImage(shaders, fix, dev.v12.shaderDenormPreserveFloat32 != 0), .{ .bindings = 3, .push_bytes = add_push_bytes, .writes = 1 << 2 });
         errdefer m.add_bf16.deinit();
         m.swiglu_bf16 = try dispatch.Pipeline.init(dev, shaders.swiglu_bf16, .{ .bindings = 5, .push_bytes = swiglu_push_bytes, .writes = 1 << 2 });
         errdefer m.swiglu_bf16.deinit();
@@ -269,6 +283,19 @@ test "normVariant maps the four combinations and refuses mixed or foreign gains"
     try testing.expectEqual(NormVariant.bf16_in, try normVariant(f3, bf, gain));
     try testing.expectError(error.Invalid, normVariant(bf, bf, f3)); // a f32 gain is never accepted
     try testing.expectError(error.Invalid, normVariant(f3, view(&buf, .u16, 0, 64), gain));
+}
+
+test "addImage keeps main's add images with the flag off and takes the BF16_ADD_FIX pair only with it on" {
+    const words = [4][1]u32{ .{1}, .{2}, .{3}, .{4} };
+    var s: Shaders = undefined;
+    s.add_bf16 = std.mem.sliceAsBytes(&words[0]);
+    s.add_preserve_bf16 = std.mem.sliceAsBytes(&words[1]);
+    s.add_fix_bf16 = std.mem.sliceAsBytes(&words[2]);
+    s.add_fix_preserve_bf16 = std.mem.sliceAsBytes(&words[3]);
+    try testing.expectEqual(s.add_bf16.ptr, addImage(s, false, false).ptr);
+    try testing.expectEqual(s.add_preserve_bf16.ptr, addImage(s, false, true).ptr);
+    try testing.expectEqual(s.add_fix_bf16.ptr, addImage(s, true, false).ptr);
+    try testing.expectEqual(s.add_fix_preserve_bf16.ptr, addImage(s, true, true).ptr);
 }
 
 test "addVariant maps the four combinations and refuses mixed kinds" {

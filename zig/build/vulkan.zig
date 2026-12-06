@@ -111,6 +111,8 @@ pub const stage2_variants = [_]ShaderVariant{
     .{ .name = "norm_bf16", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35" } },
     .{ .name = "add_bf16", .src = "zig/kernels/vulkan/binary_vec.comp", .defines = &.{} },
     .{ .name = "add_preserve_bf16", .src = "zig/kernels/vulkan/binary_vec.comp", .defines = &.{"-DPRESERVE_F32"} },
+    .{ .name = "add_fix_bf16", .src = "zig/kernels/vulkan/binary_vec.comp", .defines = &.{"-DBF16_ADD_FIX"} },
+    .{ .name = "add_fix_preserve_bf16", .src = "zig/kernels/vulkan/binary_vec.comp", .defines = &.{ "-DPRESERVE_F32", "-DBF16_ADD_FIX" } },
     .{ .name = "swiglu_bf16", .src = "zig/kernels/vulkan/swiglu.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35" } },
     .{ .name = "norm_f32", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_IN_F32", "-DACT_OUT_F32" } },
     .{ .name = "norm_f32_in", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_IN_F32", "-DACT_OUT_BF16" } },
@@ -125,6 +127,8 @@ pub const stage2_shaders_src =
     \\pub const norm_bf16 align(4) = @embedFile("norm_bf16.spv").*;
     \\pub const add_bf16 align(4) = @embedFile("add_bf16.spv").*;
     \\pub const add_preserve_bf16 align(4) = @embedFile("add_preserve_bf16.spv").*;
+    \\pub const add_fix_bf16 align(4) = @embedFile("add_fix_bf16.spv").*;
+    \\pub const add_fix_preserve_bf16 align(4) = @embedFile("add_fix_preserve_bf16.spv").*;
     \\pub const swiglu_bf16 align(4) = @embedFile("swiglu_bf16.spv").*;
     \\pub const norm_f32 align(4) = @embedFile("norm_f32.spv").*;
     \\pub const norm_f32_in align(4) = @embedFile("norm_f32_in.spv").*;

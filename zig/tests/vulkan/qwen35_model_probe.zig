@@ -220,6 +220,8 @@ fn bundle() engine_mod.ShaderBundle {
             .norm_bf16 = &q35s.norm_bf16,
             .add_bf16 = &q35s.add_bf16,
             .add_preserve_bf16 = &q35s.add_preserve_bf16,
+            .add_fix_bf16 = &q35s.add_fix_bf16,
+            .add_fix_preserve_bf16 = &q35s.add_fix_preserve_bf16,
             .swiglu_bf16 = &q35s.swiglu_bf16,
             .norm_f32 = &q35s.norm_f32,
             .norm_f32_in = &q35s.norm_f32_in,

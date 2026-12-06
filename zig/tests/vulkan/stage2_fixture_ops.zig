@@ -2,6 +2,7 @@
 const std = @import("std");
 const contract = @import("contract");
 const c = contract.spec;
+const add_bits = @import("stage2_add_bits.zig");
 
 /// Poisoned elements after each binding's data, so an overrun reads poison rather than past the buffer.
 pub const tail = 16;
@@ -123,6 +124,11 @@ pub const Add = struct {
     allow_subnormal_flush: bool = false,
 
     pub fn init(a: std.mem.Allocator, case: AddCase, seed: u64) !Add {
+        return initFor(a, case, seed, true);
+    }
+
+    /// `fix` false (TF_VULKAN_BF16_ADD_FIX unset or 0): want is main's add arithmetic, not the corrected oracle.
+    pub fn initFor(a: std.mem.Allocator, case: AddCase, seed: u64, fix: bool) !Add {
         const a_bits = try poisonedShell(a, case.at.a, case.elems);
         errdefer a.free(a_bits);
         const b_bits = try poisonedShell(a, case.at.b, case.elems);
@@ -149,7 +155,7 @@ pub const Add = struct {
             a_bits[case.at.a + i] = pair[0];
             b_bits[case.at.b + i] = pair[1];
             // The shader's own pipeline, evaluated on the host: f32 add, one RNE bf16 store.
-            want[i] = c.toBf16(c.fromBf16(pair[0]) + c.fromBf16(pair[1]));
+            want[i] = if (fix) c.toBf16(c.fromBf16(pair[0]) + c.fromBf16(pair[1])) else add_bits.store(add_bits.mainAdd(pair[0], pair[1]) orelse return error.MainUndefined);
         }
         return .{ .a = a, .case = case, .a_bits = a_bits, .b_bits = b_bits, .out = out, .want = want };
     }
