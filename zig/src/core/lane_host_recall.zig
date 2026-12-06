@@ -24,7 +24,13 @@ pub fn attach(ctx: *anyopaque, store: *Store) void {
 pub fn reader(h: *LaneHost, job: *Job) ?*lanes.recall.Reader {
     const store = h.recall orelse return null;
     if (!job.request.drafts or job.request.salted or job.request.scope != 0) return null;
-    job.recall.reader = .{ .gpa = h.gpa, .shared = &store.shared };
+    const p = store.shared.params;
+    job.recall.reader = .{
+        .gpa = h.gpa,
+        .shared = &store.shared,
+        .params = p,
+        .short_head = if (!h.core.cfg.family_mtp and p.shortEnabled()) 1.0 else null,
+    };
     job.recall.reading = true;
     return &job.recall.reader;
 }

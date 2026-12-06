@@ -132,3 +132,25 @@ test "a dropped chunk's matches are gone, later ones stay, and clear empties the
     try rec.add(&late);
     try std.testing.expectEqual(@as(u32, 9), rec.longest(late[0..9]).len);
 }
+
+test "shortConsensus accepts unique and strict-majority continuations and rejects split headers" {
+    var rec = try Record.init(gpa, 12);
+    defer rec.deinit();
+    const header = [_]u32{ 50, 51, 52, 53, 54, 55, 56, 57, 58 }; // 9-token shared template header
+    try rec.add(&(header ++ [_]u32{ 100, 101, 102 }));
+    const m1 = rec.longest(&header);
+    try std.testing.expectEqual(@as(u32, 9), m1.len);
+    try std.testing.expect(rec.shortConsensus(&header, m1)); // unique occurrence passes
+    try rec.add(&(header ++ [_]u32{ 200, 201, 202 }));
+    const m2 = rec.longest(&header);
+    try std.testing.expect(!rec.shortConsensus(&header, m2)); // 1/2 split header rejected
+    try rec.add(&(header ++ [_]u32{ 200, 201, 209 }));
+    const m3 = rec.longest(&header);
+    try std.testing.expect(rec.shortConsensus(&header, m3)); // 2/3 strict majority on first 2 ids passes
+    // A longer 12-token match does not compete with shorter 9-token header entries.
+    const specific = [_]u32{ 7, 8, 9 } ++ header;
+    try rec.add(&(specific ++ [_]u32{ 300, 301, 302 }));
+    const m4 = rec.longest(&specific);
+    try std.testing.expectEqual(@as(u32, 12), m4.len);
+    try std.testing.expect(rec.shortConsensus(&specific, m4));
+}

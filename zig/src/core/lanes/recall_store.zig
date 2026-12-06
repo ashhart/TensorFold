@@ -16,6 +16,7 @@ const version: u32 = 1;
 const head_bytes = 32;
 /// Match lengths that open each band of landing rates (lanes/recall.zig).
 pub const bands = recall.bands;
+pub const short_bands = recall.short_bands;
 /// A full chunk file's bytes: what the cap counts.
 pub const chunk_bytes: u64 = head_bytes + 4 * @as(u64, rr.chunk_tokens);
 
@@ -53,6 +54,13 @@ pub const Stats = struct {
     proposals: u64,
     proposed: u64,
     accepted: u64,
+    min_match: u32,
+    short_max: u32,
+    short_rates: [recall.short_bands.len]f64,
+    short_probe_every: [recall.short_bands.len]u32,
+    short_proposals: u64,
+    short_proposed: u64,
+    short_accepted: u64,
 };
 
 pub const Store = struct {
@@ -98,9 +106,10 @@ pub const Store = struct {
         const name = try gpa.dupe(u8, identity.name);
         errdefer gpa.free(name);
         const cap_chunks: usize = @max(2, o.cap_bytes / chunk_bytes);
+        const params = try recall.Params.fromEnv();
         s.* = .{
             .gpa = gpa,
-            .shared = .{ .io = io, .record = try recall.Record.init(gpa, bucketBits(cap_chunks)), .vocab = identity.vocab },
+            .shared = .{ .io = io, .record = try recall.Record.init(gpa, bucketBits(cap_chunks)), .vocab = identity.vocab, .params = params },
             .dir = dir,
             .name = name,
             .identity = identity,
@@ -481,8 +490,16 @@ pub const Store = struct {
             .proposals = rates.proposals,
             .proposed = rates.proposed,
             .accepted = rates.accepted,
+            .min_match = s.shared.params.min_match,
+            .short_max = s.shared.params.short_max,
+            .short_rates = undefined,
+            .short_probe_every = rates.short.probe_every,
+            .short_proposals = rates.short.proposals,
+            .short_proposed = rates.short.proposed,
+            .short_accepted = rates.short.accepted,
         };
         for (&out.rates, 0..) |*x, b| x.* = rates.rate(b);
+        for (&out.short_rates, 0..) |*x, t| x.* = rates.short.rate(t);
         return out;
     }
 };
