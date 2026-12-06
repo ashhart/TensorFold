@@ -9,6 +9,7 @@ const tail_mod = @import("prompt_radix_tail.zig");
 const evict_mod = @import("prompt_radix_evict.zig");
 const flush_mod = @import("prompt_radix_flush.zig");
 const sched = @import("prompt_radix_query.zig").Schedule(Query);
+const why = @import("lanes").paged_why;
 const Allocator = std.mem.Allocator;
 
 pub const Saved = tree_mod.Saved;
@@ -62,6 +63,7 @@ pub const Identity = @import("cache_images.zig").Identity;
 /// Where a pass resumes and the marks it keeps at (in the caller's allocator), and its retained parts to map (C3).
 pub const Plan = struct {
     from: u32 = 0,
+    why: why.Why = .{},
     marks: []const u32 = &.{},
     /// Each retained group's whole pages, held once for the stream: it adopts each at `base + i` (or releases it).
     parts: []parts.Retained = &.{},
@@ -115,6 +117,7 @@ pub const Cleared = flush_mod.Cleared;
 pub const Kept = struct { held: bool, shared: usize };
 
 pub const Store = struct {
+    pub const WhySchedule = sched;
     tree: Tree,
     disk: ?*@import("prompt_page_disk.zig").Tier = null,
     rules: Rules,
@@ -262,17 +265,18 @@ pub const Store = struct {
         if (s.disk) |d| if (!d.external_restore) d.restore(q);
         if (s.page_only) return s.beginPages(a, q, history_len, shared, adopt);
         const found = s.find(q);
+        const account = why.diagnose(s, q, if (found) |f| f.at() else 0);
         if (found == null) s.tree.counts.misses += 1;
         const resume_at: u32 = if (found) |f| f.at() else 0;
         const planned = try s.marks(a, q, resume_at, history_len, shared, if (found) |f| f.entry().last else &.{});
-        const marks_ = try s.fitting(a, planned);
+        const marks_ = try s.fitting(a, q, planned);
         errdefer a.free(marks_);
         for (shared) |w| { // the shared cuts this pass keeps: their states serve other conversations too
             const cut = sched.markAt(s.cuts(), q, w) orelse continue;
             if (std.mem.indexOfScalar(u32, marks_, cut) != null) s.noteShared(keyOf(q, cut + s.rules.lookahead));
         }
         s.reserve(q, if (found) |f| f.node else null, marks_);
-        var out: Plan = .{ .marks = marks_ };
+        var out: Plan = .{ .marks = marks_, .why = account };
         if (found) |f| {
             const ok = if (s.restore(owner, f)) |_| true else |err| blk: {
                 note("restoring {d} tokens failed ({s}); prefilling from the start", .{ f.at(), @errorName(err) });
@@ -281,6 +285,7 @@ pub const Store = struct {
             if (ok) try s.hand(a, f, adopt, &out);
             s.resumed(f, prompt, ok);
         }
+        out.why = out.why.ended(out.from);
         return out;
     }
 
@@ -313,14 +318,15 @@ pub const Store = struct {
         const tail: ?Found = if (s.tails) s.find(q) else null; // a page-only store's entries are tails
         const deeper = if (tail) |f| f.at() > from else false;
         if (deeper) from = tail.?.at();
+        const account = why.diagnose(s, q, from);
         const planned = try s.marks(a, q, from, history_len, shared, if (deeper) tail.?.entry().last else &.{});
-        const marks_ = try s.fitting(a, planned);
+        const marks_ = try s.fitting(a, q, planned);
         errdefer a.free(marks_);
         const pin: ?*Node = if (deeper) tail.?.node else if (hit) |h| h.node else null;
         if (pin) |n| n.pins += 1; // the room made for the marks never prunes the path this pass resumes
         s.reserve(q, if (deeper) pin else null, marks_);
         if (pin) |n| n.pins -= 1;
-        var out: Plan = .{ .marks = marks_ };
+        var out: Plan = .{ .marks = marks_, .why = account };
         if (deeper) {
             try s.hand(a, tail.?, adopt, &out);
             s.resumed(tail.?, prompt, true);
@@ -359,7 +365,7 @@ pub const Store = struct {
     pub fn resumed(s: *Store, f: Found, prompt: []const u32, ok: bool) void {
         if (!ok) {
             s.tree.counts.failed += 1;
-            return s.tree.evictAt(f);
+            return s.tree.evictAtReason(f, .expired);
         }
         const e = f.entry();
         s.tree.clock += 1;
@@ -399,21 +405,11 @@ pub const Store = struct {
         const f = s.find(cut) orelse return;
         if (f.at() != at) return;
         s.tree.counts.failed += 1;
-        s.tree.evictAt(f);
+        s.tree.evictAtReason(f, .expired);
     }
 
     /// A cut's identity: its words, and its namespace, frame and images, so one identity never flags another's state.
-    fn sharedKey(k: Key) u64 {
-        var h = std.hash.Wyhash.init(0);
-        h.update(std.mem.sliceAsBytes(k.tokens));
-        if (k.ns.namespace != 0 or k.ns.frame != 0 or k.ns.salt != null or k.images.len > 0) { // text in the default Ns hashes as before
-            h.update(std.mem.asBytes(&k.ns.namespace));
-            h.update(std.mem.asBytes(&k.ns.frame));
-            if (k.ns.salt) |salt| h.update(std.mem.asBytes(&salt));
-            for (k.images) |i| if (i.at < k.tokens.len) h.update(std.mem.asBytes(&[_]u64{ i.at, i.tokens, i.gh, i.gw, i.hash }));
-        }
-        return h.final();
-    }
+    const sharedKey = @import("prompt_radix_bookkeeping.zig").sharedKey;
 
     fn noteShared(s: *Store, key: Key) void {
         const k = sharedKey(key);
@@ -423,7 +419,7 @@ pub const Store = struct {
     }
 
     /// The marks whose state the limits can hold (a new slice in `a`); the rest are refused now.
-    fn fitting(s: *Store, a: Allocator, marks_: []const u32) ![]const u32 {
+    fn fitting(s: *Store, a: Allocator, q: Query, marks_: []const u32) ![]const u32 {
         defer a.free(marks_);
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(a);
@@ -431,6 +427,7 @@ pub const Store = struct {
             const ids = m / s.rules.page * s.per() + s.decl.planIds(&s.tree, m) + s.tailIds(m); // the path, the parts' known pages, the tail
             if (ids <= s.limits.pages and (s.page_only or s.limits.snaps > 0)) try out.append(a, m) else {
                 s.tree.counts.refused += 1;
+                why.refused(s, q, m);
                 note("kept nothing at {d} tokens: {d} pages pass the limit of {d}", .{ m, ids, s.limits.pages });
             }
         }
@@ -475,6 +472,11 @@ pub const Store = struct {
 
     /// `keep` with retained groups' pages through `at` (one entry a part); at a tail `mine` ends with its partial page.
     pub fn keepParts(s: *Store, q: Query, at: u32, owner: ?*anyopaque, mine: []const u32, retained: []const Retained, path: []u32) Kept {
+        const kept = s.keepPartsInner(q, at, owner, mine, retained, path);
+        if (!kept.held) why.refused(s, q, at);
+        return kept;
+    }
+    fn keepPartsInner(s: *Store, q: Query, at: u32, owner: ?*anyopaque, mine: []const u32, retained: []const Retained, path: []u32) Kept {
         const prompt = q.key;
         const t = &s.tree;
         const np = at / s.rules.page; // whole logical pages below `at`
@@ -574,13 +576,7 @@ pub const Store = struct {
         return true;
     }
 
-    /// One log line after a prompt pass: where it resumed, how many states it kept, and what the tree holds.
-    pub fn report(s: *const Store, prompt: usize, from: u32, kept: u64) void {
-        if (@import("builtin").is_test) return;
-        const t = &s.tree;
-        std.log.info("prompt cache: {d} tokens, resumed at {d}, kept {d}; {d} states and {d} pages ({d} MiB) of {d} states and {d} pages (hits {d}, misses {d}, evicted {d}, refused {d}, failed {d})", .{ prompt, from, kept, t.snaps, t.heldPages(), t.held() >> 20, s.limits.snaps, s.limits.pages, t.counts.hits, t.counts.misses, t.counts.evicted, t.counts.refused, t.counts.failed });
-        if (s.disk) |d| std.log.info("prompt cache disk pages: restored {d}, no page {d}, key mismatch {d}, budget {d}, corrupt {d}, I/O {d}", .{ d.counts.restored, d.counts.no_page, d.counts.key_mismatch, d.counts.budget, d.counts.corrupt, d.counts.io });
-    }
+    pub const report = @import("prompt_radix_bookkeeping.zig").report;
 };
 
 /// A line on the engine's log; tests stay quiet.
@@ -590,6 +586,7 @@ fn note(comptime fmt: []const u8, args: anytype) void {
 }
 
 test {
+    _ = @import("kv_prompts_why_test.zig");
     _ = @import("prompt_radix_test.zig");
     _ = @import("prompt_radix_parts.zig");
     _ = @import("prompt_radix_groups_test.zig");

@@ -392,6 +392,7 @@ pub fn opening(b: *Backend, s: *Stream) !*Lane {
                     return e;
                 };
             }
+            if (b.prompts != null) s.cache_why = plan.why;
             leaseSlotAllRanks(b, pg, slot, p.len, s.max_new, adopt.items) catch |e| {
                 if (plan.marks.len > 0) b.gpa.free(plan.marks);
                 b.gpa.free(ll);

@@ -102,7 +102,7 @@ pub fn of(e: *const engine.Engine) ?kp.Prompts {
 pub const Owner = struct { pending: ?*engine.Kept = null };
 
 /// Before a prompt pass: the deepest kept state's pages in `adopt` (held for the stream), the state in `owner`.
-pub fn begin(e: *engine.Engine, s: *const Stream, owner: *Owner, adopt: *std.ArrayList(u32)) !kp.Plan {
+pub fn begin(e: *engine.Engine, s: *Stream, owner: *Owner, adopt: *std.ArrayList(u32)) !kp.Plan {
     const prompts = of(e) orelse return error.NoPromptStore;
     const ims = try images(e.gpa, s.images);
     defer e.gpa.free(ims);
@@ -111,13 +111,14 @@ pub fn begin(e: *engine.Engine, s: *const Stream, owner: *Owner, adopt: *std.Arr
     q.salt = s.cache_salt;
     q.starts = s.chunks;
     const plan = try prompts.begin(q, s.history_len, s.shared_prefixes, owner, adopt);
+    s.cache_why = plan.why;
     defer prompts.free(plan.marks);
     const mine = e.gpa.dupe(u32, plan.marks) catch |err| { // the lane's own marks, freed by its allocator
         e.pages.?.give(adopt.items);
         adopt.clearRetainingCapacity();
         return err;
     };
-    return .{ .from = plan.from, .marks = mine };
+    return .{ .from = plan.from, .marks = mine, .why = plan.why };
 }
 
 /// A pass's marks (the engine's Marks.ctx): the mark it stands at, or the last it completed when cancelled, keeps.

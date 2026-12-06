@@ -21,6 +21,8 @@ pub fn steps(b: *std.Build) void {
     _ = @import("shard_helper.zig").attach(b, prompt_cache, existing, 4);
     const miss_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{"miss reasons:"} });
     b.step("test-prompt-cache-miss-host", "Prompt-cache miss attribution without a device backend").dependOn(&b.addRunArtifact(miss_tests).step);
+    const paged = b.createModule(.{ .root_source_file = b.path("zig/src/core/prompt_radix.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes_debug }} });
+    b.step("test-paged-prompt-cache-host", "Paged prompt lookup, ownership, eviction and miss reasons without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = paged, .filters = &.{"paged miss why:"} })).step);
     const store_tests = b.addTest(.{ .root_module = cache_debug, .filters = &.{ "prompt_cache", "prompt_radix" } });
     b.step("test-cache-store-host", "Snapshot store lookup, lifetime, reservation and eviction tests without devices").dependOn(&b.addRunArtifact(store_tests).step);
     const agent = b.addExecutable(.{ .name = "tf-cache-agent-replay", .root_module = b.createModule(.{ .root_source_file = b.path("zig/cache_agent_replay.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = imports }) });
