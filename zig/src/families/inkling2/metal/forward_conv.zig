@@ -149,10 +149,20 @@ pub fn fusedAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
     const w = &m.weights.layers[v.layer];
     const segs_ref = convSegsRef(s, v.cache_slot, 0);
     const scratch_stage = segments.len == 1 and segments[0].cache.pending == null;
+    if (segments.len == 1 and segments[0].rows > state.window_rows) {
+        stageConvKv(m, e, s, segments[0].cache, v, 0, segments[0].rows, scratch_stage);
+        e.barrier();
+        convInputForAttention(m, e, s, segments[0].cache, v, 0, segments[0].rows, scratch_stage, true);
+        convInputForAttention(m, e, s, segments[0].cache, v, 0, segments[0].rows, scratch_stage, false);
+        e.barrier();
+        return;
+    }
     if (w.attn.k_conv == .static and w.attn.v_conv == .static) {
         stageConvStatic(m, e, segs_ref, r(w.attn.k_conv.static), r(w.attn.v_conv.static), segments.len, state.kv_width, 2);
+        e.barrier();
     } else {
         stageConvSegs(m, e, segs_ref, segments.len, state.kv_width, 2);
+        e.barrier();
         if (w.attn.k_conv == .dynamic and w.attn.v_conv == .dynamic) {
             var total: usize = 0;
             for (segments) |seg| total += seg.rows;
@@ -168,6 +178,7 @@ pub fn fusedAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch,
                 offset += seg.rows;
             }
         }
+        e.barrier();
     }
 }
 
@@ -175,7 +186,7 @@ pub fn commitHistories(m: *const Model, e: mtl.ComputeEncoder, cache: *const sta
     e.setPipeline(m.runtime[@backingInt(model_file.RuntimeOp.commit_histories)]);
     e.setBuffer(cache.taps, 0, 0);
     e.setBuffer(cache.conv, 0, 1);
-    e.setValue(CommitHistoriesArgs{ .offset = @intCast(offset), .slots = state.visit_slots, .tap_rows = 3 + state.max_rows }, 2);
+    e.setValue(CommitHistoriesArgs{ .offset = @intCast(offset), .slots = state.visit_slots, .tap_rows = state.tap_rows }, 2);
     e.dispatchThreads(mtl.Size.of(state.visit_slots * 3 * state.conv_row_values, 1, 1), mtl.Size.of(256, 1, 1));
 }
 

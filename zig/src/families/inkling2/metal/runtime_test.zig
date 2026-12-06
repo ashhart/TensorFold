@@ -82,15 +82,15 @@ test "Every visit and convolution role has disjoint persistent and staged bytes"
         if (slot != 0 or cs != 0) try std.testing.expect(off >= previous_persistent);
         previous_persistent = off + len;
         for (0..4) |accepted| {
-            const source = state.convByteOffset(slot, cs, accepted, 3 + state.max_rows);
+            const source = state.convByteOffset(slot, cs, accepted, state.tap_rows);
             try std.testing.expect(source + len <= state.taps_bytes);
         }
     };
     try std.testing.expectEqual(state.conv_bytes, previous_persistent);
     // Decode acceptance k preserves exactly old[k], old[k+1], old[k+2] through raw[k..k+3].
     for (0..state.window_rows + 1) |accepted| {
-        const old = state.convByteOffset(47, 3, 0, 3 + state.max_rows);
-        const selected = state.convByteOffset(47, 3, accepted, 3 + state.max_rows);
+        const old = state.convByteOffset(47, 3, 0, state.tap_rows);
+        const selected = state.convByteOffset(47, 3, accepted, state.tap_rows);
         try std.testing.expectEqual(old + accepted * state.hidden * 2, selected);
     }
 }
@@ -428,7 +428,7 @@ pub fn rollbackCases() !void {
 
     // Case 3: post-full-CB partial accept selects staged offset; full accept/rollback keep conv exact.
     try blitFill(queue, cache.taps, 0, state.taps_bytes, 0x44);
-    const sel_off = state.convByteOffset(0, 0, 1, 3 + state.max_rows);
+    const sel_off = state.convByteOffset(0, 0, 1, state.tap_rows);
     const sel_len = 3 * state.convWidth(0) * 2;
     try blitFill(queue, cache.taps, sel_off, sel_len, 0x55);
     try cache.beginStage(4);
@@ -471,4 +471,16 @@ test "staged convolution: cancellation before forward leaves the GPU backup unto
     try cache.beginStage(4);
     try std.testing.expect(cache.cancelUnsubmitted());
     try std.testing.expect(cache.pending == null and cache.len == 0);
+}
+
+test "Mini Metal admits 1024-row prompt scratch with bounded cache taps and overflow checks" {
+    try std.testing.expectEqual(@as(usize, 1024), state.max_rows);
+    try std.testing.expectEqual(@as(usize, 1024), state.prompt_rows);
+    try std.testing.expectEqual(@as(usize, 2048), state.sliding_ring);
+    try std.testing.expectEqual(@as(usize, 3 + state.batch_rows), state.tap_rows);
+    try std.testing.expectError(error.Inkling2ScratchRows, state.scratchBytesChecked(0));
+    try std.testing.expectError(error.Inkling2ScratchRows, state.scratchBytesChecked(state.max_rows + 1));
+    const b1024 = try state.scratchBytesChecked(1024);
+    try std.testing.expectEqual(state.scratchBytes(1024), b1024);
+    try std.testing.expect(b1024 < 2 * 1024 * 1024 * 1024);
 }

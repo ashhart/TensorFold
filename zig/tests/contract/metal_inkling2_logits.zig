@@ -19,7 +19,7 @@ fn depth(s: c.Shape) usize {
 }
 
 const hidden = glue.hidden;
-const max_rows = 256;
+const max_rows = 1024;
 const max_vocab = 200058;
 
 const shapes = [_]c.Shape{

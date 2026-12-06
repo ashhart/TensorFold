@@ -25,8 +25,9 @@ pub const StageConvSegsArgs = extern struct { width: u32, n_segs: u32, pairs: u3
 
 pub const window_rows = 16;
 pub const batch_rows = 32;
-pub const prompt_rows = 256;
-pub const max_rows = 256;
+pub const prompt_rows = 1024;
+pub const max_rows = 1024;
+pub const tap_rows = 3 + batch_rows;
 pub const max_segments = batch_rows;
 pub const max_attention_stride = 64;
 pub const hidden = 2304;
@@ -52,7 +53,7 @@ pub const sliding_ring = ap.ringFor(1024, max_rows);
 pub const conv_widths = [conv_states]usize{ 1024, 1024, 2304, 2304 };
 pub const conv_row_values = 1024 + 1024 + 2304 + 2304;
 pub const conv_bytes = visit_slots * 3 * conv_row_values * 2;
-pub const taps_bytes = visit_slots * (3 + max_rows) * conv_row_values * 2;
+pub const taps_bytes = visit_slots * tap_rows * conv_row_values * 2;
 
 pub fn globalSlots(capacity: usize) usize {
     return std.mem.alignForward(usize, capacity, ap.tile_keys);
@@ -77,15 +78,15 @@ pub fn convWidth(state: usize) usize {
 }
 
 /// Values before a convolution state's rows in one slot's tightly sized layout.
-pub fn convBase(state: usize, tap_rows: usize) usize {
+pub fn convBase(state: usize, rows_per_slot: usize) usize {
     var out: usize = 0;
-    for (0..state) |s| out += tap_rows * conv_widths[s];
+    for (0..state) |s| out += rows_per_slot * conv_widths[s];
     return out;
 }
 
-pub fn convByteOffset(slot: usize, state: usize, rows_before: usize, tap_rows: usize) usize {
-    std.debug.assert(slot < visit_slots and rows_before <= tap_rows);
-    return (slot * tap_rows * conv_row_values + convBase(state, tap_rows) + rows_before * convWidth(state)) * 2;
+pub fn convByteOffset(slot: usize, state: usize, rows_before: usize, rows_per_slot: usize) usize {
+    std.debug.assert(slot < visit_slots and rows_before <= rows_per_slot);
+    return (slot * rows_per_slot * conv_row_values + convBase(state, rows_per_slot) + rows_before * convWidth(state)) * 2;
 }
 
 pub const Ref = @import("inkling2_metal_ref").Ref;
@@ -210,7 +211,7 @@ pub const Cache = struct {
     }
 
     pub fn staged(c: *const Cache, slot: usize, state: usize, rows_before: usize) Ref {
-        return .{ .buf = c.taps, .off = convByteOffset(slot, state, rows_before, 3 + max_rows) };
+        return .{ .buf = c.taps, .off = convByteOffset(slot, state, rows_before, tap_rows) };
     }
 
     pub fn attentionLayer(c: *const Cache, schedule: *const plan.Plan, slot: usize, rows: usize) ap.Layer {
@@ -269,7 +270,7 @@ pub const Cache = struct {
             e.copy(c.backup, 0, c.conv, 0, conv_bytes);
             for (0..visit_slots) |slot| for (0..conv_states) |state| {
                 const bytes = 3 * convWidth(state) * 2;
-                e.copy(c.taps, convByteOffset(slot, state, accepted, 3 + max_rows), c.conv, convByteOffset(slot, state, 0, 3), bytes);
+                e.copy(c.taps, convByteOffset(slot, state, accepted, tap_rows), c.conv, convByteOffset(slot, state, 0, 3), bytes);
             };
             e.end();
             cb.commit();
@@ -323,7 +324,7 @@ pub const Cache = struct {
                 @memcpy(kv_args.path[0..path.len], path);
                 tree.keepKv(ops, e, .{ .buf = c.kv }, kv_args);
             }
-            tree.keepConv(ops, e, .{ .buf = c.taps }, .{ .buf = c.conv }, .{ .src = convHistorySrc(path), .tap_rows = 3 + max_rows });
+            tree.keepConv(ops, e, .{ .buf = c.taps }, .{ .buf = c.conv }, .{ .src = convHistorySrc(path), .tap_rows = tap_rows });
             e.end();
             cb.commit();
             cb.wait();
@@ -409,16 +410,23 @@ fn sizes(rows: usize) [fields.len]usize {
     const fp = 4;
     const sc = tr * sample_slices * sample_kmax * fp;
     return .{
-        r * 4,                         r * 4,                                            r * 4,                                                max_segments * @sizeOf(ap.Seg),                               r * h * bf,  r * h * bf,           r * block_slots * h * bf,
-        r * block_slots * fp,          r * h * bf,                                       r * h * bf,                                           r * message_entries * h * fp,                                 r * h * fp,  3 * r * h * fp,       3 * r * h * fp,
-        r * h * fp,                    r * h * fp,                                       r * h * bf,                                           r * h * bf,                                                   r * h * bf,  r * q * bf,           r * kv * bf,
-        r * kv * bf,                   r * rel_width * bf,                               r * 24 * bf,                                          r * q * bf,                                                   r * kv * bf, r * kv * bf,          r * q * bf,
-        r * rel_width * bf,            r * 24 * max_attention_stride * ap.head_dim * fp, r * 24 * max_attention_stride * 2 * fp,               r * q * bf,                                                   r * h * bf,  r * h * bf,           r * h * bf,
-        r * experts_per_token * 4,     r * experts_per_token * fp,                       r * experts_per_token * intermediate * bf,            r * experts_per_token * h * bf,                               r * h * bf,  r * h * bf,           r * vocabulary * fp,
-        r * 128 * fp,                  r * 2 * h * bf,                                   r * 64 * fp,                                          experts_plan.groupBytes(r, experts_per_token),                tr * 4 * 4,  tr * window_rows * 4, tr * 2 * 24 * ap.head_dim * fp,
-        tr * 24 * 16,                  (3 + r) * h * bf,                                 visit_slots * 3 * max_segments * @sizeOf(InkConvSeg), visit_slots * 2 * max_segments * @sizeOf(glue.InkConvDynSeg), tr * 4,      sc,                   sc,
-        r * rb.heads * rb.extent * bf,
+        r * 4,                          r * 4,                                            r * 4,                                                max_segments * @sizeOf(ap.Seg),                               r * h * bf,  r * h * bf,           r * block_slots * h * bf,
+        r * block_slots * fp,           r * h * bf,                                       r * h * bf,                                           r * message_entries * h * fp,                                 r * h * fp,  3 * r * h * fp,       3 * r * h * fp,
+        r * h * fp,                     r * h * fp,                                       r * h * bf,                                           r * h * bf,                                                   r * h * bf,  r * q * bf,           r * kv * bf,
+        r * kv * bf,                    r * rel_width * bf,                               r * 24 * bf,                                          r * q * bf,                                                   r * kv * bf, r * kv * bf,          r * q * bf,
+        r * rel_width * bf,             r * 24 * max_attention_stride * ap.head_dim * fp, r * 24 * max_attention_stride * 2 * fp,               r * q * bf,                                                   r * h * bf,  r * h * bf,           r * h * bf,
+        r * experts_per_token * 4,      r * experts_per_token * fp,                       r * experts_per_token * intermediate * bf,            r * experts_per_token * h * bf,                               r * h * bf,  r * h * bf,           tr * vocabulary * fp,
+        r * 128 * fp,                   r * 2 * h * bf,                                   r * 64 * fp,                                          experts_plan.groupBytes(r, experts_per_token),                tr * 4 * 4,  tr * window_rows * 4, tr * 2 * 24 * ap.head_dim * fp,
+        tr * 24 * 16,                   (3 + r) * h * bf,                                 visit_slots * 3 * max_segments * @sizeOf(InkConvSeg), visit_slots * 2 * max_segments * @sizeOf(glue.InkConvDynSeg), tr * 4,      sc,                   sc,
+        tr * rb.heads * rb.extent * bf,
     };
+}
+
+pub fn scratchBytesChecked(rows: usize) !usize {
+    if (rows == 0 or rows > max_rows) return error.Inkling2ScratchRows;
+    var out: usize = 0;
+    for (sizes(rows)) |n| out = try std.math.add(usize, out, n);
+    return out;
 }
 
 pub fn scratchBytes(rows: usize) usize {
@@ -497,7 +505,7 @@ pub const Scratch = struct {
 
     pub fn init(device: mtl.Device, rows: usize) !Scratch {
         @setEvalBranchQuota(10_000);
-        if (rows == 0 or rows > max_rows) return error.Inkling2ScratchRows;
+        _ = try scratchBytesChecked(rows);
         const ns = sizes(rows);
         var s: Scratch = undefined;
         var made: usize = 0;
@@ -526,5 +534,5 @@ pub const buildTreePaths = tree.plan.buildTreePaths;
 pub const convHistorySrc = tree.plan.convHistorySrc;
 
 comptime {
-    if (sliding_ring != 1280 or conv_bytes != 1916928) @compileError("Inkling cache geometry drift");
+    if (sliding_ring != 2048 or conv_bytes != 1916928) @compileError("Inkling cache geometry drift");
 }
