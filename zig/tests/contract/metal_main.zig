@@ -53,7 +53,6 @@ const common = [_]Reg{
 } ++ affine_k.half ++ affine_k.glm_m3 ++ affine_k.draft_twins;
 /// The lane kernel takes every format on the M5's tensor units, and 6-bit groups of 32 alone before them.
 const m5_only = @import("metal_lane_variants.zig").m5;
-
 const Moe = @import("metal_moe.zig").Moe;
 fn wanted(o: Opts, name: []const u8) bool {
     const only = o.only orelse return true;
@@ -390,7 +389,6 @@ pub fn main(init: std.process.Init) !u8 {
     var glm_ep: @import("metal_glm_ep.zig").Suite = .{ .a = a, .device = device, .queue = queue };
     defer glm_ep.deinit();
     try glm_ep.collect(&kernels, o.only);
-
     var flint: @import("metal_flint.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer flint.deinit();
     try flint.collect(o.only);

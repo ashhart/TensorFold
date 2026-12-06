@@ -3,8 +3,9 @@
 #define TF_WEIGHT_ONLY_WIDE_BODY
 TF_INLINE float tf_wo_wide_round(float x, int control) { return control == 4 ? tf_wo_bf(tf_wo_round(x)) : x; }
 // One 8-element chunk's weight, decoded as tf_wo_weight decodes element kk + j of the column.
-TF_INLINE float tf_wo_wide_weight(TfWeightOnly p, const unsigned words[4], int j, float scale, float bias) {
+TF_INLINE float tf_wo_wide_weight(TfWeightOnly p, const unsigned int words[4], int j, float scale, float bias) {
     if (p.format == 0) return tf_wo_bf((unsigned short)(words[j >> 1] >> (16 * (j & 1))));
+    if (p.format == 5) return TF_HALF((unsigned short)(words[j >> 1] >> (16 * (j & 1))));
     if (p.format == 3) return tf_wo_fp8((unsigned char)(words[j >> 2] >> (8 * (j & 3)))) * p.global_scale;
     if (p.format == 2) return TF_FMA(float((words[j >> 2] >> (8 * (j & 3))) & 255u), scale, bias);
     const unsigned code = (words[0] >> (4 * j)) & 15u;
@@ -19,10 +20,10 @@ TF_INLINE void tf_wo_wide_sums(TF_DATA const unsigned short* x, TF_DATA const un
     const int end = first + p.group < p.k ? first + p.group : p.k;
     for (int kk = first + 8 * t; kk < end; kk += 32) {
         const TF_INDEX at = (TF_INDEX)col * p.k + kk;
-        unsigned xs[4], ws[4];
+        unsigned int xs[4], ws[4];
         TF_WIDE_WORDS(x + (TF_INDEX)row * p.k + kk, xs, 4);
         float scale = 0.0f, bias = 0.0f;
-        if (p.format == 0) TF_WIDE_WORDS(w + 2 * at, ws, 4);
+        if (p.format == 0 || p.format == 5) TF_WIDE_WORDS(w + 2 * at, ws, 4);
         else if (p.format == 2 || p.format == 3) TF_WIDE_WORDS(w + at, ws, 2);
         else TF_WIDE_WORDS(w + at / 2, ws, 1);
         if (p.format == 4) scale = tf_wo_fp8(s[(TF_INDEX)col * (p.k / 16) + kk / 16]);

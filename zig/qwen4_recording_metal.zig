@@ -121,8 +121,8 @@ pub const ComputeEncoder = struct {
         if (selected_op == .hc and i == 2) hc_params = std.mem.bytesToValue(HcParams, bytes[0..@sizeOf(HcParams)]);
         if (selected_op == .argmax_part and i == 3) argmax_params = std.mem.bytesToValue(Params, bytes[0..@sizeOf(Params)]);
         if (selected_op == .argmax_part and i == 4) argmax_meta = std.mem.bytesToValue(ArgmaxMeta, bytes[0..@sizeOf(ArgmaxMeta)]);
-        if ((selected_op == .projection or selected_op == .fast_projection) and i == 5) params = std.mem.bytesToValue(Params, bytes[0..@sizeOf(Params)]);
-        if ((selected_op == .projection or selected_op == .fast_projection) and i == 6) repetition = std.mem.bytesToValue(c_int, bytes[0..@sizeOf(c_int)]);
+        if ((selected_op == .projection or selected_op == .fast_projection or selected_op == .wide) and i == 5) params = std.mem.bytesToValue(Params, bytes[0..@sizeOf(Params)]);
+        if ((selected_op == .projection or selected_op == .fast_projection or selected_op == .wide) and i == 6) repetition = std.mem.bytesToValue(c_int, bytes[0..@sizeOf(c_int)]);
         calls += 1;
     }
     pub fn dispatchGroups(_: ComputeEncoder, g: Size, t: Size) void {
