@@ -483,6 +483,7 @@ test {
     _ = @import("ocr/paddlex_test.zig");
     _ = @import("ocr/prompt_ids_test.zig");
     _ = @import("ollama_e2e_test.zig");
+    _ = @import("ollama_tool_calls_property_test.zig");
     _ = @import("ollama_log_test.zig");
     _ = @import("open_connections_route_test.zig");
 }
