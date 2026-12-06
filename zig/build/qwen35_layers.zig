@@ -41,6 +41,7 @@ const shared = [_]Shared{
 /// Each module's test step under `parent`, then the modules for every module the declared steps compile.
 pub fn wire(b: *std.Build, parent: ?*std.Build.Step) void {
     for (shared) |m| wireOne(b, parent, m);
+    wireOne(b, null, .{ .name = "qwen_exlr8", .path = "families/qwen_shared/qwen_exlr8.zig", .step = "", .about = "" });
 }
 
 fn wireOne(b: *std.Build, parent: ?*std.Build.Step, m: Shared) void {
