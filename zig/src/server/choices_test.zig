@@ -529,3 +529,32 @@ test "request seed: n choices draw entropy once for sampled requests and never f
     try t.expectEqual(@as(usize, 1), Entropy.draws.load(.seq_cst));
     try t.expectEqual(@as(usize, 0), script.count.load(.monotonic));
 }
+
+test "request seed: generated choice counts preserve each model seed at every reported index" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    Entropy.reset(397, false);
+    var script: Script = .{};
+    var ss = try SeedServer.init(a, &script);
+    defer ss.deinit();
+    for ([_]u64{ 0, 13, 0x11223344556677, 0x7fffffffffffffff }) |base| {
+        const instruct = base ^ 0x5ad;
+        ss.srv.config.default_sampling = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"temperature\":0.7,\"seed\":{d}}}", .{base}))).ok;
+        ss.srv.config.instruct_sampling = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"temperature\":0.5,\"seed\":{d}}}", .{instruct}))).ok;
+        for ([_]u32{ 2, 3, 5 }) |n| for ([_]SeedRoute{ .completion, .instruct }) |route| {
+            const seed = if (route == .completion) base else instruct;
+            const reply = try ss.post(route, n, "");
+            try t.expectEqual(200, reply.status);
+            const choices_on_wire = reply.body.get("choices").?.array;
+            try t.expectEqual(n, choices_on_wire.len);
+            for (choices_on_wire, 0..) |choice, i| {
+                const wanted = choices.seedOf(seed, @intCast(i));
+                const reported = try std.fmt.parseInt(u64, choice.get("tensorfold").?.get("seed").?.int, 10);
+                if (reported != wanted) return error.GeneratedChoiceSeedLost;
+                try t.expect(std.mem.indexOfScalar(u64, script.seeds[0..n], wanted) != null);
+            }
+        };
+    }
+    try t.expectEqual(0, Entropy.draws.load(.seq_cst));
+}
