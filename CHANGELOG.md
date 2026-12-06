@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5 on Metal: the tied 4B checkpoint is served with `TF_QWEN27_TIED_HEAD=1`, as on CUDA; the tied 0.8B keeps its refusal (#4634).
+
 - fix(mlx_tf): refuse malformed config.json instead of panicking (#6508). Thanks to @joshuaswarren.
 
 - Add opt-in SenseNova-Loop-9B CUDA MTP drafting from its BF16 side file, with shared verification and rollback. Thanks @Maxrio9 for #3867. (#6594)
