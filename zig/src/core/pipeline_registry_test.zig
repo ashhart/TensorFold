@@ -299,4 +299,208 @@ test "pipeline registry: a video pipeline's shared flag refusal names the class 
     try std.testing.expect(std.mem.indexOf(u8, why, "WanPipeline") != null);
     try std.testing.expect(std.mem.indexOf(u8, why, "video") != null);
     try std.testing.expect(std.mem.indexOf(u8, why, "--drafter") != null);
+    try std.testing.expectEqualStrings("--prompt-precision", registry.firstTextFlag(Flags{ .prompt_int8 = true }).?);
+}
+
+test "pipeline registry: real Wan2.2 optional kwargs and [null, null] entries admit, required ones still refuse" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const required = "\"scheduler\":[\"diffusers\",\"FlowMatchEulerDiscreteScheduler\"],\"text_encoder\":[\"transformers\",\"UMT5EncoderModel\"],\"tokenizer\":[\"transformers\",\"T5TokenizerFast\"],\"transformer\":[\"diffusers\",\"WanTransformer3DModel\"],\"vae\":[\"diffusers\",\"AutoencoderKLWan\"]";
+    const no_transformer = "\"scheduler\":[\"diffusers\",\"FlowMatchEulerDiscreteScheduler\"],\"text_encoder\":[\"transformers\",\"UMT5EncoderModel\"],\"tokenizer\":[\"transformers\",\"T5TokenizerFast\"],\"vae\":[\"diffusers\",\"AutoencoderKLWan\"]";
+    const wan22 = "{\"_class_name\":\"WanPipeline\"," ++ required ++ ",\"boundary_ratio\":0.875,\"expand_timesteps\":false,\"transformer_2\":[null,null],\"safety_checker\":[null,null],\"feature_extractor\":[null,null],\"guidance_scale\":5}";
+    var problem: []const u8 = "";
+    const admitted = try registry.admitText(a, wan22, &problem);
+    try std.testing.expectEqualStrings("WanPipeline", admitted.class_name);
+    for ([_][]const u8{
+        "{\"_class_name\":\"WanPipeline\"," ++ no_transformer ++ ",\"transformer\":[null,null]}",
+        "{\"_class_name\":\"WanPipeline\"," ++ required ++ ",\"extra\":[1,2]}",
+        "{\"_class_name\":\"WanPipeline\"," ++ required ++ ",\"extra\":{\"x\":1}}",
+    }) |text| {
+        problem = "";
+        try std.testing.expectError(error.ComponentNotPair, registry.admitText(a, text, &problem));
+    }
+}
+
+test "pipeline registry: unsafe hub paths are refused before admission" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const moss = registry.find("MOSSImagePipeline").?;
+    const text = try indexFor(a, moss);
+    for ([_][]const u8{
+        "../escape/x",
+        "foo/../transformer/config.json",
+        "transformer/../../etc/passwd",
+        "/etc/passwd",
+        "a\\\\b",
+        "a:b",
+        "a//b",
+        "a/./b",
+        "a/b.",
+        "a/b ",
+        "a/\x01",
+        "a/\xc3\xa9",
+    }) |path| {
+        var problem: []const u8 = "";
+        try std.testing.expect(!registry.remotePathOk(path));
+        try std.testing.expectError(error.RemotePathUnsafe, registry.admitRemote(a, text, &.{path}, &problem));
+        try std.testing.expect(std.mem.indexOf(u8, problem, "unsafe path") != null);
+    }
+    try std.testing.expect(registry.remotePathOk("transformer/config copy.json"));
+}
+
+test "pipeline registry: canonical containment allows the checkpoint and, only for a snapshot, its blobs" {
+    try std.testing.expect(registry.pathWithin("/repo/snapshots/rev", "/repo/snapshots/rev/transformer"));
+    try std.testing.expect(registry.pathWithin("/repo/snapshots/rev", "/repo/snapshots/rev"));
+    try std.testing.expect(!registry.pathWithin("/repo/snapshots/rev", "/repo/snapshots/revision/x"));
+    try std.testing.expect(registry.targetAllowed("/repo/snapshots/rev", "/repo/blobs", "/repo/blobs/model_index"));
+    try std.testing.expect(registry.targetAllowed("/repo/snapshots/rev", null, "/repo/snapshots/rev/config.json"));
+    try std.testing.expect(!registry.targetAllowed("/repo/snapshots/rev", "/repo/blobs", "/etc/passwd"));
+    try std.testing.expect(!registry.targetAllowed("/repo/snapshots/rev", null, "/repo/blobs/model_index"));
+}
+
+/// A real HF cache directory under `tmp`: `<repo>/snapshots/<sha>/...` symlinked into `<repo>/blobs/`.
+fn hfCache(tmp: *std.testing.TmpDir, io: std.Io, a: Allocator, sha: []const u8) ![]const u8 {
+    const repo = try std.fmt.allocPrint(a, "models--Org--Repo", .{});
+    const snap = try std.fmt.allocPrint(a, "{s}/snapshots/{s}", .{ repo, sha });
+    const blobs = try std.fmt.allocPrint(a, "{s}/blobs", .{repo});
+    try tmp.dir.createDirPath(io, blobs);
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/h1", .{blobs}), .data = try indexFor(a, registry.find("MOSSImagePipeline").?) });
+    try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/h2", .{blobs}), .data = "{}" });
+    const model_index = try std.fmt.allocPrint(a, "{s}/h1", .{blobs});
+    const marker = try std.fmt.allocPrint(a, "{s}/h2", .{blobs});
+    const snap_real = try std.fmt.allocPrint(a, "{s}/{s}", .{ try tmp.dir.realPathFileAlloc(io, ".", a), snap });
+    const model_real = try std.fmt.allocPrint(a, "{s}/{s}", .{ try tmp.dir.realPathFileAlloc(io, ".", a), model_index });
+    const marker_real = try std.fmt.allocPrint(a, "{s}/{s}", .{ try tmp.dir.realPathFileAlloc(io, ".", a), marker });
+    try tmp.dir.createDirPath(io, snap);
+    for (registry.find("MOSSImagePipeline").?.components) |c| {
+        try tmp.dir.createDirPath(io, try std.fmt.allocPrint(a, "{s}/{s}", .{ snap, c.name }));
+        try tmp.dir.symLink(io, marker_real, try std.fmt.allocPrint(a, "{s}/{s}/{s}", .{ snap, c.name, c.markers[0] }), .{});
+    }
+    try tmp.dir.symLink(io, model_real, try std.fmt.allocPrint(a, "{s}/model_index.json", .{snap}), .{});
+    return snap_real;
+}
+
+test "pipeline registry: a genuine HF snapshot whose files link into sibling blobs is admitted" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const snap = hfCache(&tmp, io, a, sha) catch |e| switch (e) {
+        error.PermissionDenied, error.AccessDenied => return error.SkipZigTest, // Windows without the symlink privilege
+        else => return e,
+    };
+    var problem: []const u8 = "";
+    const admitted = (try registry.admitDir(a, io, snap, &problem)) orelse return error.NotAdmitted;
+    try std.testing.expectEqualStrings("MOSSImagePipeline", admitted.class_name);
+}
+
+test "pipeline registry: a model_index or component marker or folder escaping the snapshot and its blobs is refused" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+
+    var outside = std.testing.tmpDir(.{});
+    defer outside.cleanup();
+    try outside.dir.writeFile(io, .{ .sub_path = "secret.json", .data = "{}" });
+    try outside.dir.createDirPath(io, "tree");
+    try outside.dir.writeFile(io, .{ .sub_path = "tree/config.json", .data = "{}" });
+    const secret = try outside.dir.realPathFileAlloc(io, "secret.json", a);
+    const tree = try outside.dir.realPathFileAlloc(io, "tree", a);
+
+    var index_case = std.testing.tmpDir(.{});
+    defer index_case.cleanup();
+    const snap1 = hfCache(&index_case, io, a, sha) catch |e| switch (e) {
+        error.PermissionDenied, error.AccessDenied => return error.SkipZigTest,
+        else => return e,
+    };
+    try index_case.dir.deleteFile(io, try std.fmt.allocPrint(a, "models--Org--Repo/snapshots/{s}/model_index.json", .{sha}));
+    try index_case.dir.symLink(io, secret, try std.fmt.allocPrint(a, "models--Org--Repo/snapshots/{s}/model_index.json", .{sha}), .{});
+    var problem: []const u8 = "";
+    try std.testing.expectError(error.IndexOutsideRoot, registry.admitDir(a, io, snap1, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "outside the checkpoint and its blobs") != null);
+
+    var folder_case = std.testing.tmpDir(.{});
+    defer folder_case.cleanup();
+    const snap2 = hfCache(&folder_case, io, a, sha) catch |e| switch (e) {
+        error.PermissionDenied, error.AccessDenied => return error.SkipZigTest,
+        else => return e,
+    };
+    try folder_case.dir.deleteTree(io, "models--Org--Repo/snapshots/" ++ sha ++ "/transformer");
+    try folder_case.dir.symLink(io, tree, "models--Org--Repo/snapshots/" ++ sha ++ "/transformer", .{ .is_directory = true });
+    problem = "";
+    try std.testing.expectError(error.ComponentOutsideRoot, registry.admitDir(a, io, snap2, &problem));
+
+    var file_folder = std.testing.tmpDir(.{});
+    defer file_folder.cleanup();
+    const snap3 = hfCache(&file_folder, io, a, sha) catch |e| switch (e) {
+        error.PermissionDenied, error.AccessDenied => return error.SkipZigTest,
+        else => return e,
+    };
+    try file_folder.dir.deleteTree(io, "models--Org--Repo/snapshots/" ++ sha ++ "/vae");
+    try file_folder.dir.writeFile(io, .{ .sub_path = "models--Org--Repo/snapshots/" ++ sha ++ "/plain.txt", .data = "x" });
+    try file_folder.dir.symLink(io, try file_folder.dir.realPathFileAlloc(io, "models--Org--Repo/snapshots/" ++ sha ++ "/plain.txt", a), "models--Org--Repo/snapshots/" ++ sha ++ "/vae", .{});
+    problem = "";
+    try std.testing.expectError(error.ComponentNotDirectory, registry.admitDir(a, io, snap3, &problem));
+
+    var marker_case = std.testing.tmpDir(.{});
+    defer marker_case.cleanup();
+    const snap4 = hfCache(&marker_case, io, a, sha) catch |e| switch (e) {
+        error.PermissionDenied, error.AccessDenied => return error.SkipZigTest,
+        else => return e,
+    };
+    try marker_case.dir.deleteFile(io, "models--Org--Repo/snapshots/" ++ sha ++ "/transformer/config.json");
+    try marker_case.dir.symLink(io, secret, "models--Org--Repo/snapshots/" ++ sha ++ "/transformer/config.json", .{});
+    problem = "";
+    try std.testing.expectError(error.ComponentFileOutsideRoot, registry.admitDir(a, io, snap4, &problem));
+}
+
+test "pipeline registry: non-arena callers release every allocation" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const setup = arena_state.allocator();
+    const io = std.testing.io;
+    const moss = registry.find("MOSSImagePipeline").?;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try fixture(&tmp, io, setup, moss);
+    const text = try indexFor(setup, moss);
+    const paths = try componentPaths(setup, moss);
+    const a = std.testing.allocator;
+    var problem: []const u8 = "";
+
+    const from_text = try registry.admitText(a, text, &problem);
+    a.free(from_text.class_name);
+    try std.testing.expectEqual(@as(usize, 0), problem.len);
+    const from_remote = try registry.admitRemote(a, text, paths, &problem);
+    a.free(from_remote.class_name);
+    const from_dir = (try registry.admitDir(a, io, dir, &problem)).?;
+    a.free(from_dir.class_name);
+
+    try std.testing.expectError(error.ComponentMissing, registry.admitText(a, "{\"_class_name\":\"WanPipeline\"}", &problem));
+    if (problem.len > 0) a.free(problem);
+    problem = "";
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "model_index.json", .data = "{\"_class_name\":\"MadeUpPipeline\"}" });
+    switch (registry.detect(a, io, dir)) {
+        .unknown => |name| a.free(name),
+        else => return error.WrongDetection,
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "model_index.json", .data = "{" });
+    switch (registry.detect(a, io, dir)) {
+        .broken => |why| a.free(why),
+        else => return error.WrongDetection,
+    }
+    const unknown = try registry.unknownClass(a, "MadeUpPipeline");
+    a.free(unknown);
+    const not_served = try registry.notServed(a, registry.find("WanPipeline").?);
+    a.free(not_served);
+    const flag = (try registry.pipelineFlagRefusal(a, moss, Flags{ .recall = true })).?;
+    a.free(flag);
 }

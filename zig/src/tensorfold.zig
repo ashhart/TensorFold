@@ -37,6 +37,7 @@ pub const audio = @import("core/audio.zig");
 pub const ids_json = @import("core/ids_json.zig");
 pub const lanes = @import("lanes");
 pub const explain = @import("core/explain.zig");
+pub const pipeline_registry = @import("core/pipeline_registry.zig");
 pub const inkling2_native = @import("inkling2_native.zig");
 pub const inkling2_small_native = @import("inkling2_small_native.zig");
 pub const inkling2_metal_host = @import("families/inkling2/metal/metal.zig");
