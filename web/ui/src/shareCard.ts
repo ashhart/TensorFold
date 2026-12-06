@@ -1,5 +1,5 @@
 // The result card to share as an image: drawn from the run alone, 1200 × 675 at twice the pixels, on a canvas.
-import { saveBlob, type BenchRun } from './api'
+import { saveBlob, type BenchBlock, type BenchRun } from './api'
 import { secs } from './units'
 
 const W = 1200, H = 675, SCALE = 2
@@ -14,6 +14,14 @@ const joules = (x: number | null | undefined) => (x == null ? '—' : x < 1 ? `$
 type Fig = { label: string; value: string; color?: string }
 
 
+export function pairedRates(b: Pick<BenchBlock, 'tps' | 'tps_paired' | 'tps_no_drafts' | 'gain' | 'gain_pairs' | 'prompts' | 'checked' | 'errors'>): [number | null, number | null] {
+  if (b.gain_pairs == null && (!b.prompts || b.checked !== b.prompts || b.errors)) return [null, null]
+  if (b.gain == null || !Number.isFinite(b.gain) || (b.gain_pairs != null && b.gain_pairs <= 0)) return [null, null]
+  const on = 'tps_paired' in b && b.tps_paired !== undefined ? b.tps_paired : b.tps
+  const off = b.tps_no_drafts
+  return on != null && off != null && Number.isFinite(on) && Number.isFinite(off) && on > 0 && off > 0 ? [on, off] : [null, null]
+}
+
 export function cardFigures(run: BenchRun): Fig[] {
   const o = run.summary?.overall
   const hw = run.hardware
@@ -25,8 +33,10 @@ export function cardFigures(run: BenchRun): Fig[] {
       { label: `First token at ${k(b.size)}`, value: secs(b.ttft) }]
   }
   if (!o) return []
-  const figs: Fig[] = [{ label: 'Writing', value: `${n(o.tps)} tok/s`, color: C.accent }]
-  if (o.tps_no_drafts != null) figs.push({ label: 'Without drafts', value: `${n(o.tps_no_drafts)} tok/s` })
+  const [pairedOn, pairedOff] = pairedRates(o)
+  const partial = pairedOn != null && pairedOff != null && pairedOn !== o.tps
+  const figs: Fig[] = [{ label: partial ? 'Writing (paired)' : 'Writing', value: `${n(partial ? pairedOn : o.tps)} tok/s`, color: C.accent }]
+  if (pairedOn != null && pairedOff != null) figs.push({ label: 'Without drafts', value: `${n(pairedOff)} tok/s` })
   if (o.checked > 0) figs.push({ label: 'Identical answers', value: `${o.exact} of ${o.checked}`, color: o.exact === o.checked ? C.good : C.bad })
   if (hw?.j_per_token != null) figs.push({ label: hw.whole_machine ? 'Energy per token' : 'Energy per token (est.)', value: joules(hw.j_per_token) })
   else figs.push({ label: 'First token', value: secs(o.ttft) })
