@@ -13,7 +13,6 @@ const experts: u32 = 512;
 const top_k: u32 = 10;
 const slots: u32 = 11;
 const skip_id: i32 = 512;
-const unique_experts: usize = 6;
 
 pub fn run(gpu: check.Gpu, kernels: *tf.Kernels, stream: cuda.Stream, tables: u64) !void {
     const a = gpu.gpa;
@@ -23,39 +22,11 @@ pub fn run(gpu: check.Gpu, kernels: *tf.Kernels, stream: cuda.Stream, tables: u6
     const router = try cuda.grouped.Router.resolve(exp_mod);
     const mma = try mma_mod.Kernels.resolve(kernels.mod_moe);
 
-    var unique_w_off: [unique_experts][3]u64 = undefined;
-    var unique_s_off: [unique_experts][3]u32 = undefined;
-    var wc: u64 = 0;
-    var sc: u32 = 0;
-    for (0..unique_experts) |u| {
-        const bits: u32 = @intCast((u % 3) + 3);
-        const gu_w = fmt.tensorWords(inter, dims, bits);
-        const dn_w = fmt.tensorWords(dims, inter, bits);
-        const gu_s: u32 = @intCast(fmt.tensorScales(inter, dims));
-        const dn_s: u32 = @intCast(fmt.tensorScales(dims, inter));
-        unique_w_off[u] = .{ wc, wc + gu_w, wc + 2 * gu_w };
-        unique_s_off[u] = .{ sc, sc + gu_s, sc + 2 * gu_s };
-        wc += 2 * gu_w + dn_w;
-        sc += 2 * gu_s + dn_s;
-    }
-
-    var metas: [experts]fmt.TfpwExpertMeta = undefined;
-    for (&metas, 0..) |*m, eid| {
-        const u = eid % unique_experts;
-        m.* = std.mem.zeroes(fmt.TfpwExpertMeta);
-        m.b_bits = @intCast((u % 3) + 3);
-        m.gate_word_off = unique_w_off[u][0];
-        m.up_word_off = unique_w_off[u][1];
-        m.down_word_off = unique_w_off[u][2];
-        m.gate_sc_off = unique_s_off[u][0];
-        m.up_sc_off = unique_s_off[u][1];
-        m.down_sc_off = unique_s_off[u][2];
-    }
-
-    const words = try data.words(a, @intCast(wc));
-    defer a.free(words);
-    const scales = try data.scales(a, sc);
-    defer a.free(scales);
+    const mixed = try data.Mixed.init(a, dims, inter);
+    defer mixed.deinit(a);
+    const metas = mixed.metas;
+    const words = mixed.words;
+    const scales = mixed.scales;
 
     const max_m: usize = 1024;
     const x_host = try a.alloc(u16, max_m * dims);
