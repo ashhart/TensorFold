@@ -2,7 +2,7 @@
 #define INK2_EXLR8_FN static inline
 #define INK2_EXLR8_CONST const
 #define INK2_EXLR8_WRITE
-#include "../../src/families/inkling2/exlr8_jobs.h"
+#include "../../kernels/metal/inkling2/exlr8_jobs.h"
 static_assert(sizeof(Ink2Exlr8Job) == 48, "the core's Job is twelve u32");
 static_assert(sizeof(Ink2Exlr8Descriptor) == 36 * 48 + 8, "exlr8_jobs.zig Descriptor");
 extern "C" void ink2_exlr8_jobs_host(const Ink2Exlr8Descriptor* d, const int* picks, unsigned experts, Ink2Exlr8Job* gu,
