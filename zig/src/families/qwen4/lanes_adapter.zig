@@ -106,7 +106,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 break;
             };
             var problem: cfg.Problem = .{};
-            try l.e.forward(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, E.NoDraw{}, &problem);
+            const head_rows: @import("arena.zig").HeadRows = if (E.Gpu.kind == .cuda and l.e.trace == null) .last else .all;
+            try l.e.forwardRows(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, E.NoDraw{}, &problem);
             try l.e.keep(lane.slot.?, end - lane.filled);
             l.e.backend.drain() catch |err| {
                 l.e.fail();

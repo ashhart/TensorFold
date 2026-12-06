@@ -153,10 +153,16 @@ pub fn Engine(comptime G: type) type {
         }
         /// The callback queues draws of all verification rows before scratch can serve another shared round.
         pub fn forward(e: *Self, items: []const Segment, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRows(items, .all, after, p);
+        }
+        /// A selected head window changes no layer rows; callbacks receive only the explicitly requested logits.
+        pub fn forwardRows(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             var batch: Batch = .{ .items = items };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
+            const head_rows = try selection.range(count);
+            if (e.trace != null and (head_rows.start != 0 or head_rows.count != count)) return error.Qwen4HeadTraceRequiresAll;
             for (items) |item| {
                 _ = try e.own(item.state);
                 try item.state.canBegin(item.tokens.len);
@@ -185,20 +191,26 @@ pub fn Engine(comptime G: type) type {
             }
             try e.scratch.rewind(0);
             try batch.begin();
-            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .profile = profile };
+            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .profile = profile, .head_rows = selection };
             const logits = try graph.forward(&ops, geometry, &batch, tokens);
             try ops.at(.draw);
             off = 0;
             for (items) |item| {
                 const slot = try e.own(item.state);
                 const row = off + item.tokens.len - 1;
-                try e.backend.copy(slot.last, 0, logits.buffer, logits.offset + row * e.c.vocab * 2, e.plan.last_logits);
+                if (row >= head_rows.start and row - head_rows.start < head_rows.count)
+                    try e.backend.copy(slot.last, 0, logits.buffer, logits.offset + (row - head_rows.start) * e.c.vocab * 2, e.plan.last_logits);
                 off += item.tokens.len;
             }
             try after.encode(&e.gpu, logits, items);
             if (comptime @hasDecl(G, "profileCut")) if (profile) |q| try q.token(&e.gpu);
             try e.gpu.submit();
-            for (items) |item| (try e.own(item.state)).has_logits = true;
+            off = 0;
+            for (items) |item| {
+                const row = off + item.tokens.len - 1;
+                (try e.own(item.state)).has_logits = row >= head_rows.start and row - head_rows.start < head_rows.count;
+                off += item.tokens.len;
+            }
         }
         /// TF_QWEN4_PROFILE times decode tokens only: one-row forwards on a backend that can split its command buffer.
         fn profiled(e: *Self, rows: usize) ?*@import("profile.zig").Profile {

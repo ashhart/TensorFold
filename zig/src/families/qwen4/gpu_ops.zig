@@ -19,6 +19,7 @@ pub fn Ops(comptime G: type) type {
         problem: *cfg.Problem,
         hidden: ?Tensor = null,
         layer_mark: usize = 0,
+        head_rows: arena_.HeadRows = .all,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         trace_layer: ?usize = null,
         trace_scope: []const u8 = "",
@@ -265,7 +266,8 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
-            const y = try o.project(o.model.head, x);
+            const rows = try o.head_rows.range(x.rows);
+            const y = try o.project(o.model.head, try x.subRows(rows.start, rows.count));
             try o.note(null, "", "head", y);
             return y;
         }
