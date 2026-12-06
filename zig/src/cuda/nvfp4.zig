@@ -7,7 +7,7 @@ const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 const abi = @import("abi.zig");
 const qmmf = @import("qmmf.zig");
-const platform = @import("sys");
+const sys = @import("sys");
 
 const Driver = driver.Driver;
 const Module = module.Module;
@@ -167,7 +167,7 @@ pub const Prompt = struct {
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
         const capability = try d.currentCapability();
         const physical_sms: usize = @intCast(@max(sms, 1));
-        const requested = try platform.environment.read(bool, "TF_QMMF_PROMPT16_SMALLM", true);
+        const requested = try sys.environment.read(bool, "TF_QMMF_PROMPT16_SMALLM", true);
         var fp8_smallm: ?Function = null;
         if (requested and capability == 120 and physical_sms == 82) {
             const function = try mod.function(fp8_smallm_symbol);
