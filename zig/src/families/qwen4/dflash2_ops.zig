@@ -1,9 +1,9 @@
 //! DFlash2's draft ops on Qwen4's backend: the target's projection, SwiGLU, embedding and head; K's kernels.
 const std = @import("std");
-const op = @import("../qwen27/dflash/operators.zig");
-const dw = @import("../qwen27/dflash/weights.zig");
-const dcfg = @import("../qwen27/dflash/config.zig");
-const ck = @import("../qwen27/checkpoint.zig");
+const op = @import("qwen27_dflash").operators;
+const dw = @import("qwen27_dflash").weights;
+const dcfg = @import("qwen27_dflash").config;
+const ck = @import("qwen27_dflash").checkpoint;
 const cfg = @import("config.zig");
 
 /// Rows one absorb pass takes; the drafter appends longer spans in pieces of this size.

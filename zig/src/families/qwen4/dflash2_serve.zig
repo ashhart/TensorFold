@@ -1,6 +1,6 @@
 //! `--drafter` serving: the platform's draft kernels, the draft ops on the engine, the drafter on the lanes.
 const std = @import("std");
-const dw = @import("../qwen27/dflash/weights.zig");
+const dw = @import("qwen27_dflash").weights;
 const ops_ = @import("dflash2_ops.zig");
 
 /// Platform `P` declares `DraftKernels` and `draftKernels`; without them the startup refusal stays.
