@@ -94,7 +94,10 @@ pub fn extraBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, loops: ?u
     if (n < 2) return 0;
     const a = try readAdapter(gpa, io, p);
     const d = try readDims(gpa, io, dir);
-    return try weightBytes(a, d, try looped.passes(a, n)) + try workspaceBytes(a, d, rows);
+    var t: Total = .{};
+    try t.add(try weightBytes(a, d, try looped.passes(a, n)));
+    try t.add(try workspaceBytes(a, d, rows));
+    return t.n;
 }
 
 /// The family hook `native/cuda_family_memory.zig` calls with the open request: the adapter's bytes, 0 without it.
