@@ -534,6 +534,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer idol_dino.destroy();
     const idol_birefnet = try @import("metal_idol_birefnet.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer idol_birefnet.destroy();
+    const gemma_exlr8 = try @import("metal_gemma_exlr8.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer gemma_exlr8.destroy();
     const exlr8_v4 = try @import("metal_exlr8_v4.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer exlr8_v4.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
