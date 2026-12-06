@@ -12,6 +12,8 @@ const index_cuda = @import("cuda_index.zig");
 const head_cuda = @import("cuda_head.zig");
 const route = @import("route.zig");
 const halves = @import("halves.zig");
+const l2pf = @import("l2pf.zig");
+const moe_bufs = @import("moe_bufs.zig");
 const tp = @import("tp");
 
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -83,6 +85,8 @@ pub const Model = struct {
     paging: ?Paging = null,
     /// A drafter's taps (tap); none: no call writes them.
     taps: ?Taps = null,
+    /// A real rank's weights read into L2 while it waits on a gather (l2pf.zig); none: no prefetch.
+    l2: ?l2pf.L2pf = null,
     sk: forward.SplitKernels = undefined,
     sb: forward.SplitBufs = undefined,
     hr: [2]forward.HcaRankBufs = undefined,
@@ -106,7 +110,7 @@ pub const Model = struct {
         return b.ptr;
     }
 
-    fn put(m: *Model, bytes: []const u8) !u64 {
+    pub fn put(m: *Model, bytes: []const u8) !u64 {
         const b = try DeviceBuffer.fromHost(m.d, bytes);
         errdefer {
             var x = b;
@@ -266,7 +270,7 @@ pub const Model = struct {
             };
             for (&m.fr) |*r| r.* = .{ .g = try m.buf(rows * inter / 2 * 2), .u = try m.buf(rows * inter / 2 * 2), .a = try m.buf(rows * inter / 2 * 2) };
         }
-        if (c.layers > c.moe.dense_layers) try m.moeBufs(c, rows);
+        if (c.layers > c.moe.dense_layers) m.mb = try moe_bufs.alloc(&m, c, rows);
         m.row = try m.buf(m.heads() * hidden * 2);
         m.rown = try m.buf(m.heads() * hidden * 2);
         m.logits = try m.buf(m.heads() * @as(usize, c.vocab) * 4);
@@ -282,6 +286,12 @@ pub const Model = struct {
     /// Whether this process runs rank i's half: both without a peer.
     pub fn mine(m: *const Model, i: usize) bool {
         return if (m.peer) |p| p.rank == i else true;
+    }
+
+    /// Layer li's weights after `site` into L2 while its gather waits, a verify window's calls only; none without it.
+    fn prefetch(m: *const Model, li: usize, site: l2pf.Site, n: usize) !void {
+        if (n > m.heads()) return;
+        if (m.l2) |*p| try p.fork(m.s, li, site);
     }
 
     /// The other rank's partial into its slot of `parts` (fp32 [2][count]): an in-place all-gather; none alone.
@@ -323,39 +333,11 @@ pub const Model = struct {
     }
 
     pub fn deinit(m: *Model) void {
+        if (m.l2) |*p| p.deinit();
         if (m.paging) |*p| p.deinit();
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
         m.* = undefined;
-    }
-
-    /// The MoE half's rows for `rows` rows: every expert's plan, the owners' partials, the shared expert's halves.
-    fn moeBufs(m: *Model, c: *const Config, rows: usize) !void {
-        const mo = c.moe;
-        const hidden: usize = c.hidden;
-        const pairs = rows * mo.topk;
-        const items = cuda.grouped.maxItems(pairs, mo.experts, cuda.experts.promptTile(.mxfp4));
-        const ones = [2]f32{ 1, 1 };
-        m.mb = .{
-            .logits = try m.buf(rows * 2 * @as(usize, mo.experts) * 4),
-            .ids = try m.buf(pairs * 4),
-            .wts = try m.buf(pairs * 4),
-            .own = try m.buf(pairs * 4),
-            .wm = try m.buf(2 * pairs * 4),
-            .lat = try m.buf(rows * @as(usize, mo.latent) * 2),
-            .up = try m.buf(pairs * @as(usize, mo.inter) * 2),
-            .y = try m.buf(pairs * @as(usize, mo.latent) * 4),
-            .halves = try m.buf(2 * rows * @as(usize, mo.latent) * 4),
-            .rsum = try m.buf(rows * @as(usize, mo.latent) * 2),
-            .ln = try m.buf(rows * @as(usize, mo.latent) * 2),
-            .pair = try m.buf(2 * rows * hidden * 2),
-            .sg = try m.buf(rows * @as(usize, mo.inter) * 2),
-            .su = try m.buf(rows * @as(usize, mo.inter) * 2),
-            .sa = try m.buf(rows * @as(usize, mo.inter) * 2),
-            .shalves = try m.buf(2 * rows * hidden * 4),
-            .ones = try m.put(std.mem.sliceAsBytes(&ones)),
-            .plan = .{ .members = try m.buf(pairs * 4), .items = try m.buf(items * 12), .counts = try m.buf(8), .rank = try m.buf(pairs * 4), .hist = try m.buf((pairs + 1023) / 1024 * mo.experts * 4) },
-        };
     }
 
     /// A stream's state for every layer, `store.positions` positions each (HCA's window keys and compressor on rings).
@@ -491,9 +473,11 @@ pub const Model = struct {
                         try forward.hcaShared(k, s, c, &wl.attention.hca, m.store, b, m.h, p0, n);
                         const zc = n * @as(usize, c.hca.head_dim) * hca_cuda.hca.vha_rank;
                         for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankFront(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, i, n, l);
+                        try m.prefetch(li, .a, n);
                         try m.gather(m.sb.zparts, zc);
                         try forward.sumZ(k, s, m.sb, zc);
                         for (m.hr, 0..) |r, i| if (m.mine(i)) try forward.hcaRankBack(k, m.sk, s, c, &wl.attention.hca, b, r, m.sb, m.sb.zsum, i, n);
+                        try m.prefetch(li, .b, n);
                         try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                         try forward.addRanks(k, s, c, m.sb, m.x, n);
                     }
@@ -517,9 +501,11 @@ pub const Model = struct {
                         try forward.dsaShared(k, kx, s, c, &wl.attention.dsa, m.store.positions, b, m.h, p0, n);
                         const zc = n * @as(usize, c.mla.value) * hca_cuda.hca.vha_rank;
                         for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankFront(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, i, n);
+                        try m.prefetch(li, .a, n);
                         try m.gather(m.sb.zparts, zc);
                         try forward.sumZ(k, s, m.sb, zc);
                         for (m.dr, 0..) |r, i| if (m.mine(i)) try forward.dsaRankBack(k, m.sk, s, c, &wl.attention.dsa, b, r, m.sb, m.sb.zsum, i, n);
+                        try m.prefetch(li, .b, n);
                         try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                         try forward.addRanks(k, s, c, m.sb, m.x, n);
                     }
@@ -533,6 +519,7 @@ pub const Model = struct {
                     try forward.denseFfn(k, s, c, f, m.fb, m.h, m.x, n);
                 } else {
                     for (m.fr, 0..) |r, i| if (m.mine(i)) try forward.denseRank(k, s, c, f, r, m.sb, m.h, i, n);
+                    try m.prefetch(li, .c, n);
                     try m.gather(m.sb.halves, n * @as(usize, c.hidden));
                     try forward.addRanks(k, s, c, m.sb, m.x, n);
                 },
@@ -541,6 +528,7 @@ pub const Model = struct {
                 } else {
                     try forward.moeShared(k, m.moeKernels(), s, c, f, m.mb, m.h, n);
                     for (0..2) |i| if (m.mine(i)) try forward.moeRank(k, m.moeKernels(), s, c, f, m.mb, i, n);
+                    try m.prefetch(li, .c, n);
                     try m.gather(m.mb.halves, n * @as(usize, c.moe.latent));
                     try forward.moeBack(k, s, c, f, m.mb, n);
                     for (0..2) |i| if (m.mine(i)) try forward.moeSharedRank(k, s, c, f, m.mb, m.h, i, n);
@@ -552,6 +540,7 @@ pub const Model = struct {
             cur = 1 - cur;
             if (m.taps) |t| if (t.slot(li)) |j| try m.k.dsp.tap(s, m.res[cur], wide * 2, t.buf + j * hidden * 2, t.rowBytes(), n, hidden, c.hc.streams);
         }
+        if (m.l2) |*p| if (n <= m.heads()) try p.join(s);
         if (m.taps) |*t| {
             t.start, t.rows = .{ p0, n };
         }
