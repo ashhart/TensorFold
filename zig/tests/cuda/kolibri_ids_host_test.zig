@@ -14,10 +14,10 @@ test "kolibri ids: the reference cases read 2,100 IDs, so a 2,048-ID fixture is 
     try t.expectEqual(@as(usize, 2100), layer.referenceNeeds());
     const short = fixture(2048);
     const enough = fixture(2100);
-    try t.expectError(error.KolibriIdsTooShort, layer.needIds(&short, layer.referenceNeeds()));
+    try expectShort(layer.needIds(&short, layer.referenceNeeds()));
     try layer.needIds(&enough, layer.referenceNeeds());
     // the layers command reads its window's 1,200 rows and the full layer's 3,000 from the start
-    try t.expectError(error.KolibriIdsTooShort, layer.needIds(&enough, @max(layer.window_rows, layer.reach_rows)));
+    try expectShort(layer.needIds(&enough, @max(layer.window_rows, layer.reach_rows)));
     try layer.needIds(&fixture(3000), @max(layer.window_rows, layer.reach_rows));
 }
 
@@ -36,5 +36,11 @@ fn unguarded(ids: []const u32, needs: usize) error{KolibriIdsTooShort}!void {
 
 test "kolibri ids control: with the guard removed, the 2,048-ID refusal goes red" {
     const short = fixture(2048);
-    try t.expectError(error.TestExpectedError, t.expectError(error.KolibriIdsTooShort, unguarded(&short, layer.referenceNeeds())));
+    try t.expectError(error.TestExpectedError, expectShort(unguarded(&short, layer.referenceNeeds())));
+}
+
+fn expectShort(result: anyerror!void) !void {
+    if (result) |_| {
+        return error.TestExpectedError;
+    } else |err| try t.expectEqual(error.KolibriIdsTooShort, err);
 }
