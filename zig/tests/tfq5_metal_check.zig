@@ -6,6 +6,7 @@ const tf5 = fmt.tfq5;
 const tp = fmt.tfq_tp;
 const m5 = @import("exlr8_metal").tfq5;
 const mixed_check = @import("tfq5_metal_mixed_check.zig");
+const rows_check = @import("tfq5_metal_rows_check.zig");
 const ex_op = @import("exlr8_metal").projection;
 const ex_pr = @import("exlr8_metal").prompt;
 
@@ -419,7 +420,7 @@ fn benchVsExlr8(
             var te_d1: [iters]f64 = undefined;
             var t5_pf: [iters]f64 = undefined;
             var te_pf: [iters]f64 = undefined;
-            const sk = m5.pickSplitK(sh.n, sh.k, 1);
+            const sk = m5.pickSplitK(sh.n, sh.k);
             const rot1: ex_op.Rotate = .{
                 .rows = 1,
                 .x_stride = sh.k,
@@ -535,6 +536,8 @@ pub fn main() !void {
     const pw = tf5.buildCanonicalPwV5();
     const lut_buf = try uploadBytes(device, std.mem.sliceAsBytes(&pw.lut_fp16));
     defer lut_buf.deinit();
+
+    try rows_check.checkRowsParity(gpa, device, queue, &pipes, lut_buf);
 
     for (3..11) |r_usize| {
         try checkRateParity(gpa, device, queue, &pipes, lut_buf, &pw, @intCast(r_usize));
