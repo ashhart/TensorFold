@@ -242,14 +242,7 @@ pub const Ledger = @import("engine_admission.zig").Ledger;
 pub const PromptCacheCapacity = @import("engine_cache_plan.zig").PromptCacheCapacity;
 pub const PromptCachePlan = @import("engine_cache_plan.zig").PromptCachePlan;
 
-/// A native family's model type, weight formats and explicit raw-text capability.
-pub const Family = struct {
-    model_type: []const u8,
-    formats: []const []const u8,
-    raw_text: bool = true,
-    /// Formats it serves only for decisions (a readout head beside the checkpoint), not for chat.
-    decision_formats: []const []const u8 = &.{},
-};
+pub const Family = @import("engine_family.zig").Family;
 
 /// The math an NVFP4 checkpoint runs: its own (FP4 rows into NVFP4 layers, FP8 into FP8 ones), or bf16 rows throughout.
 pub const Precision = enum { checkpoint, full };
