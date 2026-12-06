@@ -91,3 +91,11 @@ Host checks are `test-exlr8`, `test-exl3`, `test-exl3-cuda-host`, `check-exlr8-c
 `check-exlr8-metal-host`. The backend contract runners register EXLR8 v4 codebooks and new dense layouts with
 FP64 bounds, fixed-order FP32 byte comparisons and planted controls. GPU execution and compiler resource
 measurements require separate receipts; unmeasured records remain pending.
+
+## Qwen3.8-27B family placement
+
+The bit235 release has a shared, strict tensor plan for the native Metal and CUDA Qwen paths.
+It retains PMCGX k2/k3 payloads and BF16 plain weights, including the MTP head and image tower.
+See the [Qwen3.8-27B recipe](recipes/qwen3.8-27b.md#kindling-ai-exlr8-bit235) for its current
+options and pending device qualification. The host pack diagnostic supplements the generic
+reference dumper; neither is a whole-model inference receipt.
