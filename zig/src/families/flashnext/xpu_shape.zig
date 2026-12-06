@@ -36,6 +36,42 @@ fn expect(map: std.json.ObjectMap, key: []const u8, expected: usize) !void {
     if (!isInteger(map.get(key) orelse return error.UnsupportedXpuFlashNextShape, expected)) return error.UnsupportedXpuFlashNextShape;
 }
 
+fn expectString(map: std.json.ObjectMap, key: []const u8, expected: []const u8) !void {
+    const v = map.get(key) orelse return error.UnsupportedXpuFlashNextShape;
+    if (v != .string or !std.mem.eql(u8, v.string, expected)) return error.UnsupportedXpuFlashNextShape;
+}
+
+fn expectNumber(map: std.json.ObjectMap, key: []const u8, expected: f64) !void {
+    const v = map.get(key) orelse return error.UnsupportedXpuFlashNextShape;
+    const number: f64 = switch (v) {
+        .float => v.float,
+        .integer => @floatFromInt(v.integer),
+        else => return error.UnsupportedXpuFlashNextShape,
+    };
+    if (number != expected) return error.UnsupportedXpuFlashNextShape;
+}
+
+fn expectFalse(map: std.json.ObjectMap, key: []const u8) !void {
+    const v = map.get(key) orelse return error.UnsupportedXpuFlashNextShape;
+    if (v != .bool or v.bool) return error.UnsupportedXpuFlashNextShape;
+}
+
+fn arithmetic(t: std.json.ObjectMap) !void {
+    try expectString(t, "model_type", "qwen4_moe_text");
+    try expectString(t, "hidden_act", "silu");
+    try expectString(t, "output_gate_type", "sigmoid");
+    try expectString(t, "mamba_ssm_dtype", "float32");
+    try expectFalse(t, "attention_bias");
+    try expectFalse(t, "tie_word_embeddings");
+    try expectNumber(t, "rms_norm_eps", 1e-6);
+    try expectNumber(t, "partial_rotary_factor", 0.25);
+    const rope = t.get("rope_parameters") orelse return error.UnsupportedXpuFlashNextShape;
+    if (rope != .object) return error.UnsupportedXpuFlashNextShape;
+    try expectString(rope.object, "rope_type", "default");
+    try expectNumber(rope.object, "rope_theta", 10_000_000);
+    try expectNumber(rope.object, "partial_rotary_factor", 0.25);
+}
+
 pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Shape {
     const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
     defer gpa.free(path);
@@ -65,6 +101,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Shape {
     const config = root.get("text_config") orelse return error.UnsupportedXpuFlashNextShape;
     if (config != .object) return error.UnsupportedXpuFlashNextShape;
     const t = config.object;
+    try arithmetic(t);
     const s = qwen4_fp8;
     try expect(t, "hidden_size", s.hidden);
     try expect(t, "num_hidden_layers", s.layers);
