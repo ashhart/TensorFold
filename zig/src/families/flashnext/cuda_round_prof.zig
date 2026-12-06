@@ -51,7 +51,12 @@ pub const Prof = struct {
 
     pub fn init(d: *const cuda.Driver, stream: cuda.Stream) !Prof {
         var p: Prof = .{ .d = d, .stream = stream };
-        for (&p.ev) |*e| e.* = try cuda.Event.init(d, true);
+        var initialized: usize = 0;
+        errdefer for (p.ev[0..initialized]) |*event| event.deinit();
+        for (&p.ev) |*event| {
+            event.* = try cuda.Event.init(d, true);
+            initialized += 1;
+        }
         return p;
     }
 
