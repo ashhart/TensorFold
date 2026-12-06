@@ -57,8 +57,7 @@ def test_retention_matches_committed_pin_and_content_edits(tmp_path, monkeypatch
         clock[0] = now - day
         boundary = chats.create({})
         clock[0] = now
-        # An independent connection commits both user edits after any read of candidates,
-        # just before cleanup executes its DELETE. There is always one old unmodified candidate.
+        # A second connection commits both edits immediately before the cleanup DELETE.
         schedule = [(docs[0], first), (docs[1], second)]
         receipt = _clean_after_edits(directory, writer, schedule, days, now, monkeypatch)
         expected = {boundary["id"]} if days is not None else set()
