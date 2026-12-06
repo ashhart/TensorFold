@@ -76,6 +76,20 @@ inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c
   }
 }
 
+// A final partial chunk: the lane's first nv inputs, the rest zero (only element-wise formats end in one).
+inline void tf_dense_tail(const device uchar* W, TfDenseJob j, uint o, uint c, uint lane, uint nv, thread float (&w)[4]) {
+  const uint i = j.in0 + 128 * c + 4 * lane;
+  for (uint n = 0; n < 4; ++n) w[n] = n < nv ? tf_e8_dense_v4(W, j.format, o, i + n, j.out_total, j.in_total, j.w, j.s, j.pad0) : 0.0f;
+}
+
+// The inputs of chunk c in a job (128 but in a final partial chunk) and how many of them are the lane's (0-4).
+inline uint tf_dense_left(TfDenseJob j, uint c) {
+  return min(j.ins - 128 * c, 128u);
+}
+inline uint tf_dense_valid(uint left, uint lane) {
+  return 4 * lane < left ? min(left - 4 * lane, 4u) : 0u;
+}
+
 // The lane's partial sums, added over the simdgroup in one fixed butterfly (the CUDA kernels pair lanes the same way).
 inline float tf_dense_lanes(float v) {
   for (ushort d = 16; d > 0; d >>= 1) v += simd_shuffle_xor(v, d);
@@ -90,17 +104,25 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
   float acc[Q][R];
   for (uint q = 0; q < Q; ++q)
     for (uint r = 0; r < R; ++r) acc[q][r] = 0.0f;
-  for (uint c = 0; c < j.ins / 128; ++c) {
+  for (uint c = 0; c < (j.ins + 127) / 128; ++c) {
+    // inputs past ins are never read; their terms are left out, not added as zero
+    const uint left = tf_dense_left(j, c), nv = tf_dense_valid(left, lane);
     for (uint i = tid; i < R * 128; i += 256)
-      xs[i] = i / 128 < rows ? X[ulong(i / 128) * a.x_stride + j.x_col + 128 * c + i % 128] : 0.0f;
+      xs[i] = i / 128 < rows && i % 128 < left ? X[ulong(i / 128) * a.x_stride + j.x_col + 128 * c + i % 128] : 0.0f;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint q = 0; q < Q; ++q) {
       if (o0 + q >= j.outs) break;
       float w[4];
-      tf_dense_weights(W, j, j.out0 + o0 + q, c, lane, w);
-      for (uint r = 0; r < R; ++r) {
-        const float4 x = *reinterpret_cast<const threadgroup float4*>(xs + r * 128 + 4 * lane);
-        acc[q][r] = fma(w[3], x.w, fma(w[2], x.z, fma(w[1], x.y, fma(w[0], x.x, acc[q][r]))));
+      if (nv == 4) {
+        tf_dense_weights(W, j, j.out0 + o0 + q, c, lane, w);
+        for (uint r = 0; r < R; ++r) {
+          const float4 x = *reinterpret_cast<const threadgroup float4*>(xs + r * 128 + 4 * lane);
+          acc[q][r] = fma(w[3], x.w, fma(w[2], x.z, fma(w[1], x.y, fma(w[0], x.x, acc[q][r]))));
+        }
+      } else {
+        tf_dense_tail(W, j, j.out0 + o0 + q, c, lane, nv, w);
+        for (uint r = 0; r < R; ++r)
+          for (uint n = 0; n < nv; ++n) acc[q][r] = fma(w[n], xs[r * 128 + 4 * lane + n], acc[q][r]);
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -144,7 +166,10 @@ kernel void tf_exlr8_dense_decode(const device uchar* W [[buffer(0)]], const dev
   const TfDenseJob j = jobs[0];
   const uint o = tg.y, c = tg.x;
   if (o >= j.outs) return;
+  // ceil(ins / 128) chunks wide: a final partial chunk stores only its inputs
+  const uint nv = tf_dense_valid(tf_dense_left(j, c), lane);
   float w[4];
-  tf_dense_weights(W, j, j.out0 + o, c, lane, w);
-  for (uint n = 0; n < 4; ++n) out[ulong(o) * j.ins + 128 * c + 4 * lane + n] = w[n];
+  if (nv == 4) tf_dense_weights(W, j, j.out0 + o, c, lane, w);
+  else tf_dense_tail(W, j, j.out0 + o, c, lane, nv, w);
+  for (uint n = 0; n < nv; ++n) out[ulong(o) * j.ins + 128 * c + 4 * lane + n] = w[n];
 }
