@@ -337,7 +337,7 @@ pub fn Gpu(comptime C: type) type {
                     pooled.offset += (plan.first_pool + i) * g.c.index_dim * 2;
                     try g.note(layer, "self_attn", "pooled", pooled, 1, g.c.index_dim, .bf16, (plan.first_pool + i + 1) * g.c.index_ratio - 1);
                 }
-                for (0..x.rows) |r| if (plan.complete[r] > 0) {
+                for (0..x.rows) |r| if (plan.needs_scores and plan.sparse[r] != 0) {
                     var scores = views[13];
                     scores.offset += r * z.score_stride * 4;
                     try g.note(layer, "self_attn", "scores", scores, 1, @intCast(plan.complete[r]), .f32, r);
