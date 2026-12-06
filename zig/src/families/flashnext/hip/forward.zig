@@ -164,6 +164,24 @@ pub const Staged = struct {
     later: ?[][ngram.heads]u32 = null,
 };
 
+/// A stage between `stageWith` and `run`: its deferred n-gram ids are the holder's until `run` takes the stage.
+pub const Held = struct {
+    host: *Host,
+    stage: ?Staged = null,
+
+    /// Frees a held stage's ids once (an exit before `run`); nothing after `take`.
+    pub fn drop(h: *Held) void {
+        if (h.stage) |s| if (s.later) |ids| h.host.gpa.free(ids);
+        h.stage = null;
+    }
+
+    /// The stage for `run`, which frees its ids on every exit.
+    pub fn take(h: *Held) Staged {
+        defer h.stage = null;
+        return h.stage.?;
+    }
+};
+
 /// The staged inputs on the device: token ids (one a stream), positions, ends, complete blocks, n-gram rows.
 pub const Inputs = struct {
     ids: u64,
