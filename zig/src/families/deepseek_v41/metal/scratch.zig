@@ -98,14 +98,16 @@ pub const Scratch = struct {
     meta: Ref = undefined,
     /// each layer's slot table of a launch over several slots: [layers][max_rows] segs.Seg
     segs: Ref = undefined,
+    /// an EXL3 pack's launch scratch (rotated rows, then fp32 sums), last so a launch past it fails its bounds check
+    x3: Ref = undefined,
 
     /// Buffers for up to 16 rows of one stream; `limit` positions bound the index scores' width.
     pub fn init(device: mtl.Device, c: *const Config, limit: u32) !Scratch {
         var s: Scratch = .{};
-        const size = s.layout(c, limit);
+        const size = try s.layout(c, limit);
         s.buf = try device.buffer(size, mtl.ResourceOptions.shared);
         @memset(s.buf.contents()[0..size], 0);
-        _ = s.layout(c, limit);
+        _ = try s.layout(c, limit);
         const ones = s.f32s(s.ones, R * c.topk);
         @memset(ones, 1);
         return s;
@@ -115,7 +117,7 @@ pub const Scratch = struct {
         s.buf.deinit();
     }
 
-    fn layout(s: *Scratch, c: *const Config, limit: u32) usize {
+    fn layout(s: *Scratch, c: *const Config, limit: u32) !usize {
         var off: usize = 0;
         const L = struct {
             fn take(sc: *Scratch, o: *usize, len: usize) Ref {
@@ -168,6 +170,7 @@ pub const Scratch = struct {
         s.sync = L.take(s, &off, 256);
         s.meta = L.take(s, &off, Meta.ints * 4);
         s.segs = L.take(s, &off, @as(usize, c.layers) * R * seg_bytes);
+        s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
         return off;
     }
 
