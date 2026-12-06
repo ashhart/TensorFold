@@ -104,16 +104,12 @@ pub const DenseWeight = struct {
 
 pub const PrefillKind = enum { fp16, fp8 };
 
-/// Picks a Split-K factor in `1..8` that saturates SMs for small output-block counts while bounding partials.
-pub fn pickSplitK(n: u32, k: u32, rows: usize) u32 {
-    if (rows > 4 or n < 128 or k < 256) return 1;
+/// Split-K in `1..8` from the shape alone (main's one-row split), never the row count: one sum order at any batch.
+pub fn pickSplitK(n: u32, k: u32) u32 {
+    if (n < 128 or k < 256) return 1;
     const nbr: u32 = n >> 7;
-    const nbc: u32 = k >> 7;
-    const target_blocks: u32 = 128;
-    const active: u32 = nbr * @as(u32, @intCast(rows));
-    if (active >= target_blocks) return 1;
-    const want = (target_blocks + active - 1) / active;
-    return @max(@as(u32, 1), @min(@as(u32, 8), @min(want, nbc)));
+    if (nbr >= 128) return 1;
+    return @max(@as(u32, 1), @min(@as(u32, 8), @min((128 + nbr - 1) / nbr, k >> 7)));
 }
 
 fn rateIndex(rate_x2: u8) !usize {
@@ -237,7 +233,7 @@ pub const Kernels = struct {
         }
         const idx = try rateIndex(w.rate_x2);
         const nbc: u32 = w.k >> 7;
-        const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k, rows) else @min(split_k_req, nbc);
+        const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k) else @min(split_k_req, nbc);
         const parts_ptr: u64 = if (split_k > 1) blk: {
             const need = try std.math.mul(usize, rows * @as(usize, w.n), split_k);
             if (need > k.partials_floats) return error.Tfq5ScratchNotReserved;
@@ -290,7 +286,7 @@ pub const Kernels = struct {
             return error.InvalidTfq5Geometry;
         }
         const nbc: u32 = w.k >> 7;
-        const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k, rows) else @min(split_k_req, nbc);
+        const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k) else @min(split_k_req, nbc);
         const parts_ptr: u64 = if (split_k > 1) blk: {
             const need = try std.math.mul(usize, rows * @as(usize, w.n), split_k);
             if (need > k.partials_floats) return error.Tfq5ScratchNotReserved;
@@ -547,6 +543,7 @@ test "CUDA TFQ5: DenseWeight.sliceRows Col-TP offsets (uniform and mixed) and Sp
     try std.testing.expectEqual(@as(u64, 0x500000 + 256 * 2), sm.sv);
     try std.testing.expectEqual(@as(u64, 0x600000 + 2), sm.rowblk_rates);
     try std.testing.expectEqual(@as(u64, 0x601000 + 2 * 8), sm.rowblk_word_offs);
-    try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336, 1));
-    try std.testing.expectEqual(@as(u32, 1), pickSplitK(14336, 4096, 8));
+    try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336));
+    try std.testing.expectEqual(@as(u32, 8), pickSplitK(1024, 1024));
+    try std.testing.expectEqual(@as(u32, 1), pickSplitK(16384, 4096));
 }
