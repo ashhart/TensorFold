@@ -29,7 +29,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const A = @import("lanes_adapter.zig").Adapter(E, D, L);
     const Mtp = @import("mtp_drafter.zig").Drafter(E, A, L);
     const Hooks = @import("lane_snapshots.zig").Hooks(A, Api.prompt_cache);
-    // DFlash2 drafts where the platform has its draft kernels (CUDA); elsewhere --drafter stays refused at startup
+    // DFlash2 drafts where the platform has its draft kernels; elsewhere --drafter stays refused at startup
     const has_draft = @hasDecl(P, "DraftKernels");
     const Dflash = if (has_draft) @import("dflash2_serve.zig").Serve(P, E, A, L) else void;
     return struct {
