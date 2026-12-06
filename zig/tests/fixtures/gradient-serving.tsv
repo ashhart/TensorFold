@@ -36,7 +36,7 @@ zig/kernels/cuda/common/glue_math.cuh	b7234684fc786b3700473358632bf10f0b2d2240e5
 zig/kernels/cuda/lane_gemv.cu	dba5aae94115571ed48933d80f646fff31b2a7da226569867c74a1dc061d2ca2	raw
 zig/kernels/cuda/lfm2.cu	4eab7c34951d9d97e41c9561845ef68a07decb09fddc9a104ba03d980a6302d1	raw
 zig/kernels/cuda/logprob_rows.cuh	ee5711c4cb8656b7aa887ab4aa2b73ec4e8e65fdb5dc5aca8ab21f5ef499a5d2	raw	series patches 02-cuda-rounds.patch; HELD: must be re-qualified by the LW device gates on the 1.1.1 candidate
-zig/kernels/cuda/mma4.cuh	52152491c8b53572952030e059106b186db1b9b535d55f0a7543fbe9c807a7a9	raw
+zig/kernels/cuda/mma4.cuh	17fc08c5b3bd47162d171af125283e72a841617c23727e2f8333dc9515634565	raw
 zig/kernels/cuda/modelopt_pack.cu	2ceb2ab450f5583c2007f216569d2196d800607144240591b87ccb0d43ff65d6	raw
 zig/kernels/cuda/nemotron_attention.cu	a8a6bc39c2620176aff6c5d436b4a93edf5c86c8dfb82f5568d54ca5aba2246e	raw	main 82f3dde92 (head-64 shared-window bodies, head-128 SASS unchanged), 94a9a48d6 (helpers to paged_attn.cuh, SASS unchanged)
 zig/kernels/cuda/nemotron_keyed.cu	ed8bdd7012970d9896ec703bd7c3d5ec83e02f41dba4ce1f896fc39c1ee349c9	raw
