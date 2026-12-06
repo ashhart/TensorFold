@@ -26,6 +26,7 @@ const exclusions = [_]Exclusion{
 const Checker = struct {
     sets: []const inventory.Set,
     failures: usize = 0,
+    report_failures: bool = false,
 
     const OptionRule = enum { mlx, precise, mlx_or_precise };
     const precise_exports = [_][]const u8{
@@ -89,7 +90,9 @@ const Checker = struct {
     fn source(self: *Checker, path: []const u8, text: []const u8) void {
         if (self.registered(path, text) or excluded(path)) return;
         self.failures += 1;
-        std.debug.print("unregistered Metal source export: {s} ({d} bytes)\n", .{ path, text.len });
+        if (self.report_failures) {
+            std.debug.print("unregistered Metal source export: {s} ({d} bytes)\n", .{ path, text.len });
+        }
     }
 
     fn structure(self: *Checker, comptime item_value: anytype, path: []const u8) !void {
@@ -162,7 +165,7 @@ test "Metal runtime source coverage: every export is registered or explicitly ex
         try inventory.generateForOs(a, false, 13, 26),
         try inventory.generateForOs(a, true, 17, 27),
     };
-    var checker = Checker{ .sets = &sets };
+    var checker = Checker{ .sets = &sets, .report_failures = true };
     try checker.namespace(sources, "kernel_sources");
     try checker.namespace(@import("inkling2_metal"), "inkling2_metal");
     try checker.namespace(@import("qwen_runtime_sources"), "qwen_runtime_sources");
