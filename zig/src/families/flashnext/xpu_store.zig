@@ -152,6 +152,8 @@ pub const Kernels = struct {
     gdn_front: ze.H,
     gdn_rows: ze.H,
     gdn_norm: ze.H,
+    gdn_step_1_exact: ze.H,
+    gdn_step_mr_exact: ze.H,
     attn_prep: ze.H,
     qsa_pool: ze.H,
     qsa_scores: ze.H,
@@ -193,6 +195,8 @@ pub const Dev = struct {
         var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined };
         d.list = try d.g.immediate(0, 0);
         const m = try d.g.module(if (model.fp8) &kbin.flashnext_fp8 else &kbin.flashnext);
+        const mg = try d.g.module(if (model.layers == 40) &kbin.flashnext35_gdnexact else &kbin.flashnext_gdnexact);
+        const gdn_wg: u32 = if (model.layers == 40) 512 else 768;
         d.k = .{
             .embed_q4 = try d.loadK(m, "fn_embed_q4", 256),
             .embed_bf16 = try d.loadK(m, "fn_embed_bf16", 256),
@@ -216,6 +220,8 @@ pub const Dev = struct {
             .gdn_front = try d.loadK(m, "fn_gdn_front", 256),
             .gdn_rows = try d.loadK(m, "fn_gdn_rows", 16),
             .gdn_norm = try d.loadK(m, "fn_gdn_norm", 128),
+            .gdn_step_1_exact = try d.loadK(mg, "fn_gdn_step_1_exact", gdn_wg),
+            .gdn_step_mr_exact = try d.loadK(mg, "fn_gdn_step_mr_exact", gdn_wg),
             .attn_prep = try d.loadK(m, "fn_attn_prep", 256),
             .qsa_pool = try d.loadK(m, "fn_qsa_pool", 128),
             .qsa_scores = try d.loadK(m, "fn_qsa_scores", 256),

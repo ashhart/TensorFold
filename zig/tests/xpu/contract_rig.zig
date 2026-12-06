@@ -10,7 +10,7 @@ const guarded = @import("contract_guarded.zig");
 pub const guard = guarded.guard;
 
 /// The image a kernel lives in: the Qwen3.8-27B glue, TP, gate 5's controls, gates 1 to 4's, or Inkling 2's three.
-pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt };
+pub const Image = enum { glue, tp, decode, attn_upstream, merge_upstream, controls, gate, flashnext_fp8, flashnext35_gdnexact, inkling2, inkling2_upstream, inkling2_controls, builtins, prep_rsqrt, prep_sqrt };
 
 pub fn blob(i: Image) []const u8 {
     return switch (i) {
@@ -22,6 +22,7 @@ pub fn blob(i: Image) []const u8 {
         .controls => &images.controls,
         .gate => &images.gate_controls,
         .flashnext_fp8 => &images.flashnext_fp8,
+        .flashnext35_gdnexact => &images.flashnext35_gdnexact,
         .inkling2 => &images.inkling2,
         .inkling2_upstream => &images.inkling2_upstream,
         .inkling2_controls => &images.inkling2_controls,
@@ -45,6 +46,7 @@ pub const Dev = struct {
     controls_err: ?anyerror = null,
     gate: xpu.Module,
     flashnext_fp8: xpu.Module,
+    flashnext35_gdnexact: xpu.Module,
     inkling2: xpu.Module,
     inkling2_upstream: xpu.Module,
     inkling2_controls: xpu.Module,
@@ -68,6 +70,7 @@ pub const Dev = struct {
         };
         self.gate = try self.load(.gate);
         self.flashnext_fp8 = try self.load(.flashnext_fp8);
+        self.flashnext35_gdnexact = try self.load(.flashnext35_gdnexact);
         self.inkling2 = try self.load(.inkling2);
         self.inkling2_upstream = try self.load(.inkling2_upstream);
         self.inkling2_controls = try self.load(.inkling2_controls);
@@ -85,6 +88,7 @@ pub const Dev = struct {
     }
 
     pub fn deinit(self: *Dev) void {
+        self.flashnext35_gdnexact.unload();
         self.flashnext_fp8.unload();
         self.prep_sqrt.unload();
         self.prep_rsqrt.unload();
@@ -114,6 +118,7 @@ pub const Dev = struct {
             .controls => if (self.controls) |*m| m else error.ControlsNotBuilt,
             .gate => &self.gate,
             .flashnext_fp8 => &self.flashnext_fp8,
+            .flashnext35_gdnexact => &self.flashnext35_gdnexact,
             .inkling2 => &self.inkling2,
             .inkling2_upstream => &self.inkling2_upstream,
             .inkling2_controls => &self.inkling2_controls,

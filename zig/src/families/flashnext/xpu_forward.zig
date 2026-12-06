@@ -395,15 +395,15 @@ pub const Runner = struct {
                     if (!ld.linearLayer(l)) continue;
                     const li = ld.linearIndex(l);
                     const lw = &r.weights[rk].layers[l];
-                    try d.launch(d.k.gdn_front, .{ .x = @intCast(k), .y = @intCast(r.shp.nk + r.shp.nv) }, .{
-                        rs.saved_proj[li], rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, a.gq, a.gk, a.gv, a.ggb, nk_i, nv_i,
-                    });
-                    try d.launch(d.k.gdn_rows, .{ .x = 16, .y = @intCast(r.shp.nv) }, .{
-                        a.gq, a.gk, a.gv, a.ggb, rs.state[li], rs.state[li], k_i, a.ys, nk_i, nv_i,
-                    });
-                    try d.launch(d.k.shift_window, .{ .x = @intCast((r.shp.gdn_conv + 255) / 256) }, .{
-                        rs.conv[li], rs.saved_proj[li], @as(i64, @intCast(r.shp.gdn_pw)), k_i, @as(i32, 3), @as(i32, @intCast(r.shp.gdn_conv)),
-                    });
+                    if (k == 1) {
+                        try d.launch(d.k.gdn_step_1_exact, .{ .x = @intCast(r.shp.nk) }, .{
+                            rs.saved_proj[li], rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, lw.norm.?, rs.state[li], rs.state[li], a.gout, eps, @as(i32, 1), nk_i, nv_i,
+                        });
+                    } else {
+                        try d.launch(d.k.gdn_step_mr_exact, .{ .x = @intCast(r.shp.nk) }, .{
+                            rs.saved_proj[li], rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, lw.norm.?, rs.state[li], rs.state[li], a.gout, eps, k_i, @as(i32, 1), nk_i, nv_i,
+                        });
+                    }
                 }
             }
             // Keep last accepted row's streams in `last_streams` as well
