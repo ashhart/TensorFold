@@ -67,6 +67,7 @@ pub fn synthetic(c: Case, seed: u64) !Packed {
     var m: dense.Matrix = .{ .record = rec, .data = undefined, .checksum = null };
     var scratch: [2][]u8 = undefined;
     switch (c.format) {
+        .fp8_b32, .row_trellis, .int8 => return error.UnsupportedLegacyFixtureFormat,
         .int4 => {
             scratch[0] = try a.alloc(u8, c.out * c.in / 2);
             const s = try a.alloc(f16, c.out * c.in / 32);

@@ -66,7 +66,7 @@ pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("experts_bf16_records.zig").cuda_133 ++
     @import("int4_records.zig").cuda_133;
 pub const cuda_sets_after = [_]registry.CudaSet{.{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 }};
-pub const cuda_pending = @import("qwen_exlr8_records.zig").cuda ++ @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
+pub const cuda_pending = @import("gemma_exlr8_records.zig").cuda ++ @import("qwen_exlr8_records.zig").cuda ++ @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_records.zig").cuda ++ @import("glm_decode_records.zig").records ++
     @import("qwen_whole_records.zig").records ++
     @import("qwen_decode_w2_records.zig").records ++
     @import("qwen_prompt_split_records.zig").records ++
@@ -91,7 +91,7 @@ pub const cuda_pending = @import("qwen_exlr8_records.zig").cuda ++ @import("exlr
 pub const metal_before = @import("fsr_records.zig").metal ++
     @import("scale_index_records.zig").metal ++
     @import("lfm3_records.zig").metal;
-pub const all_metal = @import("exlr8_records.zig").metal ++ @import("penalties_records.zig").records ++
+pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8_records.zig").metal ++ @import("penalties_records.zig").records ++
     @import("lane_q8_records.zig").records ++
     @import("attention_pv_records.zig").records ++
     registry.metal ++
