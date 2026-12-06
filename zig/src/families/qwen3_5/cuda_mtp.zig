@@ -135,6 +135,7 @@ pub const Mtp = struct {
         d.dmod = try cuda.Module.load(e.d, cuda.kernels.qwen35_draft);
         errdefer d.dmod.unload();
         inline for (@typeInfo(types.Fns).@"struct".field_names) |name| @field(d.fns, name) = try d.mod.function("tf_q36m_" ++ name);
+        if (e.g.exlr8) d.fns.norm_rope = try d.mod.function("tf_q36m_norm_rope_raw");
         inline for (@typeInfo(types.Ring).@"struct".field_names) |name| @field(d.ring_fns, name) = try d.dmod.function("tf_q35d_" ++ name);
         d.w = try weights.load(gpa, io, e, dir);
         errdefer d.w.deinit();
@@ -320,7 +321,7 @@ pub const Mtp = struct {
     /// out = norm(h + r) with w; h takes the sum (r 0: no residual).
     pub fn norm(d: *Mtp, h: u64, r: u64, w: u64, out: u64, rows: usize) !void {
         const e = d.e;
-        try e.run(e.fns.norm, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ h, r, w, out, e.g.eps, @as(c_int, @intCast(e.g.hidden)), @as(u64, 0), @as(u64, 0) });
+        try e.run(if (e.g.exlr8) e.fns.norm_shift else e.fns.norm, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ h, r, w, out, e.g.eps, @as(c_int, @intCast(e.g.hidden)), @as(u64, 0), @as(u64, 0) });
     }
 
     /// q or k heads normed and roped from `src` into `out`, with the target's rope (its YaRN table when it has one).
