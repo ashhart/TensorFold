@@ -10,7 +10,6 @@ const be = @import("cuda_backend.zig");
 const wts = @import("cuda_weights.zig");
 const snap = @import("cuda_snap.zig");
 const aw = @import("cuda_assistant_weights.zig");
-
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
 const Affine4 = cuda.qlinear.Affine4;
@@ -471,6 +470,7 @@ pub const Drafter = struct {
         const tile: usize = switch (hd) {
             .a4 => x.k.affine.verifyRows(),
             .an => 16,
+            .x8, .bf => return error.DraftForAnotherTarget,
         };
         var at: usize = 0;
         while (at < rows) : (at += tile) {
@@ -481,6 +481,7 @@ pub const Drafter = struct {
             switch (hd) {
                 .a4 => |q| try x.k.affine.verify(x.s, xa, sa, q, oa, n),
                 .an => |q| try x.k.wide.decode(x.s, xa, sa, q, oa, n),
+                .x8, .bf => return error.DraftForAnotherTarget,
             }
         }
     }
