@@ -25,6 +25,15 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         .target = host,
     }) }));
     step.dependOn(&loop_sig.step);
+    const loop_contract = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_loop.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-loop-contract-host", "Loop contract FP32 bit comparisons without a GPU").dependOn(&loop_contract.step);
+    step.dependOn(&loop_contract.step);
     const mhc_sums = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_mhc_sums.zig"),
         .target = host,
