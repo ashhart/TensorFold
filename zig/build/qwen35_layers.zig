@@ -6,6 +6,7 @@ const std = @import("std");
 const Shared = struct { name: []const u8, path: []const u8, step: []const u8, about: []const u8 };
 
 const shared = [_]Shared{
+    .{ .name = "rope_freq", .path = "core/rope_freq.zig", .step = "test-rope-frequencies-host", .about = "Canonical rotary words and default legacy table identities" },
     .{
         .name = "qwen35_layers",
         .path = "core/qwen35_layers.zig",

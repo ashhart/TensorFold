@@ -12,6 +12,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_X_DRAFT_CACHE", .raw = "1", .n = 1 },
     .{ .name = "TF_X_DRAFT_ATTN_KV", .raw = "0", .n = 0 },
     .{ .name = "TF_X_DRAFT_ATTN_KV", .raw = "1", .n = 1 },
+    .{ .name = "TF_CANONICAL_ROPE", .raw = "0", .n = 0 },
+    .{ .name = "TF_CANONICAL_ROPE", .raw = "1", .n = 1 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "0", .n = 0 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "0", .n = 0 },
