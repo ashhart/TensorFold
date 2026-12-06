@@ -16,6 +16,8 @@ pub fn Source(comptime L: type) type {
     };
 }
 
+/// Rows one append takes (the device absorb pass's limit); longer spans go in pieces.
+pub const chunk = 128;
 pub fn Drafter(comptime L: type) type {
     const dr = L.drafter;
     return struct {
@@ -71,16 +73,21 @@ pub fn Drafter(comptime L: type) type {
                 if (item.rows != null) return error.DFlash2TreeRows;
                 const end = item.start + item.features.rows;
                 if (end <= e.context.end) continue;
-                if (item.start > e.context.end) return error.DFlash2ContextGap;
-                const n: u32 = @intCast(end - e.context.end);
-                const positions = try d.gpa.alloc(u64, n);
-                defer d.gpa.free(positions);
-                for (positions, 0..) |*q, i| q.* = e.context.end + i;
-                const view = try d.source.taps(d.source.ptr, item.stream, e.context.end, n);
                 const span: u64 = d.graph.config.span();
-                const next: op.Context = .{ .cache = e.context.cache, .begin = @max(e.context.begin, end -| (span - 1)), .end = end };
-                try execution.append(d.ops, d.graph, d.preparation, e.context, view, positions, next);
-                e.context = next;
+                // nothing kept yet (a new or resumed stream): start at its first row, or the last window's if later
+                const first = @max(item.start, end -| (span - 1));
+                if (e.context.begin == e.context.end and first > e.context.end) e.context = .{ .cache = e.context.cache, .begin = first, .end = first };
+                if (item.start > e.context.end) return error.DFlash2ContextGap;
+                var positions: [chunk]u64 = undefined;
+                while (e.context.end < end) {
+                    const n: u32 = @intCast(@min(chunk, end - e.context.end));
+                    for (positions[0..n], 0..) |*q, i| q.* = e.context.end + i;
+                    const view = try d.source.taps(d.source.ptr, item.stream, e.context.end, n);
+                    const last = e.context.end + n;
+                    const next: op.Context = .{ .cache = e.context.cache, .begin = @max(e.context.begin, last -| (span - 1)), .end = last };
+                    try execution.append(d.ops, d.graph, d.preparation, e.context, view, positions[0..n], next);
+                    e.context = next;
+                }
             }
         }
         /// One block a stream: its lattice's best chain past the pending token, `depth` drafts at most.
