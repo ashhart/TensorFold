@@ -232,3 +232,13 @@ resumed/fresh, concurrent/solo, vision and performance gates on that tree.
 
 The host attention adjoint and native learner implementation plan are in
 [Gemma Living Weights](gemma4-living-weights.md).
+
+## Canonical rotary tables
+
+`TF_CANONICAL_ROPE=1` opts Gemma text, DFlash, vision and XPU rotary tables into
+the shared `core/rope_freq` FP32 rounding sequence. The same switch covers the
+remaining CUDA Qwen vision table. Unset, blank and `0` retain the original table
+words. Other values are refused at startup. The opt-in can change logits and
+tokens; its word tests do not establish model quality or speed. Before enabling
+it for a checkpoint, compare teacher-forced logits against the FP64 reference
+and collect same-checkpoint quality, token and timing receipts for both arms.
