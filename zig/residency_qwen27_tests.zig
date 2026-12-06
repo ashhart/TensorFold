@@ -73,7 +73,7 @@ test "residency owner Qwen27: actual reusable drafter frame buffers follow alloc
         const device = record.device();
         var owner = (try mtl.resident.Resident.hold(a, std.testing.io, device, record.queue(), &.{}, "qwen27")).?;
         defer owner.deinit();
-        var frame: @import("src/families/dflash/runtime_frame.zig").Frame = .{ .allocator = a, .device = device, .queue = record.queue() };
+        var frame: @import("dflash").runtime_frame.Frame = .{ .allocator = a, .device = device, .queue = record.queue() };
         defer frame.deinit();
         frame.setResident(owner.follow());
         _ = try frame.begin();
@@ -99,8 +99,8 @@ const model_mod = @import("src/families/qwen27/model.zig");
 const round_mod = @import("src/families/qwen27/decode_round.zig");
 const attn = @import("src/families/qwen27/attention.zig");
 const residency = @import("src/families/qwen27/residency.zig");
-const Context = @import("src/families/dflash/runtime_model.zig").Context;
-const Draft = struct { model: *@import("src/families/dflash/runtime_model.zig").Model };
+const Context = @import("src/families/qwen27/dflash/runtime_model.zig").Context;
+const Draft = struct { model: *@import("src/families/qwen27/dflash/runtime_model.zig").Model };
 const Vision = struct {
     held: [3]mtl.Buffer,
     pub fn buffers(v: *const @This()) [3]mtl.Buffer {
@@ -140,10 +140,10 @@ const Buffers = struct {
         b.list.deinit(a);
     }
 };
-const runtime = @import("src/families/dflash/runtime_model.zig");
-const backend_mod = @import("src/families/dflash/runtime_backend.zig");
+const runtime = @import("src/families/qwen27/dflash/runtime_model.zig");
+const backend_mod = @import("src/families/qwen27/dflash/runtime_backend.zig");
 const snapshot = @import("src/families/qwen27/snapshot.zig");
-fn draftGeometry() @import("src/families/dflash/config.zig").Config {
+fn draftGeometry() @import("dflash").config.Config {
     return .{ .hidden = 128, .intermediate = 128, .layers = 1, .vocab = 32, .heads = 1, .kv_heads = 1, .head_dim = 64, .mask = 31, .window = 8, .rank = 64, .topk = 4 };
 }
 
@@ -224,12 +224,12 @@ test "residency owner Qwen27: native inventory and lazy owners match every alloc
                 model.ane = &share;
                 h.draft = &draft;
                 draft_model.graph.config = draftGeometry();
-                draft_model.backend.target = @import("src/families/dflash/runtime_backend.zig").Target.qwen(&model);
+                draft_model.backend.target = @import("src/families/qwen27/dflash/runtime_backend.zig").Target.qwen(&model);
                 draft_model.checkpoint.shards = .empty;
                 try draft_model.checkpoint.shards.append(a, .{ .buffer = try owned.take(), .bytes = 64 });
                 draft_model.pending = try device.buffer(@as(usize, draftGeometry().window) * draftGeometry().tapWidth() * 2, 0);
                 draft_model.committed_end = 0;
-                draft_model.session = try @import("src/families/dflash/session.zig").Session.init(draftGeometry(), 1, 0);
+                draft_model.session = try @import("dflash").session.Session.init(draftGeometry(), 1, 0);
                 const b = &draft_model.backend;
                 b.residency = null;
                 b.allocator = a;
@@ -341,7 +341,7 @@ test "residency owner Qwen27: parked context constructor unwinds each failed buf
             var target: model_mod.Model = undefined;
             target.device = record.device();
             var draft: runtime.Model = undefined;
-            draft.backend.target = @import("src/families/dflash/runtime_backend.zig").Target.qwen(&target);
+            draft.backend.target = @import("src/families/qwen27/dflash/runtime_backend.zig").Target.qwen(&target);
             draft.backend.residency = owner.follow();
             draft.graph.config = draftGeometry();
             if (point < 3) {

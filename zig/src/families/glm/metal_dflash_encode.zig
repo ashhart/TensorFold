@@ -1,10 +1,10 @@
 //! GLM-local DFlash2 encoding: 5 bidirectional layers over full blocks, active draft rows only at norm+head+topk.
 const std = @import("std");
-const op = @import("../dflash/operators.zig");
-const w = @import("../dflash/weights.zig");
-const Config = @import("../dflash/config.zig").Config;
-const execution = @import("../dflash/execution.zig");
-const runtime_lattice = @import("../dflash/runtime_lattice.zig");
+const op = @import("dflash").operators;
+const w = @import("dflash").weights;
+const Config = @import("dflash").config.Config;
+const execution = @import("dflash").execution;
+const runtime_lattice = @import("dflash").runtime_lattice;
 const backend_mod = @import("metal_dflash_backend.zig");
 
 fn project(ops: op.Ops, frame: u64, x: op.View, weight: anytype, mode: op.Mode) !op.View {

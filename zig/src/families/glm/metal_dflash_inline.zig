@@ -1,7 +1,7 @@
 //! A round's DFlash2 pass encoded in the verify window's command buffer on one Mac, one wait a round.
 const std = @import("std");
 const mtl = @import("metal");
-const op = @import("../dflash/operators.zig");
+const op = @import("dflash").operators;
 const rounds_mod = @import("metal_dflash_rounds.zig");
 const slots_mod = @import("slots.zig");
 const ahead = @import("metal_dflash_ahead.zig");

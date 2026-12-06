@@ -1,13 +1,13 @@
 //! GLM's draft context: only completed committed-tap transactions advance the drafter's rolling window.
 const std = @import("std");
 const mtl = @import("metal");
-const op = @import("../dflash/operators.zig");
+const op = @import("dflash").operators;
 const Backend = @import("metal_dflash_backend.zig").Backend;
 const Cache = @import("metal_dflash_backend.zig").Cache;
 const dattn = @import("metal_dflash_attention.zig");
 
 /// Rows a stream's K/V ring cycles through: all its caches hold, so rows past the context's end miss its keys.
-pub fn ring(c: @import("../dflash/config.zig").Config) u32 {
+pub fn ring(c: @import("dflash").config.Config) u32 {
     return c.window + 16;
 }
 
@@ -191,7 +191,7 @@ pub fn fillMask(out: []u8, context_rows: u32, queries: u32, window: u32, trained
 }
 
 test "a stream's K/V ring cycles through every row its caches hold" {
-    const c: @import("../dflash/config.zig").Config = .{};
+    const c: @import("dflash").config.Config = .{};
     const caches = @as(usize, c.window + 16) * c.kvWidth() * 2; // caches.zig's rows a layer
     try std.testing.expectEqual(caches, @as(usize, ring(c)) * c.kvWidth() * 2);
     try std.testing.expect(ring(c) >= c.window - 1 + 16); // a full context plus a window's rows past its end
