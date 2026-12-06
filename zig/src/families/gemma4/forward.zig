@@ -37,7 +37,7 @@ pub fn prepare(s: *state.Scratch, segments: []const Segment, ids: []const u32, c
             const lo = s.lo[kind].slice(i32, ids.len);
             for (lo[at..][0..seg.rows], 0..) |*l, i| {
                 const p = p0 + i;
-                l.* = @intCast(if (global or p + 1 <= cfg.window) 0 else p + 1 - cfg.window);
+                l.* = @intCast(if (global or p + 1 <= seg.cache.geo.sliding_window) 0 else p + 1 - seg.cache.geo.sliding_window);
             }
             var sub: usize = 0;
             while (sub < seg.rows) : (sub += attend_rows) {
@@ -55,6 +55,7 @@ pub fn prepare(s: *state.Scratch, segments: []const Segment, ids: []const u32, c
 
 /// A projection: the row path on a chip without tensor units; at 4/64 on the group sums its input's kernel wrote.
 fn project(m: *Model, s: *state.Scratch, e: mtl.ComputeEncoder, l: weights.Linear, x: mtl.Buffer, y: mtl.Buffer, rows: usize) !void {
+    if (l.exlr8) |value| return m.exlr8.?.encode(e, value, .{ .buf = x }, .{ .buf = y, .off = l.col * 2 }, rows, l.y_stride orelse l.n);
     if (l.raw) |raw| return weights.projectRow(&m.projections, m.device, e, raw, l, .{ .buf = x }, y, rows);
     const p = try m.projections.get(m.gpa, m.device, l);
     const out: lane.Ref = .{ .buf = y, .off = l.col * 2 };
@@ -110,6 +111,7 @@ pub fn run(m: *Model, s: *state.Scratch, segments: []const Segment, ids: []const
     bind(e, &.{s.h[0]}, 4);
     e.setValue(embedScale(geo.hidden), 5);
     e.dispatchThreads(.{ .width = geo.hidden / 2, .height = rows }, .{ .width = 256 });
+    if (w.ple) |input| try m.exlr8.?.inputs(e, input, s.ids, s.h[0], rows);
     e.setPipeline(ks.rms);
     bind(e, &.{s.h[0]}, 0);
     bindRef(e, w.layers[0].input_norm, 1);
@@ -123,7 +125,7 @@ pub fn run(m: *Model, s: *state.Scratch, segments: []const Segment, ids: []const
         try layer(m, e, s, segments, &chunks, i, cur, rows, .{}, fused);
         cur = 1 - cur;
     }
-    if (fused) denseTail(m, e, s, geo.layers - 1, 1 - cur, rows); // the last layer's tail, no projection to carry it
+    if (fused) try denseTail(m, e, s, geo.layers - 1, 1 - cur, rows); // the last layer's tail, no projection to carry it
     try project(m, s, e, w.head, s.normed[cur], s.logits, rows);
     e.setPipeline(ks.softcap);
     bind(e, &.{s.logits}, 0);
@@ -166,17 +168,28 @@ pub fn tapOut(e: mtl.ComputeEncoder, m: *const Model, taps: ?mtl.Buffer, spare: 
 }
 
 /// Layer i's dense tail on the window's rows: the next residual and normed input in s.h and s.normed[1 - cur].
-fn denseTail(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, i: usize, cur: usize, rows: usize) void {
+fn denseTail(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, i: usize, cur: usize, rows: usize) !void {
     const l = &m.weights.layers[i];
+    const next = if (i + 1 < m.config.geo.layers) m.weights.layers[i + 1].input_norm else m.weights.final_norm;
+    if (l.ple) |input| {
+        tail(m, e, s, i, cur, rows, s.hn, l.post_feedforward, .{ .buf = m.exlr8.?.buffers[6] }, next, false);
+        try m.exlr8.?.block(e, input, i, s.h[1 - cur], s.y, rows);
+        tail(m, e, s, i, cur, rows, s.h[1 - cur], input.norm, l.scalar, next, true);
+    } else tail(m, e, s, i, cur, rows, s.hn, l.post_feedforward, l.scalar, next, true);
+}
+fn tail(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, i: usize, cur: usize, rows: usize, h: mtl.Buffer, post: weights.Ref, scalar: weights.Ref, next: weights.Ref, tapped: bool) void {
     e.setPipeline(m.kernels.sliding.dense_tail);
-    bind(e, &.{ s.hn, s.y }, 0);
-    bindRef(e, l.post_feedforward, 2);
-    bindRef(e, l.scalar, 3);
-    bindRef(e, if (i + 1 < m.config.geo.layers) m.weights.layers[i + 1].input_norm else m.weights.final_norm, 4);
+    bind(e, &.{ h, s.y }, 0);
+    bindRef(e, post, 2);
+    bindRef(e, scalar, 3);
+    bindRef(e, next, 4);
     e.setValue(cfg.eps, 5);
     bind(e, &.{ s.h[1 - cur], s.normed[1 - cur] }, 6);
     sumsOut(e, s, rows, 8);
-    tapOut(e, m, s.taps, s.hn, i, 10);
+    if (tapped) tapOut(e, m, s.taps, s.hn, i, 10) else {
+        e.setBuffer(s.hn, 0, 10);
+        e.setValue(@as(i32, 0), 11);
+    }
     e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
 }
 
@@ -199,6 +212,7 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
     const global = cfg.global(i);
     const kd: *const Kind = m.kernels.kind(global);
     const l = &m.weights.layers[i];
+    const owner = cfg.cacheOwner(i, geo.cacheLayers()).?;
     const nk = geo.kvHeads(i);
     const dh = cfg.headDim(i);
     const kind: usize = @intFromBool(global);
@@ -242,7 +256,7 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
                 const nch = chunks[r][kind]; // from the first key, in 256-key chunks (prepare)
                 e.setPipeline(kd.decode_attn);
                 e.setBuffer(s.q, r * geo.query_heads * dh * 2, 0);
-                bind(e, &.{ c.k[i], c.v[i] }, 1);
+                bind(e, &.{ c.k[owner], c.v[owner] }, 1);
                 e.setValue([4]i32{ @intCast(rn), @intCast(c.len + sub), @intCast(state.slotsOf(i, c.capacity)), @intCast(nch) }, 3);
                 bind(e, &.{ s.pm, s.pl, s.po }, 4);
                 e.dispatchGroups(.{ .width = nch, .height = nk, .depth = (rn * kd.heads_per_kv + 15) / 16 }, .{ .width = 32 * dh / 128 });
@@ -258,7 +272,7 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
             const direct = !prep and chunks[r][kind] == 1; // one chunk: the kernel writes the merged output itself
             e.setPipeline(kd.partial);
             e.setBuffer(s.q, r * geo.query_heads * dh * 2, 0);
-            bind(e, &.{ c.k[i], c.v[i], c.k[i], c.v[i] }, 1); // the new rows were written first: every key is a cached one
+            bind(e, &.{ c.k[owner], c.v[owner], c.k[owner], c.v[owner] }, 1); // the new rows were written first: every key is a cached one
             e.setBuffer(s.pos, r * 4, 5);
             e.setBuffer(s.lo[kind], r * 4, 6);
             e.setBuffer(s.meta[kind], r * state.meta_ints * 4, 7);
@@ -313,5 +327,5 @@ pub fn layer(m: *Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []co
     e.setValue(@as(i32, @intFromBool(l.gate_up.interleaved)), 5); // one run: its rows interleaved in 16-row blocks
     e.dispatchGroups(.{ .width = geo.intermediate / 64, .height = rows }, .{ .width = 64 });
     if (st.mm) try project(m, s, e, l.down, s.act, s.y, rows);
-    denseTail(m, e, s, i, cur, rows);
+    try denseTail(m, e, s, i, cur, rows);
 }
