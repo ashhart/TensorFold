@@ -27,7 +27,17 @@ pub fn check(c: *const cfg.Config, backend: Backend, p: *cfg.Problem) !qsa.Geome
     }
     return g;
 }
-pub const Options = struct { capacity: usize, window: usize = 16, streams: usize = 1, budget: u64, config_digest: ?[32]u8 = null };
+pub const Options = struct {
+    capacity: usize,
+    window: usize = 16,
+    streams: usize = 1,
+    budget: u64,
+    config_digest: ?[32]u8 = null,
+    embedding_residency: @import("input_embedding.zig").Residency = .auto,
+    embedding: @import("input_embedding.zig").Bytes = .{},
+    pinned_budget: u64 = std.math.maxInt(u64),
+    shared_pool: bool = false,
+};
 pub fn maxBatchRows(o: Options) !usize {
     return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
 }
@@ -39,6 +49,7 @@ pub const Plan = struct {
     auxiliary: usize,
     weights: u64,
     device: u64,
+    embedding: @import("input_embedding.zig").Bytes = .{},
     pub fn make(c: *const cfg.Config, backend: Backend, weights: u64, o: Options, p: *cfg.Problem) !Plan {
         const g = try check(c, backend, p);
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
@@ -83,8 +94,12 @@ pub const Plan = struct {
         } else false;
         const auxiliary: usize = if (indexed) try std.math.mul(usize, 3 + c.rotary / 2, 4) else 0;
         const total = try std.math.add(u64, auxiliary, try std.math.add(u64, weights, try std.math.add(u64, scratch, slots)));
-        if (total > o.budget) return error.Qwen4PathDoesNotFit;
-        return .{ .rows = rows, .scratch = scratch, .state = state, .last_logits = logits, .auxiliary = auxiliary, .weights = weights, .device = total };
+        const admitted = try std.math.add(u64, total, if (o.shared_pool) o.embedding.pinned else 0);
+        if (admitted > o.budget or o.embedding.pinned > o.pinned_budget) {
+            @import("input_embedding.zig").refusal(p, o.embedding, admitted, o.budget, o.pinned_budget);
+            return error.Qwen4PathDoesNotFit;
+        }
+        return .{ .rows = rows, .scratch = scratch, .state = state, .last_logits = logits, .auxiliary = auxiliary, .weights = weights, .device = total, .embedding = o.embedding };
     }
 };
 
@@ -144,4 +159,26 @@ test "Qwen4 native admission: named geometry refusals and the complete device pa
     c.lowrank = 1 << 20;
     const large = try Plan.make(&c, .metal, 0, options, &p);
     try t.expect(large.scratch > large.rows * c.lowrank * 8);
+}
+
+test "Qwen4 input residency: pinned budget and exact device/host breakdown are checked before allocation" {
+    const t = std.testing;
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    var o: Options = .{ .capacity = 32, .budget = std.math.maxInt(u64), .pinned_budget = 1023, .embedding = .{ .stored = 1024, .host_ram = 1024, .pinned = 1024 } };
+    try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .cuda, 100, o, &p));
+    try t.expect(std.mem.indexOf(u8, p.fit_hint[0..p.fit_hint_len], "pinned 1024/1023B/") != null);
+    try t.expect(std.mem.indexOf(u8, p.fit_hint[0..p.fit_hint_len], "host-RAM payload 1024B/") != null);
+    o.pinned_budget = 1024;
+    const plan = try Plan.make(&c, .cuda, 100, o, &p);
+    try t.expectEqual(o.embedding, plan.embedding);
+    o.budget = plan.device - 1;
+    try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .cuda, 100, o, &p));
+    o.shared_pool = true;
+    o.budget = plan.device + 1023;
+    try t.expectError(error.Qwen4PathDoesNotFit, Plan.make(&c, .cuda, 100, o, &p));
+    o.budget += 1;
+    _ = try Plan.make(&c, .cuda, 100, o, &p);
+    try t.expectEqual(@import("input_embedding.zig").Residency.auto, (Options{ .capacity = 32, .budget = 1 }).embedding_residency);
 }

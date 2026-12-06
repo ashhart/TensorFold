@@ -21,6 +21,9 @@ pub const Fixture = struct {
     e: *E,
     doc: std.json.Parsed(Oracle),
     pub fn open() !Fixture {
+        return openMode(.auto);
+    }
+    pub fn openMode(mode: @import("input_embedding.zig").Residency) !Fixture {
         var arena: std.heap.ArenaAllocator = .init(a);
         errdefer arena.deinit();
         const mem = arena.allocator();
@@ -35,7 +38,7 @@ pub const Fixture = struct {
         const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
         const b = try mem.create(n.B);
         b.* = .{};
-        const e = try E.open(a, std.testing.io, path, b, .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64) }, &p, n.Loader{});
+        const e = try E.open(a, std.testing.io, path, b, .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64), .embedding_residency = mode }, &p, n.Loader{});
         errdefer e.close() catch unreachable;
         const doc = try std.json.parseFromSlice(Oracle, mem, @import("device_fixture.zig").cuda_reference, .{});
         return .{ .arena = arena, .tmp = tmp, .b = b, .e = e, .doc = doc };
@@ -66,6 +69,32 @@ test "Qwen4 native numeric: loaded nonzero weights and actual packed graph match
     try t.expectEqual(@as(usize, 0), different);
     try t.expect(f.e.scratch.peak <= f.e.plan.scratch);
     try t.expect(f.b.held <= f.e.plan.device);
+}
+
+test "Qwen4 input residency: default lookup and explicit mapped-host/device rows retain every stored word and logit" {
+    var baseline: ?[]u16 = null;
+    defer if (baseline) |bytes| a.free(bytes);
+    for ([_]@import("input_embedding.zig").Residency{ .auto, .device, .host }) |mode| {
+        var f = try Fixture.openMode(mode);
+        defer f.deinit();
+        const slot = try f.e.lease();
+        const out = try f.run(slot, f.doc.value.tokens);
+        if (baseline) |want| try t.expectEqualSlices(u16, want, out) else baseline = try a.dupe(u16, out);
+        const table = try @import("input_embedding.zig").weight(&f.e.reader);
+        const bytes = f.e.plan.embedding;
+        try t.expectEqual(table.bytes.len, bytes.stored);
+        try t.expectEqual(table.bytes.len, bytes.host_ram);
+        try t.expectEqual(mode == .auto, f.e.weights.input.buffer == null);
+        try t.expectEqual(@as(usize, if (mode == .host) 1 else 0), f.b.maps);
+        try t.expectEqual(@as(u64, if (mode == .host) table.bytes.len else 0), bytes.pinned);
+        try t.expectEqual(@as(u64, if (mode == .device) table.bytes.len else 0), bytes.device);
+        if (f.e.weights.input.buffer) |buffer| try t.expectEqualSlices(u8, table.bytes, buffer);
+        // A failed completion retains the mapped storage and its checkpoint owner until a successful retry.
+        f.b.fail_drain = true;
+        try t.expectError(error.PlantedDrain, f.e.close());
+        try t.expectEqual(@as(usize, @intCast(bytes.pinned)), f.b.mapped_bytes);
+        f.b.fail_drain = false;
+    }
 }
 test "Qwen4 native numeric: every prompt cut, saved state, concurrent stream and partial rejection are exact" {
     var f = try Fixture.open();

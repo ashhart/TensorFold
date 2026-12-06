@@ -21,6 +21,7 @@ pub fn Model(comptime B: type) type {
         readout: Hc,
         head: Matrix,
         embedding: []const u8,
+        embedding_bytes: @import("input_embedding.zig").Bytes = .{},
         /// Readers and placed allocations outlive this descriptor; closing it frees no borrowed device buffer.
         pub fn init(a: std.mem.Allocator, w: *Weights, p: *cfg.Problem) !Self {
             var arena: std.heap.ArenaAllocator = .init(a);
@@ -58,7 +59,7 @@ pub fn Model(comptime B: type) type {
             const readout = try loader.hc(try loader.name("{s}hyper_connection_mixer", .{pre}), false);
             const output_head = try loader.matrix(head, "", c.vocab, c.hidden);
             // Finish every arena allocation before copying its final ownership state into the result.
-            return .{ .storage = arena, .weights = w, .c = c, .layers = layers, .readout = readout, .head = output_head, .embedding = embedding };
+            return .{ .storage = arena, .weights = w, .c = c, .layers = layers, .readout = readout, .head = output_head, .embedding = embedding, .embedding_bytes = w.embedding_bytes };
         }
         pub fn deinit(s: *Self) void {
             s.storage.deinit();

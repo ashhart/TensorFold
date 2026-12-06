@@ -58,6 +58,8 @@ pub fn report(out: *std.Io.Writer, c: *const F.Config, inventory: plan.Inventory
 }
 fn details(out: *std.Io.Writer, f: plan.Fit, automatic: bool) !void {
     try out.print("weights {d:.3} GiB; KV/state {d:.3} GiB per stream at --context {d}\n", .{ gib(f.plan.weights), gib(f.plan.state + f.plan.last_logits), f.context });
+    const embedding = f.plan.embedding;
+    try out.print("input embedding: device {d} B ({d:.9} GiB), pinned {d} B ({d:.9} GiB), host-RAM payload {d} B ({d:.9} GiB); tied head {s}\n", .{ embedding.device, gib(embedding.device), embedding.pinned, gib(embedding.pinned), embedding.host_ram, gib(embedding.host_ram), if (embedding.shared_head) "shared" else "separate" });
     try out.print("scratch {d:.3} GiB; draw {d:.3} GiB; auxiliary {d:.3} GiB; prompt cache {d:.3} GiB ({s})\n", .{ gib(f.plan.scratch), gib(f.draw), gib(f.plan.auxiliary), gib(f.cache), if (automatic) "automatic" else "explicit" });
 }
 

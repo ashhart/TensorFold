@@ -3,6 +3,7 @@ pub fn Backend(comptime cuda: type) type {
     return struct {
         const Self = @This();
         pub const Buffer = cuda.DeviceBuffer;
+        pub const Mapped = struct { host: cuda.HostBuffer, buffer: Buffer };
         driver: *const cuda.Driver,
         stream: cuda.Stream,
         context: ?*const cuda.Context = null,
@@ -38,6 +39,17 @@ pub fn Backend(comptime cuda: type) type {
             try self.enter();
             if (self.stream.d != self.driver) return error.Qwen4DeviceContext;
             return Buffer.fromHost(self.driver, bytes);
+        }
+        pub fn mapEmbedding(self: *Self, bytes: []const u8) !Mapped {
+            try self.enter();
+            var host = try cuda.HostBuffer.allocMapped(self.driver, bytes.len);
+            errdefer host.free();
+            @memcpy(host.bytes, bytes);
+            return .{ .host = host, .buffer = .{ .d = self.driver, .ptr = try host.device(), .len = bytes.len, .borrowed = true } };
+        }
+        pub fn unmapEmbedding(_: *Self, mapped: Mapped) void {
+            var host = mapped.host;
+            host.free();
         }
         /// The shared copy-source owner retains a pinned copy until this inference stream finishes reading it.
         pub fn write(self: *Self, to: Buffer, offset: usize, bytes: []const u8) !void {

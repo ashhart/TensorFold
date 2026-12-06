@@ -5,10 +5,13 @@ const a = t.allocator;
 const cfg = @import("config.zig");
 pub const B = struct {
     pub const Buffer = []align(16) u8;
+    pub const Mapped = struct { buffer: Buffer };
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
     writes: usize = 0,
+    mapped_bytes: usize = 0,
+    maps: usize = 0,
     pub fn allocationBytes(n: usize) !u64 {
         return n;
     }
@@ -22,6 +25,16 @@ pub const B = struct {
         const out = try b.allocate(bytes.len);
         @memcpy(out, bytes);
         return out;
+    }
+    pub fn mapEmbedding(b: *B, bytes: []const u8) !Mapped {
+        const buffer = try b.upload(bytes);
+        b.mapped_bytes += bytes.len;
+        b.maps += 1;
+        return .{ .buffer = buffer };
+    }
+    pub fn unmapEmbedding(b: *B, mapped: Mapped) void {
+        b.mapped_bytes -= mapped.buffer.len;
+        b.release(mapped.buffer);
     }
     pub fn release(b: *B, bytes: Buffer) void {
         b.held -= bytes.len;
@@ -165,6 +178,8 @@ test "Qwen4 engine owner: whole-path budget before allocation, shared rows, exac
     try t.expectEqualStrings("config.json changed during admission", p.name());
     o.config_digest = null;
     const e = try E.open(a, std.testing.io, path, &b, o, &p, Loader{});
+    try t.expect(e.weights.input.buffer == null);
+    try t.expectEqual(@as(usize, 0), b.maps);
     const left = try e.lease();
     const right = try e.lease();
     try t.expectError(error.Qwen4NoStreamSlot, e.lease());
