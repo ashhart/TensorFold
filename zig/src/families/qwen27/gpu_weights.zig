@@ -31,6 +31,7 @@ pub const Weights = struct {
     physical_layers: []Layer = &.{},
     embed: projection.Triple,
     embed_bf16: ?Tensor = null,
+    exlr8: bool = false,
     norm: Tensor,
     head: Linear,
     /// The draft head, once loadMtp read it; embed and head stay the target's.
@@ -60,7 +61,7 @@ pub const Weights = struct {
 };
 
 fn uniform(p: Linear) bool {
-    return p.sn == null and p.bits == 4 and p.group == 64 and p.runs.len == 0;
+    return p.exlr8 == null and p.sn == null and p.bits == 4 and p.group == 64 and p.runs.len == 0;
 }
 
 /// Modules the graph reads only through repacked copies: their tensors stay in the files until load stages them.

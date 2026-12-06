@@ -15,6 +15,7 @@ pub const packTiles = shared.packTiles;
 pub const SnMat = shared.SnMat;
 pub const SnRun = shared.SnRun;
 pub const SnLinear = shared.SnLinear;
+pub const Exlr8Weight = shared.Exlr8Weight;
 test {
     _ = shared;
 }
