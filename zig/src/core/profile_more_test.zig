@@ -9,6 +9,7 @@ test "stable profile: missing family rows have the requested classes and exact s
         .{ .id = .TENSORFOLD_DORY_KV_PAGES, .family = "dory", .backend = "cuda", .class = .arithmetic },
         .{ .id = .GEMMA_DRAFT_BF16, .family = "gemma4", .backend = "metal", .class = .debug },
         .{ .id = .TF_ANE_COLUMNS, .family = "qwen3_5", .backend = "metal", .class = .experimental },
+        .{ .id = .TF_ANE_COLUMNS, .family = "qwen4_exp", .backend = "metal", .class = .experimental },
         .{ .id = .TF_PROMPT_ROWS, .family = "qwen3_5_moe", .backend = "metal", .class = .arithmetic },
     }) |c| {
         const row = p.entry(c.id);
