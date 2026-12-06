@@ -188,6 +188,7 @@ test "encoder indirect barrier and dispatchIndirect behavior" {
 
 test "compute pipeline stage subgroup flags" {
     const ctrl_caps = DeviceCaps{
+        .vendor_id = 0x8086,
         .has_subgroup_size_ctrl = true,
         .min_subgroup_size = 8,
         .max_subgroup_size = 32,
@@ -222,4 +223,43 @@ test "compute pipeline stage subgroup flags" {
     const w32_unavail = gpu_pipeline.computeStageSubgroupConfig(wave64_only, true, true);
     try std.testing.expectEqual(@as(vk.VkPipelineShaderStageCreateFlags, 0), w32_unavail.flags);
     try std.testing.expect(!w32_unavail.attach_required_wave32);
+}
+
+const no_stage_flags: vk.VkPipelineShaderStageCreateFlags = 0;
+
+// Non-Intel non-wave32 stages must match main: flags 0 and no required subgroup size; wave32 is unchanged.
+fn expectMainSubgroupConfig(caps: DeviceCaps) !void {
+    for ([_]bool{ true, false }) |full| {
+        const cfg = gpu_pipeline.computeStageSubgroupConfig(caps, full, false);
+        try std.testing.expectEqual(no_stage_flags, cfg.flags);
+        try std.testing.expect(!cfg.attach_required_wave32);
+    }
+    const w32 = gpu_pipeline.computeStageSubgroupConfig(caps, true, true);
+    try std.testing.expectEqual(vk.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT, w32.flags);
+    try std.testing.expect(w32.attach_required_wave32);
+}
+
+test "compute pipeline varying subgroup size on intel" {
+    const intel = DeviceCaps{ .vendor_id = 0x8086, .has_subgroup_size_ctrl = true, .min_subgroup_size = 8, .max_subgroup_size = 32 };
+    const cfg = gpu_pipeline.computeStageSubgroupConfig(intel, true, false);
+    try std.testing.expectEqual(vk.VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT, cfg.flags);
+    try std.testing.expect(!cfg.attach_required_wave32);
+}
+
+test "compute pipeline subgroup flags on amd match main" {
+    try expectMainSubgroupConfig(.{ .vendor_id = 0x1002, .has_subgroup_size_ctrl = true, .min_subgroup_size = 32, .max_subgroup_size = 64 });
+}
+
+test "compute pipeline subgroup flags on nvidia match main" {
+    try expectMainSubgroupConfig(.{ .vendor_id = 0x10DE, .has_subgroup_size_ctrl = true, .min_subgroup_size = 32, .max_subgroup_size = 32 });
+}
+
+test "compute pipeline subgroup flags without size control" {
+    for ([_]u32{ 0x8086, 0x1002, 0x10DE }) |vendor_id| {
+        for ([_]bool{ true, false }) |wave32| {
+            const cfg = gpu_pipeline.computeStageSubgroupConfig(.{ .vendor_id = vendor_id }, true, wave32);
+            try std.testing.expectEqual(no_stage_flags, cfg.flags);
+            try std.testing.expect(!cfg.attach_required_wave32);
+        }
+    }
 }
