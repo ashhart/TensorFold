@@ -134,12 +134,16 @@ pub const Vision = struct {
         width: usize,
         limits: Limits,
     ) !*Vision {
+        return openWithWeights(gpa, io, d, s, dir, dir, width, limits);
+    }
+
+    pub fn openWithWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8, weights_dir: []const u8, width: usize, limits: Limits) !*Vision {
         const settings = try Settings.read(gpa, io, dir) orelse return error.NoQwenVision;
         const c = settings.tower;
         if (c.out_hidden != width) return error.UnsupportedQwenVision;
         const v = try gpa.create(Vision);
         errdefer gpa.destroy(v);
-        const tower = try Tower.load(gpa, io, d, s, dir, c);
+        const tower = try Tower.load(gpa, io, d, s, weights_dir, c);
         const markers = [3]u32{ c.vision_start, c.image_token, c.vision_end };
         v.* = .{ .gpa = gpa, .io = io, .shared = settings.processor, .tower = tower, .limits = limits, .markers = markers };
         return v;
