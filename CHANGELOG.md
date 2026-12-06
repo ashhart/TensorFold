@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Engines now reject out-of-range config.json numbers with defaults instead of panicking during model load (#6115).
+
 - Inkling 2 Small: add a CUDA load canary for rank-local Kortexa EXL3 weights using the shared family plan. Thanks @francip for #3612. (#6600)
 
 - fix(mlx_tf): refuse malformed config.json instead of panicking (#6508). Thanks to @joshuaswarren.
