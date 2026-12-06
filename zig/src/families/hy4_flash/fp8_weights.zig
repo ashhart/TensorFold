@@ -315,6 +315,14 @@ pub fn checkStored(ck: *Checkpoint, text: Text, stored: Stored) !void {
     if (!ck.has(name)) return error.UnsupportedQuantization;
 }
 
+/// The build's MLP storage, its kernels loaded with AllKernels (`fp4_loaded`) and its tensors where the file says.
+pub fn storedFor(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, ck: *Checkpoint, text: Text, fp4_loaded: bool) !Stored {
+    const stored = try Stored.read(gpa, io, dir);
+    if (stored == .nvfp4 and !fp4_loaded) return error.FormatNotLoaded;
+    try checkStored(ck, text, stored);
+    return stored;
+}
+
 /// Map every backbone tensor and mark DFly2 and vision prefixes as skipped on purpose.
 pub fn mapped(gpa: std.mem.Allocator, ck: *Checkpoint, text: Text) !Map {
     return mappedAs(gpa, ck, text, .fp8);
