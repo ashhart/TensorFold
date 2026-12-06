@@ -41,7 +41,7 @@ fn input(r: *Rig, rows: usize, width: usize, seed: u64, nonfinite: bool) !T {
 fn equal(want: []const u8, got: []const u8) !void {
     if (!std.mem.eql(u8, want, got)) return error.DFlash2MetalBits;
 }
-fn check(a: std.mem.Allocator, device: M.Device, queue: M.Queue, part: Part, rows: usize, secondary: usize, nonfinite: bool) !void {
+fn check(a: std.mem.Allocator, device: M.Device, queue: M.Queue, part: Part, rows: usize, secondary: usize, nonfinite: bool, window: u32) !void {
     var rig: Rig = .{ .a = a, .device = device, .queue = queue };
     defer rig.deinit();
     var session = M.CommandSession.init(a, queue);
@@ -85,9 +85,9 @@ fn check(a: std.mem.Allocator, device: M.Device, queue: M.Queue, part: Part, row
             const kr = try input(&rig, 2175, 256, 126, false);
             const vr = try input(&rig, 2175, 256, 127, false);
             const begin: u64 = 4 * 2175 - 17;
-            attention = .{ .q = x, .k = kb, .v = vb, .keys = kr.buffer, .values = vr.buffer, .cap = 2175, .begin = begin, .end = begin + secondary, .heads = 16, .kv_heads = 2, .dim = 128, .window = 2048, .causal = true, .scale = 0.125 };
+            attention = .{ .q = x, .k = kb, .v = vb, .keys = kr.buffer, .values = vr.buffer, .cap = 2175, .begin = begin, .end = begin + secondary, .heads = 16, .kv_heads = 2, .dim = 128, .window = window, .causal = true, .scale = 0.125 };
             // Ring handles name offset zero, as the serving cache does; prefix words are immutable inputs too.
-            try oracle.attend(.{ .q = host(x), .k = host(kb), .v = host(vb), .keys = kr.buffer.contents()[0..kr.buffer.length()], .values = vr.buffer.contents()[0..vr.buffer.length()], .cap = 2175, .begin = begin, .end = begin + secondary, .heads = 16, .kv_heads = 2, .dim = 128, .window = 2048, .causal = true, .scale = 0.125 }, undefined, hy);
+            try oracle.attend(.{ .q = host(x), .k = host(kb), .v = host(vb), .keys = kr.buffer.contents()[0..kr.buffer.length()], .values = vr.buffer.contents()[0..vr.buffer.length()], .cap = 2175, .begin = begin, .end = begin + secondary, .heads = 16, .kv_heads = 2, .dim = 128, .window = window, .causal = true, .scale = 0.125 }, undefined, hy);
         },
     }
     const original = try a.dupe(u8, try rig.inputBytes());
@@ -142,20 +142,21 @@ pub fn run(a: std.mem.Allocator, device: M.Device, queue: M.Queue, only: ?[]cons
     var cases: usize = 0;
     for ([_]usize{ 8, 128 }) |rows| {
         for ([_]usize{ 128, 2048 }) |dim| for ([_]bool{ false, true }) |nf| {
-            try check(a, device, queue, .norm, rows, dim, nf);
+            try check(a, device, queue, .norm, rows, dim, nf, 0);
             cases += 1;
         };
         for ([_]bool{ false, true }) |nf| {
-            try check(a, device, queue, .rope, rows, 128, nf);
+            try check(a, device, queue, .rope, rows, 128, nf, 0);
             cases += 1;
         }
         for (0..2) |branch| {
-            try check(a, device, queue, .conv, rows, branch, false);
+            try check(a, device, queue, .conv, rows, branch, false, 0);
             cases += 1;
         }
     }
-    for ([_]usize{ 0, 40, 2047 }) |kept| for ([_]bool{ false, true }) |nf| {
-        try check(a, device, queue, .attention, 8, kept, nf);
+    // 2048 is the declared window; serving passes 2047 (the window less the query's own row)
+    for ([_]u32{ 2048, 2047 }) |window| for ([_]usize{ 0, 40, 2047 }) |kept| for ([_]bool{ false, true }) |nf| {
+        try check(a, device, queue, .attention, 8, kept, nf, window);
         cases += 1;
     };
     try topk(a, device, queue);
