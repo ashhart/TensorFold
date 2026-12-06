@@ -259,6 +259,7 @@ const linux_host = [_][]const u8{
     "test-snapshot-index-host",
     "test-startup-states-corpus-host",
     "test-tp-fate-host",
+    "test-video-encode-host",
     "test-video-layout-linux",
     "test-windows-port-host",
     "test-xpu-refusal-host",
