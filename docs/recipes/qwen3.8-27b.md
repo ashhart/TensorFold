@@ -556,3 +556,27 @@ a repeating client's next question with the same system prompt and tools resumes
 none, since its resume point already sits at the previous reply's end. Raw-token prompts carry no starts and are
 unchanged, and SenseNova-Loop checkpoints, which the same Metal host serves, keep main's plan with the switch on.
 Replies are token-identical to a fresh cache-off pass, greedy and seeded, with and without DFlash2 (#3617).
+
+## Kindling AI EXLR8 bit235
+
+The manifest-based loader reads `kindlingai/qwen3.8-27b-exlr8-bit235` at revision
+`f107b46b49451e785425f5bc4eee62289b5d5a1e`. Thanks to @kindlingai for the EXLR8 format
+and published weights. `manifests/exlr8-manifest-bit235.json` selects the k2/k3 PMCGX matrices
+in `dense/`; ordinary BF16 tensors, the untied head and MTP payload retain their stored values.
+The loader does not apply the model card's optional int4 head or affine MTP conversion.
+
+Metal and CUDA use the existing Qwen graph and core EXLR8 fused projections. `--mtp-drafts 3`
+uses the raw BF16 MTP head, including on tensor-unit Macs for this release. Metal MTP still
+requires `TF_QWEN27_METAL_KV_PAGES=0`. Images use the existing Qwen-VL tower and the
+`dense/exlr8-extra-vision.safetensors` file. This profile requires one GPU; Metal Myelin and
+explicit CUDA embedding-residency or prompt-INT8 overrides are refused by name.
+
+Host placement and portable decoder checks are separate from device qualification. Full
+checkpoint loads, compiler resources, greedy repeatability, drafted/plain equality and images
+still require GB10 and M5 Ultra receipts. The original checkpoint routes retain their existing
+loaders and projection arithmetic. No 24 GB memory or throughput claim is made for this path.
+
+For exact comparison with `tf-exlr8-dump`, build `tf-qwen27-exlr8-pack-dump`. It accepts the
+model directory followed by pairs of canonical family tensor names and FP32 output filenames.
+It materializes the original compressed bytes and scales in the same pack both adapters upload;
+it is a host diagnostic, not GPU execution or readback. Compare complete files with `cmp`.

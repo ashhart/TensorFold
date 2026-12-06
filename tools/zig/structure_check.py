@@ -17,6 +17,8 @@ COMPILER = frozenset({"std", "builtin"})
 CORE = "core"
 # Cross-family reaches agreed to stay; every other new family -> family edge is an ERROR.
 ALLOWED_FAMILY_EDGES = {
+    ("families/qwen27", "families/qwen_shared"): "Qwen27 Metal shares EXLR8 placement with its CUDA adapter.",
+    ("families/qwen3_5", "families/qwen_shared"): "Qwen27 CUDA shares EXLR8 placement with its Metal adapter.",
     ("families/qwen3", "families/llama"): "Qwen3's Metal prompt path runs llama's dense Metal forward.",
     ("families/qwen27", "families/dflash"): "qwen27 wires its z-lab DFlash2 drafter through the shared runtime.",
     ("families/flint", "families/dflash"): "flint's Ornith drafter runs the shared DFlash2 runtime.",
@@ -26,6 +28,8 @@ ADD_IMPORT = re.compile(r'addImport\(\s*"(\w+)"\s*,\s*([^;]*?)\)\s*;', re.S)
 # A declaration (const/var) or a reassignment of a module variable; field inits (.x = ...) and == are not bindings.
 MODULE_VAR = re.compile(r'(?<![\w.])((?:const|var)\s+)?(\w+)\s*=(?!=)\s*([^;]*?createModule[^;]*?);', re.S)
 ROOT_PATH = re.compile(r'"(zig/src/[^"]+\.zig)"')
+# The shared-reader builder prefixes these literal .path values with zig/src/.
+SHARED_READER = re.compile(r'wireOne\(\s*b\s*,\s*null\s*,\s*\.\{\s*\.name\s*=\s*"(\w+)"\s*,\s*\.path\s*=\s*"([^"]+\.zig)"', re.S)
 
 
 def module_of(path):
@@ -121,8 +125,13 @@ def visible(decls, name, pos):
 def named_modules(files):
     """Each named import's module, only from literal evidence; a name with roots in two modules maps to None."""
     found = defaultdict(set)
-    for text in build_files(files).values():
+    for path, text in build_files(files).items():
         text = code(text)
+        if path == "zig/build/qwen35_layers.zig":
+            for name, relative in SHARED_READER.findall(text):
+                root = posixpath.normpath(SRC + relative)
+                if root.startswith(SRC) and root in files:
+                    found[name].add(module_of(root))
         roots_at = bound_roots(text)
         for m in ADD_IMPORT.finditer(text):
             roots = ROOT_PATH.findall(m[2]) or roots_at(m[2].strip(), m.start())
