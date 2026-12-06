@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add opt-in SenseNova-Loop-9B CUDA MTP drafting from its BF16 side file, with shared verification and rollback. Thanks @Maxrio9 for #3867. (#6594)
+
 - vulkan_tf: route Intel UMA pack cache loads to streaming by default (#6518). Thanks to @Gavinbombay.
 
 - perf_receipt: a logprobs prompt a backend refuses is recorded in the receipt as skipped with the server's reason and the run continues; verify accepts that skip only for a prompt the pack marks as logprobs and only with that exact reason, on both arms identically (#6327).
