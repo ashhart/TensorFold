@@ -12,15 +12,28 @@ if [ ! -d "ffmpeg-$version" ]; then
   echo "$sha256  ffmpeg-$version.tar.xz" | shasum -a 256 -c -
   tar xf "ffmpeg-$version.tar.xz"
 fi
+# Encoders libtfvideo may mux: permissive (BSD/Apache-2.0) codecs only, so never --enable-gpl or libx264/libx265.
+encoders=""
+if command -v pkg-config >/dev/null && pkg-config --exists openh264 2>/dev/null; then
+  encoders="$encoders --enable-libopenh264 --enable-encoder=libopenh264"
+fi
+if command -v pkg-config >/dev/null && pkg-config --exists vpx 2>/dev/null; then
+  encoders="$encoders --enable-libvpx --enable-encoder=libvpx --enable-encoder=libvpx-vp9"
+fi
+if command -v pkg-config >/dev/null && pkg-config --exists SvtAv1Enc 2>/dev/null; then
+  encoders="$encoders --enable-libsvtav1 --enable-encoder=libsvtav1"
+fi
 cd "ffmpeg-$version"
 ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic \
   --disable-programs --disable-doc --disable-network --disable-autodetect --disable-everything \
-  --disable-avdevice --disable-avfilter --disable-swresample \
+  --disable-avdevice --disable-avfilter --disable-swresample --disable-gpl --disable-nonfree \
   --enable-avcodec --enable-avformat --enable-swscale \
   --enable-decoder=h264,hevc,vp8,vp9,mpeg4 \
   --enable-parser=h264,hevc,vp8,vp9,mpeg4video \
   --enable-demuxer=mov,matroska \
-  --enable-bsf=vp9_superframe_split
+  --enable-muxer=mov,mp4,matroska,webm \
+  --enable-bsf=vp9_superframe,vp9_superframe_split \
+  $encoders
 make -j"$(getconf _NPROCESSORS_ONLN)"
 make install
 echo "FFmpeg $version in $prefix"
