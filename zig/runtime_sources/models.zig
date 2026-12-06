@@ -7,6 +7,11 @@ const g4 = @import("../src/families/gemma4/kernels.zig");
 const gcfg = @import("../src/families/gemma4/config.zig");
 const gmm = @import("../src/families/gemma4/affine_mm.zig");
 pub fn add(s: *Set, device: mtl.Device) !void {
+    try s.raw("gemma4", "EXLR8 per-layer inputs", ks.gemma4_exlr8);
+    for ([_]bool{ false, true }) |global| {
+        try s.rawFrom("gemma4", if (global) "E4B-global-embed16" else "E4B-sliding-embed16", &.{ks.gemma4_glue}, try g4.glueSource(s.a, gcfg.e4b, global, false, 16));
+        try s.rawFrom("gemma4", "E4B-attention", &.{ ks.gemma4_prompt_attention, ks.nax }, try g4.promptSource(device, s.a, gcfg.e4b, global));
+    }
     const precise = mtl.CompileOptions{ .language = mtl.mlx().language, .math_functions = .precise };
     for ([_]gcfg.Geometry{ gcfg.dense31b, gcfg.unified12b }) |geo| {
         for ([_]bool{ false, true }) |global| {
