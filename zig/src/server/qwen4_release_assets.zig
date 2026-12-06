@@ -53,7 +53,7 @@ fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8) !?Pa
         else => return e,
     };
     defer a.free(raw_config);
-    if (!matches(raw_config, config_sha) and !@import("../families/qwen4/tfq_release.zig").v2b(raw_config)) return null;
+    if (!matches(raw_config, config_sha) and !@import("qwen4_release").v2b(raw_config)) return null;
     for ([_][]const u8{ "tokenizer.json", "tokenizer/tokenizer.json" }) |candidate| {
         const path = try std.fs.path.join(a, &.{ model_dir, candidate });
         defer a.free(path);
@@ -106,8 +106,8 @@ test "Qwen4 release assets: old Ultra and V2b select the same digest-checked bun
     defer tmp.cleanup();
     const dir = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     for ([_][]const u8{
-        @embedFile("../families/qwen4/fixtures/tfq-ultra-config.json"),
-        @embedFile("../families/qwen4/fixtures/tfq-v2b-config.json"),
+        @embedFile("fixtures/qwen4-tfq-ultra-config.json"),
+        @embedFile("fixtures/qwen4-tfq-v2b-config.json"),
     }) |config| {
         try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
         const selected = (try paths(mem, io, dir, "release/bin/tensorfold-native")).?;
