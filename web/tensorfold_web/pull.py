@@ -55,7 +55,7 @@ def repo_id(value: object) -> str:
 
 
 def _snapshot(repo: str) -> tuple[str, int]:
-    """Resolve both the revision and its admission size from the same hub response."""
+    """Resolve the commit SHA and total bytes; files_metadata=True populates integer sizes on every sibling, fail-closed."""
 
     from huggingface_hub import HfApi
 
@@ -125,6 +125,7 @@ class Downloads:
     def __init__(self) -> None:
         self.jobs: dict[str, Progress] = {}
         self._procs: dict[str, subprocess.Popen] = {}
+        self._epochs: dict[str, int] = {}
         self._lock = threading.Lock()
 
     def get(self, repo: str) -> Progress:
@@ -140,25 +141,38 @@ class Downloads:
             jobs = list(self.jobs.values())
         return [j.to_dict() for j in jobs]
 
-    def resolve(self, repo: str) -> tuple[str, int]:
-        """The revision and size a start pins: the hub round-trip, which the route makes outside the engine gate."""
-
-        return _snapshot(repo_id(repo))
-
-    def start(self, repo: str, *, total_bytes: int | None = None, resolved: tuple[str, int] | None = None) -> Progress:
-        """Start one job for ``repo``; a second call while it runs returns the running job (checked under the lock)."""
+    def running_or_epoch(self, repo: str) -> tuple[Progress | None, int]:
+        """Return the active job (if running) and the repo's attempt epoch under one lock."""
 
         repo_id(repo)
         with self._lock:
             old = self.jobs.get(repo)
-            if old is not None and old.state == "running":
-                return old
-        revision, measured = resolved if resolved is not None else _snapshot(repo)
+            active = old if old is not None and old.state == "running" else None
+            return active, self._epochs.get(repo, 0)
+
+    def resolve(self, repo: str) -> tuple[str, int]:
+        """The revision and size a start pins: the hub round-trip, which callers make outside the engine gate."""
+
+        return _snapshot(repo_id(repo))
+
+    def start(self, repo: str, *, resolved: tuple[str, int], total_bytes: int | None = None,
+              expected_epoch: int | None = None) -> Progress:
+        """Start one job for ``repo`` from a pre-resolved ``(revision, size)``; a running job wins and discards ``resolved``."""
+
+        repo_id(repo)
+        revision, measured = resolved
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("download revision must be a resolved commit")
+        if type(measured) is not int or measured < 0:
+            raise ValueError("resolved download size must be a non-negative integer")
         total_bytes = max(int(total_bytes or 0), measured)
         with self._lock:
             old = self.jobs.get(repo)
             if old is not None and old.state == "running":
+                # An active download for this repo always wins over a concurrent caller's newly resolved snapshot.
                 return old
+            if expected_epoch is not None and self._epochs.get(repo, 0) != expected_epoch:
+                raise SnapshotUnavailable("download state changed while resolving the checkpoint; retry")
             # each attempt its own record: a stopped attempt's worker, finishing late, writes only to its own
             job = Progress(repo, revision=revision)
             on_disk = bytes_on_disk(repo)
@@ -166,6 +180,7 @@ class Downloads:
             if free < need:
                 raise NoRoom(f"not enough room on disk: this download needs {_gb(need)} more "
                              f"(a {_gb(MARGIN_BYTES)} margin included) and {_gb(free)} are free")
+            self._epochs[repo] = self._epochs.get(repo, 0) + 1
             self.jobs[repo] = job
             job.state, job.error, job.started_at, job.finished_at = "running", None, time.time(), None
             job.total_bytes, job.done_bytes = int(total_bytes or 0), on_disk
@@ -190,6 +205,7 @@ class Downloads:
             if job is None or job.state != "running" or proc is None:
                 return False
             job.state, job.error = "cancelled", None
+            self._epochs[repo] = self._epochs.get(repo, 0) + 1
         proc.terminate()
         try:
             proc.wait(timeout=10)
