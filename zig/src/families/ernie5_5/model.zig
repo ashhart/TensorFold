@@ -92,8 +92,6 @@ pub const Model = struct {
     row: u64 = 0, // the rows folded, then normed
     rown: u64 = 0,
     logits: u64 = 0, // fp32 [heads][vocab]: the last row's MultiMax logits, or a window's rows'
-    tok_host: []i32 = &.{},
-    cnt_host: []i32 = &.{},
     buffers: std.ArrayList(DeviceBuffer) = .empty,
 
     fn buf(m: *Model, len: usize) !u64 {
@@ -270,8 +268,6 @@ pub const Model = struct {
         m.row = try m.buf(m.heads() * hidden * 2);
         m.rown = try m.buf(m.heads() * hidden * 2);
         m.logits = try m.buf(m.heads() * @as(usize, c.vocab) * 4);
-        m.tok_host = try gpa.alloc(i32, rows * width);
-        m.cnt_host = try gpa.alloc(i32, rows);
         return m;
     }
 
@@ -327,8 +323,6 @@ pub const Model = struct {
         if (m.paging) |*p| p.deinit();
         for (m.buffers.items) |*b| b.free();
         m.buffers.deinit(m.gpa);
-        m.gpa.free(m.tok_host);
-        m.gpa.free(m.cnt_host);
         m.gpa.free(m.moe_host);
         m.* = undefined;
     }
@@ -471,15 +465,10 @@ pub const Model = struct {
             if (id >= c.vocab) return error.TokenOutOfVocab;
             try copy(k, s, m.w.embed + id * hidden * 2, m.e + r * hidden * 2, hidden * 2);
         }
-        // cc-defer: HCA lists built on the host (one for every HCA layer), so the last call's kernels finish first
-        try s.synchronize();
+        // the HCA lists (one for every HCA layer) on the stream, after the last call's kernels read theirs
         try m.checkPeer();
         const width = m.store.width();
-        try m.store.lists(p0, n, width, m.tok_host, m.cnt_host);
-        const hb_tok = DeviceBuffer{ .d = m.d, .ptr = m.hb.tok, .len = n * width * 4, .borrowed = true };
-        try hb_tok.upload(0, std.mem.sliceAsBytes(m.tok_host[0 .. n * width]));
-        const hb_cnt = DeviceBuffer{ .d = m.d, .ptr = m.hb.cnt, .len = n * 4, .borrowed = true };
-        try hb_cnt.upload(0, std.mem.sliceAsBytes(m.cnt_host[0..n]));
+        try m.k.index.hcaLists(s, m.store, p0, n, m.hb.tok, m.hb.cnt);
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         var cur: usize = 0;
         for (m.w.layers, st.layers, 0..) |*wl, ls, li| {
