@@ -389,6 +389,7 @@ pub fn parse(allocator: std.mem.Allocator, json_text: []const u8, why: *Why) !Co
         }
     }
     try engram(&c, text, why);
+    try @import("dfly_config.zig").check(top, c, why);
     const ids = try eos_ids.resolve(allocator, parsed.value, .null, c.vocab);
     defer allocator.free(ids);
     try setEos(&c, ids);
@@ -432,4 +433,44 @@ test "parse accepts both engram_fp8_embedding true and false" {
     defer testing.allocator.free(alt);
     const c_false = try parse(testing.allocator, alt, &why);
     try testing.expect(!c_false.engram_fp8_embedding);
+}
+
+test "DFly2 metadata cannot silently select another CUDA draft graph" {
+    const a = std.testing.allocator;
+    const raw = @embedFile("fixtures/config.json");
+    const changes = [_][2][]const u8{
+        .{ "\"dfly_mask_token_id\": 120009", "\"dfly_mask_token_id\": 120010" },
+        .{ "\"dfly_num_hidden_layers\": 5", "\"dfly_num_hidden_layers\": 4" },
+        .{ "\"dfly_mtp_fusion\": \"slot0\"", "\"dfly_mtp_fusion\": \"mean\"" },
+        .{ "\"dfly_enable_hidden_correction\": true", "\"dfly_enable_hidden_correction\": false" },
+        .{ "\"dfly_target_index_topk\": 2048", "\"dfly_target_index_topk\": 1024" },
+        .{ "\"dfly_context_local_window\": null", "\"dfly_context_local_window\": 512" },
+    };
+    for (changes) |pair| {
+        try std.testing.expect(std.mem.indexOf(u8, raw, pair[0]) != null);
+        const changed = try std.mem.replaceOwned(u8, a, raw, pair[0], pair[1]);
+        defer a.free(changed);
+        var why: Why = .{};
+        try std.testing.expectError(error.UnsupportedDraftConfig, parse(a, changed, &why));
+        try std.testing.expect(std.mem.indexOf(u8, why.text(), "dfly_") != null);
+    }
+}
+
+test "DFly2 metadata checks both target source maps and malformed draft counts" {
+    const a = std.testing.allocator;
+    const raw = @embedFile("fixtures/config.json");
+    for ([_][]const u8{ "dfly_target_kv_layers", "dfly_target_index_layer" }) |key| {
+        var doc = try std.json.parseFromSlice(std.json.Value, a, raw, .{});
+        defer doc.deinit();
+        doc.value.object.getPtr(key).?.array.items[0] = .{ .integer = 26 };
+        const changed = try std.json.Stringify.valueAlloc(a, doc.value, .{});
+        defer a.free(changed);
+        var why: Why = .{};
+        try std.testing.expectError(error.UnsupportedDraftConfig, parse(a, changed, &why));
+        try std.testing.expect(std.mem.indexOf(u8, why.text(), key) != null);
+    }
+    const changed = try std.mem.replaceOwned(u8, a, raw, "\"dfly_num_hidden_layers\": 5", "\"dfly_num_hidden_layers\": -1");
+    defer a.free(changed);
+    var why: Why = .{};
+    try std.testing.expectError(error.UnsupportedDraftConfig, parse(a, changed, &why));
 }
