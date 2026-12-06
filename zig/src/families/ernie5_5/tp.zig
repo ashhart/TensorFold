@@ -164,7 +164,11 @@ const LinuxSession = struct {
     }
 
     pub fn close(s: *LinuxSession) void {
-        if (s.rank == 0) s.send(&.{@backingInt(Op.stop)}) catch {};
+        if (s.rank == 0) {
+            s.send(&.{@backingInt(Op.stop)}) catch {};
+            // the fate channel's STOP ahead of this rank's hang-up: rank 1 ends quietly, not by fail-fast's exit 70
+            s.inner.announceStop();
+        }
         s.inner.close();
         s.vote.free();
         s.gpa.destroy(s);
