@@ -1,5 +1,22 @@
 //! Inference scratch has one stable device allocation; slices are checked before a kernel can see them.
 const std = @import("std");
+/// Head rows are selected before allocating logits; all keeps verification and prompt-logprob callers unchanged.
+pub const HeadRows = union(enum) {
+    all,
+    last,
+    window: Range,
+    pub const Range = struct { start: usize, count: usize };
+    pub fn range(selection: HeadRows, rows: usize) !Range {
+        if (rows == 0) return error.Qwen4HeadRows;
+        const r: Range = switch (selection) {
+            .all => .{ .start = 0, .count = rows },
+            .last => .{ .start = rows - 1, .count = 1 },
+            .window => |r| r,
+        };
+        if (r.count == 0 or r.start > rows or r.count > rows - r.start) return error.Qwen4HeadRows;
+        return r;
+    }
+};
 pub const Kind = enum {
     bf16,
     f32,
