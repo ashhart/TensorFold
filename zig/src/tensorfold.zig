@@ -39,6 +39,7 @@ pub const tune_runner = @import("core/tune_runner.zig");
 pub const npy = @import("core/npy.zig");
 pub const picture = @import("core/picture/picture.zig");
 pub const audio = @import("core/audio.zig");
+pub const mel = @import("core/mel.zig");
 pub const ids_json = @import("core/ids_json.zig");
 pub const lanes = @import("lanes");
 pub const explain = @import("core/explain.zig");

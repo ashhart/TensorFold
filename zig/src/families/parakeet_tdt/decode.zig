@@ -51,7 +51,7 @@ pub fn greedy(gpa: std.mem.Allocator, model: Model, o: Options) !Result {
     defer gpa.free(logits);
     const vocab_logits = logits[0..o.vocab];
     const duration_logits = logits[o.vocab..];
-    const budget = (o.frames +| 1) * (o.max_symbols +| 1) +| 1;
+    const budget = (o.frames +| 1) *| (o.max_symbols +| 1) +| 1;
     var frame: usize = 0;
     var symbols: usize = 0;
     while (frame < o.frames) {
@@ -95,6 +95,7 @@ const Top = struct { index: usize, margin: f32 };
 
 fn top(logits: []const f32) !Top {
     if (logits.len == 0) return error.BadDecodeOptions;
+    for (logits) |v| if (!std.math.isFinite(v)) return error.NonFiniteLogit;
     var best: usize = 0;
     var second: f32 = -std.math.inf(f32);
     for (logits, 0..) |v, i| {
@@ -111,12 +112,13 @@ const Ctx = struct {
     pred: *pred_mod.Prediction,
     enc: []const f32,
     d: usize,
+    scratch: []f32,
 };
 
 fn eval(ctx: *anyopaque, frame: usize, out: []f32) anyerror!void {
     const c: *const Ctx = @ptrCast(@alignCast(ctx));
     if (frame >= c.enc.len / c.d) return error.FramePastEncoder;
-    c.joint.logits(c.enc[frame * c.d ..][0..c.d], c.pred.hidden(), out);
+    try c.joint.logits(c.enc[frame * c.d ..][0..c.d], c.pred.hidden(), c.scratch, out);
 }
 
 fn emit(ctx: *anyopaque, token: usize) anyerror!void {
@@ -124,10 +126,12 @@ fn emit(ctx: *anyopaque, token: usize) anyerror!void {
     _ = try c.pred.step(token);
 }
 
-/// Greedy TDT over `enc` [frames][d], starting the prediction network on blank.
+/// Greedy TDT over enc [frames][d], starting on blank (or zero when blank-as-pad).
 pub fn decode(gpa: std.mem.Allocator, c: Config, j: *const joint_mod.Joint, p: *pred_mod.Prediction, enc: []const f32, frames: usize) !Result {
-    try p.start(c.blank);
-    var ctx: Ctx = .{ .joint = j, .pred = p, .enc = enc, .d = c.encoder.d };
+    if (c.blank_as_pad) try p.startZero() else try p.start(c.blank);
+    const scratch = try gpa.alloc(f32, c.joint_hidden);
+    defer gpa.free(scratch);
+    var ctx: Ctx = .{ .joint = j, .pred = p, .enc = enc, .d = c.encoder.d, .scratch = scratch };
     return greedy(gpa, .{ .ctx = &ctx, .eval = eval, .emit = emit }, .{
         .frames = frames,
         .vocab = c.vocab,

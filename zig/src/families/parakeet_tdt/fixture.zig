@@ -23,7 +23,7 @@ pub fn tinyConfig() Config {
 }
 
 const Fill = enum { noise, one, zero, variance };
-const Spec = struct { name: []const u8, shape: []const usize, fill: Fill };
+const Spec = struct { name: []const u8, shape: []const usize, fill: Fill, zero_from: usize = std.math.maxInt(usize) };
 
 pub fn image(gpa: std.mem.Allocator, c: Config, opts: Opts) ![]u8 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -60,14 +60,15 @@ pub fn image(gpa: std.mem.Allocator, c: Config, opts: Opts) ![]u8 {
         try header.print(a, "],\"data_offsets\":[{d},{d}]}}", .{ off, off + size });
         const seed = std.hash.Wyhash.hash(0, s.name);
         for (0..n) |i| {
+            const v = if (i >= s.zero_from) 0 else value(s.fill, seed, i);
             if (bf) {
-                const bits: u16 = @bitCast(@as(f16, @floatCast(value(s.fill, seed, i))));
+                const bits: u16 = @bitCast(@as(f16, @floatCast(v)));
                 var raw: [2]u8 = undefined;
                 std.mem.writeInt(u16, &raw, bits, .little);
                 try data.appendSlice(a, &raw);
             } else {
                 var raw: [4]u8 = undefined;
-                std.mem.writeInt(u32, &raw, @bitCast(value(s.fill, seed, i)), .little);
+                std.mem.writeInt(u32, &raw, @bitCast(v), .little);
                 try data.appendSlice(a, &raw);
             }
         }
@@ -107,6 +108,10 @@ fn add(specs: *std.ArrayListUnmanaged(Spec), a: std.mem.Allocator, name: []const
     try specs.append(a, .{ .name = name, .shape = try a.dupe(usize, shape), .fill = fill });
 }
 
+fn addEmbed(specs: *std.ArrayListUnmanaged(Spec), a: std.mem.Allocator, name: []const u8, shape: []const usize, blank: usize, width: usize) !void {
+    try specs.append(a, .{ .name = name, .shape = try a.dupe(usize, shape), .fill = .noise, .zero_from = blank * width });
+}
+
 fn addf(specs: *std.ArrayListUnmanaged(Spec), a: std.mem.Allocator, comptime fmt: []const u8, args: anytype, shape: []const usize, fill: Fill) !void {
     try add(specs, a, try std.fmt.allocPrint(a, fmt, args), shape, fill);
 }
@@ -137,20 +142,20 @@ fn build(a: std.mem.Allocator, specs: *std.ArrayListUnmanaged(Spec), c: Config) 
         try addf(specs, a, "encoder.layers.{d}.feed_forward1.linear2.weight", .{i}, &.{ d, e.ffn }, .noise);
         try addf(specs, a, "encoder.layers.{d}.feed_forward2.linear1.weight", .{i}, &.{ e.ffn, d }, .noise);
         try addf(specs, a, "encoder.layers.{d}.feed_forward2.linear2.weight", .{i}, &.{ d, e.ffn }, .noise);
-        for ([_][]const u8{ "q_proj", "k_proj", "v_proj", "o_proj", "relative_k_proj" }) |n| {
+        for ([_][]const u8{ "linear_q", "linear_k", "linear_v", "linear_out", "linear_pos" }) |n| {
             try addf(specs, a, "encoder.layers.{d}.self_attn.{s}.weight", .{ i, n }, &.{ d, d }, .noise);
         }
-        try addf(specs, a, "encoder.layers.{d}.self_attn.bias_u", .{i}, &.{ e.heads, e.headDim() }, .noise);
-        try addf(specs, a, "encoder.layers.{d}.self_attn.bias_v", .{i}, &.{ e.heads, e.headDim() }, .noise);
+        try addf(specs, a, "encoder.layers.{d}.self_attn.pos_bias_u", .{i}, &.{ e.heads, e.headDim() }, .noise);
+        try addf(specs, a, "encoder.layers.{d}.self_attn.pos_bias_v", .{i}, &.{ e.heads, e.headDim() }, .noise);
         try addf(specs, a, "encoder.layers.{d}.conv.pointwise_conv1.weight", .{i}, &.{ 2 * d, d, 1 }, .noise);
         try addf(specs, a, "encoder.layers.{d}.conv.depthwise_conv.weight", .{i}, &.{ d, 1, e.conv_kernel }, .noise);
         try addf(specs, a, "encoder.layers.{d}.conv.pointwise_conv2.weight", .{i}, &.{ d, d, 1 }, .noise);
-        try addf(specs, a, "encoder.layers.{d}.conv.norm.weight", .{i}, &.{d}, .one);
-        try addf(specs, a, "encoder.layers.{d}.conv.norm.bias", .{i}, &.{d}, .zero);
-        try addf(specs, a, "encoder.layers.{d}.conv.norm.running_mean", .{i}, &.{d}, .zero);
-        try addf(specs, a, "encoder.layers.{d}.conv.norm.running_var", .{i}, &.{d}, .variance);
+        try addf(specs, a, "encoder.layers.{d}.conv.batch_norm.weight", .{i}, &.{d}, .one);
+        try addf(specs, a, "encoder.layers.{d}.conv.batch_norm.bias", .{i}, &.{d}, .zero);
+        try addf(specs, a, "encoder.layers.{d}.conv.batch_norm.running_mean", .{i}, &.{d}, .zero);
+        try addf(specs, a, "encoder.layers.{d}.conv.batch_norm.running_var", .{i}, &.{d}, .variance);
     }
-    try add(specs, a, "decoder.prediction.embed.weight", &.{ c.vocab, c.decoder_hidden }, .noise);
+    try addEmbed(specs, a, "decoder.prediction.embed.weight", &.{ c.vocab, c.decoder_hidden }, c.blank, c.decoder_hidden);
     for (0..2) |i| {
         try addf(specs, a, "decoder.prediction.dec_rnn.lstm.weight_ih_l{d}", .{i}, &.{ 4 * c.decoder_hidden, c.decoder_hidden }, .noise);
         try addf(specs, a, "decoder.prediction.dec_rnn.lstm.weight_hh_l{d}", .{i}, &.{ 4 * c.decoder_hidden, c.decoder_hidden }, .noise);

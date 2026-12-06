@@ -34,6 +34,7 @@ test "round trip: fixture loads, encodes deterministically and decodes" {
     defer w.deinit();
     try t.expectEqual(c.encoder.layers, w.layers.len);
     try t.expectEqual(c.vocab * c.decoder_hidden, w.pred.embed.len);
+    for (w.pred.embed[c.blank * c.decoder_hidden ..][0..c.decoder_hidden]) |v| try t.expectEqual(@as(f32, 0), v);
     try t.expectEqual(c.vocab + c.durations.len, w.joint.head_b.len);
     const mel = try melRows(a, c, 50);
     defer a.free(mel);
@@ -58,12 +59,43 @@ test "round trip: fixture loads, encodes deterministically and decodes" {
     }
 }
 
+test "weights: real NVIDIA NeMo tensor names load" {
+    const a = t.allocator;
+    const c = fixture.tinyConfig();
+    var w = try load(a, c, .{}, null);
+    defer w.deinit();
+    try t.expectEqual(c.encoder.d * c.encoder.d, w.layers[0].q.len);
+    try t.expectEqual(c.encoder.heads * c.encoder.headDim(), w.layers[0].bias_u.len);
+}
+
+test "round trip: padded tail frames cannot change valid encoder rows" {
+    const a = t.allocator;
+    const c = fixture.tinyConfig();
+    var w = try load(a, c, .{}, null);
+    defer w.deinit();
+    const frames = 50;
+    const valid = 17;
+    const mel = try melRows(a, c, frames);
+    defer a.free(mel);
+    const loud = try a.dupe(f32, mel);
+    defer a.free(loud);
+    for (valid..frames) |row| @memset(loud[row * c.encoder.mels ..][0..c.encoder.mels], 1e6);
+    var e = enc.Encoder.init(a, c, &w);
+    const x1 = try e.encode(mel, frames, valid);
+    defer a.free(x1);
+    const x2 = try e.encode(loud, frames, valid);
+    defer a.free(x2);
+    const rows = enc.outputLength(valid) * c.encoder.d;
+    try t.expectEqualSlices(f32, x1[0..rows], x2[0..rows]);
+    for (x1[rows..]) |v| try t.expectEqual(@as(f32, 0), v);
+}
+
 test "round trip: a BF16 tensor is refused by name" {
     const a = t.allocator;
     const c = fixture.tinyConfig();
     var report: wts.Report = .{};
-    try t.expectError(error.UnsupportedWeightDType, load(a, c, .{ .bf16 = "encoder.layers.0.self_attn.q_proj.weight" }, &report));
-    try t.expectEqualStrings("encoder.layers.0.self_attn.q_proj.weight", report.name());
+    try t.expectError(error.UnsupportedWeightDType, load(a, c, .{ .bf16 = "encoder.layers.0.self_attn.linear_q.weight" }, &report));
+    try t.expectEqualStrings("encoder.layers.0.self_attn.linear_q.weight", report.name());
 }
 
 test "round trip: a wrong shape and a missing tensor are refused by name" {
