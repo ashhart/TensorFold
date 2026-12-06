@@ -211,7 +211,7 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 16. DFlash(2) | done [#578] | no (scores) | yes | yes |
 | 17. DSpark | yes | no (scores) | yes | yes |
 | 18. Copy drafts | done¹ | no (scores) | done M¹ | done M¹ |
-| 19. Shared drafts | done [#578] | no (scores) | no (no head) | yes |
+| 19. Shared drafts | done [#578]; X plain-cost guard prepared (#6387), context sweep pending | no (scores) | no (no head) | yes |
 | 20. Solo chunks | M5 yes; pre-M5 implemented M[#2916], device gate pending | no (scores) | yes | yes |
 | 21. Read-ahead | no (Metal) | yes | no (Metal) | no (Metal) |
 | 22. Direct load | yes | yes | yes | yes |
