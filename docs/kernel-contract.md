@@ -240,8 +240,9 @@ A replacement kernel names the kernel it replaces and gives `replaced`, which ru
 A gate failure on a kernel already shipped is reported, not hidden. Until its fix lands, its spec can carry a
 `known` entry naming the gate and what fails. That gate must keep failing (the run prints `KNOWN`); once a fix makes
 it pass, the run fails until the entry is removed. Today: affine_mm's 4-bit form gives NaN for an infinite input where
-MLX's formula keeps the infinity, because its codes enter the MMAs as q + 128 and its bias as b - 128 s. Nemotron's Metal
-`tf_xup_w3` gives 0 for a NaN dot where float64 keeps
+MLX's formula keeps the infinity, because its codes enter the MMAs as q + 128 and its bias as b - 128 s. GLM-5.3-Flash's
+`tf_glm_scores` scores a NaN dot as 0 where float64 keeps the NaN: its relu is `fmaxf(x, 0)`, as `tl.maximum` is in the
+Python family's Triton glue it was ported from. Nemotron's Metal `tf_xup_w3` gives 0 for a NaN dot where float64 keeps
 the NaN: its relu2 is `metal::max(bfloat(acc), 0.0f)`; the other up pipelines give its bytes on the same inputs.
 HIP's prompt attention tile (`tf_fa_paged_*`, `tf_fa_wide_*`) repairs exceptional seen-value channels with the
 serial FP64 softmax formula. Finite dot2 outputs retain their words; a seen infinity with an FP64-zero weight still
@@ -1383,3 +1384,6 @@ dynamic per-128-block INT8 activation quantization with NaN propagation, `sdot4`
 per-block FP32 FMA order. `hip_records_tfq6.zig` records Gate 5 usage across all four RDNA chips (`gfx1030`, `gfx1100`,
 `gfx1151`, `gfx1201`), and two planted controls in `contract_controls.hip` (`tf_ctl_tfq6_moe_gu_omit_su`,
 `tf_ctl_tfq6_moe_down_omit_sv`) drop `S_u` or `S_v` calibration and must go red at `shapes`.
+
+`TF_GLM_INDEX_NAN=1` selects NaN-preserving GLM-Flash score kernels and removes that known
+nonfinite finding for the Flash score contract. Full GLM keeps its separate finding.
