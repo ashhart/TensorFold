@@ -34,6 +34,14 @@ const ripple_formats = blk: {
     break :blk all;
 };
 
+const qwen4_formats = blk: {
+    const old = flashnext.native.formats;
+    var out: [old.len + 1][]const u8 = undefined;
+    @memcpy(out[0..old.len], old);
+    out[old.len] = "exlr8";
+    break :blk out;
+};
+
 pub const families: []const api.Family = blk: {
     var out: [metadata_count + 6 + aliases]api.Family = undefined;
     var count: usize = 0;
@@ -41,6 +49,7 @@ pub const families: []const api.Family = blk: {
         if (F == @import("ricursive_cuda").tp2.native) continue;
         out[count] = .{ .model_type = F.model_type, .formats = F.formats, .decision_formats = if (@hasDecl(F, "decision_formats")) F.decision_formats else &.{} };
         if (F == @import("ricursive_cuda").native) out[count].formats = &ripple_formats;
+        if (F == flashnext.native) out[count].formats = &qwen4_formats;
         count += 1;
     }
     std.debug.assert(count == metadata_count);
@@ -143,4 +152,12 @@ test "CUDA aliases: Ripple metadata lists both rank formats once" {
     try std.testing.expect(nvfp4 and exl3);
     try std.testing.expectEqual(@as(i64, 32768), @import("ricursive_cuda").native.default_context);
     try std.testing.expectEqual(@as(i64, 1048576), @import("ricursive_cuda").tp2.native.default_context);
+}
+
+test "CUDA aliases: Qwen4 EXLR8 format joins the native release owner and retains existing formats" {
+    for (families) |f| if (std.mem.eql(u8, f.model_type, "qwen4_exp")) {
+        try std.testing.expectEqualSlices([]const u8, flashnext.native.formats, f.formats[0..flashnext.native.formats.len]);
+        return std.testing.expectEqualStrings("exlr8", f.formats[f.formats.len - 1]);
+    };
+    return error.MissingQwen4Family;
 }
