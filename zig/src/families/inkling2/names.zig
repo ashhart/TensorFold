@@ -11,8 +11,8 @@ const Text = config.Text;
 /// A dimension the map does not derive from the config: any size is accepted there.
 pub const any = std.math.maxInt(u64);
 
-/// Which file's tensors: full checkpoint (model), text-only dense pack (dense_text), or draft head (mtp).
-pub const File = enum { model, dense_text, mtp };
+/// Which file's tensors: full checkpoint (model), text-only dense pack (dense_text), draft head (mtp), all but experts.
+pub const File = enum { model, dense_text, mtp, nonexperts };
 
 fn put(sink: anytype, comptime fmt: []const u8, args: anytype, dtype: Dtype, dims: []const u64) !void {
     var buf: [128]u8 = undefined;
@@ -191,6 +191,10 @@ pub fn all(c: *const config.Config, prec: []const plan.Precision, file: File, si
             try vision(c.vision, sink);
         },
         .dense_text => try backbone(&c.text, null, sink),
+        .nonexperts => {
+            try backbone(&c.text, null, sink);
+            try vision(c.vision, sink);
+        },
         .mtp => try draft(c.mtp orelse return error.NoDraftHead, &c.text, sink),
     }
 }
