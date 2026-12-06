@@ -106,6 +106,7 @@ pub const RankActs = struct {
     // QSA Attention scratch
     q: *anyopaque, // [chunk_rows, nq, 256] bf16
     iq: *anyopaque, // [chunk_rows, 4, 128] bf16
+    qsa_shard: ?*anyopaque,
     qsa_sc: *anyopaque, // [chunk_rows, nb_max] f32
     qsa_ids: *anyopaque, // [chunk_rows, 2052] i32
     qsa_nkr: *anyopaque, // [chunk_rows] i32
@@ -184,6 +185,10 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .gout = try d.allocZero(chunk_cap * shp.gdn_vdim * 2),
         .q = try d.allocZero(chunk_cap * shp.nq * head_dim * 2),
         .iq = try d.allocZero(chunk_cap * index_heads * index_dim * 2),
+        .qsa_shard = if (model.fp8 and shp.tp == 4 and chunk_cap >= attn_tile_rows * shp.tp)
+            try d.allocZero(@import("xpu_qsa.zig").shardBytes(chunk_cap, shp.tp))
+        else
+            null,
         .qsa_sc = try d.allocZero(attn_tile_rows * nb_max * 4),
         .qsa_ids = try d.allocZero(attn_tile_rows * index_idw * 4),
         .qsa_nkr = try d.allocZero(attn_tile_rows * 4),

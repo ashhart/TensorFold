@@ -20,7 +20,6 @@ const max_attn_slices = ld.max_attn_slices;
 const ple_tail_n = ld.ple_tail_n;
 const max_tp = ld.max_tp;
 const max_verify_rows = ld.max_verify_rows;
-const attn_tile_rows = ld.attn_tile_rows;
 const Dev = ld.Dev;
 const Projection = ld.Projection;
 const HcW = ld.HcW;
@@ -84,7 +83,7 @@ fn linearPartials(d: *Dev, a: *const RankActs, q: ld.ColumnProjection, x: *anyop
     try linearF32(d, q.first, x, first, rows);
 }
 
-fn outputPartials(r: *Runner, rk: usize, q: ld.ColumnProjection, x: *anyopaque, out: *anyopaque, rows: usize) !void {
+pub fn outputPartials(r: *Runner, rk: usize, q: ld.ColumnProjection, x: *anyopaque, out: *anyopaque, rows: usize) !void {
     const second = if (q.second != null) r.comm.secondSendBuf(rk) else null;
     try linearPartials(&r.devs[rk], &r.acts[rk], q, x, out, second, rows);
 }
@@ -137,69 +136,6 @@ pub fn gdnRank(r: *Runner, rk: usize, lw: *const LayerW, li: usize, rs: *RankSeq
         });
     }
     try outputPartials(r, rk, lw.out, a.gout, out_f32, rows);
-}
-
-pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *anyopaque, ikc: *anyopaque, pooled: *anyopaque, pos0: usize, rows: usize, out_f32: *anyopaque) !void {
-    const d = &r.devs[rk];
-    const a = &r.acts[rk];
-    const shp = r.shp;
-    const nq_i: i32 = @intCast(shp.nq);
-    const nkv_i: i32 = @intCast(shp.nkv);
-    const pw_i: i32 = @intCast(shp.attn_pw);
-    const pos0_i: i32 = @intCast(pos0);
-    const r_i: i32 = @intCast(rows);
-
-    try linearBf16(d, lw.proj, a.mixed, a.proj, rows);
-    try d.launch(d.k.attn_prep, .{ .x = @intCast(rows), .y = @intCast(shp.nq + shp.nkv + 5) }, .{
-        a.proj, pos0_i, lw.q_scale.?, lw.k_scale.?, lw.i_scale.?, r.weights[rk].inv_freq,
-        a.q,    kc,     vc,           a.iq,         ikc,          eps,
-        pw_i,   nq_i,   nkv_i,
-    });
-
-    const pool_groups = (pos0 + rows) / index_ratio - pos0 / index_ratio;
-    if (pool_groups > 0) {
-        try d.launch(d.k.qsa_pool, .{ .x = @intCast(pool_groups) }, .{
-            ikc, pooled, pos0_i, lw.ik_scale.?, r.weights[rk].inv_freq, eps, r_i,
-        });
-    }
-
-    const nb_max: i32 = @intCast(@max((r.max_len + index_ratio - 1) / index_ratio, 64));
-    var r0: usize = 0;
-    while (r0 < rows) : (r0 += attn_tile_rows) {
-        const sub = @min(attn_tile_rows, rows - r0);
-        const sub_pos0 = pos0 + r0;
-        const sub_pos0_i: i32 = @intCast(sub_pos0);
-        const iq_s = off(a.iq, r0 * index_heads * index_dim * 2);
-        const q_s = off(a.q, r0 * shp.nq * head_dim * 2);
-        const ao_s = off(a.ao, r0 * shp.nq * head_dim * 2);
-        const proj_s = off(a.proj, r0 * shp.attn_pw * 2);
-        const ag_s = off(a.agated, r0 * shp.attn_odim * 2);
-
-        const complete_max = (sub_pos0 + sub) / index_ratio;
-        if (complete_max > ld.index_top) {
-            try d.launch(d.k.qsa_scores, .{ .x = @intCast((sub + 15) / 16), .y = @intCast((complete_max + 63) / 64) }, .{
-                iq_s, pooled, sub_pos0_i, a.qsa_sc, nb_max, @as(i32, @intCast(sub)),
-            });
-        }
-        try d.launch(d.k.qsa_select, .{ .x = @intCast(sub) }, .{
-            a.qsa_sc, sub_pos0_i, a.qsa_ids, a.qsa_nkr, a.qsa_spr, nb_max,
-        });
-
-        const max_nkeys = @min(sub_pos0 + sub, 2051);
-        const ns = @max((max_nkeys + 31) / 32, 1);
-        const ns_i: i32 = @intCast(ns);
-
-        try d.launch(d.k.attn_sparse, .{ .x = @intCast(ns), .y = @intCast(shp.nq), .z = @intCast(sub) }, .{
-            q_s, kc, vc, a.qsa_ids, a.qsa_nkr, a.qsa_spr, a.pm, a.pl, a.po, ns_i, nq_i, nkv_i,
-        });
-        try d.launch(d.k.attn_merge, .{ .x = @intCast(shp.nq), .y = @intCast(sub) }, .{
-            a.pm, a.pl, a.po, a.qsa_nkr, ao_s, ns_i, nq_i,
-        });
-        try d.launch(d.k.attn_gate, .{ .x = @intCast(sub), .y = @intCast(shp.nq) }, .{
-            ao_s, proj_s, ag_s, pw_i, nq_i,
-        });
-    }
-    try outputPartials(r, rk, lw.out, a.agated, out_f32, rows);
 }
 
 pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *anyopaque) !void {
