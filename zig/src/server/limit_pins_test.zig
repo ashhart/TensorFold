@@ -120,6 +120,25 @@ test "limit pins: top_logprobs stays within twenty" {
     }
 }
 
+test "limit pins: a nonempty logit_bias is refused by name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: errors.Cx = .{ .a = a };
+    _ = try fields.parseNumbers(&cx, try body(a, "{}"));
+    _ = try fields.parseNumbers(&cx, try body(a, "{\"logit_bias\":{}}"));
+    _ = try fields.parseNumbers(&cx, try body(a, "{\"logit_bias\":null}"));
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "{\"logit_bias\":{\"42\":-100}}", "logit_bias is not supported by this server" },
+        .{ "{\"logit_bias\":[1,2]}", "logit_bias is not supported by this server" },
+        .{ "{\"logit_bias\":true}", "logit_bias is not supported by this server" },
+    };
+    for (cases) |case| {
+        try std.testing.expectError(error.Refused, fields.parseNumbers(&cx, try body(a, case[0])));
+        try std.testing.expectEqualStrings(case[1], cx.message);
+    }
+}
+
 test "limit pins: completions logprobs stays within twenty" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
