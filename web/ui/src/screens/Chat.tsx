@@ -1,3 +1,4 @@
+import { DEFAULT_BUDGET, thinkingFields } from '../chatBudget'
 import { useEffect, useRef, useState } from 'react'
 import { api, authHeaders, download, num, type ConversationRow } from '../api'
 import { copyText } from '../shareCard'
@@ -30,9 +31,7 @@ type Runtime = { tokens_per_second?: number; time_to_first_token?: number; token
 const STORE = 'tfs-chat-v2'
 const STORE_V1 = 'tfs-chat'                 // the first release's key: same shape, messages without a model name
 type Stored = { msgs: Msg[]; thinking: 'default' | 'on' | 'off'; budget?: number }
-// Thinking budgets use the request's thinking_budget field; zero allows unlimited reasoning.
 const BUDGETS = [0, 1024, 2048, 4096, 8192]
-const DEFAULT_BUDGET = 2048
 const STARTERS = [
   ['Short story', "Write a short story, about 300 words, about a lighthouse keeper's last night on the job."],
   ['Explain a mortgage rate cap', 'Explain, in plain words, what a mortgage rate cap is and when it matters.'],
@@ -180,6 +179,8 @@ export default function Chat({ engine, settings, toast, refreshEngine, conversat
 
   const model = engine?.model ?? ''
   const engineLabel = engine?.managed === false ? `the engine at ${engine?.engine_url}` : engine?.engine_kind === 'native' ? 'TensorFold native' : engine?.engine_kind === 'python' ? 'TensorFold, Python line' : 'TensorFold'
+  const supportsBudget = engine?.capabilities?.thinking_budget === true
+  const thinkingRequest = thinkingFields(thinking, budget, supportsBudget)
   const ready = engine?.status === 'running'
   const webResearch = !!engine?.command?.includes('--cortheon')     // the engine runs Cortheon (Settings)
   // the model served is one TensorFold learns into: "Teach this" takes a message to Teach, which makes the copy first
@@ -200,8 +201,8 @@ export default function Chat({ engine, settings, toast, refreshEngine, conversat
 
 
   const replyContext = (drawn: number | null) => {
-    const request: Request = { thinking, budget: thinking !== 'off' && budget ? budget : null, system: preset.system || '', max_tokens: preset.max_tokens ?? null, temperature: preset.temperature ?? null, top_p: preset.top_p ?? null, top_k: preset.top_k ?? null, min_p: preset.min_p ?? null, seed: preset.seed ?? drawn, ...(drawn != null ? { seed_drawn: true } : {}), stop: preset.stop?.filter(Boolean) ?? [] }
-    return { model, engine: engineLabel, thinking: thinking === 'off' ? 'off' : `${thinking}${budget ? `, up to ${budget}` : ''}`, preset: preset.name, at: Date.now() / 1000, request }
+    const request: Request = { thinking, budget: thinkingRequest.thinking_budget ?? null, system: preset.system || '', max_tokens: preset.max_tokens ?? null, temperature: preset.temperature ?? null, top_p: preset.top_p ?? null, top_k: preset.top_k ?? null, min_p: preset.min_p ?? null, seed: preset.seed ?? drawn, ...(drawn != null ? { seed_drawn: true } : {}), stop: preset.stop?.filter(Boolean) ?? [] }
+    return { model, engine: engineLabel, thinking: thinking === 'off' ? 'off' : `${thinking}${thinkingRequest.thinking_budget ? `, up to ${thinkingRequest.thinking_budget}` : ''}`, preset: preset.name, at: Date.now() / 1000, request }
   }
 
   // `continuing`: the turn goes on after tool results, so a forced tool choice is not forced again
@@ -216,12 +217,10 @@ export default function Chat({ engine, settings, toast, refreshEngine, conversat
     try {
       for (let round = 0; round < 6; round++) {
         const body: Record<string, unknown> = { model, stream: false, messages: toApi(history) }
-        Object.assign(body, sampling(preset))
+        Object.assign(body, sampling(preset), thinkingRequest)
         const drawn = drawSeed(preset)
         if (drawn != null) body.seed = drawn
         if (webResearch && webOff) body.cortheon = false
-        if (thinking !== 'default') body.chat_template_kwargs = { enable_thinking: thinking === 'on' }
-        if (thinking !== 'off' && budget) body.thinking_budget = budget
         if (ws.tools && tools?.length) { body.tools = tools; body.tool_choice = toolChoice(ws, continuing ? round + 1 : round); if (ws.oneCall) body.parallel_tool_calls = false }
         const asked = ws.output === 'json' ? 'Reply with one JSON object only, no other text.'
           : ws.output === 'schema' ? `Reply with one JSON object only, no other text, matching this JSON schema:\n${JSON.stringify(schema)}` : ''
@@ -309,11 +308,9 @@ export default function Chat({ engine, settings, toast, refreshEngine, conversat
     let usage: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; completion_tokens_details?: { reasoning_tokens?: number } } | undefined
     const body: Record<string, unknown> = { model, stream: true, stream_options: { include_usage: true },
       messages: toApi(history) }
-    Object.assign(body, sampling(preset))
+    Object.assign(body, sampling(preset), thinkingRequest)
     if (drawn != null) body.seed = drawn
     if (webResearch && webOff) body.cortheon = false
-    if (thinking !== 'default') body.chat_template_kwargs = { enable_thinking: thinking === 'on' }
-    if (thinking !== 'off' && budget) body.thinking_budget = budget
     const current = () => generation.current === mine         // false once a new conversation replaced this one
     const update = (final = false) => {
       if (!current()) return
@@ -388,7 +385,7 @@ export default function Chat({ engine, settings, toast, refreshEngine, conversat
     flushSave(); convGen.current += 1
     generation.current += 1                                  // whatever the old request still sends is ignored
     abort.current?.abort(); abort.current = null
-    setStreaming(false); setError(null); setMsgs([]); setConvId(null)
+    setStreaming(false); setError(null); setMsgs([]); setConvId(null); setBudget(DEFAULT_BUDGET)
     showSub('chat', null)
     setTimeout(() => input.current?.focus(), 0)
   }
@@ -416,7 +413,7 @@ export default function Chat({ engine, settings, toast, refreshEngine, conversat
       setMsgs(c.messages as Msg[]); setConvId(c.id)
       const st = c.settings as { thinking?: typeof thinking; budget?: number; preset?: Preset; workshop?: Workshop }
       if (st?.thinking) setThinking(st.thinking)
-      if (st?.budget != null) setBudget(st.budget)
+      setBudget(st?.budget ?? DEFAULT_BUDGET)
       setPreset(st?.preset ?? PRESETS[0])
       setWs({ ...DEFAULT_WORKSHOP, ...st?.workshop })
     } catch (e) { toast(String(e), 'bad') }
@@ -476,9 +473,9 @@ export default function Chat({ engine, settings, toast, refreshEngine, conversat
           <select className="sel" value={thinking} onChange={(e) => setThinking(e.target.value as typeof thinking)} aria-label="Thinking">
             <option value="default">Thinking: model default</option><option value="on">Thinking: on</option><option value="off">Thinking: off</option>
           </select>
-          {thinking !== 'off' && <select className="sel" value={budget} onChange={(e) => setBudget(Number(e.target.value))} aria-label="Thinking budget"
+          {thinking !== 'off' && supportsBudget && <select className="sel" value={budget} onChange={(e) => setBudget(Number(e.target.value))} aria-label="Thinking budget"
             title="How many tokens the model may spend thinking before it must answer">
-            {BUDGETS.map((b) => <option key={b} value={b}>{b ? `Think up to ${num(b)} tokens` : 'Think without limit'}</option>)}
+            {BUDGETS.map((b) => <option key={b} value={b}>{b ? `Think up to ${num(b)} tokens` : 'Use server default'}</option>)}
           </select>}
           <select className="sel" value={preset.name} aria-label="Preset" title={preset.system || 'No system prompt'}
             onChange={(e) => setPreset([...PRESETS, ...mine].find((p) => p.name === e.target.value) ?? PRESETS[0])}>
