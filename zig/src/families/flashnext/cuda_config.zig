@@ -135,7 +135,16 @@ fn projection(q: std.json.ObjectMap, name: []const u8, algo: []const u8, group: 
     return holds(p.get("quant_algo") orelse return false, .{ .word = algo }) and int(p, "group_size") == group;
 }
 
-fn modeloptMismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
+const NativeFormat = enum { bf16, mxfp8, nvfp4 };
+
+fn entryFormat(entries: std.json.ObjectMap, name: []const u8) ?NativeFormat {
+    if (entries.get(name) == null) return .bf16;
+    if (projection(entries, name, "MXFP8", 32)) return .mxfp8;
+    if (projection(entries, name, "NVFP4", 16)) return .nvfp4;
+    return null;
+}
+
+pub fn modeloptMismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
     if (!holds(quant.get("quant_method") orelse return "quantization_config.quant_method", .{ .word = "modelopt" })) return "quantization_config.quant_method";
     if (!holds(quant.get("quant_algo") orelse return "quantization_config.quant_algo", .{ .word = "MIXED_PRECISION" })) return "quantization_config.quant_algo";
     if (given(quant, "kv_cache_quant_algo") != null) return "quantization_config.kv_cache_quant_algo";
@@ -147,7 +156,7 @@ fn modeloptMismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]cons
         if (!projection(entries, routed, "NVFP4", 16)) return "quantization_config.routed_experts";
         const p = object(entries, routed).?;
         if (given(p, "weight_scale_encoding")) |encoding| if (!holds(encoding, .{ .word = "csf" })) return "quantization_config.weight_scale_encoding";
-        // each projection MXFP8/32 (FP4-Local) or unlisted (BF16, NVIDIA's NVFP4); a stitched group one or the other
+        // each projection MXFP8/32, NVFP4/16 or unlisted (BF16); a stitched group must share one format
         for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }) |part| {
             if (declared(entries, layer, "mlp.shared_expert", &.{part}) == null) return "quantization_config.shared_expert";
         }
@@ -156,21 +165,56 @@ fn modeloptMismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]cons
         const stitched: []const []const u8 = if (linear) &.{ "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a" } else &.{ "q_proj", "k_proj", "v_proj", "indexer.index_qk_proj" };
         if (declared(entries, layer, prefix, stitched) == null) return "quantization_config.attention_projection";
         if (declared(entries, layer, prefix, &.{if (linear) "out_proj" else "o_proj"}) == null) return "quantization_config.attention_projection";
+        for ([_][]const u8{ "attn_hyper_connection", "mlp_hyper_connection" }) |hc_kind| {
+            if (!layerHcOk(entries, layer, hc_kind)) return "quantization_config.hyper_connection";
+        }
+    }
+    if (!hcOk(entries, "model.language_model.hyper_connection_mixer.input_mix_weight_down", null, "model.language_model.hyper_connection_mixer.input_mix_weight_up"))
+        return "quantization_config.hyper_connection";
+    if (!headOk(entries)) return "quantization_config.lm_head";
+    for ([_][]const u8{ "key_proj", "value_proj" }) |part| {
+        if (declared(entries, wt.ple_layer, "ple", &.{part}) == null) return "quantization_config.ple_projection";
     }
     return null;
 }
 
-/// One loaded projection's parts: all MXFP8/32, or none listed (BF16); null when mixed or another format.
-fn declared(entries: std.json.ObjectMap, layer: usize, prefix: []const u8, parts: []const []const u8) ?enum { mxfp8, bf16 } {
-    var listed: usize = 0;
+/// One projection's parts: all BF16 (unlisted), MXFP8/32, or NVFP4/16; null when mixed or another format.
+fn declared(entries: std.json.ObjectMap, layer: usize, prefix: []const u8, parts: []const []const u8) ?NativeFormat {
+    var kind: ?NativeFormat = null;
     var buf: [256]u8 = undefined;
     for (parts) |part| {
         const name = std.fmt.bufPrint(&buf, "model.language_model.layers.{d}.{s}.{s}", .{ layer, prefix, part }) catch unreachable;
-        if (entries.get(name) == null) continue;
-        if (!projection(entries, name, "MXFP8", 32)) return null;
-        listed += 1;
+        const fmt = entryFormat(entries, name) orelse return null;
+        if (kind) |prev| {
+            if (prev != fmt) return null;
+        } else kind = fmt;
     }
-    return if (listed == 0) .bf16 else if (listed == parts.len) .mxfp8 else null;
+    return kind;
+}
+
+fn hcOk(entries: std.json.ObjectMap, down: []const u8, inject: ?[]const u8, up: []const u8) bool {
+    const df = entryFormat(entries, down) orelse return false;
+    if (inject) |inj| if ((entryFormat(entries, inj) orelse return false) != df) return false;
+    const uf = entryFormat(entries, up) orelse return false;
+    return df != .bf16 or uf == .bf16;
+}
+
+fn layerHcOk(entries: std.json.ObjectMap, layer: usize, kind: []const u8) bool {
+    var d_buf: [256]u8 = undefined;
+    var i_buf: [256]u8 = undefined;
+    var u_buf: [256]u8 = undefined;
+    const down = std.fmt.bufPrint(&d_buf, "model.language_model.layers.{d}.{s}.input_mix_weight_down", .{ layer, kind }) catch unreachable;
+    const inj = std.fmt.bufPrint(&i_buf, "model.language_model.layers.{d}.{s}.block_inject_weight", .{ layer, kind }) catch unreachable;
+    const up = std.fmt.bufPrint(&u_buf, "model.language_model.layers.{d}.{s}.input_mix_weight_up", .{ layer, kind }) catch unreachable;
+    return hcOk(entries, down, inj, up);
+}
+
+fn headOk(entries: std.json.ObjectMap) bool {
+    const short = entries.get("lm_head") != null;
+    const full = entries.get("language_model.lm_head") != null;
+    const sf = entryFormat(entries, "lm_head") orelse return false;
+    const ff = entryFormat(entries, "language_model.lm_head") orelse return false;
+    return !short or !full or sf == ff;
 }
 
 /// The neurons a Living Weights pocket adds to each shared expert: cuda_widths.zig owns the limits and the name.
@@ -483,105 +527,7 @@ test "RoPE's base and type inside rope_parameters, and the MTP layer's base, are
     }
 }
 
-test "mixed precision requires every routed, shared and attention declaration and refuses altered formats" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var text: std.json.ObjectMap = .empty;
-    var rope_params: std.json.ObjectMap = .empty;
-    var mtp: std.json.ObjectMap = .empty;
-    var kinds: std.json.Array = .init(a);
-    var ple: std.json.Array = .init(a);
-    try served(a, &text, &rope_params, &mtp, &kinds, &ple);
-    var quant: std.json.ObjectMap = .empty;
-    try quant.put(a, "quant_method", .{ .string = "modelopt" });
-    try quant.put(a, "quant_algo", .{ .string = "MIXED_PRECISION" });
-    var entries: std.json.ObjectMap = .empty;
-    for (0..wt.layers_n) |layer| {
-        const routed = try std.fmt.allocPrint(a, "model.language_model.layers.{d}.mlp.experts", .{layer});
-        var nv: std.json.ObjectMap = .empty;
-        try nv.put(a, "quant_algo", .{ .string = "NVFP4" });
-        try nv.put(a, "group_size", .{ .integer = 16 });
-        try nv.put(a, "weight_scale_encoding", .{ .string = "csf" });
-        try entries.put(a, routed, .{ .object = nv });
-        const prefix = if (wt.linearLayer(layer)) "linear_attn" else "self_attn";
-        const parts: []const []const u8 = if (wt.linearLayer(layer)) &.{ "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a", "out_proj" } else &.{ "q_proj", "k_proj", "v_proj", "indexer.index_qk_proj", "o_proj" };
-        for (parts) |part| try addMxfp8(a, &entries, layer, prefix, part);
-        for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }) |part| try addMxfp8(a, &entries, layer, "mlp.shared_expert", part);
-    }
-    try quant.put(a, "quantized_layers", .{ .object = entries });
-    try std.testing.expect(modeloptMismatch(text, quant) == null);
-    const cases = [_]struct { name: []const u8, field: []const u8, value: std.json.Value, refused: []const u8 }{
-        .{ .name = "model.language_model.layers.47.mlp.experts", .field = "group_size", .value = .{ .integer = 32 }, .refused = "quantization_config.routed_experts" },
-        .{ .name = "model.language_model.layers.0.mlp.experts", .field = "weight_scale_encoding", .value = .{ .string = "other" }, .refused = "quantization_config.weight_scale_encoding" },
-        .{ .name = "model.language_model.layers.17.mlp.shared_expert.down_proj", .field = "quant_algo", .value = .{ .string = "NVFP4" }, .refused = "quantization_config.shared_expert" },
-        .{ .name = "model.language_model.layers.0.linear_attn.in_proj_b", .field = "group_size", .value = .{ .integer = 16 }, .refused = "quantization_config.attention_projection" },
-        .{ .name = "model.language_model.layers.47.self_attn.indexer.index_qk_proj", .field = "quant_algo", .value = .{ .string = "FP8" }, .refused = "quantization_config.attention_projection" },
-    };
-    for (cases) |c| {
-        const entry = entries.getPtr(c.name).?;
-        const original = entry.object.get(c.field).?;
-        try entry.object.put(a, c.field, c.value);
-        try std.testing.expectEqualStrings(c.refused, modeloptMismatch(text, quant) orelse "accepted");
-        try entry.object.put(a, c.field, original);
-    }
-    try quant.put(a, "kv_cache_quant_algo", .{ .string = "FP8" });
-    try std.testing.expectEqualStrings("quantization_config.kv_cache_quant_algo", modeloptMismatch(text, quant).?);
-    try quant.put(a, "kv_cache_quant_algo", .null);
-    try std.testing.expect(modeloptMismatch(text, quant) == null);
-    // a projection loaded alone may be BF16 (unlisted); a stitched group may not mix MXFP8 and BF16 parts
-    _ = entries.swapRemove("model.language_model.layers.47.self_attn.o_proj");
-    _ = entries.swapRemove("model.language_model.layers.3.mlp.shared_expert.up_proj");
-    try quant.put(a, "quantized_layers", .{ .object = entries });
-    try std.testing.expect(modeloptMismatch(text, quant) == null);
-    _ = entries.swapRemove("model.language_model.layers.47.self_attn.k_proj");
-    try quant.put(a, "quantized_layers", .{ .object = entries });
-    try std.testing.expectEqualStrings("quantization_config.attention_projection", modeloptMismatch(text, quant).?);
-    try addMxfp8(a, &entries, 47, "self_attn", "k_proj");
-    _ = entries.swapRemove("model.language_model.layers.0.linear_attn.in_proj_a");
-    try quant.put(a, "quantized_layers", .{ .object = entries });
-    try std.testing.expectEqualStrings("quantization_config.attention_projection", modeloptMismatch(text, quant).?);
-}
-
-test "NVIDIA's NVFP4 layout passes: routed experts NVFP4 with plain scales, every other projection BF16 (unlisted)" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var text: std.json.ObjectMap = .empty;
-    var rope_params: std.json.ObjectMap = .empty;
-    var mtp: std.json.ObjectMap = .empty;
-    var kinds: std.json.Array = .init(a);
-    var ple: std.json.Array = .init(a);
-    try served(a, &text, &rope_params, &mtp, &kinds, &ple);
-    var quant: std.json.ObjectMap = .empty;
-    try quant.put(a, "quant_method", .{ .string = "modelopt" });
-    try quant.put(a, "quant_algo", .{ .string = "MIXED_PRECISION" });
-    var entries: std.json.ObjectMap = .empty;
-    for (0..wt.layers_n) |layer| {
-        var nv: std.json.ObjectMap = .empty;
-        try nv.put(a, "quant_algo", .{ .string = "NVFP4" });
-        try nv.put(a, "group_size", .{ .integer = 16 });
-        try entries.put(a, try std.fmt.allocPrint(a, "model.language_model.layers.{d}.mlp.experts", .{layer}), .{ .object = nv });
-    }
-    try quant.put(a, "quantized_layers", .{ .object = entries });
-    try std.testing.expect(modeloptMismatch(text, quant) == null);
-    // one shared projection declared in another format is still refused
-    var nv: std.json.ObjectMap = .empty;
-    try nv.put(a, "quant_algo", .{ .string = "NVFP4" });
-    try nv.put(a, "group_size", .{ .integer = 16 });
-    try entries.put(a, "model.language_model.layers.5.mlp.shared_expert.gate_proj", .{ .object = nv });
-    try quant.put(a, "quantized_layers", .{ .object = entries });
-    try std.testing.expectEqualStrings("quantization_config.shared_expert", modeloptMismatch(text, quant).?);
-}
-
-fn addMxfp8(a: std.mem.Allocator, entries: *std.json.ObjectMap, layer: usize, prefix: []const u8, part: []const u8) !void {
-    var p: std.json.ObjectMap = .empty;
-    try p.put(a, "quant_algo", .{ .string = "MXFP8" });
-    try p.put(a, "group_size", .{ .integer = 32 });
-    const name = try std.fmt.allocPrint(a, "model.language_model.layers.{d}.{s}.{s}", .{ layer, prefix, part });
-    try entries.put(a, name, .{ .object = p });
-}
-
 test {
     _ = @import("cuda_widths.zig");
+    _ = @import("cuda_config_test.zig");
 }
