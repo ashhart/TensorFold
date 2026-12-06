@@ -26,6 +26,9 @@ apply `--myelin-no-cache`; omit the directory to run Day-0 without a disk cache.
 There is no split-K option: a schedule that changes split-K changes the order of a projection's sums, so the
 search never tries one and the check refuses one.
 
+The `/myelin` page explains itself: hovering a button, label or column heading shows a short note, and its Guide
+(or the **?** beside a panel title) describes each panel, the checks, the genes and the search.
+
 ## Exact only
 
 A variant replaces the served kernel only if its output bytes equal the served kernel's:

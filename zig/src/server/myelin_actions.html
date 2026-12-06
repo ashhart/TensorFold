@@ -48,7 +48,7 @@ async function inspectSource(id, kind) {
     el("mHwBar").innerHTML = `<span>TGEM SRAM: <b>${d.base_tgem || 0} B → ${d.active_tgem || 0} B</b>${tgemDrop}</span><span>Occupancy: <b>${d.base_occ || 0} → ${d.active_occ || 0} th/TG</b></span><span>Latency: <b>${d.baseline_us ? `${d.baseline_us.toFixed(1)} → ${(d.active_us || d.baseline_us).toFixed(1)} µs` : "—"}</b></span><span>Journal: <b>${d.journal_depth || 0}/8</b></span>`;
     const lin = Array.isArray(d.lineage) ? d.lineage : [];
     const baseStep = `<div class="lstep"><div>Baseline</div><div>${esc(d.baseline_dna || "RM1·TN1·PF1")} · ${d.baseline_us ? d.baseline_us.toFixed(1) + " µs" : "—"}</div></div>`;
-    el("mLineage").innerHTML = lin.length ? baseStep + lin.map((st, idx) => `<span style="color:var(--dim)">→</span><div class="lstep ${idx === lin.length - 1 ? "win" : ""}"><div><b>G${st.gen}</b> · ${esc(String(st.origin).toUpperCase())} · <b>+${st.gain_pct.toFixed(1)}%</b></div><div>${esc(st.dna)} · ${st.us.toFixed(1)} µs</div></div>`).join("") : "";
+    el("mLineage").innerHTML = lin.length ? baseStep + lin.map((st, idx) => `<span style="color:var(--dim)">→</span><div class="lstep ${idx === lin.length - 1 ? "win" : ""}"><div><b>G${st.gen}</b> · ${esc(String(st.origin).toUpperCase())} · <b>${(st.gain_pct >= 0 ? "+" : "") + st.gain_pct.toFixed(1)}%</b></div><div>${esc(st.dna)} · ${st.us.toFixed(1)} µs</div></div>`).join("") : "";
     el("edRes").style.display = "none";
     el("mCode").value = currentSource;
     el("modal").showModal();
@@ -73,6 +73,11 @@ async function injectCurrent() {
     const r = await fetch(BASE + "/v1/myelin/install", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const res = await r.json();
     box.style.display = "block";
+    if (res.error) { // a refusal (no API keys, or no admin key) carries an error, not an install outcome
+      box.className = "edres bad";
+      box.innerHTML = `<b>REFUSED (${r.status})</b> · ${esc(res.error.message || res.error.code || String(res.error))}`;
+      return;
+    }
     box.className = "edres " + (res.installed ? "ok" : res.outcome === "slower_than_incumbent" ? "warn" : "bad");
     box.innerHTML = `<b>${res.installed ? "HOT-SWAPPED LIVE (tx #" + res.tx_id + ")" : esc(String(res.outcome).toUpperCase())}</b> · Compile ${Number(res.compile_ms || 0).toFixed(1)} ms · Total ${Number(res.total_ms || 0).toFixed(1)} ms · ${res.bit_exact ? "0-ULP EXACT" : "ERR"} ${res.baseline_us > 0 ? `· ${res.baseline_us.toFixed(1)} → ${res.candidate_us.toFixed(1)} µs (${res.gain_pct >= 0 ? "+" : ""}${res.gain_pct.toFixed(1)}%)` : ""}${res.compiler_log ? `<pre class="edlog">${esc(res.compiler_log)}</pre>` : ""}`;
     if (res.installed) { fetchStatus(); inspectSource(currentSourceId, currentSourceKind); }
@@ -105,6 +110,8 @@ function exportProof() {
   a.href = url; a.download = `myelin-proof-${String(lastStatus.model || "model").replace(/[^a-z0-9._-]+/gi, "_")}.json`; a.click(); URL.revokeObjectURL(url);
 }
 
+let roofPts = [];
+const pct0 = v => (v >= 0 ? "+" : "") + v.toFixed(0) + "%";
 function drawRoofline(d) {
   const cv = el("roofCanvas"); if (!cv) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2), w = cv.clientWidth || 960, h = cv.clientHeight || 236;
@@ -122,14 +129,35 @@ function drawRoofline(d) {
   g.save(); g.strokeStyle = "rgba(139,152,174,0.3)"; g.setLineDash([4,4]); g.beginPath(); g.moveTo(rx, pad.t); g.lineTo(rx, pad.t + ph); g.stroke(); g.restore();
   g.save(); g.strokeStyle = "#38d6ff"; g.lineWidth = 2.2; g.shadowColor = "#38d6ff"; g.shadowBlur = 10;
   g.beginPath(); g.moveTo(xOf(0.5), yOf(bw * 0.5)); g.lineTo(rx, yOf(peakGf)); g.lineTo(pad.l + pw, yOf(peakGf)); g.stroke(); g.restore();
-  g.fillStyle = "#7fe4ff"; g.font = "700 10px ui-monospace,monospace"; g.textAlign = "right";
-  g.fillText(`${Math.round(bw)} GB/s DRAM · ${(peakGf/1000).toFixed(0)} TFLOP/s PEAK`, pad.l + pw - 6, yOf(peakGf) - 7);
+  g.fillStyle = "#7fe4ff"; g.font = "700 10px ui-monospace,monospace"; g.textAlign = "left";
+  g.fillText(`Roof: ${Math.round(bw)} GB/s DRAM · ${(peakGf/1000).toFixed(0)} TFLOP/s PEAK (nominal)`, pad.l + 8, pad.t + 12);
+  roofPts = [];
   for (const sh of (d.shapes || []).filter(s => (s.active_gflops || 0) > 0 && (s.ai || 0) > 0)) {
     const ax = xOf(sh.ai), ay = yOf(sh.active_gflops), by = yOf(sh.base_gflops || sh.active_gflops), col = sh.phase === "decode" ? "#2ef2a2" : "#38d6ff";
     if (sh.promotions > 0 && Math.abs(by - ay) > 2) { g.strokeStyle = "rgba(255,190,70,0.55)"; g.lineWidth = 1.5; g.beginPath(); g.moveTo(ax, by); g.lineTo(ax, ay); g.stroke(); g.strokeStyle = "#ffbe46"; g.beginPath(); g.arc(ax, by, 3.2, 0, Math.PI * 2); g.stroke(); }
     g.fillStyle = sh.promotions > 0 ? col : "#8b98ae"; g.shadowColor = col; g.shadowBlur = sh.promotions > 0 ? 10 : 0;
     g.beginPath(); g.arc(ax, ay, sh.promotions > 0 ? 4.8 : 3.5, 0, Math.PI * 2); g.fill(); g.shadowBlur = 0;
-    if (sh.gain_pct >= 5 || sh.bw_pct >= 88) { g.fillStyle = "#dce7f7"; g.font = "650 9.5px ui-monospace,monospace"; g.textAlign = ax > pad.l + pw * 0.72 ? "right" : "left"; g.fillText(`${sh.role} +${sh.gain_pct.toFixed(0)}%`, ax + (ax > pad.l + pw * 0.72 ? -9 : 9), ay + 3); }
+    roofPts.push({ x: ax, y: ay, sh });
+  }
+  // Points sharing rows sit within a few pixels (intensity follows rows), so a cluster gets one callout; hover names them
+  const groups = [];
+  for (const p of roofPts) { const gr = groups.find(q => q.pts.some(o => Math.hypot(o.x - p.x, o.y - p.y) < 24)); if (gr) gr.pts.push(p); else groups.push({ x: p.x, y: p.y, pts: [p] }); }
+  g.font = "650 9.5px ui-monospace,monospace"; g.fillStyle = "#dce7f7";
+  const placed = []; // a callout moves down a line while it would cover an earlier callout or any dot
+  const roofY = x => x >= rx ? yOf(peakGf) : yOf(bw * 0.5) + (yOf(peakGf) - yOf(bw * 0.5)) * (x - xOf(0.5)) / (rx - xOf(0.5));
+  const onRoof = (x, y, tw) => [x, x + tw, Math.min(Math.max(rx, x), x + tw)].some(px => { const ry = roofY(px); return ry > y - 12 && ry < y + 5; });
+  const hits = (x, y, tw) => onRoof(x, y, tw) || placed.some(b => x < b.x + b.w && b.x < x + tw && Math.abs(b.y - y) < 12) || roofPts.some(p => p.x > x - 6 && p.x < x + tw + 6 && p.y > y - 14 && p.y < y + 6);
+  for (const gr of groups) {
+    const gs = gr.pts.map(p => p.sh.gain_pct || 0), lo = Math.min(...gs), hi = Math.max(...gs), right = gr.x > pad.l + pw * 0.72;
+    const n = {}; for (const p of gr.pts) n[p.sh.phase] = (n[p.sh.phase] || 0) + 1; // lm_head's one-row prefill sits among decode
+    const who = Object.entries(n).sort((a, b) => b[1] - a[1]).map(([k, c]) => `${k} ×${c}`).join(" + ");
+    const txt = gr.pts.length === 1 ? `${gr.pts[0].sh.role} ${pct0(lo)}` : `${who} · ${pct0(lo) === pct0(hi) ? pct0(lo) : `${pct0(lo)}…${pct0(hi)}`}`;
+    const xs = gr.pts.map(p => p.x), tw = g.measureText(txt).width; // clear the cluster's outermost dot, not its first
+    const x = right ? Math.min(...xs) - 12 - tw : Math.max(...xs) + 12;
+    let y = right ? Math.max(...gr.pts.map(p => p.y)) + 14 : gr.y + 3;
+    while (hits(x, y, tw)) y += 12;
+    placed.push({ x, y, w: tw });
+    g.textAlign = "left"; g.fillText(txt, x, y);
   }
   g.restore();
 }
@@ -162,11 +190,13 @@ async function toggleFuel() {
   }
 }
 
+// The x at which centred text `t` stays inside a canvas `w` wide.
+const inCanvas = (g, t, x, w) => { const hw = g.measureText(t).width / 2 + 4; return Math.max(hw, Math.min(w - hw, x)); };
 function drawOrganism(now) {
   const cv = el("orgCanvas");
   if (cv && lastStatus) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = cv.clientWidth || 960, h = cv.clientHeight || 248;
+    const w = cv.clientWidth || 960, h = cv.clientHeight || 288;
     if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
     const g = cv.getContext("2d");
     g.save(); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
@@ -196,7 +226,7 @@ function drawOrganism(now) {
         const u = list.length === 1 ? 0.5 : i / (list.length - 1);
         orgNodes.push({ id: sh.id, x: padX + u * spanX, y: baseY + Math.sin(u * Math.PI) * arch, r: Math.max(13, Math.min(25, 11.5 + Math.log2(1 + Math.max(0.5, sh.weight_mb)) * 2.1)), shape: sh });
       });
-      if (dec.length && pre.length) { place(dec, h * 0.34, -14); place(pre, h * 0.72, 14); }
+      if (dec.length && pre.length) { place(dec, h * 0.30, -14); place(pre, h * 0.70, 14); }
       else if (dec.length) place(dec, h * 0.52, -16);
       else place(pre, h * 0.52, 16);
       const byId = new Map(orgNodes.map(n => [n.id, n]));
@@ -208,8 +238,6 @@ function drawOrganism(now) {
         if (!lane.length) continue;
         const col = isBase ? "#ffbe46" : phase === "decode" ? "#2ef2a2" : "#38d6ff";
         const rgb = isBase ? "255,190,70" : phase === "decode" ? "46,242,162" : "56,214,255";
-        g.font = "700 10px ui-monospace,monospace"; g.fillStyle = `rgba(${rgb},0.65)`; g.textAlign = "left";
-        g.fillText(phase === "decode" ? "DECODE SPINE · TOKEN FLOW" : "PREFILL SPINE · PROMPT CHUNKS", 14, lane[0].y - 36);
         for (let i = 0; i + 1 < lane.length; i++) {
           const a = lane[i], b = lane[i + 1];
           g.strokeStyle = `rgba(${rgb},0.22)`; g.lineWidth = 2; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
@@ -251,12 +279,14 @@ function drawOrganism(now) {
         if (scan) {
           const ang = now * 0.0035; g.save(); g.strokeStyle = sh.state === "foraging" ? "#b67dff" : "#38d6ff"; g.lineWidth = 2; g.setLineDash([6,5]);
           g.beginPath(); g.arc(n.x, n.y, rad + 10, ang, ang + Math.PI * 2); g.stroke(); g.restore();
-          if (liveId === sh.id && live && live.dna) { g.font = "700 9.5px ui-monospace,monospace"; g.fillStyle = sh.state === "foraging" ? "#d5b4ff" : "#7fe4ff"; g.textAlign = "center"; g.fillText(`${String(live.origin).toUpperCase()} · ${live.dna}`, n.x, n.y - rad - 16); }
+          if (liveId === sh.id && live && live.dna) { g.font = "700 9.5px ui-monospace,monospace"; g.fillStyle = sh.state === "foraging" ? "#d5b4ff" : "#7fe4ff"; g.textAlign = "center"; const lt = `${String(live.origin).toUpperCase()} · ${live.dna}`; g.fillText(lt, inCanvas(g, lt, n.x, w), n.y - n.r - 16); }
         }
         g.textAlign = "center"; g.fillStyle = evo ? "#eef3fa" : "#8b98ae"; g.font = "700 10px ui-monospace,monospace";
         g.fillText(sh.gain_pct >= 0.5 ? `+${sh.gain_pct.toFixed(0)}%` : `G${sh.gen || 1}`, n.x, n.y + 3.5);
-        g.fillStyle = hov ? "#fff" : "#c6d2e4"; g.font = "650 10.5px ui-monospace,monospace"; g.fillText(sh.role, n.x, n.y + rad + 18);
-        g.fillStyle = "#6c7c96"; g.font = "9.5px ui-monospace,monospace"; g.fillText(`G${sh.gen || 1} · ${sh.explored || sh.tested}/${sh.space || "?"}`, n.x, n.y + rad + 30);
+        const twin = orgNodes.some(o => o !== n && o.shape.phase === sh.phase && o.shape.role === sh.role), cap = twin ? `${sh.role} ${sh.n}` : sh.role;
+        g.fillStyle = hov ? "#fff" : "#c6d2e4"; g.font = "650 10.5px ui-monospace,monospace"; g.fillText(cap, inCanvas(g, cap, n.x, w), n.y + n.r + 20);
+        const sub = `G${sh.gen || 1} · ${sh.explored || sh.tested}/${sh.space || "?"}`;
+        g.fillStyle = "#6c7c96"; g.font = "9.5px ui-monospace,monospace"; g.fillText(sub, inCanvas(g, sub, n.x, w), n.y + n.r + 32);
       }
     }
     g.restore();
@@ -280,6 +310,16 @@ el("orgCanvas").addEventListener("click", ev => {
   const hit = orgNodes.find(n => Math.hypot(x - n.x, y - n.y) <= n.r + 10);
   if (hit) inspectSource(hit.id);
 });
+const roofHits = ev => { const r = ev.target.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top; return roofPts.filter(p => Math.hypot(x - p.x, y - p.y) <= 9); };
+el("roofCanvas").addEventListener("mousemove", ev => {
+  const hits = roofHits(ev), tip = el("roofTip");
+  ev.target.style.cursor = hits.length ? "pointer" : "default";
+  if (!hits.length) { tip.style.display = "none"; return; }
+  tip.style.display = "flex";
+  tip.innerHTML = hits.map(p => `<span><b>${esc(p.sh.role)}</b> <span class="phase ${esc(p.sh.phase)}">${esc(p.sh.phase)}</span> ${pct0(p.sh.gain_pct || 0)} · ${Math.round(p.sh.active_gflops)} GFLOP/s</span>`).join("") + `<span style="color:var(--accent)">click to inspect the first</span>`;
+});
+el("roofCanvas").addEventListener("mouseleave", () => { el("roofTip").style.display = "none"; });
+el("roofCanvas").addEventListener("click", ev => { const hits = roofHits(ev); if (hits.length) inspectSource(hits[0].sh.id); });
 requestAnimationFrame(drawOrganism);
 
 function copySource() {
@@ -307,6 +347,8 @@ async function toggleContinuous() {
 }
 
 async function triggerStep() {
+  const btn = document.querySelector("button[onclick^='triggerStep']"); // show the click landed: the step itself is quiet
+  if (btn) { btn.disabled = true; btn.textContent = "Evolving…"; setTimeout(() => { btn.disabled = false; btn.textContent = "Evolve Now"; }, 1200); }
   await fetch(BASE + "/v1/myelin/step", { method: "POST" });
   fetchStatus();
 }
