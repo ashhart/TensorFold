@@ -22,6 +22,7 @@ pub fn refusal(s: Serving) ?anyerror {
 
 /// The overlay at `path` on engine `e` for `passes`; null at one: stock. `cd_*` override the sidecar's.
 pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_omega: ?f32, cd_ref_first: ?bool) !?*Loop {
+    if (cd_omega) |w| if (!std.math.isFinite(w)) return error.BadLoopCdOmega;
     if (passes <= 1) {
         std.log.info("flashnext: --loop-passes 1 serves the stock model; {s} is not loaded", .{path});
         if (cd_omega) |w| if (w != 0) std.log.warn("flashnext: --loop-cd-omega {d} needs two passes or more; one pass serves without it", .{w});
@@ -40,7 +41,10 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_
             defer gpa.free(text);
             const doc = try std.json.parseFromSlice(std.json.Value, gpa, text, .{});
             defer doc.deinit();
-            cfg = try la.parseConfig(doc.value);
+            cfg = la.parseConfig(doc.value) catch |err| {
+                if (@import("loop_config.zig").diagnostic(err)) |why| std.log.err("flashnext: sidecar: {s}", .{why});
+                return err;
+            };
         } else |err| switch (err) {
             error.FileNotFound => std.log.warn("flashnext: no {s}; the loop adapter takes Strata's defaults", .{side}),
             else => return err,
