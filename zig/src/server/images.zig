@@ -248,6 +248,11 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
         const before = out_ids.items.len;
         const after = close;
         close = null;
+        if (v.video) |o| if (videos.replacedMarker(o, ids, src)) { // the groups bring their own markers
+            close = after;
+            if (src < history_len) hist -= 1;
+            continue;
+        };
         if (t == v.image_token and prepared[k].pieces.len > 0) {
             try image_pieces.place(cx.a, &out_ids, &key, &imgs, t, prepared[k]);
             k += 1;
@@ -374,6 +379,28 @@ test "placeholders expand to each image's tokens, the history and cache key with
     // a placeholder the images do not account for is refused
     try std.testing.expectError(error.Refused, expand(v, null, MarkText.text(), &cx, msgs, &[_]u32{ 9, 9, 9 }, 0));
     _ = messages_mod;
+}
+
+test "a picture between the template's markers keeps them when video groups replace a video's markers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+    var dummy: u8 = 0;
+    const qwen: api.VideoOffer = .{ .prepare = fakeVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 2, .max_frames = 256, .groups_replace_markers = true };
+    var v: api.Vision = .{ .ctx = &dummy, .prepare = fakePrepare, .image_token = 9, .image_tokens = 64, .max_images = 4, .video = qwen };
+    const msgs = switch (try json.parseText(a,
+        \\[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,%FF%D8%FFab"}}, {"type": "text", "text": "x"}]}]
+    )) {
+        .ok => |m| m,
+        .err => return error.TestUnexpectedResult,
+    };
+    const on = (try expand(v, null, MarkText.text(), &cx, msgs, &[_]u32{ 1, 6, 9, 7, 2 }, 0)).?;
+    v.video.?.groups_replace_markers = false;
+    const off = (try expand(v, null, MarkText.text(), &cx, msgs, &[_]u32{ 1, 6, 9, 7, 2 }, 0)).?;
+    try std.testing.expectEqualSlices(u32, &.{ 1, 6, 9, 9, 7, 2 }, on.ids);
+    try std.testing.expectEqualSlices(u32, off.ids, on.ids);
+    try std.testing.expectEqualSlices(u32, off.cache_key, on.cache_key);
 }
 
 test "a wrapped image: the server writes the wrapper around each image's rows, in the history count too" {

@@ -1,0 +1,1 @@
+- Flash Next CUDA: Qwen4-35B-A3B drafts with its embedded MTP head on one GPU, with drafted replies equal to plain ones; the fused DeltaNet kernels take the shape's head counts (#6544, refs #6281). Thanks to @francip.

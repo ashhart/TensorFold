@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "common/reduce.cuh"
 #include "common/act.cuh"
+#include "flashnext_shape.cuh"
 
 // out[i] = the sum of the sk slices' part[s][i] in order, rounded once (qmm.cu's reduce_kernel): bf16 if out_bf16.
 extern "C" __global__ void fn_sum_slices(const float* __restrict__ part, void* __restrict__ out, int out_bf16,
@@ -38,15 +39,15 @@ extern "C" __global__ void fn_shift_window(__nv_bfloat16* __restrict__ win, cons
 // ---- the DeltaNet chain over a chunk: flashnext_gdn.cu's chain cut into front, rows and norm, with its bits ----
 
 namespace fn_gdn {
-constexpr int DK = 128, DV = 128, TAPS = 4;
-// A layer's key and value heads (all 16 and 48, or one rank's 8 and 24): its conv channels and projection row width.
+constexpr int DK = FLASHNEXT_DK, DV = FLASHNEXT_DV, TAPS = FLASHNEXT_TAPS;
+// A layer's key and value heads (all of them, or one rank's half): its conv channels and projection row width.
 template <int NK, int NV> struct G {
     static constexpr int C = 2 * NK * DK + NV * DV;
     static constexpr int PW = C + NV * DV + 2 * NV;
 };
 
 // The whole layer's heads, for the pending-row kernels that have no _h8 twin (a template's own NK, NV hide these).
-constexpr int NK = 16, NV = 48;
+constexpr int NK = FLASHNEXT_NK, NV = FLASHNEXT_NV;
 
 static __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 
@@ -124,7 +125,7 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front(
         const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs, const __nv_bfloat16* __restrict__ cw,
         const float* __restrict__ a_log, const float* __restrict__ dt_bias, float* __restrict__ qn,
         float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb) {
-    gdn_front<16, 48, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
+    gdn_front<FLASHNEXT_NK, FLASHNEXT_NV, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
 }
 
 // fn_gdn_front (whole heads) with the window's k, v and gates into the log after its pending rows (q as there).
@@ -137,12 +138,12 @@ extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_log(
     gdn_front<NK, NV, true>(P, cs, cw, a_log, dt_bias, qn, log, vl, vl + (size_t)log_rows * NV * DV, ctl, log_rows);
 }
 
-// fn_gdn_front on one rank's 8 key and 24 value heads (a projection row 8,240 wide, 5,120 conv channels).
+// fn_gdn_front on one rank's half of the key and value heads.
 extern "C" __global__ void __launch_bounds__(256) fn_gdn_front_h8(
         const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ cs, const __nv_bfloat16* __restrict__ cw,
         const float* __restrict__ a_log, const float* __restrict__ dt_bias, float* __restrict__ qn,
         float* __restrict__ kn, float* __restrict__ v, float* __restrict__ gb) {
-    gdn_front<8, 24, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
+    gdn_front<FLASHNEXT_NK / 2, FLASHNEXT_NV / 2, false>(P, cs, cw, a_log, dt_bias, qn, kn, v, gb, nullptr, 1);
 }
 
 // The chain through the chunk from state_in to state_out (in place, or apart for a rollback): a warp 4 state rows.
@@ -216,13 +217,13 @@ static __device__ __forceinline__ void gdn_rows(
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows(
         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
         const float* __restrict__ gb, float* state, int rows, float* __restrict__ ys_out) {
-    gdn_rows<16, 48>(qn, kn, v, gb, state, state, rows, ys_out);
+    gdn_rows<FLASHNEXT_NK, FLASHNEXT_NV>(qn, kn, v, gb, state, state, rows, ys_out);
 }
 
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_to(
         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
         const float* __restrict__ gb, const float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
-    gdn_rows<16, 48>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
+    gdn_rows<FLASHNEXT_NK, FLASHNEXT_NV>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
 }
 
 // A window's chain after its stream's pending rows: those first (state only), then its rows read out; fn_gdn_rows' sums
@@ -322,17 +323,17 @@ extern "C" __global__ void fn_late_roll(const fn_roll::Jobs t, int keep) {
 // A shared pass's lanes, one launch a DeltaNet step: fn_gdn_lanes_keep / front / chain / shift.
 #include "flashnext_gdn_lanes.cuh"
 
-// fn_gdn_rows and fn_gdn_rows_to on one rank's 8 key and 24 value heads.
+// fn_gdn_rows and fn_gdn_rows_to on one rank's half of the key and value heads.
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_h8(
         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
         const float* __restrict__ gb, float* state, int rows, float* __restrict__ ys_out) {
-    gdn_rows<8, 24>(qn, kn, v, gb, state, state, rows, ys_out);
+    gdn_rows<FLASHNEXT_NK / 2, FLASHNEXT_NV / 2>(qn, kn, v, gb, state, state, rows, ys_out);
 }
 
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_rows_to_h8(
         const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
         const float* __restrict__ gb, const float* state_in, float* state_out, int rows, float* __restrict__ ys_out) {
-    gdn_rows<8, 24>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
+    gdn_rows<FLASHNEXT_NK / 2, FLASHNEXT_NV / 2>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
 }
 
 template <int NK, int NV>
@@ -368,14 +369,14 @@ static __device__ __forceinline__ void gdn_norm(
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_norm(
         const float* __restrict__ ys_in, const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ norm_w,
         float eps, __nv_bfloat16* __restrict__ out, float* __restrict__ xs) {
-    gdn_norm<16, 48>(ys_in, P, norm_w, eps, out, xs);
+    gdn_norm<FLASHNEXT_NK, FLASHNEXT_NV>(ys_in, P, norm_w, eps, out, xs);
 }
 
-// fn_gdn_norm on one rank's 24 value heads (z read from its 8,240-wide projection rows).
+// fn_gdn_norm on one rank's half of the value heads (z read from its half-width projection rows).
 extern "C" __global__ void __launch_bounds__(128) fn_gdn_norm_h8(
         const float* __restrict__ ys_in, const __nv_bfloat16* __restrict__ P, const __nv_bfloat16* __restrict__ norm_w,
         float eps, __nv_bfloat16* __restrict__ out, float* __restrict__ xs) {
-    gdn_norm<8, 24>(ys_in, P, norm_w, eps, out, xs);
+    gdn_norm<FLASHNEXT_NK / 2, FLASHNEXT_NV / 2>(ys_in, P, norm_w, eps, out, xs);
 }
 
 // ---- sparse attention (QSA): each row's blocks ----------------------------------------------------------------------

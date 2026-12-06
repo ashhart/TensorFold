@@ -314,6 +314,9 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     runtime_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda })).step);
     // Keep core/cuda/lanes ReleaseSafe (#2242); fast family/living/vision host tests compile in debug.
     const mods = familyWith(b, host, .ReleaseSafe, .debug, cuda, draft_ids);
+    const video_settings = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen_vision, .filters = &.{"Qwen video settings:"} }));
+    b.step("test-qwen-video-settings-host", "Optional video processor reads preserve default callers").dependOn(&video_settings.step);
+    step.dependOn(&video_settings.step);
     const tfq3_loader = b.createModule(.{
         .root_source_file = b.path("zig/src/families/flashnext/cuda_tfq3.zig"),
         .target = host,
@@ -376,6 +379,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/cuda.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } }) })).step);
     @import("flashnext_glue_host.zig").steps(b, cuda, mods.core, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), step);
     @import("flashnext_scoring_host.zig").steps(b, cuda, mods.core, mods.lanes, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), step);
+    @import("flashnext_qwen4_config_host.zig").steps(b, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), step);
     b.step("test-pocket-device-host", "Actual pocket device hooks under CUDA ABI failures").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), .filters = &.{"Learning persistence:"} })).step);
     const train_readout = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_train_readout_test.zig"), .target = host, .link_libc = true });
     var train_readout_imports = flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api).import_table.iterator();

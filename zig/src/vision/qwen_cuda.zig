@@ -97,6 +97,11 @@ pub const Settings = struct {
 
     /// config.json with its processor files in `dir`; null without config.json or a vision_config.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !?Settings {
+        return readWithVideo(gpa, io, dir, false);
+    }
+
+    /// `read`, optionally taking the video processor file for callers that select its policy.
+    pub fn readWithVideo(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, video_processor: bool) !?Settings {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -105,7 +110,15 @@ pub const Settings = struct {
         const proc = try readFile(a, io, dir, "processor_config.json");
         const parsed = vl.Config.parse(a, config, pre, proc) catch |e|
             return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
-        const processor = parsed orelse return null;
+        var processor = parsed orelse return null;
+        const video = if (video_processor) try readFile(a, io, dir, "video_preprocessor_config.json") else null;
+        if (video) |text| processor.videoProcessor(a, text) catch |e|
+            return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
+        if (video_processor and processor.video_token != null) std.log.info("vision: video frames take {s}: {d} to {d} pixels", .{
+            if (video != null) "video_preprocessor_config.json" else "the image processor's bounds",
+            processor.video_min_pixels orelse processor.min_pixels,
+            processor.video_max_pixels orelse processor.max_pixels,
+        });
         return .{ .tower = try Config.of(gpa, processor, config), .processor = processor };
     }
 
@@ -540,4 +553,5 @@ pub const completion = @import("qwen_completion.zig");
 test {
     _ = media;
     _ = @import("qwen_cuda_test.zig");
+    _ = @import("qwen_video_settings_test.zig");
 }

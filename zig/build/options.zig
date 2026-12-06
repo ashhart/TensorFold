@@ -59,3 +59,12 @@ pub fn tp(b: *std.Build) Tp {
     };
     return tp_options.?;
 }
+
+var flashnext_qwen4_moe: ?bool = null;
+
+/// Read once: Flash Next's CUDA lane backend serves the qwen4_moe shape set in place of its own.
+pub fn flashnextQwen4Moe(b: *std.Build) bool {
+    if (flashnext_qwen4_moe) |on| return on;
+    flashnext_qwen4_moe = b.option(bool, "flashnext-qwen4-moe", "Serve the qwen4_moe shape on Flash Next's CUDA path") orelse false;
+    return flashnext_qwen4_moe.?;
+}

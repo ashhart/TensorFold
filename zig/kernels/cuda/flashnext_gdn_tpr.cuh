@@ -27,7 +27,7 @@ __device__ __forceinline__ float tree(float (&x)[32 / TPR]) {
     for (int m = TPR / 2; m >= 1; m >>= 1) r = r + __shfl_xor_sync(0xffffffffu, r, m);
     return r;
 }
-// NK key and NV value heads (a layer's 16 and 48, or one rank's 8 and 24), TPR threads a state row, STEPS rows a stage
+// NK key and NV value heads (all of a layer's, or one rank's half), TPR threads a state row, STEPS rows a stage
 template <int NK, int NV, int TPR, int STEPS>
 __device__ __forceinline__ void chain(const float* __restrict__ qn, const float* __restrict__ kn, const float* __restrict__ v,
                                       const float* __restrict__ gb, const float* state_in, float* state_out, int rows,
@@ -118,12 +118,12 @@ __device__ __forceinline__ void chain(const float* __restrict__ qn, const float*
 extern "C" __global__ void __launch_bounds__(256) fn_gdn_chain_tpr(const float* qn, const float* kn, const float* v,
                                                                  const float* gb, const float* state_in, float* state_out,
                                                                  int rows, float* ys_out) {
-    gdn_tpr::chain<16, 48, 2, 16>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
+    gdn_tpr::chain<FLASHNEXT_NK, FLASHNEXT_NV, 2, 16>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
 }
 
-// fn_gdn_chain_tpr on one rank's 8 key and 24 value heads.
+// fn_gdn_chain_tpr on one rank's half of the key and value heads.
 extern "C" __global__ void __launch_bounds__(256) fn_gdn_chain_tpr_h8(const float* qn, const float* kn, const float* v,
                                                                     const float* gb, const float* state_in,
                                                                     float* state_out, int rows, float* ys_out) {
-    gdn_tpr::chain<8, 24, 2, 16>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
+    gdn_tpr::chain<FLASHNEXT_NK / 2, FLASHNEXT_NV / 2, 2, 16>(qn, kn, v, gb, state_in, state_out, rows, ys_out);
 }

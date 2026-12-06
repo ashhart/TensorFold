@@ -1,61 +1,66 @@
 //! Flash Next's glue launches: our own kernels (cuda_glue.zig), or the captured Triton cubins where a set is loaded.
 
+const flashnext_geom = @import("cuda_shape.zig");
 const std = @import("std");
 const cuda = @import("cuda");
 const aot = cuda.aot;
+/// The shape set the lane backend serves: Flash Next's, or qwen4_moe's in a -Dflashnext-qwen4-moe build.
+const served = if (cuda.kernels.flashnext_qwen4_moe) flashnext_geom.qwen4_moe else flashnext_geom.flashnext;
 
 /// The TF_FLASHNEXT_* startup check; the tool mains take it here, as a file belongs to one module
 pub const env_validate = @import("env_validate.zig");
 pub const embed = @import("cuda_embed.zig");
 pub const projection = @import("cuda_projection.zig");
-pub const projection_load = @import("cuda_projection_load.zig");
-pub const rank_engine = @import("cuda_rank_engine.zig");
-pub const collective = @import("cuda_collective.zig");
+pub const projection_load = @import("cuda_projection_load.zig").NS(served);
+pub const rank_engine = @import("cuda_rank_engine.zig").NS(served);
+pub const collective = @import("cuda_collective.zig").NS(served);
 pub const rank_wire = @import("cuda_rank_wire.zig");
-pub const modelopt_experts = @import("cuda_modelopt_experts.zig");
+pub const modelopt_experts = @import("cuda_modelopt_experts.zig").NS(served);
 /// The MoE pass's native routed experts (NVFP4, block FP8), whose FP8 call a device test takes.
-pub const moe_native = @import("cuda_moe_native.zig");
+pub const moe_native = @import("cuda_moe_native.zig").NS(served);
 /// A prompt pass's expert exchange at --tp 2, which the two-rank device test runs against the all-reduce.
-pub const moe_exchange = @import("cuda_moe_exchange.zig");
+pub const moe_exchange = @import("cuda_moe_exchange.zig").NS(served);
 pub const hc = @import("cuda_hc.zig");
 pub const draft_affine = @import("cuda_draft_affine.zig");
 pub const qmm = @import("cuda_qmm.zig");
 /// The batched pass's and its prompt tiles' symbols and launch sizes, which the contract's tests launch.
-pub const batch_state = @import("cuda_batch_state.zig");
-pub const batch_gdn_lanes = @import("cuda_batch_gdn_lanes.zig");
+pub const batch_state = @import("cuda_batch_state.zig").NS(served);
+pub const batch_gdn_lanes = @import("cuda_batch_gdn_lanes.zig").NS(served);
 pub const tile_kernels = @import("cuda_tile_kernels.zig");
 /// The prompt tiles' launches, the fused BF16 read-out's among them, which flashnext-readout-fused compares.
-pub const tiles = @import("cuda_tiles.zig");
+pub const tiles = @import("cuda_tiles.zig").NS(served);
 pub const readout_fused = @import("readout_fused.zig");
-pub const gdn = @import("cuda_gdn.zig");
+pub const gdn = @import("cuda_gdn.zig").NS(served);
 pub const mlp = @import("cuda_mlp.zig");
 pub const moe = @import("cuda_moe.zig");
 pub const attn = @import("cuda_attn.zig");
-pub const ple = @import("cuda_ple.zig");
-pub const ple_check = @import("cuda_ple_check.zig");
+pub const ple = @import("cuda_ple.zig").NS(served);
+pub const ple_check = @import("cuda_ple_check.zig").NS(served);
 pub const mix = @import("cuda_mix.zig");
-pub const prompt = @import("cuda_prompt.zig");
+pub const prompt = @import("cuda_prompt.zig").NS(served);
 /// The row-by-row reference path, for flashnext-prompt
-pub const row_path = @import("cuda_rows.zig");
+pub const row_path = @import("cuda_rows.zig").NS(served);
 /// The MTP head's drafts: its forward, the chain, the verify window's rows and their rollback
-pub const mtp = @import("cuda_mtp.zig");
+pub const mtp = @import("cuda_mtp.zig").NS(served);
 /// Each layer's Living Weights pocket in the forward
-pub const pocket = @import("cuda_pocket.zig");
+pub const pocket = @import("cuda_pocket.zig").NS(served);
 /// Living Weights' trainer over the batched pass
-pub const train = @import("cuda_train.zig");
+pub const train = @import("cuda_train.zig").NS(served);
 /// Decisions' label scores (the lanes backend's `score`)
-pub const score = @import("cuda_score.zig");
-pub const native = @import("cuda_lanes.zig").Namespace(Tri);
+pub const score = @import("cuda_score.zig").NS(served);
+pub const native = @import("cuda_lanes.zig").Namespace(served, Tri);
+/// Qwen4-35B-A3B (`qwen4_moe`): the same lane backend over the smaller shape set.
+pub const qwen4_moe_native = @import("cuda_lanes.zig").Namespace(flashnext_geom.qwen4_moe, Tri);
 /// Our own glue kernels, which every launch takes when no captured set is loaded
 pub const Glue = glue_.Glue;
-pub const batch_lanes = @import("cuda_batch_lanes.zig");
+pub const batch_lanes = @import("cuda_batch_lanes.zig").NS(served);
 /// A stream's caches through a page table, as the cache launches take them (TF_FLASHNEXT_KV_PAGES)
 pub const Pg = glue_.Pg;
 /// A layer's head geometry, which the attention launches take (the whole layer: Heads.full)
-pub const Heads = @import("cuda_heads.zig").Heads;
+pub const Heads = @import("cuda_heads.zig").NS(served).Heads;
 /// What one rank keeps of a layer under the head split, which the head split's device test cuts by
-pub const heads_cut = @import("heads_cut.zig");
-const glue_ = @import("cuda_glue.zig");
+pub const heads_cut = @import("heads_cut.zig").NS(served);
+const glue_ = @import("cuda_glue.zig").NS(served);
 
 const p = aot.ptr;
 
@@ -422,13 +427,13 @@ pub const Tri = struct {
 
     /// moe._topk_rows: one program, the row's 10 experts and the shared expert.
     pub fn topkRows(t: Tri, logits: u64, pick: u64, wts: u64) !void {
-        try t.topkMany(logits, pick, wts, 1, @import("cuda_widths.zig").default.slots());
+        try t.topkMany(logits, pick, wts, 1, @import("cuda_widths.zig").NS(served).default.slots());
     }
 
     /// moe._topk_rows over `rows` rows of [rows, 513] logits: picks and weights [rows, slots]; a captured set takes 11.
     pub fn topkMany(t: Tri, logits: u64, pick: u64, wts: u64, rows: usize, slots: usize) !void {
         if (t.glue("_topk_rows")) |g| return g.topkMany(t.s, logits, pick, wts, rows, slots);
-        if (slots != @import("cuda_widths.zig").default.slots()) return error.CapturedSetTopK;
+        if (slots != @import("cuda_widths.zig").NS(served).default.slots()) return error.CapturedSetTopK;
         try t.run("_topk_rows", .{ u(rows), 1, 1 }, &.{
             p("L", "*fp32", logits),
             p("PICK", "*i32", pick),
@@ -450,10 +455,10 @@ pub const Tri = struct {
 };
 
 test {
-    _ = @import("cuda_split_lane_test.zig");
-    _ = @import("cuda_cap_test.zig");
-    _ = @import("cuda_mtp_graphs_test.zig");
-    _ = @import("cuda_graph_tail.zig");
+    _ = @import("cuda_split_lane_test.zig").NS(served);
+    _ = @import("cuda_cap_test.zig").NS(served);
+    _ = @import("cuda_mtp_graphs_test.zig").NS(served);
+    _ = @import("cuda_graph_tail.zig").NS(served);
     _ = embed;
     _ = hc;
     _ = tiles;
@@ -467,31 +472,37 @@ test {
     _ = mix;
     _ = prompt;
     _ = prompt.batch;
+    _ = @import("cuda_paging_batch_test.zig").NS(served);
+    _ = @import("cuda_batch_state_test.zig").NS(served);
+    _ = @import("cuda_nvfp4_tile.zig");
+    _ = @import("cuda_sequence_completion_test.zig").NS(served);
+    _ = @import("cuda_chunk.zig").NS(served);
+    _ = @import("cuda_seq_bytes.zig").NS(served);
     _ = mtp;
     _ = native;
-    _ = @import("cuda_snap.zig");
-    _ = @import("cuda_disk.zig");
-    _ = @import("cuda_pages.zig");
-    _ = @import("cuda_kv_lanes.zig");
-    _ = @import("cuda_config.zig");
-    _ = @import("cuda_tfq3.zig");
-    _ = @import("cuda_lanes_explain.zig");
-    _ = @import("cuda_projection_load.zig");
-    _ = @import("cuda_rank_engine.zig");
-    _ = @import("cuda_rank_verify.zig");
-    _ = @import("cuda_round_graph.zig");
-    _ = @import("cuda_rank_memory.zig");
+    _ = @import("cuda_snap.zig").NS(served);
+    _ = @import("cuda_disk.zig").NS(served);
+    _ = @import("cuda_pages.zig").NS(served);
+    _ = @import("cuda_kv_lanes.zig").NS(served);
+    _ = @import("cuda_config.zig").NS(served);
+    _ = @import("cuda_tfq3.zig").NS(served);
+    _ = @import("cuda_lanes_explain.zig").NS(served);
+    _ = @import("cuda_projection_load.zig").NS(served);
+    _ = @import("cuda_rank_engine.zig").NS(served);
+    _ = @import("cuda_rank_verify.zig").NS(served);
+    _ = @import("cuda_round_graph.zig").NS(served);
+    _ = @import("cuda_rank_memory.zig").NS(served);
     _ = @import("cuda_rank_wire.zig");
-    _ = @import("cuda_moe_exchange.zig");
-    _ = @import("cuda_modelopt_experts.zig");
-    _ = @import("cuda_modelopt_threads.zig");
+    _ = @import("cuda_moe_exchange.zig").NS(served);
+    _ = @import("cuda_modelopt_experts.zig").NS(served);
+    _ = @import("cuda_modelopt_threads.zig").NS(served);
     _ = row_path;
-    _ = @import("cuda_mtp_check.zig");
+    _ = @import("cuda_mtp_check.zig").NS(served);
     _ = @import("cuda_draft_affine.zig");
     _ = @import("cuda_head.zig");
-    _ = @import("cuda_heads.zig");
-    _ = @import("cuda_batch_kernels.zig");
-    _ = @import("cuda_mtp_draft.zig");
+    _ = @import("cuda_heads.zig").NS(served);
+    _ = @import("cuda_batch_kernels.zig").NS(served);
+    _ = @import("cuda_mtp_draft.zig").NS(served);
     _ = fn_back;
     _ = pocket;
     _ = train;
@@ -568,5 +579,5 @@ test "a captured entry takes the whole layer's heads only" {
 }
 
 test {
-    _ = @import("cuda_score.zig").CapabilityCases(native.Cuda);
+    _ = @import("cuda_score.zig").NS(served).CapabilityCases(native.Cuda);
 }
