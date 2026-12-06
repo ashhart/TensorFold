@@ -9,6 +9,8 @@ const payload_checks = @import("fitq_payload.zig");
 
 pub const codes = @import("fitq_codes.zig");
 pub const decode = @import("fitq_decode.zig");
+pub const folder = @import("fitq_folder.zig");
+pub const fixture = @import("fitq_fixture.zig");
 pub const Code = codes.Code;
 pub const Kind = check.Kind;
 pub const Record = check.Record;
@@ -325,5 +327,6 @@ test {
     _ = json;
     _ = codes;
     _ = decode;
+    _ = folder;
     _ = @import("fitq_test.zig");
 }

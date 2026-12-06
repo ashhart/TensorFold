@@ -12,6 +12,7 @@ pub fn steps(b: *std.Build, all: *std.Build.Step) void {
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
         const mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/fitq.zig"), .target = b.graph.host, .optimize = mode, .link_libc = true });
         const run = b.addRunArtifact(b.addTest(.{ .root_module = mod, .filters = &.{"FITQ"} }));
+        run.addFileInput(b.path(fixture_dir ++ "/drafter.fitq"));
         run.setCwd(b.path("."));
         step.dependOn(&run.step);
     }
