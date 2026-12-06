@@ -20,7 +20,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - vulkan_tf: on Intel GPUs, non-wave32 compute pipelines now let the driver choose the subgroup size, so Mesa ANV no longer drops half the subgroups in workgroup sums; other vendors keep their current subgroup sizes. Thanks @Gavinbombay (#6517)
 
-
+- api: refuse a non-empty `logit_bias` by name instead of dropping it (#3110)
 
 - prompt cache: pin the image-in-kept-conversation lookup (#6133) (#6579). Thanks to @joshuaswarren.
 
