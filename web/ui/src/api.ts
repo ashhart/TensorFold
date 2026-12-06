@@ -65,6 +65,7 @@ export type History = { every: number; from: number; t: number[]; decode_tps: (n
 export type Access = { studio: { bind: string; local_only: boolean; token: boolean; via: string | null }; engine: { url: string; local_only: boolean; key_set: boolean; answers_without_key: boolean | null }; posture: 'ok' | 'warn' | 'danger' }
 
 export type EngineInfo = {
+  capabilities?: { thinking_budget?: boolean; [k: string]: unknown } | null
   ok: boolean
   status: 'stopped' | 'starting' | 'running' | 'unauthorized' | 'failed' | 'unreachable' | 'error'
   model: string | null
