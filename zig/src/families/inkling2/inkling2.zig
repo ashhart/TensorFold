@@ -42,4 +42,5 @@ test {
     _ = @import("shared_kernels_test.zig");
     _ = @import("loop_round.zig");
     _ = @import("loop_graph_test.zig");
+    _ = @import("exlr8_fill_test.zig");
 }
