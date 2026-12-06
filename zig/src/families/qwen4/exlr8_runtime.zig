@@ -41,14 +41,8 @@ pub fn Experts(comptime B: type, comptime K: type) type {
                 out.layers.appendAssumeCapacity(.{ .weights = w, .halves = h, .signs = signs, .bases = bases, .descriptors = d, .sign = p.signs });
                 uploaded += p.bytes();
             }
-            for (sizes, 0..) |n, j| {
-                out.scratch[j] = try out.b.allocate(n);
-                out.made += 1;
-                uploaded = try std.math.add(usize, uploaded, n);
-            }
+            uploaded = try std.math.add(usize, uploaded, try openScratch(out.b, &out.scratch, &out.made));
             if (uploaded > s.bytes) return error.Qwen4Exlr8Budget;
-            const ones: [N]f32 = @splat(1);
-            try out.b.write(out.scratch[9], 0, std.mem.asBytes(&ones));
             return out;
         }
         pub fn deinit(s: *Self) void {
@@ -95,4 +89,16 @@ pub fn Experts(comptime B: type, comptime K: type) type {
             }
         }
     };
+}
+
+/// Cold load leaves no pending writes: immutable constants use the backend's completed upload path.
+pub fn openScratch(b: anytype, buffers: anytype, made: *usize) !usize {
+    const ones: [N]f32 = @splat(1);
+    var bytes: usize = 0;
+    for (sizes, 0..) |n, j| {
+        buffers[j] = if (j == 9) try b.upload(std.mem.asBytes(&ones)) else try b.allocate(n);
+        made.* += 1;
+        bytes = try std.math.add(usize, bytes, n);
+    }
+    return bytes;
 }
