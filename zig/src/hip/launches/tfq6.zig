@@ -1,4 +1,4 @@
-//! TFQ v6 wave32 A8 Hadamard MoE launches (quant/tfq6_moe.hip) over HIP's (expert, first, nrows) items plan.
+//! TFQ v6 wave32 MoE launches (quant/tfq6_moe.hip) over HIP's (expert, first, nrows) items plan (A16 and A8 groups).
 
 const std = @import("std");
 const core = @import("core");
@@ -15,23 +15,27 @@ const Args = util.Args;
 const Error = util.Error;
 const dim = util.dim;
 
-/// Threads per block for both TFQ6 A8 MoE launches (8 wave32s, 128 output rows per block).
+/// Threads per block for all TFQ6 MoE launches (8 wave32s, 128 output rows per block).
 pub const block: u32 = 256;
 pub const tile_rows: u32 = 128;
 
 pub const Fns = struct {
+    moe_gu_a16: Function,
+    moe_down_a16: Function,
     moe_gu_a8: Function,
     moe_down_a8: Function,
 
     pub fn load(m: Module) Error!Fns {
         return .{
+            .moe_gu_a16 = try m.function("tf_tfq6_moe_gu_a16"),
+            .moe_down_a16 = try m.function("tf_tfq6_moe_down_a16"),
             .moe_gu_a8 = try m.function("tf_tfq6_moe_gu_a8"),
             .moe_down_a8 = try m.function("tf_tfq6_moe_down_a8"),
         };
     }
 };
 
-/// Device pointers and geometry for one TFQ6 A8 MoE layer (routed experts plus optional stacked shared expert).
+/// Device pointers, geometry, and per-group activation mode for one TFQ6 MoE layer (routed + optional shared expert).
 pub const Layer = struct {
     words: u64,
     scales: u64,
@@ -40,6 +44,8 @@ pub const Layer = struct {
     dims: u32,
     inter: u32,
     experts: u32,
+    /// Mirrors CUDA `MoeLayer.prefers_a8`: false keeps BF16/FP32 inputs (A16); true quantizes activations to INT8 (A8).
+    prefers_a8: bool = false,
 };
 
 /// Input/output element types encoded into the kernel's flags argument (0 = BF16, 1 = FP32).
@@ -52,6 +58,16 @@ pub const Flags = struct {
     }
 };
 
+/// Validates that every tensor in a TFQ6 MoE group agrees on `hasA8()` (matching CUDA `tfq6_flags.uniformMoe`).
+pub fn uniformMoe(metas: []align(1) const tfq6_fmt.Tfp6TensorMeta) error{ InvalidTfq6Shard, Tfq6MixedA8Group }!bool {
+    if (metas.len == 0) return error.InvalidTfq6Shard;
+    const a8 = metas[0].hasA8();
+    for (metas[1..]) |*m| {
+        if (m.hasA8() != a8) return error.Tfq6MixedA8Group;
+    }
+    return a8;
+}
+
 /// Validates 128-aligned dims/inter, non-empty expert table and launch grid bounds.
 pub fn fits(dims: u32, inter: u32, experts: u32, item_count: usize, x_div: u32) bool {
     if (dims == 0 or (dims & 127) != 0 or inter == 0 or (inter & 127) != 0) return false;
@@ -59,7 +75,17 @@ pub fn fits(dims: u32, inter: u32, experts: u32, item_count: usize, x_div: u32) 
     return true;
 }
 
-/// Fused gate + up + activation A8 Hadamard MoE over `(items, members)` using the loaded production kernel.
+/// Selects the gate+up production kernel matching the group's `prefers_a8` checkpoint property.
+pub fn selectGu(fns: Fns, layer: Layer) Function {
+    return if (layer.prefers_a8) fns.moe_gu_a8 else fns.moe_gu_a16;
+}
+
+/// Selects the down-projection production kernel matching the group's `prefers_a8` checkpoint property.
+pub fn selectDown(fns: Fns, layer: Layer) Function {
+    return if (layer.prefers_a8) fns.moe_down_a8 else fns.moe_down_a16;
+}
+
+/// Fused gate + up + activation TFQ6 MoE over `(items, members)`, routed by `layer.prefers_a8`.
 pub fn moeGu(
     r: *const runtime.Runtime,
     fns: Fns,
@@ -77,7 +103,7 @@ pub fn moeGu(
     flags: Flags,
     s: S,
 ) Error!void {
-    return moeGuWith(r, fns.moe_gu_a8, layer, x, items, members, act_out, item_count, x_div, x_stride, act_mode, param0, param1, flags, s);
+    return moeGuWith(r, selectGu(fns, layer), layer, x, items, members, act_out, item_count, x_div, x_stride, act_mode, param0, param1, flags, s);
 }
 
 /// `moeGu` through an explicit function handle `f` (used by contract tests for planted controls).
@@ -132,7 +158,7 @@ pub fn moeGuWith(
     try launch.launch(f, .{ .grid = dim(layer.inter / tile_rows, item_count, 1), .block = dim(block, 1, 1) }, Stream{ .r = r, .handle = s }, &a);
 }
 
-/// Down-projection A8 Hadamard MoE over `(items, members)` using the loaded production kernel.
+/// Down-projection TFQ6 MoE over `(items, members)`, routed by `layer.prefers_a8`.
 pub fn moeDown(
     r: *const runtime.Runtime,
     fns: Fns,
@@ -145,7 +171,7 @@ pub fn moeDown(
     flags: Flags,
     s: S,
 ) Error!void {
-    return moeDownWith(r, fns.moe_down_a8, layer, act_in, items, members, y_out, item_count, flags, s);
+    return moeDownWith(r, selectDown(fns, layer), layer, act_in, items, members, y_out, item_count, flags, s);
 }
 
 /// `moeDown` through an explicit function handle `f` (used by contract tests for planted controls).
@@ -185,7 +211,7 @@ pub fn moeDownWith(
     try launch.launch(f, .{ .grid = dim(layer.dims / tile_rows, item_count, 1), .block = dim(block, 1, 1) }, Stream{ .r = r, .handle = s }, &a);
 }
 
-test "tfq6 launches: geometry bounds, flags encoding and ExpertMeta ABI" {
+test "tfq6 launches: geometry bounds, flags, uniformMoe validation and A16/A8 dispatch" {
     try std.testing.expectEqual(@as(usize, 80), @sizeOf(tfq6_fmt.ExpertMeta));
     try std.testing.expectEqual(@as(usize, 8), @alignOf(tfq6_fmt.ExpertMeta));
     try std.testing.expect(fits(2048, 512, 257, 9, 9));
@@ -202,16 +228,37 @@ test "tfq6 launches: geometry bounds, flags encoding and ExpertMeta ABI" {
     try std.testing.expectEqual(@as(u32, 2), (Flags{ .out_f32 = true }).bits());
     try std.testing.expectEqual(@as(u32, 3), (Flags{ .in_f32 = true, .out_f32 = true }).bits());
 
+    const m_a16 = std.mem.zeroes(tfq6_fmt.Tfp6TensorMeta);
+    var m_a8 = std.mem.zeroes(tfq6_fmt.Tfp6TensorMeta);
+    m_a8.flags = tfq6_fmt.flag_a8_hadamard;
+    try std.testing.expectError(error.InvalidTfq6Shard, uniformMoe(&.{}));
+    try std.testing.expectEqual(false, try uniformMoe(&.{ m_a16, m_a16 }));
+    try std.testing.expectEqual(true, try uniformMoe(&.{ m_a8, m_a8 }));
+    try std.testing.expectError(error.Tfq6MixedA8Group, uniformMoe(&.{ m_a16, m_a8 }));
+
     var r: runtime.Runtime = undefined;
-    const f: Function = .{ .r = &r, .handle = @ptrFromInt(64) };
-    const layer: Layer = .{ .words = 64, .scales = 64, .su_sv = 64, .metas = 64, .dims = 128, .inter = 128, .experts = 2 };
-    try moeGuWith(&r, f, layer, 64, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true, .out_f32 = true }, util.counting);
-    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 64, 64, 64, 64, 1, 1, 128, .relu2, 0, 0, .{}, util.counting));
-    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 64, 64, 64, 64, 1, 1, 128, .swiglu_softcap, 0, 1, .{}, util.counting));
-    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 68, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true }, util.counting));
-    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 64, 64, 64, 64, 1, 1, 129, .swiglu_plain, 0, 0, .{ .in_f32 = true }, util.counting));
-    try std.testing.expectError(error.Invalid, moeGuWith(&r, f, layer, 64, 64, 64, 68, 1, 1, 128, .swiglu_plain, 0, 0, .{ .out_f32 = true }, util.counting));
-    try moeDownWith(&r, f, layer, 64, 64, 64, 64, 1, .{ .in_f32 = true, .out_f32 = true }, util.counting);
-    try std.testing.expectError(error.Invalid, moeDownWith(&r, f, layer, 68, 64, 64, 64, 1, .{ .in_f32 = true }, util.counting));
-    try std.testing.expectError(error.Invalid, moeDownWith(&r, f, layer, 64, 64, 64, 68, 1, .{ .out_f32 = true }, util.counting));
+    const fns: Fns = .{
+        .moe_gu_a16 = .{ .r = &r, .handle = @ptrFromInt(16) },
+        .moe_down_a16 = .{ .r = &r, .handle = @ptrFromInt(32) },
+        .moe_gu_a8 = .{ .r = &r, .handle = @ptrFromInt(64) },
+        .moe_down_a8 = .{ .r = &r, .handle = @ptrFromInt(96) },
+    };
+    const layer_a16: Layer = .{ .words = 64, .scales = 64, .su_sv = 64, .metas = 64, .dims = 128, .inter = 128, .experts = 2, .prefers_a8 = false };
+    const layer_a8: Layer = .{ .words = 64, .scales = 64, .su_sv = 64, .metas = 64, .dims = 128, .inter = 128, .experts = 2, .prefers_a8 = true };
+    try std.testing.expectEqual(fns.moe_gu_a16.handle, selectGu(fns, layer_a16).handle);
+    try std.testing.expectEqual(fns.moe_down_a16.handle, selectDown(fns, layer_a16).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8.handle, selectGu(fns, layer_a8).handle);
+    try std.testing.expectEqual(fns.moe_down_a8.handle, selectDown(fns, layer_a8).handle);
+
+    try moeGu(&r, fns, layer_a16, 64, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true, .out_f32 = true }, util.counting);
+    try moeGu(&r, fns, layer_a8, 64, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true, .out_f32 = true }, util.counting);
+    try std.testing.expectError(error.Invalid, moeGu(&r, fns, layer_a16, 64, 64, 64, 64, 1, 1, 128, .relu2, 0, 0, .{}, util.counting));
+    try std.testing.expectError(error.Invalid, moeGu(&r, fns, layer_a8, 64, 64, 64, 64, 1, 1, 128, .swiglu_softcap, 0, 1, .{}, util.counting));
+    try std.testing.expectError(error.Invalid, moeGu(&r, fns, layer_a16, 68, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true }, util.counting));
+    try std.testing.expectError(error.Invalid, moeGu(&r, fns, layer_a16, 64, 64, 64, 64, 1, 1, 129, .swiglu_plain, 0, 0, .{ .in_f32 = true }, util.counting));
+    try std.testing.expectError(error.Invalid, moeGu(&r, fns, layer_a16, 64, 64, 64, 68, 1, 1, 128, .swiglu_plain, 0, 0, .{ .out_f32 = true }, util.counting));
+    try moeDown(&r, fns, layer_a16, 64, 64, 64, 64, 1, .{ .in_f32 = true, .out_f32 = true }, util.counting);
+    try moeDown(&r, fns, layer_a8, 64, 64, 64, 64, 1, .{ .in_f32 = true, .out_f32 = true }, util.counting);
+    try std.testing.expectError(error.Invalid, moeDown(&r, fns, layer_a16, 68, 64, 64, 64, 1, .{ .in_f32 = true }, util.counting));
+    try std.testing.expectError(error.Invalid, moeDown(&r, fns, layer_a16, 64, 64, 64, 68, 1, .{ .out_f32 = true }, util.counting));
 }

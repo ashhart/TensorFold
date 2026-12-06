@@ -1,16 +1,19 @@
-//! TFQ v6 wave32 A8 Hadamard MoE contract (quant/tfq6_moe.hip) against core.tfq6_format and planted controls.
+//! Exact byte-for-byte TFQ v6 wave32 MoE contract (A16 and A8 groups, batched == solo, and S_u/S_v controls).
 const std = @import("std");
 const hip = @import("hip");
 const core = @import("core");
 const controls = @import("hip_controls");
 const Rig = @import("contract_rig.zig").Rig;
 const Profile = @import("contract_entry.zig").Profile;
+const ref = @import("contract_tfq6_ref.zig");
 
 const tfq6 = core.tfq6_format;
 const c = core.contract.spec;
 const g = core.contract.gates;
 
-/// The `tfq6` contract entry (contract_families.zig): gate+up and down in bf16/f32, plus S_u/S_v controls.
+const nan_rule = "every output matches the exact A16/A8 host reference byte for byte (canonical NaN 0x7fc0/0x7fc00000)";
+
+/// The `tfq6` contract entry (contract_families.zig): A16 and A8 gate+up/down (bf16/f32), batched==solo, and controls.
 pub fn run(a: std.mem.Allocator, _: std.Io, profile: Profile) anyerror!g.Tally {
     var r = try hip.Runtime.open();
     defer r.close();
@@ -23,20 +26,35 @@ pub fn run(a: std.mem.Allocator, _: std.Io, profile: Profile) anyerror!g.Tally {
     const fns = try hip.tfq6.Fns.load(mod);
     var ctl_mod = try hip.Module.load(&r, &controls.bytes);
     defer ctl_mod.unload();
-    const ctl_gu = try ctl_mod.function("tf_ctl_tfq6_moe_gu_omit_su");
-    const ctl_down = try ctl_mod.function("tf_ctl_tfq6_moe_down_omit_sv");
+    const ctl_gu_a16 = try ctl_mod.function("tf_ctl_tfq6_moe_gu_a16_omit_su");
+    const ctl_down_a16 = try ctl_mod.function("tf_ctl_tfq6_moe_down_a16_omit_sv");
+    const ctl_gu_a8 = try ctl_mod.function("tf_ctl_tfq6_moe_gu_omit_su");
+    const ctl_down_a8 = try ctl_mod.function("tf_ctl_tfq6_moe_down_omit_sv");
 
     var cases = [_]Case{
-        Case.init(a, &r, s, fns, null, .gu, false, false, false, profile),
-        Case.init(a, &r, s, fns, null, .gu, true, false, false, profile),
-        Case.init(a, &r, s, fns, null, .gu, false, false, true, profile),
-        Case.init(a, &r, s, fns, null, .gu, true, false, true, profile),
-        Case.init(a, &r, s, fns, null, .down, false, false, false, profile),
-        Case.init(a, &r, s, fns, null, .down, true, false, false, profile),
-        Case.init(a, &r, s, fns, null, .down, false, false, true, profile),
-        Case.init(a, &r, s, fns, null, .down, true, false, true, profile),
-        Case.init(a, &r, s, fns, ctl_gu, .gu, true, true, false, profile),
-        Case.init(a, &r, s, fns, ctl_down, .down, true, true, false, profile),
+        // A16 exact byte-for-byte + batched == solo
+        Case.init(a, &r, s, fns, null, .gu, false, false, false, false, profile),
+        Case.init(a, &r, s, fns, null, .gu, false, true, false, false, profile),
+        Case.init(a, &r, s, fns, null, .gu, false, false, false, true, profile),
+        Case.init(a, &r, s, fns, null, .gu, false, true, false, true, profile),
+        Case.init(a, &r, s, fns, null, .down, false, false, false, false, profile),
+        Case.init(a, &r, s, fns, null, .down, false, true, false, false, profile),
+        Case.init(a, &r, s, fns, null, .down, false, false, false, true, profile),
+        Case.init(a, &r, s, fns, null, .down, false, true, false, true, profile),
+        // A8 exact byte-for-byte + batched == solo
+        Case.init(a, &r, s, fns, null, .gu, true, false, false, false, profile),
+        Case.init(a, &r, s, fns, null, .gu, true, true, false, false, profile),
+        Case.init(a, &r, s, fns, null, .gu, true, false, false, true, profile),
+        Case.init(a, &r, s, fns, null, .gu, true, true, false, true, profile),
+        Case.init(a, &r, s, fns, null, .down, true, false, false, false, profile),
+        Case.init(a, &r, s, fns, null, .down, true, true, false, false, profile),
+        Case.init(a, &r, s, fns, null, .down, true, false, false, true, profile),
+        Case.init(a, &r, s, fns, null, .down, true, true, false, true, profile),
+        // Planted S_u / S_v calibration controls (both A16 and A8)
+        Case.init(a, &r, s, fns, ctl_gu_a16, .gu, false, true, true, false, profile),
+        Case.init(a, &r, s, fns, ctl_down_a16, .down, false, true, true, false, profile),
+        Case.init(a, &r, s, fns, ctl_gu_a8, .gu, true, true, true, false, profile),
+        Case.init(a, &r, s, fns, ctl_down_a8, .down, true, true, true, false, profile),
     };
     defer for (&cases) |*x| x.deinit();
     var list: [cases.len]g.Kernel = undefined;
@@ -80,173 +98,29 @@ fn depthOf(s: c.Shape) usize {
     return (s.k / 128) + 8;
 }
 
-fn specOf(op: Op, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile) c.Spec {
-    const name = switch (op) {
-        .gu => if (is_ctl) "control: tfq6 moe_gu_a8 omits S_u calibration" else if (is_batched) (if (f32_io) "hip tfq6 moe_gu_a8 batched == solo (f32)" else "hip tfq6 moe_gu_a8 batched == solo (bf16)") else if (f32_io) "hip tfq6 moe_gu_a8 (f32)" else "hip tfq6 moe_gu_a8 (bf16)",
-        .down => if (is_ctl) "control: tfq6 moe_down_a8 omits S_v calibration" else if (is_batched) (if (f32_io) "hip tfq6 moe_down_a8 batched == solo (f32)" else "hip tfq6 moe_down_a8 batched == solo (bf16)") else if (f32_io) "hip tfq6 moe_down_a8 (f32)" else "hip tfq6 moe_down_a8 (bf16)",
+fn nameOf(op: Op, prefers_a8: bool, f32_io: bool, is_ctl: bool, is_batched: bool) []const u8 {
+    return switch (op) {
+        .gu => if (is_ctl) (if (prefers_a8) "control: tfq6 moe_gu_a8 omits S_u calibration" else "control: tfq6 moe_gu_a16 omits S_u calibration") else if (is_batched) (if (prefers_a8) (if (f32_io) "hip tfq6 moe_gu_a8 batched == solo (f32)" else "hip tfq6 moe_gu_a8 batched == solo (bf16)") else (if (f32_io) "hip tfq6 moe_gu_a16 batched == solo (f32)" else "hip tfq6 moe_gu_a16 batched == solo (bf16)")) else (if (prefers_a8) (if (f32_io) "hip tfq6 moe_gu_a8 (f32)" else "hip tfq6 moe_gu_a8 (bf16)") else (if (f32_io) "hip tfq6 moe_gu_a16 (f32)" else "hip tfq6 moe_gu_a16 (bf16)")),
+        .down => if (is_ctl) (if (prefers_a8) "control: tfq6 moe_down_a8 omits S_v calibration" else "control: tfq6 moe_down_a16 omits S_v calibration") else if (is_batched) (if (prefers_a8) (if (f32_io) "hip tfq6 moe_down_a8 batched == solo (f32)" else "hip tfq6 moe_down_a8 batched == solo (bf16)") else (if (f32_io) "hip tfq6 moe_down_a16 batched == solo (f32)" else "hip tfq6 moe_down_a16 batched == solo (bf16)")) else (if (prefers_a8) (if (f32_io) "hip tfq6 moe_down_a8 (f32)" else "hip tfq6 moe_down_a8 (bf16)") else (if (f32_io) "hip tfq6 moe_down_a16 (f32)" else "hip tfq6 moe_down_a16 (bf16)")),
     };
+}
+
+fn specOf(op: Op, prefers_a8: bool, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile) c.Spec {
     const served: []const c.Shape = if (is_ctl) &control_shapes else if (is_batched) &batched_shapes else if (profile == .smoke) &smoke_shapes else &full_shapes;
+    const rep: ?[]const u8 = if (!is_batched) null else switch (op) {
+        .gu => if (prefers_a8) "tf_tfq6_moe_gu_a8 solo (nrows=1)" else "tf_tfq6_moe_gu_a16 solo (nrows=1)",
+        .down => if (prefers_a8) "tf_tfq6_moe_down_a8 solo (nrows=1)" else "tf_tfq6_moe_down_a16 solo (nrows=1)",
+    };
     return .{
-        .name = name,
+        .name = nameOf(op, prefers_a8, f32_io, is_ctl, is_batched),
         .accum = if (is_ctl or is_batched) .none else .f32,
         .depth = depthOf,
         .ops = if (op == .gu) 24 else 16,
         .out = if (f32_io) .f32 else .bf16,
-        .replaces = if (is_batched) (if (op == .gu) "tf_tfq6_moe_gu_a8 solo (nrows=1)" else "tf_tfq6_moe_down_a8 solo (nrows=1)") else null,
+        .replaces = rep,
+        .nan = if (is_batched) .propagate else .{ .stated = nan_rule },
         .served = served,
-        .sums = .{ .f16 = 100, .bf16 = 100, .exact = false },
     };
-}
-
-fn activateF64(g_in: f64, u_in: f64, mode: tfq6.MoeActMode, p0: f32, p1: f32) struct { y: f64, d_g: f64, d_u: f64 } {
-    if (mode == .swiglu_softcap) {
-        const raw: f64 = c.fromBf16(c.toBf16(@floatCast(g_in)));
-        const up: f64 = c.fromBf16(c.toBf16(@floatCast(u_in)));
-        const c0: f64 = @floatCast(p0);
-        const c1: f64 = @floatCast(p1);
-        const tg = std.math.tanh(raw / c0);
-        const tu = std.math.tanh(up / c1);
-        const gc = c0 * tg;
-        const uc = c1 * tu;
-        const sig = 1.0 / (1.0 + @exp(-raw));
-        return .{ .y = (gc * sig) * uc, .d_g = ((1.0 - tg * tg) * sig + gc * sig * (1.0 - sig)) * uc, .d_u = (gc * sig) * (1.0 - tu * tu) };
-    }
-    var gv = g_in;
-    var uv = u_in;
-    if (mode == .swiglu_clamp and p0 > 0) {
-        const lim: f64 = @floatCast(p0);
-        if (!std.math.isNan(gv)) gv = @min(gv, lim);
-        if (!std.math.isNan(uv)) uv = @min(@max(uv, -lim), lim);
-    }
-    const sig = 1.0 / (1.0 + @exp(-gv));
-    const silu = gv * sig;
-    return .{ .y = silu * uv, .d_g = sig * (1.0 + gv * (1.0 - sig)) * uv, .d_u = silu };
-}
-
-fn fwht128F32(v: *[128]f32) void {
-    for ([_]usize{ 4, 8, 16, 32, 64, 1, 2 }) |bit| {
-        for (0..128) |i| {
-            if ((i & bit) != 0) continue;
-            const a = v[i];
-            const b = v[i + bit];
-            v[i] = a + b;
-            v[i + bit] = a - b;
-        }
-    }
-    for (v) |*x| x.* *= 0.08838834764831845;
-}
-
-fn quantA8F32(rot: [128]f32, out_q: *[128]i8) f32 {
-    for (rot) |v| if (!std.math.isFinite(v)) {
-        @memset(out_q, 0);
-        return std.math.nan(f32);
-    };
-    var amax: f32 = 0;
-    for (rot) |v| amax = @max(amax, @abs(v));
-    if (amax == 0) {
-        @memset(out_q, 0);
-        return 0;
-    }
-    const sc = amax / 127.0;
-    const inv = 1.0 / sc;
-    for (rot, out_q) |v, *q| q.* = @intFromFloat(std.math.clamp(tfq6.rintF64(@floatCast(v * inv)), -127.0, 127.0));
-    return sc;
-}
-
-fn matvecA8Host(words: []const u32, scales: []const u16, su: ?[]const u16, sv: ?[]const u16, x: []const f32, r: usize, cols: usize, rate_x2: u32, accum: c.Accum, order: g.Order, y_out: []f64, mag_out: ?[]f64) !void {
-    const rp = try tfq6.rateSpec(rate_x2);
-    const nbr = r / 128;
-    const nbc = cols / 128;
-    const unit: f64 = @floatCast(rp.unitF32());
-    var tile: [256]i8 = undefined;
-    var qblk = try std.heap.page_allocator.alloc([128]i8, nbc);
-    defer std.heap.page_allocator.free(qblk);
-    var scblk = try std.heap.page_allocator.alloc(f32, nbc);
-    defer std.heap.page_allocator.free(scblk);
-    for (0..nbc) |bc| {
-        var rot: [128]f32 = undefined;
-        for (0..128) |lc| {
-            const suf: f32 = if (su) |s| @floatCast(@as(f16, @bitCast(s[bc * 128 + lc]))) else 1.0;
-            rot[lc] = x[bc * 128 + lc] * suf;
-        }
-        fwht128F32(&rot);
-        scblk[bc] = quantA8F32(rot, &qblk[bc]);
-    }
-    for (0..nbr) |br| {
-        var acc: [128]f64 = @splat(0);
-        var mag: [128]f64 = @splat(0);
-        var terms = try std.heap.page_allocator.alloc([128]f64, nbc);
-        defer std.heap.page_allocator.free(terms);
-        for (0..nbc) |bc| {
-            const idx = br * nbc + bc;
-            const fsc: f64 = @as(f64, @floatCast(@as(f16, @bitCast(scales[idx])))) * unit;
-            const sc: f64 = fsc * @as(f64, scblk[bc]);
-            const b_off = idx * rp.block128Words();
-            var dot: [128]i32 = @splat(0);
-            for (0..8) |tc8| for (0..8) |tr8| {
-                try tfq6.decodeTileI8(words[b_off + (8 * tc8 + tr8) * rp.w_tot ..][0..rp.w_tot], rate_x2, &tile, null);
-                for (0..16) |lr| {
-                    var s: i32 = 0;
-                    for (0..16) |lc| s += @as(i32, tile[lr * 16 + lc]) * @as(i32, qblk[bc][tc8 * 16 + lc]);
-                    dot[tr8 * 16 + lr] += s;
-                }
-            };
-            for (0..128) |lr| {
-                terms[bc][lr] = @as(f64, @floatFromInt(dot[lr])) * sc;
-                mag[lr] += @abs(terms[bc][lr]);
-            }
-        }
-        for (0..128) |lr| acc[lr] = reduceOrder(terms, nbc, lr, accum, order);
-        tfq6.fwht128(&acc);
-        var msum: f64 = 0;
-        for (mag) |m| msum += m;
-        const mrow = msum / @sqrt(128.0);
-        for (0..128) |lr| {
-            const row = br * 128 + lr;
-            const svf: f64 = if (sv) |s| @floatCast(@as(f16, @bitCast(s[row]))) else 1.0;
-            y_out[row] = acc[lr] * svf;
-            if (mag_out) |mo| mo[row] = @max(@abs(y_out[row]), mrow * @abs(svf));
-        }
-    }
-}
-
-fn roundAcc(v: f64, accum: c.Accum) f64 {
-    return switch (accum) {
-        .f32 => @as(f32, @floatCast(v)),
-        .f16 => @as(f16, @floatCast(v)),
-        .bf16 => c.fromBf16(c.toBf16(@floatCast(v))),
-        .none => v,
-    };
-}
-
-fn reduceOrder(terms: []const [128]f64, nbc: usize, lr: usize, accum: c.Accum, order: g.Order) f64 {
-    if (accum == .none) {
-        var s: f64 = 0;
-        for (0..nbc) |bc| s += terms[bc][lr];
-        return s;
-    }
-    return switch (order) {
-        .sequential => blk: {
-            var s: f64 = 0;
-            for (0..nbc) |bc| s = roundAcc(s + terms[bc][lr], accum);
-            break :blk s;
-        },
-        .strided => blk: {
-            var s: f64 = 0;
-            for (0..2) |p| {
-                var bc = p;
-                while (bc < nbc) : (bc += 2) s = roundAcc(s + terms[bc][lr], accum);
-            }
-            break :blk s;
-        },
-        .pairwise => pairSum(terms, 0, nbc, lr, accum),
-    };
-}
-
-fn pairSum(terms: []const [128]f64, lo: usize, hi: usize, lr: usize, accum: c.Accum) f64 {
-    if (hi - lo == 1) return roundAcc(terms[lo][lr], accum);
-    const mid = lo + (hi - lo) / 2;
-    return roundAcc(pairSum(terms, lo, mid, lr, accum) + pairSum(terms, mid, hi, lr, accum), accum);
 }
 
 const Case = struct {
@@ -254,6 +128,7 @@ const Case = struct {
     fns: hip.tfq6.Fns,
     planted: ?hip.Function,
     op: Op,
+    prefers_a8: bool,
     f32_io: bool,
     is_ctl: bool,
     is_batched: bool,
@@ -283,9 +158,11 @@ const Case = struct {
     dmembers: u64 = 0,
     dout: u64 = 0,
     out_pairs: usize = 0,
+    want_bytes: []u8 = &.{},
+    msg: [256]u8 = undefined,
 
-    fn init(a: std.mem.Allocator, r: *const hip.Runtime, s: hip.Stream, fns: hip.tfq6.Fns, planted: ?hip.Function, op: Op, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile) Case {
-        return .{ .rig = .{ .a = a, .r = r, .s = s }, .fns = fns, .planted = planted, .op = op, .f32_io = f32_io, .is_ctl = is_ctl, .is_batched = is_batched, .profile = profile, .arena = .init(a) };
+    fn init(a: std.mem.Allocator, r: *const hip.Runtime, s: hip.Stream, fns: hip.tfq6.Fns, planted: ?hip.Function, op: Op, prefers_a8: bool, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile) Case {
+        return .{ .rig = .{ .a = a, .r = r, .s = s }, .fns = fns, .planted = planted, .op = op, .prefers_a8 = prefers_a8, .f32_io = f32_io, .is_ctl = is_ctl, .is_batched = is_batched, .profile = profile, .arena = .init(a) };
     }
 
     fn deinit(self: *Case) void {
@@ -293,9 +170,10 @@ const Case = struct {
         self.rig.deinit();
     }
 
-    const vt_ref: g.VTable = blk: {
+    const vt_exact: g.VTable = blk: {
         var v = g.hooks(Case);
         v.release = releaseHook;
+        v.check = checkHook;
         break :blk v;
     };
 
@@ -309,14 +187,15 @@ const Case = struct {
     fn releaseHook(ctx: *anyopaque) void {
         const self: *Case = @ptrCast(@alignCast(ctx));
         self.rig.reset();
+        self.want_bytes = &.{};
         _ = self.arena.reset(.free_all);
     }
 
     fn kernel(self: *Case) g.Kernel {
         return .{
-            .spec = specOf(self.op, self.f32_io, self.is_ctl, self.is_batched, self.profile),
+            .spec = specOf(self.op, self.prefers_a8, self.f32_io, self.is_ctl, self.is_batched, self.profile),
             .ctx = self,
-            .vt = if (self.is_batched) &vt_rep else &vt_ref,
+            .vt = if (self.is_batched) &vt_rep else &vt_exact,
             .control = if (self.is_ctl) .shapes else null,
         };
     }
@@ -328,6 +207,7 @@ const Case = struct {
     pub fn prepare(self: *Case, s: c.Shape, fill: g.Fill, seed: u64) !bool {
         if (s.rows == 0 or s.n == 0 or s.k == 0 or (s.n & 127) != 0 or (s.k & 127) != 0) return false;
         self.rig.reset();
+        self.want_bytes = &.{};
         _ = self.arena.reset(.retain_capacity);
         const a = self.arena.allocator();
         self.shape = s;
@@ -335,12 +215,11 @@ const Case = struct {
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
 
-        // Pick rates covering 3..12 across shapes/seeds; stress fixes rate 8 for clean integer cancellation.
         const smoke_rates = [_]u32{ 7, 9, 12 };
         const idx_r: usize = @intCast(seed % 10);
-        self.rate_g = if (fill == .stress) 8 else if (self.profile == .smoke) smoke_rates[idx_r % 3] else @intCast(3 + idx_r);
-        self.rate_u = if (fill == .stress) 8 else if (self.profile == .smoke) smoke_rates[(idx_r + 1) % 3] else @intCast(3 + ((idx_r + 3) % 10));
-        self.rate_d = if (fill == .stress) 8 else if (self.profile == .smoke) smoke_rates[(idx_r + 2) % 3] else @intCast(3 + ((idx_r + 5) % 10));
+        self.rate_g = if (fill == .stress) 7 else if (self.profile == .smoke) smoke_rates[idx_r % 3] else @intCast(3 + idx_r);
+        self.rate_u = if (fill == .stress) 7 else if (self.profile == .smoke) smoke_rates[(idx_r + 1) % 3] else @intCast(3 + ((idx_r + 3) % 10));
+        self.rate_d = if (fill == .stress) 7 else if (self.profile == .smoke) smoke_rates[(idx_r + 2) % 3] else @intCast(3 + ((idx_r + 5) % 10));
         self.same_su = (seed & 1) == 0;
         self.has_sentinel = self.op == .down and fill == .random and !self.is_ctl and !self.is_batched;
         const multi_exp = fill == .random and !self.is_ctl and !self.is_batched and s.rows >= 2;
@@ -369,9 +248,11 @@ const Case = struct {
         self.x_f32 = try a.alloc(f32, x_rows * s.k);
         for (self.x_f32, 0..) |*v, i| {
             if (fill == .stress) {
-                const bc = (i % s.k) / 128;
-                const mid_n: f32 = @floatFromInt(@max(nbc_k -| 2, 1));
-                const raw: f32 = if (bc == 0) 64.0 else if (bc + 1 == nbc_k) -64.0 else 12.0 / mid_n;
+                const col = i % s.k;
+                const bc = col / 128;
+                const mag_x: f32 = if (self.prefers_a8) (if ((col & 1) == 0) 1.0 else 0.984375) else 1.265625;
+                const basis: f32 = if ((col & 8) == 0) -mag_x else mag_x;
+                const raw: f32 = if (bc == 0 or bc == 1) basis else if (bc + 1 == nbc_k) -basis else 0.0;
                 v.* = if (self.f32_io) raw else c.fromBf16(c.toBf16(raw));
             } else {
                 const raw = (rng.float(f32) * 2.0 - 1.0) * 1.5;
@@ -406,36 +287,42 @@ const Case = struct {
             sc.* = @bitCast(f);
         }
         if (fill == .stress) {
-            const rp = try tfq6.rateSpec(if (self.op == .down) self.rate_d else self.rate_g);
+            // Rate 7 with tw[0..11]=0, tw[12..27]=0xFFFFFFFF gives w=-21 at cols 8..9; 1.25*0.1=2^-3.
+            const rp = try tfq6.rateSpec(7);
+            const wt: usize = rp.w_tot;
             const bw: usize = rp.block128Words();
             const nbr_s = s.n / 128;
-            const w0: usize = if (self.op == .down) wg_n + wu_n else 0;
-            const s0: usize = if (self.op == .down) sc_gu * 2 else 0;
-            for (0..nbr_s) |br| {
-                const blk0 = self.words[w0 + br * nbc_k * bw ..][0..bw];
-                for (0..nbc_k) |bc| {
-                    if (bc > 0) @memcpy(self.words[w0 + (br * nbc_k + bc) * bw ..][0..bw], blk0);
-                    const f: f16 = if (bc == 0 or bc + 1 == nbc_k) @as(f16, 64.0) else @as(f16, 2.0);
-                    self.scales[s0 + br * nbc_k + bc] = @bitCast(f);
-                    if (self.op == .gu) {
-                        const fu: f16 = if (bc == 0 or bc + 1 == nbc_k) @as(f16, 0.0625) else @as(f16, 8.0);
-                        self.scales[sc_gu + br * nbc_k + bc] = @bitCast(fu);
+            const sc_big: u16 = @bitCast(@as(f16, 20.0));
+            const sc_mid: u16 = @bitCast(@as(f16, 1.25 / 256.0));
+            const MatOff = struct { w: usize, sc: usize };
+            const down_mats = [_]MatOff{.{ .w = wg_n + wu_n, .sc = sc_gu * 2 }};
+            const gu_mats = [_]MatOff{ .{ .w = 0, .sc = 0 }, .{ .w = wg_n, .sc = sc_gu } };
+            const mats: []const MatOff = if (self.op == .down) &down_mats else &gu_mats;
+            for (mats) |m| {
+                for (0..nbr_s) |br| for (0..nbc_k) |bc| {
+                    const blk = self.words[m.w + (br * nbc_k + bc) * bw ..][0..bw];
+                    for (0..64) |ti| {
+                        @memset(blk[ti * wt ..][0..12], 0);
+                        @memset(blk[ti * wt + 12 ..][0..16], 0xFFFFFFFF);
                     }
-                }
+                    self.scales[m.sc + br * nbc_k + bc] = if (bc == 0 or bc + 1 == nbc_k) sc_big else sc_mid;
+                };
             }
         }
 
         const cal_vals = [_]f16{ 0.5, 2.0, 0.25, 1.5, 0.75, 4.0, 0.125, 1.0 };
+        const stress_su: f16 = if (self.prefers_a8) 1.111328125 else 1.580078125;
         const su_sv_len = n_experts * (dims * 2 + inter * 3 + dims);
         self.su_sv = try a.alloc(u16, su_sv_len);
         for (self.su_sv, 0..) |*v, i| {
-            v.* = @bitCast(if (fill == .stress) @as(f16, 1.0) else cal_vals[(i * 3 + (i / 128) * 5 + 1) % cal_vals.len]);
+            v.* = @bitCast(if (fill == .stress) stress_su else cal_vals[(i * 3 + (i / 128) * 5 + 1) % cal_vals.len]);
         }
 
         self.metas = try a.alloc(tfq6.ExpertMeta, n_experts);
         var w_off: u64 = 0;
         var s_off: u32 = 0;
         var c_off: u32 = 0;
+        const a8_flag: u32 = if (self.prefers_a8) 64 else 0;
         for (self.metas) |*em| {
             const g_su = c_off;
             c_off += @intCast(dims);
@@ -449,7 +336,7 @@ const Case = struct {
             const d_su = u_sv + @as(u32, @intCast(inter));
             const d_sv = d_su + @as(u32, @intCast(inter));
             c_off = d_sv + @as(u32, @intCast(dims));
-            em.* = .{ .gate_word_off = w_off, .up_word_off = w_off + wg_n, .down_word_off = w_off + wg_n + wu_n, .gate_sc_off = s_off, .up_sc_off = s_off + @as(u32, @intCast(sc_gu)), .down_sc_off = s_off + @as(u32, @intCast(sc_gu * 2)), .gate_su_off = g_su, .gate_sv_off = g_sv, .up_su_off = u_su, .up_sv_off = u_sv, .down_su_off = d_su, .down_sv_off = d_sv, .gate_rate_x2 = self.rate_g, .up_rate_x2 = self.rate_u, .down_rate_x2 = self.rate_d, .flags = 1 | 2 | 4 | 8 | 16 | 32 | 64 };
+            em.* = .{ .gate_word_off = w_off, .up_word_off = w_off + wg_n, .down_word_off = w_off + wg_n + wu_n, .gate_sc_off = s_off, .up_sc_off = s_off + @as(u32, @intCast(sc_gu)), .down_sc_off = s_off + @as(u32, @intCast(sc_gu * 2)), .gate_su_off = g_su, .gate_sv_off = g_sv, .up_su_off = u_su, .up_sv_off = u_sv, .down_su_off = d_su, .down_sv_off = d_sv, .gate_rate_x2 = self.rate_g, .up_rate_x2 = self.rate_u, .down_rate_x2 = self.rate_d, .flags = 1 | 2 | 4 | 8 | 16 | 32 | a8_flag };
             w_off += wg_n + wu_n + wd_n;
             s_off += @intCast(sc_gu * 2 + sc_d);
         }
@@ -471,7 +358,16 @@ const Case = struct {
             self.members[s.rows] = @intCast(s.rows);
         }
 
-        self.layer = .{ .words = try self.rig.input(std.mem.sliceAsBytes(self.words)), .scales = try self.rig.input(std.mem.sliceAsBytes(self.scales)), .su_sv = try self.rig.input(std.mem.sliceAsBytes(self.su_sv)), .metas = try self.rig.input(std.mem.sliceAsBytes(self.metas)), .dims = @intCast(dims), .inter = @intCast(inter), .experts = @intCast(n_experts) };
+        self.layer = .{
+            .words = try self.rig.input(std.mem.sliceAsBytes(self.words)),
+            .scales = try self.rig.input(std.mem.sliceAsBytes(self.scales)),
+            .su_sv = try self.rig.input(std.mem.sliceAsBytes(self.su_sv)),
+            .metas = try self.rig.input(std.mem.sliceAsBytes(self.metas)),
+            .dims = @intCast(dims),
+            .inter = @intCast(inter),
+            .experts = @intCast(n_experts),
+            .prefers_a8 = self.prefers_a8,
+        };
         self.ditems = try self.rig.input(std.mem.sliceAsBytes(self.items));
         self.dmembers = try self.rig.input(std.mem.sliceAsBytes(self.members));
         const elem_sz: usize = if (self.f32_io) 4 else 2;
@@ -495,14 +391,65 @@ const Case = struct {
         try self.rig.s.synchronize();
     }
 
-    fn evalItems(self: *Case, accum: c.Accum, order: g.Order, out: []f64, mag: ?[]f64) !void {
+    fn expectedBytes(self: *Case) ![]const u8 {
+        const elem_sz: usize = if (self.f32_io) 4 else 2;
+        const total = self.count() * elem_sz;
+        if (self.want_bytes.len == total) return self.want_bytes;
+        const a = self.arena.allocator();
+        const n = self.shape.n;
+        const k = self.shape.k;
+        const vals = try a.alloc(f32, self.count());
+        const tmp_g = try a.alloc(f32, n);
+        const tmp_u = try a.alloc(f32, n);
+        const n_items = self.items.len / 3;
+        for (0..n_items) |it| {
+            const eid = self.items[3 * it];
+            const first: usize = @intCast(self.items[3 * it + 1]);
+            const nrows: usize = @intCast(self.items[3 * it + 2]);
+            for (0..nrows) |m| {
+                const pair: usize = @intCast(self.members[first + m]);
+                const dst = vals[pair * n ..][0..n];
+                if (eid < 0) {
+                    @memset(dst, 0.0);
+                    continue;
+                }
+                const em = self.metas[@intCast(eid)];
+                const xr = self.x_f32[(pair / self.x_div) * k ..][0..k];
+                switch (self.op) {
+                    .gu => {
+                        try ref.matvecExactF32(a, self.words[@intCast(em.gate_word_off)..], self.scales[em.gate_sc_off..], self.su_sv[em.gate_su_off..][0..k], self.su_sv[em.gate_sv_off..][0..n], xr, n, k, em.gate_rate_x2, self.prefers_a8, tmp_g);
+                        try ref.matvecExactF32(a, self.words[@intCast(em.up_word_off)..], self.scales[em.up_sc_off..], self.su_sv[em.up_su_off..][0..k], self.su_sv[em.up_sv_off..][0..n], xr, n, k, em.up_rate_x2, self.prefers_a8, tmp_u);
+                        for (0..n) |i| dst[i] = ref.activateF32(tmp_g[i], tmp_u[i], self.act_mode, self.param0, self.param1);
+                    },
+                    .down => try ref.matvecExactF32(a, self.words[@intCast(em.down_word_off)..], self.scales[em.down_sc_off..], self.su_sv[em.down_su_off..][0..k], self.su_sv[em.down_sv_off..][0..n], xr, n, k, em.down_rate_x2, self.prefers_a8, dst),
+                }
+            }
+        }
+        const bytes = try a.alloc(u8, total);
+        if (self.f32_io) {
+            for (vals, 0..) |v, i| std.mem.writeInt(u32, bytes[4 * i ..][0..4], ref.canonicalF32Bits(v), .little);
+        } else {
+            for (vals, 0..) |v, i| std.mem.writeInt(u16, bytes[2 * i ..][0..2], ref.f32ToBf16Bits(v), .little);
+        }
+        self.want_bytes = bytes;
+        return bytes;
+    }
+
+    pub fn reference(self: *Case, out: []f64, mag: []f64) !void {
+        const want = try self.expectedBytes();
+        const elem: c.Elem = if (self.f32_io) .f32 else .bf16;
+        for (out, mag, 0..) |*o, *m, i| {
+            o.* = c.read(elem, want, i);
+            m.* = @abs(o.*);
+        }
+    }
+
+    pub fn simulate(self: *Case, accum: c.Accum, order: g.Order, out: []f64) !void {
         const n = self.shape.n;
         const k = self.shape.k;
         const a = self.arena.allocator();
         const tmp_g = try a.alloc(f64, n);
         const tmp_u = try a.alloc(f64, n);
-        const mag_g = if (mag != null) try a.alloc(f64, n) else null;
-        const mag_u = if (mag != null) try a.alloc(f64, n) else null;
         const n_items = self.items.len / 3;
         for (0..n_items) |it| {
             const eid = self.items[3 * it];
@@ -511,49 +458,54 @@ const Case = struct {
             for (0..nrows) |m| {
                 const pair: usize = @intCast(self.members[first + m]);
                 const dst = out[pair * n ..][0..n];
-                const dm = if (mag) |mg| mg[pair * n ..][0..n] else null;
                 if (eid < 0) {
                     @memset(dst, 0);
-                    if (dm) |d| @memset(d, 0);
                     continue;
                 }
                 const em = self.metas[@intCast(eid)];
                 const xr = self.x_f32[(pair / self.x_div) * k ..][0..k];
                 switch (self.op) {
                     .gu => {
-                        try matvecA8Host(self.words[@intCast(em.gate_word_off)..], self.scales[em.gate_sc_off..], self.su_sv[em.gate_su_off..][0..k], self.su_sv[em.gate_sv_off..][0..n], xr, n, k, em.gate_rate_x2, accum, order, tmp_g, mag_g);
-                        try matvecA8Host(self.words[@intCast(em.up_word_off)..], self.scales[em.up_sc_off..], self.su_sv[em.up_su_off..][0..k], self.su_sv[em.up_sv_off..][0..n], xr, n, k, em.up_rate_x2, accum, order, tmp_u, mag_u);
-                        for (0..n) |i| {
-                            const r = activateF64(tmp_g[i], tmp_u[i], self.act_mode, self.param0, self.param1);
-                            dst[i] = r.y;
-                            if (dm) |d| d[i] = @max(@abs(r.y), @abs(r.d_g) * mag_g.?[i] + @abs(r.d_u) * mag_u.?[i]);
-                        }
+                        try ref.matvecSimOrder(a, self.words[@intCast(em.gate_word_off)..], self.scales[em.gate_sc_off..], self.su_sv[em.gate_su_off..][0..k], self.su_sv[em.gate_sv_off..][0..n], xr, n, k, em.gate_rate_x2, self.prefers_a8, accum, order, tmp_g);
+                        try ref.matvecSimOrder(a, self.words[@intCast(em.up_word_off)..], self.scales[em.up_sc_off..], self.su_sv[em.up_su_off..][0..k], self.su_sv[em.up_sv_off..][0..n], xr, n, k, em.up_rate_x2, self.prefers_a8, accum, order, tmp_u);
+                        for (0..n) |i| dst[i] = @floatCast(ref.activateF32(@floatCast(tmp_g[i]), @floatCast(tmp_u[i]), self.act_mode, self.param0, self.param1));
                     },
-                    .down => try matvecA8Host(self.words[@intCast(em.down_word_off)..], self.scales[em.down_sc_off..], self.su_sv[em.down_su_off..][0..k], self.su_sv[em.down_sv_off..][0..n], xr, n, k, em.down_rate_x2, accum, order, dst, dm),
+                    .down => try ref.matvecSimOrder(a, self.words[@intCast(em.down_word_off)..], self.scales[em.down_sc_off..], self.su_sv[em.down_su_off..][0..k], self.su_sv[em.down_sv_off..][0..n], xr, n, k, em.down_rate_x2, self.prefers_a8, accum, order, dst),
                 }
             }
         }
     }
 
-    pub fn reference(self: *Case, out: []f64, mag: []f64) !void {
-        try self.evalItems(.none, .sequential, out, mag);
-    }
-
-    pub fn bounds(self: *Case, want: []const f64, mag: []const f64, allow: []f64) !void {
-        if (self.op != .gu) return;
-        const spec = specOf(self.op, self.f32_io, self.is_ctl, self.is_batched, self.profile);
-        const g_sum = c.gamma(@floatFromInt(depthOf(self.shape)), 0x1p-24);
-        const pre_u: f64 = if (self.act_mode == .swiglu_softcap) 0x1p-7 else 0;
-        const out_u: f64 = if (self.f32_io) 0x1p-24 else 0x1p-8;
-        const floor: f64 = if (self.f32_io) 0x1p-149 else 0x1p-133;
-        for (allow, want, mag) |*l, w, m| {
-            const work = (g_sum + pre_u) * m + spec.ops * 0x1p-24 * @abs(w);
-            l.* = work + out_u * (@abs(w) + work) + floor;
+    fn checkHook(ctx: *anyopaque, at: g.Gate) anyerror!?[]const u8 {
+        const self: *Case = @ptrCast(@alignCast(ctx));
+        const want = try self.expectedBytes();
+        const got = try self.rig.outputBytes();
+        if (got.len != want.len) return "output byte length mismatch";
+        const n = self.count();
+        var nonfinite: usize = 0;
+        if (self.f32_io) {
+            for (0..n) |i| {
+                const w = std.mem.readInt(u32, want[4 * i ..][0..4], .little);
+                const v = std.mem.readInt(u32, got[4 * i ..][0..4], .little);
+                if (!std.math.isFinite(@as(f32, @bitCast(w)))) nonfinite += 1;
+                if (v != w) {
+                    return std.fmt.bufPrint(&self.msg, "output {d} (row {d}, col {d}) is 0x{x:0>8}, host exact gives 0x{x:0>8}", .{ i, i / self.shape.n, i % self.shape.n, v, w }) catch "output differs";
+                }
+            }
+        } else {
+            for (0..n) |i| {
+                const w = std.mem.readInt(u16, want[2 * i ..][0..2], .little);
+                const v = std.mem.readInt(u16, got[2 * i ..][0..2], .little);
+                if (!std.math.isFinite(ref.bf16ToF32(w))) nonfinite += 1;
+                if (v != w) {
+                    return std.fmt.bufPrint(&self.msg, "output {d} (row {d}, col {d}) is 0x{x:0>4}, host exact gives 0x{x:0>4}", .{ i, i / self.shape.n, i % self.shape.n, v, w }) catch "output differs";
+                }
+            }
         }
-    }
-
-    pub fn simulate(self: *Case, accum: c.Accum, order: g.Order, out: []f64) !void {
-        try self.evalItems(accum, order, out, null);
+        if (at == .nonfinite and (nonfinite == 0 or nonfinite == n)) {
+            return "planted non-finite inputs give no mix of non-finite and finite outputs";
+        }
+        return null;
     }
 
     // Runs every row individually with nrows=1 as the bit-exact solo baseline for `replaces`.
