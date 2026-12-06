@@ -3,6 +3,7 @@ import contextlib
 import http.server
 import io
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -56,6 +57,12 @@ def right(it):
 
 
 class QualitySuite(unittest.TestCase):
+    def test_catalog_current_digest_matches_the_quality_suite(self):
+        catalog = quality_suite.WEB.parent / "zig" / "src" / "cli" / "catalog.zig"
+        digest = re.search(r'pub const current_quality_digest = "([a-f0-9]{12})";', catalog.read_text())
+        self.assertIsNotNone(digest, "catalog must identify the current quality suite")
+        self.assertEqual(digest[1], quality.load()["digest"])
+
     def run_suite(self, answer, switch=True):
         httpd, seen = server(answer, switch)
         self.addCleanup(httpd.server_close)
