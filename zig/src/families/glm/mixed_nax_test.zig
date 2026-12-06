@@ -30,7 +30,7 @@ test "GLM gathers: mixed NAX takes 4/4/5, 4/4/6, 4/4/8 and 2/2/4 on each project
     for ([_][2]u8{ .{ 4, 5 }, .{ 4, 6 }, .{ 4, 8 }, .{ 2, 4 }, .{ 4, 2 }, .{ 5, 4 }, .{ 8, 6 }, .{ 6, 8 } }) |w| {
         const l = layer(w[0], w[1]);
         // the issue's layers: one width for gate and up, another for down, sent to the sorted gathers today
-        try t.expectEqual(wide.Routed.gather, wide.routed(l[0], l[1], l[2]));
+        try t.expectEqual(wide.Routed.gather, wide.routed(l[0], l[1], l[2], false));
         try t.expectEqual(mixed.Plan{ .gate_up = w[0], .down = w[1] }, planOf(true, l).?);
         // negative control: switched off, the same layer keeps the sorted gathers' bytes
         try t.expectEqual(@as(?mixed.Plan, null), planOf(false, l));
@@ -40,7 +40,7 @@ test "GLM gathers: mixed NAX takes 4/4/5, 4/4/6, 4/4/8 and 2/2/4 on each project
 test "GLM gathers: mixed NAX leaves uniform 4/64 and 2/64 on their tiles and takes uniform 5, 6 and 8 when on" {
     for ([_]u8{ 4, 2 }) |bits| {
         const l = layer(bits, bits);
-        try t.expect(wide.routed(l[0], l[1], l[2]) != .gather);
+        try t.expect(wide.routed(l[0], l[1], l[2], false) != .gather);
         try t.expectEqual(@as(?mixed.Plan, null), planOf(true, l));
     }
     for ([_]u8{ 5, 6, 8 }) |bits| try t.expectEqual(mixed.Plan{ .gate_up = bits, .down = bits }, planOf(true, layer(bits, bits)).?);
@@ -94,7 +94,7 @@ test "GLM gathers: mixed NAX takes exactly the opted-in g64 tiled layers of ever
         const want = group == 64 and gb == ub and gb != 3 and db != 3 and !uniform;
         try t.expectEqual(want, p != null);
         if (p) |x| {
-            try t.expectEqual(wide.Routed.gather, wide.routed(l[0], l[1], l[2]));
+            try t.expectEqual(wide.Routed.gather, wide.routed(l[0], l[1], l[2], false));
             try t.expect(mixed.tiled(l[0]) and mixed.tiled(l[2]) and x.gate_up == gb and x.down == db);
             taken += 1;
         }
