@@ -21,7 +21,6 @@ ALLOWED_FAMILY_EDGES = {
     ("families/qwen27", "families/dflash"): "qwen27 wires its z-lab DFlash2 drafter through the shared runtime.",
     ("families/flint", "families/dflash"): "flint's Ornith drafter runs the shared DFlash2 runtime.",
     ("families/glm", "families/dflash"): "glm's metal_dflash wrappers drive the shared DFlash2 runtime.",
-    ("families/qwen4", "families/qwen27"): "Qwen4 binds its DFlash2 drafter with qwen27's shared DFlash2 config, weights and graph.",
 }
 ADD_IMPORT = re.compile(r'addImport\(\s*"(\w+)"\s*,\s*([^;]*?)\)\s*;', re.S)
 # A declaration (const/var) or a reassignment of a module variable; field inits (.x = ...) and == are not bindings.
