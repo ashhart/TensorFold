@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Dense CUDA: the 128x128 BF16 prompt tile, already exact, now loads for eligible projections (`TF_DENSE_PROMPT_BF16`, default on; `=0` restores the old dispatch), as Flash Next does (fixes #3754). Thanks to @joshuaswarren.
+
 - Web and desktop app: Web's model downloads accept only catalog checkpoints and their drafters, check repository IDs before touching the cache, and fetch the exact commit they sized; the desktop app accepts only signed JSON update manifests, and manual update checks need the operator role (#5937).
 
 - CLI: add unified `--tfq` pull flag (with `--tfq5` alias), quality tier aliases, and codec grades 15..50 (step 5) with fail-closed tier lookup (#5658).
