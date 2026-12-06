@@ -96,20 +96,31 @@ pub fn encodeHeader(bytes: []u8, spec: Spec, at: u32, anchor: u32, selected: boo
     return l;
 }
 
-/// A foreign version, geometry, position or truncated image is refused before any live cache changes.
-pub fn decodeHeader(bytes: []const u8, spec: Spec, at: u32) !Header {
-    if (bytes.len < @sizeOf(Header)) return error.SnapshotSize;
+/// Validate a header slice against the expected whole-image byte size before mutating a state buffer.
+pub fn decodeHeaderBytes(header_bytes: []const u8, total_bytes: usize, spec: Spec, at: u32) !Header {
+    if (header_bytes.len < @sizeOf(Header)) return error.SnapshotSize;
     var h: Header = undefined;
-    @memcpy(std.mem.asBytes(&h), bytes[0..@sizeOf(Header)]);
+    @memcpy(std.mem.asBytes(&h), header_bytes[0..@sizeOf(Header)]);
     if (!std.mem.eql(u8, &h.magic, &magic) or h.version != version or h.flags & ~@as(u32, 1) != 0 or
         h.at != at or h.anchor >= prompt_rows or h.layers != spec.layers or h.sparse != spec.sparse or
         h.capacity != spec.capacity or h.vocab != spec.vocab or h.draft_width != spec.draft_width or
         h.nheld >= spec.draft_width or h.nheld > max_held) return error.DiskLayout;
     const l = try layout(spec, at);
-    if (bytes.len != l.image) return error.SnapshotSize;
+    if (total_bytes != l.image) return error.SnapshotSize;
     if (h.metadata_bytes != l.metadata or h.image_bytes != l.image) return error.DiskLayout;
     for (h.held[h.nheld..]) |token| if (token != 0) return error.DiskLayout;
     return h;
+}
+
+/// A foreign version, geometry, position or truncated image is refused before any live cache changes.
+pub fn decodeHeader(bytes: []const u8, spec: Spec, at: u32) !Header {
+    return decodeHeaderBytes(bytes, bytes.len, spec, at);
+}
+
+/// Compare serialized history words directly without mutating any live cache.
+pub fn historyEquals(bytes: []const u8, at: u32, expected: []const u32) !bool {
+    if (expected.len != at or bytes.len < @sizeOf(Header) + expected.len * @sizeOf(u32)) return error.SnapshotSize;
+    return std.mem.eql(u8, bytes[@sizeOf(Header)..][0 .. expected.len * @sizeOf(u32)], std.mem.sliceAsBytes(expected));
 }
 
 pub fn putHistory(bytes: []u8, l: Layout, history: []const u32, vocab: u32) !void {

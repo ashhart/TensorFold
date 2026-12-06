@@ -61,9 +61,30 @@ fn metadata(self: *serve.Metal, c: *const serve.Cache, st: *State) !format.Layou
     return l;
 }
 
+/// Reset all live cache host fields so a fresh pass from row 0 starts cleanly (pass overwrites slots 0..n-1).
+pub fn resetCache(c: *serve.Cache) void {
+    c.len = 0;
+    c.hist.items.len = 0;
+    c.anchor = 0;
+    c.selected = false;
+    c.nheld = 0;
+    c.held = @splat(0);
+    @memset(c.logits, 0);
+}
+
 /// Copy all used device rows between the live cache and the owned image in one waited blit.
 fn copy(self: *serve.Metal, c: *serve.Cache, st: *State, into_state: bool) !void {
     const l = try format.layout(spec(self), st.at);
+    if (st.bytes != l.image) return error.SnapshotSize;
+    if (c.kv.len != self.sliding.len or c.token_keys.len != self.sliding.len or c.group_keys.len != self.sliding.len) return error.DiskLayout;
+    for (self.sliding, c.token_keys, c.group_keys) |slide, token, group| {
+        if (slide) {
+            if (token != null or group != null) return error.DiskLayout;
+        } else {
+            if (token == null) return error.DiskLayout;
+            if (l.group > 0 and group == null) return error.DiskLayout;
+        }
+    }
     var off = l.metadata;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -75,9 +96,10 @@ fn copy(self: *serve.Metal, c: *serve.Cache, st: *State, into_state: bool) !void
         if (token) |tokens| {
             if (into_state) e.copy(tokens, 0, st.buf, off, l.token) else e.copy(st.buf, off, tokens, 0, l.token);
             off += l.token;
-            const groups = group.?;
-            if (into_state) e.copy(groups, 0, st.buf, off, l.group) else e.copy(st.buf, off, groups, 0, l.group);
-            off += l.group;
+            if (l.group > 0) if (group) |groups| {
+                if (into_state) e.copy(groups, 0, st.buf, off, l.group) else e.copy(st.buf, off, groups, 0, l.group);
+                off += l.group;
+            };
         }
     }
     e.end();
@@ -90,6 +112,10 @@ pub fn decodeHeader(self: *const serve.Metal, st: *const State) !format.Header {
     return format.decodeHeader(st.buf.contents()[0..st.bytes], spec(self), st.at);
 }
 
+pub fn decodeHeaderBytes(self: *const serve.Metal, header_bytes: []const u8, st: *const State) !format.Header {
+    return format.decodeHeaderBytes(header_bytes, st.bytes, spec(self), st.at);
+}
+
 /// Save exactly the committed prefix. KV beyond `at` and a rollback's partial group never enter the image.
 pub fn save(self: *serve.Metal, c: *serve.Cache, at: u32) !*State {
     if (at == 0 or c.len != at or c.hist.items.len != at or c.anchor >= serve.prompt_rows or c.nheld >= self.draft.width) return error.SnapshotOutOfStep;
@@ -100,15 +126,22 @@ pub fn save(self: *serve.Metal, c: *serve.Cache, at: u32) !*State {
     return st;
 }
 
-/// Refuse all foreign/truncated layouts before publishing anything, then restore host and device state together.
+/// Refuse foreign, truncated or mismatched layouts before any GPU copy, then restore host and device state.
 pub fn restore(self: *serve.Metal, c: *serve.Cache, st: *State) !void {
-    const h = try format.decodeHeader(st.buf.contents()[0..st.bytes], spec(self), st.at);
+    return restoreChecked(self, c, st, null);
+}
+
+pub fn restoreChecked(self: *serve.Metal, c: *serve.Cache, st: *State, expected: ?[]const u32) !void {
+    const buf = st.buf.contents()[0..st.bytes];
+    const h = try format.decodeHeader(buf, spec(self), st.at);
     if (st.bytes != h.image_bytes) return error.SnapshotSize;
+    if (expected) |want| if (!try format.historyEquals(buf, st.at, want)) return error.KeptWordsDiffer;
     try c.hist.ensureTotalCapacity(self.gpa, st.at);
+    errdefer resetCache(c);
     try copy(self, c, st, false);
     c.hist.items.len = st.at;
-    try format.getHistory(st.buf.contents()[0..st.bytes], st.at, c.hist.items);
-    try format.getLogits(st.buf.contents()[0..st.bytes], st.at, c.logits);
+    try format.getHistory(buf, st.at, c.hist.items);
+    try format.getLogits(buf, st.at, c.logits);
     c.len = st.at;
     c.anchor = h.anchor;
     c.selected = h.flags & 1 != 0;
@@ -150,6 +183,41 @@ pub fn appendParts(self: *const serve.Metal, at: u32, out: anytype, a: std.mem.A
     }
 }
 
+/// Prepare `c` for `ids`: restore `s.reuse.saved` (resetting on failure) or match `c`'s kept prefix.
+pub fn prepareCache(self: *serve.Metal, s: *lanes.Stream, c: *serve.Cache, ids: []const u32) u32 {
+    c.nheld = 0;
+    c.held = @splat(0);
+    if (s.reuse.saved) |saved| {
+        const st: *State = @ptrCast(@alignCast(saved));
+        resetCache(c); // never fall back to parked in-memory state when a store snapshot was requested
+        var failed: ?anyerror = null;
+        if (st.at >= ids.len) {
+            failed = error.SnapshotOutOfStep; // a restored pass runs at least one row, rebuilding DFly2's scratch exactly
+        } else {
+            restoreChecked(self, c, st, ids[0..st.at]) catch |err| {
+                failed = err;
+            };
+        }
+        if (failed) |err| {
+            s.reuse_failed = true;
+            s.reuse_error = err;
+            resetCache(c);
+            return 0;
+        }
+        c.nheld = 0; // held drafts cannot cross the remaining prompt rows; the next draft pass rebuilds them
+        c.held = @splat(0);
+        return st.at;
+    }
+    // The established single in-memory keep: its longest exact prefix, leaving one prompt row to run.
+    var same: usize = 0;
+    const most = @min(c.hist.items.len, ids.len - 1);
+    while (same < most and c.hist.items[same] == ids[same]) same += 1;
+    if (same < 64) same = 0;
+    c.len = @intCast(same);
+    c.hist.items.len = same;
+    return @intCast(same);
+}
+
 pub fn prefill(self: *serve.Metal, s: *lanes.Stream) !void {
     const ids = s.prompt();
     if (ids.len == 0 or self.caches.contains(s)) return error.InvalidHy4Prompt;
@@ -164,40 +232,7 @@ pub fn prefill(self: *serve.Metal, s: *lanes.Stream) !void {
         c.deinit(self.gpa);
         self.gpa.destroy(c);
     }
-    var reused: u32 = 0;
-    c.nheld = 0;
-    c.held = @splat(0);
-    if (s.reuse.saved) |saved| {
-        const st: *State = @ptrCast(@alignCast(saved));
-        var failed: ?anyerror = null;
-        c.len = 0;
-        c.hist.items.len = 0;
-        if (st.at >= ids.len) {
-            failed = error.SnapshotOutOfStep; // a restored pass runs at least one row, rebuilding DFly2's scratch exactly
-        } else {
-            restore(self, c, st) catch |err| {
-                failed = err;
-            };
-            if (failed == null and !std.mem.eql(u32, c.hist.items, ids[0..st.at])) failed = error.KeptWordsDiffer;
-        }
-        if (failed) |err| {
-            s.reuse_failed = true;
-            s.reuse_error = err;
-            c.len = 0;
-            c.hist.items.len = 0;
-        } else reused = st.at;
-        c.nheld = 0; // held drafts cannot cross the remaining prompt rows; the next draft pass rebuilds them
-        c.held = @splat(0);
-    } else {
-        // The established single in-memory keep: its longest exact prefix, leaving one prompt row to run.
-        var same: usize = 0;
-        const most = @min(c.hist.items.len, ids.len - 1);
-        while (same < most and c.hist.items[same] == ids[same]) same += 1;
-        if (same < 64) same = 0;
-        c.len = @intCast(same);
-        c.hist.items.len = same;
-        reused = @intCast(same);
-    }
+    const reused = prepareCache(self, s, c, ids);
     try self.caches.put(self.gpa, s, c);
     errdefer _ = self.caches.remove(s);
     s.cached = reused;
@@ -210,7 +245,6 @@ pub fn prefill(self: *serve.Metal, s: *lanes.Stream) !void {
         var end = @min(ids.len, at + serve.prompt_rows);
         for (s.reuse.marks) |mark| if (mark > at and mark < end) {
             end = mark;
-            break;
         };
         try self.pass(c, ids[at..end], false);
         lanes.prefill_widths.completed(self.gpa, s, end - at);

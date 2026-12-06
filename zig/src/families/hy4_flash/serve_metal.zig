@@ -88,6 +88,7 @@ pub const Metal = struct {
     costs: [max_window]lanes.allocate.Cost = undefined,
     draft_ms: f64 = 0,
     release_hook: ?ReleaseHook = null, // the conversation store gets the committed reply end before the live cache is parked
+    releasing: ?struct { stream: *lanes.Stream, cache: *Cache } = null, // detached cache exposed only during release_hook
     /// The residency set's hook: caches made after the set is built join it.
     follow: ?mtl.ResidencySet.Follow = null,
 
@@ -107,6 +108,7 @@ pub const Metal = struct {
         out.caches = .empty;
         out.kept = null;
         out.release_hook = null;
+        out.releasing = null;
         out.draft_ms = 0;
         out.follow = null;
         out.model = try target.Model.open(gpa, io, device, dir);
@@ -401,7 +403,9 @@ pub const Metal = struct {
     }
 
     pub fn cacheOf(self: *Metal, s: *lanes.Stream) !*Cache {
-        return self.caches.get(s) orelse error.UnknownHy4Stream;
+        if (self.caches.get(s)) |c| return c;
+        if (self.releasing) |r| if (r.stream == s) return r.cache;
+        return error.UnknownHy4Stream;
     }
 
     /// A prompt chunk, the verify widths and a draft once, timing each width for the lane core's depth rule.
@@ -554,17 +558,22 @@ pub const Metal = struct {
 
     fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
         const self = cast(ptr);
-        const cache = self.caches.get(s) orelse return;
+        const cache = (self.caches.fetchRemove(s) orelse return).value;
+        defer {
+            if (self.kept) |k| {
+                k.deinit(self.gpa);
+                self.gpa.destroy(k);
+            }
+            cache.nheld = 0;
+            self.kept = cache;
+        }
         if (self.release_hook) |hook| {
-            if (s.finished and s.reason != .cancelled and s.reason != .@"error") hook.kept(hook.ctx, s, cache.len);
+            if (s.finished and s.reason != .cancelled and s.reason != .@"error") {
+                self.releasing = .{ .stream = s, .cache = cache };
+                defer self.releasing = null;
+                hook.kept(hook.ctx, s, cache.len);
+            }
         }
-        std.debug.assert(self.caches.remove(s));
-        if (self.kept) |k| {
-            k.deinit(self.gpa);
-            self.gpa.destroy(k);
-        }
-        cache.nheld = 0;
-        self.kept = cache;
     }
 };
 

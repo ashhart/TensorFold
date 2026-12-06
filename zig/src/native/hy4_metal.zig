@@ -27,7 +27,11 @@ const Host = struct {
         const store = if (h.cache) |*c| c else return;
         const prompt: u32 = @intCast(s.prompt_len);
         const tokens = s.context.items;
-        if (stands < prompt or tokens.len == prompt or stands + 1 < tokens.len or stands > tokens.len) return;
+        if (stands < prompt or tokens.len <= prompt or stands + 1 < tokens.len or stands > tokens.len) return;
+        if (s.cache_len != stands) return;
+        const cache = h.metal.cacheOf(s) catch return;
+        if (cache.len != stands or cache.hist.items.len != stands or !std.mem.eql(u32, cache.hist.items, tokens[0..stands])) return;
+        api.cache_modes.validate(s.decode_spans) catch return;
         const spans = api.cache_modes.reply(h.gpa, s.decode_spans, prompt, stands) catch |err| {
             std.log.warn("hy4: reply snapshot spans could not be built ({s})", .{@errorName(err)});
             return;
@@ -163,6 +167,7 @@ const LifecycleFixture = if (@hasDecl(mtl, "Record")) struct {
         self.metal.caches = .empty;
         self.metal.kept = null;
         self.metal.release_hook = null;
+        self.metal.releasing = null;
         self.metal.follow = null;
         self.cache = try self.metal.newCache();
     }
@@ -252,6 +257,7 @@ fn replyLifecycle() !void {
     var stream = try lanes.Stream.init(a, .{ .id = "hy4-reply", .prompt = tokens[0..2], .max_new = 2 });
     defer stream.deinit(a);
     try stream.context.appendSlice(a, tokens[2..]);
+    stream.cache_len = at;
     stream.finished = true;
     stream.reason = .stop;
     try cached.metal.caches.put(a, &stream, cached.cache);
@@ -320,5 +326,142 @@ fn startupLifecycle() !void {
 
 test "hy4 startup: an injected failure after disk attach never stops freed rows" {
     if (comptime @hasDecl(mtl, "Record")) return startupLifecycle();
+    return error.SkipZigTest;
+}
+
+fn snapshotSafetyLifecycle() !void {
+    const a = std.testing.allocator;
+    const tokens = [5]u32{ 10, 20, 30, 40, 50 };
+    const at: u32 = 4;
+    var f: LifecycleFixture = undefined;
+    try f.init(a);
+    defer f.deinit();
+    try f.stand(&tokens);
+    f.cache.nheld = 1;
+    f.cache.held[0] = 77;
+    const saved = try hy4.snapshot.save(&f.metal, f.cache, at);
+    defer hy4.snapshot.drop(&f.metal, saved);
+
+    // 1. st.at >= ids.len skips kept-prefix reuse and resets every host field cleanly with zero GPU copies.
+    var short = try lanes.Stream.init(a, .{ .id = "hy4-short", .prompt = tokens[0..4], .max_new = 1 });
+    defer short.deinit(a);
+    short.reuse.saved = @ptrCast(saved);
+    const copies_before = f.record.copies;
+    try std.testing.expectEqual(@as(u32, 0), hy4.snapshot.prepareCache(&f.metal, &short, f.cache, short.prompt()));
+    try std.testing.expect(short.reuse_failed);
+    try std.testing.expectEqual(@as(?anyerror, error.SnapshotOutOfStep), short.reuse_error);
+    try std.testing.expectEqual(copies_before, f.record.copies);
+    try std.testing.expectEqual(@as(u32, 0), f.cache.len);
+    try std.testing.expectEqual(@as(usize, 0), f.cache.hist.items.len);
+    try std.testing.expectEqual(@as(u32, 0), f.cache.anchor);
+    try std.testing.expect(!f.cache.selected);
+    try std.testing.expectEqual(@as(u32, 0), f.cache.nheld);
+    try std.testing.expectEqual(@as(u32, 0), f.cache.held[0]);
+
+    // 2. KeptWordsDiffer is caught before any GPU blit and resets all host fields.
+    const wrong = [5]u32{ 10, 99, 30, 40, 50 };
+    var mismatch = try lanes.Stream.init(a, .{ .id = "hy4-mismatch", .prompt = &wrong, .max_new = 1 });
+    defer mismatch.deinit(a);
+    mismatch.reuse.saved = @ptrCast(saved);
+    f.cache.anchor = 3;
+    f.cache.selected = true;
+    try std.testing.expectEqual(@as(u32, 0), hy4.snapshot.prepareCache(&f.metal, &mismatch, f.cache, mismatch.prompt()));
+    try std.testing.expect(mismatch.reuse_failed);
+    try std.testing.expectEqual(@as(?anyerror, error.KeptWordsDiffer), mismatch.reuse_error);
+    try std.testing.expectEqual(copies_before, f.record.copies);
+    try std.testing.expectEqual(@as(u32, 0), f.cache.anchor);
+    try std.testing.expect(!f.cache.selected);
+
+    // 3. Guarded group_keys: at < 4 works when group_keys is null; at >= 4 returns DiskLayout instead of crashing.
+    const saved_group = f.cache.group_keys[1];
+    f.cache.group_keys[1] = null;
+    defer f.cache.group_keys[1] = saved_group;
+    try std.testing.expectError(error.DiskLayout, hy4.snapshot.restore(&f.metal, f.cache, saved));
+    f.cache.len = 3;
+    f.cache.hist.clearRetainingCapacity();
+    try f.cache.hist.appendSlice(a, tokens[0..3]);
+    f.cache.anchor = 2;
+    const pre_group = try hy4.snapshot.save(&f.metal, f.cache, 3);
+    defer hy4.snapshot.drop(&f.metal, pre_group);
+    try hy4.snapshot.restore(&f.metal, f.cache, pre_group);
+}
+
+fn releaseAndDiskScatterLifecycle() !void {
+    const a = std.testing.allocator;
+    const tokens = [5]u32{ 10, 20, 30, 40, 50 };
+    const at: u32 = 4;
+    var f: LifecycleFixture = undefined;
+    try f.init(a);
+    defer f.deinit();
+    try f.stand(&tokens);
+
+    // 1. releaseFn removes stream from caches before invoking hook; double release is a safe no-op.
+    const Probe = struct {
+        metal: *hy4.Metal,
+        saw_absent: bool = false,
+        calls: usize = 0,
+        fn kept(ctx: *anyopaque, s: *lanes.Stream, _: u32) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.calls += 1;
+            self.saw_absent = !self.metal.caches.contains(s);
+        }
+    };
+    var probe: Probe = .{ .metal = &f.metal };
+    f.metal.release_hook = .{ .ctx = &probe, .kept = Probe.kept };
+    var s = try lanes.Stream.init(a, .{ .id = "hy4-rel", .prompt = tokens[0..2], .max_new = 2 });
+    defer s.deinit(a);
+    try s.context.appendSlice(a, tokens[2..]);
+    s.cache_len = at;
+    s.finished = true;
+    s.reason = .stop;
+    try f.metal.caches.put(a, &s, f.cache);
+    const be = f.metal.backend();
+    be.vtable.release(be.ptr, &s);
+    be.vtable.release(be.ptr, &s);
+    try std.testing.expectEqual(@as(usize, 1), probe.calls);
+    try std.testing.expect(probe.saw_absent);
+
+    // 2. keepReply refuses mismatched cache_len or diverged context tokens.
+    var host: Host = undefined;
+    host.gpa = a;
+    host.metal = &f.metal;
+    host.cache = pc.Store.init(a, lifecycleSnapshots(&f.metal, false), lifecycleRules(), hy4.snapshot.bytes(&f.metal, at));
+    defer host.deinitCache();
+    f.metal.release_hook = .{ .ctx = &host, .kept = Host.keepReply };
+    f.metal.kept = null;
+    try f.metal.caches.put(a, &s, f.cache);
+    s.cache_len = at - 1;
+    be.vtable.release(be.ptr, &s);
+    try std.testing.expectEqual(@as(usize, 0), host.cache.?.entries.items.len);
+    f.metal.kept = null;
+    try f.metal.caches.put(a, &s, f.cache);
+    s.cache_len = at;
+    s.context.items[2] = 999;
+    be.vtable.release(be.ptr, &s);
+    try std.testing.expectEqual(@as(usize, 0), host.cache.?.entries.items.len);
+
+    // 3. hy4_disk.scatter rejects foreign header before writing st.buf and accepts split valid headers.
+    const src = try hy4.snapshot.save(&f.metal, f.cache, at);
+    defer hy4.snapshot.drop(&f.metal, src);
+    const dst = try hy4.snapshot.blank(&f.metal, at);
+    defer hy4.snapshot.drop(&f.metal, dst);
+    const bad = try a.dupe(u8, src.buf.contents()[0..src.bytes]);
+    defer a.free(bad);
+    bad[0] ^= 0xff;
+    const all_range = [_]pc.rows.image.Range{.{ .off = 0, .len = src.bytes }};
+    try std.testing.expectError(error.DiskLayout, disk.image.scatter(&f.metal, @ptrCast(dst), &all_range, bad));
+    for (dst.buf.contents()[0..@sizeOf(hy4.snapshot_layout.Header)]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
+    const split = @sizeOf(hy4.snapshot_layout.Header) / 2;
+    const split_ranges = [_]pc.rows.image.Range{ .{ .off = 0, .len = split }, .{ .off = split, .len = src.bytes - split } };
+    try disk.image.scatter(&f.metal, @ptrCast(dst), &split_ranges, src.buf.contents()[0..src.bytes]);
+    _ = try hy4.snapshot.decodeHeader(&f.metal, dst);
+}
+
+test "hy4 lifecycle: snapshot restore, release detachment, reply guards and disk scatter checks" {
+    if (comptime @hasDecl(mtl, "Record")) {
+        try snapshotSafetyLifecycle();
+        try releaseAndDiskScatterLifecycle();
+        return;
+    }
     return error.SkipZigTest;
 }

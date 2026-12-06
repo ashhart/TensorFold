@@ -53,13 +53,28 @@ fn scatter(ptr: *anyopaque, saved: api.prompt_cache.Saved, ranges: []const rows.
     const st = state(saved);
     try check(st, ranges, in.len, true);
     const bytes = st.buf.contents()[0..st.bytes];
+    const hdr_size = @sizeOf(hy4.snapshot_layout.Header);
+    if (st.bytes < hdr_size) return error.SnapshotSize;
+    // Validate any incoming header bytes (even across split ranges) before writing into st.buf.
+    var hdr_bytes: [hdr_size]u8 = bytes[0..hdr_size].*;
+    var hdr_touched = false;
     var at: usize = 0;
+    for (ranges) |r| {
+        const n: usize = @intCast(r.len);
+        if (r.off < hdr_size and n > 0) {
+            const dst: usize = @intCast(r.off);
+            const take = @min(n, hdr_size - dst);
+            @memcpy(hdr_bytes[dst..][0..take], in[at..][0..take]);
+            hdr_touched = true;
+        }
+        at += n;
+    }
+    if (hdr_touched) _ = try snapshot.decodeHeaderBytes(self, &hdr_bytes, st);
+    at = 0;
     for (ranges) |r| {
         const n: usize = @intCast(r.len);
         @memcpy(bytes[@intCast(r.off)..][0..n], in[at..][0..n]);
         at += n;
-        // The metadata is one own-file range. Reject a foreign layout while the reader can forget its files.
-        if (r.off == 0 and r.len >= @sizeOf(hy4.snapshot_layout.Header)) _ = try snapshot.decodeHeader(self, st);
     }
 }
 
