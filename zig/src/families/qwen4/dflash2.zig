@@ -3,9 +3,9 @@ const std = @import("std");
 const st = @import("core").safetensors;
 const cfg = @import("config.zig");
 const Reader = @import("reader.zig").Reader;
-const dcfg = @import("../qwen27/dflash/config.zig");
-const dw = @import("../qwen27/dflash/weights.zig");
-const ck = @import("../qwen27/checkpoint.zig");
+const dcfg = @import("qwen27_dflash").config;
+const dw = @import("qwen27_dflash").weights;
+const ck = @import("qwen27_dflash").checkpoint;
 
 const weights = @import("weights.zig");
 
