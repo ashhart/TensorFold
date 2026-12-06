@@ -30,3 +30,7 @@ pub const rope_freq = @import("src/core/rope_freq.zig");
 
 pub const tfq6_format = @import("tfq3_format").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
+
+// Shader-free compilation of the native Metal drafter uses the real primitive wrappers.
+pub const draft_ops = @import("draft_ops");
+pub const bf16_topk_gpu = @import("bf16_topk_gpu");

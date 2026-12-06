@@ -467,3 +467,20 @@ test "Qwen4 DFlash2 lanes: a stream resumed from the prompt cache drafts from it
     try t.expectEqualSlices(u64, &.{ 500, 510 }, reads.starts[0..reads.n]);
     try t.expectEqual(@as(usize, 35), ops.rows);
 }
+
+test "Qwen4 DFlash2 Metal kernel-owned buffers join the draft budget before lane admission" {
+    const Budget = struct {
+        pub const DraftKernels = HK;
+        pub fn draftKernelBytes() usize {
+            return @import("metal_dflash2_source.zig").device_bytes;
+        }
+    };
+    const WithBudget = @import("dflash2_serve.zig").Serve(Budget, E, A, L);
+    var store = try fixtures.Store.initConfig(a, draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    for ([_]usize{ 1, 2, 4 }) |streams| {
+        try t.expectEqual(Serve.deviceBytes(&graph, streams) + Budget.draftKernelBytes(), WithBudget.deviceBytes(&graph, streams));
+    }
+}
