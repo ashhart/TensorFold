@@ -246,7 +246,7 @@ pub fn open(file: [:0]const u8, kind: Kind, name: ?Name) !Opened {
 /// The first `n` payload bytes for a family format check; the full payload hash is still checked before use.
 pub fn prefix(o: *const Opened, n: usize, into: Stage) ![]const u8 {
     if (n == 0 or n > o.trailer.payload or n > into.len) return error.RowsRead;
-    const span = std.mem.alignForward(usize, n, 4096);
+    const span = std.mem.alignForward(usize, n, alignment);
     if (span > into.len) return error.RowsRead;
     while (true) {
         const got = platform.c.pread(o.fd, into.ptr, span, 0);

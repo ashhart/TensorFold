@@ -495,7 +495,6 @@ pub const ImprintDisk = @import("rows_ask.zig").Disk;
 pub const recall_store = lanes.recall_store;
 /// The idle keepalive's ticker and target contract.
 pub const keepalive = @import("keepalive.zig");
-
 /// A model folder's original files kept before --slide first teaches it, its hold and its rollback (originals.zig).
 pub const originals = @import("originals.zig");
 pub const save_guard = @import("save_guard");
@@ -504,8 +503,5 @@ test {
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
     _ = cache_room;
-}
-
-test {
     _ = @import("rows_header_test.zig");
 }
