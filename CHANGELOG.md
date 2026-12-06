@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen27: 8-bit g64 weights on the reg kernel, at the lane kernel's K split (#6099). Thanks to @MichaelARomig.
+
 - Tests: every model-file loader refuses a 40-file malformed-model corpus without crashing or over-allocating.
 
 - Hy4-flash on Metal: parked prompts and conversations now keep exact owned snapshots, including latent KV, sparse token/group indexes, history, logits and DFly2 continuation metadata; the native conversation disk store restores them under checkpoint, kernel, device, profile and layout identity checks, with rollback-safe partial-index reconstruction and explicit rejection of incomplete or incompatible states.
