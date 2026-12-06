@@ -11,7 +11,7 @@ namespace tf_affine8 {
 
 using namespace qmm_frag;
 
-// qmm_prefill's prompt GEMM: weights rounded once to bf16 (s * q + b), one fp32 chain over K (or sk slices).
+// qmm_prefill's prompt GEMM: bf16 weights (group 32: fp32 then bf16), one fp32 chain over K (or sk slices).
 template <int BITS, int GS_ = 64, int BM_ = 128, int STAGES_ = 3>
 struct Prefill {
     static constexpr int GS = GS_, BM = BM_, BN = 128, WM = 2, WN = 4, STAGES = STAGES_;
@@ -121,8 +121,14 @@ __device__ __forceinline__ void prefill(const __nv_bfloat16* __restrict__ x, con
                     q0 = pair_at<BITS>(lw[j / 2], ((j % 2) * 4 + kt) * 2);
                     q1 = pair_at<BITS>(lw[j / 2], ((j % 2) * 4 + kt) * 2 + 1);
                 }
-                const uint32_t b0 = fma2(q0, sv[j], bv[j]);
-                const uint32_t b1 = fma2(q1, sv[j], bv[j]);
+                uint32_t b0, b1;
+                if constexpr (GS == 32) {  // group 32 replaces dequantRow8's bf16 weights, so it rounds as they do
+                    b0 = deq2_fp32(q0, sv[j], bv[j]);
+                    b1 = deq2_fp32(q1, sv[j], bv[j]);
+                } else {
+                    b0 = fma2(q0, sv[j], bv[j]);
+                    b1 = fma2(q1, sv[j], bv[j]);
+                }
 #pragma unroll
                 for (int i = 0; i < MT; ++i) mma(acc[i][j], a[i], b0, b1);
             }

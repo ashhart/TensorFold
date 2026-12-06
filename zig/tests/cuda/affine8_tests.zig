@@ -92,7 +92,7 @@ fn referenceDequantBf16(r: *Rig, x: []const u16, rows: usize, m: Matrix) !struct
             const s = bf32(m.scales[g]);
             const b = bf32(m.biases[g]);
             const q: f32 = @floatFromInt(m.codes[j * m.k + i]);
-            const w_bf16 = bf(bf16(@mulAdd(f32, q, s, b)));
+            const w_bf16 = bf(bf16(q * s + b)); // dequantRow8's fp32 product and sum, then bf16
             const xv = bf(x[row * m.k + i]);
             sum += xv * w_bf16;
             abs += @abs(xv) * @abs(w_bf16);
