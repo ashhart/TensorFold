@@ -274,7 +274,7 @@ port is gilby's. Copyright Cloudflare, Inc., Apache License 2.0; see [the licens
 In the Python engine, frozen at 0.6.6, `src/tensorfold/drafters/vendor/z_lab_dflash/model_mlx.py` is the unmodified
 `dflash/model_mlx.py` from
 [z-lab/dflash](https://github.com/z-lab/dflash), MIT License, Copyright © 2026 Z Lab.
-The native engine vendors no copy. Its DFlash2 drafter, `zig/src/families/qwen27/dflash/`, implements z-lab's
+The native engine vendors no copy. Its DFlash2 drafter, `zig/src/families/dflash/`, implements z-lab's
 architecture under that attribution.
 
 In the Python engine, frozen at 0.6.6, `src/tensorfold/families/deepseek_v4/vendor/encoding_dsv4.py` is the

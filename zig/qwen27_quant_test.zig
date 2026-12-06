@@ -25,7 +25,7 @@ test "qwen27 quant: prepared head is the first launch entry after short and long
         {
             var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = long_prompt };
             defer k.deinit();
-            const head = matrix(&r, @import("src/families/qwen27/dflash/runtime_head.zig").width);
+            const head = matrix(&r, @import("src/families/dflash/runtime_head.zig").width);
             try k.prepareDecode(head);
             try t.expectEqual(@as(u32, 1), k.lanes.count());
             var entries = k.lanes.iterator();

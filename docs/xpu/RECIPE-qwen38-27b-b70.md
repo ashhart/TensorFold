@@ -116,7 +116,7 @@ Use the BF16 weights as published. The directory must contain `model.safetensors
 `candidate_selector` codebooks. The engine quantizes the projections to affine int4 (groups of 64) on the device at
 load, whatever the target's format; there is no separate quantization step.
 
-This is the repository the other backends of this project use (`zig/src/families/qwen27/dflash/config.zig`); its model
+This is the repository the other backends of this project use (`zig/src/families/dflash/config.zig`); its model
 card states that it mirrors `incoai/Qwen3.8-27B-DFlash2`.
 
 Drafts only change how many tokens are accepted: the target verifies every token, so the drafter cannot change a reply.

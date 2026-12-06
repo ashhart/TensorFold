@@ -4,7 +4,7 @@ const mtl = @import("metal");
 const core = @import("core");
 const op = @import("operators.zig");
 const cfg = @import("config.zig");
-const ck = @import("../checkpoint.zig");
+const ck = @import("../qwen27/checkpoint.zig");
 pub const Target = @import("runtime_target.zig").Target;
 const callbacks = @import("runtime_callbacks.zig");
 pub const Head = @import("runtime_head.zig").Head;
@@ -74,7 +74,7 @@ pub const Backend = struct {
     prepared: std.AutoHashMapUnmanaged(usize, core.affine4_lane.Adapter) = .empty,
     tiled: std.AutoHashMapUnmanaged(usize, Tiled) = .empty,
     simd: ?simd.Pipelines = null,
-    pub fn init(a: std.mem.Allocator, target: *@import("../model.zig").Model, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
+    pub fn init(a: std.mem.Allocator, target: *@import("../qwen27/model.zig").Model, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
         return initBound(a, Target.qwen(target), checkpoint, c);
     }
     pub fn initBound(a: std.mem.Allocator, target: Target, checkpoint: *core.checkpoint_metal.Checkpoint, c: cfg.Config) !Backend {
@@ -95,7 +95,7 @@ pub const Backend = struct {
         return .{ .allocator = a, .target = target, .checkpoint = checkpoint, .config = c, .primitives = primitives, .attention = attention, .attention_full = attention_full, .topk = topk, .head = head, .frame = .{ .allocator = a, .device = target.device, .queue = target.queue }, .caches = caches };
     }
     pub fn setResident(b: *Backend, hook: ?mtl.ResidencySet.Follow) void {
-        @import("../residency.zig").setDraft(b, hook);
+        @import("../qwen27/residency.zig").setDraft(b, hook);
     }
 
     pub fn deinit(b: *Backend) void {
@@ -143,11 +143,11 @@ pub const Backend = struct {
         var prepared_words = try core.affine4.prepare(b.allocator, rows, shape[0], shape[1]);
         defer prepared_words.deinit();
         if (order) |o| {
-            const adapter = try core.affine4_lane.Adapter.init(b.allocator, b.target.device, prepared_words, try @import("../projection.zig").split(shape[0], shape[1]), o);
-            try @import("../residency.zig").putPrepared(b, key, adapter);
+            const adapter = try core.affine4_lane.Adapter.init(b.allocator, b.target.device, prepared_words, try @import("../qwen27/projection.zig").split(shape[0], shape[1]), o);
+            try @import("../qwen27/residency.zig").putPrepared(b, key, adapter);
         } else {
             const t = try Tiled.init(b.target.device, prepared_words);
-            try @import("../residency.zig").putTiled(b, key, t);
+            try @import("../qwen27/residency.zig").putTiled(b, key, t);
         }
     }
     /// The draft's linears: its rank-2 weights, which q4 drafts read only through their prepared copies.
