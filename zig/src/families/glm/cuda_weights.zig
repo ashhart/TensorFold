@@ -13,6 +13,7 @@ const moe = @import("cuda_moe.zig");
 const quant = @import("cuda_quant.zig");
 const q4 = @import("cuda_q4.zig");
 const exl3 = @import("cuda_exl3.zig");
+const dense_exl3 = @import("cuda_dense_exl3.zig");
 const mm_mod = @import("cuda_mm.zig");
 pub const formats = @import("cuda_formats.zig");
 const projection = @import("cuda_proj.zig");
@@ -34,8 +35,8 @@ pub const Layer = struct { index: u32, attn_hc: Hc, ffn_hc: Hc, in_norm: glue.No
 /// The MTP head (weights.MTPW): norms, eh_proj, a DSA + MoE layer (NVFP4 experts), shared_head.norm, draft head.
 pub const Mtp = struct { enorm: u64, hnorm: u64, eh: u64, norm: u64, layer: Layer, draft: @import("cuda_tfq3.zig").DraftHead };
 
-/// The kernels a load runs: affine4_pack's tf_pack_dense, the FP8 lane, and the MTP head's quantizers and 4-bit tiling.
-pub const Tools = struct { pack_dense: cuda.Function, lane: *const cuda.qmmf.Lane, quant: ?*const quant.Kernels = null, q4: ?*const q4.Kernels = null };
+/// Kernels a load runs: affine4 pack, FP8 lane, EXL3 dense runner, and MTP quantizers/4-bit tiling.
+pub const Tools = struct { pack_dense: cuda.Function, lane: *const cuda.qmmf.Lane, quant: ?*const quant.Kernels = null, q4: ?*const q4.Kernels = null, exl3_dense: ?*dense_exl3.Runner = null };
 
 /// A loaded tensor by the Python family's attribute path, for digests against its weights.
 pub const Named = struct { name: []u8, ptr: u64, len: usize };
@@ -82,7 +83,7 @@ fn validateEmbedding(t: Tensor, c: cfg.Config) !void {
     if (t.rank != 2 or t.dim(0) != c.vocab or t.dim(1) != c.hidden) return error.UnexpectedTensor;
 }
 
-const Loader = struct {
+pub const Loader = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     stream: cuda.Stream,
@@ -95,6 +96,8 @@ const Loader = struct {
     last: []const u8 = "", // the tensor `get` read last, named when its values are refused
     staging: @import("cuda_load_pack.zig").Staging = .{}, // the packed experts' mapped pinned memory, piece to piece
     recipes: ?*const core.modelopt.Recipes = null, // MIXED_PRECISION's table; null: the tensors decide (NVFP4)
+    dense_pack: ?*const dense_exl3.Pack = null, // TF_GLM_DENSE_EXL3: optional EXL3 dense projections pack
+    dense_exl3_loaded: usize = 0,
     prefix: []const u8 = "model.language_model.", // prefixOf the config
 
     pub fn get(L: *Loader, comptime fmt: []const u8, args: anytype) !Tensor {
@@ -222,13 +225,29 @@ const Loader = struct {
         inline for (.{ "q", "k", "v" }) |x| try L.format("layers.{d}.self_attn." ++ x ++ "_proj", .{i}, if (mx) .mxfp8 else .bf16);
         const hr: [2]usize = .{ h.lo * dk, h.hi * dk }; // the rank's heads' rows
         var qkv: ?cuda.qmmf.Weight = null; // [q | k | v] as one lane weight, then the stack's bf16 rest
+        var exl3_qkv: ?[3]cuda.exl3.Weight = null;
+        if (!mx) if (L.dense_pack) |pack| {
+            var qb: [192]u8 = undefined;
+            var kb: [192]u8 = undefined;
+            var vb: [192]u8 = undefined;
+            const qm = try std.fmt.bufPrint(&qb, "{s}layers.{d}.self_attn.q_proj", .{ L.prefix, i });
+            const km = try std.fmt.bufPrint(&kb, "{s}layers.{d}.self_attn.k_proj", .{ L.prefix, i });
+            const vm = try std.fmt.bufPrint(&vb, "{s}layers.{d}.self_attn.v_proj", .{ L.prefix, i });
+            if (pack.has(qm) and pack.has(km) and pack.has(vm)) {
+                exl3_qkv = .{
+                    try dense_exl3.loadLinear(pack, L, qm, .{ .rows = hr }, "layers.{d}.kda.q", .{i}),
+                    try dense_exl3.loadLinear(pack, L, km, .{ .rows = hr }, "layers.{d}.kda.k", .{i}),
+                    try dense_exl3.loadLinear(pack, L, vm, .{ .rows = hr }, "layers.{d}.kda.v", .{i}),
+                };
+            }
+        };
         if (mx) {
             const parts = [_]formats.Part{ .{ .rel = "self_attn.q_proj", .rows = hr }, .{ .rel = "self_attn.k_proj", .rows = hr }, .{ .rel = "self_attn.v_proj", .rows = hr } };
             qkv = (try formats.cutProj(L, L.prefix, i, &parts, &.{.mxfp8}, "layers.{d}.kda.qkv")).mxfp8;
-        } else inline for (.{ "q", "k", "v" }) |x| try L.rows(try L.get("layers.{d}.self_attn." ++ x ++ "_proj.weight", .{i}), hr[0], hr[1], all, .bf16);
+        } else if (exl3_qkv == null) inline for (.{ "q", "k", "v" }) |x| try L.rows(try L.get("layers.{d}.self_attn." ++ x ++ "_proj.weight", .{i}), hr[0], hr[1], all, .bf16);
         inline for (.{ "f_a", "g_a" }) |x| try L.whole(try L.get("layers.{d}.self_attn." ++ x ++ "_proj.weight", .{i}), .bf16);
         try L.rows(try L.get("layers.{d}.self_attn.b_proj.weight", .{i}), h.lo, h.hi, c.kda_heads, .bf16);
-        const proj: kda_block.In = if (qkv) |q| .{ .split = .{ .qkv = q, .rest = try L.put("layers.{d}.kda.rest", .{i}) } } else .{ .bf16 = try L.put("layers.{d}.kda.proj", .{i}) };
+        const proj: kda_block.In = if (exl3_qkv) |e3| .{ .exl3_split = .{ .q = e3[0], .k = e3[1], .v = e3[2], .rest = try L.put("layers.{d}.kda.rest", .{i}) } } else if (qkv) |q| .{ .split = .{ .qkv = q, .rest = try L.put("layers.{d}.kda.rest", .{i}) } } else .{ .bf16 = try L.put("layers.{d}.kda.proj", .{i}) };
         try L.rows(try L.get("layers.{d}.self_attn.f_b_proj.weight", .{i}), h.lo * dk, h.hi * dk, all, .bf16);
         const fb = try L.put("layers.{d}.kda.fb", .{i});
         try L.rows(try L.get("layers.{d}.self_attn.g_b_proj.weight", .{i}), h.lo * dk, h.hi * dk, all, .bf16);
@@ -287,7 +306,22 @@ const Loader = struct {
         const mx = !c.exl3 and (try L.get("layers.{d}.mlp.gate_proj.weight", .{i})).dtype == .f8_e4m3; // FP4-Local's
         const want: formats.Format = if (c.exl3) .bf16 else if (mx) .mxfp8 else .nvfp4;
         inline for (.{ "gate_proj", "up_proj", "down_proj" }) |x| try L.format("layers.{d}.mlp." ++ x, .{i}, want);
-        const w: mlp.Weights = if (c.exl3) bf16: { // an EXL3 checkpoint keeps its dense layers bf16
+        const w: mlp.Weights = if (c.exl3) bf16: { // bf16 unless TF_GLM_DENSE_EXL3 provides EXL3 dense layers
+            if (L.dense_pack) |pack| {
+                var gb: [192]u8 = undefined;
+                var ub: [192]u8 = undefined;
+                var db: [192]u8 = undefined;
+                const gm = try std.fmt.bufPrint(&gb, "{s}layers.{d}.mlp.gate_proj", .{ L.prefix, i });
+                const um = try std.fmt.bufPrint(&ub, "{s}layers.{d}.mlp.up_proj", .{ L.prefix, i });
+                const dm = try std.fmt.bufPrint(&db, "{s}layers.{d}.mlp.down_proj", .{ L.prefix, i });
+                if (pack.has(gm) and pack.has(um) and pack.has(dm)) {
+                    break :bf16 .{ .exl3 = .{
+                        .gate = try dense_exl3.loadLinear(pack, L, gm, .{ .rows = .{ s.lo, s.hi } }, "layers.{d}.mlp.gate", .{i}),
+                        .up = try dense_exl3.loadLinear(pack, L, um, .{ .rows = .{ s.lo, s.hi } }, "layers.{d}.mlp.up", .{i}),
+                        .down = try dense_exl3.loadLinear(pack, L, dm, .{ .cols = .{ s.lo, s.hi } }, "layers.{d}.mlp.down", .{i}),
+                    } };
+                }
+            }
             inline for (.{ "gate_proj", "up_proj" }) |x| try L.rows(try L.get("layers.{d}.mlp." ++ x ++ ".weight", .{i}), s.lo, s.hi, c.dense_inter, .bf16);
             const gu = try L.put("layers.{d}.mlp.gu", .{i});
             try L.cols(try L.get("layers.{d}.mlp.down_proj.weight", .{i}), s.lo, s.hi, .bf16);
@@ -496,6 +530,9 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     var L: Loader = .{ .gpa = gpa, .d = d, .stream = stream, .pack_dense = tools.pack_dense, .tools = tools, .w = &w, .ck = &ck, .prefix = prefix };
     defer L.host.deinit(gpa);
     defer L.staging.deinit();
+    var dense_pack = try dense_exl3.Pack.openFromEnv(gpa, io, c.exl3);
+    defer if (dense_pack) |*p| p.deinit(io);
+    if (dense_pack) |*p| L.dense_pack = p;
     var recipes = try formats.readRecipes(gpa, io, dir);
     defer if (recipes) |*r| r.deinit();
     if (recipes) |*r| L.recipes = recipeTable(r);
@@ -508,6 +545,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, stream: c
     w.norm = try L.norm("norm.weight", .{}, "norm");
     const vocab: formats.Part = .{ .rel = "lm_head", .rows = .{ share.vocab.lo, share.vocab.hi } };
     w.head = try formats.cut(&L, &head_ck, &.{"lm_head"}, &.{vocab}, &.{ .bf16, .mxfp8 }, "head", .{});
+    if (L.dense_exl3_loaded > 0) std.log.info("glm: TF_GLM_DENSE_EXL3 loaded {d} dense EXL3 projections on rank {d}", .{ L.dense_exl3_loaded, share.rank });
     if (with_mtp and c.mtp > 0) w.mtp = try @import("cuda_mtp_load.zig").load(&L, &head_ck);
     return w;
 }
@@ -547,6 +585,7 @@ test {
     _ = @import("cuda_dfloat11.zig");
     _ = @import("cuda_load_ahead.zig");
     _ = @import("cuda_load_pack.zig");
+    _ = @import("cuda_dense_exl3.zig");
 }
 
 test "an empty mixed recipe table cannot make an undeclared NVFP4 projection look declared" {
