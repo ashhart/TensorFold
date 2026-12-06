@@ -8,6 +8,7 @@ const chain = @import("rows_chain.zig");
 const sync = @import("rows_write_sync.zig");
 pub const io = @import("rows_io.zig");
 pub const slice = @import("rows_slice.zig");
+const pin = @import("rows_pin.zig");
 const Rows = store.Rows;
 pub const Want = sync.Want;
 pub const Queued = sync.Queued;
@@ -107,6 +108,8 @@ pub fn evicted(r: *Rows, e: *pc.Entry) void {
 
 /// Borrowed rows stay live while a keep waits; an eviction still cannot wait for a permit.
 fn preserve(r: *Rows, e: *pc.Entry, borrowed: bool) void {
+    pin.pinEntry(e);
+    defer pin.unpinEntry(e);
     if (r.stopped) return;
     if (r.sync_writes) return sync.preserve(r, e);
     reap(r);

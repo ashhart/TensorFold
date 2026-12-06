@@ -72,7 +72,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
             if (s.family.vtable.trim) |f| f(s.family.ptr, limit -| s.held -| bytes); // trim unusable spare first
             if (s.spare() < free_) continue;
         }
-        s.remove(others.victim(s, null, prompt, born, bytes, 1) orelse {
+        s.remove(@import("rows_pin.zig").victimOthers(s, null, prompt, born, bytes, 1) orelse {
             s.ring.note(prompt[0..n], at, .not_kept);
             return if (s.keep_others) others.refuse(s, at, bytes) else s.fail(at, error.CacheBorrowed);
         });

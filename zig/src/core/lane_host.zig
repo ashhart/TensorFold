@@ -31,6 +31,7 @@ const memory_host = @import("lane_host_memory.zig");
 const lane_stream = @import("lane_stream.zig");
 const lane_halt = @import("lane_halt.zig");
 const lane_trace = @import("lane_trace.zig");
+const reply_keep = @import("lane_host_reply_keep.zig");
 
 pub const LaneHost = struct {
     gpa: Allocator,
@@ -96,6 +97,8 @@ pub const LaneHost = struct {
     kv: ?@import("kv_ledger.zig").Ledger = null, // Info.ledger's budget or the paged pool's (lane_host_ledger.zig)
     trace: ?*lane_trace.Trace = null, // TF_LANE_TRACE=<file>, read once at start (unless set before); null: no trace
     myelin: ?api.MyelinHook = null, // --myelin: live self-evolving Metal 4 runtime and /myelin API; null: off
+    keep_reply: bool = false, // opt-in exact reply-end snapshot before slot release (lane_host_reply_keep.zig)
+    reply_hook: reply_keep.Hook = .{},
     pub const ThreadInit = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) anyerror!void };
     const Lesson = struct { request: *const api.LearnRequest, sink: api.LearnSink };
     pub const Job = @import("lane_job.zig").Job;
@@ -122,12 +125,15 @@ pub const LaneHost = struct {
         lane_trace.openInto(&h.trace, h.gpa, h.io);
         errdefer lane_trace.drop(&h.trace);
         if (h.rounds != null and !h.core.backend.pieces()) return error.PiecesUnsupported; // a drafter wrapper runs whole prompts
+        reply_keep.attach(h);
+        errdefer reply_keep.detach(h);
         h.thread = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, run, .{h});
     }
 
     /// Stops admitting, cancels what is left and joins the engine thread (after `halt`: the thread is gone already).
     pub fn stop(h: *LaneHost) void {
         rows_host.drainThread(h);
+        reply_keep.detach(h);
         ledger.checkIdle(h); // the engine thread has ended every job
         ledger.uncount(h); // a paged pool outlives the host: its own pages admit it again
         rows_host.close(h);
@@ -555,4 +561,5 @@ test {
     _ = @import("lane_host_tests.zig");
     _ = @import("lane_host_fetch.zig");
     _ = @import("lane_host_cache_queue_test.zig");
+    _ = @import("lane_host_reply_keep.zig");
 }
