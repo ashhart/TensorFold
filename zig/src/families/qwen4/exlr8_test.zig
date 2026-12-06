@@ -239,3 +239,11 @@ test "Qwen4 EXLR8 experts: snapshot keys bind resolved widths, preserving legacy
     old.update("same-config");
     try t.expectEqualDeep(old.finalResult(), key("same-config", null));
 }
+
+test {
+    _ = @import("exlr8_runtime_test.zig");
+}
+
+test {
+    _ = @import("exlr8_contract_test.zig");
+}
