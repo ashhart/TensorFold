@@ -10,6 +10,13 @@ const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
     pub const Drawer = F.metal_draw.Drawer(M, L, B);
+    pub const DraftKernels = F.metal_dflash2_kernels.Kernels(M, @import("tensorfold").draft_ops, @import("tensorfold").bf16_topk_gpu);
+    pub fn draftKernelBytes() usize {
+        return F.metal_dflash2_kernels.device_bytes;
+    }
+    pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
+        return DraftKernels.load(a, &p.storage);
+    }
     a: std.mem.Allocator,
     commands: M.CommandSession,
     storage: B,
@@ -78,4 +85,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
 
 test "slide admission: qwen4_metal refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").check(open, "Macs", &.{ "qwen4", "qwen4_text" });
+}
+
+test "Qwen4 DFlash2 Metal startup declares the kernel hook and keeps mutually exclusive draft options" {
+    try std.testing.expect(@hasDecl(P, "DraftKernels"));
+    try std.testing.expect(@hasDecl(P, "draftKernels"));
+    try std.testing.expect(F.native_host.refusal(Api.Open{ .model_type = "qwen4", .dir = "synthetic", .drafter = "synthetic-draft" }) == null);
+    try std.testing.expect(std.mem.indexOf(u8, F.native_host.refusal(Api.Open{ .model_type = "qwen4", .dir = "synthetic", .drafter = "synthetic-draft", .mtp_drafts = 1 }).?, "--drafter and --mtp-drafts") != null);
 }
