@@ -2,6 +2,7 @@
 const std = @import("std");
 const ld = @import("xpu_load.zig");
 const st = @import("xpu_state.zig");
+const graph = @import("xpu_graph.zig");
 const fwd = @import("xpu_forward.zig");
 
 const Runner = fwd.Runner;
@@ -163,6 +164,10 @@ pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *a
     const r_i: i32 = @intCast(rows);
 
     try linearBf16(d, lw.proj, a.mixed, a.proj, rows);
+    if (try graph.attnRank(r, rk, lw, kc, vc, ikc, pooled, rows, eps)) {
+        try outputPartials(r, rk, lw.out, a.agated, out_f32, rows);
+        return;
+    }
     try d.launch(d.k.attn_prep, .{ .x = @intCast(rows), .y = @intCast(shp.nq + shp.nkv + 5) }, .{
         a.proj, pos0_i, lw.q_scale.?, lw.k_scale.?, lw.i_scale.?, r.weights[rk].inv_freq,
         a.q,    kc,     vc,           a.iq,         ikc,          eps,
