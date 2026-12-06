@@ -150,7 +150,7 @@ pub const Rows = struct {
         r.expire(true);
         r.stamp();
         r.sync_writes = o.sync_writes or (if (platform.c.getenv("TENSORFOLD_ROWS_SYNC")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false);
-        r.reclaim_others = o.reclaim_others or (platform.environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false) catch false);
+        r.reclaim_others = o.reclaim_others;
         r.staging_bytes = o.staging_bytes;
         r.next_job = @truncate(@as(u128, @intCast(write.nowNs())));
         r.verify = if (platform.c.getenv("TF_IMPRINT_VERIFY")) |v| v[0] == '1' else false;
