@@ -22,13 +22,16 @@ pub fn State(comptime B: type) type {
         base_valid: bool = false,
         recorded: [cfg.max_layers]bool = @splat(false),
         /// Allocation alone queues no writes; reset initializes the frame after ownership has transferred.
-        pub fn open(a: std.mem.Allocator, backend: *B, c: *const cfg.Config, capacity: usize, window: usize, budget: u64) !Self {
-            const layout = try layout_.Layout.of(c, capacity);
+        pub fn openWithLayout(a: std.mem.Allocator, backend: *B, c: *const cfg.Config, layout: layout_.Layout, window: usize, budget: u64) !Self {
+            if (layout.capacity == 0 or layout.capacity > c.context or layout.count == 0 or layout.count > cfg.max_layers) return error.Qwen4StateCapacity;
             const n = try layout.deviceBytes(window);
             if (try B.allocationBytes(n) > budget) return error.Qwen4StateBudget;
-            const tokens = try a.alloc(u32, capacity);
+            const tokens = try a.alloc(u32, layout.capacity);
             errdefer a.free(tokens);
             return .{ .a = a, .backend = backend, .c = c, .layout = layout, .buffer = try backend.allocate(n), .tokens = tokens, .window = window, .bytes = n };
+        }
+        pub fn open(a: std.mem.Allocator, backend: *B, c: *const cfg.Config, capacity: usize, window: usize, budget: u64) !Self {
+            return openWithLayout(a, backend, c, try layout_.Layout.of(c, capacity), window, budget);
         }
         pub fn close(s: *Self) !void {
             try s.backend.drain();

@@ -41,6 +41,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     for (std.enums.values(blocks.Control)) |control| try addStd(a, &list, try std.fmt.allocPrint(a, "tfq6-blocks-{t}-metal31", .{control}), try blocks.text(a, control), "metal3.1");
     const limits = @import("limits_sources.zig");
     for (std.enums.values(@import("moe_contract.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "moe-route-group-{t}", .{control}), try limits.moeGroup(a, @backingInt(control)));
+    try add(a, &list, "loop4hc", @import("metal_loop4hc.zig").source());
     for (0..2) |geometry| {
         var problem: cfg.Problem = .{};
         var c = try cfg.parse(a, @embedFile("fixtures/native-dense.json"), &problem);
