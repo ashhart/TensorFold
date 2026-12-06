@@ -121,20 +121,33 @@ pub fn gdnRank(r: *Runner, rk: usize, lw: *const LayerW, li: usize, rs: *RankSeq
     const proj_dst = if (inplace) a.proj else rs.saved_proj[li];
     try linearBf16(d, lw.proj, a.mixed, proj_dst, rows);
 
-    try d.launch(d.k.gdn_front, .{ .x = @intCast(rows), .y = @intCast(shp.nk + shp.nv) }, .{
-        proj_dst, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, a.gq, a.gk, a.gv, a.ggb, nk_i, nv_i,
-    });
     const st_out = if (inplace) rs.state[li] else rs.tmp_state[li];
-    try d.launch(d.k.gdn_rows, .{ .x = 16, .y = @intCast(shp.nv) }, .{
-        a.gq, a.gk, a.gv, a.ggb, rs.state[li], st_out, r_i, a.ys, nk_i, nv_i,
-    });
-    try d.launch(d.k.gdn_norm, .{ .x = @intCast(rows), .y = @intCast(shp.nv) }, .{
-        a.ys, proj_dst, lw.norm.?, eps, a.gout, nk_i, nv_i,
-    });
-    if (inplace) {
-        try d.launch(d.k.shift_window, .{ .x = @intCast((shp.gdn_conv + 255) / 256) }, .{
-            rs.conv[li], proj_dst, @as(i64, @intCast(shp.gdn_pw)), r_i, @as(i32, 3), @as(i32, @intCast(shp.gdn_conv)),
+    if (rows <= max_verify_rows) {
+        const ip_i: i32 = @intFromBool(inplace);
+        if (rows == 1) {
+            try d.launch(d.k.gdn_step_1_exact, .{ .x = @intCast(shp.nk) }, .{
+                proj_dst, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, lw.norm.?, rs.state[li], st_out, a.gout, eps, ip_i, nk_i, nv_i,
+            });
+        } else {
+            try d.launch(d.k.gdn_step_mr_exact, .{ .x = @intCast(shp.nk) }, .{
+                proj_dst, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, lw.norm.?, rs.state[li], st_out, a.gout, eps, r_i, ip_i, nk_i, nv_i,
+            });
+        }
+    } else {
+        try d.launch(d.k.gdn_front, .{ .x = @intCast(rows), .y = @intCast(shp.nk + shp.nv) }, .{
+            proj_dst, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, a.gq, a.gk, a.gv, a.ggb, nk_i, nv_i,
         });
+        try d.launch(d.k.gdn_rows, .{ .x = 16, .y = @intCast(shp.nv) }, .{
+            a.gq, a.gk, a.gv, a.ggb, rs.state[li], st_out, r_i, a.ys, nk_i, nv_i,
+        });
+        try d.launch(d.k.gdn_norm, .{ .x = @intCast(rows), .y = @intCast(shp.nv) }, .{
+            a.ys, proj_dst, lw.norm.?, eps, a.gout, nk_i, nv_i,
+        });
+        if (inplace) {
+            try d.launch(d.k.shift_window, .{ .x = @intCast((shp.gdn_conv + 255) / 256) }, .{
+                rs.conv[li], proj_dst, @as(i64, @intCast(shp.gdn_pw)), r_i, @as(i32, 3), @as(i32, @intCast(shp.gdn_conv)),
+            });
+        }
     }
     try outputPartials(r, rk, lw.out, a.gout, out_f32, rows);
 }
@@ -300,21 +313,31 @@ pub fn gdnMultiRank(r: *Runner, rk: usize, lw: *const LayerW, li: usize, seqs: [
         const rs = &sq.ranks[rk];
         const p_s = off(a.proj, row0 * shp.gdn_pw * 2);
         try d.copy(rs.saved_proj[li], p_s, m * shp.gdn_pw * 2);
-        const gq_s = off(a.gq, row0 * shp.nk * 128 * 4);
-        const gk_s = off(a.gk, row0 * shp.nk * 128 * 4);
-        const gv_s = off(a.gv, row0 * shp.nv * 128 * 4);
-        const ggb_s = off(a.ggb, row0 * shp.nv * 2 * 4);
-        const ys_s = off(a.ys, row0 * shp.nv * 128 * 4);
         const gout_s = off(a.gout, row0 * shp.gdn_vdim * 2);
-        try d.launch(d.k.gdn_front, .{ .x = @intCast(m), .y = @intCast(shp.nk + shp.nv) }, .{
-            p_s, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, gq_s, gk_s, gv_s, ggb_s, nk_i, nv_i,
-        });
-        try d.launch(d.k.gdn_rows, .{ .x = 16, .y = @intCast(shp.nv) }, .{
-            gq_s, gk_s, gv_s, ggb_s, rs.state[li], rs.tmp_state[li], m_i, ys_s, nk_i, nv_i,
-        });
-        try d.launch(d.k.gdn_norm, .{ .x = @intCast(m), .y = @intCast(shp.nv) }, .{
-            ys_s, p_s, lw.norm.?, eps, gout_s, nk_i, nv_i,
-        });
+        if (m == 1) {
+            try d.launch(d.k.gdn_step_1_exact, .{ .x = @intCast(shp.nk) }, .{
+                p_s, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, lw.norm.?, rs.state[li], rs.tmp_state[li], gout_s, eps, @as(i32, 0), nk_i, nv_i,
+            });
+        } else if (m <= max_verify_rows) {
+            try d.launch(d.k.gdn_step_mr_exact, .{ .x = @intCast(shp.nk) }, .{
+                p_s, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, lw.norm.?, rs.state[li], rs.tmp_state[li], gout_s, eps, m_i, @as(i32, 0), nk_i, nv_i,
+            });
+        } else {
+            const gq_s = off(a.gq, row0 * shp.nk * 128 * 4);
+            const gk_s = off(a.gk, row0 * shp.nk * 128 * 4);
+            const gv_s = off(a.gv, row0 * shp.nv * 128 * 4);
+            const ggb_s = off(a.ggb, row0 * shp.nv * 2 * 4);
+            const ys_s = off(a.ys, row0 * shp.nv * 128 * 4);
+            try d.launch(d.k.gdn_front, .{ .x = @intCast(m), .y = @intCast(shp.nk + shp.nv) }, .{
+                p_s, rs.conv[li], lw.cw.?, lw.a_log.?, lw.dt.?, gq_s, gk_s, gv_s, ggb_s, nk_i, nv_i,
+            });
+            try d.launch(d.k.gdn_rows, .{ .x = 16, .y = @intCast(shp.nv) }, .{
+                gq_s, gk_s, gv_s, ggb_s, rs.state[li], rs.tmp_state[li], m_i, ys_s, nk_i, nv_i,
+            });
+            try d.launch(d.k.gdn_norm, .{ .x = @intCast(m), .y = @intCast(shp.nv) }, .{
+                ys_s, p_s, lw.norm.?, eps, gout_s, nk_i, nv_i,
+            });
+        }
         row0 += m;
     }
     try outputPartials(r, rk, lw.out, a.gout, out_f32, total);
