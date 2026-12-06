@@ -96,6 +96,8 @@ fn bundle() fam.engine.ShaderBundle {
             .norm_bf16 = &sh.norm_bf16,
             .add_bf16 = &sh.add_bf16,
             .add_preserve_bf16 = &sh.add_preserve_bf16,
+            .add_fix_bf16 = &sh.add_fix_bf16,
+            .add_fix_preserve_bf16 = &sh.add_fix_preserve_bf16,
             .swiglu_bf16 = &sh.swiglu_bf16,
             .norm_f32 = &sh.norm_f32,
             .norm_f32_in = &sh.norm_f32_in,

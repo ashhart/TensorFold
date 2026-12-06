@@ -106,6 +106,8 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .norm_bf16 = &shaders2.norm_bf16,
         .add_bf16 = &shaders2.add_bf16,
         .add_preserve_bf16 = &shaders2.add_preserve_bf16,
+        .add_fix_bf16 = &shaders2.add_fix_bf16,
+        .add_fix_preserve_bf16 = &shaders2.add_fix_preserve_bf16,
         .swiglu_bf16 = &shaders2.swiglu_bf16,
         .norm_f32 = &shaders2.norm_f32,
         .norm_f32_in = &shaders2.norm_f32_in,
@@ -210,7 +212,7 @@ fn reportFail(comptime what: []const u8, name: []const u8, e: anyerror) bool {
 
 // Stage 2 gates share fixtures and production operators with its probe, so this contract runs independently.
 fn addGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, m: *vk.norm_mlp.NormMlp, case: fx2.AddCase, timeout: u64) !bool {
-    var f = try fx2.Add.init(a, case, 0x59a9);
+    var f = try fx2.Add.initFor(a, case, 0x59a9, m.add_fix);
     defer f.deinit();
     // Only devices lacking f32 denormal preservation may flush subnormal classes; report the property and finding.
     f.allow_subnormal_flush = dev.v12.shaderDenormPreserveFloat32 == 0;
