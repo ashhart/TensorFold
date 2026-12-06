@@ -128,6 +128,7 @@ pub const all_metal = @import("exlr8_records.zig").metal ++ @import("penalties_r
     @import("nemotron_ssd_records.zig").records ++
     @import("flashnext_attention_records.zig").records ++
     @import("flashnext_35b_records.zig").records ++
+    @import("flashnext_ane_records.zig").records ++
     @import("spark25_records.zig").records ++
     @import("gemma_attention_records.zig").records ++
     @import("moss_image_records.zig").records ++

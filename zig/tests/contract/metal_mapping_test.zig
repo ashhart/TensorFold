@@ -103,3 +103,16 @@ test "Metal launch map: every DSpark tensor-unit launch is M5-only and resolves"
     }
     try std.testing.expectEqual(@as(usize, 2), count);
 }
+
+test "Metal launch map: Flash Next ANE pack and merge resolve on every GPU and other functions are refused" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "flashnext ane ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectError(error.UnknownLaunch, launches.requireMapped(.{ .name = "flashnext ane fnext_ane_other", .threads = 64, .tg_memory = 0 }));
+}
