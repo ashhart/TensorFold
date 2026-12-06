@@ -84,7 +84,7 @@ pub const ProfileSpec = union(enum) {
     preset: []const u8,
 };
 
-/// Parses `--tfq5` value: GiB budget (`96g`, `16gb`, `24.5gib`), uniform rate (`2.5b`, `3.0bpw`), or preset name.
+/// Parses `--tfq` / `--tfq5`: RAM budget (`512g`), grade (`45`/`tfq-40`), rate (`2.5b`), or tier (`ultra`..`micro`).
 pub fn parseProfileSpec(raw: []const u8) !ProfileSpec {
     const s = std.mem.trim(u8, raw, " \t\r\n");
     if (s.len == 0 or s.len > 64) return error.BadTfq5Profile;
@@ -102,8 +102,24 @@ pub fn parseProfileSpec(raw: []const u8) !ProfileSpec {
         if (x2 < 3 or x2 > 10) return error.BadTfq5Profile;
         return .{ .uniform_rate_x2 = @intCast(x2) };
     }
-    if (std.mem.indexOf(u8, s, "..") != null) return error.BadTfq5Profile;
-    return .{ .preset = s };
+    const stripped = stripTfqPrefix(s);
+    if (parseCodecGrade(stripped)) |r2| return .{ .uniform_rate_x2 = r2 };
+    if (std.mem.indexOf(u8, s, "..") != null or stripped.len == 0) return error.BadTfq5Profile;
+    return .{ .preset = stripped };
+}
+
+fn stripTfqPrefix(s: []const u8) []const u8 {
+    if (s.len > 4 and std.ascii.eqlIgnoreCase(s[0..3], "tfq") and (s[3] == '-' or s[3] == '_')) {
+        return s[4..];
+    }
+    return s;
+}
+
+fn parseCodecGrade(s: []const u8) ?u8 {
+    if (s.len != 2 or !std.ascii.isDigit(s[0]) or !std.ascii.isDigit(s[1])) return null;
+    const g = std.fmt.parseInt(u8, s, 10) catch return null;
+    if (g < 15 or g > 50 or (g % 5) != 0) return null;
+    return g / 5;
 }
 
 fn parseSuffixNum(s: []const u8, suffixes: []const []const u8) ?f64 {
@@ -279,7 +295,31 @@ fn pickPresetRate(t: TensorEntry, pr: PresetEntry, num_layers: u32) u8 {
 }
 
 fn findPreset(profiles: []const PresetEntry, name: []const u8) ?PresetEntry {
-    for (profiles) |p| if (std.ascii.eqlIgnoreCase(p.name, name)) return p;
+    const key = stripTfqPrefix(name);
+    for (profiles) |p| if (std.ascii.eqlIgnoreCase(p.name, key)) return p;
+    const alts: []const []const u8 = if (std.ascii.eqlIgnoreCase(key, "pro"))
+        &.{"high"}
+    else if (std.ascii.eqlIgnoreCase(key, "high"))
+        &.{"pro"}
+    else if (std.ascii.eqlIgnoreCase(key, "micro"))
+        &.{"tiny"}
+    else if (std.ascii.eqlIgnoreCase(key, "tiny"))
+        &.{"micro"}
+    else if (std.ascii.eqlIgnoreCase(key, "mid") or std.ascii.eqlIgnoreCase(key, "home"))
+        &.{ "balanced", "home" }
+    else if (std.ascii.eqlIgnoreCase(key, "balanced"))
+        &.{"home"}
+    else if (std.ascii.eqlIgnoreCase(key, "max"))
+        &.{"ultra"}
+    else if (std.ascii.eqlIgnoreCase(key, "ultra"))
+        &.{ "max", "pro", "high" }
+    else if (std.ascii.eqlIgnoreCase(key, "compact") or std.ascii.eqlIgnoreCase(key, "nano"))
+        &.{ "micro", "tiny" }
+    else
+        &.{};
+    for (alts) |alt| {
+        for (profiles) |p| if (std.ascii.eqlIgnoreCase(p.name, alt)) return p;
+    }
     return null;
 }
 
