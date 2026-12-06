@@ -80,6 +80,12 @@ fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const
     _ = store.giveBack(restoring, prompt, Left{ .s = store });
 }
 
+/// The refusal text is made while `model` is live, then the model is freed once; on error the caller still owns it.
+fn refuse(model: anytype, a: Allocator, problem: *[]const u8, comptime fmt: []const u8, args: anytype) !void {
+    problem.* = try std.fmt.allocPrint(a, fmt, args);
+    model.deinit();
+}
+
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     if (try refusal(a, o)) |why| {
         problem.* = why;
@@ -104,8 +110,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const default_ctx: usize = @min(max_pos, 32768);
     const window: usize = if (o.context) |asked| blk: {
         if (asked <= 0 or @as(usize, @intCast(asked)) > max_pos) {
-            model.deinit();
-            problem.* = try std.fmt.allocPrint(a, "--context {d} is outside 1 to {d} tokens for Dory", .{ asked, max_pos });
+            try refuse(model, a, problem, "--context {d} is outside 1 to {d} tokens for Dory", .{ asked, max_pos });
             return null;
         }
         break :blk @intCast(asked);
@@ -141,8 +146,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const fit_cap: u64 = model.batch_rows;
     const served: u32 = dory.memory.poolCappedLanes(o.lanes, budget, per_stream, fit_cap);
     if (served == 0) {
-        model.deinit();
-        problem.* = try std.fmt.allocPrint(a, "the Metal memory budget ({d:.2} GiB free) fits no Dory stream at --context {d} and --loops {d}", .{ @as(f64, @floatFromInt(budget)) / (1 << 30), window, model.config.loops });
+        try refuse(model, a, problem, "the Metal memory budget ({d:.2} GiB free) fits no Dory stream at --context {d} and --loops {d}", .{ @as(f64, @floatFromInt(budget)) / (1 << 30), window, model.config.loops });
         return null;
     }
     if (o.lanes_fixed and served < o.lanes) {
@@ -251,6 +255,29 @@ test "dory Metal refusal checks --loops bounds before device access" {
 
     bad.loops = 4;
     try std.testing.expect((try refusal(std.testing.allocator, bad)) == null);
+}
+
+test "dory Metal refusal frees the model once after its text, and leaves it to the caller when the text cannot be made" {
+    const Fake = struct {
+        loops: usize = 3,
+        frees: usize = 0,
+        fn deinit(f: *@This()) void {
+            f.loops = 0; // a read after the free would print 0
+            f.frees += 1;
+        }
+    };
+    var model: Fake = .{};
+    var problem: []const u8 = "";
+    try refuse(&model, std.testing.allocator, &problem, "fits no stream at --loops {d}", .{model.loops});
+    defer std.testing.allocator.free(problem);
+    try std.testing.expectEqualStrings("fits no stream at --loops 3", problem);
+    try std.testing.expectEqual(@as(usize, 1), model.frees);
+    var live: Fake = .{};
+    var none = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var unset: []const u8 = "";
+    try std.testing.expectError(error.OutOfMemory, refuse(&live, none.allocator(), &unset, "--loops {d}", .{live.loops}));
+    try std.testing.expectEqual(@as(usize, 0), live.frees);
+    try std.testing.expectEqualStrings("", unset);
 }
 
 test "dory Metal prompt cache rules snap both chat history and raw tails to prompt_rows" {
