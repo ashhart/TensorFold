@@ -230,6 +230,12 @@ windows of up to 32 rows. Other GPUs and rank counts are not covered here.
 With `TF_GLM_PREFILL_REDUCE=ring`, the startup peer warm-up touches only each rank's next and previous neighbours,
 using the existing rank order (#2126). With `gather`, the warm-up is one all-gather of the same size, which connects
 the collective gather uses and posts no point-to-point (#2569). The default split mode still warms every peer.
+With `TF_GLM_PREFILL_REDUCE=bi` (opt-in, four ranks only; refused at boot otherwise), a split piece's partials are relayed
+along both ring directions: the rank behind takes its block backward, the two-ahead owner's block goes forward through one
+transit, so a rank sends four blocks in two dependent steps instead of six in three, a third fewer bytes on the same
+`ncclSend`/`ncclRecv` to the same neighbours, and warms as `ring` does. Every owner's slot holds the same partial as `ring`'s
+relay leaves it, so the unchanged glue folds the same four partials in the same order and output tokens and logits equal
+`ring`'s. Fingerprint value 4.
 
 On four GB10s cabled as a switchless ring, each linked only to its two neighbours, TP=4 starts and serves with
 `TF_GLM_PREFILL_REDUCE=gather` (#2569). Ring and split don't start there yet: their exchanges are NCCL
