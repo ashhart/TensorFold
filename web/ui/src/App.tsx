@@ -13,6 +13,7 @@ import Bench from './screens/Bench'
 import Chat from './screens/Chat'
 import Fleet from './screens/Fleet'
 import Monitor from './screens/Monitor'
+import Myelin from './screens/Myelin'
 import SettingsScreen from './screens/Settings'
 
 export { ROUTES, type Route } from './navigation'
@@ -159,6 +160,7 @@ export default function App() {
         <ErrorBoundary name={TITLES[route]}>
           {['models', 'teach', 'connect', 'fleet'].includes(route) && <ModelWorkspace {...ctx} />}
           {route === 'monitor' && <Monitor {...ctx} />}
+          {route === 'myelin' && <Myelin {...ctx} />}
 
           <div hidden={route !== 'chat'}><ErrorBoundary name="Chat"><Chat {...ctx} /></ErrorBoundary></div>
           {route === 'bench' && <Bench {...ctx} />}
