@@ -15,7 +15,7 @@ pub const Size = struct {
         return .{ .width = x, .height = y, .depth = z };
     }
 };
-pub const Allocations = struct { bytes: usize = 0, live: usize = 0, next: usize = 2000 };
+pub const Allocations = struct { bytes: usize = 0, live: usize = 0, next: usize = 2000, attempts: usize = 0, fail_at: ?usize = null };
 pub const Buffer = struct {
     id: usize,
     data: []align(16) u8,
@@ -41,6 +41,8 @@ pub const Buffer = struct {
 pub const Device = struct {
     allocations: *Allocations,
     pub fn buffer(d: Device, bytes: usize, _: usize) !Buffer {
+        d.allocations.attempts += 1;
+        if (d.allocations.fail_at == d.allocations.attempts) return error.OutOfMemory;
         const data = try std.testing.allocator.alignedAlloc(u8, .@"16", @max(bytes, 16));
         d.allocations.bytes += data.len;
         d.allocations.live += 1;
