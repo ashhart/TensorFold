@@ -34,7 +34,8 @@ const Ranks = struct {
     fn open(gpu: Gpu, rank: usize, port: u16) !*Ranks {
         const r = try gpu.gpa.create(Ranks);
         errdefer gpu.gpa.destroy(r);
-        const link = try wire.Link.open(gpu.io, "127.0.0.1", port, rank, 600_000);
+        const secret = try @import("sys").rank_auth.Secret.fromEnv();
+        const link = try wire.Link.open(gpu.io, "127.0.0.1", port, rank, 600_000, &secret);
         errdefer link.close();
         r.* = .{ .rank = rank, .link = link, .collective = try Collective.init(link, rank, 3_600_000) };
         return r;
