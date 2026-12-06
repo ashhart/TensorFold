@@ -57,6 +57,11 @@ test "prediction: two LSTM steps match the gate equations and carry state" {
     var p = try Prediction.init(a, c, &w);
     defer p.deinit();
     try p.start(1);
+    const blank_start = p.hidden()[0];
+    try p.startZero();
+    const zero_start = p.hidden()[0];
+    try t.expect(blank_start != zero_start);
+    try p.start(1);
     var h0: f32 = 0;
     var c0: f32 = 0;
     var h1: f32 = 0;
@@ -73,4 +78,42 @@ test "prediction: two LSTM steps match the gate equations and carry state" {
     try p.start(1);
     const again = try p.step(0);
     try t.expectApproxEqAbs(want1, again[0], 1e-6);
+}
+
+const Trial = struct { c: cfg.Config, w: wts.Prediction };
+
+fn initTrial(gpa: std.mem.Allocator, trial: *const Trial) !void {
+    var p = try Prediction.init(gpa, trial.c, &trial.w);
+    p.deinit();
+}
+
+test "prediction: init unwinds every allocation failure" {
+    const a = t.allocator;
+    var c = cfg.Config.parakeetV3();
+    c.decoder_hidden = 2;
+    c.vocab = 3;
+    var w: wts.Prediction = undefined;
+    w.embed = try a.alloc(f32, c.vocab * c.decoder_hidden);
+    defer a.free(w.embed);
+    @memset(w.embed, 0);
+    for (&w.layers) |*l| {
+        l.w_ih = try a.alloc(f32, 4 * c.decoder_hidden * c.decoder_hidden);
+        l.w_hh = try a.alloc(f32, 4 * c.decoder_hidden * c.decoder_hidden);
+        l.b_ih = try a.alloc(f32, 4 * c.decoder_hidden);
+        l.b_hh = try a.alloc(f32, 4 * c.decoder_hidden);
+        @memset(l.w_ih, 0);
+        @memset(l.w_hh, 0);
+        @memset(l.b_ih, 0);
+        @memset(l.b_hh, 0);
+    }
+    defer {
+        for (w.layers) |l| {
+            a.free(l.w_ih);
+            a.free(l.w_hh);
+            a.free(l.b_ih);
+            a.free(l.b_hh);
+        }
+    }
+    var trial: Trial = .{ .c = c, .w = w };
+    try t.checkAllAllocationFailures(a, initTrial, .{&trial});
 }
