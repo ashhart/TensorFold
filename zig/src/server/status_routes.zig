@@ -197,7 +197,6 @@ pub fn metrics(srv: *Server, conn: *Conn, a: Allocator) void {
         var status: api.Status = .{};
         var streams: [512]u32 = undefined;
         const stub = m.readStatusParked(srv, &status, &streams); // the manager lock guards the read; no engine write
-        @import("metrics.zig").renderStalls(&out.writer, status) catch return;
         const info = m.readInfo(srv);
         const memory = m.readMemory(srv, false);
         // parked: no engine holds counters; the HTTP and process families still render
@@ -206,16 +205,17 @@ pub fn metrics(srv: *Server, conn: *Conn, a: Allocator) void {
             srv.metrics.render(srv.io, &out.writer, status, streams[0..@min(status.streams, streams.len)], info, memory, info.context_window) catch return;
         } else srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, status, stub)) catch return;
         @import("peer_metrics.zig").write(&out.writer, status) catch return; // a failed pair is unhealthy: either body
+        @import("metrics.zig").renderStalls(&out.writer, status) catch return;
     } else {
         var status: api.Status = .{};
         var streams: [512]u32 = undefined;
         srv.engine.status(&status, &streams);
-        @import("metrics.zig").renderStalls(&out.writer, status) catch return;
         if (liveRead(snap, status)) {
             ledgerCounts(&status, snap);
             srv.metrics.render(srv.io, &out.writer, status, streams[0..@min(status.streams, streams.len)], srv.info, srv.engine.memory(false), srv.info.context_window) catch return;
         } else srv.metrics.renderParked(srv.io, &out.writer, parkedView(snap, status, false)) catch return;
         @import("peer_metrics.zig").write(&out.writer, status) catch return;
+        @import("metrics.zig").renderStalls(&out.writer, status) catch return;
     }
     @import("load_metrics.zig").render(&out.writer, snap, .{ .model = srv.config.served_name, .backend = srv.config.identity.backend, .version = srv.config.identity.version }) catch return;
     if (srv.config.admission.enabled()) @import("metrics.zig").renderAdmission(&out.writer, srv.admission.snapshot(srv.io)) catch return;
