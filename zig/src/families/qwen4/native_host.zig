@@ -94,7 +94,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const platform = h.p.?;
             const room = try platform.room(a, io);
             const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
-            if (cache > room) return error.Qwen4PathDoesNotFit;
+            if (cache > room) {
+                if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
+                return error.Qwen4PathDoesNotFit;
+            }
             var digest: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
             var streams: usize = o.lanes;
@@ -102,12 +105,18 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const rows = @min(@as(usize, 128), streams * 16);
                 const draw = try D.bytes(c.vocab, rows, streams);
                 if (draw > room - cache) {
-                    if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
+                    if (o.lanes_fixed) {
+                        if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
+                        return error.Qwen4PathDoesNotFit;
+                    }
                     continue;
                 }
                 const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = 16, .streams = streams, .budget = room - cache - draw, .config_digest = digest };
                 h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
-                    if (err == error.Qwen4PathDoesNotFit and !o.lanes_fixed) continue;
+                    if (err == error.Qwen4PathDoesNotFit) {
+                        if (@hasDecl(P, "fitHint")) if (o.lanes_fixed or streams == 1) P.fitHint(a, io, o, &c, room, p);
+                        if (!o.lanes_fixed) continue;
+                    }
                     return err;
                 };
                 break;
