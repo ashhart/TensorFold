@@ -3,7 +3,6 @@
 
 #include <cstdint>
 
-#include "common/cp_async.cuh"
 #include "exl3_candidate.cuh"
 
 namespace ink2r {
@@ -77,8 +76,9 @@ TF_INK2_ROWDOT_TILES(tf_ink2_rowdot_tiles, float, )
 TF_INK2_ROWDOT_TILES(tf_ink2_rowdot_tiles_bf16, uint16_t, ink2r::tobf)
 
 #include "rowdot_stage.cuh"
+#include "common/cp_async.cuh"
 
-// Overlap the next tile load while each lane accumulates columns 32 apart in native order.
+// Overlap the next tile load; each lane adds rounded products 32 columns apart in native order, never fused.
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot_bf16_64x16(
     const uint16_t* __restrict__ x, const uint16_t* __restrict__ weights,
     uint16_t* __restrict__ out, int rows, int outs, int cols, int act) {
@@ -120,7 +120,7 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot_bf16_64x16(
 #pragma unroll
             for (int r = 0; r < A; ++r)
 #pragma unroll
-                for (int j = 0; j < J; ++j) sum[r][j] = __fmaf_rn(av[r], bv[j], sum[r][j]);
+                for (int j = 0; j < J; ++j) sum[r][j] = __fadd_rn(sum[r][j], __fmul_rn(av[r], bv[j]));
         }
     }
 #pragma unroll
