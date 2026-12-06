@@ -2,7 +2,9 @@ import json
 import re
 from pathlib import Path
 
-from tensorfold_web import report
+import pytest
+
+from tensorfold_web import bench, compare, report, series
 
 DOCS = Path(__file__).parent / "fixtures"          # real receipts: Nemotron on the Mac mini M6, 8 Oct 2026
 
@@ -79,3 +81,116 @@ def test_large_gains_read_as_multiples():
     o = run["summary"]["overall"]
     o["tps"], o["tps_no_drafts"], o["gain"] = 32.0, 10.0, 2.2
     assert any(f.startswith("Drafts made writing 3.2× as fast: 32 tokens per second") for f in report.findings(run))
+
+
+def _synth_row(suite: str, prompt: str, draft: bool, tps: float | None, rt: dict, **extra) -> dict:
+    return {"suite": suite, "prompt": prompt, "draft": draft, "error": extra.pop("error", None),
+            "text": "ok" if not extra.get("error") else "", "text_sha": "abc",
+            "m": {"tps": tps, "tokens": 20 if tps else None, "ttft": 0.2, "prefill_s": 0.1,
+                  "gap_p50": 0.01, "gap_p95": 0.02, "runtime": rt}, **extra}
+
+
+def _synth_run(rows: list[dict], run_id: str = "r1") -> dict:
+    suites = list(dict.fromkeys(r["suite"] for r in rows))
+    return {"id": run_id, "created": 1700000000.0, "mode": "quick", "status": "done", "model": "M",
+            "engine": "TensorFold", "suites": suites, "suite_names": {s: s.title() for s in suites},
+            "protocol": {"temperature": 0.0, "top_p": 1.0, "warmup_tokens": 32, "thinking": "off", "output_format": "p"},
+            "suites_version": {"version": 1, "digest": "d1"}, "machine": {"chip": "M6"}, "studio": "0.1.0",
+            "results": rows, "summary": bench.summarize(rows), "notes": []}
+
+
+def test_disjoint_successes_suppress_speedup_in_all_consumers():
+    on_rt, off_rt = {"drafts": True, "drafted": 10}, {"drafts": False, "drafted": 0}
+    run = _synth_run([
+        _synth_row("code", "a", True, 120.0, on_rt),
+        _synth_row("code", "a", False, None, {}, error="500"),
+        _synth_row("code", "b", True, None, {}, error="500"),
+        _synth_row("code", "b", False, 40.0, off_rt),
+    ])
+    ov = run["summary"]["overall"]
+    assert ov["gain_pairs"] == 0 and ov["gain"] is None and ov["tps_paired"] is None and ov["tps_no_drafts"] is None
+    assert not any("Drafts made" in f for f in report.findings(run))
+    assert "without drafts" not in report.share_text(run)
+    page = report.html_report(run)
+    assert "Without drafts" not in page and "<dt>Gain</dt>" not in page and 'opacity=".55"' not in page
+    co = compare._overall(run)
+    assert co["gain_pairs"] == 0 and co["gain"] is None and co["tps_paired"] is None and co["tps_no_drafts"] is None
+    cmp_page = compare.html_report(run, run, compare.compare(run, run))
+    assert "Without drafts" not in cmp_page and "Gain from drafts" not in cmp_page
+    mat = series.matrix({"id": "s1", "created": 1.0, "status": "done", "mode": "quick",
+                         "configs": [{"model": "Org/M", "drafts": True}], "runs": [run["id"]],
+                         "served": [None], "errors": [None]}, lambda _rid: run)
+    assert mat["rows"][0]["tps"] == 120.0 and mat["rows"][0]["tps_no_drafts"] is None
+
+
+def test_partial_valid_pair_displays_matched_pair_rates_everywhere():
+    on_rt, off_rt = {"drafts": True, "drafted": 10}, {"drafts": False, "drafted": 0}
+    run = _synth_run([
+        _synth_row("code", "a", True, 100.0, on_rt),
+        _synth_row("code", "a", False, 50.0, off_rt, same=True, compared_by="token_sha"),
+        _synth_row("code", "b", True, 200.0, on_rt),
+        _synth_row("code", "b", False, None, {}, error="500"),
+    ])
+    ov = run["summary"]["overall"]
+    assert ov["gain_pairs"] == 1 and ov["tps"] == 150.0 and ov["tps_paired"] == 100.0 and ov["tps_no_drafts"] == 50.0
+    assert ov["gain"] == pytest.approx(1.0)
+    found = report.findings(run)
+    assert any("Drafts made writing 2.0× as fast: 100 tokens per second against 50 without." in f for f in found)
+    assert not any("150 tokens per second" in f for f in found)
+    assert "150 tok/s · 100 vs 50 without drafts (+100%)" in report.share_text(run)
+    page = report.html_report(run)
+    assert "<dt>With drafts (paired)</dt><dd class=\"\">100 tok/s</dd>" in page
+    assert "<dt>Without drafts</dt><dd class=\"\">50 tok/s</dd>" in page
+    assert "<dt>Gain</dt><dd class=\"\">+100%</dd>" in page
+    assert "<td>150 (100 paired)</td><td>50</td><td>+100%</td>" in page
+    assert ">100</text></svg>" in page
+    co = compare._overall(run)
+    assert co["tps"] == 150.0 and co["tps_paired"] == 100.0 and co["tps_no_drafts"] == 50.0 and co["gain_pairs"] == 1
+    cmp_page = compare.html_report(run, run, compare.compare(run, run))
+    assert "<td>With drafts (paired)</td><td>100</td><td>100</td>" in cmp_page
+    assert "<td>Without drafts</td><td>50</td><td>50</td>" in cmp_page
+
+
+@pytest.mark.parametrize("a_rt,b_rt,extra", [
+    ({}, {}, {}),
+    ({"drafts": True}, {"drafts": True}, {}),
+    ({"drafts": False}, {"drafts": False}, {}),
+    ({"drafts": True}, {"drafts": False}, {"same": None, "compared_by": "unverified"}),
+])
+def test_unconfirmed_modes_suppress_speedup_in_reports(a_rt, b_rt, extra):
+    run = _synth_run([
+        _synth_row("code", "a", True, 100.0, a_rt),
+        _synth_row("code", "a", False, 50.0, b_rt, **extra),
+    ])
+    ov = run["summary"]["overall"]
+    assert ov["gain_pairs"] == 0 and ov["gain"] is None and ov["tps_paired"] is None and ov["tps_no_drafts"] is None
+    assert not any("Drafts made" in f for f in report.findings(run))
+    assert "without drafts" not in report.share_text(run)
+    page = report.html_report(run)
+    assert "Without drafts" not in page and "<dt>Gain</dt>" not in page and 'opacity=".55"' not in page
+    co = compare._overall(run)
+    assert co["gain"] is None and co["tps_no_drafts"] is None and co["gain_pairs"] == 0
+    mat = series.matrix({"id": "s1", "created": 1.0, "status": "done", "mode": "quick",
+                         "configs": [{"model": "Org/M", "drafts": True}], "runs": [run["id"]],
+                         "served": [None], "errors": [None]}, lambda _rid: run)
+    assert mat["rows"][0]["tps_no_drafts"] is None
+
+
+def test_reopen_old_receipt_rebuilds_draft_gain_from_stored_rows(tmp_path):
+    path = tmp_path / "bench.db"
+    store = bench.Store(path)
+    rows = [_synth_row("code", "a", True, 160, {"drafts": True}),
+            _synth_row("code", "b", False, 16, {"drafts": False})]
+    run = _synth_run(rows)
+    for block in [run["summary"]["overall"], run["summary"]["suites"]["code"]]:
+        block.pop("tps_paired", None)
+        block.pop("gain_pairs", None)
+        block.update(gain=9, tps_no_drafts=16)
+    store.save_run({k: v for k, v in run.items() if k != "results"})
+    for seq, row in enumerate(rows):
+        store.add_result(run["id"], seq, row)
+    reopened = bench.Store(path)
+    for saved in [reopened.runs()[0], reopened.run(run["id"])]:
+        for block in [saved["summary"]["overall"], saved["summary"]["suites"]["code"]]:
+            assert block["tps"] == 160
+            assert block["gain"] is None and block["gain_pairs"] == 0 and block["tps_no_drafts"] is None
