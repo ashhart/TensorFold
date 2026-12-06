@@ -41,6 +41,7 @@ pub const Slice = struct {
                 geometry.experts = std.math.cast(usize, value.integer) orelse return error.BadExlr8Geometry;
             }
         }
+        const block_rows = try geometry.blockRows();
         var name: [64]u8 = undefined;
         const units = s.view.get(try std.fmt.bufPrint(&name, "L{d:0>3}.units", .{layer_id})) orelse return error.MissingExlr8Tensor;
         const n = units.dim(0);
@@ -50,7 +51,7 @@ pub const Slice = struct {
         var l: Layer = .{ .slice = s, .number = layer_id, .geometry = geometry, .units = units, .offsets = offsets, .sums = sums };
         if (s.store == .trellis) {
             l.chan = try s.view.tensor(try std.fmt.bufPrint(&name, "L{d:0>3}.chan", .{layer_id}), .f16, &.{ n, 3, 128 });
-            l.block = try s.view.tensor(try std.fmt.bufPrint(&name, "L{d:0>3}.block", .{layer_id}), .f16, &.{ geometry.experts + 1, 3, geometry.hidden / 128 });
+            l.block = try s.view.tensor(try std.fmt.bufPrint(&name, "L{d:0>3}.block", .{layer_id}), .f16, &.{ block_rows, 3, geometry.hidden / 128 });
             l.signs = try s.view.tensor(try std.fmt.bufPrint(&name, "L{d:0>3}.signs", .{layer_id}), .i8, &.{ 2, geometry.hidden });
             for (l.signs.?.bytes) |sign| if (sign != 1 and sign != 255) return error.BadExlr8Signs;
             l.ids = s.view.get(try std.fmt.bufPrint(&name, "L{d:0>3}.codebook", .{layer_id}));

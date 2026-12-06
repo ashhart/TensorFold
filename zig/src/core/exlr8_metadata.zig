@@ -95,6 +95,14 @@ pub const Geometry = struct {
     pub fn units(g: Geometry) usize {
         return g.intermediate / 128;
     }
+    /// Routed experts plus the shared row, checked with the block tensor's element and byte counts.
+    pub fn blockRows(g: Geometry) !usize {
+        const rows = std.math.add(usize, g.experts, 1) catch return error.BadExlr8Geometry;
+        const per_row = std.math.mul(usize, 3, g.hidden / 128) catch return error.BadExlr8Geometry;
+        const count = std.math.mul(usize, rows, per_row) catch return error.BadExlr8Geometry;
+        _ = std.math.mul(usize, count, 2) catch return error.BadExlr8Geometry;
+        return rows;
+    }
     pub fn owner(g: Geometry, layer: usize, expert: usize, unit: usize, ranks: usize) !usize {
         if (ranks == 0 or expert > g.experts or unit >= (if (expert == g.experts) (g.shared_intermediate orelse g.intermediate) / 128 else g.units())) return error.BadExlr8Shard;
         const offset = std.math.add(usize, try std.math.mul(usize, g.units(), expert), unit) catch

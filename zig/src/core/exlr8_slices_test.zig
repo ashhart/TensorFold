@@ -96,3 +96,26 @@ fn slices() !void {
         try std.testing.expectError(error.BadExlr8Shard, node.slices.Slice.init(gpa, view, "one"));
     }
 }
+test "EXLR8 TP slices: an expert count whose block rows overflow refuses before any tensor shape" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const units: [2]i16 = .{ 0, 0 };
+    const offsets: [3]i64 = @splat(0);
+    const sums: [3]u64 = @splat(0);
+    const chan: [3 * 128]f16 = @splat(1);
+    const signs: [256]u8 = @splat(1);
+    const md = .{ .format = "exlr8-v4-index-slice", .tp = "1", .rank = "0", .k = "4", .store = "k4", .hidden_size = "128", .moe_intermediate_size = "128", .n_routed_experts = "18446744073709551615", .num_hidden_layers = "1", .first_moe_layer = "0", .half_bytes = "8192", .set_id = "one", .codebooks = "{\"0\":\"mul1 0x83DCD12D, E4M3 rounding\"}" };
+    const items = [_]f.Item{
+        .{ .name = "L000.units", .dtype = "I16", .shape = &.{ 1, 2 }, .bytes = std.mem.sliceAsBytes(&units) },
+        .{ .name = "L000.offset", .dtype = "I64", .shape = &.{ 1, 3 }, .bytes = std.mem.sliceAsBytes(&offsets) },
+        .{ .name = "L000.checksum", .dtype = "U64", .shape = &.{ 1, 3 }, .bytes = std.mem.sliceAsBytes(&sums) },
+        .{ .name = "L000.chan", .dtype = "F16", .shape = &.{ 1, 3, 128 }, .bytes = std.mem.sliceAsBytes(&chan) },
+        .{ .name = "L000.block", .dtype = "F16", .shape = &.{ 0, 3, 1 }, .bytes = &.{} },
+        .{ .name = "L000.signs", .dtype = "I8", .shape = &.{ 2, 128 }, .bytes = &signs },
+    };
+    try std.testing.expectError(error.BadExlr8Geometry, node.slices.Slice.init(gpa, try f.view(gpa, md, &items), "one"));
+    // A per-layer count is checked the same way: 2^63 - 1 experts fit but their block element count does not.
+    const wide = .{ .format = "exlr8-v4-index-slice", .tp = "1", .rank = "0", .k = "4", .store = "k4", .hidden_size = "128", .moe_intermediate_size = "128", .n_routed_experts = "2", .num_hidden_layers = "1", .first_moe_layer = "0", .half_bytes = "8192", .set_id = "one", .codebooks = md.codebooks, .layer_experts = "{\"0\":9223372036854775807}" };
+    try std.testing.expectError(error.BadExlr8Geometry, node.slices.Slice.init(gpa, try f.view(gpa, wide, &items), "one"));
+}
