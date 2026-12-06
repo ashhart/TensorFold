@@ -260,9 +260,11 @@ inline void tf_exlr8_split(const device float* X, const device uchar* W, const d
   }
 }
 
+// 16 rows reserve their 256 threads: a plain M1/M2 build of that kernel fits no thread count (contract --offline).
+#define TF_EXLR8_RESERVE_256 [[kernel, max_total_threads_per_threadgroup(256)]]
 // Capacities 1-4 reuse the inactive input tile for final sums; capacities 8 and 16 keep separate sums.
-#define TF_EXLR8_PROJECT(R)                                                                                          \
-  kernel void tf_exlr8_project_##R(const device float* X [[buffer(0)]], const device uchar* W [[buffer(1)]],         \
+#define TF_EXLR8_PROJECT(R, KERNEL)                                                                                  \
+  KERNEL void tf_exlr8_project_##R(const device float* X [[buffer(0)]], const device uchar* W [[buffer(1)]],         \
                                    const device ulong* bases [[buffer(2)]], const device half* halves [[buffer(3)]], \
                                    const device char* signs [[buffer(4)]], const device TfExlr8Job* jobs [[buffer(5)]], \
                                    constant TfExlr8Rows& a [[buffer(6)]], device uchar* Y [[buffer(7)]],             \
@@ -278,11 +280,11 @@ inline void tf_exlr8_split(const device float* X, const device uchar* W, const d
       default: if (j.k & 65536u) tf_exlr8_job<0, R>(X, W, bases, halves, signs, a, j, Y, members, sg, lane, tid, xs, zs); break; \
     }                                                                                                                \
   }
-TF_EXLR8_PROJECT(1)
-TF_EXLR8_PROJECT(2)
-TF_EXLR8_PROJECT(4)
-TF_EXLR8_PROJECT(8)
-TF_EXLR8_PROJECT(16)
+TF_EXLR8_PROJECT(1, kernel)
+TF_EXLR8_PROJECT(2, kernel)
+TF_EXLR8_PROJECT(4, kernel)
+TF_EXLR8_PROJECT(8, kernel)
+TF_EXLR8_PROJECT(16, TF_EXLR8_RESERVE_256)
 // A job on 256 S threads for few long jobs (core/exlr8_job.zig's splits); its bits are the one-set kernel's.
 #define TF_EXLR8_SPLIT(R, S)                                                                                         \
   kernel void tf_exlr8_split_##R##_##S(const device float* X [[buffer(0)]], const device uchar* W [[buffer(1)]],     \
