@@ -61,7 +61,8 @@ Sources:
 Every GPU run below used `2653c31f4`. The commits after it on this branch change comments, move two LoopCD tests into
 files of their own, register `fn_loop_cd` with the kernel contract, retake two serving pins and add the changelog line.
 `flashnext_loop.cu` compiled for `sm_121` with the build's flags gives a byte-identical cubin before and after, and the
-other changed source files differ from `2653c31f4` only in comments and the moved tests.
+other changed source files differ from `2653c31f4` only in comments and the moved tests. The kernel-contract GPU run and
+the T=1 identity row used this tree and the same two server binaries.
 
 The baseline is the same tree without the two LoopCD commits, built from `c56850092`, so "no flag", "ω=0" and the
 baseline are compared on identical sources otherwise. The two builds' server binaries have SHA-256
@@ -131,6 +132,21 @@ python3 docs/looped-loopcd-results-2026-12-05/harness/eval_loopcd.py --phase all
 `--phase identity`, `--phase sweep` and `--configs T:omega[:prev|first],...` select parts. The committed refs are the
 `refs/` and `parity/` files of the adapter results pack.
 
+Kernel contract, after a `-Dnvcc` build of the CUDA runner, on a GPU of the recorded SM (or after
+`zig build compile-cuda-tests` / `install-cuda-contract-runner` as above):
+
+```sh
+zig-out/bin/tf-cuda-test kernel-contract fn_loop_cd "loop cd"
+```
+
+T=1 identity, with the same `TFE_*` as the identity phase (the LoopCD build against the baseline, both
+`--loop-passes 1`; the LoopCD side also sets `--loop-cd-omega 0.15 --loop-cd-ref first`). The harness starts its own
+server and refuses to run while anything else holds the GPU:
+
+```sh
+python3 docs/looped-loopcd-results-2026-12-05/harness/t1_check.py
+```
+
 ## Kernel check
 
 `fn_loop_cd` was checked at 1, 17 and 128 rows, at ω 0.1, 0.15 and
@@ -160,8 +176,24 @@ This is a unit check of the kernel; the repository's kernel contract is separate
 (`zig/tests/cuda/contract_flashnext_loop.zig`: three registrations, the RMS over the whole row, over each stream and
 off, and three planted controls beside the overlay's four; its gate 5 record is in `flashnext_loop_records.zig`). A CPU
 emulation of the kernel's fp32 arithmetic passes the gates' references and bounds and each planted fault fails
-(`zig build test-flashnext-loop-contract-host`). The contract's gates have **not** been run on a GPU for it, so no
-`SUMMARY` line exists yet; see [Limitations](#limitations).
+(`zig build test-flashnext-loop-contract-host`). The same registrations were then run on the GB10:
+
+```
+zig build compile-cuda-tests -Dsm=121 -Dnvcc=/usr/local/cuda-13.0/bin/nvcc
+zig-out/bin/tf-cuda-test kernel-contract fn_loop_cd "loop cd"
+```
+
+The runner's line (`kernel-check/contract-gpu.txt`):
+
+```
+(filtered) SUMMARY 3 kernels: 3 pass gates 1-4, 0 fail, 0 known findings; 3 controls: 3 red as planted, 0 missed; 0 limit problems; gates 207 ms, limits 0 ms
+```
+
+All three registrations (one RMS over the four streams, one over each stream, and the RMS match off) passed gates 1 to 4.
+The three planted controls went red as planted (own rows as the reference, and one column fewer, at `shapes`; the last
+run's rows extrapolated again, at `repeat`). Gate 5 on this chip: `PASS limits live flashnext_loop fn_loop_cd: 256
+threads launched, the driver allows 256; 30 registers, 64 + 0 shared bytes (recorded 30, 64)`. Exit status 0. No other
+SM, HIP or Metal was run.
 
 ## Identity
 
@@ -182,11 +214,13 @@ All gating rows below passed (11 cells, 2,816 tokens each); `identity.txt` has t
 | T=2, ω 0.15: `ref first` equals `ref prev` | PASS, 0 differ |
 | T=3, ω 0.15, `ref first`: drafts equal `--no-drafts` | PASS, 0 differ |
 | Control: T=3, ω 0.15, `ref first` differs from `ref prev` | PASS, 9 of 11 cells differ |
+| T=1, LoopCD build with `--loop-cd-omega 0.15 --loop-cd-ref first`, equals baseline T=1 | PASS, 11 cells, 2,816 tokens, 0 differ |
 
-Not compared here: the LoopCD build with no `--loop-adapter` flag against `origin/main` (the adapter pack's T=1 identity
-row covers the adapter stack; the two LoopCD commits were not re-run against main at T=1), concurrent streams, a
-resumed prompt against a fresh one, and the warm cache. Those rows of the repository's exactness list were not run for
-LoopCD.
+The T=1 row used the same two binaries as the rows above, on 2026-12-06. Both sides passed `--loop-adapter` and
+`--loop-passes 1`; the LoopCD server logged that one pass serves the stock model, that the adapter is not loaded, and
+that `--loop-cd-omega 0.15` needs two passes or more and is not applied (`identity/t1-startup-lines.txt`). A comparison
+of either build at T=1, or with no `--loop-adapter`, against a current `origin/main` binary was not run. Concurrent
+streams, a resumed prompt against a fresh one, and the warm cache were not run for LoopCD.
 
 ## Sweep
 
@@ -294,9 +328,10 @@ What the pack does show:
 - The reasoning mode of the card's ω=0.15 row is not stated. LoopCD here applies to every token of every request, as the
   vLLM default does.
 - The kernel unit check's bound was changed once after a failing first run (see above). `fn_loop_cd` is registered with the
-  repository's kernel contract, but the contract has not been run on it on a GPU; only a CPU emulation of it has passed.
-- Only the GB10 (`sm_121`, CUDA) was run. No other GPU, SM, backend or platform was run, and no T=1 or no-adapter
-  comparison with `origin/main` was made for these two commits.
+  repository's kernel contract. A CPU emulation and a later GB10 run of `tf-cuda-test kernel-contract fn_loop_cd "loop cd"`
+  both passed; the GPU `SUMMARY` is in [Kernel check](#kernel-check). No other SM or backend was run.
+- Only the GB10 (`sm_121`, CUDA) was run. No other GPU, SM, backend or platform was run. T=1 of the LoopCD build against
+  the adapter baseline passed (11 cells, 2,816 tokens); a T=1 or no-adapter comparison with `origin/main` was not made.
 - Concurrent streams, resumed prompts, the warm cache and `--parallel` greater than one were not run for LoopCD.
 - ω is a per-process setting captured in CUDA graphs; per-request ω is not implemented.
 
@@ -316,12 +351,14 @@ the card's Gate-2 set if it can be run, before any default moves.
 
 1. Build the head (`2653c31f4`) and the baseline (`c56850092`) as in [Commands](#commands), each with `-Dsm=121` or your GPU's SM.
 2. Pull the model snapshot and adapter revision named above and the adapter pack's committed refs.
-3. Run the kernel check and the contract's registrations (`tf-cuda-test kernel-contract fn_loop_cd "loop cd"` on a build
-   with `-Dnvcc`), then `eval_loopcd.py --phase identity`. Stop if any gating row fails; a failure there is a
-   LoopCD or upstream change, and the harness does not run the sweep after it.
-4. Run `eval_loopcd.py --phase sweep`. It takes about 5.5 to 7 minutes a config, including the load.
-5. Compare `sweep.csv` and `items.csv`; the `token_sha256` columns let a rerun be diffed row by row. Expect the
-   identity rows to match exactly and the sweep rows to match token for token on the same builds; speed will vary.
+3. Run the kernel unit check, then the contract (`tf-cuda-test kernel-contract fn_loop_cd "loop cd"` on a `-Dnvcc`
+   build). Expect the `SUMMARY` in [Kernel check](#kernel-check): three kernels pass gates 1-4, three controls red as
+   planted, no limit problems.
+4. Run `eval_loopcd.py --phase identity`, then `t1_check.py`. Stop if any gating row fails; a failure there is a
+   LoopCD or upstream change, and the harness does not run the sweep after a failed identity phase.
+5. Run `eval_loopcd.py --phase sweep`. It takes about 5.5 to 7 minutes a config, including the load.
+6. Compare `sweep.csv` and `items.csv`; the `token_sha256` columns let a rerun be diffed row by row. Expect the
+   identity rows, including T=1, to match exactly and the sweep rows to match token for token on the same builds; speed will vary.
 
 ## Artifacts
 
@@ -332,12 +369,12 @@ Files in [looped-loopcd-results-2026-12-05/](looped-loopcd-results-2026-12-05/):
 | `summary.md`, `summary.json` | The run's report: identity lines, and every config by slice (accuracy, mean tokens, distinct-2, loop, truncated, decode tok/s, identical-to-ω=0) |
 | `sweep.csv` | One row per config: correct, truncated, loop, mean tokens, median decode tok/s, identical count, token digest |
 | `items.csv` | One row per config and prompt: correct, truncated, loop, tokens, finish reason, token SHA-256, first divergence from ω=0 |
-| `identity.txt` | The identity phase's check lines |
-| `identity/` | The 13 identity runs' cell outputs (tokens, text, timings), baseline and LoopCD |
+| `identity.txt` | The identity phase's check lines, including the later T=1 row |
+| `identity/` | The 13 identity runs' cell outputs and the T=1 pair (tokens, text, timings), baseline and LoopCD; `t1-startup-lines.txt` has the T=1 servers' stock-model lines, paths removed |
 | `raw/` | The sweep's replies with token ids and scores, one file per config |
 | `startup-lines.txt` | Each server's adapter, LoopCD and memory lines, paths removed |
-| `kernel-check/` | `final.txt`, the failing `first-run-failed.txt`, `loopcd_kcheck.cu` and the first version `loopcd_kcheck.first-run.cu` |
-| `harness/` | `eval_loopcd.py`, the `eval_deep.py` it imports, `prompts.py`, `client_v06.py`, `client_extra.py`; machine paths are read from `TFE_*` variables |
+| `kernel-check/` | `final.txt`, the failing `first-run-failed.txt`, `loopcd_kcheck.cu`, the first version `loopcd_kcheck.first-run.cu`, and `contract-gpu.txt` (the GB10 `SUMMARY`) |
+| `harness/` | `eval_loopcd.py`, the `eval_deep.py` it imports, `prompts.py`, `client_v06.py`, `client_extra.py`, `t1_check.py`; machine paths are read from `TFE_*` variables |
 | `SHA256SUMS` | Digests of the files above |
 
 Server logs, binaries, and build trees are not included; machine paths, hostnames and addresses are not in any file.

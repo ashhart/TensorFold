@@ -9,3 +9,4 @@ I8 control: omega 0.15 differs from omega 0: PASS (11 cells, 2816 tokens, 9 diff
 I9 T=2 omega 0.15: ref first == ref prev: PASS (11 cells, 2816 tokens, 0 differ)
 I10 ref first at T=3: drafts == no-drafts: PASS (11 cells, 2816 tokens, 0 differ)
 I11 control: T=3 ref first differs from ref prev: PASS (11 cells, 2816 tokens, 9 differ: identity0@195 identity2@53 long0@51 long1@51 seeded0s11@3 seeded0s12@6 seeded1s11@70 seeded1s12@104)
+T1 new (omega 0.15, ref first) == base, both --loop-passes 1: PASS (11 cells, 2816 tokens, 0 differ)

@@ -1,0 +1,28 @@
+N/A  cuda affine4 MLP128 replacement bits: cluster path needs sm_90 or newer, this GPU is sm_121
+N/A  cuda affine4 MLP128 FP64: cluster path needs sm_90 or newer, this GPU is sm_121
+info: int4 kernels: prompt gate/up a block a 64-row item, prompt down 96 blocks
+PASS nonfinite cuda flashnext fn_loop_cd (LoopCD-Hidden on the four streams in place, one RMS over the row): 40961 non-finite and 10239 finite outputs match the float64 classes
+PASS repeat cuda flashnext fn_loop_cd (LoopCD-Hidden on the four streams in place, one RMS over the row): five runs byte-identical (20480 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda flashnext fn_loop_cd (LoopCD-Hidden on the four streams in place, one RMS over the row): 7 shapes within the float64 bound (worst 0.995 of the bound), 0 edges refused by the kernel
+PASS sums cuda flashnext fn_loop_cd (LoopCD-Hidden on the four streams in place, one RMS over the row): within its bound at k 10240; fp16 sums would miss infx, bf16 0.7x (one scale serves a whole group of columns and the bf16 output rounds it, which hides how its sums were ordered)
+PASS nonfinite cuda flashnext fn_loop_cd (LoopCD-Hidden in place, one RMS over each stream's 2,560 columns): 10241 non-finite and 40959 finite outputs match the float64 classes
+PASS repeat cuda flashnext fn_loop_cd (LoopCD-Hidden in place, one RMS over each stream's 2,560 columns): five runs byte-identical (20480 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda flashnext fn_loop_cd (LoopCD-Hidden in place, one RMS over each stream's 2,560 columns): 7 shapes within the float64 bound (worst 0.995 of the bound), 0 edges refused by the kernel
+PASS sums cuda flashnext fn_loop_cd (LoopCD-Hidden in place, one RMS over each stream's 2,560 columns): within its bound at k 2560; fp16 sums would miss infx, bf16 0.6x (one scale serves a whole group of columns and the bf16 output rounds it, which hides how its sums were ordered)
+PASS nonfinite cuda flashnext fn_loop_cd (LoopCD-Hidden in place without the RMS match): 6 non-finite and 51194 finite outputs match the float64 classes
+PASS repeat cuda flashnext fn_loop_cd (LoopCD-Hidden in place without the RMS match): five runs byte-identical (20480 bytes), inputs and guards untouched, no overlap
+PASS shapes cuda flashnext fn_loop_cd (LoopCD-Hidden in place without the RMS match): 3 shapes within the float64 bound (worst 0.996 of the bound), 0 edges refused by the kernel
+N/A  sums cuda flashnext fn_loop_cd (LoopCD-Hidden in place without the RMS match): declares none sums
+FAIL shapes control: loop cd reads its own rows as the reference: at 1x1x10240 output 0 is 1.159668e-2 where float64 gives -4.757894e-2: 318.07 of its bound
+CONTROL control: loop cd reads its own rows as the reference: red at shapes, as planted
+FAIL shapes control: loop cd launched over one column fewer: at 1x1x10240 output 10239 is 8.984375e-2 where float64 gives -1.471596e-1: 411.85 of its bound
+CONTROL control: loop cd launched over one column fewer: red at shapes, as planted
+FAIL repeat control: loop cd extrapolates the last run's rows again: 4 of 4 repeats differ from the first run's bytes, first at byte 1
+CONTROL control: loop cd extrapolates the last run's rows again: red at repeat, as planted
+PASS limits live sm_121 most shared bytes a block (opt-in): the driver says 101376, the table 101376
+PASS limits live sm_121 threads a block: the driver says 1024, the table 1024
+INFO limits live: images built by nvcc 13.0, checked against nvcc 13.0's records
+PASS limits live flashnext_loop fn_loop_cd: 256 threads launched, the driver allows 256; 30 registers, 64 + 0 shared bytes (recorded 30, 64)
+(filtered) SUMMARY 3 kernels: 3 pass gates 1-4, 0 fail, 0 known findings; 3 controls: 3 red as planted, 0 missed; 0 limit problems; gates 207 ms, limits 0 ms
+
+rc=0

@@ -1,0 +1,8 @@
+# T1a LoopCD build, --loop-passes 1, --loop-cd-omega 0.15, --loop-cd-ref first
+info: flashnext: --loop-passes 1 serves the stock model; ckpt_final.safetensors is not loaded
+warning: flashnext: --loop-cd-omega 0.15 needs two passes or more; one pass serves without it
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.25 GiB; 8 streams at once, 2.26 GiB each at a 65536-token window, of 29.8 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+
+# T1b baseline build, --loop-passes 1
+info: flashnext: --loop-passes 1 serves the stock model; ckpt_final.safetensors is not loaded
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.25 GiB; 8 streams at once, 2.26 GiB each at a 65536-token window, of 29.8 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
