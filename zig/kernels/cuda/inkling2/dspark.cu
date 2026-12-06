@@ -344,8 +344,7 @@ extern "C" __global__ void tf_ink2_mini_tap(const uint16_t* src, uint16_t* taps,
         src[static_cast<size_t>(row) * width + col];
 }
 
-// Mini's hidden_out: 8 warps/CTA (1 warp per output element), coalesced uint4 loads on w[c, 0..rank),
-// with lane 0 accumulating in main's exact serial r = 0..rank order so output bits match main.
+// Mini's hidden_out: 8 warps/CTA, coalesced uint4 loads on w[c, 0..256), lane 0 sums serially in main's r order.
 extern "C" __global__ void __launch_bounds__(256) tf_ink2_mini_hidden(
     const uint16_t* __restrict__ y, long long ystride,
     const uint16_t* __restrict__ latent, const uint16_t* __restrict__ w,
