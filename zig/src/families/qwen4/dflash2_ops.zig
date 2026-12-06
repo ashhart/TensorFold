@@ -240,6 +240,11 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (frame != o.frame) return;
             o.submit() catch o.e.gpu.discard();
         }
+        fn projectMatrix(o: *Self, m: Matrix, in: T) !T {
+            if (@hasDecl(K, "project")) if (try o.k.project(m, in, &o.scratch)) |y| return y;
+            var g = o.gops();
+            return g.project(m, in);
+        }
         fn project(p: *anyopaque, _: u64, x: op.View, w: ck.Tensor, mode: op.Mode) !op.View {
             const o = of(p);
             if (mode != .bf16_reference) return error.DraftPreparationUnqualified;
@@ -247,8 +252,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
                 .matrix => |m| m,
                 else => return error.DraftOperatorShape,
             };
-            var g = o.gops();
-            return o.view(try g.project(m, try o.get(x)));
+            return o.view(try o.projectMatrix(m, try o.get(x)));
         }
         fn norm(p: *anyopaque, _: u64, x: op.View, n: op.Norm) !op.View {
             const o = of(p);
@@ -313,8 +317,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn head(p: *anyopaque, _: u64, x: op.View) !op.Head {
             const o = of(p);
             if (o.e.model.head.params.n != o.c.vocab) return error.DraftCandidateId;
-            var g = o.gops();
-            return .{ .logits = try o.view(try g.project(o.e.model.head, try o.get(x))) };
+            return .{ .logits = try o.view(try o.projectMatrix(o.e.model.head, try o.get(x))) };
         }
         /// The frame's work is submitted, then each row's top-k and its selector projection are read back.
         fn lattice(p: *anyopaque, _: u64, h: op.Head, projected: op.View, c: dcfg.Config) !op.Lattice {

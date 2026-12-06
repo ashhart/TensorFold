@@ -25,21 +25,25 @@ pub fn Kernels(comptime C: type) type {
     return struct {
         const Self = @This();
         pub const Attend_ = hk.Attend(T, B.Buffer);
-        /// qwen4_dflash2's image and inkling2_dflash2's (its top-16 kernel only).
-        pub const Images = struct { draft: []const u8, topk: []const u8 };
+        /// qwen4_dflash2's image, inkling2_dflash2's (top-16), and inkling2_rows's (tiled bf16 multi-row dots).
+        pub const Images = struct { draft: []const u8, topk: []const u8, rows: []const u8 };
         a: std.mem.Allocator,
         b: *B,
         draft: C.Module,
         topk_module: C.Module,
+        rows_module: C.Module,
         conv_fn: C.Function,
         rope_fn: C.Function,
         heads_fn: C.Function,
         topk_fn: C.Function,
+        rows_fn: C.Function,
         norms: C.norms.Norms,
         attention: C.block_attention.BlockAttention,
         small: B.Buffer,
         inv_theta: f64 = 0,
         inv_dim: u32 = 0,
+        last_pos: [128]i32 = undefined,
+        last_pos_len: usize = 0,
         pub fn load(a: std.mem.Allocator, b: *B, images: Images) !*Self {
             try b.enter();
             const k = try a.create(Self);
@@ -48,11 +52,13 @@ pub fn Kernels(comptime C: type) type {
             errdefer draft.unload();
             var topk_module = try C.Module.load(b.driver, images.topk);
             errdefer topk_module.unload();
+            var rows_module = try C.Module.load(b.driver, images.rows);
+            errdefer rows_module.unload();
             var norms = try C.norms.Norms.load(b.driver);
             errdefer norms.unload();
             var attention = try C.block_attention.BlockAttention.load(b.driver);
             errdefer attention.unload();
-            k.* = .{ .a = a, .b = b, .draft = draft, .topk_module = topk_module, .conv_fn = try draft.function("tf_q4d2_conv"), .rope_fn = try draft.function("tf_q4d2_rope"), .heads_fn = try draft.function("tf_q4d2_heads"), .topk_fn = try topk_module.function("tf_ink2_df2_topk16"), .norms = norms, .attention = attention, .small = try b.allocate(small_bytes) };
+            k.* = .{ .a = a, .b = b, .draft = draft, .topk_module = topk_module, .rows_module = rows_module, .conv_fn = try draft.function("tf_q4d2_conv"), .rope_fn = try draft.function("tf_q4d2_rope"), .heads_fn = try draft.function("tf_q4d2_heads"), .topk_fn = try topk_module.function("tf_ink2_df2_topk16"), .rows_fn = try rows_module.function("tf_ink2_rowdot_tiles_bf16_staged"), .norms = norms, .attention = attention, .small = try b.allocate(small_bytes) };
             return k;
         }
         pub fn deinit(k: *Self) void {
@@ -60,6 +66,7 @@ pub fn Kernels(comptime C: type) type {
             k.b.release(k.small);
             k.attention.unload();
             k.norms.unload();
+            k.rows_module.unload();
             k.topk_module.unload();
             k.draft.unload();
             k.a.destroy(k);
@@ -74,11 +81,38 @@ pub fn Kernels(comptime C: type) type {
             if (x.width != @as(usize, heads) * dim or w.width != dim or w.kind != .f32 or x.rows != y.rows or x.width != y.width) return error.DraftOperatorShape;
             try k.norms.rms(k.b.stream, addr(x), .bf16, addr(w), addr(y), .bf16, x.rows * heads, dim, eps);
         }
+        /// Multi-row BF16 projection reading `w` once per 32x16 tile; null falls back to the target projection.
+        pub fn project(k: *Self, w: anytype, x: T, scratch: *Scratch) !?T {
+            if (w.params.format != .bf16 or x.kind != .bf16 or x.rows <= 1) return null;
+            const n: usize = @intCast(w.params.n);
+            const cols: usize = @intCast(w.params.k);
+            if (n == 0 or cols == 0 or cols % 128 != 0 or x.width != cols) return null;
+            if (w.weight.len < try std.math.mul(usize, try std.math.mul(usize, n, cols), 2)) return null;
+            if (addr(x) % 16 != 0 or w.weight.ptr % 16 != 0) return null;
+            const rows_i = std.math.cast(i32, x.rows) orelse return null;
+            const n_i = std.math.cast(i32, n) orelse return null;
+            const cols_i = std.math.cast(i32, cols) orelse return null;
+            const y = try scratch.take(x.rows, n, .bf16);
+            var args: C.Args = .{};
+            args.add(addr(x));
+            args.add(w.weight.ptr);
+            args.add(addr(y));
+            args.add(rows_i);
+            args.add(n_i);
+            args.add(cols_i);
+            args.add(@as(i32, 0));
+            try k.launch(k.rows_fn, @intCast((x.rows + 31) / 32), @intCast((n + 15) / 16), 256, &args);
+            return y;
+        }
         pub fn rope(k: *Self, x: T, positions: []const u64, heads: u32, dim: u32, theta: f64, y: T) !void {
             if (x.width != @as(usize, heads) * dim or positions.len != x.rows or x.rows > 128 or dim % 2 != 0 or dim > 512) return error.DraftOperatorShape;
             var pos: [128]i32 = undefined;
             for (pos[0..positions.len], positions) |*p, q| p.* = std.math.cast(i32, q) orelse return error.DraftOperatorShape;
-            try k.b.write(k.small, at_pos, std.mem.sliceAsBytes(pos[0..positions.len]));
+            if (positions.len != k.last_pos_len or !std.mem.eql(i32, pos[0..positions.len], k.last_pos[0..k.last_pos_len])) {
+                try k.b.write(k.small, at_pos, std.mem.sliceAsBytes(pos[0..positions.len]));
+                @memcpy(k.last_pos[0..positions.len], pos[0..positions.len]);
+                k.last_pos_len = positions.len;
+            }
             if (theta != k.inv_theta or dim != k.inv_dim) {
                 var inv: [256]f32 = undefined;
                 for (inv[0 .. dim / 2], 0..) |*v, i| v.* = hk.inverse(theta, dim, i);
