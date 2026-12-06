@@ -143,6 +143,7 @@ pub fn cudaContractHost(b: *std.Build, target: std.Build.ResolvedTarget, cuda: *
 }
 /// Actual Metal contract call bodies, without source compilation, linking or runtime execution.
 pub fn metalContractHost(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, sources: *std.Build.Module) void {
+    @import("inkling2_exlr8_contract.zig").metalHost(b, target, metal, sources);
     const facade = b.createModule(.{ .root_source_file = b.path("zig/src/core/exlr8_contract_exports.zig"), .target = target, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
     const exlr8 = coreAlias(b, target, .ReleaseSafe, facade);
     const shared = testModules(b, target, .ReleaseSafe, exlr8);

@@ -14,11 +14,13 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, runner: *std.Build.Module) void {
     _ = strip;
     runner.addImport("inkling2", module(b, target, optimize, cuda, core, lanes));
+    runner.addImport("inkling2_exlr8_contract", @import("inkling2_exlr8_contract.zig").cudaModule(b, target, optimize, runner.import_table.get("inkling2").?, core));
 }
 
 /// The family's host regressions (config, chat wiring, reply split, admission, the attention plan) in `all`.
 pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, all: *std.Build.Step) void {
     const fam = module(b, host, .debug, cuda, core, lanes);
+    @import("inkling2_exlr8_contract.zig").cudaHost(b, host, fam, core);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = fam }));
     const step = b.step("test-inkling2-cuda-host", "Inkling 2's CUDA family host regressions (no GPU work)");
     step.dependOn(&run.step);

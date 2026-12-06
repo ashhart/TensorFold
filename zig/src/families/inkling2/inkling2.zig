@@ -1,5 +1,6 @@
 //! Inkling 2 Small (model_type inkling2) on CUDA: config, chat, reply split, admission, kernels, EXL3 weights, forward.
 
+pub const exlr8_contract = @import("exlr8_contract_exports.zig");
 pub const image = @import("image.zig");
 pub const vision = @import("vision.zig");
 pub const kernels = @import("kernels.zig");

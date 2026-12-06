@@ -567,6 +567,8 @@ pub fn main(init: std.process.Init) !u8 {
     var zonos3: @import("metal_zonos3.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer zonos3.deinit();
     try zonos3.collect(o.only);
+    const ink2_exlr8 = try @import("inkling2_exlr8_contract").Metal.Suite.create(a, .{ .device = device, .queue = queue }, &kernels, o.only);
+    defer ink2_exlr8.destroy();
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
