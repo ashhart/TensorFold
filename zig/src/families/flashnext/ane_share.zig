@@ -41,26 +41,42 @@ fn shape(columns: u32) share_mod.Shape {
 pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, model: *fz.Model, columns: u32) !*Share {
     const s = model.r.shape;
     if (!@import("ane_policy.zig").requested(columns, s.shared_width)) return error.BadAneShare;
-    var ctx: Ctx = .{ .a = a, .model = model, .columns = columns };
+    var ctx = Ctx.init(model, columns);
+    defer ctx.deinit();
     return share_mod.Share.init(a, device, queue, &ctx, layer, shapeFor(s, columns), columns, slices, false);
 }
 
-const Ctx = struct {
-    a: std.mem.Allocator,
+/// Makers run on build_threads threads at once: each allocates only from its own scratch, never the engine's arena.
+pub const Ctx = struct {
     model: *fz.Model,
     columns: u32,
+    scratch: [share_mod.build_threads]std.heap.ArenaAllocator,
+
+    pub fn init(model: *fz.Model, columns: u32) Ctx {
+        return .{ .model = model, .columns = columns, .scratch = @splat(std.heap.ArenaAllocator.init(std.heap.page_allocator)) };
+    }
+
+    pub fn deinit(ctx: *Ctx) void {
+        for (&ctx.scratch) |*s| s.deinit();
+    }
+
+    /// Build thread `thread`'s own scratch, emptied of its previous layer.
+    pub fn scratchFor(ctx: *Ctx, thread: usize) std.mem.Allocator {
+        _ = ctx.scratch[thread].reset(.retain_capacity);
+        return ctx.scratch[thread].allocator();
+    }
 };
 
 /// One layer's program: dequant the shared expert's gate and up rows the share owns, then compile the projection slice.
 fn layer(ctx_any: *anyopaque, thread: usize, layer_index: usize) !ane.Program {
-    _ = thread;
     const ctx: *Ctx = @ptrCast(@alignCast(ctx_any));
+    const a = ctx.scratchFor(thread);
     const h = ctx.model.r.shape.hidden;
     const cols = ctx.columns;
-    const weights = try ane.Blob.init(ctx.a, &.{2 * cols * h});
-    defer weights.deinit(ctx.a);
-    const mil = try ane.gateUpSlice(ctx.a, h, cols, width, weights.offsets[0]);
-    defer ctx.a.free(mil);
+    const weights = try ane.Blob.init(a, &.{2 * cols * h});
+    defer weights.deinit(a);
+    const mil = try ane.gateUpSlice(a, h, cols, width, weights.offsets[0]);
+    defer a.free(mil);
     const w1 = weights.values(0, 2 * cols * h);
     const L = &ctx.model.layers[layer_index];
     const sw = @import("tfq3_dispatch.zig").sharedWidths(L.xw);

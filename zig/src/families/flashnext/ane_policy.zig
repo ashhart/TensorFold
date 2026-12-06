@@ -18,9 +18,9 @@ pub fn columns(value: ?[]const u8, intermediate: usize) !u32 {
     return n;
 }
 
-/// Only explicit opt-in columns with stock weights, single rank and an available ANE may load the share.
-pub fn shouldLoad(n: u32, xpack: bool, has_tp: bool, ane_available: bool) bool {
-    return n != 0 and !xpack and !has_tp and ane_available;
+/// Only explicit opt-in columns, stock weights, no requested tensor-parallel peer and an available ANE load the share.
+pub fn shouldLoad(n: u32, xpack: bool, tp_requested: bool, ane_available: bool) bool {
+    return n != 0 and !xpack and !tp_requested and ane_available;
 }
 
 test "ANE policy: the default is off and an explicit column count selects the opt-in" {
@@ -52,4 +52,16 @@ test "ANE policy: malformed, oversized and off-pipeline overrides keep refusing"
     try std.testing.expectError(error.BadAneColumns, columns("640", 640));
     try std.testing.expectError(error.BadAneColumns, columns("704", 640));
     try std.testing.expectError(error.BadAneColumns, columns("512", 512));
+}
+
+test "ANE policy: the loader admits the share on the requested pair, before r.tp is opened" {
+    const src = @embedFile("engine_load.zig");
+    const call = std.mem.indexOf(u8, src, "ane_policy.shouldLoad(").?;
+    const args = src[call..std.mem.indexOfScalarPos(u8, src, call, '\n').?];
+    try std.testing.expect(std.mem.indexOf(u8, args, "tp_path != null") != null);
+    try std.testing.expect(std.mem.indexOf(u8, args, "r.tp") == null);
+    const peer = std.mem.indexOf(u8, src, "const tp_path: ?[]const u8 = speed_up orelse").?;
+    const opened = std.mem.indexOf(u8, src, "r.tp = try fz.Tp2.init(").?;
+    try std.testing.expect(peer < call and call < opened);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "const tp_path: ?[]const u8"));
 }

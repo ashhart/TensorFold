@@ -157,7 +157,7 @@ pub const Share = struct {
         if (s.partial) |p| p.deinit();
         s.event.deinit();
         mtl.objc.release(s.fence);
-        for (s.committed.items) |cb| mtl.objc.release(cb.id);
+        releaseAll(&s.committed);
         s.committed.deinit(s.allocator);
         s.allocator.destroy(s);
     }
@@ -177,14 +177,7 @@ pub const Share = struct {
 
     /// Signals `value` at the buffer's end and commits it, then opens the next behind the fence.
     pub fn signal(s: *Share, lane: anytype, value: u64, mode: mtl.DispatchType) !void {
-        lane.fence.update(lane.enc);
-        lane.enc.end();
-        lane.cb.signal(s.event, value);
-        lane.cb.commit();
-        try s.committed.append(s.allocator, .{ .id = mtl.objc.retain(lane.cb.id) });
-        lane.cb = s.queue.commandBuffer();
-        lane.enc = lane.cb.compute(mode);
-        lane.fence.wait(lane.enc);
+        try handoff(&s.committed, s.allocator, s.queue, s.event, lane, value, mode);
     }
 
     /// The lane's later work waits for `value` (the program's output), between its encoders.
@@ -198,10 +191,7 @@ pub const Share = struct {
 
     /// After a prompt chunk: the handoff buffers finished without error and the programs ran.
     pub fn drain(s: *Share) !void {
-        defer {
-            for (s.committed.items) |cb| mtl.objc.release(cb.id);
-            s.committed.clearRetainingCapacity();
-        }
+        defer releaseAll(&s.committed);
         for (s.committed.items) |cb| {
             cb.wait();
             if (gpuFailed(cb)) return error.GpuFailed;
@@ -232,6 +222,26 @@ fn gpuFailed(cb: mtl.CommandBuffer) bool {
         return true;
     }
     return false;
+}
+
+/// Commits the lane's buffer at `value` and keeps the share's own handle (`retain`: a Metal 4 slot keeps its use).
+pub fn handoff(committed: anytype, a: std.mem.Allocator, queue: anytype, event: anytype, lane: anytype, value: u64, mode: anytype) !void {
+    // Room first: a failed append must leave the lane's buffer open and uncommitted for the caller's abort.
+    try committed.ensureUnusedCapacity(a, 1);
+    lane.fence.update(lane.enc);
+    lane.enc.end();
+    lane.cb.signal(event, value);
+    committed.appendAssumeCapacity(lane.cb.retain());
+    lane.cb.commit();
+    lane.cb = queue.commandBuffer();
+    lane.enc = lane.cb.compute(mode);
+    lane.fence.wait(lane.enc);
+}
+
+/// Drops every handle `handoff` kept, each through its own `release` (nothing for a Metal 4 slot).
+pub fn releaseAll(committed: anytype) void {
+    for (committed.items) |cb| cb.release();
+    committed.clearRetainingCapacity();
 }
 
 const Build = struct {
