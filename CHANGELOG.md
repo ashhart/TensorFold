@@ -107,6 +107,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-exact (#6699)
 
+- Myelin page: panels stay readable on narrow and busy screens, every control, label and column heading has a hover note, and a guide explains each panel and how Myelin works (#6715).
+
 - Server: `POST /api/embeddings`; `tensorfold setup` for coding agents; an Ed25519 benchmark receipt verifier.
 
 - HIP: wave32 TFQ v6 MoE kernels for A16 and A8 activations with Hadamard rotation, each layer group taking the activation width its checkpoint asks for, plus a byte-for-byte kernel contract against a host reference. Thanks @AbrahamCete (#6626).
