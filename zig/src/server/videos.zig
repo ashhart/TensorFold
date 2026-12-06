@@ -22,6 +22,13 @@ pub const Budget = struct {
     deadline: std.Io.Timestamp,
 };
 
+/// Whether `ids[at]` is the template's group_open or group_close around a video token that the groups replace.
+pub fn replacedMarker(offer: api.VideoOffer, ids: []const u32, at: usize) bool {
+    if (!offer.groups_replace_markers) return false;
+    if (ids[at] == offer.group_open) return at + 1 < ids.len and ids[at + 1] == offer.video_token;
+    return ids[at] == offer.group_close and at > 0 and ids[at - 1] == offer.video_token;
+}
+
 /// A video part's bytes: a data URL's, or with --vision-urls (`fetch`) a public HTTPS URL's.
 fn bytesOf(cx: *Cx, fetch: ?images.Fetch, url: []const u8, b: *Budget) errors.Refused![]const u8 {
     const limit = @min(max_bytes, max_total_bytes - b.used);
@@ -218,6 +225,16 @@ fn noPrepare(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: u32) anyerro
 
 fn noVideo(_: *anyopaque, _: std.mem.Allocator, _: api.VideoSource, _: u32, _: u32) anyerror!api.PreparedVideo {
     return error.Unused;
+}
+
+test "the groups replace the template's markers around a video token only when the offer says so" {
+    var offer: api.VideoOffer = .{ .prepare = noVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 1, .max_frames = 256, .groups_replace_markers = true };
+    // the markers around the video token go; a picture's markers and markers standing alone stay
+    const ids = [_]u32{ 6, 8, 7, 6, 9, 7, 7, 6 };
+    const want = [_]bool{ true, false, true, false, false, false, false, false };
+    for (want, 0..) |w, i| try std.testing.expectEqual(w, replacedMarker(offer, &ids, i));
+    offer.groups_replace_markers = false; // the default: every other host keeps the template's markers
+    for (0..ids.len) |i| try std.testing.expect(!replacedMarker(offer, &ids, i));
 }
 
 test "a request's videos are limited by the engine's offer, not by a constant" {

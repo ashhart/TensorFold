@@ -46,6 +46,7 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
         out.video = .{ .prepare = Video(T).prepare, .video_token = vm[1], .group_open = x.marks.open, .group_close = x.marks.close, .markers = vm, .video_tokens = x.limits.video_tokens, .max_videos = x.limits.max_videos, .max_frames = x.limits.max_frames };
         // Qwen's groups: "<t seconds>" before the group's vision_start
         if (comptime @hasDecl(T, "video_time_first")) out.video.?.time_first = vm[1];
+        if (comptime @hasDecl(T, "video_groups_replace_markers")) out.video.?.groups_replace_markers = true;
     };
     return out;
 }
@@ -157,11 +158,12 @@ test "a tower whose template writes its own markers gets no wrapper; other tower
     try std.testing.expectEqual(@as(u32, 2), offer(@as(?*Wraps, &own), null).?.image_token);
 }
 
-test "a Qwen tower's video groups write each pair's time before the group" {
+test "a Qwen tower's video groups write each pair's time before the group, in place of the template's markers" {
     const Pair = struct { pixels: []f32, gh: u32, gw: u32, tokens: u32, hash: u64 };
     const Qwen = struct {
         pub const template_wraps = true;
         pub const video_time_first = true;
+        pub const video_groups_replace_markers = true;
         pub const video = struct {
             pub const Sink = struct {
                 pub fn take(_: *Sink, _: usize, _: []const u8, _: u32, _: u32, _: usize) !void {}
@@ -185,6 +187,7 @@ test "a Qwen tower's video groups write each pair's time before the group" {
     var q: Qwen = .{};
     const v = offer(@as(?*Qwen, &q), .{}).?.video.?;
     try std.testing.expectEqual(@as(?u32, 9), v.time_first);
+    try std.testing.expect(v.groups_replace_markers);
     try std.testing.expectEqual(@as(u32, 9), v.video_token);
     try std.testing.expectEqual(@as(u32, 64), v.video_tokens);
     q.video_ids = null;
