@@ -162,6 +162,16 @@ pub fn dotSpec(d: Dot, tiles: bool, short: bool, offset: bool) c.Spec {
     return s;
 }
 
+/// Rows x outputs x hidden through ops.rowdot's stream (8 MiB+ weights): gate and wo (bf16), a head (fp32 like taps).
+pub fn streamSpec(d: Dot) c.Spec {
+    const served: []const c.Shape = if (d == .proj) // tails: outputs 3073/2305, hidden 2312/1032 (a short last chunk)
+        &.{ .{ .rows = 1, .n = 3072, .k = 2304 }, .{ .rows = 4, .n = 3072, .k = 2304 }, .{ .rows = 16, .n = 3072, .k = 2304 }, .{ .rows = 128, .n = 3072, .k = 2304 }, .{ .rows = 1, .n = 2304, .k = 3072 }, .{ .rows = 8, .n = 2304, .k = 3072 }, .{ .rows = 3, .n = 3073, .k = 2304 }, .{ .rows = 9, .n = 2305, .k = 3072 }, .{ .rows = 2, .n = 2048, .k = 2312 }, .{ .rows = 7, .n = 4100, .k = 1032 } }
+    else
+        &.{ .{ .rows = 1, .n = 4099, .k = 2304 }, .{ .rows = 5, .n = 4099, .k = 2304 }, .{ .rows = 8, .n = 1825, .k = 2304 }, .{ .rows = 31, .n = 1825, .k = 2304 } };
+    const name = if (d == .proj) "inkling2 ops tf_ink2_rowdot_stream Mini projections (bf16)" else "inkling2 ops tf_ink2_rowdot_stream head (fp32)";
+    return .{ .name = name, .accum = .f32, .depth = dotDepth, .out = if (bf16Out(d)) .bf16 else .f32, .served = served, .replaces = "tf_ink2_rowdot", .tiles = .{ .{ .size = 8 }, .{}, .{} } };
+}
+
 /// out[row, j] = act(x[row] . W[j]) in fp32 over bf16 inputs.
 pub const Rowdot = struct {
     kern: *const ops.Kernels,
@@ -175,6 +185,7 @@ pub const Rowdot = struct {
     tiles: bool = false,
     short: bool = false,
     offset: bool = false, // x and W 2 bytes past 16-byte alignment: ops.rowdot keeps tf_ink2_rowdot
+    stream: bool = false, // with tiles: the stream's shapes, through ops.rowdot against tf_ink2_rowdot
     shape: c.Shape = undefined,
     x: []u16 = &.{},
     w: []u16 = &.{},
@@ -187,6 +198,7 @@ pub const Rowdot = struct {
 
     pub fn spec(self: *const Rowdot) c.Spec {
         if (self.staged) return stage.spec(self.pattern, self.short, self.offset, self.stage_probe, dotDepth);
+        if (self.stream) return streamSpec(self.dot);
         return dotSpec(self.dot, self.tiles, self.short, self.offset);
     }
 

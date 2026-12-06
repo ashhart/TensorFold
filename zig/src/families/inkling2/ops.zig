@@ -55,6 +55,7 @@ pub const Kernels = struct {
     mix_rows: cuda.Function,
     mix_roles: cuda.Function,
     rowdot: cuda.Function,
+    rowdot_stream: cuda.Function,
     topk: cuda.Function,
     conv: cuda.Function,
     softcap: cuda.Function,
@@ -82,6 +83,7 @@ pub const Kernels = struct {
             .mix_rows = try mod.function("tf_ink2_mix_rows"),
             .mix_roles = try mod.function("tf_ink2_mix_roles"),
             .rowdot = try mod.function("tf_ink2_rowdot"),
+            .rowdot_stream = try mod.function("tf_ink2_rowdot_stream"),
             .topk = try mod.function("tf_ink2_topk"),
             .conv = try mod.function("tf_ink2_conv"),
             .softcap = try mod.function("tf_ink2_softcap"),
@@ -147,6 +149,11 @@ fn tiled(rows: usize, j: usize, c: usize, x: u64, w: u64, out_bf16: bool) bool {
     return rows >= 129 and j >= 32;
 }
 
+/// Weights of 8 MiB and up (attention gate, wo, the head) stream 512-byte row copies; the choice reads no row count.
+fn streamed(j: usize, c: usize, x: u64, w: u64) bool {
+    return j * c * 2 >= 8 << 20 and c % 8 == 0 and x % 16 == 0 and w % 16 == 0;
+}
+
 /// out[row, j] = x[row] . w[j] over `c` (bf16 in), `j` outputs a row, bf16 or fp32 out, sigmoid when `sigmoid`.
 pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows: usize, j: usize, c: usize, out_bf16: bool, sigmoid: bool) !void {
     var a: cuda.Args = .{};
@@ -155,6 +162,10 @@ pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows:
         for ([_]i32{ int(rows), int(j), int(c), @intFromBool(sigmoid) }) |v| a.add(v);
         const f = if (out_bf16) k.rowdot_tiles_bf16 else k.rowdot_tiles;
         return go(f, s, .{ .x = @intCast((rows + 31) / 32), .y = @intCast((j + 15) / 16) }, 256, &a);
+    }
+    if (streamed(j, c, x, w)) { // ops.cu's StreamDot: 8 rows x 8 outputs a block, the same sums in the same order
+        for ([_]i32{ int(rows), int(j), int(c), @intFromBool(out_bf16), @intFromBool(sigmoid) }) |v| a.add(v);
+        return go(k.rowdot_stream, s, .{ .x = @intCast((rows + 7) / 8), .y = @intCast((j + 7) / 8) }, 128, &a);
     }
     for ([_]i32{ int(j), int(c), @intFromBool(out_bf16), @intFromBool(sigmoid) }) |v| a.add(v);
     try go(k.rowdot, s, .{ .x = @intCast(rows), .y = @intCast((j + 7) / 8) }, 256, &a);
