@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Managed `tensorfold start` now shows byte-only model download progress (percent, GiB, MiB/s, ETA) while keeping cache paths hidden (#6267).
+
 - Qwen4 FP8 on Intel XPU reports raw completion logprobs for serial and shared requests (#6543, refs #6434).
 
 - Tests: the Metal source registry test's negative controls no longer print their expected diagnostics, so a passing run reads clean; the real coverage check still reports and refuses unregistered sources (#6682). Thanks to @jamesadcock.
