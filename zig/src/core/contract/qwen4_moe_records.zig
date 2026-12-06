@@ -6,6 +6,7 @@ fn record(comptime symbol: []const u8, threads: u32) registry.CudaRecord {
 }
 
 pub const cuda = [_]registry.CudaRecord{
+    record("q4_exlr8_jobs", 32),
     record("q4_route", 1),
     record("q4_route_bad_nan", 1),
     record("q4_route_bad_repeat", 1),
