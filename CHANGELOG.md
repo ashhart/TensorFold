@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 / Qwen3.5 Metal: add opt-in Neural Engine prompt-MLP column sharing (`TF_ANE_COLUMNS`, disabled by default with unchanged GPU default path) (#6435). Thanks to @joshuaswarren.
+
 - Flash Next CUDA: the shared expert runs on a side stream during prompt fill on one GPU, with the same tokens. Thanks @shadowcodex.
 
 - CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer runs those memsets, with bit-identical output; `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a pass's time by part from CUDA events on the stream (#5704). Thanks @BadAd84.
