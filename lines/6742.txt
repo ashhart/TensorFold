@@ -1,0 +1,1 @@
+- Inkling 2 Mini Metal: 1024-row prompt prefill with bounded cache taps, 128-thread 0-ULP decode attention, and concurrent forward pass (#6742).
