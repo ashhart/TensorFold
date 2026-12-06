@@ -307,7 +307,7 @@ class _Engine:
             def __enter__(self) -> Any:
                 return self
 
-            def __exit__(self, *args: Any) -> None:
+            def __exit__(self, *args: object) -> None:
                 pass
 
             def get(self, url: str, **kwargs: Any) -> Resp:
@@ -395,3 +395,23 @@ def test_daemon_activates_pinned_genomes_only_when_idle_within_its_thermal_budge
         assert idle["idle"] is True and idle["auto_activated"] == [first["genome_id"]]
         assert idle["budget_throttled"] is True and len(engine.installs) == 1  # 220 ms spent of a 210 ms budget
         assert hive.status()["daemon"]["auto_activated"] == 1
+
+
+def test_target_matches_live_fails_closed_on_unknown_or_mismatched_backend() -> None:
+    from tensorfold_web.myelin_hive_match import target_matches_live
+
+    cuda_pckg = {
+        "hardware": {"chip_norm": "", "backend": "cuda"},
+        "target": {"kind": "open", "role": "mlp_xs", "k": 5120, "n": 17408, "xs": True},
+    }
+    open_row = [{"id": 1, "kind": "mlp_xs", "k": 5120, "n": 17408, "xs": True}]
+    # AMD ROCm chip infers 'rocm' and refuses a CUDA genome.
+    assert target_matches_live(cuda_pckg, {"chip": "AMD Instinct MI300X", "open_kernels": open_row}) is None
+    # Unresolvable chip with no explicit backend fails closed (never skips backend check).
+    assert target_matches_live(cuda_pckg, {"chip": "custom-accel-x1", "open_kernels": open_row}) is None
+    # Matching ROCm genome succeeds on AMD chip.
+    rocm_pckg = {
+        "hardware": {"chip_norm": "", "backend": "rocm"},
+        "target": {"kind": "open", "role": "mlp_xs", "k": 5120, "n": 17408, "xs": True},
+    }
+    assert target_matches_live(rocm_pckg, {"chip": "AMD Instinct MI300X", "open_kernels": open_row}) == ("open", 1)

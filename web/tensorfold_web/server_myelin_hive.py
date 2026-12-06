@@ -37,8 +37,7 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any, peers: Any) -> Mye
         publishers=lambda: s.myelin_hive_publishers,
     )
     app.state.myelin_hive = hive
-    if hive.enabled() and (hive._config.get("auto_pull") or hive._config.get("auto_publish")):
-        hive.start_daemon()
+    hive.sync_daemon()
 
     @app.get("/api/myelin/hive/status")
     async def hive_status():

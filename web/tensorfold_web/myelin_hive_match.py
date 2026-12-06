@@ -38,10 +38,14 @@ def target_matches_live(pckg: dict[str, Any], status: dict[str, Any]) -> tuple[s
     if hw.get("chip_norm") and live_chip and normalize_chip(str(hw["chip_norm"])) != live_chip:
         return None
     pckg_backend = normalize_backend(str(hw.get("backend") or ""))
-    live_backend = normalize_backend(
-        str(status.get("backend") or ("metal" if "apple" in live_chip else "cuda" if "nvidia" in live_chip else ""))
+    inferred = (
+        "metal" if "apple" in live_chip else
+        "cuda" if "nvidia" in live_chip else
+        "rocm" if any(k in live_chip for k in ("amd", "radeon", "rocm", "instinct", "mi300")) else
+        ""
     )
-    if pckg_backend and live_backend and pckg_backend != live_backend:
+    live_backend = normalize_backend(str(status.get("backend") or inferred))
+    if not pckg_backend or not live_backend or pckg_backend != live_backend:
         return None
     tgt = pckg.get("target") or {}
     kind = tgt.get("kind")
