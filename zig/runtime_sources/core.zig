@@ -15,6 +15,8 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.fragments("core", "tfq5", ks.core_tfq5);
     const weight_only = @import("../src/core/weight_only_metal_impl.zig").Adapter(@import("../src/core/weight_only.zig"), mtl);
     try s.rawFrom("core", "weight-only", &.{ ks.core_weight_only_body, ks.core_weight_only }, try weight_only.source(s.a, ks.core_weight_only_body, ks.core_weight_only, false));
+    const weight_only_wide = @import("../src/core/weight_only_wide_metal_impl.zig").Adapter(@import("../src/core/weight_only.zig"), mtl);
+    try s.rawFrom("core", "weight-only-wide", &.{ ks.core_weight_only_body, ks.core_weight_only_wide_body, ks.core_weight_only_wide }, try weight_only_wide.source(s.a, ks.core_weight_only_body, ks.core_weight_only_wide_body, ks.core_weight_only_wide, false));
     const hc_activation = @import("../src/core/hc_activation_metal_impl.zig").Adapter(@import("../src/core/hc_activation.zig"), mtl);
     try s.rawFrom("core", "hc-activation", &.{ ks.core_weight_only_body, ks.core_hc_activation_body, ks.core_hc_activation }, try hc_activation.source(s.a, ks.core_weight_only_body, ks.core_hc_activation_body, ks.core_hc_activation, false));
     const hc_pointwise = @import("../src/core/hc_pointwise_metal_impl.zig").Adapter(@import("../src/core/hc_pointwise.zig"), mtl);

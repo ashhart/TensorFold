@@ -14,7 +14,7 @@ fn run(k: *const W.Kernels, queue: mtl.Queue, s: Setup, body: Body) !f64 {
     defer pool.pop();
     const cb = queue.commandBuffer();
     const e = cb.compute(.serial);
-    try k.encode(e, body, s.p, view(s.x), view(s.w), view(s.empty), view(s.empty), view(s.out[@intFromEnum(body)]));
+    try k.encode(e, body, s.p, view(s.x), view(s.w), view(s.empty), view(s.empty), view(s.out[@backingInt(body)]));
     e.end();
     cb.commit();
     cb.wait();
@@ -47,7 +47,7 @@ fn shape(device: mtl.Device, queue: mtl.Queue, k: *const W.Kernels, n: usize, kk
         _ = try run(k, queue, s, body);
     };
     for (0..repeats) |i| for ([_]Body{ .scalar, .wide }) |body| {
-        times[@intFromEnum(body)][i] = try run(k, queue, s, body);
+        times[@backingInt(body)][i] = try run(k, queue, s, body);
     };
     const same = std.mem.eql(u8, s.out[0].contents()[0..sizes.out], s.out[1].contents()[0..sizes.out]);
     const bytes: f64 = @floatFromInt(sizes.x + sizes.weight + sizes.out);
