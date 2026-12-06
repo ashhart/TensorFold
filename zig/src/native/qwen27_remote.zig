@@ -189,9 +189,24 @@ pub fn keepRule(h: anytype, keep: bool) void {
     h.back.standing.keep_remote = keep; // slot 0 keeps a hand-off's rows for a next turn only so
 }
 
+/// Whether a config's hybrid layout and head dimensions match `hs.qwen27` and `hx.qwen27`.
+pub fn fitsConfig(c: q.config.Config) bool {
+    const layers = hs.qwen27.linear + hs.qwen27.attention;
+    if (c.looped or c.moe() or c.ranks != 1 or c.split_attention) return false;
+    if (c.layers != layers or c.physicalLayers() != layers) return false;
+    if (c.v_heads != hx.qwen27.rec[0] or c.dv != hx.qwen27.rec[1] or c.dk != hx.qwen27.rec[2]) return false;
+    if (c.conv_kernel != hx.qwen27.conv[0] + 1 or c.gdnQkvDim() != hx.qwen27.conv[1]) return false;
+    if (c.kv_heads != hs.qwen27.kv_heads or c.head_dim != hx.qwen27.head_dim) return false;
+    for (0..c.layers) |i| {
+        const want: q.config.Kind = if ((i + 1) % hx.qwen27.interval == 0) .attention else .linear;
+        if (c.kind(i) != want) return false;
+    }
+    return true;
+}
+
 /// Whether the loaded checkpoint's state is Qwen3.8-27B's hybrid geometry, the one the GB10 exports.
 pub fn fits(runner: *const q.decode_round.Runner) bool {
-    return q.snapshot.slotBytes(runner, null, block) == hs.qwen27.bytes(block);
+    return fitsConfig(runner.model.config) and q.snapshot.slotBytes(runner, null, block) == hs.qwen27.bytes(block);
 }
 
 /// A served link: the connect daemon's mailbox, its client, the HTTP trigger and the pull, as long as the server runs.
