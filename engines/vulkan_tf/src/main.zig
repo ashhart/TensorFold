@@ -107,7 +107,8 @@ fn printUsage() void {
         \\                        [--no-wmma] [--zero-copy] [--device N]
         \\  vulkan_tf serve       MODEL_DIR [--host 127.0.0.1] [--port 8080] [--name NAME]
         \\                        [--draft DFLASH_DIR] [--dspark PATH] [--draft-depth N]
-        \\                        [--no-pack] [--tfq3] [--no-prefix-cache]
+        \\                        [--no-pack] [--tfq3] [--no-prefix-cache] [--slots N]
+        \\                        [--prefix-cache-tokens N]
         \\                        [--max-context N] [--no-wmma] [--zero-copy] [--device N]
         \\  vulkan_tf --version | --help
         \\
