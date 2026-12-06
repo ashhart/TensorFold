@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Small: add a CUDA load canary for rank-local Kortexa EXL3 weights using the shared family plan. Thanks @francip for #3612. (#6600)
+
 - Tests: the spill age-expiry test sets the other build's directory time explicitly, so it no longer depends on the file system and the wall clock agreeing within a second. (#6598)
 
 - dsv41 sessions: name the prompt-cache miss on the reply (#6560). Thanks to @joshuaswarren.
