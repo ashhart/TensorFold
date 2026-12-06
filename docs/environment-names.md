@@ -231,7 +231,7 @@ reports the setting's own value, does not count as logging.
 | `TENSORFOLD_NO_LIVE` | release, tool, test | other |
 | `TENSORFOLD_P2P_DIAGNOSTICS` | release, tool, test | logs |
 | `TENSORFOLD_P2P_PROBE` | release, tool, test | logs |
-| `TENSORFOLD_PARALLEL` | release, tool | other |
+| `TENSORFOLD_PARALLEL` | release, tool, test | other |
 | `TENSORFOLD_PHASE_METRICS` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_BUDGET` | release, tool, test | other |
 | `TENSORFOLD_PREFILL_ORDER` | release, tool, test | other |
