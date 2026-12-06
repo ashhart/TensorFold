@@ -1,0 +1,1 @@
+docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-exact (#6699)
