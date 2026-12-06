@@ -61,6 +61,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     var c = try mm3.config.Config.read(gpa, io, args[1]);
+    const total_layers = c.layers;
     if (layers == 0 or layers > c.layers) {
         std.debug.print("layers: 1 to the model's {d}\n", .{c.layers});
         return 2;
@@ -70,7 +71,7 @@ pub fn main(init: std.process.Init) !u8 {
     const which = try a.alloc(u32, layers);
     for (which, 0..) |*l, i| l.* = @intCast(i);
     var t0 = std.Io.Clock.awake.now(io).toNanoseconds();
-    var w = try mm3.weights.load(gpa, io, m.tools(&driver, stream), args[1], c, share, which, false);
+    var w = try mm3.weights.load(gpa, io, m.tools(&driver, stream), args[1], c, share, which, total_layers);
     defer w.deinit();
     std.debug.print("loaded {d} layers, {d:.2} GiB in {d:.1} s\n", .{ layers, @as(f64, @floatFromInt(w.bytes)) / (1 << 30), @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) * 1e-9 });
     const context = std.mem.alignForward(usize, ids.len, 128); // the prompt in chunks, its caches whole
@@ -134,7 +135,7 @@ fn everyRow(gpa: std.mem.Allocator, io: std.Io, driver: *const cuda.Driver, stre
     const which = try gpa.alloc(u32, c.layers);
     defer gpa.free(which);
     for (which, 0..) |*l, i| l.* = @intCast(i);
-    var w = try mm3.weights.load(gpa, io, m.tools(driver, stream), dir, c, share, which, true);
+    var w = try mm3.weights.load(gpa, io, m.tools(driver, stream), dir, c, share, which, c.layers);
     defer w.deinit();
     const window = mm3.state.window_rows;
     const context = std.mem.alignForward(usize, ids.len + window, 128);
