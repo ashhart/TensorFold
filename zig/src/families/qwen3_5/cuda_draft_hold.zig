@@ -27,7 +27,14 @@ pub fn selectHold(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold) !void {
 }
 
 pub fn selectHoldBlock(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, logical_block: usize) !void {
-    const row_count = d.c.block - 1;
+    return selectHoldRowsBlock(d, ctx, it, d.c.block - 1, logical_block);
+}
+
+pub fn selectHoldRows(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, row_count: usize) !void {
+    return selectHoldRowsBlock(d, ctx, it, row_count, d.c.block);
+}
+
+fn selectHoldRowsBlock(d: *draft.Draft, ctx: *draft.Ctx, it: dr.Hold, row_count: usize, logical_block: usize) !void {
     ctx.grown = 0;
     // a sampled hold's candidates ranked as its target draw ranks them (its seed, each draft's position)
     d.drawn = .{ .sampling = it.sampling, .position = it.position };
