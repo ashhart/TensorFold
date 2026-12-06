@@ -108,6 +108,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
+    if (o.drafts and (o.drafter != null or o.drafter_name != null)) {
+        problem.* = "--drafter: XPU Flash Next has no causal DFlash2 execution path; external drafts cannot use the target's MTP head";
+        return null;
+    }
     const tp = try resolveTp(o);
     if (tp != 1 and tp != 2 and tp != 4) {
         problem.* = try std.fmt.allocPrint(a, "the XPU engine supports --tp 1, 2 or 4 for Qwen3.8 Flash Next, not {d}", .{tp});
@@ -240,4 +244,21 @@ test "Flash Next XPU keeps explicit --tp 1 and refuses invalid --tp before devic
     var problem: []const u8 = "";
     try std.testing.expect(try open(arena.allocator(), std.testing.allocator, std.testing.io, .{ .dir = "does-not-exist", .model_type = "qwen4_exp", .tp = 3 }, &problem) == null);
     try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 1, 2 or 4") != null);
+}
+
+test "draft sources: Flash Next XPU refuses an external DFlash2 request before checkpoint or device access" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "qwen4_exp", "qwen4_moe" }) |family| {
+        var problem: []const u8 = "";
+        const result = try open(arena.allocator(), std.testing.allocator, std.testing.io, .{
+            .dir = "missing-target",
+            .model_type = family,
+            .drafter = "missing-causal-drafter",
+            .drafts = true,
+            .tp = 2,
+        }, &problem);
+        try std.testing.expect(result == null);
+        try std.testing.expect(std.mem.indexOf(u8, problem, "causal DFlash2 execution") != null);
+    }
 }
