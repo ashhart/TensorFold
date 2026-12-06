@@ -3,8 +3,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const engines = @import("native_engines");
-/// The CUDA admission budget: only CUDA engine sets carry it; elsewhere `plan` says so instead of answering.
-pub const supported = @hasDecl(engines, "budget");
+/// The engine set supplies its own admission reader.
+pub const supported = @hasDecl(engines, "budget") or @hasDecl(engines, "planMetal");
+const cuda_supported = @hasDecl(engines, "budget");
 const budget = engines.budget;
 
 pub const GiB: u64 = 1 << 30;
@@ -15,14 +16,16 @@ fn gibf(bytes: u64) f64 {
 }
 
 /// The flags `plan` takes: an explicit budget (as TENSORFOLD_CUDA_MEMORY_LIMIT_GB would set it) and RAM classes.
-pub const Options = struct { mem_gb: ?f64 = null, ram: []const u64 = &.{} };
+pub const Start = @import("plan_options.zig").Start;
+pub const Options = struct { mem_gb: ?f64 = null, ram: []const u64 = &.{}, start: Start = .{} };
 
 /// MODEL plus the parsed flags, or null when the argv shape is wrong.
-pub const Parsed = struct { model: []const u8, mem_gb: ?f64, ram: []const u64 };
+pub const Parsed = struct { model: []const u8, mem_gb: ?f64, ram: []const u64, start: Start = .{} };
 
 /// `tensorfold plan MODEL [--memory-gb GIB] [--ram GB]...`: the model first, then the repeatable flags.
 pub fn parseArgs(a: Allocator, args: []const []const u8) ?Parsed {
     if (args.len == 0) return null;
+    var start: Start = .{};
     var mem_gb: ?f64 = null;
     var ram: std.ArrayList(u64) = .empty;
     var i: usize = 1;
@@ -36,9 +39,12 @@ pub fn parseArgs(a: Allocator, args: []const []const u8) ?Parsed {
             if (i >= args.len) return null;
             const class = std.fmt.parseInt(u64, args[i], 10) catch return null;
             ram.append(a, class) catch return null;
-        } else return null;
+        } else {
+            i += 1;
+            if (i >= args.len or !start.parse(args[i - 1], args[i])) return null;
+        }
     }
-    return .{ .model = args[0], .mem_gb = mem_gb, .ram = ram.items };
+    return .{ .model = args[0], .mem_gb = mem_gb, .ram = ram.items, .start = start };
 }
 
 /// The checkpoint and the machine's memory, resolved from `model` and the environment, for `report`.
@@ -147,6 +153,23 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
         try out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ model, model_type });
         return 1;
     };
+    if (comptime @hasDecl(engines, "planMetal")) {
+        var effective = o;
+        if (!effective.start.parallel_named) {
+            const text = if (env) |map| map.get("TENSORFOLD_PARALLEL") else null;
+            if (try @import("sys").environment.parallel(null, text)) |value| {
+                if (!effective.start.parse("--parallel", value)) {
+                    try out.writeAll("plan: Qwen4 Metal --parallel must be 1 through 128 or auto\n");
+                    return 1;
+                }
+            }
+        }
+        return engines.planMetal(a, io, out, dir, model_type, effective);
+    }
+    if (o.start.context != null or o.start.lanes_fixed or o.start.prompt_cache_gib != null) {
+        try out.writeAll("plan: --context, --parallel and --prompt-cache-gib need the Metal admission reader in this build\n");
+        return 1;
+    }
     const weights = budget.weightBytes(a, io, dir) catch |e| {
         try out.print("{s}: cannot count the checkpoint's weight files ({s}); refusing to plan\n", .{ model, @errorName(e) });
         return 1;
@@ -186,7 +209,7 @@ fn written(a: Allocator, in: Inputs) ![]const u8 {
 }
 
 test "plan: a small checkpoint fits the default budget" {
-    if (comptime !supported) return error.SkipZigTest;
+    if (comptime !cuda_supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -198,7 +221,7 @@ test "plan: a small checkpoint fits the default budget" {
 }
 
 test "plan: a big checkpoint refuses and names the need" {
-    if (comptime !supported) return error.SkipZigTest;
+    if (comptime !cuda_supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -216,7 +239,7 @@ test "plan: a big checkpoint refuses and names the need" {
 }
 
 test "plan: the hint names the reserve that fits the weights" {
-    if (comptime !supported) return error.SkipZigTest;
+    if (comptime !cuda_supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -227,7 +250,7 @@ test "plan: the hint names the reserve that fits the weights" {
 }
 
 test "plan: the hint names the cap when the limit refuses what the machine would grant" {
-    if (comptime !supported) return error.SkipZigTest;
+    if (comptime !cuda_supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -240,7 +263,7 @@ test "plan: the hint names the cap when the limit refuses what the machine would
 }
 
 test "plan: no hint when even the least reserve cannot hold the weights" {
-    if (comptime !supported) return error.SkipZigTest;
+    if (comptime !cuda_supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -256,7 +279,7 @@ test "plan: no hint when even the least reserve cannot hold the weights" {
 }
 
 test "plan: an unreadable host memory refuses with the startup report line" {
-    if (comptime !supported) return error.SkipZigTest;
+    if (comptime !cuda_supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -268,7 +291,7 @@ test "plan: an unreadable host memory refuses with the startup report line" {
 }
 
 test "plan: a bad reserve variable is refused with the admission's own text" {
-    if (comptime !supported) return error.SkipZigTest;
+    if (comptime !cuda_supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -279,7 +302,7 @@ test "plan: a bad reserve variable is refused with the admission's own text" {
 }
 
 test "plan: ram classes floor at 4 GiB and share a tenth above it" {
-    if (comptime !supported) return error.SkipZigTest;
+    if (comptime !cuda_supported) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -304,4 +327,25 @@ test "plan: parseArgs takes the model first and the repeatable flags after it" {
     try std.testing.expect(parseArgs(a, &.{}) == null);
     try std.testing.expect(parseArgs(a, &.{ "Org/Test", "--ram" }) == null);
     try std.testing.expect(parseArgs(a, &.{ "Org/Test", "--wat" }) == null);
+}
+
+test "plan: Metal builds answer and accept serve memory flags" {
+    if (@hasDecl(engines, "metal4")) try std.testing.expect(supported);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expect(parseArgs(arena.allocator(), &.{ "Org/Compact", "--context", "32768", "--parallel", "1", "--prompt-cache-gib", "0" }) != null);
+}
+
+test "plan: Mac CLI dispatch refuses an unpriced family by name" {
+    if (comptime !@hasDecl(engines, "planMetal")) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"gemma4\"}" });
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 1), try run(a, std.testing.io, &out.writer, null, path, .{}));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "gemma4: Metal has no complete pre-load memory plan") != null);
 }
