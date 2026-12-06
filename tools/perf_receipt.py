@@ -504,12 +504,10 @@ def format_markdown(receipt):
     ]
     return "\n".join(lines) + "\n"
 
-
 def _git_sha(ref):
     """Resolve a local git ref to a 40-char SHA."""
     return subprocess.run(["git", "rev-parse", ref], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, check=True).stdout.strip()
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -552,7 +550,9 @@ def main(argv=None):
     sign_p.add_argument("--key", required=True, help="Ed25519 private key PEM path")
     sign_p.add_argument("--signer", default="tensorfold-hw-ci", help="public signer label")
     sign_p.add_argument("--out", help="output path (defaults to overwriting receipt in place)")
+    import perf_receipt_multi as prm; prm.add_subparsers(sub)
     args = parser.parse_args(argv)
+    if (rc := prm.dispatch(args)) is not None: return rc
     if args.cmd == "run":
         if not ((args.base_url and args.head_url) or (args.base_bin and args.head_bin and args.model)):
             parser.error("supply either (--base-url and --head-url) or (--base-bin, --head-bin and --model)")
