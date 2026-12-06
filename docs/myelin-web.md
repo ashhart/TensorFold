@@ -15,6 +15,7 @@ only: it is not a proof about every input, and it is not a sandbox.
 | Myelin kernel search | Settings, Engine (`myelin`): adds `--myelin` at the next engine start | The engine starts without `--myelin`. It installs nothing and answers `/v1/myelin/*` with "Start tensorfold serve with --myelin" | The engine's own refusal, HTTP 501 |
 | Installing a kernel from outside (editor, synthesizer, Hive) | The engine's `/v1/myelin/install` | Without `--myelin`, without API keys on the engine, or without an admin key, the engine refuses it | The engine refuses (HTTP 501 or 403). A TensorFold Web relay of `/engine/v1/myelin/install`, `uninstall`, `mode`, `reset`, `step`, `check`, `profile`, `graph/fuse` or `graph/inspect` from anyone but a caller on this machine is HTTP 403. A tool holding the engine's own API key may call them; the engine then checks that key's scope |
 | Synthesizer | Myelin screen (`/api/myelin/synth/config`, `enabled`) | No requests to any model and no installs. While it is on, it pauses whenever `/v1/load` shows a request running or waiting, or can't be read | Changing it from anyone but a caller on this machine is HTTP 403 |
+| External synthesizer endpoint | Settings, Engine (`myelin_synth_external` and `myelin_synth_endpoint`) | Synthesizer talks only to the local engine or a loopback endpoint; external URLs are refused | Non-loopback URLs return HTTP 409 unless `myelin_synth_external` is on and `myelin_synth_endpoint` matches (`https://` only); changing either from anyone but a caller on this machine is HTTP 403 |
 | Myelin Hive | Settings, Engine (`myelin_hive`) | No key file, no network, no genomes listed to peers | Every Hive change is HTTP 409 while off, and HTTP 403 from anyone but a caller on this machine. Turning it on or off is HTTP 403 from anyone else too |
 | Hive publishers | Settings, Engine (`myelin_hive_publishers`): Ed25519 public keys | Empty: no genome verifies except this machine's own | A genome with no signature, an unpinned key or a bad signature is refused on ingest, sync, verify and activate. Changing the keys from anyone but a caller on this machine is HTTP 403 |
 | Auto-publish | Myelin screen, Hive (`auto_publish`) | Nothing is published unless you press Publish | Off with the Hive |
@@ -28,8 +29,10 @@ link gives a device TensorFold Web's token, but none of these changes.
 ## The synthesizer
 
 When on, it asks a model for a faster version of the hottest kernel and sends the reply to the engine's install route.
-The model is the local engine by default. If you set an endpoint URL, the kernel's source, the chip name and the
-kernel's timings go to that endpoint.
+The model is the local engine by default (or a loopback endpoint on this machine). Sending requests to an external host
+requires explicitly enabling `myelin_synth_external` and pinning `myelin_synth_endpoint` (`https://`) in owner-only
+Settings. When opted in, the outbound prompt carries the active kernel's Metal source, chip name, dispatch geometry,
+recent timings and compiler/exactness failure messages; it never sends user prompts, outputs or API keys.
 
 ## The Hive
 

@@ -67,3 +67,101 @@ def test_synth_and_relay_kernel_changes_are_owner_only(home, monkeypatch) -> Non
     keyed = guest.post("/engine/v1/myelin/install", json={}, headers={"Authorization": "Bearer " + "k" * 32})
     assert keyed.status_code == 200
     assert forwarded == ["v1/myelin/status", "v1/myelin/install", "v1/myelin/install"]
+
+
+def test_synth_external_endpoint_requires_owner_settings_opt_in(home) -> None:
+    app = create_app(settings=Settings(engine_url="http://127.0.0.1:18080"), token=None)
+    local = TestClient(app, **LOCAL)
+    guest = TestClient(app, client=("203.0.113.20", 50000), base_url="http://localhost")
+    # Plain HTTP to non-loopback is refused everywhere.
+    assert local.post("/api/myelin/synth/config", json={"endpoint_url": "http://evil.example"}).status_code == 400
+    assert local.put("/api/settings", json={"myelin_synth_endpoint": "http://evil.example"}).status_code == 400
+    # External HTTPS is refused until owner explicitly opts in and pins the URL in Settings.
+    assert local.post("/api/myelin/synth/config", json={"endpoint_url": "https://api.example.com"}).status_code == 409
+    assert guest.put("/api/settings", json={"myelin_synth_external": True}).status_code == 403
+    assert guest.put("/api/settings", json={"myelin_synth_endpoint": "https://api.example.com"}).status_code == 403
+    # Loopback endpoint stays on this machine and works without external opt-in.
+    assert local.post("/api/myelin/synth/config", json={"endpoint_url": "http://127.0.0.1:18081"}).status_code == 200
+    # Opting in via owner Settings allows only the pinned HTTPS endpoint.
+    assert local.put(
+        "/api/settings",
+        json={"myelin_synth_external": True, "myelin_synth_endpoint": "https://api.example.com"},
+    ).status_code == 200
+    assert local.post("/api/myelin/synth/config", json={"endpoint_url": "https://other.example.com"}).status_code == 409
+    assert local.post("/api/myelin/synth/config", json={"endpoint_url": "https://api.example.com"}).status_code == 200
+
+
+def test_relay_myelin_key_requires_active_install_scope_and_blocks_share_token(home, tmp_path, monkeypatch) -> None:
+    forwarded: list[str] = []
+
+    async def handle(self, request, path):
+        from fastapi.responses import JSONResponse
+
+        forwarded.append(path)
+        return JSONResponse({"ok": True})
+
+    monkeypatch.setattr("tensorfold_web.proxy.Proxy.handle", handle)
+    keys_file = tmp_path / "keys.txt"
+    keys_file.write_text("app[inference]: infer-secret\nops[admin]: admin-secret\n", encoding="utf-8")
+
+    # Scoped inference key cannot pass myelin_change through the relay.
+    app_inf = create_app(
+        settings=Settings(
+            engine_url="http://127.0.0.1:18080",
+            api_key="infer-secret",
+            extra_args=["--api-keys", str(keys_file)],
+        ),
+        token=None,
+    )
+    guest_inf = TestClient(app_inf, client=("203.0.113.20", 50000), base_url="http://localhost")
+    assert guest_inf.post(
+        "/engine/v1/myelin/install",
+        json={},
+        headers={"Authorization": "Bearer infer-secret"},
+    ).status_code == 403
+
+    # Admin-scoped key passes unless caller rides a Web share token; percent-encoded path still checked.
+    app_adm = create_app(
+        settings=Settings(
+            engine_url="http://127.0.0.1:18080",
+            api_key="admin-secret",
+            extra_args=["--api-keys", str(keys_file)],
+        ),
+        token="share-tok",
+    )
+    guest_adm = TestClient(app_adm, client=("203.0.113.20", 50000), base_url="http://localhost")
+    assert guest_adm.post(
+        "/engine/v1/myelin/%69nstall",
+        json={},
+        headers={"X-Studio-Token": "share-tok"},
+    ).status_code == 403
+    assert guest_adm.post(
+        "/engine/v1/myelin/install",
+        json={},
+        headers={"Authorization": "Bearer admin-secret", "X-Studio-Token": "share-tok"},
+    ).status_code == 403
+    assert guest_adm.post(
+        "/engine/v1/myelin/install",
+        json={},
+        headers={"Authorization": "Bearer admin-secret"},
+    ).status_code == 200
+    assert forwarded == ["v1/myelin/install"]
+
+
+def test_hive_daemon_stops_when_settings_turn_hive_off(home, monkeypatch) -> None:
+    events: list[str] = []
+    app = create_app(settings=Settings(engine_url="http://127.0.0.1:18080", myelin_hive=True), token=None)
+    hive = app.state.myelin_hive
+    monkeypatch.setattr(hive._daemon, "start", lambda: events.append("start"))
+    monkeypatch.setattr(hive._daemon, "wake", lambda: events.append("wake"))
+    monkeypatch.setattr(hive._daemon, "stop", lambda: events.append("stop"))
+
+    local = TestClient(app, **LOCAL)
+    assert local.post("/api/myelin/hive/config", json={"auto_pull": True}).status_code == 200
+    assert events == ["start", "wake"]
+    assert local.put("/api/settings", json={"myelin_hive": False}).status_code == 200
+    assert events[-1] == "stop"
+    assert local.put("/api/settings", json={"myelin_hive": True}).status_code == 200
+    assert events[-2:] == ["start", "wake"]
+    assert local.post("/api/myelin/hive/config", json={"auto_pull": False}).status_code == 200
+    assert events[-1] == "stop"

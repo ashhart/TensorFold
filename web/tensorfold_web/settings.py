@@ -55,6 +55,9 @@ class Settings:
     # The Myelin Hive: signed kernel genomes from pinned publishers (off: no key file, no network)
     myelin_hive: bool = False
     myelin_hive_publishers: list[str] = field(default_factory=list)   # Ed25519 public keys, 64 hex digits each
+    # External Myelin synthesizer endpoint: off by default; when on, sends kernel source, chip and timings there
+    myelin_synth_external: bool = False
+    myelin_synth_endpoint: str = ""
     theme: str = "system"
     energy_price: float | None = None    # electricity, per kWh, for the Bench's energy cost
     currency: str = "EUR"
@@ -89,7 +92,7 @@ def validate(patch: dict) -> dict:
                                       len(value) > API_KEY_CHARS or any(not 32 <= ord(c) <= 126 for c in value)):
                 raise ValueError(f"api_key must be 1 to {API_KEY_CHARS} printable ASCII characters, or null to forget it")
             out[key] = value.strip() if value else None
-        elif key in ("remote", "share", "setup_hidden", "cortheon", "myelin", "myelin_hive"):
+        elif key in ("remote", "share", "setup_hidden", "cortheon", "myelin", "myelin_hive", "myelin_synth_external"):
             if not isinstance(value, bool):
                 raise ValueError(f"{key} must be true or false")
             out[key] = value
@@ -99,6 +102,15 @@ def validate(patch: dict) -> dict:
             if keys is None or not all(len(k) == 64 and all(c in "0123456789abcdef" for c in k) for k in keys):
                 raise ValueError("myelin_hive_publishers must be a list of Ed25519 public keys, 64 hex digits each")
             out[key] = sorted(set(keys))
+        elif key == "myelin_synth_endpoint":
+            from .myelin_hive import registry_url_allowed
+
+            if not isinstance(value, str):
+                raise ValueError("myelin_synth_endpoint must be a URL string")
+            cleaned = value.strip().rstrip("/")
+            if not registry_url_allowed(cleaned):
+                raise ValueError("myelin_synth_endpoint must be https://, http:// to loopback, or empty")
+            out[key] = cleaned
         elif key == "model":
             if value is not None and (not isinstance(value, str) or not 0 < len(value) <= MODEL_CHARS or
                                       any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} or c in "\u2028\u2029" for c in value)):
