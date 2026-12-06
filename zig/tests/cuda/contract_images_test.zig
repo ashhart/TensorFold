@@ -59,3 +59,10 @@ test "contract image: every registered CUDA launch and control selects its own i
     for (registry.all_cuda ++ registry.cuda_controls) |r|
         try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
 }
+
+test "contract image: EXLR8 projection and dense launches select distinct matching bytes" {
+    for ([_][]const u8{ "exlr8", "exlr8_dense" }) |name|
+        try std.testing.expectEqualStrings(name, try resolve(name));
+    for ([_][]const u8{ "exlr8_dens", "EXLR8", "exlr8_controls" }) |name|
+        try std.testing.expectError(error.UnknownContractImage, resolve(name));
+}
