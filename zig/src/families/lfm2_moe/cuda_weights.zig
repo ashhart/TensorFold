@@ -231,8 +231,13 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.S
         } };
     }
     // a full load binds every name; a thin layer-prefix check may leave the rest unbound on purpose
-    try refuseLeftovers(&ck, n == c.layers);
+    try refuseLeftovers(&ck, isFullLoad(layers));
     return w;
+}
+
+/// True when `layers` requests every layer of the admitted geometry (null or all `c.layers`).
+pub fn isFullLoad(layers: ?usize) bool {
+    return @min(layers orelse c.layers, c.layers) == c.layers;
 }
 
 /// `ck` with names `get` never took, refused; `full` is false for a thin layer-prefix check.
@@ -271,6 +276,10 @@ test "a stray tensor refuses a full load, never a layer-prefix check" {
     try refuseLeftovers(&ck, false); // the same checkpoint on a layer-prefix check is not a refusal
     _ = try ck.expect("model.stray.weight", .bf16, &.{4});
     try refuseLeftovers(&ck, true); // every name bound: a complete checkpoint loads
+    try std.testing.expect(isFullLoad(null));
+    try std.testing.expect(isFullLoad(c.layers));
+    try std.testing.expect(!isFullLoad(0));
+    try std.testing.expect(!isFullLoad(1));
 }
 
 test "the stage holds the 6-bit head's table and one expert table" {
