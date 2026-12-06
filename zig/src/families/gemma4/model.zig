@@ -12,6 +12,7 @@ const vision = @import("vision.zig");
 const vision_unified = @import("vision_unified.zig");
 const image = @import("image.zig");
 const lane = @import("../../core/lane_projection.zig");
+const fuse_rows = @import("fuse_rows.zig");
 
 /// The image input: the 31B's tower (27 encoder layers, pooling) or the 12B's embedder (48-px patches, no layers).
 pub const Tower = union(enum) {
@@ -72,10 +73,16 @@ pub const Model = struct {
     taps: u32 = 0,
     /// One-row windows take the fused pipelines (glue as prologues) when every linear is 4/64; the bench may not.
     fuse: bool = true,
+    /// TF_GEMMA4_FUSE_ROWS=1: windows of 2 to 16 rows take them too. Off, those windows keep the unfused route.
     fuse_rows: bool = false,
     /// The image input, once loadVision read it (serve --vision).
     vision: ?Tower = null,
     exlr8: ?*@import("exlr8_gpu.zig").Runtime = null,
+
+    /// Whether a forward of `rows` rows takes the fused pipelines.
+    pub fn fusedFor(m: *const Model, rows: usize) bool {
+        return (fuse_rows.Choice{ .fuse = m.fuse, .rows = m.fuse_rows }).takes(rows);
+    }
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         return loadVariant(gpa, io, dir, null);
@@ -99,8 +106,8 @@ pub const Model = struct {
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         // the fused one-row path is the reg lane kernel: M5 only. Before it the row path serves the projections.
-        m.fuse = reader == null and @import("fused_lane.zig").available(m.device) and m.config.widths.allFast(m.config.geo.layers);
-        m.fuse_rows = try @import("sys").environment.read(bool, "TF_GEMMA4_FUSE_ROWS", false);
+        m.fuse = reader == null and fuse_rows.available(@import("fused_lane.zig").available(m.device), &m.config.widths, m.config.geo.layers);
+        m.fuse_rows = try fuse_rows.setting((@import("sys").environment.Process{}).get(fuse_rows.name));
         m.queue = try m.device.queue();
         errdefer m.queue.deinit();
         m.checkpoint = ckpt.Checkpoint.init(gpa);
