@@ -301,7 +301,7 @@ pub const Weights = struct {
         return o.layer;
     }
 
-    /// An MoE layer's feed-forward, its routed experts (a rank's half, or every one) from the folder's map, or TFQ v6's.
+    /// An MoE layer's feed-forward, its routed experts (a rank's half or all) from the folder's map or TFQ v6's.
     fn moe(w: *Weights, io: std.Io, d: *const cuda.Driver, dir: []const u8, ck: *core.checkpoint.Checkpoint, c: *const folder.config.Config, layer: usize, x: pack.Moe, half: ?u1) !Moe {
         const m = c.moe;
         const count: usize = if (half == null) m.experts else m.experts / 2;
@@ -329,7 +329,7 @@ pub const Weights = struct {
         };
     }
 
-    /// The release's MXFP4 routed experts [held, held + count) copied from the folder's map matrix by matrix into `bank`.
+    /// The release's MXFP4 experts [held, held + count) copied from the folder's map matrix by matrix into `bank`.
     fn mxfp4(w: *Weights, d: *const cuda.Driver, ck: *core.checkpoint.Checkpoint, c: *const folder.config.Config, layer: usize, bank: *[4]DeviceBuffer, held: usize, count: usize) !void {
         const m = c.moe;
         const mx = cuda.experts.Mxfp4Experts;

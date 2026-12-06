@@ -89,7 +89,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer own.w.deinit();
     own.k = try model.Kernels.load(ctx.d, sm / 10);
     errdefer own.k.unload();
-    // a folder with moe_L{NN}.tffp6: those layers' routed experts launch from TFQ v6's module, each on its shard's route
+    // a folder with moe_L{NN}.tffp6: those layers' experts launch from TFQ v6's module on each shard's route
     if (own.w.tfq6Layers() > 0) try own.k.withTfq6(ctx.d, prompt_rows * own.w.config.moe.topk);
     own.s = try cuda.Stream.init(ctx.d, false);
     errdefer own.s.deinit();
