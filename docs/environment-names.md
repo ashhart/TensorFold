@@ -660,6 +660,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_ROCE_MULTI` | release, tool, test | other |
 | `TF_GLM_SHARED` | release, tool, test | other |
 | `TF_GLM_SHARED_EXPERT` | release, tool, test | other |
+| `TF_GLM_STARTUP_WARMUP` | release, tool, test | other |
 | `TF_GLM_VISION_FUSED` | release, tool, test | other |
 | `TF_GLM_VISION_HOST` | release, tool, test | other |
 | `TF_GLM_WIDE_EXPERT_TILE` | release, tool, test | other |
