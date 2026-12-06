@@ -298,3 +298,55 @@ test "atomic save/reload, path-traversal refusal, and malformed JSON refusal" {
     ;
     try std.testing.expectError(error.DuplicateOverride, tune_profile.parseJson(a, dup_ov));
 }
+
+/// Probe whose kept TF_QWEN_PDL=1 measures +10% and exact until call `fail_on` with exactly that setting, which drifts.
+const LaterDrift = struct {
+    fail_on: usize,
+    flip_tokens: bool,
+    calls: usize = 0,
+    fn measure(raw: *anyopaque, ovs: []const tune_profile.Override) anyerror!tune_runner.ProbeResult {
+        const self: *@This() = @ptrCast(@alignCast(raw));
+        var res: tune_runner.ProbeResult = .{ .tokens_sha256 = base_tokens_hash, .logits_sha256 = base_logits_hash, .median_tok_s = 100.0, .p95_ms = 10.0 };
+        if (!hasOverride(ovs, "TF_QWEN_PDL", "1")) return res;
+        res.median_tok_s = 110.0;
+        if (ovs.len != 1) return res;
+        self.calls += 1;
+        if (self.calls == self.fail_on) {
+            if (self.flip_tokens) res.tokens_sha256[3] ^= 0x10 else res.logits_sha256[30] ^= 0x01;
+        }
+        return res;
+    }
+};
+
+const later_knobs = [_]tune_catalog.Knob{
+    .{ .name = "TF_QWEN_PDL", .exactness = .order_preserving, .backend = .cuda, .candidates = &.{"1"}, .summary = "test" },
+    .{ .name = "TF_GLM_PDL", .exactness = .order_preserving, .backend = .cuda, .candidates = &.{"1"}, .summary = "test" },
+};
+
+fn expectSweepInvalidated(ctx: *LaterDrift, reason: tune_runner.RejectionReason) !void {
+    var res = try tune_runner.runSweep(std.testing.allocator, std.testing.io, .{ .ctx = ctx, .measureFn = LaterDrift.measure }, .{ .knobs = &later_knobs });
+    defer res.deinit(std.testing.allocator);
+    try std.testing.expectEqual(ctx.fail_on, ctx.calls);
+    try std.testing.expectEqual(@as(usize, 0), res.overrides.len);
+    try std.testing.expect(!res.exact_verified);
+    try std.testing.expectEqual(@as(f64, 100.0), res.final_tok_s);
+    try std.testing.expectEqual(@as(f64, 0.0), res.median_gain_pct);
+    for (res.trials) |tr| try std.testing.expect(!tr.accepted);
+    try std.testing.expectEqual(tune_runner.RejectionReason.none, findTrial(res.trials, "TF_QWEN_PDL", "1").?.reason);
+    try std.testing.expectEqual(reason, findTrial(res.trials, "TF_GLM_PDL", "1").?.reason);
+    var prof = try res.toProfile(std.testing.allocator, std.testing.io, "sm120-dev0", "qwen35-27b", "1.4.0");
+    defer prof.deinit(std.testing.allocator);
+    try std.testing.expectError(error.NotExactVerified, tune_profile.verifyProfile(prof, true));
+}
+
+test "a kept setting whose next A1 fails the token hash invalidates the sweep" {
+    // calls 1-2: TF_QWEN_PDL's own B1/B2; call 3: TF_GLM_PDL's A1, right after TF_QWEN_PDL was kept.
+    var ctx: LaterDrift = .{ .fail_on = 3, .flip_tokens = true };
+    try expectSweepInvalidated(&ctx, .token_mismatch);
+}
+
+test "a kept setting whose later A2 fails the logit hash invalidates the sweep" {
+    // call 3 (A1) passes; call 4: TF_GLM_PDL's A2, after both of its B passes.
+    var ctx: LaterDrift = .{ .fail_on = 4, .flip_tokens = false };
+    try expectSweepInvalidated(&ctx, .logit_hash_mismatch);
+}
