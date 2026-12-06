@@ -280,6 +280,13 @@ pub const Schedule = struct {
         return s.steps[0..s.len];
     }
 
+    pub fn slotOf(s: *const Schedule, pass_index: usize, physical_layer: usize) ?usize {
+        for (s.slice()) |st| {
+            if (st.is_core and st.pass_index == pass_index and st.physical_layer == physical_layer) return st.state_slot;
+        }
+        return null;
+    }
+
     fn push(s: *Schedule, step: Step) Error!void {
         if (s.len == max_steps) return error.ScheduleTooLarge;
         s.steps[s.len] = step;
