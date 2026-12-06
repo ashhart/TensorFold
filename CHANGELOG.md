@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- EXLR8: the core now reads Kindling AI’s v4 format (keeping v2): every codebook and width, expert geometry from the file, dense formats, native stores and checked manifest overlays. Thanks @kindlingai for the format, its specification and test vectors. (#6577)
+
 - Server tests: deterministic fuzz cases for structured output with drafting on, greedy and sampled at draft depths 1 and 4 (#6620). Thanks @joshuaswarren.
 
 - Contracts: re-record six stale GLM launch-limit records so the registry matches the kernels as built (#6585). Thanks @joshuaswarren.
