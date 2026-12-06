@@ -27,6 +27,7 @@ pub const Buffer = struct {
     coherent: bool = false,
     host_cached: bool = false,
     external_host: bool = false,
+    alloc_bytes: usize = 0,
 
     pub fn slice(self: Buffer, comptime T: type, count: usize) []T {
         return @as([*]T, @ptrCast(@alignCast(self.ptr.?)))[0..count];
@@ -189,6 +190,7 @@ pub const Context = struct {
     constants_bump: usize = 0,
     staging_buf: ?Buffer = null,
     mem_props: vk.VkPhysicalDeviceMemoryProperties = .{},
+    device_bytes_allocated: u64 = 0,
     non_coherent_atom_size: u64 = 64,
     has_sync2: bool = false,
     has_host_query_reset: bool = false,
