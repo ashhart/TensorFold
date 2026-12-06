@@ -1,0 +1,1 @@
+- ERNIE 5.5 on CUDA: `tensorfold-native serve` loads an `ernie5_5_moe` checkpoint at one rank, its DSA rows on the KV pool and its kept prompts in the prompt cache, with a built-in chat template matching the release's encoder and its tool calls read as DSML (#6648, refs #4926).
