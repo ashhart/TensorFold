@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- TFQ readers refuse wrapped shard-header offsets and counts, with shard-bounds coverage in both engines' focused host step. Thanks @joshuaswarren. (#6136)
+
 - Inkling 2 Mini on Metal: fill a prompt a chunk a call, so other streams keep decoding (a reply's longest stall beside a 32K fill 36.3 s to 0.4 s) (#4608). Thanks to @sethforprivacy.
 
 - serve and info: accept `REPO@REVISION` (a full commit SHA pins only its own snapshot) and serve a snapshot-only cache without refs/main. Thanks @joshuaswarren (#6614, #6390).
