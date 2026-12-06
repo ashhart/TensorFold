@@ -133,3 +133,93 @@ test {
 test {
     _ = @import("flashnext_fsr_tests.zig");
 }
+
+test "Flash Next ANE default-off: unset and zero TF_ANE_COLUMNS keep the exact stock GPU prompt path" {
+    const std = @import("std");
+    const mtl = @import("metal");
+    const fz = @import("src/families/flashnext/replay.zig");
+    const ane_policy = @import("src/families/flashnext/ane_policy.zig");
+    const shape = @import("flashnext_memory").shape;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    mtl.allocator = arena.allocator();
+
+    for (shape.all) |s| {
+        const default_cols = try ane_policy.columns(null, s.shared_width);
+        const zero_cols = try ane_policy.columns("0", s.shared_width);
+        try std.testing.expectEqual(@as(u32, 0), default_cols);
+        try std.testing.expectEqual(@as(u32, 0), zero_cols);
+        try std.testing.expect(!ane_policy.shouldLoad(default_cols, false, false, true));
+        try std.testing.expect(!ane_policy.exact_output_qualified);
+
+        mtl.ane_pipelines = 0;
+        mtl.ane_dispatches = 0;
+        mtl.qmm6_dispatches = 0;
+        mtl.qmm6_out_offsets = @splat(0);
+        mtl.pf_act_dispatches = 0;
+        mtl.event_signals = 0;
+        mtl.fsr_fence_updates = 0;
+        mtl.fsr_fence_waits = 0;
+
+        var run: fz.Run = undefined;
+        run.shape = s;
+        run.arena = arena.allocator();
+        run.device = .{};
+        run.serial = false;
+        run.fsr = null;
+        run.tfq3 = null;
+        run.enc = .{};
+
+        var pr: fz.Prompt = undefined;
+        pr.r = &run;
+        pr.ane = null;
+        pr.lane = null;
+        pr.ane_pack = null;
+        pr.ane_merge = null;
+        pr.wide = null;
+        pr.tall_tiles = false;
+        pr.fused_gu = false;
+        // Skip routing, gather and scatter to isolate the shared-expert GPU phase directly.
+        pr.skip = 1 | 64 | 128 | 256;
+        pr.qmm6 = .{ .name = "tf_qmm6_t_nax" };
+        pr.qmm6_128 = .{ .name = "tf_qmm6_t_nax_128" };
+        for (&pr.pl) |*pl| pl.* = .{ .name = "noop" };
+        pr.pl[8] = .{ .name = "pf_act" };
+        const buf = try run.device.buffer(4096, fz.opts);
+        const zero_buf: fz.Buf = .{ .b = buf, .off = 0 };
+        pr.b.mixed = zero_buf;
+        pr.b.lg = zero_buf;
+        pr.b.sg = zero_buf;
+        pr.b.su = zero_buf;
+        pr.b.sa = zero_buf;
+        pr.b.ydown = zero_buf;
+        pr.b.g = zero_buf;
+        pr.b.u = zero_buf;
+        pr.b.a = zero_buf;
+        pr.b.xs = zero_buf;
+        pr.b.ds = zero_buf;
+
+        var layer: fz.Layer = undefined;
+        layer.xw = null;
+        layer.tfq3 = null;
+        layer.router = zero_buf;
+        for (&layer.ex) |*ex| ex.* = zero_buf;
+
+        try pr.sharedExpert(&layer, 16, 0);
+        try std.testing.expect(pr.ane == null);
+        try std.testing.expect(pr.ane_pack == null);
+        try std.testing.expect(pr.ane_merge == null);
+        try std.testing.expectEqual(@as(usize, 0), mtl.ane_pipelines);
+        try std.testing.expectEqual(@as(usize, 0), mtl.ane_dispatches);
+        try std.testing.expectEqual(@as(usize, 0), mtl.event_signals);
+        try std.testing.expectEqual(@as(usize, 0), mtl.fsr_fence_updates);
+        try std.testing.expectEqual(@as(usize, 0), mtl.fsr_fence_waits);
+        // Exact stock shared-expert sequence: gate qmm (off 0), up qmm (off 0), pf_act, down qmm (slot topk).
+        try std.testing.expectEqual(@as(usize, 3), mtl.qmm6_dispatches);
+        try std.testing.expectEqual(@as(usize, 0), mtl.qmm6_out_offsets[0]);
+        try std.testing.expectEqual(@as(usize, 0), mtl.qmm6_out_offsets[1]);
+        try std.testing.expectEqual(s.topk * s.hidden * 2, mtl.qmm6_out_offsets[2]);
+        try std.testing.expectEqual(@as(usize, 1), mtl.pf_act_dispatches);
+    }
+}

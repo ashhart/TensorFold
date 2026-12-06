@@ -25,6 +25,11 @@ pub var draws: usize = 0;
 pub var rotary_calls: usize = 0;
 pub var fsr_fence_updates: usize = 0;
 pub var fsr_fence_waits: usize = 0;
+pub var ane_pipelines: usize = 0;
+pub var ane_dispatches: usize = 0;
+pub var qmm6_dispatches: usize = 0;
+pub var qmm6_out_offsets: [8]usize = @splat(0);
+pub var pf_act_dispatches: usize = 0;
 pub const Buffer = struct {
     id: usize,
     data: []align(256) u8,
@@ -88,6 +93,7 @@ pub const Pipeline = struct {
     name: []const u8 = "noop",
     text: []const u8 = "",
     pub fn init(_: Device, lib: Library, name: []const u8, _: bool) !Pipeline {
+        if (std.mem.eql(u8, name, "fnext_ane_pack") or std.mem.eql(u8, name, "fnext_ane_merge")) ane_pipelines += 1;
         return .{ .name = name, .text = lib.text };
     }
     pub fn initWithLog(d: Device, lib: Library, name: []const u8, indirect: bool, _: []u8, len: *usize) !Pipeline {
@@ -138,6 +144,19 @@ pub const ComputeEncoder = struct {
         }
         if (std.mem.eql(u8, pipe.name, "tf_rotary_prepare")) {
             rotary_calls += 1;
+            return;
+        }
+        if (std.mem.eql(u8, pipe.name, "fnext_ane_pack") or std.mem.eql(u8, pipe.name, "fnext_ane_merge")) {
+            ane_dispatches += 1;
+            return;
+        }
+        if (std.mem.eql(u8, pipe.name, "tf_qmm6_t_nax") or std.mem.eql(u8, pipe.name, "tf_qmm6_t_nax_128")) {
+            if (qmm6_dispatches < qmm6_out_offsets.len) qmm6_out_offsets[qmm6_dispatches] = bound[5].off;
+            qmm6_dispatches += 1;
+            return;
+        }
+        if (std.mem.eql(u8, pipe.name, "pf_act")) {
+            pf_act_dispatches += 1;
             return;
         }
         if (std.mem.eql(u8, pipe.name, "fz_xgu") or std.mem.eql(u8, pipe.name, "fz_xdown")) {
@@ -307,4 +326,41 @@ pub const ane = struct {
         return false;
     }
 };
-pub const ane_share = @import("src/metal/ane_share.zig");
+pub const ane_share = struct {
+    pub const width = @import("src/metal/ane_share.zig").width;
+    pub const Shape = @import("src/metal/ane_share.zig").Shape;
+    pub const Maker = *const fn (ctx: *anyopaque, thread: usize, layer: usize) anyerror!ane.Program;
+    pub const Share = struct {
+        columns: u32 = 0,
+        slices: u32 = 0,
+        inputs: []ane.Surface = &.{},
+        outputs: []ane.Surface = &.{},
+        pub fn bytes(s: Shape) u64 {
+            return @import("src/metal/ane_share.zig").Share.bytes(s);
+        }
+        pub fn admissionBytes(s: Shape, slices: u32, extra: u64) !u64 {
+            return @import("src/metal/ane_share.zig").Share.admissionBytes(s, slices, extra);
+        }
+        pub fn totalBytes(s: Shape, slices: u32, extra: u64, overhead: ?u64) !u64 {
+            return @import("src/metal/ane_share.zig").Share.totalBytes(s, slices, extra, overhead);
+        }
+        pub fn cacheBytes(_: *const Share, _: ?u64) !u64 {
+            return 0;
+        }
+        pub fn init(_: std.mem.Allocator, _: Device, _: Queue, _: *anyopaque, _: Maker, _: Shape, _: u32, _: u32, _: bool) !*Share {
+            return error.AneUnavailable;
+        }
+        pub fn deinit(_: *Share) void {}
+        pub fn capacity(s: *const Share) u32 {
+            return s.slices * width;
+        }
+        pub fn next(_: *Share, _: usize, _: u32) [2]u64 {
+            return .{ 1, 2 };
+        }
+        pub fn signal(_: *Share, _: anytype, _: u64, _: DispatchType) !void {
+            event_signals += 1;
+        }
+        pub fn wait(_: *Share, _: anytype, _: u64, _: DispatchType) void {}
+        pub fn drain(_: *Share) !void {}
+    };
+};
