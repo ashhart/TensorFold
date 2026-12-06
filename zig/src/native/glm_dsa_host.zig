@@ -115,3 +115,17 @@ pub fn close(ctx: *anyopaque) void {
     h.e.deinit();
     h.gpa.destroy(h);
 }
+
+/// Default load limit (88% RAM for TFQ, 66% for EXLR8) or validated GLM_LOAD_LIMIT_GB override.
+pub fn loadLimit(ram: u64, is_tfq5: bool) error{BadLoadLimit}!u64 {
+    var limit: u64 = ram / 100 * (if (is_tfq5) @as(u64, 88) else @as(u64, 66));
+    if (@import("sys").c.getenv("GLM_LOAD_LIMIT_GB")) |v| {
+        const text = std.mem.trim(u8, std.mem.span(v), " \t");
+        if (text.len > 0) {
+            const gb = std.fmt.parseFloat(f64, text) catch return error.BadLoadLimit;
+            if (!std.math.isFinite(gb) or gb <= 0) return error.BadLoadLimit;
+            limit = @min(ram, @as(u64, @intFromFloat(gb * 1e9)));
+        }
+    }
+    return limit;
+}

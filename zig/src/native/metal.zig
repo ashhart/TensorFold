@@ -506,21 +506,10 @@ fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
     var ram: u64 = 0;
     var len: usize = 8;
     if (platform.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) return error.NoRamSize;
-    var limit: u64 = ram / 100 * (if (is_tfq5) @as(u64, 88) else @as(u64, 66));
-    if (platform.c.getenv("GLM_LOAD_LIMIT_GB")) |v| {
-        const text = std.mem.trim(u8, std.mem.span(v), " \t");
-        if (text.len > 0) {
-            const gb = std.fmt.parseFloat(f64, text) catch {
-                problem.* = "GLM_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0";
-                return null;
-            };
-            if (!std.math.isFinite(gb) or gb <= 0) {
-                problem.* = "GLM_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0";
-                return null;
-            }
-            limit = @min(ram, @as(u64, @intFromFloat(gb * 1e9)));
-        }
-    }
+    const limit = glm_dsa.loadLimit(ram, is_tfq5) catch {
+        problem.* = "GLM_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0";
+        return null;
+    };
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const label: []const u8 = if (is_tfq5) "TFQ" else "EXLR8";

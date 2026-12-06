@@ -144,6 +144,7 @@ pub const Tfp5Shard = struct {
     scales: []align(1) const u16,
     su_sv: []align(1) const u16,
     weights: []align(1) const u32,
+    hashes_verified: bool = true,
 
     pub fn find(self: Tfp5Shard, name: []const u8) ?*align(1) const Tfp5TensorMeta {
         for (self.metas) |*m| if (std.mem.eql(u8, m.nameSlice(), name)) return m;
@@ -329,6 +330,7 @@ fn validateTfp5ShardMode(bytes: []const u8, verify_hash: bool) Error!Tfp5Shard {
         .scales = std.mem.bytesAsSlice(u16, raw_scales),
         .su_sv = std.mem.bytesAsSlice(u16, raw_su_sv),
         .weights = std.mem.bytesAsSlice(u32, raw_weights),
+        .hashes_verified = verify_hash,
     };
 }
 

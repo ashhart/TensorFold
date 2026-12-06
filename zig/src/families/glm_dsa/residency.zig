@@ -7,7 +7,7 @@ fn layer(a: std.mem.Allocator, list: *std.ArrayList(mtl.Buffer), l: anytype) !vo
     if (l.tfq5) |*om| {
         try list.append(a, om.w_buf);
         try list.append(a, om.s_buf);
-        if (!om.dummy_susv) try list.append(a, om.susv_buf);
+        try list.append(a, om.susv_buf);
         try list.append(a, om.m_buf);
     }
 }
