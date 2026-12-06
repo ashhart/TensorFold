@@ -13,6 +13,7 @@ const tp_k = @import("contract_tp.zig");
 const controls_k = @import("contract_controls.zig");
 const attn_k = @import("contract_attn.zig");
 const merge_k = @import("contract_merge.zig");
+const pref_k = @import("contract_pref.zig");
 const flashnext_partials = @import("contract_flashnext_partials.zig");
 const flashnext_fp8 = @import("contract_flashnext_fp8.zig");
 const rows_k = @import("contract_inkling2_rows.zig");
@@ -79,6 +80,13 @@ pub fn main(init: std.process.Init) !u8 {
     var attn_exp = try attn_k.Attn.init(a, &dev, .exp_lanes);
     defer attn_exp.deinit();
     try kernels.append(a, attn_exp.kernel());
+    // XPU_ATTN_PREF's composition on both caches, then each with its two planted controls
+    const caches = std.enums.values(core.xpu_ref.prefix.Cache);
+    const plants = std.enums.values(pref_k.Plant);
+    var prefs: [caches.len * plants.len]pref_k.Pref = undefined;
+    for (&prefs, 0..) |*x, i| x.* = try pref_k.Pref.init(a, &dev, caches[i % caches.len], plants[i / caches.len]);
+    defer for (&prefs) |*x| x.deinit();
+    for (&prefs) |*x| try kernels.append(a, x.kernel());
     var merges: [std.enums.values(merge_k.Variant).len]merge_k.Merge = undefined;
     for (&merges, std.enums.values(merge_k.Variant)) |*x, v| x.* = try merge_k.Merge.init(a, &dev, v);
     defer for (&merges) |*x| x.deinit();
