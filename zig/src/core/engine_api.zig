@@ -266,6 +266,7 @@ pub const Open = struct {
     pub const fsrRefusal = @import("engine_fsr.zig").refusal;
     dir: []const u8,
     model_type: []const u8,
+    variant: ?[]const u8 = null,
     context: ?i64 = null,
     max_frames: ?u32 = null,
     silence: speech_guard.Config = .{},

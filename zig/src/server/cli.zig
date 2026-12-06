@@ -57,6 +57,7 @@ pub const flags = [_]Flag{
     .{ .name = "--vision-image-share", .choices = &.{ "request", "fixed" }, .native = true },
     .{ .name = "--vision-video-tokens", .native = true },
     .{ .name = "--context", .native = true },
+    .{ .name = "--variant", .native = true },
     .{ .name = "--profile", .choices = &.{"stable"}, .native = true },
     .{ .name = "--max-frames", .native = true },
     .{ .name = "--speed-up", .path = true, .native = !cuda_build },
@@ -346,6 +347,10 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
         out.chat_template = v;
         return;
     }
+    if (is(name, "--variant")) {
+        out.variant = v;
+        return;
+    }
     if (is(name, "--profile")) {
         if (is(v, "fast-exact")) return fail(u, a, "argument --profile: fast-exact is not yet qualified: it needs solo, concurrent 1/2/4/8 and resumed runs equal to stable, and a measurement where no served cell for its family gets slower", .{});
         if (is(v, "fast")) return fail(u, a, "argument --profile: fast is not planned: a speed mode that changes output tokens is not shipped, so the arithmetic class has no profile to join", .{});
@@ -476,6 +481,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .segments = args.segments,
         .loops = args.loops,
         .precision = args.precision,
+        .variant = args.variant,
         .embedding_residency = args.embedding_residency,
         .mtp_drafts = args.mtp_drafts,
         .mtp_confidence = args.mtp_confidence,
