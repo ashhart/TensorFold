@@ -1,5 +1,7 @@
 # Intel Arc (XPU): Nemotron 3.5 Lightning
 
+The separate [Qwen4 FP8 admission guide](qwen4-xpu-admission.md) describes the experimental W8A16 geometry and arithmetic gate.
+
 Status: experimental. One checkpoint, one card class, one request at a time. Everything below was measured on the setup in
 [Tested setup](#tested-setup); nothing is claimed for other cards.
 
