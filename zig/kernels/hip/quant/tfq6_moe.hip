@@ -1,0 +1,41 @@
+// TensorFold TFQ v6 wave32 HIP MoE kernels: A16 (BF16/FP32) and A8 (INT8 activation) paths (all RDNA2..RDNA4 targets).
+
+#include "quant/tfq6_moe_impl.hpp"
+
+extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_gu_a16(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
+    const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ x,
+    const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ act_out, uint32_t dims,
+    uint32_t inter, uint32_t experts, uint32_t x_div, uint32_t x_stride, uint32_t act_mode, float param0, float param1,
+    uint32_t flags) {
+    tf::rocm::tfq6_moe_gu_impl<false, false>(words, scales, su_sv, metas, x, items, members, act_out, dims, inter,
+                                             experts, x_div, x_stride, act_mode, param0, param1, flags);
+}
+
+extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_down_a16(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
+    const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ act_in,
+    const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ y_out, uint32_t dims,
+    uint32_t inter, uint32_t experts, uint32_t flags) {
+    tf::rocm::tfq6_moe_down_impl<false, false>(words, scales, su_sv, metas, act_in, items, members, y_out, dims, inter,
+                                               experts, flags);
+}
+
+extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_gu_a8(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
+    const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ x,
+    const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ act_out, uint32_t dims,
+    uint32_t inter, uint32_t experts, uint32_t x_div, uint32_t x_stride, uint32_t act_mode, float param0, float param1,
+    uint32_t flags) {
+    tf::rocm::tfq6_moe_gu_impl<true, false>(words, scales, su_sv, metas, x, items, members, act_out, dims, inter,
+                                            experts, x_div, x_stride, act_mode, param0, param1, flags);
+}
+
+extern "C" __global__ __launch_bounds__(256) void tf_tfq6_moe_down_a8(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
+    const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ act_in,
+    const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ y_out, uint32_t dims,
+    uint32_t inter, uint32_t experts, uint32_t flags) {
+    tf::rocm::tfq6_moe_down_impl<true, false>(words, scales, su_sv, metas, act_in, items, members, y_out, dims, inter,
+                                              experts, flags);
+}

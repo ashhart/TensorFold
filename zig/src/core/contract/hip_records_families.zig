@@ -14,6 +14,7 @@ pub const records = .{
     @import("hip_records_lighton_ocr.zig").records,
     @import("hip_records_qwen_vision.zig").records,
     @import("hip_records_relu2_widths.zig").records,
+    @import("hip_records_tfq6.zig").records,
 };
 
 /// Every family's records as one array.
@@ -59,6 +60,7 @@ test "HIP record counts stay pinned in their owning files" {
         @import("hip_records_stream_swiglu.zig").records.len,
         @import("hip_records_tail.zig").records.len,
         @import("hip_records_tap.zig").records.len,
+        @import("hip_records_tfq6.zig").records.len,
         @import("hip_records_vision.zig").records.len,
     };
     var expected: usize = hip.own_count;
