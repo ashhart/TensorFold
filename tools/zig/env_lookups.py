@@ -123,6 +123,7 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/native/disk_identity.zig", "p.environment(@tagName(w))"): "profile",
     ("zig/src/platform/environment.zig", "environment.get(r.name)"): "registry",
     ("zig/src/platform/environment.zig", "environment.get(canonical)"): "registry",
+    ("zig/src/platform/tune_catalog.zig", "environment.parse(k.name,value)"): "registry",
     ("zig/src/platform/optional_libraries.zig", "Sys.getenv(name)"): ("TENSORFOLD_LIBTURBOJPEG", "TENSORFOLD_LIBWEBP",
                                                                     "TENSORFOLD_LIBPDFIUM", "TENSORFOLD_AOTRITON",
                                                                     "MCDMA_RPC_LIBRARY"),
