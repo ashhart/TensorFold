@@ -1,6 +1,7 @@
 //! Method and path dispatch, as ``do_GET``, ``do_POST`` and ``do_DELETE`` route them.
 const speech = @import("speech.zig");
 const images = @import("images_generations.zig");
+const videos = @import("videos_generations.zig");
 const embeddings = @import("embeddings.zig");
 const std = @import("std");
 const api = @import("engine_api");
@@ -67,6 +68,10 @@ pub fn dispatch(srv: *Server, conn: *Conn, a: Allocator) void {
             if (srv.config.handover) return handover_routes.delete(srv, conn, a);
             return unknown(conn, a);
         }
+        if (videos.looksLike(conn.path)) {
+            if (videos.path(conn.path)) |node| return videos.delete(srv, conn, a, node);
+            return videos.reject(conn, a);
+        }
         return responses.delete(srv, conn, a, responses.route(route));
     }
     const message = std.fmt.allocPrint(a, "Unsupported method ({s})", .{http_conn.pyRepr(a, m) catch m}) catch return;
@@ -132,6 +137,10 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/benchmark/manifest")) return status.manifestRoute(srv, conn, a) catch {};
     if (std.mem.eql(u8, route, witness.path)) return witness.route(srv, conn, a);
     if (route.len == 0 or std.mem.eql(u8, route, "/health")) return status.health(srv, conn, a) catch {};
+    if (videos.looksLike(conn.path)) {
+        if (videos.path(conn.path)) |node| return videos.get(srv, conn, a, node);
+        return videos.reject(conn, a);
+    }
     if (std.mem.eql(u8, route, "/api/tags")) return ollama.tags(srv, conn, a);
     if (std.mem.eql(u8, route, "/api/show")) return ollama.show(srv, conn, a);
     if (std.mem.eql(u8, route, "/api/ps")) return ollama.ps(srv, conn, a);
@@ -156,6 +165,10 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         discardBody(conn, a);
         return @import("responses_background.zig").cancel(srv, conn, a, rid);
     }
+    if (videos.cancelPath(conn.path)) |vid| { // cancel bypasses admission
+        discardBody(conn, a);
+        return videos.cancel(srv, conn, a, vid);
+    }
     if (std.mem.eql(u8, route, flush.path)) { // an admin action outside admission: it waits for requests, holding no slot
         return flush.post(srv, conn, a);
     }
@@ -172,6 +185,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_speech = std.mem.eql(u8, route, "/v1/audio/speech");
     const is_voices = srv.config.voice.manage and std.mem.eql(u8, route, "/v1/voices");
     const is_images = std.mem.eql(u8, route, "/v1/images/generations");
+    const is_videos = @import("video_route.zig").creates(conn.path);
     const is_embedding = std.mem.eql(u8, route, "/v1/embeddings");
     const is_anthropic = anthropic.route(conn.path);
     const is_responses = if (responses.route(route)) |rid| rid.len == 0 else false;
@@ -191,13 +205,21 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     const is_ollama_generate = std.mem.eql(u8, route, "/api/generate");
     const is_ollama_embed = std.mem.eql(u8, route, "/api/embed");
     const is_ollama_show = std.mem.eql(u8, route, "/api/show");
-    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
+    if (videos.looksLike(conn.path) and !is_videos) { // malformed video shapes never reach chat or suffix routes
+        discardBody(conn, a);
+        return videos.reject(conn, a);
+    }
+    if (!is_voices and !is_ocr and !is_rerank and !is_embedding and !is_speech and !is_images and !is_videos and !is_slide and !is_slide_consolidate and !is_pin and imprint_op == null and handover_post == null and !is_anthropic and !is_responses and !is_decisions and !is_systemone and !is_chat and !is_ollama_chat and !is_ollama_generate and !is_ollama_embed and !is_ollama_show and !std.mem.endsWith(u8, route, "/completions")) {
         discardBody(conn, a);
         return unknown(conn, a);
     }
     const group: api.load_ledger.RouteGroup = if (is_chat or is_ollama_chat or is_ollama_generate) .chat_completions else if (is_responses) .responses else if (is_anthropic) .messages else if (is_embedding or is_ollama_embed) .embeddings else if (is_speech) .speech else if (std.mem.endsWith(u8, route, "/completions")) .completions else .other;
     const is_text = is_ocr or is_speech or is_anthropic or is_responses or is_decisions or is_systemone or is_chat or is_ollama_chat or is_ollama_generate or std.mem.endsWith(u8, route, "/completions");
     const kind: request_gate.RouteKind = .{ .text = is_text, .embedding = is_embedding or is_ollama_embed, .rerank = is_rerank, .systemone = is_systemone };
+    if (is_videos) { // these refuse before admission, an idle wake or reading the body
+        if (srv.config.confidential) return videos.refuseConfidential(conn, a);
+        if (srv.info.video == null) return videos.refuseNotSupported(conn, a);
+    }
     var entered = request_gate.enter(srv, a, conn.key_digest, group, kind);
     defer entered.held.release();
     conn.lease = if (entered.held.lease) |*lease| lease else null; // n choices count each against the caps
@@ -206,6 +228,7 @@ fn post(srv: *Server, conn: *Conn, a: Allocator) void {
     if (std.mem.eql(u8, route, "/v1/audio/speech")) return speech.post(srv, conn, a) catch {};
     if (is_voices) return voice_routes.post(srv, conn, a);
     if (is_images) return images.post(srv, conn, a) catch {};
+    if (is_videos) return videos.post(srv, conn, a, &entered.held);
     if (is_embedding) return embeddings.post(srv, conn, a);
     if (is_ollama_chat) return ollama.chat(srv, conn, a);
     if (is_ollama_generate) return ollama.generate(srv, conn, a);

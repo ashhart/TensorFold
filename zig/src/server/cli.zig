@@ -56,6 +56,10 @@ pub const flags = [_]Flag{
     .{ .name = "--vision-image-tokens", .native = true },
     .{ .name = "--vision-image-share", .choices = &.{ "request", "fixed" }, .native = true },
     .{ .name = "--vision-video-tokens", .native = true },
+    .{ .name = "--video-store-mib", .native = true },
+    .{ .name = "--video-ttl-seconds", .native = true },
+    .{ .name = "--video-max-jobs", .native = true },
+    .{ .name = "--video-queue-depth", .native = true },
     .{ .name = "--context", .native = true },
     .{ .name = "--profile", .choices = &.{"stable"}, .native = true },
     .{ .name = "--max-frames", .native = true },
@@ -303,6 +307,30 @@ fn apply(a: Allocator, out: *Args, name: []const u8, value: ?[]const u8, u: *Usa
             return std.mem.eql(u8, x, y);
         }
     }.f;
+    if (is(name, "--video-store-mib")) {
+        const n = try int(u, a, name, v);
+        if (n < 1 or n > (1 << 20)) return fail(u, a, "argument --video-store-mib: expected 1 to 1048576 MiB: '{s}'", .{v});
+        out.video_store_mib = @intCast(n);
+        return;
+    }
+    if (is(name, "--video-ttl-seconds")) {
+        const n = try int(u, a, name, v);
+        if (n < 1 or n > 365 * 24 * 60 * 60) return fail(u, a, "argument --video-ttl-seconds: expected 1 to 31536000 seconds: '{s}'", .{v});
+        out.video_ttl_seconds = @intCast(n);
+        return;
+    }
+    if (is(name, "--video-max-jobs")) {
+        const n = try int(u, a, name, v);
+        if (n < 1 or n > 4096) return fail(u, a, "argument --video-max-jobs: expected 1 to 4096 jobs: '{s}'", .{v});
+        out.video_max_jobs = @intCast(n);
+        return;
+    }
+    if (is(name, "--video-queue-depth")) {
+        const n = try int(u, a, name, v);
+        if (n < 1 or n > 256) return fail(u, a, "argument --video-queue-depth: expected 1 to 256 jobs: '{s}'", .{v});
+        out.video_queue_depth = @intCast(n);
+        return;
+    }
     if (is(name, "--silence-floor-dbfs") or is(name, "--silence-seconds")) {
         const level = try float(u, a, name, v);
         if (is(name, "--silence-floor-dbfs")) out.silence.floor_dbfs = level else out.silence.seconds = level;

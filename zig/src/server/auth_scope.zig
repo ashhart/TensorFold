@@ -81,10 +81,12 @@ pub fn allows(scopes: Scopes, method: []const u8, raw_path: []const u8) bool {
     const route = routePath(raw_path);
     if (std.mem.eql(u8, method, "GET")) {
         if ((scopes.inference or scopes.read) and (oneOf(route, &listing) or modelId(route) != null)) return true;
+        if (scopes.inference and @import("video_route.zig").allowed(method, raw_path)) return true;
         return scopes.read and oneOf(route, &reading);
     }
-    const put = std.mem.eql(u8, method, "PUT") and putRoute(route);
-    return scopes.inference and (std.mem.eql(u8, method, "POST") or put) and oneOf(route, &inferring);
+    if (std.mem.eql(u8, method, "DELETE")) return scopes.inference and @import("video_route.zig").allowed(method, raw_path);
+    if (std.mem.eql(u8, method, "POST")) return scopes.inference and (oneOf(route, &inferring) or @import("video_route.zig").allowed(method, raw_path));
+    return scopes.inference and std.mem.eql(u8, method, "PUT") and putRoute(route);
 }
 
 /// The id in GET /v1/models/{id} or /models/{id}, still escaped; a path ending in /models stays the listing's alias.

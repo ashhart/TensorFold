@@ -128,6 +128,11 @@ test {
     _ = @import("request_limits_test.zig");
     _ = @import("speech.zig");
     _ = @import("images_generations.zig");
+    _ = @import("video_jobs.zig");
+    _ = @import("videos_generations.zig");
+    if (comptime @import("builtin").os.tag != .windows) _ = @import("videos_generations_test.zig"); // over a Unix socket pair
+    _ = @import("video_jobs_test.zig"); // the same fake engine, no sockets
+    if (comptime @import("builtin").os.tag != .windows) _ = @import("videos_auth_test.zig"); // real auth over sockets
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_batch_test.zig"); // uses a socketpair test
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_progress_test.zig"); // the same
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_sequence_progress_test.zig"); // the same
