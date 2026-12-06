@@ -184,7 +184,7 @@ test "GLM gather post: TF_GLM_ROCE_FUSE off keeps the ordinary gather; eligible 
         fast.gathers = 0;
         var g: cuda.tp_group.Group = .{ .lib = lib, .comm = null, .rank = me, .world = 2, .fast = &fast };
         var b: tp.group.Backend = .{ .d = &drv, .lib = &lib, .comm = null, .rank = @intCast(me), .world = 2, .group = &g };
-        var f: Forward = .{ .d = &drv, .m = undefined, .stream = stream, .ranks = x.r[me .. me + 1], .exchange = .{ .nccl = .{ .lib = &lib, .comm = null, .collective = b.collective() } } };
+        var f: Forward = .{ .d = &drv, .m = undefined, .stream = stream, .ranks = x.r[me .. me + 1], .exchange = .{ .nccl = .{ .lib = &lib, .comm = null, .collective = b.collective(), .group = &g } } };
         n = 0;
         const send = gathered(me) + me * bytes;
         try std.testing.expect(!try f.resolve(rows, residual));

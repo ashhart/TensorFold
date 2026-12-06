@@ -478,24 +478,20 @@ pub const Gather = struct {
             }
         }
     }
-
     /// The cap every rank tests in ``fits``: the smallest of theirs, which each rank's slot holds.
     fn agreedCap(caps: []const u64) usize {
         var cap = caps[0];
         for (caps[1..]) |c| cap = @min(cap, c);
         return @intCast(cap);
     }
-
     /// Whether a gather of ``bytes`` a rank goes this way: the size alone decides, so every rank picks the same path.
     pub fn fits(g: *const Gather, bytes: usize) bool {
         return bytes > 0 and bytes <= g.max_bytes and bytes % 16 == 0;
     }
-
     /// Every rank's ``bytes`` from ``send`` into ``recv`` in rank order (as ncclAllGather); misaligned is an error.
     pub fn gather(g: *Gather, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, bytes: usize) !void {
         return @import("roce_launch.zig").gather(g, stream, send, recv, bytes, null);
     }
-
     /// TP2's rank fold and residual/HC post after the stripe flags; false keeps the ordinary gather and post.
     pub fn gatherPost(g: *Gather, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, p: @import("roce_launch.zig").Post) !bool {
         if (g.post_fn == null or g.world != 2) return false;
@@ -504,14 +500,12 @@ pub const Gather = struct {
         try @import("roce_launch.zig").gather(g, stream, send, recv, p.bytes(), p);
         return true;
     }
-
     /// In-place rank-order FP32 all-reduce over RoCE; returns false to fall back to NCCL.
     pub fn sumF32(g: *Gather, stream: abi.Stream, values: abi.DevicePtr, bytes: usize) !bool {
         if (g.sum_f32_fn == null or !g.fits(bytes) or values % 16 != 0) return false;
         try @import("roce_launch.zig").sumF32(g, stream, values, bytes);
         return true;
     }
-
     pub fn gatherFused(g: *Gather, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, bytes: usize, d: usize, epilogue: Post) !void {
         return @import("roce_fuse_launch.zig").run(g, stream, send, recv, bytes, d, epilogue);
     }
