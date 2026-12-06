@@ -335,10 +335,11 @@ __device__ __forceinline__ void plan_wm(const int* __restrict__ picks, int P, in
     run[e] = 0;
   }
   __syncthreads();
-  const bool ok = tid < P;
-  // Synthetic negative IDs (-1 - lane, lane < 32) are only for __match_any_sync grouping, never dereferenced.
-  const int e = ok ? picks[tid] : -1 - lane;
-  if (ok) atomicAdd(&cnt[e], 1);
+  const bool active = tid < P;
+  // Synthetic negative IDs (-1 - lane) only group idle lanes in __match_any_sync; only valid IDs index the arrays.
+  const int e = active ? picks[tid] : -1 - lane;
+  const bool valid = active && e >= 0 && e < E;
+  if (valid) atomicAdd(&cnt[e], 1);
   __syncthreads();
   const int o = place_items(tid < E ? cnt[tid] : 0, E, T, items, counts);
   if (tid < E) off[tid] = o;
@@ -349,10 +350,10 @@ __device__ __forceinline__ void plan_wm(const int* __restrict__ picks, int P, in
   const int below = __popc(same & ((1u << lane) - 1u));
   for (int w = 0; w < nw; ++w) {
     if (warp == w) {
-      const int base = ok ? run[e] : 0;
+      const int base = valid ? run[e] : 0;
       __syncwarp();
-      if (ok && below == 0) run[e] = base + __popc(same);
-      if (ok) members[off[e] + base + below] = tid;
+      if (valid && below == 0) run[e] = base + __popc(same);
+      if (valid) members[off[e] + base + below] = tid;
     }
     asm volatile("bar.sync 1, %0;" ::"r"(32 * nw) : "memory");
   }
