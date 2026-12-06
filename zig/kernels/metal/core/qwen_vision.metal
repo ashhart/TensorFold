@@ -43,15 +43,16 @@ struct UdPromptExpert {
     const device int* P = G[i].p;
     const uint first = G[i].group_y << swz;
     if (ty < first || ty >= first + uint(P[7])) continue;
-    tg.y -= G[i].group_y;
+    uint3 local_tg = tg;
+    local_tg.y -= G[i].group_y;
     A += ulong(G[i].row0) * P[3];
     D += ulong(G[i].row0) * P[5];
     const UdPromptExpert ex = E[G[i].expert];
     const device bfloat16_t* B = G[i].projection == 0 ? ex.gate : G[i].projection == 1 ? ex.up : ex.down;
     if (P[0] % 64 == 0) {
-      tfp::gemm_nax<bfloat16_t, false, true, true, true, false, 64, 128, 256, 2, 4>(A, B, D, P, tg, sg, lane);
+      tfp::gemm_nax<bfloat16_t, false, true, true, true, false, 64, 128, 256, 2, 4>(A, B, D, P, local_tg, sg, lane);
     } else {
-      tfp::gemm_nax<bfloat16_t, false, true, false, true, false, 64, 128, 256, 2, 4>(A, B, D, P, tg, sg, lane);
+      tfp::gemm_nax<bfloat16_t, false, true, false, true, false, 64, 128, 256, 2, 4>(A, B, D, P, local_tg, sg, lane);
     }
     return;
   }
