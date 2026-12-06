@@ -6,6 +6,7 @@ const config = @import("config.zig");
 const bind = @import("exlr8_bind.zig");
 const fixture = @import("exlr8_fixture.zig");
 const plan = @import("plan.zig");
+const jobs = @import("exlr8_jobs.zig");
 const a = t.allocator;
 
 const files_txt = @embedFile("fixtures/exlr8_expert_files.txt");
@@ -236,4 +237,65 @@ test "Inkling 2 EXLR8 inventory: the K2/K3/K4 release is refused at its first in
         try t.expectError(error.Exlr8Bind, bind.bind(a, t.io, dir, m.name, &c.text, false, &why));
         try t.expectEqualStrings("experts/exlr8-layer-000.index.safetensors: no __metadata__; FORMAT.md (all safetensors files) requires its format, and the index's geometry and widths", why.text());
     }
+}
+
+/// The table's units with their real widths and books, data and scales zero: jobs depend only on width and place.
+const Widths = struct {
+    table: *const bind.Table,
+    l: usize,
+    zeros: []const u8,
+
+    const scales: [128]f16 = @splat(0);
+    const signs_in: [jobs.hidden]i8 = @splat(1);
+
+    pub fn half(s: Widths, e: usize, p: bind.Proj, u: usize) !ex.experts.Half {
+        const slot = s.table.at(s.l, e, p, u);
+        const block = scales[0..jobs.blocks];
+        return .{ .k = 0, .half_width = slot.twice_k, .book = slot.book, .dims = jobs.hidden, .proj = p, .trellis = s.zeros[0 .. jobs.hidden * 8 * @as(usize, slot.twice_k)], .chan = &scales, .block = block, .signs = &signs_in, .checksum = 0, .base_verified = true };
+    }
+
+    pub fn signs(_: Widths) jobs.Signs {
+        return .{ .in = &signs_in, .out = &signs_in };
+    }
+};
+
+test "Inkling 2 EXLR8 inventory: the bit225 release's job tables pack every unit at its own width, 6,879,707,136 bytes" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var lines = std.mem.tokenizeScalar(u8, manifests_txt, '\n');
+    const m = try parseLine(lines.next().?);
+    var why: config.Why = .{};
+    var table = try bind.build(a, try ex.manifest.Document.parse(mem, try fixture.manifest(mem, "bit225", "", 128, 9, m.digits)), try widthFiles(mem, "bit225"), 128, 9, 2304, &why);
+    defer table.deinit();
+    const zeros = try mem.alloc(u8, jobs.hidden * 8 * 8);
+    @memset(zeros, 0);
+    var units: [9]usize = @splat(0);
+    var bytes: usize = 0;
+    for (0..24) |l| {
+        var layer = try jobs.Layer.init(a, Widths{ .table = &table, .l = l, .zeros = zeros }, 128);
+        defer layer.deinit(a);
+        const pk = &layer.pack;
+        for (layer.descriptors, 0..) |d, e| {
+            for (d.gu, 0..) |j, i| {
+                const slot = table.at(l, e, if (i < 9) .gate else .up, i % 9);
+                try t.expectEqual((try ex.codec.Trellis.init(slot.twice_k, .pmcgx)).gpuTag(), j.k);
+                try t.expectEqual(@as(u32, 18), j.blocks);
+                units[slot.twice_k] += 1;
+                for (pk.bases.items[j.base..][0..18]) |at| try t.expect(at + 64 * 16 * @as(usize, slot.twice_k) <= pk.bytes.items.len);
+            }
+            const w = table.at(l, e, .down, 0).twice_k;
+            units[w] += 9;
+            for (d.down) |j| {
+                try t.expectEqual((try ex.codec.Trellis.init(w, .pmcgx)).gpuTag(), j.k);
+                try t.expectEqual(@as(u32, 9), j.blocks);
+                for (pk.bases.items[j.base..][0..9]) |at| try t.expect(at + 64 * 16 * @as(usize, w) <= pk.bytes.items.len);
+            }
+            try t.expect(d.suh + 9 * 128 <= pk.halves.items.len and d.sv + 18 <= pk.halves.items.len);
+        }
+        bytes += pk.bytes.items.len;
+    }
+    try t.expectEqual(@as(usize, 62208), units[4]);
+    try t.expectEqual(@as(usize, 20736), units[6]);
+    try t.expectEqual(@as(usize, 6_879_707_136), bytes);
 }
