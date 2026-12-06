@@ -75,17 +75,12 @@ const prompt_names = [8][]const u8{
     "tf_tfq5_prompt_nax_r7", "tf_tfq5_prompt_nax_r8", "tf_tfq5_prompt_nax_r9", "tf_tfq5_prompt_nax_r10",
 };
 
-/// Picks Split-K factor in `1..8` so small-R projections saturate all Apple Silicon GPU cores.
-pub fn pickSplitK(n: u32, k: u32, rows: u32) u32 {
-    if (rows == 0 or rows > 8 or n < 128 or k < 256) return 1;
+/// Split-K in `1..8` from the shape alone (the one-row split), never the row count: one sum order at any batch.
+pub fn pickSplitK(n: u32, k: u32) u32 {
+    if (n < 128 or k < 256) return 1;
     const nbr = n >> 7;
-    const nbc = k >> 7;
-    const r_tiles: u32 = if (rows == 1) 1 else (rows + 3) / 4;
-    const active = nbr * r_tiles;
-    const target_tgs: u32 = 128;
-    if (active >= target_tgs) return 1;
-    const want = (target_tgs + active - 1) / active;
-    return @max(@as(u32, 1), @min(@as(u32, 8), @min(want, nbc)));
+    if (nbr >= 128) return 1;
+    return @max(@as(u32, 1), @min(@as(u32, 8), @min((128 + nbr - 1) / nbr, k >> 7)));
 }
 
 pub const Pipelines = struct {
@@ -222,7 +217,7 @@ pub fn encodeDecode(
     }
     const idx: usize = @intCast(w.rate_x2 - 3);
     const nbc = w.k >> 7;
-    const split_k = if (split_k_req == 0) pickSplitK(w.n, w.k, rows) else @min(split_k_req, nbc);
+    const split_k = if (split_k_req == 0) pickSplitK(w.n, w.k) else @min(split_k_req, nbc);
     const part_ref = if (split_k > 1) (partials orelse return error.MissingPartialsBuffer) else y;
     const su_ref = w.su orelse w.lut_fp16;
     const sv_ref = w.sv orelse w.lut_fp16;
@@ -282,7 +277,7 @@ pub fn encodeDecodeMixed(
         return error.InvalidTfq5Geometry;
     }
     const nbc = w.k >> 7;
-    const split_k = if (split_k_req == 0) pickSplitK(w.n, w.k, rows) else @min(split_k_req, nbc);
+    const split_k = if (split_k_req == 0) pickSplitK(w.n, w.k) else @min(split_k_req, nbc);
     const part_ref = if (split_k > 1) (partials orelse return error.MissingPartialsBuffer) else y;
     const su_ref = w.su orelse w.lut_fp16;
     const sv_ref = w.sv orelse w.lut_fp16;
@@ -516,11 +511,9 @@ pub fn encodeOwnPicks(
 }
 
 test "TFQ5 Metal: Split-K heuristic saturates cores on small-R projections" {
-    try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336, 1));
-    try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336, 4));
-    try std.testing.expectEqual(@as(u32, 2), pickSplitK(8192, 14336, 1));
-    // 14336/128 = 112 row blocks x 1 row tile = 112 active < 128 target, so ceil(128/112) = 2.
-    try std.testing.expectEqual(@as(u32, 2), pickSplitK(14336, 4096, 4));
-    // tfq6's contract: no rows means no work, not a divide by zero
-    try std.testing.expectEqual(@as(u32, 1), pickSplitK(4096, 14336, 0));
+    try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336));
+    try std.testing.expectEqual(@as(u32, 2), pickSplitK(8192, 14336));
+    // 14336/128 = 112 row blocks < 128 threadgroups, so ceil(128/112) = 2 at any row count.
+    try std.testing.expectEqual(@as(u32, 2), pickSplitK(14336, 4096));
+    try std.testing.expectEqual(@as(u32, 1), pickSplitK(16384, 4096));
 }
