@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA: a dense MLP (layers 0 to 2) stored as bf16 is read as bf16 in any checkpoint, not only an EXL3 one, where a ModelOpt checkpoint that left those layers unquantized was refused by the module's name; checkpoints whose dense layers are NVFP4 or MXFP8 load as before (#3680). Thanks to @Bizuayeu.
+
 - Server: `serve --slide-graph` takes a lock so a second process cannot overwrite the graph, a damaged graph is kept instead of replaced, cluster pulls ignore answers from nodes they did not ask, and learned states carry a SHA-256.
 
 - CUDA sm_120a and sm_121a: FP8 prompt MMA can use the full-rate mxf8f6f4 instruction with unit scales, bit-identical to the plain FP8 form (#5988). Thanks @joshuaswarren.
