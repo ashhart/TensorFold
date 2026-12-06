@@ -42,6 +42,7 @@ pub const Digest = struct {
         inline for (.{ "anchor", "m_prev", "norm", "rms", "t", "delta", "sh_g", "sh_u", "sh_act", "sh_xs", "sh_out", "sh_out16" }) |f| {
             d.add(if (@field(s, f)) |b| b.ptr else 0);
         }
+        if (s.m0) |buffer| d.add(buffer.ptr);
     }
 
     pub fn final(d: *Digest) u64 {
