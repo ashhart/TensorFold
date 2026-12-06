@@ -101,7 +101,7 @@ pub fn renderStatusJsonWithOpen(st: *st_mod.State, open_targets: []const open.Op
         const active_gflops = if (s.active_us > 0) flops / (s.active_us * 1e3) else 0;
         try o.print("{{\"id\":{d},\"role\":", .{s.id});
         try pol.writeJsonString(o, s.role());
-        try o.print(",\"phase\":\"{s}\",\"n\":{d},\"k\":{d},\"bits\":{d},\"group\":{d},\"sk\":{d},\"external_sums\":{},\"calls\":{d},\"last_rows\":{d},\"weight_mb\":{d:.2},\"state\":\"{s}\",\"stage\":{d},\"gen\":{d},\"explored\":{d},\"space\":{d},\"tested\":{d},\"promotions\":{d},\"bit_exact\":{}", .{
+        try o.print(",\"phase\":\"{s}\",\"n\":{d},\"k\":{d},\"bits\":{d},\"group\":{d},\"sk\":{d},\"external_sums\":{},\"calls\":{d},\"last_rows\":{d},\"peak_rows\":{d},\"checked_rows\":{d},\"served_blocks\":{d},\"weight_mb\":{d:.2},\"state\":\"{s}\",\"stage\":{d},\"gen\":{d},\"explored\":{d},\"space\":{d},\"tested\":{d},\"promotions\":{d},\"bit_exact\":{}", .{
             @tagName(s.key.phase),
             s.key.n,
             s.key.k,
@@ -111,6 +111,9 @@ pub fn renderStatusJsonWithOpen(st: *st_mod.State, open_targets: []const open.Op
             s.key.external_sums,
             s.calls,
             s.last_rows,
+            s.peak_rows,
+            s.checked_rows,
+            s.served_blocks,
             @as(f64, @floatFromInt(s.weight_bytes)) / 1e6,
             @tagName(s.state),
             s.stage,
