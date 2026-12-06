@@ -294,14 +294,14 @@ test "LoopCD's sidecar keys: the published defaults read, its ref and switches c
     defer first.deinit();
     const c2 = try la.parseConfig(first.value);
     try tt.expect(c2.cd_ref_first and !c2.cd_rms_match and c2.cd_omega == 0.25);
-    for ([_][]const u8{ "{\"loop_cd_ref\":\"last\"}", "{\"loop_cd_ref\":1}", "{\"loop_cd_omega\":\"x\"}", "{\"loop_cd_rms_match\":1}", "{\"loop_cd_thinking\":\"yes\"}" }) |bad| {
+    for ([_][]const u8{ "{\"loop_cd_ref\":\"last\"}", "{\"loop_cd_ref\":1}" }) |bad| {
         const d = try std.json.parseFromSlice(std.json.Value, tt.allocator, bad, .{});
         defer d.deinit();
-        try tt.expectError(error.BadLoopConfig, la.parseConfig(d.value));
+        try tt.expectError(error.BadLoopCdRef, la.parseConfig(d.value));
     }
     var inf = c;
     inf.cd_omega = std.math.inf(f32);
-    try tt.expectError(error.BadLoopConfig, inf.check(.{}));
+    try tt.expectError(error.BadLoopCdOmega, inf.check(.{}));
 }
 
 test "LoopCD-Hidden sits before the coda's first layer at two passes or more; omega 0 leaves the order as it was" {
@@ -467,4 +467,8 @@ test "LoopCD-Hidden on the CPU: the published formula, ratio kept, RMS matched, 
             try tt.expectApproxEqRel(@as(f64, 1), dot / @sqrt(so * hh), 1e-6);
         }
     }
+}
+
+test {
+    _ = @import("loop_adapter_diagnostics_test.zig");
 }
