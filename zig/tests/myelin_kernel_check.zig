@@ -183,14 +183,82 @@ fn benchQwenShapes(a: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: 
     }
 }
 
+/// 8-bit g64 at the 27B's shapes and K splits: wide-slot schedules against the served kernel at each dispatch width.
+fn benchWideQ8(a: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, order: lane.RegOrder, rng: std.Random) !void {
+    const shapes = [_]struct { name: []const u8, n: u32, k: u32, sk: u8 }{
+        .{ .name = "gate_up", .n = 34816, .k = 5120, .sk = 2 },
+        .{ .name = "down", .n = 5120, .k = 17408, .sk = 8 },
+        .{ .name = "gdn_qkv", .n = 10240, .k = 5120, .sk = 4 },
+        .{ .name = "attn_q", .n = 12288, .k = 5120, .sk = 4 },
+    };
+    const genomes = [_]myelin.Genome{ .{ .pf = 0 }, .{ .rm = 2, .pf = 0 }, .{ .rm = 4, .pf = 0 }, .{ .rm = 2, .pf = 0, .swizzle = 4 }, .{ .sg_m = 2, .pf = 0 } };
+    const widths = [_]u32{ 16, 32, 48, 64, 96, 128 };
+    const rows = myelin.exact.wide_rows;
+    for (shapes) |sh| {
+        const key = myelin.ShapeKey{ .n = sh.n, .k = sh.k, .bits = 8, .group = 64, .sk = sh.sk, .phase = .prefill, .external_sums = true };
+        var ranges: [2][2]usize = undefined;
+        const base_l = myelin.bench.layoutFor(key, myelin.Genome.baseline(false), &ranges);
+        const wbytes = key.weightBytes();
+        const wts = try a.alloc(myelin.bench.WeightSet, @intCast(std.math.clamp((64 * 1024 * 1024 + wbytes - 1) / wbytes, 2, 6)));
+        defer {
+            for (wts) |w| {
+                w.w.buf.deinit();
+                w.sb.buf.deinit();
+            }
+            a.free(wts);
+        }
+        for (wts) |*w| w.* = try fillWeights(a, device, order, base_l, rng);
+        const x = try device.buffer(@as(usize, rows) * sh.k * 2, opts);
+        defer x.deinit();
+        const xs_raw = x.slice(u16, @as(usize, rows) * sh.k);
+        for (xs_raw) |*v| v.* = bf16((rng.float(f32) - 0.5) * 2.0);
+        const given = try device.buffer((sh.k / 64) * @as(usize, rows) * 4, opts);
+        defer given.deinit();
+        const g_sl = given.slice(f32, (sh.k / 64) * @as(usize, rows));
+        for (0..rows) |m| for (0..sh.k / 64) |grp| {
+            var acc: f32 = 0;
+            for (0..64) |i| acc += @as(f32, @bitCast(@as(u32, xs_raw[m * sh.k + grp * 64 + i]) << 16));
+            g_sl[grp * rows + m] = acc;
+        };
+        const y_ref = try device.buffer(@as(usize, rows) * sh.n * 2, opts);
+        defer y_ref.deinit();
+        const y_cand = try device.buffer(@as(usize, rows) * sh.n * 2, opts);
+        defer y_cand.deinit();
+        const base_p = try lane.Projection.init(a, device, base_l);
+        defer base_p.deinit();
+        const sums: lane.Sums = .{ .ref = .{ .buf = given }, .stride = rows };
+        for (genomes) |g| {
+            if (!g.isValid(key, false)) continue;
+            var dbuf: [96]u8 = undefined;
+            var c = myelin.bench.compileCandidate(a, io, device, key, g) catch |e| {
+                std.debug.print("Q8WIDE {s:<8} sk{d} {s:<18} does not compile: {s}\n", .{ sh.name, sh.sk, g.formatDna(&dbuf), @errorName(e) });
+                continue;
+            };
+            defer c.deinit(a);
+            const t0 = std.Io.Clock.awake.now(io).toNanoseconds();
+            const found = try myelin.bench.checkRows(queue, key, base_p, c.projection, wts[0], x, sums, y_ref, y_cand, 1, rows, null);
+            const check_ms = @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).toNanoseconds() - t0)) / 1e6;
+            std.debug.print("Q8WIDE {s:<8} sk{d} {s:<18} rows 1..{d} {s} in {d:.0} ms |", .{ sh.name, sh.sk, g.formatDna(&dbuf), rows, @tagName(found), check_ms });
+            if (found != .equal) return error.MyelinBitMismatch;
+            for (widths) |r| {
+                const tm = try myelin.bench.timePair(queue, base_p, c.projection, wts, x, sums, y_ref, y_cand, r, 3, null);
+                std.debug.print(" r{d}: {d:.0}->{d:.0}us {d:.1}%", .{ r, tm.base_us, tm.cand_us, if (tm.base_us > 0) (tm.base_us - tm.cand_us) / tm.base_us * 100.0 else 0 });
+            }
+            std.debug.print("\n", .{});
+        }
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const args = try init.minimal.args.toSlice(a);
     var allow_sk = false;
     var verbose = false;
+    var q8 = false;
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--sk")) allow_sk = true;
         if (std.mem.eql(u8, arg, "--verbose")) verbose = true;
+        if (std.mem.eql(u8, arg, "--q8")) q8 = true;
     }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -204,5 +272,6 @@ pub fn main(init: std.process.Init) !void {
     const rng = prng.random();
     const n = try verifyCorrectness(a, init.io, device, queue, order, rng);
     std.debug.print("MYELIN BIT-EXACT CHECK PASS: {d} GPU cases 100% byte-identical to baseline tf_lane_reg\n", .{n});
+    if (q8) return benchWideQ8(a, init.io, device, queue, order, rng);
     try benchQwenShapes(a, init.io, device, queue, order, rng, allow_sk, verbose);
 }

@@ -30,8 +30,19 @@ search never tries one and the check refuses one.
 
 A variant replaces the served kernel only if its output bytes equal the served kernel's:
 
-- **Lane projections.** The variant is compared at every row count from 1 to its test rows, at most 64. It then
-  serves only those row counts; larger dispatches keep the served kernel.
+- **Lane projections.** A candidate is compared at every row count from 1 to its test rows, at most 64, and
+  timed at one of them. A dispatch of more than 16 rows takes its shape's wide slot whether a prompt pass or a
+  decode round made it: the served kernel has one key for both, and a wide dispatch has schedules a one-block
+  round cannot use.
+  A variant runs a dispatch only if it was compared at that many rows and timed no slower than the served
+  kernel at that count of 16-row blocks. A promotion covers the block count it was timed at. While the server
+  is idle the variant is timed at each other block count its slot dispatches, and compared at every row count
+  past its test rows on the way, up to 128 (one dispatch of the served kernel's short key). Where it is
+  slower, differs, or has not been checked yet, the dispatch keeps the served kernel.
+  A candidate is timed against what a dispatch of its benched rows runs today, which is the served kernel
+  wherever the variant in place does not run. `/v1/myelin/status` reports each shape's `checked_rows`,
+  `served_blocks` (bit b set: it runs dispatches of b + 1 blocks) and `peak_rows`, and counts as witness calls
+  only the dispatches the variant ran.
 - **Helper kernels** (norms, the MLP activation, the group sums, the DeltaNet gate, attention's output gate and
   the MoE activation). These are compared at one row and replace the served kernel only in one-row (decode)
   dispatches.
