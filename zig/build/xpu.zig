@@ -46,7 +46,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         c.setCwd(b.path("."));
         c.addFileInput(b.path("zig/kernels/xpu/gemma4/attn_rows_g4.cl"));
         for ([_][]const u8{ "flashnext.cl", "fn_dpas.cl", "fn_mixers.cl", "fn_moe_head.cl" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/flashnext/{s}", .{part})));
-        for ([_][]const u8{ "glue.cl", "glue_attn.cl", "glue_quant.cl", "shape.h" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/qwen27/{s}", .{part})));
+        for ([_][]const u8{ "glue.cl", "glue_attn.cl", "glue_quant.cl", "decode_prefix.cl", "shape.h" }) |part| c.addFileInput(b.path(b.fmt("zig/kernels/xpu/qwen27/{s}", .{part})));
         const dir = c.addOutputDirectoryArg(b.fmt("ocloc-{s}", .{k[0]}));
         _ = files.addCopyFile(dir.path(b, b.fmt("{s}.bin", .{k[0]})), b.fmt("{s}.bin", .{k[0]}));
     }
@@ -492,6 +492,9 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const tail_tests = b.addRunArtifact(b.addTest(.{ .root_module = qwen, .filters = &.{"xpu prompt tail:"} }));
     b.step("test-qwen27-prompt-tail-xpu-host", "The XPU 27B layer-63 prompt-tail plan without devices").dependOn(&tail_tests.step);
     step.dependOn(&tail_tests.step);
+    const option_tests = b.addRunArtifact(b.addTest(.{ .root_module = qwen, .filters = &.{"xpu options:"} }));
+    b.step("test-qwen27-options-xpu-host", "The XPU 27B runner's reopen resets its environment options, without devices").dependOn(&option_tests.step);
+    step.dependOn(&option_tests.step);
     const qwen4_inspect = b.createModule(.{
         .root_source_file = b.path("zig/qwen4_dflash2_host.zig"),
         .target = host,
