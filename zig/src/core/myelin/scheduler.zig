@@ -193,7 +193,9 @@ pub fn recordOutcome(
         rec.active_max_threads = out.cand_max_threads;
         rec.active_tgem_bytes = out.cand_tgem_bytes;
         rec.bit_exact = out.bit_exact and genome.bitExact(key);
-        if (rec.promotions == 0) {
+        rec.checked_rows = out.served_rows;
+        rec.served_blocks = @import("widen.zig").wonAt(bench_rows, out.served_rows);
+        if (rec.promotions == 0 or out.vs_main) {
             rec.baseline_us = out.baseline_us;
             rec.active_us = out.candidate_us;
             rec.gain_pct = out.gain_pct;
