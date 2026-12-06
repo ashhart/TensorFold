@@ -22,6 +22,11 @@ pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projectio
             }
             continue;
         }
+        if (comptime @hasDecl(@import("core"), "exlr8")) if (run.linear.exlr8) |w| {
+            const yr = Ref{ .buffer = y.buffer, .offset = y.offset + @as(usize, run.first) * 2 };
+            try k.exlr8.?.encode(input_encoder, w, .{ .buf = x.buffer, .off = x.offset }, .{ .buf = yr.buffer, .off = yr.offset }, rows, p.n);
+            continue;
+        };
         for (0..rows) |r| { // lane kernels take one row a launch until they write at a stride
             const xr = Ref{ .buffer = x.buffer, .offset = x.offset + r * p.k * 2 };
             const sr: ?quant.Sums = if (xs) |s| .{ .ref = .{ .buffer = s.ref.buffer, .offset = s.ref.offset + r * 4 }, .stride = s.stride } else null;
