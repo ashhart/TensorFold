@@ -55,7 +55,7 @@ pub const Kernels = struct {
             "tf_ink2_prep",
             "tf_ink2_prep_tree",
             "tf_ink2_prep_batched",
-            "tf_ink2_attn_scalar",
+            "tf_ink2_attn_decode_fast",
             "tf_ink2_attn_scalar_tree",
             "tf_ink2_attn_scalar_gqa",
             "tf_ink2_attn_scalar_gqa_batched",
@@ -65,12 +65,12 @@ pub const Kernels = struct {
             "tf_ink2_attn_prompt_tree_prefix",
             "tf_ink2_attn_prompt_tree_tail",
             "tf_ink2_rel_table",
-            "tf_ink2_attn_scalar_cached",
+            "tf_ink2_attn_decode_fast_cached",
             "tf_ink2_attn_scalar_gqa_cached",
             "tf_ink2_attn_depth_raw",
             "tf_ink2_attn_depth_fold",
         };
-        const reqs = [_]usize{ 32, 32, 32, 32, 32, 32, 32, 256, 128, 256, 256, 256, 32, 32, 32, 256, 128 };
+        const reqs = [_]usize{ 32, 32, 32, 128, 32, 32, 32, 256, 128, 256, 256, 256, 32, 128, 32, 256, 128 };
         for (libs, names, reqs, &pipes) |lib, name, req_threads, *pipe| {
             pipe.* = try mtl.Pipeline.init(device, lib, name, false);
             made += 1;
@@ -247,6 +247,7 @@ pub fn attendReusable(k: *const Kernels, e: anytype, r: planning.Rows, l: planni
         return attendImpl(k, e, r, l, stride, slots, meta, q, kv, rel, proj, part_o, part_ml, sink, gate, out, null);
     }
     try projectRelTable(k, e, r, meta.pos, rel, proj, tab);
+    e.barrier();
     return attendImpl(k, e, r, l, stride, decode_slots, meta, q, kv, rel, proj, part_o, part_ml, sink, gate, out, tab);
 }
 

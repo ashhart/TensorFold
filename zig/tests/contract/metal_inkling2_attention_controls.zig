@@ -8,6 +8,8 @@ pub const Which = enum {
     decode_sliding,
     decode_global,
     decode_global_long,
+    decode_fast_sliding,
+    decode_fast_global,
     sliding_prompt,
     prompt_m5,
     prompt_m5_long,
@@ -18,6 +20,7 @@ pub fn function(w: Which) []const u8 {
     return switch (w) {
         .prep_sliding, .prep_global => "tf_ink2_prep",
         .decode_sliding, .decode_global, .decode_global_long => "tf_ink2_attn_scalar",
+        .decode_fast_sliding, .decode_fast_global => "tf_ink2_attn_decode_fast",
         .sliding_prompt => "tf_ink2_attn_sliding_prompt",
         .prompt_m5, .prompt_m5_long, .prompt_pre_m5, .prompt_pre_m5_long => "tf_ink2_attn_prompt",
     };
@@ -29,13 +32,13 @@ pub fn isPreM5(w: Which) bool {
     return w == .prompt_pre_m5 or w == .prompt_pre_m5_long;
 }
 pub fn isSliding(w: Which) bool {
-    return w == .prep_sliding or w == .decode_sliding or w == .sliding_prompt;
+    return w == .prep_sliding or w == .decode_sliding or w == .decode_fast_sliding or w == .sliding_prompt;
 }
 pub fn isLong(w: Which) bool {
     return w == .decode_global_long or w == .prompt_m5_long or w == .prompt_pre_m5_long;
 }
 pub fn isAttention(w: Which) bool {
-    return w == .decode_sliding or w == .decode_global or w == .decode_global_long or w == .sliding_prompt or isPrompt(w);
+    return w == .decode_sliding or w == .decode_global or w == .decode_global_long or w == .decode_fast_sliding or w == .decode_fast_global or w == .sliding_prompt or isPrompt(w);
 }
 
 pub const Mutation = enum {
@@ -44,6 +47,9 @@ pub const Mutation = enum {
     prep_tau_off,
     decode_rel_late,
     decode_late_bias,
+    decode_fast_rel_late,
+    decode_fast_late_bias,
+    decode_fast_no_p_bf16,
     sliding_prompt_rel_late,
     sliding_prompt_late_bias,
     sliding_prompt_no_p_bf16,
@@ -61,6 +67,9 @@ pub const Mutation = enum {
             .prep_tau_off => "control: metal inkling2 attention global prep without tau tf_ink2_prep",
             .decode_rel_late => "control: metal inkling2 attention sliding relative projection one column late tf_ink2_attn_scalar",
             .decode_late_bias => "control: metal inkling2 attention sliding first key score boosted tf_ink2_attn_scalar",
+            .decode_fast_rel_late => "control: metal inkling2 attention decode fast relative projection one column late tf_ink2_attn_decode_fast",
+            .decode_fast_late_bias => "control: metal inkling2 attention decode fast first key score boosted tf_ink2_attn_decode_fast",
+            .decode_fast_no_p_bf16 => "control: metal inkling2 attention decode fast without bf16 probability rounding tf_ink2_attn_decode_fast",
             .sliding_prompt_rel_late => "control: metal inkling2 attention sliding prompt relative projection one column late tf_ink2_attn_sliding_prompt",
             .sliding_prompt_late_bias => "control: metal inkling2 attention sliding prompt first key score boosted tf_ink2_attn_sliding_prompt",
             .sliding_prompt_no_p_bf16 => "control: metal inkling2 attention sliding prompt without bf16 probability rounding tf_ink2_attn_sliding_prompt",
@@ -82,6 +91,7 @@ pub const Mutation = enum {
             .prep_swap_kv => .prep_sliding,
             .prep_tau_off => .prep_global,
             .decode_rel_late, .decode_late_bias => .decode_sliding,
+            .decode_fast_rel_late, .decode_fast_late_bias, .decode_fast_no_p_bf16 => .decode_fast_sliding,
             .sliding_prompt_rel_late, .sliding_prompt_late_bias, .sliding_prompt_no_p_bf16, .sliding_prompt_no_bias_bf16, .sliding_prompt_no_window => .sliding_prompt,
             .merge_no_sink => .decode_global,
             .prompt_rel_late, .prompt_late_bias => .prompt_m5,
@@ -107,6 +117,18 @@ pub const Mutation = enum {
             .decode_late_bias => .{
                 .from = "const float score = (dot_score * a.scale + bias) * LOG2E;",
                 .to = "const float score = (dot_score * a.scale + bias + (kp == from ? 128.0f : 0.0f)) * LOG2E;",
+            },
+            .decode_fast_rel_late => .{
+                .from = "df_b += simd_shuffle(r_lane, ushort(j)) * (need_b ? float(proj[j * EXTENT + d_safe]) : 0.0f);",
+                .to = "df_b += simd_shuffle(r_lane, ushort(j)) * (need_b ? float(proj[j * EXTENT + (d_safe + 1) % EXTENT]) : 0.0f);",
+            },
+            .decode_fast_late_bias => .{
+                .from = "const float df_sc = (tg_dot[t] * a.scale + tg_bias[t]) * LOG2E;",
+                .to = "const float df_sc = (tg_dot[t] * a.scale + tg_bias[t] + ((k0 + t) == from ? 128.0f : 0.0f)) * LOG2E;",
+            },
+            .decode_fast_no_p_bf16 => .{
+                .from = "const bfloat dp = bfloat(b0);",
+                .to = "const float dp = b0;",
             },
             .sliding_prompt_rel_late => .{
                 .from = "const float pv = need_bias ? float(proj[j * EXTENT + dist_safe]) : 0.0f;",

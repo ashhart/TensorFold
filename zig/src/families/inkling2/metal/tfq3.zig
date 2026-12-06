@@ -21,7 +21,7 @@ pub const tables_file_bytes = format.tables_file_bytes;
 pub const LayerHeader = format.LayerHeader;
 pub const ExpertMeta = format.ExpertMeta;
 
-/// Scratch bytes for FP16 forward-rotated activations `[max_rows, hidden]` (`256 * 2304 * 2 = 1.13 MiB`).
+/// Scratch bytes for FP16 forward-rotated activations `[max_rows, hidden]` (`1024 * 2304 * 2 = 4.50 MiB`).
 pub const xrot_bytes: usize = state.max_rows * state.hidden * 2;
 
 pub const Args = extern struct {
