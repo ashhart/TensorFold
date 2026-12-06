@@ -75,6 +75,16 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     step.dependOn(&utility_contract.step);
     const flash_contract = b.step("test-flashnext-contract-host", "Flash Next contract stress and rounding references without a GPU");
     flash_contract.dependOn(&writeback_contract.step);
+    const roce_sum = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_roce_sum_host.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-flashnext-roce-sum-contract-host", "Flash Next TP2 roce_sum_f32's record, cases, oracle and controls").dependOn(&roce_sum.step);
+    step.dependOn(&roce_sum.step);
+    flash_contract.dependOn(&roce_sum.step);
     flash_contract.dependOn(&utility_contract.step);
     const row_best_contract = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_row_best_ref.zig"),
