@@ -99,3 +99,13 @@ It retains PMCGX k2/k3 payloads and BF16 plain weights, including the MTP head a
 See the [Qwen3.8-27B recipe](recipes/qwen3.8-27b.md#kindling-ai-exlr8-bit235) for its current
 options and pending device qualification. The host pack diagnostic supplements the generic
 reference dumper; neither is a whole-model inference receipt.
+
+## Ornith-1.5-9B placement
+
+The `kindlingai/ornith-1.5-9b-exlr8-k2-k3-k4` release stores each of its 200 text matrices at K2, K3 and K4,
+each width with its own PMCGX trellis, record, checksum and side vectors (`M.kK.` names, FORMAT's dense widths).
+The shared Qwen plan reads it on the same Metal and CUDA paths as Qwen3.8-27B. `--variant k2|k3|k4` picks
+`manifests/exlr8-manifest-NAME.json` (default `k4`; a folder with `bit235` keeps it). Only the selected width is
+read, record-checked and checksum-verified; the other widths are header-checked and left unread. MTP and image
+tensors stay BF16. See the [Qwen3.8-27B recipe](recipes/qwen3.8-27b.md#kindling-ai-exlr8-ornith-15-9b) for options and
+pending device checks.
