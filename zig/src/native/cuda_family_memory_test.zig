@@ -266,37 +266,39 @@ test "Windows pool: WSL2 reads it too, TENSORFOLD_UNIFIED_HOST_COUNTS takes only
 }
 
 test "a vision tower's sizing refusal names the field, from the sizing path too" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
     const memory = @import("cuda_family_memory.zig");
     const api = @import("engine_api");
     const Tower = struct {
-        fn textWeightBytes(_: std.mem.Allocator, _: std.Io, _: []const u8) !?u64 {
+        pub fn textWeightBytes(_: std.mem.Allocator, _: std.Io, _: []const u8) !?u64 {
             return 0;
         }
-        fn visionBytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: u32, _: u32) !u64 {
+        pub fn visionBytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: u32, _: u32) !u64 {
             return error.Hy4VisionRope2dPercent;
         }
-        fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
+        pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
             return switch (err) {
                 error.Hy4VisionRope2dPercent => "--vision: vision_config.rope_2d_percent must be 1.0",
                 else => null,
             };
         }
-        const explains_open = true;
+        pub const explains_open = true;
     };
     var problem: []const u8 = "";
     const o: api.Open = .{ .dir = "d", .model_type = "m", .vision = .{} };
-    try t.expect((try memory.weights(Tower, t.allocator, t.io, o, &problem)) == null);
+    try t.expect((try memory.weights(Tower, arena.allocator(), t.io, o, &problem)) == null);
     try t.expectEqualStrings("--vision: vision_config.rope_2d_percent must be 1.0", problem);
     // without the family's explanation the sizing path still names its own failure
     const Plain = struct {
-        fn textWeightBytes(_: std.mem.Allocator, _: std.Io, _: []const u8) !?u64 {
+        pub fn textWeightBytes(_: std.mem.Allocator, _: std.Io, _: []const u8) !?u64 {
             return 0;
         }
-        fn visionBytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: u32, _: u32) !u64 {
+        pub fn visionBytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: u32, _: u32) !u64 {
             return error.Hy4VisionFullAttention;
         }
     };
     problem = "";
-    try t.expect((try memory.weights(Plain, t.allocator, t.io, o, &problem)) == null);
+    try t.expect((try memory.weights(Plain, arena.allocator(), t.io, o, &problem)) == null);
     try t.expectEqualStrings("cannot size the vision tower (Hy4VisionFullAttention)", problem);
 }
