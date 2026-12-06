@@ -142,3 +142,73 @@ test "centered scales add one in FP32 while direct scales preserve the original 
     defer std.testing.allocator.free(direct);
     try std.testing.expectEqualSlices(f32, &raw, direct);
 }
+
+test "Flash Next stitch: a missing later plane frees the earlier planes, and the concatenations own their failures" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    // part "a" carries its three planes; part "b" is missing its biases, so the stitch must fail
+    // after "a" is owned and free it (pre-repair the defer installed after the loop stranded it)
+    const names = [_][]const u8{ "a", "b" };
+    var header_buf: [512]u8 = undefined;
+    const fields = [_][]const u8{ "weight", "scales", "biases" };
+    var header = std.ArrayList(u8).empty;
+    defer header.deinit(a);
+    try header.appendSlice(a, "{");
+    for (names, 0..) |name, ni| for (fields, 0..) |field, fi| {
+        if (name[0] == 'b' and std.mem.eql(u8, field, "biases")) continue; // the missing plane
+        if (ni != 0 or fi != 0) try header.appendSlice(a, ",");
+        try header.appendSlice(a, try std.fmt.bufPrint(&header_buf, "\"{s}{s}\":{{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[0,2]}}", .{ name, field }));
+    };
+    try header.appendSlice(a, "}");
+    const shards = [_][]const u8{ "a", "b" };
+    for (shards) |shard| {
+        var data: [8 + 512 + 16]u8 = undefined;
+        var n: u64 = 0;
+        for (fields) |field| {
+            if (shard[0] == 'b' and std.mem.eql(u8, field, "biases")) continue;
+            n += 2;
+        }
+        const bytes = try std.fmt.bufPrint(&data, "{{\"a.weight\":{{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[0,2]}},\"a.scales\":{{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[2,4]}},\"a.biases\":{{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[4,6]}}}}", .{});
+        std.mem.writeInt(u64, data[0..8], bytes.len, .little);
+        @memcpy(data[8..][0..bytes.len], bytes);
+        for (0..6) |k| data[8 + bytes.len + k] = @intCast(shard[0] * 16 + k);
+        try tmp.dir.writeFile(io, .{ .sub_path = shard, .data = data[0 .. 8 + bytes.len + 6] });
+    }
+    var map_buf: [512]u8 = undefined;
+    const map = try std.fmt.bufPrint(&map_buf, "{{\"weight_map\":{{\"r.a.weight\":\"a\",\"r.a.scales\":\"a\",\"r.a.biases\":\"a\",\"r.b.weight\":\"b\",\"r.b.scales\":\"b\"}}}}", .{});
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, map, .{});
+    defer parsed.deinit();
+    var store: Store = .{ .gpa = a, .io = io, .dir = dir, .parsed = parsed };
+    defer store.deinit();
+    // the failure frees the owned "a" planes (the testing allocator's leak check is the assertion)
+    try std.testing.expectError(error.MissingTensor, owner.stitch(a, &store, "r", &names));
+    // a complete two-part stitch returns each part's bytes in order and the caller owns the result
+    const complete = [_][]const u8{ "a", "a" };
+    const got = try owner.stitch(a, &store, "r", &complete);
+    defer a.free(got.w);
+    defer a.free(got.s);
+    defer a.free(got.b);
+    try std.testing.expectEqual(@as(usize, 2), got.n);
+    try std.testing.expectEqual(@as(usize, 4), got.w.len);
+    try std.testing.expectEqual(@as(u8, 160), got.w[0]);
+    try std.testing.expectEqual(@as(u8, 176), got.w[2]);
+    // an allocation failure inside the first concatenation frees the parts; inside the second it
+    // frees the first result and the parts
+    var fail = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
+    var attempts: usize = 0;
+    while (attempts < 12) : (attempts += 1) {
+        fail = std.testing.FailingAllocator.init(a, .{ .fail_index = attempts });
+        const done = owner.stitch(fail.allocator(), &store, "r", &complete) catch |e| {
+            try std.testing.expectEqual(error.OutOfMemory, e);
+            continue;
+        };
+        // a run that succeeded: the caller owns exactly the concatenated bytes
+        fail.allocator().free(done.w);
+        fail.allocator().free(done.s);
+        fail.allocator().free(done.b);
+    }
+}
