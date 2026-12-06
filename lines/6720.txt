@@ -1,0 +1,1 @@
+- GLM-5.3-Flash Metal: enable structured output and forced tool_choice on one Mac while keeping speed-up pairs refusing grammars (#6720).
