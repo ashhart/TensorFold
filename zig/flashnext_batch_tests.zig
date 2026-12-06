@@ -134,6 +134,10 @@ test {
     _ = @import("flashnext_fsr_tests.zig");
 }
 
+test {
+    _ = @import("flashnext_ane_contract_test.zig");
+}
+
 test "Flash Next ANE default-off: unset and zero TF_ANE_COLUMNS keep the exact stock GPU prompt path" {
     const std = @import("std");
     const mtl = @import("metal");
