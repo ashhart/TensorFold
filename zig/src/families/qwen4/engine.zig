@@ -218,7 +218,7 @@ pub fn Engine(comptime G: type) type {
             if (rows != 1) return null;
             return if (e.gpu.profile) |*q| q else null;
         }
-        /// Kept positions a stream: the final streams (the residual before the readout) or each tap's attention input.
+        /// Kept positions a stream: the final streams (the residual before the readout) or each tapped layer's output.
         pub fn featureRows(e: *const Self) usize {
             return ringRows(e.o.window, e.absorb_rows);
         }

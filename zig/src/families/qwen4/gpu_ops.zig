@@ -26,7 +26,7 @@ pub fn Ops(comptime G: type) type {
         part: Group = .hc_attention,
         boundary: graph.Boundary = .attention,
         taps: ?Taps = null,
-        /// A drafter's tapped layers: each one's attention input (the hyper-connection mix) is kept as it is made.
+        /// A drafter's tapped layers: tap L is layer L's output, the mix entering layer L + 1, kept as it is made.
         pub const Taps = struct { ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
@@ -141,10 +141,18 @@ pub fn Ops(comptime G: type) type {
             const sums = try o.scratch.take(up.rows, o.model.c.hidden / 32, .f32);
             try o.gpu.hcMix(up, normed, out, sums);
             try o.note(o.trace_layer, o.trace_scope, "mix", out);
-            if (o.taps) |taps| if (o.boundary == .attention) if (o.trace_layer) |layer| {
-                for (taps.layers, 0..) |tapped, k| if (tapped == layer) try taps.keep(taps.ptr, k, out);
+            if (o.taps) |taps| if (o.entered()) |layer| {
+                for (taps.layers, 0..) |tapped, k| if (tapped + 1 == layer) try taps.keep(taps.ptr, k, out);
             };
             return out;
+        }
+        /// The layer this boundary's mix enters: an attention's own, the readout's one past the last (an MLP's: none).
+        fn entered(o: *const Self) ?usize {
+            return switch (o.boundary) {
+                .attention => o.trace_layer,
+                .readout => o.model.c.layers,
+                .mlp => null,
+            };
         }
         pub fn writeback(o: *Self, h: Tensor, branch: Tensor, injection: Tensor) !Tensor {
             // The residual is the only live input after its boundary, so this is the declared exact in-place view.
