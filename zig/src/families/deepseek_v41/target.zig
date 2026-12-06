@@ -521,12 +521,7 @@ pub const GpuTarget = struct {
 
     /// A tree chain's bits: chain row i takes the tree row the resolver put there (empty without a grammar).
     fn chainMasks(t: *GpuTarget, n: usize) ![]u32 {
-        if (t.tree_masks.len == 0) return &.{};
-        if (t.tree_rows == 0 or t.tree_masks.len % t.tree_rows != 0) return error.InvalidGrammarMasks;
-        const words = t.tree_masks.len / t.tree_rows;
-        const out = try t.f.gpa.alloc(u32, n * words);
-        for (t.tree.rows[0..n], 0..) |row, i| @memcpy(out[i * words ..][0..words], t.tree_masks[@as(usize, row) * words ..][0..words]);
-        return out;
+        return @import("target_masks.zig").chain(t.f.gpa, t.tree_masks, t.tree_rows, t.tree.rows[0..n]);
     }
 
     fn chainScored(p: *anyopaque, s: iface.Segment, out: []u32) anyerror!void {
