@@ -99,6 +99,8 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .norm_bf16 = &shaders.norm_bf16,
         .add_bf16 = &shaders.add_bf16,
         .add_preserve_bf16 = &shaders.add_preserve_bf16,
+        .add_fix_bf16 = &shaders.add_fix_bf16,
+        .add_fix_preserve_bf16 = &shaders.add_fix_preserve_bf16,
         .swiglu_bf16 = &shaders.swiglu_bf16,
         .norm_f32 = &shaders.norm_f32,
         .norm_f32_in = &shaders.norm_f32_in,
@@ -109,6 +111,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .swiglu_f32 = &shaders.swiglu_f32,
     });
     defer m.deinit();
+    std.debug.print("INFO TF_VULKAN_BF16_ADD_FIX={d}: the bf16 add runs {s} arithmetic\n", .{ @intFromBool(m.add_fix), if (m.add_fix) "the corrected" else "main's" });
 
     var passed: usize = 0;
     var total: usize = 0;
@@ -170,7 +173,7 @@ fn checkUnchanged(a: std.mem.Allocator, cmds: *vk.Commands, staging: vk.Buffer, 
 
 // Out = a + b bit for bit with the shader's pipeline (f32 add, one RNE bf16 store): three repeats, nonfinite refused.
 fn addGate(a: std.mem.Allocator, clock: Elapsed, dev: *const vk.Device, cmds: *vk.Commands, staging: vk.Buffer, m: *vk.norm_mlp.NormMlp, case: fx.AddCase, timeout: u64) !bool {
-    var f = try fx.Add.init(a, case, 0x57a9);
+    var f = try fx.Add.initFor(a, case, 0x57a9, m.add_fix);
     defer f.deinit();
     f.allow_subnormal_flush = dev.v12.shaderDenormPreserveFloat32 == 0;
     var in_a = try boundShell(a, dev, cmds, staging, f.a_bits, case.at.a, case.elems, timeout);
