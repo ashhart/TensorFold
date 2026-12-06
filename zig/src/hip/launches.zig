@@ -125,7 +125,7 @@ pub const Launcher = struct {
     draft: draft.Fns,
     /// EXL3 projections for decode rows (exl3/exl3.hip).
     exl3: exl3.Fns,
-    /// DeepSeek-V4.1's indexer top-512 (deepseek_v41/topk512.hip).
+    /// DeepSeek-V4.1's indexer top-512 and MoE route (deepseek_v41/topk512.hip, route.hip).
     dsv41: dsv41.Fns,
 
     const PlanFns = struct {
@@ -360,7 +360,7 @@ pub const Launcher = struct {
         l.mamba = try mamba.Fns.load(l.mods[@backingInt(kernels.Group.mamba)]);
         l.draft = try draft.Fns.load(l.mods[@backingInt(kernels.Group.draft)]);
         l.exl3 = try exl3.Fns.load(l.mods[@backingInt(kernels.Group.exl3)]);
-        l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)]);
+        l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)], l.mods[@backingInt(kernels.Group.dsv41_route)]);
         const tiles = l.mods[@backingInt(kernels.Group.affine_tiles)];
         const dot2 = l.mods[@backingInt(kernels.Group.affine_dot2)];
         const chip = caps.Caps.of(kernels.arch) orelse return error.Invalid;
