@@ -392,6 +392,12 @@ extern "C" __global__ void __launch_bounds__(256) tf_nem_tap(const __nv_bfloat16
     const int m = blockIdx.x;
     if (m >= rows) return;
     const long long pos = (long long)META[0] + (m - row0);
+    // A stale META[0] (a cache reset, a mismatched sequence) must write nothing: below row0 the
+    // slot arithmetic goes negative (a huge size_t slot), and past the ring's truth it lands in
+    // another row's slots - the drafter's context would take another row's taps without an error.
+    // pos < 0 is exactly that staleness, so the whole row skips instead of corrupting the ring.
+    if (pos < 0) return;
+    if (ring_rows < 1) return;  // no slot arithmetic on an empty ring
     if (keep_rows > 0 && pos < (long long)META[0] + rows - keep_rows) return;
     __nv_bfloat16* out = RING + ((size_t)(pos % ring_rows) * taps + tap) * D;
     const int i = (blockIdx.y * blockDim.x + threadIdx.x) * 8;
