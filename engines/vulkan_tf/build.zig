@@ -58,7 +58,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     const bounds_test = b.addTest(.{ .root_module = bounds_mod, .filters = &.{"TFP5 header:"} });
-    b.step("test-tfq5-bounds-host", "Run TFQ5 header bounds tests without a GPU").dependOn(&b.addRunArtifact(bounds_test).step);
+    const bounds_step = b.step("test-tfq5-bounds-host", "Run TFQ header and shard bounds tests without a GPU");
+    bounds_step.dependOn(&b.addRunArtifact(bounds_test).step);
 
     const mla_fixture = b.createModule(.{ .root_source_file = b.path("../../zig/mla_published_fixture.zig") });
     const mla_tests = b.addTest(.{ .root_module = b.createModule(.{
@@ -79,6 +80,8 @@ pub fn build(b: *std.Build) void {
     tests_mod.addImport("mla_published_fixture", mla_fixture);
     linkPlatformLibs(tests_mod, target.result.os.tag);
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = tests_mod }));
+    const shard_bounds = b.addTest(.{ .root_module = tests_mod, .filters = &.{ "TFPN shard bounds", "TFP5 shard bounds" } });
+    bounds_step.dependOn(&b.addRunArtifact(shard_bounds).step);
     const test_step = b.step("test", "Run host tests without creating a Vulkan device");
     test_step.dependOn(&tests.step);
     test_step.dependOn(vision_step);

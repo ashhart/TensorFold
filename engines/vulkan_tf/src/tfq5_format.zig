@@ -278,6 +278,11 @@ pub inline fn alignUp16K(x: u64) u64 {
     return (x + @as(u64, page_size) - 1) & ~(@as(u64, page_size) - 1);
 }
 
+pub fn alignUp16KChecked(x: u64) Error!u64 {
+    if (x > std.math.maxInt(u64) - (page_size - 1)) return error.Tfq5BadBounds;
+    return alignUp16K(x);
+}
+
 pub inline fn validRateX2(r: u32) bool {
     return r >= 3 and r <= 10;
 }

@@ -101,7 +101,7 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
             if (m.block_meta_off < hdr.off_su_sv or m.block_meta_off >= hdr.off_weights) return error.Tfq5BadRowblkMeta;
             const bm_off: usize = @intCast(m.block_meta_off);
             const bm_need: usize = @intCast(rowblkMetaBytes(nbr));
-            if (bm_off + bm_need > off_weights) return error.Tfq5BadRowblkMeta;
+            if (bm_off > off_weights or bm_need > off_weights - bm_off) return error.Tfq5BadRowblkMeta;
             try validateRowblkMeta(bytes[bm_off..off_weights], nbr, nbc, m.word_count, null, null);
             if (bm_off < min_bmeta_off) min_bmeta_off = bm_off;
         } else {
@@ -118,7 +118,8 @@ pub fn parseTfp5Bytes(bytes: []const u8, verify_checksums: bool) Error!ParsedTfp
         }
     }
 
-    if (off_su_sv + max_susv_halfs * @sizeOf(u16) > min_bmeta_off) return error.Tfq5BadBounds;
+    const susv_need = std.math.mul(usize, max_susv_halfs, @sizeOf(u16)) catch return error.Tfq5BadBounds;
+    if (off_su_sv > min_bmeta_off or susv_need > min_bmeta_off - off_su_sv) return error.Tfq5BadBounds;
     const susv_bytes = min_bmeta_off - off_su_sv;
     const su_sv = std.mem.bytesAsSlice(u16, bytes[off_su_sv .. off_su_sv + (susv_bytes & ~@as(usize, 1))]);
 

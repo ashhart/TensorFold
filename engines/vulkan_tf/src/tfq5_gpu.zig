@@ -11,6 +11,7 @@ const PwV5Tables = @import("tfq5_format.zig").PwV5Tables;
 const Tfp5TensorMeta = @import("tfq5_format.zig").Tfp5TensorMeta;
 const Tfq5ExpertMeta = @import("tfq5_format.zig").Tfq5ExpertMeta;
 const alignUp16K = @import("tfq5_format.zig").alignUp16K;
+const alignUp16KChecked = @import("tfq5_format.zig").alignUp16KChecked;
 const rowblkMetaPadBytes = @import("tfq5_format.zig").rowblkMetaPadBytes;
 const rowblkMetaBytes = @import("tfq5_format.zig").rowblkMetaBytes;
 const buildCanonicalPwV5 = @import("tfq5_lut.zig").buildCanonicalPwV5;
@@ -159,10 +160,10 @@ pub const Tfq5MoeLayer = struct {
         const susv_off: usize = @intCast(hdr.off_su_sv);
         const wt_off: usize = @intCast(hdr.off_weights);
 
-        const sc_len: usize = @intCast(alignUp16K(@max(hdr.total_scale_halfs * @sizeOf(u16), 4096)));
+        const sc_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_scale_halfs, @sizeOf(u16)) catch return error.Tfq5BadBounds, 4096)));
         const susv_raw_len = wt_off - susv_off;
-        const wt_len: usize = @intCast(alignUp16K(@max(hdr.total_weight_words * @sizeOf(u32), 4096)));
-        if (sc_off + sc_len > susv_off or wt_off + wt_len > mapped.len) {
+        const wt_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_weight_words, @sizeOf(u32)) catch return error.Tfq5BadBounds, 4096)));
+        if (sc_off > susv_off or sc_len > susv_off - sc_off or wt_off > mapped.len or wt_len > mapped.len - wt_off) {
             keep_map = false;
             return error.Tfq5BadBounds;
         }
@@ -177,7 +178,7 @@ pub const Tfq5MoeLayer = struct {
         errdefer if (su_sv_buf) |b| ctx.freeBuffer(b);
         if (susv_raw_len > 0) {
             const susv_len: usize = @intCast(alignUp16K(@max(susv_raw_len, 4096)));
-            if (susv_off + susv_len > mapped.len) {
+            if (susv_off > mapped.len or susv_len > mapped.len - susv_off) {
                 keep_map = false;
                 return error.Tfq5BadBounds;
             }
@@ -402,9 +403,9 @@ pub const Store = struct {
             const sc_off: usize = @intCast(hdr.off_scales);
             const susv_off: usize = @intCast(hdr.off_su_sv);
             const wt_off: usize = @intCast(hdr.off_weights);
-            const sc_len: usize = @intCast(alignUp16K(@max(hdr.total_scale_halfs * @sizeOf(u16), 4096)));
-            const wt_len: usize = @intCast(alignUp16K(@max(hdr.total_weight_words * @sizeOf(u32), 4096)));
-            if (sc_off + sc_len > susv_off or wt_off + wt_len > mapped.len) {
+            const sc_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_scale_halfs, @sizeOf(u16)) catch return error.Tfq5BadBounds, 4096)));
+            const wt_len: usize = @intCast(try alignUp16KChecked(@max(std.math.mul(u64, hdr.total_weight_words, @sizeOf(u32)) catch return error.Tfq5BadBounds, 4096)));
+            if (sc_off > susv_off or sc_len > susv_off - sc_off or wt_off > mapped.len or wt_len > mapped.len - wt_off) {
                 keep_map = false;
                 return error.Tfq5BadBounds;
             }
@@ -417,7 +418,7 @@ pub const Store = struct {
             errdefer if (su_sv_buf) |b| ctx.freeBuffer(b);
             if (wt_off > susv_off) {
                 const susv_len: usize = @intCast(alignUp16K(@max(wt_off - susv_off, 4096)));
-                if (susv_off + susv_len > mapped.len) {
+                if (susv_off > mapped.len or susv_len > mapped.len - susv_off) {
                     keep_map = false;
                     return error.Tfq5BadBounds;
                 }
