@@ -453,6 +453,12 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
         b.step("test-inkling2-xpu-refusal-host", "The XPU open refuses Inkling 2 Mini by name until its engine exists, without devices").dependOn(&inkling2_refusal.step);
         step.dependOn(&inkling2_refusal.step);
     }
+    // Gemma 4's int4 GEMM launches through Runner.gemm on a recording Level Zero table: main's arguments, a null bias
+    const fake_ze = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/ze_fake_test.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "ze", .module = ze }} });
+    const g4_gemm = b.createModule(.{ .root_source_file = b.path("zig/src/families/gemma4/xpu_bias_null_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = mods.core }, .{ .name = "ze", .module = ze }, .{ .name = "xpu_gemma4_kernels", .module = empty }, .{ .name = "ze_fake", .module = fake_ze } } });
+    const g4_gemm_tests = b.addRunArtifact(b.addTest(.{ .root_module = g4_gemm }));
+    b.step("test-gemma4-gemm-xpu-host", "Gemma 4's XPU int4 GEMM launches keep main's arguments and a null bias, without devices").dependOn(&g4_gemm_tests.step);
+    step.dependOn(&g4_gemm_tests.step);
     // the Gemma 4 runner's shard header reader on core (gemma4/xpu_dev.zig), so its malformed inputs run
     const dev = b.createModule(.{ .root_source_file = b.path("zig/src/families/gemma4/xpu_dev.zig"), .target = host, .optimize = .debug, .link_libc = true });
     dev.addImport("core", mods.core);
@@ -495,6 +501,12 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const option_tests = b.addRunArtifact(b.addTest(.{ .root_module = qwen, .filters = &.{"xpu options:"} }));
     b.step("test-qwen27-options-xpu-host", "The XPU 27B runner's reopen resets its environment options, without devices").dependOn(&option_tests.step);
     step.dependOn(&option_tests.step);
+    const default_tests = b.addRunArtifact(b.addTest(.{ .root_module = qwen, .filters = &.{"xpu default:"} }));
+    b.step("test-qwen27-default-xpu-host", "XPU 27B default attention and GEMM launches equal main's, recorded without devices").dependOn(&default_tests.step);
+    step.dependOn(&default_tests.step);
+    const bias_tests = b.addRunArtifact(b.addTest(.{ .root_module = qwen, .filters = &.{"xpu biascorr:"} }));
+    b.step("test-qwen27-biascorr-xpu-host", "XPU 27B BiasCorr columns and TP placement against the FP64 oracle, without devices").dependOn(&bias_tests.step);
+    step.dependOn(&bias_tests.step);
     const qwen4_inspect = b.createModule(.{
         .root_source_file = b.path("zig/qwen4_dflash2_host.zig"),
         .target = host,

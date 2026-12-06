@@ -567,4 +567,6 @@ test "xpu options: an open with XPU_ATTN_PREF unset after one with it set starts
 test {
     _ = @import("prompt_tail.zig");
     _ = @import("runner_drain_test.zig");
+    _ = @import("default_dispatch_test.zig");
+    _ = @import("biascorr_place_test.zig");
 }
