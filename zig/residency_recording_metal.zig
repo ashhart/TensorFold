@@ -89,12 +89,14 @@ pub const objc = struct {
     };
 };
 
-const Allocation = struct { record: *Record, data: []align(256) u8, bytes: usize, alive: bool = true, enrolled: bool = false };
+const Allocation = struct { record: *Record, data: []align(256) u8, bytes: usize, alive: bool = true, enrolled: bool = false, set: usize = 0 };
+/// One residency set the device handed out: an owner may spread its buffers over several.
+pub const SetState = struct { live: bool = false, requested: bool = false, attached: bool = false, uses: usize = 0 };
 pub const Record = struct {
     gpa: std.mem.Allocator,
     allocations: std.ArrayList(*Allocation) = .empty,
-    active: bool = false,
-    attached: bool = false,
+    sets: std.ArrayList(SetState) = .empty,
+    max_live: usize = 1, // an owner that holds more than this many live sets at once is refused
     commits: usize = 0,
     waits: usize = 0,
     queue_releases: usize = 0,
@@ -105,6 +107,10 @@ pub const Record = struct {
     initial_missing: usize = 0,
     fail_at: ?usize = null,
     refuse_set: bool = false,
+    /// The set made at this index fails; earlier ones succeed.
+    refuse_set_at: ?usize = null,
+    /// Buffers over 4 KiB report their length but hold one byte, for owners past hundreds of GiB.
+    hollow: bool = false,
 
     pub fn device(r: *Record) Device {
         return .{ .record = r };
@@ -118,14 +124,20 @@ pub const Record = struct {
             r.gpa.destroy(p);
         }
         r.allocations.deinit(r.gpa);
+        r.sets.deinit(r.gpa);
+    }
+    pub fn live(r: *const Record) usize {
+        var n: usize = 0;
+        for (r.sets.items) |s| n += @intFromBool(s.live);
+        return n;
     }
     pub fn check(r: *const Record) !void {
         try std.testing.expectEqual(@as(usize, 0), r.bad);
-        for (r.allocations.items) |p| try std.testing.expectEqual(p.alive and r.active, p.enrolled);
+        for (r.allocations.items) |p| try std.testing.expectEqual(p.alive and r.live() > 0, p.enrolled);
     }
     pub fn allFreed(r: *const Record) !void {
         try std.testing.expectEqual(@as(usize, 0), r.bad);
-        try std.testing.expect(!r.active and !r.attached);
+        for (r.sets.items) |s| try std.testing.expect(!s.live and !s.attached);
         for (r.allocations.items) |p| try std.testing.expect(!p.alive);
     }
     pub fn checkInitial(r: *const Record) !void {
@@ -143,7 +155,7 @@ pub const Buffer = struct {
         return b.id.data.ptr;
     }
     pub fn slice(b: Buffer, comptime T: type, n: usize) []T {
-        return @as([*]T, @ptrCast(@alignCast(b.contents())))[0..n];
+        return @as([*]T, @ptrCast(@alignCast(b.contents())))[0..@min(n, b.id.data.len / @sizeOf(T))]; // a hollow buffer holds one byte
     }
     pub fn deinit(b: Buffer) void {
         if (!b.id.alive or b.id.enrolled) b.id.record.bad += 1;
@@ -158,7 +170,7 @@ pub const Device = struct {
         if (d.record.fail_at == d.record.allocations.items.len) return error.InjectedBufferFailure;
         const p = try d.record.gpa.create(Allocation);
         errdefer d.record.gpa.destroy(p);
-        const data = try d.record.gpa.alignedAlloc(u8, .fromByteUnits(256), @max(1, bytes));
+        const data = try d.record.gpa.alignedAlloc(u8, .fromByteUnits(256), if (d.record.hollow and bytes > 4096) 1 else @max(1, bytes));
         errdefer d.record.gpa.free(data);
         @memset(data, 0);
         p.* = .{ .record = d.record, .data = data, .bytes = bytes };
@@ -179,15 +191,16 @@ pub const Device = struct {
         return bytes;
     }
     pub fn residencySet(d: Device, _: usize) !ResidencySet {
-        if (d.record.refuse_set) return error.InjectedSetUnavailable;
-        if (d.record.active) return error.SetAlreadyActive;
-        d.record.active = true;
-        return .{ .record = d.record };
+        if (d.record.refuse_set or d.record.refuse_set_at == d.record.sets.items.len) return error.InjectedSetUnavailable;
+        if (d.record.live() == d.record.max_live) return error.SetAlreadyActive;
+        try d.record.sets.append(d.record.gpa, .{ .live = true });
+        return .{ .record = d.record, .i = d.record.sets.items.len - 1 };
     }
 };
 
 pub const ResidencySet = struct {
     record: *Record,
+    i: usize,
     pub const GiB = real.ResidencySet.GiB;
     pub const margin = real.ResidencySet.margin;
     pub const share_percent = real.ResidencySet.share_percent;
@@ -200,11 +213,12 @@ pub const ResidencySet = struct {
     }
     pub const Follow = struct { ctx: *anyopaque, join: *const fn (*anyopaque, Buffer) void, leave: *const fn (*anyopaque, Buffer) void };
     pub fn add(s: ResidencySet, b: Buffer) void {
-        if (!s.record.active or !b.id.alive or b.id.enrolled) s.record.bad += 1;
+        if (!s.record.sets.items[s.i].live or !b.id.alive or b.id.enrolled) s.record.bad += 1;
         b.id.enrolled = true;
+        b.id.set = s.i;
     }
     pub fn remove(s: ResidencySet, b: Buffer) void {
-        if (!s.record.active or !b.id.alive or !b.id.enrolled) s.record.bad += 1;
+        if (!s.record.sets.items[s.i].live or !b.id.alive or !b.id.enrolled or b.id.set != s.i) s.record.bad += 1;
         b.id.enrolled = false;
     }
     pub fn commit(s: ResidencySet) void {
@@ -213,10 +227,16 @@ pub const ResidencySet = struct {
         };
         s.record.set_commits += 1;
     }
-    pub fn requestResidency(_: ResidencySet) void {}
+    pub fn requestResidency(s: ResidencySet) void {
+        if (!s.record.sets.items[s.i].live) s.record.bad += 1;
+        s.record.sets.items[s.i].requested = true;
+    }
     pub fn deinit(s: ResidencySet) void {
-        for (s.record.allocations.items) |p| p.enrolled = false;
-        s.record.active = false;
+        if (!s.record.sets.items[s.i].live or s.record.sets.items[s.i].attached) s.record.bad += 1;
+        for (s.record.allocations.items) |p| if (p.set == s.i) {
+            p.enrolled = false;
+        };
+        s.record.sets.items[s.i].live = false;
     }
 };
 
@@ -231,19 +251,25 @@ pub const Queue = struct {
     pub fn commandBufferUnretained(q: Queue) CommandBuffer {
         return q.commandBuffer();
     }
-    pub fn addResidencySet(q: Queue, _: ResidencySet) void {
-        q.record.attached = true;
+    pub fn addResidencySet(q: Queue, s: ResidencySet) void {
+        const set = &q.record.sets.items[s.i];
+        if (!set.live or set.attached) q.record.bad += 1;
+        set.attached = true;
     }
-    pub fn removeResidencySet(q: Queue, _: ResidencySet) void {
-        q.record.attached = false;
+    pub fn removeResidencySet(q: Queue, s: ResidencySet) void {
+        const set = &q.record.sets.items[s.i];
+        if (!set.live or !set.attached) q.record.bad += 1;
+        set.attached = false;
     }
 };
 
 pub const CommandBuffer = struct {
     record: *Record,
     id: objc.Id = undefined,
-    pub fn useResidencySet(c: CommandBuffer, _: ResidencySet) void {
+    pub fn useResidencySet(c: CommandBuffer, s: ResidencySet) void {
         c.record.uses += 1;
+        if (!c.record.sets.items[s.i].live) c.record.bad += 1;
+        c.record.sets.items[s.i].uses += 1;
     }
     pub fn blit(c: CommandBuffer) BlitEncoder {
         return .{ .record = c.record };
@@ -286,7 +312,7 @@ pub const CommandBuffer = struct {
 pub const BlitEncoder = struct {
     record: *Record,
     pub fn copy(e: BlitEncoder, from: Buffer, at: usize, to: Buffer, out: usize, n: usize) void {
-        if (at > from.length() or n > from.length() - at or out > to.length() or n > to.length() - out) {
+        if (at > from.id.data.len or n > from.id.data.len - at or out > to.id.data.len or n > to.id.data.len - out) {
             e.record.bad += 1;
             return;
         }
