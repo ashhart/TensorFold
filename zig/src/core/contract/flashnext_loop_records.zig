@@ -18,11 +18,12 @@ pub const records = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "flashnext_loop fn_loop_mixer", .symbol = "fn_loop_mixer", .image = "flashnext_loop", .threads = 256 }, .usage = same(.{ 14, 14, 14, 16, 16 }, 0) },
     .{ .launch = .{ .name = "flashnext_loop fn_loop_swiglu", .symbol = "fn_loop_swiglu", .image = "flashnext_loop", .threads = 256 }, .usage = same(.{ 25, 25, 25, 23, 23 }, 0) },
     .{ .launch = .{ .name = "flashnext_loop fn_loop_widen", .symbol = "fn_loop_widen", .image = "flashnext_loop", .threads = 256 }, .usage = same(.{ 10, 10, 10, 10, 10 }, 0) },
+    .{ .launch = .{ .name = "flashnext_loop fn_loop_cd", .symbol = "fn_loop_cd", .image = "flashnext_loop", .threads = 256 }, .usage = same(.{ 30, 30, 30, 30, 30 }, 64) },
 };
 
 test "Flash Next loop overlay: measured resources satisfy every SM launch limit" {
     const t = @import("std").testing;
-    try t.expectEqual(@as(usize, 9), records.len);
+    try t.expectEqual(@as(usize, 10), records.len);
     for (records) |r| {
         try t.expectEqual(@as(usize, 0), try registry.checkCuda(t.allocator, &.{r}, true));
         for (r.usage) |u| {
