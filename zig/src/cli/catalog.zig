@@ -10,6 +10,19 @@ pub const Quality = struct { passed: u16, items: u16, receipt: []const u8 };
 
 /// The suite every quality figure here was measured with; a run under another digest is not comparable.
 pub const quality_digest = "d21a62442423";
+pub const current_quality_digest = "cb6d38c977a7";
+
+pub fn qualityIsLegacy(digest: []const u8) bool {
+    return !std.mem.eql(u8, digest, current_quality_digest);
+}
+
+pub fn qualityNotice(out: *std.Io.Writer, digest: []const u8) !void {
+    if (!qualityIsLegacy(digest)) return;
+    try out.print("Quality scores use legacy suite {s}", .{digest});
+    if (std.mem.eql(u8, digest, "d21a62442423"))
+        try out.writeAll(" (MMLU: 32 tokens; long context: 48 tokens)");
+    try out.print(". Current suite {s} uses MMLU 512 and long-context 1024 tokens; scores under different digests are not comparable.\n", .{current_quality_digest});
+}
 
 pub const Entry = struct {
     title: []const u8,
@@ -165,4 +178,18 @@ test "every entry has a size and a backend, and speeds on that backend" {
             try std.testing.expect(if (s.backend == .metal) e.metal else e.cuda);
         }
     }
+}
+
+test "quality suite equality clears the notice and unknown digests do not inherit legacy caps" {
+    try std.testing.expect(qualityIsLegacy("d21a62442423"));
+    try std.testing.expect(!qualityIsLegacy(current_quality_digest));
+    try std.testing.expect(qualityIsLegacy("unknown"));
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try qualityNotice(&out.writer, current_quality_digest);
+    try std.testing.expectEqualStrings("", out.written());
+    try qualityNotice(&out.writer, "unknown");
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "legacy suite unknown") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "32 tokens") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "48 tokens") == null);
 }
