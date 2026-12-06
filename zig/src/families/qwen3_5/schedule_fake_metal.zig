@@ -161,6 +161,15 @@ pub const CommandBuffer = struct {
     pub fn failure(_: CommandBuffer) ?[]const u8 {
         return null;
     }
+    pub fn gpuSeconds(_: CommandBuffer) f64 {
+        return 0;
+    }
+};
+
+pub const resident = struct {
+    pub const fields = struct {
+        pub fn apply(_: anytype, _: ResidencySet.Follow, _: bool) void {}
+    };
 };
 pub const Queue = struct {
     recorder: *Recorder,

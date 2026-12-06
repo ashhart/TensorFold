@@ -150,8 +150,10 @@ pub const Myelin = struct {
         const slot = f.findOrRegisterSlot(key, rows, long_prompt, wt, baseline);
         if (f.state.currentMode() == .baseline) return baseline;
         if (slot) |sl| if (sl.evolved) |*ev| {
-            _ = sl.witness_calls.fetchAdd(1, .monotonic);
-            return ev;
+            if (rows <= ev.max_rows) {
+                _ = sl.witness_calls.fetchAdd(1, .monotonic);
+                return ev;
+            }
         };
         return baseline;
     }
