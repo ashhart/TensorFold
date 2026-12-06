@@ -1,8 +1,11 @@
-# SenseNova-Loop-9B on native Metal
+# SenseNova-Loop-9B on native Metal and CUDA
 
 SenseNova-Loop-9B (`sensenova/SenseNova-Loop-9B`, `model_type: sensenova_loop`) runs natively on Apple Silicon in both full BF16 and AWQ 4-bit (`group_size=128`) weights through the Metal `qwen27` lane backend.
 
-## Architecture and execution schedule
+CUDA uses the shared Qwen engine with the BF16 target, text input and one GPU. It serves plain decoding by default;
+`--drafter mtp` enables the checkpoint's own BF16 MTP side file. The CUDA route and its limits are described below.
+
+## Architecture and Metal execution schedule
 
 The checkpoint expands `32` physical decoder layers into `56` executed steps at runtime (`4` stem layers `0..3`, `24` looped trunk layers `4..27` run twice in sequence across two iterations, and `4` tail layers `28..31`). Across the `56` steps, `42` are Gated DeltaNet linear-attention layers and `14` are grouped-query full-attention layers (`16` query heads, `4` KV heads, `head_dim=256`, `rotary_dim=64`), with distinct KV/recurrent slots per loop step and shared weights across the trunk's two passes.
 
@@ -14,7 +17,7 @@ Each trunk layer runs a two-stream manifold-constrained hyper-connection (`mHC`)
 - **Vision inputs:** Supports the checkpoint's `model.visual.` tower through `--vision`.
 - **Prompt chunking and decoding:** Uses `2048`-row linear-attention prompt chunks on Apple M3 Ultra and M5 Ultra (via single-chain prompt planning on `wide_prompt`), native Multi-Token Prediction (`MTP`) speculative drafting when `mtp.safetensors` is present beside the checkpoint (falling back to Copy-Draft when absent; `--no-drafts` disables drafting), and fused tail greedy argmax.
 
-## Multi-token speculative drafting (MTP)
+## Multi-token speculative drafting (MTP) on Metal
 
 When `mtp.safetensors` is placed next to the checkpoint (from `sensenova/SenseNova-Loop-9B`, Apache-2.0), the engine attaches the native Metal MTP drafter (`TF_MTP_DRAFTS`, default `3` steps). Intermediate prompt chunks advance the drafter state via `keysOnly` attention absorb (skipping full-chunk query projections, MLP, and norm until the final kept token), and active streams share a single Metal command buffer per round via `draft_round` and `sn_mtp_batch`.
 
@@ -22,7 +25,38 @@ When `mtp.safetensors` is placed next to the checkpoint (from `sensenova/SenseNo
 - **`TF_MTP_PLAIN_GUARD`:** `0` or `1` (default `1`); runs a plain-round fallback alongside MTP when verification rejects the drafted chain.
 - **`TF_MTP_BITS`:** `4` (default) or `16`; quantizes loaded `mtp.safetensors` projections (and a draft-only copy of `lm_head` when the target head is BF16) to AWQ 4-bit `g128` at boot, or keeps BF16 (`16`). Target verification always runs in full checkpoint precision, producing bit-identical `token_sha` outputs to `--no-drafts` at both `T=0` and seeded `T=1.0`.
 
-## Launch
+## CUDA MTP side file
+
+Serve the BF16 target on one CUDA GPU with the side file next to its weights:
+
+```sh
+./zig-out/native/bin/tensorfold-native serve "$TF_LOOP_MODEL" --backend cuda \
+  --drafter mtp --name loop9b --context 8192 --parallel 4 --prompt-cache-gib 0
+```
+
+Without `--drafter`, CUDA keeps plain decoding even when an MTP side file exists. `--drafter none --no-drafts`
+also selects the plain reference. `--drafter mtp` uses the target directory; an explicit local drafter directory
+can select the same side-file loader. Discovery prefers `mtp.safetensors` in that directory, then safetensors
+shards in its `mtp/` child; a directory named `mtp` can also be supplied directly. Required tensor names must
+occur once across the selected shards. Missing/duplicate tensors and incompatible shapes or dtypes refuse.
+
+The side-file projections are BF16 and are packed for the target's existing lane operations. Norm vectors may
+be BF16 or FP32; the loader keeps the ordinary RMSNorm's FP32 `1+w` step, with the q/k norm's required rounding.
+Optional `mtp.main_norm.weight` belongs to the drafter. CUDA accepts `--drafter-bits 0` or `4` for this head;
+both retain its BF16 projection payloads. The Metal `TF_MTP_BITS` settings above do not configure this route.
+Target verification, per-execution recurrent/conv/KV slots and rollback remain in the shared lane path.
+
+CUDA retains its BF16-only, text-only, one-GPU scope: no `--vision`, tensor-parallel ranks, pipeline stages,
+learning or training. DFlash2/DSpine declarations are refused for this model. A target tap must execute once
+and leave a materialized hidden row; repeated trunk taps and mHC interior taps are refused. The default final
+physical layer satisfies this rule. The existing target tap ring is charged once in MTP admission.
+
+The contributor reports GB10 results for `sensenova/SenseNova-Loop-9B@329a65f7` and side-file SHA-256
+`3b84d5143ad5c97cbeffb4ffe9d2db9f620e3cbbfa334f987a04a3cb902d08a6` at PR #3867's supplied head.
+Final-integration sampled, resumed-chat, memory-boundary and default-Qwen checks remain required. Those CUDA
+receipts refer to a different revision from the historical Metal measurements below.
+
+## Metal launch
 
 ```bash
 ./zig-out/native/bin/tensorfold-native serve sensenova/SenseNova-Loop-9B \
@@ -31,7 +65,7 @@ When `mtp.safetensors` is placed next to the checkpoint (from `sensenova/SenseNo
 
 Serve an AWQ W4A16 `g128` export with the identical flags. On `256 GB` or `512 GB` unified-memory Macs, both formats comfortably hold four concurrent `36K` streams (`25.7 GiB` active memory in BF16, `15.1 GiB` in AWQ at startup with `--prompt-cache-gib 0`).
 
-## Verification receipts
+## Metal verification receipts
 
 Measured against `sensenova/SenseNova-Loop-9B` (Apache-2.0, Hugging Face revision `3e1ba6e8ac98090f9f7c03a55f26269eb3850fb6`) and an AWQ W4A16 `g128` conversion on Apple M5 Ultra `512 GB` (macOS `27.2.1`, Apple Metal `32023.922`, Zig `0.17.0`). Prompt and concurrent throughput below were measured with `--parallel 4 --context 36864 --prompt-cache-gib 0`.
 
