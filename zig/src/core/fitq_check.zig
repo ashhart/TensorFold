@@ -8,6 +8,8 @@ const codes = @import("fitq_codes.zig");
 pub const Code = codes.Code;
 pub const DType = st.DType;
 pub const max_rank = st.max_rank;
+/// Upper bound on any single tensor dimension (generous for any real tensor; prevents hostile overflow).
+pub const max_dim: u64 = 1 << 40;
 
 /// Every way a file breaks SPEC §3.4; `Why` names the field.
 pub const Refusal = error{
@@ -203,8 +205,12 @@ pub fn record(arena: std.mem.Allocator, name: []const u8, node: json.Node, tenso
     for (shape.v.array) |d| if (d.uint() == null) return refuse(why, error.BadFieldType, "tensors['{s}'].shape: not integers >= 0", .{name});
     if (shape.v.array.len > max_rank) return refuse(why, error.UnsupportedRank, "tensors['{s}'].shape: rank {d} above {d}", .{ name, shape.v.array.len, max_rank });
     r.rank = @intCast(shape.v.array.len);
-    for (shape.v.array, 0..) |d, i| r.shape[i] = std.math.cast(usize, d.uint().?) orelse
-        return refuse(why, error.BadShape, "tensors['{s}'].shape: a dimension too large", .{name});
+    for (shape.v.array, 0..) |d, i| {
+        const v = d.uint().?;
+        if (v > max_dim) return refuse(why, error.BadShape, "tensors['{s}'].shape: dimension {d} exceeds limit {d}", .{ name, v, max_dim });
+        r.shape[i] = std.math.cast(usize, v) orelse
+            return refuse(why, error.BadShape, "tensors['{s}'].shape: a dimension too large", .{name});
+    }
     const parts = node.get("parts").?;
     if (parts.object() == null) return refuse(why, error.BadFieldType, "tensors['{s}'].parts: not an object", .{name});
     for (parts.object().?) |p| {
@@ -223,7 +229,12 @@ pub fn record(arena: std.mem.Allocator, name: []const u8, node: json.Node, tenso
         .exact => {
             const t = node.get("dtype").?.string() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].dtype: not a string", .{name});
             r.dtype = exactDType(t) orelse return refuse(why, error.UnknownDType, "tensors['{s}'].dtype: unknown dtype '{s}'", .{ name, t });
-            if (r.numel() == 0) return refuse(why, error.BadShape, "tensors['{s}'].shape: no element", .{name});
+            var elems: u64 = 1;
+            for (r.shape[0..r.rank]) |d| {
+                if (d == 0) return refuse(why, error.BadShape, "tensors['{s}'].shape: no element", .{name});
+                elems = std.math.mul(u64, elems, d) catch
+                    return refuse(why, error.BadShape, "tensors['{s}'].shape: element count overflows", .{name});
+            }
         },
         .signs => {
             const n = node.get("n").?.uint() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].n: not an integer >= 0", .{name});
@@ -294,7 +305,8 @@ fn code(r: *Record, node: json.Node, why: ?*Why) Refusal!void {
 pub fn expectedParts(r: *const Record, out: *[3]PartRef) ?[]PartRef {
     const n: u64 = r.shape[0];
     const m = std.math.mul;
-    const signs4 = 4 * ((n + 31) / 32);
+    const a = std.math.add;
+    const signs4 = m(u64, 4, (a(u64, n, 31) catch return null) / 32) catch return null;
     var list: [3]PartRef = undefined;
     var len: usize = 0;
     switch (r.kind) {
@@ -304,10 +316,13 @@ pub fn expectedParts(r: *const Record, out: *[3]PartRef) ?[]PartRef {
                 list[len] = .{ .name = "out_signs", .offset = 0, .nbytes = signs4 };
                 len += 1;
             }
-            list[len] = .{ .name = "s_row", .offset = 0, .nbytes = 2 * n };
+            list[len] = .{ .name = "s_row", .offset = 0, .nbytes = m(u64, 2, n) catch return null };
             len += 1;
             list[len] = switch (r.kind) {
-                .@"packed" => .{ .name = "streams", .offset = 0, .nbytes = m(u64, (n / 16) * (k / 16), @as(u64, r.code.?.spec().W) * 4) catch return null },
+                .@"packed" => blk: {
+                    const tiles = m(u64, n / 16, k / 16) catch return null;
+                    break :blk .{ .name = "streams", .offset = 0, .nbytes = m(u64, tiles, @as(u64, r.code.?.spec().W) * 4) catch return null };
+                },
                 else => .{ .name = "u8", .offset = 0, .nbytes = m(u64, n, k) catch return null },
             };
             len += 1;
@@ -318,7 +333,11 @@ pub fn expectedParts(r: *const Record, out: *[3]PartRef) ?[]PartRef {
             list[0] = .{ .name = "scale", .offset = 0, .nbytes = m(u64, n, 2) catch return null };
             list[1] = switch (r.kind) {
                 .int8row => .{ .name = "u8", .offset = 0, .nbytes = rd },
-                else => .{ .name = "streams", .offset = 0, .nbytes = m(u64, n, 4 * @as(u64, codes.rowWords(r.code.?, r.shape[1]))) catch return null },
+                else => blk: {
+                    const rw: u64 = codes.rowWords(r.code.?, r.shape[1]);
+                    const rb = m(u64, 4, rw) catch return null;
+                    break :blk .{ .name = "streams", .offset = 0, .nbytes = m(u64, n, rb) catch return null };
+                },
             };
             len = 2;
         },
