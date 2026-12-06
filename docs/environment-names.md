@@ -893,6 +893,10 @@ reports the setting's own value, does not count as logging.
 | `XPU_A8_SITES` | tool, test | other |
 | `XPU_A8_SITES4` | tool, test | other |
 | `XPU_A8_ZEBIN` | tool | loads |
+| `XPU_ATTN_PREF` | tool, test | other |
+| `XPU_BIASCORR_ALLOW_PARTIAL` | tool, test | other |
+| `XPU_BIASCORR_FILE` | tool, test | loads |
+| `XPU_BIASCORR_TAG_AUDIT` | tool | logs |
 | `XPU_BLOCK` | tool, test | other |
 | `XPU_CHUNK` | tool, test | other |
 | `XPU_CHUNK_SOLO` | tool, test | other |
@@ -906,7 +910,14 @@ reports the setting's own value, does not count as logging.
 | `XPU_FIDELITY` | tool | logs-content |
 | `XPU_FIDELITY_CACHE` | tool | writes-content, loads |
 | `XPU_FLASHNEXT_WARM` | tool, test | other |
+| `XPU_FP64_GDN_LAYERS` | tool, test | logs |
+| `XPU_FP64_HEAD` | tool, test | logs |
+| `XPU_FP64_LAYERS` | tool, test | logs |
+| `XPU_FP64_LOAD_X` | tool | loads |
 | `XPU_FP64_REF` | tool | logs |
+| `XPU_FP64_SAVE_X` | tool | writes-content |
+| `XPU_FP64_SWIGLU_MAX_REL_L2` | tool | other |
+| `XPU_FP64_THREADS` | tool, test | other |
 | `XPU_GEMM_ZEBIN` | tool | loads |
 | `XPU_HOST_CACHE` | tool, test | other |
 | `XPU_KV8` | tool, test | other |
