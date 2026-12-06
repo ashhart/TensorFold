@@ -18,6 +18,7 @@ const expectedWordCount = tfq3.expectedWordCount;
 const parseTfpnV4Bytes = tfq3.parseTfpnV4Bytes;
 const writeTfpnV4Shard = tfq3.writeTfpnV4Shard;
 const listTffpwFiles = tfq3.listTffpwFiles;
+const format_version_v4 = tfq3.format_version_v4;
 
 test "tfq3 tffpw v4 shard write, parse, and profile checks" {
     const a = std.testing.allocator;
@@ -127,4 +128,68 @@ test "tfq3 TFPN v4 header: bounds checks refuse offsets whose sums wrap u64" {
     };
     @memcpy(buf[@sizeOf(TfpnHeader)..][0..@sizeOf(TfpnTensorMeta)], std.mem.asBytes(&meta));
     try std.testing.expectError(error.Tfq3BadBounds, parseTfpnV4Bytes(buf));
+}
+
+test "tfq3 TFPN v4: published control shard spans parse (joshuaswarren/tfq3-tfpn-control)" {
+    const a = std.testing.allocator;
+    // Published: huggingface.co/joshuaswarren/tfq3-tfpn-control @ 63f82c6b (v4/model_tfq3-00001.tffpw, 655360 B).
+    const Span = struct { name: []const u8, r: u32, c: u32, bits: u32, sc_off: u32, word_off: u64, word_count: u64 };
+    const published = [_]Span{
+        .{ .name = "model.layers.0.self_attn.q_proj", .r = 256, .c = 512, .bits = 4, .sc_off = 0, .word_off = 0, .word_count = 16384 },
+        .{ .name = "model.layers.0.mlp.gate_proj", .r = 512, .c = 256, .bits = 3, .sc_off = 4096, .word_off = 16384, .word_count = 12288 },
+        .{ .name = "model.layers.0.mlp.up_proj", .r = 512, .c = 256, .bits = 3, .sc_off = 8192, .word_off = 28672, .word_count = 12288 },
+        .{ .name = "model.layers.0.mlp.down_proj", .r = 256, .c = 512, .bits = 5, .sc_off = 12288, .word_off = 40960, .word_count = 20480 },
+        .{ .name = "lm_head", .r = 1024, .c = 512, .bits = 4, .sc_off = 16384, .word_off = 61440, .word_count = 65536 },
+    };
+    var metas: [published.len]TfpnTensorMeta = undefined;
+    var total_sc: u64 = 0;
+    var total_wd: u64 = 0;
+    for (published, 0..) |p, i| {
+        metas[i] = .{ .R = p.r, .C = p.c, .b_bits = p.bits, .sc_off = p.sc_off, .word_off = p.word_off, .word_count = p.word_count, .snr_db = 18.5, .flags = flag_fwht128 };
+        @memcpy(metas[i].name[0..p.name.len], p.name);
+        total_sc += expectedScaleCount(p.r, p.c);
+        total_wd += expectedWordCount(p.r, p.c, p.bits);
+    }
+    try std.testing.expectEqual(@as(u64, 32768), total_sc);
+    try std.testing.expectEqual(@as(u64, 126976), total_wd);
+
+    const scales = try a.alloc(u16, @intCast(total_sc));
+    defer a.free(scales);
+    @memset(scales, 0);
+    const biases = try a.alloc(u16, @intCast(total_sc));
+    defer a.free(biases);
+    @memset(biases, 0);
+    const weights = try a.alloc(u32, @intCast(total_wd));
+    defer a.free(weights);
+    @memset(weights, 0);
+
+    const path = "/tmp/vktf_tfq3_published.tffpw";
+    defer if (comptime !is_windows) {
+        _ = std.c.unlink(path);
+    };
+    const file_len = try writeTfpnV4Shard(a, path, &metas, scales, biases, weights);
+    try std.testing.expectEqual(@as(usize, 655360), file_len);
+
+    const mapped = try os.mapFile(a, path);
+    defer os.unmapFile(mapped);
+    const parsed = try parseTfpnV4Bytes(mapped);
+    try std.testing.expectEqual(format_version_v4, parsed.hdr.version);
+    try std.testing.expectEqual(@as(u32, 32), parsed.hdr.block_size);
+    try std.testing.expectEqual(@as(u64, 64), parsed.hdr.off_meta);
+    try std.testing.expectEqual(@as(u64, 16384), parsed.hdr.off_scales);
+    try std.testing.expectEqual(@as(u64, 81920), parsed.hdr.off_biases);
+    try std.testing.expectEqual(@as(u64, 147456), parsed.hdr.off_weights);
+    try std.testing.expectEqual(total_sc, parsed.hdr.total_scale_halfs);
+    try std.testing.expectEqual(total_wd, parsed.hdr.total_weight_words);
+    try std.testing.expectEqual(published.len, parsed.metas.len);
+    for (published, 0..) |p, i| {
+        const m = parsed.metas[i];
+        try std.testing.expectEqualStrings(p.name, m.nameSlice());
+        try std.testing.expectEqual(p.r, m.R);
+        try std.testing.expectEqual(p.c, m.C);
+        try std.testing.expectEqual(p.bits, m.b_bits);
+        try std.testing.expectEqual(p.sc_off, m.sc_off);
+        try std.testing.expectEqual(p.word_off, m.word_off);
+        try std.testing.expectEqual(p.word_count, m.word_count);
+    }
 }
