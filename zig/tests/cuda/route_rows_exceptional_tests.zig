@@ -31,7 +31,8 @@ const State = struct {
     }
 };
 
-fn value(kind: usize, i: usize) f32 {
+/// Expert i's logit in exceptional row kind 0-6 (the contract's gate-1 rows too).
+pub fn value(kind: usize, i: usize) f32 {
     const nan: f32 = @bitCast(@as(u32, 0x7fc00000));
     const inf = std.math.inf(f32);
     return switch (kind) {
