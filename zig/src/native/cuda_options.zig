@@ -29,6 +29,12 @@ pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8
             if (comptime @hasField(L, "max_frames")) opts.vision.?.max_frames = vo.max_frames;
         }
     }
+    if (o.variant) |variant| {
+        if (comptime @hasField(F.Options, "variant")) opts.variant = variant else {
+            problem.* = "--variant: this family has no checkpoint manifest profiles";
+            return false;
+        }
+    }
     if (o.precision) |p| {
         if (!@hasField(F.Options, "precision")) {
             problem.* = "--precision: this CUDA family reads no NVFP4 checkpoint; serve it without --precision";
