@@ -62,6 +62,8 @@ pub fn headerTests(b: *std.Build, test_step: *std.Build.Step) void {
     test_step.dependOn(&run.step);
     b.step("test-hip-headers", "The HIP dependency scan: every .hpp and each .hip a source includes").dependOn(&run.step);
     const e4m3_mod = b.createModule(.{ .root_source_file = b.path("zig/src/hip/e4m3_decode_test.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "core", .module = coreModule(b, b.graph.host) }} });
+    e4m3_mod.addCSourceFile(.{ .file = b.path("zig/src/hip/e4m3_decode_test.cpp"), .flags = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" } });
+    e4m3_mod.link_libcpp = true;
     const e4m3_run = b.addRunArtifact(b.addTest(.{ .root_module = e4m3_mod }));
     test_step.dependOn(&e4m3_run.step);
     b.step("test-hip-e4m3-decode-host", "Branchless FTZ-immune E4M3 decode bit-exact verification across all 256 codes").dependOn(&e4m3_run.step);

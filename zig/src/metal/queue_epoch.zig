@@ -13,7 +13,7 @@ pub const State = enum {
     quarantined,
 };
 
-/// Bounded recovery policy: exceeding `max_recoveries` within `window_ns` permanently quarantines the queue.
+/// Bounded policy: exhausting `max_recoveries` attempts within `window_ns` permanently quarantines the queue.
 pub const Config = struct {
     max_recoveries: u8 = 3,
     window_ns: u64 = 60 * std.time.ns_per_s,
@@ -111,7 +111,7 @@ pub const EpochTracker = struct {
         self.window_len = keep;
     }
 
-    /// Number of recoveries recorded inside the active sliding window as of `now_ns`.
+    /// Number of recovery attempts recorded inside the active sliding window as of `now_ns`.
     pub fn recoveriesInWindow(self: *EpochTracker, now_ns: u64) usize {
         self.pruneWindow(now_ns);
         return self.window_len;
@@ -128,11 +128,16 @@ pub const EpochTracker = struct {
         }
     }
 
-    /// Advance the epoch after queue replacement and residency rebind succeed.
-    pub fn completeRecovery(self: *EpochTracker, now_ns: u64) error{MetalQueueQuarantined}!u64 {
-        try self.checkRecoveryAllowed(now_ns);
+    /// Record an admitted attempt, including a failed wait, so repeated timeouts also exhaust the breaker.
+    pub fn recordRecoveryAttempt(self: *EpochTracker, now_ns: u64) void {
         self.window_times[self.window_len] = now_ns;
         self.window_len += 1;
+    }
+
+    /// Advance the epoch after an admitted attempt finishes queue replacement and residency rebind.
+    pub fn completeRecovery(self: *EpochTracker, now_ns: u64) error{MetalQueueQuarantined}!u64 {
+        try self.checkRecoveryAllowed(now_ns);
+        self.recordRecoveryAttempt(now_ns);
         self.epoch += 1;
         self.recovery_total += 1;
         self.state = .active;
