@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hy4 Flash on CUDA: serve the SigLIP2 vision encoder with 3D M-RoPE under --vision; unsupported vision settings are refused by field name. Thanks @GrgaPalcic (#5899)
+
 - macOS: let `plan` report Qwen4 Metal memory admission and name fitting prompt-cache or context settings in Qwen4 load refusals. Thanks @pauldodd123 for the report. (#6617)
 
 - Learned prompt states: the startup line now says the write staging permit is shared by every save, one gathering at a time, and the store's stats count saves that waited for it (`waited`); a host test finishes 8 streams together and holds peak staged bytes to the single-save permit, with the same files byte for byte. Thanks to @RenZov-A for the report (#6619)
