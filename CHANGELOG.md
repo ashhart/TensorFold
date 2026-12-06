@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(weight_only): specialize formats, hoist group metadata, and tile prefill rows and columns (#6658). Thanks to @kckylechen1.
+
 - tfq5_metal: pick split-K from shape, not row count (concurrent=solo) (#6653). Thanks to @joshuaswarren.
 
 - simd_qmm on Metal: scaled half operands for chunk pairs and fused prepass (#2089) (#6272). Thanks to @lxman.
