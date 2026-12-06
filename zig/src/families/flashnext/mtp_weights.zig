@@ -65,7 +65,7 @@ test "every loader in the drafter's window packs through denseFor, and the draft
     const load_src = @embedFile("cuda_projection_load.zig");
     try std.testing.expectEqual(4, std.mem.count(u8, load_src, "projection.denseFor(prefix"));
     try std.testing.expectEqual(2, std.mem.count(u8, @embedFile("cuda_prompt_wt.zig"), "projection.denseFor(prefix"));
-    try std.testing.expectEqual(1, std.mem.count(u8, @embedFile("cuda_mtp_load.zig"), "projection.dense("));
+    try std.testing.expectEqual(2, std.mem.count(u8, @embedFile("cuda_mtp_load.zig"), "projection.dense("));
 }
 
 test "unset and blank read checkpoint, the two words read as themselves, and other text is refused" {
@@ -83,7 +83,7 @@ test "Metal and HIP stop the start on mxfp8 and keep checkpoint" {
     try std.testing.expect(std.mem.startsWith(u8, refusal("HIP", error.InvalidEnvironment).?, name));
     // Metal asks before its first checkpoint read; HIP in the flag refusal its backend runs before reading or opening
     const metal = "try @import(\"mtp_weights.zig\").refuse(\"Metal\", try @import(\"mtp_weights.zig\").format());";
-    try std.testing.expect(before(@embedFile("engine_load.zig"), "pub fn loadConfigured(", metal, "load_admission.check("));
+    try std.testing.expect(before(@embedFile("engine_load.zig"), "pub fn loadConfigured(", metal, "load_admission.checkAdmitted("));
     const hip = "return @import(\"../mtp_weights.zig\").refusal(\"HIP\", @import(\"../mtp_weights.zig\").format());";
     try std.testing.expect(before(@embedFile("hip/native.zig"), "pub fn refusal(o: anytype) ?[]const u8 {", hip, "\n}\n"));
     for ([_][]const u8{ @embedFile("hip/engine.zig"), @embedFile("hip/load.zig") }) |src|
