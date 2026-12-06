@@ -1,0 +1,1 @@
+- Qwen 3.8-27B on CUDA: the versioned descriptor a looped state is keyed by (depth, core range, adapter digest, arithmetic and settings) and the memory preflight counting the adapter's weights and the loop workspace, 0 without an adapter; host only, nothing runs it yet (#6656, refs #5639).
