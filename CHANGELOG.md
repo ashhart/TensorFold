@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen 3.8-27B on CUDA: the versioned descriptor a looped state is keyed by (depth, core range, adapter digest, arithmetic and settings) and the memory preflight counting the adapter's weights and the loop workspace, 0 without an adapter, with checked totals; host only, nothing runs it yet (#6661, refs #5639). Thanks @philip-pentatonic for #6656.
+
 - Myelin: a dispatch wider than the row counts a variant was checked at takes the served kernel, and `witness_calls` counts only dispatches the variant ran (#6652, refs #6597). Thanks @joshuaswarren.
 
 - TFQ on CUDA and Metal: Split-K selection returns one split for a zero-row call instead of dividing by zero, as the newer format already does (#6646). Thanks @joshuaswarren.
