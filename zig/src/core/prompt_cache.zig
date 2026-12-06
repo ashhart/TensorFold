@@ -178,18 +178,10 @@ pub const Store = struct {
         s.shared_keys.deinit(s.gpa);
         s.repeat_log.deinit(s.gpa);
         s.held = 0;
+        if (s.confidential_keep) lifetime.forgetGone(s); // no removal record outlives a confidential store
     }
 
-    pub fn free(s: *Store, e: *Entry) void {
-        if (s.disk) |r| rows.write.dropped(r, e);
-        s.family.vtable.drop(s.family.ptr, e.saved);
-        s.gpa.free(if (e.own.len > 0) e.own else e.tokens);
-        s.gpa.free(e.decode_spans);
-        s.gpa.free(e.images);
-        if (e.own.len == 0 or e.last.ptr != e.own.ptr) s.gpa.free(e.last);
-        e.ext.deinit(s.gpa);
-        s.gpa.destroy(e);
-    }
+    pub const free = lifetime.free; // the entry and each copy it owns, once; confidential keeps zero token copies first
 
     pub fn remove(s: *Store, i: usize) void {
         std.debug.assert(s.entries.items[i].borrowers == 0);
@@ -200,7 +192,7 @@ pub const Store = struct {
         s.held -= e.bytes;
         // Clear and failed restores must not publish invalid state; backend expiry is still spillable.
         if (s.disk) |r| if (!e.expired or e.removed_as == .expired) rows.write.evicted(r, e);
-        s.gone.note(e.tokens, e.at, why.entryKey(e), e.gone);
+        if (!s.confidential_keep) s.gone.note(e.tokens, e.at, why.entryKey(e), e.gone); // confidential: no token ids
         s.free(e);
     }
 
@@ -451,6 +443,8 @@ pub const Store = struct {
 
     /// Deadline-stamp the entries a `keep_seconds` request just kept under the salt: serials past `since`.
     pub const confine = @import("prompt_cache_lifetime.zig").confine;
+    /// Turn on confidential keeps: the removal records' token ids are wiped, and no later removal writes any.
+    pub const confide = lifetime.confide;
 
     /// Forget a failed peer state matching the token prefix and canonical spans through at.
     pub fn forget(s: *Store, prompt: []const u32, at: u32, spans: []const modes.Span) void {
@@ -571,8 +565,8 @@ pub const Store = struct {
     /// A half-made recalled entry undone (`saved` once read); the lookup goes on with `have`.
     fn drop(s: *Store, e: *Entry, have: ?*Entry, saved: bool) ?*Entry {
         if (saved) s.family.vtable.drop(s.family.ptr, e.saved);
-        s.gpa.free(e.tokens);
-        s.gpa.free(e.last);
+        lifetime.freeTokens(s, e.tokens);
+        lifetime.freeTokens(s, e.last);
         s.gpa.destroy(e);
         return have;
     }
