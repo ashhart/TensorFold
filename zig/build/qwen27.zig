@@ -174,6 +174,34 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const profile_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/gpu_profile.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{.{ .name = "metal", .module = metal }} }) }));
     qwen_test_step.dependOn(&profile_tests.step);
     test_step.dependOn(&profile_tests.step);
+
+    const q27_mem = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/qwen27_memory.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "engine_api", .module = api }, .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "living", .module = living } },
+    });
+    const living_mem_host = b.addRunArtifact(b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/qwen27/living_memory_host.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "living", .module = living }, .{ .name = "qwen27_memory", .module = q27_mem } },
+        }),
+    }));
+    b.step("test-qwen27-living-memory-host", "Qwen27 Metal living memory layout and arch signature host checks").dependOn(&living_mem_host.step);
+    qwen_test_step.dependOn(&living_mem_host.step);
+    test_step.dependOn(&living_mem_host.step);
+
+    const living_mem_gpu = program(b, "tf-qwen27-living-memory", "Build synthetic Qwen27 Metal living weights end-to-end GPU check, no models", "zig/tests/qwen27/living_memory_gpu.zig", target, false, &.{
+        .{ .name = "tensorfold", .module = engine },
+        .{ .name = "metal", .module = metal },
+        .{ .name = "living", .module = living },
+        .{ .name = "qwen27_memory", .module = q27_mem },
+    });
+    b.step("test-qwen27-living-memory-gpu", "Run Qwen27 Metal living weights teach/reload/restore/untaught parity on this Mac GPU, no models").dependOn(&b.addRunArtifact(living_mem_gpu).step);
 }
 /// The external drafter's retained features with recording Metal buffers and no GPU execution.
 pub fn retainedTapHost(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
