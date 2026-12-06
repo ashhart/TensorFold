@@ -413,27 +413,28 @@ pub const Engine = struct {
         defer e.host.head_rows = 0;
         const len = e.host.staging.bytes.len;
         const half = len / 2;
-        var staged: ?forward.Staged = null;
+        var held: forward.Held = .{ .host = &e.host };
+        errdefer held.drop(); // a stage's deferred ids are this call's until the forward takes them
         // with the GPU idle no forward hides the gather: it waits for the layers before the n-gram layer instead
         const idle = try e.stream.done();
         if (e.host.used <= half) {
             e.host.used = half; // the last forward's span is in [stage_from, used): below half
             e.host.limit = len;
-            staged = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
+            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
         } else if (e.stage_from >= half) {
             e.host.used = 0;
             e.host.limit = e.stage_from;
-            staged = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
+            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
         }
         try e.stream.synchronize();
         e.host.limit = len;
         e.arena.reset();
-        if (staged == null) {
+        if (held.stage == null) {
             e.host.used = 0;
-            staged = try forward.stageWith(&e.weights.model, &e.host, &segs, false, true);
+            held.stage = try forward.stageWith(&e.weights.model, &e.host, &segs, false, true);
         }
-        e.stage_from = staged.?.from;
-        const out = try forward.run(e.ops(&e.arena), &e.weights.model, &e.host, &segs, false, staged.?);
+        e.stage_from = held.stage.?.from;
+        const out = try forward.run(e.ops(&e.arena), &e.weights.model, &e.host, &segs, false, held.take());
         c.len += tokens.len;
         return out;
     }
