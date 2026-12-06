@@ -1,7 +1,8 @@
 # Known issues
 
-This is the current list. Each release's notes summarize it and say what changed; an issue leaves the list only when a
-release fixes it, and the release notes say which one.
+This is the current list of implementation limits and qualification gaps. Release numbers beside measurements identify
+the tested version; those results do not qualify later releases. An item leaves the list when a release fixes it and its
+release notes identify the change.
 
 ## Models
 
@@ -30,8 +31,11 @@ release fixes it, and the release notes say which one.
   with the MLX 4-bit checkpoint, two overlapping clients still finish later at `--parallel 2` than at `--parallel 1`
   (47 s against 40 s; 44 s with `--decode-share 0.95`), and so does a 64K prompt beside a reply (21 s against 19 s).
   The default --parallel auto uses the single host.
-- The 1.0.12 gfx1151 Qwen receipts leave the 27B cancellation failure open and the 9B/27B drafted/plain comparisons
-  unrun. Those receipts do not establish a new 1.1.0 device pass.
+- The [1.0.12 gfx1151 Qwen receipts](receipts/gfx1151-qwen-833bbfcb/README.md) do not exercise drafted/plain
+  comparisons for the 9B and 27B checkpoints, which have no draft head. The 27B cancellation failure was fixed in
+  1.1.2 ([#1028](https://github.com/ashhart/TensorFold/pull/1028)), with a
+  [separate single-GPU follow-up](receipts/gfx1151-cancel-76aafcf2/README.md). These historical receipts do not qualify
+  later releases, other checkpoints or multi-GPU serving.
 - Qwen3.8-Flash-Next on a Mac: a turn more than `--keep-warm` seconds after the last request (900 by default) takes
   about 2 s to its first token on an M3 Ultra, even when its prompt is cached, while macOS wires the model again.
 - Qwen3.8-Flash-Next on one GB10 reads its n-gram embedding tables (29.8 GiB in the MLX 4-bit MTP checkpoint) from
@@ -42,7 +46,8 @@ release fixes it, and the release notes say which one.
 - On a Mac without tensor units (M1 to M4), Flash Next's uniform 6-bit checkpoint decodes different tokens from 1.0.9
   since 1.0.10's faster products. `FZ_M3_LANES=1` keeps the earlier kernels and their tokens.
 - @Bizuayeu's regression run on shipped 1.1.0 loaded the whole GLM-5.3-Flash NVFP4 checkpoint on two GB10s at TP=2 in 302.1 s, kept one token hash per prompt across three runs and found a passphrase in 199,307 tokens; scored prompts and more than two ranks were not covered ([#1040](https://github.com/ashhart/TensorFold/issues/1040)).
-- DeepSeek-V4.1 CUDA pieces land in this release, but no release binary serves DeepSeek checkpoints until its whole-model gate ([#827](https://github.com/ashhart/TensorFold/pull/827)) passes.
+- Release CUDA serving of DeepSeek-V4.1 remains refused pending its whole-model gate
+  ([#827](https://github.com/ashhart/TensorFold/pull/827)).
 
 
 ## HIP builds
@@ -54,10 +59,8 @@ release fixes it, and the release notes say which one.
 
 ## Living Weights (`--slide`)
 
-- Living Weights implementation and safety work is in the 1.1.1 tree, including CUDA learners, shared retention
-  controls, lesson progress and save/restart work. Model, retention and save/restart qualification remains pending.
-  The #1029 lesson-counter repair is excluded and remains held: rejected lessons must not shift the prompts used
-  for later training and checks.
+- Living Weights includes CUDA learners, shared retention controls, lesson progress and save/restart work.
+  Model, retention and save/restart qualification remains pending.
 
 - Facts about the same subject can overwrite each other, a later fact about the user can disturb an earlier one's
   answers on a GB10, yes-or-no questions about a changed value are unreliable, facts pile up badly past a few dozen, and
