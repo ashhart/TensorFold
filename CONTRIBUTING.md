@@ -128,9 +128,10 @@ Verify these contracts at the same checkpoint, backend, runtime and settings:
 
 A new or changed GPU kernel registers with the [kernel contract](docs/kernel-contract.md), and its pull request posts each backend's `SUMMARY` line. How to bound, profile and measure a speed change is in [docs/optimizing.md](docs/optimizing.md).
 Keep the checkpoint's activation precision and the required accumulation precision.
-A change to reduction order, accumulation order or rounding point must keep every output bit equal to main's: the same token ids and the same logits bits, by default and with any switch on.
-An FP64 reference or an error bound does not make a different result acceptable, and lower-precision formats are not accepted, even opt-in.
-The one exception is a checkpoint's own trained format (for example a KV cache format the checkpoint was trained and published in), checked bit for bit against the serial reference.
+By default, every served path remains bit-exact with main: the same token ids and the same logits bits, with no silent fallback or precision drop.
+A change to reduction order, accumulation order, rounding point, or a lower-precision / lossy mode (for example FP8 KV cache, reduced-precision transport, or non-bit-exact fast accumulation) may be adopted only behind an explicit, default-off opt-in flag (CLI option or `TF_*` environment switch).
+Every opt-in lossy or approximate mode must include: (1) a regression test verifying that the default-off path is bit-exact and untouched, and (2) measured quality and speed receipts for the opt-in arm against the exact default.
+A checkpoint's own trained format (for example a KV cache format the checkpoint was trained and published in) remains checked bit for bit against the serial reference.
 Compare prompt and decode separately on identical input rows.
 
 ## Performance receipts
