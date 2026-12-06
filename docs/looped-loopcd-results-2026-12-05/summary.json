@@ -1,0 +1,1439 @@
+{
+ "meta": {
+  "run": "20261205-190057",
+  "new": "loopcd-build/tensorfold-native",
+  "old": "base-build/tensorfold-native",
+  "new_sha256": "cdbafef93029863822520d732a21a00074b0b03b90918806ef1ee7235cd34c7f",
+  "old_sha256": "34e2868c5ebfef73cc5c642217dabf0aea39484d35f51dc482a5298055fcb286",
+  "max_think": 3072,
+  "configs": [
+   [
+    3,
+    0.0,
+    "prev"
+   ],
+   [
+    3,
+    0.1,
+    "prev"
+   ],
+   [
+    3,
+    0.15,
+    "prev"
+   ],
+   [
+    3,
+    0.25,
+    "prev"
+   ],
+   [
+    4,
+    0.0,
+    "prev"
+   ],
+   [
+    4,
+    0.1,
+    "prev"
+   ],
+   [
+    4,
+    0.15,
+    "prev"
+   ],
+   [
+    4,
+    0.25,
+    "prev"
+   ],
+   [
+    3,
+    0.1,
+    "first"
+   ],
+   [
+    3,
+    0.15,
+    "first"
+   ],
+   [
+    3,
+    0.25,
+    "first"
+   ],
+   [
+    4,
+    0.1,
+    "first"
+   ],
+   [
+    4,
+    0.15,
+    "first"
+   ],
+   [
+    4,
+    0.25,
+    "first"
+   ]
+  ],
+  "servers": {
+   "I0-new-T2": {
+    "load_s": 54,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 2 passes, 210 LoRAs, coda 8; 12 DeltaNet and 4 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.60 GiB; 8 streams at once, 2.94 GiB each at a 65536-token window, of 29.5 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 53.7s)"
+    ]
+   },
+   "I0b-base-T2": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 2 passes, 210 LoRAs, coda 8; 12 DeltaNet and 4 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.60 GiB; 8 streams at once, 2.94 GiB each at a 65536-token window, of 29.5 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 55.9s)"
+    ]
+   },
+   "I1-old-T3": {
+    "load_s": 54,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 53.9s)"
+    ]
+   },
+   "I2-new-T3": {
+    "load_s": 54,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 53.7s)"
+    ]
+   },
+   "I3-new-T3-w0": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 54.8s)"
+    ]
+   },
+   "I4-old-T3-nd": {
+    "load_s": 51,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 72.03 GiB; 8 streams at once, 3.07 GiB each at a 65536-token window, of 31.9 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue "
+    ]
+   },
+   "I5-new-T3-w0-nd": {
+    "load_s": 51,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 72.03 GiB; 8 streams at once, 3.07 GiB each at a 65536-token window, of 31.9 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue "
+    ]
+   },
+   "I6-new-T3-w0.15": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 56.2s)",
+     "info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref prev, rms match true): the streams entering layer 32"
+    ]
+   },
+   "I7-new-T3-w0.15-nd": {
+    "load_s": 51,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 72.03 GiB; 8 streams at once, 3.07 GiB each at a 65536-token window, of 31.9 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref prev, rms match true): the streams entering layer 32"
+    ]
+   },
+   "I9a-new-T2-w0.15-prev": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 2 passes, 210 LoRAs, coda 8; 12 DeltaNet and 4 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.60 GiB; 8 streams at once, 2.94 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 55.7s)",
+     "info: flashnext: LoopCD-Hidden omega 0.15 after pass 2 (ref prev, rms match true): the streams entering layer 32"
+    ]
+   },
+   "I9b-new-T2-w0.15-first": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 2 passes, 210 LoRAs, coda 8; 12 DeltaNet and 4 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.60 GiB; 8 streams at once, 2.94 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 55.9s)",
+     "info: flashnext: LoopCD-Hidden omega 0.15 after pass 2 (ref first, rms match true): the streams entering layer 32"
+    ]
+   },
+   "I10a-new-T3-w0.15-first": {
+    "load_s": 54,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 54.0s)",
+     "info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref first, rms match true): the streams entering layer 32"
+    ]
+   },
+   "I10b-new-T3-w0.15-first-nd": {
+    "load_s": 54,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 72.03 GiB; 8 streams at once, 3.07 GiB each at a 65536-token window, of 31.9 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref first, rms match true): the streams entering layer 32"
+    ]
+   },
+   "T3 w0": {
+    "load_s": 60,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 58.9s)"
+    ]
+   },
+   "T3 w0.1": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 54.8s)"
+    ]
+   },
+   "T3 w0.15": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 55.1s)"
+    ]
+   },
+   "T3 w0.25": {
+    "load_s": 60,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 57.1s)"
+    ]
+   },
+   "T3 w0.1 first": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 55.8s)"
+    ]
+   },
+   "T3 w0.15 first": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 55.3s)"
+    ]
+   },
+   "T3 w0.25 first": {
+    "load_s": 54,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 53.7s)"
+    ]
+   },
+   "T4 w0": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 54.5s)"
+    ]
+   },
+   "T4 w0.1": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 54.8s)"
+    ]
+   },
+   "T4 w0.15": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 54.4s)"
+    ]
+   },
+   "T4 w0.25": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 56.1s)"
+    ]
+   },
+   "T4 w0.1 first": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 56.0s)"
+    ]
+   },
+   "T4 w0.15 first": {
+    "load_s": 57,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 54.5s)"
+    ]
+   },
+   "T4 w0.25 first": {
+    "load_s": 54,
+    "log_lines": [
+     "info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more",
+     "[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue ",
+     "[tensorfold] serving flash-next at http://127.0.0.1:18090/v1 (sampling: greedy; drafts: MTP + copies, draft KV 134283264 bytes, bf16, per stream at maximum context; context: 65536; loaded in 53.3s)"
+    ]
+   }
+  },
+  "mem_before": {
+   "MemTotal_GiB": 121.7,
+   "MemAvailable_GiB": 118.7
+  },
+  "identity": [
+   {
+    "check": "I0 (info) new T=2 == committed pre-rebase T=2 refs",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true,
+    "gate": false
+   },
+   {
+    "check": "I0b (info) base T=2 == committed pre-rebase T=2 refs",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true,
+    "gate": false
+   },
+   {
+    "check": "I0c new T=2 (no flag) == base T=2",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true
+   },
+   {
+    "check": "I2 new T=3 (no flag) == base T=3",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true
+   },
+   {
+    "check": "I3 new T=3 omega 0 == base T=3",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true
+   },
+   {
+    "check": "I5 new T=3 omega 0 no-drafts == base T=3 no-drafts",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true
+   },
+   {
+    "check": "I6 omega 0.15 drafts == omega 0.15 no-drafts",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true
+   },
+   {
+    "check": "I8 control: omega 0.15 differs from omega 0",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [
+     "identity0@195",
+     "identity2@53",
+     "long0@73",
+     "long1@73",
+     "seeded0s11@3",
+     "seeded0s12@6",
+     "seeded1s11@66",
+     "seeded1s12@167",
+     "speed0@8"
+    ],
+    "empty": [],
+    "want_equal": false
+   },
+   {
+    "check": "I9 T=2 omega 0.15: ref first == ref prev",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true
+   },
+   {
+    "check": "I10 ref first at T=3: drafts == no-drafts",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [],
+    "empty": [],
+    "want_equal": true
+   },
+   {
+    "check": "I11 control: T=3 ref first differs from ref prev",
+    "pass": true,
+    "cells": 11,
+    "tokens": 2816,
+    "differ": [
+     "identity0@195",
+     "identity2@53",
+     "long0@51",
+     "long1@51",
+     "seeded0s11@3",
+     "seeded0s12@6",
+     "seeded1s11@70",
+     "seeded1s12@104",
+     "speed0@8"
+    ],
+    "empty": [],
+    "want_equal": false
+   }
+  ]
+ },
+ "table": {
+  "T3 w0": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9744,
+    "mean_tokens": 307,
+    "distinct2": 0.6945,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0513,
+    "decode_tok_s_median": 45.07,
+    "same_as_w0": 39
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.9,
+    "mean_tokens": 642.4,
+    "distinct2": 0.4696,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.2,
+    "decode_tok_s_median": 45.79,
+    "same_as_w0": 10
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 457.4,
+    "distinct2": 0.545,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 42.13,
+    "same_as_w0": 10
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.6,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 8
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 85.6,
+    "distinct2": 0.8291,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 46.84,
+    "same_as_w0": 5
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 184,
+    "distinct2": 0.8074,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 42.58,
+    "same_as_w0": 2
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 4
+   }
+  },
+  "T3 w0.1": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9487,
+    "mean_tokens": 308.5,
+    "distinct2": 0.6938,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0513,
+    "decode_tok_s_median": 47.2,
+    "same_as_w0": 21
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.8,
+    "mean_tokens": 655.3,
+    "distinct2": 0.4704,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.2,
+    "decode_tok_s_median": 49.28,
+    "same_as_w0": 3
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 452.6,
+    "distinct2": 0.5439,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 45.15,
+    "same_as_w0": 2
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.6,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 8
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 86.2,
+    "distinct2": 0.8338,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 53.35,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 171.5,
+    "distinct2": 0.7851,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.0,
+    "same_as_w0": 0
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 4
+   }
+  },
+  "T3 w0.15": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9744,
+    "mean_tokens": 299.9,
+    "distinct2": 0.6931,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0256,
+    "decode_tok_s_median": 48.29,
+    "same_as_w0": 20
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.9,
+    "mean_tokens": 628.3,
+    "distinct2": 0.4661,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.1,
+    "decode_tok_s_median": 49.16,
+    "same_as_w0": 2
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 446.2,
+    "distinct2": 0.5454,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 45.26,
+    "same_as_w0": 3
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.6,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 7
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 86.2,
+    "distinct2": 0.8338,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 54.14,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 171.5,
+    "distinct2": 0.7851,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 49.01,
+    "same_as_w0": 0
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 4
+   }
+  },
+  "T3 w0.25": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9744,
+    "mean_tokens": 303.4,
+    "distinct2": 0.695,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0256,
+    "decode_tok_s_median": 48.49,
+    "same_as_w0": 16
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.9,
+    "mean_tokens": 646.2,
+    "distinct2": 0.4659,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.1,
+    "decode_tok_s_median": 48.29,
+    "same_as_w0": 2
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 443.1,
+    "distinct2": 0.5438,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 46.43,
+    "same_as_w0": 0
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.6,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 7
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 86.2,
+    "distinct2": 0.8338,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 54.05,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 171.5,
+    "distinct2": 0.7851,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 49.65,
+    "same_as_w0": 0
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 28.5,
+    "distinct2": 0.8171,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 3
+   }
+  },
+  "T3 w0.1 first": {
+   "all": {
+    "n": 39,
+    "accuracy": 1.0,
+    "mean_tokens": 302.7,
+    "distinct2": 0.6922,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 47.83,
+    "same_as_w0": 20
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 622.7,
+    "distinct2": 0.4672,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 49.59,
+    "same_as_w0": 2
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 462,
+    "distinct2": 0.5376,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 45.17,
+    "same_as_w0": 3
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.5,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 7
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 86.2,
+    "distinct2": 0.8338,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 54.48,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 175,
+    "distinct2": 0.7998,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 49.89,
+    "same_as_w0": 1
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 3
+   }
+  },
+  "T3 w0.15 first": {
+   "all": {
+    "n": 39,
+    "accuracy": 1.0,
+    "mean_tokens": 303.8,
+    "distinct2": 0.6915,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.07,
+    "same_as_w0": 18
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 633.2,
+    "distinct2": 0.4619,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.55,
+    "same_as_w0": 2
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 454.9,
+    "distinct2": 0.5404,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 45.22,
+    "same_as_w0": 2
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.5,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 7
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 86.2,
+    "distinct2": 0.8338,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 54.32,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 180,
+    "distinct2": 0.799,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 47.53,
+    "same_as_w0": 0
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 3
+   }
+  },
+  "T3 w0.25 first": {
+   "all": {
+    "n": 39,
+    "accuracy": 1.0,
+    "mean_tokens": 290.5,
+    "distinct2": 0.6972,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.5,
+    "same_as_w0": 16
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 601.7,
+    "distinct2": 0.4681,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 49.18,
+    "same_as_w0": 2
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 439.1,
+    "distinct2": 0.5424,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 45.33,
+    "same_as_w0": 2
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.5,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 7
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 82.8,
+    "distinct2": 0.8497,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 54.92,
+    "same_as_w0": 3
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 171.5,
+    "distinct2": 0.7851,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 49.78,
+    "same_as_w0": 0
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 28.5,
+    "distinct2": 0.8171,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 2
+   }
+  },
+  "T4 w0": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9487,
+    "mean_tokens": 318.2,
+    "distinct2": 0.6935,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0513,
+    "decode_tok_s_median": 39.01,
+    "same_as_w0": 39
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.8,
+    "mean_tokens": 695.3,
+    "distinct2": 0.4623,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.2,
+    "decode_tok_s_median": 39.7,
+    "same_as_w0": 10
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 449.4,
+    "distinct2": 0.5454,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 38.6,
+    "same_as_w0": 10
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 5.1,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 8
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 84.4,
+    "distinct2": 0.8324,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 49.25,
+    "same_as_w0": 5
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 187,
+    "distinct2": 0.8143,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 36.14,
+    "same_as_w0": 2
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 4
+   }
+  },
+  "T4 w0.1": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9744,
+    "mean_tokens": 321.4,
+    "distinct2": 0.6917,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0256,
+    "decode_tok_s_median": 39.83,
+    "same_as_w0": 20
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.9,
+    "mean_tokens": 688,
+    "distinct2": 0.457,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.1,
+    "decode_tok_s_median": 39.94,
+    "same_as_w0": 3
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 471,
+    "distinct2": 0.5397,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 39.17,
+    "same_as_w0": 3
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.1,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 6
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 80.8,
+    "distinct2": 0.8463,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.26,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 182,
+    "distinct2": 0.8005,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 37.2,
+    "same_as_w0": 1
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 3
+   }
+  },
+  "T4 w0.15": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9487,
+    "mean_tokens": 306.3,
+    "distinct2": 0.6931,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0513,
+    "decode_tok_s_median": 40.23,
+    "same_as_w0": 19
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.8,
+    "mean_tokens": 665.7,
+    "distinct2": 0.4598,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.2,
+    "decode_tok_s_median": 40.71,
+    "same_as_w0": 3
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 431.2,
+    "distinct2": 0.5552,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 38.73,
+    "same_as_w0": 2
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.1,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 6
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 80.8,
+    "distinct2": 0.8463,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 47.99,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 182,
+    "distinct2": 0.8005,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 37.35,
+    "same_as_w0": 1
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 40.2,
+    "distinct2": 0.7625,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 44.81,
+    "same_as_w0": 3
+   }
+  },
+  "T4 w0.25": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9744,
+    "mean_tokens": 314.8,
+    "distinct2": 0.6909,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0256,
+    "decode_tok_s_median": 39.5,
+    "same_as_w0": 16
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.9,
+    "mean_tokens": 674.3,
+    "distinct2": 0.4548,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.1,
+    "decode_tok_s_median": 39.79,
+    "same_as_w0": 2
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 453.8,
+    "distinct2": 0.55,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 38.49,
+    "same_as_w0": 1
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 6.1,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 5
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 80.8,
+    "distinct2": 0.8463,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.84,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 191.5,
+    "distinct2": 0.8084,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 35.83,
+    "same_as_w0": 1
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 40.2,
+    "distinct2": 0.7625,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 47.0,
+    "same_as_w0": 3
+   }
+  },
+  "T4 w0.1 first": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9487,
+    "mean_tokens": 316.8,
+    "distinct2": 0.6953,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0513,
+    "decode_tok_s_median": 39.63,
+    "same_as_w0": 23
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.8,
+    "mean_tokens": 668.9,
+    "distinct2": 0.4704,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.2,
+    "decode_tok_s_median": 39.85,
+    "same_as_w0": 5
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 471.7,
+    "distinct2": 0.5377,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 38.58,
+    "same_as_w0": 3
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 5.2,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 7
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 80.8,
+    "distinct2": 0.8463,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.68,
+    "same_as_w0": 3
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 188,
+    "distinct2": 0.8132,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 37.24,
+    "same_as_w0": 1
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 4
+   }
+  },
+  "T4 w0.15 first": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9487,
+    "mean_tokens": 316.4,
+    "distinct2": 0.697,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0513,
+    "decode_tok_s_median": 39.79,
+    "same_as_w0": 23
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.8,
+    "mean_tokens": 675.4,
+    "distinct2": 0.4742,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.2,
+    "decode_tok_s_median": 39.69,
+    "same_as_w0": 4
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 464.9,
+    "distinct2": 0.5437,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 39.38,
+    "same_as_w0": 3
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 5.2,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 7
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 80.8,
+    "distinct2": 0.8463,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.41,
+    "same_as_w0": 4
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 182.5,
+    "distinct2": 0.7988,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 37.24,
+    "same_as_w0": 1
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 4
+   }
+  },
+  "T4 w0.25 first": {
+   "all": {
+    "n": 39,
+    "accuracy": 0.9487,
+    "mean_tokens": 310.3,
+    "distinct2": 0.6982,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0513,
+    "decode_tok_s_median": 38.97,
+    "same_as_w0": 17
+   },
+   "math/nothink": {
+    "n": 10,
+    "accuracy": 0.8,
+    "mean_tokens": 676.2,
+    "distinct2": 0.4618,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.2,
+    "decode_tok_s_median": 40.24,
+    "same_as_w0": 2
+   },
+   "math/think": {
+    "n": 10,
+    "accuracy": 1.0,
+    "mean_tokens": 438.6,
+    "distinct2": 0.5593,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 38.19,
+    "same_as_w0": 2
+   },
+   "qa/nothink": {
+    "n": 8,
+    "accuracy": 1.0,
+    "mean_tokens": 5.2,
+    "distinct2": 1.0,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 7
+   },
+   "code/nothink": {
+    "n": 5,
+    "accuracy": 1.0,
+    "mean_tokens": 80.8,
+    "distinct2": 0.8463,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 48.41,
+    "same_as_w0": 3
+   },
+   "code/think": {
+    "n": 2,
+    "accuracy": 1.0,
+    "mean_tokens": 190,
+    "distinct2": 0.8046,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": 36.26,
+    "same_as_w0": 0
+   },
+   "json/nothink": {
+    "n": 4,
+    "accuracy": 1.0,
+    "mean_tokens": 31.5,
+    "distinct2": 0.7944,
+    "loop_rate": 0.0,
+    "truncated_rate": 0.0,
+    "decode_tok_s_median": null,
+    "same_as_w0": 3
+   }
+  }
+ }
+}

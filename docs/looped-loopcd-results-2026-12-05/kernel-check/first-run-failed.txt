@@ -1,0 +1,26 @@
+PASS rows   1 omega 0.10 rms_match 1: 0 out of bound, worst rel 0.00384
+PASS rows   1 omega 0.10 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows   1 omega 0.15 rms_match 1: 0 out of bound, worst rel 0.00381
+PASS rows   1 omega 0.15 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows   1 omega 0.25 rms_match 1: 0 out of bound, worst rel 0.00368
+PASS rows   1 omega 0.25 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows   1 ref == m: output == input bit for bit
+PASS rows   1 control: omega 0.15 changes the rows
+FAIL rows  17 omega 0.10 rms_match 1: 1 out of bound, worst rel 1
+FAIL rows  17 omega 0.10 rms_match 0: 1 out of bound, worst rel 1
+FAIL rows  17 omega 0.15 rms_match 1: 2 out of bound, worst rel 1
+FAIL rows  17 omega 0.15 rms_match 0: 2 out of bound, worst rel 1
+PASS rows  17 omega 0.25 rms_match 1: 0 out of bound, worst rel 0.00389
+PASS rows  17 omega 0.25 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows  17 ref == m: output == input bit for bit
+PASS rows  17 control: omega 0.15 changes the rows
+FAIL rows 128 omega 0.10 rms_match 1: 2 out of bound, worst rel 1
+FAIL rows 128 omega 0.10 rms_match 0: 2 out of bound, worst rel 1
+FAIL rows 128 omega 0.15 rms_match 1: 1 out of bound, worst rel 1
+FAIL rows 128 omega 0.15 rms_match 0: 1 out of bound, worst rel 1
+PASS rows 128 omega 0.25 rms_match 1: 0 out of bound, worst rel 0.00389
+PASS rows 128 omega 0.25 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows 128 ref == m: output == input bit for bit
+PASS rows 128 control: omega 0.15 changes the rows
+FAIL fn_loop_cd: 8 failing checks
+KCHECK rc=1

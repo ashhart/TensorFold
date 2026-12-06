@@ -1,0 +1,53 @@
+PASS rows   1 omega 0.10 rms_match 1: 0 out of bound, worst rel 0.00384
+PASS rows   1 omega 0.10 rms_match 1 planted: scored at omega+0.01, 3096 out of bound (must be > 0)
+PASS rows   1 omega 0.10 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows   1 omega 0.10 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows   1 omega 0.10 rms_match 0 planted: scored at omega+0.01, 3096 out of bound (must be > 0)
+PASS rows   1 omega 0.15 rms_match 1: 0 out of bound, worst rel 0.00381
+PASS rows   1 omega 0.15 rms_match 1 planted: scored at omega+0.01, 3067 out of bound (must be > 0)
+PASS rows   1 omega 0.15 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows   1 omega 0.15 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows   1 omega 0.15 rms_match 0 planted: scored at omega+0.01, 3097 out of bound (must be > 0)
+PASS rows   1 omega 0.25 rms_match 1: 0 out of bound, worst rel 0.00368
+PASS rows   1 omega 0.25 rms_match 1 planted: scored at omega+0.01, 3192 out of bound (must be > 0)
+PASS rows   1 omega 0.25 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows   1 omega 0.25 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows   1 omega 0.25 rms_match 0 planted: scored at omega+0.01, 3133 out of bound (must be > 0)
+PASS rows   1 ref == m: output == input bit for bit
+PASS rows   1 control: omega 0.15 changes the rows
+PASS rows  17 omega 0.10 rms_match 1: 0 out of bound, worst rel 1
+PASS rows  17 omega 0.10 rms_match 1 planted: scored at omega+0.01, 51827 out of bound (must be > 0)
+PASS rows  17 omega 0.10 rms_match 0: 0 out of bound, worst rel 1
+PASS rows  17 omega 0.10 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows  17 omega 0.10 rms_match 0 planted: scored at omega+0.01, 52038 out of bound (must be > 0)
+PASS rows  17 omega 0.15 rms_match 1: 0 out of bound, worst rel 1
+PASS rows  17 omega 0.15 rms_match 1 planted: scored at omega+0.01, 51750 out of bound (must be > 0)
+PASS rows  17 omega 0.15 rms_match 0: 0 out of bound, worst rel 1
+PASS rows  17 omega 0.15 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows  17 omega 0.15 rms_match 0 planted: scored at omega+0.01, 51881 out of bound (must be > 0)
+PASS rows  17 omega 0.25 rms_match 1: 0 out of bound, worst rel 0.00389
+PASS rows  17 omega 0.25 rms_match 1 planted: scored at omega+0.01, 50939 out of bound (must be > 0)
+PASS rows  17 omega 0.25 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows  17 omega 0.25 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows  17 omega 0.25 rms_match 0 planted: scored at omega+0.01, 53075 out of bound (must be > 0)
+PASS rows  17 ref == m: output == input bit for bit
+PASS rows  17 control: omega 0.15 changes the rows
+PASS rows 128 omega 0.10 rms_match 1: 0 out of bound, worst rel 1
+PASS rows 128 omega 0.10 rms_match 1 planted: scored at omega+0.01, 387363 out of bound (must be > 0)
+PASS rows 128 omega 0.10 rms_match 0: 0 out of bound, worst rel 1
+PASS rows 128 omega 0.10 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows 128 omega 0.10 rms_match 0 planted: scored at omega+0.01, 389668 out of bound (must be > 0)
+PASS rows 128 omega 0.15 rms_match 1: 0 out of bound, worst rel 1
+PASS rows 128 omega 0.15 rms_match 1 planted: scored at omega+0.01, 387884 out of bound (must be > 0)
+PASS rows 128 omega 0.15 rms_match 0: 0 out of bound, worst rel 1
+PASS rows 128 omega 0.15 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows 128 omega 0.15 rms_match 0 planted: scored at omega+0.01, 388032 out of bound (must be > 0)
+PASS rows 128 omega 0.25 rms_match 1: 0 out of bound, worst rel 0.00389
+PASS rows 128 omega 0.25 rms_match 1 planted: scored at omega+0.01, 379304 out of bound (must be > 0)
+PASS rows 128 omega 0.25 rms_match 0: 0 out of bound, worst rel 0.00389
+PASS rows 128 omega 0.25 rms_match 0: 0 elements differ from the fp32 emulation (bit exact)
+PASS rows 128 omega 0.25 rms_match 0 planted: scored at omega+0.01, 397697 out of bound (must be > 0)
+PASS rows 128 ref == m: output == input bit for bit
+PASS rows 128 control: omega 0.15 changes the rows
+PASS fn_loop_cd: 0 failing checks
+KCHECK rc=0

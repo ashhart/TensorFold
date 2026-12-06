@@ -1,0 +1,99 @@
+== I0-new-T2
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 2 passes, 210 LoRAs, coda 8; 12 DeltaNet and 4 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.60 GiB; 8 streams at once, 2.94 GiB each at a 65536-token window, of 29.5 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I0b-base-T2
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 2 passes, 210 LoRAs, coda 8; 12 DeltaNet and 4 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.60 GiB; 8 streams at once, 2.94 GiB each at a 65536-token window, of 29.5 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I1-old-T3
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I10a-new-T3-w0.15-first
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I10b-new-T3-w0.15-first-nd
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 72.03 GiB; 8 streams at once, 3.07 GiB each at a 65536-token window, of 31.9 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I2-new-T3
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I3-new-T3-w0
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I4-old-T3-nd
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 72.03 GiB; 8 streams at once, 3.07 GiB each at a 65536-token window, of 31.9 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I5-new-T3-w0-nd
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 72.03 GiB; 8 streams at once, 3.07 GiB each at a 65536-token window, of 31.9 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I6-new-T3-w0.15
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I7-new-T3-w0.15-nd
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 72.03 GiB; 8 streams at once, 3.07 GiB each at a 65536-token window, of 31.9 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I9a-new-T2-w0.15-prev
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 2 passes, 210 LoRAs, coda 8; 12 DeltaNet and 4 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 2 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.60 GiB; 8 streams at once, 2.94 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== I9b-new-T2-w0.15-first
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 2 passes, 210 LoRAs, coda 8; 12 DeltaNet and 4 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 2 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.60 GiB; 8 streams at once, 2.94 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T3-w0.1-first
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.1 after pass 3 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T3-w0.1
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.1 after pass 3 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T3-w0.15-first
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T3-w0.15
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 3 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T3-w0.25-first
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.25 after pass 3 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T3-w0.25
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.25 after pass 3 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T3-w0
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 3 passes, 350 LoRAs, coda 8; 24 DeltaNet and 8 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.64 GiB; 8 streams at once, 3.62 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T4-w0.1-first
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.1 after pass 4 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T4-w0.1
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.1 after pass 4 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T4-w0.15-first
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 4 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T4-w0.15
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.15 after pass 4 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T4-w0.25-first
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.25 after pass 4 (ref first, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T4-w0.25
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more
+info: flashnext: LoopCD-Hidden omega 0.25 after pass 4 (ref prev, rms match true): the streams entering layer 32
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
+== T4-w0
+info: flashnext: loop adapter ckpt_final.safetensors: layers [16, 32) 4 passes, 490 LoRAs, coda 8; 36 DeltaNet and 12 attention slots a stream more
+[tensorfold] CUDA sm_121 device 0 (NVIDIA GB10, memory shared with the host): model 73.69 GiB; 6 streams at once, 4.30 GiB each at a 65536-token window, of 29.4 GiB left after a 12.2 GiB reserve; prompts in passes of up to 3072 rows, no prompt cache; own glue kernels
