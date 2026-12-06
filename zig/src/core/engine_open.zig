@@ -51,6 +51,7 @@ pub const Open = struct {
     speed_up: ?[]const u8 = null,
     prompt_cache_gib: ?f64 = null,
     prompt_cache_over_cap: bool = false,
+    confidential_keep_seconds: u32 = 0, // --confidential-keep-seconds: the most a request's keep_seconds may ask
     ssd_experts_gib: ?f64 = null,
     ple_on_ssd: bool = false,
     fsr_trace: ?[]const u8 = null,
