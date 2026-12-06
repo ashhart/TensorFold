@@ -369,6 +369,24 @@ fn ple(
     }
 }
 
+/// A prompt chunk's forward once `s` syncs: `first` (staged during the last forward), else staged at offset zero.
+pub fn runPrompt(o: Ops, m: *const model.Model, host: *Host, s: hip.Stream, segs: []const Seg, first: ?Staged, from: *usize) !Out {
+    var staged = first;
+    // the `later` ids are the caller's until `run` takes them: a failed sync or stage frees them here
+    defer if (staged) |left| if (left.later) |ids| host.gpa.free(ids);
+    try s.synchronize();
+    host.limit = host.staging.bytes.len;
+    o.arena.reset();
+    if (staged == null) {
+        host.used = 0;
+        staged = try stageWith(m, host, segs, false, true);
+    }
+    const owned = staged.?;
+    staged = null; // `run` frees `owned.later` whether it returns or fails, so it is never freed twice
+    from.* = owned.from;
+    return run(o, m, host, segs, false, owned);
+}
+
 /// Every segment's rows through every layer: one stream's prompt chunk, or several streams' windows together.
 pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, window: bool, staged: Staged) !Out {
     var o = ops;

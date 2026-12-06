@@ -423,15 +423,8 @@ pub const Engine = struct {
             e.host.limit = e.stage_from;
             staged = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
         }
-        try e.stream.synchronize();
-        e.host.limit = len;
-        e.arena.reset();
-        if (staged == null) {
-            e.host.used = 0;
-            staged = try forward.stageWith(&e.weights.model, &e.host, &segs, false, true);
-        }
-        e.stage_from = staged.?.from;
-        const out = try forward.run(e.ops(&e.arena), &e.weights.model, &e.host, &segs, false, staged.?);
+        // runPrompt owns `staged` from here: its n-gram ids freed on a failed sync, or handed to forward.run once
+        const out = try forward.runPrompt(e.ops(&e.arena), &e.weights.model, &e.host, e.stream, &segs, staged, &e.stage_from);
         c.len += tokens.len;
         return out;
     }
