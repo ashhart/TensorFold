@@ -1,0 +1,194 @@
+[
+ {
+  "name": "quicksort-raw",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "295c35a08a456d7985339011199ce26c92f1a22ab9179b52df6bca35019dfabe"
+ },
+ {
+  "name": "quicksort-raw",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "086a98597325bf101fca63cda09445f0870f735053acd5633b90e8a41de811ce"
+ },
+ {
+  "name": "rust-reverse-words",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "05ba8a9fe94519364ca44f9dd3c25630a58ca5feff93b5a079dca65796ffa7ff"
+ },
+ {
+  "name": "rust-reverse-words",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "2bdc3a1599493ded2065d0d89191599029959aa88b2827136d46b0feb50796c7"
+ },
+ {
+  "name": "multiply-17-23",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "5ee30afa90ff46571701ff695657f6860c66277493b44eb938072353d8dd47d5"
+ },
+ {
+  "name": "multiply-17-23",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "2228a340b4cdbe7ea3db2c2adfe744fcea1b93523692f844207afcd28866bbb8"
+ },
+ {
+  "name": "sleep-tips",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "56736aa8bafc7002a941d1d8aca3ec372d2244d43eb6e5f71454bd4ca95c9f07"
+ },
+ {
+  "name": "sleep-tips",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "c807b064440bd524baf25e77fa3516d32a302f9de3e7f004ae9b4a1e31de4a87"
+ },
+ {
+  "name": "js-debounce-raw",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "92c791e57d126ee7fa5d0d45d1bf30bd2ebb3376779ac91e1847a4c96528ce6d"
+ },
+ {
+  "name": "js-debounce-raw",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "f7b35c9da0394fbc9d144eabf5857e2438caf1c4aef38fcadd7e503d8cdf483b"
+ },
+ {
+  "name": "linear-equation",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "fcc2a092f7283f5dea47c058acf8c3d0554d6e2f920e60a5654f1473924c5828"
+ },
+ {
+  "name": "linear-equation",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "907b44d9a7d7410367b8e8f1afecf21646c26cbf7d00567a2c7c678f6cd3791c"
+ },
+ {
+  "name": "fishing-village",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "aa700d8b4733797051b6df278f810f8285b32ef92bed75e674df4b0127da013d"
+ },
+ {
+  "name": "fishing-village",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "cafb491f690cae60171a283d8582fc274f9b83f69a41b4f63b19e88484964a1f"
+ },
+ {
+  "name": "sql-left-join",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "63c628c201c5ce80cfc1b2815a711622652804f200c274140117aaa6da6f2bc5"
+ },
+ {
+  "name": "sql-left-join",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "2106b083187a84d60ae3d64e23ce382c2e6763b9ddaf7af71a06bb331c9aad78"
+ },
+ {
+  "name": "rectangle",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "ea7e4c6656ff0118568ce8d887e1a88012eba24b82bd11c61623430598a868c6"
+ },
+ {
+  "name": "rectangle",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "ebdfb367032d3592d1aa7adf12ec7df8b8f47e5a30af4b4ac4b918d11b58e214"
+ },
+ {
+  "name": "dinner-idea",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "5f71b3597587fcc4d4aaf8a9ccb5ea900995255292379672fb983bd2189015d2"
+ },
+ {
+  "name": "dinner-idea",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "be71ce469e9c1da074ed2e29536e8d4353dadd4e6cdbba34fb988d2db22f5451"
+ },
+ {
+  "name": "c-primes-raw",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "8e8c33036760f50dbb4b353261cebc910ca3717dde561ea5a5840ad225cf8364"
+ },
+ {
+  "name": "c-primes-raw",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "827d8bd7765f279f5a533ef0a3d8a104fb2e16119858ab1fd139551fe7f13846"
+ },
+ {
+  "name": "prime-221",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "086b6a7a9364129e9b034ddfc410a708b4c06612bccb305225dcc57c6fa114ce"
+ },
+ {
+  "name": "prime-221",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "a36d6f1b42e80e373e63ea607ff29948e1daede7edaf3ef1c87801e0f30aa68f"
+ },
+ {
+  "name": "heist-story",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "a73d8e5d9714560d301ea21549e89fbe51ea1ac5eed15124c5755b6ed5e79362"
+ },
+ {
+  "name": "heist-story",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "84b28b31f39e810a29361dd87309945d20e0c8ffc1dffd57f53623b19202315c"
+ },
+ {
+  "name": "bash-line-count",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "3a3c93080b68f0be0633835382e9f55019779fc6af9b17f19124d59ad31603c9"
+ },
+ {
+  "name": "bash-line-count",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "eee3cfb1ef43d34d2b293eb7276aa94e6f43228d3357fe2f8c14db079bb64355"
+ },
+ {
+  "name": "sum-1-250",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "786e1afcdaafc36094fc4143d31a19df5ef9efeca3720bd1ab02d48792f27d3c"
+ },
+ {
+  "name": "sum-1-250",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "bd4684b55d5e01f1b26433b1fcfc0c60d990d8633153cb65c179fce49dbb0c8b"
+ },
+ {
+  "name": "blue-sky",
+  "temperature": 0.0,
+  "status": 200,
+  "token_sha256": "318dde20c8733ef6e235afefb9bf5baa8a63693b48e8cd153c0c5152cf495ffe"
+ },
+ {
+  "name": "blue-sky",
+  "temperature": 1.0,
+  "status": 200,
+  "token_sha256": "9c2bc550f0536efc1a81bd3d720889c625e2154ce8a2a103e6f313aa323a30ef"
+ }
+]
