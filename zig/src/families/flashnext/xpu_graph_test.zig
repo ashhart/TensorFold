@@ -1,0 +1,86 @@
+//! Host tests for Flash Next XPU Level Zero recorded command-list replay on stock BF16 KV.
+const std = @import("std");
+const ze = @import("ze");
+const graph = @import("xpu_graph.zig");
+
+const FakeDropper = struct {
+    dropped: usize = 0,
+    last: usize = 0,
+
+    pub fn drop(self: *FakeDropper, lists: [graph.max_tp]ze.H) void {
+        if (lists[0]) |p| {
+            self.dropped += 1;
+            self.last = @intFromPtr(p);
+        }
+    }
+};
+
+fn fakeLists(id: usize) [graph.max_tp]ze.H {
+    var out: [graph.max_tp]ze.H = @splat(null);
+    out[0] = @ptrFromInt(id * 64);
+    return out;
+}
+
+test "flashnext xpu graph: KV buckets cover dense through 262144 and return null past cap" {
+    try std.testing.expectEqual(@as(?u8, 0), graph.kvBucket(1));
+    try std.testing.expectEqual(@as(?u8, 0), graph.kvBucket(2051));
+    try std.testing.expectEqual(@as(?u8, 1), graph.kvBucket(2052));
+    try std.testing.expectEqual(@as(?u8, 1), graph.kvBucket(8192));
+    try std.testing.expectEqual(@as(?u8, 2), graph.kvBucket(8193));
+    try std.testing.expectEqual(@as(?u8, 5), graph.kvBucket(262144));
+    try std.testing.expectEqual(@as(?u8, null), graph.kvBucket(262145));
+    try std.testing.expectEqual(@as(usize, 0), graph.bucketBlocks(0));
+    try std.testing.expectEqual(@as(usize, 2048), graph.bucketBlocks(1));
+    try std.testing.expectEqual(@as(u32, 2), graph.poolGroups(1));
+    try std.testing.expectEqual(@as(u32, 2), graph.poolGroups(4));
+    try std.testing.expectEqual(@as(u32, 3), graph.poolGroups(5));
+    try std.testing.expectEqual(@as(u32, 5), graph.poolGroups(16));
+    try std.testing.expectEqual(@as(u32, 32), graph.scoreColumns(1, 65536));
+    try std.testing.expectEqual(@as(u32, 16), graph.scoreColumns(2, 1024));
+}
+
+test "flashnext xpu graph: Conditions restrict replay to single-card 1..16-row passes" {
+    const ok: graph.Conditions = .{ .enabled = true, .tp = 1, .rows = 1, .save_prompt_streams = false };
+    try std.testing.expect(ok.usable());
+    var c = ok;
+    c.rows = 16;
+    try std.testing.expect(c.usable());
+    c.rows = 17;
+    try std.testing.expect(!c.usable());
+    c = ok;
+    c.rows = 0;
+    try std.testing.expect(!c.usable());
+    c = ok;
+    c.tp = 2;
+    try std.testing.expect(!c.usable());
+    c = ok;
+    c.enabled = false;
+    try std.testing.expect(!c.usable());
+    c = ok;
+    c.save_prompt_streams = true;
+    try std.testing.expect(!c.usable());
+}
+
+test "flashnext xpu graph: LRU cache hits, evicts oldest, invalidates seq, and frees on deinit" {
+    var cache: graph.GraphCache = .{};
+    var d: FakeDropper = .{};
+    for (1..graph.GraphCache.capacity + 1) |i| {
+        const key: graph.Key = .{ .seq_ptr = if (i <= 4) 0x1000 else 0x2000, .rows = @intCast(i), .inplace = true, .logits_mode = 1, .bucket = 0 };
+        try std.testing.expectEqual(@as(?graph.Entry, null), cache.put(key, fakeLists(i)));
+    }
+    try std.testing.expectEqual(graph.GraphCache.capacity, cache.len);
+    const k1: graph.Key = .{ .seq_ptr = 0x1000, .rows = 1, .inplace = true, .logits_mode = 1, .bucket = 0 };
+    try std.testing.expect(cache.get(k1) != null);
+    const k_new: graph.Key = .{ .seq_ptr = 0x3000, .rows = 1, .inplace = false, .logits_mode = 2, .bucket = 1 };
+    const evicted = cache.put(k_new, fakeLists(99)).?;
+    try std.testing.expectEqual(@as(u8, 2), evicted.key.rows);
+    d.drop(evicted.lists);
+    try std.testing.expectEqual(@as(usize, 1), d.dropped);
+    cache.invalidateSeq(0x1000, &d);
+    try std.testing.expectEqual(@as(usize, 4), d.dropped);
+    try std.testing.expectEqual(graph.GraphCache.capacity - 3, cache.len);
+    try std.testing.expectEqual(@as(?[graph.max_tp]ze.H, null), cache.get(k1));
+    cache.deinit(&d);
+    try std.testing.expectEqual(@as(usize, 0), cache.len);
+    try std.testing.expectEqual(graph.GraphCache.capacity + 1, d.dropped);
+}

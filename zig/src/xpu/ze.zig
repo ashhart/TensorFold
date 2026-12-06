@@ -13,6 +13,7 @@ pub const Api = struct {
     zeCommandQueueCreate: *const fn (H, H, *const QueueDesc, *H) callconv(.c) u32,
     zeCommandQueueExecuteCommandLists: *const fn (H, u32, [*]H, H) callconv(.c) u32,
     zeCommandQueueSynchronize: *const fn (H, u64) callconv(.c) u32,
+    zeCommandQueueDestroy: *const fn (H) callconv(.c) u32,
     zeCommandListCreate: *const fn (H, H, *const ListDesc, *H) callconv(.c) u32,
     zeCommandListCreateImmediate: *const fn (H, H, *const QueueDesc, *H) callconv(.c) u32,
     zeCommandListClose: *const fn (H) callconv(.c) u32,
@@ -218,6 +219,8 @@ pub const Gpu = struct {
         kernels: std.ArrayList(H) = .empty,
         modules: std.ArrayList(H) = .empty,
         lists: std.ArrayList(H) = .empty,
+        reg_lists: std.ArrayList(H) = .empty,
+        queues: std.ArrayList(H) = .empty,
         events: std.ArrayList(H) = .empty,
         pools: std.ArrayList(H) = .empty,
     };
@@ -251,7 +254,7 @@ pub const Gpu = struct {
     /// Drains all peer command lists first, then frees resources across the group and closes the shared context.
     pub fn closePeers(gpus: []Gpu) void {
         if (gpus.len == 0) return;
-        for (gpus) |*g| for (g.owned.lists.items) |l| if (g.api.zeCommandListHostSynchronize(l, std.math.maxInt(u64)) != 0) {
+        for (gpus) |*g| if (!drain(&g.api, &g.owned)) {
             std.log.warn("XPU: a command list did not drain at closePeers; memory and context stay until the process ends", .{});
             return;
         };
@@ -263,25 +266,33 @@ pub const Gpu = struct {
         if (releasePeer(&gpus[0].api, gpus[0].context, &gpus[0].owned, true)) gpus[0].lib.close();
     }
 
+    fn drain(api: *const Api, o: *const Owned) bool {
+        for (o.lists.items) |l| if (api.zeCommandListHostSynchronize(l, std.math.maxInt(u64)) != 0) return false;
+        for (o.queues.items) |q| if (api.zeCommandQueueSynchronize(q, std.math.maxInt(u64)) != 0) return false;
+        return true;
+    }
+
     /// `close` before the loader: false, with nothing destroyed, when a list does not drain (it may still run).
     fn release(api: *const Api, context: H, o: *Owned) bool {
         return releasePeer(api, context, o, true);
     }
 
     fn releasePeer(api: *const Api, context: H, o: *Owned, destroy_ctx: bool) bool {
-        for (o.lists.items) |l| if (api.zeCommandListHostSynchronize(l, std.math.maxInt(u64)) != 0) {
+        if (!drain(api, o)) {
             std.log.warn("XPU: a command list did not drain at close; its memory and context stay until the process ends", .{});
             return false;
-        };
+        }
         for (o.events.items) |e| _ = api.zeEventDestroy(e);
         for (o.pools.items) |p| _ = api.zeEventPoolDestroy(p);
         for (o.kernels.items) |k| _ = api.zeKernelDestroy(k);
         for (o.modules.items) |m| _ = api.zeModuleDestroy(m);
         for (o.lists.items) |l| _ = api.zeCommandListDestroy(l);
+        for (o.reg_lists.items) |l| _ = api.zeCommandListDestroy(l);
+        for (o.queues.items) |q| _ = api.zeCommandQueueDestroy(q);
         var it = o.mems.keyIterator();
         while (it.next()) |p| _ = api.zeMemFree(context, @ptrFromInt(p.*));
         o.mems.deinit(own_alloc);
-        inline for (.{ &o.kernels, &o.modules, &o.lists, &o.events, &o.pools }) |l| l.deinit(own_alloc);
+        inline for (.{ &o.kernels, &o.modules, &o.lists, &o.reg_lists, &o.queues, &o.events, &o.pools }) |l| l.deinit(own_alloc);
         if (destroy_ctx) _ = api.zeContextDestroy(context);
         return true;
     }
@@ -457,6 +468,36 @@ pub const Gpu = struct {
         var l: H = null;
         try check(g.api.zeCommandListCreateImmediate(g.context, g.device, &.{ .ordinal = ordinal, .flags = 0, .mode = 2, .priority = 0 }, &l));
         return keep(&g.owned.lists, l, g.api.zeCommandListDestroy);
+    }
+
+    pub fn regularQueue(g: *Gpu, ordinal: u32, priority: u32) Error!H {
+        var q: H = null;
+        try check(g.api.zeCommandQueueCreate(g.context, g.device, &.{ .ordinal = ordinal, .flags = queue_in_order, .mode = 2, .priority = priority }, &q));
+        return keep(&g.owned.queues, q, g.api.zeCommandQueueDestroy);
+    }
+
+    pub fn regularList(g: *Gpu, ordinal: u32) Error!H {
+        var l: H = null;
+        try check(g.api.zeCommandListCreate(g.context, g.device, &.{ .ordinal = ordinal, .flags = list_in_order }, &l));
+        return keep(&g.owned.reg_lists, l, g.api.zeCommandListDestroy);
+    }
+
+    pub fn closeList(g: *Gpu, l: H) Error!void {
+        try check(g.api.zeCommandListClose(l));
+    }
+    pub fn execList(g: *Gpu, q: H, l: H) Error!void {
+        var one = [1]H{l};
+        try check(g.api.zeCommandQueueExecuteCommandLists(q, 1, &one, null));
+    }
+    pub fn syncQueue(g: *Gpu, q: H) Error!void {
+        try check(g.api.zeCommandQueueSynchronize(q, std.math.maxInt(u64)));
+    }
+    pub fn destroyList(g: *Gpu, l: H) void {
+        for (g.owned.reg_lists.items, 0..) |x, i| if (x == l) {
+            _ = g.owned.reg_lists.swapRemove(i);
+            break;
+        };
+        _ = g.api.zeCommandListDestroy(l);
     }
 
     pub fn module(g: *Gpu, bin: []const u8) Error!H {
