@@ -1,5 +1,6 @@
 //! Stable CPU-written inputs and retained completions for an ordered queue of prompt chunks.
 const std = @import("std");
+const commit = @import("commit.zig");
 pub const input_fields = .{ "ids", "pos", "seg_of", "segs", "conv_segs", "conv_dyn_segs" };
 
 pub fn needsLogits(last: bool, all: bool, draw: bool) bool {
@@ -13,7 +14,7 @@ pub fn needsRead(last: bool, sink: bool, cache_hook: bool) bool {
 pub fn Batch(comptime M: type, comptime Scratch: type) type {
     return struct {
         const Self = @This();
-        pub const Entry = struct { scratch: Scratch, cb: M.CommandBuffer = undefined, active: bool = false, index: usize };
+        pub const Entry = struct { scratch: Scratch, pieces: commit.Set(M) = .{}, active: bool = false, index: usize };
         gpa: std.mem.Allocator,
         entries: std.ArrayList(Entry) = .empty,
         last: ?usize = null,
@@ -22,10 +23,15 @@ pub fn Batch(comptime M: type, comptime Scratch: type) type {
         fn poll(b: *Self) void {
             for (b.entries.items) |*e| {
                 if (!e.active) continue;
-                const status = e.cb.status();
-                if (status != .completed and status != .@"error") continue;
-                b.failed = (e.cb.failure() != null) or b.failed;
-                e.cb.release();
+                if (e.pieces.len > 0) {
+                    const status = e.pieces.buffers[e.pieces.len - 1].status();
+                    if (status != .completed and status != .@"error") continue;
+                }
+                for (e.pieces.buffers[0..e.pieces.len]) |cb| {
+                    b.failed = (cb.failure() != null) or b.failed;
+                    cb.release();
+                }
+                e.pieces.len = 0;
                 e.active = false;
                 if (b.last == e.index) b.last = null;
             }
@@ -69,10 +75,16 @@ pub fn Batch(comptime M: type, comptime Scratch: type) type {
 
         /// Waiting on the tail completes earlier buffers; inspect all of their failures before releasing inputs.
         pub fn drain(b: *Self) !void {
-            if (b.last) |i| b.entries.items[i].cb.wait();
+            if (b.last) |i| {
+                const p = &b.entries.items[i].pieces;
+                if (p.len > 0) p.buffers[p.len - 1].wait();
+            }
             for (b.entries.items) |*e| if (e.active) {
-                b.failed = (e.cb.failure() != null) or b.failed;
-                e.cb.release();
+                for (e.pieces.buffers[0..e.pieces.len]) |cb| {
+                    b.failed = (cb.failure() != null) or b.failed;
+                    cb.release();
+                }
+                e.pieces.len = 0;
                 e.active = false;
             };
             b.last = null;
