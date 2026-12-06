@@ -269,7 +269,9 @@ pub const Ops = struct {
     }
 
     /// The drafter's tap ring (tf_nem_tap): residual rows land at their ring positions; keep_rows bounds the writes.
+    /// The kernel reads each row in 8-bf16 uint4 steps, so `d` must ride the 8-grid.
     pub fn draftTap(o: Ops, h: u64, r: u64, ring: u64, meta: u64, ring_rows: usize, taps: usize, tap: usize, row0: usize, rows: usize, keep_rows: usize, d: usize) !void {
+        if (d % 8 != 0) return error.UnsupportedWidth; // a width off the 8-grid makes the last uint4 read past its row
         var a: cuda.Args = .{};
         a.add(h);
         a.add(r);
@@ -549,4 +551,42 @@ test "items follow the Python shapes" {
 test "ModelOpt's floor refuses every card below sm_80 and admits Ampere up, the cards without clusters included" {
     for ([_]u32{ 70, 75 }) |c| try std.testing.expect(modeloptRefusal(c) != null);
     for ([_]u32{ 80, 86, 89, 90, 100, 120, 121 }) |c| try std.testing.expect(modeloptRefusal(c) == null);
+}
+
+/// Records tf_nem_tap launches with zero real GPU calls (cuda_lilicorr_guard_test.zig's fake-driver seam).
+const TapLaunch = struct {
+    var count: usize = 0;
+    var grid_x: usize = 0;
+    var grid_y: usize = 0;
+
+    fn reset() void {
+        count = 0;
+        grid_x = 0;
+        grid_y = 0;
+    }
+
+    fn launch(_: cuda.abi.Function, gx: c_uint, gy: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
+        count += 1;
+        grid_x = gx;
+        grid_y = gy;
+        return cuda.abi.success;
+    }
+};
+
+test "draftTap refuses a width off the 8-grid before anything launches (BLOCKER 3)" {
+    const t = std.testing;
+    var driver: cuda.Driver = undefined;
+    driver.api.cuLaunchKernel = TapLaunch.launch;
+    var k: Kernels = undefined;
+    k.d = &driver;
+    k.draft_tap = .{ .d = &driver, .handle = @ptrFromInt(0x4200) };
+    var o: Ops = .{ .k = &k, .s = .{ .d = &driver, .handle = null } };
+    // hidden * 2 = 6: the kernel's 8-element uint4 reads would run past each row's end
+    try t.expectError(error.UnsupportedWidth, o.draftTap(1, 2, 3, 4, 64, 2, 0, 0, 0, 4, 6));
+    try t.expectEqual(@as(usize, 0), TapLaunch.count); // the refusal is host-side: no launch at all
+    TapLaunch.reset();
+    try o.draftTap(1, 2, 3, 4, 64, 2, 0, 0, 4, 4, 128); // on the 8-grid the launch goes out unchanged
+    try t.expectEqual(@as(usize, 1), TapLaunch.count);
+    try t.expectEqual(@as(usize, 4), TapLaunch.grid_x);
+    try t.expectEqual(@as(usize, 1), TapLaunch.grid_y); // (128 / 8 + 255) / 256
 }
