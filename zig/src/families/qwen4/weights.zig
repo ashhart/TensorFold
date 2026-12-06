@@ -33,7 +33,7 @@ pub fn walkPacked(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, si
 
 pub fn walkLayout(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, shared_expert: SharedExpert, sink: anytype, p: *cfg.Problem) !void {
     if (shared_expert == .tfp6 and c.experts == 0) return p.reject("TFP6 shared expert requires routed layers");
-    var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = packed_ple };
+    var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = packed_ple, .tfp6 = shared_expert == .tfp6 };
     const pre = ns.prefix();
     var b: [256]u8 = undefined;
     try w.matrix(try std.fmt.bufPrint(&b, "{s}embed_tokens", .{pre}), c.vocab, c.hidden, .embedding);
@@ -95,9 +95,11 @@ fn Walker(comptime Sink: type) type {
         sink: Sink,
         p: *cfg.Problem,
         packed_ple: PackedPle,
+        tfp6: bool,
         ple_ordinal: usize = 0,
         fn matrix(w: *W, name: []const u8, n: usize, k: usize, role: Role) !void {
-            const recipe = try w.c.quant.of(name, w.p);
+            // The pinned V2b release keeps routers and GDN a/b in BF16 beside its affine Q8 projections.
+            const recipe = if (w.tfp6 and w.c.tfq_v2b and @import("tfq_release.zig").bf16(name)) quant.Recipe{} else try w.c.quant.of(name, w.p);
             try w.sink.take(name, Want{ .role = role, .shape = .{ .rank = 2, .dims = .{ n, k, 1 } }, .recipe = recipe });
         }
         fn proj(w: *W, stem: []const u8, tail: []const u8, n: usize, k: usize) !void {

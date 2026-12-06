@@ -1,5 +1,6 @@
 //! Dense Qwen4 checkpoint admission and the shared Flash Next layer graph.
 pub const config = @import("config.zig");
+pub const tfq_release = @import("tfq_release.zig");
 pub const quant = @import("quant.zig");
 pub const arena = @import("arena.zig");
 pub const model = @import("model.zig");
@@ -71,6 +72,7 @@ test {
     _ = @import("cuda_experts.zig");
     _ = @import("config_test.zig");
     _ = @import("weights_test.zig");
+    _ = @import("tfq_v2b_test.zig");
     _ = @import("graph_test.zig");
     _ = @import("reader_test.zig");
     _ = @import("device_weights_test.zig");

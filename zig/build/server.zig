@@ -132,10 +132,24 @@ pub fn addTo(
             .optimize = optimize,
         }));
     }
+    m.addImport("qwen4_release", qwen4Release(b, m, target, optimize));
     if (m.import_table.get("engine_api")) |api| if (api.import_table.get("lanes")) |lanes| m.addImport("lanes", lanes);
     // a build whose engines learn hands the server their own living module; the rest read only its families
     if (m.import_table.get("living") == null) m.addImport("living", b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     return j;
+}
+
+/// Qwen4's release identity: the engines' qwen4 when the build has one (a file has one module), else the file alone.
+fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const alone = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/tfq_release.zig"), .target = target, .optimize = optimize });
+    const engines = m.import_table.get("native_engines") orelse return alone;
+    // Metal engines get qwen4 in the closing walk (sys.zig); wire it here as that walk would, so both share it.
+    const root = engines.root_source_file orelse return alone;
+    if (!engines.import_table.contains("qwen4") and root == .src_path and std.mem.endsWith(u8, root.src_path.sub_path, "native/metal.zig"))
+        @import("qwen4.zig").metalNative(b, engines.resolved_target orelse target, engines);
+    const family = engines.import_table.get("qwen4") orelse return alone;
+    const source = b.addWriteFiles().add("qwen4_release.zig", "pub const v2b = @import(\"qwen4\").family.tfq_release.v2b;\n");
+    return b.createModule(.{ .root_source_file = source, .target = target, .optimize = optimize, .imports = &.{.{ .name = "qwen4", .module = family }} });
 }
 
 /// Isolated server tests share the pure family limits; native servers keep the family's existing file owner.
