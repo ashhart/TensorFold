@@ -23,6 +23,9 @@ pub fn problemFor(err: anyerror) ?[]const u8 {
         error.NgramTableScale => scale_problem,
         error.UnsupportedFlashShape => shape_problem,
         error.UnsupportedFlashShapeRuntime => runtime_shape_problem,
+        error.BareTextPleOnSsdUnsupported => "--ple-on-ssd is not supported for the bare text tensor layout; serve without --ple-on-ssd",
+        error.BareTextSsdExpertsUnsupported => "--ssd-experts is not supported for the bare text tensor layout; serve without --ssd-experts",
+        error.BareTextFsrTraceUnsupported => "--fsr-route-trace is not supported for the bare text tensor layout; serve without --fsr-route-trace",
         error.FsrNeedsSingleMetalDevice => "FSR SSD residency requires one Metal device; --speed-up and TF_FLASHNEXT_TP are unsupported",
         error.ExpertPoolTooSmall, error.ActiveUnionExceedsPool => "--ssd-experts must hold a complete layer union; raise its GiB budget",
         error.CacheBypassFailed => "FSR requires F_NOCACHE; the checkpoint could not enable page-cache-bypassing reads",
@@ -43,8 +46,8 @@ pub fn checkAdmitted(gpa: std.mem.Allocator, io: std.Io, directory: []const u8) 
     };
 }
 
-/// What host admission learned from the metadata alone: the matched geometry and whether the index lists an MTP head.
-pub const Admitted = struct { shape: shape_mod.Shape, has_mtp: bool };
+/// What host admission learned from metadata: geometry, text layout and whether the index lists an MTP head.
+pub const Admitted = struct { shape: shape_mod.Shape, has_mtp: bool, bare_text: bool = false };
 
 /// Config and index admission for either supported shape; reads no weight shard and opens no pack directory.
 pub fn inspect(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusal: *index.Refusal) !Admitted {
@@ -67,7 +70,15 @@ pub fn inspect(gpa: std.mem.Allocator, io: std.Io, directory: []const u8, refusa
     defer gpa.free(bytes);
     const tfq3 = try tfq3_files.scan(io, directory, c.layers);
     const inv = try index.admitRuntimeTfq3(gpa, bytes, &c, &w, refusal, &tfq3);
-    return .{ .shape = s, .has_mtp = inv.has_mtp };
+    return .{ .shape = s, .has_mtp = inv.has_mtp, .bare_text = inv.bare_text };
+}
+
+/// The FSR catalog requires prefixed text tensors; reject bare-layout options before packs or device creation.
+pub fn checkFsr(admitted: Admitted, settings: @import("window_config.zig").Settings) !void {
+    if (!admitted.bare_text) return;
+    if (settings.ple_on_ssd) return error.BareTextPleOnSsdUnsupported;
+    if (settings.ssd_experts != null) return error.BareTextSsdExpertsUnsupported;
+    if (settings.fsr_trace != null) return error.BareTextFsrTraceUnsupported;
 }
 
 /// Admits both supported Flash Next checkpoint geometries (125B and Qwen4-35B-A3B).

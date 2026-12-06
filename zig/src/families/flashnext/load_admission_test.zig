@@ -216,6 +216,32 @@ test "the pinned Qwen4-35B-A3B-4bit metadata is byte-identical to its public rev
     try std.testing.expectEqualStrings(q35_4bit_index_sha, &sha256Hex(q35_4bit_index));
 }
 
+test "bare text FSR options refuse by name while resident and prefixed metadata stay admitted" {
+    const Settings = @import("window_config.zig").Settings;
+    const options = [_]Settings{ .{ .ple_on_ssd = true }, .{ .ssd_experts = 8 << 30 }, .{ .fsr_trace = "route.jsonl" } };
+    const errors = [_]anyerror{ error.BareTextPleOnSsdUnsupported, error.BareTextSsdExpertsUnsupported, error.BareTextFsrTraceUnsupported };
+    const names = [_][]const u8{ "--ple-on-ssd", "--ssd-experts", "--fsr-route-trace" };
+    for ([_][]const u8{ q35_4bit_config, q35_config, checked_config }, [_][]const u8{ q35_4bit_index, q35_index, checked_index }, 0..) |cfg, idx, i| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir = try fixture(tmp, cfg, idx);
+        defer a.free(dir);
+        const admitted = try admission.checkAdmitted(a, io, dir);
+        try std.testing.expectEqual(i == 0, admitted.bare_text);
+        try admission.checkFsr(admitted, .{});
+        for (options, errors, names) |option, err, name| {
+            if (i == 0) {
+                try std.testing.expectError(err, admission.checkFsr(admitted, option));
+                const message = admission.problemFor(err).?;
+                try std.testing.expect(std.mem.indexOf(u8, message, name) != null);
+                try std.testing.expect(std.mem.indexOf(u8, message, "bare text tensor layout") != null);
+            } else try admission.checkFsr(admitted, option);
+        }
+        if (i == 0) try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(io, "model-00001-of-00007.safetensors", .{}));
+        try expectNoPayload(tmp);
+    }
+}
+
 test "inspect and check admit the pinned 4-bit 35B metadata as text-only and refuse malformed variants" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -384,6 +410,9 @@ fn admissionFirst(source: []const u8) bool {
     const admitted = "const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);";
     if (!std.mem.startsWith(u8, body, admitted)) return false;
     body = std.mem.trimStart(u8, body[admitted.len..], " \t\r\n");
+    const fsr = "try load_admission.checkFsr(admitted, window);";
+    if (!std.mem.startsWith(u8, body, fsr)) return false;
+    body = std.mem.trimStart(u8, body[fsr.len..], " \t\r\n");
     const paired = "const paired = speed_up != null or platform.c.getenv(\"TF_FLASHNEXT_TP\") != null;";
     if (!std.mem.startsWith(u8, body, paired)) return false;
     body = std.mem.trimStart(u8, body[paired.len..], " \t\r\n");

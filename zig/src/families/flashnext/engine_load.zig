@@ -54,6 +54,7 @@ fn refuseTfq3SsdExperts(io: Io, model_dir: []const u8, ssd_experts: ?u64) !void 
 pub fn loadConfigured(gpa: Allocator, io: std.Io, model_dir: []const u8, dump_dir: ?[]const u8, speed_up: ?[]const u8, window: fz.WindowSettings) !*Engine {
     try @import("env_validate.zig").startup();
     const admitted = try load_admission.checkAdmitted(gpa, io, model_dir);
+    try load_admission.checkFsr(admitted, window);
     const paired = speed_up != null or platform.c.getenv("TF_FLASHNEXT_TP") != null;
     try fz.window_config.validateForShape(admitted.shape, window, paired);
     try refuseTfq3SsdExperts(io, model_dir, window.ssd_experts);
