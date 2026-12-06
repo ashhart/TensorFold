@@ -6,8 +6,8 @@ fn hash(bytes: []const u8) [64]u8 {
     return std.fmt.bytesToHex(h, .lower);
 }
 test "dense serving: owned CUDA images retain their reviewed lane and decode bytes" {
-    // #6277: warp-major plan_wm kernels
-    try std.testing.expectEqualStrings("e7e1a33c25da585fd9c0cb75fa4cece42e2d6885bef9d73aa396bfa99503e474", &hash(@embedFile("kernels/cuda/experts.cu")));
+    // #6277: warp-major plan_wm kernels; invalid expert IDs skipped as plan_kernel skips them
+    try std.testing.expectEqualStrings("71f363d91179ba067448f01980575686d1a0a00ae1c0ad51ba1c43a8c64b41ac", &hash(@embedFile("kernels/cuda/experts.cu")));
     try std.testing.expectEqualStrings("578e9a607f678f0547aaeb312d18252ea0608bad7fe71bb2d5241d28adf31bac", &hash(@embedFile("kernels/cuda/experts_pack.cu")));
     try std.testing.expectEqualStrings("5f325dc6d8134624b30b5e99c5764f75beb3c344b5f949d38bfaa41bc8dfe5dc", &hash(@embedFile("kernels/cuda/experts_prefill.cu")));
     try std.testing.expectEqualStrings("e5ef9dcce75c478e59e476d2fa8747baee2317bd283b0756f125ea050dad9228", &hash(@embedFile("kernels/cuda/gdn.cu")));
