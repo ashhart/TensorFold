@@ -1,6 +1,6 @@
 //! Native DFlash tensors remain BF16 borrows; prepared quantized copies and the target embedding have separate owners.
 const std = @import("std");
-const ck = @import("../checkpoint.zig");
+const ck = @import("core").dflash_checkpoint;
 const Config = @import("config.zig").Config;
 pub const Tensor = ck.Tensor;
 pub const Attention = struct { q: Tensor, k: Tensor, v: Tensor, o: Tensor, q_norm: Tensor, k_norm: Tensor };

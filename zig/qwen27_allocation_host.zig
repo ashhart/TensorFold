@@ -52,7 +52,7 @@ const Counted = struct {
         if (c.tap_len != base and c.tap_len != n) return error.MissingCommittedTaps;
         try c.absorb(history[0..n]);
         const old = c.head_len;
-        if (@import("src/families/qwen27/dflash/catchup.zig").fresh(c.ready, 0, c.head_len, c.tap_len, 256)) |part| {
+        if (@import("src/families/dflash/catchup.zig").fresh(c.ready, 0, c.head_len, c.tap_len, 256)) |part| {
             try std.testing.expect(part.rows <= 128);
             try std.testing.expectEqual(c.head_len, part.first);
             @memcpy(c.head[c.head_len..c.tap_len], c.taps[c.head_len..c.tap_len]);

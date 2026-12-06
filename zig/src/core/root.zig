@@ -40,6 +40,7 @@ pub const shard_edit = @import("shard_edit.zig");
 pub const lora_merge = @import("lora_merge_dir.zig");
 pub const runtime_lora = @import("runtime_lora.zig"); // exact PEFT overlays, never merged; MOSS-Image serves them
 pub const quant = @import("quant/quant.zig");
+// dflash_* contracts sit beside this file, deliberately unexported here; bound core roots re-export them.
 pub const nvfp4_rows = @import("nvfp4_rows.zig");
 pub const route_ref = @import("route_ref.zig");
 pub const nvfp4_csf = @import("nvfp4_csf.zig");

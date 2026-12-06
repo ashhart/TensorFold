@@ -1,26 +1,20 @@
-//! DFlash2 native graph, operation schedule and proposal contracts over shared checkpoint contracts.
+//! DFlash2 Metal runtime bound to the Qwen3.8-27B target; drafter-agnostic contracts live in `families/dflash`.
+pub const dflash = @import("dflash");
 pub const generation = @import("generation.zig");
 pub const runtime_backend = @import("runtime_backend.zig");
 pub const runtime_model = @import("runtime_model.zig");
-pub const config = @import("config.zig");
-pub const weights = @import("weights.zig");
-pub const operators = @import("operators.zig");
-pub const execution = @import("execution.zig");
-pub const session = @import("session.zig");
-pub const selector = @import("selector.zig");
+pub const admit = @import("admit.zig");
+pub const config = dflash.config;
+pub const known = dflash.known;
+pub const weights = dflash.weights;
+pub const operators = dflash.operators;
+pub const execution = dflash.execution;
+pub const session = dflash.session;
+pub const selector = dflash.selector;
 test {
     _ = @import("runtime_target.zig");
-    _ = config;
-    _ = weights;
-    _ = operators;
-    _ = execution;
-    _ = session;
-    _ = selector;
-    _ = @import("runtime_head.zig");
     _ = @import("runtime_context.zig");
-    _ = @import("fixtures.zig");
+    _ = @import("runtime_callbacks.zig");
     _ = @import("execution_test.zig");
-    _ = @import("absorb_batch.zig");
-    _ = @import("absorb_batch_test.zig");
-    _ = @import("execution_v1_test.zig");
+    _ = dflash;
 }

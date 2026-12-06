@@ -1,8 +1,8 @@
 //! Typed draft callbacks share the target queue and encode primitives into one owned frame.
 const std = @import("std");
-const op = @import("operators.zig");
+const op = @import("dflash").operators;
 const ck = @import("../checkpoint.zig");
-const Config = @import("config.zig").Config;
+const Config = @import("dflash").config.Config;
 const Backend = @import("runtime_backend.zig").Backend;
 const Ref = @import("runtime_backend.zig").Ref;
 const context = @import("runtime_context.zig");
@@ -130,7 +130,7 @@ fn lattice(ptr: *anyopaque, epoch: u64, h: op.Head, projected: op.View, c: Confi
         b.failed = true;
         return err;
     };
-    return @import("runtime_lattice.zig").read(b.allocator, &b.frame, output, projected, c, h);
+    return @import("dflash").runtime_lattice.read(b.allocator, &b.frame, output, projected, c, h);
 }
 /// Rows [first, first + rows) of `x`, an alias in the frame.
 fn rowsOf(b: *Backend, x: op.View, first: u32, rows: u32) !op.View {
@@ -161,7 +161,7 @@ fn lattices(ptr: *anyopaque, epoch: u64, h: op.Head, projected: op.View, c: Conf
     var made: usize = 0;
     errdefer for (out[0..made]) |*l| l.deinit();
     for (out, heads[0..out.len], picks[0..out.len], 0..) |*l, hs, pick, s| {
-        l.* = try @import("runtime_lattice.zig").read(b.allocator, &b.frame, pick, try rowsOf(b, projected, @intCast(s * block + 1), block - 1), c, hs);
+        l.* = try @import("dflash").runtime_lattice.read(b.allocator, &b.frame, pick, try rowsOf(b, projected, @intCast(s * block + 1), block - 1), c, hs);
         made += 1;
     }
 }

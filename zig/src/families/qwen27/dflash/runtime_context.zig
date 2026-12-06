@@ -1,6 +1,6 @@
 //! Only completed committed-tap transactions advance the drafter's absolute rolling context.
 const std = @import("std");
-const op = @import("operators.zig");
+const op = @import("dflash").operators;
 const Backend = @import("runtime_backend.zig").Backend;
 const Ref = @import("runtime_backend.zig").Ref;
 fn cast(ptr: *anyopaque) *Backend {

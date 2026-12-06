@@ -12,6 +12,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - TFQ on CUDA and Metal: Split-K selection returns one split for a zero-row call instead of dividing by zero, as the newer format already does (#6646). Thanks @joshuaswarren.
 
+- DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters, and the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash` (#6664). Thanks @joshuaswarren.
+
 - Server tests: deterministic fuzz cases for structured output with drafting on, greedy and sampled at draft depths 1 and 4 (#6620). Thanks @joshuaswarren.
 
 - Contracts: re-record six stale GLM launch-limit records so the registry matches the kernels as built (#6585). Thanks @joshuaswarren.

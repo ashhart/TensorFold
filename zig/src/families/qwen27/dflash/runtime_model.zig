@@ -2,18 +2,18 @@
 const std = @import("std");
 const core = @import("core");
 const mtl = @import("metal");
-const cfg = @import("config.zig");
+const cfg = @import("dflash").config;
 const ck = @import("../checkpoint.zig");
-const weights = @import("weights.zig");
+const weights = @import("dflash").weights;
 const Backend = @import("runtime_backend.zig").Backend;
 const Target = @import("../model.zig").Model;
-const Session = @import("session.zig").Session;
-const op = @import("operators.zig");
+const Session = @import("dflash").session.Session;
+const op = @import("dflash").operators;
 const tap_ring = @import("../tap_ring.zig");
 const kv_grow = @import("../kv_grow.zig");
-const execution = @import("execution.zig");
-const absorb_batch = @import("absorb_batch.zig");
-const selector = @import("selector.zig");
+const execution = @import("dflash").execution;
+const absorb_batch = @import("dflash").absorb_batch;
+const selector = @import("dflash").selector;
 const backend_mod = @import("runtime_backend.zig");
 const Cache = backend_mod.Cache;
 const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -301,7 +301,7 @@ pub const Model = struct {
     const Fresh = struct { ring: mtl.Buffer, slot: u32, rows: u32, first: u64, next: op.Context };
     fn fresh(m: *const Model) ?Fresh {
         const window = m.graph.config.span();
-        const span = @import("catchup.zig").fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window) orelse return null;
+        const span = @import("dflash").catchup.fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window) orelse return null;
         return .{ .ring = m.pending, .slot = span.slot, .rows = span.rows, .first = span.first, .next = .{ .cache = m.session.context.cache, .begin = span.begin, .end = m.committed_end } };
     }
     pub fn propose(m: *Model, pending: u32, nodes: u32) !selector.Tree {
@@ -317,7 +317,7 @@ pub const Model = struct {
         const block = @min(m.tree_block, nodes + 1);
         if (block < 2) return .{ .gpa = m.allocator, .tokens = &.{}, .parents = &.{}, .scores = &.{} };
         const window = m.graph.config.span();
-        if (@import("catchup.zig").fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window)) |span| {
+        if (@import("dflash").catchup.fresh(m.session.ready, m.session.context.begin, m.session.context.end, m.committed_end, window)) |span| {
             const rows = span.rows;
             const slot = span.slot;
             var positions: [128]u64 = undefined;

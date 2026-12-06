@@ -1,12 +1,12 @@
 //! Fake operators prove the forward schedule, dtype boundaries and commit failure handling.
 const std = @import("std");
 const ck = @import("../checkpoint.zig");
-const cfg = @import("config.zig");
-const op = @import("operators.zig");
-const execution = @import("execution.zig");
-const fixtures = @import("fixtures.zig");
-const session = @import("session.zig");
-const selector = @import("selector.zig");
+const cfg = @import("dflash").config;
+const op = @import("dflash").operators;
+const execution = @import("dflash").execution;
+const fixtures = @import("dflash").fixtures;
+const session = @import("dflash").session;
+const selector = @import("dflash").selector;
 const Fake = struct {
     handle: u64 = 1,
     projects: u32 = 0,

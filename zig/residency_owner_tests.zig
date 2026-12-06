@@ -3,6 +3,12 @@ const std = @import("std");
 const mtl = @import("metal");
 const glm = @import("src/families/glm/glm.zig");
 const kept = @import("src/families/glm/kept.zig");
+pub const dflash_checkpoint = @import("src/core/dflash_checkpoint.zig");
+pub const dflash_affine = @import("src/core/dflash_affine.zig");
+pub const dflash_projection = @import("src/core/dflash_projection.zig");
+pub const quant = struct {
+    pub const keys = @import("src/core/quant/keys.zig");
+};
 pub const checkpoint_metal = @import("src/core/checkpoint_metal.zig");
 pub const checkpoint_host = @import("src/core/checkpoint.zig");
 pub const safetensors = @import("src/core/safetensors.zig");
@@ -30,6 +36,7 @@ pub const bf16_topk = @import("bf16_topk");
 pub const kv_pool = @import("src/core/kv_pool.zig");
 pub const metal_kv_pages = @import("src/core/metal_kv_pages.zig");
 pub const sensenova_loop = @import("src/families/sensenova_loop/sensenova_loop.zig");
+pub const dflash_sn_linear = @import("src/families/qwen27/loop.zig").SnLinear;
 const a = std.testing.allocator;
 
 test "residency owner GLM: actual arena slots tower and snapshots match live unique allocations" {

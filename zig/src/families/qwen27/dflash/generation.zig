@@ -6,7 +6,7 @@ const Runner = @import("../decode_round.zig").Runner;
 const gpuFailed = @import("../decode_round.zig").gpuFailed;
 const Round = @import("../round_plan.zig").Round;
 const Draft = @import("runtime_model.zig").Model;
-pub const Proposer = struct { ptr: *anyopaque, call: *const fn (*anyopaque, u32, u32) anyerror!@import("selector.zig").Tree };
+pub const Proposer = struct { ptr: *anyopaque, call: *const fn (*anyopaque, u32, u32) anyerror!@import("dflash").selector.Tree };
 pub const Result = struct { tokens: []u32, rounds: usize, verified: usize, matched: usize, min_rows: u32 = 0, extended: u32 = 0, extension_landed: u32 = 0, tree_landed: u32 = 0 };
 /// What the context says follows `path` (the pending token first), at most `max` tokens; borrowed until the next call.
 pub const Extender = struct { ptr: *anyopaque, call: *const fn (*anyopaque, []const u32, u32) anyerror![]const u32 };
@@ -20,7 +20,7 @@ pub const Generation = struct {
     phase_stream: usize = 0,
     phase_turn: u64 = 0,
     proposer: ?Proposer = null,
-    matcher: @import("round_gpu.zig").Matcher,
+    matcher: @import("dflash").round_gpu.Matcher,
     commit: @import("core").tree_commit_gpu.Ops,
     keep: ?mtl.CommandBuffer = null, // the last round's cache and state commit, running behind the drafter
     pending: ?u32 = null, // runRound's next token as the last accept picked it; anything else that moves the target clears it
@@ -34,7 +34,7 @@ pub const Generation = struct {
         errdefer kept.deinit();
         const taps = try runner.model.device.buffer(128 * @as(usize, draft.graph.config.tapWidth()) * 2, options);
         errdefer taps.deinit();
-        const matcher = try @import("round_gpu.zig").Matcher.init(runner.model.device);
+        const matcher = try @import("dflash").round_gpu.Matcher.init(runner.model.device);
         errdefer matcher.deinit();
         const commit = try @import("core").tree_commit_gpu.Ops.init(runner.model.device);
         errdefer commit.deinit();
@@ -244,7 +244,7 @@ pub const Generation = struct {
         const available = g.runner.capacity - g.runner.offsets[0];
         if (available == 0) return error.ContextFull;
         const offered: u32 = @intCast(@min(nodes, available - 1));
-        const selection = if (fused) Draft.loneSelection(offered) else @import("selector.zig").Options{ .nodes = offered };
+        const selection = if (fused) Draft.loneSelection(offered) else @import("dflash").selector.Options{ .nodes = offered };
         var tree = if (g.proposer) |proposer| try proposer.call(proposer.ptr, pending, offered) else try g.draft.proposeOptions(pending, selection);
         defer tree.deinit();
         const drafted = try tree.verifyParents(g.allocator);

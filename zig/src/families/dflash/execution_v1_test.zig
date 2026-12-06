@@ -1,6 +1,6 @@
 //! Fake operators prove the DFlash v1 schedule: a plain qwen3 body, two residual adds a layer, no conv, no selector.
 const std = @import("std");
-const ck = @import("../checkpoint.zig");
+const ck = @import("core").dflash_checkpoint;
 const cfg = @import("config.zig");
 const op = @import("operators.zig");
 const execution = @import("execution.zig");

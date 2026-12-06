@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const quant = @import("src/families/qwen27/quant_gpu.zig");
 const projection = @import("src/families/qwen27/projection.zig");
+pub const dflash_projection = @import("src/core/dflash_projection.zig");
 pub const lane_projection = @import("src/core/lane_projection.zig");
 pub const row_projection = @import("src/core/row_projection.zig");
 pub const checkpoint_metal = @import("src/core/checkpoint_metal.zig");
@@ -25,7 +26,7 @@ test "qwen27 quant: prepared head is the first launch entry after short and long
         {
             var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = long_prompt };
             defer k.deinit();
-            const head = matrix(&r, @import("src/families/qwen27/dflash/runtime_head.zig").width);
+            const head = matrix(&r, @import("dflash").runtime_head.width);
             try k.prepareDecode(head);
             try t.expectEqual(@as(u32, 1), k.lanes.count());
             var entries = k.lanes.iterator();

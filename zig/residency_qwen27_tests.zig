@@ -73,7 +73,7 @@ test "residency owner Qwen27: actual reusable drafter frame buffers follow alloc
         const device = record.device();
         var owner = (try mtl.resident.Resident.hold(a, std.testing.io, device, record.queue(), &.{}, "qwen27")).?;
         defer owner.deinit();
-        var frame: @import("src/families/qwen27/dflash/runtime_frame.zig").Frame = .{ .allocator = a, .device = device, .queue = record.queue() };
+        var frame: @import("dflash").runtime_frame.Frame = .{ .allocator = a, .device = device, .queue = record.queue() };
         defer frame.deinit();
         frame.setResident(owner.follow());
         _ = try frame.begin();
@@ -143,7 +143,7 @@ const Buffers = struct {
 const runtime = @import("src/families/qwen27/dflash/runtime_model.zig");
 const backend_mod = @import("src/families/qwen27/dflash/runtime_backend.zig");
 const snapshot = @import("src/families/qwen27/snapshot.zig");
-fn draftGeometry() @import("src/families/qwen27/dflash/config.zig").Config {
+fn draftGeometry() @import("dflash").config.Config {
     return .{ .hidden = 128, .intermediate = 128, .layers = 1, .vocab = 32, .heads = 1, .kv_heads = 1, .head_dim = 64, .mask = 31, .window = 8, .rank = 64, .topk = 4 };
 }
 
@@ -229,7 +229,7 @@ test "residency owner Qwen27: native inventory and lazy owners match every alloc
                 try draft_model.checkpoint.shards.append(a, .{ .buffer = try owned.take(), .bytes = 64 });
                 draft_model.pending = try device.buffer(@as(usize, draftGeometry().window) * draftGeometry().tapWidth() * 2, 0);
                 draft_model.committed_end = 0;
-                draft_model.session = try @import("src/families/qwen27/dflash/session.zig").Session.init(draftGeometry(), 1, 0);
+                draft_model.session = try @import("dflash").session.Session.init(draftGeometry(), 1, 0);
                 const b = &draft_model.backend;
                 b.residency = null;
                 b.allocator = a;

@@ -2,10 +2,10 @@
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
-const op = @import("../qwen27/dflash/operators.zig");
-const draft_cfg = @import("../qwen27/dflash/config.zig");
+const op = @import("dflash").operators;
+const draft_cfg = @import("dflash").config;
 const ck = @import("../qwen27/checkpoint.zig");
-const frame_mod = @import("../qwen27/dflash/runtime_frame.zig");
+const frame_mod = @import("dflash").runtime_frame;
 const context = @import("metal_dflash_context.zig");
 const fwd = @import("forward.zig");
 const cfg = @import("config.zig");
@@ -17,7 +17,7 @@ const dtopk = @import("metal_dflash_topk.zig");
 
 pub const Frame = frame_mod.Frame;
 pub const Ref = core.draft_ops.Ref;
-const caches_impl = @import("../qwen27/dflash/caches.zig");
+const caches_impl = @import("dflash").caches;
 pub const Cache = caches_impl.Pair(mtl.Buffer);
 pub fn newCaches(a: std.mem.Allocator, device: mtl.Device, c: draft_cfg.Config, layers: usize) ![]Cache {
     return caches_impl.newCaches(mtl.Buffer, a, device, c, layers);
@@ -366,7 +366,7 @@ fn lattice(ptr: *anyopaque, epoch: u64, h: op.Head, projected: op.View, c: draft
     b.stamps.waited = ticks();
     b.stamps.gpu = span(&b.frame);
     defer b.stamps.read = ticks();
-    return @import("../qwen27/dflash/runtime_lattice.zig").read(b.allocator, &b.frame, output, projected, c, h);
+    return @import("dflash").runtime_lattice.read(b.allocator, &b.frame, output, projected, c, h);
 }
 /// A pass's top k encoded with no wait: its rows' candidates, read once the frame's last buffer completes.
 pub fn encodeTopk(b: *Backend, epoch: u64, h: op.Head, k: u32) !op.View {
@@ -381,7 +381,7 @@ pub fn encodeTopk(b: *Backend, epoch: u64, h: op.Head, k: u32) !op.View {
 }
 /// A completed pass's lattices: a lone stream's headed rows, packed active rows, or full block rows.
 pub fn readLattices(b: *Backend, h: op.Head, topk: op.View, projected: op.View, c: draft_cfg.Config, block: u32, out: []op.Lattice) !void {
-    const read = @import("../qwen27/dflash/runtime_lattice.zig").read;
+    const read = @import("dflash").runtime_lattice.read;
     if (out.len == 1 and h.logits.rows == block - 1) {
         out[0] = try read(b.allocator, &b.frame, topk, projected, c, h);
         return;
@@ -443,7 +443,7 @@ fn lattices(ptr: *anyopaque, epoch: u64, h: op.Head, projected: op.View, c: draf
     for (out, 0..) |*l, k| {
         const first: u32 = @intCast(k * block + 1); // a stream's anchor row drafts nothing
         const hs: op.Head = .{ .logits = try rowsOf(b, h.logits, first, block - 1), .token_ids = h.token_ids };
-        l.* = try @import("../qwen27/dflash/runtime_lattice.zig").read(b.allocator, &b.frame, try rowsOf(b, output, first, block - 1), try rowsOf(b, projected, first, block - 1), c, hs);
+        l.* = try @import("dflash").runtime_lattice.read(b.allocator, &b.frame, try rowsOf(b, output, first, block - 1), try rowsOf(b, projected, first, block - 1), c, hs);
         made += 1;
     }
 }

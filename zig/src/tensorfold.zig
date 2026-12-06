@@ -29,6 +29,9 @@ pub const idol = @import("families/idol/idol.zig");
 /// Unlimited-OCR-2 on Metal: document pages to text (its image encoder and decoder).
 pub const uocr = @import("families/uocr/uocr.zig");
 pub const checkpoint = @import("core/checkpoint_metal.zig");
+pub const dflash_checkpoint = @import("core/dflash_checkpoint.zig");
+pub const dflash_affine = @import("core/dflash_affine.zig");
+pub const dflash_projection = @import("core/dflash_projection.zig");
 pub const shard_edit = @import("core/shard_edit.zig");
 pub const lora_merge = @import("core/lora_merge_dir.zig");
 pub const npy = @import("core/npy.zig");
@@ -107,6 +110,7 @@ pub const lfm2_moe = @import("families/lfm2_moe/lfm2_moe.zig");
 pub const flashnext_pack = @import("families/flashnext/pack.zig");
 pub const lfm3 = @import("families/lfm3/lfm3.zig");
 pub const sensenova_loop = @import("families/sensenova_loop/sensenova_loop.zig");
+pub const dflash_sn_linear = @import("families/qwen27/loop.zig").SnLinear;
 
 test {
     std.testing.refAllDecls(@This());

@@ -129,7 +129,7 @@ pub const Frame = struct {
     pub fn require(f: *const Frame, epoch: u64) !void {
         if (!f.active or f.completed or f.epoch != epoch) return error.DraftFrameNotActive;
     }
-    pub fn add(f: *Frame, r: Ref, rows: u32, width: u32, stride: u32, dtype: @import("../checkpoint.zig").DType) !op.View {
+    pub fn add(f: *Frame, r: Ref, rows: u32, width: u32, stride: u32, dtype: @import("core").dflash_checkpoint.DType) !op.View {
         const view = op.View{ .handle = (f.epoch << 32) | (f.entries.items.len + 1), .rows = rows, .width = width, .stride = stride, .dtype = dtype };
         try view.check(rows, width, dtype);
         const bytes = try std.math.mul(usize, try std.math.add(usize, try std.math.mul(usize, rows - 1, stride), width), dtype.size());
@@ -137,7 +137,7 @@ pub const Frame = struct {
         try f.entries.append(f.allocator, .{ .ref = r, .view = view });
         return view;
     }
-    pub fn alloc(f: *Frame, rows: u32, width: u32, dtype: @import("../checkpoint.zig").DType) !op.View {
+    pub fn alloc(f: *Frame, rows: u32, width: u32, dtype: @import("core").dflash_checkpoint.DType) !op.View {
         if (!f.active or f.completed or rows == 0 or width == 0) return error.DraftFrameNotActive;
         const bytes = try std.math.mul(usize, try std.math.mul(usize, rows, width), dtype.size());
         // Each slot keeps less than 64 KiB of spare scratch as context scores grow across rounds.

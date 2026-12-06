@@ -1,6 +1,5 @@
 //! DFlash2 is a separate GQA contract (five layers over the 27B's taps, six over Ornith's eight), not the target's.
 const std = @import("std");
-const target_config = @import("../config.zig");
 pub const repository = "z-lab/Qwen3.8-27B-DFlash2";
 pub const max_taps = 8;
 /// The 27B drafter's taps (five); `tap_count` says how many of a config's `taps` are in use.
@@ -8,6 +7,8 @@ pub const tap_ids = [max_taps]u32{ 5, 19, 33, 47, 61, 0, 0, 0 };
 /// incoai/Ornith-1.5-122B-DFlash2: six layers over Ornith-1.5-122B's 48, a block of 16.
 pub const flint_tap_ids = [max_taps]u32{ 5, 15, 26, 36, 46, 0, 0, 0 };
 pub const ornith_tap_ids = [max_taps]u32{ 1, 7, 14, 20, 26, 32, 39, 45 };
+/// incoai/Qwen3.8-Flash-Next-DFlash2: five layers over Flash Next's 48, averaged over four streams.
+pub const flashnext_tap_ids = [max_taps]u32{ 5, 15, 25, 35, 45, 0, 0, 0 };
 /// DFlash2 (conv kernels and a candidate selector) or z-lab's DFlash v1 (a plain qwen3 body, taps fused by fc).
 pub const Variant = enum { dflash2, v1 };
 pub const Config = struct {
@@ -288,23 +289,6 @@ fn parseV1(o: std.json.ObjectMap, d: std.json.ObjectMap, target: ?Target) !Confi
     return c;
 }
 
-/// --drafter's config against the target's, from the two folders' config.json: a refusal comes before either loads.
-pub fn admit(gpa: std.mem.Allocator, io: std.Io, target_dir: []const u8, draft_dir: []const u8) !Config {
-    const target_text = try readConfig(gpa, io, target_dir, 16 << 20);
-    defer gpa.free(target_text);
-    const draft_text = try readConfig(gpa, io, draft_dir, 1 << 20);
-    defer gpa.free(draft_text);
-    const t = try target_config.parse(gpa, target_text, null);
-    const c = try parseWith(gpa, draft_text, .{ .layers = std.math.cast(u32, t.layers) orelse return error.DraftForAnotherTarget });
-    try c.bind(t.hidden, t.vocab, t.layers);
-    return c;
-}
-fn readConfig(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, limit: usize) ![]u8 {
-    const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
-    defer gpa.free(path);
-    return std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(limit));
-}
-
 test "stock contracts count81native tensors47eligiblelinears and seven mask predictions" {
     const c = Config{};
     try c.requireStock();
@@ -341,7 +325,7 @@ test "block slots and finite dimensions are admitted before operators" {
     try std.testing.expectError(error.BadDraftConfig, c.check());
 }
 
-const fixture =
+pub const fixture =
     \\{"architectures":["DFlash2DraftModel"],"model_type":"qwen3","dtype":"bfloat16","hidden_act":"silu",
     \\"hidden_size":5120,"intermediate_size":17408,"num_hidden_layers":5,"vocab_size":248320,
     \\"num_attention_heads":32,"num_key_value_heads":8,"head_dim":128,"num_target_layers":64,
@@ -372,51 +356,6 @@ test "a draft whose rope is scaled by a rope_scaling block is refused, not read 
     try std.testing.expectError(error.BadDraftConfig, parse(a, scaled));
 }
 
-fn targetJson(a: std.mem.Allocator, hidden: u32, intermediate: u32, layers: u32, heads: u32, v_heads: u32) ![]u8 {
-    return std.fmt.allocPrint(a,
-        \\{{"model_type":"qwen3_5","text_config":{{"model_type":"qwen3_5_text","hidden_size":{d},"intermediate_size":{d},
-        \\"num_hidden_layers":{d},"num_attention_heads":{d},"num_key_value_heads":4,"head_dim":256,"vocab_size":248320,
-        \\"linear_num_key_heads":16,"linear_num_value_heads":{d},"linear_key_head_dim":128,"linear_value_head_dim":128,
-        \\"linear_conv_kernel_dim":4,"partial_rotary_factor":0.25,"eos_token_id":248044}}}}
-    , .{ hidden, intermediate, layers, heads, v_heads });
-}
-/// Two checkpoint folders holding only their config.json: `admit` reads no weights, since none exist.
-fn admitFolders(target: []const u8, draft: []const u8) !Config {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io, "target");
-    try tmp.dir.createDirPath(io, "draft");
-    try tmp.dir.writeFile(io, .{ .sub_path = "target/config.json", .data = target });
-    try tmp.dir.writeFile(io, .{ .sub_path = "draft/config.json", .data = draft });
-    const root = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
-    defer a.free(root);
-    const t = try std.fs.path.join(a, &.{ root, "target" });
-    defer a.free(t);
-    const d = try std.fs.path.join(a, &.{ root, "draft" });
-    defer a.free(d);
-    return admit(a, io, t, d);
-}
-test "a 9B target refuses the 27B's DFlash2 and a 9B-shaped DFlash2 by name from their configs alone" {
-    const a = std.testing.allocator;
-    const nine = try targetJson(a, 4096, 12288, 32, 16, 32);
-    defer a.free(nine);
-    const big = try targetJson(a, 5120, 17408, 64, 24, 48);
-    defer a.free(big);
-    try std.testing.expectEqualDeep(Config{}, try admitFolders(big, fixture));
-    try std.testing.expectError(error.DraftForAnotherTarget, admitFolders(nine, fixture));
-    var small = try a.dupe(u8, fixture);
-    defer a.free(small);
-    const edits = [_][2][]const u8{ .{ "\"hidden_size\":5120", "\"hidden_size\":4096" }, .{ "\"intermediate_size\":17408", "\"intermediate_size\":12288" }, .{ "\"num_target_layers\":64", "\"num_target_layers\":32" }, .{ "[5,19,33,47,61]", "[1,8,15,22,29]" } };
-    for (edits) |e| {
-        const next = try std.mem.replaceOwned(u8, a, small, e[0], e[1]);
-        a.free(small);
-        small = next;
-    }
-    try std.testing.expectError(error.NotStockDFlash2, admitFolders(nine, small));
-}
-
 test "Flint DFlash2 binds only its published target shape and post-block taps" {
     const c = try parse(std.testing.allocator, @embedFile("flint_fixture.json"));
     try c.bind(2048, 150144, 49);
@@ -432,7 +371,7 @@ test "Flint DFlash2 binds only its published target shape and post-block taps" {
     try std.testing.expectError(error.NotStockDFlash2, bad.requireStock());
 }
 // z-lab/Qwen3.5-9B-DFlash's config.json, as published (Ornith-1.5-9B-DFlash publishes the same file).
-const v1_fixture =
+pub const v1_fixture =
     \\{"architectures":["DFlashDraftModel"],"attention_bias":false,"attention_dropout":0.0,
     \\"auto_map":{"AutoModel":"dflash.DFlashDraftModel"},"bos_token_id":null,
     \\"dflash_config":{"block_size":16,"mask_token_id":248077,"target_layer_ids":[1,5,9,13,17,21,25,29]},
@@ -444,15 +383,6 @@ const v1_fixture =
     \\"rope_parameters":{"rope_theta":10000000,"rope_type":"default"},"sliding_window":4096,"tie_word_embeddings":false,
     \\"transformers_version":"5.7.0","use_cache":true,"use_sliding_window":true,"vocab_size":248320}
 ;
-test "the 9B target takes its own DFlash v1 drafter, and the 27B target refuses it by name" {
-    const a = std.testing.allocator;
-    const nine = try targetJson(a, 4096, 12288, 32, 16, 32);
-    defer a.free(nine);
-    const big = try targetJson(a, 5120, 17408, 64, 24, 48);
-    defer a.free(big);
-    try std.testing.expectEqual(Variant.v1, (try admitFolders(nine, v1_fixture)).variant);
-    try std.testing.expectError(error.DraftForAnotherTarget, admitFolders(big, v1_fixture));
-}
 test "a DFlash v1 config reads its own taps, layer kinds, block and window" {
     const c = try parse(std.testing.allocator, v1_fixture);
     try std.testing.expectEqual(Variant.v1, c.variant);
@@ -519,7 +449,7 @@ test "a v1 config names its drafter DFlash, and DFlash2 stays DFlash2" {
 }
 
 /// `text` without its `"num_target_layers":N,` field, as a release that leaves it out writes it.
-fn omitTargetLayers(a: std.mem.Allocator, config: []const u8) ![]u8 {
+pub fn omitTargetLayers(a: std.mem.Allocator, config: []const u8) ![]u8 {
     const at = std.mem.indexOf(u8, config, "\"num_target_layers\":").?;
     const end = std.mem.indexOfScalarPos(u8, config, at, ',').? + 1;
     return std.mem.concat(a, u8, &.{ config[0..at], config[end..] });
@@ -549,19 +479,4 @@ test "DFlash target layers: a parent's count never widens the stock shapes, and 
     const repeated = try std.mem.replaceOwned(u8, a, v1, "[1,5,9,13,17,21,25,29]", "[1,5,9,13,17,21,25,25]");
     defer a.free(repeated);
     try std.testing.expectError(error.UnsupportedDraftTaps, parseWith(a, repeated, .{ .layers = 32 }));
-}
-test "DFlash target layers: admission reads an omitted count from the target's own config, refusals by name" {
-    const a = std.testing.allocator;
-    const nine = try targetJson(a, 4096, 12288, 32, 16, 32);
-    defer a.free(nine);
-    const big = try targetJson(a, 5120, 17408, 64, 24, 48);
-    defer a.free(big);
-    const v2 = try omitTargetLayers(a, fixture);
-    defer a.free(v2);
-    const v1 = try omitTargetLayers(a, v1_fixture);
-    defer a.free(v1);
-    try std.testing.expectEqualDeep(try admitFolders(big, fixture), try admitFolders(big, v2));
-    try std.testing.expectEqualDeep(try admitFolders(nine, v1_fixture), try admitFolders(nine, v1));
-    try std.testing.expectError(error.BadDraftConfig, admitFolders(nine, v2)); // the 27B's taps lie past the 9B's 32
-    try std.testing.expectError(error.DraftForAnotherTarget, admitFolders(big, v1)); // the 9B's drafter on the 27B
 }

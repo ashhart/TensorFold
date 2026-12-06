@@ -2,15 +2,15 @@
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
-const op = @import("operators.zig");
-const cfg = @import("config.zig");
+const op = @import("dflash").operators;
+const cfg = @import("dflash").config;
 const ck = @import("../checkpoint.zig");
 pub const Target = @import("runtime_target.zig").Target;
 const callbacks = @import("runtime_callbacks.zig");
-pub const Head = @import("runtime_head.zig").Head;
-pub const Frame = @import("runtime_frame.zig").Frame;
+pub const Head = @import("dflash").runtime_head.Head;
+pub const Frame = @import("dflash").runtime_frame.Frame;
 pub const Ref = core.draft_ops.Ref;
-const caches_impl = @import("caches.zig");
+const caches_impl = @import("dflash").caches;
 pub const Cache = caches_impl.Pair(mtl.Buffer);
 pub fn newCaches(a: std.mem.Allocator, device: mtl.Device, c: cfg.Config, layers: usize) ![]Cache {
     return caches_impl.newCaches(mtl.Buffer, a, device, c, layers);
@@ -61,7 +61,7 @@ pub const Backend = struct {
     attention: core.shared_attention.Attention,
     attention_full: ?core.shared_attention.Attention = null, // a v1 full layer's, over the whole span
     topk: core.bf16_topk_gpu.Ops,
-    head: @import("runtime_head.zig").Head,
+    head: @import("dflash").runtime_head.Head,
     frame: Frame,
     caches: []Cache,
     context: op.Context = .{ .cache = 1, .begin = 0, .end = 0 },
@@ -87,7 +87,7 @@ pub const Backend = struct {
         errdefer if (attention_full) |x| x.deinit();
         const topk = try core.bf16_topk_gpu.Ops.init(target.device);
         errdefer topk.deinit();
-        var head = try @import("runtime_head.zig").Head.init(a, target.device, target.weights.head);
+        var head = try @import("dflash").runtime_head.Head.init(a, target.device, target.weights.head);
         errdefer head.deinit();
         // the trimmed head's shape is the drafter's own: compile its pipeline here, not in the first draft round
         try target.kernels.prepareDecode(head.linear);
