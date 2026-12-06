@@ -448,6 +448,7 @@ const down_shapes = [_]c.Shape{
     .{ .rows = 17, .n = mini_h, .k = 2 * mini_h },
     .{ .rows = 128, .n = mini_h, .k = 2 * mini_h },
     .{ .rows = 129, .n = mini_h, .k = 2 * mini_h },
+    .{ .rows = 131, .n = mini_h, .k = 2 * mini_h },
     .{ .rows = 2048, .n = mini_h, .k = 2 * mini_h },
     .{ .rows = 129, .n = mini_h + 1, .k = 2 * (mini_h + 1) },
 };
