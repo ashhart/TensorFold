@@ -326,6 +326,22 @@ pub const Methods = struct {
                 }
             },
             .inkling2 => |ink2| {
+                var prev_tokens = &self.ink2_prev_tokens;
+                if (self.slots != null) {
+                    const session_id: ?[]const u8 = blk: {
+                        if (obj.get("session_id")) |v| {
+                            if (v == .string) break :blk v.string;
+                        }
+                        break :blk null;
+                    };
+                    prev_tokens = self.activateSlot(prompt_ids, session_id) catch |err| switch (err) {
+                        error.SlotsExhausted => {
+                            sendError(sock, 503, "engine_unavailable", "all context slots are bound to other sessions");
+                            return;
+                        },
+                        else => return err,
+                    };
+                }
                 const prefixes: Inkling2SystemPrefixes = .{
                     .shared = shared_prefix_end,
                     .full = findInkling2SystemPrefixEnd(self.tok, prompt_ids),
@@ -337,7 +353,7 @@ pub const Methods = struct {
                     gen_opts,
                     self.draft_depth,
                     self.enable_prefix_cache,
-                    &self.ink2_prev_tokens,
+                    prev_tokens,
                     &self.ink2_snaps,
                     prefixes,
                     EmitCtx.onTok,

@@ -81,6 +81,7 @@ pub const Methods = struct {
         if (self.dev.bindBufferMemory(self.device, handle, memory, 0) != vk.VK_SUCCESS) {
             return error.AllocFailed;
         }
+        self.device_bytes_allocated += req.size;
 
         const mt_flags = self.mem_props.memoryTypes[mem_idx].propertyFlags;
         const host_visible = (mt_flags & vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
@@ -115,6 +116,7 @@ pub const Methods = struct {
             .coherent = coherent,
             .host_cached = host_cached,
             .external_host = false,
+            .alloc_bytes = req.size,
         };
     }
 
@@ -313,5 +315,6 @@ pub const Methods = struct {
             }
             self.dev.freeMemory(self.device, buf.memory, null);
         }
+        self.device_bytes_allocated -|= buf.alloc_bytes;
     }
 };
