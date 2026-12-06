@@ -133,6 +133,20 @@ fn drafter(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     const host_run = b.addRunArtifact(host);
     b.step("test-glm-metal-dflash-host", "GLM DFlash2 drafter on Metal: config, schedule, taps and facts on the CPU").dependOn(&host_run.step);
     test_step.dependOn(&host_run.step);
+    const structures_t = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_metal_structures_host.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "tensorfold", .module = engine },
+            .{ .name = "lanes", .module = engine.import_table.get("lanes").? },
+            .{ .name = "engine_api", .module = engine.import_table.get("engine_api").? },
+        },
+    }) });
+    const structures_run = b.addRunArtifact(structures_t);
+    b.step("test-glm-metal-structures-host", "GLM Metal structured output: mask staging, mixed rounds, grammar rollback, and pair refusal").dependOn(&structures_run.step);
+    test_step.dependOn(&structures_run.step);
     const tfq3_t = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/glm_tfq3_test.zig"),
         .target = target,
