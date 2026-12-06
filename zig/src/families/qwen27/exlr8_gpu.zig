@@ -9,6 +9,7 @@ pub const Runtime = struct {
     pipelines: xp.Pipelines,
     plain: bf.LinearGpu,
     scratch: mtl.Buffer,
+    rows: ?@import("exlr8_rows.zig").Runtime = null,
     pub fn init(a: std.mem.Allocator, device: mtl.Device) !Runtime {
         var pipelines = try xp.Pipelines.load(device);
         errdefer pipelines.deinit();
@@ -19,12 +20,14 @@ pub const Runtime = struct {
         if (next) |f| mtl.resident.fields.one(r.scratch, f, true);
     }
     pub fn deinit(r: *Runtime) void {
+        if (r.rows) |*v| v.deinit();
         r.pipelines.deinit();
         r.plain.deinit();
         r.scratch.deinit();
     }
     pub fn encode(r: *Runtime, e: mtl.ComputeEncoder, w: Weight, x: xp.Ref, y: xp.Ref, rows: u32, stride: u32) !void {
         switch (w) {
+            .rows => |m| try r.rows.?.encode(e, m, x, y, r.scratch, rows, stride),
             .bf16 => |m| try r.plain.encodeBf16(e, m, .{ .buf = x.buf, .off = x.off }, .{ .buf = y.buf, .off = y.off }, rows, stride, false, 1),
             .trellis => |m| {
                 const t = m.layout;

@@ -13,9 +13,11 @@ pub const SnMat = if (@hasDecl(core, "sensenova_loop")) union(enum) {
 } else void;
 pub const SnRun = if (@hasDecl(core, "sensenova_loop")) struct { mat: SnMat, first: u32 } else void;
 pub const SnLinear = if (@hasDecl(core, "sensenova_loop")) struct { runs: []const SnRun, n: u32, k: u32 } else void;
+pub const Exlr8Rows = if (@hasDecl(core, "exlr8_dense_gpu")) struct { tables: core.exlr8_dense_gpu.Tables, n: u32, k: u32 } else void;
 pub const Exlr8Weight = if (@hasDecl(core, "exlr8") and @hasDecl(core, "exlr8_projection") and @hasDecl(core, "sensenova_loop")) union(enum) {
     trellis: struct { layout: core.exlr8.pack.Trellis, tables: core.exlr8_projection.Tables },
     bf16: core.sensenova_loop.linear_gpu.Bf16Matrix,
+    rows: Exlr8Rows,
 } else void;
 
 /// A device matrix; `runs` non-empty means fused members of different widths. `gn`: the checkpoint's rows (0 = `n`).

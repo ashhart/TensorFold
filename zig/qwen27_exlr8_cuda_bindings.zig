@@ -14,3 +14,8 @@ export fn exlr8_mtp_norm(d: *q.mtp.Mtp) void {
     d.norm(0, 0, 0, 0, 1) catch {};
     d.normRope(0, 0, 0, 1, 256, 256, 0, 1, 1) catch {};
 }
+
+export fn exlr8_init(a: *@import("std").mem.Allocator, io: *@import("std").Io, d: *const cuda.Driver, reader: *q.exlr8.Reader) void {
+    const kit = q.exlr8.Kit.init(a.*, io.*, d, reader) catch return;
+    kit.deinit(a.*);
+}

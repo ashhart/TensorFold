@@ -1,12 +1,26 @@
 //! Fixed dense Qwen EXLR8 release shapes, including each release's native BF16 MTP and image tower.
 const std = @import("std");
 /// One release's text geometry, manifest names and stored trellis widths.
-pub const Dims = struct { hidden: usize, intermediate: usize, layers: usize, linear_heads: usize, qkv: usize, z: usize, q: usize, attn_out: usize, matrices: usize, profiles: []const []const u8, widths: []const u8 };
+pub const Dims = struct { hidden: usize, intermediate: usize, layers: usize, linear_heads: usize, qkv: usize, z: usize, q: usize, attn_out: usize, matrices: usize, profiles: []const []const u8, widths: []const u8, text_only: bool = false };
 /// Qwen3.8-27B bit235: 64 layers, K2 or K3 per matrix.
 pub const qwen27: Dims = .{ .hidden = 5120, .intermediate = 17408, .layers = 64, .linear_heads = 48, .qkv = 10240, .z = 6144, .q = 12288, .attn_out = 6144, .matrices = 400, .profiles = &.{"bit235"}, .widths = &.{ 2, 3 } };
 /// Ornith-1.5-9B: 32 layers, every matrix stored at K2, K3 and K4, one manifest per width.
 pub const ornith9b: Dims = .{ .hidden = 4096, .intermediate = 12288, .layers = 32, .linear_heads = 32, .qkv = 8192, .z = 4096, .q = 8192, .attn_out = 4096, .matrices = 200, .profiles = &.{ "k2", "k3", "k4" }, .widths = &.{ 2, 3, 4 } };
-pub const all = [_]Dims{ qwen27, ornith9b };
+/// Tessa retains only bit215's K2/K3 choices, a packed head and BF16 text tensors.
+pub const tessa: Dims = blk: {
+    var d = ornith9b;
+    d.profiles = &.{"bit215"};
+    d.widths = &.{ 2, 3 };
+    d.text_only = true;
+    break :blk d;
+};
+/// Publisher identity for Tessa's vocabulary file at revision e3d1ebe79b.
+pub const tessa_vocab = struct {
+    pub const file = "dense/exlr8-vocab.safetensors";
+    pub const sha256 = "fc7a358521939463dd35ebd8385afcd00a64f975ef9b9b301c74969955f0f65d";
+    pub const bytes: usize = 2606375888;
+};
+pub const all = [_]Dims{ qwen27, ornith9b, tessa };
 pub const hidden = qwen27.hidden;
 pub const intermediate = qwen27.intermediate;
 pub const vocab = 248320;
