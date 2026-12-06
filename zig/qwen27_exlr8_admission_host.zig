@@ -15,3 +15,26 @@ test "qwen27 EXLR8 admission: supplied raw release passes the served CPU geometr
     defer widths.deinit();
     try std.testing.expectEqual(@as(usize, 64), widths.layers.len);
 }
+test "qwen27 EXLR8 admission: the published release folder opens through the reader, with no top-level shards" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try @import("qwen27_exlr8_release_layout.zig").write(tmp.dir, io);
+    const root = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(root);
+    try std.testing.expect(try q.exlr8_weights.Reader.probe(a, io, root));
+    const files = try q.exlr8_weights.shardFiles(a, io, root, true);
+    defer @import("core").checkpoint_host.freeShardFiles(a, files);
+    try std.testing.expectEqual(@as(usize, 0), files.len);
+    // a plain checkpoint is not a release and lists its shards as before
+    var plain = std.testing.tmpDir(.{});
+    defer plain.cleanup();
+    try plain.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = "{}" });
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{plain.sub_path});
+    defer a.free(dir);
+    try std.testing.expect(!try q.exlr8_weights.Reader.probe(a, io, dir));
+    const shards = try q.exlr8_weights.shardFiles(a, io, dir, false);
+    defer @import("core").checkpoint_host.freeShardFiles(a, shards);
+    try std.testing.expectEqual(@as(usize, 1), shards.len);
+}
