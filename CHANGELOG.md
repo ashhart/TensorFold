@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- core/lanes: add lazy JSON-escaped shadow copy proposer for suffix drafts (#6533). Thanks to @ZReich.
+
 - Speed up host CI with union-filtered shared test binaries, debug builds for fast host tests and runner generators, and unflushed scale-fixture seeding (#6304)
 
 - hy4_flash(cuda): full-EXL3 dense dispatch, exactness gates, and clean-room Engram trellis reader (#5707). Thanks to @devopsfortunato.
