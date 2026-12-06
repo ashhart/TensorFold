@@ -208,7 +208,7 @@ ling `ling` (host package only, no engine yet; CUDA plan in [#850]).
 | 13. MoE grouped | done [#1125] | no (dense) | no (dense) | done¹ |
 | 14. CUDA graphs | no (Metal) | no (scores) | no (Metal) | no (Metal) |
 | 15. MTP | done M[#2464] | no (scores) | no (no head) | done¹ |
-| 16. DFlash(2) | done [#578] | no (scores) | yes | yes |
+| 16. DFlash(2) | done [#578]; X vocabulary sharding prepared (#6386), device gate pending | no (scores) | yes | yes |
 | 17. DSpark | yes | no (scores) | yes | yes |
 | 18. Copy drafts | done¹ | no (scores) | done M¹ | done M¹ |
 | 19. Shared drafts | done [#578] | no (scores) | no (no head) | yes |
@@ -503,6 +503,10 @@ below; these are estimates for planning a port, not results.
     16-row default; sampled and shared requests keep the lane core ([#3013](https://github.com/ashhart/TensorFold/issues/3013)).
     Qwen3.5 CUDA mixed-width batches project narrow and wide contexts through their own DFlash2/DSpine head paths
     ([#3460](https://github.com/ashhart/TensorFold/issues/3460)); hardware timing and token-identity receipts are pending.
+
+    XPU Qwen27 can distribute vocabulary projection columns over TP2/TP4 and gather the original logits before
+    unchanged proposal selection (#6386). Host checks cover layout and queue lifetime. B70 byte and scaling receipts
+    are pending; this does not establish Qwen4 causal DFlash2 support.
 
 17. **DSpark drafters.** A drafter that ships with the release (DeepSeek-V4.1's `mtp.i` blocks, MiniMax-M3.1's, Kimi
     K3's) drafts from the target's taps with a confidence schedule. Applies wherever a DSpark drafter exists for the

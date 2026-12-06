@@ -5,6 +5,7 @@ const kb = @import("xpu_qwen27_kernels");
 const q = @import("qwen27.zig");
 const dtree = @import("drafter_tree.zig");
 const rope_table = @import("rope_table.zig");
+const head_runtime = @import("drafter_head.zig");
 
 const alloc = q.alloc;
 const D = q.D;
@@ -78,6 +79,7 @@ pub const Drafter = struct {
     norm: *anyopaque,
     sel: q.Proj,
     head: q.Proj,
+    head_shards: ?head_runtime.Head = null,
     invf: *anyopaque,
     pred: []const u8, // codebooks bf16 [vocab, 256], on the host (mmap)
     succ: []const u8,
@@ -300,6 +302,7 @@ pub const Drafter = struct {
             }
             dr.head = try pack(d, &parts, kk, true);
         }
+        if (r.tp > 1) dr.head_shards = try head_runtime.Head.init(r, dr.head, HEAD_N);
         dr.logits = try d.alloc_(MAXB * @as(usize, dr.head.n) * 2);
         const invf = rope_table.drafter();
         dr.invf = try d.upload(std.mem.sliceAsBytes(&invf));
@@ -310,6 +313,7 @@ pub const Drafter = struct {
     /// Frees the host side; the device buffers go with the runner's device (Runner.deinit), after this.
     pub fn deinit(dr: *Drafter) void {
         dr.r.d.settle(); // the host tables and the top-k buffers below may still be in a queued copy
+        if (dr.head_shards) |*head| head.deinit(dr.r);
         alloc.free(dr.pv_host);
         alloc.free(dr.pi_host);
         dr.ckpt.deinit();
@@ -540,7 +544,9 @@ pub const Drafter = struct {
         const rows = if (one) count else R;
         try d.launch(d.k.add_rmsnorm, .{ .x = rows }, .{ q.off(dr.x, first * D * 4), dr.r16, dr.norm, dr.h, dr.ahi, dr.alo, @as(i32, D), HIDDEN_NORM_EPS, @as(i32, 0), @as(i32, GS), q.no_q8, q.no_q8, @as(i32, 0), @as(i32, 0) });
         try q.gemm(d, dr.pscr, dr.h, dr.ahi, dr.alo, dr.sel, dr.selp, rows);
-        try q.gemm(d, dr.pscr, dr.h, dr.ahi, dr.alo, dr.head, dr.logits, rows);
+        if (dr.head_shards) |*head| {
+            try head.run(dr.r, dr.h, dr.ahi, dr.alo, rows, dr.logits, dr.head.n);
+        } else try q.gemm(d, dr.pscr, dr.h, dr.ahi, dr.alo, dr.head, dr.logits, rows);
         try d.launch(dr.k.topk_part, .{ .x = 256, .y = rows }, .{ dr.logits, @as(i32, HEAD_N), @as(i32, @intCast(dr.head.n)), dr.pv, dr.pi });
         const pv = dr.pv_host;
         const pi = dr.pi_host;

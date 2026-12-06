@@ -595,4 +595,5 @@ test "every open starts from the process's options, and a second runner is refus
 test {
     _ = @import("prompt_tail.zig");
     _ = @import("runner_drain_test.zig");
+    _ = @import("drafter_head.zig");
 }

@@ -480,6 +480,12 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     const tail_tests = b.addRunArtifact(b.addTest(.{ .root_module = qwen, .filters = &.{"xpu prompt tail:"} }));
     b.step("test-qwen27-prompt-tail-xpu-host", "The XPU 27B layer-63 prompt-tail plan without devices").dependOn(&tail_tests.step);
     step.dependOn(&tail_tests.step);
+    const head_plan = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/draft_head_plan.zig"), .target = host });
+    const head_tests = b.addRunArtifact(b.addTest(.{ .root_module = head_plan }));
+    const head_step = b.step("test-draft-head-xpu-host", "XPU draft vocabulary sharding, launch ordering and deterministic top-k without devices");
+    head_step.dependOn(&head_tests.step);
+    head_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = qwen, .filters = &.{"draft head launch:"} })).step);
+    step.dependOn(&head_tests.step);
     const qwen4_inspect = b.createModule(.{
         .root_source_file = b.path("zig/qwen4_dflash2_host.zig"),
         .target = host,
