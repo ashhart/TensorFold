@@ -59,7 +59,16 @@ pub fn Adapter(comptime wo: type, comptime mtl: type) type {
                 for (views, 0..) |v, i| enc.setBuffer(v.buffer, v.offset, i);
                 enc.setBytes(std.mem.asBytes(&p), 5);
                 enc.setBytes(std.mem.asBytes(&repetition), 6);
-                enc.dispatchGroups(mtl.Size.of((@as(usize, @intCast(p.n)) + 3) / 4, @intCast(p.rows), 1), mtl.Size.of(128, 1, 1));
+                // Production grid: 8 cols decode, 16 cols x 4 rows prefill; controls keep (ceil(n/4), rows).
+                const gx = if (control != .production)
+                    (@as(usize, @intCast(p.n)) + 3) / 4
+                else if (p.rows == 1)
+                    (@as(usize, @intCast(p.n)) + 7) / 8
+                else
+                    (@as(usize, @intCast(p.n)) + 15) / 16;
+                const rows = @as(usize, @intCast(p.rows));
+                const gy = if (control == .production and rows > 1) (rows + 3) / 4 else rows;
+                enc.dispatchGroups(mtl.Size.of(gx, gy, 1), mtl.Size.of(128, 1, 1));
                 enc.barrier();
             }
         };
