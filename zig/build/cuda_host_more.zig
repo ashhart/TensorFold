@@ -112,6 +112,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     const cli_step = b.step("test-cli-host", "Checkpoint CLI parsing and CUDA start dispatch without devices");
     const admission_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     admission_cli.root_source_file = b.path("zig/src/cli/pipeline_admission_test.zig");
+    admission_cli.addImport("flashnext_memory", b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/load_memory.zig"), .target = host }));
     const admission_run = b.addRunArtifact(b.addTest(.{ .root_module = admission_cli }));
     const admission_step = b.step("test-cli-admission-host", "Diffusers admission through pull, info and models on synthetic trees");
     admission_step.dependOn(&admission_run.step);
