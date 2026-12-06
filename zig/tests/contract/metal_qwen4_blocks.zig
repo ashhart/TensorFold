@@ -63,7 +63,7 @@ fn plan(control: Control) struct { kind: Kind, gate: ?g.Gate } {
         .quant_scale => .{ .kind = .quant, .gate = .shapes },
         .dot_index, .gate_up_order, .gate_up_scales => .{ .kind = .gate_up, .gate = .shapes },
         .down_order, .expert_bound => .{ .kind = .down, .gate = .shapes },
-        .nan_zero => .{ .kind = .gate_up, .gate = .nonfinite },
+        .nan_zero, .nan_payload => .{ .kind = .gate_up, .gate = .nonfinite },
     };
 }
 
@@ -403,30 +403,11 @@ pub const Probe = struct {
         @memset(want, 0);
         @memset(mag, 0);
     }
-    /// Non-finite inputs: bytes equal the batched kernels', a NaN matching a NaN, and some output is non-finite.
+    /// Non-finite inputs must match every bit of the batched kernels and reach some output.
     pub fn check(p: *Probe, _: g.Gate) !?[]const u8 {
         const got = try p.a.dupe(u8, try p.rig.outputBytes());
         defer p.a.free(got);
-        const want = try p.replaced();
-        var planted = false;
-        if (p.kind == .quant) {
-            if (!std.mem.eql(u8, got[0..p.lens[0]], want[0..p.lens[0]])) return "quantized rows differ from the batched quantizer's";
-            const x: []align(1) const f32 = std.mem.bytesAsSlice(f32, got[p.lens[0]..]);
-            const y: []align(1) const f32 = std.mem.bytesAsSlice(f32, want[p.lens[0]..]);
-            for (x, y) |u, v| {
-                planted = planted or !std.math.isFinite(v);
-                if (@as(u32, @bitCast(u)) != @as(u32, @bitCast(v)) and !(std.math.isNan(u) and std.math.isNan(v))) return "row scales differ from the batched quantizer's";
-            }
-        } else {
-            const x: []align(1) const u16 = std.mem.bytesAsSlice(u16, got);
-            const y: []align(1) const u16 = std.mem.bytesAsSlice(u16, want);
-            for (x, y) |u, v| {
-                const nan = (v & 0x7f80) == 0x7f80 and (v & 0x7f) != 0;
-                planted = planted or (v & 0x7f80) == 0x7f80;
-                if (u != v and !(nan and (u & 0x7f80) == 0x7f80 and (u & 0x7f) != 0)) return "outputs differ from the batched kernels'";
-            }
-        }
-        return if (planted) null else "the planted non-finite values reach no output";
+        return controls.compare(got, try p.replaced(), if (p.kind == .quant) p.lens[0] else null);
     }
 
     /// Each launch the probe makes, with a grid axis or its group size wrong, must leave its outputs as poisoned.
