@@ -56,6 +56,45 @@ pub const Plan = struct {
         return (try make(&whole, c, at, head, shared, true, halfOf(st.cur, st.kda_layers, liveHalfEnabled()))).len;
     }
 
+    pub const Resident = struct { small: Plan, latent: Plan };
+
+    /// Small saved bytes beside the finished slot's latent rows; both plans partition the whole read set.
+    pub fn resident(st: *const State, c: *const Config, at: usize, head: ?usize, shared: usize) !Resident {
+        return split(st, c, at, try init(st, c, at, head, shared));
+    }
+
+    /// The same split with the kept state's parity, for a restore after the slot moved on.
+    pub fn residentFor(st: *const State, c: *const Config, at: usize, head: ?usize, shared: usize, cur: []const u1) !Resident {
+        return split(st, c, at, try initFor(st, c, at, head, shared, cur));
+    }
+
+    fn split(st: *const State, c: *const Config, at: usize, whole: Plan) Resident {
+        var small = whole;
+        var latent = whole;
+        small.count = 0;
+        small.len = 0;
+        latent.count = 0;
+        latent.len = 0;
+        for (whole.parts[0..whole.count]) |part| {
+            const is_latent = latentPart(st, c, at, part);
+            const out = if (is_latent) &latent else &small;
+            out.parts[out.count] = part;
+            out.count += 1;
+            out.len += part.len;
+        }
+        return .{ .small = small, .latent = latent };
+    }
+
+    fn latentPart(st: *const State, c: *const Config, at: usize, part: Part) bool {
+        const s = Shape.of(c, st.caches.len + 1);
+        for (st.caches) |x| {
+            const latent_len = at * s.row * @as(usize, if (x.ls == 0) 2 else 1);
+            if (part.live == x.lc and part.len + part.from == latent_len) return true;
+            if (x.ls != 0 and part.live == x.ls and part.len == at * @sizeOf(f32)) return true;
+        }
+        return false;
+    }
+
     fn make(st: *const State, c: *const Config, at: usize, head: ?usize, shared: usize, sizing: bool, half: ?u1) !Plan {
         if (at > st.capacity or st.caches.len >= max_caches) return error.SnapshotShape;
         if (st.rings.len != 2 * (st.caches.len + 1)) return error.SnapshotShape;

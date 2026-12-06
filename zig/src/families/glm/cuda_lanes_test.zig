@@ -76,7 +76,18 @@ test "glm request starts: a kept state off the new request's cold cuts, or over 
     e.gpa = std.testing.allocator;
     e.snaps = .empty;
     defer e.snaps.deinit(e.gpa);
-    try e.snaps.put(e.gpa, 7, undefined); // every rank holds state 7; resumeFrom reads no more of it
+    const kept: @import("cuda_engine_types.zig").Snap = .{
+        .lease = .{},
+        .len = 1,
+        .pos = 2 * m,
+        .mtp_len = 0,
+        .cur = &.{},
+        .bases = .{ 0, 0 },
+    };
+    try e.snaps.put(e.gpa, 7, kept);
+    var expired = kept;
+    expired.len = 0;
+    try e.snaps.put(e.gpa, 9, expired);
     var self: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
     const Case = struct { kept: []const u32, cuts: []const u32, why: ?anyerror, id: u64 = 7, at: u32 = 2 * m };
     const cases = [_]Case{
@@ -90,6 +101,7 @@ test "glm request starts: a kept state off the new request's cold cuts, or over 
         .{ .kept = &.{m}, .cuts = &.{}, .why = null }, // a start on the grid chunks as the grid does
         .{ .kept = &.{ 300, 2 * m }, .cuts = &.{ 300, 2 * m, 3 * m }, .why = null },
         .{ .kept = &.{ 300, 2 * m }, .cuts = &.{ 300, 2 * m }, .why = error.SnapshotStale, .id = 8 }, // no rank holds 8
+        .{ .kept = &.{ 300, 2 * m }, .cuts = &.{ 300, 2 * m }, .why = error.SnapshotStale, .id = 9 }, // expired cut
     };
     for (cases) |c| {
         var k: engine.Kept = .{ .id = c.id, .at = c.at, .below = prompt_cuts.below(c.kept, c.at) };

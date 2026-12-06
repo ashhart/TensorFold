@@ -98,6 +98,8 @@ pub const Engine = struct {
     snaps: std.AutoHashMapUnmanaged(u64, Snap) = .empty, // kept prompt states by id (the same ids on every rank)
     snap_pages: ?snapshots.pages.Pool = null,
     snap_setup: ?snapshots.Setup = null,
+    snap_store: ?*@import("engine_api").prompt_cache.Store = null,
+    resident_snaps: bool = true, // TF_GLM_KEPT_SLOT: latent prefixes stay in finished slots until reuse
     next_snap: u64 = 1, // rank 0: the next id
     announce: u64 = 0, // rank 0: a state kept at this chunk's mark, for the other ranks to copy at its gate
     dropped: std.ArrayList(u32) = .empty, // rank 0: ids dropped since the other ranks last heard (cuda_follow)
@@ -245,6 +247,7 @@ pub const Engine = struct {
         errdefer e.prompt_out.free();
         e.shared_buf = try cuda.DeviceBuffer.alloc(d, 8);
         errdefer e.shared_buf.free();
+        e.resident_snaps = o.settings.kept_slot;
         errdefer @import("cuda_load_owner.zig").drain(stream, d);
         try e.stream.synchronize();
         return e;
@@ -343,12 +346,12 @@ pub const Engine = struct {
 
     /// Whether a released slot keeps its sequence: slot 0 always, every slot with TF_GLM_KEEP_SEQS.
     pub fn keepsSequence(e: *const Engine, slot: u32) bool {
-        return slot == 0 or e.keep_seqs;
+        return slot == 0 or e.keep_seqs or snapshots.residentAt(e, slot);
     }
 
     fn free(e: *Engine, slot: usize) void {
         const q = e.seqs.items[slot] orelse return;
-        cuda.completion.drain(e.d, e.stream, "GLM sequence release did not drain");
+        snapshots.copyOut(e, @intCast(slot), null);
         q.st.deinit();
         held_shares.freeStates(e.gpa, q.more);
         q.cuts.deinit(e.gpa);
@@ -374,6 +377,7 @@ pub const Engine = struct {
 
     /// A fresh sequence with `sampling` (null or temperature 0: greedy).
     pub fn begin(e: *Engine, sampling: ?sampler.Sampling) !void {
+        snapshots.copyOut(e, e.slot, null);
         e.cur.sampling = sampler.check(sampling);
         e.cur.in_head = 0;
         e.cur.cuts.clearRetainingCapacity(); // a request without starts cuts on the grid alone

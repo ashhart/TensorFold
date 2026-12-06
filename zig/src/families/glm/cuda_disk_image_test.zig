@@ -292,6 +292,16 @@ const Fake = struct {
     snaps: std.AutoHashMapUnmanaged(u64, @import("cuda_engine_types.zig").Snap) = .empty,
     snap_pages: ?pages.Pool = null,
     share_pages: bool = false,
+    slot: u32 = 0,
+    seqs: std.ArrayList(?*@import("cuda_engine_types.zig").Seq) = .empty,
+    share: shard.Share,
+    snap_store: ?*@import("engine_api").prompt_cache.Store = null,
+    announce: u64 = 0,
+    dropped: std.ArrayList(u32) = .empty,
+
+    pub fn shared(_: *Fake, _: f64) !f64 {
+        return error.UnexpectedRankExchange;
+    }
 };
 
 test "GLM disk image: a disk read's blank state is refused until sealed, and its seal checks the words" {
@@ -300,8 +310,9 @@ test "GLM disk image: a disk read's blank state is refused until sealed, and its
     try m.init();
     var d = H.driver();
     const a = std.testing.allocator;
-    var e: Fake = .{ .gpa = a, .d = &d, .stream = .{ .d = &d, .handle = null }, .c = m.w.config, .cur = .{ .st = try State.initFormat(a, &d, &m.w, capacity, false) } };
+    var e: Fake = .{ .gpa = a, .d = &d, .stream = .{ .d = &d, .handle = null }, .c = m.w.config, .cur = .{ .st = try State.initFormat(a, &d, &m.w, capacity, false) }, .share = m.w.share };
     defer e.cur.st.deinit();
+    defer e.dropped.deinit(a);
     e.snap_pages = try pages.Pool.init(a, &d, 256 << 20, false);
     defer e.snap_pages.?.deinit();
     try e.snaps.ensureTotalCapacity(a, 8);
