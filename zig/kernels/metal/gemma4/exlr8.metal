@@ -12,8 +12,10 @@ kernel void tf_gemma4_exlr8_lookup(const device uint* ids [[buffer(0)]], const d
 kernel void tf_gemma4_ple_exlr8(const device bfloat* p [[buffer(0)]], const device float* table [[buffer(1)]],
     const device bfloat* norm [[buffer(2)]], device bfloat* out [[buffer(3)]], constant uint& parts [[buffer(4)]],
     constant float4& scalars [[buffer(5)]], uint2 group [[threadgroup_position_in_grid]],
-    uint t [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+    uint2 at [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],
     uint sg [[simdgroup_index_in_threadgroup]]) {
+  // position inputs are all uint2 (Metal refuses a scalar beside a vector); a scalar would read the same .x
+  const uint t = at.x;
   threadgroup float sums[2];
   const ulong base = (ulong(group.x) * parts + group.y) * 256 + t * 4;
   float x[4], acc = 0.0f;
