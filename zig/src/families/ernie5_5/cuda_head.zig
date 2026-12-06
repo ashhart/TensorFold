@@ -1,20 +1,22 @@
-//! ERNIE 5.5's head kernels (ernie5_5/head.cu): MultiMax on the fp32 logits in place, and DSpark's pick.
+//! ERNIE 5.5's head kernels (ernie5_5/head.cu): MultiMax on the fp32 logits in place, DSpark's pick, the target's draw.
+const std = @import("std");
 const cuda = @import("cuda");
 pub const multimax = @import("multimax.zig");
 
 pub const threads = 256;
-/// The pick's one block.
+/// The pick's one block, and the draw's a row.
 pub const pick_threads = 1024;
 
 pub const Head = struct {
     mod: cuda.Module,
     multimax_fn: cuda.Function,
     pick_fn: cuda.Function,
+    draw_fn: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Head {
         var mod = try cuda.Module.load(d, cuda.kernels.ernie5_5_head);
         errdefer mod.unload();
-        return .{ .mod = mod, .multimax_fn = try mod.function("tf_ernie55_multimax"), .pick_fn = try mod.function("tf_ernie55_dsp_pick") };
+        return .{ .mod = mod, .multimax_fn = try mod.function("tf_ernie55_multimax"), .pick_fn = try mod.function("tf_ernie55_dsp_pick"), .draw_fn = try mod.function("tf_ernie55_draw") };
     }
 
     pub fn unload(h: *Head) void {
@@ -30,10 +32,18 @@ pub const Head = struct {
     pub fn pick(h: *const Head, s: cuda.Stream, p: Pick) !void {
         try launchPick(h.pick_fn, s, p);
     }
+
+    /// Each fp32 logits row's lowest greatest index to p.out (0 and p.fault 1 if any is not finite).
+    pub fn draw(h: *const Head, s: cuda.Stream, p: Draw) !void {
+        try launchDraw(h.draw_fn, s, p);
+    }
 };
 
 /// The pick's buffers and sizes.
 pub const Pick = struct { logits: u64, bias: u64, vocab: usize, k: multimax.Coeffs, w1: u64, rank: usize, ev: u64, out: u64, fault: u64 };
+
+/// The draw's buffers: `rows` fp32 rows of `vocab`, an i32 a row for the pick and the fault.
+pub const Draw = struct { logits: u64, vocab: usize, rows: usize, out: u64, fault: u64 };
 
 /// `f`, tf_ernie55_multimax or an entry of the image with its arguments, over n logits at x.
 pub fn launch(f: cuda.Function, s: cuda.Stream, x: u64, n: usize, k: multimax.Coeffs) !void {
@@ -61,4 +71,15 @@ pub fn launchPick(f: cuda.Function, s: cuda.Stream, p: Pick) !void {
     a.add(p.out);
     a.add(p.fault);
     try cuda.launch.launch(f, .{ .grid = .{ .x = 1 }, .block = .{ .x = pick_threads } }, s, &a);
+}
+
+/// `f`, tf_ernie55_draw or a control, a block a row.
+pub fn launchDraw(f: cuda.Function, s: cuda.Stream, p: Draw) !void {
+    if (p.vocab == 0 or p.vocab > std.math.maxInt(i32) or p.rows == 0) return error.DrawShape;
+    var a: cuda.Args = .{};
+    a.add(p.logits);
+    a.add(@as(i64, @intCast(p.vocab)));
+    a.add(p.out);
+    a.add(p.fault);
+    try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(p.rows) }, .block = .{ .x = pick_threads } }, s, &a);
 }

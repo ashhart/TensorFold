@@ -125,6 +125,7 @@ pub const usage =
     \\  ernie5_5-dsp-pick         ERNIE 5.5's DSpark pick (MultiMax(logits + bias), the lowest greatest index, its Markov row): contract gates 1-4, controls red
     \\  ernie5_5-hca-lists        ERNIE 5.5's HCA key lists (a call's rows: the window on its ring, then the finished blocks): contract gates 1-4, controls red
     \\  ernie5_5-moe-own          ERNIE 5.5's range slots (a rank's picks as its experts' ids, an owner's weights, the rest -1 and 0): contract gates 1-4, controls red
+    \\  ernie5_5-draw             ERNIE 5.5's target draw (each fp32 row's lowest greatest index, -0 equal to +0): contract gates 1-4, controls red
     \\  ernie5_5-window           ERNIE 5.5's verify windows: 1 to 8 rows in one call as fed a row at a time, a window rolled back and a stream saved and restored, byte for byte
     \\  ernie5_5-taps             ERNIE 5.5's DSpark taps (layers' mHC streams averaged): logits untouched, the last layer's against the host, rows the same however fed
     \\  ernie5_5-dspark [ckpt]    ERNIE 5.5's bundled DSpark draft (a fixture's, or ckpt's): drafts and head rows the same however fed, a record for float64

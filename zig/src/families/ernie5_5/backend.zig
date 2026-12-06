@@ -31,7 +31,8 @@ pub const Ernie = struct {
     m: *model.Model,
     max_streams: u32,
     lanes: std.AutoHashMapUnmanaged(*Stream, Lane) = .empty,
-    host: []f32, // fp32 [vocab]: a draw's logits on the host
+    host: []f32, // fp32 [vocab]: a sampled draw's row on the host
+    picks: DeviceBuffer, // i32 [2][window_rows]: a greedy draw's picks, their faults
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
     fed: ?*Stream = null, // the stream whose prompt rows the model's taps hold (none after a verify)
@@ -43,7 +44,9 @@ pub const Ernie = struct {
     timed: usize = 0,
 
     pub fn init(gpa: std.mem.Allocator, m: *model.Model, max_streams: u32) !Ernie {
-        return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = try gpa.alloc(f32, m.w.config.vocab) };
+        var picks = try DeviceBuffer.alloc(m.d, 2 * model.window_rows * 4);
+        errdefer picks.free();
+        return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = try gpa.alloc(f32, m.w.config.vocab), .picks = picks };
     }
 
     pub fn deinit(x: *Ernie) void {
@@ -52,6 +55,7 @@ pub const Ernie = struct {
         x.lanes.deinit(x.gpa);
         x.words.deinit(x.gpa);
         x.gpa.free(x.host);
+        x.picks.free();
         x.* = undefined;
     }
 
@@ -138,17 +142,28 @@ pub const Ernie = struct {
         try x.m.d.check(x.m.d.api.cuMemcpy2DAsync_v2(&p, x.m.s.handle), "cuMemcpy2DAsync");
     }
 
-    /// A token from `logits` at `position` into the ring, drawn from the fp32 row on the host (`draw`).
-    fn drawAt(x: *Ernie, l: *const Lane, logits: DeviceBuffer, position: u64) !u64 {
-        // cc-defer: a draw reads the fp32 row back and draws on the host; on the device when a 201,216 vocab costs
+    /// Tokens of `out.len` rows from `position` on, one sync: greedy on the device, sampled from fp32 rows on the host.
+    fn drawRows(x: *Ernie, l: *const Lane, logits: u64, position: u64, out: []u32) !void {
+        const n = out.len;
+        const w = model.window_rows;
+        if (n == 0 or n > w) return error.ChainWindows;
+        const v: usize = x.m.w.config.vocab;
+        if (l.sampling == null) try x.m.k.head.draw(x.m.s, .{ .logits = logits, .vocab = v, .rows = n, .out = x.picks.ptr, .fault = x.picks.ptr + w * 4 });
         try x.m.s.synchronize();
         try x.m.checkPeer();
-        try logits.download(0, std.mem.sliceAsBytes(x.host));
-        const token = try draw(x.gpa, x.host, l.sampling, position);
-        const h = x.next;
-        x.drawn[@intCast(h % ring)] = token;
-        x.next += 1;
-        return h;
+        if (l.sampling != null) {
+            // cc-defer: a sampled row reads back (800 KB) to draw on the host; on the device when sampled windows cost
+            for (out, 0..) |*t, r| {
+                const row: DeviceBuffer = .{ .d = x.m.d, .ptr = logits + r * v * 4, .len = v * 4, .borrowed = true };
+                try row.download(0, std.mem.sliceAsBytes(x.host));
+                t.* = try draw(x.gpa, x.host, l.sampling, position + r);
+            }
+            return;
+        }
+        var got: [2][w]i32 = undefined;
+        try x.picks.download(0, std.mem.asBytes(&got));
+        for (got[1][0..n]) |f| if (f != 0) return error.NonFiniteLogits;
+        for (out, got[0][0..n]) |*t, g| t.* = @bitCast(g);
     }
 
     /// One fp32 row's token: its first largest, or sample.cu's keyed draw at `position` (lanes.gpu_full) on that row.
@@ -308,7 +323,12 @@ pub const Ernie = struct {
         const x = self(ptr);
         const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
         if (position != l.len or l.fill != null) return error.PositionMismatch;
-        return x.drawAt(l, l.last, position);
+        var t: [1]u32 = undefined;
+        try x.drawRows(l, l.last.ptr, position, &t);
+        const h = x.next;
+        x.drawn[@intCast(h % ring)] = t[0];
+        x.next += 1;
+        return h;
     }
 
     /// Reached only when the engine pipelines tokens on the device (gpu_tokens), which this backend does not claim.
@@ -325,7 +345,6 @@ pub const Ernie = struct {
     /// Each window's rows in one call, each drawn at its position; all stay until keep (skipped when all land).
     fn verify(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
         const x = self(ptr);
-        const v: usize = x.m.w.config.vocab;
         var ids: [model.window_rows]u32 = undefined;
         for (windows, out) |w, o| {
             const n = w.rows();
@@ -342,10 +361,7 @@ pub const Ernie = struct {
             l.len += n;
             l.verified = n;
             @memcpy(o.drafts, w.tokens);
-            for (o.sampled, w.positions, 0..) |*t, p, r| {
-                const row: DeviceBuffer = .{ .d = x.m.d, .ptr = x.m.logits + r * v * 4, .len = v * 4, .borrowed = true };
-                t.* = x.drawn[@intCast(try x.drawAt(l, row, p) % ring)];
-            }
+            try x.drawRows(l, x.m.logits, w.positions[0], o.sampled);
         }
     }
 
