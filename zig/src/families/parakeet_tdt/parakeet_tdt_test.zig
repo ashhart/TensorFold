@@ -4,5 +4,6 @@ test {
     _ = @import("encoder_test.zig");
     _ = @import("prediction_test.zig");
     _ = @import("decode_test.zig");
+    _ = @import("joint_test.zig");
     _ = @import("roundtrip_test.zig");
 }

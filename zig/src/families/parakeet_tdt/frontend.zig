@@ -5,7 +5,9 @@ const mel = @import("core").mel;
 pub const Params = mel.Params;
 
 pub fn features(gpa: std.mem.Allocator, samples: []const f32) !mel.Features {
-    return mel.features(gpa, samples, .{});
+    var p: mel.Params = .{};
+    p.periodic_window = false;
+    return mel.features(gpa, samples, p);
 }
 
 pub fn frames(samples: usize) usize {

@@ -12,6 +12,7 @@ pub const Params = struct {
     norm_eps: f32 = 1e-5,
     fmin: f32 = 0,
     fmax: f32 = 8000,
+    periodic_window: bool = true,
 };
 
 pub const Features = struct {
@@ -41,6 +42,7 @@ fn melToHz(m: f64) f64 {
 
 /// Slaney mel triangles over `bins`, each area-normalised: [mels][bins].
 pub fn filterbank(gpa: std.mem.Allocator, p: Params) ![]f32 {
+    if (p.mels == 0 or p.n_fft < 2 or p.fmax <= p.fmin) return error.BadMelParams;
     const bins = p.n_fft / 2 + 1;
     const out = try gpa.alloc(f32, p.mels * bins);
     errdefer gpa.free(out);
@@ -61,16 +63,22 @@ pub fn filterbank(gpa: std.mem.Allocator, p: Params) ![]f32 {
     return out;
 }
 
-/// A periodic Hann window of `win_length` samples.
-pub fn hann(gpa: std.mem.Allocator, n: usize) ![]f32 {
+/// A Hann window of n samples: periodic (n) for NeMo, symmetric (n - 1) for Parakeet-TDT.
+pub fn hann(gpa: std.mem.Allocator, n: usize, periodic: bool) ![]f32 {
+    if (n == 0) return error.BadMelParams;
+    if (!periodic and n < 2) return error.BadMelParams;
     const w = try gpa.alloc(f32, n);
-    for (w, 0..) |*v, i| v.* = @floatCast(0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n))));
+    errdefer gpa.free(w);
+    const den: f64 = @floatFromInt(if (periodic) n else n - 1);
+    for (w, 0..) |*v, i| v.* = @floatCast(0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(i)) / den));
     return w;
 }
 
 fn twiddles(gpa: std.mem.Allocator, n: usize) ![2][]f64 {
     const c = try gpa.alloc(f64, n);
+    errdefer gpa.free(c);
     const s = try gpa.alloc(f64, n);
+    errdefer gpa.free(s);
     for (c, s, 0..) |*x, *y, k| {
         const a = -2.0 * std.math.pi * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n));
         x.* = @cos(a);
@@ -81,18 +89,19 @@ fn twiddles(gpa: std.mem.Allocator, n: usize) ![2][]f64 {
 
 /// Frames a clip of `n` samples produces; the last partial frame is not padded.
 pub fn frameCount(p: Params, n: usize) usize {
+    if (p.hop == 0) return 0;
     return n / p.hop;
 }
 
 /// The log-mel rows of `x`: [frames][mels] f32, centred frames, natural log(mel + guard).
 pub fn logMel(gpa: std.mem.Allocator, x: []const f32, p: Params) ![]f32 {
-    if (p.n_fft == 0 or p.win_length == 0 or p.win_length > p.n_fft or p.hop == 0) return error.BadMelParams;
+    if (p.n_fft == 0 or p.win_length == 0 or p.win_length > p.n_fft or p.hop == 0 or p.mels == 0) return error.BadMelParams;
     const frames = frameCount(p, x.len);
     if (frames == 0) return error.AudioTooShort;
     const bins = p.n_fft / 2 + 1;
     const fb = try filterbank(gpa, p);
     defer gpa.free(fb);
-    const win = try hann(gpa, p.win_length);
+    const win = try hann(gpa, p.win_length, p.periodic_window);
     defer gpa.free(win);
     const tw = try twiddles(gpa, p.n_fft);
     defer {
@@ -165,6 +174,19 @@ pub fn features(gpa: std.mem.Allocator, x: []const f32, p: Params) !Features {
     defer gpa.free(raw);
     const data = try normalizeRows(gpa, raw, frames, frames, p.mels, p.norm_eps);
     return .{ .data = data, .frames = frames, .mels = p.mels };
+}
+
+test "nemo mel: periodic and symmetric Hann windows" {
+    const a = std.testing.allocator;
+    const periodic = try hann(a, 8, true);
+    defer a.free(periodic);
+    const symmetric = try hann(a, 8, false);
+    defer a.free(symmetric);
+    try std.testing.expectEqual(@as(f32, 0), periodic[0]);
+    try std.testing.expect(periodic[7] > 0);
+    try std.testing.expectEqual(@as(f32, 0), symmetric[0]);
+    try std.testing.expectEqual(@as(f32, 0), symmetric[7]);
+    try std.testing.expectApproxEqAbs(symmetric[1], symmetric[6], 1e-7);
 }
 
 test "nemo mel: filterbank and frames" {

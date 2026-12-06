@@ -55,6 +55,81 @@ test "config: missing blank, zero-only durations and bad geometry are refused" {
     try expectReplaceError(error.BadDurations, "[0, 1, 2, 3, 4]", "[0, -1, 4]");
     try expectReplaceError(error.UnsupportedGeometry, "\"hidden_size\": 1024", "\"hidden_size\": 1000");
     try expectReplaceError(error.BadConfig, "\"max_symbols_per_step\": 10", "\"max_symbols_per_step\": 0");
+    try expectReplaceError(error.UnsupportedWeightDType, "\"dtype\": \"float32\",", "\"torch_dtype\": \"bfloat16\",");
+    try expectReplaceError(error.UnsupportedWeightDType, "\"dtype\": \"float32\",", "\"quantization_config\": {}, \"dtype\": \"float32\",");
+    try expectReplaceError(error.UnsupportedGeometry, "\"vocab_size\": 8193", "\"vocab_size\": 1000001");
+    const huge = try std.mem.replaceOwned(u8, t.allocator, published, "\"hidden_size\": 1024", "\"hidden_size\": 4611686018427387904");
+    defer t.allocator.free(huge);
+    const no_ffn = try std.mem.replaceOwned(u8, t.allocator, huge, "\"intermediate_size\": 4096,", "");
+    defer t.allocator.free(no_ffn);
+    try t.expect(!std.mem.eql(u8, huge, no_ffn));
+    try t.expectError(error.Overflow, cfg.Config.parse(t.allocator, no_ffn));
+}
+
+test "config: a realistic NeMo model_config.yaml with comments and inline lists" {
+    const yaml =
+        \\model:
+        \\  precision: 32  # the checkpoint is fp32
+        \\  encoder:
+        \\    d_model: 8
+        \\    n_layers: 2
+        \\    n_heads: 2
+        \\    ff_expansion_factor: 4
+        \\    conv_kernel_size: 3
+        \\    subsampling_conv_channels: 4
+        \\    subsampling_factor: 8
+        \\    feat_in: 128
+        \\    pos_emb_max_len: 5000
+        \\  decoder:
+        \\    prednet:
+        \\      pred_hidden: 8
+        \\      pred_rnn_layers: 2
+        \\      blank_as_pad: true
+        \\  joint:
+        \\    jointnet:
+        \\      joint_hidden: 8
+        \\    num_classes: 8192  # blank is index 8192
+        \\  model_defaults:
+        \\    tdt_durations: [0, 1, 2, 3, 4]  # inline
+        \\
+    ;
+    const c = try cfg.Config.parse(t.allocator, yaml);
+    try t.expectEqual(@as(usize, 8193), c.vocab);
+    try t.expectEqual(@as(usize, 8192), c.blank);
+    try t.expectEqual(@as(usize, 5), c.durations.len);
+    try t.expectEqual(@as(usize, 2), c.decoder_layers);
+    try t.expectEqual(@as(usize, 5000), c.encoder.max_positions);
+    try t.expect(c.blank_as_pad);
+}
+
+test "config: a NeMo YAML without the model wrapper parses too" {
+    const yaml =
+        \\encoder:
+        \\  d_model: 8
+        \\  n_layers: 2
+        \\  n_heads: 2
+        \\  ff_expansion_factor: 4
+        \\  conv_kernel_size: 3
+        \\  subsampling_conv_channels: 4
+        \\  subsampling_factor: 8
+        \\  feat_in: 128
+        \\  max_position_embeddings: 64
+        \\decoder:
+        \\  prednet:
+        \\    pred_hidden: 8
+        \\    num_layers: 2
+        \\joint:
+        \\  jointnet:
+        \\    joint_hidden: 8
+        \\  num_classes: 8
+        \\decoding:
+        \\  durations: [0, 1, 2, 3]
+        \\
+    ;
+    const c = try cfg.Config.parse(t.allocator, yaml);
+    try t.expectEqual(@as(usize, 9), c.vocab);
+    try t.expectEqual(@as(usize, 8), c.blank);
+    try t.expectEqual(@as(usize, 4), c.durations.len);
 }
 
 test "config: a NeMo model_config.yaml admits the same geometry" {
@@ -89,7 +164,8 @@ test "config: a NeMo model_config.yaml admits the same geometry" {
     ;
     const c = try cfg.Config.parse(t.allocator, yaml);
     try t.expectEqual(fixture.tinyConfig().encoder.d, c.encoder.d);
-    try t.expectEqual(@as(usize, 7), c.blank);
+    try t.expectEqual(@as(usize, 9), c.vocab);
+    try t.expectEqual(@as(usize, 8), c.blank);
     try t.expectEqual(@as(usize, 4), c.durations.len);
 }
 
