@@ -70,75 +70,9 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_
         mod.unload();
         return err;
     };
-    const l = gpa.create(Loop) catch |err| {
-        mod.unload();
-        return err;
-    };
-    l.* = .{ .gpa = gpa, .driver = d, .cfg = cfg, .passes = passes, .steps = &.{}, .loras = &.{}, .entries = &.{}, .mixers = &.{}, .mod = mod, .f = fns, .slots = .{ .linear = 0, .attn = 0 }, .li0 = 0, .lin_n = 0, .ai0 = 0, .att_n = 0 };
-    // from here the Loop owns what it holds: deinit frees every buffer put in so far, and the Loop
-    errdefer l.deinit();
-    l.scratch.m0_on = cfg.cdOn(passes) and cfg.cd_ref_first; // m_0's rows are allocated only for LoopCD with ref first
-    l.loras = try gpa.alloc(?st.Lora, passes * st.layers_n * la.Target.count);
-    @memset(l.loras, null);
-    const ex = la.extraSlots(cfg, geo, passes);
-    l.slots = .{ .linear = ex.linear, .attn = ex.attn };
-    var first_li: ?usize = null;
-    var first_ai: ?usize = null;
-    for (cfg.core_start..cfg.core_end) |layer| {
-        if (geo.isAttn(layer)) {
-            if (first_ai == null) first_ai = wt.attnIndex(layer);
-            l.att_n += 1;
-        } else {
-            if (first_li == null) first_li = wt.linearIndex(layer);
-            l.lin_n += 1;
-        }
-    }
-    l.li0 = first_li orelse 0;
-    l.ai0 = first_ai orelse 0;
-    l.steps = try la.schedule(gpa, cfg, st.layers_n, passes);
-
     var width: ?usize = null;
-    for (0..passes) |p| for (0..st.layers_n) |layer| for (0..la.Target.count) |ti| {
-        const t: la.Target = @fromBackingInt(@intCast(ti));
-        const got = f.lora(p, layer, t) orelse continue;
-        l.loras[(p * st.layers_n + layer) * la.Target.count + ti] = try upload(d, got.*);
-        if (t == .sh_gate or t == .sh_up) width = got.out_dim;
-    };
-    try l.shared_bufs.ensureTotalCapacity(gpa, 4 + 3 * cfg.coreLen());
-    const ent = f.entry;
-    const e_norm_s = try keep(l, d, ent.norm_s);
-    const e_norm_a = try keep(l, d, ent.norm_a);
-    const e_a = try keep(l, d, ent.a);
-    const e_b = try keep(l, d, ent.b);
-    var entries: std.ArrayList(st.Entry) = .empty;
-    errdefer for (entries.items) |*x| {
-        x.gs.free();
-        x.gm.free();
-    };
-    defer entries.deinit(gpa);
-    for (1..passes) |p| {
-        var gs = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(ent.gs[p - 1]));
-        errdefer gs.free();
-        const gm = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(ent.gm[p - 1]));
-        try entries.append(gpa, .{ .norm_s = e_norm_s, .norm_a = e_norm_a, .a = e_a, .b = e_b, .rank = ent.rank, .gs = gs, .gm = gm });
-    }
-    var mixers: std.ArrayList(st.Mixer) = .empty;
-    errdefer for (mixers.items) |*x| {
-        x.g.free();
-        x.dk.free();
-    };
-    defer mixers.deinit(gpa);
-    const shared_mix = try gpa.alloc([3]u64, cfg.coreLen());
-    defer gpa.free(shared_mix);
-    for (f.mixers, shared_mix) |m, *o| o.* = .{ try keep(l, d, m.norm), try keep(l, d, m.a), try keep(l, d, m.b) };
-    for (1..passes) |p| for (f.mixers, shared_mix) |m, sm| {
-        var g = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(m.g[p - 1]));
-        errdefer g.free();
-        const dk = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(m.dk[p - 1]));
-        try mixers.append(gpa, .{ .norm = sm[0], .a = sm[1], .b = sm[2], .rank = m.rank, .g = g, .dk = dk });
-    };
-    l.entries = try entries.toOwnedSlice(gpa);
-    l.mixers = try mixers.toOwnedSlice(gpa);
+    const l = try build(gpa, d, mod, fns, cfg, geo, passes, &f, &width);
+    errdefer l.deinit();
 
     // every layer a shared-expert LoRA touches keeps its own copy of that expert, recomputed with the LoRA on
     if (width) |w| {
@@ -167,6 +101,83 @@ pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_
     if (cfg.cdOn(passes)) {
         std.log.info("flashnext: LoopCD-Hidden omega {d} after pass {d} (ref {s}, rms match {}): the streams entering layer {d}", .{ cfg.cd_omega, passes, if (cfg.cd_ref_first) "first" else "prev", cfg.cd_rms_match, cfg.core_end });
     } else if (cfg.cd_omega != 0) std.log.info("flashnext: LoopCD-Hidden omega {d} is off: loop_cd_thinking is false", .{cfg.cd_omega});
+    return l;
+}
+
+/// The Loop for folded `f` on `mod`, which it owns: on error the module, every device buffer and the Loop are freed.
+pub fn build(gpa: std.mem.Allocator, d: *const cuda.Driver, mod: cuda.Module, fns: st.Fns, cfg: la.Config, geo: la.Geometry, passes: usize, f: *const la.Folded, width: *?usize) !*Loop {
+    const l = gpa.create(Loop) catch |err| {
+        var owned = mod;
+        owned.unload();
+        return err;
+    };
+    l.* = .{ .gpa = gpa, .driver = d, .cfg = cfg, .passes = passes, .steps = &.{}, .loras = &.{}, .entries = &.{}, .mixers = &.{}, .mod = mod, .f = fns, .slots = .{ .linear = 0, .attn = 0 }, .li0 = 0, .lin_n = 0, .ai0 = 0, .att_n = 0 };
+    // from here the Loop owns what it holds: deinit frees every buffer put in so far, and the Loop
+    errdefer l.deinit();
+    l.scratch.m0_on = cfg.cdOn(passes) and cfg.cd_ref_first; // m_0's rows are allocated only for LoopCD with ref first
+    l.loras = try gpa.alloc(?st.Lora, passes * st.layers_n * la.Target.count);
+    @memset(l.loras, null);
+    const ex = la.extraSlots(cfg, geo, passes);
+    l.slots = .{ .linear = ex.linear, .attn = ex.attn };
+    var first_li: ?usize = null;
+    var first_ai: ?usize = null;
+    for (cfg.core_start..cfg.core_end) |layer| {
+        if (geo.isAttn(layer)) {
+            if (first_ai == null) first_ai = wt.attnIndex(layer);
+            l.att_n += 1;
+        } else {
+            if (first_li == null) first_li = wt.linearIndex(layer);
+            l.lin_n += 1;
+        }
+    }
+    l.li0 = first_li orelse 0;
+    l.ai0 = first_ai orelse 0;
+    l.steps = try la.schedule(gpa, cfg, st.layers_n, passes);
+
+    for (0..passes) |p| for (0..st.layers_n) |layer| for (0..la.Target.count) |ti| {
+        const t: la.Target = @fromBackingInt(@intCast(ti));
+        const got = f.lora(p, layer, t) orelse continue;
+        l.loras[(p * st.layers_n + layer) * la.Target.count + ti] = try upload(d, got.*);
+        if (t == .sh_gate or t == .sh_up) width.* = got.out_dim;
+    };
+    try l.shared_bufs.ensureTotalCapacity(gpa, 4 + 3 * cfg.coreLen());
+    const ent = f.entry;
+    const e_norm_s = try keep(l, d, ent.norm_s);
+    const e_norm_a = try keep(l, d, ent.norm_a);
+    const e_a = try keep(l, d, ent.a);
+    const e_b = try keep(l, d, ent.b);
+    // each list deinits after its errdefer frees its buffers; reserved before uploads so an append cannot fail
+    var entries: std.ArrayList(st.Entry) = .empty;
+    defer entries.deinit(gpa);
+    errdefer for (entries.items) |*x| {
+        x.gs.free();
+        x.gm.free();
+    };
+    try entries.ensureTotalCapacityPrecise(gpa, passes - 1);
+    for (1..passes) |p| {
+        var gs = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(ent.gs[p - 1]));
+        errdefer gs.free();
+        const gm = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(ent.gm[p - 1]));
+        entries.appendAssumeCapacity(.{ .norm_s = e_norm_s, .norm_a = e_norm_a, .a = e_a, .b = e_b, .rank = ent.rank, .gs = gs, .gm = gm });
+    }
+    var mixers: std.ArrayList(st.Mixer) = .empty;
+    defer mixers.deinit(gpa);
+    errdefer for (mixers.items) |*x| {
+        x.g.free();
+        x.dk.free();
+    };
+    try mixers.ensureTotalCapacityPrecise(gpa, (passes - 1) * f.mixers.len);
+    const shared_mix = try gpa.alloc([3]u64, cfg.coreLen());
+    defer gpa.free(shared_mix);
+    for (f.mixers, shared_mix) |m, *o| o.* = .{ try keep(l, d, m.norm), try keep(l, d, m.a), try keep(l, d, m.b) };
+    for (1..passes) |p| for (f.mixers, shared_mix) |m, sm| {
+        var g = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(m.g[p - 1]));
+        errdefer g.free();
+        const dk = try cuda.DeviceBuffer.fromHost(d, std.mem.sliceAsBytes(m.dk[p - 1]));
+        mixers.appendAssumeCapacity(.{ .norm = sm[0], .a = sm[1], .b = sm[2], .rank = m.rank, .g = g, .dk = dk });
+    };
+    l.entries = try entries.toOwnedSlice(gpa);
+    l.mixers = try mixers.toOwnedSlice(gpa);
     return l;
 }
 
@@ -205,4 +216,8 @@ pub fn streamBytes(l: ?*const Loop, cap: usize, h: anytype) usize {
     const sizes = @import("cuda_seq_bytes.zig");
     const att = 2 * sizes.kvBytes(cap, h) + sizes.indexBytes(cap) + sizes.pooledBytes(cap);
     return x.slots.linear * (sizes.convBytes(h) + sizes.stateBytes(h)) + x.slots.attn * att;
+}
+
+test {
+    _ = @import("cuda_loop_open_test.zig");
 }
