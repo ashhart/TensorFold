@@ -3,10 +3,15 @@ const std = @import("std");
 const core = @import("core");
 
 pub fn checkpoint(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
+    return checkpointVariant(gpa, io, dir, null);
+}
+
+/// `checkpoint` of an EXLR8 folder served with --variant: the chosen manifest's files and name.
+pub fn checkpointVariant(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const u8) ![32]u8 {
     const ex = @import("cuda_exlr8.zig");
     if (try ex.Reader.probe(gpa, io, dir)) {
         var why: @import("qwen_exlr8").plan.Problem = .{};
-        const reader = (try ex.Reader.open(gpa, io, dir, "bit235", &why)) orelse return error.QwenExlr8Profile;
+        const reader = (try ex.Reader.open(gpa, io, dir, variant, &why)) orelse return error.QwenExlr8Profile;
         defer reader.deinit(io);
         return reader.digest;
     }

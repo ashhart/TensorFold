@@ -97,9 +97,9 @@ pub fn loadMtp(e: *engine.Engine) !mtp.Weights {
     return w;
 }
 
-pub fn mtpPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8) !mtp.AllocationPlan {
+pub fn mtpPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const u8) !mtp.AllocationPlan {
     var why: schema.Problem = .{};
-    const r = (try ex.Reader.open(a, io, dir, "bit235", &why)) orelse return error.NoMtpLayer;
+    const r = (try ex.Reader.open(a, io, dir, variant, &why)) orelse return error.NoMtpLayer;
     defer r.deinit(io);
-    return .{ .resident = try r.roleBytes(.mtp), .staging = 5120 * 5120 * 2 };
+    return .{ .resident = try r.roleBytes(.mtp), .staging = r.plan.dims.hidden * r.plan.dims.hidden * 2 };
 }
