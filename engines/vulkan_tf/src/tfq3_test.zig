@@ -132,7 +132,7 @@ test "tfq3 TFPN v4 header: bounds checks refuse offsets whose sums wrap u64" {
 
 test "tfq3 TFPN v4: published control shard spans parse (joshuaswarren/tfq3-tfpn-control)" {
     const a = std.testing.allocator;
-    // Published: huggingface.co/joshuaswarren/tfq3-tfpn-control @ 63f82c6b (v4/model_tfq3-00001.tffpw, 655360 B).
+    // Published: huggingface.co/joshuaswarren/tfq3-tfpn-control @ 1d4f50cc (v4/model_tfq3-00001.tffpw, 655360 B).
     const Span = struct { name: []const u8, r: u32, c: u32, bits: u32, sc_off: u32, word_off: u64, word_count: u64 };
     const published = [_]Span{
         .{ .name = "model.layers.0.self_attn.q_proj", .r = 256, .c = 512, .bits = 4, .sc_off = 0, .word_off = 0, .word_count = 16384 },

@@ -4,7 +4,7 @@ const mtl = @import("metal4.zig");
 const tfq3 = @import("tfq3.zig");
 
 // Positive control retained for the TFPN v3 reader: repository
-// joshuaswarren/tfq3-tfpn-control revision f0746d693453306d9137967f3a008aa7f45faa9c,
+// joshuaswarren/tfq3-tfpn-control revision 1d4f50cc2fa96d5406e42249b12e747d1b485dba,
 // shard v3/model_tfq3-00001.tffpw (540672 bytes, flag_fwht128).
 const published_dir = "/tmp/mlxtf_tfpn_v3_published";
 const published_len = 540672;
