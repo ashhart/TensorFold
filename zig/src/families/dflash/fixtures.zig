@@ -1,6 +1,6 @@
 //! Tiny owned BF16 fixtures exercise native metadata and callback schedules without a model or GPU.
 const std = @import("std");
-const ck = @import("../qwen27/checkpoint.zig");
+const ck = @import("core").dflash_checkpoint;
 const Config = @import("config.zig").Config;
 const weights = @import("weights.zig");
 pub const toy = Config{ .hidden = 64, .intermediate = 128, .vocab = 64, .heads = 8, .kv_heads = 4, .head_dim = 8, .mask = 63, .window = 16, .rank = 16, .topk = 2 };

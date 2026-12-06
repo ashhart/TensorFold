@@ -1,6 +1,6 @@
 //! Host arithmetic over real bytes: a stacked absorb leaves every stream's caches byte-equal to its own absorb.
 const std = @import("std");
-const ck = @import("../qwen27/checkpoint.zig");
+const ck = @import("core").dflash_checkpoint;
 const op = @import("operators.zig");
 const execution = @import("execution.zig");
 const fixtures = @import("fixtures.zig");

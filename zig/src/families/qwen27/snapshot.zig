@@ -2,7 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const Runner = @import("decode_round.zig").Runner;
-const Draft = @import("../dflash/runtime_model.zig").Model;
+const Draft = @import("dflash/runtime_model.zig").Model;
 
 /// One kept state: its bytes in a GPU buffer, its position and the drafter's committed end there.
 pub const State = struct {
