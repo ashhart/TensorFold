@@ -1170,6 +1170,14 @@ below the window, from a decode row at the first position and deep in context, a
 to prompt chunks and the 1M context's last rows (`ernie5_5-index`; three controls: every row taking all k picks, the
 window's oldest position dropped, and the page table ignored). The lists on a pool's pages and ERNIE 5.5's DSpark tap and pick have [their own page](kernel-contract-ernie5_5.md).
 
+CUDA also checks ERNIE 5.5's HCA key lists (`ernie5_5/index.cu`, `tf_ernie55_hca_lists`): a call's rows at their
+positions, each its window's rows from max(0, p - 127) on the store's ring of window keys, then the compressed rows of
+every 128-token block it has finished, 0 past its count, and the count. The lists and counts must be the host's
+(`ernie5_5/state.zig`'s `Store.lists`) to the byte for calls at the store's first rows, at a random row and at its last
+rows, over the served context's prompt chunk, verify window and decode row (rings of a 256-row chunk) and the fixture's,
+rings of every position among them (`ernie5_5-hca-lists`; two controls: the window listed off the ring, and a block
+counted from the row after its last).
+
 CUDA also checks ERNIE 5.5's mHC pre side (`ernie5_5/mhc.cu`, `tf_ernie55_mhc_pre`): a row's 24 mixes of its 4 bf16
 streams with fn's float32 rows (a thread's 64 terms in one fma chain, then the warps' butterflies), times ERNIE's mix
 RMS 1 / (sqrt(mean) + eps); pre, post (2 sigmoid) and comb (each row's softmax plus hc_eps, then 20 rounds of

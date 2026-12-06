@@ -10,4 +10,5 @@ test {
     _ = @import("contract_ernie5_5_out_gate.zig");
     _ = @import("contract_ernie5_5_dsp_tap.zig");
     _ = @import("contract_ernie5_5_dsp_pick.zig");
+    _ = @import("contract_ernie5_5_hca_lists.zig");
 }
