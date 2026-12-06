@@ -9,7 +9,7 @@ these files, and a host test checks that the two agree.
   long-context items. Each item has a fixed reply length, and replies are scored by the Bench's strict rules. A run
   under another digest is not comparable. The files here were scored under the earlier digest `d21a62442423`, which
   capped MMLU replies at 32 tokens and long-context replies at 48; `tensorfold models` cites them until each
-  checkpoint is run again under the current suite.
+  checkpoint is run again under the current suite, and says so beside the scores.
 - **How it runs.** One request at a time, greedy (temperature 0, top_p 1). Thinking is off when the model's
   `capabilities.thinking_switch` says an off request works, and left at the model's default otherwise. Drafts stay as
   shipped, because TensorFold's replies are the same with them or without.

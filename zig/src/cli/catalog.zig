@@ -11,6 +11,12 @@ pub const Quality = struct { passed: u16, items: u16, receipt: []const u8 };
 /// The suite every quality figure here was measured with; a run under another digest is not comparable.
 pub const quality_digest = "d21a62442423";
 
+/// The digest web/tensorfold_web/quality.py computes today; docs/receipts/quality-suite/README.md names it.
+pub const quality_digest_current = "cb6d38c977a7";
+
+/// True while the figures were scored under a superseded suite; bumping `quality_digest` to current clears it.
+pub const quality_digest_legacy = !std.mem.eql(u8, quality_digest, quality_digest_current);
+
 pub const Entry = struct {
     title: []const u8,
     format: []const u8,
@@ -133,6 +139,13 @@ test "every entry is in the supported-models guide, its docs exist, and its spee
             try std.Io.Dir.cwd().access(io, s.src[0..end], .{});
         };
     }
+}
+
+test "the named current suite digest is the one the quality-suite receipts document" {
+    const io = std.testing.io;
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, "docs/receipts/quality-suite/README.md", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, quality_digest_current) != null);
 }
 
 test "every quality figure matches its receipt: the suite digest, the checkpoint, and the passed and graded items" {

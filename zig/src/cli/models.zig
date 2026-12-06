@@ -158,6 +158,12 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
     try out.writeAll("Speed is one stream with drafts as shipped: measured on that chip, or estimated from another by memory bandwidth.\n");
     try out.writeAll("Quality is the share of TensorFold Web's 228-item quality suite the checkpoint gets right (greedy, thinking off);\n" ++
         "each score's receipt is in docs/receipts/quality-suite, and - is not rated yet.\n");
+    var rated = false;
+    for (rows) |r| if (r.e.quality != null) {
+        rated = true;
+        break;
+    };
+    if (rated and catalog.quality_digest_legacy) try out.print("Scores were run under the superseded suite {s} (32/48-token reply caps); the current suite is {s}.\n", .{ catalog.quality_digest, catalog.quality_digest_current });
     if (!opts.all and shown < rows.len) try out.print("{d} more need more memory, two machines or the other backend: tensorfold models --all\n", .{rows.len - shown});
     try printCached(out, root, listed);
     return 0;
@@ -296,7 +302,7 @@ fn diskOf(a: Allocator, io: std.Io, root: []const u8, env: ?*const std.process.E
 }
 
 const JsonMachine = struct { chip: []const u8, backend: []const u8, gpu_cores: u32, gpus: u32, memory_bytes: u64, gpu_limit_bytes: u64, unified: bool, bandwidth_bytes_per_second: u64 };
-const JsonQuality = struct { passed: u16, items: u16, share: f64, digest: []const u8, receipt: []const u8 };
+const JsonQuality = struct { passed: u16, items: u16, share: f64, digest: []const u8, legacy: bool, receipt: []const u8 };
 const JsonEntry = struct { title: []const u8, format: []const u8, repo: []const u8, revision: ?[]const u8, drafter: ?[]const u8, need_bytes: u64, download_bytes: u64, fit: []const u8, tok_s: ?f64, tok_s_measured: ?bool, tok_s_from: ?[]const u8, quality: ?JsonQuality, on_disk: bool, install: []const u8, recipe: []const u8 };
 
 /// The share of graded quality items passed, 0 to 1.
@@ -319,7 +325,7 @@ fn printJson(a: Allocator, out: *std.Io.Writer, listed: []const Listed, mc: *con
         .tok_s = if (r.speed) |s| @round(s.tok_s * 10) / 10 else null,
         .tok_s_measured = if (r.speed) |s| s.measured else null,
         .tok_s_from = if (r.speed) |s| s.from else null,
-        .quality = if (r.e.quality) |q| .{ .passed = q.passed, .items = q.items, .share = @round(share(q) * 1000) / 1000, .digest = catalog.quality_digest, .receipt = q.receipt } else null,
+        .quality = if (r.e.quality) |q| .{ .passed = q.passed, .items = q.items, .share = @round(share(q) * 1000) / 1000, .digest = catalog.quality_digest, .legacy = catalog.quality_digest_legacy, .receipt = q.receipt } else null,
         .on_disk = r.disk == .yes,
         .install = try installLine(a, r.e),
         .recipe = r.e.recipe,
@@ -419,6 +425,7 @@ test "an M5 Max lists what fits largest first, measured and estimated speeds, an
     try std.testing.expect(has(text, "19.3 GiB      84%  263 tok/s, measured on M5 Max")); // Lightning's receipt: 192 of 228
     try std.testing.expect(has(text, "GiB        -  speed not measured yet")); // an unrated, unmeasured checkpoint
     try std.testing.expect(has(text, "Quality is the share of TensorFold Web's 228-item quality suite"));
+    if (catalog.quality_digest_legacy) try std.testing.expect(has(text, "Scores were run under the superseded suite d21a62442423 (32/48-token reply caps); the current suite is cb6d38c977a7.")) else try std.testing.expect(std.mem.indexOf(u8, text, "superseded suite") == null);
     try std.testing.expect(has(text, "tensorfold pull TensorFold/Qwen3.8-27B-MLX-4bit && tensorfold pull z-lab/Qwen3.8-27B-DFlash2"));
     try std.testing.expect(has(text, "est. from M5 Ultra"));
     try std.testing.expect(std.mem.indexOf(u8, text, "MLX 6-bit + MTP") == null); // 147 GiB of Flash Next does not fit
