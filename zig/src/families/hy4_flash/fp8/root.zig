@@ -57,6 +57,7 @@ test {
     _ = cuda_media;
     _ = cuda_sample;
     _ = cuda_model;
+    _ = @import("knobs.zig");
     _ = cuda_pages;
     _ = cuda_snap;
     _ = cuda_batch;
