@@ -8,7 +8,7 @@ pub const source = generation.source;
 pub const Sizes = struct { bytes: [18]usize, score_stride: usize };
 pub fn sizes(g: qsa.Geometry, p: qsa.Call) !Sizes {
     try generation.validate(g);
-    const z = try qsa.sizes(g, p);
+    const z = try qsa.capacitySizes(g, p);
     const part = try std.math.mul(usize, try std.math.mul(usize, p.rows, g.heads), generation.parts);
     return .{ .score_stride = z.score_stride, .bytes = .{
         z.bytes[0],  1024,                                                                1024,        g.index_dim * 4,                        g.index_dim * 4,                      (3 + g.rotary / 2) * 4,

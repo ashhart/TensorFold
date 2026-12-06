@@ -116,7 +116,8 @@ pub fn scratchBytes(c: *const cfg.Config, g: qsa.Geometry, backend: Backend, s: 
         const count = try std.math.mul(usize, try std.math.mul(usize, @min(s.streams, s.rows), tail), c.wide());
         scratch = try std.math.add(usize, scratch, try std.math.mul(usize, count, 2));
     }
-    const call: qsa.Call = .{ .rows = s.call_rows, .start = 0, .capacity = s.capacity, .eps = c.eps };
+    // Reserve the largest live-context workspace; an early short prompt must not undercharge later decode.
+    const call: qsa.Call = .{ .rows = s.call_rows, .start = s.capacity -| s.call_rows, .capacity = s.capacity, .eps = c.eps };
     if (backend != .cuda) {
         const z = try @import("metal_attention.zig").sizes(g, call);
         for ([_]usize{ 6, 7, 10, 13, 14, 15, 16, 17 }) |i| scratch = try std.math.add(usize, scratch, try std.math.add(usize, z.bytes[i], 15));

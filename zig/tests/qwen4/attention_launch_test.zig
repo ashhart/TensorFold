@@ -11,6 +11,9 @@ const Trace = struct {
     var fail_at: ?usize = null;
     var fail_drain = false;
     var seen: [7]bool = @splat(false);
+    var stride: c_int = 525;
+    var chunks: c_int = 5;
+    var sparse: c_int = 1;
     fn load(out: *cuda.abi.Module, _: ?*const anyopaque) callconv(.c) cuda.abi.Result {
         live += 1;
         out.* = @ptrFromInt(0x100 + live);
@@ -67,35 +70,35 @@ const Trace = struct {
                 integer(args, 9, 4);
             },
             2 => {
-                std.debug.assert(gx == 3 and gy == 16 and bx == 256);
-                integer(args, 4, 1024);
+                std.debug.assert(gx == 3 and gy == @as(c_uint, @intCast(@divTrunc(stride + 63, 64))) and bx == 256);
+                integer(args, 4, stride);
                 integer(args, 5, 4);
                 integer(args, 6, 4);
                 integer(args, 7, 512);
             },
             3 => {
                 std.debug.assert(gx == 3 and bx == 1024);
-                integer(args, 5, 1024);
+                integer(args, 5, stride);
                 integer(args, 6, 2052);
                 integer(args, 7, 512);
                 integer(args, 8, 4);
             },
             4 => {
-                std.debug.assert(gx == 3 and gy == 4 and gz == 5 and bx == 128 and shared == 26624);
+                std.debug.assert(gx == 3 and gy == 4 and gz == @as(c_uint, @intCast(chunks)) and bx == 128 and shared == 26624);
                 integer(args, 10, 24);
                 integer(args, 11, 4);
                 integer(args, 12, 6);
-                integer(args, 14, 5);
+                integer(args, 14, chunks);
                 integer(args, 16, 2052);
-                integer(args, 17, 1);
+                integer(args, 17, sparse);
             },
             5 => {
                 std.debug.assert(gx == 3 and gy == 24 and bx == 256);
                 integer(args, 7, 24);
                 integer(args, 8, 4);
                 integer(args, 9, 6);
-                integer(args, 11, 5);
-                integer(args, 12, 1);
+                integer(args, 11, chunks);
+                integer(args, 12, sparse);
             },
             6 => {
                 std.debug.assert(gx == 3 and gy == 24 and bx == 256);
@@ -135,6 +138,34 @@ test "Qwen4 QSA launch: native Q24 KV4 geometry and seven real launch ABIs; all 
     }
     try k.encode(s, g, p, views);
     for (Trace.seen) |seen| try T.expect(seen);
+    const cases = [_]struct { live: usize, stride: c_int, chunks: c_int, sparse: bool }{
+        .{ .live = 3, .stride = 1, .chunks = 1, .sparse = false },
+        .{ .live = 2051, .stride = 512, .chunks = 5, .sparse = false },
+        .{ .live = 2052, .stride = 513, .chunks = 5, .sparse = true },
+        .{ .live = 4096, .stride = 1024, .chunks = 5, .sparse = true },
+    };
+    for (cases) |case| {
+        var live_call = p;
+        live_call.start = case.live - p.rows;
+        const live_sizes = try qsa.sizes(g, live_call);
+        try T.expectEqual(@as(usize, @intCast(case.stride)), live_sizes.score_stride);
+        try T.expectEqual(@as(usize, @intCast(case.chunks)), live_sizes.chunks);
+        try T.expectEqual(case.sparse, live_sizes.sparse);
+        if (!case.sparse) for (13..17) |i| try T.expectEqual(@as(usize, 4), live_sizes.bytes[i]);
+        Trace.stride = case.stride;
+        Trace.chunks = case.chunks;
+        Trace.sparse = @intFromBool(case.sparse);
+        Trace.seen = @splat(false);
+        const before = Trace.calls;
+        for (&buffers, &views, live_sizes.bytes, 0..) |*buffer, *v, n, i| {
+            buffer.* = .{ .d = &d, .ptr = (i + 1) * 0x1000000, .len = n };
+            v.* = .{ .buffer = buffer, .len = n };
+        }
+        try k.encode(s, g, live_call, views);
+        try T.expectEqual(before + @as(usize, if (case.sparse) 7 else 5), Trace.calls);
+        try T.expectEqual(case.sparse, Trace.seen[2]);
+        try T.expectEqual(case.sparse, Trace.seen[3]);
+    }
     const count = Trace.calls;
     var invalid = views;
     invalid[21] = views[20];
