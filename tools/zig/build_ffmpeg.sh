@@ -12,7 +12,7 @@ if [ ! -d "ffmpeg-$version" ]; then
   echo "$sha256  ffmpeg-$version.tar.xz" | shasum -a 256 -c -
   tar xf "ffmpeg-$version.tar.xz"
 fi
-# Permissive encoders only, never GPL; the manifest lists external libs the final link carries, none for decode-only.
+# Permissive codecs only, never GPL; the manifest lists the external libs the final link carries, none for decode-only.
 codecs=""
 encoder_libs=""
 if command -v pkg-config >/dev/null && pkg-config --exists openh264 2>/dev/null; then
@@ -24,8 +24,13 @@ if command -v pkg-config >/dev/null && pkg-config --exists vpx 2>/dev/null; then
   encoder_libs="$encoder_libs vpx"
 fi
 if command -v pkg-config >/dev/null && pkg-config --exists SvtAv1Enc 2>/dev/null; then
-  codecs="$codecs --enable-libsvtav1 --enable-encoder=libsvtav1 --enable-decoder=av1"
+  codecs="$codecs --enable-libsvtav1 --enable-encoder=libsvtav1"
   encoder_libs="$encoder_libs SvtAv1Enc"
+fi
+# FFmpeg's built-in av1 decoder is hardware-only; libdav1d is the permissive software path when it is installed.
+if command -v pkg-config >/dev/null && pkg-config --exists dav1d 2>/dev/null; then
+  codecs="$codecs --enable-libdav1d --enable-decoder=libdav1d"
+  encoder_libs="$encoder_libs dav1d"
 fi
 cd "ffmpeg-$version"
 ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic \
