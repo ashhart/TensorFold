@@ -321,6 +321,8 @@ pub const ane = struct {
     pub const Program = @import("src/metal/ane.zig").Program;
     pub const Request = @import("src/metal/ane.zig").Request;
     pub const Surface = struct { buffer: Buffer };
+    pub const Blob = @import("src/metal/ane.zig").Blob;
+    pub const gateUpSlice = @import("src/metal/ane.zig").gateUpSlice;
     /// The recording boundary never has a Neural Engine; the share stays absent.
     pub fn available() bool {
         return false;
@@ -329,6 +331,9 @@ pub const ane = struct {
 pub const ane_share = struct {
     pub const width = @import("src/metal/ane_share.zig").width;
     pub const Shape = @import("src/metal/ane_share.zig").Shape;
+    pub const build_threads = @import("src/metal/ane_share.zig").build_threads;
+    pub const handoff = @import("src/metal/ane_share.zig").handoff;
+    pub const releaseAll = @import("src/metal/ane_share.zig").releaseAll;
     pub const Maker = *const fn (ctx: *anyopaque, thread: usize, layer: usize) anyerror!ane.Program;
     pub const Share = struct {
         columns: u32 = 0,
