@@ -1704,7 +1704,8 @@ cap below needs their room. After a restart, a crash or an eviction from RAM, th
 instead of reading the conversation again from its first token. Qwen3.8-27B, Nemotron, Flash Next and GLM-5.3-Flash on
 one Mac, and Nemotron, the Qwen3.5 hybrids, Flash Next, GLM-5.3-Flash and full GLM-5.3 on CUDA keep them; other
 engines refuse the flag at startup. GLM-5.3-Flash and full GLM-5.3 on CUDA across ranks write every rank's part to
-rank 0's disk, so a state is read back on every rank or on none; neither takes `--spill-gib` nor `--checkpoint-slots`.
+rank 0's disk, so a state is read back on every rank or on none; they take `--checkpoint-slots`, which bounds the
+states kept in RAM beside the store, but not `--spill-gib`.
 
 The engine stages an owned copy between rounds, and an I/O thread writes and fsyncs it. Staging has a 1 GiB byte permit
 and at most eight jobs. Qwen3.8-27B widens the permit to one whole state at its `--context`, with none of its rows on
@@ -1762,8 +1763,9 @@ deleted and its tokens are prefilled, and a write cut off midway leaves nothing 
 needs `--spill-gib` or `--learn-conversations`. With `--learn-conversations` too, every state is still written
 behind, a staged write survives eviction of its RAM entry, and the cap is the smaller of `--learn-gib` and
 `--spill-gib`. `--learn-min-free-gib` and `--learn-daily-gib` apply to spilled states as well. The same four Mac
-families take both flags, and so do Nemotron, the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 on CUDA; the
-others refuse them at startup. Without either flag nothing changes, and the routes below stay off.
+families take both flags, and so do Nemotron, the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 on CUDA;
+GLM-5.3-Flash and full GLM-5.3 on CUDA take `--checkpoint-slots` without `--spill-gib`, and the rest refuse them at
+startup. Without either flag nothing changes, and the routes below stay off.
 `TENSORFOLD_ROWS_SYNC=1` selects the previous synchronous writer for comparisons; its block and state files have the
 same bytes. That comparison writer retains blocking I/O; the bounded disk wait uses the threaded writer.
 `TF_IMPRINT_VERIFY=1` reads threaded writes back against their owned staging before publication.
