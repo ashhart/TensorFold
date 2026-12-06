@@ -200,7 +200,7 @@ pub const Rowdot = struct {
     pub fn spec(self: *const Rowdot) c.Spec {
         if (self.prompt_64x16) {
             var s = stage.spec(self.pattern, self.short, false, false, dotDepth);
-            s.name = if (self.short) "control: inkling2 tf_ink2_rowdot_bf16_64x16 missing last slab" else "inkling2 tf_ink2_rowdot_bf16_64x16 exact prompt projections";
+            s.name = if (self.short) "control: inkling2 tf_ink2_rowdot_bf16_64x16 missing last slab" else if (self.pattern == .overflow) "inkling2 tf_ink2_rowdot_bf16_64x16 finite overflow and cancellation" else "inkling2 tf_ink2_rowdot_bf16_64x16 exact prompt projections";
             s.served = &.{ .{ .rows = 2, .n = 3072, .k = 2304 }, .{ .rows = 2, .n = 2304, .k = 3072 } };
             s.replaces = "tf_ink2_rowdot_tiles_bf16_staged";
             s.tiles = .{ .{}, .{}, .{} };
