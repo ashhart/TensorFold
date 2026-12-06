@@ -115,3 +115,13 @@ pending device checks.
 The Gemma adapter binds all three text profiles, including recorded BF16 projections and the K4 per-layer
 row table. See the [Gemma 4 E4B recipe](recipes/gemma-4-e4b-exlr8.md) for selection, file validation,
 unbound towers and pending device qualification.
+
+## Qwen3-ASR placement
+
+Kindling AI's Qwen3-ASR-1.7B K4 release (`exlr8-v2`) ships flat `exlr8-dense-{audio,text,global}-NNN` and
+`exlr8-vocab` files, each with a SHA-256 digest file under `hashes/`. All 708 of its tensors bind to the BF16
+checkpoint's slots. Each file's digest and padding, and each matrix's record and 128-channel block checksums,
+are checked before any device allocation. The 341 trellis K4 (mcg), 2 int4 g32 and 2 FP8-row matrices decode
+through the core's FP32 decoder and are rounded once to BF16; norms, biases and convolution weights are read as
+stored. The CUDA path uses the BF16 path's slots and kernels, and the stored head must equal the embedding
+table, as for BF16. Metal has no Qwen3-ASR path. Device transcripts are pending.
